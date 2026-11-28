@@ -37,6 +37,16 @@ MIRROR = "ms-feed.pkgs.example"
 CANONICAL_REGISTRY = f"https://{CANONICAL}/"
 MIRROR_REGISTRY = f"https://{MIRROR}/"
 
+# The testimony boundary an independent review requires the gate to print verbatim whenever the
+# lockfile records no tarball URL. Held here as this suite's own literal, not read from the gate.
+TESTIMONY = (
+    "When the lockfile records no tarball URLs, the gate cannot bind any individual package to a tarball URL. "
+    "It reports the effective install registry only; it does not establish which registry generated the lockfile, "
+    "verify integrity, or attest to what bytes were fetched."
+)
+
+SHIPPED_NPMRC = f"registry={CANONICAL_REGISTRY}\n"
+
 CANONICAL_LOCKFILE = f"""\
 ---
 lockfileVersion: '9.0'
@@ -273,8 +283,10 @@ class CheckTests(LockfileTestCase):
         self.assertEqual(
             result.stdout,
             f"verified every recorded tarball URL in {path} sits on {CANONICAL}: 2 entries checked\n"
-            f"generation registry: {CANONICAL_REGISTRY} (from flag: --registry)\n",
+            f"install registry: registry={CANONICAL_REGISTRY} (from flag: --registry)\n",
         )
+        self.assertNotIn("records no tarball URL", result.stdout)
+        self.assertNotIn(TESTIMONY, result.stdout)
 
     def test_mirror_host_fixture_fails_and_names_every_offending_entry(self):
         path = self.write_lockfile(MIRROR_LOCKFILE)
@@ -287,7 +299,7 @@ class CheckTests(LockfileTestCase):
         self.assertIn("document 1.packages.@scope/pkg@3.1.0.resolution.tarball", result.stderr)
         self.assertIn(f"https://{MIRROR}/@scope/pkg/-/pkg-3.1.0.tgz", result.stderr)
         self.assertNotIn(f"https://{CANONICAL}/left-pad/-/left-pad-1.3.0.tgz", result.stderr)
-        self.assertIn(f"generation registry: {CANONICAL_REGISTRY} (from flag: --registry)", result.stderr)
+        self.assertIn(f"install registry: registry={CANONICAL_REGISTRY} (from flag: --registry)", result.stderr)
 
     def test_missing_lockfile_fails_closed(self):
         missing = pathlib.Path(tempfile.gettempdir(), "absent-pnpm-lock.yaml")
@@ -307,10 +319,11 @@ class CheckTests(LockfileTestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(
             result.stdout,
-            f"{path} records no tarball URL: its registry provenance is unproven by URL, and every entry is "
-            f"reconstructible from the canonical registry {CANONICAL_REGISTRY}, which `pnpm install "
+            f"{path} records no tarball URL: its registry provenance is unproven by URL, and every recorded "
+            f"entry is reconstructible from the install registry registry={CANONICAL_REGISTRY}, which `pnpm install "
             "--frozen-lockfile` rebuilds each tarball URL from\n"
-            f"generation registry: {CANONICAL_REGISTRY} (from flag: --registry)\n",
+            f"{TESTIMONY}\n"
+            f"install registry: registry={CANONICAL_REGISTRY} (from flag: --registry)\n",
         )
         self.assertNotIn("verified", result.stdout)
 
@@ -318,20 +331,23 @@ class CheckTests(LockfileTestCase):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
         result = citest.run_gate(SCRIPT, "--lockfile", str(path), "--registry", MIRROR_REGISTRY)
         self.assert_failed_closed(result, "records no tarball URL")
-        self.assertIn(f"resolved generation registry is not {CANONICAL}", result.stderr)
-        self.assertIn(f"generation registry: {MIRROR_REGISTRY} (from flag: --registry)", result.stderr)
+        self.assertIn("its install registry is not established as canonical", result.stderr)
+        self.assertIn(f"registry={MIRROR_REGISTRY} is not {CANONICAL}", result.stderr)
+        self.assertIn(TESTIMONY, result.stderr)
+        self.assertIn(f"install registry: registry={MIRROR_REGISTRY} (from flag: --registry)", result.stderr)
 
     def test_a_canonical_registry_with_a_port_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
         result = citest.run_gate(SCRIPT, "--lockfile", str(path), "--registry", f"https://{CANONICAL}:8443/")
         self.assert_failed_closed(result, "records no tarball URL")
-        self.assertIn(f"generation registry: https://{CANONICAL}:8443/ (from flag: --registry)", result.stderr)
+        self.assertIn(f"registry=https://{CANONICAL}:8443/ is not {CANONICAL}", result.stderr)
+        self.assertIn(f"install registry: registry=https://{CANONICAL}:8443/ (from flag: --registry)", result.stderr)
 
     def test_a_blank_registry_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
         result = citest.run_gate(SCRIPT, "--lockfile", str(path), "--registry", "")
         self.assert_failed_closed(result, "records no tarball URL")
-        self.assertIn("generation registry:  (from flag: --registry)", result.stderr)
+        self.assertIn("install registry: registry= (from flag: --registry)", result.stderr)
 
     def test_a_repository_npmrc_mirror_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
@@ -342,7 +358,9 @@ class CheckTests(LockfileTestCase):
         self.assertEqual(out, "")
         self.assertIn("cannot verify lockfile registry provenance", err)
         self.assertIn("records no tarball URL", err)
-        self.assertIn(f"generation registry: {MIRROR_REGISTRY} (from repo .npmrc: {root / '.npmrc'})", err)
+        self.assertIn(f"  registry={MIRROR_REGISTRY} is not {CANONICAL}", err)
+        self.assertIn(TESTIMONY, err)
+        self.assertIn(f"install registry: registry={MIRROR_REGISTRY} (from repo .npmrc: {root / '.npmrc'})", err)
 
     def test_a_repository_npmrc_canonical_registry_is_an_accepted_input_of_the_unproven_row(self):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
@@ -352,7 +370,81 @@ class CheckTests(LockfileTestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(err, "")
         self.assertIn("its registry provenance is unproven by URL", out)
-        self.assertIn(f"generation registry: {CANONICAL_REGISTRY} (from repo .npmrc: {root / '.npmrc'})", out)
+        self.assertIn(TESTIMONY, out)
+        self.assertIn(f"install registry: registry={CANONICAL_REGISTRY} (from repo .npmrc: {root / '.npmrc'})", out)
+
+    def test_a_scoped_registry_route_that_is_not_canonical_fails_closed(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        root = self.repository_root(f"registry={CANONICAL_REGISTRY}\n@babel:registry={MIRROR_REGISTRY}\n")
+        with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+            code, out, err = self.run_in_process(["--lockfile", str(path)])
+        self.assertEqual(code, 2, err)
+        self.assertEqual(out, "")
+        self.assertIn(f"  @babel:registry={MIRROR_REGISTRY} is not {CANONICAL}", err)
+        self.assertNotIn(f"registry={CANONICAL_REGISTRY} is not", err)
+        self.assertIn(TESTIMONY, err)
+
+    def test_a_scoped_registry_route_that_is_canonical_passes_the_unproven_row(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        root = self.repository_root(f"registry={CANONICAL_REGISTRY}\n@babel:registry={CANONICAL_REGISTRY}\n")
+        with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+            code, out, err = self.run_in_process(["--lockfile", str(path)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err, "")
+        self.assertIn(f"install registry: registry={CANONICAL_REGISTRY} (from repo .npmrc:", out)
+        self.assertIn(f"install registry: @babel:registry={CANONICAL_REGISTRY} (from repo .npmrc:", out)
+        self.assertIn(TESTIMONY, out)
+
+    def test_a_scoped_route_without_a_registry_route_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        root = self.repository_root(f"@babel:registry={CANONICAL_REGISTRY}\n")
+        with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+            code, out, err = self.run_in_process(["--lockfile", str(path)])
+        self.assertEqual(code, 2, err)
+        self.assertEqual(out, "")
+        self.assertIn("no registry route is declared by --registry or the install root's .npmrc", err)
+        self.assertIn(TESTIMONY, err)
+
+    def test_an_install_root_without_an_npmrc_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        root = self.repository_root()
+        with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+            code, out, err = self.run_in_process(["--lockfile", str(path)])
+        self.assertEqual(code, 2, err)
+        self.assertEqual(out, "")
+        self.assertIn("no registry route is declared by --registry or the install root's .npmrc", err)
+        self.assertIn(TESTIMONY, err)
+        self.assertIn(
+            f"install registry: none declared (from no declaration: .npmrc absent at {root}; not an input: "
+            f"{CANONICAL_REGISTRY})",
+            err,
+        )
+
+    def test_an_install_root_without_an_npmrc_leaves_a_recorded_url_lockfile_green(self):
+        path = self.write_lockfile(CANONICAL_LOCKFILE)
+        root = self.repository_root()
+        with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+            code, out, err = self.run_in_process(["--lockfile", str(path)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err, "")
+        self.assertIn(f"verified every recorded tarball URL in {path} sits on {CANONICAL}: 2 entries checked", out)
+        self.assertIn("install registry: none declared (from no declaration: .npmrc absent at", out)
+        self.assertNotIn(TESTIMONY, out)
+
+    def test_the_shipped_npmrc_declares_the_canonical_registry_for_the_default_invocation(self):
+        shipped = CHECK.REPOSITORY_ROOT / ".npmrc"
+        declared = shipped.read_text(encoding="utf-8")
+        self.assertIn(SHIPPED_NPMRC, declared)
+        self.assertEqual(CHECK._npmrc_routes(declared), [("registry", CANONICAL_REGISTRY)], shipped)
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        result = citest.run_gate(SCRIPT, "--lockfile", str(path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertIn(f"reconstructible from the install registry registry={CANONICAL_REGISTRY}", result.stdout)
+        self.assertIn(TESTIMONY, result.stdout)
+        self.assertIn(
+            f"install registry: registry={CANONICAL_REGISTRY} (from repo .npmrc: {shipped})", result.stdout
+        )
 
     def test_an_unreadable_repository_npmrc_fails_closed_for_any_lockfile(self):
         root = self.repository_root()
@@ -469,7 +561,7 @@ class CheckTests(LockfileTestCase):
         self.assertEqual(
             result.stdout,
             f"verified every recorded tarball URL in {path} sits on {CANONICAL}: 2 entries checked\n"
-            f"generation registry: {CANONICAL_REGISTRY} (from flag: --registry)\n",
+            f"install registry: registry={CANONICAL_REGISTRY} (from flag: --registry)\n",
         )
 
 
@@ -567,34 +659,61 @@ class RegistryResolutionTests(LockfileTestCase):
     def test_the_explicit_flag_wins_over_the_repository_npmrc(self):
         root = self.repository_root(f"registry={MIRROR_REGISTRY}\n")
         self.assertEqual(
-            CHECK.resolve_generation_registry(CANONICAL_REGISTRY, root),
-            (CANONICAL_REGISTRY, "flag: --registry"),
+            CHECK.resolve_install_registries(CANONICAL_REGISTRY, root),
+            ([("registry", CANONICAL_REGISTRY)], "flag: --registry"),
         )
 
     def test_a_blank_explicit_flag_is_read_as_given(self):
         root = self.repository_root(f"registry={MIRROR_REGISTRY}\n")
-        self.assertEqual(CHECK.resolve_generation_registry("", root), ("", "flag: --registry"))
+        self.assertEqual(CHECK.resolve_install_registries("", root), ([("registry", "")], "flag: --registry"))
 
-    def test_the_repository_npmrc_supplies_the_registry_and_names_its_path(self):
+    def test_the_repository_npmrc_supplies_every_route_and_names_its_path(self):
         root = self.repository_root(f"# registry={MIRROR_REGISTRY}\nregistry = \"{MIRROR_REGISTRY}\"\n")
         self.assertEqual(
-            CHECK.resolve_generation_registry(None, root),
-            (MIRROR_REGISTRY, f"repo .npmrc: {root / '.npmrc'}"),
+            CHECK.resolve_install_registries(None, root),
+            ([("registry", MIRROR_REGISTRY)], f"repo .npmrc: {root / '.npmrc'}"),
         )
 
-    def test_the_last_registry_assignment_in_the_repository_npmrc_wins(self):
-        root = self.repository_root(f"registry={MIRROR_REGISTRY}\nregistry={CANONICAL_REGISTRY}\n")
+    def test_the_repository_npmrc_scoped_routes_are_read_in_document_order(self):
+        root = self.repository_root(
+            f"registry={MIRROR_REGISTRY}\n@babel:registry={CANONICAL_REGISTRY}\n//other.example/:_authToken=secret\n"
+        )
         self.assertEqual(
-            CHECK.resolve_generation_registry(None, root),
-            (CANONICAL_REGISTRY, f"repo .npmrc: {root / '.npmrc'}"),
+            CHECK.resolve_install_registries(None, root),
+            ([("registry", MIRROR_REGISTRY), ("@babel:registry", CANONICAL_REGISTRY)], f"repo .npmrc: {root / '.npmrc'}"),
         )
 
-    def test_the_canonical_registry_is_the_default_when_the_repository_pins_none(self):
+    def test_the_last_assignment_of_a_route_in_the_repository_npmrc_wins(self):
+        root = self.repository_root(
+            f"registry={MIRROR_REGISTRY}\nregistry={CANONICAL_REGISTRY}\nRegistry={MIRROR_REGISTRY}\n"
+        )
+        self.assertEqual(
+            CHECK.resolve_install_registries(None, root),
+            ([("registry", MIRROR_REGISTRY)], f"repo .npmrc: {root / '.npmrc'}"),
+        )
+
+    def test_no_declaration_is_no_input_and_names_the_built_in_default_as_context_only(self):
         for npmrc in (None, "# only comments\n", "registry=\n", "strict-ssl=false\n"):
             with self.subTest(npmrc=npmrc):
-                registry, source = CHECK.resolve_generation_registry(None, self.repository_root(npmrc))
-                self.assertEqual(registry, CANONICAL_REGISTRY)
-                self.assertIn("built-in default", source)
+                routes, source = CHECK.resolve_install_registries(None, self.repository_root(npmrc))
+                self.assertEqual(routes, [])
+                self.assertIn("no declaration", source)
+                self.assertIn(f"not an input: {CANONICAL_REGISTRY}", source)
+
+    def test_install_registry_refusals_cover_a_missing_default_route_and_a_non_canonical_route(self):
+        self.assertEqual(
+            CHECK._install_registry_refusals([]),
+            ["no registry route is declared by --registry or the install root's .npmrc"],
+        )
+        self.assertEqual(CHECK._install_registry_refusals([("registry", CANONICAL_REGISTRY)]), [])
+        self.assertEqual(
+            CHECK._install_registry_refusals([("registry", CANONICAL_REGISTRY), ("@babel:registry", MIRROR_REGISTRY)]),
+            [f"@babel:registry={MIRROR_REGISTRY} is not {CANONICAL}"],
+        )
+        self.assertEqual(
+            CHECK._install_registry_refusals([("@babel:registry", CANONICAL_REGISTRY)]),
+            ["no registry route is declared by --registry or the install root's .npmrc"],
+        )
 
     def test_canonicality_requires_https_the_canonical_host_and_no_port(self):
         self.assertTrue(CHECK.is_canonical_registry(CANONICAL_REGISTRY))
@@ -614,6 +733,8 @@ class RepositoryIndependenceTests(unittest.TestCase):
             ci.mkdir(parents=True)
             for sibling in ("check-lockfile-registry.py", "citest.py", name):
                 shutil.copy2(pathlib.Path(__file__).with_name(sibling), ci / sibling)
+            # The shipped registry declaration travels with the copy, so only the lockfile is poison.
+            shutil.copy2(pathlib.Path(__file__).parents[2] / ".npmrc", pathlib.Path(directory, ".npmrc"))
             # A repository lockfile no test may read: outside the parseable subset, so any read refuses.
             pathlib.Path(directory, "pnpm-lock.yaml").write_text("packages: &poison\n", encoding="utf-8")
             result = subprocess.run(
