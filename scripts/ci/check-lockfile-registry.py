@@ -521,7 +521,7 @@ def _npmrc_registry(text: str) -> str | None:
 # provenance verdict, so only the repository's own .npmrc and this flag are read.
 def resolve_generation_registry(explicit: str | None, repository_root: Path | None = None) -> tuple[str, str]:
     if explicit is not None:
-        return explicit, "--registry"
+        return explicit, "flag: --registry"
     root = REPOSITORY_ROOT if repository_root is None else repository_root
     npmrc = root / NPMRC_NAME
     try:
@@ -535,7 +535,7 @@ def resolve_generation_registry(explicit: str | None, repository_root: Path | No
     configured = _npmrc_registry(text)
     if configured is None:
         return CANONICAL_REGISTRY, f"built-in default ({NPMRC_NAME} sets no registry)"
-    return configured, str(npmrc)
+    return configured, f"repo .npmrc: {npmrc}"
 
 
 def is_canonical_registry(registry: str) -> bool:

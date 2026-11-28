@@ -273,7 +273,7 @@ class CheckTests(LockfileTestCase):
         self.assertEqual(
             result.stdout,
             f"verified every recorded tarball URL in {path} sits on {CANONICAL}: 2 entries checked\n"
-            f"generation registry: {CANONICAL_REGISTRY} (from --registry)\n",
+            f"generation registry: {CANONICAL_REGISTRY} (from flag: --registry)\n",
         )
 
     def test_mirror_host_fixture_fails_and_names_every_offending_entry(self):
@@ -287,7 +287,7 @@ class CheckTests(LockfileTestCase):
         self.assertIn("document 1.packages.@scope/pkg@3.1.0.resolution.tarball", result.stderr)
         self.assertIn(f"https://{MIRROR}/@scope/pkg/-/pkg-3.1.0.tgz", result.stderr)
         self.assertNotIn(f"https://{CANONICAL}/left-pad/-/left-pad-1.3.0.tgz", result.stderr)
-        self.assertIn(f"generation registry: {CANONICAL_REGISTRY} (from --registry)", result.stderr)
+        self.assertIn(f"generation registry: {CANONICAL_REGISTRY} (from flag: --registry)", result.stderr)
 
     def test_missing_lockfile_fails_closed(self):
         missing = pathlib.Path(tempfile.gettempdir(), "absent-pnpm-lock.yaml")
@@ -310,7 +310,7 @@ class CheckTests(LockfileTestCase):
             f"{path} records no tarball URL: its registry provenance is unproven by URL, and every entry is "
             f"reconstructible from the canonical registry {CANONICAL_REGISTRY}, which `pnpm install "
             "--frozen-lockfile` rebuilds each tarball URL from\n"
-            f"generation registry: {CANONICAL_REGISTRY} (from --registry)\n",
+            f"generation registry: {CANONICAL_REGISTRY} (from flag: --registry)\n",
         )
         self.assertNotIn("verified", result.stdout)
 
@@ -319,19 +319,19 @@ class CheckTests(LockfileTestCase):
         result = citest.run_gate(SCRIPT, "--lockfile", str(path), "--registry", MIRROR_REGISTRY)
         self.assert_failed_closed(result, "records no tarball URL")
         self.assertIn(f"resolved generation registry is not {CANONICAL}", result.stderr)
-        self.assertIn(f"generation registry: {MIRROR_REGISTRY} (from --registry)", result.stderr)
+        self.assertIn(f"generation registry: {MIRROR_REGISTRY} (from flag: --registry)", result.stderr)
 
     def test_a_canonical_registry_with_a_port_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
         result = citest.run_gate(SCRIPT, "--lockfile", str(path), "--registry", f"https://{CANONICAL}:8443/")
         self.assert_failed_closed(result, "records no tarball URL")
-        self.assertIn(f"generation registry: https://{CANONICAL}:8443/ (from --registry)", result.stderr)
+        self.assertIn(f"generation registry: https://{CANONICAL}:8443/ (from flag: --registry)", result.stderr)
 
     def test_a_blank_registry_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
         result = citest.run_gate(SCRIPT, "--lockfile", str(path), "--registry", "")
         self.assert_failed_closed(result, "records no tarball URL")
-        self.assertIn("generation registry:  (from --registry)", result.stderr)
+        self.assertIn("generation registry:  (from flag: --registry)", result.stderr)
 
     def test_a_repository_npmrc_mirror_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
@@ -342,7 +342,7 @@ class CheckTests(LockfileTestCase):
         self.assertEqual(out, "")
         self.assertIn("cannot verify lockfile registry provenance", err)
         self.assertIn("records no tarball URL", err)
-        self.assertIn(f"generation registry: {MIRROR_REGISTRY} (from {root / '.npmrc'})", err)
+        self.assertIn(f"generation registry: {MIRROR_REGISTRY} (from repo .npmrc: {root / '.npmrc'})", err)
 
     def test_a_repository_npmrc_canonical_registry_is_an_accepted_input_of_the_unproven_row(self):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
@@ -352,7 +352,7 @@ class CheckTests(LockfileTestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(err, "")
         self.assertIn("its registry provenance is unproven by URL", out)
-        self.assertIn(f"generation registry: {CANONICAL_REGISTRY} (from {root / '.npmrc'})", out)
+        self.assertIn(f"generation registry: {CANONICAL_REGISTRY} (from repo .npmrc: {root / '.npmrc'})", out)
 
     def test_an_unreadable_repository_npmrc_fails_closed_for_any_lockfile(self):
         root = self.repository_root()
@@ -469,7 +469,7 @@ class CheckTests(LockfileTestCase):
         self.assertEqual(
             result.stdout,
             f"verified every recorded tarball URL in {path} sits on {CANONICAL}: 2 entries checked\n"
-            f"generation registry: {CANONICAL_REGISTRY} (from --registry)\n",
+            f"generation registry: {CANONICAL_REGISTRY} (from flag: --registry)\n",
         )
 
 
@@ -568,20 +568,26 @@ class RegistryResolutionTests(LockfileTestCase):
         root = self.repository_root(f"registry={MIRROR_REGISTRY}\n")
         self.assertEqual(
             CHECK.resolve_generation_registry(CANONICAL_REGISTRY, root),
-            (CANONICAL_REGISTRY, "--registry"),
+            (CANONICAL_REGISTRY, "flag: --registry"),
         )
 
     def test_a_blank_explicit_flag_is_read_as_given(self):
         root = self.repository_root(f"registry={MIRROR_REGISTRY}\n")
-        self.assertEqual(CHECK.resolve_generation_registry("", root), ("", "--registry"))
+        self.assertEqual(CHECK.resolve_generation_registry("", root), ("", "flag: --registry"))
 
     def test_the_repository_npmrc_supplies_the_registry_and_names_its_path(self):
         root = self.repository_root(f"# registry={MIRROR_REGISTRY}\nregistry = \"{MIRROR_REGISTRY}\"\n")
-        self.assertEqual(CHECK.resolve_generation_registry(None, root), (MIRROR_REGISTRY, str(root / ".npmrc")))
+        self.assertEqual(
+            CHECK.resolve_generation_registry(None, root),
+            (MIRROR_REGISTRY, f"repo .npmrc: {root / '.npmrc'}"),
+        )
 
     def test_the_last_registry_assignment_in_the_repository_npmrc_wins(self):
         root = self.repository_root(f"registry={MIRROR_REGISTRY}\nregistry={CANONICAL_REGISTRY}\n")
-        self.assertEqual(CHECK.resolve_generation_registry(None, root), (CANONICAL_REGISTRY, str(root / ".npmrc")))
+        self.assertEqual(
+            CHECK.resolve_generation_registry(None, root),
+            (CANONICAL_REGISTRY, f"repo .npmrc: {root / '.npmrc'}"),
+        )
 
     def test_the_canonical_registry_is_the_default_when_the_repository_pins_none(self):
         for npmrc in (None, "# only comments\n", "registry=\n", "strict-ssl=false\n"):

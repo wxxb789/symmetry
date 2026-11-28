@@ -52,6 +52,13 @@ value is read as given and is not canonical), else `registry=<url>` in `<reposit
 `DEFAULT_LOCKFILE` already was, so the working directory is irrelevant. Deterministic, no network,
 and the resolved value and its origin are printed on every run.
 
+The provenance field is one of `flag: --registry`, `repo .npmrc: <path>` (the repository's own file,
+re-read from disk at each invocation) or `built-in default (.npmrc absent)` /
+`built-in default (.npmrc sets no registry)`, so a reader sees which input decided and the unproven
+line cannot read as if a registry had been observed when none was. User- or host-level configuration
+is never read: the gate imports no `os` and no `subprocess`, so `$HOME/.npmrc`, `npm_config_registry`
+and `pnpm config get registry` are not reachable from it.
+
 ## 3. Why the registry is resolved inside the gate, and what that cannot cover
 
 The ruling prefers the gate to resolve its own input so the three call sites stay untouched (hot
