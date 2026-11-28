@@ -1,24 +1,31 @@
 #!/usr/bin/env python3
 """Unit tests for the lockfile registry provenance check.
 
-The two lockfile fixtures reproduce the shape pnpm 12 writes for a
-lockfileVersion 9 lockfile: a multi-document stream (the `---` split), block
-mappings whose keys are plain or single-quoted, one flow collection per line, and
-block sequences. Their tarball URLs are the only difference between the canonical
-fixture and the mirror fixture, so a test that fails for one of them fails on
-registry provenance and nothing else.
+The lockfile fixtures reproduce the shape pnpm 12 writes for a lockfileVersion 9
+lockfile: a multi-document stream (the `---` split), block mappings whose keys are
+plain or single-quoted, one flow collection per line, and block sequences. Their
+tarball URLs are the only difference between the canonical fixture and the mirror
+fixture, so a test that fails for one of them fails on registry provenance and nothing
+else. The third shape is the one pnpm 12 writes when every tarball URL is
+reconstructible from the registry it was configured with: no `tarball` entry at all.
+
+No test reads the repository's own lockfile: each passes the lockfile it means, the
+registry it means, and the repository configuration it means.
 
 The differential test at the end cross-checks the check's own YAML reader against
 PyYAML when that module is importable. PyYAML is an extra oracle.
 """
 
 import contextlib
+import io
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import citest
 
@@ -27,6 +34,8 @@ CHECK = citest.load_gate(SCRIPT, "check_lockfile_registry")
 
 CANONICAL = "registry.npmjs.org"
 MIRROR = "ms-feed.pkgs.example"
+CANONICAL_REGISTRY = f"https://{CANONICAL}/"
+MIRROR_REGISTRY = f"https://{MIRROR}/"
 
 CANONICAL_LOCKFILE = f"""\
 ---
@@ -106,6 +115,66 @@ snapshots:
   right-pad@2.0.0: {{}}
 """
 
+UNPROVEN_LOCKFILE = f"""\
+---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    devDependencies:
+      jscpd:
+        specifier: 5.4.3
+        version: 5.4.3
+
+packages:
+
+  jscpd@5.4.3:
+    resolution: {{integrity: sha512-2Ult/j407sgAx4Z8kW4nOB3wfGwvtyKyPN9XE+tbvNEP/QemBN8pijKtG6zC+8nfMuIiiWjNcez7VZo5ZjJRtA==}}
+    engines: {{node: '>=18'}}
+    hasBin: true
+
+---
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: false
+  excludeLinksFromLockfile: false
+
+packages:
+
+  jscpd@5.4.3:
+    resolution: {{integrity: sha512-2Ult/j407sgAx4Z8kW4nOB3wfGwvtyKyPN9XE+tbvNEP/QemBN8pijKtG6zC+8nfMuIiiWjNcez7VZo5ZjJRtA==}}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+snapshots:
+
+  jscpd@5.4.3: {{}}
+"""
+
+NESTED_LOCKFILE = f"""\
+---
+lockfileVersion: '9.0'
+
+settings:
+  tarball-url: https://{MIRROR}/decoy/-/decoy-1.0.0.tgz
+
+packages:
+
+  wrapper@4.0.0:
+    resolution: {{tarball: https://{CANONICAL}/wrapper/-/wrapper-4.0.0.tgz}}
+    hasBin: true
+
+snapshots:
+
+  wrapper@4.0.0:
+    dependencies:
+      nested-pad@2.0.0:
+        resolution: {{tarball: https://{CANONICAL}/nested-pad/-/nested-pad-2.0.0.tgz}}
+"""
+
 
 # Availability handles: the switch a job sets once PyYAML is pinned, the exact stderr notice a run
 # without the module prints, and the phrase the switch-forced failure carries (asserted by tests).
@@ -167,7 +236,7 @@ def pyyaml_tarballs(text):
     return found
 
 
-class CheckTests(unittest.TestCase):
+class LockfileTestCase(unittest.TestCase):
     def write_lockfile(self, text, name="pnpm-lock.yaml"):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -175,6 +244,21 @@ class CheckTests(unittest.TestCase):
         path.write_bytes(text.encode("utf-8"))
         return path
 
+    def repository_root(self, npmrc=None):
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        if npmrc is not None:
+            (root / ".npmrc").write_text(npmrc, encoding="utf-8")
+        return root
+
+    def run_in_process(self, arguments):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = CHECK.main(arguments)
+        return code, out.getvalue(), err.getvalue()
+
+
+class CheckTests(LockfileTestCase):
     def assert_failed_closed(self, result, reason):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("cannot verify lockfile registry provenance", result.stderr)
@@ -183,17 +267,18 @@ class CheckTests(unittest.TestCase):
 
     def test_canonical_registry_fixture_passes(self):
         path = self.write_lockfile(CANONICAL_LOCKFILE)
-        result = citest.run_gate(SCRIPT, "--lockfile", str(path))
+        result = citest.run_gate(SCRIPT, "--lockfile", str(path), "--registry", CANONICAL_REGISTRY)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
         self.assertEqual(
             result.stdout,
-            f"verified every recorded tarball URL in {path} sits on {CANONICAL}: 2 entries checked\n",
+            f"verified every recorded tarball URL in {path} sits on {CANONICAL}: 2 entries checked\n"
+            f"generation registry: {CANONICAL_REGISTRY} (from --registry)\n",
         )
 
     def test_mirror_host_fixture_fails_and_names_every_offending_entry(self):
         path = self.write_lockfile(MIRROR_LOCKFILE)
-        result = citest.run_gate(SCRIPT, "--lockfile", str(path))
+        result = citest.run_gate(SCRIPT, "--lockfile", str(path), "--registry", CANONICAL_REGISTRY)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertEqual(result.stdout, "")
         self.assertIn(f"2 of 3 recorded tarball URL(s) in {path} are not on {CANONICAL}", result.stderr)
@@ -202,6 +287,7 @@ class CheckTests(unittest.TestCase):
         self.assertIn("document 1.packages.@scope/pkg@3.1.0.resolution.tarball", result.stderr)
         self.assertIn(f"https://{MIRROR}/@scope/pkg/-/pkg-3.1.0.tgz", result.stderr)
         self.assertNotIn(f"https://{CANONICAL}/left-pad/-/left-pad-1.3.0.tgz", result.stderr)
+        self.assertIn(f"generation registry: {CANONICAL_REGISTRY} (from --registry)", result.stderr)
 
     def test_missing_lockfile_fails_closed(self):
         missing = pathlib.Path(tempfile.gettempdir(), "absent-pnpm-lock.yaml")
@@ -214,12 +300,71 @@ class CheckTests(unittest.TestCase):
         result = citest.run_gate(SCRIPT, "--lockfile", str(path))
         self.assert_failed_closed(result, "is empty")
 
-    def test_lockfile_without_any_tarball_entry_fails_closed(self):
-        path = self.write_lockfile(
-            "---\nlockfileVersion: '9.0'\n\npackages:\n\n  left-pad@1.3.0:\n    resolution: {integrity: sha512-aaa==}\n"
+    def test_lockfile_without_any_tarball_entry_is_unproven_by_url_when_the_registry_is_canonical(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        result = citest.run_gate(SCRIPT, "--lockfile", str(path), "--registry", CANONICAL_REGISTRY)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(
+            result.stdout,
+            f"{path} records no tarball URL: its registry provenance is unproven by URL, and every entry is "
+            f"reconstructible from the canonical registry {CANONICAL_REGISTRY}, which `pnpm install "
+            "--frozen-lockfile` rebuilds each tarball URL from\n"
+            f"generation registry: {CANONICAL_REGISTRY} (from --registry)\n",
         )
-        result = citest.run_gate(SCRIPT, "--lockfile", str(path))
+        self.assertNotIn("verified", result.stdout)
+
+    def test_lockfile_without_any_tarball_entry_fails_closed_when_the_registry_is_not_canonical(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        result = citest.run_gate(SCRIPT, "--lockfile", str(path), "--registry", MIRROR_REGISTRY)
         self.assert_failed_closed(result, "records no tarball URL")
+        self.assertIn(f"resolved generation registry is not {CANONICAL}", result.stderr)
+        self.assertIn(f"generation registry: {MIRROR_REGISTRY} (from --registry)", result.stderr)
+
+    def test_a_canonical_registry_with_a_port_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        result = citest.run_gate(SCRIPT, "--lockfile", str(path), "--registry", f"https://{CANONICAL}:8443/")
+        self.assert_failed_closed(result, "records no tarball URL")
+        self.assertIn(f"generation registry: https://{CANONICAL}:8443/ (from --registry)", result.stderr)
+
+    def test_a_blank_registry_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        result = citest.run_gate(SCRIPT, "--lockfile", str(path), "--registry", "")
+        self.assert_failed_closed(result, "records no tarball URL")
+        self.assertIn("generation registry:  (from --registry)", result.stderr)
+
+    def test_a_repository_npmrc_mirror_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        root = self.repository_root(f"registry={MIRROR_REGISTRY}\n")
+        with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+            code, out, err = self.run_in_process(["--lockfile", str(path)])
+        self.assertEqual(code, 2, err)
+        self.assertEqual(out, "")
+        self.assertIn("cannot verify lockfile registry provenance", err)
+        self.assertIn("records no tarball URL", err)
+        self.assertIn(f"generation registry: {MIRROR_REGISTRY} (from {root / '.npmrc'})", err)
+
+    def test_a_repository_npmrc_canonical_registry_is_an_accepted_input_of_the_unproven_row(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        root = self.repository_root(f"registry={CANONICAL_REGISTRY}\n")
+        with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+            code, out, err = self.run_in_process(["--lockfile", str(path)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(err, "")
+        self.assertIn("its registry provenance is unproven by URL", out)
+        self.assertIn(f"generation registry: {CANONICAL_REGISTRY} (from {root / '.npmrc'})", out)
+
+    def test_an_unreadable_repository_npmrc_fails_closed_for_any_lockfile(self):
+        root = self.repository_root()
+        (root / ".npmrc").mkdir()
+        for name, text in (("canonical", CANONICAL_LOCKFILE), ("unproven", UNPROVEN_LOCKFILE)):
+            with self.subTest(lockfile=name):
+                path = self.write_lockfile(text)
+                with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+                    code, out, err = self.run_in_process(["--lockfile", str(path)])
+                self.assertEqual(code, 2, err)
+                self.assertEqual(out, "")
+                self.assertIn("cannot read", err)
 
     def test_lockfile_without_lockfile_version_fails_closed(self):
         path = self.write_lockfile(
@@ -313,14 +458,22 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("recorded tarball is empty", result.stderr)
 
-    def test_repository_lockfile_passes_the_default_invocation(self):
-        result = citest.run_gate(SCRIPT)
+    def test_the_gate_ignores_a_lockfile_in_the_working_directory(self):
+        path = self.write_lockfile(CANONICAL_LOCKFILE)
+        elsewhere = self.repository_root()
+        (elsewhere / "pnpm-lock.yaml").write_text("packages: &poison\n", encoding="utf-8")
+        result = citest.run_gate(
+            SCRIPT, "--lockfile", str(path), "--registry", CANONICAL_REGISTRY, cwd=elsewhere
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"sits on {CANONICAL}:", result.stdout)
-        self.assertIn("entries checked\n", result.stdout)
+        self.assertEqual(
+            result.stdout,
+            f"verified every recorded tarball URL in {path} sits on {CANONICAL}: 2 entries checked\n"
+            f"generation registry: {CANONICAL_REGISTRY} (from --registry)\n",
+        )
 
 
-class ReaderTests(unittest.TestCase):
+class ReaderTests(LockfileTestCase):
     def test_reader_parses_the_pnpm_lockfile_shape(self):
         documents = CHECK.parse_documents(CANONICAL_LOCKFILE)
         self.assertEqual(len(documents), 2)
@@ -363,10 +516,11 @@ class ReaderTests(unittest.TestCase):
             ],
         )
 
-    def test_reader_accepts_the_repository_lockfile(self):
-        documents = CHECK.parse_documents(CHECK.DEFAULT_LOCKFILE.read_text(encoding="utf-8"))
+    def test_reader_accepts_a_lockfile_that_records_no_tarball_url(self):
+        documents = CHECK.load_lockfile(self.write_lockfile(UNPROVEN_LOCKFILE))
         self.assertGreaterEqual(len(documents), 2)
-        self.assertGreater(len(CHECK.recorded_tarballs(documents)), 0)
+        self.assertEqual(documents[0].entries["lockfileVersion"].value, "9.0")
+        self.assertEqual(CHECK.recorded_tarballs(documents), [])
 
 
 class OracleVisibilityTests(unittest.TestCase):
@@ -400,14 +554,70 @@ class DifferentialTests(unittest.TestCase):
         fixtures = {
             "canonical": CANONICAL_LOCKFILE,
             "mirror": MIRROR_LOCKFILE,
-            "repository": CHECK.DEFAULT_LOCKFILE.read_text(encoding="utf-8"),
+            "nested": NESTED_LOCKFILE,
         }
         for name, text in fixtures.items():
             with self.subTest(fixture=name):
-                self.assertEqual(
-                    [(path, node.value) for path, node in CHECK.recorded_tarballs(CHECK.parse_documents(text))],
-                    pyyaml_tarballs(text),
-                )
+                entries = [(path, node.value) for path, node in CHECK.recorded_tarballs(CHECK.parse_documents(text))]
+                self.assertEqual(entries, pyyaml_tarballs(text))
+                self.assertGreater(len(entries), 0, f"the {name} fixture must exercise at least one tarball URL")
+
+
+class RegistryResolutionTests(LockfileTestCase):
+    def test_the_explicit_flag_wins_over_the_repository_npmrc(self):
+        root = self.repository_root(f"registry={MIRROR_REGISTRY}\n")
+        self.assertEqual(
+            CHECK.resolve_generation_registry(CANONICAL_REGISTRY, root),
+            (CANONICAL_REGISTRY, "--registry"),
+        )
+
+    def test_a_blank_explicit_flag_is_read_as_given(self):
+        root = self.repository_root(f"registry={MIRROR_REGISTRY}\n")
+        self.assertEqual(CHECK.resolve_generation_registry("", root), ("", "--registry"))
+
+    def test_the_repository_npmrc_supplies_the_registry_and_names_its_path(self):
+        root = self.repository_root(f"# registry={MIRROR_REGISTRY}\nregistry = \"{MIRROR_REGISTRY}\"\n")
+        self.assertEqual(CHECK.resolve_generation_registry(None, root), (MIRROR_REGISTRY, str(root / ".npmrc")))
+
+    def test_the_last_registry_assignment_in_the_repository_npmrc_wins(self):
+        root = self.repository_root(f"registry={MIRROR_REGISTRY}\nregistry={CANONICAL_REGISTRY}\n")
+        self.assertEqual(CHECK.resolve_generation_registry(None, root), (CANONICAL_REGISTRY, str(root / ".npmrc")))
+
+    def test_the_canonical_registry_is_the_default_when_the_repository_pins_none(self):
+        for npmrc in (None, "# only comments\n", "registry=\n", "strict-ssl=false\n"):
+            with self.subTest(npmrc=npmrc):
+                registry, source = CHECK.resolve_generation_registry(None, self.repository_root(npmrc))
+                self.assertEqual(registry, CANONICAL_REGISTRY)
+                self.assertIn("built-in default", source)
+
+    def test_canonicality_requires_https_the_canonical_host_and_no_port(self):
+        self.assertTrue(CHECK.is_canonical_registry(CANONICAL_REGISTRY))
+        self.assertTrue(CHECK.is_canonical_registry(f"https://{CANONICAL}/npm/"))
+        self.assertFalse(CHECK.is_canonical_registry(f"http://{CANONICAL}/"))
+        self.assertFalse(CHECK.is_canonical_registry(f"https://{CANONICAL}:8443/"))
+        self.assertFalse(CHECK.is_canonical_registry(MIRROR_REGISTRY))
+        self.assertFalse(CHECK.is_canonical_registry(CANONICAL))
+        self.assertFalse(CHECK.is_canonical_registry(""))
+
+
+class RepositoryIndependenceTests(unittest.TestCase):
+    def test_the_suite_reads_no_repository_lockfile(self):
+        name = pathlib.Path(__file__).name
+        with tempfile.TemporaryDirectory() as directory:
+            ci = pathlib.Path(directory, "scripts", "ci")
+            ci.mkdir(parents=True)
+            for sibling in ("check-lockfile-registry.py", "citest.py", name):
+                shutil.copy2(pathlib.Path(__file__).with_name(sibling), ci / sibling)
+            # A repository lockfile no test may read: outside the parseable subset, so any read refuses.
+            pathlib.Path(directory, "pnpm-lock.yaml").write_text("packages: &poison\n", encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(ci / name), "CheckTests", "ReaderTests", "DifferentialTests",
+                 "RegistryResolutionTests"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

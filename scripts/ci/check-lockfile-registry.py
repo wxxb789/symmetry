@@ -30,22 +30,38 @@ tab-indented line, a flow collection that does not close on its line, a key that
 repeats inside one mapping, a line that carries no `key: value` separator — raises
 `UnusableLockfile`. This check never guesses about a lockfile it cannot parse.
 
-Fail-closed contract
---------------------
+Decision table
+--------------
+The registry the install rebuilds tarball URLs from is an input of this check, never
+an assumption: `--registry <url>` when given, else `registry=<url>` in the
+repository's own `.npmrc`, else the canonical `https://registry.npmjs.org/` pnpm
+itself falls back to. Resolution is deterministic, reads no user or global
+configuration, and touches no network; the resolved value and its origin are printed
+on every run.
+
 Exit 2, the check cannot testify about this lockfile at all: the lockfile is
 missing, unreadable, empty, outside the parseable subset, its document is not a
-mapping, it carries no `lockfileVersion`, or it records zero `tarball` entries.
+mapping, or it carries no `lockfileVersion`; the resolved registry cannot be read;
+or the lockfile records zero `tarball` entries and the resolved registry is not the
+canonical registry, so those entries would be rebuilt from a registry this check
+must not vouch for.
 
 Exit 1, the lockfile violates the policy: a recorded tarball URL is not on the
 canonical registry host, or is not a non-empty string, or carries no host, or is
 not `https`. Every offending entry is printed as `<entry path>: <reason>`.
 
-Exit 0: every recorded tarball URL sits on the canonical registry host; the number
-of checked entries is printed.
+Exit 0: every recorded tarball URL sits on the canonical registry host, and the
+number of checked entries is printed; or the lockfile records zero `tarball` entries
+and the resolved registry is canonical, in which case the run prints a named line
+saying the provenance is unproven by URL and that every entry is reconstructible
+from that registry. That line is not a verification of any URL and must not be read
+as one.
 
-Deliberately not covered: integrity hashes, and entries that record no tarball at
-all (those resolve through whatever registry the install is configured with). See
-docs/TODO.md.
+Deliberately not covered: integrity hashes; which registry a lockfile that records
+no tarball URL was generated from (unknowable from its bytes, and moot while the
+install registry is the one this check resolved); and install-level registry
+overrides that reach pnpm only through the environment or an install flag rather
+than through `.npmrc`. See docs/TODO.md.
 """
 
 from __future__ import annotations
@@ -56,7 +72,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 CANONICAL_REGISTRY_HOST = "registry.npmjs.org"
-DEFAULT_LOCKFILE = Path(__file__).resolve().parents[2] / "pnpm-lock.yaml"
+CANONICAL_REGISTRY = f"https://{CANONICAL_REGISTRY_HOST}/"
+NPMRC_NAME = ".npmrc"
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_LOCKFILE = REPOSITORY_ROOT / "pnpm-lock.yaml"
 
 # A plain (unquoted) YAML scalar may not start with one of these; the lockfile
 # quotes such values, and an unquoted one would be an anchor, an alias, a tag, a
@@ -66,6 +85,10 @@ PLAIN_SCALAR_RESERVED_STARTS = ("&", "*", "!", "%", "@", "`", "|", ">")
 
 class UnusableLockfile(Exception):
     """The lockfile cannot be read as the closed YAML subset pnpm emits."""
+
+
+class UnusableConfiguration(Exception):
+    """The registry the lockfile would be installed from cannot be resolved."""
 
 
 class Mapping:
@@ -477,6 +500,56 @@ def _collect_tarballs(node: object, trail: list[str], found: list[tuple[str, obj
             _collect_tarballs(item, [*trail, f"[{index}]"], found)
 
 
+def _npmrc_registry(text: str) -> str | None:
+    value: str | None = None
+    for line in text.splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith(("#", ";")):
+            continue
+        key, separator, assigned = entry.partition("=")
+        if not separator or key.strip() != "registry":
+            continue
+        assigned = assigned.strip()
+        if len(assigned) >= 2 and assigned[0] == assigned[-1] and assigned[0] in "\"'":
+            assigned = assigned[1:-1]
+        if assigned:
+            value = assigned
+    return value
+
+
+# A workstation mirror in ~/.npmrc or npm_config_registry must not decide a repository's
+# provenance verdict, so only the repository's own .npmrc and this flag are read.
+def resolve_generation_registry(explicit: str | None, repository_root: Path | None = None) -> tuple[str, str]:
+    if explicit is not None:
+        return explicit, "--registry"
+    root = REPOSITORY_ROOT if repository_root is None else repository_root
+    npmrc = root / NPMRC_NAME
+    try:
+        text = npmrc.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return CANONICAL_REGISTRY, f"built-in default ({NPMRC_NAME} absent)"
+    except OSError as error:
+        raise UnusableConfiguration(f"cannot read {npmrc}: {error}") from error
+    except UnicodeDecodeError as error:
+        raise UnusableConfiguration(f"{npmrc} is not UTF-8 text: {error}") from error
+    configured = _npmrc_registry(text)
+    if configured is None:
+        return CANONICAL_REGISTRY, f"built-in default ({NPMRC_NAME} sets no registry)"
+    return configured, str(npmrc)
+
+
+def is_canonical_registry(registry: str) -> bool:
+    try:
+        parts = urlsplit(registry)
+    except ValueError:
+        return False
+    return parts.scheme == "https" and parts.hostname == CANONICAL_REGISTRY_HOST and parts.port is None
+
+
+def _registry_report(registry: str, source: str) -> str:
+    return f"generation registry: {registry} (from {source})"
+
+
 def _parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -485,22 +558,44 @@ def _parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         default=DEFAULT_LOCKFILE,
         help="pnpm lockfile to verify (default: the repository's pnpm-lock.yaml)",
     )
+    parser.add_argument(
+        "--registry",
+        default=None,
+        help="registry the install rebuilds tarball URLs from (default: the repository's .npmrc, else canonical)",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_arguments(argv)
     try:
+        registry, registry_source = resolve_generation_registry(args.registry)
+    except UnusableConfiguration as error:
+        print(f"cannot verify lockfile registry provenance: {error}", file=sys.stderr)
+        return 2
+    report = _registry_report(registry, registry_source)
+    try:
         entries = recorded_tarballs(load_lockfile(args.lockfile))
     except UnusableLockfile as error:
         print(f"cannot verify lockfile registry provenance: {error}", file=sys.stderr)
+        print(report, file=sys.stderr)
         return 2
     if not entries:
+        if is_canonical_registry(registry):
+            print(
+                f"{args.lockfile} records no tarball URL: its registry provenance is unproven by URL, "
+                f"and every entry is reconstructible from the canonical registry {registry}, which "
+                "`pnpm install --frozen-lockfile` rebuilds each tarball URL from"
+            )
+            print(report)
+            return 0
         print(
-            f"cannot verify lockfile registry provenance: {args.lockfile} records no "
-            "tarball URL, so this check cannot testify about its registry provenance",
+            f"cannot verify lockfile registry provenance: {args.lockfile} records no tarball URL and the "
+            f"resolved generation registry is not {CANONICAL_REGISTRY_HOST}, so every recorded entry would "
+            "be rebuilt from a registry this check must not vouch for",
             file=sys.stderr,
         )
+        print(report, file=sys.stderr)
         return 2
     problems = [
         problem for problem in (classify(entry_path, node) for entry_path, node in entries) if problem is not None
@@ -513,11 +608,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         for problem in problems:
             print(f"  {problem}", file=sys.stderr)
+        print(report, file=sys.stderr)
         return 1
     print(
         f"verified every recorded tarball URL in {args.lockfile} sits on "
         f"{CANONICAL_REGISTRY_HOST}: {len(entries)} entries checked"
     )
+    print(report)
     return 0
 
 
