@@ -34,19 +34,24 @@ Decision table
 --------------
 The registry the install rebuilds tarball URLs from is an input of this check, never
 an assumption and never a literal: `--registry <url>` when given, else every registry
-route the install root's own `.npmrc` declares -- the `registry` route, plus each
-`@scope:registry` route, which decides that scope's tarball URLs. When neither
-declares a registry, the zero-tarball row fails closed instead of falling back to
-pnpm's built-in default, which the output names as context only. Routes are read from
-the install root (the lockfile's directory), never from the working directory, never
-from user or host configuration (`~/.npmrc`, `npm_config_registry`,
-`pnpm config get registry`); resolution is deterministic and touches no network. Every
-declared route and the file it came from is printed on every run.
+route declared at the install root by the file the guarded pnpm install itself reads --
+`registry:` in `pnpm-workspace.yaml` for the default route, and each `registries:`
+scope entry for that scope's tarball URLs. Measured on pnpm v12: a project `.npmrc`
+`registry` value is ignored while the workspace file's is consumed, so a `.npmrc`
+found at the install root is scanned only to refuse what it declares off-canonical.
+When nothing declares the default route, the zero-tarball row fails closed instead of
+falling back to pnpm's built-in default, which the output names as context only.
+Routes are read from the install root (the lockfile's directory), never from the
+working directory, never from user or host configuration (`~/.npmrc`,
+`npm_config_registry`, `pnpm config get registry`); resolution is deterministic and
+touches no network. Every declared route and the file it came from is printed on
+every run.
 
 Exit 2, the check cannot testify about this lockfile at all: the lockfile is
 missing, unreadable, empty, outside the parseable subset, its document is not a
-mapping, or it carries no `lockfileVersion`; the install root's `.npmrc` cannot be
-read; or the lockfile records zero `tarball` entries and the install registry is not
+mapping, or it carries no `lockfileVersion`; the install root's `pnpm-workspace.yaml`
+or `.npmrc` cannot be read or fails to parse; or the lockfile records zero `tarball`
+entries and the install registry is not
 established as canonical -- no `registry` route declared, or a declared route whose
 value is not the canonical registry -- so those entries would be rebuilt from a
 registry this check must not vouch for.
@@ -65,10 +70,18 @@ any URL and must not be read as one.
 Testimony boundary, printed whenever the lockfile records no tarball URL:
 "When the lockfile records no tarball URLs, the gate cannot bind any individual package to a tarball URL. It reports the effective install registry only; it does not establish which registry generated the lockfile, verify integrity, or attest to what bytes were fetched."
 
+What the install context has to establish, exactly: the `registry:` route is declared and parseable,
+every `registries:` scope entry and every non-canonical route a repo `.npmrc` declares is canonical,
+and nothing else in either file escapes the binding -- a registry-shaped line without a value, a
+route with an empty value, a `//host/...` setting, or a credential key (`_auth`, `_password`,
+`username`, `email`) is refused by name. Any of those, or a route this check cannot resolve (a named
+`//host/:registry` route, whose set of packages is not knowable here), keeps the zero-tarball row at
+exit 2. An unparseable workspace file is a named exit 2 as well.
+
 Deliberately not covered: integrity hashes; which registry a lockfile that records
 no tarball URL was generated from; and install-level registry overrides that reach
 pnpm only through the environment or an install flag rather than through the install
-root's `.npmrc`. See docs/TODO.md.
+root's `pnpm-workspace.yaml`. See docs/TODO.md.
 """
 
 from __future__ import annotations
@@ -81,7 +94,10 @@ from urllib.parse import urlsplit
 CANONICAL_REGISTRY_HOST = "registry.npmjs.org"
 CANONICAL_REGISTRY = f"https://{CANONICAL_REGISTRY_HOST}/"
 NPMRC_NAME = ".npmrc"
+WORKSPACE_NAME = "pnpm-workspace.yaml"
 REGISTRY_ROUTE = "registry"
+REGISTRIES_KEY = "registries"
+CREDENTIAL_ROUTE_MARKERS = ("_auth", "_password", ":username", ":email")
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_LOCKFILE = REPOSITORY_ROOT / "pnpm-lock.yaml"
 UNPROVEN_TESTIMONY = (
@@ -513,47 +529,113 @@ def _collect_tarballs(node: object, trail: list[str], found: list[tuple[str, obj
             _collect_tarballs(item, [*trail, f"[{index}]"], found)
 
 
-def _npmrc_routes(text: str) -> list[tuple[str, str]]:
+def _npmrc_declarations(text: str) -> tuple[list[tuple[str, str]], list[str]]:
     routes: dict[str, str] = {}
+    refusals: list[str] = []
     for line in text.splitlines():
         entry = line.strip()
         if not entry or entry.startswith(("#", ";")):
             continue
         key, separator, assigned = entry.partition("=")
-        if not separator:
-            continue
         route = key.strip().lower()
-        if route != REGISTRY_ROUTE and not route.endswith(f":{REGISTRY_ROUTE}"):
-            continue
         assigned = assigned.strip()
         if len(assigned) >= 2 and assigned[0] == assigned[-1] and assigned[0] in "\"'":
             assigned = assigned[1:-1]
-        if assigned:
-            routes[route] = assigned
-    return list(routes.items())
+        if not separator:
+            if REGISTRY_ROUTE in route:
+                refusals.append(f"line {entry!r} names a registry route without a value")
+            continue
+        if route == REGISTRY_ROUTE or route.endswith(f":{REGISTRY_ROUTE}"):
+            if not assigned:
+                refusals.append(f"line {entry!r} declares the {route} route with an empty value")
+            elif not route[: -len(f":{REGISTRY_ROUTE}")] or route.startswith("@"):
+                routes[route] = assigned
+            else:
+                refusals.append(f"named route {route} does not resolve to a scope this check can bind")
+            continue
+        if route.startswith("//") or any(marker in route for marker in CREDENTIAL_ROUTE_MARKERS):
+            refusals.append(
+                f"line {entry!r} configures a registry credential or host override this check cannot bind"
+            )
+    return list(routes.items()), refusals
 
 
-# A workstation mirror in ~/.npmrc or npm_config_registry must not decide a repository's
-# provenance verdict, so only the install root's own .npmrc and this flag are read.
-def resolve_install_registries(
-    explicit: str | None, repository_root: Path | None = None
-) -> tuple[list[tuple[str, str]], str]:
-    if explicit is not None:
-        return [(REGISTRY_ROUTE, explicit)], "flag: --registry"
-    root = REPOSITORY_ROOT if repository_root is None else repository_root
+def _workspace_routes(text: str) -> tuple[list[tuple[str, str]], list[str]]:
+    try:
+        documents = parse_documents(text)
+    except UnusableLockfile as error:
+        raise UnusableConfiguration(f"{WORKSPACE_NAME} is outside the parseable subset: {error}") from error
+    document = documents[0] if documents else None
+    if not isinstance(document, Mapping):
+        raise UnusableConfiguration(f"{WORKSPACE_NAME} is not a mapping")
+    routes: list[tuple[str, str]] = []
+    refusals: list[str] = []
+    declared = document.entries.get(REGISTRY_ROUTE)
+    if declared is not None:
+        if isinstance(declared, Scalar) and declared.value.strip():
+            routes.append((REGISTRY_ROUTE, declared.value.strip()))
+        else:
+            refusals.append(f"{WORKSPACE_NAME} declares the {REGISTRY_ROUTE} route without a usable value")
+    scoped = document.entries.get(REGISTRIES_KEY)
+    if scoped is not None and not isinstance(scoped, Mapping):
+        refusals.append(f"{WORKSPACE_NAME} {REGISTRIES_KEY} is not a mapping of scope to registry")
+    elif isinstance(scoped, Mapping):
+        for scope, value in scoped.entries.items():
+            if isinstance(value, Scalar) and value.value.strip():
+                routes.append((f"{scope}:{REGISTRY_ROUTE}", value.value.strip()))
+            else:
+                refusals.append(f"{WORKSPACE_NAME} {REGISTRIES_KEY}.{scope} declares no usable registry")
+    return routes, refusals
+
+
+def _npmrc_refusals(root: Path) -> list[str]:
+    """pnpm v12 does not consume a project `.npmrc` for the registry, so its routes only ever refuse."""
+
     npmrc = root / NPMRC_NAME
     try:
         text = npmrc.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return [], f"no declaration: {NPMRC_NAME} absent at {root}; not an input: {CANONICAL_REGISTRY}"
+        return []
     except OSError as error:
         raise UnusableConfiguration(f"cannot read {npmrc}: {error}") from error
     except UnicodeDecodeError as error:
         raise UnusableConfiguration(f"{npmrc} is not UTF-8 text: {error}") from error
-    routes = _npmrc_routes(text)
-    if not routes:
-        return [], f"no declaration: {npmrc} declares no {REGISTRY_ROUTE} route; not an input: {CANONICAL_REGISTRY}"
-    return routes, f"repo .npmrc: {npmrc}"
+    routes, refusals = _npmrc_declarations(text)
+    named = [f"{NPMRC_NAME}: {refusal}" for refusal in refusals]
+    for route, value in routes:
+        if not is_canonical_registry(value):
+            named.append(f"{NPMRC_NAME}: {route}={value} is not {CANONICAL_REGISTRY_HOST}")
+    return named
+
+
+# pnpm v12 reads the registry from the workspace file at the install root (measured: a project
+# .npmrc value is ignored, `registry:`/`registries:` in pnpm-workspace.yaml are consumed).
+def resolve_install_registries(
+    explicit: str | None, repository_root: Path | None = None
+) -> tuple[list[tuple[str, str]], str, list[str]]:
+    if explicit is not None:
+        return [(REGISTRY_ROUTE, explicit)], "flag: --registry", []
+    root = REPOSITORY_ROOT if repository_root is None else repository_root
+    workspace = root / WORKSPACE_NAME
+    try:
+        text = workspace.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        routes, refusals = [], []
+        source = f"no declaration: {WORKSPACE_NAME} absent at {root}; not an input: {CANONICAL_REGISTRY}"
+    except OSError as error:
+        raise UnusableConfiguration(f"cannot read {workspace}: {error}") from error
+    except UnicodeDecodeError as error:
+        raise UnusableConfiguration(f"{workspace} is not UTF-8 text: {error}") from error
+    else:
+        routes, refusals = _workspace_routes(text)
+        if routes:
+            source = f"repo {WORKSPACE_NAME}: {workspace}"
+        else:
+            source = (
+                f"no declaration: {workspace} declares no {REGISTRY_ROUTE} route; "
+                f"not an input: {CANONICAL_REGISTRY}"
+            )
+    return routes, source, [*refusals, *_npmrc_refusals(root)]
 
 
 def is_canonical_registry(registry: str) -> bool:
@@ -570,10 +652,10 @@ def _registry_reports(routes: list[tuple[str, str]], source: str) -> list[str]:
     return [f"install registry: {route}={value} (from {source})" for route, value in routes]
 
 
-def _install_registry_refusals(routes: list[tuple[str, str]]) -> list[str]:
-    refusals = []
+def _install_registry_refusals(routes: list[tuple[str, str]], declaration_refusals: list[str]) -> list[str]:
+    refusals = list(declaration_refusals)
     if not any(route == REGISTRY_ROUTE for route, _ in routes):
-        refusals.append(f"no {REGISTRY_ROUTE} route is declared by --registry or the install root's {NPMRC_NAME}")
+        refusals.append(f"no {REGISTRY_ROUTE} route is declared by --registry or the install root's {WORKSPACE_NAME}")
     for route, value in routes:
         if not is_canonical_registry(value):
             refusals.append(f"{route}={value} is not {CANONICAL_REGISTRY_HOST}")
@@ -591,7 +673,10 @@ def _parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--registry",
         default=None,
-        help="registry route the install rebuilds tarball URLs from (default: the install root's .npmrc routes)",
+        help=(
+            "registry route the install rebuilds tarball URLs from "
+            "(default: the install root's pnpm-workspace.yaml routes)"
+        ),
     )
     return parser.parse_args(argv)
 
@@ -599,7 +684,7 @@ def _parse_arguments(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_arguments(argv)
     try:
-        routes, source = resolve_install_registries(args.registry)
+        routes, source, declaration_refusals = resolve_install_registries(args.registry)
     except UnusableConfiguration as error:
         print(f"cannot verify lockfile registry provenance: {error}", file=sys.stderr)
         return 2
@@ -612,7 +697,7 @@ def main(argv: list[str] | None = None) -> int:
             print(report, file=sys.stderr)
         return 2
     if not entries:
-        refusals = _install_registry_refusals(routes)
+        refusals = _install_registry_refusals(routes, declaration_refusals)
         if refusals:
             print(
                 f"cannot verify lockfile registry provenance: {args.lockfile} records no tarball URL and its "

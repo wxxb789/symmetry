@@ -159,9 +159,14 @@ packages:
     os: [linux]
     libc: [glibc]
 
+  '@radix-ui/react-dialog@1.0.0':
+    resolution: {{integrity: sha512-ddd==}}
+    engines: {{node: '>=18'}}
+
 snapshots:
 
   jscpd@5.4.3: {{}}
+  '@radix-ui/react-dialog@1.0.0': {{}}
 """
 
 NESTED_LOCKFILE = f"""\
@@ -254,9 +259,11 @@ class LockfileTestCase(unittest.TestCase):
         path.write_bytes(text.encode("utf-8"))
         return path
 
-    def repository_root(self, npmrc=None):
+    def repository_root(self, workspace=None, npmrc=None):
         root = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        if workspace is not None:
+            (root / "pnpm-workspace.yaml").write_text(workspace, encoding="utf-8")
         if npmrc is not None:
             (root / ".npmrc").write_text(npmrc, encoding="utf-8")
         return root
@@ -349,9 +356,9 @@ class CheckTests(LockfileTestCase):
         self.assert_failed_closed(result, "records no tarball URL")
         self.assertIn("install registry: registry= (from flag: --registry)", result.stderr)
 
-    def test_a_repository_npmrc_mirror_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
+    def test_a_workspace_registry_mirror_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
-        root = self.repository_root(f"registry={MIRROR_REGISTRY}\n")
+        root = self.repository_root(workspace=f"registry: {MIRROR_REGISTRY}\n")
         with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
             code, out, err = self.run_in_process(["--lockfile", str(path)])
         self.assertEqual(code, 2, err)
@@ -360,67 +367,170 @@ class CheckTests(LockfileTestCase):
         self.assertIn("records no tarball URL", err)
         self.assertIn(f"  registry={MIRROR_REGISTRY} is not {CANONICAL}", err)
         self.assertIn(TESTIMONY, err)
-        self.assertIn(f"install registry: registry={MIRROR_REGISTRY} (from repo .npmrc: {root / '.npmrc'})", err)
+        self.assertIn(
+            f"install registry: registry={MIRROR_REGISTRY} (from repo pnpm-workspace.yaml: "
+            f"{root / 'pnpm-workspace.yaml'})",
+            err,
+        )
 
-    def test_a_repository_npmrc_canonical_registry_is_an_accepted_input_of_the_unproven_row(self):
+    def test_a_workspace_canonical_registry_is_an_accepted_input_of_the_unproven_row(self):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
-        root = self.repository_root(f"registry={CANONICAL_REGISTRY}\n")
+        root = self.repository_root(workspace=f"registry: {CANONICAL_REGISTRY}\n")
         with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
             code, out, err = self.run_in_process(["--lockfile", str(path)])
         self.assertEqual(code, 0, err)
         self.assertEqual(err, "")
         self.assertIn("its registry provenance is unproven by URL", out)
         self.assertIn(TESTIMONY, out)
-        self.assertIn(f"install registry: registry={CANONICAL_REGISTRY} (from repo .npmrc: {root / '.npmrc'})", out)
+        self.assertIn(
+            f"install registry: registry={CANONICAL_REGISTRY} (from repo pnpm-workspace.yaml: "
+            f"{root / 'pnpm-workspace.yaml'})",
+            out,
+        )
 
-    def test_a_scoped_registry_route_that_is_not_canonical_fails_closed(self):
+    def test_a_registry_route_for_a_scope_the_lockfile_uses_fails_closed_when_it_is_not_canonical(self):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
-        root = self.repository_root(f"registry={CANONICAL_REGISTRY}\n@babel:registry={MIRROR_REGISTRY}\n")
+        root = self.repository_root(
+            workspace=f"registry: {CANONICAL_REGISTRY}\nregistries:\n  '@radix-ui': {MIRROR_REGISTRY}\n"
+        )
         with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
             code, out, err = self.run_in_process(["--lockfile", str(path)])
         self.assertEqual(code, 2, err)
         self.assertEqual(out, "")
-        self.assertIn(f"  @babel:registry={MIRROR_REGISTRY} is not {CANONICAL}", err)
+        self.assertIn("@radix-ui/react-dialog@1.0.0", UNPROVEN_LOCKFILE)
+        self.assertIn(f"  @radix-ui:registry={MIRROR_REGISTRY} is not {CANONICAL}", err)
         self.assertNotIn(f"registry={CANONICAL_REGISTRY} is not", err)
         self.assertIn(TESTIMONY, err)
 
-    def test_a_scoped_registry_route_that_is_canonical_passes_the_unproven_row(self):
+    def test_a_canonical_scope_route_passes_the_unproven_row(self):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
-        root = self.repository_root(f"registry={CANONICAL_REGISTRY}\n@babel:registry={CANONICAL_REGISTRY}\n")
+        root = self.repository_root(
+            workspace=f"registry: {CANONICAL_REGISTRY}\nregistries:\n  '@radix-ui': {CANONICAL_REGISTRY}\n"
+        )
         with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
             code, out, err = self.run_in_process(["--lockfile", str(path)])
         self.assertEqual(code, 0, err)
         self.assertEqual(err, "")
-        self.assertIn(f"install registry: registry={CANONICAL_REGISTRY} (from repo .npmrc:", out)
-        self.assertIn(f"install registry: @babel:registry={CANONICAL_REGISTRY} (from repo .npmrc:", out)
+        self.assertIn(f"install registry: registry={CANONICAL_REGISTRY} (from repo pnpm-workspace.yaml:", out)
+        self.assertIn(f"install registry: @radix-ui:registry={CANONICAL_REGISTRY} (from repo pnpm-workspace.yaml:", out)
         self.assertIn(TESTIMONY, out)
 
-    def test_a_scoped_route_without_a_registry_route_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
+    def test_a_scope_route_without_a_registry_route_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
-        root = self.repository_root(f"@babel:registry={CANONICAL_REGISTRY}\n")
+        root = self.repository_root(workspace=f"registries:\n  '@radix-ui': {CANONICAL_REGISTRY}\n")
         with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
             code, out, err = self.run_in_process(["--lockfile", str(path)])
         self.assertEqual(code, 2, err)
         self.assertEqual(out, "")
-        self.assertIn("no registry route is declared by --registry or the install root's .npmrc", err)
+        self.assertIn("no registry route is declared by --registry or the install root's pnpm-workspace.yaml", err)
         self.assertIn(TESTIMONY, err)
 
-    def test_an_install_root_without_an_npmrc_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
+    def test_a_workspace_declaration_without_a_usable_value_fails_closed(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        cases = (
+            ("registry:\n", "pnpm-workspace.yaml declares the registry route without a usable value"),
+            ("registry: {a: b}\n", "pnpm-workspace.yaml declares the registry route without a usable value"),
+            ("registry: nope\nregistries:\n  - '@radix-ui'\n", "pnpm-workspace.yaml registries is not a mapping"),
+            ("registry: nope\nregistries:\n  '@radix-ui': ''\n", "pnpm-workspace.yaml registries.@radix-ui declares no usable registry"),
+        )
+        for workspace, reason in cases:
+            with self.subTest(workspace=workspace):
+                root = self.repository_root(workspace=workspace)
+                with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+                    code, out, err = self.run_in_process(["--lockfile", str(path)])
+                self.assertEqual(code, 2, err)
+                self.assertEqual(out, "")
+                self.assertIn(reason, err)
+                self.assertIn(TESTIMONY, err)
+
+    def test_an_unparseable_workspace_declaration_fails_closed(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        root = self.repository_root(workspace="registry: &anchor\n")
+        with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+            code, out, err = self.run_in_process(["--lockfile", str(path)])
+        self.assertEqual(code, 2, err)
+        self.assertEqual(out, "")
+        self.assertIn("pnpm-workspace.yaml is outside the parseable subset", err)
+
+    def test_a_repository_npmrc_mirror_cannot_help_a_zero_url_lockfile(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        root = self.repository_root(
+            workspace=f"registry: {CANONICAL_REGISTRY}\n", npmrc=f"registry={MIRROR_REGISTRY}\n"
+        )
+        with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+            code, out, err = self.run_in_process(["--lockfile", str(path)])
+        self.assertEqual(code, 2, err)
+        self.assertEqual(out, "")
+        self.assertIn(f"  .npmrc: registry={MIRROR_REGISTRY} is not {CANONICAL}", err)
+        self.assertIn(TESTIMONY, err)
+
+    def test_a_repository_npmrc_alone_cannot_declare_the_install_registry(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        root = self.repository_root(npmrc=f"registry={CANONICAL_REGISTRY}\n")
+        with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+            code, out, err = self.run_in_process(["--lockfile", str(path)])
+        self.assertEqual(code, 2, err)
+        self.assertEqual(out, "")
+        self.assertIn("no registry route is declared by --registry or the install root's pnpm-workspace.yaml", err)
+        self.assertIn(f"pnpm-workspace.yaml absent at {root}", err)
+        self.assertIn(TESTIMONY, err)
+
+    def test_a_registry_credential_or_named_route_in_a_repository_npmrc_fails_closed(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        cases = (
+            (
+                "//registry.npmjs.org/:_authToken=secret",
+                "  .npmrc: line '//registry.npmjs.org/:_authToken=secret' configures a registry credential or host override",
+            ),
+            ("_auth=secret", "  .npmrc: line '_auth=secret' configures a registry credential or host override"),
+            (
+                "@radix-ui:email=ops@example.com",
+                "  .npmrc: line '@radix-ui:email=ops@example.com' configures a registry credential or host override",
+            ),
+            (
+                f"//registry.npmjs.org/:registry={CANONICAL_REGISTRY}",
+                "  .npmrc: named route //registry.npmjs.org/:registry does not resolve to a scope",
+            ),
+        )
+        for line, expected in cases:
+            with self.subTest(line=line):
+                root = self.repository_root(
+                    workspace=f"registry: {CANONICAL_REGISTRY}\n", npmrc=f"{line}\n"
+                )
+                with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+                    code, out, err = self.run_in_process(["--lockfile", str(path)])
+                self.assertEqual(code, 2, err)
+                self.assertEqual(out, "")
+                self.assertIn(expected, err)
+                self.assertIn(TESTIMONY, err)
+
+    def test_an_empty_workspace_file_fails_closed(self):
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        for workspace in ("", "# only comments\n"):
+            with self.subTest(workspace=workspace):
+                root = self.repository_root(workspace=workspace)
+                with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+                    code, out, err = self.run_in_process(["--lockfile", str(path)])
+                self.assertEqual(code, 2, err)
+                self.assertEqual(out, "")
+                self.assertIn("pnpm-workspace.yaml is outside the parseable subset", err)
+
+    def test_an_install_root_without_a_workspace_file_fails_closed_for_a_lockfile_without_any_tarball_entry(self):
         path = self.write_lockfile(UNPROVEN_LOCKFILE)
         root = self.repository_root()
         with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
             code, out, err = self.run_in_process(["--lockfile", str(path)])
         self.assertEqual(code, 2, err)
         self.assertEqual(out, "")
-        self.assertIn("no registry route is declared by --registry or the install root's .npmrc", err)
+        self.assertIn("no registry route is declared by --registry or the install root's pnpm-workspace.yaml", err)
         self.assertIn(TESTIMONY, err)
         self.assertIn(
-            f"install registry: none declared (from no declaration: .npmrc absent at {root}; not an input: "
+            f"install registry: none declared (from no declaration: pnpm-workspace.yaml absent at {root}; not an input: "
             f"{CANONICAL_REGISTRY})",
             err,
         )
 
-    def test_an_install_root_without_an_npmrc_leaves_a_recorded_url_lockfile_green(self):
+    def test_an_install_root_without_a_workspace_file_leaves_a_recorded_url_lockfile_green(self):
         path = self.write_lockfile(CANONICAL_LOCKFILE)
         root = self.repository_root()
         with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
@@ -428,23 +538,20 @@ class CheckTests(LockfileTestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(err, "")
         self.assertIn(f"verified every recorded tarball URL in {path} sits on {CANONICAL}: 2 entries checked", out)
-        self.assertIn("install registry: none declared (from no declaration: .npmrc absent at", out)
+        self.assertIn("install registry: none declared (from no declaration: pnpm-workspace.yaml absent at", out)
         self.assertNotIn(TESTIMONY, out)
 
-    def test_the_shipped_npmrc_declares_the_canonical_registry_for_the_default_invocation(self):
-        shipped = CHECK.REPOSITORY_ROOT / ".npmrc"
-        declared = shipped.read_text(encoding="utf-8")
-        self.assertIn(SHIPPED_NPMRC, declared)
-        self.assertEqual(CHECK._npmrc_routes(declared), [("registry", CANONICAL_REGISTRY)], shipped)
-        path = self.write_lockfile(UNPROVEN_LOCKFILE)
-        result = citest.run_gate(SCRIPT, "--lockfile", str(path))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, "")
-        self.assertIn(f"reconstructible from the install registry registry={CANONICAL_REGISTRY}", result.stdout)
-        self.assertIn(TESTIMONY, result.stdout)
-        self.assertIn(
-            f"install registry: registry={CANONICAL_REGISTRY} (from repo .npmrc: {shipped})", result.stdout
-        )
+    def test_an_unreadable_workspace_file_fails_closed_for_any_lockfile(self):
+        root = self.repository_root()
+        (root / "pnpm-workspace.yaml").mkdir()
+        for name, text in (("canonical", CANONICAL_LOCKFILE), ("unproven", UNPROVEN_LOCKFILE)):
+            with self.subTest(lockfile=name):
+                path = self.write_lockfile(text)
+                with mock.patch.object(CHECK, "REPOSITORY_ROOT", root):
+                    code, out, err = self.run_in_process(["--lockfile", str(path)])
+                self.assertEqual(code, 2, err)
+                self.assertEqual(out, "")
+                self.assertIn("cannot read", err)
 
     def test_an_unreadable_repository_npmrc_fails_closed_for_any_lockfile(self):
         root = self.repository_root()
@@ -656,63 +763,112 @@ class DifferentialTests(unittest.TestCase):
 
 
 class RegistryResolutionTests(LockfileTestCase):
-    def test_the_explicit_flag_wins_over_the_repository_npmrc(self):
-        root = self.repository_root(f"registry={MIRROR_REGISTRY}\n")
+    def test_the_explicit_flag_wins_over_the_workspace_file(self):
+        root = self.repository_root(workspace=f"registry: {MIRROR_REGISTRY}\n")
         self.assertEqual(
             CHECK.resolve_install_registries(CANONICAL_REGISTRY, root),
-            ([("registry", CANONICAL_REGISTRY)], "flag: --registry"),
+            ([("registry", CANONICAL_REGISTRY)], "flag: --registry", []),
         )
 
     def test_a_blank_explicit_flag_is_read_as_given(self):
-        root = self.repository_root(f"registry={MIRROR_REGISTRY}\n")
-        self.assertEqual(CHECK.resolve_install_registries("", root), ([("registry", "")], "flag: --registry"))
+        root = self.repository_root(workspace=f"registry: {MIRROR_REGISTRY}\n")
+        self.assertEqual(CHECK.resolve_install_registries("", root), ([("registry", "")], "flag: --registry", []))
 
-    def test_the_repository_npmrc_supplies_every_route_and_names_its_path(self):
-        root = self.repository_root(f"# registry={MIRROR_REGISTRY}\nregistry = \"{MIRROR_REGISTRY}\"\n")
+    def test_the_workspace_file_supplies_every_route_and_names_its_path(self):
+        root = self.repository_root(workspace=f"# comment\npackages:\n  - \".\"\nregistry: {MIRROR_REGISTRY}\n")
         self.assertEqual(
             CHECK.resolve_install_registries(None, root),
-            ([("registry", MIRROR_REGISTRY)], f"repo .npmrc: {root / '.npmrc'}"),
+            ([("registry", MIRROR_REGISTRY)], f"repo pnpm-workspace.yaml: {root / 'pnpm-workspace.yaml'}", []),
         )
 
-    def test_the_repository_npmrc_scoped_routes_are_read_in_document_order(self):
+    def test_the_workspace_scoped_routes_are_read_in_document_order(self):
         root = self.repository_root(
-            f"registry={MIRROR_REGISTRY}\n@babel:registry={CANONICAL_REGISTRY}\n//other.example/:_authToken=secret\n"
+            workspace=f"registry: {MIRROR_REGISTRY}\nregistries:\n  '@radix-ui': {CANONICAL_REGISTRY}\n"
         )
         self.assertEqual(
             CHECK.resolve_install_registries(None, root),
-            ([("registry", MIRROR_REGISTRY), ("@babel:registry", CANONICAL_REGISTRY)], f"repo .npmrc: {root / '.npmrc'}"),
+            (
+                [("registry", MIRROR_REGISTRY), ("@radix-ui:registry", CANONICAL_REGISTRY)],
+                f"repo pnpm-workspace.yaml: {root / 'pnpm-workspace.yaml'}",
+                [],
+            ),
         )
 
-    def test_the_last_assignment_of_a_route_in_the_repository_npmrc_wins(self):
+    def test_a_repository_npmrc_route_only_ever_refuses(self):
         root = self.repository_root(
-            f"registry={MIRROR_REGISTRY}\nregistry={CANONICAL_REGISTRY}\nRegistry={MIRROR_REGISTRY}\n"
+            workspace=f"registry: {CANONICAL_REGISTRY}\n",
+            npmrc=f"registry={MIRROR_REGISTRY}\n@radix-ui:registry={MIRROR_REGISTRY}\n",
         )
         self.assertEqual(
             CHECK.resolve_install_registries(None, root),
-            ([("registry", MIRROR_REGISTRY)], f"repo .npmrc: {root / '.npmrc'}"),
+            (
+                [("registry", CANONICAL_REGISTRY)],
+                f"repo pnpm-workspace.yaml: {root / 'pnpm-workspace.yaml'}",
+                [
+                    f".npmrc: registry={MIRROR_REGISTRY} is not {CANONICAL}",
+                    f".npmrc: @radix-ui:registry={MIRROR_REGISTRY} is not {CANONICAL}",
+                ],
+            ),
         )
+
+    def test_a_route_duplicated_in_the_workspace_file_fails_closed(self):
+        root = self.repository_root(workspace=f"registry: {MIRROR_REGISTRY}\nregistry: {CANONICAL_REGISTRY}\n")
+        with self.assertRaises(CHECK.UnusableConfiguration) as refused:
+            CHECK.resolve_install_registries(None, root)
+        self.assertIn("repeats inside one mapping", str(refused.exception))
+
+    def test_an_unreadable_workspace_file_is_refused(self):
+        root = self.repository_root()
+        (root / "pnpm-workspace.yaml").mkdir()
+        with self.assertRaises(CHECK.UnusableConfiguration) as refused:
+            CHECK.resolve_install_registries(None, root)
+        self.assertIn("cannot read", str(refused.exception))
+
+    def test_an_unreadable_repository_npmrc_is_refused(self):
+        root = self.repository_root(workspace=f"registry: {CANONICAL_REGISTRY}\n")
+        (root / ".npmrc").mkdir()
+        with self.assertRaises(CHECK.UnusableConfiguration) as refused:
+            CHECK.resolve_install_registries(None, root)
+        self.assertIn("cannot read", str(refused.exception))
+
+    def test_an_unusable_workspace_file_is_refused(self):
+        for workspace, reason in (
+            ("registry: &anchor\n", "outside the parseable subset"),
+            ("- packages\n", "is not a mapping"),
+        ):
+            with self.subTest(workspace=workspace):
+                root = self.repository_root(workspace=workspace)
+                with self.assertRaises(CHECK.UnusableConfiguration) as refused:
+                    CHECK.resolve_install_registries(None, root)
+                self.assertIn(reason, str(refused.exception))
 
     def test_no_declaration_is_no_input_and_names_the_built_in_default_as_context_only(self):
-        for npmrc in (None, "# only comments\n", "registry=\n", "strict-ssl=false\n"):
-            with self.subTest(npmrc=npmrc):
-                routes, source = CHECK.resolve_install_registries(None, self.repository_root(npmrc))
+        cases = (
+            (None, []),
+            ("packages:\n  - \".\"\n", []),
+            ("registry:\n", ["pnpm-workspace.yaml declares the registry route without a usable value"]),
+        )
+        for workspace, expected in cases:
+            with self.subTest(workspace=workspace):
+                routes, source, refusals = CHECK.resolve_install_registries(None, self.repository_root(workspace))
                 self.assertEqual(routes, [])
                 self.assertIn("no declaration", source)
                 self.assertIn(f"not an input: {CANONICAL_REGISTRY}", source)
+                self.assertEqual(refusals, expected)
 
     def test_install_registry_refusals_cover_a_missing_default_route_and_a_non_canonical_route(self):
         self.assertEqual(
-            CHECK._install_registry_refusals([]),
-            ["no registry route is declared by --registry or the install root's .npmrc"],
+            CHECK._install_registry_refusals([], []),
+            ["no registry route is declared by --registry or the install root's pnpm-workspace.yaml"],
         )
-        self.assertEqual(CHECK._install_registry_refusals([("registry", CANONICAL_REGISTRY)]), [])
+        self.assertEqual(CHECK._install_registry_refusals([("registry", CANONICAL_REGISTRY)], []), [])
         self.assertEqual(
-            CHECK._install_registry_refusals([("registry", CANONICAL_REGISTRY), ("@babel:registry", MIRROR_REGISTRY)]),
-            [f"@babel:registry={MIRROR_REGISTRY} is not {CANONICAL}"],
+            CHECK._install_registry_refusals([("registry", CANONICAL_REGISTRY), ("@radix-ui:registry", MIRROR_REGISTRY)], []),
+            [f"@radix-ui:registry={MIRROR_REGISTRY} is not {CANONICAL}"],
         )
         self.assertEqual(
-            CHECK._install_registry_refusals([("@babel:registry", CANONICAL_REGISTRY)]),
-            ["no registry route is declared by --registry or the install root's .npmrc"],
+            CHECK._install_registry_refusals([("registry", CANONICAL_REGISTRY)], ["declared refusal"]),
+            ["declared refusal"],
         )
 
     def test_canonicality_requires_https_the_canonical_host_and_no_port(self):
@@ -725,6 +881,42 @@ class RegistryResolutionTests(LockfileTestCase):
         self.assertFalse(CHECK.is_canonical_registry(""))
 
 
+class ImageInstallTests(LockfileTestCase):
+    def test_the_shipped_workspace_file_declares_the_canonical_registry_for_the_default_invocation(self):
+        shipped = CHECK.REPOSITORY_ROOT / "pnpm-workspace.yaml"
+        declared = shipped.read_text(encoding="utf-8")
+        self.assertIn(f"registry: {CANONICAL_REGISTRY}", declared)
+        self.assertEqual(CHECK._workspace_routes(declared), ([("registry", CANONICAL_REGISTRY)], []), shipped)
+        path = self.write_lockfile(UNPROVEN_LOCKFILE)
+        result = citest.run_gate(SCRIPT, "--lockfile", str(path))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertIn(f"reconstructible from the install registry registry={CANONICAL_REGISTRY}", result.stdout)
+        self.assertIn(TESTIMONY, result.stdout)
+        self.assertIn(
+            f"install registry: registry={CANONICAL_REGISTRY} (from repo pnpm-workspace.yaml: {shipped})",
+            result.stdout,
+        )
+
+    def test_the_image_install_reads_the_committed_registry_declaration(self):
+        root = CHECK.REPOSITORY_ROOT
+        directive = (root / "docker" / "control.Dockerfile").read_text(encoding="utf-8").splitlines()
+        workdir = next(n for n, line in enumerate(directive) if line.strip() == "WORKDIR /workspace")
+        copies = [
+            n
+            for n, line in enumerate(directive)
+            if line.startswith("COPY ")
+            and "pnpm-workspace.yaml" in line.split()
+            and ".npmrc" in line.split()
+        ]
+        install = next(n for n, line in enumerate(directive) if line.strip() == "RUN pnpm install --frozen-lockfile")
+        self.assertEqual(len(copies), 1, directive)
+        self.assertLess(workdir, copies[0])
+        self.assertLess(copies[0], install)
+        declaration = (root / "pnpm-workspace.yaml").read_text(encoding="utf-8")
+        self.assertEqual(CHECK._workspace_routes(declaration)[0], [("registry", CANONICAL_REGISTRY)])
+
+
 class RepositoryIndependenceTests(unittest.TestCase):
     def test_the_suite_reads_no_repository_lockfile(self):
         name = pathlib.Path(__file__).name
@@ -734,12 +926,16 @@ class RepositoryIndependenceTests(unittest.TestCase):
             for sibling in ("check-lockfile-registry.py", "citest.py", name):
                 shutil.copy2(pathlib.Path(__file__).with_name(sibling), ci / sibling)
             # The shipped registry declaration travels with the copy, so only the lockfile is poison.
-            shutil.copy2(pathlib.Path(__file__).parents[2] / ".npmrc", pathlib.Path(directory, ".npmrc"))
+            root = pathlib.Path(__file__).parents[2]
+            for shipped in (".npmrc", "pnpm-workspace.yaml"):
+                shutil.copy2(root / shipped, pathlib.Path(directory, shipped))
+            (pathlib.Path(directory) / "docker").mkdir()
+            shutil.copy2(root / "docker" / "control.Dockerfile", pathlib.Path(directory, "docker", "control.Dockerfile"))
             # A repository lockfile no test may read: outside the parseable subset, so any read refuses.
             pathlib.Path(directory, "pnpm-lock.yaml").write_text("packages: &poison\n", encoding="utf-8")
             result = subprocess.run(
                 [sys.executable, str(ci / name), "CheckTests", "ReaderTests", "DifferentialTests",
-                 "RegistryResolutionTests"],
+                 "RegistryResolutionTests", "ImageInstallTests"],
                 capture_output=True,
                 text=True,
                 check=False,
