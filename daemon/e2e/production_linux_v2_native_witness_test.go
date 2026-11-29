@@ -964,6 +964,27 @@ func TestProductionLinuxV2HookMarkerReaderRejectsHostileEntries(t *testing.T) {
 	if !filepath.IsAbs(markerRoot) || filepath.Clean(markerRoot) != markerRoot || !linuxV2PathWithin(markerRoot, "/opt/symmetry-owner-test") {
 		t.Fatalf("%s must name a canonical A-owned/B-writable root below the fixture", linuxV2NativeHookMarkerRootEnvironment)
 	}
+	t.Run("release-marker-inherits-directory-gid", func(t *testing.T) {
+		fixture := linuxV2NativeFixture{owner: owner, markerDir: filepath.Join(markerRoot, "release-marker")}
+		const name = "post-commit-child.release"
+		if err := linuxV2WriteBHookReleaseMarker(fixture, name); err != nil {
+			t.Fatalf("write release marker as fixed A: %v", err)
+		}
+		path := filepath.Join(fixture.markerDir, name)
+		t.Cleanup(func() {
+			if err := os.Remove(path); err != nil {
+				t.Errorf("remove release marker: %v", err)
+			}
+		})
+		var stat unix.Stat_t
+		if err := unix.Lstat(path, &stat); err != nil {
+			t.Fatalf("stat release marker: %v", err)
+		}
+		t.Logf("release marker (uid:gid:mode:nlink:size) observed=%d:%d:%04o:%d:%d", stat.Uid, stat.Gid, stat.Mode&0o7777, stat.Nlink, stat.Size)
+		if stat.Uid != owner.AUID || stat.Gid != owner.BGID || stat.Mode != unix.S_IFREG|0o600 || stat.Nlink != 1 || stat.Size != int64(len("release\n")) {
+			t.Fatalf("release marker must be an A:B 0600 regular file with one link and the exact release size")
+		}
+	})
 	for _, kind := range []string{"symlink", "fifo", "oversized"} {
 		kind := kind
 		t.Run(kind, func(t *testing.T) {
@@ -1304,6 +1325,7 @@ type linuxV2OwnerWitnessResponse struct {
 	Stop                   *linuxV2OwnerWitnessStop           `json:"stop,omitempty"`
 	Release                *linuxV2OwnerWitnessRelease        `json:"release,omitempty"`
 	ProviderAction         *linuxV2OwnerWitnessProviderAction `json:"provider_action,omitempty"`
+	PiTurns                *pi.TurnCounts                     `json:"pi_turns,omitempty"`
 	Health                 *linuxV2OwnerWitnessHealth         `json:"health,omitempty"`
 	DetachedChild          *linuxV2OwnerWitnessDetachedChild  `json:"detached_child,omitempty"`
 	NativeBinary           string                             `json:"native_binary,omitempty"`
@@ -3053,7 +3075,18 @@ func linuxV2ReadBHookMarker(fixture linuxV2NativeFixture, name string) ([]byte, 
 	return contents, stat, true, nil
 }
 
-func linuxV2WriteBHookReleaseMarker(fixture linuxV2NativeFixture, name string) error {
+func linuxV2WriteBHookReleaseMarker(fixture linuxV2NativeFixture, name string) (resultErr error) {
+	var observed *syscall.Stat_t
+	defer func() {
+		if resultErr == nil {
+			return
+		}
+		tuple := "?:?:?:?:?"
+		if observed != nil {
+			tuple = fmt.Sprintf("%d:%d:%04o:%d:%d", observed.Uid, observed.Gid, observed.Mode&0o7777, observed.Nlink, observed.Size)
+		}
+		resultErr = fmt.Errorf("%w (uid:gid:mode:nlink:size observed=%s expected=%d:%d:0600:1:0)", resultErr, tuple, fixture.owner.AUID, fixture.owner.BGID)
+	}()
 	if name != "post-commit-child.release" {
 		return errors.New("native hook release marker basename is not fixed")
 	}
@@ -3082,7 +3115,8 @@ func linuxV2WriteBHookReleaseMarker(fixture linuxV2NativeFixture, name string) e
 		return fmt.Errorf("stat native hook release marker: %w", err)
 	}
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || stat.Uid != fixture.owner.AUID || stat.Gid != fixture.owner.AGID ||
+	observed = stat
+	if !ok || !info.Mode().IsRegular() || stat.Uid != fixture.owner.AUID || stat.Gid != fixture.owner.BGID ||
 		stat.Nlink != 1 || stat.Mode&0o7777 != 0o600 || info.Size() != 0 {
 		_ = file.Close()
 		return errors.New("native hook release marker has unsafe owner, link count, mode, or initial size")
