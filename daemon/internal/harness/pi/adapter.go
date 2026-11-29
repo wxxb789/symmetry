@@ -574,6 +574,12 @@ func (session *nativeSession) ProcessDetails() (int, string) {
 	return session.forwarder.Details()
 }
 
+func (session *nativeSession) TurnCounts() TurnCounts {
+	session.mutex.Lock()
+	defer session.mutex.Unlock()
+	return session.validator.turns
+}
+
 // LinuxV2LiveOwnerStatus forwards the exact native process's bounded,
 // read-only helper observation without exposing process or helper handles.
 // It is intentionally optional and unsupported for legacy process owners.

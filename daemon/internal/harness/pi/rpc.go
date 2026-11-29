@@ -574,6 +574,11 @@ type NativeCompletion struct {
 	AgentEndMessages json.RawMessage
 }
 
+type TurnCounts struct {
+	Started   uint64 `json:"started"`
+	Completed uint64 `json:"completed"`
+}
+
 type lifecycleState uint8
 
 const (
@@ -597,6 +602,7 @@ type Validator struct {
 	agentEnded       bool
 	lastWillRetry    bool
 	settled          bool
+	turns            TurnCounts
 	currentAssistant json.RawMessage
 	finalAssistant   json.RawMessage
 	agentEndMessages json.RawMessage
@@ -746,6 +752,10 @@ func (validator *Validator) observeEvent(event Event) error {
 		validator.lastWillRetry = event.WillRetry
 		validator.agentEndMessages = append(json.RawMessage(nil), event.AgentEndMessages...)
 		validator.finalAssistant = append(json.RawMessage(nil), validator.currentAssistant...)
+	case EventTurnStart:
+		validator.turns.Started++
+	case EventTurnEnd:
+		validator.turns.Completed++
 	case EventMessageEnd:
 		if validator.lifecycle != lifecycleRunning {
 			return validator.fail(fmt.Errorf("%w: message_end outside an active agent run", ErrUnexpectedAgentEvent))
