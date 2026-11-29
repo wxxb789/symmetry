@@ -32,29 +32,24 @@ repeats inside one mapping, a line that carries no `key: value` separator — ra
 
 Decision table
 --------------
-The registry the install rebuilds tarball URLs from is an input of this check, never
-an assumption and never a literal: `--registry <url>` when given, else every registry
-route declared at the install root by the file the guarded pnpm install itself reads --
-`registry:` in `pnpm-workspace.yaml` for the default route, and each `registries:`
-scope entry for that scope's tarball URLs. Measured on pnpm v12: a project `.npmrc`
-`registry` value is ignored while the workspace file's is consumed, so a `.npmrc`
-found at the install root is scanned only to refuse what it declares off-canonical.
-When nothing declares the default route, the zero-tarball row fails closed instead of
-falling back to pnpm's built-in default, which the output names as context only.
-Routes are read from the install root (the lockfile's directory), never from the
-working directory, never from user or host configuration (`~/.npmrc`,
-`npm_config_registry`, `pnpm config get registry`); resolution is deterministic and
-touches no network. Every declared route and the file it came from is printed on
-every run.
+Read `registry:` and individual `registries:` scopes from `pnpm-workspace.yaml`.
+For each route absent there, consider `registry=` or `@scope:registry=` in `.npmrc`.
+An unusable or unsupported workspace declaration does not license fallback. The
+gate-only `--registry <url>` replaces the entire declaration set, bypassing both
+file reads even when blank. It does not describe pnpm install-flag precedence.
+Both files are read at the install root determined from this script, independent
+of cwd and `--lockfile`. User settings, the environment, pnpm and the network are
+not inputs. The built-in default is context only. Each resolved route is reported
+with the input that supplied it.
 
 Exit 2, the check cannot testify about this lockfile at all: the lockfile is
 missing, unreadable, empty, outside the parseable subset, its document is not a
 mapping, or it carries no `lockfileVersion`; the install root's `pnpm-workspace.yaml`
 or `.npmrc` cannot be read or fails to parse; or the lockfile records zero `tarball`
-entries and the install registry is not
-established as canonical -- no `registry` route declared, or a declared route whose
-value is not the canonical registry -- so those entries would be rebuilt from a
-registry this check must not vouch for.
+entries and the registry cannot be established as canonical. On that arm, require
+an explicit canonical default and canonical scopes, and refuse different parsed
+values for the same route across files or within `.npmrc`. Equal parsed values
+are not conflicts. Workspace duplicate keys are parse failures on either arm.
 
 Exit 1, the lockfile violates the policy: a recorded tarball URL is not on the
 canonical registry host, or is not a non-empty string, or carries no host, or is
@@ -67,21 +62,19 @@ saying the provenance is unproven by URL and naming the routes every entry would
 rebuilt from, followed by the testimony boundary. That line is not a verification of
 any URL and must not be read as one.
 
-Testimony boundary, printed whenever the lockfile records no tarball URL:
+Testimony boundary, printed on the zero-URL decision after successful preflight:
 "When the lockfile records no tarball URLs, the gate cannot bind any individual package to a tarball URL. It reports the effective install registry only; it does not establish which registry generated the lockfile, verify integrity, or attest to what bytes were fetched."
 
-What the install context has to establish, exactly: the `registry:` route is declared and parseable,
-every `registries:` scope entry and every non-canonical route a repo `.npmrc` declares is canonical,
-and nothing else in either file escapes the binding -- a registry-shaped line without a value, a
-route with an empty value, a `//host/...` setting, or a credential key (`_auth`, `_password`,
-`username`, `email`) is refused by name. Any of those, or a route this check cannot resolve (a named
-`//host/:registry` route, whose set of packages is not knowable here), keeps the zero-tarball row at
-exit 2. An unparseable workspace file is a named exit 2 as well.
+On the zero-tarball arm, refuse unusable declarations, unsupported workspace
+route keys, and unbound `.npmrc` overrides by name, including host and credential
+settings (`_auth`, `_password`, `username`, `email`). Validate every declared scope,
+not just scopes present in the lockfile. These declaration-policy refusals do not
+change the verdict for a usable lockfile with recorded tarball URLs.
 
 Deliberately not covered: integrity hashes; which registry a lockfile that records
 no tarball URL was generated from; and install-level registry overrides that reach
 pnpm only through the environment or an install flag rather than through the install
-root's `pnpm-workspace.yaml`. See docs/TODO.md.
+root's declaration files. See docs/TODO.md.
 """
 
 from __future__ import annotations
@@ -89,6 +82,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Literal, NamedTuple
 from urllib.parse import urlsplit
 
 CANONICAL_REGISTRY_HOST = "registry.npmjs.org"
@@ -110,6 +104,7 @@ UNPROVEN_TESTIMONY = (
 # quotes such values, and an unquoted one would be an anchor, an alias, a tag, a
 # directive or a block scalar rather than the scalar it looks like.
 PLAIN_SCALAR_RESERVED_STARTS = ("&", "*", "!", "%", "@", "`", "|", ">")
+_WorkspaceLevel = Literal["root", "scopes"]
 
 
 class UnusableLockfile(Exception):
@@ -126,8 +121,16 @@ class Mapping:
     def __init__(self, line_number: int) -> None:
         self.line_number = line_number
         self.entries: dict[str, object] = {}
+        self.unsupported_keys: dict[str, None] | None = None
 
-    def add(self, key: str, value: object, line_number: int) -> None:
+    def add(self, key: str, value: object, line_number: int, *, unsupported: bool = False) -> None:
+        if unsupported:
+            if self.unsupported_keys is None:
+                self.unsupported_keys = {}
+            if key in self.unsupported_keys:
+                raise UnusableLockfile(f"line {line_number}: key {key!r} repeats inside one mapping")
+            self.unsupported_keys[key] = None
+            return
         if key in self.entries:
             raise UnusableLockfile(f"line {line_number}: key {key!r} repeats inside one mapping")
         self.entries[key] = value
@@ -182,10 +185,49 @@ def _strip_trailing_comment(text: str) -> str:
     return text
 
 
-def _body(text: str) -> str:
+def _strip_workspace_comment(text: str) -> str:
+    quote = ""
+    escaped = False
+    at_token_start = True
+    flow_depth = 0
+    for position, character in enumerate(text):
+        following = text[position + 1 : position + 2]
+        if quote:
+            if escaped:
+                escaped = False
+            elif quote == '"' and character == "\\":
+                escaped = True
+            elif quote == "'" and character == following == "'":
+                escaped = True
+            elif character == quote:
+                quote = ""
+            continue
+        if character == "#" and (position == 0 or text[position - 1] in " \t"):
+            return text[:position]
+        if character in " \t":
+            continue
+        if at_token_start and character in "'\"":
+            quote = character
+        elif at_token_start and character in "[{":
+            flow_depth += 1
+            continue
+        elif flow_depth and character in "]}":
+            flow_depth -= 1
+        elif flow_depth and character == ",":
+            at_token_start = True
+            continue
+        elif character == ":" and (following in " \t,}" or (position and text[position - 1] in "'\"")):
+            at_token_start = True
+            continue
+        at_token_start = False
+    return text
+
+
+def _body(text: str, *, workspace_keys: bool = False) -> str:
     """The line's content without its indentation."""
 
-    return _strip_trailing_comment(text).lstrip(" ").rstrip()
+    content = _strip_workspace_comment(text) if workspace_keys else _strip_trailing_comment(text)
+    return content.lstrip(" ").rstrip()
 
 
 def _is_sequence_entry(content: str) -> bool:
@@ -214,13 +256,17 @@ def _split_documents(text: str) -> list[list[tuple[int, str]]]:
 def parse_documents(text: str) -> list[Mapping]:
     """Parse a YAML stream into one mapping per document."""
 
+    return _parse_documents(text)
+
+
+def _parse_documents(text: str, workspace_level: _WorkspaceLevel | None = None) -> list[Mapping]:
     documents: list[Mapping] = []
     for lines in _split_documents(text):
         content_lines = [(number, line) for number, line in lines if _body(line)]
         if not content_lines:
             continue
         reader = _Reader(content_lines)
-        node = _parse_block(reader, _indent(content_lines[0][1]))
+        node = _parse_block(reader, _indent(content_lines[0][1]), workspace_level)
         if reader.peek() is not None:
             number, line = reader.peek()
             raise UnusableLockfile(f"line {number}: trailing content: {line.strip()!r}")
@@ -232,15 +278,17 @@ def parse_documents(text: str) -> list[Mapping]:
     return documents
 
 
-def _parse_block(reader: _Reader, indent: int) -> object:
+def _parse_block(reader: _Reader, indent: int, workspace_level: _WorkspaceLevel | None = None) -> object:
     line = reader.peek()
     assert line is not None
     if _is_sequence_entry(_body(line[1])):
         return _parse_sequence(reader, indent)
-    return _parse_mapping(reader, indent)
+    if workspace_level == "root" and line[1].lstrip(" ").startswith("{"):
+        raise UnusableLockfile(f"line {line[0]}: workspace document must be a block mapping")
+    return _parse_mapping(reader, indent, workspace_level)
 
 
-def _parse_mapping(reader: _Reader, indent: int) -> Mapping:
+def _parse_mapping(reader: _Reader, indent: int, workspace_level: _WorkspaceLevel | None) -> Mapping:
     mapping = Mapping(reader.peek()[0] if reader.peek() else 0)
     while True:
         line = reader.peek()
@@ -253,22 +301,31 @@ def _parse_mapping(reader: _Reader, indent: int) -> Mapping:
             raise UnusableLockfile(
                 f"line {number}: unexpected indentation {_indent(text)} inside a mapping at indentation {indent}"
             )
-        content = _body(text)
+        content = _body(text, workspace_keys=workspace_level is not None)
         if _is_sequence_entry(content):
             raise UnusableLockfile(f"line {number}: sequence entry inside a mapping: {content!r}")
-        key, value_text = _split_key(content, number)
+        unsupported = False
+        if workspace_level is not None and content.startswith('"'):
+            key, remainder, unsupported = _workspace_double_quoted_key(content, number)
+            if not remainder.startswith(":"):
+                raise UnusableLockfile(f"line {number}: quoted key without a separator")
+            value_text = remainder[1:].strip()
+        else:
+            key, value_text = _split_key(content, number)
+        scope_keys = workspace_level == "root" and not unsupported and key == REGISTRIES_KEY
         reader.take()
-        mapping.add(key, _parse_value(reader, indent, value_text, number), number)
+        value = _parse_value(reader, indent, value_text, number, scope_keys=scope_keys)
+        mapping.add(key, value, number, unsupported=unsupported)
 
 
-def _parse_value(reader: _Reader, indent: int, value_text: str, number: int) -> object:
+def _parse_value(reader: _Reader, indent: int, value_text: str, number: int, *, scope_keys: bool) -> object:
     if value_text:
-        return _parse_inline_value(value_text, number)
+        return _parse_inline_value(value_text, number, scope_keys=scope_keys)
     following = reader.peek()
     if following is None:
         return Scalar("")
     if _indent(following[1]) > indent:
-        return _parse_block(reader, _indent(following[1]))
+        return _parse_block(reader, _indent(following[1]), "scopes" if scope_keys else None)
     if _indent(following[1]) == indent and _is_sequence_entry(_body(following[1])):
         return _parse_sequence(reader, indent)
     return Scalar("")
@@ -333,17 +390,33 @@ def _parse_single_quoted(text: str, number: int) -> tuple[str, str]:
     raise UnusableLockfile(f"line {number}: single-quoted scalar is not closed")
 
 
+def _workspace_double_quoted_key(text: str, number: int) -> tuple[str, str, bool]:
+    position = 1
+    unsupported = False
+    while position < len(text):
+        character = text[position]
+        if character == '"':
+            key = text[: position + 1] if unsupported else text[1:position]
+            return key, text[position + 1 :].lstrip(), unsupported
+        if character == "\\":
+            unsupported = True
+            position += 2
+        else:
+            position += 1
+    raise UnusableLockfile(f"line {number}: double-quoted workspace key is not closed")
+
+
 def _reject_unquoted_marker(text: str, number: int) -> None:
     if text.startswith(PLAIN_SCALAR_RESERVED_STARTS):
         raise UnusableLockfile(f"line {number}: unquoted scalar starts with a YAML indicator: {text!r}")
 
 
-def _parse_inline_value(text: str, number: int) -> object:
+def _parse_inline_value(text: str, number: int, *, scope_keys: bool = False) -> object:
     value = text.strip()
     if not value:
         raise UnusableLockfile(f"line {number}: value is empty after the separator")
     if value.startswith("{"):
-        node, remainder = _parse_flow_mapping(value, number)
+        node, remainder = _parse_flow_mapping(value, number, scope_keys=scope_keys)
         _reject_trailing(remainder, number)
         return node
     if value.startswith("["):
@@ -373,7 +446,7 @@ def _skip_spaces(text: str, position: int) -> int:
     return position
 
 
-def _parse_flow_mapping(text: str, number: int) -> tuple[Mapping, str]:
+def _parse_flow_mapping(text: str, number: int, *, scope_keys: bool = False) -> tuple[Mapping, str]:
     mapping = Mapping(number)
     position = _skip_spaces(text, 1)
     if position < len(text) and text[position] == "}":
@@ -381,7 +454,11 @@ def _parse_flow_mapping(text: str, number: int) -> tuple[Mapping, str]:
     while True:
         if position >= len(text):
             raise UnusableLockfile(f"line {number}: flow mapping does not close on its line")
-        if text[position] == "'":
+        unsupported = False
+        if scope_keys and text[position] == '"':
+            key, remainder, unsupported = _workspace_double_quoted_key(text[position:], number)
+            position = len(text) - len(remainder)
+        elif text[position] == "'":
             key, remainder = _parse_single_quoted(text[position:], number)
             position = len(text) - len(remainder)
         else:
@@ -403,7 +480,7 @@ def _parse_flow_mapping(text: str, number: int) -> tuple[Mapping, str]:
             raise UnusableLockfile(f"line {number}: flow mapping key is not followed by its separator")
         position = _skip_spaces(text, position + 1)
         value, position = _parse_flow_value(text, position, number)
-        mapping.add(key, value, number)
+        mapping.add(key, value, number, unsupported=unsupported)
         position = _skip_spaces(text, position)
         if position >= len(text):
             raise UnusableLockfile(f"line {number}: flow mapping does not close on its line")
@@ -529,8 +606,9 @@ def _collect_tarballs(node: object, trail: list[str], found: list[tuple[str, obj
             _collect_tarballs(item, [*trail, f"[{index}]"], found)
 
 
-def _npmrc_declarations(text: str) -> tuple[list[tuple[str, str]], list[str]]:
-    routes: dict[str, str] = {}
+def _npmrc_declarations(text: str, path: Path) -> tuple[dict[str, str | None], list[str]]:
+    routes: dict[str, str | None] = {}
+    duplicates: set[str] = set()
     refusals: list[str] = []
     for line in text.splitlines():
         entry = line.strip()
@@ -538,125 +616,184 @@ def _npmrc_declarations(text: str) -> tuple[list[tuple[str, str]], list[str]]:
             continue
         key, separator, assigned = entry.partition("=")
         route = key.strip().lower()
+        scoped = route.startswith("@") and route.endswith(f":{REGISTRY_ROUTE}")
+        ordinary = route == REGISTRY_ROUTE or scoped
         assigned = assigned.strip()
         if len(assigned) >= 2 and assigned[0] == assigned[-1] and assigned[0] in "\"'":
             assigned = assigned[1:-1]
         if not separator:
             if REGISTRY_ROUTE in route:
-                refusals.append(f"line {entry!r} names a registry route without a value")
+                refusals.append(f"{NPMRC_NAME}: line {entry!r} names a registry route without a value")
+            if ordinary:
+                routes.setdefault(route, None)
             continue
         if route == REGISTRY_ROUTE or route.endswith(f":{REGISTRY_ROUTE}"):
             if not assigned:
-                refusals.append(f"line {entry!r} declares the {route} route with an empty value")
-            elif not route[: -len(f":{REGISTRY_ROUTE}")] or route.startswith("@"):
+                refusals.append(f"{NPMRC_NAME}: line {entry!r} declares the {route} route with an empty value")
+                if ordinary:
+                    routes.setdefault(route, None)
+            elif ordinary:
+                previous = routes.get(route)
+                if previous is not None and previous != assigned and route not in duplicates:
+                    refusals.append(
+                        f"{route} has conflicting duplicate declarations in repo {NPMRC_NAME}: "
+                        f"{path}: {previous}; {assigned}"
+                    )
+                    duplicates.add(route)
                 routes[route] = assigned
             else:
-                refusals.append(f"named route {route} does not resolve to a scope this check can bind")
+                refusals.append(f"{NPMRC_NAME}: named route {route} does not resolve to a scope this check can bind")
             continue
         if route.startswith("//") or any(marker in route for marker in CREDENTIAL_ROUTE_MARKERS):
             refusals.append(
-                f"line {entry!r} configures a registry credential or host override this check cannot bind"
+                f"{NPMRC_NAME}: line {entry!r} configures a registry credential or host override this check cannot bind"
             )
-    return list(routes.items()), refusals
+    return routes, refusals
 
 
-def _workspace_routes(text: str) -> tuple[list[tuple[str, str]], list[str]]:
+class _WorkspaceRoutes(NamedTuple):
+    routes: dict[str, str | None]
+    default_blocked: bool
+    scopes_blocked: bool
+    refusals: list[str]
+
+
+def _workspace_routes(text: str, path: Path) -> _WorkspaceRoutes:
     try:
-        documents = parse_documents(text)
+        documents = _parse_documents(text.removeprefix("\ufeff"), "root")
+        if len(documents) != 1:
+            raise UnusableLockfile(f"expected exactly one nonempty mapping document, found {len(documents)}")
     except UnusableLockfile as error:
         raise UnusableConfiguration(f"{WORKSPACE_NAME} is outside the parseable subset: {error}") from error
-    document = documents[0] if documents else None
-    if not isinstance(document, Mapping):
-        raise UnusableConfiguration(f"{WORKSPACE_NAME} is not a mapping")
-    routes: list[tuple[str, str]] = []
+    document = documents[0]
+    routes: dict[str, str | None] = {}
     refusals: list[str] = []
+    default_blocked = scopes_blocked = bool(document.unsupported_keys)
+    if document.unsupported_keys:
+        refusals.extend(f"unsupported workspace route key {key} in {path}" for key in document.unsupported_keys)
     declared = document.entries.get(REGISTRY_ROUTE)
     if declared is not None:
-        if isinstance(declared, Scalar) and declared.value.strip():
-            routes.append((REGISTRY_ROUTE, declared.value.strip()))
-        else:
+        routes[REGISTRY_ROUTE] = (declared.value.strip() or None) if isinstance(declared, Scalar) else None
+        if routes[REGISTRY_ROUTE] is None:
             refusals.append(f"{WORKSPACE_NAME} declares the {REGISTRY_ROUTE} route without a usable value")
     scoped = document.entries.get(REGISTRIES_KEY)
     if scoped is not None and not isinstance(scoped, Mapping):
         refusals.append(f"{WORKSPACE_NAME} {REGISTRIES_KEY} is not a mapping of scope to registry")
+        scopes_blocked = True
     elif isinstance(scoped, Mapping):
+        if scoped.unsupported_keys:
+            scopes_blocked = True
+            refusals.extend(f"unsupported workspace route key {key} in {path}" for key in scoped.unsupported_keys)
         for scope, value in scoped.entries.items():
-            if isinstance(value, Scalar) and value.value.strip():
-                routes.append((f"{scope}:{REGISTRY_ROUTE}", value.value.strip()))
-            else:
+            if not scope.startswith("@"):
+                continue
+            route = f"{scope}:{REGISTRY_ROUTE}"
+            routes[route] = (value.value.strip() or None) if isinstance(value, Scalar) else None
+            if routes[route] is None:
                 refusals.append(f"{WORKSPACE_NAME} {REGISTRIES_KEY}.{scope} declares no usable registry")
-    return routes, refusals
+    return _WorkspaceRoutes(routes, default_blocked, scopes_blocked, refusals)
 
 
-def _npmrc_refusals(root: Path) -> list[str]:
-    """pnpm v12 does not consume a project `.npmrc` for the registry, so its routes only ever refuse."""
+class _RegistryDeclaration(NamedTuple):
+    value: str
+    source: str
 
-    npmrc = root / NPMRC_NAME
+
+class _RegistryResolution(NamedTuple):
+    routes: dict[str, _RegistryDeclaration]
+    default_declared: bool
+    refusals: list[str]
+    empty_report: str
+
+
+def _read_declaration(path: Path) -> str | None:
     try:
-        text = npmrc.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return []
+        return None
     except OSError as error:
-        raise UnusableConfiguration(f"cannot read {npmrc}: {error}") from error
+        raise UnusableConfiguration(f"cannot read {path}: {error}") from error
     except UnicodeDecodeError as error:
-        raise UnusableConfiguration(f"{npmrc} is not UTF-8 text: {error}") from error
-    routes, refusals = _npmrc_declarations(text)
-    named = [f"{NPMRC_NAME}: {refusal}" for refusal in refusals]
-    for route, value in routes:
-        if not is_canonical_registry(value):
-            named.append(f"{NPMRC_NAME}: {route}={value} is not {CANONICAL_REGISTRY_HOST}")
-    return named
+        raise UnusableConfiguration(f"{path} is not UTF-8 text: {error}") from error
 
 
-# pnpm v12 reads the registry from the workspace file at the install root (measured: a project
-# .npmrc value is ignored, `registry:`/`registries:` in pnpm-workspace.yaml are consumed).
 def resolve_install_registries(
     explicit: str | None, repository_root: Path | None = None
-) -> tuple[list[tuple[str, str]], str, list[str]]:
+) -> _RegistryResolution:
+    """Resolve each route from the workspace or, only on its absence, from .npmrc."""
     if explicit is not None:
-        return [(REGISTRY_ROUTE, explicit)], "flag: --registry", []
+        return _RegistryResolution({REGISTRY_ROUTE: _RegistryDeclaration(explicit, "flag: --registry")}, True, [], "")
     root = REPOSITORY_ROOT if repository_root is None else repository_root
     workspace = root / WORKSPACE_NAME
-    try:
-        text = workspace.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        routes, refusals = [], []
-        source = f"no declaration: {WORKSPACE_NAME} absent at {root}; not an input: {CANONICAL_REGISTRY}"
-    except OSError as error:
-        raise UnusableConfiguration(f"cannot read {workspace}: {error}") from error
-    except UnicodeDecodeError as error:
-        raise UnusableConfiguration(f"{workspace} is not UTF-8 text: {error}") from error
-    else:
-        routes, refusals = _workspace_routes(text)
-        if routes:
-            source = f"repo {WORKSPACE_NAME}: {workspace}"
+    npmrc = root / NPMRC_NAME
+    workspace_source = f"repo {WORKSPACE_NAME}: {workspace}"
+    npmrc_source = f"repo {NPMRC_NAME}: {npmrc}"
+    workspace_text = _read_declaration(workspace)
+    declared = (
+        _WorkspaceRoutes({}, False, False, [])
+        if workspace_text is None
+        else _workspace_routes(workspace_text, workspace)
+    )
+    npmrc_text = _read_declaration(npmrc)
+    npmrc_routes, npmrc_refusals = _npmrc_declarations(npmrc_text, npmrc) if npmrc_text is not None else ({}, [])
+    refusals = [*declared.refusals, *npmrc_refusals]
+    routes = {
+        route: _RegistryDeclaration(value, workspace_source)
+        for route, value in declared.routes.items()
+        if value is not None
+    }
+    for route, value in npmrc_routes.items():
+        if value is None:
+            continue
+        if route in declared.routes:
+            winner = routes.get(route)
+            if winner is not None and winner.value != value:
+                refusals.append(
+                    f"{route} declared but overridden: {winner.value} (from {winner.source}); "
+                    f"{value} (from {npmrc_source})"
+                )
+        elif not (declared.default_blocked if route == REGISTRY_ROUTE else declared.scopes_blocked):
+            routes[route] = _RegistryDeclaration(value, npmrc_source)
+
+    default = routes.pop(REGISTRY_ROUTE, None)
+    if default is not None:
+        routes = {REGISTRY_ROUTE: default, **routes}
+    default_declared = declared.default_blocked or REGISTRY_ROUTE in declared.routes or REGISTRY_ROUTE in npmrc_routes
+    empty_report = ""
+    if not routes:
+        if declared.routes or declared.default_blocked or declared.scopes_blocked:
+            empty_report = f"install registry: none usable (from {workspace_source}; not an input: {CANONICAL_REGISTRY})"
+        elif npmrc_routes:
+            empty_report = f"install registry: none usable (from {npmrc_source}; not an input: {CANONICAL_REGISTRY})"
         else:
-            source = (
-                f"no declaration: {workspace} declares no {REGISTRY_ROUTE} route; "
-                f"not an input: {CANONICAL_REGISTRY}"
+            empty_report = (
+                f"install registry: none declared (from no declaration: {workspace} and {npmrc}; "
+                f"not an input: {CANONICAL_REGISTRY})"
             )
-    return routes, source, [*refusals, *_npmrc_refusals(root)]
+    return _RegistryResolution(routes, default_declared, refusals, empty_report)
 
 
 def is_canonical_registry(registry: str) -> bool:
     try:
         parts = urlsplit(registry)
+        return parts.scheme == "https" and parts.hostname == CANONICAL_REGISTRY_HOST and parts.port is None
     except ValueError:
         return False
-    return parts.scheme == "https" and parts.hostname == CANONICAL_REGISTRY_HOST and parts.port is None
 
 
-def _registry_reports(routes: list[tuple[str, str]], source: str) -> list[str]:
-    if not routes:
-        return [f"install registry: none declared (from {source})"]
-    return [f"install registry: {route}={value} (from {source})" for route, value in routes]
+def _registry_reports(resolution: _RegistryResolution) -> list[str]:
+    if not resolution.routes:
+        return [resolution.empty_report]
+    return [f"install registry: {route}={value} (from {source})" for route, (value, source) in resolution.routes.items()]
 
 
-def _install_registry_refusals(routes: list[tuple[str, str]], declaration_refusals: list[str]) -> list[str]:
-    refusals = list(declaration_refusals)
-    if not any(route == REGISTRY_ROUTE for route, _ in routes):
-        refusals.append(f"no {REGISTRY_ROUTE} route is declared by --registry or the install root's {WORKSPACE_NAME}")
-    for route, value in routes:
+def _install_registry_refusals(resolution: _RegistryResolution) -> list[str]:
+    refusals = list(resolution.refusals)
+    if not resolution.default_declared:
+        refusals.append(
+            f"no {REGISTRY_ROUTE} route is declared by --registry or the install root's {WORKSPACE_NAME} or {NPMRC_NAME}"
+        )
+    for route, (value, _) in resolution.routes.items():
         if not is_canonical_registry(value):
             refusals.append(f"{route}={value} is not {CANONICAL_REGISTRY_HOST}")
     return refusals
@@ -674,8 +811,8 @@ def _parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         "--registry",
         default=None,
         help=(
-            "registry route the install rebuilds tarball URLs from "
-            "(default: the install root's pnpm-workspace.yaml routes)"
+            "gate-only override that bypasses both declaration files; otherwise use install-root "
+            "pnpm-workspace.yaml with .npmrc fallback only for absent routes"
         ),
     )
     return parser.parse_args(argv)
@@ -684,11 +821,11 @@ def _parse_arguments(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_arguments(argv)
     try:
-        routes, source, declaration_refusals = resolve_install_registries(args.registry)
+        resolution = resolve_install_registries(args.registry)
     except UnusableConfiguration as error:
         print(f"cannot verify lockfile registry provenance: {error}", file=sys.stderr)
         return 2
-    reports = _registry_reports(routes, source)
+    reports = _registry_reports(resolution)
     try:
         entries = recorded_tarballs(load_lockfile(args.lockfile))
     except UnusableLockfile as error:
@@ -697,7 +834,7 @@ def main(argv: list[str] | None = None) -> int:
             print(report, file=sys.stderr)
         return 2
     if not entries:
-        refusals = _install_registry_refusals(routes, declaration_refusals)
+        refusals = _install_registry_refusals(resolution)
         if refusals:
             print(
                 f"cannot verify lockfile registry provenance: {args.lockfile} records no tarball URL and its "
@@ -711,7 +848,7 @@ def main(argv: list[str] | None = None) -> int:
             for report in reports:
                 print(report, file=sys.stderr)
             return 2
-        declared = ", ".join(f"{route}={value}" for route, value in routes)
+        declared = ", ".join(f"{route}={declaration.value}" for route, declaration in resolution.routes.items())
         print(
             f"{args.lockfile} records no tarball URL: its registry provenance is unproven by URL, and every "
             f"recorded entry is reconstructible from the install registry {declared}, which `pnpm install "
