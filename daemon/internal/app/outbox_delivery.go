@@ -137,17 +137,11 @@ func (daemon *daemon) flushRun(ctx context.Context, journal state.RunJournal) (e
 				}
 			}
 		} else {
-			updated, delivered, err := daemon.deliverAppliedInputAcknowledgement(ctx, journal)
-			journal = updated
+			delivered, err := daemon.deliverAppliedInputAcknowledgementAndEvents(ctx, &journal)
 			if err != nil {
 				return err
 			}
 			if delivered {
-				updated, err := daemon.deliverPendingEvents(ctx, journal)
-				journal = updated
-				if err != nil {
-					return err
-				}
 				continue
 			}
 		}
@@ -217,17 +211,8 @@ func (daemon *daemon) flushRun(ctx context.Context, journal state.RunJournal) (e
 		}
 		journal = updated
 	}
-	updated, delivered, err := daemon.deliverAppliedInputAcknowledgement(ctx, journal)
-	journal = updated
-	if err != nil {
+	if _, err := daemon.deliverAppliedInputAcknowledgementAndEvents(ctx, &journal); err != nil {
 		return err
-	}
-	if delivered {
-		updated, err := daemon.deliverPendingEvents(ctx, journal)
-		journal = updated
-		if err != nil {
-			return err
-		}
 	}
 	for len(journal.PendingCommandAcknowledgements) > 0 {
 		acknowledgement := journal.PendingCommandAcknowledgements[0]
@@ -341,6 +326,17 @@ func (daemon *daemon) deliverAppliedInputAcknowledgement(ctx context.Context, jo
 		}
 	}
 	return journal, false, errors.New("applied input acknowledgement is not pending")
+}
+
+func (daemon *daemon) deliverAppliedInputAcknowledgementAndEvents(ctx context.Context, journal *state.RunJournal) (bool, error) {
+	updated, delivered, err := daemon.deliverAppliedInputAcknowledgement(ctx, *journal)
+	*journal = updated
+	if err != nil || !delivered {
+		return delivered, err
+	}
+	updated, err = daemon.deliverPendingEvents(ctx, *journal)
+	*journal = updated
+	return delivered, err
 }
 
 func (daemon *daemon) deliverAcknowledgement(ctx context.Context, journal state.RunJournal, acknowledgement protocol.CommandAcknowledgement) (state.RunJournal, error) {
