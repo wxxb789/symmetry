@@ -2,6 +2,7 @@
 
 Goal 0010, slice **W6-14** — make the router-invalidation probe tolerate two known internal Phoenix
 prepare representations; it still depends on private router APIs (review finding 5).
+Contract: external GDD state `contracts/rf-w6-14-router-invalidation-coverage.md` (SHA-256 `fec2ef9d91ec6f23b66fe958dc7775fb250a91c62cdd45e46f53ca4c9d54e66e`).
 Branch `refactor/rf-router-coverage-test`; dispatch base `ea54bc91`,
 measured base = freshly fetched `origin/main` `1ced43d0e4a617327a03418124ea0177a9cdc83c` (the
 dispatch base plus the docs-only #320, `docs/goals/0010-refactor-program.md` only).
