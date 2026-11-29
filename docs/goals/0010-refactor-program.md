@@ -321,7 +321,7 @@ re-verifies against the bound contract, and the tables below carry the bound sta
 | W6-12a | Wall-clock burn-down part 2 — test files only, no `ci.yml` | #275 | merged (2026-11-24T04:52:28Z) |
 | W6-12b | Ratchet flips + jscpd step (last `ci.yml` writer) | #275 | merged (2026-11-24T04:52:28Z) |
 | W6-13 | Lockfile-registry gate: zero tarball keys + proven canonical install registry → named "unproven by URL" (exit 0, not verified); zero + non-canonical or unknown registry → exit 2; recorded off-policy entry → exit 1 under unchanged policy; replace three live-lockfile test inputs with fixtures | — | not dispatched (contract not yet bound) |
-| W6-14 | Router-invalidation coverage test: tolerate the Phoenix 1.8.16/1.8.17 prepare representations, fail closed, and preserve the at-least-one assertion | #321 | delivered; T2 bound, landing-head CI pending |
+| W6-14 | Router-invalidation coverage test: tolerate the Phoenix 1.8.16/1.8.17 prepare representations, fail closed, and preserve the at-least-one assertion | #321 | delivered; T2 bound; landed at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce`; CI run `46257709898` succeeded for landing head `2b1e1fae88c928ec9641ba6687e445ae9abb4b3b` (`control` and `coverage-control` passed) |
 
 ### Blocked, parked and dropped items
 
@@ -767,6 +767,8 @@ stays verbatim apart from its provenance header and one placeholder normalizatio
   above satisfy the review gates. The pointer-bearing successor still needs its own green tested
   merge tree, including `control` and `coverage-control`, before queueing
   (`docs/goals/0010-refactor-program.md:370-398`).
+
+- **2026-11-29 — T1 status refresh (W6-14; no gate).** Corrected the W6-14 row from `gh` and `origin/main` at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce`: #321 landed at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce` at 11:41:23Z. Run `46257709898` succeeded for landing head `2b1e1fae88c928ec9641ba6687e445ae9abb4b3b`: `control` and `coverage-control` passed (`coverage-control`: 1164 passed, 21 skipped); `record-cleanliness` and `citation-existence` were skipped. Earlier runs are not landing-head evidence: `46256734882` succeeded for `41a28ee448d7a8ebad7793511074e643d80de55f`, and `46237228850` succeeded for `4075b67fb341784ebfef29c5485344c028e821b8` on tested merge `8e52f65bdff6e75d9a9afda281119423c71dc478` (`findings/0010-w6-14-records-binding-review-ds.md`).
 
 ## Known follow-ups
 
