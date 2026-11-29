@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/protocol"
@@ -820,6 +822,104 @@ func validatePersistedGoalDelivery(runID string, delivery *GoalDelivery) error {
 	}
 	if prepared.PayloadDigest != persistedDigest {
 		return ErrGoalDeliveryConflict
+	}
+	return nil
+}
+
+func (store *Store) mutateLateGoalUsage(key RunKey, mutate func(*lateGoalUsageLedger) error) (lateGoalUsageLedger, error) {
+	if err := validateKey(key); err != nil {
+		return lateGoalUsageLedger{}, err
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if err := store.ensureOpenLocked(); err != nil {
+		return lateGoalUsageLedger{}, err
+	}
+	ledger, err := store.loadLateGoalUsageLocked(key)
+	if err != nil {
+		return lateGoalUsageLedger{}, err
+	}
+	if err := mutate(&ledger); err != nil {
+		return lateGoalUsageLedger{}, err
+	}
+	ledger.UpdatedAt = time.Now().UTC()
+	if err := store.saveLateGoalUsageLocked(ledger); err != nil {
+		return lateGoalUsageLedger{}, err
+	}
+	return ledger, nil
+}
+
+func (store *Store) ensureLateGoalUsageDirLocked() error {
+	return ensurePrivateDirectory(store.lateGoalUsageDir())
+}
+func (store *Store) lateGoalUsageDir() string {
+	return filepath.Join(store.dir, goalUsageDirectoryName)
+}
+func (store *Store) lateGoalUsagePath(key RunKey) string {
+	digest := sha256.Sum256([]byte(key.RunID + "\x00" + fmt.Sprintf("%d", key.Generation)))
+	return filepath.Join(store.lateGoalUsageDir(), "usage-"+hex.EncodeToString(digest[:])+".json")
+}
+func isLateGoalUsageFile(name string) bool {
+	digest := strings.TrimSuffix(strings.TrimPrefix(name, "usage-"), ".json")
+	_, err := hex.DecodeString(digest)
+	return strings.HasPrefix(name, "usage-") && strings.HasSuffix(name, ".json") && len(digest) == sha256.Size*2 && err == nil
+}
+func (store *Store) loadLateGoalUsageLocked(key RunKey) (lateGoalUsageLedger, error) {
+	return store.loadLateGoalUsagePathLocked(store.lateGoalUsagePath(key))
+}
+func (store *Store) loadLateGoalUsagePathLocked(path string) (lateGoalUsageLedger, error) {
+	var ledger lateGoalUsageLedger
+	if err := store.readJSONWithLimit(path, "late Goal usage ledger", &ledger, maxJournalFileBytes); err != nil {
+		return lateGoalUsageLedger{}, err
+	}
+	if err := validateLateGoalUsageLedger(ledger); err != nil || filepath.Base(path) != filepath.Base(store.lateGoalUsagePath(RunKey{RunID: ledger.RunID, Generation: ledger.Generation})) {
+		return lateGoalUsageLedger{}, errors.New("invalid late Goal usage ledger")
+	}
+	return ledger, nil
+}
+func (store *Store) saveLateGoalUsageLocked(ledger lateGoalUsageLedger) error {
+	if err := validateLateGoalUsageLedger(ledger); err != nil {
+		return err
+	}
+	if err := store.ensureLateGoalUsageDirLocked(); err != nil {
+		return err
+	}
+	return store.writeJSONWithLimit(store.lateGoalUsagePath(RunKey{RunID: ledger.RunID, Generation: ledger.Generation}), ledger, "late Goal usage ledger", maxJournalFileBytes)
+}
+func validateLateGoalUsageLedger(ledger lateGoalUsageLedger) error {
+	if ledger.SchemaVersion != lateGoalUsageLedgerSchemaVersion || validateKey(RunKey{RunID: ledger.RunID, Generation: ledger.Generation}) != nil || ledger.Fence.Generation != ledger.Generation || ledger.Fence == (protocol.Fence{}) || ledger.CreatedAt.IsZero() || ledger.UpdatedAt.IsZero() {
+		return errors.New("late Goal usage ledger is invalid")
+	}
+	seen := map[string]struct{}{}
+	for index := range ledger.PendingUsageDeliveries {
+		delivery := &ledger.PendingUsageDeliveries[index]
+		if delivery.Kind != GoalDeliveryUsage || !sameFence(delivery.Fence, ledger.Fence) || validatePersistedGoalDelivery(ledger.RunID, delivery) != nil {
+			return errors.New("late Goal usage delivery is invalid")
+		}
+		if _, duplicate := seen[delivery.DeliveryID]; duplicate {
+			return errors.New("late Goal usage delivery is duplicated")
+		}
+		seen[delivery.DeliveryID] = struct{}{}
+	}
+	for index := range ledger.DeliveredDeliveries {
+		delivery := &ledger.DeliveredDeliveries[index]
+		if delivery.Kind != GoalDeliveryUsage || !delivery.Ready || !sameFence(delivery.Fence, ledger.Fence) || validatePersistedGoalDelivery(ledger.RunID, delivery) != nil {
+			return errors.New("late Goal delivered usage is invalid")
+		}
+		if _, duplicate := seen[delivery.DeliveryID]; duplicate {
+			return errors.New("late Goal usage delivery is duplicated")
+		}
+		seen[delivery.DeliveryID] = struct{}{}
+	}
+	for index := range ledger.RetiredDeliveries {
+		retired := &ledger.RetiredDeliveries[index]
+		if err := validateGoalDeliveryRetirement(ledger.RunID, ledger.Fence, retired); err != nil || retired.Delivery.Kind != GoalDeliveryUsage {
+			return errors.New("late Goal usage retirement is invalid")
+		}
+		if _, duplicate := seen[retired.Delivery.DeliveryID]; duplicate {
+			return errors.New("late Goal usage delivery is duplicated")
+		}
+		seen[retired.Delivery.DeliveryID] = struct{}{}
 	}
 	return nil
 }
