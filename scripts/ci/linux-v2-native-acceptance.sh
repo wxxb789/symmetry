@@ -789,6 +789,7 @@ sudo install -d -o "$A_UID" -g "$A_GID" -m 0700 \
 sudo install -d -o "$A_UID" -g "$B_GID" -m 2770 \
   "$rootfs$CLONE_TEST_MARKER_ROOT" "$rootfs$NATIVE_HOOK_MARKER_ROOT" \
   "$rootfs$NATIVE_HOOK_MARKER_ROOT/pi" "$rootfs$NATIVE_HOOK_MARKER_ROOT/opencode" \
+  "$rootfs$NATIVE_HOOK_MARKER_ROOT/release-marker" \
   "$rootfs$NATIVE_HOOK_MARKER_ROOT/pi-crash" "$rootfs$NATIVE_HOOK_MARKER_ROOT/pi-daemon-crash" \
   "$rootfs$NATIVE_HOOK_MARKER_ROOT/literal-pid-reuse" \
   "$rootfs$OWNER_HELPER_EXIT_MARKER" \
@@ -907,6 +908,7 @@ sudo setfacl -m "u:$B_UID:r-x,m::r-x,d:u:$B_UID:r-x,d:m::r-x" \
 sudo setfacl -m "u:$A_UID:--x" "$rootfs$CLONE_TEST_B_HOME"
 sudo setfacl -m "u:$A_UID:r-x,m::rwx" "$rootfs$CLONE_TEST_MARKER_ROOT" \
   "$rootfs$NATIVE_HOOK_MARKER_ROOT" "$rootfs$NATIVE_HOOK_MARKER_ROOT/pi" \
+  "$rootfs$NATIVE_HOOK_MARKER_ROOT/release-marker" \
   "$rootfs$NATIVE_HOOK_MARKER_ROOT/opencode" "$rootfs$NATIVE_HOOK_MARKER_ROOT/pi-crash" \
   "$rootfs$NATIVE_HOOK_MARKER_ROOT/pi-daemon-crash" \
   "$rootfs$NATIVE_HOOK_MARKER_ROOT/literal-pid-reuse" \
@@ -1893,9 +1895,11 @@ print_witness_failure_context() {
 for file in "$1"/runs/journal-*.json; do
   [ -f "$file" ] || continue
   printf "%s " "${file##*/}"
-  jq -c "{local_state, has_claim_grant: (.lease_token != null), has_clone_intent: (.linux_clone_intent != null), has_seed_receipt: (.linux_clone_seed_receipt != null), recovery_required: (.workspace_recovery_required // false)}" "$file" 2>/dev/null ||
+  jq -c "{local_state, has_claim_grant: (.lease_token != null), has_clone_intent: (.linux_clone_intent != null), has_seed_receipt: (.linux_clone_seed_receipt != null), recovery_required: (.workspace_recovery_required // false),
+    provider_action_intents: ((.provider_action_intents // []) | {count: length, recent: (.[-10:] | map({outcome, failure_code}))})}" "$file" 2>/dev/null ||
     printf "%s\n" "{unreadable}"
-done' bash "$rootfs$DAEMON_SERVICE_STATE_DIR" >&2 || true
+done' bash "$rootfs$DAEMON_SERVICE_STATE_DIR" |
+    redact_evidence_lines truncate 4096 0 >&2 || true
   printf 'owner witness stage markers (type mode size name):\n' >&2
   sudo find "$rootfs$OWNER_BARRIER_ROOT" -mindepth 1 -maxdepth 3 -printf '%y %m %s %P\n' 2>/dev/null |
     sort | head -n 60 >&2 || true
@@ -2558,11 +2562,22 @@ PY
       receipt_status=$?
       printf 'Control did not persist a succeeded provider_action_intents receipt for the exact Pi Claim/Run/resource/operation (case=%s).\n' \
         "$case_name" >&2
+      printf 'Control provider receipt reader output (redacted last 20 lines):\n' >&2
+      tail -n 20 -- "$receipt_query_log" | redact_evidence_lines truncate 400 0 >&2 || true
     fi
     if wait "$go_test_pid"; then
       go_status=0
     else
       go_status=$?
+    fi
+    if [[ "$case_name" == pi_provider_action ]]; then
+      sudo grep -E '^Pi native turns: started=[0-9]+ completed=[0-9]+$' \
+        "$rootfs$output_directory/owner-witness.stderr" 2>/dev/null >&2 || true
+      if (( receipt_status != 0 || go_status != 0 )); then
+        printf 'Control provider-actions / ProviderAccess log (redacted last 20 matching lines):\n' >&2
+        grep -E 'provider-actions|ProviderAccess' "$control_log" | tail -n 20 |
+          redact_evidence_lines truncate 400 0 >&2 || true
+      fi
     fi
     if (( receipt_status != 0 )); then
       machine_run /usr/bin/rm -f -- "$guest_request" \
@@ -3317,6 +3332,7 @@ case "$fixture_case_set" in
     run_go_test "$v2_marker_reader_events" ./e2e '^TestProductionLinuxV2HookMarkerReaderRejectsHostileEntries$' \
       marker-reader '' '' '' -- \
       TestProductionLinuxV2HookMarkerReaderRejectsHostileEntries \
+      TestProductionLinuxV2HookMarkerReaderRejectsHostileEntries/release-marker-inherits-directory-gid \
       TestProductionLinuxV2HookMarkerReaderRejectsHostileEntries/symlink \
       TestProductionLinuxV2HookMarkerReaderRejectsHostileEntries/fifo \
       TestProductionLinuxV2HookMarkerReaderRejectsHostileEntries/oversized

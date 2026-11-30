@@ -67,6 +67,27 @@ func TestDecoderReadsVersionedLifecycleFixtureAcrossArbitraryBoundaries(t *testi
 	}
 }
 
+func TestValidatorCountsNativeTurns(t *testing.T) {
+	validator := registeredValidator(t)
+	observeJSON(t, validator, `{"type":"response","id":"prompt-1","command":"prompt","success":true}`)
+	observeJSON(t, validator, `{"type":"agent_start"}`)
+	observeJSON(t, validator, `{"type":"turn_start"}`)
+	observeJSON(t, validator, `{"type":"turn_end"}`)
+	observeJSON(t, validator, `{"type":"turn_start"}`)
+	if got := validator.turns; got != (TurnCounts{Started: 2, Completed: 1}) {
+		t.Fatalf("native turns before second end = %+v, want 2 started and 1 completed", got)
+	}
+	observeJSON(t, validator, `{"type":"turn_end"}`)
+	observeJSON(t, validator, `{"type":"agent_end","messages":[],"willRetry":false}`)
+	observeJSON(t, validator, `{"type":"agent_settled"}`)
+	if err := validator.Observe(decodeOne(t, `{"type":"turn_start"}`)); !errors.Is(err, ErrEventAfterSettled) {
+		t.Fatalf("post-settlement turn_start error = %v, want ErrEventAfterSettled", err)
+	}
+	if got := validator.turns; got != (TurnCounts{Started: 2, Completed: 2}) {
+		t.Fatalf("native turns at settlement = %+v, want 2 started and 2 completed", got)
+	}
+}
+
 func TestValidatorDoesNotTreatPromptAcceptanceOrAgentEndAsFinal(t *testing.T) {
 	validator := registeredValidator(t)
 	observeJSON(t, validator, `{"type":"response","id":"state-1","command":"get_state","success":true,"data":{"sessionId":"s","sessionFile":"C:/s.jsonl"}}`)

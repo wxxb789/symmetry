@@ -310,6 +310,7 @@ type linuxV2NativeWitnessSummary struct {
 	Health                    linuxV2NativeWitnessHealth             `json:"health"`
 	DetachedChild             *linuxV2NativeWitnessDetachedChild     `json:"detached_child,omitempty"`
 	Codex                     *linuxV2NativeWitnessCodex             `json:"codex,omitempty"`
+	PiTurns                   *pi.TurnCounts                         `json:"pi_turns,omitempty"`
 	NativeBinary              string                                 `json:"native_binary,omitempty"`
 	NativeBinarySHA256        string                                 `json:"native_binary_sha256,omitempty"`
 	Containment               *linuxV2NativeWitnessContainment       `json:"containment,omitempty"`
@@ -3804,6 +3805,11 @@ func (witness *linuxV2NativeWitnessRun) launchNative(
 	if session != nil {
 		defer func() {
 			resultErr = errors.Join(resultErr, closeSession())
+			if counted, ok := session.(interface{ TurnCounts() pi.TurnCounts }); ok {
+				turns := counted.TurnCounts()
+				witness.summary.PiTurns = &turns
+				fmt.Fprintf(os.Stderr, "Pi native turns: started=%d completed=%d\n", turns.Started, turns.Completed)
+			}
 		}()
 	}
 	if startErr != nil {

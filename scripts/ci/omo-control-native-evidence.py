@@ -82,6 +82,7 @@ SOURCE_PATHS = [
     "daemon/internal/app/lease.go",
     "daemon/internal/app/native_run.go",
     "daemon/internal/app/outbox.go",
+    "daemon/internal/app/outbox_delivery.go",
     "daemon/internal/app/probe.go",
     "daemon/internal/app/process_recorder.go",
     "daemon/internal/app/recovery_glue.go",

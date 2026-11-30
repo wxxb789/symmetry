@@ -78,13 +78,13 @@ that may only decrease (plan §10; the W6-10 Credo ratchet applies the second mo
   selected-project hook, settle-poll removal, error-reason coverage, test-only seam removal,
   jsdom/browser split, platform dead helpers, capture-fixture consolidation, source-subject
   single implementation, model-routing split.
-- **W6 — tail micro-waves (13 planned slices; W6-12 split at the W6 reconcile; W6-03 HOLD for its
+- **W6 — tail micro-waves (14 planned slices; W6-12 split at the W6 reconcile; W6-03 HOLD for its
   re-draft after W4-12c, W6-06 for an owner re-scope)**: CI structure finalization, browser-spec
   wiring, `isGoTestBinary` fork removal, opencode promote-or-drop (parked under D1), containment
   convergence phase 2 (blocked under D3), cmd extraction, frontend route splitting, dead protocol
   API deletion, `GoalAttentionFeed.unavailable` removal, Elixir lint/coverage flips, Styler
-  adoption, wall-clock burn-down part 2. Rows touching `ci.yml` serialize in the order shown, at
-  most one `ci.yml` writer per wave.
+  adoption, wall-clock burn-down part 2, router-invalidation test compatibility. Rows touching
+  `ci.yml` serialize in the order shown, at most one `ci.yml` writer per wave.
 
 ## Working method
 
@@ -302,7 +302,7 @@ re-verifies against the bound contract, and the tables below carry the bound sta
 | A5 | Read-cache keys + change→reads invalidation in one frontend module (Opus cand. 6) | #245 | merged (2026-11-22T10:17:47Z) |
 | A6 | Raw-byte strictness fixtures in the shared manifest + one Go decode entry (Opus cand. 9) | #250 | merged (2026-11-22T17:01:17Z) — owner ruling L2=b (PR body) |
 
-### Tail W6 — micro-waves (13 planned; W6-12 split; W6-03 merged, W6-06 06a merged)
+### Tail W6 — micro-waves (14 planned; W6-12 split; W6-03 merged, W6-06 06a merged)
 
 | Slice | Purpose | PR | State |
 | --- | --- | --- | --- |
@@ -321,6 +321,7 @@ re-verifies against the bound contract, and the tables below carry the bound sta
 | W6-12a | Wall-clock burn-down part 2 — test files only, no `ci.yml` | #275 | merged (2026-11-24T04:52:28Z) |
 | W6-12b | Ratchet flips + jscpd step (last `ci.yml` writer) | #275 | merged (2026-11-24T04:52:28Z) |
 | W6-13 | Lockfile-registry gate: zero tarball keys + proven canonical install registry → named "unproven by URL" (exit 0, not verified); zero + non-canonical or unknown registry → exit 2; recorded off-policy entry → exit 1 under unchanged policy; replace three live-lockfile test inputs with fixtures. Install-root declaration policy: see [W6-13 T2 correction](#amendment-log). | — | not dispatched (contract not yet bound) |
+| W6-14 | Router-invalidation coverage test: tolerate the Phoenix 1.8.16/1.8.17 prepare representations, fail closed, and preserve the at-least-one assertion | #321 | delivered; T2 bound; landed at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce`; CI run `46257709898` succeeded for landing head `2b1e1fae88c928ec9641ba6687e445ae9abb4b3b` (`control` and `coverage-control` passed) |
 
 ### Blocked, parked and dropped items
 
@@ -798,6 +799,62 @@ stays verbatim apart from its provenance header and one placeholder normalizatio
   not necessarily the host gate's exit; keep the noncanonical used-scope refusal (`:672–678`).
   **Gate 2 residual (binding review N3):** the escape fixtures are a sample, not exhaustive.
   A top-level-only scanner repair could still mishandle a combined nested quote/comment key.
+- **2026-11-29 — T2: fund W6-14, the router-invalidation coverage test repair.** Phoenix 1.8.17
+  changed the private prepare representation and #312 exposed the old test's closure assumption.
+  Preserve the compiled pipeline probe and its at-least-one assertion; tolerate the two known
+  representations and fail closed, not silently. The conductor's 2026-11-29 decision replaces
+  a pinned `FunctionClauseError` with any raise on the unsupported prepare path that fails the
+  test on the inspected pins; in particular 1.8.16 lacks `Route.prepare/3` and raises
+  `UndefinedFunctionError` for unsupported non-closure input. The original dispatch stays
+  unchanged. A duplicate-publish assertion is a separate slice
+  (`findings/0010-w6-14-dispatch-text.md:21-30,43-65`; `findings/0010-w6-14-t2-draft-review.md:74-94`).
+
+  **Scope and order:** Own only `control/test/symmetry_control_web/router_invalidation_coverage_test.exs`
+  and `docs/plans/2026-11-28-router-coverage-test-plan.md` in #321. No product, pin or workflow
+  change; the `ci.yml` writer lane is unchanged. This filing adds the W6-14 row after W6-13
+  in Tail W6 and changes both planned counts from 13 to 14. Require #321 exact-head green plus the
+  M1 and clause-2 logs on identical test bytes. The recovered dispatch does not mention #312;
+  the rebase requirement was in the unbound proposal, and a rebased green run is the dependency
+  bump's own gate, not a W6-14 landing condition (`findings/0010-unregistered-slices.md:160-191,295-307`;
+  `findings/0010-w6-14-panel-reconciliation.md:32-44`).
+
+  **Authority:** the owner's standing authorization (2026-11-21). **Prior code review:**
+  `findings/0010-w6-14-review.md` and `findings/0010-w6-14-audit-ds.md` (both FIX-FIRST for PR #321 at
+  `1ced43d0e4a617327a03418124ea0177a9cdc83c..cc77a336759fe550fff5e58cbe3e3b4e86189b4b`), reconciled by
+  `findings/0010-w6-14-panel-reconciliation.md:32-57` on the one #312 provenance disagreement.
+  The earlier same-model reports do not complete the required code panel or approve the contract bytes.
+
+  **Reconciled landing code panel:** `findings/0010-w6-14-review.md` is the Sol half, read at
+  `cc77a336759fe550fff5e58cbe3e3b4e86189b4b` and carried forward on the unchanged test blob.
+  `findings/0010-w6-14-records-binding-review-ds.md` is the different-model half; it closes the model-receipt
+  gap and verifies the corrected plan and supporting evidence at `4075b67fb341784ebfef29c5485344c028e821b8`.
+  The conductor adopted the audit's dispatch reading in `findings/0010-w6-14-panel-reconciliation.md`.
+  Sol reviewer `model_receipt: ghc/gpt-6.2-sol; resolvedModelIsFallback=false`; genuinely different DeepSeek auditor `model_receipt: tencent-litellm/deepseek-v4.1-flash-fast; resolvedModelIsFallback=false`
+  (measured in each reviewer’s own runtime records).
+
+  **Independent T2 review:** `findings/0010-w6-14-records-binding-review-ds.md`
+  (SHIP-TO-APPLY) reviews the contract text and filing edits in frozen v3 of `findings/0010-w6-14-t2-draft.md`
+  (SHA-256 `a6e073d06331d59d2dcff6bb0d18f796930dee41e468f06f50e8e22565caa048`) and reconciles the
+  two Sol delta reviews, `findings/0010-w6-14-t2-draft-review.md` and
+  `findings/0010-w6-14-t2-draft-v2-review.md` (same-model adjudication, not binding approval).
+  Writer `model_receipt: ghc/gpt-6.2-sol; resolvedModelIsFallback=false`; reviewer `model_receipt: tencent-litellm/deepseek-v4.1-flash-fast; resolvedModelIsFallback=false` (different models).
+  Reviewed contract: `contracts/rf-w6-14-router-invalidation-coverage.md`, SHA-256
+  `fec2ef9d91ec6f23b66fe958dc7775fb250a91c62cdd45e46f53ca4c9d54e66e`. Evidence reviewed: PR #321 at `4075b67fb341784ebfef29c5485344c028e821b8`, with test blob `1c2dd4f853aaf3c04e0eb2b0daa0d6e84ee97282`.
+  Run `46237228850` was green on that pre-pointer head and tested merge `8e52f65bdff6e75d9a9afda281119423c71dc478`
+  into `bd68ebe6137011a231bf6c7ed8aa9319bb515450`, tree `f93703a67bd799095a96840d34806ccbc149029f`.
+  M1 run `46114612826` was red at the route assertion in both Control jobs;
+  clause-2 run `46114623074` was green in both. The clause-2 lock identity to #312 at
+  `f65729e2` and the Hex advisory counts are inherited from the earlier audit and plan,
+  not re-derived in the binding review.
+  A pre-pointer positive run is not landing-head evidence. Preserve the dispatched acceptance text separately as
+  `findings/0010-w6-14-dispatch-text.md` at SHA-256
+  `d0d280262593603e3d1a4e1c6c62516d91085df86894a06054a72f7c1b5f923a`.
+  **Decision: T2 bound by this filing.** The reconciled code panel and independent T2 review
+  above satisfy the review gates. The pointer-bearing successor still needs its own green tested
+  merge tree, including `control` and `coverage-control`, before queueing
+  (`docs/goals/0010-refactor-program.md:370-398`).
+
+- **2026-11-29 — T1 status refresh (W6-14; no gate).** Corrected the W6-14 row from `gh` and `origin/main` at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce`: #321 landed at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce` at 11:41:23Z. Run `46257709898` succeeded for landing head `2b1e1fae88c928ec9641ba6687e445ae9abb4b3b`: `control` and `coverage-control` passed (`coverage-control`: 1164 passed, 21 skipped); `record-cleanliness` and `citation-existence` were skipped. Earlier runs are not landing-head evidence: `46256734882` succeeded for `41a28ee448d7a8ebad7793511074e643d80de55f`, and `46237228850` succeeded for `4075b67fb341784ebfef29c5485344c028e821b8` on tested merge `8e52f65bdff6e75d9a9afda281119423c71dc478` (`findings/0010-w6-14-records-binding-review-ds.md`).
 
 ## Known follow-ups
 

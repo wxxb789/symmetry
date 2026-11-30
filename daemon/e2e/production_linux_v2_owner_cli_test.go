@@ -6302,6 +6302,7 @@ func runProductionLinuxV2NativeOwnerWitness(t *testing.T, testCase linuxV2Native
 		linuxV2PreserveRetainedCloneState(fixture, journal)
 	}
 	if observeErr != nil && !testCase.daemonCrashWitness {
+		linuxV2ReportOwnerWitnessFailure(t, fixture, command)
 		t.Fatalf("observe isolated production owner-witness RunKey: %v", observeErr)
 	}
 	if testCase.helperCrashWitness {
@@ -6309,6 +6310,7 @@ func runProductionLinuxV2NativeOwnerWitness(t *testing.T, testCase linuxV2Native
 		witness.AnchorStop = linuxV2BuildAnchorStopSnapshot(*helperCrash.anchorStop)
 	}
 	if err := waitLinuxV2OwnerWitnessCommand(command, 90*time.Second, testCase.wsl2DenialRequired); err != nil {
+		linuxV2ReportOwnerWitnessFailure(t, fixture, command)
 		t.Fatalf("wait for isolated production owner-witness command: %v", err)
 	}
 	response, err := linuxV2ReadOwnerWitnessResponse(command.responsePath, fixture.request, testCase.wsl2DenialRequired)
