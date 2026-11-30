@@ -856,6 +856,21 @@ stays verbatim apart from its provenance header and one placeholder normalizatio
 
 - **2026-11-29 — T1 status refresh (W6-14; no gate).** Corrected the W6-14 row from `gh` and `origin/main` at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce`: #321 landed at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce` at 11:41:23Z. Run `46257709898` succeeded for landing head `2b1e1fae88c928ec9641ba6687e445ae9abb4b3b`: `control` and `coverage-control` passed (`coverage-control`: 1164 passed, 21 skipped); `record-cleanliness` and `citation-existence` were skipped. Earlier runs are not landing-head evidence: `46256734882` succeeded for `41a28ee448d7a8ebad7793511074e643d80de55f`, and `46237228850` succeeded for `4075b67fb341784ebfef29c5485344c028e821b8` on tested merge `8e52f65bdff6e75d9a9afda281119423c71dc478` (`findings/0010-w6-14-records-binding-review-ds.md`).
 
+- **2026-12-01 — T2 proposal: W6-13 binds or refuses registry keys quoted in `.npmrc`.**
+  PR #329's inline review identified a zero-URL false green at `e29a2ce8`: a canonical
+  workspace default and `"@radix-ui:registry"=https://ms-feed.pkgs.example/` in `.npmrc`
+  passed without reporting the scope, while the unquoted declaration refused. RG-8's
+  quoted-key rows govern workspace keys, not `.npmrc`; the retained `.npmrc` rows do not
+  enumerate key quoting. Add an R-side row to `contracts/rf-lockfile-registry-gate.md`,
+  without rewriting RG-8 or any dispatched row. Bind simple outer single and double
+  quotes before resolving routes or detecting duplicates. Refuse registry-shaped keys
+  outside the supported spelling by name on the zero-URL arm; preserve recorded-URL
+  verdicts, file precedence, and the gate-only flag boundary.
+  **Authority:** the owner's standing authorization (2026-11-21). **Review status:**
+  proposed, not bound. Before merge, an independent different-model review must bind
+  the amended acceptance text and verify the frozen implementation; record that review
+  and separately labeled `D_verified` without replacing the original `D_dispatch`.
+
 ## Known follow-ups
 
 Carried alongside the program, not slices in it:

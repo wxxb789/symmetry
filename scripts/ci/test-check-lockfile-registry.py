@@ -689,6 +689,104 @@ class CheckTests(LockfileTestCase):
                 reports.append((route, MIRROR_REGISTRY, root / source))
                 self.assert_reports(result.stderr, *reports)
 
+    def test_quoted_npmrc_scope_keys_are_bound(self):
+        for case, key in (
+            ("R-quoted-original-false-green", f'"{RADIX_ROUTE}"'),
+            ("R-quoted-single-scope", f"'{RADIX_ROUTE}'"),
+            ("R-quoted-whitespace", f'  "{RADIX_ROUTE}" \t'),
+            ("R-quoted-mixed-case", '"@RaDiX-Ui:ReGiStRy"'),
+            ("R-quoted-leading-bom", f'\ufeff"{RADIX_ROUTE}"'),
+        ):
+            with self.subTest(case=case):
+                result, path, root = self.run_at_root(
+                    workspace=workspace_routes(CANONICAL_REGISTRY), npmrc=f"{key}={MIRROR_REGISTRY}\n"
+                )
+                self.assert_refuse(result, path, f"{RADIX_ROUTE}={MIRROR_REGISTRY} is not {CANONICAL}")
+                self.assert_reports(
+                    result.stderr,
+                    ("registry", CANONICAL_REGISTRY, root / WORKSPACE), (RADIX_ROUTE, MIRROR_REGISTRY, root / NPMRC),
+                )
+
+    def test_quoted_npmrc_canonical_routes_remain_usable(self):
+        for quote in ("'", '"'):
+            with self.subTest(quote=quote):
+                result, path, root = self.run_at_root(
+                    workspace=SILENT_WORKSPACE,
+                    npmrc=f"{quote}registry{quote}={CANONICAL_REGISTRY}\n"
+                    f"{quote}{RADIX_ROUTE}{quote}={CANONICAL_REGISTRY}\n"
+                    '"strict-ssl"=true\nstrict-ssl # registry is a comment=true\n',
+                )
+                self.assert_pass(
+                    result, path,
+                    ("registry", CANONICAL_REGISTRY, root / NPMRC), (RADIX_ROUTE, CANONICAL_REGISTRY, root / NPMRC),
+                )
+
+    def test_unbindable_npmrc_registry_keys_are_named_only_on_the_zero_url_arm(self):
+        for case, key in (
+            ("R-space-before-colon", "@radix-ui :registry"),
+            ("R-space-after-colon", '"@radix-ui: registry"'),
+            ("R-space-inside-quotes", '" registry "'),
+            ("R-unterminated-double", '"@radix-ui:registry'),
+            ("R-unterminated-single", "'registry"),
+            ("R-mismatched-quotes", "'registry\""),
+            ("R-escaped-quote", r'"@radix-ui\":registry"'),
+            ("R-unicode-escaped", r'"\u0072\u0065\u0067\u0069\u0073\u0074\u0072\u0079"'),
+            ("R-nested-quotes", "'\"registry\"'"),
+            ("R-array", '"@radix-ui:registry[]"'),
+            ("R-inline-key-comment", "registry # comment before assignment"),
+            ("R-empty-scope", "@:registry"),
+            ("R-extra-colon", "@radix-ui:extra:registry"),
+            ("R-section-shaped", "[registry]"),
+        ):
+            for arm, lockfile in URL_ARMS:
+                with self.subTest(case=case, arm=arm):
+                    result, path, root = self.run_at_root(
+                        lockfile, workspace=workspace_routes(CANONICAL_REGISTRY), npmrc=f"{key}={MIRROR_REGISTRY}\n"
+                    )
+                    reason = f"unsupported registry route key {key!r} in {root / NPMRC}"
+                    if arm == "One":
+                        self.assert_verified(result, path, 1)
+                        self.assertNotIn(reason, result.stdout)
+                        stream = result.stdout
+                    else:
+                        self.assert_refuse(result, path, reason)
+                        stream = result.stderr
+                    self.assert_reports(stream, ("registry", CANONICAL_REGISTRY, root / WORKSPACE))
+
+    def test_quoted_npmrc_incomplete_and_named_routes_are_refused(self):
+        key = f'"{RADIX_ROUTE}"'
+        for line, reason in (
+            (key, f".npmrc: line {key!r} names a registry route without a value"),
+            ("'registry'=", '.npmrc: line "\'registry\'=" declares the registry route with an empty value'),
+            ('"//sample.example/:registry"=https://registry.npmjs.org/',
+             ".npmrc: named route //sample.example/:registry does not resolve to a scope this check can bind"),
+            ('"//sample.example/"=local-setting',
+             '.npmrc: line \'"//sample.example/"\' configures a registry credential or host override this check cannot bind'),
+        ):
+            with self.subTest(line=line):
+                result, path, root = self.run_at_root(
+                    workspace=workspace_routes(CANONICAL_REGISTRY), npmrc=f"{line}\n"
+                )
+                self.assert_refuse(result, path, reason)
+                self.assert_reports(result.stderr, ("registry", CANONICAL_REGISTRY, root / WORKSPACE))
+
+    def test_npmrc_duplicates_use_the_decoded_route_identity(self):
+        for case, value in (("R-quoted-equal", CANONICAL_REGISTRY), ("R-quoted-conflict", PATH_REGISTRY)):
+            with self.subTest(case=case):
+                result, path, root = self.run_at_root(
+                    workspace=workspace_routes(CANONICAL_REGISTRY),
+                    npmrc=f"{RADIX_ROUTE}={value}\n'{RADIX_ROUTE.upper()}' = \"{CANONICAL_REGISTRY}\"\n",
+                )
+                reports = (("registry", CANONICAL_REGISTRY, root / WORKSPACE), (RADIX_ROUTE, CANONICAL_REGISTRY, root / NPMRC))
+                if case == "R-quoted-equal":
+                    self.assert_pass(result, path, *reports)
+                else:
+                    self.assert_refuse(
+                        result, path, f"{RADIX_ROUTE} has conflicting duplicate declarations in repo {NPMRC}: "
+                        f"{root / NPMRC}: {PATH_REGISTRY}; {CANONICAL_REGISTRY}",
+                    )
+                    self.assert_reports(result.stderr, *reports)
+
     def test_default_and_scope_disagreements_are_both_reported(self):
         with self.subTest(case="CS"):
             result, path, root = self.run_at_root(

@@ -80,6 +80,8 @@ root's declaration files. See docs/TODO.md.
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import sys
 from pathlib import Path
 from typing import Literal, NamedTuple
@@ -92,6 +94,7 @@ WORKSPACE_NAME = "pnpm-workspace.yaml"
 REGISTRY_ROUTE = "registry"
 REGISTRIES_KEY = "registries"
 CREDENTIAL_ROUTE_MARKERS = ("_auth", "_password", ":username", ":email")
+NPMRC_REGISTRY_KEY = re.compile(r"""^(?:[\s\["'\\]*|[^#;]*:\s*["'\\]*)registry(?![\w.-])""")
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_LOCKFILE = REPOSITORY_ROOT / "pnpm-lock.yaml"
 UNPROVEN_TESTIMONY = (
@@ -606,17 +609,41 @@ def _collect_tarballs(node: object, trail: list[str], found: list[tuple[str, obj
             _collect_tarballs(item, [*trail, f"[{index}]"], found)
 
 
+def _npmrc_key(key: str) -> tuple[str, bool]:
+    paired = len(key) >= 2 and key[0] == key[-1] and key[0] in "\"'"
+    spelling = key[1:-1] if paired else key
+    if not any(char in spelling for char in "\"'\\"):
+        return spelling.lower(), True
+    # INI can expose a registry key through JSON escapes or nested quotes.
+    # Use the decoded name to identify these routes, but don't bind them.
+    encoded = spelling if paired and key[0] == "'" else key
+    if encoded.startswith('"'):
+        try:
+            return json.loads(encoded).lower(), False
+        except ValueError:
+            pass
+    return spelling.lower(), False
+
+
 def _npmrc_declarations(text: str, path: Path) -> tuple[dict[str, str | None], list[str]]:
     routes: dict[str, str | None] = {}
     duplicates: set[str] = set()
     refusals: list[str] = []
-    for line in text.splitlines():
+    for line in text.removeprefix("\ufeff").splitlines():
         entry = line.strip()
         if not entry or entry.startswith(("#", ";")):
             continue
         key, separator, assigned = entry.partition("=")
-        route = key.strip().lower()
-        scoped = route.startswith("@") and route.endswith(f":{REGISTRY_ROUTE}")
+        key = key.strip()
+        route, simple = _npmrc_key(key)
+        registry_key = route == REGISTRY_ROUTE or route.endswith(f":{REGISTRY_ROUTE}")
+        scoped = route.startswith("@") and registry_key
+        if scoped:
+            scope = route.removesuffix(f":{REGISTRY_ROUTE}")
+            simple = simple and len(scope) > 1 and not any(char.isspace() or char in ":[]#;" for char in scope)
+        if (not simple or not registry_key) and (registry_key or NPMRC_REGISTRY_KEY.match(route)):
+            refusals.append(f"unsupported registry route key {key!r} in {path}")
+            continue
         ordinary = route == REGISTRY_ROUTE or scoped
         assigned = assigned.strip()
         if len(assigned) >= 2 and assigned[0] == assigned[-1] and assigned[0] in "\"'":
@@ -627,7 +654,7 @@ def _npmrc_declarations(text: str, path: Path) -> tuple[dict[str, str | None], l
             if ordinary:
                 routes.setdefault(route, None)
             continue
-        if route == REGISTRY_ROUTE or route.endswith(f":{REGISTRY_ROUTE}"):
+        if registry_key:
             if not assigned:
                 refusals.append(f"{NPMRC_NAME}: line {entry!r} declares the {route} route with an empty value")
                 if ordinary:
@@ -645,8 +672,9 @@ def _npmrc_declarations(text: str, path: Path) -> tuple[dict[str, str | None], l
                 refusals.append(f"{NPMRC_NAME}: named route {route} does not resolve to a scope this check can bind")
             continue
         if route.startswith("//") or any(marker in route for marker in CREDENTIAL_ROUTE_MARKERS):
+            override = key if key.startswith(("\"", "'")) else entry
             refusals.append(
-                f"{NPMRC_NAME}: line {entry!r} configures a registry credential or host override this check cannot bind"
+                f"{NPMRC_NAME}: line {override!r} configures a registry credential or host override this check cannot bind"
             )
     return routes, refusals
 
