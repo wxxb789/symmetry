@@ -27,8 +27,9 @@ while a comment marker or any other neighbouring token does not: uncommenting a 
 the file held only commented is new content, and so is a second copy of a block the
 file already held once. A clone that only re-covers lines a reformat rewrote - the
 mechanical ``mix format`` pass re-touches every line of the files it reformats - is
-reported as tolerated and does not fail the range. Renames follow their base path, so
-a moved file is compared against the content it came from.
+reported as tolerated and does not fail the range. Renames follow their base path.
+In a first-parent comparison, an added file's refusal run is exempt only if surviving
+files delete at least as many byte-exact copies of every line in it as the commit adds.
 
 The limits are explicit and load-bearing, because jscpd's defaults (1000 lines,
 100kb) silently skip the largest files: ``--min-lines 10 --min-tokens 50`` are the
@@ -67,6 +68,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from collections import Counter
 
 import revision_scope
 
@@ -118,6 +120,7 @@ class RangeEdits:
 
     def __init__(self) -> None:
         self.added: dict[str, list[tuple[int, int]]] = {}
+        self.unmoved: dict[str, list[tuple[int, int]]] = {}
 
 
 def parse_target(field: str) -> str | None:
@@ -168,26 +171,45 @@ def range_edits(repository: pathlib.Path, base: str, head: str) -> RangeEdits:
     path: str | None = None
     base_left = 0
     head_left = 0
+    single_commit = revision_scope.resolve_commit(repository, f"{head}^1") == base
+    new_file = False
+    added_counts: Counter[bytes] = Counter()
+    deleted_counts: Counter[bytes] = Counter()
+    added_files: dict[str, list[bytes]] = {}
 
-    for line in completed.stdout.decode("utf-8", "replace").splitlines():
+    for line in completed.stdout.split(b"\n"):
         if base_left > 0 or head_left > 0:
-            if line.startswith("-"):
+            if line.startswith(b"-"):
                 base_left -= 1
-            elif line.startswith("+"):
+                if single_commit and path is not None and not new_file:
+                    deleted_counts[line[1:]] += 1
+            elif line.startswith(b"+"):
                 head_left -= 1
+                if single_commit:
+                    text = line[1:]
+                    added_counts[text] += 1
+                    if path is not None and new_file:
+                        added_files.setdefault(path, []).append(text)
             continue
-        if line.startswith("+++ "):
-            path = parse_target(line[4:])
+        if line.startswith(b"--- "):
+            new_file = line == b"--- /dev/null"
+        elif line.startswith(b"+++ "):
+            path = parse_target(line[4:].decode("utf-8", "replace"))
             if path is not None:
                 edits.added.setdefault(path, [])
-        elif line.startswith("@@"):
-            match = HUNK_HEADER.match(line)
+        elif line.startswith(b"@@"):
+            match = HUNK_HEADER.match(line.decode("utf-8", "replace"))
             if match is None:
                 continue
             _, base_count, head_start, head_count = (int(match.group(index) or "1") for index in (1, 2, 3, 4))
             base_left, head_left = base_count, head_count
             if head_count > 0 and path is not None:
                 edits.added[path].append((head_start, head_start + head_count - 1))
+    if deleted_counts:
+        for path, lines in added_files.items():
+            # A shortage does not establish which of the added copies was moved.
+            flags = [deleted_counts[text] < added_counts[text] for text in lines]
+            edits.unmoved[path] = [(first + 1, last + 1) for first, last in runs(flags, 1)]
     return edits
 
 
@@ -307,7 +329,7 @@ def blob_text(repository: pathlib.Path, revision: str, relative: str) -> str:
     return blob.stdout.decode("utf-8", "replace")
 
 
-def renamed_base_paths(repository: pathlib.Path, base: str, head: str) -> dict[str, str]:
+def _file_provenance(repository: pathlib.Path, base: str, head: str) -> tuple[dict[str, str], set[str]]:
     completed = revision_scope.run_git(repository, "diff", "--name-status", "--find-renames", "-z", base, head)
     if completed.returncode != 0:
         raise revision_scope.DiffRefused(
@@ -315,6 +337,7 @@ def renamed_base_paths(repository: pathlib.Path, base: str, head: str) -> dict[s
         )
     fields = [field.decode("utf-8", "surrogateescape") for field in completed.stdout.split(b"\0") if field]
     renamed: dict[str, str] = {}
+    created: set[str] = set()
     index = 0
     while index < len(fields):
         status = fields[index]
@@ -324,8 +347,10 @@ def renamed_base_paths(repository: pathlib.Path, base: str, head: str) -> dict[s
             renamed[fields[index + 2]] = fields[index + 1]
             index += 3
         else:
+            if status == "A" and index + 1 < len(fields):
+                created.add(fields[index + 1])
             index += 2
-    return renamed
+    return renamed, created
 
 
 def runs(flags: list[bool], minimum: int) -> list[tuple[int, int]]:
@@ -394,8 +419,7 @@ class Occurrence:
         head_lines: list[str],
         head_index: TextIndex,
         base_index: TextIndex,
-        edits: RangeEdits,
-        path: str,
+        added_ranges: list[tuple[int, int]],
         span: tuple[int, int],
     ):
         self.window = list(range(span[0], min(span[1], len(head_lines)) + 1))
@@ -405,15 +429,18 @@ class Occurrence:
         for line in self.window:
             text = head_lines[line - 1]
             base_count = base_index.line_occurrences(text)
-            added = overlaps(edits.added.get(path, []), line, line)
+            added = overlaps(added_ranges, line, line)
             self.absent.append(base_count == 0)
             self.new.append(added and base_count < head_index.line_occurrences(text))
 
-    def refused_runs(self) -> list[tuple[str, tuple[int, int]]]:
+    def refused_runs(self, unmoved: list[tuple[int, int]] | None) -> list[tuple[str, tuple[int, int]]]:
         refused = []
         for start, end in runs(self.new, MIN_LINES):
+            span = (self.window[start], self.window[end])
+            if unmoved is not None and not overlaps(unmoved, *span):
+                continue
             reason = "new content" if all(self.absent[start : end + 1]) else "copied, not moved"
-            refused.append((reason, (self.window[start], self.window[end])))
+            refused.append((reason, span))
         return refused
 
 
@@ -536,7 +563,7 @@ def main(argv: list[str]) -> int:
         refusals = []
         tolerated = []
         try:
-            renamed = renamed_base_paths(repository, base, head)
+            renamed, created = _file_provenance(repository, base, head)
             head_lines_by_path: dict[str, list[str]] = {}
             head_indexes: dict[str, TextIndex] = {}
             base_indexes: dict[str, TextIndex] = {}
@@ -564,18 +591,19 @@ def main(argv: list[str]) -> int:
                 reached = []
                 for side in sides.values():
                     path = side["name"]
-                    if path not in edits.added or not overlaps(edits.added[path], side["start"], side["end"]):
+                    added_ranges = edits.added.get(path, [])
+                    unmoved = edits.unmoved.get(path) if path in created else None
+                    if not overlaps(added_ranges if unmoved is None else unmoved, side["start"], side["end"]):
                         continue
                     source = renamed.get(path, path)
                     occurrence = Occurrence(
                         read_head_lines(path),
                         head_index(path),
                         base_index(source),
-                        edits,
-                        path,
+                        added_ranges,
                         (min(side["start"], side["end"]), max(side["start"], side["end"])),
                     )
-                    reached.append((side, occurrence.refused_runs()))
+                    reached.append((side, occurrence.refused_runs(unmoved)))
                 if not reached:
                     continue
                 reasons = [(side["name"], reason, span) for side, spans in reached for reason, span in spans]
