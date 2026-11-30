@@ -320,7 +320,7 @@ re-verifies against the bound contract, and the tables below carry the bound sta
 | W6-12 | Wall-clock burn-down part 2 + duration/coverage ratchets (TC-F/TC-B cont.) | #275 | split recorded at the W6 reconcile; both halves delivered in #275 (2026-11-24T04:52:28Z) |
 | W6-12a | Wall-clock burn-down part 2 — test files only, no `ci.yml` | #275 | merged (2026-11-24T04:52:28Z) |
 | W6-12b | Ratchet flips + jscpd step (last `ci.yml` writer) | #275 | merged (2026-11-24T04:52:28Z) |
-| W6-13 | Lockfile-registry gate: zero tarball keys + proven canonical install registry → named "unproven by URL" (exit 0, not verified); zero + non-canonical or unknown registry → exit 2; recorded off-policy entry → exit 1 under unchanged policy; replace three live-lockfile test inputs with fixtures | — | not dispatched (contract not yet bound) |
+| W6-13 | Lockfile-registry gate: zero tarball keys + proven canonical install registry → named "unproven by URL" (exit 0, not verified); zero + non-canonical or unknown registry → exit 2; recorded off-policy entry → exit 1 under unchanged policy; replace three live-lockfile test inputs with fixtures. Install-root declaration policy: see [W6-13 T2 correction](#amendment-log). | — | not dispatched (contract not yet bound) |
 | W6-14 | Router-invalidation coverage test: tolerate the Phoenix 1.8.16/1.8.17 prepare representations, fail closed, and preserve the at-least-one assertion | #321 | delivered; T2 bound; landed at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce`; CI run `46257709898` succeeded for landing head `2b1e1fae88c928ec9641ba6687e445ae9abb4b3b` (`control` and `coverage-control` passed) |
 
 ### Blocked, parked and dropped items
@@ -713,6 +713,92 @@ stays verbatim apart from its provenance header and one placeholder normalizatio
   with the original omission retained. This entry does not establish D3 acceptance or alter
   any owner decision.
 
+- **2026-11-29 — T2 correction: W6-13 reads both install-root declaration files.**
+  Under the amendment policy (`docs/goals/0010-refactor-program.md:373–398` at `9ca6be29`),
+  this entry corrects only the interpretation of the funding sentence at `:664–665`:
+  “For a usable lockfile with zero `tarball` keys, read the committed `.npmrc` that the guarded
+  pnpm install consumes at its workspace root.”
+  **Evidence:** `findings/0010-pnpm-registry-precedence-probe.md:11–15,54–65,109–175,198–216,232–249`,
+  run `46117018375` executed scratch revision `7569b045916ec338fa1ed452a00049cd6682b46a`,
+  based on `9ca6be29`, with verified pnpm 12.17.0 in a clean runner home.
+  Either `pnpm-workspace.yaml` (`registry:` / `registries:`) or `.npmrc` (`registry=` /
+  `@scope:registry=`) can supply an ordinary route. When both declare the same route, the
+  workspace file wins (S3 default, S6 scope). The separate host observation used pnpm 12.23.0
+  with a configured user-level `.npmrc`: its project default was masked, while its project
+  scoped `.npmrc` was consumed. The run did not separate those two confounders
+  (`findings/0010-pnpm-registry-precedence-probe.md:335–353`).
+  **Gate consequence:** resolve each ordinary route from the two install-root files, with
+  `.npmrc` fallback only on a workspace declaration's absence for that route, never when the
+  declaration is unusable or unsupported. On zero recorded URLs, require an explicit canonical
+  default and validate every declared scope, not just scopes in the lockfile. Report each
+  route's source and refuse different parsed values for the same route across files as
+  `declared but overridden`, naming both sources and values. Bind supported workspace route
+  keys after optional file-leading BOM removal, with exactly one nonempty mapping document;
+  unsupported escaped route syntax refuses on zero URLs, not as a read/parse failure
+  (`findings/0010-t2-amendment-review-7.md:29–35,45–51`). Different parsed assignments to
+  one ordinary default or scope route within `.npmrc` also refuse on the zero-URL arm, with a
+  named duplicate diagnostic, both values and `.npmrc` path; equal parsed values do not conflict.
+  Workspace duplicate keys, including equivalent quoted spellings, remain preflight refusals.
+  These duplicate and disagreement rules are gate policy, not observations of pnpm errors
+  (`findings/0010-t2-amendment-review-6.md:26–48`; delivered gate `:532–553,684–745`). No
+  declaration is a gate refusal, not absence of pnpm's built-in default. The unchanged gate-only
+  `--registry` seam bypasses both declaration files, even when blank; it is outside measured
+  precedence and not evidence for the install (`:664–669`; delivered gate `:613–618`).
+  **Delivered vs. replacement:** `2e766eb1` (gate SHA-256
+  `bbaf330b67733cd73ff75681356a636dd5680207ff836073c29e3348430fa4de`) is the delivered revision
+  being corrected, not the replacement. In the independent A–K gate fixtures it refused three
+  required passes: A/E have a canonical `.npmrc` default with a silent/absent workspace file;
+  H has the default from `.npmrc` and the scope from the workspace file. A–K produced no
+  false-green exits. Outside A–K, at least two false greens were reproduced on the delivered
+  bytes: a double-quoted top-level `"registries"` mirror with a canonical default, and a
+  file-leading UTF-8 BOM hiding a used workspace mirror scope. Both are required fixes in this
+  slice, not residuals. Supplemental L passed while omitting the `.npmrc`-only scope; distinct
+  canonical-value disagreements were also reported outside the battery. This is a bounded
+  fixture result, not a pnpm install measurement or a count of all possible false greens
+  (`findings/0010-w6-13-t2-review-1.md:7–25,65–93`; `findings/0010-w6-13-t2-audit-ds.md:151–176`).
+  The replacement must meet the amended contract; the named outcome, testimony, recorded-URL
+  policy, invocation and shipped values are unchanged (`:664–688`).
+  **Authority:** the conductor under the owner's standing authorization of 2026-11-21
+  (`:368–388`), subject to the independent review that binds this amendment. C1 permits only
+  contract-authorized and test-pinned diagnostic/test-name changes (`:105–107`). The body now
+  references this entry at W6-13 (`:323`, under `:397–398`); prior log text remains verbatim.
+  **Reconciled history (not approval):** `findings/0010-w6-13-t2-review-1.md` returned FIX-FIRST
+  on v1 SHA-256 `0f70b68c90ce0d239fdf636862c7c8af614990b7f967ad6b8e81c351c1d5849f`;
+  `findings/0010-t2-amendment-review-6.md` returned FIX-FIRST on v2 SHA-256
+  `89bec32fb4a0cb6f067fb63641bc594e8989166a5c6cda629f244e86f056f0ae`;
+  `findings/0010-t2-amendment-review-7.md` and `findings/0010-w6-13-t2-audit-ds.md` returned
+  FIX-FIRST on v2.2 SHA-256 `35a2c84e7e1b757a2a8036282bdefe070673b62a95ece59f67afeb4abcb653ee`.
+  The v2.2 writer and both v2.2 reviewers measured `ghc/gpt-6.2-sol` with no fallback; those
+  reviews did not establish different-model independence. The scope-funding review at
+  `:699–705` did not review this correction.
+  **Accepted independent correction review and bound contract:** the independent binding
+  reviewer returned `SHIP-WITH-NITS` in `findings/0010-w6-13-t2-binding-review-ds.md`
+  (SHA-256 `005b4ffb068c27a9e5027e751e0bc39de2b3360ca014fdc13a152efc2fb43a1f`). Its measured
+  `model_receipt` was `tencent-litellm/deepseek-v4.1-flash-fast` (variant `high`;
+  `resolvedModelIsFallback` unknown), different from the v2.3 writer's measured
+  `ghc/gpt-6.2-sol`. The review verified the v2.3 correction (SHA-256
+  `5945b937463e59b68afec2c1408b9b02a65ef5372afd3c2e8155418f7bdaf50a`), confirmed all 21
+  reconciliation rows F1–F8, R1–R7 and A1–A6, and bound `contracts/rf-lockfile-registry-gate.md`
+  (126,645 bytes) as the acceptance contract, with `D_dispatch` SHA-256
+  `b097b1fbbd18526b3d76ae00ced48f709d0d1cdccba5cb50b3749e09abe8b0c5`. Its pre-amendment
+  digest was `a19215ecea1c04b2cb65cfb955b241c1dee9f705f2a2377e918d896c6da6116c`.
+  **Gate 1, before dispatch:** independent different-model review of this correction, its
+  reconciliation, and binding the reviewed amended contract digest all precede dispatch.
+  The general speculative-dispatch allowance (`:380–388`) does not bypass W6-13's specific
+  no-dispatch-before-review-and-binding rule (`:695–698`). If contract bytes change before
+  dispatch, repeat Gate 1; record the actual dispatch contract SHA-256 immutably in the PR.
+  **Gate 2, before merge:** independently verify the frozen replacement against the bound
+  contract. Preserve the original dispatch digest in the PR; a later acceptance amendment
+  needs different-model re-review, reconciliation, renewed binding and frozen re-verification,
+  with a separately labeled verified digest and matching append-only log/closure references
+  (`:380–398`). Record actual shipped-byte guarded outcomes and a separate pinned pnpm
+  source-discriminating witness in each relevant layout: both contracts-action callers,
+  Control at the workspace root, the Compose image and its separate host install. Equal
+  shipped defaults, static COPY and warm success cannot identify which file won; a fetch
+  claim needs positive access evidence. Missing COPY invalidates guarded Compose acceptance,
+  not necessarily the host gate's exit; keep the noncanonical used-scope refusal (`:672–678`).
+  **Gate 2 residual (binding review N3):** the escape fixtures are a sample, not exhaustive.
+  A top-level-only scanner repair could still mishandle a combined nested quote/comment key.
 - **2026-11-29 — T2: fund W6-14, the router-invalidation coverage test repair.** Phoenix 1.8.17
   changed the private prepare representation and #312 exposed the old test's closure assumption.
   Preserve the compiled pipeline probe and its at-least-one assertion; tolerate the two known
@@ -769,6 +855,21 @@ stays verbatim apart from its provenance header and one placeholder normalizatio
   (`docs/goals/0010-refactor-program.md:370-398`).
 
 - **2026-11-29 — T1 status refresh (W6-14; no gate).** Corrected the W6-14 row from `gh` and `origin/main` at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce`: #321 landed at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce` at 11:41:23Z. Run `46257709898` succeeded for landing head `2b1e1fae88c928ec9641ba6687e445ae9abb4b3b`: `control` and `coverage-control` passed (`coverage-control`: 1164 passed, 21 skipped); `record-cleanliness` and `citation-existence` were skipped. Earlier runs are not landing-head evidence: `46256734882` succeeded for `41a28ee448d7a8ebad7793511074e643d80de55f`, and `46237228850` succeeded for `4075b67fb341784ebfef29c5485344c028e821b8` on tested merge `8e52f65bdff6e75d9a9afda281119423c71dc478` (`findings/0010-w6-14-records-binding-review-ds.md`).
+
+- **2026-12-01 — T2 proposal: W6-13 binds or refuses registry keys quoted in `.npmrc`.**
+  PR #329's inline review identified a zero-URL false green at `e29a2ce8`: a canonical
+  workspace default and `"@radix-ui:registry"=https://ms-feed.pkgs.example/` in `.npmrc`
+  passed without reporting the scope, while the unquoted declaration refused. RG-8's
+  quoted-key rows govern workspace keys, not `.npmrc`; the retained `.npmrc` rows do not
+  enumerate key quoting. Add an R-side row to `contracts/rf-lockfile-registry-gate.md`,
+  without rewriting RG-8 or any dispatched row. Bind simple outer single and double
+  quotes before resolving routes or detecting duplicates. Refuse registry-shaped keys
+  outside the supported spelling by name on the zero-URL arm; preserve recorded-URL
+  verdicts, file precedence, and the gate-only flag boundary.
+  **Authority:** the owner's standing authorization (2026-11-21). **Review status:**
+  proposed, not bound. Before merge, an independent different-model review must bind
+  the amended acceptance text and verify the frozen implementation; record that review
+  and separately labeled `D_verified` without replacing the original `D_dispatch`.
 
 ## Known follow-ups
 

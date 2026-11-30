@@ -285,6 +285,11 @@ defmodule LinuxV2ControlClaimFixture do
     start_repo!()
     context = read_json!(context_path)
     validate_provider_receipt_context!(context)
+    if context["case"] == "pi_provider_action" do
+      tuple = Map.take(context, ~w(claim_id run_id resource_id)) |> Map.put("operation", "resource.sync")
+      IO.puts(:stderr, "Control provider receipt query: #{Jason.encode!(tuple)}")
+    end
+
     intent =
       await_provider_action_receipt!(
         context,

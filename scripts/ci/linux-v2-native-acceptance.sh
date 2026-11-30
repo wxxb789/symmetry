@@ -1874,13 +1874,37 @@ machine_run /bin/bash -c \
   'test "$(/usr/bin/findmnt --noheadings --output ID --target /sys/fs/cgroup)" != "$(/usr/bin/findmnt --noheadings --output ID --target "$1")"' \
   bash "$OWNER_ALTERNATE_CGROUP_MOUNT"
 
+print_witness_journal_progress() {
+  local include_identity=${1:-false}
+  printf 'owner witness RunJournal progress (secret-free projection):\n' >&2
+  sudo bash -c '
+for file in "$1"/runs/journal-*.json; do
+  [ -f "$file" ] || continue
+  printf "%s " "${file##*/}"
+  jq -c --argjson include_identity "$2" "{local_state, has_claim_grant: (.lease_token != null), has_clone_intent: (.linux_clone_intent != null), has_seed_receipt: (.linux_clone_seed_receipt != null), recovery_required: (.workspace_recovery_required // false),
+    provider_action_intents: ((.provider_action_intents // []) | {count: length, recent: (.[-10:] | map({outcome, failure_code}))})} +
+    (if \$include_identity then {claim_id, run_id, generation, runtime_id, claimed_runtime_epoch} else {} end)" "$file" 2>/dev/null ||
+    printf "%s\n" "{unreadable}"
+done' bash "$rootfs$DAEMON_SERVICE_STATE_DIR" "$include_identity" | head -n 20 |
+    redact_evidence_lines truncate 4096 0 >&2 || true
+}
+
 # A failed witness is named from its document, journals, markers and configs, and from the
 # bounded private stderr log the e2e keeps beside its witnesses.
 print_witness_failure_context() {
-  local output_directory=$1
-  shift
+  local output_directory=$1 event_file=$2
+  shift 2
   local name document
   local probe_log="$fixture_root/witness-config-probe.log"
+  local go_output='fromjson? | objects | select(.Action == "output") | .Output | strings'
+  printf 'Go witness source-location output (case set %s, redacted last 20 matches):\n' "$fixture_case_set" >&2
+  jq -Rrj "$go_output" "$event_file" |
+    grep -E '^[[:space:]]*[^[:space:]]+\.go:[0-9]+:' | tail -n 20 |
+    redact_evidence_lines truncate 400 0 >&2 || true
+  printf 'Go witness failure summaries (case set %s, redacted last 20 matches):\n' "$fixture_case_set" >&2
+  jq -Rrj "$go_output" "$event_file" |
+    grep -E '^[[:space:]]*--- FAIL:|^FAIL([[:space:]]|$)' | tail -n 20 |
+    redact_evidence_lines truncate 400 0 >&2 || true
   if [[ -n "$output_directory" ]]; then
     for name in "$@"; do
       document="$rootfs$output_directory/${name//\//_}.json"
@@ -1890,16 +1914,7 @@ print_witness_failure_context() {
   fi
   # A witness that stalls before its requested boundary leaves its progress only in the
   # journal, the stage markers and the owner service journal; print all three, redacted.
-  printf 'owner witness RunJournal progress (secret-free projection):\n' >&2
-  sudo bash -c '
-for file in "$1"/runs/journal-*.json; do
-  [ -f "$file" ] || continue
-  printf "%s " "${file##*/}"
-  jq -c "{local_state, has_claim_grant: (.lease_token != null), has_clone_intent: (.linux_clone_intent != null), has_seed_receipt: (.linux_clone_seed_receipt != null), recovery_required: (.workspace_recovery_required // false),
-    provider_action_intents: ((.provider_action_intents // []) | {count: length, recent: (.[-10:] | map({outcome, failure_code}))})}" "$file" 2>/dev/null ||
-    printf "%s\n" "{unreadable}"
-done' bash "$rootfs$DAEMON_SERVICE_STATE_DIR" |
-    redact_evidence_lines truncate 4096 0 >&2 || true
+  print_witness_journal_progress
   printf 'owner witness stage markers (type mode size name):\n' >&2
   sudo find "$rootfs$OWNER_BARRIER_ROOT" -mindepth 1 -maxdepth 3 -printf '%y %m %s %P\n' 2>/dev/null |
     sort | head -n 60 >&2 || true
@@ -2142,13 +2157,13 @@ run_go_test() {
     # The JSON gate reports counts only; the non-JSON lines name the invocation failure.
     grep --invert-match --extended-regexp '^\{' "$event_file" | head -n 5 | print_filtered_output_lines || true
     print_witness_output_lines "$event_file" "${expected_tests[@]}"
-    print_witness_failure_context "$output_directory" "${expected_tests[@]}"
+    print_witness_failure_context "$output_directory" "$event_file" "${expected_tests[@]}"
     return 1
   fi
   if (( status != 0 )) && [[ "$test_mode" != production-credential-gated ]]; then
     printf 'Required native Go witness exited with status %s.\n' "$status" >&2
     print_witness_output_lines "$event_file" "${expected_tests[@]}"
-    print_witness_failure_context "$output_directory" "${expected_tests[@]}"
+    print_witness_failure_context "$output_directory" "$event_file" "${expected_tests[@]}"
     return "$status"
   fi
 }
@@ -2562,8 +2577,14 @@ PY
       receipt_status=$?
       printf 'Control did not persist a succeeded provider_action_intents receipt for the exact Pi Claim/Run/resource/operation (case=%s).\n' \
         "$case_name" >&2
+      if [[ "$case_name" == pi_provider_action ]]; then
+        grep -m 1 '^Control provider receipt query: ' "$receipt_query_log" |
+          redact_evidence_lines truncate 400 0 >&2 || true
+        print_witness_journal_progress true
+      fi
       printf 'Control provider receipt reader output (redacted last 20 lines):\n' >&2
-      tail -n 20 -- "$receipt_query_log" | redact_evidence_lines truncate 400 0 >&2 || true
+      grep -v '^Control provider receipt query: ' "$receipt_query_log" | tail -n 20 |
+        redact_evidence_lines truncate 400 0 >&2 || true
     fi
     if wait "$go_test_pid"; then
       go_status=0
@@ -2571,8 +2592,9 @@ PY
       go_status=$?
     fi
     if [[ "$case_name" == pi_provider_action ]]; then
-      sudo grep -E '^Pi native turns: started=[0-9]+ completed=[0-9]+$' \
-        "$rootfs$output_directory/owner-witness.stderr" 2>/dev/null >&2 || true
+      sudo grep -E '^Pi native turns: started=[0-9]+ completed=[0-9]+$|^Pi provider bridge: ' \
+        "$rootfs$output_directory/owner-witness.stderr" 2>/dev/null |
+        tail -n 20 | redact_evidence_lines truncate 400 0 >&2 || true
       if (( receipt_status != 0 || go_status != 0 )); then
         printf 'Control provider-actions / ProviderAccess log (redacted last 20 matching lines):\n' >&2
         grep -E 'provider-actions|ProviderAccess' "$control_log" | tail -n 20 |
