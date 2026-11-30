@@ -866,10 +866,18 @@ stays verbatim apart from its provenance header and one placeholder normalizatio
   quotes before resolving routes or detecting duplicates. Refuse registry-shaped keys
   outside the supported spelling by name on the zero-URL arm; preserve recorded-URL
   verdicts, file precedence, and the gate-only flag boundary.
-  **Authority:** the owner's standing authorization (2026-11-21). **Review status:**
-  proposed, not bound. Before merge, an independent different-model review must bind
-  the amended acceptance text and verify the frozen implementation; record that review
-  and separately labeled `D_verified` without replacing the original `D_dispatch`.
+  **Authority:** the owner's standing authorization (2026-11-21). **Review status — corrected
+  2026-12-01:** the wording above originally asserted a pre-merge binding that did not hold;
+  binding happened **after** this change merged, so that sentence is replaced by what was
+  measured. The independent different-model review of the frozen implementation and of the
+  appended R-side row is recorded in the state-root artifact
+  `findings/0010-w6-13-t2-post-landing-binding-receipt.md`: it bound head
+  `bb559a0846ee95e15cee188e3e202843dc665bfe`, whose tree is identical to the merged
+  `84c2ca0042f2…`, with the measured model line
+  `tencent-litellm/deepseek-v4.1-flash-fast (variant high)`, and returned `SHIP-WITH-NITS` —
+  no defect in the landed gate or its tests. The contract keeps its original `D_dispatch`
+  (`b097b1fbbd18526b…`, 126,645 B) beside `D_verified` (`bcade1bf590e8ecb…`, 129,903 B, the
+  reviewed row text) and the post-review row amendment (`0d9b4d9696b7b0de…`, 131,157 B).
 
 ## Known follow-ups
 
