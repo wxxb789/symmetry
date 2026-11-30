@@ -31,6 +31,19 @@ def untouched(payload, options):
         total += entry.weight(options.scale)
     return total
 """
+OUTBOX_ACK = """\
+	updated, delivered, err := daemon.deliverAppliedInputAcknowledgement(ctx, journal)
+	journal = updated
+	if err != nil {
+		return err
+	}
+	if delivered {
+		updated, err := daemon.deliverPendingEvents(ctx, journal)
+		journal = updated
+		if err != nil {
+			return err
+		}
+"""
 
 
 class JscpdChangedTests(FixtureRepo, unittest.TestCase):
@@ -103,6 +116,123 @@ class JscpdChangedTests(FixtureRepo, unittest.TestCase):
         completed = self.gate("--base", base, "--head", head)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn("1 tolerated among the added lines", completed.stdout)
+
+    def test_partial_moves_preserve_near_identical_outbox_pairs(self) -> None:
+        for variant in ("indentation", "continue"):
+            with self.subTest(variant=variant):
+                self.create_repository()
+                self.write(".jscpd.json", CONFIG.read_text(encoding="utf-8"))
+                first = OUTBOX_ACK + ("\t\tcontinue\n" if variant == "continue" else "") + "\t}\n"
+                nested = "".join("\t" + line for line in first.splitlines(keepends=True))
+                second = OUTBOX_ACK + "\t}\n"
+                pair = (
+                    "func deliverLive() error {\n\tfor active {\n" + nested + "\t}\n\treturn nil\n}\n\n"
+                    "func deliverReplay() error {\n" + second + "\treturn nil\n}\n"
+                )
+                retained = "package app\n\nfunc keepOutbox() int { return 83 }\n"
+                self.write("src/outbox.go", retained + "\n" + pair)
+                base = self.commit("base")
+                self.write("src/outbox.go", retained)
+                self.write("src/outbox_delivery.go", "package app\n\n" + pair)
+                head = self.commit("split outbox")
+                self.assertEqual(
+                    self.git_text("diff", "--name-status", base, head), "M\tsrc/outbox.go\nA\tsrc/outbox_delivery.go"
+                )
+                completed = self.gate("--base", base, "--head", head)
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                self.assertEqual(completed.stderr, "")
+                self.assertEqual(
+                    completed.stdout,
+                    "jscpd-changed: 2 changed file(s), 2 scanned source(s), 1 clone(s) in the corpus, "
+                    "0 tolerated among the added lines, none new\n",
+                )
+
+    def test_a_new_file_without_deleted_content_is_refused(self) -> None:
+        self.write("src/clean.py", CLEAN)
+        base = self.commit("base")
+        self.write(
+            "src/added.py", f"def first():\n{CLONE}\n    return value_0\n\ndef second():\n{CLONE}\n    return value_0\n"
+        )
+        head = self.commit("add two new copies")
+        completed = self.gate("--base", base, "--head", head)
+        self.assertEqual(completed.returncode, 1, completed.stdout)
+        self.assertIn("src/added.py:16-29 (new content), src/added.py:1-14 (new content)", completed.stderr)
+
+    def test_a_partial_move_cannot_pay_for_a_second_copy(self) -> None:
+        copied = f"def implementation():\n{CLONE}\n    return value_0\n"
+        self.write("src/source.py", CLEAN + "\n" + copied)
+        base = self.commit("base")
+        self.write("src/source.py", CLEAN)
+        self.write("src/added.py", copied + "\n" + copied)
+        head = self.commit("move and copy")
+        completed = self.gate("--base", base, "--head", head)
+        self.assertEqual(completed.returncode, 1, completed.stdout)
+        self.assertIn("src/added.py:16-29 (new content), src/added.py:1-14 (new content)", completed.stderr)
+
+    def test_sparse_deletions_do_not_break_up_a_new_clone(self) -> None:
+        line = CLONE.splitlines()[5]
+        self.write("elsewhere/donor.py", CLEAN + f"\ndef donor_one():\n{line}\n\ndef donor_two():\n{line}\n")
+        base = self.commit("two deletion credits for one line only")
+        self.write("elsewhere/donor.py", CLEAN)
+        self.write(
+            "src/added.py", f"def first():\n{CLONE}\n    return value_0\n\ndef second():\n{CLONE}\n    return value_0\n"
+        )
+        head = self.commit("two new long copies with one common line")
+        completed = self.gate("--base", base, "--head", head)
+        self.assertEqual(completed.returncode, 1, completed.stdout)
+        self.assertIn("src/added.py:16-29 (new content), src/added.py:1-14 (new content)", completed.stderr)
+
+    def test_deleted_text_in_an_unrelated_path_can_cover_new_file_lines(self) -> None:
+        transferred = f"def unrelated():\n{CLONE}\n    return value_0\n"
+        self.write("src/source.py", f"def first():\n{CLONE}\n    return value_0\n")
+        self.write("elsewhere/lifecycle.py", CLEAN + "\n" + transferred)
+        base = self.commit("base")
+        self.write("src/added.py", transferred)
+        without_deletion = self.commit("add another implementation")
+        refused = self.gate("--base", base, "--head", without_deletion)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn("src/added.py:1-14 (new content)", refused.stderr)
+
+        self.git("switch", "--quiet", "-c", "with-deletion", base)
+        self.write("elsewhere/lifecycle.py", CLEAN)
+        self.write("src/added.py", transferred)
+        head = self.commit("retire one implementation and add another")
+        completed = self.gate("--base", base, "--head", head)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stderr, "")
+        self.assertEqual(
+            completed.stdout,
+            "jscpd-changed: 2 changed file(s), 3 scanned source(s), 1 clone(s) in the corpus, "
+            "0 tolerated among the added lines, none new\n",
+        )
+
+    def test_a_range_cannot_borrow_deleted_lines_from_an_earlier_commit(self) -> None:
+        transferred = f"def later():\n{CLONE}\n    return value_0\n"
+        self.write("src/source.py", f"def first():\n{CLONE}\n    return value_0\n")
+        self.write("elsewhere/lifecycle.py", CLEAN + "\n" + transferred)
+        base = self.commit("base")
+        self.write("elsewhere/lifecycle.py", CLEAN)
+        self.commit("retire one implementation")
+        self.write("src/added.py", transferred)
+        head = self.commit("write a copy in a later commit")
+        completed = self.gate("--base", base, "--head", head)
+        self.assertEqual(completed.returncode, 1, completed.stdout)
+        self.assertIn("src/added.py:1-14 (new content)", completed.stderr)
+
+    def test_a_whole_file_deletion_cannot_fund_a_partial_move(self) -> None:
+        transferred = f"def replacement():\n{CLONE}\n    return value_0\n"
+        self.write("src/source.py", f"def first():\n{CLONE}\n    return value_0\n")
+        self.write("elsewhere/retired.py", FILLER * 8 + "\n" + transferred)
+        base = self.commit("base")
+        self.git("rm", "--quiet", "elsewhere/retired.py")
+        self.write("src/added.py", transferred)
+        head = self.commit("retire an entire file and add a copy elsewhere")
+        self.assertEqual(
+            self.git_text("diff", "--name-status", base, head), "D\telsewhere/retired.py\nA\tsrc/added.py"
+        )
+        completed = self.gate("--base", base, "--head", head)
+        self.assertEqual(completed.returncode, 1, completed.stdout)
+        self.assertIn("src/added.py:1-14 (new content)", completed.stderr)
 
     def test_blank_lines_inside_a_cloned_block_are_not_new_content(self) -> None:
         self.seed_twin_pair()
