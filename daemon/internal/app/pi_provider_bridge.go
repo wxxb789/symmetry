@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -43,6 +44,8 @@ const (
 	piProviderActionMaxResultBytes          = 64 << 10
 )
 
+type piProviderBridgeDiagnosticsKey struct{}
+
 // newDurablePiProviderBridgeExecutor surrounds the Control mapper with the
 // run-journal commit/ack boundary required before a native bridge can use it.
 // Provider input is represented only by a SHA-256 digest in local state.
@@ -55,9 +58,20 @@ func newDurablePiProviderBridgeExecutor(controlAPI ControlAPI, store journalStor
 		return nil, err
 	}
 	return func(ctx context.Context, actionID string, request pi.ProviderBridgeRequest) (pi.ProviderBridgeResponse, error) {
+		diagnose := ctx != nil && ctx.Value(piProviderBridgeDiagnosticsKey{}) == true
+		if diagnose {
+			fmt.Fprintf(os.Stderr, "Pi provider bridge: invoked action_id=%s\n", actionID)
+		}
 		intent, err := piProviderActionIntent(actionID, request)
 		if err != nil {
+			if diagnose {
+				fmt.Fprintln(os.Stderr, "Pi provider bridge: no-action reason=invalid_intent")
+			}
 			return piProviderActionUnknown(piProviderActionFailureControlInvalid), nil
+		}
+		if diagnose {
+			fmt.Fprintf(os.Stderr, "Pi provider bridge: built intent run_id=%s generation=%d resource_id=%s operation=%s action_id=%s action_key_sha256=%x request_digest=%s\n",
+				key.RunID, key.Generation, intent.ResourceID, intent.Operation, intent.ActionID, sha256.Sum256([]byte(intent.ActionKey)), intent.RequestDigest)
 		}
 		journal, dispatch, err := store.PrepareProviderAction(key, intent)
 		if err != nil {
@@ -73,6 +87,10 @@ func newDurablePiProviderBridgeExecutor(controlAPI ControlAPI, store journalStor
 		if !dispatch {
 			stored, ok := findPiProviderActionIntent(journal, intent.ActionID)
 			if !ok || stored.Outcome == "" {
+				// This lookup follows a no-dispatch decision; it says nothing about a native turn that never called the bridge.
+				if diagnose {
+					fmt.Fprintf(os.Stderr, "Pi provider bridge: no-action reason=replay_without_terminal_intent action_id=%s found=%t\n", intent.ActionID, ok)
+				}
 				_, _ = store.RecoverProviderAction(key, intent.ActionID, intent.RequestDigest, piProviderActionFailureLocalPersistence)
 				return piProviderActionUnknown(piProviderActionFailureLocalPersistence), nil
 			}
@@ -193,6 +211,13 @@ func (daemon *daemon) preparePiProviderBridge(ctx context.Context, key state.Run
 	if err != nil {
 		return nil, fmt.Errorf("create pi provider bridge executor: %w", err)
 	}
+	diagnose := ctx.Value(piProviderBridgeDiagnosticsKey{}) == true
+	if diagnose {
+		execute := executor
+		executor = func(ctx context.Context, actionID string, request pi.ProviderBridgeRequest) (pi.ProviderBridgeResponse, error) {
+			return execute(context.WithValue(ctx, piProviderBridgeDiagnosticsKey{}, true), actionID, request)
+		}
+	}
 	var extension pi.ProviderBridgeExtension
 	if runtime.GOOS == "linux" {
 		stateRoot, pathErr := filepath.Abs(daemon.config.StateDir)
@@ -230,6 +255,9 @@ func (daemon *daemon) preparePiProviderBridge(ctx context.Context, key state.Run
 		closeErr := bridge.Close(closeContext)
 		closeCancel()
 		return nil, errors.Join(fmt.Errorf("start pi provider bridge: %w", err), closeErr)
+	}
+	if diagnose {
+		fmt.Fprintln(os.Stderr, "Pi provider bridge: ready")
 	}
 	return &harness.ProviderBridgeLaunch{
 		URL:             endpoint.URL,

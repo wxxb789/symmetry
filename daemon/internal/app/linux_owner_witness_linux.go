@@ -3617,7 +3617,11 @@ func (witness *linuxV2NativeWitnessRun) launchNative(
 	}
 	var providerBridge *harness.ProviderBridgeLaunch
 	if providerAccess != nil {
-		providerBridge, err = daemon.preparePiProviderBridge(ctx, key, kind, providerAccess)
+		bridgeContext := ctx
+		if witness.request.Case == "pi_provider_action" {
+			bridgeContext = context.WithValue(ctx, piProviderBridgeDiagnosticsKey{}, true)
+		}
+		providerBridge, err = daemon.preparePiProviderBridge(bridgeContext, key, kind, providerAccess)
 		if err != nil {
 			return errors.New("prepare durable exact-peer Pi provider bridge")
 		}
