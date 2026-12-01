@@ -263,7 +263,7 @@ func TestProviderBridgeDiagnosticsAdapterToolAndLoaderDecisions(t *testing.T) {
 			printed := output()
 			if !enabled {
 				if printed != "" {
-					t.Fatalf("ordinary launch emitted diagnostics: %q", printed)
+					t.Fatal("ordinary launch emitted diagnostics")
 				}
 				return
 			}
