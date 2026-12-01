@@ -253,6 +253,12 @@ where it is and is neither moved to `docs/archive/CLOSED-TODO.md` nor deleted wi
   verdict stays the shellcheck-disabled one. This entry therefore stays open as the local-lint
   gap it describes, with its substitute recipe unchanged. Owner area: CI tooling.
 
+  No owning refactor slice. On `main`, [CI run 46469369563, `legacy-route-audit`](https://github.com/wxxb789/symmetry/actions/runs/46469369563/job/142026738939)
+  reported **11 ShellCheck findings** in `Measure shellcheck findings in scripts/ci (advisory)`
+  (`shellcheck_findings=11`) and **0 actionlint findings** in
+  `Measure actionlint findings for the workflows (advisory)` (`actionlint_findings=0`). The latter
+  count applies only with ShellCheck and Pyflakes disabled in actionlint, as in the CI step.
+
 ## CI consolidation owner decisions (2026-11-17)
 
 - [ ] Decide whether `linux-native-v2-acceptance.yml` is dispatched against a current subject or its gap
@@ -967,26 +973,30 @@ instead of appended.
 
 ## scripts/ci ruff baseline: drop the #137 exclude and keep the gate's ruff version pinned
 
-- [ ] Delete the `extend-exclude` block in `pyproject.toml` once open PR #137
-      (`fix/sanitizer-json-escape`, still open on 2026-11-21) is merged or abandoned. The excluded
-      paths (`scripts/ci/model-routing-record-sanitize.py`,
-      `scripts/ci/test-model-routing-record-sanitize.py`, and the sibling
-      `scripts/ci/test-model-routing-record-sanitize-json.py` that #137 adds, named in the config
-      ahead of its arrival) are the files #137 rewrites or adds, and the 2026-11-21 ruff baseline
-      (`rf-w1-11`) excluded them so the reformat could not conflict with that branch. Measured
-      pre-state (2026-11-21, ruff 0.17.5, `a3039f0` plus the committed config; ruff run on the
-      explicit paths so the exclude cannot hide them): the two shipped files carry **5 findings**
-      under the committed config (`E731` ×2, `E501`, `UP012`, `I001` — all in
-      `scripts/ci/test-model-routing-record-sanitize.py`; `model-routing-record-sanitize.py`
-      itself is clean) and `ruff format --check` reports `2 files would be reformatted`. The
-      block may therefore only be deleted once #137 (or the follow-up that lands its content) has
-      brought every then-present file in the excluded set to this baseline. After deleting the
-      block, run `python3 -m ruff format scripts/ci` and `python3 -m ruff check scripts/ci` and
-      expect both clean over all Python files under `scripts/ci` (52 once #137 lands, 51 today);
-      until then `scripts/ci` is lint-clean over 49 of its 51 Python files. The exclude applies
-      only to ruff's own file discovery: `ruff check scripts/ci` skips the excluded files, while
-      `ruff check scripts/ci/model-routing-record-sanitize.py` (an explicitly named path) checks
-      them anyway unless `--force-exclude` is passed.
+- [ ] Clean up the sanitizer files before removing their `extend-exclude` entries from
+      `pyproject.toml`. The exclusion avoided conflicts with [PR #137](https://github.com/wxxb789/symmetry/pull/137),
+      which has since merged, but the excluded files still need lint and format fixes. No owning
+      refactor slice. On `main`, [CI run 46469369563, `legacy-route-audit`](https://github.com/wxxb789/symmetry/actions/runs/46469369563/job/142026738939),
+      step `Measure ruff findings in scripts/ci (advisory)`, reported **94 lint findings**
+      (`Found 94 errors.`) and **11 files needing formatting** (`11 files would be reformatted`).
+      These gate counts honor the committed exclusions.
+
+      The excluded files were measured separately at the same `main` revision `fb5e004f`
+      (the run's head), using the installed `python -m ruff` (`ruff 0.17.5`, matching the CI step).
+      The explicit-path commands below leave the configuration unchanged. `check` reported
+      **12 lint findings** (`Found 12 errors.`); `format --diff` reported
+      `3 files would be reformatted` and emitted **67 hunks** (counting `@@` diff headers).
+
+      ```sh
+      python -m ruff check scripts/ci/model-routing-record-sanitize.py \
+        scripts/ci/test-model-routing-record-sanitize.py scripts/ci/test-model-routing-record-sanitize-json.py
+      python -m ruff format --diff scripts/ci/model-routing-record-sanitize.py \
+        scripts/ci/test-model-routing-record-sanitize.py scripts/ci/test-model-routing-record-sanitize-json.py
+      ```
+
+      When removing the exclusion, rerun both `ruff check scripts/ci` and `ruff format --check scripts/ci`
+      with the pinned version to cover the restored files as well as the existing gate scope.
+
 The ruff half of this entry, the `ci.yml` ruff step installing ruff 0.17.5 exactly, is closed; the
 closure record is the `## scripts/ci ruff baseline: drop the #137 exclude and keep the gate's ruff
 version pinned` section of `docs/archive/CLOSED-TODO.md`.
@@ -1414,19 +1424,22 @@ is fixed here; each bullet names what a follow-up has to re-derive.
       strings, and the `dupl` threshold pinned at 150 with the intent to drop toward 100 once the
       dedup slices land (4 module-wide findings motivated the pin). Only the exclusion rationale
       survives compressed in the file.
+      No owning refactor slice. On `main`, CI run 46469369563 reported **1,071 issues**
+      (`1071 issues:`) in [`daemon-audit`](https://github.com/wxxb789/symmetry/actions/runs/46469369563/job/142026789768),
+      step `Measure golangci-lint findings (GOOS=linux, advisory)`, and **460 issues**
+      (`460 issues:`) in [`daemon-windows`](https://github.com/wxxb789/symmetry/actions/runs/46469369563/job/142026789889),
+      step `Measure golangci-lint findings (GOOS=windows, advisory)`.
 
-- [ ] `frontend/eslint.config.js` / `frontend/vite.config.ts`: the two remaining
-      `@typescript-eslint/dot-notation` findings are `process.env["NAME"]` accesses in
-      `vite.config.ts`; the `warn` entry and its `// 2` note feed the ratchet, so fixing the accesses
-      and dropping the entry must happen together.
+- [ ] `frontend/eslint.config.js` / `frontend/vite.config.ts`: strict ESLint has no owning refactor
+      slice. On `main`, [CI run 46469369563, `contracts`](https://github.com/wxxb789/symmetry/actions/runs/46469369563/job/142026789819),
+      composite step `Run pnpm --filter @symmetry/frontend lint`, reported **219 warnings and no errors**
+      (`219 problems (0 errors, 219 warnings)`). The same log shows two `@typescript-eslint/dot-notation`
+      warnings on `process.env["NAME"]` accesses in `vite.config.ts`; these are a subset, not the
+      gate total. Fix the accesses and drop the corresponding `warn` entry together.
 
-- [ ] `pyproject.toml`: the three `scripts/ci/*model-routing-record-sanitize*` files stay in
-      `extend-exclude`; the entry's premise (see "scripts/ci ruff baseline: drop the #137 exclude")
-      no longer holds after #137 — the landed files carry 2 `PERF401` findings and 67 `ruff format`
-      hunks across the three (`model-routing-record-sanitize.py` 18,
-      `test-model-routing-record-sanitize.py` 24, `test-model-routing-record-sanitize-json.py` 25;
-      re-measured with ruff 0.17.5), so dropping the exclude now reformats them rather than leaving
-      them clean.
+- See the [scripts/ci Ruff baseline](#scriptsci-ruff-baseline-drop-the-137-exclude-and-keep-the-gates-ruff-version-pinned)
+      for the gate and excluded-file counts. The sanitizer files still need fixes before the
+      exclusion can be removed.
 
 - [ ] `.github/workflows/ci.yml`: shellcheck-enabled `actionlint` still does not terminate on the
       Windows development host (reproduced while running this sweep's gate). The Credo half of the
@@ -1697,6 +1710,29 @@ is fixed here; each bullet names what a follow-up has to re-derive.
       at the installed-daemon smoke (the entry above); no per-kind green run and no
       `containment.native_open_reached` is recorded yet
       (`docs/evidence/rf-acc-native-burndown-2026-11-24.md`).
+
+## Refactor program: blocked and held carries
+
+- [ ] **W6-05 — containment convergence phase 2, blocked (D3).** Unblock only after W5-02's
+      owner-approved `docs/design/harness.md` amendment for the Linux-owner policy and host
+      prerequisites, a dispatched `linux-native-v2-acceptance` run green for each kind's exact
+      binary on a qualifying host, and the phase-1 soak. The W5-07 dependency was dropped; its
+      monitor code stays the deferred live path until a future convergence. Source: the goal's
+      [blocked, parked and dropped items](goals/0010-refactor-program.md#blocked-parked-and-dropped-items).
+
+- [ ] **W6-06 — cmd extraction, HOLD.** The goal's
+      [W6 wave table](goals/0010-refactor-program.md#tail-w6--micro-waves-14-planned-w6-12-split-w6-03-merged-w6-06-06a-merged)
+      records 06a merged ([PR #252](https://github.com/wxxb789/symmetry/pull/252)) and 06b not dispatched.
+      The re-scope, 06a/06b split and arch-decision-2 proposal to remove the W6-05 dependency
+      await the owner's confirmation (owner question 2; see the goal's
+      [status](goals/0010-refactor-program.md#status) and
+      [blocked items](goals/0010-refactor-program.md#blocked-parked-and-dropped-items)).
+
+- Pending the conductor's T1 refresh: the goal's
+      [W4 wave table](goals/0010-refactor-program.md#wave-4--structural-refactors-16-planned-w4-15-split-arch-decision-2-additions-bound)
+      lists W4-23 as HOLD, while its measured contract records `no slice` per the closure audit.
+      The goal's W6 wave row still lists W6-13 as `not dispatched`, but
+      [PR #329](https://github.com/wxxb789/symmetry/pull/329) merged as `84c2ca00`.
 
 ## Orchestration concept split (rf-w5-18, 2026-11-22)
 
