@@ -907,9 +907,9 @@ stays verbatim apart from its provenance header and one placeholder normalizatio
 
 - **2026-12-01 — the owner's verdict on this goal, and the owner's answers to the open questions.**
   The closure evidence record landed as PR #334: merge `3a816f0c…` (squash), whose tree is identical
-  to the landed PR head `ccf04cd5…` — a catch-up merge, the two differing only in this goal file and
-  `docs/TODO.md`. Precisely: `ccf04cd5…` and `a40d26d3…` differ only in those two files, which came in
-  from `main`; the record file itself is byte-identical at `ccf04cd5…`, `3a816f0c…` and `a40d26d3…`
+  to the landed PR head `ccf04cd5…` — a catch-up merge. Precisely: `ccf04cd5…` and `a40d26d3…` differ
+  only in this goal file and `docs/TODO.md`, which came in from `main`; the record file itself is
+  byte-identical at `ccf04cd5…`, `3a816f0c…` and `a40d26d3…`
   (blob `83faa915…`); and `3a816f0c…` and `ccf04cd5…` share one tree. Two content reviews ran in
   separate sessions of `tencent-litellm/deepseek-v4.1-flash-fast` (variant high) and wrote their
   reports **outside** the state root, at `Q:/scratch-ReviewClosure/report.md` and
