@@ -3,14 +3,21 @@
 ## Authority and status
 
 This record assembles evidence for the [refactor program](../goals/0010-refactor-program.md#done-when).
-It does not amend the goal, re-review any slice, or record the owner's verdict. The goal remains active;
-Tier 3 requires independent review of this record and the owner's recorded verdict before archival.
+It does not amend the goal, re-review any slice, or record the owner's verdict. No completion is
+claimed. The goal remains active; Tier 3 requires independent review of this record and the
+owner's recorded verdict before archival.
 
 - Evidence checkout: `docs/0010-closure-record`.
-- Observed `git rev-parse HEAD` at assembly, before adding this record: `fb5e004fccfd9cbc61c47825bb45b22ff935c20e`.
-- `origin/main` at branch creation and history lookup: `fb5e004fccfd9cbc61c47825bb45b22ff935c20e`.
-- The document binds the source snapshot above. The containing commit cannot name its own SHA in
-  its bytes; bind independent review to the published PR head, not the assembly base.
+- Original assembly: both `git rev-parse HEAD` and `origin/main` at branch creation were
+  `fb5e004fccfd9cbc61c47825bb45b22ff935c20e`.
+- Refresh: re-read `origin/main` at `b85dabb4633a857e0c905a7bdfc4110eaec01c81`; the evidence
+  branch's `git rev-parse HEAD` before this refresh was `b261f7d6b4ea1e155fb1aa47a15f024b38a9c38b`.
+- [#335](https://github.com/wxxb789/symmetry/pull/335) (`1fc6ce762a2e2cf2754596de10f31672dbcb8159`)
+  corrected W6-13's wave disposition to match its #329 landing and post-landing binding.
+  [#336](https://github.com/wxxb789/symmetry/pull/336) (`b85dabb4633a857e0c905a7bdfc4110eaec01c81`)
+  added the two missing TODO carries and recorded counts for the unowned lint gates. This refresh
+  follows those records without changing the historical contract evidence.
+- Bind independent review to the published PR head, not either `main` snapshot.
 
 ## Per-slice mapping
 
@@ -147,7 +154,7 @@ are relative to the GDD state root.
 | A5 | merged (2026-11-22T10:17:47Z) | [#245](https://github.com/wxxb789/symmetry/pull/245) | `42afb56c7d164455238426ea18157e58457e31d9` | `contracts/goal-rf-a5-frontend-query-keys.md` | `69e823732a3ea82391bd668350e9b14ed27bfe8ac00994255e656a6c856ca9f7` | — |
 | A6 | merged (2026-11-22T17:01:17Z) — owner ruling L2=b (PR body) | [#250](https://github.com/wxxb789/symmetry/pull/250) | `540263924ecb7c2d9d0a2410d249c37bb695992c` | `contracts/goal-rf-a6-contracts-strictness-corpus.md` | `932d8742dd6099ed331a5e3fbd3de3b93ddf3237d0ca38a2153b857a2aa31e6c` | — |
 
-### Wave 6 — tail micro-waves
+### Wave 6 — tail micro-waves (W6-13 and W6-14 landed)
 
 | Slice | Disposition in the program | PR | Merge commit on `main` | Contract in GDD state | Measured SHA-256 | Carry or qualification |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -155,8 +162,8 @@ are relative to the GDD state root.
 | W6-02 | merged (2026-11-23T05:52:55Z) | [#260](https://github.com/wxxb789/symmetry/pull/260) | `55ecd76a61c26092b2bf0e97cbcb36d410cf5f22` | `contracts/goal-rf-w6-02-browser-spec-wiring.md` | `06c62607230ac0ce37a46d6088d39802572415922efa496282cc917890927a6a` | — |
 | W6-03 | merged (2026-11-23T14:30:39Z) | [#269](https://github.com/wxxb789/symmetry/pull/269) | `6369546b0bdf86534f241728a067f85de046fd85` | `contracts/goal-rf-w6-03-gotest-binary-fork-removal.md` | `34f5e8d9ce187eeb937215e5526a09bcc5ef943d66ea44aa10f3e2e9b97bbb04` | Historical HOLD cleared after W4-12c supplied the Recorder query and the contract was re-drafted; W4-12b preceded W4-12c. The wave row records the merge, not a carry. |
 | W6-04 | Phase 1 merged (2026-11-26T07:14:05Z) — Windows surface promoted behind the pinned PE; Linux admission remains fail-closed pending a green dispatched `opencode_native_health` row | [#298](https://github.com/wxxb789/symmetry/pull/298) | `ff0975a714d64e926190e3a937496a63e0d5ec86` | `contracts/goal-rf-opencode-phase1.md` | `f4cd3b635c210c6bde5e98e7270bd7c115acf26b07e17b806bf2e4ea6211b51e` | TODO “rf-acc-pi-durability-matrices: pi-evidence residual”; Linux needs a green dispatched `opencode_native_health` row. Phase 0 landed separately in [#288](https://github.com/wxxb789/symmetry/pull/288) at `bcb674af8a10f71e292b044c70e6e6ac09de7b4e`; The mapped contract is for Phase 1. |
-| W6-05 | blocked (D3) | — | — | `contracts/goal-rf-w6-05-containment-legacy-deletion.md` | `939d74bc809c1f7f4fb110e32c7a8d1b0f28fb25560ffb8803cfe2f56d52dd7f` | No PR or TODO carry. Needs W5-02’s amendment and green per-kind acceptance, then W5-02 landing and recorded phase-1 soak; dropped W5-07 is not a dependency in the program. |
-| W6-06 | 06a merged (2026-11-22T15:53:05Z); 06b not dispatched (no PR) | [#252 (06a)](https://github.com/wxxb789/symmetry/pull/252) | `6148ba6ddb7b9918a5ea5ed40df434a30953c691` | `contracts/goal-rf-w6-06-cmd-launcher-extraction.md` | `49dea070303f1ba6671b7a4e2090a55016714edb1c1970f8630134f95ecce0a9` | No PR for 06b and no TODO carry. Goal prose still notes question 2; 06b needs a green live acceptance run on a qualifying host, not just off-host seam tests. Parent and both split contracts are distinguished below. |
+| W6-05 | blocked (D3) | — | — | `contracts/goal-rf-w6-05-containment-legacy-deletion.md` | `939d74bc809c1f7f4fb110e32c7a8d1b0f28fb25560ffb8803cfe2f56d52dd7f` | No PR. TODO “Refactor program: blocked and held carries” records W5-02’s amendment, green per-kind acceptance and the phase-1 soak. W5-07 was dropped; its monitor code stays the deferred live path. |
+| W6-06 | 06a merged (2026-11-22T15:53:05Z); 06b not dispatched (no PR) | [#252 (06a)](https://github.com/wxxb789/symmetry/pull/252) | `6148ba6ddb7b9918a5ea5ed40df434a30953c691` | `contracts/goal-rf-w6-06-cmd-launcher-extraction.md` | `49dea070303f1ba6671b7a4e2090a55016714edb1c1970f8630134f95ecce0a9` | No PR for 06b. TODO “Refactor program: blocked and held carries” records HOLD and question 2. The 06b contract requires a green live acceptance run on a qualifying host, not just off-host seam tests. |
 | W6-07 | merged (2026-11-23T04:07:25Z) | [#261](https://github.com/wxxb789/symmetry/pull/261) | `764c653eac7320a7c4e8dde4584fa2625a6d4383` | `contracts/goal-rf-w6-07-frontend-route-splitting.md` | `b37d95a6537bbad04000d176b3bd1e923021a2d724d21a3eed9a806fd7693ce2` | — |
 | W6-08 | merged (2026-11-22T03:32:44Z) | [#231](https://github.com/wxxb789/symmetry/pull/231) | `9e36058619565813227181e0302b7f6794efb352` | `contracts/goal-rf-w6-08-protocol-dead-envelope-family.md` | `ea9a35d298be1996be40406a57be9426d2be211a9b6bb950cf18474f08594730` | — |
 | W6-09 | merged (2026-11-23T09:08:03Z) | [#264](https://github.com/wxxb789/symmetry/pull/264) | `cafd548885521accfb2c4fc05800e54a7fe0db5c` | `contracts/goal-rf-w6-09-goal-attention-unavailable-removal.md` | `aaa29c6fe812e703ef38f2995966889f8caccc197ed7c8c91acdd1b52a0484ca` | — |
@@ -165,7 +172,7 @@ are relative to the GDD state root.
 | W6-12 | split recorded at the W6 reconcile; both halves delivered in #275 (2026-11-24T04:52:28Z) | [#275](https://github.com/wxxb789/symmetry/pull/275) | `9d113eb6f53606eccd86dd37b62ebdf96a36b041` | `contracts/goal-rf-w6-12-wall-clock-ratchets.md` | `9d69d16bde4a9033b83808fdfb176ea0e51b6bbfd189c02f5599d35d9b499bc3` | Parent name retained; landing and evidence use one contract for both halves. |
 | W6-12a | merged (2026-11-24T04:52:28Z) | [#275](https://github.com/wxxb789/symmetry/pull/275) | `9d113eb6f53606eccd86dd37b62ebdf96a36b041` | `contracts/goal-rf-w6-12-wall-clock-ratchets.md` | `9d69d16bde4a9033b83808fdfb176ea0e51b6bbfd189c02f5599d35d9b499bc3` | No separate a-contract found; the landed plan and evidence use the shared W6-12 contract. |
 | W6-12b | merged (2026-11-24T04:52:28Z) | [#275](https://github.com/wxxb789/symmetry/pull/275) | `9d113eb6f53606eccd86dd37b62ebdf96a36b041` | `contracts/goal-rf-w6-12-wall-clock-ratchets.md` | `9d69d16bde4a9033b83808fdfb176ea0e51b6bbfd189c02f5599d35d9b499bc3` | No separate b-contract found; the landed plan and evidence use the shared W6-12 contract. |
-| W6-13 | not dispatched (contract not yet bound) | [#329](https://github.com/wxxb789/symmetry/pull/329) | `84c2ca0042f2de26a1df5c8959288bf221f0c456` | `contracts/rf-lockfile-registry-gate.md` | `0d9b4d9696b7b0de1addfff9c0a447296cbafcbc9e58e1123fcd86a543b74cfd` | Stale wave row: the later amendment and Git history identify #329; its quoted-key revision was bound after landing. See Contract revisions below. |
+| W6-13 | merged (2026-11-30T16:32:01Z) — squash `84c2ca00…` of head `bb559a08…`; the R-side quoted-key row the inline review forced is appended as RG-9 and bound **after** landing by an independent review (`ReviewLockKey`: SHIP-WITH-NITS, no code defect) | [#329](https://github.com/wxxb789/symmetry/pull/329) | `84c2ca0042f2de26a1df5c8959288bf221f0c456` | `contracts/rf-lockfile-registry-gate.md` | `0d9b4d9696b7b0de1addfff9c0a447296cbafcbc9e58e1123fcd86a543b74cfd` | Wave status updated in #335. See Contract revisions below for the distinct dispatch and reviewed bytes. |
 | W6-14 | delivered; T2 bound; landed at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce`; CI run `46257709898` succeeded for landing head `2b1e1fae88c928ec9641ba6687e445ae9abb4b3b` (`control` and `coverage-control` passed) | [#321](https://github.com/wxxb789/symmetry/pull/321) | `11c088e0c43e7e3e00d2ccbc159d93aa392755ce` | `contracts/rf-w6-14-router-invalidation-coverage.md` | `fec2ef9d91ec6f23b66fe958dc7775fb250a91c62cdd45e46f53ca4c9d54e66e` | Historical dispatch text and later T2 binding are different artifacts; see Contract revisions below. |
 
 ### Contract and PR evidence outside a single wave-table row
@@ -250,8 +257,8 @@ above; the manifest's historical row values do not bind those current bytes.
 | W6-14 | Later T2 binding: `contracts/rf-w6-14-router-invalidation-coverage.md` (matches #321 and the goal; this file was not the dispatch). | `fec2ef9d91ec6f23b66fe958dc7775fb250a91c62cdd45e46f53ca4c9d54e66e` |
 
 #329 landed before the independent review bound its quoted-key change. The later review applies to
-that landed tree; it does not retroactively meet a pre-merge gate. The goal's amendment corrects the
-claim in #333 (`fb5e004fccfd9cbc61c47825bb45b22ff935c20e`) and cites
+that landed tree; it does not retroactively meet a pre-merge gate. #333
+(`fb5e004fccfd9cbc61c47825bb45b22ff935c20e`) corrected the amendment to record that timing and cite
 `findings/0010-w6-13-t2-post-landing-binding-receipt.md` (SHA-256
 `7119cd524baa46f65e9bc119753735693235d855635f178b387c38b831cc4c9a`). The
 pre-amendment W6-13 digest quoted by the goal and #329 refers to an earlier file revision whose
@@ -261,24 +268,26 @@ bytes were not obtained here, not to any of the three measured W6-13 revisions.
 
 | Goal requirement | State at the source snapshot | Evidence |
 | --- | --- | --- |
-| 1. Every non-blocked, non-parked, non-optional slice is merged, or dropped with reasons in the amendment log and its contract. | Wave rows reconciled to landings and exceptions; disposition discrepancies remain. | See the wave tables, W5-reconcile decisions D and G in the goal and contracts, W4-23's NO SLICE outcome, and the W6-13 amendment and #329 landing. The four attributed, unregistered PRs are not counted as table slices. |
-| 2. Every lint and coverage gate is live per its staging, with a named owner or a counted carry. | Gate owners located; carries only partly substantiated. | See Gate and counted carry findings below. |
-| 3. W5-02, W6-04, W6-05 and W6-06 have TODO carries with unblock conditions. | Two carries located; two missing. | W5-02 and W6-04 have TODO entries; W6-05 and the 06b residual of W6-06 do not. See Blocked, parked and dropped items below. |
+| 1. Every non-blocked, non-parked, non-optional slice is merged, or dropped with reasons in the amendment log and its contract. | W6-13's wave status now matches its landing; W4-23's disposition remains an open mapping question. | See the wave tables, W5-reconcile decisions D and G, W4-23's NO SLICE outcome, and the T1 refresh in #335. The four attributed, unregistered PRs are not counted as table slices. |
+| 2. Every lint and coverage gate is live per its staging, with a named owner or a counted carry. | Owning slices or counted TODO carries located, within the measured configurations below. | #336 (`b85dabb4633a857e0c905a7bdfc4110eaec01c81`) records the unowned-gate counts and their provenance. The actionlint count excludes both integrations; skipped or advisory checks are not blocking passes. |
+| 3. W5-02, W6-04, W6-05 and W6-06 have TODO carries with unblock conditions. | All four carries located; this does not establish that any unblock condition is met. | #336 (`b85dabb4633a857e0c905a7bdfc4110eaec01c81`) adds W6-05 and the W6-06 hold, including 06b. W5-02 and W6-04 retain their earlier entries. |
 | 4. Map all slices to their PRs, merge commits and binding contract digests; independent review and an owner verdict precede archival. | Mapping assembled with explicit provenance gaps; independent review of this record and owner verdict not recorded here. | Wave tables, contract revision evidence and limitations above. The review subject is the published PR head. |
 
 ### Gate and counted carry findings
 
-“Recorded count” means a number in [the pinned TODO](../TODO.md), not a newly run linter. The
-current workflow and its contracts action were inspected; no gate or suite was run to update
-these numbers.
+#336's [TODO counts](https://github.com/wxxb789/symmetry/blob/b85dabb4633a857e0c905a7bdfc4110eaec01c81/docs/TODO.md)
+cite [CI run 46469369563](https://github.com/wxxb789/symmetry/actions/runs/46469369563) at
+`fb5e004fccfd9cbc61c47825bb45b22ff935c20e`. The CI counts below were checked against that run's
+job logs. The local Ruff cross-check is attributed separately to #336; no linters were run for
+this refresh. These counts describe the cited run and configurations, not a later measurement.
 
 | Gate | Workflow and owner at the source snapshot | TODO finding |
 | --- | --- | --- |
 | Credo strict | W6-10 / #274; blocking `assert-credo-strict-baseline.py` in `control`. | Owning slice; no separate carry required by this bullet. |
-| golangci-lint, Linux and Windows | Both advisory metrics in [CI](../../.github/workflows/ci.yml), no owning flip recorded. | **Partial; no current both-GOOS count.** “Comment-policy sweep: debt the deleted comments recorded” records 4 historical module-wide `dupl` findings motivating its threshold and deferred ST1005, not a Linux/Windows gate tally. The anchor-error sanitation section has a Linux package/one-linter measurement only; neither establishes both requested counts. |
-| Strict ESLint | The front-end lint command runs in the [contracts action](../../.github/actions/contracts-build/action.yml), without `continue-on-error`; the retained rule is a warning, not a zero-finding flip. | **Present, counted for the named residual:** “Comment-policy sweep: debt the deleted comments recorded” gives 2 `@typescript-eslint/dot-notation` findings, both in `vite.config.ts`. |
-| Ruff | Advisory `daemon-audit` step, no owning flip recorded. | **Present, counted for the excluded files:** the comment-policy sweep section records 2 `PERF401` findings and 67 format hunks across the 3 excluded files. The earlier “scripts/ci ruff baseline” entry's pre-state is not a current whole-gate count. |
-| ShellCheck / actionlint | Separate advisory steps in `daemon-audit`; actionlint runs with the ShellCheck integration disabled. | **Partial; no current finding counts for either tool.** “Retro review follow-ups (second pass, 2026-11-20)” and the comment-policy sweep section carry only the local integration nontermination and the substitute recipe. |
+| golangci-lint, Linux and Windows | Both advisory metrics in [CI](../../.github/workflows/ci.yml), no owning flip recorded. | **Carried:** “Comment-policy sweep: debt the deleted comments recorded” records **1,071** Linux issues ([`daemon-audit`](https://github.com/wxxb789/symmetry/actions/runs/46469369563/job/142026789768)) and **460** Windows issues ([`daemon-windows`](https://github.com/wxxb789/symmetry/actions/runs/46469369563/job/142026789889)). |
+| Strict ESLint | The front-end lint command runs in the [contracts action](../../.github/actions/contracts-build/action.yml), without `continue-on-error`; a warning is not a zero-finding flip. | **Carried:** the comment-policy sweep section records **219 warnings, 0 errors** ([`contracts`](https://github.com/wxxb789/symmetry/actions/runs/46469369563/job/142026789819)). The 2 `@typescript-eslint/dot-notation` warnings in `vite.config.ts` are part of the total. |
+| Ruff | Advisory step in [`legacy-route-audit`](https://github.com/wxxb789/symmetry/actions/runs/46469369563/job/142026738939) for the cited run; no owning flip recorded. | **Carried:** “scripts/ci ruff baseline: drop the #137 exclude and keep the gate's ruff version pinned” records **94 lint findings and 11 files to reformat** in CI, honoring the committed exclusions. The separate explicit-path cross-check at the same revision used Ruff 0.17.5 and recorded **12 lint findings and 67 format hunks across the 3 excluded files**. These are not part of the CI count. |
+| ShellCheck / actionlint | Separate advisory steps in [`legacy-route-audit`](https://github.com/wxxb789/symmetry/actions/runs/46469369563/job/142026738939) for the cited run. | **Carried:** “Retro review follow-ups (second pass, 2026-11-20)” records **11 ShellCheck findings and 0 actionlint findings**. Actionlint ran with both ShellCheck and Pyflakes disabled; there is no shellcheck-enabled actionlint count in this evidence. |
 | Changed-file jscpd | W6-11 / #268 defines the gate; W6-12b / #275 wires `jscpd-changed.py` in `contracts`. | Owning slices. |
 | Coverage floors | W2-17 / #186 established advisory coverage; W6-10 / #274 put the Control floor in CI; W6-12 / #275 put the Go and frontend floors in CI. | Owning slices; see `coverage-control`, `coverage-daemon` and `coverage-frontend`. |
 | Duration ratchets | W6-12 / #275 made the Go duration ratchet blocking; its [evidence record](rf-w6-12-wall-clock-ratchets-2026-11-24.md) distinguishes the Control baseline decision. | Owning slice. |
@@ -288,29 +297,40 @@ these numbers.
 | Item | Program reason and condition | TODO carry finding |
 | --- | --- | --- |
 | W5-02 | D3: do not dispatch without both an owner-approved `harness.md` amendment covering OmO/OMP/generic/workspace Linux-owner policy and host prerequisites, and a green dispatched `linux-native-v2-acceptance` run for each kind's exact binary on a qualifying host. The goal's November 28 snapshot counted one cancelled and five failed dispatches; this record does not update that snapshot's run census. | **Present:** “Linux v2 owner hosts under the Ubuntu AppArmor userns restriction” names W5-02 and the amendment; “Linux v2 codex/claude containment case sets await their first dispatch” carries exact-binary per-kind evidence, with a dated status update. |
-| W6-05 | D3: W5-02's amendment and green per-kind acceptance, then phase-1 landing and a recorded soak; the program makes the old W5-07 dependency moot because its live monitor stays. | **Missing:** W5-02 and other D3 mentions do not carry the W6-05 deletion or its soak condition. |
+| W6-05 | D3: W5-02's amendment and green per-kind acceptance, then phase-1 landing and a recorded soak; the program makes the old W5-07 dependency moot because its live monitor stays. | **Present:** #336, “Refactor program: blocked and held carries,” names the amendment, exact-binary per-kind acceptance, phase-1 soak and the dropped W5-07 dependency. |
 | W6-04 | D1 unfrozen by Q6=F2. Phase 0 re-anchored 2.4.1; Phase 1 merged behind the pinned Windows PE. Linux admission remains fail-closed until a dispatched `opencode_native_health` row is green; the frozen `shared` legs' F2 exclusion is re-anchored in the D3 amendment. | **Present:** “rf-acc-pi-durability-matrices: pi-evidence residual” records the exact row and the exclusion. |
-| W6-06 | The goal's November 28 prose preserves HOLD for an owner re-scope (question 2): remove the W6-05 dependency and require R14 launcher diagnosis with a 06a/06b split. Its wave row records 06a merged and 06b not dispatched. The 06b contract and `refactor/owner-questions.md` (SHA-256 `c5783c05bb8ec6c5032008a93381952d828e1bb4dbeaca946b866cdddaced331`) record L4=a approving that split and dependency change. The remaining 06b condition in the contract is a green live `linux-native-v2-acceptance` run on a qualifying host for its ABI claims. | **Missing:** other launcher/bootstrap entries do not carry 06b or its live oracle. The differing owner-re-scope accounts are recorded here, not reconciled by changing the goal. |
+| W6-06 | The goal's November 28 prose preserves HOLD for an owner re-scope (question 2): remove the W6-05 dependency and require R14 launcher diagnosis with a 06a/06b split. Its wave row records 06a merged and 06b not dispatched. The 06b contract and `refactor/owner-questions.md` (SHA-256 `c5783c05bb8ec6c5032008a93381952d828e1bb4dbeaca946b866cdddaced331`) record L4=a approving that split and dependency change. The remaining 06b condition in the contract is a green live `linux-native-v2-acceptance` run on a qualifying host for its ABI claims. | **Present:** #336, “Refactor program: blocked and held carries,” records 06a merged, 06b not dispatched, and owner confirmation for the re-scope and dependency removal as pending. The TODO carry does not repeat 06b's live oracle or resolve the differing owner-re-scope accounts. |
 | W6-03 | Historical HOLD: re-draft after W4-12c supplies the Recorder handoff-capability query (O5; W4-12b precedes it). The wave row records #269 merged; the old HOLD is not an outstanding unblock condition. | No open carry required for this slice. The W5-01 residual mentioning W6-03 tracks a different consolidation. |
 | W4-23 | Wave table says HOLD pending remeasurement after W4-12c and conductor approval. The measured contract records NO SLICE after remeasurement: one write funnel already exists and neither candidate passes R0. Reopen only on new current-head evidence of an invariant that would otherwise be duplicated. | No slice-specific carry found; the measured diagnosis is the disposition evidence, not an accepted implementation. |
 | W5-07 | Dropped by W5-reconcile D: `endsMonitor()` already gives one terminal predicate at base and the re-scope would not compile within the owned set. No branch or reservation; the monitor remains the deferred live path. No unblock condition for the dropped slice. | No slice-specific carry found; the goal and dropped contract carry the disposition. |
 | W5-13 | Dropped by W5-reconcile G: optional under D8, reviewers disputed whether there are genuine ST1005 cases; the contract records both measurements. No branch or config change; the exclusion stands. No unblock condition for the dropped slice. | The comment-policy sweep TODO carries the underlying ST1005 cleanup, not W5-13 as an open slice. |
 
+The pending-refresh note in #336's TODO section still describes W6-13 as `not dispatched`;
+#335 already corrected the authoritative wave row. The same note still accurately identifies
+the W4-23 HOLD-versus-NO-SLICE question.
+
 ## Method and evidence limits
 
-- Read the goal, TODO, workflow and the contracts action at the pinned source snapshot. Checked
-  named and indirect TODO carriers with:
+- Read the goal, TODO, workflow and the contracts action at the original snapshot. Checked named
+  and indirect TODO carriers with:
 
   ```sh
   git grep -ni -E 'W4-23|W5-02|W5-07|W5-13|W6-03|W6-04|W6-05|W6-06|D3|golangci|eslint|ruff|shellcheck|actionlint|opencode_native_health|phase.1 soak|clone.bootstrap|launcher.*seam' origin/main -- docs/TODO.md
   ```
 
-- Ran `git log --format='%H %s' --grep '#<PR>\b' origin/main -1` for every PR number shown,
+- At the refreshed `origin/main`, located #335 and #336 with the same `git log` lookup and
+  compared both landed SHAs to GitHub. Read their changes directly with
+  `git show 1fc6ce762a2e2cf2754596de10f31672dbcb8159 -- docs/goals/0010-refactor-program.md`
+  and `git show b85dabb4633a857e0c905a7bdfc4110eaec01c81 -- docs/TODO.md`. Cross-checked the
+  cited CI counts with `gh run view 46469369563 -R wxxb789/symmetry --job <job-id> --log`.
+- At original assembly, ran `git log --format='%H %s' --grep '#<PR>\b' origin/main -1` for each
+  of the 112 original PR references,
   substituting the number for `<PR>`. In 14 cases a newer commit's message mentioned an older PR;
   resolved those with `git log --format='%H %s' --extended-regexp --grep '^([^[:cntrl:]]*\(#<PR>\)|Merge pull request #<PR> from .*)$' origin/main -1`.
   Compared each selected result to GitHub's `merge_commit_sha` and checked it against
   `git log --first-parent --format='%H' origin/main`. All 112 distinct PRs checked matched GitHub
-  and the pinned first-parent history. GitHub PR bodies were read separately for digest attribution.
+  and the pinned first-parent history. Rechecked #329 on refreshed `origin/main` with the
+  anchored lookup because #335 now mentions it. GitHub PR bodies were read separately for digest attribution.
 - Measured exact bytes with `sha256sum` from the state root (`sha256sum contracts/<name>.md` for
   a contract and `sha256sum refactor/arch-decision-2-contracts.tsv` for the manifest). Also ran
   `sha256sum` on the cited state-root artifacts and on the reconstructed historical files outside
