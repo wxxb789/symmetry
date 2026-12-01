@@ -19,6 +19,7 @@ import citest
 
 SCRIPT = pathlib.Path(__file__).with_name("export-linux-v2-redacted-evidence.py")
 ACCEPTANCE_SCRIPT = pathlib.Path(__file__).with_name("linux-v2-native-acceptance.sh")
+STALE_LEAF_TIMELINE_SCRIPT = pathlib.Path(__file__).with_name("linux_v2_stale_leaf_timeline.py")
 NATIVE_WITNESS_SOURCE = (
     pathlib.Path(__file__).resolve().parents[2] / "daemon" / "e2e" / "production_linux_v2_native_witness_test.go"
 )
@@ -691,13 +692,13 @@ class ExporterTest(unittest.TestCase):
     def populate_pi_durability(self, source: pathlib.Path, witness: dict | None = None) -> None:
         self.write_json(source / PI_PINS["witness"], pi_durability_witness() if witness is None else witness)
 
-    def run_pi_durability_gate(self, source, receipts, output, *, binary_sha256=None, case_set=None):
+    def run_pi_durability_gate(self, source, receipts, output, *, binary_sha256=None, case_set=None, run_status="passed"):
         return citest.run_gate(
             SCRIPT,
             "manual",
             str(output),
             "1" * 40,
-            "passed",
+            run_status,
             "--witness-root",
             str(source),
             "--receipt-root",
@@ -2029,6 +2030,86 @@ class ExporterTest(unittest.TestCase):
         self.assertEqual(manifest["source_tree_digest"], PI_PINS["tree_digest"])
         self.assertEqual({entry["file"] for entry in manifest["files"]}, set(PI_PINS["exported"]))
 
+    def test_stale_leaf_timeline_projects_exact_marker_files_and_journal(self) -> None:
+        source = self.private_dir("stale-leaf-source")
+        receipts = self.private_dir("stale-leaf-receipts")
+        output = self.private_dir("stale-leaf-output")
+        markers = self.private_dir("markers")
+        journals = self.private_dir("journals")
+        canary = "PRIVATE-REQUEST-JOURNAL-AND-MARKER"
+        run_id = "3d3f248e-5efc-42d7-8fec-3dd1175a4410"
+        key = {"run_id": run_id, "generation": 2}
+        request = receipts / "request.json"
+        self.write_json(request, {"run_key": key, "claim": {"lease_token": canary}})
+        mtime = 1796000123456789000
+        marker = markers / "checkout_ready.json"
+        self.write_json(marker, {"private": canary})
+        os.utime(marker, ns=(mtime, mtime))
+        (markers / "nested").mkdir()
+        self.write_json(markers / "nested" / "stop_receipt_durable.json", {})
+        self.write_json(markers / f"{canary}.json", {})
+        (markers / "native_release.json").symlink_to(marker)
+        authority = "containment_authority_stop_receipt"
+        handoff = "containment_handoff_stop_receipt"
+        encoded_key = (run_id + "\x00" + "2").encode("ascii")
+        journal = journals / f"journal-{hashlib.sha256(encoded_key).hexdigest()}.json"
+        self.write_json(journal, key | {"containment_authority": {"stop_receipt": {"pipe_token": canary}}})
+        self.write_json(journals / ("journal-" + "0" * 64 + ".json"), {"containment_handoff": {"stop_receipt": {}}})
+        result = citest.run_gate(STALE_LEAF_TIMELINE_SCRIPT, str(request), str(markers), str(journals))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        timeline = json.loads(result.stdout)
+        self.assertEqual(timeline["markers"], {"checkout_ready.json": mtime})
+        self.assertIs(timeline["journal"][authority], True)
+        self.assertIs(timeline["journal"][handoff], False)
+        self.assertNotIn(canary, result.stdout)
+        self.assertNotIn(run_id, result.stdout)
+        self.write_json(receipts / "stale-leaf-timeline.json", timeline)
+        self.populate_pi_durability(source)
+        exported = self.run_pi_durability_gate(source, receipts, output)
+        self.assertEqual(exported.returncode, 0, exported.stderr)
+        self.assertEqual(json.loads((output / "stale-leaf-timeline.json").read_text()), timeline)
+        manifest = json.loads((output / "manifest.json").read_text())
+        self.assertIn("stale-leaf-timeline.json", {entry["file"] for entry in manifest["files"]})
+        missing_witness = self.private_dir("stale-leaf-missing-witness")
+        failed_output = self.private_dir("stale-leaf-failed-output")
+        failed = self.run_pi_durability_gate(missing_witness, receipts, failed_output, run_status="failed")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("pi durability witness is unavailable", failed.stderr)
+        self.assertEqual(json.loads((failed_output / "stale-leaf-timeline.json").read_text()), timeline)
+        self.assertFalse((failed_output / "manifest.json").exists())
+
+        stop_marker = markers / "stop_receipt_durable.json"
+        self.write_json(stop_marker, {"private": canary})
+        os.utime(stop_marker, ns=(mtime + 1000, mtime + 1000))
+        for document, expected in (
+            (key | {"containment_handoff": {"stop_receipt": {}}}, {authority: False, handoff: True}),
+            (key | {"generation": 1}, None),
+        ):
+            self.write_json(journal, document)
+            result = citest.run_gate(STALE_LEAF_TIMELINE_SCRIPT, str(request), str(markers), str(journals))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            updated = json.loads(result.stdout)
+            self.assertEqual(updated["markers"]["stop_receipt_durable.json"], mtime + 1000)
+            actual = updated["journal"]
+            if expected is None:
+                self.assertIsNone(actual)
+            else:
+                self.assertEqual({field: actual[field] for field in expected}, expected)
+
+    def test_stale_leaf_timeline_drops_unknown_fields_without_changing_acceptance(self) -> None:
+        source = self.private_dir("unsafe-timeline-source")
+        receipts = self.private_dir("unsafe-timeline-receipts")
+        output = self.private_dir("unsafe-timeline-output")
+        self.populate_pi_durability(source)
+        self.write_json(receipts / "stale-leaf-timeline.json", {
+            "captured_at_unix_ns": 1, "markers": {}, "journal": None, "body": "PRIVATE-TRANSCRIPT",
+        })
+        result = self.run_pi_durability_gate(source, receipts, output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("optional stale-leaf timeline was not published", result.stderr)
+        self.assertFalse((output / "stale-leaf-timeline.json").exists())
+        self.assertEqual(json.loads((output / "manifest.json").read_text())["status"], "passed")
+
     def test_manual_pi_durability_digest_or_binding_mismatch_refuses_publication(self) -> None:
         mutations = (
             (
@@ -2847,9 +2928,13 @@ def extracted_fixture_home_invocation(source: str) -> str:
     return source[start : source.index("\nPY\n", start) + len("\nPY\n")]
 
 
+def extracted_provider_credential_staging(source: str) -> str:
+    start = source.index("detect_placeholder_provider_credential() {\n")
+    end = source.index('printf \'%s\' "$GH_TOKEN" > "$control_github_token_file"', start)
+    return source[start:end]
+
+
 def staging_script(source: str, root: pathlib.Path, case_set: str) -> pathlib.Path:
-    api_key = root / f"{case_set}-api-key"
-    api_key.write_text("sk-fixture-provider-key\n", encoding="utf-8")
     script = root / f"{case_set}-staging.sh"
     script.write_text(
         "set -Eeuo pipefail\n"
@@ -2865,7 +2950,8 @@ def staging_script(source: str, root: pathlib.Path, case_set: str) -> pathlib.Pa
         "SYMMETRY_PI_MODEL=pi-model\n"
         "SYMMETRY_OPENCODE_MODEL=opencode-model\n"
         "SYMMETRY_OPENAI_BASE_URL=https://provider.invalid/v1\n"
-        f"native_api_key_file={api_key}\n"
+        "SYMMETRY_OPENAI_API_KEY=sk-live-provider-credential-000000\n"
+        'native_api_key_file="$fixture_root/native-api-key" native_containment_kind=\n'
         f"source_commit={STAGED_SUBJECT_COMMIT}\n"
         f"source_tree_digest={STAGED_SUBJECT_TREE_DIGEST}\n"
         f"pi_repository_id={STAGED_SUBJECT_RESOURCE_ID}\n"
@@ -2874,6 +2960,7 @@ def staging_script(source: str, root: pathlib.Path, case_set: str) -> pathlib.Pa
         "SYNTHETIC_GOAL_CLEANUP_SOURCE=/synthetic/source\n"
         "SYNTHETIC_GOAL_CLEANUP_SEEDS=/synthetic/seeds\n"
         "SYNTHETIC_GOAL_CLEANUP_CLONES=/synthetic/clones\n"
+        + extracted_provider_credential_staging(source)
         + extracted_authenticated_pi_task_block(source)
         + extracted_fixture_home_invocation(source)
         + f"B_HOME={FIXED_B_HOME}\n"
@@ -3420,13 +3507,11 @@ class CredentialGatedFixtureTest(unittest.TestCase):
 
     def test_mode_detection_matches_only_the_ratified_placeholder(self) -> None:
         source = ACCEPTANCE_SCRIPT.read_text(encoding="utf-8")
-        start = source.index("detect_placeholder_provider_credential() {\n")
-        end = source.index('printf \'%s\' "$GH_TOKEN" > "$control_github_token_file"', start)
         body = (
             "set -Eeuo pipefail\n"
             "placeholder_provider_credential=0\n"
-            'SYMMETRY_OPENAI_API_KEY=$1 native_api_key_file=$2 native_containment_kind=\n'
-            + source[start:end]
+            'SYMMETRY_OPENAI_API_KEY=$1 native_api_key_file=$2 fixture_case_set=shared native_containment_kind=\n'
+            + extracted_provider_credential_staging(source)
             + '\n'
             'printf "%s" "$placeholder_provider_credential"\n'
         )
@@ -3442,6 +3527,50 @@ class CredentialGatedFixtureTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, expected)
                 self.assertEqual(staged_key.read_text(encoding="utf-8"), value)
+
+    def test_only_stale_leaf_substitutes_the_live_key_before_it_reaches_the_pi_home(self) -> None:
+        source = ACCEPTANCE_SCRIPT.read_text(encoding="utf-8")
+        non_containment = set(acceptance_case_set_allowlist(source)) - set(acceptance_containment_case_sets(source))
+        self.assertTrue({"shared", "stale_leaf"} <= non_containment)
+        for case_set in sorted(non_containment):
+            with self.subTest(case_set=case_set):
+                result, fixture = staged_home_run(source, self.root, case_set)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = "sk-scratch-dummy" if case_set == "stale_leaf" else "sk-live-provider-credential-000000"
+                # The host staging barrier selects the credential before its private file is written.
+                self.assertEqual((fixture / "native-api-key").read_text(encoding="utf-8"), expected)
+                # The fixed B-home barrier must deliver that same value in the Pi auth payload.
+                auth = json.loads((fixture / STAGED_PI_HOME_PATH / "agent/auth.json").read_text(encoding="utf-8"))
+                self.assertEqual(auth["openai"], {"type": "api_key", "key": expected})
+
+    def test_provider_bridge_stage_counts_keep_early_observations_outside_the_tail(self) -> None:
+        source = ACCEPTANCE_SCRIPT.read_text(encoding="utf-8")
+        log = self.root / "owner-witness.stderr"
+        stages = ["extension_sync_registered", "extension_tool_entered", "http_nonce_rejected"]
+        stages += ["http_received", "http_peer_not_authorized"] * 11
+        suffix = f"run_id_sha256={'a' * 64} generation=1\n"
+        log.write_text(
+            "".join(f"Pi provider bridge: {stage} {suffix}" for stage in stages)
+            + "Pi provider bridge: extension_sync_registered PRIVATE-TRANSCRIPT\n"
+            + "PRIVATE-NATIVE-STDERR\n",
+            encoding="utf-8",
+        )
+        scan = self.root / "scan"
+        scan.write_bytes(b"PRIVATE-TRANSCRIPT\0")
+        body = (
+            'set -Eeuo pipefail\nevidence_secret_values_file=$2\nsudo() { "$@"; }\n'
+            + extracted_bash_function(source, "redact_evidence_lines")
+            + extracted_bash_function(source, "print_pi_provider_bridge_progress")
+            + '\nprint_pi_provider_bridge_progress "$1"\n'
+        )
+        result = self.run_script("bridge-summary.sh", body, str(log), str(scan))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for stage in stages[:3]:
+            self.assertIn(f"{stage}=1\n", result.stderr)
+        self.assertIn("http_peer_not_authorized=11\n", result.stderr)
+        self.assertIn("Pi provider bridge: http_peer_not_authorized", result.stderr)
+        self.assertNotIn("PRIVATE-", result.stderr)
+        self.assertNotIn(f"Pi provider bridge: extension_sync_registered {suffix}", result.stderr)
 
     def test_export_passes_only_the_existing_declaration_to_the_exporter(self) -> None:
         source = ACCEPTANCE_SCRIPT.read_text(encoding="utf-8")
@@ -3507,7 +3636,7 @@ class CredentialGatedFixtureTest(unittest.TestCase):
         body = (
             "set -Eeuo pipefail\n"
             "repo=$1\nmode=$2\nstatus_to_emit=$3\naction=$4\nevent_file=$5\n"
-            "machine=fixture machine_run_count=0 A_HOME=a A_USER=a READBACK_CHANNEL=reader\n"
+            "machine=fixture machine_run_count=0 A_HOME=a A_USER=a READBACK_CHANNEL=reader fixture_case_set=shared\n"
             "NATIVE_HOOK_MARKER_ROOT=markers OWNER_CONFIG_ROOT=config\n"
             "OWNER_CONTROL_RECEIPT_ROOT=receipt OWNER_CONTROL_RECEIPT_CONTEXT_ROOT=context\n"
             "OWNER_REQUEST_ROOT=requests OWNER_BARRIER_ROOT=barriers fixture_root=fixture\n"
