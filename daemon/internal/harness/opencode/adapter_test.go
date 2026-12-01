@@ -952,7 +952,9 @@ func TestStartTurnFailsClosedWhenTheGlobalStreamCannotOpen(t *testing.T) {
 func TestCloseCancelsInFlightGlobalStreamOpen(t *testing.T) {
 	openStarted := make(chan struct{})
 	api := &fakeAPI{openEventStarted: openStarted}
-	staged, process := startStagedTestSession(t, api, &recordingSink{})
+	process := newFakeProcess()
+	process.testDone = t.Context().Done()
+	staged := openStagedTestSession(t, api, &recordingSink{}, process)
 	turnDone := make(chan error, 1)
 	go func() {
 		turnDone <- staged.StartTurn(context.Background(), harness.TurnRequest{Goal: "finish", Context: json.RawMessage(`{}`)})
