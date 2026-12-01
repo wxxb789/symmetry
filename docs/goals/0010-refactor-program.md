@@ -924,8 +924,13 @@ stays verbatim apart from its provenance header and one placeholder normalizatio
   review of its own. Landing also produced a provenance marker inside the state root
   (`findings/334-marker.md`, `m365/claude-opus-5.5`), which is the lane's evidence receipt, not a third
   content review.
-  **The owner's verdict, recorded 2026-12-01: this goal's Done-when is met and the goal may archive**
-  — recorded after the record landed, which is the order the owner chose. Recorded with it:
+  **The owner's archival verdict, recorded 2026-12-01: the goal may archive** — recorded after the
+  record landed, which is the order the owner chose. It is the owner's decision, attributed as such,
+  not a model's completion claim; and the record's own disclosed limits are part of what the owner
+  accepted when making it: the record maps all 113 wave rows to their PRs and merge commits, but
+  **6 of the 29 architecture-snapshot contract revisions cannot be recovered** (all 29 live files
+  differ from the cited snapshot values), so those rows cite the measured current bytes and say so
+  rather than presenting them as historical binding evidence. Recorded with the verdict:
   - **Owner question 2**: architecture decision 2's removal of the W6-05 dependency for W6-06 stands,
     and W6-06 stays **HOLD**. The answer was already recorded as L4=a in the state root's
     `refactor/owner-questions.md` and is confirmed again here, which reconciles this goal's earlier
