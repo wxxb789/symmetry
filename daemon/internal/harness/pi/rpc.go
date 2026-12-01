@@ -211,10 +211,10 @@ func NewDecoder(maxRecordBytes int) *Decoder {
 	if maxRecordBytes <= 0 {
 		maxRecordBytes = defaultMaxRecordBytes
 	}
-	return &Decoder{reader: newReader(maxRecordBytes)}
+	return &Decoder{reader: newReader(maxRecordBytes, decodeRecord)}
 }
 
-func newReader(maxBytes int) *linejson.Decoder[Record] {
+func newReader(maxBytes int, decode func(uint64, []byte) Record) *linejson.Decoder[Record] {
 	return linejson.New(linejson.Policy[Record]{
 		MaxBytes:    maxBytes,
 		CRAllowance: true,
@@ -223,7 +223,7 @@ func newReader(maxBytes int) *linejson.Decoder[Record] {
 		Latch:       true,
 		TooLarge:    func() error { return ErrRecordTooLarge },
 		Incomplete:  func() error { return ErrIncompleteRecord },
-		Decode:      decodeRecord,
+		Decode:      decode,
 	})
 }
 
@@ -249,7 +249,7 @@ func (decoder *Decoder) Close() ([]Record, error) {
 
 func (decoder *Decoder) readerOrZeroBound() *linejson.Decoder[Record] {
 	if decoder.reader == nil {
-		decoder.reader = newReader(0)
+		decoder.reader = newReader(0, decodeRecord)
 	}
 	return decoder.reader
 }

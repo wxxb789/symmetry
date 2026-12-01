@@ -3,12 +3,15 @@ package pi
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/wxxb789/symmetry/daemon/internal/execution"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/protocol"
 )
@@ -53,8 +56,8 @@ func TestProviderBridgeDiagnosticsContextAndHTTPDecisions(t *testing.T) {
 			}
 			select {
 			case executorEnabled := <-calls:
-				if executorEnabled != enabled || len(calls) != 0 {
-					t.Fatal("executor did not inherit exactly one launch diagnostic decision")
+				if executorEnabled || len(calls) != 0 {
+					t.Fatal("HTTP request leaked launch diagnostics into the executor context or executed a replay")
 				}
 			default:
 				t.Fatal("executor did not run")
@@ -83,11 +86,43 @@ func TestProviderBridgeDiagnosticsContextAndHTTPDecisions(t *testing.T) {
 	}
 }
 
+// Flag any accidental request-path lookup, even if it would return nil.
+type noProviderBridgeDiagnosticLookup struct{ context.Context }
+
+func (ctx noProviderBridgeDiagnosticLookup) Value(key any) any {
+	if _, ok := key.(providerBridgeDiagnosticsKey); ok {
+		panic("ordinary request looked up the launch-only diagnostic gate")
+	}
+	return ctx.Context.Value(key)
+}
+
+func TestProviderBridgeDiagnosticsOrdinaryHTTPDoesNotLookUpGate(t *testing.T) {
+	bridge := newTestProviderBridge(t, func(context.Context, string, ProviderBridgeRequest) (ProviderBridgeResponse, error) {
+		return ProviderBridgeResponse{Outcome: ProviderBridgeOutcomeSucceeded}, nil
+	})
+	endpoint := startTestProviderBridge(t, bridge)
+	for _, nonce := range []string{endpoint.Nonce, "wrong"} {
+		body := []byte(`{"resource_id":"` + testProviderResourceID + `","operation":"resource.sync","action_key":"fixture","input":{}}`)
+		request := newProviderBridgeRequest(t, endpoint, http.MethodPost, endpoint.URL, body)
+		request.Header.Set(providerBridgeNonceHeader, nonce)
+		response := httptest.NewRecorder()
+		bridge.serveHTTP(response, request.WithContext(noProviderBridgeDiagnosticLookup{request.Context()}))
+		want := http.StatusOK
+		if nonce != endpoint.Nonce {
+			want = http.StatusUnauthorized
+		}
+		if response.Code != want {
+			t.Fatalf("ordinary response status = %d, want %d", response.Code, want)
+		}
+	}
+}
+
 func TestProviderBridgeDiagnosticsExtensionValidationAndStderr(t *testing.T) {
 	quiet := context.Background()
 	tracing := WithProviderBridgeDiagnostics(quiet, "extension-probe", 3)
+	diagnostic := providerBridgeDiagnosticsFromContext(tracing)
 	grants := testProviderGrants()
-	normal, err := providerBridgeExtensionSource(grants, quiet)
+	normal, err := providerBridgeExtensionSource(grants, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,15 +145,15 @@ func TestProviderBridgeDiagnosticsExtensionValidationAndStderr(t *testing.T) {
 		ExtensionPath: extension.Path, ExtensionSHA256: extension.SHA256,
 	}
 	access := &protocol.ProviderAccess{Path: "/api/v1/provider-actions", Token: "private-token", Grants: grants}
-	if _, err := validateProviderBridgeLaunch(access, launch, quiet); err == nil {
+	if _, err := validateProviderBridgeLaunch(access, launch, nil); err == nil {
 		t.Fatal("diagnostic extension was admitted without the witness gate")
 	}
-	if _, err := validateProviderBridgeLaunch(access, launch, tracing); err != nil {
+	if _, err := validateProviderBridgeLaunch(access, launch, diagnostic); err != nil {
 		t.Fatal(err)
 	}
 	bad := *launch
 	bad.Nonce = "private-malformed-nonce"
-	if _, err := validateProviderBridgeLaunch(access, &bad, tracing); err == nil {
+	if _, err := validateProviderBridgeLaunch(access, &bad, diagnostic); err == nil {
 		t.Fatal("diagnostic launch accepted a malformed nonce")
 	}
 	steps := []string{"extension_initializing", "extension_config_valid", "extension_sync_not_granted", "extension_sync_registered",
@@ -127,15 +162,15 @@ func TestProviderBridgeDiagnosticsExtensionValidationAndStderr(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var parser providerBridgeStderr
-	parser.observe(tracing, []byte(strings.Repeat("x", 256)+"symmetry-pi-bridge extension_initializing\n"))
-	parser.observe(tracing, []byte("symmetry-pi-bridge private-child-marker\n"))
+	parser := newProviderBridgeStderr(diagnostic, launch.ExtensionPath)
+	parser.observe([]byte(strings.Repeat("x", 256) + "symmetry-pi-bridge extension_initializing\n"))
+	parser.observe([]byte("symmetry-pi-bridge private-child-marker\n"))
 	for _, step := range steps {
 		if !bytes.Contains(source, []byte(`"`+step+`"`)) {
 			t.Errorf("diagnostic source omitted %s", step)
 		}
-		parser.observe(tracing, []byte("symmetry-pi-bri"))
-		parser.observe(tracing, []byte("dge "+step+"\n"))
+		parser.observe([]byte("symmetry-pi-bri"))
+		parser.observe([]byte("dge " + step + "\n"))
 	}
 	printed := log()
 	for _, step := range append(steps, "adapter_bridge_launch_validated", "adapter_bridge_nonce_length_or_case_invalid") {
@@ -147,6 +182,102 @@ func TestProviderBridgeDiagnosticsExtensionValidationAndStderr(t *testing.T) {
 		t.Fatal("ungated or private data escaped into diagnostics")
 	}
 	t.Logf("%s", printed)
+}
+
+func TestProviderBridgeDiagnosticsAdapterToolAndLoaderDecisions(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		name := "ordinary"
+		if enabled {
+			name = "provider_action"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			if enabled {
+				ctx = WithProviderBridgeDiagnostics(ctx, "adapter-fixture", 1)
+			}
+			output := captureProviderBridgeStderr(t)
+			process := newFakeNativeProcess()
+			adapter := &Adapter{executable: "pi-fixture", startProcess: func(_ context.Context, _ execution.Invocation, sink execution.Sink) (nativeProcess, error) {
+				process.sink = sink
+				return process, nil
+			}}
+			started, err := adapter.Start(ctx, harness.StartRequest{Workspace: t.TempDir()}, &recordingHarnessSink{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			frames := []string{
+				`{"type":"tool_execution_start","toolName":"symmetry_resource_sync","toolCallId":"private-id","args":{"private-argument":42}}`,
+				`{"type":"tool_execution_end","toolName":"symmetry_resource_sync","isError":true,"result":{"private-result":42}}`,
+				`{"type":"tool_execution_end","toolName":"symmetry_resource_sync","isError":true,"durationMs":0}`,
+				`{"type":"tool_execution_end","toolName":"symmetry_resource_sync","isError":false}`,
+				`{"type":"tool_execution_end","toolName":"symmetry_resource_sync"}`,
+				`{"type":"tool_execution_start","toolName":"symmetry_resource_sync_lookalike"}`,
+				`{"type":"tool_execution_end","toolName":"symmetry_resource_sync_lookalike","isError":true}`,
+			}
+			for _, frame := range frames {
+				if err := process.sink.Handle(ctx, execution.Event{Stream: execution.Stdout, Data: []byte(frame + "\n")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			process.finish(execution.Result{PID: 42, ExitCode: 0})
+			if _, err := started.Wait(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			launchFailure := errors.New("fixture runner refused startup")
+			bridge := newTestProviderBridge(t, func(context.Context, string, ProviderBridgeRequest) (ProviderBridgeResponse, error) {
+				return ProviderBridgeResponse{}, errors.New("fixture must not execute a provider action")
+			})
+			endpoint, err := bridge.Start(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			grants := testProviderGrants()
+			extension, err := MaterializeProviderBridgeExtension(t.TempDir(), grants, ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			adapter.startProcess = func(ctx context.Context, _ execution.Invocation, sink execution.Sink) (nativeProcess, error) {
+				prefix := `Error: Failed to load extension "`
+				chunks := []string{
+					"trailing text " + prefix + extension.Path + `": private-unanchored` + "\n",
+					prefix + `/different.ts": private-unrelated` + "\n",
+					piLoaderErrorColor + prefix[:12],
+					prefix[12:] + extension.Path + `": private-loader-error ` + strings.Repeat("x", 4096) + "\x1b[39m\n",
+				}
+				for _, chunk := range chunks {
+					if err := sink.Handle(ctx, execution.Event{Stream: execution.Stderr, Data: []byte(chunk)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return nil, launchFailure
+			}
+			_, err = adapter.Start(ctx, harness.StartRequest{
+				Workspace:      t.TempDir(),
+				ProviderAccess: &protocol.ProviderAccess{Path: "/api/v1/provider-actions", Token: "private-token", Grants: grants},
+				ProviderBridge: &harness.ProviderBridgeLaunch{URL: endpoint.URL, Nonce: endpoint.Nonce, Lifecycle: bridge, ExtensionPath: extension.Path, ExtensionSHA256: extension.SHA256},
+			}, &recordingHarnessSink{})
+			if !errors.Is(err, launchFailure) {
+				t.Fatalf("startup diagnostics changed launch failure: %v", err)
+			}
+			printed := output()
+			if !enabled {
+				if printed != "" {
+					t.Fatalf("ordinary launch emitted diagnostics: %q", printed)
+				}
+				return
+			}
+			for _, step := range []string{"adapter_sync_tool_attempted", "adapter_sync_tool_refused_before_execution", "adapter_native_extension_load_failed"} {
+				if strings.Count(printed, "Pi provider bridge: "+step+" run_id_sha256=") != 1 {
+					t.Errorf("want exactly one %s decision", step)
+				}
+			}
+			if strings.Contains(printed, "private-") || strings.Contains(printed, extension.Path) || strings.Contains(printed, endpoint.URL) || strings.Contains(printed, endpoint.Nonce) {
+				t.Fatal("adapter diagnostics leaked fixture data")
+			}
+			t.Logf("%s", printed)
+		})
+	}
 }
 
 func captureProviderBridgeStderr(t *testing.T) func() string {

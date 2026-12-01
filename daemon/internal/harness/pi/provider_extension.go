@@ -44,7 +44,7 @@ func MaterializeProviderBridgeExtension(directory string, grants []protocol.Prov
 	if strings.TrimSpace(directory) == "" || !filepath.IsAbs(directory) || strings.IndexByte(directory, 0) >= 0 {
 		return ProviderBridgeExtension{}, errors.New("provider bridge extension directory is invalid")
 	}
-	source, err := providerBridgeExtensionSource(grants, diagnosticContext...)
+	source, err := providerBridgeExtensionSource(grants, materializationDiagnostics(diagnosticContext))
 	if err != nil {
 		return ProviderBridgeExtension{}, err
 	}
@@ -145,7 +145,7 @@ func MaterializeProviderBridgeExtensionForShare(directory, stateDir string, expe
 		return ProviderBridgeExtension{}, errors.New("provider bridge extension share directory identity changed during open")
 	}
 
-	source, err := providerBridgeExtensionSource(grants, diagnosticContext...)
+	source, err := providerBridgeExtensionSource(grants, materializationDiagnostics(diagnosticContext))
 	if err != nil {
 		return ProviderBridgeExtension{}, err
 	}
@@ -300,7 +300,14 @@ func readProviderBridgeExtension(path string, size int) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(file, int64(size)+1))
 }
 
-func providerBridgeExtensionSource(grants []protocol.ProviderGrant, diagnosticContext ...context.Context) ([]byte, error) {
+func materializationDiagnostics(contexts []context.Context) *providerBridgeDiagnostics {
+	if len(contexts) == 0 {
+		return nil
+	}
+	return providerBridgeDiagnosticsFromContext(contexts[0])
+}
+
+func providerBridgeExtensionSource(grants []protocol.ProviderGrant, diagnostics ...*providerBridgeDiagnostics) ([]byte, error) {
 	resources := map[string][]string{
 		string(protocol.ProviderOperationResourceSync): {},
 		string(protocol.ProviderOperationChangeUpsert): {},
@@ -330,7 +337,7 @@ func providerBridgeExtensionSource(grants []protocol.ProviderGrant, diagnosticCo
 		return nil, errors.New("encode provider bridge extension grants")
 	}
 	source := fmt.Sprintf(providerBridgeExtensionTemplate, encoded)
-	if len(diagnosticContext) != 0 && ProviderBridgeDiagnosticsEnabled(diagnosticContext[0]) {
+	if len(diagnostics) != 0 && diagnostics[0] != nil {
 		// Only the witness gets this variant. Launch validation re-derives and
 		// verifies its exact digest; the normal source and digest do not change.
 		source = strings.NewReplacer(
@@ -490,85 +497,81 @@ func ValidateProviderBridgeProfileArgs(profileArgs []string) error {
 	return nil
 }
 
-func validateProviderBridgeLaunch(access *protocol.ProviderAccess, launch *harness.ProviderBridgeLaunch, diagnosticContext ...context.Context) (*harness.ProviderBridgeLaunch, error) {
-	var ctx context.Context
-	if len(diagnosticContext) != 0 {
-		ctx = diagnosticContext[0]
-	}
+func validateProviderBridgeLaunch(access *protocol.ProviderAccess, launch *harness.ProviderBridgeLaunch, diagnostic *providerBridgeDiagnostics) (*harness.ProviderBridgeLaunch, error) {
 	if access == nil {
 		if launch != nil {
-			LogProviderBridgeDecision(ctx, "adapter_bridge_without_access")
+			diagnostic.log("adapter_bridge_without_access")
 			return nil, errors.New("pi provider bridge launch has no provider access")
 		}
-		LogProviderBridgeDecision(ctx, "adapter_no_provider_bridge")
+		diagnostic.log("adapter_no_provider_bridge")
 		return nil, nil
 	}
 	if launch == nil || isNilProviderBridgeLifecycle(launch.Lifecycle) {
-		LogProviderBridgeDecision(ctx, "adapter_bridge_lifecycle_missing")
+		diagnostic.log("adapter_bridge_lifecycle_missing")
 		return nil, unsupported(harness.CapabilityProviderAccess, "pi provider broker bridge is not verified")
 	}
 	if access.Path != "/api/v1/provider-actions" || strings.TrimSpace(access.Token) == "" || len(access.Grants) == 0 {
-		LogProviderBridgeDecision(ctx, "adapter_bridge_access_invalid")
+		diagnostic.log("adapter_bridge_access_invalid")
 		return nil, errors.New("pi provider access is invalid")
 	}
-	expectedSource, err := providerBridgeExtensionSource(access.Grants, diagnosticContext...)
+	expectedSource, err := providerBridgeExtensionSource(access.Grants, diagnostic)
 	if err != nil {
-		LogProviderBridgeDecision(ctx, "adapter_bridge_grants_invalid")
+		diagnostic.log("adapter_bridge_grants_invalid")
 		return nil, errors.New("pi provider access grants are invalid")
 	}
 	expectedDigest := sha256.Sum256(expectedSource)
 	expectedDigestText := hex.EncodeToString(expectedDigest[:])
 	parsed, err := url.Parse(launch.URL)
 	if err != nil || parsed.Scheme != "http" || parsed.Hostname() != "127.0.0.1" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Path != providerBridgePath {
-		LogProviderBridgeDecision(ctx, "adapter_bridge_endpoint_invalid")
+		diagnostic.log("adapter_bridge_endpoint_invalid")
 		return nil, errors.New("pi provider bridge URL is invalid")
 	}
 	port, err := strconv.Atoi(parsed.Port())
 	if err != nil || port <= 0 || port > 65535 {
-		LogProviderBridgeDecision(ctx, "adapter_bridge_port_invalid")
+		diagnostic.log("adapter_bridge_port_invalid")
 		return nil, errors.New("pi provider bridge URL is invalid")
 	}
 	if len(launch.Nonce) != 64 || launch.Nonce != strings.ToLower(launch.Nonce) {
-		LogProviderBridgeDecision(ctx, "adapter_bridge_nonce_length_or_case_invalid")
+		diagnostic.log("adapter_bridge_nonce_length_or_case_invalid")
 		return nil, errors.New("pi provider bridge nonce is invalid")
 	}
 	if _, err := hex.DecodeString(launch.Nonce); err != nil {
-		LogProviderBridgeDecision(ctx, "adapter_bridge_nonce_encoding_invalid")
+		diagnostic.log("adapter_bridge_nonce_encoding_invalid")
 		return nil, errors.New("pi provider bridge nonce is invalid")
 	}
 	if len(launch.ExtensionSHA256) != sha256.Size*2 || launch.ExtensionSHA256 != strings.ToLower(launch.ExtensionSHA256) {
-		LogProviderBridgeDecision(ctx, "adapter_extension_digest_length_or_case_invalid")
+		diagnostic.log("adapter_extension_digest_length_or_case_invalid")
 		return nil, errors.New("pi provider bridge extension digest is invalid")
 	}
 	if _, err := hex.DecodeString(launch.ExtensionSHA256); err != nil {
-		LogProviderBridgeDecision(ctx, "adapter_extension_digest_encoding_invalid")
+		diagnostic.log("adapter_extension_digest_encoding_invalid")
 		return nil, errors.New("pi provider bridge extension digest is invalid")
 	}
 	if subtle.ConstantTimeCompare([]byte(expectedDigestText), []byte(launch.ExtensionSHA256)) != 1 {
-		LogProviderBridgeDecision(ctx, "adapter_extension_grant_digest_mismatch")
+		diagnostic.log("adapter_extension_grant_digest_mismatch")
 		return nil, errors.New("pi provider bridge extension does not match provider grants")
 	}
 	if !filepath.IsAbs(launch.ExtensionPath) || strings.IndexByte(launch.ExtensionPath, 0) >= 0 {
-		LogProviderBridgeDecision(ctx, "adapter_extension_path_invalid")
+		diagnostic.log("adapter_extension_path_invalid")
 		return nil, errors.New("pi provider bridge extension path is invalid")
 	}
 	info, err := os.Lstat(launch.ExtensionPath)
 	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() <= 0 || info.Size() > maxProviderBridgeExtensionBytes {
-		LogProviderBridgeDecision(ctx, "adapter_extension_file_unavailable")
+		diagnostic.log("adapter_extension_file_unavailable")
 		return nil, errors.New("pi provider bridge extension is unavailable")
 	}
 	data, err := readProviderBridgeExtension(launch.ExtensionPath, int(info.Size()))
 	if err != nil || len(data) != int(info.Size()) {
-		LogProviderBridgeDecision(ctx, "adapter_extension_read_failed")
+		diagnostic.log("adapter_extension_read_failed")
 		return nil, errors.New("read pi provider bridge extension")
 	}
 	digest := sha256.Sum256(data)
 	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(digest[:])), []byte(launch.ExtensionSHA256)) != 1 {
-		LogProviderBridgeDecision(ctx, "adapter_extension_file_digest_mismatch")
+		diagnostic.log("adapter_extension_file_digest_mismatch")
 		return nil, errors.New("pi provider bridge extension digest does not match")
 	}
 	copy := *launch
-	LogProviderBridgeDecision(ctx, "adapter_bridge_launch_validated")
+	diagnostic.log("adapter_bridge_launch_validated")
 	return &copy, nil
 }
 

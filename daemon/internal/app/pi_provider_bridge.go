@@ -47,7 +47,7 @@ const (
 // newDurablePiProviderBridgeExecutor surrounds the Control mapper with the
 // run-journal commit/ack boundary required before a native bridge can use it.
 // Provider input is represented only by a SHA-256 digest in local state.
-func newDurablePiProviderBridgeExecutor(controlAPI ControlAPI, store journalStore, key state.RunKey, access protocol.ProviderAccess) (pi.ExecuteProviderAction, error) {
+func newDurablePiProviderBridgeExecutor(controlAPI ControlAPI, store journalStore, key state.RunKey, access protocol.ProviderAccess, diagnostics ...bool) (pi.ExecuteProviderAction, error) {
 	if store == nil || strings.TrimSpace(key.RunID) == "" || key.Generation <= 0 {
 		return nil, errPiProviderActionStoreUnavailable
 	}
@@ -55,8 +55,8 @@ func newDurablePiProviderBridgeExecutor(controlAPI ControlAPI, store journalStor
 	if err != nil {
 		return nil, err
 	}
+	diagnose := len(diagnostics) != 0 && diagnostics[0]
 	return func(ctx context.Context, actionID string, request pi.ProviderBridgeRequest) (pi.ProviderBridgeResponse, error) {
-		diagnose := pi.ProviderBridgeDiagnosticsEnabled(ctx)
 		if diagnose {
 			fmt.Fprintf(os.Stderr, "Pi provider bridge: invoked action_id=%s\n", actionID)
 		}
@@ -209,7 +209,8 @@ func (daemon *daemon) preparePiProviderBridge(ctx context.Context, key state.Run
 		pi.LogProviderBridgeDecision(ctx, "prepare_recovery_failed")
 		return nil, fmt.Errorf("recover pi provider actions: %w", err)
 	}
-	executor, err := newDurablePiProviderBridgeExecutor(daemon.control, daemon.store, key, *access)
+	diagnose := pi.ProviderBridgeDiagnosticsEnabled(ctx)
+	executor, err := newDurablePiProviderBridgeExecutor(daemon.control, daemon.store, key, *access, diagnose)
 	if err != nil {
 		switch {
 		case errors.Is(err, errPiProviderActionAccessInvalid):
@@ -265,7 +266,7 @@ func (daemon *daemon) preparePiProviderBridge(ctx context.Context, key state.Run
 		closeCancel()
 		return nil, errors.Join(fmt.Errorf("start pi provider bridge: %w", err), closeErr)
 	}
-	if pi.ProviderBridgeDiagnosticsEnabled(ctx) {
+	if diagnose {
 		fmt.Fprintf(os.Stderr, "Pi provider bridge: ready run_id_sha256=%x generation=%d extension_sha256=%s\n",
 			sha256.Sum256([]byte(key.RunID)), key.Generation, extension.SHA256)
 	}
