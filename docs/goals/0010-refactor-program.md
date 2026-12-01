@@ -302,7 +302,7 @@ re-verifies against the bound contract, and the tables below carry the bound sta
 | A5 | Read-cache keys + change→reads invalidation in one frontend module (Opus cand. 6) | #245 | merged (2026-11-22T10:17:47Z) |
 | A6 | Raw-byte strictness fixtures in the shared manifest + one Go decode entry (Opus cand. 9) | #250 | merged (2026-11-22T17:01:17Z) — owner ruling L2=b (PR body) |
 
-### Tail W6 — micro-waves (14 planned; W6-12 split; W6-03 merged, W6-06 06a merged)
+### Tail W6 — micro-waves (14 planned; W6-12 split; W6-03 merged, W6-06 06a merged, W6-13 and W6-14 landed)
 
 | Slice | Purpose | PR | State |
 | --- | --- | --- | --- |
@@ -320,7 +320,7 @@ re-verifies against the bound contract, and the tables below carry the bound sta
 | W6-12 | Wall-clock burn-down part 2 + duration/coverage ratchets (TC-F/TC-B cont.) | #275 | split recorded at the W6 reconcile; both halves delivered in #275 (2026-11-24T04:52:28Z) |
 | W6-12a | Wall-clock burn-down part 2 — test files only, no `ci.yml` | #275 | merged (2026-11-24T04:52:28Z) |
 | W6-12b | Ratchet flips + jscpd step (last `ci.yml` writer) | #275 | merged (2026-11-24T04:52:28Z) |
-| W6-13 | Lockfile-registry gate: zero tarball keys + proven canonical install registry → named "unproven by URL" (exit 0, not verified); zero + non-canonical or unknown registry → exit 2; recorded off-policy entry → exit 1 under unchanged policy; replace three live-lockfile test inputs with fixtures. Install-root declaration policy: see [W6-13 T2 correction](#amendment-log). | — | not dispatched (contract not yet bound) |
+| W6-13 | Lockfile-registry gate: zero tarball keys + proven canonical install registry → named "unproven by URL" (exit 0, not verified); zero + non-canonical or unknown registry → exit 2; recorded off-policy entry → exit 1 under unchanged policy; replace three live-lockfile test inputs with fixtures. Install-root declaration policy: see [W6-13 T2 correction](#amendment-log). | #329 | merged (2026-11-30T16:32:01Z) — squash `84c2ca00…` of head `bb559a08…`; the R-side quoted-key row the inline review forced is appended as RG-9 and bound **after** landing by an independent review (`ReviewLockKey`: SHIP-WITH-NITS, no code defect) |
 | W6-14 | Router-invalidation coverage test: tolerate the Phoenix 1.8.16/1.8.17 prepare representations, fail closed, and preserve the at-least-one assertion | #321 | delivered; T2 bound; landed at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce`; CI run `46257709898` succeeded for landing head `2b1e1fae88c928ec9641ba6687e445ae9abb4b3b` (`control` and `coverage-control` passed) |
 
 ### Blocked, parked and dropped items
@@ -878,6 +878,32 @@ stays verbatim apart from its provenance header and one placeholder normalizatio
   no defect in the landed gate or its tests. The contract keeps its original `D_dispatch`
   (`b097b1fbbd18526b…`, 126,645 B) beside `D_verified` (`bcade1bf590e8ecb…`, 129,903 B, the
   reviewed row text) and the post-review row amendment (`0d9b4d9696b7b0de…`, 131,157 B).
+
+- **2026-12-01 — T1 status refresh: the W6-13 row, the window's landings, and two record gaps.**
+  **W6-13 (lockfile-registry gate) landed** as PR #329, merge `84c2ca0042f2…` (squash of head
+  `bb559a08…`, tree-identical). Its wave row is corrected from "not dispatched (contract not yet
+  bound)" to the landed state. The R-side quoted-key row that PR #329's inline review forced is
+  appended to `contracts/rf-lockfile-registry-gate.md` as **RG-9** and bound **after** landing by an
+  independent different-model review (`ReviewLockKey`: SHIP-WITH-NITS, no code defect in the landed
+  gate or its tests); the pre-merge-bound wording this entry previously carried was corrected in a
+  companion records change (PR #333, merge `fb5e004f…`). Gate 2's Compose-image leg, the previously
+  open owner item, was carried out with a scratch runner against the frozen head and is recorded in
+  the state root's `findings/`.
+  Also landed in the same window and recorded here for completeness: the **Pi-row diagnostics**
+  slice (PR #331, merge `c90e68f1…`) — no credentialed acceptance run preceded its landing; a second
+  credentialed run was dispatched afterwards to read the new prints; the changed-file **jscpd
+  partial-move recognition** (PR #332, merge `bab5cecc…`), whose independent review records one
+  bounded surviving false-green shape that lies inside the approved per-line credit design and asks
+  for a pinning test rather than a code change; and the goal's **closure evidence record**
+  (`docs/evidence/0010-refactor-program-closure-2026-12-01.md`, PR #334) is in review. The goal does
+  not archive until the owner's verdict is recorded.
+  Two record gaps are named rather than silently carried: the blocked items **W6-05** and **W6-06b**
+  were absent from `docs/TODO.md` and are being added in a companion records change; and the closure
+  record cannot recover the snapshot contract revisions for **W4-23, W4-13, A6 and W6-03** (all 29
+  live files named by the architecture manifest differ from the cited snapshot), so those rows cite
+  the measured current bytes and say so. **W4-23**'s HOLD row has no slice in its measured contract —
+  recorded as an open mapping question for the owner, not resolved here.
+  Tier: **T1** — status and fact refresh only; no acceptance, scope, slice or Done-when change.
 
 ## Known follow-ups
 
