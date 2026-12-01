@@ -216,7 +216,7 @@ not recovered from those files: W4-23, W4-13, A6 and W6-03, and — in the same 
 is the later `3d6bed26…`). See their current-file hashes above; the manifest's historical row values do
 not bind those current bytes.
 
-| Contract at the architecture snapshot | Recovered, measured SHA-256 |
+| Contract at the architecture snapshot | Snapshot row value, and how it was reproduced |
 | --- | --- |
 | `contracts/goal-rf-w4-17a-command-queue-module.md` | `44847cdaad732a980d113581f3c74c74ee318128a0317e7c35095380c7fe21d2` |
 | `contracts/goal-rf-w4-19-linuxpreflight-package.md` | `b5a2176e7ca6a20b9424303c2ca026ea653cbe1daf84391d6d6f4ca97cbaafba` |
@@ -233,8 +233,8 @@ not bind those current bytes.
 | `contracts/goal-rf-w5-14-goals-concepts-phase2.md` | `0a85df34402db6e6bfd6e98c6e417a2699f93ef1f1451b8daf1b5c89be71ed10` |
 | `contracts/goal-rf-w4-21-state-domain-journals.md` | `ed595d8c45cfe3758bd888339f4be184354f849d93a19517647f17d11508d302` |
 | `contracts/goal-rf-w4-18-orchestration-concepts.md` | `ff3eff3d77028f80adc98c717a626c83e4c33fa13eec6346d6340111ec103765` |
-| `contracts/goal-rf-w5-18-orchestration-concepts.md` | `2abe966ff0cf3d2a32943fec8925045475c3ef80edb22937a9ef172565b2d3de` |
-| `contracts/goal-rf-a4-core-work-item-eligibility.md` | `ee0b6ff80c5ca75a69954631dc93648baeaf27eb37d7c6122deb5f96ee526ab7` |
+| `contracts/goal-rf-w5-18-orchestration-concepts.md` | `2abe966ff0cf3d2a32943fec8925045475c3ef80edb22937a9ef172565b2d3de` — **manifest row value only; not reproduced from a live byte prefix** (see the paragraph above) |
+| `contracts/goal-rf-a4-core-work-item-eligibility.md` | `ee0b6ff80c5ca75a69954631dc93648baeaf27eb37d7c6122deb5f96ee526ab7` — **manifest row value only; not reproduced from a live byte prefix** |
 | `contracts/goal-rf-w5-16-codex-adapter-concepts.md` | `0a6d52be861bf97b4eb27a9e939a5ff47403b280bcedbbb342b894278c3c0127` |
 | `contracts/goal-rf-w5-03-selected-project-hook.md` | `bfd8cc32aa47c8a586ab63045d60d75672cdf1a01ba68f47bf8ed0d5f0425ef2` |
 | `contracts/goal-rf-w5-04-goal-settle-wait-budgets.md` | `00664ecde7788aea2cf27ea3c4aa32f66752ccced8a7c718a77d56c8d64ed54b` |
