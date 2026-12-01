@@ -258,28 +258,18 @@ print_witness_stderr_tail() {
 
 print_pi_provider_bridge_progress() {
   local path=$1
-  # Count only fixed decisions, not stderr text. Later retries cannot evict the
-  # first registration, tool entry or refusal, and the original tail keeps order.
-  sudo awk '
-    BEGIN {
-      n = split("extension_sync_registered extension_tool_entered extension_fetch_started extension_fetch_failed " \
-        "extension_http_accepted extension_http_rejected http_received http_method_not_allowed http_route_not_found " \
-        "http_authorization_not_supported http_content_type_required http_bridge_unavailable http_nonce_rejected " \
-        "http_peer_not_bound http_peer_not_authorized http_declared_body_too_large http_body_unreadable_or_too_large " \
-        "http_request_validated request_empty_or_non_utf8 request_invalid_or_duplicate_json request_invalid_field_map " \
-        "request_not_object request_unknown_field request_missing_field request_invalid_field_type " \
-        "request_invalid_resource_id request_invalid_action_key request_unsupported_operation request_resource_not_granted " \
-        "request_operation_not_granted request_input_not_object request_sync_input_not_empty request_canonicalization_failed", stages)
-      for (i = 1; i <= n; i++) counts[stages[i]] = 0
-    }
-    /^Pi provider bridge: [a-z_]+ run_id_sha256=[0-9a-f]+ generation=[0-9]+$/ && length($5) == 78 && ($4 in counts) { counts[$4]++ }
-    END {
-      for (i = 1; i <= n; i++)
-        if (counts[stages[i]]) printf "Pi provider bridge stage count: %s=%d\n", stages[i], counts[stages[i]]
-    }
-  ' "$path" >&2 2>/dev/null || true
+  # Keep the first 10 and last 20 matching lines, without duplicates. Bound
+  # the lines before buffering them and do not depend on the bridge's fields.
   sudo grep -E '^Pi native turns: started=[0-9]+ completed=[0-9]+$|^Pi provider bridge: ' "$path" 2>/dev/null |
-    tail -n 20 | redact_evidence_lines truncate 400 0 >&2 || true
+    redact_evidence_lines truncate 400 0 |
+    awk -v first=10 -v last=20 '
+      NR <= first { print; next }
+      { tail[NR % last] = $0 }
+      END {
+        start = NR > first + last ? NR - last + 1 : first + 1
+        for (i = start; i <= NR; i++) print tail[i % last]
+      }
+    ' >&2 || true
 }
 
 export_native_evidence() {

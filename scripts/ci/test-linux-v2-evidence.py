@@ -3543,34 +3543,44 @@ class CredentialGatedFixtureTest(unittest.TestCase):
                 auth = json.loads((fixture / STAGED_PI_HOME_PATH / "agent/auth.json").read_text(encoding="utf-8"))
                 self.assertEqual(auth["openai"], {"type": "api_key", "key": expected})
 
-    def test_provider_bridge_stage_counts_keep_early_observations_outside_the_tail(self) -> None:
+    def test_provider_bridge_window_retains_real_early_and_late_diagnostics(self) -> None:
         source = ACCEPTANCE_SCRIPT.read_text(encoding="utf-8")
+        emitter = ACCEPTANCE_SCRIPT.parents[2] / "daemon/internal/app/pi_provider_bridge.go"
+        formats = [json.loads(match) for match in re.findall(
+            r'fmt\.Fprint(?:f|ln)\(os\.Stderr,\s*("Pi provider bridge: (?:[^"\\]|\\.)*")',
+            emitter.read_text(encoding="utf-8"),
+        )]
+
+        def template(stage: str) -> str:
+            return next(text.rstrip("\n") for text in formats if text.startswith(f"Pi provider bridge: {stage}"))
+
+        def render(text: str, argument: str) -> str:
+            values = {"s": argument, "d": "1", "x": "a" * 64, "t": "true"}
+            return re.sub(r"%([sdxt])", lambda match: values[match[1]], text)
+
+        early = [render(template(stage), "early") for stage in ("ready", "invoked", "built intent", "no-action")]
+        later = [render(template("invoked"), f"later-{i}") for i in range(40)]
+        private_argument = "PRIVATE-ARGUMENT"
+        last = render(template("invoked"), private_argument + "x" * 800)
         log = self.root / "owner-witness.stderr"
-        stages = ["extension_sync_registered", "extension_tool_entered", "http_nonce_rejected"]
-        stages += ["http_received", "http_peer_not_authorized"] * 11
-        suffix = f"run_id_sha256={'a' * 64} generation=1\n"
-        log.write_text(
-            "".join(f"Pi provider bridge: {stage} {suffix}" for stage in stages)
-            + "Pi provider bridge: extension_sync_registered PRIVATE-TRANSCRIPT\n"
-            + "PRIVATE-NATIVE-STDERR\n",
-            encoding="utf-8",
-        )
         scan = self.root / "scan"
-        scan.write_bytes(b"PRIVATE-TRANSCRIPT\0")
+        scan.write_bytes(private_argument.encode("ascii") + b"\0")
         body = (
             'set -Eeuo pipefail\nevidence_secret_values_file=$2\nsudo() { "$@"; }\n'
             + extracted_bash_function(source, "redact_evidence_lines")
             + extracted_bash_function(source, "print_pi_provider_bridge_progress")
             + '\nprint_pi_provider_bridge_progress "$1"\n'
         )
-        result = self.run_script("bridge-summary.sh", body, str(log), str(scan))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        for stage in stages[:3]:
-            self.assertIn(f"{stage}=1\n", result.stderr)
-        self.assertIn("http_peer_not_authorized=11\n", result.stderr)
-        self.assertIn("Pi provider bridge: http_peer_not_authorized", result.stderr)
-        self.assertNotIn("PRIVATE-", result.stderr)
-        self.assertNotIn(f"Pi provider bridge: extension_sync_registered {suffix}", result.stderr)
+        sanitized_last = last.replace(private_argument, "<redacted>")[:400]
+        for records, expected in (
+            (early + later[:12] + [last], early + later[:12] + [sanitized_last]),
+            (early + later + [last], early + later[:6] + later[-19:] + [sanitized_last]),
+        ):
+            with self.subTest(matches=len(records)):
+                log.write_text("\n".join(records + ["PRIVATE-NATIVE-STDERR", ""]), encoding="utf-8")
+                result = self.run_script("bridge-summary.sh", body, str(log), str(scan))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr.splitlines(), expected)
 
     def test_export_passes_only_the_existing_declaration_to_the_exporter(self) -> None:
         source = ACCEPTANCE_SCRIPT.read_text(encoding="utf-8")
