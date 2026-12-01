@@ -1730,9 +1730,9 @@ is fixed here; each bullet names what a follow-up has to re-derive.
       records 06a merged ([PR #252](https://github.com/wxxb789/symmetry/pull/252)) and 06b not dispatched.
       Arch-decision-2's removal of the W6-05 dependency was **confirmed by the owner on 2026-12-01**
       (owner question 2, already recorded as L4=a in the state root's `refactor/owner-questions.md`);
-      the re-scope and the 06a/06b split remain outstanding, with R14 requiring diagnosis before
-      splitting. The hold's remaining gate is a **green live acceptance run on a qualifying host**,
-      not a re-scope. See the goal's
+      the R14 diagnosis and the resulting 06a/06b split were recorded afterwards, and 06a merged
+      ([PR #252](https://github.com/wxxb789/symmetry/pull/252)). **06b remains HOLD for its contract's
+      green live acceptance run on a qualifying host** — the gate, not a further re-scope. See the goal's
       [status](goals/0010-refactor-program.md#status) and
       [blocked items](goals/0010-refactor-program.md#blocked-parked-and-dropped-items)).
 
