@@ -3546,17 +3546,24 @@ class CredentialGatedFixtureTest(unittest.TestCase):
     def test_provider_bridge_window_retains_real_early_and_late_diagnostics(self) -> None:
         source = ACCEPTANCE_SCRIPT.read_text(encoding="utf-8")
         emitter = ACCEPTANCE_SCRIPT.parents[2] / "daemon/internal/app/pi_provider_bridge.go"
-        formats = [json.loads(match) for match in re.findall(
-            r'fmt\.Fprint(?:f|ln)\(os\.Stderr,\s*("Pi provider bridge: (?:[^"\\]|\\.)*")',
-            emitter.read_text(encoding="utf-8"),
-        )]
+        calls = go_call_argument_lists(emitter.read_text(encoding="utf-8"), r"\bfmt\.Fprint(?:f|ln)\s*\(")
+        formats = [
+            json.loads(args[1]) for args in calls
+            if len(args) >= 2 and args[0] == "os.Stderr" and args[1].startswith('"Pi provider bridge: ')
+        ]
 
         def template(stage: str) -> str:
             return next(text.rstrip("\n") for text in formats if text.startswith(f"Pi provider bridge: {stage}"))
 
         def render(text: str, argument: str) -> str:
-            values = {"s": argument, "d": "1", "x": "a" * 64, "t": "true"}
-            return re.sub(r"%([sdxt])", lambda match: values[match[1]], text)
+            values = {"s": argument, "d": "1", "x": "a" * 64, "t": "true", "%": "%"}
+
+            def expand(match: re.Match[str]) -> str:
+                if match[1] not in values:
+                    self.fail(f"unsupported Pi producer format directive: {match[0]!r}")
+                return values[match[1]]
+
+            return re.sub(r"%(.|$)", expand, text, flags=re.DOTALL)
 
         early = [render(template(stage), "early") for stage in ("ready", "invoked", "built intent", "no-action")]
         later = [render(template("invoked"), f"later-{i}") for i in range(40)]
