@@ -208,10 +208,13 @@ proof of which bytes governed landing.
 
 The manifest cited in the amendment (`refactor/arch-decision-2-contracts.tsv`) hashes to
 `46d43fc5604da856f21d4a66c438dbb57a39775677ae79a7c0e83016208a57a8`, matching the goal. All 29 named live
-files differ from their snapshot rows. In 25 cases a byte prefix of the live file (with its original
-final LF, before later sections) reproduced the manifest digest exactly. The other four snapshot
-revisions were not recovered from those files: W4-23, W4-13, A6 and W6-03. See their current-file hashes
-above; the manifest's historical row values do not bind those current bytes.
+files differ from their snapshot rows. In **23** cases a byte prefix of the live file (with its original
+final LF, before later sections) reproduced the manifest digest exactly. **Six** snapshot revisions were
+not recovered from those files: W4-23, W4-13, A6 and W6-03, and — in the same sense — **W5-18**
+(`2abe966f…`) and **A4** (`ee0b6ff8…`), whose cited values are the manifest's own row values and were
+**not** reproduced from a byte prefix of any live file (the prefix W5-18's own section below reproduces
+is the later `3d6bed26…`). See their current-file hashes above; the manifest's historical row values do
+not bind those current bytes.
 
 | Contract at the architecture snapshot | Recovered, measured SHA-256 |
 | --- | --- |
