@@ -905,6 +905,41 @@ stays verbatim apart from its provenance header and one placeholder normalizatio
   recorded as an open mapping question for the owner, not resolved here.
   Tier: **T1** — status and fact refresh only; no acceptance, scope, slice or Done-when change.
 
+- **2026-12-01 — the owner's verdict on this goal, and the owner's answers to the open questions.**
+  The closure evidence record landed as PR #334 (merge `3a816f0c…`, the squash of head
+  `a40d26d3…`). That head was independently reviewed twice by different models: `ReviewClosure`
+  returned SHIP-WITH-NITS with one quantified nit (the record said "25 prefix-reproduced / 4
+  unrecovered" where the count is **23 / 6**), the nit was applied, and `ReviewClosure2` then
+  re-derived the count itself — parsing all 29 manifest rows, hashing every byte prefix of each named
+  file, and testing both disputed values against all 204 contract files — and returned **CONFIRMED**,
+  naming only a stale table heading, which is corrected in the same head. **The owner's verdict,
+  recorded 2026-12-01: this goal's Done-when is met and the goal may archive** — the owner chose to
+  record the verdict after the record landed rather than before. Recorded with it, from the owner's
+  answers in the same sitting:
+  - **Owner question 2 is confirmed**: architecture decision 2's removal of the W6-05 dependency for
+    W6-06 stands, and W6-06 stays **HOLD** pending its re-scope. W6-06's blocking condition is
+    unchanged by this entry.
+  - **W4-23's mapping question stays open** and remains in `docs/TODO.md`: the wave row is HOLD while
+    its measured contract records `no slice`; the closure record states the conflict and the owner has
+    not yet ruled on it.
+  - **The blocked items keep their exact unblock condition** (W5-02, W6-05 and W6-04's Linux
+    admission): a dispatched Linux-native acceptance run green for each kind's exact binary on a
+    qualifying host, plus the owner-approved `docs/design/harness.md` amendment. The owner chose to
+    pursue that verification on this machine's local WSL2 rather than procure a host; the measurement
+    is in progress and **no condition, assertion or caveat has been relaxed** in anticipation of it.
+  - **The CI flake work is split as the owner decided**: only the `daemon` job's race step is being
+    fixed (the unbounded fixture waits in the `opencode` harness); the `compose` step stays recorded
+    as a known flake, distinguished by re-running the same commit rather than chased.
+  - **The third credentialed acceptance run follows the pi-row diagnostics slice**, which is
+    instrumenting the gap the second run exposed (the bridge is prepared, the executor is never
+    reached) before another run is spent.
+  The archive move itself — this file into `docs/goals/archive/`, with its own relative links and the
+  goals index updated — is a separate mechanical change, so that a decision record is not conflated
+  with a wide path rewrite.
+  Tier: **T2** — it records an owner decision (the verdict, the confirmation of a previously deferred
+  authority question, and the disposition of the open items). It changes no acceptance condition, no
+  slice, no Done-when wording and no blocked item's unblock condition.
+
 ## Known follow-ups
 
 Carried alongside the program, not slices in it:
