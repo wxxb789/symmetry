@@ -832,20 +832,37 @@ func TestStartTurnKeepsTheGlobalStreamOwnedBySession(t *testing.T) {
 }
 
 func TestStartTurnCancelsInFlightPromptWhenCallerCancels(t *testing.T) {
+	// This guard must expire before the fake prompt's backstop can cause session cleanup.
+	guard := time.NewTimer(testHangGuard)
+	defer guard.Stop()
 	promptStarted := make(chan struct{})
-	// An empty stream would close the session before Prompt can observe caller cancellation.
-	api := &fakeAPI{stream: newBlockingReadCloser(), promptStarted: promptStarted}
-	staged, process := startStagedTestSession(t, api, &recordingSink{})
+	// EOF or a read timeout would let session shutdown supply the cancellation under test.
+	stream, writer := io.Pipe()
+	defer writer.Close()
+	api := &fakeAPI{stream: stream, promptStarted: promptStarted}
+	process := newFakeProcess()
+	// The test-side guard owns failure; the process must stay live until then.
+	process.testDone = t.Context().Done()
+	staged := openStagedTestSession(t, api, &recordingSink{}, process)
 	callerContext, cancelCaller := context.WithCancel(context.Background())
 	defer cancelCaller()
 	turnDone := make(chan error, 1)
 	go func() {
 		turnDone <- staged.StartTurn(callerContext, harness.TurnRequest{Goal: "finish", Context: json.RawMessage(`{}`)})
 	}()
-	awaitFixture(t, promptStarted, "admission never signalled")
+	select {
+	case <-promptStarted:
+	case <-guard.C:
+		t.Fatal("admission never signalled")
+	}
 	cancelCaller()
-	if err := awaitFixture(t, turnDone, "turn never returned after caller cancellation"); !errors.Is(err, context.Canceled) {
-		t.Fatalf("StartTurn() error = %v, want caller cancellation", err)
+	select {
+	case err := <-turnDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("StartTurn() error = %v, want caller cancellation", err)
+		}
+	case <-guard.C:
+		t.Fatal("turn never returned after caller cancellation")
 	}
 	if api.openEventCalls != 1 || api.promptCalls != 1 || process.terminateCalls != 1 {
 		t.Fatalf("events=%d prompt=%d terminate=%d, want one stream open, one admission attempt and one cleanup", api.openEventCalls, api.promptCalls, process.terminateCalls)
@@ -941,10 +958,12 @@ func TestCloseCancelsInFlightGlobalStreamOpen(t *testing.T) {
 		turnDone <- staged.StartTurn(context.Background(), harness.TurnRequest{Goal: "finish", Context: json.RawMessage(`{}`)})
 	}()
 	awaitFixture(t, openStarted, "global stream open never signalled")
-	if err := staged.Close(context.Background()); err != nil {
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- staged.Close(t.Context()) }()
+	if err := awaitFixture(t, closeDone, "close never returned while the global stream was opening"); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
-	if err := awaitFixture(t, turnDone, "turn never returned after closing the global stream"); err == nil || api.promptCalls != 0 || process.terminateCalls != 1 {
+	if err := awaitFixture(t, turnDone, "turn never returned after closing the global stream"); !errors.Is(err, context.Canceled) || api.promptCalls != 0 || process.terminateCalls != 1 {
 		t.Fatalf("StartTurn() error = %v promptCalls=%d terminate=%d; want cancelled stream-open cleanup", err, api.promptCalls, process.terminateCalls)
 	}
 }
@@ -1527,6 +1546,7 @@ func promptAdmissionReplay(sessionID string, prompt PromptRequest) string {
 type fakeProcess struct {
 	mu             sync.Mutex
 	done           chan struct{}
+	testDone       <-chan struct{}
 	result         execution.Result
 	terminated     bool
 	terminateCalls int
@@ -1535,9 +1555,15 @@ type fakeProcess struct {
 func newFakeProcess() *fakeProcess { return &fakeProcess{done: make(chan struct{})} }
 
 func (process *fakeProcess) Wait() execution.Result {
+	var timeout <-chan time.Time
+	if process.testDone == nil {
+		timeout = time.After(testHangGuard)
+	}
 	select {
 	case <-process.done:
-	case <-time.After(testHangGuard):
+	case <-process.testDone:
+		return execution.Result{PID: 123, WaitError: errors.New("fake process still running when test ended")}
+	case <-timeout:
 		panic("OpenCode fixture: fake process never exited")
 	}
 	process.mu.Lock()
@@ -1757,6 +1783,11 @@ func newTestAdapter(start processStarter, fake api) *Adapter {
 func startStagedTestSession(t *testing.T, api *fakeAPI, sink harness.EventSink) (harness.StagedSession, *fakeProcess) {
 	t.Helper()
 	process := newFakeProcess()
+	return openStagedTestSession(t, api, sink, process), process
+}
+
+func openStagedTestSession(t *testing.T, api *fakeAPI, sink harness.EventSink, process *fakeProcess) harness.StagedSession {
+	t.Helper()
 	adapter := newTestAdapter(func(context.Context, execution.Invocation, execution.Sink) (nativeProcess, error) {
 		return process, nil
 	}, api)
@@ -1768,7 +1799,7 @@ func startStagedTestSession(t *testing.T, api *fakeAPI, sink harness.EventSink) 
 	if _, err := staged.Open(context.Background()); err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
-	return staged, process
+	return staged
 }
 
 func startRequest(t *testing.T) harness.StartRequest {
