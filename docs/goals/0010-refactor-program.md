@@ -906,27 +906,39 @@ stays verbatim apart from its provenance header and one placeholder normalizatio
   Tier: **T1** — status and fact refresh only; no acceptance, scope, slice or Done-when change.
 
 - **2026-12-01 — the owner's verdict on this goal, and the owner's answers to the open questions.**
-  The closure evidence record landed as PR #334 (merge `3a816f0c…`, the squash of head
-  `a40d26d3…`). That head was independently reviewed twice by different models: `ReviewClosure`
-  returned SHIP-WITH-NITS with one quantified nit (the record said "25 prefix-reproduced / 4
-  unrecovered" where the count is **23 / 6**), the nit was applied, and `ReviewClosure2` then
-  re-derived the count itself — parsing all 29 manifest rows, hashing every byte prefix of each named
-  file, and testing both disputed values against all 204 contract files — and returned **CONFIRMED**,
-  naming only a stale table heading, which is corrected in the same head. **The owner's verdict,
-  recorded 2026-12-01: this goal's Done-when is met and the goal may archive** — the owner chose to
-  record the verdict after the record landed rather than before. Recorded with it, from the owner's
-  answers in the same sitting:
-  - **Owner question 2 is confirmed**: architecture decision 2's removal of the W6-05 dependency for
-    W6-06 stands, and W6-06 stays **HOLD** pending its re-scope. W6-06's blocking condition is
-    unchanged by this entry.
+  The closure evidence record landed as PR #334: merge `3a816f0c…` (squash), whose tree is identical
+  to the landed PR head `ccf04cd5…` — a catch-up merge, the two differing only in this goal file and
+  `docs/TODO.md` as brought in from `main`. The record file itself is byte-identical at `ccf04cd5…`,
+  `3a816f0c…` and its last edit `a40d26d3…` (blob `83faa915…`). Two content reviews, in separate
+  sessions of `tencent-litellm/deepseek-v4.1-flash-fast` (variant high), are recorded in the state
+  root: the first (`scratch-ReviewClosure/report.md`) bound `8308fb63…` and returned SHIP-WITH-NITS
+  with one quantified nit (the record said "25 prefix-reproduced / 4 unrecovered" where the count is
+  **23 / 6**); the nit was applied, and the second (`scratch-ReviewClosure2/report.md`) bound
+  `49ec47cd…`, re-derived the count itself — all 29 manifest rows, every byte prefix of each named
+  file, and both disputed values against all 204 contract files — and returned **CONFIRMED**, naming
+  only a stale table heading. That heading and two row labels were corrected afterwards in
+  `a40d26d3…`; that last change is the confirming reviewer's own prescription applied verbatim, so it
+  carries no further content review of its own. Landing produced a separate provenance marker
+  (`findings/334-marker.md`, `m365/claude-opus-5.5`), which is the lane's evidence receipt, not a
+  third content review.
+  **The owner's verdict, recorded 2026-12-01: this goal's Done-when is met and the goal may archive**
+  — recorded after the record landed, which is the order the owner chose. Recorded with it:
+  - **Owner question 2**: architecture decision 2's removal of the W6-05 dependency for W6-06 stands,
+    and W6-06 stays **HOLD**. That answer was already recorded as L4=a in the state root's
+    `refactor/owner-questions.md` and is confirmed again here, which reconciles this goal's earlier
+    "proposed and awaits owner confirmation" prose with it. W6-06's remaining gate is **not** a
+    re-scope: it is the green live acceptance run on a qualifying host that its contract and this
+    goal's W6-06 rows name, with R14's diagnosis-before-splitting still outstanding.
   - **W4-23's mapping question stays open** and remains in `docs/TODO.md`: the wave row is HOLD while
-    its measured contract records `no slice`; the closure record states the conflict and the owner has
-    not yet ruled on it.
-  - **The blocked items keep their exact unblock condition** (W5-02, W6-05 and W6-04's Linux
-    admission): a dispatched Linux-native acceptance run green for each kind's exact binary on a
-    qualifying host, plus the owner-approved `docs/design/harness.md` amendment. The owner chose to
-    pursue that verification on this machine's local WSL2 rather than procure a host; the measurement
-    is in progress and **no condition, assertion or caveat has been relaxed** in anticipation of it.
+    its measured contract records `no slice`; the owner has not ruled on the conflict.
+  - **Nothing about the blocked items changes**, and their conditions are deliberately **not**
+    restated as one: W5-02 keeps the owner-approved `docs/design/harness.md` amendment plus per-kind
+    green acceptance, W6-05 keeps W5-02 plus the phase-1 soak, and W6-04 keeps its fail-closed Linux
+    admission until its dispatched `opencode_native_health` row is green. The owner chose to pursue
+    the host verification on this machine's local WSL2 rather than procure a host; it was measured
+    (`findings/0010-wsl2-host-verification.md`) and **passed only the credential-free probe** — the
+    installed-owner acceptance requirements remain unmet, so no condition, assertion or caveat is
+    relaxed, and the existing dispatched runner needs no venue change.
   - **The CI flake work is split as the owner decided**: only the `daemon` job's race step is being
     fixed (the unbounded fixture waits in the `opencode` harness); the `compose` step stays recorded
     as a known flake, distinguished by re-running the same commit rather than chased.

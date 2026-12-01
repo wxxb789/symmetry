@@ -1719,26 +1719,29 @@ is fixed here; each bullet names what a follow-up has to re-derive.
       binary on a qualifying host, and the phase-1 soak. The W5-07 dependency was dropped; its
       monitor code stays the deferred live path until a future convergence. Source: the goal's
       [blocked, parked and dropped items](goals/0010-refactor-program.md#blocked-parked-and-dropped-items).
-      The owner's chosen local-WSL2 route was measured on 2026-12-01 and does not satisfy the host
-      prerequisites as this machine is configured (AppArmor compiled into the kernel but disabled, and
-      the unprivileged-userns restriction sysctl absent, while the acceptance asserts restriction `1`
-      and `userns=per_program`); the recorded unblock condition is unchanged.
+      The owner's chosen local-WSL2 route was measured on 2026-12-01 and does not satisfy the
+      **installed-owner acceptance requirements** as this machine is configured: its credential-free
+      host probe passes, but the kernel exposes neither enabled AppArmor nor the restricted-unprivileged-userns
+      value `1` the acceptance asserts, so the installer and daemon cannot report `userns=per_program`.
+      The recorded unblock condition is unchanged.
 
 - [ ] **W6-06 — cmd extraction, HOLD.** The goal's
       [W6 wave table](goals/0010-refactor-program.md#tail-w6--micro-waves-14-planned-w6-12-split-w6-03-merged-w6-06-06a-merged)
       records 06a merged ([PR #252](https://github.com/wxxb789/symmetry/pull/252)) and 06b not dispatched.
-      The re-scope, the 06a/06b split and arch-decision-2's removal of the W6-05 dependency were
-      **confirmed by the owner on 2026-12-01** (owner question 2); W6-06 stays HOLD until its
-      re-scope lands. See the goal's
+      Arch-decision-2's removal of the W6-05 dependency was **confirmed by the owner on 2026-12-01**
+      (owner question 2, already recorded as L4=a in the state root's `refactor/owner-questions.md`);
+      the re-scope and the 06a/06b split remain outstanding, with R14 requiring diagnosis before
+      splitting. The hold's remaining gate is a **green live acceptance run on a qualifying host**,
+      not a re-scope. See the goal's
       [status](goals/0010-refactor-program.md#status) and
       [blocked items](goals/0010-refactor-program.md#blocked-parked-and-dropped-items)).
 
 - [ ] **Open mapping question, W4-23.** The goal's
       [W4 wave table](goals/0010-refactor-program.md#wave-4--structural-refactors-16-planned-w4-15-split-arch-decision-2-additions-bound)
       lists W4-23 as HOLD, while its measured contract records `no slice` per the closure audit
+      and states that W4-12c absorbed nothing, requiring new current-head evidence to reopen
       ([closure record](evidence/0010-refactor-program-closure-2026-12-01.md)). Put to the owner and
-      not yet ruled on: whether the HOLD row names a slice that was never created, or whether the
-      shipped permission work already satisfied it.
+      not yet ruled on.
 
 ## Orchestration concept split (rf-w5-18, 2026-11-22)
 

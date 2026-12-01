@@ -229,6 +229,13 @@ class JscpdChangedTests(FixtureRepo, unittest.TestCase):
             self.write(f"elsewhere/{name}.py", f"def {name}():\n{body}\n    return 0\n")
         base = self.commit("base")
 
+        self.write("src/added.py", transferred)
+        control = self.commit("add the copy while the donors keep their lines")
+        refused = self.gate("--base", base, "--head", control)
+        self.assertEqual(refused.returncode, 1, refused.stdout)
+        self.assertIn("src/added.py:1-14 (new content)", refused.stderr)
+
+        self.git("switch", "--quiet", "-c", "scattered", base)
         for name, indices in scattered.items():
             body = "\n".join(f"    marker_{name}_{index} = {index}" for index in indices)
             self.write(f"elsewhere/{name}.py", f"def {name}():\n{body}\n    return 0\n")
@@ -239,7 +246,8 @@ class JscpdChangedTests(FixtureRepo, unittest.TestCase):
 
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(completed.stderr, "")
-        self.assertNotIn("new content", completed.stdout)
+        self.assertRegex(completed.stdout, r"[1-9]\d* clone\(s\) in the corpus")
+        self.assertIn("0 tolerated among the added lines, none new", completed.stdout)
 
     def test_a_range_cannot_borrow_deleted_lines_from_an_earlier_commit(self) -> None:
         transferred = f"def later():\n{CLONE}\n    return value_0\n"
