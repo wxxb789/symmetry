@@ -256,6 +256,22 @@ print_witness_stderr_tail() {
     redact_evidence_lines truncate 400 0 "$evidence_secret_values_file" >&2 || true
 }
 
+print_pi_provider_bridge_progress() {
+  local path=$1
+  # Keep the first 10 and last 20 matching lines, without duplicates. Bound
+  # the lines before buffering them and do not depend on the bridge's fields.
+  sudo grep -E '^Pi native turns: started=[0-9]+ completed=[0-9]+$|^Pi provider bridge: ' "$path" 2>/dev/null |
+    redact_evidence_lines truncate 400 0 |
+    awk -v first=10 -v last=20 '
+      NR <= first { print; next }
+      { tail[NR % last] = $0 }
+      END {
+        start = NR > first + last ? NR - last + 1 : first + 1
+        for (i = start; i <= NR; i++) print tail[i % last]
+      }
+    ' >&2 || true
+}
+
 export_native_evidence() {
   local original_status=$1
   local witness_home=${A_HOME:-/home/symmetry-a}
@@ -412,6 +428,10 @@ detect_placeholder_provider_credential() {
 }
 
 if [[ -z "$native_containment_kind" ]]; then
+  if [[ "$fixture_case_set" == stale_leaf ]]; then
+    # This fixture needs a prompt model refusal before STOP, not a live model result.
+    SYMMETRY_OPENAI_API_KEY=sk-scratch-dummy
+  fi
   detect_placeholder_provider_credential
   printf '%s' "$SYMMETRY_OPENAI_API_KEY" > "$native_api_key_file"
   chmod 0600 "$native_api_key_file"
@@ -2146,6 +2166,16 @@ run_go_test() {
   esac
   command+=(-- "$A_HOME/.ci-go/bin/go" test -count=1 -timeout 900s -json "$go_package" -run "$test_pattern")
   "${command[@]}" >"$event_file" 2>&1 || status=$?
+  if [[ "$fixture_case_set" == stale_leaf && "$test_mode" == negative ]]; then
+    # Read as A inside the guest, before diagnostics or success cleanup remove the exact request.
+    if ! (machine_run_as "$A_USER" "$A_USER" /usr/bin/timeout 5s /usr/bin/python3 \
+      "$A_HOME/ci-source/scripts/ci/linux_v2_stale_leaf_timeline.py" \
+      "$OWNER_NEGATIVE_ROOT/stale_leaf/request.json" "$OWNER_BARRIER_ROOT/negative-root/stale_leaf/request" \
+      "$DAEMON_SERVICE_STATE_DIR/runs") >"$fixture_root/stale-leaf-timeline.json" 2>/dev/null; then
+      rm -f -- "$fixture_root/stale-leaf-timeline.json" || true
+      printf 'Optional stale-leaf timeline could not be collected.\n' >&2
+    fi
+  fi
   local -a event_gate=(python3 "$repo/scripts/ci/assert-go-test-json.py" "$event_file")
   local gate_message='Required native Go witness did not produce exact run/pass/skip=0 events'
   if [[ "$test_mode" == production-credential-gated ]]; then
@@ -2592,9 +2622,7 @@ PY
       go_status=$?
     fi
     if [[ "$case_name" == pi_provider_action ]]; then
-      sudo grep -E '^Pi native turns: started=[0-9]+ completed=[0-9]+$|^Pi provider bridge: ' \
-        "$rootfs$output_directory/owner-witness.stderr" 2>/dev/null |
-        tail -n 20 | redact_evidence_lines truncate 400 0 >&2 || true
+      print_pi_provider_bridge_progress "$rootfs$output_directory/owner-witness.stderr"
       if (( receipt_status != 0 || go_status != 0 )); then
         printf 'Control provider-actions / ProviderAccess log (redacted last 20 matching lines):\n' >&2
         grep -E 'provider-actions|ProviderAccess' "$control_log" | tail -n 20 |
