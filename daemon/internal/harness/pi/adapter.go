@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -133,33 +134,41 @@ func (adapter *Adapter) Probe(ctx context.Context) (harness.Capabilities, error)
 // session nor sends a prompt, preserving the process and handle persistence
 // barriers required by harness.StagedSession.
 func (adapter *Adapter) Start(ctx context.Context, request harness.StartRequest, sink harness.EventSink) (harness.Session, error) {
+	diagnostic := providerBridgeDiagnosticsFromContext(ctx)
 	if adapter == nil {
+		diagnostic.log("adapter_missing")
 		return nil, errors.New("pi adapter is nil")
 	}
 	if ctx == nil {
 		return nil, errors.New("pi start context must not be nil")
 	}
 	if err := ctx.Err(); err != nil {
+		diagnostic.log("adapter_start_context_done")
 		return nil, err
 	}
 	if strings.TrimSpace(request.Workspace) == "" || !filepath.IsAbs(request.Workspace) {
+		diagnostic.log("adapter_workspace_invalid")
 		return nil, errors.New("pi workspace must be an absolute path")
 	}
 	if sink == nil {
+		diagnostic.log("adapter_sink_missing")
 		return nil, errors.New("pi event sink must not be nil")
 	}
-	providerBridge, err := validateProviderBridgeLaunch(request.ProviderAccess, request.ProviderBridge)
+	providerBridge, err := validateProviderBridgeLaunch(request.ProviderAccess, request.ProviderBridge, diagnostic)
 	if err != nil {
 		return nil, err
 	}
 	if request.Limits.MaxCostMicrousd != nil {
+		diagnostic.log("adapter_hard_cost_limit_unsupported")
 		return nil, unsupported(harness.CapabilityHardCostLimit, "pi provider-enforced hard cost limits are not verified")
 	}
 	if len(request.Invocation.InitialInput) != 0 || request.Invocation.CloseInputAfterInitial {
+		diagnostic.log("adapter_legacy_initial_input")
 		return nil, errors.New("pi native transport does not accept legacy initial input")
 	}
 	resumeState, err := piResumeState(request.Resume, request.Invocation.Args)
 	if err != nil {
+		diagnostic.log("adapter_resume_rejected")
 		return nil, err
 	}
 	args, err := piRPCArgs(request.Invocation.Args, resumeState)
@@ -167,6 +176,7 @@ func (adapter *Adapter) Start(ctx context.Context, request harness.StartRequest,
 		args, err = piRPCArgsWithProviderExtension(request.Invocation.Args, resumeState, providerBridge.ExtensionPath)
 	}
 	if err != nil {
+		diagnostic.log("adapter_rpc_args_rejected")
 		if resumeState != nil {
 			return nil, resumeRejected(err)
 		}
@@ -181,20 +191,32 @@ func (adapter *Adapter) Start(ctx context.Context, request harness.StartRequest,
 	if cancelTimeout <= 0 {
 		cancelTimeout = nativeCancelTimeout
 	}
-	session := newNativeSession(processContext, cancel, sink, cancelTimeout, resumeState)
+	session := newNativeSession(processContext, cancel, sink, cancelTimeout, resumeState, diagnostic)
+	session.processSink = session.handleProcessOutput
 	session.launchProcess = adapter.startProcess
 	if providerBridge != nil {
 		session.providerBridge = providerBridge.Lifecycle
+		if diagnostic != nil {
+			stderr := newProviderBridgeStderr(diagnostic, providerBridge.ExtensionPath)
+			session.processSink = func(ctx context.Context, event execution.Event) error {
+				if event.Stream == execution.Stderr {
+					stderr.observe(event.Data)
+				}
+				return session.handleProcessOutput(ctx, event)
+			}
+		}
 	}
 	environment := append([]string(nil), request.Invocation.Env...)
 	if providerBridge != nil {
 		environment, err = appendProviderBridgeEnvironment(environment, providerBridge.URL, providerBridge.Nonce)
 		if err != nil {
+			diagnostic.log("adapter_bridge_environment_rejected")
 			cancel()
 			err = errors.Join(err, closeProviderBridgeAfterStartFailure(ctx, providerBridge.Lifecycle))
 			return nil, err
 		}
 	}
+	diagnostic.log("adapter_launching_rpc")
 	launchErr := session.staged.Launch(processContext, request, harness.ProcessDescription{
 		Program: adapter.executable,
 		Args:    args,
@@ -212,8 +234,10 @@ func (adapter *Adapter) Start(ctx context.Context, request harness.StartRequest,
 
 func (session *nativeSession) LaunchTransport(ctx context.Context, invocation execution.Invocation) error {
 	providerBridge := session.providerBridge
-	process, err := session.launchProcess(ctx, invocation, execution.SinkFunc(session.handleProcessOutput))
+	diagnostic := session.providerBridgeDiagnostics
+	process, err := session.launchProcess(ctx, invocation, session.processSink)
 	if harness.IsNilInterface(process) {
+		diagnostic.log("adapter_no_process")
 		session.cancel()
 		if providerBridge != nil {
 			closeContext, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), processCleanupTimeout)
@@ -233,8 +257,13 @@ func (session *nativeSession) LaunchTransport(ctx context.Context, invocation ex
 	session.mutex.Unlock()
 	if err == nil && providerBridge != nil {
 		if bindErr := bindProviderBridgeProcess(process, providerBridge); bindErr != nil {
+			diagnostic.log("adapter_peer_bind_failed")
 			err = bindErr
+		} else {
+			diagnostic.log("adapter_peer_bound")
 		}
+	} else if err != nil {
+		diagnostic.log("adapter_process_start_failed")
 	}
 	if err != nil && providerBridge != nil {
 		closeContext, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), processCleanupTimeout)
@@ -263,6 +292,7 @@ func (session *nativeSession) LaunchTransport(ctx context.Context, invocation ex
 	}
 	for _, event := range queued {
 		if err := session.handleProcessOutputLocked(ctx, event); err != nil {
+			diagnostic.log("adapter_buffered_output_failed")
 			session.outputMutex.Unlock()
 			session.fail(err)
 			if providerBridge != nil {
@@ -283,6 +313,7 @@ func (session *nativeSession) LaunchTransport(ctx context.Context, invocation ex
 	startFailure := session.failure
 	session.mutex.Unlock()
 	if startFailure != nil {
+		diagnostic.log("adapter_startup_output_failed")
 		if providerBridge != nil {
 			closeErr := closeProviderBridgeAfterStartFailure(ctx, providerBridge)
 			startFailure = errors.Join(startFailure, closeErr)
@@ -504,31 +535,33 @@ type nativeSession struct {
 	emitMutex   sync.Mutex
 	cancelMutex sync.Mutex
 
-	process               nativeProcess
-	forwarder             harness.ProcessForwarder[nativeProcess]
-	launchProcess         processStarter
-	staged                *harness.StagedDriver
-	providerBridge        harness.ProviderBridgeLifecycle
-	cancelTimeout         time.Duration
-	processReady          bool
-	preReadyEvents        []execution.Event
-	preReadyBytes         int
-	validator             *Validator
-	pending               map[string]chan Response
-	nextRequestID         uint64
-	turnStarted           bool
-	turnFinal             bool
-	turnResult            *harness.TaskResult
-	turnErr               error
-	cancelApplied         bool
-	cancelInFlight        bool
-	closing               bool
-	failure               error
-	processResult         *execution.Result
-	closeNormalCandidate  bool
-	resumeState           *SessionState
-	beforeRequestExpiry   func()
-	beforeResponsePublish func()
+	process                   nativeProcess
+	forwarder                 harness.ProcessForwarder[nativeProcess]
+	launchProcess             processStarter
+	processSink               execution.SinkFunc
+	staged                    *harness.StagedDriver
+	providerBridge            harness.ProviderBridgeLifecycle
+	providerBridgeDiagnostics *providerBridgeDiagnostics
+	cancelTimeout             time.Duration
+	processReady              bool
+	preReadyEvents            []execution.Event
+	preReadyBytes             int
+	validator                 *Validator
+	pending                   map[string]chan Response
+	nextRequestID             uint64
+	turnStarted               bool
+	turnFinal                 bool
+	turnResult                *harness.TaskResult
+	turnErr                   error
+	cancelApplied             bool
+	cancelInFlight            bool
+	closing                   bool
+	failure                   error
+	processResult             *execution.Result
+	closeNormalCandidate      bool
+	resumeState               *SessionState
+	beforeRequestExpiry       func()
+	beforeResponsePublish     func()
 
 	turnDone   chan struct{}
 	turnOnce   sync.Once
@@ -542,24 +575,31 @@ type nativeSession struct {
 	lastSequence uint64
 }
 
-func newNativeSession(ctx context.Context, cancel context.CancelFunc, sink harness.EventSink, cancelTimeout time.Duration, resumeState *SessionState) *nativeSession {
+func newNativeSession(ctx context.Context, cancel context.CancelFunc, sink harness.EventSink, cancelTimeout time.Duration, resumeState *SessionState, diagnostics ...*providerBridgeDiagnostics) *nativeSession {
 	var expected *SessionState
 	if resumeState != nil {
 		copied := *resumeState
 		expected = &copied
 	}
+	var diagnostic *providerBridgeDiagnostics
+	decode := decodeRecord
+	if len(diagnostics) != 0 && diagnostics[0] != nil {
+		diagnostic = diagnostics[0]
+		decode = diagnostic.decodeProviderBridgeRecord
+	}
 	session := &nativeSession{
-		context:       ctx,
-		cancel:        cancel,
-		sink:          sink,
-		cancelTimeout: cancelTimeout,
-		decoder:       NewDecoder(defaultMaxRecordBytes),
-		validator:     NewValidator(expected),
-		resumeState:   expected,
-		pending:       make(map[string]chan Response),
-		turnDone:      make(chan struct{}),
-		resultDone:    make(chan struct{}),
-		watchDone:     make(chan struct{}),
+		context:                   ctx,
+		cancel:                    cancel,
+		sink:                      sink,
+		cancelTimeout:             cancelTimeout,
+		decoder:                   &Decoder{reader: newReader(defaultMaxRecordBytes, decode)},
+		providerBridgeDiagnostics: diagnostic,
+		validator:                 NewValidator(expected),
+		resumeState:               expected,
+		pending:                   make(map[string]chan Response),
+		turnDone:                  make(chan struct{}),
+		resultDone:                make(chan struct{}),
+		watchDone:                 make(chan struct{}),
 	}
 	session.forwarder = harness.NewProcessForwarder(&session.mutex, &session.process)
 	session.staged = harness.NewStagedDriver(session, &session.mutex)
@@ -1106,6 +1146,95 @@ func (session *nativeSession) handleRecord(ctx context.Context, processEvent exe
 	}
 	session.tryFinalizeTurn()
 	return nil
+}
+
+// Only the witness decoder observes tool metadata. Pi 1.5.2 emits start
+// before tool lookup/validation and includes durationMs only after execution.
+func (diagnostic *providerBridgeDiagnostics) decodeProviderBridgeRecord(sequence uint64, line []byte) Record {
+	record := decodeRecord(sequence, line)
+	if record.Event == nil {
+		return record
+	}
+	switch record.Event.Type {
+	case EventExtensionError:
+		diagnostic.log("adapter_native_extension_error")
+	case EventToolExecutionStart, EventToolExecutionEnd:
+		var tool struct {
+			Name     string         `json:"toolName"`
+			IsError  bool           `json:"isError"`
+			Duration piFieldPresent `json:"durationMs"`
+		}
+		if json.Unmarshal(record.Raw, &tool) != nil || tool.Name != "symmetry_resource_sync" {
+			return record
+		}
+		if record.Event.Type == EventToolExecutionStart {
+			diagnostic.log("adapter_sync_tool_attempted")
+		} else if tool.IsError && !bool(tool.Duration) {
+			diagnostic.log("adapter_sync_tool_refused_before_execution")
+		}
+	}
+	return record
+}
+
+type piFieldPresent bool
+
+func (present *piFieldPresent) UnmarshalJSON([]byte) error {
+	*present = true
+	return nil
+}
+
+// The execution sink receives arbitrary chunks. Match only complete markers
+// and the pinned loader's error prefix for the exact generated extension.
+type providerBridgeStderr struct {
+	diagnostic   *providerBridgeDiagnostics
+	loaderPrefix []byte
+	line         []byte
+	used         int
+	discarded    bool
+}
+
+const piLoaderErrorColor = "\x1b[31m"
+
+func newProviderBridgeStderr(diagnostic *providerBridgeDiagnostics, extensionPath string) *providerBridgeStderr {
+	prefix := []byte(`Error: Failed to load extension "` + extensionPath + `": `)
+	return &providerBridgeStderr{
+		diagnostic: diagnostic, loaderPrefix: prefix,
+		line: make([]byte, max(96, len(piLoaderErrorColor)+len(prefix))),
+	}
+}
+
+func (stderr *providerBridgeStderr) observe(chunk []byte) {
+	for len(chunk) != 0 {
+		part, rest, complete := bytes.Cut(chunk, []byte("\n"))
+		n := copy(stderr.line[stderr.used:], part)
+		stderr.used += n
+		if n < len(part) {
+			stderr.discarded = true
+		}
+		if complete {
+			stderr.flush()
+			stderr.discarded, stderr.used = false, 0
+		}
+		chunk = rest
+	}
+}
+
+func (stderr *providerBridgeStderr) flush() {
+	line := stderr.line[:stderr.used]
+	if bytes.HasPrefix(bytes.TrimPrefix(line, []byte(piLoaderErrorColor)), stderr.loaderPrefix) {
+		stderr.diagnostic.log("adapter_native_extension_load_failed")
+		return
+	}
+	const prefix = "symmetry-pi-bridge "
+	if stderr.discarded || !bytes.HasPrefix(line, []byte(prefix)) {
+		return
+	}
+	step := line[len(prefix):]
+	switch string(step) {
+	case "extension_initializing", "extension_config_valid", "extension_sync_not_granted", "extension_sync_registered",
+		"extension_tool_entered", "extension_fetch_started", "extension_fetch_failed", "extension_http_accepted", "extension_http_rejected":
+		stderr.diagnostic.log(string(step))
+	}
 }
 
 func (session *nativeSession) tryFinalizeTurn() {

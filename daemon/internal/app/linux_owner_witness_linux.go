@@ -3616,15 +3616,17 @@ func (witness *linuxV2NativeWitnessRun) launchNative(
 		providerAccess = &copy
 	}
 	var providerBridge *harness.ProviderBridgeLaunch
+	bridgeContext := ctx
+	if witness.request.Case == "pi_provider_action" {
+		bridgeContext = pi.WithProviderBridgeDiagnostics(ctx, key.RunID, key.Generation)
+	}
 	if providerAccess != nil {
-		bridgeContext := ctx
-		if witness.request.Case == "pi_provider_action" {
-			bridgeContext = context.WithValue(ctx, piProviderBridgeDiagnosticsKey{}, true)
-		}
 		providerBridge, err = daemon.preparePiProviderBridge(bridgeContext, key, kind, providerAccess)
 		if err != nil {
 			return errors.New("prepare durable exact-peer Pi provider bridge")
 		}
+	} else {
+		pi.LogProviderBridgeDecision(bridgeContext, "witness_no_provider_access")
 	}
 	bridgeTransferred := false
 	defer func() {
@@ -3637,9 +3639,11 @@ func (witness *linuxV2NativeWitnessRun) launchNative(
 
 	callbacks := daemon.linuxV2JournalCallbacks(key, witness.request.Fence)
 	if err := witness.wrapLinuxV2Callbacks(daemon, store, &callbacks); err != nil {
+		pi.LogProviderBridgeDecision(bridgeContext, "witness_journal_callbacks_failed")
 		return err
 	}
 	if err := witness.installCloneCallbacks(daemon, store, grant, &callbacks); err != nil {
+		pi.LogProviderBridgeDecision(bridgeContext, "witness_clone_callbacks_failed")
 		return err
 	}
 	invocation := execution.Invocation{
@@ -3652,11 +3656,13 @@ func (witness *linuxV2NativeWitnessRun) launchNative(
 	}
 	invocation, err = owner.BuildInvocation(ctx, key, witness.request.Fence, invocation, callbacks)
 	if err != nil {
+		pi.LogProviderBridgeDecision(bridgeContext, "witness_invocation_failed")
 		return fmt.Errorf("build explicit App-owned Linux v2 witness invocation: %w", err)
 	}
 	cloneGrant := grant.Clone()
 	invocation.LinuxV2.CloneGrant = &cloneGrant
 	if err := witness.installRunnerBarrierEnvironment(); err != nil {
+		pi.LogProviderBridgeDecision(bridgeContext, "witness_runner_barrier_environment_failed")
 		return err
 	}
 	defer witness.restoreRunnerBarrierEnvironment()
@@ -3665,6 +3671,7 @@ func (witness *linuxV2NativeWitnessRun) launchNative(
 	}
 	adapter, err := daemon.harnessRegistry.Lookup(kind)
 	if err != nil {
+		pi.LogProviderBridgeDecision(bridgeContext, "witness_adapter_lookup_failed")
 		return errors.New("lookup configured owner witness native adapter")
 	}
 	runner := execution.NewRunner()
@@ -3750,7 +3757,7 @@ func (witness *linuxV2NativeWitnessRun) launchNative(
 		return process, nil
 	}
 
-	startContext, cancelStart := context.WithDeadline(ctx, deadlineAt)
+	startContext, cancelStart := context.WithDeadline(bridgeContext, deadlineAt)
 	defer cancelStart()
 	var codexUsageEvents atomic.Uint64
 	sink := harness.EventSinkFunc(func(eventContext context.Context, event harness.Event) error {
@@ -3768,6 +3775,7 @@ func (witness *linuxV2NativeWitnessRun) launchNative(
 	if kind == harness.KindPi {
 		contextPayload, contextErr := witness.nativeContext()
 		if contextErr != nil {
+			pi.LogProviderBridgeDecision(bridgeContext, "witness_start_context_failed")
 			return contextErr
 		}
 		startRequest.Context = contextPayload
@@ -3789,6 +3797,7 @@ func (witness *linuxV2NativeWitnessRun) launchNative(
 			return native, startErr
 		}
 	}
+	pi.LogProviderBridgeDecision(bridgeContext, "witness_adapter_starting")
 	session, startErr := adapter.Start(startContext, startRequest, sink)
 	if session != nil {
 		bridgeTransferred = providerBridge != nil
@@ -3817,6 +3826,7 @@ func (witness *linuxV2NativeWitnessRun) launchNative(
 		}()
 	}
 	if startErr != nil {
+		pi.LogProviderBridgeDecision(bridgeContext, "witness_adapter_start_failed")
 		if witness.request.Case == "wsl2_denial" && witness.summary.FailureCategory == "" {
 			witness.setFailureCategory(classifyLinuxV2NativeWitnessPeerDenial(startErr))
 		}
@@ -3825,6 +3835,7 @@ func (witness *linuxV2NativeWitnessRun) launchNative(
 		}
 	}
 	if session == nil {
+		pi.LogProviderBridgeDecision(bridgeContext, "witness_adapter_no_session")
 		if witness.request.Case == "wsl2_denial" && witness.summary.FailureCategory != "" {
 			journal, loadErr := store.LoadJournal(key)
 			if loadErr == nil && linuxV2NativeWitnessJournalPhysicallyReleased(journal) {
@@ -3835,6 +3846,7 @@ func (witness *linuxV2NativeWitnessRun) launchNative(
 	}
 	staged, ok := session.(harness.StagedSession)
 	if !ok {
+		pi.LogProviderBridgeDecision(bridgeContext, "witness_adapter_not_staged")
 		return errors.New("native owner witness adapter did not return a staged session")
 	}
 	if kind == harness.KindOpenCode {
@@ -3870,14 +3882,18 @@ func (witness *linuxV2NativeWitnessRun) launchNative(
 			return errors.New("Pi owner witness transport failed before native Open")
 		}
 		if _, err := staged.Open(startContext); err != nil {
+			pi.LogProviderBridgeDecision(bridgeContext, "witness_pi_open_failed")
 			return errors.New("open pinned Pi owner witness RPC session")
 		}
+		pi.LogProviderBridgeDecision(bridgeContext, "witness_pi_opened")
 		witness.startDetachedChildCapture(startContext, daemon, store)
 		turnContext, contextErr := witness.nativeContext()
 		if contextErr != nil {
+			pi.LogProviderBridgeDecision(bridgeContext, "witness_turn_context_failed")
 			return contextErr
 		}
 		turnDone := make(chan error, 1)
+		pi.LogProviderBridgeDecision(bridgeContext, "witness_turn_starting")
 		go func() {
 			turnDone <- staged.StartTurn(startContext, harness.TurnRequest{
 				Goal: witness.request.Claim.Work.Goal, Context: turnContext,
@@ -3894,18 +3910,23 @@ func (witness *linuxV2NativeWitnessRun) launchNative(
 		witness.summary.ProviderAction.Attempted = true
 		witness.mu.Unlock()
 		if err := witness.stage(linuxV2NativeWitnessTurnStage, daemon, store, true); err != nil {
+			pi.LogProviderBridgeDecision(bridgeContext, "witness_turn_stage_failed")
 			cancelStart()
 			return err
 		}
 		turnErr := <-turnDone
 		crashCase := witness.request.Case == "helper_sigkill_detached_child" || witness.request.Case == "daemon_sigkill_helper_survives_detached_child"
 		if turnErr != nil && !crashCase {
+			pi.LogProviderBridgeDecision(bridgeContext, "witness_turn_start_failed")
 			return fmt.Errorf("run authentic Pi owner witness turn: %w", turnErr)
 		}
 		if turnErr == nil {
+			pi.LogProviderBridgeDecision(bridgeContext, "witness_turn_accepted")
 			if err := staged.WaitTurn(startContext); err != nil && !crashCase {
+				pi.LogProviderBridgeDecision(bridgeContext, "witness_turn_wait_failed")
 				return fmt.Errorf("wait for authentic Pi owner witness turn: %w", err)
 			}
+			pi.LogProviderBridgeDecision(bridgeContext, "witness_turn_wait_returned")
 		}
 	}
 	if err := closeSession(); err != nil {
