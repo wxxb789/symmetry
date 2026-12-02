@@ -32,10 +32,9 @@ func TestReadLinuxTCPPeerInode(t *testing.T) {
 	}
 	valid := row(tuple.server, tuple.client, "01", "1234")
 	for _, test := range []struct {
-		name    string
-		body    string
-		want    uint64
-		invalid bool
+		name, body      string
+		want            uint64
+		message, reason string
 	}{
 		{name: "accepted peer", body: valid, want: 1234},
 		{name: "opposite direction", body: row(tuple.client, tuple.server, "01", "1234")},
@@ -44,25 +43,27 @@ func TestReadLinuxTCPPeerInode(t *testing.T) {
 		{name: "time wait is not peer", body: row(tuple.server, tuple.client, "06", "1234")},
 		{name: "not accepted", body: row(tuple.server, tuple.client, "01", "0")},
 		{name: "empty table"},
-		{name: "truncated", body: "0: 0100007F:10E1\n", invalid: true},
-		{name: "invalid address", body: strings.Replace(valid, ":10E1", ":XXXX", 1), invalid: true},
-		{name: "invalid inode", body: row(tuple.server, tuple.client, "01", "-1"), invalid: true},
-		{name: "invalid state", body: row(tuple.server, tuple.client, "GG", "1234"), invalid: true},
-		{name: "oversize line", body: strings.Repeat("x", 4097), invalid: true},
-		{name: "ambiguous inode", body: valid + row(tuple.server, tuple.client, "01", "5678"), invalid: true},
+		{name: "truncated", body: "0: 0100007F:10E1\n", message: "TCP ownership table has a truncated row", reason: "malformed"},
+		{name: "invalid address", body: strings.Replace(valid, ":10E1", ":XXXX", 1), message: "TCP ownership table has an invalid row", reason: "malformed"},
+		{name: "invalid inode", body: row(tuple.server, tuple.client, "01", "-1"), message: "TCP ownership table has an invalid row", reason: "malformed"},
+		{name: "invalid state", body: row(tuple.server, tuple.client, "GG", "1234"), message: "TCP ownership table has an invalid row", reason: "malformed"},
+		{name: "oversize line", body: strings.Repeat("x", 4097), message: "read TCP ownership table: bufio.Scanner: token too long", reason: "io"},
+		{name: "ambiguous inode", body: valid + row(tuple.server, tuple.client, "01", "5678"), message: "TCP ownership table has ambiguous peer inodes", reason: "mismatch"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			got, err := readLinuxTCPPeerInode(context.Background(), strings.NewReader(header+test.body), tuple)
-			if got != test.want || (err != nil) != test.invalid {
-				t.Fatalf("readLinuxTCPPeerInode() = %d, %v; want %d, invalid=%v", got, err, test.want, test.invalid)
+			if got != test.want || (err != nil) != (test.message != "") {
+				t.Fatalf("readLinuxTCPPeerInode() = %d, %v; want inode %d and error text %q", got, err, test.want, test.message)
+			}
+			if test.message != "" {
+				assertLinuxTCPPeerFailure(t, err, test.message, "tcp_table", test.reason)
 			}
 		})
 	}
-	for _, value := range []string{"", "invalid header\n"} {
-		if _, err := readLinuxTCPPeerInode(context.Background(), strings.NewReader(value), tuple); err == nil {
-			t.Fatalf("accepted invalid header %q", value)
-		}
-	}
+	_, err := readLinuxTCPPeerInode(context.Background(), strings.NewReader(""), tuple)
+	assertLinuxTCPPeerFailure(t, err, "TCP ownership table has no header", "tcp_table", "malformed")
+	_, err = readLinuxTCPPeerInode(context.Background(), strings.NewReader("invalid header\n"), tuple)
+	assertLinuxTCPPeerFailure(t, err, "TCP ownership table has an invalid header", "tcp_table", "malformed")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := readLinuxTCPPeerInode(ctx, strings.NewReader(header+valid), tuple); !errors.Is(err, context.Canceled) {
@@ -74,9 +75,7 @@ func TestReadLinuxTCPPeerInodeBoundsTable(t *testing.T) {
 	const header = "sl local_address rem_address st\n"
 	const row = "0: 00000000:0000 00000000:0000 01 0:0 0:0 0 0 0 0\n"
 	_, err := readLinuxTCPPeerInode(context.Background(), strings.NewReader(header+strings.Repeat(row, 262145)), tcpPeerTuple{})
-	if err == nil || !strings.Contains(err.Error(), "row limit") {
-		t.Fatalf("oversize table error = %v", err)
-	}
+	assertLinuxTCPPeerFailure(t, err, "TCP ownership table exceeds row limit", "tcp_table", "malformed")
 }
 
 func TestVerifyLoopbackTCPPeerWaitsForDeferredAcceptWithoutWriting(t *testing.T) {

@@ -5,14 +5,17 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/wxxb789/symmetry/daemon/internal/execution"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/platform"
 	"github.com/wxxb789/symmetry/daemon/internal/protocol"
 )
 
@@ -82,6 +85,86 @@ func TestProviderBridgeDiagnosticsContextAndHTTPDecisions(t *testing.T) {
 				t.Fatal("diagnostics emitted private fixture data")
 			}
 			t.Logf("%s", printed)
+		})
+	}
+}
+
+func TestProviderBridgeDiagnosticsPeerRefusal(t *testing.T) {
+	const runID = "private-fixture-run"
+	const runReceipt = " run_id_sha256=1a8b4b14f6779b11933d096b2c4819dc8add59fb7ecc410a2fd210f0a5354ae2 generation=2\n"
+	const privateStartTime = "184467440737095516159"
+	const privateNonce = "private-nonce/12345"
+	const privateBody = `{"private-body":"/private-path/67890"}`
+
+	for _, test := range []struct {
+		name, decision string
+		disconnect     bool
+	}{
+		{name: "binding", decision: "http_peer_not_authorized peer_stage=binding peer_reason=vanished"},
+		{name: "connection", decision: "http_peer_not_authorized peer_stage=connection peer_reason=vanished", disconnect: true},
+		{name: "capability", decision: "http_peer_not_authorized peer_stage=capability peer_reason=unsupported"},
+		{name: "typed verifier failure", decision: "http_peer_not_authorized peer_stage=strict_identity peer_reason=malformed"},
+		{name: "untyped verifier failure", decision: "http_peer_not_authorized peer_stage=unknown peer_reason=unknown"},
+		{name: "ordinary launch", decision: ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if runtime.GOOS != "linux" && (test.name == "capability" || test.name == "typed verifier failure") {
+				t.Skip("requires Linux v2 verification")
+			}
+			if runtime.GOOS == "linux" && test.name == "untyped verifier failure" {
+				t.Skip("requires the non-Linux verifier")
+			}
+			output := captureProviderBridgeStderr(t)
+			bridge := newTestProviderBridge(t, func(context.Context, string, ProviderBridgeRequest) (ProviderBridgeResponse, error) {
+				t.Fatal("peer refusal dispatched an action")
+				return ProviderBridgeResponse{}, nil
+			})
+			// Use the HTTP handler and a connection context directly: no listener or process capability is needed.
+			bridge.started, bridge.nonce = true, privateNonce
+			bridge.requirePeerIdentity, bridge.peerPID, bridge.peerIdentity = true, 1, "private-bound-identity"
+			if test.decision != "" {
+				bridge.diagnostics = providerBridgeDiagnosticsFromContext(WithProviderBridgeDiagnostics(context.Background(), runID, 2))
+			}
+			bridge.peerClosed = test.name == "binding" || test.name == "ordinary launch"
+			if test.name == "typed verifier failure" {
+				file, err := os.CreateTemp(t.TempDir(), "not-a-pidfd")
+				if err != nil {
+					t.Fatal(err)
+				}
+				bridge.linuxV2Peer = &execution.LinuxV2Peer{
+					PID: 1, PIDFD: file, UserNamespace: platform.LinuxUserNamespaceIdentity{Device: 1, Inode: 1},
+					Identity: "linux:v2:00000000-0000-0000-0000-000000000001:1:1:" + privateStartTime,
+				}
+			}
+
+			request := httptest.NewRequest(http.MethodPost, providerBridgePath, strings.NewReader(privateBody))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set(providerBridgeNonceHeader, privateNonce)
+			if !test.disconnect {
+				conn, other := net.Pipe()
+				defer conn.Close()
+				defer other.Close()
+				request = request.WithContext(context.WithValue(request.Context(), providerBridgeConnectionContextKey{}, conn))
+			}
+			response := httptest.NewRecorder()
+			bridge.serveHTTP(response, request)
+			if response.Code != http.StatusForbidden || response.Body.String() != "{\"error\":{\"code\":\"bridge_peer_not_authorized\"}}\n" {
+				t.Fatalf("peer refusal status/body = %d / %q", response.Code, response.Body.String())
+			}
+			printed := output()
+			if test.decision == "" {
+				if printed != "" {
+					t.Fatalf("ordinary launch emitted diagnostics: %q", printed)
+				}
+				return
+			}
+			want := "Pi provider bridge: http_received" + runReceipt + "Pi provider bridge: " + test.decision + runReceipt
+			if printed != want {
+				t.Fatalf("peer refusal log = %q, want %q", printed, want)
+			}
+			if strings.ContainsAny(strings.ReplaceAll(printed, runReceipt, "\n"), "0123456789/") || strings.Contains(printed, "value out of range") {
+				t.Fatalf("peer refusal diagnostics leaked request or verifier details: %q", printed)
+			}
 		})
 	}
 }
