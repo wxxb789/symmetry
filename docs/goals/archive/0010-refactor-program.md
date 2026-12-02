@@ -714,7 +714,7 @@ stays verbatim apart from its provenance header and one placeholder normalizatio
   any owner decision.
 
 - **2026-11-29 — T2 correction: W6-13 reads both install-root declaration files.**
-  Under the amendment policy (`docs/goals/archive/0010-refactor-program.md:373–398` at `9ca6be29`),
+  Under the amendment policy (`docs/goals/0010-refactor-program.md:373–398` at `9ca6be29`),
   this entry corrects only the interpretation of the funding sentence at `:664–665`:
   “For a usable lockfile with zero `tarball` keys, read the committed `.npmrc` that the guarded
   pnpm install consumes at its workspace root.”

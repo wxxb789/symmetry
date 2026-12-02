@@ -495,9 +495,9 @@ the repository is archived or re-indexed here.
 
 - **Documents made stale**: none. `docs/design/*.md` and `frontend/AGENTS.md` name no test
   double, harness module or vitest config member (`grep` over both trees); the only MSW
-  reference in-repo is `docs/goals/archive/0010-refactor-program.md:148`, decision D13 — "Adopt in the
+  reference in-repo is `docs/goals/0010-refactor-program.md:148`, decision D13 — "Adopt in the
   test-harness slice (W4-11)" — which this slice makes true. The wave-table row for W4-11
-  (`docs/goals/archive/0010-refactor-program.md:259`) carries a conductor-owned queue status.
+  (`docs/goals/0010-refactor-program.md:259`) carries a conductor-owned queue status.
 - **`docs/TODO.md`**: one entry added (the WebSocket-interception trap for a future suite that
   seeds a socket token). No existing entry names a symbol or file this slice deletes or moves;
   `docs/TODO.md:616` cites `frontend/src/services/api.fixtures.ts:44`, whose line number and

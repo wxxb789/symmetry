@@ -1726,7 +1726,7 @@ is fixed here; each bullet names what a follow-up has to re-derive.
       The recorded unblock condition is unchanged.
 
 - [ ] **W6-06 — cmd extraction, HOLD.** The goal's
-      [W6 wave table](goals/archive/0010-refactor-program.md#tail-w6--micro-waves-14-planned-w6-12-split-w6-03-merged-w6-06-06a-merged)
+      [W6 wave table](goals/archive/0010-refactor-program.md#tail-w6--micro-waves-14-planned-w6-12-split-w6-03-merged-w6-06-06a-merged-w6-13-and-w6-14-landed)
       records 06a merged ([PR #252](https://github.com/wxxb789/symmetry/pull/252)) and 06b not dispatched.
       Arch-decision-2's removal of the W6-05 dependency was **confirmed by the owner on 2026-12-01**
       (owner question 2, already recorded as L4=a in the state root's `refactor/owner-questions.md`);

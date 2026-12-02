@@ -419,7 +419,7 @@ The live proof's `delivered_sha256` block equals the six code files' delivered b
 | `daemon/internal/harness/opencode/sse_test.go` | r4 | `1c18d325c76e3a7fd11a6a91d11147c756b2f5e49193c53ae2f22448cc5cdd15` |
 | `daemon/internal/harness/opencode/types.go` | r4 | `d1a5d42b33f94514ddadabf3d75c3a39afca308376ac7755c4fd5e66d605a84d` |
 | `daemon/internal/harness/registry.go` | r1 | `c8049e6eced97a11d325b78aff7ec9c6aa77102f1397f799164a8646d6e2ddcc` |
-| `docs/goals/archive/0010-refactor-program.md` | r1 | `49a9f0335020773716d2f884bd6f904fb78c81bfa2b63ba72ae3b1d24be22e37` |
+| `docs/goals/0010-refactor-program.md` | r1 | `49a9f0335020773716d2f884bd6f904fb78c81bfa2b63ba72ae3b1d24be22e37` |
 | `docs/goals/README.md` | r1 | `5f2a6292408648d87d50f78a07d3c4c623bb3f87fa49ee22b4bf377e7bc6edd4` |
 | `docs/plans/2026-11-25-rf-opencode-phase1-plan.md` | r3 | `e6207d7a104ab8327bb2a3e65feb7b75a6dabba37d2d2392ab046d9d1984fb87` |
 | `scripts/ci/linux-v2-native-acceptance.sh` | r4 | `6c7efcf062a3190a2559e35505c38cf036bd62a40f6f889bd6724733c33c973b` |
