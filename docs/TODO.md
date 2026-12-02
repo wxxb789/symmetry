@@ -1630,7 +1630,7 @@ is fixed here; each bullet names what a follow-up has to re-derive.
 ## Linux v2 owner hosts under the Ubuntu AppArmor userns restriction (2026-11-22)
 
 - [ ] The owner-gated D3 `harness.md` amendment and the D3/W5-02 item still need the delivered host
-      requirement applied; `docs/design/harness.md` and `docs/goals/0010-refactor-program.md` are
+      requirement applied; `docs/design/harness.md` and `docs/goals/archive/0010-refactor-program.md` are
       owner-gated, so goal `rf-acc-apparmor-userns-profile` only proposes the amendment text in its
       plan §9. **Delivered (2026-11-26, goal `rf-acc-apparmor-userns-profile`, branch
       `refactor/rf-acc-apparmor-userns-profile`, base `61399984`; plan
@@ -1718,7 +1718,7 @@ is fixed here; each bullet names what a follow-up has to re-derive.
       prerequisites, a dispatched `linux-native-v2-acceptance` run green for each kind's exact
       binary on a qualifying host, and the phase-1 soak. The W5-07 dependency was dropped; its
       monitor code stays the deferred live path until a future convergence. Source: the goal's
-      [blocked, parked and dropped items](goals/0010-refactor-program.md#blocked-parked-and-dropped-items).
+      [blocked, parked and dropped items](goals/archive/0010-refactor-program.md#blocked-parked-and-dropped-items).
       The owner's chosen local-WSL2 route was measured on 2026-12-01 and does not satisfy the
       **installed-owner acceptance requirements** as this machine is configured: its credential-free
       host probe passes, but the kernel exposes neither enabled AppArmor nor the restricted-unprivileged-userns
@@ -1730,18 +1730,18 @@ is fixed here; each bullet names what a follow-up has to re-derive.
       W5-02b per-kind rows and the per-kind green acceptance runs are still owed, so this item stays blocked.
 
 - [ ] **W6-06 — cmd extraction, HOLD.** The goal's
-      [W6 wave table](goals/0010-refactor-program.md#tail-w6--micro-waves-14-planned-w6-12-split-w6-03-merged-w6-06-06a-merged)
+      [W6 wave table](goals/archive/0010-refactor-program.md#tail-w6--micro-waves-14-planned-w6-12-split-w6-03-merged-w6-06-06a-merged-w6-13-and-w6-14-landed)
       records 06a merged ([PR #252](https://github.com/wxxb789/symmetry/pull/252)) and 06b not dispatched.
       Arch-decision-2's removal of the W6-05 dependency was **confirmed by the owner on 2026-12-01**
       (owner question 2, already recorded as L4=a in the state root's `refactor/owner-questions.md`);
       the R14 diagnosis and the resulting 06a/06b split were recorded afterwards, and 06a merged
       ([PR #252](https://github.com/wxxb789/symmetry/pull/252)). **06b remains HOLD for its contract's
       green live acceptance run on a qualifying host** — the gate, not a further re-scope. See the goal's
-      [status](goals/0010-refactor-program.md#status) and
-      [blocked items](goals/0010-refactor-program.md#blocked-parked-and-dropped-items)).
+      [status](goals/archive/0010-refactor-program.md#status) and
+      [blocked items](goals/archive/0010-refactor-program.md#blocked-parked-and-dropped-items)).
 
 - [ ] **Open mapping question, W4-23.** The goal's
-      [W4 wave table](goals/0010-refactor-program.md#wave-4--structural-refactors-16-planned-w4-15-split-arch-decision-2-additions-bound)
+      [W4 wave table](goals/archive/0010-refactor-program.md#wave-4--structural-refactors-16-planned-w4-15-split-arch-decision-2-additions-bound)
       lists W4-23 as HOLD, while its measured contract records `no slice` per the closure audit
       and states that W4-12c absorbed nothing, requiring new current-head evidence to reopen
       ([closure record](evidence/0010-refactor-program-closure-2026-12-01.md)). Put to the owner and

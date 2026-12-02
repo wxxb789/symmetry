@@ -2,7 +2,7 @@
 
 ## Authority and status
 
-This record assembles evidence for the [refactor program](../goals/0010-refactor-program.md#done-when).
+This record assembles evidence for the [refactor program](../goals/archive/0010-refactor-program.md#done-when).
 It does not amend the goal, re-review any slice, or record the owner's verdict. No completion is
 claimed. The goal remains active; Tier 3 requires independent review of this record and the
 owner's recorded verdict before archival.

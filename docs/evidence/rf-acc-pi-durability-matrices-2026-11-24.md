@@ -57,7 +57,7 @@ after the finalization run 13; `git ls-remote origin scratch/rf-acc-pi-durabilit
 nothing — §3). The frozen OpenCode bytes
 (`daemon/internal/harness/opencode/**`,
 `daemon/internal/harness/testdata/opencode/**`, `.github/workflows/ci.yml`, `docs/design/harness.md`,
-`docs/goals/README.md`, `docs/goals/0010-refactor-program.md`) are at base bytes, and the acceptance
+`docs/goals/README.md`, `docs/goals/archive/0010-refactor-program.md`) are at base bytes, and the acceptance
 script's frozen line regions are byte-identical to the base (verified by extracting those regions
 from `9d113eb6`'s copy and matching them verbatim in the final file; §6).
 

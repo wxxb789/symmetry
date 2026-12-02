@@ -14,7 +14,7 @@ holds and every coordinate below is re-derived at that revision (contract Change
 | `.github/workflows/ci.yml` | modified | 3 `actions/upload-artifact@v4` → `@v7`, 1 `actions/setup-node@v4` → `@v7`, 1 `pnpm/action-setup@v4` → `@v6`. No step, `with:` input, `if:` or `needs:` added, removed, renamed or reordered. |
 | `scripts/ci/test-ci-changed-path-classifier.py` | modified | the three `COVERAGE_UPLOADS` literals' `uses:` line `actions/upload-artifact@v4` → `@v7`. Required co-change of the `ci.yml` bump: that test pins the coverage jobs' upload-step text and is run unconditionally by the `legacy-route-audit` job (`ci.yml:1782`). Every other token of the literals — `if: always()`, the artifact name and the report path — is unchanged, so no assertion is weakened. |
 | `docs/TODO.md` | modified | the linux-v2 acceptance entry's precondition sentence `pinned tooling Go 1.27.0` → `Go 1.27.4`; a new section recording the `admission_deadline` flake (Change 5). |
-| `docs/goals/0010-refactor-program.md` | modified | the "Go stdlib advisories" follow-up bullet's live version statement and its now-moved pointer. |
+| `docs/goals/archive/0010-refactor-program.md` | modified | the "Go stdlib advisories" follow-up bullet's live version statement and its now-moved pointer. |
 | `docs/plans/2026-11-22-toolchain-followups-plan.md` | new | this plan. |
 
 ## Pin inventory (before → after), re-derived at `e0782105`
@@ -63,7 +63,7 @@ every other hit is a historical record and keeps its bytes:
 | Class | Files | Lines | Disposition |
 | --- | --- | --- | --- |
 | Live Go image pins | `docker/daemon.Dockerfile:3`, `scripts/ci/rootless-compose-native-acceptance.sh:473` | 2 | updated |
-| Live documentation statements | `docs/TODO.md:249` (linux-v2 acceptance "pinned tooling"), `docs/goals/0010-refactor-program.md:640` ("CI pins `go-version: 1.27.0`") | 2 | updated (contract Change 3) |
+| Live documentation statements | `docs/TODO.md:249` (linux-v2 acceptance "pinned tooling"), `docs/goals/archive/0010-refactor-program.md:640` ("CI pins `go-version: 1.27.0`") | 2 | updated (contract Change 3) |
 | Dated evidence | `docs/evidence/goal-0006-*`, `goal-0006b-*`, `goal-0009-*`, `rf-w3-07-*`, `rf-w3-09-*`, `rf-w4-05-*`, `test-ablation-*` (10 files, 20 lines); `daemon/internal/harness/testdata/**` (8 files, 8 lines) | 28 | untouched: observation records of the toolchain measured then |
 | Archives | `docs/archive/CLOSED-TODO.md` (12), `docs/goals/archive/0005-REMEDIATION_PLAN.md:78`, `docs/goals/archive/0006j-…:42`, `docs/goals/archive/0006k-…:45` | 15 | untouched: closed entries and archived goals |
 | Merged-slice plans | `docs/plans/2026-11-2{0,1,2}-*-plan.md` (12 files, 31 lines; `2026-11-22-ci-toolchain-bump-plan.md` alone holds 14 and `2026-11-21-ci-quality-plane-plan.md` 6) | 31 | untouched: each plan is bound to its own dispatch revision, and `docs/plans/2026-11-22-ci-toolchain-bump-plan.md` records 1.27.0 as the pre-bump "before" by design |
@@ -151,7 +151,7 @@ then passed 2/2 alone on that base and 3/3 on the PR head. Coordinates re-derive
 ## Decision recorded: the 0010 advisories bullet is rewritten, not one-token swapped
 
 Change 3 asks for the "current pinned tooling" statements in `docs/TODO.md` and
-`docs/goals/0010-refactor-program.md` to say Go 1.27.4. `docs/TODO.md:249` takes that as a literal
+`docs/goals/archive/0010-refactor-program.md` to say Go 1.27.4. `docs/TODO.md:249` takes that as a literal
 three-token swap (the acceptance workflow's `go-version` is `'1.27.4'`). The 0010 bullet cannot: its
 sentence is "the `govulncheck` step reports 12 Go standard-library vulnerabilities because CI pins
 `go-version: 1.27.0`" — swapping only the version produces the false claim that a 1.27.4 pin reports

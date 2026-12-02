@@ -16,7 +16,7 @@ and every witness step stay byte-identical) · `.github/workflows/linux-native-v
 `.github/dependabot.yml` (reconcile) · `browser/eslint.config.mjs`, `browser/package.json`,
 `pnpm-lock.yaml` (reconcile: the browser ESLint block) · `docs/TODO.md`,
 `docs/archive/CLOSED-TODO.md` (two closures) · `docs/design/quality.md` (gate table reconcile) ·
-this plan file. `docs/goals/0010-refactor-program.md` is not touched: its status rows are the
+this plan file. `docs/goals/archive/0010-refactor-program.md` is not touched: its status rows are the
 conductor's T1 bookkeeping (the merged W5-01 row still says "queued"), so the W6-01 row update
 belongs to the T1 refresh, not to this slice.
 

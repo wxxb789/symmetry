@@ -9,7 +9,7 @@ contract leaves open; the accepted design is executed as written.
 Base: `2db5ed0ceb` (= `origin/main`, worktree branch
 `refactor/rf-w4-21-state-domain-journals`). Dependencies re-verified merged at
 base: W2-09 #165, W3-07 #200, W3-08 #214, W3-15 #217, W4-12a #244;
-arch-decision-2 BOUND (`docs/goals/0010-refactor-program.md:172,597-598`).
+arch-decision-2 BOUND (`docs/goals/archive/0010-refactor-program.md:172,597-598`).
 
 ## 1. Sub-ledger membership (binding names, membership re-derived here)
 

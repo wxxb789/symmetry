@@ -1,7 +1,7 @@
 # rf-lockfile-registry-gate — install-root registry declarations
 
 Goal 0010, W6-13. Acceptance is the T2-amended GDD contract `contracts/rf-lockfile-registry-gate.md`
-(under the GDD state root), bound by the W6-13 T2 correction in `docs/goals/0010-refactor-program.md`.
+(under the GDD state root), bound by the W6-13 T2 correction in `docs/goals/archive/0010-refactor-program.md`.
 `2e766eb1` (original branch base `ea54bc91`) is the delivered baseline, not the replacement freeze.
 Section and workflow line anchors below identify the delivered revision unless noted otherwise.
 

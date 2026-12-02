@@ -35,7 +35,7 @@ against the merge revision.
   revision before editing and the `After` spans independently re-verified byte-exact
   (whitespace-normalized) at the delivered bytes: 7/7 `Before` spans, 7/7 `After` spans.
   `docs/design/harness.md` (OpenCode V2 row + the 2.3.0 paragraph → 2.4.1 evidence),
-  `docs/goals/0010-refactor-program.md` (D1 row, W6-04 row/bullet), `docs/goals/README.md` (two
+  `docs/goals/archive/0010-refactor-program.md` (D1 row, W6-04 row/bullet), `docs/goals/README.md` (two
   appends), `docs/TODO.md` (two consolidations moved out; the F2-exclusion entry re-anchored for
   the conductor's D3 amendment).
 - P6.1 pin + exact-blob gate (`daemon/internal/harness/opencode/adapter.go`): `TestedVersion =
@@ -244,7 +244,7 @@ a historical reference, not a carried pin: four comments
 (`daemon/internal/harness/opencode/sse.go`), two witness messages
 (`daemon/internal/harness/opencode/adapter_native_terminal_candidate_test.go`), one synthetic
 profile command string (`daemon/internal/app/harness_test.go`), the D1 row
-(`docs/goals/0010-refactor-program.md`) and three lines of the plan's round-2 section. The same
+(`docs/goals/archive/0010-refactor-program.md`) and three lines of the plan's round-2 section. The same
 census over the full range (this record included) → **18** (re-measured at the round-4 bytes;
 this record's round-4 prose adds one quoting line): this record's own prose quotes the
 pin literal and makes up the difference. Pin-scope census, exact command: `grep -rn '1\.18\.32'
