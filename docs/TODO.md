@@ -1724,6 +1724,10 @@ is fixed here; each bullet names what a follow-up has to re-derive.
       host probe passes, but the kernel exposes neither enabled AppArmor nor the restricted-unprivileged-userns
       value `1` the acceptance asserts, so the installer and daemon cannot report `userns=per_program`.
       The recorded unblock condition is unchanged.
+      **The owner approved the `docs/design/harness.md` amendment on 2026-12-03** (option 1: the Linux v2
+      cgroup owner and the B-owned `git_clone_v2` workspace become the target for new Linux OmO/OMP/generic
+      runs, with `generic` keeping its command and Chat contract). That approval is **policy only**: the
+      W5-02b per-kind rows and the per-kind green acceptance runs are still owed, so this item stays blocked.
 
 - [ ] **W6-06 — cmd extraction, HOLD.** The goal's
       [W6 wave table](goals/0010-refactor-program.md#tail-w6--micro-waves-14-planned-w6-12-split-w6-03-merged-w6-06-06a-merged)

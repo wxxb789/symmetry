@@ -43,13 +43,13 @@ different blob that promotes nothing. Each probe command (`--version`,
 executable answered well under 1 s on an idle host but has exceeded 1 s under
 host load, and because a deadline is not a tolerated sentinel a spurious expiry
 would fail daemon startup instead of reporting an unavailable client. Version
-and transport agreement stay necessary but never sufficient; Linux Claude
-admission stays fail-closed because the Linux v2 owner path requires an
-installed A/B systemd runtime with a delegated cgroup-v2 parent and cross-UID
-peer inspection, which the recorded host evidence does not provide, and Windows
-evidence is never promoted as Linux support. Because the permission layer is
-not a containment boundary, the fixed transport argv selects the narrowest
-native permission mode that keeps a real repository turn possible
+and transport agreement stay necessary but never sufficient. Linux Claude admission
+stays fail-closed pending the exact-binary Linux v2 qualification below. The
+`claude_containment` row proves containment only; it does not qualify a Claude
+turn or promote capabilities. Windows evidence is never promoted as Linux
+support. Because the permission layer is not a containment boundary, the fixed
+transport argv selects the narrowest native permission mode that keeps a real
+repository turn possible
 (`--permission-mode acceptEdits`). The measured bounds of that mode are
 tool-specific and recorded per control in
 `daemon/internal/harness/testdata/claude/2.1.323/`: a file-tool write inside the
@@ -86,8 +86,8 @@ Unknown versions, bytes or protocol identities fail closed.
 The OmO argv fixes `--tools read,write`; profiles cannot enable shell,
 delegation, extensions or additional tools. This is a bounded repository
 file-work capability, not a claim about arbitrary shell children or detached
-process containment. Its distinct `omo` kind uses the ordinary Linux Runner
-owner, not the Pi/OpenCode Linux v2 qualification path. Each semantic result
+process containment. On Linux, `omo` requires the Linux v2 cgroup owner and
+the exact-binary qualification below for new runs. Each semantic result
 requires a complete normal assistant message matching `agent_end`, followed by
 `agent_settled` and `agent_idle`, plus a version-3 native session header matching
 the exact session ID and workspace. Retained resume checks that header before
@@ -124,8 +124,8 @@ OMP is registered separately as `omp`, with candidate implementation identity
 `omp-rpc-v2`. The `18.20.0` Windows and Ubuntu observations bind their exact
 executable blobs, not the mise shim or a matching version string alone. The
 candidate checks the initial `ready`, negotiates protocol v2 before a prompt,
-and rejects an incompatible version. OMP uses the existing ordinary Linux
-process owner; the Pi/OpenCode Linux v2 owner prerequisite is not applied to it.
+and rejects an incompatible version. On Linux, `omp` requires the Linux v2
+cgroup owner and the exact-binary qualification below for new runs.
 Candidate transport observations include native abort and reopening a failed
 session in a second process. Neither establishes successful repository work,
 retained-work recovery, compatible fresh handoff or a verified provider bridge.
@@ -175,9 +175,11 @@ guidance, approvals or usage without an explicit tested bridge.
 
 Persist launch intent before starting. After native session creation, persist
 local_handle_id -> native session handle + workspace fingerprint + native version
-before sending session_started. Workspace fingerprint binds machine-local
-canonical directory, repository identity and daemon worktree ownership; a Git
-commit is a separate moving artifact identity, not the session's directory key.
+before sending session_started. For a linked worktree the workspace fingerprint
+binds machine-local canonical directory, repository identity and daemon worktree
+ownership; for a Linux v2 run it binds only the A-owned launch/checkout intent
+and the measured seed receipt, never B's Git metadata. A Git commit is a separate
+moving artifact identity, not the session's directory key.
 
 If a crash occurs between native creation and handle persistence, classify the
 launch as uncertain; reconcile the existing process/workspace before creating a
@@ -192,18 +194,18 @@ goal authorization. A native "resume rejected" is typed and visible. A fresh
 session handoff preserves committed work and reconstructs context. Changing model
 or harness is an explicit new admission, with lineage preserved.
 
-Default goal-managed workspaces use the existing git_worktree policy. New Linux
-v2 native runs under distinct host UIDs are the exception approved for Goal
-0006b: B owns a disposable per-run standalone Git clone, while A exclusively
-owns the source repository, launch/checkout intent, seed, artifact validation
+Default goal-managed workspaces use `git_worktree` outside the new Linux run
+path. New Linux runs require `git_clone_v2` and distinct host UIDs: B owns a
+disposable per-run standalone Git clone, while A exclusively owns the source
+repository, launch/checkout intent, seed, artifact validation
 and promotion. A must not run Git against B-owned configuration or treat B's
 worktree metadata as ownership proof. The clone is prepared only after the
 existing durable handoff and initial lease acknowledgement. Its checkout-ready
 message originates from B and is not proof that B-owned files or Git metadata
 are immutable; A binds only the exact RunKey, seed, target identity and
 readback to its journal. A validates a proposed commit in A-owned quarantine
-after physical stop before promoting it. Windows and legacy Linux workspace
-behavior remain unchanged. A failed run's
+after physical stop before promoting it. Windows workspace behavior and
+recovery of existing legacy Linux workspaces remain unchanged. A failed run's
 only artifact cannot be cleaned up under cleanup=always; retention reason is
 durable. Cross-machine handoff requires an artifact published to an authorized
 Git location by a separately allowed action. A reachable authorized Git commit
@@ -222,6 +224,51 @@ existing target, verifies its pinned device/inode and B identity, performs no
 mkdir/checkout/delete/Git effect, and revalidates before exec. Without that
 native mode, admission remains `resume_rejected`; a prior RunKey or a matching
 path alone is never reuse authority.
+
+## Linux v2 owner qualification
+
+Amendment (2026-12-03, owner-approved; the policy half of W5-02's unblock condition).
+
+The Linux v2 cgroup owner is mandatory for new Linux harness runs. A kind is
+qualified only by **both** a green row binding its exact executable in a
+protected `workflow_dispatch` run of `linux-native-v2-acceptance` on a
+qualifying host **and** that dispatch succeeding as a whole: a case set that
+exits 0 inside a run that failed elsewhere qualifies nothing, and a kind without
+both fails closed before workspace or process effects. The ordinary Linux owner
+is not a fallback. Existing legacy journals retain their recovery rules.
+Containment acceptance proves launch, gate release, stop, replay and recovery
+under the installed owner; it does not promote harness capabilities.
+
+W5-02b supplies the `omo`, `omp` and `generic` rows. Until a kind's row and
+dispatch exist, production routing for those kinds is unchanged: this section
+states the target policy and the fail-closed rule, and W5-02b implements the
+routing with the rows. Each row binds the executed
+path and SHA-256, with the pinned version line for `omo` and `omp`. The
+`generic` row binds the subject-built fixture only, not arbitrary commands.
+W5-02b defines the runtime selection and B-side credential rules through
+`config.Validate` and `VerifyLinuxOwnerInstallation`, without witness-only
+exceptions.
+
+The [Goal 0006b host requirements](../goals/archive/0006b-crash-safe-process-containment.md)
+include x86-64 Linux, systemd as PID 1, unified cgroup v2 with delegated leaf
+migration, exact `cgroup.kill`, `populated 0` and transient-unit stop proof,
+**exclusive** cgroup delegation to the daemon/helper UID A, and an installed
+root-owned transient launcher restricted to one distinct native UID B with
+operator-provisioned B HOME, credentials and approved workspace/Git access;
+**A and B share neither host credentials nor cgroup control permissions**.
+Without host ptrace privileges, A must verify real namespace identities, read
+B's `fdinfo` and duplicate the exact connected B socket with `pidfd_getfd`
+after B drops credentials. Goal 0006b allows WSL2 only when it provides the same
+verified systemd delegation and service lifecycle **and** passes those checks; a
+kernel denying them fails closed, and systemd alone does not certify native
+support.
+
+The same protected job must pass the host probe and the installed A/B
+assertions. Acceptance requires a readable AppArmor policy interface, the
+unprivileged-userns restriction set to `1`, and `userns=per_program` from
+both the installer and installed daemon verification. Do not disable the
+restriction or substitute `not_needed`, a probe-only pass, or Windows
+evidence for the installed Linux witness.
 
 ## Controls and permissions
 
@@ -288,7 +335,9 @@ this design. A container on macOS can run the Linux deployment as today.
 
 The current Chat start path requires generic supervisory_control. Replace that
 blanket requirement for native admissions with required start/events/cancel
-capabilities and operation-specific checks. Preserve the legacy generic path.
+capabilities and operation-specific checks. Preserve the legacy `generic`
+command and Chat contract. New Linux `generic` runs require the Linux v2
+cgroup owner and exact-binary qualification above.
 Show next-turn guidance separately from native steering, and hide or explain
 unavailable run-pause controls. Scheduling a goal pause does not require native
 pause. Existing chat intent and command acknowledgement tests must remain valid.
