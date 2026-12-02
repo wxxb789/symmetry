@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -105,6 +106,33 @@ func TestLinuxTCPPeerV2FDInfoFailureDiagnostics(t *testing.T) {
 	}
 }
 
+func TestLinuxTCPPeerFDInfoTimeoutRequiresCompletedMiss(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/3", []byte("ino:\t123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	expired, stop := context.WithDeadline(context.Background(), time.Time{})
+	defer stop()
+	for _, test := range []struct {
+		name, stage string
+		ctx         context.Context
+		wantErr     error
+	}{
+		{name: "incomplete scan", stage: "deadline", ctx: expired, wantErr: context.DeadlineExceeded},
+		{name: "completed scan", stage: "fdinfo", ctx: context.Background()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pendingStage := peerDeadline
+			owned, err := linuxProcessOwnsSocketByPIDFD(test.ctx, -1, dir, 456, tcpPeerTuple{}, 1, &pendingStage)
+			if owned || err != test.wantErr {
+				t.Fatalf("fdinfo scan = (%t, %v), want no match and %v", owned, err, test.wantErr)
+			}
+			failure := linuxTCPPeerWaitFailure(pendingStage, expired.Err())
+			assertLinuxTCPPeerFailure(t, failure, "context deadline exceeded", test.stage, "timeout")
+		})
+	}
+}
+
 func assertLinuxTCPPeerFailure(t *testing.T, err error, message, stage, reason string) *TCPPeerVerificationError {
 	t.Helper()
 	if err == nil || err.Error() != message {
@@ -121,6 +149,33 @@ func assertLinuxTCPPeerFailure(t *testing.T, err error, message, stage, reason s
 		t.Fatalf("peer annotation changed its wrapped error or wrapped another annotation: %v", err)
 	}
 	return failure
+}
+
+func TestReadLinuxPIDFDProcessPIDDistinguishesInvisibleAndGoneTasks(t *testing.T) {
+	for _, test := range []struct {
+		value, reason string
+	}{
+		{value: "0", reason: "mismatch"},
+		{value: "-1", reason: "vanished"},
+		{value: "-2", reason: "malformed"},
+		{value: "invalid", reason: "malformed"},
+	} {
+		t.Run(test.value, func(t *testing.T) {
+			pid, err := readLinuxPIDFDProcessPID(strings.NewReader("Pid:\t" + test.value + "\n"))
+			if pid != 0 {
+				t.Fatalf("invalid fdinfo returned PID %d", pid)
+			}
+			assertLinuxTCPPeerFailure(t, err, "launch-retained pidfd is not live", "pidfd", test.reason)
+		})
+	}
+}
+
+func TestReadLinuxPIDFDProcessPIDRejectsOverlongField(t *testing.T) {
+	_, err := readLinuxPIDFDProcessPID(strings.NewReader("Pid:\t" + strings.Repeat("1", 4097)))
+	failure := assertLinuxTCPPeerFailure(t, err, "read launch-retained pidfd info: bufio.Scanner: token too long", "pidfd", "malformed")
+	if errors.Unwrap(failure.Unwrap()) != bufio.ErrTooLong {
+		t.Fatalf("pidfd annotation lost the scanner cause: %v", err)
+	}
 }
 
 func TestParseLinuxFDInfoInode(t *testing.T) {

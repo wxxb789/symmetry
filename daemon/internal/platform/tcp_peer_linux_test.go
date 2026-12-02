@@ -14,7 +14,10 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestReadLinuxTCPPeerInode(t *testing.T) {
@@ -47,11 +50,11 @@ func TestReadLinuxTCPPeerInode(t *testing.T) {
 		{name: "invalid address", body: strings.Replace(valid, ":10E1", ":XXXX", 1), message: "TCP ownership table has an invalid row", reason: "malformed"},
 		{name: "invalid inode", body: row(tuple.server, tuple.client, "01", "-1"), message: "TCP ownership table has an invalid row", reason: "malformed"},
 		{name: "invalid state", body: row(tuple.server, tuple.client, "GG", "1234"), message: "TCP ownership table has an invalid row", reason: "malformed"},
-		{name: "oversize line", body: strings.Repeat("x", 4097), message: "read TCP ownership table: bufio.Scanner: token too long", reason: "io"},
+		{name: "oversize line", body: strings.Repeat("x", 4097), message: "read TCP ownership table: bufio.Scanner: token too long", reason: "malformed"},
 		{name: "ambiguous inode", body: valid + row(tuple.server, tuple.client, "01", "5678"), message: "TCP ownership table has ambiguous peer inodes", reason: "mismatch"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := readLinuxTCPPeerInode(context.Background(), strings.NewReader(header+test.body), tuple)
+			got, err := readLinuxTCPPeerInode(context.Background(), strings.NewReader(header+test.body), tuple, nil)
 			if got != test.want || (err != nil) != (test.message != "") {
 				t.Fatalf("readLinuxTCPPeerInode() = %d, %v; want inode %d and error text %q", got, err, test.want, test.message)
 			}
@@ -60,21 +63,68 @@ func TestReadLinuxTCPPeerInode(t *testing.T) {
 			}
 		})
 	}
-	_, err := readLinuxTCPPeerInode(context.Background(), strings.NewReader(""), tuple)
+	_, err := readLinuxTCPPeerInode(context.Background(), strings.NewReader(""), tuple, nil)
 	assertLinuxTCPPeerFailure(t, err, "TCP ownership table has no header", "tcp_table", "malformed")
-	_, err = readLinuxTCPPeerInode(context.Background(), strings.NewReader("invalid header\n"), tuple)
+	_, err = readLinuxTCPPeerInode(context.Background(), strings.NewReader("invalid header\n"), tuple, nil)
 	assertLinuxTCPPeerFailure(t, err, "TCP ownership table has an invalid header", "tcp_table", "malformed")
+	_, err = readLinuxTCPPeerInode(context.Background(), strings.NewReader(strings.Repeat("x", 4097)), tuple, nil)
+	assertLinuxTCPPeerFailure(t, err, "TCP ownership table has no header", "tcp_table", "malformed")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := readLinuxTCPPeerInode(ctx, strings.NewReader(header+valid), tuple); !errors.Is(err, context.Canceled) {
+	if _, err := readLinuxTCPPeerInode(ctx, strings.NewReader(header+valid), tuple, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled read = %v", err)
 	}
+
+	unmatched := row(tuple.client, tuple.server, "01", "1234")
+	for _, test := range []struct {
+		name, beforeExpiry, afterExpiry, stage string
+		inode                                  uint64
+		previous                               tcpPeerStage
+	}{
+		{name: "deadline during first read", afterExpiry: header + valid, previous: peerDeadline, stage: "deadline"},
+		{name: "deadline after completed scan without a match", beforeExpiry: header + unmatched, previous: peerDeadline, stage: "tcp_table"},
+		{name: "completed scan with no row supersedes previous fdinfo miss", beforeExpiry: header + unmatched, previous: peerFDInfo, stage: "tcp_table"},
+		{name: "completed scan with a row supersedes previous table miss", beforeExpiry: header + valid, previous: peerTCPTable, stage: "deadline", inode: 1234},
+		{name: "incomplete scan with a row does not establish an fdinfo miss", beforeExpiry: header + valid, afterExpiry: unmatched, previous: peerDeadline, stage: "deadline"},
+		{name: "incomplete scan preserves the previous completed miss", beforeExpiry: header + valid, afterExpiry: unmatched, previous: peerFDInfo, stage: "fdinfo"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			expired, stop := context.WithDeadline(context.Background(), time.Time{})
+			defer stop()
+			ctx := &struct{ context.Context }{Context: context.Background()}
+			tail := strings.NewReader(test.afterExpiry)
+			reader := io.MultiReader(strings.NewReader(test.beforeExpiry), tcpPeerTableTestReader(func(p []byte) (int, error) {
+				ctx.Context = expired
+				return tail.Read(p)
+			}))
+			pendingStage := test.previous
+			inode, err := readLinuxTCPPeerInode(ctx, reader, tuple, &pendingStage)
+			if inode != test.inode || err != context.DeadlineExceeded {
+				t.Fatalf("expired table scan = (%d, %v), want inode %d and the original deadline cause", inode, err, test.inode)
+			}
+			assertLinuxTCPPeerFailure(t, linuxTCPPeerWaitFailure(pendingStage, err), "context deadline exceeded", test.stage, "timeout")
+		})
+	}
+
+	for _, errno := range []error{unix.EACCES, unix.EPERM} {
+		original := &os.PathError{Op: "read", Path: "/proc/self/net/tcp", Err: errno}
+		reader := io.MultiReader(strings.NewReader(header), iotest.ErrReader(original))
+		_, err := readLinuxTCPPeerInode(context.Background(), reader, tuple, nil)
+		failure := assertLinuxTCPPeerFailure(t, err, "read TCP ownership table: "+original.Error(), "tcp_table", "denied")
+		if !errors.Is(err, errno) || errors.Unwrap(failure.Unwrap()) != original {
+			t.Fatalf("TCP table read lost the original permission error: %v", err)
+		}
+	}
 }
+
+type tcpPeerTableTestReader func([]byte) (int, error)
+
+func (read tcpPeerTableTestReader) Read(p []byte) (int, error) { return read(p) }
 
 func TestReadLinuxTCPPeerInodeBoundsTable(t *testing.T) {
 	const header = "sl local_address rem_address st\n"
 	const row = "0: 00000000:0000 00000000:0000 01 0:0 0:0 0 0 0 0\n"
-	_, err := readLinuxTCPPeerInode(context.Background(), strings.NewReader(header+strings.Repeat(row, 262145)), tcpPeerTuple{})
+	_, err := readLinuxTCPPeerInode(context.Background(), strings.NewReader(header+strings.Repeat(row, 262145)), tcpPeerTuple{}, nil)
 	assertLinuxTCPPeerFailure(t, err, "TCP ownership table exceeds row limit", "tcp_table", "malformed")
 }
 

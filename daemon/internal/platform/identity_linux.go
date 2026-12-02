@@ -47,7 +47,7 @@ type linuxProcessIdentity struct {
 // namespace and its symlink inode must agree with the kernel-reported inode.
 func ProcessIdentity(pid int) (string, error) {
 	if pid <= 0 {
-		return "", errors.New("process pid must be positive")
+		return "", tcpPeerFailure(peerStrictIdentity, peerMalformed, errors.New("process pid must be positive"))
 	}
 
 	bootID, err := readLinuxBootID()
@@ -55,7 +55,7 @@ func ProcessIdentity(pid int) (string, error) {
 		return "", fmt.Errorf("read Linux boot ID: %w", err)
 	}
 	if !isCanonicalLinuxBootID(bootID) {
-		return "", fmt.Errorf("read Linux boot ID: non-canonical value %q", bootID)
+		return "", tcpPeerFailure(peerStrictIdentity, peerMalformed, fmt.Errorf("read Linux boot ID: non-canonical value %q", bootID))
 	}
 
 	targetNamespace, err := readLinuxPIDNamespaceInfo(pid)
@@ -67,7 +67,7 @@ func ProcessIdentity(pid int) (string, error) {
 		return "", fmt.Errorf("read daemon PID namespace: %w", err)
 	}
 	if targetNamespace.link != selfNamespace.link || targetNamespace.inode != selfNamespace.inode {
-		return "", fmt.Errorf("process %d PID namespace does not match daemon namespace: target=%q/%d self=%q/%d", pid, targetNamespace.link, targetNamespace.inode, selfNamespace.link, selfNamespace.inode)
+		return "", tcpPeerFailure(peerStrictIdentity, peerMismatch, fmt.Errorf("process %d PID namespace does not match daemon namespace: target=%q/%d self=%q/%d", pid, targetNamespace.link, targetNamespace.inode, selfNamespace.link, selfNamespace.inode))
 	}
 
 	startTime, err := readLinuxProcessStartTime(pid)
@@ -75,19 +75,27 @@ func ProcessIdentity(pid int) (string, error) {
 		return "", fmt.Errorf("read process %d start time: %w", pid, err)
 	}
 	if startTime == 0 {
-		return "", fmt.Errorf("read process %d start time: value must be positive", pid)
+		return "", tcpPeerFailure(peerStrictIdentity, peerMalformed, fmt.Errorf("read process %d start time: value must be positive", pid))
 	}
 	return fmt.Sprintf("linux:v2:%s:%d:%d:%d", bootID, targetNamespace.inode, pid, startTime), nil
+}
+
+func linuxIdentityReadFailure(err error) error {
+	reason := peerIO
+	if errors.Is(err, os.ErrPermission) {
+		reason = peerDenied
+	}
+	return tcpPeerFailure(peerStrictIdentity, reason, err)
 }
 
 func readLinuxBootIDFile() (string, error) {
 	value, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
-		return "", err
+		return "", linuxIdentityReadFailure(err)
 	}
 	bootID := strings.TrimSpace(string(value))
 	if !isCanonicalLinuxBootID(bootID) {
-		return "", fmt.Errorf("boot ID %q is not a canonical lowercase UUID", bootID)
+		return "", tcpPeerFailure(peerStrictIdentity, peerMalformed, fmt.Errorf("boot ID %q is not a canonical lowercase UUID", bootID))
 	}
 	return bootID, nil
 }
@@ -97,24 +105,24 @@ func readLinuxPIDNamespaceInfoFile(pid int) (linuxPIDNamespaceInfo, error) {
 	if pid > 0 {
 		path = fmt.Sprintf("/proc/%d/ns/pid", pid)
 	} else if pid < 0 {
-		return linuxPIDNamespaceInfo{}, errors.New("process pid must be non-negative for namespace lookup")
+		return linuxPIDNamespaceInfo{}, tcpPeerFailure(peerStrictIdentity, peerMalformed, errors.New("process pid must be non-negative for namespace lookup"))
 	}
 
 	link, err := os.Readlink(path)
 	if err != nil {
-		return linuxPIDNamespaceInfo{}, err
+		return linuxPIDNamespaceInfo{}, linuxIdentityReadFailure(err)
 	}
 	linkInode, err := parseLinuxPIDNamespaceLink(link)
 	if err != nil {
-		return linuxPIDNamespaceInfo{}, fmt.Errorf("malformed namespace link %q: %w", link, err)
+		return linuxPIDNamespaceInfo{}, tcpPeerFailure(peerStrictIdentity, peerMalformed, fmt.Errorf("malformed namespace link %q: %w", link, err))
 	}
 	var stat unix.Stat_t
 	if err := unix.Stat(path, &stat); err != nil {
-		return linuxPIDNamespaceInfo{}, fmt.Errorf("stat namespace link: %w", err)
+		return linuxPIDNamespaceInfo{}, linuxIdentityReadFailure(fmt.Errorf("stat namespace link: %w", err))
 	}
 	statInode := uint64(stat.Ino)
 	if statInode == 0 || statInode != linkInode {
-		return linuxPIDNamespaceInfo{}, fmt.Errorf("namespace link inode %d does not match stat inode %d", linkInode, statInode)
+		return linuxPIDNamespaceInfo{}, tcpPeerFailure(peerStrictIdentity, peerMismatch, fmt.Errorf("namespace link inode %d does not match stat inode %d", linkInode, statInode))
 	}
 	return linuxPIDNamespaceInfo{link: link, inode: statInode}, nil
 }
@@ -128,11 +136,11 @@ func parseLinuxPIDNamespaceLink(value string) (uint64, error) {
 
 func readLinuxProcessStartTimeFile(pid int) (uint64, error) {
 	if pid <= 0 {
-		return 0, errors.New("process pid must be positive")
+		return 0, tcpPeerFailure(peerStrictIdentity, peerMalformed, errors.New("process pid must be positive"))
 	}
 	value, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
-		return 0, err
+		return 0, linuxIdentityReadFailure(err)
 	}
 	startTime, err := linuxProcessStartTime(string(value))
 	if err != nil {
@@ -144,17 +152,17 @@ func readLinuxProcessStartTimeFile(pid int) (uint64, error) {
 func linuxProcessStartTime(stat string) (string, error) {
 	closingParenthesis := strings.LastIndexByte(stat, ')')
 	if closingParenthesis < 0 || closingParenthesis+1 >= len(stat) || stat[closingParenthesis+1] != ' ' {
-		return "", errors.New("parse process start time: malformed stat")
+		return "", tcpPeerFailure(peerStrictIdentity, peerMalformed, errors.New("parse process start time: malformed stat"))
 	}
 	fields := strings.Fields(stat[closingParenthesis+1:])
 	// Field 3 is the first field after comm; starttime is field 22.
 	const startTimeIndex = 19
 	if len(fields) <= startTimeIndex {
-		return "", errors.New("parse process start time: missing starttime")
+		return "", tcpPeerFailure(peerStrictIdentity, peerMalformed, errors.New("parse process start time: missing starttime"))
 	}
 	value, err := parseCanonicalPositiveUint(fields[startTimeIndex], "process start time")
 	if err != nil {
-		return "", fmt.Errorf("parse process start time: %w", err)
+		return "", tcpPeerFailure(peerStrictIdentity, peerMalformed, fmt.Errorf("parse process start time: %w", err))
 	}
 	return strconv.FormatUint(value, 10), nil
 }

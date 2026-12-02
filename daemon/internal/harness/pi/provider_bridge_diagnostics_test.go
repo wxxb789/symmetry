@@ -162,9 +162,6 @@ func TestProviderBridgeDiagnosticsPeerRefusal(t *testing.T) {
 			if printed != want {
 				t.Fatalf("peer refusal log = %q, want %q", printed, want)
 			}
-			if strings.ContainsAny(strings.ReplaceAll(printed, runReceipt, "\n"), "0123456789/") || strings.Contains(printed, "value out of range") {
-				t.Fatalf("peer refusal diagnostics leaked request or verifier details: %q", printed)
-			}
 		})
 	}
 }

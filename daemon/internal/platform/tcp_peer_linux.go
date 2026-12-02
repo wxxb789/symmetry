@@ -111,13 +111,13 @@ func VerifyLoopbackTCPPeerV2(ctx context.Context, conn net.Conn, launchedPID int
 	// inode/FD is pending; permission, identity and socket errors remain fatal.
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
-	// Retain the furthest pending observation until socket possession is proved.
+	// Retain the last completed pending observation, not the stage being scanned.
 	pendingStage := peerDeadline
 	for {
 		if err := verificationContext.Err(); err != nil {
 			return linuxTCPPeerWaitFailure(pendingStage, fmt.Errorf("verify v2 TCP peer: %w", err))
 		}
-		inode, err := linuxTCPPeerInode(verificationContext, tuple)
+		inode, err := linuxTCPPeerInode(verificationContext, tuple, &pendingStage)
 		if err != nil {
 			wrapped := fmt.Errorf("read exact TCP peer inode: %w", err)
 			if err == context.Canceled || err == context.DeadlineExceeded {
@@ -127,25 +127,19 @@ func VerifyLoopbackTCPPeerV2(ctx context.Context, conn net.Conn, launchedPID int
 		}
 		owned := false
 		if inode != 0 {
-			pendingStage = peerFDInfo
-			owned, err = linuxProcessOwnsSocketByPIDFD(verificationContext, pidfd, launchedPID, inode, tuple, networkCookie)
+			owned, err = linuxProcessOwnsSocketByPIDFD(verificationContext, pidfd, fmt.Sprintf("/proc/%d/fdinfo", launchedPID), inode, tuple, networkCookie, &pendingStage)
 			if err != nil {
 				if err == context.Canceled || err == context.DeadlineExceeded {
 					return linuxTCPPeerWaitFailure(pendingStage, err)
 				}
 				return err
 			}
-			if owned {
-				pendingStage = peerDeadline
-			}
-		} else if pendingStage != peerFDInfo {
-			pendingStage = peerTCPTable
 		}
 		if err := verificationContext.Err(); err != nil {
 			return linuxTCPPeerWaitFailure(pendingStage, fmt.Errorf("verify v2 TCP peer: %w", err))
 		}
 		if owned {
-			currentInode, err := linuxTCPPeerInode(verificationContext, tuple)
+			currentInode, err := linuxTCPPeerInode(verificationContext, tuple, nil)
 			if err != nil {
 				wrapped := fmt.Errorf("recheck exact TCP peer inode: %w", err)
 				if err == context.Canceled || err == context.DeadlineExceeded {
@@ -196,6 +190,8 @@ func linuxTCPPeerWaitFailure(pendingStage tcpPeerStage, err error) error {
 
 func linuxTCPPeerIOReason(err error) tcpPeerReason {
 	switch {
+	case errors.Is(err, bufio.ErrTooLong):
+		return peerMalformed
 	case errors.Is(err, os.ErrPermission):
 		return peerDenied
 	case errors.Is(err, errors.ErrUnsupported), errors.Is(err, unix.ENOSYS), errors.Is(err, unix.ENOPROTOOPT), errors.Is(err, unix.EOPNOTSUPP):
@@ -218,7 +214,7 @@ func inspectLoopbackTCPPeer(ctx context.Context, tuple tcpPeerTuple, pid int, id
 	if err != nil {
 		return false, err
 	}
-	inode, err := linuxTCPPeerInode(ctx, tuple)
+	inode, err := linuxTCPPeerInode(ctx, tuple, nil)
 	if err != nil || inode == 0 {
 		return false, err
 	}
@@ -228,7 +224,7 @@ func inspectLoopbackTCPPeer(ctx context.Context, tuple tcpPeerTuple, pid int, id
 	}
 	// Re-read the connection after checking the FD: a recycled listener port or
 	// stale inode must not turn a different connection into ownership evidence.
-	current, err := linuxTCPPeerInode(ctx, tuple)
+	current, err := linuxTCPPeerInode(ctx, tuple, nil)
 	if err != nil {
 		return false, err
 	}
@@ -241,7 +237,11 @@ func inspectLoopbackTCPPeer(ctx context.Context, tuple tcpPeerTuple, pid int, id
 func verifyLinuxPeerProcess(pid int, identity string, previous os.FileInfo) (os.FileInfo, error) {
 	actual, err := ProcessIdentity(pid)
 	if err != nil {
-		return nil, tcpPeerFailure(peerStrictIdentity, linuxTCPPeerIOReason(err), err)
+		var failure *TCPPeerVerificationError
+		if errors.As(err, &failure) {
+			return nil, err
+		}
+		return nil, linuxIdentityReadFailure(err)
 	}
 	if actual != identity {
 		return nil, tcpPeerFailure(peerStrictIdentity, peerMismatch, errors.New("TCP peer process identity changed"))
@@ -260,16 +260,16 @@ func verifyLinuxPeerProcess(pid int, identity string, previous os.FileInfo) (os.
 	return peer, nil
 }
 
-func linuxTCPPeerInode(ctx context.Context, tuple tcpPeerTuple) (uint64, error) {
+func linuxTCPPeerInode(ctx context.Context, tuple tcpPeerTuple, pendingStage *tcpPeerStage) (uint64, error) {
 	file, err := os.Open("/proc/self/net/tcp")
 	if err != nil {
 		return 0, tcpPeerFailure(peerTCPTable, linuxTCPPeerIOReason(err), fmt.Errorf("open TCP ownership table: %w", err))
 	}
 	defer file.Close()
-	return readLinuxTCPPeerInode(ctx, file, tuple)
+	return readLinuxTCPPeerInode(ctx, file, tuple, pendingStage)
 }
 
-func readLinuxTCPPeerInode(ctx context.Context, reader io.Reader, tuple tcpPeerTuple) (uint64, error) {
+func readLinuxTCPPeerInode(ctx context.Context, reader io.Reader, tuple tcpPeerTuple, pendingStage *tcpPeerStage) (uint64, error) {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 4096), 4096)
 	if !scanner.Scan() {
@@ -311,6 +311,15 @@ func readLinuxTCPPeerInode(ctx context.Context, reader io.Reader, tuple tcpPeerT
 	}
 	if err := scanner.Err(); err != nil {
 		return 0, tcpPeerFailure(peerTCPTable, linuxTCPPeerIOReason(err), fmt.Errorf("read TCP ownership table: %w", err))
+	}
+	if pendingStage != nil {
+		// Only EOF makes the table observation complete. A matching row clears a
+		// stale miss but is not evidence that the owner's fdinfo lacks the inode.
+		if matched == 0 {
+			*pendingStage = peerTCPTable
+		} else {
+			*pendingStage = peerDeadline
+		}
 	}
 	return matched, ctx.Err()
 }
@@ -463,7 +472,11 @@ func linuxPIDFDProcessPID(pidfd int) (int, error) {
 		return 0, tcpPeerFailure(peerPIDFD, linuxTCPPeerIOReason(err), fmt.Errorf("read launch-retained pidfd info: %w", err))
 	}
 	defer file.Close()
-	scanner := bufio.NewScanner(file)
+	return readLinuxPIDFDProcessPID(file)
+}
+
+func readLinuxPIDFDProcessPID(reader io.Reader) (int, error) {
+	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 256), 4096)
 	var actualPID int
 	found := false
@@ -477,9 +490,15 @@ func linuxPIDFDProcessPID(pidfd int) (int, error) {
 		}
 		value, parseErr := strconv.Atoi(strings.TrimSpace(line[len("Pid:"):]))
 		if parseErr != nil || value <= 0 {
-			reason := peerVanished
-			if parseErr != nil {
-				reason = peerMalformed
+			reason := peerMalformed
+			if parseErr == nil {
+				// Linux pidfd_show_fdinfo uses 0 for an invisible task and -1 for a gone task.
+				switch value {
+				case 0:
+					reason = peerMismatch
+				case -1:
+					reason = peerVanished
+				}
 			}
 			return 0, tcpPeerFailure(peerPIDFD, reason, errors.New("launch-retained pidfd is not live"))
 		}
@@ -659,8 +678,8 @@ func linuxSockaddrIPv4AddrPort(address unix.Sockaddr) (netip.AddrPort, error) {
 	return netip.AddrPortFrom(netip.AddrFrom4(inet.Addr), uint16(inet.Port)), nil
 }
 
-func linuxProcessOwnsSocketByPIDFD(ctx context.Context, pidfd, pid int, inode uint64, tuple tcpPeerTuple, networkCookie uint64) (bool, error) {
-	directory, err := os.Open(fmt.Sprintf("/proc/%d/fdinfo", pid))
+func linuxProcessOwnsSocketByPIDFD(ctx context.Context, pidfd int, fdinfoPath string, inode uint64, tuple tcpPeerTuple, networkCookie uint64, pendingStage *tcpPeerStage) (bool, error) {
+	directory, err := os.Open(fdinfoPath)
 	if err != nil {
 		return false, tcpPeerFailure(peerFDInfo, linuxTCPPeerIOReason(err), fmt.Errorf("open launched TCP peer fdinfo directory: %w", err))
 	}
@@ -711,6 +730,7 @@ func linuxProcessOwnsSocketByPIDFD(ctx context.Context, pidfd, pid int, inode ui
 			return valid, nil
 		}
 		if errors.Is(readErr, io.EOF) {
+			*pendingStage = peerFDInfo
 			return false, nil
 		}
 		if readErr != nil {

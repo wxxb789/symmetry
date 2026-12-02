@@ -657,12 +657,12 @@ func (bridge *ProviderBridge) serveHTTP(response http.ResponseWriter, request *h
 		}
 		if diagnostic != nil {
 			stage, reason := "unknown", "unknown"
-			switch err {
-			case errProviderBridgeClosed:
+			switch {
+			case errors.Is(err, errProviderBridgeClosed):
 				stage, reason = "binding", "vanished"
-			case errProviderBridgeConnectionUnavailable:
+			case errors.Is(err, errProviderBridgeConnectionUnavailable):
 				stage, reason = "connection", "vanished"
-			case errProviderBridgeLinuxV2PeerUnavailable:
+			case errors.Is(err, errProviderBridgeLinuxV2PeerUnavailable):
 				stage, reason = "capability", "unsupported"
 			default:
 				var failure *platform.TCPPeerVerificationError

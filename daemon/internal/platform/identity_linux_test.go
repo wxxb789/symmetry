@@ -83,9 +83,8 @@ func TestProcessIdentityRequiresTargetNamespaceToMatchSelfAndStat(t *testing.T) 
 			}
 			return linuxPIDNamespaceInfo{link: "pid:[12]", inode: 12}, nil
 		}
-		if _, err := ProcessIdentity(123); err == nil || !strings.Contains(err.Error(), "PID namespace") {
-			t.Fatalf("ProcessIdentity() error = %v, want namespace mismatch", err)
-		}
+		_, err := verifyLinuxPeerProcess(123, "unreached", nil)
+		assertLinuxTCPPeerFailure(t, err, `process 123 PID namespace does not match daemon namespace: target="pid:[12]"/12 self="pid:[11]"/11`, "strict_identity", "mismatch")
 	})
 
 	t.Run("symlink and stat mismatch", func(t *testing.T) {
@@ -95,10 +94,44 @@ func TestProcessIdentityRequiresTargetNamespaceToMatchSelfAndStat(t *testing.T) 
 			}
 			return linuxPIDNamespaceInfo{link: "pid:[11]", inode: 12}, nil
 		}
-		if _, err := ProcessIdentity(123); err == nil || !strings.Contains(err.Error(), "does not match") {
-			t.Fatalf("ProcessIdentity() error = %v, want inode mismatch", err)
+		_, err := verifyLinuxPeerProcess(123, "unreached", nil)
+		assertLinuxTCPPeerFailure(t, err, `process 123 PID namespace does not match daemon namespace: target="pid:[11]"/12 self="pid:[11]"/11`, "strict_identity", "mismatch")
+	})
+
+	t.Run("malformed process stat", func(t *testing.T) {
+		readLinuxPIDNamespaceInfo = func(int) (linuxPIDNamespaceInfo, error) {
+			return linuxPIDNamespaceInfo{link: "pid:[11]", inode: 11}, nil
+		}
+		readLinuxProcessStartTime = func(int) (uint64, error) {
+			_, err := linuxProcessStartTime("123 (truncated")
+			return 0, err
+		}
+		_, err := verifyLinuxPeerProcess(123, "unreached", nil)
+		failure := assertLinuxTCPPeerFailure(t, err, "read process 123 start time: parse process start time: malformed stat", "strict_identity", "malformed")
+		if errors.Unwrap(err) != failure {
+			t.Fatalf("identity read did not preserve the parser's annotation inside its context: %v", err)
 		}
 	})
+
+	for _, test := range []struct {
+		name, reason string
+		err          error
+	}{
+		{name: "stat denied", reason: "denied", err: unix.EPERM},
+		{name: "stat inaccessible", reason: "denied", err: unix.EACCES},
+		{name: "stat not found", reason: "io", err: unix.ENOENT},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			original := &os.PathError{Op: "read", Path: "/proc/123/stat", Err: test.err}
+			readLinuxProcessStartTime = func(int) (uint64, error) { return 0, original }
+			_, err := verifyLinuxPeerProcess(123, "unreached", nil)
+			failure := assertLinuxTCPPeerFailure(t, err, "read process 123 start time: "+original.Error(), "strict_identity", test.reason)
+			var pathErr *os.PathError
+			if !errors.As(err, &pathErr) || pathErr != original || errors.Unwrap(failure.Unwrap()) != original || !errors.Is(err, test.err) {
+				t.Fatalf("identity read lost the original I/O error or unwrap chain: %v", err)
+			}
+		})
+	}
 }
 
 func TestParseLinuxProcessIdentityRecognizesV1ButProofRejectsIt(t *testing.T) {
