@@ -11,7 +11,10 @@ import os
 import pathlib
 import re
 import stat
+import sys
 import tempfile
+
+from linux_v2_stale_leaf_timeline import TIMELINE_FILE, valid_timeline
 
 MANUAL_WITNESSES = (
     ("pi_provider_action/TestProductionLinuxV2PiNativeProviderAction.json", "pi-native-provider-action.json"),
@@ -1788,6 +1791,24 @@ def main() -> int:
             }
         )
         expected_destinations.add(CREDENTIAL_GATED_DECLARATION_TARGET)
+
+    if arguments.mode == "manual" and arguments.case_set == "stale_leaf":
+        # A diagnostic can explain a missing witness; it never substitutes for one.
+        try:
+            data, timeline = read_regular(receipt_root / TIMELINE_FILE, secret_values)
+            if len(data) > 4096 or not valid_timeline(timeline):
+                raise ValueError("unexpected timeline shape")
+            destination = output / TIMELINE_FILE
+            if destination.exists() or destination.is_symlink():
+                fail("evidence destination already exists")
+            atomic_write(output, TIMELINE_FILE, data, runner_uid, runner_gid)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, SystemExit):
+            print("optional stale-leaf timeline was not published", file=sys.stderr)
+        else:
+            copied.append({"file": TIMELINE_FILE, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+            expected_destinations.add(TIMELINE_FILE)
 
     if native_kind in CONTAINMENT_KINDS:
         document = published_documents.get(CONTAINMENT_KINDS[native_kind][1])
