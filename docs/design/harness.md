@@ -225,6 +225,8 @@ path alone is never reuse authority.
 
 ## Linux v2 owner qualification
 
+Amendment (2026-12-03, owner-approved; the policy half of W5-02's unblock condition).
+
 The Linux v2 cgroup owner is mandatory for new Linux harness runs. A kind
 without a green row binding its exact executable in a protected
 `workflow_dispatch` run of `linux-native-v2-acceptance` on a qualifying host
