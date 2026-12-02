@@ -175,9 +175,11 @@ guidance, approvals or usage without an explicit tested bridge.
 
 Persist launch intent before starting. After native session creation, persist
 local_handle_id -> native session handle + workspace fingerprint + native version
-before sending session_started. Workspace fingerprint binds machine-local
-canonical directory, repository identity and daemon worktree ownership; a Git
-commit is a separate moving artifact identity, not the session's directory key.
+before sending session_started. For a linked worktree the workspace fingerprint
+binds machine-local canonical directory, repository identity and daemon worktree
+ownership; for a Linux v2 run it binds only the A-owned launch/checkout intent
+and the measured seed receipt, never B's Git metadata. A Git commit is a separate
+moving artifact identity, not the session's directory key.
 
 If a crash occurs between native creation and handle persistence, classify the
 launch as uncertain; reconcile the existing process/workspace before creating a
@@ -227,15 +229,20 @@ path alone is never reuse authority.
 
 Amendment (2026-12-03, owner-approved; the policy half of W5-02's unblock condition).
 
-The Linux v2 cgroup owner is mandatory for new Linux harness runs. A kind
-without a green row binding its exact executable in a protected
-`workflow_dispatch` run of `linux-native-v2-acceptance` on a qualifying host
-fails closed before workspace or process effects. The ordinary Linux owner
+The Linux v2 cgroup owner is mandatory for new Linux harness runs. A kind is
+qualified only by **both** a green row binding its exact executable in a
+protected `workflow_dispatch` run of `linux-native-v2-acceptance` on a
+qualifying host **and** that dispatch succeeding as a whole: a case set that
+exits 0 inside a run that failed elsewhere qualifies nothing, and a kind without
+both fails closed before workspace or process effects. The ordinary Linux owner
 is not a fallback. Existing legacy journals retain their recovery rules.
 Containment acceptance proves launch, gate release, stop, replay and recovery
 under the installed owner; it does not promote harness capabilities.
 
-W5-02b supplies the `omo`, `omp` and `generic` rows. Each row binds the executed
+W5-02b supplies the `omo`, `omp` and `generic` rows. Until a kind's row and
+dispatch exist, production routing for those kinds is unchanged: this section
+states the target policy and the fail-closed rule, and W5-02b implements the
+routing with the rows. Each row binds the executed
 path and SHA-256, with the pinned version line for `omo` and `omp`. The
 `generic` row binds the subject-built fixture only, not arbitrary commands.
 W5-02b defines the runtime selection and B-side credential rules through
@@ -245,11 +252,16 @@ exceptions.
 The [Goal 0006b host requirements](../goals/archive/0006b-crash-safe-process-containment.md)
 include x86-64 Linux, systemd as PID 1, unified cgroup v2 with delegated leaf
 migration, exact `cgroup.kill`, `populated 0` and transient-unit stop proof,
-and an installed root-owned launcher restricted to one native UID B, distinct
-from UID A. B needs its own HOME and approved workspace/Git access. Without
-host ptrace privileges, A must verify real namespace identities, read B's
-`fdinfo` and duplicate the exact connected B socket with `pidfd_getfd` after B
-drops credentials.
+**exclusive** cgroup delegation to the daemon/helper UID A, and an installed
+root-owned transient launcher restricted to one distinct native UID B with
+operator-provisioned B HOME, credentials and approved workspace/Git access;
+**A and B share neither host credentials nor cgroup control permissions**.
+Without host ptrace privileges, A must verify real namespace identities, read
+B's `fdinfo` and duplicate the exact connected B socket with `pidfd_getfd`
+after B drops credentials. Goal 0006b allows WSL2 only when it provides the same
+verified systemd delegation and service lifecycle **and** passes those checks; a
+kernel denying them fails closed, and systemd alone does not certify native
+support.
 
 The same protected job must pass the host probe and the installed A/B
 assertions. Acceptance requires a readable AppArmor policy interface, the
