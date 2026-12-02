@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
 	"sync"
 	"time"
@@ -61,6 +62,46 @@ var (
 	errProviderBridgePeerNotBound         = errors.New("provider bridge process identity is not bound")
 	errProviderBridgePeerAlreadyBound     = errors.New("provider bridge process identity is already bound")
 )
+
+type providerBridgeDiagnosticsKey struct{}
+
+type providerBridgeDiagnostics struct {
+	runDigest  [sha256.Size]byte
+	generation int64
+}
+
+// WithProviderBridgeDiagnostics enables stderr tracing for the Pi provider-action witness only.
+func WithProviderBridgeDiagnostics(ctx context.Context, runID string, generation int64) context.Context {
+	return context.WithValue(ctx, providerBridgeDiagnosticsKey{}, &providerBridgeDiagnostics{
+		runDigest: sha256.Sum256([]byte(runID)), generation: generation,
+	})
+}
+
+// ProviderBridgeDiagnosticsEnabled reports whether the witness opted in to tracing.
+func ProviderBridgeDiagnosticsEnabled(ctx context.Context) bool {
+	return providerBridgeDiagnosticsFromContext(ctx) != nil
+}
+
+// LogProviderBridgeDecision writes a fixed, code-owned decision. Never pass native text or raw errors here.
+func LogProviderBridgeDecision(ctx context.Context, decision string) {
+	if diagnostic := providerBridgeDiagnosticsFromContext(ctx); diagnostic != nil {
+		diagnostic.log(decision)
+	}
+}
+
+func providerBridgeDiagnosticsFromContext(ctx context.Context) *providerBridgeDiagnostics {
+	if ctx == nil {
+		return nil
+	}
+	diagnostic, _ := ctx.Value(providerBridgeDiagnosticsKey{}).(*providerBridgeDiagnostics)
+	return diagnostic
+}
+
+func (diagnostic *providerBridgeDiagnostics) log(decision string) {
+	if diagnostic != nil {
+		fmt.Fprintf(os.Stderr, "Pi provider bridge: %s run_id_sha256=%x generation=%d\n", decision, diagnostic.runDigest, diagnostic.generation)
+	}
+}
 
 // ProviderBridgeOutcome is the executor's conclusive classification. Unknown
 // is intentionally terminal for this in-memory foundation: it is replayed and
@@ -155,6 +196,8 @@ type ProviderBridge struct {
 	listener  net.Listener
 	serveDone chan struct{}
 	serveErr  error
+	// Set once before the HTTP server is published; request handlers do not look up the gate.
+	diagnostics *providerBridgeDiagnostics
 
 	closeDone chan struct{}
 	closeErr  error
@@ -368,6 +411,7 @@ func (bridge *ProviderBridge) Start(ctx context.Context) (ProviderBridgeEndpoint
 		IdleTimeout:       providerBridgeIdleTimeout,
 		MaxHeaderBytes:    providerBridgeMaxHeaderBytes,
 	}
+	diagnostic := providerBridgeDiagnosticsFromContext(ctx)
 	serveDone := make(chan struct{})
 	endpoint := ProviderBridgeEndpoint{
 		URL:   fmt.Sprintf("http://127.0.0.1:%d%s", address.Port, providerBridgePath),
@@ -386,6 +430,7 @@ func (bridge *ProviderBridge) Start(ctx context.Context) (ProviderBridgeEndpoint
 	bridge.nonce = nonce
 	bridge.endpoint = endpoint
 	bridge.serveDone = serveDone
+	bridge.diagnostics = diagnostic
 	bridge.started = true
 	bridge.starting = false
 	bridge.mu.Unlock()
@@ -539,24 +584,41 @@ func (bridge *ProviderBridge) finishFailedStart() {
 }
 
 func (bridge *ProviderBridge) serveHTTP(response http.ResponseWriter, request *http.Request) {
+	ctx := request.Context()
+	diagnostic := bridge.diagnostics
+	if diagnostic != nil {
+		diagnostic.log("http_received")
+	}
 	response.Header().Set("Cache-Control", "no-store")
 	response.Header().Set("Content-Type", "application/json")
 
 	if request.Method != http.MethodPost {
+		if diagnostic != nil {
+			diagnostic.log("http_method_not_allowed")
+		}
 		writeProviderBridgeError(response, http.StatusMethodNotAllowed, "method_not_allowed")
 		return
 	}
 	if request.URL == nil || request.URL.Path != providerBridgePath || request.URL.RawQuery != "" {
+		if diagnostic != nil {
+			diagnostic.log("http_route_not_found")
+		}
 		writeProviderBridgeError(response, http.StatusNotFound, "not_found")
 		return
 	}
 	if _, present := request.Header["Authorization"]; present {
+		if diagnostic != nil {
+			diagnostic.log("http_authorization_not_supported")
+		}
 		writeProviderBridgeError(response, http.StatusBadRequest, "authorization_not_supported")
 		return
 	}
 	contentTypes := request.Header.Values("Content-Type")
 	contentType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
 	if len(contentTypes) != 1 || err != nil || contentType != "application/json" {
+		if diagnostic != nil {
+			diagnostic.log("http_content_type_required")
+		}
 		writeProviderBridgeError(response, http.StatusUnsupportedMediaType, "content_type_required")
 		return
 	}
@@ -566,23 +628,38 @@ func (bridge *ProviderBridge) serveHTTP(response http.ResponseWriter, request *h
 	nonce := bridge.nonce
 	bridge.mu.Unlock()
 	if !started {
+		if diagnostic != nil {
+			diagnostic.log("http_bridge_unavailable")
+		}
 		writeProviderBridgeError(response, http.StatusServiceUnavailable, "bridge_unavailable")
 		return
 	}
 	values := request.Header.Values(providerBridgeNonceHeader)
 	if len(values) != 1 || subtle.ConstantTimeCompare([]byte(values[0]), []byte(nonce)) != 1 {
+		if diagnostic != nil {
+			diagnostic.log("http_nonce_rejected")
+		}
 		writeProviderBridgeError(response, http.StatusUnauthorized, "invalid_bridge_nonce")
 		return
 	}
-	if err := bridge.verifyRequestPeer(request.Context()); err != nil {
+	if err := bridge.verifyRequestPeer(ctx); err != nil {
 		if errors.Is(err, errProviderBridgePeerNotBound) {
+			if diagnostic != nil {
+				diagnostic.log("http_peer_not_bound")
+			}
 			writeProviderBridgeError(response, http.StatusServiceUnavailable, "bridge_peer_not_bound")
 			return
+		}
+		if diagnostic != nil {
+			diagnostic.log("http_peer_not_authorized")
 		}
 		writeProviderBridgeError(response, http.StatusForbidden, "bridge_peer_not_authorized")
 		return
 	}
 	if request.ContentLength > providerBridgeMaxBodyBytes {
+		if diagnostic != nil {
+			diagnostic.log("http_declared_body_too_large")
+		}
 		writeProviderBridgeError(response, http.StatusRequestEntityTooLarge, "body_too_large")
 		return
 	}
@@ -590,6 +667,9 @@ func (bridge *ProviderBridge) serveHTTP(response http.ResponseWriter, request *h
 	request.Body = http.MaxBytesReader(response, request.Body, providerBridgeMaxBodyBytes)
 	body, err := io.ReadAll(request.Body)
 	if err != nil || len(body) > providerBridgeMaxBodyBytes {
+		if diagnostic != nil {
+			diagnostic.log("http_body_unreadable_or_too_large")
+		}
 		writeProviderBridgeError(response, http.StatusRequestEntityTooLarge, "body_too_large")
 		return
 	}
@@ -599,31 +679,55 @@ func (bridge *ProviderBridge) serveHTTP(response http.ResponseWriter, request *h
 		return
 	}
 
-	result, err := bridge.executeRequest(request.Context(), parsed, canonical, actionID)
+	if diagnostic != nil {
+		diagnostic.log("http_request_validated")
+	}
+	result, err := bridge.executeRequest(ctx, parsed, canonical, actionID)
 	if err != nil {
 		if errors.Is(err, errProviderBridgeClosed) || errors.Is(err, errProviderBridgeNotStarted) {
+			if diagnostic != nil {
+				diagnostic.log("dispatch_bridge_unavailable")
+			}
 			writeProviderBridgeError(response, http.StatusServiceUnavailable, "bridge_unavailable")
 			return
 		}
 		if errors.Is(err, errProviderBridgeConflict) {
+			if diagnostic != nil {
+				diagnostic.log("dispatch_idempotency_conflict")
+			}
 			writeProviderBridgeError(response, http.StatusConflict, "idempotency_conflict")
 			return
 		}
 		if errors.Is(err, errProviderBridgeReplayCapacity) {
+			if diagnostic != nil {
+				diagnostic.log("dispatch_replay_capacity_exhausted")
+			}
 			writeProviderBridgeError(response, http.StatusServiceUnavailable, "replay_capacity_exhausted")
 			return
 		}
 		if errors.Is(err, errProviderBridgeExecutionCapacity) {
+			if diagnostic != nil {
+				diagnostic.log("dispatch_execution_capacity_exhausted")
+			}
 			writeProviderBridgeError(response, http.StatusServiceUnavailable, "execution_capacity_exhausted")
 			return
 		}
 		if errors.Is(err, errProviderBridgeReplayWaiterCapacity) {
+			if diagnostic != nil {
+				diagnostic.log("dispatch_replay_waiter_capacity_exhausted")
+			}
 			writeProviderBridgeError(response, http.StatusServiceUnavailable, "replay_waiter_capacity_exhausted")
 			return
 		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			if diagnostic != nil {
+				diagnostic.log("dispatch_request_canceled")
+			}
 			writeProviderBridgeError(response, http.StatusRequestTimeout, "request_canceled")
 			return
+		}
+		if diagnostic != nil {
+			diagnostic.log("dispatch_failed")
 		}
 		writeProviderBridgeError(response, http.StatusInternalServerError, "bridge_execution_failed")
 		return
@@ -668,16 +772,28 @@ var errProviderBridgeConflict = errors.New("provider bridge idempotency conflict
 
 func (bridge *ProviderBridge) parseRequest(body []byte) (ProviderBridgeRequest, []byte, string, error) {
 	if len(body) == 0 || !utf8.Valid(body) {
+		if bridge.diagnostics != nil {
+			bridge.diagnostics.log("request_empty_or_non_utf8")
+		}
 		return ProviderBridgeRequest{}, nil, "", errors.New("invalid request body")
 	}
 	if err := validateUniqueJSON(body); err != nil {
+		if bridge.diagnostics != nil {
+			bridge.diagnostics.log("request_invalid_or_duplicate_json")
+		}
 		return ProviderBridgeRequest{}, nil, "", err
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &fields); err != nil {
+		if bridge.diagnostics != nil {
+			bridge.diagnostics.log("request_invalid_field_map")
+		}
 		return ProviderBridgeRequest{}, nil, "", err
 	}
 	if fields == nil {
+		if bridge.diagnostics != nil {
+			bridge.diagnostics.log("request_not_object")
+		}
 		return ProviderBridgeRequest{}, nil, "", errors.New("request must be an object")
 	}
 	allowed := map[string]struct{}{
@@ -688,11 +804,17 @@ func (bridge *ProviderBridge) parseRequest(body []byte) (ProviderBridgeRequest, 
 	}
 	for field := range fields {
 		if _, ok := allowed[field]; !ok {
+			if bridge.diagnostics != nil {
+				bridge.diagnostics.log("request_unknown_field")
+			}
 			return ProviderBridgeRequest{}, nil, "", errors.New("unknown request field")
 		}
 	}
 	for field := range allowed {
 		if _, ok := fields[field]; !ok {
+			if bridge.diagnostics != nil {
+				bridge.diagnostics.log("request_missing_field")
+			}
 			return ProviderBridgeRequest{}, nil, "", errors.New("missing request field")
 		}
 	}
@@ -704,36 +826,63 @@ func (bridge *ProviderBridge) parseRequest(body []byte) (ProviderBridgeRequest, 
 		Input      json.RawMessage `json:"input"`
 	}
 	if err := json.Unmarshal(body, &wire); err != nil {
+		if bridge.diagnostics != nil {
+			bridge.diagnostics.log("request_invalid_field_type")
+		}
 		return ProviderBridgeRequest{}, nil, "", err
 	}
 	if err := validateBridgeString(wire.ResourceID, providerBridgeMaxResourceIDBytes, false); err != nil {
+		if bridge.diagnostics != nil {
+			bridge.diagnostics.log("request_invalid_resource_id")
+		}
 		return ProviderBridgeRequest{}, nil, "", err
 	}
 	if err := validateBridgeString(wire.ActionKey, providerBridgeMaxActionKeyBytes, false); err != nil {
+		if bridge.diagnostics != nil {
+			bridge.diagnostics.log("request_invalid_action_key")
+		}
 		return ProviderBridgeRequest{}, nil, "", err
 	}
 	if _, ok := allowedProviderBridgeOperations[wire.Operation]; !ok {
+		if bridge.diagnostics != nil {
+			bridge.diagnostics.log("request_unsupported_operation")
+		}
 		return ProviderBridgeRequest{}, nil, "", errors.New("operation is not supported")
 	}
 	operations, ok := bridge.grants[wire.ResourceID]
 	if !ok {
+		if bridge.diagnostics != nil {
+			bridge.diagnostics.log("request_resource_not_granted")
+		}
 		return ProviderBridgeRequest{}, nil, "", errors.New("resource is not granted")
 	}
 	if _, ok := operations[wire.Operation]; !ok {
+		if bridge.diagnostics != nil {
+			bridge.diagnostics.log("request_operation_not_granted")
+		}
 		return ProviderBridgeRequest{}, nil, "", errors.New("operation is not granted")
 	}
 	if err := validateJSONObject(wire.Input); err != nil {
+		if bridge.diagnostics != nil {
+			bridge.diagnostics.log("request_input_not_object")
+		}
 		return ProviderBridgeRequest{}, nil, "", err
 	}
 	if wire.Operation == "resource.sync" {
 		var inputFields map[string]json.RawMessage
 		if err := json.Unmarshal(wire.Input, &inputFields); err != nil || len(inputFields) != 0 {
+			if bridge.diagnostics != nil {
+				bridge.diagnostics.log("request_sync_input_not_empty")
+			}
 			return ProviderBridgeRequest{}, nil, "", errors.New("resource.sync input must be empty")
 		}
 	}
 
 	canonical, err := protocol.CanonicalizeJSON(body)
 	if err != nil {
+		if bridge.diagnostics != nil {
+			bridge.diagnostics.log("request_canonicalization_failed")
+		}
 		return ProviderBridgeRequest{}, nil, "", err
 	}
 	request := ProviderBridgeRequest{
@@ -775,6 +924,9 @@ func (bridge *ProviderBridge) executeRequest(ctx context.Context, request Provid
 			result := cloneProviderBridgeResponse(entry.response)
 			entryErr := entry.err
 			bridge.mu.Unlock()
+			if bridge.diagnostics != nil {
+				bridge.diagnostics.log("dispatch_replayed_terminal")
+			}
 			if entryErr != nil {
 				return ProviderBridgeResponse{}, entryErr
 			}
@@ -790,6 +942,9 @@ func (bridge *ProviderBridge) executeRequest(ctx context.Context, request Provid
 		waitHook := bridge.onReplayWait
 		lifetimeContext := bridge.lifetimeCtx
 		bridge.mu.Unlock()
+		if bridge.diagnostics != nil {
+			bridge.diagnostics.log("dispatch_waiting_for_replay")
+		}
 		if waitHook != nil {
 			waitHook()
 		}
@@ -843,7 +998,7 @@ func (bridge *ProviderBridge) executeRequest(ctx context.Context, request Provid
 		bridge.finishProviderBridgeExecution(entry, ProviderBridgeResponse{}, err)
 		return ProviderBridgeResponse{}, err
 	}
-	result, executeErr := executeProviderBridgeAction(ctx, lifetimeContext, executionTimeout, execute, actionID, request)
+	result, executeErr := executeProviderBridgeAction(ctx, lifetimeContext, executionTimeout, execute, actionID, request, bridge.diagnostics)
 	if executeErr == nil {
 		result = normalizeProviderBridgeSerializedResponse(actionID, request.ActionKey, result)
 	}
@@ -886,9 +1041,13 @@ func executeProviderBridgeAction(
 	execute ExecuteProviderAction,
 	actionID string,
 	request ProviderBridgeRequest,
+	diagnostic *providerBridgeDiagnostics,
 ) (result ProviderBridgeResponse, executionErr error) {
 	result = providerBridgeUnknownResponse("executor_error")
 	if execute == nil {
+		if diagnostic != nil {
+			diagnostic.log("dispatch_no_executor")
+		}
 		return result, nil
 	}
 	if err := providerBridgePreDispatchError(requestContext, lifetimeContext); err != nil {

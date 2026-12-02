@@ -44,12 +44,10 @@ const (
 	piProviderActionMaxResultBytes          = 64 << 10
 )
 
-type piProviderBridgeDiagnosticsKey struct{}
-
 // newDurablePiProviderBridgeExecutor surrounds the Control mapper with the
 // run-journal commit/ack boundary required before a native bridge can use it.
 // Provider input is represented only by a SHA-256 digest in local state.
-func newDurablePiProviderBridgeExecutor(controlAPI ControlAPI, store journalStore, key state.RunKey, access protocol.ProviderAccess) (pi.ExecuteProviderAction, error) {
+func newDurablePiProviderBridgeExecutor(controlAPI ControlAPI, store journalStore, key state.RunKey, access protocol.ProviderAccess, diagnostics ...bool) (pi.ExecuteProviderAction, error) {
 	if store == nil || strings.TrimSpace(key.RunID) == "" || key.Generation <= 0 {
 		return nil, errPiProviderActionStoreUnavailable
 	}
@@ -57,8 +55,8 @@ func newDurablePiProviderBridgeExecutor(controlAPI ControlAPI, store journalStor
 	if err != nil {
 		return nil, err
 	}
+	diagnose := len(diagnostics) != 0 && diagnostics[0]
 	return func(ctx context.Context, actionID string, request pi.ProviderBridgeRequest) (pi.ProviderBridgeResponse, error) {
-		diagnose := ctx != nil && ctx.Value(piProviderBridgeDiagnosticsKey{}) == true
 		if diagnose {
 			fmt.Fprintf(os.Stderr, "Pi provider bridge: invoked action_id=%s\n", actionID)
 		}
@@ -193,35 +191,42 @@ var (
 
 func (daemon *daemon) preparePiProviderBridge(ctx context.Context, key state.RunKey, kind harness.Kind, access *protocol.ProviderAccess) (*harness.ProviderBridgeLaunch, error) {
 	if access == nil {
+		pi.LogProviderBridgeDecision(ctx, "prepare_no_provider_access")
 		return nil, nil
 	}
 	if daemon == nil || daemon.store == nil || kind != harness.KindPi {
+		pi.LogProviderBridgeDecision(ctx, "prepare_prerequisites_unavailable")
 		return nil, errors.New("pi provider bridge prerequisites are unavailable")
 	}
 	if ctx == nil {
 		return nil, errors.New("pi provider bridge context is unavailable")
 	}
 	if err := ctx.Err(); err != nil {
+		pi.LogProviderBridgeDecision(ctx, "prepare_context_done")
 		return nil, err
 	}
 	if _, err := daemon.store.RecoverProviderActions(key, "daemon_restart_unknown"); err != nil {
+		pi.LogProviderBridgeDecision(ctx, "prepare_recovery_failed")
 		return nil, fmt.Errorf("recover pi provider actions: %w", err)
 	}
-	executor, err := newDurablePiProviderBridgeExecutor(daemon.control, daemon.store, key, *access)
+	diagnose := pi.ProviderBridgeDiagnosticsEnabled(ctx)
+	executor, err := newDurablePiProviderBridgeExecutor(daemon.control, daemon.store, key, *access, diagnose)
 	if err != nil {
-		return nil, fmt.Errorf("create pi provider bridge executor: %w", err)
-	}
-	diagnose := ctx.Value(piProviderBridgeDiagnosticsKey{}) == true
-	if diagnose {
-		execute := executor
-		executor = func(ctx context.Context, actionID string, request pi.ProviderBridgeRequest) (pi.ProviderBridgeResponse, error) {
-			return execute(context.WithValue(ctx, piProviderBridgeDiagnosticsKey{}, true), actionID, request)
+		switch {
+		case errors.Is(err, errPiProviderActionAccessInvalid):
+			pi.LogProviderBridgeDecision(ctx, "prepare_access_invalid")
+		case errors.Is(err, errPiProviderActionControlUnavailable):
+			pi.LogProviderBridgeDecision(ctx, "prepare_control_unavailable")
+		default:
+			pi.LogProviderBridgeDecision(ctx, "prepare_executor_unavailable")
 		}
+		return nil, fmt.Errorf("create pi provider bridge executor: %w", err)
 	}
 	var extension pi.ProviderBridgeExtension
 	if runtime.GOOS == "linux" {
 		stateRoot, pathErr := filepath.Abs(daemon.config.StateDir)
 		if pathErr != nil {
+			pi.LogProviderBridgeDecision(ctx, "prepare_state_directory_unresolved")
 			return nil, errors.New("resolve pi provider bridge state directory")
 		}
 		extension, err = pi.MaterializeProviderBridgeExtensionForShare(
@@ -229,15 +234,18 @@ func (daemon *daemon) preparePiProviderBridge(ctx context.Context, key state.Run
 			stateRoot,
 			daemon.config.PiProviderExtensionGroupID,
 			access.Grants,
+			ctx,
 		)
 	} else {
 		extensionRoot, pathErr := filepath.Abs(filepath.Join(daemon.config.StateDir, "generated", "pi", pi.TestedVersion))
 		if pathErr != nil {
+			pi.LogProviderBridgeDecision(ctx, "prepare_extension_directory_unresolved")
 			return nil, errors.New("resolve pi provider bridge extension directory")
 		}
-		extension, err = pi.MaterializeProviderBridgeExtension(extensionRoot, access.Grants)
+		extension, err = pi.MaterializeProviderBridgeExtension(extensionRoot, access.Grants, ctx)
 	}
 	if err != nil {
+		pi.LogProviderBridgeDecision(ctx, "prepare_extension_materialization_failed")
 		return nil, fmt.Errorf("materialize pi provider bridge extension: %w", err)
 	}
 	bridge, err := pi.NewProviderBridge(pi.ProviderBridgeOptions{
@@ -247,17 +255,20 @@ func (daemon *daemon) preparePiProviderBridge(ctx context.Context, key state.Run
 		RequirePeerIdentity: true,
 	})
 	if err != nil {
+		pi.LogProviderBridgeDecision(ctx, "prepare_bridge_creation_failed")
 		return nil, fmt.Errorf("create pi provider bridge: %w", err)
 	}
 	endpoint, err := bridge.Start(ctx)
 	if err != nil {
+		pi.LogProviderBridgeDecision(ctx, "prepare_bridge_start_failed")
 		closeContext, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), piProviderBridgeCloseTimeout)
 		closeErr := bridge.Close(closeContext)
 		closeCancel()
 		return nil, errors.Join(fmt.Errorf("start pi provider bridge: %w", err), closeErr)
 	}
 	if diagnose {
-		fmt.Fprintln(os.Stderr, "Pi provider bridge: ready")
+		fmt.Fprintf(os.Stderr, "Pi provider bridge: ready run_id_sha256=%x generation=%d extension_sha256=%s\n",
+			sha256.Sum256([]byte(key.RunID)), key.Generation, extension.SHA256)
 	}
 	return &harness.ProviderBridgeLaunch{
 		URL:             endpoint.URL,
