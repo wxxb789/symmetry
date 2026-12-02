@@ -96,13 +96,13 @@ approximated.
 The 06b syscall/fd seam and any new test; the W6-05 legacy containment deletion;
 `native/linux-gate/protocol/**`; `internal/authority/**`; witness tests and acceptance case sets;
 any comment-policy sweep beyond the deleted unanchored EOF note and the three rename-stale
-reference corrections; `docs/goals/0010-refactor-program.md`'s
+reference corrections; `docs/goals/archive/0010-refactor-program.md`'s
 W6-06 row (conductor-owned; flagged in the report as the document this slice makes stale).
 
 ## 6. TODO bookkeeping
 
 No `docs/TODO.md` entry closes here: no 06a entry is open, and this slice changes no
-`docs/TODO.md` line. The W6-06 rows in `docs/goals/0010-refactor-program.md:312` and
+`docs/TODO.md` line. The W6-06 rows in `docs/goals/archive/0010-refactor-program.md:312` and
 `docs/plans/2026-11-21-refactor-program-plan.md:562` are conductor-owned program records, not
 this slice's; the conductor reconciles them.
 

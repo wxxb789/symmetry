@@ -57,7 +57,7 @@ after the finalization run 13; `git ls-remote origin scratch/rf-acc-pi-durabilit
 nothing — §3). The frozen OpenCode bytes
 (`daemon/internal/harness/opencode/**`,
 `daemon/internal/harness/testdata/opencode/**`, `.github/workflows/ci.yml`, `docs/design/harness.md`,
-`docs/goals/README.md`, `docs/goals/0010-refactor-program.md`) are at base bytes, and the acceptance
+`docs/goals/README.md`, `docs/goals/archive/0010-refactor-program.md`) are at base bytes, and the acceptance
 script's frozen line regions are byte-identical to the base (verified by extracting those regions
 from `9d113eb6`'s copy and matching them verbatim in the final file; §6).
 
@@ -410,7 +410,7 @@ state both values.
 | go build | `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build ./...` in `daemon/` (WSL) | 0 | clean |
 | elixir formatter | `(cd control && mix format --check-formatted ../scripts/ci/provision-linux-v2-control-claims.exs)` | 1 (1.20.4) / 1 (1.19.6) | **Amendment (F10(i), §10.9/§10.10)**: the CI-parity 1.20.4/OTP 29 run is red at base and delivered alike — pre-existing Styler drift on bytes this goal did not touch (base `33ad88a9` 110 removed/138 added lines, delivered 106/137; 240 at the `9d113eb6` copy). At every goal-touched rejected line the base counterpart is rejected too, and the one new-layout rejection the hunk-scoped check found was rewritten to the formatter's own layout. `symmetry-race` elixir 1.19.6/OTP 28: rc 1, 359 rejected lines at the delivered bytes (round-2 correction, §12.3: the earlier "rc 0, clean" reading was wrong; the rejection diff holds no goal-hunk line). Ubuntu's elixir 1.14.0 cannot run the project (`mix.exs` declares `~> 1.17`). |
 | actionlint | not run | — | exempt: no workflow file changes in the goal tree (the throwaway workflow is scratch-only and deleted with the branch; the `git ls-remote` proof is in §3) |
-| frozen paths | `git diff 9d113eb6 -- daemon/internal/harness/opencode daemon/internal/harness/testdata/opencode .github/workflows/ci.yml docs/design/harness.md docs/goals/README.md docs/goals/0010-refactor-program.md` | 0 | empty (0 bytes) at the delivered bytes |
+| frozen paths | `git diff 9d113eb6 -- daemon/internal/harness/opencode daemon/internal/harness/testdata/opencode .github/workflows/ci.yml docs/design/harness.md docs/goals/README.md docs/goals/archive/0010-refactor-program.md` | 0 | empty (0 bytes) at the delivered bytes |
 | frozen regions | a region checker over the `9d113eb6` copy (regions `:21`, `:665`, `:894-895`, `:1002-1003`, `:1081-1097`, `:1116-1125`) that matches each verbatim in the delivered file, plus the 20 frozen OpenCode-pattern lines extracted from the `cc725d50` copy | 0 | `MISSING_TOTAL= 0` |
 
 ## 7. Residual risks and limits

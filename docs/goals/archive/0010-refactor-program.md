@@ -21,7 +21,7 @@ only — W6-09 — which amends `docs/design/protocol.md` and `docs/design/front
 PR. W6-08 deletes caller-free Go decoders only (its contract records `proto: none`); it changes
 no v1 wire and carries no design amendment. The
 program plan is the synthesis snapshot at base `a3039f0`
-([docs/plans/2026-11-21-refactor-program-plan.md](../plans/2026-11-21-refactor-program-plan.md));
+([docs/plans/2026-11-21-refactor-program-plan.md](../../plans/2026-11-21-refactor-program-plan.md));
 per-slice contracts live outside the repository under the GDD state directory and supersede the
 plan's numbers, line references and owned-file sets wherever they differ. This goal completes —
 and archives — only when its Done-when closes.
@@ -714,7 +714,7 @@ stays verbatim apart from its provenance header and one placeholder normalizatio
   any owner decision.
 
 - **2026-11-29 — T2 correction: W6-13 reads both install-root declaration files.**
-  Under the amendment policy (`docs/goals/0010-refactor-program.md:373–398` at `9ca6be29`),
+  Under the amendment policy (`docs/goals/archive/0010-refactor-program.md:373–398` at `9ca6be29`),
   this entry corrects only the interpretation of the funding sentence at `:664–665`:
   “For a usable lockfile with zero `tarball` keys, read the committed `.npmrc` that the guarded
   pnpm install consumes at its workspace root.”
@@ -852,7 +852,7 @@ stays verbatim apart from its provenance header and one placeholder normalizatio
   **Decision: T2 bound by this filing.** The reconciled code panel and independent T2 review
   above satisfy the review gates. The pointer-bearing successor still needs its own green tested
   merge tree, including `control` and `coverage-control`, before queueing
-  (`docs/goals/0010-refactor-program.md:370-398`).
+  (`docs/goals/archive/0010-refactor-program.md:370-398`).
 
 - **2026-11-29 — T1 status refresh (W6-14; no gate).** Corrected the W6-14 row from `gh` and `origin/main` at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce`: #321 landed at `11c088e0c43e7e3e00d2ccbc159d93aa392755ce` at 11:41:23Z. Run `46257709898` succeeded for landing head `2b1e1fae88c928ec9641ba6687e445ae9abb4b3b`: `control` and `coverage-control` passed (`coverage-control`: 1164 passed, 21 skipped); `record-cleanliness` and `citation-existence` were skipped. Earlier runs are not landing-head evidence: `46256734882` succeeded for `41a28ee448d7a8ebad7793511074e643d80de55f`, and `46237228850` succeeded for `4075b67fb341784ebfef29c5485344c028e821b8` on tested merge `8e52f65bdff6e75d9a9afda281119423c71dc478` (`findings/0010-w6-14-records-binding-review-ds.md`).
 

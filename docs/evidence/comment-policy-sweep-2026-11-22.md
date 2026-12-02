@@ -30,7 +30,7 @@ and outputs are verbatim.
 | dispositions | deleted 2,609 · compressed 3,067 · kept 354 · excluded 44 (re-bound to the delivered revision at the apply stage, the fix stage's R1 compression and the round-2 restores, plan §11.2/§11.6/§11.7; round 2 flipped the 68 restored runtime-docstring rows to `kept`) |
 | rules | `K1` 2,318 · `D1` 1,481 · `D2` 415 · `D6` 406 · `K4` 385 · `M1` 353 · `K3` 255 · `K2` 228 · `D3` 71 · `K5` 63 · `M2` 30 · `D5` 25 · `CODELINE` 44 |
 | new files | this record and the sweep's plan; the inventory TSV and the moved-intent record were removed from the repo by the conductor amendment and are kept as off-repo run artifacts (plan §11.1) |
-| source files outside the 212 | `docs/plans/*`: slice plans with a "Comment-policy sweep" note — 22 at implement, 30 after the apply stage appended the moved-intent content (plan §10.6); `docs/TODO.md`; `docs/goals/0010-refactor-program.md` |
+| source files outside the 212 | `docs/plans/*`: slice plans with a "Comment-policy sweep" note — 22 at implement, 30 after the apply stage appended the moved-intent content (plan §10.6); `docs/TODO.md`; `docs/goals/archive/0010-refactor-program.md` |
 
 ## 1. Candidate derivation (clause 1, re-runnable)
 
@@ -303,7 +303,7 @@ Exit codes and outputs verbatim (gate logs under `<HOST-PATH>/gates/`):
 | plan §9 table vs the fixed artifact TSV (212 files × 8 fields) | 0 | 0 mismatches; totals 6,074 / 5,111 / 878 / 41 / 2,609 / 3,135 / 286 / 44 |
 
 The working set this stage leaves beside the two comment-only source edits: this record, the plan,
-`docs/TODO.md` and `docs/goals/0010-refactor-program.md`. The fix does not commit; the operator's
+`docs/TODO.md` and `docs/goals/archive/0010-refactor-program.md`. The fix does not commit; the operator's
 landing step commits it and re-derives the diff against `origin/main`, at which point the branch's
 added side of the host-path gate is empty (the rows that matched were this record's own quoting).
 

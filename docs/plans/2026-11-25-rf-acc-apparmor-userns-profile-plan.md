@@ -18,7 +18,7 @@ choices it leaves open and records the probe evidence that closed them.
 | Change 2 decision line | `daemon/cmd/symmetry-daemon/main.go` | `-verify-linux-owner-install` prints the boundary line and `apparmor_userns=` (delivered :266) |
 | Change 3 fixture | `scripts/ci/linux-v2-native-acceptance.sh` | nspawn boot with the narrowed capability (delivered :967), restriction read (delivered :1646-1650), securityfs guard (delivered :1651-1654), in-guest installer run (delivered :1659), installer-log decision grep (delivered :1671), in-guest `-verify-linux-owner-install` (delivered :1686) with its decision grep (delivered :1692), in-guest root preflight rows (delivered :1699-1728), `shared` group guard (delivered :1556) |
 | Change 3 base package | `scripts/ci/linux-v2-native-rootfs-base.sh` | pinned `--include=` set (delivered :47) and the guest policy-service mask (delivered :70-72) |
-| Change 4 design text | `docs/design/harness.md`, `docs/goals/0010-refactor-program.md` | not owned; the amendment text is proposed in §9 and applied by the D3 amendment |
+| Change 4 design text | `docs/design/harness.md`, `docs/goals/archive/0010-refactor-program.md` | not owned; the amendment text is proposed in §9 and applied by the D3 amendment |
 
 Recorded censuses at the delivered bytes (all re-run; evidence record §4): C1 `grep -rln
 "flags=(unconfined)" scripts/` = 3 files (the two cited CI exceptions plus the installer's emit
@@ -352,7 +352,7 @@ amendment" statement is replaced by the delivered facts and by the amendment poi
 `docs/archive/CLOSED-TODO.md` gets the entry under this goal's heading only for what closes.
 Proposed amendment text for `docs/design/harness.md` (anchor: after the Pi paragraph, before
 `OmO promotion`) and for the D3 row and W5-02 unblock list in
-`docs/goals/0010-refactor-program.md`, as drafted by the contract (Change 4), with one measured
+`docs/goals/archive/0010-refactor-program.md`, as drafted by the contract (Change 4), with one measured
 correction: the installed set is the gate path `/usr/libexec/symmetry/symmetry-linux-gate`
 (the launcher core does not create a user namespace; census C2), so the amendment should read
 "for the exact installed gate path" rather than "launcher/gate paths".

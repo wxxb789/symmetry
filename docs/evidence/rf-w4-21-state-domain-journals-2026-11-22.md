@@ -9,7 +9,7 @@ Base revision of the working tree: `2db5ed0c` (`refactor(app): put the journal s
 narrow interface (#244)`), which the slice branch `refactor/rf-w4-21-state-domain-journals` holds.
 Dependencies re-checked as ancestors of base (`git merge-base --is-ancestor`): W2-09
 `#165`, W3-07 `#200`, W3-08 `#214`, W3-15 `#217`, W4-12a `#244`; arch-decision-2 is BOUND
-(`docs/goals/0010-refactor-program.md`).
+(`docs/goals/archive/0010-refactor-program.md`).
 
 Change shape (arch-decision-2): four embedded value sub-ledgers on a kept `RunJournal` and
 `Store` core, one shared fenced-CAS helper, and same-package domain files split out of the

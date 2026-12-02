@@ -2,7 +2,7 @@
 
 ## Authority and status
 
-This record assembles evidence for the [refactor program](../goals/0010-refactor-program.md#done-when).
+This record assembles evidence for the [refactor program](../goals/archive/0010-refactor-program.md#done-when).
 It does not amend the goal, re-review any slice, or record the owner's verdict. No completion is
 claimed. The goal remains active; Tier 3 requires independent review of this record and the
 owner's recorded verdict before archival.
@@ -323,7 +323,7 @@ the W4-23 HOLD-versus-NO-SLICE question.
 
 - At the refreshed `origin/main`, located #335 and #336 with the same `git log` lookup and
   compared both landed SHAs to GitHub. Read their changes directly with
-  `git show 1fc6ce762a2e2cf2754596de10f31672dbcb8159 -- docs/goals/0010-refactor-program.md`
+  `git show 1fc6ce762a2e2cf2754596de10f31672dbcb8159 -- docs/goals/archive/0010-refactor-program.md`
   and `git show b85dabb4633a857e0c905a7bdfc4110eaec01c81 -- docs/TODO.md`. Cross-checked the
   cited CI counts with `gh run view 46469369563 -R wxxb789/symmetry --job <job-id> --log`.
 - At original assembly, ran `git log --format='%H %s' --grep '#<PR>\b' origin/main -1` for each
