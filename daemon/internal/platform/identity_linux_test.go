@@ -84,7 +84,7 @@ func TestProcessIdentityRequiresTargetNamespaceToMatchSelfAndStat(t *testing.T) 
 			return linuxPIDNamespaceInfo{link: "pid:[12]", inode: 12}, nil
 		}
 		_, err := verifyLinuxPeerProcess(123, "unreached", nil)
-		assertLinuxTCPPeerFailure(t, err, `process 123 PID namespace does not match daemon namespace: target="pid:[12]"/12 self="pid:[11]"/11`, "strict_identity", "mismatch")
+		assertLinuxTCPPeerFailure(t, err, `process 123 PID namespace does not match daemon namespace: target="pid:[12]"/12 self="pid:[11]"/11`, "namespaces", "mismatch")
 	})
 
 	t.Run("symlink and stat mismatch", func(t *testing.T) {
@@ -95,7 +95,7 @@ func TestProcessIdentityRequiresTargetNamespaceToMatchSelfAndStat(t *testing.T) 
 			return linuxPIDNamespaceInfo{link: "pid:[11]", inode: 12}, nil
 		}
 		_, err := verifyLinuxPeerProcess(123, "unreached", nil)
-		assertLinuxTCPPeerFailure(t, err, `process 123 PID namespace does not match daemon namespace: target="pid:[11]"/12 self="pid:[11]"/11`, "strict_identity", "mismatch")
+		assertLinuxTCPPeerFailure(t, err, `process 123 PID namespace does not match daemon namespace: target="pid:[11]"/12 self="pid:[11]"/11`, "namespaces", "mismatch")
 	})
 
 	t.Run("malformed process stat", func(t *testing.T) {
@@ -119,7 +119,8 @@ func TestProcessIdentityRequiresTargetNamespaceToMatchSelfAndStat(t *testing.T) 
 	}{
 		{name: "stat denied", reason: "denied", err: unix.EPERM},
 		{name: "stat inaccessible", reason: "denied", err: unix.EACCES},
-		{name: "stat not found", reason: "io", err: unix.ENOENT},
+		{name: "stat not found", reason: "vanished", err: unix.ENOENT},
+		{name: "stat process gone", reason: "vanished", err: unix.ESRCH},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			original := &os.PathError{Op: "read", Path: "/proc/123/stat", Err: test.err}

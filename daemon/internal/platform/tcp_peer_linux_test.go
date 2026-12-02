@@ -77,18 +77,26 @@ func TestReadLinuxTCPPeerInode(t *testing.T) {
 
 	unmatched := row(tuple.client, tuple.server, "01", "1234")
 	for _, test := range []struct {
-		name, beforeExpiry, afterExpiry, stage string
-		inode                                  uint64
-		previous                               tcpPeerStage
+		name, earlierBody, beforeExpiry, afterExpiry, stage string
+		inode                                               uint64
+		owned                                               bool
 	}{
-		{name: "deadline during first read", afterExpiry: header + valid, previous: peerDeadline, stage: "deadline"},
-		{name: "deadline after completed scan without a match", beforeExpiry: header + unmatched, previous: peerDeadline, stage: "tcp_table"},
-		{name: "completed scan with no row supersedes previous fdinfo miss", beforeExpiry: header + unmatched, previous: peerFDInfo, stage: "tcp_table"},
-		{name: "completed scan with a row supersedes previous table miss", beforeExpiry: header + valid, previous: peerTCPTable, stage: "deadline", inode: 1234},
-		{name: "incomplete scan with a row does not establish an fdinfo miss", beforeExpiry: header + valid, afterExpiry: unmatched, previous: peerDeadline, stage: "deadline"},
-		{name: "incomplete scan preserves the previous completed miss", beforeExpiry: header + valid, afterExpiry: unmatched, previous: peerFDInfo, stage: "fdinfo"},
+		{name: "deadline during first read", afterExpiry: header + valid, stage: "deadline"},
+		{name: "deadline after completed scan without a match", beforeExpiry: header + unmatched, stage: "tcp_table"},
+		{name: "first read expires after an earlier completed miss", earlierBody: unmatched, afterExpiry: header + valid, stage: "tcp_table"},
+		{name: "later completed miss preserves earlier match", earlierBody: valid, beforeExpiry: header + unmatched, stage: "fdinfo"},
+		{name: "later interrupted scan preserves earlier match", earlierBody: valid, afterExpiry: header + unmatched, stage: "fdinfo"},
+		{name: "completed match exceeds earlier table miss", earlierBody: unmatched, beforeExpiry: header + valid, stage: "fdinfo", inode: 1234},
+		{name: "match before scan is interrupted", beforeExpiry: header + valid, afterExpiry: unmatched, stage: "fdinfo"},
+		{name: "deadline during recheck after possession", earlierBody: valid, beforeExpiry: header + valid, stage: "deadline", inode: 1234, owned: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			var evidence linuxTCPPeerPollingEvidence
+			if test.earlierBody != "" {
+				if _, err := readLinuxTCPPeerInode(context.Background(), strings.NewReader(header+test.earlierBody), tuple, &evidence); err != nil {
+					t.Fatalf("earlier table scan: %v", err)
+				}
+			}
 			expired, stop := context.WithDeadline(context.Background(), time.Time{})
 			defer stop()
 			ctx := &struct{ context.Context }{Context: context.Background()}
@@ -97,12 +105,17 @@ func TestReadLinuxTCPPeerInode(t *testing.T) {
 				ctx.Context = expired
 				return tail.Read(p)
 			}))
-			pendingStage := test.previous
-			inode, err := readLinuxTCPPeerInode(ctx, reader, tuple, &pendingStage)
+			scanEvidence := &evidence
+			if test.owned {
+				scanEvidence = nil
+			}
+			inode, err := readLinuxTCPPeerInode(ctx, reader, tuple, scanEvidence)
 			if inode != test.inode || err != context.DeadlineExceeded {
 				t.Fatalf("expired table scan = (%d, %v), want inode %d and the original deadline cause", inode, err, test.inode)
 			}
-			assertLinuxTCPPeerFailure(t, linuxTCPPeerWaitFailure(pendingStage, err), "context deadline exceeded", test.stage, "timeout")
+			stage := evidence.timeoutStage(test.owned)
+			assertLinuxTCPPeerFailure(t, linuxTCPPeerWaitFailure(stage, err), "context deadline exceeded", test.stage, "timeout")
+			assertLinuxTCPPeerFailure(t, linuxTCPPeerWaitFailure(stage, context.Canceled), "context canceled", "deadline", "canceled")
 		})
 	}
 

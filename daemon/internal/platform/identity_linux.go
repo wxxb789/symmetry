@@ -67,7 +67,7 @@ func ProcessIdentity(pid int) (string, error) {
 		return "", fmt.Errorf("read daemon PID namespace: %w", err)
 	}
 	if targetNamespace.link != selfNamespace.link || targetNamespace.inode != selfNamespace.inode {
-		return "", tcpPeerFailure(peerStrictIdentity, peerMismatch, fmt.Errorf("process %d PID namespace does not match daemon namespace: target=%q/%d self=%q/%d", pid, targetNamespace.link, targetNamespace.inode, selfNamespace.link, selfNamespace.inode))
+		return "", tcpPeerFailure(peerNamespaces, peerMismatch, fmt.Errorf("process %d PID namespace does not match daemon namespace: target=%q/%d self=%q/%d", pid, targetNamespace.link, targetNamespace.inode, selfNamespace.link, selfNamespace.inode))
 	}
 
 	startTime, err := readLinuxProcessStartTime(pid)
@@ -81,11 +81,7 @@ func ProcessIdentity(pid int) (string, error) {
 }
 
 func linuxIdentityReadFailure(err error) error {
-	reason := peerIO
-	if errors.Is(err, os.ErrPermission) {
-		reason = peerDenied
-	}
-	return tcpPeerFailure(peerStrictIdentity, reason, err)
+	return tcpPeerFailure(peerStrictIdentity, linuxTCPPeerIOReason(err), err)
 }
 
 func readLinuxBootIDFile() (string, error) {
@@ -114,7 +110,7 @@ func readLinuxPIDNamespaceInfoFile(pid int) (linuxPIDNamespaceInfo, error) {
 	}
 	linkInode, err := parseLinuxPIDNamespaceLink(link)
 	if err != nil {
-		return linuxPIDNamespaceInfo{}, tcpPeerFailure(peerStrictIdentity, peerMalformed, fmt.Errorf("malformed namespace link %q: %w", link, err))
+		return linuxPIDNamespaceInfo{}, tcpPeerFailure(peerNamespaces, peerMalformed, fmt.Errorf("malformed namespace link %q: %w", link, err))
 	}
 	var stat unix.Stat_t
 	if err := unix.Stat(path, &stat); err != nil {
@@ -122,7 +118,7 @@ func readLinuxPIDNamespaceInfoFile(pid int) (linuxPIDNamespaceInfo, error) {
 	}
 	statInode := uint64(stat.Ino)
 	if statInode == 0 || statInode != linkInode {
-		return linuxPIDNamespaceInfo{}, tcpPeerFailure(peerStrictIdentity, peerMismatch, fmt.Errorf("namespace link inode %d does not match stat inode %d", linkInode, statInode))
+		return linuxPIDNamespaceInfo{}, tcpPeerFailure(peerNamespaces, peerMismatch, fmt.Errorf("namespace link inode %d does not match stat inode %d", linkInode, statInode))
 	}
 	return linuxPIDNamespaceInfo{link: link, inode: statInode}, nil
 }

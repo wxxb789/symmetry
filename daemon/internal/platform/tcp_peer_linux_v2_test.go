@@ -106,33 +106,6 @@ func TestLinuxTCPPeerV2FDInfoFailureDiagnostics(t *testing.T) {
 	}
 }
 
-func TestLinuxTCPPeerFDInfoTimeoutRequiresCompletedMiss(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(dir+"/3", []byte("ino:\t123\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	expired, stop := context.WithDeadline(context.Background(), time.Time{})
-	defer stop()
-	for _, test := range []struct {
-		name, stage string
-		ctx         context.Context
-		wantErr     error
-	}{
-		{name: "incomplete scan", stage: "deadline", ctx: expired, wantErr: context.DeadlineExceeded},
-		{name: "completed scan", stage: "fdinfo", ctx: context.Background()},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			pendingStage := peerDeadline
-			owned, err := linuxProcessOwnsSocketByPIDFD(test.ctx, -1, dir, 456, tcpPeerTuple{}, 1, &pendingStage)
-			if owned || err != test.wantErr {
-				t.Fatalf("fdinfo scan = (%t, %v), want no match and %v", owned, err, test.wantErr)
-			}
-			failure := linuxTCPPeerWaitFailure(pendingStage, expired.Err())
-			assertLinuxTCPPeerFailure(t, failure, "context deadline exceeded", test.stage, "timeout")
-		})
-	}
-}
-
 func assertLinuxTCPPeerFailure(t *testing.T, err error, message, stage, reason string) *TCPPeerVerificationError {
 	t.Helper()
 	if err == nil || err.Error() != message {

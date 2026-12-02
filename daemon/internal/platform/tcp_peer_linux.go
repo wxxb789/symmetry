@@ -111,39 +111,38 @@ func VerifyLoopbackTCPPeerV2(ctx context.Context, conn net.Conn, launchedPID int
 	// inode/FD is pending; permission, identity and socket errors remain fatal.
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
-	// Retain the last completed pending observation, not the stage being scanned.
-	pendingStage := peerDeadline
+	var evidence linuxTCPPeerPollingEvidence
 	for {
 		if err := verificationContext.Err(); err != nil {
-			return linuxTCPPeerWaitFailure(pendingStage, fmt.Errorf("verify v2 TCP peer: %w", err))
+			return linuxTCPPeerWaitFailure(evidence.timeoutStage(false), fmt.Errorf("verify v2 TCP peer: %w", err))
 		}
-		inode, err := linuxTCPPeerInode(verificationContext, tuple, &pendingStage)
+		inode, err := linuxTCPPeerInode(verificationContext, tuple, &evidence)
 		if err != nil {
 			wrapped := fmt.Errorf("read exact TCP peer inode: %w", err)
 			if err == context.Canceled || err == context.DeadlineExceeded {
-				return linuxTCPPeerWaitFailure(pendingStage, wrapped)
+				return linuxTCPPeerWaitFailure(evidence.timeoutStage(false), wrapped)
 			}
 			return wrapped
 		}
 		owned := false
 		if inode != 0 {
-			owned, err = linuxProcessOwnsSocketByPIDFD(verificationContext, pidfd, fmt.Sprintf("/proc/%d/fdinfo", launchedPID), inode, tuple, networkCookie, &pendingStage)
+			owned, err = linuxProcessOwnsSocketByPIDFD(verificationContext, pidfd, launchedPID, inode, tuple, networkCookie)
 			if err != nil {
 				if err == context.Canceled || err == context.DeadlineExceeded {
-					return linuxTCPPeerWaitFailure(pendingStage, err)
+					return linuxTCPPeerWaitFailure(evidence.timeoutStage(false), err)
 				}
 				return err
 			}
 		}
 		if err := verificationContext.Err(); err != nil {
-			return linuxTCPPeerWaitFailure(pendingStage, fmt.Errorf("verify v2 TCP peer: %w", err))
+			return linuxTCPPeerWaitFailure(evidence.timeoutStage(owned), fmt.Errorf("verify v2 TCP peer: %w", err))
 		}
 		if owned {
 			currentInode, err := linuxTCPPeerInode(verificationContext, tuple, nil)
 			if err != nil {
 				wrapped := fmt.Errorf("recheck exact TCP peer inode: %w", err)
 				if err == context.Canceled || err == context.DeadlineExceeded {
-					return linuxTCPPeerWaitFailure(peerDeadline, wrapped)
+					return linuxTCPPeerWaitFailure(evidence.timeoutStage(owned), wrapped)
 				}
 				return wrapped
 			}
@@ -162,23 +161,42 @@ func VerifyLoopbackTCPPeerV2(ctx context.Context, conn net.Conn, launchedPID int
 			return err
 		}
 		if err := verificationContext.Err(); err != nil {
-			return linuxTCPPeerWaitFailure(pendingStage, fmt.Errorf("verify v2 TCP peer: %w", err))
+			return linuxTCPPeerWaitFailure(evidence.timeoutStage(owned), fmt.Errorf("verify v2 TCP peer: %w", err))
 		}
 		if owned {
 			return nil
 		}
 		select {
 		case <-verificationContext.Done():
-			return linuxTCPPeerWaitFailure(pendingStage, fmt.Errorf("verify v2 TCP peer: %w", verificationContext.Err()))
+			return linuxTCPPeerWaitFailure(evidence.timeoutStage(false), fmt.Errorf("verify v2 TCP peer: %w", verificationContext.Err()))
 		case <-ticker.C:
 		}
 		if err := verificationContext.Err(); err != nil {
-			return linuxTCPPeerWaitFailure(pendingStage, fmt.Errorf("verify v2 TCP peer: %w", err))
+			return linuxTCPPeerWaitFailure(evidence.timeoutStage(false), fmt.Errorf("verify v2 TCP peer: %w", err))
 		}
 		if _, err := verifyLinuxPeerV2Process(pidfd, launchedPID, launchedIdentity, expectedUserNS, networkNamespace); err != nil {
 			return err
 		}
 	}
+}
+
+type linuxTCPPeerPollingEvidence struct {
+	tableMatch         bool
+	completedTableMiss bool
+}
+
+func (evidence linuxTCPPeerPollingEvidence) timeoutStage(owned bool) tcpPeerStage {
+	if owned {
+		return peerDeadline
+	}
+	// fdinfo/timeout means the table produced the peer inode and possession was never proved.
+	if evidence.tableMatch {
+		return peerFDInfo
+	}
+	if evidence.completedTableMiss {
+		return peerTCPTable
+	}
+	return peerDeadline
 }
 
 func linuxTCPPeerWaitFailure(pendingStage tcpPeerStage, err error) error {
@@ -260,16 +278,16 @@ func verifyLinuxPeerProcess(pid int, identity string, previous os.FileInfo) (os.
 	return peer, nil
 }
 
-func linuxTCPPeerInode(ctx context.Context, tuple tcpPeerTuple, pendingStage *tcpPeerStage) (uint64, error) {
+func linuxTCPPeerInode(ctx context.Context, tuple tcpPeerTuple, evidence *linuxTCPPeerPollingEvidence) (uint64, error) {
 	file, err := os.Open("/proc/self/net/tcp")
 	if err != nil {
 		return 0, tcpPeerFailure(peerTCPTable, linuxTCPPeerIOReason(err), fmt.Errorf("open TCP ownership table: %w", err))
 	}
 	defer file.Close()
-	return readLinuxTCPPeerInode(ctx, file, tuple, pendingStage)
+	return readLinuxTCPPeerInode(ctx, file, tuple, evidence)
 }
 
-func readLinuxTCPPeerInode(ctx context.Context, reader io.Reader, tuple tcpPeerTuple, pendingStage *tcpPeerStage) (uint64, error) {
+func readLinuxTCPPeerInode(ctx context.Context, reader io.Reader, tuple tcpPeerTuple, evidence *linuxTCPPeerPollingEvidence) (uint64, error) {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 4096), 4096)
 	if !scanner.Scan() {
@@ -307,19 +325,16 @@ func readLinuxTCPPeerInode(ctx context.Context, reader io.Reader, tuple tcpPeerT
 				return 0, tcpPeerFailure(peerTCPTable, peerMismatch, errors.New("TCP ownership table has ambiguous peer inodes"))
 			}
 			matched = inode
+			if evidence != nil {
+				evidence.tableMatch = true
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return 0, tcpPeerFailure(peerTCPTable, linuxTCPPeerIOReason(err), fmt.Errorf("read TCP ownership table: %w", err))
 	}
-	if pendingStage != nil {
-		// Only EOF makes the table observation complete. A matching row clears a
-		// stale miss but is not evidence that the owner's fdinfo lacks the inode.
-		if matched == 0 {
-			*pendingStage = peerTCPTable
-		} else {
-			*pendingStage = peerDeadline
-		}
+	if evidence != nil && matched == 0 {
+		evidence.completedTableMiss = true
 	}
 	return matched, ctx.Err()
 }
@@ -678,8 +693,8 @@ func linuxSockaddrIPv4AddrPort(address unix.Sockaddr) (netip.AddrPort, error) {
 	return netip.AddrPortFrom(netip.AddrFrom4(inet.Addr), uint16(inet.Port)), nil
 }
 
-func linuxProcessOwnsSocketByPIDFD(ctx context.Context, pidfd int, fdinfoPath string, inode uint64, tuple tcpPeerTuple, networkCookie uint64, pendingStage *tcpPeerStage) (bool, error) {
-	directory, err := os.Open(fdinfoPath)
+func linuxProcessOwnsSocketByPIDFD(ctx context.Context, pidfd, pid int, inode uint64, tuple tcpPeerTuple, networkCookie uint64) (bool, error) {
+	directory, err := os.Open(fmt.Sprintf("/proc/%d/fdinfo", pid))
 	if err != nil {
 		return false, tcpPeerFailure(peerFDInfo, linuxTCPPeerIOReason(err), fmt.Errorf("open launched TCP peer fdinfo directory: %w", err))
 	}
@@ -730,7 +745,6 @@ func linuxProcessOwnsSocketByPIDFD(ctx context.Context, pidfd int, fdinfoPath st
 			return valid, nil
 		}
 		if errors.Is(readErr, io.EOF) {
-			*pendingStage = peerFDInfo
 			return false, nil
 		}
 		if readErr != nil {
