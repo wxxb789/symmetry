@@ -25,6 +25,16 @@ import (
 // never a statement about how fast the adapter should be.
 const testHangGuard = 30 * time.Second
 
+func awaitFixture[T any](t *testing.T, ch <-chan T, missing string) (value T) {
+	t.Helper()
+	select {
+	case value = <-ch:
+	case <-time.After(testHangGuard):
+		t.Fatal(missing)
+	}
+	return value
+}
+
 func TestProbeRecordsExactTransportButRemainsUnverified(t *testing.T) {
 	adapter := NewAdapterWithRunner("opencode", fixtureCommandRunner{responses: map[string][]byte{
 		"--version":    []byte("opencode v" + TestedVersion + "\n"),
@@ -808,7 +818,7 @@ func TestStartTurnKeepsTheGlobalStreamOwnedBySession(t *testing.T) {
 	if err := staged.StartTurn(callerContext, harness.TurnRequest{Goal: "finish", Context: json.RawMessage(`{}`)}); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
-	<-stream.readStarted
+	awaitFixture(t, stream.readStarted, "global stream read never started")
 	if stream.contextCancelled() {
 		t.Fatal("StartTurn() cancelled the successful durable replay stream")
 	}
@@ -822,18 +832,37 @@ func TestStartTurnKeepsTheGlobalStreamOwnedBySession(t *testing.T) {
 }
 
 func TestStartTurnCancelsInFlightPromptWhenCallerCancels(t *testing.T) {
+	// This guard must expire before the fake prompt's backstop can cause session cleanup.
+	guard := time.NewTimer(testHangGuard)
+	defer guard.Stop()
 	promptStarted := make(chan struct{})
-	api := &fakeAPI{promptStarted: promptStarted}
-	staged, process := startStagedTestSession(t, api, &recordingSink{})
+	// EOF or a read timeout would let session shutdown supply the cancellation under test.
+	stream, writer := io.Pipe()
+	defer writer.Close()
+	api := &fakeAPI{stream: stream, promptStarted: promptStarted}
+	process := newFakeProcess()
+	// The test-side guard owns failure; the process must stay live until then.
+	process.testDone = t.Context().Done()
+	staged := openStagedTestSession(t, api, &recordingSink{}, process)
 	callerContext, cancelCaller := context.WithCancel(context.Background())
+	defer cancelCaller()
 	turnDone := make(chan error, 1)
 	go func() {
 		turnDone <- staged.StartTurn(callerContext, harness.TurnRequest{Goal: "finish", Context: json.RawMessage(`{}`)})
 	}()
-	<-promptStarted
+	select {
+	case <-promptStarted:
+	case <-guard.C:
+		t.Fatal("admission never signalled")
+	}
 	cancelCaller()
-	if err := <-turnDone; !errors.Is(err, context.Canceled) {
-		t.Fatalf("StartTurn() error = %v, want caller cancellation", err)
+	select {
+	case err := <-turnDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("StartTurn() error = %v, want caller cancellation", err)
+		}
+	case <-guard.C:
+		t.Fatal("turn never returned after caller cancellation")
 	}
 	if api.openEventCalls != 1 || api.promptCalls != 1 || process.terminateCalls != 1 {
 		t.Fatalf("events=%d prompt=%d terminate=%d, want one stream open, one admission attempt and one cleanup", api.openEventCalls, api.promptCalls, process.terminateCalls)
@@ -852,13 +881,13 @@ func TestStartTurnKeepsTheGlobalStreamOpenWhenCallerCancels(t *testing.T) {
 	go func() {
 		turnDone <- staged.StartTurn(callerContext, harness.TurnRequest{Goal: "finish", Context: json.RawMessage(`{}`)})
 	}()
-	<-openStarted
+	awaitFixture(t, openStarted, "global stream open never signalled")
 	cancelCaller()
 	if api.openEventContextCancelled() {
 		t.Fatal("caller cancellation interrupted global stream opening")
 	}
 	close(openRelease)
-	if err := <-turnDone; !errors.Is(err, context.Canceled) {
+	if err := awaitFixture(t, turnDone, "turn never returned after global stream opened"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("StartTurn() error = %v, want caller cancellation after the stream opened", err)
 	}
 	if err := staged.Close(context.Background()); err != nil {
@@ -867,15 +896,16 @@ func TestStartTurnKeepsTheGlobalStreamOpenWhenCallerCancels(t *testing.T) {
 }
 
 func TestStartTurnObservesPromptAdmissionFromTheGlobalStream(t *testing.T) {
-	api := &fakeAPI{replayPromptAdmission: true}
+	api := &fakeAPI{promptAdmitted: make(chan struct{})}
+	api.stream = newPromptReplayStream(api, promptAdmissionReplay)
 	sink := &recordingSink{expectedCode: "opencode_session_event", expectedCodeSeen: make(chan struct{})}
 	staged, _ := startStagedTestSession(t, api, sink)
 	if err := staged.StartTurn(context.Background(), harness.TurnRequest{Goal: "finish", Context: json.RawMessage(`{}`)}); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
-	<-sink.expectedCodeSeen
+	awaitFixture(t, sink.expectedCodeSeen, "replayed prompt admission frame never arrived")
 	if !sink.hasCode("opencode_session_event") {
-		t.Fatalf("events = %+v, want replayed prompt admission native frame", sink.events)
+		t.Fatalf("events = %+v, want replayed prompt admission native frame", sink.snapshot())
 	}
 	if err := staged.Close(context.Background()); err != nil {
 		t.Fatalf("Close() error = %v", err)
@@ -885,22 +915,20 @@ func TestStartTurnObservesPromptAdmissionFromTheGlobalStream(t *testing.T) {
 // The shared global stream carries other sessions' events; the watcher must skip them and
 // keep observing this session's own durable frames instead of failing the turn.
 func TestStartTurnSkipsForeignSessionFramesOnTheGlobalStream(t *testing.T) {
-	api := &fakeAPI{}
+	api := &fakeAPI{promptAdmitted: make(chan struct{})}
+	api.stream = newPromptReplayStream(api, foreignFirstReplay)
 	sink := &recordingSink{expectedCode: "opencode_unknown_session_event", expectedCodeSeen: make(chan struct{})}
 	staged, _ := startStagedTestSession(t, api, sink)
-	api.mu.Lock()
-	api.streamFactory = func(context.Context) io.ReadCloser { return &foreignFirstGlobalStream{api: api} }
-	api.mu.Unlock()
 	if err := staged.StartTurn(context.Background(), harness.TurnRequest{Goal: "finish", Context: json.RawMessage(`{}`)}); err != nil {
 		t.Fatalf("StartTurn() error = %v", err)
 	}
 	select {
 	case <-sink.expectedCodeSeen:
 	case <-time.After(testHangGuard):
-		t.Fatalf("foreign frames suppressed this session's own event: %+v", sink.events)
+		t.Fatalf("foreign frames suppressed this session's own event: %+v", sink.snapshot())
 	}
 	if !sink.hasCode("opencode_unknown_session_event") {
-		t.Fatalf("events = %+v, want this session's unknown frame after the foreign frame", sink.events)
+		t.Fatalf("events = %+v, want this session's unknown frame after the foreign frame", sink.snapshot())
 	}
 	if err := staged.Close(context.Background()); err != nil {
 		t.Fatalf("Close() error = %v", err)
@@ -924,16 +952,20 @@ func TestStartTurnFailsClosedWhenTheGlobalStreamCannotOpen(t *testing.T) {
 func TestCloseCancelsInFlightGlobalStreamOpen(t *testing.T) {
 	openStarted := make(chan struct{})
 	api := &fakeAPI{openEventStarted: openStarted}
-	staged, process := startStagedTestSession(t, api, &recordingSink{})
+	process := newFakeProcess()
+	process.testDone = t.Context().Done()
+	staged := openStagedTestSession(t, api, &recordingSink{}, process)
 	turnDone := make(chan error, 1)
 	go func() {
 		turnDone <- staged.StartTurn(context.Background(), harness.TurnRequest{Goal: "finish", Context: json.RawMessage(`{}`)})
 	}()
-	<-openStarted
-	if err := staged.Close(context.Background()); err != nil {
+	awaitFixture(t, openStarted, "global stream open never signalled")
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- staged.Close(t.Context()) }()
+	if err := awaitFixture(t, closeDone, "close never returned while the global stream was opening"); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
-	if err := <-turnDone; err == nil || api.promptCalls != 0 || process.terminateCalls != 1 {
+	if err := awaitFixture(t, turnDone, "turn never returned after closing the global stream"); !errors.Is(err, context.Canceled) || api.promptCalls != 0 || process.terminateCalls != 1 {
 		t.Fatalf("StartTurn() error = %v promptCalls=%d terminate=%d; want cancelled stream-open cleanup", err, api.promptCalls, process.terminateCalls)
 	}
 }
@@ -1022,14 +1054,14 @@ func TestCloseAndCancelShareOneInFlightInterruptAndTerminate(t *testing.T) {
 		_, err := staged.Control(context.Background(), harness.ControlRequest{CommandID: "cmd_1", Kind: harness.ControlCancel})
 		controlDone <- err
 	}()
-	<-started
+	awaitFixture(t, started, "interrupt never signalled")
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- staged.Close(context.Background()) }()
 	close(release)
-	if err := <-controlDone; err != nil {
+	if err := awaitFixture(t, controlDone, "control never returned after interrupt release"); err != nil {
 		t.Fatalf("Control() error = %v", err)
 	}
-	if err := <-closeDone; err != nil {
+	if err := awaitFixture(t, closeDone, "close never returned after interrupt release"); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
 	if api.interruptCalls != 1 || process.terminateCalls != 1 || !stream.closed() {
@@ -1046,11 +1078,11 @@ func TestCloseCancelsInFlightPromptAndPreventsSecondAdmission(t *testing.T) {
 	go func() {
 		turnDone <- staged.StartTurn(context.Background(), harness.TurnRequest{Goal: "finish", Context: json.RawMessage(`{}`)})
 	}()
-	<-promptStarted
+	awaitFixture(t, promptStarted, "admission never signalled")
 	if err := staged.Close(context.Background()); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
-	if err := <-turnDone; err == nil {
+	if err := awaitFixture(t, turnDone, "turn never returned after close"); !errors.Is(err, context.Canceled) {
 		t.Fatal("StartTurn() succeeded after Close cancelled its in-flight prompt")
 	}
 	if err := staged.StartTurn(context.Background(), harness.TurnRequest{Goal: "again", Context: json.RawMessage(`{}`)}); err == nil || api.promptCalls != 1 {
@@ -1070,7 +1102,7 @@ func TestSessionWatcherRejectsUnexpectedAdmissionIdentityBeforePublishingFrame(t
 	stream := &streamHandle{body: io.NopCloser(strings.NewReader("data: {\"id\":\"evt_1\",\"type\":\"session.next.prompt.admitted\",\"durable\":{\"aggregateID\":\"ses_native_1\",\"seq\":1,\"version\":1},\"data\":{\"timestamp\":1,\"sessionID\":\"ses_native_1\",\"messageID\":\"msg_other\",\"prompt\":{\"text\":\"other\"},\"delivery\":\"steer\"}}\n\n"))}
 	done := make(chan struct{})
 	go session.watchSessionEvents(stream, done, "ses_native_1", "msg_expected")
-	<-done
+	awaitFixture(t, done, "session watcher never returned after the unexpected admission identity")
 	sink.mu.Lock()
 	events := append([]harness.Event(nil), sink.events...)
 	sink.mu.Unlock()
@@ -1142,7 +1174,7 @@ func TestSessionWatcherPublishesKnownLifecycleAndDiagnosesUnknownEvents(t *testi
 	}, "")))}
 	done := make(chan struct{})
 	go session.watchSessionEvents(stream, done, "ses_native_1", "msg_expected")
-	<-done
+	awaitFixture(t, done, "session watcher never returned after the lifecycle replay")
 	sink.mu.Lock()
 	events := append([]harness.Event(nil), sink.events...)
 	sink.mu.Unlock()
@@ -1228,11 +1260,11 @@ func TestCloseCancelsBlockedSSEPersistenceBeforeWaitCompletes(t *testing.T) {
 	streamDone := session.streamDone
 	session.mu.Unlock()
 	go session.watchSessionEvents(stream, streamDone, "ses_native_1", "msg_expected")
-	<-sink.entered
+	awaitFixture(t, sink.entered, "SSE persistence never signalled entry")
 	go session.watchProcess(process)
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- session.Close(context.Background()) }()
-	if err := <-closeDone; err != nil {
+	if err := awaitFixture(t, closeDone, "close never returned after cancelling SSE persistence"); err != nil {
 		t.Fatalf("Close() error = %v", err)
 	}
 	select {
@@ -1297,33 +1329,32 @@ func (runner errorCommandRunner) Run(_ context.Context, _ string, args ...string
 }
 
 type fakeAPI struct {
-	mu                    sync.Mutex
-	readinessCalls        int
-	createCalls           int
-	promptCalls           int
-	openEventCalls        int
-	interruptCalls        int
-	callSequence          []string
-	readinessPID          int
-	readinessErr          error
-	createErr             error
-	promptErr             error
-	promptStarted         chan struct{}
-	promptRelease         <-chan struct{}
-	lastPrompt            PromptRequest
-	lastPromptSession     string
-	replayPromptAdmission bool
-	openEventErr          error
-	openEventStarted      chan struct{}
-	openEventRelease      <-chan struct{}
-	openEventContext      context.Context
-	streamFactory         func(context.Context) io.ReadCloser
-	interruptErr          error
-	stream                io.ReadCloser
-	interruptStarted      chan struct{}
-	interruptRelease      <-chan struct{}
-	outcome               string
-	outcomeErr            error
+	mu                sync.Mutex
+	readinessCalls    int
+	createCalls       int
+	promptCalls       int
+	openEventCalls    int
+	interruptCalls    int
+	callSequence      []string
+	readinessPID      int
+	readinessErr      error
+	createErr         error
+	promptErr         error
+	promptStarted     chan struct{}
+	promptAdmitted    chan struct{}
+	lastPrompt        PromptRequest
+	lastPromptSession string
+	openEventErr      error
+	openEventStarted  chan struct{}
+	openEventRelease  <-chan struct{}
+	openEventContext  context.Context
+	streamFactory     func(context.Context) io.ReadCloser
+	interruptErr      error
+	stream            io.ReadCloser
+	interruptStarted  chan struct{}
+	interruptRelease  <-chan struct{}
+	outcome           string
+	outcomeErr        error
 }
 
 func (api *fakeAPI) Readiness(_ context.Context, serverPID int) error {
@@ -1353,20 +1384,16 @@ func (api *fakeAPI) Prompt(ctx context.Context, sessionID string, request Prompt
 	api.mu.Lock()
 	api.promptCalls++
 	api.callSequence = append(api.callSequence, "prompt")
-	started, release, err := api.promptStarted, api.promptRelease, api.promptErr
+	started, admitted, err := api.promptStarted, api.promptAdmitted, api.promptErr
 	api.mu.Unlock()
 	if started != nil {
 		close(started)
-	}
-	if release != nil {
 		select {
-		case <-release:
 		case <-ctx.Done():
 			return PromptAdmission{}, ctx.Err()
+		case <-time.After(testHangGuard):
+			return PromptAdmission{}, errors.New("admission context was never cancelled")
 		}
-	} else if started != nil {
-		<-ctx.Done()
-		return PromptAdmission{}, ctx.Err()
 	}
 	if err != nil {
 		return PromptAdmission{}, err
@@ -1375,6 +1402,9 @@ func (api *fakeAPI) Prompt(ctx context.Context, sessionID string, request Prompt
 	api.lastPrompt = request
 	api.lastPromptSession = sessionID
 	api.mu.Unlock()
+	if admitted != nil {
+		close(admitted)
+	}
 	return PromptAdmission{ID: request.ID, SessionID: sessionID, Text: request.Text, Delivery: request.Delivery, TimeCreated: 1}, nil
 }
 
@@ -1387,7 +1417,11 @@ func (api *fakeAPI) Interrupt(context.Context, string) error {
 		close(started)
 	}
 	if release != nil {
-		<-release
+		select {
+		case <-release:
+		case <-time.After(testHangGuard):
+			return errors.New("interrupt was never released")
+		}
 	}
 	return err
 }
@@ -1408,30 +1442,25 @@ func (api *fakeAPI) OpenGlobalEvents(ctx context.Context) (io.ReadCloser, error)
 	api.callSequence = append(api.callSequence, "events")
 	started, release, err := api.openEventStarted, api.openEventRelease, api.openEventErr
 	stream, streamFactory := api.stream, api.streamFactory
-	replayPromptAdmission := api.replayPromptAdmission
 	api.openEventContext = ctx
 	api.mu.Unlock()
 	if started != nil {
 		close(started)
 	}
-	if release != nil {
+	if release != nil || started != nil {
 		select {
 		case <-release:
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-time.After(testHangGuard):
+			return nil, errors.New("global stream open was never released or cancelled")
 		}
-	} else if started != nil {
-		<-ctx.Done()
-		return nil, ctx.Err()
 	}
 	if err != nil {
 		return nil, err
 	}
 	if streamFactory != nil {
 		return streamFactory(ctx), nil
-	}
-	if replayPromptAdmission {
-		return &lazyPromptAdmissionReplayStream{api: api}, nil
 	}
 	if stream == nil {
 		return io.NopCloser(strings.NewReader("")), nil
@@ -1457,59 +1486,47 @@ func (api *fakeAPI) callOrder() []string {
 	return append([]string(nil), api.callSequence...)
 }
 
-// The global stream opens before admission, so a fixture that must carry the admission
-// frame resolves the session and prompt when the watcher first reads, not when it opens.
-type lazyPromptAdmissionReplayStream struct {
+// Keep the replay stream live before admission and after delivering its scripted frames.
+type promptReplayStream struct {
+	*blockingReadCloser
 	api    *fakeAPI
-	once   sync.Once
-	stream io.ReadCloser
+	render func(string, PromptRequest) string
+	frames *strings.Reader
 }
 
-func (stream *lazyPromptAdmissionReplayStream) Read(data []byte) (int, error) {
-	stream.once.Do(func() {
+func newPromptReplayStream(api *fakeAPI, render func(string, PromptRequest) string) *promptReplayStream {
+	return &promptReplayStream{blockingReadCloser: newBlockingReadCloser(), api: api, render: render}
+}
+
+func (stream *promptReplayStream) Read(data []byte) (int, error) {
+	if stream.frames == nil {
+		select {
+		case <-stream.api.promptAdmitted:
+		case <-stream.done:
+			return 0, io.EOF
+		case <-time.After(testHangGuard):
+			return 0, errors.New("replay stream never observed the admitted prompt")
+		}
 		stream.api.mu.Lock()
 		sessionID, prompt := stream.api.lastPromptSession, stream.api.lastPrompt
 		stream.api.mu.Unlock()
-		stream.stream = promptAdmissionReplayStream(sessionID, prompt)
-	})
-	return stream.stream.Read(data)
-}
-
-func (stream *lazyPromptAdmissionReplayStream) Close() error {
-	if stream.stream == nil {
-		return nil
+		stream.frames = strings.NewReader(stream.render(sessionID, prompt))
 	}
-	return stream.stream.Close()
+	if stream.frames.Len() != 0 {
+		return stream.frames.Read(data)
+	}
+	return stream.blockingReadCloser.Read(data)
 }
 
-// foreignFirstGlobalStream serves one other session's durable frame before this session's
+// foreignFirstReplay serves one other session's durable frame before this session's
 // own unknown frame, pinning that the watcher skips cross-session traffic on /api/event.
-type foreignFirstGlobalStream struct {
-	api    *fakeAPI
-	once   sync.Once
-	stream io.ReadCloser
+func foreignFirstReplay(sessionID string, _ PromptRequest) string {
+	foreign := `{"id":"evt_foreign_1","type":"session.step.started","durable":{"aggregateID":"ses_other","seq":1,"version":1},"data":{"sessionID":"ses_other"}}`
+	own := fmt.Sprintf(`{"id":"evt_own_1","type":"session.future.lifecycle","durable":{"aggregateID":%q,"seq":1,"version":1},"data":{"sessionID":%q}}`, sessionID, sessionID)
+	return "data: " + foreign + "\n\ndata: " + own + "\n\n"
 }
 
-func (stream *foreignFirstGlobalStream) Read(data []byte) (int, error) {
-	stream.once.Do(func() {
-		stream.api.mu.Lock()
-		sessionID := stream.api.lastPromptSession
-		stream.api.mu.Unlock()
-		foreign := `{"id":"evt_foreign_1","type":"session.step.started","durable":{"aggregateID":"ses_other","seq":1,"version":1},"data":{"sessionID":"ses_other"}}`
-		own := fmt.Sprintf(`{"id":"evt_own_1","type":"session.future.lifecycle","durable":{"aggregateID":%q,"seq":1,"version":1},"data":{"sessionID":%q}}`, sessionID, sessionID)
-		stream.stream = io.NopCloser(strings.NewReader("data: " + foreign + "\n\ndata: " + own + "\n\n"))
-	})
-	return stream.stream.Read(data)
-}
-
-func (stream *foreignFirstGlobalStream) Close() error {
-	if stream.stream == nil {
-		return nil
-	}
-	return stream.stream.Close()
-}
-
-func promptAdmissionReplayStream(sessionID string, prompt PromptRequest) *replayBlockingReadCloser {
+func promptAdmissionReplay(sessionID string, prompt PromptRequest) string {
 	payload, err := json.Marshal(map[string]any{
 		"id":      "evt_1",
 		"type":    "session.next.prompt.admitted",
@@ -1525,12 +1542,13 @@ func promptAdmissionReplayStream(sessionID string, prompt PromptRequest) *replay
 	if err != nil {
 		panic(err)
 	}
-	return newReplayBlockingReadCloser([]byte("data: " + string(payload) + "\n\n"))
+	return "data: " + string(payload) + "\n\n"
 }
 
 type fakeProcess struct {
 	mu             sync.Mutex
 	done           chan struct{}
+	testDone       <-chan struct{}
 	result         execution.Result
 	terminated     bool
 	terminateCalls int
@@ -1539,7 +1557,17 @@ type fakeProcess struct {
 func newFakeProcess() *fakeProcess { return &fakeProcess{done: make(chan struct{})} }
 
 func (process *fakeProcess) Wait() execution.Result {
-	<-process.done
+	var timeout <-chan time.Time
+	if process.testDone == nil {
+		timeout = time.After(testHangGuard)
+	}
+	select {
+	case <-process.done:
+	case <-process.testDone:
+		return execution.Result{PID: 123, WaitError: errors.New("fake process still running when test ended")}
+	case <-timeout:
+		panic("OpenCode fixture: fake process never exited")
+	}
 	process.mu.Lock()
 	defer process.mu.Unlock()
 	return process.result
@@ -1596,6 +1624,8 @@ func (reader *contextBlockingReadCloser) Read([]byte) (int, error) {
 		return 0, reader.context.Err()
 	case <-reader.done:
 		return 0, io.EOF
+	case <-time.After(testHangGuard):
+		return 0, errors.New("global stream read was never closed or cancelled")
 	}
 }
 
@@ -1606,41 +1636,19 @@ func (reader *contextBlockingReadCloser) Close() error {
 
 func (reader *contextBlockingReadCloser) contextCancelled() bool { return reader.context.Err() != nil }
 
-type replayBlockingReadCloser struct {
-	mu         sync.Mutex
-	payload    []byte
-	delivered  bool
-	done       chan struct{}
-	closedOnce sync.Once
-}
-
-func newReplayBlockingReadCloser(payload []byte) *replayBlockingReadCloser {
-	return &replayBlockingReadCloser{payload: payload, done: make(chan struct{})}
-}
-
-func (reader *replayBlockingReadCloser) Read(data []byte) (int, error) {
-	reader.mu.Lock()
-	if !reader.delivered {
-		reader.delivered = true
-		count := copy(data, reader.payload)
-		reader.mu.Unlock()
-		return count, nil
-	}
-	reader.mu.Unlock()
-	<-reader.done
-	return 0, io.EOF
-}
-
-func (reader *replayBlockingReadCloser) Close() error {
-	reader.closedOnce.Do(func() { close(reader.done) })
-	return nil
-}
-
 func newBlockingReadCloser() *blockingReadCloser {
 	return &blockingReadCloser{done: make(chan struct{})}
 }
 
-func (reader *blockingReadCloser) Read([]byte) (int, error) { <-reader.done; return 0, io.EOF }
+func (reader *blockingReadCloser) Read([]byte) (int, error) {
+	select {
+	case <-reader.done:
+		return 0, io.EOF
+	case <-time.After(testHangGuard):
+		return 0, errors.New("global stream read was never closed")
+	}
+}
+
 func (reader *blockingReadCloser) Close() error {
 	reader.closedOnce.Do(func() { close(reader.done) })
 	return nil
@@ -1677,9 +1685,13 @@ func (sink *blockingEventSink) Handle(ctx context.Context, event harness.Event) 
 		return nil
 	}
 	sink.once.Do(func() { close(sink.entered) })
-	<-ctx.Done()
-	close(sink.returned)
-	return ctx.Err()
+	select {
+	case <-ctx.Done():
+		close(sink.returned)
+		return ctx.Err()
+	case <-time.After(testHangGuard):
+		return errors.New("SSE persistence context was never cancelled")
+	}
 }
 
 func (sink *recordingSink) Handle(_ context.Context, event harness.Event) error {
@@ -1691,6 +1703,12 @@ func (sink *recordingSink) Handle(_ context.Context, event harness.Event) error 
 		sink.expectedCodeOnce.Do(func() { close(expectedCodeSeen) })
 	}
 	return nil
+}
+
+func (sink *recordingSink) snapshot() []harness.Event {
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	return append([]harness.Event(nil), sink.events...)
 }
 
 func (sink *recordingSink) containsData(value string) bool {
@@ -1767,6 +1785,11 @@ func newTestAdapter(start processStarter, fake api) *Adapter {
 func startStagedTestSession(t *testing.T, api *fakeAPI, sink harness.EventSink) (harness.StagedSession, *fakeProcess) {
 	t.Helper()
 	process := newFakeProcess()
+	return openStagedTestSession(t, api, sink, process), process
+}
+
+func openStagedTestSession(t *testing.T, api *fakeAPI, sink harness.EventSink, process *fakeProcess) harness.StagedSession {
+	t.Helper()
 	adapter := newTestAdapter(func(context.Context, execution.Invocation, execution.Sink) (nativeProcess, error) {
 		return process, nil
 	}, api)
@@ -1778,7 +1801,7 @@ func startStagedTestSession(t *testing.T, api *fakeAPI, sink harness.EventSink) 
 	if _, err := staged.Open(context.Background()); err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
-	return staged, process
+	return staged
 }
 
 func startRequest(t *testing.T) harness.StartRequest {
