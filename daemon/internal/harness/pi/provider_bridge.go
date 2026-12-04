@@ -63,6 +63,11 @@ var (
 	errProviderBridgePeerAlreadyBound     = errors.New("provider bridge process identity is already bound")
 )
 
+var (
+	errProviderBridgeConnectionUnavailable  = errors.New("provider bridge connection identity is unavailable")
+	errProviderBridgeLinuxV2PeerUnavailable = fmt.Errorf("%w: Linux provider bridge peer has no launch-retained v2 TCP capability", errors.ErrUnsupported)
+)
+
 type providerBridgeDiagnosticsKey struct{}
 
 type providerBridgeDiagnostics struct {
@@ -651,7 +656,21 @@ func (bridge *ProviderBridge) serveHTTP(response http.ResponseWriter, request *h
 			return
 		}
 		if diagnostic != nil {
-			diagnostic.log("http_peer_not_authorized")
+			stage, reason := "unknown", "unknown"
+			switch {
+			case errors.Is(err, errProviderBridgeClosed):
+				stage, reason = "binding", "vanished"
+			case errors.Is(err, errProviderBridgeConnectionUnavailable):
+				stage, reason = "connection", "vanished"
+			case errors.Is(err, errProviderBridgeLinuxV2PeerUnavailable):
+				stage, reason = "capability", "unsupported"
+			default:
+				var failure *platform.TCPPeerVerificationError
+				if errors.As(err, &failure) {
+					stage, reason = failure.DiagnosticTokens()
+				}
+			}
+			diagnostic.log("http_peer_not_authorized peer_stage=" + stage + " peer_reason=" + reason)
 		}
 		writeProviderBridgeError(response, http.StatusForbidden, "bridge_peer_not_authorized")
 		return
@@ -754,14 +773,14 @@ func (bridge *ProviderBridge) verifyRequestPeer(ctx context.Context) error {
 	}
 	connection, ok := ctx.Value(providerBridgeConnectionContextKey{}).(net.Conn)
 	if !ok || connection == nil {
-		return errors.New("provider bridge connection identity is unavailable")
+		return errProviderBridgeConnectionUnavailable
 	}
 	verificationContext, cancel := context.WithTimeout(ctx, providerBridgePeerVerificationTimeout)
 	defer cancel()
 	if runtime.GOOS == "linux" {
 		peer := bridge.linuxV2Peer
 		if peer == nil {
-			return fmt.Errorf("%w: Linux provider bridge peer has no launch-retained v2 TCP capability", errors.ErrUnsupported)
+			return errProviderBridgeLinuxV2PeerUnavailable
 		}
 		return platform.VerifyLoopbackTCPPeerV2(verificationContext, connection, peer.PID, peer.Identity, peer.PIDFD, peer.UserNamespace)
 	}

@@ -3,11 +3,13 @@
 package platform
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -15,6 +17,139 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestLinuxTCPPeerV2FailureDiagnostics(t *testing.T) {
+	conn, other := net.Pipe()
+	defer conn.Close()
+	defer other.Close()
+	file, err := os.CreateTemp(t.TempDir(), "retained-peer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	const identity = "linux:v2:00000000-0000-0000-0000-000000000001:1:1:1"
+	namespace := LinuxUserNamespaceIdentity{Device: 1, Inode: 1}
+	ctx := context.Background()
+
+	err = VerifyLoopbackTCPPeerV2(ctx, conn, 1, identity, nil, namespace)
+	assertLinuxTCPPeerFailure(t, err, "v2 TCP peer verification requires context, connection, launched PID, pidfd and pinned user namespace", "invalid_input", "malformed")
+
+	err = VerifyLoopbackTCPPeerV2(ctx, conn, 2, identity, file, namespace)
+	assertLinuxTCPPeerFailure(t, err, "v2 TCP peer process identity is not strict Linux v2 for the launched PID", "strict_identity", "mismatch")
+
+	const overflowingStartTime = "184467440737095516159"
+	err = VerifyLoopbackTCPPeerV2(ctx, conn, 1, identity+overflowingStartTime, file, namespace)
+	assertLinuxTCPPeerFailure(t, err, `v2 TCP peer requires a strict Linux v2 process identity: v2 start time: strconv.ParseUint: parsing "1184467440737095516159": value out of range`, "strict_identity", "malformed")
+	var numErr *strconv.NumError
+	if !errors.As(err, &numErr) || numErr.Num != "1"+overflowingStartTime || !errors.Is(err, strconv.ErrRange) {
+		t.Fatalf("strict identity error lost its parse cause: %v", err)
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	err = VerifyLoopbackTCPPeerV2(canceled, conn, 1, identity, file, namespace)
+	failure := assertLinuxTCPPeerFailure(t, err, "verify v2 TCP peer: context canceled", "deadline", "canceled")
+	if !errors.Is(err, context.Canceled) || errors.Unwrap(failure.Unwrap()) != context.Canceled {
+		t.Fatalf("cancellation error lost its exact unwrap chain: %v", err)
+	}
+
+	expired, cancelExpired := context.WithDeadline(ctx, time.Time{})
+	defer cancelExpired()
+	err = VerifyLoopbackTCPPeerV2(expired, conn, 1, identity, file, namespace)
+	assertLinuxTCPPeerFailure(t, err, "verify v2 TCP peer: context deadline exceeded", "deadline", "timeout")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("deadline error lost its cause: %v", err)
+	}
+
+	_, err = readLinuxUserNamespaceIdentity(0)
+	assertLinuxTCPPeerFailure(t, err, "user namespace lookup requires a positive PID", "namespaces", "malformed")
+
+	_, _, _, err = linuxTCPPeerConnectionObservation(conn)
+	assertLinuxTCPPeerFailure(t, err, "v2 TCP peer verification requires a live TCP connection", "accepted_fd", "unsupported")
+
+	raw, err := file.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = linuxTCPPeerRawConnectionObservation(raw)
+	failure = assertLinuxTCPPeerFailure(t, err, "inspect live TCP connection: read TCP socket domain: "+unix.ENOTSOCK.Error(), "accepted_fd", "mismatch")
+	if !errors.Is(err, unix.ENOTSOCK) || errors.Unwrap(err) != failure || errors.Unwrap(failure.Unwrap()) != unix.ENOTSOCK {
+		t.Fatalf("accepted descriptor error lost its exact unwrap chain: %v", err)
+	}
+
+	_, err = linuxPIDFDGetfdSocketMatches(int(file.Fd()), 0, tcpPeerTuple{}, 1)
+	assertLinuxTCPPeerFailure(t, err, "pidfd_getfd candidate is not the exact socket inode", "duplicate_fd", "mismatch")
+
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err = VerifyLoopbackTCPPeerV2(ctx, conn, 1, identity, file, namespace)
+	assertLinuxTCPPeerFailure(t, err, "launch-retained pidfd is closed or invalid", "pidfd", "vanished")
+}
+
+func TestLinuxTCPPeerV2FDInfoFailureDiagnostics(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(dir+"/malformed", []byte("ino:\t123\nino:\t456\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	directory, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer directory.Close()
+	_, err = linuxProcessFDInfoInodeAt(context.Background(), int(directory.Fd()), "malformed")
+	assertLinuxTCPPeerFailure(t, err, "parse launched TCP peer fdinfo: fdinfo contains duplicate inode fields", "fdinfo", "malformed")
+	_, err = linuxProcessFDInfoInodeAt(context.Background(), int(directory.Fd()), "missing")
+	failure := assertLinuxTCPPeerFailure(t, err, "open launched TCP peer fdinfo: "+unix.ENOENT.Error(), "fdinfo", "vanished")
+	if !errors.Is(err, os.ErrNotExist) || errors.Unwrap(failure.Unwrap()) != unix.ENOENT {
+		t.Fatalf("fdinfo error lost its exact unwrap chain: %v", err)
+	}
+}
+
+func assertLinuxTCPPeerFailure(t *testing.T, err error, message, stage, reason string) *TCPPeerVerificationError {
+	t.Helper()
+	if err == nil || err.Error() != message {
+		t.Fatalf("peer error = %v, want %q", err, message)
+	}
+	var failure *TCPPeerVerificationError
+	if !errors.As(err, &failure) {
+		t.Fatalf("peer error has no diagnostic annotation: %v", err)
+	}
+	if gotStage, gotReason := failure.DiagnosticTokens(); gotStage != stage || gotReason != reason {
+		t.Fatalf("peer error tokens = %s/%s, want %s/%s", gotStage, gotReason, stage, reason)
+	}
+	if wrapped := failure.Unwrap(); wrapped == nil || wrapped.Error() != failure.Error() || errors.As(wrapped, &failure) {
+		t.Fatalf("peer annotation changed its wrapped error or wrapped another annotation: %v", err)
+	}
+	return failure
+}
+
+func TestReadLinuxPIDFDProcessPIDDistinguishesInvisibleAndGoneTasks(t *testing.T) {
+	for _, test := range []struct {
+		value, reason string
+	}{
+		{value: "0", reason: "mismatch"},
+		{value: "-1", reason: "vanished"},
+		{value: "-2", reason: "malformed"},
+		{value: "invalid", reason: "malformed"},
+	} {
+		t.Run(test.value, func(t *testing.T) {
+			pid, err := readLinuxPIDFDProcessPID(strings.NewReader("Pid:\t" + test.value + "\n"))
+			if pid != 0 {
+				t.Fatalf("invalid fdinfo returned PID %d", pid)
+			}
+			assertLinuxTCPPeerFailure(t, err, "launch-retained pidfd is not live", "pidfd", test.reason)
+		})
+	}
+}
+
+func TestReadLinuxPIDFDProcessPIDRejectsOverlongField(t *testing.T) {
+	_, err := readLinuxPIDFDProcessPID(strings.NewReader("Pid:\t" + strings.Repeat("1", 4097)))
+	failure := assertLinuxTCPPeerFailure(t, err, "read launch-retained pidfd info: bufio.Scanner: token too long", "pidfd", "malformed")
+	if errors.Unwrap(failure.Unwrap()) != bufio.ErrTooLong {
+		t.Fatalf("pidfd annotation lost the scanner cause: %v", err)
+	}
+}
 
 func TestParseLinuxFDInfoInode(t *testing.T) {
 	for _, test := range []struct {
@@ -110,7 +245,7 @@ func TestLinuxTCPPeerV2RejectsDifferentNetworkCookie(t *testing.T) {
 	}
 	var matchErr error
 	if err := rawConnection.Control(func(fd uintptr) {
-		observation, err := inspectLinuxTCPSocket(int(fd))
+		observation, err := inspectLinuxTCPSocket(int(fd), peerAcceptedFD)
 		if err != nil {
 			matchErr = err
 			return
