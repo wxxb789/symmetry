@@ -2509,10 +2509,20 @@ thinking level, the absence of the staged file and of its fixed-B-home install r
 non-`shared` set, and the two containment sets' explicit exemption (no Pi home, no install row).
 Record: `docs/evidence/rf-acc-pi-turn-deadline-2026-11-28.md`.
 
-- [ ] Credentialed re-dispatch of the `shared` pi legs. Owner: conductor and owner. The row that
-      must be green is `TestProductionLinuxV2PiNativeProviderAction` in a credentialed run
-      (placeholder runs keep the credential-gated outcome). If a different leg stops first, its
-      verbatim stop is the next goal.
+- [ ] The `pi` row in a credentialed run. Owner: conductor and owner. The row that must be green is
+      `TestProductionLinuxV2PiNativeProviderAction` (placeholder runs keep the credential-gated
+      outcome). The 2026-12-03 re-dispatch (run `46940843791`, `origin/main` `ebf86980`) ran it and a
+      different leg stopped first, exactly as this entry anticipated: the provider bridge's
+      peer-authorization refusal — `http_peer_not_authorized` at
+      `daemon/internal/harness/pi/provider_bridge.go:645-657`, the concrete verifier error discarded,
+      with the model's action attempted (`adapter_sync_tool_attempted`) and the extension's fetch
+      started (`extension_fetch_started`) before the refusal. That verbatim stop is the next goal:
+      diagnostics on the refusal (PR #343), then a repair chosen from the class the next credentialed
+      run reports, then this row. Cause record:
+      `docs/goals/rf-acc-pi-subject-hash-carrier.md` §"Measured update, 2026-12-03". The decoder /
+      carrier item that used to sit in this section is closed and moved:
+      `docs/archive/CLOSED-TODO.md` under
+      `## rf-acc-pi-turn-deadline: residuals (2026-11-28) — moved 2026-12-03`.
 - [ ] `stale_leaf` in a credentialed run: the fixture stages the real provider credential into a
       vehicle whose case was designed around an instant provider failure, so its 30-second
       stop-receipt hold is unproven (`wait for exact durable stop receipt: owner-witness command did
@@ -2530,17 +2540,6 @@ Record: `docs/evidence/rf-acc-pi-turn-deadline-2026-11-28.md`.
       `migration`, `stage_replay_*`, `ack_loss_*`) and keep the real credential for `shared`, or
       bound those holds to the fixture's own admission deadline. Owner: the next goal's implementer;
       evidence in the record's next-stop section.
-- [ ] The production decoder rejects the model's TaskResult on `subject_hash` before any leg can
-      pass: the witness's `nativeContext()` (`daemon/internal/app/linux_owner_witness_linux.go:3948`)
-      hands the model a subject without its canonical hash and the embedded schema states no hash
-      rule. Measured on the retained arm carrier (record §3.2): the JSON payload extracted from the
-      `sup1` arm's final message decodes to `candidate_completion` once the exact subject and
-      `subject_hash` are supplied in the task text — a diagnostic on an extracted payload, not a
-      delivered-arm result (`goal-0006i` precedent: "the exact contract values must be supplied in
-      the task text").
-      Carriers are the fixture's staged task text (this increment's mechanism, values computed from
-      the resolved subject) or a product-side carrier in the witness context. Owner: conductor
-      (`DECISION_NEEDED`).
 - [ ] The `shared` set's provider-free `pi-durability` stage-replay legs (holds
       `stop_receipt_durable`, `leaf_removed`, `journal_cleared`) have never been observed in a
       credentialed run: the 45974323458 `shared` arm aborted at the first authenticated leg. With
