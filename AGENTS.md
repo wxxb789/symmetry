@@ -47,6 +47,12 @@ combined checks, conflicts, and completion. Use independent read-only review
 at security, authority, and recovery milestones. Parallelism never weakens
 acceptance or evidence requirements.
 
+## Ephemeral worktrees and scratch files
+
+- Put temporary linked worktrees under `<repo-parent>/.wt/symmetry/<slug>` (or use the harness's native worktree tool); never create `wt-*`, `scratch-*`, or `tmp-*` directories at `<repo-parent>` or a drive root.
+- Put temporary clones, gate/repro logs, and scratch scripts in OS `$TEMP` (`mktemp -d` / `t.TempDir()`) rather than sibling or drive-root folders.
+- Remove ephemeral worktrees and scratch directories when a task or PR finishes (`git worktree remove` + `git worktree prune`).
+
 ## Working and verifying
 
 Use bounded changes with a complete behavior contract. Read relevant code and
