@@ -5909,3 +5909,25 @@ conductor's `shared` Bind on the PR head and the three deferred retirement arms
       (`daemon/internal/workspace/linux_clone_linux.go:1051-1069`) produce the clone-only shape in
       current v2 code. No production file, fixture, pipeline or workflow changed, and the pi leg's
       credential-gated recording (1B1) is untouched.
+
+## rf-acc-pi-turn-deadline: residuals (2026-11-28) — moved 2026-12-03
+
+The carrier item below closed with the delivery of both carriers; its row-level verification did not
+close and stays in `docs/TODO.md` as the peer-authorization-gate item.
+
+- [x] The production decoder rejects the model's TaskResult on `subject_hash` before any leg can pass
+      — CLOSED by delivery, PR #319 (C1, fixture-side staged canonical `subject_hash`) and PR #323
+      (C2, product-side carrier in the witness context), both on branch
+      `rf-acc-pi-subject-hash-carrier`, review receipts `rf-acc-pi-carrier-c1-review-final.md` and
+      `rf-acc-pi-carrier-c2-review-final.md`. The premise that the model still writes the subject's
+      `tree_digest` in place of the canonical hash is contradicted by credentialed run `46940843791`
+      on `origin/main` `ebf86980`: the `pi` row's own member carries
+      `subject_hash: sha256:4085ec7e…`, the model attempted the brokered action
+      (`adapter_sync_tool_attempted`) and the extension reached the bridge
+      (`extension_fetch_started` → `http_received`), and decode failures are terminal there
+      (`daemon/internal/harness/pi/adapter.go:849-860`, `:1267-1272`). Cause record:
+      `docs/goals/rf-acc-pi-subject-hash-carrier.md` §"Measured update, 2026-12-03". The residual —
+      whether the carrier's effect lets the row pass — is unverified until a credentialed run clears
+      the peer gate, and is tracked as that item in `docs/TODO.md`.
+      Original owner: conductor (`DECISION_NEEDED`); resolved by the owner's `1C = BOTH` ruling and the
+      delivery of both carriers.

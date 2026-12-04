@@ -49,6 +49,42 @@ root (frozen copy `refactor/frozen/d3-amendment-draft.rev10.md`, `cmp` rc 0, bot
 `72e707f1d8e8637886104219f22b63850ce2cbf72cdef5c244b9777dd4489820`): §2 forbids judging the 15-set
 picture, §3 fixes the four stipulated rows, §1 P6 fixes the gate, §8 the review rules.
 
+## Measured update, 2026-12-03 — the current stop is not the hash
+
+Both carriers are delivered on the branch named above: C1 (fixture-side staged canonical
+`subject_hash`) merged as PR #319 and C2 (product-side carrier in the witness context) as PR #323.
+The mechanism recorded under "Problem (measured)" is therefore historical — what the `off1` arm
+measured on 2026-11-28 — and must not be used to choose the next slice.
+
+The credentialed `linux-native-v2-acceptance` run `46940843791` on `origin/main` `ebf86980`
+(dispatching this contract's §1, owner-approved Environment) measured:
+
+- 15 case sets ran. `stale_leaf`, both containment sets, the `stale_journal_*` family, the stage
+  replays, `alternate_mount_refusal`, `migration` and `synthetic_goal_cleanup` all exited 0; exactly
+  one set failed, `shared` (`Failed case sets: shared`).
+- Inside `shared`, the `pi` row stopped at the provider bridge's peer-authorization gate. Its own
+  exported member `shared/pi-native-provider-action.json` records `provider_action_succeeded: false`,
+  `installed_owner_verified: true`, `no_native_fallback: true`, `native_version: 1.5.2`, and a
+  subject that already carries `subject_hash: sha256:4085ec7e…`. The retained stderr window reads, in
+  order: `ready` → `extension_sync_registered` → `adapter_sync_tool_attempted` →
+  `extension_tool_entered` → `extension_fetch_started` → `http_received` →
+  `http_peer_not_authorized` → `extension_http_rejected` → `witness_turn_wait_returned`, then
+  `Pi native turns: started=28 completed=28`.
+- So the model did submit the brokered action and the extension did reach the bridge. The refusal is
+  `verifyRequestPeer` at `daemon/internal/harness/pi/provider_bridge.go:645-657`: an error that is not
+  `errProviderBridgePeerNotBound` answers 403 `bridge_peer_not_authorized` and the concrete verifier
+  error is discarded. Decode failures surface as terminal errors
+  (`daemon/internal/harness/pi/adapter.go:849-860`, `:1267-1272`) and the subject carries the
+  canonical hash, so a `subject_hash` mismatch is not this run's stop.
+- Because the case set aborts at that row, the set's other row (`opencode_native_health`,
+  `scripts/ci/linux-v2-native-acceptance.sh:3421`) did not run: its exported member is absent from the
+  run's bundle, so that row is unobserved rather than passing.
+
+Consequence for dispatch: the next slice is not a carrier. It is diagnostics on that refusal —
+witness-only, redacted `peer_stage`/`peer_reason` tokens from a closed vocabulary (PR #343) — followed
+by a repair chosen from the class the next credentialed run reports. The §1 acceptance above is
+unchanged, and this row cannot be judged before that dispatch.
+
 ## 1. Observable pass condition
 
 The conductor's ONE credentialed `linux-native-v2-acceptance` dispatch (A3: dispatch on `main`,
