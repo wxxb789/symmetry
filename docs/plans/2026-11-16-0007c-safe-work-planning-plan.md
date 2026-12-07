@@ -1,6 +1,6 @@
 # 0007c safe work planning — implementation plan
 
-Goal contract: [docs/goals/0007c-safe-work-planning.md](../goals/0007c-safe-work-planning.md).
+Goal contract: [docs/goals/archive/0007c-safe-work-planning.md](../goals/archive/0007c-safe-work-planning.md).
 Base revision: `7a92ca498f60309b97920b9df834f2637b91cfbd` (branch `feat/0007c-safe-work-planning`,
 the merged 0007b read surfaces). Shape reference: 0007b (`7a92ca4`, read surfaces and their
 browser gate) and the sibling mutation increment 0007d (`86b368a` + fix rounds in its own

@@ -1,6 +1,6 @@
 # 0007i single real-time Portal cutover and 0007 series release receipt — implementation plan
 
-Goal contract: [docs/goals/0007i-portal-cutover.md](../goals/0007i-portal-cutover.md).
+Goal contract: [docs/goals/archive/0007i-portal-cutover.md](../goals/archive/0007i-portal-cutover.md).
 Base revision: `671525c7249b3234b64e4a83b2f4a82fbc663b75` (branch `feat/0007i-portal-cutover`).
 Shape reference: 0007h (`671525c`, goal/attention workspace) — one real-API surface per route, one
 PR with its evidence record, receipts that pair every Done-when clause with the exact check that

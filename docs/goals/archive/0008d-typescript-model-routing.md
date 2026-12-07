@@ -104,7 +104,7 @@ satisfy; the run produces the evidence and receipt for that verdict.
 
 Establish and validate a practical development workflow in which lightweight
 models perform suitable Symmetry Go, Elixir and TypeScript work without lowering
-the code acceptance standard, following [quality](../design/quality.md) and the
+the code acceptance standard, following [quality](../../design/quality.md) and the
 repository's language-specific contributor contracts.
 
 Completion requires usable task instructions, scoped repository skills,
