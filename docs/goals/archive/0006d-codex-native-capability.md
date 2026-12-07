@@ -22,7 +22,7 @@ start/events/cancel are re-proved for that exact blob: transport containment,
 a credentialed repository turn with canonical TaskResult and artifact,
 cancellation, cumulative-counter usage observations, and the isolated-home
 read-only negative case are recorded in
-[the 2026-11-13 observation](../../daemon/internal/harness/testdata/codex/0.168.0/native-windows-2026-11-13.md).
+[the 2026-11-13 observation](../../../daemon/internal/harness/testdata/codex/0.168.0/native-windows-2026-11-13.md).
 The probe additionally tolerates the benign leading `WARNING:` alias line that
 Codex 0.168.0 writes to stderr when it refuses its own PATH helper, without
 weakening the anchored version gate. Linux stays blocked by the

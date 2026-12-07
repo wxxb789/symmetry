@@ -1,6 +1,6 @@
 # 0007e resource binding and truthful synchronization — implementation plan
 
-Goal contract: [docs/goals/0007e-resource-binding-and-sync.md](../goals/0007e-resource-binding-and-sync.md).
+Goal contract: [docs/goals/archive/0007e-resource-binding-and-sync.md](../goals/archive/0007e-resource-binding-and-sync.md).
 Base revision: `e6e4b03b35f2b1b1c884594c09adce20a75c4df8` (branch `feat/0007e-resource-binding-and-sync`).
 Shape reference: 0007d (`e6e4b03`, connection management on the fixtures-only boundary) — one real-API
 surface on `/portal/connections`, one controlled provider fixture whose calls are recorded and canary

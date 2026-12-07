@@ -1,6 +1,6 @@
 # 0007d connection management — implementation plan
 
-Goal contract: [docs/goals/0007d-connection-management.md](../goals/0007d-connection-management.md).
+Goal contract: [docs/goals/archive/0007d-connection-management.md](../goals/archive/0007d-connection-management.md).
 Base revision: `4e60b9d4b7f113cfe0162fa8003a26a01e90e4c9` (branch `feat/0007d-connection-management`).
 Shape reference: 0007a (`27dc3e4`, deployable workspace shell) — one read schema, real-API
 browser flows, focused browser gate, docs closure.

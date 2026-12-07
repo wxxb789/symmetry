@@ -84,7 +84,7 @@ satisfy. The cutover run produces the evidence and receipt for that verdict.
 
 Replace Symmetry's current portal frontend with a modern TypeScript and Effect
 workspace integrated with Phoenix, within the fixed architecture and interaction
-contract in [frontend](../design/frontend.md) and [protocol](../design/protocol.md).
+contract in [frontend](../../design/frontend.md) and [protocol](../../design/protocol.md).
 Preserve the current project's useful behavior while making progress, results,
 blockers, control receipts and necessary decisions clear in actual engineering work.
 
