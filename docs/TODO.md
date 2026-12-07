@@ -771,20 +771,6 @@ where it is and is neither moved to `docs/archive/CLOSED-TODO.md` nor deleted wi
       buys nothing until a new shell parameter needs the corpus extended, which is the condition that
       should trigger it.
 
-## Deferred review findings (PR #163)
-
-- [ ] Fix the query fence's `machine_id` crash: a run-context query carrying `machine_id` raises
-      `WithClauseError` — an unhandled 500 in production — where an unknown query key answers 400.
-      The raise site is the `with` clause in `query_fence/1`,
-      `control/lib/symmetry_control_web/controllers/daemon_controller.ex:514-516` (the
-      `false <- Map.has_key?(query, "machine_id")` member at `:515`); the crash is pinned by
-      `control/test/symmetry_control_web/controllers/protocol_controller_test.exs:1233`
-      (`assert_raise WithClauseError`). One-line fix: drop that redundant member — the subset check
-      already refuses `machine_id` as an unknown key — and flip the pin to a 400
-      `invalid_request`. Behaviour is unchanged from base; the fix belongs to its own increment
-      (plan CW-7 in `docs/plans/2026-11-21-rf-w2-03-controller-plumbing-plan.md`). Found by the
-      adversarial review of PR #163 (P3-1).
-
 ## Deferred review findings (PR #137)
 
 - [ ] Close the default-scope non-fixpoint the round-4 review of PR #137 found on
@@ -936,25 +922,6 @@ Decision note: rf-w2-09 left `validateJournalLeaseTerminalAndGrantInvariants`
 (`journal_validation.go:53`) and `validateContainmentScans` (`containment_journal.go:623`) at 24, against the wave's ≤25
 acceptance. The next condition added to any of those three blocks must be split into a new helper
 instead of appended.
-
-## Daemon: `writeInputBounded` can strand its writer goroutine (audit F15)
-
-- [ ] Give `writeInputBounded` (`daemon/internal/app/app.go:7240-7272`) an owned exit path for the
-      writer goroutine it starts at `:7242` (`go func() { result <- process.WriteInput(input) }()`):
-      the `ctx.Done` and timer arms return while the write can still be blocked in a stopped
-      process's pipe, so the goroutine outlives the call, belongs to no WaitGroup, and contradicts
-      `daemon/AGENTS.md` ("Every goroutine has an owner and exit path"). Found by the 2026-11-21
-      daemon audit (finding F15). Fix direction: prefer the context-aware write path the runner
-      already implements -- `internal/execution/runner.go:1400` `WriteInputContext` closes the stdin
-      write end when its context is cancelled (`:1430-1434`) -- which `internal/app` cannot reach
-      today only because its `Process` interface (`app.go:232-233`) declares `WriteInput([]byte)
-      error` alone; otherwise close the pipe's write end on timeout (the runner owns the pipe), or
-      track the goroutine in `daemon.workers` with a documented bound and assert its exit at
-      shutdown. Pin it with a test that a blocked writer returns after timeout + terminate.
-      Consequence carried meanwhile by refactor slice rf-w1-08: `internal/app` verifies goroutines
-      per-test (`verifyNoLeakedGoroutines` in `daemon/internal/app/leak_check_test.go`) instead of a
-      package-wide `goleak.TestMain`, because this path would force wildcard ignore lists that would
-      hide real leaks.
 
 ## scripts/ci ruff baseline: drop the #137 exclude and keep the gate's ruff version pinned
 
@@ -1324,33 +1291,6 @@ version pinned` section of `docs/archive/CLOSED-TODO.md`.
       lines in 17 files at base (42 fixture-literal keys and 44 assertion/read lines), so the
       rename needs that mechanical rewrite plus the write-site scan's field-list update.
 
-## Daemon: the durable terminal-transition payload has no capacity policy (rf-w3-09 review W309-R2)
-
-- [ ] Decide and implement a capacity policy for the durable terminal-transition payload. Chain:
-      `queueFailure` (`daemon/internal/app/events.go:530-541`) puts `cause.Error()` into
-      `payload["error"]`; `queueTerminalTransitionWithRetry` (`daemon/internal/app/outbox.go:124-168`)
-      retries `state.ErrProviderActionCapacity` forever (`minimumInterval`, log
-      `queue_terminal_transition_failed`); the capacity error comes from
-      `saveJournalWithCapacityGuardLocked` (`daemon/internal/state/state.go:251`) →
-      `validateJournalSaveCapacity` (`daemon/internal/state/provider_action.go:594-606`, 4 MiB check
-      at `:599`) and `saveJournalLocked` (`state.go:237`, size check at `:241`;
-      `maxJournalFileBytes = 4<<20`). rf-w3-09 (2026-11-22, drop-errcheck slice) joined the abandon
-      result into the nine `startGoalAdmission` returns, and the `goal_admission` `queueFailure`
-      call in `daemon/internal/app/app.go` passes that value through unchanged (read from source,
-      not driven): a run whose pre-change
-      payload fit by fewer bytes than the joined tail can now exceed the guard and never persist its
-      terminal state, where base `261e84a4` persisted the same input. Review probe at the state
-      boundary: a 4,194,116-byte journal accepts the transition and a +298-byte tail returns
-      `ErrProviderActionCapacity`; re-verified here: `json.Marshal`'s HTML escaping makes each `<` in
-      an error string cost 5 payload bytes (`json.Marshal(map[string]string{"error": strings.Repeat("<", 1000)})`
-      = 6,012 B vs 1,012 B for `a`), and `APIError.Error()` embeds the Control message up to the 1 MiB
-      read cap (`daemon/internal/control/client.go:22` `defaultMaxResponseBytes = 1 << 20`). Fix
-      direction: either a capacity policy for `payload["error"]` (bounded durable copy with a marker,
-      returned chain keeps the full text) or an explicit degraded outcome for capacity errors instead
-      of the unbounded retry. The sink files are outside the rf-w3-09 owned set (`events.go`,
-      `outbox.go`, `state.go`), which is why that slice recorded this entry instead of changing them;
-      owner: daemon outbox/state.
-
 ## Daemon platform: the Windows witness hooks stay outside the Linux witness config (rf-w5-01)
 
 - [ ] Consolidate the Windows pre-authority witness hooks the way rf-w5-01 (2026-11-22, branch
@@ -1436,9 +1376,10 @@ is fixed here; each bullet names what a follow-up has to re-derive.
       parked read (the inherited stdio pipe), the reader goroutine is not joined before the run
       returns; the bounded join caps the wait and the goroutine exits with the process.
 
-- [ ] `daemon/internal/app/leak_check_test.go`: there is deliberately no package-wide goleak
-      `TestMain` while the "`writeInputBounded` can strand its writer goroutine (audit F15)" entry
-      above stands; per-test leak verification is the interim oracle.
+- [ ] `daemon/internal/app/leak_check_test.go`: there is no package-wide goleak `TestMain`. The F15
+      writer-goroutine blocker that deferred one is fixed (moved to `docs/archive/CLOSED-TODO.md`),
+      so the remaining gap is an unadopted package-wide oracle; per-test leak verification stays the
+      interim oracle.
 
 - [ ] `daemon/native/linux-gate/protocol/wire_test.go`: the dedicated "start time is truncated"
       decode guard is unreachable (the size guard already refuses those packets), so no test can

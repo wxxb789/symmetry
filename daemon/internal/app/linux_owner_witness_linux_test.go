@@ -955,7 +955,9 @@ type linuxV2WitnessDropStatusFakeProcess struct {
 	err    error
 }
 
-func (*linuxV2WitnessDropStatusFakeProcess) WriteInput([]byte) error { return nil }
+func (*linuxV2WitnessDropStatusFakeProcess) WriteInputContext(context.Context, []byte) error {
+	return nil
+}
 
 func (*linuxV2WitnessDropStatusFakeProcess) Terminate(context.Context, time.Duration) error {
 	return nil

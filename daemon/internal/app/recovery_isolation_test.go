@@ -772,7 +772,7 @@ func newRecoveryBlockingProcess() *recoveryBlockingProcess {
 	return &recoveryBlockingProcess{done: make(chan struct{})}
 }
 
-func (*recoveryBlockingProcess) WriteInput([]byte) error { return nil }
+func (*recoveryBlockingProcess) WriteInputContext(context.Context, []byte) error { return nil }
 
 func (process *recoveryBlockingProcess) Terminate(context.Context, time.Duration) error {
 	process.once.Do(func() { close(process.done) })

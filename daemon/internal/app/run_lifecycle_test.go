@@ -31,10 +31,10 @@ func (lifecycleSession) Close(context.Context) error { return nil }
 
 type lifecycleProcess struct{ id int }
 
-func (lifecycleProcess) WriteInput([]byte) error                        { return nil }
-func (lifecycleProcess) Terminate(context.Context, time.Duration) error { return nil }
-func (lifecycleProcess) Wait() execution.Result                         { return execution.Result{} }
-func (lifecycleProcess) ProcessDetails() (int, string)                  { return 0, "" }
+func (lifecycleProcess) WriteInputContext(context.Context, []byte) error { return nil }
+func (lifecycleProcess) Terminate(context.Context, time.Duration) error  { return nil }
+func (lifecycleProcess) Wait() execution.Result                          { return execution.Result{} }
+func (lifecycleProcess) ProcessDetails() (int, string)                   { return 0, "" }
 
 var lifecycleFieldNames = []string{
 	"starting", "claimed",

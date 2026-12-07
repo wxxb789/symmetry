@@ -343,27 +343,27 @@ func nativeTerminalPayload(result harness.TaskResult, admission *protocol.Admiss
 		payload["output_truncated"] = true
 	}
 	if result.Process.SinkError != nil {
-		payload["sink_error"] = result.Process.SinkError.Error()
+		payload["sink_error"] = boundDurableErrorText(result.Process.SinkError.Error())
 	}
 	if result.Process.OutputError != nil {
-		payload["output_error"] = result.Process.OutputError.Error()
+		payload["output_error"] = boundDurableErrorText(result.Process.OutputError.Error())
 	}
 	if result.Semantic != nil {
 		payload["task_result"] = result.Semantic
 	}
 	if outputErr := nativeProcessOutputFailure(result.Process); outputErr != nil {
 		payload["reason"] = string(protocol.TaskResultReasonProcessFailure)
-		payload["error"] = outputErr.Error()
+		payload["error"] = boundDurableErrorText(outputErr.Error())
 		return "failed", payload
 	}
 	if waitErr != nil {
 		payload["reason"] = string(canonicalTaskResultReason(waitErr, &result, protocol.TaskResultReasonUnknownOutcome))
-		payload["error"] = waitErr.Error()
+		payload["error"] = boundDurableErrorText(waitErr.Error())
 		return "failed", payload
 	}
 	if closeErr != nil {
 		payload["reason"] = string(canonicalTaskResultReason(closeErr, &result, protocol.TaskResultReasonUnknownOutcome))
-		payload["error"] = closeErr.Error()
+		payload["error"] = boundDurableErrorText(closeErr.Error())
 		return "failed", payload
 	}
 	if admission == nil {
@@ -391,12 +391,12 @@ func nativeTerminalPayload(result harness.TaskResult, admission *protocol.Admiss
 	}
 	if err := result.Semantic.Validate(); err != nil {
 		payload["reason"] = string(canonicalTaskResultReason(err, &result, protocol.TaskResultReasonValidationFailed))
-		payload["error"] = "invalid native task_result: " + err.Error()
+		payload["error"] = boundDurableErrorText("invalid native task_result: " + err.Error())
 		return "failed", payload
 	}
 	if err := protocol.ValidateTaskResultForAdmission(*admission, *result.Semantic); err != nil {
 		payload["reason"] = string(canonicalTaskResultReason(err, &result, protocol.TaskResultReasonValidationFailed))
-		payload["error"] = "native task_result is incompatible with admission: " + err.Error()
+		payload["error"] = boundDurableErrorText("native task_result is incompatible with admission: " + err.Error())
 		return "failed", payload
 	}
 	if result.Semantic.Kind != protocol.TaskResultCandidateCompletion && result.Semantic.Subject != admission.Subject {

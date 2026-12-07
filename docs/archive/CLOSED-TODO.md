@@ -5970,3 +5970,103 @@ validator-dead-branch items and the decision note above them stay in `docs/TODO.
       return its error. Checks run on the delivered bytes: `gofmt -l` clean; `go vet ./...` on
       windows/amd64; `go vet ./internal/state/` and `go test ./internal/state/` pass on
       Ubuntu-24.04 (WSL, Go 1.27.0), which executes both rows; Linux CI is the hosted oracle.
+
+## Deferred review findings (PR #163)
+
+- [x] Fix the query fence's `machine_id` crash: a run-context query carrying `machine_id` raises
+      `WithClauseError` — an unhandled 500 in production — where an unknown query key answers 400.
+      The raise site is the `with` clause in `query_fence/1`,
+      `control/lib/symmetry_control_web/controllers/daemon_controller.ex:514-516` (the
+      `false <- Map.has_key?(query, "machine_id")` member at `:515`); the crash is pinned by
+      `control/test/symmetry_control_web/controllers/protocol_controller_test.exs:1233`
+      (`assert_raise WithClauseError`). One-line fix: drop that redundant member — the subset check
+      already refuses `machine_id` as an unknown key — and flip the pin to a 400
+      `invalid_request`. Behaviour is unchanged from base; the fix belongs to its own increment
+      (plan CW-7 in `docs/plans/2026-11-21-rf-w2-03-controller-plumbing-plan.md`). Found by the
+      adversarial review of PR #163 (P3-1).
+
+      CLOSED on branch `wxxb789/task-d897b4275ce3` (2026-12-07): `query_fence/1` no longer carries
+      the redundant member, so a run-context query with `machine_id` falls through the existing
+      unknown-key subset check and answers 400 `invalid_request` like every other unknown query key.
+      Red->green anchor: the fence row in
+      `control/test/symmetry_control_web/controllers/protocol_controller_test.exs` ("the fence reads
+      the JSON number on a body and the decimal text on a query") raised `WithClauseError` before
+      the change and asserts `assert_error(400, "invalid_request")` after it. Checks run on the
+      delivered bytes: `mix format --check-formatted` clean on both files; the focused controller
+      row passes against PostgreSQL 17 on WSL Ubuntu (`mix test
+      test/symmetry_control_web/controllers/protocol_controller_test.exs:1243`).
+
+## Daemon: `writeInputBounded` can strand its writer goroutine (audit F15)
+
+- [x] Give `writeInputBounded` (`daemon/internal/app/app.go:7240-7272`) an owned exit path for the
+      writer goroutine it starts at `:7242` (`go func() { result <- process.WriteInput(input) }()`):
+      the `ctx.Done` and timer arms return while the write can still be blocked in a stopped
+      process's pipe, so the goroutine outlives the call, belongs to no WaitGroup, and contradicts
+      `daemon/AGENTS.md` ("Every goroutine has an owner and exit path"). Found by the 2026-11-21
+      daemon audit (finding F15). Fix direction: prefer the context-aware write path the runner
+      already implements -- `internal/execution/runner.go:1400` `WriteInputContext` closes the stdin
+      write end when its context is cancelled (`:1430-1434`) -- which `internal/app` cannot reach
+      today only because its `Process` interface (`app.go:232-233`) declares `WriteInput([]byte)
+      error` alone; otherwise close the pipe's write end on timeout (the runner owns the pipe), or
+      track the goroutine in `daemon.workers` with a documented bound and assert its exit at
+      shutdown. Pin it with a test that a blocked writer returns after timeout + terminate.
+      Consequence carried meanwhile by refactor slice rf-w1-08: `internal/app` verifies goroutines
+      per-test (`verifyNoLeakedGoroutines` in `daemon/internal/app/leak_check_test.go`) instead of a
+      package-wide `goleak.TestMain`, because this path would force wildcard ignore lists that would
+      hide real leaks.
+
+      CLOSED on branch `wxxb789/task-d897b4275ce3` (2026-12-07): `app.Process` now declares
+      `WriteInputContext(context.Context, []byte) error` instead of `WriteInput([]byte) error`, and
+      `writeInputBounded` runs the write under a cancelable child context, cancels it on both the
+      caller-context and timeout arms, and joins the single writer goroutine before returning. The
+      runner's `WriteInputContext` closes the stdin write end on cancellation, so a pipe-blocked
+      write unwinds instead of outliving the call. Red->green anchor:
+      `TestBoundedInputWriteJoinsBlockedWriterAfterTimeout` pairs `verifyNoLeakedGoroutines` with a
+      writer that blocks until its context is cancelled; with the cancel/join removed, goleak
+      reports the parked `WriteInputContext` goroutine, with the fix the row passes. Checks run on
+      the delivered bytes: gofmt clean; `go vet ./...` and `go test ./internal/app/...` pass on
+      windows/amd64.
+
+## Daemon: the durable terminal-transition payload has no capacity policy (rf-w3-09 review W309-R2)
+
+- [x] Decide and implement a capacity policy for the durable terminal-transition payload. Chain:
+      `queueFailure` (`daemon/internal/app/events.go:530-541`) puts `cause.Error()` into
+      `payload["error"]`; `queueTerminalTransitionWithRetry` (`daemon/internal/app/outbox.go:124-168`)
+      retries `state.ErrProviderActionCapacity` forever (`minimumInterval`, log
+      `queue_terminal_transition_failed`); the capacity error comes from
+      `saveJournalWithCapacityGuardLocked` (`daemon/internal/state/state.go:251`) →
+      `validateJournalSaveCapacity` (`daemon/internal/state/provider_action.go:594-606`, 4 MiB check
+      at `:599`) and `saveJournalLocked` (`state.go:237`, size check at `:241`;
+      `maxJournalFileBytes = 4<<20`). rf-w3-09 (2026-11-22, drop-errcheck slice) joined the abandon
+      result into the nine `startGoalAdmission` returns, and the `goal_admission` `queueFailure`
+      call in `daemon/internal/app/app.go` passes that value through unchanged (read from source,
+      not driven): a run whose pre-change
+      payload fit by fewer bytes than the joined tail can now exceed the guard and never persist its
+      terminal state, where base `261e84a4` persisted the same input. Review probe at the state
+      boundary: a 4,194,116-byte journal accepts the transition and a +298-byte tail returns
+      `ErrProviderActionCapacity`; re-verified here: `json.Marshal`'s HTML escaping makes each `<` in
+      an error string cost 5 payload bytes (`json.Marshal(map[string]string{"error": strings.Repeat("<", 1000)})`
+      = 6,012 B vs 1,012 B for `a`), and `APIError.Error()` embeds the Control message up to the 1 MiB
+      read cap (`daemon/internal/control/client.go:22` `defaultMaxResponseBytes = 1 << 20`). Fix
+      direction: either a capacity policy for `payload["error"]` (bounded durable copy with a marker,
+      returned chain keeps the full text) or an explicit degraded outcome for capacity errors instead
+      of the unbounded retry. The sink files are outside the rf-w3-09 owned set (`events.go`,
+      `outbox.go`, `state.go`), which is why that slice recorded this entry instead of changing them;
+      owner: daemon outbox/state.
+
+      CLOSED on branch `wxxb789/task-d897b4275ce3` (2026-12-07) with the bounded-durable-copy
+      policy: `maxDurableErrorBytes` (64 KiB) caps the error text embedded in durable failure
+      payloads, `boundDurableErrorText` truncates on a UTF-8 boundary and appends an explicit
+      `...[truncated N bytes]` marker, and the in-process error keeps its full text. The bound is
+      applied by `queueFailure`, the process-exit failure payload, both native cancel-failure
+      payloads (`commands.go`, `native_run.go`), the native usage recovery terminal, and
+      `nativeTerminalPayload`'s `error`/`sink_error`/`output_error` fields. Worst-case JSON expansion
+      of the bound is 6x (384 KiB escaped), so the payload alone cannot reach the 4 MiB journal
+      guard; `queueTerminalTransitionWithRetry` keeps retrying capacity errors because a journal can
+      drain pending events between attempts. Red->green anchor:
+      `TestQueueFailureBoundsDurableErrorCopyWithinJournalLimit` seeds a 3 MiB pending event, fails
+      a run with a 1 MiB `<`-only error, and requires `LoadJournal` (the 4 MiB read limit),
+      `terminal_pending`/`failed`, and a bounded marker-bearing error copy; with the unbounded
+      payload restored the row returns without a terminal transition at its 10-second context
+      deadline, with the bound it passes. Checks run on the delivered bytes: gofmt clean;
+      `go vet ./...` and `go test ./internal/app/...` pass on windows/amd64.

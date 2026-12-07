@@ -959,7 +959,7 @@ func (process *startupFailureProcess) Start(context.Context, execution.Invocatio
 	return process, nil
 }
 
-func (*startupFailureProcess) WriteInput([]byte) error { return nil }
+func (*startupFailureProcess) WriteInputContext(context.Context, []byte) error { return nil }
 
 func (process *startupFailureProcess) Terminate(context.Context, time.Duration) error {
 	process.terminate.Do(func() { process.terminated <- struct{}{} })
@@ -987,7 +987,7 @@ func (process *cancelReturnedProcess) Start(ctx context.Context, _ execution.Inv
 	return process, nil
 }
 
-func (*cancelReturnedProcess) WriteInput([]byte) error { return nil }
+func (*cancelReturnedProcess) WriteInputContext(context.Context, []byte) error { return nil }
 
 func (process *cancelReturnedProcess) Terminate(context.Context, time.Duration) error {
 	process.terminate.Do(func() { process.terminated <- struct{}{} })

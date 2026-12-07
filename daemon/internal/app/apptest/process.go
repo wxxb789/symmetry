@@ -29,6 +29,10 @@ type Process struct {
 }
 
 func (process *Process) WriteInput(input []byte) error {
+	return process.WriteInputContext(context.Background(), input)
+}
+
+func (process *Process) WriteInputContext(_ context.Context, input []byte) error {
 	process.mu.Lock()
 	process.inputs = append(process.inputs, append([]byte(nil), input...))
 	hook := process.OnWriteInput
