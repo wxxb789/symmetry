@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wxxb789/symmetry/daemon/internal/config"
 	"github.com/wxxb789/symmetry/daemon/internal/execution"
@@ -527,11 +529,44 @@ func (daemon *daemon) queueFailure(ctx context.Context, key state.RunKey, stage 
 		"stage":   stage,
 		"reason":  string(canonicalTaskResultReason(cause, nil, protocol.TaskResultReasonUnknownOutcome)),
 		"summary": "daemon failed during " + stage,
-		"error":   cause.Error(),
+		"error":   durableErrorText(cause),
 	}
 	if err := daemon.queueTerminalTransitionWithRetry(ctx, key, "failed", payload); err != nil {
 		daemon.log.Error("queue_failed_transition_failed", "run_id", key.RunID, "generation", key.Generation, "stage", stage, "error", err)
 	}
+}
+
+// maxDurableErrorBytes bounds each diagnostic string a durable terminal payload
+// may carry. encoding/json expands HTML-significant, control and invalid UTF-8
+// bytes to six bytes each, so one 16 KiB copy stays under 96 KiB escaped and a
+// failure payload with several diagnostic fields stays under half a megabyte.
+// That keeps the payload from being the cause of a capacity rejection; whether
+// a near-full journal can accept any transition remains the state guard's
+// decision. The caller's error keeps its full text.
+const maxDurableErrorBytes = 16 << 10
+
+// durableErrorMarkerReserve leaves room for the truncation marker inside
+// maxDurableErrorBytes; the marker itself is always shorter.
+const durableErrorMarkerReserve = 64
+
+func durableErrorText(err error) string {
+	return boundDurableErrorText(errorText(err))
+}
+
+// boundDurableErrorText truncates text on a UTF-8 boundary and appends an
+// explicit marker naming how many bytes the durable copy omits.
+func boundDurableErrorText(text string) string {
+	if len(text) <= maxDurableErrorBytes {
+		return text
+	}
+	cut := maxDurableErrorBytes - durableErrorMarkerReserve
+	// Walk back at most one rune. A longer walk over a run of invalid
+	// continuation bytes would discard valid prefix text; a split rune costs at
+	// most utf8.UTFMax-1 replacement characters, inside the marker reserve.
+	for walked := 0; walked < utf8.UTFMax-1 && cut > 0 && !utf8.RuneStart(text[cut]); walked++ {
+		cut--
+	}
+	return text[:cut] + fmt.Sprintf("\n...[truncated %d bytes]", len(text)-cut)
 }
 
 type jsonlRecord struct {

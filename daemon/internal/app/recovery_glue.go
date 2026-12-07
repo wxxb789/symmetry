@@ -749,7 +749,7 @@ func (daemon *daemon) queueNativeUsageRecoveryTerminal(ctx context.Context, jour
 		"stage":   "native_goal_usage_recovery",
 		"reason":  string(protocol.TaskResultReasonUnknownOutcome),
 		"summary": "native Goal usage persistence retry budget exhausted",
-		"error":   errorText,
+		"error":   boundDurableErrorText(errorText),
 	}); err != nil {
 		return journal, err
 	}

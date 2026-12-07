@@ -1305,11 +1305,10 @@ defmodule SymmetryControlWeb.ProtocolControllerTest do
 
     machine_id_query = fence |> Map.put("machine_id", machine_id) |> URI.encode_query()
 
-    assert_raise WithClauseError, fn ->
-      conn
-      |> bearer(machine_token)
-      |> get("/api/v1/runs/#{run_id}/context?#{machine_id_query}")
-    end
+    conn
+    |> bearer(machine_token)
+    |> get("/api/v1/runs/#{run_id}/context?#{machine_id_query}")
+    |> assert_error(400, "invalid_request")
   end
 
   test "the dispatch epoch accepts the decimal text a query carries", %{conn: conn} do

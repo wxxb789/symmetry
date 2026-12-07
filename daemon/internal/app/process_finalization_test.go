@@ -130,7 +130,7 @@ type finalizingProcess struct {
 	terminateCalls int
 }
 
-func (*finalizingProcess) WriteInput([]byte) error { return nil }
+func (*finalizingProcess) WriteInputContext(context.Context, []byte) error { return nil }
 
 func (process *finalizingProcess) Terminate(context.Context, time.Duration) error {
 	process.terminateCalls++

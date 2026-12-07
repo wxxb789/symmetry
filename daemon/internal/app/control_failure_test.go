@@ -14,7 +14,7 @@ type failingSupervisoryInputProcess struct {
 	recordingProcess
 }
 
-func (process *failingSupervisoryInputProcess) WriteInput([]byte) error {
+func (process *failingSupervisoryInputProcess) WriteInputContext(context.Context, []byte) error {
 	if process.beforeWrite != nil {
 		process.beforeWrite()
 	}

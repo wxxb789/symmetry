@@ -264,7 +264,7 @@ type leaseRenewalProcess struct {
 	sequence  uint64
 }
 
-func (*leaseRenewalProcess) WriteInput([]byte) error { return nil }
+func (*leaseRenewalProcess) WriteInputContext(context.Context, []byte) error { return nil }
 
 func (*leaseRenewalProcess) Terminate(context.Context, time.Duration) error { return nil }
 

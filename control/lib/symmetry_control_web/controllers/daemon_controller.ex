@@ -436,10 +436,7 @@ defmodule SymmetryControlWeb.DaemonController do
   defp query_fence(conn) do
     query = fetch_query_params(conn).query_params
 
-    # `machine_id` is outside the accepted key set below, so this check never refuses on
-    # its own; kept as-is to preserve the pre-merge error shape (defect: plan CW-7).
     with {:ok, fence} <- fence(query, :query),
-         false <- Map.has_key?(query, "machine_id"),
          true <- MapSet.subset?(MapSet.new(Map.keys(query)), MapSet.new(@fence_keys)) do
       {:ok, fence}
     else

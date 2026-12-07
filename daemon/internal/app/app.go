@@ -122,8 +122,10 @@ type EnrollmentAPI interface {
 }
 
 // Process is the part of a running agent the control loop needs.
+// WriteInputContext must unblock and return once its context is cancelled;
+// writeInputBounded joins the writer on every exit path.
 type Process interface {
-	WriteInput([]byte) error
+	WriteInputContext(context.Context, []byte) error
 	Terminate(context.Context, time.Duration) error
 	Wait() execution.Result
 	ProcessDetails() (int, string)
@@ -1908,7 +1910,7 @@ func (daemon *daemon) waitForRunResultWithContext(ctx context.Context, key state
 				"exit_code": result.ExitCode,
 				"reason":    string(canonicalTaskResultReason(cause, nil, protocol.TaskResultReasonProcessFailure)),
 				"summary":   "agent process exited unsuccessfully",
-				"error":     errorText(cause),
+				"error":     durableErrorText(cause),
 			}); err != nil {
 				daemon.log.Error("queue_failed_transition_failed", "run_id", key.RunID, "generation", key.Generation, "stage", "process_exit", "error", err)
 			}

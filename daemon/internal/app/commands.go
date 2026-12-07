@@ -601,7 +601,7 @@ func (daemon *daemon) handleCommand(ctx context.Context, command protocol.Comman
 				"stage":   "cancel_native",
 				"reason":  string(canonicalTaskResultReason(terminateErr, nil, protocol.TaskResultReasonUnknownOutcome)),
 				"summary": "daemon failed during cancel_native",
-				"error":   terminateErr.Error(),
+				"error":   durableErrorText(terminateErr),
 			}
 			acknowledged := daemon.queueTerminalTransitionAndAcknowledgementWithContext(ctx, key, "failed", payload, command.CommandID, "failed") == nil
 			if acknowledged && nativeTerminalReserved {

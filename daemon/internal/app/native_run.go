@@ -1088,17 +1088,34 @@ func canonicalGoalRunID(value string) bool {
 }
 
 func (daemon *daemon) writeInputBounded(ctx context.Context, active *runningRun, process Process, input []byte) error {
+	writeContext, cancelWrite := context.WithCancel(ctx)
 	result := make(chan error, 1)
 	go func() {
-		result <- process.WriteInput(input)
+		result <- process.WriteInputContext(writeContext, input)
 	}()
+	// The writer goroutine has exactly one owner: this call. Every return joins
+	// it after cancelling the write context, and the runner's WriteInputContext
+	// closes the stdin write end on cancellation, so a pipe-blocked write
+	// unwinds instead of outliving the timeout or the caller's context.
+	join := func(err error) error {
+		cancelWrite()
+		<-result
+		return err
+	}
 	timer := daemon.timer(inputWriteTimeout)
 	defer timer.Stop()
 	select {
 	case err := <-result:
+		cancelWrite()
 		return err
 	case <-ctx.Done():
-		return ctx.Err()
+		cancelWrite()
+		if err := <-result; err != nil {
+			return ctx.Err()
+		}
+		// The caller's cancellation raced a completed write; the bytes were
+		// delivered, so the input must not be reported as failed.
+		return nil
 	case <-timer.Chan():
 		var stopExecution context.CancelCauseFunc
 		var key state.RunKey
@@ -1117,7 +1134,7 @@ func (daemon *daemon) writeInputBounded(ctx context.Context, active *runningRun,
 		if stopExecution != nil {
 			stopExecution(errInputWriteTimeout)
 		}
-		return errInputWriteTimeout
+		return join(errInputWriteTimeout)
 	}
 }
 
@@ -1417,7 +1434,7 @@ func (daemon *daemon) completeNativeRunAfterUsageOwned(ctx context.Context, key 
 				"stage":   "cancel_native",
 				"reason":  string(canonicalTaskResultReason(nativeCancelTerminateErr, nil, protocol.TaskResultReasonUnknownOutcome)),
 				"summary": "native cancellation failed after durable stop",
-				"error":   nativeCancelTerminateErr.Error(),
+				"error":   durableErrorText(nativeCancelTerminateErr),
 			}
 			terminalQueued = daemon.queueTerminalTransitionAndAcknowledgementWithContext(ctx, key, "failed", payload, nativeCancelCommandID, "failed") == nil
 		} else {
@@ -1957,7 +1974,7 @@ func nativeUsageTerminalRecovery(result *harness.TaskResult, admission *protocol
 			"stage":   "cancel_native",
 			"reason":  string(canonicalTaskResultReason(terminateErr, nil, protocol.TaskResultReasonUnknownOutcome)),
 			"summary": "native cancellation failed after durable stop",
-			"error":   terminateErr.Error(),
+			"error":   durableErrorText(terminateErr),
 		}
 		outcome = "failed"
 	default:
