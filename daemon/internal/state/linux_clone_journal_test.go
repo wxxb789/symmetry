@@ -1217,6 +1217,26 @@ func newLinuxCloneJournal(t *testing.T, runID string) (RunJournal, authority.Lin
 	return journal, intent
 }
 
+func linuxCloneCheckoutJournal(t *testing.T, runID string) (RunJournal, authority.LinuxCloneSeedReceipt) {
+	t.Helper()
+	journal, intent := newLinuxCloneJournal(t, runID)
+	seed := authority.LinuxCloneSeedReceipt{
+		Version: authority.LinuxCloneVersion, BaseCommit: intent.BaseCommit,
+		Digest: "sha256:" + strings.Repeat("a", 64), Size: 1024, Device: 7, Inode: 11,
+	}
+	checkout := authority.LinuxCloneCheckoutReceipt{
+		Version: authority.LinuxCloneVersion, RunID: intent.RunID, Generation: intent.Generation,
+		BindingKey: intent.BindingKey, ResourceID: intent.ResourceID, Target: intent.Target, Nonce: intent.Nonce,
+		SeedDigest: seed.Digest, BaseCommit: intent.BaseCommit, TargetDevice: 23, TargetInode: 47,
+	}
+	journal.LinuxCloneIntent = &intent
+	journal.LinuxCloneSeedReceipt = &seed
+	journal.LinuxCloneCheckoutReceipt = &checkout
+	journal.WorkspacePath = intent.Target
+	journal.WorkspaceRecoveryRequired = true
+	return journal, seed
+}
+
 func legacyPromotedLinuxCloneFixture(t *testing.T, runID string, legacyPath bool) (RunJournal, authority.LinuxCloneIntent, authority.LinuxClonePromotionReceipt, authority.LinuxClonePromotionIntent) {
 	t.Helper()
 	journal, intent := newLinuxCloneJournal(t, runID)

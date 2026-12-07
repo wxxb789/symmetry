@@ -851,22 +851,8 @@ func TestLinuxV2AdmissionAllowsLiveFencedAndPhysicallyReleasedOwners(t *testing.
 			store := mustStore(t)
 			target := stoppedTestJournal("admission-released-target-"+terminalState, 1)
 			target.LeaseExpiresAt = time.Now().UTC().Add(time.Hour)
-			foreign, intent := newLinuxCloneJournal(t, "admission-released-retained-"+terminalState)
+			foreign, _ := linuxCloneCheckoutJournal(t, "admission-released-retained-"+terminalState)
 			foreign.LeaseExpiresAt = time.Now().UTC().Add(time.Hour)
-			seed := authority.LinuxCloneSeedReceipt{
-				Version: authority.LinuxCloneVersion, BaseCommit: intent.BaseCommit,
-				Digest: "sha256:" + strings.Repeat("a", 64), Size: 1024, Device: 7, Inode: 11,
-			}
-			checkout := authority.LinuxCloneCheckoutReceipt{
-				Version: authority.LinuxCloneVersion, RunID: intent.RunID, Generation: intent.Generation,
-				BindingKey: intent.BindingKey, ResourceID: intent.ResourceID, Target: intent.Target, Nonce: intent.Nonce,
-				SeedDigest: seed.Digest, BaseCommit: intent.BaseCommit, TargetDevice: 168, TargetInode: 210,
-			}
-			foreign.LinuxCloneIntent = &intent
-			foreign.LinuxCloneSeedReceipt = &seed
-			foreign.LinuxCloneCheckoutReceipt = &checkout
-			foreign.WorkspacePath = intent.Target
-			foreign.WorkspaceRecoveryRequired = true
 			foreign.RetainWorkspace = true
 			encoded, err := json.Marshal(foreign)
 			if err != nil {

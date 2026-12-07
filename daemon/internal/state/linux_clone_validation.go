@@ -275,6 +275,9 @@ func validateLinuxCloneCheckout(journal RunJournal, intent *authority.LinuxClone
 		}
 		return nil
 	}
+	if seed == nil {
+		return errors.New("run journal Linux clone checkout has no seed receipt")
+	}
 	if !linuxCloneCheckoutMatches(*intent, *seed, *checkout) {
 		return errors.New("run journal Linux clone checkout receipt is invalid")
 	}
