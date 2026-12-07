@@ -7,7 +7,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/authority"
 )
 
-func linuxCloneCheckoutJournalWithoutSeed(t *testing.T) RunJournal {
+func linuxCloneCheckoutJournalWithoutSeed(t *testing.T) (RunJournal, authority.LinuxCloneSeedReceipt) {
 	t.Helper()
 	journal, intent := newLinuxCloneJournal(t, "00000000-0000-4000-8000-000000000088")
 	intent.SeedPath = "/var/lib/symmetry/seed.bundle"
@@ -26,20 +26,16 @@ func linuxCloneCheckoutJournalWithoutSeed(t *testing.T) RunJournal {
 	journal.LinuxCloneCheckoutReceipt = &checkout
 	journal.WorkspacePath = intent.Target
 	journal.WorkspaceRecoveryRequired = true
-	return journal
+	return journal, seed
 }
 
 func TestValidateJournalRequiresABoundSeedBeforeACheckout(t *testing.T) {
 	t.Parallel()
-	journal := linuxCloneCheckoutJournalWithoutSeed(t)
+	journal, seed := linuxCloneCheckoutJournalWithoutSeed(t)
 	if err := validateJournal(journal); err == nil || err.Error() != "run journal Linux clone checkout has no seed receipt" {
 		t.Fatalf("validateJournal() error = %v, want the seed requirement for a checkout receipt", err)
 	}
-	intent := journal.LinuxCloneIntent
-	journal.LinuxCloneSeedReceipt = &authority.LinuxCloneSeedReceipt{
-		Version: authority.LinuxCloneVersion, BaseCommit: intent.BaseCommit,
-		Digest: journal.LinuxCloneCheckoutReceipt.SeedDigest, Size: 1024, Device: 7, Inode: 11,
-	}
+	journal.LinuxCloneSeedReceipt = &seed
 	if err := validateJournal(journal); err != nil {
 		t.Fatalf("validateJournal() with the checkout's seed receipt error = %v", err)
 	}
@@ -48,7 +44,7 @@ func TestValidateJournalRequiresABoundSeedBeforeACheckout(t *testing.T) {
 func TestLoadJournalRejectsACheckoutWithoutSeed(t *testing.T) {
 	t.Parallel()
 	store := mustStore(t)
-	journal := linuxCloneCheckoutJournalWithoutSeed(t)
+	journal, _ := linuxCloneCheckoutJournalWithoutSeed(t)
 	encoded, err := serializeRunJournal(journal)
 	if err != nil {
 		t.Fatal(err)

@@ -5963,8 +5963,10 @@ validator-dead-branch items and the decision note above them stay in `docs/TODO.
       receipt is bound, and `TestLoadJournalRejectsACheckoutWithoutSeed` writes the crafted journal
       through `serializeRunJournal` and requires both `LoadJournal` and `ListJournals` to fail closed
       with `invalid run journal`. Red-capable: with the seed guard removed from the delivered bytes,
-      the first row panics (`runtime error: invalid memory address or nil pointer dereference`). The
-      Linux clone fixtures `newLinuxCloneJournal` and `linuxCloneAdmissionInput` moved out of the
+      both rows panic (`runtime error: invalid memory address or nil pointer dereference`) — the
+      first inside the validator, the second inside `LoadJournal`/`ListJournals` before either can
+      return its error. The Linux clone fixtures `newLinuxCloneJournal` and
+      `linuxCloneAdmissionInput` moved out of the
       Linux-tagged test file into `daemon/internal/state/linux_clone_fixtures_test.go` so the new
       rows compile on every platform. Checks run on the delivered bytes: `gofmt -l` clean;
       `go vet ./internal/state/` and `go test ./internal/state/` pass on windows/amd64 and on
