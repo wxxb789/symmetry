@@ -931,21 +931,6 @@ round 1) left two paths open here — the in-process response-loss consumer path
       Fix direction: re-run each argument as a probe before deleting; keep the surrounding
       condition's live operands.
 
-- [ ] Fix the nil-pointer panic in `validateLinuxCloneCheckout`
-      (`daemon/internal/state/linux_clone_validation.go:250`). It dereferences `*seed`
-      (`linuxCloneCheckoutMatches(*intent, *seed, *checkout)`, `linux_clone_validation.go:55`) although
-      `journal.LinuxCloneSeedReceipt` is only tested as `seed != nil && …` earlier in the same
-      validator, so a journal carrying `linux_clone_checkout_receipt` without
-      `linux_clone_seed_receipt` panics instead of failing validation. Verified 2026-11-21 with a
-      temporary probe test on WSL (`PANIC_RECOVERED: runtime error: invalid memory address or nil
-      pointer dereference`; probe removed afterwards). Because `readJournalEntryLocked` wraps
-      `validateJournal`, a hand-crafted journal file can panic a `ListJournals`/`LoadJournal`
-      caller. Fix direction: give the checkout stage its own requirement that a seed receipt exists
-      (with its own first-error string) or make `linuxCloneCheckoutMatches` take pointers; both
-      change a validation verdict, so they need their own regression test and cannot be folded into
-      a move-only slice. Do not "fix" it by reordering existing conditions: that relocates
-      first-error strings.
-
 Decision note: rf-w2-09 left `validateJournalLeaseTerminalAndGrantInvariants`
 (`journal_validation.go:73`) at cyclomatic complexity 25 and `validateJournalKeyScalarsAndProcessDetails`
 (`journal_validation.go:53`) and `validateContainmentScans` (`containment_journal.go:623`) at 24, against the wave's ≤25

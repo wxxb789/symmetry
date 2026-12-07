@@ -5931,3 +5931,41 @@ close and stays in `docs/TODO.md` as the peer-authorization-gate item.
       the peer gate, and is tracked as that item in `docs/TODO.md`.
       Original owner: conductor (`DECISION_NEEDED`); resolved by the owner's `1C = BOTH` ruling and the
       delivery of both carriers.
+
+## Daemon: state validator dead branches, a nil-deref panic and the `validGoalSessionUUID` follow-up (rf-w2-09 survey) — moved 2026-12-07
+
+The panic item moved here closed on branch `fix/linux-clone-checkout-seed-requirement`; the two
+validator-dead-branch items and the decision note above them stay in `docs/TODO.md`.
+
+- [x] Fix the nil-pointer panic in `validateLinuxCloneCheckout`
+      (`daemon/internal/state/linux_clone_validation.go:250`). It dereferences `*seed`
+      (`linuxCloneCheckoutMatches(*intent, *seed, *checkout)`, `linux_clone_validation.go:55`) although
+      `journal.LinuxCloneSeedReceipt` is only tested as `seed != nil && …` earlier in the same
+      validator, so a journal carrying `linux_clone_checkout_receipt` without
+      `linux_clone_seed_receipt` panics instead of failing validation. Verified 2026-11-21 with a
+      temporary probe test on WSL (`PANIC_RECOVERED: runtime error: invalid memory address or nil
+      pointer dereference`; probe removed afterwards). Because `readJournalEntryLocked` wraps
+      `validateJournal`, a hand-crafted journal file can panic a `ListJournals`/`LoadJournal`
+      caller. Fix direction: give the checkout stage its own requirement that a seed receipt exists
+      (with its own first-error string) or make `linuxCloneCheckoutMatches` take pointers; both
+      change a validation verdict, so they need their own regression test and cannot be folded into
+      a move-only slice. Do not "fix" it by reordering existing conditions: that relocates
+      first-error strings.
+
+      CLOSED on branch `fix/linux-clone-checkout-seed-requirement`: the checkout stage now requires
+      a bound seed receipt before `linuxCloneCheckoutMatches` and returns the new first-error string
+      `run journal Linux clone checkout has no seed receipt` for the exact shape that panicked; no
+      other verdict or first-error string moves, because the branch is entered only when
+      `linux_clone_checkout_receipt` is present and `linux_clone_seed_receipt` is absent. Both
+      regression rows live in `daemon/internal/state/linux_clone_validation_test.go`, which is
+      build-tag-free because the validator itself is: `TestValidateJournalRequiresABoundSeedBeforeACheckout`
+      asserts the new string and then the unchanged verdict for the same journal once its seed
+      receipt is bound, and `TestLoadJournalRejectsACheckoutWithoutSeed` writes the crafted journal
+      through `serializeRunJournal` and requires both `LoadJournal` and `ListJournals` to fail closed
+      with `invalid run journal`. Red-capable: with the seed guard removed from the delivered bytes,
+      the first row panics (`runtime error: invalid memory address or nil pointer dereference`). The
+      Linux clone fixtures `newLinuxCloneJournal` and `linuxCloneAdmissionInput` moved out of the
+      Linux-tagged test file into `daemon/internal/state/linux_clone_fixtures_test.go` so the new
+      rows compile on every platform. Checks run on the delivered bytes: `gofmt -l` clean;
+      `go vet ./internal/state/` and `go test ./internal/state/` pass on windows/amd64 and on
+      Ubuntu-24.04 (WSL, Go 1.27.0); the two new rows pass on both platforms.
