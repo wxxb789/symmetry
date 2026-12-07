@@ -1466,7 +1466,7 @@ is fixed here; each bullet names what a follow-up has to re-derive.
       so the fix is a strictness restore, not an incident: add `uniqueItems` where it can express the
       rule, or a semantic clause on the Elixir side. Owner: contracts strictness (A6).
 
-## Observed flakes, cause unknown: two observations (2026-11-22 CI runs and PR #220 review)
+## Observed flakes, cause unknown: three observations (2026-11-22 CI runs, PR #220 review and PR #348 CI)
 
 - [ ] `TestLinuxOwnerAnchorWire*` — the five tests
       `TestLinuxOwnerAnchorWireShapeRejectsWrongDescriptorCounts`, `TestLinuxOwnerAnchorWireCloneCleanupDescriptorGate`,
@@ -1528,6 +1528,21 @@ is fixed here; each bullet names what a follow-up has to re-derive.
       the untested variable — and, on a reproduction, capture the assertion text and whether the failure is
       the bounded wait or a recorded-request mismatch. The subset's file list is not recoverable from the
       repository (PR #220's plan records shuffle runs over the full 21-file suite at seed `20261122`).
+
+- [ ] `frontend/src/features/goals/goal-attention.test.tsx`, the `coverage-frontend` job: failed once
+      in hosted run `47808989859` attempt 1, on PR #348 head `862adaab` — whose range changes only
+      `daemon/internal/state` test/production files and docs — with all 27 test files and all 633
+      tests passing. The job failed on one unhandled rejection reported as
+      `ReferenceError: window is not defined`, whose stack is `resolveUpdatePriority` →
+      `requestUpdateLane` → `dispatchSetState` (react-dom 19.3.1 under `.pnpm`),
+      `Object.onError` at `frontend/src/features/goals/detail.tsx:236` (`setNotice(null)`) raised from
+      `Mutation.execute` (`@tanstack/query-core@5.107.1`), attributed by vitest to that test file.
+      The coverage summary still printed (91.65% statements, 94.55% lines) before
+      `ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL`. A rerun of the same job on the same head passed, so the
+      observation is load- or teardown-timed, not deterministic. Cause unknown. Next diagnostic step:
+      repeat the suite under CPU load and capture whether the mutation's `onError` runs after the
+      jsdom teardown that removes `window`; the stack names a react-dom update-priority read, not an
+      assertion, so the case's own bounded wait is not implicated.
 
 ## Goals state-set duplication after the rf-w4-07 facade split (2026-11-22)
 
