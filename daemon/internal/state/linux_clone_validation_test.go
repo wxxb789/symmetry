@@ -11,21 +11,8 @@ import (
 
 func linuxCloneCheckoutJournalWithoutSeed(t *testing.T) (RunJournal, authority.LinuxCloneSeedReceipt) {
 	t.Helper()
-	journal, intent := newLinuxCloneJournal(t, "00000000-0000-4000-8000-000000000088")
-	seed := authority.LinuxCloneSeedReceipt{
-		Version: authority.LinuxCloneVersion, BaseCommit: intent.BaseCommit,
-		Digest: "sha256:" + strings.Repeat("a", 64), Size: 1024, Device: 7, Inode: 11,
-	}
-	checkout := authority.LinuxCloneCheckoutReceipt{
-		Version: authority.LinuxCloneVersion, RunID: intent.RunID, Generation: intent.Generation,
-		BindingKey: intent.BindingKey, ResourceID: intent.ResourceID, Target: intent.Target,
-		Nonce: intent.Nonce, SeedDigest: seed.Digest, BaseCommit: intent.BaseCommit,
-		TargetDevice: 23, TargetInode: 47,
-	}
-	journal.LinuxCloneIntent = &intent
-	journal.LinuxCloneCheckoutReceipt = &checkout
-	journal.WorkspacePath = intent.Target
-	journal.WorkspaceRecoveryRequired = true
+	journal, seed := linuxCloneCheckoutJournal(t, "00000000-0000-4000-8000-000000000088")
+	journal.LinuxCloneSeedReceipt = nil
 	return journal, seed
 }
 
