@@ -5957,17 +5957,16 @@ validator-dead-branch items and the decision note above them stay in `docs/TODO.
       `run journal Linux clone checkout has no seed receipt` for the exact shape that panicked; no
       other verdict or first-error string moves, because the branch is entered only when
       `linux_clone_checkout_receipt` is present and `linux_clone_seed_receipt` is absent. Both
-      regression rows live in `daemon/internal/state/linux_clone_validation_test.go`, which is
-      build-tag-free because the validator itself is: `TestValidateJournalRequiresABoundSeedBeforeACheckout`
+      regression rows live in `daemon/internal/state/linux_clone_validation_test.go` (Linux-tagged,
+      because their admission and clone fixtures live in the Linux-tagged test file; copying them
+      into a cross-platform file duplicated the admission fixture and was refused by the repository's
+      changed-line clone gate): `TestValidateJournalRequiresABoundSeedBeforeACheckout`
       asserts the new string and then the unchanged verdict for the same journal once its seed
       receipt is bound, and `TestLoadJournalRejectsACheckoutWithoutSeed` writes the crafted journal
       through `serializeRunJournal` and requires both `LoadJournal` and `ListJournals` to fail closed
       with `invalid run journal`. Red-capable: with the seed guard removed from the delivered bytes,
       both rows panic (`runtime error: invalid memory address or nil pointer dereference`) — the
       first inside the validator, the second inside `LoadJournal`/`ListJournals` before either can
-      return its error. The Linux clone fixtures `newLinuxCloneJournal` and
-      `linuxCloneAdmissionInput` moved out of the
-      Linux-tagged test file into `daemon/internal/state/linux_clone_fixtures_test.go` so the new
-      rows compile on every platform. Checks run on the delivered bytes: `gofmt -l` clean;
-      `go vet ./internal/state/` and `go test ./internal/state/` pass on windows/amd64 and on
-      Ubuntu-24.04 (WSL, Go 1.27.0); the two new rows pass on both platforms.
+      return its error. Checks run on the delivered bytes: `gofmt -l` clean; `go vet ./...` on
+      windows/amd64; `go vet ./internal/state/` and `go test ./internal/state/` pass on
+      Ubuntu-24.04 (WSL, Go 1.27.0), which executes both rows; Linux CI is the hosted oracle.

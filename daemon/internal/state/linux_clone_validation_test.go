@@ -1,3 +1,5 @@
+//go:build linux
+
 package state
 
 import (
@@ -10,8 +12,6 @@ import (
 func linuxCloneCheckoutJournalWithoutSeed(t *testing.T) (RunJournal, authority.LinuxCloneSeedReceipt) {
 	t.Helper()
 	journal, intent := newLinuxCloneJournal(t, "00000000-0000-4000-8000-000000000088")
-	intent.SeedPath = "/var/lib/symmetry/seed.bundle"
-	intent.Target = "/var/lib/symmetry/clone-target"
 	seed := authority.LinuxCloneSeedReceipt{
 		Version: authority.LinuxCloneVersion, BaseCommit: intent.BaseCommit,
 		Digest: "sha256:" + strings.Repeat("a", 64), Size: 1024, Device: 7, Inode: 11,
