@@ -15,11 +15,19 @@ func TestProcessDefaultsAnswerTheMajorityBehaviour(t *testing.T) {
 
 	t.Run("WriteInput", func(t *testing.T) {
 		process := &Process{}
-		if err := process.WriteInput([]byte("input-1")); err != nil {
-			t.Fatalf("WriteInput() error = %v", err)
+		if err := process.WriteInputContext(ctx, []byte("input-1")); err != nil {
+			t.Fatalf("WriteInputContext() error = %v", err)
 		}
 		if got := process.Inputs(); len(got) != 1 || string(got[0]) != "input-1" {
 			t.Fatalf("Inputs() = %#v, want one recorded input %q", got, "input-1")
+		}
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := process.WriteInputContext(cancelled, []byte("input-2")); !errors.Is(err, context.Canceled) {
+			t.Fatalf("WriteInputContext() after cancellation error = %v, want context.Canceled", err)
+		}
+		if got := process.Inputs(); len(got) != 1 {
+			t.Fatalf("Inputs() = %#v after a cancelled write, want the one earlier entry", got)
 		}
 	})
 
@@ -79,14 +87,32 @@ func TestProcessHooksReplaceMethods(t *testing.T) {
 			received = input
 			return sentinel
 		}
-		if err := process.WriteInput([]byte("hook-input")); !errors.Is(err, sentinel) {
-			t.Fatalf("WriteInput() error = %v, want the hook sentinel", err)
+		if err := process.WriteInputContext(ctx, []byte("hook-input")); !errors.Is(err, sentinel) {
+			t.Fatalf("WriteInputContext() error = %v, want the hook sentinel", err)
 		}
 		if string(received) != "hook-input" {
 			t.Fatalf("OnWriteInput received %q, want %q", received, "hook-input")
 		}
 		if got := process.Inputs(); len(got) != 1 || string(got[0]) != "hook-input" {
 			t.Fatalf("Inputs() = %#v after a replaced WriteInput, want the recorded input", got)
+		}
+	})
+
+	t.Run("WriteInputContext", func(t *testing.T) {
+		process := &Process{}
+		var receivedContext context.Context
+		process.OnWriteInputContext = func(hookContext context.Context, input []byte) error {
+			receivedContext = hookContext
+			if string(input) != "context-hook-input" {
+				t.Fatalf("OnWriteInputContext input = %q", input)
+			}
+			return sentinel
+		}
+		if err := process.WriteInputContext(ctx, []byte("context-hook-input")); !errors.Is(err, sentinel) {
+			t.Fatalf("WriteInputContext() error = %v, want the hook sentinel", err)
+		}
+		if receivedContext != ctx {
+			t.Fatal("WriteInputContext() did not forward the context to the hook")
 		}
 	})
 
@@ -141,8 +167,8 @@ func TestProcessRecordingAccessorsReturnDetachedCopies(t *testing.T) {
 	t.Run("Inputs", func(t *testing.T) {
 		process := &Process{}
 		input := []byte("input-1")
-		if err := process.WriteInput(input); err != nil {
-			t.Fatalf("WriteInput() error = %v", err)
+		if err := process.WriteInputContext(ctx, input); err != nil {
+			t.Fatalf("WriteInputContext() error = %v", err)
 		}
 		input[0] = 'X'
 		inputs := process.Inputs()

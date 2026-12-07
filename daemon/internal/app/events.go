@@ -536,12 +536,14 @@ func (daemon *daemon) queueFailure(ctx context.Context, key state.RunKey, stage 
 	}
 }
 
-// maxDurableErrorBytes bounds the error copy a durable terminal payload may
-// carry. encoding/json expands HTML-significant, control and invalid UTF-8
-// bytes to six bytes each, so a 64 KiB copy stays under 384 KiB escaped --
-// far inside the 4 MiB run-journal limit even when the journal already holds
-// pending events. The caller's error keeps its full text.
-const maxDurableErrorBytes = 64 << 10
+// maxDurableErrorBytes bounds each diagnostic string a durable terminal payload
+// may carry. encoding/json expands HTML-significant, control and invalid UTF-8
+// bytes to six bytes each, so one 16 KiB copy stays under 96 KiB escaped and a
+// failure payload with several diagnostic fields stays under half a megabyte.
+// That keeps the payload from being the cause of a capacity rejection; whether
+// a near-full journal can accept any transition remains the state guard's
+// decision. The caller's error keeps its full text.
+const maxDurableErrorBytes = 16 << 10
 
 // durableErrorMarkerReserve leaves room for the truncation marker inside
 // maxDurableErrorBytes; the marker itself is always shorter.
@@ -558,7 +560,10 @@ func boundDurableErrorText(text string) string {
 		return text
 	}
 	cut := maxDurableErrorBytes - durableErrorMarkerReserve
-	for cut > 0 && !utf8.RuneStart(text[cut]) {
+	// Walk back at most one rune. A longer walk over a run of invalid
+	// continuation bytes would discard valid prefix text; a split rune costs at
+	// most utf8.UTFMax-1 replacement characters, inside the marker reserve.
+	for walked := 0; walked < utf8.UTFMax-1 && cut > 0 && !utf8.RuneStart(text[cut]); walked++ {
 		cut--
 	}
 	return text[:cut] + fmt.Sprintf("\n...[truncated %d bytes]", len(text)-cut)

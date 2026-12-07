@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/wxxb789/symmetry/daemon/internal/execution"
+	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/protocol"
 )
 
@@ -75,5 +77,64 @@ func TestQueueFailureBoundsDurableErrorCopyWithinJournalLimit(t *testing.T) {
 	}
 	if payload["stage"] != "terminal_capacity" || payload["summary"] != "daemon failed during terminal_capacity" {
 		t.Fatalf("terminal payload markers = %#v", payload)
+	}
+}
+
+func TestBoundDurableErrorTextKeepsThePrefixAcrossUnusualBytes(t *testing.T) {
+	multibyte := strings.Repeat("a", maxDurableErrorBytes-65) + strings.Repeat("€", 40)
+	got := boundDurableErrorText(multibyte)
+	if !utf8.ValidString(got) {
+		t.Fatal("boundDurableErrorText() split a multibyte rune")
+	}
+	if len(got) > maxDurableErrorBytes || !strings.Contains(got, "...[truncated ") {
+		t.Fatalf("boundDurableErrorText(multibyte) length = %d, marker missing or over budget", len(got))
+	}
+
+	// An invalid continuation-byte run must not send the walk-back across the
+	// whole prefix; at most one rune is given up.
+	invalid := strings.Repeat("a", maxDurableErrorBytes-4096) + strings.Repeat("\x80", 8192)
+	got = boundDurableErrorText(invalid)
+	if len(got) > maxDurableErrorBytes {
+		t.Fatalf("boundDurableErrorText(invalid) length = %d, want at most %d", len(got), maxDurableErrorBytes)
+	}
+	if len(got) < maxDurableErrorBytes-200 {
+		t.Fatalf("boundDurableErrorText(invalid) collapsed the valid prefix to %d bytes", len(got))
+	}
+}
+
+func TestNativeTerminalPayloadBoundsEveryDiagnosticField(t *testing.T) {
+	large := strings.Repeat("<", 1<<20)
+	stateName, payload := nativeTerminalPayload(harness.TaskResult{
+		Summary:  large,
+		Semantic: &protocol.TaskResult{},
+		Process: execution.Result{
+			SinkError:   errors.New(large),
+			OutputError: errors.New(strings.Repeat("&", 1<<20)),
+		},
+	}, nil, nil, nil)
+	if stateName != "failed" {
+		t.Fatalf("nativeTerminalPayload() state = %q, want failed", stateName)
+	}
+	if _, present := payload["task_result"]; present {
+		t.Fatal("invalid task_result was embedded in the durable payload")
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal native terminal payload: %v", err)
+	}
+	if len(encoded) > 512<<10 {
+		t.Fatalf("native terminal payload = %d bytes, want at most %d", len(encoded), 512<<10)
+	}
+	for _, key := range []string{"summary", "sink_error", "output_error", "error"} {
+		value, ok := payload[key].(string)
+		if !ok {
+			t.Fatalf("native terminal payload %q = %#v, want a string", key, payload[key])
+		}
+		if len(value) > maxDurableErrorBytes {
+			t.Fatalf("native terminal payload %q = %d bytes, want at most %d", key, len(value), maxDurableErrorBytes)
+		}
+		if !strings.Contains(value, "...[truncated ") {
+			t.Fatalf("native terminal payload %q has no truncation marker", key)
+		}
 	}
 }

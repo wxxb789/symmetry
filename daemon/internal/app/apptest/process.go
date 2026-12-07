@@ -18,6 +18,7 @@ type Process struct {
 	Result                execution.Result
 	KeepPIDAfterTerminate bool
 	OnWriteInput          func([]byte) error
+	OnWriteInputContext   func(context.Context, []byte) error
 	OnTerminate           func(context.Context, time.Duration) error
 	OnWait                func() execution.Result
 	OnProcessDetails      func() (int, string)
@@ -28,15 +29,18 @@ type Process struct {
 	terminated   bool
 }
 
-func (process *Process) WriteInput(input []byte) error {
-	return process.WriteInputContext(context.Background(), input)
-}
-
-func (process *Process) WriteInputContext(_ context.Context, input []byte) error {
+func (process *Process) WriteInputContext(ctx context.Context, input []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	process.mu.Lock()
 	process.inputs = append(process.inputs, append([]byte(nil), input...))
+	contextHook := process.OnWriteInputContext
 	hook := process.OnWriteInput
 	process.mu.Unlock()
+	if contextHook != nil {
+		return contextHook(ctx, input)
+	}
 	if hook != nil {
 		return hook(input)
 	}

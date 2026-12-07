@@ -2058,9 +2058,10 @@ func TestBoundedInputWriteJoinsBlockedWriterAfterTimeout(t *testing.T) {
 	verifyNoLeakedGoroutines(t)
 	store, key := claimedStore(t)
 	defer store.Close()
-	// The writer blocks until its context is cancelled: Terminate would close
-	// process.release, so releasing it here would hide a stranded goroutine.
-	process := newInputTimeoutProcess()
+	process := newHeldReturnInputProcess()
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(process.release) }) }
+	defer release()
 	active := &runningRun{process: process}
 	timer := &manualDeadlineTimer{channel: make(chan time.Time, 1), delay: inputWriteTimeout}
 	daemon := &daemon{
@@ -2073,13 +2074,49 @@ func TestBoundedInputWriteJoinsBlockedWriterAfterTimeout(t *testing.T) {
 	go func() { done <- daemon.writeInputBounded(context.Background(), active, process, []byte("input")) }()
 	<-process.entered
 	timer.channel <- time.Now()
+	<-process.cancelled
+	// The writer holds its return until the test releases it, so a joined call
+	// cannot have returned yet.
+	select {
+	case err := <-done:
+		t.Fatalf("writeInputBounded() returned before its writer exited: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
 	if err := <-done; !errors.Is(err, errInputWriteTimeout) {
 		t.Fatalf("writeInputBounded() error = %v, want timeout", err)
 	}
+}
+
+func TestBoundedInputWriteJoinsBlockedWriterAfterContextCancellation(t *testing.T) {
+	verifyNoLeakedGoroutines(t)
+	store, key := claimedStore(t)
+	defer store.Close()
+	process := newHeldReturnInputProcess()
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(process.release) }) }
+	defer release()
+	active := &runningRun{process: process}
+	daemon := &daemon{
+		store:   store,
+		log:     slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		options: options{newTimer: blockedTimerFactory},
+		running: map[state.RunKey]*runningRun{key: active},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- daemon.writeInputBounded(ctx, active, process, []byte("input")) }()
+	<-process.entered
+	cancel()
+	<-process.cancelled
 	select {
-	case <-process.release:
-		t.Fatal("writer returned because the process released it, not because the write was cancelled")
-	default:
+	case err := <-done:
+		t.Fatalf("writeInputBounded() returned before its writer exited: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("writeInputBounded() error = %v, want context.Canceled", err)
 	}
 }
 
@@ -7692,6 +7729,30 @@ func (process *inputTimeoutProcess) Wait() execution.Result {
 
 func (*inputTimeoutProcess) ProcessDetails() (int, string) { return 46, "test:46" }
 
+// heldReturnInputProcess blocks inside WriteInputContext until the test
+// releases it, so a joined caller cannot return before that release.
+type heldReturnInputProcess struct {
+	entered   chan struct{}
+	cancelled chan struct{}
+	release   chan struct{}
+}
+
+func newHeldReturnInputProcess() *heldReturnInputProcess {
+	return &heldReturnInputProcess{entered: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (process *heldReturnInputProcess) WriteInputContext(ctx context.Context, _ []byte) error {
+	close(process.entered)
+	<-ctx.Done()
+	close(process.cancelled)
+	<-process.release
+	return ctx.Err()
+}
+
+func (*heldReturnInputProcess) Terminate(context.Context, time.Duration) error { return nil }
+func (*heldReturnInputProcess) Wait() execution.Result                         { return execution.Result{} }
+func (*heldReturnInputProcess) ProcessDetails() (int, string)                  { return 47, "test:47" }
+
 func (process *blockingInputProcess) WriteInputContext(ctx context.Context, _ []byte) error {
 	process.writes++
 	process.entered <- struct{}{}
@@ -9465,7 +9526,7 @@ type unsupportedCompletionProcess struct {
 type typedNilProcess struct{}
 
 func (*typedNilProcess) WriteInputContext(context.Context, []byte) error {
-	panic("unexpected WriteInput")
+	panic("unexpected WriteInputContext")
 }
 func (*typedNilProcess) Terminate(context.Context, time.Duration) error {
 	panic("unexpected Terminate")

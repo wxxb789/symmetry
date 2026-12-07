@@ -1089,7 +1089,6 @@ func canonicalGoalRunID(value string) bool {
 
 func (daemon *daemon) writeInputBounded(ctx context.Context, active *runningRun, process Process, input []byte) error {
 	writeContext, cancelWrite := context.WithCancel(ctx)
-	defer cancelWrite()
 	result := make(chan error, 1)
 	go func() {
 		result <- process.WriteInputContext(writeContext, input)
@@ -1107,9 +1106,16 @@ func (daemon *daemon) writeInputBounded(ctx context.Context, active *runningRun,
 	defer timer.Stop()
 	select {
 	case err := <-result:
+		cancelWrite()
 		return err
 	case <-ctx.Done():
-		return join(ctx.Err())
+		cancelWrite()
+		if err := <-result; err != nil {
+			return ctx.Err()
+		}
+		// The caller's cancellation raced a completed write; the bytes were
+		// delivered, so the input must not be reported as failed.
+		return nil
 	case <-timer.Chan():
 		var stopExecution context.CancelCauseFunc
 		var key state.RunKey

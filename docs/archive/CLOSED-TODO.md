@@ -6020,12 +6020,13 @@ validator-dead-branch items and the decision note above them stay in `docs/TODO.
       `writeInputBounded` runs the write under a cancelable child context, cancels it on both the
       caller-context and timeout arms, and joins the single writer goroutine before returning. The
       runner's `WriteInputContext` closes the stdin write end on cancellation, so a pipe-blocked
-      write unwinds instead of outliving the call. Red->green anchor:
-      `TestBoundedInputWriteJoinsBlockedWriterAfterTimeout` pairs `verifyNoLeakedGoroutines` with a
-      writer that blocks until its context is cancelled; with the cancel/join removed, goleak
-      reports the parked `WriteInputContext` goroutine, with the fix the row passes. Checks run on
-      the delivered bytes: gofmt clean; `go vet ./...` and `go test ./internal/app/...` pass on
-      windows/amd64.
+      write unwinds instead of outliving the call. Red->green anchors:
+      `TestBoundedInputWriteJoinsBlockedWriterAfterTimeout` and
+      `TestBoundedInputWriteJoinsBlockedWriterAfterContextCancellation` pair
+      `verifyNoLeakedGoroutines` with a writer that holds its return until the test releases it, so
+      a caller that returned before the release fails deterministically; with cancel/join removed,
+      the writer goroutine is parked and goleak reports it. Checks run on the delivered bytes:
+      gofmt clean; `go vet ./...` and `go test ./internal/app/...` pass on windows/amd64.
 
 ## Daemon: the durable terminal-transition payload has no capacity policy (rf-w3-09 review W309-R2)
 
@@ -6055,18 +6056,24 @@ validator-dead-branch items and the decision note above them stay in `docs/TODO.
       owner: daemon outbox/state.
 
       CLOSED on branch `wxxb789/task-d897b4275ce3` (2026-12-07) with the bounded-durable-copy
-      policy: `maxDurableErrorBytes` (64 KiB) caps the error text embedded in durable failure
-      payloads, `boundDurableErrorText` truncates on a UTF-8 boundary and appends an explicit
-      `...[truncated N bytes]` marker, and the in-process error keeps its full text. The bound is
-      applied by `queueFailure`, the process-exit failure payload, both native cancel-failure
-      payloads (`commands.go`, `native_run.go`), the native usage recovery terminal, and
-      `nativeTerminalPayload`'s `error`/`sink_error`/`output_error` fields. Worst-case JSON expansion
-      of the bound is 6x (384 KiB escaped), so the payload alone cannot reach the 4 MiB journal
-      guard; `queueTerminalTransitionWithRetry` keeps retrying capacity errors because a journal can
-      drain pending events between attempts. Red->green anchor:
+      policy: `maxDurableErrorBytes` (16 KiB) caps each diagnostic string embedded in a durable
+      failure payload, `boundDurableErrorText` truncates on a UTF-8 boundary (giving up at most one
+      rune) and appends an explicit `...[truncated N bytes]` marker, and the in-process error keeps
+      its full text. The bound is applied by `queueFailure`, the process-exit failure payload, both
+      native cancel-failure payloads (`commands.go`, `native_run.go`), the native usage recovery
+      terminal, and `nativeTerminalPayload`'s `summary`/`error`/`sink_error`/`output_error` fields;
+      `nativeTerminalPayload` embeds `task_result` only after `TaskResult.Validate` accepts it, so an
+      invalid or oversized semantic result cannot be stored verbatim. Worst-case JSON expansion is
+      6x (96 KiB per field, under 384 KiB for one failure payload), so diagnostic text can no longer
+      make the payload itself unbounded; a journal already near its 4 MiB admission limit still
+      decides whether any transition fits, and `queueTerminalTransitionWithRetry` keeps retrying
+      capacity errors because pending events can drain between attempts. Red->green anchors:
       `TestQueueFailureBoundsDurableErrorCopyWithinJournalLimit` seeds a 3 MiB pending event, fails
       a run with a 1 MiB `<`-only error, and requires `LoadJournal` (the 4 MiB read limit),
       `terminal_pending`/`failed`, and a bounded marker-bearing error copy; with the unbounded
       payload restored the row returns without a terminal transition at its 10-second context
-      deadline, with the bound it passes. Checks run on the delivered bytes: gofmt clean;
-      `go vet ./...` and `go test ./internal/app/...` pass on windows/amd64.
+      deadline, with the bound it passes. `TestBoundDurableErrorTextKeepsThePrefixAcrossUnusualBytes`
+      pins the UTF-8/invalid-byte truncation, and
+      `TestNativeTerminalPayloadBoundsEveryDiagnosticField` pins the native payload fields and the
+      rejected-task_result omission. Checks run on the delivered bytes: gofmt clean; `go vet ./...`
+      and `go test ./internal/app/...` pass on windows/amd64.
