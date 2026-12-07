@@ -5952,7 +5952,7 @@ validator-dead-branch items and the decision note above them stay in `docs/TODO.
       a move-only slice. Do not "fix" it by reordering existing conditions: that relocates
       first-error strings.
 
-      CLOSED on branch `fix/linux-clone-checkout-seed-requirement`: the checkout stage now requires
+      CLOSED on branch `fix/linux-clone-checkout-seed-requirement`, PR #348: the checkout stage now requires
       a bound seed receipt before `linuxCloneCheckoutMatches` and returns the new first-error string
       `run journal Linux clone checkout has no seed receipt` for the exact shape that panicked; no
       other verdict or first-error string moves, because the branch is entered only when
