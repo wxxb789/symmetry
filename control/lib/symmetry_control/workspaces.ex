@@ -8,19 +8,16 @@ defmodule SymmetryControl.Workspaces do
 
   import Ecto.Query
 
-  alias SymmetryControl.Integrations.ChangeAction
-  alias SymmetryControl.Integrations.Connection
   alias SymmetryControl.Orchestration
-  alias SymmetryControl.Orchestration.Notifier
-  alias SymmetryControl.Orchestration.Runtime
-  alias SymmetryControl.Orchestration.Scheduler
   alias SymmetryControl.Orchestration.Task
   alias SymmetryControl.Repo
   alias SymmetryControl.Schemas.VersionedChangeset
+  alias SymmetryControl.Workspaces.Execution
   alias SymmetryControl.Workspaces.Project
   alias SymmetryControl.Workspaces.ProjectResource
+  alias SymmetryControl.Workspaces.Resources
+  alias SymmetryControl.Workspaces.Support
   alias SymmetryControl.Workspaces.WorkItem
-  alias SymmetryControl.Workspaces.WorkItemEligibility
 
   @active_execution_states [
     "queued",
@@ -56,113 +53,44 @@ defmodule SymmetryControl.Workspaces do
           {:ok, Project.t()}
           | {:error, :not_found | :invalid_request | :stale | Ecto.Changeset.t()}
   def update_project(project_id, attrs) when is_map(attrs) do
-    if valid_uuid?(project_id) do
-      fn ->
-        project = lock_project(project_id)
+    Support.run_uuid_transaction(project_id, fn ->
+      project = Support.lock_project(project_id)
 
-        with {:ok, attrs} <- expect_version(project, attrs),
-             :ok <- project_mutation_allowed(project, attrs),
-             changeset = Project.update_changeset(project, attrs),
-             :ok <- project_archive_allowed(project, changeset) do
-          changeset |> VersionedChangeset.update_with_stale_error() |> unwrap_or_rollback()
-        else
-          {:error, reason} -> Repo.rollback(reason)
-        end
+      with {:ok, attrs} <- Support.expect_version(project, attrs),
+           :ok <- project_mutation_allowed(project, attrs),
+           changeset = Project.update_changeset(project, attrs),
+           :ok <- project_archive_allowed(project, changeset) do
+        Support.update_versioned_or_rollback(changeset)
+      else
+        {:error, reason} -> Repo.rollback(reason)
       end
-      |> Repo.transaction()
-      |> unwrap_transaction()
-    else
-      {:error, :not_found}
-    end
+    end)
   end
 
   @spec create_resource(Ecto.UUID.t(), map()) ::
           {:ok, ProjectResource.t()} | {:error, :not_found | Ecto.Changeset.t()}
-  def create_resource(project_id, attrs) when is_map(attrs) do
-    if valid_uuid?(project_id) do
-      fn ->
-        project = lock_project(project_id)
-        project |> ensure_active_project() |> require_ok!()
-        attrs = attrs |> prepare_resource_attrs() |> unwrap_or_rollback()
-
-        project
-        |> Ecto.build_assoc(:resources)
-        |> ProjectResource.changeset(attrs)
-        |> validate_registered_reference()
-        |> Repo.insert()
-        |> unwrap_or_rollback()
-      end
-      |> Repo.transaction()
-      |> unwrap_transaction()
-    else
-      {:error, :not_found}
-    end
-  end
+  defdelegate create_resource(project_id, attrs), to: Resources
 
   @spec update_resource(Ecto.UUID.t(), map()) ::
           {:ok, ProjectResource.t()} | {:error, :not_found | Ecto.Changeset.t()}
-  def update_resource(resource_id, attrs) when is_map(attrs) do
-    if valid_uuid?(resource_id) do
-      fn ->
-        resource = lock_resource_with_project(resource_id)
-        resource.project |> ensure_active_project() |> require_ok!()
-
-        with {:ok, attrs} <- expect_version(resource, attrs),
-             {:ok, attrs} <- prepare_resource_attrs(attrs, resource),
-             changeset =
-               resource
-               |> ProjectResource.update_changeset(Map.drop(attrs, [:project_id, "project_id"]))
-               |> validate_registered_reference(),
-             :ok <- resource_identity_change_allowed(resource, changeset) do
-          changeset |> VersionedChangeset.update_with_stale_error() |> unwrap_or_rollback()
-        else
-          {:error, reason} -> Repo.rollback(reason)
-        end
-      end
-      |> Repo.transaction()
-      |> unwrap_transaction()
-    else
-      {:error, :not_found}
-    end
-  end
+  defdelegate update_resource(resource_id, attrs), to: Resources
 
   @spec delete_resource(Ecto.UUID.t(), pos_integer()) ::
           {:ok, ProjectResource.t()} | {:error, :not_found | :invalid_request | :stale}
-  def delete_resource(resource_id, expected_version) do
-    if valid_uuid?(resource_id) do
-      fn ->
-        resource = lock_resource_with_project(resource_id)
-
-        with :ok <- ensure_active_project(resource.project),
-             :ok <- ensure_resource_unreferenced(resource),
-             :ok <- VersionedChangeset.matches_version(resource, expected_version) do
-          resource
-          |> ProjectResource.delete_changeset()
-          |> VersionedChangeset.delete_with_stale_error()
-          |> unwrap_or_rollback()
-        else
-          {:error, reason} -> Repo.rollback(reason)
-        end
-      end
-      |> Repo.transaction()
-      |> unwrap_transaction()
-    else
-      {:error, :not_found}
-    end
-  end
+  defdelegate delete_resource(resource_id, expected_version), to: Resources
 
   @spec create_work_item(Ecto.UUID.t(), map()) ::
           {:ok, WorkItem.t()}
           | {:replayed, WorkItem.t()}
           | {:error, :not_found | :invalid_request | Ecto.Changeset.t()}
   def create_work_item(project_id, attrs) when is_map(attrs) do
-    with true <- valid_uuid?(project_id),
+    with true <- Support.valid_uuid?(project_id),
          {:ok, creation_id} <- work_item_creation_id(attrs) do
       # The project row is locked FOR UPDATE, which serializes same-project creates, so the
       # identity lookup below cannot race another create carrying the same identity.
       fn ->
-        project = lock_project(project_id)
-        project |> ensure_active_project() |> require_ok!()
+        project = Support.lock_project(project_id)
+        project |> Support.ensure_active_project() |> Support.require_ok!()
 
         case find_work_item_by_creation_id(project.id, creation_id) do
           {:replayed, existing} ->
@@ -184,7 +112,7 @@ defmodule SymmetryControl.Workspaces do
               |> WorkItem.changeset(attrs)
               |> validate_work_item_resources(project.id)
 
-            {:created, changeset |> Repo.insert() |> unwrap_or_rollback()}
+            {:created, changeset |> Repo.insert() |> Support.unwrap_or_rollback()}
         end
       end
       |> Repo.transaction()
@@ -198,15 +126,15 @@ defmodule SymmetryControl.Workspaces do
   @spec update_work_item(Ecto.UUID.t(), map()) ::
           {:ok, WorkItem.t()} | {:error, :not_found | Ecto.Changeset.t()}
   def update_work_item(work_item_id, attrs) when is_map(attrs) do
-    if valid_uuid?(work_item_id) do
-      with {:ok, work_item} <- fetch(WorkItem, work_item_id),
-           :ok <- ensure_legacy_work_item(work_item) do
-        fn ->
-          work_item = lock_work_item_with_project(work_item_id)
-          work_item.project |> ensure_active_project() |> require_ok!()
+    if Support.valid_uuid?(work_item_id) do
+      with {:ok, work_item} <- Support.fetch(WorkItem, work_item_id),
+           :ok <- Support.ensure_legacy_work_item(work_item) do
+        Repo.transaction(fn ->
+          work_item = Support.lock_work_item_with_project(work_item_id)
+          work_item.project |> Support.ensure_active_project() |> Support.require_ok!()
 
-          with {:ok, attrs} <- expect_version(work_item, attrs),
-               :ok <- ensure_legacy_work_item(work_item),
+          with {:ok, attrs} <- Support.expect_version(work_item, attrs),
+               :ok <- Support.ensure_legacy_work_item(work_item),
                changeset =
                  WorkItem.update_changeset(
                    work_item,
@@ -219,13 +147,11 @@ defmodule SymmetryControl.Workspaces do
             changeset
             |> validate_work_item_resources(work_item.project_id)
             |> VersionedChangeset.update_with_stale_error()
-            |> unwrap_or_rollback()
+            |> Support.unwrap_or_rollback()
           else
             {:error, reason} -> Repo.rollback(reason)
           end
-        end
-        |> Repo.transaction()
-        |> unwrap_transaction()
+        end)
       end
     else
       {:error, :not_found}
@@ -239,33 +165,29 @@ defmodule SymmetryControl.Workspaces do
     with {:ok, expected_version} <- VersionedChangeset.expected_version(attrs),
          {:ok, status} <- work_item_move_status(attrs),
          {:ok, before_id} <-
-           optional_uuid(attr_value(attrs, :before_id, nil)),
-         true <- valid_uuid?(work_item_id),
-         {:ok, work_item} <- fetch(WorkItem, work_item_id),
-         :ok <- ensure_legacy_work_item(work_item) do
-      fn ->
-        project_id = work_item_project_id(work_item_id)
-        project = lock_project(project_id)
-        project |> ensure_active_project() |> require_ok!()
+           optional_uuid(Support.attr_value(attrs, :before_id, nil)),
+         true <- Support.valid_uuid?(work_item_id),
+         {:ok, work_item} <- Support.fetch(WorkItem, work_item_id),
+         :ok <- Support.ensure_legacy_work_item(work_item) do
+      Repo.transaction(fn ->
+        project_id = Support.work_item_project_id(work_item_id)
+        project = Support.lock_project(project_id)
+        project |> Support.ensure_active_project() |> Support.require_ok!()
 
         locked_items =
           Repo.all(
-            from item in WorkItem,
-              where: item.project_id == ^project_id,
-              order_by: [asc: item.id],
-              lock: "FOR UPDATE"
+            from item in WorkItem, where: item.project_id == ^project_id, order_by: [asc: item.id], lock: "FOR UPDATE"
           )
 
         work_item = Enum.find(locked_items, &(&1.id == work_item_id)) || Repo.rollback(:not_found)
-        work_item |> ensure_legacy_work_item() |> require_ok!()
+
+        work_item |> Support.ensure_legacy_work_item() |> Support.require_ok!()
         if work_item.lock_version != expected_version, do: Repo.rollback(:stale)
 
         items = Enum.sort_by(locked_items, &{&1.position, &1.number, &1.id})
 
         target_items =
-          items
-          |> Enum.filter(&(&1.status == status and &1.id != work_item.id))
-          |> insert_before(work_item, before_id)
+          items |> Enum.filter(&(&1.status == status and &1.id != work_item.id)) |> insert_before(work_item, before_id)
 
         source_items =
           if work_item.status == status,
@@ -276,9 +198,7 @@ defmodule SymmetryControl.Workspaces do
         persist_positions(target_items, status)
 
         Repo.get!(WorkItem, work_item.id)
-      end
-      |> Repo.transaction()
-      |> unwrap_transaction()
+      end)
     else
       false -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
@@ -317,173 +237,28 @@ defmodule SymmetryControl.Workspaces do
 
   @spec launch_work_item(Ecto.UUID.t()) ::
           {:ok, map(), :created | :replayed} | {:error, atom() | Ecto.Changeset.t()}
-  def launch_work_item(work_item_id), do: launch_work_item(work_item_id, "server")
+  def launch_work_item(work_item_id), do: Execution.launch_work_item(work_item_id, "server", [])
 
   @spec launch_work_item(Ecto.UUID.t(), String.t()) ::
           {:ok, map(), :created | :replayed} | {:error, atom() | Ecto.Changeset.t()}
-  def launch_work_item(work_item_id, action_id), do: launch_work_item(work_item_id, action_id, [])
+  def launch_work_item(work_item_id, action_id), do: Execution.launch_work_item(work_item_id, action_id, [])
 
   @spec launch_work_item(Ecto.UUID.t(), String.t(), keyword()) ::
           {:ok, map(), :created | :replayed} | {:error, atom() | Ecto.Changeset.t()}
-  def launch_work_item(work_item_id, action_id, opts) when is_binary(action_id) and is_list(opts) do
-    with :ok <- validate_action_id(action_id),
-         true <- valid_uuid?(work_item_id),
-         {:ok, work_item} <- fetch(WorkItem, work_item_id),
-         :ok <- ensure_legacy_work_item(work_item) do
-      result =
-        Repo.transaction(fn ->
-          work_item = lock_work_item_with_project(work_item_id)
-          work_item |> ensure_legacy_work_item() |> require_ok!()
-          work_item.project |> ensure_active_project() |> require_ok!()
-
-          launch_locked_work_item(work_item, opts)
-        end)
-
-      case result do
-        {:ok, {snapshot, disposition, should_wake?}} ->
-          if should_wake? and Keyword.get(opts, :notify, true), do: Scheduler.wake()
-          {:ok, snapshot, disposition}
-
-        {:error, reason} ->
-          {:error, reason}
-      end
-    else
-      false -> {:error, :not_found}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  def launch_work_item(_, _, _), do: {:error, :invalid_request}
+  defdelegate launch_work_item(work_item_id, action_id, opts), to: Execution
 
   @spec cancel_work_item(Ecto.UUID.t(), non_neg_integer(), String.t()) ::
           {:ok, map(), :created | :replayed} | {:error, atom()}
-  def cancel_work_item(work_item_id, generation, action_id)
-      when is_integer(generation) and generation >= 0 and is_binary(action_id) do
-    with :ok <- validate_action_id(action_id),
-         {:ok, work_item} <- fetch(WorkItem, work_item_id),
-         :ok <- ensure_legacy_work_item(work_item),
-         work_item = preload_binding(work_item),
-         task_id when is_binary(task_id) <- work_item.orchestration_task_id,
-         {:ok, command, disposition} <-
-           Orchestration.create_command(
-             task_id,
-             "cancel",
-             %{},
-             control_idempotency_key("cancel", work_item.id, generation, nil, action_id),
-             expected_generation: generation
-           ),
-         {:ok, task} <- Orchestration.task_snapshot(task_id) do
-      notify_command(command, disposition)
-
-      {:ok, %{work_item: work_item, task: task, command: command}, disposition}
-    else
-      nil -> {:error, :state_conflict}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  def cancel_work_item(_, _, _), do: {:error, :invalid_request}
+  defdelegate cancel_work_item(work_item_id, generation, action_id), to: Execution
 
   @spec provide_work_item_input(Ecto.UUID.t(), map(), Ecto.UUID.t(), String.t()) ::
           {:ok, map(), :created | :replayed} | {:error, atom()}
-  def provide_work_item_input(work_item_id, input, waiting_transition_id, action_id)
-      when is_map(input) and is_binary(waiting_transition_id) and is_binary(action_id) do
-    with :ok <- validate_action_id(action_id),
-         {:ok, work_item} <- fetch(WorkItem, work_item_id),
-         :ok <- ensure_legacy_work_item(work_item),
-         work_item = preload_binding(work_item),
-         task_id when is_binary(task_id) <- work_item.orchestration_task_id,
-         {:ok, task_before} <- Orchestration.task_snapshot(task_id),
-         {:ok, command, disposition} <-
-           Orchestration.provide_input(
-             task_id,
-             input,
-             control_idempotency_key(
-               "input",
-               work_item.id,
-               task_before.task.current_generation,
-               waiting_transition_id,
-               action_id
-             ),
-             expected_waiting_transition_id: waiting_transition_id
-           ),
-         {:ok, task} <- Orchestration.task_snapshot(task_id) do
-      notify_command(command, disposition)
-
-      {:ok, %{work_item: work_item, task: task, command: command}, disposition}
-    else
-      nil -> {:error, :state_conflict}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  def provide_work_item_input(_, _, _, _), do: {:error, :invalid_request}
+  defdelegate provide_work_item_input(work_item_id, input, waiting_transition_id, action_id),
+    to: Execution
 
   @spec retry_work_item(Ecto.UUID.t(), non_neg_integer(), String.t()) ::
           {:ok, map(), :created | :replayed} | {:error, atom() | Ecto.Changeset.t()}
-  def retry_work_item(work_item_id, generation, action_id)
-      when is_integer(generation) and generation >= 0 and is_binary(action_id) do
-    with :ok <- validate_action_id(action_id),
-         true <- valid_uuid?(work_item_id),
-         {:ok, work_item} <- fetch(WorkItem, work_item_id),
-         :ok <- ensure_legacy_work_item(work_item) do
-      result =
-        Repo.transaction(fn ->
-          work_item = lock_work_item_with_project(work_item_id)
-          work_item |> WorkItemEligibility.retry_gate() |> require_ok!()
-
-          task_id = work_item.orchestration_task_id || Repo.rollback(:state_conflict)
-
-          task_attrs = execution_attrs(work_item)
-
-          case Orchestration.retry_task(
-                 task_id,
-                 task_attrs,
-                 control_idempotency_key(
-                   "retry",
-                   work_item.id,
-                   generation,
-                   nil,
-                   action_id
-                 ),
-                 expected_generation: generation
-               ) do
-            {:ok, _task, command, :replayed} ->
-              {:ok, task_snapshot} = Orchestration.task_snapshot(task_id)
-              {%{work_item: work_item, task: task_snapshot, command: command}, :replayed, false}
-
-            {:ok, _task, command, :created} ->
-              work_item =
-                work_item
-                |> WorkItem.execution_changeset(%{
-                  orchestration_task_id: task_id,
-                  status: "in_progress"
-                })
-                |> Repo.update!()
-
-              {:ok, task_snapshot} = Orchestration.task_snapshot(task_id)
-              {%{work_item: work_item, task: task_snapshot, command: command}, :created, true}
-
-            {:error, reason} ->
-              Repo.rollback(reason)
-          end
-        end)
-
-      case result do
-        {:ok, {snapshot, disposition, should_wake?}} ->
-          if should_wake?, do: Scheduler.wake()
-          {:ok, snapshot, disposition}
-
-        {:error, reason} ->
-          {:error, reason}
-      end
-    else
-      false -> {:error, :not_found}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  def retry_work_item(_, _, _), do: {:error, :invalid_request}
+  defdelegate retry_work_item(work_item_id, generation, action_id), to: Execution
 
   @doc """
   The binding a retried generation is re-admitted with: the work item's (or the
@@ -507,21 +282,7 @@ defmodule SymmetryControl.Workspaces do
           workspace: String.t() | nil,
           required_capabilities: map()
         }
-  def retry_binding(%WorkItem{} = work_item, current_required_capabilities \\ nil) do
-    # The project's defaults need the association; without it the item's own
-    # values stand alone, and a blank one matches no runtime.
-    project = if Ecto.assoc_loaded?(work_item.project), do: work_item.project
-
-    %{
-      agent_profile: present(work_item.agent_profile) || (project && project.default_agent_profile),
-      workspace: present(work_item.workspace) || (project && project.default_workspace),
-      required_capabilities:
-        Orchestration.retry_required_capabilities(
-          required_capabilities(provider_resource_ids(work_item)),
-          current_required_capabilities
-        )
-    }
-  end
+  defdelegate retry_binding(work_item, current_required_capabilities \\ nil), to: Execution
 
   @doc """
   The re-admission binding a retry of `task` would apply to `work_item`: the
@@ -532,9 +293,7 @@ defmodule SymmetryControl.Workspaces do
   from this value, so both answer the same binding the retry would apply.
   """
   @spec retry_binding_for(Task.t(), WorkItem.t()) :: Orchestration.retry_binding()
-  def retry_binding_for(%Task{} = task, %WorkItem{} = work_item) do
-    Map.merge(%{task_id: task.id}, retry_binding(work_item, task.required_capabilities))
-  end
+  defdelegate retry_binding_for(task, work_item), to: Execution
 
   @doc """
   Loads the work item's project and provider-bound resources for the served
@@ -548,228 +307,13 @@ defmodule SymmetryControl.Workspaces do
   rule itself.
   """
   @spec preload_binding(WorkItem.t()) :: WorkItem.t()
-  def preload_binding(%WorkItem{} = work_item) do
-    Repo.preload(
-      work_item,
-      [:project, :repository_resource, :ci_resource, :external_work_item_resource],
-      in_parallel: false
-    )
-  end
+  defdelegate preload_binding(work_item), to: Support
 
   @spec work_item_snapshot(Ecto.UUID.t()) :: {:ok, map()} | {:error, atom()}
-  def work_item_snapshot(work_item_id) do
-    with {:ok, work_item} <- fetch(WorkItem, work_item_id) do
-      work_item = preload_binding(work_item)
-
-      case work_item.orchestration_task_id do
-        nil ->
-          {:ok, %{work_item: work_item, task: nil, timeline: [], next_before: nil}}
-
-        task_id ->
-          with {:ok, task} <- Orchestration.task_snapshot(task_id),
-               {:ok, page} <- Orchestration.task_timeline(task_id, limit: 100) do
-            {:ok,
-             %{
-               work_item: work_item,
-               task: task,
-               timeline: page.entries,
-               next_before: page.next_before
-             }}
-          end
-      end
-    end
-  end
+  defdelegate work_item_snapshot(work_item_id), to: Execution
 
   @spec fetch_work_item(Ecto.UUID.t()) :: {:ok, WorkItem.t()} | {:error, :not_found}
-  def fetch_work_item(work_item_id), do: fetch(WorkItem, work_item_id)
-
-  defp launch_locked_work_item(%WorkItem{orchestration_task_id: task_id} = work_item, opts) when is_binary(task_id) do
-    case Orchestration.task_snapshot(task_id) do
-      {:ok, task} ->
-        required = required_capabilities_for(work_item, opts)
-
-        if !(is_map(required) and
-               Enum.all?(required, fn {key, value} ->
-                 Map.get(task.task.required_capabilities, to_string(key)) == value
-               end)),
-           do: Repo.rollback(:idempotency_conflict)
-
-        {%{work_item: work_item, task: task}, :replayed, false}
-
-      {:error, reason} ->
-        Repo.rollback(reason)
-    end
-  end
-
-  defp launch_locked_work_item(%WorkItem{project: project} = work_item, opts) do
-    work_item |> WorkItemEligibility.start() |> require_ok!()
-
-    agent_profile = present(work_item.agent_profile) || project.default_agent_profile
-    workspace = present(work_item.workspace) || project.default_workspace
-
-    attrs = execution_attrs(work_item, agent_profile, workspace)
-    required = required_capabilities_for(work_item, opts)
-    if !is_map(required), do: Repo.rollback(:invalid_request)
-    attrs = Map.update!(attrs, :required_capabilities, &Map.merge(required, &1))
-
-    case Orchestration.submit_task(attrs, "portal-work-item-#{work_item.id}") do
-      {:ok, task, disposition} ->
-        changeset =
-          WorkItem.execution_changeset(work_item, %{
-            orchestration_task_id: task.id,
-            status: "in_progress",
-            assignee_type: "agent",
-            assignee_name: agent_profile,
-            agent_profile: agent_profile,
-            workspace: workspace
-          })
-
-        with {:ok, work_item} <- Repo.update(changeset),
-             {:ok, task_snapshot} <- Orchestration.task_snapshot(task.id) do
-          {%{work_item: work_item, task: task_snapshot}, disposition, disposition == :created}
-        else
-          {:error, reason} -> Repo.rollback(reason)
-        end
-
-      {:error, reason} ->
-        Repo.rollback(reason)
-    end
-  end
-
-  # `required_capabilities` is a map, or a one-argument function of the locked
-  # work item returning one. The function form is evaluated by the launch
-  # transaction, after `lock_work_item_with_project/1`, so a requirement derived
-  # from the work item's execution binding reads the row the launch commits
-  # against: a concurrent profile, project or runtime-registry change between an
-  # earlier read and the lock cannot make the stored requirement disagree with
-  # the locked row it came from.
-  defp required_capabilities_for(work_item, opts) do
-    case Keyword.get(opts, :required_capabilities, %{}) do
-      derive when is_function(derive, 1) -> derive.(work_item)
-      required -> required
-    end
-  end
-
-  defp execution_attrs(work_item) do
-    binding = retry_binding(work_item)
-    execution_attrs(work_item, binding.agent_profile, binding.workspace)
-  end
-
-  defp execution_attrs(work_item, agent_profile, workspace) do
-    project = work_item.project
-    provider_resource_ids = provider_resource_ids(work_item)
-
-    repository =
-      case work_item.repository_resource do
-        %ProjectResource{} = resource -> present(resource.external_ref) || resource.name
-        _not_loaded_or_missing -> work_item.repository
-      end
-
-    input =
-      %{
-        "project_id" => project.id,
-        "project_key" => project.key,
-        "provider_resource_ids" => provider_resource_ids,
-        "repository" => repository,
-        "repository_resource_id" => work_item.repository_resource_id,
-        "work_item_id" => work_item.id,
-        "work_item_key" => work_item_key(project, work_item)
-      }
-      |> maybe_put_ci_resource(work_item)
-      |> maybe_put_external_work_item(work_item)
-      |> maybe_put_change_scope(work_item)
-      |> unwrap_or_rollback()
-
-    %{
-      goal: execution_goal(work_item),
-      agent_profile: agent_profile,
-      workspace: workspace,
-      input: input,
-      required_capabilities: required_capabilities(provider_resource_ids)
-    }
-  end
-
-  defp required_capabilities([]), do: %{}
-  defp required_capabilities(_provider_resource_ids), do: %{"provider_access" => true}
-
-  defp provider_resource_ids(work_item) do
-    [
-      work_item.external_work_item_resource,
-      work_item.repository_resource,
-      work_item.ci_resource
-    ]
-    |> Enum.flat_map(fn
-      %ProjectResource{id: id, connection_id: connection_id} when is_binary(connection_id) ->
-        [id]
-
-      _manual_or_missing ->
-        []
-    end)
-    |> Enum.uniq()
-  end
-
-  defp maybe_put_change_scope(
-         input,
-         %WorkItem{
-           repository_resource: %ProjectResource{
-             connection_id: connection_id,
-             connection: %Connection{capabilities: capabilities}
-           }
-         } = work_item
-       )
-       when is_binary(connection_id) do
-    if "changes" in capabilities do
-      with {:ok, source_branch} <- ChangeAction.normalize_branch(work_item.branch),
-           {:ok, target_branch} <-
-             ChangeAction.normalize_branch(work_item.repository_resource.metadata["default_branch"]) do
-        input =
-          input
-          |> Map.put("source_branch", source_branch)
-          |> Map.put("target_branch", target_branch)
-          |> maybe_put_linked_pull_request(ChangeAction.linked_pull_request_url(work_item))
-
-        {:ok, input}
-      else
-        {:error, :invalid_request} -> {:error, :state_conflict}
-      end
-    else
-      {:ok, input}
-    end
-  end
-
-  defp maybe_put_change_scope(input, _work_item), do: {:ok, input}
-
-  defp maybe_put_linked_pull_request(input, pull_request_url) do
-    case present(pull_request_url) do
-      nil -> input
-      url -> Map.put(input, "pull_request_url", url)
-    end
-  end
-
-  defp maybe_put_external_work_item(input, %WorkItem{external_work_item_resource_id: nil}), do: input
-
-  defp maybe_put_external_work_item(input, work_item) do
-    Map.put(input, "external_work_item", %{
-      "provider" => work_item.external_provider,
-      "id" => work_item.external_id,
-      "url" => work_item.external_url,
-      "state" => work_item.external_state,
-      "resource_id" => work_item.external_work_item_resource_id
-    })
-  end
-
-  defp maybe_put_ci_resource(input, %WorkItem{ci_resource_id: nil}), do: input
-
-  defp maybe_put_ci_resource(input, work_item), do: Map.put(input, "ci_resource_id", work_item.ci_resource_id)
-
-  defp execution_goal(%WorkItem{description: description, title: title}) do
-    case present(description) do
-      nil -> title
-      detail -> title <> "\n\n" <> detail
-    end
-  end
-
-  defp work_item_key(project, work_item), do: "#{project.key}-#{work_item.number}"
+  def fetch_work_item(work_item_id), do: Support.fetch(WorkItem, work_item_id)
 
   defp hydrate_project(project) do
     resources =
@@ -790,73 +334,6 @@ defmodule SymmetryControl.Workspaces do
   defp select_project(projects, nil), do: Enum.find(projects, &(&1.status == "active")) || List.first(projects)
 
   defp select_project(projects, selected_project_id), do: Enum.find(projects, &(&1.id == selected_project_id))
-
-  defp fetch(schema, id) when is_binary(id) do
-    with {:ok, id} <- Ecto.UUID.cast(id),
-         value when not is_nil(value) <- Repo.get(schema, id) do
-      {:ok, value}
-    else
-      _ -> {:error, :not_found}
-    end
-  end
-
-  defp fetch(_schema, _id), do: {:error, :not_found}
-
-  defp lock_project(project_id) do
-    Repo.one(from project in Project, where: project.id == ^project_id, lock: "FOR UPDATE") ||
-      Repo.rollback(:not_found)
-  end
-
-  defp work_item_project_id(work_item_id) do
-    Repo.one(from item in WorkItem, where: item.id == ^work_item_id, select: item.project_id) ||
-      Repo.rollback(:not_found)
-  end
-
-  defp lock_work_item_with_project(work_item_id) do
-    project = work_item_id |> work_item_project_id() |> lock_project()
-
-    work_item =
-      Repo.one(from item in WorkItem, where: item.id == ^work_item_id, lock: "FOR UPDATE") ||
-        Repo.rollback(:not_found)
-
-    work_item
-    |> Map.put(:project, project)
-    |> Repo.preload([
-      :ci_resource,
-      :external_work_item_resource,
-      repository_resource: :connection
-    ])
-  end
-
-  defp lock_resource_with_project(resource_id) do
-    project_id =
-      Repo.one(
-        from resource in ProjectResource,
-          where: resource.id == ^resource_id,
-          select: resource.project_id
-      ) || Repo.rollback(:not_found)
-
-    project = lock_project(project_id)
-
-    resource =
-      Repo.one(
-        from resource in ProjectResource,
-          where: resource.id == ^resource_id,
-          lock: "FOR UPDATE"
-      ) || Repo.rollback(:not_found)
-
-    Map.put(resource, :project, project)
-  end
-
-  defp require_ok!(:ok), do: :ok
-  defp require_ok!({:error, reason}), do: Repo.rollback(reason)
-
-  defp ensure_active_project(%Project{status: "active"}), do: :ok
-  defp ensure_active_project(%Project{}), do: {:error, :state_conflict}
-
-  # Goal ownership is an all-or-nothing relational invariant. Partial rows stay
-  # on the legacy path until the Goals migration has made them authoritative.
-  defp ensure_legacy_work_item(work_item), do: WorkItemEligibility.cancel_gate(work_item)
 
   defp project_mutation_allowed(%Project{status: "active"}, _attrs), do: :ok
 
@@ -896,33 +373,6 @@ defmodule SymmetryControl.Workspaces do
       )
 
     legacy_execution? or goal_execution?
-  end
-
-  defp ensure_resource_unreferenced(resource) do
-    work_item_reference? =
-      Repo.exists?(
-        from item in WorkItem,
-          where:
-            item.repository_resource_id == ^resource.id or
-              item.ci_resource_id == ^resource.id or
-              item.external_work_item_resource_id == ^resource.id
-      )
-
-    runtime_reference? =
-      Repo.exists?(from runtime in Runtime, where: runtime.repository_resource_id == ^resource.id)
-
-    if work_item_reference? or runtime_reference?,
-      do: {:error, :state_conflict},
-      else: :ok
-  end
-
-  defp resource_identity_change_allowed(resource, changeset) do
-    if Enum.any?(
-         [:kind, :provider, :connection_id, :external_ref],
-         &Map.has_key?(changeset.changes, &1)
-       ),
-       do: ensure_resource_unreferenced(resource),
-       else: :ok
   end
 
   defp validate_work_item_resources(changeset, project_id) do
@@ -986,106 +436,6 @@ defmodule SymmetryControl.Workspaces do
 
   defp provider_owned_fields_editable(_work_item, _changeset), do: :ok
 
-  defp ensure_connection_capability(connection, kind) do
-    capability =
-      case kind do
-        "repository" -> "repositories"
-        "work_tracking" -> "work_items"
-        "ci" -> "ci"
-        _ -> nil
-      end
-
-    cond do
-      is_nil(capability) -> {:error, :invalid_request}
-      capability in connection.capabilities -> :ok
-      true -> {:error, :capability_not_granted}
-    end
-  end
-
-  defp prepare_resource_attrs(attrs, resource \\ nil) do
-    connection_id =
-      if attr_present?(attrs, :connection_id),
-        do: present(attr_value(attrs, :connection_id, nil)),
-        else: resource && resource.connection_id
-
-    case connection_id do
-      nil ->
-        attrs =
-          if resource && resource.connection_id do
-            attrs
-            |> VersionedChangeset.put_attr(:connection_id, nil)
-            |> VersionedChangeset.put_attr(:provider, nil)
-            |> VersionedChangeset.put_attr(:status, "unknown")
-            |> VersionedChangeset.put_attr(:sync_status, "unknown")
-            |> VersionedChangeset.put_attr(:status_message, nil)
-            |> VersionedChangeset.put_attr(:last_checked_at, nil)
-            |> VersionedChangeset.put_attr(:last_synced_at, nil)
-          else
-            attrs
-          end
-
-        {:ok, attrs}
-
-      id ->
-        with {:ok, connection_id} <- Ecto.UUID.cast(id),
-             %Connection{} = connection <-
-               Repo.one(
-                 from connection in Connection,
-                   where: connection.id == ^connection_id,
-                   lock: "FOR SHARE"
-               ) do
-          kind = attr_value(attrs, :kind, resource && resource.kind)
-          connection |> ensure_connection_capability(kind) |> require_ok!()
-
-          connection
-          |> SymmetryControl.Integrations.validate_resource_reference(
-            kind,
-            attr_value(attrs, :external_ref, resource && resource.external_ref)
-          )
-          |> require_ok!()
-
-          reset? =
-            is_nil(resource) or resource.connection_id != connection.id or
-              kind != resource.kind or
-              (attr_present?(attrs, :external_ref) and
-                 present(attr_value(attrs, :external_ref, nil)) != resource.external_ref)
-
-          attrs =
-            attrs
-            |> VersionedChangeset.drop_attrs([
-              :provider,
-              :url,
-              :status,
-              :sync_status,
-              :status_message,
-              :metadata,
-              :last_checked_at,
-              :last_synced_at
-            ])
-            |> VersionedChangeset.put_attr(:connection_id, connection.id)
-            |> VersionedChangeset.put_attr(:provider, connection.provider)
-
-          attrs =
-            if reset? do
-              attrs
-              |> VersionedChangeset.put_attr(:url, nil)
-              |> VersionedChangeset.put_attr(:status, "unknown")
-              |> VersionedChangeset.put_attr(:sync_status, "unknown")
-              |> VersionedChangeset.put_attr(:status_message, nil)
-              |> VersionedChangeset.put_attr(:metadata, %{})
-              |> VersionedChangeset.put_attr(:last_checked_at, nil)
-              |> VersionedChangeset.put_attr(:last_synced_at, nil)
-            else
-              attrs
-            end
-
-          {:ok, attrs}
-        else
-          _ -> {:error, :not_found}
-        end
-    end
-  end
-
   defp execution_fields_editable(%WorkItem{orchestration_task_id: nil}, _changeset), do: :ok
 
   defp execution_fields_editable(work_item, changeset) do
@@ -1105,22 +455,7 @@ defmodule SymmetryControl.Workspaces do
     end
   end
 
-  defp valid_uuid?(id), do: match?({:ok, _}, Ecto.UUID.cast(id))
-
-  defp expect_version(record, attrs) do
-    with {:ok, expected_version} <- VersionedChangeset.expected_version(attrs),
-         :ok <- VersionedChangeset.matches_version(record, expected_version) do
-      {:ok, VersionedChangeset.drop_attr(attrs, :version)}
-    end
-  end
-
-  defp unwrap_or_rollback({:ok, value}), do: value
-  defp unwrap_or_rollback({:error, reason}), do: Repo.rollback(reason)
-
-  defp unwrap_transaction({:ok, value}), do: {:ok, value}
-  defp unwrap_transaction({:error, reason}), do: {:error, reason}
-
-  defp work_item_status(attrs), do: attr_value(attrs, :status, "backlog")
+  defp work_item_status(attrs), do: Support.attr_value(attrs, :status, "backlog")
 
   defp next_position(project_id, status) do
     from(item in WorkItem,
@@ -1136,27 +471,30 @@ defmodule SymmetryControl.Workspaces do
 
   defp normalize_work_item_attrs(attrs, project, work_item \\ nil) do
     current_type = work_item && work_item.assignee_type
-    type = attr_value(attrs, :assignee_type, current_type || "unassigned")
-    blocked = attr_value(attrs, :blocked, (work_item && work_item.blocked) || false)
+    type = Support.attr_value(attrs, :assignee_type, current_type || "unassigned")
+    blocked = Support.attr_value(attrs, :blocked, (work_item && work_item.blocked) || false)
 
     attrs =
       case type do
         "agent" ->
+          current_profile = work_item && work_item.agent_profile
+          current_workspace = work_item && work_item.workspace
+
           profile =
-            present(attr_value(attrs, :agent_profile, work_item && work_item.agent_profile)) ||
+            Support.present(Support.attr_value(attrs, :agent_profile, current_profile)) ||
               project.default_agent_profile
 
           workspace =
-            present(attr_value(attrs, :workspace, work_item && work_item.workspace)) ||
+            Support.present(Support.attr_value(attrs, :workspace, current_workspace)) ||
               project.default_workspace
 
           assignee_name =
             cond do
-              attr_present?(attrs, :assignee_name) ->
-                present(attr_value(attrs, :assignee_name, nil))
+              Support.attr_present?(attrs, :assignee_name) ->
+                Support.present(Support.attr_value(attrs, :assignee_name, nil))
 
               work_item && work_item.assignee_type == "agent" ->
-                present(work_item.assignee_name)
+                Support.present(work_item.assignee_name)
 
               true ->
                 nil
@@ -1185,42 +523,6 @@ defmodule SymmetryControl.Workspaces do
     if blocked == false, do: VersionedChangeset.put_attr(attrs, :blocker, nil), else: attrs
   end
 
-  defp validate_registered_reference(changeset) do
-    kind = Ecto.Changeset.get_field(changeset, :kind)
-    external_ref = Ecto.Changeset.get_field(changeset, :external_ref)
-
-    cond do
-      not changeset.valid? or kind not in ["agent", "runtime"] ->
-        changeset
-
-      kind == "runtime" and
-          (not valid_uuid?(external_ref) or
-             not Repo.exists?(from runtime in Runtime, where: runtime.id == ^external_ref)) ->
-        Ecto.Changeset.add_error(changeset, :external_ref, "must reference a registered runtime")
-
-      kind == "agent" and
-          not Repo.exists?(from runtime in Runtime, where: runtime.agent_profile == ^external_ref) ->
-        Ecto.Changeset.add_error(
-          changeset,
-          :external_ref,
-          "must reference a registered agent profile"
-        )
-
-      true ->
-        changeset
-    end
-  end
-
-  defp attr_present?(attrs, key), do: Map.has_key?(attrs, key) or Map.has_key?(attrs, Atom.to_string(key))
-
-  defp attr_value(attrs, key, default) do
-    cond do
-      Map.has_key?(attrs, key) -> Map.get(attrs, key)
-      Map.has_key?(attrs, Atom.to_string(key)) -> Map.get(attrs, Atom.to_string(key))
-      true -> default
-    end
-  end
-
   defp put_creation_id(attrs, nil), do: attrs
 
   defp put_creation_id(attrs, creation_id), do: VersionedChangeset.put_attr(attrs, :creation_id, creation_id)
@@ -1231,7 +533,7 @@ defmodule SymmetryControl.Workspaces do
   defp unwrap_creation_transaction({:error, reason}), do: {:error, reason}
 
   defp work_item_move_status(attrs) do
-    status = attr_value(attrs, :status, nil)
+    status = Support.attr_value(attrs, :status, nil)
 
     if status in ["backlog", "ready", "in_progress", "review", "done"],
       do: {:ok, status},
@@ -1241,7 +543,7 @@ defmodule SymmetryControl.Workspaces do
   defp optional_uuid(nil), do: {:ok, nil}
 
   defp optional_uuid(value) when is_binary(value) do
-    if valid_uuid?(value), do: {:ok, value}, else: {:error, :invalid_request}
+    if Support.valid_uuid?(value), do: {:ok, value}, else: {:error, :invalid_request}
   end
 
   defp optional_uuid(_value), do: {:error, :invalid_request}
@@ -1269,31 +571,15 @@ defmodule SymmetryControl.Workspaces do
     end
   end
 
-  defp notify_command(command, :created) do
-    Notifier.command_available(command)
-    Scheduler.wake()
-  end
-
-  defp notify_command(_command, _disposition), do: :ok
-
-  defp present(value) when is_binary(value) do
-    case String.trim(value) do
-      "" -> nil
-      trimmed -> trimmed
-    end
-  end
-
-  defp present(_value), do: nil
-
   # The creation identity is minted by the client and replayed verbatim on retry; it follows
   # the same format rule as an action id. An absent identity keeps the plain insert path.
   defp work_item_creation_id(attrs) do
-    case attr_value(attrs, :creation_id, nil) do
+    case Support.attr_value(attrs, :creation_id, nil) do
       nil ->
         {:ok, nil}
 
       creation_id when is_binary(creation_id) ->
-        if valid_client_identity?(creation_id),
+        if Support.valid_client_identity?(creation_id),
           do: {:ok, creation_id},
           else: {:error, :invalid_request}
 
@@ -1301,14 +587,6 @@ defmodule SymmetryControl.Workspaces do
         {:error, :invalid_request}
     end
   end
-
-  # The creation identity and the action id are client-minted identifiers with
-  # one format rule: 1..128 bytes with no NUL byte. The persisted column keeps
-  # its own length guard in WorkItem's changeset (`workspaces/schemas.ex`).
-  defp valid_client_identity?(value) when is_binary(value),
-    do: byte_size(value) in 1..128 and not String.contains?(value, <<0>>)
-
-  defp valid_client_identity?(_value), do: false
 
   defp find_work_item_by_creation_id(_project_id, nil), do: nil
 
@@ -1321,17 +599,5 @@ defmodule SymmetryControl.Workspaces do
       nil -> nil
       existing -> {:replayed, existing}
     end
-  end
-
-  defp validate_action_id(action_id) do
-    if valid_client_identity?(action_id),
-      do: :ok,
-      else: {:error, :invalid_request}
-  end
-
-  defp control_idempotency_key(kind, work_item_id, generation, transition_id, action_id) do
-    ["portal", kind, work_item_id, Integer.to_string(generation), transition_id, action_id]
-    |> Enum.reject(&is_nil/1)
-    |> Enum.join(":")
   end
 end

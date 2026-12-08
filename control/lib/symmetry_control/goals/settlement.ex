@@ -41,7 +41,7 @@ defmodule SymmetryControl.Goals.Settlement do
   alias SymmetryControl.Goals.GoalDecision
   alias SymmetryControl.Goals.GoalExternalWait
   alias SymmetryControl.Goals.PlanContracts
-  alias SymmetryControl.Goals.Reconciliation
+  alias SymmetryControl.Goals.Reconciliation.Candidates
   alias SymmetryControl.Goals.Recovery
   alias SymmetryControl.Goals.RunEvidence
   alias SymmetryControl.Goals.ValidationOutcome
@@ -564,7 +564,7 @@ defmodule SymmetryControl.Goals.Settlement do
 
     with true <-
            task.admission_key ==
-             Reconciliation.automatic_admission_mutation_id(
+             Candidates.automatic_admission_mutation_id(
                goal,
                item,
                "observe",
@@ -1157,12 +1157,5 @@ defmodule SymmetryControl.Goals.Settlement do
   end
 
   @doc false
-
-  def external_wait_identity(wait) do
-    "external:" <>
-      wait.id <>
-      ":" <>
-      wait.task_id <>
-      ":" <> wait.run_id <> ":" <> wait.result_id <> ":" <> Integer.to_string(wait.check_seq)
-  end
+  defdelegate external_wait_identity(wait), to: GoalExternalWait
 end

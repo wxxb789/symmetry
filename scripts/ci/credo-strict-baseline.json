@@ -1,13 +1,13 @@
 {
-  "revision": "70871e5636f51365ad12c8e34d054d797019ae8b",
+  "revision": "61a0950b7bcb4a9d5569ab67e1936fa2d09d404d",
   "recorded": "2026-12-09",
-  "issues": 556,
-  "files_analyzed": 240,
+  "issues": 547,
+  "files_analyzed": 249,
   "checks_run": 70,
   "by_category": {
     "warning": 5,
-    "refactor": 323,
-    "readability": 155,
-    "design": 73
+    "refactor": 317,
+    "readability": 154,
+    "design": 71
   }
 }
