@@ -4,21 +4,12 @@ defmodule SymmetryControl.Goals.ValidationOutcome do
   import Ecto.Query
   import SymmetryControl.Goals.ContractValidation, only: [validate_contract: 3]
 
-  import SymmetryControl.Goals.EventsReceipts,
-    only: [append_event!: 8, nullable_datetime: 1, replay_command: 3]
-
   import SymmetryControl.Goals.Internal,
     only: [
-      lock_goal!: 1,
-      lock_work_item!: 1,
-      mutation_id: 2,
       now: 1,
       parse_subject: 1,
       required_uuid: 2,
-      rollback: 1,
-      settlement_mutation_id: 3,
       stamp_insert: 2,
-      valid_uuid: 1,
       value: 2,
       value: 3,
       work_item_acceptance_action_hash: 3
@@ -28,121 +19,12 @@ defmodule SymmetryControl.Goals.ValidationOutcome do
   alias SymmetryControl.Goals.ContextAssembly
   alias SymmetryControl.Goals.ContextSnapshot
   alias SymmetryControl.Goals.GoalDecision
-  alias SymmetryControl.Goals.GoalEvent
   alias SymmetryControl.Goals.RunEvidence
-  alias SymmetryControl.Goals.Settlement
   alias SymmetryControl.Goals.WorkOutcome
   alias SymmetryControl.Orchestration.Run
   alias SymmetryControl.Orchestration.Task
   alias SymmetryControl.Repo
   alias SymmetryControl.RequestHash
-
-  @terminal_run_states ["completed", "failed", "cancelled"]
-
-  def reconcile_validation_outcome(task_id, run_id, generation, opts \\ [])
-
-  def reconcile_validation_outcome(task_id, run_id, generation, opts)
-      when is_binary(task_id) and is_binary(run_id) and is_integer(generation) and generation >= 0 and is_list(opts) do
-    with :ok <- valid_uuid(task_id), :ok <- valid_uuid(run_id) do
-      fn ->
-        task_locator = Repo.get(Task, task_id)
-
-        if is_nil(task_locator) or is_nil(task_locator.goal_id) do
-          %{task_id: task_id, run_id: run_id, generation: generation}
-        else
-          goal = lock_goal!(task_locator.goal_id)
-
-          item =
-            if task_locator.work_item_id,
-              do: lock_work_item!(task_locator.work_item_id)
-
-          {task, producer} =
-            Settlement.lock_settlement_tasks!(task_id, task_locator.validation_of_task_id)
-
-          if !(Settlement.settlement_task_owned_by_goal?(task, goal, item) and
-                 task.work_item_id == task_locator.work_item_id and
-                 task.validation_of_task_id == task_locator.validation_of_task_id),
-             do: rollback(:stale_run)
-
-          {run, producing_run} = Settlement.lock_settlement_runs!(run_id, task_id, producer)
-
-          if is_nil(run) or run.generation != generation or
-               run.state not in @terminal_run_states or task.current_generation != generation or
-               task.state not in @terminal_run_states do
-            rollback(:stale_run)
-          end
-
-          original_mutation_id = settlement_mutation_id(task.id, run.id, generation)
-
-          original_body = %{
-            task_id: task.id,
-            run_id: run.id,
-            generation: generation,
-            state: run.state,
-            goal_revision: task.goal_revision
-          }
-
-          original_receipt =
-            case replay_command(goal.id, original_mutation_id, original_body) do
-              {:ok, receipt} -> receipt
-              :missing -> rollback(:validation_reconciliation_not_pending)
-              {:error, reason} -> rollback(reason)
-            end
-
-          if value(original_receipt.response, "settlement") != "awaiting_validation",
-            do: rollback(:validation_reconciliation_not_pending)
-
-          late_mutation_id =
-            late_validation_outcome_mutation_id(task.id, run.id, run.generation)
-
-          late_event =
-            Repo.one(
-              from(event in GoalEvent,
-                where: event.id == ^late_mutation_id,
-                lock: "FOR UPDATE"
-              )
-            )
-
-          outcome = existing_validation_outcome(task.id)
-
-          if late_event do
-            if !(late_event.kind == "validation_outcome_settled" and outcome),
-              do: rollback(:internal_error)
-
-            late_validation_outcome_receipt!(goal, task, run, outcome, opts)
-          else
-            # Re-run the complete frozen Subject/revision/evidence validation
-            # before creating the independent reconciliation receipt. The
-            # existing outcome is only sufficient for exact replay.
-            Settlement.terminal_settlement!(
-              goal,
-              item,
-              task,
-              run,
-              producer,
-              producing_run,
-              opts
-            )
-
-            outcome = existing_validation_outcome(task.id)
-
-            if outcome do
-              late_validation_outcome_receipt!(goal, task, run, outcome, opts)
-            else
-              rollback(:validation_pending)
-            end
-          end
-        end
-      end
-      |> Repo.transaction()
-      |> case do
-        {:ok, response} -> {:ok, response}
-        {:error, reason} -> {:error, reason}
-      end
-    end
-  end
-
-  def reconcile_validation_outcome(_, _, _, _), do: {:error, :invalid_request}
 
   @doc false
 
@@ -402,7 +284,8 @@ defmodule SymmetryControl.Goals.ValidationOutcome do
     end
   end
 
-  defp existing_validation_outcome(validation_task_id) do
+  @doc false
+  def existing_validation_outcome(validation_task_id) do
     Repo.one(
       from(outcome in WorkOutcome,
         where: outcome.validation_task_id == ^validation_task_id,
@@ -462,63 +345,6 @@ defmodule SymmetryControl.Goals.ValidationOutcome do
     end
   end
 
-  defp late_validation_outcome_receipt!(goal, task, run, outcome, opts) do
-    mutation_id = late_validation_outcome_mutation_id(task.id, run.id, run.generation)
-
-    settlement =
-      if outcome.reason == "historical_result", do: "historical_result", else: outcome.disposition
-
-    body = %{
-      task_id: task.id,
-      run_id: run.id,
-      generation: run.generation,
-      outcome_id: outcome.id,
-      disposition: outcome.disposition,
-      goal_revision: task.goal_revision
-    }
-
-    case replay_command(goal.id, mutation_id, body) do
-      {:ok, receipt} ->
-        Map.put(receipt.response, "event_sequence", receipt.event.sequence)
-
-      :missing ->
-        wake_at = if(settlement == "accepted", do: :immediate)
-        next_wake_at = Settlement.terminal_next_wake_at(goal, task, %{wake_at: wake_at}, opts)
-
-        response = %{
-          "goal_id" => goal.id,
-          "goal_revision" => task.goal_revision,
-          "mutation_id" => mutation_id,
-          "task_id" => task.id,
-          "run_id" => run.id,
-          "generation" => run.generation,
-          "settlement" => settlement,
-          "reason" => outcome.reason,
-          "outcome_id" => outcome.id,
-          "next_wake_at" => nullable_datetime(next_wake_at)
-        }
-
-        event =
-          append_event!(
-            goal,
-            mutation_id,
-            "validation_outcome_settled",
-            "system:settlement",
-            body,
-            response,
-            opts
-            |> Keyword.put(:event_revision, task.goal_revision)
-            |> Keyword.put(:settlement_next_wake_at, next_wake_at),
-            false
-          )
-
-        Map.put(response, "event_sequence", event.sequence)
-
-      {:error, reason} ->
-        rollback(reason)
-    end
-  end
-
   defp insert_validation_outcome!(
          goal,
          item,
@@ -552,9 +378,5 @@ defmodule SymmetryControl.Goals.ValidationOutcome do
     })
     |> stamp_insert(now(opts))
     |> Repo.insert!()
-  end
-
-  defp late_validation_outcome_mutation_id(task_id, run_id, generation) do
-    mutation_id("late-validation-outcome", [task_id, run_id, Integer.to_string(generation)])
   end
 end

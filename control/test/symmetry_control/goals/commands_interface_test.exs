@@ -11,6 +11,7 @@ defmodule SymmetryControl.Goals.CommandsInterfaceTest do
   alias SymmetryControl.Goals.GoalEvent
   alias SymmetryControl.Goals.GoalRevision
   alias SymmetryControl.Goals.Internal
+  alias SymmetryControl.Goals.PlanContracts
   alias SymmetryControl.Repo
   alias SymmetryControl.RequestHash
 
@@ -180,7 +181,7 @@ defmodule SymmetryControl.Goals.CommandsInterfaceTest do
       ]
     }
 
-    assert Commands.canonical_plan_proposal(proposal) == %{
+    assert PlanContracts.canonical_plan_proposal(proposal) == %{
              "schema_version" => "symmetry.plan.v1",
              "proposal_id" => proposal["proposal_id"],
              "items" => [
@@ -202,11 +203,11 @@ defmodule SymmetryControl.Goals.CommandsInterfaceTest do
              ]
            }
 
-    assert Commands.canonical_plan_proposal(%{"items" => "not-a-list"}) == %{
+    assert PlanContracts.canonical_plan_proposal(%{"items" => "not-a-list"}) == %{
              "items" => "not-a-list"
            }
 
-    assert Commands.canonical_plan_proposal("not-a-map") == "not-a-map"
+    assert PlanContracts.canonical_plan_proposal("not-a-map") == "not-a-map"
   end
 
   test "RequestHash.canonical and the plan action hash freeze their output bytes" do

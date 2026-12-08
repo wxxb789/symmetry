@@ -36,7 +36,6 @@ defmodule SymmetryControl.Goals.Recovery do
     "waiting_for_input"
   ]
   @terminal_run_states ["completed", "failed", "cancelled"]
-  @terminal_settlement_grace_ms 8 * 60 * 1_000
 
   def recover_pending_unstarted_cancellations(goal_id) when is_binary(goal_id) do
     if valid_uuid(goal_id) == :ok do
@@ -138,7 +137,7 @@ defmodule SymmetryControl.Goals.Recovery do
                 "COALESCE(? ->> 'reason', '') <> 'lease_expired' OR (? + (? * interval '1 millisecond')) <= ?",
                 run.failure,
                 run.updated_at,
-                ^@terminal_settlement_grace_ms,
+                ^Run.terminal_grace_ms(),
                 ^current
               ) and
               not exists(

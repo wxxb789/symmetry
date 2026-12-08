@@ -47,16 +47,20 @@ defmodule SymmetryControl.Orchestration.Commands do
 
   import SymmetryControl.Orchestration.Transitions,
     only: [
-      enqueue_goal_task_terminal!: 4,
       ensure_terminal_fence!: 5,
       ensure_terminal_static_fence!: 3,
+      goal_control_idempotency_key: 3,
+      validate_decision_choice!: 4
+    ]
+
+  import SymmetryControl.Orchestration.Transitions.Expiry,
+    only: [
+      enqueue_goal_task_terminal!: 4,
       fail_task_for_attempt_limit!: 2,
       goal_attempt_limit_exhausted?: 2,
-      goal_control_idempotency_key: 3,
       next_retry_generation: 1,
       notify_goal_task_terminal: 3,
-      reject_pending_commands!: 3,
-      validate_decision_choice!: 4
+      reject_pending_commands!: 3
     ]
 
   alias SymmetryControl.Orchestration.Command

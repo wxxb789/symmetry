@@ -32,7 +32,6 @@ defmodule SymmetryControl.Goals do
   alias SymmetryControl.Goals.Recovery
   alias SymmetryControl.Goals.RunFence
   alias SymmetryControl.Goals.Settlement
-  alias SymmetryControl.Goals.ValidationOutcome
   alias SymmetryControl.Orchestration.Command
   alias SymmetryControl.Orchestration.Run
   alias SymmetryControl.Orchestration.Task
@@ -208,7 +207,7 @@ defmodule SymmetryControl.Goals do
   @spec reconcile_validation_outcome(Ecto.UUID.t(), Ecto.UUID.t(), non_neg_integer(), keyword()) ::
           {:ok, map()} | {:error, term()}
   defdelegate reconcile_validation_outcome(task_id, run_id, generation, opts \\ []),
-    to: ValidationOutcome
+    to: Settlement
 
   @doc """
   Settles a Goal Task cancelled before any Run existed.
