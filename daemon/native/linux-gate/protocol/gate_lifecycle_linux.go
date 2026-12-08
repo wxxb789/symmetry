@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"sync"
@@ -241,39 +240,19 @@ func Prepare(ctx context.Context, leafFD int, gateAuth GateProductionAuth, onLau
 	}
 	defer clear(token[:])
 
-	controlFDs, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	controlHelper, controlLauncher, err := openSeqpacketPair("linux-owner-launch-helper", "linux-owner-launcher-channel", "authenticated Linux owner launch channel", "Linux owner launch channel")
 	if err != nil {
-		return nil, fmt.Errorf("create authenticated Linux owner launch channel: %w", err)
+		return nil, err
 	}
-	controlHelper := os.NewFile(uintptr(controlFDs[0]), "linux-owner-launch-helper")
-	controlLauncher := os.NewFile(uintptr(controlFDs[1]), "linux-owner-launcher-channel")
-	if controlHelper == nil || controlLauncher == nil {
-		closeFiles(controlHelper, controlLauncher)
-		return nil, errors.New("create Linux owner launch channel files")
-	}
-
-	releaseFDs, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	releaseHelper, releaseGate, err := openSeqpacketPair("linux-owner-release-helper", "linux-owner-release-gate", "one-use Linux owner release channel", "Linux owner release channel")
 	if err != nil {
 		closeFiles(controlHelper, controlLauncher)
-		return nil, fmt.Errorf("create one-use Linux owner release channel: %w", err)
+		return nil, err
 	}
-	releaseHelper := os.NewFile(uintptr(releaseFDs[0]), "linux-owner-release-helper")
-	releaseGate := os.NewFile(uintptr(releaseFDs[1]), "linux-owner-release-gate")
-	if releaseHelper == nil || releaseGate == nil {
-		closeFiles(controlHelper, controlLauncher, releaseHelper, releaseGate)
-		return nil, errors.New("create Linux owner release channel files")
-	}
-
-	statusFDs, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	statusHelper, statusGate, err := openSeqpacketPair("linux-owner-exec-status-helper", "linux-owner-exec-status-gate", "Linux owner exec-status channel", "Linux owner exec-status channel")
 	if err != nil {
 		closeFiles(controlHelper, controlLauncher, releaseHelper, releaseGate)
-		return nil, fmt.Errorf("create Linux owner exec-status channel: %w", err)
-	}
-	statusHelper := os.NewFile(uintptr(statusFDs[0]), "linux-owner-exec-status-helper")
-	statusGate := os.NewFile(uintptr(statusFDs[1]), "linux-owner-exec-status-gate")
-	if statusHelper == nil || statusGate == nil {
-		closeFiles(controlHelper, controlLauncher, releaseHelper, releaseGate, statusHelper, statusGate)
-		return nil, errors.New("create Linux owner exec-status channel files")
+		return nil, err
 	}
 
 	leafCopy, err := unix.FcntlInt(uintptr(leafFD), unix.F_DUPFD_CLOEXEC, 10)
@@ -598,6 +577,26 @@ func Prepare(ctx context.Context, leafFD int, gateAuth GateProductionAuth, onLau
 	return prepared, nil
 }
 
+func openSeqpacketPair(firstName, secondName, createDesc, fileDesc string) (*os.File, *os.File, error) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create %s: %w", createDesc, err)
+	}
+	first := os.NewFile(uintptr(fds[0]), firstName)
+	second := os.NewFile(uintptr(fds[1]), secondName)
+	if first == nil || second == nil {
+		closeFiles(first, second)
+		if first == nil {
+			_ = unix.Close(fds[0])
+		}
+		if second == nil {
+			_ = unix.Close(fds[1])
+		}
+		return nil, nil, fmt.Errorf("create %s files", fileDesc)
+	}
+	return first, second, nil
+}
+
 func (gate *PreparedGate) Identity() ProcessIdentity {
 	if gate == nil {
 		return ProcessIdentity{}
@@ -629,440 +628,6 @@ func (gate *PreparedGate) VerifyLeafMembership(leafFD int) error {
 	return gate.verifyIdentity(leafFD, !gate.released)
 }
 
-// Bounded release sub-step vocabulary for the helper's unresolved-response
-// detail; keep it closed, that field is redacted.
-const (
-	ReleaseSubStepGateAuthorize  = "gate_authorize"
-	ReleaseSubStepCloneBootstrap = "clone_bootstrap"
-	ReleaseSubStepCloneCheckout  = "clone_checkout"
-	ReleaseSubStepNativeImage    = "native_image"
-	ReleaseSubStepNativeExec     = "native_exec"
-	ReleaseSubStepRegister       = "register"
-)
-
-// Bounded release arm vocabulary: one code per failure site, so the helper's
-// unresolved-response detail can name the failing arm instead of the error text.
-const (
-	ReleaseArmGateMissingIdentity = "missing_gate_identity"
-	ReleaseArmGateAuthorize       = "anchor_authorize"
-	ReleaseArmGateIdentity        = "gate_identity"
-
-	ReleaseArmBootstrapInstalled = "installed_bootstrap"
-	ReleaseArmBootstrapAttempt   = "bootstrap_attempt"
-	ReleaseArmBootstrapImage     = "bootstrap_image"
-	ReleaseArmBootstrapProcess   = "bootstrap_process"
-	ReleaseArmLeafMembership     = "leaf_membership"
-
-	ReleaseArmCheckoutReceipt         = "checkout_receipt"
-	ReleaseArmCheckoutReceiptMismatch = "checkout_receipt_mismatch"
-	ReleaseArmCheckoutCallback        = "checkout_callback"
-	ReleaseArmCheckoutAckEncode       = "checkout_ack_encode"
-	ReleaseArmCheckoutAckSend         = "checkout_ack_send"
-
-	ReleaseArmNativeImagePin    = "image_pin"
-	ReleaseArmNativeAwaitResult = "await_result"
-	ReleaseArmNativeErrno       = "exec_errno"
-	ReleaseArmNativeNoAttempt   = "no_exec_attempt"
-	ReleaseArmNativeProcess     = "native_process"
-	ReleaseArmNativeReadback    = "exec_readback"
-	ReleaseArmNativeCloneProof  = "clone_exec_proof"
-
-	ReleaseArmRegisterProcess = "native_register"
-	ReleaseArmRegisterWaiter  = "gate_waiter"
-)
-
-// Bounded wait-error classes for the arms that read the exec-status channel.
-const (
-	ReleaseWaitClassDeadline   = "deadline"
-	ReleaseWaitClassPeerClosed = "peer_closed"
-	ReleaseWaitClassOther      = "other"
-)
-
-// Bounded guest stages of a decoded clone-bootstrap failure frame (the numbers
-// come from CloneBootstrapFailureStage in wire.go, sent by the C gate).
-const (
-	ReleaseGuestStageRequest     = "request"
-	ReleaseGuestStageSeed        = "seed"
-	ReleaseGuestStageTarget      = "target"
-	ReleaseGuestStageGit         = "git"
-	ReleaseGuestStageCheckout    = "checkout"
-	ReleaseGuestStageNativeImage = "native_image"
-	ReleaseGuestStageExec        = "exec"
-	// Gate-side pre-clone guard stages (the gate names the exact guard in the
-	// same closed numeric vocabulary a clone release binds).
-	ReleaseGuestStageGateClose            = "gate_close"
-	ReleaseGuestStageGateDrop             = "gate_drop"
-	ReleaseGuestStageGateParentDeath      = "gate_parent_death"
-	ReleaseGuestStageGateFence            = "gate_fence"
-	ReleaseGuestStageGateDropGroups       = "gate_drop_groups"
-	ReleaseGuestStageGateDropBoundingSet  = "gate_drop_bounding_set"
-	ReleaseGuestStageGateDropCredentials  = "gate_drop_credentials"
-	ReleaseGuestStageGateDropCapabilities = "gate_drop_capabilities"
-	ReleaseGuestStageGateDropAmbient      = "gate_drop_ambient"
-	ReleaseGuestStageGateDropNoNewPrivs   = "gate_drop_no_new_privs"
-	ReleaseGuestStageGateDropStatus       = "gate_drop_status"
-)
-
-// ReleaseArmShape is the bounded detail shape an arm can carry.
-type ReleaseArmShape struct {
-	SubStep        string
-	WaitClass      bool
-	GuestBootstrap bool
-	CloneRead      bool
-}
-
-// ReleaseSubStepError labels the release sub-step and arm that failed so the
-// helper can report a bounded, redacted detail without re-parsing error text.
-type ReleaseSubStepError struct {
-	SubStep    string
-	Arm        string
-	WaitClass  string
-	ReadClass  string
-	GuestStage string
-	Errno      int
-	Err        error
-}
-
-// LookupReleaseArmShape resolves a closed arm code to its sub-step and the
-// detail fields the arm can legitimately carry.
-func LookupReleaseArmShape(arm string) (ReleaseArmShape, bool) {
-	switch arm {
-	case ReleaseArmGateMissingIdentity, ReleaseArmGateAuthorize, ReleaseArmGateIdentity:
-		return ReleaseArmShape{SubStep: ReleaseSubStepGateAuthorize}, true
-	case ReleaseArmBootstrapInstalled, ReleaseArmBootstrapImage, ReleaseArmBootstrapProcess, ReleaseArmLeafMembership:
-		return ReleaseArmShape{SubStep: ReleaseSubStepCloneBootstrap}, true
-	case ReleaseArmBootstrapAttempt:
-		return ReleaseArmShape{SubStep: ReleaseSubStepCloneBootstrap, WaitClass: true, GuestBootstrap: true, CloneRead: true}, true
-	case ReleaseArmCheckoutReceipt:
-		return ReleaseArmShape{SubStep: ReleaseSubStepCloneCheckout, WaitClass: true, GuestBootstrap: true, CloneRead: true}, true
-	case ReleaseArmCheckoutReceiptMismatch, ReleaseArmCheckoutCallback,
-		ReleaseArmCheckoutAckEncode, ReleaseArmCheckoutAckSend:
-		return ReleaseArmShape{SubStep: ReleaseSubStepCloneCheckout}, true
-	case ReleaseArmNativeImagePin:
-		return ReleaseArmShape{SubStep: ReleaseSubStepNativeImage}, true
-	case ReleaseArmNativeAwaitResult:
-		return ReleaseArmShape{SubStep: ReleaseSubStepNativeExec, WaitClass: true}, true
-	case ReleaseArmNativeCloneProof:
-		return ReleaseArmShape{SubStep: ReleaseSubStepNativeExec, WaitClass: true, GuestBootstrap: true, CloneRead: true}, true
-	case ReleaseArmNativeErrno, ReleaseArmNativeNoAttempt, ReleaseArmNativeProcess, ReleaseArmNativeReadback:
-		return ReleaseArmShape{SubStep: ReleaseSubStepNativeExec}, true
-	case ReleaseArmRegisterProcess, ReleaseArmRegisterWaiter:
-		return ReleaseArmShape{SubStep: ReleaseSubStepRegister}, true
-	default:
-		return ReleaseArmShape{}, false
-	}
-}
-
-// ReleaseWaitErrorClass reduces a failed exec-status read to its closed class;
-// the raw error stays out of the bounded detail.
-func ReleaseWaitErrorClass(err error) string {
-	switch {
-	case err == nil:
-		return ""
-	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded):
-		return ReleaseWaitClassDeadline
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
-		errors.Is(err, unix.ENOTCONN), errors.Is(err, unix.EPIPE), errors.Is(err, unix.ECONNRESET):
-		return ReleaseWaitClassPeerClosed
-	default:
-		return ReleaseWaitClassOther
-	}
-}
-
-// ReleaseGuestStageName maps a decoded guest clone-bootstrap failure to its
-// closed stage name.
-func ReleaseGuestStageName(stage CloneBootstrapFailureStage) (string, bool) {
-	switch stage {
-	case CloneFailureRequest:
-		return ReleaseGuestStageRequest, true
-	case CloneFailureSeed:
-		return ReleaseGuestStageSeed, true
-	case CloneFailureTarget:
-		return ReleaseGuestStageTarget, true
-	case CloneFailureGit:
-		return ReleaseGuestStageGit, true
-	case CloneFailureCheckout:
-		return ReleaseGuestStageCheckout, true
-	case CloneFailureNativeImage:
-		return ReleaseGuestStageNativeImage, true
-	case CloneFailureExec:
-		return ReleaseGuestStageExec, true
-	case CloneFailureGateClose:
-		return ReleaseGuestStageGateClose, true
-	case CloneFailureGateDrop:
-		return ReleaseGuestStageGateDrop, true
-	case CloneFailureGateParentDeath:
-		return ReleaseGuestStageGateParentDeath, true
-	case CloneFailureGateFence:
-		return ReleaseGuestStageGateFence, true
-	case CloneFailureGateDropGroups:
-		return ReleaseGuestStageGateDropGroups, true
-	case CloneFailureGateDropBoundingSet:
-		return ReleaseGuestStageGateDropBoundingSet, true
-	case CloneFailureGateDropCredentials:
-		return ReleaseGuestStageGateDropCredentials, true
-	case CloneFailureGateDropCapabilities:
-		return ReleaseGuestStageGateDropCapabilities, true
-	case CloneFailureGateDropAmbient:
-		return ReleaseGuestStageGateDropAmbient, true
-	case CloneFailureGateDropNoNewPrivs:
-		return ReleaseGuestStageGateDropNoNewPrivs, true
-	case CloneFailureGateDropStatus:
-		return ReleaseGuestStageGateDropStatus, true
-	default:
-		return "", false
-	}
-}
-
-// nativeExecProcessSideError labels verifyNativeImage's process-side failures
-// (pidfd, exit, identity, credentials, namespace, boot); Error stays verbatim.
-type nativeExecProcessSideError struct{ cause error }
-
-func (failure *nativeExecProcessSideError) Error() string { return failure.cause.Error() }
-
-func (failure *nativeExecProcessSideError) Unwrap() error { return failure.cause }
-
-// NativeExecProcessSide wraps a process-side verify failure; Error is verbatim.
-func NativeExecProcessSide(err error) error { return &nativeExecProcessSideError{cause: err} }
-
-// NativeExecVerifyArm names the bounded arm of a verifyNativeImage failure.
-func NativeExecVerifyArm(err error) string {
-	var processSide *nativeExecProcessSideError
-	if errors.As(err, &processSide) {
-		return ReleaseArmNativeProcess
-	}
-	return ReleaseArmNativeReadback
-}
-
-// NewReleaseSubStepError bounds one failed release arm and never re-labels an already-labelled
-// error; an arm outside the closed table is not shape-classified, and the wire validator refuses it.
-func NewReleaseSubStepError(subStep, arm string, errno int, err error) *ReleaseSubStepError {
-	var existing *ReleaseSubStepError
-	if errors.As(err, &existing) {
-		return existing
-	}
-	failure := &ReleaseSubStepError{SubStep: subStep, Arm: arm, Errno: errno, Err: err}
-	shape, ok := LookupReleaseArmShape(arm)
-	if !ok {
-		return failure
-	}
-	if shape.WaitClass {
-		failure.WaitClass = ReleaseWaitErrorClass(err)
-	}
-	if shape.CloneRead {
-		var readFailure *CloneStatusReadError
-		if errors.As(err, &readFailure) {
-			failure.ReadClass = readFailure.Class
-			if failure.Errno == 0 && readFailure.Errno > 0 {
-				failure.Errno = readFailure.Errno
-			}
-		}
-	}
-	if shape.GuestBootstrap {
-		var guest *CloneBootstrapFailureError
-		if errors.As(err, &guest) {
-			if stage, found := ReleaseGuestStageName(guest.Stage); found {
-				failure.GuestStage = stage
-				if failure.Errno == 0 {
-					failure.Errno = int(guest.Errno)
-				}
-			}
-		}
-	}
-	return failure
-}
-
-func (failure *ReleaseSubStepError) Error() string {
-	if failure == nil || failure.Err == nil {
-		return "Linux owner RELEASE sub-step failed"
-	}
-	return failure.Err.Error()
-}
-
-func (failure *ReleaseSubStepError) Unwrap() error {
-	if failure == nil {
-		return nil
-	}
-	return failure.Err
-}
-
-// One guarded RELEASE: unknown send/ACK results are terminal and never resent,
-// and the checkout-ready callback runs without gate.mu held.
-func (gate *PreparedGate) Release(ctx context.Context, leafFD int, command NativeCommand, guard ReleaseGuard,
-	onCheckoutReady func(context.Context, authority.LinuxCloneCheckoutReceipt) error) error {
-	if gate == nil || ctx == nil {
-		return errors.New("Linux owner release requires a prepared gate and context")
-	}
-	gate.mu.Lock()
-	if gate.state != gatePrepared {
-		gate.mu.Unlock()
-		return ErrReleaseUsed
-	}
-	if err := command.Validate(); err != nil {
-		gate.mu.Unlock()
-		return err
-	}
-	if err := validateReleaseOwnerPipe(guard.OwnerPipe, command); err != nil {
-		gate.mu.Unlock()
-		return err
-	}
-	if command.Clone != nil && command.Reuse != nil {
-		gate.mu.Unlock()
-		return errors.New("Linux native command cannot carry both clone and reuse authority")
-	}
-	if (command.Clone != nil) != (onCheckoutReady != nil) {
-		gate.mu.Unlock()
-		return errors.New("Linux clone RELEASE requires exactly one checkout-ready callback")
-	}
-	var bootstrapImage *pinnedNativeImage
-	if command.Clone != nil {
-		image, bootstrapErr := verifyInstalledCloneBootstrap(gate.config)
-		if bootstrapErr != nil {
-			gate.mu.Unlock()
-			return NewReleaseSubStepError(ReleaseSubStepCloneBootstrap, ReleaseArmBootstrapInstalled, 0,
-				fmt.Errorf("verify fixed root-owned B clone bootstrap: %w", bootstrapErr))
-		}
-		bootstrapImage = image
-	}
-	if err := ctx.Err(); err != nil {
-		_ = bootstrapImage.close()
-		gate.mu.Unlock()
-		return err
-	}
-	nativeImage, err := pinNativeImage(command.Path, gate.config)
-	if err != nil {
-		_ = bootstrapImage.close()
-		gate.mu.Unlock()
-		return NewReleaseSubStepError(ReleaseSubStepNativeImage, ReleaseArmNativeImagePin, 0,
-			fmt.Errorf("pin A-approved native executable before RELEASE: %w", err))
-	}
-	imagePinsTransferred := false
-	defer func() {
-		if !imagePinsTransferred {
-			_ = nativeImage.close()
-			_ = bootstrapImage.close()
-		}
-	}()
-	if err := gate.verifyIdentity(leafFD, true); err != nil {
-		abortErr := gate.abortLocked()
-		gate.mu.Unlock()
-		return errors.Join(NewReleaseSubStepError(ReleaseSubStepGateAuthorize, ReleaseArmGateIdentity, 0,
-			fmt.Errorf("%w: verify A gate before RELEASE: %v", ErrOutcomeUnknown, err)), abortErr)
-	}
-	deadlineNS, err := monotonicDeadlineNS(guard.LeaseDeadline)
-	if err != nil {
-		gate.mu.Unlock()
-		return err
-	}
-	ownerPipeFD, err := unix.FcntlInt(guard.OwnerPipe.Fd(), unix.F_DUPFD_CLOEXEC, 10)
-	if err != nil {
-		gate.mu.Unlock()
-		return fmt.Errorf("duplicate helper owner pipe for RELEASE: %w", err)
-	}
-	ownerPipe := os.NewFile(uintptr(ownerPipeFD), "linux-owner-release-guard")
-	if ownerPipe == nil {
-		_ = unix.Close(ownerPipeFD)
-		gate.mu.Unlock()
-		return errors.New("wrap duplicated helper owner pipe for RELEASE")
-	}
-	packet, err := encodeGuardedRelease(gate.token, command, deadlineNS)
-	if err != nil {
-		_ = ownerPipe.Close()
-		gate.mu.Unlock()
-		return err
-	}
-	if gate.release == nil || gate.execAck == nil {
-		clear(packet)
-		_ = ownerPipe.Close()
-		gate.state = gateUnresolved
-		abortErr := gate.abortLocked()
-		gate.mu.Unlock()
-		return errors.Join(fmt.Errorf("%w: release or exec-status channel is unavailable", ErrOutcomeUnknown), abortErr)
-	}
-	gate.nativeImage = nativeImage
-	gate.bootstrapImage = bootstrapImage
-	imagePinsTransferred = true
-	gate.state = gateReleaseAttempted
-	fd := int(gate.release.Fd())
-	gate.releaseWaiting = true
-	rights := []int{int(command.Stdin.Fd()), int(command.Stdout.Fd()), int(command.Stderr.Fd()), int(ownerPipe.Fd())}
-	writeErr := sendPacketWithRights(fd, packet, rights)
-	for index := range packet {
-		packet[index] = 0
-	}
-	ownerCloseErr := ownerPipe.Close()
-	clear(gate.token[:])
-	closeErr := gate.closeReleaseLocked()
-	if writeErr != nil || closeErr != nil || ownerCloseErr != nil {
-		gate.releaseWaiting = false
-		if gate.state == gateReleaseAttempted {
-			gate.state = gateUnresolved
-		}
-		abortErr := gate.abortLocked()
-		gate.mu.Unlock()
-		return errors.Join(fmt.Errorf("%w: one-use RELEASE v2 send/close result is uncertain: %v",
-			ErrOutcomeUnknown, errors.Join(writeErr, closeErr, ownerCloseErr)), abortErr)
-	}
-	gate.mu.Unlock()
-	defer func() {
-		gate.mu.Lock()
-		gate.releaseWaiting = false
-		gate.mu.Unlock()
-	}()
-
-	var status execStatus
-	var waitErr error
-	if command.Clone != nil {
-		status, waitErr = gate.awaitCloneRelease(ctx, leafFD, command, guard, onCheckoutReady)
-	} else {
-		ackDeadline := time.Now().Add(execAckTimeout)
-		if guard.LeaseDeadline.Before(ackDeadline) {
-			ackDeadline = guard.LeaseDeadline
-		}
-		if err := waitForStatus(ctx, int(gate.execAck.Fd()), ackDeadline); err != nil {
-			waitErr = fmt.Errorf("wait for close-on-exec result: %w", err)
-		} else {
-			status, waitErr = receiveExecStatus(ctx, int(gate.execAck.Fd()), ackDeadline)
-		}
-	}
-	if waitErr != nil {
-		abortErr := gate.Abort()
-		return errors.Join(NewReleaseSubStepError(ReleaseSubStepNativeExec, ReleaseArmNativeAwaitResult, 0,
-			fmt.Errorf("%w: await guarded native exec result: %w", ErrOutcomeUnknown, waitErr)), abortErr)
-	}
-	gate.mu.Lock()
-	gate.releaseWaiting = false
-	if gate.state != gateReleaseAttempted {
-		gate.mu.Unlock()
-		return fmt.Errorf("%w: RELEASE was aborted before its exec acknowledgement settled", ErrOutcomeUnknown)
-	}
-	if status.errno != 0 {
-		gate.state = gateUnresolved
-		gate.mu.Unlock()
-		abortErr := gate.Abort()
-		return errors.Join(NewReleaseSubStepError(ReleaseSubStepNativeExec, ReleaseArmNativeErrno, int(status.errno),
-			fmt.Errorf("native exec failed after RELEASE: errno=%d", status.errno)), abortErr)
-	}
-	if !status.execAttempted {
-		gate.state = gateUnresolved
-		gate.mu.Unlock()
-		abortErr := gate.Abort()
-		return errors.Join(NewReleaseSubStepError(ReleaseSubStepNativeExec, ReleaseArmNativeNoAttempt, 0,
-			fmt.Errorf("%w: gate closed exec-status FD without an exec attempt", ErrOutcomeUnknown)), abortErr)
-	}
-	if err := gate.verifyNativeImage(status.device, status.inode, gate.nativeImage); err != nil {
-		gate.state = gateUnresolved
-		gate.mu.Unlock()
-		abortErr := gate.Abort()
-		return errors.Join(NewReleaseSubStepError(ReleaseSubStepNativeExec, NativeExecVerifyArm(err), 0,
-			fmt.Errorf("%w: verify same-PID native exec: %v", ErrOutcomeUnknown, err)), abortErr)
-	}
-	gate.state = gateReleased
-	gate.released = true
-	gate.mu.Unlock()
-	return nil
-}
-
 // Idempotent, and never waits for the gate or signals a PID.
 func (gate *PreparedGate) Abort() error {
 	if gate == nil {
@@ -1088,144 +653,6 @@ func (gate *PreparedGate) abortLocked() error {
 		}
 	}
 	return errors.Join(abortErr, gate.closeReleaseLocked())
-}
-
-func (gate *PreparedGate) awaitCloneRelease(ctx context.Context, leafFD int, command NativeCommand,
-	guard ReleaseGuard, onCheckoutReady func(context.Context, authority.LinuxCloneCheckoutReceipt) error) (execStatus, error) {
-	if command.Clone == nil || onCheckoutReady == nil {
-		return execStatus{}, errors.New("clone RELEASE lacks its grant or durable checkout callback")
-	}
-	if gate.bootstrapImage == nil {
-		return execStatus{}, errors.New("clone RELEASE lacks A's pinned fixed bootstrap image")
-	}
-	deadline := time.Now().Add(cloneBootstrapTimeout)
-	if guard.LeaseDeadline.Before(deadline) {
-		deadline = guard.LeaseDeadline
-	}
-	device, inode, err := readCloneBootstrapExecAttempt(ctx, int(gate.execAck.Fd()), deadline)
-	if err != nil {
-		return execStatus{}, NewReleaseSubStepError(ReleaseSubStepCloneBootstrap, ReleaseArmBootstrapAttempt, 0,
-			fmt.Errorf("receive same-PID B bootstrap attempt: %w", err))
-	}
-	if err := verifyExecAttemptImageIdentity(device, inode, gate.bootstrapImage.identity); err != nil {
-		return execStatus{}, NewReleaseSubStepError(ReleaseSubStepCloneBootstrap, ReleaseArmBootstrapImage, 0,
-			fmt.Errorf("B bootstrap attempt differs from the fixed root-owned image: %w", err))
-	}
-	receipt, err := readCloneCheckoutReady(ctx, int(gate.execAck.Fd()), deadline)
-	if err != nil {
-		return execStatus{}, NewReleaseSubStepError(ReleaseSubStepCloneCheckout, ReleaseArmCheckoutReceipt, 0,
-			fmt.Errorf("receive B checkout-ready receipt: %w", err))
-	}
-	if err := validateCloneCheckoutReceipt(*command.Clone, receipt); err != nil {
-		return execStatus{}, NewReleaseSubStepError(ReleaseSubStepCloneCheckout, ReleaseArmCheckoutReceiptMismatch, 0, err)
-	}
-	if err := gate.verifyNativeImage(device, inode, gate.bootstrapImage); err != nil {
-		return execStatus{}, NewReleaseSubStepError(ReleaseSubStepCloneBootstrap, ReleaseArmBootstrapProcess, 0,
-			fmt.Errorf("verify exact B bootstrap process: %w", err))
-	}
-	if err := gate.verifyBLeafMembership(leafFD); err != nil {
-		return execStatus{}, NewReleaseSubStepError(ReleaseSubStepCloneBootstrap, ReleaseArmLeafMembership, 0, err)
-	}
-	if err := validateReleaseGuardLive(guard); err != nil {
-		return execStatus{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return execStatus{}, err
-	}
-	// The callback must perform the exact grant and target dev/inode CAS before
-	// returning; B's receipt stays a progress claim without A's stop authority.
-	if err := onCheckoutReady(ctx, receipt); err != nil {
-		return execStatus{}, NewReleaseSubStepError(ReleaseSubStepCloneCheckout, ReleaseArmCheckoutCallback, 0,
-			fmt.Errorf("durably record clone checkout-ready receipt: %w", err))
-	}
-	if err := ctx.Err(); err != nil {
-		return execStatus{}, err
-	}
-	if err := validateReleaseGuardLive(guard); err != nil {
-		return execStatus{}, err
-	}
-	ack, err := EncodeCloneCheckoutReadyAck(receipt)
-	if err != nil {
-		return execStatus{}, NewReleaseSubStepError(ReleaseSubStepCloneCheckout, ReleaseArmCheckoutAckEncode, 0, err)
-	}
-	gate.mu.Lock()
-	if gate.state != gateReleaseAttempted {
-		gate.mu.Unlock()
-		clear(ack)
-		return execStatus{}, errors.New("clone RELEASE was aborted before checkout ACK")
-	}
-	if err := ctx.Err(); err != nil {
-		gate.mu.Unlock()
-		clear(ack)
-		return execStatus{}, err
-	}
-	if err := validateReleaseGuardLive(guard); err != nil {
-		gate.mu.Unlock()
-		clear(ack)
-		return execStatus{}, err
-	}
-	sendErr := sendCloneStatusPacket(int(gate.execAck.Fd()), ack)
-	clear(ack)
-	gate.mu.Unlock()
-	if sendErr != nil {
-		return execStatus{}, NewReleaseSubStepError(ReleaseSubStepCloneCheckout, ReleaseArmCheckoutAckSend, 0,
-			fmt.Errorf("send durable checkout-ready ACK to bootstrap: %w", sendErr))
-	}
-	status, err := readCloneNativeExecResult(ctx, int(gate.execAck.Fd()), deadline)
-	if err != nil {
-		return execStatus{}, NewReleaseSubStepError(ReleaseSubStepNativeExec, ReleaseArmNativeCloneProof, 0,
-			fmt.Errorf("receive same-PID native exec proof: %w", err))
-	}
-	return status, nil
-}
-
-func validateCloneCheckoutReceipt(grant authority.LinuxCloneGrant, receipt authority.LinuxCloneCheckoutReceipt) error {
-	if err := receipt.Validate(); err != nil {
-		return fmt.Errorf("invalid B checkout-ready receipt: %w", err)
-	}
-	intent, seed := grant.Intent, grant.Seed
-	if receipt.Version != intent.Version || receipt.RunID != intent.RunID || receipt.Generation != intent.Generation ||
-		receipt.BindingKey != intent.BindingKey || receipt.ResourceID != intent.ResourceID || receipt.Target != intent.Target ||
-		receipt.Nonce != intent.Nonce || receipt.SeedDigest != seed.Digest || receipt.BaseCommit != intent.BaseCommit {
-		return errors.New("B checkout-ready receipt differs from the exact RunJournal clone grant")
-	}
-	return nil
-}
-
-func validateReleaseGuardLive(guard ReleaseGuard) error {
-	if guard.OwnerPipe == nil || guard.LeaseDeadline.IsZero() || time.Until(guard.LeaseDeadline) <= 0 {
-		return errors.New("RELEASE owner or acknowledged lease guard is no longer live")
-	}
-	fd := int(guard.OwnerPipe.Fd())
-	if fd < 0 {
-		return errors.New("RELEASE owner pipe closed before native execution")
-	}
-	pollFDs := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN | unix.POLLHUP | unix.POLLERR}}
-	for {
-		count, err := unix.Poll(pollFDs, 0)
-		if errors.Is(err, unix.EINTR) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("poll live RELEASE owner pipe: %w", err)
-		}
-		if count != 0 || pollFDs[0].Revents != 0 {
-			return errors.New("RELEASE owner pipe signaled before native execution")
-		}
-		return nil
-	}
-}
-
-func (gate *PreparedGate) verifyBLeafMembership(leafFD int) error {
-	gate.mu.Lock()
-	defer gate.mu.Unlock()
-	if gate.state != gateReleaseAttempted {
-		return errors.New("clone RELEASE was aborted before checkout ACK")
-	}
-	if err := gate.verifyIdentity(leafFD, false); err != nil {
-		return fmt.Errorf("verify exact gate leaf identity after checkout: %w", err)
-	}
-	return nil
 }
 
 // Reaps only the pidfd-identified direct/adopted child: nothing about detached
@@ -1373,56 +800,6 @@ func (gate *PreparedGate) verifyIdentity(leafFD int, requireA bool) error {
 	}
 	if err := leafContainsPID(leafFD, gate.identity.PID); err != nil {
 		return err
-	}
-	return nil
-}
-
-func (gate *PreparedGate) verifyNativeImage(device, inode uint64, expected *pinnedNativeImage) error {
-	if expected == nil {
-		return errors.New("A-pinned approved native image is unavailable")
-	}
-	if err := verifyExecAttemptImageIdentity(device, inode, expected.identity); err != nil {
-		return err
-	}
-	if gate.pidfd == nil {
-		return NativeExecProcessSide(errors.New("native process pidfd is unavailable"))
-	}
-	if err := unix.PidfdSendSignal(int(gate.pidfd.Fd()), 0, nil, 0); err != nil {
-		return NativeExecProcessSide(fmt.Errorf("native process exited before exec readback: %w", err))
-	}
-	if err := expected.verifyCurrent(gate.config); err != nil {
-		return err
-	}
-	startTime, err := readProcessStartTime(gate.identity.PID)
-	if err != nil || startTime != gate.identity.StartTime {
-		return NativeExecProcessSide(fmt.Errorf("native PID/start identity changed: start=%d err=%v", startTime, err))
-	}
-	status, err := readProcessStatus(gate.identity.PID)
-	if err != nil {
-		return NativeExecProcessSide(err)
-	}
-	if status.uids != [4]uint32{gate.config.BUID, gate.config.BUID, gate.config.BUID, gate.config.BUID} ||
-		status.gids != [4]uint32{gate.config.BGID, gate.config.BGID, gate.config.BGID, gate.config.BGID} || len(status.groups) != 0 ||
-		status.noNewPrivs != 1 || status.capEff != 0 || status.capPrm != 0 || status.capInh != 0 || status.capBnd != 0 || status.capAmb != 0 {
-		return NativeExecProcessSide(fmt.Errorf("native exec credentials or privilege state differ: uid=%v gid=%v groups=%v nnp=%d caps=%x/%x/%x/%x/%x",
-			status.uids, status.gids, status.groups, status.noNewPrivs, status.capEff, status.capPrm, status.capInh, status.capBnd, status.capAmb))
-	}
-	actual, err := os.Stat(fmt.Sprintf("/proc/%d/exe", gate.identity.PID))
-	if err != nil {
-		return fmt.Errorf("stat exact native image: %w", err)
-	}
-	actualStat, actualOK := actual.Sys().(*syscall.Stat_t)
-	if !actualOK || uint64(actualStat.Dev) != expected.identity.Device || actualStat.Ino != expected.identity.Inode {
-		return errors.New("same-PID /proc executable readback differs from A-pinned approved image")
-	}
-	namespace, err := readUserNamespace(gate.identity.PID)
-	if err != nil || namespace.device != gate.identity.UserNSDevice || namespace.inode != gate.identity.UserNSInode {
-		return NativeExecProcessSide(fmt.Errorf("native user namespace changed across exec: dev=%d ino=%d err=%v",
-			namespace.device, namespace.inode, err))
-	}
-	bootID, err := readBootID()
-	if err != nil || bootID != gate.identity.BootID {
-		return NativeExecProcessSide(fmt.Errorf("native boot identity changed across exec: got=%q err=%v", bootID, err))
 	}
 	return nil
 }

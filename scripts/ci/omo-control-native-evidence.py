@@ -144,6 +144,8 @@ SOURCE_PATHS = [
     "daemon/internal/app/command_queue.go",
     "daemon/internal/app/run_lifecycle.go",
     "daemon/internal/app/goal_admission_tx.go",
+    "daemon/internal/app/goal_admission_tx_session.go",
+    "daemon/internal/app/goal_admission_tx_native.go",
 ]
 
 
