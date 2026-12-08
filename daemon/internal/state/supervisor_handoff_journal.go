@@ -714,5 +714,5 @@ func sameBoundV2Handoff(left, right *authority.SupervisorHandoff) bool {
 	return left != nil && right != nil && left.Version == authority.SupervisorHandoffVersionV2 &&
 		right.Version == authority.SupervisorHandoffVersionV2 && left.SameLaunch(*right) &&
 		left.SupervisorPID == right.SupervisorPID && left.SupervisorIdentity == right.SupervisorIdentity &&
-		equalAuthorityProcess(left.Mirror, right.Mirror)
+		equalAuthorityPtr(left.Mirror, right.Mirror)
 }

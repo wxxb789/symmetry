@@ -268,10 +268,10 @@ func (store *Store) SaveJournal(journal RunJournal) error {
 			current.RetainWorkspace != journal.RetainWorkspace {
 			return errors.New("Linux clone retention cannot change after normal cleanup has begun")
 		}
-		if !sameContainmentCgroupReleaseProof(current.ContainmentCgroupReleaseProof, journal.ContainmentCgroupReleaseProof) {
+		if !equalAuthorityPtr(current.ContainmentCgroupReleaseProof, journal.ContainmentCgroupReleaseProof) {
 			return errors.New("v2 cgroup release proof requires dedicated clear mutation")
 		}
-		if !sameContainmentPreGateReleaseProof(current.ContainmentCgroupPreGateReleaseProof, journal.ContainmentCgroupPreGateReleaseProof) {
+		if !equalAuthorityPtr(current.ContainmentCgroupPreGateReleaseProof, journal.ContainmentCgroupPreGateReleaseProof) {
 			return errors.New("v2 pre-gate release proof requires dedicated clear mutation")
 		}
 		if !sameLinuxCloneIntent(current.LinuxCloneIntent, journal.LinuxCloneIntent) ||
@@ -314,7 +314,7 @@ func (store *Store) SaveJournal(journal RunJournal) error {
 		if !sameContainmentHandoff(current.ContainmentHandoff, journal.ContainmentHandoff) {
 			return errors.New("containment handoff requires dedicated mutation")
 		}
-		if !sameContainmentCgroup(current.ContainmentCgroup, journal.ContainmentCgroup) {
+		if !equalAuthorityPtr(current.ContainmentCgroup, journal.ContainmentCgroup) {
 			return errors.New("v2 cgroup reservation requires dedicated mutation")
 		}
 		if !sameContainmentScans(current.ContainmentScans, journal.ContainmentScans) {
