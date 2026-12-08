@@ -13,7 +13,7 @@ func TestCloneAliasingLinuxAMD64Evidence(t *testing.T) {
 		cloneAliasingCaseFor("cloneLinuxOwnerAnchorExitProof", func(value *authority.LinuxCgroupExitProof) any {
 			return cloneLinuxOwnerAnchorExitProof(value)
 		},
-			// cloneLinuxOwnerAnchorExitProof truncates the exit proof's own HelperExit by design (anchor_server.go:44-49).
+			// cloneLinuxOwnerAnchorExitProof truncates the exit proof's own HelperExit by design (anchor_server.go:26-33).
 			"HelperExit"),
 		cloneAliasingCaseFor("LinuxOwnerAnchorProducerFence.Clone", func(value *LinuxOwnerAnchorProducerFence) any {
 			return value.Clone()
