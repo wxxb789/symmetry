@@ -120,6 +120,8 @@ SOURCE_PATHS = [
     "daemon/internal/harness/omo/profile.go",
     "daemon/internal/harness/omo/validator.go",
     "daemon/internal/linuxpreflight/preflight_linux.go",
+    "daemon/internal/linuxpreflight/apparmor_userns_linux.go",
+    "daemon/internal/linuxpreflight/state_drain_linux.go",
     "daemon/internal/linuxpreflight/preflight_unsupported.go",
     "daemon/internal/workspace/subject.go",
     "control/lib/symmetry_control/goals.ex",
