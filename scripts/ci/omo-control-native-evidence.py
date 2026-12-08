@@ -108,6 +108,8 @@ SOURCE_PATHS = [
     "daemon/internal/state/identity.go",
     "daemon/internal/state/journal_validation.go",
     "daemon/internal/state/linux_cgroup_journal.go",
+    "daemon/internal/state/linux_cgroup_admission.go",
+    "daemon/internal/state/linux_cgroup_validation.go",
     "daemon/internal/state/linux_clone_journal.go",
     "daemon/internal/state/linux_clone_validation.go",
     "daemon/internal/state/run_goal_delivery_journal.go",
