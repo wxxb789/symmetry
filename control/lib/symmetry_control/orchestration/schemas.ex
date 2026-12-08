@@ -384,6 +384,12 @@ defmodule SymmetryControl.Orchestration.Run do
 
   import Ecto.Changeset
 
+  @terminal_states ["completed", "failed", "cancelled", "expired"]
+  @terminal_grace_ms 8 * 60 * 1_000
+
+  def terminal_states, do: @terminal_states
+  def terminal_grace_ms, do: @terminal_grace_ms
+
   @primary_key {:id, :binary_id, autogenerate: true}
   @foreign_key_type :binary_id
   schema "runs" do

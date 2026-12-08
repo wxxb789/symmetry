@@ -7,6 +7,7 @@ defmodule SymmetryControl.Goals.PlanContracts do
     only: [
       is_short_identifier?: 1,
       map_has_key?: 2,
+      normalize_map: 1,
       only_known_keys?: 2,
       parse_subject: 1,
       required_safe_positive_integer: 2,
@@ -18,6 +19,7 @@ defmodule SymmetryControl.Goals.PlanContracts do
     ]
 
   alias SymmetryControl.Goals.ContractValidation
+  alias SymmetryControl.Goals.ContractValidation.Semantics
   alias SymmetryControl.Goals.ValidationProfiles
 
   @max_plan_items 256
@@ -334,6 +336,27 @@ defmodule SymmetryControl.Goals.PlanContracts do
       value(predicate, :kind) != "artifact" or value(predicate, :resource_id) == resource_id
     end)
   end
+
+  @doc false
+  def canonical_plan_proposal(proposal) when is_map(proposal) do
+    proposal = normalize_map(proposal)
+
+    Map.update(proposal, "items", [], fn items ->
+      if is_list(items),
+        do: Enum.map(items, &canonical_plan_item/1),
+        else: items
+    end)
+  end
+
+  def canonical_plan_proposal(proposal), do: proposal
+
+  defp canonical_plan_item(item) when is_map(item) do
+    item
+    |> normalize_map()
+    |> Semantics.apply_plan_item_defaults()
+  end
+
+  defp canonical_plan_item(item), do: item
 
   defp valid_commit_path?(value), do: ContractValidation.valid_commit_path?(value)
 end

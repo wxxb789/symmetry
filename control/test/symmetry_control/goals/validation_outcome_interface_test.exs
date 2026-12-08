@@ -8,6 +8,7 @@ defmodule SymmetryControl.Goals.ValidationOutcomeInterfaceTest do
   alias SymmetryControl.Goals
   alias SymmetryControl.Goals.Goal
   alias SymmetryControl.Goals.GoalDecision
+  alias SymmetryControl.Goals.Settlement
   alias SymmetryControl.Goals.ValidationOutcome
   alias SymmetryControl.Goals.WorkOutcome
   alias SymmetryControl.Orchestration.Task
@@ -66,7 +67,7 @@ defmodule SymmetryControl.Goals.ValidationOutcomeInterfaceTest do
              )
 
     assert {:ok, response} =
-             ValidationOutcome.reconcile_validation_outcome(
+             Settlement.reconcile_validation_outcome(
                validation.id,
                validation_run.id,
                1,
@@ -101,7 +102,7 @@ defmodule SymmetryControl.Goals.ValidationOutcomeInterfaceTest do
              )
 
     assert {:ok, ^response} =
-             ValidationOutcome.reconcile_validation_outcome(
+             Settlement.reconcile_validation_outcome(
                validation.id,
                validation_run.id,
                1,
@@ -177,7 +178,7 @@ defmodule SymmetryControl.Goals.ValidationOutcomeInterfaceTest do
      _candidate_subject} = independent_validation_attempt_fixture()
 
     assert {:error, :validation_reconciliation_not_pending} =
-             ValidationOutcome.reconcile_validation_outcome(
+             Settlement.reconcile_validation_outcome(
                validation.id,
                validation_run.id,
                1,
@@ -198,7 +199,7 @@ defmodule SymmetryControl.Goals.ValidationOutcomeInterfaceTest do
              Goals.settle_task(validation.id, validation_run.id, 1, now: @now)
 
     assert {:error, :validation_reconciliation_not_pending} =
-             ValidationOutcome.reconcile_validation_outcome(
+             Settlement.reconcile_validation_outcome(
                validation.id,
                validation_run.id,
                1,
@@ -253,7 +254,7 @@ defmodule SymmetryControl.Goals.ValidationOutcomeInterfaceTest do
              )
 
     assert {:ok, %{"settlement" => "rejected"}} =
-             ValidationOutcome.reconcile_validation_outcome(
+             Settlement.reconcile_validation_outcome(
                validation.id,
                validation_run.id,
                1,
@@ -269,7 +270,7 @@ defmodule SymmetryControl.Goals.ValidationOutcomeInterfaceTest do
     end
 
     assert {:error, :internal_error} =
-             ValidationOutcome.reconcile_validation_outcome(
+             Settlement.reconcile_validation_outcome(
                validation.id,
                validation_run.id,
                1,

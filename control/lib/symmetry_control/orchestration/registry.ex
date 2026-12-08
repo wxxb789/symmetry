@@ -37,7 +37,6 @@ defmodule SymmetryControl.Orchestration.Registry do
 
   @native_harness_kinds ["codex", "claude_code", "pi", "opencode", "omp", "omo"]
   @supervisory_commands ["guidance", "pause", "resume"]
-  @terminal_states ["completed", "failed", "cancelled", "expired"]
 
   @spec native_harness_kind?(term()) :: boolean()
   def native_harness_kind?(kind), do: kind in native_harness_kinds()
@@ -432,7 +431,7 @@ defmodule SymmetryControl.Orchestration.Registry do
           on: task.id == run.task_id,
           where:
             run.runtime_id == ^runtime.id and not is_nil(task.goal_id) and
-              run.state not in ^@terminal_states
+              run.state not in ^Run.terminal_states()
       )
 
     retained_harness_session? =

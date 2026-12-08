@@ -230,6 +230,14 @@ class SourceBindingTest(FixtureRepo, unittest.TestCase):
 
         self.assertEqual(set(receipt.value["source_files"]), set(EVIDENCE.SOURCE_PATHS))
         self.assertIn("scripts/ci/source_subject.py", receipt.value["source_files"])
+        self.assertIn(
+            "control/lib/symmetry_control/orchestration/transitions.ex",
+            receipt.value["source_files"],
+        )
+        self.assertIn(
+            "control/lib/symmetry_control/orchestration/transitions/expiry.ex",
+            receipt.value["source_files"],
+        )
         self.write("scripts/ci/source_subject.py", "changed shared rules\n")
         with self.assertRaisesRegex(EVIDENCE.Rejected, "differs from actual source blob: scripts/ci/source_subject.py"):
             EVIDENCE.source_revision(
