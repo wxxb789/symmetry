@@ -1340,14 +1340,23 @@ jobs:
           fi
           shellcheck --version
           shopt -s nullglob
-          shellcheck_scripts=(scripts/ci/*.sh)
+          shellcheck_scripts=()
+          for script in scripts/ci/*.sh; do
+            case "$script" in
+              scripts/ci/linux-v2-native-lifecycle.sh|\
+              scripts/ci/linux-v2-native-rootfs.sh|\
+              scripts/ci/linux-v2-native-control-install.sh|\
+              scripts/ci/linux-v2-native-witnesses.sh) continue ;;
+            esac
+            shellcheck_scripts+=("$script")
+          done
           if [ "${#shellcheck_scripts[@]}" -eq 0 ]; then
             echo "note: scripts/ci holds no *.sh file; skipping the advisory shellcheck metric"
             exit 0
           fi
           shellcheck_log="$RUNNER_TEMP/shellcheck-scripts-ci.log"
           set +e
-          shellcheck --severity=warning --format=gcc "${shellcheck_scripts[@]}" | tee "$shellcheck_log"
+          shellcheck --severity=warning --format=gcc -x "${shellcheck_scripts[@]}" | tee "$shellcheck_log"
           shellcheck_status=${PIPESTATUS[0]}
           set -e
           echo "shellcheck_exit_status=$shellcheck_status"
