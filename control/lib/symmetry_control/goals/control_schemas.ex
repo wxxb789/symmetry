@@ -516,6 +516,15 @@ defmodule SymmetryControl.Goals.GoalExternalWait do
   @doc "Terminal states cannot be changed by a reconciliation update."
   def terminal_states, do: @terminal_states
 
+  @doc "Freeze the durable external wait source identity."
+  def external_wait_identity(wait) do
+    "external:" <>
+      wait.id <>
+      ":" <>
+      wait.task_id <>
+      ":" <> wait.run_id <> ":" <> wait.result_id <> ":" <> Integer.to_string(wait.check_seq)
+  end
+
   @doc "Build the immutable source and target snapshot for a new external wait."
   def changeset(wait, attrs) do
     wait
