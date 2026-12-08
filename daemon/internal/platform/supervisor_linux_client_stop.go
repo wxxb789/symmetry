@@ -311,17 +311,25 @@ func (supervisor *linuxSupervisor) ReleaseContainment() error {
 	return supervisor.finalizeReleasedContainment(mirror)
 }
 
-func (supervisor *linuxSupervisor) detachReleasedResourcesLocked() (fd int, ownerWrite, controlWrite, responseRead, statusRead *os.File, alreadyReleased bool) {
+func (supervisor *linuxSupervisor) closeReleasedResources(closePIDFD bool) error {
+	supervisor.mu.Lock()
 	if supervisor.released {
-		return -1, nil, nil, nil, nil, true
+		supervisor.mu.Unlock()
+		return nil
 	}
-	fd = supervisor.pidfd
+	fd := supervisor.pidfd
 	supervisor.pidfd = -1
 	supervisor.released = true
 	supervisor.closed = true
-	ownerWrite, controlWrite, responseRead, statusRead = supervisor.ownerWrite, supervisor.controlWrite, supervisor.responseRead, supervisor.statusRead
+	ownerWrite, controlWrite, responseRead, statusRead := supervisor.ownerWrite, supervisor.controlWrite, supervisor.responseRead, supervisor.statusRead
 	supervisor.ownerWrite, supervisor.controlWrite, supervisor.responseRead, supervisor.statusRead = nil, nil, nil, nil
-	return fd, ownerWrite, controlWrite, responseRead, statusRead, false
+	supervisor.mu.Unlock()
+	var closeErr error
+	if closePIDFD && fd >= 0 {
+		closeErr = unix.Close(fd)
+	}
+	closeLinuxSupervisorFilesV2(ownerWrite, controlWrite, responseRead, statusRead)
+	return closeErr
 }
 
 func (supervisor *linuxSupervisor) finalizeReleasedContainment(mirror *processGroup) error {
@@ -336,16 +344,7 @@ func (supervisor *linuxSupervisor) finalizeReleasedContainment(mirror *processGr
 			return fmt.Errorf("release Linux supervisor mirror: %w", err)
 		}
 	}
-	supervisor.mu.Lock()
-	fd, ownerWrite, controlWrite, responseRead, statusRead, alreadyReleased := supervisor.detachReleasedResourcesLocked()
-	supervisor.mu.Unlock()
-	if alreadyReleased {
-		return nil
-	}
-	if mirror == nil && fd >= 0 {
-		_ = unix.Close(fd)
-	}
-	closeLinuxSupervisorFilesV2(ownerWrite, controlWrite, responseRead, statusRead)
+	_ = supervisor.closeReleasedResources(mirror == nil)
 	return nil
 }
 
@@ -407,16 +406,7 @@ func (supervisor *linuxSupervisor) releaseAfterHelperDeath(mirror *processGroup)
 	if err := supervisor.closeScanTransport(deadline); err != nil {
 		return fmt.Errorf("close Linux supervisor scan channel after helper death: %w", err)
 	}
-	supervisor.mu.Lock()
-	fd, ownerWrite, controlWrite, responseRead, statusRead, alreadyReleased := supervisor.detachReleasedResourcesLocked()
-	supervisor.mu.Unlock()
-	if alreadyReleased {
-		return nil
-	}
-	if mirror == nil && fd >= 0 {
-		_ = unix.Close(fd)
-	}
-	closeLinuxSupervisorFilesV2(ownerWrite, controlWrite, responseRead, statusRead)
+	_ = supervisor.closeReleasedResources(mirror == nil)
 	return nil
 }
 
@@ -487,20 +477,9 @@ func (supervisor *linuxSupervisor) abortPreparedContainment() error {
 	}
 	supervisor.restoreMirrorScanBarrier()
 
-	supervisor.mu.Lock()
-	fd, ownerWrite, controlWrite, responseRead, statusRead, alreadyReleased := supervisor.detachReleasedResourcesLocked()
-	supervisor.mu.Unlock()
-	if alreadyReleased {
-		return nil
-	}
-	var closeErr error
 	// closePreparedAbort already released the mirror-owned pidfd when mirror != nil.
-	if fd >= 0 && mirror == nil {
-		closeErr = unix.Close(fd)
-	}
-	closeLinuxSupervisorFilesV2(ownerWrite, controlWrite, responseRead, statusRead)
-	if closeErr != nil {
-		return fmt.Errorf("close prepared Linux supervisor pidfd: %w", closeErr)
+	if err := supervisor.closeReleasedResources(mirror == nil); err != nil {
+		return fmt.Errorf("close prepared Linux supervisor pidfd: %w", err)
 	}
 	return nil
 }
