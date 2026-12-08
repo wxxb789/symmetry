@@ -11,7 +11,7 @@ umask 077
 output="$RUNNER_TEMP/linux-v2-host-prerequisite-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
 unit="symmetry-ci-v2-prerequisite-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.service"
 peer_unit="symmetry-ci-v2-peer-prerequisite-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.service"
-peer_source="$RUNNER_TEMP/linux-v2-host-peer-probe.go"
+peer_source_dir=
 peer_binary="$RUNNER_TEMP/cgroup-v2-delegation-probe"
 unit_attempted=0
 peer_unit_attempted=0
@@ -171,7 +171,10 @@ cleanup() {
     status=1
   fi
   write_evidence "$status" || status=1
-  rm -f -- "$unit_log" "$peer_log" "$peer_source" "$peer_binary"
+  rm -f -- "$unit_log" "$peer_log" "$peer_binary"
+  if [[ -n "$peer_source_dir" ]]; then
+    rm -rf -- "$peer_source_dir"
+  fi
   exit "$status"
 }
 trap cleanup EXIT INT TERM
@@ -266,12 +269,20 @@ else
 fi
 
 failure_stage=build_cross_uid_userns_fdinfo_pidfd_getfd_probe
-install -m 0600 "$GITHUB_WORKSPACE/scripts/ci/linux-v2-host-peer-probe.go" "$peer_source"
+peer_source_dir=$(mktemp -d "$RUNNER_TEMP/linux-v2-host-peer-probe-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.XXXXXX")
+peer_sources=(
+  "$peer_source_dir/linux-v2-host-peer-probe.go"
+  "$peer_source_dir/linux-v2-host-peer-probe-helpers.go"
+  "$peer_source_dir/linux-v2-host-peer-probe-inspect.go"
+)
+install -m 0600 "$GITHUB_WORKSPACE/scripts/ci/linux-v2-host-peer-probe.go" "${peer_sources[0]}"
+install -m 0600 "$GITHUB_WORKSPACE/scripts/ci/linux-v2-host-peer-probe-helpers.go" "${peer_sources[1]}"
+install -m 0600 "$GITHUB_WORKSPACE/scripts/ci/linux-v2-host-peer-probe-inspect.go" "${peer_sources[2]}"
 (
   cd "$GITHUB_WORKSPACE/daemon"
   env -u GH_TOKEN -u GITHUB_TOKEN -u SYMMETRY_OPENAI_API_KEY \
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly \
-      go build -trimpath -o "$peer_binary" "$peer_source"
+      go build -trimpath -o "$peer_binary" "${peer_sources[@]}"
 )
 chmod 0555 "$peer_binary"
 

@@ -61,6 +61,8 @@ SOURCE_SCOPE = source_subject.DirtyScope(
         "control/mix.lock",
         "scripts/ci/credentialed-provider-witness.py",
         "scripts/ci/credentialed-provider-witness.exs",
+        "scripts/ci/credentialed-provider-witness-policy.exs",
+        "scripts/ci/credentialed-provider-witness-phases.exs",
         "scripts/ci/source_subject.py",
     ),
     prefixes=("control/lib/", "control/priv/", "control/config/"),
@@ -70,6 +72,8 @@ SOURCE_SCOPE = source_subject.DirtyScope(
             "control/mix.lock",
             "scripts/ci/credentialed-provider-witness.py",
             "scripts/ci/credentialed-provider-witness.exs",
+            "scripts/ci/credentialed-provider-witness-policy.exs",
+            "scripts/ci/credentialed-provider-witness-phases.exs",
             "scripts/ci/source_subject.py",
         }
     ),
