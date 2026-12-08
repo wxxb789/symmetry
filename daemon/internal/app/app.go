@@ -3,7 +3,6 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 
@@ -65,8 +63,8 @@ type ControlAPI interface {
 	AcknowledgeCommand(context.Context, string, protocol.CommandAcknowledgement) error
 }
 
-// goalControlAPI is deliberately a narrow optional extension to protocol v1.
-// A non-Goal daemon remains compatible with an ordinary ControlAPI.
+// goalControlAPI is a narrow optional extension to protocol v1 so non-Goal
+// daemons stay compatible with an ordinary ControlAPI.
 type goalControlAPI interface {
 	AttachHarnessSession(context.Context, string, control.GoalSessionAttachRequest) (control.GoalSessionReceipt, error)
 	FetchRunContext(context.Context, string, protocol.Fence) (control.GoalRunContext, error)
@@ -74,24 +72,21 @@ type goalControlAPI interface {
 	RecordUsage(context.Context, string, protocol.Fence, protocol.Usage) (control.GoalUsageReceipt, error)
 }
 
-// goalSessionStopAPI is deliberately separate from the original Goal delivery
-// interface so older embedded test/control implementations fail closed through
-// the durable outbox instead of being treated as a successful release.
+// goalSessionStopAPI is separate from goalControlAPI so older control servers
+// fail closed through the durable outbox rather than appearing released.
 type goalSessionStopAPI interface {
 	MarkHarnessSessionStopped(context.Context, string, control.GoalSessionStoppedRequest) (control.GoalSessionStoppedReceipt, error)
 }
 
 // goalSubjectWorkspace is the immutable artifact boundary required only by
-// Goal execution. Legacy work intentionally retains workspace.Service's
-// configured-ref behavior.
+// Goal execution.
 type goalSubjectWorkspace interface {
 	PrepareSubject(context.Context, string, workspace.RunRef, protocol.Subject) (workspace.SubjectWorkspace, error)
 	DeriveSubject(context.Context, workspace.Prepared, string) (protocol.Subject, error)
 }
 
-// linuxV2CloneWorkspace is the only workspace path permitted for new Linux
-// Pi/OpenCode owners. Its methods keep all source Git operations in A-owned
-// storage and never treat a B-owned .git directory as ownership evidence.
+// linuxV2CloneWorkspace keeps all source Git operations in A-owned storage and
+// never treats a B-owned .git directory as ownership evidence.
 type linuxV2CloneWorkspace interface {
 	PlanLinuxCloneIntent(string, workspace.RunRef, protocol.Subject) (authority.LinuxCloneIntent, error)
 	PrepareLinuxCloneSeed(context.Context, authority.LinuxCloneIntent) (authority.LinuxCloneSeedReceipt, error)
@@ -107,23 +102,21 @@ type linuxV2CloneWorkspace interface {
 		*authority.SupervisorHandoffReleaseProof) (authority.LinuxCloneAbortProof, error)
 }
 
-// goalRecoveredSubjectWorkspace is the retained-session counterpart to
-// goalSubjectWorkspace. Resume must recover the original daemon-owned
-// workspace; it must never materialize a new worktree for the new Run.
+// goalRecoveredSubjectWorkspace recovers the original daemon-owned workspace
+// for retained-session resume rather than materializing a new worktree.
 type goalRecoveredSubjectWorkspace interface {
 	goalSubjectWorkspace
 	RecoverSubject(context.Context, string, workspace.RunRef, string, protocol.Subject) (workspace.SubjectWorkspace, error)
 }
 
-// EnrollmentAPI is deliberately separate because it is authorized by the
-// one-time enrollment token rather than a persisted machine credential.
+// EnrollmentAPI is separate because it uses the one-time enrollment token
+// rather than a persisted machine credential.
 type EnrollmentAPI interface {
 	Enroll(context.Context, string, string, protocol.EnrollRequest) (protocol.EnrollResponse, error)
 }
 
-// Process is the part of a running agent the control loop needs.
-// WriteInputContext must unblock and return once its context is cancelled;
-// writeInputBounded joins the writer on every exit path.
+// Process is the running-agent interface consumed by the control loop.
+// WriteInputContext must unblock once its context cancels.
 type Process interface {
 	WriteInputContext(context.Context, []byte) error
 	Terminate(context.Context, time.Duration) error
@@ -131,22 +124,19 @@ type Process interface {
 	ProcessDetails() (int, string)
 }
 
-// processResultCompletion is the optional completion witness for a Process
-// whose Wait method may block. The execution runner exposes this barrier so the
-// app can wait for completion without starting an unowned Wait goroutine.
+// processResultCompletion exposes a completion channel so callers can observe
+// exit without starting an unowned Wait goroutine.
 type processResultCompletion interface {
 	ResultDone() <-chan struct{}
 }
 
-// ProcessFinalizer is an optional post-exit boundary. Implementations must
-// retry only durable containment receipt/release work and must return without
-// waiting when the process result is not already complete.
+// ProcessFinalizer retries only durable containment receipt/release work and
+// must return without waiting when the process result is not already complete.
 type ProcessFinalizer interface {
 	FinalizeContainment() error
 }
 
-// StartProcess permits deterministic runner tests without exposing os/exec to
-// the control loop's callers.
+// StartProcess permits deterministic runner tests without exposing os/exec.
 type StartProcess func(context.Context, execution.Invocation, execution.Sink) (Process, error)
 
 type linuxV2AdmissionStatusReader interface {
@@ -158,8 +148,7 @@ var containmentOnlyRecovery = func(context.Context, config.Config) error {
 }
 
 // RecoverContainmentOnly reconciles process ownership under the same exclusive
-// StateDir lock as Run. Its platform implementation must not register, claim,
-// schedule, launch native code, or drain the ordinary outbox.
+// StateDir lock as Run without registering, claiming, launching, or draining.
 func RecoverContainmentOnly(ctx context.Context, value config.Config) error {
 	if ctx == nil {
 		return errors.New("containment-only recovery context must not be nil")
@@ -172,8 +161,7 @@ type NotificationClient interface {
 	Run(context.Context, chan<- notification.Hint) error
 }
 
-// Options changes dependencies owned by Run. It is primarily intended for
-// tests and embedded use; production callers need no options.
+// Options overrides dependencies owned by Run (primarily for tests/embedding).
 type Options func(*options)
 
 type deadlineTimer interface {
@@ -210,24 +198,20 @@ type options struct {
 	linuxV2NativeOwnerFactory             linuxV2NativeOwnerFactory
 }
 
-// WithHTTPClient replaces the HTTP transport used for production clients.
 func WithHTTPClient(client *http.Client) Options {
 	return func(value *options) { value.httpClient = client }
 }
 
-// WithNotificationClient supplies a notification source, normally for tests.
 func WithNotificationClient(client NotificationClient) Options {
 	return func(value *options) { value.notifications = client }
 }
 
-// WithLogWriter sends structured JSON logs to writer. The default is stderr.
 func WithLogWriter(writer io.Writer) Options {
 	return func(value *options) { value.logWriter = writer }
 }
 
-// Run enrolls or restores this machine identity, registers its one configured
-// runtime, and keeps polling until ctx is cancelled. A failed request affects
-// only that request: the daemon remains alive and retries on its next wakeup.
+// Run enrolls or restores this machine identity, registers its configured
+// runtime, and polls until ctx is cancelled.
 func Run(ctx context.Context, value config.Config, changes ...Options) error {
 	if ctx == nil {
 		return errors.New("daemon context must not be nil")
@@ -366,7 +350,7 @@ func (daemon *daemon) run(ctx context.Context) error {
 	defer stopReconcileRetry()
 
 	// Registration is complete before liveness starts, but reconciliation can
-	// block on the control plane. Keep lease maintenance alive while it does.
+	// block on the control plane; keep lease maintenance alive while it runs.
 	if !daemon.reconcile(ctx) {
 		armReconcileRetry()
 	}
@@ -430,7 +414,7 @@ func (daemon *daemon) run(ctx context.Context) error {
 }
 
 // startBackground separates deadline-sensitive lease work from the reactor.
-// Its returned function is safe to call more than once and joins all workers.
+// Its returned function is idempotent and joins all background workers.
 func (daemon *daemon) startBackground(ctx context.Context) func() {
 	background, cancel := context.WithCancel(ctx)
 	daemon.mu.Lock()
@@ -506,54 +490,9 @@ func (daemon *daemon) initialize(ctx context.Context) error {
 		}
 		daemon.store = store
 	}
-	identity, err := daemon.store.LoadIdentity()
+	identity, err := daemon.ensureMachineIdentity(ctx)
 	if err != nil {
-		if !state.IsNotFound(err) {
-			return fmt.Errorf("load machine identity: %w", err)
-		}
-		intent, intentErr := daemon.loadOrCreateEnrollmentIntent()
-		if intentErr != nil {
-			return intentErr
-		}
-		token := os.Getenv("SYMMETRY_ENROLLMENT_TOKEN")
-		if token == "" {
-			return errors.New("SYMMETRY_ENROLLMENT_TOKEN is required for first enrollment")
-		}
-		enrollment := daemon.options.enrollment
-		if enrollment == nil {
-			client, buildErr := control.NewEnrollmentClient(daemon.config.ControlPlaneURL, daemon.options.httpClient)
-			if buildErr != nil {
-				return buildErr
-			}
-			enrollment = client
-		}
-		var response protocol.EnrollResponse
-		enrollErr := retry(ctx, func() error {
-			requestContext, cancel := daemon.controlContext(ctx)
-			defer cancel()
-			var requestErr error
-			response, requestErr = enrollment.Enroll(requestContext, token, intent.IdempotencyKey, protocol.EnrollRequest{
-				Machine:      protocol.MachineEnrollment{Name: intent.MachineName},
-				MachineToken: intent.MachineToken,
-			})
-			return requestErr
-		})
-		if enrollErr != nil {
-			return fmt.Errorf("enroll machine: %w", enrollErr)
-		}
-		if response.MachineToken != intent.MachineToken {
-			return errors.New("enrollment response machine token does not match request")
-		}
-		identity = state.MachineIdentity{MachineID: response.MachineID, MachineToken: intent.MachineToken}
-		if saveErr := daemon.store.SaveIdentity(identity); saveErr != nil {
-			return fmt.Errorf("save machine identity: %w", saveErr)
-		}
-		if deleteErr := daemon.store.DeleteEnrollmentIntent(); deleteErr != nil {
-			daemon.log.Warn("delete_enrollment_intent_failed", "error", deleteErr)
-		}
-		daemon.log.Info("machine_enrolled", "machine_id", identity.MachineID)
-	} else if err := daemon.store.DeleteEnrollmentIntent(); err != nil {
-		daemon.log.Warn("delete_stale_enrollment_intent_failed", "error", err)
+		return err
 	}
 	daemon.machineID = identity.MachineID
 	client := daemon.options.control
@@ -582,10 +521,9 @@ func (daemon *daemon) initialize(ctx context.Context) error {
 		return fmt.Errorf("recover input command intents: %w", err)
 	}
 	if err := daemon.recoverUnclosedGoalSessions(ctx); err != nil {
-		// A registration is an authority boundary. Physical reconciliation may
-		// remain pending after a durable unknown-outcome fallback, but retention,
-		// session uncertainty, usage, and terminal outbox persistence failures
-		// must stop registration rather than become an in-memory warning.
+		// Registration is an authority boundary: physical reconciliation may
+		// stay pending after unknown-outcome fallback, but durable persistence
+		// failures must stop registration.
 		if !errors.Is(err, errRecoveryRegistrationReady) {
 			return fmt.Errorf("recover unclosed Goal sessions: %w", err)
 		}
@@ -639,6 +577,61 @@ func (daemon *daemon) initialize(ctx context.Context) error {
 	}
 	daemon.log.Info("runtime_registered", "runtime_id", daemon.runtimeID, "runtime_epoch", daemon.runtimeEpoch)
 	return nil
+}
+
+func (daemon *daemon) ensureMachineIdentity(ctx context.Context) (state.MachineIdentity, error) {
+	identity, err := daemon.store.LoadIdentity()
+	if err == nil {
+		if deleteErr := daemon.store.DeleteEnrollmentIntent(); deleteErr != nil {
+			daemon.log.Warn("delete_stale_enrollment_intent_failed", "error", deleteErr)
+		}
+		return identity, nil
+	}
+	if !state.IsNotFound(err) {
+		return state.MachineIdentity{}, fmt.Errorf("load machine identity: %w", err)
+	}
+	intent, intentErr := daemon.loadOrCreateEnrollmentIntent()
+	if intentErr != nil {
+		return state.MachineIdentity{}, intentErr
+	}
+	token := os.Getenv("SYMMETRY_ENROLLMENT_TOKEN")
+	if token == "" {
+		return state.MachineIdentity{}, errors.New("SYMMETRY_ENROLLMENT_TOKEN is required for first enrollment")
+	}
+	enrollment := daemon.options.enrollment
+	if enrollment == nil {
+		client, buildErr := control.NewEnrollmentClient(daemon.config.ControlPlaneURL, daemon.options.httpClient)
+		if buildErr != nil {
+			return state.MachineIdentity{}, buildErr
+		}
+		enrollment = client
+	}
+	var response protocol.EnrollResponse
+	enrollErr := retry(ctx, func() error {
+		requestContext, cancel := daemon.controlContext(ctx)
+		defer cancel()
+		var requestErr error
+		response, requestErr = enrollment.Enroll(requestContext, token, intent.IdempotencyKey, protocol.EnrollRequest{
+			Machine:      protocol.MachineEnrollment{Name: intent.MachineName},
+			MachineToken: intent.MachineToken,
+		})
+		return requestErr
+	})
+	if enrollErr != nil {
+		return state.MachineIdentity{}, fmt.Errorf("enroll machine: %w", enrollErr)
+	}
+	if response.MachineToken != intent.MachineToken {
+		return state.MachineIdentity{}, errors.New("enrollment response machine token does not match request")
+	}
+	identity = state.MachineIdentity{MachineID: response.MachineID, MachineToken: intent.MachineToken}
+	if saveErr := daemon.store.SaveIdentity(identity); saveErr != nil {
+		return state.MachineIdentity{}, fmt.Errorf("save machine identity: %w", saveErr)
+	}
+	if deleteErr := daemon.store.DeleteEnrollmentIntent(); deleteErr != nil {
+		daemon.log.Warn("delete_enrollment_intent_failed", "error", deleteErr)
+	}
+	daemon.log.Info("machine_enrolled", "machine_id", identity.MachineID)
+	return identity, nil
 }
 
 func (daemon *daemon) loadOrCreateEnrollmentIntent() (state.EnrollmentIntent, error) {
@@ -699,317 +692,6 @@ func linuxNativeRuntimeRequiresGoalAdmission(harnessKind string) bool {
 		(harnessKind == config.RuntimeHarnessPi || harnessKind == config.RuntimeHarnessOpenCode)
 }
 
-func (daemon *daemon) linuxV2LaunchPhasePendingFor(key state.RunKey) bool {
-	if daemon == nil {
-		return false
-	}
-	daemon.linuxV2LaunchPhaseMu.Lock()
-	pending := daemon.linuxV2LaunchPhaseOwner != (state.RunKey{}) && daemon.linuxV2LaunchPhaseOwner != key
-	daemon.linuxV2LaunchPhaseMu.Unlock()
-	return pending
-}
-
-// acquireLinuxV2LaunchPhase allows only one new native run to cross the
-// pre-RELEASE boundary at a time. Waiters keep their exact Control claims and
-// stop waiting before their local lease safety margin; the gate ends at proven
-// RELEASE rather than serializing the lifetime of released tasks.
-func (daemon *daemon) acquireLinuxV2LaunchPhase(ctx context.Context, key state.RunKey, claim protocol.ClaimResponse) (func(), error) {
-	if daemon == nil || ctx == nil || key.RunID == "" || key.Generation <= 0 {
-		return nil, errors.New("Linux v2 launch phase requires a context and exact RunKey")
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		remaining := daemon.linuxV2ClaimLeaseRemaining(key, claim)
-		if remaining <= leaseSafetyMargin {
-			return nil, errLeaseDeadlineReached
-		}
-
-		daemon.linuxV2LaunchPhaseMu.Lock()
-		if daemon.linuxV2LaunchPhaseOwner == (state.RunKey{}) {
-			done := make(chan struct{})
-			daemon.linuxV2LaunchPhaseOwner = key
-			daemon.linuxV2LaunchPhaseDone = done
-			daemon.linuxV2LaunchPhaseMu.Unlock()
-
-			var releaseOnce sync.Once
-			return func() {
-				releaseOnce.Do(func() {
-					daemon.linuxV2LaunchPhaseMu.Lock()
-					if daemon.linuxV2LaunchPhaseOwner == key && daemon.linuxV2LaunchPhaseDone == done {
-						daemon.linuxV2LaunchPhaseOwner = state.RunKey{}
-						daemon.linuxV2LaunchPhaseDone = nil
-						close(done)
-					}
-					daemon.linuxV2LaunchPhaseMu.Unlock()
-				})
-			}, nil
-		}
-		if daemon.linuxV2LaunchPhaseOwner == key {
-			daemon.linuxV2LaunchPhaseMu.Unlock()
-			return nil, errors.New("RunKey already owns the Linux v2 launch phase")
-		}
-		done := daemon.linuxV2LaunchPhaseDone
-		daemon.linuxV2LaunchPhaseMu.Unlock()
-		if done == nil {
-			return nil, errors.New("Linux v2 launch phase owner has no completion signal")
-		}
-
-		timer := daemon.timer(remaining - leaseSafetyMargin)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-done:
-			timer.Stop()
-		case <-timer.Chan():
-			timer.Stop()
-			return nil, errLeaseDeadlineReached
-		}
-	}
-}
-
-// withLinuxV2EffectReadyTarget checks the exact current claim immediately
-// before an A-owned Git effect. The Store rechecks the fence, lease, lifecycle,
-// cancellation, and uncertainty under its own lock; no daemon lock is held
-// while the external effect runs.
-func (daemon *daemon) withLinuxV2EffectReadyTarget(ctx context.Context, key state.RunKey, fence protocol.Fence, effect func() error) error {
-	if daemon == nil || daemon.store == nil || ctx == nil || effect == nil {
-		return errors.New("Linux v2 effect boundary requires a context and effect")
-	}
-	if daemon.recoveryOnly {
-		return errors.New("containment-only recovery cannot create a Linux clone promotion ref")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := daemon.checkLinuxV2NativeAdmission(ctx, key, fence); err != nil {
-		return fmt.Errorf("recheck exact Linux v2 target lease before A-owned effect: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return effect()
-}
-
-// checkLinuxV2TargetAdmission rejects local cancellation, shutdown, terminal
-// ownership, and an expired local claim before an exact Store check or effect
-// CAS. It snapshots under daemon.mu but never carries that lock into State.
-func (daemon *daemon) checkLinuxV2TargetAdmission(key state.RunKey) error {
-	if key.RunID == "" || key.Generation <= 0 {
-		return errors.New("Linux v2 target admission requires an exact RunKey")
-	}
-	now := daemon.localNow()
-	daemon.mu.Lock()
-	active := daemon.running[key]
-	if active == nil {
-		daemon.mu.Unlock()
-		return errors.New("Linux v2 target RunKey is no longer owned by this App")
-	}
-	deadline := active.localLeaseDeadlineAt
-	blocked := !active.claimed || active.cancelled || active.stale || active.cancelCommandID != "" ||
-		active.nativeCancelCommandID != "" || active.nativeCancelTerminalObserved || active.nativeCancelTerminateErr != nil ||
-		active.nativeStartTerminalObserved || active.nativeStartLeaseExpired || active.terminal || active.terminalizing != 0 ||
-		active.nativeTerminalOwner || active.nativeStartTerminalOwner || active.leaseRenewalClosed ||
-		active.nativeUsageRenewalBlocked || active.processExited || active.processStopWitness != nil ||
-		active.processFinalizeOwner != nil || active.nativeCloseRetryRequired || active.nativeCloseRetrying || active.startFailure != nil
-	daemon.mu.Unlock()
-	if blocked {
-		return errors.New("Linux v2 target RunKey is cancelled, stale, terminalizing, or otherwise unavailable")
-	}
-	if deadline.IsZero() || !now.Add(leaseSafetyMargin).Before(deadline) {
-		return fmt.Errorf("Linux v2 target local lease is expired or within its safety margin: %w", errLeaseDeadlineReached)
-	}
-	return nil
-}
-
-// linuxV2LiveOwnerFences includes only exact process owners that the current
-// App still owns, whose local lease is unexpired, and whose helper independently
-// proves its pidfds, lease ACK, commit, and completed RELEASE. A run may still
-// be finishing staged startup after RELEASE; pre-RELEASE or ambiguous runs are
-// left out so State fails closed on their rows.
-func (daemon *daemon) linuxV2LiveOwnerFences(ctx context.Context, excludedKey state.RunKey) (map[state.RunKey]protocol.Fence, error) {
-	type candidate struct {
-		key     state.RunKey
-		active  *runningRun
-		process Process
-		session harness.Session
-	}
-	candidates := make([]candidate, 0)
-	localNow := daemon.localNow()
-	daemon.mu.Lock()
-	for key, active := range daemon.running {
-		if key == excludedKey || active == nil || isNilHarnessSession(active.nativeSession) ||
-			!active.claimed || active.cancelled || active.stale ||
-			active.cancelCommandID != "" || active.nativeCancelCommandID != "" || active.nativeCancelTerminalObserved ||
-			active.nativeCancelTerminateErr != nil || active.nativeStartTerminalObserved || active.nativeStartLeaseExpired ||
-			active.terminal || active.terminalizing != 0 || active.leaseRenewalClosed ||
-			active.nativeUsageRenewalBlocked || active.processExited || active.processStopWitness != nil ||
-			active.processFinalizeOwner != nil || active.nativeCloseRetryRequired || active.nativeCloseRetrying ||
-			active.startFailure != nil || active.localLeaseDeadlineAt.IsZero() ||
-			!localNow.Add(leaseSafetyMargin).Before(active.localLeaseDeadlineAt) {
-			continue
-		}
-		candidates = append(candidates, candidate{
-			key: key, active: active, process: active.process, session: active.nativeSession,
-		})
-	}
-	daemon.mu.Unlock()
-
-	liveOwners := make(map[state.RunKey]protocol.Fence, len(candidates))
-	for _, candidate := range candidates {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		journal, err := daemon.store.LoadJournal(candidate.key)
-		if err != nil {
-			return nil, fmt.Errorf("read in-memory Linux v2 owner journal %s/%d: %w", candidate.key.RunID, candidate.key.Generation, err)
-		}
-		if journal.RuntimeID != daemon.runtimeID || journal.ClaimedRuntimeEpoch != daemon.runtimeEpoch ||
-			journal.ContainmentAuthority == nil || journal.ContainmentAuthority.Version != authority.SupervisorVersionV2 ||
-			journal.ContainmentAuthority.OwnerKind != authority.OwnerKindLinuxHelper || journal.ContainmentAuthority.StopReceipt != nil ||
-			journal.ContainmentHandoff != nil || journal.ContainmentCgroup == nil || journal.ContainmentCgroup.Helper == nil ||
-			journal.ContainmentCgroup.Gate == nil || !journal.ContainmentCgroup.LauncherGrantPossible ||
-			journal.ContainmentCgroup.AbortProof != nil || journal.ContainmentCgroup.PreGateStopReceipt != nil ||
-			journal.ContainmentCgroupReleaseProof != nil || journal.ContainmentCgroupPreGateReleaseProof != nil ||
-			journal.ContainmentUnproven || journal.TerminalState != "" || journal.TerminalVerdict != "" ||
-			journal.NativeUsageRecoveryRequired || journal.LinuxCloneAbortPending || journal.LinuxCloneAbortProof != nil ||
-			journal.LinuxCloneCleanupPending || journal.LinuxCloneCleanupIntent != nil ||
-			journal.LinuxCloneTargetRemovalProof != nil || journal.LinuxCloneCleanupProof != nil || journal.LeaseToken == "" ||
-			!journal.LeaseExpiresAt.After(daemon.now().Add(leaseSafetyMargin)) || !journal.HasProcessDetails() {
-			return nil, fmt.Errorf("in-memory Linux v2 owner %s/%d does not match an active committed Journal", candidate.key.RunID, candidate.key.Generation)
-		}
-		switch journal.LocalState {
-		case "claimed", "running", "paused", "waiting_for_input":
-		default:
-			return nil, fmt.Errorf("in-memory Linux v2 owner %s/%d is not in an active lease state", candidate.key.RunID, candidate.key.Generation)
-		}
-		pid, identity, err := linuxV2AdmissionTargetDetails(candidate.process, candidate.session)
-		if err != nil || pid != journal.PID || identity != journal.ProcessIdentity ||
-			pid != journal.ContainmentAuthority.TargetPID || identity != journal.ContainmentAuthority.TargetIdentity {
-			return nil, errors.Join(fmt.Errorf("in-memory Linux v2 owner %s/%d differs from its exact Journal target", candidate.key.RunID, candidate.key.Generation), err)
-		}
-		liveStatusReader, ok := candidate.process.(linuxV2AdmissionStatusReader)
-		if !ok && !isNilHarnessSession(candidate.session) {
-			liveStatusReader, ok = candidate.session.(linuxV2AdmissionStatusReader)
-		}
-		if !ok {
-			return nil, fmt.Errorf("in-memory Linux v2 owner %s/%d has no production liveness status API", candidate.key.RunID, candidate.key.Generation)
-		}
-		statusContext, cancel := context.WithTimeout(ctx, linuxV2AdmissionStatusTimeout)
-		status, statusErr := liveStatusReader.LinuxV2LiveOwnerStatus(statusContext)
-		cancel()
-		if statusErr != nil {
-			return nil, fmt.Errorf("verify in-memory Linux v2 owner %s/%d liveness: %w", candidate.key.RunID, candidate.key.Generation, statusErr)
-		}
-		helper := *journal.ContainmentCgroup.Helper
-		if status.RunKey != candidate.key || status.Fence != journal.Fence() ||
-			!status.Target.Equal(authority.LinuxCgroupProcessIdentity{PID: pid, Identity: identity}) ||
-			!status.Helper.Equal(helper) || status.Helper.Validate() != nil || status.Target.Validate() != nil ||
-			status.Helper.PID != journal.ContainmentAuthority.SupervisorPID ||
-			status.Helper.Identity != journal.ContainmentAuthority.SupervisorIdentity ||
-			!status.HelperPIDFDLive || !status.TargetPIDFDLive || status.LeaseSequence == 0 || !status.LeaseLive ||
-			status.OwnerLost || !status.CommitAcknowledged || status.StopRequested || status.StopAttempted ||
-			!status.ReleaseAttempted || !status.ReleaseSucceeded || status.ReleaseInFlight || status.ReleaseUncertain || status.Terminal {
-			return nil, fmt.Errorf("in-memory Linux v2 owner %s/%d is not a proven live committed-and-released owner", candidate.key.RunID, candidate.key.Generation)
-		}
-
-		currentLocalNow := daemon.localNow()
-		daemon.mu.Lock()
-		current := daemon.running[candidate.key]
-		stillActive := current == candidate.active && !isNilHarnessSession(current.nativeSession) &&
-			current.claimed && !current.cancelled && !current.stale &&
-			current.cancelCommandID == "" && current.nativeCancelCommandID == "" && !current.nativeCancelTerminalObserved &&
-			current.nativeCancelTerminateErr == nil && !current.nativeStartTerminalObserved && !current.nativeStartLeaseExpired &&
-			!current.terminal && current.terminalizing == 0 && !current.leaseRenewalClosed &&
-			!current.nativeUsageRenewalBlocked && !current.processExited && current.processStopWitness == nil &&
-			current.processFinalizeOwner == nil && !current.nativeCloseRetryRequired && !current.nativeCloseRetrying &&
-			current.startFailure == nil && !current.localLeaseDeadlineAt.IsZero() &&
-			currentLocalNow.Add(leaseSafetyMargin).Before(current.localLeaseDeadlineAt)
-		currentProcess := Process(nil)
-		currentSession := harness.Session(nil)
-		if stillActive {
-			currentProcess = current.process
-			currentSession = current.nativeSession
-		}
-		daemon.mu.Unlock()
-		if !stillActive || isNilProcess(currentProcess) && isNilHarnessSession(currentSession) {
-			return nil, fmt.Errorf("in-memory Linux v2 owner %s/%d changed during admission snapshot", candidate.key.RunID, candidate.key.Generation)
-		}
-		currentPID, currentIdentity, currentErr := linuxV2AdmissionTargetDetails(currentProcess, currentSession)
-		if currentErr != nil || currentPID != pid || currentIdentity != identity {
-			return nil, errors.Join(fmt.Errorf("in-memory Linux v2 owner %s/%d changed its process identity during admission snapshot", candidate.key.RunID, candidate.key.Generation), currentErr)
-		}
-		liveOwners[candidate.key] = journal.Fence()
-	}
-	return liveOwners, nil
-}
-
-func (daemon *daemon) confirmLinuxV2LiveRelease(ctx context.Context, key state.RunKey, fence protocol.Fence) error {
-	if key.RunID == "" || key.Generation <= 0 || fence.Generation != key.Generation {
-		return errors.New("Linux v2 RELEASE confirmation requires the exact RunKey fence")
-	}
-	return daemon.withLinuxV2NativeAdmission(ctx, state.RunKey{}, func(liveOwners map[state.RunKey]protocol.Fence) error {
-		if observed, ok := liveOwners[key]; !ok || observed != fence {
-			return errors.New("returned Linux v2 native session has no exact live lease-ACKed RELEASE proof")
-		}
-		return nil
-	})
-}
-
-func linuxV2AdmissionTargetDetails(process Process, session harness.Session) (int, string, error) {
-	if !isNilProcess(process) {
-		return processDetails(process)
-	}
-	staged, ok := session.(harness.StagedSession)
-	if !ok || isNilHarnessSession(session) {
-		return 0, "", errors.New("live Linux v2 native session does not expose its process identity")
-	}
-	pid, identity := staged.ProcessDetails()
-	if pid <= 0 || strings.TrimSpace(identity) == "" {
-		return 0, "", errors.New("live Linux v2 native session identity is incomplete")
-	}
-	return pid, identity, nil
-}
-
-// mergeEnvironmentOverrides removes ambient values for every explicitly
-// trusted key before appending the root-config-derived B environment. This
-// prevents an allowlisted A HOME/XDG value from competing with B's fixed paths.
-func mergeEnvironmentOverrides(environment, overrides []string) ([]string, error) {
-	for index, entry := range overrides {
-		key, _, found := strings.Cut(entry, "=")
-		if !found || key == "" || strings.ContainsRune(entry, '\x00') {
-			return nil, errors.New("trusted native environment override is invalid")
-		}
-		for _, previous := range overrides[:index] {
-			previousKey, _, _ := strings.Cut(previous, "=")
-			if previousKey == key {
-				return nil, fmt.Errorf("trusted native environment overrides duplicate %q", key)
-			}
-		}
-	}
-	merged := environment[:0]
-	for _, entry := range environment {
-		key, _, found := strings.Cut(entry, "=")
-		if !found {
-			return nil, errors.New("native environment entry is invalid")
-		}
-		replaced := false
-		for _, override := range overrides {
-			overrideKey, _, _ := strings.Cut(override, "=")
-			if key == overrideKey {
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			merged = append(merged, entry)
-		}
-	}
-	return append(merged, overrides...), nil
-}
-
 func (daemon *daemon) interval(value time.Duration) time.Duration {
 	if value < minimumInterval {
 		return minimumInterval
@@ -1027,10 +709,8 @@ func (daemon *daemon) now() time.Time {
 	return time.Now().UTC()
 }
 
-// localNow is intentionally separate from now. LeaseRemainingMS is a
-// relative Control measurement, so its local deadline must use the daemon's
-// monotonic-capable local clock rather than a wall-clock projection that may
-// be skewed from Control.
+// localNow is intentionally separate from now: LeaseRemainingMS is a relative
+// Control measurement so its local deadline uses the monotonic-capable clock.
 func (daemon *daemon) localNow() time.Time {
 	if daemon.options.localClock != nil {
 		return daemon.options.localClock()
@@ -1038,10 +718,8 @@ func (daemon *daemon) localNow() time.Time {
 	return time.Now()
 }
 
-// formatControlUTCTimestamp matches Control's utc_datetime_usec boundary.
-// Sub-microsecond precision cannot be represented by that contract, so it is
-// truncated after normalizing to UTC; the fixed-width layout retains trailing
-// zeroes that RFC3339Nano would omit.
+// formatControlUTCTimestamp matches Control's utc_datetime_usec boundary:
+// sub-microsecond precision is truncated in UTC and trailing zeroes are kept.
 func formatControlUTCTimestamp(value time.Time) string {
 	return value.UTC().Truncate(time.Microsecond).Format(controlUTCTimestampLayout)
 }
@@ -1127,9 +805,7 @@ func (daemon *daemon) reconcile(ctx context.Context) bool {
 			continue
 		}
 		if journal.ContainmentUnproven || journal.ContainmentHandoff != nil {
-			// Process containment recovery owns this lineage until the exact
-			// marker/handoff is cleared. Do not advertise it as a live reconcile
-			// candidate while a new assignment could overlap the old owner.
+			// Process containment recovery owns this lineage until cleared.
 			continue
 		}
 		if isReconcileState(journal.LocalState) && hasFullFence(journal) {
@@ -1154,8 +830,7 @@ func (daemon *daemon) reconcile(ctx context.Context) bool {
 		key := state.RunKey{RunID: decision.RunID, Generation: decision.Generation}
 		if decision.Decision == protocol.ReconcileCancel {
 			if daemon.hasRun(key) {
-				// A live run receives the durable command from this same snapshot.
-				// Its in-memory process/session is the only authority able to stop it.
+				// Live runs receive the durable command from this snapshot.
 				continue
 			}
 			if journal, loadErr := daemon.store.LoadJournal(key); loadErr == nil {
@@ -1180,9 +855,8 @@ func (daemon *daemon) reconcile(ctx context.Context) bool {
 			_, _ = daemon.store.AdvanceLeaseExpiry(key, *decision.LeaseExpiresAt)
 		}
 	}
-	// Reconcile decisions are the authoritative recovery instruction. In
-	// particular, process-backed Goal sessions must see ReconcileCancel before
-	// the conservative unknown-outcome fallback can terminalize their journal.
+	// Process-backed Goal sessions must observe ReconcileCancel before the
+	// conservative unknown-outcome fallback can terminalize their journal.
 	if err := daemon.recoverUnclosedGoalSessions(ctx); err != nil {
 		if daemon.log != nil {
 			daemon.log.Warn("recover_unclosed_goal_sessions_failed", "error", err)
@@ -1274,826 +948,6 @@ func (daemon *daemon) startAssignment(ctx context.Context, assignment protocol.A
 	}()
 }
 
-func (daemon *daemon) startAssigned(ctx context.Context, key state.RunKey, assignment protocol.Assignment) {
-	prepared := workspace.Prepared{}
-	preparedOK := false
-	workspacePersisted := false
-	handoff := false
-	defer func() {
-		if handoff {
-			return
-		}
-		if preparedOK && !workspacePersisted {
-			return
-		}
-		if daemon.finishStarting(key, true) {
-			daemon.signalOutbox()
-			return
-		}
-		stale := daemon.isStale(key)
-		if daemon.isTerminal(key) {
-			return
-		}
-		if stale {
-			journal, err := daemon.persistStaleAndEnqueueCleanup(key)
-			if err != nil {
-				if daemon.log != nil {
-					daemon.log.Warn("persist_startup_stale_failed", "run_id", key.RunID, "generation", key.Generation, "error", err)
-				}
-				return
-			}
-			_ = daemon.scheduleCleanup(context.Background(), journal)
-			return
-		}
-		if preparedOK {
-			if journal, err := daemon.persistStaleAndEnqueueCleanup(key); err == nil {
-				_ = daemon.scheduleCleanup(context.Background(), journal)
-				return
-			} else if daemon.log != nil {
-				daemon.log.Warn("persist_prepared_startup_stale_failed", "run_id", key.RunID, "generation", key.Generation, "error", err)
-			}
-			return
-		}
-		daemon.releaseRun(key)
-	}()
-
-	journal, err := daemon.store.LoadJournal(key)
-	if err == nil {
-		if journal.RuntimeID != daemon.runtimeID || journal.ClaimedRuntimeEpoch != daemon.runtimeEpoch || journal.LocalState != "claiming" {
-			return
-		}
-	} else if state.IsNotFound(err) {
-		claimID, idErr := daemon.options.newID()
-		if idErr != nil {
-			daemon.log.Error("generate_claim_id_failed", "error", idErr)
-			return
-		}
-		intent := state.ClaimIntent{Key: key, RuntimeKey: daemon.config.Runtime.RuntimeKey, RuntimeID: daemon.runtimeID, RuntimeEpoch: daemon.runtimeEpoch, ClaimID: claimID, LocalState: "claiming", Work: assignment.Work, WorkspaceBindingKey: daemon.config.Runtime.Workspace}
-		journal, err = daemon.store.SaveClaimIntent(intent)
-		if err != nil {
-			daemon.log.Warn("save_claim_intent_failed", "run_id", assignment.RunID, "error", err)
-			return
-		}
-	} else {
-		daemon.log.Warn("load_claim_intent_failed", "run_id", assignment.RunID, "error", err)
-		return
-	}
-	claimStarted := daemon.localNow()
-	claim, err := daemon.claimWithRetryUntil(ctx, assignment.RunID, protocol.ClaimRequest{RuntimeID: daemon.runtimeID, RuntimeEpoch: daemon.runtimeEpoch, Generation: assignment.Generation, ClaimID: journal.ClaimID}, assignment.AssignmentExpiresAt, waitForRetry)
-	if err != nil {
-		if control.IsOwnershipLost(err) {
-			daemon.stopRecoveredJournal(journal, "claim ownership lost")
-		}
-		daemon.log.Warn("claim_failed", "run_id", assignment.RunID, "error", err)
-		return
-	}
-	claim.RequestStartedAt = claimStarted
-	localLeaseDeadline := leaseDeadlineAt(claim, claimStarted)
-	if linuxNativeRuntimeRequiresGoalAdmission(daemon.config.Runtime.HarnessKind) {
-		localLeaseDeadline = daemon.claimLocalLeaseDeadline(claim, claimStarted)
-	}
-	daemon.setLocalLeaseDeadline(key, localLeaseDeadline)
-	journal, err = daemon.store.SaveClaimGrant(key, claim)
-	if err != nil {
-		daemon.log.Error("save_claim_grant_failed", "run_id", assignment.RunID, "error", err)
-		return
-	}
-	admission, admissionPresent, admissionErr := parseAdmissionInput(claim.Work.Input)
-	var legacyLaunchErr error
-	if !admissionPresent && daemon.config.Runtime.HarnessKind == config.RuntimeHarnessOpenCode {
-		legacyLaunchErr = daemon.harnessCapabilities.Require(harness.CapabilityStart, harness.CapabilityEvents, harness.CapabilityCancel)
-	}
-	goalAdmissionRequired := linuxNativeRuntimeRequiresGoalAdmission(daemon.config.Runtime.HarnessKind) || daemon.config.Runtime.HarnessKind == config.RuntimeHarnessOMP || daemon.config.Runtime.HarnessKind == config.RuntimeHarnessOmO
-	daemon.mu.Lock()
-	active := daemon.running[key]
-	cancelCommandID := ""
-	operatorCancelled := active != nil && active.cancelCommandID != ""
-	stale := active == nil
-	contextCancelled := ctx.Err() != nil
-	if active != nil {
-		active.attachClaim()
-		cancelCommandID = active.cancelCommandID
-		stale = active.stale
-	}
-	if !operatorCancelled && !stale && !contextCancelled && !admissionPresent && !goalAdmissionRequired && legacyLaunchErr == nil {
-		err = daemon.markRunning(key)
-	}
-	daemon.mu.Unlock()
-	if operatorCancelled {
-		receipt := daemon.queueCancellationReceipt(ctx, key, cancelCommandID)
-		daemon.finishDeferredCommand(commandKey{run: key, id: cancelCommandID}, receipt)
-		return
-	}
-	if stale || contextCancelled {
-		return
-	}
-	if admissionPresent {
-		if admissionErr != nil {
-			daemon.queueFailure(ctx, key, "invalid_admission", admissionErr)
-			return
-		}
-		if err := daemon.startGoalAdmission(ctx, key, claim, admission, func(value workspace.Prepared) {
-			prepared = value
-			preparedOK = true
-			workspacePersisted = true
-		}); err != nil {
-			if daemon.isStale(key) {
-				return
-			}
-			daemon.queueFailure(ctx, key, "goal_admission", err)
-			return
-		}
-		handoff = true
-		if daemon.finishAttachedStart(key) {
-			daemon.signalOutbox()
-		}
-		daemon.waitForRunWithContext(ctx, key)
-		return
-	}
-	if daemon.config.Runtime.HarnessKind == config.RuntimeHarnessOMP || daemon.config.Runtime.HarnessKind == config.RuntimeHarnessOmO {
-		daemon.queueFailure(ctx, key, "goal_admission_required", taskResultFailure(protocol.TaskResultReasonUnsupportedVersion, errors.New("OMP/OmO runtime requires a symmetry.admission.v1 Goal admission")))
-		return
-	}
-	if linuxNativeRuntimeRequiresGoalAdmission(daemon.config.Runtime.HarnessKind) {
-		daemon.queueFailure(ctx, key, "linux_v2_required", errors.New("Linux native Pi/OpenCode runtime requires an exact symmetry.admission.v1 RunKey/fence"))
-		return
-	}
-	if legacyLaunchErr != nil {
-		daemon.queueFailure(ctx, key, "harness_capability", legacyLaunchErr)
-		return
-	}
-	if err != nil {
-		daemon.log.Error("queue_running_failed", "run_id", assignment.RunID, "error", err)
-		daemon.queueFailure(ctx, key, "queue_running", err)
-		return
-	}
-	if leaseErr := daemon.validateClaimLeaseForStart(claim, claimStarted, "process"); leaseErr != nil {
-		daemon.queueFailure(ctx, key, "initial_lease_deadline", leaseErr)
-		return
-	}
-	daemon.signalOutboxFor(key)
-	if _, err := daemon.store.MarkWorkspaceRecoveryRequired(key); err != nil {
-		daemon.log.Error("mark_workspace_recovery_required_failed", "run_id", assignment.RunID, "error", err)
-		daemon.queueFailure(ctx, key, "mark_workspace_recovery_required", err)
-		return
-	}
-	prepared, err = daemon.workspace.Prepare(ctx, daemon.config.Runtime.Workspace, workspace.RunRef{RunID: key.RunID, Generation: key.Generation})
-	if err != nil {
-		if !daemon.isCancelled(key) {
-			daemon.queueFailure(ctx, key, "prepare_workspace", err)
-		}
-		return
-	}
-	preparedOK = true
-	if !daemon.persistWorkspacePath(ctx, key, prepared.Path) {
-		return
-	}
-	workspacePersisted = true
-	if daemon.isCancelled(key) {
-		return
-	}
-	profile := daemon.config.AgentProfiles[daemon.config.Runtime.AgentProfile]
-	environment, err := execution.BuildEnvironment(profile.EnvAllowlist...)
-	if err != nil {
-		if !daemon.isCancelled(key) {
-			daemon.queueFailure(ctx, key, "build_environment", err)
-		}
-		return
-	}
-	input, err := initialInput(profile, claim.Work, claim.ProviderAccess, daemon.config.ControlPlaneURL)
-	if err != nil {
-		if !daemon.isCancelled(key) {
-			daemon.queueFailure(ctx, key, "encode_input", err)
-		}
-		return
-	}
-	providerToken := ""
-	if claim.ProviderAccess != nil {
-		providerToken = claim.ProviderAccess.Token
-	}
-	output := newAgentOutput(profile.EventFormat, providerToken)
-	executionContext, stopExecution := context.WithCancelCause(ctx)
-	defer stopExecution(nil)
-	output.executionContext = executionContext
-	sink := execution.SinkFunc(func(_ context.Context, event execution.Event) error {
-		err := output.handle(daemon, key, event)
-		if errors.Is(err, errRequiredDecisionPacket) {
-			// A contract-invalid required wait cannot be resumed. Cancel only
-			// this process context, even if stdout precedes process attachment;
-			// it remains a failed execution rather than an operator cancellation.
-			stopExecution(err)
-		}
-		return err
-	})
-	initialLeaseDeadlineAt := leaseDeadlineAt(claim, claimStarted)
-	initialLeaseDeadline := remainingLeaseDeadlineAt(initialLeaseDeadlineAt, daemon.localNow())
-	if leaseErr := daemon.validateClaimLeaseForStart(claim, claimStarted, "process"); leaseErr != nil {
-		if !daemon.isCancelled(key) {
-			daemon.queueFailure(ctx, key, "initial_lease_deadline", leaseErr)
-		}
-		return
-	}
-	invocation := execution.Invocation{
-		Program:                profile.Command,
-		Args:                   profile.Args,
-		Dir:                    prepared.Path,
-		Env:                    environment,
-		InitialInput:           input,
-		CloseInputAfterInitial: !profile.Interactive,
-		InitialLeaseDeadline:   initialLeaseDeadline,
-		InitialLeaseDeadlineAt: initialLeaseDeadlineAt,
-		InitialLeaseSequence:   1,
-		Recorder: daemon.processRecorder(key, func(pid int, identity string) error {
-			return daemon.persistProcessMarker(key, pid, identity, daemon.now())
-		}),
-	}
-	invocation.MirrorRecorderMembers()
-	process, err := daemon.start(executionContext, invocation, sink)
-	if isNilProcess(process) {
-		process = nil
-		if err == nil {
-			err = errStartProcessNil
-		}
-	}
-	if err != nil {
-		if cause := context.Cause(executionContext); errors.Is(cause, errRequiredDecisionPacket) {
-			err = cause
-		}
-		if process != nil {
-			daemon.mu.Lock()
-			active = daemon.running[key]
-			if active != nil {
-				active.process = process
-				active.prepared = prepared
-				active.output = output
-				active.stopExecution = stopExecution
-			}
-			daemon.mu.Unlock()
-			if active == nil {
-				daemon.terminateProcessBounded(process, 0)
-				return
-			}
-			if _, _, detailsErr := processDetails(process); detailsErr != nil {
-				err = errors.Join(err, fmt.Errorf("read process identity after start failure: %w", detailsErr))
-			}
-			// Runner owns launch persistence. In particular, do not create a
-			// marker-only record after an atomic process/authority write fails.
-			daemon.mu.Lock()
-			if active := daemon.running[key]; active != nil && active.process == process {
-				active.startFailure = err
-			}
-			daemon.mu.Unlock()
-			daemon.finishAttachedStart(key)
-			handoff = true
-			if !daemon.isCancelled(key) {
-				daemon.queueFailure(ctx, key, "start_agent", err)
-			}
-			// Runner owns the physical command wait after it has exposed a
-			// Process. Do not make daemon shutdown depend on an indeterminate
-			// post-start failure path; the persisted identity remains available
-			// to recovery if its bounded termination cannot prove exit.
-			daemon.failedStartWatchWG.Add(1)
-			finalizationContext := daemon.failedStartFinalizationContext()
-			go func() {
-				defer daemon.failedStartWatchWG.Done()
-				daemon.watchFailedStartProcess(ctx, finalizationContext, key, process)
-			}()
-			return
-		}
-		if !daemon.isCancelled(key) {
-			daemon.queueFailure(ctx, key, "start_agent", err)
-		}
-		return
-	}
-	daemon.mu.Lock()
-	active = daemon.running[key]
-	if active == nil {
-		daemon.mu.Unlock()
-		daemon.terminateProcessBounded(process, 0)
-		return
-	}
-	active.process = process
-	active.prepared = prepared
-	active.output = output
-	active.stopExecution = stopExecution
-	if initialLeaseDeadline > 0 {
-		active.leaseSequence = 1
-	}
-	daemon.mu.Unlock()
-
-	pid, identity, detailsErr := processDetails(process)
-	if detailsErr != nil {
-		if !daemon.isCancelled(key) {
-			daemon.queueFailure(ctx, key, "read_process_identity", detailsErr)
-		}
-		_ = process.Terminate(context.Background(), 0)
-		if daemon.finishAttachedStart(key) {
-			daemon.signalOutbox()
-		}
-		handoff = true
-		daemon.waitForRunWithContext(ctx, key)
-		return
-	}
-	alreadyRecorded, readErr := daemon.processDetailsAlreadyRecorded(key, pid, identity)
-	if readErr != nil {
-		err = readErr
-	} else if !alreadyRecorded {
-		_, err = daemon.store.SetProcessDetails(key, pid, identity, daemon.options.clock())
-	}
-	if err != nil {
-		if !daemon.isCancelled(key) {
-			daemon.queueFailure(ctx, key, "record_process", err)
-		}
-		_ = process.Terminate(context.Background(), 0)
-		if daemon.finishAttachedStart(key) {
-			daemon.signalOutbox()
-		}
-		handoff = true
-		daemon.waitForRunWithContext(ctx, key)
-		return
-	}
-	if daemon.isCancelled(key) || ctx.Err() != nil {
-		_ = process.Terminate(context.Background(), 0)
-	}
-	if daemon.finishAttachedStart(key) {
-		daemon.signalOutbox()
-	}
-	handoff = true
-	daemon.waitForRunWithContext(ctx, key)
-}
-
-func (daemon *daemon) markRunning(key state.RunKey) error {
-	encoded, err := json.Marshal(map[string]any{})
-	if err != nil {
-		return err
-	}
-	id, err := daemon.options.newID()
-	if err != nil {
-		return err
-	}
-	transition := protocol.StateTransitionRequest{TransitionID: id, State: "running", Payload: encoded}
-	_, err = daemon.store.QueueRunningTransition(key, transition)
-	return err
-}
-
-// persistStaleAndEnqueueCleanup owns the lease-loss durability boundary. A
-// failed journal write is resolved only by reading back the exact stale state;
-// until that proof exists, callers must retain their in-memory recovery owner.
-func (daemon *daemon) persistStaleAndEnqueueCleanup(key state.RunKey) (state.RunJournal, error) {
-	journal, err := daemon.store.SetLocalState(key, "stale")
-	if err == nil {
-		daemon.enqueueCleanup(key)
-		return journal, nil
-	}
-	readback, readErr := daemon.store.LoadJournal(key)
-	if readErr == nil && readback.LocalState == "stale" {
-		daemon.enqueueCleanup(key)
-		return readback, nil
-	}
-	if readErr != nil {
-		return state.RunJournal{}, errors.Join(err, fmt.Errorf("read back stale state: %w", readErr))
-	}
-	return state.RunJournal{}, err
-}
-
-func (daemon *daemon) releaseRun(key state.RunKey) {
-	daemon.commandReceiptMu.Lock()
-	defer daemon.commandReceiptMu.Unlock()
-	daemon.mu.Lock()
-	active := daemon.running[key]
-	delete(daemon.running, key)
-	daemon.commands.dropRun(key)
-	releaseSlot := active != nil && active.slotHeld
-	renewCancel := context.CancelFunc(nil)
-	terminalCancel := context.CancelFunc(nil)
-	if active != nil {
-		renewCancel, terminalCancel = active.retireRun()
-	}
-	daemon.mu.Unlock()
-	if active != nil && active.cancel != nil {
-		active.cancel()
-	}
-	if renewCancel != nil {
-		renewCancel()
-	}
-	if terminalCancel != nil {
-		terminalCancel()
-	}
-	if releaseSlot {
-		<-daemon.slots
-	}
-}
-
-func (daemon *daemon) clearCompletedCommandReceipts(key state.RunKey) {
-	daemon.commandReceiptMu.Lock()
-	defer daemon.commandReceiptMu.Unlock()
-	daemon.mu.Lock()
-	defer daemon.mu.Unlock()
-	daemon.commands.dropRun(key)
-}
-
-func (daemon *daemon) releaseSlotOnce(key state.RunKey) {
-	daemon.mu.Lock()
-	active := daemon.running[key]
-	releaseSlot := active != nil && active.slotHeld
-	terminalCancel := context.CancelFunc(nil)
-	if active != nil {
-		terminalCancel = active.releaseSlotOnce()
-	}
-	daemon.mu.Unlock()
-	if terminalCancel != nil {
-		terminalCancel()
-	}
-	if releaseSlot {
-		<-daemon.slots
-	}
-}
-
-func (daemon *daemon) scheduleTerminalSlotRelease(key state.RunKey, pendingAt time.Time) {
-	daemon.mu.Lock()
-	active := daemon.running[key]
-	background := daemon.background
-	if active == nil || !active.slotHeld || background == nil || daemon.backgroundStop {
-		daemon.mu.Unlock()
-		return
-	}
-	previousCancel := active.terminalCancel
-	timerContext, cancel := context.WithCancel(background)
-	active.reserveTerminalSlotRelease(cancel)
-	daemon.terminalReleaseWG.Add(1)
-	daemon.mu.Unlock()
-	if previousCancel != nil {
-		previousCancel()
-	}
-	go func() {
-		defer daemon.terminalReleaseWG.Done()
-		deadline := pendingAt.Add(terminalGrace)
-		delay := deadline.Sub(daemon.now())
-		if delay > 0 {
-			timer := daemon.timer(delay)
-			select {
-			case <-timerContext.Done():
-				timer.Stop()
-				return
-			case <-timer.Chan():
-			}
-		}
-		if timerContext.Err() != nil {
-			return
-		}
-		daemon.releaseTerminalSlotAt(key, pendingAt)
-	}()
-}
-
-func (daemon *daemon) releaseTerminalSlotAt(key state.RunKey, pendingAt time.Time) {
-	journal, err := daemon.store.LoadJournal(key)
-	if err != nil || journal.LocalState != "terminal_pending" || journal.TerminalVerdict != "" || !journal.TerminalPendingAt.Equal(pendingAt) {
-		return
-	}
-	if daemon.now().Before(pendingAt.Add(terminalGrace)) {
-		return
-	}
-	daemon.releaseSlotOnce(key)
-}
-
-func (daemon *daemon) beginTerminal(key state.RunKey) func(bool) {
-	daemon.mu.Lock()
-	active := daemon.running[key]
-	if active == nil {
-		daemon.mu.Unlock()
-		return func(bool) {}
-	}
-	renewCancel := active.reserveTerminal()
-	daemon.mu.Unlock()
-	if renewCancel != nil {
-		renewCancel()
-	}
-	return func(entered bool) {
-		daemon.mu.Lock()
-		defer daemon.mu.Unlock()
-		active := daemon.running[key]
-		if active == nil {
-			return
-		}
-		active.releaseTerminalReservation()
-		if entered {
-			active.publishTerminal()
-		}
-	}
-}
-
-func (daemon *daemon) isCancelled(key state.RunKey) bool {
-	daemon.mu.Lock()
-	defer daemon.mu.Unlock()
-	active := daemon.running[key]
-	return active != nil && active.cancelled
-}
-
-func (daemon *daemon) isStale(key state.RunKey) bool {
-	daemon.mu.Lock()
-	defer daemon.mu.Unlock()
-	active := daemon.running[key]
-	return active != nil && active.stale
-}
-
-func (daemon *daemon) isTerminal(key state.RunKey) bool {
-	daemon.mu.Lock()
-	defer daemon.mu.Unlock()
-	active := daemon.running[key]
-	return active != nil && (active.terminal || active.terminalizing > 0)
-}
-
-func (daemon *daemon) waitForRun(key state.RunKey) {
-	daemon.waitForRunWithContext(context.Background(), key)
-}
-
-func (daemon *daemon) waitForRunWithContext(ctx context.Context, key state.RunKey) {
-	daemon.waitForRunResultWithContext(ctx, key, nil)
-}
-
-func (daemon *daemon) waitForRunResultWithContext(ctx context.Context, key state.RunKey, observedResult *execution.Result) {
-	daemon.mu.Lock()
-	active := daemon.running[key]
-	process := Process(nil)
-	nativeSession := harness.Session(nil)
-	output := (*agentOutput)(nil)
-	if active != nil {
-		process = active.process
-		nativeSession = active.nativeSession
-		output = active.output
-	}
-	daemon.mu.Unlock()
-	if active == nil {
-		return
-	}
-	if nativeSession != nil {
-		daemon.waitForNativeRun(ctx, key, active, nativeSession)
-		return
-	}
-	if process == nil {
-		return
-	}
-	processPID, processIdentity, _ := processDetails(process)
-	var result execution.Result
-	if observedResult == nil {
-		result = process.Wait()
-	} else {
-		result = *observedResult
-	}
-	if !daemon.ownsRunningProcess(key, active, process) {
-		return
-	}
-	processStopped := result.ContainmentError == nil && result.TerminationError == nil
-	active.inputMu.Lock()
-	if output != nil {
-		// Cancellation may stop delivery before Runner stores its sink error.
-		// The cancellation cause was set first and survives that race.
-		if output.executionContext != nil {
-			if cause := context.Cause(output.executionContext); errors.Is(cause, errRequiredDecisionPacket) || errors.Is(cause, errInputWriteTimeout) {
-				result.SinkError = cause
-			}
-		}
-		if err := output.flush(daemon, key, daemon.now()); err != nil && result.SinkError == nil {
-			result.SinkError = err
-		}
-	}
-	daemon.mu.Lock()
-	if daemon.running[key] != active || active.process != process {
-		daemon.mu.Unlock()
-		active.inputMu.Unlock()
-		return
-	}
-	cancelled := active.cancelled
-	stale := active.stale
-	terminal := active.terminal
-	startFailure := active.startFailure
-	daemon.mu.Unlock()
-	// Record the exact owner and its completed Wait result before any terminal
-	// delivery. A receipt/finalization fault must not make cleanup depend on a
-	// potentially slow or cancelled Control transition.
-	if !daemon.recordGenericProcessExit(key, active, process, processPID, processIdentity, processStopped) {
-		active.inputMu.Unlock()
-		return
-	}
-	if stale {
-		active.inputMu.Unlock()
-		if daemon.settleStaleCancellation(ctx, key) {
-			daemon.releaseSlotOnce(key)
-			daemon.enqueueCleanup(key)
-			return
-		}
-		_, err := daemon.store.SetLocalState(key, "stale")
-		daemon.releaseSlotOnce(key)
-		daemon.enqueueCleanup(key)
-		if err != nil && daemon.log != nil {
-			daemon.log.Warn("persist_stale_process_exit_failed", "run_id", key.RunID, "generation", key.Generation, "error", err)
-		}
-		return
-	}
-	if !cancelled && !terminal {
-		if startFailure != nil {
-			result.WaitError = errors.Join(startFailure, result.WaitError)
-		}
-		if err := daemon.supervisedExitFailure(key); err != nil && result.WaitError == nil {
-			result.WaitError = err
-		}
-		if result.Success() {
-			if err := daemon.queueTerminalTransitionWithRetry(ctx, key, "completed", map[string]any{"exit_code": result.ExitCode}); err != nil {
-				daemon.log.Error("queue_completed_transition_failed", "run_id", key.RunID, "generation", key.Generation, "error", err)
-			}
-		} else {
-			cause := result.WaitError
-			if result.SinkError != nil {
-				cause = result.SinkError
-			}
-			if err := daemon.queueTerminalTransitionWithRetry(ctx, key, "failed", map[string]any{
-				"exit_code": result.ExitCode,
-				"reason":    string(canonicalTaskResultReason(cause, nil, protocol.TaskResultReasonProcessFailure)),
-				"summary":   "agent process exited unsuccessfully",
-				"error":     durableErrorText(cause),
-			}); err != nil {
-				daemon.log.Error("queue_failed_transition_failed", "run_id", key.RunID, "generation", key.Generation, "stage", "process_exit", "error", err)
-			}
-		}
-	}
-	active.inputMu.Unlock()
-	daemon.enqueueCleanup(key)
-	daemon.releaseCleanupAfterProcessExit(key)
-}
-
-func (daemon *daemon) ownsRunningProcess(key state.RunKey, expected *runningRun, process Process) bool {
-	daemon.mu.Lock()
-	defer daemon.mu.Unlock()
-	return daemon.running[key] == expected && expected.process == process
-}
-
-func errorText(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
-func (daemon *daemon) releaseTerminalReservation(key state.RunKey) {
-	daemon.mu.Lock()
-	defer daemon.mu.Unlock()
-	if active := daemon.running[key]; active != nil && active.terminalizing > 0 {
-		active.releaseTerminalReservation()
-	}
-}
-
-// reloadCancellationBeforeSideEffect is the last local authority check before
-// a cancel command touches a native session, process, or execution context.
-// Store I/O is deliberately outside daemon.mu; the in-memory reservation is
-// checked again after the read so a terminal owner can win without being
-// overwritten by a late cancellation flag.
-func (daemon *daemon) reloadCancellationBeforeSideEffect(key state.RunKey, ownTerminalReservation bool) (state.RunJournal, bool) {
-	journ, err := daemon.store.LoadJournal(key)
-	if err != nil {
-		return state.RunJournal{}, false
-	}
-	daemon.mu.Lock()
-	active := daemon.running[key]
-	terminalizing := 0
-	terminal := false
-	if active != nil {
-		terminalizing = active.terminalizing
-		terminal = active.terminal
-	}
-	daemon.mu.Unlock()
-	allowedTerminalizing := 0
-	if ownTerminalReservation {
-		allowedTerminalizing = 1
-	}
-	if terminal || terminalizing > allowedTerminalizing || durableTerminalPresent(journ) {
-		return journ, false
-	}
-	return journ, true
-}
-
-func (daemon *daemon) clearCancellationReservation(key state.RunKey, commandID string) {
-	daemon.mu.Lock()
-	defer daemon.mu.Unlock()
-	active := daemon.running[key]
-	if active == nil || active.cancelCommandID != commandID || active.terminal {
-		return
-	}
-	active.clearCancel()
-}
-
-func (daemon *daemon) rejectCancellationIfTerminalDurable(ctx context.Context, key state.RunKey, commandID string, journal state.RunJournal) bool {
-	if !durableTerminalPresent(journal) || state.CommandAcknowledgementRetired(journal) {
-		return false
-	}
-	return daemon.replayOrRejectCancellationAcknowledgement(ctx, key, commandID, journal)
-}
-
-func (daemon *daemon) replayOrRejectCancellationAcknowledgement(ctx context.Context, key state.RunKey, commandID string, journal state.RunJournal) bool {
-	if commandID == "" || state.CommandAcknowledgementRetired(journal) {
-		return false
-	}
-	if hasPendingCommandAcknowledgement(journal, commandID) {
-		daemon.signalOutboxFor(key)
-		return true
-	}
-	return daemon.queueCommandAcknowledgementWithContext(ctx, key, commandID, "rejected")
-}
-
-func (daemon *daemon) reloadRecoveredStopBeforeSideEffect(expected state.RunJournal) (state.RunJournal, bool) {
-	key := expected.Key()
-	journal, err := daemon.store.LoadJournal(key)
-	if err != nil {
-		return state.RunJournal{}, false
-	}
-	if journal.Key() != key || journal.Fence() != expected.Fence() {
-		return journal, false
-	}
-	daemon.mu.Lock()
-	active := daemon.running[key]
-	blocked := active != nil && (active.terminal || active.terminalizing > 0)
-	daemon.mu.Unlock()
-	if blocked || durableTerminalPresent(journal) {
-		return journal, false
-	}
-	return journal, true
-}
-
-func (daemon *daemon) queueCancellationReceipt(ctx context.Context, key state.RunKey, commandID string) bool {
-	if err := daemon.queueCancelledTerminalAndAcknowledgementWithContext(ctx, key, commandID); err != nil {
-		if errors.Is(err, errAuthoritativeTerminal) {
-			journal, loadErr := daemon.store.LoadJournal(key)
-			if loadErr == nil && state.CommandAcknowledgementRetired(journal) {
-				return false
-			}
-			if loadErr == nil {
-				return daemon.replayOrRejectCancellationAcknowledgement(ctx, key, commandID, journal)
-			}
-			return daemon.queueCommandAcknowledgementWithContext(ctx, key, commandID, "rejected")
-		}
-		if daemon.log != nil {
-			daemon.log.Error("queue_cancelled_transition_failed", "run_id", key.RunID, "generation", key.Generation, "error", err)
-		}
-		return false
-	}
-	return true
-}
-
-func (daemon *daemon) isStarting(key state.RunKey) bool {
-	daemon.mu.Lock()
-	defer daemon.mu.Unlock()
-	active := daemon.running[key]
-	return active != nil && active.starting
-}
-
-func (daemon *daemon) finishStarting(key state.RunKey, cleanupReady bool) bool {
-	daemon.mu.Lock()
-	defer daemon.mu.Unlock()
-	active := daemon.running[key]
-	if active == nil {
-		return false
-	}
-	return active.finishStarting(cleanupReady)
-}
-
-func (daemon *daemon) finishAttachedStart(key state.RunKey) bool {
-	daemon.mu.Lock()
-	defer daemon.mu.Unlock()
-	active := daemon.running[key]
-	if active == nil {
-		return false
-	}
-	// Cancellation accepted during native publication is replayed only after
-	// the start owner has settled the returned session.
-	return active.finishAttachedStart()
-}
-
-func (daemon *daemon) persistWorkspacePath(runContext context.Context, key state.RunKey, path string) bool {
-	rootContext := runContext
-	daemon.mu.Lock()
-	if daemon.background != nil {
-		rootContext = daemon.background
-	}
-	daemon.mu.Unlock()
-	if rootContext == nil {
-		rootContext = context.Background()
-	}
-	for {
-		var err error
-		_, err = daemon.store.SetWorkspacePath(key, path)
-		if err == nil {
-			return true
-		}
-		daemon.log.Warn("record_workspace_failed", "run_id", key.RunID, "generation", key.Generation, "error", err)
-		timer := daemon.timer(minimumInterval)
-		select {
-		case <-rootContext.Done():
-			timer.Stop()
-			return false
-		case <-timer.Chan():
-		}
-	}
-}
-
 func (daemon *daemon) activeRuns() []protocol.ActiveRun {
 	journals, err := daemon.store.ListJournals()
 	if err != nil {
@@ -2119,11 +973,4 @@ func activeRunState(journal state.RunJournal) (string, bool) {
 	default:
 		return "", false
 	}
-}
-
-func (daemon *daemon) hasRun(key state.RunKey) bool {
-	daemon.mu.Lock()
-	defer daemon.mu.Unlock()
-	_, exists := daemon.running[key]
-	return exists
 }
