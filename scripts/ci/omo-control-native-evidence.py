@@ -117,6 +117,7 @@ SOURCE_PATHS = [
     "daemon/internal/state/run_outbox.go",
     "daemon/internal/state/supervisor_handoff_journal.go",
     "daemon/internal/harness/omo/adapter.go",
+    "daemon/internal/harness/omo/session_runtime.go",
     "daemon/internal/harness/omo/probe.go",
     "daemon/internal/harness/omo/rpc.go",
     "daemon/internal/harness/omo/profile.go",
