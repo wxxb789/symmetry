@@ -162,10 +162,7 @@ func (store *Store) RebindGoalSessionForResume(key GoalSessionKey, rebind GoalSe
 
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if err := store.ensureOpenLocked(); err != nil {
-		return GoalSessionJournal{}, err
-	}
-	journal, err := store.loadGoalSessionPathLocked(store.goalSessionPath(key))
+	journal, err := store.openAndLoadGoalSessionLocked(key)
 	if err != nil {
 		return GoalSessionJournal{}, err
 	}

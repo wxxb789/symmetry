@@ -436,10 +436,7 @@ func (store *Store) LoadGoalSession(key GoalSessionKey) (GoalSessionJournal, err
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if err := store.ensureOpenLocked(); err != nil {
-		return GoalSessionJournal{}, err
-	}
-	return store.loadGoalSessionPathLocked(store.goalSessionPath(key))
+	return store.openAndLoadGoalSessionLocked(key)
 }
 
 func (store *Store) LoadGoalSessionByHandle(localHandleID string) (GoalSessionJournal, error) {
@@ -511,10 +508,7 @@ func (store *Store) DeleteGoalSession(key GoalSessionKey) error {
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if err := store.ensureOpenLocked(); err != nil {
-		return err
-	}
-	journal, err := store.loadGoalSessionPathLocked(store.goalSessionPath(key))
+	journal, err := store.openAndLoadGoalSessionLocked(key)
 	if err != nil {
 		return err
 	}
@@ -551,10 +545,7 @@ func (store *Store) mutateGoalSession(key GoalSessionKey, mutate func(*GoalSessi
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	if err := store.ensureOpenLocked(); err != nil {
-		return GoalSessionJournal{}, err
-	}
-	journal, err := store.loadGoalSessionPathLocked(store.goalSessionPath(key))
+	journal, err := store.openAndLoadGoalSessionLocked(key)
 	if err != nil {
 		return GoalSessionJournal{}, err
 	}
@@ -574,6 +565,13 @@ func (store *Store) mutateGoalSession(key GoalSessionKey, mutate func(*GoalSessi
 	// the dirty marker for the next query to rebuild.
 	_ = store.refreshGoalSessionLineageIndexLocked(journal.LineageKey())
 	return journal, nil
+}
+
+func (store *Store) openAndLoadGoalSessionLocked(key GoalSessionKey) (GoalSessionJournal, error) {
+	if err := store.ensureOpenLocked(); err != nil {
+		return GoalSessionJournal{}, err
+	}
+	return store.loadGoalSessionPathLocked(store.goalSessionPath(key))
 }
 
 func (store *Store) loadGoalSessionPathLocked(path string) (GoalSessionJournal, error) {
