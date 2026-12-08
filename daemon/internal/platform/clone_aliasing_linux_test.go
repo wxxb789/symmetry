@@ -58,7 +58,7 @@ func TestCloneAliasingLinuxCgroupEvidence(t *testing.T) {
 			return cloneLinuxCgroupV2RemovalAuthorization(*value)
 		},
 			// The Receipt's LinuxProof nested exits go through cloneLinuxCgroupStopReceipt,
-			// which shares them with the input (linux_cgroup_v2_linux.go:1449-1453).
+			// which shares them with the input (linux_cgroup_v2_release_linux.go:450-452).
 			"Receipt.LinuxProof.GateExit.HelperExit",
 			"Receipt.LinuxProof.HelperExit.HelperExit",
 			"Receipt.LinuxProof.LauncherExit.HelperExit"),
@@ -68,8 +68,8 @@ func TestCloneAliasingLinuxCgroupEvidence(t *testing.T) {
 		cloneAliasingCaseFor("cloneLinuxCgroupStopReceipt", func(value *authority.StopReceipt) any {
 			return cloneLinuxCgroupStopReceipt(*value)
 		},
-			// The LinuxProof struct copy at linux_cgroup_v2_linux.go:1449 shares GateExit
-			// and LauncherExit HelperExit with the input; the stored HelperExit copy (:1450-1453) shares one level deeper.
+			// The LinuxProof struct copy at linux_cgroup_v2_release_linux.go:450 shares GateExit
+			// and LauncherExit HelperExit with the input; the stored HelperExit copy (:451) shares one level deeper.
 			"LinuxProof.GateExit.HelperExit",
 			"LinuxProof.HelperExit.HelperExit",
 			"LinuxProof.LauncherExit.HelperExit"),
