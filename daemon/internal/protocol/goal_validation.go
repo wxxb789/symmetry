@@ -63,7 +63,8 @@ func validateShortIdentifier(value, field string) error {
 	return nil
 }
 
-func validateLongText(value, field string) error {
+// ValidateLongText enforces the shared Goal UTF-8 and 1..16384 rune bounds.
+func ValidateLongText(value, field string) error {
 	if !utf8.ValidString(value) {
 		return fmt.Errorf("%s must contain valid UTF-8", field)
 	}
@@ -72,6 +73,10 @@ func validateLongText(value, field string) error {
 		return fmt.Errorf("%s must contain 1..16384 characters", field)
 	}
 	return nil
+}
+
+func validateLongText(value, field string) error {
+	return ValidateLongText(value, field)
 }
 
 func validateCommitPath(value string) error {
@@ -119,7 +124,8 @@ func ValidateMicroUSD(value string) error {
 	return nil
 }
 
-func validateUTCTimestamp(value, field string) error {
+// ValidateUTCTimestamp enforces the shared Goal RFC3339 UTC timestamp format.
+func ValidateUTCTimestamp(value, field string) error {
 	if strings.TrimSpace(value) == "" || !strings.HasSuffix(value, "Z") {
 		return fmt.Errorf("%s must be an RFC3339 UTC timestamp", field)
 	}
@@ -127,6 +133,10 @@ func validateUTCTimestamp(value, field string) error {
 		return fmt.Errorf("%s must be an RFC3339 UTC timestamp: %w", field, err)
 	}
 	return nil
+}
+
+func validateUTCTimestamp(value, field string) error {
+	return ValidateUTCTimestamp(value, field)
 }
 
 func validateEvidenceVerdict(value EvidenceVerdict, field string) error {
