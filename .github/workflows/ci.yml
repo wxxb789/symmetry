@@ -1069,7 +1069,7 @@ jobs:
           python3 ../scripts/ci/go-test-durations.py "$RUNNER_TEMP/daemon-go-race.json"
       - run: GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build ./...
       - name: Vet the Linux v2 host prerequisite peer probe (GOOS=linux)
-        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly go vet ../scripts/ci/linux-v2-host-peer-probe.go
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFLAGS=-mod=readonly go vet ../scripts/ci/linux-v2-host-peer-probe.go ../scripts/ci/linux-v2-host-peer-probe-helpers.go ../scripts/ci/linux-v2-host-peer-probe-inspect.go
       - name: Upload ordinary namespace prerequisite evidence
         if: always()
         uses: actions/upload-artifact@v7

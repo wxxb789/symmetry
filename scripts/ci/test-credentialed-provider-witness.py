@@ -228,6 +228,7 @@ file = Path.expand("../scripts/ci/credentialed-provider-witness.exs")
 # Load the real policy modules, never the script's live entrypoint.
 Enum.each(expressions, fn
   {:defmodule, _, _} = definition -> Code.eval_quoted(definition, [], file: file)
+  {{:., _, [{:__aliases__, _, [:Code]}, :require_file]}, _, _} = req -> Code.eval_quoted(req, [], file: file)
   _entrypoint -> :ok
 end)
 ExUnit.start(autorun: false)
