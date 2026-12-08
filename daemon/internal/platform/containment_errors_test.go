@@ -161,7 +161,7 @@ var linuxOwnerTypedMismatchPins = []linuxOwnerTypedMismatchPin{
 		},
 	},
 	{
-		site:          "helper_v2_stop.go:1049 reapAdoptedChildren",
+		site:          "helper_v2_stop_reap.go:719 reapAdoptedChildren",
 		want:          "verify exact adopted child parent: parent differs from helper",
 		sentinel:      ErrLinuxOwnerParentDiffersFromHelper,
 		wantTransport: "verify exact adopted child parent: read exact process state: transport loss",

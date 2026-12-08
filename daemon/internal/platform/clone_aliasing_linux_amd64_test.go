@@ -40,7 +40,7 @@ func TestCloneAliasingLinuxAMD64Evidence(t *testing.T) {
 			return cloneLinuxOwnerHelperV2StopEvidence(*value)
 		},
 			// The listed paths reach cloneLinuxOwnerAnchorExitProof (HelperExit truncated) or the PreGate.Proof struct
-			// copy (helper_v2_stop.go:1564); the RunReapEvidence exits stay unlisted, kept independent by the loop (:1547-1550).
+			// copy (helper_v2_stop.go:635); the RunReapEvidence exits stay unlisted, kept independent by the loop (:618-621).
 			"AnchorStop.HelperExit.HelperExit",
 			"AnchorStop.ProducerFence.LauncherExit.HelperExit",
 			"PreGate.AnchorStop.HelperExit.HelperExit",
