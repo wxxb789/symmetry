@@ -428,7 +428,7 @@ func nativePromotionProofWriteConfig(t *testing.T, path, sourcePath string) {
 func nativePromotionProofDeliveredDigests(t *testing.T) map[string]string {
 	t.Helper()
 	digests := map[string]string{}
-	for _, name := range []string{"adapter.go", "client.go", "sse.go", "types.go", "probe_promotion_test.go", "adapter_native_promotion_test.go"} {
+	for _, name := range []string{"adapter.go", "probe.go", "session_turn.go", "client.go", "sse.go", "sse_recorded.go", "sse_native.go", "types.go", "probe_promotion_test.go", "adapter_native_promotion_test.go"} {
 		raw, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read delivered %s: %v", name, err)
