@@ -1,0 +1,11 @@
+{
+  "schema_version": "symmetry.v2.worktree_heartbeat_ack",
+  "instance_id": "0192f5b4-1111-7111-8111-111111111111",
+  "accepted_at": "2026-12-09T10:00:01.000001Z",
+  "registered_worktrees": 1,
+  "bundle": {
+    "revision_id": "0192f5b4-4444-7444-8444-444444444444",
+    "revision": 7,
+    "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+}

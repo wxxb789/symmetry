@@ -1,0 +1,24 @@
+{
+  "schema_version": "symmetry.v2.harness_bundle",
+  "bundle": {
+    "revision_id": "0192f5b4-4444-7444-8444-444444444444",
+    "revision": 7,
+    "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "git_commit_oid": "cfaf081c00000000000000000000000000000000",
+    "approved_by_user_id": "0192f5b4-5555-7555-8555-555555555555",
+    "approved_at": "2026-12-09T09:00:00Z",
+    "artifacts": [
+      {
+        "id": "skill-review",
+        "kind": "skill",
+        "scope": "team",
+        "target_path": "~/.agents/skills/team--review",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "files": [{"path": "SKILL.md", "mode": 420, "content_base64": "IyBSZXZpZXcK"}]
+      }
+    ]
+  }
+}

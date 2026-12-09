@@ -30,9 +30,17 @@ func StartTree(spec Spec) (*Tree, error) {
 	if spec.Path == "" {
 		return nil, errors.New("process path is required")
 	}
+	if spec.StartContext != nil {
+		if err := spec.StartContext.Err(); err != nil {
+			return nil, err
+		}
+	}
 
 	command := exec.Command(spec.Path, spec.Args...)
 	command.Dir = spec.Dir
+	command.Env = spec.Env
+	command.Stdout = spec.Stdout
+	command.Stderr = spec.Stderr
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := command.Start(); err != nil {
@@ -57,6 +65,19 @@ func StartTree(spec Spec) (*Tree, error) {
 // Pid is the root process identifier, which is also the process group id.
 func (t *Tree) Pid() int { return t.pid }
 
+// ExitCode reports the root's exit code, or -1 when it is not known yet.
+func (t *Tree) ExitCode() int {
+	select {
+	case <-t.done:
+	default:
+		return -1
+	}
+	if t.cmd.ProcessState == nil {
+		return -1
+	}
+	return t.cmd.ProcessState.ExitCode()
+}
+
 // Wait blocks until the root process has been reaped and returns its exit error.
 func (t *Tree) Wait() error {
 	<-t.done
@@ -70,16 +91,19 @@ func (t *Tree) Stop(ctx context.Context, grace time.Duration) error {
 	if err := stopGroup(ctx, t.pid, grace); err != nil {
 		return err
 	}
-	// Wait for the reaper goroutine to finish reaping the root before returning.
 	select {
 	case <-t.done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(5 * time.Second):
-		return fmt.Errorf("%w: root %d was not reaped", ErrTreeStillRunning, t.pid)
 	}
 }
+
+// HasRetainedHandle reports false on POSIX because process groups are addressed
+// by numeric PGID rather than a kernel handle; once Stop has issued SIGKILL,
+// callers MUST NOT schedule a background Stop retry that could signal a
+// recycled PGID.
+func (t *Tree) HasRetainedHandle() bool { return false }
 
 // Stop terminates the process group led by pid and proves every member disappeared.
 func Stop(ctx context.Context, pid int, grace time.Duration) error {
@@ -97,17 +121,35 @@ func stopGroup(ctx context.Context, pgid int, grace time.Duration) error {
 		return err
 	}
 
-	if err := waitUntilGone(ctx, func() bool { return groupGone(pgid) }, grace); err == nil {
-		return nil
-	} else if !errors.Is(err, ErrTreeStillRunning) {
-		return err
+	if grace > 0 && ctx.Err() == nil {
+		if err := waitUntilGone(ctx, func() bool { return groupGone(pgid) }, grace); err == nil {
+			return nil
+		}
+		// Whether the soft grace elapsed OR the outer context deadline fired
+		// while waiting for SIGTERM, NEVER return while the group is alive
+		// without issuing SIGKILL first.
 	}
 
 	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err
 	}
+	if groupGone(pgid) {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w: process group %d (%v)", ErrTreeStillRunning, pgid, ctx.Err())
+	}
 
-	if err := waitUntilGone(ctx, func() bool { return groupGone(pgid) }, 5*time.Second); err != nil {
+	killWait := grace
+	if killWait <= 0 {
+		if deadline, ok := ctx.Deadline(); ok {
+			killWait = time.Until(deadline)
+		}
+		if killWait < 0 {
+			killWait = 0
+		}
+	}
+	if err := waitUntilGone(ctx, func() bool { return groupGone(pgid) }, killWait); err != nil {
 		return fmt.Errorf("%w: process group %d", ErrTreeStillRunning, pgid)
 	}
 	return nil

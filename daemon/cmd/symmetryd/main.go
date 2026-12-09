@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/config"
@@ -37,6 +39,19 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return errors.New("a subcommand is required")
 	}
 
+	// Long-lived daemon commands (`serve` and `heartbeat --interval`) use an
+	// uncapped signal-cancelable context so they survive past 15 minutes.
+	if args[0] == "serve" {
+		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runServe(sigCtx, args[1:], stdout)
+	}
+	if args[0] == "heartbeat" && hasIntervalFlag(args[1:]) {
+		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runHeartbeat(sigCtx, args[1:], stdout)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 
@@ -50,6 +65,20 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runEnroll(ctx, args[1:], stdout)
 	case "recover":
 		return runRecover(ctx, args[1:], stdout)
+	case "probe":
+		return runProbe(ctx, args[1:], stdout)
+	case "worktree":
+		return runWorktree(ctx, args[1:], stdout)
+	case "claim":
+		return runClaim(ctx, args[1:], stdout)
+	case "release":
+		return runRelease(ctx, args[1:], stdout)
+	case "launch":
+		return runLaunch(ctx, args[1:], stdout)
+	case "harness":
+		return runHarness(ctx, args[1:], stdout)
+	case "heartbeat":
+		return runHeartbeat(ctx, args[1:], stdout)
 	case "help", "--help", "-h":
 		printUsage(stdout)
 		return nil
@@ -283,19 +312,32 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 		Client:  client,
 		Out:     stdout,
 	}
-	result, err := runner.Run(ctx)
-	if err != nil && !result.CheckpointBusy {
-		return err
+	result, outboxErr := runner.Run(ctx)
+	var writeErr error
+	if outboxErr == nil || result.CheckpointBusy {
+		_, writeErr = fmt.Fprintf(
+			stdout,
+			"recovered %d effect(s): %d replayed, %d still pending\n",
+			result.Acknowledged,
+			result.Replayed,
+			result.Pending,
+		)
 	}
 
-	_, writeErr := fmt.Fprintf(
-		stdout,
-		"recovered %d effect(s): %d replayed, %d still pending\n",
-		result.Acknowledged,
-		result.Replayed,
-		result.Pending,
-	)
-	return errors.Join(err, writeErr)
+	// Always run local stopped run-env cleanup and worktree-release replay even
+	// when generic outbox replay returns an error.
+	runtime, runtimeErr := openRuntimeAt(ctx, loaded.StatePath)
+	if runtimeErr != nil {
+		return errors.Join(outboxErr, writeErr, runtimeErr)
+	}
+	defer runtime.close()
+	released, releaseErr := replayWorktreeReleases(ctx, runtime, stdout)
+	if released > 0 {
+		if _, relWriteErr := fmt.Fprintf(stdout, "replayed %d worktree release(s)\n", released); relWriteErr != nil {
+			return errors.Join(outboxErr, writeErr, releaseErr, relWriteErr)
+		}
+	}
+	return errors.Join(outboxErr, writeErr, releaseErr)
 }
 
 func platform() (string, string, error) {
@@ -324,6 +366,41 @@ Usage:
   symmetryd enroll [--re-enroll] [--instance-id ID] [--automation] [--hostname NAME] [--control URL] [--state PATH]
   symmetryd recover [--control URL] [--state PATH]
   symmetryd status [--state PATH]
+  symmetryd probe [--timeout 5s]
+  symmetryd worktree status --path DIR
+  symmetryd worktree register --path DIR
+  symmetryd claim --path DIR --run ID --session ID
+  symmetryd launch --path DIR --run ID --session ID --credential team|local [--credential-name NAME] [--claim ID --generation N --runtime-epoch N] -- COMMAND
+  symmetryd release --path DIR --run ID --session ID
+  symmetryd harness sync
+  symmetryd harness status
+  symmetryd harness apply-merge --proposal ID
+  symmetryd heartbeat [--interval 30s]
+  symmetryd serve [--interval 30s]
   symmetryd version
 `)
+}
+
+func hasIntervalFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--interval" || arg == "-interval" ||
+			strings.HasPrefix(arg, "--interval=") || strings.HasPrefix(arg, "-interval=") {
+			return true
+		}
+	}
+	return false
+}
+
+func runServe(ctx context.Context, args []string, stdout io.Writer) error {
+	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	interval := flags.Duration("interval", 30*time.Second, "periodic sync and heartbeat interval")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	runtime, err := openRuntime(ctx)
+	if err != nil {
+		return err
+	}
+	defer runtime.close()
+	return runSyncLoop(ctx, runtime, *interval, stdout)
 }

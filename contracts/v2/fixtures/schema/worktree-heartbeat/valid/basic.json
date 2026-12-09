@@ -1,0 +1,58 @@
+{
+  "schema_version": "symmetry.v2.worktree_heartbeat",
+  "instance_id": "0192f5b4-1111-7111-8111-111111111111",
+  "generated_at": "2026-12-09T10:00:00Z",
+  "worktrees": [
+    {
+      "local_worktree_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "claim": {
+        "state": "writer",
+        "owner_run_id": "0192f5b4-3333-7333-8333-333333333333",
+        "owner_session_id": "session-1"
+      },
+      "read_only": {"branch": "main", "head": "cfaf081c00000000000000000000000000000000", "dirty": true, "changed_paths": 3},
+      "reported_at": "2026-12-09T10:00:00Z"
+    }
+  ],
+  "harnesses": [
+    {
+      "kind": "pi",
+      "installed": false,
+      "version_source": "unparsed",
+      "capabilities": {
+        "start": false,
+        "stream_events": false,
+        "cancel": false,
+        "steer_mode": "unsupported",
+        "resume": false,
+        "readonly_enforcement": "none",
+        "local_ccc_target": false,
+        "approval_bridge": false,
+        "usage_reporting": "unknown"
+      },
+      "declared_capabilities": {
+        "start": false,
+        "stream_events": true,
+        "cancel": true,
+        "steer_mode": "next_turn",
+        "resume": true,
+        "readonly_enforcement": "tool_flag_only",
+        "local_ccc_target": false,
+        "approval_bridge": false,
+        "usage_reporting": "unknown"
+      },
+      "verified": {"executable_resolved": false, "version_responded": false, "local_ccc_resolved": false},
+      "models": [],
+      "model_source": "not_advertised",
+      "probed_at": "2026-12-09T10:00:00Z",
+      "probe_timed_out": false,
+      "output_overflow": false
+    }
+  ],
+  "harness": {
+    "bundle_revision_id": "0192f5b4-4444-7444-8444-444444444444",
+    "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "drift": {"missing": [], "modified": ["skill-a"], "untracked": [], "pending_approval": [], "merge_required": ["rule-a"]},
+    "pending_merge_proposals": 1
+  }
+}

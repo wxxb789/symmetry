@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/harness-approval.schema.json",
+  "title": "HarnessApproval",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "artifact_id",
+    "content_sha256",
+    "executable_change_acknowledged"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "symmetry.v2.harness_approval"
+    },
+    "artifact_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "content_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "executable_change_acknowledged": {
+      "type": "boolean"
+    }
+  }
+}

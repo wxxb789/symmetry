@@ -58,6 +58,9 @@ defmodule SymmetryControlWeb.Router do
     pipe_through [:api, :user_session_privileged, :csrf]
 
     post "/instances/:instance_id/revoke", InstanceController, :revoke
+    post "/harness/bundles", HarnessController, :publish
+    post "/instances/:instance_id/harness/approvals", HarnessController, :approve
+    post "/harness/merge-proposals/:proposal_id/consent", HarnessController, :consent
   end
 
   scope "/api/v2", SymmetryControlWeb do
@@ -66,6 +69,25 @@ defmodule SymmetryControlWeb.Router do
     post "/recall-tokens", RecallTokenController, :create
     put "/receipts/stop-proof/:switch_id", RunController, :stop_proof
     put "/receipts/effects/:action_key", RunController, :effect_receipt
+    put "/instances/:instance_id/worktrees/:local_worktree_id", WorktreeController, :register
+    post "/instances/:instance_id/heartbeat", WorktreeController, :heartbeat
+    post "/instances/:instance_id/worktree-claims", WorktreeController, :claim
+    post "/instances/:instance_id/worktree-claims/release", WorktreeController, :release
+    get "/instances/:instance_id/harness/bundle", HarnessController, :current_bundle
+    get "/instances/:instance_id/harness/approvals", HarnessController, :approvals
+    get "/instances/:instance_id/harness/drift", HarnessController, :drift
+    post "/instances/:instance_id/harness/merge-proposals", HarnessController, :submit_proposal
+    get "/instances/:instance_id/harness/merge-proposals/:proposal_id", HarnessController, :proposal_status
+
+    post "/instances/:instance_id/harness/merge-proposals/:proposal_id/applied",
+         HarnessController,
+         :proposal_applied
+
+    post "/instances/:instance_id/harness/merge-proposals/:proposal_id/release-admission",
+         HarnessController,
+         :proposal_release_admission
+
+    get "/instances/:instance_id/credentials/:name", CredentialController, :show
   end
 
   scope "/api/v2", SymmetryControlWeb do
@@ -97,6 +119,7 @@ defmodule SymmetryControlWeb.Router do
     pipe_through [:api, :user_session]
 
     get "/session", AuthController, :show
+    get "/instances/:instance_id/harness/drift", HarnessController, :user_drift
   end
 
   scope "/portal/api", SymmetryControlWeb do

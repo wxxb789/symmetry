@@ -1,0 +1,480 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/state"
+)
+
+// P2-R7-1 (round 9): With 2 pending receipts where receipt A's remote release
+// is stalled/failing, replayWorktreeReleases MUST purge receipt B's local
+// run-env directory BEFORE/despite receipt A's network call, and runSyncLoop
+// MUST invoke replay only once per tick (inside heartbeatOnce).
+func TestReplayWorktreeReleasesPurgesAllLocalRunEnvsBeforeSlowRemoteRelease(t *testing.T) {
+	stallReleaseA := make(chan struct{})
+	releaseAStarted := make(chan struct{}, 1)
+	heartbeatDone := make(chan struct{}, 1)
+	var releaseCalls int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/release"):
+			atomic.AddInt32(&releaseCalls, 1)
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body["owner_run_id"] == "run-slow-A" {
+				select {
+				case releaseAStarted <- struct{}{}:
+				default:
+				}
+				select {
+				case <-stallReleaseA:
+				case <-r.Context().Done():
+					return
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "slow_release_failed"})
+				return
+			}
+			ack := worktreeAck()
+			ack["state"] = "unclaimed"
+			ack["owner_run_id"] = nil
+			ack["owner_session_id"] = nil
+			_ = json.NewEncoder(w).Encode(ack)
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"schema_version":       "symmetry.v2.worktree_heartbeat_ack",
+				"instance_id":          testInstanceID,
+				"accepted_at":          utcNow().Format(time.RFC3339),
+				"registered_worktrees": 0,
+				"bundle":               nil,
+			})
+			select {
+			case heartbeatDone <- struct{}{}:
+			default:
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	dataDir := t.TempDir()
+	t.Setenv("SYMMETRY_DATA_DIR", dataDir)
+	rt := newTestRuntime(t, server, "sym_instance_token_1234567890")
+	ctx, cancelTest := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelTest()
+
+	staleDirA := filepath.Join(dataDir, "run-env", rt.enrollment.Scope(), "run-slow-A", "instance_local", "launch-A", "pi")
+	staleDirB := filepath.Join(dataDir, "run-env", rt.enrollment.Scope(), "run-fast-B", "instance_local", "launch-B", "pi")
+	for _, dir := range []string{staleDirA, staleDirB} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(`{"token":"stale"}`), 0o600); err != nil {
+			t.Fatalf("write %s: %v", dir, err)
+		}
+	}
+
+	for _, rec := range []state.WorktreeRelease{
+		{
+			WorktreeID:     "wt-slow-A",
+			OwnerRunID:     "run-slow-A",
+			OwnerSessionID: "sess-A",
+			LaunchID:       "launch-A",
+			ReceiptID:      "receipt-A",
+			ClaimID:        testInstanceID,
+			Generation:     1,
+			RuntimeEpoch:   2,
+			OSMechanism:    "windows_job_object",
+			Pid:            101,
+			ProvenAt:       utcNow(),
+		},
+		{
+			WorktreeID:     "wt-fast-B",
+			OwnerRunID:     "run-fast-B",
+			OwnerSessionID: "sess-B",
+			LaunchID:       "launch-B",
+			ReceiptID:      "receipt-B",
+			ClaimID:        testInstanceID,
+			Generation:     1,
+			RuntimeEpoch:   2,
+			OSMechanism:    "windows_job_object",
+			Pid:            102,
+			ProvenAt:       utcNow().Add(time.Second),
+		},
+	} {
+		if err := rt.store.RecordWorktreeRelease(ctx, rec); err != nil {
+			t.Fatalf("record receipt %s: %v", rec.ReceiptID, err)
+		}
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := replayWorktreeReleases(ctx, rt, nil)
+		done <- err
+	}()
+
+	// Wait until receipt A's remote request is in-flight and stalled, bounded by
+	// the test context and early replay exit so a failure never hangs the test.
+	select {
+	case <-releaseAStarted:
+	case err := <-done:
+		t.Fatalf("replayWorktreeReleases returned before receipt A request arrived: err=%v", err)
+	case <-ctx.Done():
+		close(stallReleaseA)
+		t.Fatalf("timed out waiting for receipt A request: %v", ctx.Err())
+	}
+
+	// Receipt B's local run-env MUST ALREADY be purged BEFORE receipt A's
+	// slow network request finishes!
+	if _, err := os.Stat(filepath.Dir(staleDirA)); !os.IsNotExist(err) {
+		close(stallReleaseA)
+		t.Fatalf("receipt A local run-env was not purged before network call: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(staleDirB)); !os.IsNotExist(err) {
+		close(stallReleaseA)
+		t.Fatalf("receipt B local run-env was blocked behind receipt A slow network release: err=%v", err)
+	}
+
+	// Let receipt A fail with 500; receipt B should still settle on Control.
+	close(stallReleaseA)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected replayWorktreeReleases to report receipt A's 500 failure")
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for replayWorktreeReleases to finish: %v", ctx.Err())
+	}
+	pending, err := rt.store.PendingWorktreeReleases(ctx)
+	if err != nil {
+		t.Fatalf("PendingWorktreeReleases: %v", err)
+	}
+	if len(pending) != 1 || pending[0].OwnerRunID != "run-slow-A" {
+		t.Fatalf("expected only run-slow-A still pending, got %+v", pending)
+	}
+
+	// Verify runSyncLoop invokes replay only ONCE per tick (inside heartbeatOnce).
+	beforeCalls := atomic.LoadInt32(&releaseCalls)
+	loopCtx, cancelLoop := context.WithTimeout(ctx, 5*time.Second)
+	defer cancelLoop()
+	loopDone := make(chan error, 1)
+	go func() {
+		loopDone <- runSyncLoop(loopCtx, rt, time.Hour, nil)
+	}()
+	select {
+	case <-heartbeatDone:
+		cancelLoop()
+	case err := <-loopDone:
+		t.Fatalf("runSyncLoop exited before first heartbeat arrived: err=%v", err)
+	case <-loopCtx.Done():
+		t.Fatalf("timed out waiting for first heartbeat in runSyncLoop: %v", loopCtx.Err())
+	}
+	select {
+	case err := <-loopDone:
+		if err != nil {
+			t.Fatalf("runSyncLoop: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for runSyncLoop to stop: %v", ctx.Err())
+	}
+	delta := atomic.LoadInt32(&releaseCalls) - beforeCalls
+	if delta != 1 {
+		t.Fatalf("expected exactly 1 release replay attempt on one periodic tick, got %d", delta)
+	}
+}
+
+// P2-R7-1 (round 10): When receipt A's release handler stalls past the
+// per-receipt timeout (and even when a single heartbeat batch budget is tight),
+// receipt B MUST NOT starve permanently: per-receipt timeout bounding lets
+// receipt B execute with a fresh timeout within the budget, AND fair rotation
+// via last_attempt_at guarantees receipt B runs first on the next heartbeat
+// even if receipt A exhausted the entire batch budget on tick 1.
+func TestHeartbeatReplayDoesNotStarveLaterReceiptWhenHeadStallsPastTimeout(t *testing.T) {
+	origPerReceipt := worktreeReleasePerReceiptTimeout
+	origBatchBudget := heartbeatReleaseReplayBudget
+	worktreeReleasePerReceiptTimeout = 80 * time.Millisecond
+	heartbeatReleaseReplayBudget = 250 * time.Millisecond
+	t.Cleanup(func() {
+		worktreeReleasePerReceiptTimeout = origPerReceipt
+		heartbeatReleaseReplayBudget = origBatchBudget
+	})
+
+	var slowCalls int32
+	var fastCalls int32
+	var orderMu sync.Mutex
+	var firstCallOrder []string
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/release"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			runID, _ := body["owner_run_id"].(string)
+			orderMu.Lock()
+			firstCallOrder = append(firstCallOrder, runID)
+			orderMu.Unlock()
+			if runID == "run-stall-A" {
+				atomic.AddInt32(&slowCalls, 1)
+				// Stall until the per-receipt context cancels.
+				<-r.Context().Done()
+				return
+			}
+			atomic.AddInt32(&fastCalls, 1)
+			ack := worktreeAck()
+			ack["state"] = "unclaimed"
+			ack["owner_run_id"] = nil
+			ack["owner_session_id"] = nil
+			_ = json.NewEncoder(w).Encode(ack)
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"schema_version":       "symmetry.v2.worktree_heartbeat_ack",
+				"instance_id":          testInstanceID,
+				"accepted_at":          utcNow().Format(time.RFC3339),
+				"registered_worktrees": 0,
+				"bundle":               nil,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	dataDir := t.TempDir()
+	t.Setenv("SYMMETRY_DATA_DIR", dataDir)
+	rt := newTestRuntime(t, server, "sym_instance_token_1234567890")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	now := utcNow()
+	for _, rec := range []state.WorktreeRelease{
+		{
+			WorktreeID:     "wt-stall-A",
+			OwnerRunID:     "run-stall-A",
+			OwnerSessionID: "sess-A",
+			LaunchID:       "launch-A",
+			ReceiptID:      "receipt-A",
+			ClaimID:        testInstanceID,
+			Generation:     1,
+			RuntimeEpoch:   2,
+			OSMechanism:    "windows_job_object",
+			Pid:            201,
+			ProvenAt:       now,
+		},
+		{
+			WorktreeID:     "wt-fast-B",
+			OwnerRunID:     "run-fast-B",
+			OwnerSessionID: "sess-B",
+			LaunchID:       "launch-B",
+			ReceiptID:      "receipt-B",
+			ClaimID:        testInstanceID,
+			Generation:     1,
+			RuntimeEpoch:   2,
+			OSMechanism:    "windows_job_object",
+			Pid:            202,
+			ProvenAt:       now.Add(time.Second),
+		},
+	} {
+		if err := rt.store.RecordWorktreeRelease(ctx, rec); err != nil {
+			t.Fatalf("record receipt %s: %v", rec.ReceiptID, err)
+		}
+	}
+
+	// Heartbeat 1: receipt A stalls past per-receipt timeout (80ms), while
+	// receipt B still gets a fresh per-receipt timeout inside the 250ms batch
+	// budget and settles cleanly!
+	if _, _, err := heartbeatOnce(ctx, rt); err != nil {
+		t.Fatalf("heartbeatOnce 1: %v", err)
+	}
+	if got := atomic.LoadInt32(&slowCalls); got != 1 {
+		t.Fatalf("expected 1 attempt on stalled receipt A, got %d", got)
+	}
+	if got := atomic.LoadInt32(&fastCalls); got != 1 {
+		t.Fatalf("expected fast receipt B to run and settle on heartbeat 1 despite stalled receipt A, got %d", got)
+	}
+	pending, err := rt.store.PendingWorktreeReleases(ctx)
+	if err != nil {
+		t.Fatalf("PendingWorktreeReleases: %v", err)
+	}
+	if len(pending) != 1 || pending[0].OwnerRunID != "run-stall-A" {
+		t.Fatalf("expected only stalled receipt A still pending, got %+v", pending)
+	}
+
+	// Now verify fair cross-tick rotation when a single stalled head receipt
+	// consumes the ENTIRE batch budget (perReceipt == batchBudget): receipt C
+	// added after receipt A MUST run FIRST on the next heartbeat because
+	// receipt A's last_attempt_at was recorded when it timed out!
+	worktreeReleasePerReceiptTimeout = 80 * time.Millisecond
+	heartbeatReleaseReplayBudget = 80 * time.Millisecond
+	if err := rt.store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
+		WorktreeID:     "wt-fast-C",
+		OwnerRunID:     "run-fast-C",
+		OwnerSessionID: "sess-C",
+		LaunchID:       "launch-C",
+		ReceiptID:      "receipt-C",
+		ClaimID:        testInstanceID,
+		Generation:     1,
+		RuntimeEpoch:   2,
+		OSMechanism:    "windows_job_object",
+		Pid:            203,
+		ProvenAt:       now.Add(2 * time.Second),
+	}); err != nil {
+		t.Fatalf("record receipt C: %v", err)
+	}
+
+	if _, _, err := heartbeatOnce(ctx, rt); err != nil {
+		t.Fatalf("heartbeatOnce 2: %v", err)
+	}
+	pending, err = rt.store.PendingWorktreeReleases(ctx)
+	if err != nil {
+		t.Fatalf("PendingWorktreeReleases after rotation: %v", err)
+	}
+	if len(pending) != 1 || pending[0].OwnerRunID != "run-stall-A" {
+		orderMu.Lock()
+		order := append([]string(nil), firstCallOrder...)
+		orderMu.Unlock()
+		t.Fatalf("expected fair rotation to settle receipt C ahead of stalled receipt A, got pending=%+v order=%v", pending, order)
+	}
+}
+
+// P2-R7-1 (round 11): With 2 persistently stalled receipts (A, B) and a 3rd
+// receipt (C) that needs ~1.5x the remaining batch budget (still well within
+// the per-receipt timeout), heartbeat 1 MUST stop before issuing a clipped
+// attempt for C so C keeps its older last_attempt_at and settles FIRST with a
+// full per-receipt timeout on heartbeat 2.
+func TestHeartbeatReplayDoesNotClipTailReceiptIntoStarvation(t *testing.T) {
+	origPerReceipt := worktreeReleasePerReceiptTimeout
+	origBatchBudget := heartbeatReleaseReplayBudget
+	worktreeReleasePerReceiptTimeout = 240 * time.Millisecond
+	heartbeatReleaseReplayBudget = 580 * time.Millisecond
+	defer func() {
+		worktreeReleasePerReceiptTimeout = origPerReceipt
+		heartbeatReleaseReplayBudget = origBatchBudget
+	}()
+
+	var (
+		orderMu sync.Mutex
+		calls   []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/release"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			runID, _ := body["owner_run_id"].(string)
+			orderMu.Lock()
+			calls = append(calls, runID)
+			orderMu.Unlock()
+
+			switch runID {
+			case "run-stall-A", "run-stall-B":
+				<-r.Context().Done()
+				return
+			case "run-tail-C":
+				// Needs 150ms: fits comfortably inside the 240ms per-receipt
+				// cap, but exceeds the ~100ms remaining after A and B each
+				// consume 240ms of the 580ms batch budget.
+				timer := time.NewTimer(150 * time.Millisecond)
+				defer timer.Stop()
+				select {
+				case <-timer.C:
+					ack := worktreeAck()
+					ack["state"] = "unclaimed"
+					ack["owner_run_id"] = nil
+					ack["owner_session_id"] = nil
+					_ = json.NewEncoder(w).Encode(ack)
+				case <-r.Context().Done():
+					return
+				}
+			default:
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"schema_version":       "symmetry.v2.worktree_heartbeat_ack",
+				"instance_id":          testInstanceID,
+				"accepted_at":          utcNow().Format(time.RFC3339),
+				"registered_worktrees": 0,
+				"bundle":               nil,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	dataDir := t.TempDir()
+	t.Setenv("SYMMETRY_DATA_DIR", dataDir)
+	rt := newTestRuntime(t, server, "sym_instance_token_1234567890")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	now := utcNow()
+	for i, spec := range []struct {
+		wt, run, sess, launch, receipt string
+		pid                            int
+	}{
+		{"wt-stall-A", "run-stall-A", "sess-A", "launch-A", "receipt-A", 301},
+		{"wt-stall-B", "run-stall-B", "sess-B", "launch-B", "receipt-B", 302},
+		{"wt-tail-C", "run-tail-C", "sess-C", "launch-C", "receipt-C", 303},
+	} {
+		if err := rt.store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
+			WorktreeID:     spec.wt,
+			OwnerRunID:     spec.run,
+			OwnerSessionID: spec.sess,
+			LaunchID:       spec.launch,
+			ReceiptID:      spec.receipt,
+			ClaimID:        testInstanceID,
+			Generation:     1,
+			RuntimeEpoch:   2,
+			OSMechanism:    "windows_job_object",
+			Pid:            spec.pid,
+			ProvenAt:       now.Add(time.Duration(i) * time.Second),
+		}); err != nil {
+			t.Fatalf("record receipt %s: %v", spec.receipt, err)
+		}
+	}
+
+	// Heartbeat 1: A and B each consume their full 240ms per-receipt cap and
+	// time out; remaining batch budget (~100ms) is less than the 240ms cap, so
+	// C MUST NOT be attempted or have its last_attempt_at bumped.
+	if _, _, err := heartbeatOnce(ctx, rt); err != nil {
+		t.Fatalf("heartbeatOnce 1: %v", err)
+	}
+	orderMu.Lock()
+	hb1Calls := append([]string(nil), calls...)
+	orderMu.Unlock()
+	if len(hb1Calls) != 2 || hb1Calls[0] != "run-stall-A" || hb1Calls[1] != "run-stall-B" {
+		t.Fatalf("heartbeat 1 should stop before clipped tail receipt C; got calls=%v", hb1Calls)
+	}
+
+	// Heartbeat 2: C still has its older (empty) last_attempt_at so it runs
+	// FIRST with a full 240ms per-receipt timeout and settles cleanly.
+	if _, _, err := heartbeatOnce(ctx, rt); err != nil {
+		t.Fatalf("heartbeatOnce 2: %v", err)
+	}
+	pending, err := rt.store.PendingWorktreeReleases(ctx)
+	if err != nil {
+		t.Fatalf("PendingWorktreeReleases after heartbeat 2: %v", err)
+	}
+	if len(pending) != 2 || pending[0].OwnerRunID == "run-tail-C" || pending[1].OwnerRunID == "run-tail-C" {
+		orderMu.Lock()
+		allCalls := append([]string(nil), calls...)
+		orderMu.Unlock()
+		t.Fatalf("expected tail receipt C to settle on heartbeat 2; pending=%+v calls=%v", pending, allCalls)
+	}
+}

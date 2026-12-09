@@ -1,0 +1,7 @@
+{
+  "schema_version": "symmetry.v2.harness_merge_proposal_ack",
+  "proposal_id": "proposal-1",
+  "artifact_id": "rule-a",
+  "state": "consented",
+  "updated_at": "2026-12-09T10:05:00Z"
+}

@@ -1,0 +1,14 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/harness-proposal-consent.schema.json",
+  "title": "HarnessProposalConsent",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "consent", "instance_id", "proposal_sha256"],
+  "properties": {
+    "schema_version": {"const": "symmetry.v2.harness_proposal_consent"},
+    "consent": {"const": true},
+    "instance_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "proposal_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }
+}

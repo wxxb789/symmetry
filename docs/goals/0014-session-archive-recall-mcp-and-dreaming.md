@@ -8,7 +8,7 @@ A central promise of Symmetry v2 is turning every team member's AI-assisted codi
 
 Governed by [`sessions-memory-dreaming.md`](../design/sessions-memory-dreaming.md) and [`architecture-and-auth.md`](../design/architecture-and-auth.md) §4.5.
 
-**Prerequisite:** Goal 0012 (`0012-daemon-harness-worktree-sync-and-scrubber.md`) accepted (can run in parallel with Goal 0013 once Goal 0012 lands; integrates cleanly with `room_events` from Goal 0013 when present).
+**Prerequisite:** Goal 0012 (`archive/0012-daemon-harness-worktree-sync-and-scrubber.md`) accepted (can run in parallel with Goal 0013 once Goal 0012 lands; integrates cleanly with `room_events` from Goal 0013 when present).
 
 ## Scope & Material Constraints
 

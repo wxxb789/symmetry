@@ -21,8 +21,27 @@ func openStore(t *testing.T) (*Store, string) {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	store.SetOutboxScrubber(func(payload []byte) ([]byte, error) { return payload, nil })
 	t.Cleanup(func() { _ = store.Close() })
 	return store, path
+}
+
+func TestEnqueueOutboxFailsClosedWithoutScrubber(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "symmetry", "v2", "unbounded.db")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	err = store.EnqueueOutbox(context.Background(), "raw-effect", "terminal", []byte(`{"password":"secret"}`))
+	if !errors.Is(err, ErrOutboxScrubberRequired) {
+		t.Fatalf("bare store EnqueueOutbox = %v, want ErrOutboxScrubberRequired", err)
+	}
+	pending, err := store.PendingOutbox(context.Background(), 10)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("bare store persisted unscrubbed row: %+v err=%v", pending, err)
+	}
 }
 
 func TestWALModeAndEnrollmentPersistence(t *testing.T) {

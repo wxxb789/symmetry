@@ -1,0 +1,33 @@
+{
+  "kind": "cursor",
+  "installed": false,
+  "version_source": "unparsed",
+  "capabilities": {
+    "start": false,
+    "stream_events": false,
+    "cancel": false,
+    "steer_mode": "unsupported",
+    "resume": false,
+    "readonly_enforcement": "none",
+    "local_ccc_target": false,
+    "approval_bridge": false,
+    "usage_reporting": "unknown"
+  },
+  "declared_capabilities": {
+    "start": false,
+    "stream_events": false,
+    "cancel": false,
+    "steer_mode": "unsupported",
+    "resume": false,
+    "readonly_enforcement": "none",
+    "local_ccc_target": false,
+    "approval_bridge": false,
+    "usage_reporting": "unknown"
+  },
+  "verified": {"executable_resolved": false, "version_responded": false, "local_ccc_resolved": false},
+  "models": [],
+  "model_source": "not_advertised",
+  "probed_at": "2026-12-09T10:00:00Z",
+  "probe_timed_out": false,
+  "output_overflow": false
+}
