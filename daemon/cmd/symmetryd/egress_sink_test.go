@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
@@ -595,5 +597,162 @@ func TestClaimLostACKAdmittingRecoversWhileStartingRejectsSecondLaunch(t *testin
 	}
 	if _, err := claimWriterWithOptions(ctx, runtime, testWorktreeID, testRunID, "session-1", retryOpts); !errors.Is(err, state.ErrLaunchAlreadyActive) {
 		t.Fatalf("second launch while started = %v, want ErrLaunchAlreadyActive", err)
+	}
+}
+
+// P1-2: Two concurrent replays of the same `admitting` row across a reopened
+// SQLite store where A wins Control+CAS (`starting`/`started`) and B receives a
+// 409 conflict from Control MUST NEVER let B's rollback erase A's winner fence.
+// Also verifies a direct 409 replay on an already-persisted admitting row does
+// not treat replay rejection as proof that the original claim never landed.
+func TestClaimConcurrentOverlapAndRestartPreservesWinnerFenceOn409(t *testing.T) {
+	ack := worktreeAck()
+	ack["state"] = "writer"
+	ack["owner_run_id"] = testRunID
+	ack["owner_session_id"] = "session-1"
+	ack["outcome"] = "updated"
+
+	var reqNum atomic.Int32
+	bothInFlight := make(chan struct{})
+	var inFlight atomic.Int32
+	releaseLoser := make(chan struct{})
+	var releaseLoserOnce sync.Once
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		n := reqNum.Add(1)
+		switch n {
+		case 1:
+			// Initial attempt: lost ACK (502) leaves `admitting` row durable.
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"bad_gateway"}`))
+			return
+		case 2, 3:
+			// Concurrent overlap of A and B after store reopen.
+			if inFlight.Add(1) == 2 {
+				close(bothInFlight)
+			}
+			<-bothInFlight
+			if n == 2 {
+				w.Header().Set("content-type", "application/json")
+				_ = json.NewEncoder(w).Encode(ack)
+				return
+			}
+			// Delay loser B until A has won the `admitting -> starting` CAS.
+			<-releaseLoser
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"worktree_claim_conflict"}`))
+			return
+		default:
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"worktree_claim_conflict"}`))
+		}
+	}))
+	defer server.Close()
+
+	dbPath := filepath.Join(t.TempDir(), "state.db")
+	openRT := func() *daemonRuntime {
+		client, err := control.New(server.URL)
+		if err != nil {
+			t.Fatalf("control client: %v", err)
+		}
+		store, err := state.Open(dbPath)
+		if err != nil {
+			t.Fatalf("open store: %v", err)
+		}
+		boundary := egress.New(scrubber.NewRegistry())
+		token := "sym_instance_token_1234567890"
+		if err := boundary.Register([]string{token}); err != nil {
+			t.Fatalf("register token: %v", err)
+		}
+		return &daemonRuntime{
+			client: client,
+			store:  store,
+			enrollment: &state.Enrollment{
+				InstanceID:   testInstanceID,
+				ControlURL:   server.URL,
+				InstanceKind: "member",
+			},
+			token:    token,
+			boundary: boundary,
+		}
+	}
+
+	ctx := context.Background()
+	opts := claimWriterOptions{
+		LaunchID:           "launch-orig",
+		ClaimID:            testInstanceID,
+		Generation:         1,
+		RuntimeEpoch:       2,
+		HasEpoch:           true,
+		ReconcileAdmitting: true,
+	}
+
+	// Process 1 crashes / exits after 502; close its store to simulate restart.
+	rt1 := openRT()
+	if _, err := claimWriterWithOptions(ctx, rt1, testWorktreeID, testRunID, "session-1", opts); err == nil {
+		t.Fatal("expected initial 502 error")
+	}
+	_ = rt1.store.Close()
+
+	// Reopen the store after restart and overlap callers A and B on the same
+	// durable `admitting` row.
+	rtRestart := openRT()
+	defer rtRestart.store.Close()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	type callResult struct {
+		lock *state.WorktreeLock
+		err  error
+	}
+	results := make([]callResult, 2)
+
+	runReplay := func(idx int, replayLaunchID string) {
+		defer wg.Done()
+		replayOpts := opts
+		replayOpts.LaunchID = replayLaunchID
+		lock, err := claimWriterWithOptions(ctx, rtRestart, testWorktreeID, testRunID, "session-1", replayOpts)
+		results[idx] = callResult{lock: lock, err: err}
+		if err == nil {
+			// Advance the winner to `started` before releasing the loser's 409 response.
+			_ = rtRestart.store.TransitionWorktreeLockLaunchState(ctx, testWorktreeID, testRunID, "session-1", lock.LaunchID, state.LaunchStateStarting, state.LaunchStateStarted)
+			releaseLoserOnce.Do(func() { close(releaseLoser) })
+		}
+	}
+
+	go runReplay(0, "launch-replay-a")
+	go runReplay(1, "launch-replay-b")
+
+	wg.Wait()
+
+	var winners, losers int
+	for _, res := range results {
+		if res.err == nil && res.lock != nil && res.lock.LaunchID == "launch-orig" {
+			winners++
+		} else if res.err != nil {
+			losers++
+		}
+	}
+	if winners != 1 || losers != 1 {
+		t.Fatalf("expected exactly 1 winner and 1 loser, got results=%+v", results)
+	}
+
+	// Verify A's `started` fence survived B's 409 conflict completely intact.
+	surviving, found, err := rtRestart.store.WorktreeLockFor(ctx, testWorktreeID)
+	if err != nil || !found {
+		t.Fatalf("winner lock was deleted by loser 409 replay: found=%v err=%v", found, err)
+	}
+	if surviving.LaunchID != "launch-orig" || surviving.LaunchState != state.LaunchStateStarted {
+		t.Fatalf("surviving lock = %+v, want launch-orig/started", surviving)
+	}
+
+	// Direct AbortAdmittingWorktreeLock MUST also be a no-op against `started`
+	// or mismatched launch_id.
+	if err := rtRestart.store.AbortAdmittingWorktreeLock(ctx, testWorktreeID, testRunID, "session-1", "launch-orig"); err != nil {
+		t.Fatalf("AbortAdmittingWorktreeLock: %v", err)
+	}
+	if stillThere, ok, err := rtRestart.store.WorktreeLockFor(ctx, testWorktreeID); err != nil || !ok || stillThere.LaunchState != state.LaunchStateStarted {
+		t.Fatalf("AbortAdmittingWorktreeLock removed started fence: lock=%+v ok=%v err=%v", stillThere, ok, err)
 	}
 }

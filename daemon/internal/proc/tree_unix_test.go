@@ -3,6 +3,7 @@
 package proc
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -101,34 +102,67 @@ func TestStopTerminatesSurvivingDescendantAfterRootExits(t *testing.T) {
 	}
 }
 
-// P1-7: Short deadline (120 ms) against a SIGTERM-ignoring child MUST clamp
-// waitUntilGone to remaining grace and still deliver SIGKILL so the group
-// never survives after Stop returns.
+// P1-7 / P3-R6-1: Synchronize on shell readiness AFTER installing `trap ” TERM`
+// and spawning a child sleep member, then call Stop with an outer deadline
+// strictly shorter than grace (< grace) so SIGTERM cannot succeed and SIGKILL
+// escalation MUST fire and terminate BOTH the lead process and its child member.
 func TestStopShortDeadlineForcesSIGKILLOnSIGTERMImmunity(t *testing.T) {
-	tree, err := StartTree(Spec{Path: "sh", Args: []string{"-c", "trap '' TERM; sleep 120"}})
+	pidFile := filepath.Join(t.TempDir(), "member.pid")
+	stdoutRead, stdoutWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	defer stdoutRead.Close()
+
+	script := fmt.Sprintf("trap '' TERM; (trap '' TERM; exec sleep 120) & echo $! > %s; echo READY; wait", pidFile)
+	tree, err := StartTree(Spec{
+		Path:   "sh",
+		Args:   []string{"-c", script},
+		Stdout: stdoutWrite,
+	})
+	_ = stdoutWrite.Close()
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
-	defer cancel()
+	// Block until the shell has installed `trap '' TERM` and spawned its child
+	// member so a plain SIGTERM before trap installation can never pass the test.
+	readyCh := make(chan string, 1)
+	go func() {
+		scanner := bufio.NewScanner(stdoutRead)
+		if scanner.Scan() {
+			readyCh <- strings.TrimSpace(scanner.Text())
+		}
+		close(readyCh)
+	}()
+	select {
+	case line := <-readyCh:
+		if line != "READY" {
+			t.Fatalf("unexpected readiness line %q, want READY", line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for SIGTERM-immune shell readiness")
+	}
+	memberPID := waitForPIDFile(t, pidFile, 5*time.Second)
 
-	// Simulate probe's tight 20ms grace inside a 40ms stop budget.
-	stopCtx, stopCancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	// Outer deadline (50ms) is strictly shorter than soft grace (500ms),
+	// proving stopGroup escalates to SIGKILL even when ctx expires mid-grace.
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer stopCancel()
-	_ = tree.Stop(stopCtx, 20*time.Millisecond)
+	_ = tree.Stop(stopCtx, 500*time.Millisecond)
 
-	// Even if synchronous proof hit the tiny 40ms context deadline, SIGKILL
-	// MUST already have been delivered so the process exits promptly.
+	// Even if synchronous proof hit the 50ms context deadline, SIGKILL MUST
+	// already have been delivered so BOTH the lead PID and the spawned child
+	// member exit promptly.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if pidStoppedOrZombie(tree.Pid()) {
+		if pidStoppedOrZombie(tree.Pid()) && pidStoppedOrZombie(memberPID) {
 			_ = tree.Wait()
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("SIGTERM-immune process %d survived short-deadline Stop without SIGKILL", tree.Pid())
+	t.Fatalf("SIGTERM-immune group (lead=%d member=%d) survived short-deadline Stop without SIGKILL", tree.Pid(), memberPID)
 }
 
 func waitForPIDFile(t *testing.T, path string, limit time.Duration) int {

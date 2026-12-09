@@ -203,14 +203,18 @@ func RunProbe(ctx context.Context, spec ProbeSpec) (ProbeOutput, error) {
 	stopCtx, stopCancel := context.WithDeadline(context.Background(), deadline)
 	defer stopCancel()
 	if err := tree.Stop(stopCtx, stopGrace); err != nil {
-		// Synchronous containment proof missed the tight probe deadline;
-		// guarantee the process group receives forced termination in the
-		// background so the probe never drops a live tree behind.
-		go func(t *proc.Tree) {
-			bgCtx, bgCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer bgCancel()
-			_ = t.Stop(bgCtx, 0)
-		}(tree)
+		// Synchronous containment proof missed the tight probe deadline.
+		// Only schedule a background Stop retry on platforms with a retained
+		// OS handle (Windows Job Object); on POSIX, Stop has already delivered
+		// SIGKILL to -pgid and retrying Stop against a raw numeric PGID risks
+		// signaling an unrelated recycled process group.
+		if tree.HasRetainedHandle() {
+			go func(t *proc.Tree) {
+				bgCtx, bgCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer bgCancel()
+				_ = t.Stop(bgCtx, 0)
+			}(tree)
+		}
 		output.Stdout, output.Stderr = stdout.snapshot(), stderr.snapshot()
 		output.Truncated = budget.truncated()
 		_ = stdoutRead.Close()

@@ -194,7 +194,102 @@ func ProjectNativeConfigEnvUnderRoot(dataRoot string, relSegments []string, revi
 		return nil, err
 	}
 	defer runRoot.Close()
+	// Always start team-credential projections from a clean directory containing
+	// ONLY bundle-planned files so a team_credential child can NEVER inherit
+	// stale files (such as personal auth.json) from any previous launch.
+	if err := purgeRootContents(runRoot); err != nil {
+		return nil, err
+	}
 	return projectNativeConfigIntoRoot(runRoot, revision)
+}
+
+// PurgeRunEnvUnderRoot removes a per-launch run-env directory anchored under
+// dataRoot using no-follow traversal on every ancestor component so copied
+// personal overlays (e.g. auth.json) are removed on launch exit/abort/release.
+func PurgeRunEnvUnderRoot(dataRoot string, relSegments []string) error {
+	if len(relSegments) == 0 {
+		return fmt.Errorf("%w: empty run-env path segments", ErrUnsafePath)
+	}
+	if len(relSegments) == 1 {
+		root, err := openRoot(dataRoot, false)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		defer root.Close()
+		return removeChildDirNoFollow(root, relSegments[0])
+	}
+	parent, err := openExistingAnchoredRoot(dataRoot, relSegments[:len(relSegments)-1])
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer parent.Close()
+	return removeChildDirNoFollow(parent, relSegments[len(relSegments)-1])
+}
+
+func openExistingAnchoredRoot(dataRoot string, relSegments []string) (*os.Root, error) {
+	if strings.TrimSpace(dataRoot) == "" {
+		return nil, fmt.Errorf("%w: empty daemon data root", ErrUnsafePath)
+	}
+	for _, seg := range relSegments {
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, `/\`) {
+			return nil, fmt.Errorf("%w: unsafe run-env segment %q", ErrUnsafePath, seg)
+		}
+		if err := validatePortableComponent(seg); err != nil {
+			return nil, fmt.Errorf("%w: unsafe run-env segment %q: %v", ErrUnsafePath, seg, err)
+		}
+	}
+	current, err := openRoot(dataRoot, false)
+	if err != nil {
+		return nil, err
+	}
+	for _, seg := range relSegments {
+		next, err := openChildDirRoot(current, seg, 0o700, false)
+		_ = current.Close()
+		if err != nil {
+			return nil, err
+		}
+		current = next
+	}
+	return current, nil
+}
+
+func removeChildDirNoFollow(parent *os.Root, name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("%w: unsafe run-env segment %q", ErrUnsafePath, name)
+	}
+	if err := validatePortableComponent(name); err != nil {
+		return fmt.Errorf("%w: unsafe run-env segment %q: %v", ErrUnsafePath, name, err)
+	}
+	info, err := parent.Lstat(name)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%w: run-env target %q is not a plain directory", ErrUnsafePath, name)
+	}
+	return parent.RemoveAll(name)
+}
+
+func purgeRootContents(root *os.Root) error {
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := root.RemoveAll(entry.Name()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // openAnchoredRunEnvRoot opens dataRoot and traverses/creates every segment in
@@ -240,7 +335,7 @@ var nativeTargetSpecs = []nativeTargetSpec{
 	{envKey: "CODEX_HOME", subDir: "codex"},
 	{envKey: "OPENCODE_CONFIG_DIR", subDir: "opencode"},
 	{envKey: "PI_CODING_AGENT_DIR", subDir: "pi"},
-	{envKey: "OMP_CONFIG_DIR", subDir: "omp"},
+	{envKey: "PI_CONFIG_DIR", subDir: "omp"},
 }
 
 type plannedNativeFile struct {
@@ -316,11 +411,11 @@ func planNativeConfigFiles(sealed BundleRevision) ([]plannedNativeFile, error) {
 				return nil, err
 			}
 		case strings.HasPrefix(target, ".omp/agent/"):
-			if err := addFor("OMP_CONFIG_DIR", strings.TrimPrefix(target, ".omp/agent/"), artifact); err != nil {
+			if err := addFor("PI_CONFIG_DIR", strings.TrimPrefix(target, ".omp/agent/"), artifact); err != nil {
 				return nil, err
 			}
 		case strings.HasPrefix(target, ".omp/"):
-			if err := addFor("OMP_CONFIG_DIR", strings.TrimPrefix(target, ".omp/"), artifact); err != nil {
+			if err := addFor("PI_CONFIG_DIR", strings.TrimPrefix(target, ".omp/"), artifact); err != nil {
 				return nil, err
 			}
 		case strings.HasPrefix(target, ".agents/"):
@@ -458,6 +553,9 @@ func BindInstanceLocalRun(
 		return LocalRunBinding{}, err
 	}
 	defer runRoot.Close()
+	if err := purgeRootContents(runRoot); err != nil {
+		return LocalRunBinding{}, err
+	}
 	return bindInstanceLocalIntoRoot(runRoot, commandPath, revision, baseEnv)
 }
 
@@ -521,6 +619,7 @@ func bindInstanceLocalIntoRoot(
 		}
 	case "opencode":
 		ocDir := projectedDirs["OPENCODE_CONFIG_DIR"]
+		hasConfigFile := false
 		for _, item := range planned {
 			if item.envKey != "OPENCODE_CONFIG_DIR" {
 				continue
@@ -528,36 +627,56 @@ func bindInstanceLocalIntoRoot(
 			lower := strings.ToLower(item.destRel)
 			if lower == "opencode.json" || lower == "opencode.jsonc" || lower == "config.json" {
 				binding.ExtraEnv = append(binding.ExtraEnv, "OPENCODE_CONFIG="+filepath.Join(ocDir, filepath.FromSlash(item.destRel)))
+				hasConfigFile = true
 				break
 			}
 		}
+		// Bind OPENCODE_CONFIG_DIR whenever any OpenCode bundle file (including
+		// skills-only bundles such as `.config/opencode/skills/...` without a
+		// JSON config file) was projected so OpenCode natively loads the
+		// projected directory while preserving personal data/auth state.
+		if ocDir != "" && (hasConfigFile || hasPlannedFor(planned, "OPENCODE_CONFIG_DIR")) {
+			binding.ExtraEnv = append(binding.ExtraEnv, "OPENCODE_CONFIG_DIR="+ocDir)
+		}
 	case "pi":
 		if piDir := projectedDirs["PI_CODING_AGENT_DIR"]; hasPlannedFor(planned, "PI_CODING_AGENT_DIR") {
-			if err := seedPersonalAuthFiles(baseEnv, "PI_CODING_AGENT_DIR", []string{".pi", "agent"}, runRoot, "pi"); err != nil {
+			if err := seedPersonalAuthFiles(baseEnv, []string{"PI_CODING_AGENT_DIR"}, []string{".pi", "agent"}, runRoot, "pi"); err != nil {
 				return LocalRunBinding{}, err
 			}
 			binding.ExtraEnv = append(binding.ExtraEnv, "PI_CODING_AGENT_DIR="+piDir)
 		}
 	case "omp":
-		if ompDir := projectedDirs["OMP_CONFIG_DIR"]; hasPlannedFor(planned, "OMP_CONFIG_DIR") {
-			if err := seedPersonalAuthFiles(baseEnv, "OMP_CONFIG_DIR", []string{".omp", "agent"}, runRoot, "omp"); err != nil {
+		// OMP's native directory resolver reads PI_CONFIG_DIR and
+		// PI_CODING_AGENT_DIR (not OMP_CONFIG_DIR). Seed personal auth from
+		// PI_CONFIG_DIR / PI_CODING_AGENT_DIR / ~/.omp/agent into this
+		// per-launch isolated overlay and bind both native env vars.
+		if ompDir := projectedDirs["PI_CONFIG_DIR"]; hasPlannedFor(planned, "PI_CONFIG_DIR") {
+			if err := seedPersonalAuthFiles(baseEnv, []string{"PI_CONFIG_DIR", "PI_CODING_AGENT_DIR"}, []string{".omp", "agent"}, runRoot, "omp"); err != nil {
 				return LocalRunBinding{}, err
 			}
-			binding.ExtraEnv = append(binding.ExtraEnv, "OMP_CONFIG_DIR="+ompDir)
+			binding.ExtraEnv = append(binding.ExtraEnv,
+				"PI_CONFIG_DIR="+ompDir,
+				"PI_CODING_AGENT_DIR="+ompDir,
+			)
 		}
 	default:
 		// For custom/wrapper binaries in instance_local mode, also expose
 		// documented non-auth config file pointers where available without
 		// overriding personal CODEX_HOME/CLAUDE_CONFIG_DIR OAuth roots.
 		ocDir := projectedDirs["OPENCODE_CONFIG_DIR"]
+		hasConfigFile := false
 		for _, item := range planned {
 			if item.envKey == "OPENCODE_CONFIG_DIR" {
 				lower := strings.ToLower(item.destRel)
 				if lower == "opencode.json" || lower == "opencode.jsonc" || lower == "config.json" {
 					binding.ExtraEnv = append(binding.ExtraEnv, "OPENCODE_CONFIG="+filepath.Join(ocDir, filepath.FromSlash(item.destRel)))
+					hasConfigFile = true
 					break
 				}
 			}
+		}
+		if ocDir != "" && (hasConfigFile || hasPlannedFor(planned, "OPENCODE_CONFIG_DIR")) {
+			binding.ExtraEnv = append(binding.ExtraEnv, "OPENCODE_CONFIG_DIR="+ocDir)
 		}
 	}
 
@@ -666,8 +785,14 @@ func encodeTOMLOverrideValue(v any) (string, error) {
 // seedPersonalAuthFiles copies read-only personal OAuth/auth credential files
 // (auth.json / oauth.json) from the member's personal CLI config dir into the
 // isolated run-env overlay ONLY if the frozen bundle did not write that file.
-func seedPersonalAuthFiles(baseEnv []string, envVar string, homeRel []string, runRoot *os.Root, subDir string) error {
-	sourceDir := envLookup(baseEnv, envVar)
+func seedPersonalAuthFiles(baseEnv []string, envVars []string, homeRel []string, runRoot *os.Root, subDir string) error {
+	var sourceDir string
+	for _, k := range envVars {
+		if v := envLookup(baseEnv, k); v != "" {
+			sourceDir = v
+			break
+		}
+	}
 	if sourceDir == "" {
 		home := envLookup(baseEnv, "HOME")
 		if home == "" {

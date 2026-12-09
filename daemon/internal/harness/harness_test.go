@@ -473,6 +473,12 @@ func TestParseModelsRejectsGenericDataItemsAndTopLevelID(t *testing.T) {
 		`{"models":[{"id":"job-42","provider":null}]}`,
 		`{"models":[{"id":"job-42"}]}`,
 		`1e999`,
+		`1e+`,
+		`1e-`,
+		`3.14`,
+		`123-456`,
+		`[{"id":"job-42","provider":null,"provider":"openai"}]`,
+		`{"models":[{"id":"job-42","provider":null,"provider":"openai"}]}`,
 	} {
 		if models := parseModels(ProbeOutput{Stdout: []byte(raw)}); len(models) != 0 {
 			t.Fatalf("generic JSON %s produced inventory: %v", raw, modelIDs(models))

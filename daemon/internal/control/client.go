@@ -288,7 +288,11 @@ func (c *Client) doJSON(
 	target any,
 	options requestOptions,
 ) error {
-	endpoint := c.baseURL.JoinPath(path)
+	pathOnly, rawQuery, hasQuery := strings.Cut(path, "?")
+	endpoint := c.baseURL.JoinPath(pathOnly)
+	if hasQuery {
+		endpoint.RawQuery = rawQuery
+	}
 
 	var reader io.Reader
 	if body != nil {

@@ -276,7 +276,250 @@ type MergeApplyIntent struct {
 	TargetPath            string
 	Outcome               string // "admitting" | "pending" | "applied_local" | "acked" | "released"
 	AppliedSHA256         string
+	OwnerID               string
+	InFlight              bool
 	UpdatedAt             time.Time
+}
+
+// AcquireMergeApplyIntent atomically grants exclusive local ownership of a
+// merge-proposal apply to `ownerID` inside one SQLite write transaction.
+//   - If no row exists, inserts a new `admitting` row with `in_flight = 1`
+//     using `intent.AttemptID` and returns it (`priorOutcome = ""`).
+//   - If a row exists with `in_flight = 1` and its owning invocation is still
+//     live (`isOwnerAlive(existing.OwnerID)` is true), returns
+//     `ErrMergeApplyInFlight` immediately WITHOUT modifying `attempt_id` or any
+//     durable field.
+//   - If a row exists and is NOT held by a live owner (either `in_flight = 0`
+//     after an earlier call exited/crashed cleanly, or `isOwnerAlive` returns
+//     false for a dead prior process), cold-start recovery atomically takes
+//     exclusive ownership (`in_flight = 1`, `owner_id = ownerID`):
+//   - For a matching `preview_sha256` whose prior outcome is still
+//     in-progress (`admitting`/`pending`/`applied_local`/`acked`), preserves
+//     the persisted `attempt_id` and `expected_content_sha256` so recovery
+//     reconciles/settles/releases the exact prior Control reservation.
+//   - For a terminal `released` row, starts a fresh `admitting` attempt
+//     with `intent.AttemptID`.
+//   - If a different `preview_sha256` still has an un-released prior
+//     attempt, fails closed with `ErrMergeApplyInFlight` without
+//     overwriting its durable token.
+func (s *Store) AcquireMergeApplyIntent(
+	ctx context.Context,
+	intent MergeApplyIntent,
+	ownerID string,
+	isOwnerAlive func(existingOwnerID string) bool,
+) (*MergeApplyIntent, string, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if intent.ProposalID == "" || intent.PreviewSHA256 == "" || intent.AttemptID == "" || ownerID == "" {
+		return nil, "", errors.New("merge apply intent requires proposal_id, preview_sha256, attempt_id, and owner_id")
+	}
+	now := time.Now().UTC()
+	if intent.UpdatedAt.IsZero() {
+		intent.UpdatedAt = now
+	}
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, "", classify(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.verifyEnrollmentScopeTx(ctx, tx); err != nil {
+		return nil, "", err
+	}
+
+	// Fast path: atomic INSERT OR IGNORE claims a brand-new proposal row in a
+	// single statement with zero read-then-write race window.
+	res, err := tx.ExecContext(ctx, `
+INSERT OR IGNORE INTO harness_merge_apply_intents
+  (proposal_id, preview_sha256, attempt_id, bundle_revision_id, manifest_sha256, artifact_id, base_content_sha256, expected_content_sha256, target_path, outcome, applied_sha256, owner_id, in_flight, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+		intent.ProposalID, intent.PreviewSHA256, intent.AttemptID, intent.BundleRevisionID, intent.ManifestSHA256, intent.ArtifactID,
+		intent.BaseContentSHA256, intent.ExpectedContentSHA256, intent.TargetPath, "admitting", "", ownerID, formatTime(intent.UpdatedAt))
+	if err != nil {
+		return nil, "", fmt.Errorf("acquire merge apply intent: %w", classify(err))
+	}
+	inserted, err := res.RowsAffected()
+	if err != nil {
+		return nil, "", classify(err)
+	}
+	if inserted == 1 {
+		if err := classify(tx.Commit()); err != nil {
+			return nil, "", err
+		}
+		acquired := intent
+		acquired.Outcome = "admitting"
+		acquired.OwnerID = ownerID
+		acquired.InFlight = true
+		return &acquired, "", nil
+	}
+
+	// Row already existed: inspect under the serialized write transaction.
+	var existing MergeApplyIntent
+	var inFlightInt int
+	var updatedAt string
+	err = tx.QueryRowContext(ctx, `
+SELECT proposal_id, preview_sha256, attempt_id, bundle_revision_id, manifest_sha256, artifact_id, base_content_sha256, expected_content_sha256, target_path, outcome, applied_sha256, owner_id, in_flight, updated_at
+FROM harness_merge_apply_intents WHERE proposal_id = ?`, intent.ProposalID).Scan(
+		&existing.ProposalID, &existing.PreviewSHA256, &existing.AttemptID, &existing.BundleRevisionID, &existing.ManifestSHA256, &existing.ArtifactID,
+		&existing.BaseContentSHA256, &existing.ExpectedContentSHA256, &existing.TargetPath, &existing.Outcome,
+		&existing.AppliedSHA256, &existing.OwnerID, &inFlightInt, &updatedAt,
+	)
+	if err != nil {
+		return nil, "", fmt.Errorf("read existing merge apply intent: %w", classify(err))
+	}
+	if existing.UpdatedAt, err = parseTime(updatedAt); err != nil {
+		return nil, "", err
+	}
+	existing.InFlight = inFlightInt != 0
+
+	// Exclusive live ownership check: NEVER let a second live invocation
+	// share the attempt_id or overwrite the journal.
+	if existing.InFlight && existing.OwnerID != "" && existing.OwnerID != ownerID {
+		if isOwnerAlive == nil || isOwnerAlive(existing.OwnerID) {
+			return nil, existing.Outcome, ErrMergeApplyInFlight
+		}
+	}
+
+	priorOutcome := existing.Outcome
+	if existing.Outcome == "released" {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE harness_merge_apply_intents
+SET preview_sha256 = ?, attempt_id = ?, bundle_revision_id = ?, manifest_sha256 = ?, artifact_id = ?,
+    base_content_sha256 = ?, expected_content_sha256 = ?, target_path = ?, outcome = 'admitting',
+    applied_sha256 = '', owner_id = ?, in_flight = 1, updated_at = ?
+WHERE proposal_id = ? AND owner_id = ? AND in_flight = ?`,
+			intent.PreviewSHA256, intent.AttemptID, intent.BundleRevisionID, intent.ManifestSHA256, intent.ArtifactID,
+			intent.BaseContentSHA256, intent.ExpectedContentSHA256, intent.TargetPath, ownerID, formatTime(intent.UpdatedAt),
+			intent.ProposalID, existing.OwnerID, inFlightInt); err != nil {
+			return nil, "", fmt.Errorf("reset released merge apply intent: %w", classify(err))
+		}
+		if err := classify(tx.Commit()); err != nil {
+			return nil, "", err
+		}
+		acquired := intent
+		acquired.Outcome = "admitting"
+		acquired.OwnerID = ownerID
+		acquired.InFlight = true
+		return &acquired, priorOutcome, nil
+	}
+
+	// Un-released prior row for a DIFFERENT preview digest: refuse to overwrite
+	// the prior attempt's durable token.
+	if existing.PreviewSHA256 != intent.PreviewSHA256 {
+		return nil, priorOutcome, ErrMergeApplyInFlight
+	}
+
+	// Cold-start recovery on the same preview_sha256: take exclusive ownership
+	// while preserving the persisted attempt_id and expected digest so recovery
+	// settles or releases the exact prior Control reservation.
+	attemptToKeep := existing.AttemptID
+	if attemptToKeep == "" {
+		attemptToKeep = intent.AttemptID
+	}
+	expectedToKeep := existing.ExpectedContentSHA256
+	if expectedToKeep == "" {
+		expectedToKeep = intent.ExpectedContentSHA256
+	}
+	result, err := tx.ExecContext(ctx, `
+UPDATE harness_merge_apply_intents
+SET attempt_id = ?, expected_content_sha256 = ?, owner_id = ?, in_flight = 1, updated_at = ?
+WHERE proposal_id = ? AND owner_id = ? AND in_flight = ?`,
+		attemptToKeep, expectedToKeep, ownerID, formatTime(intent.UpdatedAt),
+		intent.ProposalID, existing.OwnerID, inFlightInt)
+	if err != nil {
+		return nil, "", fmt.Errorf("claim cold-start merge apply intent: %w", classify(err))
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return nil, "", classify(err)
+	}
+	if rows == 0 {
+		return nil, priorOutcome, ErrMergeApplyInFlight
+	}
+	if err := classify(tx.Commit()); err != nil {
+		return nil, "", err
+	}
+	existing.AttemptID = attemptToKeep
+	existing.ExpectedContentSHA256 = expectedToKeep
+	existing.OwnerID = ownerID
+	existing.InFlight = true
+	existing.UpdatedAt = intent.UpdatedAt
+	return &existing, priorOutcome, nil
+}
+
+// UpdateOwnedMergeApplyIntent conditionally updates a merge-apply intent ONLY
+// when the caller still owns `(proposal_id, attempt_id, owner_id)`.
+func (s *Store) UpdateOwnedMergeApplyIntent(ctx context.Context, intent MergeApplyIntent) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if intent.ProposalID == "" || intent.AttemptID == "" || intent.OwnerID == "" {
+		return errors.New("owned merge apply intent requires proposal_id, attempt_id, and owner_id")
+	}
+	if intent.UpdatedAt.IsZero() {
+		intent.UpdatedAt = time.Now().UTC()
+	}
+	inFlightInt := 0
+	if intent.InFlight {
+		inFlightInt = 1
+	}
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return classify(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.verifyEnrollmentScopeTx(ctx, tx); err != nil {
+		return err
+	}
+
+	result, err := tx.ExecContext(ctx, `
+UPDATE harness_merge_apply_intents
+SET expected_content_sha256 = COALESCE(NULLIF(?, ''), expected_content_sha256),
+    outcome = ?, applied_sha256 = ?, in_flight = ?, updated_at = ?
+WHERE proposal_id = ? AND attempt_id = ? AND owner_id = ?`,
+		intent.ExpectedContentSHA256, intent.Outcome, intent.AppliedSHA256, inFlightInt, formatTime(intent.UpdatedAt),
+		intent.ProposalID, intent.AttemptID, intent.OwnerID)
+	if err != nil {
+		return fmt.Errorf("update owned merge apply intent: %w", classify(err))
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return classify(err)
+	}
+	if rows == 0 {
+		return ErrMergeApplyInFlight
+	}
+	return classify(tx.Commit())
+}
+
+// ReleaseMergeApplyOwnership clears the active `in_flight` flag for the exact
+// owner on exit while preserving the durable journaled `attempt_id` and
+// `outcome` for later cold-start recovery.
+func (s *Store) ReleaseMergeApplyOwnership(ctx context.Context, proposalID, attemptID, ownerID string) error {
+	if proposalID == "" || attemptID == "" || ownerID == "" {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return classify(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.verifyEnrollmentScopeTx(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE harness_merge_apply_intents
+SET in_flight = 0, updated_at = ?
+WHERE proposal_id = ? AND attempt_id = ? AND owner_id = ?`,
+		formatTime(time.Now().UTC()), proposalID, attemptID, ownerID); err != nil {
+		return fmt.Errorf("release merge apply ownership: %w", classify(err))
+	}
+	return classify(tx.Commit())
 }
 
 // SaveMergeApplyIntent persists or updates one merge-apply intent atomically.
@@ -300,10 +543,14 @@ func (s *Store) SaveMergeApplyIntent(ctx context.Context, intent MergeApplyInten
 		return err
 	}
 
+	inFlightInt := 0
+	if intent.InFlight {
+		inFlightInt = 1
+	}
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO harness_merge_apply_intents
-  (proposal_id, preview_sha256, attempt_id, bundle_revision_id, manifest_sha256, artifact_id, base_content_sha256, expected_content_sha256, target_path, outcome, applied_sha256, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  (proposal_id, preview_sha256, attempt_id, bundle_revision_id, manifest_sha256, artifact_id, base_content_sha256, expected_content_sha256, target_path, outcome, applied_sha256, owner_id, in_flight, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (proposal_id) DO UPDATE SET
   preview_sha256 = excluded.preview_sha256,
   attempt_id = excluded.attempt_id,
@@ -315,9 +562,11 @@ ON CONFLICT (proposal_id) DO UPDATE SET
   target_path = excluded.target_path,
   outcome = excluded.outcome,
   applied_sha256 = excluded.applied_sha256,
+  owner_id = excluded.owner_id,
+  in_flight = excluded.in_flight,
   updated_at = excluded.updated_at`,
 		intent.ProposalID, intent.PreviewSHA256, intent.AttemptID, intent.BundleRevisionID, intent.ManifestSHA256, intent.ArtifactID,
-		intent.BaseContentSHA256, intent.ExpectedContentSHA256, intent.TargetPath, intent.Outcome, intent.AppliedSHA256, formatTime(intent.UpdatedAt))
+		intent.BaseContentSHA256, intent.ExpectedContentSHA256, intent.TargetPath, intent.Outcome, intent.AppliedSHA256, intent.OwnerID, inFlightInt, formatTime(intent.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("save merge apply intent: %w", classify(err))
 	}
@@ -332,14 +581,15 @@ func (s *Store) MergeApplyIntentFor(ctx context.Context, proposalID string) (*Me
 	}
 	defer func() { _ = tx.Rollback() }()
 	row := tx.QueryRowContext(ctx, `
-SELECT proposal_id, preview_sha256, attempt_id, bundle_revision_id, manifest_sha256, artifact_id, base_content_sha256, expected_content_sha256, target_path, outcome, applied_sha256, updated_at
+SELECT proposal_id, preview_sha256, attempt_id, bundle_revision_id, manifest_sha256, artifact_id, base_content_sha256, expected_content_sha256, target_path, outcome, applied_sha256, owner_id, in_flight, updated_at
 FROM harness_merge_apply_intents WHERE proposal_id = ?`, proposalID)
 	var intent MergeApplyIntent
+	var inFlightInt int
 	var updatedAt string
 	if err := row.Scan(
 		&intent.ProposalID, &intent.PreviewSHA256, &intent.AttemptID, &intent.BundleRevisionID, &intent.ManifestSHA256, &intent.ArtifactID,
 		&intent.BaseContentSHA256, &intent.ExpectedContentSHA256, &intent.TargetPath, &intent.Outcome,
-		&intent.AppliedSHA256, &updatedAt,
+		&intent.AppliedSHA256, &intent.OwnerID, &inFlightInt, &updatedAt,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -349,5 +599,6 @@ FROM harness_merge_apply_intents WHERE proposal_id = ?`, proposalID)
 	if intent.UpdatedAt, err = parseTime(updatedAt); err != nil {
 		return nil, err
 	}
+	intent.InFlight = inFlightInt != 0
 	return &intent, nil
 }

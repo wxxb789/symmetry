@@ -229,6 +229,11 @@ func StartTree(spec Spec) (*Tree, error) {
 // Pid is the root process identifier.
 func (t *Tree) Pid() int { return t.pid }
 
+// HasRetainedHandle reports true on Windows because Tree retains an open
+// kernel Job Object handle (identity-bound, immune to PID recycling) until Stop
+// proves ActiveProcesses == 0 and closes it.
+func (t *Tree) HasRetainedHandle() bool { return true }
+
 // ExitCode reports the root's exit code, or -1 when it is not known yet.
 func (t *Tree) ExitCode() int {
 	t.mu.Lock()

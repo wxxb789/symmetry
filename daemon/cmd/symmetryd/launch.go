@@ -99,10 +99,19 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 	launchID := admittedLock.LaunchID
 	receiptID := newLaunchIncarnationID()
 
+	var runEnvDataRoot string
+	var runEnvSegments []string
+	purgeRunEnv := func() {
+		if runEnvDataRoot != "" && len(runEnvSegments) > 0 {
+			_ = harnesssync.PurgeRunEnvUnderRoot(runEnvDataRoot, runEnvSegments)
+		}
+	}
+
 	// A claim taken for a launch that never started a process still needs a
 	// durable proven-stop receipt before it may be released; otherwise the claim
 	// could only be cleared by an operator flag, which a turn must never do.
 	abort := func(cause error) error {
+		purgeRunEnv()
 		mechanism := stopMechanism()
 		if mechanism == "" {
 			return cause
@@ -160,7 +169,12 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return abort(err)
 	}
-	runEnvSegments := []string{"run-env", runtime.enrollment.Scope(), *runID}
+	// Isolate every launch's projected run-env directory by
+	// (scope, run_id, credential_source, launch_id) and purge it on
+	// exit/abort/release so a team_credential launch can NEVER inherit
+	// personal auth overlays (e.g. auth.json) from a prior instance_local launch.
+	runEnvDataRoot = dataRoot
+	runEnvSegments = []string{"run-env", runtime.enrollment.Scope(), *runID, string(source), launchID}
 	childArgs := append([]string(nil), argv[1:]...)
 	if source == harness.TeamCredential {
 		nativeEnv, err := harnesssync.ProjectNativeConfigEnvUnderRoot(dataRoot, runEnvSegments, revision)
@@ -168,6 +182,17 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 			return abort(fmt.Errorf("project native CLI config for run %s: %w", *runID, err))
 		}
 		childEnv = append(childEnv, nativeEnv...)
+		// OMP resolves PI_CONFIG_DIR and PI_CODING_AGENT_DIR; ensure team-mode
+		// OMP launches receive the projected omp dir in PI_CODING_AGENT_DIR as
+		// well when launching omp directly.
+		if strings.EqualFold(strings.TrimSuffix(filepath.Base(argv[0]), filepath.Ext(argv[0])), "omp") {
+			for _, entry := range nativeEnv {
+				if k, v, ok := strings.Cut(entry, "="); ok && k == "PI_CONFIG_DIR" {
+					childEnv = append(childEnv, "PI_CODING_AGENT_DIR="+v)
+					break
+				}
+			}
+		}
 	} else {
 		// In instance_local mode, keep personal OAuth roots intact AND bind
 		// the frozen run bundle's approved config via each harness's
@@ -206,6 +231,9 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		// Containment is unproven: the writer fence must stay in place.
 		return err
 	}
+	// The process tree is proven stopped; remove this launch's isolated
+	// run-env overlay (including any copied personal auth.json) immediately.
+	purgeRunEnv()
 	receipt := state.WorktreeRelease{
 		WorktreeID:     identity.WorktreeID,
 		OwnerRunID:     *runID,

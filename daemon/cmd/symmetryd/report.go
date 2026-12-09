@@ -381,23 +381,25 @@ func claimWriterWithOptions(
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
-		_ = runtime.store.ReleaseWorktreeLock(ctx, worktreeID, runID, session, true)
+		_ = runtime.store.AbortAdmittingWorktreeLock(ctx, worktreeID, runID, session, lock.LaunchID)
 		return nil, err
 	}
 	scrubbed, err := runtime.scrubStructured(body)
 	if err != nil {
-		_ = runtime.store.ReleaseWorktreeLock(ctx, worktreeID, runID, session, true)
+		_ = runtime.store.AbortAdmittingWorktreeLock(ctx, worktreeID, runID, session, lock.LaunchID)
 		return nil, err
 	}
 	if _, err := runtime.client.ClaimWorktree(ctx, runtime.token, runtime.instanceID(), scrubbed); err != nil {
-		// Roll back the local reservation ONLY on a definite Control 4xx
-		// rejection (never on an ambiguous transport/5xx error where Control
-		// may have committed the claim and lost the response). On ambiguous
-		// admission, keep the exact launch_id reservation durable so replay
-		// retries the same launch_id idempotently instead of colliding.
+		// Roll back the local reservation ONLY when this caller created a
+		// fresh `admitting` row (not a replay of an already-persisted
+		// admitting incarnation where an earlier attempt may have committed on
+		// Control), AND only on a definite Control 4xx rejection, AND strictly
+		// guarded to `(worktree_id, run_id, session, launch_id, admitting)` so
+		// a losing concurrent replay can never delete a winner's `starting` or
+		// `started` row.
 		var apiErr *control.APIError
-		if errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 {
-			_ = runtime.store.ReleaseWorktreeLock(ctx, worktreeID, runID, session, true)
+		if errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 && lock.LaunchID == opts.LaunchID {
+			_ = runtime.store.AbortAdmittingWorktreeLock(ctx, worktreeID, runID, session, lock.LaunchID)
 		}
 		return nil, err
 	}

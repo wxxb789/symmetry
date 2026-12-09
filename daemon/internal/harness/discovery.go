@@ -1,10 +1,13 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -418,13 +421,93 @@ func parseModels(output ProbeOutput) []Model {
 }
 
 func parseModelsJSON(raw []byte) []Model {
-	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
+	value, ok := decodeStrictJSON(raw)
+	if !ok {
 		return nil
 	}
 	found := map[string]string{}
 	collectNativeModels(value, found)
 	return sortedModels(found)
+}
+
+// decodeStrictJSON parses a single JSON value using json.Decoder while
+// rejecting duplicate object keys at any nesting depth (and trailing tokens),
+// preventing lossy map overwrites such as
+// `[{"id":"job-42","provider":null,"provider":"openai"}]`.
+func decodeStrictJSON(raw []byte) (any, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	val, ok := decodeStrictJSONValue(dec, 0)
+	if !ok {
+		return nil, false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, false
+	}
+	return val, true
+}
+
+const maxStrictJSONDepth = 32
+
+func decodeStrictJSONValue(dec *json.Decoder, depth int) (any, bool) {
+	if depth > maxStrictJSONDepth {
+		return nil, false
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, false
+	}
+	return decodeStrictJSONToken(dec, tok, depth)
+}
+
+func decodeStrictJSONToken(dec *json.Decoder, tok json.Token, depth int) (any, bool) {
+	delim, isDelim := tok.(json.Delim)
+	if !isDelim {
+		return tok, true
+	}
+	switch delim {
+	case '{':
+		obj := make(map[string]any)
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return nil, false
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return nil, false
+			}
+			if _, dup := obj[key]; dup {
+				return nil, false
+			}
+			val, ok := decodeStrictJSONValue(dec, depth+1)
+			if !ok {
+				return nil, false
+			}
+			obj[key] = val
+		}
+		endTok, err := dec.Token()
+		if err != nil || endTok != json.Delim('}') {
+			return nil, false
+		}
+		return obj, true
+	case '[':
+		var arr []any
+		for dec.More() {
+			val, ok := decodeStrictJSONValue(dec, depth+1)
+			if !ok {
+				return nil, false
+			}
+			arr = append(arr, val)
+		}
+		endTok, err := dec.Token()
+		if err != nil || endTok != json.Delim(']') {
+			return nil, false
+		}
+		return arr, true
+	default:
+		return nil, false
+	}
 }
 
 // collectNativeModels accepts ONLY native model-listing shapes:
@@ -531,19 +614,28 @@ func parseModelsLines(raw []byte) []Model {
 	return sortedModels(found)
 }
 
+// numericLikeScalar matches bare numbers and malformed/incomplete scientific
+// notation fragments (e.g. `1e+`, `1e999`, `-3.14`, `0.5e-`) that must never
+// be misclassified as model identifiers in line-mode fallback output.
+var numericLikeScalar = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]*)?$`)
+
 // modelToken accepts provider/model identifiers and rejects prose words, flags,
-// placeholders, and values that cannot be model identities.
+// placeholders, bare/malformed numeric scalars, and values that cannot be model
+// identities.
 func modelToken(token string) bool {
 	if len(token) < 3 || len(token) > 64 {
 		return false
 	}
-	if strings.HasPrefix(token, "-") || strings.HasPrefix(token, "/") {
+	if strings.HasPrefix(token, "-") || strings.HasPrefix(token, "/") || strings.HasPrefix(token, "+") {
 		return false
 	}
 	if strings.ContainsAny(token, " \t\r\n\\") {
 		return false
 	}
-	hasDigit, hasSeparator := false, false
+	if numericLikeScalar.MatchString(token) {
+		return false
+	}
+	hasLetter, hasDigit, hasSeparator := false, false, false
 	for _, char := range token {
 		switch {
 		case char >= '0' && char <= '9':
@@ -551,10 +643,15 @@ func modelToken(token string) bool {
 		case char == '/' || char == '.' || char == ':' || char == '-' || char == '_' || char == '@' || char == '+':
 			hasSeparator = true
 		case char >= 'a' && char <= 'z':
+			hasLetter = true
 		case char >= 'A' && char <= 'Z':
+			hasLetter = true
 		default:
 			return false
 		}
+	}
+	if !hasLetter {
+		return false
 	}
 	lower := strings.ToLower(token)
 	switch lower {

@@ -99,6 +99,12 @@ func (t *Tree) Stop(ctx context.Context, grace time.Duration) error {
 	}
 }
 
+// HasRetainedHandle reports false on POSIX because process groups are addressed
+// by numeric PGID rather than a kernel handle; once Stop has issued SIGKILL,
+// callers MUST NOT schedule a background Stop retry that could signal a
+// recycled PGID.
+func (t *Tree) HasRetainedHandle() bool { return false }
+
 // Stop terminates the process group led by pid and proves every member disappeared.
 func Stop(ctx context.Context, pid int, grace time.Duration) error {
 	if pid <= 0 {

@@ -20,6 +20,8 @@ var (
 	ErrWorktreeReleaseNotProven = errors.New("worktree release requires a durable supervisor stop receipt")
 	// ErrLaunchAlreadyActive reports a duplicate physical launch for the same worktree.
 	ErrLaunchAlreadyActive = errors.New("worktree already has an active supervised launch incarnation")
+	// ErrMergeApplyInFlight reports a concurrent live merge-proposal apply already owning the proposal.
+	ErrMergeApplyInFlight = errors.New("merge_proposal_apply_in_flight")
 )
 
 var enrollmentScopedTables = []string{
@@ -138,6 +140,8 @@ CREATE TABLE IF NOT EXISTS harness_merge_apply_intents (
   target_path TEXT NOT NULL,
   outcome TEXT NOT NULL,
   applied_sha256 TEXT NOT NULL DEFAULT '',
+  owner_id TEXT NOT NULL DEFAULT '',
+  in_flight INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
 `
@@ -173,6 +177,8 @@ var mergeApplyIntentColumns = []struct{ name, definition string }{
 	{"bundle_revision_id", "TEXT NOT NULL DEFAULT ''"},
 	{"manifest_sha256", "TEXT NOT NULL DEFAULT ''"},
 	{"artifact_id", "TEXT NOT NULL DEFAULT ''"},
+	{"owner_id", "TEXT NOT NULL DEFAULT ''"},
+	{"in_flight", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 func (s *Store) applyWorktreeSchema(ctx context.Context) error {
@@ -820,6 +826,37 @@ DELETE FROM local_worktree_locks
 WHERE worktree_id = ? AND owner_run_id = ? AND owner_session_id = ?`,
 		worktreeID, ownerRunID, ownerSessionID); err != nil {
 		return fmt.Errorf("release worktree lock: %w", classify(err))
+	}
+	return classify(tx.Commit())
+}
+
+// AbortAdmittingWorktreeLock rolls back a local writer reservation ONLY when
+// the row is still in `admitting` state for the exact `(worktree_id,
+// owner_run_id, owner_session_id, launch_id)` incarnation. A rejected replay
+// can therefore never delete a `starting` or `started` row owned by a
+// concurrent winner.
+func (s *Store) AbortAdmittingWorktreeLock(ctx context.Context, worktreeID, ownerRunID, ownerSessionID, launchID string) error {
+	if worktreeID == "" || ownerRunID == "" || ownerSessionID == "" || launchID == "" {
+		return errors.New("admitting worktree lock incarnation identity is required")
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return classify(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.verifyEnrollmentScopeTx(ctx, tx); err != nil {
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+DELETE FROM local_worktree_locks
+WHERE worktree_id = ? AND owner_run_id = ? AND owner_session_id = ? AND launch_id = ? AND launch_state = ?`,
+		worktreeID, ownerRunID, ownerSessionID, launchID, LaunchStateAdmitting); err != nil {
+		return fmt.Errorf("abort admitting worktree lock: %w", classify(err))
 	}
 	return classify(tx.Commit())
 }

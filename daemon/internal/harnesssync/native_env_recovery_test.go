@@ -265,6 +265,188 @@ func TestBindInstanceLocalRunConsumesFrozenConfigWhilePreservingPersonalOAuth(t 
 		t.Fatalf("pi overlay auth.json = %q err=%v", string(got), err)
 	}
 }
+
+// P1-6: OMP in instance_local mode MUST bind PI_CONFIG_DIR and
+// PI_CODING_AGENT_DIR (never the non-existent OMP_CONFIG_DIR), preserving
+// personal auth.json in its isolated overlay. OpenCode skills-only bundles
+// (without a JSON config file) MUST bind OPENCODE_CONFIG_DIR so skills are
+// natively consumed.
+func TestBindInstanceLocalRunOMPAndOpenCodeSkillsOnly(t *testing.T) {
+	dataRoot := t.TempDir()
+	personalHome := t.TempDir()
+	ompPersonal := filepath.Join(personalHome, ".omp", "agent")
+	if err := os.MkdirAll(ompPersonal, 0o700); err != nil {
+		t.Fatalf("mkdir personal omp: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(ompPersonal, "auth.json"), []byte(`{"oauth":"omp-personal-token"}`), 0o600); err != nil {
+		t.Fatalf("write personal omp auth.json: %v", err)
+	}
+
+	ompRev := sealRevision(t, BundleRevision{
+		ID:       "rev-omp-local",
+		Revision: 1,
+		Artifacts: []Artifact{
+			{
+				ID:         "omp-settings",
+				Kind:       ArtifactProfile,
+				Scope:      "team",
+				TargetPath: ".omp/agent/settings.json",
+				Files:      []ArtifactFile{{Path: "settings.json", Content: []byte(`{"model":"omp-team-model"}`)}},
+			},
+		},
+	})
+	baseEnv := []string{"HOME=" + personalHome, "USERPROFILE=" + personalHome}
+
+	ompBind, err := BindInstanceLocalRun(dataRoot, []string{"run-env", "scope-1", "run-omp", "instance_local", "launch-1"}, "omp", ompRev, baseEnv)
+	if err != nil {
+		t.Fatalf("BindInstanceLocalRun omp: %v", err)
+	}
+	ompEnv := map[string]string{}
+	for _, entry := range ompBind.ExtraEnv {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			ompEnv[k] = v
+		}
+	}
+	if _, hasUnsupported := ompEnv["OMP_CONFIG_DIR"]; hasUnsupported {
+		t.Fatalf("unsupported OMP_CONFIG_DIR must not be emitted: %v", ompBind.ExtraEnv)
+	}
+	if ompEnv["PI_CONFIG_DIR"] == "" || ompEnv["PI_CODING_AGENT_DIR"] == "" || ompEnv["PI_CONFIG_DIR"] != ompEnv["PI_CODING_AGENT_DIR"] {
+		t.Fatalf("OMP must bind PI_CONFIG_DIR and PI_CODING_AGENT_DIR to the same projected dir: %v", ompBind.ExtraEnv)
+	}
+	if got, err := os.ReadFile(filepath.Join(ompEnv["PI_CONFIG_DIR"], "settings.json")); err != nil || string(got) != `{"model":"omp-team-model"}` {
+		t.Fatalf("omp projected settings.json = %q err=%v", string(got), err)
+	}
+	if got, err := os.ReadFile(filepath.Join(ompEnv["PI_CONFIG_DIR"], "auth.json")); err != nil || string(got) != `{"oauth":"omp-personal-token"}` {
+		t.Fatalf("omp overlay auth.json = %q err=%v", string(got), err)
+	}
+
+	// OpenCode skills-only bundle (no opencode.json / config.json).
+	ocSkillsRev := sealRevision(t, BundleRevision{
+		ID:       "rev-oc-skills-only",
+		Revision: 1,
+		Artifacts: []Artifact{
+			{
+				ID:         "oc-skill-foo",
+				Kind:       ArtifactSkill,
+				Scope:      "team",
+				TargetPath: ".config/opencode/skills/team--foo",
+				Files:      []ArtifactFile{{Path: "SKILL.md", Content: []byte("# Team Foo Skill\n")}},
+			},
+		},
+	})
+	ocBind, err := BindInstanceLocalRun(dataRoot, []string{"run-env", "scope-1", "run-oc-skills", "instance_local", "launch-2"}, "opencode", ocSkillsRev, baseEnv)
+	if err != nil {
+		t.Fatalf("BindInstanceLocalRun opencode skills-only: %v", err)
+	}
+	ocEnv := map[string]string{}
+	for _, entry := range ocBind.ExtraEnv {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			ocEnv[k] = v
+		}
+	}
+	ocConfigDir := ocEnv["OPENCODE_CONFIG_DIR"]
+	if ocConfigDir == "" {
+		t.Fatalf("OpenCode skills-only bundle must bind OPENCODE_CONFIG_DIR: %v", ocBind.ExtraEnv)
+	}
+	skillPath := filepath.Join(ocConfigDir, "skills", "team--foo", "SKILL.md")
+	if got, err := os.ReadFile(skillPath); err != nil || string(got) != "# Team Foo Skill\n" {
+		t.Fatalf("projected OpenCode skill %s = %q err=%v", skillPath, string(got), err)
+	}
+}
+
+// P1-R6-1: A Pi instance_local launch copies personal auth.json into its
+// per-launch isolated run-env overlay and purges it on stop/release. A
+// subsequent team_credential launch on the SAME run MUST start from a clean
+// directory and NEVER inherit personal auth.json (both with distinct launch IDs
+// and even if the same relative directory were ever reused).
+func TestPiInstanceLocalToTeamCredentialSameRunNeverLeaksPersonalAuth(t *testing.T) {
+	dataRoot := t.TempDir()
+	personalHome := t.TempDir()
+	piPersonal := filepath.Join(personalHome, ".pi", "agent")
+	if err := os.MkdirAll(piPersonal, 0o700); err != nil {
+		t.Fatalf("mkdir personal pi: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(piPersonal, "auth.json"), []byte(`{"oauth":"personal-secret"}`), 0o600); err != nil {
+		t.Fatalf("write personal auth.json: %v", err)
+	}
+
+	revision := sealRevision(t, BundleRevision{
+		ID:       "rev-pi-iso",
+		Revision: 1,
+		Artifacts: []Artifact{
+			{
+				ID:         "pi-settings",
+				Kind:       ArtifactProfile,
+				Scope:      "team",
+				TargetPath: ".pi/agent/settings.json",
+				Files:      []ArtifactFile{{Path: "settings.json", Content: []byte(`{"theme":"team"}`)}},
+			},
+		},
+	})
+	baseEnv := []string{"HOME=" + personalHome, "USERPROFILE=" + personalHome}
+
+	// Step 1: Pi instance_local launch on run-same.
+	localSegments := []string{"run-env", "scope-1", "run-same", "instance_local", "launch-local-1"}
+	localBind, err := BindInstanceLocalRun(dataRoot, localSegments, "pi", revision, baseEnv)
+	if err != nil {
+		t.Fatalf("instance_local bind: %v", err)
+	}
+	var localPiDir string
+	for _, e := range localBind.ExtraEnv {
+		if k, v, ok := strings.Cut(e, "="); ok && k == "PI_CODING_AGENT_DIR" {
+			localPiDir = v
+		}
+	}
+	if localPiDir == "" {
+		t.Fatalf("missing PI_CODING_AGENT_DIR in instance_local bind: %v", localBind.ExtraEnv)
+	}
+	if _, err := os.Stat(filepath.Join(localPiDir, "auth.json")); err != nil {
+		t.Fatalf("expected personal auth.json in instance_local overlay: %v", err)
+	}
+
+	// Step 2: Stop/release purges the per-launch run-env overlay.
+	if err := PurgeRunEnvUnderRoot(dataRoot, localSegments); err != nil {
+		t.Fatalf("PurgeRunEnvUnderRoot: %v", err)
+	}
+	if _, err := os.Stat(localPiDir); !os.IsNotExist(err) {
+		t.Fatalf("instance_local overlay directory survived purge: err=%v", err)
+	}
+
+	// Step 3: Fresh team_credential launch on the SAME run-same.
+	teamSegments := []string{"run-env", "scope-1", "run-same", "team_credential", "launch-team-2"}
+	teamEnv, err := ProjectNativeConfigEnvUnderRoot(dataRoot, teamSegments, revision)
+	if err != nil {
+		t.Fatalf("team_credential ProjectNativeConfigEnvUnderRoot: %v", err)
+	}
+	var teamPiDir string
+	for _, e := range teamEnv {
+		if k, v, ok := strings.Cut(e, "="); ok && k == "PI_CODING_AGENT_DIR" {
+			teamPiDir = v
+		}
+	}
+	if teamPiDir == "" {
+		t.Fatalf("missing PI_CODING_AGENT_DIR in team_credential env: %v", teamEnv)
+	}
+	if _, err := os.Stat(filepath.Join(teamPiDir, "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("team_credential pi dir leaked personal auth.json: err=%v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(teamPiDir, "settings.json")); err != nil || string(got) != `{"theme":"team"}` {
+		t.Fatalf("team_credential pi settings.json = %q err=%v", string(got), err)
+	}
+
+	// Step 4: Defense-in-depth — even if a caller somehow projected team_credential
+	// into a directory that previously held a stale auth.json, ProjectNativeConfigEnvUnderRoot
+	// purges it before writing bundle files so NO auth.json survives.
+	if err := os.WriteFile(filepath.Join(teamPiDir, "auth.json"), []byte(`{"oauth":"stale"}`), 0o600); err != nil {
+		t.Fatalf("plant stale auth.json: %v", err)
+	}
+	if _, err := ProjectNativeConfigEnvUnderRoot(dataRoot, teamSegments, revision); err != nil {
+		t.Fatalf("re-project team_credential: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(teamPiDir, "auth.json")); !os.IsNotExist(err) {
+		t.Fatalf("ProjectNativeConfigEnvUnderRoot failed to purge pre-existing auth.json: err=%v", err)
+	}
+}
 func TestRecoverMergedManagedStateRejectsRevisionMismatch(t *testing.T) {
 	engine, _ := testEngine(t)
 	if err := os.MkdirAll(filepath.Join(engine.ManagedRoot, ".codex"), 0o700); err != nil {

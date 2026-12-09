@@ -12,6 +12,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
@@ -22,6 +26,44 @@ import (
 const harnessScope = "default"
 
 var errNoCachedBundle = errors.New("no team harness bundle has been fetched yet")
+
+var (
+	// processBootNonce uniquely identifies this daemon process instance so an
+	// `in_flight` apply owner from a crashed/restarted process is distinguished
+	// from a live in-process concurrent invocation.
+	processBootNonce     = fmt.Sprintf("%d-%s", os.Getpid(), newLaunchIncarnationID())
+	liveMergeApplyOwners sync.Map // map[string]struct{}
+)
+
+func newMergeApplyOwnerID() string {
+	return processBootNonce + ":" + newLaunchIncarnationID()
+}
+
+func isMergeApplyOwnerAlive(existingOwnerID string) bool {
+	if existingOwnerID == "" {
+		return false
+	}
+	// Fast path: live invocation in this exact process.
+	if _, ok := liveMergeApplyOwners.Load(existingOwnerID); ok {
+		return true
+	}
+	// Same process boot nonce, but no longer registered in liveMergeApplyOwners:
+	// the earlier goroutine in this process already finished.
+	if strings.HasPrefix(existingOwnerID, processBootNonce+":") {
+		return false
+	}
+	// Cross-process owner: parse PID prefix `<pid>-...` and treat as alive
+	// ONLY if that OS process still exists.
+	dash := strings.IndexByte(existingOwnerID, '-')
+	if dash <= 0 {
+		return false
+	}
+	pid, err := strconv.Atoi(existingOwnerID[:dash])
+	if err != nil || pid <= 0 {
+		return false
+	}
+	return processExists(pid)
+}
 
 // bundleSyncOutcome reports one pull of the selected revision.
 type bundleSyncOutcome struct {
@@ -627,29 +669,66 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 		ManagedPatch:      target.ManagedPatch,
 	}
 
-	// Check for an existing durable apply intent for this exact preview digest.
-	// On retry after a crash, read back via the engine's confined no-symlink
-	// root and distinguish base (safe to re-apply), exact expected post-image
-	// (recover ManagedState then replay applied ACK), and unresolved concurrent
-	// edit (fail closed without falsely claiming applied).
-	priorIntent, err := runtime.store.MergeApplyIntentFor(ctx, proposalID)
+	// Atomically acquire exclusive local ownership of this proposal's apply
+	// journal BEFORE touching Control or the target file. A concurrent live
+	// invocation immediately receives ErrMergeApplyInFlight without ever
+	// overwriting the owner's durable attempt_id or releasing its Control
+	// admission. Only cold-start recovery (no live owner) may read and
+	// reconcile/settle/release a persisted attempt_id.
+	ownerID := newMergeApplyOwnerID()
+	liveMergeApplyOwners.Store(ownerID, struct{}{})
+	defer liveMergeApplyOwners.Delete(ownerID)
+
+	freshAttemptID := newLaunchIncarnationID()
+	acquired, priorOutcome, err := runtime.store.AcquireMergeApplyIntent(ctx, state.MergeApplyIntent{
+		ProposalID:        proposalID,
+		PreviewSHA256:     previewSHA,
+		AttemptID:         freshAttemptID,
+		BundleRevisionID:  target.BundleRevisionID,
+		ManifestSHA256:    target.ManifestSHA256,
+		ArtifactID:        target.ArtifactID,
+		BaseContentSHA256: target.BaseContentSHA256,
+		TargetPath:        target.TargetPath,
+		UpdatedAt:         utcNow(),
+	}, ownerID, isMergeApplyOwnerAlive)
 	if err != nil {
 		return err
 	}
+	attemptID := acquired.AttemptID
+	expectedSHA := acquired.ExpectedContentSHA256
+	defer func() {
+		_ = runtime.store.ReleaseMergeApplyOwnership(context.WithoutCancel(ctx), proposalID, attemptID, ownerID)
+	}()
+
+	updateOwned := func(outcome, appliedSHA string) error {
+		return runtime.store.UpdateOwnedMergeApplyIntent(ctx, state.MergeApplyIntent{
+			ProposalID:            proposalID,
+			PreviewSHA256:         previewSHA,
+			AttemptID:             attemptID,
+			BundleRevisionID:      target.BundleRevisionID,
+			ManifestSHA256:        target.ManifestSHA256,
+			ArtifactID:            target.ArtifactID,
+			BaseContentSHA256:     target.BaseContentSHA256,
+			ExpectedContentSHA256: expectedSHA,
+			TargetPath:            target.TargetPath,
+			Outcome:               outcome,
+			AppliedSHA256:         appliedSHA,
+			OwnerID:               ownerID,
+			InFlight:              true,
+			UpdatedAt:             utcNow(),
+		})
+	}
+
 	alreadyAppliedLocally := false
-	expectedSHA := ""
-	attemptID := ""
-	if priorIntent != nil && priorIntent.PreviewSHA256 == previewSHA {
-		if (priorIntent.BundleRevisionID != "" && priorIntent.BundleRevisionID != target.BundleRevisionID) ||
-			(priorIntent.ManifestSHA256 != "" && priorIntent.ManifestSHA256 != target.ManifestSHA256) ||
-			(priorIntent.ArtifactID != "" && priorIntent.ArtifactID != target.ArtifactID) {
+	if priorOutcome != "" && priorOutcome != "released" {
+		if (acquired.BundleRevisionID != "" && acquired.BundleRevisionID != target.BundleRevisionID) ||
+			(acquired.ManifestSHA256 != "" && acquired.ManifestSHA256 != target.ManifestSHA256) ||
+			(acquired.ArtifactID != "" && acquired.ArtifactID != target.ArtifactID) {
 			return fmt.Errorf("%w: journaled intent identity mismatch for proposal %s", harnesssync.ErrStaleMergeProposal, proposalID)
 		}
-		expectedSHA = priorIntent.ExpectedContentSHA256
-		attemptID = priorIntent.AttemptID
-		switch priorIntent.Outcome {
+		switch priorOutcome {
 		case "applied_local", "acked":
-			if expectedSHA == "" || (priorIntent.AppliedSHA256 != "" && priorIntent.AppliedSHA256 != expectedSHA) {
+			if expectedSHA == "" || (acquired.AppliedSHA256 != "" && acquired.AppliedSHA256 != expectedSHA) {
 				return fmt.Errorf("%w: journaled applied_local digest mismatch for proposal %s",
 					harnesssync.ErrStaleMergeProposal, proposalID)
 			}
@@ -676,20 +755,7 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 				if err := saveManagedState(ctx, runtime.store, revision, recoveredState); err != nil {
 					return err
 				}
-				if err := runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
-					ProposalID:            proposalID,
-					PreviewSHA256:         previewSHA,
-					AttemptID:             attemptID,
-					BundleRevisionID:      target.BundleRevisionID,
-					ManifestSHA256:        target.ManifestSHA256,
-					ArtifactID:            target.ArtifactID,
-					BaseContentSHA256:     target.BaseContentSHA256,
-					ExpectedContentSHA256: expectedSHA,
-					TargetPath:            target.TargetPath,
-					Outcome:               "applied_local",
-					AppliedSHA256:         currentSHA,
-					UpdatedAt:             utcNow(),
-				}); err != nil {
+				if err := updateOwned("applied_local", currentSHA); err != nil {
 					return err
 				}
 				alreadyAppliedLocally = true
@@ -699,32 +765,15 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 				// File diverged to an unrelated digest BEFORE our write landed.
 				// Release our own attempt_id admission on Control so corrected
 				// previews are not stranded behind merge_proposal_apply_in_flight.
-				if attemptID != "" {
-					if _, relErr := runtime.client.ReleaseMergeProposalAdmission(ctx, runtime.token, runtime.instanceID(), proposalID, previewSHA, attemptID); relErr != nil {
-						return fmt.Errorf("%w: pending apply %s diverged (%s) and release failed: %v",
-							harnesssync.ErrStaleMergeProposal, proposalID, currentSHA, relErr)
-					}
-					_ = runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
-						ProposalID:            proposalID,
-						PreviewSHA256:         previewSHA,
-						AttemptID:             attemptID,
-						BundleRevisionID:      target.BundleRevisionID,
-						ManifestSHA256:        target.ManifestSHA256,
-						ArtifactID:            target.ArtifactID,
-						BaseContentSHA256:     target.BaseContentSHA256,
-						ExpectedContentSHA256: expectedSHA,
-						TargetPath:            target.TargetPath,
-						Outcome:               "released",
-						UpdatedAt:             utcNow(),
-					})
+				if _, relErr := runtime.client.ReleaseMergeProposalAdmission(ctx, runtime.token, runtime.instanceID(), proposalID, previewSHA, attemptID); relErr != nil {
+					return fmt.Errorf("%w: pending apply %s diverged (%s) and release failed: %v",
+						harnesssync.ErrStaleMergeProposal, proposalID, currentSHA, relErr)
 				}
+				_ = updateOwned("released", "")
 				return fmt.Errorf("%w: pending apply %s found unrelated target digest %s (base=%s expected=%s)",
 					harnesssync.ErrStaleMergeProposal, proposalID, currentSHA, target.BaseContentSHA256, expectedSHA)
 			}
 		}
-	}
-	if attemptID == "" {
-		attemptID = newLaunchIncarnationID()
 	}
 
 	// Verify local base & expected post-image BEFORE reserving apply admission
@@ -736,48 +785,22 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 			// If an earlier interrupted attempt for this proposal/preview had
 			// already been journaled (`admitting`/`pending`), release that
 			// exact attempt_id on Control because no local write occurred.
-			if priorIntent != nil && priorIntent.PreviewSHA256 == previewSHA &&
-				(priorIntent.Outcome == "admitting" || priorIntent.Outcome == "pending") &&
-				attemptID != "" {
+			if priorOutcome == "admitting" || priorOutcome == "pending" {
 				if curSHA, rErr := engine.ReadManagedFileSHA256(target.TargetPath); rErr == nil && (expectedSHA == "" || curSHA != expectedSHA) {
 					if _, relErr := runtime.client.ReleaseMergeProposalAdmission(ctx, runtime.token, runtime.instanceID(), proposalID, previewSHA, attemptID); relErr != nil {
 						return errors.Join(previewErr, fmt.Errorf("release apply admission: %w", relErr))
 					}
-					_ = runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
-						ProposalID:            proposalID,
-						PreviewSHA256:         previewSHA,
-						AttemptID:             attemptID,
-						BundleRevisionID:      target.BundleRevisionID,
-						ManifestSHA256:        target.ManifestSHA256,
-						ArtifactID:            target.ArtifactID,
-						BaseContentSHA256:     target.BaseContentSHA256,
-						ExpectedContentSHA256: expectedSHA,
-						TargetPath:            target.TargetPath,
-						Outcome:               "released",
-						UpdatedAt:             utcNow(),
-					})
+					_ = updateOwned("released", "")
 				}
+			} else {
+				// Fresh attempt failed local preview BEFORE ever calling Control;
+				// mark released so no stale admitting row blocks future previews.
+				_ = updateOwned("released", "")
 			}
 			return previewErr
 		}
 		expectedSHA = expected
-		// Journal the attempt_id locally BEFORE contacting Control's admit
-		// endpoint so even a crash or lost ACK during admission remains
-		// recoverable with the exact same attempt_id (or cleanly releasable if
-		// the local base later changes before any write).
-		if err := runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
-			ProposalID:            proposalID,
-			PreviewSHA256:         previewSHA,
-			AttemptID:             attemptID,
-			BundleRevisionID:      target.BundleRevisionID,
-			ManifestSHA256:        target.ManifestSHA256,
-			ArtifactID:            target.ArtifactID,
-			BaseContentSHA256:     target.BaseContentSHA256,
-			ExpectedContentSHA256: expectedSHA,
-			TargetPath:            target.TargetPath,
-			Outcome:               "admitting",
-			UpdatedAt:             utcNow(),
-		}); err != nil {
+		if err := updateOwned("admitting", ""); err != nil {
 			return err
 		}
 	}
@@ -808,19 +831,7 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 	}
 
 	if !alreadyAppliedLocally {
-		if err := runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
-			ProposalID:            proposalID,
-			PreviewSHA256:         previewSHA,
-			AttemptID:             attemptID,
-			BundleRevisionID:      target.BundleRevisionID,
-			ManifestSHA256:        target.ManifestSHA256,
-			ArtifactID:            target.ArtifactID,
-			BaseContentSHA256:     target.BaseContentSHA256,
-			ExpectedContentSHA256: expectedSHA,
-			TargetPath:            target.TargetPath,
-			Outcome:               "pending",
-			UpdatedAt:             utcNow(),
-		}); err != nil {
+		if err := updateOwned("pending", ""); err != nil {
 			if _, relErr := runtime.client.ReleaseMergeProposalAdmission(ctx, runtime.token, runtime.instanceID(), proposalID, previewSHA, attemptID); relErr != nil {
 				return errors.Join(err, fmt.Errorf("release apply admission: %w", relErr))
 			}
@@ -837,19 +848,7 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 					if _, relErr := runtime.client.ReleaseMergeProposalAdmission(ctx, runtime.token, runtime.instanceID(), proposalID, previewSHA, attemptID); relErr != nil {
 						return errors.Join(applyErr, fmt.Errorf("release apply admission: %w", relErr))
 					}
-					_ = runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
-						ProposalID:            proposalID,
-						PreviewSHA256:         previewSHA,
-						AttemptID:             attemptID,
-						BundleRevisionID:      target.BundleRevisionID,
-						ManifestSHA256:        target.ManifestSHA256,
-						ArtifactID:            target.ArtifactID,
-						BaseContentSHA256:     target.BaseContentSHA256,
-						ExpectedContentSHA256: expectedSHA,
-						TargetPath:            target.TargetPath,
-						Outcome:               "released",
-						UpdatedAt:             utcNow(),
-					})
+					_ = updateOwned("released", "")
 				}
 			}
 			return applyErr
@@ -865,20 +864,7 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 		if err := saveManagedState(ctx, runtime.store, revision, result.State); err != nil {
 			return err
 		}
-		if err := runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
-			ProposalID:            proposalID,
-			PreviewSHA256:         previewSHA,
-			AttemptID:             attemptID,
-			BundleRevisionID:      target.BundleRevisionID,
-			ManifestSHA256:        target.ManifestSHA256,
-			ArtifactID:            target.ArtifactID,
-			BaseContentSHA256:     target.BaseContentSHA256,
-			ExpectedContentSHA256: expectedSHA,
-			TargetPath:            target.TargetPath,
-			Outcome:               "applied_local",
-			AppliedSHA256:         appliedSHA,
-			UpdatedAt:             utcNow(),
-		}); err != nil {
+		if err := updateOwned("applied_local", appliedSHA); err != nil {
 			return err
 		}
 	}
@@ -888,20 +874,7 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 		return err
 	}
 
-	_ = runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
-		ProposalID:            proposalID,
-		PreviewSHA256:         previewSHA,
-		AttemptID:             attemptID,
-		BundleRevisionID:      target.BundleRevisionID,
-		ManifestSHA256:        target.ManifestSHA256,
-		ArtifactID:            target.ArtifactID,
-		BaseContentSHA256:     target.BaseContentSHA256,
-		ExpectedContentSHA256: expectedSHA,
-		TargetPath:            target.TargetPath,
-		Outcome:               "acked",
-		AppliedSHA256:         expectedSHA,
-		UpdatedAt:             utcNow(),
-	})
+	_ = updateOwned("acked", expectedSHA)
 	target.State = applied.State
 	target.AppliedAt = utcNow()
 	if err := runtime.store.SaveProposal(ctx, *target); err != nil {
