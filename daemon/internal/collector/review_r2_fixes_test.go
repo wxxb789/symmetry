@@ -193,41 +193,41 @@ func TestR2_P1_7_SafeIntegerCeilingAndWireSeedProvenance(t *testing.T) {
 		StartedAt:       time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC),
 	}
 
-	// 1. Encoder MUST reject turn_seq = 9007199254740992 and incarnation_seq = 9007199254740992.
+	// 1. Encoder MUST reject turn_seq > MaxPGInt32 and incarnation_seq > MaxPGInt32.
 	if _, err := EncodeIngestBatch(src, 1, []CollectedTurn{{
 		SessionID:      "sess-safe-int",
 		IncarnationSeq: 1,
-		TurnSeq:        MaxSafeWireInteger + 1,
+		TurnSeq:        MaxPGInt32 + 1,
 		Role:           RoleUser,
 		ContentText:    "overflow",
 		ContentSHA256:  validHash,
 	}}); err == nil {
-		t.Fatal("EncodeIngestBatch accepted turn_seq = 9007199254740992")
+		t.Fatal("EncodeIngestBatch accepted turn_seq > MaxPGInt32")
 	}
-	if _, err := EncodeIngestBatch(src, MaxSafeWireInteger+1, []CollectedTurn{{
+	if _, err := EncodeIngestBatch(src, MaxPGInt32+1, []CollectedTurn{{
 		SessionID:      "sess-safe-int",
-		IncarnationSeq: MaxSafeWireInteger + 1,
+		IncarnationSeq: MaxPGInt32 + 1,
 		TurnSeq:        1,
 		Role:           RoleUser,
 		ContentText:    "overflow",
 		ContentSHA256:  validHash,
 	}}); err == nil {
-		t.Fatal("EncodeIngestBatch accepted incarnation_seq = 9007199254740992")
+		t.Fatal("EncodeIngestBatch accepted incarnation_seq > MaxPGInt32")
 	}
 
-	// Exact max 9007199254740991 MUST succeed.
+	// Exact max MaxPGInt32 (2147483647) MUST succeed.
 	if _, err := EncodeIngestBatch(src, 1, []CollectedTurn{{
 		SessionID:      "sess-safe-int",
 		IncarnationSeq: 1,
-		TurnSeq:        MaxSafeWireInteger,
+		TurnSeq:        MaxPGInt32,
 		Role:           RoleUser,
 		ContentText:    "at-max",
 		ContentSHA256:  validHash,
 	}}); err != nil {
-		t.Fatalf("EncodeIngestBatch rejected exact max safe integer: %v", err)
+		t.Fatalf("EncodeIngestBatch rejected exact max int32: %v", err)
 	}
 
-	// 2. Decoder MUST reject 9007199254740992 in ArchiveIngestRequest.
+	// 2. Decoder MUST reject MaxPGInt32 + 1 in ArchiveIngestRequest.
 	badReq := ArchiveIngestRequest{
 		SchemaVersion: ArchiveIngestSchemaVersion,
 		InstanceID:    src.InstanceID,
@@ -239,7 +239,7 @@ func TestR2_P1_7_SafeIntegerCeilingAndWireSeedProvenance(t *testing.T) {
 			LastActivityAt:  "2026-06-15T00:00:00Z",
 			Turns: []ArchiveIngestTurn{{
 				IncarnationSeq: 1,
-				TurnSeq:        MaxSafeWireInteger + 1,
+				TurnSeq:        MaxPGInt32 + 1,
 				Role:           RoleUser,
 				ContentText:    "bad",
 				ContentSHA256:  validHash,
@@ -255,7 +255,7 @@ func TestR2_P1_7_SafeIntegerCeilingAndWireSeedProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := DecodeBoundedArchiveIngestRequest(bytes.NewReader(compBad)); err == nil {
-		t.Fatal("DecodeBoundedArchiveIngestRequest accepted turn_seq = 9007199254740992")
+		t.Fatal("DecodeBoundedArchiveIngestRequest accepted turn_seq > MaxPGInt32")
 	}
 
 	// 3. Seeded session encodes optional seed provenance + is_imported_seed on

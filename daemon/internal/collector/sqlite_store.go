@@ -299,6 +299,66 @@ func (s *SQLiteCursorStore) DiscardOutbox(ctx context.Context, sourceID, stageID
 	})
 }
 
+func (s *SQLiteCursorStore) MarkOutboxBlocked(ctx context.Context, sourceID, stageID string, block OutboxBlock) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		stage, ok, err := getStage(ctx, tx, sourceID)
+		if err != nil {
+			return err
+		}
+		if !ok || stage.StageID != stageID {
+			return ErrOutboxStageMismatch
+		}
+		copied := block
+		stage.Blocked = &copied
+		return putStage(ctx, tx, stage)
+	})
+}
+
+func (s *SQLiteCursorStore) ClearOutboxBlock(ctx context.Context, sourceID string) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		if sourceID != "" {
+			stage, ok, err := getStage(ctx, tx, sourceID)
+			if err != nil || !ok || stage.Blocked == nil {
+				return err
+			}
+			stage.Blocked = nil
+			return putStage(ctx, tx, stage)
+		}
+		rows, err := tx.QueryContext(ctx, "SELECT stage_json FROM collector_outbox")
+		if err != nil {
+			return err
+		}
+		var toUpdate []OutboxStage
+		for rows.Next() {
+			var raw []byte
+			if err := rows.Scan(&raw); err != nil {
+				rows.Close()
+				return err
+			}
+			var stage OutboxStage
+			if err := json.Unmarshal(raw, &stage); err != nil {
+				rows.Close()
+				return err
+			}
+			if stage.Blocked != nil {
+				stage.Blocked = nil
+				toUpdate = append(toUpdate, stage)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, stage := range toUpdate {
+			if err := putStage(ctx, tx, stage); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (s *SQLiteCursorStore) write(ctx context.Context, fn func(*sql.Tx) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

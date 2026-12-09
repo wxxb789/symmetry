@@ -202,9 +202,9 @@ func TestR3Rule3DoesNotRetireOlderDeferredRecord(t *testing.T) {
 		t.Fatal("outbox stage for older-deferred was dropped on terminal rejection")
 	}
 
-	// Sync 3 drains the preserved outbox stage and delivers older-deferred!
-	if err := engine.Sync(ctx); err != nil {
-		t.Fatalf("Sync 3 failed: %v", err)
+	// Explicit recovery Flush unblocks the preserved outbox stage and delivers older-deferred!
+	if err := engine.Flush(ctx); err != nil {
+		t.Fatalf("Flush recovery failed: %v", err)
 	}
 	if len(uploadedTexts) != 1 || uploadedTexts[0] != "older-deferred" {
 		t.Fatalf("uploaded texts = %v, want [older-deferred]", uploadedTexts)

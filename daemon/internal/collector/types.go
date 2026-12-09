@@ -47,6 +47,7 @@ type SeedLineage struct {
 	SwitchID             string   `json:"switch_id,omitempty"`
 	ReceiptSHA256        string   `json:"receipt_sha256,omitempty"`
 	SourceSessionID      string   `json:"source_session_id,omitempty"`
+	SourceHarnessKind    string   `json:"source_harness_kind,omitempty"`
 	SourceIncarnationSeq int      `json:"source_incarnation_seq,omitempty"`
 	TargetSessionID      string   `json:"target_session_id,omitempty"`
 	TargetIncarnationSeq int      `json:"target_incarnation_seq,omitempty"`
@@ -88,7 +89,9 @@ type ArchiveIngestSession struct {
 	HeadOID                  string              `json:"head_oid,omitempty"`
 	StartedAt                string              `json:"started_at"`
 	LastActivityAt           string              `json:"last_activity_at"`
+	Outcome                  string              `json:"outcome,omitempty"`
 	SeededFromSessionID      string              `json:"seeded_from_session_id,omitempty"`
+	SeededFromHarnessKind    string              `json:"seeded_from_harness_kind,omitempty"`
 	SeededFromIncarnationSeq *int                `json:"seeded_from_incarnation_seq,omitempty"`
 	SeededUpToTurnSeq        *int                `json:"seeded_up_to_turn_seq,omitempty"`
 	Turns                    []ArchiveIngestTurn `json:"turns"`
@@ -97,16 +100,24 @@ type ArchiveIngestSession struct {
 // ArchiveIngestTurn is one turn entry inside ArchiveIngestSession, strictly
 // limited to the fields allowed by contracts/v2/archive-ingest-request.schema.json.
 type ArchiveIngestTurn struct {
-	IncarnationSeq int      `json:"incarnation_seq"`
-	TurnSeq        int      `json:"turn_seq"`
-	NativeEntryID  string   `json:"native_entry_id,omitempty"`
-	Role           Role     `json:"role"`
-	ToolName       string   `json:"tool_name,omitempty"`
-	FilesTouched   []string `json:"files_touched,omitempty"`
-	ContentText    string   `json:"content_text"`
-	ContentSHA256  string   `json:"content_sha256"`
-	IsImportedSeed bool     `json:"is_imported_seed,omitempty"`
-	OccurredAt     string   `json:"occurred_at,omitempty"`
+	IncarnationSeq    int             `json:"incarnation_seq"`
+	TurnSeq           int             `json:"turn_seq"`
+	NativeEntryID     string          `json:"native_entry_id,omitempty"`
+	ParentEntryID     string          `json:"parent_entry_id,omitempty"`
+	Role              Role            `json:"role"`
+	Model             string          `json:"model,omitempty"`
+	ToolName          string          `json:"tool_name,omitempty"`
+	FilesTouched      []string        `json:"files_touched,omitempty"`
+	ContentText       string          `json:"content_text"`
+	ContentSHA256     string          `json:"content_sha256"`
+	StructuredPayload json.RawMessage `json:"structured_payload,omitempty"`
+	ContentTruncated  bool            `json:"content_truncated,omitempty"`
+	OmittedBytes      int             `json:"omitted_bytes,omitempty"`
+	InputTokens       int64           `json:"input_tokens,omitempty"`
+	OutputTokens      int64           `json:"output_tokens,omitempty"`
+	CostMicroUSD      int64           `json:"cost_microusd,omitempty"`
+	IsImportedSeed    bool            `json:"is_imported_seed,omitempty"`
+	OccurredAt        string          `json:"occurred_at,omitempty"`
 }
 
 type CollectedSession struct {

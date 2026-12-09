@@ -106,7 +106,7 @@ func (e *Engine) Flush(ctx context.Context) error {
 		return err
 	}
 	defer e.releasePass()
-	return e.drainPendingOutbox(ctx)
+	return e.drainPendingOutbox(ctx, true)
 }
 
 // Sync performs one authoritative pass: first draining persisted pending outbox
@@ -119,7 +119,7 @@ func (e *Engine) Sync(ctx context.Context) error {
 	defer e.releasePass()
 
 	var errs []error
-	if err := e.drainPendingOutbox(ctx); err != nil {
+	if err := e.drainPendingOutbox(ctx, false); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
@@ -172,7 +172,7 @@ func (e *Engine) Sync(ctx context.Context) error {
 //     AND the last acknowledged batch's source offset / row-ledger watermark
 //     atomically while discarding the unacknowledged remainder so the accepted
 //     prefix is never forgotten or re-emitted under another binding.
-func (e *Engine) drainPendingOutbox(ctx context.Context) error {
+func (e *Engine) drainPendingOutbox(ctx context.Context, retryBlocked bool) error {
 	stages, err := e.cursors.ListOutbox(ctx)
 	if err != nil {
 		return fmt.Errorf("list outbox: %w", err)
@@ -181,6 +181,9 @@ func (e *Engine) drainPendingOutbox(ctx context.Context) error {
 	for _, stage := range stages {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if stage.Blocked != nil && !retryBlocked {
+			continue
 		}
 		verdict, authErr := e.reauthorizeStage(ctx, stage)
 		if authErr != nil {
@@ -202,6 +205,15 @@ func (e *Engine) drainPendingOutbox(ctx context.Context) error {
 				errs = append(errs, fmt.Errorf("discard revoked outbox %s: %w", stage.SourceID, derr))
 			}
 			continue
+		}
+		if stage.Blocked != nil && retryBlocked {
+			if bs, ok := e.cursors.(OutboxBlockStore); ok {
+				if cerr := bs.ClearOutboxBlock(ctx, stage.SourceID); cerr != nil {
+					errs = append(errs, fmt.Errorf("clear outbox block %s: %w", stage.SourceID, cerr))
+					continue
+				}
+				stage.Blocked = nil
+			}
 		}
 		if err := e.drainOutbox(ctx, stage); err != nil {
 			if ctx.Err() != nil {
@@ -370,6 +382,12 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 	if stage, pending, err := e.cursors.LoadOutbox(ctx, ref.SourceID); err != nil {
 		return fmt.Errorf("load outbox: %w", err)
 	} else if pending {
+		if stage.Blocked != nil {
+			// Durable terminal/auth block is active for this source. Keep the
+			// pending stage intact without busy-retrying identical rejected
+			// bytes until explicit recovery or re-authentication clears it.
+			return nil
+		}
 		verdict, authErr := e.reauthorizeStageOnRediscovery(ctx, ref, stage)
 		if authErr != nil {
 			return fmt.Errorf("reauthorize outbox: %w", authErr)
@@ -594,6 +612,7 @@ func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {
 			return err
 		}
 		if err := e.uploader.Upload(ctx, stage.Batches[index]); err != nil {
+			batchID := stage.Batches[index].BatchID
 			if IsTerminalReject(err) {
 				// P1-3 (Rule 3): ONLY retire the stage cursor when this exact
 				// rejected batch (and any remaining chunks in the stage) belong
@@ -604,16 +623,20 @@ func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {
 				// (including chunk 0), retire the entire oversized record while
 				// preserving already-ACKed turn_seq coordinates.
 				if canRetireOversizedRejectedBatch(stage, index) {
-					e.onError(fmt.Errorf("source %s: terminal upload rejection for oversized single-line batch %s: %w", stage.SourceID, stage.Batches[index].BatchID, err))
+					e.onError(fmt.Errorf("source %s: terminal upload rejection for oversized single-line batch %s: %w", stage.SourceID, batchID, err))
 					skipCursor := retiredRejectedCursor(stage)
 					if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, &skipCursor); derr != nil {
 						return fmt.Errorf("retire rejected outbox %s: %w", stage.SourceID, derr)
 					}
 					return nil
 				}
-				return fmt.Errorf("upload %s: %w", stage.Batches[index].BatchID, err)
+				e.persistOutboxBlock(ctx, stage, batchID, err)
+				return fmt.Errorf("upload %s: %w", batchID, err)
 			}
-			return fmt.Errorf("upload %s: %w", stage.Batches[index].BatchID, err)
+			if !IsTransientUploadError(err) {
+				e.persistOutboxBlock(ctx, stage, batchID, err)
+			}
+			return fmt.Errorf("upload %s: %w", batchID, err)
 		}
 		stage.Acked = index + 1
 		if stage.Acked < len(stage.Batches) {
@@ -626,6 +649,30 @@ func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {
 		return fmt.Errorf("settle outbox: %w", err)
 	}
 	return nil
+}
+
+func (e *Engine) persistOutboxBlock(ctx context.Context, stage OutboxStage, batchID string, uploadErr error) {
+	bs, ok := e.cursors.(OutboxBlockStore)
+	if !ok {
+		return
+	}
+	block := OutboxBlock{
+		Kind:      "terminal_reject",
+		BatchID:   batchID,
+		Message:   truncateUTF8(uploadErr.Error(), 256),
+		BlockedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if errors.Is(uploadErr, ErrUploadUnauthorized) {
+		block.Kind = "auth_rejected"
+	}
+	var rejection *UploadRejection
+	if errors.As(uploadErr, &rejection) {
+		block.Status = rejection.Status
+		block.Code = rejection.Code
+	}
+	if err := bs.MarkOutboxBlocked(ctx, stage.SourceID, stage.StageID, block); err != nil {
+		e.onError(fmt.Errorf("source %s: persist outbox block: %w", stage.SourceID, err))
+	}
 }
 
 // oversizedRecordEndOffset returns the exact native-record end offset for an
@@ -771,6 +818,7 @@ func batchSourceOf(ref SourceRef, session *CollectedSession, incarnationSeq int,
 		source.SeedSwitchID = ref.Seed.SwitchID
 		source.SeedReceiptSHA256 = ref.Seed.ReceiptSHA256
 		source.SeedSourceSessionID = normalizeNativeID(scrubber, ref.Seed.SourceSessionID)
+		source.SeedSourceHarnessKind = ref.Seed.SourceHarnessKind
 		source.SeedIncarnationSeq = ref.Seed.SourceIncarnationSeq
 		source.SeedTargetIncarnation = targetInc
 		if incarnationSeq == targetInc && incarnationSeq == 1 {

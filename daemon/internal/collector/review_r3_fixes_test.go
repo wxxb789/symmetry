@@ -250,7 +250,7 @@ func TestR3EncodeErrorDoesNotRetireDeferredDraftOnOversizedScan(t *testing.T) {
 		IncarnationState: IncarnationState{
 			IncarnationSeq:  1,
 			CommittedOffset: 0,
-			LastTurnSeq:     MaxSafeWireInteger,
+			LastTurnSeq:     MaxPGInt32,
 		},
 	}, 0); err != nil {
 		t.Fatal(err)

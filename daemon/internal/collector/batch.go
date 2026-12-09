@@ -30,6 +30,7 @@ type BatchSource struct {
 	SeedSwitchID          string    `json:"seed_switch_id,omitempty"`
 	SeedReceiptSHA256     string    `json:"seed_receipt_sha256,omitempty"`
 	SeedSourceSessionID   string    `json:"seed_source_session_id,omitempty"`
+	SeedSourceHarnessKind string    `json:"seed_source_harness_kind,omitempty"`
 	SeedIncarnationSeq    int       `json:"seed_incarnation_seq,omitempty"`
 	SeedTargetIncarnation int       `json:"seed_target_incarnation,omitempty"`
 	SeedUpToTurnSeq       int       `json:"seed_up_to_turn_seq,omitempty"`
@@ -450,16 +451,21 @@ func marshalBatch(source BatchSource, incarnationSeq int, turns []CollectedTurn)
 			lastActivity = occ
 		}
 		wireTurns[i] = ArchiveIngestTurn{
-			IncarnationSeq: turn.IncarnationSeq,
-			TurnSeq:        turn.TurnSeq,
-			NativeEntryID:  truncateUTF8(turn.NativeEntryID, MaxEntryIDBytes),
-			Role:           turn.Role,
-			ToolName:       truncateUTF8(turn.ToolName, MaxToolNameBytes),
-			FilesTouched:   wireFilesTouched(turn.FilesTouched),
-			ContentText:    turn.ContentText,
-			ContentSHA256:  turn.ContentSHA256,
-			IsImportedSeed: turn.IsImportedSeed,
-			OccurredAt:     formatV2Timestamp(occ),
+			IncarnationSeq:    turn.IncarnationSeq,
+			TurnSeq:           turn.TurnSeq,
+			NativeEntryID:     truncateUTF8(turn.NativeEntryID, MaxEntryIDBytes),
+			ParentEntryID:     truncateUTF8(turn.ParentEntryID, MaxEntryIDBytes),
+			Role:              turn.Role,
+			Model:             truncateUTF8(turn.Model, MaxModelBytes),
+			ToolName:          truncateUTF8(turn.ToolName, MaxToolNameBytes),
+			FilesTouched:      wireFilesTouched(turn.FilesTouched),
+			ContentText:       turn.ContentText,
+			ContentSHA256:     turn.ContentSHA256,
+			StructuredPayload: wireStructuredPayload(turn.StructuredPayload),
+			ContentTruncated:  turn.ContentTruncated,
+			OmittedBytes:      turn.OmittedBytes,
+			IsImportedSeed:    turn.IsImportedSeed,
+			OccurredAt:        formatV2Timestamp(occ),
 		}
 	}
 	gitBranch := truncateUTF8(source.GitBranch, 255)
@@ -481,6 +487,9 @@ func marshalBatch(source BatchSource, incarnationSeq int, turns []CollectedTurn)
 	}
 	if source.SeedSourceSessionID != "" {
 		session.SeededFromSessionID = source.SeedSourceSessionID
+	}
+	if source.SeedSourceHarnessKind != "" && IsValidWireHarnessKind(source.SeedSourceHarnessKind) {
+		session.SeededFromHarnessKind = source.SeedSourceHarnessKind
 	}
 	if source.SeedIncarnationSeq > 0 {
 		v := source.SeedIncarnationSeq
@@ -614,18 +623,23 @@ func DecodeBoundedIngestBatch(reader io.Reader) (IngestBatch, error) {
 			}
 		}
 		turns[i] = CollectedTurn{
-			SessionID:        sess.NativeSessionID,
-			IncarnationSeq:   wt.IncarnationSeq,
-			TurnSeq:          wt.TurnSeq,
-			NativeEntryID:    wt.NativeEntryID,
-			Role:             wt.Role,
-			ToolName:         wt.ToolName,
-			FilesTouched:     wt.FilesTouched,
-			FilesTouchedText: FilesTouchedText(wt.FilesTouched),
-			ContentText:      wt.ContentText,
-			ContentSHA256:    wt.ContentSHA256,
-			IsImportedSeed:   wt.IsImportedSeed,
-			OccurredAt:       occ,
+			SessionID:         sess.NativeSessionID,
+			IncarnationSeq:    wt.IncarnationSeq,
+			TurnSeq:           wt.TurnSeq,
+			NativeEntryID:     wt.NativeEntryID,
+			ParentEntryID:     wt.ParentEntryID,
+			Role:              wt.Role,
+			Model:             wt.Model,
+			ToolName:          wt.ToolName,
+			FilesTouched:      wt.FilesTouched,
+			FilesTouchedText:  FilesTouchedText(wt.FilesTouched),
+			ContentText:       wt.ContentText,
+			ContentSHA256:     wt.ContentSHA256,
+			StructuredPayload: wt.StructuredPayload,
+			ContentTruncated:  wt.ContentTruncated,
+			OmittedBytes:      wt.OmittedBytes,
+			IsImportedSeed:    wt.IsImportedSeed,
+			OccurredAt:        occ,
 		}
 	}
 	seedInc := 0
@@ -639,16 +653,19 @@ func DecodeBoundedIngestBatch(reader io.Reader) (IngestBatch, error) {
 	return IngestBatch{
 		BatchID: req.BatchID,
 		Source: BatchSource{
-			InstanceID:          req.InstanceID,
-			HarnessKind:         sess.HarnessKind,
-			NativeSessionID:     sess.NativeSessionID,
-			Origin:              sess.Origin,
-			GitBranch:           sess.GitBranch,
-			HeadOID:             sess.HeadOID,
-			SeedSourceSessionID: sess.SeededFromSessionID,
-			SeedIncarnationSeq:  seedInc,
-			SeedUpToTurnSeq:     seedUpTo,
-			StartedAt:           startedAt,
+			InstanceID:            req.InstanceID,
+			HarnessKind:           sess.HarnessKind,
+			NativeSessionID:       sess.NativeSessionID,
+			Origin:                sess.Origin,
+			RepositorySlug:        sess.RepositorySlug,
+			RunID:                 sess.RunID,
+			GitBranch:             sess.GitBranch,
+			HeadOID:               sess.HeadOID,
+			SeedSourceSessionID:   sess.SeededFromSessionID,
+			SeedSourceHarnessKind: sess.SeededFromHarnessKind,
+			SeedIncarnationSeq:    seedInc,
+			SeedUpToTurnSeq:       seedUpTo,
+			StartedAt:             startedAt,
 		},
 		IncarnationSeq: incarnation,
 		Turns:          turns,
@@ -721,6 +738,12 @@ func ValidateArchiveIngestRequest(req ArchiveIngestRequest) error {
 		if len(sess.SeededFromSessionID) > MaxNativeSessionIDBytes {
 			return fmt.Errorf("%w: seeded_from_session_id exceeds 256 bytes", ErrInvalidBatch)
 		}
+		if sess.SeededFromHarnessKind != "" && !IsValidWireHarnessKind(sess.SeededFromHarnessKind) {
+			return fmt.Errorf("%w: invalid seeded_from_harness_kind %q", ErrInvalidBatch, sess.SeededFromHarnessKind)
+		}
+		if sess.Outcome != "" && !isValidSessionOutcome(sess.Outcome) {
+			return fmt.Errorf("%w: invalid outcome %q", ErrInvalidBatch, sess.Outcome)
+		}
 		if sess.SeededFromIncarnationSeq != nil && !isSafeWireSeq(*sess.SeededFromIncarnationSeq) {
 			return fmt.Errorf("%w: invalid seeded_from_incarnation_seq", ErrInvalidBatch)
 		}
@@ -738,10 +761,29 @@ func ValidateArchiveIngestRequest(req ArchiveIngestRequest) error {
 				return fmt.Errorf("%w: invalid role %q", ErrInvalidBatch, turn.Role)
 			}
 			if len(turn.NativeEntryID) > MaxEntryIDBytes ||
+				len(turn.ParentEntryID) > MaxEntryIDBytes ||
+				len(turn.Model) > MaxModelBytes ||
 				len(turn.ToolName) > MaxToolNameBytes ||
 				len(turn.ContentText) > MaxContentTextBytes ||
 				len(turn.FilesTouched) > MaxFilesTouched {
 				return fmt.Errorf("%w: turn field exceeds cap", ErrInvalidBatch)
+			}
+			if turn.OmittedBytes < 0 || turn.OmittedBytes > MaxPGInt32 {
+				return fmt.Errorf("%w: omitted_bytes out of int32 range", ErrInvalidBatch)
+			}
+			if turn.InputTokens < 0 || turn.InputTokens > MaxSafeWireInteger ||
+				turn.OutputTokens < 0 || turn.OutputTokens > MaxSafeWireInteger ||
+				turn.CostMicroUSD < 0 || turn.CostMicroUSD > MaxSafeWireInteger {
+				return fmt.Errorf("%w: usage metric out of range", ErrInvalidBatch)
+			}
+			if len(turn.StructuredPayload) > 0 {
+				wire := encodedPayloadBytes(turn.StructuredPayload)
+				if wire < 0 || wire > MaxStructuredPayloadBytes {
+					return fmt.Errorf("%w: structured_payload invalid or exceeds cap", ErrInvalidBatch)
+				}
+				if !isJSONObject(turn.StructuredPayload) {
+					return fmt.Errorf("%w: structured_payload must be JSON object", ErrInvalidBatch)
+				}
 			}
 			for _, f := range turn.FilesTouched {
 				if len(f) < 1 || len(f) > 512 {
@@ -790,6 +832,9 @@ func validateCollectedTurnCaps(turn CollectedTurn) error {
 	}
 	if !isHexSHA256(turn.ContentSHA256) {
 		return fmt.Errorf("%w: missing content digest", ErrInvalidBatch)
+	}
+	if turn.OmittedBytes < 0 || turn.OmittedBytes > MaxPGInt32 {
+		return fmt.Errorf("%w: omitted_bytes out of range", ErrInvalidBatch)
 	}
 	return nil
 }
@@ -876,5 +921,33 @@ func validateBatchSource(source BatchSource) error {
 }
 
 func isSafeWireSeq(seq int) bool {
-	return seq >= 1 && seq <= MaxSafeWireInteger
+	return seq >= 1 && seq <= MaxPGInt32
+}
+
+func isValidSessionOutcome(v string) bool {
+	switch v {
+	case "active", "succeeded", "failed", "aborted", "unknown":
+		return true
+	default:
+		return false
+	}
+}
+
+func isJSONObject(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}'
+}
+
+func wireStructuredPayload(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	compacted, ok := compactJSON(raw)
+	if !ok || !isJSONObject(compacted) {
+		return nil
+	}
+	if len(compacted) > MaxStructuredPayloadBytes {
+		return json.RawMessage(OmittedStructuredPayloadRaw)
+	}
+	return compacted
 }

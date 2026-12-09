@@ -74,7 +74,13 @@ func (r *ingestRecorder) handler(t *testing.T) http.HandlerFunc {
 		r.batches = append(r.batches, captured)
 		r.mu.Unlock()
 		w.Header().Set("content-type", "application/json")
-		_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","sessions":[]}`))
+		ack, _ := json.Marshal(map[string]any{
+			"schema_version": "symmetry.v2.archive_ingest_response",
+			"batch_id":       batch.BatchID,
+			"replayed":       false,
+			"sessions":       []any{},
+		})
+		_, _ = w.Write(ack)
 	}
 }
 

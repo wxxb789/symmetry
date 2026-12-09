@@ -124,7 +124,7 @@ func decodeArchiveIngestSession(dec *json.Decoder) (ArchiveIngestSession, error)
 		return ArchiveIngestSession{}, err
 	}
 	var s ArchiveIngestSession
-	var seen [13]bool
+	var seen [15]bool
 	for dec.More() {
 		key, err := readObjectKey(dec)
 		if err != nil {
@@ -201,6 +201,13 @@ func decodeArchiveIngestSession(dec *json.Decoder) (ArchiveIngestSession, error)
 			if s.LastActivityAt, err = readStrictString(dec, key); err != nil {
 				return ArchiveIngestSession{}, err
 			}
+		case "outcome":
+			if err := markSeen(&seen[13], key); err != nil {
+				return ArchiveIngestSession{}, err
+			}
+			if s.Outcome, err = readStrictString(dec, key); err != nil {
+				return ArchiveIngestSession{}, err
+			}
 		case "seeded_from_session_id":
 			if err := markSeen(&seen[7], key); err != nil {
 				return ArchiveIngestSession{}, err
@@ -213,6 +220,13 @@ func decodeArchiveIngestSession(dec *json.Decoder) (ArchiveIngestSession, error)
 				return ArchiveIngestSession{}, errors.New("seeded_from_session_id must not be empty")
 			}
 			s.SeededFromSessionID = v
+		case "seeded_from_harness_kind":
+			if err := markSeen(&seen[14], key); err != nil {
+				return ArchiveIngestSession{}, err
+			}
+			if s.SeededFromHarnessKind, err = readStrictString(dec, key); err != nil {
+				return ArchiveIngestSession{}, err
+			}
 		case "seeded_from_incarnation_seq":
 			if err := markSeen(&seen[8], key); err != nil {
 				return ArchiveIngestSession{}, err
@@ -277,7 +291,7 @@ func decodeArchiveIngestTurn(dec *json.Decoder) (ArchiveIngestTurn, error) {
 		return ArchiveIngestTurn{}, err
 	}
 	var t ArchiveIngestTurn
-	var seen [10]bool
+	var seen [18]bool
 	for dec.More() {
 		key, err := readObjectKey(dec)
 		if err != nil {
@@ -305,6 +319,13 @@ func decodeArchiveIngestTurn(dec *json.Decoder) (ArchiveIngestTurn, error) {
 			if t.NativeEntryID, err = readStrictString(dec, key); err != nil {
 				return ArchiveIngestTurn{}, err
 			}
+		case "parent_entry_id":
+			if err := markSeen(&seen[10], key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
+			if t.ParentEntryID, err = readStrictString(dec, key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
 		case "role":
 			if err := markSeen(&seen[3], key); err != nil {
 				return ArchiveIngestTurn{}, err
@@ -314,6 +335,13 @@ func decodeArchiveIngestTurn(dec *json.Decoder) (ArchiveIngestTurn, error) {
 				return ArchiveIngestTurn{}, err
 			}
 			t.Role = Role(v)
+		case "model":
+			if err := markSeen(&seen[11], key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
+			if t.Model, err = readStrictString(dec, key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
 		case "tool_name":
 			if err := markSeen(&seen[4], key); err != nil {
 				return ArchiveIngestTurn{}, err
@@ -340,6 +368,48 @@ func decodeArchiveIngestTurn(dec *json.Decoder) (ArchiveIngestTurn, error) {
 				return ArchiveIngestTurn{}, err
 			}
 			if t.ContentSHA256, err = readStrictString(dec, key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
+		case "structured_payload":
+			if err := markSeen(&seen[12], key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
+			if t.StructuredPayload, err = readStrictObjectRaw(dec, key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
+		case "content_truncated":
+			if err := markSeen(&seen[13], key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
+			if t.ContentTruncated, err = readStrictBool(dec, key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
+		case "omitted_bytes":
+			if err := markSeen(&seen[14], key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
+			if t.OmittedBytes, err = readStrictInt(dec, key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
+		case "input_tokens":
+			if err := markSeen(&seen[15], key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
+			if t.InputTokens, err = readStrictInt64(dec, key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
+		case "output_tokens":
+			if err := markSeen(&seen[16], key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
+			if t.OutputTokens, err = readStrictInt64(dec, key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
+		case "cost_microusd":
+			if err := markSeen(&seen[17], key); err != nil {
+				return ArchiveIngestTurn{}, err
+			}
+			if t.CostMicroUSD, err = readStrictInt64(dec, key); err != nil {
 				return ArchiveIngestTurn{}, err
 			}
 		case "is_imported_seed":
@@ -444,6 +514,34 @@ func readStrictInt(dec *json.Decoder, field string) (int, error) {
 		return 0, fmt.Errorf("%s must be integer", field)
 	}
 	return int(v), nil
+}
+
+func readStrictInt64(dec *json.Decoder, field string) (int64, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return 0, err
+	}
+	num, ok := tok.(json.Number)
+	if !ok {
+		return 0, fmt.Errorf("%s must be integer", field)
+	}
+	v, err := strconv.ParseInt(string(num), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%s must be integer", field)
+	}
+	return v, nil
+}
+
+func readStrictObjectRaw(dec *json.Decoder, field string) (json.RawMessage, error) {
+	var raw json.RawMessage
+	if err := dec.Decode(&raw); err != nil {
+		return nil, fmt.Errorf("%s must be JSON object: %w", field, err)
+	}
+	compacted, ok := compactJSON(raw)
+	if !ok || !isJSONObject(compacted) {
+		return nil, fmt.Errorf("%s must be JSON object", field)
+	}
+	return compacted, nil
 }
 
 func readStrictStringArray(dec *json.Decoder, field string, maxItems int) ([]string, error) {

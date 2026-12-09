@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -116,17 +117,16 @@ func (u *HTTPUploader) Upload(ctx context.Context, batch EncodedBatch) error {
 		return fmt.Errorf("collector: upload batch %s: %w", batch.BatchID, err)
 	}
 	defer response.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(response.Body, uploadResponseLimit))
+	body, readErr := io.ReadAll(io.LimitReader(response.Body, uploadResponseLimit+1))
+	if readErr != nil {
+		return fmt.Errorf("collector: read ingest response for batch %s: %w", batch.BatchID, readErr)
+	}
+	if len(body) > uploadResponseLimit {
+		return fmt.Errorf("collector: ingest response for batch %s exceeds %d bytes", batch.BatchID, uploadResponseLimit)
+	}
 
 	if response.StatusCode >= 200 && response.StatusCode <= 299 {
-		if len(body) == 0 {
-			return nil
-		}
-		var ack map[string]any
-		if err := json.Unmarshal(body, &ack); err != nil {
-			return fmt.Errorf("collector: malformed ingest ack for batch %s: %w", batch.BatchID, err)
-		}
-		return nil
+		return validateIngestResponseBody(body, batch.BatchID)
 	}
 
 	rejection := &UploadRejection{Status: response.StatusCode, Code: errorCode(body), Detail: strings.TrimSpace(string(body))}
@@ -224,4 +224,231 @@ func isLoopbackHost(host string) bool {
 	default:
 		return false
 	}
+}
+
+type archiveIngestResponse struct {
+	SchemaVersion string                         `json:"schema_version"`
+	BatchID       string                         `json:"batch_id"`
+	Replayed      bool                           `json:"replayed"`
+	Sessions      []archiveIngestResponseSession `json:"sessions"`
+}
+
+type archiveIngestResponseSession struct {
+	SessionID      string                      `json:"session_id"`
+	IncarnationSeq int                         `json:"incarnation_seq"`
+	Turns          []archiveIngestResponseTurn `json:"turns"`
+}
+
+type archiveIngestResponseTurn struct {
+	TurnID         string `json:"turn_id"`
+	IncarnationSeq int    `json:"incarnation_seq"`
+	TurnSeq        int    `json:"turn_seq"`
+	Replayed       bool   `json:"replayed"`
+}
+
+func validateIngestResponseBody(body []byte, expectedBatchID string) error {
+	if len(body) == 0 {
+		return fmt.Errorf("collector: empty ingest ack for batch %s", expectedBatchID)
+	}
+	if !utf8.Valid(body) {
+		return fmt.Errorf("collector: non-UTF-8 ingest ack for batch %s", expectedBatchID)
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	ack, err := decodeStrictIngestResponse(dec)
+	if err != nil {
+		return fmt.Errorf("collector: invalid ingest ack for batch %s: %w", expectedBatchID, err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("collector: trailing data in ingest ack for batch %s", expectedBatchID)
+	}
+	if ack.SchemaVersion != "symmetry.v2.archive_ingest_response" {
+		return fmt.Errorf("collector: unexpected ingest ack schema_version %q for batch %s", ack.SchemaVersion, expectedBatchID)
+	}
+	if !isLowerUUID(ack.BatchID) || ack.BatchID != expectedBatchID {
+		return fmt.Errorf("collector: ingest ack batch_id %q does not match sent batch %s", ack.BatchID, expectedBatchID)
+	}
+	for _, sess := range ack.Sessions {
+		if !isLowerUUID(sess.SessionID) || !isSafeWireSeq(sess.IncarnationSeq) {
+			return fmt.Errorf("collector: invalid session entry in ingest ack for batch %s", expectedBatchID)
+		}
+		for _, turn := range sess.Turns {
+			if !isLowerUUID(turn.TurnID) || !isSafeWireSeq(turn.IncarnationSeq) || !isSafeWireSeq(turn.TurnSeq) {
+				return fmt.Errorf("collector: invalid turn entry in ingest ack for batch %s", expectedBatchID)
+			}
+		}
+	}
+	return nil
+}
+
+func decodeStrictIngestResponse(dec *json.Decoder) (archiveIngestResponse, error) {
+	if err := expectDelim(dec, '{'); err != nil {
+		return archiveIngestResponse{}, err
+	}
+	var resp archiveIngestResponse
+	var seen [4]bool
+	for dec.More() {
+		key, err := readObjectKey(dec)
+		if err != nil {
+			return archiveIngestResponse{}, err
+		}
+		switch key {
+		case "schema_version":
+			if err := markSeen(&seen[0], key); err != nil {
+				return archiveIngestResponse{}, err
+			}
+			if resp.SchemaVersion, err = readStrictString(dec, key); err != nil {
+				return archiveIngestResponse{}, err
+			}
+		case "batch_id":
+			if err := markSeen(&seen[1], key); err != nil {
+				return archiveIngestResponse{}, err
+			}
+			if resp.BatchID, err = readStrictString(dec, key); err != nil {
+				return archiveIngestResponse{}, err
+			}
+		case "replayed":
+			if err := markSeen(&seen[2], key); err != nil {
+				return archiveIngestResponse{}, err
+			}
+			if resp.Replayed, err = readStrictBool(dec, key); err != nil {
+				return archiveIngestResponse{}, err
+			}
+		case "sessions":
+			if err := markSeen(&seen[3], key); err != nil {
+				return archiveIngestResponse{}, err
+			}
+			if resp.Sessions, err = decodeStrictIngestResponseSessions(dec); err != nil {
+				return archiveIngestResponse{}, err
+			}
+		default:
+			return archiveIngestResponse{}, fmt.Errorf("unknown field %q", key)
+		}
+	}
+	if err := expectDelim(dec, '}'); err != nil {
+		return archiveIngestResponse{}, err
+	}
+	if !seen[0] || !seen[1] || !seen[3] {
+		return archiveIngestResponse{}, errors.New("missing required ingest response field")
+	}
+	return resp, nil
+}
+
+func decodeStrictIngestResponseSessions(dec *json.Decoder) ([]archiveIngestResponseSession, error) {
+	if err := expectDelim(dec, '['); err != nil {
+		return nil, err
+	}
+	out := make([]archiveIngestResponseSession, 0)
+	for dec.More() {
+		if err := expectDelim(dec, '{'); err != nil {
+			return nil, err
+		}
+		var s archiveIngestResponseSession
+		var seen [3]bool
+		for dec.More() {
+			key, err := readObjectKey(dec)
+			if err != nil {
+				return nil, err
+			}
+			switch key {
+			case "session_id":
+				if err := markSeen(&seen[0], key); err != nil {
+					return nil, err
+				}
+				if s.SessionID, err = readStrictString(dec, key); err != nil {
+					return nil, err
+				}
+			case "incarnation_seq":
+				if err := markSeen(&seen[1], key); err != nil {
+					return nil, err
+				}
+				if s.IncarnationSeq, err = readStrictInt(dec, key); err != nil {
+					return nil, err
+				}
+			case "turns":
+				if err := markSeen(&seen[2], key); err != nil {
+					return nil, err
+				}
+				if s.Turns, err = decodeStrictIngestResponseTurns(dec); err != nil {
+					return nil, err
+				}
+			default:
+				return nil, fmt.Errorf("unknown session field %q", key)
+			}
+		}
+		if err := expectDelim(dec, '}'); err != nil {
+			return nil, err
+		}
+		if !seen[0] || !seen[1] || !seen[2] {
+			return nil, errors.New("missing required session field")
+		}
+		out = append(out, s)
+	}
+	if err := expectDelim(dec, ']'); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func decodeStrictIngestResponseTurns(dec *json.Decoder) ([]archiveIngestResponseTurn, error) {
+	if err := expectDelim(dec, '['); err != nil {
+		return nil, err
+	}
+	out := make([]archiveIngestResponseTurn, 0)
+	for dec.More() {
+		if err := expectDelim(dec, '{'); err != nil {
+			return nil, err
+		}
+		var t archiveIngestResponseTurn
+		var seen [4]bool
+		for dec.More() {
+			key, err := readObjectKey(dec)
+			if err != nil {
+				return nil, err
+			}
+			switch key {
+			case "turn_id":
+				if err := markSeen(&seen[0], key); err != nil {
+					return nil, err
+				}
+				if t.TurnID, err = readStrictString(dec, key); err != nil {
+					return nil, err
+				}
+			case "incarnation_seq":
+				if err := markSeen(&seen[1], key); err != nil {
+					return nil, err
+				}
+				if t.IncarnationSeq, err = readStrictInt(dec, key); err != nil {
+					return nil, err
+				}
+			case "turn_seq":
+				if err := markSeen(&seen[2], key); err != nil {
+					return nil, err
+				}
+				if t.TurnSeq, err = readStrictInt(dec, key); err != nil {
+					return nil, err
+				}
+			case "replayed":
+				if err := markSeen(&seen[3], key); err != nil {
+					return nil, err
+				}
+				if t.Replayed, err = readStrictBool(dec, key); err != nil {
+					return nil, err
+				}
+			default:
+				return nil, fmt.Errorf("unknown turn field %q", key)
+			}
+		}
+		if err := expectDelim(dec, '}'); err != nil {
+			return nil, err
+		}
+		if !seen[0] || !seen[1] || !seen[2] || !seen[3] {
+			return nil, errors.New("missing required turn field")
+		}
+		out = append(out, t)
+	}
+	if err := expectDelim(dec, ']'); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

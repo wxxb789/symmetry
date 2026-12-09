@@ -29,6 +29,7 @@ type daemonRuntime struct {
 	enrollment *state.Enrollment
 	token      string
 	boundary   *egress.Boundary
+	custody    *scrubCustody
 }
 
 func openRuntime(ctx context.Context) (*daemonRuntime, error) {
@@ -86,9 +87,18 @@ func openRuntimeAt(ctx context.Context, statePath string) (*daemonRuntime, error
 		_ = store.Close()
 		return nil, egress.ErrUnavailable
 	}
-	// The durable instance credential is itself a bearer secret; preload it so
-	// no later payload can echo it before a team credential is registered.
-	if err := boundary.Register([]string{token}); err != nil {
+	custody, err := openScrubCustody(loaded.StatePath, enrollment.Scope(), token)
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	// The durable instance credential is itself a bearer secret; preload it
+	// alongside any active/recent team credentials from the runtime scrub custody.
+	initialSecrets := []string{token}
+	if activeTeamSecrets, err := custody.ActiveValues(); err == nil {
+		initialSecrets = append(initialSecrets, activeTeamSecrets...)
+	}
+	if err := boundary.Register(initialSecrets); err != nil {
 		_ = store.Close()
 		return nil, err
 	}
@@ -108,6 +118,7 @@ func openRuntimeAt(ctx context.Context, statePath string) (*daemonRuntime, error
 		enrollment: enrollment,
 		token:      token,
 		boundary:   boundary,
+		custody:    custody,
 	}, nil
 }
 
@@ -119,6 +130,49 @@ func (r *daemonRuntime) close() error {
 }
 
 func (r *daemonRuntime) instanceID() string { return r.enrollment.InstanceID }
+
+// registerTeamSecret records a decrypted team_credential in both this runtime's
+// in-memory scrubbing boundary and the encrypted owner-only runtime scrub
+// custody so concurrent and separately invoked collector passes redact exact
+// occurrences of active/recently-rotated team credentials without persisting
+// plaintext secrets to SQLite or logs.
+func (r *daemonRuntime) registerTeamSecret(secretValue string) error {
+	if r == nil || r.boundary == nil {
+		return egress.ErrUnavailable
+	}
+	if secretValue == "" {
+		return errors.New("team secret value is empty")
+	}
+	if r.custody != nil {
+		if err := r.custody.Record([]string{secretValue}, teamScrubCustodyTTL); err != nil {
+			return fmt.Errorf("record team credential in scrub custody: %w", err)
+		}
+	}
+	return r.refreshScrubRegistry()
+}
+
+// refreshScrubRegistry reloads active and recently rotated team credential
+// exact-match values from runtime scrub custody into this runtime's boundary.
+func (r *daemonRuntime) refreshScrubRegistry() error {
+	if r == nil || r.boundary == nil {
+		return egress.ErrUnavailable
+	}
+	values := make([]string, 0, 8)
+	if r.token != "" {
+		values = append(values, r.token)
+	}
+	if r.custody != nil {
+		active, err := r.custody.ActiveValues()
+		if err != nil {
+			return err
+		}
+		values = append(values, active...)
+	}
+	if len(values) == 0 {
+		return nil
+	}
+	return r.boundary.Register(values)
+}
 
 // scrubStructured routes one complete HTTP transport envelope through the
 // mandatory schema-preserving boundary. A missing boundary is an error, never a

@@ -58,7 +58,7 @@ func TestHTTPUploaderPostsCompressedInstanceAuthenticatedBatch(t *testing.T) {
 			t.Errorf("unexpected body: %s", body)
 		}
 		w.Header().Set("content-type", "application/json")
-		_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","sessions":[]}`))
+		_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[]}`))
 	}))
 	defer server.Close()
 
@@ -164,4 +164,82 @@ func TestHTTPUploaderNetworkFailureIsTransient(t *testing.T) {
 	if strings.Contains(err.Error(), "sym_inst_test") {
 		t.Fatal("token leaked into error")
 	}
+}
+
+type errBodyTransport struct{}
+
+func (errBodyTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(errReader{}),
+	}, nil
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, errors.New("simulated body read failure") }
+
+func TestHTTPUploaderRejectsInvalid2xxAcks(t *testing.T) {
+	t.Run("empty_2xx_body_rejected", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server.Close()
+		uploader, err := NewHTTPUploader(HTTPUploaderOptions{BaseURL: server.URL, InstanceToken: "sym_inst_test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = uploader.Upload(context.Background(), encodedTestBatch(t, []byte(`{"x":1}`)))
+		if err == nil || !IsTransientUploadError(err) {
+			t.Fatalf("empty 2xx must fail transiently without settling outbox, got %v", err)
+		}
+	})
+
+	t.Run("mismatched_batch_id_rejected", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("content-type", "application/json")
+			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"22222222-2222-4222-8222-222222222222","sessions":[]}`))
+		}))
+		defer server.Close()
+		uploader, err := NewHTTPUploader(HTTPUploaderOptions{BaseURL: server.URL, InstanceToken: "sym_inst_test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = uploader.Upload(context.Background(), encodedTestBatch(t, []byte(`{"x":1}`)))
+		if err == nil || !strings.Contains(err.Error(), "does not match") {
+			t.Fatalf("mismatched batch_id must be rejected, got %v", err)
+		}
+	})
+
+	t.Run("missing_batch_id_rejected", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("content-type", "application/json")
+			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","sessions":[]}`))
+		}))
+		defer server.Close()
+		uploader, err := NewHTTPUploader(HTTPUploaderOptions{BaseURL: server.URL, InstanceToken: "sym_inst_test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = uploader.Upload(context.Background(), encodedTestBatch(t, []byte(`{"x":1}`)))
+		if err == nil {
+			t.Fatal("missing batch_id in 2xx ack must be rejected")
+		}
+	})
+
+	t.Run("read_error_on_2xx_rejected", func(t *testing.T) {
+		uploader, err := NewHTTPUploader(HTTPUploaderOptions{
+			BaseURL:       "http://127.0.0.1:4000",
+			InstanceToken: "sym_inst_test",
+			Client:        &http.Client{Transport: errBodyTransport{}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = uploader.Upload(context.Background(), encodedTestBatch(t, []byte(`{"x":1}`)))
+		if err == nil || !strings.Contains(err.Error(), "simulated body read failure") {
+			t.Fatalf("body read error must not settle outbox, got %v", err)
+		}
+	})
 }

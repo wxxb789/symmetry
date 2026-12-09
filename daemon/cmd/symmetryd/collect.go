@@ -17,6 +17,7 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/config"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
 	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
+	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
 const defaultCollectorRescan = 30 * time.Second
@@ -116,8 +117,30 @@ func runCollectLoop(ctx context.Context, runtime *daemonRuntime, opts collectorO
 		_ = store.Close()
 	}()
 
+	interval := opts.RescanInterval
+	if interval <= 0 {
+		interval = defaultCollectorRescan
+	}
+	var ticker *time.Ticker
+	var tickCh <-chan time.Time
+	if !opts.Once {
+		ticker = time.NewTicker(interval)
+		defer ticker.Stop()
+		tickCh = ticker.C
+	}
+
 	backoff := time.Second
 	for {
+		if err := runtime.refreshScrubRegistry(); err != nil {
+			fmt.Fprintf(out, "collector: scrub registry refresh failed: %v\n", err)
+			if opts.Once {
+				return err
+			}
+			if !sleepOrDone(ctx, backoff) {
+				return nil
+			}
+			continue
+		}
 		syncErr := engine.Sync(ctx)
 		if ctx.Err() != nil {
 			return nil
@@ -136,7 +159,16 @@ func runCollectLoop(ctx context.Context, runtime *daemonRuntime, opts collectorO
 		}
 		backoff = time.Second
 		if syncErr != nil {
-			fmt.Fprintf(out, "collector: %v\n", syncErr)
+			switch {
+			case errors.Is(syncErr, collector.ErrUploadUnauthorized):
+				fmt.Fprintf(out, "collector: auth failure (blocked pending re-auth/recovery): %v\n", syncErr)
+			case collector.IsTerminalReject(syncErr):
+				fmt.Fprintf(out, "collector: permanent batch rejection (blocked pending recovery): %v\n", syncErr)
+			case !collector.IsTransientUploadError(syncErr):
+				fmt.Fprintf(out, "collector: non-transient error: %v\n", syncErr)
+			default:
+				fmt.Fprintf(out, "collector: %v\n", syncErr)
+			}
 		}
 		if opts.Once {
 			return syncErr
@@ -149,7 +181,7 @@ func runCollectLoop(ctx context.Context, runtime *daemonRuntime, opts collectorO
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(opts.RescanInterval):
+		case <-tickCh:
 		case <-hint:
 		}
 	}
@@ -162,8 +194,20 @@ func buildCollector(ctx context.Context, runtime *daemonRuntime, opts collectorO
 	if len(opts.Repositories) == 0 {
 		return nil, nil, nil, errors.New("collect: at least one --repo or config repository is required")
 	}
+	if err := runtime.refreshScrubRegistry(); err != nil {
+		return nil, nil, nil, fmt.Errorf("collect: refresh scrub registry: %w", err)
+	}
 
-	authority, err := collector.NewEnrolledAuthority(opts.Repositories, opts.Managed)
+	managed := append([]collector.ManagedWorktree(nil), opts.Managed...)
+	if runtime.store != nil {
+		dynamicManaged, err := loadManagedWorktreesFromStore(ctx, runtime.store, opts.Repositories)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("collect: load managed launches: %w", err)
+		}
+		managed = mergeManagedWorktrees(managed, dynamicManaged)
+	}
+
+	authority, err := collector.NewEnrolledAuthority(opts.Repositories, managed)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -189,11 +233,17 @@ func buildCollector(ctx context.Context, runtime *daemonRuntime, opts collectorO
 
 	hints, hintErr := collector.NewHintWatcher(opts.Roots)
 
+	var receipts collector.SwitchReceiptStore
+	if runtime.store != nil {
+		receipts = stateSwitchReceiptStore{store: runtime.store}
+	}
+
 	engine, err := collector.NewEngine(collector.EngineOptions{
 		InstanceID:     runtime.enrollment.InstanceID,
 		Providers:      providers.All(),
 		Roots:          opts.Roots,
 		Authority:      authority,
+		SwitchReceipts: receipts,
 		Scrubber:       boundaryScrubber{runtime.boundary},
 		Uploader:       uploader,
 		Cursors:        store,
@@ -224,6 +274,109 @@ func hintChannel(hints *collector.HintWatcher) <-chan struct{} {
 		return nil
 	}
 	return hints.Hints()
+}
+
+type stateSwitchReceiptStore struct {
+	store *state.Store
+}
+
+func (s stateSwitchReceiptStore) LookupSwitchReceipt(ctx context.Context, switchID string) (collector.SwitchReceipt, bool, error) {
+	if s.store == nil {
+		return collector.SwitchReceipt{}, false, nil
+	}
+	rec, ok, err := s.store.LookupSwitchReceipt(ctx, switchID)
+	if err != nil || !ok || rec == nil {
+		return collector.SwitchReceipt{}, false, err
+	}
+	return collector.SwitchReceipt{
+		SwitchID:              rec.SwitchID,
+		SeededTargetSessionID: rec.SeededTargetSessionID,
+		MarkerSHA256:          rec.MarkerSHA256,
+		SourceSessionID:       rec.SourceSessionID,
+		SourceHarnessKind:     rec.SourceHarnessKind,
+		SourceIncarnationSeq:  rec.SourceIncarnationSeq,
+		TargetIncarnationSeq:  rec.TargetIncarnationSeq,
+		TargetUpToTurnSeq:     rec.TargetUpToTurnSeq,
+		EntryDigests:          append([]string(nil), rec.EntryDigests...),
+	}, true, nil
+}
+
+func loadManagedWorktreesFromStore(ctx context.Context, store *state.Store, repos []collector.Repository) ([]collector.ManagedWorktree, error) {
+	launches, err := store.ManagedLaunches(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]collector.ManagedWorktree, 0, len(launches))
+	for _, launch := range launches {
+		slug := strings.TrimSpace(launch.RepositorySlug)
+		if slug == "" {
+			matched, ok := collector.MatchEnrolledRepositorySlug(ctx, repos, launch.WorktreePath)
+			if !ok {
+				continue
+			}
+			slug = matched
+		} else if !hasRepositorySlug(repos, slug) {
+			continue
+		}
+		id := collector.PhysicalIdentity{
+			ToplevelID:  launch.ToplevelFSID,
+			GitDirID:    launch.GitDirFSID,
+			CommonDirID: launch.CommonDirFSID,
+		}
+		if !id.Complete() {
+			continue
+		}
+		// Skip stale/removed worktrees so an old finished launch cannot break
+		// authority startup for currently active launches.
+		if liveID, err := collector.CaptureWorktreeIdentity(ctx, launch.WorktreePath); err != nil || !id.Equal(liveID) {
+			continue
+		}
+		out = append(out, collector.ManagedWorktree{
+			RunID:           launch.RunID,
+			RepositorySlug:  slug,
+			Path:            launch.WorktreePath,
+			HarnessKind:     launch.HarnessKind,
+			NativeSessionID: launch.NativeSessionID,
+			Identity:        id,
+		})
+	}
+	return out, nil
+}
+
+func hasRepositorySlug(repos []collector.Repository, slug string) bool {
+	for _, r := range repos {
+		if strings.TrimSpace(r.Slug) == slug {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeManagedWorktrees(explicit, dynamic []collector.ManagedWorktree) []collector.ManagedWorktree {
+	type key struct {
+		harness string
+		session string
+		runID   string
+	}
+	seen := make(map[key]struct{}, len(explicit))
+	out := make([]collector.ManagedWorktree, 0, len(explicit)+len(dynamic))
+	for _, m := range explicit {
+		k := key{harness: m.HarnessKind, session: m.NativeSessionID, runID: m.RunID}
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, m)
+	}
+	for _, m := range dynamic {
+		k := key{harness: m.HarnessKind, session: m.NativeSessionID, runID: m.RunID}
+		if _, ok := seen[k]; ok {
+			continue
+		}
+		seen[k] = struct{}{}
+		out = append(out, m)
+	}
+	return out
 }
 
 type boundaryScrubber struct {
@@ -405,13 +558,27 @@ func sleepOrDone(ctx context.Context, duration time.Duration) bool {
 	}
 }
 
-func recoverCollectorOutbox(ctx context.Context, statePath string, out io.Writer) error {
-	if !collectorRequested() {
+type collectorRecoverFlags struct {
+	ConfigPath    string
+	CollectorPath string
+	Roots         string
+	Repos         []string
+}
+
+func (f collectorRecoverFlags) requested() bool {
+	return f.ConfigPath != "" || f.CollectorPath != "" || f.Roots != "" || len(f.Repos) > 0 || collectorRequested()
+}
+
+func recoverCollectorOutbox(ctx context.Context, statePath string, cfg collectorRecoverFlags, out io.Writer) error {
+	if !cfg.requested() {
 		return nil
 	}
-	opts, err := collectorOptionsFromSources(ctx, "", "", nil)
+	opts, err := collectorOptionsFromSources(ctx, cfg.ConfigPath, cfg.Roots, cfg.Repos)
 	if err != nil {
 		return err
+	}
+	if cfg.CollectorPath != "" {
+		opts.DatabasePath = cfg.CollectorPath
 	}
 	if opts.DatabasePath == "" {
 		opts.DatabasePath = filepath.Join(filepath.Dir(statePath), "collector.db")
@@ -431,16 +598,27 @@ func recoverCollectorOutbox(ctx context.Context, statePath string, out io.Writer
 	}
 	defer store.Close()
 
-	if err := engine.Flush(ctx); err != nil {
-		return err
-	}
-	checkpointed, err := store.Checkpoint(ctx)
-	if err != nil {
-		return err
-	}
-	if !checkpointed {
+	flushErr := engine.Flush(ctx)
+	remaining, listErr := store.ListOutbox(ctx)
+	checkpointed, cpErr := store.Checkpoint(ctx)
+	if cpErr == nil && !checkpointed {
 		fmt.Fprintln(out, "collector: WAL checkpoint deferred by active readers")
 	}
-	fmt.Fprintln(out, "collector: pending upload batches flushed")
-	return nil
+	if listErr == nil {
+		blocked := 0
+		for _, stage := range remaining {
+			if stage.Blocked != nil {
+				blocked++
+			}
+		}
+		switch {
+		case len(remaining) == 0 && flushErr == nil:
+			fmt.Fprintln(out, "collector: pending upload batches flushed (0 remaining)")
+		case blocked > 0:
+			fmt.Fprintf(out, "collector: %d pending outbox stage(s) remain (%d blocked)\n", len(remaining), blocked)
+		default:
+			fmt.Fprintf(out, "collector: %d pending outbox stage(s) retained/unresolved (live checkout proof missing or delivery incomplete)\n", len(remaining))
+		}
+	}
+	return errors.Join(flushErr, listErr, cpErr)
 }

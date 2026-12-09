@@ -39,6 +39,7 @@ type SwitchReceipt struct {
 	SeededTargetSessionID string
 	MarkerSHA256          string
 	SourceSessionID       string
+	SourceHarnessKind     string
 	SourceIncarnationSeq  int
 	TargetIncarnationSeq  int
 	TargetUpToTurnSeq     int
@@ -145,6 +146,7 @@ func VerifySwitchMarker(
 		SwitchID:             switchID,
 		ReceiptSHA256:        markerSHA,
 		SourceSessionID:      strings.TrimSpace(receipt.SourceSessionID),
+		SourceHarnessKind:    strings.TrimSpace(receipt.SourceHarnessKind),
 		SourceIncarnationSeq: receipt.SourceIncarnationSeq,
 		TargetSessionID:      targetSessionID,
 		TargetIncarnationSeq: targetInc,

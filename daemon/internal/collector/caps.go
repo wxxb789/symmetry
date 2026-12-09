@@ -34,6 +34,10 @@ const (
 	MaxBatchDecompressedBytes = 2 << 20
 	MaxBatchCompressedBytes   = 512 << 10
 	ToolOutputExcerptBytes    = 4 << 10
+	// MaxPGInt32 is the PostgreSQL 32-bit signed integer ceiling (2^31 - 1)
+	// enforced on incarnation_seq, turn_seq, seeded_from_incarnation_seq,
+	// seeded_up_to_turn_seq, and omitted_bytes.
+	MaxPGInt32 = 2147483647
 	// MaxSafeWireInteger is the JSON Schema / JS IEEE-754 safe integer ceiling (2^53 - 1).
 	MaxSafeWireInteger          = 9007199254740991
 	contentTruncationMarker     = "\n[TRUNCATED]\n"

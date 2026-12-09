@@ -55,6 +55,15 @@ type BatchWatermark struct {
 // revision that was reserved at admission. BaseCursor captures the cursor
 // committed before the stage was admitted so a partial-ACK revocation can
 // carry forward the already-acknowledged prefix cleanly.
+type OutboxBlock struct {
+	Kind      string `json:"kind"`
+	Status    int    `json:"status,omitempty"`
+	Code      string `json:"code,omitempty"`
+	BatchID   string `json:"batch_id,omitempty"`
+	Message   string `json:"message,omitempty"`
+	BlockedAt string `json:"blocked_at,omitempty"`
+}
+
 type OutboxStage struct {
 	SourceID            string           `json:"source_id"`
 	StageID             string           `json:"stage_id"`
@@ -68,6 +77,15 @@ type OutboxStage struct {
 	OversizedSingleLine bool             `json:"oversized_single_line,omitempty"`
 	RetiredContinuation json.RawMessage  `json:"retired_continuation,omitempty"`
 	HasRetiredCont      bool             `json:"has_retired_cont,omitempty"`
+	Blocked             *OutboxBlock     `json:"blocked,omitempty"`
+}
+
+// OutboxBlockStore optionally persists terminal non-retryable block state on a
+// pending OutboxStage so the collector stops busy-retrying permanent 4xx /
+// auth failures on every 30s tick until recovery or re-authentication clears it.
+type OutboxBlockStore interface {
+	MarkOutboxBlocked(ctx context.Context, sourceID, stageID string, block OutboxBlock) error
+	ClearOutboxBlock(ctx context.Context, sourceID string) error
 }
 
 // CursorStore is the single-writer durable cursor and outbox persistence
@@ -230,6 +248,40 @@ func (s *MemoryCursorStore) DiscardOutbox(_ context.Context, sourceID, stageID s
 	return nil
 }
 
+func (s *MemoryCursorStore) MarkOutboxBlocked(_ context.Context, sourceID, stageID string, block OutboxBlock) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stage, ok := s.outbox[sourceID]
+	if !ok || stage.StageID != stageID {
+		return ErrOutboxStageMismatch
+	}
+	copied := block
+	stage.Blocked = &copied
+	s.outbox[sourceID] = stage
+	return nil
+}
+
+func (s *MemoryCursorStore) ClearOutboxBlock(_ context.Context, sourceID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sourceID == "" {
+		for id, stage := range s.outbox {
+			if stage.Blocked != nil {
+				stage.Blocked = nil
+				s.outbox[id] = stage
+			}
+		}
+		return nil
+	}
+	stage, ok := s.outbox[sourceID]
+	if !ok {
+		return nil
+	}
+	stage.Blocked = nil
+	s.outbox[sourceID] = stage
+	return nil
+}
+
 func (s *MemoryCursorStore) revisionMatchesLocked(sourceID string, expectedRevision uint64) bool {
 	current, ok := s.cursors[sourceID]
 	if expectedRevision == 0 {
@@ -296,6 +348,10 @@ func cloneOutboxStage(stage OutboxStage) OutboxStage {
 	stage.Cursor = cloneCursor(stage.Cursor)
 	if len(stage.RetiredContinuation) > 0 {
 		stage.RetiredContinuation = append([]byte(nil), stage.RetiredContinuation...)
+	}
+	if stage.Blocked != nil {
+		copied := *stage.Blocked
+		stage.Blocked = &copied
 	}
 	return stage
 }

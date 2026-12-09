@@ -608,6 +608,33 @@ func (a *EnrolledAuthority) repository(slug string) (Repository, bool) {
 	return Repository{}, false
 }
 
+// MatchEnrolledRepositorySlug resolves which enrolled repository owns path by
+// probing its live Git worktree origin remote (and optional worktree root pin).
+func MatchEnrolledRepositorySlug(ctx context.Context, repos []Repository, path string) (string, bool) {
+	dir, ok := resolveExistingDir(path)
+	if !ok {
+		return "", false
+	}
+	probe, ok, err := probeGitWorktree(ctx, dir)
+	if err != nil || !ok {
+		return "", false
+	}
+	for _, repo := range repos {
+		remote := normalizeRemoteURL(repo.OriginURL)
+		if remote == "" || remote != probe.originRemote {
+			continue
+		}
+		if repo.WorktreeRoot != "" {
+			root, rootOK := resolveExistingDir(repo.WorktreeRoot)
+			if !rootOK || !sameDirectory(root, probe.toplevel) {
+				continue
+			}
+		}
+		return strings.TrimSpace(repo.Slug), true
+	}
+	return "", false
+}
+
 // VerifyUnpinnedRediscovery evaluates a rediscovered source's CWD when an
 // unpinned ad-hoc outbox stage is currently pending with missing live proof.
 // It returns:

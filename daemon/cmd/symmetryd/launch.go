@@ -229,6 +229,18 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 	// already exclusively fenced at `starting`, and the child process is now
 	// live so we MUST continue to wait and stop it cleanly.
 	_ = runtime.store.TransitionWorktreeLockLaunchState(ctx, identity.WorktreeID, *runID, *session, launchID, state.LaunchStateStarting, state.LaunchStateStarted)
+	if kind := inferLaunchHarnessKind(argv[0]); kind != "" {
+		_ = runtime.store.RecordManagedLaunch(ctx, state.ManagedLaunch{
+			RunID:           *runID,
+			HarnessKind:     kind,
+			NativeSessionID: *session,
+			WorktreePath:    identity.Toplevel,
+			ToplevelFSID:    identity.ToplevelFSID,
+			GitDirFSID:      identity.GitDirFSID,
+			CommonDirFSID:   identity.CommonDirFSID,
+			LaunchedAt:      utcNow(),
+		})
+	}
 	// finishStopped owns the whole post-start containment path: stop and prove
 	// the tree gone, persist the durable stop receipt, purge the disposable
 	// run-env directory, and release the writer claim. cause carries any earlier
@@ -349,10 +361,34 @@ func resolveRunCredential(
 	if err != nil {
 		return nil, err
 	}
-	if err := runtime.boundary.Register([]string{runtime.token, secret.ChildEnvValue()}); err != nil {
+	if err := runtime.registerTeamSecret(secret.ChildEnvValue()); err != nil {
 		return nil, err
 	}
 	return &secret, nil
+}
+
+func inferLaunchHarnessKind(command string) string {
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(command), filepath.Ext(command)))
+	switch base {
+	case "claude", "claude-code":
+		return "claude"
+	case "codex":
+		return "codex"
+	case "omp":
+		return "omp"
+	case "pi":
+		return "pi"
+	case "omo":
+		return "omo"
+	case "opencode":
+		return "opencode"
+	case "dsh":
+		return "dsh"
+	case "antigravity":
+		return "antigravity"
+	default:
+		return ""
+	}
 }
 
 func stopMechanism() string {
