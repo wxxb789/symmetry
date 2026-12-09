@@ -174,6 +174,10 @@ func TestReadOnlyGitEnvOverridesOptionalLocks(t *testing.T) {
 		"GIT_OPTIONAL_LOCKS=1",
 		"GIT_OPTIONAL_LOCKS=0",
 		"GIT_OPTIONAL_LOCKS=true",
+		"GIT_DIR=/elsewhere/.git",
+		"GIT_WORK_TREE=/elsewhere",
+		"GIT_INDEX_FILE=/elsewhere/index",
+		"git_common_dir=/elsewhere",
 		"HOME=/home/test",
 	}
 	environment := readOnlyGitEnv(base)
@@ -185,6 +189,10 @@ func TestReadOnlyGitEnvOverridesOptionalLocks(t *testing.T) {
 				t.Fatalf("entry = %q, want GIT_OPTIONAL_LOCKS=0", entry)
 			}
 		}
+		switch strings.ToUpper(environmentKey(entry)) {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR":
+			t.Fatalf("inherited repository override %q was not stripped", entry)
+		}
 	}
 	if count != 1 {
 		t.Fatalf("GIT_OPTIONAL_LOCKS entries = %d, want 1", count)
@@ -193,14 +201,14 @@ func TestReadOnlyGitEnvOverridesOptionalLocks(t *testing.T) {
 	if command.Dir != "." {
 		t.Fatalf("command.Dir = %q, want .", command.Dir)
 	}
-	found := false
-	for _, entry := range command.Env {
-		if entry == "GIT_OPTIONAL_LOCKS=0" {
-			found = true
+	joined := strings.Join(command.Args, "\x00")
+	for _, required := range []string{"--no-optional-locks", "core.fsmonitor=false", "diff.textconv=false"} {
+		if !strings.Contains(joined, required) {
+			t.Fatalf("git argv = %v, want %q", command.Args, required)
 		}
 	}
-	if !found {
-		t.Fatalf("newGitCommand env = %v, want GIT_OPTIONAL_LOCKS=0", command.Env)
+	if _, err := ReadOnlyGitStatus(context.Background(), ""); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("ReadOnlyGitStatus(empty dir) error = %v, want ErrInvalidArgument", err)
 	}
 }
 

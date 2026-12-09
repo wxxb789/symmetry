@@ -12,9 +12,10 @@ import (
 )
 
 const (
-	// MaxStructuredFieldBytes is the structured JSON field bound. Larger
-	// string fields are omitted wholesale because a truncated secret cannot
-	// be verified safely.
+	// MaxStructuredFieldBytes is the structured JSON field bound, measured per
+	// encoded field for every JSON type. A larger field is omitted wholesale
+	// because a truncated secret cannot be verified safely. The document root
+	// is treated as the transport envelope, so its members are the fields.
 	MaxStructuredFieldBytes = 16 * 1024
 	// MaxStreamCandidateBytes is the unresolved streaming candidate bound.
 	// A candidate that grows beyond this without a safe delimiter is withheld
@@ -51,6 +52,44 @@ type Registry struct {
 
 type credentialSet struct {
 	values [][]byte
+	starts [256][]int32
+}
+
+func newCredentialSet(values [][]byte) *credentialSet {
+	set := &credentialSet{values: values}
+	for index, value := range values {
+		set.starts[value[0]] = append(set.starts[value[0]], int32(index))
+	}
+	return set
+}
+
+// mergeCredentialSets unions two snapshots, longest value first, so a stream
+// keeps matching credentials an atomic registry replacement retired.
+func mergeCredentialSets(base, current *credentialSet) *credentialSet {
+	if base == nil {
+		return current
+	}
+	if current == nil {
+		return base
+	}
+	seen := make(map[string]struct{}, len(base.values)+len(current.values))
+	merged := make([][]byte, 0, len(base.values)+len(current.values))
+	for _, set := range []*credentialSet{base, current} {
+		for _, value := range set.values {
+			if _, ok := seen[string(value)]; ok {
+				continue
+			}
+			seen[string(value)] = struct{}{}
+			merged = append(merged, value)
+		}
+	}
+	slices.SortFunc(merged, func(a, b []byte) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
+		}
+		return bytes.Compare(a, b)
+	})
+	return newCredentialSet(merged)
 }
 
 // NewRegistry returns an empty credential registry.
@@ -79,7 +118,7 @@ func (r *Registry) Replace(values []string) error {
 		}
 		return bytes.Compare(a, b)
 	})
-	r.current.Store(&credentialSet{values: kept})
+	r.current.Store(newCredentialSet(kept))
 	return nil
 }
 

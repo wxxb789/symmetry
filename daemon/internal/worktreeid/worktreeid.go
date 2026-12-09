@@ -12,11 +12,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 var (
-	// ErrNotRepository reports that the path is not inside a usable Git worktree.
+	// ErrNotRepository reports that the path is not inside a usable Git
+	// worktree or that its worktree mapping is not stable.
 	ErrNotRepository = errors.New("worktreeid: path is not inside a git worktree")
 	// ErrFilesystemIdentityUnavailable reports that a stable host filesystem
 	// identity could not be established. Callers must reject attachment.
@@ -29,9 +31,26 @@ var (
 type Identity struct {
 	Toplevel     string
 	GitDir       string
+	CommonDir    string
 	ToplevelFSID string
 	GitDirFSID   string
 	WorktreeID   string
+}
+
+// repositoryOverrides are the inherited Git variables that redirect discovery
+// or index reads away from the requested checkout.
+var repositoryOverrides = []string{
+	"GIT_DIR",
+	"GIT_WORK_TREE",
+	"GIT_INDEX_FILE",
+	"GIT_COMMON_DIR",
+}
+
+// trustedGitConfig pins metadata reads to configuration that cannot spawn a
+// helper process or run a text-conversion filter.
+var trustedGitConfig = []string{
+	"-c", "core.fsmonitor=false",
+	"-c", "diff.textconv=false",
 }
 
 // DeriveWorktreeID hashes the exact filesystem identity pair.
@@ -40,8 +59,8 @@ func DeriveWorktreeID(gitDirFSID, toplevelFSID string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Resolve runs read-only Git discovery and resolves the host filesystem
-// identity of both the absolute git dir and the worktree top level. It never
+// Resolve runs one read-only, absolute Git discovery and resolves the host
+// filesystem identity of both the worktree top level and its git dir. It never
 // falls back to hashing path strings: an unstatable or synthetic filesystem
 // fails closed.
 func Resolve(ctx context.Context, dir string) (Identity, error) {
@@ -62,21 +81,24 @@ func Resolve(ctx context.Context, dir string) (Identity, error) {
 	if !info.IsDir() {
 		return Identity{}, fmt.Errorf("%w: %s is not a directory", ErrNotRepository, absolute)
 	}
-	gitDirRaw, err := revParse(ctx, absolute, "--absolute-git-dir")
+	discovered, err := discover(ctx, absolute)
 	if err != nil {
 		return Identity{}, err
 	}
-	toplevelRaw, err := revParse(ctx, absolute, "--show-toplevel")
+	gitDir, err := filepath.EvalSymlinks(discovered[1])
 	if err != nil {
-		return Identity{}, err
+		return Identity{}, fmt.Errorf("%w: resolve git dir %s: %v", ErrNotRepository, discovered[1], err)
 	}
-	gitDir, err := filepath.EvalSymlinks(gitDirRaw)
+	commonDir, err := filepath.EvalSymlinks(discovered[2])
 	if err != nil {
-		return Identity{}, fmt.Errorf("%w: resolve git dir %s: %v", ErrNotRepository, gitDirRaw, err)
+		return Identity{}, fmt.Errorf("%w: resolve common dir %s: %v", ErrNotRepository, discovered[2], err)
 	}
-	toplevel, err := filepath.EvalSymlinks(toplevelRaw)
+	if !withinDir(commonDir, gitDir) {
+		return Identity{}, fmt.Errorf("%w: git dir %s is outside common dir %s", ErrNotRepository, gitDir, commonDir)
+	}
+	toplevel, err := filepath.EvalSymlinks(discovered[0])
 	if err != nil {
-		return Identity{}, fmt.Errorf("%w: resolve top level %s: %v", ErrNotRepository, toplevelRaw, err)
+		return Identity{}, fmt.Errorf("%w: resolve top level %s: %v", ErrNotRepository, discovered[0], err)
 	}
 	gitDirFSID, err := filesystemIdentity(gitDir)
 	if err != nil {
@@ -89,6 +111,7 @@ func Resolve(ctx context.Context, dir string) (Identity, error) {
 	return Identity{
 		Toplevel:     toplevel,
 		GitDir:       gitDir,
+		CommonDir:    commonDir,
 		ToplevelFSID: toplevelFSID,
 		GitDirFSID:   gitDirFSID,
 		WorktreeID:   DeriveWorktreeID(gitDirFSID, toplevelFSID),
@@ -101,14 +124,17 @@ func ReadOnlyGitStatus(ctx context.Context, dir string) ([]byte, error) {
 	return runReadOnlyGit(ctx, dir, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
 }
 
-// ReadOnlyGitDiff returns the unstaged diff with GIT_OPTIONAL_LOCKS=0.
+// ReadOnlyGitDiff returns the unstaged diff with text conversion disabled.
 func ReadOnlyGitDiff(ctx context.Context, dir string) ([]byte, error) {
-	return runReadOnlyGit(ctx, dir, "diff", "--no-ext-diff", "--no-color")
+	return runReadOnlyGit(ctx, dir, "diff", "--no-ext-diff", "--no-textconv", "--no-color")
 }
 
 func runReadOnlyGit(ctx context.Context, dir, subcommand string, args ...string) ([]byte, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrInvalidArgument)
+	}
+	if strings.TrimSpace(dir) == "" {
+		return nil, fmt.Errorf("%w: empty directory", ErrInvalidArgument)
 	}
 	output, err := newGitCommand(ctx, dir, append([]string{subcommand}, args...)...).Output()
 	if err != nil {
@@ -117,8 +143,11 @@ func runReadOnlyGit(ctx context.Context, dir, subcommand string, args ...string)
 	return output, nil
 }
 
-func revParse(ctx context.Context, dir, flag string) (string, error) {
-	command := newGitCommand(ctx, dir, "rev-parse", flag)
+// discover runs the single absolute discovery that supplies the top level, git
+// dir, and common dir observed under one repository mapping.
+func discover(ctx context.Context, dir string) ([3]string, error) {
+	var discovered [3]string
+	command := newGitCommand(ctx, dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
 	output, err := command.Output()
 	if err != nil {
 		detail := err.Error()
@@ -126,28 +155,45 @@ func revParse(ctx context.Context, dir, flag string) (string, error) {
 		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
 			detail = strings.TrimSpace(string(exit.Stderr))
 		}
-		return "", fmt.Errorf("%w: %s: %s", ErrNotRepository, flag, detail)
+		return discovered, fmt.Errorf("%w: %s", ErrNotRepository, detail)
 	}
-	value := strings.TrimRight(string(output), "\r\n")
-	if value == "" || strings.ContainsAny(value, "\r\n") {
-		return "", fmt.Errorf("%w: %s returned an unusable path", ErrNotRepository, flag)
+	lines := strings.Split(strings.TrimRight(string(output), "\r\n"), "\n")
+	if len(lines) != len(discovered) {
+		return discovered, fmt.Errorf("%w: discovery returned %d paths, want %d", ErrNotRepository, len(lines), len(discovered))
 	}
-	return value, nil
+	for index, line := range lines {
+		value := strings.TrimRight(line, "\r")
+		if value == "" || strings.ContainsAny(value, "\r\n") || !filepath.IsAbs(value) {
+			return discovered, fmt.Errorf("%w: discovery path %q is not absolute", ErrNotRepository, value)
+		}
+		discovered[index] = value
+	}
+	return discovered, nil
+}
+
+func withinDir(root, target string) bool {
+	relative, err := filepath.Rel(root, target)
+	if err != nil || filepath.IsAbs(relative) {
+		return false
+	}
+	return relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 func newGitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	command := exec.CommandContext(ctx, "git", args...)
+	argv := append([]string{"--no-optional-locks"}, trustedGitConfig...)
+	command := exec.CommandContext(ctx, "git", append(argv, args...)...)
 	command.Dir = dir
 	command.Env = readOnlyGitEnv(os.Environ())
 	return command
 }
 
-// readOnlyGitEnv strips every inherited GIT_OPTIONAL_LOCKS entry and appends
-// exactly one zero value.
+// readOnlyGitEnv strips every inherited optional-lock and repository override
+// so metadata reads cannot be redirected away from the requested checkout.
 func readOnlyGitEnv(base []string) []string {
 	environment := make([]string, 0, len(base)+1)
 	for _, entry := range base {
-		if strings.EqualFold(environmentKey(entry), "GIT_OPTIONAL_LOCKS") {
+		key := strings.ToUpper(environmentKey(entry))
+		if key == "GIT_OPTIONAL_LOCKS" || slices.Contains(repositoryOverrides, key) {
 			continue
 		}
 		environment = append(environment, entry)

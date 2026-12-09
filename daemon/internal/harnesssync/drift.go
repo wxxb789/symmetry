@@ -1,8 +1,10 @@
 package harnesssync
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -35,16 +37,19 @@ func (report DriftReport) Clean() bool {
 // Drift compares persisted provenance and the on-disk projection against one
 // revision. It is read-only.
 func (engine *Engine) Drift(revision BundleRevision, state ManagedState) (DriftReport, error) {
-	if strings.TrimSpace(engine.ManagedRoot) == "" {
-		return DriftReport{}, errors.New("harnesssync: engine has no managed root")
-	}
-	if err := SealBundle(&revision); err != nil {
+	sealed, err := sealedRevision(revision)
+	if err != nil {
 		return DriftReport{}, err
 	}
+	root, err := engine.managedRoot()
+	if err != nil {
+		return DriftReport{}, err
+	}
+	defer root.Close()
 	report := DriftReport{
-		BundleRevisionID: revision.ID,
-		Revision:         revision.Revision,
-		ManifestSHA256:   revision.ManifestSHA256,
+		BundleRevisionID: sealed.ID,
+		Revision:         sealed.Revision,
+		ManifestSHA256:   sealed.ManifestSHA256,
 		Missing:          []string{},
 		Modified:         []string{},
 		Untracked:        []string{},
@@ -52,10 +57,10 @@ func (engine *Engine) Drift(revision BundleRevision, state ManagedState) (DriftR
 		MergeRequired:    []string{},
 		Provenance:       []ProvenanceEntry{},
 	}
-	desiredTargets := make(map[string]struct{}, len(revision.Artifacts))
-	for _, artifact := range sortedArtifacts(revision) {
+	desiredTargets := make(map[string]struct{}, len(sealed.Artifacts))
+	for _, artifact := range sortedArtifacts(sealed.Artifacts) {
 		desiredTargets[artifact.TargetPath] = struct{}{}
-		entry, installed := state.ProvenanceFor(artifact.ID)
+		entry, installed := state.ProvenanceFor(artifact.ID, artifact.TargetPath)
 		if installed {
 			report.Provenance = append(report.Provenance, entry)
 		}
@@ -63,60 +68,12 @@ func (engine *Engine) Drift(revision BundleRevision, state ManagedState) (DriftR
 			report.PendingApproval = append(report.PendingApproval, artifact.ID)
 			continue
 		}
-		if !installed || entry.TargetPath != artifact.TargetPath {
+		if !installed {
 			report.Missing = append(report.Missing, artifact.ID)
 			continue
 		}
-		targetAbsolute, isDirectory, err := artifactTarget(engine.ManagedRoot, artifact)
-		if err != nil {
+		if err := engine.driftArtifact(root, sealed, artifact, &report); err != nil {
 			return DriftReport{}, err
-		}
-		if artifact.MixedConfig {
-			current, _, err := readOptionalFile(targetAbsolute)
-			if err != nil {
-				return DriftReport{}, err
-			}
-			proposal, err := buildMergeProposal(revision, artifact, current, engine.now())
-			if err != nil {
-				return DriftReport{}, err
-			}
-			if proposal.UnifiedDiff != "" {
-				report.MergeRequired = append(report.MergeRequired, artifact.ID)
-			}
-			continue
-		}
-		if isDirectory {
-			info, err := os.Lstat(targetAbsolute)
-			if os.IsNotExist(err) {
-				report.Missing = append(report.Missing, artifact.ID)
-				continue
-			}
-			if err != nil {
-				return DriftReport{}, err
-			}
-			if !info.IsDir() {
-				report.Modified = append(report.Modified, artifact.ID)
-				continue
-			}
-			diskDigest, err := directoryContentDigest(targetAbsolute)
-			if err != nil {
-				return DriftReport{}, err
-			}
-			if diskDigest != expectedDirectoryDigest(artifact.Files) {
-				report.Modified = append(report.Modified, artifact.ID)
-			}
-			continue
-		}
-		content, exists, err := readOptionalFile(targetAbsolute)
-		if err != nil {
-			return DriftReport{}, err
-		}
-		if !exists {
-			report.Missing = append(report.Missing, artifact.ID)
-			continue
-		}
-		if sha256Hex(content) != sha256Hex(artifact.Files[0].Content) {
-			report.Modified = append(report.Modified, artifact.ID)
 		}
 	}
 	for target := range state.Entries {
@@ -128,12 +85,92 @@ func (engine *Engine) Drift(revision BundleRevision, state ManagedState) (DriftR
 	return report, nil
 }
 
+func (engine *Engine) driftArtifact(root *os.Root, revision BundleRevision, artifact Artifact, report *DriftReport) error {
+	if artifact.MixedConfig {
+		current, exists, err := readManagedFile(root, artifact.TargetPath)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			report.Missing = append(report.Missing, artifact.ID)
+			return nil
+		}
+		proposal, err := buildMergeProposal(revision, artifact, current, engine.now())
+		if errors.Is(err, ErrShapeConflict) {
+			report.MergeRequired = append(report.MergeRequired, artifact.ID)
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(current, proposal.merged) {
+			report.MergeRequired = append(report.MergeRequired, artifact.ID)
+		}
+		return nil
+	}
+	info, err := root.Lstat(artifact.TargetPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		report.Missing = append(report.Missing, artifact.ID)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if artifact.Kind == ArtifactSkill || len(artifact.Files) > 1 {
+		if !info.IsDir() {
+			report.Modified = append(report.Modified, artifact.ID)
+			return nil
+		}
+		diskDigest, err := directoryContentDigest(root, artifact.TargetPath)
+		if err != nil {
+			return err
+		}
+		if diskDigest != expectedDirectoryDigest(artifact.Files) {
+			report.Modified = append(report.Modified, artifact.ID)
+		}
+		return nil
+	}
+	content, exists, err := readManagedFile(root, artifact.TargetPath)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		report.Missing = append(report.Missing, artifact.ID)
+		return nil
+	}
+	if sha256Hex(content) != sha256Hex(artifact.Files[0].Content) || !modeEquivalent(artifact.Files[0].Mode, info.Mode()) {
+		report.Modified = append(report.Modified, artifact.ID)
+	}
+	return nil
+}
+
+func readManagedFile(root *os.Root, relative string) ([]byte, bool, error) {
+	info, err := root.Lstat(relative)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return nil, false, fmt.Errorf("%w: refusing symlink %s", ErrUnsafePath, relative)
+	}
+	if info.IsDir() {
+		return nil, false, fmt.Errorf("%w: %s is a directory", ErrUnsafePath, relative)
+	}
+	content, err := root.ReadFile(relative)
+	if err != nil {
+		return nil, false, err
+	}
+	return content, true, nil
+}
+
 // Explain renders the provenance answer for "why did this instance receive
 // artifact X?".
-func (state ManagedState) Explain(artifactID string) string {
-	entry, ok := state.ProvenanceFor(artifactID)
+func (state ManagedState) Explain(artifactID, targetPath string) string {
+	entry, ok := state.ProvenanceFor(artifactID, targetPath)
 	if !ok {
-		return fmt.Sprintf("no bundle provenance recorded for %s", artifactID)
+		return fmt.Sprintf("no bundle provenance recorded for %s", strings.TrimSpace(artifactID))
 	}
 	return entry.Summary()
 }

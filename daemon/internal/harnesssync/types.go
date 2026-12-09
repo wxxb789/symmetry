@@ -4,17 +4,31 @@
 package harnesssync
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
 	"io/fs"
+	"maps"
 	"path"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
+)
+
+const (
+	digestEncoding     = "harnesssync/artifact/v2"
+	manifestEncoding   = "harnesssync/manifest/v2"
+	contentEncoding    = "harnesssync/content/v2"
+	shebangSignature   = "#!"
+	provenanceFileName = ".symmetry-provenance.json"
+	bundleManifestsDir = "bundles"
 )
 
 // ArtifactKind is the bundle entry category.
@@ -76,33 +90,78 @@ type ExecutableApprovalRecord struct {
 }
 
 // Executable reports whether projecting the artifact can execute code under
-// the developer account.
+// the developer account, judged by the bytes and the effective target name the
+// coding CLI will consume rather than by the manifest label alone.
 func (artifact Artifact) Executable() bool {
-	if artifact.Kind == ArtifactMCPServer && strings.EqualFold(artifact.Transport, "stdio") {
+	if artifact.Kind == ArtifactMCPServer && !remoteOnlyMCPDefinition(artifact) {
+		return true
+	}
+	if executablePath(artifact.TargetPath) {
 		return true
 	}
 	for _, file := range artifact.Files {
 		if file.Mode.Perm()&0o111 != 0 {
 			return true
 		}
-		if executableExtension(path.Ext(strings.ToLower(file.Path))) {
+		if executablePath(file.Path) || bytes.HasPrefix(file.Content, []byte(shebangSignature)) {
 			return true
 		}
 	}
 	return false
 }
 
-func executableExtension(extension string) bool {
-	switch extension {
+func executablePath(name string) bool {
+	switch path.Ext(strings.ToLower(name)) {
 	case ".sh", ".ps1", ".py", ".js", ".ts", ".exe", ".bat", ".cmd":
 		return true
 	}
 	return false
 }
 
+func remoteOnlyMCPDefinition(artifact Artifact) bool {
+	switch strings.ToLower(artifact.Transport) {
+	case "http", "sse":
+	default:
+		return false
+	}
+	for _, file := range artifact.Files {
+		var document any
+		if err := json.Unmarshal(file.Content, &document); err != nil {
+			return false
+		}
+		if declaresLocalCommand(document) {
+			return false
+		}
+	}
+	return true
+}
+
+func declaresLocalCommand(node any) bool {
+	switch typed := node.(type) {
+	case map[string]any:
+		for key, child := range typed {
+			switch strings.ToLower(key) {
+			case "command", "args", "env":
+				return true
+			}
+			if declaresLocalCommand(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range typed {
+			if declaresLocalCommand(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // SealBundle validates the revision, computes every artifact digest, and
-// computes the content-addressed manifest. A supplied digest that differs is
-// an integrity error, never silently replaced.
+// computes the content-addressed manifest. It normalizes the struct it is
+// given, so callers that share a revision must seal a private copy. A supplied
+// digest that differs is an integrity error, never silently replaced.
 func SealBundle(revision *BundleRevision) error {
 	if revision == nil {
 		return errors.New("harnesssync: nil bundle revision")
@@ -129,11 +188,56 @@ func SealBundle(revision *BundleRevision) error {
 		}
 		artifact.ContentSHA256 = digest
 	}
+	if err := validateNamespace(revision.Artifacts); err != nil {
+		return err
+	}
 	manifest := manifestDigest(revision.Artifacts)
 	if revision.ManifestSHA256 != "" && !strings.EqualFold(revision.ManifestSHA256, manifest) {
 		return fmt.Errorf("harnesssync: manifest digest mismatch")
 	}
 	revision.ManifestSHA256 = manifest
+	return nil
+}
+
+func cloneRevision(revision BundleRevision) BundleRevision {
+	cloned := revision
+	cloned.Artifacts = make([]Artifact, len(revision.Artifacts))
+	for index, artifact := range revision.Artifacts {
+		cloned.Artifacts[index] = cloneArtifact(artifact)
+	}
+	return cloned
+}
+
+func cloneArtifact(artifact Artifact) Artifact {
+	cloned := artifact
+	cloned.Files = make([]ArtifactFile, len(artifact.Files))
+	for index, file := range artifact.Files {
+		cloned.Files[index] = ArtifactFile{Path: file.Path, Mode: file.Mode, Content: bytes.Clone(file.Content)}
+	}
+	cloned.ManagedKeys = slices.Clone(artifact.ManagedKeys)
+	cloned.CredentialReferences = maps.Clone(artifact.CredentialReferences)
+	return cloned
+}
+
+// validateNamespace rejects owned targets that collide, nest inside another
+// artifact's target, or alias each other under Windows case folding.
+func validateNamespace(artifacts []Artifact) error {
+	folded := make([]string, 0, len(artifacts))
+	owners := make(map[string]string, len(artifacts))
+	for _, artifact := range artifacts {
+		key := strings.ToLower(artifact.TargetPath)
+		if owner, exists := owners[key]; exists {
+			return fmt.Errorf("harnesssync: artifacts %q and %q share target %q", owner, artifact.ID, artifact.TargetPath)
+		}
+		owners[key] = artifact.ID
+		folded = append(folded, key)
+	}
+	sort.Strings(folded)
+	for index := 1; index < len(folded); index++ {
+		if strings.HasPrefix(folded[index], folded[index-1]+"/") {
+			return fmt.Errorf("harnesssync: target %q nests inside target %q", owners[folded[index]], owners[folded[index-1]])
+		}
+	}
 	return nil
 }
 
@@ -149,9 +253,11 @@ func validateArtifact(artifact *Artifact) error {
 			return fmt.Errorf("harnesssync: artifact %q scope: %w", artifact.ID, err)
 		}
 	}
-	if _, err := validateRelativePath(artifact.TargetPath); err != nil {
+	normalizedTarget, err := validateRelativePath(artifact.TargetPath)
+	if err != nil {
 		return fmt.Errorf("harnesssync: artifact %q target: %w", artifact.ID, err)
 	}
+	artifact.TargetPath = normalizedTarget
 	if len(artifact.Files) == 0 {
 		return fmt.Errorf("harnesssync: artifact %q carries no files", artifact.ID)
 	}
@@ -166,10 +272,11 @@ func validateArtifact(artifact *Artifact) error {
 		if strings.EqualFold(path.Base(normalized), provenanceFileName) {
 			return fmt.Errorf("harnesssync: artifact %q file %q uses the reserved receipt name", artifact.ID, file.Path)
 		}
-		if _, exists := seenFiles[normalized]; exists {
+		folded := strings.ToLower(normalized)
+		if _, exists := seenFiles[folded]; exists {
 			return fmt.Errorf("harnesssync: artifact %q has duplicate file %q", artifact.ID, normalized)
 		}
-		seenFiles[normalized] = struct{}{}
+		seenFiles[folded] = struct{}{}
 		file.Mode = file.Mode.Perm()
 		if file.Mode == 0 {
 			file.Mode = 0o644
@@ -183,10 +290,13 @@ func validateArtifact(artifact *Artifact) error {
 		default:
 			return fmt.Errorf("harnesssync: mcp artifact %q has unsupported transport %q", artifact.ID, artifact.Transport)
 		}
+		if transport != "stdio" && !remoteOnlyMCPDefinition(*artifact) {
+			return fmt.Errorf("harnesssync: mcp artifact %q declares %q but its definition runs a local command", artifact.ID, transport)
+		}
 	}
 	if artifact.MixedConfig {
-		if len(artifact.Files) != 1 {
-			return fmt.Errorf("harnesssync: mixed artifact %q must carry exactly one file", artifact.ID)
+		if len(artifact.Files) != 1 || artifact.Kind == ArtifactSkill {
+			return fmt.Errorf("harnesssync: mixed artifact %q must project exactly one file", artifact.ID)
 		}
 		if len(artifact.ManagedKeys) == 0 {
 			return fmt.Errorf("harnesssync: mixed artifact %q requires managed keys", artifact.ID)
@@ -217,49 +327,61 @@ func validateManagedKey(key string) error {
 	return nil
 }
 
+// artifactDigest encodes the artifact with a version tag and an explicit count
+// before every collection, so distinct manifest structures can never feed the
+// same field sequence into the digest.
 func artifactDigest(artifact Artifact) string {
 	digest := sha256.New()
-	writeField(digest, "harnesssync/artifact/v1")
+	writeField(digest, digestEncoding)
+	writeField(digest, "id")
 	writeField(digest, artifact.ID)
+	writeField(digest, "kind")
 	writeField(digest, string(artifact.Kind))
+	writeField(digest, "scope")
 	writeField(digest, artifact.Scope)
+	writeField(digest, "target")
 	writeField(digest, artifact.TargetPath)
+	writeField(digest, "transport")
 	writeField(digest, strings.ToLower(artifact.Transport))
+	writeField(digest, "mixed")
 	writeField(digest, boolField(artifact.MixedConfig))
 	keys := slices.Clone(artifact.ManagedKeys)
 	slices.Sort(keys)
-	for _, key := range keys {
-		writeField(digest, key)
-	}
-	credentialKeys := make([]string, 0, len(artifact.CredentialReferences))
-	for key := range artifact.CredentialReferences {
-		credentialKeys = append(credentialKeys, key)
-	}
-	slices.Sort(credentialKeys)
+	writeCollection(digest, "managed_keys", keys)
+	credentialKeys := slices.Sorted(maps.Keys(artifact.CredentialReferences))
+	credentials := make([]string, 0, 2*len(credentialKeys))
 	for _, key := range credentialKeys {
-		writeField(digest, key)
-		writeField(digest, artifact.CredentialReferences[key])
+		credentials = append(credentials, key, artifact.CredentialReferences[key])
 	}
+	writeCollection(digest, "credential_references", credentials)
 	files := slices.Clone(artifact.Files)
 	slices.SortFunc(files, func(a, b ArtifactFile) int { return strings.Compare(a.Path, b.Path) })
+	tuples := make([]string, 0, 3*len(files))
 	for _, file := range files {
-		writeField(digest, file.Path)
-		writeField(digest, fmt.Sprintf("%o", file.Mode.Perm()))
-		writeField(digest, sha256Hex(file.Content))
+		tuples = append(tuples, file.Path, fmt.Sprintf("%o", file.Mode.Perm()), sha256Hex(file.Content))
 	}
+	writeCollection(digest, "files", tuples)
 	return hex.EncodeToString(digest.Sum(nil))
 }
 
 func manifestDigest(artifacts []Artifact) string {
 	digest := sha256.New()
-	writeField(digest, "harnesssync/manifest/v1")
-	for _, artifact := range sortedArtifacts(BundleRevision{Artifacts: artifacts}) {
-		writeField(digest, artifact.ID)
-		writeField(digest, artifact.ContentSHA256)
-		writeField(digest, string(artifact.Kind))
-		writeField(digest, artifact.TargetPath)
+	writeField(digest, manifestEncoding)
+	sorted := sortedArtifacts(artifacts)
+	tuples := make([]string, 0, 4*len(sorted))
+	for _, artifact := range sorted {
+		tuples = append(tuples, artifact.ID, artifact.ContentSHA256, string(artifact.Kind), artifact.TargetPath)
 	}
+	writeCollection(digest, "artifacts", tuples)
 	return hex.EncodeToString(digest.Sum(nil))
+}
+
+func writeCollection(digest hash.Hash, tag string, values []string) {
+	writeField(digest, tag)
+	writeField(digest, strconv.Itoa(len(values)))
+	for _, value := range values {
+		writeField(digest, value)
+	}
 }
 
 func writeField(digest hash.Hash, value string) {
@@ -274,4 +396,10 @@ func boolField(value bool) string {
 		return "1"
 	}
 	return "0"
+}
+
+func sortedArtifacts(artifacts []Artifact) []Artifact {
+	sorted := slices.Clone(artifacts)
+	slices.SortFunc(sorted, func(a, b Artifact) int { return strings.Compare(a.ID, b.ID) })
+	return sorted
 }

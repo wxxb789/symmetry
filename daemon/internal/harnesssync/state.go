@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"slices"
 	"time"
 )
 
@@ -58,20 +57,15 @@ func (state ManagedState) Clone() ManagedState {
 	return cloned
 }
 
-// ProvenanceFor finds the installed provenance for one artifact id.
-func (state ManagedState) ProvenanceFor(artifactID string) (ProvenanceEntry, bool) {
-	targets := make([]string, 0, len(state.Entries))
-	for target := range state.Entries {
-		targets = append(targets, target)
+// ProvenanceFor finds the installed provenance of one artifact at its current
+// canonical target. Resolving by target keeps a moved artifact from being read
+// through a stale entry that only sorts earlier.
+func (state ManagedState) ProvenanceFor(artifactID, targetPath string) (ProvenanceEntry, bool) {
+	entry, ok := state.Entries[targetPath]
+	if !ok || entry.ArtifactID != artifactID {
+		return ProvenanceEntry{}, false
 	}
-	slices.Sort(targets)
-	for _, target := range targets {
-		entry := state.Entries[target]
-		if entry.ArtifactID == artifactID {
-			return entry, true
-		}
-	}
-	return ProvenanceEntry{}, false
+	return entry, true
 }
 
 func (state *ManagedState) ensure() {

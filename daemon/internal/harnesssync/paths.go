@@ -1,8 +1,12 @@
 package harnesssync
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -21,11 +25,35 @@ var (
 	// ErrBundleIntegrity reports staged or supplied content that does not
 	// match its manifest digest.
 	ErrBundleIntegrity = errors.New("harnesssync: bundle integrity failure")
+	// ErrApprovalRequired reports an executable artifact without a current
+	// exact approval.
+	ErrApprovalRequired = errors.New("harnesssync: executable approval required")
+	// ErrStalePlan reports a plan that no longer matches the sealed revision
+	// and the current on-disk state.
+	ErrStalePlan = errors.New("harnesssync: plan is stale")
+	// ErrShapeConflict reports a managed key whose ancestor is not an object,
+	// where replacing it would delete unmanaged settings.
+	ErrShapeConflict = errors.New("harnesssync: managed key shape conflict")
 )
+
+var reservedDeviceNames = map[string]struct{}{
+	"con": {}, "prn": {}, "aux": {}, "nul": {}, "conin$": {}, "conout$": {},
+	"com1": {}, "com2": {}, "com3": {}, "com4": {}, "com5": {}, "com6": {}, "com7": {}, "com8": {}, "com9": {},
+	"lpt1": {}, "lpt2": {}, "lpt3": {}, "lpt4": {}, "lpt5": {}, "lpt6": {}, "lpt7": {}, "lpt8": {}, "lpt9": {},
+}
+
+func reservedDeviceName(segment string) bool {
+	base := segment
+	if index := strings.IndexByte(base, '.'); index >= 0 {
+		base = base[:index]
+	}
+	_, reserved := reservedDeviceNames[strings.ToLower(strings.TrimSuffix(base, ":"))]
+	return reserved
+}
 
 // validateRelativePath normalizes a manifest path and rejects absolute paths,
 // dot segments, backslash traversal, drive letters, alternate data streams,
-// and empty segments.
+// Win32 device names, and empty segments.
 func validateRelativePath(raw string) (string, error) {
 	if raw == "" || strings.ContainsRune(raw, 0) {
 		return "", fmt.Errorf("%w: empty or NUL path", ErrUnsafePath)
@@ -46,6 +74,9 @@ func validateRelativePath(raw string) (string, error) {
 		}
 		if strings.HasSuffix(segment, " ") || strings.HasSuffix(segment, ".") {
 			return "", fmt.Errorf("%w: trailing space or dot in %q", ErrUnsafePath, raw)
+		}
+		if reservedDeviceName(segment) {
+			return "", fmt.Errorf("%w: reserved device name %q", ErrUnsafePath, raw)
 		}
 	}
 	if path.Clean(normalized) != normalized {
@@ -70,6 +101,9 @@ func validateSegment(raw string) error {
 	}
 	if raw == "." || raw == ".." || strings.HasSuffix(raw, ".") {
 		return errors.New("dot segment")
+	}
+	if reservedDeviceName(raw) {
+		return errors.New("reserved device name")
 	}
 	return nil
 }
@@ -147,10 +181,91 @@ func artifactTarget(root string, artifact Artifact) (string, bool, error) {
 	return target, isDirectory, err
 }
 
-func filePathWithin(root, relative string) (string, error) {
-	normalized, err := validateRelativePath(relative)
-	if err != nil {
-		return "", err
+// openRoot creates and opens one trusted root so every subsequent read and
+// mutation is confined to it.
+func openRoot(directory string, create bool) (*os.Root, error) {
+	if strings.TrimSpace(directory) == "" {
+		return nil, fmt.Errorf("%w: empty root directory", ErrUnsafePath)
 	}
-	return filepath.Join(root, filepath.FromSlash(normalized)), nil
+	absolute, err := filepath.Abs(directory)
+	if err != nil {
+		return nil, err
+	}
+	if create {
+		if err := os.MkdirAll(absolute, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	return os.OpenRoot(absolute)
+}
+
+// openSubRoot opens a subdirectory of one trusted root without following a
+// link that leaves it.
+func openSubRoot(root *os.Root, relative string, perm fs.FileMode) (*os.Root, error) {
+	if _, err := root.Lstat(relative); errors.Is(err, fs.ErrNotExist) {
+		if err := root.Mkdir(relative, perm); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	return root.OpenRoot(relative)
+}
+
+func newTempDir(root *os.Root, parent, prefix string) (string, error) {
+	for range 32 {
+		candidate := path.Join(parent, prefix+randomSuffix())
+		if err := root.Mkdir(candidate, 0o700); err == nil {
+			return candidate, nil
+		} else if !errors.Is(err, fs.ErrExist) {
+			return "", err
+		}
+	}
+	return "", errors.New("harnesssync: cannot allocate a temporary directory")
+}
+
+func randomSuffix() string {
+	var buffer [8]byte
+	if _, err := rand.Read(buffer[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(buffer[:])
+}
+
+// walkTree visits every entry below base in one trusted root, naming each entry
+// relative to base. Directories are read through the root, so a tree can never
+// be walked outside it.
+func walkTree(root *os.Root, base string, visit func(name string, info fs.FileInfo) error) error {
+	if err := walkTreeFrom(root, base, "", visit); err != nil {
+		return err
+	}
+	return nil
+}
+
+func walkTreeFrom(root *os.Root, base, prefix string, visit func(name string, info fs.FileInfo) error) error {
+	directory, err := root.Open(path.Join(base, prefix))
+	if err != nil {
+		return err
+	}
+	defer directory.Close()
+	entries, err := directory.ReadDir(-1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	for _, entry := range entries {
+		name := path.Join(prefix, entry.Name())
+		info, err := root.Lstat(path.Join(base, name))
+		if err != nil {
+			return err
+		}
+		if err := visit(name, info); err != nil {
+			return err
+		}
+		if info.IsDir() {
+			if err := walkTreeFrom(root, base, name, visit); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

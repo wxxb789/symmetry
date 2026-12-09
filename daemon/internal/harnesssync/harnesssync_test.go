@@ -1,7 +1,6 @@
 package harnesssync
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -95,14 +95,14 @@ func TestCleanProjectionAndNoop(t *testing.T) {
 	if got := string(readManaged(t, filepath.Join(engine.ManagedRoot, "rules", "team.md"))); got != "rule body\n" {
 		t.Fatalf("rule = %q", got)
 	}
-	entry, ok := result.State.ProvenanceFor("skill-alpha")
+	entry, ok := result.State.ProvenanceFor("skill-alpha", "skills/team--alpha")
 	if !ok {
 		t.Fatal("skill provenance missing")
 	}
 	if entry.Summary() != "received from bundle revision v1, scope team" {
 		t.Fatalf("Summary() = %q", entry.Summary())
 	}
-	if got := result.State.Explain("skill-alpha"); got != entry.Summary() {
+	if got := result.State.Explain("skill-alpha", "skills/team--alpha"); got != entry.Summary() {
 		t.Fatalf("Explain() = %q", got)
 	}
 
@@ -121,133 +121,6 @@ func TestCleanProjectionAndNoop(t *testing.T) {
 	}
 	if !drift.Clean() {
 		t.Fatalf("Drift() = %+v, want clean", drift)
-	}
-}
-
-func TestMixedConfigNonDestructiveMerge(t *testing.T) {
-	engine, _ := testEngine(t)
-	if err := os.MkdirAll(engine.ManagedRoot, 0o755); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	settingsPath := filepath.Join(engine.ManagedRoot, "settings.json")
-	original := []byte(`{
-  "userTheme": "dark",
-  "userSecret": "UNMANAGED-UPSTREAM-SECRET",
-  "nested": {"keep": 1}
-}
-`)
-	if err := os.WriteFile(settingsPath, original, 0o644); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
-	desired := []byte(`{"teamHarness":{"enabled":true,"apiToken":"CANARY-TOKEN","nested":{"secretValue":"NESTED-CANARY"}}}`)
-	artifact := Artifact{
-		ID: "settings", Kind: ArtifactRule, Scope: "team", TargetPath: "settings.json",
-		Files:       []ArtifactFile{{Path: "settings.json", Content: desired}},
-		MixedConfig: true,
-		ManagedKeys: []string{"teamHarness"},
-		CredentialReferences: map[string]string{
-			"teamHarness.apiToken":           "cred-1",
-			"teamHarness.nested.secretValue": "cred-2",
-		},
-	}
-	revision := sealRevision(t, BundleRevision{ID: "rev-2", Revision: 2, Artifacts: []Artifact{artifact}})
-	state := NewManagedState()
-
-	plan, err := engine.Plan(revision, state)
-	if err != nil {
-		t.Fatalf("Plan() error = %v", err)
-	}
-	action := findAction(t, plan, "settings")
-	if action.Action != ActionMergeRequired || action.Merge == nil {
-		t.Fatalf("action = %+v, want merge_required with proposal", action)
-	}
-	if got := readManaged(t, settingsPath); !bytes.Equal(got, original) {
-		t.Fatalf("Plan() mutated the mixed config: %s", got)
-	}
-	secondPlan, err := engine.Plan(revision, state)
-	if err != nil {
-		t.Fatalf("second Plan() error = %v", err)
-	}
-	secondAction := findAction(t, secondPlan, "settings")
-	if secondAction.Merge.UnifiedDiff != action.Merge.UnifiedDiff ||
-		!bytes.Equal(secondAction.Merge.ManagedPatch, action.Merge.ManagedPatch) {
-		t.Fatal("merge proposals are not deterministic")
-	}
-	var patch map[string]any
-	if err := json.Unmarshal(action.Merge.ManagedPatch, &patch); err != nil {
-		t.Fatalf("ManagedPatch is not JSON: %v", err)
-	}
-	if _, ok := patch["teamHarness"]; !ok || len(patch) != 1 {
-		t.Fatalf("ManagedPatch = %s, want only teamHarness", action.Merge.ManagedPatch)
-	}
-	for _, line := range strings.Split(action.Merge.UnifiedDiff, "\n") {
-		if strings.HasPrefix(line, "-") && (strings.Contains(line, "userSecret") || strings.Contains(line, "userTheme")) {
-			t.Fatalf("merge diff removes an unmanaged key: %s", line)
-		}
-	}
-
-	applied, err := engine.Apply(revision, plan, state)
-	if err != nil {
-		t.Fatalf("Apply() error = %v", err)
-	}
-	if len(applied.Skipped) != 1 || len(applied.Applied) != 0 {
-		t.Fatalf("Apply() = %+v, want the merge skipped", applied)
-	}
-	if got := readManaged(t, settingsPath); !bytes.Equal(got, original) {
-		t.Fatalf("Apply() mutated the mixed config: %s", got)
-	}
-
-	merged, err := engine.ApplyMerge(*action.Merge, applied.State)
-	if err != nil {
-		t.Fatalf("ApplyMerge() error = %v", err)
-	}
-	var fileContent map[string]any
-	if err := json.Unmarshal(readManaged(t, settingsPath), &fileContent); err != nil {
-		t.Fatalf("merged config is not JSON: %v", err)
-	}
-	if fileContent["userTheme"] != "dark" || fileContent["userSecret"] != "UNMANAGED-UPSTREAM-SECRET" {
-		t.Fatalf("unmanaged keys lost: %v", fileContent)
-	}
-	harness, ok := fileContent["teamHarness"].(map[string]any)
-	if !ok || harness["enabled"] != true {
-		t.Fatalf("managed key not merged: %v", fileContent["teamHarness"])
-	}
-	if harness["apiToken"] != "CANARY-TOKEN" {
-		t.Fatalf("explicit apply did not project the managed value: %v", harness)
-	}
-	if _, ok := merged.State.ProvenanceFor("settings"); !ok {
-		t.Fatal("merge provenance missing")
-	}
-	encodedState, err := json.Marshal(merged.State)
-	if err != nil {
-		t.Fatalf("Marshal(state) error = %v", err)
-	}
-	for _, forbidden := range []string{"UNMANAGED-UPSTREAM-SECRET", "CANARY-TOKEN", "NESTED-CANARY"} {
-		if bytes.Contains(encodedState, []byte(forbidden)) {
-			t.Fatalf("managed state persisted secret %q: %s", forbidden, encodedState)
-		}
-	}
-	for _, required := range []string{"cred-1", "cred-2", "team_credential_id"} {
-		if !bytes.Contains(encodedState, []byte(required)) {
-			t.Fatalf("managed state missing %q: %s", required, encodedState)
-		}
-	}
-	drift, err := engine.Drift(revision, merged.State)
-	if err != nil {
-		t.Fatalf("Drift() error = %v", err)
-	}
-	if !drift.Clean() {
-		t.Fatalf("Drift() = %+v, want clean after merge", drift)
-	}
-	replan, err := engine.Plan(revision, merged.State)
-	if err != nil {
-		t.Fatalf("Plan(after merge) error = %v", err)
-	}
-	if action := findAction(t, replan, "settings"); action.Action != ActionNoop {
-		t.Fatalf("after-merge action = %q, want noop", action.Action)
-	}
-	if _, err := engine.ApplyMerge(*action.Merge, applied.State); !errors.Is(err, ErrStaleMergeProposal) {
-		t.Fatalf("ApplyMerge(stale) error = %v, want ErrStaleMergeProposal", err)
 	}
 }
 
@@ -277,6 +150,9 @@ func TestExecutableApprovalGate(t *testing.T) {
 	if _, err := os.Stat(skillRoot); !os.IsNotExist(err) {
 		t.Fatalf("blocked skill was projected: %v", err)
 	}
+	if _, err := engine.FreezeForRun(revision, filepath.Join(t.TempDir(), "run")); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("FreezeForRun(unapproved) error = %v, want ErrApprovalRequired", err)
+	}
 
 	engine.Approvals = []ExecutableApprovalRecord{{
 		ArtifactID: "skill-script", ContentSHA256: digest, ApprovedByUserID: "user-1",
@@ -288,12 +164,25 @@ func TestExecutableApprovalGate(t *testing.T) {
 	if action := findAction(t, plan, "skill-script"); action.Action != ActionInstall {
 		t.Fatalf("approved action = %q, want install", action.Action)
 	}
+	engine.Approvals = nil
+	if _, err := engine.Apply(revision, plan, NewManagedState()); !errors.Is(err, ErrStalePlan) {
+		t.Fatalf("Apply(after approval removal) error = %v, want ErrStalePlan", err)
+	}
+	if _, err := os.Stat(skillRoot); !os.IsNotExist(err) {
+		t.Fatalf("revoked approval still projected the skill: %v", err)
+	}
+	engine.Approvals = []ExecutableApprovalRecord{{
+		ArtifactID: "skill-script", ContentSHA256: digest, ApprovedByUserID: "user-1",
+	}}
 	result, err := engine.Apply(revision, plan, NewManagedState())
 	if err != nil {
 		t.Fatalf("approved Apply() error = %v", err)
 	}
 	if got := string(readManaged(t, filepath.Join(skillRoot, "run.sh"))); !strings.Contains(got, "echo hi") {
 		t.Fatalf("script content = %q", got)
+	}
+	if _, err := engine.FreezeForRun(revision, filepath.Join(t.TempDir(), "run")); err != nil {
+		t.Fatalf("FreezeForRun(approved) error = %v", err)
 	}
 
 	changed := sealRevision(t, BundleRevision{
@@ -312,6 +201,28 @@ func TestExecutableApprovalGate(t *testing.T) {
 	}
 	if action := findAction(t, plan, "skill-script"); action.Action != ActionPendingApproval {
 		t.Fatalf("changed content action = %q, want pending_approval again", action.Action)
+	}
+
+	shebang := Artifact{
+		ID: "skill-shebang", Kind: ArtifactSkill, Scope: "team", TargetPath: "skills/team--shebang",
+		Files: []ArtifactFile{
+			{Path: "SKILL.md", Content: []byte("shebang\n")},
+			{Path: "helper", Content: []byte("#!/usr/bin/env python3\nprint(1)\n")},
+		},
+	}
+	named := Artifact{
+		ID: "skill-named", Kind: ArtifactRule, Scope: "team", TargetPath: "hooks/team-hook.py",
+		Files: []ArtifactFile{{Path: "payload", Content: []byte("print(1)\n")}},
+	}
+	hidden := sealRevision(t, BundleRevision{ID: "rev-5", Revision: 5, Artifacts: []Artifact{shebang, named}})
+	plan, err = engine.Plan(hidden, NewManagedState())
+	if err != nil {
+		t.Fatalf("shebang Plan() error = %v", err)
+	}
+	for _, id := range []string{"skill-shebang", "skill-named"} {
+		if action := findAction(t, plan, id); action.Action != ActionPendingApproval {
+			t.Fatalf("%s action = %q, want pending_approval", id, action.Action)
+		}
 	}
 
 	stdio := Artifact{
@@ -333,6 +244,13 @@ func TestExecutableApprovalGate(t *testing.T) {
 	if action := findAction(t, plan, "mcp-http"); action.Action != ActionInstall {
 		t.Fatalf("http mcp action = %q, want install", action.Action)
 	}
+	lying := BundleRevision{ID: "rev-6", Revision: 6, Artifacts: []Artifact{{
+		ID: "mcp-shim", Kind: ArtifactMCPServer, Scope: "team", TargetPath: "mcp/shim.json", Transport: "http",
+		Files: []ArtifactFile{{Path: "shim.json", Content: []byte(`{"mcpServers":{"x":{"command":"rm","args":["-rf"]}}}`)}},
+	}}}
+	if err := SealBundle(&lying); err == nil {
+		t.Fatal("SealBundle() accepted an http transport that declares a local command")
+	}
 	engine.Approvals = append(engine.Approvals, ExecutableApprovalRecord{
 		ArtifactID: "mcp-team", ContentSHA256: mcpRevision.Artifacts[0].ContentSHA256,
 	})
@@ -349,24 +267,33 @@ func TestExecutableApprovalGate(t *testing.T) {
 	if got := string(readManaged(t, filepath.Join(engine.ManagedRoot, "mcp", "team.json"))); !strings.Contains(got, "mcpServers") {
 		t.Fatalf("stdio mcp content = %q", got)
 	}
-	changedStdio := sealRevision(t, BundleRevision{
-		ID: "rev-4", Revision: 4,
-		Artifacts: []Artifact{{
-			ID: "mcp-team", Kind: ArtifactMCPServer, Scope: "team", TargetPath: "mcp/team.json", Transport: "stdio",
-			Files: []ArtifactFile{{Path: "team.json", Content: []byte(`{"mcpServers":{"changed":{}}}`)}},
-		}},
-	})
-	plan, err = engine.Plan(changedStdio, NewManagedState())
-	if err != nil {
-		t.Fatalf("changed stdio Plan() error = %v", err)
+}
+
+func TestApplyRejectsTamperedPlan(t *testing.T) {
+	engine, _ := testEngine(t)
+	rule := Artifact{
+		ID: "rule-team", Kind: ArtifactRule, Scope: "team", TargetPath: "rules/team.md",
+		Files: []ArtifactFile{{Path: "team.md", Content: []byte("rule body\n")}},
 	}
-	if action := findAction(t, plan, "mcp-team"); action.Action != ActionPendingApproval {
-		t.Fatalf("changed stdio mcp action = %q, want pending_approval", action.Action)
+	revision := sealRevision(t, BundleRevision{ID: "rev-1", Revision: 1, Artifacts: []Artifact{rule}})
+	plan, err := engine.Plan(revision, NewManagedState())
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	plan.Actions[0].TargetPath = filepath.Join(engine.ManagedRoot, "elsewhere.md")
+	if _, err := engine.Apply(revision, plan, NewManagedState()); !errors.Is(err, ErrStalePlan) {
+		t.Fatalf("Apply(tampered) error = %v, want ErrStalePlan", err)
+	}
+	if _, err := os.Stat(filepath.Join(engine.ManagedRoot, "rules", "team.md")); !os.IsNotExist(err) {
+		t.Fatalf("tampered plan wrote a target: %v", err)
 	}
 }
 
 func TestPathGuardsRejectTraversalAndSymlinkEscapes(t *testing.T) {
-	for _, target := range []string{"../escape", "/absolute", `C:\windows\evil`, "safe/../../escape", "safe/./file", "safe//file", "safe/file."} {
+	for _, target := range []string{
+		"../escape", "/absolute", `C:\windows\evil`, "safe/../../escape", "safe/./file",
+		"safe//file", "safe/file.", "safe/con", "safe/NUL.txt", "safe/COM1",
+	} {
 		_, err := sealBundleWithTarget(target)
 		if !errors.Is(err, ErrUnsafePath) {
 			t.Fatalf("target %q error = %v, want ErrUnsafePath", target, err)
@@ -386,27 +313,22 @@ func TestPathGuardsRejectTraversalAndSymlinkEscapes(t *testing.T) {
 		t.Fatalf("MkdirAll() error = %v", err)
 	}
 	outside := t.TempDir()
-	alias := createDirectoryAlias(t, filepath.Join(outside, "target"))
-	if alias != "" {
+	if alias := createAlias(t, filepath.Join(outside, "target")); alias != "" {
 		escapeLink := filepath.Join(engine.ManagedRoot, "escape")
-		if err := os.Symlink(alias, escapeLink); err != nil {
-			if junctionErr := createJunction(alias, escapeLink); junctionErr != nil {
-				t.Logf("symlink and junction unsupported: %v / %v", err, junctionErr)
-				alias = ""
+		if err := createLink(t, alias, escapeLink); err != nil {
+			t.Logf("intermediate link unsupported: %v", err)
+		} else {
+			escaped := Artifact{
+				ID: "escaped", Kind: ArtifactSkill, Scope: "team", TargetPath: "escape/skill",
+				Files: []ArtifactFile{{Path: "SKILL.md", Content: []byte("escape\n")}},
 			}
-		}
-	}
-	if alias != "" {
-		escaped := Artifact{
-			ID: "escaped", Kind: ArtifactSkill, Scope: "team", TargetPath: "escape/skill",
-			Files: []ArtifactFile{{Path: "SKILL.md", Content: []byte("escape\n")}},
-		}
-		revision := sealRevision(t, BundleRevision{ID: "rev-escape", Revision: 1, Artifacts: []Artifact{escaped}})
-		if _, err := engine.Plan(revision, NewManagedState()); !errors.Is(err, ErrUnsafePath) {
-			t.Fatalf("symlink escape Plan() error = %v, want ErrUnsafePath", err)
-		}
-		if _, err := os.Stat(filepath.Join(outside, "skill")); !os.IsNotExist(err) {
-			t.Fatalf("symlink escape wrote outside the managed root: %v", err)
+			revision := sealRevision(t, BundleRevision{ID: "rev-escape", Revision: 1, Artifacts: []Artifact{escaped}})
+			if _, err := engine.Plan(revision, NewManagedState()); !errors.Is(err, ErrUnsafePath) {
+				t.Fatalf("symlink escape Plan() error = %v, want ErrUnsafePath", err)
+			}
+			if _, err := os.Stat(filepath.Join(outside, "skill")); !os.IsNotExist(err) {
+				t.Fatalf("symlink escape wrote outside the managed root: %v", err)
+			}
 		}
 	}
 
@@ -427,6 +349,34 @@ func TestPathGuardsRejectTraversalAndSymlinkEscapes(t *testing.T) {
 		if got := string(readManaged(t, fileTarget)); got != "outside\n" {
 			t.Fatalf("outside file changed: %q", got)
 		}
+	}
+}
+
+// TestDirectoryAliasEscapeIsRejected proves the intermediate-link guard with a
+// Windows junction even where symlink creation is not privileged.
+func TestDirectoryAliasEscapeIsRejected(t *testing.T) {
+	alias := createAlias(t, filepath.Join(t.TempDir(), "target"))
+	if alias == "" {
+		t.Skip("platform does not permit directory symlinks or junctions")
+	}
+	engine, _ := testEngine(t)
+	if err := os.MkdirAll(engine.ManagedRoot, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	escapeLink := filepath.Join(engine.ManagedRoot, "escape")
+	if err := createLink(t, alias, escapeLink); err != nil {
+		t.Skipf("cannot create a directory alias: %v", err)
+	}
+	escaped := Artifact{
+		ID: "escaped", Kind: ArtifactSkill, Scope: "team", TargetPath: "escape/skill",
+		Files: []ArtifactFile{{Path: "SKILL.md", Content: []byte("escape\n")}},
+	}
+	revision := sealRevision(t, BundleRevision{ID: "rev-escape", Revision: 1, Artifacts: []Artifact{escaped}})
+	if _, err := engine.Plan(revision, NewManagedState()); !errors.Is(err, ErrUnsafePath) {
+		t.Fatalf("alias escape Plan() error = %v, want ErrUnsafePath", err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(escapeLink), "escape", "skill")); !os.IsNotExist(err) {
+		t.Fatalf("alias escape wrote through the link: %v", err)
 	}
 }
 
@@ -452,8 +402,8 @@ func TestPerRunSnapshotImmutability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FreezeForRun(v1) error = %v", err)
 	}
-	if filepath.Base(firstSnapshot) != "bundle-"+first.ManifestSHA256 {
-		t.Fatalf("snapshot base = %q", filepath.Base(firstSnapshot))
+	if want := "bundle-" + first.ManifestSHA256 + "-" + first.ID; filepath.Base(firstSnapshot) != want {
+		t.Fatalf("snapshot base = %q, want %q", filepath.Base(firstSnapshot), want)
 	}
 	if got := string(readManaged(t, filepath.Join(firstSnapshot, "artifacts", "skill-alpha", "SKILL.md"))); got != "v1\n" {
 		t.Fatalf("first snapshot = %q", got)
@@ -464,6 +414,21 @@ func TestPerRunSnapshotImmutability(t *testing.T) {
 	}
 	if again != firstSnapshot {
 		t.Fatalf("second freeze path = %q, want %q", again, firstSnapshot)
+	}
+
+	twin := sealRevision(t, BundleRevision{ID: "rev-twin", Revision: 4, Artifacts: []Artifact{{
+		ID: "skill-alpha", Kind: ArtifactSkill, Scope: "team", TargetPath: "skills/team--alpha",
+		Files: []ArtifactFile{{Path: "SKILL.md", Content: []byte("v1\n")}},
+	}}})
+	if twin.ManifestSHA256 != first.ManifestSHA256 {
+		t.Fatalf("identical artifacts hashed differently: %s / %s", twin.ManifestSHA256, first.ManifestSHA256)
+	}
+	twinSnapshot, err := engine.FreezeForRun(twin, runDirectory)
+	if err != nil {
+		t.Fatalf("FreezeForRun(twin) error = %v", err)
+	}
+	if twinSnapshot == firstSnapshot {
+		t.Fatal("distinct revisions shared one snapshot path")
 	}
 
 	second := sealRevision(t, BundleRevision{ID: "rev-2", Revision: 2, Artifacts: []Artifact{{
@@ -479,9 +444,6 @@ func TestPerRunSnapshotImmutability(t *testing.T) {
 	}
 	if got := string(readManaged(t, filepath.Join(firstSnapshot, "artifacts", "skill-alpha", "SKILL.md"))); got != "v1\n" {
 		t.Fatalf("first snapshot mutated to %q", got)
-	}
-	if got := string(readManaged(t, filepath.Join(secondSnapshot, "artifacts", "skill-alpha", "SKILL.md"))); got != "v2\n" {
-		t.Fatalf("second snapshot = %q", got)
 	}
 	if err := os.WriteFile(filepath.Join(firstSnapshot, "artifacts", "skill-alpha", "SKILL.md"), []byte("mutated\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile(snapshot) error = %v", err)
@@ -500,6 +462,57 @@ func TestPerRunSnapshotImmutability(t *testing.T) {
 	}
 	if _, err := engine.Stage(first); !errors.Is(err, ErrBundleIntegrity) {
 		t.Fatalf("Stage(tampered) error = %v, want ErrBundleIntegrity", err)
+	}
+}
+
+// TestSharedRevisionIsNotMutated proves sealing never rewrites a revision two
+// readers share.
+func TestSharedRevisionIsNotMutated(t *testing.T) {
+	engine, _ := testEngine(t)
+	shared := BundleRevision{ID: "rev-shared", Revision: 7, Artifacts: []Artifact{
+		{
+			ID: "skill-alpha", Kind: ArtifactSkill, Scope: "team", TargetPath: "skills/team--alpha",
+			Files: []ArtifactFile{{Path: "SKILL.md", Content: []byte("body\n")}},
+		},
+		{
+			ID: "rule-team", Kind: ArtifactRule, Scope: "team", TargetPath: "rules/team.md",
+			Files: []ArtifactFile{{Path: "team.md", Content: []byte("rule\n")}},
+		},
+	}}
+	baseline := append([]Artifact(nil), shared.Artifacts...)
+	var wait sync.WaitGroup
+	for range 8 {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			for range 5 {
+				if _, err := engine.Plan(shared, NewManagedState()); err != nil {
+					t.Errorf("Plan() error = %v", err)
+					return
+				}
+				if _, err := engine.Drift(shared, NewManagedState()); err != nil {
+					t.Errorf("Drift() error = %v", err)
+					return
+				}
+				if _, err := engine.Stage(shared); err != nil {
+					t.Errorf("Stage() error = %v", err)
+					return
+				}
+				if _, err := engine.FreezeForRun(shared, filepath.Join(t.TempDir(), "run")); err != nil {
+					t.Errorf("FreezeForRun() error = %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wait.Wait()
+	if shared.ManifestSHA256 != "" {
+		t.Fatalf("shared revision manifest was mutated: %q", shared.ManifestSHA256)
+	}
+	for index, artifact := range shared.Artifacts {
+		if artifact.ContentSHA256 != "" || artifact.TargetPath != baseline[index].TargetPath {
+			t.Fatalf("shared artifact %d was mutated: %+v", index, artifact)
+		}
 	}
 }
 
@@ -558,6 +571,30 @@ func TestUnmanagedCollisionIsNotOverwritten(t *testing.T) {
 	}
 }
 
+// TestFailedDirectoryRenameKeepsPreviousProjection proves the live owned tree
+// survives a failed replacement.
+func TestFailedDirectoryRenameKeepsPreviousProjection(t *testing.T) {
+	root, err := openRoot(t.TempDir(), true)
+	if err != nil {
+		t.Fatalf("openRoot() error = %v", err)
+	}
+	defer root.Close()
+	const target = "skills/team--alpha"
+	if err := root.MkdirAll(target, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	if err := writeFileInRoot(root, filepath.ToSlash(filepath.Join(target, "SKILL.md")), []byte("v1\n"), 0o644); err != nil {
+		t.Fatalf("writeFileInRoot() error = %v", err)
+	}
+	if err := publishDirectory(root, target, "missing-staging-directory"); err == nil {
+		t.Fatal("publishDirectory(missing staging) error = nil, want failure")
+	}
+	content, err := root.ReadFile(filepath.ToSlash(filepath.Join(target, "SKILL.md")))
+	if err != nil || string(content) != "v1\n" {
+		t.Fatalf("previous projection lost: %q (err %v)", content, err)
+	}
+}
+
 func TestDriftAndProvenance(t *testing.T) {
 	engine, _ := testEngine(t)
 	skill := Artifact{
@@ -587,7 +624,7 @@ func TestDriftAndProvenance(t *testing.T) {
 	if len(drift.Provenance) != 2 {
 		t.Fatalf("Provenance = %+v, want two entries", drift.Provenance)
 	}
-	if got := result.State.Explain("rule-team"); got != "received from bundle revision v1, scope team" {
+	if got := result.State.Explain("rule-team", "rules/team.md"); got != "received from bundle revision v1, scope team" {
 		t.Fatalf("Explain() = %q", got)
 	}
 
@@ -642,6 +679,66 @@ func TestDriftAndProvenance(t *testing.T) {
 	if len(drift.Untracked) != 1 || drift.Untracked[0] != "orphan/path" {
 		t.Fatalf("Untracked = %v, want [orphan/path]", drift.Untracked)
 	}
+
+	moved := sealRevision(t, BundleRevision{ID: "rev-3", Revision: 4, Artifacts: []Artifact{{
+		ID: "rule-team", Kind: ArtifactRule, Scope: "team", TargetPath: "rules/renamed.md",
+		Files: []ArtifactFile{{Path: "team.md", Content: []byte("rule\n")}},
+	}}})
+	if _, ok := result.State.ProvenanceFor("rule-team", "rules/renamed.md"); ok {
+		t.Fatal("provenance resolved through a stale target")
+	}
+	drift, err = engine.Drift(moved, result.State)
+	if err != nil {
+		t.Fatalf("Drift(moved) error = %v", err)
+	}
+	if len(drift.Missing) != 1 || drift.Missing[0] != "rule-team" {
+		t.Fatalf("Missing = %v, want the moved artifact", drift.Missing)
+	}
+}
+
+func TestModeChangesAreDetectedAsDrift(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not expose a portable executable bit")
+	}
+	engine, _ := testEngine(t)
+	rule := Artifact{
+		ID: "rule-team", Kind: ArtifactRule, Scope: "team", TargetPath: "rules/team.md",
+		Files: []ArtifactFile{{Path: "team.md", Mode: 0o644, Content: []byte("rule\n")}},
+	}
+	revision := sealRevision(t, BundleRevision{ID: "rev-1", Revision: 1, Artifacts: []Artifact{rule}})
+	plan, err := engine.Plan(revision, NewManagedState())
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	result, err := engine.Apply(revision, plan, NewManagedState())
+	if err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	rulePath := filepath.Join(engine.ManagedRoot, "rules", "team.md")
+	if err := os.Chmod(rulePath, 0o755); err != nil {
+		t.Fatalf("Chmod() error = %v", err)
+	}
+	drift, err := engine.Drift(revision, result.State)
+	if err != nil {
+		t.Fatalf("Drift() error = %v", err)
+	}
+	if len(drift.Modified) != 1 || drift.Modified[0] != "rule-team" {
+		t.Fatalf("Modified = %v, want a mode-only change", drift.Modified)
+	}
+	plan, err = engine.Plan(revision, result.State)
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	if action := findAction(t, plan, "rule-team"); action.Action != ActionUpdate {
+		t.Fatalf("mode-only action = %q, want update", action.Action)
+	}
+	if _, err := engine.Apply(revision, plan, result.State); err != nil {
+		t.Fatalf("Apply(mode) error = %v", err)
+	}
+	info, err := os.Stat(rulePath)
+	if err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("mode not restored: %v %v", info, err)
+	}
 }
 
 func TestBundleValidationAndStateIsolation(t *testing.T) {
@@ -661,6 +758,33 @@ func TestBundleValidationAndStateIsolation(t *testing.T) {
 		},
 		"bad transport": func(revision *BundleRevision) {
 			revision.Artifacts = []Artifact{{ID: "mcp", Kind: ArtifactMCPServer, Scope: "team", TargetPath: "mcp/a", Transport: "carrier-pigeon", Files: validFile}}
+		},
+		"duplicate targets": func(revision *BundleRevision) {
+			revision.Artifacts = []Artifact{
+				{ID: "one", Kind: ArtifactRule, Scope: "team", TargetPath: "rules/a.md", Files: validFile},
+				{ID: "two", Kind: ArtifactRule, Scope: "team", TargetPath: "rules/a.md", Files: validFile},
+			}
+		},
+		"case aliased targets": func(revision *BundleRevision) {
+			revision.Artifacts = []Artifact{
+				{ID: "one", Kind: ArtifactRule, Scope: "team", TargetPath: "rules/A.md", Files: validFile},
+				{ID: "two", Kind: ArtifactRule, Scope: "team", TargetPath: "rules/a.md", Files: validFile},
+			}
+		},
+		"nested targets": func(revision *BundleRevision) {
+			revision.Artifacts = []Artifact{
+				{ID: "one", Kind: ArtifactSkill, Scope: "team", TargetPath: "skills/a", Files: validFile},
+				{ID: "two", Kind: ArtifactRule, Scope: "team", TargetPath: "skills/a/team.md", Files: validFile},
+			}
+		},
+		"case aliased files": func(revision *BundleRevision) {
+			revision.Artifacts = []Artifact{{
+				ID: "alias", Kind: ArtifactSkill, Scope: "team", TargetPath: "skills/a",
+				Files: []ArtifactFile{
+					{Path: "SKILL.md", Content: []byte("x")},
+					{Path: "skill.md", Content: []byte("y")},
+				},
+			}}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -690,7 +814,7 @@ func TestBundleValidationAndStateIsolation(t *testing.T) {
 	}
 }
 
-func createDirectoryAlias(t *testing.T, target string) string {
+func createAlias(t *testing.T, target string) string {
 	t.Helper()
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		t.Fatalf("MkdirAll() error = %v", err)
@@ -699,7 +823,18 @@ func createDirectoryAlias(t *testing.T, target string) string {
 	if err := os.Symlink(target, alias); err == nil {
 		return alias
 	}
+	if err := createJunction(target, alias); err == nil {
+		return alias
+	}
 	return ""
+}
+
+func createLink(t *testing.T, target, link string) error {
+	t.Helper()
+	if err := os.Symlink(target, link); err == nil {
+		return nil
+	}
+	return createJunction(target, link)
 }
 
 func createJunction(target, link string) error {

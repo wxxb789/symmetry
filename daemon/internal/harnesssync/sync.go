@@ -1,12 +1,13 @@
 package harnesssync
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -74,7 +75,9 @@ type ApplyResult struct {
 	State   ManagedState
 }
 
-// Engine projects bundle revisions into one managed root.
+// Engine projects bundle revisions into one managed root. Every read and every
+// mutation runs relative to that root, and every activation path re-checks the
+// current exact approval of the sealed artifact it is about to project.
 type Engine struct {
 	ManagedRoot string
 	BundleRoot  string
@@ -98,15 +101,27 @@ func (engine *Engine) approved(artifact Artifact) bool {
 	return false
 }
 
+func (engine *Engine) managedRoot() (*os.Root, error) {
+	return openRoot(engine.ManagedRoot, true)
+}
+
 // Plan computes a read-only projection plan. Unsafe paths fail the whole plan;
-// unmanaged collisions and approval gates become explicit blocked actions.
+// unmanaged collisions, shape conflicts, and approval gates become explicit
+// blocked actions.
 func (engine *Engine) Plan(revision BundleRevision, state ManagedState) (SyncPlan, error) {
-	if strings.TrimSpace(engine.ManagedRoot) == "" {
-		return SyncPlan{}, errors.New("harnesssync: engine has no managed root")
-	}
-	if err := SealBundle(&revision); err != nil {
+	sealed, err := sealedRevision(revision)
+	if err != nil {
 		return SyncPlan{}, err
 	}
+	root, err := engine.managedRoot()
+	if err != nil {
+		return SyncPlan{}, err
+	}
+	defer root.Close()
+	return engine.planRevision(root, sealed, state)
+}
+
+func (engine *Engine) planRevision(root *os.Root, revision BundleRevision, state ManagedState) (SyncPlan, error) {
 	plan := SyncPlan{
 		RevisionID:     revision.ID,
 		Revision:       revision.Revision,
@@ -114,65 +129,70 @@ func (engine *Engine) Plan(revision BundleRevision, state ManagedState) (SyncPla
 		GeneratedAt:    engine.now(),
 		Actions:        make([]PlanAction, 0, len(revision.Artifacts)),
 	}
-	for _, artifact := range sortedArtifacts(revision) {
-		action := PlanAction{
-			ArtifactID:    artifact.ID,
-			Kind:          artifact.Kind,
-			Scope:         artifact.Scope,
-			ContentSHA256: artifact.ContentSHA256,
-		}
-		targetAbsolute, isDirectory, err := artifactTarget(engine.ManagedRoot, artifact)
+	for _, artifact := range sortedArtifacts(revision.Artifacts) {
+		action, err := engine.planArtifact(root, revision, artifact, state)
 		if err != nil {
 			return SyncPlan{}, err
 		}
-		action.TargetPath = targetAbsolute
-		if artifact.Executable() && !engine.approved(artifact) {
-			action.Action = ActionPendingApproval
-			action.Reason = "executable harness artifact requires an exact (artifact_id, content_sha256) approval"
-			plan.Actions = append(plan.Actions, action)
-			continue
-		}
-		if artifact.MixedConfig {
-			decided, planErr := engine.planMixedConfig(revision, artifact, targetAbsolute, action)
-			if planErr != nil {
-				return SyncPlan{}, planErr
-			}
-			plan.Actions = append(plan.Actions, decided)
-			continue
-		}
-		decided, err := engine.planOwnedArtifact(artifact, targetAbsolute, isDirectory, action, state)
-		if err != nil {
-			return SyncPlan{}, err
-		}
-		plan.Actions = append(plan.Actions, decided)
+		plan.Actions = append(plan.Actions, action)
 	}
 	return plan, nil
 }
 
-func (engine *Engine) planMixedConfig(revision BundleRevision, artifact Artifact, targetAbsolute string, action PlanAction) (PlanAction, error) {
-	info, err := os.Lstat(targetAbsolute)
-	exists := err == nil
-	if err != nil && !os.IsNotExist(err) {
+func (engine *Engine) planArtifact(root *os.Root, revision BundleRevision, artifact Artifact, state ManagedState) (PlanAction, error) {
+	action := PlanAction{
+		ArtifactID:    artifact.ID,
+		Kind:          artifact.Kind,
+		Scope:         artifact.Scope,
+		ContentSHA256: artifact.ContentSHA256,
+	}
+	targetAbsolute, isDirectory, err := artifactTarget(engine.ManagedRoot, artifact)
+	if err != nil {
 		return PlanAction{}, err
 	}
-	if exists && !info.Mode().IsRegular() {
-		action.Action = ActionConflict
-		action.Reason = "mixed config target is not a regular file"
+	action.TargetPath = targetAbsolute
+	if artifact.Executable() && !engine.approved(artifact) {
+		action.Action = ActionPendingApproval
+		action.Reason = "executable harness artifact requires an exact (artifact_id, content_sha256) approval"
 		return action, nil
+	}
+	if artifact.MixedConfig {
+		return engine.planMixedConfig(root, revision, artifact, action)
+	}
+	return engine.planOwnedArtifact(root, artifact, isDirectory, action, state, provenanceFor(revision, artifact, engine.now()))
+}
+
+func (engine *Engine) planMixedConfig(root *os.Root, revision BundleRevision, artifact Artifact, action PlanAction) (PlanAction, error) {
+	info, err := root.Lstat(artifact.TargetPath)
+	exists := err == nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return PlanAction{}, err
 	}
 	var current []byte
 	if exists {
-		current, err = os.ReadFile(targetAbsolute)
-		if err != nil {
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return PlanAction{}, fmt.Errorf("%w: target %s is a symlink", ErrUnsafePath, artifact.TargetPath)
+		}
+		if !info.Mode().IsRegular() {
+			action.Action = ActionConflict
+			action.Reason = "mixed config target is not a regular file"
+			return action, nil
+		}
+		if current, err = root.ReadFile(artifact.TargetPath); err != nil {
 			return PlanAction{}, err
 		}
 	}
 	proposal, err := buildMergeProposal(revision, artifact, current, engine.now())
+	if errors.Is(err, ErrShapeConflict) {
+		action.Action = ActionConflict
+		action.Reason = "managed key would replace an unmanaged user value"
+		return action, nil
+	}
 	if err != nil {
 		return PlanAction{}, err
 	}
 	action.Merge = &proposal
-	if proposal.UnifiedDiff == "" {
+	if bytes.Equal(current, proposal.merged) {
 		action.Action = ActionNoop
 		return action, nil
 	}
@@ -181,20 +201,20 @@ func (engine *Engine) planMixedConfig(revision BundleRevision, artifact Artifact
 	return action, nil
 }
 
-func (engine *Engine) planOwnedArtifact(artifact Artifact, targetAbsolute string, isDirectory bool, action PlanAction, state ManagedState) (PlanAction, error) {
-	info, err := os.Lstat(targetAbsolute)
-	if os.IsNotExist(err) {
+func (engine *Engine) planOwnedArtifact(root *os.Root, artifact Artifact, isDirectory bool, action PlanAction, state ManagedState, expected ProvenanceEntry) (PlanAction, error) {
+	info, err := root.Lstat(artifact.TargetPath)
+	if errors.Is(err, fs.ErrNotExist) {
 		action.Action = ActionInstall
 		return action, nil
 	}
 	if err != nil {
 		return PlanAction{}, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return PlanAction{}, fmt.Errorf("%w: target %s is a symlink", ErrUnsafePath, targetAbsolute)
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return PlanAction{}, fmt.Errorf("%w: target %s is a symlink", ErrUnsafePath, artifact.TargetPath)
 	}
 	if isDirectory {
-		return engine.planOwnedDirectory(artifact, targetAbsolute, info, action)
+		return engine.planOwnedDirectory(root, artifact, info, action, expected)
 	}
 	if info.IsDir() {
 		action.Action = ActionConflict
@@ -207,11 +227,11 @@ func (engine *Engine) planOwnedArtifact(artifact Artifact, targetAbsolute string
 		action.Reason = "unmanaged path collision"
 		return action, nil
 	}
-	content, err := os.ReadFile(targetAbsolute)
+	content, err := root.ReadFile(artifact.TargetPath)
 	if err != nil {
 		return PlanAction{}, err
 	}
-	if sha256Hex(content) == sha256Hex(artifact.Files[0].Content) {
+	if sha256Hex(content) == sha256Hex(artifact.Files[0].Content) && modeEquivalent(artifact.Files[0].Mode, info.Mode()) {
 		action.Action = ActionNoop
 		return action, nil
 	}
@@ -219,13 +239,13 @@ func (engine *Engine) planOwnedArtifact(artifact Artifact, targetAbsolute string
 	return action, nil
 }
 
-func (engine *Engine) planOwnedDirectory(artifact Artifact, targetAbsolute string, info fs.FileInfo, action PlanAction) (PlanAction, error) {
+func (engine *Engine) planOwnedDirectory(root *os.Root, artifact Artifact, info fs.FileInfo, action PlanAction, expected ProvenanceEntry) (PlanAction, error) {
 	if !info.IsDir() {
 		action.Action = ActionConflict
 		action.Reason = "unmanaged file occupies a managed directory path"
 		return action, nil
 	}
-	receipt, ok, err := readProvenanceReceipt(targetAbsolute)
+	receipt, ok, err := readProvenanceReceipt(root, artifact.TargetPath)
 	if err != nil {
 		return PlanAction{}, err
 	}
@@ -234,11 +254,13 @@ func (engine *Engine) planOwnedDirectory(artifact Artifact, targetAbsolute strin
 		action.Reason = "unmanaged path collision"
 		return action, nil
 	}
-	diskDigest, err := directoryContentDigest(targetAbsolute)
+	diskDigest, err := directoryContentDigest(root, artifact.TargetPath)
 	if err != nil {
 		return PlanAction{}, err
 	}
-	if diskDigest == expectedDirectoryDigest(artifact.Files) {
+	// A no-op still has to name the delivering revision, so a receipt left by
+	// an earlier revision is republished rather than treated as current.
+	if diskDigest == expectedDirectoryDigest(artifact.Files) && receiptMatches(receipt, expected) {
 		action.Action = ActionNoop
 		return action, nil
 	}
@@ -246,25 +268,50 @@ func (engine *Engine) planOwnedDirectory(artifact Artifact, targetAbsolute strin
 	return action, nil
 }
 
-// Apply writes only plan actions that passed the safety gates. Mixed config
-// actions are never written here; use ApplyMerge after user confirmation.
+// receiptMatches compares the identity a receipt must carry to name the
+// revision that delivered the current projection. Only the receive timestamp is
+// allowed to differ.
+func receiptMatches(receipt, expected ProvenanceEntry) bool {
+	return receipt.ArtifactID == expected.ArtifactID &&
+		receipt.Kind == expected.Kind &&
+		receipt.Scope == expected.Scope &&
+		receipt.BundleRevisionID == expected.BundleRevisionID &&
+		receipt.BundleRevision == expected.BundleRevision &&
+		receipt.ManifestSHA256 == expected.ManifestSHA256 &&
+		receipt.ContentSHA256 == expected.ContentSHA256 &&
+		receipt.TargetPath == expected.TargetPath
+}
+
+// Apply re-derives the plan from the sealed revision and the current on-disk
+// state, refuses any supplied plan that does not match it, and writes only
+// owned artifacts. Mixed-config bodies are never written here.
 func (engine *Engine) Apply(revision BundleRevision, plan SyncPlan, state ManagedState) (ApplyResult, error) {
-	if err := SealBundle(&revision); err != nil {
+	sealed, err := sealedRevision(revision)
+	if err != nil {
 		return ApplyResult{}, err
 	}
-	if plan.ManifestSHA256 != revision.ManifestSHA256 {
-		return ApplyResult{}, fmt.Errorf("%w: plan manifest %q does not match revision %q", ErrBundleIntegrity, plan.ManifestSHA256, revision.ManifestSHA256)
+	if plan.ManifestSHA256 != sealed.ManifestSHA256 {
+		return ApplyResult{}, fmt.Errorf("%w: plan manifest %q does not match revision %q", ErrBundleIntegrity, plan.ManifestSHA256, sealed.ManifestSHA256)
 	}
-	byID := make(map[string]Artifact, len(revision.Artifacts))
-	for _, artifact := range revision.Artifacts {
+	root, err := engine.managedRoot()
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	defer root.Close()
+	derived, err := engine.planRevision(root, sealed, state)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	if err := comparePlans(plan, derived); err != nil {
+		return ApplyResult{}, err
+	}
+	byID := make(map[string]Artifact, len(sealed.Artifacts))
+	for _, artifact := range sealed.Artifacts {
 		byID[artifact.ID] = artifact
 	}
 	result := ApplyResult{State: state.Clone()}
-	for _, action := range plan.Actions {
-		artifact, ok := byID[action.ArtifactID]
-		if !ok {
-			return ApplyResult{}, fmt.Errorf("harnesssync: plan action references unknown artifact %q", action.ArtifactID)
-		}
+	for _, action := range derived.Actions {
+		artifact := byID[action.ArtifactID]
 		applied := AppliedAction{
 			ArtifactID:    action.ArtifactID,
 			Action:        action.Action,
@@ -277,8 +324,7 @@ func (engine *Engine) Apply(revision BundleRevision, plan SyncPlan, state Manage
 			result.Skipped = append(result.Skipped, applied)
 			continue
 		case ActionNoop:
-			entry := provenanceFor(revision, artifact, engine.now())
-			result.State.setEntry(entry)
+			result.State.setEntry(provenanceFor(sealed, artifact, engine.now()))
 			if action.Merge != nil {
 				result.State.setManagedValues(action.Merge.TargetPath, action.Merge.ManagedValues)
 				result.State.setCredentialReferences(action.Merge.TargetPath, action.Merge.CredentialReferences)
@@ -286,22 +332,14 @@ func (engine *Engine) Apply(revision BundleRevision, plan SyncPlan, state Manage
 			result.Applied = append(result.Applied, applied)
 			continue
 		case ActionInstall, ActionUpdate:
-			targetAbsolute, isDirectory, err := artifactTarget(engine.ManagedRoot, artifact)
-			if err != nil {
+			if artifact.MixedConfig {
+				return ApplyResult{}, fmt.Errorf("harnesssync: artifact %q is a mixed config; use ApplyMerge", artifact.ID)
+			}
+			entry := provenanceFor(sealed, artifact, engine.now())
+			if err := engine.writeArtifact(root, artifact, entry); err != nil {
 				return ApplyResult{}, err
 			}
-			entry := provenanceFor(revision, artifact, engine.now())
-			if isDirectory {
-				if err := writeArtifactDirectory(artifact, targetAbsolute, entry); err != nil {
-					return ApplyResult{}, err
-				}
-			} else {
-				if err := writeArtifactFile(artifact, targetAbsolute, state); err != nil {
-					return ApplyResult{}, err
-				}
-			}
 			result.State.setEntry(entry)
-			applied.TargetPath = targetAbsolute
 			result.Applied = append(result.Applied, applied)
 			continue
 		default:
@@ -309,6 +347,45 @@ func (engine *Engine) Apply(revision BundleRevision, plan SyncPlan, state Manage
 		}
 	}
 	return result, nil
+}
+
+func (engine *Engine) writeArtifact(root *os.Root, artifact Artifact, entry ProvenanceEntry) error {
+	if artifact.Kind == ArtifactSkill || len(artifact.Files) > 1 {
+		return writeArtifactDirectory(root, artifact, entry)
+	}
+	info, err := root.Lstat(artifact.TargetPath)
+	if err == nil && info.IsDir() {
+		return ErrUnmanagedCollision
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return writeFileAtomically(root, artifact.TargetPath, artifact.Files[0].Content, artifact.Files[0].Mode)
+}
+
+func comparePlans(supplied, derived SyncPlan) error {
+	if supplied.ManifestSHA256 != derived.ManifestSHA256 || len(supplied.Actions) != len(derived.Actions) {
+		return ErrStalePlan
+	}
+	for index, action := range supplied.Actions {
+		current := derived.Actions[index]
+		if action.ArtifactID != current.ArtifactID ||
+			action.Action != current.Action ||
+			action.ContentSHA256 != current.ContentSHA256 ||
+			action.Kind != current.Kind ||
+			action.TargetPath != current.TargetPath {
+			return fmt.Errorf("%w: artifact %q", ErrStalePlan, action.ArtifactID)
+		}
+	}
+	return nil
+}
+
+func sealedRevision(revision BundleRevision) (BundleRevision, error) {
+	sealed := cloneRevision(revision)
+	if err := SealBundle(&sealed); err != nil {
+		return BundleRevision{}, err
+	}
+	return sealed, nil
 }
 
 func provenanceFor(revision BundleRevision, artifact Artifact, receivedAt time.Time) ProvenanceEntry {
@@ -325,122 +402,141 @@ func provenanceFor(revision BundleRevision, artifact Artifact, receivedAt time.T
 	}
 }
 
-func writeArtifactDirectory(artifact Artifact, target string, entry ProvenanceEntry) error {
-	info, err := os.Lstat(target)
-	exists := err == nil
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	if exists {
+func writeArtifactDirectory(root *os.Root, artifact Artifact, entry ProvenanceEntry) error {
+	if info, err := root.Lstat(artifact.TargetPath); err == nil {
 		if !info.IsDir() {
 			return ErrUnmanagedCollision
 		}
-		receipt, ok, err := readProvenanceReceipt(target)
+		receipt, ok, err := readProvenanceReceipt(root, artifact.TargetPath)
 		if err != nil {
 			return err
 		}
 		if !ok || receipt.ArtifactID != artifact.ID {
 			return ErrUnmanagedCollision
 		}
-	}
-	parent := filepath.Dir(target)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	temporary, err := os.MkdirTemp(parent, ".symmetry-stage-")
-	if err != nil {
-		return err
-	}
-	cleanup := temporary
-	defer func() {
-		if cleanup != "" {
-			_ = os.RemoveAll(cleanup)
-		}
-	}()
-	if err := writeArtifactFiles(temporary, artifact.Files); err != nil {
-		return err
-	}
-	receiptBytes, err := json.MarshalIndent(entry, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(temporary, provenanceFileName), append(receiptBytes, '\n'), 0o644); err != nil {
-		return err
-	}
-	if exists {
-		if err := os.RemoveAll(target); err != nil {
+	if parent := path.Dir(artifact.TargetPath); parent != "." {
+		if err := root.MkdirAll(parent, 0o755); err != nil {
 			return err
 		}
 	}
-	if err := os.Rename(temporary, target); err != nil {
-		return err
-	}
-	cleanup = ""
-	return nil
-}
-
-func writeArtifactFile(artifact Artifact, target string, state ManagedState) error {
-	info, err := os.Lstat(target)
-	exists := err == nil
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	if exists {
-		if info.IsDir() {
-			return ErrUnmanagedCollision
-		}
-		entry, ok := state.Entries[artifact.TargetPath]
-		if !ok || entry.ArtifactID != artifact.ID {
-			return ErrUnmanagedCollision
-		}
-	}
-	mode := artifact.Files[0].Mode.Perm()
-	if mode == 0 {
-		mode = 0o644
-	}
-	return writeFileAtomically(target, artifact.Files[0].Content, mode)
-}
-
-func writeFileAtomically(target string, content []byte, mode fs.FileMode) error {
-	parent := filepath.Dir(target)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return err
-	}
-	temporary, err := os.CreateTemp(parent, ".symmetry-*.tmp")
+	temporary, err := newTempDir(root, path.Dir(artifact.TargetPath), ".symmetry-stage-")
 	if err != nil {
 		return err
 	}
-	name := temporary.Name()
+	cleanup := true
 	defer func() {
-		_ = os.Remove(name)
+		if cleanup {
+			_ = root.RemoveAll(temporary)
+		}
 	}()
-	if _, err := temporary.Write(content); err != nil {
-		_ = temporary.Close()
+	if err := writeArtifactFiles(root, temporary, artifact.Files); err != nil {
 		return err
 	}
-	if err := temporary.Chmod(mode); err != nil {
-		_ = temporary.Close()
+	receipt, err := json.MarshalIndent(entry, "", "  ")
+	if err != nil {
 		return err
 	}
-	if err := temporary.Close(); err != nil {
+	if err := writeFileInRoot(root, path.Join(temporary, provenanceFileName), append(receipt, '\n'), 0o644); err != nil {
 		return err
 	}
-	return os.Rename(name, target)
+	if err := publishDirectory(root, artifact.TargetPath, temporary); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
-func readProvenanceReceipt(directory string) (ProvenanceEntry, bool, error) {
-	path := filepath.Join(directory, provenanceFileName)
-	info, err := os.Lstat(path)
-	if os.IsNotExist(err) {
+// publishDirectory keeps the previous owned tree until the replacement is in
+// place, so a failed rename never leaves the live projection missing.
+func publishDirectory(root *os.Root, target, temporary string) error {
+	trash := ""
+	if _, err := root.Lstat(target); err == nil {
+		trash = path.Join(path.Dir(target), ".symmetry-old-"+randomSuffix())
+		if err := root.Rename(target, trash); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := root.Rename(temporary, target); err != nil {
+		if trash != "" {
+			_ = root.Rename(trash, target)
+		}
+		return err
+	}
+	if trash != "" {
+		_ = root.RemoveAll(trash)
+	}
+	return nil
+}
+
+func writeArtifactFiles(root *os.Root, base string, files []ArtifactFile) error {
+	if err := root.MkdirAll(base, 0o700); err != nil {
+		return err
+	}
+	for _, file := range files {
+		destination := path.Join(base, file.Path)
+		if parent := path.Dir(destination); parent != base {
+			if err := root.MkdirAll(parent, 0o700); err != nil {
+				return err
+			}
+		}
+		if err := writeFileInRoot(root, destination, file.Content, file.Mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeFileInRoot(root *os.Root, destination string, content []byte, mode fs.FileMode) error {
+	file, err := root.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(content); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return root.Chmod(destination, mode)
+}
+
+func writeFileAtomically(root *os.Root, relative string, content []byte, mode fs.FileMode) error {
+	parent := path.Dir(relative)
+	if parent != "." {
+		if err := root.MkdirAll(parent, 0o755); err != nil {
+			return err
+		}
+	}
+	temporary := path.Join(parent, ".symmetry-"+randomSuffix()+".tmp")
+	if err := writeFileInRoot(root, temporary, content, mode); err != nil {
+		return err
+	}
+	if err := root.Rename(temporary, relative); err != nil {
+		_ = root.Remove(temporary)
+		return err
+	}
+	return nil
+}
+
+func readProvenanceReceipt(root *os.Root, directory string) (ProvenanceEntry, bool, error) {
+	relative := path.Join(directory, provenanceFileName)
+	info, err := root.Lstat(relative)
+	if errors.Is(err, fs.ErrNotExist) {
 		return ProvenanceEntry{}, false, nil
 	}
 	if err != nil {
 		return ProvenanceEntry{}, false, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
+	if info.Mode()&fs.ModeSymlink != 0 {
 		return ProvenanceEntry{}, false, fmt.Errorf("%w: provenance receipt is a symlink", ErrUnsafePath)
 	}
-	content, err := os.ReadFile(path)
+	content, err := root.ReadFile(relative)
 	if err != nil {
 		return ProvenanceEntry{}, false, err
 	}
@@ -454,40 +550,33 @@ func readProvenanceReceipt(directory string) (ProvenanceEntry, bool, error) {
 	return entry, true, nil
 }
 
-func directoryContentDigest(root string) (string, error) {
-	var relativePaths []string
-	err := filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+func directoryContentDigest(root *os.Root, directory string) (string, error) {
+	type entry struct {
+		name string
+		mode fs.FileMode
+	}
+	var entries []entry
+	err := walkTree(root, directory, func(name string, info fs.FileInfo) error {
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%w: managed directory contains symlink %s", ErrUnsafePath, name)
 		}
-		if entry.IsDir() {
+		if info.IsDir() || name == provenanceFileName {
 			return nil
 		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%w: managed directory contains symlink %s", ErrUnsafePath, current)
-		}
-		relative, err := filepath.Rel(root, current)
-		if err != nil {
-			return err
-		}
-		relative = filepath.ToSlash(relative)
-		if relative == provenanceFileName {
-			return nil
-		}
-		relativePaths = append(relativePaths, relative)
+		entries = append(entries, entry{name: name, mode: info.Mode()})
 		return nil
 	})
 	if err != nil {
 		return "", err
 	}
-	slices.Sort(relativePaths)
+	slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.name, b.name) })
 	digest := newContentDigest()
-	for _, relative := range relativePaths {
-		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relative)))
+	for _, item := range entries {
+		content, err := root.ReadFile(path.Join(directory, item.name))
 		if err != nil {
 			return "", err
 		}
-		digest.add(relative, content)
+		digest.add(item.name, item.mode, content)
 	}
 	return digest.finish(), nil
 }
@@ -497,28 +586,7 @@ func expectedDirectoryDigest(files []ArtifactFile) string {
 	slices.SortFunc(sorted, func(a, b ArtifactFile) int { return strings.Compare(a.Path, b.Path) })
 	digest := newContentDigest()
 	for _, file := range sorted {
-		digest.add(file.Path, file.Content)
+		digest.add(file.Path, file.Mode, file.Content)
 	}
 	return digest.finish()
-}
-
-func readOptionalFile(path string) ([]byte, bool, error) {
-	info, err := os.Lstat(path)
-	if os.IsNotExist(err) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, false, fmt.Errorf("%w: refusing symlink %s", ErrUnsafePath, path)
-	}
-	if info.IsDir() {
-		return nil, false, fmt.Errorf("%w: %s is a directory", ErrUnsafePath, path)
-	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		return nil, false, err
-	}
-	return content, true, nil
 }

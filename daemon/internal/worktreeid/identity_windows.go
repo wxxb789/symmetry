@@ -33,10 +33,13 @@ func filesystemIdentity(path string) (string, error) {
 	if err := windows.GetFileInformationByHandle(handle, &information); err != nil {
 		return "", err
 	}
-	if information.VolumeSerialNumber == 0 &&
-		information.FileIndexHigh == 0 &&
-		information.FileIndexLow == 0 {
-		return "", fmt.Errorf("zeroed volume serial and file index for %s", path)
+	// A volume serial alone is not an identity: without a file index every
+	// directory on that volume would collide.
+	if information.FileIndexHigh == 0 && information.FileIndexLow == 0 {
+		return "", fmt.Errorf("missing file index for %s", path)
+	}
+	if information.VolumeSerialNumber == 0 {
+		return "", fmt.Errorf("zeroed volume serial for %s", path)
 	}
 	return fmt.Sprintf(
 		"win:%08x:%08x:%08x",
