@@ -2,6 +2,7 @@ package providers
 
 import (
 	"encoding/json"
+	"maps"
 	"strings"
 	"time"
 
@@ -185,64 +186,130 @@ func codexResultEntryID(entryID, callID string) string {
 	return callID + ":result"
 }
 
-// codexPrefetchMeta preloads saved model and pending tool-call metadata BEFORE
-// scanning an oversized (>2 MiB) next record when a prior poll yielded on
-// metadata reconstruction budget (P2-R17e). Runs strictly inside the shared
-// pollBudget; never persists raw model/tool data in Continuation.
-func codexPrefetchMeta(
+// codexResolvePendingDep resolves ONE explicitly yielded metadata dependency
+// ("model", "meta", or "tool") on a fresh poll BEFORE scanning/verifying any
+// oversized record (P1-R18b, P2-R18d, P2-R18e). Returns the staged metadata
+// summary (never raw transcript text) so a subsequent poll can consume it with
+// zero metadata I/O if this poll must yield before the oversized record.
+func codexResolvePendingDep(
 	path, expectedFileID string,
-	peek codexContinuation,
+	dep *codexPendingDep,
+	tools *toolLedger,
 	budget *codexPollBudget,
-) {
-	wantPrefetch := peek.PrefetchMetaFirst ||
-		(peek.Messages != nil && peek.Messages.ClosedDrain != nil && peek.Messages.ClosedDrain.PrefetchMetaFirst)
-	if path == "" || !wantPrefetch {
-		return
+) *codexStagedMeta {
+	if path == "" || dep == nil || dep.Kind == "" || budget == nil {
+		return nil
 	}
-	// P2-R17e: Prefetch ONLY small metadata records (<= 64 KiB cap) so an
-	// oversized (>2 MiB) model record is never eagerly read (nor wastes 2 MiB
-	// trying and failing) before a small ClosedDrain scan, while small
-	// model/tool records load cleanly ahead of an oversized (>2 MiB)
-	// canonical/message!
-	if budget != nil {
-		// Cap prefetch read at 16 KiB so a >2 MiB model record never wastes
-		// significant budget during prefetch; it is read lazily when needed.
-		budget.prefetchMaxBytes = 16 << 10
-		defer func() { budget.prefetchMaxBytes = 0 }()
-	}
-	if peek.Messages != nil && peek.Messages.ClosedDrain != nil {
-		cd := peek.Messages.ClosedDrain
-		if cd.HasModelOffset && cd.ModelOffset >= 0 {
-			_, _ = reconstructCodexModelBudgeted(path, cd.ModelOffset, expectedFileID, budget)
+	switch dep.Kind {
+	case "model":
+		if dep.Offset < 0 {
+			return nil
 		}
-		if cd.FenceHasModel && cd.FenceModelOffset >= 0 {
-			_, _ = reconstructCodexModelBudgeted(path, cd.FenceModelOffset, expectedFileID, budget)
+		m, hitBud := reconstructCodexModelBudgeted(path, dep.Offset, expectedFileID, budget)
+		if hitBud {
+			return nil
 		}
-	} else if peek.HasModelOffset && peek.ModelOffset >= 0 {
-		_, _ = reconstructCodexModelBudgeted(path, peek.ModelOffset, expectedFileID, budget)
-	}
-	if peek.Tools != nil && len(peek.Tools.Pending) > 0 && budget != nil {
-		if budget.prefetchedTools == nil {
-			budget.prefetchedTools = make(map[string]toolCallInfo, len(peek.Tools.Pending))
+		if len(m) > codexStagedMaxString {
+			m = m[:codexStagedMaxString]
 		}
-		for _, k := range peek.Tools.Order {
-			refTool, ok := peek.Tools.Pending[k]
-			if !ok || refTool.Offset < 0 || refTool.RecordSHA256 == "" {
-				continue
+		return &codexStagedMeta{Kind: "model", Offset: dep.Offset, Model: m}
+	case "meta":
+		if dep.Offset < 0 {
+			return nil
+		}
+		line, err := readRecordAtBudgeted(path, dep.Offset, expectedFileID, budget)
+		if err != nil {
+			return nil
+		}
+		branch := ""
+		if obj, ok := decodeObject(line); ok && fieldString(obj, "type") == "session_meta" {
+			if git := nested(nested(obj, "payload"), "git"); git != nil {
+				branch = fieldString(git, "branch")
 			}
-			line, rerr := readRecordAtBudgeted(path, refTool.Offset, expectedFileID, budget)
-			if rerr != nil {
-				break
-			}
-			if lineSHA256(line) == refTool.RecordSHA256 {
-				if obj, okObj := decodeObject(line); okObj {
-					p := nested(obj, "payload")
-					cid := firstNonEmpty(fieldString(p, "call_id"), fieldString(p, "id"))
-					if recovered, okRec := reconstructCodexCall(line, cid); okRec && recovered.Class == refTool.Class {
-						recovered.Overflow = refTool.Overflow || recovered.Overflow
-						budget.prefetchedTools[k] = recovered
+		}
+		if len(branch) > codexStagedMaxString {
+			branch = branch[:codexStagedMaxString]
+		}
+		if budget.prefetchedMeta == nil {
+			budget.prefetchedMeta = make(map[int64]string, 2)
+		}
+		budget.prefetchedMeta[dep.Offset] = branch
+		return &codexStagedMeta{Kind: "meta", Offset: dep.Offset, GitBranch: branch}
+	case "tool":
+		if dep.Offset < 0 || dep.CallKey == "" || dep.RecordSHA256 == "" {
+			return nil
+		}
+		line, err := readRecordAtBudgeted(path, dep.Offset, expectedFileID, budget)
+		if err != nil {
+			return nil
+		}
+		info := toolCallInfo{Class: collector.ToolClassOther, Overflow: true}
+		if lineSHA256(line) == dep.RecordSHA256 {
+			if obj, okObj := decodeObject(line); okObj {
+				p := nested(obj, "payload")
+				cid := firstNonEmpty(fieldString(p, "call_id"), fieldString(p, "id"))
+				if recovered, okRec := reconstructCodexCall(line, cid); okRec {
+					if tools != nil {
+						if refTool, okRef := tools.Pending[dep.CallKey]; okRef {
+							if recovered.Class == refTool.Class {
+								recovered.Overflow = refTool.Overflow || recovered.Overflow
+								info = recovered
+							}
+						} else {
+							info = recovered
+						}
+					} else {
+						info = recovered
 					}
 				}
+			}
+		}
+		if budget.prefetchedTools == nil {
+			budget.prefetchedTools = make(map[string]toolCallInfo, 2)
+		}
+		budget.prefetchedTools[dep.CallKey] = info
+		return &codexStagedMeta{
+			Kind:         "tool",
+			Offset:       dep.Offset,
+			CallKey:      dep.CallKey,
+			RecordSHA256: dep.RecordSHA256,
+			ToolName:     info.Name,
+			ToolClass:    info.Class,
+			ToolTargets:  info.Targets,
+			ToolOverflow: info.Overflow,
+		}
+	}
+	return nil
+}
+
+// codexHydrateStagedMeta populates budget's in-memory metadata caches from a
+// previously staged single-dependency result (zero disk I/O so the fresh poll
+// keeps allowOversizedFirst() == true for the oversized record!).
+func codexHydrateStagedMeta(staged *codexStagedMeta, budget *codexPollBudget) {
+	if staged == nil || budget == nil {
+		return
+	}
+	switch staged.Kind {
+	case "model":
+		if budget.modelCache == nil {
+			budget.modelCache = make(map[int64]string, 4)
+		}
+		budget.modelCache[staged.Offset] = staged.Model
+	case "meta":
+		if budget.prefetchedMeta == nil {
+			budget.prefetchedMeta = make(map[int64]string, 2)
+		}
+		budget.prefetchedMeta[staged.Offset] = staged.GitBranch
+	case "tool":
+		if staged.CallKey != "" {
+			if budget.prefetchedTools == nil {
+				budget.prefetchedTools = make(map[string]toolCallInfo, 2)
+			}
+			budget.prefetchedTools[staged.CallKey] = toolCallInfo{
+				Name:     staged.ToolName,
+				Class:    staged.ToolClass,
+				Targets:  staged.ToolTargets,
+				Overflow: staged.ToolOverflow,
 			}
 		}
 	}
@@ -318,4 +385,236 @@ func codexEmitImmediatePair(
 		}
 	}
 	return true, false
+}
+
+func codexFinishClosedTurnDrain(
+	ref collector.SourceRef,
+	expectedFileID string,
+	drain *codexClosedTurnDrain,
+	fenceCoord codexCheckpointCoord,
+	messages *messageLedger,
+	session *collector.CollectedSession,
+	turnKey *string,
+	turnSeq *int,
+	ownSessionKey *string,
+	foreign *bool,
+	modelOffset *int64,
+	hasModelOffset *bool,
+	model *string,
+	lastTime *time.Time,
+	endTime time.Time,
+	drafts *[]collector.TurnDraft,
+	currentCont func() codexContinuation,
+	budget *codexPollBudget,
+) (codexCheckpointCoord, bool) {
+	closedTurnKey := *turnKey
+	var preCommitSessionSnap *collector.CollectedSession
+	if session != nil {
+		copied := *session
+		preCommitSessionSnap = &copied
+	}
+	if len(messages.PendingQueue) > 0 {
+		flushed := messages.popPending(closedTurnKey, true)
+		if flushCodexDeferred(
+			flushed, fenceCoord, closedTurnKey, messages, nil,
+			func(pf pendingFallbackEvent) string { return itoa(int(pf.Offset)) + ":" + pf.RecordSHA256 },
+			ref, expectedFileID, endTime, preCommitSessionSnap, currentCont, drafts, budget,
+		) {
+			return fenceCoord, true
+		}
+	}
+	if drain.HasMetaOffset && ref.Path != "" {
+		if codexApplySessionMetaAtOffset(ref.Path, expectedFileID, drain.MetaOffset, session, budget) {
+			return fenceCoord, true
+		}
+	}
+	if drain.OwnSessionKey != "" {
+		*ownSessionKey = drain.OwnSessionKey
+		*foreign = drain.Foreign
+	}
+	if drain.HasModelOffset {
+		*modelOffset = drain.ModelOffset
+		*hasModelOffset = true
+		*model = ""
+	}
+
+	commitOffset := drain.BoundaryEndOff
+	commitPrefix := drain.BoundaryEndPrefix
+	commitTail := drain.BoundaryEndTail
+	if commitOffset <= 0 {
+		commitOffset = drain.BoundaryOffset
+		commitPrefix = drain.BoundaryPrefix
+		commitTail = drain.BoundaryTail
+	}
+	boundaryCoord := codexCheckpointCoord{
+		offsetEnd: commitOffset,
+		prefixSHA: commitPrefix,
+		tailSHA:   commitTail,
+		probeMore: true,
+	}
+	if drain.BoundaryTurnKey != "" {
+		*turnKey = drain.BoundaryTurnKey
+		*turnSeq = drain.BoundaryTurnSeq
+	}
+	if drain.BoundaryHasModel {
+		*modelOffset = drain.BoundaryModelOff
+		*hasModelOffset = true
+		*model = ""
+	}
+	// P2-R12c: When the boundary record itself is untimestamped, inherit the
+	// latest nonzero timestamp observed on ANY consumed record in the turn
+	// (including unknown top-level records), never dropping it for the last
+	// emitted event's earlier timestamp.
+	if drain.BoundaryHasTime {
+		*lastTime = codexDecodeTime(drain.BoundaryTimeNano, true)
+	} else if drain.HasLastConsumedTS {
+		*lastTime = codexDecodeTime(drain.LastConsumedTimeNS, true)
+	} else {
+		*lastTime = endTime
+	}
+	messages.clearClosedDrain()
+	messages.clearResolution()
+	messages.clearB1Ack()
+	messages.clearReliedRange()
+	messages.OverflowFencedKey = ""
+	if messages.PublishedTurnKey == normalizeCodexTurnKey(closedTurnKey) {
+		clear(messages.PublishedEvents)
+		messages.PublishedTurnKey = ""
+	}
+	return boundaryCoord, false
+}
+
+// codexInitClosedDrain builds a codexClosedTurnDrain for [fenceCoord, hit),
+// using ONLY the single-pass discovery-bound content proof carried in hit
+// (NEVER re-hashing [FenceOffset, BoundaryEndOff) from disk, P2-R9e!),
+// restoring intact B1Ack progress AND its immutable PreFenceProofs snapshot
+// when available (P1-R9b, P1-R12a), and encoding zero timestamps safely without
+// UnixNano() wrap (P2-R10f).
+func codexInitClosedDrain(
+	ref collector.SourceRef,
+	expectedFileID string,
+	fenceCoord codexCheckpointCoord,
+	hit codexBoundaryHit,
+	turnKey string,
+	lastTime time.Time,
+	modelOffset int64,
+	hasModelOffset bool,
+	foreign bool,
+	ownSessionKey string,
+	messages *messageLedger,
+	budget *codexPollBudget,
+	skipRangeVerify bool,
+) (drain *codexClosedTurnDrain, ok bool, hitBudget bool) {
+	var rangeEnds []int64
+	var rangeSHAs []string
+	if ref.Path != "" {
+		if len(hit.rangeChunkEnds) == 0 || len(hit.rangeChunkEnds) != len(hit.rangeChunkSHAs) ||
+			hit.rangeChunkEnds[len(hit.rangeChunkEnds)-1] != hit.endOffset {
+			return nil, false, false
+		}
+		if !skipRangeVerify {
+			okVer, verHitBud := codexVerifyRangeChunksBoundedMode(ref.Path, expectedFileID, fenceCoord.offsetEnd, hit.rangeChunkEnds, hit.rangeChunkSHAs, budget, true)
+			if verHitBud {
+				return nil, false, true
+			}
+			if !okVer {
+				return nil, false, false
+			}
+		}
+		rangeEnds = append([]int64(nil), hit.rangeChunkEnds...)
+		rangeSHAs = append([]string(nil), hit.rangeChunkSHAs...)
+	}
+	fenceTimeNS, fenceHasTime := codexEncodeTime(lastTime)
+	b1SubOff := fenceCoord.offsetEnd
+	b1SubPre := fenceCoord.prefixSHA
+	b1SubTail := fenceCoord.tailSHA
+	b1TimeNS, b1HasTime := fenceTimeNS, fenceHasTime
+	b1ModelOff, b1HasModel := modelOffset, hasModelOffset
+	b1Foreign, b1OwnKey := foreign, ownSessionKey
+	b1MetaOff, b1HasMeta := int64(0), false
+	b1CanonOff, b1CanonPre, b1CanonTail := int64(0), "", ""
+	var b1CanonEnds []int64
+	var b1CanonSHAs []string
+	b1CanonAcked := false
+	preFenceProofs := messages.snapshotPreFenceProofs(turnKey)
+
+	if ack := messages.B1Ack; ack != nil &&
+		ack.TurnKey == turnKey &&
+		ack.FenceOffset == fenceCoord.offsetEnd &&
+		ack.CanonDrainOffset > fenceCoord.offsetEnd &&
+		ack.CanonDrainOffset <= hit.startOffset &&
+		(expectedFileID == "" || ack.FileID == "" || ack.FileID == expectedFileID) {
+		okAck, hitBud := true, false
+		if !skipRangeVerify {
+			okAck, hitBud = codexVerifyRangeChunksBoundedMode(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs, budget, true)
+		}
+		if hitBud {
+			return nil, false, true
+		}
+		if okAck && !hitBud {
+			b1SubOff = ack.CanonDrainOffset
+			b1SubPre = ack.CanonPrefixSHA
+			b1SubTail = ack.CanonTailSHA
+			b1TimeNS, b1HasTime = ack.LastTimeNano, ack.HasLastTime
+			b1ModelOff, b1HasModel = ack.ModelOffset, ack.HasModelOffset
+			b1Foreign, b1OwnKey = ack.Foreign, ack.OwnSessionKey
+			b1MetaOff, b1HasMeta = ack.MetaOffset, ack.HasMetaOffset
+			b1CanonOff, b1CanonPre, b1CanonTail = ack.CanonDrainOffset, ack.CanonPrefixSHA, ack.CanonTailSHA
+			b1CanonEnds = append([]int64(nil), ack.ChunkEnds...)
+			b1CanonSHAs = append([]string(nil), ack.ChunkSHAs...)
+			b1CanonAcked = true
+			if ack.PreFenceProofs != nil {
+				preFenceProofs = maps.Clone(ack.PreFenceProofs)
+			}
+		}
+	}
+	messages.clearB1Ack()
+	return &codexClosedTurnDrain{
+		TurnKey:            turnKey,
+		FileID:             expectedFileID,
+		FenceOffset:        fenceCoord.offsetEnd,
+		FencePrefixSHA:     fenceCoord.prefixSHA,
+		FenceTailSHA:       fenceCoord.tailSHA,
+		BoundaryOffset:     hit.startOffset,
+		BoundaryPrefix:     hit.prevPrefix,
+		BoundaryTail:       hit.prevTail,
+		BoundaryEndOff:     hit.endOffset,
+		BoundaryEndPrefix:  hit.endPrefix,
+		BoundaryEndTail:    hit.endTail,
+		BoundaryTurnKey:    hit.nextTurnKey,
+		BoundaryTurnSeq:    hit.nextTurnSeq,
+		BoundaryModelOff:   hit.modelOffset,
+		BoundaryHasModel:   hit.hasModel,
+		BoundaryTimeNano:   hit.occurredAtNS,
+		BoundaryHasTime:    hit.hasTime,
+		RangeChunkEnds:     rangeEnds,
+		RangeChunkSHAs:     rangeSHAs,
+		Phase:              codexDrainPhaseCanonicals,
+		SubOffset:          b1SubOff,
+		SubPrefixSHA:       b1SubPre,
+		SubTailSHA:         b1SubTail,
+		LastTimeUnixNano:   b1TimeNS,
+		HasLastTime:        b1HasTime,
+		LastConsumedTimeNS: b1TimeNS,
+		HasLastConsumedTS:  b1HasTime,
+		ModelOffset:        b1ModelOff,
+		HasModelOffset:     b1HasModel,
+		Foreign:            b1Foreign,
+		OwnSessionKey:      b1OwnKey,
+		MetaOffset:         b1MetaOff,
+		HasMetaOffset:      b1HasMeta,
+		FenceLastTimeNano:  fenceTimeNS,
+		FenceHasLastTime:   fenceHasTime,
+		FenceModelOffset:   modelOffset,
+		FenceHasModel:      hasModelOffset,
+		FenceForeign:       foreign,
+		FenceOwnSession:    ownSessionKey,
+		PreFenceProofs:     preFenceProofs,
+		CanonDrainOffset:   b1CanonOff,
+		CanonDrainPrefix:   b1CanonPre,
+		CanonDrainTail:     b1CanonTail,
+		CanonChunkEnds:     b1CanonEnds,
+		CanonChunkSHAs:     b1CanonSHAs,
+		CanonAcked:         b1CanonAcked,
+	}, true, false
 }

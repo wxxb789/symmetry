@@ -209,6 +209,14 @@ func (l *toolLedger) resolveBudgeted(
 			if errors.Is(err, errReadRecordBudgetExhausted) {
 				// P2-R17e: Retryable budget yield — keep the pending call
 				// intact and signal caller to yield without emitting overflow!
+				if budget != nil {
+					budget.recordYieldDep(codexPendingDep{
+						Kind:         "tool",
+						Offset:       ref.Offset,
+						CallKey:      key,
+						RecordSHA256: ref.RecordSHA256,
+					})
+				}
 				return toolCallInfo{}, false, true
 			}
 			if err == nil {

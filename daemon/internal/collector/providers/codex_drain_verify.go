@@ -245,7 +245,7 @@ func codexVerifyDrainClosingBoundary(
 			return codexDrainVerifyYield
 		}
 		maxB = budget.bytesLeft
-		allowOversizedFirst = budget.recordsConsumed == 0 && budget.bytesConsumed <= 2*(64<<10)
+		allowOversizedFirst = budget.allowOversizedFirst()
 	}
 	bytesRead, ok, hitBud, err := collector.VerifyFileRangeTailChunks(
 		ctx, ref.Path, expectedFileID,
@@ -263,6 +263,55 @@ func codexVerifyDrainClosingBoundary(
 			budget.exhausted = true
 		}
 		return codexDrainVerifyYield
+	}
+	if !ok {
+		return codexDrainVerifyRewrite
+	}
+	return codexDrainVerifyOK
+}
+
+// codexClosingBoundaryBytes returns the exact byte length of the closing
+// boundary chunk(s) covering [drain.BoundaryOffset, drain.BoundaryEndOff).
+func codexClosingBoundaryBytes(drain *codexClosedTurnDrain) int64 {
+	if drain == nil || len(drain.RangeChunkEnds) == 0 {
+		return 0
+	}
+	firstStart := drain.FenceOffset
+	for i, cEnd := range drain.RangeChunkEnds {
+		if cEnd > drain.BoundaryOffset {
+			if i > 0 {
+				firstStart = drain.RangeChunkEnds[i-1]
+			}
+			break
+		}
+	}
+	return drain.RangeChunkEnds[len(drain.RangeChunkEnds)-1] - firstStart
+}
+
+// codexVerifyDrainClosingBoundaryCurrentProof verifies an oversized (>2 MiB)
+// closing boundary chunk(s) directly against current file bytes right before
+// B2 fallback publication so no stale persisted ClosingVerified flag ever
+// authorizes emitting fallbacks after an in-place boundary edit (P1-R18c).
+func codexVerifyDrainClosingBoundaryCurrentProof(
+	ctx context.Context,
+	ref collector.SourceRef,
+	expectedFileID string,
+	drain *codexClosedTurnDrain,
+	budget *codexPollBudget,
+) codexDrainVerifyOutcome {
+	if ref.Path == "" || drain == nil || len(drain.RangeChunkEnds) == 0 || len(drain.RangeChunkEnds) != len(drain.RangeChunkSHAs) {
+		return codexDrainVerifyOK
+	}
+	bytesRead, ok, _, err := collector.VerifyFileRangeTailChunks(
+		ctx, ref.Path, expectedFileID,
+		drain.FenceOffset, drain.RangeChunkEnds, drain.RangeChunkSHAs,
+		drain.BoundaryOffset, 0, true,
+	)
+	if budget != nil && bytesRead > 0 {
+		budget.chargeRawBytes(bytesRead)
+	}
+	if err != nil {
+		return codexDrainVerifyAbort
 	}
 	if !ok {
 		return codexDrainVerifyRewrite
@@ -362,17 +411,9 @@ func codexMakeDrainScanner(
 				budget.exhausted = true
 				return codexDrainScanBudget
 			}
-			// P2-R15b: Strict single poll budget; ZERO bonus 2 MiB resets!
-			// Non-strict single-progress override is permitted ONLY when 0
-			// records have been consumed AND total bytes consumed so far are
-			// within cursor-verification overhead (<= 128 KiB), so one valid
-			// large record/chunk (<= 16 MiB) makes progress without violating
-			// the cap after prior heavy work.
-			strictCap := budget.recordsConsumed > 0 || budget.bytesConsumed > 2*(64<<10)
-			if strictCap && budget.bytesLeft <= 0 {
-				budget.exhausted = true
-				return codexDrainScanBudget
-			}
+			// P2-R15b / P2-R18f: Strict single poll budget using ONE unified
+			// pre-I/O freshness rule (!budget.allowOversizedFirst()).
+			strictCap := !budget.allowOversizedFirst()
 			if budget.bytesLeft <= 0 {
 				budget.exhausted = true
 				return codexDrainScanBudget
@@ -543,12 +584,9 @@ func codexReconstructB2Chunk(
 			budget.exhausted = true
 			return nil, false, false, true
 		}
-		// Allow single-slice progress on a fresh poll (recordsConsumed == 0)
-		// even if a prior closing-boundary check ran first (e.g. a 1.5 MiB
-		// tail chunk sharing trailing whitespace with the closing boundary),
-		// so chunk reconstruction never livelocks while still charging exact
-		// bytes read against the shared pollBudget (P1-R16a, P2-R15d).
-		strictReconCap := budget != nil && budget.recordsConsumed > 0
+		// P2-R18f: Use the exact same unified freshness predicate as scanners
+		// and random reads so prior verification bytes are never ignored.
+		strictReconCap := budget != nil && !budget.allowOversizedFirst()
 		if budget != nil && budget.bytesLeft <= 0 {
 			budget.exhausted = true
 			return nil, false, false, true

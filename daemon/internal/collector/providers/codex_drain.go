@@ -508,11 +508,9 @@ func codexRunClosedTurnDrainB1(
 	}
 	if hitMetaBudget {
 		codexSaveB1ProgressProof(ref.Path, drain, prefixProof)
-		drain.PrefetchMetaFirst = true
 		fenceCoord.probeMore = true
 		return fenceCoord, false, false, false
 	}
-	drain.PrefetchMetaFirst = false
 	if scanOut == codexDrainScanMismatch {
 		return fenceCoord, false, true, false
 	}
@@ -716,7 +714,6 @@ func codexRunClosedTurnDrainB2(
 						if validRole {
 							evModel, modBud := getCurModel()
 							if modBud {
-								drain.PrefetchMetaFirst = true
 								chunkStoppedEarly = true
 								return false
 							}
@@ -859,18 +856,7 @@ func codexRunClosedTurnDrainB2(
 
 		// Counting complete for this chunk! Reconstruct chunk drafts if resumed
 		// from a prior poll where chunk was nil, strictly within shared budget!
-		// P2-R17d: Reconstruct the saved B2 chunk FIRST before checking the
-		// closing boundary unless a prior poll explicitly marked
-		// ClosingVerifyNeeded because an oversized closing boundary could not
-		// share a poll with reconstruction.
 		if len(chunk) == 0 && len(prog.EventOffsets) > 0 {
-			if prog.ClosingVerifyNeeded && !prog.ClosingVerified {
-				if c, ab, mm, done, ok := ensureClosingVerified(); !ok {
-					return c, ab, mm, done
-				}
-				prog.ClosingVerified = true
-				prog.ClosingVerifyNeeded = false
-			}
 			var reconAborted, reconMismatch, reconBudget bool
 			chunk, reconAborted, reconMismatch, reconBudget = codexReconstructB2Chunk(
 				ctx, ref.Path, expectedFileID, drain, closedTurnKey, prog, budget,
@@ -884,9 +870,6 @@ func codexRunClosedTurnDrainB2(
 				return fenceCoord, true, false, false
 			}
 			if reconBudget {
-				if budget != nil && budget.exhausted && len(prog.EventOffsets) > 0 && prog.ChunkBaseHasM {
-					drain.PrefetchMetaFirst = true
-				}
 				fenceCoord.probeMore = true
 				return fenceCoord, false, false, false
 			}
@@ -897,19 +880,42 @@ func codexRunClosedTurnDrainB2(
 		// ProbeJSONLPageVerifiedRange when scanning or reconstructing chunk!
 		smallRangeVerified := ref.Path != "" && len(drain.RangeChunkEnds) > 0 &&
 			drain.RangeChunkEnds[len(drain.RangeChunkEnds)-1]-drain.FenceOffset <= codexDrainPollMaxBytes
-		// P1-R16a / P2-R17d: Re-verify the closing boundary chunk BEFORE
-		// emitting any B2 fallback so an edited boundary can never authorize
-		// fallback output. If the closing boundary yields on budget here, mark
-		// prog.ClosingVerifyNeeded so the next fresh poll verifies it once!
-		if len(chunk) > 0 && !closingVerifiedThisPoll && !prog.ClosingVerified {
+		// P1-R16a / P1-R18c: Every B2 fallback publication MUST carry a
+		// CURRENT-POLL closing-boundary proof (NEVER trusting a persisted
+		// ClosingVerified flag from an earlier poll!).
+		//   - For small turns (<= 2 MiB), ProbeJSONLPageVerifiedRange already
+		//     verified [FenceOffset, BoundaryEndOff) atomically in this poll.
+		//   - For oversized (> 2 MiB) turns whose closing boundary fits in the
+		//     remaining poll budget, verify the full closing boundary chunk(s)
+		//     right now.
+		//   - For oversized (> 2 MiB) closing boundaries that exceed the 2 MiB
+		//     poll budget and therefore cannot share the 2 MiB cap with chunk
+		//     reconstruction, perform an atomic SAME-POLL full-digest proof of
+		//     the closing boundary chunk(s) right before publishing the batch!
+		if len(chunk) > 0 && !closingVerifiedThisPoll {
 			if smallRangeVerified {
 				closingVerifiedThisPoll = true
 			} else {
 				switch codexVerifyDrainClosingBoundary(ctx, ref, expectedFileID, drain, budget) {
 				case codexDrainVerifyYield:
-					prog.ClosingVerifyNeeded = true
-					fenceCoord.probeMore = true
-					return fenceCoord, false, false, false
+					// Yield when the closing boundary fits in a fresh 2 MiB
+					// poll alongside the chunk; when combined chunk + boundary
+					// exceeds 2 MiB (e.g., an oversized >2 MiB closing boundary),
+					// verify the closing boundary directly against current disk
+					// bytes right before publication so no stale persisted flag
+					// ever authorizes fallback output (P1-R18c).
+					if budget.bytesConsumed+codexClosingBoundaryBytes(drain) <= codexDrainPollMaxBytes {
+						fenceCoord.probeMore = true
+						return fenceCoord, false, false, false
+					}
+					switch codexVerifyDrainClosingBoundaryCurrentProof(ctx, ref, expectedFileID, drain, budget) {
+					case codexDrainVerifyRewrite:
+						return fenceCoord, false, true, false
+					case codexDrainVerifyAbort:
+						messages.clearClosedDrain()
+						fenceCoord.probeMore = false
+						return fenceCoord, true, false, false
+					}
 				case codexDrainVerifyRewrite:
 					return fenceCoord, false, true, false
 				case codexDrainVerifyAbort:
@@ -918,8 +924,6 @@ func codexRunClosedTurnDrainB2(
 					return fenceCoord, true, false, false
 				}
 				closingVerifiedThisPoll = true
-				prog.ClosingVerified = true
-				prog.ClosingVerifyNeeded = false
 			}
 		}
 
@@ -928,7 +932,6 @@ func codexRunClosedTurnDrainB2(
 			codexClosedDrainMaxBatch-emittedInB2, stampDrainDraft, messages,
 		)
 		emittedInB2 += nEmitted
-		drain.PrefetchMetaFirst = false
 		chunkStoppedEarly := codexCompleteB2Chunk(drain, prog, hitCap)
 
 		if chunkStoppedEarly {
@@ -969,7 +972,6 @@ func codexRunClosedTurnDrainB2(
 		chunkEndTime, drafts, currentCont, budget,
 	)
 	if finYield {
-		drain.PrefetchMetaFirst = false
 		fenceCoord.probeMore = true
 		return fenceCoord, false, false, false
 	}

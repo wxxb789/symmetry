@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"maps"
 	"strings"
 	"time"
 
@@ -18,9 +17,23 @@ func codexApplySessionMetaAtOffset(path, expectedFileID string, metaOffset int64
 	if path == "" || metaOffset < 0 || session == nil {
 		return false
 	}
+	if budget != nil && budget.prefetchedMeta != nil {
+		if branch, ok := budget.prefetchedMeta[metaOffset]; ok {
+			if branch != "" {
+				session.GitBranch = branch
+			}
+			return false
+		}
+	}
 	line, err := readRecordAtBudgeted(path, metaOffset, expectedFileID, budget)
 	if err != nil {
-		return errors.Is(err, errReadRecordBudgetExhausted)
+		if errors.Is(err, errReadRecordBudgetExhausted) {
+			if budget != nil {
+				budget.recordYieldDep(codexPendingDep{Kind: "meta", Offset: metaOffset})
+			}
+			return true
+		}
+		return false
 	}
 	object, ok := decodeObject(line)
 	if !ok || fieldString(object, "type") != "session_meta" {
@@ -344,6 +357,8 @@ func codexAdvanceBoundaryProbe(
 	var chunkSHAs []string
 	reusedSaved := false
 	prefixSkippedThisPoll := false
+	verifiedThisPoll := false
+	var emitCandidate *codexResolutionProbe
 
 	if rp := messages.Resolution; rp != nil &&
 		rp.TurnKey == turnKey &&
@@ -371,6 +386,43 @@ func codexAdvanceBoundaryProbe(
 				messages.clearResolution()
 				return codexBoundaryHit{}, nil, false, true
 			}
+			rp.PrefixNeedsReverify = false
+			verifiedThisPoll = true
+			// P1-R18a / P2-R17d: If a PendingBoundary was discovered while
+			// prefix verification was skipped, completing prefix verification
+			// right now proves [FenceOffset, ScanOffset) is intact -> commit
+			// the boundary!
+			if pb := rp.PendingBoundary; pb != nil && len(pb.RangeChunkEnds) > 0 && len(pb.RangeChunkEnds) == len(pb.RangeChunkSHAs) {
+				hitBnd := codexBoundaryHit{
+					startOffset:    pb.StartOffset,
+					endOffset:      pb.EndOffset,
+					prevPrefix:     pb.PrevPrefix,
+					prevTail:       pb.PrevTail,
+					endPrefix:      pb.EndPrefix,
+					endTail:        pb.EndTail,
+					nextTurnKey:    pb.NextTurnKey,
+					nextTurnSeq:    pb.NextTurnSeq,
+					modelOffset:    pb.ModelOffset,
+					hasModel:       pb.HasModel,
+					occurredAtNS:   pb.OccurredAtNS,
+					hasTime:        pb.HasTime,
+					rangeChunkEnds: append([]int64(nil), pb.RangeChunkEnds...),
+					rangeChunkSHAs: append([]string(nil), pb.RangeChunkSHAs...),
+				}
+				messages.clearResolution()
+				return hitBnd, nil, true, false
+			}
+			// P1-R18a: When a speculative immediate-pair candidate was
+			// recorded while prefix verification was skipped, completing full
+			// prefix verification right now authorizes reading and emitting
+			// that candidate (on the next fresh poll if it exceeds remaining
+			// budget).
+			if rp.CandidateEndOff > rp.CandidateOffset && rp.PairEligible && allowPair && messages.B1Ack == nil {
+				rp.CandidatePrefixVerified = true
+				emitCandidate = rp
+			}
+		} else if rp.CandidatePrefixVerified && rp.CandidateEndOff > rp.CandidateOffset && rp.PairEligible && allowPair && messages.B1Ack == nil {
+			emitCandidate = rp
 		} else if rp.PrefixNeedsReverify {
 			// P1-R17a: Prefix was NOT verified on this poll (skipped strictly
 			// so a >2 MiB line at startOffset can advance). Never trust stale
@@ -385,7 +437,7 @@ func codexAdvanceBoundaryProbe(
 		chunkEnds = append([]int64(nil), rp.ChunkEnds...)
 		chunkSHAs = append([]string(nil), rp.ChunkSHAs...)
 		pair = codexPairTracker{
-			eligible: !prefixSkippedThisPoll && rp.PairEligible && allowPair && messages.B1Ack == nil,
+			eligible: rp.PairEligible && allowPair && messages.B1Ack == nil,
 			eventKey: rp.PairEventKey,
 			modelOff: rp.PairModelOff,
 			hasModel: rp.PairHasModel,
@@ -416,14 +468,83 @@ func codexAdvanceBoundaryProbe(
 		}
 	}
 
-	// P2-R15b: Enforce shared pollBudget strictly BEFORE ProbeJSONLPageStrict
-	// with ZERO bonus 2 MiB page-allowance resets! When incremental
-	// verification exhausted budget.bytesLeft, yield cleanly with
-	// VerifiedChunks persisted so the NEXT poll starts probing immediately
-	// with a fresh single poll budget!
+	// P1-R18a: Emit a verified oversized immediate-pair candidate whose prefix
+	// [FenceOffset, ScanOffset) has just been proven against current content.
+	if emitCandidate != nil {
+		if emitCandidate.CandidatePrefixVerified && !verifiedThisPoll && len(chunkEnds) > 0 &&
+			emitCandidate.CandidateEndOff-emitCandidate.CandidateOffset <= budget.bytesLeft &&
+			chunkEnds[len(chunkEnds)-1]-fenceCoord.offsetEnd+emitCandidate.CandidateEndOff-emitCandidate.CandidateOffset <= budget.bytesLeft {
+			vIdx := 0
+			okVer, hitBud := codexVerifyRangeChunksIncremental(
+				ctx, path, expectedFileID, fenceCoord.offsetEnd,
+				chunkEnds, chunkSHAs, &vIdx, budget,
+			)
+			if hitBud {
+				return codexBoundaryHit{}, nil, false, true
+			}
+			if !okVer {
+				messages.clearResolution()
+				return codexBoundaryHit{}, nil, false, true
+			}
+		}
+		// If CandidateModelOff is set and NOT yet cached in budget.modelCache:
+		// only read it BEFORE the candidate when the candidate itself is small
+		// (<= 1 MiB) so we do NOT strip allowOversizedFirst() from a >2 MiB
+		// candidate! For a >2 MiB candidate, reading the candidate first lets
+		// emit hit PendingDep on the model once and stage it cleanly!
+		if emitCandidate.CandidateHasModel && emitCandidate.CandidateModelOff >= 0 &&
+			emitCandidate.CandidateEndOff-emitCandidate.CandidateOffset <= codexDrainPollMaxBytes/2 {
+			if _, hitMod := reconstructCodexModelBudgeted(path, emitCandidate.CandidateModelOff, expectedFileID, budget); hitMod {
+				return codexBoundaryHit{}, nil, false, true
+			}
+		}
+		line, rErr := readRecordAtBudgeted(path, emitCandidate.CandidateOffset, expectedFileID, budget)
+		if errors.Is(rErr, errReadRecordBudgetExhausted) {
+			return codexBoundaryHit{}, nil, false, true
+		}
+		if rErr != nil {
+			messages.clearResolution()
+			return codexBoundaryHit{}, nil, false, true
+		}
+		if emitCandidate.CandidateChunkSHA != "" && lineSHA256(line) != emitCandidate.CandidateChunkSHA {
+			messages.clearResolution()
+			return codexBoundaryHit{}, nil, false, true
+		}
+		obj, okObj := decodeObject(line)
+		cKey, isCanon := codexCanonicalMirrorKey(obj, turnKey)
+		if !okObj || !isCanon || cKey != emitCandidate.PairEventKey {
+			messages.clearResolution()
+			return codexBoundaryHit{}, nil, false, true
+		}
+		canonRec := collector.Record{
+			Offset:       emitCandidate.CandidateOffset,
+			EndOffset:    emitCandidate.CandidateEndOff,
+			PrefixSHA256: emitCandidate.CandidatePrefixSHA,
+			TailSHA256:   emitCandidate.CandidateTailSHA,
+			Line:         line,
+		}
+		hitPair := &codexImmediatePairHit{
+			canonRec:   canonRec,
+			modelOff:   emitCandidate.CandidateModelOff,
+			hasModel:   emitCandidate.CandidateHasModel,
+			lastTimeNS: emitCandidate.CandidateTimeNS,
+			hasTime:    emitCandidate.CandidateHasTime,
+		}
+		messages.clearResolution()
+		return codexBoundaryHit{}, hitPair, false, false
+	}
+
+	// When prefix verification consumed budget in this poll (e.g. verifying an
+	// 8 MiB chunk) and we are NOT holding a Candidate or PendingBoundary, skip
+	// probing only if bytesLeft <= 0; otherwise probe normally within budget!
+
+	// P2-R15b / P2-R18f: Enforce shared pollBudget strictly BEFORE
+	// ProbeJSONLPageStrict using the ONE unified freshness rule
+	// (!budget.allowOversizedFirst()) with ZERO bonus 2 MiB page-allowance
+	// resets!
 	probeMaxBytes := budget.bytesLeft
 	probeMaxRecords := budget.recordsLeft
-	strictProbeCap := budget.recordsConsumed > 0 || budget.bytesConsumed > 2*(64<<10)
+	strictProbeCap := !budget.allowOversizedFirst()
 	if probeMaxRecords > codexDrainPollMaxRecords {
 		probeMaxRecords = codexDrainPollMaxRecords
 	}
@@ -434,22 +555,23 @@ func codexAdvanceBoundaryProbe(
 				vc = len(chunkEnds)
 			}
 			messages.Resolution = &codexResolutionProbe{
-				TurnKey:        turnKey,
-				FileID:         expectedFileID,
-				FenceOffset:    fenceCoord.offsetEnd,
-				ScanOffset:     startOffset,
-				ScanPrefixSHA:  startPrefix,
-				ScanTailSHA:    startTail,
-				ScanTurnSeq:    simSeq,
-				ChunkEnds:      chunkEnds,
-				ChunkSHAs:      chunkSHAs,
-				PairEligible:   pair.eligible,
-				PairEventKey:   pair.eventKey,
-				PairModelOff:   pair.modelOff,
-				PairHasModel:   pair.hasModel,
-				PairTimeNS:     pair.timeNS,
-				PairHasTime:    pair.hasTime,
-				VerifiedChunks: vc,
+				TurnKey:             turnKey,
+				FileID:              expectedFileID,
+				FenceOffset:         fenceCoord.offsetEnd,
+				ScanOffset:          startOffset,
+				ScanPrefixSHA:       startPrefix,
+				ScanTailSHA:         startTail,
+				ScanTurnSeq:         simSeq,
+				ChunkEnds:           chunkEnds,
+				ChunkSHAs:           chunkSHAs,
+				PairEligible:        pair.eligible,
+				PairEventKey:        pair.eventKey,
+				PairModelOff:        pair.modelOff,
+				PairHasModel:        pair.hasModel,
+				PairTimeNS:          pair.timeNS,
+				PairHasTime:         pair.hasTime,
+				VerifiedChunks:      vc,
+				PrefixNeedsReverify: vc == len(chunkEnds) && vc > 0,
 			}
 		}
 		return codexBoundaryHit{}, nil, false, true
@@ -520,16 +642,81 @@ func codexAdvanceBoundaryProbe(
 		return codexBoundaryHit{}, nil, false, hasMorePages
 	}
 	if foundPair != nil {
+		if prefixSkippedThisPoll {
+			// P1-R18a: Speculative discovery found a matching canonical while
+			// prefix verification was skipped! Do NOT emit across an unverified
+			// prefix AND do NOT drop the candidate: persist its exact
+			// coordinate/digest and reset VerifiedChunks = 0 so the next poll
+			// proves [FenceOffset, startOffset) against current content before
+			// granting authority to emit the pair!
+			// Also check if [FenceOffset, startOffset) can be verified right
+			// now inside remaining budget (e.g. short candidate + small prefix).
+			if len(chunkEnds) > 0 && chunkEnds[len(chunkEnds)-1]-fenceCoord.offsetEnd <= budget.bytesLeft {
+				vIdx := 0
+				okVer, hitBud := codexVerifyRangeChunksIncremental(
+					ctx, path, expectedFileID, fenceCoord.offsetEnd,
+					chunkEnds, chunkSHAs, &vIdx, budget,
+				)
+				if !hitBud && okVer {
+					messages.clearResolution()
+					return codexBoundaryHit{}, foundPair, false, false
+				}
+				if !hitBud && !okVer {
+					messages.clearResolution()
+					return codexBoundaryHit{}, nil, false, true
+				}
+			}
+			messages.Resolution = &codexResolutionProbe{
+				TurnKey:                 turnKey,
+				FileID:                  expectedFileID,
+				FenceOffset:             fenceCoord.offsetEnd,
+				ScanOffset:              startOffset,
+				ScanPrefixSHA:           startPrefix,
+				ScanTailSHA:             startTail,
+				ScanTurnSeq:             simSeq,
+				ChunkEnds:               chunkEnds,
+				ChunkSHAs:               chunkSHAs,
+				PairEligible:            pair.eligible,
+				PairEventKey:            pair.eventKey,
+				PairModelOff:            pair.modelOff,
+				PairHasModel:            pair.hasModel,
+				PairTimeNS:              pair.timeNS,
+				PairHasTime:             pair.hasTime,
+				VerifiedChunks:          0,
+				PrefixNeedsReverify:     false,
+				CandidateOffset:         foundPair.canonRec.Offset,
+				CandidateEndOff:         foundPair.canonRec.EndOffset,
+				CandidatePrefixSHA:      foundPair.canonRec.PrefixSHA256,
+				CandidateTailSHA:        foundPair.canonRec.TailSHA256,
+				CandidateChunkSHA:       lineSHA256(foundPair.canonRec.Line),
+				CandidateModelOff:       foundPair.modelOff,
+				CandidateHasModel:       foundPair.hasModel,
+				CandidateTimeNS:         foundPair.lastTimeNS,
+				CandidateHasTime:        foundPair.hasTime,
+				CandidatePrefixVerified: false,
+			}
+			return codexBoundaryHit{}, nil, false, true
+		}
 		messages.clearResolution()
 		return codexBoundaryHit{}, foundPair, false, false
 	}
 	if foundBoundary {
 		if prefixSkippedThisPoll {
-			// P1-R17a: Never commit a boundary discovered on a poll that
-			// skipped prefix verification without re-verifying [FenceOffset,
-			// startOffset) first! Reset VerifiedChunks to 0 and yield so the
-			// next poll verifies the prefix and catches any in-place boundary
-			// edit inside [FenceOffset, startOffset).
+			// P1-R17a / P1-R18a: Never commit a boundary discovered on a poll
+			// that skipped prefix verification without re-verifying
+			// [FenceOffset, startOffset) first! Carry the discovered boundary's
+			// exact proof chunks in PendingBoundary AND reset VerifiedChunks = 0
+			// so the next poll verifies [FenceOffset, startOffset) against
+			// current content and commits PendingBoundary ONLY if the prefix is
+			// still intact!
+			prefixEnds := append([]int64(nil), chunkEnds...)
+			prefixSHAs := append([]string(nil), chunkSHAs...)
+			if res.NextOffset > startOffset && res.RangeSHA256 != "" {
+				chunkEnds = append(chunkEnds, res.NextOffset)
+				chunkSHAs = append(chunkSHAs, res.RangeSHA256)
+			}
+			foundHit.rangeChunkEnds = chunkEnds
+			foundHit.rangeChunkSHAs = chunkSHAs
 			messages.Resolution = &codexResolutionProbe{
 				TurnKey:        turnKey,
 				FileID:         expectedFileID,
@@ -538,8 +725,8 @@ func codexAdvanceBoundaryProbe(
 				ScanPrefixSHA:  startPrefix,
 				ScanTailSHA:    startTail,
 				ScanTurnSeq:    simSeq,
-				ChunkEnds:      chunkEnds,
-				ChunkSHAs:      chunkSHAs,
+				ChunkEnds:      prefixEnds,
+				ChunkSHAs:      prefixSHAs,
 				PairEligible:   false,
 				PairEventKey:   pair.eventKey,
 				PairModelOff:   pair.modelOff,
@@ -547,6 +734,22 @@ func codexAdvanceBoundaryProbe(
 				PairTimeNS:     pair.timeNS,
 				PairHasTime:    pair.hasTime,
 				VerifiedChunks: 0,
+				PendingBoundary: &codexPendingBoundary{
+					StartOffset:    foundHit.startOffset,
+					EndOffset:      foundHit.endOffset,
+					PrevPrefix:     foundHit.prevPrefix,
+					PrevTail:       foundHit.prevTail,
+					EndPrefix:      foundHit.endPrefix,
+					EndTail:        foundHit.endTail,
+					NextTurnKey:    foundHit.nextTurnKey,
+					NextTurnSeq:    foundHit.nextTurnSeq,
+					ModelOffset:    foundHit.modelOffset,
+					HasModel:       foundHit.hasModel,
+					OccurredAtNS:   foundHit.occurredAtNS,
+					HasTime:        foundHit.hasTime,
+					RangeChunkEnds: append([]int64(nil), chunkEnds...),
+					RangeChunkSHAs: append([]string(nil), chunkSHAs...),
+				},
 			}
 			return codexBoundaryHit{}, nil, false, true
 		}
@@ -607,22 +810,29 @@ func codexAdvanceBoundaryProbe(
 		chunkEnds = append(chunkEnds, nextOff)
 		chunkSHAs = append(chunkSHAs, nextRangeSHA)
 	}
-	// P2-R16d: When ProbeJSONLPageStrict made zero forward progress (nextOff ==
-	// startOffset) because strictProbeCap rejected a valid >2 MiB next line
-	// after prefix verification spent >128 KiB, persist VerifiedChunks =
-	// len(chunkEnds) WITH PrefixNeedsReverify = true so the next fresh poll
-	// can advance across that >2 MiB line WITHOUT ever trusting stale
-	// PairEligible or committing an immediate pair/boundary across an
-	// unverified prefix (P1-R17a)! Once discovery advances past the >2 MiB
-	// line, reset VerifiedChunks = 0 so the prefix is re-verified before any
-	// boundary commit!
+	// P2-R16d / P1-R18a: When ProbeJSONLPageStrict made zero forward progress
+	// (nextOff == startOffset) because strictProbeCap rejected a valid >2 MiB
+	// next line, OR when the saved prefix exceeds 1 MiB, persist
+	// VerifiedChunks = len(chunkEnds) WITH PrefixNeedsReverify = true so the
+	// next fresh poll can advance discovery across the next chunk WITHOUT ever
+	// trusting stale PairEligible or committing a boundary without current
+	// content proof!
 	nextVerifiedChunks := 0
 	nextPrefixNeedsReverify := false
 	if len(chunkEnds) > 0 && nextOff == startOffset && !prefixSkippedThisPoll {
 		nextVerifiedChunks = len(chunkEnds)
 		nextPrefixNeedsReverify = true
-	} else if len(chunkEnds) > 0 && !prefixSkippedThisPoll && chunkEnds[len(chunkEnds)-1]-fenceCoord.offsetEnd > codexDrainPollMaxBytes/2 {
+	} else if len(chunkEnds) > 0 && chunkEnds[len(chunkEnds)-1]-fenceCoord.offsetEnd > codexDrainPollMaxBytes/2 {
+		// P1-R18a: When a progressing probe skips re-verifying a >1 MiB saved
+		// prefix on the next poll to keep discovery moving, ALWAYS set
+		// PrefixNeedsReverify = true so stale PairEligible or boundaries can
+		// NEVER commit without current content proof over [FenceOffset, ScanOffset)!
+		// Keeping VerifiedChunks = len(chunkEnds) even on subsequent
+		// prefixSkippedThisPoll steps lets multi-MiB blank/padded turns finish
+		// discovery in O(N/2MiB) polls instead of O(N^2), and then re-verifies
+		// the full prefix ONCE before committing PendingBoundary or Candidate!
 		nextVerifiedChunks = len(chunkEnds)
+		nextPrefixNeedsReverify = true
 	}
 	messages.Resolution = &codexResolutionProbe{
 		TurnKey:             turnKey,
@@ -711,244 +921,4 @@ func codexEventMirrorKey(object jsonObject, turnKey string) (pairKey, role, text
 		return "", "", "", false
 	}
 	return codexMirrorKey(turnKey, role, text), role, text, true
-}
-
-// codexInitClosedDrain builds a codexClosedTurnDrain for [fenceCoord, hit),
-// using ONLY the single-pass discovery-bound content proof carried in hit
-// (NEVER re-hashing [FenceOffset, BoundaryEndOff) from disk, P2-R9e!),
-// restoring intact B1Ack progress AND its immutable PreFenceProofs snapshot
-// when available (P1-R9b, P1-R12a), and encoding zero timestamps safely without
-// UnixNano() wrap (P2-R10f).
-func codexInitClosedDrain(
-	ref collector.SourceRef,
-	expectedFileID string,
-	fenceCoord codexCheckpointCoord,
-	hit codexBoundaryHit,
-	turnKey string,
-	lastTime time.Time,
-	modelOffset int64,
-	hasModelOffset bool,
-	foreign bool,
-	ownSessionKey string,
-	messages *messageLedger,
-	budget *codexPollBudget,
-	skipRangeVerify bool,
-) (drain *codexClosedTurnDrain, ok bool, hitBudget bool) {
-	var rangeEnds []int64
-	var rangeSHAs []string
-	if ref.Path != "" {
-		// P2-R9e: Require discovery-bound content proof covering exactly
-		// [fenceCoord.offsetEnd, hit.endOffset). Verify the file STILL matches
-		// that exact discovery proof (rejecting any equal-length same-mtime swap
-		// between discovery and drain initialization!).
-		if len(hit.rangeChunkEnds) == 0 || len(hit.rangeChunkEnds) != len(hit.rangeChunkSHAs) ||
-			hit.rangeChunkEnds[len(hit.rangeChunkEnds)-1] != hit.endOffset {
-			return nil, false, false
-		}
-		if !skipRangeVerify {
-			okVer, verHitBud := codexVerifyRangeChunksBoundedMode(ref.Path, expectedFileID, fenceCoord.offsetEnd, hit.rangeChunkEnds, hit.rangeChunkSHAs, budget, true)
-			if verHitBud {
-				return nil, false, true
-			}
-			if !okVer {
-				return nil, false, false
-			}
-		}
-		rangeEnds = append([]int64(nil), hit.rangeChunkEnds...)
-		rangeSHAs = append([]string(nil), hit.rangeChunkSHAs...)
-	}
-	fenceTimeNS, fenceHasTime := codexEncodeTime(lastTime)
-	b1SubOff := fenceCoord.offsetEnd
-	b1SubPre := fenceCoord.prefixSHA
-	b1SubTail := fenceCoord.tailSHA
-	b1TimeNS, b1HasTime := fenceTimeNS, fenceHasTime
-	b1ModelOff, b1HasModel := modelOffset, hasModelOffset
-	b1Foreign, b1OwnKey := foreign, ownSessionKey
-	b1MetaOff, b1HasMeta := int64(0), false
-	b1CanonOff, b1CanonPre, b1CanonTail := int64(0), "", ""
-	var b1CanonEnds []int64
-	var b1CanonSHAs []string
-	b1CanonAcked := false
-	// P1-R12a: Snapshot PreFenceProofs ONCE and preserve it immutably across
-	// B1 recovery/resume (NEVER reconstruct from mutated PublishedEvents!).
-	preFenceProofs := messages.snapshotPreFenceProofs(turnKey)
-
-	if ack := messages.B1Ack; ack != nil &&
-		ack.TurnKey == turnKey &&
-		ack.FenceOffset == fenceCoord.offsetEnd &&
-		ack.CanonDrainOffset > fenceCoord.offsetEnd &&
-		ack.CanonDrainOffset <= hit.startOffset &&
-		(expectedFileID == "" || ack.FileID == "" || ack.FileID == expectedFileID) {
-		// When skipRangeVerify is true, caller already verified B1Ack prefix
-		// in this poll before advancing the probe — avoid re-verifying twice!
-		okAck, hitBud := true, false
-		if !skipRangeVerify {
-			okAck, hitBud = codexVerifyRangeChunksBoundedMode(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs, budget, true)
-		}
-		if hitBud {
-			return nil, false, true
-		}
-		if okAck && !hitBud {
-			b1SubOff = ack.CanonDrainOffset
-			b1SubPre = ack.CanonPrefixSHA
-			b1SubTail = ack.CanonTailSHA
-			b1TimeNS, b1HasTime = ack.LastTimeNano, ack.HasLastTime
-			b1ModelOff, b1HasModel = ack.ModelOffset, ack.HasModelOffset
-			b1Foreign, b1OwnKey = ack.Foreign, ack.OwnSessionKey
-			b1MetaOff, b1HasMeta = ack.MetaOffset, ack.HasMetaOffset
-			b1CanonOff, b1CanonPre, b1CanonTail = ack.CanonDrainOffset, ack.CanonPrefixSHA, ack.CanonTailSHA
-			b1CanonEnds = append([]int64(nil), ack.ChunkEnds...)
-			b1CanonSHAs = append([]string(nil), ack.ChunkSHAs...)
-			b1CanonAcked = true
-			if ack.PreFenceProofs != nil {
-				preFenceProofs = maps.Clone(ack.PreFenceProofs)
-			}
-		}
-	}
-	messages.clearB1Ack()
-	return &codexClosedTurnDrain{
-		TurnKey:            turnKey,
-		FileID:             expectedFileID,
-		FenceOffset:        fenceCoord.offsetEnd,
-		FencePrefixSHA:     fenceCoord.prefixSHA,
-		FenceTailSHA:       fenceCoord.tailSHA,
-		BoundaryOffset:     hit.startOffset,
-		BoundaryPrefix:     hit.prevPrefix,
-		BoundaryTail:       hit.prevTail,
-		BoundaryEndOff:     hit.endOffset,
-		BoundaryEndPrefix:  hit.endPrefix,
-		BoundaryEndTail:    hit.endTail,
-		BoundaryTurnKey:    hit.nextTurnKey,
-		BoundaryTurnSeq:    hit.nextTurnSeq,
-		BoundaryModelOff:   hit.modelOffset,
-		BoundaryHasModel:   hit.hasModel,
-		BoundaryTimeNano:   hit.occurredAtNS,
-		BoundaryHasTime:    hit.hasTime,
-		RangeChunkEnds:     rangeEnds,
-		RangeChunkSHAs:     rangeSHAs,
-		Phase:              codexDrainPhaseCanonicals,
-		SubOffset:          b1SubOff,
-		SubPrefixSHA:       b1SubPre,
-		SubTailSHA:         b1SubTail,
-		LastTimeUnixNano:   b1TimeNS,
-		HasLastTime:        b1HasTime,
-		LastConsumedTimeNS: b1TimeNS,
-		HasLastConsumedTS:  b1HasTime,
-		ModelOffset:        b1ModelOff,
-		HasModelOffset:     b1HasModel,
-		Foreign:            b1Foreign,
-		OwnSessionKey:      b1OwnKey,
-		MetaOffset:         b1MetaOff,
-		HasMetaOffset:      b1HasMeta,
-		FenceLastTimeNano:  fenceTimeNS,
-		FenceHasLastTime:   fenceHasTime,
-		FenceModelOffset:   modelOffset,
-		FenceHasModel:      hasModelOffset,
-		FenceForeign:       foreign,
-		FenceOwnSession:    ownSessionKey,
-		PreFenceProofs:     preFenceProofs,
-		CanonDrainOffset:   b1CanonOff,
-		CanonDrainPrefix:   b1CanonPre,
-		CanonDrainTail:     b1CanonTail,
-		CanonChunkEnds:     b1CanonEnds,
-		CanonChunkSHAs:     b1CanonSHAs,
-		CanonAcked:         b1CanonAcked,
-	}, true, false
-}
-
-func codexFinishClosedTurnDrain(
-	ref collector.SourceRef,
-	expectedFileID string,
-	drain *codexClosedTurnDrain,
-	fenceCoord codexCheckpointCoord,
-	messages *messageLedger,
-	session *collector.CollectedSession,
-	turnKey *string,
-	turnSeq *int,
-	ownSessionKey *string,
-	foreign *bool,
-	modelOffset *int64,
-	hasModelOffset *bool,
-	model *string,
-	lastTime *time.Time,
-	endTime time.Time,
-	drafts *[]collector.TurnDraft,
-	currentCont func() codexContinuation,
-	budget *codexPollBudget,
-) (codexCheckpointCoord, bool) {
-	closedTurnKey := *turnKey
-	var preCommitSessionSnap *collector.CollectedSession
-	if session != nil {
-		copied := *session
-		preCommitSessionSnap = &copied
-	}
-	if len(messages.PendingQueue) > 0 {
-		flushed := messages.popPending(closedTurnKey, true)
-		if flushCodexDeferred(
-			flushed, fenceCoord, closedTurnKey, messages, nil,
-			func(pf pendingFallbackEvent) string { return itoa(int(pf.Offset)) + ":" + pf.RecordSHA256 },
-			ref, expectedFileID, endTime, preCommitSessionSnap, currentCont, drafts, budget,
-		) {
-			return fenceCoord, true
-		}
-	}
-	if drain.HasMetaOffset && ref.Path != "" {
-		if codexApplySessionMetaAtOffset(ref.Path, expectedFileID, drain.MetaOffset, session, budget) {
-			return fenceCoord, true
-		}
-	}
-	if drain.OwnSessionKey != "" {
-		*ownSessionKey = drain.OwnSessionKey
-		*foreign = drain.Foreign
-	}
-	if drain.HasModelOffset {
-		*modelOffset = drain.ModelOffset
-		*hasModelOffset = true
-		*model = ""
-	}
-
-	commitOffset := drain.BoundaryEndOff
-	commitPrefix := drain.BoundaryEndPrefix
-	commitTail := drain.BoundaryEndTail
-	if commitOffset <= 0 {
-		commitOffset = drain.BoundaryOffset
-		commitPrefix = drain.BoundaryPrefix
-		commitTail = drain.BoundaryTail
-	}
-	boundaryCoord := codexCheckpointCoord{
-		offsetEnd: commitOffset,
-		prefixSHA: commitPrefix,
-		tailSHA:   commitTail,
-		probeMore: true,
-	}
-	if drain.BoundaryTurnKey != "" {
-		*turnKey = drain.BoundaryTurnKey
-		*turnSeq = drain.BoundaryTurnSeq
-	}
-	if drain.BoundaryHasModel {
-		*modelOffset = drain.BoundaryModelOff
-		*hasModelOffset = true
-		*model = ""
-	}
-	// P2-R12c: When the boundary record itself is untimestamped, inherit the
-	// latest nonzero timestamp observed on ANY consumed record in the turn
-	// (including unknown top-level records), never dropping it for the last
-	// emitted event's earlier timestamp.
-	if drain.BoundaryHasTime {
-		*lastTime = codexDecodeTime(drain.BoundaryTimeNano, true)
-	} else if drain.HasLastConsumedTS {
-		*lastTime = codexDecodeTime(drain.LastConsumedTimeNS, true)
-	} else {
-		*lastTime = endTime
-	}
-	messages.clearClosedDrain()
-	messages.clearResolution()
-	messages.clearB1Ack()
-	messages.clearReliedRange()
-	messages.OverflowFencedKey = ""
-	if messages.PublishedTurnKey == normalizeCodexTurnKey(closedTurnKey) {
-		clear(messages.PublishedEvents)
-		messages.PublishedTurnKey = ""
-	}
-	return boundaryCoord, false
 }

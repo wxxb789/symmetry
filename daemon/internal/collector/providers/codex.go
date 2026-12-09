@@ -82,37 +82,55 @@ func (Codex) ParseIncremental(
 	// lines!) and charge its exact RawBytesRead against budget.
 	resumeBounded := hasPeek && peek.Messages != nil &&
 		(peek.Messages.ClosedDrain != nil || peek.Messages.Resolution != nil || peek.Messages.B1Ack != nil)
-	// P2-R17e: When a prior poll yielded on budget trying to reconstruct saved
-	// model or tool-call metadata for an oversized (>2 MiB) record (either an
-	// ordinary record or a ClosedDrain B1/B2 record like a 2.2 MiB canonical),
-	// preload small metadata FIRST while budget is fresh. Do NOT prefetch when
-	// the drain's own model record exceeds 2 MiB (that is handled lazily after
-	// scanning the small turn via the single-oversized-model-record path!).
-	if hasPeek && ref.Path != "" &&
-		(peek.PrefetchMetaFirst || (peek.Messages != nil && peek.Messages.ClosedDrain != nil && peek.Messages.ClosedDrain.PrefetchMetaFirst)) {
-		codexPrefetchMeta(ref.Path, cursor.FileID, peek, budget)
+	// P1-R18b / P2-R18d / P2-R18e: Hydrate any previously staged single
+	// dependency (zero disk I/O so allowOversizedFirst() remains true!).
+	if hasPeek && peek.StagedMeta != nil {
+		codexHydrateStagedMeta(peek.StagedMeta, budget)
 	}
 	var scan collector.ScanResult
 	var err error
-	if resumeBounded && ref.Path != "" && cursor.CommittedOffset > 0 {
+	// When PendingDep is set, verify ONLY the cursor window first so we catch
+	// any file rewrite/replacement before resolving PendingDep, and so we do
+	// NOT waste the poll scanning an oversized record before staging its
+	// dependency!
+	pendingDepOnly := hasPeek && ref.Path != "" && peek.PendingDep != nil
+	if (resumeBounded || pendingDepOnly) && ref.Path != "" && cursor.CommittedOffset > 0 {
 		scan, err = collector.VerifyJSONLCursorBudgeted(ctx, ref.Path, cursor, budget.bytesLeft)
 		if err != nil {
 			return collector.ParseDelta{}, err
 		}
-		budget.chargeRawBytes(scan.RawBytesRead)
+		budget.chargeCursorBytes(scan.RawBytesRead)
 		if scan.Rewritten {
 			rescan, _, rerr := rescanRewritten()
 			if rerr != nil {
 				return collector.ParseDelta{}, rerr
 			}
 			scan = rescan
+		} else if pendingDepOnly {
+			staged := codexResolvePendingDep(ref.Path, scan.FileID, peek.PendingDep, peek.Tools, budget)
+			nextPeek := peek
+			nextPeek.PendingDep = nil
+			nextPeek.StagedMeta = staged
+			// If resolving PendingDep still left budget for the continuation
+			// (not exhausted) AND this is a Resolution candidate emission (small
+			// candidate), we could either return or continue; returning keeps
+			// allowOversizedFirst() == true on the next poll!
+			return collector.ParseDelta{
+				NextOffset:     cursor.CommittedOffset,
+				IncarnationSeq: scan.IncarnationSeq,
+				PrefixSHA256:   cursor.PrefixSHA256,
+				TailSHA256:     cursor.TailSHA256,
+				FileID:         scan.FileID,
+				More:           true,
+				Session:        cursor.Session,
+				Continuation:   encodeContinuation(nextPeek),
+			}, nil
 		}
 	} else {
-		// P2-R17f: Enforce the exact same shared 2 MiB pre-I/O poll budget on
-		// initial offset-0 scans and later pages alike (single oversized
-		// first-record exception still lives inside ScanJSONLBoundedStrict when
-		// strictCap == false).
-		scan, err = collector.ScanJSONLBoundedStrict(ctx, ref.Path, cursor, budget.bytesLeft, codexDrainPollMaxRecords, false)
+		// P2-R17f / P2-R18f: Enforce the exact same shared 2 MiB pre-I/O poll
+		// budget on initial offset-0 scans and later pages alike using the ONE
+		// unified freshness predicate (!budget.allowOversizedFirst()).
+		scan, err = collector.ScanJSONLBoundedStrict(ctx, ref.Path, cursor, budget.bytesLeft, codexDrainPollMaxRecords, !budget.allowOversizedFirst())
 		if err != nil {
 			return collector.ParseDelta{}, err
 		}
@@ -242,7 +260,6 @@ func decodeCodexWithScan(
 	foreign := saved.Foreign
 	modelOffset := saved.ModelOffset
 	hasModelOffset := saved.HasModelOffset
-	prefetchMetaNext := false
 	// P2-R16c: Reconstruct saved model lazily ONLY when an emitted draft
 	// actually needs it so an oversized (>2 MiB) prior turn_context never
 	// consumes the entire poll ahead of active probe/drain progress!
@@ -287,7 +304,7 @@ func decodeCodexWithScan(
 			LastConsumedTimeNS:  lctNS,
 			HasLastConsumedTime: hasLCT,
 			Messages:            messages,
-			PrefetchMetaFirst:   prefetchMetaNext,
+			PendingDep:          budget.yieldedDep,
 		}
 	}
 
@@ -434,6 +451,7 @@ func decodeCodexWithScan(
 	if len(records) == 0 && messages.Resolution != nil &&
 		messages.Resolution.TurnKey == turnKey &&
 		messages.Resolution.FenceOffset == lastCoord.offsetEnd {
+		savedRes := messages.Resolution
 		hit, pairHit, closed, probeMore := codexAdvanceBoundaryProbe(
 			ctx, nil, 0, messages.Resolution.PairEventKey, messages.Resolution.PairEligible,
 			lastCoord, turnKey, turnSeq, lastTime, modelOffset, hasModelOffset,
@@ -446,13 +464,24 @@ func decodeCodexWithScan(
 				&lastTime, foreign, session, &drafts, &lastCoord, currentCont,
 			)
 			if pairBud {
-				prefetchMetaNext = true
+				// P1-R18a / P2-R18e: Preserve the verified Resolution candidate
+				// while PendingDep resolves the model so the next poll does not
+				// discard the candidate and restart probing from FenceOffset!
+				messages.Resolution = savedRes
 				stopped := lastCoord
 				stopped.probeMore = true
 				return emitOut(&stopped)
 			}
 			if emittedPair {
-				lastCoord.probeMore = true
+				if ref.Path != "" {
+					if info, statErr := os.Stat(ref.Path); statErr == nil && lastCoord.offsetEnd >= info.Size() {
+						lastCoord.probeMore = false
+					} else {
+						lastCoord.probeMore = true
+					}
+				} else {
+					lastCoord.probeMore = true
+				}
 				return emitOut(&lastCoord)
 			}
 		}
@@ -476,6 +505,13 @@ func decodeCodexWithScan(
 			return emitOut(&stopped)
 		}
 		messages.ClosedDrain = drainInit
+		if savedRes != nil && savedRes.PendingBoundary != nil {
+			// Prefix [FenceOffset, ScanOffset) was JUST verified incrementally
+			// across polls to commit PendingBoundary; mark all prefix chunks as
+			// already verified in VerifiedRangeChunks so ClosedDrain does NOT
+			// re-verify the entire multi-MiB prefix a second time before B1!
+			drainInit.VerifiedRangeChunks = len(savedRes.ChunkEnds)
+		}
 		stop, aborted, completed, drainRewritten := codexRunClosedTurnDrainStep(
 			ctx, ref, expectedFileID, nil, 0, scanStartOffset,
 			tools, messages, session, &turnKey, &turnSeq,
@@ -634,7 +670,6 @@ recordLoop:
 				}
 				msgModel, modBud := getModel()
 				if modBud {
-					prefetchMetaNext = true
 					stopped := lastCoord
 					stopped.probeMore = true
 					stopCoord = &stopped
@@ -657,7 +692,6 @@ recordLoop:
 			case "function_call", "custom_tool_call", "local_shell_call":
 				tcModel, modBud := getModel()
 				if modBud {
-					prefetchMetaNext = true
 					stopped := lastCoord
 					stopped.probeMore = true
 					stopCoord = &stopped
@@ -690,7 +724,6 @@ recordLoop:
 				callID := fieldString(payload, "call_id")
 				info, resolved, resBud := tools.resolveBudgeted(callID, true, ref.Path, expectedFileID, reconstructCodexCall, budget)
 				if resBud {
-					prefetchMetaNext = true
 					stopped := lastCoord
 					stopped.probeMore = true
 					stopCoord = &stopped
@@ -789,7 +822,6 @@ recordLoop:
 						&lastTime, foreign, session, &drafts, &lastCoord, currentCont,
 					)
 					if pairBud {
-						prefetchMetaNext = true
 						stopped := lastCoord
 						stopped.probeMore = true
 						stopCoord = &stopped
@@ -893,7 +925,6 @@ recordLoop:
 			}
 			evModel, modBud := getModel()
 			if modBud {
-				prefetchMetaNext = true
 				stopped := lastCoord
 				stopped.probeMore = true
 				stopCoord = &stopped

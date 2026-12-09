@@ -19,14 +19,16 @@ import (
 // scanning, and B2 draft reconstruction (P2-R10b). It is NEVER replenished
 // mid-poll.
 type codexPollBudget struct {
-	recordsLeft      int
-	bytesLeft        int64
-	recordsConsumed  int
-	bytesConsumed    int64
-	exhausted        bool
-	modelCache       map[int64]string
-	prefetchedTools  map[string]toolCallInfo
-	prefetchMaxBytes int64
+	recordsLeft            int
+	bytesLeft              int64
+	recordsConsumed        int
+	bytesConsumed          int64
+	nonCursorBytesConsumed int64
+	exhausted              bool
+	modelCache             map[int64]string
+	prefetchedTools        map[string]toolCallInfo
+	prefetchedMeta         map[int64]string
+	yieldedDep             *codexPendingDep
 }
 
 func newCodexPollBudget() *codexPollBudget {
@@ -34,6 +36,26 @@ func newCodexPollBudget() *codexPollBudget {
 		recordsLeft: codexDrainPollRecordCap,
 		bytesLeft:   codexDrainPollMaxBytes,
 	}
+}
+
+// allowOversizedFirst is the SINGLE unified pre-I/O freshness predicate across
+// scanners, verification, and random reads (P2-R18f): an operation may exceed
+// the 2 MiB poll cap ONLY when zero records AND zero non-cursor bytes have been
+// consumed so far in this poll (cursor-window verification bytes do not count
+// as record/metadata work).
+func (b *codexPollBudget) allowOversizedFirst() bool {
+	if b == nil {
+		return true
+	}
+	return b.recordsConsumed == 0 && b.nonCursorBytesConsumed == 0 && b.bytesLeft > 0
+}
+
+func (b *codexPollBudget) recordYieldDep(dep codexPendingDep) {
+	if b == nil || dep.Kind == "" {
+		return
+	}
+	cp := dep
+	b.yieldedDep = &cp
 }
 
 // spendBytes charges raw file I/O bytes (verification/hashing) BEFORE the I/O
@@ -45,9 +67,10 @@ func (b *codexPollBudget) spendBytes(n int64) bool {
 		return true
 	}
 	if b.bytesLeft < n {
-		if b.recordsConsumed == 0 && b.bytesConsumed == 0 && b.bytesLeft > 0 {
+		if b.allowOversizedFirst() {
 			b.bytesLeft -= n
 			b.bytesConsumed += n
+			b.nonCursorBytesConsumed += n
 			if b.bytesLeft <= 0 {
 				b.exhausted = true
 			}
@@ -62,20 +85,38 @@ func (b *codexPollBudget) spendBytes(n int64) bool {
 	}
 	b.bytesLeft -= n
 	b.bytesConsumed += n
+	b.nonCursorBytesConsumed += n
 	if b.bytesLeft <= 0 {
 		b.exhausted = true
 	}
 	return true
 }
 
-// chargeRawBytes records already-performed I/O bytes (e.g., cursor window
-// verification or bufio read-ahead overhead) against the single shared poll
-// budget without ever replenishing it (P2-R14c).
+// chargeCursorBytes records cursor-window verification bytes against the shared
+// byte budget WITHOUT marking the poll as having performed non-cursor work, so
+// a single oversized first operation on a fresh poll still makes progress
+// (P2-R18f).
+func (b *codexPollBudget) chargeCursorBytes(n int64) {
+	if b == nil || n <= 0 {
+		return
+	}
+	b.bytesConsumed += n
+	b.bytesLeft -= n
+	if b.bytesLeft <= 0 {
+		b.bytesLeft = 0
+		b.exhausted = true
+	}
+}
+
+// chargeRawBytes records already-performed non-cursor I/O bytes (e.g., record
+// reads, range verification, or bufio read-ahead overhead) against the single
+// shared poll budget without ever replenishing it (P2-R14c, P2-R18f).
 func (b *codexPollBudget) chargeRawBytes(n int64) {
 	if b == nil || n <= 0 {
 		return
 	}
 	b.bytesConsumed += n
+	b.nonCursorBytesConsumed += n
 	b.bytesLeft -= n
 	if b.bytesLeft <= 0 {
 		b.bytesLeft = 0
@@ -91,11 +132,22 @@ func (b *codexPollBudget) chargeScanResult(scan collector.ScanResult) {
 	if b == nil {
 		return
 	}
-	consumed := scan.NextOffset - scan.StartOffset
-	if scan.RawBytesRead > consumed {
-		consumed = scan.RawBytesRead
+	// Note: do NOT decrement recordsLeft here because the initial ScanJSONL
+	// already respected codexDrainPollMaxRecords (2048) and subsequent
+	// in-memory/drain steps charge each record via spendRecord/spendRecordLargePermitted!
+	// However, track non-cursor bytes consumed accurately: bytes scanned from
+	// [StartOffset, NextOffset) are record/content work (non-cursor), whereas
+	// cursor-window verification bytes (RawBytesRead - recordBytes) are cursor
+	// overhead so EOF polls with 0 new records retain allowOversizedFirst()!
+	recordBytes := scan.NextOffset - scan.StartOffset
+	if recordBytes > 0 {
+		b.chargeRawBytes(recordBytes)
+		if extra := scan.RawBytesRead - recordBytes; extra > 0 {
+			b.chargeCursorBytes(extra)
+		}
+	} else if scan.RawBytesRead > 0 {
+		b.chargeCursorBytes(scan.RawBytesRead)
 	}
-	b.chargeRawBytes(consumed)
 }
 
 // canSpendRecord checks BEFORE consuming the next record whether both record
@@ -137,6 +189,7 @@ func (b *codexPollBudget) spendRecord(recBytes int64) bool {
 	b.recordsLeft--
 	b.recordsConsumed++
 	b.bytesConsumed += recBytes
+	b.nonCursorBytesConsumed += recBytes
 	b.bytesLeft -= recBytes
 	if b.recordsLeft <= 0 || b.bytesLeft <= 0 {
 		b.exhausted = true
@@ -172,6 +225,7 @@ func (b *codexPollBudget) spendRecordLargePermitted(recBytes int64) bool {
 	b.recordsLeft--
 	b.recordsConsumed++
 	b.bytesConsumed += recBytes
+	b.nonCursorBytesConsumed += recBytes
 	b.bytesLeft -= recBytes
 	if b.recordsLeft <= 0 || b.bytesLeft <= 0 {
 		b.exhausted = true
@@ -236,7 +290,7 @@ func codexVerifyRangeChunksBoundedMode(
 	}
 	if budget != nil && totalBytes > 0 {
 		if !budget.spendBytes(totalBytes) {
-			if allowSingleProgress && budget.recordsConsumed == 0 && budget.bytesLeft > 0 && budget.bytesConsumed <= 2*(64<<10) {
+			if allowSingleProgress && budget.allowOversizedFirst() {
 				budget.chargeRawBytes(totalBytes)
 			} else {
 				return false, true
@@ -274,7 +328,7 @@ func codexVerifyRangeChunksIncremental(
 			return false, true
 		}
 		maxB = budget.bytesLeft
-		allowOversizedFirst = budget.recordsConsumed == 0 && budget.bytesConsumed <= 2*(64<<10)
+		allowOversizedFirst = budget.allowOversizedFirst()
 	}
 	matchedIdx, bytesRead, verified, hitBud, err := collector.VerifyFileRangeChunkSlice(
 		ctx, path, expectedFileID, start, chunkEnds, chunkSHAs, *verifiedIdx, maxB, allowOversizedFirst,
@@ -511,20 +565,11 @@ func readRecordAtBudgetedMode(path string, offset int64, expectedFileID string, 
 			budget.exhausted = true
 			return nil, errReadRecordBudgetExhausted
 		}
-		// P2-R17f: Allow a single oversized record (<= 16 MiB) ONLY on a
-		// genuinely fresh poll (zero records consumed and at most cursor-window
-		// verification bytes <= 128 KiB spent so far), OR when resolving an
-		// oversized saved model record on a fresh drain poll whose only prior
-		// I/O was cursor-window verification (at most 256 KiB total, never
-		// after heavy prior work such as 1 MiB!).
-		canExceed := (budget.recordsConsumed == 0 && budget.bytesConsumed <= 2*(64<<10)) ||
-			(allowOversizedFirst && budget.bytesConsumed <= 4*(64<<10))
-		if budget.prefetchMaxBytes > 0 {
-			canExceed = false
-			if readLimit > budget.prefetchMaxBytes {
-				readLimit = budget.prefetchMaxBytes
-			}
-		}
+		// P2-R18f: ONE unified pre-I/O freshness rule across scanners,
+		// verification, and random reads: permit an oversized record (>budget,
+		// <=16 MiB) ONLY when zero records and zero non-cursor bytes have been
+		// consumed in this poll.
+		canExceed := budget.allowOversizedFirst()
 		if !canExceed && readLimit > budget.bytesLeft {
 			readLimit = budget.bytesLeft
 		}
@@ -556,9 +601,7 @@ func readRecordAtBudgetedMode(path string, offset int64, expectedFileID string, 
 		}
 		budget.chargeRawBytes(cr.n)
 		if budget != nil && errors.Is(readErr, io.EOF) && offset+readLimit < info.Size() && cr.n >= readLimit {
-			if budget.prefetchMaxBytes <= 0 {
-				budget.exhausted = true
-			}
+			budget.exhausted = true
 			return nil, errReadRecordBudgetExhausted
 		}
 		return nil, readErr

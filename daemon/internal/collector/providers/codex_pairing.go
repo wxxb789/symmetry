@@ -46,6 +46,34 @@ const (
 // byte offset of the last turn_context model record, and resumable probe/drain
 // coordinates when a turn overflows the 512-entry proof cap. Raw model names,
 // tool names, targets, or message text are never persisted.
+const (
+	codexStagedMaxString = 256
+)
+
+type codexPendingDep struct {
+	Kind         string `json:"k,omitempty"` // "model", "meta", "tool"
+	Offset       int64  `json:"o,omitempty"`
+	CallKey      string `json:"ck,omitempty"`
+	RecordSHA256 string `json:"h,omitempty"`
+}
+
+// codexStagedMeta holds the bounded non-transcript metadata result resolved
+// from ONE explicitly yielded PendingDep (model string, git.branch string, or
+// tool call summary). Never persists raw transcript message text; cleared on
+// the immediately following poll once consumed.
+type codexStagedMeta struct {
+	Kind         string                 `json:"k,omitempty"` // "model", "meta", "tool"
+	Offset       int64                  `json:"o,omitempty"`
+	CallKey      string                 `json:"ck,omitempty"`
+	RecordSHA256 string                 `json:"h,omitempty"`
+	Model        string                 `json:"m,omitempty"`
+	GitBranch    string                 `json:"gb,omitempty"`
+	ToolName     string                 `json:"tn,omitempty"`
+	ToolClass    collector.ToolClass    `json:"tc,omitempty"`
+	ToolTargets  []collector.ToolTarget `json:"tt,omitempty"`
+	ToolOverflow bool                   `json:"to,omitempty"`
+}
+
 type codexContinuation struct {
 	Tools               *toolLedger    `json:"t,omitempty"`
 	OwnSessionKey       string         `json:"os,omitempty"`
@@ -57,13 +85,15 @@ type codexContinuation struct {
 	LastConsumedTimeNS  int64          `json:"lct,omitempty"`
 	HasLastConsumedTime bool           `json:"hlct,omitempty"`
 	Messages            *messageLedger `json:"m,omitempty"`
-	// PrefetchMetaFirst is a non-secret flag set when an oversized (>2 MiB)
-	// record exhausted the poll budget before reconstructing its saved model or
-	// pending tool call. On the next fresh poll, the collector reconstructs the
-	// small metadata record FIRST (within the 2 MiB budget) BEFORE scanning the
-	// oversized record so neither model nor tool attribution is ever dropped
-	// and an oversized record never livelocks (P2-R17e)!
-	PrefetchMetaFirst bool `json:"pmf,omitempty"`
+	// PendingDep names the exact single metadata dependency ("model", "meta",
+	// or "tool") whose read yielded on budget so the next fresh poll resolves
+	// ONLY that dependency before spending budget on the oversized operation
+	// (P1-R18b, P2-R18d, P2-R18e).
+	PendingDep *codexPendingDep `json:"pd,omitempty"`
+	// StagedMeta holds the bounded resolved metadata from a previous PendingDep
+	// poll when resolving that dependency left insufficient budget for the
+	// oversized operation in the same poll (cleared immediately on use).
+	StagedMeta *codexStagedMeta `json:"sm,omitempty"`
 }
 
 // pendingFallbackEvent holds an unpaired event_msg in the single unified
@@ -125,6 +155,50 @@ type codexResolutionProbe struct {
 	// No immediate-pair or boundary commit is allowed until [FenceOffset,
 	// ScanOffset) is re-verified against ChunkSHAs (P1-R17a)!
 	PrefixNeedsReverify bool `json:"pnr,omitempty"`
+	// CandidateOffset / CandidateVerified / CandidateModelOff / CandidateTimeNS
+	// separate speculative discovery of an oversized immediate-pair canonical
+	// from authority to emit it (P1-R18a):
+	//   1. Poll A (prefix skipped) discovers matching canonical at CandidateOffset,
+	//      records CandidateOffset + CandidateEndOff + CandidateChunkSHA, and
+	//      sets VerifiedChunks = 0 so Poll B re-verifies [FenceOffset, ScanOffset)
+	//      against current content.
+	//   2. Poll B verifies [FenceOffset, ScanOffset) completely (catching any
+	//      in-place boundary mutation!) and marks CandidatePrefixVerified = true.
+	//   3. Once verified, the candidate record at CandidateOffset is read and
+	//      emitted ONLY after checking CandidateChunkSHA and verifying no
+	//      intervening prefix mutation occurred!
+	CandidateOffset         int64  `json:"co,omitempty"`
+	CandidateEndOff         int64  `json:"ceo,omitempty"`
+	CandidatePrefixSHA      string `json:"cp,omitempty"`
+	CandidateTailSHA        string `json:"ct,omitempty"`
+	CandidateChunkSHA       string `json:"ccs,omitempty"`
+	CandidateModelOff       int64  `json:"cmo,omitempty"`
+	CandidateHasModel       bool   `json:"chm,omitempty"`
+	CandidateTimeNS         int64  `json:"ctm,omitempty"`
+	CandidateHasTime        bool   `json:"cht,omitempty"`
+	CandidatePrefixVerified bool   `json:"cpv,omitempty"`
+	// PendingBoundary preserves a boundary discovered on a poll that skipped
+	// prefix verification (e.g. a >2 MiB boundary record) until
+	// [FenceOffset, ScanOffset) is re-verified against current content
+	// (P1-R18a / P2-R16d / P2-R17d).
+	PendingBoundary *codexPendingBoundary `json:"pb,omitempty"`
+}
+
+type codexPendingBoundary struct {
+	StartOffset    int64    `json:"so,omitempty"`
+	EndOffset      int64    `json:"eo,omitempty"`
+	PrevPrefix     string   `json:"pp,omitempty"`
+	PrevTail       string   `json:"pt,omitempty"`
+	EndPrefix      string   `json:"ep,omitempty"`
+	EndTail        string   `json:"et,omitempty"`
+	NextTurnKey    string   `json:"ntk,omitempty"`
+	NextTurnSeq    int      `json:"nts,omitempty"`
+	ModelOffset    int64    `json:"mo,omitempty"`
+	HasModel       bool     `json:"hm,omitempty"`
+	OccurredAtNS   int64    `json:"tm,omitempty"`
+	HasTime        bool     `json:"ht,omitempty"`
+	RangeChunkEnds []int64  `json:"rce,omitempty"`
+	RangeChunkSHAs []string `json:"rcs,omitempty"`
 }
 
 const (
@@ -172,13 +246,6 @@ type codexDrainChunkProgress struct {
 	ScanTail       string         `json:"st,omitempty"`
 	PriorEventCnt  map[string]int `json:"pe,omitempty"`
 	PostCanonCnt   map[string]int `json:"pc,omitempty"`
-	// ClosingVerifyNeeded requests closing-boundary verification on the next
-	// fresh poll when an oversized (>2 MiB) closing boundary could not fit in
-	// the same poll as chunk reconstruction (P2-R17d).
-	ClosingVerifyNeeded bool `json:"cvn,omitempty"`
-	// ClosingVerified marks that the closing boundary chunk was already
-	// verified for this chunk on a dedicated fresh poll (P2-R17d).
-	ClosingVerified bool `json:"cv,omitempty"`
 }
 
 // codexB1AckProgress preserves verifiable B1 canonical ACK progress across
@@ -277,10 +344,6 @@ type codexClosedTurnDrain struct {
 	// CanonChunkEnds when RangeInvalidated is true and the ACK prefix exceeds
 	// one poll budget (P2-R15c).
 	VerifiedAckChunks int `json:"vac,omitempty"`
-	// PrefetchMetaFirst requests preloading the drain's model/tool metadata on
-	// the next fresh poll before reading an oversized (>2 MiB) drain record
-	// (P2-R17e).
-	PrefetchMetaFirst bool `json:"pmf,omitempty"`
 }
 
 type messageLedger struct {
@@ -676,7 +739,13 @@ func reconstructCodexModelMode(path string, offset int64, expectedFileID string,
 	}
 	line, err := readRecordAtBudgetedMode(path, offset, expectedFileID, budget, allowOversized)
 	if err != nil {
-		return "", errors.Is(err, errReadRecordBudgetExhausted)
+		if errors.Is(err, errReadRecordBudgetExhausted) {
+			if budget != nil {
+				budget.recordYieldDep(codexPendingDep{Kind: "model", Offset: offset})
+			}
+			return "", true
+		}
+		return "", false
 	}
 	object, ok := decodeObject(line)
 	if !ok || fieldString(object, "type") != "turn_context" {
