@@ -1,12 +1,17 @@
 package collector
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"net/url"
 	"os"
-	"path/filepath"
+	"os/exec"
 	"strings"
+	"time"
 )
+
+const gitProbeTimeout = 5 * time.Second
 
 // Repository is one enrolled team repository. WorktreeRoot optionally pins the
 // only checkout of it this daemon may collect from.
@@ -16,12 +21,23 @@ type Repository struct {
 	WorktreeRoot string
 }
 
-// ManagedWorktree is one daemon-launched run worktree. Its enrollment is the
-// trusted run/session association for symmetry_run origins.
+// ManagedWorktree is one daemon-launched run worktree bound to an exact Git
+// worktree identity (toplevel + git-dir + common-dir) and qualified native
+// session identity (HarnessKind + NativeSessionID). An ad-hoc session opened in
+// the same directory, or a replaced checkout at the same pathname, does not
+// satisfy the managed binding.
 type ManagedWorktree struct {
-	RunID          string
-	RepositorySlug string
-	Path           string
+	RunID           string
+	RepositorySlug  string
+	Path            string
+	HarnessKind     string
+	NativeSessionID string
+
+	gitDir       string
+	gitCommonDir string
+	toplevelID   string
+	gitDirID     string
+	commonDirID  string
 }
 
 // Authorization is the verified provenance of one source. WorktreeRoot is a
@@ -76,17 +92,34 @@ func NewEnrolledAuthority(repos []Repository, managed []ManagedWorktree) (*Enrol
 		}
 		authority.repos = append(authority.repos, entry)
 	}
+	probeCtx, cancel := context.WithTimeout(context.Background(), gitProbeTimeout)
+	defer cancel()
 	for _, worktree := range managed {
 		path, ok := resolveExistingDir(worktree.Path)
-		if !ok || strings.TrimSpace(worktree.RunID) == "" || strings.TrimSpace(worktree.RepositorySlug) == "" {
+		if !ok || strings.TrimSpace(worktree.RunID) == "" || strings.TrimSpace(worktree.RepositorySlug) == "" ||
+			strings.TrimSpace(worktree.HarnessKind) == "" || strings.TrimSpace(worktree.NativeSessionID) == "" {
 			return nil, fmt.Errorf("%w: managed worktree %q", ErrAuthorityConfig, worktree.RunID)
 		}
 		slug := strings.TrimSpace(worktree.RepositorySlug)
-		if _, ok := authority.repository(slug); !ok {
+		repo, ok := authority.repository(slug)
+		if !ok {
 			return nil, fmt.Errorf("%w: managed worktree %q names unenrolled repository %q", ErrAuthorityConfig, worktree.RunID, slug)
 		}
+		probe, ok, err := probeGitWorktree(probeCtx, path)
+		if err != nil || !ok || !sameDirectory(probe.toplevel, path) || probe.originRemote != repo.OriginURL {
+			return nil, fmt.Errorf("%w: managed worktree %q failed git identity verification", ErrAuthorityConfig, worktree.RunID)
+		}
 		authority.managed = append(authority.managed, ManagedWorktree{
-			RunID: strings.TrimSpace(worktree.RunID), RepositorySlug: slug, Path: path,
+			RunID:           strings.TrimSpace(worktree.RunID),
+			RepositorySlug:  slug,
+			Path:            probe.toplevel,
+			HarnessKind:     strings.TrimSpace(worktree.HarnessKind),
+			NativeSessionID: strings.TrimSpace(worktree.NativeSessionID),
+			gitDir:          probe.gitDir,
+			gitCommonDir:    probe.gitCommonDir,
+			toplevelID:      probe.toplevelID,
+			gitDirID:        probe.gitDirID,
+			commonDirID:     probe.commonDirID,
 		})
 	}
 	if len(authority.repos) == 0 {
@@ -103,32 +136,66 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 	if !ok {
 		return Authorization{}, false, nil
 	}
-	worktree, remote, ok := gitWorktreeBinding(cwd)
+	probe, ok, err := probeGitWorktree(ctx, cwd)
+	if err != nil {
+		if ctx.Err() != nil {
+			return Authorization{}, false, ctx.Err()
+		}
+		return Authorization{}, false, nil
+	}
 	if !ok {
 		return Authorization{}, false, nil
 	}
+	sessionOwner := ref.OwnerSessionID
+	if sessionOwner == "" {
+		sessionOwner = ref.NativeSessionID
+	}
 	for _, managed := range a.managed {
-		if !sameDirectory(managed.Path, worktree) {
+		if managed.HarnessKind != ref.Kind {
 			continue
 		}
+		if managed.NativeSessionID != ref.NativeSessionID && managed.NativeSessionID != sessionOwner {
+			continue
+		}
+		if !managed.matchesWorktree(probe) {
+			return Authorization{}, false, nil
+		}
 		repo, ok := a.repository(managed.RepositorySlug)
-		if !ok || repo.OriginURL != remote {
+		if !ok || repo.OriginURL != probe.originRemote {
 			return Authorization{}, false, nil
 		}
 		return Authorization{
-			Origin: OriginSymmetryRun, RepositorySlug: repo.Slug, RunID: managed.RunID, WorktreeRoot: worktree,
+			Origin: OriginSymmetryRun, RepositorySlug: repo.Slug, RunID: managed.RunID, WorktreeRoot: probe.toplevel,
 		}, true, nil
 	}
 	for _, repo := range a.repos {
-		if repo.OriginURL != remote {
+		if repo.OriginURL != probe.originRemote {
 			continue
 		}
-		if repo.WorktreeRoot != "" && !sameDirectory(repo.WorktreeRoot, worktree) {
+		if repo.WorktreeRoot != "" && !sameDirectory(repo.WorktreeRoot, probe.toplevel) {
 			continue
 		}
-		return Authorization{Origin: OriginLocalAdhoc, RepositorySlug: repo.Slug, WorktreeRoot: worktree}, true, nil
+		return Authorization{Origin: OriginLocalAdhoc, RepositorySlug: repo.Slug, WorktreeRoot: probe.toplevel}, true, nil
 	}
 	return Authorization{}, false, nil
+}
+
+func (m ManagedWorktree) matchesWorktree(probe gitWorktreeProbe) bool {
+	if !sameDirectory(m.Path, probe.toplevel) ||
+		!sameDirectory(m.gitDir, probe.gitDir) ||
+		!sameDirectory(m.gitCommonDir, probe.gitCommonDir) {
+		return false
+	}
+	if m.toplevelID != "" && probe.toplevelID != "" && m.toplevelID != probe.toplevelID {
+		return false
+	}
+	if m.gitDirID != "" && probe.gitDirID != "" && m.gitDirID != probe.gitDirID {
+		return false
+	}
+	if m.commonDirID != "" && probe.commonDirID != "" && m.commonDirID != probe.commonDirID {
+		return false
+	}
+	return true
 }
 
 func (a *EnrolledAuthority) repository(slug string) (Repository, bool) {
@@ -141,15 +208,8 @@ func (a *EnrolledAuthority) repository(slug string) (Repository, bool) {
 }
 
 func resolveExistingDir(path string) (string, bool) {
-	if strings.TrimSpace(path) == "" || !filepath.IsAbs(path) {
-		return "", false
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", false
-	}
-	resolved, err := filepath.EvalSymlinks(absolute)
-	if err != nil {
+	resolved, ok := resolveCanonicalExisting(path)
+	if !ok {
 		return "", false
 	}
 	info, err := os.Stat(resolved)
@@ -171,96 +231,149 @@ func sameDirectory(a, b string) bool {
 	return os.SameFile(left, right)
 }
 
-// gitWorktreeBinding walks up from dir to the worktree root and returns its
-// resolved path plus the normalized origin remote read from the repository
-// config. A linked-worktree .git file resolves to the shared config.
-func gitWorktreeBinding(dir string) (string, string, bool) {
-	current := dir
-	for range 64 {
-		gitPath := filepath.Join(current, ".git")
-		if info, err := os.Stat(gitPath); err == nil {
-			configs := make([]string, 0, 3)
-			if info.IsDir() {
-				configs = append(configs, filepath.Join(gitPath, "config"))
-			} else if gitDir, ok := readGitDirFile(gitPath); ok {
-				configs = append(configs,
-					filepath.Join(gitDir, "config"),
-					filepath.Join(gitDir, "..", "config"),
-					filepath.Join(gitDir, "..", "..", "config"),
-				)
-			}
-			for _, config := range configs {
-				if remote, ok := readOriginRemote(config); ok {
-					root, err := filepath.EvalSymlinks(current)
-					if err != nil {
-						return "", "", false
-					}
-					return root, remote, true
-				}
-			}
-			return "", "", false
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return "", "", false
-		}
-		current = parent
-	}
-	return "", "", false
+type gitWorktreeProbe struct {
+	toplevel     string
+	gitDir       string
+	gitCommonDir string
+	originRemote string
+	toplevelID   string
+	gitDirID     string
+	commonDirID  string
 }
 
-func readGitDirFile(path string) (string, bool) {
-	raw, err := os.ReadFile(path)
-	if err != nil || len(raw) > 4<<10 {
-		return "", false
-	}
-	line := strings.TrimSpace(string(raw))
-	rest, ok := strings.CutPrefix(line, "gitdir:")
-	if !ok {
-		return "", false
-	}
-	gitDir := strings.TrimSpace(rest)
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(filepath.Dir(path), gitDir)
-	}
-	resolved, err := filepath.EvalSymlinks(gitDir)
+// probeGitWorktree queries native git read-only to verify that dir belongs to
+// an actual working tree, resolve its toplevel, git-dir, and git-common-dir,
+// and read the effective origin remote URL.
+func probeGitWorktree(ctx context.Context, dir string) (gitWorktreeProbe, bool, error) {
+	out, err := runGitReadOnly(ctx, dir,
+		"rev-parse", "--path-format=absolute", "--is-inside-work-tree",
+		"--show-toplevel", "--git-dir", "--git-common-dir",
+	)
 	if err != nil {
-		return "", false
+		return gitWorktreeProbe{}, false, err
 	}
-	return resolved, true
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) < 4 || strings.TrimSpace(lines[0]) != "true" {
+		return gitWorktreeProbe{}, false, nil
+	}
+	toplevel, ok := resolveExistingDir(strings.TrimSpace(lines[1]))
+	if !ok {
+		return gitWorktreeProbe{}, false, nil
+	}
+	gitDir, ok := resolveExistingDir(strings.TrimSpace(lines[2]))
+	if !ok {
+		return gitWorktreeProbe{}, false, nil
+	}
+	gitCommonDir, ok := resolveExistingDir(strings.TrimSpace(lines[3]))
+	if !ok {
+		return gitWorktreeProbe{}, false, nil
+	}
+	remoteOut, err := runGitReadOnly(ctx, toplevel, "remote", "get-url", "origin")
+	if err != nil {
+		return gitWorktreeProbe{}, false, err
+	}
+	remote := normalizeRemoteURL(remoteOut)
+	if remote == "" {
+		return gitWorktreeProbe{}, false, nil
+	}
+	return gitWorktreeProbe{
+		toplevel:     toplevel,
+		gitDir:       gitDir,
+		gitCommonDir: gitCommonDir,
+		originRemote: remote,
+		toplevelID:   dirFileID(toplevel),
+		gitDirID:     dirFileID(gitDir),
+		commonDirID:  dirFileID(gitCommonDir),
+	}, true, nil
 }
 
-func readOriginRemote(configPath string) (string, bool) {
-	raw, err := os.ReadFile(configPath)
-	if err != nil || len(raw) > 1<<20 {
-		return "", false
+func runGitReadOnly(ctx context.Context, dir string, args ...string) (string, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, gitProbeTimeout)
+	defer cancel()
+	cmdArgs := append([]string{"-C", dir}, args...)
+	cmd := exec.CommandContext(probeCtx, "git", cmdArgs...)
+	cmd.Env = sanitizedGitEnv()
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Run(); err != nil {
+		return "", err
 	}
-	inOrigin := false
-	for _, line := range strings.Split(string(raw), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "[") {
-			inOrigin = trimmed == `[remote "origin"]`
-			continue
-		}
-		if !inOrigin {
-			continue
-		}
-		key, value, ok := strings.Cut(trimmed, "=")
-		if ok && strings.TrimSpace(key) == "url" {
-			if remote := normalizeRemoteURL(value); remote != "" {
-				return remote, true
-			}
-		}
-	}
-	return "", false
+	return strings.TrimSpace(stdout.String()), nil
 }
 
-// normalizeRemoteURL makes enrolled and discovered remotes comparable.
+func sanitizedGitEnv() []string {
+	filtered := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		upper := strings.ToUpper(key)
+		switch {
+		case upper == "GIT_DIR",
+			upper == "GIT_WORK_TREE",
+			upper == "GIT_INDEX_FILE",
+			upper == "GIT_COMMON_DIR",
+			upper == "GIT_OBJECT_DIRECTORY",
+			upper == "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+			upper == "GIT_OPTIONAL_LOCKS",
+			strings.HasPrefix(upper, "GIT_CONFIG"):
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	filtered = append(filtered, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	return filtered
+}
+
+func dirFileID(path string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return ""
+	}
+	return sourceFileID(file, info)
+}
+
+// normalizeRemoteURL makes enrolled and discovered remotes comparable while
+// preserving case-sensitive repository path segments. Only scheme and host are
+// lowercased; trailing slashes and a trailing .git suffix are stripped.
 func normalizeRemoteURL(raw string) string {
 	remote := strings.TrimSpace(raw)
-	remote = strings.TrimSuffix(remote, "/")
-	remote = strings.TrimSuffix(remote, ".git")
-	return strings.ToLower(remote)
+	if remote == "" {
+		return ""
+	}
+	if strings.Contains(remote, "://") {
+		parsed, err := url.Parse(remote)
+		if err == nil && parsed.Host != "" {
+			parsed.Scheme = strings.ToLower(parsed.Scheme)
+			parsed.Host = strings.ToLower(parsed.Host)
+			parsed.Path = trimRemoteSuffix(parsed.Path)
+			return parsed.String()
+		}
+	}
+	// SCP-style git@Host:Org/Repo.git
+	if colon := strings.IndexByte(remote, ':'); colon > 0 && !strings.Contains(remote[:colon], "/") {
+		hostPart := remote[:colon]
+		pathPart := trimRemoteSuffix(remote[colon+1:])
+		if at := strings.IndexByte(hostPart, '@'); at >= 0 {
+			hostPart = hostPart[:at+1] + strings.ToLower(hostPart[at+1:])
+		} else {
+			hostPart = strings.ToLower(hostPart)
+		}
+		return hostPart + ":" + pathPart
+	}
+	return trimRemoteSuffix(remote)
+}
+
+func trimRemoteSuffix(path string) string {
+	trimmed := strings.TrimRight(path, "/")
+	trimmed = strings.TrimSuffix(trimmed, ".git")
+	return strings.TrimRight(trimmed, "/")
 }
 
 var _ SourceAuthority = (*EnrolledAuthority)(nil)

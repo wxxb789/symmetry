@@ -11,6 +11,7 @@ import (
 
 var (
 	dshFileTools  = setOf("read", "write", "edit", "apply_patch", "patch", "list", "glob", "grep", "view")
+	dshWriteTools = setOf("write", "edit", "apply_patch", "patch")
 	dshShellTools = setOf("bash", "shell", "exec", "run", "terminal")
 )
 
@@ -46,11 +47,9 @@ func (DSH) ParseIncremental(
 }
 
 type dshContinuation struct {
-	Tools      *toolLedger `json:"tools,omitempty"`
-	SeedActive bool        `json:"seed_active,omitempty"`
-	SeedLimit  int64       `json:"seed_limit,omitempty"`
-	Version    string      `json:"version,omitempty"`
-	StartedAt  time.Time   `json:"started_at,omitempty"`
+	Tools      *toolLedger `json:"t,omitempty"`
+	SeedActive bool        `json:"sa,omitempty"`
+	SeedLimit  int64       `json:"sl,omitempty"`
 }
 
 func decodeDSH(
@@ -66,10 +65,10 @@ func decodeDSH(
 	unsupported := 0
 	seedActive := saved.SeedActive
 	seedLimit := saved.SeedLimit
-	if !saved.StartedAt.IsZero() {
-		session.StartedAt = saved.StartedAt
-	}
 	lastTime := session.StartedAt
+	if cursor.Session != nil && !cursor.Session.StartedAt.IsZero() {
+		lastTime = cursor.Session.StartedAt
+	}
 
 	for _, record := range records {
 		object, ok := decodeObject(record.Line)
@@ -82,9 +81,10 @@ func decodeDSH(
 				session.HarnessVersion = itoa(int(version))
 			}
 			session.Title = firstNonEmpty(fieldString(object, "title"), session.Title)
-			if millis := fieldInt(object, "createdAt"); millis > 0 {
-				headerTime := time.UnixMilli(millis).UTC()
-				session.StartedAt = headerTime
+			if headerTime := timestampFromAny(fieldRaw(object, "createdAt")); !headerTime.IsZero() {
+				if session.StartedAt.IsZero() && cursor.Session == nil {
+					session.StartedAt = headerTime
+				}
 				lastTime = headerTime
 			}
 			seedActive = fieldBool(object, "isSeeded") || seedActive
@@ -93,20 +93,21 @@ func decodeDSH(
 			}
 			continue
 		}
+
 		data := nested(object, "data")
-		op, ok := dshSurfaceOp(fieldRaw(object, "surfaceOp"), fieldRaw(data, "surfaceOp"))
-		if !ok {
+		surface := dshIsSurfaceEvent(eventType)
+		if surface {
+			op, valid := dshOuterSurfaceOp(fieldRaw(object, "surfaceOp"))
+			if !valid || op == "replace" {
+				unsupported++
+				continue
+			}
+		} else if raw := fieldRaw(object, "surfaceOp"); len(raw) > 0 && string(raw) != "null" {
 			unsupported++
 			continue
 		}
-		if op == "replace" {
-			unsupported++
-			continue
-		}
-		occurredAt := time.Time{}
-		if millis := fieldInt(object, "time"); millis > 0 {
-			occurredAt = time.UnixMilli(millis).UTC()
-		}
+
+		occurredAt := timestampFromAny(fieldRaw(object, "time"))
 		if occurredAt.IsZero() {
 			occurredAt = lastTime
 		} else {
@@ -119,35 +120,47 @@ func decodeDSH(
 		case "user/message", "assistant/message", "tool/result":
 			message := nested(data, "message")
 			if message == nil {
+				unsupported++
 				continue
 			}
 			role := fieldString(message, "role")
+			if !dshEventRoleValid(eventType, role) {
+				unsupported++
+				continue
+			}
 			model := fieldString(nested(message, "source"), "model")
 			entryID := fieldString(message, "id")
 			parentID := firstNonEmpty(fieldString(message, "parentId"), fieldString(message, "parentID"))
-			drafts = appendDSHMessage(drafts, message, role, model, entryID, parentID, tools, occurredAt, imported)
+			drafts = appendDSHMessage(drafts, ref.Path, cursor.FileID, record.Offset, message, role, model, entryID, parentID, tools, occurredAt, imported)
 		case "tool/call":
 			callID := fieldString(data, "callId")
-			if callID == "" {
-				continue
-			}
-			if tools.seen(callID) {
+			if callID == "" || tools.has(callID) {
 				continue
 			}
 			name := fieldString(data, "name")
 			structured := normalizeArguments(fieldRaw(data, "arguments"))
-			paths := toolPaths(structured)
-			tools.put(callID, toolMeta{Name: name, Paths: paths})
+			extracted := extractToolTargets(name, structured)
+			class := dshToolClass(name, data, structured)
+			allowMissing := class == collector.ToolClassFile && nameIn(name, dshWriteTools)
+			tools.record(callID, record.Offset, toolCallInfo{
+				Name:         name,
+				Class:        class,
+				Paths:        extracted.Paths,
+				Overflow:     extracted.Overflow,
+				AllowMissing: allowMissing,
+			})
 			drafts = append(drafts, collector.TurnDraft{
-				NativeEntryID:     callID,
-				Role:              collector.RoleToolCall,
-				ToolName:          name,
-				ToolClass:         dshToolClass(name, structured),
-				StructuredPayload: structured,
-				FilesTouched:      paths,
-				ToolTargets:       paths,
-				IsImportedSeed:    imported,
-				OccurredAt:        occurredAt,
+				NativeEntryID:      callID,
+				Role:               collector.RoleToolCall,
+				ToolName:           name,
+				ToolClass:          class,
+				StructuredPayload:  structured,
+				FilesTouched:       extracted.Paths,
+				ToolTargets:        extracted.Paths,
+				TargetOverflow:     extracted.Overflow,
+				AllowMissingTarget: allowMissing,
+				IsImportedSeed:     imported,
+				OccurredAt:         occurredAt,
 			})
 		case "compaction/summary":
 			content := fieldString(data, "summary")
@@ -170,58 +183,71 @@ func decodeDSH(
 		Session: session,
 		Turns:   drafts,
 		Continuation: dshContinuation{
-			Tools: tools, SeedActive: seedActive, SeedLimit: seedLimit,
-			Version: session.HarnessVersion, StartedAt: session.StartedAt,
+			Tools:      tools,
+			SeedActive: seedActive,
+			SeedLimit:  seedLimit,
 		},
 		Unsupported: unsupported,
 	}
 }
 
-// dshSurfaceOp decodes the tagged native operation. Absent means append; a
-// replacement object is never mistaken for an append.
-func dshSurfaceOp(envelope, payload json.RawMessage) (string, bool) {
-	if len(envelope) > 0 && string(envelope) != "null" {
-		return dshSurfaceOpValue(envelope)
+func dshIsSurfaceEvent(eventType string) bool {
+	switch eventType {
+	case "user/message", "assistant/message", "tool/result", "compaction/summary":
+		return true
+	default:
+		return false
 	}
-	if len(payload) > 0 && string(payload) != "null" {
-		return dshSurfaceOpValue(payload)
-	}
-	return "append", true
 }
 
-func dshSurfaceOpValue(raw json.RawMessage) (string, bool) {
+func dshEventRoleValid(eventType, role string) bool {
+	switch eventType {
+	case "user/message":
+		return role == "user"
+	case "assistant/message":
+		return role == "assistant"
+	case "tool/result":
+		return role == "tool" || role == "toolResult" || role == "tool_result"
+	default:
+		return false
+	}
+}
+
+// dshOuterSurfaceOp strictly validates the required outer envelope surfaceOp
+// per the native DeepSeek Harness format:
+//   - "append" -> ("append", true)
+//   - {"op":"replace","start":N,"end":M} or {"op":"replace","startSeq":N,"endSeq":M} -> ("replace", true)
+//   - absent, null, empty, nested, or unknown shapes -> ("", false)
+func dshOuterSurfaceOp(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", false
+	}
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
-		return dshSurfaceOpString(text)
+		if text == "append" {
+			return "append", true
+		}
+		return "", false
 	}
 	object, ok := decodeObject(raw)
 	if !ok {
 		return "", false
 	}
-	for _, key := range []string{"op", "type", "kind", "surfaceOp"} {
-		if value := fieldString(object, key); value != "" {
-			return dshSurfaceOpString(value)
+	if fieldString(object, "op") == "replace" {
+		hasStartEnd := object["start"] != nil && object["end"] != nil && len(object) == 3
+		hasSeqRange := object["startSeq"] != nil && object["endSeq"] != nil && len(object) == 3
+		if hasStartEnd || hasSeqRange {
+			return "replace", true
 		}
-	}
-	if fieldBool(object, "replace") || object["replacement"] != nil || fieldBool(object, "isReplacement") {
-		return "replace", true
 	}
 	return "", false
 }
 
-func dshSurfaceOpString(text string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(text)) {
-	case "", "append", "append_message", "appendmessage":
-		return "append", true
-	case "replace", "replacement", "revision", "update", "upsert", "rewrite":
-		return "replace", true
-	default:
-		return "", false
-	}
-}
-
 func appendDSHMessage(
 	drafts []collector.TurnDraft,
+	sourcePath string,
+	expectedFileID string,
+	recordOffset int64,
 	message jsonObject,
 	role, model, entryID, parentID string,
 	tools *toolLedger,
@@ -246,40 +272,63 @@ func appendDSHMessage(
 			callID := fieldString(block, "id")
 			name := fieldString(block, "name")
 			structured := normalizeArguments(fieldRaw(block, "arguments"))
-			paths := toolPaths(structured)
-			tools.put(callID, toolMeta{Name: name, Paths: paths})
+			extracted := extractToolTargets(name, structured)
+			class := dshToolClass(name, block, structured)
+			allowMissing := class == collector.ToolClassFile && nameIn(name, dshWriteTools)
+			tools.record(callID, recordOffset, toolCallInfo{
+				Name:         name,
+				Class:        class,
+				Paths:        extracted.Paths,
+				Overflow:     extracted.Overflow,
+				AllowMissing: allowMissing,
+			})
 			drafts = append(drafts, collector.TurnDraft{
-				NativeEntryID:     callID,
-				ParentEntryID:     entryID,
-				Role:              collector.RoleToolCall,
-				Model:             model,
-				ToolName:          name,
-				ToolClass:         dshToolClass(name, structured),
-				StructuredPayload: structured,
-				FilesTouched:      paths,
-				ToolTargets:       paths,
-				IsImportedSeed:    imported,
-				OccurredAt:        occurredAt,
+				NativeEntryID:      callID,
+				ParentEntryID:      entryID,
+				Role:               collector.RoleToolCall,
+				Model:              model,
+				ToolName:           name,
+				ToolClass:          class,
+				StructuredPayload:  structured,
+				FilesTouched:       extracted.Paths,
+				ToolTargets:        extracted.Paths,
+				TargetOverflow:     extracted.Overflow,
+				AllowMissingTarget: allowMissing,
+				IsImportedSeed:     imported,
+				OccurredAt:         occurredAt,
 			})
 		case "tool-result":
+			if role != "tool" && role != "toolResult" && role != "tool_result" {
+				continue
+			}
 			callID := fieldString(block, "toolCallId")
-			info := tools.get(callID)
+			info, resolved := tools.resolve(callID, true, sourcePath, expectedFileID, reconstructDSHCall)
+			class := collector.ToolClassOther
+			if resolved {
+				class = info.Class
+			}
 			payload := json.RawMessage(nil)
 			if fieldBool(block, "isError") {
 				payload = json.RawMessage(`{"is_error":true}`)
 			}
+			content, structuredOut := decodeStructuredOrText(fieldRaw(block, "content"))
+			if len(structuredOut) > 0 && len(payload) == 0 {
+				payload = structuredOut
+			}
 			drafts = append(drafts, collector.TurnDraft{
-				NativeEntryID:     dshResultID(entryID, callID),
-				ParentEntryID:     callID,
-				Role:              collector.RoleToolResult,
-				ToolName:          info.Name,
-				ToolClass:         dshToolClass(info.Name, nil),
-				Content:           contentText(fieldRaw(block, "content")),
-				StructuredPayload: payload,
-				FilesTouched:      info.Paths,
-				ToolTargets:       info.Paths,
-				IsImportedSeed:    imported,
-				OccurredAt:        occurredAt,
+				NativeEntryID:      dshResultID(entryID, callID),
+				ParentEntryID:      callID,
+				Role:               collector.RoleToolResult,
+				ToolName:           info.Name,
+				ToolClass:          class,
+				Content:            content,
+				StructuredPayload:  payload,
+				FilesTouched:       info.Paths,
+				ToolTargets:        info.Paths,
+				TargetOverflow:     info.Overflow,
+				AllowMissingTarget: info.AllowMissing,
+				IsImportedSeed:     imported,
+				OccurredAt:         occurredAt,
 			})
 		}
 	}
@@ -299,6 +348,51 @@ func appendDSHMessage(
 	return drafts
 }
 
+func reconstructDSHCall(line []byte, callID string) (toolCallInfo, bool) {
+	object, ok := decodeObject(line)
+	if !ok {
+		return toolCallInfo{}, false
+	}
+	data := nested(object, "data")
+	if fieldString(object, "type") == "tool/call" {
+		if fieldString(data, "callId") != callID {
+			return toolCallInfo{}, false
+		}
+		name := fieldString(data, "name")
+		structured := normalizeArguments(fieldRaw(data, "arguments"))
+		extracted := extractToolTargets(name, structured)
+		class := dshToolClass(name, data, structured)
+		return toolCallInfo{
+			Name:         name,
+			Class:        class,
+			Paths:        extracted.Paths,
+			Overflow:     extracted.Overflow,
+			AllowMissing: class == collector.ToolClassFile && nameIn(name, dshWriteTools),
+		}, true
+	}
+	blocks, ok := blocksOf(fieldRaw(nested(data, "message"), "content"))
+	if !ok {
+		return toolCallInfo{}, false
+	}
+	for _, block := range blocks {
+		if fieldString(block, "type") != "tool-call" || fieldString(block, "id") != callID {
+			continue
+		}
+		name := fieldString(block, "name")
+		structured := normalizeArguments(fieldRaw(block, "arguments"))
+		extracted := extractToolTargets(name, structured)
+		class := dshToolClass(name, block, structured)
+		return toolCallInfo{
+			Name:         name,
+			Class:        class,
+			Paths:        extracted.Paths,
+			Overflow:     extracted.Overflow,
+			AllowMissing: class == collector.ToolClassFile && nameIn(name, dshWriteTools),
+		}, true
+	}
+	return toolCallInfo{}, false
+}
+
 func dshResultID(entryID, callID string) string {
 	if entryID == "" {
 		return callID + ":result"
@@ -309,14 +403,14 @@ func dshResultID(entryID, callID string) string {
 	return entryID + ":" + callID
 }
 
-func dshToolClass(name string, structured json.RawMessage) collector.ToolClass {
+func dshToolClass(name string, block jsonObject, structured json.RawMessage) collector.ToolClass {
 	switch {
-	case nameIn(name, dshFileTools):
-		return collector.ToolClassFile
+	case hasMCPMetadata(block), isMCPToolName(name):
+		return collector.ToolClassMCP
 	case nameIn(name, dshShellTools), hasCommandArgument(structured):
 		return collector.ToolClassShell
-	case isMCPToolName(name):
-		return collector.ToolClassMCP
+	case nameIn(name, dshFileTools):
+		return collector.ToolClassFile
 	default:
 		return collector.ToolClassOther
 	}

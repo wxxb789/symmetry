@@ -429,9 +429,11 @@ func TestBuildTurnsOmittedPayloadDropsFreeFormStatus(t *testing.T) {
 
 func TestBuildTurnsSeedDigestsBindToIncarnation(t *testing.T) {
 	ref := managedRef("src", "session")
+	expectedContentSHA := hashHex([]byte("seeded"))
+	expectedEntryDigest := SeedEntryDigest(RoleUser, "imported-only", expectedContentSHA)
 	ref.Seed = &SeedLineage{
-		SwitchID: "sw1", ReceiptSHA256: "sha", TargetSessionID: "session",
-		SourceSessionID: "old", UpToTurnSeq: 1, EntryDigests: []string{"imported-only"},
+		SwitchID: "sw1", ReceiptSHA256: strings.Repeat("a", 64), TargetSessionID: "session",
+		SourceSessionID: "old", SourceIncarnationSeq: 1, EntryDigests: []string{expectedEntryDigest},
 	}
 	cursor := SourceCursor{SourceID: "src"}
 	turns, _, err := BuildTurns(ref, cursor, ParseDelta{
@@ -496,24 +498,46 @@ func TestBuildTurnsUsesStableFallbackTimestamp(t *testing.T) {
 
 func TestBuildTurnsTruncationMetadataContract(t *testing.T) {
 	ref := managedRef("src", "session")
-	original := strings.Repeat("a", 40<<10)
-	turns, _, err := BuildTurns(ref, SourceCursor{SourceID: "src"}, ParseDelta{
+	originalA := strings.Repeat("a", 20<<10) + "MIDDLE_ALPHA" + strings.Repeat("b", 20<<10)
+	originalB := strings.Repeat("a", 20<<10) + "MIDDLE_BRAVO" + strings.Repeat("b", 20<<10)
+	turnsA, _, err := BuildTurns(ref, SourceCursor{SourceID: "src"}, ParseDelta{
 		IncarnationSeq: 1,
 		Turns: []TurnDraft{{
-			Role: RoleToolResult, ToolName: "Read", ToolClass: ToolClassFile, Content: original,
+			Role: RoleToolResult, ToolName: "Read", ToolClass: ToolClassFile, Content: originalA,
 		}},
 	}, ScrubberFunc{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var meta map[string]any
-	if err := json.Unmarshal(turns[0].StructuredPayload, &meta); err != nil {
+	turnsB, _, err := BuildTurns(ref, SourceCursor{SourceID: "src"}, ParseDelta{
+		IncarnationSeq: 1,
+		Turns: []TurnDraft{{
+			Role: RoleToolResult, ToolName: "Read", ToolClass: ToolClassFile, Content: originalB,
+		}},
+	}, ScrubberFunc{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metaA, metaB map[string]any
+	if err := json.Unmarshal(turnsA[0].StructuredPayload, &metaA); err != nil {
 		t.Fatalf("truncation metadata: %v", err)
 	}
-	if meta["truncated"] != true || meta["omitted_bytes"].(float64) <= 0 {
-		t.Fatalf("metadata = %#v", meta)
+	if err := json.Unmarshal(turnsB[0].StructuredPayload, &metaB); err != nil {
+		t.Fatalf("truncation metadata: %v", err)
 	}
-	if meta["scrubbed_sha256"] != hashHex([]byte(turns[0].ContentText)) {
-		t.Fatalf("metadata sha does not bind the retained text: %#v", meta)
+	if metaA["truncated"] != true || metaA["omitted_bytes"].(float64) <= 0 {
+		t.Fatalf("metadata = %#v", metaA)
+	}
+	if turnsA[0].ContentText != turnsB[0].ContentText {
+		t.Fatal("fixture retained excerpts should match")
+	}
+	if turnsA[0].ContentSHA256 != hashHex([]byte(turnsA[0].ContentText)) {
+		t.Fatalf("content_sha256 must hash retained excerpt")
+	}
+	if metaA["scrubbed_sha256"] != hashHex([]byte(originalA)) {
+		t.Fatalf("scrubbed_sha256 must hash original full scrubbed body: got %v, want %s", metaA["scrubbed_sha256"], hashHex([]byte(originalA)))
+	}
+	if metaA["scrubbed_sha256"] == metaB["scrubbed_sha256"] {
+		t.Fatalf("distinct omitted middles produced identical scrubbed_sha256: %v", metaA["scrubbed_sha256"])
 	}
 }

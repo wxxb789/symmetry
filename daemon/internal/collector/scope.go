@@ -25,18 +25,19 @@ func (c ToolClass) Structured() bool { return c == ToolClassFile }
 
 func sensitivePath(path string) bool {
 	lower := strings.ToLower(strings.ReplaceAll(path, "\\", "/"))
-	base := lower
-	if idx := strings.LastIndex(lower, "/"); idx >= 0 {
-		base = lower[idx+1:]
-	}
-	if strings.HasPrefix(base, ".env") || strings.Contains(base, "credentials") {
-		return true
-	}
-	if strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, "_rsa") {
-		return true
-	}
-	for _, segment := range []string{"/.ssh/", "/.aws/", "/.claude/", "/.codex/"} {
-		if strings.Contains(lower, segment) || strings.HasPrefix(lower, strings.TrimPrefix(segment, "/")) {
+	for _, part := range strings.Split(lower, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		switch part {
+		case ".ssh", ".aws", ".claude", ".codex", ".gnupg":
+			return true
+		}
+		if strings.HasPrefix(part, ".env") || strings.Contains(part, "credentials") {
+			return true
+		}
+		if strings.HasSuffix(part, ".pem") || strings.HasSuffix(part, "_rsa") ||
+			strings.HasSuffix(part, ".key") || strings.HasSuffix(part, ".p12") {
 			return true
 		}
 	}
@@ -47,7 +48,7 @@ func sensitivePath(path string) bool {
 // least one target exists and every one of them resolves inside the bound
 // worktree with a non-sensitive resolved name. Verified paths are returned
 // repo-relative, never as the caller's spelling.
-func verifiedTargets(targets []string, root, cwd string) ([]string, bool) {
+func verifiedTargets(targets []string, root, cwd string, allowMissingLeaf bool) ([]string, bool) {
 	if root == "" || len(targets) == 0 {
 		return nil, false
 	}
@@ -57,7 +58,7 @@ func verifiedTargets(targets []string, root, cwd string) ([]string, bool) {
 		if strings.TrimSpace(raw) == "" {
 			return nil, false
 		}
-		rel, ok := verifyTarget(root, cwd, raw)
+		rel, ok := verifyTarget(root, cwd, raw, allowMissingLeaf)
 		if !ok {
 			return nil, false
 		}
@@ -80,11 +81,17 @@ func adHocScopeDecision(ref SourceRef, draft TurnDraft) (bool, []string) {
 	if ref.Binding.Origin != OriginLocalAdhoc {
 		return false, NormalizeFilesTouched(draft.FilesTouched)
 	}
+	if draft.TargetOverflow {
+		if draft.Role == RoleToolResult {
+			return true, nil
+		}
+		return false, nil
+	}
 	targets := draft.ToolTargets
 	if len(targets) == 0 {
 		targets = draft.FilesTouched
 	}
-	files, allInside := verifiedTargets(targets, ref.WorktreeToplevel, ref.CWD)
+	files, allInside := verifiedTargets(targets, ref.WorktreeToplevel, ref.CWD, draft.AllowMissingTarget)
 	if draft.Role != RoleToolResult {
 		return false, files
 	}

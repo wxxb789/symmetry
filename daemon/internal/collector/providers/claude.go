@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
@@ -11,6 +12,7 @@ import (
 var (
 	claudeFileTools = setOf("Read", "Write", "Edit", "MultiEdit", "NotebookRead", "NotebookEdit",
 		"Glob", "Grep", "LS", "View", "Create", "StrReplace", "ApplyPatch")
+	claudeWriteTools = setOf("Write", "Edit", "MultiEdit", "NotebookEdit", "Create", "StrReplace", "ApplyPatch")
 	claudeShellTools = setOf("Bash", "BashOutput", "KillShell")
 )
 
@@ -24,24 +26,49 @@ func (Claude) Discover(ctx context.Context, roots []string) ([]collector.SourceR
 		if !ok {
 			return discovered{}
 		}
-		// The logged session id owns the file. A sidechain file (agent-*.jsonl)
-		// still logs the owning session, so the filename is never the identity.
-		id := firstNonEmpty(
+		ownerID := firstNonEmpty(
 			fieldString(object, "sessionId"),
 			fieldString(object, "session_id"),
 			fallbackSessionID(path),
 		)
-		if id == "" {
+		if ownerID == "" {
 			return discovered{}
 		}
+		nativeID, sidechainID := claudeSessionIdentity(path, object, ownerID)
 		return discovered{
-			NativeID:       id,
+			NativeID:       nativeID,
+			OwnerSessionID: ownerID,
+			SidechainID:    sidechainID,
 			CWD:            fieldString(object, "cwd"),
 			GitBranch:      fieldString(object, "gitBranch"),
 			HarnessVersion: fieldString(object, "version"),
 			OK:             true,
 		}
 	})
+}
+
+// claudeSessionIdentity separates sidechain files (`agent-*.jsonl` or
+// `isSidechain: true` / `agentId`) from their owning session so main and
+// sidechain transcripts never collide on (harness, native_session_id, turn_seq)
+// while preserving OwnerSessionID linkage.
+func claudeSessionIdentity(path string, object jsonObject, ownerID string) (nativeID, sidechainID string) {
+	agentID := fieldString(object, "agentId")
+	if agentID == "" {
+		agentID = fieldString(object, "agent_id")
+	}
+	base := fallbackSessionID(path)
+	isSidechain := fieldBool(object, "isSidechain") || agentID != "" || strings.HasPrefix(strings.ToLower(base), "agent-")
+	if !isSidechain {
+		return ownerID, ""
+	}
+	disc := agentID
+	if disc == "" {
+		disc = base
+	}
+	if disc == "" || disc == ownerID {
+		disc = filepath.Base(path)
+	}
+	return ownerID + "#sidechain:" + disc, disc
 }
 
 func (Claude) ParseIncremental(
@@ -66,7 +93,11 @@ func decodeClaude(
 	decodeContinuation(cursor, &saved)
 	tools := newToolLedger(saved.Tools)
 	drafts := make([]collector.TurnDraft, 0, len(records))
+	ownerSession := firstNonEmpty(ref.OwnerSessionID, ref.NativeSessionID)
 	var lastTime = session.StartedAt
+	if cursor.Session != nil && !cursor.Session.StartedAt.IsZero() {
+		lastTime = cursor.Session.StartedAt
+	}
 
 	for _, record := range records {
 		object, ok := decodeObject(record.Line)
@@ -85,11 +116,11 @@ func decodeClaude(
 		} else {
 			lastTime = occurredAt
 		}
-		if session.StartedAt.IsZero() {
+		if session.StartedAt.IsZero() && cursor.Session == nil && !occurredAt.IsZero() {
 			session.StartedAt = occurredAt
 		}
-		imported := fieldString(object, "sessionId") != "" &&
-			fieldString(object, "sessionId") != ref.NativeSessionID
+		loggedSession := fieldString(object, "sessionId")
+		imported := loggedSession != "" && loggedSession != ownerSession && loggedSession != ref.NativeSessionID
 		entryID := fieldString(object, "uuid")
 		parentID := fieldString(object, "parentUuid")
 
@@ -157,47 +188,67 @@ func decodeClaude(
 				name := fieldString(block, "name")
 				input := fieldRaw(block, "input")
 				structured := normalizeArguments(input)
-				paths := toolPaths(structured)
+				extracted := extractToolTargets(name, structured)
 				callID := fieldString(block, "id")
 				if callID == "" {
 					callID = entryID + ":tool:" + itoa(index)
 				}
-				tools.put(callID, toolMeta{Name: name, Paths: paths})
+				class := claudeToolClass(name, block, structured)
+				allowMissing := class == collector.ToolClassFile && nameIn(name, claudeWriteTools)
+				tools.record(callID, record.Offset, toolCallInfo{
+					Name:         name,
+					Class:        class,
+					Paths:        extracted.Paths,
+					Overflow:     extracted.Overflow,
+					AllowMissing: allowMissing,
+				})
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:     callID,
-					ParentEntryID:     entryID,
-					Role:              collector.RoleToolCall,
-					Model:             model,
-					ToolName:          name,
-					ToolClass:         claudeToolClass(name, structured),
-					StructuredPayload: structured,
-					FilesTouched:      paths,
-					ToolTargets:       paths,
-					IsImportedSeed:    imported,
-					OccurredAt:        occurredAt,
+					NativeEntryID:      callID,
+					ParentEntryID:      entryID,
+					Role:               collector.RoleToolCall,
+					Model:              model,
+					ToolName:           name,
+					ToolClass:          class,
+					StructuredPayload:  structured,
+					FilesTouched:       extracted.Paths,
+					ToolTargets:        extracted.Paths,
+					TargetOverflow:     extracted.Overflow,
+					AllowMissingTarget: allowMissing,
+					IsImportedSeed:     imported,
+					OccurredAt:         occurredAt,
 				})
 			case "tool_result":
 				if role != "user" {
 					continue
 				}
 				callID := fieldString(block, "tool_use_id")
-				info := tools.get(callID)
+				info, resolved := tools.resolve(callID, true, ref.Path, cursor.FileID, reconstructClaudeCall)
+				class := collector.ToolClassOther
+				if resolved {
+					class = info.Class
+				}
 				var payload json.RawMessage
 				if fieldBool(block, "is_error") {
 					payload = json.RawMessage(`{"is_error":true}`)
 				}
+				content, structuredOut := decodeStructuredOrText(fieldRaw(block, "content"))
+				if len(structuredOut) > 0 && len(payload) == 0 {
+					payload = structuredOut
+				}
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:     resultEntryID(entryID, callID),
-					ParentEntryID:     callID,
-					Role:              collector.RoleToolResult,
-					ToolName:          info.Name,
-					ToolClass:         claudeToolClass(info.Name, nil),
-					Content:           contentText(fieldRaw(block, "content")),
-					StructuredPayload: payload,
-					FilesTouched:      info.Paths,
-					ToolTargets:       info.Paths,
-					IsImportedSeed:    imported,
-					OccurredAt:        occurredAt,
+					NativeEntryID:      claudeResultEntryID(entryID, callID, index),
+					ParentEntryID:      callID,
+					Role:               collector.RoleToolResult,
+					ToolName:           info.Name,
+					ToolClass:          class,
+					Content:            content,
+					StructuredPayload:  payload,
+					FilesTouched:       info.Paths,
+					ToolTargets:        info.Paths,
+					TargetOverflow:     info.Overflow,
+					AllowMissingTarget: info.AllowMissing,
+					IsImportedSeed:     imported,
+					OccurredAt:         occurredAt,
 				})
 			}
 		}
@@ -220,25 +271,67 @@ func decodeClaude(
 	}
 }
 
-func claudeToolClass(name string, structured json.RawMessage) collector.ToolClass {
+func reconstructClaudeCall(line []byte, callID string) (toolCallInfo, bool) {
+	object, ok := decodeObject(line)
+	if !ok {
+		return toolCallInfo{}, false
+	}
+	entryID := fieldString(object, "uuid")
+	blocks, ok := blocksOf(fieldRaw(nested(object, "message"), "content"))
+	if !ok {
+		return toolCallInfo{}, false
+	}
+	for index, block := range blocks {
+		if fieldString(block, "type") != "tool_use" {
+			continue
+		}
+		id := fieldString(block, "id")
+		if id == "" {
+			id = entryID + ":tool:" + itoa(index)
+		}
+		if id != callID {
+			continue
+		}
+		name := fieldString(block, "name")
+		structured := normalizeArguments(fieldRaw(block, "input"))
+		extracted := extractToolTargets(name, structured)
+		class := claudeToolClass(name, block, structured)
+		return toolCallInfo{
+			Name:         name,
+			Class:        class,
+			Paths:        extracted.Paths,
+			Overflow:     extracted.Overflow,
+			AllowMissing: class == collector.ToolClassFile && nameIn(name, claudeWriteTools),
+		}, true
+	}
+	return toolCallInfo{}, false
+}
+
+// claudeToolClass checks shell/MCP evidence BEFORE the built-in file allowlist
+// so an external MCP tool or command-carrying invocation cannot masquerade as
+// a built-in file tool via a bare name.
+func claudeToolClass(name string, block jsonObject, structured json.RawMessage) collector.ToolClass {
 	switch {
-	case nameIn(name, claudeFileTools):
-		return collector.ToolClassFile
+	case hasMCPMetadata(block), isMCPToolName(name):
+		return collector.ToolClassMCP
 	case nameIn(name, claudeShellTools), hasCommandArgument(structured):
 		return collector.ToolClassShell
-	case isMCPToolName(name):
-		return collector.ToolClassMCP
+	case nameIn(name, claudeFileTools):
+		return collector.ToolClassFile
 	default:
 		return collector.ToolClassOther
 	}
 }
 
-func resultEntryID(entryID, callID string) string {
+func claudeResultEntryID(entryID, callID string, index int) string {
+	if entryID != "" && callID != "" {
+		return entryID + ":" + callID
+	}
 	if entryID != "" {
-		return entryID
+		return entryID + ":result:" + itoa(index)
 	}
-	if callID == "" {
-		return ""
+	if callID != "" {
+		return callID + ":result"
 	}
-	return callID + ":result"
+	return ""
 }

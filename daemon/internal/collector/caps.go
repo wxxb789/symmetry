@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -19,6 +20,15 @@ const (
 	MaxToolNameBytes            = 256
 	MaxEntryIDBytes             = 256
 	MaxModelBytes               = 128
+	MaxHarnessKindBytes         = 64
+	MaxHarnessVersionBytes      = 64
+	MaxNativeSessionIDBytes     = 256
+	MaxRepositorySlugBytes      = 256
+	MaxRunIDBytes               = 128
+	MaxGitBranchBytes           = 256
+	MaxTitleBytes               = 512
+	MaxSwitchIDBytes            = 128
+	MaxSeedEntryDigests         = 512
 	MaxTurnsPerBatch            = 100
 	MaxBatchDecompressedBytes   = 2 << 20
 	MaxBatchCompressedBytes     = 512 << 10
@@ -78,7 +88,7 @@ func headTailExcerpt(s string, budget int) (string, int) {
 // encoder emits raw payloads with HTML escaping disabled, so these bytes are
 // exactly the bytes the decoder measures.
 func compactJSON(raw []byte) ([]byte, bool) {
-	if len(raw) == 0 || !json.Valid(raw) {
+	if len(raw) == 0 {
 		return nil, false
 	}
 	var buffer bytes.Buffer
@@ -86,6 +96,27 @@ func compactJSON(raw []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return buffer.Bytes(), true
+}
+
+// normalizeTimestamp guarantees that any timestamp emitted into JSON fits
+// RFC 3339 year bounds [0000, 9999]; out-of-range native timestamps fall back
+// to the provided deterministic fallback (or Unix epoch).
+func normalizeTimestamp(ts, fallback time.Time) time.Time {
+	if isMarshalableTime(ts) {
+		return ts.UTC()
+	}
+	if isMarshalableTime(fallback) {
+		return fallback.UTC()
+	}
+	return time.Unix(0, 0).UTC()
+}
+
+func isMarshalableTime(ts time.Time) bool {
+	if ts.IsZero() {
+		return false
+	}
+	year := ts.UTC().Year()
+	return year >= 0 && year <= 9999
 }
 
 // encodedPayloadBytes is the exact wire length of a structured payload field.

@@ -11,6 +11,7 @@ import (
 
 var (
 	piFileTools  = setOf("read", "write", "edit", "apply_patch", "list", "glob", "grep", "view", "create")
+	piWriteTools = setOf("write", "edit", "apply_patch", "create")
 	piShellTools = setOf("bash", "shell", "exec", "run")
 )
 
@@ -68,9 +69,12 @@ func (p PiFamily) ParseIncremental(
 	})
 }
 
+// piContinuation persists only opaque call keys/offsets and the model_change
+// byte offset (never raw model/tool/target strings).
 type piContinuation struct {
-	Tools *toolLedger `json:"tools,omitempty"`
-	Model string      `json:"model,omitempty"`
+	Tools          *toolLedger `json:"t,omitempty"`
+	ModelOffset    int64       `json:"mo,omitempty"`
+	HasModelOffset bool        `json:"hm,omitempty"`
 }
 
 func decodePiFamily(
@@ -83,9 +87,17 @@ func decodePiFamily(
 	saved := piContinuation{}
 	decodeContinuation(cursor, &saved)
 	tools := newToolLedger(saved.Tools)
-	model := saved.Model
+	modelOffset := saved.ModelOffset
+	hasModelOffset := saved.HasModelOffset
+	model := ""
+	if hasModelOffset {
+		model = reconstructPiModel(ref.Path, modelOffset, cursor.FileID)
+	}
 	drafts := make([]collector.TurnDraft, 0, len(records))
 	lastTime := session.StartedAt
+	if cursor.Session != nil && !cursor.Session.StartedAt.IsZero() {
+		lastTime = cursor.Session.StartedAt
+	}
 
 	for _, record := range records {
 		object, ok := decodeObject(record.Line)
@@ -103,7 +115,7 @@ func decodePiFamily(
 		} else {
 			lastTime = occurredAt
 		}
-		if session.StartedAt.IsZero() {
+		if session.StartedAt.IsZero() && cursor.Session == nil && !occurredAt.IsZero() {
 			session.StartedAt = occurredAt
 		}
 		entryID := fieldString(object, "id")
@@ -131,6 +143,8 @@ func decodePiFamily(
 		case "model_change":
 			if value := fieldString(object, "modelId"); value != "" {
 				model = value
+				modelOffset = record.Offset
+				hasModelOffset = true
 			}
 		case "compaction":
 			content := fieldString(object, "summary")
@@ -149,18 +163,25 @@ func decodePiFamily(
 			if message == nil {
 				continue
 			}
-			drafts = appendPiMessage(drafts, message, entryID, parentID, model, tools, occurredAt)
+			drafts = appendPiMessage(drafts, ref.Path, cursor.FileID, record.Offset, message, entryID, parentID, model, tools, occurredAt)
 		}
 	}
 	return parseOutput{
-		Session:      session,
-		Turns:        drafts,
-		Continuation: piContinuation{Tools: tools, Model: model},
+		Session: session,
+		Turns:   drafts,
+		Continuation: piContinuation{
+			Tools:          tools,
+			ModelOffset:    modelOffset,
+			HasModelOffset: hasModelOffset,
+		},
 	}
 }
 
 func appendPiMessage(
 	drafts []collector.TurnDraft,
+	sourcePath string,
+	expectedFileID string,
+	recordOffset int64,
 	message jsonObject,
 	entryID, parentID, fallbackModel string,
 	tools *toolLedger,
@@ -215,19 +236,29 @@ func appendPiMessage(
 				if structured == nil {
 					structured = normalizeArguments(fieldRaw(block, "input"))
 				}
-				paths := toolPaths(structured)
-				tools.put(callID, toolMeta{Name: name, Paths: paths})
+				extracted := extractToolTargets(name, structured)
+				class := piToolClass(name, block, structured)
+				allowMissing := class == collector.ToolClassFile && nameIn(name, piWriteTools)
+				tools.record(callID, recordOffset, toolCallInfo{
+					Name:         name,
+					Class:        class,
+					Paths:        extracted.Paths,
+					Overflow:     extracted.Overflow,
+					AllowMissing: allowMissing,
+				})
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:     callID,
-					ParentEntryID:     entryID,
-					Role:              collector.RoleToolCall,
-					Model:             model,
-					ToolName:          name,
-					ToolClass:         piToolClass(name, structured),
-					StructuredPayload: structured,
-					FilesTouched:      paths,
-					ToolTargets:       paths,
-					OccurredAt:        occurredAt,
+					NativeEntryID:      callID,
+					ParentEntryID:      entryID,
+					Role:               collector.RoleToolCall,
+					Model:              model,
+					ToolName:           name,
+					ToolClass:          class,
+					StructuredPayload:  structured,
+					FilesTouched:       extracted.Paths,
+					ToolTargets:        extracted.Paths,
+					TargetOverflow:     extracted.Overflow,
+					AllowMissingTarget: allowMissing,
+					OccurredAt:         occurredAt,
 				})
 			}
 		}
@@ -246,35 +277,100 @@ func appendPiMessage(
 		if callID == "" {
 			callID = fieldString(message, "tool_call_id")
 		}
-		info := tools.get(callID)
+		info, resolved := tools.resolve(callID, true, sourcePath, expectedFileID, reconstructPiCall)
+		class := collector.ToolClassOther
+		if resolved {
+			class = info.Class
+		}
 		var payload json.RawMessage
 		if fieldBool(message, "isError") || fieldBool(message, "is_error") {
 			payload = json.RawMessage(`{"is_error":true}`)
 		}
+		content, structuredOut := decodeStructuredOrText(contentRaw)
+		if len(structuredOut) > 0 && len(payload) == 0 {
+			payload = structuredOut
+		}
 		drafts = append(drafts, collector.TurnDraft{
-			NativeEntryID:     resultEntryID(entryID, callID),
-			ParentEntryID:     callID,
-			Role:              collector.RoleToolResult,
-			ToolName:          info.Name,
-			ToolClass:         piToolClass(info.Name, nil),
-			Content:           contentText(contentRaw),
-			StructuredPayload: payload,
-			FilesTouched:      info.Paths,
-			ToolTargets:       info.Paths,
-			OccurredAt:        occurredAt,
+			NativeEntryID:      codexResultEntryID(entryID, callID),
+			ParentEntryID:      callID,
+			Role:               collector.RoleToolResult,
+			ToolName:           info.Name,
+			ToolClass:          class,
+			Content:            content,
+			StructuredPayload:  payload,
+			FilesTouched:       info.Paths,
+			ToolTargets:        info.Paths,
+			TargetOverflow:     info.Overflow,
+			AllowMissingTarget: info.AllowMissing,
+			OccurredAt:         occurredAt,
 		})
 	}
 	return drafts
 }
 
-func piToolClass(name string, structured json.RawMessage) collector.ToolClass {
+func reconstructPiModel(path string, offset int64, expectedFileID string) string {
+	if path == "" || offset < 0 {
+		return ""
+	}
+	line, err := readRecordAt(path, offset, expectedFileID)
+	if err != nil {
+		return ""
+	}
+	object, ok := decodeObject(line)
+	if !ok || fieldString(object, "type") != "model_change" {
+		return ""
+	}
+	return fieldString(object, "modelId")
+}
+
+func reconstructPiCall(line []byte, callID string) (toolCallInfo, bool) {
+	object, ok := decodeObject(line)
+	if !ok {
+		return toolCallInfo{}, false
+	}
+	entryID := fieldString(object, "id")
+	blocks, ok := blocksOf(fieldRaw(nested(object, "message"), "content"))
+	if !ok {
+		return toolCallInfo{}, false
+	}
+	for index, block := range blocks {
+		btype := fieldString(block, "type")
+		if btype != "toolCall" && btype != "tool_call" {
+			continue
+		}
+		id := fieldString(block, "id")
+		if id == "" {
+			id = entryID + ":tool:" + itoa(index)
+		}
+		if id != callID {
+			continue
+		}
+		name := fieldString(block, "name")
+		structured := normalizeArguments(fieldRaw(block, "arguments"))
+		if structured == nil {
+			structured = normalizeArguments(fieldRaw(block, "input"))
+		}
+		extracted := extractToolTargets(name, structured)
+		class := piToolClass(name, block, structured)
+		return toolCallInfo{
+			Name:         name,
+			Class:        class,
+			Paths:        extracted.Paths,
+			Overflow:     extracted.Overflow,
+			AllowMissing: class == collector.ToolClassFile && nameIn(name, piWriteTools),
+		}, true
+	}
+	return toolCallInfo{}, false
+}
+
+func piToolClass(name string, block jsonObject, structured json.RawMessage) collector.ToolClass {
 	switch {
-	case nameIn(name, piFileTools):
-		return collector.ToolClassFile
+	case hasMCPMetadata(block), isMCPToolName(name):
+		return collector.ToolClassMCP
 	case nameIn(name, piShellTools), hasCommandArgument(structured):
 		return collector.ToolClassShell
-	case isMCPToolName(name):
-		return collector.ToolClassMCP
+	case nameIn(name, piFileTools):
+		return collector.ToolClassFile
 	default:
 		return collector.ToolClassOther
 	}

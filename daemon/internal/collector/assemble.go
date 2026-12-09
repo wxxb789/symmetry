@@ -3,7 +3,6 @@ package collector
 import (
 	"encoding/json"
 	"strings"
-	"time"
 )
 
 type truncationMetadata struct {
@@ -28,13 +27,10 @@ func BuildTurns(
 	if scrubber == nil {
 		return nil, IncarnationState{}, ErrScrubberRequired
 	}
-	fallbackTime := delta.FallbackTime
-	if fallbackTime.IsZero() {
-		fallbackTime = ref.ModifiedAt
+	if err := validateSourceIdentityCaps(ref); err != nil {
+		return nil, IncarnationState{}, err
 	}
-	if fallbackTime.IsZero() {
-		fallbackTime = time.Unix(0, 0).UTC()
-	}
+	fallbackTime := normalizeTimestamp(delta.FallbackTime, ref.ModifiedAt)
 	incarnation := delta.IncarnationSeq
 	if incarnation < 1 {
 		incarnation = cursor.IncarnationSeq
@@ -58,15 +54,12 @@ func BuildTurns(
 		if !draft.Role.Valid() {
 			continue
 		}
-		content, payload, files, sha, truncated, omittedBytes := prepareTurn(ref, draft, scrubber)
+		content, payload, files, sha, scrubbedFullSHA, truncated, omittedBytes := prepareTurn(ref, draft, scrubber)
 		if strings.TrimSpace(content) == "" && len(payload) == 0 {
 			continue
 		}
 		seq++
-		occurredAt := draft.OccurredAt
-		if occurredAt.IsZero() {
-			occurredAt = fallbackTime
-		}
+		occurredAt := normalizeTimestamp(draft.OccurredAt, fallbackTime)
 		scrubbedFiles := scrubPaths(scrubber, files)
 		turns = append(turns, CollectedTurn{
 			SessionID:         ref.NativeSessionID,
@@ -82,8 +75,8 @@ func BuildTurns(
 			ContentText:       content,
 			ContentSHA256:     sha,
 			StructuredPayload: payload,
-			IsImportedSeed:    importedSeed(ref, draft, incarnation, seq, seedDigests),
-			OccurredAt:        occurredAt.UTC(),
+			IsImportedSeed:    importedSeed(ref, draft, incarnation, seq, sha, scrubbedFullSHA, seedDigests),
+			OccurredAt:        occurredAt,
 			ContentTruncated:  truncated,
 			OmittedBytes:      omittedBytes,
 		})
@@ -100,6 +93,22 @@ func BuildTurns(
 	return turns, state, nil
 }
 
+func validateSourceIdentityCaps(ref SourceRef) error {
+	if len(ref.Kind) > MaxHarnessKindBytes ||
+		len(ref.NativeSessionID) > MaxNativeSessionIDBytes ||
+		len(ref.OwnerSessionID) > MaxNativeSessionIDBytes ||
+		len(ref.Binding.RepositorySlug) > MaxRepositorySlugBytes ||
+		len(ref.Binding.RunID) > MaxRunIDBytes {
+		return ErrSourceIdentityTooLarge
+	}
+	if ref.Seed != nil && (len(ref.Seed.SwitchID) > MaxSwitchIDBytes ||
+		len(ref.Seed.SourceSessionID) > MaxNativeSessionIDBytes ||
+		len(ref.Seed.TargetSessionID) > MaxNativeSessionIDBytes) {
+		return ErrSourceIdentityTooLarge
+	}
+	return nil
+}
+
 func seedDigestSet(seed *SeedLineage) map[string]struct{} {
 	if seed == nil || len(seed.EntryDigests) == 0 {
 		return nil
@@ -111,7 +120,13 @@ func seedDigestSet(seed *SeedLineage) map[string]struct{} {
 	return set
 }
 
-func importedSeed(ref SourceRef, draft TurnDraft, incarnation, seq int, digests map[string]struct{}) bool {
+func importedSeed(
+	ref SourceRef,
+	draft TurnDraft,
+	incarnation, seq int,
+	contentSHA, scrubbedFullSHA string,
+	digests map[string]struct{},
+) bool {
 	if draft.IsImportedSeed {
 		return true
 	}
@@ -120,8 +135,23 @@ func importedSeed(ref SourceRef, draft TurnDraft, incarnation, seq int, digests 
 		return false
 	}
 	if len(digests) > 0 {
-		if _, ok := digests[draft.NativeEntryID]; ok {
+		if _, ok := digests[contentSHA]; ok {
 			return true
+		}
+		if scrubbedFullSHA != "" {
+			if _, ok := digests[scrubbedFullSHA]; ok {
+				return true
+			}
+		}
+		if draft.NativeEntryID != "" {
+			if _, ok := digests[SeedEntryDigest(draft.Role, draft.NativeEntryID, contentSHA)]; ok {
+				return true
+			}
+			if scrubbedFullSHA != "" && scrubbedFullSHA != contentSHA {
+				if _, ok := digests[SeedEntryDigest(draft.Role, draft.NativeEntryID, scrubbedFullSHA)]; ok {
+					return true
+				}
+			}
 		}
 	}
 	return seed.UpToTurnSeq > 0 && seq <= seed.UpToTurnSeq
@@ -149,30 +179,34 @@ func prepareTurn(
 	ref SourceRef,
 	draft TurnDraft,
 	scrubber Scrubber,
-) (content string, payload json.RawMessage, files []string, sha string, truncated bool, omittedBytes int) {
+) (content string, payload json.RawMessage, files []string, sha string, scrubbedFullSHA string, truncated bool, omittedBytes int) {
 	omitBody, verifiedFiles := adHocScopeDecision(ref, draft)
 	files = verifiedFiles
-	payload = scrubStructured(scrubber, draft.StructuredPayload)
-	content = sanitizeUTF8(draft.Content)
-	if content == "" && len(payload) > 0 {
-		content = string(payload)
-	}
+	scrubbedPayload := scrubStructured(scrubber, draft.StructuredPayload)
 	if omitBody {
 		content = OmittedAdHocScope
-		payload = retainedOmittedPayload(draft.StructuredPayload)
+		payload = retainedOmittedPayload(scrubbedPayload)
 	} else {
-		content = scrubber.ScrubText(content)
+		payload = scrubbedPayload
+		rawContent := sanitizeUTF8(draft.Content)
+		if rawContent != "" {
+			content = scrubber.ScrubText(rawContent)
+		} else if len(payload) > 0 {
+			content = string(payload)
+		}
 	}
 
+	fullScrubbed := content
 	content, truncated, omittedBytes = capContent(content, draft.Role)
 	sha = hashHex([]byte(content))
 	if encodedPayloadBytes(payload) > MaxStructuredPayloadBytes {
 		payload = json.RawMessage(OmittedStructuredPayloadRaw)
 	}
 	if truncated {
-		payload = truncationPayload(payload, omittedBytes, sha)
+		scrubbedFullSHA = hashHex([]byte(fullScrubbed))
+		payload = truncationPayload(payload, omittedBytes, scrubbedFullSHA)
 	}
-	return content, payload, files, sha, truncated, omittedBytes
+	return content, payload, files, sha, scrubbedFullSHA, truncated, omittedBytes
 }
 
 // capContent applies the 32 KiB content ceiling. Tool bodies keep a bounded

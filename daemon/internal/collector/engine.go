@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"sort"
-	"sync"
 	"time"
 )
 
@@ -23,6 +22,7 @@ type EngineOptions struct {
 	Providers      []Provider
 	Roots          []string
 	Authority      SourceAuthority
+	SwitchReceipts SwitchReceiptStore
 	Scrubber       Scrubber
 	Uploader       Uploader
 	Cursors        CursorStore
@@ -35,13 +35,14 @@ type Engine struct {
 	providers      []Provider
 	roots          []string
 	authority      SourceAuthority
+	switchReceipts SwitchReceiptStore
 	scrubber       Scrubber
 	uploader       Uploader
 	cursors        CursorStore
 	rescanInterval time.Duration
 	hints          <-chan struct{}
 	onError        func(error)
-	passMu         sync.Mutex
+	passGate       chan struct{}
 }
 
 func NewEngine(options EngineOptions) (*Engine, error) {
@@ -57,26 +58,53 @@ func NewEngine(options EngineOptions) (*Engine, error) {
 	if onError == nil {
 		onError = func(error) {}
 	}
+	gate := make(chan struct{}, 1)
+	gate <- struct{}{}
 	return &Engine{
 		providers:      options.Providers,
 		roots:          append([]string(nil), options.Roots...),
 		authority:      options.Authority,
+		switchReceipts: options.SwitchReceipts,
 		scrubber:       options.Scrubber,
 		uploader:       options.Uploader,
 		cursors:        options.Cursors,
 		rescanInterval: interval,
 		hints:          options.Hints,
 		onError:        onError,
+		passGate:       gate,
 	}, nil
 }
 
-// Sync performs one authoritative discovery and drain pass over every source.
-// Passes are serialized: a manual trigger and the rescan loop never interleave
-// a read-parse-stage sequence.
+func (e *Engine) acquirePass(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-e.passGate:
+		return nil
+	}
+}
+
+func (e *Engine) releasePass() {
+	e.passGate <- struct{}{}
+}
+
+// Sync performs one authoritative pass: first draining persisted pending outbox
+// stages independently of transcript discovery, then discovering and draining
+// every authorized source. Passes are serialized with a context-selectable gate.
 func (e *Engine) Sync(ctx context.Context) error {
-	e.passMu.Lock()
-	defer e.passMu.Unlock()
+	if err := e.acquirePass(ctx); err != nil {
+		return err
+	}
+	defer e.releasePass()
+
 	var errs []error
+	if err := e.drainPendingOutbox(ctx); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		errs = append(errs, err)
+	}
+
 	seen := make(map[string]struct{})
 	for _, provider := range e.providers {
 		if err := ctx.Err(); err != nil {
@@ -109,6 +137,60 @@ func (e *Engine) Sync(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// drainPendingOutbox replays persisted stages independently of transcript
+// discovery so a deleted or renamed source never strands staged batches.
+// Explicit policy for revoked binding: if the staged ref has a recorded CWD
+// and authority explicitly revokes it (ok == false, err == nil), discard the
+// unsettled stage rather than uploading unauthorized data; if the source CWD
+// was deleted (non-existent) or ref carries no CWD, the already-authorized
+// scrubbed batches still drain cleanly.
+func (e *Engine) drainPendingOutbox(ctx context.Context) error {
+	stages, err := e.cursors.ListOutbox(ctx)
+	if err != nil {
+		return fmt.Errorf("list outbox: %w", err)
+	}
+	var errs []error
+	for _, stage := range stages {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if stage.Ref.CWD != "" {
+			if _, exists := resolveExistingDir(stage.Ref.CWD); exists {
+				auth, ok, authErr := e.authority.Authorize(ctx, stage.Ref)
+				if authErr != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					errs = append(errs, fmt.Errorf("reauthorize outbox %s: %w", stage.SourceID, authErr))
+					continue
+				}
+				if !ok || !bindingMatches(stage.Ref.Binding, auth.binding()) {
+					if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID); derr != nil {
+						errs = append(errs, fmt.Errorf("discard revoked outbox %s: %w", stage.SourceID, derr))
+					}
+					continue
+				}
+			}
+		}
+		if err := e.drainOutbox(ctx, stage); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			errs = append(errs, fmt.Errorf("replay outbox %s: %w", stage.SourceID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func bindingMatches(staged, current Binding) bool {
+	if staged.Origin == "" {
+		return true
+	}
+	return staged.Origin == current.Origin &&
+		staged.RepositorySlug == current.RepositorySlug &&
+		staged.RunID == current.RunID
+}
+
 func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRef) error {
 	authorization, ok, err := e.authority.Authorize(ctx, ref)
 	if err != nil {
@@ -120,10 +202,20 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 	ref.Binding = authorization.binding()
 	ref.WorktreeToplevel = authorization.WorktreeRoot
 
+	if ref.Seed == nil && ref.SwitchMarker != nil {
+		lineage, verified, verr := VerifySwitchMarker(ref.SwitchMarker, ref.NativeSessionID, e.switchReceipts)
+		if verr != nil {
+			return fmt.Errorf("verify switch marker: %w", verr)
+		}
+		if verified {
+			ref.Seed = lineage
+		}
+	}
+
 	if err := e.replayOutbox(ctx, ref.SourceID); err != nil {
 		return err
 	}
-	for pass := 0; pass < maxDrainPasses; pass++ {
+	for range maxDrainPasses {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -148,23 +240,24 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if err != nil {
 			return err
 		}
-		session := mergeSession(cursor.Session, delta.Session, ref)
+		session := mergeSession(cursor.Session, delta.Session, ref, e.scrubber)
 		next := SourceCursor{
-			SourceID:         ref.SourceID,
-			IncarnationState: state,
-			PageOffset:       delta.PageOffset,
-			RowDigests:       delta.RowDigests,
-			Session:          session,
+			SourceID:           ref.SourceID,
+			IncarnationState:   state,
+			SnapshotGeneration: delta.SnapshotGeneration,
+			PageOffset:         delta.PageOffset,
+			RowDigests:         delta.RowDigests,
+			Session:            session,
 		}
 		if next.RowDigests == nil {
 			next.RowDigests = cursor.RowDigests
 		}
 		if len(turns) > 0 {
-			batches, err := EncodeIngestBatch(batchSourceOf(ref, session), state.IncarnationSeq, turns)
+			batches, err := EncodeIngestBatch(batchSourceOf(ref, session, state.IncarnationSeq), state.IncarnationSeq, turns)
 			if err != nil {
 				return fmt.Errorf("encode: %w", err)
 			}
-			if err := e.stageAndUpload(ctx, cursor, next, batches); err != nil {
+			if err := e.stageAndUpload(ctx, ref, cursor, next, batches); err != nil {
 				return err
 			}
 			if !delta.More {
@@ -185,21 +278,24 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 	return nil
 }
 
-// stageAndUpload persists the proposed cursor with the exact batch bytes, then
-// uploads and settles each batch by its persisted id.
+// stageAndUpload atomically reserves a stage for (sourceID, previous.Revision)
+// before the first send, then uploads and transactionally settles the final ACK.
 func (e *Engine) stageAndUpload(
 	ctx context.Context,
+	ref SourceRef,
 	previous SourceCursor,
 	next SourceCursor,
 	batches []EncodedBatch,
 ) error {
 	stage := OutboxStage{
 		SourceID: next.SourceID,
+		StageID:  computeStageID(next.SourceID, previous.Revision, batches),
 		Revision: previous.Revision,
+		Ref:      ref,
 		Cursor:   next,
 		Batches:  batches,
 	}
-	if err := e.cursors.SaveOutbox(ctx, stage); err != nil {
+	if err := e.cursors.StageOutbox(ctx, stage, previous.Revision); err != nil {
 		return fmt.Errorf("stage outbox: %w", err)
 	}
 	return e.drainOutbox(ctx, stage)
@@ -228,40 +324,46 @@ func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {
 		}
 		stage.Acked = index + 1
 		if stage.Acked < len(stage.Batches) {
-			if err := e.cursors.SaveOutbox(ctx, stage); err != nil {
+			if err := e.cursors.AdvanceOutbox(ctx, stage.SourceID, stage.StageID, stage.Acked); err != nil {
 				return fmt.Errorf("persist outbox progress: %w", err)
 			}
 		}
 	}
-	if err := e.cursors.Save(ctx, stage.Cursor, stage.Revision); err != nil {
-		return fmt.Errorf("save staged cursor: %w", err)
-	}
-	if err := e.cursors.ClearOutbox(ctx, stage.SourceID); err != nil {
-		return fmt.Errorf("clear outbox: %w", err)
+	if err := e.cursors.SettleOutbox(ctx, stage); err != nil {
+		return fmt.Errorf("settle outbox: %w", err)
 	}
 	return nil
 }
 
-func batchSourceOf(ref SourceRef, session *CollectedSession) BatchSource {
+func batchSourceOf(ref SourceRef, session *CollectedSession, incarnationSeq int) BatchSource {
 	source := BatchSource{
 		HarnessKind:     ref.Kind,
 		NativeSessionID: ref.NativeSessionID,
+		OwnerSessionID:  ref.OwnerSessionID,
 		Origin:          ref.Binding.Origin,
 		RepositorySlug:  ref.Binding.RepositorySlug,
 		RunID:           ref.Binding.RunID,
-		StartedAt:       ref.ModifiedAt,
+		StartedAt:       normalizeTimestamp(ref.ModifiedAt, time.Unix(0, 0).UTC()),
 	}
 	if session != nil {
 		source.HarnessVersion = session.HarnessVersion
 		source.GitBranch = session.GitBranch
 		source.Title = session.Title
+		if session.OwnerSessionID != "" {
+			source.OwnerSessionID = session.OwnerSessionID
+		}
 		if !session.StartedAt.IsZero() {
-			source.StartedAt = session.StartedAt.UTC()
+			source.StartedAt = normalizeTimestamp(session.StartedAt, source.StartedAt)
 		}
 	}
-	if ref.Seed != nil {
+	if ref.Seed != nil && ref.Seed.TargetSessionID == ref.NativeSessionID {
+		source.SeedSwitchID = ref.Seed.SwitchID
+		source.SeedReceiptSHA256 = ref.Seed.ReceiptSHA256
 		source.SeedSourceSessionID = ref.Seed.SourceSessionID
 		source.SeedIncarnationSeq = ref.Seed.SourceIncarnationSeq
+		if incarnationSeq == 1 {
+			source.SeedUpToTurnSeq = ref.Seed.UpToTurnSeq
+		}
 	}
 	return source
 }
@@ -274,6 +376,7 @@ func cursorEquals(a, b SourceCursor) bool {
 		a.PrefixSHA256 == b.PrefixSHA256 &&
 		a.TailSHA256 == b.TailSHA256 &&
 		a.LastTurnSeq == b.LastTurnSeq &&
+		a.SnapshotGeneration == b.SnapshotGeneration &&
 		a.PageOffset == b.PageOffset &&
 		string(a.Continuation) == string(b.Continuation) &&
 		sessionEquals(a.Session, b.Session) &&
@@ -319,39 +422,50 @@ func (e *Engine) syncPass(ctx context.Context) error {
 	return nil
 }
 
-// mergeSession keeps the settled session metadata replay-stable: a later delta
-// that no longer carries the native header still uploads the same source block.
-func mergeSession(previous, delta *CollectedSession, ref SourceRef) *CollectedSession {
+// mergeSession keeps settled session metadata scrubbed, bounded, and
+// replay-stable: StartedAt comes from the native header or first accepted
+// baseline and is never overwritten by a later delta or page timestamp.
+func mergeSession(previous, delta *CollectedSession, ref SourceRef, scrubber Scrubber) *CollectedSession {
 	merged := CollectedSession{
 		HarnessKind:     ref.Kind,
+		HarnessVersion:  scrubMetadata(scrubber, sanitizeUTF8(ref.HarnessVersion), MaxHarnessVersionBytes),
 		NativeSessionID: ref.NativeSessionID,
-		StartedAt:       ref.ModifiedAt,
+		OwnerSessionID:  ref.OwnerSessionID,
+		GitBranch:       scrubMetadata(scrubber, sanitizeUTF8(ref.GitBranch), MaxGitBranchBytes),
 	}
+	hasBaselineStart := false
 	if previous != nil {
 		merged = *previous
+		if isMarshalableTime(previous.StartedAt) {
+			hasBaselineStart = true
+		}
 	}
 	if delta != nil {
 		if delta.HarnessKind != "" {
 			merged.HarnessKind = delta.HarnessKind
 		}
 		if delta.HarnessVersion != "" {
-			merged.HarnessVersion = delta.HarnessVersion
+			merged.HarnessVersion = scrubMetadata(scrubber, sanitizeUTF8(delta.HarnessVersion), MaxHarnessVersionBytes)
 		}
 		if delta.NativeSessionID != "" {
 			merged.NativeSessionID = delta.NativeSessionID
 		}
+		if delta.OwnerSessionID != "" {
+			merged.OwnerSessionID = delta.OwnerSessionID
+		}
 		if delta.GitBranch != "" {
-			merged.GitBranch = delta.GitBranch
+			merged.GitBranch = scrubMetadata(scrubber, sanitizeUTF8(delta.GitBranch), MaxGitBranchBytes)
 		}
 		if delta.Title != "" {
-			merged.Title = delta.Title
+			merged.Title = scrubMetadata(scrubber, sanitizeUTF8(delta.Title), MaxTitleBytes)
 		}
-		if !delta.StartedAt.IsZero() {
+		if !hasBaselineStart && isMarshalableTime(delta.StartedAt) {
 			merged.StartedAt = delta.StartedAt.UTC()
+			hasBaselineStart = true
 		}
 	}
-	if merged.StartedAt.IsZero() {
-		merged.StartedAt = ref.ModifiedAt
+	if !hasBaselineStart {
+		merged.StartedAt = normalizeTimestamp(ref.ModifiedAt, time.Unix(0, 0).UTC())
 	}
 	return &merged
 }

@@ -12,6 +12,7 @@ import (
 
 var (
 	openCodeFileTools  = setOf("read", "write", "edit", "patch", "list", "glob", "grep", "view")
+	openCodeWriteTools = setOf("write", "edit", "patch")
 	openCodeShellTools = setOf("bash", "shell", "exec", "run", "terminal")
 )
 
@@ -61,7 +62,7 @@ func (OpenCode) ParseIncremental(
 	if err != nil {
 		return collector.ParseDelta{}, err
 	}
-	drafts, session := decodeOpenCode(scan.Records, ref)
+	drafts, session := decodeOpenCode(scan.Records, ref, cursor)
 	delta := collector.DeltaFromSnapshot(scan, drafts)
 	if session != nil {
 		delta.FallbackTime = session.StartedAt
@@ -90,12 +91,21 @@ func openCodeRecordID(record collector.Record) (string, string, bool) {
 }
 
 type openCodeResultMeta struct {
-	Status   string `json:"status,omitempty"`
-	ExitCode *int   `json:"exit_code,omitempty"`
+	Status     string          `json:"status,omitempty"`
+	ExitCode   *int            `json:"exit_code,omitempty"`
+	Structured json.RawMessage `json:"structured,omitempty"`
 }
 
-func decodeOpenCode(records []collector.Record, ref collector.SourceRef) ([]collector.TurnDraft, *collector.CollectedSession) {
+func decodeOpenCode(
+	records []collector.Record,
+	ref collector.SourceRef,
+	cursor collector.SourceCursor,
+) ([]collector.TurnDraft, *collector.CollectedSession) {
 	session := newCollectedSession("opencode", ref)
+	hasBaselineStart := cursor.Session != nil && !cursor.Session.StartedAt.IsZero()
+	if hasBaselineStart {
+		session.StartedAt = cursor.Session.StartedAt
+	}
 	drafts := make([]collector.TurnDraft, 0, len(records))
 	for _, record := range records {
 		object, ok := decodeObject(record.Line)
@@ -110,8 +120,10 @@ func decodeOpenCode(records []collector.Record, ref collector.SourceRef) ([]coll
 			timestampFromAny(fieldRaw(object, "updated_at")),
 			timestampFromAny(fieldRaw(object, "timestamp")),
 		)
-		if session.StartedAt.IsZero() && !occurredAt.IsZero() {
-			session.StartedAt = occurredAt
+		if !hasBaselineStart && !occurredAt.IsZero() {
+			if session.StartedAt.IsZero() || occurredAt.Before(session.StartedAt) {
+				session.StartedAt = occurredAt
+			}
 		}
 		rowType := fieldString(object, "type")
 		data := nested(object, "data")
@@ -123,18 +135,20 @@ func decodeOpenCode(records []collector.Record, ref collector.SourceRef) ([]coll
 		if !valid {
 			continue
 		}
-		text := contentText(fieldRaw(object, "content"))
-		if text == "" {
+		text, structuredOut := decodeStructuredOrText(fieldRaw(object, "content"))
+		if text == "" && len(structuredOut) == 0 {
 			text = fieldString(object, "text")
 		}
+		toolName := firstNonEmpty(fieldString(object, "tool_name"), fieldString(object, "tool"))
 		drafts = append(drafts, collector.TurnDraft{
-			NativeEntryID: entryID,
-			ParentEntryID: parentID,
-			Role:          role,
-			ToolName:      firstNonEmpty(fieldString(object, "tool_name"), fieldString(object, "tool")),
-			ToolClass:     openCodeToolClass(firstNonEmpty(fieldString(object, "tool_name"), fieldString(object, "tool")), nil),
-			Content:       text,
-			OccurredAt:    occurredAt,
+			NativeEntryID:     entryID,
+			ParentEntryID:     parentID,
+			Role:              role,
+			ToolName:          toolName,
+			ToolClass:         openCodeToolClass(toolName, object, nil),
+			Content:           text,
+			StructuredPayload: structuredOut,
+			OccurredAt:        occurredAt,
 		})
 	}
 	return drafts, session
@@ -188,37 +202,43 @@ func appendOpenCodeData(
 				name := fieldString(block, "name")
 				state := nested(block, "state")
 				structured := normalizeArguments(fieldRaw(state, "input"))
-				paths := toolPaths(structured)
+				extracted := extractToolTargets(name, structured)
+				class := openCodeToolClass(name, block, structured)
+				allowMissing := class == collector.ToolClassFile && nameIn(name, openCodeWriteTools)
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:     callID,
-					ParentEntryID:     entryID,
-					Role:              collector.RoleToolCall,
-					Model:             model,
-					ToolName:          name,
-					ToolClass:         openCodeToolClass(name, structured),
-					StructuredPayload: structured,
-					FilesTouched:      paths,
-					ToolTargets:       paths,
-					OccurredAt:        occurredAt,
+					NativeEntryID:      callID,
+					ParentEntryID:      entryID,
+					Role:               collector.RoleToolCall,
+					Model:              model,
+					ToolName:           name,
+					ToolClass:          class,
+					StructuredPayload:  structured,
+					FilesTouched:       extracted.Paths,
+					ToolTargets:        extracted.Paths,
+					TargetOverflow:     extracted.Overflow,
+					AllowMissingTarget: allowMissing,
+					OccurredAt:         occurredAt,
 				})
-				output := openCodeStateOutput(state)
+				outputText, structuredResult := openCodeStateOutput(state)
 				status := fieldString(state, "status")
-				if output == "" && status != "completed" && status != "error" {
+				if outputText == "" && len(structuredResult) == 0 && status != "completed" && status != "error" {
 					continue
 				}
-				meta := openCodeResultMeta{Status: status}
+				meta := openCodeResultMeta{Status: status, Structured: structuredResult}
 				resultPayload, _ := json.Marshal(meta)
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:     callID + ":result",
-					ParentEntryID:     callID,
-					Role:              collector.RoleToolResult,
-					ToolName:          name,
-					ToolClass:         openCodeToolClass(name, structured),
-					Content:           output,
-					StructuredPayload: resultPayload,
-					FilesTouched:      paths,
-					ToolTargets:       paths,
-					OccurredAt:        occurredAt,
+					NativeEntryID:      callID + ":result",
+					ParentEntryID:      callID,
+					Role:               collector.RoleToolResult,
+					ToolName:           name,
+					ToolClass:          class,
+					Content:            outputText,
+					StructuredPayload:  resultPayload,
+					FilesTouched:       extracted.Paths,
+					ToolTargets:        extracted.Paths,
+					TargetOverflow:     extracted.Overflow,
+					AllowMissingTarget: allowMissing,
+					OccurredAt:         occurredAt,
 				})
 			}
 		}
@@ -252,6 +272,9 @@ func appendOpenCodeData(
 			name = "shell"
 			callID = fieldString(data, "shellID")
 		}
+		// Keep shell command purely in StructuredPayload so ScrubPayload scrubs
+		// structured fields and assembly derives ContentText from the scrubbed
+		// value (no separate raw Content projection).
 		commandPayload, _ := json.Marshal(map[string]string{"command": command})
 		drafts = append(drafts, collector.TurnDraft{
 			NativeEntryID:     callID,
@@ -259,21 +282,24 @@ func appendOpenCodeData(
 			Role:              collector.RoleToolCall,
 			ToolName:          name,
 			ToolClass:         collector.ToolClassShell,
-			Content:           command,
 			StructuredPayload: commandPayload,
 			OccurredAt:        occurredAt,
 		})
-		output := openCodeOutputText(fieldRaw(data, "output"))
-		if output != "" || data["exit"] != nil {
-			exit := int(fieldInt(data, "exit"))
-			resultPayload, _ := json.Marshal(openCodeResultMeta{ExitCode: &exit})
+		outputText, structuredOut := openCodeOutput(fieldRaw(data, "output"))
+		if outputText != "" || len(structuredOut) > 0 || data["exit"] != nil {
+			var exitPtr *int
+			if data["exit"] != nil {
+				exit := int(fieldInt(data, "exit"))
+				exitPtr = &exit
+			}
+			resultPayload, _ := json.Marshal(openCodeResultMeta{ExitCode: exitPtr, Structured: structuredOut})
 			drafts = append(drafts, collector.TurnDraft{
 				NativeEntryID:     callID + ":result",
 				ParentEntryID:     callID,
 				Role:              collector.RoleToolResult,
 				ToolName:          name,
 				ToolClass:         collector.ToolClassShell,
-				Content:           output,
+				Content:           outputText,
 				StructuredPayload: resultPayload,
 				OccurredAt:        occurredAt,
 			})
@@ -295,40 +321,38 @@ func appendOpenCodeData(
 	return drafts
 }
 
-func openCodeStateOutput(state jsonObject) string {
+// openCodeStateOutput distinguishes prose output from structured JSON results
+// so structured results flow through ScrubPayload rather than raw prose.
+func openCodeStateOutput(state jsonObject) (string, json.RawMessage) {
 	if state == nil {
-		return ""
+		return "", nil
 	}
 	if text := contentText(fieldRaw(state, "content")); text != "" {
-		return text
+		return text, nil
 	}
-	if raw := fieldRaw(state, "structured"); len(raw) > 0 {
-		var text string
-		if json.Unmarshal(raw, &text) == nil {
-			return text
-		}
-		return string(raw)
+	if raw := fieldRaw(state, "structured"); len(raw) > 0 && string(raw) != "null" {
+		return decodeStructuredOrText(raw)
 	}
-	return fieldString(state, "output")
+	return decodeStructuredOrText(fieldRaw(state, "output"))
 }
 
-func openCodeOutputText(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
+func openCodeOutput(raw json.RawMessage) (string, json.RawMessage) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", nil
 	}
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
-		return text
+		return text, nil
 	}
 	if object, ok := decodeObject(raw); ok {
 		if value := fieldString(object, "output"); value != "" {
-			return value
+			return value, nil
 		}
 		if value := contentText(fieldRaw(object, "content")); value != "" {
-			return value
+			return value, nil
 		}
 	}
-	return string(raw)
+	return decodeStructuredOrText(raw)
 }
 
 func openCodeRole(role string) (collector.Role, bool) {
@@ -346,14 +370,14 @@ func openCodeRole(role string) (collector.Role, bool) {
 	}
 }
 
-func openCodeToolClass(name string, structured json.RawMessage) collector.ToolClass {
+func openCodeToolClass(name string, block jsonObject, structured json.RawMessage) collector.ToolClass {
 	switch {
-	case nameIn(name, openCodeFileTools):
-		return collector.ToolClassFile
+	case hasMCPMetadata(block), isMCPToolName(name):
+		return collector.ToolClassMCP
 	case nameIn(name, openCodeShellTools), hasCommandArgument(structured):
 		return collector.ToolClassShell
-	case isMCPToolName(name):
-		return collector.ToolClassMCP
+	case nameIn(name, openCodeFileTools):
+		return collector.ToolClassFile
 	default:
 		return collector.ToolClassOther
 	}

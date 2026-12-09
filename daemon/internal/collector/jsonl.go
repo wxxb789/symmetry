@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,7 +24,7 @@ const (
 	maxDeltaLines        = 2048
 	maxSnapshotPageBytes = 4 << 20
 	maxSnapshotPageRows  = 2048
-	maxRowDigests        = 8192
+	maxSnapshotRowBudget = 65536
 )
 
 // Record is one complete newline-terminated JSON record.
@@ -58,36 +60,37 @@ type ScanResult struct {
 }
 
 // SnapshotResult is one bounded page of a mutable-record source. Records holds
-// only rows that must be emitted: one canonical row per identity, and only
-// when that row is new or changed.
+// only rows that must be emitted: one canonical winner per logical identity
+// across the entire snapshot generation, and only when that winner is new or
+// changed compared to the previously committed RowDigests.
 type SnapshotResult struct {
-	Records        []Record
-	NextOffset     int64
-	PageOffset     int64
-	More           bool
-	IncarnationSeq int
-	Rewritten      bool
-	PrefixSHA256   string
-	TailSHA256     string
-	FileID         string
-	RowDigests     map[string]RowDigest
-	Malformed      *MalformedRecord
+	Records            []Record
+	NextOffset         int64
+	PageOffset         int64
+	More               bool
+	IncarnationSeq     int
+	Rewritten          bool
+	PrefixSHA256       string
+	TailSHA256         string
+	FileID             string
+	SnapshotGeneration string
+	RowDigests         map[string]RowDigest
+	Malformed          *MalformedRecord
 }
 
 // ScanJSONL reads only complete accepted records at or beyond the committed
-// offset. The read is bounded to the file size captured before it starts, so a
-// concurrent append can never move the cursor past a record the parser did not
-// return. A shrink, a new file identity, or a changed committed head/tail
-// digest opens a new incarnation and replays from offset zero; a same-size
-// rewrite outside both digest windows is not detected by design.
+// offset. The read is bounded to the file size captured before it starts, and
+// stable size/mtime is verified AFTER the final required read (including
+// committed head/tail digest reads), rejecting both growth and short reads.
 func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, error) {
-	file, info, err := openRegularFile(path)
+	file, info, err := openRegularNonBlocking(path)
 	if err != nil {
 		return ScanResult{}, err
 	}
 	defer file.Close()
 	fileID := sourceFileID(file, info)
 	size := info.Size()
+	modTime := info.ModTime()
 
 	incarnation := cur.IncarnationSeq
 	if incarnation < 1 {
@@ -111,15 +114,15 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 	if err != nil {
 		return ScanResult{}, err
 	}
-	if err := ensureUnchanged(file, size, info.ModTime()); err != nil {
-		return ScanResult{}, err
-	}
 	next := start + consumed
 	if next > size {
 		return ScanResult{}, ErrSourceChangedDuringRead
 	}
 	prefix, tail, err := committedDigests(file, next)
 	if err != nil {
+		return ScanResult{}, err
+	}
+	if err := ensureUnchanged(file, fileID, size, modTime); err != nil {
 		return ScanResult{}, err
 	}
 	if malformed != nil {
@@ -142,96 +145,140 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 	return result, nil
 }
 
-// ScanSnapshot reads one bounded page of a mutable-record container, resolves
-// each native row identity to its canonical version by (version, digest), and
-// returns only new or changed rows. Rows are paged so a growing snapshot is
-// never an uncollectable file, and the ledger is a bounded overlap window.
+// ScanSnapshot evaluates one stable snapshot generation per file state, picks
+// the single deterministic canonical winner per logical row identity across the
+// entire file (never per physical page), and pages changed/new winners in
+// deterministic key order without replaying unchanged rows on replacement,
+// reordering, or large row counts.
 func ScanSnapshot(
 	ctx context.Context,
 	path string,
 	cur SourceCursor,
 	identity func(Record) (id, version string, ok bool),
 ) (SnapshotResult, error) {
-	file, info, err := openRegularFile(path)
+	file, info, err := openRegularNonBlocking(path)
 	if err != nil {
 		return SnapshotResult{}, err
 	}
 	defer file.Close()
 	fileID := sourceFileID(file, info)
 	size := info.Size()
+	modTime := info.ModTime()
 
-	rewritten := isRewritten(file, cur, fileID, size, false)
-	pageStart := cur.PageOffset
-	if rewritten || pageStart < 0 || pageStart > size {
-		pageStart = 0
-	}
-	records, consumed, more, malformed, err := readRecords(
-		ctx, file, pageStart, size, maxSnapshotPageBytes, maxSnapshotPageRows,
-	)
+	generation, err := snapshotGeneration(file, fileID, size, modTime)
 	if err != nil {
 		return SnapshotResult{}, err
 	}
-	if err := ensureUnchanged(file, size, info.ModTime()); err != nil {
-		return SnapshotResult{}, err
-	}
-	pageEnd := pageStart + consumed
-	if pageEnd > size {
-		return SnapshotResult{}, ErrSourceChangedDuringRead
-	}
 
-	type rowState struct {
+	type winner struct {
 		digest  string
 		version string
-		record  Record
+		offset  int64
+		length  int64
 	}
-	rows := make(map[string]rowState, len(records))
-	order := make([]string, 0, len(records))
-	for _, record := range records {
-		id, version, ok := identity(record)
-		if !ok || id == "" {
-			continue
+	winners := make(map[string]winner, 64)
+	var malformed *MalformedRecord
+	var offset int64
+	for offset < size {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return SnapshotResult{}, ctxErr
 		}
-		digest := hashHex(record.Line)
-		current, seen := rows[id]
-		if !seen {
-			order = append(order, id)
-			rows[id] = rowState{digest: digest, version: version, record: record}
-			continue
+		records, consumed, _, bad, readErr := readRecords(
+			ctx, file, offset, size, maxSnapshotPageBytes, maxSnapshotPageRows,
+		)
+		if readErr != nil {
+			return SnapshotResult{}, readErr
 		}
-		if canonicalBetter(version, digest, current.version, current.digest) {
-			rows[id] = rowState{digest: digest, version: version, record: record}
-		}
-	}
-
-	ledger := make(map[string]RowDigest, len(rows))
-	if !rewritten {
-		ledger = maps.Clone(cur.RowDigests)
-		if ledger == nil {
-			ledger = make(map[string]RowDigest, len(rows))
-		}
-	}
-	for _, id := range order {
-		ledger[id] = RowDigest{Digest: rows[id].digest, Version: rows[id].version}
-	}
-	if len(ledger) > maxRowDigests {
-		for id := range ledger {
-			if _, keep := rows[id]; !keep {
-				delete(ledger, id)
+		for _, record := range records {
+			id, version, ok := identity(record)
+			if !ok || id == "" {
+				continue
+			}
+			digest := hashHex(record.Line)
+			current, seen := winners[id]
+			if !seen || canonicalBetter(version, digest, current.version, current.digest) {
+				winners[id] = winner{
+					digest:  digest,
+					version: version,
+					offset:  record.Offset,
+					length:  int64(len(record.Line)),
+				}
 			}
 		}
-		if len(ledger) > maxRowDigests {
-			for _, id := range slices.Sorted(maps.Keys(ledger))[maxRowDigests:] {
-				delete(ledger, id)
-			}
+		if bad != nil {
+			malformed = bad
+			offset += consumed
+			break
 		}
+		if consumed == 0 {
+			break
+		}
+		offset += consumed
 	}
 
-	emit := make([]Record, 0, len(order))
-	for _, id := range order {
-		row := rows[id]
-		previous, seen := cur.RowDigests[id]
-		if rewritten || !seen || previous.Digest != row.digest {
-			emit = append(emit, row.record)
+	committed := maps.Clone(cur.RowDigests)
+	if committed == nil {
+		committed = make(map[string]RowDigest, len(winners))
+	}
+
+	// Select changed or new canonical winners in deterministic ID order so
+	// pagination across a single snapshot generation is stable and resumable.
+	changedIDs := make([]string, 0, len(winners))
+	for _, id := range slices.Sorted(maps.Keys(winners)) {
+		win := winners[id]
+		if prev, seen := committed[id]; seen && prev.Digest == win.digest {
+			continue
+		}
+		changedIDs = append(changedIDs, id)
+	}
+
+	emit := make([]Record, 0, min(len(changedIDs), maxSnapshotPageRows))
+	var emittedBytes int64
+	emittedCount := 0
+	for _, id := range changedIDs {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return SnapshotResult{}, ctxErr
+		}
+		win := winners[id]
+		if emittedCount > 0 && (emittedCount >= maxSnapshotPageRows || emittedBytes+win.length > maxSnapshotPageBytes) {
+			break
+		}
+		line := make([]byte, win.length)
+		if err := readFullAt(file, line, win.offset); err != nil {
+			return SnapshotResult{}, err
+		}
+		if hashHex(line) != win.digest {
+			return SnapshotResult{}, ErrSourceChangedDuringRead
+		}
+		emit = append(emit, Record{Offset: win.offset, Line: line})
+		committed[id] = RowDigest{Digest: win.digest, Version: win.version}
+		emittedBytes += win.length
+		emittedCount++
+	}
+	more := emittedCount < len(changedIDs)
+
+	// Recompute committed digests before the final file-stability check.
+	prefix, tail, err := committedDigests(file, offset)
+	if err != nil {
+		return SnapshotResult{}, err
+	}
+	if err := ensureUnchanged(file, fileID, size, modTime); err != nil {
+		return SnapshotResult{}, err
+	}
+
+	// Only prune vanished rows once the snapshot has finished draining so a
+	// still-pending generation keeps its complete committed set; never evict
+	// active present rows from the ledger (up to maxSnapshotRowBudget).
+	if !more {
+		for id := range committed {
+			if _, present := winners[id]; !present {
+				delete(committed, id)
+			}
+		}
+		if len(committed) > maxSnapshotRowBudget {
+			for _, id := range slices.Sorted(maps.Keys(committed))[maxSnapshotRowBudget:] {
+				delete(committed, id)
+			}
 		}
 	}
 
@@ -239,34 +286,48 @@ func ScanSnapshot(
 	if incarnation < 1 {
 		incarnation = 1
 	}
-	if rewritten {
-		incarnation = cur.IncarnationSeq + 1
-	}
-	prefix, tail, err := committedDigests(file, pageEnd)
-	if err != nil {
-		return SnapshotResult{}, err
-	}
 	nextPage := int64(0)
-	if pageEnd < size && malformed == nil {
-		nextPage = pageEnd
-		more = true
-	} else {
-		more = false
+	nextGen := ""
+	if more {
+		nextPage = int64(emittedCount)
+		nextGen = generation
 	}
-	result := SnapshotResult{
-		Records:        emit,
-		NextOffset:     pageEnd,
-		PageOffset:     nextPage,
-		More:           more,
-		IncarnationSeq: incarnation,
-		Rewritten:      rewritten,
-		PrefixSHA256:   prefix,
-		TailSHA256:     tail,
-		FileID:         fileID,
-		RowDigests:     ledger,
-		Malformed:      malformed,
+
+	return SnapshotResult{
+		Records:            emit,
+		NextOffset:         offset,
+		PageOffset:         nextPage,
+		More:               more,
+		IncarnationSeq:     incarnation,
+		Rewritten:          false,
+		PrefixSHA256:       prefix,
+		TailSHA256:         tail,
+		FileID:             fileID,
+		SnapshotGeneration: nextGen,
+		RowDigests:         committed,
+		Malformed:          malformed,
+	}, nil
+}
+
+// FileID returns the OS-native file identity string for an opened regular file.
+func FileID(file *os.File, info os.FileInfo) string {
+	return sourceFileID(file, info)
+}
+
+func snapshotGeneration(file *os.File, fileID string, size int64, modTime time.Time) (string, error) {
+	prefix, tail, err := committedDigests(file, size)
+	if err != nil {
+		return "", err
 	}
-	return result, nil
+	h := sha256.New()
+	h.Write([]byte(fileID))
+	h.Write([]byte{0})
+	h.Write([]byte(fmt.Sprintf("%d:%d", size, modTime.UnixNano())))
+	h.Write([]byte{0})
+	h.Write([]byte(prefix))
+	h.Write([]byte{0})
+	h.Write([]byte(tail))
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func canonicalBetter(version, digest, otherVersion, otherDigest string) bool {
@@ -276,36 +337,23 @@ func canonicalBetter(version, digest, otherVersion, otherDigest string) bool {
 	return digest > otherDigest
 }
 
-func openRegularFile(path string) (*os.File, os.FileInfo, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, nil, fmt.Errorf("%w: %s", ErrSourceNotRegular, path)
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	opened, err := file.Stat()
-	if err != nil {
-		file.Close()
-		return nil, nil, err
-	}
-	if !opened.Mode().IsRegular() {
-		file.Close()
-		return nil, nil, fmt.Errorf("%w: %s", ErrSourceNotRegular, path)
-	}
-	return file, opened, nil
-}
-
-func ensureUnchanged(file *os.File, captured int64, modTime time.Time) error {
+// ensureUnchanged verifies that the opened file has the exact same file ID,
+// byte size (rejecting both shrinkage AND growth even with identical mtime),
+// and modification timestamp after all required reads completed.
+func ensureUnchanged(file *os.File, fileID string, capturedSize int64, modTime time.Time) error {
 	info, err := file.Stat()
 	if err != nil {
 		return err
 	}
-	if info.Size() < captured || !info.ModTime().Equal(modTime) {
+	if !info.Mode().IsRegular() {
+		return ErrSourceNotRegular
+	}
+	if fileID != "" {
+		if currentID := sourceFileID(file, info); currentID != "" && currentID != fileID {
+			return ErrSourceChangedDuringRead
+		}
+	}
+	if info.Size() != capturedSize || !info.ModTime().Equal(modTime) {
 		return ErrSourceChangedDuringRead
 	}
 	return nil
@@ -359,11 +407,33 @@ func hashWindow(file *os.File, start, end, window int64) (string, error) {
 		length = window
 	}
 	buffer := make([]byte, length)
-	read, err := file.ReadAt(buffer, start)
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err := readFullAt(file, buffer, start); err != nil {
 		return "", err
 	}
-	return hashHex(buffer[:read]), nil
+	return hashHex(buffer), nil
+}
+
+// readFullAt reads exactly len(buf) bytes from file at offset; any short read
+// (including EOF before len(buf)) returns ErrSourceChangedDuringRead.
+func readFullAt(file io.ReaderAt, buf []byte, offset int64) error {
+	total := 0
+	for total < len(buf) {
+		n, err := file.ReadAt(buf[total:], offset+int64(total))
+		total += n
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				if total == len(buf) {
+					return nil
+				}
+				return ErrSourceChangedDuringRead
+			}
+			return err
+		}
+		if n == 0 {
+			return ErrSourceChangedDuringRead
+		}
+	}
+	return nil
 }
 
 // readRecords reads from a section bounded to the captured file size. consumed

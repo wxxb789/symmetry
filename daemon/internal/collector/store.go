@@ -2,30 +2,48 @@ package collector
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"maps"
+	"sort"
 	"sync"
 )
 
 // OutboxStage is the durable pre-send state of one source: the proposed cursor
 // plus the exact encoded batches. Staging it before the first send makes an
 // ACK-loss replay byte-identical even when the native source changed since.
+// StageID uniquely identifies the reserved stage; Revision is the cursor
+// revision that was reserved at admission.
 type OutboxStage struct {
 	SourceID string         `json:"source_id"`
+	StageID  string         `json:"stage_id"`
 	Revision uint64         `json:"revision"`
+	Ref      SourceRef      `json:"ref"`
 	Cursor   SourceCursor   `json:"cursor"`
 	Batches  []EncodedBatch `json:"batches"`
 	Acked    int            `json:"acked"`
 }
 
-// CursorStore is the single-writer durable cursor persistence interface. Save
-// is a compare-and-swap on the revision so a stale pass cannot commit over a
-// newer one; staging the outbox and the proposed cursor must be atomic.
+// CursorStore is the single-writer durable cursor and outbox persistence
+// interface:
+//   - Save is a CAS on expectedRevision and MUST fail with ErrOutboxStagePending
+//     if an unsettled stage exists for the source.
+//   - StageOutbox atomically reserves a new stage for (sourceID, expectedRevision)
+//     only when no stage is currently pending and the cursor revision matches.
+//   - AdvanceOutbox records partial batch ACK progress keyed to StageID.
+//   - SettleOutbox atomically commits the staged cursor (CAS on stage.Revision)
+//     and removes the outbox entry in a single durable transaction.
+//   - ListOutbox returns all pending stages independently of transcript discovery.
 type CursorStore interface {
 	Load(ctx context.Context, sourceID string) (SourceCursor, bool, error)
 	Save(ctx context.Context, cursor SourceCursor, expectedRevision uint64) error
 	LoadOutbox(ctx context.Context, sourceID string) (OutboxStage, bool, error)
-	SaveOutbox(ctx context.Context, stage OutboxStage) error
-	ClearOutbox(ctx context.Context, sourceID string) error
+	ListOutbox(ctx context.Context) ([]OutboxStage, error)
+	StageOutbox(ctx context.Context, stage OutboxStage, expectedRevision uint64) error
+	AdvanceOutbox(ctx context.Context, sourceID, stageID string, acked int) error
+	SettleOutbox(ctx context.Context, stage OutboxStage) error
+	DiscardOutbox(ctx context.Context, sourceID, stageID string) error
 }
 
 // Uploader accepts compressed ingest batches and returns nil only after the
@@ -54,24 +72,20 @@ func (s *MemoryCursorStore) Load(_ context.Context, sourceID string) (SourceCurs
 	if !ok {
 		return SourceCursor{}, false, nil
 	}
-	cursor.RowDigests = maps.Clone(cursor.RowDigests)
-	return cursor, true, nil
+	return cloneCursor(cursor), true, nil
 }
 
 func (s *MemoryCursorStore) Save(_ context.Context, cursor SourceCursor, expectedRevision uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current, ok := s.cursors[cursor.SourceID]
-	if expectedRevision == 0 {
-		if ok && current.Revision != 0 {
-			return ErrCursorConflict
-		}
-	} else if !ok || current.Revision != expectedRevision {
+	if _, pending := s.outbox[cursor.SourceID]; pending {
+		return ErrOutboxStagePending
+	}
+	if !s.revisionMatchesLocked(cursor.SourceID, expectedRevision) {
 		return ErrCursorConflict
 	}
 	cursor.Revision = expectedRevision + 1
-	cursor.RowDigests = maps.Clone(cursor.RowDigests)
-	s.cursors[cursor.SourceID] = cursor
+	s.cursors[cursor.SourceID] = cloneCursor(cursor)
 	return nil
 }
 
@@ -82,23 +96,130 @@ func (s *MemoryCursorStore) LoadOutbox(_ context.Context, sourceID string) (Outb
 	if !ok {
 		return OutboxStage{}, false, nil
 	}
-	stage.Batches = append([]EncodedBatch(nil), stage.Batches...)
-	stage.Cursor.RowDigests = maps.Clone(stage.Cursor.RowDigests)
-	return stage, true, nil
+	return cloneOutboxStage(stage), true, nil
 }
 
-func (s *MemoryCursorStore) SaveOutbox(_ context.Context, stage OutboxStage) error {
+func (s *MemoryCursorStore) ListOutbox(_ context.Context) ([]OutboxStage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	stage.Batches = append([]EncodedBatch(nil), stage.Batches...)
-	stage.Cursor.RowDigests = maps.Clone(stage.Cursor.RowDigests)
-	s.outbox[stage.SourceID] = stage
+	stages := make([]OutboxStage, 0, len(s.outbox))
+	for _, stage := range s.outbox {
+		stages = append(stages, cloneOutboxStage(stage))
+	}
+	sort.Slice(stages, func(i, j int) bool { return stages[i].SourceID < stages[j].SourceID })
+	return stages, nil
+}
+
+func (s *MemoryCursorStore) StageOutbox(_ context.Context, stage OutboxStage, expectedRevision uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if stage.SourceID == "" || stage.StageID == "" {
+		return fmt.Errorf("%w: missing source or stage id", ErrInvalidBatch)
+	}
+	if _, pending := s.outbox[stage.SourceID]; pending {
+		return ErrOutboxStagePending
+	}
+	if !s.revisionMatchesLocked(stage.SourceID, expectedRevision) {
+		return ErrCursorConflict
+	}
+	stage.Revision = expectedRevision
+	s.outbox[stage.SourceID] = cloneOutboxStage(stage)
 	return nil
 }
 
-func (s *MemoryCursorStore) ClearOutbox(_ context.Context, sourceID string) error {
+func (s *MemoryCursorStore) AdvanceOutbox(_ context.Context, sourceID, stageID string, acked int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	stage, ok := s.outbox[sourceID]
+	if !ok || stage.StageID != stageID {
+		return ErrOutboxStageMismatch
+	}
+	if acked > stage.Acked {
+		stage.Acked = acked
+		s.outbox[sourceID] = stage
+	}
+	return nil
+}
+
+func (s *MemoryCursorStore) SettleOutbox(_ context.Context, stage OutboxStage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, ok := s.outbox[stage.SourceID]
+	if !ok || existing.StageID != stage.StageID {
+		return ErrOutboxStageMismatch
+	}
+	if !s.revisionMatchesLocked(stage.SourceID, existing.Revision) {
+		return ErrCursorConflict
+	}
+	committed := cloneCursor(existing.Cursor)
+	committed.Revision = existing.Revision + 1
+	s.cursors[stage.SourceID] = committed
+	delete(s.outbox, stage.SourceID)
+	return nil
+}
+
+func (s *MemoryCursorStore) DiscardOutbox(_ context.Context, sourceID, stageID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, ok := s.outbox[sourceID]
+	if !ok {
+		return nil
+	}
+	if stageID != "" && existing.StageID != stageID {
+		return ErrOutboxStageMismatch
+	}
 	delete(s.outbox, sourceID)
 	return nil
+}
+
+func (s *MemoryCursorStore) revisionMatchesLocked(sourceID string, expectedRevision uint64) bool {
+	current, ok := s.cursors[sourceID]
+	if expectedRevision == 0 {
+		return !ok || current.Revision == 0
+	}
+	return ok && current.Revision == expectedRevision
+}
+
+func computeStageID(sourceID string, revision uint64, batches []EncodedBatch) string {
+	h := sha256.New()
+	h.Write([]byte(sourceID))
+	h.Write([]byte{0})
+	h.Write([]byte(fmt.Sprintf("%d", revision)))
+	for _, b := range batches {
+		h.Write([]byte{0})
+		h.Write([]byte(b.BatchID))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func cloneCursor(cursor SourceCursor) SourceCursor {
+	cursor.RowDigests = maps.Clone(cursor.RowDigests)
+	if cursor.Session != nil {
+		copied := *cursor.Session
+		cursor.Session = &copied
+	}
+	if len(cursor.Continuation) > 0 {
+		cursor.Continuation = append([]byte(nil), cursor.Continuation...)
+	}
+	return cursor
+}
+
+func cloneOutboxStage(stage OutboxStage) OutboxStage {
+	batches := make([]EncodedBatch, len(stage.Batches))
+	for i, b := range stage.Batches {
+		b.Payload = append([]byte(nil), b.Payload...)
+		batches[i] = b
+	}
+	stage.Batches = batches
+	stage.Cursor = cloneCursor(stage.Cursor)
+	if stage.Ref.Seed != nil {
+		seed := *stage.Ref.Seed
+		seed.EntryDigests = append([]string(nil), seed.EntryDigests...)
+		stage.Ref.Seed = &seed
+	}
+	if stage.Ref.SwitchMarker != nil {
+		marker := *stage.Ref.SwitchMarker
+		stage.Ref.SwitchMarker = &marker
+	}
+	return stage
 }

@@ -30,85 +30,105 @@ func ambiguousPath(goos, path string) bool {
 	return false
 }
 
-// resolveToolPath resolves target against cwd with filesystem symlink
-// semantics, including '..' after an intermediate symlink. A missing final
-// component is allowed because an edit or write target may not exist yet; its
-// parent must still resolve.
-func resolveToolPath(cwd, target string) (string, bool) {
+// resolvePathComponents resolves an absolute or relative path component by
+// component using filesystem symlink semantics before collapsing '..'. When
+// allowMissingLeaf is true, a nonexistent final component is returned joined
+// onto its resolved existing parent directory (missing=true).
+func resolvePathComponents(base, target string, allowMissingLeaf bool) (resolved string, missing bool, ok bool) {
 	if ambiguousPath(runtime.GOOS, target) {
-		return "", false
+		return "", false, false
 	}
 	native := filepath.FromSlash(target)
-	base := cwd
 	parts := pathComponents(native)
+	current := base
 	if filepath.IsAbs(native) {
 		volume := filepath.VolumeName(native)
-		base = volume + string(filepath.Separator)
+		current = volume + string(filepath.Separator)
 		if volume != "" && len(parts) > 0 && strings.EqualFold(parts[0], volume) {
 			parts = parts[1:]
 		}
 	}
-	if len(parts) == 0 {
-		return "", false
+	if current == "" {
+		return "", false, false
 	}
-	current := base
-	if current != "" {
-		resolvedBase, ok := resolveExistingDirOrFile(current)
-		if !ok {
-			return "", false
-		}
-		current = resolvedBase
+	if len(parts) == 0 && !filepath.IsAbs(native) {
+		return "", false, false
 	}
 	for index, part := range parts {
 		switch part {
 		case "", ".":
 			continue
 		case "..":
-			if current == "" {
-				return "", false
-			}
 			parent, err := filepath.EvalSymlinks(filepath.Dir(current))
 			if err != nil {
-				return "", false
+				return "", false, false
 			}
 			current = parent
 		default:
 			next := filepath.Join(current, part)
-			resolved, err := filepath.EvalSymlinks(next)
+			step, err := filepath.EvalSymlinks(next)
 			if err != nil {
-				if !os.IsNotExist(err) || index != len(parts)-1 {
-					return "", false
+				if !os.IsNotExist(err) || !allowMissingLeaf || index != len(parts)-1 {
+					return "", false, false
 				}
-				return next, true
+				// Ensure next is not a dangling symlink.
+				if _, lerr := os.Lstat(next); lerr == nil {
+					return "", false, false
+				}
+				return next, true, true
 			}
-			current = resolved
+			current = step
 		}
 	}
-	if current == "" {
+	if _, err := os.Stat(current); err != nil {
+		return "", false, false
+	}
+	return current, false, true
+}
+
+// resolveCanonicalExisting resolves an absolute filesystem path component by
+// component without cleaning '..' across intermediate symlinks first.
+func resolveCanonicalExisting(path string) (string, bool) {
+	if strings.TrimSpace(path) == "" || !filepath.IsAbs(path) || ambiguousPath(runtime.GOOS, path) {
 		return "", false
 	}
-	return current, true
+	volume := filepath.VolumeName(path)
+	root := volume + string(filepath.Separator)
+	resolved, missing, ok := resolvePathComponents(root, path, false)
+	if !ok || missing {
+		return "", false
+	}
+	return resolved, true
+}
+
+// resolveToolPath resolves target against cwd with filesystem symlink
+// semantics, including '..' after an intermediate symlink in either cwd or
+// target. Missing final leaves are permitted only when allowMissingLeaf is true.
+func resolveToolPath(cwd, target string, allowMissingLeaf bool) (string, bool, bool) {
+	if ambiguousPath(runtime.GOOS, target) {
+		return "", false, false
+	}
+	native := filepath.FromSlash(target)
+	if filepath.IsAbs(native) {
+		volume := filepath.VolumeName(native)
+		root := volume + string(filepath.Separator)
+		return resolvePathComponents(root, target, allowMissingLeaf)
+	}
+	resolvedCWD, ok := resolveCanonicalExisting(cwd)
+	if !ok {
+		return "", false, false
+	}
+	info, err := os.Stat(resolvedCWD)
+	if err != nil || !info.IsDir() {
+		return "", false, false
+	}
+	return resolvePathComponents(resolvedCWD, target, allowMissingLeaf)
 }
 
 func pathComponents(target string) []string {
 	return strings.FieldsFunc(filepath.FromSlash(target), func(r rune) bool {
 		return r == '/' || (runtime.GOOS == "windows" && r == '\\')
 	})
-}
-
-func resolveExistingDirOrFile(path string) (string, bool) {
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return "", false
-	}
-	resolved, err := filepath.EvalSymlinks(absolute)
-	if err != nil {
-		return "", false
-	}
-	if _, err := os.Stat(resolved); err != nil {
-		return "", false
-	}
-	return resolved, true
 }
 
 // relativeInsideRoot compares containment by resolved directory identity, so
@@ -151,24 +171,27 @@ func relativeInsideRoot(root, resolved string) (string, bool) {
 
 // verifyTarget certifies one recorded tool target and returns its repo-relative
 // resolved path. A missing edit target is certified only through its resolved
-// existing parent.
-func verifyTarget(root, cwd, target string) (string, bool) {
-	resolved, ok := resolveToolPath(cwd, target)
+// existing parent when allowMissingLeaf is true.
+func verifyTarget(root, cwd, target string, allowMissingLeaf bool) (string, bool) {
+	resolved, missing, ok := resolveToolPath(cwd, target, allowMissingLeaf)
 	if !ok {
 		return "", false
 	}
 	if sensitivePath(resolved) || sensitivePath(target) {
 		return "", false
 	}
-	if rel, ok := relativeInsideRoot(root, resolved); ok {
-		return rel, rel != ""
+	if !missing {
+		if rel, ok := relativeInsideRoot(root, resolved); ok {
+			return rel, rel != ""
+		}
+		return "", false
 	}
-	if !isMissingPath(resolved) {
+	if !allowMissingLeaf || !isMissingPath(resolved) {
 		return "", false
 	}
 	parent, ok := relativeInsideRoot(root, filepath.Dir(resolved))
-	if !ok || parent == "" {
-		parent = ""
+	if !ok {
+		return "", false
 	}
 	base := filepath.Base(resolved)
 	if base == "" || base == "." || base == ".." {

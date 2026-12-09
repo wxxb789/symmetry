@@ -4,9 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -31,65 +32,307 @@ type jsonObject map[string]json.RawMessage
 
 type discovered struct {
 	NativeID       string
+	OwnerSessionID string
+	SidechainID    string
 	CWD            string
 	GitBranch      string
 	HarnessVersion string
 	OK             bool
 }
 
-type toolMeta struct {
-	Name  string   `json:"name"`
-	Paths []string `json:"paths,omitempty"`
+// toolCallInfo is the in-memory resolved tool call record extracted either from
+// the current delta or reconstructed by a bounded read of the call record at
+// Offset in the source file.
+type toolCallInfo struct {
+	Name         string
+	Class        collector.ToolClass
+	Paths        []string
+	Overflow     bool
+	AllowMissing bool
 }
 
-// toolLedger is the bounded provider continuation for pending call ids: a
-// result appended in a later delta still resolves its tool name and targets.
+// pendingToolRef is the ONLY per-call state persisted in durable cursor
+// continuation: opaque hashed call key, native tool class, target flags, and
+// the source byte offset of the call record so tool name and targets can be
+// reconstructed on demand without persisting raw unredacted strings in durable
+// continuation state.
+type pendingToolRef struct {
+	Class        collector.ToolClass `json:"c"`
+	Offset       int64               `json:"o"`
+	Overflow     bool                `json:"ov,omitempty"`
+	AllowMissing bool                `json:"am,omitempty"`
+}
+
+// toolLedger tracks outstanding (uncompleted) tool calls across delta
+// boundaries. Completed calls are consumed when their final result is observed,
+// so completed calls never evict older still-pending calls.
 type toolLedger struct {
-	Entries map[string]toolMeta `json:"entries,omitempty"`
-	Order   []string            `json:"order,omitempty"`
+	Pending  map[string]pendingToolRef `json:"p,omitempty"`
+	Order    []string                  `json:"o,omitempty"`
+	Overflow bool                      `json:"ov,omitempty"`
+	live     map[string]toolCallInfo
 }
 
 func newToolLedger(ledger *toolLedger) *toolLedger {
 	if ledger == nil {
-		return &toolLedger{Entries: make(map[string]toolMeta, initialToolLedger)}
+		return &toolLedger{
+			Pending: make(map[string]pendingToolRef, initialToolLedger),
+			live:    make(map[string]toolCallInfo, initialToolLedger),
+		}
 	}
-	if ledger.Entries == nil {
-		ledger.Entries = make(map[string]toolMeta, initialToolLedger)
+	if ledger.Pending == nil {
+		ledger.Pending = make(map[string]pendingToolRef, initialToolLedger)
 	}
+	ledger.live = make(map[string]toolCallInfo, initialToolLedger)
 	return ledger
 }
 
-func (l *toolLedger) put(id string, meta toolMeta) {
-	if id == "" {
+func opaqueKey(kind, raw string) string {
+	if raw == "" {
+		return ""
+	}
+	h := sha256.New()
+	h.Write([]byte(kind))
+	h.Write([]byte{0})
+	h.Write([]byte(raw))
+	return hex.EncodeToString(h.Sum(nil))[:24]
+}
+
+func (l *toolLedger) record(callID string, offset int64, info toolCallInfo) {
+	if callID == "" {
 		return
 	}
-	if meta.Paths != nil && len(meta.Paths) > maxToolTargets {
-		meta.Paths = meta.Paths[:maxToolTargets]
+	key := opaqueKey("call", callID)
+	l.live[key] = info
+	if _, exists := l.Pending[key]; !exists {
+		l.Order = append(l.Order, key)
 	}
-	if _, exists := l.Entries[id]; !exists {
-		l.Order = append(l.Order, id)
+	l.Pending[key] = pendingToolRef{
+		Class:        info.Class,
+		Offset:       offset,
+		Overflow:     info.Overflow,
+		AllowMissing: info.AllowMissing,
 	}
-	l.Entries[id] = meta
 	for len(l.Order) > maxPendingTools {
 		oldest := l.Order[0]
 		l.Order = l.Order[1:]
-		delete(l.Entries, oldest)
+		delete(l.Pending, oldest)
+		delete(l.live, oldest)
+		l.Overflow = true
 	}
 }
 
-func (l *toolLedger) get(id string) toolMeta {
-	if l == nil || id == "" {
-		return toolMeta{}
-	}
-	return l.Entries[id]
-}
-
-func (l *toolLedger) seen(id string) bool {
-	if l == nil {
+func (l *toolLedger) has(callID string) bool {
+	if l == nil || callID == "" {
 		return false
 	}
-	_, ok := l.Entries[id]
+	key := opaqueKey("call", callID)
+	if _, ok := l.live[key]; ok {
+		return true
+	}
+	_, ok := l.Pending[key]
 	return ok
+}
+
+// resolve looks up callID in the pending ledger. If the call originated in an
+// earlier delta, reconstruct decodes the single source record at ref.Offset to
+// recover the tool name and target paths without storing raw strings in cursor
+// continuation. When consume is true, the pending entry is removed so completed
+// calls never evict still-outstanding calls.
+func (l *toolLedger) resolve(
+	callID string,
+	consume bool,
+	sourcePath string,
+	expectedFileID string,
+	reconstruct func(line []byte, callID string) (toolCallInfo, bool),
+) (toolCallInfo, bool) {
+	if l == nil || callID == "" {
+		return toolCallInfo{}, false
+	}
+	key := opaqueKey("call", callID)
+	info, inLive := l.live[key]
+	ref, inPending := l.Pending[key]
+	if !inLive && !inPending {
+		return toolCallInfo{}, false
+	}
+	if !inLive {
+		info = toolCallInfo{
+			Class:        ref.Class,
+			Overflow:     ref.Overflow,
+			AllowMissing: ref.AllowMissing,
+		}
+		if reconstruct != nil && sourcePath != "" && ref.Offset >= 0 {
+			if line, err := readRecordAt(sourcePath, ref.Offset, expectedFileID); err == nil {
+				if recovered, ok := reconstruct(line, callID); ok {
+					recovered.Class = ref.Class
+					recovered.Overflow = ref.Overflow || recovered.Overflow
+					recovered.AllowMissing = ref.AllowMissing
+					info = recovered
+				}
+			}
+		}
+	}
+	if consume {
+		delete(l.live, key)
+		delete(l.Pending, key)
+		for i, entry := range l.Order {
+			if entry == key {
+				l.Order = append(l.Order[:i], l.Order[i+1:]...)
+				break
+			}
+		}
+	}
+	return info, true
+}
+
+func readRecordAt(path string, offset int64, expectedFileID string) ([]byte, error) {
+	file, info, err := collector.OpenRegularFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if expectedFileID != "" {
+		if actual := collector.FileID(file, info); actual != "" && actual != expectedFileID {
+			return nil, collector.ErrSourceChangedDuringRead
+		}
+	}
+	if offset < 0 || offset >= info.Size() {
+		return nil, io.EOF
+	}
+	section := io.NewSectionReader(file, offset, info.Size()-offset)
+	reader := bufio.NewReaderSize(section, 64<<10)
+	var line []byte
+	for {
+		fragment, readErr := reader.ReadSlice('\n')
+		line = append(line, fragment...)
+		if len(line) > 16<<20 {
+			return nil, errors.New("record exceeds line limit")
+		}
+		if readErr == nil {
+			return bytes.TrimSuffix(line, []byte("\n")), nil
+		}
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			continue
+		}
+		return nil, readErr
+	}
+}
+
+// targetExtraction holds the statically extracted targets from a built-in file
+// tool's arguments. Overflow is true when more than maxToolTargets paths are
+// present OR when any target field has a malformed/non-string type so ad-hoc
+// scope fails closed instead of silently dropping unverified paths.
+type targetExtraction struct {
+	Paths    []string
+	Overflow bool
+}
+
+func extractTargets(input json.RawMessage) targetExtraction {
+	object, ok := decodeObject(input)
+	if !ok {
+		return targetExtraction{}
+	}
+	var paths []string
+	var overflow bool
+	for _, key := range []string{
+		"file_path", "filePath", "path", "notebook_path", "notebookPath",
+		"file", "target_file", "targetFile", "filepath",
+	} {
+		raw := fieldRaw(object, key)
+		if len(raw) == 0 || string(raw) == "null" {
+			continue
+		}
+		var value string
+		if json.Unmarshal(raw, &value) != nil {
+			overflow = true
+			continue
+		}
+		if strings.TrimSpace(value) == "" {
+			overflow = true
+			continue
+		}
+		paths = append(paths, value)
+	}
+	for _, key := range []string{"files", "paths", "file_paths"} {
+		raw := fieldRaw(object, key)
+		if len(raw) == 0 || string(raw) == "null" {
+			continue
+		}
+		var many []json.RawMessage
+		if json.Unmarshal(raw, &many) == nil {
+			for _, elem := range many {
+				var value string
+				if json.Unmarshal(elem, &value) != nil || strings.TrimSpace(value) == "" {
+					overflow = true
+					continue
+				}
+				paths = append(paths, value)
+			}
+			continue
+		}
+		var one string
+		if json.Unmarshal(raw, &one) == nil {
+			if strings.TrimSpace(one) == "" {
+				overflow = true
+			} else {
+				paths = append(paths, one)
+			}
+			continue
+		}
+		overflow = true
+	}
+	if len(paths) > maxToolTargets {
+		overflow = true
+		paths = paths[:maxToolTargets]
+	}
+	return targetExtraction{Paths: paths, Overflow: overflow}
+}
+
+// extractApplyPatchTargets extracts every file path referenced by a patch
+// document (`*** Add File:`, `*** Update File:`, `*** Delete File:`,
+// `*** Move to:`). Any empty/malformed header or overflow fails closed.
+func extractApplyPatchTargets(input json.RawMessage) targetExtraction {
+	var text string
+	if object, ok := decodeObject(input); ok {
+		for _, key := range []string{"input", "patch", "diff"} {
+			if v := fieldString(object, key); v != "" {
+				text = v
+				break
+			}
+		}
+		if text == "" {
+			return extractTargets(input)
+		}
+	} else if json.Unmarshal(input, &text) != nil {
+		return targetExtraction{Overflow: len(input) > 0}
+	}
+	var paths []string
+	var overflow bool
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		for _, prefix := range []string{"*** Add File:", "*** Update File:", "*** Delete File:", "*** Move to:"} {
+			if rest, ok := strings.CutPrefix(trimmed, prefix); ok {
+				p := strings.TrimSpace(rest)
+				if p == "" {
+					overflow = true
+				} else {
+					paths = append(paths, p)
+				}
+			}
+		}
+	}
+	if len(paths) > maxToolTargets {
+		overflow = true
+		paths = paths[:maxToolTargets]
+	}
+	return targetExtraction{Paths: paths, Overflow: overflow}
+}
+
+func extractToolTargets(name string, input json.RawMessage) targetExtraction {
+	if strings.EqualFold(strings.TrimSpace(name), "apply_patch") {
+		return extractApplyPatchTargets(input)
+	}
+	return extractTargets(input)
 }
 
 type acceptFunc func(path string, head []byte) discovered
@@ -220,10 +463,11 @@ func normalizeArguments(raw json.RawMessage) json.RawMessage {
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
 		trimmed := strings.TrimSpace(text)
-		if !json.Valid([]byte(trimmed)) {
+		var compacted bytes.Buffer
+		if trimmed == "" || json.Compact(&compacted, []byte(trimmed)) != nil {
 			return nil
 		}
-		raw = json.RawMessage(trimmed)
+		return compacted.Bytes()
 	}
 	var compacted bytes.Buffer
 	if json.Compact(&compacted, raw) != nil {
@@ -232,39 +476,24 @@ func normalizeArguments(raw json.RawMessage) json.RawMessage {
 	return compacted.Bytes()
 }
 
-func toolPaths(input json.RawMessage) []string {
-	object, ok := decodeObject(input)
-	if !ok {
-		return nil
+// decodeStructuredOrText distinguishes actual prose from structured JSON
+// tool values at decode time so structured object/array outputs always pass
+// through ScrubPayload instead of bypassing it as raw prose.
+func decodeStructuredOrText(raw json.RawMessage) (text string, structured json.RawMessage) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return "", nil
 	}
-	var paths []string
-	for _, key := range []string{
-		"file_path", "filePath", "path", "notebook_path", "notebookPath",
-		"file", "target_file", "targetFile", "filepath",
-	} {
-		if value := fieldString(object, key); value != "" {
-			paths = append(paths, value)
-		}
+	if json.Unmarshal(raw, &text) == nil {
+		return text, nil
 	}
-	for _, key := range []string{"files", "paths", "file_paths"} {
-		raw := fieldRaw(object, key)
-		if len(raw) == 0 {
-			continue
-		}
-		var many []string
-		if json.Unmarshal(raw, &many) == nil {
-			paths = append(paths, many...)
-			continue
-		}
-		var one string
-		if json.Unmarshal(raw, &one) == nil && one != "" {
-			paths = append(paths, one)
-		}
+	if value := contentText(raw); value != "" {
+		return value, nil
 	}
-	if len(paths) > maxToolTargets {
-		paths = paths[:maxToolTargets]
+	var compacted bytes.Buffer
+	if json.Compact(&compacted, raw) == nil {
+		return "", compacted.Bytes()
 	}
-	return paths
+	return "", nil
 }
 
 func timestampFromAny(raw json.RawMessage) time.Time {
@@ -274,40 +503,40 @@ func timestampFromAny(raw json.RawMessage) time.Time {
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
 		if parsed, err := time.Parse(time.RFC3339Nano, text); err == nil {
-			return parsed.UTC()
+			return validRFC3339Time(parsed)
 		}
 		return time.Time{}
 	}
 	var millis int64
 	if json.Unmarshal(raw, &millis) == nil && millis > 0 {
+		var ts time.Time
 		if millis > 1e12 {
-			return time.UnixMilli(millis).UTC()
+			ts = time.UnixMilli(millis).UTC()
+		} else {
+			ts = time.Unix(millis, 0).UTC()
 		}
-		return time.Unix(millis, 0).UTC()
+		return validRFC3339Time(ts)
 	}
 	return time.Time{}
 }
 
+func validRFC3339Time(ts time.Time) time.Time {
+	if ts.IsZero() {
+		return time.Time{}
+	}
+	year := ts.UTC().Year()
+	if year < 0 || year > 9999 {
+		return time.Time{}
+	}
+	return ts.UTC()
+}
+
 func readHead(path string) ([]byte, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("not a regular file: %s", path)
-	}
-	file, err := os.Open(path)
+	file, _, err := collector.OpenRegularFile(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	opened, err := file.Stat()
-	if err != nil || !opened.Mode().IsRegular() {
-		if err == nil {
-			err = errors.New("not a regular file")
-		}
-		return nil, err
-	}
 	reader := bufio.NewReaderSize(file, 64<<10)
 	var line []byte
 	for {
@@ -380,6 +609,8 @@ func walkSources(
 			SourceID:        sourceID,
 			Path:            absolute,
 			NativeSessionID: match.NativeID,
+			OwnerSessionID:  match.OwnerSessionID,
+			SidechainID:     match.SidechainID,
 			CWD:             match.CWD,
 			GitBranch:       match.GitBranch,
 			HarnessVersion:  match.HarnessVersion,
@@ -463,6 +694,7 @@ func newCollectedSession(kind string, ref collector.SourceRef) *collector.Collec
 		HarnessKind:     kind,
 		HarnessVersion:  ref.HarnessVersion,
 		NativeSessionID: ref.NativeSessionID,
+		OwnerSessionID:  ref.OwnerSessionID,
 		GitBranch:       ref.GitBranch,
 	}
 }
@@ -525,6 +757,19 @@ func hasCommandArgument(structured json.RawMessage) bool {
 	}
 	for _, key := range []string{"command", "cmd", "script", "shell_command"} {
 		if len(fieldRaw(object, key)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// hasMCPMetadata reports explicit MCP/external-server fields on a tool call.
+func hasMCPMetadata(object jsonObject) bool {
+	if object == nil {
+		return false
+	}
+	for _, key := range []string{"server", "server_name", "serverName", "mcp_server", "mcpServer"} {
+		if fieldString(object, key) != "" {
 			return true
 		}
 	}

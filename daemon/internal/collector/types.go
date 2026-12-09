@@ -38,10 +38,10 @@ func (o Origin) Valid() bool {
 	return o == OriginSymmetryRun || o == OriginLocalAdhoc
 }
 
-// SeedLineage is an authoritative ccc-switch receipt: the source session, its
-// incarnation, and the imported prefix expressed in target collected-turn
-// coordinates or explicit imported entry digests. A bare source-side seed
-// count is not evidence of a target boundary.
+// SeedLineage is an authoritative ccc-switch receipt verified against a trusted
+// SwitchReceiptStore: the source session, its incarnation, and the imported
+// prefix expressed in target collected-turn coordinates or content/entry
+// digests bound to target incarnation 1.
 type SeedLineage struct {
 	SwitchID             string   `json:"switch_id,omitempty"`
 	ReceiptSHA256        string   `json:"receipt_sha256,omitempty"`
@@ -62,12 +62,13 @@ type Binding struct {
 }
 
 type CollectedSession struct {
-	HarnessKind     string
-	HarnessVersion  string
-	NativeSessionID string
-	GitBranch       string
-	Title           string
-	StartedAt       time.Time
+	HarnessKind     string    `json:"harness_kind,omitempty"`
+	HarnessVersion  string    `json:"harness_version,omitempty"`
+	NativeSessionID string    `json:"native_session_id,omitempty"`
+	OwnerSessionID  string    `json:"owner_session_id,omitempty"`
+	GitBranch       string    `json:"git_branch,omitempty"`
+	Title           string    `json:"title,omitempty"`
+	StartedAt       time.Time `json:"started_at,omitempty"`
 }
 
 // CollectedTurn is one immutable scrubbed turn. Control assigns the durable
@@ -115,13 +116,14 @@ type IncarnationState struct {
 
 // SourceCursor is the per-source resumable cursor. Revision provides the
 // compare-and-swap token that stops a stale pass from committing over a newer
-// one. PageOffset pages snapshot sources; RowDigests is the bounded overlap
-// ledger for their in-place row revisions.
+// one. SnapshotGeneration and PageOffset coordinate multi-page snapshot scans;
+// RowDigests holds the committed canonical state per row id.
 type SourceCursor struct {
 	SourceID string `json:"source_id"`
 	Revision uint64 `json:"revision"`
 	IncarnationState
-	PageOffset int64                `json:"page_offset,omitempty"`
-	RowDigests map[string]RowDigest `json:"row_digests,omitempty"`
-	Session    *CollectedSession    `json:"session,omitempty"`
+	SnapshotGeneration string               `json:"snapshot_generation,omitempty"`
+	PageOffset         int64                `json:"page_offset,omitempty"`
+	RowDigests         map[string]RowDigest `json:"row_digests,omitempty"`
+	Session            *CollectedSession    `json:"session,omitempty"`
 }

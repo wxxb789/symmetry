@@ -120,7 +120,7 @@ func TestClaudeParserMultiTurn(t *testing.T) {
 	}
 	result, ok := draftWithRole(delta.Turns, collector.RoleToolResult)
 	if !ok || result.ToolName != "Read" || result.Content != "package a" ||
-		result.ParentEntryID != "t1" || result.NativeEntryID != "u2" || result.ToolClass != collector.ToolClassFile {
+		result.ParentEntryID != "t1" || result.NativeEntryID != "u2:t1" || result.ToolClass != collector.ToolClassFile {
 		t.Fatalf("tool result = %#v", result)
 	}
 	compaction, ok := draftWithRole(delta.Turns, collector.RoleCompaction)
@@ -314,10 +314,10 @@ func TestDSHParserSeedPrefixAndToolCalls(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session.jsonl")
 	writeSession(t, path,
 		`{"version":2,"type":"session","id":"d1","createdAt":1760000000000,"cwd":"/repo","isSeeded":true,"seedLength":2}`,
-		`{"type":"user/message","seq":2,"time":1760000002000,"data":{"surfaceOp":"append","message":{"id":"m1","role":"user","source":{"kind":"user"},"content":[{"type":"text","text":"seeded prompt"}]}}}`,
-		`{"type":"user/message","seq":3,"time":1760000003000,"data":{"surfaceOp":"append","message":{"id":"m2","role":"user","source":{"kind":"user"},"content":[{"type":"text","text":"new prompt"}]}}}`,
-		`{"type":"assistant/message","seq":4,"time":1760000004000,"data":{"message":{"id":"m3","role":"assistant","source":{"kind":"model","model":"dsh-model","provider":"deepseek"},"content":[{"type":"text","text":"reply"},{"type":"tool-call","id":"c1","name":"bash","arguments":"{\"command\":\"ls\"}"}]}}}`,
-		`{"type":"tool/result","seq":5,"time":1760000005000,"data":{"surfaceOp":"append","message":{"id":"m4","role":"tool","source":{"kind":"tool"},"content":[{"type":"tool-result","toolCallId":"c1","content":[{"type":"text","text":"out"}]}]}}}`,
+		`{"type":"user/message","seq":2,"time":1760000002000,"surfaceOp":"append","data":{"message":{"id":"m1","role":"user","source":{"kind":"user"},"content":[{"type":"text","text":"seeded prompt"}]}}}`,
+		`{"type":"user/message","seq":3,"time":1760000003000,"surfaceOp":"append","data":{"message":{"id":"m2","role":"user","source":{"kind":"user"},"content":[{"type":"text","text":"new prompt"}]}}}`,
+		`{"type":"assistant/message","seq":4,"time":1760000004000,"surfaceOp":"append","data":{"message":{"id":"m3","role":"assistant","source":{"kind":"model","model":"dsh-model","provider":"deepseek"},"content":[{"type":"text","text":"reply"},{"type":"tool-call","id":"c1","name":"bash","arguments":"{\"command\":\"ls\"}"}]}}}`,
+		`{"type":"tool/result","seq":5,"time":1760000005000,"surfaceOp":"append","data":{"message":{"id":"m4","role":"tool","source":{"kind":"tool"},"content":[{"type":"tool-result","toolCallId":"c1","content":[{"type":"text","text":"out"}]}]}}}`,
 	)
 	delta := parseProvider(t, DSH{}, refFor(path, "d1"), collector.SourceCursor{})
 	if delta.Session == nil || delta.Session.HarnessVersion != "2" || delta.Session.NativeSessionID != "d1" {
@@ -352,8 +352,8 @@ func TestDSHReplacementEventsAreNotAppended(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session.jsonl")
 	writeSession(t, path,
 		`{"version":2,"type":"session","id":"d1","createdAt":1760000000000}`,
-		`{"type":"user/message","seq":1,"time":1760000001000,"surfaceOp":{"replace":{"id":"m1"}},"data":{"message":{"id":"m1","role":"user","content":[{"type":"text","text":"replaced"}]}}}`,
-		`{"type":"user/message","seq":2,"time":1760000002000,"surfaceOp":{"op":"append"},"data":{"message":{"id":"m2","role":"user","content":[{"type":"text","text":"appended"}]}}}`,
+		`{"type":"user/message","seq":1,"time":1760000001000,"surfaceOp":{"op":"replace","startSeq":1,"endSeq":1},"data":{"message":{"id":"m1","role":"user","content":[{"type":"text","text":"replaced"}]}}}`,
+		`{"type":"user/message","seq":2,"time":1760000002000,"surfaceOp":"append","data":{"message":{"id":"m2","role":"user","content":[{"type":"text","text":"appended"}]}}}`,
 		`{"type":"user/message","seq":3,"time":1760000003000,"surfaceOp":"unknown-op","data":{"message":{"id":"m3","role":"user","content":[{"type":"text","text":"unknown"}]}}}`,
 	)
 	delta := parseProvider(t, DSH{}, refFor(path, "d1"), collector.SourceCursor{})
@@ -421,7 +421,7 @@ func TestOpenCodeShellAndGenericFallback(t *testing.T) {
 	)
 	delta := parseProvider(t, OpenCode{}, refFor(path, "oc1"), collector.SourceCursor{})
 	call, ok := draftWithEntry(delta.Turns, "sh1")
-	if !ok || call.ToolName != "bash" || call.Content != "ls" || call.ToolClass != collector.ToolClassShell {
+	if !ok || call.ToolName != "bash" || call.Content != "" || !strings.Contains(string(call.StructuredPayload), `"command":"ls"`) || call.ToolClass != collector.ToolClassShell {
 		t.Fatalf("shell call = %#v", call)
 	}
 	result, ok := draftWithEntry(delta.Turns, "sh1:result")
@@ -437,9 +437,10 @@ func TestOpenCodeShellAndGenericFallback(t *testing.T) {
 
 func TestDiscoveryUsesLoggedSessionIdentityAndReceipt(t *testing.T) {
 	root := t.TempDir()
-	claudePath := filepath.Join(root, "claude", "agent-sidechain.jsonl")
+	claudePath := filepath.Join(root, "claude", "main.jsonl")
 	writeSession(t, claudePath, claudeFirst)
-	marker := `{"switch_id":"sw1","seeded_target_session_id":"s1","seeded_from_session_id":"old","seeded_up_to_turn_seq":2,"sha256":"abc"}`
+	sha := strings.Repeat("a", 64)
+	marker := `{"switch_id":"sw1","seeded_target_session_id":"s1","sha256":"` + sha + `"}`
 	if err := os.WriteFile(filepath.Join(filepath.Dir(claudePath), ".symmetry-switch-marker.json"), []byte(marker), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -447,20 +448,35 @@ func TestDiscoveryUsesLoggedSessionIdentityAndReceipt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(refs) != 1 || refs[0].NativeSessionID != "s1" || refs[0].Seed == nil ||
-		refs[0].Seed.UpToTurnSeq != 2 || refs[0].Seed.TargetSessionID != "s1" {
+	// Discovery attaches only the untrusted marker candidate; SeedLineage stays nil until verified.
+	if len(refs) != 1 || refs[0].NativeSessionID != "s1" || refs[0].Seed != nil ||
+		refs[0].SwitchMarker == nil || refs[0].SwitchMarker.SwitchID != "sw1" || refs[0].SwitchMarker.SHA256 != sha {
 		t.Fatalf("claude discovery = %#v", refs)
 	}
 	if refs[0].Binding.Origin != "" {
 		t.Fatalf("discovery inferred an origin from the pathname: %#v", refs[0].Binding)
 	}
+	store := collector.MemorySwitchReceiptStore{Receipts: map[string]collector.SwitchReceipt{
+		"sw1": {
+			SwitchID:              "sw1",
+			SeededTargetSessionID: "s1",
+			MarkerSHA256:          sha,
+			SourceSessionID:       "old",
+			SourceIncarnationSeq:  1,
+			TargetUpToTurnSeq:     2,
+		},
+	}}
+	lineage, verified, err := collector.VerifySwitchMarker(refs[0].SwitchMarker, refs[0].NativeSessionID, store)
+	if err != nil || !verified || lineage.UpToTurnSeq != 2 || lineage.SourceSessionID != "old" {
+		t.Fatalf("verified lineage = %#v ok=%v err=%v", lineage, verified, err)
+	}
 
-	unverified := `{"switch_id":"sw1","seeded_target_session_id":"s1","seeded_from_session_id":"old","seeded_up_to_turn_seq":2}`
+	unverified := `{"switch_id":"sw1","seeded_target_session_id":"s1"}`
 	if err := os.WriteFile(filepath.Join(filepath.Dir(claudePath), ".symmetry-switch-marker.json"), []byte(unverified), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	refs, err = Claude{}.Discover(context.Background(), []string{root})
-	if err != nil || len(refs) != 1 || refs[0].Seed != nil {
+	if err != nil || len(refs) != 1 || refs[0].Seed != nil || refs[0].SwitchMarker != nil {
 		t.Fatalf("unverified receipt granted ancestry: %#v, %v", refs, err)
 	}
 }
@@ -567,7 +583,7 @@ func TestDSHSeedHeaderSurvivesDeltaBoundary(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session.jsonl")
 	writeSession(t, path,
 		`{"version":2,"type":"session","id":"d1","createdAt":1760000000000,"isSeeded":true,"seedLength":3}`,
-		`{"type":"user/message","seq":1,"time":1760000001000,"data":{"message":{"id":"m1","role":"user","content":[{"type":"text","text":"seeded"}]}}}`,
+		`{"type":"user/message","seq":1,"time":1760000001000,"surfaceOp":"append","data":{"message":{"id":"m1","role":"user","content":[{"type":"text","text":"seeded"}]}}}`,
 	)
 	ref := refFor(path, "d1")
 	first := parseProvider(t, DSH{}, ref, collector.SourceCursor{})
@@ -575,7 +591,7 @@ func TestDSHSeedHeaderSurvivesDeltaBoundary(t *testing.T) {
 		t.Fatalf("first delta seed flag = %#v", first.Turns)
 	}
 	cursor := advanceCursor(ref, collector.SourceCursor{}, first)
-	appendSession(t, path, `{"type":"user/message","seq":2,"time":1760000002000,"data":{"message":{"id":"m2","role":"user","content":[{"type":"text","text":"still seeded"}]}}}`+"\n")
+	appendSession(t, path, `{"type":"user/message","seq":2,"time":1760000002000,"surfaceOp":"append","data":{"message":{"id":"m2","role":"user","content":[{"type":"text","text":"still seeded"}]}}}`+"\n")
 	second := parseProvider(t, DSH{}, ref, cursor)
 	if len(second.Turns) != 1 || !second.Turns[0].IsImportedSeed {
 		t.Fatalf("seed header lost across the delta: %#v", second.Turns)
@@ -600,7 +616,7 @@ func TestCodexToolClassification(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			if got := codexToolClass(testCase.payloadTyp, testCase.toolName, normalizeArguments([]byte(testCase.arguments))); got != testCase.want {
+			if got := codexToolClass(testCase.payloadTyp, testCase.toolName, nil, normalizeArguments([]byte(testCase.arguments))); got != testCase.want {
 				t.Fatalf("codexToolClass(%q, %q) = %q, want %q", testCase.payloadTyp, testCase.toolName, got, testCase.want)
 			}
 		})

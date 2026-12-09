@@ -20,13 +20,17 @@ type BatchSource struct {
 	HarnessKind         string    `json:"harness_kind"`
 	HarnessVersion      string    `json:"harness_version,omitempty"`
 	NativeSessionID     string    `json:"native_session_id"`
+	OwnerSessionID      string    `json:"owner_session_id,omitempty"`
 	Origin              Origin    `json:"origin"`
 	RepositorySlug      string    `json:"repository_slug,omitempty"`
 	RunID               string    `json:"run_id,omitempty"`
 	GitBranch           string    `json:"git_branch,omitempty"`
 	Title               string    `json:"title,omitempty"`
+	SeedSwitchID        string    `json:"seed_switch_id,omitempty"`
+	SeedReceiptSHA256   string    `json:"seed_receipt_sha256,omitempty"`
 	SeedSourceSessionID string    `json:"seed_source_session_id,omitempty"`
 	SeedIncarnationSeq  int       `json:"seed_incarnation_seq,omitempty"`
+	SeedUpToTurnSeq     int       `json:"seed_up_to_turn_seq,omitempty"`
 	StartedAt           time.Time `json:"started_at"`
 }
 
@@ -53,12 +57,13 @@ type EncodedBatch struct {
 // ACK-loss replay is idempotent, and the caller's exact bytes are what is
 // staged in the durable outbox.
 func EncodeIngestBatch(source BatchSource, incarnationSeq int, turns []CollectedTurn) ([]EncodedBatch, error) {
-	if source.NativeSessionID == "" || source.HarnessKind == "" || !source.Origin.Valid() {
-		return nil, fmt.Errorf("%w: missing source identity", ErrInvalidBatch)
+	if err := validateBatchSource(source); err != nil {
+		return nil, err
 	}
 	if incarnationSeq < 1 {
 		return nil, fmt.Errorf("%w: invalid incarnation", ErrInvalidBatch)
 	}
+	source.StartedAt = normalizeTimestamp(source.StartedAt, time.Unix(0, 0).UTC())
 	var batches []EncodedBatch
 	for start := 0; start < len(turns); start += MaxTurnsPerBatch {
 		end := start + MaxTurnsPerBatch
@@ -229,9 +234,11 @@ func readBounded(reader io.Reader, limit int) ([]byte, bool, error) {
 // ValidateIngestBatch re-checks the server-aligned batch contract, including
 // recomputing the batch id from the canonical bytes the sender used.
 func ValidateIngestBatch(batch IngestBatch) error {
-	if batch.BatchID == "" || batch.Source.NativeSessionID == "" ||
-		batch.Source.HarnessKind == "" || !batch.Source.Origin.Valid() || batch.IncarnationSeq < 1 {
+	if batch.BatchID == "" || batch.IncarnationSeq < 1 {
 		return fmt.Errorf("%w: missing identity", ErrInvalidBatch)
+	}
+	if err := validateBatchSource(batch.Source); err != nil {
+		return err
 	}
 	if len(batch.Turns) == 0 {
 		return fmt.Errorf("%w: empty batch", ErrInvalidBatch)
@@ -288,4 +295,26 @@ func metadataBytes(paths []string) int {
 		total += len(path) + 1
 	}
 	return total
+}
+
+func validateBatchSource(source BatchSource) error {
+	if source.NativeSessionID == "" || source.HarnessKind == "" || !source.Origin.Valid() {
+		return fmt.Errorf("%w: missing source identity", ErrInvalidBatch)
+	}
+	if len(source.HarnessKind) > MaxHarnessKindBytes ||
+		len(source.HarnessVersion) > MaxHarnessVersionBytes ||
+		len(source.NativeSessionID) > MaxNativeSessionIDBytes ||
+		len(source.OwnerSessionID) > MaxNativeSessionIDBytes ||
+		len(source.RepositorySlug) > MaxRepositorySlugBytes ||
+		len(source.RunID) > MaxRunIDBytes ||
+		len(source.GitBranch) > MaxGitBranchBytes ||
+		len(source.Title) > MaxTitleBytes ||
+		len(source.SeedSwitchID) > MaxSwitchIDBytes ||
+		len(source.SeedSourceSessionID) > MaxNativeSessionIDBytes {
+		return fmt.Errorf("%w: source envelope exceeds cap", ErrInvalidBatch)
+	}
+	if !source.StartedAt.IsZero() && !isMarshalableTime(source.StartedAt) {
+		return fmt.Errorf("%w: invalid started_at timestamp", ErrInvalidBatch)
+	}
+	return nil
 }

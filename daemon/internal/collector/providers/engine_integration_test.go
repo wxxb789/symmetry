@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -153,8 +154,8 @@ func TestEnrolledAuthorityBindsOnlyEnrolledRemotes(t *testing.T) {
 	base := t.TempDir()
 	repo := filepath.Join(base, "repo")
 	personal := filepath.Join(base, "personal")
-	writeGitConfig(t, repo, "https://example.com/team/symmetry.git")
-	writeGitConfig(t, personal, "https://example.com/lhan/private.git")
+	initGitRepo(t, repo, "https://example.com/team/symmetry.git")
+	initGitRepo(t, personal, "https://example.com/lhan/private.git")
 	authority, err := collector.NewEnrolledAuthority([]collector.Repository{{
 		Slug: "team/symmetry", OriginURL: "https://example.com/team/symmetry",
 	}}, nil)
@@ -177,13 +178,25 @@ func TestEnrolledAuthorityBindsOnlyEnrolledRemotes(t *testing.T) {
 	}
 	managed, err := collector.NewEnrolledAuthority([]collector.Repository{{
 		Slug: "team/symmetry", OriginURL: "https://example.com/team/symmetry",
-	}}, []collector.ManagedWorktree{{RunID: "run-1", RepositorySlug: "team/symmetry", Path: repo}})
+	}}, []collector.ManagedWorktree{{
+		RunID: "run-1", RepositorySlug: "team/symmetry", Path: repo,
+		HarnessKind: "claude", NativeSessionID: "s1",
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	authorization, ok, err = managed.Authorize(ctx, collector.SourceRef{SourceID: "m", CWD: repo})
+	authorization, ok, err = managed.Authorize(ctx, collector.SourceRef{
+		SourceID: "m", Kind: "claude", NativeSessionID: "s1", CWD: repo,
+	})
 	if err != nil || !ok || authorization.Origin != collector.OriginSymmetryRun || authorization.RunID != "run-1" {
 		t.Fatalf("managed worktree binding = %#v ok=%v err=%v", authorization, ok, err)
+	}
+	// An unrelated ad-hoc session in the same managed directory must NOT get symmetry_run.
+	adhoc, ok, err := managed.Authorize(ctx, collector.SourceRef{
+		SourceID: "other", Kind: "claude", NativeSessionID: "ad-hoc-session", CWD: repo,
+	})
+	if err != nil || !ok || adhoc.Origin != collector.OriginLocalAdhoc || adhoc.RunID != "" {
+		t.Fatalf("unrelated session granted managed authority: %#v ok=%v err=%v", adhoc, ok, err)
 	}
 }
 
@@ -191,8 +204,8 @@ func TestEngineSkipsSessionsFromUnenrolledCheckouts(t *testing.T) {
 	base := t.TempDir()
 	enrolled := filepath.Join(base, "enrolled")
 	personal := filepath.Join(base, "personal")
-	writeGitConfig(t, enrolled, "https://example.com/team/symmetry.git")
-	writeGitConfig(t, personal, "https://example.com/lhan/private.git")
+	initGitRepo(t, enrolled, "https://example.com/team/symmetry.git")
+	initGitRepo(t, personal, "https://example.com/lhan/private.git")
 	writeSession(t, filepath.Join(enrolled, "sessions", "a.jsonl"), claudeLine(t, enrolled, "u1", "user", "team prompt"))
 	writeSession(t, filepath.Join(personal, "sessions", "b.jsonl"), claudeLine(t, personal, "u2", "user", "personal prompt"))
 
@@ -266,14 +279,17 @@ func TestEngineMalformedRecordIsReportedNotCommitted(t *testing.T) {
 	}
 }
 
-func writeGitConfig(t *testing.T, dir, originURL string) {
+func initGitRepo(t *testing.T, dir, originURL string) {
 	t.Helper()
-	gitDir := filepath.Join(dir, ".git")
-	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	config := "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = " + originURL + "\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
-	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte(config), 0o600); err != nil {
-		t.Fatal(err)
+	run := func(args ...string) {
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
 	}
+	run("init", "-q")
+	run("remote", "add", "origin", originURL)
 }
