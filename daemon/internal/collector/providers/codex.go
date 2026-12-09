@@ -2,7 +2,7 @@ package providers
 
 import (
 	"context"
-	"encoding/json"
+	"os"
 	"strings"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
@@ -42,10 +42,9 @@ func (Codex) ParseIncremental(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 ) (collector.ParseDelta, error) {
-	scan, err := collector.ScanJSONL(ctx, ref.Path, cursor)
-	if err != nil {
-		return collector.ParseDelta{}, err
-	}
+	budget := newCodexPollBudget()
+	var peek codexContinuation
+	hasPeek := len(cursor.Continuation) > 0 && decodeContinuation(cursor, &peek)
 	rescanRewritten := func() (collector.ScanResult, collector.SourceCursor, error) {
 		rc := cursor
 		rc.IncarnationSeq = cursor.IncarnationSeq + 1
@@ -63,16 +62,37 @@ func (Codex) ParseIncremental(
 		rs.IncarnationSeq = rc.IncarnationSeq
 		return rs, rc, nil
 	}
-	// P2-R10c: If a prior B2 fallback publication relied on a closing boundary
-	// range [ReliedRange.StartOffset, ReliedRange.EndOffset), verify that exact
-	// content range before continuing in the same incarnation. Any truncation
-	// or rewrite of the relied-upon range triggers a clean rewrite
-	// (IncarnationSeq += 1) from offset 0 rather than emitting duplicate
-	// logical events in incarnation 1.
-	budget := newCodexPollBudget()
-	if !scan.Rewritten && ref.Path != "" && len(cursor.Continuation) > 0 {
-		var peek codexContinuation
-		decodeContinuation(cursor, &peek)
+	// P2-R10b: Bound the initial ScanJSONL inside the same single pollBudget.
+	// On active ClosedDrain/Resolution/B1Ack resume, verify the cursor window
+	// without pre-scanning an extra page so drain/probe gets the full pollBudget.
+	resumeBounded := hasPeek && peek.Messages != nil &&
+		(peek.Messages.ClosedDrain != nil || peek.Messages.Resolution != nil || peek.Messages.B1Ack != nil)
+	var scan collector.ScanResult
+	var err error
+	if resumeBounded && ref.Path != "" && cursor.CommittedOffset > 0 {
+		scan, err = collector.ScanJSONLBounded(ctx, ref.Path, cursor, 1, 1)
+		if err != nil {
+			return collector.ParseDelta{}, err
+		}
+		if !scan.Rewritten {
+			scan.Records = nil
+			scan.NextOffset = cursor.CommittedOffset
+			scan.StartOffset = cursor.CommittedOffset
+			scan.PrefixSHA256 = cursor.PrefixSHA256
+			scan.TailSHA256 = cursor.TailSHA256
+			scan.RangeSHA256 = ""
+		}
+	} else {
+		scan, err = collector.ScanJSONLBounded(ctx, ref.Path, cursor, budget.bytesLeft, codexDrainPollMaxRecords)
+		if err != nil {
+			return collector.ParseDelta{}, err
+		}
+		if !scan.Rewritten {
+			budget.chargeScanResult(scan)
+		}
+	}
+	// P2-R10c: Verify ReliedRange before continuing in the same incarnation.
+	if !scan.Rewritten && ref.Path != "" && hasPeek {
 		if peek.Messages != nil && peek.Messages.ReliedRange != nil {
 			rr := peek.Messages.ReliedRange
 			// Avoid double-verifying the exact same range when ClosedDrain
@@ -81,7 +101,14 @@ func (Codex) ParseIncremental(
 				peek.Messages.ClosedDrain.FenceOffset == rr.StartOffset &&
 				peek.Messages.ClosedDrain.BoundaryEndOff == rr.EndOffset
 			if !sameAsDrain {
-				okRelied, _ := codexVerifyRangeChunksBounded(ref.Path, scan.FileID, rr.StartOffset, rr.ChunkEnds, rr.ChunkSHAs, budget)
+				okRelied, hitBud := codexVerifyRangeChunksBounded(ref.Path, scan.FileID, rr.StartOffset, rr.ChunkEnds, rr.ChunkSHAs, budget)
+				if hitBud {
+					return collector.ParseDelta{
+						NextOffset: cursor.CommittedOffset, IncarnationSeq: scan.IncarnationSeq,
+						PrefixSHA256: cursor.PrefixSHA256, TailSHA256: cursor.TailSHA256,
+						FileID: scan.FileID, More: true, Session: cursor.Session, Continuation: cursor.Continuation,
+					}, nil
+				}
 				if (scan.FileID != "" && rr.FileID != "" && rr.FileID != scan.FileID) || !okRelied {
 					rescan, _, rerr := rescanRewritten()
 					if rerr != nil {
@@ -120,9 +147,11 @@ func (Codex) ParseIncremental(
 			prefixSHA: scan.PrefixSHA256,
 			tailSHA:   scan.TailSHA256,
 		}
+		rewriteBudget := newCodexPollBudget()
+		rewriteBudget.chargeScanResult(scan)
 		output, stopCoord, _ = decodeCodexWithScan(
 			ctx, scan.Records, ref, rewrittenCursor, scan.More, scan.FileID,
-			scan.StartOffset, scanCoord, scan.RangeSHA256, newCodexPollBudget(),
+			scan.StartOffset, scanCoord, scan.RangeSHA256, rewriteBudget,
 		)
 	}
 	delta := collector.DeltaFromScan(scan, output.Turns)
@@ -161,6 +190,10 @@ func decodeCodexWithScan(
 		budget = newCodexPollBudget()
 	}
 	session := newCollectedSession("codex", ref)
+	if cursor.Session != nil {
+		copied := *cursor.Session
+		session = &copied
+	}
 	saved := codexContinuation{}
 	decodeContinuation(cursor, &saved)
 	tools := newToolLedger(saved.Tools)
@@ -178,8 +211,8 @@ func decodeCodexWithScan(
 	turnKey := normalizeCodexTurnKey(saved.TurnKey)
 	turnSeq := saved.TurnSeq
 	lastTime := session.StartedAt
-	if cursor.Session != nil && !cursor.Session.StartedAt.IsZero() {
-		lastTime = cursor.Session.StartedAt
+	if saved.HasLastConsumedTime {
+		lastTime = codexDecodeTime(saved.LastConsumedTimeNS, true)
 	}
 
 	// Single unified pairing queue: every unmatched event_msg (whether from an
@@ -190,15 +223,18 @@ func decodeCodexWithScan(
 	}
 
 	currentCont := func() codexContinuation {
+		lctNS, hasLCT := codexEncodeTime(lastTime)
 		return codexContinuation{
-			Tools:          tools,
-			OwnSessionKey:  ownSessionKey,
-			Foreign:        foreign,
-			ModelOffset:    modelOffset,
-			HasModelOffset: hasModelOffset,
-			TurnKey:        turnKey,
-			TurnSeq:        turnSeq,
-			Messages:       messages,
+			Tools:               tools,
+			OwnSessionKey:       ownSessionKey,
+			Foreign:             foreign,
+			ModelOffset:         modelOffset,
+			HasModelOffset:      hasModelOffset,
+			TurnKey:             turnKey,
+			TurnSeq:             turnSeq,
+			LastConsumedTimeNS:  lctNS,
+			HasLastConsumedTime: hasLCT,
+			Messages:            messages,
 		}
 	}
 
@@ -214,8 +250,30 @@ func decodeCodexWithScan(
 		flushed := messages.popPending(targetTurnKey, flushAll)
 		flushCodexDeferred(
 			flushed, coord, turnKey, messages, livePending, liveKey,
-			ref, expectedFileID, lastTime, currentCont, &drafts,
+			ref, expectedFileID, lastTime, session, currentCont, &drafts,
 		)
+	}
+
+	finishDrainReturn := func(stop codexCheckpointCoord) (int, *codexCheckpointCoord) {
+		lastCoord = stop
+		if !hasMorePages && stop.offsetEnd >= scanCoord.offsetEnd {
+			stop.probeMore = false
+			return -1, &stop
+		}
+		for i, rec := range records {
+			if rec.Offset >= stop.offsetEnd {
+				return i, nil
+			}
+		}
+		if len(records) == 0 && ref.Path != "" {
+			if info, statErr := os.Stat(ref.Path); statErr == nil && stop.offsetEnd >= info.Size() {
+				stop.probeMore = false
+			}
+		}
+		return -1, &stop
+	}
+	emitOut := func(stop *codexCheckpointCoord) (parseOutput, *codexCheckpointCoord, bool) {
+		return parseOutput{Session: session, Turns: drafts, Continuation: currentCont(), Unsupported: tools.lostCount()}, stop, false
 	}
 
 	// If a verified closed-turn drain is already active at cursor.CommittedOffset,
@@ -235,42 +293,14 @@ func decodeCodexWithScan(
 				return parseOutput{}, nil, true
 			}
 			if !aborted && !completed {
-				return parseOutput{
-					Session:      session,
-					Turns:        drafts,
-					Continuation: currentCont(),
-					Unsupported:  tools.lostCount(),
-				}, &stop, false
+				return emitOut(&stop)
 			}
 			if completed {
-				lastCoord = stop
-				// If the boundary record was the very last record in the file
-				// (end of this scan page and !hasMorePages), finish cleanly at EOF.
-				if !hasMorePages && stop.offsetEnd >= scanCoord.offsetEnd {
-					stop.probeMore = false
-					return parseOutput{
-						Session:      session,
-						Turns:        drafts,
-						Continuation: currentCont(),
-						Unsupported:  tools.lostCount(),
-					}, &stop, false
+				if idx, retStop := finishDrainReturn(stop); retStop != nil {
+					return emitOut(retStop)
+				} else {
+					startRecIdx = idx
 				}
-				foundIdx := -1
-				for i, rec := range records {
-					if rec.Offset >= stop.offsetEnd {
-						foundIdx = i
-						break
-					}
-				}
-				if foundIdx < 0 {
-					return parseOutput{
-						Session:      session,
-						Turns:        drafts,
-						Continuation: currentCont(),
-						Unsupported:  tools.lostCount(),
-					}, &stop, false
-				}
-				startRecIdx = foundIdx
 			}
 		} else {
 			messages.clearClosedDrain()
@@ -288,7 +318,12 @@ func decodeCodexWithScan(
 		ack.FenceOffset == lastCoord.offsetEnd &&
 		ack.CanonDrainOffset > lastCoord.offsetEnd &&
 		(expectedFileID == "" || ack.FileID == "" || ack.FileID == expectedFileID) {
-		okAckPrefix, _ := codexVerifyRangeChunksBounded(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs, budget)
+		okAckPrefix, ackHitBud := codexVerifyRangeChunksBounded(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs, budget)
+		if ackHitBud {
+			stopped := lastCoord
+			stopped.probeMore = true
+			return emitOut(&stopped)
+		}
 		if okAckPrefix {
 			messages.OverflowFencedKey = turnKey
 			hit, _, closed, probeMore := codexAdvanceBoundaryProbe(
@@ -300,26 +335,21 @@ func decodeCodexWithScan(
 			if !closed {
 				stopped := lastCoord
 				stopped.probeMore = probeMore
-				return parseOutput{
-					Session:      session,
-					Turns:        drafts,
-					Continuation: currentCont(),
-					Unsupported:  tools.lostCount(),
-				}, &stopped, false
+				return emitOut(&stopped)
 			}
-			drainInit, okInit := codexInitClosedDrain(
+			drainInit, okInit, initHitBud := codexInitClosedDrain(
 				ref, expectedFileID, lastCoord, hit, turnKey,
-				lastTime, modelOffset, hasModelOffset, foreign, ownSessionKey, messages, budget,
+				lastTime, modelOffset, hasModelOffset, foreign, ownSessionKey, messages, budget, true,
 			)
+			if initHitBud {
+				stopped := lastCoord
+				stopped.probeMore = true
+				return emitOut(&stopped)
+			}
 			if !okInit {
 				stopped := lastCoord
 				stopped.probeMore = false
-				return parseOutput{
-					Session:      session,
-					Turns:        drafts,
-					Continuation: currentCont(),
-					Unsupported:  tools.lostCount(),
-				}, &stopped, false
+				return emitOut(&stopped)
 			}
 			messages.ClosedDrain = drainInit
 			stop, aborted, completed, drainRewritten := codexRunClosedTurnDrainStep(
@@ -332,45 +362,113 @@ func decodeCodexWithScan(
 				return parseOutput{}, nil, true
 			}
 			if !aborted && !completed {
-				return parseOutput{
-					Session:      session,
-					Turns:        drafts,
-					Continuation: currentCont(),
-					Unsupported:  tools.lostCount(),
-				}, &stop, false
+				return emitOut(&stop)
 			}
 			if completed {
-				lastCoord = stop
-				if !hasMorePages && stop.offsetEnd >= scanCoord.offsetEnd {
-					stop.probeMore = false
-					return parseOutput{
-						Session:      session,
-						Turns:        drafts,
-						Continuation: currentCont(),
-						Unsupported:  tools.lostCount(),
-					}, &stop, false
+				if idx, retStop := finishDrainReturn(stop); retStop != nil {
+					return emitOut(retStop)
+				} else {
+					startRecIdx = idx
 				}
-				foundIdx := -1
-				for i, rec := range records {
-					if rec.Offset >= stop.offsetEnd {
-						foundIdx = i
-						break
-					}
-				}
-				if foundIdx < 0 {
-					return parseOutput{
-						Session:      session,
-						Turns:        drafts,
-						Continuation: currentCont(),
-						Unsupported:  tools.lostCount(),
-					}, &stop, false
-				}
-				startRecIdx = foundIdx
 			}
 		} else {
 			// The already-ACKed B1 prefix [FenceOffset, CanonDrainOffset) itself
 			// was truncated or modified -> trigger rewrite (IncarnationSeq += 1).
 			return parseOutput{}, nil, true
+		}
+	}
+
+	// P2-R10b: When resuming an active Resolution probe with no scan records
+	// preloaded, advance the probe directly under the shared pollBudget.
+	if len(records) == 0 && messages.Resolution != nil &&
+		messages.Resolution.TurnKey == turnKey &&
+		messages.Resolution.FenceOffset == lastCoord.offsetEnd {
+		hit, pairHit, closed, probeMore := codexAdvanceBoundaryProbe(
+			ctx, nil, 0, messages.Resolution.PairEventKey, messages.Resolution.PairEligible,
+			lastCoord, turnKey, turnSeq, lastTime, modelOffset, hasModelOffset,
+			messages, ref.Path, expectedFileID, hasMorePages,
+			scanStartOffset, scanCoord, scanRangeSHA, budget,
+		)
+		if pairHit != nil {
+			if pairHit.hasModel {
+				modelOffset = pairHit.modelOff
+				hasModelOffset = true
+				if ref.Path != "" {
+					if m := reconstructCodexModel(ref.Path, modelOffset, expectedFileID); m != "" {
+						model = m
+					}
+				}
+			}
+			if pairHit.hasTime {
+				lastTime = codexDecodeTime(pairHit.lastTimeNS, true)
+			}
+			canonRec := pairHit.canonRec
+			canonObj, _ := decodeObject(canonRec.Line)
+			canonTS := timestampFromAny(fieldRaw(canonObj, "timestamp"))
+			if canonTS.IsZero() {
+				canonTS = lastTime
+			} else {
+				lastTime = canonTS
+			}
+			canonPayload := nested(canonObj, "payload")
+			if canonRole, okRole := roleOf(fieldString(canonPayload, "role")); okRole {
+				beforeCanon := len(drafts)
+				drafts = append(drafts, collector.TurnDraft{
+					NativeEntryID:   fieldString(canonPayload, "id"),
+					Role:            canonRole,
+					Model:           model,
+					Content:         contentText(fieldRaw(canonPayload, "content")),
+					NativeSeedHint:  foreign,
+					OccurredAt:      canonTS,
+					SourceOffsetEnd: canonRec.EndOffset,
+				})
+				lastCoord = codexCheckpointCoord{offsetEnd: canonRec.EndOffset, prefixSHA: canonRec.PrefixSHA256, tailSHA: canonRec.TailSHA256, probeMore: true}
+				stampRecordCheckpoint(drafts, beforeCanon, canonRec, currentCont())
+				if session != nil && beforeCanon < len(drafts) {
+					for i := beforeCanon; i < len(drafts); i++ {
+						copied := *session
+						drafts[i].RecordSession = &copied
+					}
+				}
+				return emitOut(&lastCoord)
+			}
+		}
+		if !closed {
+			stopped := lastCoord
+			stopped.probeMore = probeMore
+			return emitOut(&stopped)
+		}
+		drainInit, okInit, initHitBud := codexInitClosedDrain(
+			ref, expectedFileID, lastCoord, hit, turnKey,
+			lastTime, modelOffset, hasModelOffset, foreign, ownSessionKey, messages, budget, true,
+		)
+		if initHitBud {
+			stopped := lastCoord
+			stopped.probeMore = true
+			return emitOut(&stopped)
+		}
+		if !okInit {
+			stopped := lastCoord
+			stopped.probeMore = false
+			return emitOut(&stopped)
+		}
+		messages.ClosedDrain = drainInit
+		stop, aborted, completed, drainRewritten := codexRunClosedTurnDrainStep(
+			ctx, ref, expectedFileID, nil, 0,
+			tools, messages, session, &turnKey, &turnSeq,
+			&ownSessionKey, &foreign, &modelOffset, &hasModelOffset, &model, &lastTime,
+			&drafts, currentCont, budget, true,
+		)
+		if drainRewritten {
+			return parseOutput{}, nil, true
+		}
+		if !aborted && !completed {
+			return emitOut(&stop)
+		}
+		if completed {
+			if _, retStop := finishDrainReturn(stop); retStop != nil {
+				return emitOut(retStop)
+			}
 		}
 	}
 
@@ -700,10 +798,16 @@ recordLoop:
 					break recordLoop
 				}
 				// Verified distinct turn boundary found at [hit.startOffset, hit.endOffset)!
-				drainInit, okInit := codexInitClosedDrain(
+				drainInit, okInit, initHitBud := codexInitClosedDrain(
 					ref, expectedFileID, lastCoord, hit, turnKey,
-					lastTime, modelOffset, hasModelOffset, foreign, ownSessionKey, messages, budget,
+					lastTime, modelOffset, hasModelOffset, foreign, ownSessionKey, messages, budget, true,
 				)
+				if initHitBud {
+					stopped := lastCoord
+					stopped.probeMore = true
+					stopCoord = &stopped
+					break recordLoop
+				}
 				if !okInit {
 					stopped := lastCoord
 					stopped.probeMore = false
@@ -801,181 +905,4 @@ recordLoop:
 		Continuation: currentCont(),
 		Unsupported:  unsupported + tools.lostCount(),
 	}, stopCoord, false
-}
-
-func reconstructCodexCall(line []byte, callID string) (toolCallInfo, bool) {
-	object, ok := decodeObject(line)
-	if !ok || fieldString(object, "type") != "response_item" {
-		return toolCallInfo{}, false
-	}
-	payload := nested(object, "payload")
-	if payload == nil {
-		return toolCallInfo{}, false
-	}
-	payloadType := fieldString(payload, "type")
-	if payloadType != "function_call" && payloadType != "custom_tool_call" && payloadType != "local_shell_call" {
-		return toolCallInfo{}, false
-	}
-	id := fieldString(payload, "call_id")
-	if id == "" {
-		id = fieldString(payload, "id")
-	}
-	if id != callID {
-		return toolCallInfo{}, false
-	}
-	name := fieldString(payload, "name")
-	callInfo, _, _ := parseCodexToolCall(payloadType, name, payload)
-	return callInfo, true
-}
-
-// codexSingleInput returns the SINGLE provider-evidenced payload input field
-// for a Codex tool call. If both `arguments` and `input` are present and
-// non-null/non-empty, competing is true so classification and target proof fail
-// closed rather than letting classification inspect one field while target
-// extraction parses another.
-func codexSingleInput(payload jsonObject) (raw json.RawMessage, competing bool) {
-	if payload == nil {
-		return nil, false
-	}
-	args := fieldRaw(payload, "arguments")
-	inp := fieldRaw(payload, "input")
-	hasArgs := len(args) > 0 && string(args) != "null"
-	hasInp := len(inp) > 0 && string(inp) != "null"
-	if hasArgs && hasInp {
-		return nil, true
-	}
-	if hasArgs {
-		return args, false
-	}
-	if hasInp {
-		return inp, false
-	}
-	return nil, false
-}
-
-// parseCodexToolCall uses ONE provider-evidenced input value for BOTH tool
-// classification and exhaustive target extraction.
-func parseCodexToolCall(payloadType, name string, payload jsonObject) (toolCallInfo, json.RawMessage, string) {
-	rawInput, competing := codexSingleInput(payload)
-	if competing {
-		return toolCallInfo{
-			Name:     name,
-			Class:    collector.ToolClassOther,
-			Overflow: true,
-		}, nil, ""
-	}
-	structured := normalizeArguments(rawInput)
-	contentStr := ""
-	if len(structured) == 0 {
-		contentStr, _ = decodeStructuredOrText(rawInput)
-	}
-	if strings.EqualFold(strings.TrimSpace(name), "apply_patch") {
-		patchInput := structured
-		if len(patchInput) == 0 {
-			patchInput = rawInput
-		}
-		class := codexToolClass(payloadType, name, payload, patchInput)
-		if class != collector.ToolClassFile {
-			return toolCallInfo{
-				Name:     name,
-				Class:    class,
-				Overflow: true,
-			}, structured, contentStr
-		}
-		extracted := extractApplyPatchTargets(patchInput)
-		if extracted.Overflow || len(extracted.Targets) == 0 {
-			return toolCallInfo{
-				Name:     name,
-				Class:    collector.ToolClassOther,
-				Overflow: true,
-			}, structured, contentStr
-		}
-		return toolCallInfo{
-			Name:     name,
-			Class:    collector.ToolClassFile,
-			Targets:  extracted.Targets,
-			Overflow: false,
-		}, structured, contentStr
-	}
-	class := codexToolClass(payloadType, name, payload, structured)
-	allowMissing := class == collector.ToolClassFile && nameIn(name, codexWriteTools)
-	extracted := extractToolTargets(name, structured, allowMissing)
-	return toolCallInfo{
-		Name:     name,
-		Class:    class,
-		Targets:  extracted.Targets,
-		Overflow: extracted.Overflow,
-	}, structured, contentStr
-}
-
-func codexToolClass(payloadType, name string, payload jsonObject, structured json.RawMessage) collector.ToolClass {
-	switch {
-	case payloadType == "local_shell_call":
-		return collector.ToolClassShell
-	case hasMCPMetadata(payload), isMCPToolName(name):
-		return collector.ToolClassMCP
-	case nameIn(name, codexShellTools), hasCommandArgument(structured):
-		return collector.ToolClassShell
-	case payloadType == "custom_tool_call":
-		if strings.EqualFold(strings.TrimSpace(name), "apply_patch") {
-			if _, competing := codexSingleInput(payload); competing {
-				return collector.ToolClassOther
-			}
-			input := structured
-			if len(input) == 0 && payload != nil {
-				input, _ = codexSingleInput(payload)
-			}
-			if codexValidPatchInput(input) {
-				return collector.ToolClassFile
-			}
-		}
-		return collector.ToolClassOther
-	case nameIn(name, codexFileTools):
-		if !codexFileSchemaValid(name, structured) {
-			return collector.ToolClassOther
-		}
-		return collector.ToolClassFile
-	default:
-		return collector.ToolClassOther
-	}
-}
-
-func codexValidPatchInput(input json.RawMessage) bool {
-	extracted := extractApplyPatchTargets(input)
-	return !extracted.Overflow && len(extracted.Targets) > 0
-}
-
-func codexFileSchemaValid(name string, structured json.RawMessage) bool {
-	if strings.EqualFold(strings.TrimSpace(name), "apply_patch") {
-		return codexValidPatchInput(structured)
-	}
-	object, ok := decodeObject(structured)
-	if !ok || len(object) == 0 {
-		return false
-	}
-	for key := range object {
-		switch key {
-		case "file_path", "filePath", "path", "notebook_path", "notebookPath",
-			"file", "target_file", "targetFile", "filepath",
-			"files", "paths", "file_paths",
-			"offset", "limit", "start_line", "end_line", "line", "lines",
-			"content", "old_string", "new_string", "old_str", "new_str",
-			"replace_all", "pattern", "query", "glob", "include", "exclude",
-			"depth", "max_depth", "recursive", "encoding", "view_range",
-			"indentation", "mode":
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func codexResultEntryID(entryID, callID string) string {
-	if entryID != "" {
-		return entryID
-	}
-	if callID == "" {
-		return ""
-	}
-	return callID + ":result"
 }

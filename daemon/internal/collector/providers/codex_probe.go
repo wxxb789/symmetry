@@ -116,11 +116,12 @@ func codexHashRecordsRange(records []collector.Record, fromOffset int64, startId
 	return hex.EncodeToString(h.Sum(nil)), true
 }
 
-// codexHashSinglePassPrefix derives the exact content digest for
-// [fenceOffset, endOffset) from the exact already-read records when contiguous,
-// or from the single-pass ScanResult RangeSHA256 when endOffset == scanEndOffset,
-// or directly via one bounded read from the same file (never pairing stale
-// coordinates with a different boundary!).
+// codexHashSinglePassRecords derives the exact content digest for
+// [fenceOffset, endOffset) STRICTLY from the exact single-pass stream that
+// produced records (including any intervening blank lines/whitespace via
+// Record.PrefixRangeSHA256 when fenceOffset == scanStartOffset, or from
+// ScanResult.RangeSHA256, or from contiguous in-memory record lines). Never
+// re-reads the file to hash a different generation (P2-R9e).
 func codexHashSinglePassRecords(
 	records []collector.Record,
 	startIdx int,
@@ -137,12 +138,18 @@ func codexHashSinglePassRecords(
 	if endOff <= fenceOffset {
 		return nil, nil, true
 	}
-	// Case 1: entire scan page matches [fenceOffset, endOff) and ScanJSONL
+	// Case 1: fenceOffset == scanStartOffset -> every record carries the exact
+	// single-pass stream digest PrefixRangeSHA256 over [scanStartOffset, rec.EndOffset)
+	// including ALL intervening blank lines and whitespace!
+	if fenceOffset == scanStartOffset && records[endIdx].PrefixRangeSHA256 != "" {
+		return []int64{endOff}, []string{records[endIdx].PrefixRangeSHA256}, true
+	}
+	// Case 2: entire scan page matches [fenceOffset, endOff) and ScanJSONL
 	// computed the exact single-pass RangeSHA256.
 	if fenceOffset == scanStartOffset && endOff == scanEndOffset && scanRangeSHA != "" {
 		return []int64{endOff}, []string{scanRangeSHA}, true
 	}
-	// Case 2: contiguous JSONL records (no blank lines between records) ->
+	// Case 3: contiguous JSONL records (no blank lines between records) ->
 	// hash directly from the exact in-memory bytes that supplied the boundary!
 	if digest, ok := codexHashRecordsRange(records, fenceOffset, startIdx, endIdx); ok {
 		return []int64{endOff}, []string{digest}, true
@@ -262,8 +269,10 @@ func codexAdvanceBoundaryProbe(
 	prevPrefix := fenceCoord.prefixSHA
 	prevTail := fenceCoord.tailSHA
 	startScanIdx := eventIdx
-	if eventIdx >= 0 && eventIdx < len(records) && records[eventIdx].Offset == fenceCoord.offsetEnd {
-		// eventIdx is the overflow event itself; start looking for boundary/pair after it.
+	if eventIdx >= 0 && eventIdx < len(records) && allowPair && records[eventIdx].Offset >= fenceCoord.offsetEnd {
+		// P2-R11a: eventIdx is the candidate overflow event itself (even when
+		// preceded by blank lines after fenceCoord.offsetEnd); advance past
+		// eventIdx before tracking immediate pairs or searching for boundaries.
 		prevPrefix = records[eventIdx].PrefixSHA256
 		prevTail = records[eventIdx].TailSHA256
 		startScanIdx = eventIdx + 1
@@ -278,7 +287,7 @@ func codexAdvanceBoundaryProbe(
 				if path != "" {
 					var okProof bool
 					proofStartIdx := eventIdx
-					if proofStartIdx < 0 || proofStartIdx >= len(records) || records[proofStartIdx].Offset != fenceCoord.offsetEnd {
+					if proofStartIdx < 0 || proofStartIdx >= len(records) || records[proofStartIdx].Offset < fenceCoord.offsetEnd {
 						proofStartIdx = startScanIdx
 					}
 					ends, shas, okProof = codexHashSinglePassRecords(
@@ -286,22 +295,14 @@ func codexAdvanceBoundaryProbe(
 						scanStartOffset, scanCoord.offsetEnd, scanRangeSHA,
 					)
 					if !okProof {
-						// Fallback only if blank lines existed between records on
-						// the current page; verify boundary line digest matches!
-						d, _, okH, errH := collector.HashFileRangeChunk(path, expectedFileID, fenceCoord.offsetEnd, rec.EndOffset, 0)
-						if errH != nil || !okH {
-							messages.clearResolution()
-							return codexBoundaryHit{}, nil, false, false
-						}
-						budget.spendBytes(rec.EndOffset - fenceCoord.offsetEnd)
-						// Confirm the exact boundary record bytes at rec.Offset match rec.Line.
-						lineAt, errAt := readRecordAt(path, rec.Offset, expectedFileID)
-						if errAt != nil || lineSHA256(lineAt) != lineSHA256(rec.Line) {
-							messages.clearResolution()
-							return codexBoundaryHit{}, nil, false, true
-						}
-						ends = []int64{rec.EndOffset}
-						shas = []string{d}
+						// P2-R9e: Never pair in-memory records with a second-read
+						// file hash! When fenceOffset > scanStartOffset and
+						// intervening blank lines prevented exact in-memory
+						// hashing, yield at fenceOffset with More=true so the
+						// next poll scans directly from fenceOffset with exact
+						// single-pass PrefixRangeSHA256.
+						messages.clearResolution()
+						return codexBoundaryHit{}, nil, false, true
 					}
 				}
 				messages.clearResolution()
@@ -323,7 +324,7 @@ func codexAdvanceBoundaryProbe(
 	}
 
 	// 2. At EOF (or synthetic memory-only call), the turn is genuinely open.
-	if !hasMorePages || path == "" || scanCoord.offsetEnd <= 0 {
+	if (!hasMorePages && messages.Resolution == nil && messages.B1Ack == nil) || path == "" || scanCoord.offsetEnd <= 0 {
 		messages.clearResolution()
 		return codexBoundaryHit{}, nil, false, false
 	}
@@ -348,7 +349,12 @@ func codexAdvanceBoundaryProbe(
 		// atomic VerifyFileRangeChunks call (no VerifyIdx skipping earlier
 		// polls' ranges without a shared generation guarantee, P2-R9e!), while
 		// charging the verified bytes against the shared poll budget (P2-R10b).
-		okVer, _ := codexVerifyRangeChunksBounded(path, expectedFileID, fenceCoord.offsetEnd, rp.ChunkEnds, rp.ChunkSHAs, budget)
+		okVer, hitBud := codexVerifyRangeChunksBounded(path, expectedFileID, fenceCoord.offsetEnd, rp.ChunkEnds, rp.ChunkSHAs, budget)
+		if hitBud {
+			// Budget exhausted before verifying saved chunks: keep rp intact
+			// and yield with More=true (P2-R10b: never confuse budget with mismatch).
+			return codexBoundaryHit{}, nil, false, true
+		}
 		if !okVer {
 			messages.clearResolution()
 			return codexBoundaryHit{}, nil, false, true
@@ -373,7 +379,7 @@ func codexAdvanceBoundaryProbe(
 		// already-read scan page (single-pass, never re-reading!).
 		if len(records) > 0 && scanCoord.offsetEnd > fenceCoord.offsetEnd {
 			proofStartIdx := eventIdx
-			if proofStartIdx < 0 || proofStartIdx >= len(records) || records[proofStartIdx].Offset != fenceCoord.offsetEnd {
+			if proofStartIdx < 0 || proofStartIdx >= len(records) || records[proofStartIdx].Offset < fenceCoord.offsetEnd {
 				proofStartIdx = startScanIdx
 			}
 			ends, shas, okProof := codexHashSinglePassRecords(
@@ -381,35 +387,61 @@ func codexAdvanceBoundaryProbe(
 				scanStartOffset, scanCoord.offsetEnd, scanRangeSHA,
 			)
 			if !okProof {
-				d, _, okH, errH := collector.HashFileRangeChunk(path, expectedFileID, fenceCoord.offsetEnd, scanCoord.offsetEnd, 0)
-				if errH != nil || !okH {
-					messages.clearResolution()
-					return codexBoundaryHit{}, nil, false, false
-				}
-				budget.spendBytes(scanCoord.offsetEnd - fenceCoord.offsetEnd)
-				ends = []int64{scanCoord.offsetEnd}
-				shas = []string{d}
+				// P2-R9e: Never fall back to a second disk read for proof;
+				// yield at fenceOffset so the next poll scans from fenceOffset.
+				messages.clearResolution()
+				return codexBoundaryHit{}, nil, false, true
 			}
 			chunkEnds = ends
 			chunkSHAs = shas
 		}
 	}
 
+	// P2-R10b: Enforce shared pollBudget strictly BEFORE ProbeJSONLPageBounded
+	// without replenishing it mid-poll.
+	// Explicit immutable-generation policy: when verifying a >2 MiB saved probe
+	// prefix consumed budget.bytesLeft on poll entry (0 probe records read yet),
+	// allow ONE bounded probe page (at most codexDrainPollMaxRecords /
+	// codexDrainPollMaxBytes) so multi-MiB turns (>65k no-ops or 8 MiB lines)
+	// make guaranteed forward progress across polls instead of stalling forever!
 	probeMaxBytes := budget.bytesLeft
-	if probeMaxBytes <= 0 {
-		// All saved chunks verified cleanly; allow one bounded probe step if
-		// budget was completely consumed by verification of multi-MiB history,
-		// otherwise probe stalls forever whenever totalProbedBytes >= 2 MiB!
-		probeMaxBytes = codexDrainPollMaxBytes
-	}
 	probeMaxRecords := budget.recordsLeft
-	if probeMaxRecords <= 0 {
-		probeMaxRecords = 1
+	oversizedVerifyAdvance := reusedSaved && probeMaxBytes <= 0 && budget.recordsConsumed == 0
+	if oversizedVerifyAdvance {
+		probeMaxBytes = codexDrainPollMaxBytes
+		probeMaxRecords = codexDrainPollMaxRecords
 	}
 	if probeMaxRecords > codexDrainPollMaxRecords {
 		probeMaxRecords = codexDrainPollMaxRecords
 	}
+	if probeMaxBytes <= 0 || probeMaxRecords <= 0 {
+		if len(chunkEnds) > 0 && startOffset > fenceCoord.offsetEnd {
+			messages.Resolution = &codexResolutionProbe{
+				TurnKey:       turnKey,
+				FileID:        expectedFileID,
+				FenceOffset:   fenceCoord.offsetEnd,
+				ScanOffset:    startOffset,
+				ScanPrefixSHA: startPrefix,
+				ScanTailSHA:   startTail,
+				ScanTurnSeq:   simSeq,
+				ChunkEnds:     chunkEnds,
+				ChunkSHAs:     chunkSHAs,
+				PairEligible:  pair.eligible,
+				PairEventKey:  pair.eventKey,
+				PairModelOff:  pair.modelOff,
+				PairHasModel:  pair.hasModel,
+				PairTimeNS:    pair.timeNS,
+				PairHasTime:   pair.hasTime,
+			}
+		}
+		return codexBoundaryHit{}, nil, false, true
+	}
 
+	hitBudgetInProbe := false
+	lastAcceptedOff := startOffset
+	lastAcceptedPre := startPrefix
+	lastAcceptedTail := startTail
+	lastAcceptedSHA := ""
 	foundBoundary := false
 	var foundHit codexBoundaryHit
 	var foundPair *codexImmediatePairHit
@@ -421,9 +453,13 @@ func codexAdvanceBoundaryProbe(
 		startOffset, 0, startPrefix, startTail,
 		probeMaxBytes, probeMaxRecords,
 		func(rec collector.Record) bool {
-			budget.recordsLeft--
-			budget.recordsConsumed++
-			budget.bytesLeft -= (rec.EndOffset - rec.Offset)
+			if oversizedVerifyAdvance {
+				budget.recordsConsumed++
+				budget.bytesConsumed += rec.EndOffset - rec.Offset
+			} else if !budget.spendRecordLargePermitted(rec.EndOffset - rec.Offset) {
+				hitBudgetInProbe = true
+				return false
+			}
 			object, ok := decodeObject(rec.Line)
 			if ok {
 				if nextKey, changed := codexNextTurnKey(object, turnKey, &probeSeq); changed && nextKey != turnKey {
@@ -444,6 +480,10 @@ func codexAdvanceBoundaryProbe(
 			}
 			prevPre = rec.PrefixSHA256
 			prevTail = rec.TailSHA256
+			lastAcceptedOff = rec.EndOffset
+			lastAcceptedPre = rec.PrefixSHA256
+			lastAcceptedTail = rec.TailSHA256
+			lastAcceptedSHA = rec.PrefixRangeSHA256
 			return true
 		},
 	)
@@ -473,21 +513,31 @@ func codexAdvanceBoundaryProbe(
 		messages.clearResolution()
 		return foundHit, nil, true, false
 	}
-	if !res.More {
+	if !res.More && !hitBudgetInProbe {
 		messages.clearResolution()
 		return codexBoundaryHit{}, nil, false, false
 	}
-	if res.NextOffset > startOffset && res.RangeSHA256 != "" {
-		chunkEnds = append(chunkEnds, res.NextOffset)
-		chunkSHAs = append(chunkSHAs, res.RangeSHA256)
+	nextOff := res.NextOffset
+	nextPre := res.PrefixSHA256
+	nextTail := res.TailSHA256
+	nextRangeSHA := res.RangeSHA256
+	if hitBudgetInProbe {
+		nextOff = lastAcceptedOff
+		nextPre = lastAcceptedPre
+		nextTail = lastAcceptedTail
+		nextRangeSHA = lastAcceptedSHA
+	}
+	if nextOff > startOffset && nextRangeSHA != "" {
+		chunkEnds = append(chunkEnds, nextOff)
+		chunkSHAs = append(chunkSHAs, nextRangeSHA)
 	}
 	messages.Resolution = &codexResolutionProbe{
 		TurnKey:       turnKey,
 		FileID:        expectedFileID,
 		FenceOffset:   fenceCoord.offsetEnd,
-		ScanOffset:    res.NextOffset,
-		ScanPrefixSHA: res.PrefixSHA256,
-		ScanTailSHA:   res.TailSHA256,
+		ScanOffset:    nextOff,
+		ScanPrefixSHA: nextPre,
+		ScanTailSHA:   nextTail,
 		ScanTurnSeq:   probeSeq,
 		ChunkEnds:     chunkEnds,
 		ChunkSHAs:     chunkSHAs,
@@ -587,7 +637,8 @@ func codexInitClosedDrain(
 	ownSessionKey string,
 	messages *messageLedger,
 	budget *codexPollBudget,
-) (*codexClosedTurnDrain, bool) {
+	skipRangeVerify bool,
+) (drain *codexClosedTurnDrain, ok bool, hitBudget bool) {
 	var rangeEnds []int64
 	var rangeSHAs []string
 	if ref.Path != "" {
@@ -597,10 +648,16 @@ func codexInitClosedDrain(
 		// between discovery and drain initialization!).
 		if len(hit.rangeChunkEnds) == 0 || len(hit.rangeChunkEnds) != len(hit.rangeChunkSHAs) ||
 			hit.rangeChunkEnds[len(hit.rangeChunkEnds)-1] != hit.endOffset {
-			return nil, false
+			return nil, false, false
 		}
-		if okVer, _ := codexVerifyRangeChunksBounded(ref.Path, expectedFileID, fenceCoord.offsetEnd, hit.rangeChunkEnds, hit.rangeChunkSHAs, budget); !okVer {
-			return nil, false
+		if !skipRangeVerify {
+			okVer, verHitBud := codexVerifyRangeChunksBounded(ref.Path, expectedFileID, fenceCoord.offsetEnd, hit.rangeChunkEnds, hit.rangeChunkSHAs, budget)
+			if verHitBud {
+				return nil, false, true
+			}
+			if !okVer {
+				return nil, false, false
+			}
 		}
 		rangeEnds = append([]int64(nil), hit.rangeChunkEnds...)
 		rangeSHAs = append([]string(nil), hit.rangeChunkSHAs...)
@@ -628,6 +685,9 @@ func codexInitClosedDrain(
 		ack.CanonDrainOffset <= hit.startOffset &&
 		(expectedFileID == "" || ack.FileID == "" || ack.FileID == expectedFileID) {
 		okAck, hitBud := codexVerifyRangeChunksBounded(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs, budget)
+		if hitBud {
+			return nil, false, true
+		}
 		if okAck && !hitBud {
 			b1SubOff = ack.CanonDrainOffset
 			b1SubPre = ack.CanonPrefixSHA
@@ -693,7 +753,7 @@ func codexInitClosedDrain(
 		CanonChunkEnds:     b1CanonEnds,
 		CanonChunkSHAs:     b1CanonSHAs,
 		CanonAcked:         b1CanonAcked,
-	}, true
+	}, true, false
 }
 
 func codexFinishClosedTurnDrain(
@@ -716,23 +776,18 @@ func codexFinishClosedTurnDrain(
 	currentCont func() codexContinuation,
 ) codexCheckpointCoord {
 	closedTurnKey := *turnKey
+	var preCommitSessionSnap *collector.CollectedSession
+	if session != nil {
+		copied := *session
+		preCommitSessionSnap = &copied
+	}
 	if len(messages.PendingQueue) > 0 {
 		flushed := messages.popPending(closedTurnKey, true)
 		flushCodexDeferred(
 			flushed, fenceCoord, closedTurnKey, messages, nil,
 			func(pf pendingFallbackEvent) string { return itoa(int(pf.Offset)) + ":" + pf.RecordSHA256 },
-			ref, expectedFileID, endTime, currentCont, drafts,
+			ref, expectedFileID, endTime, preCommitSessionSnap, currentCont, drafts,
 		)
-	}
-	// Stamp pre-commit session metadata on any pre-fence pending drafts flushed
-	// above BEFORE applying suffix session_meta (P2-R10e).
-	if session != nil {
-		for i := range *drafts {
-			if (*drafts)[i].RecordSession == nil {
-				copied := *session
-				(*drafts)[i].RecordSession = &copied
-			}
-		}
 	}
 	if drain.HasMetaOffset && ref.Path != "" {
 		codexApplySessionMetaAtOffset(ref.Path, expectedFileID, drain.MetaOffset, session)
@@ -816,6 +871,8 @@ func codexReconstructB2Chunk(
 	}
 	curTime := codexDecodeTime(prog.ChunkBaseTS, prog.ChunkBaseHasTS)
 	curModel := ""
+	curModelOff := prog.ChunkBaseMod
+	curHasModel := prog.ChunkBaseHasM
 	if prog.ChunkBaseHasM {
 		curModel = reconstructCodexModel(path, prog.ChunkBaseMod, expectedFileID)
 	}
@@ -847,6 +904,12 @@ func codexReconstructB2Chunk(
 		if budget != nil {
 			maxB = budget.bytesLeft
 			maxR = budget.recordsLeft
+		}
+		if maxB <= 0 || maxR <= 0 {
+			if budget != nil {
+				budget.exhausted = true
+			}
+			return nil, false, true
 		}
 		res, err := collector.ProbeJSONLPageBounded(
 			ctx, path, expectedFileID,
@@ -880,6 +943,8 @@ func codexReconstructB2Chunk(
 					payload := nested(object, "payload")
 					if value := fieldString(payload, "model"); value != "" {
 						curModel = value
+						curModelOff = rec.Offset
+						curHasModel = true
 					}
 				}
 				if idx, want := wantedOffs[rec.Offset]; want {
@@ -887,16 +952,19 @@ func codexReconstructB2Chunk(
 					resolved, validRole := roleOf(roleStr)
 					if isEv && validRole {
 						out[idx] = codexChunkEvent{
-							pairKey:    pairKey,
-							role:       resolved,
-							text:       text,
-							occurredAt: occurredAt,
-							model:      curModel,
-							foreign:    curForeign,
-							offset:     rec.Offset,
-							endOffset:  rec.EndOffset,
-							prefixSHA:  rec.PrefixSHA256,
-							tailSHA:    rec.TailSHA256,
+							pairKey:       pairKey,
+							role:          resolved,
+							text:          text,
+							occurredAt:    occurredAt,
+							model:         curModel,
+							modelOffset:   curModelOff,
+							hasModel:      curHasModel,
+							foreign:       curForeign,
+							ownSessionKey: curOwnKey,
+							offset:        rec.Offset,
+							endOffset:     rec.EndOffset,
+							prefixSHA:     rec.PrefixSHA256,
+							tailSHA:       rec.TailSHA256,
 						}
 						filled++
 					}

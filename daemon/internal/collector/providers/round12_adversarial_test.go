@@ -433,9 +433,9 @@ func TestR12ReviewDrainProofMatchesDiscoveredBoundary(t *testing.T) {
 
 	// Phase 2: drain init MUST reject the stale boundary hit because its
 	// discovery-bound content proof no longer matches disk bytes!
-	drainInit, okInit := codexInitClosedDrain(
+	drainInit, okInit, _ := codexInitClosedDrain(
 		ref, scan.FileID, fenceCoord, hit, saved.TurnKey,
-		time.Time{}, saved.ModelOffset, saved.HasModelOffset, saved.Foreign, saved.OwnSessionKey, messages, newCodexPollBudget(),
+		time.Time{}, saved.ModelOffset, saved.HasModelOffset, saved.Foreign, saved.OwnSessionKey, messages, newCodexPollBudget(), false,
 	)
 	if okInit || drainInit != nil {
 		t.Fatalf("P2-R9e: codexInitClosedDrain accepted stale boundary after equal-length same-mtime no-op swap!")

@@ -11,11 +11,13 @@ import (
 
 // codexPollBudget enforces ONE unified per-poll work budget (bytes + records)
 // across boundary discovery, content verification, B1 scanning, B2 chunk
-// scanning, and B2 draft reconstruction (P2-R10b).
+// scanning, and B2 draft reconstruction (P2-R10b). It is NEVER replenished
+// mid-poll.
 type codexPollBudget struct {
 	recordsLeft     int
 	bytesLeft       int64
 	recordsConsumed int
+	bytesConsumed   int64
 	exhausted       bool
 }
 
@@ -26,27 +28,60 @@ func newCodexPollBudget() *codexPollBudget {
 	}
 }
 
-// spendBytes charges raw file I/O bytes (verification/hashing) against the
-// shared byte budget. Returns false when insufficient budget remains (only
-// allowing one oversized chunk when nothing has been spent yet).
+// newCodexDrainPollBudget initializes the per-poll budget for an active
+// probe/drain resume where initial ScanJSONL was skipped.
+// P2-R10b: Single unified budget; never replenished mid-poll.
+
+// spendBytes charges raw file I/O bytes (verification/hashing) BEFORE the I/O
+// runs. Returns false when insufficient budget remains (only permitting a
+// single >budget operation when zero bytes and zero records have been consumed
+// yet in this poll, P2-R10b).
 func (b *codexPollBudget) spendBytes(n int64) bool {
 	if b == nil || n <= 0 {
 		return true
 	}
-	if b.bytesLeft < n && b.recordsConsumed > 0 {
+	if b.bytesLeft < n && (b.recordsConsumed > 0 || b.bytesConsumed > 0) {
+		b.exhausted = true
+		return false
+	}
+	if b.bytesLeft <= 0 {
 		b.exhausted = true
 		return false
 	}
 	b.bytesLeft -= n
+	b.bytesConsumed += n
 	if b.bytesLeft <= 0 {
 		b.exhausted = true
 	}
 	return true
 }
 
+// chargeScanResult accounts for raw bytes read by the initial ScanJSONL call
+// so subsequent probe/verification/drain work shares the exact same byte
+// budget without exceeding it (P2-R10b). Record budget tracks drain/probe
+// record work separately from already-buffered in-memory ScanJSONL records
+// when they fit inside the 2 MiB byte budget.
+func (b *codexPollBudget) chargeScanResult(scan collector.ScanResult) {
+	if b == nil {
+		return
+	}
+	consumed := scan.NextOffset - scan.StartOffset
+	if consumed > 0 {
+		b.bytesConsumed += consumed
+		b.bytesLeft -= consumed
+		if b.bytesLeft < 0 {
+			b.bytesLeft = 0
+		}
+	}
+	if b.bytesLeft <= 0 {
+		b.exhausted = true
+	}
+}
+
 // canSpendRecord checks BEFORE consuming the next record whether both record
 // and byte budgets permit it (permitting a single >budget record only when
-// recordsConsumed == 0 so one valid large line never stalls, P2-R10b).
+// nothing has been consumed yet in this poll so one valid large line never
+// stalls, P2-R10b).
 func (b *codexPollBudget) canSpendRecord(recBytes int64) bool {
 	if b == nil {
 		return true
@@ -58,11 +93,11 @@ func (b *codexPollBudget) canSpendRecord(recBytes int64) bool {
 	if recBytes < 1 {
 		recBytes = 1
 	}
-	if b.recordsConsumed > 0 && recBytes > b.bytesLeft {
+	if (b.recordsConsumed > 0 || b.bytesConsumed > 0) && recBytes > b.bytesLeft {
 		b.exhausted = true
 		return false
 	}
-	if b.recordsConsumed == 0 && b.bytesLeft <= 0 {
+	if b.bytesLeft <= 0 {
 		b.exhausted = true
 		return false
 	}
@@ -81,6 +116,37 @@ func (b *codexPollBudget) spendRecord(recBytes int64) bool {
 	}
 	b.recordsLeft--
 	b.recordsConsumed++
+	b.bytesConsumed += recBytes
+	b.bytesLeft -= recBytes
+	if b.recordsLeft <= 0 || b.bytesLeft <= 0 {
+		b.exhausted = true
+	}
+	return true
+}
+
+// spendRecordLargePermitted works like spendRecord, additionally permitting ONE
+// single valid record exceeding the 2 MiB byte budget when no records have yet
+// been consumed in this poll (even if earlier verification/scan already spent
+// bytes), so an oversized line (>2 MiB, <=16 MiB) never stalls forever while
+// still charging its exact bytes against the shared poll budget (P2-R10b).
+func (b *codexPollBudget) spendRecordLargePermitted(recBytes int64) bool {
+	if b == nil {
+		return true
+	}
+	if b.recordsLeft <= 0 || b.bytesLeft <= 0 {
+		b.exhausted = true
+		return false
+	}
+	if recBytes < 1 {
+		recBytes = 1
+	}
+	if b.recordsConsumed > 0 && recBytes > b.bytesLeft {
+		b.exhausted = true
+		return false
+	}
+	b.recordsLeft--
+	b.recordsConsumed++
+	b.bytesConsumed += recBytes
 	b.bytesLeft -= recBytes
 	if b.recordsLeft <= 0 || b.bytesLeft <= 0 {
 		b.exhausted = true
@@ -106,8 +172,10 @@ func codexDecodeTime(nano int64, ok bool) time.Time {
 }
 
 // codexVerifyRangeChunksBounded verifies content digests of [start,
-// chunkEnds[len-1]) strictly by content (never mtime) while charging the exact
-// verified bytes against budget (P2-R10b).
+// chunkEnds[len-1]) strictly by content (never mtime), checking and charging
+// the shared poll budget BEFORE performing disk I/O (P2-R10b). Returns
+// (false, true) when insufficient budget remains so callers yield cleanly with
+// More=true instead of mistaking budget exhaustion for a proof mismatch.
 func codexVerifyRangeChunksBounded(
 	path, expectedFileID string,
 	start int64,
@@ -122,13 +190,15 @@ func codexVerifyRangeChunksBounded(
 		return false, false
 	}
 	totalBytes := chunkEnds[len(chunkEnds)-1] - start
-	verified, err := collector.VerifyFileRangeChunks(path, expectedFileID, start, chunkEnds, chunkSHAs)
+	if totalBytes < 0 {
+		return false, false
+	}
 	if budget != nil && totalBytes > 0 {
-		budget.bytesLeft -= totalBytes
-		if budget.bytesLeft <= 0 {
-			budget.exhausted = true
+		if !budget.spendBytes(totalBytes) {
+			return false, true
 		}
 	}
+	verified, err := collector.VerifyFileRangeChunks(path, expectedFileID, start, chunkEnds, chunkSHAs)
 	return err == nil && verified, false
 }
 

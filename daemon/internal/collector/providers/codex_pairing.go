@@ -46,14 +46,16 @@ const (
 // coordinates when a turn overflows the 512-entry proof cap. Raw model names,
 // tool names, targets, or message text are never persisted.
 type codexContinuation struct {
-	Tools          *toolLedger    `json:"t,omitempty"`
-	OwnSessionKey  string         `json:"os,omitempty"`
-	Foreign        bool           `json:"f,omitempty"`
-	ModelOffset    int64          `json:"mo,omitempty"`
-	HasModelOffset bool           `json:"hm,omitempty"`
-	TurnKey        string         `json:"tk,omitempty"`
-	TurnSeq        int            `json:"ts,omitempty"`
-	Messages       *messageLedger `json:"m,omitempty"`
+	Tools               *toolLedger    `json:"t,omitempty"`
+	OwnSessionKey       string         `json:"os,omitempty"`
+	Foreign             bool           `json:"f,omitempty"`
+	ModelOffset         int64          `json:"mo,omitempty"`
+	HasModelOffset      bool           `json:"hm,omitempty"`
+	TurnKey             string         `json:"tk,omitempty"`
+	TurnSeq             int            `json:"ts,omitempty"`
+	LastConsumedTimeNS  int64          `json:"lct,omitempty"`
+	HasLastConsumedTime bool           `json:"hlct,omitempty"`
+	Messages            *messageLedger `json:"m,omitempty"`
 }
 
 // pendingFallbackEvent holds an unpaired event_msg in the single unified
@@ -539,6 +541,7 @@ func flushCodexDeferred(
 	ref collector.SourceRef,
 	expectedFileID string,
 	lastTime time.Time,
+	sessionSnap *collector.CollectedSession,
 	currentCont func() codexContinuation,
 	drafts *[]collector.TurnDraft,
 ) {
@@ -578,6 +581,10 @@ func flushCodexDeferred(
 		draft.SourcePrefixSHA256 = coord.prefixSHA
 		draft.SourceTailSHA256 = coord.tailSHA
 		draft.RecordContinuation = contSnap
+		if sessionSnap != nil {
+			copied := *sessionSnap
+			draft.RecordSession = &copied
+		}
 		draft.DeferredCheckpoint = true
 		*drafts = append(*drafts, draft)
 	}
