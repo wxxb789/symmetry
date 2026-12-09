@@ -11,6 +11,8 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
 
   use GenServer
 
+  alias SymmetryControl.Workrooms.EventLog
+
   @table :symmetry_workroom_chunk_marks
 
   def start_link(opts \\ []) do
@@ -48,6 +50,12 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
     GenServer.call(__MODULE__, {:settle_turn, workroom_id, stream_key, events})
   end
 
+  @spec settle_run(String.t(), String.t(), [map()]) :: :ok
+  def settle_run(workroom_id, run_id, events \\ [])
+      when is_binary(workroom_id) and is_binary(run_id) and is_list(events) do
+    GenServer.call(__MODULE__, {:settle_run, workroom_id, run_id, events})
+  end
+
   @impl true
   def handle_call({:publish_chunk, workroom_id, {_, _, _} = stream_key, frame}, _from, state) do
     key = flat_key(elem(stream_key, 0), elem(stream_key, 1), elem(stream_key, 2))
@@ -66,7 +74,24 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
     :ets.delete(state.table, flat_key(room_id, run_id, turn_id))
 
     Enum.each(events, fn event ->
-      SymmetryControl.Workrooms.EventLog.broadcast(event)
+      EventLog.broadcast(event)
+    end)
+
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:settle_run, room_id, run_id, events}, _from, state) do
+    prefix = room_id <> ":" <> run_id <> ":"
+
+    state.table
+    |> :ets.tab2list()
+    |> Enum.each(fn entry ->
+      k = elem(entry, 0)
+      if is_binary(k) and String.starts_with?(k, prefix), do: :ets.delete(state.table, k)
+    end)
+
+    Enum.each(events, fn event ->
+      EventLog.broadcast(event)
     end)
 
     {:reply, :ok, state}
@@ -138,22 +163,7 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
 
   @spec clear_for_run(String.t(), String.t()) :: :ok
   def clear_for_run(room_id, run_id) when is_binary(room_id) and is_binary(run_id) do
-    case :ets.whereis(@table) do
-      :undefined ->
-        :ok
-
-      table ->
-        prefix = room_id <> ":" <> run_id <> ":"
-
-        table
-        |> :ets.tab2list()
-        |> Enum.each(fn entry ->
-          k = elem(entry, 0)
-          if is_binary(k) and String.starts_with?(k, prefix), do: :ets.delete(table, k)
-        end)
-
-        :ok
-    end
+    settle_run(room_id, run_id, [])
   end
 
   defp do_advance(table, key, producer_id, owner_pid, chunk_seq) do

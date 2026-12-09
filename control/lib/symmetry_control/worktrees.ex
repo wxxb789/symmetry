@@ -488,7 +488,8 @@ defmodule SymmetryControl.Worktrees do
       "generation" => run.generation,
       "runtime_epoch" => run.runtime_epoch,
       "owner_session_id" => attrs["owner_session_id"],
-      "launch_id" => attrs["launch_id"]
+      "launch_id" => attrs["launch_id"],
+      "receipt_id" => attrs["receipt_id"] || attrs["launch_id"] || "rcpt-" <> uuid_text(run.id)
     }
   end
 

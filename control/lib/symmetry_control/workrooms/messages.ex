@@ -628,9 +628,10 @@ defmodule SymmetryControl.Workrooms.Messages do
         end)
 
       with {:ok, receipt} <- result do
-        ChunkTracker.clear({receipt.room_id, receipt.run_id, receipt.turn_id})
-        if receipt.event, do: EventLog.broadcast(receipt.event)
-        Enum.each(Map.get(receipt, :approval_events, []), &EventLog.broadcast/1)
+        terminal_events =
+          Enum.reject([receipt.event] ++ Map.get(receipt, :approval_events, []), &is_nil/1)
+
+        ChunkTracker.settle_turn(receipt.room_id, {receipt.room_id, receipt.run_id, receipt.turn_id}, terminal_events)
         {:ok, Map.drop(receipt, [:room_id, :run_id, :turn_id, :approval_events])}
       end
     end

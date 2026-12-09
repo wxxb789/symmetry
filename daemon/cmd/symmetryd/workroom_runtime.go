@@ -18,6 +18,8 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/state"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 	"github.com/wxxb789/symmetry/daemon/internal/ws"
@@ -31,7 +33,7 @@ func startWorkroomLiveRelay(
 	rt *daemonRuntime,
 	workroomID string,
 	sink *workroomTimelineSink,
-) (*workroom.Client, *workroom.Relay, func()) {
+) (*workroom.Client, *workroom.Relay, func(), error) {
 	relayCtx, cancel := context.WithCancel(parentCtx)
 	relay := workroom.NewRelay(workroomID, rt.store, sink)
 	if cursor, ok, err := rt.store.WorkroomCursor(parentCtx, workroomID); err == nil && ok {
@@ -56,8 +58,11 @@ func startWorkroomLiveRelay(
 		}
 	})
 	// P1-06: Before executing any dequeued buffered command, re-verify against the
-	// current durable cursor/tombstones (never executing a pre-redaction command!).
+	// current Control repeatable-read state + durable tombstones (never executing a pre-redaction command!).
 	relay.SetCommandVerifier(func(vCtx context.Context, cmd workroom.Command) error {
+		if _, pullErr := client.PullEventsNow(vCtx); pullErr != nil {
+			return fmt.Errorf("synchronize authoritative workroom state before command %s: %w", cmd.ID, pullErr)
+		}
 		if cmd.CoveredSeq != nil && *cmd.CoveredSeq > 0 {
 			if q, qErr := rt.store.IsSequenceOrEventQuarantined(vCtx, workroomID, *cmd.CoveredSeq, ""); qErr != nil {
 				return qErr
@@ -82,11 +87,6 @@ func startWorkroomLiveRelay(
 		defer close(done)
 		_ = client.Run(relayCtx)
 	}()
-	// P1-06: Wait briefly on the initial join/catch-up barrier so local redaction_version
-	// and quarantine tombstones are synchronized before seed materialization or commands!
-	joinCtx, cancelJoin := context.WithTimeout(parentCtx, 2*time.Second)
-	_ = client.WaitInitialJoin(joinCtx)
-	cancelJoin()
 	stop := func() {
 		cancel()
 		select {
@@ -94,7 +94,15 @@ func startWorkroomLiveRelay(
 		case <-time.After(2 * time.Second):
 		}
 	}
-	return client, relay, stop
+	// P1-06: Fail closed if initial join/redaction synchronization fails!
+	joinCtx, cancelJoin := context.WithTimeout(parentCtx, 5*time.Second)
+	joinErr := client.WaitInitialJoin(joinCtx)
+	cancelJoin()
+	if joinErr != nil {
+		stop()
+		return nil, nil, func() {}, fmt.Errorf("initial workroom join/redaction synchronization failed: %w", joinErr)
+	}
+	return client, relay, stop, nil
 }
 
 // verifyAdmittedWorktreeIdentity confirms the resolved physical `--path` matches Control's
@@ -196,52 +204,93 @@ func knownHarnessAdapter(binaryPath string) (string, bool) {
 	}
 }
 
+// resolveTrustedHarnessExecutable verifies that `binaryPath` resolves to an allowlisted
+// Goal 0012 harness binary from the system PATH (not an arbitrary caller-supplied path
+// that merely shares a basename!). Returns `(resolvedPath, adapter, trustedProvider)` (P1-04, P1-11).
+func resolveTrustedHarnessExecutable(binaryPath string) (string, string, bool) {
+	adapter, known := knownHarnessAdapter(binaryPath)
+	if !known {
+		return binaryPath, "", false
+	}
+	var kind harness.Kind
+	switch adapter {
+	case "codex":
+		kind = harness.Codex
+	case "claude":
+		kind = harness.ClaudeCode
+	case "pi":
+		kind = harness.Pi
+	case "omp":
+		kind = harness.Omp
+	case "opencode":
+		kind = harness.Opencode
+	case "dsh":
+		kind = harness.Dsh
+	default:
+		return binaryPath, adapter, false
+	}
+	// Bare executable name (no path separators): resolve strictly from trusted PATH!
+	if filepath.Base(binaryPath) == binaryPath && !strings.ContainsAny(binaryPath, `/\`) {
+		if found, ok := harness.FindExecutable(kind.Executable(), nil); ok {
+			return found, adapter, true
+		}
+		return binaryPath, adapter, true
+	}
+	// Caller supplied an explicit path: only trust it as a verified Goal 0012 provider
+	// if it matches the canonical executable resolved from PATH!
+	if found, ok := harness.FindExecutable(kind.Executable(), nil); ok {
+		cleanCaller, err1 := filepath.Abs(binaryPath)
+		cleanFound, err2 := filepath.Abs(found)
+		if err1 == nil && err2 == nil && strings.EqualFold(filepath.Clean(cleanCaller), filepath.Clean(cleanFound)) {
+			return found, adapter, true
+		}
+	}
+	return binaryPath, adapter, false
+}
+
 // prepareNativeHarnessInvocation binds the verified canonical seed file into the
 // native harness's own CLI prompt/input contract (and read-only sandbox flags when
 // accessMode == "readonly") instead of relying on an unread env hint (P1-03, P1-04, P1-11).
-// Returns `(args, adapterName, nativeSeedBound, steerMode, err)`.
-func prepareNativeHarnessInvocation(argv []string, accessMode, liveWorktreeDir, execDir, seedFile string) ([]string, string, bool, string, error) {
+// Returns `(resolvedExe, args, adapterName, trustedProvider, nativeSeedBound, steerMode, err)`.
+func prepareNativeHarnessInvocation(argv []string, accessMode, liveWorktreeDir, execDir, seedFile string, canonicalSeedBytes []byte) (string, []string, string, bool, bool, string, error) {
 	if len(argv) == 0 {
-		return nil, "", false, "unsupported", errors.New("turn requires a non-empty command")
+		return "", nil, "", false, false, "unsupported", errors.New("turn requires a non-empty command")
 	}
 	if accessMode == "readonly" {
 		if err := enforceReadOnlyArgv(argv, liveWorktreeDir); err != nil {
-			return nil, "", false, "unsupported", err
+			return "", nil, "", false, false, "unsupported", err
 		}
 	}
 	args := append([]string(nil), argv[1:]...)
-	adapter, known := knownHarnessAdapter(argv[0])
-	if !known {
-		return args, "", false, "unsupported", nil
+	resolvedExe, adapter, trustedProvider := resolveTrustedHarnessExecutable(argv[0])
+	if adapter == "" {
+		return argv[0], args, "", false, false, "unsupported", nil
 	}
-	seedPrompt := fmt.Sprintf("Read and execute strictly from the canonical Symmetry turn seed file at %s", seedFile)
+	// P1-03: Never suppress canonical seed injection when caller-supplied prompt flags are
+	// already present — fail closed instead of pretending nativeSeedBound=true!
+	if hasAnyFlag(args, "-f", "--file", "--prompt-file", "-p", "--print", "--prompt") {
+		return "", nil, "", false, false, "unsupported", fmt.Errorf("conflicting prompt flag in argv for %s (daemon owns canonical turn seed injection)", adapter)
+	}
+	seedPrompt := fmt.Sprintf("Read and execute strictly from the canonical Symmetry turn seed file at %s\n\nCanonical Turn Seed JSON:\n%s", seedFile, string(canonicalSeedBytes))
 	switch adapter {
 	case "codex":
 		if accessMode == "readonly" && !hasArgValue(args, "--sandbox", "read-only") {
 			args = append([]string{"--sandbox", "read-only", "--cd", execDir}, args...)
 		}
-		if !hasAnyFlag(args, "-f", "--file", "--prompt-file", "-p") {
-			args = append(args, seedPrompt)
-		}
-		return args, adapter, true, "native_mid_turn", nil
+		args = append(args, seedPrompt)
+		return resolvedExe, args, adapter, trustedProvider, trustedProvider, "native_mid_turn", nil
 	case "claude":
-		if accessMode == "readonly" && !hasArgValue(args, "--permission-mode", "plan") {
-			args = append([]string{"--permission-mode", "plan"}, args...)
-		}
-		if !hasAnyFlag(args, "-p", "--print") {
-			args = append(args, "-p", seedPrompt)
-		}
-		return args, adapter, true, "native_mid_turn", nil
+		args = append(args, "-p", seedPrompt)
+		return resolvedExe, args, adapter, trustedProvider, trustedProvider, "native_mid_turn", nil
 	case "pi", "omp", "opencode", "dsh":
-		if accessMode == "readonly" && !hasAnyFlag(args, "--readonly", "--read-only", "--permission-mode") {
-			args = append([]string{"--read-only"}, args...)
+		args = append(args, "-p", seedPrompt)
+		steerMode := "native_mid_turn"
+		if adapter == "dsh" {
+			steerMode = "unsupported"
 		}
-		if !hasAnyFlag(args, "-p", "--prompt") {
-			args = append(args, "-p", seedPrompt)
-		}
-		return args, adapter, true, "native_mid_turn", nil
+		return resolvedExe, args, adapter, trustedProvider, trustedProvider, steerMode, nil
 	default:
-		return args, "", false, "unsupported", nil
+		return argv[0], args, "", false, false, "unsupported", nil
 	}
 }
 
@@ -269,17 +318,24 @@ func hasArgValue(args []string, flagName, want string) bool {
 }
 
 // enforceReadOnlyArgv enforces a real read-only harness invocation policy for
-// readonly/reconciliation turns (P1-04): ONLY known harnesses invoked with their
-// documented non-writing / read-only sandbox flags targeting ONLY the isolated
-// snapshot directory are permitted; arbitrary unrestricted binaries and write-capable
-// flags are explicitly refused!
+// readonly/reconciliation turns (P1-04): ONLY verified, allowlisted Goal 0012 harness
+// profiles that actually document OS-enforced read-only sandboxing (`codex --sandbox read-only`)
+// resolved from the trusted harness registry are permitted; custom paths, arbitrary binaries,
+// and harnesses lacking an OS read-only sandbox (Claude plan mode, Pi/OMP/OpenCode/DSH)
+// are explicitly rejected!
 func enforceReadOnlyArgv(argv []string, liveWorktreeDir string) error {
 	if len(argv) == 0 {
 		return errors.New("readonly turn requires a non-empty command")
 	}
-	adapter, known := knownHarnessAdapter(argv[0])
-	if !known {
+	_, adapter, trustedProvider := resolveTrustedHarnessExecutable(argv[0])
+	if adapter == "" {
 		return fmt.Errorf("readonly boundary violation: refusing arbitrary unrestricted binary %q in readonly mode (requires known read-only harness adapter)", argv[0])
+	}
+	if !trustedProvider {
+		return fmt.Errorf("readonly boundary violation: refusing custom untrusted path %q in readonly mode (requires allowlisted Goal 0012 harness from trusted registry)", argv[0])
+	}
+	if adapter != "codex" {
+		return fmt.Errorf("readonly boundary violation: harness %q does not provide a documented OS-enforced read-only sandbox (only codex --sandbox read-only is allowlisted for readonly turns)", adapter)
 	}
 	cleanLive := strings.ToLower(filepath.Clean(liveWorktreeDir))
 	slashLive := strings.ToLower(filepath.ToSlash(filepath.Clean(liveWorktreeDir)))
@@ -493,6 +549,46 @@ func pushScrubbedDiffProjection(ctx context.Context, rt *daemonRuntime, taskID s
 		return err
 	}
 	return rt.client.UpdateDiffProjection(ctx, rt.token, taskID, scrubbed)
+}
+
+// reconcilePendingWorktreeEvidence captures final GitStatus + content/status digests +
+// scrubbed Diff projection for a stopped writer whose `ready_for_release` bit (`EvidencePending`)
+// was interrupted, and flips `ready_for_release = 1` ONLY after capture succeeds (P1-01).
+func reconcilePendingWorktreeEvidence(ctx context.Context, rt *daemonRuntime, rel *state.WorktreeRelease) error {
+	if rel == nil || !rel.EvidencePending {
+		return nil
+	}
+	wtPath := strings.TrimSpace(rel.WorktreePath)
+	if wtPath == "" {
+		if pending, err := rt.store.PendingEvidenceWorktreeReleases(ctx); err == nil {
+			for _, p := range pending {
+				if p.WorktreeID == rel.WorktreeID && p.OwnerRunID == rel.OwnerRunID && p.WorktreePath != "" {
+					wtPath = p.WorktreePath
+					if rel.TaskID == "" {
+						rel.TaskID = p.TaskID
+					}
+					break
+				}
+			}
+		}
+	}
+	if wtPath == "" {
+		return fmt.Errorf("cannot recover pending worktree evidence for %s run %s: worktree_path unknown", rel.WorktreeID, rel.OwnerRunID)
+	}
+	snap, err := agentswitch.GitStatus(ctx, wtPath)
+	if err != nil {
+		return fmt.Errorf("capture pending worktree evidence for %s run %s: %w", rel.WorktreeID, rel.OwnerRunID, err)
+	}
+	if rel.TaskID != "" {
+		if err := pushScrubbedDiffProjection(ctx, rt, rel.TaskID, snap); err != nil {
+			return fmt.Errorf("push pending diff projection for task %s run %s: %w", rel.TaskID, rel.OwnerRunID, err)
+		}
+	}
+	if err := rt.store.MarkWorktreeReleaseEvidenceReady(ctx, rel.WorktreeID, rel.OwnerRunID, rel.LaunchID, rel.ReceiptID); err != nil {
+		return err
+	}
+	rel.EvidencePending = false
+	return nil
 }
 
 func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error {

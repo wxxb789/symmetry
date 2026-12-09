@@ -28,12 +28,20 @@ defmodule SymmetryControl.Workrooms.Admission do
     request_id = Support.attr(attrs, :request_id)
     target_profile = Support.attr(attrs, :target_agent_profile)
     raw_launch_id = Support.attr(attrs, :launch_id)
+    raw_receipt_id = Support.attr(attrs, :receipt_id)
 
     launch_id =
       if is_binary(raw_launch_id) and String.trim(raw_launch_id) != "" do
         String.trim(raw_launch_id)
       else
         "launch-" <> Ecto.UUID.generate()
+      end
+
+    receipt_id =
+      if is_binary(raw_receipt_id) and String.trim(raw_receipt_id) != "" do
+        String.trim(raw_receipt_id)
+      else
+        "rcpt-" <> Ecto.UUID.generate()
       end
 
     Repo.transaction(fn ->
@@ -124,6 +132,7 @@ defmodule SymmetryControl.Workrooms.Admission do
           harness_session_id: seeded_session,
           seed_room_seq: seed_room_seq,
           seed_sha256: seed_sha256,
+          seed_redaction_version: room.redaction_version,
           started_room_seq: seed_room_seq,
           observed_room_seq: 0,
           state: "claimed"
@@ -153,6 +162,7 @@ defmodule SymmetryControl.Workrooms.Admission do
           generation,
           seeded_session,
           launch_id,
+          receipt_id,
           now
         )
       end
@@ -176,6 +186,7 @@ defmodule SymmetryControl.Workrooms.Admission do
         "seed_sha256" => seed_sha256,
         "owner_session_id" => seeded_session,
         "launch_id" => launch_id,
+        "receipt_id" => receipt_id,
         "redaction_version" => room.redaction_version,
         "observed_room_seq" => 0,
         "epoch_id" => request.epoch_id,
@@ -382,16 +393,18 @@ defmodule SymmetryControl.Workrooms.Admission do
          generation,
          seeded_session,
          launch_id,
+         receipt_id,
          now
        ) do
-    # P1-09: Always bind complete 5-field writer incarnation (claim_id, generation,
-    # runtime_epoch, owner_session_id, launch_id) on admission — zero unbound launches!
+    # P1-09: Always bind complete 6-field writer incarnation (claim_id, generation,
+    # runtime_epoch, owner_session_id, launch_id, receipt_id) on admission — zero unbound launches!
     owner_fence = %{
       "claim_id" => claim_id,
       "generation" => generation,
       "runtime_epoch" => 0,
       "owner_session_id" => seeded_session,
-      "launch_id" => launch_id
+      "launch_id" => launch_id,
+      "receipt_id" => receipt_id
     }
 
     case existing_claim do

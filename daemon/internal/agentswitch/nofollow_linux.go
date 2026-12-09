@@ -120,3 +120,40 @@ func readRegularFileNoFollow(parentRoot *os.Root, leaf string) ([]byte, os.FileM
 	}
 	return raw, info.Mode().Perm(), true, nil
 }
+
+// writeRegularFileNoFollow writes raw bytes directly into leaf inside parentRoot with
+// O_WRONLY|O_CREATE|O_TRUNC|O_NOFOLLOW (never creating any `.symmetry-tmp` file in user paths) (R3 New P1).
+func writeRegularFileNoFollow(parentRoot *os.Root, leaf string, raw []byte, perm os.FileMode) error {
+	parentDir, err := parentRoot.Open(".")
+	if err != nil {
+		return err
+	}
+	defer parentDir.Close()
+	parentFD := int(parentDir.Fd())
+	var st unix.Stat_t
+	if err := unix.Fstatat(parentFD, leaf, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+			return fmt.Errorf("refusing to overwrite symlink %q", leaf)
+		}
+		if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+			return fmt.Errorf("refusing to overwrite directory %q", leaf)
+		}
+		_ = unix.Fchmodat(parentFD, leaf, uint32(perm&0o777)|0o600, 0)
+	}
+	fd, err := unix.Openat(parentFD, leaf, unix.O_WRONLY|unix.O_CREAT|unix.O_TRUNC|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(perm&0o777))
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return fmt.Errorf("refusing to follow symlink %q", leaf)
+		}
+		return err
+	}
+	f := os.NewFile(uintptr(fd), leaf)
+	defer f.Close()
+	if _, err := f.Write(raw); err != nil {
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		return err
+	}
+	return f.Close()
+}

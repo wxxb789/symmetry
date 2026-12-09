@@ -449,7 +449,8 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       "generation" => 1,
       "runtime_epoch" => 0,
       "owner_session_id" => "session-" <> live_run.run_id,
-      "launch_id" => "launch-" <> live_run.run_id
+      "launch_id" => "launch-" <> live_run.run_id,
+      "receipt_id" => "rcpt-" <> live_run.run_id
     }
 
     Repo.insert_all("worktree_claims", [
@@ -659,7 +660,6 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert wrong_epoch_stop.status == 409
     assert json_body(wrong_epoch_stop)["error"] == "ownership_lost"
 
-    # Different live owner_run_id MUST NOT be bypassed by a leftover fenced_until_stop_of_run_id.
     wrong_owner_switch = Ecto.UUID.generate()
 
     Repo.update_all(

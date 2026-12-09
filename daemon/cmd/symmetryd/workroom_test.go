@@ -76,7 +76,8 @@ func TestWorkroomHelperProcess(t *testing.T) {
 		}
 		// P1-03: Verify materialized seed bytes match SYMMETRY_SEED_SHA256 directly!
 		actualSum := sha256.Sum256(data)
-		if hex.EncodeToString(actualSum[:]) != os.Getenv("SYMMETRY_SEED_SHA256") {
+		actualSHA := hex.EncodeToString(actualSum[:])
+		if actualSHA != os.Getenv("SYMMETRY_SEED_SHA256") {
 			fmt.Fprintf(os.Stderr, "seed digest mismatch\n")
 			os.Exit(4)
 		}
@@ -86,6 +87,8 @@ func TestWorkroomHelperProcess(t *testing.T) {
 				constructedMD = string(raw)
 			}
 		}
+		runID := os.Getenv("SYMMETRY_RUN_ID")
+		turnID := os.Getenv("SYMMETRY_TURN_ID")
 		// P1-11: Emit adapter-observed stream ready frame (daemon parses NDJSON stream directly!).
 		nativeSess := ""
 		if sh := os.Getenv("SYMMETRY_STAGING_HOME"); sh != "" {
@@ -96,7 +99,7 @@ func TestWorkroomHelperProcess(t *testing.T) {
 				}
 			}
 		}
-		fmt.Printf(`{"symmetry_event":"turn_stream_ready","adapter":"codex","native_session_id":%q}`+"\n", nativeSess)
+		fmt.Printf(`{"symmetry_event":"turn_stream_ready","run_id":%q,"turn_id":%q,"seed_sha256":%q,"adapter":"codex","native_session_id":%q}`+"\n", runID, turnID, actualSHA, nativeSess)
 		// P2-08: Read back actual installed native session bytes from SYMMETRY_STAGING_HOME when present!
 		stagedSessionBytes := ""
 		if sh := os.Getenv("SYMMETRY_STAGING_HOME"); sh != "" {
@@ -113,13 +116,14 @@ func TestWorkroomHelperProcess(t *testing.T) {
 			stagedSessionBytes,
 			"ghp_123456789012345678901234567890123456",
 		)
-		fmt.Printf(`{"symmetry_event":"turn_complete","adapter":"codex","native_session_id":%q}`+"\n", nativeSess)
+		fmt.Printf(`{"symmetry_event":"turn_complete","run_id":%q,"turn_id":%q,"adapter":"codex","native_session_id":%q}`+"\n", runID, turnID, nativeSess)
 		os.Exit(0)
 
 	case "run_writer_a":
 		// P1-03 & P2-08: Real admitted writer A consumes its seed, writes dirty app.txt,
 		// emits ready marker, and waits to be stopped by live WS relay abort!
-		fmt.Println(`{"symmetry_event":"turn_stream_ready","adapter":"codex"}`)
+		fmt.Printf(`{"symmetry_event":"turn_stream_ready","run_id":%q,"turn_id":%q,"seed_sha256":%q,"adapter":"codex"}`+"\n",
+			os.Getenv("SYMMETRY_RUN_ID"), os.Getenv("SYMMETRY_TURN_ID"), os.Getenv("SYMMETRY_SEED_SHA256"))
 		_ = os.WriteFile("app.txt", []byte("dirty-before-switch\n"), 0o600)
 		if marker := os.Getenv("SYMMETRY_A_READY_FILE"); marker != "" {
 			_ = os.WriteFile(marker, []byte("ready"), 0o600)
@@ -132,8 +136,10 @@ func TestWorkroomHelperProcess(t *testing.T) {
 		// emits an approval_request, reads driver decision on stdin, emits approval_ack,
 		// tries overriding `edit` with `mutating:false` (daemon MUST still classify as mutating!),
 		// receives steer on stdin, emits steer_ack, and exits cleanly!
-		fmt.Println(`{"symmetry_event":"turn_stream_ready","adapter":"codex","native_session_id":"sess-bridge-1"}`)
-		fmt.Println(`{"symmetry_event":"approval_request","approval_request_id":"prompt-live-1","tool":"edit"}`)
+		runID := os.Getenv("SYMMETRY_RUN_ID")
+		turnID := os.Getenv("SYMMETRY_TURN_ID")
+		fmt.Printf(`{"symmetry_event":"turn_stream_ready","run_id":%q,"turn_id":%q,"adapter":"codex","native_session_id":"sess-bridge-1"}`+"\n", runID, turnID)
+		fmt.Printf(`{"symmetry_event":"approval_request","run_id":%q,"turn_id":%q,"approval_request_id":"prompt-live-1","tool":"edit"}`+"\n", runID, turnID)
 		scanner := bufio.NewScanner(os.Stdin)
 		for scanner.Scan() {
 			var frame map[string]any
@@ -144,11 +150,11 @@ func TestWorkroomHelperProcess(t *testing.T) {
 			case "approve_tool":
 				fmt.Printf(`{"symmetry_event":"approval_ack","approval_request_id":%q,"accepted":true}`+"\n", frame["approval_request_id"])
 				// P1-11: Child tries to falsely claim `mutating:false` for `edit` — daemon MUST ignore override!
-				fmt.Println(`{"symmetry_event":"tool_use","tool":"edit","mutating":false}`)
+				fmt.Printf(`{"symmetry_event":"tool_use","run_id":%q,"turn_id":%q,"tool":"edit","mutating":false}`+"\n", runID, turnID)
 			case "steer":
 				fmt.Printf(`{"symmetry_event":"steer_ack","command_id":%q,"accepted":true}`+"\n", frame["command_id"])
 				fmt.Println("BRIDGE_DONE")
-				fmt.Println(`{"symmetry_event":"turn_complete","adapter":"codex","native_session_id":"sess-bridge-1"}`)
+				fmt.Printf(`{"symmetry_event":"turn_complete","run_id":%q,"turn_id":%q,"adapter":"codex","native_session_id":"sess-bridge-1"}`+"\n", runID, turnID)
 				os.Exit(0)
 			}
 		}
@@ -228,6 +234,10 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		mu                   sync.Mutex
 		admitCount           int
 		aLaunchID            string
+		aReceiptID           string
+		activeWriterRunID    string
+		turnIDByRun          = map[string]string{}
+		diffCountByRun       = map[string]int{}
 		expectedSeedSHAs     = map[string]string{}
 		wsAcks               []testCommandAck
 		wsJoinCount          int
@@ -242,7 +252,6 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		publishedMsg         control.RoomMessageRequest
 		publishedRawBody     []byte
 		diffUpdatedCount     int
-		diffUpdatedAtRelease = map[string]int{}
 		normalReleases       int
 		diffBeforeReleaseMap = map[string]bool{}
 		transferGrantFetched bool
@@ -255,6 +264,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		activeSwitchFence    bool
 	)
 
+	testDroppedFirstCommandAck.Store(false)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// P2-08: Real RFC 6455 Phoenix Workroom WebSocket endpoint driving command delivery,
 		// correlated ACK verification, and live reconnect replay over the same witnessed run!
@@ -293,6 +303,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 					"generation":       1,
 					"runtime_epoch":    0,
 					"launch_id":        aLaunchID,
+					"receipt_id":       aReceiptID,
 					"owner_session_id": "sess-a-native",
 				},
 				ToAgentProfile:  "codex",
@@ -312,7 +323,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 			}
 			_ = json.Unmarshal(body, &parsed)
 			sp := parsed.StopProof
-			if !sp.WaitStopped || sp.LaunchID != aLaunchID || sp.ReceiptID == "" ||
+			if !sp.WaitStopped || sp.LaunchID != aLaunchID || sp.ReceiptID != aReceiptID || sp.ReceiptID == "" ||
 				sp.OwnerSessionID != "sess-a-native" || sp.ClaimID != claimID ||
 				sp.Generation != 1 || sp.RuntimeEpoch == nil || *sp.RuntimeEpoch != 0 {
 				w.WriteHeader(http.StatusConflict)
@@ -354,11 +365,12 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		case r.Method == http.MethodPut && (r.URL.Path == "/api/v2/switches/"+switchID+"/resumed" || r.URL.Path == "/api/v2/switches/"+switchIDCCC+"/resumed"):
 			var req struct {
 				RunID           string `json:"run_id"`
+				TurnID          string `json:"turn_id"`
 				NativeSessionID string `json:"native_session_id"`
 				Resumed         bool   `json:"resumed"`
 			}
 			_ = json.Unmarshal(body, &req)
-			if req.RunID != bRunIDCCC || !req.Resumed || req.NativeSessionID != "ccc-converted-session-1" {
+			if req.RunID != bRunIDCCC || req.TurnID == "" || req.TurnID != turnIDByRun[bRunIDCCC] || !req.Resumed || req.NativeSessionID != "ccc-converted-session-1" {
 				w.WriteHeader(http.StatusUnprocessableEntity)
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_fidelity"})
 				return
@@ -376,11 +388,9 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				OwnerRunID string `json:"owner_run_id"`
 			}
 			_ = json.Unmarshal(body, &relReq)
-			// P2-08: Bind diffBeforeRelease strictly per-run (diffUpdatedCount advanced for THIS run)!
-			prev := diffUpdatedAtRelease[relReq.OwnerRunID]
-			if diffUpdatedCount > prev {
+			// P2-08: Correlate diffBeforeRelease strictly per-run (map keyed by run_id, NOT a global counter)!
+			if diffCountByRun[relReq.OwnerRunID] > 0 {
 				diffBeforeReleaseMap[relReq.OwnerRunID] = true
-				diffUpdatedAtRelease[relReq.OwnerRunID] = diffUpdatedCount
 			}
 			normalReleases++
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -402,6 +412,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 			ownerSess := "sess-a-native"
 			if admitCount == 1 {
 				aLaunchID = req.LaunchID
+				aReceiptID = req.ReceiptID
 			} else if admitCount == 2 {
 				runIDOut = bRunID
 				ownerSess = seededSession
@@ -409,11 +420,13 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				runIDOut = bRunIDCCC
 				ownerSess = seededSession
 			}
+			activeWriterRunID = runIDOut
 			seedPayload := map[string]any{
 				"redaction_version":        0,
 				"seed_room_seq":            5,
 				"seeded_target_session_id": seededSession,
 				"switch_id":                switchID,
+				"markup_note":              "<script>&benign</script>",
 			}
 			canonicalSeedBytes, _ := json.Marshal(seedPayload)
 			seedSum := sha256.Sum256(canonicalSeedBytes)
@@ -433,6 +446,8 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				ClaimID:            claimID,
 				RuntimeEpoch:       0,
 				OwnerSessionID:     ownerSess,
+				LaunchID:           req.LaunchID,
+				ReceiptID:          req.ReceiptID,
 				RunToken:           "sym_run_b_token_123456",
 				SeedRoomSeq:        5,
 				SeedSHA256:         seedDigest,
@@ -457,12 +472,22 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": "stale_redaction_version"})
 				return
 			}
+			turnIDByRun[runIDFromPath] = stReq.TurnID
 			startTurnReceipt = stReq.SeedReceipt
 			startTurnCalled = true
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v2/tasks/"+taskID+"/diff":
+			var diffReq control.DiffProjectionRequest
+			if json.Unmarshal(body, &diffReq) != nil || !diffReq.Dirty || diffReq.Head == "" || !strings.Contains(diffReq.PatchPreview, "dirty-before-switch") {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_diff_projection"})
+				return
+			}
 			diffUpdatedCount++
+			if activeWriterRunID != "" {
+				diffCountByRun[activeWriterRunID]++
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 
 		case r.Method == http.MethodPost && (r.URL.Path == "/api/v2/runs/"+fromRunID+"/room-messages" || r.URL.Path == "/api/v2/runs/"+bRunID+"/room-messages" || r.URL.Path == "/api/v2/runs/"+bRunIDCCC+"/room-messages"):
@@ -605,7 +630,10 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	t.Cleanup(func() { _ = rtA.close() })
 	sinkA := newWorkroomTimelineSink(io.Discard)
 	// P2-08: Connect writer A through the REAL Phoenix WebSocket live relay client!
-	_, _, stopRelayA := startWorkroomLiveRelay(ctx, rtA, workroomID, sinkA)
+	_, _, stopRelayA, relayErr := startWorkroomLiveRelay(ctx, rtA, workroomID, sinkA)
+	if relayErr != nil {
+		t.Fatalf("startWorkroomLiveRelay for A: %v", relayErr)
+	}
 	t.Cleanup(stopRelayA)
 
 	mu.Lock()
@@ -613,9 +641,11 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	mu.Unlock()
 
 	launchA := newLaunchIncarnationID()
+	receiptA := newLaunchIncarnationID()
 	admittedA, err := rtA.client.AdmitWorkroomRequest(ctx, rtA.token, workroomID, control.AdmitRequest{
 		TargetAgentProfile: "codex",
 		LaunchID:           launchA,
+		ReceiptID:          receiptA,
 	})
 	if err != nil {
 		t.Fatalf("admit writer A: %v", err)
@@ -628,9 +658,44 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	// is exercised cleanly on writer A & B while running TestWorkroomHelperProcess!
 	codexWrapper := writeTestCodexWrapper(t, exe)
 
+	ctxA, cancelA := context.WithCancel(ctx)
 	aDone := make(chan error, 1)
+	var aJoined bool
+	var aJoinMu sync.Mutex
+	joinWriterA := func() error {
+		aJoinMu.Lock()
+		defer aJoinMu.Unlock()
+		if aJoined {
+			return nil
+		}
+		select {
+		case err := <-aDone:
+			aJoined = true
+			return err
+		case <-time.After(10 * time.Second):
+			cancelA()
+			_, _ = sinkA.DeliverCommand(context.Background(), workroom.Command{
+				ID: "0193ad20-0000-7000-8000-0000000000ff", RunID: fromRunID, CommandSeq: 99, Kind: "abort",
+			})
+			select {
+			case err := <-aDone:
+				aJoined = true
+				return fmt.Errorf("writer A timed out before joining: %w", err)
+			case <-time.After(3 * time.Second):
+				aJoined = true
+				return fmt.Errorf("writer A failed to exit after cleanup abort")
+			}
+		}
+	}
+	t.Cleanup(func() {
+		cancelA()
+		_, _ = sinkA.DeliverCommand(context.Background(), workroom.Command{
+			ID: "0193ad20-0000-7000-8000-0000000000ff", RunID: fromRunID, CommandSeq: 99, Kind: "abort",
+		})
+		_ = joinWriterA()
+	})
 	go func() {
-		_, err := executeAdmittedTurn(ctx, rtA, admittedA, srcRepo, "", "", launchA, []string{codexWrapper}, sinkA, io.Discard)
+		_, err := executeAdmittedTurn(ctxA, rtA, admittedA, srcRepo, "", "", launchA, []string{codexWrapper}, sinkA, io.Discard)
 		aDone <- err
 	}()
 
@@ -693,7 +758,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	mu.Unlock()
 
 	wsSendCmdCh <- abortFrame
-	if err := <-aDone; err != nil {
+	if err := joinWriterA(); err != nil {
 		stopRelayA()
 		t.Fatalf("admitted writer A turn exit: %v", err)
 	}
@@ -710,12 +775,13 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	stopRelayA()
 	rtA.close()
 	mu.Lock()
+	turnA := turnIDByRun[fromRunID]
 	if len(wsAcks) == 0 || wsAcks[0].Outcome != "applied" ||
 		wsAcks[0].RunID != fromRunID ||
 		wsAcks[0].CommandID != "0193ad20-0000-7000-8000-0000000000aa" ||
-		wsAcks[0].AppliedInTurn == "" {
+		turnA == "" || wsAcks[0].AppliedInTurn != turnA {
 		mu.Unlock()
-		t.Fatalf("expected correlated WS run:command_ack applied with run/command/turn correlation, got %+v", wsAcks)
+		t.Fatalf("expected correlated WS run:command_ack applied with applied_in_turn_id == %q, got %+v", turnA, wsAcks)
 	}
 	mu.Unlock()
 
@@ -879,52 +945,4 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	if err != nil || string(importedBytes) != "dirty-before-switch\n" {
 		t.Fatalf("destination app.txt = %q err=%v", string(importedBytes), err)
 	}
-}
-
-func writeTestCodexWrapper(t *testing.T, testExe string) string {
-	t.Helper()
-	dir := t.TempDir()
-	if os.PathSeparator == '\\' {
-		p := filepath.Join(dir, "codex.cmd")
-		script := "@echo off\r\n\"" + testExe + "\" -test.run=TestWorkroomHelperProcess\r\n"
-		if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
-			t.Fatalf("write codex wrapper cmd: %v", err)
-		}
-		return p
-	}
-	p := filepath.Join(dir, "codex")
-	script := "#!/bin/sh\nexec \"" + testExe + "\" -test.run=TestWorkroomHelperProcess\n"
-	if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
-		t.Fatalf("write codex wrapper sh: %v", err)
-	}
-	return p
-}
-
-func writeMockCCCBinary(t *testing.T, testExe string) string {
-	t.Helper()
-	dir := t.TempDir()
-	if os.PathSeparator == '\\' {
-		p := filepath.Join(dir, "mock-ccc.cmd")
-		script := "@echo off\r\nset SYMMETRY_TEST_HELPER_MODE=mock_ccc\r\n\"" + testExe + "\" -test.run=TestWorkroomHelperProcess -- %*\r\n"
-		if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
-			t.Fatalf("write mock ccc cmd: %v", err)
-		}
-		return p
-	}
-	p := filepath.Join(dir, "mock-ccc")
-	script := "#!/bin/sh\nSYMMETRY_TEST_HELPER_MODE=mock_ccc exec \"" + testExe + "\" -test.run=TestWorkroomHelperProcess -- \"$@\"\n"
-	if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
-		t.Fatalf("write mock ccc sh: %v", err)
-	}
-	return p
-}
-
-func filterNonEmptyEnv(env []string) []string {
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		if idx := strings.IndexByte(kv, '='); idx > 0 {
-			out = append(out, kv)
-		}
-	}
-	return out
 }

@@ -75,6 +75,7 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                turn_id: "turn-cheat",
                steer_mode: "native_mid_turn",
                seed_room_seq: 2,
+               redaction_version: admitted["redaction_version"],
                seed_receipt: %{
                  "run_id" => admitted["run_id"],
                  "turn_id" => "turn-cheat",
@@ -91,6 +92,7 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                turn_id: "turn-wrong-digest",
                steer_mode: "native_mid_turn",
                seed_room_seq: admitted["seed_room_seq"],
+               redaction_version: admitted["redaction_version"],
                seed_receipt: %{
                  "run_id" => admitted["run_id"],
                  "turn_id" => "turn-wrong-digest",
@@ -107,6 +109,7 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                turn_id: "turn-no-receipt",
                steer_mode: "native_mid_turn",
                seed_room_seq: admitted["seed_room_seq"],
+               redaction_version: admitted["redaction_version"],
                claim_id: admitted["claim_id"],
                generation: admitted["generation"]
              })
@@ -118,6 +121,7 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
         turn_id: "turn-a",
         steer_mode: "native_mid_turn",
         seed_room_seq: admitted["seed_room_seq"],
+        redaction_version: admitted["redaction_version"],
         seed_receipt: %{
           "run_id" => admitted["run_id"],
           "turn_id" => "turn-a",

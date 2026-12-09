@@ -72,7 +72,8 @@ defmodule SymmetryControlWeb.WorkroomController do
         |> Workrooms.admit_next(conn.assigns.credential, %{
           request_id: body["request_id"],
           target_agent_profile: body["target_agent_profile"],
-          launch_id: body["launch_id"]
+          launch_id: body["launch_id"],
+          receipt_id: body["receipt_id"]
         })
         |> then(&WorkroomError.respond(conn, &1))
 

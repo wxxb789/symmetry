@@ -463,6 +463,12 @@ func releaseWriter(
 		return nil, fmt.Errorf("%w: receipt belongs to session %s", state.ErrWorktreeLockOwner, receipt.OwnerSessionID)
 	}
 	if receipt.EvidencePending {
+		if recErr := reconcilePendingWorktreeEvidence(ctx, runtime, receipt); recErr != nil {
+			return nil, fmt.Errorf("%w: final worktree evidence capture still pending: %v", state.ErrWorktreeReleaseNotProven, recErr)
+		}
+		receipt.EvidencePending = false
+	}
+	if receipt.EvidencePending {
 		return nil, fmt.Errorf("%w: final worktree evidence capture still pending", state.ErrWorktreeReleaseNotProven)
 	}
 	if receipt.OSMechanism == "" {
@@ -560,9 +566,20 @@ func replayWorktreeReleases(ctx context.Context, runtime *daemonRuntime, stdout 
 }
 
 func replayWorktreeReleasesWithBudget(ctx context.Context, runtime *daemonRuntime, stdout io.Writer, remoteBudget time.Duration) (int, error) {
+	var failures []error
+	if pendingEvidence, evErr := runtime.store.PendingEvidenceWorktreeReleases(ctx); evErr != nil {
+		failures = append(failures, evErr)
+	} else {
+		for i := range pendingEvidence {
+			if rErr := reconcilePendingWorktreeEvidence(ctx, runtime, &pendingEvidence[i]); rErr != nil {
+				failures = append(failures, rErr)
+			}
+		}
+	}
+
 	pending, err := runtime.store.PendingWorktreeReleases(ctx)
 	if err != nil {
-		return 0, err
+		return 0, errors.Join(append(failures, err)...)
 	}
 
 	type eligibleReceipt struct {
@@ -570,7 +587,6 @@ func replayWorktreeReleasesWithBudget(ctx context.Context, runtime *daemonRuntim
 		purgeErr error
 	}
 	eligible := make([]eligibleReceipt, 0, len(pending))
-	var failures []error
 
 	// Pass 1: verify lock incarnation and purge ALL eligible stopped run-env
 	// directories locally before making any network calls.

@@ -303,12 +303,17 @@ defmodule SymmetryControl.Workrooms.Claims do
       non_empty(Support.attr(attrs, :launch_id)) ||
         "launch-" <> run.id
 
+    receipt_id =
+      non_empty(Support.attr(attrs, :receipt_id)) ||
+        "rcpt-" <> run.id
+
     %{
       "claim_id" => Support.attr(attrs, :claim_id, run.claim_id),
       "generation" => Support.attr(attrs, :generation, run.generation),
       "runtime_epoch" => Support.attr(attrs, :runtime_epoch, 0),
       "owner_session_id" => owner_session_id,
-      "launch_id" => launch_id
+      "launch_id" => launch_id,
+      "receipt_id" => receipt_id
     }
   end
 
@@ -328,6 +333,13 @@ defmodule SymmetryControl.Workrooms.Claims do
 
   defp fence_matches_owner?(owner_fence, attrs, run) do
     expected = fence(attrs, run)
+
+    expected =
+      if is_nil(Support.attr(attrs, :receipt_id)) and is_binary(owner_fence["receipt_id"]) do
+        Map.put(expected, "receipt_id", owner_fence["receipt_id"])
+      else
+        expected
+      end
 
     validate_fence!(owner_fence) == :ok and validate_fence!(expected) == :ok and
       CanonicalJson.sha256(owner_fence) == CanonicalJson.sha256(expected)

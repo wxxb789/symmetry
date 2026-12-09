@@ -10,6 +10,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.ChunkTracker
+  alias SymmetryControl.Workrooms.Support
 
   @endpoint SymmetryControlWeb.Endpoint
 
@@ -362,6 +364,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              Workrooms.start_turn(other_run.run_id, run_credential(other_run), %{
                turn_id: "unowned-turn",
                steer_mode: "unsupported",
+               redaction_version: 0,
                claim_id: other_run.claim_id,
                generation: 1
              })
@@ -481,6 +484,15 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
         generation: admitted["generation"]
       })
 
+    # P2-05: Active unsettled turn (before publish_reply/hold_stale_reply) MUST NOT satisfy record_switch_resumed!
+    assert {:error, :invalid_fidelity} =
+             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+               run_id: admitted["run_id"],
+               turn_id: "turn-b-resumed",
+               native_session_id: "seeded-claude-99",
+               resumed: true
+             })
+
     {:ok, _} =
       Workrooms.publish_reply(ctx.room_a, admitted["run_id"], b_cred, %{
         turn_id: "turn-b-resumed",
@@ -492,18 +504,21 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     assert {:ok, resumed_ack} =
              Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
                run_id: admitted["run_id"],
+               turn_id: "turn-b-resumed",
                native_session_id: "seeded-claude-99",
                resumed: true
              })
 
     assert resumed_ack["resumed"] == true
+    assert resumed_ack["turn_id"] == "turn-b-resumed"
     assert resumed_ack["fidelity"]["resumed"] == true
     assert resumed_ack["replayed"] == false
 
-    # P2-05: Repeat record_switch_resumed is idempotent (no duplicate event) and false cannot overwrite true!
+    # P2-05: Repeat record_switch_resumed is idempotent ONLY for exact matching payload (turn_id, session_id, resumed)!
     assert {:ok, %{"replayed" => true, "resumed" => true}} =
              Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
                run_id: admitted["run_id"],
+               turn_id: "turn-b-resumed",
                native_session_id: "seeded-claude-99",
                resumed: true
              })
@@ -511,6 +526,23 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     assert {:error, :idempotency_conflict} =
              Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
                run_id: admitted["run_id"],
+               turn_id: "turn-b-different",
+               native_session_id: "seeded-claude-99",
+               resumed: true
+             })
+
+    assert {:error, :idempotency_conflict} =
+             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+               run_id: admitted["run_id"],
+               turn_id: "turn-b-resumed",
+               native_session_id: "different-session",
+               resumed: true
+             })
+
+    assert {:error, :idempotency_conflict} =
+             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+               run_id: admitted["run_id"],
+               turn_id: "turn-b-resumed",
                native_session_id: "seeded-claude-99",
                resumed: false
              })
@@ -534,5 +566,98 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
                    fragment("?->'fidelity'->>'resumed' = 'true'", ev.payload)
              )
            )
+  end
+
+  test "R8 fixes: exact 6-field stop-proof receipt_id match, rolling_back reservation fence, and hold_stale_reply ChunkTracker barrier",
+       ctx do
+    run_a = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
+    claim(ctx.inst_a, ctx.wt_a, run_a)
+
+    {:ok, sw} =
+      Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
+        from_run_id: run_a.run_id,
+        to_agent_profile: "claude",
+        expected_driver_revision: 1
+      })
+
+    # P1-09: Non-empty but mismatched receipt_id MUST fail closed on FIRST stop-proof acceptance!
+    wrong_receipt_body = %{
+      "schema_version" => "symmetry.v2.switch_receipt",
+      "switch_id" => sw.switch_id,
+      "worktree_id" => ctx.wt_a,
+      "from_run_id" => run_a.run_id,
+      "stop_proof" => %{
+        "wait_stopped" => true,
+        "os_mechanism" => "windows_job_object",
+        "claim_id" => run_a.claim_id,
+        "generation" => 1,
+        "runtime_epoch" => 0,
+        "owner_session_id" => "session-" <> run_a.run_id,
+        "launch_id" => "launch-" <> run_a.run_id,
+        "receipt_id" => "rcpt-WRONG"
+      },
+      "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
+    }
+
+    assert {:error, :ownership_lost} =
+             SymmetryControl.Runs.record_stop_proof(sw.switch_id, wrong_receipt_body, instance_credential(ctx.inst_a))
+
+    # R3 New P1: reconcile_transfer transitions reserved -> rolling_back and keeps reservation fence active
+    # until rollback_completed: true transitions rolling_back -> aborted!
+    wt_r = worktree(ctx.inst_a)
+    task_r = task(ctx.project, ctx.alice, %{host_instance_id: ctx.inst_a.id, worktree_id: wt_r})
+    _room_r = workroom(ctx.project, %{task_id: task_r, max_agent_hops: 3})
+    oid = String.duplicate("c", 40)
+    sha = String.duplicate("d", 64)
+
+    {:ok, staged} =
+      Workrooms.stage_relay_candidate(task_r, instance_credential(ctx.inst_a), %{
+        candidate_oid: oid,
+        file_manifest_sha256: sha,
+        target_instance_id: ctx.inst_b.id
+      })
+
+    {:ok, _} =
+      Workrooms.consent_relay_transfer(staged["transfer_id"], user_credential(ctx.alice), %{
+        candidate_oid: oid,
+        file_manifest_sha256: sha,
+        target_instance_id: ctx.inst_b.id
+      })
+
+    {:ok, _} =
+      Workrooms.reserve_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+        target_worktree_id: ctx.wt_b
+      })
+
+    assert {:ok, %{"state" => "rolling_back"}} =
+             Workrooms.reconcile_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{})
+
+    # Both source and target worktrees MUST remain fenced while state == "rolling_back"!
+    assert Support.relay_reserved?(ctx.inst_a.id, wt_r)
+    assert Support.relay_reserved?(ctx.inst_b.id, ctx.wt_b)
+
+    assert {:ok, %{"state" => "aborted"}} =
+             Workrooms.reconcile_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+               rollback_completed: true
+             })
+
+    refute Support.relay_reserved?(ctx.inst_a.id, wt_r)
+    refute Support.relay_reserved?(ctx.inst_b.id, ctx.wt_b)
+
+    # P2-03: hold_stale_reply settles through ChunkTracker's ordered publication barrier!
+    r_hold = run(ctx.inst_b, ctx.bob, ctx.room_b, %{task_id: ctx.task_b})
+    claim(ctx.inst_b, ctx.wt_b, r_hold)
+    turn_hold = start_turn(r_hold)
+    stream_key = {ctx.room_b, r_hold.run_id, turn_hold.turn_id}
+    {:ok, _} = ChunkTracker.advance(stream_key, "prod-1", 1, self())
+    {:ok, _} = Workrooms.post_message(ctx.room_b, user_credential(ctx.bob), %{body: "bump", client_msg_id: "hb-1"})
+
+    {:ok, _held} =
+      Workrooms.hold_stale_reply(ctx.room_b, r_hold.run_id, run_credential(r_hold), %{
+        turn_id: turn_hold.turn_id,
+        body: "stale draft"
+      })
+
+    assert ChunkTracker.publish_chunk(ctx.room_b, stream_key, %{text: "late"}) == :settled
   end
 end

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,6 +33,8 @@ type testCommandAck struct {
 	Outcome       string `json:"outcome"`
 	AppliedInTurn string `json:"applied_in_turn_id"`
 }
+
+var testDroppedFirstCommandAck atomic.Bool
 
 // handleTestPhoenixWS upgrades an HTTP test request to a real RFC 6455 WebSocket speaking
 // Phoenix v2 serializer frames (`phx_join`, `run:command`, `run:command_ack`, `phx_reply`)
@@ -113,13 +116,73 @@ func handleTestPhoenixWS(
 				},
 			}})
 			writeCh <- reply
+			if testDroppedFirstCommandAck.Load() {
+				replayCmd, _ := json.Marshal([]any{
+					joinRef, nil, topic, "run:command", map[string]any{
+						"id":          "0193ad20-0000-7000-8000-0000000000aa",
+						"run_id":      "0193ad20-0000-7000-8000-000000000050",
+						"command_seq": 1,
+						"kind":        "abort",
+						"payload":     map[string]any{"reason": "agent_switch"},
+					},
+				})
+				writeCh <- replayCmd
+			}
 		case "run:command_ack":
 			var body testCommandAck
 			_ = json.Unmarshal(frame[4], &body)
+			if !isValidTestUUID(body.RunID) || !isValidTestUUID(body.CommandID) || body.CommandSeq <= 0 {
+				reply, _ := json.Marshal([]any{joinRef, ref, topic, "phx_reply", map[string]any{
+					"status":   "error",
+					"response": map[string]any{"error": "invalid_command_ack"},
+				}})
+				writeCh <- reply
+				continue
+			}
+			// P2-08: Drop the socket on the FIRST command ACK after delivery so the daemon's
+			// reconnect + `pull_commands` replay of the persisted command receipt is verified!
+			if testDroppedFirstCommandAck.CompareAndSwap(false, true) {
+				_ = conn.Close()
+				return
+			}
 			onAck(body)
 			reply, _ := json.Marshal([]any{joinRef, ref, topic, "phx_reply", map[string]any{
 				"status":   "ok",
 				"response": map[string]any{},
+			}})
+			writeCh <- reply
+		case "pull_commands":
+			var cmds []any
+			if testDroppedFirstCommandAck.Load() {
+				cmds = []any{
+					map[string]any{
+						"id":          "0193ad20-0000-7000-8000-0000000000aa",
+						"run_id":      "0193ad20-0000-7000-8000-000000000050",
+						"command_seq": 1,
+						"kind":        "abort",
+						"payload":     map[string]any{"reason": "agent_switch"},
+					},
+				}
+			}
+			reply, _ := json.Marshal([]any{joinRef, ref, topic, "phx_reply", map[string]any{
+				"status": "ok",
+				"response": map[string]any{
+					"commands": cmds,
+				},
+			}})
+			writeCh <- reply
+		case "pull_events":
+			reply, _ := json.Marshal([]any{joinRef, ref, topic, "phx_reply", map[string]any{
+				"status": "ok",
+				"response": map[string]any{
+					"schema_version":    "symmetry.v2.workroom_join",
+					"mode":              "delta",
+					"workroom_id":       workroomID,
+					"cut_seq":           5,
+					"redaction_version": 0,
+					"active_turns":      []any{},
+					"events":            []any{},
+				},
 			}})
 			writeCh <- reply
 		case "heartbeat":
@@ -219,6 +282,25 @@ func writeTestWSFrame(conn net.Conn, opcode byte, payload []byte) error {
 	return err
 }
 
+func isValidTestUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, c := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // P1-04, P1-01/P1-08, P1-11 & P2-03: Verify shadow-backed readonly snapshot isolation + argv policy,
 // real Control approval creation + UUID mapping, daemon-side mutating tool classification,
 // and live timeline sink chunk invalidation.
@@ -231,8 +313,15 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	}
 
 	// 1. P1-04: Shadow-backed immutable readonly snapshot isolation + argv policy enforcement!
+	_ = writeTestCodexWrapper(t, exe)
 	if err := enforceReadOnlyArgv([]string{"codex", "--dangerously-bypass-approvals-and-sandbox"}, repo); err == nil {
 		t.Fatal("expected write-capable flag to be rejected on readonly turn")
+	}
+	if err := enforceReadOnlyArgv([]string{"/custom/untrusted/codex", "--sandbox", "read-only"}, repo); err == nil {
+		t.Fatal("expected custom untrusted path with codex basename to be rejected on readonly turn")
+	}
+	if err := enforceReadOnlyArgv([]string{"pi", "--read-only"}, repo); err == nil {
+		t.Fatal("expected harness without documented OS read-only sandbox to be rejected on readonly turn")
 	}
 	if err := enforceReadOnlyArgv([]string{"codex", repo}, repo); err == nil {
 		t.Fatal("expected live checkout path in argv to be rejected on readonly turn")
@@ -341,16 +430,27 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	// 3. P1-03, P1-08 & P1-11: Real Control approval creation + UUID mapping + daemon-side mutating tool classification!
 	var approvedIDCh = make(chan string, 1)
 	approvalCreated := false
+	approvalPostCount := 0
 	approvalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+testRunID+"/approvals" {
 			var body control.ApprovalRequestBody
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			// P1-08 & P2-08: Enforce strict RFC 4122 UUID validation in HTTP test fixture!
+			if !isValidTestUUID(body.ApprovalID) || body.ApprovalID[14] != '4' {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_approval_id"})
+				return
+			}
+			approvalPostCount++
+			// P1-08: Simulate an ambiguous 502 error on the FIRST approval POST after Control
+			// already committed the prompt so the daemon's idempotent POST reconciliation is exercised!
+			if approvalPostCount == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
 			approvalCreated = true
 			// Echo back client-generated deterministic approval UUID (P1-08)!
 			id := body.ApprovalID
-			if id == "" {
-				id = "0193ad11-0000-7000-8000-000000009999"
-			}
 			select {
 			case approvedIDCh <- id:
 			default:
@@ -359,6 +459,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(control.ApprovalReceipt{
 				ApprovalID: id,
 				State:      "pending",
+				Replayed:   approvalPostCount > 1,
 			})
 			return
 		}
@@ -366,7 +467,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	}))
 	defer approvalServer.Close()
 	rt := newTestRuntime(t, approvalServer, "sym_inst_tok")
-	emptyBridge, err := newSupervisedTurnBridge(testRunID, "turn-unobserved", "room-1", "sym_run_tok", "codex", false, sink, rt, rt.boundary, nil)
+	emptyBridge, err := newSupervisedTurnBridge(testRunID, "turn-unobserved", "room-1", "sym_run_tok", "codex", false, false, sink, rt, rt.boundary, nil)
 	if err != nil {
 		t.Fatalf("newSupervisedTurnBridge: %v", err)
 	}
@@ -382,11 +483,13 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)
 	}
-	liveBridge, err := newSupervisedTurnBridge(testRunID, "turn-bridge", "room-1", "sym_run_tok", "codex", true, sink, rt, rt.boundary, inW)
+	liveBridge, err := newSupervisedTurnBridge(testRunID, "turn-bridge", "room-1", "sym_run_tok", "codex", true, true, sink, rt, rt.boundary, inW)
 	if err != nil {
 		t.Fatalf("newSupervisedTurnBridge live: %v", err)
 	}
 	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "native_prompt_bridge")
+	t.Setenv("SYMMETRY_RUN_ID", testRunID)
+	t.Setenv("SYMMETRY_TURN_ID", "turn-bridge")
 	bridgeTree, err := proc.StartTree(proc.Spec{
 		Path:   exe,
 		Args:   []string{"-test.run=TestWorkroomHelperProcess"},
@@ -468,4 +571,56 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 		t.Fatalf("expected ActiveTurns(nil) to prune silently settled chunks, got %v", got)
 	}
 	_ = agentswitch.ErrWorktreeBusy
+}
+
+func writeTestCodexWrapper(t *testing.T, testExe string) string {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "trusted-bin")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir trusted-bin: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if os.PathSeparator == '\\' {
+		p := filepath.Join(dir, "codex.cmd")
+		script := "@echo off\r\n\"" + testExe + "\" -test.run=TestWorkroomHelperProcess\r\n"
+		if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+			t.Fatalf("write codex wrapper cmd: %v", err)
+		}
+		return p
+	}
+	p := filepath.Join(dir, "codex")
+	script := "#!/bin/sh\nexec \"" + testExe + "\" -test.run=TestWorkroomHelperProcess\n"
+	if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+		t.Fatalf("write codex wrapper sh: %v", err)
+	}
+	return p
+}
+
+func writeMockCCCBinary(t *testing.T, testExe string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if os.PathSeparator == '\\' {
+		p := filepath.Join(dir, "mock-ccc.cmd")
+		script := "@echo off\r\nset SYMMETRY_TEST_HELPER_MODE=mock_ccc\r\n\"" + testExe + "\" -test.run=TestWorkroomHelperProcess -- %*\r\n"
+		if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+			t.Fatalf("write mock ccc cmd: %v", err)
+		}
+		return p
+	}
+	p := filepath.Join(dir, "mock-ccc")
+	script := "#!/bin/sh\nSYMMETRY_TEST_HELPER_MODE=mock_ccc exec \"" + testExe + "\" -test.run=TestWorkroomHelperProcess -- \"$@\"\n"
+	if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+		t.Fatalf("write mock ccc sh: %v", err)
+	}
+	return p
+}
+
+func filterNonEmptyEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if idx := strings.IndexByte(kv, '='); idx > 0 {
+			out = append(out, kv)
+		}
+	}
+	return out
 }

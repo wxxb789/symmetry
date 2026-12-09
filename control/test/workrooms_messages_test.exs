@@ -361,6 +361,7 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
         turn_id: "r1-turn",
         steer_mode: "unsupported",
         seed_room_seq: admitted_r1["seed_room_seq"],
+        redaction_version: admitted_r1["redaction_version"],
         seed_receipt: %{
           "run_id" => admitted_r1["run_id"],
           "turn_id" => "r1-turn",
@@ -401,6 +402,7 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
         turn_id: "r2-turn",
         steer_mode: "unsupported",
         seed_room_seq: admitted_r2["seed_room_seq"],
+        redaction_version: admitted_r2["redaction_version"],
         seed_receipt: %{
           "run_id" => admitted_r2["run_id"],
           "turn_id" => "r2-turn",

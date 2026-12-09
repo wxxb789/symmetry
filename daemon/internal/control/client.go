@@ -90,6 +90,7 @@ type AdmitRequest struct {
 	RequestID          string `json:"request_id,omitempty"`
 	TargetAgentProfile string `json:"target_agent_profile,omitempty"`
 	LaunchID           string `json:"launch_id,omitempty"`
+	ReceiptID          string `json:"receipt_id,omitempty"`
 }
 
 // AdmittedRun is Control's fenced admission receipt for one queued execution_request.
@@ -112,6 +113,7 @@ type AdmittedRun struct {
 	SeedSHA256         string         `json:"seed_sha256,omitempty"`
 	OwnerSessionID     string         `json:"owner_session_id,omitempty"`
 	LaunchID           string         `json:"launch_id,omitempty"`
+	ReceiptID          string         `json:"receipt_id,omitempty"`
 	RedactionVersion   int64          `json:"redaction_version,omitempty"`
 	ObservedRoomSeq    int64          `json:"observed_room_seq"`
 	EpochID            int64          `json:"epoch_id"`
@@ -652,12 +654,17 @@ func (c *Client) SubmitSwitchResumedBody(ctx context.Context, instanceToken, swi
 }
 
 // ReconcileRelayTransfer atomically resolves an ambiguous completion under Control's
-// transfer row lock: returns `"transferred"` if committed, or atomically transitions
-// `"reserved"` -> `"aborted"` so local rollback is safe (R3 New P1).
-func (c *Client) ReconcileRelayTransfer(ctx context.Context, instanceToken, transferID string) (*RelayReconcileReceipt, error) {
+// transfer row lock: returns `"transferred"` if committed, or transitions
+// `"reserved"` -> `"rolling_back"` (keeping Control's reservation fence active)
+// until `rollbackCompleted == true` transitions `"rolling_back"` -> `"aborted"` (R3 New P1).
+func (c *Client) ReconcileRelayTransfer(ctx context.Context, instanceToken, transferID string, rollbackCompleted ...bool) (*RelayReconcileReceipt, error) {
 	path := "/api/v2/relay-transfers/" + url.PathEscape(transferID) + "/reconcile"
+	body := []byte(`{}`)
+	if len(rollbackCompleted) > 0 && rollbackCompleted[0] {
+		body = []byte(`{"rollback_completed":true}`)
+	}
 	var receipt RelayReconcileReceipt
-	if err := c.doJSON(ctx, http.MethodPost, path, []byte(`{}`), "", &receipt, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken}); err != nil {
 		return nil, err
 	}
 	return &receipt, nil

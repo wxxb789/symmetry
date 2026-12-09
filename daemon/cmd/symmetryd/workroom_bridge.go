@@ -4,13 +4,17 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
@@ -82,8 +86,14 @@ type supervisedTurnBridge struct {
 	runToken           string
 	expectedAdapter    string
 	knownAdapter       bool
+	trustedProvider    bool
+	seedRoomSeq        int64
+	seedSHA256         string
 	turnReadyCh        chan struct{}
 	turnReadyOnce      sync.Once
+	seedConsumedCh     chan struct{}
+	seedConsumedOnce   sync.Once
+	seedConsumed       bool
 	seedDelivered      bool
 	sink               *workroomTimelineSink
 	rt                 *daemonRuntime
@@ -112,6 +122,7 @@ var knownMutatingTools = map[string]bool{
 func newSupervisedTurnBridge(
 	runID, turnID, workroomID, runToken, expectedAdapter string,
 	knownAdapter bool,
+	trustedProvider bool,
 	sink *workroomTimelineSink,
 	rt *daemonRuntime,
 	boundary *egress.Boundary,
@@ -132,7 +143,9 @@ func newSupervisedTurnBridge(
 		runToken:           runToken,
 		expectedAdapter:    strings.TrimSpace(expectedAdapter),
 		knownAdapter:       knownAdapter,
+		trustedProvider:    trustedProvider,
 		turnReadyCh:        make(chan struct{}),
+		seedConsumedCh:     make(chan struct{}),
 		sink:               sink,
 		rt:                 rt,
 		stdin:              stdin,
@@ -142,6 +155,39 @@ func newSupervisedTurnBridge(
 		approvalConfirmChs: map[string]chan error{},
 		steerConfirmChs:    map[string]chan error{},
 	}, nil
+}
+
+// BindExpectedSeed registers the authoritative `(seed_room_seq, seed_sha256)` expected on
+// adapter/child consumption acknowledgement before StartTurn (P1-03).
+func (b *supervisedTurnBridge) BindExpectedSeed(seedRoomSeq int64, seedSHA string) {
+	b.mu.Lock()
+	b.seedRoomSeq = seedRoomSeq
+	b.seedSHA256 = strings.TrimSpace(seedSHA)
+	b.mu.Unlock()
+}
+
+func (b *supervisedTurnBridge) markSeedConsumedLocked() {
+	b.seedConsumed = true
+	b.seedConsumedOnce.Do(func() {
+		close(b.seedConsumedCh)
+	})
+}
+
+// WaitSeedConsumed blocks until the launched adapter/child emits verified consumption
+// evidence for the exact `(run_id, turn_id, seed_sha256)` or exits/times out (P1-03).
+func (b *supervisedTurnBridge) WaitSeedConsumed(ctx context.Context, timeout time.Duration) error {
+	waitCtx := ctx
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		waitCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	select {
+	case <-b.seedConsumedCh:
+		return nil
+	case <-waitCtx.Done():
+		return fmt.Errorf("turn seed consumption unverified (child did not acknowledge canonical seed for run %s turn %s): %w", b.runID, b.turnID, waitCtx.Err())
+	}
 }
 
 // SignalTurnReady unblocks pending approval registrations once StartTurn has committed
@@ -156,6 +202,7 @@ func (b *supervisedTurnBridge) SignalTurnReady() {
 // stdin control pipe so native adapters receive the exact admitted cut over their input
 // stream (P1-03).
 func (b *supervisedTurnBridge) DeliverCanonicalSeed(seedRoomSeq int64, seedSHA string, canonicalBytes []byte) error {
+	b.BindExpectedSeed(seedRoomSeq, seedSHA)
 	err := b.writeControlFrame(map[string]any{
 		"symmetry_control": "seed",
 		"run_id":           b.runID,
@@ -214,11 +261,23 @@ func (b *supervisedTurnBridge) Drain(ctx context.Context, r io.Reader) error {
 
 func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line []byte) bool {
 	trimmed := bytes.TrimSpace(line)
-	if len(trimmed) < 2 || trimmed[0] != '{' || !bytes.Contains(trimmed, []byte(`"symmetry_event"`)) {
+	if len(trimmed) < 2 || trimmed[0] != '{' {
+		return false
+	}
+	if b.trustedProvider && !bytes.Contains(trimmed, []byte(`"symmetry_event"`)) {
+		if b.tryHandleProviderStreamEvent(trimmed) {
+			return true
+		}
+	}
+	if !bytes.Contains(trimmed, []byte(`"symmetry_event"`)) {
 		return false
 	}
 	var ev struct {
 		Kind              string         `json:"symmetry_event"`
+		RunID             string         `json:"run_id"`
+		TurnID            string         `json:"turn_id"`
+		SeedSHA256        string         `json:"seed_sha256"`
+		SeedRoomSeq       *int64         `json:"seed_room_seq"`
 		Adapter           string         `json:"adapter"`
 		NativeSessionID   string         `json:"native_session_id"`
 		Tool              string         `json:"tool"`
@@ -232,15 +291,36 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 	if err := json.Unmarshal(trimmed, &ev); err != nil || ev.Kind == "" {
 		return false
 	}
+	evRunID := strings.TrimSpace(ev.RunID)
+	evTurnID := strings.TrimSpace(ev.TurnID)
+	// P1-11: Reject any symmetry_event carrying a mismatched run_id or turn_id!
+	if (evRunID != "" && evRunID != b.runID) || (evTurnID != "" && evTurnID != b.turnID) {
+		return true
+	}
 	switch ev.Kind {
+	case "seed_ack":
+		b.mu.Lock()
+		shaMatch := b.seedSHA256 == "" || strings.EqualFold(strings.TrimSpace(ev.SeedSHA256), b.seedSHA256)
+		seqMatch := ev.SeedRoomSeq == nil || *ev.SeedRoomSeq == b.seedRoomSeq
+		if evRunID == b.runID && evTurnID == b.turnID && shaMatch && seqMatch {
+			b.markSeedConsumedLocked()
+		}
+		b.mu.Unlock()
+		return true
+
 	case "turn_stream_ready":
 		adapterName := strings.TrimSpace(ev.Adapter)
 		b.mu.Lock()
-		// P1-11: Only mark tool telemetry stream as verified when the daemon launched a
-		// KNOWN native harness adapter matching the declared adapter frame!
-		if b.knownAdapter && adapterName != "" && (b.expectedAdapter == "" || strings.EqualFold(adapterName, b.expectedAdapter)) {
+		// P1-11: Only mark tool telemetry stream as verified when driven by a trusted
+		// daemon-owned provider parser AND verified `(run_id, turn_id)` identity!
+		identityVerified := evRunID == b.runID && evTurnID == b.turnID
+		if b.trustedProvider && b.knownAdapter && identityVerified && adapterName != "" &&
+			(b.expectedAdapter == "" || strings.EqualFold(adapterName, b.expectedAdapter)) {
 			b.streamStarted = true
 			b.adapterIdentified = true
+		}
+		if identityVerified && (b.seedSHA256 == "" || strings.EqualFold(strings.TrimSpace(ev.SeedSHA256), b.seedSHA256)) {
+			b.markSeedConsumedLocked()
 		}
 		if s := strings.TrimSpace(ev.NativeSessionID); s != "" {
 			b.observedSessionID = s
@@ -251,7 +331,9 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 	case "turn_complete":
 		adapterName := strings.TrimSpace(ev.Adapter)
 		b.mu.Lock()
-		if b.knownAdapter && b.streamStarted && b.adapterIdentified && (adapterName == "" || b.expectedAdapter == "" || strings.EqualFold(adapterName, b.expectedAdapter)) {
+		identityVerified := evRunID == b.runID && evTurnID == b.turnID
+		if b.trustedProvider && b.knownAdapter && identityVerified && b.streamStarted && b.adapterIdentified &&
+			(adapterName == "" || b.expectedAdapter == "" || strings.EqualFold(adapterName, b.expectedAdapter)) {
 			b.streamCompleted = true
 		}
 		if s := strings.TrimSpace(ev.NativeSessionID); s != "" {
@@ -262,6 +344,11 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 
 	case "tool_use":
 		b.mu.Lock()
+		// P1-11: Ignore tool_use frames outside the verified (run_id, turn_id) start..end interval!
+		if !b.streamStarted || b.streamCompleted {
+			b.mu.Unlock()
+			return true
+		}
 		toolName := strings.TrimSpace(ev.Tool)
 		// P1-11: Classify mutating tools strictly daemon-side from knownMutatingTools!
 		// NEVER allow a child event's `mutating: false` to override a known mutating tool!
@@ -325,6 +412,82 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 	}
 }
 
+// tryHandleProviderStreamEvent parses native JSON event streams from trusted Goal 0012
+// provider CLIs (e.g. Codex `--json` `thread.started`/`turn.started`/`item.completed`/
+// `turn.completed`, Claude `--output-format stream-json` `system`/`assistant`/`result`)
+// directly in the daemon's own parser (P1-03, P1-11).
+func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool {
+	var raw map[string]any
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return false
+	}
+	evType, _ := raw["type"].(string)
+	if evType == "" {
+		return false
+	}
+	switch evType {
+	case "thread.started", "turn.started", "system":
+		b.mu.Lock()
+		if b.trustedProvider && b.knownAdapter {
+			b.streamStarted = true
+			b.adapterIdentified = true
+			b.markSeedConsumedLocked()
+		}
+		if tid, ok := raw["thread_id"].(string); ok && strings.TrimSpace(tid) != "" {
+			b.observedSessionID = strings.TrimSpace(tid)
+		} else if sid, ok := raw["session_id"].(string); ok && strings.TrimSpace(sid) != "" {
+			b.observedSessionID = strings.TrimSpace(sid)
+		}
+		b.mu.Unlock()
+		return true
+	case "item.started", "item.completed", "tool_use":
+		b.mu.Lock()
+		if b.streamStarted && !b.streamCompleted {
+			toolName := extractProviderToolName(raw)
+			if toolName != "" && knownMutatingTools[strings.ToLower(toolName)] {
+				if b.rt != nil {
+					if cleaned, err := b.rt.scrubText([]byte(toolName)); err == nil {
+						toolName = strings.TrimSpace(string(cleaned))
+					}
+				}
+				b.mutatingTools = append(b.mutatingTools, toolName)
+			}
+		}
+		b.mu.Unlock()
+		return true
+	case "turn.completed", "result":
+		b.mu.Lock()
+		if b.trustedProvider && b.knownAdapter && b.streamStarted && b.adapterIdentified {
+			b.streamCompleted = true
+		}
+		if sid, ok := raw["session_id"].(string); ok && strings.TrimSpace(sid) != "" {
+			b.observedSessionID = strings.TrimSpace(sid)
+		}
+		b.mu.Unlock()
+		return true
+	default:
+		return false
+	}
+}
+
+func extractProviderToolName(raw map[string]any) string {
+	if t, ok := raw["tool"].(string); ok && t != "" {
+		return strings.TrimSpace(t)
+	}
+	if name, ok := raw["name"].(string); ok && name != "" {
+		return strings.TrimSpace(name)
+	}
+	if item, ok := raw["item"].(map[string]any); ok {
+		if itType, _ := item["type"].(string); itType == "command_execution" || itType == "file_change" || itType == "patch_apply" {
+			return "bash"
+		}
+		if name, ok := item["name"].(string); ok && name != "" {
+			return strings.TrimSpace(name)
+		}
+	}
+	return ""
+}
+
 func (b *supervisedTurnBridge) registerAndBridgeApproval(
 	ctx context.Context,
 	controlApprovalID string,
@@ -372,6 +535,40 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 			ApprovalID: controlApprovalID,
 			Payload:    promptPayload,
 		})
+		// P1-08: On an ambiguous approval POST error (network timeout / EOF / 5xx where Control
+		// may have already committed the prompt and emitted `approval_state`), reconcile against
+		// Control by retrying the idempotent POST with the exact same `controlApprovalID` (or
+		// awaiting a live WS decision) before ever treating the prompt as rejected!
+		if reqErr != nil && isAmbiguousApprovalRequestErr(reqErr) {
+			for attempt := 0; attempt < 2 && reqErr != nil && isAmbiguousApprovalRequestErr(reqErr); attempt++ {
+				select {
+				case decision := <-decisionCh:
+					// Control already committed the prompt and the driver already resolved it over WS!
+					b.deliverApprovalDecisionToChild(ctx, controlApprovalID, nativeID, decision, ackCh, confirmCh)
+					return
+				case <-time.After(40 * time.Millisecond):
+				case <-ctx.Done():
+					b.sink.UnregisterPendingApproval(b.runID, controlApprovalID)
+					return
+				}
+				receipt, reqErr = b.rt.client.RequestApproval(ctx, b.runToken, b.runID, control.ApprovalRequestBody{
+					WorkroomID: b.workroomID,
+					TurnID:     b.turnID,
+					ApprovalID: controlApprovalID,
+					Payload:    promptPayload,
+				})
+			}
+			if reqErr != nil && isAmbiguousApprovalRequestErr(reqErr) {
+				// Give any in-flight WS decision a brief window before failing closed.
+				select {
+				case decision := <-decisionCh:
+					b.deliverApprovalDecisionToChild(ctx, controlApprovalID, nativeID, decision, ackCh, confirmCh)
+					return
+				case <-time.After(75 * time.Millisecond):
+				case <-ctx.Done():
+				}
+			}
+		}
 		if reqErr != nil {
 			b.sink.UnregisterPendingApproval(b.runID, controlApprovalID)
 			b.mu.Lock()
@@ -405,12 +602,31 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 	b.bridgeApprovalDecision(ctx, controlApprovalID, nativeID, decisionCh, ackCh, confirmCh)
 }
 
-func newDeterministicApprovalUUID() string {
-	raw := newLaunchIncarnationID()
-	if len(raw) < 32 {
-		raw = raw + strings.Repeat("0", 32-len(raw))
+func isAmbiguousApprovalRequestErr(err error) bool {
+	if err == nil {
+		return false
 	}
-	return raw[0:8] + "-" + raw[8:12] + "-4" + raw[13:16] + "-8" + raw[17:20] + "-" + raw[20:32]
+	var apiErr *control.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.Status >= http.StatusInternalServerError || apiErr.Status == http.StatusRequestTimeout || apiErr.Status == http.StatusTooManyRequests
+	}
+	return true
+}
+
+// newDeterministicApprovalUUID generates a genuine RFC 4122 v4 UUID (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`)
+// that passes `Ecto.UUID.cast` on Control (P1-08).
+func newDeterministicApprovalUUID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		now := uint64(time.Now().UTC().UnixNano())
+		for i := range 8 {
+			b[i] = byte(now >> (i * 8))
+		}
+	}
+	b[6] = (b[6] & 0x0f) | 0x40 // version 4
+	b[8] = (b[8] & 0x3f) | 0x80 // variant RFC 4122
+	hexStr := hex.EncodeToString(b[:])
+	return hexStr[0:8] + "-" + hexStr[8:12] + "-" + hexStr[12:16] + "-" + hexStr[16:20] + "-" + hexStr[20:32]
 }
 
 func (b *supervisedTurnBridge) bridgeApprovalDecision(
@@ -424,21 +640,33 @@ func (b *supervisedTurnBridge) bridgeApprovalDecision(
 	defer b.sink.UnregisterPendingApproval(b.runID, controlApprovalID)
 	select {
 	case decision := <-decisionCh:
-		if err := b.writeControlFrame(map[string]any{
-			"symmetry_control":    "approve_tool",
-			"approval_request_id": nativePromptID,
-			"control_approval_id": controlApprovalID,
-			"decision":            decision,
-		}); err != nil {
-			ackCh <- err
-			return
-		}
-		select {
-		case err := <-confirmCh:
-			ackCh <- err
-		case <-ctx.Done():
-			ackCh <- ctx.Err()
-		}
+		b.deliverApprovalDecisionToChild(ctx, controlApprovalID, nativePromptID, decision, ackCh, confirmCh)
+	case <-ctx.Done():
+		ackCh <- ctx.Err()
+	}
+}
+
+func (b *supervisedTurnBridge) deliverApprovalDecisionToChild(
+	ctx context.Context,
+	controlApprovalID string,
+	nativePromptID string,
+	decision string,
+	ackCh chan<- error,
+	confirmCh <-chan error,
+) {
+	defer b.sink.UnregisterPendingApproval(b.runID, controlApprovalID)
+	if err := b.writeControlFrame(map[string]any{
+		"symmetry_control":    "approve_tool",
+		"approval_request_id": nativePromptID,
+		"control_approval_id": controlApprovalID,
+		"decision":            decision,
+	}); err != nil {
+		ackCh <- err
+		return
+	}
+	select {
+	case err := <-confirmCh:
+		ackCh <- err
 	case <-ctx.Done():
 		ackCh <- ctx.Err()
 	}
@@ -519,7 +747,7 @@ func (b *supervisedTurnBridge) failPendingConfirmations(err error) {
 func (b *supervisedTurnBridge) ObservedToolEvidence() (*[]string, string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.knownAdapter || !b.adapterIdentified || !b.streamStarted || !b.streamCompleted {
+	if !b.trustedProvider || !b.knownAdapter || !b.adapterIdentified || !b.streamStarted || !b.streamCompleted {
 		return nil, "unknown"
 	}
 	out := append([]string{}, b.mutatingTools...)
@@ -530,7 +758,7 @@ func (b *supervisedTurnBridge) ObservedToolEvidence() (*[]string, string) {
 func (b *supervisedTurnBridge) ObservedNativeSessionID() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.knownAdapter || !b.adapterIdentified || !b.streamStarted || !b.streamCompleted {
+	if !b.trustedProvider || !b.knownAdapter || !b.adapterIdentified || !b.streamStarted || !b.streamCompleted {
 		return ""
 	}
 	return b.observedSessionID

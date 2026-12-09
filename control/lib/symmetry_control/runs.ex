@@ -89,8 +89,12 @@ defmodule SymmetryControl.Runs do
 
     case result do
       {:ok, {status, r, approval_events, room_id}} ->
-        if is_binary(room_id), do: ChunkTracker.clear_for_run(room_id, run_id)
-        Enum.each(approval_events, &EventLog.broadcast/1)
+        if is_binary(room_id) do
+          ChunkTracker.settle_run(room_id, run_id, approval_events)
+        else
+          Enum.each(approval_events, &EventLog.broadcast/1)
+        end
+
         {:ok, {status, r}}
 
       {:error, reason} ->
@@ -589,7 +593,9 @@ defmodule SymmetryControl.Runs do
       is_binary(owner_fence["launch_id"]) and owner_fence["launch_id"] != "" and
         proof["launch_id"] == owner_fence["launch_id"]
 
-    receipt_ok? = is_binary(proof["receipt_id"]) and proof["receipt_id"] != ""
+    receipt_ok? =
+      is_binary(owner_fence["receipt_id"]) and owner_fence["receipt_id"] != "" and
+        proof["receipt_id"] == owner_fence["receipt_id"]
 
     claim_ok? and gen_ok? and epoch_ok? and session_ok? and launch_ok? and receipt_ok?
   end

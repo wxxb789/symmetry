@@ -38,8 +38,7 @@ defmodule SymmetryControl.Workrooms.Steering do
       not is_nil(seed_receipt) and not valid_seed_receipt_shape?(seed_receipt) ->
         {:error, :invalid_seed_receipt}
 
-      not is_nil(requested_redaction_version) and
-          (not is_integer(requested_redaction_version) or requested_redaction_version < 0) ->
+      not is_integer(requested_redaction_version) or requested_redaction_version < 0 ->
         {:error, :stale_redaction_version}
 
       true ->
@@ -57,9 +56,13 @@ defmodule SymmetryControl.Workrooms.Steering do
           authorize_epoch!(lease, Support.attr(attrs, :runtime_epoch))
 
           # P1-06: Enforce authoritative Control redaction_version at StartTurn!
-          # If a quarantine committed between admission and StartTurn, fail closed
-          # with :stale_redaction_version instead of letting a stale cut start.
-          if not is_nil(requested_redaction_version) and requested_redaction_version != room.redaction_version do
+          # Require redaction_version bound to BOTH the admitted seed's redaction_version
+          # AND the room's current redaction_version so a quarantine after admission
+          # or a mismatched caller version fails closed with :stale_redaction_version!
+          admitted_rv = Map.get(run, :seed_redaction_version, 0)
+
+          if requested_redaction_version != room.redaction_version or
+               (run.state == "claimed" and requested_redaction_version != admitted_rv) do
             Repo.rollback(:stale_redaction_version)
           end
 
@@ -438,6 +441,10 @@ defmodule SymmetryControl.Workrooms.Steering do
           end
 
           if receipt_seq > run.seed_room_seq do
+            Repo.rollback(:seed_cut_mismatch)
+          end
+
+          if is_binary(run.seed_sha256) and run.seed_sha256 != "" and receipt_seq != run.seed_room_seq do
             Repo.rollback(:seed_cut_mismatch)
           end
 

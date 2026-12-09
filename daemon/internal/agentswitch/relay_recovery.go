@@ -20,13 +20,15 @@ type RelayRecoveryEntry struct {
 
 // RelayRecoveryJournal is persisted atomically BEFORE touching any destination file (R3 New P1).
 type RelayRecoveryJournal struct {
-	TransferID     string               `json:"transfer_id"`
-	DestDir        string               `json:"dest_dir"`
-	BackupDir      string               `json:"backup_dir"`
-	CandidateOID   string               `json:"candidate_oid"`
-	ManifestSHA256 string               `json:"manifest_sha256"`
-	Entries        []RelayRecoveryEntry `json:"entries"`
-	CreatedDirs    []string             `json:"created_dirs,omitempty"`
+	TransferID        string               `json:"transfer_id"`
+	DestDir           string               `json:"dest_dir"`
+	LocalWorktreeID   string               `json:"local_worktree_id,omitempty"`
+	ControlWorktreeID string               `json:"control_worktree_id,omitempty"`
+	BackupDir         string               `json:"backup_dir"`
+	CandidateOID      string               `json:"candidate_oid"`
+	ManifestSHA256    string               `json:"manifest_sha256"`
+	Entries           []RelayRecoveryEntry `json:"entries"`
+	CreatedDirs       []string             `json:"created_dirs,omitempty"`
 }
 
 func writeRelayRecoveryJournal(journalPath string, journal RelayRecoveryJournal) error {
@@ -112,17 +114,11 @@ func rollbackWithEntries(destRoot *os.Root, entries []RelayRecoveryEntry, create
 			if err := parentRoot.Remove(leaf); err != nil && !errors.Is(err, os.ErrNotExist) {
 				rbErrs = append(rbErrs, fmt.Errorf("rollback remove %q: %w", rec.RelPath, err))
 			}
-			// Clean up any leftover temp files for this leaf from a mid-promotion crash.
-			removeLeftoverTempFiles(parentRoot, leaf)
 			_ = parentRoot.Close()
 			continue
 		}
 		if err := copyStagedIntoRootAtomic(destRoot, rec.RelPath, rec.BackupPath, rec.Perm); err != nil {
 			rbErrs = append(rbErrs, fmt.Errorf("rollback restore %q: %w", rec.RelPath, err))
-		}
-		if parentRoot, leaf, pErr := openAnchoredParentNoFollow(destRoot, rec.RelPath, false); pErr == nil {
-			removeLeftoverTempFiles(parentRoot, leaf)
-			_ = parentRoot.Close()
 		}
 	}
 	// Remove newly created empty directories deepest-first.
@@ -133,23 +129,6 @@ func rollbackWithEntries(destRoot *os.Root, entries []RelayRecoveryEntry, create
 		}
 	}
 	return errors.Join(rbErrs...)
-}
-
-func removeLeftoverTempFiles(parentRoot *os.Root, leaf string) {
-	dir, err := parentRoot.Open(".")
-	if err != nil {
-		return
-	}
-	names, _ := dir.Readdirnames(-1)
-	_ = dir.Close()
-	prefix := leaf + ".symmetry-tmp-"
-	for _, name := range names {
-		if len(name) > len(prefix) && name[:len(prefix)] == prefix {
-			if info, stErr := parentRoot.Lstat(name); stErr == nil && info.Mode().IsRegular() {
-				_ = parentRoot.Remove(name)
-			}
-		}
-	}
 }
 
 func readAllFromFile(f *os.File) ([]byte, error) {

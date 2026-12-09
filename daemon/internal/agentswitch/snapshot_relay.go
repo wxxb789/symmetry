@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -277,6 +276,7 @@ func ImportCandidateBundleRecoverable(
 	ctx context.Context,
 	destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA string,
 	transferID, journalPath string,
+	worktreeIDs ...string,
 ) (RelayCandidate, func() error, func(), error) {
 	if strings.TrimSpace(destWorktreeDir) == "" || strings.TrimSpace(bundlePath) == "" {
 		return RelayCandidate{}, nil, nil, errors.New("destination worktree and bundle path are required")
@@ -361,6 +361,13 @@ func ImportCandidateBundleRecoverable(
 		return RelayCandidate{}, nil, nil, err
 	}
 	defer os.RemoveAll(stageDir)
+	var localWTID, controlWTID string
+	if len(worktreeIDs) > 0 {
+		localWTID = worktreeIDs[0]
+	}
+	if len(worktreeIDs) > 1 {
+		controlWTID = worktreeIDs[1]
+	}
 
 	type stagedFile struct {
 		relPath    string
@@ -517,13 +524,15 @@ func ImportCandidateBundleRecoverable(
 	}
 
 	if err := writeRelayRecoveryJournal(journalPath, RelayRecoveryJournal{
-		TransferID:     transferID,
-		DestDir:        destWorktreeDir,
-		BackupDir:      backupDir,
-		CandidateOID:   actualOID,
-		ManifestSHA256: expectedManifestSHA,
-		Entries:        backups,
-		CreatedDirs:    createdDirs,
+		TransferID:        transferID,
+		DestDir:           destWorktreeDir,
+		LocalWorktreeID:   localWTID,
+		ControlWorktreeID: controlWTID,
+		BackupDir:         backupDir,
+		CandidateOID:      actualOID,
+		ManifestSHA256:    expectedManifestSHA,
+		Entries:           backups,
+		CreatedDirs:       createdDirs,
 	}); err != nil {
 		_ = destRoot.Close()
 		_ = os.RemoveAll(backupDir)
@@ -707,8 +716,9 @@ func findExtraDestinationFiles(destWorktreeDir string, want map[string]struct{})
 
 // copyStagedIntoRootAtomic opens the anchored parent *os.Root component-by-component with
 // strict OS no-follow verification (O_NOFOLLOW|O_DIRECTORY + dev/ino on Linux; NtCreateFile
-// FILE_OPEN_REPARSE_POINT + handle identity on Windows), writes into a fresh O_EXCL temp
-// file directly inside that anchored parent handle, checks chmod, and renames atomically (R3 New P1).
+// FILE_OPEN_REPARSE_POINT + handle identity on Windows) and writes staged bytes from the
+// private staging directory directly into leaf with kernel O_NOFOLLOW / FILE_OPEN_REPARSE_POINT
+// (never creating any `.symmetry-tmp` file in user checkout paths!) (R3 New P1).
 func copyStagedIntoRootAtomic(root *os.Root, rel, stagedPath string, perm os.FileMode) error {
 	parentRoot, leaf, err := openAnchoredParentNoFollow(root, rel, true)
 	if err != nil {
@@ -719,55 +729,11 @@ func copyStagedIntoRootAtomic(root *os.Root, rel, stagedPath string, perm os.Fil
 	if info, err := parentRoot.Lstat(leaf); err == nil && (info.Mode()&os.ModeSymlink != 0 || info.IsDir()) {
 		return fmt.Errorf("refusing to overwrite symlink %q", rel)
 	}
-	src, err := os.Open(stagedPath)
+	raw, err := os.ReadFile(stagedPath)
 	if err != nil {
 		return err
 	}
-	defer src.Close()
-
-	// Use a unique O_EXCL temp name so we NEVER clobber or delete an existing user file
-	// named `<file>.symmetry-tmp` without backup!
-	var tmpLeaf string
-	var dst *os.File
-	for attempt := range 16 {
-		candidate := fmt.Sprintf("%s.symmetry-tmp-%d-%d", leaf, os.Getpid(), attempt)
-		f, openErr := parentRoot.OpenFile(candidate, os.O_CREATE|os.O_WRONLY|os.O_EXCL, perm)
-		if openErr == nil {
-			tmpLeaf = candidate
-			dst = f
-			break
-		}
-		if !errors.Is(openErr, os.ErrExist) {
-			return fmt.Errorf("create staged destination temp %q: %w", candidate, openErr)
-		}
-	}
-	if dst == nil {
-		return fmt.Errorf("exhausted unique temp names for destination %q", rel)
-	}
-	if _, err := io.Copy(dst, src); err != nil {
-		_ = dst.Close()
-		_ = parentRoot.Remove(tmpLeaf)
-		return err
-	}
-	if err := dst.Chmod(perm); err != nil {
-		_ = dst.Close()
-		_ = parentRoot.Remove(tmpLeaf)
-		return fmt.Errorf("chmod destination file %q: %w", rel, err)
-	}
-	if err := dst.Close(); err != nil {
-		_ = parentRoot.Remove(tmpLeaf)
-		return err
-	}
-
-	if info, err := parentRoot.Lstat(leaf); err == nil && (info.Mode()&os.ModeSymlink != 0 || info.IsDir()) {
-		_ = parentRoot.Remove(tmpLeaf)
-		return fmt.Errorf("refusing to overwrite symlink %q", rel)
-	}
-	if err := parentRoot.Rename(tmpLeaf, leaf); err != nil {
-		_ = parentRoot.Remove(tmpLeaf)
-		return fmt.Errorf("promote destination file %q: %w", rel, err)
-	}
-	return nil
+	return writeRegularFileNoFollow(parentRoot, leaf, raw, perm)
 }
 
 // readBackDestinationTreeNoFollow walks and hashes every resulting non-.git file strictly

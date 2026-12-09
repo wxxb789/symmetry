@@ -176,3 +176,56 @@ func readRegularFileNoFollow(parentRoot *os.Root, leaf string) ([]byte, os.FileM
 	}
 	return raw, perm, true, nil
 }
+
+// writeRegularFileNoFollow opens leaf directly relative to parentRoot's kernel directory
+// handle with FILE_OPEN_REPARSE_POINT + FILE_OVERWRITE_IF (never creating any `.symmetry-tmp`
+// file in user paths and rejecting symlinks/reparse points and directories) (R3 New P1).
+func writeRegularFileNoFollow(parentRoot *os.Root, leaf string, raw []byte, perm os.FileMode) error {
+	parentFile, parentHandle, err := winDirHandle(parentRoot)
+	if err != nil {
+		return err
+	}
+	defer parentFile.Close()
+	share := uint32(windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE)
+	if existing, openErr := ntOpenRelative(parentHandle, leaf, windows.FILE_READ_ATTRIBUTES|windows.FILE_WRITE_ATTRIBUTES|windows.SYNCHRONIZE, windows.FILE_ATTRIBUTE_NORMAL, share, windows.FILE_OPEN, windows.FILE_SYNCHRONOUS_IO_NONALERT); openErr == nil {
+		id, idErr := winFileID(existing)
+		if idErr == nil {
+			if id.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+				_ = windows.CloseHandle(existing)
+				return fmt.Errorf("refusing to overwrite symlink/reparse point %q", leaf)
+			}
+			if id.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
+				_ = windows.CloseHandle(existing)
+				return fmt.Errorf("refusing to overwrite directory %q", leaf)
+			}
+		}
+		_ = windows.CloseHandle(existing)
+	}
+	h, err := ntOpenRelative(
+		parentHandle, leaf,
+		windows.FILE_GENERIC_WRITE|windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
+		windows.FILE_ATTRIBUTE_NORMAL,
+		share,
+		windows.FILE_OVERWRITE_IF,
+		windows.FILE_NON_DIRECTORY_FILE|windows.FILE_SYNCHRONOUS_IO_NONALERT,
+	)
+	if err != nil {
+		return err
+	}
+	id, idErr := winFileID(h)
+	if idErr != nil {
+		_ = windows.CloseHandle(h)
+		return idErr
+	}
+	if id.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		_ = windows.CloseHandle(h)
+		return fmt.Errorf("refusing to overwrite symlink/reparse point %q", leaf)
+	}
+	f := os.NewFile(uintptr(h), leaf)
+	defer f.Close()
+	if _, err := f.Write(raw); err != nil {
+		return err
+	}
+	_ = f.Chmod(perm)
+	return f.Close()
+}

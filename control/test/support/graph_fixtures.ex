@@ -155,27 +155,38 @@ defmodule SymmetryControl.GraphFixtures do
       Repo.one(
         from(r in "runs",
           where: r.id == type(^run.run_id, :binary_id),
-          select: %{observed_room_seq: r.observed_room_seq, seed_room_seq: r.seed_room_seq, last_turn_id: r.last_turn_id}
+          select: %{
+            observed_room_seq: r.observed_room_seq,
+            seed_room_seq: r.seed_room_seq,
+            seed_redaction_version: r.seed_redaction_version,
+            last_turn_id: r.last_turn_id
+          }
+        )
+      )
+
+    room_row =
+      Repo.one(
+        from(w in "workrooms",
+          where: w.id == type(^run.workroom_id, :binary_id),
+          select: %{room_seq: w.room_seq, redaction_version: w.redaction_version}
         )
       )
 
     default_seed =
       if is_nil(run_row) or is_nil(run_row.last_turn_id) do
-        Repo.one(
-          from(w in "workrooms",
-            where: w.id == type(^run.workroom_id, :binary_id),
-            select: w.room_seq
-          )
-        ) || 0
+        (room_row && room_row.room_seq) || 0
       else
         max(run_row.observed_room_seq, run_row.seed_room_seq)
       end
+
+    default_rv = (room_row && room_row.redaction_version) || (run_row && run_row.seed_redaction_version) || 0
 
     {:ok, receipt} =
       Workrooms.start_turn(run.run_id, run_credential(run), %{
         turn_id: Map.get(attrs, :turn_id, "turn_#{System.unique_integer([:positive])}"),
         steer_mode: Map.get(attrs, :steer_mode, "native_mid_turn"),
         seed_room_seq: Map.get(attrs, :seed_room_seq, default_seed),
+        redaction_version: Map.get(attrs, :redaction_version, default_rv),
         runtime_epoch: 0,
         claim_id: run.claim_id,
         generation: 1
@@ -216,7 +227,8 @@ defmodule SymmetryControl.GraphFixtures do
         generation: 1,
         runtime_epoch: 0,
         owner_session_id: "session-" <> run.run_id,
-        launch_id: "launch-" <> run.run_id
+        launch_id: "launch-" <> run.run_id,
+        receipt_id: "rcpt-" <> run.run_id
       })
 
     receipt

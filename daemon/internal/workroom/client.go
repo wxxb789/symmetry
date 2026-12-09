@@ -527,6 +527,30 @@ func (c *Client) heartbeat(stop <-chan struct{}, socket Socket) {
 	}
 }
 
+// PullEventsNow pushes a synchronous `pull_events` frame over the live channel and
+// applies Control's authoritative repeatable-read response (`redaction_version`,
+// `cut_seq`, and any new events/tombstones) before returning (P1-06).
+func (c *Client) PullEventsNow(ctx context.Context) (int64, error) {
+	cursor, version := int64(0), int64(0)
+	if c.Relay != nil {
+		cursor, version = c.Relay.Cursor(), c.Relay.RedactionVersion()
+	}
+	resp, err := c.pushAndWait(ctx, "pull_events", map[string]any{
+		"after_seq":         cursor,
+		"redaction_version": version,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if c.Relay != nil {
+		if err := c.Relay.ApplyJoin(ctx, resp); err != nil {
+			return 0, err
+		}
+		return c.Relay.RedactionVersion(), nil
+	}
+	return version, nil
+}
+
 // AckCommand pushes a correlated durable command acknowledgement and waits for the server reply (P1-07).
 func (c *Client) AckCommand(ctx context.Context, command Command) error {
 	return c.AckCommandOutcome(ctx, command, "")

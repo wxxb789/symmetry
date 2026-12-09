@@ -10,6 +10,7 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
       add :advisory_progress_seq, :bigint, null: false, default: 0
       add :seed_room_seq, :bigint, null: false, default: 0
       add :seed_sha256, :string
+      add :seed_redaction_version, :bigint, null: false, default: 0
     end
 
     alter table(:run_commands) do
@@ -125,7 +126,7 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
 
     create constraint(:worktree_relay_transfers, :worktree_relay_transfers_state_check,
              check:
-               "state IN ('staged', 'consented', 'reserved', 'transferred', 'expired', 'aborted')"
+               "state IN ('staged', 'consented', 'reserved', 'rolling_back', 'transferred', 'expired', 'aborted')"
            )
 
     create table(:threads, primary_key: false) do
@@ -271,6 +272,7 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
     end
 
     alter table(:runs) do
+      remove :seed_redaction_version
       remove :seed_sha256
       remove :seed_room_seq
       remove :advisory_progress_seq

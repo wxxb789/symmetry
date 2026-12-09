@@ -23,3 +23,7 @@ func openChildDirNoFollow(_ *os.Root, segment string, _ bool) (*os.Root, error) 
 func readRegularFileNoFollow(_ *os.Root, leaf string) ([]byte, os.FileMode, bool, error) {
 	return nil, 0, false, fmt.Errorf("%w (file %q)", errNoFollowUnsupported, leaf)
 }
+
+func writeRegularFileNoFollow(_ *os.Root, leaf string, _ []byte, _ os.FileMode) error {
+	return fmt.Errorf("%w (file %q)", errNoFollowUnsupported, leaf)
+}

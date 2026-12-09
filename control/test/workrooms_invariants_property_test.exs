@@ -218,6 +218,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       Workrooms.start_turn(world.run1.run_id, run_credential(world.run1), %{
         turn_id: "turn-#{model.counter}",
         steer_mode: "native_mid_turn",
+        redaction_version: 0,
         runtime_epoch: 0,
         claim_id: world.run1.claim_id,
         generation: 1
@@ -336,6 +337,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
             turn_id: "rec-turn-#{model.counter}",
             steer_mode: "unsupported",
             seed_room_seq: admitted["seed_room_seq"],
+            redaction_version: admitted["redaction_version"],
             seed_receipt: %{
               "run_id" => admitted["run_id"],
               "turn_id" => "rec-turn-#{model.counter}",

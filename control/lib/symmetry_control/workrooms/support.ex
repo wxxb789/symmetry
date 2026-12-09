@@ -34,6 +34,7 @@ defmodule SymmetryControl.Workrooms.Support do
     :started_room_seq,
     :seed_room_seq,
     :seed_sha256,
+    :seed_redaction_version,
     :state,
     :last_turn_id,
     :harness_session_id
@@ -425,7 +426,7 @@ defmodule SymmetryControl.Workrooms.Support do
   @doc """
   Shared authority check for active snapshot relay reservations (R3 New P1).
 
-  Any `reserved` transfer on either source or target worktree blocks writer
+  Any `reserved` or `rolling_back` transfer on either source or target worktree blocks writer
   admission and writer claims until explicitly settled (`transferred` / `aborted`)
   — NOT merely until `expires_at`, so recovery/rollback stays fenced!
   """
@@ -437,7 +438,7 @@ defmodule SymmetryControl.Workrooms.Support do
     query =
       from(t in "worktree_relay_transfers",
         where:
-          t.state == "reserved" and
+          t.state in ["reserved", "rolling_back"] and
             ((t.source_instance_id == ^inst_bin and t.source_worktree_id == ^wt_bin) or
                (t.target_instance_id == ^inst_bin and t.verified_target_worktree_id == ^wt_bin))
       )

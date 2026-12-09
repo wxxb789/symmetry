@@ -91,6 +91,7 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		expectedEpoch = int64(v)
 	}
 	expectedLaunchID, _ := handoff.FromFence["launch_id"].(string)
+	expectedReceiptID, _ := handoff.FromFence["receipt_id"].(string)
 	nativeSourceSession := handoff.SourceSessionID
 	if nativeSourceSession == "" {
 		nativeSourceSession, _ = handoff.FromFence["owner_session_id"].(string)
@@ -116,8 +117,10 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	// receives real `TailTurns` and replacement writer B runs with live relay supervision!
 	sink := newWorkroomTimelineSink(stdout)
 	if effectiveWorkroomID != "" {
-		var stopRelay func()
-		_, _, stopRelay = startWorkroomLiveRelay(ctx, rt, effectiveWorkroomID, sink)
+		_, _, stopRelay, relayErr := startWorkroomLiveRelay(ctx, rt, effectiveWorkroomID, sink)
+		if relayErr != nil {
+			return relayErr
+		}
 		defer stopRelay()
 	}
 
@@ -133,11 +136,28 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		if release == nil || release.OSMechanism == "" || release.LaunchID == "" || release.ReceiptID == "" {
 			return agentswitch.ObservedStopInfo{}, agentswitch.ErrStopUnproven
 		}
+		// P1-01: If the prior writer's final GitStatus/Diff evidence capture was interrupted
+		// (`EvidencePending == true`), reconcile and capture both Git status/content digest
+		// AND Diff projection BEFORE submitting stop proof or completion!
+		if release.EvidencePending {
+			if release.WorktreePath == "" {
+				release.WorktreePath = identity.Toplevel
+			}
+			if release.TaskID == "" {
+				release.TaskID = handoff.TaskID
+			}
+			if recErr := reconcilePendingWorktreeEvidence(stopCtx, rt, release); recErr != nil {
+				return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: prior writer evidence capture pending: %v", agentswitch.ErrStopUnproven, recErr)
+			}
+		}
 		if release.ClaimID == "" || release.Generation <= 0 || release.OwnerSessionID == "" {
 			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: durable stop receipt missing complete fence or owner_session_id", agentswitch.ErrStopUnproven)
 		}
 		if expectedLaunchID != "" && release.LaunchID != expectedLaunchID {
 			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release launch_id %q != Control fence %q", agentswitch.ErrStopUnproven, release.LaunchID, expectedLaunchID)
+		}
+		if expectedReceiptID != "" && release.ReceiptID != expectedReceiptID {
+			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release receipt_id %q != Control fence %q", agentswitch.ErrStopUnproven, release.ReceiptID, expectedReceiptID)
 		}
 		if expectedClaimID != "" && release.ClaimID != expectedClaimID {
 			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release claim_id %q != Control fence %q", agentswitch.ErrStopUnproven, release.ClaimID, expectedClaimID)
@@ -331,10 +351,12 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	argv := flags.Args()
 	if len(argv) > 0 && effectiveWorkroomID != "" && ack.State == "completed" {
 		bLaunchID := newLaunchIncarnationID()
+		bReceiptID := newLaunchIncarnationID()
 		admitReq := control.AdmitRequest{
 			RequestID:          ack.WakeRequestID,
 			TargetAgentProfile: *targetKind,
 			LaunchID:           bLaunchID,
+			ReceiptID:          bReceiptID,
 		}
 		admitted, admitErr := rt.client.AdmitWorkroomRequest(ctx, rt.token, effectiveWorkroomID, admitReq)
 		if admitErr != nil {
@@ -348,18 +370,15 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		// P2-05: Only report `resumed: true` when B actually ran a real native converted
 		// session (NOT Constructed Context fallback, NOT on embedded process error!) with
 		// an adapter-observed native session ID matching the seeded target session, AND
-		// journal the resume PUT durably in SQLite outbox so transient failures replay!
-		if result.Fidelity.Converted && result.Fidelity.Installed && result.Fidelity.Loaded {
-			nativeResumed := turnErr == nil &&
-				turnOutcome.ProcessExitErr == nil &&
-				turnOutcome.ObservedSessionID != "" &&
-				(result.Fidelity.SeededTargetSession == "" || turnOutcome.ObservedSessionID == result.Fidelity.SeededTargetSession)
+		// omit / do NOT send `resumed: false` when native observation is merely unavailable!
+		if result.Fidelity.Converted && result.Fidelity.Installed && result.Fidelity.Loaded &&
+			turnErr == nil && turnOutcome.ProcessExitErr == nil && turnOutcome.ObservedSessionID != "" {
+			nativeResumed := result.Fidelity.SeededTargetSession == "" || turnOutcome.ObservedSessionID == result.Fidelity.SeededTargetSession
 			resumePayload := map[string]any{
-				"run_id":  admitted.RunID,
-				"resumed": nativeResumed,
-			}
-			if turnOutcome.ObservedSessionID != "" {
-				resumePayload["native_session_id"] = turnOutcome.ObservedSessionID
+				"run_id":            admitted.RunID,
+				"turn_id":           turnOutcome.TurnID,
+				"native_session_id": turnOutcome.ObservedSessionID,
+				"resumed":           nativeResumed,
 			}
 			rawResume, mErr := json.Marshal(resumePayload)
 			if mErr == nil {
@@ -570,7 +589,21 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 
 	// If a prior crash left a recovery journal AND grant is reserved/expired/aborted/transferred,
 	// allow re-entering the local fence to reconcile/recover cleanly!
-	if priorJournal != nil && (grant.State == "reserved" || grant.State == "expired" || grant.State == "aborted" || grant.State == "transferred") {
+	if priorJournal != nil && (grant.State == "reserved" || grant.State == "rolling_back" || grant.State == "expired" || grant.State == "aborted" || grant.State == "transferred") {
+		// R3 New P1: Bind crash recovery strictly to the exact destination checkout recorded
+		// in the recovery journal (never locking one checkout while restoring another!).
+		journalIdentity, jIdErr := worktreeid.Resolve(ctx, priorJournal.DestDir)
+		if jIdErr != nil {
+			return fmt.Errorf("resolve recovery journal destination worktree %q: %w", priorJournal.DestDir, jIdErr)
+		}
+		if journalIdentity.WorktreeID != identity.WorktreeID ||
+			(priorJournal.LocalWorktreeID != "" && priorJournal.LocalWorktreeID != identity.WorktreeID) {
+			return fmt.Errorf("recovery journal destination worktree %q (%s) != --path worktree %q (%s)", priorJournal.DestDir, journalIdentity.WorktreeID, identity.Toplevel, identity.WorktreeID)
+		}
+		if grant.VerifiedTargetWorktreeID != "" && priorJournal.ControlWorktreeID != "" && grant.VerifiedTargetWorktreeID != priorJournal.ControlWorktreeID {
+			return fmt.Errorf("recovery journal Control worktree %q != grant target worktree %q", priorJournal.ControlWorktreeID, grant.VerifiedTargetWorktreeID)
+		}
+
 		importFenceID := "relay-import:" + *transferID
 		osLock, lockErr := state.AcquireExclusiveOSLock(filepath.Dir(rt.store.Path()), "relay-import-locks", identity.WorktreeID)
 		if lockErr != nil {
@@ -584,7 +617,12 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 		if !claimed {
 			return agentswitch.ErrWorktreeBusy
 		}
-		defer func() { _ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, importFenceID) }()
+		releaseRecoveryLock := false
+		defer func() {
+			if releaseRecoveryLock {
+				_ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, importFenceID)
+			}
+		}()
 
 		rec, recErr := rt.client.ReconcileRelayTransfer(ctx, rt.token, *transferID)
 		if recErr != nil {
@@ -593,6 +631,7 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 		if rec.State == "transferred" {
 			_ = os.RemoveAll(priorJournal.BackupDir)
 			_ = os.Remove(journalPath)
+			releaseRecoveryLock = true
 			return writeJSON(stdout, map[string]any{
 				"recovered": true,
 				"transfer": control.RelayCompleteReceipt{
@@ -604,11 +643,25 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 			})
 		}
 		if rbErr := agentswitch.RollbackFromRecoveryJournal(priorJournal); rbErr != nil {
-			return fmt.Errorf("rollback interrupted relay import from journal %q (backup retained): %w", journalPath, rbErr)
+			// R3 New P1: Do NOT release the local SQLite fence or Control reservation if rollback fails!
+			return fmt.Errorf("rollback interrupted relay import from journal %q (backup & fences retained): %w", journalPath, rbErr)
+		}
+		finalRec, finalErr := rt.client.ReconcileRelayTransfer(ctx, rt.token, *transferID, true)
+		if finalErr != nil || finalRec == nil || finalRec.State != "aborted" {
+			return fmt.Errorf("finalize aborted relay transfer %s after rollback (fences retained): %v", *transferID, finalErr)
 		}
 		_ = os.RemoveAll(priorJournal.BackupDir)
 		_ = os.Remove(journalPath)
-		return fmt.Errorf("interrupted relay transfer %s reconciled to %s and destination cleanly restored", *transferID, rec.State)
+		releaseRecoveryLock = true
+		return fmt.Errorf("interrupted relay transfer %s reconciled to %s and destination cleanly restored", *transferID, finalRec.State)
+	}
+
+	// R3 New P1: If a prior crash or pre-journal failure left the transfer in `reserved`,
+	// `rolling_back`, or `expired` with NO local recovery journal (zero destination files were
+	// mutated), reconcile/abort the Control reservation so both worktrees are never left pinned!
+	if priorJournal == nil && (grant.State == "rolling_back" || (grant.State == "expired" && grant.VerifiedTargetWorktreeID != "")) {
+		_, _ = rt.client.ReconcileRelayTransfer(ctx, rt.token, *transferID, true)
+		return fmt.Errorf("relay transfer %s was interrupted before destination mutation and has been aborted (state=%s)", *transferID, grant.State)
 	}
 
 	// Normal (non-recovery) path requires active committed consent or same-transfer reservation within expiry.
@@ -617,6 +670,9 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 	}
 	if grant.ExpiresAt != "" {
 		if exp, pErr := time.Parse(time.RFC3339Nano, grant.ExpiresAt); pErr == nil && time.Now().UTC().After(exp) {
+			if grant.State == "reserved" {
+				_, _ = rt.client.ReconcileRelayTransfer(ctx, rt.token, *transferID, true)
+			}
 			return fmt.Errorf("relay transfer %s consent expired at %s", *transferID, grant.ExpiresAt)
 		}
 	}
@@ -683,23 +739,42 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 	if !claimed {
 		return agentswitch.ErrWorktreeBusy
 	}
-	defer func() { _ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, importFenceID) }()
+	releaseImportLock := false
+	defer func() {
+		if releaseImportLock {
+			_ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, importFenceID)
+		}
+	}()
 
 	// 4. R3 New P1: Pre-commit Control reservation (validating source binding, expiry, consent,
 	// and BOTH claim rows) BEFORE mutating a single destination file!
 	if grant.State == "reserved" && grant.VerifiedTargetWorktreeID != "" && grant.VerifiedTargetWorktreeID != resolvedControlWorktreeID {
+		releaseImportLock = true
 		return fmt.Errorf("relay transfer %s is reserved for worktree %q != %q", *transferID, grant.VerifiedTargetWorktreeID, resolvedControlWorktreeID)
 	}
 	if _, err := rt.client.ReserveRelayTransfer(ctx, rt.token, *transferID, control.RelayReserveRequest{
 		TargetWorktreeID: resolvedControlWorktreeID,
 	}); err != nil {
+		releaseImportLock = true
 		return fmt.Errorf("reserve relay transfer on Control before destination mutation: %w", err)
 	}
 
 	imported, rollbackDest, cleanupBackup, err := agentswitch.ImportCandidateBundleRecoverable(
 		ctx, identity.Toplevel, *bundlePath, grant.CandidateOID, grant.FileManifestSHA256, *transferID, journalPath,
+		identity.WorktreeID, resolvedControlWorktreeID,
 	)
 	if err != nil {
+		// R3 New P1: If import failed before journaling (or after a clean internal rollback
+		// that removed journalPath), abort Control's reservation and release the local fence
+		// so neither worktree is left pinned! If rollback failed (journalPath still exists on disk),
+		// keep BOTH Control's reservation fence (`rolling_back`) and the local SQLite fence!
+		if _, statErr := os.Stat(journalPath); errors.Is(statErr, os.ErrNotExist) {
+			if _, recErr := rt.client.ReconcileRelayTransfer(ctx, rt.token, *transferID, true); recErr == nil {
+				releaseImportLock = true
+			}
+		} else {
+			_, _ = rt.client.ReconcileRelayTransfer(ctx, rt.token, *transferID, false)
+		}
 		return err
 	}
 
@@ -712,11 +787,12 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 		// R3 New P1: On ambiguous completion failure, call Control's serialized atomic
 		// `POST /api/v2/relay-transfers/:transfer_id/reconcile` (under transfer row lock!)
 		// so Control atomically decides EITHER "already transferred" (keep promoted checkout!)
-		// OR "atomically transitioned reserved -> aborted" (NOW safe to roll back locally!).
+		// OR "rolling_back" (keep Control's reservation fence active UNTIL local rollback succeeds!).
 		rec, recErr := rt.client.ReconcileRelayTransfer(ctx, rt.token, *transferID)
 		if recErr == nil && rec != nil && rec.State == "transferred" &&
 			(rec.VerifiedTargetWorktreeID == "" || rec.VerifiedTargetWorktreeID == resolvedControlWorktreeID) {
 			cleanupBackup()
+			releaseImportLock = true
 			return writeJSON(stdout, map[string]any{
 				"imported": imported,
 				"transfer": control.RelayCompleteReceipt{
@@ -727,18 +803,23 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 				},
 			})
 		}
-		if recErr != nil || rec == nil || rec.State != "aborted" {
-			// Control did NOT atomically confirm abort: retain backup + journal for recovery!
+		if recErr != nil || rec == nil || (rec.State != "rolling_back" && rec.State != "aborted") {
+			// Control did NOT atomically confirm rolling_back/aborted: retain backup + journal + local fence!
 			return fmt.Errorf("complete relay transfer outcome ambiguous (%w); reconcile failed (%v); backup & journal retained at %q", err, recErr, journalPath)
 		}
 		if rbErr := rollbackDest(); rbErr != nil {
-			// R3 New P1: Do NOT delete backup or recovery journal if rollback fails!
-			return fmt.Errorf("complete relay transfer rejected (%w) and destination rollback failed (%v); recovery journal retained at %q", err, rbErr, journalPath)
+			// R3 New P1: Do NOT delete backup, recovery journal, local SQLite fence, or Control reservation if rollback fails!
+			return fmt.Errorf("complete relay transfer rejected (%w) and destination rollback failed (%v); recovery journal & fences retained at %q", err, rbErr, journalPath)
+		}
+		if finalRec, finalErr := rt.client.ReconcileRelayTransfer(ctx, rt.token, *transferID, true); finalErr != nil || finalRec == nil || finalRec.State != "aborted" {
+			return fmt.Errorf("complete relay transfer rolled back locally after (%w) but Control abort confirmation failed (%v); fences retained", err, finalErr)
 		}
 		cleanupBackup()
+		releaseImportLock = true
 		return fmt.Errorf("complete relay transfer aborted by Control reconcile (destination cleanly restored): %w", err)
 	}
 	cleanupBackup()
+	releaseImportLock = true
 	return writeJSON(stdout, map[string]any{
 		"imported": imported,
 		"transfer": receipt,

@@ -488,8 +488,10 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   def reconcile_transfer(
         transfer_id,
         %Credential{kind: :instance_token, instance_id: target_instance_id} = credential,
-        _attrs
+        attrs
       ) do
+    rollback_completed? = Support.attr(attrs, :rollback_completed) == true
+
     Repo.transaction(fn ->
       transfer_peek = fetch_transfer!(transfer_id)
       {task, _room} = Support.lock_task_and_room_by_task!(transfer_peek.task_id)
@@ -517,7 +519,22 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             "candidate_oid" => transfer.candidate_oid
           }
 
-        transfer.state in ["reserved", "consented", "staged", "expired"] ->
+        transfer.state in ["reserved", "rolling_back"] and not rollback_completed? ->
+          if transfer.state != "rolling_back" do
+            Repo.update_all(
+              from(t in "worktree_relay_transfers", where: t.id == type(^transfer.id, :binary_id)),
+              set: [state: "rolling_back", updated_at: now]
+            )
+          end
+
+          %{
+            "transfer_id" => transfer.id,
+            "state" => "rolling_back",
+            "verified_target_worktree_id" => transfer.verified_target_worktree_id,
+            "candidate_oid" => transfer.candidate_oid
+          }
+
+        transfer.state in ["reserved", "rolling_back", "consented", "staged", "expired"] ->
           Repo.update_all(
             from(t in "worktree_relay_transfers", where: t.id == type(^transfer.id, :binary_id)),
             set: [state: "aborted", updated_at: now]
