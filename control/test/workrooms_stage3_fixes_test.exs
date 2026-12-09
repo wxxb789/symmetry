@@ -491,6 +491,23 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
         steer_mode: "unsupported",
         seed_room_seq: admitted["seed_room_seq"],
         redaction_version: admitted["redaction_version"],
+        dispatch_only: true,
+        seed_receipt: %{
+          "run_id" => admitted["run_id"],
+          "turn_id" => "turn-b-resumed",
+          "seed_room_seq" => admitted["seed_room_seq"],
+          "seed_sha256" => admitted["seed_sha256"]
+        },
+        claim_id: admitted["claim_id"],
+        generation: admitted["generation"]
+      })
+
+    {:ok, _} =
+      Workrooms.start_turn(admitted["run_id"], b_cred, %{
+        turn_id: "turn-b-resumed",
+        steer_mode: "unsupported",
+        seed_room_seq: admitted["seed_room_seq"],
+        redaction_version: admitted["redaction_version"],
         seed_receipt: %{
           "run_id" => admitted["run_id"],
           "turn_id" => "turn-b-resumed",
@@ -719,10 +736,14 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              })
 
     # Stale prior writer A with full incarnation fields MUST be rejected with :ownership_lost!
+    local_wt_a =
+      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.local_worktree_id))
+
     assert {:error, :ownership_lost} =
              Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_a.run_id,
                "worktree_id" => ctx.wt_a,
+               "local_worktree_id" => local_wt_a,
                "launch_id" => "launch-" <> run_diff_a.run_id,
                "receipt_id" => "rcpt-" <> run_diff_a.run_id,
                "branch" => "main",
@@ -731,8 +752,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
                "changed_paths" => 1
              })
 
-    # Exact matching writer B claim incarnation (worktree_id, launch_id, receipt_id) succeeds!
-    assert {:ok, _} =
+    # P1-01: UUID-only PUT without physical local_worktree_id MUST be rejected!
+    assert {:error, :invalid_diff_projection} =
              Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_b.run_id,
                "worktree_id" => ctx.wt_a,
@@ -743,6 +764,40 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
                "dirty" => true,
                "changed_paths" => 1
              })
+
+    # Exact matching writer B claim incarnation (worktree_id, local_worktree_id, launch_id, receipt_id) succeeds!
+    assert {:ok, _} =
+             Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+               "run_id" => run_diff_b.run_id,
+               "worktree_id" => ctx.wt_a,
+               "local_worktree_id" => local_wt_a,
+               "launch_id" => "launch-" <> run_diff_b.run_id,
+               "receipt_id" => "rcpt-" <> run_diff_b.run_id,
+               "branch" => "main",
+               "head" => String.duplicate("b", 40),
+               "dirty" => true,
+               "changed_paths" => 1
+             })
+
+    # P1-01: A worktree row with null/unregistered local_worktree_id MUST NEVER fall back to UUID-only!
+    Repo.update_all(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id)), set: [local_worktree_id: nil])
+
+    assert {:error, :ownership_lost} =
+             Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+               "run_id" => run_diff_b.run_id,
+               "worktree_id" => ctx.wt_a,
+               "local_worktree_id" => local_wt_a,
+               "launch_id" => "launch-" <> run_diff_b.run_id,
+               "receipt_id" => "rcpt-" <> run_diff_b.run_id,
+               "branch" => "main",
+               "head" => String.duplicate("b", 40),
+               "dirty" => true,
+               "changed_paths" => 1
+             })
+
+    Repo.update_all(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id)),
+      set: [local_worktree_id: local_wt_a]
+    )
 
     # P1-01: Missing run_id, mismatched launch/receipt incarnation, and unclaimed worktree MUST all be rejected!
     assert {:error, :invalid_diff_projection} =
@@ -757,6 +812,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_b.run_id,
                "worktree_id" => ctx.wt_a,
+               "local_worktree_id" => local_wt_a,
                "launch_id" => "launch-WRONG",
                "receipt_id" => "rcpt-" <> run_diff_b.run_id,
                "branch" => "main",
@@ -771,6 +827,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_b.run_id,
                "worktree_id" => ctx.wt_a,
+               "local_worktree_id" => local_wt_a,
                "launch_id" => "launch-" <> run_diff_b.run_id,
                "receipt_id" => "rcpt-" <> run_diff_b.run_id,
                "branch" => "main",

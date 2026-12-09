@@ -647,7 +647,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 		`{"type":"system","subtype":"init","session_id":"claude-sess-1"}`+"\n"+
 			`{"type":"assistant","session_id":"claude-sess-WRONG","message":{"content":[{"type":"tool_use","name":"rm"}]}}`+"\n"+
 			`{"type":"assistant","session_id":"claude-sess-1","message":{"content":[{"type":"text","text":"NO_REPLY"},{"type":"tool_use","name":"Edit"},{"type":"tool_use","name":"Bash"}]}}`+"\n"+
-			`{"type":"result","session_id":"claude-sess-1","result":"NO_REPLY"}`+"\n",
+			`{"type":"result","subtype":"success","is_error":false,"session_id":"claude-sess-1","result":"NO_REPLY"}`+"\n",
 	))
 	if err := claudeB.WaitSeedConsumed(ctx, 50*time.Millisecond); err != nil {
 		t.Fatalf("expected real claude system/init on native route to consume seed: %v", err)

@@ -216,11 +216,127 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
                claim_id: adm_q2["claim_id"],
                generation: adm_q2["generation"]
              })
+
+    # Leg 3 (P1-06): Final StartTurn without a committed dispatch marker MUST fail closed
+    # (`:dispatch_required`), and a different turn_id MUST NOT activate or clear the first
+    # turn's dispatch marker (`:turn_mismatch`)!
+    wt_q3 = worktree(ctx.inst_a)
+    task_q3 = task(ctx.project, ctx.alice, %{host_instance_id: ctx.inst_a.id, worktree_id: wt_q3})
+    room_q3 = workroom(ctx.project, %{task_id: task_q3, max_agent_hops: 3})
+
+    {:ok, _} =
+      Workrooms.post_message(room_q3, user_credential(ctx.alice), %{
+        body: "@codex verify turn dispatch binding",
+        client_msg_id: "r12-q3"
+      })
+
+    {:ok, adm_q3} = Workrooms.admit_next(room_q3, instance_credential(ctx.inst_a))
+
+    q3_cred = %Credential{
+      kind: :run_token,
+      id: adm_q3["run_id"],
+      instance_id: ctx.inst_a.id,
+      user_id: ctx.alice.id,
+      raw_token: adm_q3["run_token"]
+    }
+
+    # Final StartTurn with NO prior dispatch_only commit -> :dispatch_required
+    assert {:error, :dispatch_required} =
+             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+               turn_id: "turn-q3-first",
+               steer_mode: "unsupported",
+               seed_room_seq: adm_q3["seed_room_seq"],
+               seed_receipt: %{
+                 "run_id" => adm_q3["run_id"],
+                 "turn_id" => "turn-q3-first",
+                 "seed_room_seq" => adm_q3["seed_room_seq"],
+                 "seed_sha256" => adm_q3["seed_sha256"]
+               },
+               redaction_version: adm_q3["redaction_version"],
+               claim_id: adm_q3["claim_id"],
+               generation: adm_q3["generation"]
+             })
+
+    # Commit dispatch_only for turn-q3-first
+    assert {:ok, %{authorized: true, turn_id: "turn-q3-first"}} =
+             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+               turn_id: "turn-q3-first",
+               steer_mode: "unsupported",
+               seed_room_seq: adm_q3["seed_room_seq"],
+               seed_receipt: %{
+                 "run_id" => adm_q3["run_id"],
+                 "turn_id" => "turn-q3-first",
+                 "seed_room_seq" => adm_q3["seed_room_seq"],
+                 "seed_sha256" => adm_q3["seed_sha256"]
+               },
+               redaction_version: adm_q3["redaction_version"],
+               dispatch_only: true,
+               claim_id: adm_q3["claim_id"],
+               generation: adm_q3["generation"]
+             })
+
+    # A different turn_id on the same run/version MUST NOT activate or clear turn-q3-first's dispatch marker!
+    assert {:error, :turn_mismatch} =
+             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+               turn_id: "turn-q3-impostor",
+               steer_mode: "unsupported",
+               seed_room_seq: adm_q3["seed_room_seq"],
+               seed_receipt: %{
+                 "run_id" => adm_q3["run_id"],
+                 "turn_id" => "turn-q3-impostor",
+                 "seed_room_seq" => adm_q3["seed_room_seq"],
+                 "seed_sha256" => adm_q3["seed_sha256"]
+               },
+               redaction_version: adm_q3["redaction_version"],
+               claim_id: adm_q3["claim_id"],
+               generation: adm_q3["generation"]
+             })
+
+    # First turn's dispatch marker MUST remain intact and final StartTurn for turn-q3-first succeeds!
+    assert Repo.one(
+             from(r in "runs",
+               where: r.id == type(^adm_q3["run_id"], :binary_id),
+               select: r.dispatched_turn_id
+             )
+           ) == "turn-q3-first"
+
+    assert {:ok, %{replayed: false, turn_id: "turn-q3-first"}} =
+             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+               turn_id: "turn-q3-first",
+               steer_mode: "unsupported",
+               seed_room_seq: adm_q3["seed_room_seq"],
+               seed_receipt: %{
+                 "run_id" => adm_q3["run_id"],
+                 "turn_id" => "turn-q3-first",
+                 "seed_room_seq" => adm_q3["seed_room_seq"],
+                 "seed_sha256" => adm_q3["seed_sha256"]
+               },
+               redaction_version: adm_q3["redaction_version"],
+               claim_id: adm_q3["claim_id"],
+               generation: adm_q3["generation"]
+             })
   end
 
   test "P2-05 & P1-R10-01: silent NO_REPLY, held_draft, and invalid session IDs", ctx do
     # 1. Silent NO_REPLY persists observed_native_session_id on runs for record_switch_resumed.
     {sw_s, adm_s, s_cred, room_s} = setup_switch_wake(ctx, "silent-claude-77")
+
+    {:ok, _} =
+      Workrooms.start_turn(adm_s["run_id"], s_cred, %{
+        turn_id: "turn-silent-b",
+        steer_mode: "unsupported",
+        seed_room_seq: adm_s["seed_room_seq"],
+        redaction_version: adm_s["redaction_version"],
+        dispatch_only: true,
+        seed_receipt: %{
+          "run_id" => adm_s["run_id"],
+          "turn_id" => "turn-silent-b",
+          "seed_room_seq" => adm_s["seed_room_seq"],
+          "seed_sha256" => adm_s["seed_sha256"]
+        },
+        claim_id: adm_s["claim_id"],
+        generation: adm_s["generation"]
+      })
 
     {:ok, _} =
       Workrooms.start_turn(adm_s["run_id"], s_cred, %{
@@ -278,6 +394,23 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
         steer_mode: "unsupported",
         seed_room_seq: adm_h["seed_room_seq"],
         redaction_version: adm_h["redaction_version"],
+        dispatch_only: true,
+        seed_receipt: %{
+          "run_id" => adm_h["run_id"],
+          "turn_id" => "turn-held-b",
+          "seed_room_seq" => adm_h["seed_room_seq"],
+          "seed_sha256" => adm_h["seed_sha256"]
+        },
+        claim_id: adm_h["claim_id"],
+        generation: adm_h["generation"]
+      })
+
+    {:ok, _} =
+      Workrooms.start_turn(adm_h["run_id"], h_cred, %{
+        turn_id: "turn-held-b",
+        steer_mode: "unsupported",
+        seed_room_seq: adm_h["seed_room_seq"],
+        redaction_version: adm_h["redaction_version"],
         seed_receipt: %{
           "run_id" => adm_h["run_id"],
           "turn_id" => "turn-held-b",
@@ -312,6 +445,23 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
 
     # 3. Invalid / whitespace / secret-like observed_native_session_id is dropped on publish_reply & hold_stale_reply!
     {sw_bad, adm_bad, bad_cred, room_bad} = setup_switch_wake(ctx, "valid-claude-99")
+
+    {:ok, _} =
+      Workrooms.start_turn(adm_bad["run_id"], bad_cred, %{
+        turn_id: "turn-bad-sess",
+        steer_mode: "unsupported",
+        seed_room_seq: adm_bad["seed_room_seq"],
+        redaction_version: adm_bad["redaction_version"],
+        dispatch_only: true,
+        seed_receipt: %{
+          "run_id" => adm_bad["run_id"],
+          "turn_id" => "turn-bad-sess",
+          "seed_room_seq" => adm_bad["seed_room_seq"],
+          "seed_sha256" => adm_bad["seed_sha256"]
+        },
+        claim_id: adm_bad["claim_id"],
+        generation: adm_bad["generation"]
+      })
 
     {:ok, _} =
       Workrooms.start_turn(adm_bad["run_id"], bad_cred, %{

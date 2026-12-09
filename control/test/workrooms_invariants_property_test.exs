@@ -338,6 +338,23 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
             steer_mode: "unsupported",
             seed_room_seq: admitted["seed_room_seq"],
             redaction_version: admitted["redaction_version"],
+            dispatch_only: true,
+            seed_receipt: %{
+              "run_id" => admitted["run_id"],
+              "turn_id" => "rec-turn-#{model.counter}",
+              "seed_room_seq" => admitted["seed_room_seq"],
+              "seed_sha256" => admitted["seed_sha256"]
+            },
+            claim_id: admitted["claim_id"],
+            generation: admitted["generation"]
+          })
+
+        {:ok, _} =
+          Workrooms.start_turn(admitted["run_id"], r_cred, %{
+            turn_id: "rec-turn-#{model.counter}",
+            steer_mode: "unsupported",
+            seed_room_seq: admitted["seed_room_seq"],
+            redaction_version: admitted["redaction_version"],
             seed_receipt: %{
               "run_id" => admitted["run_id"],
               "turn_id" => "rec-turn-#{model.counter}",

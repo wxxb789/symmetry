@@ -255,12 +255,16 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
 
     assert unowned_diff_conn.status == 422
 
+    local_wt =
+      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.worktree, :binary_id), select: w.local_worktree_id))
+
     diff_conn =
       build_conn()
       |> send_bearer(ctx.instance_token)
       |> json_put("/api/v2/tasks/#{ctx.task}/diff", %{
         "run_id" => writer.run_id,
         "worktree_id" => ctx.worktree,
+        "local_worktree_id" => local_wt,
         "launch_id" => "launch-" <> writer.run_id,
         "receipt_id" => "rcpt-" <> writer.run_id,
         "branch" => "feat/http-diff",

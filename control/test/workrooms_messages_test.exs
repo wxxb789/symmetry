@@ -362,6 +362,23 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
         steer_mode: "unsupported",
         seed_room_seq: admitted_r1["seed_room_seq"],
         redaction_version: admitted_r1["redaction_version"],
+        dispatch_only: true,
+        seed_receipt: %{
+          "run_id" => admitted_r1["run_id"],
+          "turn_id" => "r1-turn",
+          "seed_room_seq" => admitted_r1["seed_room_seq"],
+          "seed_sha256" => admitted_r1["seed_sha256"]
+        },
+        claim_id: admitted_r1["claim_id"],
+        generation: admitted_r1["generation"]
+      })
+
+    {:ok, _} =
+      Workrooms.start_turn(admitted_r1["run_id"], r1_cred, %{
+        turn_id: "r1-turn",
+        steer_mode: "unsupported",
+        seed_room_seq: admitted_r1["seed_room_seq"],
+        redaction_version: admitted_r1["redaction_version"],
         seed_receipt: %{
           "run_id" => admitted_r1["run_id"],
           "turn_id" => "r1-turn",
@@ -396,6 +413,23 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
       user_id: ctx.user.id,
       raw_token: admitted_r2["run_token"]
     }
+
+    {:ok, _} =
+      Workrooms.start_turn(admitted_r2["run_id"], r2_cred, %{
+        turn_id: "r2-turn",
+        steer_mode: "unsupported",
+        seed_room_seq: admitted_r2["seed_room_seq"],
+        redaction_version: admitted_r2["redaction_version"],
+        dispatch_only: true,
+        seed_receipt: %{
+          "run_id" => admitted_r2["run_id"],
+          "turn_id" => "r2-turn",
+          "seed_room_seq" => admitted_r2["seed_room_seq"],
+          "seed_sha256" => admitted_r2["seed_sha256"]
+        },
+        claim_id: admitted_r2["claim_id"],
+        generation: admitted_r2["generation"]
+      })
 
     {:ok, _} =
       Workrooms.start_turn(admitted_r2["run_id"], r2_cred, %{

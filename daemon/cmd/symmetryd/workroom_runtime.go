@@ -294,13 +294,17 @@ func prepareNativeHarnessInvocation(argv []string, accessMode, liveWorktreeDir, 
 			args = append(args, "--json")
 		}
 		args = append(args, seedPrompt)
-		return resolvedExe, args, adapter, trustedProvider, trustedProvider, "native_mid_turn", nil
+		// P1-03: One-shot `codex exec --json` closes stdin for EOF immediately on launch,
+		// so NEVER advertise `native_mid_turn` steering capability on a stdin-closed child!
+		return resolvedExe, args, adapter, trustedProvider, trustedProvider, "unsupported", nil
 	case "claude":
 		if !hasAnyFlag(args, "--output-format") {
 			args = append(args, "--output-format", "stream-json", "--verbose")
 		}
 		args = append(args, "-p", seedPrompt)
-		return resolvedExe, args, adapter, trustedProvider, trustedProvider, "native_mid_turn", nil
+		// P1-03: One-shot `claude -p` closes stdin for EOF immediately on launch,
+		// so NEVER advertise `native_mid_turn` steering capability on a stdin-closed child!
+		return resolvedExe, args, adapter, trustedProvider, trustedProvider, "unsupported", nil
 	case "pi", "omp", "opencode", "dsh":
 		// P1-03: Fail closed for providers that lack a verified native seed-acceptance
 		// parser in `workroom_bridge.go` — NEVER mark `nativeSeedBound=true` without
@@ -761,4 +765,136 @@ func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error
 		"dirty":         snap.Dirty > 0,
 		"changed_paths": snap.Dirty,
 	})
+}
+
+// validateDispatchReceipt enforces Control's irreversible dispatch_only boundary receipt
+// BEFORE launching or disclosing any seed bytes to a child process (P1-06).
+func validateDispatchReceipt(receipt *control.StartTurnReceipt, runID, turnID string, expectedRV int64, expectedSeedSHA string) error {
+	if receipt == nil {
+		return errors.New("missing dispatch receipt")
+	}
+	if !receipt.Authorized {
+		return errors.New("dispatch receipt not authorized")
+	}
+	if strings.TrimSpace(receipt.RunID) != runID {
+		return fmt.Errorf("dispatch receipt run_id mismatch: got %q want %q", receipt.RunID, runID)
+	}
+	if strings.TrimSpace(receipt.TurnID) != turnID {
+		return fmt.Errorf("dispatch receipt turn_id mismatch: got %q want %q", receipt.TurnID, turnID)
+	}
+	if receipt.RedactionVersion != expectedRV || receipt.DispatchedRedactionVersion != expectedRV {
+		return fmt.Errorf("dispatch receipt redaction_version mismatch: got (%d,%d) want %d", receipt.RedactionVersion, receipt.DispatchedRedactionVersion, expectedRV)
+	}
+	if strings.TrimSpace(receipt.DispatchedAt) == "" {
+		return errors.New("dispatch receipt missing dispatched_at")
+	}
+	if strings.TrimSpace(receipt.CanonicalSeedJSON) == "" {
+		return errors.New("dispatch receipt missing canonical_seed_json")
+	}
+	gotSHA := strings.TrimSpace(receipt.SeedSHA256)
+	if gotSHA == "" {
+		return errors.New("dispatch receipt missing seed_sha256")
+	}
+	sum := sha256.Sum256([]byte(receipt.CanonicalSeedJSON))
+	computedSHA := hex.EncodeToString(sum[:])
+	if !strings.EqualFold(gotSHA, computedSHA) {
+		return fmt.Errorf("dispatch receipt seed_sha256 %q does not match canonical_seed_json digest %q", gotSHA, computedSHA)
+	}
+	if expectedSeedSHA != "" && !strings.EqualFold(gotSHA, strings.TrimSpace(expectedSeedSHA)) {
+		return fmt.Errorf("dispatch receipt seed_sha256 %q does not match admitted seed_sha256 %q", gotSHA, expectedSeedSHA)
+	}
+	return nil
+}
+
+func seedPayloadRedactionVersion(payload map[string]any) (int64, bool) {
+	if payload == nil {
+		return 0, false
+	}
+	raw, ok := payload["redaction_version"]
+	if !ok {
+		return 0, false
+	}
+	switch v := raw.(type) {
+	case float64:
+		return int64(v), true
+	case int64:
+		return v, true
+	case int:
+		return int64(v), true
+	default:
+		return 0, false
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// settleUnstartedAdmittedWriter releases a writer claim whose Control admission committed
+// but whose live relay join failed BEFORE any child process was launched (P1-06).
+func settleUnstartedAdmittedWriter(
+	ctx context.Context,
+	rt *daemonRuntime,
+	admitted *control.AdmittedRun,
+	worktreePath, launchID, receiptID string,
+) error {
+	if admitted == nil || admitted.AccessMode != "writer" {
+		return nil
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
+	defer cancel()
+	wtID := strings.TrimSpace(admitted.LocalWorktreeID)
+	wtToplevel := ""
+	if wtID == "" {
+		if id, err := worktreeid.Resolve(cleanupCtx, worktreePath); err == nil {
+			wtID = id.WorktreeID
+			wtToplevel = id.Toplevel
+		}
+	}
+	if wtID == "" {
+		return errors.New("settle unstarted writer claim: worktree identity unavailable")
+	}
+	if launchID == "" {
+		launchID = admitted.LaunchID
+	}
+	if receiptID == "" {
+		receiptID = admitted.ReceiptID
+	}
+	if receiptID == "" {
+		receiptID = "rcpt-" + launchID
+	}
+	ownerSessionID := admitted.OwnerSessionID
+	if ownerSessionID == "" {
+		ownerSessionID = "session-" + admitted.RunID
+	}
+	mech := stopMechanism()
+	if mech == "" {
+		return errors.New("settle unstarted writer claim: stop mechanism unavailable")
+	}
+	rec := state.WorktreeRelease{
+		WorktreeID:      wtID,
+		OwnerRunID:      admitted.RunID,
+		OwnerSessionID:  ownerSessionID,
+		LaunchID:        launchID,
+		ReceiptID:       receiptID,
+		ClaimID:         admitted.ClaimID,
+		Generation:      admitted.Generation,
+		RuntimeEpoch:    admitted.RuntimeEpoch,
+		OSMechanism:     mech,
+		Pid:             0,
+		ProvenAt:        utcNow(),
+		EvidencePending: false,
+		TaskID:          admitted.TaskID,
+		WorktreePath:    wtToplevel,
+	}
+	if err := rt.store.RecordWorktreeRelease(cleanupCtx, rec); err != nil {
+		return fmt.Errorf("journal no-launch stop receipt after join failure: %w", err)
+	}
+	if _, err := releaseWriter(cleanupCtx, rt, wtID, admitted.RunID, ownerSessionID); err != nil {
+		return fmt.Errorf("release unstarted writer claim after join failure: %w", err)
+	}
+	return nil
 }

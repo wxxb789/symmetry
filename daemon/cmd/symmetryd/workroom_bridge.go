@@ -105,6 +105,8 @@ type supervisedTurnBridge struct {
 	stderrWriter       *scrubStreamWriter
 	streamStarted      bool
 	streamCompleted    bool
+	streamFailed       bool
+	unknownToolEffect  bool
 	adapterIdentified  bool
 	observedSessionID  string
 	claudeAssistantOut bool
@@ -392,288 +394,6 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 
 	default:
 		return false
-	}
-}
-
-// tryHandleProviderStreamEvent parses native JSON event streams from the SELECTED trusted
-// Goal 0012 provider CLI (`codex` vs `claude` vs `pi`/`omp`/`opencode`) directly in the
-// daemon's own parser, requiring provider-matching framing + correlated turn identity,
-// classifying mutating tools daemon-side, and preserving agent-message reply content
-// through the streaming scrubber so native JSON replies are NEVER silently dropped before
-// `NO_REPLY` evaluation (P1-03, P1-11).
-func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool {
-	var raw map[string]any
-	if err := json.Unmarshal(trimmed, &raw); err != nil {
-		return false
-	}
-	evType, _ := raw["type"].(string)
-	if evType == "" {
-		return false
-	}
-	// Reject provider frames carrying a conflicting run_id / turn_id correlation field.
-	if r, ok := raw["run_id"].(string); ok && strings.TrimSpace(r) != "" && strings.TrimSpace(r) != b.runID {
-		return true
-	}
-	if t, ok := raw["turn_id"].(string); ok && strings.TrimSpace(t) != "" && strings.TrimSpace(t) != b.turnID {
-		return true
-	}
-	adapter := strings.ToLower(strings.TrimSpace(b.expectedAdapter))
-	isCodex := adapter == "codex"
-	isClaude := adapter == "claude" || adapter == "claude-code" || adapter == "claude_code"
-
-	switch evType {
-	case "thread.started":
-		if !isCodex {
-			return false
-		}
-		tid, _ := raw["thread_id"].(string)
-		tid = strings.TrimSpace(tid)
-		b.mu.Lock()
-		// P1-11 & P1-R10-01: Require a strictly validated provider thread_id before
-		// binding the native session and setting adapterIdentified!
-		if b.trustedProvider && b.knownAdapter && isValidObservedNativeSessionID(tid) && b.observedSessionID == "" {
-			b.observedSessionID = tid
-			b.adapterIdentified = true
-		}
-		b.mu.Unlock()
-		return true
-
-	case "turn.started":
-		if !isCodex {
-			return false
-		}
-		b.mu.Lock()
-		// P1-03 & P1-11: Real `codex-cli 0.175.0` emits `{"type":"turn.started"}` with NO
-		// `seed_sha256` field. Require `thread.started` (valid observedSessionID + adapterIdentified)
-		// BEFORE opening the native turn window. When the daemon itself delivered the verified
-		// canonical seed bytes directly to the resolved trusted provider binary (`nativeSeedBound`),
-		// observing `thread.started` + `turn.started` proves real native turn start.
-		if b.trustedProvider && b.knownAdapter && b.adapterIdentified && b.observedSessionID != "" {
-			tid, _ := raw["thread_id"].(string)
-			tid = strings.TrimSpace(tid)
-			if tid != "" && tid != b.observedSessionID {
-				b.mu.Unlock()
-				return true
-			}
-			if sha, ok := raw["seed_sha256"].(string); ok && strings.TrimSpace(sha) != "" {
-				if b.seedSHA256 == "" || !strings.EqualFold(strings.TrimSpace(sha), b.seedSHA256) {
-					b.mu.Unlock()
-					return true
-				}
-			}
-			b.streamStarted = true
-			if b.nativeSeedBound && b.seedSHA256 != "" {
-				b.markSeedConsumedLocked()
-			}
-		}
-		b.mu.Unlock()
-		return true
-
-	case "system":
-		if !isClaude {
-			return false
-		}
-		if sub, ok := raw["subtype"].(string); ok && strings.TrimSpace(sub) != "" && strings.TrimSpace(sub) != "init" {
-			return true
-		}
-		sid, _ := raw["session_id"].(string)
-		sid = strings.TrimSpace(sid)
-		b.mu.Lock()
-		// P1-03 & P1-R10-01: Real Claude Code 2.1.340 emits `{"type":"system","subtype":"init","session_id":...}`
-		// with NO `seed_sha256` field. Validate `session_id` strictly, open the telemetry window,
-		// and on native daemon-bound delivery mark canonical seed consumption once `system/init` arrives.
-		if b.trustedProvider && b.knownAdapter && isValidObservedNativeSessionID(sid) && b.observedSessionID == "" {
-			if sha, ok := raw["seed_sha256"].(string); ok && strings.TrimSpace(sha) != "" &&
-				(b.seedSHA256 == "" || !strings.EqualFold(strings.TrimSpace(sha), b.seedSHA256)) {
-				b.mu.Unlock()
-				return true
-			}
-			b.streamStarted = true
-			b.adapterIdentified = true
-			b.observedSessionID = sid
-			if b.nativeSeedBound && b.seedSHA256 != "" {
-				b.markSeedConsumedLocked()
-			}
-		}
-		b.mu.Unlock()
-		return true
-
-	case "item.started", "item.completed":
-		if !isCodex {
-			return false
-		}
-		var replyText string
-		b.mu.Lock()
-		if b.trustedProvider && b.knownAdapter && b.streamStarted && !b.streamCompleted {
-			tid, _ := raw["thread_id"].(string)
-			if tid = strings.TrimSpace(tid); tid != "" && tid != b.observedSessionID {
-				b.mu.Unlock()
-				return true
-			}
-			b.recordMutatingToolsLocked(extractProviderToolNames(raw))
-			if evType == "item.completed" {
-				replyText = extractProviderAgentMessage(raw)
-			}
-		}
-		b.mu.Unlock()
-		if replyText != "" {
-			_, _ = b.scrubWriter.Write([]byte(replyText + "\n"))
-		}
-		return true
-
-	case "assistant":
-		if !isClaude {
-			return false
-		}
-		replyText := extractProviderAgentMessage(raw)
-		emitText := false
-		b.mu.Lock()
-		if b.trustedProvider && b.knownAdapter && b.streamStarted && !b.streamCompleted {
-			sid, _ := raw["session_id"].(string)
-			if sid = strings.TrimSpace(sid); sid != "" && sid != b.observedSessionID {
-				b.mu.Unlock()
-				return true
-			}
-			b.recordMutatingToolsLocked(extractProviderToolNames(raw))
-			if strings.TrimSpace(replyText) != "" {
-				b.claudeAssistantOut = true
-				emitText = true
-			}
-		}
-		b.mu.Unlock()
-		if emitText {
-			_, _ = b.scrubWriter.Write([]byte(replyText + "\n"))
-		}
-		return true
-
-	case "turn.completed":
-		if !isCodex {
-			return false
-		}
-		tid, _ := raw["thread_id"].(string)
-		tid = strings.TrimSpace(tid)
-		b.mu.Lock()
-		// P1-11: Real `codex-cli 0.175.0` emits `{"type":"turn.completed","usage":{...}}`
-		// with NO `thread_id` field. Correlate it to the single active stream's opened
-		// `thread_id` from `thread.started`, rejecting if `thread.started` was never seen
-		// OR if an explicit mismatched `thread_id` is present!
-		if b.trustedProvider && b.knownAdapter && b.streamStarted && b.adapterIdentified &&
-			b.observedSessionID != "" && (tid == "" || tid == b.observedSessionID) {
-			b.streamCompleted = true
-		}
-		b.mu.Unlock()
-		return true
-
-	case "result":
-		if !isClaude {
-			return false
-		}
-		sid, _ := raw["session_id"].(string)
-		sid = strings.TrimSpace(sid)
-		replyText, _ := raw["result"].(string)
-		emitResultText := false
-		b.mu.Lock()
-		// P1-11: Require exact matching `session_id` on Claude `result`, and NEVER append
-		// duplicate terminal `result` text when `assistant` already emitted reply prose
-		// (preventing `NO_REPLY` from doubling into `"NO_REPLY\nNO_REPLY"`!).
-		if b.trustedProvider && b.knownAdapter && b.streamStarted && b.adapterIdentified &&
-			b.observedSessionID != "" && sid != "" && sid == b.observedSessionID {
-			b.streamCompleted = true
-			if !b.claudeAssistantOut && strings.TrimSpace(replyText) != "" {
-				emitResultText = true
-			}
-		}
-		b.mu.Unlock()
-		if emitResultText {
-			_, _ = b.scrubWriter.Write([]byte(replyText + "\n"))
-		}
-		return true
-
-	default:
-		return false
-	}
-}
-
-// extractProviderAgentMessage extracts human-visible assistant reply text from
-// Codex `item.completed` (`item.type == "agent_message"`) and Claude `assistant` frames
-// so native JSON replies are preserved for `NO_REPLY` evaluation (P1-11).
-func extractProviderAgentMessage(raw map[string]any) string {
-	if item, ok := raw["item"].(map[string]any); ok {
-		itType, _ := item["type"].(string)
-		if itType == "agent_message" || itType == "message" || itType == "assistant_message" {
-			if txt, ok := item["text"].(string); ok && strings.TrimSpace(txt) != "" {
-				return txt
-			}
-			if content, ok := item["content"].([]any); ok {
-				var parts []string
-				for _, c := range content {
-					if m, ok := c.(map[string]any); ok {
-						if txt, ok := m["text"].(string); ok && strings.TrimSpace(txt) != "" {
-							parts = append(parts, txt)
-						}
-					}
-				}
-				return strings.Join(parts, "\n")
-			}
-		}
-	}
-	if msg, ok := raw["message"].(map[string]any); ok {
-		if content, ok := msg["content"].([]any); ok {
-			var parts []string
-			for _, c := range content {
-				if m, ok := c.(map[string]any); ok {
-					if t, _ := m["type"].(string); t == "text" {
-						if txt, ok := m["text"].(string); ok && strings.TrimSpace(txt) != "" {
-							parts = append(parts, txt)
-						}
-					}
-				}
-			}
-			return strings.Join(parts, "\n")
-		}
-	}
-	return ""
-}
-func extractProviderToolNames(raw map[string]any) []string {
-	var out []string
-	if t, ok := raw["tool"].(string); ok && t != "" {
-		out = append(out, strings.TrimSpace(t))
-	}
-	if name, ok := raw["name"].(string); ok && name != "" {
-		out = append(out, strings.TrimSpace(name))
-	}
-	if item, ok := raw["item"].(map[string]any); ok {
-		if itType, _ := item["type"].(string); itType == "command_execution" || itType == "file_change" || itType == "patch_apply" {
-			out = append(out, "bash")
-		} else if name, ok := item["name"].(string); ok && name != "" {
-			out = append(out, strings.TrimSpace(name))
-		}
-	}
-	if msg, ok := raw["message"].(map[string]any); ok {
-		if content, ok := msg["content"].([]any); ok {
-			for _, c := range content {
-				if m, ok := c.(map[string]any); ok && m["type"] == "tool_use" {
-					if name, ok := m["name"].(string); ok && strings.TrimSpace(name) != "" {
-						out = append(out, strings.TrimSpace(name))
-					}
-				}
-			}
-		}
-	}
-	return out
-}
-
-func (b *supervisedTurnBridge) recordMutatingToolsLocked(names []string) {
-	for _, toolName := range names {
-		if toolName == "" || !knownMutatingTools[strings.ToLower(toolName)] {
-			continue
-		}
-		if b.rt != nil {
-			if cleaned, err := b.rt.scrubText([]byte(toolName)); err == nil {
-				toolName = strings.TrimSpace(string(cleaned))
-			}
-		}
-		b.mutatingTools = append(b.mutatingTools, toolName)
 	}
 }
 
@@ -967,15 +687,34 @@ func (b *supervisedTurnBridge) failPendingConfirmations(err error) {
 	b.mu.Unlock()
 }
 
+// MarkStreamFailed marks the supervised provider stream as failed/unobserved so
+// non-zero process exit or provider error frames NEVER report observed zero-effect telemetry (P1-11).
+func (b *supervisedTurnBridge) MarkStreamFailed() {
+	b.mu.Lock()
+	b.streamFailed = true
+	b.streamCompleted = false
+	b.mu.Unlock()
+}
+
+// IsStreamFailed reports whether the provider stream or child process ended in failure (P1-11).
+func (b *supervisedTurnBridge) IsStreamFailed() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.streamFailed
+}
+
 // ObservedToolEvidence returns daemon-observed mutating tools strictly from the supervised
 // adapter event stream. Returns `(&[]string{}, "observed")` ONLY when the daemon observed
-// a complete KNOWN native harness adapter turn lifecycle (`turn_stream_ready` with adapter
-// + clean `turn_complete` on stdout); any arbitrary/unrecognized/incomplete stream returns
-// `(nil, "unknown")` so Control never accepts self-attested silent NO_REPLY (P1-11).
+// a complete KNOWN native harness adapter turn lifecycle without errors or unknown-effect
+// tools; any failed/incomplete stream returns `(nil, "unknown")` so Control never accepts
+// self-attested silent NO_REPLY (P1-11).
 func (b *supervisedTurnBridge) ObservedToolEvidence() (*[]string, string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.trustedProvider || !b.knownAdapter || !b.adapterIdentified || !b.streamStarted || !b.streamCompleted {
+	if !b.trustedProvider || !b.knownAdapter || !b.adapterIdentified || !b.streamStarted || !b.streamCompleted || b.streamFailed {
+		return nil, "unknown"
+	}
+	if b.unknownToolEffect && len(b.mutatingTools) == 0 {
 		return nil, "unknown"
 	}
 	out := append([]string{}, b.mutatingTools...)
@@ -986,7 +725,7 @@ func (b *supervisedTurnBridge) ObservedToolEvidence() (*[]string, string) {
 func (b *supervisedTurnBridge) ObservedNativeSessionID() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if !b.trustedProvider || !b.knownAdapter || !b.adapterIdentified || !b.streamStarted || !b.streamCompleted {
+	if !b.trustedProvider || !b.knownAdapter || !b.adapterIdentified || !b.streamStarted || !b.streamCompleted || b.streamFailed {
 		return ""
 	}
 	if !isValidObservedNativeSessionID(b.observedSessionID) {

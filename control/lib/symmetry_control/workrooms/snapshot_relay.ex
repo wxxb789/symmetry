@@ -304,12 +304,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       not is_nil(worktree_id) and worktree_id != "" and not match?({:ok, _}, Support.cast_uuid(worktree_id)) ->
         {:error, :invalid_diff_projection}
 
-      (not is_binary(worktree_id) or worktree_id == "") and
-          (not is_binary(local_worktree_id) or local_worktree_id == "") ->
-        {:error, :invalid_diff_projection}
-
-      not is_nil(local_worktree_id) and
-          (not is_binary(local_worktree_id) or local_worktree_id == "" or byte_size(local_worktree_id) > 256) ->
+      not is_binary(local_worktree_id) or local_worktree_id == "" or byte_size(local_worktree_id) > 256 ->
         {:error, :invalid_diff_projection}
 
       not is_binary(launch_id) or launch_id == "" or byte_size(launch_id) > 256 ->

@@ -37,10 +37,13 @@ func TestWorkroomHelperProcess(t *testing.T) {
 	}
 	switch mode {
 	case "consume_seed":
-		// P1-03: Read and hash the actual delivered canonical seed bytes (NOT echoing env!)
-		// and emit Codex provider-native JSON stream frames (`thread.started`, `turn.started`,
-		// `item.completed` agent_message, `turn.completed`) so P1-11 provider parsing +
-		// agent-message extraction + native session observation are exercised end to end!
+		// P1-03: Match real `codex-cli 0.175.0` (`codex exec --json`) stdin behavior:
+		// `resolve_root_prompt` calls `read_to_end` on a non-TTY piped stdin BEFORE
+		// emitting `thread.started` / `turn.started`! Keeping stdin open would deadlock!
+		if _, err := io.ReadAll(os.Stdin); err != nil {
+			fmt.Fprintf(os.Stderr, "read stdin EOF err: %v\n", err)
+			os.Exit(2)
+		}
 		seedPath := os.Getenv("SYMMETRY_SEED_FILE")
 		data, err := os.ReadFile(seedPath)
 		if err != nil {
@@ -100,8 +103,12 @@ func TestWorkroomHelperProcess(t *testing.T) {
 
 	case "run_writer_a":
 		// P1-03 & P2-08: Real admitted writer A verifies seed file, emits real codex-cli 0.175.0
-		// thread.started + turn.started, writes dirty app.txt, emits ready marker,
-		// and waits to be stopped by live WS relay abort!
+		// stdin read_to_end + thread.started + turn.started, writes dirty app.txt, emits ready
+		// marker, and waits to be stopped by live WS relay abort!
+		if _, err := io.ReadAll(os.Stdin); err != nil {
+			fmt.Fprintf(os.Stderr, "writer A read stdin EOF err: %v\n", err)
+			os.Exit(2)
+		}
 		_, rErr := os.ReadFile(os.Getenv("SYMMETRY_SEED_FILE"))
 		if rErr != nil {
 			fmt.Fprintf(os.Stderr, "writer A read seed err: %v\n", rErr)
@@ -179,6 +186,8 @@ func TestWorkroomHelperProcess(t *testing.T) {
 	case "sleep_until_aborted":
 		time.Sleep(30 * time.Second)
 		os.Exit(0)
+	default:
+		runExtraWorkroomHelperMode(mode)
 	}
 }
 
@@ -228,6 +237,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		diffCountByRun       = map[string]int{}
 		diffPayloadByRun     = map[string]control.DiffProjectionRequest{}
 		expectedSeedSHAs     = map[string]string{}
+		canonicalSeedByRun   = map[string]string{}
 		wsAcks               []testCommandAck
 		wsJoinCount          int
 		wsSendCmdCh          = make(chan []byte, 4)
@@ -429,6 +439,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 			seedSum := sha256.Sum256(canonicalSeedBytes)
 			seedDigest := hex.EncodeToString(seedSum[:])
 			expectedSeedSHAs[runIDOut] = seedDigest
+			canonicalSeedByRun[runIDOut] = string(canonicalSeedBytes)
 			_ = json.NewEncoder(w).Encode(control.AdmittedRun{
 				RunID:              runIDOut,
 				ExecutionRequestID: wakeRequestID,
@@ -472,7 +483,25 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 			turnIDByRun[runIDFromPath] = stReq.TurnID
 			startTurnReceipt = stReq.SeedReceipt
 			startTurnCalled = true
-			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			if stReq.DispatchOnly {
+				_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
+					Authorized:                 true,
+					RunID:                      runIDFromPath,
+					TurnID:                     stReq.TurnID,
+					RedactionVersion:           0,
+					DispatchedRedactionVersion: 0,
+					DispatchedAt:               time.Now().UTC().Format(time.RFC3339),
+					CanonicalSeedJSON:          canonicalSeedByRun[runIDFromPath],
+					SeedSHA256:                 expectedSeedSHAs[runIDFromPath],
+					ObservedRoomSeq:            0,
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
+				RunID:           runIDFromPath,
+				TurnID:          stReq.TurnID,
+				ObservedRoomSeq: 5,
+			})
 
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v2/tasks/"+taskID+"/diff":
 			var diffReq control.DiffProjectionRequest

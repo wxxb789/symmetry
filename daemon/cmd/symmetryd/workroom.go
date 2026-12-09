@@ -169,72 +169,6 @@ func runWorkroomAdmit(ctx context.Context, args []string, stdout io.Writer) erro
 	return err
 }
 
-// settleUnstartedAdmittedWriter releases a writer claim whose Control admission committed
-// but whose live relay join failed BEFORE any child process was launched (P1-06).
-func settleUnstartedAdmittedWriter(
-	ctx context.Context,
-	rt *daemonRuntime,
-	admitted *control.AdmittedRun,
-	worktreePath, launchID, receiptID string,
-) error {
-	if admitted == nil || admitted.AccessMode != "writer" {
-		return nil
-	}
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
-	defer cancel()
-	wtID := strings.TrimSpace(admitted.LocalWorktreeID)
-	wtToplevel := ""
-	if wtID == "" {
-		if id, err := worktreeid.Resolve(cleanupCtx, worktreePath); err == nil {
-			wtID = id.WorktreeID
-			wtToplevel = id.Toplevel
-		}
-	}
-	if wtID == "" {
-		return errors.New("settle unstarted writer claim: worktree identity unavailable")
-	}
-	if launchID == "" {
-		launchID = admitted.LaunchID
-	}
-	if receiptID == "" {
-		receiptID = admitted.ReceiptID
-	}
-	if receiptID == "" {
-		receiptID = "rcpt-" + launchID
-	}
-	ownerSessionID := admitted.OwnerSessionID
-	if ownerSessionID == "" {
-		ownerSessionID = "session-" + admitted.RunID
-	}
-	mech := stopMechanism()
-	if mech == "" {
-		return errors.New("settle unstarted writer claim: stop mechanism unavailable")
-	}
-	rec := state.WorktreeRelease{
-		WorktreeID:      wtID,
-		OwnerRunID:      admitted.RunID,
-		OwnerSessionID:  ownerSessionID,
-		LaunchID:        launchID,
-		ReceiptID:       receiptID,
-		ClaimID:         admitted.ClaimID,
-		Generation:      admitted.Generation,
-		RuntimeEpoch:    admitted.RuntimeEpoch,
-		OSMechanism:     mech,
-		Pid:             0,
-		ProvenAt:        utcNow(),
-		EvidencePending: false,
-		TaskID:          admitted.TaskID,
-		WorktreePath:    wtToplevel,
-	}
-	if err := rt.store.RecordWorktreeRelease(cleanupCtx, rec); err != nil {
-		return fmt.Errorf("journal no-launch stop receipt after join failure: %w", err)
-	}
-	if _, err := releaseWriter(cleanupCtx, rt, wtID, admitted.RunID, ownerSessionID); err != nil {
-		return fmt.Errorf("release unstarted writer claim after join failure: %w", err)
-	}
-	return nil
-}
-
 // turnExecutionOutcome captures verified evidence from one executed admitted turn
 // so `workroom switch` can bind `RecordSwitchResumed` to real native evidence (P2-05).
 type turnExecutionOutcome struct {
@@ -311,6 +245,7 @@ func executeAdmittedTurn(
 			OwnerRunID:     admitted.RunID,
 			OwnerSessionID: ownerSessionID,
 			LaunchID:       launchID,
+			ReceiptID:      receiptID,
 			ClaimID:        admitted.ClaimID,
 			Generation:     admitted.Generation,
 			RuntimeEpoch:   admitted.RuntimeEpoch,
@@ -559,37 +494,37 @@ func executeAdmittedTurn(
 		_ = releaseWriterOnStartupAbort(nil)
 		return outcome, fmt.Errorf("pre-launch dispatch authorization rejected before child launch: %w", dispatchErr)
 	}
-	if dispatchReceipt != nil && dispatchReceipt.CanonicalSeedJSON != "" {
-		authRaw := []byte(dispatchReceipt.CanonicalSeedJSON)
-		if rt.boundary == nil {
-			_ = releaseWriterOnStartupAbort(nil)
-			return outcome, errors.New("scrub dispatch-authorized canonical seed: egress boundary unavailable")
-		}
-		_, stats, sErr := rt.boundary.Envelope(authRaw)
-		if sErr != nil {
-			_, stats, sErr = rt.boundary.StructuredPayload(authRaw)
-		}
-		if sErr != nil || stats.RedactedCount > 0 || stats.OmittedFields > 0 || stats.WithheldSpans > 0 {
-			_ = releaseWriterOnStartupAbort(nil)
-			return outcome, errors.New("dispatch-authorized canonical seed failed egress scrubbing")
-		}
-		_ = os.Chmod(seedFile, 0o600)
-		if wErr := os.WriteFile(seedFile, authRaw, 0o400); wErr != nil {
-			_ = releaseWriterOnStartupAbort(nil)
-			return outcome, wErr
-		}
-		expectedAuthSHA := dispatchReceipt.SeedSHA256
-		if expectedAuthSHA == "" {
-			expectedAuthSHA = expectedSeedSHA
-		}
-		var authErr error
-		seedReceipt, seedSHA, authErr = verifyMaterializedSeedReceipt(seedFile, admitted.RunID, turnID, admitted.SeedRoomSeq, expectedAuthSHA)
-		if authErr != nil {
-			_ = releaseWriterOnStartupAbort(nil)
-			return outcome, fmt.Errorf("verify dispatch-authorized canonical seed: %w", authErr)
-		}
-		canonicalSeedBytes = authRaw
+	// P1-06: Strictly validate Control's dispatch_only receipt BEFORE launching or disclosing
+	// any seed bytes — NEVER launch on a bare `{"ok":true}` without a complete, bound receipt!
+	if err := validateDispatchReceipt(dispatchReceipt, admitted.RunID, turnID, admittedRV, expectedSeedSHA); err != nil {
+		_ = releaseWriterOnStartupAbort(nil)
+		return outcome, fmt.Errorf("pre-launch dispatch receipt invalid: %w", err)
 	}
+	authRaw := []byte(dispatchReceipt.CanonicalSeedJSON)
+	if rt.boundary == nil {
+		_ = releaseWriterOnStartupAbort(nil)
+		return outcome, errors.New("scrub dispatch-authorized canonical seed: egress boundary unavailable")
+	}
+	_, stats, sErr := rt.boundary.Envelope(authRaw)
+	if sErr != nil {
+		_, stats, sErr = rt.boundary.StructuredPayload(authRaw)
+	}
+	if sErr != nil || stats.RedactedCount > 0 || stats.OmittedFields > 0 || stats.WithheldSpans > 0 {
+		_ = releaseWriterOnStartupAbort(nil)
+		return outcome, errors.New("dispatch-authorized canonical seed failed egress scrubbing")
+	}
+	_ = os.Chmod(seedFile, 0o600)
+	if wErr := os.WriteFile(seedFile, authRaw, 0o400); wErr != nil {
+		_ = releaseWriterOnStartupAbort(nil)
+		return outcome, wErr
+	}
+	var authErr error
+	seedReceipt, seedSHA, authErr = verifyMaterializedSeedReceipt(seedFile, admitted.RunID, turnID, admitted.SeedRoomSeq, dispatchReceipt.SeedSHA256)
+	if authErr != nil {
+		_ = releaseWriterOnStartupAbort(nil)
+		return outcome, fmt.Errorf("verify dispatch-authorized canonical seed: %w", authErr)
+	}
+	canonicalSeedBytes = authRaw
 
 	// P1-03, P1-04 & P1-11: Bind canonical seed input & read-only sandbox flags directly into
 	// the native harness CLI contract, and distinguish known native harness adapters from
@@ -607,22 +542,35 @@ func executeAdmittedTurn(
 
 	// P1-06 & P1-11: Separate child stdout and stderr cleanly via distinct pipes so untrusted
 	// stderr can NEVER inject adapter protocol frames, streaming both through Goal 0012's scrubber!
-	inRead, inWrite, err := os.Pipe()
-	if err != nil {
-		_ = releaseWriterOnStartupAbort(nil)
-		return outcome, fmt.Errorf("create native control stdin pipe: %w", err)
+	// P1-03: On one-shot native prompt launches (`nativeSeedBound`, e.g. `codex exec --json`
+	// or `claude -p`), pass `nil` Stdin (which maps to `os.DevNull` EOF) instead of an open
+	// pipe so stock `codex exec` (`read_to_end` on non-TTY piped stdin) NEVER deadlocks even
+	// on Windows where an inherited `inWrite` handle in the child would otherwise hold EOF!
+	var inRead, inWrite *os.File
+	if !nativeSeedBound {
+		inRead, inWrite, err = os.Pipe()
+		if err != nil {
+			_ = releaseWriterOnStartupAbort(nil)
+			return outcome, fmt.Errorf("create native control stdin pipe: %w", err)
+		}
+	}
+	closeStdinPipe := func() {
+		if inRead != nil {
+			_ = inRead.Close()
+		}
+		if inWrite != nil {
+			_ = inWrite.Close()
+		}
 	}
 	outRead, outWrite, err := os.Pipe()
 	if err != nil {
-		_ = inRead.Close()
-		_ = inWrite.Close()
+		closeStdinPipe()
 		_ = releaseWriterOnStartupAbort(nil)
 		return outcome, fmt.Errorf("create scrubbed output pipe: %w", err)
 	}
 	errRead, errWrite, err := os.Pipe()
 	if err != nil {
-		_ = inRead.Close()
-		_ = inWrite.Close()
+		closeStdinPipe()
 		_ = outRead.Close()
 		_ = outWrite.Close()
 		_ = releaseWriterOnStartupAbort(nil)
@@ -630,8 +578,7 @@ func executeAdmittedTurn(
 	}
 	bridge, err := newSupervisedTurnBridge(admitted.RunID, turnID, admitted.WorkroomID, admitted.RunToken, expectedAdapter, knownAdapter, trustedProvider, nativeSeedBound, sink, rt, rt.boundary, inWrite)
 	if err != nil {
-		_ = inRead.Close()
-		_ = inWrite.Close()
+		closeStdinPipe()
 		_ = outRead.Close()
 		_ = outWrite.Close()
 		_ = errRead.Close()
@@ -686,19 +633,35 @@ func executeAdmittedTurn(
 	})
 	// Close parent's write end of the pipe immediately after child inherits it so
 	// bridge.Drain(outRead) sees EOF as soon as the supervised tree exits!
-	_ = inRead.Close()
+	if inRead != nil {
+		_ = inRead.Close()
+	}
 	_ = outWrite.Close()
 	_ = errWrite.Close()
 	if err != nil {
-		_ = inWrite.Close()
+		if inWrite != nil {
+			_ = inWrite.Close()
+		}
 		<-drainDone
 		<-stderrDone
 		_ = releaseWriterOnStartupAbort(nil)
 		return outcome, fmt.Errorf("start admitted workroom turn: %w", err)
 	}
-	defer inWrite.Close()
+	defer func() {
+		if inWrite != nil {
+			_ = inWrite.Close()
+		}
+	}()
 
-	sink.RegisterSessionControlWithSteer(admitted.RunID, turnID, tree, bridge.DeliverSteer)
+	// P1-03: Stock `codex exec --json` (`codex-cli 0.175.0`) calls `read_to_end` on a non-TTY
+	// piped stdin before issuing the turn request (`resolve_root_prompt` / `OptionalAppend`).
+	// One-shot native prompt launches (`nativeSeedBound`) use `os.DevNull` EOF stdin and
+	// NEVER advertise `native_mid_turn` steering capability!
+	var steerDeliver func(context.Context, workroom.Command) error
+	if steerMode == "native_mid_turn" {
+		steerDeliver = bridge.DeliverSteer
+	}
+	sink.RegisterSessionControlWithSteer(admitted.RunID, turnID, tree, steerDeliver)
 	defer sink.UnregisterSessionControl(admitted.RunID)
 
 	// P1-03: Deliver the verified canonical seed bytes over stdin when not bound via native CLI
@@ -708,7 +671,9 @@ func executeAdmittedTurn(
 	if !nativeSeedBound {
 		if deliverErr := bridge.DeliverCanonicalSeed(admitted.SeedRoomSeq, seedSHA, canonicalSeedBytes); deliverErr != nil {
 			abortErr := releaseWriterOnStartupAbort(tree)
-			_ = inWrite.Close()
+			if inWrite != nil {
+				_ = inWrite.Close()
+			}
 			<-drainDone
 			<-stderrDone
 			if abortErr != nil {
@@ -719,7 +684,9 @@ func executeAdmittedTurn(
 	}
 	if waitSeedErr := bridge.WaitSeedConsumed(ctx, 5*time.Second); waitSeedErr != nil {
 		abortErr := releaseWriterOnStartupAbort(tree)
-		_ = inWrite.Close()
+		if inWrite != nil {
+			_ = inWrite.Close()
+		}
 		<-drainDone
 		<-stderrDone
 		if abortErr != nil {
@@ -743,7 +710,9 @@ func executeAdmittedTurn(
 	}
 	if err := rt.client.StartTurn(ctx, admitted.RunToken, admitted.RunID, startReq); err != nil {
 		abortErr := releaseWriterOnStartupAbort(tree)
-		_ = inWrite.Close()
+		if inWrite != nil {
+			_ = inWrite.Close()
+		}
 		<-drainDone
 		<-stderrDone
 		if abortErr != nil {
@@ -759,7 +728,9 @@ func executeAdmittedTurn(
 	outcome.ProcessExitErr = waitErr
 	mechanism, stopErr := proveStoppedTree(ctx, tree)
 	if stopErr != nil {
-		_ = inWrite.Close()
+		if inWrite != nil {
+			_ = inWrite.Close()
+		}
 		<-drainDone
 		<-stderrDone
 		return outcome, fmt.Errorf("prove admitted turn stopped: %w", stopErr)
@@ -792,7 +763,9 @@ func executeAdmittedTurn(
 			WorktreePath:    identity.Toplevel,
 		}
 		if relErr := rt.store.RecordWorktreeRelease(cleanupCtx, rec); relErr != nil {
-			_ = inWrite.Close()
+			if inWrite != nil {
+				_ = inWrite.Close()
+			}
 			<-drainDone
 			<-stderrDone
 			return outcome, fmt.Errorf("journal durable writer stop proof: %w", relErr)
@@ -810,7 +783,9 @@ func executeAdmittedTurn(
 			if _, relErr := releaseWriter(cleanupCtx, rt, identity.WorktreeID, admitted.RunID, ownerSessionID); relErr != nil {
 				var apiErr *control.APIError
 				if !errors.As(relErr, &apiErr) || apiErr.Status != http.StatusConflict {
-					_ = inWrite.Close()
+					if inWrite != nil {
+						_ = inWrite.Close()
+					}
 					<-drainDone
 					<-stderrDone
 					return outcome, fmt.Errorf("release writer claim after stop proof (journaled for replay): %w", relErr)
@@ -831,7 +806,9 @@ func executeAdmittedTurn(
 		}
 	}
 
-	_ = inWrite.Close()
+	if inWrite != nil {
+		_ = inWrite.Close()
+	}
 	drainErr := <-drainDone
 	stderrErr := <-stderrDone
 	if evErr := sink.QuarantineEvictionErr(); evErr != nil {
@@ -858,8 +835,20 @@ func executeAdmittedTurn(
 		return outcome, fmt.Errorf("finish scrubbing turn output: %w", err)
 	}
 	replyBody := strings.TrimSpace(string(scrubbedOutput))
-	if replyBody == "" {
-		replyBody = "NO_REPLY"
+	processFailed := waitErr != nil
+	// P1-11: When the supervised process exits non-zero / fails, NEVER synthesize silent
+	// `NO_REPLY` or report `"observed"` empty tool telemetry!
+	if processFailed {
+		bridge.MarkStreamFailed()
+		if replyBody == "" {
+			replyBody = fmt.Sprintf("Turn process exited with error: %v", waitErr)
+		}
+	} else if replyBody == "" {
+		if bridge.IsStreamFailed() {
+			replyBody = "Turn provider stream ended with error"
+		} else {
+			replyBody = "NO_REPLY"
+		}
 	}
 
 	mutatedFiles := 0
@@ -873,7 +862,14 @@ func executeAdmittedTurn(
 	// P1-11: Capture mutating-tool evidence strictly from the daemon's own supervised adapter
 	// stream parser — NEVER trusting a child-writable JSON file to self-report `[]`!
 	mutatingTools, evidenceStatus := bridge.ObservedToolEvidence()
+	if processFailed {
+		mutatingTools = nil
+		evidenceStatus = "unknown"
+	}
 	outcome.ObservedSessionID = bridge.ObservedNativeSessionID()
+	if processFailed {
+		outcome.ObservedSessionID = ""
+	}
 	if outcome.ObservedSessionID != "" && !isValidObservedNativeSessionID(outcome.ObservedSessionID) {
 		outcome.ObservedSessionID = ""
 	}
@@ -959,29 +955,3 @@ func executeAdmittedTurn(
 	})
 }
 
-func seedPayloadRedactionVersion(payload map[string]any) (int64, bool) {
-	if payload == nil {
-		return 0, false
-	}
-	raw, ok := payload["redaction_version"]
-	if !ok {
-		return 0, false
-	}
-	switch v := raw.(type) {
-	case float64:
-		return int64(v), true
-	case int64:
-		return v, true
-	case int:
-		return int64(v), true
-	default:
-		return 0, false
-	}
-}
-
-func errString(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}

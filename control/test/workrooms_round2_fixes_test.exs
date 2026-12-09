@@ -76,6 +76,7 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                steer_mode: "native_mid_turn",
                seed_room_seq: 2,
                redaction_version: admitted["redaction_version"],
+               dispatch_only: true,
                seed_receipt: %{
                  "run_id" => admitted["run_id"],
                  "turn_id" => "turn-cheat",
@@ -93,6 +94,7 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                steer_mode: "native_mid_turn",
                seed_room_seq: admitted["seed_room_seq"],
                redaction_version: admitted["redaction_version"],
+               dispatch_only: true,
                seed_receipt: %{
                  "run_id" => admitted["run_id"],
                  "turn_id" => "turn-wrong-digest",
@@ -110,12 +112,30 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                steer_mode: "native_mid_turn",
                seed_room_seq: admitted["seed_room_seq"],
                redaction_version: admitted["redaction_version"],
+               dispatch_only: true,
                claim_id: admitted["claim_id"],
                generation: admitted["generation"]
              })
 
     # start_turn with an explicit verified seed_receipt advances to the admitted seed cut (1)
     # and NEVER blindly stamps room.room_seq (2)!
+    {:ok, _} =
+      Workrooms.start_turn(admitted["run_id"], run_cred, %{
+        turn_id: "turn-a",
+        steer_mode: "native_mid_turn",
+        seed_room_seq: admitted["seed_room_seq"],
+        redaction_version: admitted["redaction_version"],
+        dispatch_only: true,
+        seed_receipt: %{
+          "run_id" => admitted["run_id"],
+          "turn_id" => "turn-a",
+          "seed_room_seq" => admitted["seed_room_seq"],
+          "seed_sha256" => admitted["seed_sha256"]
+        },
+        claim_id: admitted["claim_id"],
+        generation: admitted["generation"]
+      })
+
     {:ok, started} =
       Workrooms.start_turn(admitted["run_id"], run_cred, %{
         turn_id: "turn-a",

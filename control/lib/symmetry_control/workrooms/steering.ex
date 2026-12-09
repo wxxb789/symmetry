@@ -71,10 +71,36 @@ defmodule SymmetryControl.Workrooms.Steering do
 
           # P1-06: If dispatch authorization already committed an irreversible dispatch
           # boundary for this turn, a subsequent quarantine MUST reject StartTurn!
-          if not dispatch_only? and is_integer(run.dispatched_redaction_version) and
-               (run.dispatched_redaction_version != room.redaction_version or
-                  requested_redaction_version != run.dispatched_redaction_version) do
-            Repo.rollback(:stale_redaction_version)
+          if not dispatch_only? and run.state == "claimed" do
+            cond do
+              is_nil(run.dispatched_turn_id) or not is_integer(run.dispatched_redaction_version) ->
+                Repo.rollback(:dispatch_required)
+
+              run.dispatched_turn_id != turn_id ->
+                Repo.rollback(:turn_mismatch)
+
+              run.dispatched_redaction_version != room.redaction_version or
+                  requested_redaction_version != run.dispatched_redaction_version ->
+                Repo.rollback(:stale_redaction_version)
+
+              true ->
+                :ok
+            end
+          end
+
+          if not dispatch_only? and run.state != "claimed" and
+               (not is_nil(run.dispatched_turn_id) or is_integer(run.dispatched_redaction_version)) do
+            cond do
+              run.dispatched_turn_id != turn_id ->
+                Repo.rollback(:turn_mismatch)
+
+              run.dispatched_redaction_version != room.redaction_version or
+                  requested_redaction_version != run.dispatched_redaction_version ->
+                Repo.rollback(:stale_redaction_version)
+
+              true ->
+                :ok
+            end
           end
 
           # Writer runs must own the physical worktree claim (and not be switch-fenced)

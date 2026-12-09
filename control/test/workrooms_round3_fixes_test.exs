@@ -467,11 +467,14 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
       Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
 
     head = String.duplicate("d", 40)
+    local_wt_a =
+      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.local_worktree_id))
 
     {:ok, diff_res} =
       Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
         "run_id" => r.run_id,
         "worktree_id" => ctx.wt_a,
+        "local_worktree_id" => local_wt_a,
         "launch_id" => "launch-" <> r.run_id,
         "receipt_id" => "rcpt-" <> r.run_id,
         "branch" => "feat/live-diff",

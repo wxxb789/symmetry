@@ -75,11 +75,13 @@ defmodule SymmetryControl.GraphFixtures do
 
   def worktree(instance, attrs \\ %{}) do
     id = Ecto.UUID.generate()
+    local_worktree_id = Map.get(attrs, :local_worktree_id, "wt-local-#{id}")
 
     Repo.insert_all("worktrees", [
       %{
         id: Ecto.UUID.dump!(id),
         instance_id: Ecto.UUID.dump!(instance.id),
+        local_worktree_id: local_worktree_id,
         git_dir_fs_id: "git-dir:#{Ecto.UUID.generate()}",
         toplevel_fs_id: "toplevel:#{Ecto.UUID.generate()}",
         git_common_dir_fs_id: "common:#{Ecto.UUID.generate()}",
