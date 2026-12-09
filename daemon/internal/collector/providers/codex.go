@@ -54,42 +54,54 @@ func (Codex) ParseIncremental(
 		rc.LastTurnSeq = 0
 		rc.Continuation = nil
 		rc.Session = nil
-		rs, rerr := collector.ScanJSONL(ctx, ref.Path, rc)
+		// P2-R14c: Bound rewrite rescan strictly inside the SAME single poll
+		// budget (no fresh 2 MiB bonus allowance inside the same poll!).
+		maxB := budget.bytesLeft
+		if maxB <= 0 {
+			return collector.ScanResult{
+				IncarnationSeq: rc.IncarnationSeq,
+				Rewritten:      true,
+				FileID:         cursor.FileID,
+				More:           true,
+			}, rc, nil
+		}
+		// Keep rewrite rescan strictly inside remaining poll budget.
+		rs, rerr := collector.ScanJSONLBounded(ctx, ref.Path, rc, maxB, codexDrainPollMaxRecords)
 		if rerr != nil {
 			return collector.ScanResult{}, rc, rerr
 		}
+		budget.chargeScanResult(rs)
 		rs.Rewritten = true
 		rs.IncarnationSeq = rc.IncarnationSeq
 		return rs, rc, nil
 	}
-	// P2-R10b: Bound the initial ScanJSONL inside the same single pollBudget.
-	// On active ClosedDrain/Resolution/B1Ack resume, verify the cursor window
-	// without pre-scanning an extra page so drain/probe gets the full pollBudget.
+	// P2-R10b / P2-R14c: Bound the initial scan inside the SAME single
+	// pollBudget. On active ClosedDrain/Resolution/B1Ack resume, verify ONLY
+	// the cursor window via VerifyJSONLCursor (NEVER reading uncharged record
+	// lines!) and charge its exact RawBytesRead against budget.
 	resumeBounded := hasPeek && peek.Messages != nil &&
 		(peek.Messages.ClosedDrain != nil || peek.Messages.Resolution != nil || peek.Messages.B1Ack != nil)
 	var scan collector.ScanResult
 	var err error
 	if resumeBounded && ref.Path != "" && cursor.CommittedOffset > 0 {
-		scan, err = collector.ScanJSONLBounded(ctx, ref.Path, cursor, 1, 1)
+		scan, err = collector.VerifyJSONLCursor(ctx, ref.Path, cursor)
 		if err != nil {
 			return collector.ParseDelta{}, err
 		}
-		if !scan.Rewritten {
-			scan.Records = nil
-			scan.NextOffset = cursor.CommittedOffset
-			scan.StartOffset = cursor.CommittedOffset
-			scan.PrefixSHA256 = cursor.PrefixSHA256
-			scan.TailSHA256 = cursor.TailSHA256
-			scan.RangeSHA256 = ""
+		budget.chargeRawBytes(scan.RawBytesRead)
+		if scan.Rewritten {
+			rescan, _, rerr := rescanRewritten()
+			if rerr != nil {
+				return collector.ParseDelta{}, rerr
+			}
+			scan = rescan
 		}
 	} else {
 		scan, err = collector.ScanJSONLBounded(ctx, ref.Path, cursor, budget.bytesLeft, codexDrainPollMaxRecords)
 		if err != nil {
 			return collector.ParseDelta{}, err
 		}
-		if !scan.Rewritten {
-			budget.chargeScanResult(scan)
-		}
+		budget.chargeScanResult(scan)
 	}
 	// P2-R10c: Verify ReliedRange before continuing in the same incarnation.
 	if !scan.Rewritten && ref.Path != "" && hasPeek {
@@ -101,7 +113,7 @@ func (Codex) ParseIncremental(
 				peek.Messages.ClosedDrain.FenceOffset == rr.StartOffset &&
 				peek.Messages.ClosedDrain.BoundaryEndOff == rr.EndOffset
 			if !sameAsDrain {
-				okRelied, hitBud := codexVerifyRangeChunksBounded(ref.Path, scan.FileID, rr.StartOffset, rr.ChunkEnds, rr.ChunkSHAs, budget)
+				okRelied, hitBud := codexVerifyRangeChunksBoundedMode(ref.Path, scan.FileID, rr.StartOffset, rr.ChunkEnds, rr.ChunkSHAs, budget, true)
 				if hitBud {
 					return collector.ParseDelta{
 						NextOffset: cursor.CommittedOffset, IncarnationSeq: scan.IncarnationSeq,
@@ -147,12 +159,19 @@ func (Codex) ParseIncremental(
 			prefixSHA: scan.PrefixSHA256,
 			tailSHA:   scan.TailSHA256,
 		}
-		rewriteBudget := newCodexPollBudget()
-		rewriteBudget.chargeScanResult(scan)
-		output, stopCoord, _ = decodeCodexWithScan(
-			ctx, scan.Records, ref, rewrittenCursor, scan.More, scan.FileID,
-			scan.StartOffset, scanCoord, scan.RangeSHA256, rewriteBudget,
-		)
+		// P2-R14c: Stay on the SAME single poll budget — never open a second
+		// fresh budget after a rewrite inside the same poll!
+		if len(scan.Records) > 0 {
+			output, stopCoord, _ = decodeCodexWithScan(
+				ctx, scan.Records, ref, rewrittenCursor, scan.More, scan.FileID,
+				scan.StartOffset, scanCoord, scan.RangeSHA256, budget,
+			)
+		} else {
+			output, stopCoord = parseOutput{}, nil
+			scan.NextOffset = 0
+			scan.PrefixSHA256 = ""
+			scan.TailSHA256 = ""
+		}
 	}
 	delta := collector.DeltaFromScan(scan, output.Turns)
 	codexApplyStopCoord(&delta, stopCoord)
@@ -284,7 +303,7 @@ func decodeCodexWithScan(
 			drain.FenceOffset == lastCoord.offsetEnd &&
 			(expectedFileID == "" || drain.FileID == "" || drain.FileID == expectedFileID) {
 			stop, aborted, completed, drainRewritten := codexRunClosedTurnDrainStep(
-				ctx, ref, expectedFileID, records, 0,
+				ctx, ref, expectedFileID, records, 0, scanStartOffset,
 				tools, messages, session, &turnKey, &turnSeq,
 				&ownSessionKey, &foreign, &modelOffset, &hasModelOffset, &model, &lastTime,
 				&drafts, currentCont, budget, false,
@@ -318,7 +337,7 @@ func decodeCodexWithScan(
 		ack.FenceOffset == lastCoord.offsetEnd &&
 		ack.CanonDrainOffset > lastCoord.offsetEnd &&
 		(expectedFileID == "" || ack.FileID == "" || ack.FileID == expectedFileID) {
-		okAckPrefix, ackHitBud := codexVerifyRangeChunksBounded(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs, budget)
+		okAckPrefix, ackHitBud := codexVerifyRangeChunksBoundedMode(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs, budget, budget.bytesConsumed <= 2*(64<<10))
 		if ackHitBud {
 			stopped := lastCoord
 			stopped.probeMore = true
@@ -326,6 +345,25 @@ func decodeCodexWithScan(
 		}
 		if okAckPrefix {
 			messages.OverflowFencedKey = turnKey
+			// Seed messages.Resolution directly at the just-verified intact
+			// B1Ack prefix [FenceOffset, CanonDrainOffset) when no deeper
+			// Resolution probe exists yet, so boundary discovery starts right
+			// at CanonDrainOffset without re-scanning the 1.3+ MiB verified
+			// ACK prefix inside the same poll!
+			if messages.Resolution == nil && len(ack.ChunkEnds) > 0 && len(ack.ChunkEnds) == len(ack.ChunkSHAs) &&
+				ack.ChunkEnds[len(ack.ChunkEnds)-1] == ack.CanonDrainOffset {
+				messages.Resolution = &codexResolutionProbe{
+					TurnKey:       turnKey,
+					FileID:        expectedFileID,
+					FenceOffset:   ack.FenceOffset,
+					ScanOffset:    ack.CanonDrainOffset,
+					ScanPrefixSHA: ack.CanonPrefixSHA,
+					ScanTailSHA:   ack.CanonTailSHA,
+					ScanTurnSeq:   turnSeq,
+					ChunkEnds:     append([]int64(nil), ack.ChunkEnds...),
+					ChunkSHAs:     append([]string(nil), ack.ChunkSHAs...),
+				}
+			}
 			hit, _, closed, probeMore := codexAdvanceBoundaryProbe(
 				ctx, records, startRecIdx, "", false, lastCoord, turnKey, turnSeq,
 				lastTime, modelOffset, hasModelOffset,
@@ -353,7 +391,7 @@ func decodeCodexWithScan(
 			}
 			messages.ClosedDrain = drainInit
 			stop, aborted, completed, drainRewritten := codexRunClosedTurnDrainStep(
-				ctx, ref, expectedFileID, records, startRecIdx,
+				ctx, ref, expectedFileID, records, startRecIdx, scanStartOffset,
 				tools, messages, session, &turnKey, &turnSeq,
 				&ownSessionKey, &foreign, &modelOffset, &hasModelOffset, &model, &lastTime,
 				&drafts, currentCont, budget, true,
@@ -454,7 +492,7 @@ func decodeCodexWithScan(
 		}
 		messages.ClosedDrain = drainInit
 		stop, aborted, completed, drainRewritten := codexRunClosedTurnDrainStep(
-			ctx, ref, expectedFileID, nil, 0,
+			ctx, ref, expectedFileID, nil, 0, scanStartOffset,
 			tools, messages, session, &turnKey, &turnSeq,
 			&ownSessionKey, &foreign, &modelOffset, &hasModelOffset, &model, &lastTime,
 			&drafts, currentCont, budget, true,
@@ -820,7 +858,7 @@ recordLoop:
 				// small closed turns drain smoothly and multi-page closed turns
 				// keep More=true across bounded passes.
 				stop, aborted, completed, drainRewritten := codexRunClosedTurnDrainStep(
-					ctx, ref, expectedFileID, records, recIdx,
+					ctx, ref, expectedFileID, records, recIdx, scanStartOffset,
 					tools, messages, session, &turnKey, &turnSeq,
 					&ownSessionKey, &foreign, &modelOffset, &hasModelOffset, &model, &lastTime,
 					&drafts, currentCont, budget, true,

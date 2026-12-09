@@ -224,17 +224,28 @@ type codexClosedTurnDrain struct {
 	// LastConsumedTime tracks the latest nonzero timestamp observed on ANY
 	// consumed record in [FenceOffset, BoundaryOffset), including unknown
 	// top-level records, separately from emitted event timestamps (P2-R12c).
-	LastConsumedTimeNS int64                    `json:"lct,omitempty"`
-	HasLastConsumedTS  bool                     `json:"hlct,omitempty"`
-	PreFenceProofs     map[string]int           `json:"pfp,omitempty"`
-	CanonDrainOffset   int64                    `json:"cdo,omitempty"`
-	CanonDrainPrefix   string                   `json:"cdp,omitempty"`
-	CanonDrainTail     string                   `json:"cdt,omitempty"`
-	CanonChunkEnds     []int64                  `json:"cce,omitempty"`
-	CanonChunkSHAs     []string                 `json:"ccs,omitempty"`
-	CanonAcked         bool                     `json:"cak,omitempty"`
-	B2Published        bool                     `json:"b2p,omitempty"`
-	Chunk              *codexDrainChunkProgress `json:"chk,omitempty"`
+	LastConsumedTimeNS int64          `json:"lct,omitempty"`
+	HasLastConsumedTS  bool           `json:"hlct,omitempty"`
+	PreFenceProofs     map[string]int `json:"pfp,omitempty"`
+	CanonDrainOffset   int64          `json:"cdo,omitempty"`
+	CanonDrainPrefix   string         `json:"cdp,omitempty"`
+	CanonDrainTail     string         `json:"cdt,omitempty"`
+	CanonChunkEnds     []int64        `json:"cce,omitempty"`
+	CanonChunkSHAs     []string       `json:"ccs,omitempty"`
+	CanonAcked         bool           `json:"cak,omitempty"`
+	// B1ProgressEnds/B1ProgressSHAs persist the running [FenceOffset, SubOffset)
+	// proof when B1 yields mid-turn (e.g. after consuming an overflow event
+	// before a 1.4 MiB canonical) so the next poll keeps an unbroken B1 prefix
+	// proof without re-reading earlier records (P1-R14a, P2-R14d).
+	B1ProgressEnds []int64  `json:"bpe,omitempty"`
+	B1ProgressSHAs []string `json:"bps,omitempty"`
+	B2Published    bool     `json:"b2p,omitempty"`
+	// RangeInvalidated persists that [FenceOffset, BoundaryEndOff) already
+	// failed verification while waiting for budget to verify the B1 ACK prefix
+	// [FenceOffset, CanonDrainOffset) so the next poll does not starve
+	// repeating the failed full-range check (P2-R14d).
+	RangeInvalidated bool                     `json:"ri,omitempty"`
+	Chunk            *codexDrainChunkProgress `json:"chk,omitempty"`
 }
 
 type messageLedger struct {

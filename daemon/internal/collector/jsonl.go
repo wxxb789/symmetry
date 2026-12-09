@@ -1,12 +1,9 @@
 package collector
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -70,6 +67,9 @@ type ScanResult struct {
 	// computed directly from the exact bytes read during this single pass.
 	RangeSHA256 string
 	StartOffset int64
+	// RawBytesRead reports the exact number of raw file bytes read from the
+	// underlying file during this scan (including prefix/tail verification).
+	RawBytesRead int64
 }
 
 // SnapshotResult is one bounded page of a mutable-record source. Records holds
@@ -122,7 +122,7 @@ func ScanJSONLBounded(ctx context.Context, path string, cur SourceCursor, maxByt
 		incarnation = 1
 	}
 	start := cur.CommittedOffset
-	initPrefix, initTail, rewritten := verifyPrefixAndSeedState(file, cur, fileID, size)
+	initPrefix, initTail, verifyBytes, rewritten := verifyPrefixAndSeedState(file, cur, fileID, size)
 	if rewritten {
 		incarnation = cur.IncarnationSeq + 1
 		start = 0
@@ -137,7 +137,7 @@ func ScanJSONLBounded(ctx context.Context, path string, cur SourceCursor, maxByt
 		initTail = nil
 	}
 
-	records, consumed, prefix, tail, rangeSHA, more, malformed, err := readRecordsWithDigests(
+	records, consumed, rawRead, prefix, tail, rangeSHA, more, malformed, err := readRecordsWithDigests(
 		ctx, file, start, size, maxBytes, maxLines, true, initPrefix, initTail,
 	)
 	if err != nil {
@@ -165,11 +165,62 @@ func ScanJSONLBounded(ctx context.Context, path string, cur SourceCursor, maxByt
 		Malformed:      malformed,
 		RangeSHA256:    rangeSHA,
 		StartOffset:    start,
+		RawBytesRead:   verifyBytes + rawRead,
 	}
 	if !more && next < size {
 		result.PartialBytes = size - next
 	}
 	return result, nil
+}
+
+// VerifyJSONLCursor verifies ONLY the existing cursor's file identity, size,
+// and prefix/tail digests without reading any record bytes at or beyond
+// cur.CommittedOffset. Reports RawBytesRead so callers charge the exact
+// verification I/O against their single poll budget (P2-R14c).
+func VerifyJSONLCursor(ctx context.Context, path string, cur SourceCursor) (ScanResult, error) {
+	if err := ctx.Err(); err != nil {
+		return ScanResult{}, err
+	}
+	file, info, err := openRegularNonBlocking(path)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	defer file.Close()
+	fileID := sourceFileID(file, info)
+	size := info.Size()
+	modTime := info.ModTime()
+
+	incarnation := cur.IncarnationSeq
+	if incarnation < 1 {
+		incarnation = 1
+	}
+	_, _, verifyBytes, rewritten := verifyPrefixAndSeedState(file, cur, fileID, size)
+	if cur.CommittedOffset < 0 || cur.CommittedOffset > size {
+		rewritten = true
+	}
+	if err := ensureUnchanged(file, fileID, size, modTime); err != nil {
+		return ScanResult{}, err
+	}
+	if rewritten {
+		return ScanResult{
+			IncarnationSeq: cur.IncarnationSeq + 1,
+			Rewritten:      true,
+			FileID:         fileID,
+			More:           size > 0,
+			RawBytesRead:   verifyBytes,
+		}, nil
+	}
+	return ScanResult{
+		NextOffset:     cur.CommittedOffset,
+		StartOffset:    cur.CommittedOffset,
+		IncarnationSeq: incarnation,
+		Rewritten:      false,
+		PrefixSHA256:   cur.PrefixSHA256,
+		TailSHA256:     cur.TailSHA256,
+		FileID:         fileID,
+		More:           cur.CommittedOffset < size,
+		RawBytesRead:   verifyBytes,
+	}, nil
 }
 
 // ProbePageResult captures one bounded read-only probe step over a JSONL file.
@@ -188,6 +239,7 @@ type ProbePageResult struct {
 	RangeSHA256   string
 	FileSize      int64
 	ConsumedBytes int64
+	RawBytesRead  int64
 	RecordsRead   int
 	More          bool
 	Rewritten     bool
@@ -212,10 +264,40 @@ func ProbeJSONLPageBounded(
 	maxLines int,
 	visit func(Record) bool,
 ) (ProbePageResult, error) {
+	return ProbeJSONLPageStrict(
+		ctx, path, expectedFileID,
+		startOffset, endOffset, expectedPrefixSHA, expectedTailSHA,
+		maxBytes, maxLines, false, visit,
+	)
+}
+
+// ProbeJSONLPageStrict behaves like ProbeJSONLPageBounded, additionally
+// accepting strictCap: when strictCap is true, even the very first record
+// cannot read past maxBytes on the underlying file (used when prior I/O in
+// the same poll already spent part of the budget, P2-R14c).
+func ProbeJSONLPageStrict(
+	ctx context.Context,
+	path string,
+	expectedFileID string,
+	startOffset int64,
+	endOffset int64,
+	expectedPrefixSHA string,
+	expectedTailSHA string,
+	maxBytes int64,
+	maxLines int,
+	strictCap bool,
+	visit func(Record) bool,
+) (ProbePageResult, error) {
 	if path == "" || startOffset < 0 || visit == nil {
 		return ProbePageResult{}, nil
 	}
-	if maxBytes <= 0 || maxBytes > maxDeltaBytes {
+	if maxBytes <= 0 {
+		if strictCap {
+			return ProbePageResult{NextOffset: startOffset, PrefixSHA256: expectedPrefixSHA, TailSHA256: expectedTailSHA, More: true}, nil
+		}
+		maxBytes = maxDeltaBytes
+	}
+	if maxBytes > maxDeltaBytes {
 		maxBytes = maxDeltaBytes
 	}
 	if maxLines <= 0 || maxLines > maxDeltaLines {
@@ -236,6 +318,7 @@ func ProbeJSONLPageBounded(
 		return ProbePageResult{Rewritten: true}, nil
 	}
 	var initPrefix, initTail []byte
+	var verifyBytes int64
 	if startOffset > 0 {
 		probeCur := SourceCursor{
 			IncarnationState: IncarnationState{
@@ -247,9 +330,9 @@ func ProbeJSONLPageBounded(
 			},
 		}
 		var rewritten bool
-		initPrefix, initTail, rewritten = verifyPrefixAndSeedState(file, probeCur, fileID, size)
+		initPrefix, initTail, verifyBytes, rewritten = verifyPrefixAndSeedState(file, probeCur, fileID, size)
 		if rewritten {
-			return ProbePageResult{Rewritten: true}, nil
+			return ProbePageResult{Rewritten: true, RawBytesRead: verifyBytes}, nil
 		}
 	}
 	readLimit := size
@@ -266,10 +349,11 @@ func ProbeJSONLPageBounded(
 			TailSHA256:   expectedTailSHA,
 			FileSize:     size,
 			More:         false,
+			RawBytesRead: verifyBytes,
 		}, nil
 	}
-	visited, consumed, prefix, tail, rangeSHA, more, stopped, malformed, readErr := streamRecordsWithDigests(
-		ctx, file, startOffset, readLimit, maxBytes, maxLines, true, initPrefix, initTail, visit,
+	visited, consumed, rawRead, prefix, tail, rangeSHA, more, stopped, malformed, readErr := streamRecordsWithDigests(
+		ctx, file, startOffset, readLimit, maxBytes, maxLines, true, initPrefix, initTail, strictCap, visit,
 	)
 	if readErr != nil {
 		return ProbePageResult{}, readErr
@@ -291,6 +375,7 @@ func ProbeJSONLPageBounded(
 		RangeSHA256:   rangeSHA,
 		FileSize:      size,
 		ConsumedBytes: consumed,
+		RawBytesRead:  verifyBytes + rawRead,
 		RecordsRead:   visited,
 		More:          more,
 		Stopped:       stopped,
@@ -555,15 +640,15 @@ func ensureUnchanged(file *os.File, fileID string, capturedSize int64, modTime t
 // and tail window bytes read during verification so the streaming parser can
 // seed its rolling digest state without ever reading [0, start) twice or
 // re-reading parsed delta bytes.
-func verifyPrefixAndSeedState(file io.ReaderAt, cur SourceCursor, fileID string, size int64) (initPrefix, initTail []byte, rewritten bool) {
+func verifyPrefixAndSeedState(file io.ReaderAt, cur SourceCursor, fileID string, size int64) (initPrefix, initTail []byte, rawRead int64, rewritten bool) {
 	if cur.IncarnationSeq <= 0 || cur.CommittedOffset <= 0 {
-		return nil, nil, false
+		return nil, nil, 0, false
 	}
 	if size < cur.CommittedOffset {
-		return nil, nil, true
+		return nil, nil, 0, true
 	}
 	if cur.FileID != "" && fileID != "" && cur.FileID != fileID {
-		return nil, nil, true
+		return nil, nil, 0, true
 	}
 	prefixLen := cur.CommittedOffset
 	if prefixLen > prefixWindowBytes {
@@ -571,8 +656,9 @@ func verifyPrefixAndSeedState(file io.ReaderAt, cur SourceCursor, fileID string,
 	}
 	prefixBytes := make([]byte, prefixLen)
 	if err := readFullAt(file, prefixBytes, 0); err != nil {
-		return nil, nil, true
+		return nil, nil, prefixLen, true
 	}
+	rawRead += prefixLen
 	tailStart := cur.CommittedOffset - tailWindowBytes
 	if tailStart < 0 {
 		tailStart = 0
@@ -584,16 +670,17 @@ func verifyPrefixAndSeedState(file io.ReaderAt, cur SourceCursor, fileID string,
 	} else {
 		tailBytes = make([]byte, tailLen)
 		if err := readFullAt(file, tailBytes, tailStart); err != nil {
-			return nil, nil, true
+			return nil, nil, rawRead + tailLen, true
 		}
+		rawRead += tailLen
 	}
 	if cur.PrefixSHA256 != "" && hashHex(prefixBytes) != cur.PrefixSHA256 {
-		return nil, nil, true
+		return nil, nil, rawRead, true
 	}
 	if cur.TailSHA256 != "" && hashHex(tailBytes) != cur.TailSHA256 {
-		return nil, nil, true
+		return nil, nil, rawRead, true
 	}
-	return prefixBytes, tailBytes, false
+	return prefixBytes, tailBytes, rawRead, false
 }
 
 // rollingDigestTracker computes exact [0, min(end, 64KiB)) prefix SHA-256 and
@@ -749,7 +836,7 @@ func readRecords(
 	start, captured, maxBytes int64,
 	maxLines int,
 ) (records []Record, consumed int64, more bool, malformed *MalformedRecord, err error) {
-	records, consumed, _, _, _, more, malformed, err = readRecordsWithDigests(
+	records, consumed, _, _, _, _, more, malformed, err = readRecordsWithDigests(
 		ctx, source, start, captured, maxBytes, maxLines, false, nil, nil,
 	)
 	return records, consumed, more, malformed, err
@@ -762,129 +849,13 @@ func readRecordsWithDigests(
 	maxLines int,
 	trackDigests bool,
 	initPrefix, initTail []byte,
-) (records []Record, consumed int64, prefixSHA, tailSHA, rangeSHA string, more bool, malformed *MalformedRecord, err error) {
-	_, consumed, prefixSHA, tailSHA, rangeSHA, more, _, malformed, err = streamRecordsWithDigests(
-		ctx, source, start, captured, maxBytes, maxLines, trackDigests, initPrefix, initTail,
+) (records []Record, consumed int64, rawBytesRead int64, prefixSHA, tailSHA, rangeSHA string, more bool, malformed *MalformedRecord, err error) {
+	_, consumed, rawBytesRead, prefixSHA, tailSHA, rangeSHA, more, _, malformed, err = streamRecordsWithDigests(
+		ctx, source, start, captured, maxBytes, maxLines, trackDigests, initPrefix, initTail, false,
 		func(rec Record) bool {
 			records = append(records, rec)
 			return true
 		},
 	)
-	return records, consumed, prefixSHA, tailSHA, rangeSHA, more, malformed, err
-}
-
-// streamRecordsWithDigests parses complete newline-terminated JSON records in
-// a single streaming pass over [start, captured) while invoking visit for each
-// accepted record and updating rolling prefix, tail, and range SHA-256 digests
-// directly from the exact raw bytes consumed (including delimiters and skipped
-// whitespace lines). Stops immediately when visit returns false without
-// reading further records or re-reading the file (P2-R9e, P2-R10b).
-func streamRecordsWithDigests(
-	ctx context.Context,
-	source io.ReaderAt,
-	start, captured, maxBytes int64,
-	maxLines int,
-	trackDigests bool,
-	initPrefix, initTail []byte,
-	visit func(Record) bool,
-) (visited int, consumed int64, prefixSHA, tailSHA, rangeSHA string, more bool, stopped bool, malformed *MalformedRecord, err error) {
-	var tracker *rollingDigestTracker
-	var rangeHasher hash.Hash
-	if trackDigests {
-		tracker = newRollingDigestTracker(initPrefix, initTail)
-		rangeHasher = sha256.New()
-	}
-	digestsAt := func(endOffset int64) (string, string) {
-		if tracker == nil {
-			return "", ""
-		}
-		return tracker.digests(endOffset)
-	}
-	rangeDigest := func() string {
-		if rangeHasher == nil {
-			return ""
-		}
-		return hex.EncodeToString(rangeHasher.Sum(nil))
-	}
-	section := io.NewSectionReader(source, start, captured-start)
-	reader := bufio.NewReaderSize(section, 64<<10)
-	line := make([]byte, 0, 64<<10)
-	var lineSize int64
-
-	for {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return 0, 0, "", "", "", false, false, nil, ctxErr
-		}
-		if consumed >= maxBytes && visited > 0 {
-			p, t := digestsAt(start + consumed)
-			return visited, consumed, p, t, rangeDigest(), true, false, nil, nil
-		}
-		fragment, readErr := reader.ReadSlice('\n')
-		complete := readErr == nil
-		if readErr != nil && !errors.Is(readErr, bufio.ErrBufferFull) && !errors.Is(readErr, io.EOF) {
-			return 0, 0, "", "", "", false, false, nil, readErr
-		}
-		lineSize += int64(len(fragment))
-		line = append(line, fragment...)
-		if lineSize > maxLineBytes {
-			p, t := digestsAt(start + consumed)
-			return visited, consumed, p, t, rangeDigest(), false, false, &MalformedRecord{
-				Offset: start + consumed, Bytes: lineSize, Reason: "record exceeds line limit",
-			}, nil
-		}
-		if !complete {
-			if errors.Is(readErr, io.EOF) {
-				p, t := digestsAt(start + consumed)
-				return visited, consumed, p, t, rangeDigest(), false, false, nil, nil
-			}
-			continue
-		}
-		// Check byte budget BEFORE consuming this record (P2-R10b). Only permit
-		// a single record exceeding maxBytes when visited == 0 so a single
-		// valid large line never stalls while multi-record scans NEVER overshoot maxBytes.
-		if visited > 0 && consumed+lineSize > maxBytes {
-			p, t := digestsAt(start + consumed)
-			return visited, consumed, p, t, rangeDigest(), true, false, nil, nil
-		}
-		recordLine := line[:len(line)-1]
-		nonEmpty := len(bytes.TrimSpace(recordLine)) > 0
-		if nonEmpty {
-			if !json.Valid(recordLine) {
-				p, t := digestsAt(start + consumed)
-				return visited, consumed, p, t, rangeDigest(), false, false, &MalformedRecord{
-					Offset: start + consumed, Bytes: lineSize, Reason: "invalid JSON record",
-				}, nil
-			}
-		}
-		// Feed the exact raw consumed line bytes (including trailing '\n' and
-		// skipped whitespace-only lines) into the rolling digest tracker.
-		if tracker != nil {
-			tracker.feed(line)
-			_, _ = rangeHasher.Write(line)
-		}
-		recStart := start + consumed
-		recEnd := recStart + lineSize
-		consumed += lineSize
-		if nonEmpty {
-			p, t := digestsAt(recEnd)
-			rec := Record{
-				Offset:            recStart,
-				EndOffset:         recEnd,
-				PrefixSHA256:      p,
-				TailSHA256:        t,
-				PrefixRangeSHA256: rangeDigest(),
-				Line:              bytes.Clone(recordLine),
-			}
-			visited++
-			if visit != nil && !visit(rec) {
-				return visited, consumed, p, t, rec.PrefixRangeSHA256, false, true, nil, nil
-			}
-		}
-		line = line[:0]
-		lineSize = 0
-		if visited >= maxLines {
-			p, t := digestsAt(start + consumed)
-			return visited, consumed, p, t, rangeDigest(), start+consumed < captured, false, nil, nil
-		}
-	}
+	return records, consumed, rawBytesRead, prefixSHA, tailSHA, rangeSHA, more, malformed, err
 }

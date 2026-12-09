@@ -349,15 +349,23 @@ func codexAdvanceBoundaryProbe(
 		// atomic VerifyFileRangeChunks call (no VerifyIdx skipping earlier
 		// polls' ranges without a shared generation guarantee, P2-R9e!), while
 		// charging the verified bytes against the shared poll budget (P2-R10b).
-		okVer, hitBud := codexVerifyRangeChunksBounded(path, expectedFileID, fenceCoord.offsetEnd, rp.ChunkEnds, rp.ChunkSHAs, budget)
-		if hitBud {
-			// Budget exhausted before verifying saved chunks: keep rp intact
-			// and yield with More=true (P2-R10b: never confuse budget with mismatch).
-			return codexBoundaryHit{}, nil, false, true
-		}
-		if !okVer {
-			messages.clearResolution()
-			return codexBoundaryHit{}, nil, false, true
+		// Avoid verifying the exact same B1Ack prefix twice in the same poll
+		// when caller just verified messages.B1Ack through rp.ScanOffset.
+		alreadyVerifiedB1Ack := messages.B1Ack != nil &&
+			messages.B1Ack.FenceOffset == rp.FenceOffset &&
+			messages.B1Ack.CanonDrainOffset == rp.ScanOffset &&
+			len(messages.B1Ack.ChunkEnds) == len(rp.ChunkEnds) &&
+			len(rp.ChunkEnds) > 0 &&
+			messages.B1Ack.ChunkEnds[len(messages.B1Ack.ChunkEnds)-1] == rp.ScanOffset
+		if !alreadyVerifiedB1Ack {
+			okVer, hitBud := codexVerifyRangeChunksBoundedMode(path, expectedFileID, fenceCoord.offsetEnd, rp.ChunkEnds, rp.ChunkSHAs, budget, true)
+			if hitBud {
+				return codexBoundaryHit{}, nil, false, true
+			}
+			if !okVer {
+				messages.clearResolution()
+				return codexBoundaryHit{}, nil, false, true
+			}
 		}
 		startOffset = rp.ScanOffset
 		startPrefix = rp.ScanPrefixSHA
@@ -406,6 +414,7 @@ func codexAdvanceBoundaryProbe(
 	// make guaranteed forward progress across polls instead of stalling forever!
 	probeMaxBytes := budget.bytesLeft
 	probeMaxRecords := budget.recordsLeft
+	strictProbeCap := budget.recordsConsumed > 0
 	oversizedVerifyAdvance := reusedSaved && probeMaxBytes <= 0 && budget.recordsConsumed == 0
 	if oversizedVerifyAdvance {
 		probeMaxBytes = codexDrainPollMaxBytes
@@ -448,18 +457,21 @@ func codexAdvanceBoundaryProbe(
 	prevPre := startPrefix
 	prevTail = startTail
 	probeSeq := simSeq
-	res, err := collector.ProbeJSONLPageBounded(
+	var recCharged int64
+	res, err := collector.ProbeJSONLPageStrict(
 		ctx, path, expectedFileID,
 		startOffset, 0, startPrefix, startTail,
-		probeMaxBytes, probeMaxRecords,
+		probeMaxBytes, probeMaxRecords, strictProbeCap,
 		func(rec collector.Record) bool {
+			recLen := rec.EndOffset - rec.Offset
 			if oversizedVerifyAdvance {
 				budget.recordsConsumed++
-				budget.bytesConsumed += rec.EndOffset - rec.Offset
-			} else if !budget.spendRecordLargePermitted(rec.EndOffset - rec.Offset) {
+				budget.bytesConsumed += recLen
+			} else if !budget.spendRecordLargePermitted(recLen) {
 				hitBudgetInProbe = true
 				return false
 			}
+			recCharged += recLen
 			object, ok := decodeObject(rec.Line)
 			if ok {
 				if nextKey, changed := codexNextTurnKey(object, turnKey, &probeSeq); changed && nextKey != turnKey {
@@ -487,6 +499,9 @@ func codexAdvanceBoundaryProbe(
 			return true
 		},
 	)
+	if extra := res.RawBytesRead - recCharged; extra > 0 {
+		budget.chargeRawBytes(extra)
+	}
 	if err != nil {
 		return codexBoundaryHit{}, nil, false, false
 	}
@@ -651,7 +666,7 @@ func codexInitClosedDrain(
 			return nil, false, false
 		}
 		if !skipRangeVerify {
-			okVer, verHitBud := codexVerifyRangeChunksBounded(ref.Path, expectedFileID, fenceCoord.offsetEnd, hit.rangeChunkEnds, hit.rangeChunkSHAs, budget)
+			okVer, verHitBud := codexVerifyRangeChunksBoundedMode(ref.Path, expectedFileID, fenceCoord.offsetEnd, hit.rangeChunkEnds, hit.rangeChunkSHAs, budget, true)
 			if verHitBud {
 				return nil, false, true
 			}
@@ -684,7 +699,12 @@ func codexInitClosedDrain(
 		ack.CanonDrainOffset > fenceCoord.offsetEnd &&
 		ack.CanonDrainOffset <= hit.startOffset &&
 		(expectedFileID == "" || ack.FileID == "" || ack.FileID == expectedFileID) {
-		okAck, hitBud := codexVerifyRangeChunksBounded(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs, budget)
+		// When skipRangeVerify is true, caller already verified B1Ack prefix
+		// in this poll before advancing the probe — avoid re-verifying twice!
+		okAck, hitBud := true, false
+		if !skipRangeVerify {
+			okAck, hitBud = codexVerifyRangeChunksBoundedMode(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs, budget, true)
+		}
 		if hitBud {
 			return nil, false, true
 		}
@@ -854,142 +874,4 @@ func codexFinishClosedTurnDrain(
 		messages.PublishedTurnKey = ""
 	}
 	return boundaryCoord
-}
-
-// codexReconstructB2Chunk reconstructs chunk event drafts strictly within the
-// shared poll budget (P2-R10b).
-func codexReconstructB2Chunk(
-	ctx context.Context,
-	path, expectedFileID string,
-	drain *codexClosedTurnDrain,
-	closedTurnKey string,
-	prog *codexDrainChunkProgress,
-	budget *codexPollBudget,
-) (out []codexChunkEvent, aborted bool, hitBudget bool) {
-	if path == "" {
-		return nil, true, false
-	}
-	curTime := codexDecodeTime(prog.ChunkBaseTS, prog.ChunkBaseHasTS)
-	curModel := ""
-	curModelOff := prog.ChunkBaseMod
-	curHasModel := prog.ChunkBaseHasM
-	if prog.ChunkBaseHasM {
-		curModel = reconstructCodexModel(path, prog.ChunkBaseMod, expectedFileID)
-	}
-	curForeign := prog.ChunkBaseFor
-	curOwnKey := prog.ChunkBaseOwn
-
-	wantedOffs := make(map[int64]int, len(prog.EventOffsets))
-	for i, off := range prog.EventOffsets {
-		wantedOffs[off] = i
-	}
-	out = make([]codexChunkEvent, len(prog.EventOffsets))
-	filled := 0
-
-	curOff := prog.ChunkBaseOff
-	curPre := prog.ChunkBasePre
-	curTail := prog.ChunkBaseTail
-	if curOff == 0 && prog.ChunkStartOff > 0 {
-		curOff = prog.ChunkStartOff
-		curPre = drain.SubPrefixSHA
-		curTail = drain.SubTailSHA
-	}
-	for curOff < prog.ChunkEndOff {
-		if budget != nil && (budget.recordsLeft <= 0 || budget.bytesLeft <= 0) {
-			budget.exhausted = true
-			return nil, false, true
-		}
-		maxB := int64(codexDrainPollMaxBytes)
-		maxR := codexDrainPollMaxRecords
-		if budget != nil {
-			maxB = budget.bytesLeft
-			maxR = budget.recordsLeft
-		}
-		if maxB <= 0 || maxR <= 0 {
-			if budget != nil {
-				budget.exhausted = true
-			}
-			return nil, false, true
-		}
-		res, err := collector.ProbeJSONLPageBounded(
-			ctx, path, expectedFileID,
-			curOff, prog.ChunkEndOff, curPre, curTail,
-			maxB, maxR,
-			func(rec collector.Record) bool {
-				if budget != nil && !budget.spendRecord(rec.EndOffset-rec.Offset) {
-					return false
-				}
-				object, ok := decodeObject(rec.Line)
-				if !ok {
-					return true
-				}
-				occurredAt := timestampFromAny(fieldRaw(object, "timestamp"))
-				if occurredAt.IsZero() {
-					occurredAt = curTime
-				} else {
-					curTime = occurredAt
-				}
-				switch fieldString(object, "type") {
-				case "session_meta":
-					payload := nested(object, "payload")
-					if id := fieldString(payload, "id"); id != "" {
-						key := opaqueKey("session", id)
-						if curOwnKey == "" {
-							curOwnKey = key
-						}
-						curForeign = curOwnKey != key
-					}
-				case "turn_context":
-					payload := nested(object, "payload")
-					if value := fieldString(payload, "model"); value != "" {
-						curModel = value
-						curModelOff = rec.Offset
-						curHasModel = true
-					}
-				}
-				if idx, want := wantedOffs[rec.Offset]; want {
-					pairKey, roleStr, text, isEv := codexEventMirrorKey(object, closedTurnKey)
-					resolved, validRole := roleOf(roleStr)
-					if isEv && validRole {
-						out[idx] = codexChunkEvent{
-							pairKey:       pairKey,
-							role:          resolved,
-							text:          text,
-							occurredAt:    occurredAt,
-							model:         curModel,
-							modelOffset:   curModelOff,
-							hasModel:      curHasModel,
-							foreign:       curForeign,
-							ownSessionKey: curOwnKey,
-							offset:        rec.Offset,
-							endOffset:     rec.EndOffset,
-							prefixSHA:     rec.PrefixSHA256,
-							tailSHA:       rec.TailSHA256,
-						}
-						filled++
-					}
-				}
-				return true
-			},
-		)
-		if err != nil || res.Rewritten {
-			return nil, true, false
-		}
-		if budget != nil && budget.exhausted && res.NextOffset < prog.ChunkEndOff {
-			return nil, false, true
-		}
-		if res.NextOffset <= curOff {
-			return nil, true, false
-		}
-		curOff = res.NextOffset
-		curPre = res.PrefixSHA256
-		curTail = res.TailSHA256
-		if !res.More {
-			break
-		}
-	}
-	if filled != len(prog.EventOffsets) {
-		return nil, true, false
-	}
-	return out, false, false
 }

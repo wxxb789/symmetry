@@ -28,19 +28,23 @@ func newCodexPollBudget() *codexPollBudget {
 	}
 }
 
-// newCodexDrainPollBudget initializes the per-poll budget for an active
-// probe/drain resume where initial ScanJSONL was skipped.
-// P2-R10b: Single unified budget; never replenished mid-poll.
-
 // spendBytes charges raw file I/O bytes (verification/hashing) BEFORE the I/O
 // runs. Returns false when insufficient budget remains (only permitting a
 // single >budget operation when zero bytes and zero records have been consumed
-// yet in this poll, P2-R10b).
+// yet in this poll, P2-R10b, P2-R14c).
 func (b *codexPollBudget) spendBytes(n int64) bool {
 	if b == nil || n <= 0 {
 		return true
 	}
-	if b.bytesLeft < n && (b.recordsConsumed > 0 || b.bytesConsumed > 0) {
+	if b.bytesLeft < n {
+		if b.recordsConsumed == 0 && b.bytesConsumed == 0 && b.bytesLeft > 0 {
+			b.bytesLeft -= n
+			b.bytesConsumed += n
+			if b.bytesLeft <= 0 {
+				b.exhausted = true
+			}
+			return true
+		}
 		b.exhausted = true
 		return false
 	}
@@ -56,26 +60,34 @@ func (b *codexPollBudget) spendBytes(n int64) bool {
 	return true
 }
 
+// chargeRawBytes records already-performed I/O bytes (e.g., cursor window
+// verification or bufio read-ahead overhead) against the single shared poll
+// budget without ever replenishing it (P2-R14c).
+func (b *codexPollBudget) chargeRawBytes(n int64) {
+	if b == nil || n <= 0 {
+		return
+	}
+	b.bytesConsumed += n
+	b.bytesLeft -= n
+	if b.bytesLeft <= 0 {
+		b.bytesLeft = 0
+		b.exhausted = true
+	}
+}
+
 // chargeScanResult accounts for raw bytes read by the initial ScanJSONL call
-// so subsequent probe/verification/drain work shares the exact same byte
-// budget without exceeding it (P2-R10b). Record budget tracks drain/probe
-// record work separately from already-buffered in-memory ScanJSONL records
-// when they fit inside the 2 MiB byte budget.
+// (including prefix/tail verification and any actual bytes read from disk) so
+// subsequent probe/verification/drain work shares the exact same byte budget
+// without exceeding it (P2-R10b, P2-R14c).
 func (b *codexPollBudget) chargeScanResult(scan collector.ScanResult) {
 	if b == nil {
 		return
 	}
 	consumed := scan.NextOffset - scan.StartOffset
-	if consumed > 0 {
-		b.bytesConsumed += consumed
-		b.bytesLeft -= consumed
-		if b.bytesLeft < 0 {
-			b.bytesLeft = 0
-		}
+	if scan.RawBytesRead > consumed {
+		consumed = scan.RawBytesRead
 	}
-	if b.bytesLeft <= 0 {
-		b.exhausted = true
-	}
+	b.chargeRawBytes(consumed)
 }
 
 // canSpendRecord checks BEFORE consuming the next record whether both record
@@ -126,14 +138,15 @@ func (b *codexPollBudget) spendRecord(recBytes int64) bool {
 
 // spendRecordLargePermitted works like spendRecord, additionally permitting ONE
 // single valid record exceeding the 2 MiB byte budget when no records have yet
-// been consumed in this poll (even if earlier verification/scan already spent
-// bytes), so an oversized line (>2 MiB, <=16 MiB) never stalls forever while
-// still charging its exact bytes against the shared poll budget (P2-R10b).
+// been consumed in this poll (even if earlier range verification already spent
+// bytes), so an oversized line (>remaining budget, <=16 MiB) never stalls
+// forever while still charging its exact bytes against the shared poll budget
+// (P2-R10b, P2-R14d).
 func (b *codexPollBudget) spendRecordLargePermitted(recBytes int64) bool {
 	if b == nil {
 		return true
 	}
-	if b.recordsLeft <= 0 || b.bytesLeft <= 0 {
+	if b.recordsLeft <= 0 {
 		b.exhausted = true
 		return false
 	}
@@ -141,6 +154,10 @@ func (b *codexPollBudget) spendRecordLargePermitted(recBytes int64) bool {
 		recBytes = 1
 	}
 	if b.recordsConsumed > 0 && recBytes > b.bytesLeft {
+		b.exhausted = true
+		return false
+	}
+	if b.recordsConsumed > 0 && b.bytesLeft <= 0 {
 		b.exhausted = true
 		return false
 	}
@@ -183,6 +200,22 @@ func codexVerifyRangeChunksBounded(
 	chunkSHAs []string,
 	budget *codexPollBudget,
 ) (ok bool, hitBudget bool) {
+	return codexVerifyRangeChunksBoundedMode(path, expectedFileID, start, chunkEnds, chunkSHAs, budget, false)
+}
+
+// codexVerifyRangeChunksBoundedMode behaves like codexVerifyRangeChunksBounded;
+// when allowSingleProgress is true and 0 records have been consumed in this
+// poll, permits verifying a single range even if small cursor-verification
+// bytes were already charged at poll entry so valid multi-MiB ranges make
+// guaranteed forward progress (P2-R14d).
+func codexVerifyRangeChunksBoundedMode(
+	path, expectedFileID string,
+	start int64,
+	chunkEnds []int64,
+	chunkSHAs []string,
+	budget *codexPollBudget,
+	allowSingleProgress bool,
+) (ok bool, hitBudget bool) {
 	if path == "" || len(chunkEnds) == 0 {
 		return true, false
 	}
@@ -194,7 +227,13 @@ func codexVerifyRangeChunksBounded(
 		return false, false
 	}
 	if budget != nil && totalBytes > 0 {
-		if !budget.spendBytes(totalBytes) {
+		if allowSingleProgress && budget.recordsConsumed == 0 && budget.bytesLeft < totalBytes {
+			if budget.bytesLeft <= 0 {
+				budget.exhausted = true
+				return false, true
+			}
+			budget.chargeRawBytes(totalBytes)
+		} else if !budget.spendBytes(totalBytes) {
 			return false, true
 		}
 	}
@@ -203,61 +242,145 @@ func codexVerifyRangeChunksBounded(
 }
 
 // codexB1PrefixProof maintains a running incremental SHA-256 digest over bytes
-// [prevEnd, recEnd) during B1 so EVERY stamped B1 draft receives its own exact
-// [FenceOffset, rec.EndOffset) chunk proof without re-hashing the file (P1-R9b,
-// P2-R10b).
+// [FenceOffset, rec.EndOffset) during B1 directly from exact scanner-supplied
+// chunk digests (Record.PrefixRangeSHA256), including any intervening blank or
+// whitespace-only lines and across multi-poll checkpoints (P1-R9b, P1-R14a).
 type codexB1PrefixProof struct {
-	chunkEnds []int64
-	chunkSHAs []string
-	curStart  int64
-	curEnd    int64
-	hasher    hash.Hash
-	broken    bool
+	baseEnds     []int64
+	baseSHAs     []string
+	baseEnd      int64
+	segmentStart int64
+	lastEnd      int64
+	lastSHA      string
+	inlineStart  int64
+	inlineEnd    int64
+	inlineHasher hash.Hash
+	broken       bool
 }
 
 func newCodexB1PrefixProof(drain *codexClosedTurnDrain) *codexB1PrefixProof {
 	p := &codexB1PrefixProof{
-		curStart: drain.FenceOffset,
-		curEnd:   drain.FenceOffset,
-		hasher:   sha256.New(),
+		baseEnd:      drain.FenceOffset,
+		segmentStart: drain.FenceOffset,
+		lastEnd:      drain.FenceOffset,
+		inlineStart:  drain.FenceOffset,
+		inlineEnd:    drain.FenceOffset,
 	}
 	if len(drain.CanonChunkEnds) > 0 && len(drain.CanonChunkEnds) == len(drain.CanonChunkSHAs) &&
 		drain.CanonChunkEnds[len(drain.CanonChunkEnds)-1] == drain.SubOffset {
-		p.chunkEnds = append([]int64(nil), drain.CanonChunkEnds...)
-		p.chunkSHAs = append([]string(nil), drain.CanonChunkSHAs...)
-		p.curStart = drain.SubOffset
-		p.curEnd = drain.SubOffset
+		p.baseEnds = append([]int64(nil), drain.CanonChunkEnds...)
+		p.baseSHAs = append([]string(nil), drain.CanonChunkSHAs...)
+		p.baseEnd = drain.SubOffset
+		p.segmentStart = drain.SubOffset
+		p.lastEnd = drain.SubOffset
+		p.inlineStart = drain.SubOffset
+		p.inlineEnd = drain.SubOffset
+	} else if len(drain.B1ProgressEnds) > 0 && len(drain.B1ProgressEnds) == len(drain.B1ProgressSHAs) &&
+		drain.B1ProgressEnds[len(drain.B1ProgressEnds)-1] == drain.SubOffset {
+		p.baseEnds = append([]int64(nil), drain.B1ProgressEnds...)
+		p.baseSHAs = append([]string(nil), drain.B1ProgressSHAs...)
+		p.baseEnd = drain.SubOffset
+		p.segmentStart = drain.SubOffset
+		p.lastEnd = drain.SubOffset
+		p.inlineStart = drain.SubOffset
+		p.inlineEnd = drain.SubOffset
 	} else if drain.SubOffset > drain.FenceOffset {
 		p.broken = true
 	}
 	return p
 }
 
-func (p *codexB1PrefixProof) feedRecord(rec collector.Record) {
+// beginSegment notifies the prefix proof that subsequent records delivered to
+// feedRecord carry PrefixRangeSHA256 relative to segStart (the exact start
+// offset of the underlying scan/probe pass). If segStart advances past
+// segmentStart, commits the previous segment's digest into baseEnds/baseSHAs.
+func (p *codexB1PrefixProof) beginSegment(segStart int64) {
+	if p.broken || segStart == p.segmentStart {
+		return
+	}
+	if segStart == p.lastEnd && p.lastEnd > p.baseEnd && p.lastSHA != "" {
+		p.baseEnds = append(p.baseEnds, p.lastEnd)
+		p.baseSHAs = append(p.baseSHAs, p.lastSHA)
+		p.baseEnd = p.lastEnd
+		p.segmentStart = segStart
+		p.lastSHA = ""
+		return
+	}
+	if segStart == p.baseEnd {
+		p.segmentStart = segStart
+		p.lastSHA = ""
+		return
+	}
+	p.broken = true
+}
+
+func (p *codexB1PrefixProof) feedRecord(rec collector.Record, segStart int64) {
 	if p.broken {
 		return
 	}
-	if rec.Offset != p.curEnd || rec.EndOffset-rec.Offset != int64(len(rec.Line))+1 {
+	// Exact stream path: scanner supplied PrefixRangeSHA256 relative to segStart
+	// (covering all intervening whitespace/blank lines verbatim!).
+	if segStart >= 0 && rec.PrefixRangeSHA256 != "" &&
+		(segStart == p.segmentStart || segStart == p.lastEnd || segStart == p.baseEnd) &&
+		p.inlineHasher == nil {
+		p.beginSegment(segStart)
+		if !p.broken && rec.EndOffset >= p.lastEnd {
+			p.lastEnd = rec.EndOffset
+			p.lastSHA = rec.PrefixRangeSHA256
+			return
+		}
+	}
+	// Contiguous in-memory fallback (when the in-memory scan started before
+	// FenceOffset so PrefixRangeSHA256 is relative to scanStart < FenceOffset,
+	// and there are no whitespace gaps between FenceOffset and rec.EndOffset).
+	if p.inlineHasher == nil {
+		if p.lastEnd > p.baseEnd && p.lastSHA != "" {
+			p.baseEnds = append(p.baseEnds, p.lastEnd)
+			p.baseSHAs = append(p.baseSHAs, p.lastSHA)
+			p.baseEnd = p.lastEnd
+			p.lastSHA = ""
+		}
+		p.inlineStart = p.baseEnd
+		p.inlineEnd = p.baseEnd
+		p.inlineHasher = sha256.New()
+	}
+	if rec.Offset != p.inlineEnd || rec.EndOffset-rec.Offset != int64(len(rec.Line))+1 {
 		p.broken = true
 		return
 	}
-	_, _ = p.hasher.Write(rec.Line)
-	_, _ = p.hasher.Write([]byte{'\n'})
-	p.curEnd = rec.EndOffset
+	_, _ = p.inlineHasher.Write(rec.Line)
+	_, _ = p.inlineHasher.Write([]byte{'\n'})
+	p.inlineEnd = rec.EndOffset
+	p.lastEnd = rec.EndOffset
 }
 
 func (p *codexB1PrefixProof) snapshot() ([]int64, []string, bool) {
-	if p.broken || p.curEnd <= p.curStart {
-		if !p.broken && len(p.chunkEnds) > 0 {
-			return append([]int64(nil), p.chunkEnds...), append([]string(nil), p.chunkSHAs...), true
+	if p.broken {
+		return nil, nil, false
+	}
+	if p.inlineHasher != nil && p.inlineEnd > p.inlineStart {
+		ends := make([]int64, len(p.baseEnds)+1)
+		copy(ends, p.baseEnds)
+		ends[len(p.baseEnds)] = p.inlineEnd
+		shas := make([]string, len(p.baseSHAs)+1)
+		copy(shas, p.baseSHAs)
+		shas[len(p.baseSHAs)] = hex.EncodeToString(p.inlineHasher.Sum(nil))
+		return ends, shas, true
+	}
+	if p.lastEnd <= p.baseEnd {
+		if len(p.baseEnds) > 0 {
+			return append([]int64(nil), p.baseEnds...), append([]string(nil), p.baseSHAs...), true
 		}
 		return nil, nil, false
 	}
-	ends := make([]int64, len(p.chunkEnds)+1)
-	copy(ends, p.chunkEnds)
-	ends[len(p.chunkEnds)] = p.curEnd
-	shas := make([]string, len(p.chunkSHAs)+1)
-	copy(shas, p.chunkSHAs)
-	shas[len(p.chunkSHAs)] = hex.EncodeToString(p.hasher.Sum(nil))
+	if p.lastSHA == "" {
+		return nil, nil, false
+	}
+	ends := make([]int64, len(p.baseEnds)+1)
+	copy(ends, p.baseEnds)
+	ends[len(p.baseEnds)] = p.lastEnd
+	shas := make([]string, len(p.baseSHAs)+1)
+	copy(shas, p.baseSHAs)
+	shas[len(p.baseSHAs)] = p.lastSHA
 	return ends, shas, true
 }

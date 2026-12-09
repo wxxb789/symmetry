@@ -40,7 +40,7 @@ func VerifyFileWindow(
 			TailSHA256:      expectedTailSHA,
 		},
 	}
-	_, _, rewritten := verifyPrefixAndSeedState(file, probeCur, fileID, size)
+	_, _, _, rewritten := verifyPrefixAndSeedState(file, probeCur, fileID, size)
 	if rewritten {
 		return false, nil
 	}
