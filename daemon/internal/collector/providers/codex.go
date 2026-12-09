@@ -226,7 +226,7 @@ type codexParseResult struct {
 	FencePre       string
 	FenceTai       string
 	OversizedMore  bool
-	RetiredCont    codexContinuation
+	RetiredCont    []byte
 	HasRetiredCont bool
 }
 
@@ -264,15 +264,15 @@ func (Codex) ParseIncremental(
 		delta.More = output.OversizedMore
 		if output.OversizedMore {
 			// Settled older pending work ahead of an unconsumed >64 MiB line:
-			// do not mark this pre-oversized flush as OversizedSingleLine or
-			// stop the local poll budget before the oversized line is isolated.
+			// clear oversized Rule 3 provenance for the older-event stage, but
+			// keep the scanner's LocalBudgetStopped flag so this Sync poll
+			// stops instead of re-scanning the >64 MiB line twice in one Sync.
 			delta.OversizedSingleLine = false
 			delta.OversizedRecordOffsetEnd = 0
-			delta.LocalBudgetStopped = false
 		}
 	}
 	if output.HasRetiredCont {
-		delta.RetiredContinuation = encodeContinuation(output.RetiredCont)
+		delta.RetiredContinuation = output.RetiredCont
 		delta.HasRetiredCont = true
 	}
 	if output.Session != nil {
@@ -473,7 +473,7 @@ func decodeCodexRecordsWithFence(
 		}
 	}
 
-	var retiredCont codexContinuation
+	var retiredCont []byte
 	hasRetiredCont := false
 
 	for _, record := range records {
@@ -756,9 +756,8 @@ func decodeCodexRecordsWithFence(
 			savedPending := messages.Pending
 			messages.Pending = nil
 			if raw := encodeContinuation(currentCont()); len(raw) > 0 {
-				if decodeContinuation(collector.SourceCursor{Continuation: raw}, &retiredCont) {
-					hasRetiredCont = true
-				}
+				retiredCont = raw
+				hasRetiredCont = true
 			}
 			messages.Pending = savedPending
 			if hasMorePages {

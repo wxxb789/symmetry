@@ -338,3 +338,164 @@ func TestR6OversizedFallbackTerminalRejectDoesNotSuppressSameTextCanonical(t *te
 		t.Fatalf("Poll 3 ACKed = %+v, want [{seq:1 entryID:msg-succ text:same-text-answer}]", acked)
 	}
 }
+
+type observingCodexProvider struct {
+	Codex
+	calls []struct {
+		start      int64
+		next       int64
+		budgetStop bool
+		isolated   bool
+	}
+}
+
+func (p *observingCodexProvider) ParseIncremental(
+	ctx context.Context,
+	ref collector.SourceRef,
+	cursor collector.SourceCursor,
+) (collector.ParseDelta, error) {
+	delta, err := p.Codex.ParseIncremental(ctx, ref, cursor)
+	if err == nil {
+		p.calls = append(p.calls, struct {
+			start      int64
+			next       int64
+			budgetStop bool
+			isolated   bool
+		}{
+			start:      cursor.CommittedOffset,
+			next:       delta.NextOffset,
+			budgetStop: delta.LocalBudgetStopped,
+			isolated:   delta.OversizedSingleLine,
+		})
+	}
+	return delta, err
+}
+
+// R7 P2: Flushing older same-turn pending work ahead of an isolated >64 MiB
+// fallback line MUST keep LocalBudgetStopped=true so Poll 2 ACKs only "older"
+// (retaining offset before the 65 MiB line without scanning it twice in one
+// Sync), and Poll 3 processes "oversized" cleanly.
+func TestR7PreOversizedFlushHonorsPollStop(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	path := filepath.Join(root, "codex-r7-p2-poll-stop.jsonl")
+	headerEndOffset, oversizedEndOffset := writeR6CodexOversizedFixture(
+		t,
+		path,
+		root,
+		"codex-r7-p2-poll-stop",
+		"older",
+		"oversized",
+		"successor",
+	)
+
+	store := collector.NewMemoryCursorStore()
+	prov := &observingCodexProvider{}
+	type ackedTurn struct {
+		seq  int
+		text string
+	}
+	var acked []ackedTurn
+	uploader := uploaderFunc(func(_ context.Context, b collector.EncodedBatch) error {
+		dec, derr := collector.DecodeBoundedIngestBatch(bytes.NewReader(b.Payload))
+		if derr != nil {
+			return derr
+		}
+		for _, turn := range dec.Turns {
+			acked = append(acked, ackedTurn{seq: turn.TurnSeq, text: turn.ContentText})
+		}
+		return nil
+	})
+	engine, err := collector.NewEngine(collector.EngineOptions{
+		Providers: []collector.Provider{prov},
+		Roots:     []string{root},
+		Authority: collector.AuthorityFunc(func(context.Context, collector.SourceRef) (collector.Authorization, bool, error) {
+			return collector.Authorization{
+				Origin:         collector.OriginSymmetryRun,
+				RepositorySlug: "team/repo",
+				RunID:          "run-r7-p2",
+				WorktreeRoot:   root,
+			}, true, nil
+		}),
+		Scrubber: collector.ScrubberFunc{},
+		Uploader: uploader,
+		Cursors:  store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	refs, err := Codex{}.Discover(ctx, []string{root})
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("Discover = (%+v, %v)", refs, err)
+	}
+	sourceID := refs[0].SourceID
+
+	// Poll 1: headers + older pending fallback; stops before the 65 MiB line.
+	if err := engine.Sync(ctx); err != nil {
+		t.Fatalf("Poll 1 failed: %v", err)
+	}
+	cur1, ok, _ := store.Load(ctx, sourceID)
+	if !ok || cur1.CommittedOffset != headerEndOffset {
+		t.Fatalf("after Poll 1 cursor = %+v, want offset %d", cur1, headerEndOffset)
+	}
+	if len(acked) != 0 {
+		t.Fatalf("Poll 1 ACKed %+v, want []", acked)
+	}
+
+	// Poll 2: flushes "older" at pre-oversized checkpoint, keeps LocalBudgetStopped=true
+	// (one ParseIncremental call only), leaves offset at headerEndOffset.
+	callsBeforePoll2 := len(prov.calls)
+	if err := engine.Sync(ctx); err != nil {
+		t.Fatalf("Poll 2 failed: %v", err)
+	}
+	poll2Calls := prov.calls[callsBeforePoll2:]
+	if len(poll2Calls) != 1 {
+		t.Fatalf("Poll 2 ParseIncremental calls = %+v (count %d), want 1 call honoring LocalBudgetStopped", poll2Calls, len(poll2Calls))
+	}
+	if poll2Calls[0].start != headerEndOffset || poll2Calls[0].next != headerEndOffset || !poll2Calls[0].budgetStop || poll2Calls[0].isolated {
+		t.Fatalf("Poll 2 delta summary = %+v, want {start:%d next:%d budgetStop:true isolated:false}", poll2Calls[0], headerEndOffset, headerEndOffset)
+	}
+	wantPoll2 := []ackedTurn{{seq: 1, text: "older"}}
+	if !reflect.DeepEqual(acked, wantPoll2) {
+		t.Fatalf("after Poll 2 ACKed = %+v, want %+v", acked, wantPoll2)
+	}
+	cur2, ok, _ := store.Load(ctx, sourceID)
+	if !ok || cur2.CommittedOffset != headerEndOffset || cur2.LastTurnSeq != 1 {
+		t.Fatalf("after Poll 2 cursor = %+v, want offset=%d LastTurnSeq=1", cur2, headerEndOffset)
+	}
+
+	// Poll 3: isolated 65 MiB fallback is scanned once and ACKs at turn_seq=2.
+	callsBeforePoll3 := len(prov.calls)
+	if err := engine.Sync(ctx); err != nil {
+		t.Fatalf("Poll 3 failed: %v", err)
+	}
+	poll3Calls := prov.calls[callsBeforePoll3:]
+	if len(poll3Calls) != 1 {
+		t.Fatalf("Poll 3 ParseIncremental calls = %+v (count %d), want 1", poll3Calls, len(poll3Calls))
+	}
+	if poll3Calls[0].start != headerEndOffset || poll3Calls[0].next != oversizedEndOffset || !poll3Calls[0].budgetStop || !poll3Calls[0].isolated {
+		t.Fatalf("Poll 3 delta summary = %+v, want {start:%d next:%d budgetStop:true isolated:true}", poll3Calls[0], headerEndOffset, oversizedEndOffset)
+	}
+	wantPoll3 := []ackedTurn{{seq: 1, text: "older"}, {seq: 2, text: "oversized"}}
+	if !reflect.DeepEqual(acked, wantPoll3) {
+		t.Fatalf("after Poll 3 ACKed = %+v, want %+v", acked, wantPoll3)
+	}
+	cur3, ok, _ := store.Load(ctx, sourceID)
+	if !ok || cur3.CommittedOffset != oversizedEndOffset || cur3.LastTurnSeq != 2 {
+		t.Fatalf("after Poll 3 cursor = %+v, want offset=%d LastTurnSeq=2", cur3, oversizedEndOffset)
+	}
+
+	// Poll 4: canonical successor ACKs at turn_seq=3.
+	if err := engine.Sync(ctx); err != nil {
+		t.Fatalf("Poll 4 failed: %v", err)
+	}
+	wantPoll4 := []ackedTurn{
+		{seq: 1, text: "older"},
+		{seq: 2, text: "oversized"},
+		{seq: 3, text: "successor"},
+	}
+	if !reflect.DeepEqual(acked, wantPoll4) {
+		t.Fatalf("after Poll 4 ACKed = %+v, want %+v", acked, wantPoll4)
+	}
+}
