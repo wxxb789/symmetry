@@ -160,6 +160,16 @@ func TestOMPSettingsJSONLoneCRAndEscapedDuplicateKeyRequireApproval(t *testing.T
 			content: "# comment\u0085extensions: []\n",
 		},
 		{
+			name:    "unicode-ls-extensions",
+			kind:    ArtifactRule,
+			content: "# comment\u2028extensions: []\n",
+		},
+		{
+			name:    "unicode-ps-extensions",
+			kind:    ArtifactRule,
+			content: "# comment\u2029extensions: []\n",
+		},
+		{
 			name:    "escaped-duplicate-json-key",
 			kind:    ArtifactProfile,
 			content: `{"model":"a","m\u006fdel":"b"}`,

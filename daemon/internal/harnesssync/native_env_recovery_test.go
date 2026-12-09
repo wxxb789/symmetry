@@ -657,8 +657,11 @@ func TestBindInstanceLocalRunOMPConcatenatesMultipleRulesIntoSingleAppendFlag(t 
 	}
 
 	// Case 2: Multiple plain OMP rules (including filenames with trailing `!`
-	// and NBSP U+00A0, and ordinary email text `ops@example.com`) are
-	// concatenated losslessly by content into a single combined file.
+	// and NBSP U+00A0, ordinary email text `ops@example.com`, and `@` tokens
+	// inside fenced or inline code blocks such as `npm install @types/node`)
+	// are concatenated losslessly by content into a single combined file.
+	rule1Content := "# Bang Rule\nContact ops@example.com for help.\n\n```sh\nnpm install @types/node\n```\n\nAlso run `npm install @types/node` or mention @?not-a-path.\n"
+	rule2Content := "# NBSP Rule\nPreserve all team instructions.\n"
 	plainRev := sealRevision(t, BundleRevision{
 		ID:       "rev-omp-multi-plain-rules",
 		Revision: 1,
@@ -668,14 +671,14 @@ func TestBindInstanceLocalRunOMPConcatenatesMultipleRulesIntoSingleAppendFlag(t 
 				Kind:       ArtifactRule,
 				Scope:      "team",
 				TargetPath: ".omp/agent/rules/a-rule!",
-				Files:      []ArtifactFile{{Path: "a-rule!", Content: []byte("# Bang Rule\nContact ops@example.com for help.\n")}},
+				Files:      []ArtifactFile{{Path: "a-rule!", Content: []byte(rule1Content)}},
 			},
 			{
 				ID:         "omp-rule-nbsp",
 				Kind:       ArtifactRule,
 				Scope:      "team",
 				TargetPath: ".omp/agent/rules/b\u00a0rule.md",
-				Files:      []ArtifactFile{{Path: "b\u00a0rule.md", Content: []byte("# NBSP Rule\nPreserve all team instructions.\n")}},
+				Files:      []ArtifactFile{{Path: "b\u00a0rule.md", Content: []byte(rule2Content)}},
 			},
 		},
 	})
@@ -696,11 +699,9 @@ func TestBindInstanceLocalRunOMPConcatenatesMultipleRulesIntoSingleAppendFlag(t 
 	if err != nil {
 		t.Fatalf("read combined append-system-prompt %q: %v", plainAppend[0], err)
 	}
-	combinedText := string(combinedBytes)
-	idx1 := strings.Index(combinedText, "# Bang Rule\nContact ops@example.com for help.")
-	idx2 := strings.Index(combinedText, "# NBSP Rule\nPreserve all team instructions.")
-	if idx1 < 0 || idx2 < 0 || !(idx1 < idx2) {
-		t.Fatalf("combined plain OMP rules missing or out-of-order:\n%s", combinedText)
+	wantCombined := rule1Content + "\n\n---\n\n" + rule2Content
+	if string(combinedBytes) != wantCombined {
+		t.Fatalf("combined plain OMP rules mismatch:\ngot:\n%q\nwant:\n%q", string(combinedBytes), wantCombined)
 	}
 
 	// Case 3: Multiple OMP rules where any rule contains a relative `@` import

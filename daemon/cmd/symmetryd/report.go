@@ -593,6 +593,7 @@ func replayWorktreeReleasesWithBudget(ctx context.Context, runtime *daemonRuntim
 	}
 	perReceiptCap := worktreeReleasePerReceiptTimeout
 	released := 0
+	attempted := 0
 	for _, item := range eligible {
 		if ctx.Err() != nil {
 			failures = append(failures, ctx.Err())
@@ -606,10 +607,19 @@ func replayWorktreeReleasesWithBudget(ctx context.Context, runtime *daemonRuntim
 				failures = append(failures, context.DeadlineExceeded)
 				break
 			}
+			// Never clip a subsequent receipt to less than a full per-receipt
+			// timeout: stop before attempting it so its last_attempt_at stays
+			// older than failed receipts in this batch and it runs FIRST with a
+			// full per-receipt timeout on the next heartbeat.
+			if attempted > 0 && perReceiptCap > 0 && remaining < perReceiptCap {
+				failures = append(failures, context.DeadlineExceeded)
+				break
+			}
 			if reqTimeout <= 0 || remaining < reqTimeout {
 				reqTimeout = remaining
 			}
 		}
+		attempted++
 		reqCtx := ctx
 		var cancelReq context.CancelFunc
 		if reqTimeout > 0 {

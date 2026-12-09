@@ -689,6 +689,9 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     for {id, kind, content} <- [
           {"omp-settings-lone-cr-ext", "rule", "# comment\rextensions: []\n"},
           {"omp-settings-lone-cr-unknown", "rule", "# comment\runknown: 1\n"},
+          {"omp-settings-unicode-nel-ext", "rule", "# comment\u0085extensions: []\n"},
+          {"omp-settings-unicode-ls-ext", "rule", "# comment\u2028extensions: []\n"},
+          {"omp-settings-unicode-ps-ext", "rule", "# comment\u2029extensions: []\n"},
           {"omp-settings-escaped-dup-key", "profile", ~s({"model":"a","m\\u006fdel":"b"})}
         ] do
       item =

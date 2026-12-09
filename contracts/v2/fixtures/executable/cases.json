@@ -544,6 +544,66 @@
           }
         ]
       }
+    },
+    {
+      "name": "omp-settings-json-yaml-unicode-nel-extensions-fails-closed",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "rule",
+        "scope": "team",
+        "target_path": "~/.omp/agent/settings.json",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "settings.json",
+            "mode": 420,
+            "content_base64": "IyBjb21tZW50woVleHRlbnNpb25zOiBbXQo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "omp-settings-json-yaml-unicode-ls-extensions-fails-closed",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "rule",
+        "scope": "team",
+        "target_path": "~/.omp/agent/settings.json",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "settings.json",
+            "mode": 420,
+            "content_base64": "IyBjb21tZW504oCoZXh0ZW5zaW9uczogW10K"
+          }
+        ]
+      }
+    },
+    {
+      "name": "omp-settings-json-yaml-unicode-ps-extensions-fails-closed",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "rule",
+        "scope": "team",
+        "target_path": "~/.omp/agent/settings.json",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "settings.json",
+            "mode": 420,
+            "content_base64": "IyBjb21tZW504oCpZXh0ZW5zaW9uczogW10K"
+          }
+        ]
+      }
     }
   ]
 }

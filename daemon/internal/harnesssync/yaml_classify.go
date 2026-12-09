@@ -2,9 +2,8 @@ package harnesssync
 
 import (
 	"path"
+	"regexp"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 )
 
 // looksLikeYAMLConfig detects YAML configuration files by extension and every
@@ -267,27 +266,93 @@ func isSafeYAMLInlineScalar(val string) bool {
 	return true
 }
 
-// ompRuleContainsAtImport conservatively detects whether an OMP rule file
-// contains any `@<path>` import token recognized by OMP v19.4.9's
-// `expandAtImports` (at start of text or after whitespace, followed by a
-// non-whitespace character). Ordinary email addresses (`a@b.com`) have a
-// non-whitespace character immediately before `@` and are not matched.
+// ompAtImportRegex and ompAtImportTrailingPunct mirror OMP v19.4.9's
+// `packages/coding-agent/src/discovery/at-imports.ts` grammar exactly.
+var (
+	ompAtImportRegex         = regexp.MustCompile(`(^|[ \t])@([./~A-Za-z0-9_-](?:\\ |[^\s])*)`)
+	ompAtImportTrailingPunct = regexp.MustCompile(`[.,;:!?)\]}"']+$`)
+)
+
+// ompRuleContainsAtImport detects whether an OMP rule file contains any
+// `@<path>` import token recognized by OMP v19.4.9's `expandAtImports`:
+// - fenced code blocks (``` or ~~~) are skipped verbatim,
+// - inline code spans (`...`) are skipped verbatim,
+// - `@` must sit at start-of-line or after ASCII space/tab (` ` or `\t`),
+// - the first character after `@` must match `[./~A-Za-z0-9_-]`,
+// - after stripping trailing sentence punctuation, the path token must be non-empty.
 func ompRuleContainsAtImport(content []byte) bool {
-	text := string(content)
-	prevSpace := true
-	for i := 0; i < len(text); {
-		r, size := utf8.DecodeRuneInString(text[i:])
-		if r == '@' && prevSpace {
-			next := text[i+size:]
-			if len(next) > 0 {
-				nr, _ := utf8.DecodeRuneInString(next)
-				if !unicode.IsSpace(nr) {
-					return true
-				}
+	lines := strings.Split(string(content), "\n")
+	inFence := false
+	var fenceChar byte
+	fenceLen := 0
+
+	for _, line := range lines {
+		if ch, n, ok := ompMatchFence(line); ok {
+			if !inFence {
+				inFence = true
+				fenceChar = ch
+				fenceLen = n
+				continue
+			}
+			if ch == fenceChar && n >= fenceLen {
+				inFence = false
+				fenceChar = 0
+				fenceLen = 0
+				continue
 			}
 		}
-		prevSpace = unicode.IsSpace(r)
-		i += size
+		if inFence || !strings.ContainsRune(line, '@') {
+			continue
+		}
+		matches := ompAtImportRegex.FindAllStringSubmatchIndex(line, -1)
+		for _, loc := range matches {
+			// loc[2]:loc[3] is group 1 (leading boundary), loc[4]:loc[5] is group 2 (raw token).
+			atPos := loc[3]
+			if ompIsInsideInlineCode(line, atPos) {
+				continue
+			}
+			rawToken := line[loc[4]:loc[5]]
+			if ompAtImportTrailingPunct.ReplaceAllString(rawToken, "") != "" {
+				return true
+			}
+		}
 	}
 	return false
+}
+
+func ompMatchFence(line string) (byte, int, bool) {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	if i >= len(line) {
+		return 0, 0, false
+	}
+	ch := line[i]
+	if ch != '`' && ch != '~' {
+		return 0, 0, false
+	}
+	n := 0
+	for i+n < len(line) && line[i+n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, false
+	}
+	return ch, n, true
+}
+
+func ompIsInsideInlineCode(line string, position int) bool {
+	inSpan := false
+	for i := 0; i < position && i < len(line); {
+		if line[i] == '`' {
+			for i < len(line) && line[i] == '`' {
+				i++
+			}
+			inSpan = !inSpan
+		} else {
+			i++
+		}
+	}
+	return inSpan
 }
