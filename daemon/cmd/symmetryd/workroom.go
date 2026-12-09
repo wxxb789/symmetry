@@ -104,7 +104,11 @@ func runWorkroomRelay(ctx context.Context, args []string, stdout io.Writer) erro
 	})
 	relay.SetQuarantineHook(func(seq int64, redactedID string) {
 		client.PurgeQuarantinedCommands(seq, redactedID)
-		_ = sink.EvictQuarantinedArtifacts(seq, redactedID)
+		if err := sink.EvictQuarantinedArtifacts(seq, redactedID); err != nil {
+			sink.mu.Lock()
+			sink.evictionErr = errors.Join(sink.evictionErr, err)
+			sink.mu.Unlock()
+		}
 	})
 	return client.Run(ctx)
 }
@@ -197,6 +201,9 @@ func executeAdmittedTurn(
 
 	turnID := "turn-" + newLaunchIncarnationID()
 	outcome.TurnID = turnID
+	if launchID == "" {
+		launchID = admitted.LaunchID
+	}
 	if launchID == "" {
 		launchID = newLaunchIncarnationID()
 	}
@@ -338,12 +345,24 @@ func executeAdmittedTurn(
 
 	// P1-03: Write ONE canonical authoritative `seed.json` directly from Control's
 	// `CanonicalSeedJSON` (verbatim bytes matching Control's `seed_sha256`!) when supplied,
-	// never mutating/remarshaling it before hashing. Local constructed switch markdown
-	// (`SYMMETRY_SEED.md`) is scrubbed and passed via its own separate `SYMMETRY_CONSTRUCTED_SEED_FILE`
-	// so Control's `seed_sha256` and the daemon's materialized `seed.json` bytes match 100% identically!
+	// ALWAYS routing it through the enrolled daemon scrubber BEFORE writing to disk or
+	// passing to the child (P1-06)! If scrubbing modified the canonical bytes (a secret
+	// was present in the room seed!), fail closed instead of pretending the modified bytes
+	// match the original seed!
 	var canonicalSeedBytes []byte
+	expectedSeedSHA := admitted.SeedSHA256
 	if admitted.CanonicalSeedJSON != "" {
-		canonicalSeedBytes = []byte(admitted.CanonicalSeedJSON)
+		rawCanonical := []byte(admitted.CanonicalSeedJSON)
+		scrubbedCanonical, sErr := rt.scrubStructured(rawCanonical)
+		if sErr != nil {
+			_ = releaseWriterOnStartupAbort(nil)
+			return outcome, fmt.Errorf("scrub canonical turn seed payload: %w", sErr)
+		}
+		if string(scrubbedCanonical) != admitted.CanonicalSeedJSON {
+			_ = releaseWriterOnStartupAbort(nil)
+			return outcome, errors.New("canonical turn seed contained unscrubbed secret material; refusing to consume tainted seed cut")
+		}
+		canonicalSeedBytes = scrubbedCanonical
 	} else {
 		rawSeedBytes, mErr := json.Marshal(admitted.SeedPayload)
 		if mErr != nil {
@@ -362,7 +381,7 @@ func executeAdmittedTurn(
 		_ = releaseWriterOnStartupAbort(nil)
 		return outcome, err
 	}
-	seedReceipt, seedSHA, seedErr := verifyMaterializedSeedReceipt(seedFile, admitted.RunID, turnID, admitted.SeedRoomSeq, admitted.SeedSHA256)
+	seedReceipt, seedSHA, seedErr := verifyMaterializedSeedReceipt(seedFile, admitted.RunID, turnID, admitted.SeedRoomSeq, expectedSeedSHA)
 	if seedErr != nil {
 		_ = releaseWriterOnStartupAbort(nil)
 		return outcome, fmt.Errorf("verify canonical materialized seed before launch: %w", seedErr)
@@ -389,9 +408,8 @@ func executeAdmittedTurn(
 	}
 
 	// P1-04: Enforce real read-only isolation for readonly/reconciliation turns by running the
-	// child inside a detached Goal 0012 shadow-backed read-only snapshot directory (chmod 0500/0400),
-	// rejecting write-capable flags or live-checkout argv references, scrubbing env vars pointing
-	// at the live checkout, and verifying snapshot integrity afterward!
+	// child inside a detached Goal 0012 shadow-backed read-only snapshot directory (chmod 0500/0400)
+	// AND requiring a known native harness invoked with documented read-only sandbox flags!
 	execDir := identity.Toplevel
 	var roBeforeDigest string
 	if admitted.AccessMode == "readonly" {
@@ -405,6 +423,20 @@ func executeAdmittedTurn(
 		defer cleanupRO()
 		execDir = roDir
 		roBeforeDigest = digest
+	}
+
+	// P1-03, P1-04 & P1-11: Bind canonical seed input & read-only sandbox flags directly into
+	// the native harness CLI contract, and distinguish known native harness adapters from
+	// arbitrary untrusted binaries (which report steer_mode="unsupported" & tool evidence="unknown").
+	childArgs, detectedAdapter, nativeSeedBound, steerMode, prepErr := prepareNativeHarnessInvocation(argv, admitted.AccessMode, identity.Toplevel, execDir, seedFile)
+	if prepErr != nil {
+		_ = releaseWriterOnStartupAbort(nil)
+		return outcome, prepErr
+	}
+	knownAdapter := detectedAdapter != ""
+	expectedAdapter := admitted.TargetAgentProfile
+	if detectedAdapter != "" {
+		expectedAdapter = detectedAdapter
 	}
 
 	// P1-06 & P1-11: Separate child stdout and stderr cleanly via distinct pipes so untrusted
@@ -430,7 +462,7 @@ func executeAdmittedTurn(
 		_ = releaseWriterOnStartupAbort(nil)
 		return outcome, fmt.Errorf("create scrubbed stderr pipe: %w", err)
 	}
-	bridge, err := newSupervisedTurnBridge(admitted.RunID, turnID, admitted.WorkroomID, admitted.RunToken, admitted.TargetAgentProfile, sink, rt, rt.boundary, inWrite)
+	bridge, err := newSupervisedTurnBridge(admitted.RunID, turnID, admitted.WorkroomID, admitted.RunToken, expectedAdapter, knownAdapter, sink, rt, rt.boundary, inWrite)
 	if err != nil {
 		_ = inRead.Close()
 		_ = inWrite.Close()
@@ -476,7 +508,7 @@ func executeAdmittedTurn(
 	// Start the supervised child process tree with the materialized seed file and separate stdout/stderr pipes.
 	tree, err := proc.StartTree(proc.Spec{
 		Path:   argv[0],
-		Args:   argv[1:],
+		Args:   childArgs,
 		Dir:    execDir,
 		Env:    childEnv,
 		Stdin:  inRead,
@@ -500,14 +532,36 @@ func executeAdmittedTurn(
 	sink.RegisterSessionControlWithSteer(admitted.RunID, turnID, tree, bridge.DeliverSteer)
 	defer sink.UnregisterSessionControl(admitted.RunID)
 
-	// P1-03: Submit the daemon/adapter-verified canonical `seed_receipt` immediately after
-	// launching the child with that exact `seed.json` (zero test-only file wait that blocks stock CLIs!).
+	// P1-03: Deliver the verified canonical seed bytes directly over the child's stdin
+	// input pipe (in addition to native CLI prompt binding) BEFORE advancing observed_room_seq
+	// on Control via StartTurn!
+	if !nativeSeedBound {
+		if deliverErr := bridge.DeliverCanonicalSeed(admitted.SeedRoomSeq, seedSHA, canonicalSeedBytes); deliverErr != nil {
+			abortErr := releaseWriterOnStartupAbort(tree)
+			_ = inWrite.Close()
+			<-drainDone
+			<-stderrDone
+			if abortErr != nil {
+				return outcome, fmt.Errorf("deliver canonical seed (%v) and stop child: %w", deliverErr, abortErr)
+			}
+			return outcome, fmt.Errorf("deliver canonical seed to child stdin: %w", deliverErr)
+		}
+	}
+
+	// P1-03 & P1-06: Submit StartTurn with the admitted cut's redaction_version (verified
+	// against Control's CURRENT redaction_version) and daemon-verified seed_receipt.
+	// Only unblock pending approval prompt registrations AFTER StartTurn commits active_turn_id!
+	admittedRV := admitted.RedactionVersion
+	if seedRV, hasRV := seedPayloadRedactionVersion(admitted.SeedPayload); hasRV && seedRV > admittedRV {
+		admittedRV = seedRV
+	}
 	startReq := control.StartTurnRequest{
-		TurnID:       turnID,
-		SteerMode:    "native_mid_turn",
-		RuntimeEpoch: admitted.RuntimeEpoch,
-		ClaimID:      admitted.ClaimID,
-		Generation:   admitted.Generation,
+		TurnID:           turnID,
+		SteerMode:        steerMode,
+		RedactionVersion: &admittedRV,
+		RuntimeEpoch:     admitted.RuntimeEpoch,
+		ClaimID:          admitted.ClaimID,
+		Generation:       admitted.Generation,
 	}
 	seq := seedReceipt.SeedRoomSeq
 	startReq.SeedRoomSeq = &seq
@@ -522,6 +576,9 @@ func executeAdmittedTurn(
 		}
 		return outcome, fmt.Errorf("start admitted turn: %w", err)
 	}
+	// P1-08: Unblock any buffered/in-flight approval_request prompts now that Control has
+	// active_turn_id committed AND the live session consumer is registered!
+	bridge.SignalTurnReady()
 
 	waitErr := tree.Wait()
 	outcome.ProcessExitErr = waitErr
@@ -533,24 +590,26 @@ func executeAdmittedTurn(
 		return outcome, fmt.Errorf("prove admitted turn stopped: %w", stopErr)
 	}
 
-	// P1-01: Step 1 — Journal the observed OS stop proof IMMEDIATELY after the process exits,
-	// BEFORE handling any pipe-drain/scanner/scrub errors so a drain failure can NEVER strand
-	// an already-proven stop!
+	// P1-01: Step 1 — Journal the observed OS stop proof IMMEDIATELY after the process exits
+	// with `EvidencePending: true` (`ready_for_release = 0`), so physical stop is durable
+	// even if drain fails while heartbeat replay CANNOT release the writer claim before final
+	// GitStatus & Diff evidence capture completes!
 	if admitted.AccessMode == "writer" {
 		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
 		defer cancelCleanup()
 		if relErr := rt.store.RecordWorktreeRelease(cleanupCtx, state.WorktreeRelease{
-			WorktreeID:     identity.WorktreeID,
-			OwnerRunID:     admitted.RunID,
-			OwnerSessionID: ownerSessionID,
-			LaunchID:       launchID,
-			ReceiptID:      receiptID,
-			ClaimID:        admitted.ClaimID,
-			Generation:     admitted.Generation,
-			RuntimeEpoch:   admitted.RuntimeEpoch,
-			OSMechanism:    mechanism,
-			Pid:            tree.Pid(),
-			ProvenAt:       utcNow(),
+			WorktreeID:      identity.WorktreeID,
+			OwnerRunID:      admitted.RunID,
+			OwnerSessionID:  ownerSessionID,
+			LaunchID:        launchID,
+			ReceiptID:       receiptID,
+			ClaimID:         admitted.ClaimID,
+			Generation:      admitted.Generation,
+			RuntimeEpoch:    admitted.RuntimeEpoch,
+			OSMechanism:     mechanism,
+			Pid:             tree.Pid(),
+			ProvenAt:        utcNow(),
+			EvidencePending: true,
 		}); relErr != nil {
 			_ = inWrite.Close()
 			<-drainDone
@@ -560,8 +619,8 @@ func executeAdmittedTurn(
 	}
 
 	// P1-01: Step 2 — Collect the stopped writer's final GitStatus / content digest / Diff
-	// projection BEFORE releasing the local & Control writer claim so the next writer CANNOT
-	// be admitted and mutate the checkout in between, contaminating A's evidence!
+	// projection BEFORE flipping `ready_for_release = 1` or releasing the writer claim so
+	// neither this turn nor heartbeat replay can admit the next writer while capture is pending!
 	afterSnap, snapErr := agentswitch.GitStatus(ctx, identity.Toplevel)
 
 	// P1-04: Verify the isolated immutable read-only snapshot directory itself was NOT modified!
@@ -574,17 +633,27 @@ func executeAdmittedTurn(
 
 	// Push ONE authoritative canonically scrubbed Diff projection BEFORE releasing writer exclusivity (P1-01, P1-06, P2-09).
 	var diffErrMsg string
+	var diffErr error
 	if snapErr == nil && admitted.TaskID != "" {
 		if dErr := pushScrubbedDiffProjection(ctx, rt, admitted.TaskID, afterSnap); dErr != nil {
+			diffErr = dErr
 			diffErrMsg = dErr.Error()
 		}
 	}
 
-	// P1-01: Step 3 — Release Control & local writer claim ONLY AFTER journaling stop proof
-	// AND capturing the stopped writer's final GitStatus/Diff evidence!
-	if admitted.AccessMode == "writer" {
+	// P1-01: Step 3 — Flip `ready_for_release = 1` and release Control & local writer claim
+	// ONLY when final GitStatus + Diff evidence capture SUCCEEDED! If `snapErr != nil` (or
+	// Diff push failed), keep `ready_for_release = 0` so neither this path nor heartbeat replay
+	// releases writer exclusivity while evidence capture is incomplete!
+	if admitted.AccessMode == "writer" && snapErr == nil && diffErr == nil {
 		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
 		defer cancelCleanup()
+		if readyErr := rt.store.MarkWorktreeReleaseEvidenceReady(cleanupCtx, identity.WorktreeID, admitted.RunID, launchID, receiptID); readyErr != nil {
+			_ = inWrite.Close()
+			<-drainDone
+			<-stderrDone
+			return outcome, fmt.Errorf("mark writer release evidence ready: %w", readyErr)
+		}
 		if _, relErr := releaseWriter(cleanupCtx, rt, identity.WorktreeID, admitted.RunID, ownerSessionID); relErr != nil {
 			var apiErr *control.APIError
 			if !errors.As(relErr, &apiErr) || apiErr.Status != http.StatusConflict {
@@ -599,6 +668,12 @@ func executeAdmittedTurn(
 	_ = inWrite.Close()
 	drainErr := <-drainDone
 	stderrErr := <-stderrDone
+	if evErr := sink.QuarantineEvictionErr(); evErr != nil {
+		return outcome, fmt.Errorf("quarantine artifact eviction failed: %w", evErr)
+	}
+	if appErr := bridge.ApprovalErrors(); appErr != nil {
+		return outcome, fmt.Errorf("native approval registration failed: %w", appErr)
+	}
 	if drainErr != nil {
 		return outcome, fmt.Errorf("drain scrubbed turn output pipe: %w", drainErr)
 	}

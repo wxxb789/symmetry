@@ -605,7 +605,9 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
           Workrooms.acquire_claim(ctx.wt_a, cred, %{
             run_id: r_lock.run_id,
             claim_id: r_lock.claim_id,
-            generation: 1
+            generation: 1,
+            owner_session_id: "session-" <> r_lock.run_id,
+            launch_id: "launch-" <> r_lock.run_id
           })
         end)
       end)
@@ -620,6 +622,8 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
             run_id: r_lock.run_id,
             claim_id: r_lock.claim_id,
             generation: 1,
+            owner_session_id: "session-" <> r_lock.run_id,
+            launch_id: "launch-" <> r_lock.run_id,
             stop_proof: proof
           })
         end)

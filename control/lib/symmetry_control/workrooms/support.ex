@@ -422,6 +422,36 @@ defmodule SymmetryControl.Workrooms.Support do
 
   def project_member?(_project_id, _user_id), do: false
 
+  @doc """
+  Shared authority check for active snapshot relay reservations (R3 New P1).
+
+  Any `reserved` transfer on either source or target worktree blocks writer
+  admission and writer claims until explicitly settled (`transferred` / `aborted`)
+  — NOT merely until `expires_at`, so recovery/rollback stays fenced!
+  """
+  @spec relay_reserved?(String.t() | binary(), String.t() | binary(), String.t() | nil) :: boolean()
+  def relay_reserved?(instance_id, worktree_id, exclude_transfer_id \\ nil) do
+    inst_bin = dump_uuid(instance_id)
+    wt_bin = dump_uuid(worktree_id)
+
+    query =
+      from(t in "worktree_relay_transfers",
+        where:
+          t.state == "reserved" and
+            ((t.source_instance_id == ^inst_bin and t.source_worktree_id == ^wt_bin) or
+               (t.target_instance_id == ^inst_bin and t.verified_target_worktree_id == ^wt_bin))
+      )
+
+    query =
+      if is_binary(exclude_transfer_id) and exclude_transfer_id != "" do
+        where(query, [t], t.id != ^dump_uuid(exclude_transfer_id))
+      else
+        query
+      end
+
+    Repo.exists?(query)
+  end
+
   @spec authorize_driver!(map() | nil, Credential.t()) :: :ok
   def authorize_driver!(nil, _credential), do: :ok
 

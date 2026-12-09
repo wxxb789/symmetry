@@ -23,6 +23,7 @@ defmodule SymmetryControl.Workrooms.Steering do
     mode = Support.attr(attrs, :steer_mode, "unsupported")
     requested_seed_seq = Support.attr(attrs, :seed_room_seq)
     seed_receipt = Support.attr(attrs, :seed_receipt)
+    requested_redaction_version = Support.attr(attrs, :redaction_version)
 
     cond do
       not is_binary(turn_id) or byte_size(turn_id) not in 1..256 ->
@@ -37,6 +38,10 @@ defmodule SymmetryControl.Workrooms.Steering do
       not is_nil(seed_receipt) and not valid_seed_receipt_shape?(seed_receipt) ->
         {:error, :invalid_seed_receipt}
 
+      not is_nil(requested_redaction_version) and
+          (not is_integer(requested_redaction_version) or requested_redaction_version < 0) ->
+        {:error, :stale_redaction_version}
+
       true ->
         Repo.transaction(fn ->
           # Canonical lock ordering: task -> room -> run -> request -> lease -> claim (New P2).
@@ -50,6 +55,13 @@ defmodule SymmetryControl.Workrooms.Steering do
 
           if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
           authorize_epoch!(lease, Support.attr(attrs, :runtime_epoch))
+
+          # P1-06: Enforce authoritative Control redaction_version at StartTurn!
+          # If a quarantine committed between admission and StartTurn, fail closed
+          # with :stale_redaction_version instead of letting a stale cut start.
+          if not is_nil(requested_redaction_version) and requested_redaction_version != room.redaction_version do
+            Repo.rollback(:stale_redaction_version)
+          end
 
           # Writer runs must own the physical worktree claim (and not be switch-fenced)
           # when a task worktree is bound.

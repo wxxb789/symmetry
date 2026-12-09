@@ -107,7 +107,9 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
       %{
         run_id: run.run_id,
         claim_id: run.claim_id,
-        generation: 1
+        generation: 1,
+        owner_session_id: "session-" <> run.run_id,
+        launch_id: "launch-" <> run.run_id
       }
     )
 

@@ -487,11 +487,12 @@ defmodule SymmetryControl.Workrooms.Messages do
         end)
 
       with {:ok, receipt} <- result do
-        # P2-03: Clean up chunk mark on ALL turn settlements including silent NO_REPLY.
-        ChunkTracker.clear({receipt.room_id, receipt.run_id, receipt.turn_id})
-        if receipt.event, do: EventLog.broadcast(receipt.event)
-        if receipt.notice, do: EventLog.broadcast(receipt.notice)
-        Enum.each(Map.get(receipt, :approval_events, []), &EventLog.broadcast/1)
+        # P2-03: Serialize chunk-mark teardown + terminal event broadcast through ChunkTracker
+        # so no in-flight live chunk can fan out after terminal settlement!
+        terminal_events =
+          Enum.reject([receipt.event, receipt.notice] ++ Map.get(receipt, :approval_events, []), &is_nil/1)
+
+        ChunkTracker.settle_turn(receipt.room_id, {receipt.room_id, receipt.run_id, receipt.turn_id}, terminal_events)
         {:ok, Map.drop(receipt, [:room_id, :run_id, :turn_id, :approval_events])}
       end
     end

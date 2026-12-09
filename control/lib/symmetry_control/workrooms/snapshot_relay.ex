@@ -232,8 +232,10 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
           true ->
             now = Support.now()
 
+            # R3 New P1: Keep `reserved` transfers visible as `reserved` (even past expires_at)
+            # so crash recovery / abort / reconcile can settle them cleanly under the fence!
             effective_state =
-              if row.state in ["staged", "consented", "reserved"] and DateTime.after?(now, row.expires_at) do
+              if row.state in ["staged", "consented"] and DateTime.after?(now, row.expires_at) do
                 "expired"
               else
                 row.state
@@ -434,21 +436,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
           # R3 New P1: Forbid overlapping active reservations on either source or target worktree!
           Enum.each(pairs, fn {inst_id, wt_id} ->
-            other_reserved? =
-              Repo.exists?(
-                from(t in "worktree_relay_transfers",
-                  where:
-                    t.id != type(^transfer.id, :binary_id) and
-                      t.state == "reserved" and
-                      t.expires_at > ^now and
-                      ((t.source_instance_id == type(^inst_id, :binary_id) and
-                          t.source_worktree_id == type(^wt_id, :binary_id)) or
-                         (t.target_instance_id == type(^inst_id, :binary_id) and
-                            t.verified_target_worktree_id == type(^wt_id, :binary_id)))
-                )
-              )
-
-            if other_reserved?, do: Repo.rollback(:worktree_claimed)
+            if Support.relay_reserved?(inst_id, wt_id, transfer.id), do: Repo.rollback(:worktree_claimed)
           end)
 
           Enum.each(pairs, fn {inst_id, wt_id} ->
@@ -481,6 +469,74 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   end
 
   def reserve_transfer(_transfer_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
+
+  @doc """
+  Serialized commit-or-cancel reconciliation for an ambiguous relay transfer completion
+  or crash recovery (R3 New P1).
+
+  Acquires `FOR UPDATE` on the transfer row (in canonical task -> room -> transfer order)
+  and atomically decides EITHER:
+    - transfer is already `transferred` (returns `state: "transferred"` — destination MUST keep
+      the promoted checkout and NOT roll back!), OR
+    - transfer was `reserved`/`consented`/`staged`/`expired` and is now atomically transitioned
+      to `aborted` (returns `state: "aborted"` — destination may now safely roll back AND
+      the reservation fence is cleanly released!).
+  """
+  @spec reconcile_transfer(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def reconcile_transfer(transfer_id, credential, attrs \\ %{})
+
+  def reconcile_transfer(
+        transfer_id,
+        %Credential{kind: :instance_token, instance_id: target_instance_id} = credential,
+        _attrs
+      ) do
+    Repo.transaction(fn ->
+      transfer_peek = fetch_transfer!(transfer_id)
+      {task, _room} = Support.lock_task_and_room_by_task!(transfer_peek.task_id)
+      Driver.authorize_task_member!(task, credential)
+      transfer = lock_transfer!(transfer_id)
+      now = Support.now()
+
+      cond do
+        transfer.target_instance_id != target_instance_id ->
+          Repo.rollback(:unauthorized)
+
+        transfer.state == "transferred" ->
+          %{
+            "transfer_id" => transfer.id,
+            "state" => "transferred",
+            "verified_target_worktree_id" => transfer.verified_target_worktree_id,
+            "candidate_oid" => transfer.candidate_oid
+          }
+
+        transfer.state == "aborted" ->
+          %{
+            "transfer_id" => transfer.id,
+            "state" => "aborted",
+            "verified_target_worktree_id" => transfer.verified_target_worktree_id,
+            "candidate_oid" => transfer.candidate_oid
+          }
+
+        transfer.state in ["reserved", "consented", "staged", "expired"] ->
+          Repo.update_all(
+            from(t in "worktree_relay_transfers", where: t.id == type(^transfer.id, :binary_id)),
+            set: [state: "aborted", updated_at: now]
+          )
+
+          %{
+            "transfer_id" => transfer.id,
+            "state" => "aborted",
+            "verified_target_worktree_id" => transfer.verified_target_worktree_id,
+            "candidate_oid" => transfer.candidate_oid
+          }
+
+        true ->
+          Repo.rollback(:relay_invalid_state)
+      end
+    end)
+  end
+
+  def reconcile_transfer(_transfer_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
 
   @spec complete_transfer(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def complete_transfer(

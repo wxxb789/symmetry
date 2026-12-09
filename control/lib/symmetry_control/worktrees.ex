@@ -184,19 +184,7 @@ defmodule SymmetryControl.Worktrees do
       claim = lock_claim(instance.id, worktree.id) || insert_claim!(instance.id, worktree.id)
       owner_run = dump_uuid(attrs["owner_run_id"])
       owner_fence = build_owner_fence(run, attrs)
-      now = now()
-
-      # R3 New P1: Active reserved snapshot relay transfer fences this worktree against writer claims!
-      reserved? =
-        Repo.exists?(
-          from(t in "worktree_relay_transfers",
-            where:
-              t.state == "reserved" and
-                t.expires_at > ^now and
-                ((t.source_instance_id == ^instance.id and t.source_worktree_id == ^worktree.id) or
-                   (t.target_instance_id == ^instance.id and t.verified_target_worktree_id == ^worktree.id))
-          )
-        )
+      reserved? = SymmetryControl.Workrooms.Support.relay_reserved?(instance.id, worktree.id)
 
       cond do
         reserved? ->

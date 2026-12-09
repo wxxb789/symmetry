@@ -50,21 +50,7 @@ defmodule SymmetryControl.Workrooms.Claims do
 
       claim = lock_or_insert_claim!(instance_id, worktree_id)
       fence = fence(attrs, run)
-      now = Support.now()
-
-      # R3 New P1: Active reserved snapshot relay transfer fences this worktree against writer claims!
-      reserved? =
-        Repo.exists?(
-          from(t in "worktree_relay_transfers",
-            where:
-              t.state == "reserved" and
-                t.expires_at > ^now and
-                ((t.source_instance_id == type(^instance_id, :binary_id) and
-                    t.source_worktree_id == type(^Support.uuid!(worktree_id), :binary_id)) or
-                   (t.target_instance_id == type(^instance_id, :binary_id) and
-                      t.verified_target_worktree_id == type(^Support.uuid!(worktree_id), :binary_id)))
-          )
-        )
+      reserved? = Support.relay_reserved?(instance_id, worktree_id)
 
       cond do
         reserved? ->
@@ -308,12 +294,26 @@ defmodule SymmetryControl.Workrooms.Claims do
   end
 
   defp fence(attrs, run) do
+    owner_session_id =
+      non_empty(Support.attr(attrs, :owner_session_id)) ||
+        non_empty(run.harness_session_id) ||
+        "session-" <> run.id
+
+    launch_id =
+      non_empty(Support.attr(attrs, :launch_id)) ||
+        "launch-" <> run.id
+
     %{
       "claim_id" => Support.attr(attrs, :claim_id, run.claim_id),
       "generation" => Support.attr(attrs, :generation, run.generation),
-      "runtime_epoch" => Support.attr(attrs, :runtime_epoch, 0)
+      "runtime_epoch" => Support.attr(attrs, :runtime_epoch, 0),
+      "owner_session_id" => owner_session_id,
+      "launch_id" => launch_id
     }
   end
+
+  defp non_empty(value) when is_binary(value) and value != "", do: value
+  defp non_empty(_), do: nil
 
   defp validate_fence!(%{"claim_id" => claim_id, "generation" => gen, "runtime_epoch" => epoch}) do
     cond do

@@ -347,14 +347,39 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		turnOutcome, turnErr := executeAdmittedTurn(ctx, rt, admitted, identity.Toplevel, result.SeedPath, convertedHome, bLaunchID, argv, sink, stdout)
 		// P2-05: Only report `resumed: true` when B actually ran a real native converted
 		// session (NOT Constructed Context fallback, NOT on embedded process error!) with
-		// an adapter-observed native session ID matching the seeded target session!
+		// an adapter-observed native session ID matching the seeded target session, AND
+		// journal the resume PUT durably in SQLite outbox so transient failures replay!
 		if result.Fidelity.Converted && result.Fidelity.Installed && result.Fidelity.Loaded {
 			nativeResumed := turnErr == nil &&
 				turnOutcome.ProcessExitErr == nil &&
 				turnOutcome.ObservedSessionID != "" &&
 				(result.Fidelity.SeededTargetSession == "" || turnOutcome.ObservedSessionID == result.Fidelity.SeededTargetSession)
-			if rErr := rt.client.RecordSwitchResumed(ctx, rt.token, *switchID, admitted.RunID, turnOutcome.ObservedSessionID, nativeResumed); rErr != nil && turnErr == nil {
-				return fmt.Errorf("record verified switch resumed state: %w", rErr)
+			resumePayload := map[string]any{
+				"run_id":  admitted.RunID,
+				"resumed": nativeResumed,
+			}
+			if turnOutcome.ObservedSessionID != "" {
+				resumePayload["native_session_id"] = turnOutcome.ObservedSessionID
+			}
+			rawResume, mErr := json.Marshal(resumePayload)
+			if mErr == nil {
+				scrubbedResume, sErr := rt.scrubStructured(rawResume)
+				if sErr != nil && turnErr == nil {
+					return fmt.Errorf("scrub switch resumed payload: %w", sErr)
+				}
+				if sErr == nil {
+					resumeOutboxID := "switch_resumed:" + *switchID
+					if jErr := rt.journalOutbox(ctx, resumeOutboxID, replay.SwitchResumedKind(*switchID), scrubbedResume); jErr != nil && turnErr == nil {
+						return fmt.Errorf("journal switch resumed outbox: %w", jErr)
+					}
+					if rErr := rt.client.SubmitSwitchResumedBody(ctx, rt.token, *switchID, scrubbedResume); rErr != nil {
+						if turnErr == nil {
+							return fmt.Errorf("record verified switch resumed state (journaled for replay): %w", rErr)
+						}
+					} else {
+						_ = rt.store.AckOutbox(ctx, resumeOutboxID)
+					}
+				}
 			}
 		}
 		return turnErr
@@ -529,13 +554,66 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 	if err != nil {
 		return fmt.Errorf("fetch relay transfer grant: %w", err)
 	}
-	// R3 New P1: Allow the SAME authorized destination daemon/transfer to re-enter/resume a
-	// `reserved` grant on retry (while still rejecting staged/expired/transferred/foreign grants)!
-	if !grant.Consented || (grant.State != "consented" && grant.State != "reserved") {
-		return fmt.Errorf("relay transfer %s is not consented (state=%s)", *transferID, grant.State)
+	// R3 New P1: Check whether a prior interrupted crash left a local recovery journal
+	// BEFORE rejecting expiry so an expired-but-unsettled `reserved` transfer can ALWAYS
+	// recover/reconcile/roll back cleanly under the reservation fence!
+	recoveryRoot := filepath.Join(filepath.Dir(rt.store.Path()), "relay-recovery")
+	journalPath := filepath.Join(recoveryRoot, *transferID+".json")
+	priorJournal, jLoadErr := agentswitch.LoadRelayRecoveryJournal(journalPath)
+	if jLoadErr != nil {
+		return fmt.Errorf("load prior relay recovery journal: %w", jLoadErr)
 	}
+
 	if grant.TargetInstanceID != rt.instanceID() {
 		return fmt.Errorf("relay transfer %s targets instance %s != local instance %s", *transferID, grant.TargetInstanceID, rt.instanceID())
+	}
+
+	// If a prior crash left a recovery journal AND grant is reserved/expired/aborted/transferred,
+	// allow re-entering the local fence to reconcile/recover cleanly!
+	if priorJournal != nil && (grant.State == "reserved" || grant.State == "expired" || grant.State == "aborted" || grant.State == "transferred") {
+		importFenceID := "relay-import:" + *transferID
+		osLock, lockErr := state.AcquireExclusiveOSLock(filepath.Dir(rt.store.Path()), "relay-import-locks", identity.WorktreeID)
+		if lockErr != nil {
+			return fmt.Errorf("acquire exclusive destination recovery OS lock: %w", lockErr)
+		}
+		defer osLock.Release()
+		claimed, cErr := rt.store.ReclaimLocalWorktreeSwitchLock(ctx, identity.WorktreeID, importFenceID, "relay-import", importFenceID)
+		if cErr != nil {
+			return fmt.Errorf("reclaim destination local writer fence for recovery: %w", cErr)
+		}
+		if !claimed {
+			return agentswitch.ErrWorktreeBusy
+		}
+		defer func() { _ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, importFenceID) }()
+
+		rec, recErr := rt.client.ReconcileRelayTransfer(ctx, rt.token, *transferID)
+		if recErr != nil {
+			return fmt.Errorf("reconcile interrupted relay transfer %s: %w", *transferID, recErr)
+		}
+		if rec.State == "transferred" {
+			_ = os.RemoveAll(priorJournal.BackupDir)
+			_ = os.Remove(journalPath)
+			return writeJSON(stdout, map[string]any{
+				"recovered": true,
+				"transfer": control.RelayCompleteReceipt{
+					TransferID:   *transferID,
+					State:        "transferred",
+					CandidateOID: rec.CandidateOID,
+					Replayed:     true,
+				},
+			})
+		}
+		if rbErr := agentswitch.RollbackFromRecoveryJournal(priorJournal); rbErr != nil {
+			return fmt.Errorf("rollback interrupted relay import from journal %q (backup retained): %w", journalPath, rbErr)
+		}
+		_ = os.RemoveAll(priorJournal.BackupDir)
+		_ = os.Remove(journalPath)
+		return fmt.Errorf("interrupted relay transfer %s reconciled to %s and destination cleanly restored", *transferID, rec.State)
+	}
+
+	// Normal (non-recovery) path requires active committed consent or same-transfer reservation within expiry.
+	if !grant.Consented || (grant.State != "consented" && grant.State != "reserved") {
+		return fmt.Errorf("relay transfer %s is not consented (state=%s)", *transferID, grant.State)
 	}
 	if grant.ExpiresAt != "" {
 		if exp, pErr := time.Parse(time.RFC3339Nano, grant.ExpiresAt); pErr == nil && time.Now().UTC().After(exp) {
@@ -590,14 +668,15 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 	}
 
 	// 3. Acquire local destination writer fence (exclusive SQLite lock + OS advisory lock)
-	// BEFORE mutating a single byte of the destination checkout so no local writer can race!
+	// BEFORE mutating a single byte of the destination checkout so no local writer can race,
+	// allowing re-entry of the SAME `relay-import:<transfer_id>` fence on crash recovery (R3 New P1)!
 	importFenceID := "relay-import:" + *transferID
 	osLock, lockErr := state.AcquireExclusiveOSLock(filepath.Dir(rt.store.Path()), "relay-import-locks", identity.WorktreeID)
 	if lockErr != nil {
 		return fmt.Errorf("acquire exclusive destination import OS lock: %w", lockErr)
 	}
 	defer osLock.Release()
-	claimed, err := rt.store.ClaimLocalWorktreeLock(ctx, identity.WorktreeID, importFenceID, "relay-import", importFenceID)
+	claimed, err := rt.store.ReclaimLocalWorktreeSwitchLock(ctx, identity.WorktreeID, importFenceID, "relay-import", importFenceID)
 	if err != nil {
 		return fmt.Errorf("acquire destination local writer fence: %w", err)
 	}
@@ -617,20 +696,6 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 		return fmt.Errorf("reserve relay transfer on Control before destination mutation: %w", err)
 	}
 
-	// 5. R3 New P1: Persist durable recovery journal + backup manifest BEFORE touching ANY
-	// destination file; if an earlier attempt crashed mid-promotion, recover cleanly first!
-	recoveryRoot := filepath.Join(filepath.Dir(rt.store.Path()), "relay-recovery")
-	journalPath := filepath.Join(recoveryRoot, *transferID+".json")
-	if priorJournal, jErr := agentswitch.LoadRelayRecoveryJournal(journalPath); jErr != nil {
-		return fmt.Errorf("load prior relay recovery journal: %w", jErr)
-	} else if priorJournal != nil {
-		if rbErr := agentswitch.RollbackFromRecoveryJournal(priorJournal); rbErr != nil {
-			return fmt.Errorf("recover interrupted relay import from journal %q (backup retained): %w", journalPath, rbErr)
-		}
-		_ = os.RemoveAll(priorJournal.BackupDir)
-		_ = os.Remove(journalPath)
-	}
-
 	imported, rollbackDest, cleanupBackup, err := agentswitch.ImportCandidateBundleRecoverable(
 		ctx, identity.Toplevel, *bundlePath, grant.CandidateOID, grant.FileManifestSHA256, *transferID, journalPath,
 	)
@@ -644,12 +709,13 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 		TargetWorktreeID:       resolvedControlWorktreeID,
 	})
 	if err != nil {
-		// R3 New P1: On ambiguous completion HTTP failure (e.g. lost response after Control
-		// committed!), READ BACK the transfer status from Control FIRST — ONLY roll back if
-		// Control confirms it did NOT commit, and NEVER delete the backup if rollback fails!
-		readback, rbGetErr := rt.client.GetRelayTransfer(ctx, rt.token, *transferID)
-		if rbGetErr == nil && readback != nil && readback.State == "transferred" &&
-			readback.VerifiedTargetWorktreeID == resolvedControlWorktreeID {
+		// R3 New P1: On ambiguous completion failure, call Control's serialized atomic
+		// `POST /api/v2/relay-transfers/:transfer_id/reconcile` (under transfer row lock!)
+		// so Control atomically decides EITHER "already transferred" (keep promoted checkout!)
+		// OR "atomically transitioned reserved -> aborted" (NOW safe to roll back locally!).
+		rec, recErr := rt.client.ReconcileRelayTransfer(ctx, rt.token, *transferID)
+		if recErr == nil && rec != nil && rec.State == "transferred" &&
+			(rec.VerifiedTargetWorktreeID == "" || rec.VerifiedTargetWorktreeID == resolvedControlWorktreeID) {
 			cleanupBackup()
 			return writeJSON(stdout, map[string]any{
 				"imported": imported,
@@ -661,19 +727,16 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 				},
 			})
 		}
-		var apiErr *control.APIError
-		confirmedNotCommitted := (rbGetErr == nil && readback != nil && readback.State != "transferred") ||
-			(errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500)
-		if !confirmedNotCommitted {
-			// Retain backup + journal for operator/retry reconciliation instead of rolling back blindly!
-			return fmt.Errorf("complete relay transfer outcome ambiguous (%w); readback failed (%v); backup & journal retained at %q", err, rbGetErr, journalPath)
+		if recErr != nil || rec == nil || rec.State != "aborted" {
+			// Control did NOT atomically confirm abort: retain backup + journal for recovery!
+			return fmt.Errorf("complete relay transfer outcome ambiguous (%w); reconcile failed (%v); backup & journal retained at %q", err, recErr, journalPath)
 		}
 		if rbErr := rollbackDest(); rbErr != nil {
 			// R3 New P1: Do NOT delete backup or recovery journal if rollback fails!
 			return fmt.Errorf("complete relay transfer rejected (%w) and destination rollback failed (%v); recovery journal retained at %q", err, rbErr, journalPath)
 		}
 		cleanupBackup()
-		return fmt.Errorf("complete relay transfer rejected (destination cleanly restored): %w", err)
+		return fmt.Errorf("complete relay transfer aborted by Control reconcile (destination cleanly restored): %w", err)
 	}
 	cleanupBackup()
 	return writeJSON(stdout, map[string]any{

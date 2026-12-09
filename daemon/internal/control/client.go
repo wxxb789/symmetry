@@ -111,6 +111,8 @@ type AdmittedRun struct {
 	SeedRoomSeq        int64          `json:"seed_room_seq"`
 	SeedSHA256         string         `json:"seed_sha256,omitempty"`
 	OwnerSessionID     string         `json:"owner_session_id,omitempty"`
+	LaunchID           string         `json:"launch_id,omitempty"`
+	RedactionVersion   int64          `json:"redaction_version,omitempty"`
 	ObservedRoomSeq    int64          `json:"observed_room_seq"`
 	EpochID            int64          `json:"epoch_id"`
 	SeedPayload        map[string]any `json:"seed_payload,omitempty"`
@@ -121,6 +123,7 @@ type AdmittedRun struct {
 type ApprovalRequestBody struct {
 	WorkroomID string         `json:"workroom_id"`
 	TurnID     string         `json:"turn_id"`
+	ApprovalID string         `json:"approval_id,omitempty"`
 	Payload    map[string]any `json:"payload,omitempty"`
 }
 
@@ -142,13 +145,14 @@ type SeedReceipt struct {
 
 // StartTurnRequest starts one fenced native turn on an admitted run.
 type StartTurnRequest struct {
-	TurnID       string       `json:"turn_id"`
-	SteerMode    string       `json:"steer_mode"`
-	SeedRoomSeq  *int64       `json:"seed_room_seq,omitempty"`
-	SeedReceipt  *SeedReceipt `json:"seed_receipt,omitempty"`
-	RuntimeEpoch int64        `json:"runtime_epoch"`
-	ClaimID      string       `json:"claim_id"`
-	Generation   int64        `json:"generation"`
+	TurnID           string       `json:"turn_id"`
+	SteerMode        string       `json:"steer_mode"`
+	SeedRoomSeq      *int64       `json:"seed_room_seq,omitempty"`
+	SeedReceipt      *SeedReceipt `json:"seed_receipt,omitempty"`
+	RedactionVersion *int64       `json:"redaction_version,omitempty"`
+	RuntimeEpoch     int64        `json:"runtime_epoch"`
+	ClaimID          string       `json:"claim_id"`
+	Generation       int64        `json:"generation"`
 }
 
 // RoomMessageRequest settles a turn's reply or silent NO_REPLY with before/after worktree evidence (P1-11).
@@ -242,6 +246,14 @@ type RelayReserveReceipt struct {
 	State            string `json:"state"`
 	TargetWorktreeID string `json:"target_worktree_id"`
 	Replayed         bool   `json:"replayed"`
+}
+
+// RelayReconcileReceipt is Control's serialized commit-or-cancel decision on ambiguous completion (R3 New P1).
+type RelayReconcileReceipt struct {
+	TransferID               string `json:"transfer_id"`
+	State                    string `json:"state"`
+	VerifiedTargetWorktreeID string `json:"verified_target_worktree_id,omitempty"`
+	CandidateOID             string `json:"candidate_oid,omitempty"`
 }
 
 // RelayTransferGrant is Control's authoritative committed transfer grant returned by
@@ -630,8 +642,25 @@ func (c *Client) RecordSwitchResumed(ctx context.Context, instanceToken, switchI
 	if err != nil {
 		return err
 	}
+	return c.SubmitSwitchResumedBody(ctx, instanceToken, switchID, body)
+}
+
+// SubmitSwitchResumedBody submits a pre-scrubbed JSON body to `PUT /api/v2/switches/:switch_id/resumed` (P2-05).
+func (c *Client) SubmitSwitchResumedBody(ctx context.Context, instanceToken, switchID string, body []byte) error {
 	path := "/api/v2/switches/" + url.PathEscape(switchID) + "/resumed"
 	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken})
+}
+
+// ReconcileRelayTransfer atomically resolves an ambiguous completion under Control's
+// transfer row lock: returns `"transferred"` if committed, or atomically transitions
+// `"reserved"` -> `"aborted"` so local rollback is safe (R3 New P1).
+func (c *Client) ReconcileRelayTransfer(ctx context.Context, instanceToken, transferID string) (*RelayReconcileReceipt, error) {
+	path := "/api/v2/relay-transfers/" + url.PathEscape(transferID) + "/reconcile"
+	var receipt RelayReconcileReceipt
+	if err := c.doJSON(ctx, http.MethodPost, path, []byte(`{}`), "", &receipt, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &receipt, nil
 }
 
 // CompleteRelayTransfer reports verified destination import readback to Control (P2-09).

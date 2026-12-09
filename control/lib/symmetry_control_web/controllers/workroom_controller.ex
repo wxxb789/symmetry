@@ -153,6 +153,18 @@ defmodule SymmetryControlWeb.WorkroomController do
     end
   end
 
+  def reconcile_relay_transfer(conn, %{"transfer_id" => transfer_id}) do
+    case optional_body(conn) do
+      {:ok, body} ->
+        transfer_id
+        |> Workrooms.reconcile_relay_transfer(conn.assigns.credential, body)
+        |> then(&WorkroomError.respond(conn, &1))
+
+      {:error, {:malformed, code, message}} ->
+        ContractRequest.malformed(conn, code, message)
+    end
+  end
+
   def update_diff_projection(conn, %{"task_id" => task_id}) do
     case ContractRequest.decode_map(conn) do
       {:ok, body} ->

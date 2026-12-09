@@ -263,6 +263,20 @@ func TestSwitchInterruptedInProgressReentersOwnFenceAndPreservesLosses(t *testin
 	if err != nil || !claimed {
 		t.Fatalf("seed lock: claimed=%v err=%v", claimed, err)
 	}
+	if err := store.RecordWorktreeRelease(context.Background(), state.WorktreeRelease{
+		WorktreeID:     identity.WorktreeID,
+		OwnerRunID:     testRunID,
+		OwnerSessionID: "sess-a",
+		LaunchID:       "launch-crash-1",
+		ReceiptID:      "rcpt-crash-1",
+		ClaimID:        "claim-1",
+		Generation:     2,
+		RuntimeEpoch:   1,
+		OSMechanism:    "windows_job_object",
+		Pid:            42,
+	}); err != nil {
+		t.Fatalf("seed independent durable worktree release: %v", err)
+	}
 	epochOne := int64(1)
 	proofBytes, _ := json.Marshal(StopProof{
 		WaitStopped:    true,
@@ -375,6 +389,20 @@ func TestSwitchRestartReconcilesDurableAttemptWithoutReRunningStopOrCCC(t *testi
 		Stop: func(context.Context) (StopProof, error) {
 			stopCalls++
 			epochZero := int64(0)
+			if err := store.RecordWorktreeRelease(context.Background(), state.WorktreeRelease{
+				WorktreeID:     testWorktreeID,
+				OwnerRunID:     testRunID,
+				OwnerSessionID: "sess-a",
+				LaunchID:       "launch-restart-1",
+				ReceiptID:      "rcpt-restart-1",
+				ClaimID:        "claim-restart-1",
+				Generation:     1,
+				RuntimeEpoch:   0,
+				OSMechanism:    "windows_job_object",
+				Pid:            99,
+			}); err != nil {
+				return StopProof{}, err
+			}
 			return StopProof{
 				WaitStopped:    true,
 				OSMechanism:    "windows_job_object",

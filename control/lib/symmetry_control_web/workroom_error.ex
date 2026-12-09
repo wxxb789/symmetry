@@ -63,6 +63,7 @@ defmodule SymmetryControlWeb.WorkroomError do
     :invalid_seed_room_seq,
     :seed_receipt_required,
     :invalid_seed_receipt,
+    :stale_redaction_version,
     :lease_expired,
     :producer_mismatch
   ]

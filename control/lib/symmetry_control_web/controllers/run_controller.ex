@@ -193,6 +193,7 @@ defmodule SymmetryControlWeb.RunController do
         steer_mode: body["steer_mode"],
         seed_room_seq: body["seed_room_seq"],
         seed_receipt: body["seed_receipt"],
+        redaction_version: body["redaction_version"],
         runtime_epoch: body["runtime_epoch"],
         claim_id: body["claim_id"],
         generation: body["generation"]
@@ -291,7 +292,11 @@ defmodule SymmetryControlWeb.RunController do
            |> Workrooms.request_approval(
              run_id,
              conn.assigns.credential,
-             %{turn_id: body["turn_id"], payload: body["payload"]}
+             %{
+               turn_id: body["turn_id"],
+               approval_id: body["approval_id"],
+               payload: body["payload"]
+             }
            ) do
         {:ok, receipt} -> conn |> put_status(:ok) |> json(receipt)
         {:error, reason} -> WorkroomError.error(conn, reason)

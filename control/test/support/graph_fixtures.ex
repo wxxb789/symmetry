@@ -214,7 +214,9 @@ defmodule SymmetryControl.GraphFixtures do
         run_id: run.run_id,
         claim_id: run.claim_id,
         generation: 1,
-        runtime_epoch: 0
+        runtime_epoch: 0,
+        owner_session_id: "session-" <> run.run_id,
+        launch_id: "launch-" <> run.run_id
       })
 
     receipt

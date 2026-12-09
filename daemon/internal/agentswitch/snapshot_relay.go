@@ -3,6 +3,7 @@ package agentswitch
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -458,8 +459,20 @@ func ImportCandidateBundleRecoverable(
 			if mkErr := os.MkdirAll(filepath.Dir(bp), 0o700); mkErr != nil {
 				return mkErr
 			}
-			if wErr := os.WriteFile(bp, raw, 0o600); wErr != nil {
+			bf, bErr := os.OpenFile(bp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+			if bErr != nil {
+				return bErr
+			}
+			if _, wErr := bf.Write(raw); wErr != nil {
+				_ = bf.Close()
 				return wErr
+			}
+			if sErr := bf.Sync(); sErr != nil {
+				_ = bf.Close()
+				return sErr
+			}
+			if cErr := bf.Close(); cErr != nil {
+				return cErr
 			}
 			rec.BackupPath = bp
 		}
@@ -481,6 +494,28 @@ func ImportCandidateBundleRecoverable(
 		}
 	}
 
+	// Collect any parent directories that do not yet exist so rollback can remove them cleanly.
+	var createdDirs []string
+	seenNewDir := map[string]struct{}{}
+	for _, sf := range staged {
+		parts := strings.Split(sf.relPath, "/")
+		cur := ""
+		for _, seg := range parts[:len(parts)-1] {
+			if cur == "" {
+				cur = seg
+			} else {
+				cur = cur + "/" + seg
+			}
+			if _, seen := seenNewDir[cur]; seen {
+				continue
+			}
+			if _, stErr := destRoot.Lstat(cur); errors.Is(stErr, os.ErrNotExist) {
+				seenNewDir[cur] = struct{}{}
+				createdDirs = append(createdDirs, cur)
+			}
+		}
+	}
+
 	if err := writeRelayRecoveryJournal(journalPath, RelayRecoveryJournal{
 		TransferID:     transferID,
 		DestDir:        destWorktreeDir,
@@ -488,6 +523,7 @@ func ImportCandidateBundleRecoverable(
 		CandidateOID:   actualOID,
 		ManifestSHA256: expectedManifestSHA,
 		Entries:        backups,
+		CreatedDirs:    createdDirs,
 	}); err != nil {
 		_ = destRoot.Close()
 		_ = os.RemoveAll(backupDir)
@@ -495,7 +531,7 @@ func ImportCandidateBundleRecoverable(
 	}
 
 	rollbackDest := func() error {
-		return rollbackWithEntries(destRoot, backups)
+		return rollbackWithEntries(destRoot, backups, createdDirs)
 	}
 
 	cleanupFn := func() {
@@ -544,12 +580,12 @@ func ImportCandidateBundleRecoverable(
 	}
 
 	// R3 New P1: Compute the returned manifest digest by READING BACK the actual resulting
-	// destination tree from disk (NEVER echoing the bundle's manifest digest)!
+	// destination tree strictly through anchored no-follow handles (NEVER bare pathname opens)!
 	expectedModes := make(map[string]string, len(entries))
 	for _, e := range entries {
 		expectedModes[e.Path] = e.Mode
 	}
-	readbackEntries, readbackBytes, err := readBackDestinationTree(ctx, shadow, destWorktreeDir, expectedModes)
+	readbackEntries, readbackBytes, err := readBackDestinationTreeNoFollow(destRoot, expectedModes)
 	if err != nil {
 		return failWithRollback(fmt.Errorf("read back destination checkout: %w", err))
 	}
@@ -734,65 +770,86 @@ func copyStagedIntoRootAtomic(root *os.Root, rel, stagedPath string, perm os.Fil
 	return nil
 }
 
-// readBackDestinationTree hashes every resulting non-.git file directly from the
-// destination checkout using the isolated Git shadow so the returned manifest digest
-// proves the EXACT on-disk destination tree rather than echoing the bundle!
-func readBackDestinationTree(ctx context.Context, shadow worktreeid.IsolatedShadow, destWorktreeDir string, expectedModes map[string]string) ([]CandidateEntry, int64, error) {
+// readBackDestinationTreeNoFollow walks and hashes every resulting non-.git file strictly
+// through anchored no-follow *os.Root / kernel handles (O_NOFOLLOW on Linux,
+// NtCreateFile(FILE_OPEN_REPARSE_POINT) on Windows) and computes exact Git SHA-1 blob OIDs
+// directly from the verified handle bytes without reopening pathnames (R3 New P1).
+func readBackDestinationTreeNoFollow(destRoot *os.Root, expectedModes map[string]string) ([]CandidateEntry, int64, error) {
 	var entries []CandidateEntry
 	var totalBytes int64
-	err := filepath.WalkDir(destWorktreeDir, func(path string, d os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel, err := filepath.Rel(destWorktreeDir, path)
+	var walk func(cur *os.Root, prefix string) error
+	walk = func(cur *os.Root, prefix string) error {
+		dir, err := cur.Open(".")
 		if err != nil {
 			return err
 		}
-		if rel == "." {
-			return nil
+		names, err := dir.Readdirnames(-1)
+		_ = dir.Close()
+		if err != nil {
+			return err
 		}
-		if d.Name() == ".git" {
-			if d.IsDir() {
-				return filepath.SkipDir
+		sort.Strings(names)
+		for _, name := range names {
+			if name == ".git" {
+				continue
 			}
-			return nil
+			rel := name
+			if prefix != "" {
+				rel = prefix + "/" + name
+			}
+			info, err := cur.Lstat(name)
+			if err != nil {
+				return err
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("destination readback encountered symlink %q", rel)
+			}
+			if info.IsDir() {
+				childRoot, err := openChildDirNoFollow(cur, name, false)
+				if err != nil {
+					return err
+				}
+				wErr := walk(childRoot, rel)
+				_ = childRoot.Close()
+				if wErr != nil {
+					return wErr
+				}
+				continue
+			}
+			raw, perm, existed, err := readRegularFileNoFollow(cur, name)
+			if err != nil {
+				return fmt.Errorf("read back destination file %q: %w", rel, err)
+			}
+			if !existed {
+				return fmt.Errorf("destination file %q vanished during readback", rel)
+			}
+			mode := "100644"
+			if perm&0o111 != 0 || (expectedModes[rel] == "100755" && os.PathSeparator == '\\') {
+				mode = "100755"
+			}
+			entries = append(entries, CandidateEntry{
+				Path:    rel,
+				Mode:    mode,
+				BlobOID: gitBlobSHA1(raw),
+				Size:    int64(len(raw)),
+			})
+			totalBytes += int64(len(raw))
 		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("destination readback encountered symlink %q", filepath.ToSlash(rel))
-		}
-		if d.IsDir() {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		oidBytes, err := worktreeid.RunIsolatedShadowGit(ctx, shadow, "", nil, "hash-object", "-t", "blob", "--", path)
-		if err != nil {
-			return fmt.Errorf("hash destination file %q: %w", rel, err)
-		}
-		mode := "100644"
-		if info.Mode()&0o111 != 0 || (expectedModes[filepath.ToSlash(rel)] == "100755" && os.PathSeparator == '\\') {
-			mode = "100755"
-		}
-		entries = append(entries, CandidateEntry{
-			Path:    filepath.ToSlash(rel),
-			Mode:    mode,
-			BlobOID: strings.TrimSpace(string(oidBytes)),
-			Size:    int64(len(raw)),
-		})
-		totalBytes += int64(len(raw))
 		return nil
-	})
+	}
+	err := walk(destRoot, "")
 	if err != nil {
 		return nil, 0, err
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	return entries, totalBytes, nil
+}
+
+func gitBlobSHA1(content []byte) string {
+	h := sha1.New()
+	_, _ = fmt.Fprintf(h, "blob %d\x00", len(content))
+	_, _ = h.Write(content)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func verifyShadowTreeMatchesManifest(ctx context.Context, shadow worktreeid.IsolatedShadow, indexFile, treeish string, kept []CandidateEntry) error {

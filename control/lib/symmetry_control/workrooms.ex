@@ -53,6 +53,7 @@ defmodule SymmetryControl.Workrooms do
   defdelegate get_relay_transfer(transfer_id, credential), to: SnapshotRelay, as: :get_transfer
   defdelegate consent_relay_transfer(transfer_id, credential, attrs), to: SnapshotRelay, as: :consent
   defdelegate reserve_relay_transfer(transfer_id, credential, attrs), to: SnapshotRelay, as: :reserve_transfer
+  defdelegate reconcile_relay_transfer(transfer_id, credential, attrs \\ %{}), to: SnapshotRelay, as: :reconcile_transfer
   defdelegate complete_relay_transfer(transfer_id, credential, attrs), to: SnapshotRelay, as: :complete_transfer
   defdelegate report_diff_projection(task_id, credential, attrs), to: SnapshotRelay, as: :report_diff_projection
   defdelegate redact(workroom_id, credential, seq, reason \\ nil, client_command_id \\ nil), to: Redaction

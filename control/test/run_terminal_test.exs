@@ -443,7 +443,14 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       |> Map.fetch!(:id)
 
     switch_id = Ecto.UUID.generate()
-    owner_fence = %{"claim_id" => live_run.claim_id, "generation" => 1, "runtime_epoch" => 0}
+
+    owner_fence = %{
+      "claim_id" => live_run.claim_id,
+      "generation" => 1,
+      "runtime_epoch" => 0,
+      "owner_session_id" => "session-" <> live_run.run_id,
+      "launch_id" => "launch-" <> live_run.run_id
+    }
 
     Repo.insert_all("worktree_claims", [
       %{

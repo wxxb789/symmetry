@@ -365,9 +365,10 @@ defmodule SymmetryControl.Workrooms.Switches do
               fidelity = locked.fidelity || %{}
 
               # P2-05: Verify submitted run_id belongs to THIS switch's wake execution_request
-              # on THIS instance, and forbid claiming `resumed: true` for non-converted /
-              # Constructed Context handoffs or without an observed native_session_id matching
-              # the seeded target session!
+              # on THIS instance, has actually started or settled a real native turn
+              # (`active_turn_id` or `last_turn_id`), and forbid claiming `resumed: true` for
+              # non-converted / Constructed Context handoffs or without a verified native_session_id
+              # matching the seeded target session!
               wake_run =
                 Repo.one(
                   from(r in "runs",
@@ -381,24 +382,56 @@ defmodule SymmetryControl.Workrooms.Switches do
                     select: %{
                       id: r.id,
                       harness_session_id: r.harness_session_id,
-                      state: r.state
+                      state: r.state,
+                      active_turn_id: r.active_turn_id,
+                      last_turn_id: r.last_turn_id
                     }
                   )
                 )
 
               seeded_session = fidelity["seeded_target_session_id"]
+              existing_resumed = fidelity["resumed"]
+
+              turn_observed? =
+                not is_nil(wake_run) and
+                  ((is_binary(wake_run.last_turn_id) and wake_run.last_turn_id != "") or
+                     (is_binary(wake_run.active_turn_id) and wake_run.active_turn_id != ""))
+
+              session_verified? =
+                not is_nil(wake_run) and
+                  is_binary(wake_run.harness_session_id) and wake_run.harness_session_id != "" and
+                  is_binary(native_session_id) and native_session_id != "" and
+                  native_session_id == wake_run.harness_session_id and
+                  (not is_binary(seeded_session) or seeded_session == "" or native_session_id == seeded_session)
 
               cond do
                 is_nil(wake_run) ->
                   Repo.rollback(:run_not_in_room)
 
+                # P2-05: Idempotent replay — never append duplicate switch_receipt events on repeat!
+                existing_resumed == resumed ->
+                  %{
+                    "switch_id" => locked.switch_id,
+                    "run_id" => run_id,
+                    "resumed" => resumed,
+                    "replayed" => true,
+                    "observed_native_session_id" => native_session_id,
+                    "fidelity" => fidelity,
+                    "event" => nil
+                  }
+
+                # P2-05: Once native resume is durably proven true, `false` cannot overwrite `true`!
+                existing_resumed == true and resumed == false ->
+                  Repo.rollback(:idempotency_conflict)
+
                 resumed == true and
                     (fidelity["converted"] != true or fidelity["installed"] != true or fidelity["loaded"] != true) ->
                   Repo.rollback(:invalid_fidelity)
 
-                resumed == true and
-                    (not is_binary(native_session_id) or native_session_id == "" or
-                       (is_binary(seeded_session) and seeded_session != "" and native_session_id != seeded_session)) ->
+                resumed == true and not turn_observed? ->
+                  Repo.rollback(:invalid_fidelity)
+
+                resumed == true and not session_verified? ->
                   Repo.rollback(:invalid_fidelity)
 
                 true ->
@@ -435,6 +468,7 @@ defmodule SymmetryControl.Workrooms.Switches do
                     "switch_id" => locked.switch_id,
                     "run_id" => run_id,
                     "resumed" => resumed,
+                    "replayed" => false,
                     "observed_native_session_id" => native_session_id,
                     "fidelity" => updated_fidelity,
                     "event" => event

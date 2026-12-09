@@ -582,22 +582,12 @@ defmodule SymmetryControl.Runs do
     epoch_ok? = proof["runtime_epoch"] == owner_fence["runtime_epoch"]
 
     session_ok? =
-      case owner_fence["owner_session_id"] do
-        id when is_binary(id) and id != "" ->
-          proof["owner_session_id"] == id
-
-        _ ->
-          is_binary(proof["owner_session_id"]) and proof["owner_session_id"] != ""
-      end
+      is_binary(owner_fence["owner_session_id"]) and owner_fence["owner_session_id"] != "" and
+        proof["owner_session_id"] == owner_fence["owner_session_id"]
 
     launch_ok? =
-      case owner_fence["launch_id"] do
-        id when is_binary(id) and id != "" ->
-          proof["launch_id"] == id
-
-        _ ->
-          is_binary(proof["launch_id"]) and proof["launch_id"] != ""
-      end
+      is_binary(owner_fence["launch_id"]) and owner_fence["launch_id"] != "" and
+        proof["launch_id"] == owner_fence["launch_id"]
 
     receipt_ok? = is_binary(proof["receipt_id"]) and proof["receipt_id"] != ""
 

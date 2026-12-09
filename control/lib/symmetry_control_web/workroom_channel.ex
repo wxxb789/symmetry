@@ -228,27 +228,33 @@ defmodule SymmetryControlWeb.WorkroomChannel do
               reset: reset?
             }
 
-            Endpoint.broadcast("workroom:" <> socket.assigns.workroom_id, "run:token_delta", frame)
+            stream_key = {socket.assigns.workroom_id, run_id, turn_id}
 
-            # P2-03: Re-verify turn stayed active after fan-out; if terminal settlement won
-            # the race right after the FOR SHARE lock returned, emit an explicit invalidating
-            # fence so downstream consumers never retain a post-settlement tentative chunk!
-            if !turn_still_active?(socket.assigns.workroom_id, run_id, turn_id) do
-              ChunkTracker.clear({socket.assigns.workroom_id, run_id, turn_id})
+            # P2-03: Publish under ChunkTracker's ordered serializer so settlement cannot
+            # fan out ahead of a late chunk; if the turn settled before publication, do not
+            # broadcast the stale chunk, and if settlement landed right after, invalidate it!
+            case ChunkTracker.publish_chunk(socket.assigns.workroom_id, stream_key, frame) do
+              :settled ->
+                {:reply, error(:turn_not_active), socket}
 
-              Endpoint.broadcast("workroom:" <> socket.assigns.workroom_id, "run:token_delta", %{
-                run_id: run_id,
-                turn_id: turn_id,
-                chunk_seq: chunk_seq,
-                text: "",
-                tentative: false,
-                producer_incarnation: inc,
-                reset: false,
-                invalidated: true
-              })
+              :ok ->
+                if !turn_still_active?(socket.assigns.workroom_id, run_id, turn_id) do
+                  ChunkTracker.clear(stream_key)
+
+                  Endpoint.broadcast("workroom:" <> socket.assigns.workroom_id, "run:token_delta", %{
+                    run_id: run_id,
+                    turn_id: turn_id,
+                    chunk_seq: chunk_seq,
+                    text: "",
+                    tentative: false,
+                    producer_incarnation: inc,
+                    reset: false,
+                    invalidated: true
+                  })
+                end
+
+                {:reply, :ok, socket}
             end
-
-            {:reply, :ok, socket}
 
           {:error, {:chunk_seq_gap, expected}} ->
             {:reply, {:error, %{error: "chunk_seq_gap", expected: expected}}, socket}

@@ -110,6 +110,7 @@ defmodule SymmetryControlWeb.Router do
     post "/tasks/:task_id/relay-transfers", WorkroomController, :stage_relay_candidate
     get "/relay-transfers/:transfer_id", WorkroomController, :show_relay_transfer
     post "/relay-transfers/:transfer_id/reserve", WorkroomController, :reserve_relay_transfer
+    post "/relay-transfers/:transfer_id/reconcile", WorkroomController, :reconcile_relay_transfer
     post "/relay-transfers/:transfer_id/complete", WorkroomController, :complete_relay_transfer
     put "/tasks/:task_id/diff", WorkroomController, :update_diff_projection
   end

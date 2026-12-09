@@ -50,6 +50,9 @@ type Client struct {
 	ref     atomic.Int64
 	cmdQ    *commandQueue
 	writeMu sync.Mutex
+
+	joinReadyOnce sync.Once
+	joinReadyCh   chan struct{}
 }
 
 // commandQueue decouples incoming supervisory commands from the single socket
@@ -177,7 +180,37 @@ func NewClient(baseURL, token, workroomID string, relay *Relay, dial Dialer) *Cl
 		MaxBackoff:  5 * time.Second,
 		ReadTimeout: 60 * time.Second,
 		pending:     map[string]chan replyResult{},
+		joinReadyCh: make(chan struct{}),
 	}
+}
+
+// WaitInitialJoin blocks until the live relay has completed its first authoritative
+// `phx_join` snapshot/delta catch-up (so local redaction_version & tombstones are
+// synchronized) or ctx expires (P1-06).
+func (c *Client) WaitInitialJoin(ctx context.Context) error {
+	c.mu.Lock()
+	ch := c.joinReadyCh
+	c.mu.Unlock()
+	if ch == nil {
+		return nil
+	}
+	select {
+	case <-ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *Client) signalJoinReady() {
+	c.joinReadyOnce.Do(func() {
+		c.mu.Lock()
+		ch := c.joinReadyCh
+		c.mu.Unlock()
+		if ch != nil {
+			close(ch)
+		}
+	})
 }
 
 // Run relays until the context is canceled.
@@ -439,9 +472,14 @@ func (c *Client) handleReply(ctx context.Context, joinRef string, refRaw json.Ra
 		return fmt.Errorf("workroom join rejected: %s", string(reply.Response))
 	}
 	if c.Relay == nil {
+		c.signalJoinReady()
 		return nil
 	}
-	return c.Relay.ApplyJoin(ctx, reply.Response)
+	if err := c.Relay.ApplyJoin(ctx, reply.Response); err != nil {
+		return err
+	}
+	c.signalJoinReady()
+	return nil
 }
 
 func (c *Client) heartbeat(stop <-chan struct{}, socket Socket) {

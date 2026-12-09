@@ -7,6 +7,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
   import SymmetryControl.GraphFixtures
 
   alias SymmetryControl.Accounts
+  alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms
 
@@ -51,7 +52,7 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
              Workrooms.join_payload(ctx.room_b, run_credential(run_a), 0, 0)
 
     # Recall MCP token cannot join any workroom.
-    recall_cred = %SymmetryControl.Accounts.Credential{
+    recall_cred = %Credential{
       kind: :recall_mcp_token,
       id: Ecto.UUID.generate(),
       user_id: ctx.alice.id
@@ -448,6 +449,46 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
                resumed: true
              })
 
+    # P2-05: Never-run B (no started/settled native turn yet) MUST NOT be allowed to claim resumed: true!
+    assert {:error, :invalid_fidelity} =
+             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+               run_id: admitted["run_id"],
+               native_session_id: "seeded-claude-99",
+               resumed: true
+             })
+
+    b_cred = %Credential{
+      kind: :run_token,
+      id: admitted["run_id"],
+      instance_id: ctx.inst_a.id,
+      user_id: ctx.alice.id,
+      raw_token: admitted["run_token"]
+    }
+
+    {:ok, _} =
+      Workrooms.start_turn(admitted["run_id"], b_cred, %{
+        turn_id: "turn-b-resumed",
+        steer_mode: "unsupported",
+        seed_room_seq: admitted["seed_room_seq"],
+        redaction_version: admitted["redaction_version"],
+        seed_receipt: %{
+          "run_id" => admitted["run_id"],
+          "turn_id" => "turn-b-resumed",
+          "seed_room_seq" => admitted["seed_room_seq"],
+          "seed_sha256" => admitted["seed_sha256"]
+        },
+        claim_id: admitted["claim_id"],
+        generation: admitted["generation"]
+      })
+
+    {:ok, _} =
+      Workrooms.publish_reply(ctx.room_a, admitted["run_id"], b_cred, %{
+        turn_id: "turn-b-resumed",
+        body: "B resumed native session cleanly",
+        claim_id: admitted["claim_id"],
+        generation: admitted["generation"]
+      })
+
     assert {:ok, resumed_ack} =
              Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
                run_id: admitted["run_id"],
@@ -457,6 +498,32 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     assert resumed_ack["resumed"] == true
     assert resumed_ack["fidelity"]["resumed"] == true
+    assert resumed_ack["replayed"] == false
+
+    # P2-05: Repeat record_switch_resumed is idempotent (no duplicate event) and false cannot overwrite true!
+    assert {:ok, %{"replayed" => true, "resumed" => true}} =
+             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+               run_id: admitted["run_id"],
+               native_session_id: "seeded-claude-99",
+               resumed: true
+             })
+
+    assert {:error, :idempotency_conflict} =
+             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+               run_id: admitted["run_id"],
+               native_session_id: "seeded-claude-99",
+               resumed: false
+             })
+
+    assert Repo.aggregate(
+             from(ev in "room_events",
+               where:
+                 ev.workroom_id == type(^ctx.room_a, :binary_id) and
+                   ev.kind == "switch_receipt" and
+                   fragment("?->>'resumed_run_id' = ?", ev.payload, ^admitted["run_id"])
+             ),
+             :count
+           ) == 1
 
     assert Repo.exists?(
              from(ev in "room_events",

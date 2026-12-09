@@ -21,81 +21,113 @@ defmodule SymmetryControl.Workrooms.Approvals do
   @spec request(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def request(workroom_id, run_id, credential, attrs) do
     turn_id = Support.attr(attrs, :turn_id)
+    requested_approval_id = Support.attr(attrs, :approval_id)
 
     if not is_binary(turn_id) or byte_size(turn_id) not in 1..256 do
       {:error, :invalid_turn_id}
     else
-      result =
-        Repo.transaction(fn ->
-          # Canonical lock ordering: task -> room -> run -> request -> lease -> approval (New P2).
-          {_task, room} = Support.lock_task_and_room!(workroom_id)
-          run = Support.lock_run!(run_id)
-          request = Support.lock_request_of_run!(run)
-          lease = Support.lock_run_lease!(run)
+      case validate_optional_uuid(requested_approval_id) do
+        :error ->
+          {:error, :invalid_approval_id}
 
-          Support.authorize_run_owner!(run, credential)
-          Support.authorize_fence!(run, request, lease, attrs)
-          if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
-          if run.state not in @active_states, do: Repo.rollback(:run_not_active)
-          if run.active_turn_id != turn_id, do: Repo.rollback(:turn_not_active)
-
-          # Reject prompt creation once a switch or stop-fence has been initiated for the task worktree.
-          if switch_fenced?(room.task_id) do
-            Repo.rollback(:switch_in_progress)
-          end
-
-          existing =
-            Repo.one(
-              from(a in "approval_requests",
-                where: a.run_id == type(^run.id, :binary_id) and a.turn_id == ^turn_id and a.status == "pending",
-                select: %{id: a.id},
-                lock: "FOR UPDATE"
-              )
-            )
-
-          case existing do
-            %{id: id} ->
-              %{replayed: true, approval_id: Support.uuid_string(id), event: nil, state: "pending"}
-
-            nil ->
-              approval_id = Ecto.UUID.generate()
-
-              Repo.insert_all("approval_requests", [
-                %{
-                  id: Ecto.UUID.dump!(approval_id),
-                  workroom_id: Ecto.UUID.dump!(room.id),
-                  run_id: Ecto.UUID.dump!(run.id),
-                  turn_id: turn_id,
-                  status: "pending",
-                  payload: Support.attr(attrs, :payload, %{})
-                }
-              ])
-
-              event =
-                EventLog.append!(room, %{
-                  kind: "approval_state",
-                  author_kind: "agent",
-                  author_agent_profile: request.target_agent_profile,
-                  source_run_id: run.id,
-                  source_turn_id: turn_id,
-                  payload: %{
-                    "approval_request_id" => approval_id,
-                    "status" => "pending",
-                    "run_id" => run.id,
-                    "turn_id" => turn_id
-                  }
-                })
-
-              %{replayed: false, approval_id: approval_id, event: event, state: "pending"}
-          end
-        end)
-
-      with {:ok, receipt} <- result do
-        if receipt.event, do: EventLog.broadcast(receipt.event)
-        {:ok, receipt}
+        {:ok, client_approval_id} ->
+          do_request(workroom_id, run_id, credential, attrs, turn_id, client_approval_id)
       end
     end
   end
+
+  defp do_request(workroom_id, run_id, credential, attrs, turn_id, client_approval_id) do
+    result =
+      Repo.transaction(fn ->
+        # Canonical lock ordering: task -> room -> run -> request -> lease -> approval (New P2).
+        {_task, room} = Support.lock_task_and_room!(workroom_id)
+        run = Support.lock_run!(run_id)
+        request = Support.lock_request_of_run!(run)
+        lease = Support.lock_run_lease!(run)
+
+        Support.authorize_run_owner!(run, credential)
+        Support.authorize_fence!(run, request, lease, attrs)
+        if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
+        if run.state not in @active_states, do: Repo.rollback(:run_not_active)
+        if run.active_turn_id != turn_id, do: Repo.rollback(:turn_not_active)
+
+        # Reject prompt creation once a switch or stop-fence has been initiated for the task worktree.
+        if switch_fenced?(room.task_id) do
+          Repo.rollback(:switch_in_progress)
+        end
+
+        existing =
+          Repo.one(
+            from(a in "approval_requests",
+              where: a.run_id == type(^run.id, :binary_id) and a.turn_id == ^turn_id and a.status == "pending",
+              select: %{id: a.id},
+              lock: "FOR UPDATE"
+            )
+          )
+
+        case existing do
+          %{id: id} ->
+            existing_id = Support.uuid_string(id)
+
+            if not is_nil(client_approval_id) and client_approval_id != existing_id do
+              Repo.rollback(:idempotency_conflict)
+            end
+
+            %{replayed: true, approval_id: existing_id, event: nil, state: "pending"}
+
+          nil ->
+            # P1-08: Honor daemon-supplied deterministic UUID so the daemon can
+            # pre-register `approval_id <-> native_prompt_id` BEFORE the HTTP POST
+            # and never race an immediate driver decision broadcast!
+            approval_id = client_approval_id || Ecto.UUID.generate()
+
+            Repo.insert_all("approval_requests", [
+              %{
+                id: Ecto.UUID.dump!(approval_id),
+                workroom_id: Ecto.UUID.dump!(room.id),
+                run_id: Ecto.UUID.dump!(run.id),
+                turn_id: turn_id,
+                status: "pending",
+                payload: Support.attr(attrs, :payload, %{})
+              }
+            ])
+
+            event =
+              EventLog.append!(room, %{
+                kind: "approval_state",
+                author_kind: "agent",
+                author_agent_profile: request.target_agent_profile,
+                source_run_id: run.id,
+                source_turn_id: turn_id,
+                payload: %{
+                  "approval_request_id" => approval_id,
+                  "status" => "pending",
+                  "run_id" => run.id,
+                  "turn_id" => turn_id
+                }
+              })
+
+            %{replayed: false, approval_id: approval_id, event: event, state: "pending"}
+        end
+      end)
+
+    with {:ok, receipt} <- result do
+      if receipt.event, do: EventLog.broadcast(receipt.event)
+      {:ok, receipt}
+    end
+  end
+
+  defp validate_optional_uuid(nil), do: {:ok, nil}
+  defp validate_optional_uuid(""), do: {:ok, nil}
+
+  defp validate_optional_uuid(val) when is_binary(val) do
+    case Ecto.UUID.cast(val) do
+      {:ok, uuid} -> {:ok, uuid}
+      :error -> :error
+    end
+  end
+
+  defp validate_optional_uuid(_), do: :error
 
   @spec resolve(String.t(), String.t(), Credential.t(), String.t(), String.t() | nil) ::
           {:ok, map()} | {:error, term()}

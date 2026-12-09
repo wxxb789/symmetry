@@ -462,6 +462,9 @@ func releaseWriter(
 	if receipt.OwnerSessionID != session {
 		return nil, fmt.Errorf("%w: receipt belongs to session %s", state.ErrWorktreeLockOwner, receipt.OwnerSessionID)
 	}
+	if receipt.EvidencePending {
+		return nil, fmt.Errorf("%w: final worktree evidence capture still pending", state.ErrWorktreeReleaseNotProven)
+	}
 	if receipt.OSMechanism == "" {
 		return nil, state.ErrWorktreeReleaseNotProven
 	}
@@ -572,6 +575,9 @@ func replayWorktreeReleasesWithBudget(ctx context.Context, runtime *daemonRuntim
 	// Pass 1: verify lock incarnation and purge ALL eligible stopped run-env
 	// directories locally before making any network calls.
 	for _, receipt := range pending {
+		if receipt.EvidencePending {
+			continue
+		}
 		if lock, found, err := runtime.store.WorktreeLockFor(ctx, receipt.WorktreeID); err != nil {
 			failures = append(failures, err)
 			continue

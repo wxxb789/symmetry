@@ -725,12 +725,15 @@ func verifyCachedStopProof(ctx context.Context, store Store, lockKey string, req
 		if err != nil {
 			return fmt.Errorf("verify cached stop proof against local worktree release: %w", err)
 		}
-		if rel != nil {
-			if rel.ReceiptID != proof.ReceiptID || rel.LaunchID != proof.LaunchID ||
-				rel.OwnerSessionID != proof.OwnerSessionID || rel.ClaimID != proof.ClaimID ||
-				rel.Generation != proof.Generation || rel.RuntimeEpoch != *proof.RuntimeEpoch {
-				return fmt.Errorf("%w: cached stop proof does not match durable worktree release receipt", ErrStopUnproven)
-			}
+		// P1-09: Production cache reuse MUST have a real independent durable local release row
+		// matching ALL 6 incarnation fields — NEVER accept nil!
+		if rel == nil {
+			return fmt.Errorf("%w: cached stop proof has no matching independent local worktree release", ErrStopUnproven)
+		}
+		if rel.ReceiptID != proof.ReceiptID || rel.LaunchID != proof.LaunchID ||
+			rel.OwnerSessionID != proof.OwnerSessionID || rel.ClaimID != proof.ClaimID ||
+			rel.Generation != proof.Generation || rel.RuntimeEpoch != *proof.RuntimeEpoch {
+			return fmt.Errorf("%w: cached stop proof does not match durable worktree release receipt", ErrStopUnproven)
 		}
 	}
 	return nil

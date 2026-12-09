@@ -27,6 +27,7 @@ type workroomTimelineSink struct {
 	chunkIncs     map[string]int64
 	consumers     map[string]*liveControlConsumer
 	seedArtifacts map[string]trackedSeedArtifact
+	evictionErr   error
 }
 
 func newWorkroomTimelineSink(out io.Writer) *workroomTimelineSink {
@@ -73,7 +74,18 @@ func (s *workroomTimelineSink) Tombstone(_ context.Context, seq int64, redactedI
 	s.mu.Lock()
 	delete(s.events, seq)
 	s.mu.Unlock()
-	_ = s.EvictQuarantinedArtifacts(seq, redactedID)
+	if err := s.EvictQuarantinedArtifacts(seq, redactedID); err != nil {
+		s.mu.Lock()
+		s.evictionErr = errors.Join(s.evictionErr, err)
+		s.mu.Unlock()
+	}
+}
+
+// QuarantineEvictionErr returns any failed disk eviction error observed on live quarantine (P1-06).
+func (s *workroomTimelineSink) QuarantineEvictionErr() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.evictionErr
 }
 
 // TrackSeedArtifact registers a materialized `seed.json` or `SYMMETRY_SEED.md` file for
@@ -186,6 +198,19 @@ func (s *workroomTimelineSink) ActiveTurns(_ context.Context, active []workroom.
 	s.active = map[string]workroom.Turn{}
 	for _, t := range active {
 		s.active[t.RunID+":"+t.TurnID] = t
+	}
+	// P2-03: Prune tentative chunks & incarnation marks for any turn no longer present
+	// in Control's authoritative active set (e.g. after silent NO_REPLY settlement)!
+	for key := range s.chunks {
+		if _, ok := s.active[key]; !ok {
+			delete(s.chunks, key)
+			delete(s.chunkIncs, key)
+		}
+	}
+	for key := range s.chunkIncs {
+		if _, ok := s.active[key]; !ok {
+			delete(s.chunkIncs, key)
+		}
 	}
 }
 

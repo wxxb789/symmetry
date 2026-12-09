@@ -27,7 +27,14 @@ defmodule SymmetryControl.Workrooms.Admission do
   def admit_next(workroom_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs) do
     request_id = Support.attr(attrs, :request_id)
     target_profile = Support.attr(attrs, :target_agent_profile)
-    launch_id = Support.attr(attrs, :launch_id)
+    raw_launch_id = Support.attr(attrs, :launch_id)
+
+    launch_id =
+      if is_binary(raw_launch_id) and String.trim(raw_launch_id) != "" do
+        String.trim(raw_launch_id)
+      else
+        "launch-" <> Ecto.UUID.generate()
+      end
 
     Repo.transaction(fn ->
       # Canonical lock ordering: task -> room -> request -> worktree -> claim -> run (New P2).
@@ -168,6 +175,8 @@ defmodule SymmetryControl.Workrooms.Admission do
         "seed_room_seq" => seed_room_seq,
         "seed_sha256" => seed_sha256,
         "owner_session_id" => seeded_session,
+        "launch_id" => launch_id,
+        "redaction_version" => room.redaction_version,
         "observed_room_seq" => 0,
         "epoch_id" => request.epoch_id,
         "seed_payload" => enriched_seed,
@@ -360,22 +369,7 @@ defmodule SymmetryControl.Workrooms.Admission do
       end
 
     tap(cond_result, fn _ ->
-      now = Support.now()
-
-      reserved? =
-        Repo.exists?(
-          from(t in "worktree_relay_transfers",
-            where:
-              t.state == "reserved" and
-                t.expires_at > ^now and
-                ((t.source_instance_id == type(^instance_id, :binary_id) and
-                    t.source_worktree_id == type(^worktree_id, :binary_id)) or
-                   (t.target_instance_id == type(^instance_id, :binary_id) and
-                      t.verified_target_worktree_id == type(^worktree_id, :binary_id)))
-          )
-        )
-
-      if reserved?, do: Repo.rollback(:worktree_claimed)
+      if Support.relay_reserved?(instance_id, worktree_id), do: Repo.rollback(:worktree_claimed)
     end)
   end
 
@@ -390,27 +384,15 @@ defmodule SymmetryControl.Workrooms.Admission do
          launch_id,
          now
        ) do
-    owner_fence =
-      then(
-        %{
-          "claim_id" => claim_id,
-          "generation" => generation,
-          "runtime_epoch" => 0
-        },
-        fn fence ->
-          fence
-          |> then(fn f ->
-            if is_binary(seeded_session) and seeded_session != "",
-              do: Map.put(f, "owner_session_id", seeded_session),
-              else: f
-          end)
-          |> then(fn f ->
-            if is_binary(launch_id) and launch_id != "",
-              do: Map.put(f, "launch_id", launch_id),
-              else: f
-          end)
-        end
-      )
+    # P1-09: Always bind complete 5-field writer incarnation (claim_id, generation,
+    # runtime_epoch, owner_session_id, launch_id) on admission — zero unbound launches!
+    owner_fence = %{
+      "claim_id" => claim_id,
+      "generation" => generation,
+      "runtime_epoch" => 0,
+      "owner_session_id" => seeded_session,
+      "launch_id" => launch_id
+    }
 
     case existing_claim do
       nil ->

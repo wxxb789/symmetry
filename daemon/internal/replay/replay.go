@@ -23,6 +23,7 @@ const (
 	StopProofKindPrefix        = "stop_proof"
 	EffectKindPrefix           = "external_effect"
 	SwitchCompletionKindPrefix = "switch_completion"
+	SwitchResumedKindPrefix    = "switch_resumed"
 )
 
 // TerminalKind builds the outbox kind for one terminal receipt.
@@ -45,6 +46,11 @@ func SwitchCompletionKind(switchID string) string {
 	return SwitchCompletionKindPrefix + ":" + switchID
 }
 
+// SwitchResumedKind builds the outbox kind for one post-launch native resume projection (P2-05).
+func SwitchResumedKind(switchID string) string {
+	return SwitchResumedKindPrefix + ":" + switchID
+}
+
 // ParseTerminalKind splits a terminal receipt kind.
 func ParseTerminalKind(kind string) (runID, transitionID string, ok bool) {
 	parts := strings.SplitN(kind, ":", 3)
@@ -60,7 +66,8 @@ func ParseReceiptKind(kind string) (prefix, id string, ok bool) {
 	if len(parts) != 2 || parts[1] == "" {
 		return "", "", false
 	}
-	if parts[0] == StopProofKindPrefix || parts[0] == EffectKindPrefix || parts[0] == SwitchCompletionKindPrefix {
+	if parts[0] == StopProofKindPrefix || parts[0] == EffectKindPrefix ||
+		parts[0] == SwitchCompletionKindPrefix || parts[0] == SwitchResumedKindPrefix {
 		return parts[0], parts[1], true
 	}
 	return "", "", false
@@ -80,6 +87,11 @@ type ReceiptClient interface {
 // SwitchCompletionClient is implemented by Control clients that accept final switch completion receipts.
 type SwitchCompletionClient interface {
 	SubmitSwitchCompletion(ctx context.Context, instanceToken, switchID string, body []byte) (*control.SwitchCompletionAck, error)
+}
+
+// SwitchResumedClient is implemented by Control clients that accept post-launch switch resume projections (P2-05).
+type SwitchResumedClient interface {
+	SubmitSwitchResumedBody(ctx context.Context, instanceToken, switchID string, body []byte) error
 }
 
 // ReceiptHandler handles non-terminal recovery receipts (stop proofs, external effects).
@@ -231,7 +243,13 @@ func (r *Runner) processItem(
 	if prefix, id, ok := ParseReceiptKind(item.Kind); ok {
 		submit := r.ReceiptSubmit
 		if submit == nil {
-			if prefix == SwitchCompletionKindPrefix {
+			if prefix == SwitchResumedKindPrefix {
+				if sr, ok := r.Client.(SwitchResumedClient); ok {
+					submit = func(ctx context.Context, instanceToken, _kind, id string, body []byte) (bool, error) {
+						return false, sr.SubmitSwitchResumedBody(ctx, instanceToken, id, body)
+					}
+				}
+			} else if prefix == SwitchCompletionKindPrefix {
 				if sc, ok := r.Client.(SwitchCompletionClient); ok {
 					submit = func(ctx context.Context, instanceToken, _kind, id string, body []byte) (bool, error) {
 						ack, err := sc.SubmitSwitchCompletion(ctx, instanceToken, id, body)

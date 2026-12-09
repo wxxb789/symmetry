@@ -123,6 +123,7 @@ type Relay struct {
 	ackOutcome     OutcomeCommandAcknowledger
 	ackTurnOutcome TurnOutcomeCommandAcknowledger
 	onQuarantine   func(seq int64, redactedID string)
+	verifyCommand  func(ctx context.Context, cmd Command) error
 	cursor         int64
 	redaction      int64
 	active         map[string]Turn
@@ -186,6 +187,14 @@ func (r *Relay) SetQuarantineHook(fn func(seq int64, redactedID string)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.onQuarantine = fn
+}
+
+// SetCommandVerifier installs an authoritative pre-execution check invoked right before
+// executing a dequeued command so stale pre-redaction commands are suppressed (P1-06).
+func (r *Relay) SetCommandVerifier(fn func(ctx context.Context, cmd Command) error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.verifyCommand = fn
 }
 
 // HasGap reports whether any out-of-order event is waiting on a missing earlier sequence (P2-02).
@@ -558,6 +567,17 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 
 	if r.onCommandTurn == nil && r.onCommand == nil {
 		return errors.New("no command handler installed")
+	}
+
+	r.mu.Lock()
+	verifyCmd := r.verifyCommand
+	r.mu.Unlock()
+	if verifyCmd != nil {
+		if vErr := verifyCmd(ctx, command); vErr != nil {
+			_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "rejected")
+			_ = r.sendAck(ctx, command, "rejected", "")
+			return nil
+		}
 	}
 
 	commandCtx, cancel := context.WithTimeout(ctx, r.commandTimeout)

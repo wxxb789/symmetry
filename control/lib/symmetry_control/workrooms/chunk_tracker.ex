@@ -32,6 +32,47 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
   end
 
   @doc """
+  Serializes per-room live chunk fan-out against terminal settlement on this node (P2-03).
+
+  `WorkroomChannel` publishes `run:token_delta` through `publish_chunk/3` and
+  `Messages.publish_reply/4` finalizes via `settle_turn/4` so a late chunk can
+  NEVER be broadcast after a turn's terminal settlement has cleared the stream!
+  """
+  @spec publish_chunk(String.t(), {String.t(), String.t(), String.t()}, map()) :: :ok | :settled
+  def publish_chunk(workroom_id, stream_key, frame) do
+    GenServer.call(__MODULE__, {:publish_chunk, workroom_id, stream_key, frame})
+  end
+
+  @spec settle_turn(String.t(), {String.t(), String.t(), String.t()}, [map()]) :: :ok
+  def settle_turn(workroom_id, stream_key, events) do
+    GenServer.call(__MODULE__, {:settle_turn, workroom_id, stream_key, events})
+  end
+
+  @impl true
+  def handle_call({:publish_chunk, workroom_id, {_, _, _} = stream_key, frame}, _from, state) do
+    key = flat_key(elem(stream_key, 0), elem(stream_key, 1), elem(stream_key, 2))
+
+    case :ets.lookup(state.table, key) do
+      [] ->
+        {:reply, :settled, state}
+
+      _present ->
+        SymmetryControlWeb.Endpoint.broadcast("workroom:" <> workroom_id, "run:token_delta", frame)
+        {:reply, :ok, state}
+    end
+  end
+
+  def handle_call({:settle_turn, _workroom_id, {room_id, run_id, turn_id}, events}, _from, state) do
+    :ets.delete(state.table, flat_key(room_id, run_id, turn_id))
+
+    Enum.each(events, fn event ->
+      SymmetryControl.Workrooms.EventLog.broadcast(event)
+    end)
+
+    {:reply, :ok, state}
+  end
+
+  @doc """
   Advances the monotonic chunk sequence for `{workroom_id, run_id, turn_id}`
   bound to server-owned `producer_id` (optionally linked to `owner_pid`).
 

@@ -24,6 +24,15 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 )
 
+// testCommandAck captures full correlated ACK fields sent by the daemon over WS (P2-08).
+type testCommandAck struct {
+	RunID         string `json:"run_id"`
+	CommandID     string `json:"command_id"`
+	CommandSeq    int64  `json:"command_seq"`
+	Outcome       string `json:"outcome"`
+	AppliedInTurn string `json:"applied_in_turn_id"`
+}
+
 // handleTestPhoenixWS upgrades an HTTP test request to a real RFC 6455 WebSocket speaking
 // Phoenix v2 serializer frames (`phx_join`, `run:command`, `run:command_ack`, `phx_reply`)
 // so `workroom_test.go` proves live WS command delivery, ACK, and reconnect (P2-08).
@@ -33,7 +42,7 @@ func handleTestPhoenixWS(
 	workroomID string,
 	sendCmdCh <-chan []byte,
 	forceDropCh <-chan struct{},
-	onAck func(outcome string),
+	onAck func(ack testCommandAck),
 	onJoin func(),
 ) {
 	conn, br, err := upgradeTestWS(w, r)
@@ -105,11 +114,9 @@ func handleTestPhoenixWS(
 			}})
 			writeCh <- reply
 		case "run:command_ack":
-			var body struct {
-				Outcome string `json:"outcome"`
-			}
+			var body testCommandAck
 			_ = json.Unmarshal(frame[4], &body)
-			onAck(body.Outcome)
+			onAck(body)
 			reply, _ := json.Marshal([]any{joinRef, ref, topic, "phx_reply", map[string]any{
 				"status":   "ok",
 				"response": map[string]any{},
@@ -230,6 +237,15 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	if err := enforceReadOnlyArgv([]string{"codex", repo}, repo); err == nil {
 		t.Fatal("expected live checkout path in argv to be rejected on readonly turn")
 	}
+	if err := enforceReadOnlyArgv([]string{"/bin/sh", "-c", "echo hi"}, repo); err == nil {
+		t.Fatal("expected arbitrary unrestricted binary to be rejected on readonly turn")
+	}
+	if err := enforceReadOnlyArgv([]string{"codex", "--sandbox", "workspace-write"}, repo); err == nil {
+		t.Fatal("expected non-read-only --sandbox flag to be rejected on readonly turn")
+	}
+	if err := enforceReadOnlyArgv([]string{"codex", "--sandbox", "read-only"}, repo); err != nil {
+		t.Fatalf("expected known harness with --sandbox read-only to pass: %v", err)
+	}
 	roDir, _, cleanupRO, err := materializeReadOnlySnapshotFromShadow(ctx, repo)
 	if err != nil {
 		t.Fatalf("materializeReadOnlySnapshotFromShadow: %v", err)
@@ -323,14 +339,25 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	}
 
 	// 3. P1-03, P1-08 & P1-11: Real Control approval creation + UUID mapping + daemon-side mutating tool classification!
-	const controlApprovalUUID = "0193ad11-0000-7000-8000-000000009999"
+	var approvedIDCh = make(chan string, 1)
 	approvalCreated := false
 	approvalServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+testRunID+"/approvals" {
+			var body control.ApprovalRequestBody
+			_ = json.NewDecoder(r.Body).Decode(&body)
 			approvalCreated = true
+			// Echo back client-generated deterministic approval UUID (P1-08)!
+			id := body.ApprovalID
+			if id == "" {
+				id = "0193ad11-0000-7000-8000-000000009999"
+			}
+			select {
+			case approvedIDCh <- id:
+			default:
+			}
 			w.Header().Set("content-type", "application/json")
 			_ = json.NewEncoder(w).Encode(control.ApprovalReceipt{
-				ApprovalID: controlApprovalUUID,
+				ApprovalID: id,
 				State:      "pending",
 			})
 			return
@@ -339,7 +366,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	}))
 	defer approvalServer.Close()
 	rt := newTestRuntime(t, approvalServer, "sym_inst_tok")
-	emptyBridge, err := newSupervisedTurnBridge(testRunID, "turn-unobserved", "room-1", "sym_run_tok", "codex", sink, rt, rt.boundary, nil)
+	emptyBridge, err := newSupervisedTurnBridge(testRunID, "turn-unobserved", "room-1", "sym_run_tok", "codex", false, sink, rt, rt.boundary, nil)
 	if err != nil {
 		t.Fatalf("newSupervisedTurnBridge: %v", err)
 	}
@@ -355,7 +382,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)
 	}
-	liveBridge, err := newSupervisedTurnBridge(testRunID, "turn-bridge", "room-1", "sym_run_tok", "codex", sink, rt, rt.boundary, inW)
+	liveBridge, err := newSupervisedTurnBridge(testRunID, "turn-bridge", "room-1", "sym_run_tok", "codex", true, sink, rt, rt.boundary, inW)
 	if err != nil {
 		t.Fatalf("newSupervisedTurnBridge live: %v", err)
 	}
@@ -375,11 +402,18 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 		t.Fatalf("start bridge child: %v", err)
 	}
 	sink.RegisterSessionControlWithSteer(testRunID, "turn-bridge", bridgeTree, liveBridge.DeliverSteer)
+	liveBridge.SignalTurnReady()
 	bridgeDrain := make(chan error, 1)
 	go func() {
 		defer outR.Close()
 		bridgeDrain <- liveBridge.Drain(ctx, outR)
 	}()
+	var controlApprovalUUID string
+	select {
+	case controlApprovalUUID = <-approvedIDCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for approval registration")
+	}
 	approveOK := false
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
 		if turn, dErr := sink.DeliverCommand(ctx, workroom.Command{
@@ -426,6 +460,12 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	sink.InvalidateTurnChunks(ctx, testRunID, "turn-inv", 2)
 	if got := sink.BufferedChunks(testRunID, "turn-inv"); len(got) != 0 {
 		t.Fatalf("expected invalidated chunks purged, got %v", got)
+	}
+	// P2-03: Authoritative ActiveTurns update prunes buffered chunks for silently settled turns!
+	sink.ChunkWithMeta(ctx, testRunID, "turn-silent", 1, "tentative", 1, false)
+	sink.ActiveTurns(ctx, nil)
+	if got := sink.BufferedChunks(testRunID, "turn-silent"); len(got) != 0 {
+		t.Fatalf("expected ActiveTurns(nil) to prune silently settled chunks, got %v", got)
 	}
 	_ = agentswitch.ErrWorktreeBusy
 }
