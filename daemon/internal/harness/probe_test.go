@@ -125,6 +125,19 @@ func TestRunProbeTerminatesOnDeadline(t *testing.T) {
 	}
 }
 
+func TestRunProbeShortTimeoutClampsAndBoundsDeadline(t *testing.T) {
+	const budget = 120 * time.Millisecond
+	started := time.Now()
+	output, _ := probeHelper(t, "sleep", budget, DefaultMaxOutputBytes)
+	elapsed := time.Since(started)
+	if !output.TimedOut {
+		t.Fatal("short-timeout sleeping probe was not marked timed out")
+	}
+	if elapsed > budget+250*time.Millisecond {
+		t.Fatalf("short-timeout probe exceeded bound: elapsed %s > %s", elapsed, budget+250*time.Millisecond)
+	}
+}
+
 func TestRunProbeClampsOversizedMaxBytesTo64KiB(t *testing.T) {
 	output, err := probeHelper(t, "oversize", 4*time.Second, 256*1024)
 	if err != nil {

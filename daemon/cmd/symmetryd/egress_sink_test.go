@@ -519,3 +519,81 @@ func TestHeartbeatIsolatesReplacedUnreportedCheckout(t *testing.T) {
 		t.Fatalf("heartbeat body did not isolate bad checkout: %s", string(body))
 	}
 }
+
+// P1-2: Lost Control ACK during `admitting` must be recoverable on exact retry
+// with the same persisted launch_id, while concurrent `starting`/`started`
+// launches remain strictly rejected by atomic CAS.
+func TestClaimLostACKAdmittingRecoversWhileStartingRejectsSecondLaunch(t *testing.T) {
+	ack := worktreeAck()
+	ack["state"] = "writer"
+	ack["owner_run_id"] = testRunID
+	ack["owner_session_id"] = "session-1"
+	ack["outcome"] = "updated"
+
+	claimPath := "/api/v2/instances/" + testInstanceID + "/worktree-claims"
+	recorder := &sinkRecorder{
+		ack:      ack,
+		statuses: map[string]int{claimPath: http.StatusBadGateway},
+	}
+	server := httptest.NewServer(recorder.handler())
+	defer server.Close()
+
+	runtime := newTestRuntime(t, server, "sym_instance_token_1234567890")
+	ctx := context.Background()
+
+	opts := claimWriterOptions{
+		LaunchID:           "launch-first",
+		ClaimID:            testInstanceID,
+		Generation:         1,
+		RuntimeEpoch:       2,
+		HasEpoch:           true,
+		ReconcileAdmitting: true,
+	}
+
+	// First attempt: Control returns 502 (lost ACK / ambiguous). Local row MUST
+	// stay durable in `admitting` with launch-first (no child started).
+	if _, err := claimWriterWithOptions(ctx, runtime, testWorktreeID, testRunID, "session-1", opts); err == nil {
+		t.Fatal("expected 502 failure on lost Control ACK")
+	}
+	lock, found, err := runtime.store.WorktreeLockFor(ctx, testWorktreeID)
+	if err != nil || !found || lock.LaunchState != state.LaunchStateAdmitting || lock.LaunchID != "launch-first" {
+		t.Fatalf("post-lost-ACK lock = %+v found=%v err=%v, want admitting/launch-first", lock, found, err)
+	}
+
+	// Mismatched fence retry MUST fail closed while admitting is still held.
+	badFence := opts
+	badFence.Generation = 99
+	badFence.LaunchID = "launch-other"
+	if _, err := claimWriterWithOptions(ctx, runtime, testWorktreeID, testRunID, "session-1", badFence); !errors.Is(err, state.ErrLaunchAlreadyActive) {
+		t.Fatalf("mismatched fence during admitting = %v, want ErrLaunchAlreadyActive", err)
+	}
+
+	// Exact owner+fence retry after Control recovers MUST reconcile using the
+	// original persisted launch-first and atomically advance to `starting`.
+	recorder.statuses = nil
+	retryOpts := opts
+	retryOpts.LaunchID = "launch-retry-generated"
+	admitted, err := claimWriterWithOptions(ctx, runtime, testWorktreeID, testRunID, "session-1", retryOpts)
+	if err != nil {
+		t.Fatalf("exact lost-ACK retry failed: %v", err)
+	}
+	if admitted.LaunchID != "launch-first" || admitted.LaunchState != state.LaunchStateStarting {
+		t.Fatalf("reconciled lock = %+v, want launch-first/starting", admitted)
+	}
+	// Both Control requests must have carried the exact same launch-first ID.
+	if len(recorder.bodies) != 2 || !strings.Contains(string(recorder.bodies[1]), `"launch_id":"launch-first"`) {
+		t.Fatalf("retry did not replay persisted launch_id: bodies=%q", recorder.bodies)
+	}
+
+	// Once in `starting` (or `started`), any further launch attempt MUST fail
+	// closed with ErrLaunchAlreadyActive.
+	if _, err := claimWriterWithOptions(ctx, runtime, testWorktreeID, testRunID, "session-1", retryOpts); !errors.Is(err, state.ErrLaunchAlreadyActive) {
+		t.Fatalf("second launch while starting = %v, want ErrLaunchAlreadyActive", err)
+	}
+	if err := runtime.store.TransitionWorktreeLockLaunchState(ctx, testWorktreeID, testRunID, "session-1", "launch-first", state.LaunchStateStarting, state.LaunchStateStarted); err != nil {
+		t.Fatalf("transition starting->started: %v", err)
+	}
+	if _, err := claimWriterWithOptions(ctx, runtime, testWorktreeID, testRunID, "session-1", retryOpts); !errors.Is(err, state.ErrLaunchAlreadyActive) {
+		t.Fatalf("second launch while started = %v, want ErrLaunchAlreadyActive", err)
+	}
+}

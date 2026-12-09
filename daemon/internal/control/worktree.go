@@ -250,18 +250,19 @@ func (c *Client) FetchHarnessApprovals(ctx context.Context, instanceToken, insta
 }
 
 // MergeProposalStatus returns Control's authoritative decision for one proposal
-// bound to the exact reviewed preview digest when provided.
+// bound to the exact reviewed preview digest without mutating admission state.
 func (c *Client) MergeProposalStatus(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256 string) (*MergeProposalAck, error) {
-	return c.mergeProposalStatus(ctx, instanceToken, instanceID, proposalID, previewSHA256, false)
+	return c.mergeProposalStatus(ctx, instanceToken, instanceID, proposalID, previewSHA256, false, "")
 }
 
 // AdmitMergeProposalApply checks Control's authoritative decision for one
-// proposal AND atomically reserves apply admission for the exact preview digest.
-func (c *Client) AdmitMergeProposalApply(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256 string) (*MergeProposalAck, error) {
-	return c.mergeProposalStatus(ctx, instanceToken, instanceID, proposalID, previewSHA256, true)
+// proposal AND atomically reserves apply admission for the exact preview digest
+// and exclusive per-attempt token (`attemptID`).
+func (c *Client) AdmitMergeProposalApply(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256, attemptID string) (*MergeProposalAck, error) {
+	return c.mergeProposalStatus(ctx, instanceToken, instanceID, proposalID, previewSHA256, true, attemptID)
 }
 
-func (c *Client) mergeProposalStatus(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256 string, admit bool) (*MergeProposalAck, error) {
+func (c *Client) mergeProposalStatus(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256 string, admit bool, attemptID string) (*MergeProposalAck, error) {
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/merge-proposals/" + url.PathEscape(proposalID)
 	query := url.Values{}
 	if previewSHA256 != "" {
@@ -269,6 +270,11 @@ func (c *Client) mergeProposalStatus(ctx context.Context, instanceToken, instanc
 	}
 	if admit {
 		query.Set("admit", "true")
+		if attemptID != "" {
+			query.Set("attempt_id", attemptID)
+		}
+	} else {
+		query.Set("admit", "false")
 	}
 	if encoded := query.Encode(); encoded != "" {
 		path += "?" + encoded
@@ -282,14 +288,19 @@ func (c *Client) mergeProposalStatus(ctx context.Context, instanceToken, instanc
 }
 
 // ReleaseMergeProposalAdmission releases a previously reserved apply admission
-// ONLY after the daemon proves no local write occurred (target still at base or
-// failed preflight before any write).
-func (c *Client) ReleaseMergeProposalAdmission(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256 string) (*MergeProposalAck, error) {
+// ONLY for the exact owning attemptID after the daemon proves no local write
+// occurred (target still at base or failed preflight before any write).
+func (c *Client) ReleaseMergeProposalAdmission(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256, attemptID string) (*MergeProposalAck, error) {
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/merge-proposals/" + url.PathEscape(proposalID) + "/release-admission"
+	query := url.Values{}
 	if previewSHA256 != "" {
-		query := url.Values{}
 		query.Set("proposal_sha256", previewSHA256)
-		path += "?" + query.Encode()
+	}
+	if attemptID != "" {
+		query.Set("attempt_id", attemptID)
+	}
+	if encoded := query.Encode(); encoded != "" {
+		path += "?" + encoded
 	}
 	var ack MergeProposalAck
 	if err := c.doJSON(ctx, http.MethodPost, path, nil, "harness-merge-proposal-ack", &ack, requestOptions{bearer: instanceToken}); err != nil {
@@ -298,13 +309,19 @@ func (c *Client) ReleaseMergeProposalAdmission(ctx context.Context, instanceToke
 	return &ack, nil
 }
 
-// MarkMergeProposalApplied reports the exact preview digest this daemon applied.
-func (c *Client) MarkMergeProposalApplied(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256 string) (*MergeProposalAck, error) {
+// MarkMergeProposalApplied reports the exact preview digest and owning attemptID
+// that this daemon applied.
+func (c *Client) MarkMergeProposalApplied(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256, attemptID string) (*MergeProposalAck, error) {
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/merge-proposals/" + url.PathEscape(proposalID) + "/applied"
+	query := url.Values{}
 	if previewSHA256 != "" {
-		query := url.Values{}
 		query.Set("proposal_sha256", previewSHA256)
-		path += "?" + query.Encode()
+	}
+	if attemptID != "" {
+		query.Set("attempt_id", attemptID)
+	}
+	if encoded := query.Encode(); encoded != "" {
+		path += "?" + encoded
 	}
 
 	var ack MergeProposalAck

@@ -302,11 +302,12 @@ func runClaim(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 
 	ack, err := claimWriterWithOptions(ctx, runtime, identity.WorktreeID, *runID, *session, claimWriterOptions{
-		LaunchID:     *launchID,
-		ClaimID:      *claimID,
-		Generation:   *generation,
-		RuntimeEpoch: *runtimeEpoch,
-		HasEpoch:     true,
+		LaunchID:           *launchID,
+		ClaimID:            *claimID,
+		Generation:         *generation,
+		RuntimeEpoch:       *runtimeEpoch,
+		HasEpoch:           true,
+		ReconcileAdmitting: true,
 	})
 	if err != nil {
 		return err
@@ -322,6 +323,13 @@ type claimWriterOptions struct {
 	Generation   int64
 	RuntimeEpoch int64
 	HasEpoch     bool
+	// ReconcileAdmitting allows exact retry of an interrupted `admitting` row
+	// (whose Control ACK was lost before StartTree was ever authorized). When
+	// true and an `admitting` row exists for the exact same owner+fence, its
+	// persisted LaunchID is reused so Control's claim reconciles idempotently,
+	// and an atomic CAS (`admitting -> starting`) ensures only one winner ever
+	// obtains the right to start a child process.
+	ReconcileAdmitting bool
 }
 
 func claimWriterWithOptions(
@@ -347,8 +355,16 @@ func claimWriterWithOptions(
 	// Exclusively admit this physical launch incarnation in SQLite BEFORE
 	// contacting Control or starting a child process so two concurrent launches
 	// for the same owner can never both start processes.
-	if err := runtime.store.AcquireWorktreeLock(ctx, lock); err != nil {
-		return nil, err
+	if opts.ReconcileAdmitting {
+		admitted, err := runtime.store.ReconcileAdmittingWorktreeLock(ctx, lock)
+		if err != nil {
+			return nil, err
+		}
+		lock = admitted
+	} else {
+		if err := runtime.store.AcquireWorktreeLock(ctx, lock); err != nil {
+			return nil, err
+		}
 	}
 
 	epoch := opts.RuntimeEpoch
@@ -361,7 +377,7 @@ func claimWriterWithOptions(
 		ClaimID:         opts.ClaimID,
 		Generation:      opts.Generation,
 		RuntimeEpoch:    &epoch,
-		LaunchID:        opts.LaunchID,
+		LaunchID:        lock.LaunchID,
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -386,10 +402,13 @@ func claimWriterWithOptions(
 		return nil, err
 	}
 
-	if err := runtime.store.TransitionWorktreeLockLaunchState(ctx, worktreeID, runID, session, opts.LaunchID, state.LaunchStateAdmitting, state.LaunchStateStarted); err != nil {
+	// Single atomic winner CAS: `admitting -> starting`. Even if two callers
+	// reconciled an `admitting` row concurrently, only the sole CAS winner may
+	// proceed to launch a child process tree.
+	if err := runtime.store.TransitionWorktreeLockLaunchState(ctx, worktreeID, runID, session, lock.LaunchID, state.LaunchStateAdmitting, state.LaunchStateStarting); err != nil {
 		return nil, err
 	}
-	lock.LaunchState = state.LaunchStateStarted
+	lock.LaunchState = state.LaunchStateStarting
 	return &lock, nil
 }
 

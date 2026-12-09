@@ -290,7 +290,8 @@ defmodule SymmetryControl.Harness do
                     id: p.id,
                     state: p.state,
                     preview_sha256: p.preview_sha256,
-                    apply_admitted_preview_sha256: p.apply_admitted_preview_sha256
+                    apply_admitted_preview_sha256: p.apply_admitted_preview_sha256,
+                    apply_attempt_id: p.apply_attempt_id
                   },
                   lock: "FOR UPDATE"
               )
@@ -346,6 +347,7 @@ defmodule SymmetryControl.Harness do
                     manifest_sha256: body["manifest_sha256"],
                     preview_sha256: preview,
                     apply_admitted_preview_sha256: nil,
+                    apply_attempt_id: nil,
                     state: "pending",
                     consented_by_user_id: nil,
                     consented_at: nil,
@@ -376,185 +378,229 @@ defmodule SymmetryControl.Harness do
         expected_preview_sha256,
         opts
       ) do
-    admit? = Keyword.get(opts, :admit, true)
+    admit? = Keyword.get(opts, :admit, false)
+    attempt_id = normalize_attempt_id(Keyword.get(opts, :attempt_id))
 
     case instance_context(instance_id) do
       nil ->
         {:error, :instance_not_found}
 
       %{id: instance_bin, team_id: team_id} ->
-        if not is_binary(expected_preview_sha256) or String.trim(expected_preview_sha256) == "" do
-          {:error, :proposal_preview_mismatch}
-        else
-          Repo.transaction(fn ->
-            proposal = team_id |> proposal_row(instance_bin, proposal_id) |> lock_row()
-            if is_nil(proposal), do: Repo.rollback(:proposal_not_found)
+        cond do
+          not is_binary(expected_preview_sha256) or String.trim(expected_preview_sha256) == "" ->
+            {:error, :proposal_preview_mismatch}
 
-            if proposal.preview_sha256 != expected_preview_sha256 do
-              Repo.rollback(:proposal_preview_mismatch)
-            end
+          admit? and is_nil(attempt_id) ->
+            {:error, :proposal_apply_attempt_required}
 
-            # Reserve apply admission on Control when explicitly requested (or
-            # default apply preflight) for this exact preview so a newer
-            # submission cannot reset consent mid-apply before write settles.
-            if admit? and proposal.state == "consented" and
-                 proposal.apply_admitted_preview_sha256 != expected_preview_sha256 do
-              now = now()
+          true ->
+            Repo.transaction(fn ->
+              proposal = lock_proposal_row(team_id, instance_bin, proposal_id)
+              if is_nil(proposal), do: Repo.rollback(:proposal_not_found)
 
-              Repo.update_all(
-                from(p in "harness_merge_proposals", where: p.id == ^proposal.id),
-                set: [apply_admitted_preview_sha256: expected_preview_sha256, updated_at: now]
-              )
+              if proposal.preview_sha256 != expected_preview_sha256 do
+                Repo.rollback(:proposal_preview_mismatch)
+              end
 
-              proposal_ack(
-                proposal.proposal_id,
-                proposal.artifact_id,
-                proposal.state,
-                proposal.preview_sha256,
-                now
-              )
-            else
-              proposal_ack(
-                proposal.proposal_id,
-                proposal.artifact_id,
-                proposal.state,
-                proposal.preview_sha256,
-                proposal.updated_at
-              )
-            end
-          end)
+              admit_or_read_proposal(proposal, expected_preview_sha256, admit?, attempt_id)
+            end)
         end
     end
   end
 
   def proposal_status(_instance_id, _proposal_id, _credential, _expected, _opts), do: {:error, :unauthorized}
 
+  defp admit_or_read_proposal(proposal, _expected_preview_sha256, false, _attempt_id) do
+    proposal_ack(proposal.proposal_id, proposal.artifact_id, proposal.state, proposal.preview_sha256, proposal.updated_at)
+  end
+
+  defp admit_or_read_proposal(%{state: "consented"} = proposal, expected_preview_sha256, true, attempt_id) do
+    cond do
+      is_nil(proposal.apply_admitted_preview_sha256) ->
+        now = now()
+
+        Repo.update_all(
+          from(p in "harness_merge_proposals", where: p.id == ^proposal.id),
+          set: [
+            apply_admitted_preview_sha256: expected_preview_sha256,
+            apply_attempt_id: attempt_id,
+            updated_at: now
+          ]
+        )
+
+        proposal_ack(proposal.proposal_id, proposal.artifact_id, proposal.state, proposal.preview_sha256, now)
+
+      proposal.apply_admitted_preview_sha256 == expected_preview_sha256 and
+          proposal.apply_attempt_id == attempt_id ->
+        proposal_ack(
+          proposal.proposal_id,
+          proposal.artifact_id,
+          proposal.state,
+          proposal.preview_sha256,
+          proposal.updated_at
+        )
+
+      true ->
+        Repo.rollback(:proposal_apply_in_flight)
+    end
+  end
+
+  defp admit_or_read_proposal(proposal, _expected_preview_sha256, true, _attempt_id) do
+    proposal_ack(proposal.proposal_id, proposal.artifact_id, proposal.state, proposal.preview_sha256, proposal.updated_at)
+  end
+
   @doc """
-  Releases an in-flight apply admission ONLY when the proposal is still in
-  `consented` state and its admitted digest matches `expected_preview_sha256`.
-  Used by the daemon only after proving no local write occurred (e.g. local
-  base changed before write) so corrected previews are not permanently bricked.
+  Releases an in-flight apply admission ONLY for the exact owning `attempt_id`
+  when the proposal is still `consented` and its admitted digest matches
+  `expected_preview_sha256`. Prevents a competing invocation from releasing
+  another attempt's admission while allowing the owning attempt to cleanly
+  release after proving no local write occurred.
   """
-  @spec release_apply_admission(String.t(), String.t(), Credential.t(), String.t() | nil) ::
+  @spec release_apply_admission(String.t(), String.t(), Credential.t(), String.t() | nil, String.t() | nil) ::
           {:ok, map()} | {:error, term()}
-  def release_apply_admission(instance_id, proposal_id, credential, expected_preview_sha256 \\ nil)
+  def release_apply_admission(instance_id, proposal_id, credential, expected_preview_sha256 \\ nil, attempt_id \\ nil)
 
   def release_apply_admission(
         instance_id,
         proposal_id,
         %Credential{kind: :instance_token, instance_id: instance_id},
-        expected_preview_sha256
+        expected_preview_sha256,
+        attempt_id
       ) do
+    attempt_id = normalize_attempt_id(attempt_id)
+
     case instance_context(instance_id) do
       nil ->
         {:error, :instance_not_found}
 
       %{id: instance_bin, team_id: team_id} ->
-        if not is_binary(expected_preview_sha256) or String.trim(expected_preview_sha256) == "" do
-          {:error, :proposal_preview_mismatch}
-        else
-          Repo.transaction(fn ->
-            proposal = team_id |> proposal_row(instance_bin, proposal_id) |> lock_row()
-            if is_nil(proposal), do: Repo.rollback(:proposal_not_found)
+        cond do
+          not is_binary(expected_preview_sha256) or String.trim(expected_preview_sha256) == "" ->
+            {:error, :proposal_preview_mismatch}
 
-            cond do
-              proposal.preview_sha256 != expected_preview_sha256 ->
-                Repo.rollback(:proposal_preview_mismatch)
+          is_nil(attempt_id) ->
+            {:error, :proposal_apply_attempt_required}
 
-              proposal.state == "consented" and
-                  proposal.apply_admitted_preview_sha256 == expected_preview_sha256 ->
-                now = now()
+          true ->
+            Repo.transaction(fn ->
+              proposal = lock_proposal_row(team_id, instance_bin, proposal_id)
+              if is_nil(proposal), do: Repo.rollback(:proposal_not_found)
 
-                Repo.update_all(
-                  from(p in "harness_merge_proposals", where: p.id == ^proposal.id),
-                  set: [apply_admitted_preview_sha256: nil, updated_at: now]
-                )
+              cond do
+                proposal.preview_sha256 != expected_preview_sha256 ->
+                  Repo.rollback(:proposal_preview_mismatch)
 
-                proposal_ack(proposal.proposal_id, proposal.artifact_id, "consented", proposal.preview_sha256, now)
+                proposal.state == "consented" and
+                  proposal.apply_admitted_preview_sha256 == expected_preview_sha256 and
+                    proposal.apply_attempt_id == attempt_id ->
+                  now = now()
 
-              proposal.state == "consented" and is_nil(proposal.apply_admitted_preview_sha256) ->
-                proposal_ack(
-                  proposal.proposal_id,
-                  proposal.artifact_id,
-                  "consented",
-                  proposal.preview_sha256,
-                  proposal.updated_at
-                )
+                  Repo.update_all(
+                    from(p in "harness_merge_proposals", where: p.id == ^proposal.id),
+                    set: [apply_admitted_preview_sha256: nil, apply_attempt_id: nil, updated_at: now]
+                  )
 
-              true ->
-                Repo.rollback(:proposal_already_decided)
-            end
-          end)
+                  proposal_ack(proposal.proposal_id, proposal.artifact_id, "consented", proposal.preview_sha256, now)
+
+                proposal.state == "consented" and is_nil(proposal.apply_admitted_preview_sha256) ->
+                  proposal_ack(
+                    proposal.proposal_id,
+                    proposal.artifact_id,
+                    "consented",
+                    proposal.preview_sha256,
+                    proposal.updated_at
+                  )
+
+                proposal.state == "consented" ->
+                  Repo.rollback(:proposal_apply_in_flight)
+
+                true ->
+                  Repo.rollback(:proposal_already_decided)
+              end
+            end)
         end
     end
   end
 
-  def release_apply_admission(_instance_id, _proposal_id, _credential, _expected), do: {:error, :unauthorized}
+  def release_apply_admission(_instance_id, _proposal_id, _credential, _expected, _attempt_id),
+    do: {:error, :unauthorized}
 
-  @spec mark_applied(String.t(), String.t(), Credential.t(), String.t() | nil) :: {:ok, map()} | {:error, term()}
-  def mark_applied(instance_id, proposal_id, credential, expected_preview_sha256 \\ nil)
+  @spec mark_applied(String.t(), String.t(), Credential.t(), String.t() | nil, String.t() | nil) ::
+          {:ok, map()} | {:error, term()}
+  def mark_applied(instance_id, proposal_id, credential, expected_preview_sha256 \\ nil, attempt_id \\ nil)
 
   def mark_applied(
         instance_id,
         proposal_id,
         %Credential{kind: :instance_token, instance_id: instance_id},
-        expected_preview_sha256
+        expected_preview_sha256,
+        attempt_id
       ) do
+    attempt_id = normalize_attempt_id(attempt_id)
+
     case instance_context(instance_id) do
       nil ->
         {:error, :instance_not_found}
 
       %{id: instance_bin, team_id: team_id} ->
-        if not is_binary(expected_preview_sha256) or String.trim(expected_preview_sha256) == "" do
-          {:error, :proposal_preview_mismatch}
-        else
-          Repo.transaction(fn ->
-            proposal = team_id |> proposal_row(instance_bin, proposal_id) |> lock_row()
-            if is_nil(proposal), do: Repo.rollback(:proposal_not_found)
+        cond do
+          not is_binary(expected_preview_sha256) or String.trim(expected_preview_sha256) == "" ->
+            {:error, :proposal_preview_mismatch}
 
-            cond do
-              proposal.preview_sha256 != expected_preview_sha256 ->
-                Repo.rollback(:proposal_preview_mismatch)
+          is_nil(attempt_id) ->
+            {:error, :proposal_apply_attempt_required}
 
-              proposal.state == "applied" ->
-                proposal_ack(
-                  proposal.proposal_id,
-                  proposal.artifact_id,
-                  "applied",
-                  proposal.preview_sha256,
-                  proposal.updated_at
-                )
+          true ->
+            Repo.transaction(fn ->
+              proposal = lock_proposal_row(team_id, instance_bin, proposal_id)
+              if is_nil(proposal), do: Repo.rollback(:proposal_not_found)
 
-              # Strict settlement: require an existing matching apply admission
-              # (`apply_admitted_preview_sha256 == expected_preview_sha256`);
-              # never silently settle an un-admitted consented row.
-              proposal.state == "consented" and
-                  proposal.apply_admitted_preview_sha256 == expected_preview_sha256 ->
-                now = now()
+              cond do
+                proposal.preview_sha256 != expected_preview_sha256 ->
+                  Repo.rollback(:proposal_preview_mismatch)
 
-                Repo.update_all(
-                  from(p in "harness_merge_proposals", where: p.id == ^proposal.id),
-                  set: [
-                    state: "applied",
-                    applied_at: now,
-                    updated_at: now
-                  ]
-                )
+                proposal.state == "applied" ->
+                  proposal_ack(
+                    proposal.proposal_id,
+                    proposal.artifact_id,
+                    "applied",
+                    proposal.preview_sha256,
+                    proposal.updated_at
+                  )
 
-                proposal_ack(proposal.proposal_id, proposal.artifact_id, "applied", proposal.preview_sha256, now)
+                # Strict settlement: require an existing matching apply admission
+                # bound to the exact owning `attempt_id`.
+                proposal.state == "consented" and
+                  proposal.apply_admitted_preview_sha256 == expected_preview_sha256 and
+                    proposal.apply_attempt_id == attempt_id ->
+                  now = now()
 
-              proposal.state == "consented" ->
-                Repo.rollback(:proposal_apply_not_admitted)
+                  Repo.update_all(
+                    from(p in "harness_merge_proposals", where: p.id == ^proposal.id),
+                    set: [
+                      state: "applied",
+                      applied_at: now,
+                      updated_at: now
+                    ]
+                  )
 
-              true ->
-                Repo.rollback(:proposal_not_consented)
-            end
-          end)
+                  proposal_ack(proposal.proposal_id, proposal.artifact_id, "applied", proposal.preview_sha256, now)
+
+                proposal.state == "consented" and is_nil(proposal.apply_admitted_preview_sha256) ->
+                  Repo.rollback(:proposal_apply_not_admitted)
+
+                proposal.state == "consented" ->
+                  Repo.rollback(:proposal_apply_in_flight)
+
+                true ->
+                  Repo.rollback(:proposal_not_consented)
+              end
+            end)
         end
     end
   end
 
-  def mark_applied(_instance_id, _proposal_id, _credential, _expected), do: {:error, :unauthorized}
+  def mark_applied(_instance_id, _proposal_id, _credential, _expected, _attempt_id), do: {:error, :unauthorized}
 
   @spec consent(String.t(), map(), Credential.t()) :: {:ok, map()} | {:error, term()}
   def consent(proposal_id, body, %Credential{kind: :user_session, user_id: user_id}) do
@@ -800,7 +846,7 @@ defmodule SymmetryControl.Harness do
     }
   end
 
-  defp proposal_row(team_id, instance_bin, proposal_id) do
+  defp lock_proposal_row(team_id, instance_bin, proposal_id) do
     Repo.one(
       from p in "harness_merge_proposals",
         where:
@@ -813,29 +859,19 @@ defmodule SymmetryControl.Harness do
           state: p.state,
           preview_sha256: p.preview_sha256,
           apply_admitted_preview_sha256: p.apply_admitted_preview_sha256,
-          updated_at: p.updated_at
-        }
-    )
-  end
-
-  defp lock_row(nil), do: nil
-
-  defp lock_row(row) do
-    Repo.one(
-      from p in "harness_merge_proposals",
-        where: p.id == ^row.id,
-        select: %{
-          id: p.id,
-          proposal_id: p.proposal_id,
-          artifact_id: p.artifact_id,
-          state: p.state,
-          preview_sha256: p.preview_sha256,
-          apply_admitted_preview_sha256: p.apply_admitted_preview_sha256,
+          apply_attempt_id: p.apply_attempt_id,
           updated_at: p.updated_at
         },
         lock: "FOR UPDATE"
     )
   end
+
+  defp normalize_attempt_id(value) when is_binary(value) do
+    trimmed = String.trim(value)
+    if trimmed != "" and byte_size(trimmed) <= 128, do: trimmed
+  end
+
+  defp normalize_attempt_id(_other), do: nil
 
   defp proposal_preview_sha256(body) do
     HarnessArtifacts.proposal_preview_sha256([

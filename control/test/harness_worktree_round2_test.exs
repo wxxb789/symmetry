@@ -254,7 +254,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
       conn
       |> send_bearer(identity.token)
       |> json_post(
-        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2/applied?proposal_sha256=#{preview}",
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2/applied?proposal_sha256=#{preview}&attempt_id=att-1",
         %{}
       )
 
@@ -269,15 +269,89 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
     assert mismatch_status.status == 422
     assert json_body(mismatch_status)["error"] == "merge_proposal_preview_mismatch"
 
-    # Exact status GET reserves apply admission so a newer submission cannot
-    # silently reset consent while the daemon's local write is in flight.
-    admitted =
+    # Default status GET is strictly read-only (does NOT admit); admitting
+    # requires explicit admit=true and an exclusive attempt_id token.
+    readonly_status =
       conn
       |> send_bearer(identity.token)
       |> get("/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2?proposal_sha256=#{preview}")
 
+    assert readonly_status.status == 200
+    assert json_body(readonly_status)["state"] == "consented"
+
+    still_unadmitted =
+      conn
+      |> send_bearer(identity.token)
+      |> json_post(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2/applied?proposal_sha256=#{preview}&attempt_id=att-1",
+        %{}
+      )
+
+    assert still_unadmitted.status == 409
+    assert json_body(still_unadmitted)["error"] == "merge_proposal_apply_not_admitted"
+
+    admit_missing_attempt =
+      conn
+      |> send_bearer(identity.token)
+      |> get(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2?proposal_sha256=#{preview}&admit=true"
+      )
+
+    assert admit_missing_attempt.status == 422
+    assert json_body(admit_missing_attempt)["error"] == "merge_proposal_apply_attempt_required"
+
+    admitted =
+      conn
+      |> send_bearer(identity.token)
+      |> get(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2?proposal_sha256=#{preview}&admit=true&attempt_id=att-1"
+      )
+
     assert admitted.status == 200
     assert json_body(admitted)["state"] == "consented"
+
+    # Same attempt_id is idempotent (reconcilable after a lost ACK), while a
+    # second attempt_id is fenced out from admitting, releasing, or settling.
+    reconciled =
+      conn
+      |> send_bearer(identity.token)
+      |> get(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2?proposal_sha256=#{preview}&admit=true&attempt_id=att-1"
+      )
+
+    assert reconciled.status == 200
+
+    competing_admit =
+      conn
+      |> send_bearer(identity.token)
+      |> get(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2?proposal_sha256=#{preview}&admit=true&attempt_id=att-2"
+      )
+
+    assert competing_admit.status == 409
+    assert json_body(competing_admit)["error"] == "merge_proposal_apply_in_flight"
+
+    competing_release =
+      conn
+      |> send_bearer(identity.token)
+      |> json_post(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2/release-admission?proposal_sha256=#{preview}&attempt_id=att-2",
+        %{}
+      )
+
+    assert competing_release.status == 409
+    assert json_body(competing_release)["error"] == "merge_proposal_apply_in_flight"
+
+    competing_applied =
+      conn
+      |> send_bearer(identity.token)
+      |> json_post(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2/applied?proposal_sha256=#{preview}&attempt_id=att-2",
+        %{}
+      )
+
+    assert competing_applied.status == 409
+    assert json_body(competing_applied)["error"] == "merge_proposal_apply_in_flight"
 
     competing_preview =
       SymmetryControl.HarnessArtifacts.proposal_preview_sha256([
@@ -310,7 +384,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
       conn
       |> send_bearer(identity.token)
       |> json_post(
-        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2/release-admission?proposal_sha256=#{preview}",
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2/release-admission?proposal_sha256=#{preview}&attempt_id=att-1",
         %{}
       )
 
@@ -321,7 +395,9 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
     re_admitted =
       conn
       |> send_bearer(identity.token)
-      |> get("/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2?proposal_sha256=#{preview}")
+      |> get(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2?proposal_sha256=#{preview}&admit=true&attempt_id=att-3"
+      )
 
     assert re_admitted.status == 200
 
@@ -329,7 +405,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
       conn
       |> send_bearer(identity.token)
       |> json_post(
-        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2/applied?proposal_sha256=#{wrong_sha}",
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2/applied?proposal_sha256=#{wrong_sha}&attempt_id=att-3",
         %{}
       )
 
@@ -340,7 +416,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
       conn
       |> send_bearer(identity.token)
       |> json_post(
-        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2/applied?proposal_sha256=#{preview}",
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2/applied?proposal_sha256=#{preview}&attempt_id=att-3",
         %{}
       )
 

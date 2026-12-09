@@ -125,8 +125,8 @@ func TestParseVersionTokens(t *testing.T) {
 func TestParseModelsReadsNativeShapesOnly(t *testing.T) {
 	jsonOutput := ProbeOutput{Stdout: []byte(`{
 	  "models": [
-	    {"id": "gpt-5.2-codex", "name": "GPT 5.2 Codex"},
-	    {"id": "gpt-5.2-mini"}
+	    {"id": "gpt-5.2-codex", "provider": "openai", "name": "GPT 5.2 Codex"},
+	    {"id": "gpt-5.2-mini", "provider_id": "openai"}
 	  ],
 	  "profiles": ["team-default"]
 	}`)}
@@ -468,6 +468,11 @@ func TestParseModelsRejectsGenericDataItemsAndTopLevelID(t *testing.T) {
 		`[{"model":"gpt-5.2-codex"}]`,
 		`[{"id":"anthropic/claude-sonnet-4","provider":null}]`,
 		`"provider/model-1"`,
+		`[{"model_id":"vendor/model-1","provider":null}]`,
+		`[{"model_id":"vendor/model-1"}]`,
+		`{"models":[{"id":"job-42","provider":null}]}`,
+		`{"models":[{"id":"job-42"}]}`,
+		`1e999`,
 	} {
 		if models := parseModels(ProbeOutput{Stdout: []byte(raw)}); len(models) != 0 {
 			t.Fatalf("generic JSON %s produced inventory: %v", raw, modelIDs(models))

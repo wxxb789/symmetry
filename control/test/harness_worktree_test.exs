@@ -726,7 +726,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       conn
       |> send_bearer(identity.token)
       |> get(
-        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-1?proposal_sha256=#{proposal["preview_sha256"]}"
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-1?proposal_sha256=#{proposal["preview_sha256"]}&admit=true&attempt_id=att-1"
       )
 
     assert admitted.status == 200
@@ -735,7 +735,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       conn
       |> send_bearer(identity.token)
       |> json_post(
-        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-1/applied?proposal_sha256=#{proposal["preview_sha256"]}",
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-1/applied?proposal_sha256=#{proposal["preview_sha256"]}&attempt_id=att-1",
         %{}
       )
 

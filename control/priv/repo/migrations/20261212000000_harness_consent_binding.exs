@@ -6,6 +6,7 @@ defmodule SymmetryControl.Repo.Migrations.HarnessConsentBinding do
       add :managed_patch, :text, null: false, default: ""
       add :preview_sha256, :string, null: false, default: ""
       add :apply_admitted_preview_sha256, :string
+      add :apply_attempt_id, :string
       add :applied_at, :timestamptz
     end
 
@@ -21,6 +22,7 @@ defmodule SymmetryControl.Repo.Migrations.HarnessConsentBinding do
 
     alter table(:harness_merge_proposals) do
       remove :applied_at
+      remove :apply_attempt_id
       remove :apply_admitted_preview_sha256
       remove :preview_sha256
       remove :managed_patch

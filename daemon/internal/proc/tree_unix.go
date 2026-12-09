@@ -115,14 +115,23 @@ func stopGroup(ctx context.Context, pgid int, grace time.Duration) error {
 		return err
 	}
 
-	if err := waitUntilGone(ctx, func() bool { return groupGone(pgid) }, grace); err == nil {
-		return nil
-	} else if !errors.Is(err, ErrTreeStillRunning) {
-		return err
+	if grace > 0 && ctx.Err() == nil {
+		if err := waitUntilGone(ctx, func() bool { return groupGone(pgid) }, grace); err == nil {
+			return nil
+		}
+		// Whether the soft grace elapsed OR the outer context deadline fired
+		// while waiting for SIGTERM, NEVER return while the group is alive
+		// without issuing SIGKILL first.
 	}
 
 	if err := syscall.Kill(-pgid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err
+	}
+	if groupGone(pgid) {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w: process group %d (%v)", ErrTreeStillRunning, pgid, ctx.Err())
 	}
 
 	killWait := grace

@@ -406,12 +406,12 @@ func parseModels(output ProbeOutput) []Model {
 	if trimmed == "" {
 		return nil
 	}
-	// If output begins with any valid JSON value (including a JSON object,
-	// array, string literal `"provider/model-1"`, number, boolean, or null),
-	// parse ONLY as strict native model JSON; never fall back to line-based
-	// text parsing on rejected, scalar, or malformed JSON.
-	var probe any
-	if trimmed[0] == '{' || trimmed[0] == '[' || trimmed[0] == '"' || json.Unmarshal([]byte(trimmed), &probe) == nil {
+	// Check JSON syntax BEFORE line-based parsing using json.Valid (which
+	// recognizes every syntactically valid JSON scalar including large numbers
+	// like `1e999` that overflow float64 in json.Unmarshal into `any`), plus
+	// leading JSON container/string delimiters so malformed or scalar JSON
+	// never falls back to line-based text parsing.
+	if trimmed[0] == '{' || trimmed[0] == '[' || trimmed[0] == '"' || json.Valid([]byte(trimmed)) {
 		return parseModelsJSON([]byte(trimmed))
 	}
 	return parseModelsLines(output.Stdout)
@@ -460,7 +460,7 @@ func collectModelArray(value any, found map[string]string, insideExplicitModelsK
 				found[item] = "listed"
 			}
 		case map[string]any:
-			if !insideExplicitModelsKey && !isOpenCodeModelObject(item) {
+			if !isOpenCodeModelObject(item, insideExplicitModelsKey) {
 				continue
 			}
 			fields := []string{"id", "model_id"}
@@ -477,26 +477,31 @@ func collectModelArray(value any, found map[string]string, insideExplicitModelsK
 	}
 }
 
-// isOpenCodeModelObject recognizes OpenCode's native model object schema rather
-// than generic entity arrays like [{"id":"job-42"}].
-func isOpenCodeModelObject(item map[string]any) bool {
+// isOpenCodeModelObject validates OpenCode's native model object schema across
+// every object form (both top-level arrays and explicit "models"/"profiles"
+// envelopes): every object form MUST supply a non-empty string provider
+// (`provider`, `provider_id`, or `providerID`) and must not carry an explicit
+// null/empty/non-string provider field.
+func isOpenCodeModelObject(item map[string]any, insideExplicitModelsKey bool) bool {
+	for _, key := range []string{"provider", "provider_id", "providerID"} {
+		if raw, exists := item[key]; exists {
+			if text, ok := raw.(string); !ok || strings.TrimSpace(text) == "" {
+				return false
+			}
+		}
+	}
 	hasProvider := nonEmptyStringField(item, "provider") ||
 		nonEmptyStringField(item, "provider_id") ||
 		nonEmptyStringField(item, "providerID")
-	if modelID, ok := item["model_id"].(string); ok && modelToken(modelID) && (hasProvider || strings.Contains(modelID, "/")) {
-		return true
+	if !hasProvider {
+		return false
 	}
-	if id, ok := item["id"].(string); ok && modelToken(id) {
-		if hasProvider {
-			return true
-		}
-		if strings.Contains(id, "/") {
-			// Reject explicit null/non-string provider field even when id has '/'.
-			if raw, exists := item["provider"]; exists {
-				if text, ok := raw.(string); !ok || strings.TrimSpace(text) == "" {
-					return false
-				}
-			}
+	fields := []string{"id", "model_id"}
+	if insideExplicitModelsKey {
+		fields = []string{"id", "model_id", "model"}
+	}
+	for _, field := range fields {
+		if text, ok := item[field].(string); ok && modelToken(text) {
 			return true
 		}
 	}

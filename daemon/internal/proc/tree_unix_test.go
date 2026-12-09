@@ -101,6 +101,36 @@ func TestStopTerminatesSurvivingDescendantAfterRootExits(t *testing.T) {
 	}
 }
 
+// P1-7: Short deadline (120 ms) against a SIGTERM-ignoring child MUST clamp
+// waitUntilGone to remaining grace and still deliver SIGKILL so the group
+// never survives after Stop returns.
+func TestStopShortDeadlineForcesSIGKILLOnSIGTERMImmunity(t *testing.T) {
+	tree, err := StartTree(Spec{Path: "sh", Args: []string{"-c", "trap '' TERM; sleep 120"}})
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+
+	// Simulate probe's tight 20ms grace inside a 40ms stop budget.
+	stopCtx, stopCancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer stopCancel()
+	_ = tree.Stop(stopCtx, 20*time.Millisecond)
+
+	// Even if synchronous proof hit the tiny 40ms context deadline, SIGKILL
+	// MUST already have been delivered so the process exits promptly.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if pidStoppedOrZombie(tree.Pid()) {
+			_ = tree.Wait()
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("SIGTERM-immune process %d survived short-deadline Stop without SIGKILL", tree.Pid())
+}
+
 func waitForPIDFile(t *testing.T, path string, limit time.Duration) int {
 	t.Helper()
 

@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS worktree_releases (
 CREATE TABLE IF NOT EXISTS harness_merge_apply_intents (
   proposal_id TEXT PRIMARY KEY,
   preview_sha256 TEXT NOT NULL,
+  attempt_id TEXT NOT NULL DEFAULT '',
   bundle_revision_id TEXT NOT NULL DEFAULT '',
   manifest_sha256 TEXT NOT NULL DEFAULT '',
   artifact_id TEXT NOT NULL DEFAULT '',
@@ -167,6 +168,7 @@ var worktreeReleaseColumns = []struct{ name, definition string }{
 }
 
 var mergeApplyIntentColumns = []struct{ name, definition string }{
+	{"attempt_id", "TEXT NOT NULL DEFAULT ''"},
 	{"expected_content_sha256", "TEXT NOT NULL DEFAULT ''"},
 	{"bundle_revision_id", "TEXT NOT NULL DEFAULT ''"},
 	{"manifest_sha256", "TEXT NOT NULL DEFAULT ''"},
@@ -508,6 +510,7 @@ func (s *Store) MarkWorktreesReported(ctx context.Context, worktreeIDs []string,
 // Supervised launch incarnation lifecycle states in local_worktree_locks.
 const (
 	LaunchStateAdmitting = "admitting"
+	LaunchStateStarting  = "starting"
 	LaunchStateStarted   = "started"
 	LaunchStateStopped   = "stopped"
 )
@@ -529,16 +532,34 @@ type WorktreeLock struct {
 
 // AcquireWorktreeLock takes or retains the writer claim for one exact owner.
 // Admission is strictly exclusive per physical launch incarnation: a second
-// launch seeing an already active (`admitting`/`started`) lock fails with
-// ErrLaunchAlreadyActive instead of reusing the launch_id or starting a second
-// process tree. Acquiring a fresh incarnation invalidates any
+// launch seeing an already active (`admitting`/`starting`/`started`) lock fails
+// with ErrLaunchAlreadyActive instead of reusing the launch_id or starting a
+// second process tree. Acquiring a fresh incarnation invalidates any
 // stale prior stop receipt for `(worktree_id, owner_run_id)`.
 func (s *Store) AcquireWorktreeLock(ctx context.Context, lock WorktreeLock) error {
+	_, err := s.acquireWorktreeLock(ctx, lock, false)
+	return err
+}
+
+// ReconcileAdmittingWorktreeLock either acquires a brand-new `admitting` row
+// for lock, or re-enters an existing `admitting` row ONLY when the caller
+// presents the exact same `(worktree_id, owner_run_id, owner_session_id,
+// claim_id, generation, runtime_epoch)` tuple and no process start has been
+// granted yet (state is still `admitting`, never `starting`/`started`). It
+// returns the durable LaunchID bound to the admitting row so the caller
+// reconciles the exact same launch_id against Control before atomically
+// CAS-ing `admitting -> starting`.
+func (s *Store) ReconcileAdmittingWorktreeLock(ctx context.Context, lock WorktreeLock) (WorktreeLock, error) {
+	lock.LaunchState = LaunchStateAdmitting
+	return s.acquireWorktreeLock(ctx, lock, true)
+}
+
+func (s *Store) acquireWorktreeLock(ctx context.Context, lock WorktreeLock, allowAdmittingRetry bool) (WorktreeLock, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
 	if lock.WorktreeID == "" || lock.OwnerRunID == "" || lock.OwnerSessionID == "" {
-		return errors.New("worktree lock owner is required")
+		return WorktreeLock{}, errors.New("worktree lock owner is required")
 	}
 	if lock.State == "" {
 		lock.State = "writer"
@@ -549,24 +570,27 @@ func (s *Store) AcquireWorktreeLock(ctx context.Context, lock WorktreeLock) erro
 
 	tx, err := s.writeDB.BeginTx(ctx, nil)
 	if err != nil {
-		return classify(err)
+		return WorktreeLock{}, classify(err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := s.verifyEnrollmentScopeTx(ctx, tx); err != nil {
-		return err
+		return WorktreeLock{}, err
 	}
 
 	now := time.Now().UTC()
 	if lock.ClaimedAt.IsZero() {
 		lock.ClaimedAt = now
 	}
+	lock.UpdatedAt = now
 
-	var ownerRunID, ownerSessionID, existingLaunchID, existingLaunchState string
+	var ownerRunID, ownerSessionID, existingLaunchID, existingClaimID, existingLaunchState string
+	var existingGeneration, existingEpoch int64
 	err = tx.QueryRowContext(ctx, `
-SELECT owner_run_id, owner_session_id, launch_id, launch_state FROM local_worktree_locks WHERE worktree_id = ?`, lock.WorktreeID).
-		Scan(&ownerRunID, &ownerSessionID, &existingLaunchID, &existingLaunchState)
+SELECT owner_run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch, launch_state
+FROM local_worktree_locks WHERE worktree_id = ?`, lock.WorktreeID).
+		Scan(&ownerRunID, &ownerSessionID, &existingLaunchID, &existingClaimID, &existingGeneration, &existingEpoch, &existingLaunchState)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("read worktree lock: %w", classify(err))
+		return WorktreeLock{}, fmt.Errorf("read worktree lock: %w", classify(err))
 	}
 
 	if errors.Is(err, sql.ErrNoRows) {
@@ -577,32 +601,61 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			lock.WorktreeID, lock.OwnerRunID, lock.OwnerSessionID, lock.LaunchID,
 			lock.ClaimID, lock.Generation, lock.RuntimeEpoch, lock.LaunchState, lock.State,
 			formatTime(lock.ClaimedAt), formatTime(now)); err != nil {
-			return fmt.Errorf("acquire worktree lock: %w", classify(err))
+			return WorktreeLock{}, fmt.Errorf("acquire worktree lock: %w", classify(err))
 		}
 		// Reacquisition invalidates any prior stop receipt for this owner so an
 		// old stop proof can never be replayed to release the new incarnation.
 		if _, err := tx.ExecContext(ctx, `
 DELETE FROM worktree_releases WHERE worktree_id = ? AND owner_run_id = ?`,
 			lock.WorktreeID, lock.OwnerRunID); err != nil {
-			return fmt.Errorf("invalidate prior stop receipt: %w", classify(err))
+			return WorktreeLock{}, fmt.Errorf("invalidate prior stop receipt: %w", classify(err))
 		}
-		return classify(tx.Commit())
+		if err := classify(tx.Commit()); err != nil {
+			return WorktreeLock{}, err
+		}
+		return lock, nil
 	}
 
 	if ownerRunID != lock.OwnerRunID || ownerSessionID != lock.OwnerSessionID {
-		return fmt.Errorf("%w: %s is held by run %s session %s", ErrWorktreeClaimed, lock.WorktreeID, ownerRunID, ownerSessionID)
+		return WorktreeLock{}, fmt.Errorf("%w: %s is held by run %s session %s", ErrWorktreeClaimed, lock.WorktreeID, ownerRunID, ownerSessionID)
+	}
+	// Safe lost-ACK recovery: an `admitting` row means Control claim admission
+	// was interrupted BEFORE StartTree was ever authorized. Re-entering with
+	// the exact same owner+fence tuple reuses the persisted launch_id so
+	// Control's idempotent claim can finish, while the subsequent atomic CAS
+	// (`admitting -> starting`) guarantees at most one caller can ever start a
+	// process tree.
+	if allowAdmittingRetry &&
+		existingLaunchID != "" &&
+		existingLaunchState == LaunchStateAdmitting &&
+		existingClaimID != "" &&
+		existingClaimID == lock.ClaimID &&
+		existingGeneration == lock.Generation &&
+		existingEpoch == lock.RuntimeEpoch {
+		if _, err := tx.ExecContext(ctx, `
+UPDATE local_worktree_locks SET updated_at = ?
+WHERE worktree_id = ? AND launch_id = ? AND launch_state = ?`,
+			formatTime(now), lock.WorktreeID, existingLaunchID, LaunchStateAdmitting); err != nil {
+			return WorktreeLock{}, fmt.Errorf("reconcile admitting worktree lock: %w", classify(err))
+		}
+		if err := classify(tx.Commit()); err != nil {
+			return WorktreeLock{}, err
+		}
+		lock.LaunchID = existingLaunchID
+		lock.LaunchState = LaunchStateAdmitting
+		return lock, nil
 	}
 	// Every writer claim is bound to one physical launch incarnation; a
 	// differing launch_id or promoting an empty/mismatched lock is rejected.
 	if existingLaunchID != lock.LaunchID {
-		return fmt.Errorf("%w: %s is held by launch %s", ErrLaunchAlreadyActive, lock.WorktreeID, existingLaunchID)
+		return WorktreeLock{}, fmt.Errorf("%w: %s is held by launch %s", ErrLaunchAlreadyActive, lock.WorktreeID, existingLaunchID)
 	}
 	// Once a physical launch incarnation exists with a non-empty launch_id,
 	// any second AcquireWorktreeLock attempt for the same worktree MUST fail
 	// with ErrLaunchAlreadyActive so a second live process can never be started
 	// under a reused launch_id.
-	if existingLaunchID != "" && (existingLaunchState == LaunchStateAdmitting || existingLaunchState == LaunchStateStarted) {
-		return fmt.Errorf("%w: %s already has active launch %s (%s)", ErrLaunchAlreadyActive, lock.WorktreeID, existingLaunchID, existingLaunchState)
+	if existingLaunchID != "" && (existingLaunchState == LaunchStateAdmitting || existingLaunchState == LaunchStateStarting || existingLaunchState == LaunchStateStarted) {
+		return WorktreeLock{}, fmt.Errorf("%w: %s already has active launch %s (%s)", ErrLaunchAlreadyActive, lock.WorktreeID, existingLaunchID, existingLaunchState)
 	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE local_worktree_locks
@@ -613,9 +666,12 @@ SET launch_id = ?, claim_id = COALESCE(NULLIF(?, ''), claim_id),
 WHERE worktree_id = ?`,
 		existingLaunchID, lock.ClaimID, lock.Generation, lock.Generation,
 		lock.RuntimeEpoch, lock.LaunchState, lock.State, formatTime(now), lock.WorktreeID); err != nil {
-		return fmt.Errorf("retain worktree lock: %w", classify(err))
+		return WorktreeLock{}, fmt.Errorf("retain worktree lock: %w", classify(err))
 	}
-	return classify(tx.Commit())
+	if err := classify(tx.Commit()); err != nil {
+		return WorktreeLock{}, err
+	}
+	return lock, nil
 }
 
 // TransitionWorktreeLockLaunchState atomically advances an existing local

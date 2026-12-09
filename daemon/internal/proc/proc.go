@@ -39,19 +39,27 @@ func waitUntilGone(ctx context.Context, gone func() bool, limit time.Duration) e
 	if gone() {
 		return nil
 	}
+	if limit <= 0 {
+		return ErrTreeStillRunning
+	}
 
 	deadline := time.Now().Add(limit)
 	for {
 		if gone() {
 			return nil
 		}
-		if !time.Now().Before(deadline) {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
 			return ErrTreeStillRunning
+		}
+		sleep := pollInterval
+		if remaining < sleep {
+			sleep = remaining
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(pollInterval):
+		case <-time.After(sleep):
 		}
 	}
 }

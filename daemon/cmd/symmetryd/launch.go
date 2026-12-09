@@ -76,29 +76,28 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("register worktree for launch: %w", err)
 	}
 
-	// Never admit a second live writer under a reused launch_id: if this
-	// worktree already holds an active local launch incarnation (`admitting` or
-	// `started`), fail closed immediately with ErrLaunchAlreadyActive.
-	if existing, found, err := runtime.store.WorktreeLockFor(ctx, identity.WorktreeID); err != nil {
-		return err
-	} else if found {
-		if existing.OwnerRunID != *runID || existing.OwnerSessionID != *session {
-			return fmt.Errorf("%w: %s is held by run %s session %s", state.ErrWorktreeClaimed, identity.WorktreeID, existing.OwnerRunID, existing.OwnerSessionID)
-		}
-		return fmt.Errorf("%w: %s already holds launch %s (%s)", state.ErrLaunchAlreadyActive, identity.WorktreeID, existing.LaunchID, existing.LaunchState)
-	}
-	launchID := newLaunchIncarnationID()
-	receiptID := newLaunchIncarnationID()
+	// Acquire or reconcile the exclusive local writer lock. If an earlier
+	// attempt left an `admitting` row because Control's claim ACK was lost
+	// BEFORE StartTree was ever authorized, an exact retry of the same
+	// `(worktree_id, run_id, session, claim_id, generation, runtime_epoch)`
+	// reconciles the persisted launch_id against Control and atomically
+	// CAS-es `admitting -> starting` so at most one caller ever wins the right
+	// to invoke StartTree. Any `starting` or `started` row fails closed with
+	// ErrLaunchAlreadyActive.
 	claimOpts := claimWriterOptions{
-		LaunchID:     launchID,
-		ClaimID:      *claimID,
-		Generation:   *generation,
-		RuntimeEpoch: *runtimeEpoch,
-		HasEpoch:     true,
+		LaunchID:           newLaunchIncarnationID(),
+		ClaimID:            *claimID,
+		Generation:         *generation,
+		RuntimeEpoch:       *runtimeEpoch,
+		HasEpoch:           true,
+		ReconcileAdmitting: true,
 	}
-	if _, err := claimWriterWithOptions(ctx, runtime, identity.WorktreeID, *runID, *session, claimOpts); err != nil {
+	admittedLock, err := claimWriterWithOptions(ctx, runtime, identity.WorktreeID, *runID, *session, claimOpts)
+	if err != nil {
 		return err
 	}
+	launchID := admittedLock.LaunchID
+	receiptID := newLaunchIncarnationID()
 
 	// A claim taken for a launch that never started a process still needs a
 	// durable proven-stop receipt before it may be released; otherwise the claim
@@ -157,25 +156,42 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		return abort(err)
 	}
 	childEnv = append(childEnv, snapshotEnvVar+"="+snapshot)
-	// Only isolate native CLI config roots in team_credential mode. In
-	// instance_local mode, preserve the member's personal CLI config roots
-	// (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, etc.) that hold local OAuth/login state.
+	dataRoot, err := harnessDataRoot()
+	if err != nil {
+		return abort(err)
+	}
+	runEnvSegments := []string{"run-env", runtime.enrollment.Scope(), *runID}
+	childArgs := append([]string(nil), argv[1:]...)
 	if source == harness.TeamCredential {
-		runEnvRoot, err := ensureRunNativeEnvRoot(*runID, runtime.enrollment.Scope())
-		if err != nil {
-			return abort(fmt.Errorf("prepare native CLI config dir for run %s: %w", *runID, err))
-		}
-		nativeEnv, err := harnesssync.ProjectNativeConfigEnv(runEnvRoot, revision)
+		nativeEnv, err := harnesssync.ProjectNativeConfigEnvUnderRoot(dataRoot, runEnvSegments, revision)
 		if err != nil {
 			return abort(fmt.Errorf("project native CLI config for run %s: %w", *runID, err))
 		}
 		childEnv = append(childEnv, nativeEnv...)
+	} else {
+		// In instance_local mode, keep personal OAuth roots intact AND bind
+		// the frozen run bundle's approved config via each harness's
+		// documented CLI flags/includes or auth-preserving overlay.
+		binding, err := harnesssync.BindInstanceLocalRun(dataRoot, runEnvSegments, argv[0], revision, childEnv)
+		if err != nil {
+			return abort(fmt.Errorf("bind instance_local config for run %s: %w", *runID, err))
+		}
+		if len(binding.ExtraArgs) > 0 {
+			childArgs = append(binding.ExtraArgs, childArgs...)
+		}
+		if len(binding.ExtraEnv) > 0 {
+			childEnv = append(childEnv, binding.ExtraEnv...)
+		}
 	}
 
-	tree, err := proc.StartTree(proc.Spec{Path: argv[0], Args: argv[1:], Dir: identity.Toplevel, Env: childEnv})
+	tree, err := proc.StartTree(proc.Spec{Path: argv[0], Args: childArgs, Dir: identity.Toplevel, Env: childEnv})
 	if err != nil {
 		return abort(fmt.Errorf("start supervised command: %w", err))
 	}
+	// Best-effort advance `starting -> started` for observability; the lock is
+	// already exclusively fenced at `starting`, and the child process is now
+	// live so we MUST continue to wait and stop it cleanly.
+	_ = runtime.store.TransitionWorktreeLockLaunchState(ctx, identity.WorktreeID, *runID, *session, launchID, state.LaunchStateStarting, state.LaunchStateStarted)
 	if _, err := fmt.Fprintf(stdout, "launched %s pid %d for run %s at %s\n", argv[0], tree.Pid(), *runID, snapshot); err != nil {
 		return err
 	}
@@ -331,20 +347,6 @@ func ensureRunHome(runID, scope string) (string, error) {
 		return "", fmt.Errorf("create run home: %w", err)
 	}
 	return home, nil
-}
-
-// ensureRunNativeEnvRoot returns the sibling per-run scratch root for native
-// CLI config projection, completely outside the verified frozen snapshot tree.
-func ensureRunNativeEnvRoot(runID, scope string) (string, error) {
-	root, err := harnessDataRoot()
-	if err != nil {
-		return "", err
-	}
-	envRoot := filepath.Join(root, "run-env", scope, runID)
-	if err := os.MkdirAll(envRoot, 0o700); err != nil {
-		return "", fmt.Errorf("create run native env root: %w", err)
-	}
-	return envRoot, nil
 }
 
 // runSnapshotDir is the per-run freeze target inside the enrollment namespace.
