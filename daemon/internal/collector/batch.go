@@ -568,45 +568,14 @@ func DecodeBoundedArchiveIngestRequest(reader io.Reader) (ArchiveIngestRequest, 
 	if !ok {
 		return ArchiveIngestRequest{}, ErrDecompressedBatchTooLarge
 	}
-	var req ArchiveIngestRequest
-	dec := json.NewDecoder(bytes.NewReader(decompressed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		return ArchiveIngestRequest{}, fmt.Errorf("%w: %v", ErrInvalidBatch, err)
-	}
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return ArchiveIngestRequest{}, fmt.Errorf("%w: trailing JSON content", ErrInvalidBatch)
-	}
-	if err := rejectExplicitNullSeedFields(decompressed); err != nil {
+	req, err := decodeStrictArchiveIngestRequest(decompressed)
+	if err != nil {
 		return ArchiveIngestRequest{}, err
 	}
 	if err := ValidateArchiveIngestRequest(req); err != nil {
 		return ArchiveIngestRequest{}, err
 	}
 	return req, nil
-}
-
-// rejectExplicitNullSeedFields rejects explicit JSON null for optional integer
-// seed coordinates (seeded_from_incarnation_seq, seeded_up_to_turn_seq). Go's
-// encoding/json maps both omitted and explicit null onto a nil *int, whereas
-// Draft 7 schema contracts/v2/archive-ingest-request.schema.json allows only
-// omission or integer >= 1.
-func rejectExplicitNullSeedFields(raw []byte) error {
-	var envelope struct {
-		Sessions []map[string]json.RawMessage `json:"sessions"`
-	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidBatch, err)
-	}
-	for _, sess := range envelope.Sessions {
-		for _, field := range []string{"seeded_from_incarnation_seq", "seeded_up_to_turn_seq"} {
-			val, present := sess[field]
-			if present && bytes.Equal(bytes.TrimSpace(val), []byte("null")) {
-				return fmt.Errorf("%w: %s must not be null", ErrInvalidBatch, field)
-			}
-		}
-	}
-	return nil
 }
 
 // DecodeBoundedIngestBatch decodes and validates a compressed v2

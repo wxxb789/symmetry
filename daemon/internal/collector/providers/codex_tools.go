@@ -2,7 +2,10 @@ package providers
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
+	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 )
@@ -182,4 +185,97 @@ func codexResultEntryID(entryID, callID string) string {
 		return ""
 	}
 	return callID + ":result"
+}
+
+func reconstructCodexModel(path string, offset int64, expectedFileID string, cache map[int64]string) string {
+	if path == "" || offset < 0 {
+		return ""
+	}
+	if cached, ok := cache[offset]; ok {
+		return cached
+	}
+	line, err := readRecordAt(path, offset, expectedFileID)
+	if err != nil {
+		return ""
+	}
+	object, ok := decodeObject(line)
+	if !ok || fieldString(object, "type") != "turn_context" {
+		return ""
+	}
+	model := fieldString(nested(object, "payload"), "model")
+	cache[offset] = model
+	return model
+}
+
+type codexReconStatus int
+
+const (
+	codexReconOK codexReconStatus = iota
+	codexReconTransient
+	codexReconTerminal
+)
+
+var readCodexRecordAtFn = readRecordAt
+
+func reconstructCodexFallbackEvent(
+	path string,
+	expectedFileID string,
+	pf pendingFallbackEvent,
+	fallbackTime time.Time,
+	modelCache map[int64]string,
+) (collector.TurnDraft, codexReconStatus) {
+	if path == "" || pf.Offset < 0 || pf.RecordSHA256 == "" {
+		return collector.TurnDraft{}, codexReconTerminal
+	}
+	line, err := readCodexRecordAtFn(path, pf.Offset, expectedFileID)
+	if err != nil {
+		if errors.Is(err, collector.ErrSourceChangedDuringRead) || errors.Is(err, io.EOF) {
+			return collector.TurnDraft{}, codexReconTerminal
+		}
+		return collector.TurnDraft{}, codexReconTransient
+	}
+	if lineSHA256(line) != pf.RecordSHA256 {
+		return collector.TurnDraft{}, codexReconTerminal
+	}
+	object, ok := decodeObject(line)
+	if !ok || fieldString(object, "type") != "event_msg" {
+		return collector.TurnDraft{}, codexReconTerminal
+	}
+	payload := nested(object, "payload")
+	if payload == nil {
+		return collector.TurnDraft{}, codexReconTerminal
+	}
+	evType := fieldString(payload, "type")
+	role := "user"
+	if evType == "agent_message" {
+		role = "assistant"
+	} else if evType != "user_message" {
+		return collector.TurnDraft{}, codexReconTerminal
+	}
+	text := fieldString(payload, "message")
+	if strings.TrimSpace(text) == "" {
+		text = contentText(fieldRaw(payload, "content"))
+	}
+	if strings.TrimSpace(text) == "" {
+		return collector.TurnDraft{}, codexReconTerminal
+	}
+	resolved, ok := roleOf(role)
+	if !ok {
+		return collector.TurnDraft{}, codexReconTerminal
+	}
+	occurredAt := timestampFromAny(fieldRaw(object, "timestamp"))
+	if occurredAt.IsZero() {
+		occurredAt = fallbackTime
+	}
+	model := ""
+	if pf.HasModel {
+		model = reconstructCodexModel(path, pf.ModelOffset, expectedFileID, modelCache)
+	}
+	return collector.TurnDraft{
+		Role:           resolved,
+		Model:          model,
+		Content:        text,
+		NativeSeedHint: pf.Foreign,
+		OccurredAt:     occurredAt,
+	}, codexReconOK
 }

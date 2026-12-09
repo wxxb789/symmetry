@@ -2,10 +2,7 @@ package providers
 
 import (
 	"context"
-	"errors"
-	"io"
 	"strings"
-	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 )
@@ -251,7 +248,7 @@ func (Codex) ParseIncremental(
 		cursor.TailSHA256 = ""
 		cursor.Session = nil
 	}
-	output := decodeCodexRecordsWithFence(scan.Records, ref, cursor, scan.More, scan.FileID)
+	output := decodeCodexRecordsWithFence(scan.Records, ref, cursor, scan.More, scan.OversizedSingleLine, scan.FileID)
 	delta := collector.DeltaFromScan(scan, output.Turns)
 	if output.Fenced {
 		// P2-3: A transient reconstruction failure on an older deferred event
@@ -287,7 +284,7 @@ func decodeCodexRecords(
 	hasMorePages bool,
 	expectedFileID string,
 ) parseOutput {
-	return decodeCodexRecordsWithFence(records, ref, cursor, hasMorePages, expectedFileID).parseOutput
+	return decodeCodexRecordsWithFence(records, ref, cursor, hasMorePages, false, expectedFileID).parseOutput
 }
 
 func decodeCodexRecordsWithFence(
@@ -295,6 +292,7 @@ func decodeCodexRecordsWithFence(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 	hasMorePages bool,
+	oversizedSingleLine bool,
 	expectedFileID string,
 ) codexParseResult {
 	session := newCollectedSession("codex", ref)
@@ -705,6 +703,44 @@ func decodeCodexRecordsWithFence(
 		}
 	}
 
+	if !fenced && oversizedSingleLine && hasMorePages && len(records) == 1 && len(messages.Pending) > 0 {
+		// Flush any fallback queued from THIS isolated oversized line immediately
+		// even when successor bytes follow (More == true) so Rule 3 terminal
+		// rejection retires only this oversized line without mixing it with
+		// subsequent records on the next poll.
+		oversizedEnd := records[0].EndOffset
+		kept := messages.Pending[:0]
+		var sameLine []pendingFallbackEvent
+		for _, pf := range messages.Pending {
+			if pf.EndOffset == oversizedEnd {
+				sameLine = append(sameLine, pf)
+			} else {
+				kept = append(kept, pf)
+			}
+		}
+		if len(sameLine) > 0 {
+			// Preserve kept (older pending entries) in continuation snapshots
+			// stamped onto sameLine drafts while flushing ONLY sameLine.
+			messages.Pending = sameLine
+			beforeFlush := len(drafts)
+			if flushDeferred(lastOffset, lastPrefix, lastTail, turnKey, true) {
+				fenced = true
+			}
+			messages.Pending = append(kept, messages.Pending...)
+			if len(kept) > 0 {
+				for i := beforeFlush; i < len(drafts); i++ {
+					var snap codexContinuation
+					if decodeContinuation(collector.SourceCursor{Continuation: drafts[i].RecordContinuation}, &snap) && snap.Messages != nil {
+						snap.Messages.Pending = append(append([]pendingFallbackEvent(nil), kept...), snap.Messages.Pending...)
+						drafts[i].RecordContinuation = encodeContinuation(snap)
+					}
+				}
+			}
+		} else {
+			messages.Pending = kept
+		}
+	}
+
 	if !fenced && !hasMorePages {
 		// P2-3: Before flushing current-turn deferred events at EOF, inspect
 		// carried-over pending events (queued on an earlier page, so not in
@@ -775,6 +811,11 @@ func decodeCodexRecordsWithFence(
 				if preLoopCont.Messages != nil {
 					messages = newCodexMessageState(preLoopCont.Messages)
 				}
+				beforeCarriedTurnKey := normalizeCodexTurnKey(messages.PublishedTurnKey)
+				beforeCarriedPublished := make(map[string]int, len(messages.PublishedEvents))
+				for k, cnt := range messages.PublishedEvents {
+					beforeCarriedPublished[k] = cnt
+				}
 				messages.Pending = carried
 				tools = newToolLedger(preLoopCont.Tools)
 				ownSessionKey = preLoopCont.OwnSessionKey
@@ -785,13 +826,22 @@ func decodeCodexRecordsWithFence(
 				turnSeq = preLoopCont.TurnSeq
 				session = preLoopSession
 				_ = flushDeferred(preLoopOff, preLoopPre, preLoopTai, turnKey, true)
-				// Restore post-page state and propagate published event keys
-				// so future canonical response_items still deduplicate.
+				// Restore post-page state and propagate ONLY the newly emitted
+				// carried published-event delta (never pre-existing credits
+				// already present in savedMessages and per-record snapshots).
 				publishedTurnKey := messages.PublishedTurnKey
-				publishedCarried := make(map[string]int, len(messages.PublishedEvents))
+				publishedCarriedDelta := make(map[string]int, len(messages.PublishedEvents))
 				for k, cnt := range messages.PublishedEvents {
-					publishedCarried[k] = cnt
-					for range cnt {
+					prior := 0
+					if normalizeCodexTurnKey(publishedTurnKey) == beforeCarriedTurnKey {
+						prior = beforeCarriedPublished[k]
+					}
+					delta := cnt - prior
+					if delta <= 0 {
+						continue
+					}
+					publishedCarriedDelta[k] = delta
+					for range delta {
 						savedMessages.addPublishedEvent(publishedTurnKey, k)
 					}
 				}
@@ -830,9 +880,9 @@ func decodeCodexRecordsWithFence(
 							}
 							snap.Messages.Pending = filtered
 						}
-						if normalizeCodexTurnKey(snap.TurnKey) == normalizeCodexTurnKey(publishedTurnKey) {
-							for k, cnt := range publishedCarried {
-								for range cnt {
+						if len(publishedCarriedDelta) > 0 && normalizeCodexTurnKey(snap.TurnKey) == normalizeCodexTurnKey(publishedTurnKey) {
+							for k, delta := range publishedCarriedDelta {
+								for range delta {
 									snap.Messages.addPublishedEvent(publishedTurnKey, k)
 								}
 							}
@@ -860,97 +910,4 @@ func decodeCodexRecordsWithFence(
 		FencePre: lastPrefix,
 		FenceTai: lastTail,
 	}
-}
-
-func reconstructCodexModel(path string, offset int64, expectedFileID string, cache map[int64]string) string {
-	if path == "" || offset < 0 {
-		return ""
-	}
-	if cached, ok := cache[offset]; ok {
-		return cached
-	}
-	line, err := readRecordAt(path, offset, expectedFileID)
-	if err != nil {
-		return ""
-	}
-	object, ok := decodeObject(line)
-	if !ok || fieldString(object, "type") != "turn_context" {
-		return ""
-	}
-	model := fieldString(nested(object, "payload"), "model")
-	cache[offset] = model
-	return model
-}
-
-type codexReconStatus int
-
-const (
-	codexReconOK codexReconStatus = iota
-	codexReconTransient
-	codexReconTerminal
-)
-
-var readCodexRecordAtFn = readRecordAt
-
-func reconstructCodexFallbackEvent(
-	path string,
-	expectedFileID string,
-	pf pendingFallbackEvent,
-	fallbackTime time.Time,
-	modelCache map[int64]string,
-) (collector.TurnDraft, codexReconStatus) {
-	if path == "" || pf.Offset < 0 || pf.RecordSHA256 == "" {
-		return collector.TurnDraft{}, codexReconTerminal
-	}
-	line, err := readCodexRecordAtFn(path, pf.Offset, expectedFileID)
-	if err != nil {
-		if errors.Is(err, collector.ErrSourceChangedDuringRead) || errors.Is(err, io.EOF) {
-			return collector.TurnDraft{}, codexReconTerminal
-		}
-		return collector.TurnDraft{}, codexReconTransient
-	}
-	if lineSHA256(line) != pf.RecordSHA256 {
-		return collector.TurnDraft{}, codexReconTerminal
-	}
-	object, ok := decodeObject(line)
-	if !ok || fieldString(object, "type") != "event_msg" {
-		return collector.TurnDraft{}, codexReconTerminal
-	}
-	payload := nested(object, "payload")
-	if payload == nil {
-		return collector.TurnDraft{}, codexReconTerminal
-	}
-	evType := fieldString(payload, "type")
-	role := "user"
-	if evType == "agent_message" {
-		role = "assistant"
-	} else if evType != "user_message" {
-		return collector.TurnDraft{}, codexReconTerminal
-	}
-	text := fieldString(payload, "message")
-	if strings.TrimSpace(text) == "" {
-		text = contentText(fieldRaw(payload, "content"))
-	}
-	if strings.TrimSpace(text) == "" {
-		return collector.TurnDraft{}, codexReconTerminal
-	}
-	resolved, ok := roleOf(role)
-	if !ok {
-		return collector.TurnDraft{}, codexReconTerminal
-	}
-	occurredAt := timestampFromAny(fieldRaw(object, "timestamp"))
-	if occurredAt.IsZero() {
-		occurredAt = fallbackTime
-	}
-	model := ""
-	if pf.HasModel {
-		model = reconstructCodexModel(path, pf.ModelOffset, expectedFileID, modelCache)
-	}
-	return collector.TurnDraft{
-		Role:           resolved,
-		Model:          model,
-		Content:        text,
-		NativeSeedHint: pf.Foreign,
-		OccurredAt:     occurredAt,
-	}, codexReconOK
 }
