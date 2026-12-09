@@ -68,6 +68,19 @@ func buildTurnsWithWatermarks(
 		startSeq = 0
 	}
 
+	// P2-2: If an earlier partial-ACK revocation stopped mid-record on a split
+	// >100-turn native record at this exact incarnation, skip the exact number
+	// of already-acknowledged sub-turns belonging to that record instead of
+	// duplicating them at fresh turn_seq coordinates.
+	var activeSplit *SplitRecordCheckpoint
+	if !delta.Rewritten && incarnation == cursor.IncarnationSeq && cursor.SplitCheckpoint != nil && cursor.SplitCheckpoint.AckedSubTurns > 0 {
+		activeSplit = cursor.SplitCheckpoint
+	}
+	splitSkipRemaining := 0
+	if activeSplit != nil {
+		splitSkipRemaining = activeSplit.AckedSubTurns
+	}
+
 	seedDigests := seedDigestSet(ref.Seed)
 	safeSessionID := normalizeNativeID(scrubber, ref.NativeSessionID)
 	seq := startSeq
@@ -79,6 +92,10 @@ func buildTurnsWithWatermarks(
 		}
 		content, payload, files, sha, scrubbedFullSHA, scopeOmitted, truncated, omittedBytes := prepareTurn(ref, draft, scrubber)
 		if strings.TrimSpace(content) == "" && len(payload) == 0 {
+			continue
+		}
+		if splitSkipRemaining > 0 && draftMatchesSplitCheckpoint(draft, activeSplit) {
+			splitSkipRemaining--
 			continue
 		}
 		seq++
@@ -126,8 +143,22 @@ func buildTurnsWithWatermarks(
 		TailSHA256:      delta.TailSHA256,
 		LastTurnSeq:     seq,
 		Continuation:    delta.Continuation,
+		SplitCheckpoint: nil,
 	}
 	return turns, marks, state, nil
+}
+
+func draftMatchesSplitCheckpoint(draft TurnDraft, cp *SplitRecordCheckpoint) bool {
+	if cp == nil || cp.AckedSubTurns <= 0 {
+		return false
+	}
+	if cp.RecordRowKey != "" {
+		return draft.SnapshotRowKey == cp.RecordRowKey
+	}
+	if cp.RecordOffset > 0 {
+		return !draft.DeferredCheckpoint && draft.SourceOffsetEnd == cp.RecordOffset
+	}
+	return false
 }
 
 func validateSourceIdentityCaps(ref SourceRef) error {

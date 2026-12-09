@@ -4,12 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"maps"
 	"os"
@@ -93,7 +90,7 @@ type SnapshotResult struct {
 // ScanJSONL reads complete valid JSONL records at or beyond cur.CommittedOffset
 // using the 64 MiB local batch threshold and default line limit.
 func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, error) {
-	return ScanJSONLBounded(ctx, path, cur, maxDeltaBytes, maxDeltaLines)
+	return scanJSONLBoundedVerified(ctx, path, "", "", cur, maxDeltaBytes, maxDeltaLines)
 }
 
 // ScanJSONLVerified scans path like ScanJSONL after verifying on the exact
@@ -138,11 +135,19 @@ func scanJSONLBoundedVerified(
 	maxBytes int64,
 	maxLines int,
 ) (ScanResult, error) {
+	allowOversizedSingle := true
+	budget := pollBudgetFromContext(ctx)
 	if maxBytes <= 0 || maxBytes > maxDeltaBytes {
 		maxBytes = maxDeltaBytes
 	}
 	if maxLines <= 0 || maxLines > maxDeltaLines {
 		maxLines = maxDeltaLines
+	}
+	if budget != nil && budget.consumed > 0 {
+		allowOversizedSingle = false
+		if rem := budget.remaining(); rem < maxBytes {
+			maxBytes = rem
+		}
 	}
 	file, info, err := openRegularNonBlocking(path)
 	if err != nil {
@@ -170,8 +175,13 @@ func scanJSONLBoundedVerified(
 		initTail = nil
 	}
 
+	if budget != nil && budget.consumed > 0 && maxBytes <= 0 {
+		p, t := cur.PrefixSHA256, cur.TailSHA256
+		return ScanResult{NextOffset: start, IncarnationSeq: incarnation, Rewritten: rewritten, PrefixSHA256: p, TailSHA256: t, FileID: fileID, More: start < size, LocalBudgetStopped: start < size}, nil
+	}
+
 	records, consumed, prefix, tail, more, oversized, budgetStopped, malformed, err := readRecordsWithDigests(
-		ctx, file, start, size, maxBytes, maxLines, true, initPrefix, initTail,
+		ctx, file, start, size, maxBytes, maxLines, true, initPrefix, initTail, allowOversizedSingle,
 	)
 	if err != nil {
 		return ScanResult{}, err
@@ -648,7 +658,7 @@ func readRecords(
 	maxLines int,
 ) (records []Record, consumed int64, more bool, malformed *MalformedRecord, err error) {
 	records, consumed, _, _, more, _, _, malformed, err = readRecordsWithDigests(
-		ctx, source, start, captured, maxBytes, maxLines, false, nil, nil,
+		ctx, source, start, captured, maxBytes, maxLines, false, nil, nil, true,
 	)
 	return records, consumed, more, malformed, err
 }
@@ -673,6 +683,7 @@ func readRecordsWithDigests(
 	maxLines int,
 	trackDigests bool,
 	initPrefix, initTail []byte,
+	allowOversizedSingle bool,
 ) (records []Record, consumed int64, prefixSHA, tailSHA string, more bool, oversizedSingle bool, budgetStopped bool, malformed *MalformedRecord, err error) {
 	var tracker *rollingDigestTracker
 	if trackDigests {
@@ -711,10 +722,8 @@ func readRecordsWithDigests(
 			return nil, 0, "", "", false, false, false, nil, readErr
 		}
 		lineSize += int64(len(fragment))
-		// Rule 1: If adding this line would exceed maxBytes and we already have
-		// >= 1 record in the batch (or already consumed whitespace up to cap),
-		// stop BEFORE adding this line and leave it for the next poll.
-		if maxBytes > 0 && (len(records) > 0 || consumed > 0) && consumed+lineSize > maxBytes {
+		hasPriorBytes := len(records) > 0 || consumed > 0 || !allowOversizedSingle
+		if maxBytes > 0 && hasPriorBytes && consumed+lineSize > maxBytes {
 			p, t := digestsAt(start + consumed)
 			return records, consumed, p, t, start+consumed < captured, false, true, nil, nil
 		}
@@ -723,7 +732,7 @@ func readRecordsWithDigests(
 		// terminator exists within [start+consumed, captured). An arbitrarily
 		// large unterminated tail therefore returns immediately as partial with
 		// zero large RAM allocation and cursor unchanged.
-		if !complete && maxBytes > 0 && len(records) == 0 && consumed == 0 &&
+		if !complete && maxBytes > 0 && allowOversizedSingle && len(records) == 0 && consumed == 0 &&
 			(lineSize > maxBytes || (lineSize >= int64(bufSize) && captured-start > maxBytes)) {
 			if errors.Is(readErr, io.EOF) {
 				p, t := digestsAt(start + consumed)
@@ -909,89 +918,4 @@ func findNewlineBounded(ctx context.Context, source io.ReaderAt, start, captured
 		}
 	}
 	return 0, false, nil
-}
-
-// rollingDigestTracker computes exact [0, min(end, 64KiB)) prefix SHA-256 and
-// [max(0, end-64KiB), end) rolling tail SHA-256 directly from the exact raw
-// bytes consumed by the parser (including delimiters and skipped whitespace).
-type rollingDigestTracker struct {
-	prefixHasher hash.Hash
-	prefixBytes  int64
-	prefixDone   string
-	tailBuf      []byte
-}
-
-func newRollingDigestTracker(initPrefix, initTail []byte) *rollingDigestTracker {
-	t := &rollingDigestTracker{
-		prefixHasher: sha256.New(),
-		tailBuf:      make([]byte, 0, tailWindowBytes),
-	}
-	if len(initPrefix) > 0 {
-		take := initPrefix
-		if len(take) > prefixWindowBytes {
-			take = take[:prefixWindowBytes]
-		}
-		_, _ = t.prefixHasher.Write(take)
-		t.prefixBytes = int64(len(take))
-		if t.prefixBytes >= prefixWindowBytes {
-			t.prefixDone = hex.EncodeToString(t.prefixHasher.Sum(nil))
-		}
-	}
-	if len(initTail) > 0 {
-		take := initTail
-		if len(take) > tailWindowBytes {
-			take = take[len(take)-tailWindowBytes:]
-		}
-		t.tailBuf = append(t.tailBuf[:0], take...)
-	}
-	return t
-}
-
-func (t *rollingDigestTracker) feed(raw []byte) {
-	if len(raw) == 0 {
-		return
-	}
-	if t.prefixBytes < prefixWindowBytes {
-		rem := int(prefixWindowBytes - t.prefixBytes)
-		take := raw
-		if len(take) > rem {
-			take = raw[:rem]
-		}
-		_, _ = t.prefixHasher.Write(take)
-		t.prefixBytes += int64(len(take))
-		if t.prefixBytes >= prefixWindowBytes {
-			t.prefixDone = hex.EncodeToString(t.prefixHasher.Sum(nil))
-		}
-	}
-	if len(raw) >= tailWindowBytes {
-		t.tailBuf = append(t.tailBuf[:0], raw[len(raw)-tailWindowBytes:]...)
-		return
-	}
-	total := len(t.tailBuf) + len(raw)
-	if total <= tailWindowBytes {
-		t.tailBuf = append(t.tailBuf, raw...)
-		return
-	}
-	keep := tailWindowBytes - len(raw)
-	if keep > 0 {
-		copy(t.tailBuf[:keep], t.tailBuf[len(t.tailBuf)-keep:])
-		t.tailBuf = append(t.tailBuf[:keep], raw...)
-	} else {
-		t.tailBuf = append(t.tailBuf[:0], raw[len(raw)-tailWindowBytes:]...)
-	}
-}
-
-func (t *rollingDigestTracker) digests(endOffset int64) (prefixSHA, tailSHA string) {
-	if endOffset <= 0 {
-		return "", ""
-	}
-	if t.prefixDone != "" {
-		prefixSHA = t.prefixDone
-	} else if t.prefixBytes > 0 {
-		prefixSHA = hex.EncodeToString(t.prefixHasher.Sum(nil))
-	}
-	if len(t.tailBuf) > 0 {
-		tailSHA = hashHex(t.tailBuf)
-	}
-	return prefixSHA, tailSHA
 }

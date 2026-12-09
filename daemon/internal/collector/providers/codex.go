@@ -205,9 +205,12 @@ func (s *codexMessageState) popPending(currentTurnKey string, flushAll bool) []p
 	return out
 }
 
+// activeProofCount returns the total bounded proof entries across both
+// currently-published same-turn events AND the entire pending queue (so
+// retained prior-turn entries can never accumulate unboundedly across pages).
 func (s *codexMessageState) activeProofCount(turnKey string) int {
 	turnKey = normalizeCodexTurnKey(turnKey)
-	total := 0
+	total := len(s.Pending)
 	if s.PublishedTurnKey == turnKey {
 		for _, cnt := range s.PublishedEvents {
 			if cnt > 0 {
@@ -215,12 +218,15 @@ func (s *codexMessageState) activeProofCount(turnKey string) int {
 			}
 		}
 	}
-	for _, pf := range s.Pending {
-		if normalizeCodexTurnKey(pf.TurnKey) == turnKey {
-			total++
-		}
-	}
 	return total
+}
+
+type codexParseResult struct {
+	parseOutput
+	Fenced   bool
+	FenceOff int64
+	FencePre string
+	FenceTai string
 }
 
 func codexMirrorKey(turnKey, role, text string) string {
@@ -244,8 +250,18 @@ func (Codex) ParseIncremental(
 		cursor.TailSHA256 = ""
 		cursor.Session = nil
 	}
-	output := decodeCodexRecords(scan.Records, ref, cursor, scan.More, scan.FileID)
+	output := decodeCodexRecordsWithFence(scan.Records, ref, cursor, scan.More, scan.FileID)
 	delta := collector.DeltaFromScan(scan, output.Turns)
+	if output.Fenced {
+		// P2-3: A transient reconstruction failure on an older deferred event
+		// fenced progress before consuming later records so strict monotonic
+		// turn_seq ordering is preserved. Keep NextOffset at the last verified
+		// pre-fence offset and stop this poll cleanly (More=false) for retry.
+		delta.NextOffset = output.FenceOff
+		delta.PrefixSHA256 = output.FencePre
+		delta.TailSHA256 = output.FenceTai
+		delta.More = false
+	}
 	if output.Session != nil {
 		delta.FallbackTime = output.Session.StartedAt
 		delta.Session = output.Session
@@ -270,6 +286,16 @@ func decodeCodexRecords(
 	hasMorePages bool,
 	expectedFileID string,
 ) parseOutput {
+	return decodeCodexRecordsWithFence(records, ref, cursor, hasMorePages, expectedFileID).parseOutput
+}
+
+func decodeCodexRecordsWithFence(
+	records []collector.Record,
+	ref collector.SourceRef,
+	cursor collector.SourceCursor,
+	hasMorePages bool,
+	expectedFileID string,
+) codexParseResult {
 	session := newCollectedSession("codex", ref)
 	if cursor.Session != nil {
 		copied := *cursor.Session
@@ -315,15 +341,21 @@ func decodeCodexRecords(
 	lastPrefix := cursor.PrefixSHA256
 	lastTail := cursor.TailSHA256
 	lostDeferred := 0
+	fenced := false
 
-	flushDeferred := func(offset int64, prefix, tail, activeTurn string, flushAll bool) {
+	// flushDeferred attempts to emit eligible pending fallback events in strict
+	// FIFO order. If reconstructing an older deferred event hits a transient I/O
+	// error, it IMMEDIATELY stops flushing (preserving the failed entry AND all
+	// subsequent pending entries in FIFO order) and returns true so the caller
+	// fences progress and NEVER emits newer turns ahead of the failed older
+	// event (P2-3).
+	flushDeferred := func(offset int64, prefix, tail, activeTurn string, flushAll bool) bool {
 		flushed := messages.popPending(activeTurn, flushAll)
 		if len(flushed) == 0 {
-			return
+			return false
 		}
 		activeTurn = normalizeCodexTurnKey(activeTurn)
 		savedQueue := messages.Pending
-		var retainedTransient []pendingFallbackEvent
 		var sessionSnap *collector.CollectedSession
 		if session != nil {
 			copied := *session
@@ -343,10 +375,15 @@ func decodeCodexRecords(
 			if !ok {
 				switch reconStatus {
 				case codexReconTransient:
-					// P2-3: Preserve the opaque pending checkpoint across
-					// transient I/O failures so a subsequent poll can retry
-					// reconstruction instead of silently dropping the event.
-					retainedTransient = append(retainedTransient, pf)
+					// P2-3: Fence progress immediately! Retain the failed event
+					// AND all remaining unflushed events in exact FIFO order so
+					// no later turn can receive an earlier immutable turn_seq.
+					remaining := flushed[i:]
+					combined := make([]pendingFallbackEvent, 0, len(remaining)+len(savedQueue))
+					combined = append(combined, remaining...)
+					combined = append(combined, savedQueue...)
+					messages.Pending = combined
+					return true
 				case codexReconTerminal:
 					// P2-3: Terminal hash/identity/decode mismatch — surface a
 					// diagnostic via ParseDelta.Unsupported rather than
@@ -359,9 +396,8 @@ func decodeCodexRecords(
 				messages.addPublishedEvent(pf.TurnKey, pf.Key)
 			}
 			remaining := flushed[i+1:]
-			if len(retainedTransient) > 0 || len(remaining) > 0 || len(savedQueue) > 0 {
-				combined := make([]pendingFallbackEvent, 0, len(retainedTransient)+len(remaining)+len(savedQueue))
-				combined = append(combined, retainedTransient...)
+			if len(remaining) > 0 || len(savedQueue) > 0 {
+				combined := make([]pendingFallbackEvent, 0, len(remaining)+len(savedQueue))
 				combined = append(combined, remaining...)
 				combined = append(combined, savedQueue...)
 				messages.Pending = combined
@@ -382,22 +418,21 @@ func decodeCodexRecords(
 			draft.DeferredCheckpoint = true
 			drafts = append(drafts, draft)
 		}
-		if len(retainedTransient) > 0 {
-			combined := make([]pendingFallbackEvent, 0, len(retainedTransient)+len(savedQueue))
-			combined = append(combined, retainedTransient...)
-			combined = append(combined, savedQueue...)
-			messages.Pending = combined
-		} else {
-			messages.Pending = savedQueue
-		}
+		messages.Pending = savedQueue
+		return false
 	}
 
 	// Flush any prior-turn pending fallbacks before consuming new records.
 	if len(messages.Pending) > 0 {
-		flushDeferred(lastOffset, lastPrefix, lastTail, turnKey, false)
+		if flushDeferred(lastOffset, lastPrefix, lastTail, turnKey, false) {
+			fenced = true
+		}
 	}
 
 	for _, record := range records {
+		if fenced {
+			break
+		}
 		beforeDrafts := len(drafts)
 		object, ok := decodeObject(record.Line)
 		if !ok {
@@ -440,14 +475,20 @@ func decodeCodexRecords(
 				hasModelOffset = true
 				modelCache[record.Offset] = value
 			}
+			nextTurnKey := turnKey
+			nextTurnSeq := turnSeq
 			if tid := firstNonEmpty(fieldString(payload, "turn_id"), fieldString(payload, "id")); tid != "" {
-				turnKey = opaqueKey("turn", tid)
+				nextTurnKey = opaqueKey("turn", tid)
 			} else {
-				turnSeq++
-				turnKey = opaqueKey("turnseq", itoa(turnSeq))
+				nextTurnSeq++
+				nextTurnKey = opaqueKey("turnseq", itoa(nextTurnSeq))
 			}
+			if flushDeferred(lastOffset, lastPrefix, lastTail, nextTurnKey, false) {
+				fenced = true
+				break
+			}
+			turnKey, turnSeq = nextTurnKey, nextTurnSeq
 			messages.resetTurn(turnKey)
-			flushDeferred(record.EndOffset, record.PrefixSHA256, record.TailSHA256, turnKey, false)
 
 		case "compacted", "compaction":
 			payload := nested(object, "payload")
@@ -555,9 +596,13 @@ func decodeCodexRecords(
 			switch fieldString(payload, "type") {
 			case "task_started":
 				if tid := fieldString(payload, "turn_id"); tid != "" {
-					turnKey = opaqueKey("turn", tid)
+					nextTurnKey := opaqueKey("turn", tid)
+					if flushDeferred(lastOffset, lastPrefix, lastTail, nextTurnKey, false) {
+						fenced = true
+						break
+					}
+					turnKey = nextTurnKey
 					messages.resetTurn(turnKey)
-					flushDeferred(record.EndOffset, record.PrefixSHA256, record.TailSHA256, turnKey, false)
 				}
 			case "user_message", "agent_message":
 				role := "user"
@@ -612,6 +657,9 @@ func decodeCodexRecords(
 			}
 		}
 
+		if fenced {
+			break
+		}
 		lastOffset, lastPrefix, lastTail = record.EndOffset, record.PrefixSHA256, record.TailSHA256
 		if beforeDrafts < len(drafts) && !drafts[beforeDrafts].DeferredCheckpoint {
 			stampRecordCheckpoint(drafts, beforeDrafts, record, currentCont())
@@ -624,15 +672,23 @@ func decodeCodexRecords(
 		}
 	}
 
-	if !hasMorePages {
-		flushDeferred(lastOffset, lastPrefix, lastTail, turnKey, true)
+	if !fenced && !hasMorePages {
+		if flushDeferred(lastOffset, lastPrefix, lastTail, turnKey, true) {
+			fenced = true
+		}
 	}
 
-	return parseOutput{
-		Session:      session,
-		Turns:        drafts,
-		Continuation: currentCont(),
-		Unsupported:  tools.lostCount() + lostDeferred,
+	return codexParseResult{
+		parseOutput: parseOutput{
+			Session:      session,
+			Turns:        drafts,
+			Continuation: currentCont(),
+			Unsupported:  tools.lostCount() + lostDeferred,
+		},
+		Fenced:   fenced,
+		FenceOff: lastOffset,
+		FencePre: lastPrefix,
+		FenceTai: lastTail,
 	}
 }
 

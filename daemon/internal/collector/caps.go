@@ -34,6 +34,8 @@ const (
 	MaxBatchDecompressedBytes   = 2 << 20
 	MaxBatchCompressedBytes     = 512 << 10
 	ToolOutputExcerptBytes      = 4 << 10
+	// MaxSafeWireInteger is the JSON Schema / JS IEEE-754 safe integer ceiling (2^53 - 1).
+	MaxSafeWireInteger          = 9007199254740991
 	contentTruncationMarker     = "\n[TRUNCATED]\n"
 	OmittedStructuredPayloadRaw = `{"omitted":true,"marker":"[OMITTED:OVERSIZED_STRUCTURED_PAYLOAD]"}`
 )

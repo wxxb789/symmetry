@@ -338,9 +338,15 @@ func (a *EnrolledAuthority) authorizeFromProbe(
 		// P1-2: Explicitly exclude ad-hoc sources whose initial CWD is $HOME,
 		// a filesystem root (e.g. `/` or `C:\`), or a multi-repo parent
 		// directory — even when that directory or an enclosing directory is
-		// itself an enrolled Git repository.
-		if excludedAdHocCWD(resolvedCWD) {
+		// itself an enrolled Git repository. Fail closed whenever exclusion
+		// proof is unavailable (unreadable directory, non-ErrNotExist .git stat
+		// error, or $HOME resolution error) so an inconclusive check NEVER
+		// admits or uploads an ad-hoc source.
+		switch exclState, exclErr := checkAdHocCWDExclusion(resolvedCWD); exclState {
+		case cwdExclusionExcluded:
 			return Authorization{}, false, false, nil
+		case cwdExclusionUnavailable:
+			return Authorization{}, false, true, exclErr
 		}
 		id := probe.physicalIdentity()
 		if !id.Complete() {
@@ -729,26 +735,53 @@ func sameDirectory(a, b string) bool {
 // userHomeDirFn is injectable in unit tests so $HOME exclusion can be verified
 // deterministically without mutating the operator's real home directory.
 var userHomeDirFn = os.UserHomeDir
+var readDirFn = os.ReadDir
+var statPathFn = os.Stat
 
-// excludedAdHocCWD reports whether a resolved canonical CWD is an ambiguous
-// root that MUST never be admitted for local_adhoc collection:
-//   - filesystem root (`/` on Unix, `C:\` / drive root on Windows)
-//   - user home directory (`$HOME`)
-//   - multi-repo parent directory (a directory containing >= 2 direct child
-//     directories that each contain a `.git` entry)
+type cwdExclusionState int
+
+const (
+	cwdExclusionClear cwdExclusionState = iota
+	cwdExclusionExcluded
+	cwdExclusionUnavailable
+)
+
 func excludedAdHocCWD(resolvedCWD string) bool {
+	state, _ := checkAdHocCWDExclusion(resolvedCWD)
+	return state == cwdExclusionExcluded
+}
+
+// checkAdHocCWDExclusion classifies a resolved canonical CWD into one of three
+// states for local_adhoc admission and cold rediscovery:
+//   - cwdExclusionExcluded: positively excluded (filesystem root, $HOME, or
+//     multi-repo parent with >= 2 direct child directories containing `.git`).
+//   - cwdExclusionClear: positively verified clear of all exclusions.
+//   - cwdExclusionUnavailable: exclusion proof could not be established
+//     (e.g. $HOME lookup failed, os.ReadDir failed, or a child `.git` stat
+//     returned an error other than os.ErrNotExist); callers MUST fail closed
+//     and never admit or upload on unavailable proof.
+func checkAdHocCWDExclusion(resolvedCWD string) (cwdExclusionState, error) {
 	if resolvedCWD == "" {
-		return true
+		return cwdExclusionExcluded, nil
 	}
 	if isFilesystemRoot(resolvedCWD) {
-		return true
+		return cwdExclusionExcluded, nil
 	}
-	if home, err := userHomeDirFn(); err == nil && home != "" {
-		if resolvedHome, ok := resolveExistingDir(home); ok && sameDirectory(resolvedCWD, resolvedHome) {
-			return true
+	home, homeErr := userHomeDirFn()
+	if homeErr != nil || strings.TrimSpace(home) == "" {
+		if homeErr == nil {
+			homeErr = errors.New("collector: user home directory unavailable")
 		}
+		return cwdExclusionUnavailable, homeErr
 	}
-	return isMultiRepoParent(resolvedCWD)
+	resolvedHome, homeExists, homeDirErr := resolveExistingDirChecked(home)
+	if homeDirErr != nil {
+		return cwdExclusionUnavailable, homeDirErr
+	}
+	if homeExists && sameDirectory(resolvedCWD, resolvedHome) {
+		return cwdExclusionExcluded, nil
+	}
+	return checkMultiRepoParent(resolvedCWD)
 }
 
 func isFilesystemRoot(path string) bool {
@@ -756,12 +789,13 @@ func isFilesystemRoot(path string) bool {
 	return filepath.Dir(cleaned) == cleaned
 }
 
-func isMultiRepoParent(dir string) bool {
-	entries, err := os.ReadDir(dir)
+func checkMultiRepoParent(dir string) (cwdExclusionState, error) {
+	entries, err := readDirFn(dir)
 	if err != nil {
-		return false
+		return cwdExclusionUnavailable, err
 	}
 	childRepos := 0
+	var proofErr error
 	for _, entry := range entries {
 		name := entry.Name()
 		if name == ".git" {
@@ -772,19 +806,33 @@ func isMultiRepoParent(dir string) bool {
 			if entry.Type()&os.ModeSymlink == 0 {
 				continue
 			}
-			info, serr := os.Stat(filepath.Join(dir, name))
-			if serr != nil || !info.IsDir() {
+			info, serr := statPathFn(filepath.Join(dir, name))
+			if serr != nil {
+				if !os.IsNotExist(serr) && !errors.Is(serr, os.ErrNotExist) && proofErr == nil {
+					proofErr = serr
+				}
+				continue
+			}
+			if !info.IsDir() {
 				continue
 			}
 		}
-		if _, err := os.Stat(filepath.Join(dir, name, ".git")); err == nil {
+		_, gerr := statPathFn(filepath.Join(dir, name, ".git"))
+		if gerr == nil {
 			childRepos++
 			if childRepos >= 2 {
-				return true
+				return cwdExclusionExcluded, nil
 			}
+			continue
+		}
+		if !os.IsNotExist(gerr) && !errors.Is(gerr, os.ErrNotExist) && proofErr == nil {
+			proofErr = gerr
 		}
 	}
-	return false
+	if proofErr != nil {
+		return cwdExclusionUnavailable, proofErr
+	}
+	return cwdExclusionClear, nil
 }
 
 var (

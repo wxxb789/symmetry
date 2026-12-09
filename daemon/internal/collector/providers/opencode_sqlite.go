@@ -37,13 +37,38 @@ func isOpenCodeSQLitePath(path string) bool {
 	return strings.HasSuffix(lower, ".db") || strings.HasSuffix(lower, ".sqlite") || strings.HasSuffix(lower, ".sqlite3")
 }
 
-func openOpenCodeSQLiteRO(ctx context.Context, path string) (*sql.DB, string, error) {
-	file, info, err := collector.OpenRegularFile(path)
-	if err != nil {
-		return nil, "", err
+// openCodeSQLiteSnapshot binds a read-only SQLite connection and single
+// read-only transaction to the exact OS file identity pinned via an open
+// regular-file handle, preventing pathname swap / inode reuse between opening
+// and reading session authority metadata + turn rows.
+type openCodeSQLiteSnapshot struct {
+	db     *sql.DB
+	tx     *sql.Tx
+	pin    *os.File
+	fileID string
+}
+
+func (s *openCodeSQLiteSnapshot) Close() {
+	if s == nil {
+		return
 	}
-	fileID := collector.FileID(file, info)
-	file.Close()
+	if s.tx != nil {
+		_ = s.tx.Rollback()
+	}
+	if s.db != nil {
+		_ = s.db.Close()
+	}
+	if s.pin != nil {
+		_ = s.pin.Close()
+	}
+}
+
+func openOpenCodeSQLiteSnapshot(ctx context.Context, path string) (*openCodeSQLiteSnapshot, error) {
+	pin, infoBefore, err := collector.OpenRegularFile(path)
+	if err != nil {
+		return nil, err
+	}
+	fileIDBefore := collector.FileID(pin, infoBefore)
 
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -62,32 +87,88 @@ func openOpenCodeSQLiteRO(ctx context.Context, path string) (*sql.DB, string, er
 	}
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
-		return nil, "", err
+		_ = pin.Close()
+		return nil, err
 	}
 	db.SetMaxOpenConns(1)
 	if err := db.PingContext(ctx); err != nil {
-		db.Close()
-		return nil, "", err
+		_ = db.Close()
+		_ = pin.Close()
+		return nil, err
 	}
 	// Enforce read-only at the SQLite connection level as well.
 	if _, err := db.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
-		db.Close()
-		return nil, "", err
+		_ = db.Close()
+		_ = pin.Close()
+		return nil, err
 	}
-	return db, fileID, nil
+	// Begin ONE read-only transaction so every metadata/authority check and
+	// message/part query sees one consistent SQLite snapshot.
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		_ = db.Close()
+		_ = pin.Close()
+		return nil, err
+	}
+	// Acquire the shared read snapshot immediately by querying PRAGMA
+	// database_list and verifying the exact main database file SQLite opened
+	// still matches the pinned OS file handle (pin kept open prevents inode
+	// reuse across the open window).
+	var seq int
+	var dbName, dbFile string
+	if err := tx.QueryRowContext(ctx, "PRAGMA database_list").Scan(&seq, &dbName, &dbFile); err != nil {
+		_ = tx.Rollback()
+		_ = db.Close()
+		_ = pin.Close()
+		return nil, err
+	}
+	checkPath := dbFile
+	if checkPath == "" {
+		checkPath = abs
+	}
+	afterFile, infoAfter, err := collector.OpenRegularFile(checkPath)
+	if err != nil {
+		_ = tx.Rollback()
+		_ = db.Close()
+		_ = pin.Close()
+		return nil, err
+	}
+	fileIDAfter := collector.FileID(afterFile, infoAfter)
+	_ = afterFile.Close()
+	if !os.SameFile(infoBefore, infoAfter) || (fileIDBefore != "" && fileIDAfter != "" && fileIDBefore != fileIDAfter) {
+		_ = tx.Rollback()
+		_ = db.Close()
+		_ = pin.Close()
+		return nil, collector.ErrSourceIdentityMismatch
+	}
+	// Force SQLite to acquire the shared read lock on the main database inside
+	// tx before returning, binding the snapshot to this exact verified file.
+	var schemaVersion int64
+	if err := tx.QueryRowContext(ctx, "PRAGMA schema_version").Scan(&schemaVersion); err != nil {
+		_ = tx.Rollback()
+		_ = db.Close()
+		_ = pin.Close()
+		return nil, err
+	}
+	return &openCodeSQLiteSnapshot{db: db, tx: tx, pin: pin, fileID: fileIDBefore}, nil
 }
 
-func sqliteTableExists(ctx context.Context, db *sql.DB, name string) bool {
+type sqliteQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func sqliteTableExists(ctx context.Context, q sqliteQueryer, name string) bool {
 	var found string
-	err := db.QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
 		"SELECT name FROM sqlite_master WHERE type = 'table' AND lower(name) = lower(?)",
 		name,
 	).Scan(&found)
 	return err == nil && found != ""
 }
 
-func sqliteTableColumns(ctx context.Context, db *sql.DB, table string) map[string]bool {
-	rows, err := db.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", table))
+func sqliteTableColumns(ctx context.Context, q sqliteQueryer, table string) map[string]bool {
+	rows, err := q.QueryContext(ctx, fmt.Sprintf("PRAGMA table_info(%s)", table))
 	if err != nil {
 		return nil
 	}
@@ -136,17 +217,17 @@ func discoverOpenCodeSQLite(ctx context.Context, roots []string) ([]collector.So
 		if !isOpenCodeSQLitePath(path) {
 			return
 		}
-		db, fileID, err := openOpenCodeSQLiteRO(ctx, path)
+		snap, err := openOpenCodeSQLiteSnapshot(ctx, path)
 		if err != nil {
 			return
 		}
-		defer db.Close()
+		defer snap.Close()
 
-		if !sqliteTableExists(ctx, db, "session") {
+		if !sqliteTableExists(ctx, snap.tx, "session") {
 			return
 		}
-		hasMessage := sqliteTableExists(ctx, db, "message")
-		hasPart := sqliteTableExists(ctx, db, "part")
+		hasMessage := sqliteTableExists(ctx, snap.tx, "message")
+		hasPart := sqliteTableExists(ctx, snap.tx, "part")
 		if !hasMessage && !hasPart {
 			return
 		}
@@ -164,7 +245,7 @@ func discoverOpenCodeSQLite(ctx context.Context, roots []string) ([]collector.So
 			modifiedAt = info.ModTime().UTC()
 		}
 
-		sessCols := sqliteTableColumns(ctx, db, "session")
+		sessCols := sqliteTableColumns(ctx, snap.tx, "session")
 		dirExpr := "''"
 		switch {
 		case sessCols["directory"]:
@@ -190,7 +271,7 @@ func discoverOpenCodeSQLite(ctx context.Context, roots []string) ([]collector.So
 			"SELECT id, %s, %s, %s FROM session ORDER BY id ASC",
 			dirExpr, titleExpr, createdExpr,
 		)
-		rows, err := db.QueryContext(ctx, query)
+		rows, err := snap.tx.QueryContext(ctx, query)
 		if err != nil {
 			return
 		}
@@ -223,7 +304,7 @@ func discoverOpenCodeSQLite(ctx context.Context, roots []string) ([]collector.So
 				Path:                  absolute,
 				NativeSessionID:       sessionID,
 				CWD:                   strings.TrimSpace(cwd),
-				DiscoveryFileID:       fileID,
+				DiscoveryFileID:       snap.fileID,
 				DiscoveryHeaderSHA256: openCodeSQLiteSessionHeaderDigest(sessionID, strings.TrimSpace(cwd), strings.TrimSpace(title)),
 				ModifiedAt:            mod,
 			})
@@ -290,17 +371,27 @@ func parseOpenCodeSQLite(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 ) (collector.ParseDelta, error) {
-	db, fileID, err := openOpenCodeSQLiteRO(ctx, ref.Path)
+	return parseOpenCodeSQLiteWithHook(ctx, ref, cursor, nil)
+}
+
+func parseOpenCodeSQLiteWithHook(
+	ctx context.Context,
+	ref collector.SourceRef,
+	cursor collector.SourceCursor,
+	afterSessionCheck func(ctx context.Context) error,
+) (collector.ParseDelta, error) {
+	snap, err := openOpenCodeSQLiteSnapshot(ctx, ref.Path)
 	if err != nil {
 		return collector.ParseDelta{}, err
 	}
-	defer db.Close()
+	defer snap.Close()
 
-	// P1-1: Verify discovery binding on the opened SQLite handle & session row.
-	if ref.DiscoveryFileID != "" && fileID != "" && fileID != ref.DiscoveryFileID {
+	// P1-1: Verify discovery binding on the pinned SQLite handle & session row
+	// inside the single read-only transaction snapshot.
+	if ref.DiscoveryFileID != "" && snap.fileID != "" && snap.fileID != ref.DiscoveryFileID {
 		return collector.ParseDelta{}, collector.ErrSourceIdentityMismatch
 	}
-	sessCols := sqliteTableColumns(ctx, db, "session")
+	sessCols := sqliteTableColumns(ctx, snap.tx, "session")
 	dirExpr := "''"
 	switch {
 	case sessCols["directory"]:
@@ -324,7 +415,7 @@ func parseOpenCodeSQLite(
 
 	var liveCWD, liveTitle string
 	var sessCreated int64
-	if err := db.QueryRowContext(ctx,
+	if err := snap.tx.QueryRowContext(ctx,
 		fmt.Sprintf("SELECT %s, %s, %s FROM session WHERE id = ?", dirExpr, titleExpr, createdExpr),
 		ref.NativeSessionID,
 	).Scan(&liveCWD, &liveTitle, &sessCreated); err != nil {
@@ -336,6 +427,12 @@ func parseOpenCodeSQLite(
 	liveDigest := openCodeSQLiteSessionHeaderDigest(ref.NativeSessionID, strings.TrimSpace(liveCWD), strings.TrimSpace(liveTitle))
 	if ref.DiscoveryHeaderSHA256 != "" && liveDigest != ref.DiscoveryHeaderSHA256 {
 		return collector.ParseDelta{}, collector.ErrSourceIdentityMismatch
+	}
+
+	if afterSessionCheck != nil {
+		if err := afterSessionCheck(ctx); err != nil {
+			return collector.ParseDelta{}, err
+		}
 	}
 
 	var cont openCodeSQLiteContinuation
@@ -350,7 +447,7 @@ func parseOpenCodeSQLite(
 		windowStart = 0
 	}
 
-	rows, err := loadOpenCodeSQLiteRows(ctx, db, ref.NativeSessionID, windowStart)
+	rows, err := loadOpenCodeSQLiteRows(ctx, snap.tx, ref.NativeSessionID, windowStart)
 	if err != nil {
 		return collector.ParseDelta{}, err
 	}
@@ -430,7 +527,7 @@ func parseOpenCodeSQLite(
 		Session:        session,
 		IncarnationSeq: incarnation,
 		Turns:          drafts,
-		FileID:         fileID,
+		FileID:         snap.fileID,
 		More:           more,
 		RowDigests:     committed,
 		Continuation:   encodeContinuation(nextCont),
@@ -440,18 +537,18 @@ func parseOpenCodeSQLite(
 
 func loadOpenCodeSQLiteRows(
 	ctx context.Context,
-	db *sql.DB,
+	q sqliteQueryer,
 	sessionID string,
 	windowStartMS int64,
 ) ([]openCodeSQLiteRow, error) {
-	hasMessage := sqliteTableExists(ctx, db, "message")
-	hasPart := sqliteTableExists(ctx, db, "part")
+	hasMessage := sqliteTableExists(ctx, q, "message")
+	hasPart := sqliteTableExists(ctx, q, "part")
 
 	// Prefer native `message` table (with optional joined `part` rows when
 	// present); fall back to `part` alone if only `part` exists.
 	var out []openCodeSQLiteRow
 	if hasMessage {
-		msgCols := sqliteTableColumns(ctx, db, "message")
+		msgCols := sqliteTableColumns(ctx, q, "message")
 		sessCol := "session_id"
 		if !msgCols["session_id"] && msgCols["sessionid"] {
 			sessCol = "sessionID"
@@ -459,33 +556,33 @@ func loadOpenCodeSQLiteRows(
 		updatedCol := "COALESCE(time_updated, time_created, 0)"
 		switch {
 		case msgCols["time_updated"] && msgCols["time_created"]:
-			updatedCol = "COALESCE(time_updated, time_created, 0)"
+			updatedCol = "COALESCE(m.time_updated, m.time_created, 0)"
 		case msgCols["updated_at"] && msgCols["created_at"]:
-			updatedCol = "COALESCE(updated_at, created_at, 0)"
+			updatedCol = "COALESCE(m.updated_at, m.created_at, 0)"
 		case msgCols["updated_at"]:
-			updatedCol = "COALESCE(updated_at, 0)"
+			updatedCol = "COALESCE(m.updated_at, 0)"
 		case msgCols["time_created"]:
-			updatedCol = "COALESCE(time_created, 0)"
+			updatedCol = "COALESCE(m.time_created, 0)"
 		}
 		createdCol := "0"
 		switch {
 		case msgCols["time_created"]:
-			createdCol = "COALESCE(time_created, 0)"
+			createdCol = "COALESCE(m.time_created, 0)"
 		case msgCols["created_at"]:
-			createdCol = "COALESCE(created_at, 0)"
+			createdCol = "COALESCE(m.created_at, 0)"
 		}
 		dataCol := "''"
 		if msgCols["data"] {
-			dataCol = "COALESCE(data, '')"
+			dataCol = "COALESCE(m.data, '')"
 		}
 
 		// Load parts per message_id if a `part` table exists, so messages whose
 		// text/tool blocks live in `part` also update their content_sha256 when
 		// any part updates in place.
 		partsByMsg := make(map[string][]json.RawMessage)
-		partMaxUpdated := make(map[string]int64)
+		effectiveExpr := updatedCol
 		if hasPart {
-			partCols := sqliteTableColumns(ctx, db, "part")
+			partCols := sqliteTableColumns(ctx, q, "part")
 			pSessCol := "session_id"
 			if !partCols["session_id"] && partCols["sessionid"] {
 				pSessCol = "sessionID"
@@ -495,24 +592,37 @@ func loadOpenCodeSQLiteRows(
 				pMsgCol = "messageID"
 			}
 			pUpdCol := "0"
-			if partCols["time_updated"] {
-				pUpdCol = "COALESCE(time_updated, time_created, 0)"
-			} else if partCols["updated_at"] {
-				pUpdCol = "COALESCE(updated_at, 0)"
+			switch {
+			case partCols["time_updated"] && partCols["time_created"]:
+				pUpdCol = "COALESCE(p.time_updated, p.time_created, 0)"
+			case partCols["time_updated"]:
+				pUpdCol = "COALESCE(p.time_updated, 0)"
+			case partCols["updated_at"] && partCols["created_at"]:
+				pUpdCol = "COALESCE(p.updated_at, p.created_at, 0)"
+			case partCols["updated_at"]:
+				pUpdCol = "COALESCE(p.updated_at, 0)"
+			case partCols["time_created"]:
+				pUpdCol = "COALESCE(p.time_created, 0)"
+			case partCols["created_at"]:
+				pUpdCol = "COALESCE(p.created_at, 0)"
 			}
-			pQuery := fmt.Sprintf(
-				"SELECT %s, COALESCE(data, ''), %s FROM part WHERE %s = ? ORDER BY id ASC",
-				pMsgCol, pUpdCol, pSessCol,
+			// P1-5: Filter and order on the effective timestamp
+			// max(message.updated, max(part.updated)) directly in SQL so a
+			// part edit within the overlap window is never filtered out when
+			// the parent message's own timestamp is older.
+			effectiveExpr = fmt.Sprintf(
+				"MAX(%s, COALESCE((SELECT MAX(%s) FROM part p WHERE p.%s = m.id), %s))",
+				updatedCol, pUpdCol, pMsgCol, updatedCol,
 			)
-			if pRows, perr := db.QueryContext(ctx, pQuery, sessionID); perr == nil {
+			pQuery := fmt.Sprintf(
+				"SELECT p.%s, COALESCE(p.data, '') FROM part p WHERE p.%s = ? ORDER BY p.id ASC",
+				pMsgCol, pSessCol,
+			)
+			if pRows, perr := q.QueryContext(ctx, pQuery, sessionID); perr == nil {
 				for pRows.Next() {
 					var msgID, pData string
-					var pUpd int64
-					if pRows.Scan(&msgID, &pData, &pUpd) == nil && strings.TrimSpace(pData) != "" {
+					if pRows.Scan(&msgID, &pData) == nil && strings.TrimSpace(pData) != "" {
 						partsByMsg[msgID] = append(partsByMsg[msgID], json.RawMessage(pData))
-						if pUpd > partMaxUpdated[msgID] {
-							partMaxUpdated[msgID] = pUpd
-						}
 					}
 				}
 				pRows.Close()
@@ -520,10 +630,10 @@ func loadOpenCodeSQLiteRows(
 		}
 
 		query := fmt.Sprintf(
-			"SELECT id, %s, %s, %s FROM message WHERE %s = ? AND (%s >= ? OR ? = 0) ORDER BY %s ASC, id ASC",
-			updatedCol, createdCol, dataCol, sessCol, updatedCol, updatedCol,
+			"SELECT m.id, %s AS eff_updated, %s, %s FROM message m WHERE m.%s = ? AND (%s >= ? OR ? = 0) ORDER BY eff_updated ASC, m.id ASC",
+			effectiveExpr, createdCol, dataCol, sessCol, effectiveExpr,
 		)
-		mRows, err := db.QueryContext(ctx, query, sessionID, windowStartMS, windowStartMS)
+		mRows, err := q.QueryContext(ctx, query, sessionID, windowStartMS, windowStartMS)
 		if err != nil {
 			return nil, err
 		}
@@ -534,9 +644,6 @@ func loadOpenCodeSQLiteRows(
 			var updatedMS, createdMS int64
 			if err := mRows.Scan(&id, &updatedMS, &createdMS, &dataStr); err != nil {
 				return nil, err
-			}
-			if pUpd := partMaxUpdated[id]; pUpd > updatedMS {
-				updatedMS = pUpd
 			}
 			line, contentHash, ok := synthesizeOpenCodeRowJSON(id, sessionID, createdMS, updatedMS, dataStr, partsByMsg[id])
 			if !ok {
@@ -557,7 +664,7 @@ func loadOpenCodeSQLiteRows(
 	}
 
 	if hasPart {
-		partCols := sqliteTableColumns(ctx, db, "part")
+		partCols := sqliteTableColumns(ctx, q, "part")
 		pSessCol := "session_id"
 		if !partCols["session_id"] && partCols["sessionid"] {
 			pSessCol = "sessionID"
@@ -578,7 +685,7 @@ func loadOpenCodeSQLiteRows(
 			"SELECT id, %s, %s, COALESCE(data, '') FROM part WHERE %s = ? AND (%s >= ? OR ? = 0) ORDER BY %s ASC, id ASC",
 			updatedCol, createdCol, pSessCol, updatedCol, updatedCol,
 		)
-		pRows, err := db.QueryContext(ctx, query, sessionID, windowStartMS, windowStartMS)
+		pRows, err := q.QueryContext(ctx, query, sessionID, windowStartMS, windowStartMS)
 		if err != nil {
 			return nil, err
 		}

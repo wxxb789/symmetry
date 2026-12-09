@@ -79,14 +79,17 @@ type ArchiveIngestRequest struct {
 
 // ArchiveIngestSession is one session entry inside ArchiveIngestRequest.
 type ArchiveIngestSession struct {
-	NativeSessionID string              `json:"native_session_id"`
-	HarnessKind     string              `json:"harness_kind"`
-	Origin          Origin              `json:"origin"`
-	GitBranch       string              `json:"git_branch,omitempty"`
-	HeadOID         string              `json:"head_oid,omitempty"`
-	StartedAt       string              `json:"started_at"`
-	LastActivityAt  string              `json:"last_activity_at"`
-	Turns           []ArchiveIngestTurn `json:"turns"`
+	NativeSessionID          string              `json:"native_session_id"`
+	HarnessKind              string              `json:"harness_kind"`
+	Origin                   Origin              `json:"origin"`
+	GitBranch                string              `json:"git_branch,omitempty"`
+	HeadOID                  string              `json:"head_oid,omitempty"`
+	StartedAt                string              `json:"started_at"`
+	LastActivityAt           string              `json:"last_activity_at"`
+	SeededFromSessionID      string              `json:"seeded_from_session_id,omitempty"`
+	SeededFromIncarnationSeq int                 `json:"seeded_from_incarnation_seq,omitempty"`
+	SeededUpToTurnSeq        int                 `json:"seeded_up_to_turn_seq,omitempty"`
+	Turns                    []ArchiveIngestTurn `json:"turns"`
 }
 
 // ArchiveIngestTurn is one turn entry inside ArchiveIngestSession, strictly
@@ -100,6 +103,7 @@ type ArchiveIngestTurn struct {
 	FilesTouched   []string `json:"files_touched,omitempty"`
 	ContentText    string   `json:"content_text"`
 	ContentSHA256  string   `json:"content_sha256"`
+	IsImportedSeed bool     `json:"is_imported_seed,omitempty"`
 	OccurredAt     string   `json:"occurred_at,omitempty"`
 }
 
@@ -144,17 +148,30 @@ type RowDigest struct {
 	Digest string `json:"digest"`
 }
 
+// SplitRecordCheckpoint records an opaque intra-record turn offset when a
+// single native record fans out across multiple upload batches (>100 turns or
+// wire size caps) and partial ACK occurs before revocation/readmission (P2-2).
+// On readmission at the exact (IncarnationSeq, RecordOffset / RecordRowKey),
+// BuildTurns skips the already-ACKed draft prefix and continues strictly at
+// the next unacknowledged turn_seq.
+type SplitRecordCheckpoint struct {
+	RecordOffset  int64  `json:"ro,omitempty"`
+	RecordRowKey  string `json:"rk,omitempty"`
+	AckedSubTurns int    `json:"ast,omitempty"`
+}
+
 // IncarnationState is the committed read position of one native source. A
 // rewrite, truncation, or file identity change opens a new incarnation and
 // drops the provider continuation that belonged to the previous file content.
 type IncarnationState struct {
-	FileID          string          `json:"file_id,omitempty"`
-	IncarnationSeq  int             `json:"incarnation_seq"`
-	CommittedOffset int64           `json:"committed_offset"`
-	PrefixSHA256    string          `json:"prefix_sha256,omitempty"`
-	TailSHA256      string          `json:"tail_sha256,omitempty"`
-	LastTurnSeq     int             `json:"last_turn_seq"`
-	Continuation    json.RawMessage `json:"continuation,omitempty"`
+	FileID          string                 `json:"file_id,omitempty"`
+	IncarnationSeq  int                    `json:"incarnation_seq"`
+	CommittedOffset int64                  `json:"committed_offset"`
+	PrefixSHA256    string                 `json:"prefix_sha256,omitempty"`
+	TailSHA256      string                 `json:"tail_sha256,omitempty"`
+	LastTurnSeq     int                    `json:"last_turn_seq"`
+	Continuation    json.RawMessage        `json:"continuation,omitempty"`
+	SplitCheckpoint *SplitRecordCheckpoint `json:"split_checkpoint,omitempty"`
 }
 
 // SourceCursor is the per-source resumable cursor. Revision provides the

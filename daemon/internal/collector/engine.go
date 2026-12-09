@@ -299,6 +299,7 @@ func reconciledAckedCursor(stage OutboxStage) *SourceCursor {
 		reconciled.PrefixSHA256 = ""
 		reconciled.TailSHA256 = ""
 		reconciled.Continuation = nil
+		reconciled.SplitCheckpoint = nil
 	} else if lastAcked.IncarnationSeq == reconciled.IncarnationSeq && lastAcked.LastTurnSeq > reconciled.LastTurnSeq {
 		reconciled.LastTurnSeq = lastAcked.LastTurnSeq
 	}
@@ -318,6 +319,12 @@ func reconciledAckedCursor(stage OutboxStage) *SourceCursor {
 			} else {
 				reconciled.Continuation = nil
 			}
+		}
+		if wm.Split != nil {
+			copied := *wm.Split
+			reconciled.SplitCheckpoint = &copied
+		} else {
+			reconciled.SplitCheckpoint = nil
 		}
 		if wm.Session != nil {
 			copied := *wm.Session
@@ -398,6 +405,9 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		}
 	}
 
+	// P2-1: Enforce ONE shared 64 MiB byte budget across all parser pages
+	// within this Sync poll for this source.
+	pollCtx, budget := withPollBudget(ctx, MaxLocalReadBytes)
 	for range maxDrainPasses {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -409,7 +419,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if !ok {
 			cursor = SourceCursor{SourceID: ref.SourceID}
 		}
-		delta, err := provider.ParseIncremental(ctx, ref, cursor)
+		delta, err := provider.ParseIncremental(pollCtx, ref, cursor)
 		if err != nil {
 			if errors.Is(err, ErrSourceIdentityMismatch) {
 				// P1-1: The file identity or header changed after discovery.
@@ -446,6 +456,14 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if next.RowDigests == nil {
 			next.RowDigests = cursor.RowDigests
 		}
+		// Account for source bytes consumed in this page against the single
+		// 64 MiB per-Sync poll budget.
+		if delta.Rewritten {
+			budget.add(delta.NextOffset)
+		} else if delta.NextOffset > cursor.CommittedOffset {
+			budget.add(delta.NextOffset - cursor.CommittedOffset)
+		}
+		budgetExhausted := delta.LocalBudgetStopped || delta.OversizedSingleLine || (budget.consumed > 0 && budget.remaining() <= 0)
 		if len(turns) > 0 {
 			sourceForRange := func(firstIdx, lastIdx int) BatchSource {
 				batchSession := sessionForTurnRange(cursor.Session, session, marks, firstIdx, lastIdx, len(turns), ref, e.scrubber)
@@ -474,7 +492,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 					if saveErr := e.cursors.Save(ctx, skipNext, cursor.Revision); saveErr != nil {
 						return fmt.Errorf("save cursor after skipping oversized line: %w", saveErr)
 					}
-					if !delta.More || delta.LocalBudgetStopped || delta.OversizedSingleLine {
+					if !delta.More || budgetExhausted {
 						return nil
 					}
 					continue
@@ -490,7 +508,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 			}
 			// P2-1: Stop at the 64 MiB local threshold (or isolated oversized
 			// line) per Sync poll instead of looping 32x (~2 GiB) in one Sync.
-			if !delta.More || delta.LocalBudgetStopped || delta.OversizedSingleLine {
+			if !delta.More || budgetExhausted {
 				return nil
 			}
 			continue
@@ -501,7 +519,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if err := e.cursors.Save(ctx, next, cursor.Revision); err != nil {
 			return fmt.Errorf("save cursor: %w", err)
 		}
-		if !delta.More || delta.LocalBudgetStopped || delta.OversizedSingleLine {
+		if !delta.More || budgetExhausted {
 			return nil
 		}
 	}
@@ -545,195 +563,6 @@ func (e *Engine) stageAndUpload(
 	return e.drainOutbox(ctx, stage)
 }
 
-// computeBatchWatermarks derives the exact per-batch committed source offset,
-// parser-bound head/tail digests (computed from the SAME verified read
-// generation, never reopening the file post-parse), per-batch provider
-// continuation snapshot, and snapshot row ledger watermark for each encoded
-// batch. When partial ACK occurs and a later batch is revoked, reconciling to
-// the last ACKed batch's watermark resumes strictly after the acknowledged
-// prefix only when verifiable digests exist.
-func computeBatchWatermarks(
-	previous SourceCursor,
-	next SourceCursor,
-	turns []CollectedTurn,
-	marks []turnSourceMark,
-	batches []EncodedBatch,
-	prunedRowKeys []string,
-	ref SourceRef,
-	scrubber Scrubber,
-) ([]BatchWatermark, error) {
-	if len(batches) == 0 {
-		return nil, nil
-	}
-	watermarks := make([]BatchWatermark, len(batches))
-	isSnapshot := next.RowDigests != nil && (len(next.RowDigests) > 0 || len(previous.RowDigests) > 0)
-	var runningRows map[string]RowDigest
-	if isSnapshot {
-		runningRows = maps.Clone(previous.RowDigests)
-		if runningRows == nil {
-			runningRows = make(map[string]RowDigest)
-		}
-		// On a verified final snapshot page, vanished rows have already been
-		// proved absent across the entire complete file; remove them from the
-		// partial watermark base so replacing rows at the 65,536 ceiling across
-		// multiple upload batches stays strictly <= maxSnapshotRowBudget in
-		// every durable and reconcilable checkpoint.
-		for _, prunedKey := range prunedRowKeys {
-			delete(runningRows, prunedKey)
-		}
-	}
-	// Build seq -> mark lookup for turns in this delta.
-	markBySeq := make(map[int]turnSourceMark, len(turns))
-	for i, t := range turns {
-		if i < len(marks) {
-			markBySeq[t.TurnSeq] = marks[i]
-		}
-	}
-	runningOffset := previous.CommittedOffset
-	runningPrefix := previous.PrefixSHA256
-	runningTail := previous.TailSHA256
-	hasRunningOffset := false
-	runningCont := append([]byte(nil), previous.Continuation...)
-	hasRunningCont := false
-	var runningSession *CollectedSession
-	if previous.Session != nil {
-		copied := *previous.Session
-		runningSession = &copied
-	}
-	if next.IncarnationSeq > previous.IncarnationSeq {
-		runningOffset = 0
-		runningPrefix = ""
-		runningTail = ""
-		runningCont = nil
-		runningSession = nil
-	}
-	for bi, batch := range batches {
-		var wm BatchWatermark
-		if bi == len(batches)-1 {
-			// The final batch commits the entire delta's proposed cursor.
-			wm.HasOffset = true
-			wm.Offset = next.CommittedOffset
-			wm.PrefixSHA = next.PrefixSHA256
-			wm.TailSHA = next.TailSHA256
-			wm.HasCont = true
-			if len(next.Continuation) > 0 {
-				wm.Continuation = append([]byte(nil), next.Continuation...)
-			}
-			if next.Session != nil {
-				copied := *next.Session
-				wm.Session = &copied
-			}
-			if isSnapshot {
-				wm.RowDigests = maps.Clone(next.RowDigests)
-			}
-			watermarks[bi] = wm
-			continue
-		}
-		batchMaxOffset := runningOffset
-		batchPrefix := runningPrefix
-		batchTail := runningTail
-		batchHasOffset := hasRunningOffset
-		batchCont := runningCont
-		batchHasCont := hasRunningCont
-		batchSession := runningSession
-		// Check whether the next batch starts on a turn produced by the same
-		// source record (multi-turn JSONL line, e.g. assistant message with
-		// multiple tool_use blocks). If so, we cannot advance the byte offset
-		// past that shared line without skipping the remaining turns in batch+1.
-		var nextBatchStartOffset int64
-		var nextBatchStartDeferred bool
-		var nextRowKey string
-		if nextFirst, ok := markBySeq[batches[bi+1].FirstTurnSeq]; ok {
-			nextBatchStartOffset = nextFirst.offsetEnd
-			nextBatchStartDeferred = nextFirst.deferred
-			nextRowKey = nextFirst.rowKey
-		}
-		for seq := batch.FirstTurnSeq; seq <= batch.LastTurnSeq; seq++ {
-			m, ok := markBySeq[seq]
-			if !ok {
-				continue
-			}
-			if m.deferred {
-				// Deferred flush drafts carry an exact provider-owned
-				// continuation snapshot paired with the verified scan/boundary
-				// byte offset (which may equal batchMaxOffset, e.g. prior-page
-				// flush or EOF flush after a canonical at the same offset).
-				// Advance whenever this draft's coordinate is at or beyond the
-				// running offset and has verified digests (or stays at base
-				// offset 0 with empty digests on an empty-records EOF flush).
-				if m.offsetEnd >= batchMaxOffset &&
-					(m.offsetEnd == 0 || (m.prefixSHA != "" && m.tailSHA != "")) {
-					batchMaxOffset = m.offsetEnd
-					batchPrefix = m.prefixSHA
-					batchTail = m.tailSHA
-					batchHasOffset = true
-					if m.continuation != nil {
-						batchCont = append([]byte(nil), m.continuation...)
-						batchHasCont = true
-					}
-					if m.session != nil && scrubber != nil {
-						batchSession = mergeSession(previous.Session, m.session, ref, scrubber)
-					}
-				}
-			} else if m.offsetEnd > batchMaxOffset {
-				sharedNativeLine := nextBatchStartOffset > 0 && !nextBatchStartDeferred && m.offsetEnd == nextBatchStartOffset
-				if !sharedNativeLine &&
-					m.prefixSHA != "" && m.tailSHA != "" {
-					batchMaxOffset = m.offsetEnd
-					batchPrefix = m.prefixSHA
-					batchTail = m.tailSHA
-					batchHasOffset = true
-					if m.continuation != nil {
-						batchCont = append([]byte(nil), m.continuation...)
-						batchHasCont = true
-					}
-					if m.session != nil && scrubber != nil {
-						batchSession = mergeSession(previous.Session, m.session, ref, scrubber)
-					}
-				}
-			}
-			if isSnapshot && m.rowKey != "" && m.rowDigest != "" {
-				// Likewise, only checkpoint a snapshot row once all turns from
-				// that row have been covered by this batch (not split across batches).
-				if nextRowKey == "" || m.rowKey != nextRowKey {
-					runningRows[m.rowKey] = RowDigest{Digest: m.rowDigest}
-				}
-			}
-		}
-		if batchHasOffset {
-			runningOffset = batchMaxOffset
-			runningPrefix = batchPrefix
-			runningTail = batchTail
-			hasRunningOffset = true
-			wm.HasOffset = true
-			wm.Offset = batchMaxOffset
-			wm.PrefixSHA = batchPrefix
-			wm.TailSHA = batchTail
-		}
-		if batchHasCont {
-			runningCont = batchCont
-			hasRunningCont = true
-			wm.HasCont = true
-			if len(batchCont) > 0 {
-				wm.Continuation = append([]byte(nil), batchCont...)
-			}
-		}
-		if batchSession != nil {
-			runningSession = batchSession
-			copied := *batchSession
-			wm.Session = &copied
-		}
-		if isSnapshot {
-			if len(runningRows) > maxSnapshotRowBudget {
-				return nil, fmt.Errorf("%w: partial upload watermark exceeds %d rows", ErrSnapshotBudgetExceeded, maxSnapshotRowBudget)
-			}
-			wm.RowDigests = maps.Clone(runningRows)
-		}
-		watermarks[bi] = wm
-	}
-	return watermarks, nil
-}
-
 func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {
 	for index := stage.Acked; index < len(stage.Batches); index++ {
 		if err := ctx.Err(); err != nil {
@@ -741,18 +570,21 @@ func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {
 		}
 		if err := e.uploader.Upload(ctx, stage.Batches[index]); err != nil {
 			if IsTerminalReject(err) {
-				// P1-3 (Rule 3): Definitive, record-specific terminal upload
-				// rejection. Report the error and atomically retire the stage
-				// while advancing the cursor past the failed record's complete
-				// offset so subsequent records are never deadlocked.
-				// Transient/ACK-uncertain errors fall through untouched and
-				// preserve byte-identical replay.
-				e.onError(fmt.Errorf("source %s: terminal upload rejection for batch %s: %w", stage.SourceID, stage.Batches[index].BatchID, err))
-				skipCursor := retiredRejectedCursor(stage)
-				if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, &skipCursor); derr != nil {
-					return fmt.Errorf("retire rejected outbox %s: %w", stage.SourceID, derr)
+				// P1-3 (Rule 3): ONLY retire the stage cursor when the rejected
+				// batch is a provably isolated oversized single-line record
+				// (OversizedSingleLine && single-batch Rule 3 attempt). For a
+				// normal multi-record delta, NEVER advance the cursor past
+				// unaffected or unsent successor batches — leave the staged
+				// outbox intact and return the error.
+				if stage.OversizedSingleLine && index == len(stage.Batches)-1 {
+					e.onError(fmt.Errorf("source %s: terminal upload rejection for oversized single-line batch %s: %w", stage.SourceID, stage.Batches[index].BatchID, err))
+					skipCursor := retiredRejectedCursor(stage)
+					if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, &skipCursor); derr != nil {
+						return fmt.Errorf("retire rejected outbox %s: %w", stage.SourceID, derr)
+					}
+					return nil
 				}
-				return nil
+				return fmt.Errorf("upload %s: %w", stage.Batches[index].BatchID, err)
 			}
 			return fmt.Errorf("upload %s: %w", stage.Batches[index].BatchID, err)
 		}
@@ -842,6 +674,7 @@ func cursorEquals(a, b SourceCursor) bool {
 		a.TailSHA256 == b.TailSHA256 &&
 		a.LastTurnSeq == b.LastTurnSeq &&
 		string(a.Continuation) == string(b.Continuation) &&
+		splitCheckpointEquals(a.SplitCheckpoint, b.SplitCheckpoint) &&
 		sessionEquals(a.Session, b.Session) &&
 		maps.EqualFunc(a.RowDigests, b.RowDigests, func(left, right RowDigest) bool { return left == right })
 }
@@ -956,6 +789,13 @@ func mergeSession(previous, delta *CollectedSession, ref SourceRef, scrubber Scr
 }
 
 func sessionEquals(a, b *CollectedSession) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func splitCheckpointEquals(a, b *SplitRecordCheckpoint) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}

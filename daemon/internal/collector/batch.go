@@ -172,7 +172,7 @@ func EncodeIngestBatch(source BatchSource, incarnationSeq int, turns []Collected
 	if err := validateBatchSource(source); err != nil {
 		return nil, err
 	}
-	if incarnationSeq < 1 {
+	if !isSafeWireSeq(incarnationSeq) {
 		return nil, fmt.Errorf("%w: invalid incarnation", ErrInvalidBatch)
 	}
 	source.StartedAt = normalizeTimestamp(source.StartedAt, time.Unix(0, 0).UTC())
@@ -209,7 +209,7 @@ func encodeIngestBatchesAtomicWithSource(sourceFor func(firstIdx, lastIdx int) B
 	if sourceFor == nil {
 		return nil, fmt.Errorf("%w: missing batch source", ErrInvalidBatch)
 	}
-	if incarnationSeq < 1 {
+	if !isSafeWireSeq(incarnationSeq) {
 		return nil, fmt.Errorf("%w: invalid incarnation", ErrInvalidBatch)
 	}
 	if len(turns) == 0 {
@@ -451,6 +451,7 @@ func marshalBatch(source BatchSource, incarnationSeq int, turns []CollectedTurn)
 			FilesTouched:   wireFilesTouched(turn.FilesTouched),
 			ContentText:    turn.ContentText,
 			ContentSHA256:  turn.ContentSHA256,
+			IsImportedSeed: turn.IsImportedSeed,
 			OccurredAt:     formatV2Timestamp(occ),
 		}
 	}
@@ -468,6 +469,15 @@ func marshalBatch(source BatchSource, incarnationSeq int, turns []CollectedTurn)
 		StartedAt:       formatV2Timestamp(startedAt),
 		LastActivityAt:  formatV2Timestamp(lastActivity),
 		Turns:           wireTurns,
+	}
+	if source.SeedSourceSessionID != "" {
+		session.SeededFromSessionID = source.SeedSourceSessionID
+	}
+	if source.SeedIncarnationSeq > 0 {
+		session.SeededFromIncarnationSeq = source.SeedIncarnationSeq
+	}
+	if source.SeedUpToTurnSeq > 0 {
+		session.SeededUpToTurnSeq = source.SeedUpToTurnSeq
 	}
 	sessionsBytes, err := encodeJSON([]ArchiveIngestSession{session})
 	if err != nil {
@@ -608,19 +618,23 @@ func DecodeBoundedIngestBatch(reader io.Reader) (IngestBatch, error) {
 			FilesTouchedText: FilesTouchedText(wt.FilesTouched),
 			ContentText:      wt.ContentText,
 			ContentSHA256:    wt.ContentSHA256,
+			IsImportedSeed:   wt.IsImportedSeed,
 			OccurredAt:       occ,
 		}
 	}
 	return IngestBatch{
 		BatchID: req.BatchID,
 		Source: BatchSource{
-			InstanceID:      req.InstanceID,
-			HarnessKind:     sess.HarnessKind,
-			NativeSessionID: sess.NativeSessionID,
-			Origin:          sess.Origin,
-			GitBranch:       sess.GitBranch,
-			HeadOID:         sess.HeadOID,
-			StartedAt:       startedAt,
+			InstanceID:          req.InstanceID,
+			HarnessKind:         sess.HarnessKind,
+			NativeSessionID:     sess.NativeSessionID,
+			Origin:              sess.Origin,
+			GitBranch:           sess.GitBranch,
+			HeadOID:             sess.HeadOID,
+			SeedSourceSessionID: sess.SeededFromSessionID,
+			SeedIncarnationSeq:  sess.SeededFromIncarnationSeq,
+			SeedUpToTurnSeq:     sess.SeededUpToTurnSeq,
+			StartedAt:           startedAt,
 		},
 		IncarnationSeq: incarnation,
 		Turns:          turns,
@@ -690,11 +704,20 @@ func ValidateArchiveIngestRequest(req ArchiveIngestRequest) error {
 		if _, err := parseV2Timestamp(sess.LastActivityAt); err != nil {
 			return err
 		}
+		if len(sess.SeededFromSessionID) > MaxNativeSessionIDBytes {
+			return fmt.Errorf("%w: seeded_from_session_id exceeds 256 bytes", ErrInvalidBatch)
+		}
+		if sess.SeededFromIncarnationSeq != 0 && !isSafeWireSeq(sess.SeededFromIncarnationSeq) {
+			return fmt.Errorf("%w: invalid seeded_from_incarnation_seq", ErrInvalidBatch)
+		}
+		if sess.SeededUpToTurnSeq != 0 && !isSafeWireSeq(sess.SeededUpToTurnSeq) {
+			return fmt.Errorf("%w: invalid seeded_up_to_turn_seq", ErrInvalidBatch)
+		}
 		if len(sess.Turns) > MaxTurnsPerBatch {
 			return ErrBatchTurnLimit
 		}
 		for _, turn := range sess.Turns {
-			if turn.IncarnationSeq < 1 || turn.TurnSeq < 1 {
+			if !isSafeWireSeq(turn.IncarnationSeq) || !isSafeWireSeq(turn.TurnSeq) {
 				return fmt.Errorf("%w: invalid turn sequence", ErrInvalidBatch)
 			}
 			if !turn.Role.Valid() {
@@ -728,7 +751,7 @@ func ValidateArchiveIngestRequest(req ArchiveIngestRequest) error {
 }
 
 func validateCollectedTurnCaps(turn CollectedTurn) error {
-	if turn.TurnSeq < 1 || turn.IncarnationSeq < 1 {
+	if !isSafeWireSeq(turn.TurnSeq) || !isSafeWireSeq(turn.IncarnationSeq) {
 		return fmt.Errorf("%w: inconsistent turn identity", ErrInvalidBatch)
 	}
 	if !turn.Role.Valid() {
@@ -759,7 +782,7 @@ func validateCollectedTurnCaps(turn CollectedTurn) error {
 
 // ValidateIngestBatch re-checks the batch contract on an IngestBatch view.
 func ValidateIngestBatch(batch IngestBatch) error {
-	if !isLowerUUID(batch.BatchID) || batch.IncarnationSeq < 1 {
+	if !isLowerUUID(batch.BatchID) || !isSafeWireSeq(batch.IncarnationSeq) {
 		return fmt.Errorf("%w: missing identity", ErrInvalidBatch)
 	}
 	if err := validateBatchSource(batch.Source); err != nil {
@@ -826,8 +849,18 @@ func validateBatchSource(source BatchSource) error {
 	if source.SeedTargetIncarnation < 0 {
 		return fmt.Errorf("%w: invalid seed_target_incarnation", ErrInvalidBatch)
 	}
+	if source.SeedIncarnationSeq != 0 && !isSafeWireSeq(source.SeedIncarnationSeq) {
+		return fmt.Errorf("%w: invalid seed_incarnation_seq", ErrInvalidBatch)
+	}
+	if source.SeedUpToTurnSeq != 0 && !isSafeWireSeq(source.SeedUpToTurnSeq) {
+		return fmt.Errorf("%w: invalid seed_up_to_turn_seq", ErrInvalidBatch)
+	}
 	if !source.StartedAt.IsZero() && !isMarshalableTime(source.StartedAt) {
 		return fmt.Errorf("%w: invalid started_at timestamp", ErrInvalidBatch)
 	}
 	return nil
+}
+
+func isSafeWireSeq(seq int) bool {
+	return seq >= 1 && seq <= MaxSafeWireInteger
 }

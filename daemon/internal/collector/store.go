@@ -44,6 +44,7 @@ type BatchWatermark struct {
 	Continuation json.RawMessage      `json:"c,omitempty"`
 	HasCont      bool                 `json:"hc,omitempty"`
 	Session      *CollectedSession    `json:"s,omitempty"`
+	Split        *SplitRecordCheckpoint `json:"sp,omitempty"`
 }
 
 // OutboxStage is the durable pre-send state of one source: the proposed cursor
@@ -255,6 +256,10 @@ func cloneCursor(cursor SourceCursor) SourceCursor {
 	if len(cursor.Continuation) > 0 {
 		cursor.Continuation = append([]byte(nil), cursor.Continuation...)
 	}
+	if cursor.SplitCheckpoint != nil {
+		copied := *cursor.SplitCheckpoint
+		cursor.SplitCheckpoint = &copied
+	}
 	return cursor
 }
 
@@ -275,6 +280,10 @@ func cloneOutboxStage(stage OutboxStage) OutboxStage {
 			if w.Session != nil {
 				copied := *w.Session
 				w.Session = &copied
+			}
+			if w.Split != nil {
+				copied := *w.Split
+				w.Split = &copied
 			}
 			watermarks[i] = w
 		}

@@ -402,7 +402,7 @@ func TestP1_4_LargeUnterminatedTailZeroAdvanceThenCompletesOnNewline(t *testing.
 		maxRead: 64 << 10,
 	}
 	recs, consumed, _, _, more, oversized, _, mal, err := readRecordsWithDigests(
-		ctx, memReader, 0, int64(len(memReader.data)), threshold, maxDeltaLines, true, nil, nil,
+		ctx, memReader, 0, int64(len(memReader.data)), threshold, maxDeltaLines, true, nil, nil, true,
 	)
 	if err != nil {
 		t.Fatalf("bounded scan on unterminated tail violated 64 KiB read cap: %v", err)
