@@ -21,9 +21,9 @@ defmodule SymmetryControl.Accounts.EntraJwks do
   require Logger
 
   @table __MODULE__
-  @fetch_key {__MODULE__, :last_fetch_at}
   @explicit_alg "RS256"
   @default_miss_cooldown_ms 30_000
+  @default_failure_cooldown_ms 30_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -35,6 +35,7 @@ defmodule SymmetryControl.Accounts.EntraJwks do
     url = Keyword.get(opts, :jwks_url) || Settings.jwks_url() || raise "No url set for fetching JWKS!"
     refresh_interval = Keyword.get(opts, :time_interval, Settings.jwks_refresh_interval_ms())
     miss_cooldown_ms = Keyword.get(opts, :miss_cooldown_ms, @default_miss_cooldown_ms)
+    failure_cooldown_ms = Keyword.get(opts, :failure_cooldown_ms, miss_cooldown_ms || @default_failure_cooldown_ms)
     [_, _, {:jws, {:alg, supported_algs}}] = JOSE.JWA.supports()
 
     ensure_table()
@@ -51,7 +52,9 @@ defmodule SymmetryControl.Accounts.EntraJwks do
       jwks_url: url,
       refresh_interval: refresh_interval,
       miss_cooldown_ms: miss_cooldown_ms,
+      failure_cooldown_ms: failure_cooldown_ms,
       last_miss_refresh_at_ms: nil,
+      last_failure_at_ms: nil,
       miss_timer: nil,
       fetch_opts: fetch_opts,
       in_flight: nil,
@@ -60,9 +63,12 @@ defmodule SymmetryControl.Accounts.EntraJwks do
 
     first_fetch_sync = Keyword.get(opts, :first_fetch_sync, false)
 
-    if first_fetch_sync do
-      publish_fetch_result(fetch_signers(url, fetch_opts))
-    end
+    state =
+      if first_fetch_sync do
+        apply_fetch_result(state, fetch_signers(url, fetch_opts))
+      else
+        state
+      end
 
     schedule_periodic_refresh(refresh_interval)
 
@@ -87,7 +93,7 @@ defmodule SymmetryControl.Accounts.EntraJwks do
         {:error, :kid_does_not_match}
 
       :empty ->
-        trigger_refresh()
+        trigger_miss_refresh()
         {:error, :no_signers_fetched}
     end
   end
@@ -102,19 +108,14 @@ defmodule SymmetryControl.Accounts.EntraJwks do
 
   @impl GenServer
   def handle_info(:miss_refresh_due, state) do
-    state =
-      %{state | miss_timer: nil}
-      |> record_miss_refresh_attempt()
-      |> ensure_refresh_task()
-
-    {:noreply, state}
+    {:noreply, schedule_or_start_miss_refresh(%{state | miss_timer: nil})}
   end
 
   @impl GenServer
   def handle_info({:jwks_fetch_done, ref, worker_pid, result}, state) do
     case state.in_flight do
       {^ref, ^worker_pid} ->
-        publish_fetch_result(result)
+        state = apply_fetch_result(state, result)
         reply_waiters(state.waiters, result)
         {:noreply, %{state | in_flight: nil, waiters: []}}
 
@@ -135,6 +136,7 @@ defmodule SymmetryControl.Accounts.EntraJwks do
   def handle_info({:EXIT, worker_pid, reason}, state) do
     case state.in_flight do
       {_ref, ^worker_pid} ->
+        state = record_fetch_failure(state)
         reply_waiters(state.waiters, {:error, {:refresh_crashed, reason}})
         {:noreply, %{state | in_flight: nil, waiters: []}}
 
@@ -144,18 +146,31 @@ defmodule SymmetryControl.Accounts.EntraJwks do
   end
 
   @impl GenServer
-  def handle_call(:force_refresh, from, state) do
-    state =
-      state
-      |> ensure_refresh_task()
-      |> Map.update!(:waiters, &[from | &1])
+  def handle_call(:force_refresh, from, %{in_flight: {_ref, _pid}} = state) do
+    {:noreply, Map.update!(state, :waiters, &[from | &1])}
+  end
 
-    {:noreply, state}
+  def handle_call(:force_refresh, from, state) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    case remaining_failure_cooldown_ms(state, now_ms) do
+      0 ->
+        state =
+          state
+          |> cancel_miss_timer()
+          |> ensure_refresh_task()
+          |> Map.update!(:waiters, &[from | &1])
+
+        {:noreply, state}
+
+      _wait_ms ->
+        {:reply, {:error, :refresh_cooldown}, state}
+    end
   end
 
   @impl GenServer
   def handle_cast(:trigger_refresh, state) do
-    {:noreply, ensure_refresh_task(state)}
+    {:noreply, schedule_or_start_miss_refresh(state)}
   end
 
   def handle_cast(:trigger_miss_refresh, state) do
@@ -238,28 +253,29 @@ defmodule SymmetryControl.Accounts.EntraJwks do
   defp schedule_or_start_miss_refresh(%{in_flight: {_ref, _pid}} = state), do: state
 
   defp schedule_or_start_miss_refresh(state) do
-    if lookup_signers() == :empty or not fresh?() do
-      state
-      |> cancel_miss_timer()
-      |> record_miss_refresh_attempt()
-      |> ensure_refresh_task()
-    else
-      now_ms = System.monotonic_time(:millisecond)
+    now_ms = System.monotonic_time(:millisecond)
+    failure_wait_ms = remaining_failure_cooldown_ms(state, now_ms)
 
-      case remaining_miss_cooldown_ms(state, now_ms) do
-        0 ->
-          state
-          |> cancel_miss_timer()
-          |> record_miss_refresh_attempt()
-          |> ensure_refresh_task()
-
-        wait_ms when is_nil(state.miss_timer) ->
-          timer = Process.send_after(self(), :miss_refresh_due, wait_ms)
-          %{state | miss_timer: timer}
-
-        _wait_ms ->
-          state
+    wait_ms =
+      if lookup_signers() == :empty or not fresh?() do
+        failure_wait_ms
+      else
+        max(failure_wait_ms, remaining_miss_cooldown_ms(state, now_ms))
       end
+
+    case wait_ms do
+      0 ->
+        state
+        |> cancel_miss_timer()
+        |> record_miss_refresh_attempt()
+        |> ensure_refresh_task()
+
+      wait_ms when is_nil(state.miss_timer) ->
+        timer = Process.send_after(self(), :miss_refresh_due, wait_ms)
+        %{state | miss_timer: timer}
+
+      _wait_ms ->
+        state
     end
   end
 
@@ -270,6 +286,19 @@ defmodule SymmetryControl.Accounts.EntraJwks do
 
   defp remaining_miss_cooldown_ms(%{last_miss_refresh_at_ms: last_ms, miss_cooldown_ms: cooldown}, now_ms) do
     max(0, last_ms + cooldown - now_ms)
+  end
+
+  defp remaining_failure_cooldown_ms(%{failure_cooldown_ms: cooldown}, _now_ms)
+       when not is_integer(cooldown) or cooldown <= 0, do: 0
+
+  defp remaining_failure_cooldown_ms(%{last_failure_at_ms: nil}, _now_ms), do: 0
+
+  defp remaining_failure_cooldown_ms(%{last_failure_at_ms: last_ms, failure_cooldown_ms: cooldown}, now_ms) do
+    max(0, last_ms + cooldown - now_ms)
+  end
+
+  defp record_fetch_failure(state) do
+    %{state | last_failure_at_ms: System.monotonic_time(:millisecond)}
   end
 
   defp record_miss_refresh_attempt(state) do
@@ -302,14 +331,13 @@ defmodule SymmetryControl.Accounts.EntraJwks do
     end
   end
 
-  defp publish_fetch_result({:ok, signers}) do
+  defp apply_fetch_result(state, {:ok, signers}) do
     ensure_table()
-    :ets.insert(@table, {:signers, signers})
-    record_fetch_now()
-    :ok
+    :ets.insert(@table, {:signers, signers, System.monotonic_time(:second)})
+    %{state | last_failure_at_ms: nil}
   end
 
-  defp publish_fetch_result(_error), do: :ok
+  defp apply_fetch_result(state, _error), do: record_fetch_failure(state)
 
   @impl GenServer
   def terminate(_reason, %{in_flight: {_ref, pid}}) when is_pid(pid) do
@@ -371,14 +399,24 @@ defmodule SymmetryControl.Accounts.EntraJwks do
   end
 
   defp lookup_signers do
+    case lookup_entry() do
+      {:ok, signers, _fetched_at} -> {:ok, signers}
+      :empty -> :empty
+    end
+  end
+
+  defp lookup_entry do
     case :ets.whereis(@table) do
       :undefined ->
         :empty
 
       _tid ->
         case :ets.lookup(@table, :signers) do
-          [{:signers, signers}] -> {:ok, signers}
-          [] -> :empty
+          [{:signers, signers, fetched_at}] when is_map(signers) and is_integer(fetched_at) ->
+            {:ok, signers, fetched_at}
+
+          [] ->
+            :empty
         end
     end
   end
@@ -395,7 +433,7 @@ defmodule SymmetryControl.Accounts.EntraJwks do
 
   @doc "Records the current monotonic time as the last successful JWKS fetch."
   def record_fetch_now do
-    :persistent_term.put(@fetch_key, System.monotonic_time(:second))
+    set_last_fetch_at(System.monotonic_time(:second))
   end
 
   @doc false
@@ -406,16 +444,32 @@ defmodule SymmetryControl.Accounts.EntraJwks do
 
   @doc "Overrides the recorded fetch timestamp for deterministic TTL expiry tests."
   def set_last_fetch_at(monotonic_seconds) when is_integer(monotonic_seconds) do
-    :persistent_term.put(@fetch_key, monotonic_seconds)
+    case lookup_entry() do
+      {:ok, signers, _fetched_at} ->
+        :ets.insert(@table, {:signers, signers, monotonic_seconds})
+        :ok
+
+      :empty ->
+        :ok
+    end
   end
 
   @doc "Forgets the last successful fetch so a fresh process must observe one."
-  def reset_fetch_age, do: :persistent_term.erase(@fetch_key)
+  def reset_fetch_age do
+    case :ets.whereis(@table) do
+      :undefined ->
+        :ok
+
+      _tid ->
+        :ets.delete(@table, :signers)
+        :ok
+    end
+  end
 
   def last_fetch_age_seconds do
-    case :persistent_term.get(@fetch_key, nil) do
-      nil -> nil
-      fetched_at -> System.monotonic_time(:second) - fetched_at
+    case lookup_entry() do
+      :empty -> nil
+      {:ok, _signers, fetched_at} -> System.monotonic_time(:second) - fetched_at
     end
   end
 

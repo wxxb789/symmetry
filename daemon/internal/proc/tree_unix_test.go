@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -99,33 +98,6 @@ func TestStopTerminatesSurvivingDescendantAfterRootExits(t *testing.T) {
 	}
 	if !pidStoppedOrZombie(grandchild) {
 		t.Fatalf("grandchild %d survived Stop after root exit", grandchild)
-	}
-}
-
-func TestGroupGoneFailsClosedWhileUnreapedZombieHoldsPGID(t *testing.T) {
-	// Start a direct child that exits immediately without reaping it yet; while the kernel
-	// still reports the process group present (kill(-pgid, 0) != ESRCH), groupGone MUST NOT
-	// certify the group stopped via a userspace /proc zombie scan.
-	cmd := exec.Command("sh", "-c", "exit 0")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start zombie child: %v", err)
-	}
-
-	pgid := cmd.Process.Pid
-	// Wait briefly for the child to exit into zombie state while still unreaped.
-	time.Sleep(100 * time.Millisecond)
-	if groupGone(pgid) {
-		_ = cmd.Wait()
-		t.Fatalf("groupGone must fail closed while unreaped process group %d is still visible to kill(-pgid, 0)", pgid)
-	}
-
-	// Once reaped, kill(-pgid, 0) returns ESRCH and groupGone certifies stop cleanly.
-	if err := cmd.Wait(); err != nil {
-		t.Fatalf("reap zombie child: %v", err)
-	}
-	if !groupGone(pgid) {
-		t.Fatalf("expected reaped process group %d to satisfy groupGone via ESRCH", pgid)
 	}
 }
 

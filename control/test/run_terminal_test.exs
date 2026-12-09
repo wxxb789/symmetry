@@ -692,13 +692,74 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       |> hd()
       |> Map.fetch!(:id)
 
-    publish_run = run(instance_record, %{task_id: task_id, kind: "external_effect", disposition: "stage"})
-    gates_run = run(instance_record, %{task_id: task_id, kind: "gate_check", disposition: "stage"})
-    wrong_task_run = run(instance_record, %{task_id: other_task_id, kind: "external_effect", disposition: "stage"})
+    commit_oid = String.duplicate("a", 40)
+    other_commit_oid = String.duplicate("b", 40)
+
+    publish_run =
+      run(instance_record, %{
+        task_id: task_id,
+        kind: "external_effect",
+        stage: "publish",
+        disposition: "stage",
+        subject_commit_oid: commit_oid
+      })
+
+    gates_run =
+      run(instance_record, %{
+        task_id: task_id,
+        kind: "gate_check",
+        stage: "gates",
+        disposition: "stage",
+        subject_commit_oid: commit_oid
+      })
+
+    wrong_task_run =
+      run(instance_record, %{
+        task_id: other_task_id,
+        kind: "external_effect",
+        stage: "publish",
+        disposition: "stage",
+        subject_commit_oid: commit_oid
+      })
+
+    wrong_stage_run =
+      run(instance_record, %{
+        task_id: task_id,
+        kind: "gdd_stage",
+        stage: "review",
+        disposition: "stage",
+        subject_commit_oid: commit_oid
+      })
+
+    wrong_stage_kind_run =
+      run(instance_record, %{
+        task_id: task_id,
+        kind: "gdd_stage",
+        stage: "publish",
+        disposition: "stage",
+        subject_commit_oid: commit_oid
+      })
+
+    wrong_subject_run =
+      run(instance_record, %{
+        task_id: task_id,
+        kind: "external_effect",
+        stage: "publish",
+        disposition: "stage",
+        subject_commit_oid: other_commit_oid
+      })
+
+    nil_subject_run =
+      run(instance_record, %{
+        task_id: task_id,
+        kind: "external_effect",
+        stage: "publish",
+        disposition: "stage",
+        subject_commit_oid: nil
+      })
 
     # Unadmitted (`pending`) external-effect intent MUST be rejected (not accepted without admission).
     unadmitted_key = "gdd:stage:publish:pending:#{System.unique_integer([:positive])}"
-    commit_oid = String.duplicate("a", 40)
 
     Repo.insert_all("gdd_stage_intents", [
       %{
@@ -748,7 +809,14 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       ])
     end
 
-    for {label, bad_run} <- [{"chat", live_run}, {"wrong-task", wrong_task_run}] do
+    for {label, bad_run} <- [
+          {"chat", live_run},
+          {"wrong-task", wrong_task_run},
+          {"wrong-stage", wrong_stage_run},
+          {"wrong-stage-kind", wrong_stage_kind_run},
+          {"wrong-subject", wrong_subject_run},
+          {"nil-subject", nil_subject_run}
+        ] do
       bad_key = "gdd:stage:publish:#{label}:#{System.unique_integer([:positive])}"
 
       Repo.insert_all("gdd_stage_intents", [

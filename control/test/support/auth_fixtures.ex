@@ -93,6 +93,7 @@ defmodule SymmetryControl.AuthFixtures do
             workroom_id: workroom.id,
             task_id: Map.get(overrides, :task_id),
             kind: Map.get(overrides, :kind, "chat_turn"),
+            stage: Map.get(overrides, :stage),
             disposition: Map.get(overrides, :disposition, "wake"),
             access_mode: "writer",
             cause_event_seq: System.unique_integer([:positive]),
@@ -118,6 +119,7 @@ defmodule SymmetryControl.AuthFixtures do
             generation: 1,
             claim_id: Ecto.UUID.dump!(claim_id),
             access_mode: "writer",
+            subject_commit_oid: Map.get(overrides, :subject_commit_oid),
             state: "running"
           }
         ],

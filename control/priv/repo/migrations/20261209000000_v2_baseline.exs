@@ -236,6 +236,7 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
       add :task_id, references(:tasks, type: :uuid, on_delete: :nilify_all)
       add :root_request_id, references(:execution_requests, type: :uuid, on_delete: :nilify_all)
       add :kind, :string, null: false
+      add :stage, :string
       add :disposition, :string, null: false
       add :access_mode, :string, null: false
       add :target_agent_profile, :string
@@ -673,6 +674,11 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
     create constraint(:execution_requests, :execution_requests_kind_check,
              check:
                "kind IN ('chat_turn', 'readonly_review', 'reconcile_draft', 'gdd_stage', 'gate_check', 'external_effect')"
+           )
+
+    create constraint(:execution_requests, :execution_requests_stage_check,
+             check:
+               "stage IS NULL OR stage IN ('implement', 'simplify', 'review', 'gates', 'publish')"
            )
 
     create constraint(:run_commands, :run_commands_kind_check,

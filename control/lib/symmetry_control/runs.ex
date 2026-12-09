@@ -557,6 +557,10 @@ defmodule SymmetryControl.Runs do
       Repo.rollback(:ownership_lost)
     end
 
+    if not is_binary(intent.subject_commit_oid) or intent.subject_commit_oid == "" do
+      Repo.rollback(:ownership_lost)
+    end
+
     task =
       Repo.one(
         from(t in "tasks",
@@ -584,9 +588,11 @@ defmodule SymmetryControl.Runs do
             instance_id: r.instance_id,
             generation: r.generation,
             claim_id: r.claim_id,
+            subject_commit_oid: r.subject_commit_oid,
             current_generation: e.current_generation,
             task_id: e.task_id,
             kind: e.kind,
+            stage: e.stage,
             disposition: e.disposition,
             lease_claim_id: l.claim_id
           },
@@ -600,6 +606,10 @@ defmodule SymmetryControl.Runs do
          uuid_string(run.instance_id) != instance_id or
          run.task_id != task_bin or
          run.kind not in allowed_kinds or
+         run.stage != intent.stage or
+         not is_binary(run.subject_commit_oid) or
+         run.subject_commit_oid == "" or
+         run.subject_commit_oid != intent.subject_commit_oid or
          run.disposition != "stage" or
          run.generation != run.current_generation or
          run.lease_claim_id != run.claim_id do
@@ -609,9 +619,10 @@ defmodule SymmetryControl.Runs do
     :ok
   end
 
-  defp allowed_request_kinds_for_stage("gates"), do: ["gate_check", "gdd_stage", "external_effect"]
-  defp allowed_request_kinds_for_stage("publish"), do: ["external_effect", "gdd_stage"]
-  defp allowed_request_kinds_for_stage(_stage), do: ["gdd_stage", "external_effect"]
+  defp allowed_request_kinds_for_stage("gates"), do: ["gate_check"]
+  defp allowed_request_kinds_for_stage("publish"), do: ["external_effect"]
+  defp allowed_request_kinds_for_stage(stage) when stage in ["implement", "simplify", "review"], do: ["gdd_stage"]
+  defp allowed_request_kinds_for_stage(_stage), do: []
 
   defp normalize_run(run) do
     run

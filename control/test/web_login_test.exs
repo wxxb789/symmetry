@@ -330,7 +330,12 @@ defmodule SymmetryControlWeb.WebLoginTest do
     )
 
     start_supervised!(
-      {EntraJwks, first_fetch_sync: false, time_interval: 40, http_max_retries_per_fetch: 0, http_delay_per_retry: 10}
+      {EntraJwks,
+       first_fetch_sync: false,
+       time_interval: 40,
+       failure_cooldown_ms: 0,
+       http_max_retries_per_fetch: 0,
+       http_delay_per_retry: 10}
     )
 
     EntraJwks.reset_fetch_age()
@@ -401,28 +406,149 @@ defmodule SymmetryControlWeb.WebLoginTest do
     Process.sleep(80)
     assert :atomics.get(requests, 1) == after_first_miss
 
+    # Outage retry cooldown: after a failed fetch on an empty or stale cache, repeated unauthenticated
+    # misses and force_refresh calls must NOT hammer upstream until the failure cooldown elapses.
+    stop_supervised!(EntraJwks)
+    outage_requests = :atomics.new(1, [])
+
+    outage_plug = fn plug_conn, _opts ->
+      :atomics.add(outage_requests, 1, 1)
+      Plug.Conn.send_resp(plug_conn, 503, "outage")
+    end
+
+    outage_server = start_supervised!({Bandit, plug: outage_plug, port: 0, ip: {127, 0, 0, 1}}, id: :jwks_outage_srv)
+    {:ok, {_addr, outage_port}} = ThousandIsland.listener_info(outage_server)
+
+    Application.put_env(
+      :symmetry_control,
+      :entra,
+      Keyword.put(Application.get_env(:symmetry_control, :entra), :jwks_url, "http://127.0.0.1:#{outage_port}/jwks")
+    )
+
+    start_supervised!(
+      {EntraJwks,
+       first_fetch_sync: true,
+       time_interval: 60_000,
+       miss_cooldown_ms: 5_000,
+       failure_cooldown_ms: 5_000,
+       http_max_retries_per_fetch: 0,
+       http_delay_per_retry: 10}
+    )
+
+    assert :atomics.get(outage_requests, 1) == 1
+    refute EntraJwks.fresh?()
+
+    for n <- 1..5 do
+      assert {:error, :no_signers_fetched} = EntraJwks.match_signer_for_kid("outage-kid-#{n}", [])
+      assert {:error, :refresh_cooldown} = EntraJwks.force_refresh(500)
+    end
+
+    {outage_login, outage_nonce} = start_login(conn)
+
+    outage_resp =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), outage_login.binding)
+      |> json_post("/portal/api/auth/session", session_request(outage_login.state, id_token(%{"nonce" => outage_nonce})))
+
+    assert outage_resp.status == 401
+    assert json_body(outage_resp)["code"] == "jwks_stale"
+    Process.sleep(80)
+    assert :atomics.get(outage_requests, 1) == 1
+
+    # Also verify cooldown applies when an existing cache ages out during an outage (stale cache).
+    stop_supervised!(EntraJwks)
+    stale_mode = :atomics.new(1, [])
+    stale_requests = :atomics.new(1, [])
+
+    stale_plug = fn plug_conn, _opts ->
+      :atomics.add(stale_requests, 1, 1)
+
+      if :atomics.get(stale_mode, 1) == 0 do
+        plug_conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, Jason.encode!(%{"keys" => [jwk]}))
+      else
+        Plug.Conn.send_resp(plug_conn, 503, "outage")
+      end
+    end
+
+    stale_server = start_supervised!({Bandit, plug: stale_plug, port: 0, ip: {127, 0, 0, 1}}, id: :jwks_stale_srv)
+    {:ok, {_addr, stale_port}} = ThousandIsland.listener_info(stale_server)
+
+    Application.put_env(
+      :symmetry_control,
+      :entra,
+      Keyword.put(Application.get_env(:symmetry_control, :entra), :jwks_url, "http://127.0.0.1:#{stale_port}/jwks")
+    )
+
+    start_supervised!(
+      {EntraJwks,
+       first_fetch_sync: true,
+       time_interval: 60_000,
+       miss_cooldown_ms: 5_000,
+       failure_cooldown_ms: 5_000,
+       http_max_retries_per_fetch: 0,
+       http_delay_per_retry: 10}
+    )
+
+    assert EntraJwks.fresh?()
+    assert :atomics.get(stale_requests, 1) == 1
+    :atomics.put(stale_mode, 1, 1)
+    EntraJwks.set_last_fetch_at(System.monotonic_time(:second) - 100_000)
+    refute EntraJwks.fresh?()
+
+    # First stale-cache refresh attempt is immediate, fails, and activates cooldown.
+    assert {:error, _} = EntraJwks.force_refresh(1_000)
+    assert :atomics.get(stale_requests, 1) == 2
+
+    for n <- 1..5 do
+      assert {:error, :kid_does_not_match} = EntraJwks.match_signer_for_kid("stale-outage-kid-#{n}", [])
+      assert {:error, :refresh_cooldown} = EntraJwks.force_refresh(500)
+    end
+
+    Process.sleep(80)
+    assert :atomics.get(stale_requests, 1) == 2
+
     # Restarting EntraJwks while a slow fetch is in flight kills the old worker and prevents
     # its stale response from publishing to ETS after the replacement instance starts.
+    # Freshness is stored atomically with the ETS keys, so a warm restart reports fresh? == false
+    # until the replacement fetch completes and an arriving verifier joins that fetch cleanly.
     stop_supervised!(EntraJwks)
-    stale_jwk = Map.put(SymmetryControl.TestKeys.generate().jwk, "kid", "stale-kid")
-    fresh_jwk = Map.put(SymmetryControl.TestKeys.generate().jwk, "kid", "fresh-kid")
+    stale_key = SymmetryControl.TestKeys.generate()
+    stale_jwk = Map.put(stale_key.jwk, "kid", "stale-kid")
+    fresh_jwk = jwk
     test_pid = self()
     fetch_seq = :atomics.new(1, [])
 
     restart_plug = fn plug_conn, _opts ->
       seq = :atomics.add_get(fetch_seq, 1, 1)
 
-      if seq == 1 do
-        send(test_pid, {:slow_worker_started, self()})
-        Process.sleep(400)
+      case seq do
+        1 ->
+          plug_conn
+          |> Plug.Conn.put_resp_content_type("application/json")
+          |> Plug.Conn.send_resp(200, Jason.encode!(%{"keys" => [stale_jwk]}))
 
-        plug_conn
-        |> Plug.Conn.put_resp_content_type("application/json")
-        |> Plug.Conn.send_resp(200, Jason.encode!(%{"keys" => [stale_jwk]}))
-      else
-        plug_conn
-        |> Plug.Conn.put_resp_content_type("application/json")
-        |> Plug.Conn.send_resp(200, Jason.encode!(%{"keys" => [fresh_jwk]}))
+        2 ->
+          send(test_pid, {:slow_worker_started, self()})
+          Process.sleep(400)
+
+          plug_conn
+          |> Plug.Conn.put_resp_content_type("application/json")
+          |> Plug.Conn.send_resp(200, Jason.encode!(%{"keys" => [stale_jwk]}))
+
+        _replacement ->
+          send(test_pid, {:replacement_worker_started, self()})
+
+          receive do
+            :release_replacement -> :ok
+          after
+            2_000 -> :ok
+          end
+
+          plug_conn
+          |> Plug.Conn.put_resp_content_type("application/json")
+          |> Plug.Conn.send_resp(200, Jason.encode!(%{"keys" => [fresh_jwk]}))
       end
     end
 
@@ -435,20 +561,49 @@ defmodule SymmetryControlWeb.WebLoginTest do
       Keyword.put(Application.get_env(:symmetry_control, :entra), :jwks_url, "http://127.0.0.1:#{restart_port}/jwks")
     )
 
-    start_supervised!({EntraJwks, time_interval: 60_000, http_max_retries_per_fetch: 0, http_delay_per_retry: 10})
+    # Warm the initial owner so it has a fresh ETS cache, then trigger a slow refresh and restart it.
+    start_supervised!(
+      {EntraJwks, first_fetch_sync: true, time_interval: 60_000, http_max_retries_per_fetch: 0, http_delay_per_retry: 10}
+    )
 
+    assert EntraJwks.fresh?()
+    Task.start(fn -> EntraJwks.force_refresh(2_000) end)
     assert_receive {:slow_worker_started, _}, 2_000
+
     # Stop and restart EntraJwks immediately while fetch #1 is still blocked on the server.
     stop_supervised!(EntraJwks)
+    refute EntraJwks.fresh?()
 
-    start_supervised!({EntraJwks, time_interval: 60_000, http_max_retries_per_fetch: 0, http_delay_per_retry: 10})
+    start_supervised!(
+      {EntraJwks, first_fetch_sync: false, time_interval: 60_000, http_max_retries_per_fetch: 0, http_delay_per_retry: 10}
+    )
 
-    assert {:ok, signers} = EntraJwks.force_refresh(2_000)
-    assert Map.has_key?(signers, "fresh-kid")
+    assert_receive {:replacement_worker_started, replacement_handler_pid}, 2_000
+    # Before the replacement fetch completes, the fresh ETS table has no entry so fresh? MUST be false.
+    refute EntraJwks.fresh?()
+
+    # A valid verifier request arriving while the replacement fetch is still blocked joins the in-flight
+    # refresh and succeeds once released, rather than failing with token_invalid against an empty table.
+    {restart_login, restart_nonce} = start_login(conn)
+    restart_token = id_token(%{"nonce" => restart_nonce})
+
+    verify_task =
+      Task.async(fn ->
+        conn
+        |> send_cookie(Settings.login_cookie_name(), restart_login.binding)
+        |> json_post("/portal/api/auth/session", session_request(restart_login.state, restart_token))
+      end)
+
+    Process.sleep(50)
+    send(replacement_handler_pid, :release_replacement)
+
+    verify_resp = Task.await(verify_task, 2_000)
+    assert verify_resp.status == 201
+    assert EntraJwks.fresh?()
 
     # Wait past fetch #1's sleep window and verify ETS still holds only fresh_key (not stale_key).
     Process.sleep(500)
-    assert {:ok, _} = EntraJwks.match_signer_for_kid("fresh-kid", [])
+    assert {:ok, _} = EntraJwks.match_signer_for_kid(fresh_jwk["kid"], [])
     assert {:error, :kid_does_not_match} = EntraJwks.match_signer_for_kid("stale-kid", [])
   end
 
