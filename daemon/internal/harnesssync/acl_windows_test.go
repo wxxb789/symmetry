@@ -3,6 +3,7 @@
 package harnesssync
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -162,5 +163,57 @@ func assertOwnerOnlyProtectedDACL(t *testing.T, path string) {
 	wantACE := "(A;;FA;;;" + user.User.Sid.String() + ")"
 	if got != "D:P"+wantACE && got != "D:PAI"+wantACE {
 		t.Fatalf("%s SDDL = %q, want protected owner-only ACE %q", path, got, wantACE)
+	}
+}
+
+// TestWindowsVerifyPrivateOwnedDirRejectsConditionalAllowACE covers R5 P1-4:
+// a pre-existing owner-matching directory with a protected DACL that contains a
+// conditional allow ACE (ACCESS_ALLOWED_CALLBACK_ACE_TYPE, SDDL "(XA;...)") for
+// another principal (e.g. Everyone / WD) must be rejected by
+// verifyPrivateOwnedDir and openTxnRootIfExists.
+func TestWindowsVerifyPrivateOwnedDirRejectsConditionalAllowACE(t *testing.T) {
+	engine, _ := testEngine(t)
+	txnDir := filepath.Join(engine.ManagedRoot, txnNamespaceDir)
+	if err := os.MkdirAll(txnDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	token := windows.GetCurrentProcessToken()
+	user, err := token.GetTokenUser()
+	if err != nil {
+		t.Fatalf("GetTokenUser() error = %v", err)
+	}
+	// Build a protected DACL containing:
+	//   1. Standard ACCESS_ALLOWED_ACE_TYPE for the current owner, PLUS
+	//   2. ACCESS_ALLOWED_CALLBACK_ACE_TYPE (XA) granting full access to
+	//      Everyone (WD) under an always-true condition (1 == 1).
+	sddl := "D:P(A;OICI;FA;;;" + user.User.Sid.String() + ")(XA;OICI;FA;;;WD;(1 == 1))"
+	sd, err := windows.SecurityDescriptorFromString(sddl)
+	if err != nil {
+		t.Fatalf("SecurityDescriptorFromString(%q) error = %v", sddl, err)
+	}
+	dacl, defaulted, err := sd.DACL()
+	if err != nil || defaulted || dacl == nil {
+		t.Fatalf("sd.DACL() = (%v, defaulted=%v, err=%v)", dacl, defaulted, err)
+	}
+	err = windows.SetNamedSecurityInfo(
+		txnDir,
+		windows.SE_FILE_OBJECT,
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
+		nil,
+		nil,
+		dacl,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("SetNamedSecurityInfo(conditional DACL) error = %v", err)
+	}
+
+	root, err := engine.managedRoot()
+	if err != nil {
+		t.Fatalf("managedRoot() error = %v", err)
+	}
+	defer root.Close()
+	if _, _, err := openTxnRootIfExists(root); !errors.Is(err, ErrUnsafePath) {
+		t.Fatalf("openTxnRootIfExists(protected DACL with conditional allow ACE) error = %v, want ErrUnsafePath", err)
 	}
 }

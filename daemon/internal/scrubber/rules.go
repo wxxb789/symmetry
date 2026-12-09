@@ -165,10 +165,36 @@ const (
 	uriPhasePostAt             // '@' observed: ';' and authority stops terminate the URI
 )
 
+// uriPhaseMask tracks active URI phases independently as a bitmask so an open
+// pre-'@' URI (which allows ';') and an open post-'@' URI (which allows '/')
+// never collapse into one another when they overlap at overflow.
+type uriPhaseMask uint8
+
+const (
+	uriMaskAuthority uriPhaseMask = 1 << iota
+	uriMaskPostAt
+)
+
+func phaseToMask(phase uriPhase) uriPhaseMask {
+	switch phase {
+	case uriPhaseAuthority:
+		return uriMaskAuthority
+	case uriPhasePostAt:
+		return uriMaskPostAt
+	default:
+		return 0
+	}
+}
+
+// maxPendingPEMHeaderBytes bounds a partial "-----BEGIN ...-----" header
+// buffered while waiting for its closing dashes or newline after overflow.
+const maxPendingPEMHeaderBytes = len("-----BEGIN ") + 64 + len("-----") + 2
+
 // pemTrack holds one open PEM private key continuation.
 type pemTrack struct {
 	label      []byte
 	headerDone bool
+	partialHdr []byte // bounded partial header bytes from "-----BEGIN" when !headerDone
 }
 
 // candidate is an unresolved prefix that a complete detector could still
@@ -184,7 +210,9 @@ type candidate struct {
 	conts      []credContinuation
 	label      []byte
 	headerDone bool
+	partialHdr []byte
 	uriState   uriPhase
+	uriMask    uriPhaseMask
 	openPEMs   []pemTrack
 	openToken  bool
 }
@@ -414,15 +442,19 @@ func recordOpenDetector(dst *candidate, src candidate) {
 	case kindTeamCred:
 		dst.conts = append(dst.conts, src.conts...)
 	case kindPEM:
-		addPEMTrack(dst, pemTrack{label: src.label, headerDone: src.headerDone})
+		addPEMTrack(dst, pemTrack{
+			label:      src.label,
+			headerDone: src.headerDone,
+			partialHdr: src.partialHdr,
+		})
 		if dst.kind == kindPEM && !dst.headerDone && src.headerDone {
 			dst.label = src.label
 			dst.headerDone = true
+			dst.partialHdr = nil
 		}
 	case kindURI:
-		// If an earlier URI is still in authority phase (pre-'@'), keep
-		// authority phase because it is strictly wider (allows ';' before '@').
-		if src.uriState == uriPhaseAuthority || dst.uriState == uriPhaseNone {
+		dst.uriMask |= src.uriMask | phaseToMask(src.uriState)
+		if dst.uriState == uriPhaseNone {
 			dst.uriState = src.uriState
 		}
 	default:
@@ -432,7 +464,9 @@ func recordOpenDetector(dst *candidate, src candidate) {
 
 func addPEMTrack(dst *candidate, track pemTrack) {
 	for _, existing := range dst.openPEMs {
-		if existing.headerDone == track.headerDone && bytes.Equal(existing.label, track.label) {
+		if existing.headerDone == track.headerDone &&
+			bytes.Equal(existing.label, track.label) &&
+			bytes.Equal(existing.partialHdr, track.partialHdr) {
 			return
 		}
 	}
@@ -514,7 +548,13 @@ func matchExactCandidate(buf []byte, index int, mode scanMode, set *credentialSe
 func parsePEMCandidate(buf []byte, start int) (candidate, bool) {
 	headerStart := start + len(pemBeginBytes)
 	if headerStart >= len(buf) {
-		return candidate{start: start, end: len(buf), kind: kindPEM, open: true}, true
+		return candidate{
+			start:      start,
+			end:        len(buf),
+			kind:       kindPEM,
+			open:       true,
+			partialHdr: bytes.Clone(buf[start:]),
+		}, true
 	}
 	if buf[headerStart] != ' ' {
 		return candidate{}, false
@@ -525,7 +565,19 @@ func parsePEMCandidate(buf []byte, start int) (candidate, bool) {
 		if bytes.IndexAny(buf[headerStart:], "\r\n") >= 0 {
 			return candidate{}, false
 		}
-		return candidate{start: start, end: len(buf), kind: kindPEM, open: true}, true
+		// Reject impossible labels that already exceed the bounded header length
+		// or contain invalid label characters.
+		partialLabel := buf[headerStart:]
+		if len(partialLabel) > maxPEMLabelBytes+len(pemDashBytes) {
+			return candidate{}, false
+		}
+		return candidate{
+			start:      start,
+			end:        len(buf),
+			kind:       kindPEM,
+			open:       true,
+			partialHdr: bytes.Clone(buf[start:]),
+		}, true
 	}
 	headerEnd := headerStart + closeOffset
 	label := buf[headerStart:headerEnd]
@@ -623,10 +675,10 @@ func parseURICandidate(buf []byte, colon int, mode scanMode) (candidate, bool) {
 	if lastAt < 0 {
 		authority := buf[authorityStart:pos]
 		if pos == len(buf) && bytes.IndexByte(authority, ':') >= 0 {
-			return candidate{start: schemeStart, end: len(buf), kind: kindURI, open: true, uriState: uriPhaseAuthority}, true
+			return candidate{start: schemeStart, end: len(buf), kind: kindURI, open: true, uriState: uriPhaseAuthority, uriMask: uriMaskAuthority}, true
 		}
 		if pos == len(buf) && mode == scanStream {
-			return candidate{start: schemeStart, end: len(buf), kind: kindURI, open: true, uriState: uriPhaseAuthority}, true
+			return candidate{start: schemeStart, end: len(buf), kind: kindURI, open: true, uriState: uriPhaseAuthority, uriMask: uriMaskAuthority}, true
 		}
 		return candidate{}, false
 	}
@@ -645,10 +697,12 @@ func parseURICandidate(buf []byte, colon int, mode scanMode) (candidate, bool) {
 	}
 	open := mode == scanStream && end == len(buf)
 	state := uriPhaseNone
+	var mask uriPhaseMask
 	if open {
 		state = uriPhasePostAt
+		mask = uriMaskPostAt
 	}
-	return candidate{start: schemeStart, end: end, kind: kindURI, open: open, uriState: state}, true
+	return candidate{start: schemeStart, end: end, kind: kindURI, open: open, uriState: state, uriMask: mask}, true
 }
 
 // suffixHold reports how many trailing bytes could still begin a detector.

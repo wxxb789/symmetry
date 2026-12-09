@@ -418,8 +418,24 @@ func projectSafeValue(value any, path []string, refs []refPathEntry, usedRefs ma
 			return nil
 		}
 		return typed
-	case json.Number, bool, nil:
+	case json.Number:
+		if !admitSafeNumberValue(path, typed) {
+			if maskStrings {
+				return sensitiveMask
+			}
+			return nil
+		}
 		return typed
+	case bool:
+		if !admitSafeBoolValue(path) {
+			if maskStrings {
+				return sensitiveMask
+			}
+			return nil
+		}
+		return typed
+	case nil:
+		return nil
 	default:
 		return sensitiveMask
 	}
@@ -460,18 +476,31 @@ func projectDurableValue(value any, path []string, refs []refPathEntry, usedRefs
 			return nil, false
 		}
 		return typed, true
-	case json.Number, bool, nil:
+	case json.Number:
+		if !admitSafeNumberValue(path, typed) {
+			return nil, false
+		}
 		return typed, true
+	case bool:
+		if !admitSafeBoolValue(path) {
+			return nil, false
+		}
+		return typed, true
+	case nil:
+		return nil, true
 	}
 	return nil, false
 }
 
 // safeScalarKind names the strict value grammar required for an admitted
-// plaintext string field at an explicit safe schema path.
+// plaintext scalar field at an explicit safe schema path.
 type safeScalarKind uint8
 
 const (
 	safeKindNone safeScalarKind = iota
+	safeKindBool
+	safeKindBoundedTimeout // integer seconds/ms bounded to [0, 3600000]
+	safeKindBoundedRetries // integer retry count bounded to [0, 20]
 	safeKindEnumMode
 	safeKindEnumTheme
 	safeKindEnumTransport
@@ -482,7 +511,7 @@ const (
 	safeKindKnownChannel // positively known release channel enum
 	safeKindKnownRegion  // positively known cloud region identifier
 	safeKindSemver       // strict numeric semantic version (v?MAJOR.MINOR.PATCH)
-	safeKindCleanOrigin  // http(s) origin-only URL (scheme + host[:port], optional "/") with NO path/userinfo/query/fragment
+	safeKindPublicOrigin // positively known public http(s) origin only (no arbitrary hostnames/tenant labels/paths/queries)
 )
 
 // knownManagedSafeKeys defines the closed set of structural map keys allowed to
@@ -548,6 +577,12 @@ func safePathSchema(path []string) safeScalarKind {
 		}
 	}
 	switch path[len(path)-1] {
+	case "enabled", "disabled":
+		return safeKindBool
+	case "timeout":
+		return safeKindBoundedTimeout
+	case "retries":
+		return safeKindBoundedRetries
 	case "mode":
 		return safeKindEnumMode
 	case "theme":
@@ -569,7 +604,7 @@ func safePathSchema(path []string) safeScalarKind {
 	case "version":
 		return safeKindSemver
 	case "url", "endpoint":
-		return safeKindCleanOrigin
+		return safeKindPublicOrigin
 	default:
 		return safeKindNone
 	}
@@ -621,6 +656,51 @@ var knownPublicRegions = map[string]struct{}{
 	"global":         {},
 	"us":             {},
 	"eu":             {},
+}
+
+// knownPublicOrigins is the positively enumerated set of well-known public
+// provider origins admitted in plaintext across exported diffs, patches, and
+// durable ManagedValues. Any unrecognized origin (such as tenant-specific or
+// bearer-bearing hostnames) is redacted/omitted so opaque hostname labels can
+// never leak through exported merge surfaces.
+var knownPublicOrigins = map[string]struct{}{
+	"https://api.openai.com":                    {},
+	"https://api.anthropic.com":                 {},
+	"https://generativelanguage.googleapis.com": {},
+	"https://api.github.com":                    {},
+	"https://api.githubcopilot.com":             {},
+	"https://mcp.github.com":                    {},
+}
+
+// admitSafeBoolValue admits booleans ONLY at explicit boolean schema paths.
+func admitSafeBoolValue(path []string) bool {
+	return safePathSchema(path) == safeKindBool
+}
+
+// admitSafeNumberValue admits JSON numbers ONLY at explicit numeric schema
+// paths and strictly within narrow integer bounds (preventing numeric secrets
+// or arbitrary integers in model/endpoint/unknown paths).
+func admitSafeNumberValue(path []string, raw json.Number) bool {
+	kind := safePathSchema(path)
+	if kind != safeKindBoundedTimeout && kind != safeKindBoundedRetries {
+		return false
+	}
+	s := raw.String()
+	if s == "" || len(s) > 10 || strings.ContainsAny(s, ".eE+-") {
+		return false
+	}
+	val, err := raw.Int64()
+	if err != nil {
+		return false
+	}
+	switch kind {
+	case safeKindBoundedTimeout:
+		return val >= 0 && val <= 3_600_000
+	case safeKindBoundedRetries:
+		return val >= 0 && val <= 20
+	default:
+		return false
+	}
 }
 
 // admitSafeStringValue validates both the explicit schema path AND the exact
@@ -678,8 +758,8 @@ func admitSafeStringValue(path []string, value string) bool {
 		return ok
 	case safeKindSemver:
 		return isStrictNumericSemver(value)
-	case safeKindCleanOrigin:
-		return isCredentialFreeHTTPOrigin(value)
+	case safeKindPublicOrigin:
+		return isKnownPublicHTTPOrigin(value)
 	default:
 		return false
 	}
@@ -707,19 +787,22 @@ func isStrictNumericSemver(value string) bool {
 	return true
 }
 
-// isCredentialFreeHTTPOrigin admits ONLY http/https origins (scheme + host +
-// optional port, and empty or root "/" path) with NO userinfo, NO path
-// segments (which can carry webhook/API credentials), NO query string, and NO
-// fragment.
-func isCredentialFreeHTTPOrigin(raw string) bool {
+// isKnownPublicHTTPOrigin admits ONLY positively enumerated public HTTPS
+// origins (scheme + canonical host, optional root "/") with NO userinfo, NO
+// path segments, NO query string, NO fragment, and NO unrecognized/tenant
+// hostname labels.
+func isKnownPublicHTTPOrigin(raw string) bool {
 	if raw == "" || len(raw) > 256 {
+		return false
+	}
+	if strings.ContainsAny(raw, "?#@") {
 		return false
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		return false
 	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+	if parsed.Scheme != "https" {
 		return false
 	}
 	if parsed.Host == "" || parsed.User != nil {
@@ -734,11 +817,9 @@ func isCredentialFreeHTTPOrigin(raw string) bool {
 	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
 		return false
 	}
-	// Also reject raw '?' or '#' or '@' anywhere in the URL string.
-	if strings.ContainsAny(raw, "?#@") {
-		return false
-	}
-	return true
+	canonical := parsed.Scheme + "://" + strings.ToLower(parsed.Host)
+	_, ok := knownPublicOrigins[canonical]
+	return ok
 }
 
 func decodeJSONObject(raw []byte) (map[string]any, error) {
@@ -832,120 +913,4 @@ func cloneJSONValue(value any) any {
 	default:
 		return value
 	}
-}
-
-type diffLine struct {
-	kind byte
-	text string
-}
-
-func unifiedDiff(name string, before, after []byte) string {
-	operations := diffLines(splitDiffLines(before), splitDiffLines(after))
-	var changes []int
-	for index, operation := range operations {
-		if operation.kind != ' ' {
-			changes = append(changes, index)
-		}
-	}
-	if len(changes) == 0 {
-		return ""
-	}
-	var builder strings.Builder
-	fmt.Fprintf(&builder, "--- a/%s\n+++ b/%s\n", name, name)
-	for start := 0; start < len(changes); {
-		end := start
-		for end+1 < len(changes) && changes[end+1]-changes[end] <= 2*diffContext {
-			end++
-		}
-		hunkStart := max(0, changes[start]-diffContext)
-		hunkEnd := min(len(operations), changes[end]+1+diffContext)
-		oldStart, newStart := 1, 1
-		for _, operation := range operations[:hunkStart] {
-			if operation.kind != '+' {
-				oldStart++
-			}
-			if operation.kind != '-' {
-				newStart++
-			}
-		}
-		oldCount, newCount := 0, 0
-		for _, operation := range operations[hunkStart:hunkEnd] {
-			if operation.kind != '+' {
-				oldCount++
-			}
-			if operation.kind != '-' {
-				newCount++
-			}
-		}
-		if oldCount == 0 {
-			oldStart--
-		}
-		if newCount == 0 {
-			newStart--
-		}
-		fmt.Fprintf(&builder, "@@ -%d,%d +%d,%d @@\n", oldStart, oldCount, newStart, newCount)
-		for _, operation := range operations[hunkStart:hunkEnd] {
-			builder.WriteByte(operation.kind)
-			builder.WriteString(operation.text)
-			builder.WriteByte('\n')
-		}
-		start = end + 1
-	}
-	return builder.String()
-}
-
-func splitDiffLines(content []byte) []string {
-	if len(content) == 0 {
-		return nil
-	}
-	lines := strings.Split(string(content), "\n")
-	if lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
-	}
-	return lines
-}
-
-func diffLines(before, after []string) []diffLine {
-	if int64(len(before))*int64(len(after)) > 4_000_000 {
-		operations := make([]diffLine, 0, len(before)+len(after))
-		for _, line := range before {
-			operations = append(operations, diffLine{kind: '-', text: line})
-		}
-		for _, line := range after {
-			operations = append(operations, diffLine{kind: '+', text: line})
-		}
-		return operations
-	}
-	table := make([][]int, len(before)+1)
-	for index := range table {
-		table[index] = make([]int, len(after)+1)
-	}
-	for i := len(before) - 1; i >= 0; i-- {
-		for j := len(after) - 1; j >= 0; j-- {
-			if before[i] == after[j] {
-				table[i][j] = table[i+1][j+1] + 1
-			} else if table[i+1][j] >= table[i][j+1] {
-				table[i][j] = table[i+1][j]
-			} else {
-				table[i][j] = table[i][j+1]
-			}
-		}
-	}
-	operations := make([]diffLine, 0, len(before)+len(after))
-	i, j := 0, 0
-	for i < len(before) || j < len(after) {
-		switch {
-		case i < len(before) && j < len(after) && before[i] == after[j]:
-			operations = append(operations, diffLine{kind: ' ', text: before[i]})
-			i++
-			j++
-		case j < len(after) && (i == len(before) || table[i][j+1] >= table[i+1][j]):
-			operations = append(operations, diffLine{kind: '+', text: after[j]})
-			j++
-		default:
-			operations = append(operations, diffLine{kind: '-', text: before[i]})
-			i++
-		}
-	}
-	return operations
 }

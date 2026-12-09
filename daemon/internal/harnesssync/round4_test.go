@@ -41,7 +41,7 @@ func TestMixedConfigStrictTypedExportRejectsLowercaseAndURLPathSecrets(t *testin
     "model": "new_lowercase_opaque_secret_1f2e3d",
     "profile": "new-secret-profile-token-456",
     "url": "https://hooks.example.test/services/t00/newpathsecret888",
-    "endpoint": "https://clean.example.test",
+    "endpoint": "https://api.openai.com",
     "channel": "stable",
     "region": "us-east-1",
     "version": "v1.2.3"
@@ -88,7 +88,7 @@ func TestMixedConfigStrictTypedExportRejectsLowercaseAndURLPathSecrets(t *testin
 			t.Fatalf("UnifiedDiff leaked %q: %s", secret, action.Merge.UnifiedDiff)
 		}
 	}
-	for _, admitted := range []string{"gpt-5.2", "https://clean.example.test", "stable", "us-east-1", "v1.2.3"} {
+	for _, admitted := range []string{"gpt-5.2", "https://api.openai.com", "stable", "us-east-1", "v1.2.3"} {
 		if !bytes.Contains(managedValuesJSON, []byte(admitted)) {
 			t.Fatalf("ManagedValues omitted positively known public value %q: %s", admitted, managedValuesJSON)
 		}
@@ -249,8 +249,12 @@ func TestInterruptedBackupCleanupResumesSafelyAndStagedRequiresProvenance(t *tes
 			t.Fatalf("writeArtifactFiles() error = %v", err)
 		}
 		stagedProv, _ := json.Marshal(ProvenanceEntry{
-			ArtifactID: "skill-alpha",
-			TargetPath: "skills/team--alpha",
+			ArtifactID:       "skill-alpha",
+			TargetPath:       "skills/team--alpha",
+			BundleRevisionID: "rev-2",
+			BundleRevision:   2,
+			ManifestSHA256:   "manifest-v2",
+			ContentSHA256:    "content-v2",
 		})
 		if err := writeFileInRoot(txnRoot, path.Join(stagedName, provenanceFileName), stagedProv, 0o644); err != nil {
 			t.Fatalf("writeFileInRoot(staged prov) error = %v", err)

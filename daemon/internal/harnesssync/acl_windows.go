@@ -323,8 +323,12 @@ func verifyHandleNotReparse(handle windows.Handle) error {
 
 // verifyPrivateOwnedDir checks via GetSecurityInfo on the open directory
 // handle that dirRoot is a non-reparse directory owned by the current process
-// user with a protected DACL granting access ONLY to the current user (plus
-// optional LocalSystem / Builtin Administrators).
+// user with a protected DACL containing ONLY explicit ACCESS_ALLOWED_ACE_TYPE
+// entries for the current user (plus optional LocalSystem / Builtin
+// Administrators). Any unexpected ACE type (such as conditional allow ACEs
+// ACCESS_ALLOWED_CALLBACK_ACE_TYPE, object ACEs, or deny/other ACEs) is
+// rejected fail-closed so pre-existing storage with unapproved grants is never
+// trusted.
 func verifyPrivateOwnedDir(dirRoot *os.Root) error {
 	dirFile, dirHandle, err := winDirHandle(dirRoot)
 	if err != nil {
@@ -369,13 +373,16 @@ func verifyPrivateOwnedDir(dirRoot *os.Root) error {
 	if err != nil || defaulted || dacl == nil {
 		return fmt.Errorf("%w: transaction directory lacks an explicit private DACL", ErrUnsafePath)
 	}
+	if dacl.AceCount == 0 {
+		return fmt.Errorf("%w: transaction directory DACL has no explicit allow entries", ErrUnsafePath)
+	}
 	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(dacl, i, &ace); err != nil {
 			return fmt.Errorf("%w: inspect transaction directory ACE %d: %v", ErrUnsafePath, i, err)
 		}
 		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
-			continue
+			return fmt.Errorf("%w: transaction directory DACL contains unsupported ACE type 0x%02x", ErrUnsafePath, ace.Header.AceType)
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
 		allowed := sid.Equals(curSID) ||

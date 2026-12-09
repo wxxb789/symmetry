@@ -383,6 +383,92 @@ func TestGitIsolationBlocksInfoAttributesAndLateLocalDriver(t *testing.T) {
 	}
 }
 
+// TestGitShadowNoLazyFetchUnbornAndFileMode covers R5 P2-3 & P2-4:
+//  1. readOnlyGitEnv explicitly pins GIT_NO_LAZY_FETCH=1 so metadata reads
+//     cannot trigger promisor fetches against live remotes.
+//  2. Unborn branches succeed in ReadOnlyGitStatus/ReadOnlyGitDiff while
+//     corrupt/unreadable HEAD fails closed rather than silently pretending the
+//     branch is unborn.
+//  3. Shadow config preserves validated core.filemode instead of forcing false,
+//     and on POSIX detects executable-bit-only edits when core.filemode=true.
+func TestGitShadowNoLazyFetchUnbornAndFileMode(t *testing.T) {
+	// 1. GIT_NO_LAZY_FETCH=1 is pinned even if caller passes 0.
+	env := readOnlyGitEnv([]string{"GIT_NO_LAZY_FETCH=0"})
+	foundNoLazyFetch := false
+	for _, kv := range env {
+		if kv == "GIT_NO_LAZY_FETCH=1" {
+			foundNoLazyFetch = true
+		}
+	}
+	if !foundNoLazyFetch {
+		t.Fatalf("readOnlyGitEnv missing GIT_NO_LAZY_FETCH=1: %v", env)
+	}
+
+	// 2. Genuine unborn branch works in ReadOnlyGitStatus.
+	unborn := t.TempDir()
+	runGit(t, unborn, "init", "-b", "main")
+	writeFile(t, filepath.Join(unborn, "draft.txt"), "hello\n")
+	status, err := ReadOnlyGitStatus(context.Background(), unborn)
+	if err != nil {
+		t.Fatalf("ReadOnlyGitStatus(unborn) error = %v", err)
+	}
+	if !strings.Contains(string(status), "draft.txt") {
+		t.Fatalf("unborn status = %q, want draft.txt", status)
+	}
+
+	// 3. Corrupt HEAD pointing at a non-existent detached/invalid value fails closed
+	// (does NOT silently degrade to unborn).
+	corrupt := createRepo(t)
+	if err := os.WriteFile(filepath.Join(corrupt, ".git", "HEAD"), []byte("not-a-valid-ref-or-oid\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(corrupt HEAD) error = %v", err)
+	}
+	if _, err := resolveShadowHead(context.Background(), corrupt); err == nil {
+		t.Fatal("resolveShadowHead(corrupt HEAD) succeeded, want error")
+	}
+
+	// 4. Shadow config copies validated core.filemode rather than hardcoding false.
+	repo := createRepo(t)
+	runGit(t, repo, "config", "core.filemode", "true")
+	shadow, cleanup, err := createIsolatedGitShadow(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("createIsolatedGitShadow(filemode=true) error = %v", err)
+	}
+	cfgBytes, err := os.ReadFile(filepath.Join(shadow.gitDir, "config"))
+	cleanup()
+	if err != nil {
+		t.Fatalf("ReadFile(shadow config) error = %v", err)
+	}
+	if !strings.Contains(string(cfgBytes), "filemode = true") {
+		t.Fatalf("shadow config omitted core.filemode=true:\n%s", cfgBytes)
+	}
+
+	// On non-Windows (POSIX), verify an executable-bit-only chmod +x edit is
+	// reported by both ReadOnlyGitStatus and ReadOnlyGitDiff when filemode=true.
+	if runtime.GOOS != "windows" {
+		scriptPath := filepath.Join(repo, "run.sh")
+		writeFile(t, scriptPath, "#!/bin/sh\necho ok\n")
+		runGit(t, repo, "add", "run.sh")
+		runGit(t, repo, "commit", "-m", "add script")
+		if err := os.Chmod(scriptPath, 0o755); err != nil {
+			t.Fatalf("Chmod(0755) error = %v", err)
+		}
+		modeStatus, err := ReadOnlyGitStatus(context.Background(), repo)
+		if err != nil {
+			t.Fatalf("ReadOnlyGitStatus(mode-only edit) error = %v", err)
+		}
+		if !strings.Contains(string(modeStatus), "run.sh") {
+			t.Fatalf("ReadOnlyGitStatus hid executable-bit-only edit: %q", modeStatus)
+		}
+		modeDiff, err := ReadOnlyGitDiff(context.Background(), repo)
+		if err != nil {
+			t.Fatalf("ReadOnlyGitDiff(mode-only edit) error = %v", err)
+		}
+		if !strings.Contains(string(modeDiff), "new mode 100755") {
+			t.Fatalf("ReadOnlyGitDiff hid executable-bit-only edit: %q", modeDiff)
+		}
+	}
+}
+
 func createDirectoryAlias(t *testing.T, target string) string {
 	t.Helper()
 	alias := filepath.Join(t.TempDir(), "alias")

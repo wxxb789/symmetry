@@ -253,13 +253,9 @@ func createIsolatedGitShadow(ctx context.Context, dir string) (isolatedGitShadow
 		return isolatedGitShadow{}, nil, fmt.Errorf("worktreeid: unsupported git object format %q", objectFormat)
 	}
 
-	headSpec := "ref: refs/heads/unborn\n"
-	headOut, headErr := newGitCommand(ctx, dir, "rev-parse", "--verify", "HEAD^{commit}").Output()
-	if headErr == nil {
-		oid := strings.TrimSpace(string(headOut))
-		if oid != "" {
-			headSpec = oid + "\n"
-		}
+	headSpec, err := resolveShadowHead(ctx, dir)
+	if err != nil {
+		return isolatedGitShadow{}, nil, err
 	}
 
 	shadowDir, err := os.MkdirTemp("", "symmetry-gitshadow-*")
@@ -278,14 +274,24 @@ func createIsolatedGitShadow(ctx context.Context, dir string) (isolatedGitShadow
 	}
 	var cfg bytes.Buffer
 	if objectFormat == "sha256" {
-		cfg.WriteString("[core]\n\trepositoryformatversion = 1\n\tbare = false\n\tfilemode = false\n[extensions]\n\tobjectformat = sha256\n")
+		cfg.WriteString("[core]\n\trepositoryformatversion = 1\n\tbare = false\n")
 	} else {
-		cfg.WriteString("[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfilemode = false\n")
+		cfg.WriteString("[core]\n\trepositoryformatversion = 0\n\tbare = false\n")
 	}
-	if ignoreCaseOut, err := newGitCommand(ctx, dir, "config", "--bool", "--get", "core.ignorecase").Output(); err == nil {
-		if val := strings.TrimSpace(string(ignoreCaseOut)); val == "true" || val == "false" {
-			cfg.WriteString("\tignorecase = " + val + "\n")
-		}
+	if fileModeVal, ok, err := readGitBoolConfig(ctx, dir, "core.filemode"); err != nil {
+		cleanup()
+		return isolatedGitShadow{}, nil, err
+	} else if ok {
+		cfg.WriteString("\tfilemode = " + fileModeVal + "\n")
+	}
+	if ignoreCaseVal, ok, err := readGitBoolConfig(ctx, dir, "core.ignorecase"); err != nil {
+		cleanup()
+		return isolatedGitShadow{}, nil, err
+	} else if ok {
+		cfg.WriteString("\tignorecase = " + ignoreCaseVal + "\n")
+	}
+	if objectFormat == "sha256" {
+		cfg.WriteString("[extensions]\n\tobjectformat = sha256\n")
 	}
 	if err := os.WriteFile(filepath.Join(shadowDir, "config"), cfg.Bytes(), 0o600); err != nil {
 		cleanup()
@@ -313,6 +319,59 @@ func createIsolatedGitShadow(ctx context.Context, dir string) (isolatedGitShadow
 		indexFile:    filepath.Join(gitDir, "index"),
 		objectFormat: objectFormat,
 	}, cleanup, nil
+}
+
+// resolveShadowHead resolves HEAD strictly from ref state without peeling
+// objects (avoiding promisor lazy fetches against live remotes) and
+// distinguishes a genuine unborn symbolic branch from repository/ref errors.
+func resolveShadowHead(ctx context.Context, dir string) (string, error) {
+	// 1. Try direct ref resolution without ^{commit} peeling.
+	out, err := newGitCommand(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD").Output()
+	if err == nil {
+		oid := strings.TrimSpace(string(out))
+		if oid != "" {
+			return oid + "\n", nil
+		}
+	}
+	// 2. If HEAD did not resolve to an OID, verify it is genuinely an unborn
+	// symbolic ref rather than a corrupt/unreadable repository.
+	symOut, symErr := newGitCommand(ctx, dir, "symbolic-ref", "--quiet", "HEAD").Output()
+	if symErr != nil {
+		return "", fmt.Errorf("worktreeid: resolve HEAD: %w", err)
+	}
+	symRef := strings.TrimSpace(string(symOut))
+	if !strings.HasPrefix(symRef, "refs/") {
+		return "", fmt.Errorf("worktreeid: invalid symbolic HEAD %q", symRef)
+	}
+	// Confirm the target ref genuinely does not exist yet (unborn branch).
+	checkErr := newGitCommand(ctx, dir, "show-ref", "--verify", "--quiet", symRef).Run()
+	if checkErr == nil {
+		// Target ref exists yet rev-parse HEAD failed: treat as error.
+		return "", fmt.Errorf("worktreeid: resolve HEAD (%s): %w", symRef, err)
+	}
+	var exit *exec.ExitError
+	if errors.As(checkErr, &exit) && exit.ExitCode() == 1 {
+		return "ref: " + symRef + "\n", nil
+	}
+	return "", fmt.Errorf("worktreeid: verify unborn HEAD %s: %w", symRef, checkErr)
+}
+
+// readGitBoolConfig reads a validated boolean Git config key (returning ok=false
+// when unset so Git preserves its own platform default).
+func readGitBoolConfig(ctx context.Context, dir, key string) (string, bool, error) {
+	out, err := newGitCommand(ctx, dir, "config", "--bool", "--get", key).Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("worktreeid: read git config %s: %w", key, err)
+	}
+	val := strings.TrimSpace(string(out))
+	if val != "true" && val != "false" {
+		return "", false, fmt.Errorf("worktreeid: invalid boolean value %q for %s", val, key)
+	}
+	return val, true, nil
 }
 
 func rejectExecutableGitFilters(ctx context.Context, dir string) error {
@@ -386,11 +445,12 @@ func newGitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 // GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_COMMON_DIR, GIT_CONFIG_COUNT,
 // GIT_CONFIG_KEY_*, GIT_CONFIG_VALUE_*, GIT_CONFIG_PARAMETERS,
 // GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, GIT_EXTERNAL_DIFF, etc.) and pins
-// GIT_OPTIONAL_LOCKS=0, GIT_CONFIG_NOSYSTEM=1, GIT_ATTR_NOSYSTEM=1, and
-// GIT_CONFIG_GLOBAL=devnull so metadata reads cannot be redirected or injected
-// via environment config or system attributes.
+// GIT_OPTIONAL_LOCKS=0, GIT_NO_LAZY_FETCH=1, GIT_CONFIG_NOSYSTEM=1,
+// GIT_ATTR_NOSYSTEM=1, and GIT_CONFIG_GLOBAL=devnull so metadata reads cannot
+// trigger promisor fetches or be redirected/injected via environment config or
+// system attributes.
 func readOnlyGitEnv(base []string) []string {
-	environment := make([]string, 0, len(base)+5)
+	environment := make([]string, 0, len(base)+6)
 	for _, entry := range base {
 		key := strings.ToUpper(environmentKey(entry))
 		if strings.HasPrefix(key, "GIT_") || key == "GIT_CONFIG" {
@@ -400,6 +460,7 @@ func readOnlyGitEnv(base []string) []string {
 	}
 	return append(environment,
 		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_NO_LAZY_FETCH=1",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_ATTR_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+os.DevNull,

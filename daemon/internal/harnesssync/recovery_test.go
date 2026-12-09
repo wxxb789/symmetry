@@ -53,8 +53,12 @@ func TestDirectorySwapCrashRecoveryAtAllBoundaries(t *testing.T) {
 				t.Fatalf("writeArtifactFiles() error = %v", err)
 			}
 			stagedProv, _ := json.Marshal(ProvenanceEntry{
-				ArtifactID: "skill-alpha",
-				TargetPath: "skills/team--alpha",
+				ArtifactID:       "skill-alpha",
+				TargetPath:       "skills/team--alpha",
+				BundleRevisionID: "rev-2",
+				BundleRevision:   2,
+				ManifestSHA256:   "manifest-v2",
+				ContentSHA256:    "content-v2",
 			})
 			if err := writeFileInRoot(txnRoot, path.Join(stagedName, provenanceFileName), stagedProv, 0o644); err != nil {
 				t.Fatalf("writeFileInRoot(staged provenance) error = %v", err)

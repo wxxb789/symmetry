@@ -157,8 +157,7 @@ func createPrivateDir(parent *os.Root, name string) (*os.Root, error) {
 // writeMixedConfigAtomically writes a mixed config file anchored on an open
 // non-reparse parent *os.Root handle so parent replacement cannot redirect it.
 func writeMixedConfigAtomically(root *os.Root, relative string, content []byte, mode fs.FileMode, existing bool) error {
-	_ = existing
-	return writeFileAtomically(root, relative, content, mode, false)
+	return writeFileAtomically(root, relative, content, mode, !existing)
 }
 
 func isPlatformReparsePoint(parent *os.Root, name string) (bool, error) {

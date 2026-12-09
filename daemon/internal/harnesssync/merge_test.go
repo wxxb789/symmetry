@@ -350,7 +350,7 @@ func TestMixedConfigTypedSafeExportPolicy(t *testing.T) {
     "url": "https://api.example.test/v2?api_key=NEW-QUERY-SECRET",
     "NEW-DYNAMIC-SECRET-KEY": "NEW-DYN-VAL",
     "mode": "strict",
-    "endpoint": "https://clean.example.test"
+    "endpoint": "https://api.openai.com"
   }
 }`)
 	rev := sealRevision(t, BundleRevision{ID: "rev-safe-export", Revision: 1, Artifacts: []Artifact{{
@@ -394,7 +394,7 @@ func TestMixedConfigTypedSafeExportPolicy(t *testing.T) {
 			t.Fatalf("UnifiedDiff leaked %q: %s", secret, action.Merge.UnifiedDiff)
 		}
 	}
-	if !bytes.Contains(managedValuesJSON, []byte("strict")) || !bytes.Contains(managedValuesJSON, []byte("https://clean.example.test")) {
+	if !bytes.Contains(managedValuesJSON, []byte("strict")) || !bytes.Contains(managedValuesJSON, []byte("https://api.openai.com")) {
 		t.Fatalf("ManagedValues dropped valid typed non-secret fields: %s", managedValuesJSON)
 	}
 	if !bytes.Contains(action.Merge.ManagedPatch, []byte(opaqueKeyMask)) || !bytes.Contains(action.Merge.ManagedPatch, []byte(sensitiveMask)) {

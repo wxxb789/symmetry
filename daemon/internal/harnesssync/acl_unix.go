@@ -91,8 +91,7 @@ func createPrivateDir(parent *os.Root, name string) (*os.Root, error) {
 }
 
 func writeMixedConfigAtomically(root *os.Root, relative string, content []byte, mode fs.FileMode, existing bool) error {
-	_ = existing
-	return writeFileAtomically(root, relative, content, mode, false)
+	return writeFileAtomically(root, relative, content, mode, !existing)
 }
 
 func isPlatformReparsePoint(parent *os.Root, name string) (bool, error) {
