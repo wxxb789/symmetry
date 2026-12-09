@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"sort"
@@ -30,11 +31,13 @@ type OutboxAuthRef struct {
 // cursor advances to the last acknowledged batch's watermark so already-ACKed
 // source bytes/rows are never re-emitted under a subsequent binding.
 type BatchWatermark struct {
-	HasOffset  bool                 `json:"ho,omitempty"`
-	Offset     int64                `json:"o,omitempty"`
-	PrefixSHA  string               `json:"p,omitempty"`
-	TailSHA    string               `json:"t,omitempty"`
-	RowDigests map[string]RowDigest `json:"rd,omitempty"`
+	HasOffset    bool                 `json:"ho,omitempty"`
+	Offset       int64                `json:"o,omitempty"`
+	PrefixSHA    string               `json:"p,omitempty"`
+	TailSHA      string               `json:"t,omitempty"`
+	RowDigests   map[string]RowDigest `json:"rd,omitempty"`
+	Continuation json.RawMessage      `json:"c,omitempty"`
+	HasCont      bool                 `json:"hc,omitempty"`
 }
 
 // OutboxStage is the durable pre-send state of one source: the proposed cursor
@@ -259,6 +262,9 @@ func cloneOutboxStage(stage OutboxStage) OutboxStage {
 		watermarks := make([]BatchWatermark, len(stage.BatchWatermarks))
 		for i, w := range stage.BatchWatermarks {
 			w.RowDigests = maps.Clone(w.RowDigests)
+			if len(w.Continuation) > 0 {
+				w.Continuation = append([]byte(nil), w.Continuation...)
+			}
 			watermarks[i] = w
 		}
 		stage.BatchWatermarks = watermarks

@@ -91,14 +91,14 @@ func TestCodexApplyPatchSingleInputAndExhaustiveParse(t *testing.T) {
 }
 
 // P2-6:
-// 1) In one delta, `event, canonical, event` with equal text MUST consume
-//    exactly one pair (the first event reserves the canonical; the canonical
-//    does NOT add a fresh credit, so the second event is preserved, yielding 2
-//    turns: canonical with NativeEntryID + second event).
-// 2) Across a page boundary (`event` at end of page 1, `canonical` at start of
-//    page 2), the deferred fallback event MUST pair with the page-2 canonical
-//    so the canonical record's NativeEntryID is preserved and only 1 turn is
-//    emitted.
+//  1. In one delta, `event, canonical, event` with equal text MUST consume
+//     exactly one pair (the first event reserves the canonical; the canonical
+//     does NOT add a fresh credit, so the second event is preserved, yielding 2
+//     turns: canonical with NativeEntryID + second event).
+//  2. Across a page boundary (`event` at end of page 1, `canonical` at start of
+//     page 2), the deferred fallback event MUST pair with the page-2 canonical
+//     so the canonical record's NativeEntryID is preserved and only 1 turn is
+//     emitted.
 func TestCodexOneToOneMirrorCorrelationAndCrossPageEventFirst(t *testing.T) {
 	// Case 1: `event, canonical, event` in a single delta -> 2 turns (1 canonical + 1 unmatched event).
 	pathMixed := filepath.Join(t.TempDir(), "mixed.jsonl")
@@ -176,9 +176,9 @@ func TestCodexOneToOneMirrorCorrelationAndCrossPageEventFirst(t *testing.T) {
 		t.Fatalf("unmatched cross-page fallback event was not flushed at EOF: %#v", op2.Turns)
 	}
 
-	// Case 4: Even when an event_msg was already published at EOF on an earlier
-	// poll, a subsequent canonical record WITH a NativeEntryID arriving on a
-	// later poll MUST NOT be silently dropped (its NativeEntryID is preserved).
+	// Case 4: When an event_msg was already published at EOF on an earlier poll,
+	// a subsequent matching canonical record arriving on a later poll consumes
+	// the published Event credit and does NOT emit a duplicate second turn.
 	pathEOF := filepath.Join(t.TempDir(), "eof-then-canon.jsonl")
 	writeSession(t, pathEOF,
 		`{"timestamp":"2026-09-07T14:02:01Z","type":"session_meta","payload":{"id":"c-eof"}}`,
@@ -194,7 +194,7 @@ func TestCodexOneToOneMirrorCorrelationAndCrossPageEventFirst(t *testing.T) {
 		`{"timestamp":"2026-09-07T14:02:04Z","type":"response_item","payload":{"type":"message","role":"user","id":"canon-late-id","content":[{"type":"input_text","text":"delayed-canon"}]}}`+"\n",
 	)
 	ed2 := parseProvider(t, Codex{}, refEOF, advanceCursor(refEOF, collector.SourceCursor{}, ed1))
-	if len(ed2.Turns) != 1 || ed2.Turns[0].NativeEntryID != "canon-late-id" {
-		t.Fatalf("published EOF fallback dropped later canonical NativeEntryID: %#v", ed2.Turns)
+	if len(ed2.Turns) != 0 {
+		t.Fatalf("published EOF fallback + later matching canonical emitted duplicate turn: %#v", ed2.Turns)
 	}
 }

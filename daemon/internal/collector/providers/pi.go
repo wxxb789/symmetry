@@ -100,6 +100,7 @@ func decodePiFamily(
 	}
 
 	for _, record := range records {
+		beforeDrafts := len(drafts)
 		object, ok := decodeObject(record.Line)
 		if !ok {
 			continue
@@ -165,6 +166,11 @@ func decodePiFamily(
 			}
 			drafts = appendPiMessage(drafts, ref.Path, cursor.FileID, record, message, entryID, parentID, model, tools, occurredAt)
 		}
+		stampRecordCheckpoint(drafts, beforeDrafts, record, piContinuation{
+			Tools:          tools,
+			ModelOffset:    modelOffset,
+			HasModelOffset: hasModelOffset,
+		})
 	}
 	return parseOutput{
 		Session: session,

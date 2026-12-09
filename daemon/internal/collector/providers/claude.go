@@ -99,6 +99,7 @@ func decodeClaude(
 	}
 
 	for _, record := range records {
+		beforeDrafts := len(drafts)
 		object, ok := decodeObject(record.Line)
 		if !ok || fieldBool(object, "isMeta") {
 			continue
@@ -138,6 +139,7 @@ func decodeClaude(
 				OccurredAt:      occurredAt,
 				SourceOffsetEnd: record.EndOffset,
 			})
+			stampRecordCheckpoint(drafts, beforeDrafts, record, claudeContinuation{Tools: tools})
 			continue
 		}
 
@@ -168,6 +170,7 @@ func decodeClaude(
 					OccurredAt:      occurredAt,
 					SourceOffsetEnd: record.EndOffset,
 				})
+				stampRecordCheckpoint(drafts, beforeDrafts, record, claudeContinuation{Tools: tools})
 			}
 			continue
 		}
@@ -264,6 +267,7 @@ func decodeClaude(
 				SourceOffsetEnd: record.EndOffset,
 			})
 		}
+		stampRecordCheckpoint(drafts, beforeDrafts, record, claudeContinuation{Tools: tools})
 	}
 	return parseOutput{
 		Session:      session,

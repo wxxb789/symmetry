@@ -134,12 +134,12 @@ func TestNewEnrolledAuthorityRejectsZeroValueLaunchIdentity(t *testing.T) {
 }
 
 // P1-4:
-// 1) Missing-CWD outbox replay MUST fail closed when the same repository slug is
-//    re-enrolled pointing to a different repository origin URL (re-slugged repo).
-// 2) Partial batch ACK (150 turns: batch 1 ACKed [1..100], batch 2 fails [101..150])
-//    followed by binding revocation and actual rediscovery under the replacement
-//    binding MUST advance the cursor to batch 1's committed byte offset and emit
-//    ONLY the remaining 50 turns (never re-emitting the already-ACKed 100-turn prefix).
+//  1. Missing-CWD outbox replay MUST fail closed when the same repository slug is
+//     re-enrolled pointing to a different repository origin URL (re-slugged repo).
+//  2. Partial batch ACK (150 turns: batch 1 ACKed [1..100], batch 2 fails [101..150])
+//     followed by binding revocation and actual rediscovery under the replacement
+//     binding MUST advance the cursor to batch 1's committed byte offset and emit
+//     ONLY the remaining 50 turns (never re-emitting the already-ACKed 100-turn prefix).
 func TestOutboxReSluggedRepoRejectedAndPartialAckWatermarkNoDuplicatePrefix(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()
@@ -234,10 +234,12 @@ func TestOutboxReSluggedRepoRejectedAndPartialAckWatermarkNoDuplicatePrefix(t *t
 					continue
 				}
 				drafts = append(drafts, TurnDraft{
-					NativeEntryID:   "e-" + strconv.Itoa(obj.N),
-					Role:            RoleUser,
-					Content:         obj.Text,
-					SourceOffsetEnd: rec.EndOffset,
+					NativeEntryID:      "e-" + strconv.Itoa(obj.N),
+					Role:               RoleUser,
+					Content:            obj.Text,
+					SourceOffsetEnd:    rec.EndOffset,
+					SourcePrefixSHA256: rec.PrefixSHA256,
+					SourceTailSHA256:   rec.TailSHA256,
 				})
 			}
 			return DeltaFromScan(scan, drafts), nil
@@ -320,11 +322,11 @@ func (u *recordingFailAtUploader) Upload(_ context.Context, batch EncodedBatch) 
 }
 
 // P2-2:
-// 1) Duplicate row IDs straddling a malformed/partial tail boundary MUST NOT
-//    publish the older pre-boundary copy or overwrite the already-committed
-//    newer winner's checkpoint.
-// 2) The 65,536 budget MUST bound the total persisted committed union across
-//    disjoint snapshots, not just the active winners of one file.
+//  1. Duplicate row IDs straddling a malformed/partial tail boundary MUST NOT
+//     publish the older pre-boundary copy or overwrite the already-committed
+//     newer winner's checkpoint.
+//  2. The 65,536 budget MUST bound the total persisted committed union across
+//     disjoint snapshots, not just the active winners of one file.
 func TestScanSnapshotPartialStraddlingDuplicateAndCommittedUnionCap(t *testing.T) {
 	ctx := context.Background()
 
@@ -380,26 +382,34 @@ func TestScanSnapshotPartialStraddlingDuplicateAndCommittedUnionCap(t *testing.T
 		t.Fatalf("restoring complete snapshot replayed already-ACKed winner: %#v", restored.Records)
 	}
 
-	// Part 2: Total persisted committed union exceeding 65,536 fails closed.
+	// Part 2: Intermediate persisted page exceeding 65,536 rows fails closed
+	// (when more pages remain, vanished rows cannot be pruned yet so the
+	// intermediate committed ledger would exceed 65,536).
 	existing := make(map[string]RowDigest, maxSnapshotRowBudget)
 	for i := range maxSnapshotRowBudget {
 		existing[snapshotRowKey("old-"+strconv.Itoa(i))] = RowDigest{Digest: "d"}
 	}
+	// Write > maxSnapshotPageRows new rows so More=true and vanished rows are
+	// not pruned on page 1 -> intermediate committed ledger exceeds 65,536.
 	newRowPath := filepath.Join(t.TempDir(), "union-overflow.jsonl")
-	if err := os.WriteFile(newRowPath, []byte(`{"id":"brand-new","updated_at":"1"}`+"\n"), 0o600); err != nil {
+	var newRows strings.Builder
+	for i := range maxSnapshotPageRows + 5 {
+		fmt.Fprintf(&newRows, `{"id":"brand-new-%d","updated_at":"1"}`+"\n", i)
+	}
+	if err := os.WriteFile(newRowPath, []byte(newRows.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ScanSnapshot(ctx, newRowPath, SourceCursor{SourceID: "u", RowDigests: existing}, testIdentity); !errors.Is(err, ErrSnapshotBudgetExceeded) {
-		t.Fatalf("persisted committed union > %d did not fail closed: err=%v", maxSnapshotRowBudget, err)
+		t.Fatalf("intermediate persisted page > %d rows did not fail closed: err=%v", maxSnapshotRowBudget, err)
 	}
 }
 
 // P2-4 & P2-5:
-// 1) Scope-omitted ad-hoc tool bodies ([OMITTED:UNVERIFIED_AD_HOC_TOOL_SCOPE])
-//    MUST NOT match SeedLineage.EntryDigests (sentinel is not full-body evidence);
-//    only an authenticated UpToTurnSeq boundary may mark them imported.
-// 2) A digest-only SwitchReceipt with >512 entries MUST be rejected atomically
-//    with ErrInvalidReceipt instead of silently slicing to 512.
+//  1. Scope-omitted ad-hoc tool bodies ([OMITTED:UNVERIFIED_AD_HOC_TOOL_SCOPE])
+//     MUST NOT match SeedLineage.EntryDigests (sentinel is not full-body evidence);
+//     only an authenticated UpToTurnSeq boundary may mark them imported.
+//  2. A digest-only SwitchReceipt with >512 entries MUST be rejected atomically
+//     with ErrInvalidReceipt instead of silently slicing to 512.
 func TestSeedExcludesOmittedSentinelFromDigestMatchAndRejectsOverCapReceipt(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

@@ -29,9 +29,12 @@ func BuildTurns(
 }
 
 type turnSourceMark struct {
-	offsetEnd int64
-	rowKey    string
-	rowDigest string
+	offsetEnd    int64
+	prefixSHA    string
+	tailSHA      string
+	continuation json.RawMessage
+	rowKey       string
+	rowDigest    string
 }
 
 func buildTurnsWithWatermarks(
@@ -103,9 +106,12 @@ func buildTurnsWithWatermarks(
 			OmittedBytes:      omittedBytes,
 		})
 		marks = append(marks, turnSourceMark{
-			offsetEnd: draft.SourceOffsetEnd,
-			rowKey:    draft.SnapshotRowKey,
-			rowDigest: draft.SnapshotRowDigest,
+			offsetEnd:    draft.SourceOffsetEnd,
+			prefixSHA:    draft.SourcePrefixSHA256,
+			tailSHA:      draft.SourceTailSHA256,
+			continuation: draft.RecordContinuation,
+			rowKey:       draft.SnapshotRowKey,
+			rowDigest:    draft.SnapshotRowDigest,
 		})
 	}
 	state := IncarnationState{

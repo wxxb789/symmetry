@@ -402,7 +402,7 @@ func TestOutboxAdmissionCASFencesConcurrentWriters(t *testing.T) {
 	}
 	stage1 := OutboxStage{
 		SourceID: "src", StageID: "stage-1", Revision: 0,
-		Cursor: SourceCursor{SourceID: "src", IncarnationState: IncarnationState{IncarnationSeq: 1, LastTurnSeq: 1}},
+		Cursor:  SourceCursor{SourceID: "src", IncarnationState: IncarnationState{IncarnationSeq: 1, LastTurnSeq: 1}},
 		Batches: batches,
 	}
 	if err := store.StageOutbox(ctx, stage1, 0); err != nil {

@@ -249,6 +249,13 @@ func reconciledAckedCursor(stage OutboxStage) *SourceCursor {
 		if len(wm.RowDigests) > 0 {
 			reconciled.RowDigests = maps.Clone(wm.RowDigests)
 		}
+		if wm.HasCont {
+			if len(wm.Continuation) > 0 {
+				reconciled.Continuation = append([]byte(nil), wm.Continuation...)
+			} else {
+				reconciled.Continuation = nil
+			}
+		}
 	}
 	if stage.Cursor.Session != nil {
 		copied := *stage.Cursor.Session
@@ -332,6 +339,11 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if delta.Unsupported > 0 {
 			e.onError(fmt.Errorf("source %s: %w: %d records skipped", ref.SourceID, ErrUnsupportedRecord, delta.Unsupported))
 		}
+		if delta.Incomplete {
+			// An incomplete snapshot (malformed or unterminated tail) MUST NOT
+			// persist any cursor or session baseline (even on first discovery).
+			return nil
+		}
 		turns, marks, state, err := buildTurnsWithWatermarks(ref, cursor, delta, e.scrubber)
 		if err != nil {
 			return err
@@ -347,11 +359,11 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 			next.RowDigests = cursor.RowDigests
 		}
 		if len(turns) > 0 {
-			batches, err := EncodeIngestBatch(batchSourceOf(ref, session, state.IncarnationSeq, e.scrubber), state.IncarnationSeq, turns)
+			batches, err := encodeIngestBatchesAtomic(batchSourceOf(ref, session, state.IncarnationSeq, e.scrubber), state.IncarnationSeq, turns, marks)
 			if err != nil {
 				return fmt.Errorf("encode: %w", err)
 			}
-			watermarks := computeBatchWatermarks(ref.Path, cursor, next, turns, marks, batches)
+			watermarks := computeBatchWatermarks(cursor, next, turns, marks, batches)
 			if err := e.stageAndUpload(ctx, ref, authorization, cursor, next, batches, watermarks); err != nil {
 				return err
 			}
@@ -407,13 +419,14 @@ func (e *Engine) stageAndUpload(
 	return e.drainOutbox(ctx, stage)
 }
 
-// computeBatchWatermarks derives the exact per-batch committed source offset
-// (with head/tail digests when the source file is readable) and snapshot row
-// ledger watermark for each encoded batch. When partial ACK occurs and a later
-// batch is revoked, reconciling to the last ACKed batch's watermark resumes
-// strictly after the acknowledged prefix.
+// computeBatchWatermarks derives the exact per-batch committed source offset,
+// parser-bound head/tail digests (computed from the SAME verified read
+// generation, never reopening the file post-parse), per-batch provider
+// continuation snapshot, and snapshot row ledger watermark for each encoded
+// batch. When partial ACK occurs and a later batch is revoked, reconciling to
+// the last ACKed batch's watermark resumes strictly after the acknowledged
+// prefix only when verifiable digests exist.
 func computeBatchWatermarks(
-	sourcePath string,
 	previous SourceCursor,
 	next SourceCursor,
 	turns []CollectedTurn,
@@ -440,9 +453,16 @@ func computeBatchWatermarks(
 		}
 	}
 	runningOffset := previous.CommittedOffset
+	runningPrefix := previous.PrefixSHA256
+	runningTail := previous.TailSHA256
 	hasRunningOffset := false
+	runningCont := append([]byte(nil), previous.Continuation...)
+	hasRunningCont := false
 	if next.IncarnationSeq > previous.IncarnationSeq {
 		runningOffset = 0
+		runningPrefix = ""
+		runningTail = ""
+		runningCont = nil
 	}
 	for bi, batch := range batches {
 		var wm BatchWatermark
@@ -452,6 +472,10 @@ func computeBatchWatermarks(
 			wm.Offset = next.CommittedOffset
 			wm.PrefixSHA = next.PrefixSHA256
 			wm.TailSHA = next.TailSHA256
+			wm.HasCont = true
+			if len(next.Continuation) > 0 {
+				wm.Continuation = append([]byte(nil), next.Continuation...)
+			}
 			if isSnapshot {
 				wm.RowDigests = maps.Clone(next.RowDigests)
 			}
@@ -459,14 +483,20 @@ func computeBatchWatermarks(
 			continue
 		}
 		batchMaxOffset := runningOffset
+		batchPrefix := runningPrefix
+		batchTail := runningTail
 		batchHasOffset := hasRunningOffset
+		batchCont := runningCont
+		batchHasCont := hasRunningCont
 		// Check whether the next batch starts on a turn produced by the same
 		// source record (multi-turn JSONL line, e.g. assistant message with
 		// multiple tool_use blocks). If so, we cannot advance the byte offset
 		// past that shared line without skipping the remaining turns in batch+1.
 		var nextBatchStartOffset int64
+		var nextRowKey string
 		if nextFirst, ok := markBySeq[batches[bi+1].FirstTurnSeq]; ok {
 			nextBatchStartOffset = nextFirst.offsetEnd
+			nextRowKey = nextFirst.rowKey
 		}
 		for seq := batch.FirstTurnSeq; seq <= batch.LastTurnSeq; seq++ {
 			m, ok := markBySeq[seq]
@@ -474,18 +504,21 @@ func computeBatchWatermarks(
 				continue
 			}
 			if m.offsetEnd > batchMaxOffset {
-				if nextBatchStartOffset == 0 || m.offsetEnd != nextBatchStartOffset {
+				if (nextBatchStartOffset == 0 || m.offsetEnd != nextBatchStartOffset) &&
+					m.prefixSHA != "" && m.tailSHA != "" {
 					batchMaxOffset = m.offsetEnd
+					batchPrefix = m.prefixSHA
+					batchTail = m.tailSHA
 					batchHasOffset = true
+					if m.continuation != nil {
+						batchCont = append([]byte(nil), m.continuation...)
+						batchHasCont = true
+					}
 				}
 			}
 			if isSnapshot && m.rowKey != "" && m.rowDigest != "" {
 				// Likewise, only checkpoint a snapshot row once all turns from
 				// that row have been covered by this batch (not split across batches).
-				nextRowKey := ""
-				if nextFirst, ok := markBySeq[batches[bi+1].FirstTurnSeq]; ok {
-					nextRowKey = nextFirst.rowKey
-				}
 				if nextRowKey == "" || m.rowKey != nextRowKey {
 					runningRows[m.rowKey] = RowDigest{Digest: m.rowDigest}
 				}
@@ -493,14 +526,20 @@ func computeBatchWatermarks(
 		}
 		if batchHasOffset {
 			runningOffset = batchMaxOffset
+			runningPrefix = batchPrefix
+			runningTail = batchTail
 			hasRunningOffset = true
 			wm.HasOffset = true
 			wm.Offset = batchMaxOffset
-			if sourcePath != "" {
-				if prefix, tail, err := sourceCommittedDigests(sourcePath, batchMaxOffset); err == nil {
-					wm.PrefixSHA = prefix
-					wm.TailSHA = tail
-				}
+			wm.PrefixSHA = batchPrefix
+			wm.TailSHA = batchTail
+		}
+		if batchHasCont {
+			runningCont = batchCont
+			hasRunningCont = true
+			wm.HasCont = true
+			if len(batchCont) > 0 {
+				wm.Continuation = append([]byte(nil), batchCont...)
 			}
 		}
 		if isSnapshot {
@@ -509,15 +548,6 @@ func computeBatchWatermarks(
 		watermarks[bi] = wm
 	}
 	return watermarks
-}
-
-func sourceCommittedDigests(path string, offset int64) (string, string, error) {
-	file, _, err := openRegularNonBlocking(path)
-	if err != nil {
-		return "", "", err
-	}
-	defer file.Close()
-	return committedDigests(file, offset)
 }
 
 func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {

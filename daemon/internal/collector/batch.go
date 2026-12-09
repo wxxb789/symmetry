@@ -17,23 +17,23 @@ import (
 // harnesses that share a native id, and the binding carries the authority
 // decision that allowed the upload.
 type BatchSource struct {
-	HarnessKind             string    `json:"harness_kind"`
-	HarnessVersion          string    `json:"harness_version,omitempty"`
-	NativeSessionID         string    `json:"native_session_id"`
-	OwnerSessionID          string    `json:"owner_session_id,omitempty"`
-	Origin                  Origin    `json:"origin"`
-	RepositorySlug          string    `json:"repository_slug,omitempty"`
-	RunID                   string    `json:"run_id,omitempty"`
-	GitBranch               string    `json:"git_branch,omitempty"`
-	Title                   string    `json:"title,omitempty"`
-	SeedSwitchID            string    `json:"seed_switch_id,omitempty"`
-	SeedReceiptSHA256       string    `json:"seed_receipt_sha256,omitempty"`
-	SeedSourceSessionID     string    `json:"seed_source_session_id,omitempty"`
-	SeedIncarnationSeq      int       `json:"seed_incarnation_seq,omitempty"`
-	SeedTargetIncarnation   int       `json:"seed_target_incarnation,omitempty"`
-	SeedUpToTurnSeq         int       `json:"seed_up_to_turn_seq,omitempty"`
-	SeedEntryDigests        []string  `json:"seed_entry_digests,omitempty"`
-	StartedAt               time.Time `json:"started_at"`
+	HarnessKind           string    `json:"harness_kind"`
+	HarnessVersion        string    `json:"harness_version,omitempty"`
+	NativeSessionID       string    `json:"native_session_id"`
+	OwnerSessionID        string    `json:"owner_session_id,omitempty"`
+	Origin                Origin    `json:"origin"`
+	RepositorySlug        string    `json:"repository_slug,omitempty"`
+	RunID                 string    `json:"run_id,omitempty"`
+	GitBranch             string    `json:"git_branch,omitempty"`
+	Title                 string    `json:"title,omitempty"`
+	SeedSwitchID          string    `json:"seed_switch_id,omitempty"`
+	SeedReceiptSHA256     string    `json:"seed_receipt_sha256,omitempty"`
+	SeedSourceSessionID   string    `json:"seed_source_session_id,omitempty"`
+	SeedIncarnationSeq    int       `json:"seed_incarnation_seq,omitempty"`
+	SeedTargetIncarnation int       `json:"seed_target_incarnation,omitempty"`
+	SeedUpToTurnSeq       int       `json:"seed_up_to_turn_seq,omitempty"`
+	SeedEntryDigests      []string  `json:"seed_entry_digests,omitempty"`
+	StartedAt             time.Time `json:"started_at"`
 }
 
 type IngestBatch struct {
@@ -79,6 +79,126 @@ func EncodeIngestBatch(source BatchSource, incarnationSeq int, turns []Collected
 		batches = append(batches, encoded...)
 	}
 	return batches, nil
+}
+
+// encodeIngestBatchesAtomic splits turns into batches respecting all wire
+// limits (100 turns, 2 MiB decompressed, 512 KiB compressed) while keeping
+// turns from the same native source record or snapshot row together whenever
+// the record's own turns fit within a single batch. This prevents a partial
+// batch ACK from stranding half of a multi-draft record (such as an assistant
+// message with multiple tool blocks or a multi-part OpenCode row).
+func encodeIngestBatchesAtomic(source BatchSource, incarnationSeq int, turns []CollectedTurn, marks []turnSourceMark) ([]EncodedBatch, error) {
+	if err := validateBatchSource(source); err != nil {
+		return nil, err
+	}
+	if incarnationSeq < 1 {
+		return nil, fmt.Errorf("%w: invalid incarnation", ErrInvalidBatch)
+	}
+	source.StartedAt = normalizeTimestamp(source.StartedAt, time.Unix(0, 0).UTC())
+	if len(turns) == 0 {
+		return nil, nil
+	}
+	if len(marks) != len(turns) {
+		return EncodeIngestBatch(source, incarnationSeq, turns)
+	}
+	groups := groupTurnIndicesByRecord(marks)
+	var batches []EncodedBatch
+	groupStart := 0
+	for groupStart < len(groups) {
+		turnStart := groups[groupStart].start
+		turnEnd := groups[groupStart].end
+		nextGroup := groupStart + 1
+		for nextGroup < len(groups) && (groups[nextGroup].end-turnStart) <= MaxTurnsPerBatch {
+			turnEnd = groups[nextGroup].end
+			nextGroup++
+		}
+		if turnEnd-turnStart > MaxTurnsPerBatch {
+			encoded, err := EncodeIngestBatch(source, incarnationSeq, turns[turnStart:turnEnd])
+			if err != nil {
+				return nil, err
+			}
+			batches = append(batches, encoded...)
+			groupStart = nextGroup
+			continue
+		}
+		encoded, err := encodeChunkAtomic(source, incarnationSeq, turns[turnStart:turnEnd], groups[groupStart:nextGroup], turnStart)
+		if err != nil {
+			return nil, err
+		}
+		batches = append(batches, encoded...)
+		groupStart = nextGroup
+	}
+	return batches, nil
+}
+
+type recordGroup struct {
+	start int
+	end   int
+}
+
+func groupTurnIndicesByRecord(marks []turnSourceMark) []recordGroup {
+	if len(marks) == 0 {
+		return nil
+	}
+	groups := make([]recordGroup, 0, len(marks))
+	start := 0
+	for i := 1; i < len(marks); i++ {
+		if !sameSourceRecord(marks[start], marks[i]) {
+			groups = append(groups, recordGroup{start: start, end: i})
+			start = i
+		}
+	}
+	groups = append(groups, recordGroup{start: start, end: len(marks)})
+	return groups
+}
+
+func sameSourceRecord(a, b turnSourceMark) bool {
+	if a.rowKey != "" || b.rowKey != "" {
+		return a.rowKey != "" && a.rowKey == b.rowKey
+	}
+	if a.offsetEnd > 0 || b.offsetEnd > 0 {
+		return a.offsetEnd > 0 && a.offsetEnd == b.offsetEnd
+	}
+	return false
+}
+
+func encodeChunkAtomic(source BatchSource, incarnationSeq int, turns []CollectedTurn, groups []recordGroup, base int) ([]EncodedBatch, error) {
+	payload, batchID, err := marshalBatch(source, incarnationSeq, turns)
+	if err != nil {
+		return nil, err
+	}
+	if len(payload) <= MaxBatchDecompressedBytes {
+		compressed, err := compressPayload(payload)
+		if err != nil {
+			return nil, err
+		}
+		if len(compressed) <= MaxBatchCompressedBytes {
+			return []EncodedBatch{{
+				BatchID:           batchID,
+				IncarnationSeq:    incarnationSeq,
+				TurnCount:         len(turns),
+				FirstTurnSeq:      turns[0].TurnSeq,
+				LastTurnSeq:       turns[len(turns)-1].TurnSeq,
+				DecompressedBytes: len(payload),
+				CompressedBytes:   len(compressed),
+				Payload:           compressed,
+			}}, nil
+		}
+	}
+	if len(groups) <= 1 {
+		return encodeChunk(source, incarnationSeq, turns)
+	}
+	mid := len(groups) / 2
+	splitTurn := groups[mid].start - base
+	left, err := encodeChunkAtomic(source, incarnationSeq, turns[:splitTurn], groups[:mid], base)
+	if err != nil {
+		return nil, err
+	}
+	right, err := encodeChunkAtomic(source, incarnationSeq, turns[splitTurn:], groups[mid:], base+splitTurn)
+	if err != nil {
+		return nil, err
+	}
+	return append(left, right...), nil
 }
 
 func encodeChunk(source BatchSource, incarnationSeq int, turns []CollectedTurn) ([]EncodedBatch, error) {

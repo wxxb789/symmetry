@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -137,13 +138,28 @@ func (f AuthorityFunc) Authorize(ctx context.Context, ref SourceRef) (Authorizat
 // EnrolledAuthority authorizes sources by their canonical initial cwd, Git
 // worktree identity, and origin remote matched against enrolled repositories,
 // or by an enrolled managed worktree whose remote matches the enrollment.
+// For ad-hoc authorizations, it keeps an in-memory map from opaque
+// AuthFingerprint to the admitted checkout's canonical toplevel path and
+// PhysicalIdentity so outbox replay re-verifies the live Git checkout
+// (worktree physical identity + live origin remote) without ever persisting
+// raw paths into OutboxStage.
 type EnrolledAuthority struct {
-	repos   []Repository
-	managed []ManagedWorktree
+	repos         []Repository
+	managed       []ManagedWorktree
+	adHocMu       sync.RWMutex
+	adHocBindings map[string]adHocWorktreeBinding
+}
+
+type adHocWorktreeBinding struct {
+	repoSlug string
+	toplevel string
+	identity PhysicalIdentity
 }
 
 func NewEnrolledAuthority(repos []Repository, managed []ManagedWorktree) (*EnrolledAuthority, error) {
-	authority := &EnrolledAuthority{}
+	authority := &EnrolledAuthority{
+		adHocBindings: make(map[string]adHocWorktreeBinding),
+	}
 	for _, repo := range repos {
 		slug := strings.TrimSpace(repo.Slug)
 		remote := normalizeRemoteURL(repo.OriginURL)
@@ -268,7 +284,16 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 		if repo.WorktreeRoot != "" && !sameDirectory(repo.WorktreeRoot, probe.toplevel) {
 			continue
 		}
-		fp := adHocAuthFingerprint(repo)
+		id := probe.physicalIdentity()
+		if !id.Complete() {
+			return Authorization{}, false, nil
+		}
+		fp := adHocAuthFingerprint(repo, id)
+		a.rememberAdHocBinding(fp, adHocWorktreeBinding{
+			repoSlug: repo.Slug,
+			toplevel: probe.toplevel,
+			identity: id,
+		})
 		return Authorization{
 			Origin:          OriginLocalAdhoc,
 			RepositorySlug:  repo.Slug,
@@ -327,24 +352,80 @@ func (a *EnrolledAuthority) AuthorizeOutbox(ctx context.Context, ref OutboxAuthR
 		}
 		return false, nil
 	case OriginLocalAdhoc:
-		if adHocAuthFingerprint(repo) != ref.AuthFingerprint {
-			return false, nil
-		}
 		if repo.WorktreeRoot != "" {
-			// Re-verify the pinned root physical identity on disk; if the pinned
-			// root was replaced or vanished, fail closed.
-			if _, exists := resolveExistingDir(repo.WorktreeRoot); exists {
-				if liveRootID := dirFileID(repo.WorktreeRoot); liveRootID == "" || liveRootID != repo.rootID {
-					return false, nil
-				}
-			} else {
+			// For a root-pinned repository, probe the live pinned Git worktree
+			// directly so both physical worktree identity AND live origin remote
+			// are re-verified even across daemon restart without persisting CWD.
+			if _, exists := resolveExistingDir(repo.WorktreeRoot); !exists {
 				return false, nil
 			}
+			if liveRootID := dirFileID(repo.WorktreeRoot); liveRootID == "" || liveRootID != repo.rootID {
+				return false, nil
+			}
+			probe, ok, err := probeGitWorktree(ctx, repo.WorktreeRoot)
+			if err != nil {
+				if ctx.Err() != nil {
+					return false, ctx.Err()
+				}
+				return false, nil
+			}
+			if !ok || !sameDirectory(repo.WorktreeRoot, probe.toplevel) || probe.originRemote != repo.OriginURL {
+				return false, nil
+			}
+			liveID := probe.physicalIdentity()
+			if !liveID.Complete() {
+				return false, nil
+			}
+			return adHocAuthFingerprint(repo, liveID) == ref.AuthFingerprint, nil
+		}
+		// For an unpinned ad-hoc repository, replay MUST prove the live
+		// admitted checkout still has the exact same physical Git worktree
+		// identity and origin remote. If this authority instance cannot prove
+		// that binding (e.g., checkout replaced/deleted or unseen across
+		// restart without a root pin), fail closed.
+		binding, known := a.lookupAdHocBinding(ref.AuthFingerprint)
+		if !known || binding.repoSlug != repo.Slug || !binding.identity.Complete() {
+			return false, nil
+		}
+		if adHocAuthFingerprint(repo, binding.identity) != ref.AuthFingerprint {
+			return false, nil
+		}
+		if _, exists := resolveExistingDir(binding.toplevel); !exists {
+			return false, nil
+		}
+		probe, ok, err := probeGitWorktree(ctx, binding.toplevel)
+		if err != nil {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			return false, nil
+		}
+		if !ok || !sameDirectory(binding.toplevel, probe.toplevel) || probe.originRemote != repo.OriginURL {
+			return false, nil
+		}
+		if !binding.identity.Equal(probe.physicalIdentity()) {
+			return false, nil
 		}
 		return true, nil
 	default:
 		return false, nil
 	}
+}
+
+func (a *EnrolledAuthority) rememberAdHocBinding(fp string, binding adHocWorktreeBinding) {
+	a.adHocMu.Lock()
+	defer a.adHocMu.Unlock()
+	if a.adHocBindings == nil {
+		a.adHocBindings = make(map[string]adHocWorktreeBinding)
+	}
+	a.adHocBindings[fp] = binding
+}
+
+func (a *EnrolledAuthority) lookupAdHocBinding(fp string) (adHocWorktreeBinding, bool) {
+	a.adHocMu.RLock()
+	defer a.adHocMu.RUnlock()
+	b, ok := a.adHocBindings[fp]
+	return b, ok
 }
 
 // managedAuthFingerprint computes an opaque SHA-256 fingerprint binding a
@@ -369,15 +450,19 @@ func managedAuthFingerprint(repo Repository, m ManagedWorktree) string {
 
 // adHocAuthFingerprint computes an opaque SHA-256 fingerprint binding an
 // ad-hoc authorization to its exact enrolled repository slug, normalized
-// origin remote URL, and optional pinned worktree root physical identity.
-// Re-enrolling the same slug for a different origin URL or replacing the
-// pinned root produces a different fingerprint and revokes pending replay.
-func adHocAuthFingerprint(repo Repository) string {
+// origin remote URL, optional pinned worktree root physical identity, and the
+// admitted Git worktree's full PhysicalIdentity (toplevel + git-dir + common-dir).
+// Re-enrolling the same slug for a different origin URL, replacing the checkout,
+// or changing its Git identity produces a different fingerprint and revokes replay.
+func adHocAuthFingerprint(repo Repository, id PhysicalIdentity) string {
 	parts := strings.Join([]string{
 		"adhoc",
 		repo.Slug,
 		repo.OriginURL,
 		repo.rootID,
+		id.ToplevelID,
+		id.GitDirID,
+		id.CommonDirID,
 	}, "\x00")
 	return hashHex([]byte(parts))
 }

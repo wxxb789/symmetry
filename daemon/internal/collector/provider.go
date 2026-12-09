@@ -46,33 +46,43 @@ type ToolTarget struct {
 // record the snapshot row checkpoint contributed by this turn so partial-ACK
 // outbox revocation can advance the durable cursor to the exact committed
 // prefix of the last acknowledged batch.
+// SourcePrefixSHA256 and SourceTailSHA256 carry the parser-bound head/tail
+// digests at SourceOffsetEnd from the same verified read generation;
+// RecordContinuation carries the provider continuation snapshot immediately
+// after the owning native record completes.
 type TurnDraft struct {
-	NativeEntryID     string
-	ParentEntryID     string
-	Role              Role
-	Model             string
-	ToolName          string
-	ToolClass         ToolClass
-	Content           string
-	StructuredPayload json.RawMessage
-	FilesTouched      []string
-	ToolTargets       []ToolTarget
-	TargetOverflow    bool
-	NativeSeedHint    bool
-	OccurredAt        time.Time
-	SourceOffsetEnd   int64
-	SnapshotRowKey    string
-	SnapshotRowDigest string
+	NativeEntryID      string
+	ParentEntryID      string
+	Role               Role
+	Model              string
+	ToolName           string
+	ToolClass          ToolClass
+	Content            string
+	StructuredPayload  json.RawMessage
+	FilesTouched       []string
+	ToolTargets        []ToolTarget
+	TargetOverflow     bool
+	NativeSeedHint     bool
+	OccurredAt         time.Time
+	SourceOffsetEnd    int64
+	SourcePrefixSHA256 string
+	SourceTailSHA256   string
+	RecordContinuation json.RawMessage
+	SnapshotRowKey     string
+	SnapshotRowDigest  string
 }
 
 // ParseDelta is one bounded incremental parse result. The engine only commits
 // the proposed cursor after every batch of Turns is durably acknowledged.
 // Continuation is provider-owned state carried with the cursor so a call/result
 // pair or an imported prefix split across scans is not lost.
+// Incomplete is true when a snapshot scan encountered a malformed or
+// unterminated tail and must not persist cursor or session state.
 type ParseDelta struct {
 	Session        *CollectedSession
 	IncarnationSeq int
 	Rewritten      bool
+	Incomplete     bool
 	Turns          []TurnDraft
 	NextOffset     int64
 	PrefixSHA256   string
@@ -110,6 +120,7 @@ func DeltaFromSnapshot(scan SnapshotResult, drafts []TurnDraft) ParseDelta {
 	return ParseDelta{
 		IncarnationSeq: scan.IncarnationSeq,
 		Rewritten:      scan.Rewritten,
+		Incomplete:     scan.Incomplete,
 		Turns:          drafts,
 		NextOffset:     scan.NextOffset,
 		PrefixSHA256:   scan.PrefixSHA256,

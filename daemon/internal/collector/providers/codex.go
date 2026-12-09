@@ -77,15 +77,17 @@ type codexContinuation struct {
 	Messages       *messageLedger `json:"m,omitempty"`
 }
 
-// pendingFallbackEvent holds an event_msg that arrived without an earlier
-// canonical response_item. It is stored in continuation ONLY by opaque byte
-// offset and SHA-256 fingerprint (never raw text) until either a matching
-// canonical response_item arrives (suppressing the fallback without losing the
-// canonical NativeEntryID) or a turn/EOF boundary flushes it.
+// pendingFallbackEvent holds an unpaired event_msg in the single unified
+// pairing queue (covering both same-page and cross-page pairings). It stores
+// ONLY opaque byte offset and SHA-256 fingerprint (never raw text) until
+// either a matching canonical response_item consumes it one-to-one (keeping
+// the canonical NativeEntryID) or a turn/EOF boundary flushes it.
 type pendingFallbackEvent struct {
 	Key          string `json:"k"`
 	Offset       int64  `json:"o"`
 	EndOffset    int64  `json:"eo,omitempty"`
+	PrefixSHA256 string `json:"p,omitempty"`
+	TailSHA256   string `json:"t,omitempty"`
 	RecordSHA256 string `json:"h"`
 	TurnKey      string `json:"tk,omitempty"`
 	ModelOffset  int64  `json:"mo,omitempty"`
@@ -93,21 +95,22 @@ type pendingFallbackEvent struct {
 	Foreign      bool   `json:"f,omitempty"`
 }
 
-// messageCounter tracks unpaired canonical response_item counts per opaque
-// (turnScope, role, contentHash) key. Each unpaired canonical response_item
-// adds 1 Canonical credit that cancels at most one matching event_msg mirror
-// one-to-one. Event tracks already-published fallback events at EOF that can
-// only deduplicate a subsequent ID-less canonical mirror (never silently
-// dropping a canonical record that carries a NativeEntryID).
+// messageCounter tracks unpaired counts per opaque (turnScope, role,
+// contentHash) key:
+//   - Canonical: emitted canonical response_items awaiting an event_msg mirror
+//     (each cancels at most one event_msg one-to-one).
+//   - Event: fallback event_msgs already published at a prior EOF/poll boundary
+//     (each suppresses at most one later matching canonical response_item
+//     one-to-one so one native message never publishes two duplicate turns).
 type messageCounter struct {
 	Canonical int `json:"c,omitempty"`
 	Event     int `json:"e,omitempty"`
 }
 
 type messageLedger struct {
-	Values          map[string]messageCounter `json:"v,omitempty"`
-	Order           []string                  `json:"o,omitempty"`
-	PendingFallback []pendingFallbackEvent    `json:"pf,omitempty"`
+	Values       map[string]messageCounter `json:"v,omitempty"`
+	Order        []string                  `json:"o,omitempty"`
+	PendingQueue []pendingFallbackEvent    `json:"pf,omitempty"`
 }
 
 func newMessageLedger(ledger *messageLedger) *messageLedger {
@@ -134,19 +137,20 @@ func (l *messageLedger) trim() {
 	}
 }
 
-// consumePendingFallback removes the earliest deferred fallback event matching
-// key (one-to-one) and reports whether one was matched.
-func (l *messageLedger) consumePendingFallback(key string) bool {
+// consumePending removes the earliest queued fallback event matching key
+// (one-to-one across both current-page and cross-page entries) and returns
+// it so callers can clean up any matching in-memory draft cache.
+func (l *messageLedger) consumePending(key string) (pendingFallbackEvent, bool) {
 	if l == nil || key == "" {
-		return false
+		return pendingFallbackEvent{}, false
 	}
-	for i, pf := range l.PendingFallback {
+	for i, pf := range l.PendingQueue {
 		if pf.Key == key {
-			l.PendingFallback = append(l.PendingFallback[:i], l.PendingFallback[i+1:]...)
-			return true
+			l.PendingQueue = append(l.PendingQueue[:i], l.PendingQueue[i+1:]...)
+			return pf, true
 		}
 	}
-	return false
+	return pendingFallbackEvent{}, false
 }
 
 // addCanonicalCredit records one emitted canonical response_item awaiting its
@@ -204,40 +208,40 @@ func (l *messageLedger) consumeCanonicalCredit(key string) bool {
 	return false
 }
 
-// deferFallback queues an unmatched event_msg across a page boundary. If the
-// pending buffer exceeds maxMessageLedger, the oldest entry is returned to be
-// flushed immediately so continuation memory stays bounded.
-func (l *messageLedger) deferFallback(ev pendingFallbackEvent) *pendingFallbackEvent {
-	l.PendingFallback = append(l.PendingFallback, ev)
-	if len(l.PendingFallback) > maxMessageLedger {
-		oldest := l.PendingFallback[0]
-		l.PendingFallback = l.PendingFallback[1:]
+// enqueuePending pushes an unmatched event_msg onto the single unified pairing
+// queue. If the queue exceeds maxMessageLedger, the oldest entry is evicted so
+// the caller can flush it immediately and keep continuation memory bounded.
+func (l *messageLedger) enqueuePending(ev pendingFallbackEvent) *pendingFallbackEvent {
+	l.PendingQueue = append(l.PendingQueue, ev)
+	if len(l.PendingQueue) > maxMessageLedger {
+		oldest := l.PendingQueue[0]
+		l.PendingQueue = l.PendingQueue[1:]
 		return &oldest
 	}
 	return nil
 }
 
-// popTurnFallbacks removes and returns deferred fallback events belonging to a
-// turn other than currentTurnKey (or all deferred events when flushAll is true).
-func (l *messageLedger) popTurnFallbacks(currentTurnKey string, flushAll bool) []pendingFallbackEvent {
-	if l == nil || len(l.PendingFallback) == 0 {
+// popPending removes and returns queued fallback events belonging to a turn
+// other than currentTurnKey (or all queued events when flushAll is true).
+func (l *messageLedger) popPending(currentTurnKey string, flushAll bool) []pendingFallbackEvent {
+	if l == nil || len(l.PendingQueue) == 0 {
 		return nil
 	}
 	if flushAll {
-		flushed := l.PendingFallback
-		l.PendingFallback = nil
+		flushed := l.PendingQueue
+		l.PendingQueue = nil
 		return flushed
 	}
 	var flushed []pendingFallbackEvent
-	kept := l.PendingFallback[:0]
-	for _, pf := range l.PendingFallback {
+	kept := l.PendingQueue[:0]
+	for _, pf := range l.PendingQueue {
 		if pf.TurnKey != currentTurnKey {
 			flushed = append(flushed, pf)
 		} else {
 			kept = append(kept, pf)
 		}
 	}
-	l.PendingFallback = kept
+	l.PendingQueue = kept
 	return flushed
 }
 
@@ -276,17 +280,37 @@ func decodeCodexWithMore(
 		lastTime = cursor.Session.StartedAt
 	}
 
-	// One-to-one reservation maps for same-delta event_msg -> later canonical
-	// response_item matching:
-	//   - remainingCanonical counts canonical items still ahead in this delta.
-	//   - reservedCanonical counts upcoming canonical items already paired with
-	//     an earlier event_msg in this delta. When that canonical arrives, it
-	//     consumes the reservation and does NOT add a fresh Canonical credit,
-	//     preventing double-spend on (event, canonical, event).
-	remainingCanonical := prescanCodexCanonical(records, turnKey, turnSeq)
-	reservedCanonical := make(map[string]int)
+	// Single unified pairing queue: every unmatched event_msg (whether from an
+	// earlier page or the current page) enters messages.PendingQueue once.
+	// Inline events in the current delta are also cached in livePending keyed
+	// by (offset, recordSHA) so flushing works even when ref.Path is empty in
+	// synthetic unit tests, while persisted continuation carries ONLY opaque
+	// offsets + hashes.
+	livePending := make(map[string]collector.TurnDraft)
+	liveKey := func(pf pendingFallbackEvent) string {
+		return itoa(int(pf.Offset)) + ":" + pf.RecordSHA256
+	}
+
+	currentCont := func() codexContinuation {
+		return codexContinuation{
+			Tools:          tools,
+			OwnSessionKey:  ownSessionKey,
+			Foreign:        foreign,
+			ModelOffset:    modelOffset,
+			HasModelOffset: hasModelOffset,
+			TurnKey:        turnKey,
+			TurnSeq:        turnSeq,
+			Messages:       messages,
+		}
+	}
 
 	flushFallback := func(pf pendingFallbackEvent) {
+		if draft, ok := livePending[liveKey(pf)]; ok {
+			delete(livePending, liveKey(pf))
+			messages.addEventCredit(pf.Key)
+			drafts = append(drafts, draft)
+			return
+		}
 		if draft, ok := reconstructCodexFallbackEvent(ref.Path, cursor.FileID, pf, lastTime); ok {
 			messages.addEventCredit(pf.Key)
 			drafts = append(drafts, draft)
@@ -294,6 +318,7 @@ func decodeCodexWithMore(
 	}
 
 	for _, record := range records {
+		beforeDrafts := len(drafts)
 		object, ok := decodeObject(record.Line)
 		if !ok {
 			continue
@@ -337,7 +362,7 @@ func decodeCodexWithMore(
 				turnSeq++
 				turnKey = opaqueKey("turnseq", itoa(turnSeq))
 			}
-			for _, pf := range messages.popTurnFallbacks(turnKey, false) {
+			for _, pf := range messages.popPending(turnKey, false) {
 				flushFallback(pf)
 			}
 		case "compacted", "compaction":
@@ -371,31 +396,24 @@ func decodeCodexWithMore(
 					continue
 				}
 				pairKey := codexMirrorKey(turnKey, role, text)
-				if remainingCanonical[pairKey] > 0 {
-					remainingCanonical[pairKey]--
-				}
-				// Consume at most ONE prior event pairing (cross-page deferred
-				// fallback OR earlier same-delta reservation). Only an unpaired
-				// canonical adds a Canonical credit for a future event_msg.
-				// If an earlier poll already published a fallback event at EOF:
-				//   - When this canonical has NO NativeEntryID, suppress the
-				//     redundant duplicate and consume the Event credit.
-				//   - When this canonical carries a NativeEntryID, consume the
-				//     Event credit WITHOUT dropping the canonical record so its
-				//     native ID is never permanently stripped!
-				paired := false
-				if messages.consumePendingFallback(pairKey) {
-					paired = true
-				} else if reservedCanonical[pairKey] > 0 {
-					reservedCanonical[pairKey]--
-					paired = true
+				// Single-use one-to-one pairing:
+				//   1. If an unmatched event_msg is waiting in PendingQueue
+				//      (from an earlier page OR earlier in this page), consume
+				//      exactly ONE queued event and emit this canonical record
+				//      with its NativeEntryID (do NOT add a Canonical credit).
+				//   2. Else if an earlier EOF poll already published a fallback
+				//      event for this message, consume ONE Event credit and
+				//      skip re-emitting so one native message never produces
+				//      two duplicate turns.
+				//   3. Else this canonical arrived first: record ONE Canonical
+				//      credit so a subsequent event_msg mirror cancels cleanly.
+				if consumed, ok := messages.consumePending(pairKey); ok {
+					// Paired one-to-one with a queued (unpublished) event_msg.
+					delete(livePending, liveKey(consumed))
 				} else if messages.consumeEventCredit(pairKey) {
-					paired = true
-					if entryID == "" {
-						continue
-					}
-				}
-				if !paired {
+					// Already published as a fallback at an earlier EOF poll.
+					continue
+				} else {
 					messages.addCanonicalCredit(pairKey)
 				}
 				resolved, ok := roleOf(role)
@@ -468,7 +486,7 @@ func decodeCodexWithMore(
 			case "task_started":
 				if tid := fieldString(payload, "turn_id"); tid != "" {
 					turnKey = opaqueKey("turn", tid)
-					for _, pf := range messages.popTurnFallbacks(turnKey, false) {
+					for _, pf := range messages.popPending(turnKey, false) {
 						flushFallback(pf)
 					}
 				}
@@ -493,117 +511,61 @@ func decodeCodexWithMore(
 			if messages.consumeCanonicalCredit(pairKey) {
 				continue
 			}
-			// 2. Reserve one-to-one an upcoming canonical response_item in this
-			// delta so the canonical keeps its NativeEntryID without double-spend.
-			if remainingCanonical[pairKey] > reservedCanonical[pairKey] {
-				reservedCanonical[pairKey]++
-				continue
-			}
-			// 3. No canonical matched yet. If another page follows in this scan
-			// (hasMorePages), defer the fallback by opaque offset/hash across
-			// the page boundary so a canonical record on the next page retains
-			// its NativeEntryID; at EOF (no next page), emit the fallback now
-			// without consuming future canonicals.
-			if hasMorePages && ref.Path != "" {
-				if evicted := messages.deferFallback(pendingFallbackEvent{
-					Key:          pairKey,
-					Offset:       record.Offset,
-					EndOffset:    record.EndOffset,
-					RecordSHA256: lineSHA256(record.Line),
-					TurnKey:      turnKey,
-					ModelOffset:  modelOffset,
-					HasModel:     hasModelOffset,
-					Foreign:      foreign,
-				}); evicted != nil {
-					flushFallback(*evicted)
-				}
-				continue
-			}
+			// 2. Otherwise enqueue in the single unified PendingQueue so a
+			// later canonical response_item (either later in this page or on
+			// the next page) consumes it one-to-one and keeps its NativeEntryID.
+			// Unmatched entries flush cleanly at the next turn boundary or EOF.
 			resolved, ok := roleOf(role)
 			if !ok {
 				continue
 			}
-			messages.addEventCredit(pairKey)
-			drafts = append(drafts, collector.TurnDraft{
-				Role:            resolved,
-				Model:           model,
-				Content:         text,
-				NativeSeedHint:  foreign,
-				OccurredAt:      occurredAt,
-				SourceOffsetEnd: record.EndOffset,
-			})
+			pf := pendingFallbackEvent{
+				Key:          pairKey,
+				Offset:       record.Offset,
+				EndOffset:    record.EndOffset,
+				PrefixSHA256: record.PrefixSHA256,
+				TailSHA256:   record.TailSHA256,
+				RecordSHA256: lineSHA256(record.Line),
+				TurnKey:      turnKey,
+				ModelOffset:  modelOffset,
+				HasModel:     hasModelOffset,
+				Foreign:      foreign,
+			}
+			livePending[liveKey(pf)] = collector.TurnDraft{
+				Role:               resolved,
+				Model:              model,
+				Content:            text,
+				NativeSeedHint:     foreign,
+				OccurredAt:         occurredAt,
+				SourceOffsetEnd:    record.EndOffset,
+				SourcePrefixSHA256: record.PrefixSHA256,
+				SourceTailSHA256:   record.TailSHA256,
+			}
+			if evicted := messages.enqueuePending(pf); evicted != nil {
+				flushFallback(*evicted)
+			}
 		}
+		stampRecordCheckpoint(drafts, beforeDrafts, record, currentCont())
 	}
 	// At EOF (no further pages pending), flush any remaining deferred fallbacks
-	// from an earlier page that never received a canonical response_item.
+	// that never received a canonical response_item.
 	if !hasMorePages {
-		for _, pf := range messages.popTurnFallbacks(turnKey, true) {
+		beforeFlush := len(drafts)
+		for _, pf := range messages.popPending(turnKey, true) {
 			flushFallback(pf)
+		}
+		if len(records) > 0 && beforeFlush < len(drafts) {
+			stampRecordCheckpoint(drafts, beforeFlush, records[len(records)-1], currentCont())
 		}
 	}
 	return parseOutput{
-		Session: session,
-		Turns:   drafts,
-		Continuation: codexContinuation{
-			Tools:          tools,
-			OwnSessionKey:  ownSessionKey,
-			Foreign:        foreign,
-			ModelOffset:    modelOffset,
-			HasModelOffset: hasModelOffset,
-			TurnKey:        turnKey,
-			TurnSeq:        turnSeq,
-			Messages:       messages,
-		},
-		Unsupported: tools.lostCount(),
+		Session:      session,
+		Turns:        drafts,
+		Continuation: currentCont(),
+		Unsupported:  tools.lostCount(),
 	}
 }
 
-// prescanCodexCanonical counts canonical response_item messages per mirror key
-// in the current delta so an event_msg that precedes its canonical item in the
-// same delta is suppressed in favor of the higher-fidelity canonical item.
-func prescanCodexCanonical(records []collector.Record, startTurnKey string, startTurnSeq int) map[string]int {
-	counts := make(map[string]int)
-	turnKey := startTurnKey
-	turnSeq := startTurnSeq
-	for _, record := range records {
-		object, ok := decodeObject(record.Line)
-		if !ok {
-			continue
-		}
-		switch fieldString(object, "type") {
-		case "turn_context":
-			payload := nested(object, "payload")
-			if tid := firstNonEmpty(fieldString(payload, "turn_id"), fieldString(payload, "id")); tid != "" {
-				turnKey = opaqueKey("turn", tid)
-			} else {
-				turnSeq++
-				turnKey = opaqueKey("turnseq", itoa(turnSeq))
-			}
-		case "event_msg":
-			payload := nested(object, "payload")
-			if payload != nil && fieldString(payload, "type") == "task_started" {
-				if tid := fieldString(payload, "turn_id"); tid != "" {
-					turnKey = opaqueKey("turn", tid)
-				}
-			}
-		case "response_item":
-			payload := nested(object, "payload")
-			if payload == nil || fieldString(payload, "type") != "message" {
-				continue
-			}
-			role := fieldString(payload, "role")
-			if role != "user" && role != "assistant" {
-				continue
-			}
-			text := contentText(fieldRaw(payload, "content"))
-			if strings.TrimSpace(text) == "" {
-				continue
-			}
-			counts[codexMirrorKey(turnKey, role, text)]++
-		}
-	}
-	return counts
-}
 // codexMirrorKey returns an opaque hashed key scoped to the native turn id,
 // role, and content digest so canonical response_item and event_msg mirrors
 // correlate regardless of timestamp drift or arrival order without persisting
@@ -675,12 +637,14 @@ func reconstructCodexFallbackEvent(
 		model = reconstructCodexModel(path, pf.ModelOffset, expectedFileID)
 	}
 	return collector.TurnDraft{
-		Role:            resolved,
-		Model:           model,
-		Content:         text,
-		NativeSeedHint:  pf.Foreign,
-		OccurredAt:      occurredAt,
-		SourceOffsetEnd: pf.EndOffset,
+		Role:               resolved,
+		Model:              model,
+		Content:            text,
+		NativeSeedHint:     pf.Foreign,
+		OccurredAt:         occurredAt,
+		SourceOffsetEnd:    pf.EndOffset,
+		SourcePrefixSHA256: pf.PrefixSHA256,
+		SourceTailSHA256:   pf.TailSHA256,
 	}, true
 }
 

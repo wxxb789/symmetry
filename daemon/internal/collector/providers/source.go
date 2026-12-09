@@ -110,6 +110,16 @@ func opaqueKey(kind, raw string) string {
 	return hex.EncodeToString(h.Sum(nil))[:24]
 }
 
+func opaqueSourceID(kind, canonicalPath string) string {
+	h := sha256.New()
+	h.Write([]byte("source"))
+	h.Write([]byte{0})
+	h.Write([]byte(kind))
+	h.Write([]byte{0})
+	h.Write([]byte(canonicalPath))
+	return kind + ":" + hex.EncodeToString(h.Sum(nil))
+}
+
 func lineSHA256(line []byte) string {
 	sum := sha256.Sum256(line)
 	return hex.EncodeToString(sum[:])
@@ -324,6 +334,7 @@ func extractTargets(input json.RawMessage, allowMissing bool) targetExtraction {
 // document with per-operand missing-leaf permission:
 //   - `*** Add File:` and `*** Move to:` are creation-capable (AllowMissing: true)
 //   - `*** Update File:` and `*** Delete File:` require an existing target (AllowMissing: false)
+//
 // Any missing envelope (`*** Begin Patch` / `*** End Patch`), unknown `*** `
 // file header, empty/malformed header, missing target, or overflow fails
 // closed. Never falls back to generic path extraction.
@@ -482,6 +493,22 @@ func encodeContinuation(value any) json.RawMessage {
 		return nil
 	}
 	return encoded
+}
+
+// stampRecordCheckpoint attaches the parser-bound byte offset, verified head/tail
+// digests from the same ScanJSONL read generation, and the post-record provider
+// continuation snapshot onto every draft emitted from record.
+func stampRecordCheckpoint(drafts []collector.TurnDraft, start int, record collector.Record, cont any) {
+	if start >= len(drafts) {
+		return
+	}
+	encoded := encodeContinuation(cont)
+	for i := start; i < len(drafts); i++ {
+		drafts[i].SourceOffsetEnd = record.EndOffset
+		drafts[i].SourcePrefixSHA256 = record.PrefixSHA256
+		drafts[i].SourceTailSHA256 = record.TailSHA256
+		drafts[i].RecordContinuation = encoded
+	}
 }
 
 func decodeObject(raw []byte) (jsonObject, bool) {
@@ -722,7 +749,11 @@ func walkSources(
 		if err != nil {
 			absolute = path
 		}
-		sourceID := kind + ":" + absolute
+		canonical := absolute
+		if resolved, err := filepath.EvalSymlinks(absolute); err == nil && resolved != "" {
+			canonical = resolved
+		}
+		sourceID := opaqueSourceID(kind, canonical)
 		if _, ok := seen[sourceID]; ok {
 			return
 		}

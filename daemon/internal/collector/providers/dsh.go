@@ -71,6 +71,7 @@ func decodeDSH(
 	}
 
 	for _, record := range records {
+		beforeDrafts := len(drafts)
 		object, ok := decodeObject(record.Line)
 		if !ok {
 			continue
@@ -178,6 +179,11 @@ func decodeDSH(
 				SourceOffsetEnd: record.EndOffset,
 			})
 		}
+		stampRecordCheckpoint(drafts, beforeDrafts, record, dshContinuation{
+			Tools:      tools,
+			SeedActive: seedActive,
+			SeedLimit:  seedLimit,
+		})
 	}
 	return parseOutput{
 		Session: session,
@@ -205,8 +211,8 @@ func dshIsSurfaceEvent(eventType string) bool {
 //   - user/message: role == "user"
 //   - assistant/message: role == "assistant"
 //   - tool/result:
-//     * v2–v4: role in ("tool", "toolResult", "tool_result")
-//     * v0 native: role == "user" AND source.kind == "tool"
+//   - v2–v4: role in ("tool", "toolResult", "tool_result")
+//   - v0 native: role == "user" AND source.kind == "tool"
 func dshEventMessageValid(eventType string, message jsonObject, role string) bool {
 	switch eventType {
 	case "user/message":

@@ -62,6 +62,9 @@ func (OpenCode) ParseIncremental(
 	if err != nil {
 		return collector.ParseDelta{}, err
 	}
+	if scan.Incomplete {
+		return collector.DeltaFromSnapshot(scan, nil), nil
+	}
 	drafts, session := decodeOpenCode(scan.Records, ref, cursor)
 	delta := collector.DeltaFromSnapshot(scan, drafts)
 	if session != nil {

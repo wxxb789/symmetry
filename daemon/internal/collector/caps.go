@@ -150,7 +150,7 @@ func normalizeNativeID(scrubber Scrubber, raw string) string {
 			return raw
 		}
 	}
-	return "id_" + hashHex([]byte("native_id\x00"+raw))[:32]
+	return "id_" + hashHex([]byte("native_id\x00" + raw))[:32]
 }
 
 func isSafeNativeID(s string) bool {

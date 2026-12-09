@@ -28,12 +28,18 @@ const (
 // Record is one complete newline-terminated JSON record.
 // EndOffset is the byte offset immediately following the record (including its
 // terminating newline) when read from a JSONL stream.
+// PrefixSHA256 and TailSHA256 hold the parser-bound head/tail window digests
+// computed over [0, EndOffset) from the SAME verified open file descriptor and
+// read generation (before ensureUnchanged succeeds) so partial-batch watermarks
+// never reopen the file post-parse.
 type Record struct {
-	Offset    int64
-	EndOffset int64
-	Line      []byte
-	RowKey    string
-	RowDigest string
+	Offset       int64
+	EndOffset    int64
+	PrefixSHA256 string
+	TailSHA256   string
+	Line         []byte
+	RowKey       string
+	RowDigest    string
 }
 
 // MalformedRecord is the first record the scanner cannot accept. It is never
@@ -70,6 +76,7 @@ type SnapshotResult struct {
 	Records        []Record
 	NextOffset     int64
 	More           bool
+	Incomplete     bool
 	IncarnationSeq int
 	Rewritten      bool
 	PrefixSHA256   string
@@ -118,6 +125,9 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 	next := start + consumed
 	if next > size {
 		return ScanResult{}, ErrSourceChangedDuringRead
+	}
+	if err := computeRecordDigests(file, records); err != nil {
+		return ScanResult{}, err
 	}
 	prefix, tail, err := committedDigests(file, next)
 	if err != nil {
@@ -238,6 +248,7 @@ func ScanSnapshot(
 			incarnation = 1
 		}
 		return SnapshotResult{
+			Incomplete:     true,
 			IncarnationSeq: incarnation,
 			FileID:         cur.FileID,
 			NextOffset:     cur.CommittedOffset,
@@ -251,18 +262,6 @@ func ScanSnapshot(
 	committed := maps.Clone(cur.RowDigests)
 	if committed == nil {
 		committed = make(map[string]RowDigest, len(winners))
-	}
-	// Enforce maxSnapshotRowBudget on the total persisted committed union
-	// (existing committed rows + newly discovered active winners) so disjoint
-	// paginated snapshots can never grow the persisted ledger past 65,536.
-	unionCount := len(committed)
-	for key := range winners {
-		if _, exists := committed[key]; !exists {
-			unionCount++
-		}
-	}
-	if unionCount > maxSnapshotRowBudget {
-		return SnapshotResult{}, fmt.Errorf("%w: persisted row union exceeds %d rows", ErrSnapshotBudgetExceeded, maxSnapshotRowBudget)
 	}
 
 	// Select changed or new canonical winners in deterministic hashed-key order
@@ -318,12 +317,18 @@ func ScanSnapshot(
 
 	// Prune vanished rows ONLY when the entire file parsed cleanly to EOF
 	// (no malformed record, no partial trailing bytes) and no pages remain.
+	// Enforce maxSnapshotRowBudget AFTER safe final-page pruning (so replacing
+	// a row at the 65,536 ceiling succeeds with 65,536 committed rows) AND on
+	// every intermediate persisted page (where vanished rows cannot be pruned yet).
 	if !more {
 		for key := range committed {
 			if _, present := winners[key]; !present {
 				delete(committed, key)
 			}
 		}
+	}
+	if len(committed) > maxSnapshotRowBudget {
+		return SnapshotResult{}, fmt.Errorf("%w: persisted row ledger exceeds %d rows", ErrSnapshotBudgetExceeded, maxSnapshotRowBudget)
 	}
 
 	incarnation := cur.IncarnationSeq
@@ -406,6 +411,91 @@ func isRewritten(file *os.File, cur SourceCursor, fileID string, size int64, ver
 		return true
 	}
 	return cur.TailSHA256 != "" && tail != cur.TailSHA256
+}
+
+// computeRecordDigests populates PrefixSHA256 and TailSHA256 on every record
+// from the SAME verified open file descriptor in O(delta_bytes) time using a
+// single streaming prefix hash and a rolling 64 KiB tail buffer.
+// Must run BEFORE ensureUnchanged so the entire read generation is certified.
+func computeRecordDigests(file *os.File, records []Record) error {
+	if len(records) == 0 {
+		return nil
+	}
+	var fullPrefixSHA string
+	var haveFullPrefix bool
+	maxEnd := records[len(records)-1].EndOffset
+	if maxEnd >= prefixWindowBytes {
+		sha, err := hashWindow(file, 0, prefixWindowBytes, prefixWindowBytes)
+		if err != nil {
+			return err
+		}
+		fullPrefixSHA = sha
+		haveFullPrefix = true
+	}
+
+	startOffset := records[0].Offset
+	tailBuf := make([]byte, 0, tailWindowBytes)
+	if startOffset > 0 {
+		winStart := startOffset - tailWindowBytes
+		if winStart < 0 {
+			winStart = 0
+		}
+		tailBuf = make([]byte, startOffset-winStart)
+		if err := readFullAt(file, tailBuf, winStart); err != nil {
+			return err
+		}
+	}
+	cursor := startOffset
+	var gapBuf []byte
+	for i := range records {
+		rec := &records[i]
+		end := rec.EndOffset
+		if end <= 0 {
+			continue
+		}
+		if haveFullPrefix && end >= prefixWindowBytes {
+			rec.PrefixSHA256 = fullPrefixSHA
+		} else {
+			sha, err := hashWindow(file, 0, end, prefixWindowBytes)
+			if err != nil {
+				return err
+			}
+			rec.PrefixSHA256 = sha
+		}
+		if end > cursor {
+			advance := end - cursor
+			if advance >= tailWindowBytes {
+				tailBuf = tailBuf[:tailWindowBytes]
+				if err := readFullAt(file, tailBuf, end-tailWindowBytes); err != nil {
+					return err
+				}
+			} else {
+				if cap(gapBuf) < int(advance) {
+					gapBuf = make([]byte, advance)
+				} else {
+					gapBuf = gapBuf[:advance]
+				}
+				if err := readFullAt(file, gapBuf, cursor); err != nil {
+					return err
+				}
+				total := len(tailBuf) + len(gapBuf)
+				if total <= tailWindowBytes {
+					tailBuf = append(tailBuf, gapBuf...)
+				} else {
+					keep := tailWindowBytes - len(gapBuf)
+					if keep > 0 {
+						copy(tailBuf[:keep], tailBuf[len(tailBuf)-keep:])
+						tailBuf = append(tailBuf[:keep], gapBuf...)
+					} else {
+						tailBuf = append(tailBuf[:0], gapBuf[len(gapBuf)-tailWindowBytes:]...)
+					}
+				}
+			}
+			cursor = end
+		}
+		rec.TailSHA256 = hashHex(tailBuf)
+	}
+	return nil
 }
 
 func committedDigests(file *os.File, committed int64) (string, string, error) {
