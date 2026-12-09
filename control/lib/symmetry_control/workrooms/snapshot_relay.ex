@@ -286,6 +286,10 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   @spec report_diff_projection(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def report_diff_projection(task_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs) do
     run_id = Support.attr(attrs, :run_id)
+    worktree_id = Support.attr(attrs, :worktree_id)
+    local_worktree_id = Support.attr(attrs, :local_worktree_id)
+    launch_id = Support.attr(attrs, :launch_id)
+    receipt_id = Support.attr(attrs, :receipt_id)
     head = Support.attr(attrs, :head, "")
     branch = Support.attr(attrs, :branch, "")
     dirty = Support.attr(attrs, :dirty, false)
@@ -294,7 +298,19 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     patch_preview = Support.attr(attrs, :patch_preview)
 
     cond do
-      not is_nil(run_id) and run_id != "" and not match?({:ok, _}, Support.cast_uuid(run_id)) ->
+      not is_binary(run_id) or run_id == "" or not match?({:ok, _}, Support.cast_uuid(run_id)) ->
+        {:error, :invalid_diff_projection}
+
+      not is_nil(worktree_id) and worktree_id != "" and not match?({:ok, _}, Support.cast_uuid(worktree_id)) ->
+        {:error, :invalid_diff_projection}
+
+      not is_nil(local_worktree_id) and (not is_binary(local_worktree_id) or byte_size(local_worktree_id) > 256) ->
+        {:error, :invalid_diff_projection}
+
+      not is_nil(launch_id) and (not is_binary(launch_id) or byte_size(launch_id) > 256) ->
+        {:error, :invalid_diff_projection}
+
+      not is_nil(receipt_id) and (not is_binary(receipt_id) or byte_size(receipt_id) > 256) ->
         {:error, :invalid_diff_projection}
 
       not is_binary(head) or not (head == "" or valid_oid?(head)) ->
@@ -325,9 +341,30 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
               Repo.rollback(:host_instance_mismatch)
             end
 
+            if is_binary(worktree_id) and worktree_id != "" and worktree_id != task.worktree_id do
+              Repo.rollback(:ownership_lost)
+            end
+
             lock_worktrees_sorted!([{instance_id, task.worktree_id}])
+
+            if is_binary(local_worktree_id) and local_worktree_id != "" do
+              stored_local_wt =
+                Repo.one(
+                  from(w in "worktrees",
+                    where:
+                      w.id == type(^Support.uuid!(task.worktree_id), :binary_id) and
+                        w.instance_id == type(^Support.uuid!(instance_id), :binary_id),
+                    select: w.local_worktree_id
+                  )
+                )
+
+              if is_binary(stored_local_wt) and stored_local_wt != "" and stored_local_wt != local_worktree_id do
+                Repo.rollback(:ownership_lost)
+              end
+            end
+
             claim = lock_claim(instance_id, task.worktree_id)
-            authorize_diff_writer!(task.id, instance_id, claim, run_id)
+            authorize_diff_writer!(task.id, instance_id, claim, run_id, launch_id, receipt_id)
             now = Support.now()
 
             read_only =
@@ -374,10 +411,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
   def report_diff_projection(_task_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
 
-  defp authorize_diff_writer!(_task_id, _instance_id, _claim, nil), do: :ok
-  defp authorize_diff_writer!(_task_id, _instance_id, _claim, ""), do: :ok
-
-  defp authorize_diff_writer!(task_id, instance_id, claim, run_id) do
+  defp authorize_diff_writer!(task_id, instance_id, claim, run_id, launch_id, receipt_id) do
     run_bin = Ecto.UUID.dump!(Support.uuid!(run_id))
 
     run_row =
@@ -399,42 +433,51 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       Repo.rollback(:ownership_lost)
     end
 
-    # P1-01: Fence PUT /tasks/:task_id/diff by run_id against the locked worktree claim!
-    # If another writer B currently owns the claim (or a stop/switch fence is held for a
-    # different run), reject stale delayed PUTs from a stopped prior writer A.
+    if run_row.access_mode != "writer" do
+      Repo.rollback(:ownership_lost)
+    end
+
+    # P1-01: Fence PUT /tasks/:task_id/diff strictly to the locked active writer claim!
+    # Never allow missing/empty run_id, unclaimed fallback, readonly turns, or a mismatched
+    # launch/receipt incarnation to overwrite an active or post-release Diff projection.
     cond do
+      is_nil(claim) ->
+        Repo.rollback(:ownership_lost)
+
       claim && not is_nil(claim.owner_run_id) ->
         if claim.owner_run_id != run_bin do
           Repo.rollback(:ownership_lost)
         end
+
+        verify_diff_incarnation!(claim.owner_fence, launch_id, receipt_id)
 
       claim && not is_nil(claim.fenced_until_stop_of_run_id) ->
         if claim.fenced_until_stop_of_run_id != run_bin do
           Repo.rollback(:ownership_lost)
         end
 
-      true ->
-        # Claim is unclaimed: allow only if this run is the most-recent writer run for this task.
-        latest_writer =
-          Repo.one(
-            from(r in "runs",
-              join: e in "execution_requests",
-              on: e.id == r.execution_request_id,
-              left_join: wr in "workrooms",
-              on: wr.id == e.workroom_id,
-              where:
-                r.instance_id == type(^instance_id, :binary_id) and
-                  r.access_mode == "writer" and
-                  coalesce(e.task_id, wr.task_id) == type(^task_id, :binary_id),
-              order_by: [desc: r.inserted_at, desc: r.id],
-              limit: 1,
-              select: r.id
-            )
-          )
+        verify_diff_incarnation!(claim.owner_fence, launch_id, receipt_id)
 
-        if not is_nil(latest_writer) and latest_writer != run_bin do
-          Repo.rollback(:ownership_lost)
-        end
+      true ->
+        Repo.rollback(:ownership_lost)
+    end
+
+    :ok
+  end
+
+  defp verify_diff_incarnation!(fence, launch_id, receipt_id) do
+    fence = fence || %{}
+    fence_launch = fence["launch_id"]
+    fence_receipt = fence["receipt_id"]
+
+    if is_binary(launch_id) and launch_id != "" and is_binary(fence_launch) and fence_launch != "" and
+         launch_id != fence_launch do
+      Repo.rollback(:ownership_lost)
+    end
+
+    if is_binary(receipt_id) and receipt_id != "" and is_binary(fence_receipt) and fence_receipt != "" and
+         receipt_id != fence_receipt do
+      Repo.rollback(:ownership_lost)
     end
 
     :ok
@@ -859,6 +902,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             c.worktree_id == type(^Support.uuid!(worktree_id), :binary_id),
         select: %{
           owner_run_id: c.owner_run_id,
+          owner_fence: c.owner_fence,
           active_switch_id: c.active_switch_id,
           fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id
         },

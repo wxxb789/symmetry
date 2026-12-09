@@ -27,8 +27,20 @@ type RelayRecoveryJournal struct {
 	BackupDir         string               `json:"backup_dir"`
 	CandidateOID      string               `json:"candidate_oid"`
 	ManifestSHA256    string               `json:"manifest_sha256"`
+	RollbackCompleted bool                 `json:"rollback_completed,omitempty"`
 	Entries           []RelayRecoveryEntry `json:"entries"`
 	CreatedDirs       []string             `json:"created_dirs,omitempty"`
+}
+
+// MarkRelayRecoveryRollbackCompleted durably records that destination files were already
+// cleanly restored so recovery retries NEVER reapply an already-consumed/removed backup
+// while still finishing Control abort confirmation and local fence release (R3 New P1).
+func MarkRelayRecoveryRollbackCompleted(journalPath string, journal *RelayRecoveryJournal) error {
+	if journalPath == "" || journal == nil {
+		return nil
+	}
+	journal.RollbackCompleted = true
+	return writeRelayRecoveryJournal(journalPath, *journal)
 }
 
 func writeRelayRecoveryJournal(journalPath string, journal RelayRecoveryJournal) error {

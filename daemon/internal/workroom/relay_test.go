@@ -358,6 +358,30 @@ func TestLiveFrameStrictDraft7RejectsExtraAndInvalidFields(t *testing.T) {
 	if err := relay.TurnStarted(context.Background(), json.RawMessage(`{"run_id":"not-a-uuid","turn_id":"t1"}`)); err == nil {
 		t.Fatal("expected non-uuid run_id on turn_started to be rejected")
 	}
+
+	// P1-06: Same-version stale pull delta with cut_seq < cursor MUST NOT overwrite active_turns or regress cursor!
+	sink := &fakeSink{}
+	store := &fakeCursorStore{receipts: map[string]string{}}
+	r2 := NewRelay("0193ad10-0000-7000-8000-000000000001", store, sink)
+	liveRun := "0193ad10-0000-7000-8000-0000000000cc"
+	if err := r2.ApplyJoin(context.Background(), joinSnapshot(t, 5, []Turn{{RunID: liveRun, TurnID: "turn-live"}}, nil)); err != nil {
+		t.Fatalf("ApplyJoin: %v", err)
+	}
+	staleDelta, _ := json.Marshal(map[string]any{
+		"schema_version":    "symmetry.v2.workroom_join",
+		"mode":              "delta",
+		"workroom_id":       "0193ad10-0000-7000-8000-000000000001",
+		"cut_seq":           3,
+		"redaction_version": 0,
+		"active_turns":      []any{},
+		"events":            []any{},
+	})
+	if err := r2.ApplyPull(context.Background(), staleDelta); err != nil {
+		t.Fatalf("ApplyPull stale delta: %v", err)
+	}
+	if len(sink.active) != 1 || sink.active[0].TurnID != "turn-live" {
+		t.Fatalf("stale same-version pull delta clobbered active_turns: %+v", sink.active)
+	}
 }
 
 // P2-03 & P1-06: Verify receiver honors explicit post-reconnect reset/producer_incarnation

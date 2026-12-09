@@ -194,6 +194,7 @@ defmodule SymmetryControlWeb.RunController do
         seed_room_seq: body["seed_room_seq"],
         seed_receipt: body["seed_receipt"],
         redaction_version: body["redaction_version"],
+        dispatch_only: body["dispatch_only"] == true,
         runtime_epoch: body["runtime_epoch"],
         claim_id: body["claim_id"],
         generation: body["generation"]
@@ -280,6 +281,7 @@ defmodule SymmetryControlWeb.RunController do
         observed_room_seq: body["observed_room_seq"],
         claim_id: body["claim_id"],
         generation: body["generation"],
+        observed_native_session_id: body["observed_native_session_id"],
         workspace_display: body["workspace_display"]
       })
       |> then(&WorkroomError.respond(conn, &1))

@@ -353,6 +353,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
           trimmed = String.trim(body)
           mutation_evidence = evaluate_mutation_evidence(request.access_mode, attrs)
+          observed_session = valid_observed_native_session(Support.attr(attrs, :observed_native_session_id))
 
           cond do
             trimmed == "NO_REPLY" and request.access_mode == "readonly" and not mutation_evidence.mutated ->
@@ -360,6 +361,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                 active_turn_id: nil,
                 active_turn_steer_mode: nil,
                 last_turn_id: turn_id,
+                observed_native_session_id: observed_session,
                 state: "running"
               )
 
@@ -405,6 +407,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                 active_turn_id: nil,
                 active_turn_steer_mode: nil,
                 last_turn_id: turn_id,
+                observed_native_session_id: observed_session,
                 state: "running"
               )
 
@@ -431,6 +434,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                 active_turn_id: nil,
                 active_turn_steer_mode: nil,
                 last_turn_id: turn_id,
+                observed_native_session_id: observed_session,
                 state: "running"
               )
 
@@ -454,7 +458,9 @@ defmodule SymmetryControl.Workrooms.Messages do
             true ->
               thread_id = Threads.validate_thread!(room, Support.attr(attrs, :thread_id))
               mentions = Mentions.extract(body)
-              event = append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs)
+
+              event =
+                append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs, observed_session)
 
               # Keep observed_room_seq at S - 1 (the pre-publication causal watermark)
               # so invariant I3 (observed_room_seq == S - 1) holds on the durable row.
@@ -462,6 +468,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                 active_turn_id: nil,
                 active_turn_steer_mode: nil,
                 last_turn_id: turn_id,
+                observed_native_session_id: observed_session,
                 state: "running"
               )
 
@@ -537,6 +544,8 @@ defmodule SymmetryControl.Workrooms.Messages do
               Repo.rollback(:turn_not_active)
             end
 
+            observed_session = valid_observed_native_session(Support.attr(attrs, :observed_native_session_id))
+
             event =
               EventLog.append!(room, %{
                 kind: "held_draft",
@@ -607,7 +616,8 @@ defmodule SymmetryControl.Workrooms.Messages do
               observed_room_seq: run.observed_room_seq,
               active_turn_id: nil,
               active_turn_steer_mode: nil,
-              last_turn_id: turn_id
+              last_turn_id: turn_id,
+              observed_native_session_id: observed_session
             )
 
             # P1-08: Expire any pending approvals when the turn finalizes via held_draft.
@@ -637,9 +647,7 @@ defmodule SymmetryControl.Workrooms.Messages do
     end
   end
 
-  defp append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs) do
-    observed_session = Support.attr(attrs, :observed_native_session_id)
-
+  defp append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs, observed_session) do
     payload =
       then(
         %{
@@ -649,8 +657,8 @@ defmodule SymmetryControl.Workrooms.Messages do
           "turn_ref" => Support.attr(attrs, :turn_ref)
         },
         fn p ->
-          if is_binary(observed_session) and String.trim(observed_session) != "" do
-            Map.put(p, "observed_native_session_id", String.trim(observed_session))
+          if is_binary(observed_session) do
+            Map.put(p, "observed_native_session_id", observed_session)
           else
             p
           end
@@ -667,6 +675,18 @@ defmodule SymmetryControl.Workrooms.Messages do
       payload: payload
     })
   end
+
+  # P1-R10-01 & P2-05: Accept only strictly shaped provider session identifiers
+  # (never arbitrary prose, whitespace, or secret-like payloads) on durable settlement records.
+  defp valid_observed_native_session(val) when is_binary(val) do
+    trimmed = String.trim(val)
+
+    if Regex.match?(~r/^[A-Za-z0-9._:-]{1,128}$/, trimmed) do
+      trimmed
+    end
+  end
+
+  defp valid_observed_native_session(_), do: nil
 
   defp spend_hops!(room, run, request, event, mentions, attrs) do
     targets = Enum.reject(mentions, &(&1 == request.target_agent_profile))

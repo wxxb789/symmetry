@@ -24,6 +24,7 @@ defmodule SymmetryControl.Workrooms.Steering do
     requested_seed_seq = Support.attr(attrs, :seed_room_seq)
     seed_receipt = Support.attr(attrs, :seed_receipt)
     requested_redaction_version = Support.attr(attrs, :redaction_version)
+    dispatch_only? = Support.attr(attrs, :dispatch_only) == true
 
     cond do
       not is_binary(turn_id) or byte_size(turn_id) not in 1..256 ->
@@ -75,6 +76,27 @@ defmodule SymmetryControl.Workrooms.Steering do
           cond do
             run.state not in @active_states ->
               Repo.rollback(:run_not_active)
+
+            # P1-06: Pre-launch dispatch authorization mode (`dispatch_only: true`).
+            # Serialized under the exact same `task -> room -> run -> request -> lease -> claim`
+            # row lock as `EventLog.redact!/4`, proving `room.redaction_version == admitted_rv`
+            # and verifying the seed_receipt BEFORE the daemon invokes `proc.StartTree` or writes
+            # seed bytes to child argv/stdin, WITHOUT advancing `observed_room_seq` prematurely!
+            dispatch_only? ->
+              if not is_nil(run.active_turn_id) and run.active_turn_id != turn_id do
+                Repo.rollback(:turn_already_active)
+              end
+
+              _verified = verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt)
+
+              %{
+                replayed: false,
+                authorized: true,
+                run_id: run.id,
+                turn_id: turn_id,
+                redaction_version: room.redaction_version,
+                observed_room_seq: run.observed_room_seq
+              }
 
             run.active_turn_id == turn_id and run.active_turn_steer_mode == mode ->
               %{replayed: true, run_id: run.id, turn_id: turn_id, observed_room_seq: run.observed_room_seq}

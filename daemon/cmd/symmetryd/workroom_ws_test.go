@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -22,7 +24,10 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/proc"
+	"github.com/wxxb789/symmetry/daemon/internal/secrets"
+	"github.com/wxxb789/symmetry/daemon/internal/state"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
+	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 )
 
 // testCommandAck captures full correlated ACK fields sent by the daemon over WS (P2-08).
@@ -475,7 +480,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	}))
 	defer approvalServer.Close()
 	rt := newTestRuntime(t, approvalServer, "sym_inst_tok")
-	emptyBridge, err := newSupervisedTurnBridge(testRunID, "turn-unobserved", "room-1", "sym_run_tok", "codex", false, false, sink, rt, rt.boundary, nil)
+	emptyBridge, err := newSupervisedTurnBridge(testRunID, "turn-unobserved", "room-1", "sym_run_tok", "codex", false, false, false, sink, rt, rt.boundary, nil)
 	if err != nil {
 		t.Fatalf("newSupervisedTurnBridge: %v", err)
 	}
@@ -491,13 +496,16 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)
 	}
-	liveBridge, err := newSupervisedTurnBridge(testRunID, "turn-bridge", "room-1", "sym_run_tok", "codex", true, true, sink, rt, rt.boundary, inW)
+	liveBridge, err := newSupervisedTurnBridge(testRunID, "turn-bridge", "room-1", "sym_run_tok", "codex", true, true, true, sink, rt, rt.boundary, inW)
 	if err != nil {
 		t.Fatalf("newSupervisedTurnBridge live: %v", err)
 	}
+	bridgeSeedSHA := strings.Repeat("a", 64)
+	liveBridge.BindExpectedSeed(1, bridgeSeedSHA)
 	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "native_prompt_bridge")
 	t.Setenv("SYMMETRY_RUN_ID", testRunID)
 	t.Setenv("SYMMETRY_TURN_ID", "turn-bridge")
+	t.Setenv("SYMMETRY_TEST_SEED_SHA", bridgeSeedSHA)
 	bridgeTree, err := proc.StartTree(proc.Spec{
 		Path:   exe,
 		Args:   []string{"-test.run=TestWorkroomHelperProcess"},
@@ -552,8 +560,8 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	}
 	sink.UnregisterSessionControl(testRunID)
 	obsTools, obsStatus := liveBridge.ObservedToolEvidence()
-	if obsStatus != "observed" || obsTools == nil || len(*obsTools) != 1 || (*obsTools)[0] != "edit" {
-		t.Fatalf("observed tools = (%v, %q), want ([edit], observed)", obsTools, obsStatus)
+	if obsStatus != "observed" || obsTools == nil || len(*obsTools) != 1 || (*obsTools)[0] != "bash" {
+		t.Fatalf("observed tools = (%v, %q), want ([bash], observed)", obsTools, obsStatus)
 	}
 	if liveBridge.ObservedNativeSessionID() != "sess-bridge-1" {
 		t.Fatalf("observed native session = %q, want sess-bridge-1", liveBridge.ObservedNativeSessionID())
@@ -577,6 +585,57 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	sink.ActiveTurns(ctx, nil)
 	if got := sink.BufferedChunks(testRunID, "turn-silent"); len(got) != 0 {
 		t.Fatalf("expected ActiveTurns(nil) to prune silently settled chunks, got %v", got)
+	}
+
+	// P1-03, P1-11 & P1-R10-01: Verify strict native seed consumption, thread_id correlation,
+	// Claude NO_REPLY deduplication, unsupported provider fail-closed, and session ID validation!
+	if _, _, _, _, _, _, err := prepareNativeHarnessInvocation([]string{"pi"}, "writer", repo, repo, "/tmp/seed.json", []byte(`{}`)); err == nil {
+		t.Fatal("expected pi without native seed-consumption parser to fail closed")
+	}
+	// 1. Codex: digest-less turn.started MUST NOT mark seed consumed; mismatched turn.completed MUST NOT complete!
+	codexB, err := newSupervisedTurnBridge(testRunID, "t-c", "room-1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)
+	if err != nil {
+		t.Fatalf("codex bridge: %v", err)
+	}
+	codexB.BindExpectedSeed(1, strings.Repeat("b", 64))
+	_ = codexB.Drain(ctx, strings.NewReader(
+		`{"type":"thread.started","thread_id":"codex-thr-1"}`+"\n"+
+			`{"type":"turn.started","run_id":"`+testRunID+`","turn_id":"t-c"}`+"\n"+
+			`{"symmetry_event":"seed_ack","run_id":"`+testRunID+`","turn_id":"t-c","seed_sha256":"`+strings.Repeat("b", 64)+`"}`+"\n"+
+			`{"type":"turn.completed","thread_id":"codex-thr-WRONG"}`+"\n",
+	))
+	if err := codexB.WaitSeedConsumed(ctx, 10*time.Millisecond); err == nil {
+		t.Fatal("expected digest-less codex turn.started + private seed_ack on native route to remain unverified")
+	}
+	if tools, st := codexB.ObservedToolEvidence(); tools != nil || st != "unknown" {
+		t.Fatalf("expected mismatched turn.completed to stay unknown, got (%v, %q)", tools, st)
+	}
+	// 2. Claude: NO_REPLY in both assistant and result MUST NOT double into "NO_REPLY\nNO_REPLY", and invalid session_id is rejected!
+	claudeB, err := newSupervisedTurnBridge(testRunID, "t-cl", "room-1", "tok", "claude", true, true, true, sink, rt, rt.boundary, nil)
+	if err != nil {
+		t.Fatalf("claude bridge: %v", err)
+	}
+	claudeSHA := strings.Repeat("c", 64)
+	claudeB.BindExpectedSeed(1, claudeSHA)
+	_ = claudeB.Drain(ctx, strings.NewReader(
+		`{"type":"system","session_id":"claude-sess-1","seed_sha256":"`+claudeSHA+`"}`+"\n"+
+			`{"type":"assistant","message":{"content":[{"type":"text","text":"NO_REPLY"}]}}`+"\n"+
+			`{"type":"result","session_id":"claude-sess-1","result":"NO_REPLY"}`+"\n",
+	))
+	if err := claudeB.WaitSeedConsumed(ctx, 50*time.Millisecond); err != nil {
+		t.Fatalf("expected digest-verified claude system to consume seed: %v", err)
+	}
+	if out, err := claudeB.FinishOutput(); err != nil || strings.TrimSpace(string(out)) != "NO_REPLY" {
+		t.Fatalf("expected single NO_REPLY from Claude assistant+result, got %q err=%v", string(out), err)
+	}
+	if claudeB.ObservedNativeSessionID() != "claude-sess-1" {
+		t.Fatalf("claude observed session = %q, want claude-sess-1", claudeB.ObservedNativeSessionID())
+	}
+	// 3. P1-R10-01: Invalid/secret-like whitespace session ID MUST be rejected at parse time!
+	badSessB, _ := newSupervisedTurnBridge(testRunID, "t-bad", "room-1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)
+	_ = badSessB.Drain(ctx, strings.NewReader(`{"type":"thread.started","thread_id":"secret with spaces Bearer xyz"}`+"\n"))
+	if badSessB.ObservedNativeSessionID() != "" {
+		t.Fatalf("expected invalid session id to be rejected, got %q", badSessB.ObservedNativeSessionID())
 	}
 	_ = agentswitch.ErrWorktreeBusy
 }
@@ -631,4 +690,165 @@ func filterNonEmptyEnv(env []string) []string {
 		}
 	}
 	return out
+}
+
+func initWorkroomTestRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	run := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+	run("init")
+	if err := os.WriteFile(filepath.Join(dir, "app.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatalf("write app.txt: %v", err)
+	}
+	run("add", "app.txt")
+	run("commit", "-m", "initial")
+	return dir
+}
+
+// R3 New P1: Verify no-journal handoff recovery refuses to reconcile another worktree's
+// reservation, cleans up local fence on `aborted`, and respects RollbackCompleted marker!
+func TestRelayImportNoJournalTargetCheckAndAbortedRecovery(t *testing.T) {
+	ctx := context.Background()
+	destA := initWorkroomTestRepo(t)
+	destB := initWorkroomTestRepo(t)
+	idA, err := worktreeid.Resolve(ctx, destA)
+	if err != nil {
+		t.Fatalf("resolve destA: %v", err)
+	}
+	idB, err := worktreeid.Resolve(ctx, destB)
+	if err != nil {
+		t.Fatalf("resolve destB: %v", err)
+	}
+
+	const (
+		transferID = "0193ad20-0000-7000-8000-000000000099"
+		ctrlWTA    = "0193ad20-0000-7000-8000-0000000000a1"
+		ctrlWTB    = "0193ad20-0000-7000-8000-0000000000a2"
+		instTok    = "sym_inst_r3_recovery_token_123456"
+	)
+	var reconcileCalls int
+	grantState := "rolling_back"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/relay-transfers/"+transferID:
+			_ = json.NewEncoder(w).Encode(control.RelayTransferGrant{
+				TransferID:               transferID,
+				TargetInstanceID:         testInstanceID,
+				State:                    grantState,
+				VerifiedTargetWorktreeID: ctrlWTA,
+				CandidateOID:             strings.Repeat("a", 40),
+				FileManifestSHA256:       strings.Repeat("b", 64),
+				ExpiresAt:                time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339),
+			})
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/instances/"+testInstanceID+"/worktrees/"):
+			localWT := strings.TrimPrefix(r.URL.Path, "/api/v2/instances/"+testInstanceID+"/worktrees/")
+			ctrlWT := ctrlWTA
+			if localWT == idB.WorktreeID {
+				ctrlWT = ctrlWTB
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"schema_version":    "symmetry.v2.worktree_ack",
+				"instance_id":       testInstanceID,
+				"worktree_id":       ctrlWT,
+				"local_worktree_id": localWT,
+				"state":             "unclaimed",
+				"lock_version":      1,
+				"outcome":           "updated",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/relay-transfers/"+transferID+"/reconcile":
+			reconcileCalls++
+			_ = json.NewEncoder(w).Encode(control.RelayReconcileReceipt{
+				TransferID:               transferID,
+				State:                    "aborted",
+				VerifiedTargetWorktreeID: ctrlWTA,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	dataDir := t.TempDir()
+	statePath := filepath.Join(dataDir, "state.db")
+	t.Setenv("SYMMETRY_CONTROL_URL", srv.URL)
+	t.Setenv("SYMMETRY_STATE_PATH", statePath)
+	t.Setenv("SYMMETRY_DATA_DIR", dataDir)
+	st, err := state.Open(statePath)
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	secRef := secrets.Ref(srv.URL, testInstanceID)
+	tokSum := sha256.Sum256([]byte(instTok))
+	if err := secrets.Default().Set(ctx, secRef, instTok); err != nil {
+		t.Fatalf("set secret: %v", err)
+	}
+	t.Cleanup(func() { _ = secrets.Default().Delete(context.Background(), secRef) })
+	if err := st.SaveEnrollment(ctx, state.Enrollment{
+		InstanceID:   testInstanceID,
+		SecretRef:    secRef,
+		TokenSHA256:  tokSum[:],
+		ExpiresAt:    time.Now().UTC().Add(time.Hour),
+		ControlURL:   srv.URL,
+		InstanceKind: "member",
+		EnrolledAt:   time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("save enrollment: %v", err)
+	}
+	// Pre-seed stranded local SQLite fence on destA for transferID.
+	importFence := "relay-import:" + transferID
+	if claimed, err := st.ReclaimLocalWorktreeSwitchLock(ctx, idA.WorktreeID, importFence, "relay-import", importFence); err != nil || !claimed {
+		t.Fatalf("seed local fence: claimed=%v err=%v", claimed, err)
+	}
+	_ = st.Close()
+
+	// 1. Invoking import-relay on OTHER checkout destB MUST fail BEFORE calling Control reconcile!
+	if err := runWorkroomImportRelay(ctx, []string{
+		"--path", destB,
+		"--transfer", transferID,
+		"--state", statePath,
+	}, io.Discard); err == nil || !strings.Contains(err.Error(), "refusing to reconcile") {
+		t.Fatalf("expected mismatch error on destB, got %v", err)
+	}
+	if reconcileCalls != 0 {
+		t.Fatalf("destB called Control reconcile %d times for destA's reservation!", reconcileCalls)
+	}
+
+	// 2. When Control already committed `aborted` (crash before releaseLocalFence), invoking on
+	// real destination destA clears the stranded local SQLite fence cleanly!
+	grantState = "aborted"
+	_ = runWorkroomImportRelay(ctx, []string{
+		"--path", destA,
+		"--transfer", transferID,
+		"--state", statePath,
+	}, io.Discard)
+	if reconcileCalls != 0 {
+		t.Fatalf("already-aborted no-journal cleanup should not re-call reconcile, got %d", reconcileCalls)
+	}
+	rtCheck := newTestRuntimeAt(t, statePath)
+	defer rtCheck.close()
+	if ok, err := rtCheck.store.ReclaimLocalWorktreeSwitchLock(ctx, idA.WorktreeID, "other-owner", "writer", "other-owner"); err != nil || !ok {
+		t.Fatalf("expected stranded local SQLite fence on destA to be cleared, ok=%v err=%v", ok, err)
+	}
+}
+
+func newTestRuntimeAt(t *testing.T, statePath string) *daemonRuntime {
+	t.Helper()
+	rt, err := openRuntimeAt(context.Background(), statePath)
+	if err != nil {
+		t.Fatalf("openRuntimeAt: %v", err)
+	}
+	return rt
 }

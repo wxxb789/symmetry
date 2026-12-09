@@ -294,12 +294,10 @@ func prepareNativeHarnessInvocation(argv []string, accessMode, liveWorktreeDir, 
 		args = append(args, "-p", seedPrompt)
 		return resolvedExe, args, adapter, trustedProvider, trustedProvider, "native_mid_turn", nil
 	case "pi", "omp", "opencode", "dsh":
-		args = append(args, "-p", seedPrompt)
-		steerMode := "native_mid_turn"
-		if adapter == "dsh" {
-			steerMode = "unsupported"
-		}
-		return resolvedExe, args, adapter, trustedProvider, trustedProvider, steerMode, nil
+		// P1-03: Fail closed for providers that lack a verified native seed-acceptance
+		// parser in `workroom_bridge.go` — NEVER mark `nativeSeedBound=true` without
+		// a corresponding provider-native acceptance branch!
+		return "", nil, adapter, false, false, "unsupported", fmt.Errorf("provider %q lacks a verified native seed-consumption parser; route unsupported", adapter)
 	default:
 		return argv[0], args, "", false, false, "unsupported", nil
 	}
@@ -562,15 +560,27 @@ func hashTreeReadOnly(rootDir string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func pushScrubbedDiffProjection(ctx context.Context, rt *daemonRuntime, taskID, runID string, snap agentswitch.GitSnapshot) error {
+func pushScrubbedDiffProjection(
+	ctx context.Context,
+	rt *daemonRuntime,
+	taskID, runID, worktreeID, localWorktreeID, launchID, receiptID string,
+	snap agentswitch.GitSnapshot,
+) error {
+	if strings.TrimSpace(runID) == "" {
+		return errors.New("diff projection requires non-empty writer run_id")
+	}
 	raw, err := json.Marshal(control.DiffProjectionRequest{
-		RunID:        runID,
-		Branch:       snap.Branch,
-		Head:         snap.HEAD,
-		Dirty:        snap.Dirty > 0,
-		ChangedPaths: snap.Dirty,
-		DiffStat:     snap.DiffStat,
-		PatchPreview: snap.PatchPreview,
+		RunID:           strings.TrimSpace(runID),
+		WorktreeID:      strings.TrimSpace(worktreeID),
+		LocalWorktreeID: strings.TrimSpace(localWorktreeID),
+		LaunchID:        strings.TrimSpace(launchID),
+		ReceiptID:       strings.TrimSpace(receiptID),
+		Branch:          snap.Branch,
+		Head:            snap.HEAD,
+		Dirty:           snap.Dirty > 0,
+		ChangedPaths:    snap.Dirty,
+		DiffStat:        snap.DiffStat,
+		PatchPreview:    snap.PatchPreview,
 	})
 	if err != nil {
 		return err
@@ -657,7 +667,7 @@ func reconcilePendingWorktreeEvidence(ctx context.Context, rt *daemonRuntime, re
 		return empty, fmt.Errorf("capture pending worktree evidence for %s run %s: %w", fresh.WorktreeID, fresh.OwnerRunID, err)
 	}
 	if taskID != "" {
-		if err := pushScrubbedDiffProjection(ctx, rt, taskID, fresh.OwnerRunID, snap); err != nil {
+		if err := pushScrubbedDiffProjection(ctx, rt, taskID, fresh.OwnerRunID, "", resolved.WorktreeID, fresh.LaunchID, fresh.ReceiptID, snap); err != nil {
 			return snap, fmt.Errorf("push pending diff projection for task %s run %s: %w", taskID, fresh.OwnerRunID, err)
 		}
 	}
@@ -671,13 +681,17 @@ func reconcilePendingWorktreeEvidence(ctx context.Context, rt *daemonRuntime, re
 func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("workroom diff", flag.ContinueOnError)
 	taskID := flags.String("task", "", "task UUID")
+	runID := flags.String("run", "", "owning writer run UUID (required)")
+	worktreeID := flags.String("worktree", "", "Control worktree UUID (required)")
+	launchID := flags.String("launch-id", "", "optional writer launch incarnation id")
+	receiptID := flags.String("receipt-id", "", "optional writer receipt incarnation id")
 	worktreePath := flags.String("path", ".", "path inside the physical worktree")
 	statePath := flags.String("state", "", "state database path")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if strings.TrimSpace(*taskID) == "" {
-		return errors.New("workroom diff requires --task")
+	if strings.TrimSpace(*taskID) == "" || strings.TrimSpace(*runID) == "" || strings.TrimSpace(*worktreeID) == "" {
+		return errors.New("workroom diff requires --task, --run, and --worktree")
 	}
 
 	rt, err := openRuntimeAt(ctx, *statePath)
@@ -686,15 +700,28 @@ func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error
 	}
 	defer rt.close()
 
-	snap, err := agentswitch.GitStatus(ctx, *worktreePath)
+	identity, err := worktreeid.Resolve(ctx, *worktreePath)
 	if err != nil {
 		return err
 	}
-	if err := pushScrubbedDiffProjection(ctx, rt, *taskID, "", snap); err != nil {
+	// P1-01: Serialize standalone `workroom diff` under the same per-worktree evidence OS lock!
+	osLock, lockErr := state.AcquireExclusiveOSLock(filepath.Dir(rt.store.Path()), "worktree-evidence-locks", identity.WorktreeID)
+	if lockErr != nil {
+		return fmt.Errorf("acquire exclusive worktree evidence lock: %w", lockErr)
+	}
+	defer osLock.Release()
+
+	snap, err := agentswitch.GitStatus(ctx, identity.Toplevel)
+	if err != nil {
+		return err
+	}
+	if err := pushScrubbedDiffProjection(ctx, rt, *taskID, *runID, *worktreeID, identity.WorktreeID, *launchID, *receiptID, snap); err != nil {
 		return err
 	}
 	return writeJSON(stdout, map[string]any{
 		"task_id":       *taskID,
+		"run_id":        *runID,
+		"worktree_id":   *worktreeID,
 		"head":          snap.HEAD,
 		"branch":        snap.Branch,
 		"dirty":         snap.Dirty > 0,

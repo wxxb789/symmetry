@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -27,31 +26,6 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 )
-
-func initWorkroomTestRepo(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	run := func(args ...string) {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Test",
-			"GIT_AUTHOR_EMAIL=test@example.com",
-			"GIT_COMMITTER_NAME=Test",
-			"GIT_COMMITTER_EMAIL=test@example.com",
-		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v (%s)", args, err, string(out))
-		}
-	}
-	run("init")
-	if err := os.WriteFile(filepath.Join(dir, "app.txt"), []byte("base\n"), 0o600); err != nil {
-		t.Fatalf("write app.txt: %v", err)
-	}
-	run("add", "app.txt")
-	run("commit", "-m", "initial")
-	return dir
-}
 
 // TestWorkroomHelperProcess is a deterministic child process used by integrated
 // daemon tests to prove B consumes the exact seed, readonly turns cannot touch
@@ -151,14 +125,15 @@ func TestWorkroomHelperProcess(t *testing.T) {
 
 	case "native_prompt_bridge":
 		// P1-03, P1-08 & P1-11: Real child speaking native Codex stream + Symmetry control bridge:
-		// starts with native thread.started/turn.started, emits approval_request, reads driver
-		// decision on stdin, emits approval_ack, tries overriding `edit` with `mutating:false`
-		// (daemon MUST still classify as mutating!), receives steer on stdin, emits steer_ack,
+		// starts with native thread.started + digest-verified turn.started, emits approval_request,
+		// reads driver decision on stdin, emits approval_ack, emits native Codex item.completed
+		// file_change tool event (plus ignored private tool_use frame), receives steer on stdin,
 		// emits agent_message + turn.completed, and exits cleanly!
 		runID := os.Getenv("SYMMETRY_RUN_ID")
 		turnID := os.Getenv("SYMMETRY_TURN_ID")
+		seedSHA := os.Getenv("SYMMETRY_TEST_SEED_SHA")
 		fmt.Println(`{"type":"thread.started","thread_id":"sess-bridge-1"}`)
-		fmt.Printf(`{"type":"turn.started","run_id":%q,"turn_id":%q}`+"\n", runID, turnID)
+		fmt.Printf(`{"type":"turn.started","run_id":%q,"turn_id":%q,"seed_sha256":%q}`+"\n", runID, turnID, seedSHA)
 		fmt.Printf(`{"symmetry_event":"approval_request","run_id":%q,"turn_id":%q,"approval_request_id":"prompt-live-1","tool":"edit"}`+"\n", runID, turnID)
 		scanner := bufio.NewScanner(os.Stdin)
 		for scanner.Scan() {
@@ -169,8 +144,10 @@ func TestWorkroomHelperProcess(t *testing.T) {
 			switch frame["symmetry_control"] {
 			case "approve_tool":
 				fmt.Printf(`{"symmetry_event":"approval_ack","approval_request_id":%q,"accepted":true}`+"\n", frame["approval_request_id"])
-				// P1-11: Child tries to falsely claim `mutating:false` for `edit` — daemon MUST ignore override!
-				fmt.Printf(`{"symmetry_event":"tool_use","run_id":%q,"turn_id":%q,"tool":"edit","mutating":false}`+"\n", runID, turnID)
+				// P1-11: Private tool_use frame MUST be ignored in native mode; provider-native
+				// Codex `item.completed` (`file_change`) supplies authoritative mutating tool telemetry!
+				fmt.Printf(`{"symmetry_event":"tool_use","run_id":%q,"turn_id":%q,"tool":"rm","mutating":true}`+"\n", runID, turnID)
+				fmt.Println(`{"type":"item.completed","item":{"type":"file_change","name":"edit"}}`)
 			case "steer":
 				fmt.Printf(`{"symmetry_event":"steer_ack","command_id":%q,"accepted":true}`+"\n", frame["command_id"])
 				fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"BRIDGE_DONE"}}`)
@@ -274,6 +251,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		diffUpdatedCount     int
 		normalReleases       int
 		diffBeforeReleaseMap = map[string]bool{}
+		diffBeforeSwitchStop = map[string]bool{}
 		transferGrantFetched bool
 		transferReserved     bool
 		transferCompleted    bool
@@ -350,6 +328,14 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": "ownership_lost"})
 				return
 			}
+			// P2-08: Assert at receipt time that writer A's matching Diff for fromRunID
+			// has ALREADY been received BEFORE accepting A's switch-stop proof!
+			if diffCountByRun[fromRunID] == 0 || !strings.Contains(diffPayloadByRun[fromRunID].PatchPreview, "dirty-before-switch") {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "diff_not_yet_reported"})
+				return
+			}
+			diffBeforeSwitchStop[fromRunID] = true
 			stopProofBytes = append([]byte(nil), body...)
 			sid := switchID
 			if strings.HasSuffix(r.URL.Path, switchIDCCC) {
@@ -860,8 +846,8 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	}
 	// P2-05: Constructed Context fallback MUST NOT falsely claim native `resumed: true`!
 	// P2-08: Verify A's switch release was backed by A's OWN Diff payload (correlating strictly by run_id)!
-	if diffCountByRun[fromRunID] == 0 || !strings.Contains(diffPayloadByRun[fromRunID].PatchPreview, "dirty-before-switch") {
-		t.Fatalf("expected verified Diff payload attributed to writer A (%s), got count=%d payload=%+v", fromRunID, diffCountByRun[fromRunID], diffPayloadByRun[fromRunID])
+	if !diffBeforeSwitchStop[fromRunID] || diffCountByRun[fromRunID] == 0 || !strings.Contains(diffPayloadByRun[fromRunID].PatchPreview, "dirty-before-switch") {
+		t.Fatalf("expected verified Diff payload before switch stop for writer A (%s), got beforeStop=%v count=%d payload=%+v", fromRunID, diffBeforeSwitchStop[fromRunID], diffCountByRun[fromRunID], diffPayloadByRun[fromRunID])
 	}
 	if resumedUpdates != 0 || normalReleases == 0 || !diffBeforeReleaseMap[bRunID] {
 		t.Fatalf("expected resumedUpdates=0 (fallback), normalReleases=%d (>0), diffBeforeRelease[B]=%v", normalReleases, diffBeforeReleaseMap[bRunID])

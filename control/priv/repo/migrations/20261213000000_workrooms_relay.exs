@@ -11,6 +11,7 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
       add :seed_room_seq, :bigint, null: false, default: 0
       add :seed_sha256, :string
       add :seed_redaction_version, :bigint, null: false, default: 0
+      add :observed_native_session_id, :text
     end
 
     alter table(:run_commands) do
@@ -272,6 +273,7 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
     end
 
     alter table(:runs) do
+      remove :observed_native_session_id
       remove :seed_redaction_version
       remove :seed_sha256
       remove :seed_room_seq

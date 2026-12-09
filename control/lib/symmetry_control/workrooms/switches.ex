@@ -393,7 +393,8 @@ defmodule SymmetryControl.Workrooms.Switches do
                       harness_session_id: r.harness_session_id,
                       state: r.state,
                       active_turn_id: r.active_turn_id,
-                      last_turn_id: r.last_turn_id
+                      last_turn_id: r.last_turn_id,
+                      observed_native_session_id: r.observed_native_session_id
                     }
                   )
                 )
@@ -407,22 +408,12 @@ defmodule SymmetryControl.Workrooms.Switches do
                   is_binary(wake_run.last_turn_id) and wake_run.last_turn_id != "" and
                   wake_run.last_turn_id == turn_id
 
-              # P2-05: Verify an independently observed provider session ID recorded on the
-              # settled turn receipt (`room_events.payload->>'observed_native_session_id'`)
-              # rather than matching against admission-seeded `runs.harness_session_id` alone!
+              # P2-05: Verify the independently observed provider session ID stored directly
+              # on the settled run record (`runs.observed_native_session_id`, independent of
+              # whether the turn emitted visible prose, silent NO_REPLY, mutation receipt, or held draft)!
               observed_turn_session =
                 if turn_completed? do
-                  Repo.one(
-                    from(ev in "room_events",
-                      where:
-                        ev.workroom_id == type(^room.id, :binary_id) and
-                          ev.source_run_id == type(^Support.uuid!(run_id), :binary_id) and
-                          ev.source_turn_id == ^turn_id,
-                      order_by: [desc: ev.seq],
-                      limit: 1,
-                      select: fragment("?->>'observed_native_session_id'", ev.payload)
-                    )
-                  )
+                  wake_run.observed_native_session_id
                 end
 
               session_verified? =

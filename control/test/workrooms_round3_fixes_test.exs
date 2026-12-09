@@ -470,6 +470,10 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     {:ok, diff_res} =
       Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+        "run_id" => r.run_id,
+        "worktree_id" => ctx.wt_a,
+        "launch_id" => "launch-" <> r.run_id,
+        "receipt_id" => "rcpt-" <> r.run_id,
         "branch" => "feat/live-diff",
         "head" => head,
         "dirty" => true,

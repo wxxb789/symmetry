@@ -46,20 +46,12 @@ defmodule SymmetryControl.Workrooms.Approvals do
         lease = Support.lock_run_lease!(run)
 
         Support.authorize_run_owner!(run, credential)
-        Support.authorize_fence!(run, request, lease, attrs)
         if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
-        if run.state not in @active_states, do: Repo.rollback(:run_not_active)
-        if run.active_turn_id != turn_id, do: Repo.rollback(:turn_not_active)
-
-        # Reject prompt creation once a switch or stop-fence has been initiated for the task worktree.
-        if switch_fenced?(room.task_id) do
-          Repo.rollback(:switch_in_progress)
-        end
 
         # P1-08: Look up by exact client-supplied `approval_id` across ALL states
-        # (`pending`, `approved`, `rejected`, `expired`) FIRST so an ambiguous POST retry
-        # after the driver already resolved the prompt returns the committed row + decision
-        # instead of colliding on the primary key!
+        # (`pending`, `approved`, `rejected`, `expired`) AFTER credential & ownership checks
+        # and BEFORE creation-only checks (expired lease, inactive/settled turn, switch fence)
+        # so a committed prompt that expired on switch/settlement still replays cleanly!
         existing_by_id =
           if is_binary(client_approval_id) do
             Repo.one(
@@ -70,18 +62,24 @@ defmodule SymmetryControl.Workrooms.Approvals do
                   workroom_id: a.workroom_id,
                   run_id: a.run_id,
                   turn_id: a.turn_id,
-                  status: a.status
+                  status: a.status,
+                  payload: a.payload
                 },
                 lock: "FOR UPDATE"
               )
             )
           end
 
+        requested_payload = Support.attr(attrs, :payload, %{}) || %{}
+
         case existing_by_id do
           %{} = row ->
+            stored_payload = row.payload || %{}
+
             if Support.uuid_string(row.workroom_id) != room.id or
                  Support.uuid_string(row.run_id) != run.id or
-                 row.turn_id != turn_id do
+                 row.turn_id != turn_id or
+                 CanonicalJson.sha256(stored_payload) != CanonicalJson.sha256(requested_payload) do
               Repo.rollback(:idempotency_conflict)
             end
 
@@ -97,20 +95,31 @@ defmodule SymmetryControl.Workrooms.Approvals do
             }
 
           nil ->
+            # Creation-only checks run strictly after exact-ID replay lookup fails!
+            Support.authorize_fence!(run, request, lease, attrs)
+            if run.state not in @active_states, do: Repo.rollback(:run_not_active)
+            if run.active_turn_id != turn_id, do: Repo.rollback(:turn_not_active)
+
+            # Reject prompt creation once a switch or stop-fence has been initiated for the task worktree.
+            if switch_fenced?(room.task_id) do
+              Repo.rollback(:switch_in_progress)
+            end
+
             existing_pending =
               Repo.one(
                 from(a in "approval_requests",
                   where: a.run_id == type(^run.id, :binary_id) and a.turn_id == ^turn_id and a.status == "pending",
-                  select: %{id: a.id, status: a.status},
+                  select: %{id: a.id, status: a.status, payload: a.payload},
                   lock: "FOR UPDATE"
                 )
               )
 
             case existing_pending do
-              %{id: id, status: status} ->
+              %{id: id, status: status, payload: stored_payload} ->
                 existing_id = Support.uuid_string(id)
 
-                if not is_nil(client_approval_id) and client_approval_id != existing_id do
+                if (not is_nil(client_approval_id) and client_approval_id != existing_id) or
+                     CanonicalJson.sha256(stored_payload || %{}) != CanonicalJson.sha256(requested_payload) do
                   Repo.rollback(:idempotency_conflict)
                 end
 
@@ -136,7 +145,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
                     run_id: Ecto.UUID.dump!(run.id),
                     turn_id: turn_id,
                     status: "pending",
-                    payload: Support.attr(attrs, :payload, %{})
+                    payload: requested_payload
                   }
                 ])
 

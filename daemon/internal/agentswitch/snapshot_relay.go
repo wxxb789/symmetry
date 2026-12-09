@@ -545,10 +545,10 @@ func ImportCandidateBundleRecoverable(
 
 	cleanupFn := func() {
 		_ = destRoot.Close()
-		_ = os.RemoveAll(backupDir)
 		if journalPath != "" {
 			_ = os.Remove(journalPath)
 		}
+		_ = os.RemoveAll(backupDir)
 	}
 
 	failWithRollback := func(cause error) (RelayCandidate, func() error, func(), error) {
@@ -556,7 +556,28 @@ func ImportCandidateBundleRecoverable(
 			_ = destRoot.Close()
 			return RelayCandidate{}, nil, nil, fmt.Errorf("%w (rollback failed; backup retained at %s: %v)", cause, backupDir, rbErr)
 		}
-		cleanupFn()
+		_ = destRoot.Close()
+		// R3 New P1: Retain a durable `rollback_completed: true` journal marker when
+		// journalPath is configured so the outer layer can settle Control + local SQLite
+		// fence first and remove the marker only after BOTH settlements succeed!
+		if journalPath != "" {
+			j := RelayRecoveryJournal{
+				TransferID:        transferID,
+				DestDir:           destWorktreeDir,
+				LocalWorktreeID:   localWTID,
+				ControlWorktreeID: controlWTID,
+				BackupDir:         backupDir,
+				CandidateOID:      actualOID,
+				ManifestSHA256:    expectedManifestSHA,
+				RollbackCompleted: true,
+				Entries:           backups,
+				CreatedDirs:       createdDirs,
+			}
+			_ = writeRelayRecoveryJournal(journalPath, j)
+			_ = os.RemoveAll(backupDir)
+		} else {
+			_ = os.RemoveAll(backupDir)
+		}
 		return RelayCandidate{}, nil, nil, cause
 	}
 

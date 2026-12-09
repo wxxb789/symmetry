@@ -568,7 +568,7 @@ func executeAdmittedTurn(
 		_ = releaseWriterOnStartupAbort(nil)
 		return outcome, fmt.Errorf("create scrubbed stderr pipe: %w", err)
 	}
-	bridge, err := newSupervisedTurnBridge(admitted.RunID, turnID, admitted.WorkroomID, admitted.RunToken, expectedAdapter, knownAdapter, trustedProvider, sink, rt, rt.boundary, inWrite)
+	bridge, err := newSupervisedTurnBridge(admitted.RunID, turnID, admitted.WorkroomID, admitted.RunToken, expectedAdapter, knownAdapter, trustedProvider, nativeSeedBound, sink, rt, rt.boundary, inWrite)
 	if err != nil {
 		_ = inRead.Close()
 		_ = inWrite.Close()
@@ -612,14 +612,39 @@ func executeAdmittedTurn(
 	}
 	childEnv := buildScrubbedChildEnv(admitted.AccessMode, identity.Toplevel, execDir, extraEnv)
 
-	// P1-06: Authoritative pre-flight Control `redaction_version` check BEFORE passing seed
-	// bytes into `proc.StartTree` so a quarantine committed after admission/local-cursor check
-	// NEVER discloses redacted bytes to the child process!
+	// P1-06: Serialize dispatch authorization directly against Control's `EventLog.redact!/4`
+	// transaction (`StartTurn` with `DispatchOnly: true`) BEFORE `proc.StartTree` or writing
+	// seed bytes to argv/stdin! Control locks `task -> room -> run -> request -> lease -> claim`
+	// and verifies `room.redaction_version == admittedRV` + `seed_receipt` BEFORE disclosure.
+	seq := seedReceipt.SeedRoomSeq
+	dispatchReq := control.StartTurnRequest{
+		TurnID:           turnID,
+		SteerMode:        steerMode,
+		SeedRoomSeq:      &seq,
+		SeedReceipt:      seedReceipt,
+		RedactionVersion: &admittedRV,
+		DispatchOnly:     true,
+		RuntimeEpoch:     admitted.RuntimeEpoch,
+		ClaimID:          admitted.ClaimID,
+		Generation:       admitted.Generation,
+	}
+	if dispatchErr := rt.client.StartTurn(ctx, admitted.RunToken, admitted.RunID, dispatchReq); dispatchErr != nil {
+		_ = inRead.Close()
+		_ = inWrite.Close()
+		_ = outRead.Close()
+		_ = outWrite.Close()
+		_ = errRead.Close()
+		_ = errWrite.Close()
+		<-drainDone
+		<-stderrDone
+		_ = releaseWriterOnStartupAbort(nil)
+		return outcome, fmt.Errorf("pre-launch dispatch authorization rejected before child launch: %w", dispatchErr)
+	}
 	if liveClient != nil && admitted.WorkroomID != "" {
 		preflightCtx, cancelPreflight := context.WithTimeout(ctx, 5*time.Second)
 		currentRV, pullErr := liveClient.PullEventsNow(preflightCtx)
 		cancelPreflight()
-		if pullErr != nil {
+		if pullErr != nil || currentRV != admittedRV {
 			_ = inRead.Close()
 			_ = inWrite.Close()
 			_ = outRead.Close()
@@ -629,18 +654,9 @@ func executeAdmittedTurn(
 			<-drainDone
 			<-stderrDone
 			_ = releaseWriterOnStartupAbort(nil)
-			return outcome, fmt.Errorf("pre-flight authoritative redaction_version check failed: %w", pullErr)
-		}
-		if currentRV != admittedRV {
-			_ = inRead.Close()
-			_ = inWrite.Close()
-			_ = outRead.Close()
-			_ = outWrite.Close()
-			_ = errRead.Close()
-			_ = errWrite.Close()
-			<-drainDone
-			<-stderrDone
-			_ = releaseWriterOnStartupAbort(nil)
+			if pullErr != nil {
+				return outcome, fmt.Errorf("pre-flight authoritative redaction_version check failed: %w", pullErr)
+			}
 			return outcome, fmt.Errorf("pre-flight redaction_version mismatch before launch: seed=%d Control=%d (quarantined)", admittedRV, currentRV)
 		}
 	}
@@ -705,14 +721,13 @@ func executeAdmittedTurn(
 	startReq := control.StartTurnRequest{
 		TurnID:           turnID,
 		SteerMode:        steerMode,
+		SeedRoomSeq:      &seq,
+		SeedReceipt:      seedReceipt,
 		RedactionVersion: &admittedRV,
 		RuntimeEpoch:     admitted.RuntimeEpoch,
 		ClaimID:          admitted.ClaimID,
 		Generation:       admitted.Generation,
 	}
-	seq := seedReceipt.SeedRoomSeq
-	startReq.SeedRoomSeq = &seq
-	startReq.SeedReceipt = seedReceipt
 	if err := rt.client.StartTurn(ctx, admitted.RunToken, admitted.RunID, startReq); err != nil {
 		abortErr := releaseWriterOnStartupAbort(tree)
 		_ = inWrite.Close()
@@ -790,12 +805,9 @@ func executeAdmittedTurn(
 			}
 		}
 	} else {
+		// P1-01: Readonly turns NEVER push authoritative worktree Diff projections!
+		// Only the writer holding the exclusive per-worktree evidence lock publishes Diff.
 		afterSnap, snapErr = agentswitch.GitStatus(ctx, identity.Toplevel)
-		if snapErr == nil && admitted.TaskID != "" {
-			if dErr := pushScrubbedDiffProjection(ctx, rt, admitted.TaskID, "", afterSnap); dErr != nil {
-				diffErrMsg = dErr.Error()
-			}
-		}
 	}
 
 	// P1-04: Verify the isolated immutable read-only snapshot directory itself was NOT modified!
@@ -849,6 +861,18 @@ func executeAdmittedTurn(
 	// stream parser — NEVER trusting a child-writable JSON file to self-report `[]`!
 	mutatingTools, evidenceStatus := bridge.ObservedToolEvidence()
 	outcome.ObservedSessionID = bridge.ObservedNativeSessionID()
+	if outcome.ObservedSessionID != "" && !isValidObservedNativeSessionID(outcome.ObservedSessionID) {
+		outcome.ObservedSessionID = ""
+	}
+	// P1-R10-01: Scrub ObservedNativeSession through Goal 0012's egress boundary as well;
+	// if the scrubber redacts or rejects it, NEVER derive resume evidence from it!
+	if outcome.ObservedSessionID != "" && rt.boundary != nil {
+		cleanedSess, sessStats, sErr := rt.boundary.Text([]byte(outcome.ObservedSessionID))
+		if sErr != nil || sessStats.RedactedCount > 0 || sessStats.OmittedFields > 0 || sessStats.WithheldSpans > 0 ||
+			string(cleanedSess) != outcome.ObservedSessionID {
+			outcome.ObservedSessionID = ""
+		}
+	}
 
 	msgReq := control.RoomMessageRequest{
 		WorkroomID:             admitted.WorkroomID,
@@ -868,17 +892,36 @@ func executeAdmittedTurn(
 		ObservedNativeSession:  outcome.ObservedSessionID,
 	}
 
-	ack, pubErr := rt.client.PublishRoomMessage(ctx, admitted.RunToken, admitted.RunID, msgReq)
+	// P1-R10-01: Route the ENTIRE turn settlement payload through Goal 0012's structured
+	// egress scrubber BEFORE transmitting to Control!
+	rawMsgBody, mErr := json.Marshal(msgReq)
+	if mErr != nil {
+		return outcome, fmt.Errorf("marshal turn reply payload: %w", mErr)
+	}
+	scrubbedMsgBody, sErr := rt.scrubStructured(rawMsgBody)
+	if sErr != nil {
+		return outcome, fmt.Errorf("scrub turn reply payload: %w", sErr)
+	}
+	ack, pubErr := rt.client.PublishRoomMessageBody(ctx, admitted.RunToken, admitted.RunID, scrubbedMsgBody)
 	if pubErr != nil {
 		var apiErr *control.APIError
 		if errors.As(pubErr, &apiErr) && apiErr.Status == http.StatusConflict && strings.HasPrefix(apiErr.Code, "stale_room_seq") {
-			if holdErr := rt.client.HoldStaleReply(ctx, admitted.RunToken, admitted.RunID, control.HeldDraftRequest{
-				WorkroomID: admitted.WorkroomID,
-				TurnID:     turnID,
-				Body:       replyBody,
-				ClaimID:    admitted.ClaimID,
-				Generation: admitted.Generation,
-			}); holdErr != nil {
+			rawHeldBody, hmErr := json.Marshal(control.HeldDraftRequest{
+				WorkroomID:            admitted.WorkroomID,
+				TurnID:                turnID,
+				Body:                  replyBody,
+				ClaimID:               admitted.ClaimID,
+				Generation:            admitted.Generation,
+				ObservedNativeSession: outcome.ObservedSessionID,
+			})
+			if hmErr != nil {
+				return outcome, fmt.Errorf("marshal held draft payload: %w", hmErr)
+			}
+			scrubbedHeldBody, hsErr := rt.scrubStructured(rawHeldBody)
+			if hsErr != nil {
+				return outcome, fmt.Errorf("scrub held draft payload: %w", hsErr)
+			}
+			if holdErr := rt.client.HoldStaleReplyBody(ctx, admitted.RunToken, admitted.RunID, scrubbedHeldBody); holdErr != nil {
 				return outcome, fmt.Errorf("hold stale reply after %v: %w", pubErr, holdErr)
 			}
 			return outcome, writeJSON(stdout, map[string]any{

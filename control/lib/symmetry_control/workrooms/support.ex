@@ -37,7 +37,8 @@ defmodule SymmetryControl.Workrooms.Support do
     :seed_redaction_version,
     :state,
     :last_turn_id,
-    :harness_session_id
+    :harness_session_id,
+    :observed_native_session_id
   ]
 
   @doc false

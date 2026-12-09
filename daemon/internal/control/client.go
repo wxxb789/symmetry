@@ -154,6 +154,7 @@ type StartTurnRequest struct {
 	SeedRoomSeq      *int64       `json:"seed_room_seq,omitempty"`
 	SeedReceipt      *SeedReceipt `json:"seed_receipt,omitempty"`
 	RedactionVersion *int64       `json:"redaction_version,omitempty"`
+	DispatchOnly     bool         `json:"dispatch_only,omitempty"`
 	RuntimeEpoch     int64        `json:"runtime_epoch"`
 	ClaimID          string       `json:"claim_id"`
 	Generation       int64        `json:"generation"`
@@ -189,11 +190,12 @@ type RoomMessageAck struct {
 
 // HeldDraftRequest holds a stale reply for bounded read-only reconciliation (P1-04).
 type HeldDraftRequest struct {
-	WorkroomID string `json:"workroom_id"`
-	TurnID     string `json:"turn_id"`
-	Body       string `json:"body"`
-	ClaimID    string `json:"claim_id"`
-	Generation int64  `json:"generation"`
+	WorkroomID            string `json:"workroom_id"`
+	TurnID                string `json:"turn_id"`
+	Body                  string `json:"body"`
+	ClaimID               string `json:"claim_id"`
+	Generation            int64  `json:"generation"`
+	ObservedNativeSession string `json:"observed_native_session_id,omitempty"`
 }
 
 // SteerAppliedRequest acknowledges turn-bound native steer application (P1-03).
@@ -306,13 +308,17 @@ type SwitchHandoff struct {
 
 // DiffProjectionRequest reports scrubbed live worktree diff stats & patch preview to Control (P2-08/P2-09).
 type DiffProjectionRequest struct {
-	RunID        string `json:"run_id,omitempty"`
-	Branch       string `json:"branch"`
-	Head         string `json:"head"`
-	Dirty        bool   `json:"dirty"`
-	ChangedPaths int    `json:"changed_paths"`
-	DiffStat     string `json:"diff_stat,omitempty"`
-	PatchPreview string `json:"patch_preview,omitempty"`
+	RunID           string `json:"run_id,omitempty"`
+	WorktreeID      string `json:"worktree_id,omitempty"`
+	LocalWorktreeID string `json:"local_worktree_id,omitempty"`
+	LaunchID        string `json:"launch_id,omitempty"`
+	ReceiptID       string `json:"receipt_id,omitempty"`
+	Branch          string `json:"branch"`
+	Head            string `json:"head"`
+	Dirty           bool   `json:"dirty"`
+	ChangedPaths    int    `json:"changed_paths"`
+	DiffStat        string `json:"diff_stat,omitempty"`
+	PatchPreview    string `json:"patch_preview,omitempty"`
 }
 type enrollRequest struct {
 	SchemaVersion string `json:"schema_version"`
@@ -542,6 +548,11 @@ func (c *Client) PublishRoomMessage(ctx context.Context, runToken, runID string,
 	if err != nil {
 		return nil, err
 	}
+	return c.PublishRoomMessageBody(ctx, runToken, runID, body)
+}
+
+// PublishRoomMessageBody submits a pre-scrubbed JSON turn settlement payload to Control (P1-R10-01).
+func (c *Client) PublishRoomMessageBody(ctx context.Context, runToken, runID string, body []byte) (*RoomMessageAck, error) {
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/room-messages"
 	var ack RoomMessageAck
 	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &ack, requestOptions{bearer: runToken}); err != nil {
@@ -556,6 +567,11 @@ func (c *Client) HoldStaleReply(ctx context.Context, runToken, runID string, req
 	if err != nil {
 		return err
 	}
+	return c.HoldStaleReplyBody(ctx, runToken, runID, body)
+}
+
+// HoldStaleReplyBody submits a pre-scrubbed JSON held-draft payload to Control (P1-R10-01).
+func (c *Client) HoldStaleReplyBody(ctx context.Context, runToken, runID string, body []byte) error {
 	path := "/api/v2/runs/" + url.PathEscape(runID) + "/room-held-drafts"
 	return c.doJSON(ctx, http.MethodPost, path, body, "", nil, requestOptions{bearer: runToken})
 }
@@ -632,23 +648,6 @@ func (c *Client) ReserveRelayTransfer(ctx context.Context, instanceToken, transf
 		return nil, err
 	}
 	return &receipt, nil
-}
-
-// RecordSwitchResumed updates `fidelity.resumed` on Control AFTER replacement writer B
-// launches and consumes the native converted session with an observed native_session_id (P2-05).
-func (c *Client) RecordSwitchResumed(ctx context.Context, instanceToken, switchID, runID, nativeSessionID string, resumed bool) error {
-	payload := map[string]any{
-		"run_id":  runID,
-		"resumed": resumed,
-	}
-	if nativeSessionID != "" {
-		payload["native_session_id"] = nativeSessionID
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	return c.SubmitSwitchResumedBody(ctx, instanceToken, switchID, body)
 }
 
 // SubmitSwitchResumedBody submits a pre-scrubbed JSON body to `PUT /api/v2/switches/:switch_id/resumed` (P2-05).

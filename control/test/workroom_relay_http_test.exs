@@ -238,12 +238,31 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
   end
 
   test "P2-09 HTTP: live diff projection PUT and relay transfer grant GET endpoints", ctx do
+    writer = run(ctx.instance, ctx.alice, ctx.room, %{task_id: ctx.task, access_mode: "writer"})
+    claim(ctx.instance, ctx.worktree, writer)
     head = String.duplicate("e", 40)
+
+    # P1-01: Missing or empty run_id on PUT /tasks/:task_id/diff MUST be rejected!
+    unowned_diff_conn =
+      build_conn()
+      |> send_bearer(ctx.instance_token)
+      |> json_put("/api/v2/tasks/#{ctx.task}/diff", %{
+        "branch" => "feat/http-diff",
+        "head" => head,
+        "dirty" => true,
+        "changed_paths" => 1
+      })
+
+    assert unowned_diff_conn.status == 422
 
     diff_conn =
       build_conn()
       |> send_bearer(ctx.instance_token)
       |> json_put("/api/v2/tasks/#{ctx.task}/diff", %{
+        "run_id" => writer.run_id,
+        "worktree_id" => ctx.worktree,
+        "launch_id" => "launch-" <> writer.run_id,
+        "receipt_id" => "rcpt-" <> writer.run_id,
         "branch" => "feat/http-diff",
         "head" => head,
         "dirty" => true,
@@ -255,6 +274,9 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
     assert diff_conn.status == 200
     assert json_body(diff_conn)["diff"]["head"] == head
     assert json_body(diff_conn)["diff"]["diff_stat"] =~ "README.md"
+
+    # Release writer claim before staging relay candidate (staging forbids an active writer claim).
+    Repo.delete_all(from(c in "worktree_claims", where: c.worktree_id == type(^ctx.worktree, :binary_id)))
 
     {inst_b, inst_b_token} = instance(ctx.bob)
     oid = String.duplicate("a", 40)

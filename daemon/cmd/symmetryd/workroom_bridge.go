@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -87,6 +88,7 @@ type supervisedTurnBridge struct {
 	expectedAdapter    string
 	knownAdapter       bool
 	trustedProvider    bool
+	nativeSeedBound    bool
 	seedRoomSeq        int64
 	seedSHA256         string
 	turnReadyCh        chan struct{}
@@ -105,11 +107,18 @@ type supervisedTurnBridge struct {
 	streamCompleted    bool
 	adapterIdentified  bool
 	observedSessionID  string
+	claudeAssistantOut bool
 	mutatingTools      []string
 	approvalConfirmChs map[string]chan error
 	steerConfirmChs    map[string]chan error
 	approvalErrs       []error
 	closed             bool
+}
+
+var validObservedSessionRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+func isValidObservedNativeSessionID(s string) bool {
+	return validObservedSessionRE.MatchString(s)
 }
 
 var knownMutatingTools = map[string]bool{
@@ -123,6 +132,7 @@ func newSupervisedTurnBridge(
 	runID, turnID, workroomID, runToken, expectedAdapter string,
 	knownAdapter bool,
 	trustedProvider bool,
+	nativeSeedBound bool,
 	sink *workroomTimelineSink,
 	rt *daemonRuntime,
 	boundary *egress.Boundary,
@@ -144,6 +154,7 @@ func newSupervisedTurnBridge(
 		expectedAdapter:    strings.TrimSpace(expectedAdapter),
 		knownAdapter:       knownAdapter,
 		trustedProvider:    trustedProvider,
+		nativeSeedBound:    nativeSeedBound,
 		turnReadyCh:        make(chan struct{}),
 		seedConsumedCh:     make(chan struct{}),
 		sink:               sink,
@@ -299,8 +310,13 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 	}
 	switch ev.Kind {
 	case "seed_ack":
+		// P1-03: On the native provider route (`nativeSeedBound == true`), private
+		// `symmetry_event` digest frames MUST NOT satisfy native seed consumption!
+		if b.nativeSeedBound {
+			return true
+		}
 		b.mu.Lock()
-		shaMatch := b.seedSHA256 == "" || strings.EqualFold(strings.TrimSpace(ev.SeedSHA256), b.seedSHA256)
+		shaMatch := b.seedSHA256 != "" && strings.EqualFold(strings.TrimSpace(ev.SeedSHA256), b.seedSHA256)
 		seqMatch := ev.SeedRoomSeq == nil || *ev.SeedRoomSeq == b.seedRoomSeq
 		if evRunID == b.runID && evTurnID == b.turnID && shaMatch && seqMatch {
 			b.markSeedConsumedLocked()
@@ -309,14 +325,16 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 		return true
 
 	case "turn_stream_ready":
-		// P1-11: Private `symmetry_event` `turn_stream_ready` frames MUST NOT masquerade
-		// as provider-native telemetry (`streamStarted` / `adapterIdentified` belong strictly
-		// to the provider-specific native JSON parser!). Only verified `(run_id, turn_id, seed_sha256)`
-		// seed consumption acknowledgement is honored here.
+		// P1-03 & P1-11: Private `symmetry_event` `turn_stream_ready` frames MUST NOT masquerade
+		// as provider-native telemetry (`streamStarted` / `adapterIdentified`) and MUST NOT
+		// satisfy native seed consumption when `nativeSeedBound == true`!
+		if b.nativeSeedBound {
+			return true
+		}
 		b.mu.Lock()
 		identityVerified := evRunID == b.runID && evTurnID == b.turnID
 		if identityVerified && ev.SeedSHA256 != "" &&
-			(b.seedSHA256 == "" || strings.EqualFold(strings.TrimSpace(ev.SeedSHA256), b.seedSHA256)) {
+			(b.seedSHA256 != "" && strings.EqualFold(strings.TrimSpace(ev.SeedSHA256), b.seedSHA256)) {
 			b.markSeedConsumedLocked()
 		}
 		b.mu.Unlock()
@@ -328,32 +346,8 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 		return true
 
 	case "tool_use":
-		// P1-11: NEVER accept `tool_use` without exact verified `(run_id, turn_id)` correlation!
-		if evRunID != b.runID || evTurnID != b.turnID {
-			return true
-		}
-		b.mu.Lock()
-		// Ignore tool_use frames outside the verified provider-native start..end interval!
-		if !b.trustedProvider || !b.knownAdapter || !b.streamStarted || b.streamCompleted {
-			b.mu.Unlock()
-			return true
-		}
-		toolName := strings.TrimSpace(ev.Tool)
-		// P1-11: Classify mutating tools strictly daemon-side from knownMutatingTools!
-		// NEVER allow a child event's `mutating: false` to override a known mutating tool!
-		isMut := knownMutatingTools[strings.ToLower(toolName)]
-		if !isMut && ev.Mutating != nil && *ev.Mutating {
-			isMut = true
-		}
-		if isMut && toolName != "" {
-			if b.rt != nil {
-				if cleaned, err := b.rt.scrubText([]byte(toolName)); err == nil {
-					toolName = strings.TrimSpace(string(cleaned))
-				}
-			}
-			b.mutatingTools = append(b.mutatingTools, toolName)
-		}
-		b.mu.Unlock()
+		// P1-11: Private `symmetry_event` `tool_use` frames NEVER supply or mutate the
+		// authoritative provider tool telemetry list inside a native provider window!
 		return true
 
 	case "approval_request":
@@ -435,7 +429,9 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 		tid, _ := raw["thread_id"].(string)
 		tid = strings.TrimSpace(tid)
 		b.mu.Lock()
-		if b.trustedProvider && b.knownAdapter && tid != "" {
+		// P1-11 & P1-R10-01: Require a strictly validated provider thread_id before
+		// binding the native session and setting adapterIdentified!
+		if b.trustedProvider && b.knownAdapter && isValidObservedNativeSessionID(tid) && b.observedSessionID == "" {
 			b.observedSessionID = tid
 			b.adapterIdentified = true
 		}
@@ -447,15 +443,21 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 			return false
 		}
 		b.mu.Lock()
-		if b.trustedProvider && b.knownAdapter {
+		// P1-03 & P1-11: Require `thread.started` (valid observedSessionID + adapterIdentified)
+		// BEFORE `turn.started` opens the native turn window, AND require exact verified
+		// `seed_sha256` matching the canonical seed bytes (NEVER accepting digest-less start)!
+		if b.trustedProvider && b.knownAdapter && b.adapterIdentified && b.observedSessionID != "" {
+			tid, _ := raw["thread_id"].(string)
+			tid = strings.TrimSpace(tid)
+			if tid != "" && tid != b.observedSessionID {
+				b.mu.Unlock()
+				return true
+			}
 			b.streamStarted = true
-			b.adapterIdentified = true
-			if sha, ok := raw["seed_sha256"].(string); ok && sha != "" {
-				if b.seedSHA256 == "" || strings.EqualFold(strings.TrimSpace(sha), b.seedSHA256) {
+			if sha, ok := raw["seed_sha256"].(string); ok && strings.TrimSpace(sha) != "" {
+				if b.seedSHA256 != "" && strings.EqualFold(strings.TrimSpace(sha), b.seedSHA256) {
 					b.markSeedConsumedLocked()
 				}
-			} else if b.observedSessionID != "" {
-				b.markSeedConsumedLocked()
 			}
 		}
 		b.mu.Unlock()
@@ -468,11 +470,17 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 		sid, _ := raw["session_id"].(string)
 		sid = strings.TrimSpace(sid)
 		b.mu.Lock()
-		if b.trustedProvider && b.knownAdapter && sid != "" {
+		// P1-03 & P1-R10-01: Validate Claude session_id strictly AND require exact
+		// `seed_sha256` proof of canonical seed consumption (never digest-less `system`)!
+		if b.trustedProvider && b.knownAdapter && isValidObservedNativeSessionID(sid) && b.observedSessionID == "" {
 			b.streamStarted = true
 			b.adapterIdentified = true
 			b.observedSessionID = sid
-			b.markSeedConsumedLocked()
+			if sha, ok := raw["seed_sha256"].(string); ok && strings.TrimSpace(sha) != "" {
+				if b.seedSHA256 != "" && strings.EqualFold(strings.TrimSpace(sha), b.seedSHA256) {
+					b.markSeedConsumedLocked()
+				}
+			}
 		}
 		b.mu.Unlock()
 		return true
@@ -508,6 +516,7 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 			return false
 		}
 		replyText := extractProviderAgentMessage(raw)
+		emitText := false
 		b.mu.Lock()
 		if b.trustedProvider && b.knownAdapter && b.streamStarted && !b.streamCompleted {
 			toolName := extractProviderToolName(raw)
@@ -519,9 +528,13 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 				}
 				b.mutatingTools = append(b.mutatingTools, toolName)
 			}
+			if strings.TrimSpace(replyText) != "" {
+				b.claudeAssistantOut = true
+				emitText = true
+			}
 		}
 		b.mu.Unlock()
-		if replyText != "" {
+		if emitText {
 			_, _ = b.scrubWriter.Write([]byte(replyText + "\n"))
 		}
 		return true
@@ -530,14 +543,14 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 		if !isCodex {
 			return false
 		}
+		tid, _ := raw["thread_id"].(string)
+		tid = strings.TrimSpace(tid)
 		b.mu.Lock()
-		if b.trustedProvider && b.knownAdapter && b.streamStarted && b.adapterIdentified {
+		// P1-11: Require explicit non-empty `thread_id` matching the thread opened by
+		// `thread.started` — NEVER accept absent correlation or overwrite `observedSessionID`!
+		if b.trustedProvider && b.knownAdapter && b.streamStarted && b.adapterIdentified &&
+			b.observedSessionID != "" && tid != "" && tid == b.observedSessionID {
 			b.streamCompleted = true
-		}
-		if tid, ok := raw["thread_id"].(string); ok && strings.TrimSpace(tid) != "" {
-			b.observedSessionID = strings.TrimSpace(tid)
-		} else if sid, ok := raw["session_id"].(string); ok && strings.TrimSpace(sid) != "" {
-			b.observedSessionID = strings.TrimSpace(sid)
 		}
 		b.mu.Unlock()
 		return true
@@ -549,16 +562,20 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 		sid, _ := raw["session_id"].(string)
 		sid = strings.TrimSpace(sid)
 		replyText, _ := raw["result"].(string)
+		emitResultText := false
 		b.mu.Lock()
+		// P1-11: Require exact matching `session_id` on Claude `result`, and NEVER append
+		// duplicate terminal `result` text when `assistant` already emitted reply prose
+		// (preventing `NO_REPLY` from doubling into `"NO_REPLY\nNO_REPLY"`!).
 		if b.trustedProvider && b.knownAdapter && b.streamStarted && b.adapterIdentified &&
-			(sid == "" || b.observedSessionID == "" || sid == b.observedSessionID) {
+			b.observedSessionID != "" && sid != "" && sid == b.observedSessionID {
 			b.streamCompleted = true
-			if sid != "" {
-				b.observedSessionID = sid
+			if !b.claudeAssistantOut && strings.TrimSpace(replyText) != "" {
+				emitResultText = true
 			}
 		}
 		b.mu.Unlock()
-		if strings.TrimSpace(replyText) != "" {
+		if emitResultText {
 			_, _ = b.scrubWriter.Write([]byte(replyText + "\n"))
 		}
 		return true
@@ -936,6 +953,9 @@ func (b *supervisedTurnBridge) ObservedNativeSessionID() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.trustedProvider || !b.knownAdapter || !b.adapterIdentified || !b.streamStarted || !b.streamCompleted {
+		return ""
+	}
+	if !isValidObservedNativeSessionID(b.observedSessionID) {
 		return ""
 	}
 	return b.observedSessionID

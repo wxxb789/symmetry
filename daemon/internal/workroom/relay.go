@@ -279,6 +279,11 @@ func (r *Relay) applyAuthoritative(ctx context.Context, payload json.RawMessage,
 		// Ignore stale pull delta from an older redaction epoch.
 		return nil
 	}
+	if isPull && response.RedactionVersion == r.redaction && response.CutSeq < r.cursor {
+		// P1-06: Never let a same-version stale pull delta overwrite `r.active` or
+		// regress cursor after newer live terminal events already advanced it!
+		return nil
+	}
 	if response.RedactionVersion > r.redaction || !isPull {
 		r.redaction = response.RedactionVersion
 	}
