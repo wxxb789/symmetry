@@ -1,0 +1,223 @@
+package worktreeid
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	command := exec.Command("git", args...)
+	command.Dir = dir
+	command.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	output, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, output)
+	}
+	return string(output)
+}
+
+func createRepo(t *testing.T) string {
+	t.Helper()
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-b", "main")
+	runGit(t, repo, "config", "user.email", "worker@example.test")
+	runGit(t, repo, "config", "user.name", "Worker")
+	runGit(t, repo, "config", "commit.gpgsign", "false")
+	writeFile(t, filepath.Join(repo, "README.md"), "initial\n")
+	runGit(t, repo, "add", "README.md")
+	runGit(t, repo, "commit", "-m", "initial")
+	return repo
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("WriteFile(%s) error = %v", path, err)
+	}
+}
+
+func TestResolveAliasesShareOneWorktreeID(t *testing.T) {
+	repo := createRepo(t)
+	root, err := Resolve(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("Resolve(root) error = %v", err)
+	}
+	if root.WorktreeID == "" || root.GitDirFSID == "" || root.ToplevelFSID == "" {
+		t.Fatalf("Resolve(root) = %+v, want complete identity", root)
+	}
+	wantPrefix := "posix:"
+	if runtime.GOOS == "windows" {
+		wantPrefix = "win:"
+	}
+	if !strings.HasPrefix(root.GitDirFSID, wantPrefix) || !strings.HasPrefix(root.ToplevelFSID, wantPrefix) {
+		t.Fatalf("filesystem identities = %q/%q, want %q prefix", root.GitDirFSID, root.ToplevelFSID, wantPrefix)
+	}
+
+	subdirectory := filepath.Join(repo, "nested", "deeper")
+	if err := os.MkdirAll(subdirectory, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	fromSubdir, err := Resolve(context.Background(), subdirectory)
+	if err != nil {
+		t.Fatalf("Resolve(subdir) error = %v", err)
+	}
+	if fromSubdir.WorktreeID != root.WorktreeID {
+		t.Fatalf("subdirectory WorktreeID = %s, root = %s", fromSubdir.WorktreeID, root.WorktreeID)
+	}
+	if fromSubdir.GitDirFSID != root.GitDirFSID || fromSubdir.ToplevelFSID != root.ToplevelFSID {
+		t.Fatalf("subdirectory identities = %+v, root = %+v", fromSubdir, root)
+	}
+
+	alias := createDirectoryAlias(t, repo)
+	if alias != "" {
+		fromAlias, err := Resolve(context.Background(), alias)
+		if err != nil {
+			t.Fatalf("Resolve(alias) error = %v", err)
+		}
+		if fromAlias.WorktreeID != root.WorktreeID {
+			t.Fatalf("alias WorktreeID = %s, root = %s", fromAlias.WorktreeID, root.WorktreeID)
+		}
+	}
+}
+
+func TestResolveLinkedWorktreeIsDistinct(t *testing.T) {
+	repo := createRepo(t)
+	root, err := Resolve(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("Resolve(root) error = %v", err)
+	}
+	linked := filepath.Join(t.TempDir(), "linked")
+	runGit(t, repo, "worktree", "add", "-b", "side", linked)
+	side, err := Resolve(context.Background(), linked)
+	if err != nil {
+		t.Fatalf("Resolve(linked) error = %v", err)
+	}
+	if side.WorktreeID == root.WorktreeID {
+		t.Fatalf("linked WorktreeID = %s, want a distinct identity", side.WorktreeID)
+	}
+	if side.GitDirFSID == root.GitDirFSID {
+		t.Fatalf("linked git dir identity = %s, want a distinct git dir", side.GitDirFSID)
+	}
+	if side.Toplevel == root.Toplevel {
+		t.Fatalf("linked top level = %s, want the linked checkout", side.Toplevel)
+	}
+}
+
+func TestResolveFailsClosed(t *testing.T) {
+	nonRepository := t.TempDir()
+	writeFile(t, filepath.Join(nonRepository, "plain.txt"), "not a repo\n")
+	if _, err := Resolve(context.Background(), nonRepository); !errors.Is(err, ErrNotRepository) {
+		t.Fatalf("Resolve(non-repo) error = %v, want ErrNotRepository", err)
+	}
+	if _, err := Resolve(context.Background(), filepath.Join(nonRepository, "missing")); !errors.Is(err, ErrNotRepository) {
+		t.Fatalf("Resolve(missing) error = %v, want ErrNotRepository", err)
+	}
+	file := filepath.Join(nonRepository, "plain.txt")
+	if _, err := Resolve(context.Background(), file); !errors.Is(err, ErrNotRepository) {
+		t.Fatalf("Resolve(file) error = %v, want ErrNotRepository", err)
+	}
+	if _, err := Resolve(nil, nonRepository); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("Resolve(nil ctx) error = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := Resolve(context.Background(), "  "); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("Resolve(empty) error = %v, want ErrInvalidArgument", err)
+	}
+}
+
+func TestDeriveWorktreeIDBindsBothIdentities(t *testing.T) {
+	sum := sha256.Sum256([]byte("posix:1:2\x00posix:3:4"))
+	want := hex.EncodeToString(sum[:])
+	if got := DeriveWorktreeID("posix:1:2", "posix:3:4"); got != want {
+		t.Fatalf("DeriveWorktreeID() = %s, want %s", got, want)
+	}
+	if DeriveWorktreeID("posix:1:2", "posix:3:4") == DeriveWorktreeID("posix:1:2", "posix:3:5") {
+		t.Fatal("DeriveWorktreeID() collided on different top-level identities")
+	}
+}
+
+func TestReadOnlyGitCommands(t *testing.T) {
+	repo := createRepo(t)
+	writeFile(t, filepath.Join(repo, "README.md"), "changed\n")
+	writeFile(t, filepath.Join(repo, "new.txt"), "new\n")
+
+	status, err := ReadOnlyGitStatus(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("ReadOnlyGitStatus() error = %v", err)
+	}
+	if !strings.Contains(string(status), "README.md") || !strings.Contains(string(status), "new.txt") {
+		t.Fatalf("status = %q, want both changes", status)
+	}
+	diff, err := ReadOnlyGitDiff(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("ReadOnlyGitDiff() error = %v", err)
+	}
+	if !strings.Contains(string(diff), "-initial") || !strings.Contains(string(diff), "+changed") {
+		t.Fatalf("diff = %q, want the working tree change", diff)
+	}
+	if _, err := ReadOnlyGitStatus(nil, repo); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("ReadOnlyGitStatus(nil) error = %v, want ErrInvalidArgument", err)
+	}
+}
+
+func TestReadOnlyGitEnvOverridesOptionalLocks(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"GIT_OPTIONAL_LOCKS=1",
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_OPTIONAL_LOCKS=true",
+		"HOME=/home/test",
+	}
+	environment := readOnlyGitEnv(base)
+	count := 0
+	for _, entry := range environment {
+		if strings.EqualFold(environmentKey(entry), "GIT_OPTIONAL_LOCKS") {
+			count++
+			if entry != "GIT_OPTIONAL_LOCKS=0" {
+				t.Fatalf("entry = %q, want GIT_OPTIONAL_LOCKS=0", entry)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("GIT_OPTIONAL_LOCKS entries = %d, want 1", count)
+	}
+	command := newGitCommand(context.Background(), ".", "status")
+	if command.Dir != "." {
+		t.Fatalf("command.Dir = %q, want .", command.Dir)
+	}
+	found := false
+	for _, entry := range command.Env {
+		if entry == "GIT_OPTIONAL_LOCKS=0" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("newGitCommand env = %v, want GIT_OPTIONAL_LOCKS=0", command.Env)
+	}
+}
+
+func createDirectoryAlias(t *testing.T, target string) string {
+	t.Helper()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(target, alias); err == nil {
+		return alias
+	}
+	if runtime.GOOS == "windows" {
+		command := exec.Command("cmd", "/c", "mklink", "/J", alias, target)
+		if output, err := command.CombinedOutput(); err == nil {
+			return alias
+		} else {
+			t.Logf("directory symlink and junction unsupported: %v %s", err, output)
+		}
+	}
+	t.Log("directory symlink unsupported; alias coverage skipped")
+	return ""
+}
