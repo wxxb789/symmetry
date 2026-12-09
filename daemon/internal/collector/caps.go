@@ -11,29 +11,29 @@ import (
 )
 
 const (
-	MaxContentTextBytes         = 32 << 10
-	MaxStructuredPayloadBytes   = 16 << 10
-	MaxFilesTouched             = 128
-	MaxPathBytes                = 1 << 10
-	MaxFileMetadataBytes        = 16 << 10
-	MaxFilesTouchedTextBytes    = 4 << 10
-	MaxToolNameBytes            = 256
-	MaxEntryIDBytes             = 256
-	MaxModelBytes               = 128
-	MaxHarnessKindBytes         = 64
-	MaxHarnessVersionBytes      = 64
-	MaxNativeSessionIDBytes     = 256
-	MaxRepositorySlugBytes      = 256
-	MaxRunIDBytes               = 128
-	MaxGitBranchBytes           = 256
-	MaxTitleBytes               = 512
-	MaxSwitchIDBytes            = 128
-	MaxSeedEntryDigests         = 512
-	MaxGitProbeOutputBytes      = 64 << 10
-	MaxTurnsPerBatch            = 100
-	MaxBatchDecompressedBytes   = 2 << 20
-	MaxBatchCompressedBytes     = 512 << 10
-	ToolOutputExcerptBytes      = 4 << 10
+	MaxContentTextBytes       = 32 << 10
+	MaxStructuredPayloadBytes = 16 << 10
+	MaxFilesTouched           = 128
+	MaxPathBytes              = 1 << 10
+	MaxFileMetadataBytes      = 16 << 10
+	MaxFilesTouchedTextBytes  = 4 << 10
+	MaxToolNameBytes          = 256
+	MaxEntryIDBytes           = 256
+	MaxModelBytes             = 128
+	MaxHarnessKindBytes       = 64
+	MaxHarnessVersionBytes    = 64
+	MaxNativeSessionIDBytes   = 256
+	MaxRepositorySlugBytes    = 256
+	MaxRunIDBytes             = 128
+	MaxGitBranchBytes         = 256
+	MaxTitleBytes             = 512
+	MaxSwitchIDBytes          = 128
+	MaxSeedEntryDigests       = 512
+	MaxGitProbeOutputBytes    = 64 << 10
+	MaxTurnsPerBatch          = 100
+	MaxBatchDecompressedBytes = 2 << 20
+	MaxBatchCompressedBytes   = 512 << 10
+	ToolOutputExcerptBytes    = 4 << 10
 	// MaxSafeWireInteger is the JSON Schema / JS IEEE-754 safe integer ceiling (2^53 - 1).
 	MaxSafeWireInteger          = 9007199254740991
 	contentTruncationMarker     = "\n[TRUNCATED]\n"
