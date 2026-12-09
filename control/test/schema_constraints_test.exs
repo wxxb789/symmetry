@@ -1,0 +1,310 @@
+defmodule SymmetryControl.SchemaConstraintsTest do
+  use SymmetryControl.DataCase, async: false
+
+  alias SymmetryControl.Repo
+
+  test "normatively long text columns accept values beyond the old 255-character varchar" do
+    login_return = "/portal/workrooms/" <> String.duplicate("a", 1_010)
+    content = String.duplicate("marked text ", 400)
+    path = String.duplicate("control/lib/symmetry_control/", 15) <> "module.ex"
+    body = String.duplicate("memory body ", 400)
+    excerpt = String.duplicate("excerpt ", 45)
+
+    login_id =
+      insert!("auth_login_transactions", %{
+        state_hash: :crypto.strong_rand_bytes(16),
+        nonce_hash: :crypto.strong_rand_bytes(16),
+        browser_binding_hash: :crypto.strong_rand_bytes(16),
+        code_challenge: String.duplicate("c", 43),
+        return_to: login_return,
+        expires_at: in_future()
+      })
+
+    fixtures = archive_fixtures()
+    turn = fixtures.turn
+
+    Repo.query!(
+      "UPDATE collected_turns SET content_text = $1, files_touched = ARRAY[$2]::text[], files_touched_text = $2 WHERE id = $3",
+      [content, path, dump(turn.id)]
+    )
+
+    note_id =
+      insert!("memory_notes", %{project_id: dump(fixtures.project_id), slug: "long-#{unique()}", category: "repo_gotcha"})
+
+    revision_id =
+      insert!("memory_revisions", %{
+        note_id: dump(note_id),
+        project_id: dump(fixtures.project_id),
+        revision: 1,
+        title: "Long memory",
+        summary_line: "Long memory body",
+        body_markdown: body,
+        authored_by_kind: "human"
+      })
+
+    insert_row!("memory_citations", %{
+      revision_id: dump(revision_id),
+      turn_id: dump(turn.id),
+      session_id: dump(turn.session_id),
+      incarnation_seq: turn.incarnation_seq,
+      turn_seq: turn.turn_seq,
+      excerpt: excerpt
+    })
+
+    assert Repo.one(
+             from(l in "auth_login_transactions", where: l.id == type(^uuid(login_id), :binary_id), select: l.return_to)
+           ) ==
+             login_return
+
+    assert %{content_text: ^content, files_touched: [^path]} =
+             Repo.one(
+               from(t in "collected_turns",
+                 where: t.id == type(^uuid(turn.id), :binary_id),
+                 select: %{content_text: t.content_text, files_touched: t.files_touched}
+               )
+             )
+
+    assert Repo.one(
+             from(r in "memory_revisions", where: r.id == type(^uuid(revision_id), :binary_id), select: r.body_markdown)
+           ) ==
+             body
+
+    assert Repo.one(
+             from(c in "memory_citations", where: c.turn_id == type(^uuid(turn.id), :binary_id), select: c.excerpt)
+           ) ==
+             excerpt
+  end
+
+  test "room event ids are unique across workrooms" do
+    fixtures = archive_fixtures()
+    other_workroom = insert!("workrooms", %{project_id: dump(fixtures.project_id)})
+    event_id = Ecto.UUID.generate()
+
+    insert!("room_events", event_attrs(fixtures.workroom_id, 1, event_id))
+
+    assert_constraint_violation(fn ->
+      insert!("room_events", event_attrs(other_workroom, 1, event_id))
+    end)
+  end
+
+  test "a worktree claim cannot pair instance B with a worktree owned by instance A" do
+    fixtures = archive_fixtures()
+    other_instance = insert_instance()
+
+    assert_constraint_violation(fn ->
+      insert_row!("worktree_claims", %{
+        instance_id: dump(other_instance),
+        worktree_id: dump(fixtures.worktree_id)
+      })
+    end)
+  end
+
+  test "a citation cannot pair one turn id with another turn's coordinates" do
+    fixtures = archive_fixtures()
+    second = insert_turn(fixtures.session_id, 2)
+
+    note_id =
+      insert!("memory_notes", %{project_id: dump(fixtures.project_id), slug: "cite-#{unique()}", category: "repo_gotcha"})
+
+    revision_id =
+      insert!("memory_revisions", %{
+        note_id: dump(note_id),
+        project_id: dump(fixtures.project_id),
+        revision: 1,
+        title: "Citation",
+        summary_line: "Citation",
+        body_markdown: "body",
+        authored_by_kind: "human"
+      })
+
+    assert_constraint_violation(fn ->
+      insert_row!("memory_citations", %{
+        revision_id: dump(revision_id),
+        turn_id: dump(fixtures.turn.id),
+        session_id: dump(fixtures.session_id),
+        incarnation_seq: 1,
+        turn_seq: second.turn_seq,
+        excerpt: "mismatched coordinates"
+      })
+    end)
+  end
+
+  test "room event archive links bind turn id to its exact coordinates" do
+    fixtures = archive_fixtures()
+    second = insert_turn(fixtures.session_id, 2)
+
+    assert_constraint_violation(fn ->
+      insert!(
+        "room_events",
+        Map.merge(event_attrs(fixtures.workroom_id, 2, Ecto.UUID.generate()), %{
+          archive_turn_id: dump(fixtures.turn.id),
+          archive_session_id: dump(fixtures.session_id),
+          archive_incarnation_seq: 1,
+          archive_turn_seq: second.turn_seq
+        })
+      )
+    end)
+  end
+
+  test "room event source runs are checked" do
+    fixtures = archive_fixtures()
+
+    assert_constraint_violation(fn ->
+      insert!(
+        "room_events",
+        Map.put(event_attrs(fixtures.workroom_id, 3, Ecto.UUID.generate()), :source_run_id, dump(Ecto.UUID.generate()))
+      )
+    end)
+  end
+
+  test "execution request disposition and access mode are finite enums" do
+    fixtures = archive_fixtures()
+
+    assert_constraint_violation(fn ->
+      insert!("execution_requests", request_attrs(fixtures.workroom_id, %{disposition: "bogus"}))
+    end)
+
+    assert_constraint_violation(fn ->
+      insert!("execution_requests", request_attrs(fixtures.workroom_id, %{access_mode: "rw"}))
+    end)
+  end
+
+  defp archive_fixtures do
+    project_id = insert!("projects", %{team_id: dump(team_id()), name: "Project", slug: "project-#{unique()}"})
+    workroom_id = insert!("workrooms", %{project_id: dump(project_id)})
+    instance = insert_instance()
+    user_id = insert_user()
+
+    worktree_id =
+      insert!("worktrees", %{
+        instance_id: dump(instance),
+        git_dir_fs_id: "git:#{unique()}",
+        toplevel_fs_id: "top:#{unique()}",
+        git_common_dir_fs_id: "common:#{unique()}"
+      })
+
+    session_id =
+      insert!("collected_sessions", %{
+        instance_id: dump(instance),
+        user_id: dump(user_id),
+        origin_kind: "human",
+        project_id: dump(project_id),
+        harness_kind: "codex",
+        native_session_id: "native-#{unique()}",
+        origin: "local_adhoc",
+        started_at: in_future(),
+        last_activity_at: in_future()
+      })
+
+    turn = insert_turn(session_id, 1)
+
+    %{
+      project_id: project_id,
+      workroom_id: workroom_id,
+      instance_id: instance,
+      worktree_id: worktree_id,
+      session_id: session_id,
+      turn: turn
+    }
+  end
+
+  defp insert_turn(session_id, turn_seq) do
+    id =
+      insert!("collected_turns", %{
+        session_id: dump(session_id),
+        incarnation_seq: 1,
+        turn_seq: turn_seq,
+        role: "assistant",
+        content_text: "turn #{turn_seq}",
+        content_sha256: :crypto.hash(:sha256, "turn #{turn_seq}"),
+        occurred_at: in_future()
+      })
+
+    %{id: id, session_id: session_id, incarnation_seq: 1, turn_seq: turn_seq}
+  end
+
+  defp event_attrs(workroom_id, seq, event_id) do
+    %{
+      workroom_id: dump(workroom_id),
+      seq: seq,
+      id: dump(event_id),
+      kind: "message",
+      author_kind: "agent",
+      occurred_at: in_future()
+    }
+  end
+
+  defp request_attrs(workroom_id, overrides) do
+    Map.merge(
+      %{
+        workroom_id: dump(workroom_id),
+        kind: "chat_turn",
+        disposition: "wake",
+        access_mode: "writer",
+        cause_event_seq: unique(),
+        epoch_id: 0
+      },
+      overrides
+    )
+  end
+
+  defp insert_instance do
+    insert!("instances", %{
+      owner_user_id: dump(insert_user()),
+      instance_kind: "member",
+      hostname: "host-#{unique()}",
+      os: "windows",
+      arch: "amd64",
+      machine_fingerprint: "machine:#{unique()}",
+      token_sha256: :crypto.strong_rand_bytes(32),
+      token_expires_at: in_future()
+    })
+  end
+
+  defp insert_user do
+    insert!("users", %{
+      team_id: dump(team_id()),
+      entra_tid: "11111111-2222-3333-4444-555555555555",
+      entra_oid: Ecto.UUID.generate(),
+      email: "user-#{unique()}@example.com"
+    })
+  end
+
+  defp team_id do
+    case Repo.one(from(t in "teams", select: t.id, limit: 1)) do
+      nil ->
+        insert!("teams", %{
+          slug: "team-#{unique()}",
+          name: "Team",
+          allowed_tenant_ids: ["11111111-2222-3333-4444-555555555555"]
+        })
+
+      id ->
+        id
+    end
+  end
+
+  defp insert!(table, attrs) do
+    [row] = table |> Repo.insert_all([attrs], returning: [:id]) |> elem(1)
+    row.id
+  end
+
+  defp insert_row!(table, attrs) do
+    {1, _rows} = Repo.insert_all(table, [attrs])
+    :ok
+  end
+
+  defp assert_constraint_violation(fun) do
+    assert_raise Postgrex.Error, fn -> Repo.transaction(fun) end
+  end
+
+  defp dump(id) when is_binary(id) and byte_size(id) == 16, do: id
+  defp dump(id) when is_binary(id), do: Ecto.UUID.dump!(id)
+
+  defp uuid(id) when is_binary(id) and byte_size(id) == 16, do: Ecto.UUID.load!(id)
+  defp uuid(id), do: id
+
+  defp unique, do: System.unique_integer([:positive])
+
+  defp in_future, do: DateTime.shift(DateTime.utc_now(), hour: 1)
+end

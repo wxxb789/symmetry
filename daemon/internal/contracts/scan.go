@@ -4,6 +4,8 @@ package contracts
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"strconv"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -25,15 +27,22 @@ const (
 	codeDuplicate   = "duplicate_key"
 	codeUnsafeInt   = "unsafe_integer"
 	codeTrailing    = "trailing_data"
+	codeTooLarge    = "payload_too_large"
 )
 
 const maxDepth = 256
 
+const maxInputBytes = 1 << 20
+
 const maxSafeInteger = "9007199254740991"
 
-// ScanWireJSON rejects invalid UTF-8, duplicate object members at any depth,
-// bare integers outside the IEEE-754 safe range, and trailing bytes.
+// ScanWireJSON rejects documents above the shared byte cap, invalid UTF-8, duplicate
+// object members at any depth, bare integers outside the IEEE-754 safe range, numbers
+// outside the finite double range, and trailing bytes.
 func ScanWireJSON(data []byte) *Failure {
+	if len(data) > maxInputBytes {
+		return &Failure{Code: codeTooLarge, Message: "payload exceeds the 1 MiB wire cap"}
+	}
 	if !utf8.Valid(data) {
 		return &Failure{Code: codeInvalidUTF8, Message: "payload is not valid UTF-8"}
 	}
@@ -333,8 +342,16 @@ func (s *scanner) number() *Failure {
 		}
 	}
 
-	if integerOnly && unsafeIntegerLexeme(string(s.data[start:s.index])) {
-		return s.fail(codeUnsafeInt, "integer exceeds the JSON safe-integer range")
+	lexeme := string(s.data[start:s.index])
+	if integerOnly {
+		if unsafeIntegerLexeme(lexeme) {
+			return s.fail(codeUnsafeInt, "integer exceeds the JSON safe-integer range")
+		}
+		return nil
+	}
+	parsed, _ := strconv.ParseFloat(lexeme, 64)
+	if math.IsInf(parsed, 0) || math.IsNaN(parsed) {
+		return s.fail(codeInvalidJSON, "number exceeds the finite double range")
 	}
 	return nil
 }

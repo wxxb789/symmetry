@@ -20,6 +20,11 @@ Database work runs against PostgreSQL 18: `mix ecto.reset` must apply the v2 bas
 including the `collected_turns.search_tsv` `GENERATED ALWAYS AS (...) STORED` column and both
 partial GIN indexes, without an immutability error.
 
+The 1,000-line ceiling applies to hand-authored maintained source (`control/`, `daemon/`,
+`contracts/`, `frontend/`, `scripts/`, Compose and CI files). Lockfiles, generated schema copies,
+vendored data, and historical `docs/evidence/`, `docs/goals/archive/` and `docs/design/v1-archive/`
+records are outside the cap; the maintained code they describe remains inside it.
+
 ## Mandatory Invariants
 
 - `/api/v1/*` answers `410 protocol_retired`; v2 clients use `/api/v2/*` and the sockets on `/socket`.

@@ -10,6 +10,7 @@ defmodule SymmetryControl.Accounts do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Accounts.EnrollmentReceipt
   alias SymmetryControl.Accounts.EntraVerifier
   alias SymmetryControl.Accounts.Instance
   alias SymmetryControl.Accounts.LoginTransaction
@@ -23,6 +24,7 @@ defmodule SymmetryControl.Accounts do
 
   @instance_token_days 90
   @recall_token_max_seconds 43_200
+  @ws_grant_prefix "sym_ws_"
   @run_columns [
     :id,
     :instance_id,
@@ -219,66 +221,173 @@ defmodule SymmetryControl.Accounts do
     |> Repo.update!()
   end
 
+  @doc """
+  Redeems one delegated enrollment proof exactly once.
+
+  The proof digest, instance row, and issued credential are consumed in one transaction.
+  Repeating the same proof returns the original instance credential, a different proof
+  rotates the credential of the same `(owner, fingerprint)` instance, and a revoked
+  instance can only be recovered through `re_enroll_instance/3`.
+  """
   @spec enroll_instance(String.t(), map()) ::
-          {:ok, %{user: User.t(), instance: Instance.t(), token: String.t()}} | {:error, term()}
-  def enroll_instance(access_token, attrs) do
+          {:ok, %{user: User.t(), instance: Instance.t(), token: String.t(), outcome: :issued | :replayed}}
+          | {:error, term()}
+  def enroll_instance(access_token, attrs), do: consume_enrollment(access_token, attrs, nil)
+
+  @spec re_enroll_instance(String.t(), String.t(), map()) ::
+          {:ok, %{user: User.t(), instance: Instance.t(), token: String.t(), outcome: :issued}}
+          | {:error, term()}
+  def re_enroll_instance(instance_id, access_token, attrs) do
+    consume_enrollment(access_token, attrs, instance_id)
+  end
+
+  defp consume_enrollment(access_token, attrs, re_enroll_instance_id) do
     case EntraVerifier.verify_enrollment_token(access_token) do
       {:ok, claims} ->
-        Repo.transaction(fn ->
-          user = upsert_user!(claims)
-          raw_token = Token.random("sym_inst_", 32)
-
-          credential = %{
-            token_sha256: Token.hash(raw_token),
-            token_expires_at: in_seconds(@instance_token_days * 86_400),
-            group_verified_at: now()
-          }
-
-          instance = upsert_instance!(user, attrs, credential)
-          %{user: user, instance: instance, token: raw_token}
-        end)
+        Repo.transaction(fn -> redeem_enrollment!(access_token, claims, attrs, re_enroll_instance_id) end)
 
       {:error, reason} ->
         {:error, {:entra, reason}}
     end
   end
 
-  defp upsert_instance!(user, attrs, credential) do
-    fingerprint = attrs.machine_fingerprint
+  defp redeem_enrollment!(access_token, claims, attrs, re_enroll_instance_id) do
+    proof_sha256 = Token.hash(access_token)
+    user = upsert_user!(claims)
 
-    case Repo.one(from i in Instance, where: i.owner_user_id == ^user.id and i.machine_fingerprint == ^fingerprint) do
+    case Repo.one(from r in EnrollmentReceipt, where: r.proof_sha256 == ^proof_sha256, lock: "FOR UPDATE") do
+      %EnrollmentReceipt{} = receipt ->
+        replay_enrollment!(receipt, user, re_enroll_instance_id)
+
       nil ->
-        %Instance{}
-        |> Instance.changeset(%{
-          owner_user_id: user.id,
-          instance_kind: attrs.instance_kind,
-          hostname: attrs.hostname,
-          os: attrs.os,
-          arch: attrs.arch,
-          machine_fingerprint: fingerprint,
-          token_sha256: credential.token_sha256,
-          token_expires_at: credential.token_expires_at,
-          group_verified_at: credential.group_verified_at,
-          status: "active"
-        })
-        |> Repo.insert!()
+        Repo.delete_all(from r in EnrollmentReceipt, where: r.proof_expires_at < ^now())
+        enforce_enrollment_rate_limit!(user)
+        {instance, raw_token} = upsert_instance!(user, attrs, re_enroll_instance_id)
+        record_enrollment_receipt!(user, instance, proof_sha256, raw_token, claims)
+        %{user: user, instance: instance, token: raw_token, outcome: :issued}
+    end
+  end
+
+  defp replay_enrollment!(receipt, user, re_enroll_instance_id) do
+    cond do
+      receipt.enrolling_user_id != user.id ->
+        Repo.rollback(:enrollment_proof_reused)
+
+      re_enroll_instance_id != nil and receipt.instance_id != re_enroll_instance_id ->
+        Repo.rollback(:instance_identity_mismatch)
+
+      true ->
+        instance = Repo.get!(Instance, receipt.instance_id)
+
+        if is_nil(instance.revoked_at) do
+          %{user: user, instance: instance, token: receipt.issued_token_ciphertext, outcome: :replayed}
+        else
+          Repo.rollback(:instance_revoked)
+        end
+    end
+  end
+
+  defp enforce_enrollment_rate_limit!(user) do
+    window_start = DateTime.shift(now(), hour: -1)
+
+    attempts =
+      Repo.aggregate(
+        from(r in EnrollmentReceipt,
+          where: r.enrolling_user_id == ^user.id and r.inserted_at > ^window_start
+        ),
+        :count
+      )
+
+    if attempts >= Settings.enrollment_rate_limit_per_hour(), do: Repo.rollback(:enrollment_rate_limited)
+  end
+
+  defp record_enrollment_receipt!(user, instance, proof_sha256, raw_token, claims) do
+    %EnrollmentReceipt{}
+    |> EnrollmentReceipt.changeset(%{
+      proof_sha256: proof_sha256,
+      enrolling_user_id: user.id,
+      instance_id: instance.id,
+      issued_token_ciphertext: raw_token,
+      proof_expires_at: DateTime.from_unix!(claims["exp"])
+    })
+    |> Repo.insert!()
+  end
+
+  defp upsert_instance!(user, attrs, re_enroll_instance_id) do
+    fingerprint = attrs.machine_fingerprint
+    raw_token = Token.random("sym_inst_", 32)
+
+    credential = %{
+      token_sha256: Token.hash(raw_token),
+      token_expires_at: in_seconds(@instance_token_days * 86_400),
+      group_verified_at: now()
+    }
+
+    case Repo.one(
+           from i in Instance,
+             where: i.owner_user_id == ^user.id and i.machine_fingerprint == ^fingerprint,
+             lock: "FOR UPDATE"
+         ) do
+      nil ->
+        if re_enroll_instance_id != nil, do: Repo.rollback(:instance_not_found)
+
+        instance =
+          %Instance{}
+          |> Instance.changeset(%{
+            owner_user_id: user.id,
+            instance_kind: attrs.instance_kind,
+            hostname: attrs.hostname,
+            os: attrs.os,
+            arch: attrs.arch,
+            machine_fingerprint: fingerprint,
+            token_sha256: credential.token_sha256,
+            token_expires_at: credential.token_expires_at,
+            group_verified_at: credential.group_verified_at,
+            status: "active"
+          })
+          |> Repo.insert!()
+
+        {instance, raw_token}
 
       %Instance{} = instance ->
-        instance
-        |> Ecto.Changeset.change(
-          Map.merge(
-            %{
-              instance_kind: attrs.instance_kind,
-              hostname: attrs.hostname,
-              os: attrs.os,
-              arch: attrs.arch,
-              revoked_at: nil,
-              status: "active"
-            },
-            credential
+        existing = authorize_instance_transition!(instance, attrs, re_enroll_instance_id)
+
+        updated =
+          existing
+          |> Ecto.Changeset.change(
+            Map.merge(
+              %{
+                hostname: attrs.hostname,
+                os: attrs.os,
+                arch: attrs.arch,
+                revoked_at: nil,
+                status: "active"
+              },
+              credential
+            )
           )
-        )
-        |> Repo.update!()
+          |> Repo.update!()
+
+        {updated, raw_token}
+    end
+  end
+
+  defp authorize_instance_transition!(instance, attrs, re_enroll_instance_id) do
+    cond do
+      re_enroll_instance_id != nil and instance.id != re_enroll_instance_id ->
+        Repo.rollback(:instance_identity_mismatch)
+
+      re_enroll_instance_id != nil and is_nil(instance.revoked_at) ->
+        Repo.rollback(:instance_not_revoked)
+
+      instance.instance_kind != attrs.instance_kind ->
+        Repo.rollback(:instance_kind_conflict)
+
+      re_enroll_instance_id == nil and not is_nil(instance.revoked_at) ->
+        Repo.rollback(:instance_revoked)
+
+      true ->
+        instance
     end
   end
 
@@ -357,7 +466,8 @@ defmodule SymmetryControl.Accounts do
   defp check_recall_parent(%RecallToken{parent_instance_id: instance_id}) when not is_nil(instance_id) do
     case Repo.get(Instance, instance_id) do
       nil -> {:error, :parent_revoked}
-      instance -> check_instance(instance)
+      %Instance{instance_kind: "member"} = instance -> check_instance(instance)
+      %Instance{} -> {:error, :credential_invalid}
     end
   end
 
@@ -375,6 +485,7 @@ defmodule SymmetryControl.Accounts do
     with %{} = run <- run_row(run_id),
          %{} = lease <- lease_row(run_id),
          :ok <- compare_lease_token(lease.lease_token_sha256, raw_token),
+         :ok <- check_live_fence(run, lease),
          %Instance{} = instance <- Repo.get(Instance, run.instance_id),
          :ok <- check_instance(instance),
          %User{} = user <- Repo.get(User, instance.owner_user_id),
@@ -398,6 +509,20 @@ defmodule SymmetryControl.Accounts do
     end
   end
 
+  defp check_live_fence(run, lease) do
+    if lease.claim_id == run.claim_id, do: :ok, else: {:error, :ownership_lost}
+  end
+
+  @doc "Reports whether a run-token credential still carries an unexpired lease."
+  def live_run_credential?(%Credential{
+        kind: :run_token,
+        record: %{run: run, lease: %{expires_at: expires_at, claim_id: claim_id}}
+      }) do
+    run.current_generation == run.generation and claim_id == run.claim_id and DateTime.before?(now(), expires_at)
+  end
+
+  def live_run_credential?(_credential), do: true
+
   defp compare_lease_token(stored, raw_token) do
     if Token.secure_compare(stored, Token.hash(raw_token)), do: :ok, else: {:error, :credential_invalid}
   end
@@ -407,8 +532,11 @@ defmodule SymmetryControl.Accounts do
     case Ecto.UUID.cast(run_id) do
       {:ok, uuid} ->
         from(r in "runs",
+          join: e in "execution_requests",
+          on: e.id == r.execution_request_id,
           where: r.id == type(^uuid, :binary_id),
-          select: map(r, ^@run_columns)
+          select: map(r, ^@run_columns),
+          select_merge: %{current_generation: e.current_generation}
         )
         |> Repo.one()
         |> normalize_run()
@@ -455,7 +583,15 @@ defmodule SymmetryControl.Accounts do
 
   @spec create_recall_token(Credential.t(), pos_integer()) ::
           {:ok, %{token: RecallToken.t(), raw_token: String.t()}} | {:error, atom()}
-  def create_recall_token(%Credential{kind: :instance_token, instance_id: instance_id, user_id: user_id}, ttl_seconds)
+  def create_recall_token(
+        %Credential{
+          kind: :instance_token,
+          record: %Instance{instance_kind: "member"},
+          instance_id: instance_id,
+          user_id: user_id
+        },
+        ttl_seconds
+      )
       when not is_nil(instance_id) do
     raw_token = Token.random("sym_recall_", 32)
     ttl = min(ttl_seconds, @recall_token_max_seconds)
@@ -476,6 +612,51 @@ defmodule SymmetryControl.Accounts do
 
   def create_recall_token(_credential, _ttl_seconds), do: {:error, :unauthorized}
 
+  @doc """
+  Mints the short-lived WebSocket grant the browser presents after its `HttpOnly` session.
+
+  The grant is an HMAC over `(session_id, expiry)` with the endpoint secret; it carries no
+  separate authority and dies with the session.
+  """
+  @spec create_ws_grant(Credential.t()) ::
+          {:ok, %{token: String.t(), expires_at: DateTime.t()}} | {:error, :unauthorized}
+  def create_ws_grant(%Credential{kind: :user_session, id: session_id}) do
+    expires_at = DateTime.shift(now(), second: Settings.ws_grant_seconds())
+    payload = Base.url_encode64("#{session_id}.#{DateTime.to_unix(expires_at)}", padding: false)
+    {:ok, %{token: @ws_grant_prefix <> payload <> "." <> ws_grant_signature(payload), expires_at: expires_at}}
+  end
+
+  def create_ws_grant(_credential), do: {:error, :unauthorized}
+
+  @spec authenticate_ws_grant(String.t() | nil) :: {:ok, Credential.t()} | {:error, atom()}
+  def authenticate_ws_grant(nil), do: {:error, :missing_credential}
+
+  def authenticate_ws_grant(@ws_grant_prefix <> rest = _token) do
+    with [payload, signature] <- String.split(rest, ".", parts: 2),
+         true <- Token.secure_compare(signature, ws_grant_signature(payload)),
+         {:ok, decoded} <- Base.url_decode64(payload, padding: false),
+         [session_id, expires_at] <- String.split(decoded, ".", parts: 2),
+         {expires_at, ""} <- Integer.parse(expires_at),
+         true <- System.system_time(:second) < expires_at,
+         %UserSession{} = session <- Repo.get(UserSession, session_id),
+         :ok <- check_session(session),
+         %User{} = user <- Repo.get(User, session.user_id),
+         :ok <- check_user(user) do
+      {:ok, Credential.session(session, user, nil)}
+    else
+      {:error, reason} -> {:error, reason}
+      _other -> {:error, :credential_invalid}
+    end
+  end
+
+  def authenticate_ws_grant(_token), do: {:error, :credential_invalid}
+
+  defp ws_grant_signature(payload) do
+    :hmac
+    |> :crypto.mac(:sha256, Settings.secret_key_base(), "ws-grant:" <> payload)
+    |> Base.url_encode64(padding: false)
+  end
+
   @spec revoke_instance(String.t(), String.t()) :: :ok | {:error, :not_found}
   def revoke_instance(instance_id, user_id) do
     case Ecto.UUID.cast(instance_id) do
@@ -488,7 +669,12 @@ defmodule SymmetryControl.Accounts do
             set: [revoked_at: now(), updated_at: now()]
           )
 
-        if count == 1, do: :ok, else: {:error, :not_found}
+        if count == 1 do
+          disconnect_socket(:instance_token, instance_id)
+          :ok
+        else
+          {:error, :not_found}
+        end
 
       :error ->
         {:error, :not_found}
@@ -507,12 +693,22 @@ defmodule SymmetryControl.Accounts do
             set: [revoked_at: now()]
           )
 
-        if count == 1, do: :ok, else: {:error, :not_found}
+        if count == 1 do
+          disconnect_socket(:user_session, session_id)
+          :ok
+        else
+          {:error, :not_found}
+        end
 
       :error ->
         {:error, :not_found}
     end
   end
+
+  @doc "The Phoenix socket topic for one credential, shared by sockets and revocation."
+  def socket_topic(kind, id), do: "user_socket:#{kind}:#{id}"
+
+  defp disconnect_socket(kind, id), do: SymmetryControlWeb.Endpoint.broadcast(socket_topic(kind, id), "disconnect", %{})
 
   @spec group_revalidation_required?(Credential.t()) :: boolean()
   def group_revalidation_required?(%Credential{group_verified_at: nil}) do

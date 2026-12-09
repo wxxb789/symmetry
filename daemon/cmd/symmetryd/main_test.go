@@ -58,3 +58,23 @@ func TestUnknownSubcommandFails(t *testing.T) {
 		t.Fatal("expected unknown subcommand error")
 	}
 }
+
+func TestRecoverReportsNotEnrolled(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.db")
+
+	var stdout, stderr bytes.Buffer
+	err := run([]string{"recover", "--state", statePath, "--control", "http://127.0.0.1:4000"}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "not enrolled") {
+		t.Fatalf("expected a not-enrolled error, got %v", err)
+	}
+}
+
+func TestUsageMentionsRecover(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"help"}, &stdout, &stderr); err != nil {
+		t.Fatalf("help: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "symmetryd recover") {
+		t.Fatalf("usage must document recovery: %q", stdout.String())
+	}
+}

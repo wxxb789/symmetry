@@ -3,13 +3,15 @@ export type WireFailureCode =
   | "invalid_json"
   | "duplicate_key"
   | "unsafe_integer"
-  | "trailing_data";
+  | "trailing_data"
+  | "payload_too_large";
 
 export type WireScanResult =
   | { ok: true }
   | { ok: false; code: WireFailureCode; message: string; offset: number };
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const maxInputBytes = 1_048_576;
 const maxDepth = 256;
 const maxSafeIntegerDigits = "9007199254740991";
 const simpleEscapes: Record<string, string> = {
@@ -196,6 +198,7 @@ class JsonScanner {
         continue;
       }
       if (escape !== "u") this.fail("invalid_json", "invalid JSON escape");
+      this.index += 1;
       const unit = this.readHexUnit();
       if (unit >= 0xd800 && unit <= 0xdbff) {
         if (this.text[this.index] !== "\\" || this.text[this.index + 1] !== "u") {
@@ -236,6 +239,9 @@ class JsonScanner {
     if (integerPattern.test(lexeme) && isUnsafeIntegerLexeme(lexeme)) {
       this.fail("unsafe_integer", "integer exceeds the JSON safe-integer range");
     }
+    if (!integerPattern.test(lexeme) && !Number.isFinite(Number(lexeme))) {
+      this.fail("invalid_json", "number exceeds the finite double range");
+    }
   }
 }
 
@@ -266,13 +272,22 @@ const invalidUtf8Failure: Extract<WireScanResult, { ok: false }> = {
   offset: 0,
 };
 
+const tooLargeFailure: Extract<WireScanResult, { ok: false }> = {
+  ok: false,
+  code: "payload_too_large",
+  message: "payload exceeds the 1 MiB wire cap",
+  offset: 0,
+};
+
 export const scanWireJson = (bytes: Uint8Array): WireScanResult => {
+  if (bytes.length > maxInputBytes) return tooLargeFailure;
   const text = decodeUtf8(bytes);
   if (text === null) return invalidUtf8Failure;
   return scanDecodedText(text);
 };
 
 export const parseWireJson = (bytes: Uint8Array): { ok: true; value: unknown } | Extract<WireScanResult, { ok: false }> => {
+  if (bytes.length > maxInputBytes) return tooLargeFailure;
   const text = decodeUtf8(bytes);
   if (text === null) return invalidUtf8Failure;
   const scan = scanDecodedText(text);

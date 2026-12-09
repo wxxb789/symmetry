@@ -33,6 +33,15 @@ defmodule SymmetryControl.ContractsTest do
     assert {:error, {:trailing_data, _}} = RawJson.scan(~s({"a":1}{"b":2}))
   end
 
+  test "raw scanner bounds numbers, escapes, nesting, and input size" do
+    assert :ok = RawJson.scan(~s({"max":1.7976931348623157e308,"underflow":1e-400}))
+    assert {:error, {:invalid_json, _}} = RawJson.scan(~s({"n":1e400}))
+    assert {:error, {:invalid_json, _}} = RawJson.scan(~s({"n":-1e309}))
+    assert {:error, {:invalid_json, _}} = RawJson.scan(~s({"a":") <> "\\u€" <> ~s("}))
+    assert {:error, {:invalid_json, _}} = RawJson.scan(String.duplicate("[", 300) <> String.duplicate("]", 300))
+    assert {:error, {:payload_too_large, _}} = RawJson.scan(String.duplicate(" ", 1_048_577))
+  end
+
   test "shared fixture corpus agrees across the Elixir boundary" do
     assert :ok = Contracts.verify_corpus(Settings.contracts_dir())
   end

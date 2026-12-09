@@ -54,6 +54,12 @@ jobs:
         working-directory: control
         run: mix compile --warnings-as-errors
 
+      - name: fresh PostgreSQL 18 baseline
+        working-directory: control
+        env:
+          MIX_ENV: test
+        run: mix ecto.reset --quiet
+
       - name: test
         working-directory: control
         env:
@@ -73,6 +79,22 @@ jobs:
           mix compile --warnings-as-errors
           mix run --no-start ../scripts/ci/assert-prod-auth-surface.exs
 
+      - name: production runtime guards
+        working-directory: control
+        env:
+          MIX_ENV: prod
+          SECRET_KEY_BASE: ci-only-secret-key-base-0123456789abcdef
+          SYMMETRY_PUBLIC_ORIGIN: https://symmetry.example.test
+          ENTRA_TENANT_ID: 11111111-2222-3333-4444-555555555555
+          ENTRA_CLIENT_ID: 11111111-2222-3333-4444-555555555555
+          SYMMETRY_CLOAK_PRIMARY_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+        run: |
+          if SYMMETRY_DEV_AUTH_BYPASS=0 mix run --no-start -e ''; then
+            echo "a production release must reject any SYMMETRY_DEV_AUTH_BYPASS presence"
+            exit 1
+          fi
+          ENTRA_REQUIRED_GROUP_ID= mix run --no-start -e ''
+
   daemon:
     name: daemon (Go)
     runs-on: ubuntu-latest
@@ -90,7 +112,22 @@ jobs:
 
       - name: test
         working-directory: daemon
-        run: go test -race ./...
+        run: go test -race -count=1 ./...
+
+  daemon-windows:
+    name: daemon process tree (Windows Job Object)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+
+      - name: process tree witness
+        working-directory: daemon
+        run: go test -race -count=1 ./internal/proc
 
   contracts:
     name: contracts (Draft 7 parity)

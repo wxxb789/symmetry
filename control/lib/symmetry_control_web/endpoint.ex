@@ -3,7 +3,7 @@ defmodule SymmetryControlWeb.Endpoint do
 
   socket "/socket", SymmetryControlWeb.UserSocket,
     auth_token: true,
-    websocket: [connect_info: [:auth_token, :x_headers]],
+    websocket: [connect_info: [:auth_token]],
     longpoll: false
 
   plug Plug.Static,
@@ -24,15 +24,10 @@ defmodule SymmetryControlWeb.Endpoint do
 
   plug Plug.RequestId
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
-
-  plug Plug.Parsers,
-    parsers: [:json],
-    pass: ["*/*"],
-    json_decoder: Jason,
-    body_reader: {SymmetryControlWeb.RawBodyReader, :read_body, []}
-
+  plug SymmetryControlWeb.Ingress
   plug Plug.MethodOverride
   plug Plug.Head
   plug :fetch_cookies
+  plug :fetch_query_params
   plug SymmetryControlWeb.Router
 end

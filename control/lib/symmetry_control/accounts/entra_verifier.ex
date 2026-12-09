@@ -20,6 +20,7 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
           | :token_invalid
           | :token_expired
           | :token_not_yet_valid
+          | :jwks_stale
           | :unsupported_token_version
           | :tenant_not_allowed
           | :issuer_mismatch
@@ -56,13 +57,24 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
   end
 
   defp signature(token) do
-    case Joken.verify(token, nil, [{JokenJwks, strategy: EntraJwks}]) do
-      {:ok, claims} when is_map(claims) ->
-        {:ok, claims}
+    with :ok <- jwks_fresh() do
+      case Joken.verify(token, nil, [{JokenJwks, strategy: EntraJwks}]) do
+        {:ok, claims} when is_map(claims) ->
+          {:ok, claims}
 
-      {:error, reason} ->
-        Logger.debug("entra signature rejection: #{inspect(reason)}")
-        {:error, :token_invalid}
+        {:error, reason} ->
+          Logger.debug("entra signature rejection: #{inspect(reason)}")
+          {:error, :token_invalid}
+      end
+    end
+  end
+
+  defp jwks_fresh do
+    if EntraJwks.fresh?() do
+      :ok
+    else
+      Logger.error("entra JWKS cache is older than the configured maximum key age")
+      {:error, :jwks_stale}
     end
   end
 
@@ -95,16 +107,7 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
 
   defp issuer(_claims), do: {:error, :issuer_mismatch}
 
-  defp expected_issuer(tid) do
-    case Settings.entra(:issuer) do
-      nil -> Settings.issuer_for_tid(tid)
-      issuer -> if issuer_mentions_tid?(issuer, tid), do: issuer, else: Settings.issuer_for_tid(tid)
-    end
-  end
-
-  defp issuer_mentions_tid?(issuer, tid) do
-    issuer == Settings.issuer_for_tid(tid) or issuer == "https://sts.windows.net/#{tid}/"
-  end
+  defp expected_issuer(tid), do: Settings.issuer_for_tid(tid)
 
   defp audience(%{"aud" => aud}) when is_binary(aud) do
     if aud == Settings.client_id(), do: :ok, else: {:error, :audience_mismatch}
@@ -128,21 +131,20 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
     if exp <= now - skew, do: {:error, :token_expired}, else: :ok
   end
 
-  defp not_before(nil, _now, _skew), do: :ok
+  defp not_before(nbf, _now, _skew) when not is_integer(nbf), do: {:error, :token_invalid}
   defp not_before(nbf, now, skew), do: not_future(nbf, now, skew)
 
-  defp issued_at(nil, _now, _skew), do: :ok
+  defp issued_at(iat, _now, _skew) when not is_integer(iat), do: {:error, :token_invalid}
   defp issued_at(iat, now, skew), do: not_future(iat, now, skew)
 
-  defp not_future(timestamp, _now, _skew) when not is_integer(timestamp), do: {:error, :token_invalid}
   defp not_future(timestamp, now, skew), do: if(timestamp > now + skew, do: {:error, :token_not_yet_valid}, else: :ok)
 
   defp subject(claims) do
-    if present?(claims["oid"]), do: :ok, else: {:error, :missing_subject}
+    if present?(claims["oid"]) and present?(claims["sub"]), do: :ok, else: {:error, :missing_subject}
   end
 
   defp class_claims(claims, :id_token) do
-    if present?(claims["scp"]) or claims["idtyp"] == "app" do
+    if Map.has_key?(claims, "scp") or claims["idtyp"] == "app" do
       {:error, :access_token_rejected_on_browser_login}
     else
       :ok
@@ -150,13 +152,21 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
   end
 
   defp class_claims(claims, :enrollment) do
-    scopes = claims |> Map.get("scp", "") |> List.wrap() |> Enum.flat_map(&String.split(&1, " ", trim: true))
-
     cond do
-      claims["idtyp"] == "app" -> {:error, :invalid_enrollment_token_class}
-      claims["azp"] != Settings.client_id() -> {:error, :authorized_party_mismatch}
-      "Instance.Enroll" not in scopes -> {:error, :invalid_enrollment_token_class}
-      true -> :ok
+      claims["idtyp"] == "app" ->
+        {:error, :invalid_enrollment_token_class}
+
+      not is_binary(claims["scp"]) ->
+        {:error, :invalid_enrollment_token_class}
+
+      claims["azp"] != Settings.client_id() ->
+        {:error, :authorized_party_mismatch}
+
+      "Instance.Enroll" not in String.split(claims["scp"], " ", trim: true) ->
+        {:error, :invalid_enrollment_token_class}
+
+      true ->
+        :ok
     end
   end
 

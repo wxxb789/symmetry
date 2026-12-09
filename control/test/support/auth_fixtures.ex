@@ -69,7 +69,7 @@ defmodule SymmetryControl.AuthFixtures do
   def run(instance, overrides \\ %{}) do
     team = Accounts.ensure_team!()
 
-    unique = [:positive] |> System.unique_integer() |> Integer.to_string()
+    unique = Ecto.UUID.generate()
 
     project =
       "projects"

@@ -38,6 +38,13 @@ defmodule SymmetryControl.ConnCase do
     |> Phoenix.ConnTest.dispatch(SymmetryControlWeb.Endpoint, :put, path, Jason.encode!(body))
   end
 
+  def raw_post(conn, path, body) do
+    conn
+    |> put_req_header("content-type", "application/json")
+    |> put_req_header("accept", "application/json")
+    |> Phoenix.ConnTest.dispatch(SymmetryControlWeb.Endpoint, :post, path, body)
+  end
+
   def send_cookie(conn, name, value) do
     put_req_header(conn, "cookie", "#{name}=#{value}")
   end

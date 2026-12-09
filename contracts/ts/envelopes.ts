@@ -3,11 +3,21 @@ import * as v from "valibot";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const timestamp = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$/;
 const safeInteger = v.pipe(v.number(), v.integer(), v.minValue(-9007199254740991), v.maxValue(9007199254740991));
+const positiveInteger = v.pipe(safeInteger, v.minValue(1));
+const boundedPayload = v.pipe(
+  v.record(v.string(), v.unknown()),
+  v.check((payload) => Object.keys(payload).length <= 64, "payload must have at most 64 members"),
+);
+const uniquePaths = v.pipe(
+  v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(512))),
+  v.maxLength(128),
+  v.check((paths) => new Set(paths).size === paths.length, "files_touched must be unique"),
+);
 
 export const roomEventSchema = v.strictObject({
   schema_version: v.literal("symmetry.v2.room_event"),
   workroom_id: v.pipe(v.string(), v.regex(uuid)),
-  seq: safeInteger,
+  seq: positiveInteger,
   id: v.pipe(v.string(), v.regex(uuid)),
   kind: v.picklist([
     "message",
@@ -31,10 +41,10 @@ export const roomEventSchema = v.strictObject({
   source_turn_id: v.optional(v.pipe(v.string(), v.minLength(1), v.maxLength(256))),
   archive_turn_id: v.optional(v.pipe(v.string(), v.regex(uuid))),
   archive_session_id: v.optional(v.pipe(v.string(), v.regex(uuid))),
-  archive_incarnation_seq: v.optional(safeInteger),
-  archive_turn_seq: v.optional(safeInteger),
+  archive_incarnation_seq: v.optional(positiveInteger),
+  archive_turn_seq: v.optional(positiveInteger),
   is_quarantined: v.optional(v.boolean()),
-  payload: v.record(v.string(), v.unknown()),
+  payload: boundedPayload,
   occurred_at: v.pipe(v.string(), v.regex(timestamp)),
 });
 
@@ -42,12 +52,12 @@ export const archiveTurnSchema = v.strictObject({
   schema_version: v.literal("symmetry.v2.archive_turn"),
   turn_id: v.pipe(v.string(), v.regex(uuid)),
   session_id: v.pipe(v.string(), v.regex(uuid)),
-  incarnation_seq: safeInteger,
-  turn_seq: safeInteger,
+  incarnation_seq: positiveInteger,
+  turn_seq: positiveInteger,
   native_entry_id: v.optional(v.pipe(v.string(), v.maxLength(256))),
   is_imported_seed: v.optional(v.boolean()),
   role: v.picklist(["user", "assistant", "tool_call", "tool_result", "compaction"]),
-  files_touched: v.pipe(v.array(v.pipe(v.string(), v.minLength(1), v.maxLength(512))), v.maxLength(128)),
+  files_touched: uniquePaths,
   content_text: v.pipe(v.string(), v.maxLength(32768)),
   truncated: v.boolean(),
 });
@@ -77,11 +87,67 @@ export const enrollRequestSchema = v.strictObject({
   machine_fingerprint: v.pipe(v.string(), v.regex(/^[A-Za-z0-9:_-]{8,256}$/)),
 });
 
+export const recallTokenRequestSchema = v.strictObject({
+  schema_version: v.literal("symmetry.v2.recall_token_request"),
+  expires_in_seconds: v.optional(v.pipe(v.number(), v.integer(), v.minValue(60), v.maxValue(43200))),
+});
+
+export const authConfigSchema = v.strictObject({
+  schema_version: v.literal("symmetry.v2.auth_config"),
+  authority_url: v.pipe(
+    v.string(),
+    v.minLength(1),
+    v.maxLength(512),
+    v.regex(/^https:\/\/login[.]microsoftonline[.]com\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/v2[.]0$/),
+  ),
+  client_id: v.pipe(v.string(), v.regex(uuid)),
+  tenant_id: v.pipe(v.string(), v.regex(uuid)),
+  browser_scopes: v.pipe(
+    v.array(v.picklist(["openid", "profile", "email"])),
+    v.minLength(1),
+    v.maxLength(3),
+    v.check((scopes) => new Set(scopes).size === scopes.length, "browser_scopes must be unique"),
+  ),
+  enroll_scope: v.pipe(
+    v.string(),
+    v.maxLength(256),
+    v.regex(/^api:\/\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/Instance[.]Enroll$/),
+  ),
+  jwks_url: v.optional(v.pipe(v.string(), v.maxLength(512), v.regex(/^https:\/\//))),
+});
+
+export const authSessionSchema = v.strictObject({
+  schema_version: v.literal("symmetry.v2.auth_session"),
+  expires_at: v.pipe(v.string(), v.regex(timestamp)),
+  csrf_token: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{32,128}$/)),
+  user: v.strictObject({
+    id: v.pipe(v.string(), v.regex(uuid)),
+    email: v.pipe(v.string(), v.minLength(3), v.maxLength(320)),
+    display_name: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
+  }),
+});
+
+export const loginStartResponseSchema = v.strictObject({
+  schema_version: v.literal("symmetry.v2.login_start_response"),
+  state: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{32,128}$/)),
+  authorize_url: v.pipe(
+    v.string(),
+    v.minLength(1),
+    v.maxLength(2048),
+    v.regex(/^https:\/\/login[.]microsoftonline[.]com\//),
+  ),
+  expires_at: v.pipe(v.string(), v.regex(timestamp)),
+});
+
 export const typedEnvelopes = {
   "room-event": roomEventSchema,
   "archive-turn": archiveTurnSchema,
   "terminal-transition": terminalTransitionSchema,
   "enroll-request": enrollRequestSchema,
+  "recall-token-request": recallTokenRequestSchema,
+  "auth-config": authConfigSchema,
+  "auth-session": authSessionSchema,
+  "login-start-response": loginStartResponseSchema,
 } as const;
 
 export type TypedEnvelopeName = keyof typeof typedEnvelopes;

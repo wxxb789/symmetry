@@ -8,14 +8,8 @@ defmodule SymmetryControlWeb.RunController do
   def terminal(conn, %{"run_id" => run_id, "transition_id" => transition_id}) do
     case ContractRequest.decode(conn, :terminal_transition) do
       {:ok, body} ->
-        case Runs.settle_terminal(run_id, transition_id, body, conn.assigns.credential) do
-          {:ok, {outcome, receipt}} ->
-            conn
-            |> put_status(:ok)
-            |> json(Map.put(receipt, "outcome", Atom.to_string(outcome)))
-
-          {:error, reason} ->
-            settlement_error(conn, reason)
+        with :ok <- check_transition_identity(conn, transition_id, body) do
+          respond(conn, Runs.settle_terminal(run_id, transition_id, body, conn.assigns.credential))
         end
 
       {:error, code, message} ->
@@ -40,6 +34,27 @@ defmodule SymmetryControlWeb.RunController do
       {:error, {code, message}} -> ContractRequest.malformed(conn, code, message)
       {:error, %Jason.DecodeError{} = error} -> ContractRequest.malformed(conn, :invalid_json, Exception.message(error))
       {:error, :invalid_progress} -> conn |> put_status(:bad_request) |> json(%{"error" => "invalid_progress"})
+    end
+  end
+
+  defp respond(conn, {:ok, {outcome, receipt}}) do
+    conn
+    |> put_status(:ok)
+    |> json(Map.put(receipt, "outcome", Atom.to_string(outcome)))
+  end
+
+  defp respond(conn, {:error, reason}), do: settlement_error(conn, reason)
+
+  defp check_transition_identity(conn, path_transition_id, body) do
+    header = conn |> get_req_header("idempotency-key") |> List.first()
+
+    if body["transition_id"] == path_transition_id and header in [nil, path_transition_id] do
+      :ok
+    else
+      conn
+      |> put_status(:bad_request)
+      |> json(%{"error" => "transition_identity_mismatch"})
+      |> halt()
     end
   end
 

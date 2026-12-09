@@ -1,6 +1,7 @@
 defmodule SymmetryControlWeb.WebLoginTest do
   use SymmetryControl.AuthCase, async: false
 
+  alias SymmetryControl.Accounts.EntraJwks
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Accounts.User
   alias SymmetryControl.Repo
@@ -163,6 +164,69 @@ defmodule SymmetryControlWeb.WebLoginTest do
 
     assert response.status == 400
     assert json_body(response)["error"] == "malformed_wire_json"
+  end
+
+  test "typed lifetime and subject claims are mandatory", %{conn: conn} do
+    {login, nonce} = start_login(conn)
+
+    rejected = [
+      {"token_invalid", Map.delete(base_claims(%{"nonce" => nonce}), "nbf")},
+      {"token_invalid", Map.delete(base_claims(%{"nonce" => nonce}), "iat")},
+      {"token_invalid", Map.put(base_claims(%{"nonce" => nonce}), "nbf", "not-a-number")},
+      {"missing_subject", Map.put(base_claims(%{"nonce" => nonce}), "sub", "")},
+      {"missing_subject", Map.delete(base_claims(%{"nonce" => nonce}), "sub")}
+    ]
+
+    for {code, claims} <- rejected do
+      response =
+        conn
+        |> send_cookie(Settings.login_cookie_name(), login.binding)
+        |> json_post("/portal/api/auth/session", session_request(login.state, sign(claims)))
+
+      assert response.status == 401
+      assert json_body(response)["code"] == code
+    end
+  end
+
+  test "any scp claim rejects a browser ID token while roles remain accepted", %{conn: conn} do
+    {login, nonce} = start_login(conn)
+
+    for scopes <- ["", "openid profile", ["Instance.Enroll"]] do
+      response =
+        conn
+        |> send_cookie(Settings.login_cookie_name(), login.binding)
+        |> json_post(
+          "/portal/api/auth/session",
+          session_request(login.state, sign(base_claims(%{"nonce" => nonce, "scp" => scopes})))
+        )
+
+      assert response.status == 401
+      assert json_body(response)["code"] == "access_token_rejected_on_browser_login"
+    end
+
+    accepted =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login.binding)
+      |> json_post(
+        "/portal/api/auth/session",
+        session_request(login.state, sign(base_claims(%{"nonce" => nonce, "roles" => ["Symmetry.Admin"]})))
+      )
+
+    assert accepted.status == 201
+  end
+
+  test "a stale JWKS cache refuses verification until a fetch is observed", %{conn: conn} do
+    {login, nonce} = start_login(conn)
+    EntraJwks.reset_fetch_age()
+    on_exit(fn -> EntraJwks.handle_fetch([], %{}, %{}, nil) end)
+
+    response =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login.binding)
+      |> json_post("/portal/api/auth/session", session_request(login.state, id_token(%{"nonce" => nonce})))
+
+    assert response.status == 401
+    assert json_body(response)["code"] == "jwks_stale"
   end
 
   defp start_login(conn) do

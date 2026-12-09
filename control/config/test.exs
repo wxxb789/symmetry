@@ -28,4 +28,7 @@ config :symmetry_control, SymmetryControlWeb.Endpoint,
 
 config :symmetry_control, :dev_auth_bypass, true
 config :symmetry_control, :session, public_origin: "http://localhost:4002", secure_cookies: false
-config :symmetry_control, :vault_keys, primary: :binary.copy(<<7>>, 32), retired: []
+
+config :symmetry_control, :vault_keys,
+  primary: %{id: "test-primary", key: :binary.copy(<<7>>, 32)},
+  retired: []

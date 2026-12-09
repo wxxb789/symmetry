@@ -14,12 +14,17 @@ defmodule SymmetryControlWeb.Plugs.CredentialAuth do
 
   @impl true
   def init(opts) do
-    %{kinds: Keyword.fetch!(opts, :kinds), privileged: Keyword.get(opts, :privileged, false)}
+    %{
+      kinds: Keyword.fetch!(opts, :kinds),
+      privileged: Keyword.get(opts, :privileged, false),
+      live: Keyword.get(opts, :live, false)
+    }
   end
 
   @impl true
-  def call(conn, %{kinds: kinds, privileged: privileged}) do
+  def call(conn, %{kinds: kinds, privileged: privileged, live: live}) do
     with {:ok, credential} <- authenticate(conn, kinds),
+         :ok <- check_lease(credential, live),
          :ok <- check_privilege(credential, privileged) do
       assign(conn, :credential, credential)
     else
@@ -61,15 +66,22 @@ defmodule SymmetryControlWeb.Plugs.CredentialAuth do
   end
 
   defp authenticate_bearer(conn, "sym_run_" <> _rest = token, kinds) do
-    if :run_token in kinds do
-      run_id = conn.path_params["run_id"] || conn.path_params["id"]
-      Accounts.authenticate_run(run_id || "", token)
-    else
-      {:error, :unauthorized_credential_class}
+    run_id = conn.path_params["run_id"] || conn.path_params["id"] || conn.query_params["run_id"]
+
+    cond do
+      :run_token not in kinds -> {:error, :unauthorized_credential_class}
+      is_binary(run_id) and run_id != "" -> Accounts.authenticate_run(run_id, token)
+      true -> {:error, :unauthorized_credential_class}
     end
   end
 
   defp authenticate_bearer(_conn, _token, _kinds), do: {:error, :credential_invalid}
+
+  defp check_lease(credential, true) do
+    if Accounts.live_run_credential?(credential), do: :ok, else: {:error, :lease_expired}
+  end
+
+  defp check_lease(_credential, false), do: :ok
 
   defp check_privilege(_credential, false), do: :ok
 
@@ -102,6 +114,8 @@ defmodule SymmetryControlWeb.Plugs.CredentialAuth do
   def error_for(:credential_not_found), do: {401, "unauthenticated"}
   def error_for(:credential_invalid), do: {401, "unauthenticated"}
   def error_for(:credential_expired), do: {401, "credential_expired"}
+  def error_for(:lease_expired), do: {401, "credential_expired"}
+  def error_for(:ownership_lost), do: {401, "credential_invalid"}
   def error_for(:credential_revoked), do: {401, "credential_revoked"}
   def error_for(:parent_revoked), do: {401, "credential_revoked"}
   def error_for(:parent_expired), do: {401, "credential_revoked"}

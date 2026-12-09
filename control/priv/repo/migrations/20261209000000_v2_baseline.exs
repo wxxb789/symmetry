@@ -35,7 +35,7 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
       add :nonce_hash, :binary, null: false
       add :browser_binding_hash, :binary, null: false
       add :code_challenge, :string, null: false
-      add :return_to, :string
+      add :return_to, :text
       add :expires_at, :timestamptz, null: false
       add :consumed_at, :timestamptz
       add :inserted_at, :timestamptz, null: false, default: fragment("now()")
@@ -161,6 +161,7 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
     end
 
     create unique_index(:worktrees, [:instance_id, :git_dir_fs_id])
+    create unique_index(:worktrees, [:instance_id, :id])
     create unique_index(:worktrees, [:instance_id, :toplevel_fs_id])
 
     create table(:tasks, primary_key: false) do
@@ -226,7 +227,7 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
       add :occurred_at, :timestamptz, null: false, default: fragment("now()")
     end
 
-    create unique_index(:room_events, [:workroom_id, :id])
+    create unique_index(:room_events, [:id])
     create unique_index(:room_events, [:workroom_id, :author_user_id, :client_msg_id])
 
     create table(:execution_requests, primary_key: false) do
@@ -258,6 +259,14 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
              check: "current_generation <= max_physical_attempts"
            )
 
+    create constraint(:execution_requests, :execution_requests_disposition_check,
+             check: "disposition IN ('wake', 'steer', 'steer_unknown', 'stage')"
+           )
+
+    create constraint(:execution_requests, :execution_requests_access_mode_check,
+             check: "access_mode IN ('writer', 'readonly')"
+           )
+
     create table(:runs, primary_key: false) do
       add :id, :uuid, primary_key: true, default: fragment("uuidv7()")
 
@@ -287,6 +296,10 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
     end
 
     create unique_index(:runs, [:execution_request_id, :generation])
+
+    create constraint(:runs, :runs_access_mode_check,
+             check: "access_mode IN ('writer', 'readonly')"
+           )
 
     create unique_index(:runs, [:execution_request_id],
              where: "state IN ('claimed', 'running', 'stopping')",
@@ -322,7 +335,7 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
         null: false,
         primary_key: true
 
-      add :worktree_id, references(:worktrees, type: :uuid, on_delete: :delete_all),
+      add :worktree_id, :uuid,
         null: false,
         primary_key: true
 
@@ -425,9 +438,9 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
       add :role, :string, null: false
       add :model, :string
       add :tool_name, :string
-      add :files_touched, {:array, :string}, null: false, default: fragment("'{}'::text[]")
-      add :files_touched_text, :string, null: false, default: ""
-      add :content_text, :string, null: false
+      add :files_touched, {:array, :text}, null: false, default: fragment("'{}'::text[]")
+      add :files_touched_text, :text, null: false, default: ""
+      add :content_text, :text, null: false
       add :content_sha256, :binary, null: false
       add :structured_payload, :map
       add :occurred_at, :timestamptz, null: false
@@ -439,6 +452,7 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
     end
 
     create unique_index(:collected_turns, [:session_id, :incarnation_seq, :turn_seq])
+    create unique_index(:collected_turns, [:id, :session_id, :incarnation_seq, :turn_seq])
 
     create index(:collected_turns, [:search_tsv],
              using: "GIN",
@@ -538,9 +552,9 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
       add :note_id, references(:memory_notes, type: :uuid, on_delete: :delete_all), null: false
       add :project_id, references(:projects, type: :uuid, on_delete: :delete_all), null: false
       add :revision, :integer, null: false
-      add :title, :string, null: false
-      add :summary_line, :string, null: false
-      add :body_markdown, :string, null: false
+      add :title, :text, null: false
+      add :summary_line, :text, null: false
+      add :body_markdown, :text, null: false
       add :authored_by_kind, :string, null: false
       add :authored_by_user_id, references(:users, type: :uuid, on_delete: :nilify_all)
       add :human_verified, :boolean, null: false, default: false
@@ -590,15 +604,37 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
       add :incarnation_seq, :integer, null: false
       add :turn_seq, :integer, null: false
       add :is_quarantined, :boolean, null: false, default: false
-      add :excerpt, :string, null: false
+      add :excerpt, :text, null: false
     end
 
     execute """
     ALTER TABLE memory_citations
       ADD CONSTRAINT memory_citations_turn_coordinates_fkey
-      FOREIGN KEY (session_id, incarnation_seq, turn_seq)
-      REFERENCES collected_turns (session_id, incarnation_seq, turn_seq)
+      FOREIGN KEY (turn_id, session_id, incarnation_seq, turn_seq)
+      REFERENCES collected_turns (id, session_id, incarnation_seq, turn_seq)
       ON DELETE RESTRICT
+    """
+
+    execute """
+    ALTER TABLE worktree_claims
+      ADD CONSTRAINT worktree_claims_worktree_coordinates_fkey
+      FOREIGN KEY (instance_id, worktree_id)
+      REFERENCES worktrees (instance_id, id)
+      ON DELETE CASCADE
+    """
+
+    execute """
+    ALTER TABLE room_events
+      ADD CONSTRAINT room_events_archive_turn_fkey
+      FOREIGN KEY (archive_turn_id, archive_session_id, archive_incarnation_seq, archive_turn_seq)
+      REFERENCES collected_turns (id, session_id, incarnation_seq, turn_seq)
+      ON DELETE SET NULL
+    """
+
+    execute """
+    ALTER TABLE room_events
+      ADD CONSTRAINT room_events_source_run_id_fkey
+      FOREIGN KEY (source_run_id) REFERENCES runs (id) ON DELETE SET NULL
     """
 
     create table(:webhook_deliveries, primary_key: false) do
@@ -719,6 +755,7 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
     drop table(:webhook_deliveries)
     drop table(:memory_citations)
     drop table(:memory_revision_inputs)
+    drop table(:room_events)
 
     execute "ALTER TABLE memory_notes DROP CONSTRAINT memory_notes_current_revision_id_fkey"
 
@@ -737,7 +774,6 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
     drop table(:leases)
     drop table(:runs)
     drop table(:execution_requests)
-    drop table(:room_events)
     drop table(:workrooms)
     drop table(:tasks)
     drop table(:worktrees)

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -119,5 +121,86 @@ func TestAuthConfigReadsEntraSettings(t *testing.T) {
 	}
 	if config.ClientID == "" || config.EnrollScope == "" {
 		t.Fatalf("missing auth config values: %+v", config)
+	}
+}
+
+func TestAuthConfigScansAndValidatesTheResponse(t *testing.T) {
+	const valid = `{
+		"schema_version": "symmetry.v2.auth_config",
+		"authority_url": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+		"client_id": "11111111-2222-3333-4444-555555555555",
+		"tenant_id": "11111111-2222-3333-4444-555555555555",
+		"browser_scopes": ["openid"],
+		"enroll_scope": "api://11111111-2222-3333-4444-555555555555/Instance.Enroll"
+	}`
+
+	cases := map[string]struct {
+		body string
+		want string
+	}{
+		"trailing data":  {body: valid + ` {"extra":true}`, want: "trailing_data"},
+		"duplicate keys": {body: `{"schema_version":"symmetry.v2.auth_config","schema_version":"x"}`, want: "duplicate_key"},
+		"schema drift":   {body: `{"schema_version":"symmetry.v2.auth_config"}`, want: "validate auth-config"},
+	}
+
+	for name, testCase := range cases {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				writer.Header().Set("content-type", "application/json")
+				_, _ = writer.Write([]byte(testCase.body))
+			}))
+			defer server.Close()
+
+			client, err := New(server.URL)
+			if err != nil {
+				t.Fatalf("client: %v", err)
+			}
+
+			_, err = client.AuthConfig(context.Background())
+			if err == nil || !strings.Contains(err.Error(), testCase.want) {
+				t.Fatalf("expected %q rejection, got %v", testCase.want, err)
+			}
+		})
+	}
+}
+
+func TestSubmitTerminalReplaysExactBytes(t *testing.T) {
+	const body = "{\"claim_id\":\"0193ac10-aaaa-7abc-8def-0123456789ab\",\"generation\":1,\"state\":\"succeeded\",\"transition_id\":\"terminal-1\"}"
+
+	var seen []byte
+	var method, path, authorization, idempotency string
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		method = request.Method
+		path = request.URL.Path
+		authorization = request.Header.Get("authorization")
+		idempotency = request.Header.Get("idempotency-key")
+		seen, _ = io.ReadAll(request.Body)
+
+		writer.Header().Set("content-type", "application/json")
+		_, _ = writer.Write([]byte(`{"run_id":"run-1","transition_id":"terminal-1","state":"succeeded","replayed":true,"outcome":"replayed"}`))
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+
+	receipt, err := client.SubmitTerminal(context.Background(), "sym_inst_token", "run-1", "terminal-1", []byte(body))
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if method != http.MethodPut || path != "/api/v2/runs/run-1/terminal/terminal-1" {
+		t.Fatalf("unexpected request %s %s", method, path)
+	}
+	if authorization != "Bearer sym_inst_token" || idempotency != "terminal-1" {
+		t.Fatalf("unexpected headers auth=%q idempotency=%q", authorization, idempotency)
+	}
+	if string(seen) != body {
+		t.Fatalf("terminal body changed: %q", seen)
+	}
+	if !receipt.Replayed {
+		t.Fatalf("expected the replayed flag: %+v", receipt)
 	}
 }

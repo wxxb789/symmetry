@@ -3,11 +3,13 @@ defmodule SymmetryControl.Contracts.RawJson do
   Strict raw-JSON wire scanner applied before schema validation.
 
   Rejects invalid UTF-8, duplicate object members at any depth, bare integers
-  outside the IEEE-754 safe range, and trailing bytes. Schema validation alone
-  cannot see these defects because most JSON decoders silently keep the last
-  duplicate or lose integer precision.
+  outside the IEEE-754 safe range, exponents outside the finite double range,
+  documents above the shared byte cap, and trailing bytes. Schema validation
+  alone cannot see these defects because most JSON decoders silently keep the
+  last duplicate or lose integer precision.
   """
 
+  @max_bytes 1_048_576
   @max_depth 256
   @max_safe_digits "9007199254740991"
   @number_regex ~r/^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/
@@ -23,14 +25,20 @@ defmodule SymmetryControl.Contracts.RawJson do
     ?t => "\t"
   }
 
-  @type error_code :: :invalid_utf8 | :invalid_json | :duplicate_key | :unsafe_integer | :trailing_data
+  @type error_code ::
+          :invalid_utf8 | :invalid_json | :duplicate_key | :unsafe_integer | :trailing_data | :payload_too_large
 
   @spec scan(binary()) :: :ok | {:error, {error_code(), String.t()}}
   def scan(binary) when is_binary(binary) do
-    if String.valid?(binary) do
-      scan_valid_utf8(binary)
-    else
-      {:error, {:invalid_utf8, "payload is not valid UTF-8"}}
+    cond do
+      byte_size(binary) > @max_bytes ->
+        {:error, {:payload_too_large, "payload exceeds the 1 MiB wire cap"}}
+
+      not String.valid?(binary) ->
+        {:error, {:invalid_utf8, "payload is not valid UTF-8"}}
+
+      true ->
+        scan_valid_utf8(binary)
     end
   end
 
@@ -217,14 +225,18 @@ defmodule SymmetryControl.Contracts.RawJson do
       fail(:invalid_json, "truncated \\u escape")
     end
 
-    digits = binary_part(binary, index, 4)
-    chars = String.to_charlist(digits)
+    value =
+      Enum.reduce_while(0..3, 0, fn offset, acc ->
+        case hex_value(:binary.at(binary, index + offset)) do
+          :invalid -> {:halt, :invalid}
+          digit -> {:cont, acc * 16 + digit}
+        end
+      end)
 
-    if Enum.any?(chars, &(hex_value(&1) == :invalid)) do
+    if value == :invalid do
       fail(:invalid_json, "invalid \\u escape hex digit")
     end
 
-    value = Enum.reduce(chars, 0, fn digit, acc -> acc * 16 + hex_value(digit) end)
     {value, index + 4}
   end
 
@@ -244,7 +256,15 @@ defmodule SymmetryControl.Contracts.RawJson do
       fail(:unsafe_integer, "integer exceeds the JSON safe-integer range")
     end
 
+    if not Regex.match?(@integer_regex, lexeme) and not finite_float?(lexeme) do
+      fail(:invalid_json, "number exceeds the finite double range")
+    end
+
     next
+  end
+
+  defp finite_float?(lexeme) do
+    match?({_value, ""}, Float.parse(lexeme))
   end
 
   defp scan_number_lexeme(binary, index, acc) do

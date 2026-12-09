@@ -19,7 +19,10 @@ a prerequisite for starting, never permission to merge a partial or broken state
   zero-secret Microsoft Entra ID (browser-bound PKCE login transaction and delegated API device
   enrollment), with four credential classes and use-time revocation checks described in
   [architecture-and-auth.md](../design/architecture-and-auth.md).
-- **OpenCode V2 pin:** `2.4.1` (Windows promoted under Q6=F2, 2026-11-25; Linux stays fail-closed until `linux-native-v2-acceptance` `opencode_native_health` is green and binds the exact Linux ELF).
+- **Harness runtime honesty:** probes report an observed Capability Matrix per harness; the v1
+  exact-binary pin, dual-UID Linux containment workflow and `linux-native-v2-acceptance` gate are
+  retired with Goal 0011. v2 containment is the Windows Job Object / POSIX process group proof
+  described in [architecture-and-auth.md](../design/architecture-and-auth.md).
 - **Sizing & PR contract:** each active goal is one independently meaningful outcome sized for ~12 hours of the agent's own work (including evidence) in one complete PR — a feedback-window guide, not a deadline; waiting/other parties' decisions do not count and elapsed time never proves success. Every PR must keep the repo runnable standalone.
 - **Series receipts & owner verdicts:** each series ends with one release receipt from its last lettered goal (no `-final` goal; `0006-final` is historical). Runs separate `Done when` evidence from owner review; no model signs for the owner. Missing user-only input at start means stop and report the exact item.
 - **Verification boundaries:** native credentialed verification requires the named binary, credentials, provider identity, and permitted spend; missing inputs stay explicit blockers and synthetic evidence is never promoted. `0007d`/`0007e` use `fixtures_only` (real Portal API/DB + fixtures, not native verification). `0008` uses `reuse_existing` routing with observed models, provenance, and total known usage.

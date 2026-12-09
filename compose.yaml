@@ -26,6 +26,7 @@ services:
       PORT: "4000"
       SECRET_KEY_BASE: development-only-secret-key-base-change-before-production-0123456789
       SYMMETRY_PUBLIC_ORIGIN: http://localhost:4000
+      SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN: "1"
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:-}
       ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID:-}
       SYMMETRY_CLOAK_PRIMARY_KEY: ${SYMMETRY_CLOAK_PRIMARY_KEY:-MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
@@ -43,20 +44,5 @@ services:
       - "127.0.0.1:4000:4000"
     restart: unless-stopped
 
-  daemon:
-    build:
-      context: .
-      dockerfile: docker/daemon.Dockerfile
-    depends_on:
-      control:
-        condition: service_started
-    environment:
-      SYMMETRY_CONTROL_URL: http://control:4000
-      XDG_STATE_HOME: /var/lib/symmetry
-    volumes:
-      - daemon_state:/var/lib/symmetry
-    restart: "no"
-
 volumes:
   postgres_data:
-  daemon_state:

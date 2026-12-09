@@ -36,8 +36,10 @@ const expectedRawCode = (file) => {
   const name = path.basename(file);
   if (name.startsWith("duplicate-key")) return "duplicate_key";
   if (name.startsWith("invalid-utf8")) return "invalid_utf8";
+  if (name.startsWith("lone-") || name.startsWith("malformed-surrogate")) return "invalid_utf8";
   if (name.startsWith("unsafe-")) return "unsafe_integer";
   if (name.startsWith("trailing-garbage")) return "trailing_data";
+  if (name.startsWith("oversized")) return "payload_too_large";
   return "invalid_json";
 };
 

@@ -10,13 +10,13 @@ defmodule SymmetryControlWeb.SessionCookie do
     put_resp_cookie(conn, Settings.session_cookie_name(), raw_token, cookie_opts(max_age_seconds))
   end
 
-  def delete_session(conn), do: delete_resp_cookie(conn, Settings.session_cookie_name(), path: "/")
+  def delete_session(conn), do: delete_resp_cookie(conn, Settings.session_cookie_name(), cookie_delete_opts())
 
   def put_login(conn, binding, max_age_seconds) do
     put_resp_cookie(conn, Settings.login_cookie_name(), binding, cookie_opts(max_age_seconds))
   end
 
-  def delete_login(conn), do: delete_resp_cookie(conn, Settings.login_cookie_name(), path: "/")
+  def delete_login(conn), do: delete_resp_cookie(conn, Settings.login_cookie_name(), cookie_delete_opts())
 
   def read_login(conn), do: conn.req_cookies[Settings.login_cookie_name()]
   def read_session(conn), do: conn.req_cookies[Settings.session_cookie_name()]
@@ -42,5 +42,10 @@ defmodule SymmetryControlWeb.SessionCookie do
       path: "/",
       max_age: max_age_seconds
     ]
+  end
+
+  # `__Host-` cookies are deleted only when the deletion carries the same Secure scope.
+  defp cookie_delete_opts do
+    [http_only: true, secure: Settings.secure_cookies?(), same_site: "Lax", path: "/"]
   end
 end

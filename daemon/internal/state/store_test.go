@@ -34,12 +34,13 @@ func TestWALModeAndEnrollmentPersistence(t *testing.T) {
 	}
 
 	enrollment := Enrollment{
-		InstanceID:    "0193ac10-1234-7abc-8def-0123456789ab",
-		InstanceToken: "sym_inst_persisted",
-		ExpiresAt:     time.Now().UTC().Add(90 * 24 * time.Hour),
-		ControlURL:    "http://127.0.0.1:4000",
-		InstanceKind:  "member",
-		EnrolledAt:    time.Now().UTC(),
+		InstanceID:   "0193ac10-1234-7abc-8def-0123456789ab",
+		SecretRef:    "symmetryd/abc123",
+		TokenSHA256:  []byte{1, 2, 3},
+		ExpiresAt:    time.Now().UTC().Add(90 * 24 * time.Hour),
+		ControlURL:   "http://127.0.0.1:4000",
+		InstanceKind: "member",
+		EnrolledAt:   time.Now().UTC(),
 	}
 	if err := store.SaveEnrollment(ctx, enrollment); err != nil {
 		t.Fatalf("save enrollment: %v", err)
@@ -58,8 +59,11 @@ func TestWALModeAndEnrollmentPersistence(t *testing.T) {
 	if err != nil || loaded == nil {
 		t.Fatalf("load enrollment: %v %v", loaded, err)
 	}
-	if loaded.InstanceToken != enrollment.InstanceToken || loaded.InstanceKind != enrollment.InstanceKind {
+	if loaded.SecretRef != enrollment.SecretRef || loaded.InstanceKind != enrollment.InstanceKind {
 		t.Fatalf("enrollment did not survive restart: %+v", loaded)
+	}
+	if string(loaded.TokenSHA256) != string(enrollment.TokenSHA256) {
+		t.Fatalf("token digest did not survive restart: %+v", loaded)
 	}
 }
 
@@ -98,6 +102,116 @@ func TestOutboxReplayIsIdempotent(t *testing.T) {
 	}
 	if len(pending) != 0 {
 		t.Fatalf("expected no pending effects, got %d", len(pending))
+	}
+}
+
+func TestOutboxConflictingIdentityIsRejected(t *testing.T) {
+	store, _ := openStore(t)
+	ctx := context.Background()
+
+	if err := store.EnqueueOutbox(ctx, "effect-conflict", "terminal", []byte(`{"state":"succeeded"}`)); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+
+	if err := store.EnqueueOutbox(ctx, "effect-conflict", "other", []byte(`{"state":"succeeded"}`)); !errors.Is(err, ErrOutboxConflict) {
+		t.Fatalf("expected kind conflict, got %v", err)
+	}
+	if err := store.EnqueueOutbox(ctx, "effect-conflict", "terminal", []byte(`{"state":"failed"}`)); !errors.Is(err, ErrOutboxConflict) {
+		t.Fatalf("expected payload conflict, got %v", err)
+	}
+}
+
+func TestCheckpointReportsFramesAndBusyReaders(t *testing.T) {
+	store, _ := openStore(t)
+	ctx := context.Background()
+
+	for index := range 8 {
+		if err := store.EnqueueOutbox(ctx, fmt.Sprintf("effect-checkpoint-%d", index), "noop", []byte(`{}`)); err != nil {
+			t.Fatalf("enqueue: %v", err)
+		}
+	}
+
+	result, err := store.Checkpoint(ctx)
+	if errors.Is(err, ErrCheckpointBusy) {
+		if result.Busy == 0 {
+			t.Fatalf("busy checkpoint must report its busy flag: %+v", result)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("checkpoint: %v", err)
+	}
+	if result.Busy != 0 {
+		t.Fatalf("expected a clean checkpoint, got %+v", result)
+	}
+}
+
+func TestDiskFullIsSurfaced(t *testing.T) {
+	store, _ := openStore(t)
+	ctx := context.Background()
+
+	if _, err := store.writeDB.ExecContext(ctx, `PRAGMA journal_mode=DELETE`); err != nil {
+		t.Fatalf("journal mode: %v", err)
+	}
+	if _, err := store.writeDB.ExecContext(ctx, `PRAGMA max_page_count=2`); err != nil {
+		t.Fatalf("limit pages: %v", err)
+	}
+
+	large := make([]byte, 8192)
+	err := store.EnqueueOutbox(ctx, "effect-full", "terminal", large)
+	if !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("expected SQLITE_FULL classification, got %v", err)
+	}
+}
+
+func TestLegacyPlaintextEnrollmentIsDroppedOnOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := store.writeDB.Exec(`
+ALTER TABLE enrollment RENAME TO enrollment_new;
+CREATE TABLE enrollment (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  instance_id TEXT NOT NULL,
+  instance_token TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  control_url TEXT NOT NULL,
+  instance_kind TEXT NOT NULL,
+  enrolled_at TEXT NOT NULL
+);
+DROP TABLE enrollment_new;
+INSERT INTO enrollment (id, instance_id, instance_token, expires_at, control_url, instance_kind, enrolled_at)
+VALUES (1, 'legacy-instance', 'sym_inst_legacy_plaintext', '2030-01-01T00:00:00Z', 'http://127.0.0.1:4000', 'member', '2026-01-01T00:00:00Z');
+`); err != nil {
+		t.Fatalf("seed legacy schema: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer reopened.Close()
+
+	columns, err := reopened.enrollmentColumns(context.Background())
+	if err != nil {
+		t.Fatalf("columns: %v", err)
+	}
+	if _, legacy := columns["instance_token"]; legacy {
+		t.Fatal("legacy plaintext column survived the schema rebuild")
+	}
+
+	enrollment, err := reopened.Enrollment(context.Background())
+	if err != nil || enrollment == nil {
+		t.Fatalf("enrollment: %+v %v", enrollment, err)
+	}
+	if enrollment.SecretRef != "" || len(enrollment.TokenSHA256) != 0 {
+		t.Fatalf("rebuilt enrollment must not keep a plaintext credential: %+v", enrollment)
 	}
 }
 

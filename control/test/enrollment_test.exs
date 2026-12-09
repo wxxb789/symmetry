@@ -16,6 +16,18 @@ defmodule SymmetryControlWeb.EnrollmentTest do
     assert {:ok, _expiry, _offset} = DateTime.from_iso8601(body["token_expires_at"])
   end
 
+  test "a malformed enrollment body is rejected before any identity work", %{conn: conn} do
+    duplicate =
+      raw_post(
+        conn,
+        "/api/v2/instances/enroll",
+        ~s({"schema_version":"symmetry.v2.enroll_request","schema_version":"symmetry.v2.enroll_request"})
+      )
+
+    assert duplicate.status == 400
+    assert json_body(duplicate)["code"] == "duplicate_key"
+  end
+
   test "browser ID tokens, Graph tokens, expired tokens, and app-only tokens are rejected", %{conn: conn} do
     browser = enroll(conn, id_token())
     assert browser.status == 401
@@ -33,9 +45,102 @@ defmodule SymmetryControlWeb.EnrollmentTest do
     assert app_only.status == 401
     assert json_body(app_only)["error"] == "invalid_enrollment_token_class"
 
+    list_scopes = enroll(conn, enrollment_token(%{"scp" => ["Instance.Enroll"]}))
+    assert list_scopes.status == 401
+    assert json_body(list_scopes)["error"] == "invalid_enrollment_token_class"
+
     wrong_party = enroll(conn, enrollment_token(%{"azp" => "22222222-2222-2222-2222-222222222222"}))
     assert wrong_party.status == 401
     assert json_body(wrong_party)["code"] == "authorized_party_mismatch"
+
+    missing_subject = enroll(conn, enrollment_token(%{"sub" => ""}))
+    assert missing_subject.status == 401
+    assert json_body(missing_subject)["code"] == "missing_subject"
+  end
+
+  test "the same enrollment proof replays the original credential instead of rotating it", %{conn: conn} do
+    token = enrollment_token()
+    fingerprint = "machine:#{Ecto.UUID.generate()}"
+
+    first = enroll(conn, token, fingerprint)
+    assert first.status == 201
+    %{"instance_id" => instance_id, "instance_token" => instance_token} = json_body(first)
+
+    replay = enroll(conn, token, fingerprint)
+    assert replay.status == 200
+    assert json_body(replay)["instance_id"] == instance_id
+    assert json_body(replay)["instance_token"] == instance_token
+
+    assert Repo.aggregate(from(i in Instance, where: i.machine_fingerprint == ^fingerprint), :count) == 1
+  end
+
+  test "a revoked instance is never resurrected by enrollment and requires explicit re-enrollment", %{conn: conn} do
+    oid = Ecto.UUID.generate()
+    token = enrollment_token(%{"oid" => oid})
+    fingerprint = "machine:#{Ecto.UUID.generate()}"
+    first = enroll(conn, token, fingerprint)
+    %{"instance_id" => instance_id} = json_body(first)
+
+    instance = Repo.get!(Instance, instance_id)
+    assert :ok = SymmetryControl.Accounts.revoke_instance(instance_id, instance.owner_user_id)
+
+    rejected = enroll(conn, enrollment_token(%{"oid" => oid}), fingerprint)
+    assert rejected.status == 409
+    assert json_body(rejected)["error"] == "instance_revoked"
+    assert DateTime.before?(Repo.get!(Instance, instance_id).revoked_at, DateTime.utc_now())
+
+    re_enrolled =
+      json_post(
+        conn,
+        "/api/v2/instances/#{instance_id}/re-enroll",
+        enroll_body(enrollment_token(%{"oid" => oid}), fingerprint)
+      )
+
+    assert re_enrolled.status == 201
+    assert json_body(re_enrolled)["instance_id"] == instance_id
+    assert is_nil(Repo.get!(Instance, instance_id).revoked_at)
+  end
+
+  test "re-enrollment rejects a live instance and a changed trust class", %{conn: conn} do
+    oid = Ecto.UUID.generate()
+    fingerprint = "machine:#{Ecto.UUID.generate()}"
+    first = enroll(conn, enrollment_token(%{"oid" => oid}), fingerprint)
+    %{"instance_id" => instance_id} = json_body(first)
+
+    live =
+      json_post(
+        conn,
+        "/api/v2/instances/#{instance_id}/re-enroll",
+        enroll_body(enrollment_token(%{"oid" => oid}), fingerprint)
+      )
+
+    assert live.status == 409
+    assert json_body(live)["error"] == "instance_not_revoked"
+
+    changed = enroll(conn, enrollment_token(%{"oid" => oid}), fingerprint, "automation")
+    assert changed.status == 409
+    assert json_body(changed)["error"] == "instance_kind_conflict"
+  end
+
+  test "enrollment proofs are rate limited per enrolled user", %{conn: conn} do
+    previous = Application.get_env(:symmetry_control, :entra)
+
+    Application.put_env(
+      :symmetry_control,
+      :entra,
+      Keyword.put(previous, :enrollment_rate_limit_per_hour, 1)
+    )
+
+    on_exit(fn -> Application.put_env(:symmetry_control, :entra, previous) end)
+
+    user_oid = Ecto.UUID.generate()
+
+    first = enroll(conn, enrollment_token(%{"oid" => user_oid}))
+    assert first.status == 201
+
+    second = enroll(conn, enrollment_token(%{"oid" => user_oid}))
+    assert second.status == 429
+    assert json_body(second)["error"] == "enrollment_rate_limited"
   end
 
   test "revoking an instance immediately rejects HTTP and MCP requests", %{conn: conn} do
@@ -67,6 +172,20 @@ defmodule SymmetryControlWeb.EnrollmentTest do
     assert json_body(mcp_response)["error"] == "credential_revoked"
   end
 
+  test "automation instances cannot mint recall tokens", %{conn: conn} do
+    enrollment = enroll(conn, enrollment_token(), "machine:#{Ecto.UUID.generate()}", "automation")
+    assert enrollment.status == 201
+    %{"instance_token" => instance_token} = json_body(enrollment)
+
+    response =
+      conn
+      |> send_bearer(instance_token)
+      |> json_post("/api/v2/recall-tokens", %{"schema_version" => "symmetry.v2.recall_token_request"})
+
+    assert response.status == 403
+    assert json_body(response)["error"] == "unauthorized_credential_class"
+  end
+
   test "disabling a user rejects derived recall tokens", %{conn: conn} do
     oid = Ecto.UUID.generate()
     enrollment = enroll(conn, enrollment_token(%{"oid" => oid}))
@@ -88,16 +207,24 @@ defmodule SymmetryControlWeb.EnrollmentTest do
     assert json_body(rejected)["error"] == "user_disabled"
   end
 
-  defp enroll(conn, access_token) do
-    json_post(conn, "/api/v2/instances/enroll", %{
+  defp enroll(conn, access_token, fingerprint \\ nil, kind \\ "member") do
+    json_post(
+      conn,
+      "/api/v2/instances/enroll",
+      enroll_body(access_token, fingerprint || "machine:#{Ecto.UUID.generate()}", kind)
+    )
+  end
+
+  defp enroll_body(access_token, fingerprint, kind \\ "member") do
+    %{
       "schema_version" => "symmetry.v2.enroll_request",
       "access_token" => access_token,
-      "instance_kind" => "member",
+      "instance_kind" => kind,
       "hostname" => "eng-ws",
       "os" => "windows",
       "arch" => "amd64",
-      "machine_fingerprint" => "machine:#{System.unique_integer([:positive])}"
-    })
+      "machine_fingerprint" => fingerprint
+    }
   end
 
   defp mcp(conn, token) do

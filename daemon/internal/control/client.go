@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/contracts"
 )
 
 const maxResponseBytes = 1 << 20
@@ -58,6 +60,15 @@ type EnrollResult struct {
 	TokenExpiresAt time.Time `json:"token_expires_at"`
 }
 
+// TerminalReceipt is Control's settled terminal decision.
+type TerminalReceipt struct {
+	RunID        string `json:"run_id"`
+	TransitionID string `json:"transition_id"`
+	State        string `json:"state"`
+	Replayed     bool   `json:"replayed"`
+	Outcome      string `json:"outcome"`
+}
+
 type enrollRequest struct {
 	SchemaVersion string `json:"schema_version"`
 	AccessToken   string `json:"access_token"`
@@ -66,8 +77,9 @@ type enrollRequest struct {
 
 // Client calls the v2 HTTP API.
 type Client struct {
-	baseURL *url.URL
-	http    *http.Client
+	baseURL   *url.URL
+	http      *http.Client
+	validator *contracts.Validator
 }
 
 // New validates the control URL and builds a redirect-free client.
@@ -83,8 +95,14 @@ func New(baseURL string) (*Client, error) {
 		return nil, errors.New("control URL must use https outside loopback development")
 	}
 
+	validator, err := contracts.NewValidator()
+	if err != nil {
+		return nil, fmt.Errorf("compile contracts: %w", err)
+	}
+
 	return &Client{
-		baseURL: parsed,
+		baseURL:   parsed,
+		validator: validator,
 		http: &http.Client{
 			Timeout: 30 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -105,7 +123,7 @@ func isLoopback(host string) bool {
 // AuthConfig fetches the pinned tenant and public client configuration.
 func (c *Client) AuthConfig(ctx context.Context) (*AuthConfig, error) {
 	var config AuthConfig
-	if err := c.getJSON(ctx, "/api/v2/auth/config", &config); err != nil {
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v2/auth/config", nil, "auth-config", &config, requestOptions{}); err != nil {
 		return nil, err
 	}
 	return &config, nil
@@ -123,17 +141,42 @@ func (c *Client) Enroll(ctx context.Context, accessToken string, attrs EnrollAtt
 	}
 
 	var result EnrollResult
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/instances/enroll", payload, &result); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/instances/enroll", payload, "enroll-response", &result, requestOptions{}); err != nil {
 		return nil, err
 	}
 	return &result, nil
 }
 
-func (c *Client) getJSON(ctx context.Context, path string, target any) error {
-	return c.doJSON(ctx, http.MethodGet, path, nil, target)
+// SubmitTerminal replays one persisted terminal receipt byte-for-byte with the durable
+// instance credential, binding the path transition identity to the Idempotency-Key.
+func (c *Client) SubmitTerminal(
+	ctx context.Context,
+	instanceToken, runID, transitionID string,
+	body []byte,
+) (*TerminalReceipt, error) {
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/terminal/" + url.PathEscape(transitionID)
+
+	var receipt TerminalReceipt
+	options := requestOptions{bearer: instanceToken, idempotencyKey: transitionID}
+	if err := c.doJSON(ctx, http.MethodPut, path, body, "", &receipt, options); err != nil {
+		return nil, err
+	}
+	return &receipt, nil
 }
 
-func (c *Client) doJSON(ctx context.Context, method, path string, body []byte, target any) error {
+type requestOptions struct {
+	bearer         string
+	idempotencyKey string
+}
+
+func (c *Client) doJSON(
+	ctx context.Context,
+	method, path string,
+	body []byte,
+	schemaName string,
+	target any,
+	options requestOptions,
+) error {
 	endpoint := c.baseURL.JoinPath(path)
 
 	var reader io.Reader
@@ -149,6 +192,12 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body []byte, t
 	if body != nil {
 		request.Header.Set("content-type", "application/json")
 	}
+	if options.bearer != "" {
+		request.Header.Set("authorization", "Bearer "+options.bearer)
+	}
+	if options.idempotencyKey != "" {
+		request.Header.Set("idempotency-key", options.idempotencyKey)
+	}
 
 	response, err := c.http.Do(request)
 	if err != nil {
@@ -156,13 +205,22 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body []byte, t
 	}
 	defer response.Body.Close()
 
-	limited := io.LimitReader(response.Body, maxResponseBytes)
+	payload, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
+	if err != nil {
+		return fmt.Errorf("read %s response: %w", path, err)
+	}
+	if len(payload) > maxResponseBytes {
+		return fmt.Errorf("control response for %s exceeds %d bytes", strings.TrimSpace(path), maxResponseBytes)
+	}
+
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		var errorBody struct {
 			Error string `json:"error"`
 			Code  string `json:"code"`
 		}
-		_ = json.NewDecoder(limited).Decode(&errorBody)
+		if contracts.ScanWireJSON(payload) == nil {
+			_ = json.Unmarshal(payload, &errorBody)
+		}
 		code := errorBody.Code
 		if code == "" {
 			code = errorBody.Error
@@ -173,8 +231,22 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body []byte, t
 	if target == nil {
 		return nil
 	}
-	if err := json.NewDecoder(limited).Decode(target); err != nil {
+
+	if failure := contracts.ScanWireJSON(payload); failure != nil {
+		return fmt.Errorf("decode %s: %w", strings.TrimSpace(path), failure)
+	}
+	if err := json.Unmarshal(payload, target); err != nil {
 		return fmt.Errorf("decode %s: %w", strings.TrimSpace(path), err)
+	}
+
+	if schemaName != "" {
+		var generic any
+		if err := json.Unmarshal(payload, &generic); err != nil {
+			return fmt.Errorf("decode %s for validation: %w", strings.TrimSpace(path), err)
+		}
+		if err := c.validator.Validate(schemaName, generic); err != nil {
+			return fmt.Errorf("validate %s: %w", schemaName, err)
+		}
 	}
 	return nil
 }

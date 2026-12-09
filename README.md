@@ -153,10 +153,10 @@ Docker with Compose.
 ### Docker Compose (trusted-local development)
 
 The default `compose.yaml` is a trusted-local stack. It migrates PostgreSQL and
-starts `control`; the daemon container reports enrollment status until an
-operator completes `symmetryd enroll`. PostgreSQL data is kept in the
-`postgres_data` volume and the control plane is published only to
-`127.0.0.1:4000` over HTTP.
+starts `control` on `127.0.0.1:4000` over HTTP. The daemon deliberately does not
+run inside this stack: an enrollment-initiated daemon must see a loopback control
+origin, so `symmetryd enroll --control http://127.0.0.1:4000` runs on the host.
+PostgreSQL data is kept in the `postgres_data` volume.
 
 ```sh
 docker compose config
@@ -166,9 +166,8 @@ docker compose down
 ```
 
 Use `docker compose down -v` only when intentionally deleting local database
-data and the persisted GitHub/Azure CLI login state. The daemon image is a static
-Go binary and deliberately contains no machine-local coding-agent or repository
-credentials.
+data. The daemon image is a static Go binary and deliberately contains no
+machine-local coding-agent, repository, or provider credentials.
 
 ### Local development
 
@@ -197,7 +196,10 @@ go run ./cmd/symmetryd status
 `symmetryd` keeps its single-writer SQLite WAL state at
 `$XDG_STATE_HOME/symmetry/v2/state.db` (Windows: `%LOCALAPPDATA%\symmetry\v2\state.db`). Plain
 HTTP control URLs are accepted only on loopback; every other control and Entra authority URL must
-use HTTPS.
+use HTTPS. The 90-day `instance_token` lives in the OS credential store (Windows Credential
+Manager, or a `0600` file on POSIX); only its lookup reference and SHA-256 digest are stored in
+SQLite. After a crash, `go run ./cmd/symmetryd recover` replays durable receipts byte-identically
+and acknowledges each one only after Control confirms it.
 
 ### Production topology
 

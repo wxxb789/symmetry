@@ -3,8 +3,13 @@ defmodule SymmetryControl.Application do
 
   use Application
 
+  alias SymmetryControl.Accounts.EntraJwks
+
   @impl true
   def start(_type, _args) do
+    validate_settings!()
+    EntraJwks.attach_telemetry()
+
     children =
       [
         SymmetryControl.Repo,
@@ -16,10 +21,16 @@ defmodule SymmetryControl.Application do
     Supervisor.start_link(children, strategy: :one_for_one, name: SymmetryControl.Supervisor)
   end
 
+  defp validate_settings! do
+    if SymmetryControl.Settings.entra(:tenant_id) do
+      SymmetryControl.Settings.validate_entra!()
+    end
+  end
+
   defp jwks_children do
     case SymmetryControl.Settings.jwks_url() do
       nil -> []
-      _url -> [{SymmetryControl.Accounts.EntraJwks, []}]
+      _url -> [{EntraJwks, []}]
     end
   end
 

@@ -29,7 +29,7 @@ defmodule SymmetryControlWeb.Router do
   end
 
   pipeline :mcp_credential do
-    plug CredentialAuth, kinds: [:recall_mcp_token, :run_token], privileged: true
+    plug CredentialAuth, kinds: [:recall_mcp_token, :run_token], privileged: true, live: true
   end
 
   pipeline :csrf do
@@ -46,17 +46,12 @@ defmodule SymmetryControlWeb.Router do
     get "/healthz", HealthController, :show
   end
 
-  scope "/api/v1", SymmetryControlWeb do
-    pipe_through :api
-
-    match :*, "/*path", ProtocolController, :retired
-  end
-
   scope "/api/v2", SymmetryControlWeb do
     pipe_through :api
 
     get "/auth/config", AuthConfigController, :show
     post "/instances/enroll", InstanceController, :enroll
+    post "/instances/:instance_id/re-enroll", InstanceController, :re_enroll
   end
 
   scope "/api/v2", SymmetryControlWeb do
@@ -106,6 +101,7 @@ defmodule SymmetryControlWeb.Router do
     pipe_through [:api, :user_session, :csrf]
 
     post "/logout", AuthController, :logout
+    post "/ws-grant", WsGrantController, :create
   end
 
   if Mix.env() in [:dev, :test] do

@@ -12,20 +12,38 @@ import (
 	"sync"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 // ErrReceiptConflict reports a differing body for an already stored transition.
 var ErrReceiptConflict = errors.New("recovery receipt body conflicts with the stored body")
 
+// ErrOutboxConflict reports a reused effect id with a different kind or payload.
+var ErrOutboxConflict = errors.New("outbox id was reused for a different effect")
+
+// ErrDiskFull reports SQLITE_FULL: the daemon must pause writes and surface the condition.
+var ErrDiskFull = errors.New("sqlite database is full")
+
+// ErrCheckpointBusy reports that a WAL checkpoint could not drain every frame yet.
+var ErrCheckpointBusy = errors.New("wal checkpoint is blocked by active readers")
+
 // Enrollment is the durable instance identity used after daemon restarts.
 type Enrollment struct {
-	InstanceID    string
-	InstanceToken string
-	ExpiresAt     time.Time
-	ControlURL    string
-	InstanceKind  string
-	EnrolledAt    time.Time
+	InstanceID   string
+	SecretRef    string
+	TokenSHA256  []byte
+	ExpiresAt    time.Time
+	ControlURL   string
+	InstanceKind string
+	EnrolledAt   time.Time
+}
+
+// CheckpointResult is SQLite's `wal_checkpoint` result: `busy` is 1 when readers
+// prevented a full checkpoint.
+type CheckpointResult struct {
+	Busy        int
+	LogFrames   int
+	Checkpoints int
 }
 
 // OutboxItem is one durable pending external effect.
@@ -92,7 +110,8 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE TABLE IF NOT EXISTS enrollment (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   instance_id TEXT NOT NULL,
-  instance_token TEXT NOT NULL,
+  secret_ref TEXT NOT NULL DEFAULT '',
+  token_sha256 BLOB NOT NULL DEFAULT x'',
   expires_at TEXT NOT NULL,
   control_url TEXT NOT NULL,
   instance_kind TEXT NOT NULL,
@@ -122,13 +141,77 @@ CREATE TABLE IF NOT EXISTS cursors (
   updated_at TEXT NOT NULL
 );
 
-INSERT INTO meta (key, value) VALUES ('schema_version', '1')
+INSERT INTO meta (key, value) VALUES ('schema_version', '2')
 ON CONFLICT (key) DO NOTHING;
 `
 	if _, err := s.writeDB.ExecContext(ctx, schema); err != nil {
-		return fmt.Errorf("apply schema: %w", err)
+		return fmt.Errorf("apply schema: %w", classify(err))
+	}
+
+	if err := s.migrateLegacyEnrollment(ctx); err != nil {
+		return err
 	}
 	return nil
+}
+
+// migrateLegacyEnrollment rebuilds a pre-keychain enrollment row without the plaintext
+// bearer. The credential then has to be re-enrolled into the secret store.
+func (s *Store) migrateLegacyEnrollment(ctx context.Context) error {
+	columns, err := s.enrollmentColumns(ctx)
+	if err != nil {
+		return err
+	}
+
+	_, legacyToken := columns["instance_token"]
+	_, secretRef := columns["secret_ref"]
+
+	if legacyToken || !secretRef {
+		const rebuild = `
+ALTER TABLE enrollment RENAME TO enrollment_legacy;
+CREATE TABLE enrollment (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  instance_id TEXT NOT NULL,
+  secret_ref TEXT NOT NULL DEFAULT '',
+  token_sha256 BLOB NOT NULL DEFAULT x'',
+  expires_at TEXT NOT NULL,
+  control_url TEXT NOT NULL,
+  instance_kind TEXT NOT NULL,
+  enrolled_at TEXT NOT NULL
+);
+INSERT INTO enrollment (id, instance_id, expires_at, control_url, instance_kind, enrolled_at)
+  SELECT id, instance_id, expires_at, control_url, instance_kind, enrolled_at FROM enrollment_legacy;
+DROP TABLE enrollment_legacy;
+`
+		if _, err := s.writeDB.ExecContext(ctx, rebuild); err != nil {
+			return fmt.Errorf("rebuild enrollment schema: %w", classify(err))
+		}
+	}
+
+	if _, err := s.writeDB.ExecContext(ctx, `UPDATE meta SET value = '2' WHERE key = 'schema_version'`); err != nil {
+		return fmt.Errorf("record schema version: %w", classify(err))
+	}
+	return nil
+}
+
+func (s *Store) enrollmentColumns(ctx context.Context) (map[string]struct{}, error) {
+	rows, err := s.writeDB.QueryContext(ctx, `PRAGMA table_info(enrollment)`)
+	if err != nil {
+		return nil, fmt.Errorf("inspect enrollment schema: %w", classify(err))
+	}
+	defer rows.Close()
+
+	columns := map[string]struct{}{}
+	for rows.Next() {
+		var position int
+		var name, kind string
+		var notNull, primaryKey int
+		var defaultValue any
+		if err := rows.Scan(&position, &name, &kind, &notNull, &defaultValue, &primaryKey); err != nil {
+			return nil, err
+		}
+		columns[name] = struct{}{}
+	}
+	return columns, rows.Err()
 }
 
 // Close checkpoints the WAL and closes both pools.
@@ -154,25 +237,27 @@ func (s *Store) SaveEnrollment(ctx context.Context, enrollment Enrollment) error
 	defer s.writeMu.Unlock()
 
 	_, err := s.writeDB.ExecContext(ctx, `
-INSERT INTO enrollment (id, instance_id, instance_token, expires_at, control_url, instance_kind, enrolled_at)
-VALUES (1, ?, ?, ?, ?, ?, ?)
+INSERT INTO enrollment (id, instance_id, secret_ref, token_sha256, expires_at, control_url, instance_kind, enrolled_at)
+VALUES (1, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET
   instance_id = excluded.instance_id,
-  instance_token = excluded.instance_token,
+  secret_ref = excluded.secret_ref,
+  token_sha256 = excluded.token_sha256,
   expires_at = excluded.expires_at,
   control_url = excluded.control_url,
   instance_kind = excluded.instance_kind,
   enrolled_at = excluded.enrolled_at
 `,
 		enrollment.InstanceID,
-		enrollment.InstanceToken,
+		enrollment.SecretRef,
+		enrollment.TokenSHA256,
 		formatTime(enrollment.ExpiresAt),
 		enrollment.ControlURL,
 		enrollment.InstanceKind,
 		formatTime(enrollment.EnrolledAt),
 	)
 	if err != nil {
-		return fmt.Errorf("save enrollment: %w", err)
+		return fmt.Errorf("save enrollment: %w", classify(err))
 	}
 	return nil
 }
@@ -180,12 +265,20 @@ ON CONFLICT (id) DO UPDATE SET
 // Enrollment returns the durable enrollment, if any.
 func (s *Store) Enrollment(ctx context.Context) (*Enrollment, error) {
 	row := s.readDB.QueryRowContext(ctx, `
-SELECT instance_id, instance_token, expires_at, control_url, instance_kind, enrolled_at
+SELECT instance_id, secret_ref, token_sha256, expires_at, control_url, instance_kind, enrolled_at
 FROM enrollment WHERE id = 1`)
 
 	var enrollment Enrollment
 	var expiresAt, enrolledAt string
-	if err := row.Scan(&enrollment.InstanceID, &enrollment.InstanceToken, &expiresAt, &enrollment.ControlURL, &enrollment.InstanceKind, &enrolledAt); err != nil {
+	if err := row.Scan(
+		&enrollment.InstanceID,
+		&enrollment.SecretRef,
+		&enrollment.TokenSHA256,
+		&expiresAt,
+		&enrollment.ControlURL,
+		&enrollment.InstanceKind,
+		&enrolledAt,
+	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -206,12 +299,28 @@ func (s *Store) EnqueueOutbox(ctx context.Context, id, kind string, payload []by
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	_, err := s.writeDB.ExecContext(ctx, `
+	result, err := s.writeDB.ExecContext(ctx, `
 INSERT INTO outbox (id, kind, payload, created_at)
 VALUES (?, ?, ?, ?)
 ON CONFLICT (id) DO NOTHING`, id, kind, payload, formatTime(time.Now().UTC()))
 	if err != nil {
-		return fmt.Errorf("enqueue outbox %s: %w", id, err)
+		return fmt.Errorf("enqueue outbox %s: %w", id, classify(err))
+	}
+
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if inserted == 0 {
+		var existingKind string
+		var existingPayload []byte
+		if err := s.writeDB.QueryRowContext(ctx, `SELECT kind, payload FROM outbox WHERE id = ?`, id).
+			Scan(&existingKind, &existingPayload); err != nil {
+			return fmt.Errorf("read conflicting outbox %s: %w", id, classify(err))
+		}
+		if existingKind != kind || !bytes.Equal(existingPayload, payload) {
+			return fmt.Errorf("%w: %s", ErrOutboxConflict, id)
+		}
 	}
 	return nil
 }
@@ -250,7 +359,7 @@ func (s *Store) AckOutbox(ctx context.Context, id string) error {
 	defer s.writeMu.Unlock()
 
 	_, err := s.writeDB.ExecContext(ctx, `UPDATE outbox SET acked_at = ? WHERE id = ? AND acked_at IS NULL`, formatTime(time.Now().UTC()), id)
-	return err
+	return classify(err)
 }
 
 // RecordDeliveryAttempt increments the attempt counter for an effect.
@@ -259,7 +368,23 @@ func (s *Store) RecordDeliveryAttempt(ctx context.Context, id string) error {
 	defer s.writeMu.Unlock()
 
 	_, err := s.writeDB.ExecContext(ctx, `UPDATE outbox SET attempts = attempts + 1 WHERE id = ?`, id)
-	return err
+	return classify(err)
+}
+
+// Checkpoint runs a bounded PASSIVE WAL checkpoint and reports blocked readers.
+func (s *Store) Checkpoint(ctx context.Context) (CheckpointResult, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	var result CheckpointResult
+	row := s.writeDB.QueryRowContext(ctx, `PRAGMA wal_checkpoint(PASSIVE)`)
+	if err := row.Scan(&result.Busy, &result.LogFrames, &result.Checkpoints); err != nil {
+		return result, classify(err)
+	}
+	if result.Busy != 0 {
+		return result, ErrCheckpointBusy
+	}
+	return result, nil
 }
 
 // StoreRecoveryReceipt persists a terminal replay body exactly once.
@@ -342,4 +467,20 @@ func parseTime(value string) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("parse state timestamp %q: %w", value, err)
 	}
 	return parsed, nil
+}
+
+const sqliteCodeFull = 13
+
+// classify surfaces SQLITE_FULL (including extended codes) as ErrDiskFull so a running
+// daemon can pause effects instead of retrying into the same exhausted database.
+func classify(err error) error {
+	if err == nil {
+		return nil
+	}
+
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) && sqliteErr.Code()&0xff == sqliteCodeFull {
+		return fmt.Errorf("%w: %v", ErrDiskFull, err)
+	}
+	return err
 }

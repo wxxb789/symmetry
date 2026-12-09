@@ -114,10 +114,14 @@ func expectedRawCode(name string) string {
 		return codeDuplicate
 	case strings.HasPrefix(name, "invalid-utf8"):
 		return codeInvalidUTF8
+	case strings.HasPrefix(name, "lone-"), strings.HasPrefix(name, "malformed-surrogate"):
+		return codeInvalidUTF8
 	case strings.HasPrefix(name, "unsafe-"):
 		return codeUnsafeInt
 	case strings.HasPrefix(name, "trailing-garbage"):
 		return codeTrailing
+	case strings.HasPrefix(name, "oversized"):
+		return codeTooLarge
 	default:
 		return codeInvalidJSON
 	}

@@ -16,6 +16,8 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/config"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/enroll"
+	"github.com/wxxb789/symmetry/daemon/internal/replay"
+	"github.com/wxxb789/symmetry/daemon/internal/secrets"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
@@ -45,6 +47,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runStatus(ctx, args[1:], stdout)
 	case "enroll":
 		return runEnroll(ctx, args[1:], stdout)
+	case "recover":
+		return runRecover(ctx, args[1:], stdout)
 	case "help", "--help", "-h":
 		printUsage(stdout)
 		return nil
@@ -166,19 +170,73 @@ func runEnroll(ctx context.Context, args []string, stdout io.Writer) error {
 			})
 		},
 		Save: func(ctx context.Context, result *control.EnrollResult) error {
+			secretStore := secrets.Default()
+			reference := secrets.Ref(loaded.ControlURL, result.InstanceID)
+			if err := secretStore.Set(ctx, reference, result.InstanceToken); err != nil {
+				return fmt.Errorf("store instance credential: %w", err)
+			}
+			digest := sha256.Sum256([]byte(result.InstanceToken))
+
 			return store.SaveEnrollment(ctx, state.Enrollment{
-				InstanceID:    result.InstanceID,
-				InstanceToken: result.InstanceToken,
-				ExpiresAt:     result.TokenExpiresAt,
-				ControlURL:    loaded.ControlURL,
-				InstanceKind:  instanceKind,
-				EnrolledAt:    time.Now().UTC(),
+				InstanceID:   result.InstanceID,
+				SecretRef:    reference,
+				TokenSHA256:  digest[:],
+				ExpiresAt:    result.TokenExpiresAt,
+				ControlURL:   loaded.ControlURL,
+				InstanceKind: instanceKind,
+				EnrolledAt:   time.Now().UTC(),
 			})
 		},
 		Out: stdout,
 	}
 
 	return flow.Run(ctx)
+}
+
+func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
+	flags := flag.NewFlagSet("recover", flag.ContinueOnError)
+	statePath := flags.String("state", "", "state database path")
+	controlURL := flags.String("control", "", "control base URL")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+
+	loaded, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if *statePath != "" {
+		loaded.StatePath = *statePath
+	}
+	if *controlURL != "" {
+		loaded.ControlURL = *controlURL
+	}
+
+	store, err := state.Open(loaded.StatePath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	client, err := control.New(loaded.ControlURL)
+	if err != nil {
+		return err
+	}
+
+	runner := &replay.Runner{Store: store, Secrets: secrets.Default(), Client: client, Out: stdout}
+	result, err := runner.Run(ctx)
+	if err != nil {
+		return err
+	}
+
+	_, err = fmt.Fprintf(
+		stdout,
+		"recovered %d effect(s): %d replayed, %d still pending\n",
+		result.Acknowledged,
+		result.Replayed,
+		result.Pending,
+	)
+	return err
 }
 
 func platform() (string, string, error) {
@@ -205,6 +263,7 @@ func printUsage(writer io.Writer) {
 
 Usage:
   symmetryd enroll [--automation] [--hostname NAME] [--control URL] [--state PATH]
+  symmetryd recover [--control URL] [--state PATH]
   symmetryd status [--state PATH]
   symmetryd version
 `)

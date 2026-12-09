@@ -124,6 +124,91 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     end
   end
 
+  test "a superseded generation cannot settle as the current owner", %{conn: conn} do
+    {instance, _instance_token} = instance(user())
+    run = run(instance)
+
+    Repo.update_all(
+      from(e in "execution_requests", where: e.id == type(^request_id(run), :binary_id)),
+      set: [current_generation: 2]
+    )
+
+    stale = settle(conn, run, "terminal-superseded-generation", %{"state" => "succeeded"})
+    assert stale.status == 409
+    assert json_body(stale)["error"] == "ownership_lost"
+
+    assert Repo.one(from(r in "runs", where: r.id == type(^run.run_id, :binary_id), select: r.terminal_transition_id)) ==
+             nil
+  end
+
+  test "progress is rejected on a settled run and on a superseded generation", %{conn: conn} do
+    {instance, _instance_token} = instance(user())
+    run = run(instance)
+
+    assert progress(conn, run, 3).status == 204
+
+    settled = settle(conn, run, "terminal-progress-guard", %{"state" => "succeeded"})
+    assert settled.status == 200
+
+    after_settle = progress(conn, run, 4)
+    assert after_settle.status == 409
+    assert json_body(after_settle)["error"] == "terminal_already_settled"
+
+    {second_instance, _token} = instance(user())
+    superseded = run(second_instance)
+    request = request_id(superseded)
+
+    Repo.update_all(
+      from(e in "execution_requests", where: e.id == type(^request, :binary_id)),
+      set: [current_generation: 2]
+    )
+
+    stale = progress(conn, superseded, 9)
+    assert stale.status == 409
+    assert json_body(stale)["error"] == "ownership_lost"
+  end
+
+  test "terminal transition identity must agree across path, body, and Idempotency-Key", %{conn: conn} do
+    {instance, _instance_token} = instance(user())
+    run = run(instance)
+
+    body = transition_body(run, "terminal-other-identity", %{"state" => "succeeded"})
+
+    mismatched_body =
+      conn
+      |> send_bearer(run.run_token)
+      |> json_put("/api/v2/runs/#{run.run_id}/terminal/terminal-path-identity", body)
+
+    assert mismatched_body.status == 400
+    assert json_body(mismatched_body)["error"] == "transition_identity_mismatch"
+
+    mismatched_header =
+      conn
+      |> send_bearer(run.run_token)
+      |> put_req_header("idempotency-key", "terminal-header-identity")
+      |> json_put("/api/v2/runs/#{run.run_id}/terminal/terminal-other-identity", body)
+
+    assert mismatched_header.status == 400
+    assert json_body(mismatched_header)["error"] == "transition_identity_mismatch"
+
+    matching =
+      conn
+      |> send_bearer(run.run_token)
+      |> put_req_header("idempotency-key", "terminal-other-identity")
+      |> json_put("/api/v2/runs/#{run.run_id}/terminal/terminal-other-identity", body)
+
+    assert matching.status == 200
+  end
+
+  defp request_id(run) do
+    Repo.one!(
+      from(r in "runs",
+        where: r.id == type(^run.run_id, :binary_id),
+        select: type(r.execution_request_id, :binary_id)
+      )
+    )
+  end
+
   defp settle(conn, run, transition_id, overrides, opts \\ []) do
     body = transition_body(run, transition_id, overrides, opts)
     conn |> send_bearer(run.run_token) |> json_put("/api/v2/runs/#{run.run_id}/terminal/#{transition_id}", body)

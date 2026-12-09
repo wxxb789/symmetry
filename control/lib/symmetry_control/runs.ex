@@ -2,22 +2,37 @@ defmodule SymmetryControl.Runs do
   @moduledoc """
   Fenced run progress and bounded late-terminal settlement.
 
-  Live mutations require an unexpired lease. A new terminal transition is
-  accepted within `lease_expires_at + 8 minutes`; an exact stored
-  `(run_id, transition_id)` plus canonical body replay stays idempotent forever,
-  including after a daemon restart that presents only its durable
+  Every terminal decision and progress write happens inside one transaction that locks the
+  authoritative `runs` row and re-reads `execution_requests.current_generation` plus the
+  current lease. A superseded generation, a replaced claim, a settled run, and an expired
+  live lease therefore fail closed instead of writing through stale data loaded earlier.
+
+  A new terminal transition is accepted within `lease_expires_at + 8 minutes`; an exact
+  stored `(run_id, transition_id)` plus RFC 8785 canonical body replay stays idempotent
+  forever, including after a daemon restart that presents only its durable
   `instance_token`.
   """
 
   import Ecto.Query
 
-  alias SymmetryControl.Accounts
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Repo
 
   @terminal_grace_seconds 480
+  @run_columns [
+    :id,
+    :execution_request_id,
+    :instance_id,
+    :generation,
+    :claim_id,
+    :state,
+    :terminal_transition_id,
+    :terminal_body_sha256,
+    :terminal_body,
+    :terminal_accepted_at
+  ]
 
   @type settlement_error ::
           :run_not_found
@@ -34,7 +49,7 @@ defmodule SymmetryControl.Runs do
     digest = CanonicalJson.sha256(body)
 
     Repo.transaction(fn ->
-      run = Accounts.run_row(run_id) || Repo.rollback(:run_not_found)
+      run = lock_run!(run_id)
       authorize_run!(run, credential)
 
       cond do
@@ -45,10 +60,52 @@ defmodule SymmetryControl.Runs do
           Repo.rollback(:terminal_already_settled)
 
         true ->
-          authorize_fence!(run, body)
-          settle(run, transition_id, body, digest)
+          request = lock_request!(run.execution_request_id)
+          authorize_fence!(run, request, body)
+          lease = lock_lease!(run)
+          authorize_epoch!(lease, request)
+          authorize_grace!(lease)
+          settle(run, lease, transition_id, body, digest)
       end
     end)
+  end
+
+  defp lock_run!(run_id) do
+    with {:ok, uuid} <- Ecto.UUID.cast(run_id),
+         %{} = run <-
+           Repo.one(
+             from(r in "runs", where: r.id == type(^uuid, :binary_id), select: map(r, ^@run_columns), lock: "FOR UPDATE")
+           ) do
+      normalize_run(run)
+    else
+      _other -> Repo.rollback(:run_not_found)
+    end
+  end
+
+  defp lock_request!(execution_request_id) do
+    from(e in "execution_requests",
+      where: e.id == type(^execution_request_id, :binary_id),
+      select: %{current_generation: e.current_generation, epoch_id: e.epoch_id, state: e.state},
+      lock: "FOR UPDATE"
+    )
+    |> Repo.one()
+    |> case do
+      nil -> Repo.rollback(:run_not_found)
+      request -> request
+    end
+  end
+
+  defp lock_lease!(run) do
+    from(l in "leases",
+      where: l.run_id == type(^run.id, :binary_id),
+      select: %{claim_id: l.claim_id, runtime_epoch: l.runtime_epoch, expires_at: l.expires_at},
+      lock: "FOR UPDATE"
+    )
+    |> Repo.one()
+    |> case do
+      nil -> Repo.rollback(:terminal_grace_expired)
+      lease -> Map.update!(lease, :claim_id, &uuid_string/1)
+    end
   end
 
   defp replay(run, digest) do
@@ -61,31 +118,68 @@ defmodule SymmetryControl.Runs do
     end
   end
 
-  defp settle(run, transition_id, body, digest) do
-    case lease_deadline(run.id) do
-      nil ->
-        Repo.rollback(:terminal_grace_expired)
+  defp authorize_fence!(run, request, body) do
+    cond do
+      run.claim_id != body["claim_id"] -> Repo.rollback(:ownership_lost)
+      run.generation != body["generation"] -> Repo.rollback(:ownership_lost)
+      request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
+      true -> :ok
+    end
+  end
 
-      expires_at ->
-        if DateTime.after?(now(), DateTime.shift(expires_at, second: @terminal_grace_seconds)) do
-          Repo.rollback(:terminal_grace_expired)
-        else
-          {1, _rows} =
-            Repo.update_all(
-              from(r in "runs", where: r.id == type(^run.id, :binary_id) and is_nil(r.terminal_transition_id)),
-              set: [
-                state: body["state"],
-                terminal_transition_id: transition_id,
-                terminal_body_sha256: digest,
-                terminal_body: body,
-                terminal_accepted_at: now(),
-                updated_at: now()
-              ]
-            )
+  defp authorize_epoch!(%{runtime_epoch: 0}, _request), do: :ok
+  defp authorize_epoch!(%{runtime_epoch: epoch}, %{epoch_id: epoch}), do: :ok
+  defp authorize_epoch!(_lease, _request), do: Repo.rollback(:ownership_lost)
 
-          accepted = %{run | terminal_transition_id: transition_id, state: body["state"], terminal_body_sha256: digest}
-          {:accepted, receipt(accepted, false)}
+  defp authorize_grace!(lease) do
+    if DateTime.after?(now(), DateTime.shift(lease.expires_at, second: @terminal_grace_seconds)) do
+      Repo.rollback(:terminal_grace_expired)
+    else
+      :ok
+    end
+  end
+
+  defp settle(run, lease, transition_id, body, digest) do
+    {updated, _rows} =
+      Repo.update_all(
+        from(r in "runs",
+          where:
+            r.id == type(^run.id, :binary_id) and is_nil(r.terminal_transition_id) and
+              r.claim_id == type(^run.claim_id, :binary_id) and r.generation == ^run.generation
+        ),
+        set: [
+          state: body["state"],
+          terminal_transition_id: transition_id,
+          terminal_body_sha256: digest,
+          terminal_body: body,
+          terminal_accepted_at: now(),
+          updated_at: now()
+        ]
+      )
+
+    case updated do
+      1 ->
+        accepted = %{run | terminal_transition_id: transition_id, state: body["state"], terminal_body_sha256: digest}
+        {:accepted, receipt(accepted, false)}
+
+      0 ->
+        classify_lost_race!(run, transition_id, digest, lease)
+    end
+  end
+
+  defp classify_lost_race!(run, transition_id, digest, _lease) do
+    case lock_run!(run.id) do
+      %{terminal_transition_id: ^transition_id} = reloaded ->
+        case replay(reloaded, digest) do
+          {:replayed, receipt} -> {:replayed, receipt}
+          other -> other
         end
+
+      %{terminal_transition_id: nil} ->
+        Repo.rollback(:ownership_lost)
+
+      _reloaded ->
+        Repo.rollback(:terminal_already_settled)
     end
   end
 
@@ -98,10 +192,6 @@ defmodule SymmetryControl.Runs do
     }
   end
 
-  defp lease_deadline(run_id) do
-    Repo.one(from(l in "leases", where: l.run_id == type(^run_id, :binary_id), select: l.expires_at))
-  end
-
   defp authorize_run!(run, %Credential{kind: :run_token, id: run_id}) do
     if run.id == run_id, do: :ok, else: Repo.rollback(:unauthorized)
   end
@@ -112,35 +202,65 @@ defmodule SymmetryControl.Runs do
 
   defp authorize_run!(_run, _credential), do: Repo.rollback(:unauthorized)
 
-  defp authorize_fence!(run, body) do
-    if run.claim_id == body["claim_id"] and run.generation == body["generation"] do
-      :ok
-    else
-      Repo.rollback(:ownership_lost)
-    end
-  end
-
   @spec record_progress(String.t(), map(), Credential.t()) :: :ok | {:error, settlement_error()}
-  def record_progress(run_id, attrs, %Credential{kind: :run_token, record: %{run: run, lease: lease}}) do
-    cond do
-      run.id != run_id -> {:error, :unauthorized}
-      lease.claim_id != run.claim_id -> {:error, :ownership_lost}
-      DateTime.after?(now(), lease.expires_at) -> {:error, :lease_expired}
-      true -> apply_progress(run_id, attrs)
+  def record_progress(run_id, attrs, %Credential{kind: :run_token, id: run_id}) do
+    run_id
+    |> progress_transaction(attrs)
+    |> case do
+      {:ok, :ok} -> :ok
+      {:error, reason} -> {:error, reason}
     end
   end
 
   def record_progress(_run_id, _attrs, _credential), do: {:error, :unauthorized}
 
-  defp apply_progress(run_id, attrs) do
-    {1, _rows} =
+  defp progress_transaction(run_id, attrs) do
+    Repo.transaction(fn ->
+      run = lock_run!(run_id)
+      request = lock_request!(run.execution_request_id)
+      lease = lock_lease!(run)
+      authorize_progress!(run, request, lease)
+      apply_progress(run, attrs)
+    end)
+  end
+
+  defp authorize_progress!(run, request, lease) do
+    cond do
+      not is_nil(run.terminal_transition_id) -> Repo.rollback(:terminal_already_settled)
+      request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
+      lease.claim_id != run.claim_id -> Repo.rollback(:ownership_lost)
+      DateTime.after?(now(), lease.expires_at) -> Repo.rollback(:lease_expired)
+      true -> :ok
+    end
+  end
+
+  defp apply_progress(run, attrs) do
+    {updated, _rows} =
       Repo.update_all(
-        from(r in "runs", where: r.id == type(^run_id, :binary_id)),
+        from(r in "runs",
+          where:
+            r.id == type(^run.id, :binary_id) and is_nil(r.terminal_transition_id) and
+              r.observed_room_seq <= ^attrs.observed_room_seq
+        ),
         set: [observed_room_seq: attrs.observed_room_seq, updated_at: now()]
       )
 
-    :ok
+    case updated do
+      1 -> :ok
+      0 -> Repo.rollback(:terminal_already_settled)
+    end
   end
+
+  defp normalize_run(run) do
+    run
+    |> Map.update!(:id, &uuid_string/1)
+    |> Map.update!(:execution_request_id, &uuid_string/1)
+    |> Map.update!(:instance_id, &uuid_string/1)
+    |> Map.update!(:claim_id, &uuid_string/1)
+  end
+
+  defp uuid_string(<<_::128>> = value), do: Ecto.UUID.load!(value)
+  defp uuid_string(value), do: value
 
   defp now, do: DateTime.truncate(DateTime.utc_now(), :microsecond)
 end

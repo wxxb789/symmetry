@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +43,10 @@ type DeviceClient struct {
 	AuthorityURL string
 	ClientID     string
 	Scope        string
+
+	// Now and Sleep are injectable for deterministic pacing tests.
+	Now   func() time.Time
+	Sleep func(context.Context, time.Duration) error
 }
 
 // RequestDeviceCode starts the device authorization grant.
@@ -76,50 +81,99 @@ func (d *DeviceClient) RequestDeviceCode(ctx context.Context) (*DeviceCode, erro
 
 // PollAccessToken waits for the delegated user to complete the device grant.
 func (d *DeviceClient) PollAccessToken(ctx context.Context, code *DeviceCode) (string, error) {
-	interval := time.Duration(code.Interval) * time.Second
-	if interval <= 0 {
-		interval = 5 * time.Second
+	lifetime := time.Duration(code.ExpiresIn) * time.Second
+	if code.ExpiresIn <= 0 {
+		lifetime = 15 * time.Minute
 	}
 
-	deadline := time.Now().Add(time.Duration(code.ExpiresIn) * time.Second)
-	if code.ExpiresIn <= 0 {
-		deadline = time.Now().Add(15 * time.Minute)
+	deadline := d.now().Add(lifetime)
+	ctx, cancel := context.WithTimeout(ctx, lifetime)
+	defer cancel()
+
+	delay := time.Duration(code.Interval) * time.Second
+	if delay <= 0 {
+		delay = 5 * time.Second
 	}
+
+	// RFC 8628 requires waiting the advertised interval before the first poll.
+	if err := d.sleep(ctx, delay); err != nil {
+		return "", err
+	}
+
+	transientAttempts := 0
 
 	for {
-		if time.Now().After(deadline) {
+		if !d.now().Before(deadline) {
 			return "", errors.New("device authorization expired before approval")
 		}
 
-		accessToken, retryAfter, err := d.pollOnce(ctx, code.DeviceCode)
-		if err == nil {
+		accessToken, retryAfter, outcome, err := d.pollOnce(ctx, code.DeviceCode)
+		switch outcome {
+		case pollToken:
 			return accessToken, nil
-		}
-		var pending *pollPending
-		if !errors.As(err, &pending) {
+
+		case pollFatal:
 			return "", err
-		}
-		if retryAfter > 0 {
-			interval = retryAfter
+
+		case pollPending:
+			transientAttempts = 0
+			if retryAfter > delay {
+				delay = retryAfter
+			}
+
+		case pollSlowDown:
+			transientAttempts = 0
+			delay += 5 * time.Second
+			if retryAfter > delay {
+				delay = retryAfter
+			}
+
+		case pollTransient:
+			transientAttempts++
+			if transientAttempts > 3 {
+				return "", fmt.Errorf("entra device poll failed: %w", err)
+			}
+			delay = transientDelay(delay, retryAfter)
 		}
 
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return "", ctx.Err()
-		case <-timer.C:
+		remaining := deadline.Sub(d.now())
+		if remaining <= 0 {
+			return "", errors.New("device authorization expired before approval")
+		}
+		if delay > remaining {
+			delay = remaining
+		}
+		if err := d.sleep(ctx, delay); err != nil {
+			return "", err
 		}
 	}
 }
 
-type pollPending struct {
-	reason string
+type pollOutcome int
+
+const (
+	pollToken pollOutcome = iota
+	pollPending
+	pollSlowDown
+	pollTransient
+	pollFatal
+)
+
+func transientDelay(current, retryAfter time.Duration) time.Duration {
+	backoff := current * 2
+	if backoff < 500*time.Millisecond {
+		backoff = 500 * time.Millisecond
+	}
+	if backoff > 30*time.Second {
+		backoff = 30 * time.Second
+	}
+	if retryAfter > backoff {
+		backoff = retryAfter
+	}
+	return backoff
 }
 
-func (p *pollPending) Error() string { return p.reason }
-
-func (d *DeviceClient) pollOnce(ctx context.Context, deviceCode string) (string, time.Duration, error) {
+func (d *DeviceClient) pollOnce(ctx context.Context, deviceCode string) (string, time.Duration, pollOutcome, error) {
 	form := url.Values{
 		"grant_type":  {"urn:ietf:params:oauth:grant-type:device_code"},
 		"client_id":   {d.ClientID},
@@ -128,23 +182,24 @@ func (d *DeviceClient) pollOnce(ctx context.Context, deviceCode string) (string,
 
 	response, err := d.sendForm(ctx, "/oauth2/v2.0/token", form)
 	if err != nil {
-		return "", 0, fmt.Errorf("entra device poll: %w", err)
+		return "", 0, pollTransient, fmt.Errorf("entra device poll: %w", err)
 	}
 	defer response.Body.Close()
 
 	limited := io.LimitReader(response.Body, maxDeviceResponseBytes)
+	retryAfter := retryAfterDelay(response.Header.Get("retry-after"))
 
 	if response.StatusCode == http.StatusOK {
 		var payload struct {
 			AccessToken string `json:"access_token"`
 		}
 		if err := json.NewDecoder(limited).Decode(&payload); err != nil {
-			return "", 0, err
+			return "", 0, pollTransient, err
 		}
 		if payload.AccessToken == "" {
-			return "", 0, errors.New("entra token response had no access token")
+			return "", 0, pollTransient, errors.New("entra token response had no access token")
 		}
-		return payload.AccessToken, 0, nil
+		return payload.AccessToken, 0, pollToken, nil
 	}
 
 	var payload struct {
@@ -155,15 +210,48 @@ func (d *DeviceClient) pollOnce(ctx context.Context, deviceCode string) (string,
 
 	switch payload.Error {
 	case "authorization_pending":
-		return "", 0, &pollPending{reason: "authorization pending"}
+		return "", retryAfter, pollPending, errors.New("authorization pending")
 	case "slow_down":
-		return "", 10 * time.Second, &pollPending{reason: "device poll slowed down"}
+		return "", retryAfter, pollSlowDown, errors.New("device poll slowed down")
 	case "authorization_declined":
-		return "", 0, errors.New("device authorization was declined")
+		return "", 0, pollFatal, errors.New("device authorization was declined")
 	case "expired_token":
-		return "", 0, errors.New("device authorization expired")
+		return "", 0, pollFatal, errors.New("device authorization expired")
 	default:
-		return "", 0, fmt.Errorf("entra device token error: %s", payload.Error)
+		if response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500 {
+			return "", retryAfter, pollTransient, fmt.Errorf("entra device token error: %s", payload.Error)
+		}
+		return "", 0, pollFatal, fmt.Errorf("entra device token error: %s", payload.Error)
+	}
+}
+
+func retryAfterDelay(value string) time.Duration {
+	seconds, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil || seconds <= 0 {
+		return 0
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (d *DeviceClient) now() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
+}
+
+func (d *DeviceClient) sleep(ctx context.Context, duration time.Duration) error {
+	if d.Sleep != nil {
+		return d.Sleep(ctx, duration)
+	}
+
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 
@@ -196,7 +284,8 @@ func (d *DeviceClient) sendForm(ctx context.Context, path string, form url.Value
 }
 
 func (d *DeviceClient) resolve(path string) (string, error) {
-	parsed, err := url.Parse(strings.TrimRight(d.AuthorityURL, "/") + path)
+	authority := strings.TrimSuffix(strings.TrimRight(d.AuthorityURL, "/"), "/v2.0")
+	parsed, err := url.Parse(authority + path)
 	if err != nil {
 		return "", err
 	}
