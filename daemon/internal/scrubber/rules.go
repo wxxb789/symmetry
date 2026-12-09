@@ -39,50 +39,41 @@ var secretRules = []secretRule{
 }
 
 type literalStarter struct {
-	literal string
+	literal []byte
 	kind    string
 }
 
 // Longest literals first so overlapping prefixes resolve to the most specific
 // redaction kind.
 var literalStarters = []literalStarter{
-	{literal: "-----BEGIN", kind: kindPEM},
-	{literal: "github_pat_", kind: kindGitHub},
-	{literal: "sk-ant-", kind: kindAnthropic},
-	{literal: "sk-proj-", kind: kindOpenAI},
-	{literal: "glpat-", kind: kindGitLab},
-	{literal: "ghp_", kind: kindGitHub},
-	{literal: "gho_", kind: kindGitHub},
-	{literal: "ghu_", kind: kindGitHub},
-	{literal: "ghs_", kind: kindGitHub},
-	{literal: "ghr_", kind: kindGitHub},
-	{literal: "xoxb-", kind: kindSlack},
-	{literal: "xoxa-", kind: kindSlack},
-	{literal: "xoxp-", kind: kindSlack},
-	{literal: "xoxr-", kind: kindSlack},
-	{literal: "xoxs-", kind: kindSlack},
-	{literal: "AKIA", kind: kindAWS},
-	{literal: "eyJ", kind: kindJWT},
-	{literal: "sig=", kind: kindAzureSAS},
+	{literal: []byte("-----BEGIN"), kind: kindPEM},
+	{literal: []byte("github_pat_"), kind: kindGitHub},
+	{literal: []byte("sk-ant-"), kind: kindAnthropic},
+	{literal: []byte("sk-proj-"), kind: kindOpenAI},
+	{literal: []byte("glpat-"), kind: kindGitLab},
+	{literal: []byte("ghp_"), kind: kindGitHub},
+	{literal: []byte("gho_"), kind: kindGitHub},
+	{literal: []byte("ghu_"), kind: kindGitHub},
+	{literal: []byte("ghs_"), kind: kindGitHub},
+	{literal: []byte("ghr_"), kind: kindGitHub},
+	{literal: []byte("xoxb-"), kind: kindSlack},
+	{literal: []byte("xoxa-"), kind: kindSlack},
+	{literal: []byte("xoxp-"), kind: kindSlack},
+	{literal: []byte("xoxr-"), kind: kindSlack},
+	{literal: []byte("xoxs-"), kind: kindSlack},
+	{literal: []byte("AKIA"), kind: kindAWS},
+	{literal: []byte("eyJ"), kind: kindJWT},
+	{literal: []byte("sig="), kind: kindAzureSAS},
 }
 
-// partialStarters are held when they are a suffix of the pending buffer so a
-// starter split across chunks is still recognized. "://" is included because
-// emitting a trailing colon would hide the URI scheme boundary from the next
-// chunk.
-var partialStarters = []string{
-	"-----BEGIN",
-	"github_pat_",
-	"sk-ant-",
-	"sk-proj-",
-	"glpat-",
-	"ghp_", "gho_", "ghu_", "ghs_", "ghr_",
-	"xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-",
-	"AKIA",
-	"eyJ",
-	"sig=",
-	"://",
-}
+var (
+	pemBeginBytes    = []byte("-----BEGIN")
+	pemDashBytes     = []byte("-----")
+	pemPrivateKey    = []byte("PRIVATE KEY")
+	pemEndBytes      = []byte("-----END ")
+	pemEndShortBytes = []byte("-----END")
+	uriSchemeSep     = []byte("://")
+)
 
 type match struct {
 	start int
@@ -112,7 +103,7 @@ func firstMatch(buf []byte, set *credentialSet) (match, bool) {
 	}
 	if set != nil {
 		for _, value := range set.values {
-			index := bytes.Index(buf, []byte(value))
+			index := bytes.Index(buf, value)
 			if index < 0 {
 				continue
 			}
@@ -128,14 +119,14 @@ func firstMatch(buf []byte, set *credentialSet) (match, bool) {
 
 func firstCandidate(buf []byte, final bool) (candidate, bool) {
 	for index := range buf {
-		if bytes.HasPrefix(buf[index:], []byte("-----BEGIN")) && boundaryBefore(buf, index) {
-			if candidate, ok := parsePEMCandidate(buf, index); ok {
-				return candidate, true
-			}
-		}
 		if boundaryBefore(buf, index) {
+			if bytes.HasPrefix(buf[index:], pemBeginBytes) {
+				if candidate, ok := parsePEMCandidate(buf, index); ok {
+					return candidate, true
+				}
+			}
 			for _, starter := range literalStarters {
-				if !bytes.HasPrefix(buf[index:], []byte(starter.literal)) {
+				if !bytes.HasPrefix(buf[index:], starter.literal) {
 					continue
 				}
 				end := tokenSpanEnd(buf, index)
@@ -157,12 +148,11 @@ func firstCandidate(buf []byte, final bool) (candidate, bool) {
 }
 
 func parsePEMCandidate(buf []byte, start int) (candidate, bool) {
-	const begin = "-----BEGIN "
-	headerStart := start + len(begin)
+	headerStart := start + len(pemBeginBytes) + 1
 	if headerStart > len(buf) {
 		return candidate{}, false
 	}
-	closeOffset := bytes.Index(buf[headerStart:], []byte("-----"))
+	closeOffset := bytes.Index(buf[headerStart:], pemDashBytes)
 	if closeOffset < 0 {
 		if bytes.IndexAny(buf[headerStart:], "\r\n") >= 0 {
 			return candidate{}, false
@@ -174,16 +164,15 @@ func parsePEMCandidate(buf []byte, start int) (candidate, bool) {
 	if bytes.IndexAny(header, "\r\n") >= 0 {
 		return candidate{}, false
 	}
-	if !bytes.Contains(header, []byte("PRIVATE KEY")) {
+	if !bytes.Contains(header, pemPrivateKey) {
 		return candidate{}, false
 	}
-	const endMarker = "-----END "
-	if relative := bytes.Index(buf[headerEnd:], []byte(endMarker)); relative >= 0 {
+	if relative := bytes.Index(buf[headerEnd:], pemEndBytes); relative >= 0 {
 		endStart := headerEnd + relative
-		rest := buf[endStart+len(endMarker):]
-		if closeOffset := bytes.Index(rest, []byte("-----")); closeOffset >= 0 &&
+		rest := buf[endStart+len(pemEndBytes):]
+		if closeOffset := bytes.Index(rest, pemDashBytes); closeOffset >= 0 &&
 			bytes.IndexAny(rest[:closeOffset], "\r\n") < 0 {
-			end := endStart + len(endMarker) + closeOffset + 5
+			end := endStart + len(pemEndBytes) + closeOffset + len(pemDashBytes)
 			return candidate{start: start, end: end, kind: kindPEM, open: false}, true
 		}
 	}
@@ -229,15 +218,15 @@ func parseURICandidate(buf []byte, colon int, final bool) (candidate, bool) {
 }
 
 func suffixHold(buf []byte, set *credentialSet) int {
-	hold := 0
-	for _, starter := range partialStarters {
-		if prefix := suffixPrefix(buf, []byte(starter)); prefix > hold {
+	hold := suffixPrefix(buf, uriSchemeSep)
+	for _, starter := range literalStarters {
+		if prefix := suffixPrefix(buf, starter.literal); prefix > hold {
 			hold = prefix
 		}
 	}
 	if set != nil {
 		for _, value := range set.values {
-			if prefix := suffixPrefix(buf, []byte(value)); prefix > hold {
+			if prefix := suffixPrefix(buf, value); prefix > hold {
 				hold = prefix
 			}
 		}

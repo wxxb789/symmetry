@@ -128,10 +128,7 @@ func sensitiveKey(key string) bool {
 	case "authorization", "cookie", "x-api-key":
 		return true
 	}
-	if strings.Contains(lower, "secret") || strings.Contains(lower, "token") || strings.Contains(lower, "password") {
-		return true
-	}
-	return false
+	return strings.Contains(lower, "secret") || strings.Contains(lower, "token") || strings.Contains(lower, "password")
 }
 
 func marshalPlaceholderString(value string) []byte {

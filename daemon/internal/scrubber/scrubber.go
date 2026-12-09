@@ -4,8 +4,9 @@
 package scrubber
 
 import (
+	"bytes"
 	"errors"
-	"sort"
+	"slices"
 	"strings"
 	"sync/atomic"
 )
@@ -49,8 +50,7 @@ type Registry struct {
 }
 
 type credentialSet struct {
-	values []string
-	maxLen int
+	values [][]byte
 }
 
 // NewRegistry returns an empty credential registry.
@@ -58,13 +58,11 @@ func NewRegistry() *Registry {
 	return &Registry{}
 }
 
-// Replace atomically installs values and returns the count kept. Duplicate
-// values collapse; empty values are rejected because they would match every
-// offset and make scrubbing meaningless.
+// Replace atomically installs exact credential values. Duplicate values
+// collapse; empty values are rejected.
 func (r *Registry) Replace(values []string) error {
 	seen := make(map[string]struct{}, len(values))
-	kept := make([]string, 0, len(values))
-	maxLen := 0
+	kept := make([][]byte, 0, len(values))
 	for _, value := range values {
 		if value == "" {
 			return errors.New("scrubber: credential value must not be empty")
@@ -73,18 +71,15 @@ func (r *Registry) Replace(values []string) error {
 			continue
 		}
 		seen[value] = struct{}{}
-		kept = append(kept, value)
-		if len(value) > maxLen {
-			maxLen = len(value)
-		}
+		kept = append(kept, []byte(value))
 	}
-	sort.Slice(kept, func(i, j int) bool {
-		if len(kept[i]) != len(kept[j]) {
-			return len(kept[i]) > len(kept[j])
+	slices.SortFunc(kept, func(a, b []byte) int {
+		if len(a) != len(b) {
+			return len(b) - len(a)
 		}
-		return kept[i] < kept[j]
+		return bytes.Compare(a, b)
 	})
-	r.current.Store(&credentialSet{values: kept, maxLen: maxLen})
+	r.current.Store(&credentialSet{values: kept})
 	return nil
 }
 
@@ -107,7 +102,11 @@ func (r *Registry) Values() []string {
 	if set == nil {
 		return nil
 	}
-	return append([]string(nil), set.values...)
+	values := make([]string, len(set.values))
+	for index, value := range set.values {
+		values[index] = string(value)
+	}
+	return values
 }
 
 func (r *Registry) snapshot() *credentialSet {

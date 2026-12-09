@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 )
@@ -53,8 +54,7 @@ func buildMergeProposal(revision BundleRevision, artifact Artifact, current []by
 			deleteJSONPath(merged, key)
 			continue
 		}
-		cloned := cloneJSONValue(value)
-		setJSONPath(merged, key, cloned)
+		setJSONPath(merged, key, cloneJSONValue(value))
 		setJSONPath(patch, key, cloneJSONValue(value))
 	}
 	mergedBytes := marshalJSONObject(merged)
@@ -73,7 +73,7 @@ func buildMergeProposal(revision BundleRevision, artifact Artifact, current []by
 		BundleRevision:       revision.Revision,
 		ManifestSHA256:       revision.ManifestSHA256,
 		ContentSHA256:        artifact.ContentSHA256,
-		ManagedKeys:          append([]string(nil), artifact.ManagedKeys...),
+		ManagedKeys:          slices.Clone(artifact.ManagedKeys),
 		BaseContentSHA256:    sha256Hex(current),
 		UnifiedDiff:          unifiedDiff(artifact.TargetPath, canonicalCurrent, mergedBytes),
 		ManagedPatch:         patchBytes,

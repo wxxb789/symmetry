@@ -3,7 +3,8 @@ package harnesssync
 import (
 	"encoding/json"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -47,22 +48,12 @@ func NewManagedState() ManagedState {
 // Clone deep-copies state so apply results never alias prior snapshots.
 func (state ManagedState) Clone() ManagedState {
 	cloned := NewManagedState()
-	for key, entry := range state.Entries {
-		cloned.Entries[key] = entry
-	}
+	maps.Copy(cloned.Entries, state.Entries)
 	for target, values := range state.ManagedValues {
-		copied := make(map[string]json.RawMessage, len(values))
-		for key, value := range values {
-			copied[key] = append(json.RawMessage(nil), value...)
-		}
-		cloned.ManagedValues[target] = copied
+		cloned.ManagedValues[target] = cloneRawMessages(values)
 	}
 	for target, references := range state.CredentialReferences {
-		copied := make(map[string]string, len(references))
-		for key, value := range references {
-			copied[key] = value
-		}
-		cloned.CredentialReferences[target] = copied
+		cloned.CredentialReferences[target] = maps.Clone(references)
 	}
 	return cloned
 }
@@ -73,7 +64,7 @@ func (state ManagedState) ProvenanceFor(artifactID string) (ProvenanceEntry, boo
 	for target := range state.Entries {
 		targets = append(targets, target)
 	}
-	sort.Strings(targets)
+	slices.Sort(targets)
 	for _, target := range targets {
 		entry := state.Entries[target]
 		if entry.ArtifactID == artifactID {
@@ -102,18 +93,18 @@ func (state *ManagedState) setEntry(entry ProvenanceEntry) {
 
 func (state *ManagedState) setManagedValues(target string, values map[string]json.RawMessage) {
 	state.ensure()
-	copied := make(map[string]json.RawMessage, len(values))
-	for key, value := range values {
-		copied[key] = append(json.RawMessage(nil), value...)
-	}
-	state.ManagedValues[target] = copied
+	state.ManagedValues[target] = cloneRawMessages(values)
 }
 
 func (state *ManagedState) setCredentialReferences(target string, references map[string]string) {
 	state.ensure()
-	copied := make(map[string]string, len(references))
-	for key, value := range references {
-		copied[key] = value
+	state.CredentialReferences[target] = maps.Clone(references)
+}
+
+func cloneRawMessages(values map[string]json.RawMessage) map[string]json.RawMessage {
+	copied := make(map[string]json.RawMessage, len(values))
+	for key, value := range values {
+		copied[key] = append(json.RawMessage(nil), value...)
 	}
-	state.CredentialReferences[target] = copied
+	return copied
 }

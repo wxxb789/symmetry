@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -55,14 +55,14 @@ func (engine *Engine) Drift(revision BundleRevision, state ManagedState) (DriftR
 	desiredTargets := make(map[string]struct{}, len(revision.Artifacts))
 	for _, artifact := range sortedArtifacts(revision) {
 		desiredTargets[artifact.TargetPath] = struct{}{}
-		if entry, ok := state.ProvenanceFor(artifact.ID); ok {
+		entry, installed := state.ProvenanceFor(artifact.ID)
+		if installed {
 			report.Provenance = append(report.Provenance, entry)
 		}
 		if artifact.Executable() && !engine.approved(artifact) {
 			report.PendingApproval = append(report.PendingApproval, artifact.ID)
 			continue
 		}
-		entry, installed := state.ProvenanceFor(artifact.ID)
 		if !installed || entry.TargetPath != artifact.TargetPath {
 			report.Missing = append(report.Missing, artifact.ID)
 			continue
@@ -124,7 +124,7 @@ func (engine *Engine) Drift(revision BundleRevision, state ManagedState) (DriftR
 			report.Untracked = append(report.Untracked, target)
 		}
 	}
-	sort.Strings(report.Untracked)
+	slices.Sort(report.Untracked)
 	return report, nil
 }
 

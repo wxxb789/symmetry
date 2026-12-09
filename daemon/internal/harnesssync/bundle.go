@@ -8,7 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -69,27 +69,8 @@ func StageBundle(bundleRoot string, revision BundleRevision) (StagedBundle, erro
 	}()
 	for _, artifact := range revision.Artifacts {
 		artifactRoot := filepath.Join(temporary, "artifacts", artifact.ID)
-		if err := os.MkdirAll(artifactRoot, 0o755); err != nil {
+		if err := writeArtifactFiles(artifactRoot, artifact.Files); err != nil {
 			return StagedBundle{}, err
-		}
-		for _, file := range artifact.Files {
-			destination, err := filePathWithin(artifactRoot, file.Path)
-			if err != nil {
-				return StagedBundle{}, err
-			}
-			if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-				return StagedBundle{}, err
-			}
-			mode := file.Mode.Perm()
-			if mode == 0 {
-				mode = 0o644
-			}
-			if err := os.WriteFile(destination, file.Content, mode); err != nil {
-				return StagedBundle{}, err
-			}
-			if err := os.Chmod(destination, mode); err != nil {
-				return StagedBundle{}, err
-			}
 		}
 	}
 	record := manifestRecord{
@@ -167,16 +148,8 @@ func verifyStagedBundle(root string, revision BundleRevision) error {
 			return fmt.Errorf("%w: staged artifact %q digest mismatch", ErrBundleIntegrity, artifact.ID)
 		}
 	}
-	for relative, file := range expected {
-		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relative)))
-		if err != nil {
-			return fmt.Errorf("%w: staged file %s is missing: %v", ErrBundleIntegrity, relative, err)
-		}
-		if relative != "manifest.json" && !bytes.Equal(content, file.Content) {
-			return fmt.Errorf("%w: staged content mismatch at %s", ErrBundleIntegrity, relative)
-		}
-	}
-	return filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
+	seen := make(map[string]struct{}, len(expected))
+	err = filepath.WalkDir(root, func(current string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -198,6 +171,7 @@ func verifyStagedBundle(root string, revision BundleRevision) error {
 		if !ok {
 			return fmt.Errorf("%w: unexpected staged file %s", ErrBundleIntegrity, relative)
 		}
+		seen[relative] = struct{}{}
 		if relative == "manifest.json" {
 			return nil
 		}
@@ -210,10 +184,45 @@ func verifyStagedBundle(root string, revision BundleRevision) error {
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	for relative := range expected {
+		if _, ok := seen[relative]; !ok {
+			return fmt.Errorf("%w: staged file %s is missing", ErrBundleIntegrity, relative)
+		}
+	}
+	return nil
+}
+
+func writeArtifactFiles(root string, files []ArtifactFile) error {
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return err
+	}
+	for _, file := range files {
+		destination, err := filePathWithin(root, file.Path)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+			return err
+		}
+		mode := file.Mode.Perm()
+		if mode == 0 {
+			mode = 0o644
+		}
+		if err := os.WriteFile(destination, file.Content, mode); err != nil {
+			return err
+		}
+		if err := os.Chmod(destination, mode); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func sortedArtifacts(revision BundleRevision) []Artifact {
-	sorted := append([]Artifact(nil), revision.Artifacts...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
+	sorted := slices.Clone(revision.Artifacts)
+	slices.SortFunc(sorted, func(a, b Artifact) int { return strings.Compare(a.ID, b.ID) })
 	return sorted
 }

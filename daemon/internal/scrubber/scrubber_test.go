@@ -393,7 +393,7 @@ func TestScrubJSONValueUsesActiveCredentials(t *testing.T) {
 		t.Fatalf("Replace() error = %v", err)
 	}
 	raw := []byte(`{"tool_output":"token=` + value + `","safe":"ok"}`)
-	output, stats := registryScrub(registry, raw)
+	output, stats := New(registry).ScrubJSONValue(raw)
 	if bytes.Contains(output, []byte(value)) {
 		t.Fatalf("active credential leaked: %s", output)
 	}
@@ -403,10 +403,6 @@ func TestScrubJSONValueUsesActiveCredentials(t *testing.T) {
 	if stats.RedactedCount == 0 {
 		t.Fatalf("stats = %+v, want redactions", stats)
 	}
-}
-
-func registryScrub(registry *Registry, raw []byte) ([]byte, ScrubStats) {
-	return New(registry).ScrubJSONValue(raw)
 }
 
 func TestScrubJSONValueRedactsPEMAndURIStrings(t *testing.T) {

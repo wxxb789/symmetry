@@ -108,10 +108,8 @@ func secureResolve(root, relative string) (string, error) {
 			}
 			return "", fmt.Errorf("%w: stat %s: %v", ErrUnsafePath, candidate, statErr)
 		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			if final {
-				return "", fmt.Errorf("%w: refusing symlink target %s", ErrUnsafePath, candidate)
-			}
+		if final && info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%w: refusing symlink target %s", ErrUnsafePath, candidate)
 		}
 		// Resolve every existing component, not only entries Go reports as
 		// symlinks: Windows junctions can appear as ordinary directories in

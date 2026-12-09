@@ -7,7 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -121,17 +121,17 @@ func (engine *Engine) Plan(revision BundleRevision, state ManagedState) (SyncPla
 			Scope:         artifact.Scope,
 			ContentSHA256: artifact.ContentSHA256,
 		}
+		targetAbsolute, isDirectory, err := artifactTarget(engine.ManagedRoot, artifact)
+		if err != nil {
+			return SyncPlan{}, err
+		}
+		action.TargetPath = targetAbsolute
 		if artifact.Executable() && !engine.approved(artifact) {
 			action.Action = ActionPendingApproval
 			action.Reason = "executable harness artifact requires an exact (artifact_id, content_sha256) approval"
 			plan.Actions = append(plan.Actions, action)
 			continue
 		}
-		targetAbsolute, isDirectory, err := artifactTarget(engine.ManagedRoot, artifact)
-		if err != nil {
-			return SyncPlan{}, err
-		}
-		action.TargetPath = targetAbsolute
 		if artifact.MixedConfig {
 			decided, planErr := engine.planMixedConfig(revision, artifact, targetAbsolute, action)
 			if planErr != nil {
@@ -277,7 +277,7 @@ func (engine *Engine) Apply(revision BundleRevision, plan SyncPlan, state Manage
 			result.Skipped = append(result.Skipped, applied)
 			continue
 		case ActionNoop:
-			entry := provenanceFor(revision, artifact, action.TargetPath, engine.now())
+			entry := provenanceFor(revision, artifact, engine.now())
 			result.State.setEntry(entry)
 			if action.Merge != nil {
 				result.State.setManagedValues(action.Merge.TargetPath, action.Merge.ManagedValues)
@@ -290,7 +290,7 @@ func (engine *Engine) Apply(revision BundleRevision, plan SyncPlan, state Manage
 			if err != nil {
 				return ApplyResult{}, err
 			}
-			entry := provenanceFor(revision, artifact, targetAbsolute, engine.now())
+			entry := provenanceFor(revision, artifact, engine.now())
 			if isDirectory {
 				if err := writeArtifactDirectory(artifact, targetAbsolute, entry); err != nil {
 					return ApplyResult{}, err
@@ -311,7 +311,7 @@ func (engine *Engine) Apply(revision BundleRevision, plan SyncPlan, state Manage
 	return result, nil
 }
 
-func provenanceFor(revision BundleRevision, artifact Artifact, target string, receivedAt time.Time) ProvenanceEntry {
+func provenanceFor(revision BundleRevision, artifact Artifact, receivedAt time.Time) ProvenanceEntry {
 	return ProvenanceEntry{
 		ArtifactID:       artifact.ID,
 		Kind:             artifact.Kind,
@@ -357,24 +357,8 @@ func writeArtifactDirectory(artifact Artifact, target string, entry ProvenanceEn
 			_ = os.RemoveAll(cleanup)
 		}
 	}()
-	for _, file := range artifact.Files {
-		destination, err := filePathWithin(temporary, file.Path)
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-			return err
-		}
-		mode := file.Mode.Perm()
-		if mode == 0 {
-			mode = 0o644
-		}
-		if err := os.WriteFile(destination, file.Content, mode); err != nil {
-			return err
-		}
-		if err := os.Chmod(destination, mode); err != nil {
-			return err
-		}
+	if err := writeArtifactFiles(temporary, artifact.Files); err != nil {
+		return err
 	}
 	receiptBytes, err := json.MarshalIndent(entry, "", "  ")
 	if err != nil {
@@ -496,7 +480,7 @@ func directoryContentDigest(root string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sort.Strings(relativePaths)
+	slices.Sort(relativePaths)
 	digest := newContentDigest()
 	for _, relative := range relativePaths {
 		content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relative)))
@@ -509,8 +493,8 @@ func directoryContentDigest(root string) (string, error) {
 }
 
 func expectedDirectoryDigest(files []ArtifactFile) string {
-	sorted := append([]ArtifactFile(nil), files...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
+	sorted := slices.Clone(files)
+	slices.SortFunc(sorted, func(a, b ArtifactFile) int { return strings.Compare(a.Path, b.Path) })
 	digest := newContentDigest()
 	for _, file := range sorted {
 		digest.add(file.Path, file.Content)

@@ -12,7 +12,7 @@ import (
 	"hash"
 	"io/fs"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -226,8 +226,8 @@ func artifactDigest(artifact Artifact) string {
 	writeField(digest, artifact.TargetPath)
 	writeField(digest, strings.ToLower(artifact.Transport))
 	writeField(digest, boolField(artifact.MixedConfig))
-	keys := append([]string(nil), artifact.ManagedKeys...)
-	sort.Strings(keys)
+	keys := slices.Clone(artifact.ManagedKeys)
+	slices.Sort(keys)
 	for _, key := range keys {
 		writeField(digest, key)
 	}
@@ -235,17 +235,17 @@ func artifactDigest(artifact Artifact) string {
 	for key := range artifact.CredentialReferences {
 		credentialKeys = append(credentialKeys, key)
 	}
-	sort.Strings(credentialKeys)
+	slices.Sort(credentialKeys)
 	for _, key := range credentialKeys {
 		writeField(digest, key)
 		writeField(digest, artifact.CredentialReferences[key])
 	}
-	files := append([]ArtifactFile(nil), artifact.Files...)
-	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	files := slices.Clone(artifact.Files)
+	slices.SortFunc(files, func(a, b ArtifactFile) int { return strings.Compare(a.Path, b.Path) })
 	for _, file := range files {
 		writeField(digest, file.Path)
 		writeField(digest, fmt.Sprintf("%o", file.Mode.Perm()))
-		writeField(digest, fmt.Sprintf("%x", sha256.Sum256(file.Content)))
+		writeField(digest, sha256Hex(file.Content))
 	}
 	return hex.EncodeToString(digest.Sum(nil))
 }
@@ -253,9 +253,7 @@ func artifactDigest(artifact Artifact) string {
 func manifestDigest(artifacts []Artifact) string {
 	digest := sha256.New()
 	writeField(digest, "harnesssync/manifest/v1")
-	sorted := append([]Artifact(nil), artifacts...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
-	for _, artifact := range sorted {
+	for _, artifact := range sortedArtifacts(BundleRevision{Artifacts: artifacts}) {
 		writeField(digest, artifact.ID)
 		writeField(digest, artifact.ContentSHA256)
 		writeField(digest, string(artifact.Kind))

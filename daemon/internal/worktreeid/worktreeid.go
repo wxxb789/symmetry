@@ -98,26 +98,21 @@ func Resolve(ctx context.Context, dir string) (Identity, error) {
 // ReadOnlyGitStatus returns porcelain status with GIT_OPTIONAL_LOCKS=0 so
 // metadata inspection never contends for the index lock.
 func ReadOnlyGitStatus(ctx context.Context, dir string) ([]byte, error) {
-	if ctx == nil {
-		return nil, fmt.Errorf("%w: nil context", ErrInvalidArgument)
-	}
-	command := newGitCommand(ctx, dir, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
-	output, err := command.Output()
-	if err != nil {
-		return nil, fmt.Errorf("worktreeid: git status: %w", err)
-	}
-	return output, nil
+	return runReadOnlyGit(ctx, dir, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
 }
 
 // ReadOnlyGitDiff returns the unstaged diff with GIT_OPTIONAL_LOCKS=0.
 func ReadOnlyGitDiff(ctx context.Context, dir string) ([]byte, error) {
+	return runReadOnlyGit(ctx, dir, "diff", "--no-ext-diff", "--no-color")
+}
+
+func runReadOnlyGit(ctx context.Context, dir, subcommand string, args ...string) ([]byte, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrInvalidArgument)
 	}
-	command := newGitCommand(ctx, dir, "diff", "--no-ext-diff", "--no-color")
-	output, err := command.Output()
+	output, err := newGitCommand(ctx, dir, append([]string{subcommand}, args...)...).Output()
 	if err != nil {
-		return nil, fmt.Errorf("worktreeid: git diff: %w", err)
+		return nil, fmt.Errorf("worktreeid: git %s: %w", subcommand, err)
 	}
 	return output, nil
 }
@@ -148,8 +143,7 @@ func newGitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 }
 
 // readOnlyGitEnv strips every inherited GIT_OPTIONAL_LOCKS entry and appends
-// exactly one zero value. os/exec keeps the last duplicate, but filtering
-// avoids depending on that behavior across platforms.
+// exactly one zero value.
 func readOnlyGitEnv(base []string) []string {
 	environment := make([]string, 0, len(base)+1)
 	for _, entry := range base {

@@ -73,9 +73,6 @@ func (s *StreamScrubber) Feed(chunk []byte) ([]byte, ScrubStats) {
 		}
 		hold := suffixHold(s.pending, credentials)
 		if hold > MaxStreamCandidateBytes {
-			// The held suffix is a credential prefix longer than the
-			// candidate bound. Its preceding bytes can be part of the same
-			// opaque value, so withhold the whole pending buffer.
 			out = append(out, WithheldSpanPlaceholder...)
 			stats.WithheldSpans++
 			s.withholding = kindTeamCred
@@ -93,64 +90,44 @@ func (s *StreamScrubber) Feed(chunk []byte) ([]byte, ScrubStats) {
 	return out, stats
 }
 
-// consumeWithheld drops bytes that continue an already withheld span until a
-// delimiter definitively ends it. The emitted delimiter itself is not secret.
 func (s *StreamScrubber) consumeWithheld() []byte {
 	switch s.withholding {
 	case kindPEM:
-		marker := []byte("-----END")
-		index := bytes.Index(s.pending, marker)
+		index := bytes.Index(s.pending, pemEndShortBytes)
 		if index < 0 {
 			s.retainWithheldCarry()
 			return nil
 		}
-		rest := s.pending[index+len(marker):]
-		closeOffset := bytes.Index(rest, []byte("-----"))
+		rest := s.pending[index+len(pemEndShortBytes):]
+		closeOffset := bytes.Index(rest, pemDashBytes)
 		if closeOffset < 0 || bytes.IndexAny(rest[:closeOffset], "\r\n") >= 0 {
 			s.retainWithheldCarry()
 			return nil
 		}
-		end := index + len(marker) + closeOffset + 5
+		end := index + len(pemEndShortBytes) + closeOffset + len(pemDashBytes)
 		s.pending = s.pending[:copy(s.pending, s.pending[end:])]
 		s.withholding = ""
 		return nil
 	case kindURI:
-		for index, value := range s.pending {
-			if isURITerminator(value) {
-				delimiter := s.pending[index]
-				s.pending = s.pending[:copy(s.pending, s.pending[index+1:])]
-				s.withholding = ""
-				return []byte{delimiter}
-			}
-		}
-		s.pending = s.pending[:0]
-		return nil
+		return s.consumeUntil(isURITerminator)
 	case kindTeamCred:
-		// Exact credential values are arbitrary bytes. Only release a clearly
-		// structural delimiter so punctuation inside an opaque value cannot
-		// expose the remaining span.
-		for index, value := range s.pending {
-			if isWithheldDelimiter(value) {
-				delimiter := s.pending[index]
-				s.pending = s.pending[:copy(s.pending, s.pending[index+1:])]
-				s.withholding = ""
-				return []byte{delimiter}
-			}
-		}
-		s.pending = s.pending[:0]
-		return nil
+		return s.consumeUntil(isWithheldDelimiter)
 	default:
-		for index, value := range s.pending {
-			if !isSpanByte(value) {
-				delimiter := s.pending[index]
-				s.pending = s.pending[:copy(s.pending, s.pending[index+1:])]
-				s.withholding = ""
-				return []byte{delimiter}
-			}
-		}
-		s.pending = s.pending[:0]
-		return nil
+		return s.consumeUntil(func(value byte) bool { return !isSpanByte(value) })
 	}
+}
+
+func (s *StreamScrubber) consumeUntil(isDelimiter func(byte) bool) []byte {
+	for index, value := range s.pending {
+		if isDelimiter(value) {
+			delimiter := s.pending[index]
+			s.pending = s.pending[:copy(s.pending, s.pending[index+1:])]
+			s.withholding = ""
+			return []byte{delimiter}
+		}
+	}
+	s.pending = s.pending[:0]
+	return nil
 }
 
 func isWithheldDelimiter(value byte) bool {
