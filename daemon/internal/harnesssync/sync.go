@@ -89,6 +89,33 @@ type Engine struct {
 	// publishDirectoryUpdateOwned so production writeArtifactDirectory can be
 	// tested at exact swap boundaries without duplicating swap plumbing.
 	swapHook func(stage string) error
+	// afterPlanDeriveHook is an unexported test-only injection point invoked
+	// inside Apply immediately after plan derivation (and before staging or
+	// publishing) so tests can simulate post-plan-derivation swaps.
+	afterPlanDeriveHook func() error
+}
+
+// approvedOldDirectory captures the exact physical directory identity and
+// provenance approved during Apply's plan derivation, plus an open *os.Root
+// handle kept live through the captured-slot comparison so the OS cannot
+// recycle the directory's inode/file-index during the swap.
+type approvedOldDirectory struct {
+	handle *os.Root
+	fsID   string
+	prov   ProvenanceEntry
+}
+
+func (a *approvedOldDirectory) close() {
+	if a != nil && a.handle != nil {
+		_ = a.handle.Close()
+		a.handle = nil
+	}
+}
+
+func closeApprovedDirs(dirs map[string]*approvedOldDirectory) {
+	for _, d := range dirs {
+		d.close()
+	}
 }
 
 func (engine *Engine) now() time.Time {
@@ -124,10 +151,11 @@ func (engine *Engine) Plan(revision BundleRevision, state ManagedState) (SyncPla
 		return SyncPlan{}, err
 	}
 	defer root.Close()
-	return engine.planRevision(root, sealed, state)
+	plan, _, err := engine.planRevision(root, sealed, state, false)
+	return plan, err
 }
 
-func (engine *Engine) planRevision(root *os.Root, revision BundleRevision, state ManagedState) (SyncPlan, error) {
+func (engine *Engine) planRevision(root *os.Root, revision BundleRevision, state ManagedState, retainApproved bool) (SyncPlan, map[string]*approvedOldDirectory, error) {
 	plan := SyncPlan{
 		RevisionID:     revision.ID,
 		Revision:       revision.Revision,
@@ -135,26 +163,37 @@ func (engine *Engine) planRevision(root *os.Root, revision BundleRevision, state
 		GeneratedAt:    engine.now(),
 		Actions:        make([]PlanAction, 0, len(revision.Artifacts)),
 	}
+	var approvedDirs map[string]*approvedOldDirectory
+	if retainApproved {
+		approvedDirs = make(map[string]*approvedOldDirectory)
+	}
 	resolvedTargets := make(map[string]string, len(revision.Artifacts))
 	for _, artifact := range sortedArtifacts(revision.Artifacts) {
 		if err := ensureNoSymlinkParent(root, artifact.TargetPath); err != nil {
-			return SyncPlan{}, err
+			closeApprovedDirs(approvedDirs)
+			return SyncPlan{}, nil, err
 		}
-		action, err := engine.planArtifact(root, revision, artifact, state)
+		action, approvedOld, err := engine.planArtifact(root, revision, artifact, state, retainApproved)
 		if err != nil {
-			return SyncPlan{}, err
+			closeApprovedDirs(approvedDirs)
+			return SyncPlan{}, nil, err
 		}
 		foldedTarget := strings.ToLower(action.TargetPath)
 		if prev, dup := resolvedTargets[foldedTarget]; dup {
-			return SyncPlan{}, fmt.Errorf("%w: artifacts %q and %q resolve to the same path %s", ErrUnsafePath, prev, artifact.ID, action.TargetPath)
+			approvedOld.close()
+			closeApprovedDirs(approvedDirs)
+			return SyncPlan{}, nil, fmt.Errorf("%w: artifacts %q and %q resolve to the same path %s", ErrUnsafePath, prev, artifact.ID, action.TargetPath)
 		}
 		resolvedTargets[foldedTarget] = artifact.ID
+		if approvedOld != nil {
+			approvedDirs[artifact.ID] = approvedOld
+		}
 		plan.Actions = append(plan.Actions, action)
 	}
-	return plan, nil
+	return plan, approvedDirs, nil
 }
 
-func (engine *Engine) planArtifact(root *os.Root, revision BundleRevision, artifact Artifact, state ManagedState) (PlanAction, error) {
+func (engine *Engine) planArtifact(root *os.Root, revision BundleRevision, artifact Artifact, state ManagedState, retainApproved bool) (PlanAction, *approvedOldDirectory, error) {
 	action := PlanAction{
 		ArtifactID:    artifact.ID,
 		Kind:          artifact.Kind,
@@ -163,18 +202,19 @@ func (engine *Engine) planArtifact(root *os.Root, revision BundleRevision, artif
 	}
 	targetAbsolute, isDirectory, err := artifactTarget(engine.ManagedRoot, artifact)
 	if err != nil {
-		return PlanAction{}, err
+		return PlanAction{}, nil, err
 	}
 	action.TargetPath = targetAbsolute
 	if artifact.Executable() && !engine.approved(artifact) {
 		action.Action = ActionPendingApproval
 		action.Reason = "executable harness artifact requires an exact (artifact_id, content_sha256) approval"
-		return action, nil
+		return action, nil, nil
 	}
 	if artifact.MixedConfig {
-		return engine.planMixedConfig(root, revision, artifact, action)
+		planned, err := engine.planMixedConfig(root, revision, artifact, action)
+		return planned, nil, err
 	}
-	return engine.planOwnedArtifact(root, artifact, isDirectory, action, state, provenanceFor(revision, artifact, engine.now()))
+	return engine.planOwnedArtifact(root, artifact, isDirectory, action, state, provenanceFor(revision, artifact, engine.now()), retainApproved)
 }
 
 func (engine *Engine) planMixedConfig(root *os.Root, revision BundleRevision, artifact Artifact, action PlanAction) (PlanAction, error) {
@@ -227,9 +267,9 @@ func (engine *Engine) planMixedConfig(root *os.Root, revision BundleRevision, ar
 	return action, nil
 }
 
-func (engine *Engine) planOwnedArtifact(root *os.Root, artifact Artifact, isDirectory bool, action PlanAction, state ManagedState, expected ProvenanceEntry) (PlanAction, error) {
+func (engine *Engine) planOwnedArtifact(root *os.Root, artifact Artifact, isDirectory bool, action PlanAction, state ManagedState, expected ProvenanceEntry, retainApproved bool) (PlanAction, *approvedOldDirectory, error) {
 	if err := ensureNoSymlinkParent(root, artifact.TargetPath); err != nil {
-		return PlanAction{}, err
+		return PlanAction{}, nil, err
 	}
 	info, err := root.Lstat(artifact.TargetPath)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -238,74 +278,101 @@ func (engine *Engine) planOwnedArtifact(root *os.Root, artifact Artifact, isDire
 			// swap left a verified backup in .symmetry-txn, report Update so
 			// Apply's serialized recovery reconciles it cleanly.
 			if pending, pErr := hasPendingOwnedDirectorySwap(root, artifact.TargetPath, artifact.ID); pErr != nil {
-				return PlanAction{}, pErr
+				return PlanAction{}, nil, pErr
 			} else if pending {
 				action.Action = ActionUpdate
-				return action, nil
+				return action, nil, nil
 			}
 		}
 		action.Action = ActionInstall
-		return action, nil
+		return action, nil, nil
 	}
 	if err != nil {
-		return PlanAction{}, err
+		return PlanAction{}, nil, err
 	}
 	if info.Mode()&fs.ModeSymlink != 0 {
-		return PlanAction{}, fmt.Errorf("%w: target %s is a symlink", ErrUnsafePath, artifact.TargetPath)
+		return PlanAction{}, nil, fmt.Errorf("%w: target %s is a symlink", ErrUnsafePath, artifact.TargetPath)
 	}
 	if isDirectory {
-		return engine.planOwnedDirectory(root, artifact, info, action, expected)
+		return engine.planOwnedDirectory(root, artifact, info, action, expected, retainApproved)
 	}
 	if info.IsDir() {
 		action.Action = ActionConflict
 		action.Reason = "unmanaged directory occupies a managed file path"
-		return action, nil
+		return action, nil, nil
 	}
 	entry, ok := state.Entries[artifact.TargetPath]
 	if !ok || entry.ArtifactID != artifact.ID {
 		action.Action = ActionConflict
 		action.Reason = "unmanaged path collision"
-		return action, nil
+		return action, nil, nil
 	}
 	content, err := root.ReadFile(artifact.TargetPath)
 	if err != nil {
-		return PlanAction{}, err
+		return PlanAction{}, nil, err
 	}
 	if sha256Hex(content) == sha256Hex(artifact.Files[0].Content) && modeEquivalent(artifact.Files[0].Mode, info.Mode()) {
 		action.Action = ActionNoop
-		return action, nil
+		return action, nil, nil
 	}
 	action.Action = ActionUpdate
-	return action, nil
+	return action, nil, nil
 }
 
-func (engine *Engine) planOwnedDirectory(root *os.Root, artifact Artifact, info fs.FileInfo, action PlanAction, expected ProvenanceEntry) (PlanAction, error) {
+func (engine *Engine) planOwnedDirectory(root *os.Root, artifact Artifact, info fs.FileInfo, action PlanAction, expected ProvenanceEntry, retainApproved bool) (PlanAction, *approvedOldDirectory, error) {
 	if !info.IsDir() {
 		action.Action = ActionConflict
 		action.Reason = "unmanaged file occupies a managed directory path"
-		return action, nil
+		return action, nil, nil
 	}
-	receipt, ok, err := readProvenanceReceipt(root, artifact.TargetPath)
+	parentRoot, baseName, err := openNonReparseParent(root, artifact.TargetPath, false)
 	if err != nil {
-		return PlanAction{}, err
+		return PlanAction{}, nil, err
+	}
+	defer parentRoot.Close()
+	dirRoot, err := openVerifiedChildDirRoot(parentRoot, baseName, 0o700, false)
+	if err != nil {
+		return PlanAction{}, nil, err
+	}
+	keepDirRoot := false
+	defer func() {
+		if !keepDirRoot {
+			_ = dirRoot.Close()
+		}
+	}()
+	receipt, ok, err := readProvenanceReceipt(dirRoot, ".")
+	if err != nil {
+		return PlanAction{}, nil, err
 	}
 	if !ok || receipt.ArtifactID != artifact.ID {
 		action.Action = ActionConflict
 		action.Reason = "unmanaged path collision"
-		return action, nil
+		return action, nil, nil
 	}
-	diskDigest, err := directoryContentDigest(root, artifact.TargetPath)
+	diskDigest, err := directoryContentDigest(dirRoot, ".")
 	if err != nil {
-		return PlanAction{}, err
+		return PlanAction{}, nil, err
 	}
 	// A no-op still has to name the delivering revision, so a receipt left by
 	// an earlier revision is republished rather than treated as current.
 	if diskDigest == expectedDirectoryDigest(artifact.Files) && receiptMatches(receipt, expected) {
 		action.Action = ActionNoop
-		return action, nil
+		return action, nil, nil
 	}
 	action.Action = ActionUpdate
-	return action, nil
+	if !retainApproved {
+		return action, nil, nil
+	}
+	fsID, err := verifiedDirFSIdentity(dirRoot)
+	if err != nil {
+		return PlanAction{}, nil, err
+	}
+	keepDirRoot = true
+	return action, &approvedOldDirectory{
+		handle: dirRoot,
+		fsID:   fsID,
+		prov:   receipt,
+	}, nil
 }
 
 // receiptMatches compares the identity a receipt must carry to name the
@@ -350,12 +417,18 @@ func (engine *Engine) Apply(revision BundleRevision, plan SyncPlan, state Manage
 			}
 		}
 	}
-	derived, err := engine.planRevision(root, sealed, state)
+	derived, approvedDirs, err := engine.planRevision(root, sealed, state, true)
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	defer closeApprovedDirs(approvedDirs)
 	if err := comparePlans(plan, derived); err != nil {
 		return ApplyResult{}, err
+	}
+	if engine.afterPlanDeriveHook != nil {
+		if err := engine.afterPlanDeriveHook(); err != nil {
+			return ApplyResult{}, err
+		}
 	}
 	byID := make(map[string]Artifact, len(sealed.Artifacts))
 	for _, artifact := range sealed.Artifacts {
@@ -388,8 +461,13 @@ func (engine *Engine) Apply(revision BundleRevision, plan SyncPlan, state Manage
 				return ApplyResult{}, fmt.Errorf("harnesssync: artifact %q is a mixed config; use ApplyMerge", artifact.ID)
 			}
 			entry := provenanceFor(sealed, artifact, engine.now())
-			if err := engine.writeArtifact(root, artifact, entry, action.Action == ActionInstall, state); err != nil {
+			approvedOld := approvedDirs[artifact.ID]
+			if err := engine.writeArtifact(root, artifact, entry, action.Action == ActionInstall, state, approvedOld); err != nil {
 				return ApplyResult{}, err
+			}
+			if approvedOld != nil {
+				approvedOld.close()
+				delete(approvedDirs, artifact.ID)
 			}
 			result.State.setEntry(entry)
 			result.Applied = append(result.Applied, applied)
@@ -425,12 +503,12 @@ func (engine *Engine) ReconcileInterruptedSwaps(revision BundleRevision) error {
 	return nil
 }
 
-func (engine *Engine) writeArtifact(root *os.Root, artifact Artifact, entry ProvenanceEntry, install bool, state ManagedState) error {
+func (engine *Engine) writeArtifact(root *os.Root, artifact Artifact, entry ProvenanceEntry, install bool, state ManagedState, approvedOld *approvedOldDirectory) error {
 	if err := ensureNoSymlinkParent(root, artifact.TargetPath); err != nil {
 		return err
 	}
 	if artifact.Kind == ArtifactSkill || len(artifact.Files) > 1 {
-		return writeArtifactDirectory(root, artifact, entry, install, engine.swapHook)
+		return writeArtifactDirectory(root, artifact, entry, install, approvedOld, engine.swapHook)
 	}
 	info, err := root.Lstat(artifact.TargetPath)
 	if err == nil {
@@ -496,7 +574,7 @@ func provenanceFor(revision BundleRevision, artifact Artifact, receivedAt time.T
 	}
 }
 
-func writeArtifactDirectory(root *os.Root, artifact Artifact, entry ProvenanceEntry, install bool, swapHook func(stage string) error) error {
+func writeArtifactDirectory(root *os.Root, artifact Artifact, entry ProvenanceEntry, install bool, approvedOld *approvedOldDirectory, swapHook func(stage string) error) error {
 	if err := reconcileDirectorySwap(root, artifact.TargetPath, artifact.ID); err != nil {
 		return err
 	}
@@ -505,27 +583,12 @@ func writeArtifactDirectory(root *os.Root, artifact Artifact, entry ProvenanceEn
 		return err
 	}
 	defer parentRoot.Close()
-	if info, err := parentRoot.Lstat(baseName); err == nil {
-		if install {
+	if install {
+		if _, err := parentRoot.Lstat(baseName); err == nil {
 			return ErrUnmanagedCollision
-		}
-		if !info.IsDir() {
-			return ErrUnmanagedCollision
-		}
-		if reparse, rErr := isPlatformReparsePoint(parentRoot, baseName); rErr == nil && reparse {
-			return fmt.Errorf("%w: target %s is a reparse point", ErrUnsafePath, artifact.TargetPath)
-		}
-		receipt, ok, err := readProvenanceReceipt(parentRoot, baseName)
-		if err != nil {
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		if !ok || receipt.ArtifactID != artifact.ID {
-			return ErrUnmanagedCollision
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if install {
 		temporary, err := newTempDir(parentRoot, ".", ".symmetry-stage-")
 		if err != nil {
 			return err
@@ -583,7 +646,7 @@ func writeArtifactDirectory(root *os.Root, artifact Artifact, entry ProvenanceEn
 	if err := writeFileInRoot(txnRoot, path.Join(stagedRel, provenanceFileName), append(receipt, '\n'), 0o644); err != nil {
 		return err
 	}
-	receiptPublished, err := publishDirectoryUpdateOwned(root, txnRoot, parentRoot, artifact.TargetPath, baseName, artifact.ID, txnID, swapHook)
+	receiptPublished, err := publishDirectoryUpdateOwned(root, txnRoot, parentRoot, artifact.TargetPath, baseName, artifact.ID, txnID, approvedOld, swapHook)
 	if receiptPublished {
 		cleanupUnreceipted = false
 	}

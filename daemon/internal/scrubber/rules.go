@@ -195,6 +195,7 @@ type pemTrack struct {
 	label      []byte
 	headerDone bool
 	partialHdr []byte // bounded partial header bytes from "-----BEGIN" when !headerDone
+	bodyStart  int    // byte offset right after the closing "-----" of this BEGIN header (when headerDone)
 }
 
 // candidate is an unresolved prefix that a complete detector could still
@@ -211,6 +212,7 @@ type candidate struct {
 	label      []byte
 	headerDone bool
 	partialHdr []byte
+	bodyStart  int
 	uriState   uriPhase
 	uriMask    uriPhaseMask
 	openPEMs   []pemTrack
@@ -446,11 +448,13 @@ func recordOpenDetector(dst *candidate, src candidate) {
 			label:      src.label,
 			headerDone: src.headerDone,
 			partialHdr: src.partialHdr,
+			bodyStart:  src.bodyStart,
 		})
-		if dst.kind == kindPEM && !dst.headerDone && src.headerDone {
+		if dst.kind == kindPEM && src.headerDone && (!dst.headerDone || src.bodyStart > dst.bodyStart) {
 			dst.label = src.label
 			dst.headerDone = true
 			dst.partialHdr = nil
+			dst.bodyStart = src.bodyStart
 		}
 	case kindURI:
 		dst.uriMask |= src.uriMask | phaseToMask(src.uriState)
@@ -463,10 +467,15 @@ func recordOpenDetector(dst *candidate, src candidate) {
 }
 
 func addPEMTrack(dst *candidate, track pemTrack) {
-	for _, existing := range dst.openPEMs {
-		if existing.headerDone == track.headerDone &&
-			bytes.Equal(existing.label, track.label) &&
-			bytes.Equal(existing.partialHdr, track.partialHdr) {
+	for i := range dst.openPEMs {
+		existing := dst.openPEMs[i]
+		if existing.headerDone && track.headerDone && bytes.Equal(existing.label, track.label) {
+			if track.bodyStart > existing.bodyStart {
+				dst.openPEMs[i].bodyStart = track.bodyStart
+			}
+			return
+		}
+		if !existing.headerDone && !track.headerDone && bytes.Equal(existing.partialHdr, track.partialHdr) {
 			return
 		}
 	}
@@ -591,9 +600,9 @@ func parsePEMCandidate(buf []byte, start int) (candidate, bool) {
 	searchFrom := headerEnd + len(pemDashBytes)
 	if relative := bytes.Index(buf[searchFrom:], endMarker); relative >= 0 {
 		end := searchFrom + relative + len(endMarker)
-		return candidate{start: start, end: end, kind: kindPEM, label: bytes.Clone(label), headerDone: true}, true
+		return candidate{start: start, end: end, kind: kindPEM, label: bytes.Clone(label), headerDone: true, bodyStart: searchFrom}, true
 	}
-	return candidate{start: start, end: len(buf), kind: kindPEM, open: true, label: bytes.Clone(label), headerDone: true}, true
+	return candidate{start: start, end: len(buf), kind: kindPEM, open: true, label: bytes.Clone(label), headerDone: true, bodyStart: searchFrom}, true
 }
 
 func validPEMLabel(label []byte) bool {

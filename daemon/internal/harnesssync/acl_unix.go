@@ -102,28 +102,19 @@ func isPlatformReparsePoint(parent *os.Root, name string) (bool, error) {
 	return info.Mode()&fs.ModeSymlink != 0, nil
 }
 
-func verifiedDirFSIdentity(parent *os.Root, name string) (string, error) {
-	targetRoot := parent
-	if name != "." {
-		child, err := openVerifiedChildDirRoot(parent, name, 0o700, false)
-		if err != nil {
-			return "", err
-		}
-		defer child.Close()
-		targetRoot = child
-	}
-	info, err := targetRoot.Stat(".")
+func verifiedDirFSIdentity(dirRoot *os.Root) (string, error) {
+	info, err := dirRoot.Stat(".")
 	if err != nil {
 		return "", err
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return "", fmt.Errorf("%w: %s lacks a stable POSIX filesystem identity", ErrUnsafePath, name)
+		return "", fmt.Errorf("%w: directory lacks a stable POSIX filesystem identity", ErrUnsafePath)
 	}
 	dev := uint64(st.Dev)
 	ino := uint64(st.Ino)
 	if dev == 0 || ino == 0 {
-		return "", fmt.Errorf("%w: %s lacks a stable POSIX filesystem identity", ErrUnsafePath, name)
+		return "", fmt.Errorf("%w: directory lacks a stable POSIX filesystem identity", ErrUnsafePath)
 	}
 	return fmt.Sprintf("posix:%x:%x", dev, ino), nil
 }

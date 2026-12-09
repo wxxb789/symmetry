@@ -105,12 +105,25 @@ func expectedBackupMatches(receipt directorySwapReceipt, capturedProv Provenance
 // is rejected before commit or deletion.
 func verifyCapturedBackup(txnRoot *os.Root, backupName string, receipt directorySwapReceipt) error {
 	backupRel := path.Join(txnNamespaceDir, backupName)
+	info, err := txnRoot.Lstat(backupName)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("%w: captured backup %s is a symlink", ErrUnsafePath, backupRel)
+	}
+	if reparse, rErr := isPlatformReparsePoint(txnRoot, backupName); rErr == nil && reparse {
+		return fmt.Errorf("%w: captured backup %s is a reparse point", ErrUnsafePath, backupRel)
+	}
+	if info.Mode().IsRegular() {
+		return fmt.Errorf("%w: captured backup %s is a regular file", ErrUnmanagedCollision, backupRel)
+	}
 	backupRoot, err := openVerifiedChildDirRoot(txnRoot, backupName, 0o700, false)
 	if err != nil {
 		return err
 	}
 	defer backupRoot.Close()
-	fsID, err := verifiedDirFSIdentity(backupRoot, ".")
+	fsID, err := verifiedDirFSIdentity(backupRoot)
 	if err != nil {
 		return err
 	}
@@ -316,20 +329,28 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 		return backupErr
 	}
 	backupVerified := false
+	backupIsDir := false
 	var backupVerifyErr error
 	if backupExists {
-		if backupInfo.Mode()&fs.ModeSymlink != 0 || !backupInfo.IsDir() {
-			return fmt.Errorf("%w: swap backup %s is not a real directory", ErrUnsafePath, backupRel)
+		if backupInfo.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%w: swap backup %s is a symlink", ErrUnsafePath, backupRel)
 		}
 		if reparse, rErr := isPlatformReparsePoint(txnRoot, backupName); rErr == nil && reparse {
 			return fmt.Errorf("%w: swap backup %s is a reparse point", ErrUnsafePath, backupRel)
 		}
-		if vErr := verifyCapturedBackup(txnRoot, backupName, receipt); vErr == nil {
-			backupVerified = true
-		} else if errors.Is(vErr, ErrUnsafePath) {
-			return vErr
+		if backupInfo.IsDir() {
+			backupIsDir = true
+			if vErr := verifyCapturedBackup(txnRoot, backupName, receipt); vErr == nil {
+				backupVerified = true
+			} else if errors.Is(vErr, ErrUnsafePath) {
+				return vErr
+			} else {
+				backupVerifyErr = vErr
+			}
+		} else if backupInfo.Mode().IsRegular() {
+			backupVerifyErr = fmt.Errorf("%w: captured backup %s is a regular file", ErrUnmanagedCollision, backupRel)
 		} else {
-			backupVerifyErr = vErr
+			return fmt.Errorf("%w: swap backup %s is neither a directory nor a regular file", ErrUnsafePath, backupRel)
 		}
 	}
 	stagedExists := false
@@ -340,12 +361,12 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 	}
 	if !targetExists && backupExists {
 		// Restore atomically without replacing any concurrently created target.
-		// A demonstrably transaction-captured entry in the private backup slot
-		// (from either a verified swap or an interrupted mismatch rollback that
-		// captured a replacement directory before verification) is eligible for
-		// no-replace restoration whenever the live target is absent, provided
-		// either it matches the approved old directory OR the receipt + live
-		// staged tree prove a real swap transaction that captured the backup.
+		// Any demonstrably transaction-captured non-symlink entry in the private
+		// backup slot (a verified directory, an unverified replacement directory,
+		// or a regular file that raced in at a directory target before a crash)
+		// is eligible for no-replace restoration whenever the live target is
+		// absent, provided either it matches the approved old directory OR the
+		// receipt + staged slot prove a real swap transaction captured it.
 		if !backupVerified {
 			if receipt.ExpectedSwapToken == "" || receipt.ExpectedOldFSIdentity == "" {
 				return fmt.Errorf("%w: swap backup %s ownership mismatch", ErrBundleIntegrity, backupRel)
@@ -368,12 +389,12 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 		backupExists = false
 	}
 	if targetExists && backupExists {
-		if !backupVerified {
+		if !backupVerified || !backupIsDir {
 			if receipt.ExpectedSwapToken == "" || receipt.ExpectedOldFSIdentity == "" {
 				return fmt.Errorf("%w: swap backup %s ownership mismatch", ErrBundleIntegrity, backupRel)
 			}
 			// Mismatch rollback could not restore while an unrelated live
-			// target occupies target: NEVER delete the captured directory;
+			// target occupies target: NEVER delete the captured entry;
 			// preserve it and report collision so replay restores once clear.
 			return fmt.Errorf("%w: interrupted mismatch rollback for %s cannot restore while live target exists (%v); backup preserved", ErrUnmanagedCollision, target, backupVerifyErr)
 		}
@@ -456,11 +477,11 @@ func publishSwapReceiptAtomically(txnRoot *os.Root, target string, receipt direc
 // tells callers whether replay now owns stagedName cleanup (true) or whether
 // the caller still owns unreceipted staging (false).
 func publishDirectoryUpdate(root, txnRoot, parentRoot *os.Root, target, baseName, artifactID, txnID string, crashAt func(stage string) error) error {
-	_, err := publishDirectoryUpdateOwned(root, txnRoot, parentRoot, target, baseName, artifactID, txnID, crashAt)
+	_, err := publishDirectoryUpdateOwned(root, txnRoot, parentRoot, target, baseName, artifactID, txnID, nil, crashAt)
 	return err
 }
 
-func publishDirectoryUpdateOwned(root, txnRoot, parentRoot *os.Root, target, baseName, artifactID, txnID string, crashAt func(stage string) error) (receiptPublished bool, err error) {
+func publishDirectoryUpdateOwned(root, txnRoot, parentRoot *os.Root, target, baseName, artifactID, txnID string, approvedOld *approvedOldDirectory, crashAt func(stage string) error) (receiptPublished bool, err error) {
 	_ = root
 	backupName := txnBackupName(target, txnID)
 	stagedName := txnStagedName(target, txnID)
@@ -504,33 +525,62 @@ func publishDirectoryUpdateOwned(root, txnRoot, parentRoot *os.Root, target, bas
 			return false, wErr
 		}
 	}
-	// Open the approved old target directory directly relative to parentRoot
-	// (non-reparse) and read BOTH its stable filesystem identity AND its
-	// provenance receipt from that single verified directory handle so a later
-	// replacement carrying copied provenance cannot match this identity.
-	oldRoot, err := openVerifiedChildDirRoot(parentRoot, baseName, 0o700, false)
-	if err != nil {
-		if errors.Is(err, ErrUnsafePath) {
-			if info, lErr := parentRoot.Lstat(baseName); lErr == nil && info.Mode()&fs.ModeSymlink == 0 && !info.IsDir() {
-				if reparse, rErr := isPlatformReparsePoint(parentRoot, baseName); rErr == nil && !reparse {
-					return false, ErrUnmanagedCollision
+	// Use the directory identity + provenance bound during Apply's plan
+	// derivation when provided, keeping its handle open through the
+	// post-capture comparison so the OS cannot recycle the directory's
+	// inode/file-index during the swap. Direct callers without a pre-derived
+	// approvedOld snapshot open and anchor the target directory handle here.
+	var (
+		oldFSID   string
+		oldProv   ProvenanceEntry
+		localHold *os.Root
+	)
+	if approvedOld != nil && approvedOld.fsID != "" {
+		oldFSID = approvedOld.fsID
+		oldProv = approvedOld.prov
+		if oldProv.ArtifactID != artifactID || oldProv.TargetPath != target {
+			return false, ErrUnmanagedCollision
+		}
+	} else {
+		oldRoot, err := openVerifiedChildDirRoot(parentRoot, baseName, 0o700, false)
+		if err != nil {
+			if errors.Is(err, ErrUnsafePath) {
+				if info, lErr := parentRoot.Lstat(baseName); lErr == nil && info.Mode()&fs.ModeSymlink == 0 && !info.IsDir() {
+					if reparse, rErr := isPlatformReparsePoint(parentRoot, baseName); rErr == nil && !reparse {
+						return false, ErrUnmanagedCollision
+					}
 				}
 			}
+			return false, err
 		}
-		return false, err
+		localHold = oldRoot
+		var idErr, oldProvErr error
+		var oldProvOK bool
+		oldFSID, idErr = verifiedDirFSIdentity(oldRoot)
+		oldProv, oldProvOK, oldProvErr = readProvenanceReceipt(oldRoot, ".")
+		if idErr != nil {
+			_ = localHold.Close()
+			return false, idErr
+		}
+		if oldProvErr != nil {
+			_ = localHold.Close()
+			return false, oldProvErr
+		}
+		if !oldProvOK || oldProv.ArtifactID != artifactID || oldProv.TargetPath != target {
+			_ = localHold.Close()
+			return false, ErrUnmanagedCollision
+		}
 	}
-	oldFSID, idErr := verifiedDirFSIdentity(oldRoot, ".")
-	oldProv, oldProvOK, oldProvErr := readProvenanceReceipt(oldRoot, ".")
-	_ = oldRoot.Close()
-	if idErr != nil {
-		return false, idErr
+	releaseOldHold := func() {
+		if localHold != nil {
+			_ = localHold.Close()
+			localHold = nil
+		}
+		if approvedOld != nil {
+			approvedOld.close()
+		}
 	}
-	if oldProvErr != nil {
-		return false, oldProvErr
-	}
-	if !oldProvOK || oldProv.ArtifactID != artifactID || oldProv.TargetPath != target {
-		return false, ErrUnmanagedCollision
-	}
+	defer releaseOldHold()
 	receipt := directorySwapReceipt{
 		Target:                 target,
 		ArtifactID:             artifactID,
@@ -573,6 +623,7 @@ func publishDirectoryUpdateOwned(root, txnRoot, parentRoot *os.Root, target, bas
 	// replaced the live target between preflight and the first rename, restore
 	// it no-replace (or preserve it inside backupName on collision) and abort!
 	if vErr := verifyCapturedBackup(txnRoot, backupName, receipt); vErr != nil {
+		releaseOldHold()
 		if restoreErr := renameNoReplaceBetweenRoots(txnRoot, backupName, parentRoot, baseName); restoreErr != nil {
 			return true, fmt.Errorf("%w: captured backup failed verification (%v) and restore failed (%v)", ErrUnmanagedCollision, vErr, restoreErr)
 		}
@@ -581,6 +632,10 @@ func publishDirectoryUpdateOwned(root, txnRoot, parentRoot *os.Root, target, bas
 		}
 		return true, vErr
 	}
+	// The captured backup matched the approved old directory's identity while
+	// the approved handle was still live, so ID recycling was impossible.
+	// Release the handle now so Windows RemoveAll can delete the backup cleanly.
+	releaseOldHold()
 	if err := renameNoReplaceBetweenRoots(txnRoot, stagedName, parentRoot, baseName); err != nil {
 		if restoreErr := renameNoReplaceBetweenRoots(txnRoot, backupName, parentRoot, baseName); restoreErr != nil {
 			return true, fmt.Errorf("harnesssync: publish %s failed (%v) and restore failed (%w)", target, err, restoreErr)

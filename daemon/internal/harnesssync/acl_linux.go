@@ -168,42 +168,25 @@ func isPlatformReparsePoint(parent *os.Root, name string) (bool, error) {
 	return info.Mode()&fs.ModeSymlink != 0, nil
 }
 
-// verifiedDirFSIdentity opens name relative to parent's directory fd with
-// O_NOFOLLOW|O_DIRECTORY (or fstats parent's own fd when name == "."), and
-// returns its stable host filesystem identity ("posix:<dev>:<ino>").
-func verifiedDirFSIdentity(parent *os.Root, name string) (string, error) {
-	parentDir, err := parent.Open(".")
+// verifiedDirFSIdentity fstats dirRoot's own anchored directory fd and returns
+// its stable host filesystem identity ("posix:<dev>:<ino>").
+func verifiedDirFSIdentity(dirRoot *os.Root) (string, error) {
+	dir, err := dirRoot.Open(".")
 	if err != nil {
 		return "", err
 	}
-	defer parentDir.Close()
-	var fd int
-	if name == "." {
-		fd = int(parentDir.Fd())
-	} else {
-		fd, err = unix.Openat(int(parentDir.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		if err != nil {
-			if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
-				return "", fmt.Errorf("%w: %s is not a real directory", ErrUnsafePath, name)
-			}
-			if errors.Is(err, syscall.ENOENT) {
-				return "", fs.ErrNotExist
-			}
-			return "", err
-		}
-		defer unix.Close(fd)
-	}
+	defer dir.Close()
 	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
+	if err := unix.Fstat(int(dir.Fd()), &st); err != nil {
 		return "", err
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
-		return "", fmt.Errorf("%w: %s is not a real directory", ErrUnsafePath, name)
+		return "", fmt.Errorf("%w: handle is not a real directory", ErrUnsafePath)
 	}
 	dev := uint64(st.Dev)
 	ino := uint64(st.Ino)
 	if dev == 0 || ino == 0 {
-		return "", fmt.Errorf("%w: %s lacks a stable POSIX filesystem identity", ErrUnsafePath, name)
+		return "", fmt.Errorf("%w: directory lacks a stable POSIX filesystem identity", ErrUnsafePath)
 	}
 	return fmt.Sprintf("posix:%x:%x", dev, ino), nil
 }

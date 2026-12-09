@@ -35,6 +35,11 @@ type withheldSpan struct {
 	pemOverflow bool // fail-closed: too many distinct open PEM trackers; stay withheld until flush/reset
 	uriMask     uriPhaseMask
 	openToken   bool
+	// uriSchemeHeld is set fail-closed when provisional probing hits its
+	// bounded buffer cap while a valid URI scheme run is still open; it keeps
+	// consuming scheme bytes until either "://" promotes into uriMaskAuthority
+	// or a non-scheme byte disproves the URI without losing scheme state.
+	uriSchemeHeld bool
 	// Bounded start trackers advanced across overflow and every withheld byte:
 	// pemPrefixMask bit i (0 <= i < len(pemBeginBytes)) is set when the last
 	// (i+1) consumed bytes equal pemBeginBytes[:i+1].
@@ -219,14 +224,22 @@ func (s *StreamScrubber) enterWithheld(found candidate, consumed, remaining []by
 	if len(found.conts) > 0 {
 		span.conts = append([]credContinuation(nil), found.conts...)
 	}
-	appendPEM := func(label []byte, headerDone bool, partialHdr []byte) {
+	appendPEM := func(label []byte, headerDone bool, partialHdr []byte, bodyStart int) {
 		if headerDone {
 			marker := buildPEMEndMarker(label)
-			keep := len(marker) - 1
-			if keep > len(consumed) {
-				keep = len(consumed)
+			relStart := bodyStart - found.start
+			if relStart < 0 {
+				relStart = 0
 			}
-			span.addResolvedPEM(marker, bytes.Clone(consumed[len(consumed)-keep:]))
+			if relStart > len(consumed) {
+				relStart = len(consumed)
+			}
+			postHeader := consumed[relStart:]
+			keep := len(marker) - 1
+			if keep > len(postHeader) {
+				keep = len(postHeader)
+			}
+			span.addResolvedPEM(marker, bytes.Clone(postHeader[len(postHeader)-keep:]))
 			return
 		}
 		hdr := partialHdr
@@ -236,13 +249,13 @@ func (s *StreamScrubber) enterWithheld(found candidate, consumed, remaining []by
 		span.addPendingPEM(hdr)
 	}
 	for _, p := range found.openPEMs {
-		appendPEM(p.label, p.headerDone, p.partialHdr)
+		appendPEM(p.label, p.headerDone, p.partialHdr, p.bodyStart)
 	}
 	// Fallback in case a candidate was constructed without populating open fields.
 	if found.open && !span.active() {
 		switch found.kind {
 		case kindPEM:
-			appendPEM(found.label, found.headerDone, found.partialHdr)
+			appendPEM(found.label, found.headerDone, found.partialHdr, found.bodyStart)
 		case kindURI:
 			span.uriMask = uriMaskAuthority
 		case kindTeamCred:
@@ -280,16 +293,16 @@ func (w *withheldSpan) seedStartTrackers(rest []byte) {
 		}
 	}
 	// 2. Seed URI scheme + partial "://" ending at len(rest).
+	// Derive scheme viability from the full contiguous trailing scheme run
+	// in rest (not just a 32-byte suffix) so a valid letter-led scheme ending
+	// in a long run of digits/+/./- never loses its opener state across overflow.
 	sepLen := suffixPrefix(rest, uriSchemeSep)
 	schemeEnd := len(rest) - sepLen
 	schemeStart := schemeEnd
-	for schemeStart > 0 && schemeEnd-schemeStart < maxURISchemeHold && isSchemeByte(rest[schemeStart-1]) {
+	for schemeStart > 0 && isSchemeByte(rest[schemeStart-1]) {
 		schemeStart--
 	}
-	for schemeStart < schemeEnd && !isASCIILetter(rest[schemeStart]) {
-		schemeStart++
-	}
-	if schemeStart < schemeEnd {
+	if schemeStart < schemeEnd && isASCIILetter(rest[schemeStart]) {
 		if sepLen > 0 {
 			w.uriSepMatched = uint8(sepLen)
 		} else {
@@ -321,7 +334,7 @@ func (w *withheldSpan) seedStartTrackers(rest []byte) {
 // consumed inside withheld mode, promoting any newly completed opener (PEM
 // "-----BEGIN", URI "scheme://", literal starter, or exact credential prefix)
 // into active withheld detectors.
-func (w *withheldSpan) advanceStartTrackers(b byte, credentials *credentialSet) {
+func (w *withheldSpan) advanceStartTrackers(b byte, credentials *credentialSet, uriAlreadyStepped bool) {
 	// 1. Exact credential starters beginning at b.
 	if credentials != nil {
 		for _, valueIndex := range credentials.starts[b] {
@@ -335,8 +348,11 @@ func (w *withheldSpan) advanceStartTrackers(b byte, credentials *credentialSet) 
 	// 2. PEM "-----BEGIN" opener tracker (handles overlapping dashes like "------BEGIN").
 	w.stepPEMPrefix(b, true)
 
-	// 3. URI scheme + "://" opener tracker.
-	w.stepURIOpener(b, true)
+	// 3. URI scheme + "://" opener tracker. Skip when step 5 already advanced
+	// stepURIOpener for this byte in advanceWithheld.
+	if !uriAlreadyStepped {
+		w.stepURIOpener(b, true)
+	}
 
 	// 4. Literal starters (e.g. sk-ant-, ghp_, AKIA, eyJ, sig=).
 	w.stepLiteralStarters(b, true)
@@ -447,7 +463,7 @@ func (w *withheldSpan) addResolvedPEM(endMarker, tail []byte) {
 	}
 	for i := range w.pems {
 		if !w.pems[i].pending && bytes.Equal(w.pems[i].endMarker, endMarker) {
-			if len(tail) > len(w.pems[i].tail) {
+			if len(tail) < len(w.pems[i].tail) {
 				w.pems[i].tail = tail
 			}
 			return
@@ -466,8 +482,10 @@ func (w *withheldSpan) addResolvedPEM(endMarker, tail []byte) {
 
 // mergeWithheldPEM appends or coalesces p into dst[:writeIdx], returning the
 // updated writeIdx. Equivalent resolved end-marker continuations (same
-// endMarker) are coalesced into a single tracker keeping the longest tail;
-// equivalent pending headers are coalesced by hdrBuf.
+// endMarker) are coalesced to the newest post-header boundary (shortest
+// eligible tail) so an older tracker's pre-header tail can never allow a fresh
+// BEGIN header's closing dashes to satisfy END prematurely. Equivalent pending
+// headers are coalesced by hdrBuf.
 func mergeWithheldPEM(dst []withheldPEM, writeIdx int, p withheldPEM) int {
 	if p.pending {
 		for i := range writeIdx {
@@ -480,7 +498,7 @@ func mergeWithheldPEM(dst []withheldPEM, writeIdx int, p withheldPEM) int {
 	}
 	for i := range writeIdx {
 		if !dst[i].pending && bytes.Equal(dst[i].endMarker, p.endMarker) {
-			if len(p.tail) > len(dst[i].tail) {
+			if len(p.tail) < len(dst[i].tail) {
 				dst[i].tail = p.tail
 			}
 			return writeIdx
@@ -535,7 +553,7 @@ func (w *withheldSpan) stepPEMPrefix(b byte, allowNewStart bool) bool {
 }
 
 func (w *withheldSpan) active() bool {
-	return w.pemOverflow || len(w.conts) > 0 || len(w.pems) > 0 || w.uriMask != 0 || w.openToken
+	return w.pemOverflow || len(w.conts) > 0 || len(w.pems) > 0 || w.uriMask != 0 || w.openToken || w.uriSchemeHeld
 }
 
 func (w *withheldSpan) stillTracking() bool {
@@ -547,6 +565,8 @@ func (w *withheldSpan) stillTracking() bool {
 // tentative opener promotes into an active withheld detector.
 func (w *withheldSpan) absorbPromotedProbe(b byte, credentials *credentialSet) {
 	promoted := append(w.probeBuf, b)
+	preserveURIOpen := w.uriSchemeOpen || w.uriSchemeHeld
+	preserveURISep := w.uriSepMatched
 	if credentials != nil {
 		for i, pb := range promoted {
 			rem := promoted[i:]
@@ -559,6 +579,12 @@ func (w *withheldSpan) absorbPromotedProbe(b byte, credentials *credentialSet) {
 		}
 	}
 	w.seedStartTrackers(promoted)
+	if preserveURIOpen && w.uriSepMatched == 0 {
+		w.uriSchemeOpen = true
+	}
+	if preserveURISep > w.uriSepMatched {
+		w.uriSepMatched = preserveURISep
+	}
 	w.probeBuf = w.probeBuf[:0]
 }
 
@@ -694,6 +720,26 @@ func (s *StreamScrubber) advanceWithheld(credentials *credentialSet) ([]byte, bo
 			}
 		}
 
+		// 5. Fail-closed held long URI scheme run: consume scheme / "://"
+		// bytes in withheld mode so bounded probing never drops a viable
+		// long letter-led URI scheme back to normal scanning.
+		uriStepped := false
+		if w.uriSchemeHeld {
+			if w.uriSchemeOpen || w.uriSepMatched != 0 {
+				if w.stepURIOpener(b, false) {
+					consumed = true
+					uriStepped = true
+					if w.uriMask != 0 {
+						w.uriSchemeHeld = false
+					}
+				} else {
+					w.uriSchemeHeld = false
+				}
+			} else {
+				w.uriSchemeHeld = false
+			}
+		}
+
 		if !consumed {
 			// Every active detector terminated BEFORE b (or we entered from a
 			// closed oversized span carrying only partial opener prefixes).
@@ -717,13 +763,15 @@ func (s *StreamScrubber) advanceWithheld(credentials *credentialSet) ([]byte, bo
 			}
 			if extended {
 				if len(w.probeBuf) >= maxURISchemeHold+len(pemBeginBytes) {
-					// Bounded probe cap: drop long non-URI scheme runs so
-					// normal scanning resumes without unbounded buffering.
-					w.uriSchemeOpen = false
-					if !w.stillTracking() {
-						s.restoreProbe(w.probeBuf, s.pending[pos:])
-						s.withheld = nil
-						return nil, true
+					// Bounded probe cap while a valid URI scheme run is still
+					// open: fail closed by committing the probed bytes into
+					// withheld mode and holding the viable scheme state so a
+					// long digit/punctuation tail cannot drop uriSchemeOpen.
+					if w.uriSchemeOpen || w.uriSepMatched != 0 {
+						w.uriSchemeHeld = true
+						w.absorbPromotedProbe(b, credentials)
+						pos++
+						continue
 					}
 				}
 				w.probeBuf = append(w.probeBuf, b)
@@ -738,7 +786,7 @@ func (s *StreamScrubber) advanceWithheld(credentials *credentialSet) ([]byte, bo
 		// any new detector (e.g. a split "-----BEGIN" across overflow or a new
 		// PEM/URI/exact-credential opener starting inside withheld bytes)
 		// promotes into active continuation state before exiting withheld mode.
-		w.advanceStartTrackers(b, credentials)
+		w.advanceStartTrackers(b, credentials, uriStepped)
 		pos++
 		if !w.stillTracking() {
 			if pos > 0 {
@@ -809,9 +857,14 @@ func (s *StreamScrubber) Reset() {
 	s.total = ScrubStats{}
 }
 
-// PendingBytes reports the currently held, uncommitted byte count.
+// PendingBytes reports the currently held, uncommitted byte count, including
+// provisional probe bytes retained while checking a tentative opener.
 func (s *StreamScrubber) PendingBytes() int {
-	return len(s.pending)
+	total := len(s.pending)
+	if s.withheld != nil {
+		total += len(s.withheld.probeBuf)
+	}
+	return total
 }
 
 // Total reports cumulative actions across feeds and flushes.
