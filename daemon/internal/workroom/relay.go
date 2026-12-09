@@ -57,6 +57,17 @@ type QuarantineStore interface {
 	ListQuarantinedEventIDs(ctx context.Context, workroomID string) ([]string, error)
 }
 
+// AtomicQuarantineCursorStore persists quarantine tombstones and the workroom cursor
+// atomically inside ONE SQLite transaction (P1-06).
+type AtomicQuarantineCursorStore interface {
+	SaveWorkroomCursorWithTombstones(ctx context.Context, workroomID string, afterSeq, redactionVersion int64, tombstones []state.QuarantineTombstone) error
+}
+
+// ErrTransportUncertain marks a steer/command delivery error where the request was written
+// to the child's transport before EOF/pipe-loss occurred (so outcome MUST be classified as
+// `unknown`, NEVER definite `rejected`) (P1-03).
+var ErrTransportUncertain = errors.New("command outcome uncertain after transport write")
+
 // CommandHandler executes one supervisory command.
 type CommandHandler func(ctx context.Context, command Command) error
 
@@ -119,6 +130,7 @@ type Relay struct {
 	chunkInc       map[string]int64
 	pending        map[int64]Event
 	inFlightCmds   map[string]struct{}
+	pendingTombs   []state.QuarantineTombstone
 	commandTimeout time.Duration
 	lockDir        string
 }
@@ -295,6 +307,12 @@ func (r *Relay) ApplyChunk(ctx context.Context, payload json.RawMessage) error {
 
 	key := runID + ":" + turnID
 	if invalidated {
+		// P2-03: Check producer incarnation BEFORE applying invalidation so a stale
+		// invalidation frame from a superseded incarnation NEVER clears a newer stream!
+		lastInc := r.chunkInc[key]
+		if incarnation > 0 && lastInc > 0 && incarnation < lastInc {
+			return nil
+		}
 		delete(r.active, key)
 		delete(r.lastChunk, key)
 		delete(r.chunkInc, key)
@@ -387,6 +405,27 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 		return err
 	}
 
+	// P1-03: Separate read-only historical terminal receipt replay (allowed even after the
+	// child exited or relay restarted so lost ACKs always replay persisted `applied_in_turn_id`!)
+	// from live execution authorization (which requires the owning live process!).
+	if turnStore, ok := r.store.(TurnAwareCursorStore); ok {
+		storedState, storedTurn, found, dErr := turnStore.CommandReceiptDetail(ctx, command.RunID, command.CommandSeq, command.ID)
+		if dErr != nil {
+			return fmt.Errorf("lookup historical command receipt: %w", dErr)
+		}
+		if found && (storedState == "applied" || storedState == "rejected" || storedState == "unknown") {
+			return r.sendAck(ctx, command, storedState, storedTurn)
+		}
+	} else if stateful, ok := r.store.(StatefulCursorStore); ok {
+		storedState, found, dErr := stateful.CommandReceiptState(ctx, command.RunID, command.CommandSeq, command.ID)
+		if dErr != nil {
+			return fmt.Errorf("lookup historical command receipt: %w", dErr)
+		}
+		if found && (storedState == "applied" || storedState == "rejected" || storedState == "unknown") {
+			return r.sendAck(ctx, command, storedState, "")
+		}
+	}
+
 	// P1-01: Check local live-process ownership BEFORE acquiring the SQLite command row
 	// or ACKing Control so an idle relay, concurrent readonly turn, or switch preflight
 	// relay NEVER steals and rejects another live process's abort/steer/approve_tool!
@@ -398,20 +437,27 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 	}
 
 	// P1-06: Reject any dequeued command whose covered_room_seq or payload references a
-	// durably persisted quarantine tombstone before executing or admitting it!
+	// durably persisted quarantine tombstone before executing or admitting it, and FAIL CLOSED
+	// on ANY SQLite tombstone lookup error!
 	if qStore, ok := r.store.(QuarantineStore); ok {
 		if command.CoveredSeq != nil && *command.CoveredSeq > 0 {
-			if quarantined, qErr := qStore.IsSequenceOrEventQuarantined(ctx, r.workroomID, *command.CoveredSeq, ""); qErr == nil && quarantined {
+			quarantined, qErr := qStore.IsSequenceOrEventQuarantined(ctx, r.workroomID, *command.CoveredSeq, "")
+			if qErr != nil {
+				return fmt.Errorf("check quarantine tombstone for command %s: %w", command.ID, qErr)
+			}
+			if quarantined {
 				return nil
 			}
 		}
 		if len(command.Payload) > 0 {
-			if ids, qErr := qStore.ListQuarantinedEventIDs(ctx, r.workroomID); qErr == nil {
-				rawPayload := string(command.Payload)
-				for _, id := range ids {
-					if id != "" && strings.Contains(rawPayload, id) {
-						return nil
-					}
+			ids, qErr := qStore.ListQuarantinedEventIDs(ctx, r.workroomID)
+			if qErr != nil {
+				return fmt.Errorf("list quarantine tombstones for command %s: %w", command.ID, qErr)
+			}
+			rawPayload := string(command.Payload)
+			for _, id := range ids {
+				if id != "" && strings.Contains(rawPayload, id) {
+					return nil
 				}
 			}
 		}
@@ -524,8 +570,11 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 		execErr = r.onCommand(commandCtx, command)
 	}
 	if execErr != nil {
-		if errors.Is(execErr, context.DeadlineExceeded) || errors.Is(commandCtx.Err(), context.DeadlineExceeded) {
-			// Timeout does not prove non-application: mark unknown instead of re-executing.
+		if errors.Is(execErr, context.DeadlineExceeded) ||
+			errors.Is(commandCtx.Err(), context.DeadlineExceeded) ||
+			errors.Is(execErr, ErrTransportUncertain) {
+			// P1-03: Timeout OR stream EOF/transport loss after writing the steer does NOT prove
+			// non-application: classify as `unknown` instead of definite `rejected`!
 			_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "unknown")
 			_ = r.sendAck(ctx, command, "unknown", "")
 			return fmt.Errorf("execute command %s (outcome unknown): %w", command.ID, execErr)
@@ -598,8 +647,11 @@ func (r *Relay) emitEvent(ctx context.Context, event Event) {
 			if redaction.RedactionVersion > r.redaction {
 				r.redaction = redaction.RedactionVersion
 			}
-			if qStore, ok := r.store.(QuarantineStore); ok && redaction.TargetSeq > 0 {
-				_ = qStore.RecordQuarantineTombstone(ctx, r.workroomID, redaction.TargetSeq, redaction.TargetEventID)
+			if redaction.TargetSeq > 0 {
+				r.pendingTombs = append(r.pendingTombs, state.QuarantineTombstone{
+					EventSeq:        redaction.TargetSeq,
+					RedactedEventID: redaction.TargetEventID,
+				})
 			}
 			if r.sink != nil && redaction.TargetSeq > 0 && redaction.TargetEventID != "" {
 				r.sink.Tombstone(ctx, redaction.TargetSeq, redaction.TargetEventID)
@@ -623,8 +675,11 @@ func (r *Relay) emitEvent(ctx context.Context, event Event) {
 		return
 	}
 	if event.Kind == "quarantined_tombstone" {
-		if qStore, ok := r.store.(QuarantineStore); ok && event.Seq > 0 {
-			_ = qStore.RecordQuarantineTombstone(ctx, r.workroomID, event.Seq, event.Redacted)
+		if event.Seq > 0 {
+			r.pendingTombs = append(r.pendingTombs, state.QuarantineTombstone{
+				EventSeq:        event.Seq,
+				RedactedEventID: event.Redacted,
+			})
 		}
 		r.sink.Tombstone(ctx, event.Seq, event.Redacted)
 		if r.onQuarantine != nil {
@@ -646,7 +701,27 @@ func (r *Relay) pruneInactiveChunkMarksLocked() {
 
 func (r *Relay) persist(ctx context.Context) error {
 	if r.store == nil {
+		r.pendingTombs = nil
 		return nil
+	}
+	// P1-06: Persist tombstones and cursor/redaction_version atomically in ONE SQLite
+	// transaction (never discarding SQLite write errors!).
+	if len(r.pendingTombs) > 0 {
+		if atomicStore, ok := r.store.(AtomicQuarantineCursorStore); ok {
+			if err := atomicStore.SaveWorkroomCursorWithTombstones(ctx, r.workroomID, r.cursor, r.redaction, r.pendingTombs); err != nil {
+				return err
+			}
+			r.pendingTombs = nil
+			return nil
+		}
+		if qStore, ok := r.store.(QuarantineStore); ok {
+			for _, tb := range r.pendingTombs {
+				if err := qStore.RecordQuarantineTombstone(ctx, r.workroomID, tb.EventSeq, tb.RedactedEventID); err != nil {
+					return err
+				}
+			}
+		}
+		r.pendingTombs = nil
 	}
 	return r.store.SaveWorkroomCursor(ctx, r.workroomID, r.cursor, r.redaction)
 }

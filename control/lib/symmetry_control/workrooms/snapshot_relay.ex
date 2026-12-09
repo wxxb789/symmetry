@@ -233,7 +233,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             now = Support.now()
 
             effective_state =
-              if row.state in ["staged", "consented"] and DateTime.after?(now, row.expires_at) do
+              if row.state in ["staged", "consented", "reserved"] and DateTime.after?(now, row.expires_at) do
                 "expired"
               else
                 row.state
@@ -259,7 +259,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
                "manifest" => row.manifest,
                "excluded_paths" => row.excluded_paths,
                "state" => effective_state,
-               "consented" => effective_state == "consented",
+               "consented" => effective_state in ["consented", "reserved"],
                "consented_by_user_id" => Support.uuid_string(row.consented_by_user_id),
                "consented_at" => row.consented_at && DateTime.to_iso8601(row.consented_at),
                "expires_at" => DateTime.to_iso8601(row.expires_at),
@@ -432,6 +432,25 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
           lock_worktrees_sorted!(pairs)
 
+          # R3 New P1: Forbid overlapping active reservations on either source or target worktree!
+          Enum.each(pairs, fn {inst_id, wt_id} ->
+            other_reserved? =
+              Repo.exists?(
+                from(t in "worktree_relay_transfers",
+                  where:
+                    t.id != type(^transfer.id, :binary_id) and
+                      t.state == "reserved" and
+                      t.expires_at > ^now and
+                      ((t.source_instance_id == type(^inst_id, :binary_id) and
+                          t.source_worktree_id == type(^wt_id, :binary_id)) or
+                         (t.target_instance_id == type(^inst_id, :binary_id) and
+                            t.verified_target_worktree_id == type(^wt_id, :binary_id)))
+                )
+              )
+
+            if other_reserved?, do: Repo.rollback(:worktree_claimed)
+          end)
+
           Enum.each(pairs, fn {inst_id, wt_id} ->
             claim = lock_claim(inst_id, wt_id)
 
@@ -499,10 +518,11 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
           transfer.state == "transferred" ->
             Repo.rollback(:idempotency_conflict)
 
-          transfer.state not in ["consented", "reserved"] ->
+          # R3 New P1: Forbid direct completion from `consented` without prior durable `reserved` fence!
+          transfer.state != "reserved" ->
             Repo.rollback(:relay_consent_required)
 
-          transfer.state == "reserved" and not is_nil(transfer.verified_target_worktree_id) and
+          is_nil(transfer.verified_target_worktree_id) or
               transfer.verified_target_worktree_id != target_worktree_id ->
             Repo.rollback(:worktree_not_found)
 

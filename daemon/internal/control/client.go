@@ -114,6 +114,21 @@ type AdmittedRun struct {
 	ObservedRoomSeq    int64          `json:"observed_room_seq"`
 	EpochID            int64          `json:"epoch_id"`
 	SeedPayload        map[string]any `json:"seed_payload,omitempty"`
+	CanonicalSeedJSON  string         `json:"canonical_seed_json,omitempty"`
+}
+
+// ApprovalRequestBody creates a pending tool approval prompt on Control bound to `(run_id, turn_id)` (P1-08).
+type ApprovalRequestBody struct {
+	WorkroomID string         `json:"workroom_id"`
+	TurnID     string         `json:"turn_id"`
+	Payload    map[string]any `json:"payload,omitempty"`
+}
+
+// ApprovalReceipt is Control's response when a native approval prompt is registered (P1-08).
+type ApprovalReceipt struct {
+	ApprovalID string `json:"approval_id"`
+	State      string `json:"state"`
+	Replayed   bool   `json:"replayed"`
 }
 
 // SeedReceipt proves that the launched child/adapter consumed the exact materialized
@@ -527,6 +542,24 @@ func (c *Client) HoldStaleReply(ctx context.Context, runToken, runID string, req
 	return c.doJSON(ctx, http.MethodPost, path, body, "", nil, requestOptions{bearer: runToken})
 }
 
+// RequestApproval registers a native CLI tool approval prompt on Control's real
+// `POST /api/v2/runs/:run_id/approvals` endpoint and returns Control's approval UUID (P1-08).
+func (c *Client) RequestApproval(ctx context.Context, runToken, runID string, req ApprovalRequestBody) (*ApprovalReceipt, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/approvals"
+	var receipt ApprovalReceipt
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: runToken}); err != nil {
+		return nil, err
+	}
+	if receipt.ApprovalID == "" {
+		return nil, errors.New("control approval receipt missing approval_id")
+	}
+	return &receipt, nil
+}
+
 // AckSteerApplied submits a turn-bound steer application receipt (P1-03).
 func (c *Client) AckSteerApplied(ctx context.Context, runToken, runID, commandID string, req SteerAppliedRequest) error {
 	body, err := json.Marshal(req)
@@ -584,12 +617,16 @@ func (c *Client) ReserveRelayTransfer(ctx context.Context, instanceToken, transf
 }
 
 // RecordSwitchResumed updates `fidelity.resumed` on Control AFTER replacement writer B
-// launches and consumes the seed (P2-05).
-func (c *Client) RecordSwitchResumed(ctx context.Context, instanceToken, switchID, runID string, resumed bool) error {
-	body, err := json.Marshal(map[string]any{
+// launches and consumes the native converted session with an observed native_session_id (P2-05).
+func (c *Client) RecordSwitchResumed(ctx context.Context, instanceToken, switchID, runID, nativeSessionID string, resumed bool) error {
+	payload := map[string]any{
 		"run_id":  runID,
 		"resumed": resumed,
-	})
+	}
+	if nativeSessionID != "" {
+		payload["native_session_id"] = nativeSessionID
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}

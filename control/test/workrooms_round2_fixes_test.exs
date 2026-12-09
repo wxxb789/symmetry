@@ -425,6 +425,17 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     assert grant_after["consented"] == true
     assert grant_after["file_manifest_sha256"] == sha
 
+    # Destination worktree owned by Instance A (NOT Instance B) MUST fail closed on reserve!
+    assert {:error, :worktree_not_found} =
+             Workrooms.reserve_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+               target_worktree_id: ctx.wt_a
+             })
+
+    assert {:ok, %{"state" => "reserved"}} =
+             Workrooms.reserve_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+               target_worktree_id: ctx.wt_b
+             })
+
     # Missing verified_manifest_sha256 MUST fail closed!
     assert {:error, :invalid_manifest_digest} =
              Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
@@ -448,9 +459,26 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                target_worktree_id: ctx.wt_a
              })
 
-    # If a writer acquires source claim AFTER consent, completion MUST NOT clear the live writer!
+    # While reserved, writer claim acquisition on source MUST be blocked!
     live_run = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
-    claim(ctx.inst_a, ctx.wt_a, live_run)
+
+    assert {:error, :worktree_claimed} =
+             Workrooms.acquire_claim(ctx.wt_a, instance_credential(ctx.inst_a), %{
+               run_id: live_run.run_id,
+               claim_id: live_run.claim_id,
+               generation: 1
+             })
+
+    # Even if a pre-existing claim row were present in DB, completion MUST NOT clear the live writer!
+    Repo.insert_all("worktree_claims", [
+      %{
+        instance_id: Ecto.UUID.dump!(ctx.inst_a.id),
+        worktree_id: Ecto.UUID.dump!(ctx.wt_a),
+        owner_run_id: Ecto.UUID.dump!(live_run.run_id),
+        owner_fence: %{"claim_id" => live_run.claim_id, "generation" => 1, "runtime_epoch" => 0},
+        lock_version: 1
+      }
+    ])
 
     assert {:error, :worktree_claimed} =
              Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{

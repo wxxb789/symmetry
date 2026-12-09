@@ -292,6 +292,29 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
 
     assert consented.state == "consented"
 
+    # R3 New P1: Direct completion without prior durable reservation MUST fail closed!
+    assert {:error, :relay_consent_required} =
+             Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+               verified_candidate_oid: oid,
+               verified_manifest_sha256: sha,
+               target_worktree_id: ctx.wt_b
+             })
+
+    assert {:ok, %{"state" => "reserved"}} =
+             Workrooms.reserve_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+               target_worktree_id: ctx.wt_b
+             })
+
+    # R3 New P1: Active reservation blocks writer admission on BOTH source and target worktrees!
+    {:ok, _} =
+      Workrooms.post_message(ctx.room_a, user_credential(ctx.alice), %{
+        body: "@codex write while reserved",
+        client_msg_id: "writer-while-reserved-1"
+      })
+
+    assert {:error, :worktree_claimed} =
+             Workrooms.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{target_agent_profile: "codex"})
+
     assert {:ok, completed} =
              Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
                verified_candidate_oid: oid,
@@ -360,7 +383,10 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
         "os_mechanism" => "windows_job_object",
         "claim_id" => run_a.claim_id,
         "generation" => 1,
-        "runtime_epoch" => 0
+        "runtime_epoch" => 0,
+        "owner_session_id" => "session-" <> run_a.run_id,
+        "launch_id" => "launch-" <> run_a.run_id,
+        "receipt_id" => "rcpt-" <> run_a.run_id
       },
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
@@ -379,7 +405,10 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
           "os_mechanism" => "windows_job_object",
           "claim_id" => run_a.claim_id,
           "generation" => 1,
-          "runtime_epoch" => 0
+          "runtime_epoch" => 0,
+          "owner_session_id" => "session-" <> run_a.run_id,
+          "launch_id" => "launch-" <> run_a.run_id,
+          "receipt_id" => "rcpt-" <> run_a.run_id
         },
         "fidelity" => %{
           "converted" => true,
@@ -401,5 +430,42 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     assert admitted["target_agent_profile"] == "claude"
     assert admitted["seed_payload"]["seeded_target_session_id"] == "seeded-claude-99"
     assert admitted["seed_payload"]["switch_id"] == sw.switch_id
+    assert is_binary(admitted["canonical_seed_json"])
+    assert Base.encode16(:crypto.hash(:sha256, admitted["canonical_seed_json"]), case: :lower) == admitted["seed_sha256"]
+
+    # P2-05: record_switch_resumed rejects unrelated run_id and missing/mismatched native_session_id,
+    # and projects verified resumed=true durably onto a sequenced switch_receipt event!
+    assert {:error, :run_not_in_room} =
+             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+               run_id: other_run.run_id,
+               native_session_id: "seeded-claude-99",
+               resumed: true
+             })
+
+    assert {:error, :invalid_fidelity} =
+             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+               run_id: admitted["run_id"],
+               resumed: true
+             })
+
+    assert {:ok, resumed_ack} =
+             Workrooms.record_switch_resumed(sw.switch_id, instance_credential(ctx.inst_a), %{
+               run_id: admitted["run_id"],
+               native_session_id: "seeded-claude-99",
+               resumed: true
+             })
+
+    assert resumed_ack["resumed"] == true
+    assert resumed_ack["fidelity"]["resumed"] == true
+
+    assert Repo.exists?(
+             from(ev in "room_events",
+               where:
+                 ev.workroom_id == type(^ctx.room_a, :binary_id) and
+                   ev.kind == "switch_receipt" and
+                   fragment("?->>'resumed_run_id' = ?", ev.payload, ^admitted["run_id"]) and
+                   fragment("?->'fidelity'->>'resumed' = 'true'", ev.payload)
+             )
+           )
   end
 end

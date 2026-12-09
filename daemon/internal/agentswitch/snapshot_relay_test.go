@@ -263,7 +263,17 @@ func TestSwitchInterruptedInProgressReentersOwnFenceAndPreservesLosses(t *testin
 	if err != nil || !claimed {
 		t.Fatalf("seed lock: claimed=%v err=%v", claimed, err)
 	}
-	proofBytes, _ := json.Marshal(StopProof{WaitStopped: true, OSMechanism: "windows_job_object"})
+	epochOne := int64(1)
+	proofBytes, _ := json.Marshal(StopProof{
+		WaitStopped:    true,
+		OSMechanism:    "windows_job_object",
+		LaunchID:       "launch-crash-1",
+		ReceiptID:      "rcpt-crash-1",
+		OwnerSessionID: "sess-a",
+		ClaimID:        "claim-1",
+		Generation:     2,
+		RuntimeEpoch:   &epochOne,
+	})
 	if err := store.RecordSwitchSeedAttempt(context.Background(), state.SwitchSeedAttempt{
 		SwitchID:          testSwitchID,
 		StagingDir:        stagingDir,
@@ -311,6 +321,8 @@ func TestSwitchInterruptedInProgressReentersOwnFenceAndPreservesLosses(t *testin
 		StagingRoot:     stagingRoot,
 		TargetKind:      "codex",
 		FromRunID:       testRunID,
+		FromSession:     "sess-a",
+		LaunchID:        "launch-crash-1",
 		ClaimID:         "claim-1",
 		Generation:      2,
 		RuntimeEpoch:    1,
@@ -362,7 +374,17 @@ func TestSwitchRestartReconcilesDurableAttemptWithoutReRunningStopOrCCC(t *testi
 		Store: store,
 		Stop: func(context.Context) (StopProof, error) {
 			stopCalls++
-			return StopProof{WaitStopped: true, OSMechanism: "windows_job_object"}, nil
+			epochZero := int64(0)
+			return StopProof{
+				WaitStopped:    true,
+				OSMechanism:    "windows_job_object",
+				LaunchID:       "launch-restart-1",
+				ReceiptID:      "rcpt-restart-1",
+				OwnerSessionID: "sess-a",
+				ClaimID:        "claim-restart-1",
+				Generation:     1,
+				RuntimeEpoch:   &epochZero,
+			}, nil
 		},
 		Converter:   conv,
 		GitStatus:   GitStatus,
@@ -375,6 +397,10 @@ func TestSwitchRestartReconcilesDurableAttemptWithoutReRunningStopOrCCC(t *testi
 		TargetKind:   "codex",
 		FromRunID:    testRunID,
 		FromSession:  "sess-a",
+		LaunchID:     "launch-restart-1",
+		ClaimID:      "claim-restart-1",
+		Generation:   1,
+		RuntimeEpoch: 0,
 		Source:       Source{Provider: "claude", ID: "sess-a"},
 	}
 

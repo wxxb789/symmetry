@@ -478,7 +478,10 @@ defmodule SymmetryControlWeb.RunTerminalTest do
         "os_mechanism" => "windows_job_object",
         "claim_id" => owner_fence["claim_id"],
         "generation" => owner_fence["generation"],
-        "runtime_epoch" => owner_fence["runtime_epoch"]
+        "runtime_epoch" => owner_fence["runtime_epoch"],
+        "owner_session_id" => "session-" <> live_run.run_id,
+        "launch_id" => "launch-" <> live_run.run_id,
+        "receipt_id" => "rcpt-" <> live_run.run_id
       },
       "fidelity" => %{"converted" => true, "installed" => true, "loaded" => true, "losses" => []}
     }

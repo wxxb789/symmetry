@@ -207,6 +207,61 @@ ON CONFLICT (workroom_id, event_seq) DO UPDATE SET
 	return nil
 }
 
+// QuarantineTombstone is one redacted room sequence / event ID pair persisted atomically
+// alongside a workroom cursor update (P1-06).
+type QuarantineTombstone struct {
+	EventSeq        int64
+	RedactedEventID string
+}
+
+// SaveWorkroomCursorWithTombstones atomically persists BOTH pending quarantine tombstones
+// and the updated `(after_seq, redaction_version)` cursor in ONE SQLite transaction so
+// tombstones can NEVER be lost while replay is marked caught up (P1-06).
+func (s *Store) SaveWorkroomCursorWithTombstones(
+	ctx context.Context,
+	workroomID string,
+	afterSeq, redactionVersion int64,
+	tombstones []QuarantineTombstone,
+) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return classify(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := formatTime(time.Now().UTC())
+	for _, tb := range tombstones {
+		if workroomID == "" || tb.EventSeq <= 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO quarantine_tombstones (workroom_id, event_seq, redacted_event_id, recorded_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (workroom_id, event_seq) DO UPDATE SET
+  redacted_event_id = COALESCE(NULLIF(excluded.redacted_event_id, ''), quarantine_tombstones.redacted_event_id),
+  recorded_at = excluded.recorded_at`,
+			workroomID, tb.EventSeq, tb.RedactedEventID, now); err != nil {
+			return fmt.Errorf("record quarantine tombstone in tx: %w", classify(err))
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO workroom_cursors (workroom_id, after_seq, redaction_version, updated_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (workroom_id) DO UPDATE SET
+  after_seq = excluded.after_seq,
+  redaction_version = excluded.redaction_version,
+  updated_at = excluded.updated_at
+WHERE excluded.after_seq >= workroom_cursors.after_seq`,
+		workroomID, afterSeq, redactionVersion, now); err != nil {
+		return fmt.Errorf("save workroom cursor in tx: %w", classify(err))
+	}
+	return classify(tx.Commit())
+}
+
 // HasQuarantineTombstoneUpTo reports whether any durably recorded quarantine tombstone exists
 // for workroomID at `event_seq <= maxSeq` (or any seq when `maxSeq <= 0`) (P1-06).
 func (s *Store) HasQuarantineTombstoneUpTo(ctx context.Context, workroomID string, maxSeq int64) (bool, error) {

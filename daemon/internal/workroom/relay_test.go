@@ -420,12 +420,27 @@ func TestChunkResetMarkerAndQuarantineCommandQueuePurge(t *testing.T) {
 		t.Fatalf("apply steer 1: %v", err)
 	}
 	// Replay the same command (simulating lost ACK reconnect): MUST replay exact applied_in_turn_id!
+	// P1-03: Even AFTER the owning child exits (ownsRun returns false!), historical terminal
+	// receipt replay MUST still replay the persisted `applied_in_turn_id`!
+	r5Relay.SetCommandOwnershipChecker(func(string) bool { return false })
 	if err := r5Relay.ApplyCommand(context.Background(), steerCmd); err != nil {
 		t.Fatalf("replay steer 1: %v", err)
 	}
 	if len(ackTurns) != 2 || ackTurns[0] != "applied:turn-verified-99" || ackTurns[1] != "applied:turn-verified-99" {
 		t.Fatalf("expected persisted applied_in_turn_id on replay, got %v", ackTurns)
 	}
+	r5Relay.SetCommandOwnershipChecker(func(string) bool { return true })
+
+	// P1-03: Transport loss / EOF after writing steer MUST be classified as `unknown`, NEVER `rejected`!
+	r5Relay.SetCommandResultHandler(func(_ context.Context, _ Command) (string, error) {
+		return "", ErrTransportUncertain
+	})
+	uncertainCmd := json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000c9","run_id":"` + runUUID + `","command_seq":9,"kind":"steer","covered_room_seq":3,"payload":{}}`)
+	_ = r5Relay.ApplyCommand(context.Background(), uncertainCmd)
+	if len(ackTurns) != 3 || ackTurns[2] != "unknown:" {
+		t.Fatalf("expected transport loss after write to ACK unknown, got %v", ackTurns)
+	}
+
 	// Persist a durable quarantine tombstone for seq 12 and verify a dequeued command for seq 12 is rejected!
 	if err := dbStore.RecordQuarantineTombstone(context.Background(), "0193ad10-0000-7000-8000-000000000001", 12, "0193ad11-0000-7000-8000-000000000012"); err != nil {
 		t.Fatalf("record tombstone: %v", err)
@@ -434,7 +449,7 @@ func TestChunkResetMarkerAndQuarantineCommandQueuePurge(t *testing.T) {
 	if err := r5Relay.ApplyCommand(context.Background(), quarantinedCmd); err != nil {
 		t.Fatalf("apply quarantined cmd: %v", err)
 	}
-	if len(ackTurns) != 2 {
+	if len(ackTurns) != 3 {
 		t.Fatalf("quarantined command executed despite durable SQLite tombstone: acks=%v", ackTurns)
 	}
 

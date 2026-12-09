@@ -344,8 +344,19 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		if result.Fidelity.Converted && result.Fidelity.Installed {
 			convertedHome = filepath.Join(stagingRoot, *switchID)
 		}
-		turnErr := executeAdmittedTurn(ctx, rt, admitted, identity.Toplevel, result.SeedPath, convertedHome, bLaunchID, argv, sink, stdout)
-		_ = rt.client.RecordSwitchResumed(ctx, rt.token, *switchID, admitted.RunID, turnErr == nil)
+		turnOutcome, turnErr := executeAdmittedTurn(ctx, rt, admitted, identity.Toplevel, result.SeedPath, convertedHome, bLaunchID, argv, sink, stdout)
+		// P2-05: Only report `resumed: true` when B actually ran a real native converted
+		// session (NOT Constructed Context fallback, NOT on embedded process error!) with
+		// an adapter-observed native session ID matching the seeded target session!
+		if result.Fidelity.Converted && result.Fidelity.Installed && result.Fidelity.Loaded {
+			nativeResumed := turnErr == nil &&
+				turnOutcome.ProcessExitErr == nil &&
+				turnOutcome.ObservedSessionID != "" &&
+				(result.Fidelity.SeededTargetSession == "" || turnOutcome.ObservedSessionID == result.Fidelity.SeededTargetSession)
+			if rErr := rt.client.RecordSwitchResumed(ctx, rt.token, *switchID, admitted.RunID, turnOutcome.ObservedSessionID, nativeResumed); rErr != nil && turnErr == nil {
+				return fmt.Errorf("record verified switch resumed state: %w", rErr)
+			}
+		}
 		return turnErr
 	}
 
@@ -399,7 +410,7 @@ func runWorkroomStageRelay(ctx context.Context, args []string, stdout io.Writer)
 		if gErr != nil {
 			return fmt.Errorf("verify transfer consent before export: %w", gErr)
 		}
-		if !grant.Consented || grant.State != "consented" {
+		if !grant.Consented || (grant.State != "consented" && grant.State != "reserved") {
 			return fmt.Errorf("refusing to export unconsented transfer %s (state=%s)", *transferID, grant.State)
 		}
 		if grant.SourceInstanceID != rt.instanceID() {
@@ -518,7 +529,9 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 	if err != nil {
 		return fmt.Errorf("fetch relay transfer grant: %w", err)
 	}
-	if !grant.Consented || grant.State != "consented" {
+	// R3 New P1: Allow the SAME authorized destination daemon/transfer to re-enter/resume a
+	// `reserved` grant on retry (while still rejecting staged/expired/transferred/foreign grants)!
+	if !grant.Consented || (grant.State != "consented" && grant.State != "reserved") {
 		return fmt.Errorf("relay transfer %s is not consented (state=%s)", *transferID, grant.State)
 	}
 	if grant.TargetInstanceID != rt.instanceID() {
@@ -595,19 +608,35 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 
 	// 4. R3 New P1: Pre-commit Control reservation (validating source binding, expiry, consent,
 	// and BOTH claim rows) BEFORE mutating a single destination file!
+	if grant.State == "reserved" && grant.VerifiedTargetWorktreeID != "" && grant.VerifiedTargetWorktreeID != resolvedControlWorktreeID {
+		return fmt.Errorf("relay transfer %s is reserved for worktree %q != %q", *transferID, grant.VerifiedTargetWorktreeID, resolvedControlWorktreeID)
+	}
 	if _, err := rt.client.ReserveRelayTransfer(ctx, rt.token, *transferID, control.RelayReserveRequest{
 		TargetWorktreeID: resolvedControlWorktreeID,
 	}); err != nil {
 		return fmt.Errorf("reserve relay transfer on Control before destination mutation: %w", err)
 	}
 
-	// 5. Stage, verify manifest + modes, reject symlinks, promote atomically with recoverable
-	// rollback, remove extra paths, and read back actual destination tree digest!
-	imported, rollbackDest, cleanupBackup, err := agentswitch.ImportCandidateBundleTransactional(ctx, identity.Toplevel, *bundlePath, grant.CandidateOID, grant.FileManifestSHA256)
+	// 5. R3 New P1: Persist durable recovery journal + backup manifest BEFORE touching ANY
+	// destination file; if an earlier attempt crashed mid-promotion, recover cleanly first!
+	recoveryRoot := filepath.Join(filepath.Dir(rt.store.Path()), "relay-recovery")
+	journalPath := filepath.Join(recoveryRoot, *transferID+".json")
+	if priorJournal, jErr := agentswitch.LoadRelayRecoveryJournal(journalPath); jErr != nil {
+		return fmt.Errorf("load prior relay recovery journal: %w", jErr)
+	} else if priorJournal != nil {
+		if rbErr := agentswitch.RollbackFromRecoveryJournal(priorJournal); rbErr != nil {
+			return fmt.Errorf("recover interrupted relay import from journal %q (backup retained): %w", journalPath, rbErr)
+		}
+		_ = os.RemoveAll(priorJournal.BackupDir)
+		_ = os.Remove(journalPath)
+	}
+
+	imported, rollbackDest, cleanupBackup, err := agentswitch.ImportCandidateBundleRecoverable(
+		ctx, identity.Toplevel, *bundlePath, grant.CandidateOID, grant.FileManifestSHA256, *transferID, journalPath,
+	)
 	if err != nil {
 		return err
 	}
-	defer cleanupBackup()
 
 	receipt, err := rt.client.CompleteRelayTransfer(ctx, rt.token, *transferID, control.RelayCompleteRequest{
 		VerifiedCandidateOID:   imported.CandidateOID,
@@ -615,11 +644,38 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 		TargetWorktreeID:       resolvedControlWorktreeID,
 	})
 	if err != nil {
-		if rbErr := rollbackDest(); rbErr != nil {
-			return fmt.Errorf("complete relay transfer failed (%w) and destination rollback failed (%v)", err, rbErr)
+		// R3 New P1: On ambiguous completion HTTP failure (e.g. lost response after Control
+		// committed!), READ BACK the transfer status from Control FIRST — ONLY roll back if
+		// Control confirms it did NOT commit, and NEVER delete the backup if rollback fails!
+		readback, rbGetErr := rt.client.GetRelayTransfer(ctx, rt.token, *transferID)
+		if rbGetErr == nil && readback != nil && readback.State == "transferred" &&
+			readback.VerifiedTargetWorktreeID == resolvedControlWorktreeID {
+			cleanupBackup()
+			return writeJSON(stdout, map[string]any{
+				"imported": imported,
+				"transfer": control.RelayCompleteReceipt{
+					TransferID:   *transferID,
+					State:        "transferred",
+					CandidateOID: imported.CandidateOID,
+					Replayed:     true,
+				},
+			})
 		}
+		var apiErr *control.APIError
+		confirmedNotCommitted := (rbGetErr == nil && readback != nil && readback.State != "transferred") ||
+			(errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500)
+		if !confirmedNotCommitted {
+			// Retain backup + journal for operator/retry reconciliation instead of rolling back blindly!
+			return fmt.Errorf("complete relay transfer outcome ambiguous (%w); readback failed (%v); backup & journal retained at %q", err, rbGetErr, journalPath)
+		}
+		if rbErr := rollbackDest(); rbErr != nil {
+			// R3 New P1: Do NOT delete backup or recovery journal if rollback fails!
+			return fmt.Errorf("complete relay transfer rejected (%w) and destination rollback failed (%v); recovery journal retained at %q", err, rbErr, journalPath)
+		}
+		cleanupBackup()
 		return fmt.Errorf("complete relay transfer rejected (destination cleanly restored): %w", err)
 	}
+	cleanupBackup()
 	return writeJSON(stdout, map[string]any{
 		"imported": imported,
 		"transfer": receipt,

@@ -265,6 +265,18 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 // BOTH a `rollback` function (restoring every overwritten/deleted file if Control completion
 // rejects!) and a `cleanup` function (deleting the backup directory once settled) (R3 New P1).
 func ImportCandidateBundleTransactional(ctx context.Context, destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA string) (RelayCandidate, func() error, func(), error) {
+	return ImportCandidateBundleRecoverable(ctx, destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA, "", "")
+}
+
+// ImportCandidateBundleRecoverable stages blobs, backs up ALL destination files that will
+// be overwritten or deleted, persists a durable recovery journal BEFORE touching ANY
+// destination file, promotes files through anchored no-follow component opens, and returns
+// `(candidate, rollbackDest, cleanupBackup, err)` (R3 New P1).
+func ImportCandidateBundleRecoverable(
+	ctx context.Context,
+	destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA string,
+	transferID, journalPath string,
+) (RelayCandidate, func() error, func(), error) {
 	if strings.TrimSpace(destWorktreeDir) == "" || strings.TrimSpace(bundlePath) == "" {
 		return RelayCandidate{}, nil, nil, errors.New("destination worktree and bundle path are required")
 	}
@@ -401,46 +413,97 @@ func ImportCandidateBundleTransactional(ctx context.Context, destWorktreeDir, bu
 		wantPaths[sf.relPath] = struct{}{}
 	}
 
-	// R3 New P1: Capture a clean backup of existing destination files (and record extra
-	// non-tree paths) so ANY mid-import error rolls back atomically instead of leaving
-	// half-written files!
-	backupDir, err := os.MkdirTemp("", "symmetry-relay-backup-*")
+	// R3 New P1: Capture a clean backup of ALL affected destination files (overwritten AND
+	// extra deleted paths) and persist a durable recovery journal BEFORE mutating ANY
+	// destination file so crashes mid-promotion are deterministically recoverable!
+	backupParent := ""
+	if journalPath != "" {
+		backupParent = filepath.Dir(journalPath)
+		if err := os.MkdirAll(backupParent, 0o700); err != nil {
+			_ = destRoot.Close()
+			return RelayCandidate{}, nil, nil, err
+		}
+	}
+	backupDir, err := os.MkdirTemp(backupParent, "symmetry-relay-backup-*")
 	if err != nil {
 		_ = destRoot.Close()
 		return RelayCandidate{}, nil, nil, err
 	}
 
-	type backupRecord struct {
-		relPath    string
-		existed    bool
-		backupPath string
-		perm       os.FileMode
+	extraPaths, err := findExtraDestinationFiles(destWorktreeDir, wantPaths)
+	if err != nil {
+		_ = destRoot.Close()
+		_ = os.RemoveAll(backupDir)
+		return RelayCandidate{}, nil, nil, err
 	}
-	var backups []backupRecord
-	rollbackDest := func() error {
-		var rbErrs []error
-		for i := len(backups) - 1; i >= 0; i-- {
-			rec := backups[i]
-			if err := rejectDestinationSymlinks(destRoot, rec.relPath); err != nil {
-				rbErrs = append(rbErrs, fmt.Errorf("rollback %q no-follow check: %w", rec.relPath, err))
-				continue
+
+	var backups []RelayRecoveryEntry
+	backupOne := func(rel string, requireExisting bool) error {
+		parentRoot, leaf, err := openAnchoredParentNoFollow(destRoot, rel, false)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && !requireExisting {
+				backups = append(backups, RelayRecoveryEntry{RelPath: rel, Existed: false})
+				return nil
 			}
-			if !rec.existed {
-				if err := destRoot.Remove(rec.relPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-					rbErrs = append(rbErrs, fmt.Errorf("rollback remove %q: %w", rec.relPath, err))
-				}
-				continue
-			}
-			if err := copyStagedIntoRootAtomic(destRoot, rec.relPath, rec.backupPath, rec.perm); err != nil {
-				rbErrs = append(rbErrs, fmt.Errorf("rollback restore %q: %w", rec.relPath, err))
-			}
+			return err
 		}
-		return errors.Join(rbErrs...)
+		defer parentRoot.Close()
+		raw, perm, existed, err := readRegularFileNoFollow(parentRoot, leaf)
+		if err != nil {
+			return fmt.Errorf("backup destination path %q: %w", rel, err)
+		}
+		rec := RelayRecoveryEntry{RelPath: rel, Existed: existed, Perm: perm}
+		if existed {
+			bp := filepath.Join(backupDir, filepath.FromSlash(rel))
+			if mkErr := os.MkdirAll(filepath.Dir(bp), 0o700); mkErr != nil {
+				return mkErr
+			}
+			if wErr := os.WriteFile(bp, raw, 0o600); wErr != nil {
+				return wErr
+			}
+			rec.BackupPath = bp
+		}
+		backups = append(backups, rec)
+		return nil
+	}
+	for _, sf := range staged {
+		if err := backupOne(sf.relPath, false); err != nil {
+			_ = destRoot.Close()
+			_ = os.RemoveAll(backupDir)
+			return RelayCandidate{}, nil, nil, err
+		}
+	}
+	for _, extra := range extraPaths {
+		if err := backupOne(extra, true); err != nil {
+			_ = destRoot.Close()
+			_ = os.RemoveAll(backupDir)
+			return RelayCandidate{}, nil, nil, err
+		}
+	}
+
+	if err := writeRelayRecoveryJournal(journalPath, RelayRecoveryJournal{
+		TransferID:     transferID,
+		DestDir:        destWorktreeDir,
+		BackupDir:      backupDir,
+		CandidateOID:   actualOID,
+		ManifestSHA256: expectedManifestSHA,
+		Entries:        backups,
+	}); err != nil {
+		_ = destRoot.Close()
+		_ = os.RemoveAll(backupDir)
+		return RelayCandidate{}, nil, nil, fmt.Errorf("persist relay recovery journal before mutation: %w", err)
+	}
+
+	rollbackDest := func() error {
+		return rollbackWithEntries(destRoot, backups)
 	}
 
 	cleanupFn := func() {
 		_ = destRoot.Close()
 		_ = os.RemoveAll(backupDir)
+		if journalPath != "" {
+			_ = os.Remove(journalPath)
+		}
 	}
 
 	failWithRollback := func(cause error) (RelayCandidate, func() error, func(), error) {
@@ -452,78 +515,31 @@ func ImportCandidateBundleTransactional(ctx context.Context, destWorktreeDir, bu
 		return RelayCandidate{}, nil, nil, cause
 	}
 
-	// Materialize into the destination strictly through os.Root + temp-file rename (never
-	// following symlinks or pre-existing hard links) and check EVERY chmod error!
+	// Materialize into the destination strictly through anchored no-follow parent *os.Root
+	// handles + O_EXCL temp-file + Rename inside the anchored parent (R3 New P1).
 	for _, sf := range staged {
-		rec := backupRecord{relPath: sf.relPath}
-		if err := rejectDestinationSymlinks(destRoot, sf.relPath); err != nil {
-			return failWithRollback(err)
-		}
-		if info, statErr := destRoot.Lstat(sf.relPath); statErr == nil {
-			if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
-				return failWithRollback(fmt.Errorf("refusing to backup non-regular destination path %q", sf.relPath))
-			}
-			raw, rErr := destRoot.ReadFile(sf.relPath)
-			if rErr != nil {
-				return failWithRollback(fmt.Errorf("backup destination file %q: %w", sf.relPath, rErr))
-			}
-			bp := filepath.Join(backupDir, filepath.FromSlash(sf.relPath))
-			if mkErr := os.MkdirAll(filepath.Dir(bp), 0o700); mkErr != nil {
-				return failWithRollback(mkErr)
-			}
-			if wErr := os.WriteFile(bp, raw, 0o600); wErr != nil {
-				return failWithRollback(wErr)
-			}
-			rec.existed = true
-			rec.backupPath = bp
-			rec.perm = info.Mode().Perm()
-		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return failWithRollback(fmt.Errorf("stat destination file %q: %w", sf.relPath, statErr))
-		}
-		backups = append(backups, rec)
 		if err := copyStagedIntoRootAtomic(destRoot, sf.relPath, sf.stagedPath, sf.perm); err != nil {
 			return failWithRollback(err)
 		}
 	}
 
 	// R3 New P1: Remove extra non-.git files in destination not present in the consented orphan tree!
-	// Fail closed if backing up ANY extra file fails (never deleting without a verified backup!).
-	extraPaths, err := findExtraDestinationFiles(destWorktreeDir, wantPaths)
-	if err != nil {
-		return failWithRollback(err)
-	}
 	for _, extra := range extraPaths {
-		if err := rejectDestinationSymlinks(destRoot, extra); err != nil {
-			return failWithRollback(err)
-		}
-		rec := backupRecord{relPath: extra}
-		info, statErr := destRoot.Lstat(extra)
-		if statErr != nil {
-			if errors.Is(statErr, os.ErrNotExist) {
+		parentRoot, leaf, err := openAnchoredParentNoFollow(destRoot, extra, false)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return failWithRollback(fmt.Errorf("stat extra destination path %q: %w", extra, statErr))
+			return failWithRollback(err)
 		}
-		if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
-			return failWithRollback(fmt.Errorf("refusing to delete non-regular extra path %q", extra))
+		if info, stErr := parentRoot.Lstat(leaf); stErr == nil && (info.Mode()&os.ModeSymlink != 0 || info.IsDir()) {
+			_ = parentRoot.Close()
+			return failWithRollback(fmt.Errorf("refusing to delete non-regular/symlink extra path %q", extra))
 		}
-		raw, rErr := destRoot.ReadFile(extra)
-		if rErr != nil {
-			return failWithRollback(fmt.Errorf("backup extra destination path %q before delete: %w", extra, rErr))
-		}
-		bp := filepath.Join(backupDir, filepath.FromSlash(extra))
-		if mkErr := os.MkdirAll(filepath.Dir(bp), 0o700); mkErr != nil {
-			return failWithRollback(fmt.Errorf("prepare backup dir for extra path %q: %w", extra, mkErr))
-		}
-		if wErr := os.WriteFile(bp, raw, 0o600); wErr != nil {
-			return failWithRollback(fmt.Errorf("write backup for extra path %q: %w", extra, wErr))
-		}
-		rec.existed = true
-		rec.backupPath = bp
-		rec.perm = info.Mode().Perm()
-		backups = append(backups, rec)
-		if err := destRoot.Remove(extra); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return failWithRollback(fmt.Errorf("remove extra destination path %q: %w", extra, err))
+		rmErr := parentRoot.Remove(leaf)
+		_ = parentRoot.Close()
+		if rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return failWithRollback(fmt.Errorf("remove extra destination path %q: %w", extra, rmErr))
 		}
 	}
 
@@ -653,32 +669,18 @@ func findExtraDestinationFiles(destWorktreeDir string, want map[string]struct{})
 	return extras, err
 }
 
-// copyStagedIntoRootAtomic validates every directory component (no-follow), writes into a
-// fresh unshared temporary file inside the target directory, checks chmod error, and atomically
-// replaces the destination path via root.Rename (enforcing root-scoped no-follow and never
-// deleting a pre-existing `<file>.symmetry-tmp` without backup!).
+// copyStagedIntoRootAtomic opens the anchored parent *os.Root component-by-component with
+// strict OS no-follow verification (O_NOFOLLOW|O_DIRECTORY + dev/ino on Linux; NtCreateFile
+// FILE_OPEN_REPARSE_POINT + handle identity on Windows), writes into a fresh O_EXCL temp
+// file directly inside that anchored parent handle, checks chmod, and renames atomically (R3 New P1).
 func copyStagedIntoRootAtomic(root *os.Root, rel, stagedPath string, perm os.FileMode) error {
-	parts := strings.Split(rel, "/")
-	cur := ""
-	for i := range len(parts) - 1 {
-		if cur == "" {
-			cur = parts[i]
-		} else {
-			cur = cur + "/" + parts[i]
-		}
-		if err := root.Mkdir(cur, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("create destination dir %q: %w", cur, err)
-		}
-		info, err := root.Lstat(cur)
-		if err != nil {
-			return fmt.Errorf("verify destination dir %q: %w", cur, err)
-		}
-		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("refusing to traverse non-directory/symlink %q", cur)
-		}
+	parentRoot, leaf, err := openAnchoredParentNoFollow(root, rel, true)
+	if err != nil {
+		return fmt.Errorf("anchor destination parent for %q: %w", rel, err)
 	}
-	// Re-check leaf right before atomic swap to prevent TOCTOU symlink swaps.
-	if info, err := root.Lstat(rel); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	defer parentRoot.Close()
+
+	if info, err := parentRoot.Lstat(leaf); err == nil && (info.Mode()&os.ModeSymlink != 0 || info.IsDir()) {
 		return fmt.Errorf("refusing to overwrite symlink %q", rel)
 	}
 	src, err := os.Open(stagedPath)
@@ -689,13 +691,13 @@ func copyStagedIntoRootAtomic(root *os.Root, rel, stagedPath string, perm os.Fil
 
 	// Use a unique O_EXCL temp name so we NEVER clobber or delete an existing user file
 	// named `<file>.symmetry-tmp` without backup!
-	var tmpRel string
+	var tmpLeaf string
 	var dst *os.File
 	for attempt := range 16 {
-		candidate := fmt.Sprintf("%s.symmetry-tmp-%d-%d", rel, os.Getpid(), attempt)
-		f, openErr := root.OpenFile(candidate, os.O_CREATE|os.O_WRONLY|os.O_EXCL, perm)
+		candidate := fmt.Sprintf("%s.symmetry-tmp-%d-%d", leaf, os.Getpid(), attempt)
+		f, openErr := parentRoot.OpenFile(candidate, os.O_CREATE|os.O_WRONLY|os.O_EXCL, perm)
 		if openErr == nil {
-			tmpRel = candidate
+			tmpLeaf = candidate
 			dst = f
 			break
 		}
@@ -708,26 +710,25 @@ func copyStagedIntoRootAtomic(root *os.Root, rel, stagedPath string, perm os.Fil
 	}
 	if _, err := io.Copy(dst, src); err != nil {
 		_ = dst.Close()
-		_ = root.Remove(tmpRel)
+		_ = parentRoot.Remove(tmpLeaf)
 		return err
 	}
 	if err := dst.Chmod(perm); err != nil {
 		_ = dst.Close()
-		_ = root.Remove(tmpRel)
+		_ = parentRoot.Remove(tmpLeaf)
 		return fmt.Errorf("chmod destination file %q: %w", rel, err)
 	}
 	if err := dst.Close(); err != nil {
-		_ = root.Remove(tmpRel)
+		_ = parentRoot.Remove(tmpLeaf)
 		return err
 	}
 
-	// Re-verify no symlink was introduced before atomic rename inside destination root.
-	if err := rejectDestinationSymlinks(root, rel); err != nil {
-		_ = root.Remove(tmpRel)
-		return err
+	if info, err := parentRoot.Lstat(leaf); err == nil && (info.Mode()&os.ModeSymlink != 0 || info.IsDir()) {
+		_ = parentRoot.Remove(tmpLeaf)
+		return fmt.Errorf("refusing to overwrite symlink %q", rel)
 	}
-	if err := root.Rename(tmpRel, rel); err != nil {
-		_ = root.Remove(tmpRel)
+	if err := parentRoot.Rename(tmpLeaf, leaf); err != nil {
+		_ = parentRoot.Remove(tmpLeaf)
 		return fmt.Errorf("promote destination file %q: %w", rel, err)
 	}
 	return nil

@@ -95,6 +95,12 @@ type QuarantineLookupStore interface {
 	HasQuarantineTombstoneUpTo(ctx context.Context, workroomID string, maxSeq int64) (bool, error)
 }
 
+// WorktreeReleaseLookupStore is an optional Store extension verifying cached switch stop
+// proofs against the durable local worktree release receipt (P1-09).
+type WorktreeReleaseLookupStore interface {
+	WorktreeReleaseFor(ctx context.Context, worktreeID, ownerRunID string) (*state.WorktreeRelease, error)
+}
+
 // ReclaimSwitchStore is an optional Store extension allowing the SAME switch_id to
 // re-enter an interrupted in-progress switch fence on restart without stranding itself,
 // while still rejecting any foreign switch_id (P1-09).
@@ -213,52 +219,35 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 	// P1-09: Verify joint physical + Control identity binding on restart so a switch_id
 	// can never be resumed against a different worktree or run fence!
 	if priorAttempt != nil {
-		if priorAttempt.ControlWorktreeID != "" && priorAttempt.ControlWorktreeID != req.WorktreeID {
+		if priorAttempt.ControlWorktreeID != req.WorktreeID {
 			return Result{}, fmt.Errorf("switch %s control worktree %q != stored %q", req.SwitchID, req.WorktreeID, priorAttempt.ControlWorktreeID)
 		}
-		if priorAttempt.LocalWorktreeID != "" && req.LocalWorktreeID != "" && priorAttempt.LocalWorktreeID != req.LocalWorktreeID {
+		if req.LocalWorktreeID != "" && priorAttempt.LocalWorktreeID != req.LocalWorktreeID {
 			return Result{}, fmt.Errorf("switch %s physical worktree %q != stored %q", req.SwitchID, req.LocalWorktreeID, priorAttempt.LocalWorktreeID)
 		}
-		if priorAttempt.FromRunID != "" && priorAttempt.FromRunID != req.FromRunID {
+		if priorAttempt.FromRunID != req.FromRunID {
 			return Result{}, fmt.Errorf("switch %s from_run %q != stored %q", req.SwitchID, req.FromRunID, priorAttempt.FromRunID)
 		}
-		if priorAttempt.TargetKind != "" && priorAttempt.TargetKind != req.TargetKind {
+		if priorAttempt.TargetKind != req.TargetKind {
 			return Result{}, fmt.Errorf("switch %s target_kind %q != stored %q", req.SwitchID, req.TargetKind, priorAttempt.TargetKind)
 		}
-		if priorAttempt.ClaimID != "" && req.ClaimID != "" && priorAttempt.ClaimID != req.ClaimID {
+		if req.ClaimID != "" && priorAttempt.ClaimID != req.ClaimID {
 			return Result{}, fmt.Errorf("switch %s claim_id %q != stored %q", req.SwitchID, req.ClaimID, priorAttempt.ClaimID)
 		}
-		if priorAttempt.Generation > 0 && req.Generation > 0 && priorAttempt.Generation != req.Generation {
+		if req.Generation > 0 && priorAttempt.Generation != req.Generation {
 			return Result{}, fmt.Errorf("switch %s generation %d != stored %d", req.SwitchID, req.Generation, priorAttempt.Generation)
 		}
-		if priorAttempt.RuntimeEpoch != req.RuntimeEpoch && (priorAttempt.RuntimeEpoch > 0 || req.RuntimeEpoch > 0) {
+		if priorAttempt.RuntimeEpoch != req.RuntimeEpoch {
 			return Result{}, fmt.Errorf("switch %s runtime_epoch %d != stored %d", req.SwitchID, req.RuntimeEpoch, priorAttempt.RuntimeEpoch)
 		}
 		if priorAttempt.StopProofJSON != "" {
 			var storedProof StopProof
-			if err := json.Unmarshal([]byte(priorAttempt.StopProofJSON), &storedProof); err == nil {
-				if storedProof.LaunchID != "" && req.LaunchID != "" && storedProof.LaunchID != req.LaunchID {
-					return Result{}, fmt.Errorf("switch %s launch_id %q != stored %q", req.SwitchID, req.LaunchID, storedProof.LaunchID)
-				}
-				if storedProof.OwnerSessionID != "" && req.FromSession != "" && storedProof.OwnerSessionID != req.FromSession {
-					return Result{}, fmt.Errorf("switch %s owner_session_id %q != stored %q", req.SwitchID, req.FromSession, storedProof.OwnerSessionID)
-				}
-				if storedProof.ClaimID != "" && req.ClaimID != "" && storedProof.ClaimID != req.ClaimID {
-					return Result{}, fmt.Errorf("switch %s proof claim_id %q != stored %q", req.SwitchID, req.ClaimID, storedProof.ClaimID)
-				}
-				if storedProof.Generation > 0 && req.Generation > 0 && storedProof.Generation != req.Generation {
-					return Result{}, fmt.Errorf("switch %s proof generation %d != stored %d", req.SwitchID, req.Generation, storedProof.Generation)
-				}
-				if storedProof.RuntimeEpoch != nil && *storedProof.RuntimeEpoch != req.RuntimeEpoch {
-					return Result{}, fmt.Errorf("switch %s proof runtime_epoch %d != stored %d", req.SwitchID, req.RuntimeEpoch, *storedProof.RuntimeEpoch)
-				}
+			if err := json.Unmarshal([]byte(priorAttempt.StopProofJSON), &storedProof); err != nil {
+				return Result{}, fmt.Errorf("decode cached switch %s stop proof: %w", req.SwitchID, err)
 			}
-		}
-	}
-
-	if priorAttempt != nil && priorAttempt.StopProofJSON != "" {
-		var storedProof StopProof
-		if err := json.Unmarshal([]byte(priorAttempt.StopProofJSON), &storedProof); err == nil && validStopProof(storedProof) {
+			if err := verifyCachedStopProof(ctx, deps.Store, lockKey, req, storedProof); err != nil {
+				return Result{}, err
+			}
 			result.StopProof = storedProof
 		}
 	}
@@ -289,7 +278,12 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 			seedPath := filepath.Join(priorAttempt.StagingDir, "SYMMETRY_SEED.md")
 			quarantined := false
 			if qStore, ok := deps.Store.(QuarantineLookupStore); ok && req.WorkroomID != "" {
-				if q, qErr := qStore.HasQuarantineTombstoneUpTo(ctx, req.WorkroomID, req.RoomSeqCut); qErr == nil && q {
+				q, qErr := qStore.HasQuarantineTombstoneUpTo(ctx, req.WorkroomID, req.RoomSeqCut)
+				if qErr != nil {
+					// P1-06: Fail closed on ANY SQLite quarantine lookup error!
+					return Result{}, fmt.Errorf("check durable quarantine tombstones for %q: %w", seedPath, qErr)
+				}
+				if q {
 					quarantined = true
 					_ = os.Chmod(seedPath, 0o600)
 					if rmErr := os.Remove(seedPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
@@ -699,6 +693,47 @@ func validStopProof(proof StopProof) bool {
 	default:
 		return false
 	}
+}
+
+// verifyCachedStopProof enforces complete incarnation & durable receipt verification
+// on cached stop-proof reuse (P1-09) — NO missing-field wildcards!
+func verifyCachedStopProof(ctx context.Context, store Store, lockKey string, req Request, proof StopProof) error {
+	if !validStopProof(proof) {
+		return fmt.Errorf("%w: cached stop proof failed OS mechanism validation", ErrStopUnproven)
+	}
+	if proof.LaunchID == "" || proof.ReceiptID == "" || proof.OwnerSessionID == "" ||
+		proof.ClaimID == "" || proof.Generation <= 0 || proof.RuntimeEpoch == nil {
+		return fmt.Errorf("%w: cached stop proof missing complete incarnation/receipt fields", ErrStopUnproven)
+	}
+	if req.LaunchID != "" && proof.LaunchID != req.LaunchID {
+		return fmt.Errorf("switch %s launch_id %q != cached %q", req.SwitchID, req.LaunchID, proof.LaunchID)
+	}
+	if req.FromSession != "" && proof.OwnerSessionID != req.FromSession {
+		return fmt.Errorf("switch %s owner_session_id %q != cached %q", req.SwitchID, req.FromSession, proof.OwnerSessionID)
+	}
+	if req.ClaimID != "" && proof.ClaimID != req.ClaimID {
+		return fmt.Errorf("switch %s proof claim_id %q != cached %q", req.SwitchID, req.ClaimID, proof.ClaimID)
+	}
+	if req.Generation > 0 && proof.Generation != req.Generation {
+		return fmt.Errorf("switch %s proof generation %d != cached %d", req.SwitchID, req.Generation, proof.Generation)
+	}
+	if *proof.RuntimeEpoch != req.RuntimeEpoch {
+		return fmt.Errorf("switch %s proof runtime_epoch %d != cached %d", req.SwitchID, req.RuntimeEpoch, *proof.RuntimeEpoch)
+	}
+	if relStore, ok := store.(WorktreeReleaseLookupStore); ok && lockKey != "" && req.FromRunID != "" {
+		rel, err := relStore.WorktreeReleaseFor(ctx, lockKey, req.FromRunID)
+		if err != nil {
+			return fmt.Errorf("verify cached stop proof against local worktree release: %w", err)
+		}
+		if rel != nil {
+			if rel.ReceiptID != proof.ReceiptID || rel.LaunchID != proof.LaunchID ||
+				rel.OwnerSessionID != proof.OwnerSessionID || rel.ClaimID != proof.ClaimID ||
+				rel.Generation != proof.Generation || rel.RuntimeEpoch != *proof.RuntimeEpoch {
+				return fmt.Errorf("%w: cached stop proof does not match durable worktree release receipt", ErrStopUnproven)
+			}
+		}
+	}
+	return nil
 }
 
 func stagingRoot(deps Deps, req Request) string {

@@ -342,38 +342,111 @@ defmodule SymmetryControl.Workrooms.Switches do
   def record_resumed(switch_id, %Credential{kind: :instance_token, instance_id: instance_id}, attrs) do
     resumed = Support.attr(attrs, :resumed)
     run_id = Support.attr(attrs, :run_id)
+    native_session_id = Support.attr(attrs, :native_session_id)
 
-    if is_boolean(resumed) do
-      Repo.transaction(fn ->
-        handoff = fetch_handoff(switch_id)
+    if is_boolean(resumed) and match?({:ok, _}, Support.cast_uuid(run_id)) do
+      result =
+        Repo.transaction(fn ->
+          handoff = fetch_handoff(switch_id)
 
-        cond do
-          is_nil(handoff) ->
-            Repo.rollback(:switch_not_found)
+          cond do
+            is_nil(handoff) ->
+              Repo.rollback(:switch_not_found)
 
-          handoff.instance_id != instance_id ->
-            Repo.rollback(:unauthorized)
+            handoff.instance_id != instance_id ->
+              Repo.rollback(:unauthorized)
 
-          handoff.state != "completed" ->
-            Repo.rollback(:switch_fence_lost)
+            handoff.state != "completed" ->
+              Repo.rollback(:switch_fence_lost)
 
-          true ->
-            locked = lock_handoff!(switch_id)
-            updated_fidelity = Map.put(locked.fidelity || %{}, "resumed", resumed)
+            true ->
+              {_task, room} = Support.lock_task_and_room_by_task!(handoff.task_id)
+              locked = lock_handoff!(switch_id)
+              fidelity = locked.fidelity || %{}
 
-            Repo.update_all(
-              from(h in "agent_switch_handoffs", where: h.id == type(^locked.id, :binary_id)),
-              set: [fidelity: updated_fidelity, updated_at: Support.now()]
-            )
+              # P2-05: Verify submitted run_id belongs to THIS switch's wake execution_request
+              # on THIS instance, and forbid claiming `resumed: true` for non-converted /
+              # Constructed Context handoffs or without an observed native_session_id matching
+              # the seeded target session!
+              wake_run =
+                Repo.one(
+                  from(r in "runs",
+                    join: e in "execution_requests",
+                    on: e.id == r.execution_request_id,
+                    where:
+                      r.id == type(^Support.uuid!(run_id), :binary_id) and
+                        r.instance_id == type(^instance_id, :binary_id) and
+                        e.task_id == type(^locked.task_id, :binary_id) and
+                        fragment("?->>'switch_id' = ?", e.seed_payload, ^locked.switch_id),
+                    select: %{
+                      id: r.id,
+                      harness_session_id: r.harness_session_id,
+                      state: r.state
+                    }
+                  )
+                )
 
-            %{
-              "switch_id" => locked.switch_id,
-              "run_id" => run_id,
-              "resumed" => resumed,
-              "fidelity" => updated_fidelity
-            }
-        end
-      end)
+              seeded_session = fidelity["seeded_target_session_id"]
+
+              cond do
+                is_nil(wake_run) ->
+                  Repo.rollback(:run_not_in_room)
+
+                resumed == true and
+                    (fidelity["converted"] != true or fidelity["installed"] != true or fidelity["loaded"] != true) ->
+                  Repo.rollback(:invalid_fidelity)
+
+                resumed == true and
+                    (not is_binary(native_session_id) or native_session_id == "" or
+                       (is_binary(seeded_session) and seeded_session != "" and native_session_id != seeded_session)) ->
+                  Repo.rollback(:invalid_fidelity)
+
+                true ->
+                  updated_fidelity = Map.put(fidelity, "resumed", resumed)
+                  now = Support.now()
+
+                  Repo.update_all(
+                    from(h in "agent_switch_handoffs", where: h.id == type(^locked.id, :binary_id)),
+                    set: [fidelity: updated_fidelity, updated_at: now]
+                  )
+
+                  # P2-05: Project confirmed resume status durably onto the room's switch_receipt
+                  # by appending a durable sequenced `switch_receipt` event (keeping prior
+                  # room_events rows strictly append-only) so both live and cold readers observe
+                  # the exact confirmed `resumed` state!
+                  event =
+                    EventLog.append!(room, %{
+                      kind: "switch_receipt",
+                      author_kind: "system",
+                      source_run_id: run_id,
+                      payload: %{
+                        "switch_id" => locked.switch_id,
+                        "worktree_id" => locked.worktree_id,
+                        "from_run_id" => locked.from_run_id,
+                        "resumed_run_id" => run_id,
+                        "observed_native_session_id" => native_session_id,
+                        "to_agent_profile" => locked.to_agent_profile,
+                        "stop_proof" => locked.stop_proof,
+                        "fidelity" => updated_fidelity
+                      }
+                    })
+
+                  %{
+                    "switch_id" => locked.switch_id,
+                    "run_id" => run_id,
+                    "resumed" => resumed,
+                    "observed_native_session_id" => native_session_id,
+                    "fidelity" => updated_fidelity,
+                    "event" => event
+                  }
+              end
+          end
+        end)
+
+      with {:ok, payload} <- result do
+        if payload["event"], do: EventLog.broadcast(payload["event"])
+        {:ok, Map.delete(payload, "event")}
+      end
     else
       {:error, :invalid_fidelity}
     end

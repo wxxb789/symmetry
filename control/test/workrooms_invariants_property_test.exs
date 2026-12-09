@@ -509,7 +509,10 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       Map.merge(@proof, %{
         "claim_id" => world.run1.claim_id,
         "generation" => 1,
-        "runtime_epoch" => 0
+        "runtime_epoch" => 0,
+        "owner_session_id" => "session-" <> world.run1.run_id,
+        "launch_id" => "launch-" <> world.run1.run_id,
+        "receipt_id" => "rcpt-" <> world.run1.run_id
       })
 
     {:ok, {:accepted, _receipt}} =
@@ -538,7 +541,10 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       Map.merge(@proof, %{
         "claim_id" => world.run1.claim_id,
         "generation" => 1,
-        "runtime_epoch" => 0
+        "runtime_epoch" => 0,
+        "owner_session_id" => "session-" <> world.run1.run_id,
+        "launch_id" => "launch-" <> world.run1.run_id,
+        "receipt_id" => "rcpt-" <> world.run1.run_id
       })
 
     body = %{
@@ -577,7 +583,10 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       Map.merge(@proof, %{
         "claim_id" => world.run1.claim_id,
         "generation" => 1,
-        "runtime_epoch" => 0
+        "runtime_epoch" => 0,
+        "owner_session_id" => "session-" <> world.run1.run_id,
+        "launch_id" => "launch-" <> world.run1.run_id,
+        "receipt_id" => "rcpt-" <> world.run1.run_id
       })
 
     body = %{

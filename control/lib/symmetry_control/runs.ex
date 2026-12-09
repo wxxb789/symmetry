@@ -574,9 +574,9 @@ defmodule SymmetryControl.Runs do
   end
 
   defp stop_proof_matches_fence?(%{} = proof, %{} = owner_fence) do
-    # P1-09: Verify ALL fence fields against the locked claim/handoff owner_fence.
-    # Never silently accept omitted claim/generation/runtime_epoch/owner_session_id/launch_id
-    # when the authoritative owner_fence carries them!
+    # P1-09: Require ALL six incarnation/fence fields (`claim_id`, `generation`, `runtime_epoch`,
+    # `owner_session_id`, `launch_id`, `receipt_id`) to be non-empty and EXACTLY match the
+    # locked claim/handoff owner_fence — zero missing-field wildcards!
     claim_ok? = proof["claim_id"] == owner_fence["claim_id"]
     gen_ok? = proof["generation"] == owner_fence["generation"]
     epoch_ok? = proof["runtime_epoch"] == owner_fence["runtime_epoch"]
@@ -587,20 +587,21 @@ defmodule SymmetryControl.Runs do
           proof["owner_session_id"] == id
 
         _ ->
-          is_nil(proof["owner_session_id"]) or
-            (is_binary(proof["owner_session_id"]) and proof["owner_session_id"] != "")
+          is_binary(proof["owner_session_id"]) and proof["owner_session_id"] != ""
       end
 
     launch_ok? =
       case owner_fence["launch_id"] do
         id when is_binary(id) and id != "" ->
-          proof["launch_id"] == id and is_binary(proof["receipt_id"]) and proof["receipt_id"] != ""
+          proof["launch_id"] == id
 
         _ ->
-          is_nil(proof["launch_id"]) or (is_binary(proof["launch_id"]) and proof["launch_id"] != "")
+          is_binary(proof["launch_id"]) and proof["launch_id"] != ""
       end
 
-    claim_ok? and gen_ok? and epoch_ok? and session_ok? and launch_ok?
+    receipt_ok? = is_binary(proof["receipt_id"]) and proof["receipt_id"] != ""
+
+    claim_ok? and gen_ok? and epoch_ok? and session_ok? and launch_ok? and receipt_ok?
   end
 
   defp stop_proof_matches_fence?(_proof, _owner_fence), do: false

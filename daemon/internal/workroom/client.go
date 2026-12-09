@@ -517,12 +517,6 @@ func (c *Client) AckCommandOutcomeForTurn(ctx context.Context, command Command, 
 	return err
 }
 
-// PushDiffUpdate pushes a live scrubbed worktree diff projection over the connected Workroom Channel (P2-08/P2-09).
-func (c *Client) PushDiffUpdate(ctx context.Context, payload map[string]any) error {
-	_, err := c.pushAndWait(ctx, "run:diff_update", payload)
-	return err
-}
-
 func (c *Client) pushAndWait(ctx context.Context, event string, payload any) (json.RawMessage, error) {
 	ref := c.nextRef()
 	ch := make(chan replyResult, 1)

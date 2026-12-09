@@ -50,8 +50,26 @@ defmodule SymmetryControl.Workrooms.Claims do
 
       claim = lock_or_insert_claim!(instance_id, worktree_id)
       fence = fence(attrs, run)
+      now = Support.now()
+
+      # R3 New P1: Active reserved snapshot relay transfer fences this worktree against writer claims!
+      reserved? =
+        Repo.exists?(
+          from(t in "worktree_relay_transfers",
+            where:
+              t.state == "reserved" and
+                t.expires_at > ^now and
+                ((t.source_instance_id == type(^instance_id, :binary_id) and
+                    t.source_worktree_id == type(^Support.uuid!(worktree_id), :binary_id)) or
+                   (t.target_instance_id == type(^instance_id, :binary_id) and
+                      t.verified_target_worktree_id == type(^Support.uuid!(worktree_id), :binary_id)))
+          )
+        )
 
       cond do
+        reserved? ->
+          Repo.rollback(:worktree_claimed)
+
         validate_fence!(fence) != :ok ->
           Repo.rollback(:invalid_fence)
 

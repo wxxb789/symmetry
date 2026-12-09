@@ -135,7 +135,10 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
         "os_mechanism" => "windows_job_object",
         "claim_id" => run.claim_id,
         "generation" => 1,
-        "runtime_epoch" => 0
+        "runtime_epoch" => 0,
+        "owner_session_id" => "session-" <> run.run_id,
+        "launch_id" => "launch-" <> run.run_id,
+        "receipt_id" => "rcpt-" <> run.run_id
       },
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
@@ -159,7 +162,10 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
         "os_mechanism" => "windows_job_object",
         "claim_id" => run.claim_id,
         "generation" => 1,
-        "runtime_epoch" => 0
+        "runtime_epoch" => 0,
+        "owner_session_id" => "session-" <> run.run_id,
+        "launch_id" => "launch-" <> run.run_id,
+        "receipt_id" => "rcpt-" <> run.run_id
       },
       "fidelity" => %{
         "converted" => true,

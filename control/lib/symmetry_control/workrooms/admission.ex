@@ -97,7 +97,8 @@ defmodule SymmetryControl.Workrooms.Admission do
       # runs.observed_room_seq stays 0 until the daemon confirms seed receipt at start_turn!
       seed_room_seq = room.room_seq
       enriched_seed = enrich_seed_payload(room, request, seed_room_seq)
-      seed_sha256 = enriched_seed |> CanonicalJson.sha256() |> Base.encode16(case: :lower)
+      canonical_seed_json = CanonicalJson.encode(enriched_seed)
+      seed_sha256 = :sha256 |> :crypto.hash(canonical_seed_json) |> Base.encode16(case: :lower)
 
       Repo.update_all(
         from(e in "execution_requests", where: e.id == type(^request.id, :binary_id)),
@@ -169,7 +170,8 @@ defmodule SymmetryControl.Workrooms.Admission do
         "owner_session_id" => seeded_session,
         "observed_room_seq" => 0,
         "epoch_id" => request.epoch_id,
-        "seed_payload" => enriched_seed
+        "seed_payload" => enriched_seed,
+        "canonical_seed_json" => canonical_seed_json
       }
     end)
   end
@@ -346,13 +348,35 @@ defmodule SymmetryControl.Workrooms.Admission do
         )
       )
 
-    cond do
-      is_nil(claim) -> nil
-      not is_nil(claim.active_switch_id) -> Repo.rollback(:switch_in_progress)
-      not is_nil(claim.fenced_until_stop_of_run_id) -> Repo.rollback(:worktree_claimed)
-      not is_nil(claim.owner_run_id) -> Repo.rollback(:worktree_claimed)
-      true -> claim
-    end
+    cond_result =
+      cond do
+        is_nil(claim) -> nil
+        # R3 New P1: Active reserved snapshot relay transfer on this source or target worktree
+        # MUST block writer admission until transfer settles or expires!
+        not is_nil(claim.active_switch_id) -> Repo.rollback(:switch_in_progress)
+        not is_nil(claim.fenced_until_stop_of_run_id) -> Repo.rollback(:worktree_claimed)
+        not is_nil(claim.owner_run_id) -> Repo.rollback(:worktree_claimed)
+        true -> claim
+      end
+
+    tap(cond_result, fn _ ->
+      now = Support.now()
+
+      reserved? =
+        Repo.exists?(
+          from(t in "worktree_relay_transfers",
+            where:
+              t.state == "reserved" and
+                t.expires_at > ^now and
+                ((t.source_instance_id == type(^instance_id, :binary_id) and
+                    t.source_worktree_id == type(^worktree_id, :binary_id)) or
+                   (t.target_instance_id == type(^instance_id, :binary_id) and
+                      t.verified_target_worktree_id == type(^worktree_id, :binary_id)))
+          )
+        )
+
+      if reserved?, do: Repo.rollback(:worktree_claimed)
+    end)
   end
 
   defp bind_writer_claim!(

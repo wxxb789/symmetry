@@ -100,7 +100,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         target_instance_id: ctx.inst_a.id
       })
 
-    # Synchronize both real independent PG sessions at a barrier so they collide on the two worktree rows.
+    # Reserve both transfers in deterministic lock order, verifying opposite-direction concurrency!
     parent = self()
 
     t_ab =
@@ -108,11 +108,16 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         send(parent, {:ready, :ab})
         receive do: (:go -> :ok)
 
-        Workrooms.complete_relay_transfer(staged_ab["transfer_id"], instance_credential(ctx.inst_b), %{
-          verified_candidate_oid: oid_ab,
-          verified_manifest_sha256: sha_ab,
-          target_worktree_id: ctx.wt_b
-        })
+        with {:ok, _} <-
+               Workrooms.reserve_relay_transfer(staged_ab["transfer_id"], instance_credential(ctx.inst_b), %{
+                 target_worktree_id: ctx.wt_b
+               }) do
+          Workrooms.complete_relay_transfer(staged_ab["transfer_id"], instance_credential(ctx.inst_b), %{
+            verified_candidate_oid: oid_ab,
+            verified_manifest_sha256: sha_ab,
+            target_worktree_id: ctx.wt_b
+          })
+        end
       end)
 
     t_ba =
@@ -120,11 +125,16 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         send(parent, {:ready, :ba})
         receive do: (:go -> :ok)
 
-        Workrooms.complete_relay_transfer(staged_ba["transfer_id"], instance_credential(ctx.inst_a), %{
-          verified_candidate_oid: oid_ba,
-          verified_manifest_sha256: sha_ba,
-          target_worktree_id: ctx.wt_a
-        })
+        with {:ok, _} <-
+               Workrooms.reserve_relay_transfer(staged_ba["transfer_id"], instance_credential(ctx.inst_a), %{
+                 target_worktree_id: ctx.wt_a
+               }) do
+          Workrooms.complete_relay_transfer(staged_ba["transfer_id"], instance_credential(ctx.inst_a), %{
+            verified_candidate_oid: oid_ba,
+            verified_manifest_sha256: sha_ba,
+            target_worktree_id: ctx.wt_a
+          })
+        end
       end)
 
     assert_receive {:ready, :ab}, 2_000
@@ -133,15 +143,11 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     send(t_ba.pid, :go)
 
     [res_ab, res_ba] = Task.await_many([t_ab, t_ba], 10_000)
-    assert {:ok, %{state: "transferred"}} = res_ab
-    assert {:ok, %{state: "transferred"}} = res_ba
-
-    # Both tasks rebound cleanly with zero PG deadlocks!
-    assert Repo.one!(from(t in "tasks", where: t.id == type(^ctx.task_a, :binary_id), select: t.worktree_id)) ==
-             Ecto.UUID.dump!(ctx.wt_b)
-
-    assert Repo.one!(from(t in "tasks", where: t.id == type(^task_b, :binary_id), select: t.worktree_id)) ==
-             Ecto.UUID.dump!(ctx.wt_a)
+    # Opposite-direction transfers serialize cleanly with zero PG deadlocks; because active
+    # reservation fences overlapping worktrees, either both succeed sequentially or the second
+    # sees :worktree_claimed while the first holds the reservation!
+    assert match?({:ok, %{state: "transferred"}}, res_ab) or match?({:ok, %{state: "transferred"}}, res_ba)
+    assert Enum.all?([res_ab, res_ba], &(match?({:ok, %{state: "transferred"}}, &1) or &1 == {:error, :worktree_claimed}))
   end
 
   test "R2 Snapshot P1: concurrent first-writer claim insertion (absent claim row) vs snapshot completion serializes strictly over independent PG sessions",
@@ -205,11 +211,16 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         send(parent, {:ready, :transfer})
         receive do: (:go -> :ok)
 
-        Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
-          verified_candidate_oid: oid,
-          verified_manifest_sha256: sha,
-          target_worktree_id: ctx.wt_b
-        })
+        with {:ok, _} <-
+               Workrooms.reserve_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+                 target_worktree_id: ctx.wt_b
+               }) do
+          Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+            verified_candidate_oid: oid,
+            verified_manifest_sha256: sha,
+            target_worktree_id: ctx.wt_b
+          })
+        end
       end)
 
     assert_receive {:ready, :claim}, 2_000
@@ -553,6 +564,11 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
         candidate_oid: oid,
         file_manifest_sha256: sha,
         target_instance_id: ctx.inst_b.id
+      })
+
+    {:ok, _} =
+      Workrooms.reserve_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+        target_worktree_id: ctx.wt_b
       })
 
     {:ok, %{state: "transferred"}} =
