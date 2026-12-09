@@ -161,31 +161,39 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 // NextOffset is the verified byte offset immediately after the last inspected
 // record, PrefixSHA256 is the [0, min(NextOffset, 64KiB)) digest and
 // TailSHA256 is the [max(0, NextOffset-64KiB), NextOffset) digest when
-// NextOffset > 0. More reports whether complete records remain beyond
-// NextOffset.
+// NextOffset > 0. FileSize and ModTimeUnixNano capture the exact verified file
+// generation so resumed probes detect any middle rewrite (even equal-length
+// rewrites outside the head/tail windows) and restart cleanly from the fence.
+// More reports whether complete records remain beyond NextOffset.
 type ProbePageResult struct {
-	NextOffset   int64
-	PrefixSHA256 string
-	TailSHA256   string
-	More         bool
-	Rewritten    bool
-	Stopped      bool
+	NextOffset      int64
+	PrefixSHA256    string
+	TailSHA256      string
+	FileSize        int64
+	ModTimeUnixNano int64
+	More            bool
+	Rewritten       bool
+	Stopped         bool
 }
 
-// ProbeJSONLPage verifies that the prefix [0, startOffset) still matches
-// (expectedFileID, expectedPrefixSHA, expectedTailSHA) and then reads AT MOST
-// one bounded page (maxDeltaBytes / maxDeltaLines) of complete valid JSONL
-// records starting at startOffset, invoking visit for each record until visit
-// returns false, EOF, malformed line, or page cap. When startOffset > 0 and
-// the stored prefix/tail digests no longer match the file, Rewritten=true is
-// returned without invoking visit.
+// ProbeJSONLPage verifies that the file still matches (expectedFileID,
+// expectedPrefixSHA, expectedTailSHA) and — when expectedModTimeUnixNano != 0 —
+// that the file's mtime (and when expectedSize > 0, that size has not shrunk
+// or mutated while mtime matches) matches the exact saved generation. Then it
+// reads AT MOST one bounded page (maxDeltaBytes / maxDeltaLines) of complete
+// valid JSONL records starting at startOffset (stopping at endOffset when
+// endOffset > 0), invoking visit for each record until visit returns false,
+// endOffset, EOF, malformed line, or page cap. When verification fails,
+// Rewritten=true is returned without invoking visit.
 func ProbeJSONLPage(
 	ctx context.Context,
 	path string,
 	expectedFileID string,
 	startOffset int64,
+	endOffset int64,
 	expectedPrefixSHA string,
 	expectedTailSHA string,
+	expectedModTimeUnixNano int64,
 	visit func(Record) bool,
 ) (ProbePageResult, error) {
 	if path == "" || startOffset < 0 || visit == nil {
@@ -202,7 +210,11 @@ func ProbeJSONLPage(
 	}
 	size := info.Size()
 	modTime := info.ModTime()
-	if startOffset > size {
+	modNano := modTime.UnixNano()
+	if startOffset > size || (endOffset > 0 && endOffset > size) {
+		return ProbePageResult{Rewritten: true}, nil
+	}
+	if expectedModTimeUnixNano != 0 && modNano != expectedModTimeUnixNano {
 		return ProbePageResult{Rewritten: true}, nil
 	}
 	var initPrefix, initTail []byte
@@ -222,25 +234,31 @@ func ProbeJSONLPage(
 			return ProbePageResult{Rewritten: true}, nil
 		}
 	}
-	if startOffset >= size {
+	readLimit := size
+	if endOffset > 0 && endOffset < readLimit {
+		readLimit = endOffset
+	}
+	if startOffset >= readLimit {
 		if err := ensureUnchanged(file, fileID, size, modTime); err != nil {
 			return ProbePageResult{}, err
 		}
 		return ProbePageResult{
-			NextOffset:   startOffset,
-			PrefixSHA256: expectedPrefixSHA,
-			TailSHA256:   expectedTailSHA,
-			More:         false,
+			NextOffset:      startOffset,
+			PrefixSHA256:    expectedPrefixSHA,
+			TailSHA256:      expectedTailSHA,
+			FileSize:        size,
+			ModTimeUnixNano: modNano,
+			More:            false,
 		}, nil
 	}
 	records, consumed, prefix, tail, more, malformed, readErr := readRecordsWithDigests(
-		ctx, file, startOffset, size, maxDeltaBytes, maxDeltaLines, true, initPrefix, initTail,
+		ctx, file, startOffset, readLimit, maxDeltaBytes, maxDeltaLines, true, initPrefix, initTail,
 	)
 	if readErr != nil {
 		return ProbePageResult{}, readErr
 	}
 	next := startOffset + consumed
-	if next > size {
+	if next > readLimit {
 		return ProbePageResult{}, ErrSourceChangedDuringRead
 	}
 	stopped := false
@@ -261,18 +279,26 @@ func ProbeJSONLPage(
 		more = false
 	}
 	return ProbePageResult{
-		NextOffset:   next,
-		PrefixSHA256: prefix,
-		TailSHA256:   tail,
-		More:         more,
-		Stopped:      stopped,
+		NextOffset:      next,
+		PrefixSHA256:    prefix,
+		TailSHA256:      tail,
+		FileSize:        size,
+		ModTimeUnixNano: modNano,
+		More:            more,
+		Stopped:         stopped,
 	}, nil
 }
 
-// VerifyFileWindow checks that the opened file still has the expected FileID
-// and exact [0, min(offset, 64KiB)) / [max(0, offset-64KiB), offset) digests.
+// VerifyFileWindow checks that the opened file still has the expected FileID,
+// exact [0, min(offset, 64KiB)) / [max(0, offset-64KiB), offset) digests, and
+// (when expectedModTimeUnixNano != 0) exact mtime.
 // Returns ok=false on any truncation, rewrite, or file replacement.
-func VerifyFileWindow(path, expectedFileID string, offset int64, expectedPrefixSHA, expectedTailSHA string) (bool, error) {
+func VerifyFileWindow(
+	path, expectedFileID string,
+	offset int64,
+	expectedPrefixSHA, expectedTailSHA string,
+	expectedModTimeUnixNano int64,
+) (bool, error) {
 	if path == "" || offset <= 0 {
 		return false, nil
 	}
@@ -288,6 +314,9 @@ func VerifyFileWindow(path, expectedFileID string, offset int64, expectedPrefixS
 	size := info.Size()
 	modTime := info.ModTime()
 	if offset > size {
+		return false, nil
+	}
+	if expectedModTimeUnixNano != 0 && modTime.UnixNano() != expectedModTimeUnixNano {
 		return false, nil
 	}
 	probeCur := SourceCursor{
@@ -307,6 +336,44 @@ func VerifyFileWindow(path, expectedFileID string, offset int64, expectedPrefixS
 		return false, err
 	}
 	return true, nil
+}
+
+// HashFileRange computes the exact SHA-256 hex digest of bytes [start, end)
+// from path while verifying FileID and read stability (ensureUnchanged).
+// Returns ok=false if the file was replaced, truncated, or smaller than end.
+func HashFileRange(path, expectedFileID string, start, end int64) (digest string, modNano int64, ok bool, err error) {
+	if path == "" || start < 0 || end < start {
+		return "", 0, false, nil
+	}
+	file, info, err := openRegularNonBlocking(path)
+	if err != nil {
+		return "", 0, false, err
+	}
+	defer file.Close()
+	fileID := sourceFileID(file, info)
+	if expectedFileID != "" && fileID != "" && fileID != expectedFileID {
+		return "", 0, false, nil
+	}
+	size := info.Size()
+	modTime := info.ModTime()
+	if end > size {
+		return "", 0, false, nil
+	}
+	h := sha256.New()
+	if end > start {
+		section := io.NewSectionReader(file, start, end-start)
+		n, copyErr := io.Copy(h, section)
+		if copyErr != nil {
+			return "", 0, false, copyErr
+		}
+		if n != end-start {
+			return "", 0, false, ErrSourceChangedDuringRead
+		}
+	}
+	if err := ensureUnchanged(file, fileID, size, modTime); err != nil {
+		return "", 0, false, err
+	}
+	return hex.EncodeToString(h.Sum(nil)), modTime.UnixNano(), true, nil
 }
 
 // ScanSnapshot evaluates one stable snapshot generation per file state, picks

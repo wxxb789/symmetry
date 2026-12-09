@@ -9,11 +9,28 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 )
 
+const (
+	// codexInitialTurnKey is the explicit non-empty identity assigned to the
+	// implicit turn before the first turn_context or task_started marker.
+	// Using a real non-empty key guarantees empty-string sentinels can never
+	// collide with an active turn key (P2-R10d).
+	codexInitialTurnKey = "__initial__"
+
+	// codexClosedDrainMaxBatch bounds the number of turns emitted in a single
+	// closed-turn drain pass (B1 canonicals or B2 fallback chunks) so every
+	// pass stays strictly within wire batch caps and O(chunk) memory.
+	codexClosedDrainMaxBatch = 100
+
+	// codexClosedDrainChunkCap bounds the number of distinct event keys held in
+	// memory during a single B2 block-nested-loop fallback scan (P2-R10b).
+	codexClosedDrainChunkCap = 256
+)
+
 // codexContinuation persists ONLY bounded, opaque non-secret continuation
 // state: hashed pending call keys + offsets, hashed own-session/turn markers,
-// byte offset of the last turn_context model record, and resumable resolution
-// probe coordinates when a turn overflows the 512-entry proof cap. Raw model
-// names, tool names, targets, or message text are never persisted.
+// byte offset of the last turn_context model record, and resumable probe/drain
+// coordinates when a turn overflows the 512-entry proof cap. Raw model names,
+// tool names, targets, or message text are never persisted.
 type codexContinuation struct {
 	Tools          *toolLedger    `json:"t,omitempty"`
 	OwnSessionKey  string         `json:"os,omitempty"`
@@ -51,23 +68,65 @@ type messageCounter struct {
 }
 
 // codexResolutionProbe stores a verified, resumable read-only scan coordinate
-// used while a fenced turn is searching ahead for either:
-//   - a distinct turn-key boundary (turn closed), or
-//   - EOF (still open).
-//
-// All offsets and digests are verified against the live file on every probe
-// step and discarded on any rewrite, truncation, or turn advance.
+// used while a fenced turn is searching ahead for a distinct turn-key boundary.
+// ModTimeUnixNano binds the probe to an exact file generation so any middle
+// rewrite (even equal-length rewrites outside the head/tail windows) forces
+// probe invalidation and restart from the fence.
 type codexResolutionProbe struct {
-	TurnKey        string `json:"tk,omitempty"`
-	FileID         string `json:"fid,omitempty"`
-	ScanOffset     int64  `json:"so,omitempty"`
-	ScanPrefixSHA  string `json:"sp,omitempty"`
-	ScanTailSHA    string `json:"st,omitempty"`
-	ScanTurnSeq    int    `json:"sts,omitempty"`
-	Closed         bool   `json:"cl,omitempty"`
-	BoundaryOffset int64  `json:"bo,omitempty"`
-	BoundaryPrefix string `json:"bp,omitempty"`
-	BoundaryTail   string `json:"bt,omitempty"`
+	TurnKey         string `json:"tk,omitempty"`
+	FileID          string `json:"fid,omitempty"`
+	FenceOffset     int64  `json:"fo,omitempty"`
+	ScanOffset      int64  `json:"so,omitempty"`
+	ScanPrefixSHA   string `json:"sp,omitempty"`
+	ScanTailSHA     string `json:"st,omitempty"`
+	ScanTurnSeq     int    `json:"sts,omitempty"`
+	ModTimeUnixNano int64  `json:"mt,omitempty"`
+	HasClosedTurn   bool   `json:"cl,omitempty"`
+}
+
+const (
+	codexDrainPhaseCanonicals = "b1"
+	codexDrainPhaseFallbacks  = "b2"
+)
+
+// codexClosedTurnDrain tracks bounded two-phase draining of an overflowed
+// closed turn strictly within [FenceOffset, BoundaryOffset). RangeSHA256
+// authenticates [FenceOffset, BoundaryEndOff) so any truncation or rewrite
+// before BoundaryOffset invalidates the drain before advancing past FenceOffset.
+type codexClosedTurnDrain struct {
+	TurnKey           string         `json:"tk,omitempty"`
+	FileID            string         `json:"fid,omitempty"`
+	FenceOffset       int64          `json:"fo,omitempty"`
+	FencePrefixSHA    string         `json:"fp,omitempty"`
+	FenceTailSHA      string         `json:"ft,omitempty"`
+	BoundaryOffset    int64          `json:"bo,omitempty"`
+	BoundaryPrefix    string         `json:"bp,omitempty"`
+	BoundaryTail      string         `json:"bt,omitempty"`
+	BoundaryEndOff    int64          `json:"beo,omitempty"`
+	BoundaryEndPrefix string         `json:"bep,omitempty"`
+	BoundaryEndTail   string         `json:"bet,omitempty"`
+	BoundaryTurnKey   string         `json:"btk,omitempty"`
+	BoundaryTurnSeq   int            `json:"bts,omitempty"`
+	BoundaryModelOff  int64          `json:"bmo,omitempty"`
+	BoundaryHasModel  bool           `json:"bhm,omitempty"`
+	BoundaryTimeNano  int64          `json:"btn,omitempty"`
+	RangeSHA256       string         `json:"rsha,omitempty"`
+	ModTimeUnixNano   int64          `json:"mt,omitempty"`
+	Phase             string         `json:"ph,omitempty"`
+	SubOffset         int64          `json:"so,omitempty"`
+	SubPrefixSHA      string         `json:"sp,omitempty"`
+	SubTailSHA        string         `json:"st,omitempty"`
+	LastTimeUnixNano  int64          `json:"lt,omitempty"`
+	ModelOffset       int64          `json:"mo,omitempty"`
+	HasModelOffset    bool           `json:"hm,omitempty"`
+	Foreign           bool           `json:"f,omitempty"`
+	OwnSessionKey     string         `json:"os,omitempty"`
+	FenceLastTimeNano int64          `json:"flt,omitempty"`
+	FenceModelOffset  int64          `json:"fmo,omitempty"`
+	FenceHasModel     bool           `json:"fhm,omitempty"`
+	FenceForeign      bool           `json:"ff,omitempty"`
+	FenceOwnSession   string         `json:"fos,omitempty"`
+	PreFenceProofs    map[string]int `json:"pfp,omitempty"`
 }
 
 type messageLedger struct {
@@ -78,6 +137,14 @@ type messageLedger struct {
 	PublishedEvents   map[string]int            `json:"pe,omitempty"`
 	OverflowFencedKey string                    `json:"ofk,omitempty"`
 	Resolution        *codexResolutionProbe     `json:"rp,omitempty"`
+	ClosedDrain       *codexClosedTurnDrain     `json:"cd,omitempty"`
+}
+
+func normalizeCodexTurnKey(turnKey string) string {
+	if turnKey == "" {
+		return codexInitialTurnKey
+	}
+	return turnKey
 }
 
 func newMessageLedger(ledger *messageLedger) *messageLedger {
@@ -117,6 +184,7 @@ func (l *messageLedger) activeTurnProofCount(turnKey string) int {
 	if l == nil {
 		return 0
 	}
+	turnKey = normalizeCodexTurnKey(turnKey)
 	total := 0
 	if l.PublishedTurnKey == turnKey {
 		for _, cnt := range l.PublishedEvents {
@@ -126,24 +194,21 @@ func (l *messageLedger) activeTurnProofCount(turnKey string) int {
 		}
 	}
 	for _, pf := range l.PendingQueue {
-		if pf.TurnKey == turnKey {
+		if normalizeCodexTurnKey(pf.TurnKey) == turnKey {
 			total++
 		}
 	}
 	return total
 }
 
-// isOverflowFenced reports whether the active turn is currently fenced at the
-// maxMessageLedger proof ceiling.
 func (l *messageLedger) isOverflowFenced(turnKey string) bool {
 	if l == nil {
 		return false
 	}
+	turnKey = normalizeCodexTurnKey(turnKey)
 	return l.OverflowFencedKey != "" && l.OverflowFencedKey == turnKey
 }
 
-// releaseFenceIfUnderCap clears OverflowFencedKey once canonical pairing has
-// freed proof capacity below maxMessageLedger for turnKey.
 func (l *messageLedger) releaseFenceIfUnderCap(turnKey string) {
 	if l == nil || !l.isOverflowFenced(turnKey) {
 		return
@@ -154,8 +219,7 @@ func (l *messageLedger) releaseFenceIfUnderCap(turnKey string) {
 }
 
 // consumePending removes the earliest queued fallback event matching key
-// (one-to-one across both current-page and cross-page entries) and returns
-// it so callers can clean up any matching in-memory draft cache.
+// (FIFO one-to-one across both current-page and cross-page entries).
 func (l *messageLedger) consumePending(key string) (pendingFallbackEvent, bool) {
 	if l == nil || key == "" {
 		return pendingFallbackEvent{}, false
@@ -184,14 +248,12 @@ func (l *messageLedger) addCanonicalCredit(key string) {
 	l.trim()
 }
 
-// addEventCredit records one fallback event_msg that was already published for
-// an active turn. Active-turn published fallback credits live in
-// PublishedEvents (never silently evicted by maxMessageLedger) and are cleared
-// once the active turn advances to a new turnKey.
+// addEventCredit records one fallback event_msg published for an active turn.
 func (l *messageLedger) addEventCredit(turnKey, key string) {
 	if l == nil || key == "" {
 		return
 	}
+	turnKey = normalizeCodexTurnKey(turnKey)
 	if l.PublishedEvents == nil {
 		l.PublishedEvents = make(map[string]int, 16)
 	}
@@ -202,12 +264,13 @@ func (l *messageLedger) addEventCredit(turnKey, key string) {
 	l.PublishedEvents[key]++
 }
 
-// resetActiveTurnPublished clears active-turn published fallback credits and
-// overflow fence once Codex advances to a distinct turn.
+// resetActiveTurnPublished clears active-turn published fallback credits,
+// overflow fence, probe, and closed drain once Codex advances to a distinct turn.
 func (l *messageLedger) resetActiveTurnPublished(newTurnKey string) {
 	if l == nil {
 		return
 	}
+	newTurnKey = normalizeCodexTurnKey(newTurnKey)
 	if l.PublishedTurnKey != "" && l.PublishedTurnKey != newTurnKey {
 		clear(l.PublishedEvents)
 		l.PublishedTurnKey = ""
@@ -218,6 +281,9 @@ func (l *messageLedger) resetActiveTurnPublished(newTurnKey string) {
 	if l.Resolution != nil && l.Resolution.TurnKey != newTurnKey {
 		l.Resolution = nil
 	}
+	if l.ClosedDrain != nil && l.ClosedDrain.TurnKey != newTurnKey {
+		l.ClosedDrain = nil
+	}
 }
 
 func (l *messageLedger) clearResolution() {
@@ -226,25 +292,10 @@ func (l *messageLedger) clearResolution() {
 	}
 }
 
-// hasClosedResolution reports whether the active fenced turn has a verified
-// distinct turn boundary strictly ahead of currentOffset.
-func (l *messageLedger) hasClosedResolution(turnKey, fileID string, currentOffset int64) bool {
-	if l == nil || l.Resolution == nil || !l.Resolution.Closed {
-		return false
+func (l *messageLedger) clearClosedDrain() {
+	if l != nil {
+		l.ClosedDrain = nil
 	}
-	if l.Resolution.TurnKey != turnKey {
-		return false
-	}
-	if fileID != "" && l.Resolution.FileID != "" && l.Resolution.FileID != fileID {
-		return false
-	}
-	return l.Resolution.BoundaryOffset > currentOffset
-}
-
-// hasOpenCapacity reports whether turnKey can accept another fallback proof
-// without exceeding maxMessageLedger.
-func (l *messageLedger) hasOpenCapacity(turnKey string) bool {
-	return l != nil && !l.isOverflowFenced(turnKey) && l.activeTurnProofCount(turnKey) < maxMessageLedger
 }
 
 // consumeEventCredit consumes one published-fallback Event credit one-to-one.
@@ -252,6 +303,7 @@ func (l *messageLedger) consumeEventCredit(turnKey, key string) bool {
 	if l == nil || key == "" {
 		return false
 	}
+	turnKey = normalizeCodexTurnKey(turnKey)
 	if l.PublishedTurnKey == turnKey && l.PublishedEvents[key] > 0 {
 		l.PublishedEvents[key]--
 		if l.PublishedEvents[key] == 0 {
@@ -283,12 +335,10 @@ func (l *messageLedger) consumeCanonicalCredit(key string) bool {
 	return false
 }
 
-// enqueuePending pushes an unmatched event_msg onto the single unified pairing
-// queue up to maxMessageLedger total active-turn proofs (PublishedEvents +
-// PendingQueue across polls). When the active turn is already at or above the
-// cap (or already fenced), refuse silent eviction, set OverflowFencedKey, and
-// return ok=false so the caller fences before advancing past this record.
+// enqueuePending pushes an unmatched event_msg onto PendingQueue up to
+// maxMessageLedger total active-turn proofs (PublishedEvents + PendingQueue).
 func (l *messageLedger) enqueuePending(ev pendingFallbackEvent) bool {
+	ev.TurnKey = normalizeCodexTurnKey(ev.TurnKey)
 	if l.isOverflowFenced(ev.TurnKey) || l.activeTurnProofCount(ev.TurnKey) >= maxMessageLedger {
 		l.OverflowFencedKey = ev.TurnKey
 		return false
@@ -303,6 +353,7 @@ func (l *messageLedger) popPending(currentTurnKey string, flushAll bool) []pendi
 	if l == nil || len(l.PendingQueue) == 0 {
 		return nil
 	}
+	currentTurnKey = normalizeCodexTurnKey(currentTurnKey)
 	if flushAll {
 		flushed := l.PendingQueue
 		l.PendingQueue = nil
@@ -311,7 +362,7 @@ func (l *messageLedger) popPending(currentTurnKey string, flushAll bool) []pendi
 	var flushed []pendingFallbackEvent
 	kept := l.PendingQueue[:0]
 	for _, pf := range l.PendingQueue {
-		if pf.TurnKey != currentTurnKey {
+		if normalizeCodexTurnKey(pf.TurnKey) != currentTurnKey {
 			flushed = append(flushed, pf)
 		} else {
 			kept = append(kept, pf)
@@ -321,25 +372,40 @@ func (l *messageLedger) popPending(currentTurnKey string, flushAll bool) []pendi
 	return flushed
 }
 
+// snapshotPreFenceProofs copies PublishedEvents + PendingQueue counts for
+// turnKey into a bounded map (total sum strictly <= maxMessageLedger).
+func (l *messageLedger) snapshotPreFenceProofs(turnKey string) map[string]int {
+	turnKey = normalizeCodexTurnKey(turnKey)
+	proofs := make(map[string]int)
+	if l == nil {
+		return proofs
+	}
+	if l.PublishedTurnKey == turnKey {
+		for k, cnt := range l.PublishedEvents {
+			if cnt > 0 {
+				proofs[k] += cnt
+			}
+		}
+	}
+	for _, pf := range l.PendingQueue {
+		if normalizeCodexTurnKey(pf.TurnKey) == turnKey {
+			proofs[pf.Key]++
+		}
+	}
+	return proofs
+}
+
 // codexCheckpointCoord holds the verified file byte coordinate and parser-bound
 // head/tail digests at a scan or record boundary.
 type codexCheckpointCoord struct {
-	offsetEnd   int64
-	prefixSHA   string
-	tailSHA     string
-	probeMore   bool
-	probeActive bool
+	offsetEnd int64
+	prefixSHA string
+	tailSHA   string
+	probeMore bool
 }
 
 // flushCodexDeferred emits every deferred fallback in flushed at the exact
-// verified boundary coordinate coord. Each emitted draft is marked
-// DeferredCheckpoint=true and stamped with its own exact RecordContinuation
-// containing ONLY the remaining unemitted suffix flushed[i+1:] (plus any
-// still-pending events in messages.PendingQueue), while credit for flushed[i]
-// is already recorded. This lets batching split cleanly under all three wire
-// limits (100 turns, 2 MiB decompressed, 512 KiB compressed) and guarantees
-// partial-ACK revocation never replays already-ACKed fallbacks or leaks future
-// decoder state onto an earlier byte offset.
+// verified boundary coordinate coord with per-item RecordContinuation snapshots.
 func flushCodexDeferred(
 	flushed []pendingFallbackEvent,
 	coord codexCheckpointCoord,
@@ -356,6 +422,7 @@ func flushCodexDeferred(
 	if len(flushed) == 0 {
 		return
 	}
+	currentTurnKey = normalizeCodexTurnKey(currentTurnKey)
 	savedQueue := messages.PendingQueue
 	for i, pf := range flushed {
 		var draft collector.TurnDraft
@@ -369,7 +436,7 @@ func flushCodexDeferred(
 		if !ok {
 			continue
 		}
-		if pf.TurnKey == currentTurnKey {
+		if normalizeCodexTurnKey(pf.TurnKey) == currentTurnKey {
 			messages.addEventCredit(pf.TurnKey, pf.Key)
 		}
 		remaining := flushed[i+1:]
@@ -394,11 +461,8 @@ func flushCodexDeferred(
 	messages.PendingQueue = savedQueue
 }
 
-// codexMirrorKey returns an opaque hashed key scoped to the native turn id,
-// role, and content digest so canonical response_item and event_msg mirrors
-// correlate regardless of timestamp drift or arrival order without persisting
-// raw text or collapsing separate messages across turns.
 func codexMirrorKey(turnKey, role, text string) string {
+	turnKey = normalizeCodexTurnKey(turnKey)
 	return opaqueKey("codex_msg", turnKey+"\x00"+role+"\x00"+strings.TrimSpace(text))
 }
 
@@ -473,12 +537,6 @@ func reconstructCodexFallbackEvent(
 	}, true
 }
 
-// codexApplyStopCoord overwrites scan's final checkpoint coordinates when Codex
-// fences before the end of the scan (e.g. active-turn proof overflow) so the
-// fenced record remains unconsumed and will be revisited on a future poll.
-// When a resumable resolution probe is still advancing through no-ops toward
-// a boundary or EOF, More remains true so Engine.Sync continues making bounded
-// progress across passes without advancing the acknowledged byte offset.
 func codexApplyStopCoord(delta *collector.ParseDelta, stop *codexCheckpointCoord) {
 	if stop == nil {
 		return
@@ -489,101 +547,78 @@ func codexApplyStopCoord(delta *collector.ParseDelta, stop *codexCheckpointCoord
 	delta.More = stop.probeMore
 }
 
-// codexFindBoundaryInSlice searches records[startIdx:] for the first record
-// that switches to a distinct turnKey (closing the current turn). Returns the
-// boundary record's EndOffset, digests, and true if found.
+type codexBoundaryHit struct {
+	startOffset  int64
+	endOffset    int64
+	prevPrefix   string
+	prevTail     string
+	endPrefix    string
+	endTail      string
+	nextTurnKey  string
+	nextTurnSeq  int
+	modelOffset  int64
+	hasModel     bool
+	occurredAtNS int64
+	modNano      int64
+}
+
+func codexExtractBoundaryHit(rec collector.Record, object jsonObject, prevPre, prevTail, nextKey string, nextSeq int) codexBoundaryHit {
+	hit := codexBoundaryHit{
+		startOffset: rec.Offset,
+		endOffset:   rec.EndOffset,
+		prevPrefix:  prevPre,
+		prevTail:    prevTail,
+		endPrefix:   rec.PrefixSHA256,
+		endTail:     rec.TailSHA256,
+		nextTurnKey: nextKey,
+		nextTurnSeq: nextSeq,
+	}
+	if ts := timestampFromAny(fieldRaw(object, "timestamp")); !ts.IsZero() {
+		hit.occurredAtNS = ts.UnixNano()
+	}
+	if fieldString(object, "type") == "turn_context" {
+		if value := fieldString(nested(object, "payload"), "model"); value != "" {
+			hit.modelOffset = rec.Offset
+			hit.hasModel = true
+		}
+	}
+	return hit
+}
+
 func codexFindBoundaryInSlice(
 	records []collector.Record,
 	startIdx int,
+	fenceCoord codexCheckpointCoord,
 	turnKey string,
 	turnSeq int,
-) (boundaryOffset int64, prefixSHA, tailSHA string, simSeq int, found bool) {
-	simSeq = turnSeq
-	for i := startIdx; i < len(records); i++ {
-		object, ok := decodeObject(records[i].Line)
-		if !ok {
-			continue
-		}
-		if nextKey, changed := codexNextTurnKey(object, turnKey, &simSeq); changed && nextKey != turnKey {
-			return records[i].EndOffset, records[i].PrefixSHA256, records[i].TailSHA256, simSeq, true
-		}
-	}
-	return 0, "", "", simSeq, false
-}
-
-// codexSamePageAvailableCanonicals counts canonical response_item messages
-// strictly inside records[startIdx:] belonging to turnKey (stopping at any
-// distinct turn boundary), minus any already-outstanding proof
-// (PublishedEvents + PendingQueue) so each canonical in this page is paired
-// strictly one-to-one without ever relying on records past the persisted cursor.
-func codexSamePageAvailableCanonicals(
-	records []collector.Record,
-	startIdx int,
-	turnKey string,
-	turnSeq int,
-	messages *messageLedger,
-	matchedOverflow map[string]int,
-) map[string]int {
-	outstanding := make(map[string]int)
-	if messages != nil {
-		if messages.PublishedTurnKey == turnKey {
-			for k, cnt := range messages.PublishedEvents {
-				if cnt > 0 {
-					outstanding[k] += cnt
-				}
-			}
-		}
-		for _, pf := range messages.PendingQueue {
-			if pf.TurnKey == turnKey {
-				outstanding[pf.Key]++
-			}
-		}
-	}
-	for k, cnt := range matchedOverflow {
-		if cnt > 0 {
-			outstanding[k] += cnt
-		}
-	}
-	available := make(map[string]int)
+) (codexBoundaryHit, bool) {
 	simSeq := turnSeq
+	prevPrefix := fenceCoord.prefixSHA
+	prevTail := fenceCoord.tailSHA
 	for i := startIdx; i < len(records); i++ {
-		object, ok := decodeObject(records[i].Line)
-		if !ok {
-			continue
-		}
-		if nextKey, changed := codexNextTurnKey(object, turnKey, &simSeq); changed && nextKey != turnKey {
-			break
-		}
-		if pairKey, ok := codexCanonicalMirrorKey(object, turnKey); ok {
-			if outstanding[pairKey] > 0 {
-				outstanding[pairKey]--
-			} else {
-				available[pairKey]++
+		rec := records[i]
+		object, ok := decodeObject(rec.Line)
+		if ok {
+			if nextKey, changed := codexNextTurnKey(object, turnKey, &simSeq); changed && nextKey != turnKey {
+				return codexExtractBoundaryHit(rec, object, prevPrefix, prevTail, nextKey, simSeq), true
 			}
 		}
+		prevPrefix = rec.PrefixSHA256
+		prevTail = rec.TailSHA256
 	}
-	return available
+	return codexBoundaryHit{}, false
 }
 
-// codexResolveFenceClosure checks whether the fenced turn is closed by a
-// verified distinct turn boundary ahead, or advances a resumable read-only
-// probe by ONE bounded page without moving the acknowledged cursor or
-// speculatively consuming any event past the commit point.
-//
-// Returns:
-//   - closed=true: a verified boundary was confirmed for this exact file state
-//     and stored in messages.Resolution (caller may drain the closed turn with
-//     exact 1-to-1 pairing in bounded passes).
-//   - closed=false, probeMore=true: the probe advanced by one bounded page
-//     through non-boundary records and more bytes remain in the file; caller
-//     fences at lastCoord with More=true so the next Engine pass resumes from
-//     messages.Resolution.ScanOffset.
-//   - closed=false, probeMore=false: the probe reached EOF without finding a
-//     distinct turn boundary (genuine live open turn still in progress).
-func codexResolveFenceClosure(
+// codexAdvanceBoundaryProbe implements Phase A (resumable boundary probe):
+// checks the current scan page first, then advances ONE bounded probe page
+// across the file looking for a distinct turn-key boundary.
+// Invariant (P2-R9e): saved probe progress carries exact file ModTimeUnixNano;
+// any mtime change invalidates the probe and restarts cleanly from fenceCoord.
+func codexAdvanceBoundaryProbe(
 	ctx context.Context,
 	records []collector.Record,
 	startIdx int,
+	fenceCoord codexCheckpointCoord,
 	turnKey string,
 	turnSeq int,
 	messages *messageLedger,
@@ -591,229 +626,104 @@ func codexResolveFenceClosure(
 	expectedFileID string,
 	hasMorePages bool,
 	scanCoord codexCheckpointCoord,
-) (closed bool, probeMore bool) {
-	// 1. Check whether a previously discovered closed boundary is still valid
-	//    against the live file (verified by fileID + offset + head/tail hashes).
-	if messages.hasClosedResolution(turnKey, expectedFileID, scanCoord.offsetEnd) && path != "" {
-		probe := messages.Resolution
-		valid, err := collector.VerifyFileWindow(
-			path, expectedFileID,
-			probe.BoundaryOffset, probe.BoundaryPrefix, probe.BoundaryTail,
-		)
-		if err == nil && valid {
-			return true, false
-		}
+) (hit codexBoundaryHit, closed bool, probeMore bool) {
+	turnKey = normalizeCodexTurnKey(turnKey)
+
+	// 1. Check the remaining records of the current already-read scan page.
+	if foundHit, found := codexFindBoundaryInSlice(records, startIdx, fenceCoord, turnKey, turnSeq); found {
 		messages.clearResolution()
+		return foundHit, true, false
 	}
 
-	// 2. Scan the remaining records of the current already-read scan page.
-	if bOff, bPre, bTail, bSeq, found := codexFindBoundaryInSlice(records, startIdx, turnKey, turnSeq); found {
-		messages.Resolution = &codexResolutionProbe{
-			TurnKey:        turnKey,
-			FileID:         expectedFileID,
-			ScanOffset:     bOff,
-			ScanPrefixSHA:  bPre,
-			ScanTailSHA:    bTail,
-			ScanTurnSeq:    bSeq,
-			Closed:         true,
-			BoundaryOffset: bOff,
-			BoundaryPrefix: bPre,
-			BoundaryTail:   bTail,
-		}
-		return true, false
-	}
-
-	// 3. No boundary in the current page. If we are already at EOF (or have no
-	//    file path in synthetic unit tests), the turn is genuinely open.
+	// 2. At EOF (or synthetic memory-only call), the turn is genuinely open.
 	if !hasMorePages || path == "" || scanCoord.offsetEnd <= 0 {
 		messages.clearResolution()
-		return false, false
+		return codexBoundaryHit{}, false, false
 	}
 
-	// 4. Advance ONE bounded probe page starting from either the saved verified
-	//    resolution probe coordinate or the end of the current scan page.
+	// 3. Determine resume coordinate: reuse saved probe ONLY if it matches
+	//    (turnKey, fileID, fenceOffset) and its ModTimeUnixNano still matches.
 	startOffset := scanCoord.offsetEnd
 	startPrefix := scanCoord.prefixSHA
 	startTail := scanCoord.tailSHA
+	expectedModNano := int64(0)
 	simSeq := turnSeq
-	// Advance simSeq past the current scan page records we already inspected.
 	for i := startIdx; i < len(records); i++ {
 		if obj, ok := decodeObject(records[i].Line); ok {
 			codexNextTurnKey(obj, turnKey, &simSeq)
 		}
 	}
-	if rp := messages.Resolution; rp != nil && !rp.Closed &&
+	reusedSaved := false
+	if rp := messages.Resolution; rp != nil && !rp.HasClosedTurn &&
 		rp.TurnKey == turnKey &&
+		rp.FenceOffset == fenceCoord.offsetEnd &&
 		(expectedFileID == "" || rp.FileID == "" || rp.FileID == expectedFileID) &&
 		rp.ScanOffset >= scanCoord.offsetEnd {
 		startOffset = rp.ScanOffset
 		startPrefix = rp.ScanPrefixSHA
 		startTail = rp.ScanTailSHA
 		simSeq = rp.ScanTurnSeq
+		expectedModNano = rp.ModTimeUnixNano
+		reusedSaved = true
 	}
 
 	foundBoundary := false
+	var foundHit codexBoundaryHit
+	prevPre := startPrefix
+	prevTail := startTail
 	probeSeq := simSeq
 	res, err := collector.ProbeJSONLPage(
 		ctx, path, expectedFileID,
-		startOffset, startPrefix, startTail,
+		startOffset, 0, startPrefix, startTail, expectedModNano,
 		func(rec collector.Record) bool {
 			object, ok := decodeObject(rec.Line)
-			if !ok {
-				return true
+			if ok {
+				if nextKey, changed := codexNextTurnKey(object, turnKey, &probeSeq); changed && nextKey != turnKey {
+					foundBoundary = true
+					foundHit = codexExtractBoundaryHit(rec, object, prevPre, prevTail, nextKey, probeSeq)
+					return false
+				}
 			}
-			if nextKey, changed := codexNextTurnKey(object, turnKey, &probeSeq); changed && nextKey != turnKey {
-				foundBoundary = true
-				return false
-			}
+			prevPre = rec.PrefixSHA256
+			prevTail = rec.TailSHA256
 			return true
 		},
 	)
 	if err != nil {
-		return false, false
+		return codexBoundaryHit{}, false, false
 	}
 	if res.Rewritten {
-		// File was truncated or rewritten ahead of the acknowledged cursor:
-		// drop stale probe state and restart from scanCoord on next pass.
 		messages.clearResolution()
-		return false, hasMorePages
+		if reusedSaved {
+			return codexBoundaryHit{}, false, true
+		}
+		return codexBoundaryHit{}, false, hasMorePages
 	}
 	if foundBoundary {
-		messages.Resolution = &codexResolutionProbe{
-			TurnKey:        turnKey,
-			FileID:         expectedFileID,
-			ScanOffset:     res.NextOffset,
-			ScanPrefixSHA:  res.PrefixSHA256,
-			ScanTailSHA:    res.TailSHA256,
-			ScanTurnSeq:    probeSeq,
-			Closed:         true,
-			BoundaryOffset: res.NextOffset,
-			BoundaryPrefix: res.PrefixSHA256,
-			BoundaryTail:   res.TailSHA256,
-		}
-		return true, false
+		foundHit.modNano = res.ModTimeUnixNano
+		messages.clearResolution()
+		return foundHit, true, false
+	}
+	if !res.More {
+		messages.clearResolution()
+		return codexBoundaryHit{}, false, false
 	}
 	messages.Resolution = &codexResolutionProbe{
-		TurnKey:       turnKey,
-		FileID:        expectedFileID,
-		ScanOffset:    res.NextOffset,
-		ScanPrefixSHA: res.PrefixSHA256,
-		ScanTailSHA:   res.TailSHA256,
-		ScanTurnSeq:   probeSeq,
-		Closed:        false,
+		TurnKey:         turnKey,
+		FileID:          expectedFileID,
+		FenceOffset:     fenceCoord.offsetEnd,
+		ScanOffset:      res.NextOffset,
+		ScanPrefixSHA:   res.PrefixSHA256,
+		ScanTailSHA:     res.TailSHA256,
+		ScanTurnSeq:     probeSeq,
+		ModTimeUnixNano: res.ModTimeUnixNano,
+		HasClosedTurn:   false,
 	}
-	return false, res.More
+	return codexBoundaryHit{}, false, true
 }
 
-// codexCollectClosedTurnCanonicals scans the verified closed-turn range
-// [fromOffset, boundaryOffset) to count every canonical response_item message
-// belonging to turnKey, minus any already-outstanding proof (PublishedEvents +
-// PendingQueue), so draining a closed turn emits an overflow fallback event
-// ONLY when no unmatched canonical mirror exists for it within the closed turn.
-//
-// This runs ONLY after the turn's distinct boundary has been verified in the
-// current read generation, and NEVER advances the acknowledged cursor ahead of
-// an unverified mirror: each emitted draft or skipped mirror is verified within
-// the closed segment, or backed by reconstructible PendingQueue state if the
-// closed segment spans multiple scan pages.
-func codexClosedTurnAvailableCanonicals(
-	ctx context.Context,
-	records []collector.Record,
-	startIdx int,
-	turnKey string,
-	turnSeq int,
-	messages *messageLedger,
-	matchedOverflow map[string]int,
-	path string,
-	expectedFileID string,
-	scanCoord codexCheckpointCoord,
-) (map[string]int, bool) {
-	outstanding := make(map[string]int)
-	if messages != nil {
-		if messages.PublishedTurnKey == turnKey {
-			for k, cnt := range messages.PublishedEvents {
-				if cnt > 0 {
-					outstanding[k] += cnt
-				}
-			}
-		}
-		for _, pf := range messages.PendingQueue {
-			if pf.TurnKey == turnKey {
-				outstanding[pf.Key]++
-			}
-		}
-	}
-	for k, cnt := range matchedOverflow {
-		if cnt > 0 {
-			outstanding[k] += cnt
-		}
-	}
-	available := make(map[string]int)
-	simSeq := turnSeq
-	reachedBoundary := false
-	visitObject := func(object jsonObject) bool {
-		if nextKey, changed := codexNextTurnKey(object, turnKey, &simSeq); changed && nextKey != turnKey {
-			reachedBoundary = true
-			return false
-		}
-		if pairKey, ok := codexCanonicalMirrorKey(object, turnKey); ok {
-			if outstanding[pairKey] > 0 {
-				outstanding[pairKey]--
-			} else {
-				available[pairKey]++
-			}
-		}
-		return true
-	}
-	for i := startIdx; i < len(records); i++ {
-		object, ok := decodeObject(records[i].Line)
-		if !ok {
-			continue
-		}
-		if !visitObject(object) {
-			return available, true
-		}
-	}
-	if path == "" || scanCoord.offsetEnd <= 0 {
-		return available, reachedBoundary
-	}
-	// Continue scanning bounded pages strictly up to the verified turn boundary.
-	offset := scanCoord.offsetEnd
-	prefix := scanCoord.prefixSHA
-	tail := scanCoord.tailSHA
-	for {
-		if ctx.Err() != nil {
-			return nil, false
-		}
-		res, err := collector.ProbeJSONLPage(
-			ctx, path, expectedFileID, offset, prefix, tail,
-			func(rec collector.Record) bool {
-				object, ok := decodeObject(rec.Line)
-				if !ok {
-					return true
-				}
-				return visitObject(object)
-			},
-		)
-		if err != nil || res.Rewritten {
-			return nil, false
-		}
-		if reachedBoundary {
-			return available, true
-		}
-		if !res.More || res.NextOffset <= offset {
-			return nil, false
-		}
-		offset = res.NextOffset
-		prefix = res.PrefixSHA256
-		tail = res.TailSHA256
-	}
-}
-
-// codexNextTurnKey mirrors the Codex decoder's exact turn-key transition logic
-// for turn_context and task_started so a repeated marker for the SAME turnKey
-// is never misclassified as turn closure.
 func codexNextTurnKey(object jsonObject, currentTurnKey string, turnSeq *int) (string, bool) {
+	currentTurnKey = normalizeCodexTurnKey(currentTurnKey)
 	switch fieldString(object, "type") {
 	case "turn_context":
 		payload := nested(object, "payload")
@@ -851,6 +761,32 @@ func codexCanonicalMirrorKey(object jsonObject, turnKey string) (string, bool) {
 		return "", false
 	}
 	return codexMirrorKey(turnKey, role, text), true
+}
+
+func codexEventMirrorKey(object jsonObject, turnKey string) (pairKey, role, text string, ok bool) {
+	if fieldString(object, "type") != "event_msg" {
+		return "", "", "", false
+	}
+	payload := nested(object, "payload")
+	if payload == nil {
+		return "", "", "", false
+	}
+	switch fieldString(payload, "type") {
+	case "user_message":
+		role = "user"
+	case "agent_message":
+		role = "assistant"
+	default:
+		return "", "", "", false
+	}
+	text = fieldString(payload, "message")
+	if strings.TrimSpace(text) == "" {
+		text = contentText(fieldRaw(payload, "content"))
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", "", "", false
+	}
+	return codexMirrorKey(turnKey, role, text), role, text, true
 }
 
 var _ = json.RawMessage(nil)

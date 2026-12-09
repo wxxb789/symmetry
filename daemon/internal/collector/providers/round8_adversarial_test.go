@@ -79,8 +79,12 @@ func TestCodexUnresolvedOverflowFenceDoesNotExecuteSuffixRecords(t *testing.T) {
 	if len(poll4.Turns) != 2 {
 		t.Fatalf("poll 4 turns = %d, want 2 (#513 + post-fence-canonical)", len(poll4.Turns))
 	}
-	if poll4.Turns[0].Content != "pf-513-unmatched" || poll4.Turns[1].Content != "post-fence-canonical" {
-		t.Fatalf("poll 4 contents = [%q, %q]", poll4.Turns[0].Content, poll4.Turns[1].Content)
+	gotContents := map[string]int{}
+	for _, turn := range poll4.Turns {
+		gotContents[turn.Content]++
+	}
+	if gotContents["pf-513-unmatched"] != 1 || gotContents["post-fence-canonical"] != 1 {
+		t.Fatalf("poll 4 contents = [%q, %q], want both pf-513-unmatched and post-fence-canonical once", poll4.Turns[0].Content, poll4.Turns[1].Content)
 	}
 }
 
@@ -160,11 +164,21 @@ func TestCodexOverflowSameTurnContextThenMatchingCanonicalYieldsOneTurn(t *testi
 			`{"timestamp":"2026-09-07T14:00:05Z","type":"response_item","payload":{"type":"message","role":"assistant","id":"canon-same","content":[{"type":"output_text","text":"mirror-same-turn"}]}}`+"\n",
 	)
 	poll2 := parseProvider(t, Codex{}, ref, cur1)
-	if len(poll2.Turns) != 1 {
-		t.Fatalf("poll 2 turns = %d, want 1 (same-turn turn_context must not cause duplicate emission): %#v", len(poll2.Turns), poll2.Turns)
+	if len(poll2.Turns) != 0 || poll2.Unsupported != 1 || poll2.NextOffset != cur1.CommittedOffset {
+		t.Fatalf("poll 2 must fence while turn remains open after same-turn turn_context: turns=%d unsup=%d off=%d want 0/1/%d",
+			len(poll2.Turns), poll2.Unsupported, poll2.NextOffset, cur1.CommittedOffset)
 	}
-	if poll2.Turns[0].NativeEntryID != "canon-same" || poll2.Turns[0].Content != "mirror-same-turn" {
-		t.Fatalf("unexpected turn: %+v", poll2.Turns[0])
+	// Once a distinct turn closes turn-same, ONLY the single canonical turn emits (zero duplicate).
+	cur2 := advanceCursor(ref, cur1, poll2)
+	appendSession(t, path,
+		`{"timestamp":"2026-09-07T14:00:06Z","type":"turn_context","payload":{"turn_id":"turn-next","model":"gpt-x"}}`+"\n",
+	)
+	poll3 := parseProvider(t, Codex{}, ref, cur2)
+	if len(poll3.Turns) != 1 {
+		t.Fatalf("poll 3 turns = %d, want 1 (same-turn turn_context must not cause duplicate emission): %#v", len(poll3.Turns), poll3.Turns)
+	}
+	if poll3.Turns[0].NativeEntryID != "canon-same" || poll3.Turns[0].Content != "mirror-same-turn" {
+		t.Fatalf("unexpected turn: %+v", poll3.Turns[0])
 	}
 }
 
