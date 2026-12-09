@@ -8,7 +8,7 @@ This goal delivers Symmetry v2's core collaborative execution engine: real-time 
 
 Governed by [`collaboration-and-context.md`](../design/collaboration-and-context.md) and [`architecture-and-auth.md`](../design/architecture-and-auth.md).
 
-**Prerequisite:** Goal 0012 (`0012-daemon-harness-worktree-sync-and-scrubber.md`) accepted.
+**Prerequisite:** Goal 0012 (`archive/0012-daemon-harness-worktree-sync-and-scrubber.md`) accepted.
 
 ## Scope & Material Constraints
 
