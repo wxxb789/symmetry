@@ -215,10 +215,7 @@ func forwardMCPFrame(
 			return fmt.Errorf("mcp-proxy: scrub MCP reply: %w", err)
 		}
 		if maxBytes, capped := requestedMCPCapBytes(frame); capped && len(scrubbed) > maxBytes {
-			scrubbed, err = enforceMCPStdioCap(scrubbed, maxBytes)
-			if err != nil {
-				return fmt.Errorf("mcp-proxy: enforce max_bytes cap (%d): %w", maxBytes, err)
-			}
+			scrubbed = enforceMCPStdioCap(scrubbed, frame, maxBytes)
 		}
 		if _, err := stdout.Write(append(scrubbed, '\n')); err != nil {
 			return fmt.Errorf("mcp-proxy: write stdout: %w", err)
@@ -280,27 +277,33 @@ func mcpToolWireLimit(name string) int {
 	}
 }
 
-// enforceMCPStdioCap shrinks an already-scrubbed JSON-RPC reply when
-// redaction-marker expansion pushes the final stdio-encoded bytes past
-// maxBytes, preserving valid JSON-RPC envelope structure and turn provenance
-// where possible and failing closed if even the minimal envelope cannot fit.
-func enforceMCPStdioCap(scrubbed []byte, maxBytes int) ([]byte, error) {
+// enforceMCPStdioCap applies ONE unified final-frame size policy to EVERY
+// scrubbed JSON-RPC response shape (turns, outlines/sketch, events, sessions,
+// memories, and error envelopes). If shrinking cannot preserve required fields
+// within maxBytes, it returns a bounded per-request JSON-RPC error envelope
+// (`-32602`) for that request instead of failing and terminating the stdio
+// proxy loop.
+func enforceMCPStdioCap(scrubbed []byte, reqFrame []byte, maxBytes int) []byte {
 	if len(scrubbed) <= maxBytes {
-		return scrubbed, nil
+		return scrubbed
 	}
 	var env map[string]any
 	if err := json.Unmarshal(scrubbed, &env); err != nil {
-		return nil, fmt.Errorf("decode scrubbed reply: %w", err)
+		return buildBoundedMCPErrorEnvelope(extractRequestID(reqFrame), maxBytes)
+	}
+	reqID := env["id"]
+	if reqID == nil {
+		reqID = extractRequestID(reqFrame)
 	}
 	if _, isErr := env["error"]; isErr {
-		return scrubbed, nil
+		return shrinkOrBuildMCPError(env, reqID, maxBytes)
 	}
 	result, ok := env["result"].(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("scrubbed MCP reply (%d bytes) exceeds cap %d", len(scrubbed), maxBytes)
+		return buildBoundedMCPErrorEnvelope(reqID, maxBytes)
 	}
 	if isErr, _ := result["isError"].(bool); isErr {
-		return scrubbed, nil
+		return shrinkOrBuildMCPError(env, reqID, maxBytes)
 	}
 	// Step 1: Clear summary text inside result.content[].text.
 	if content, ok := result["content"].([]any); ok {
@@ -313,69 +316,181 @@ func enforceMCPStdioCap(scrubbed []byte, maxBytes int) ([]byte, error) {
 		}
 	}
 	if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
-		return encoded, nil
+		return encoded
 	}
-	// Step 2: Trim structuredContent.turns[*].content_text / snippet to fit
-	// while marking truncated=true and preserving provenance fields.
+	// Step 2: Trim structuredContent collections cleanly across ALL response shapes
+	// (`turns`, `outline`, `events`, `sessions`, `memories`) while preserving
+	// documented provenance (`total_bytes`, `portal_path` on turns).
 	if sc, ok := result["structuredContent"].(map[string]any); ok {
 		sc["truncated"] = true
 		if turns, ok := sc["turns"].([]any); ok && len(turns) > 0 {
-			for _, item := range turns {
-				turn, ok := item.(map[string]any)
-				if !ok {
-					continue
-				}
-				turn["truncated"] = true
-				for _, field := range []string{"content_text", "snippet"} {
-					if text, ok := turn[field].(string); ok && len(text) > 0 {
-						if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
-							return encoded, nil
-						}
-						// Binary search longest UTF-8 prefix that fits maxBytes.
-						lo, hi := 0, len(text)
-						best := ""
-						for lo <= hi {
-							mid := (lo + hi) / 2
-							cut := mid
-							for cut > 0 && cut < len(text) && (text[cut]&0xc0) == 0x80 {
-								cut--
-							}
-							turn[field] = text[:cut]
-							encoded, err := encodeMCPJSON(env)
-							if err == nil && len(encoded) <= maxBytes {
-								best = text[:cut]
-								lo = mid + 1
-							} else {
-								hi = mid - 1
-							}
-						}
-						turn[field] = best
-					}
-				}
+			if fitted, ok := fitMCPTurnList(env, result, sc, turns, maxBytes); ok {
+				return fitted
 			}
-			if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
-				return encoded, nil
-			}
-			// Last resort: minimal provenance for first turn only.
-			if first, ok := turns[0].(map[string]any); ok {
-				minimal := map[string]any{"truncated": true}
-				for _, k := range []string{"turn_id", "session_id", "incarnation_seq", "turn_seq"} {
-					if v, exists := first[k]; exists {
-						minimal[k] = v
-					}
-				}
-				reduced := map[string]any{"turns": []any{minimal}, "truncated": true}
-				if cursor, ok := sc["next_cursor"]; ok {
-					reduced["next_cursor"] = cursor
-				}
-				result["structuredContent"] = reduced
+			return buildBoundedMCPErrorEnvelope(reqID, maxBytes)
+		}
+		if fitted, ok := fitMCPCollectionShapes(env, sc, maxBytes); ok {
+			return fitted
+		}
+	}
+	return buildBoundedMCPErrorEnvelope(reqID, maxBytes)
+}
+
+func fitMCPTurnList(env, result, sc map[string]any, turns []any, maxBytes int) ([]byte, bool) {
+	for _, item := range turns {
+		turn, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		turn["truncated"] = true
+		for _, field := range []string{"content_text", "snippet", "preview"} {
+			if text, ok := turn[field].(string); ok && len(text) > 0 {
 				if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
-					return encoded, nil
+					return encoded, true
 				}
+				turn[field] = binarySearchUTF8Fit(env, turn, field, text, maxBytes)
 			}
 		}
 	}
-	return nil, fmt.Errorf("scrubbed MCP reply cannot fit max_bytes=%d", maxBytes)
+	if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
+		return encoded, true
+	}
+	// Last resort for turns: preserve required provenance INCLUDING total_bytes
+	// and portal_path (if present). If even that does not fit, caller emits a
+	// bounded per-request JSON-RPC error instead of returning an incomplete reply.
+	if first, ok := turns[0].(map[string]any); ok {
+		minimal := map[string]any{"truncated": true}
+		for _, k := range []string{"turn_id", "session_id", "incarnation_seq", "turn_seq", "total_bytes", "portal_path"} {
+			if v, exists := first[k]; exists {
+				minimal[k] = v
+			}
+		}
+		reduced := map[string]any{"turns": []any{minimal}, "truncated": true}
+		if cursor, ok := sc["next_cursor"]; ok {
+			reduced["next_cursor"] = cursor
+		}
+		result["structuredContent"] = reduced
+		if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
+			return encoded, true
+		}
+	}
+	return nil, false
+}
+
+func fitMCPCollectionShapes(env, sc map[string]any, maxBytes int) ([]byte, bool) {
+	// First try trimming verbose text fields inside outline / events / sessions / memories.
+	for _, colKey := range []string{"outline", "events", "sessions", "memories"} {
+		items, ok := sc[colKey].([]any)
+		if !ok {
+			continue
+		}
+		for i := range items {
+			obj, ok := items[i].(map[string]any)
+			if !ok {
+				continue
+			}
+			if _, hasFiles := obj["files_touched"]; hasFiles {
+				obj["files_touched"] = []any{}
+			}
+			if _, hasPayload := obj["payload"]; hasPayload {
+				obj["payload"] = map[string]any{"truncated": true}
+			}
+			for _, tf := range []string{"body_markdown", "snippet", "preview", "summary_line", "title"} {
+				if text, ok := obj[tf].(string); ok && len(text) > 0 {
+					if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
+						return encoded, true
+					}
+					obj[tf] = binarySearchUTF8Fit(env, obj, tf, text, maxBytes)
+				}
+			}
+		}
+		if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
+			return encoded, true
+		}
+		// Progressively drop trailing items from the slice until the frame fits.
+		for len(items) > 1 {
+			items = items[:len(items)-1]
+			sc[colKey] = items
+			if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
+				return encoded, true
+			}
+		}
+	}
+	if _, hasFiles := sc["files_touched"]; hasFiles {
+		sc["files_touched"] = []any{}
+		if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
+			return encoded, true
+		}
+	}
+	return nil, false
+}
+
+func binarySearchUTF8Fit(env, target map[string]any, field, text string, maxBytes int) string {
+	lo, hi := 0, len(text)
+	best := ""
+	for lo <= hi {
+		mid := (lo + hi) / 2
+		cut := mid
+		for cut > 0 && cut < len(text) && (text[cut]&0xc0) == 0x80 {
+			cut--
+		}
+		target[field] = text[:cut]
+		encoded, err := encodeMCPJSON(env)
+		if err == nil && len(encoded) <= maxBytes {
+			best = text[:cut]
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return best
+}
+
+func shrinkOrBuildMCPError(env map[string]any, reqID any, maxBytes int) []byte {
+	if errObj, ok := env["error"].(map[string]any); ok {
+		if msg, ok := errObj["message"].(string); ok {
+			errObj["message"] = binarySearchUTF8Fit(env, errObj, "message", msg, maxBytes)
+			if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
+				return encoded
+			}
+		}
+	}
+	return buildBoundedMCPErrorEnvelope(reqID, maxBytes)
+}
+
+func extractRequestID(reqFrame []byte) any {
+	var req struct {
+		ID any `json:"id"`
+	}
+	if err := json.Unmarshal(reqFrame, &req); err != nil {
+		return nil
+	}
+	return req.ID
+}
+
+func buildBoundedMCPErrorEnvelope(reqID any, maxBytes int) []byte {
+	msg := "response exceeds max_bytes after redaction"
+	env := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      reqID,
+		"error": map[string]any{
+			"code":    -32602,
+			"message": msg,
+		},
+	}
+	if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
+		return encoded
+	}
+	errObj := env["error"].(map[string]any)
+	errObj["message"] = binarySearchUTF8Fit(env, errObj, "message", msg, maxBytes)
+	if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
+		return encoded
+	}
+	// Absolute minimum valid JSON-RPC error envelope when even id + short message is tight.
+	env["id"] = nil
+	errObj["message"] = ""
+	encoded, _ := encodeMCPJSON(env)
+	return encoded
 }
 
 func encodeMCPJSON(v any) ([]byte, error) {

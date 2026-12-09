@@ -15,6 +15,7 @@ defmodule SymmetryControl.ArchiveDreamingConcurrencyTest do
   alias SymmetryControl.Archive.Dreaming
   alias SymmetryControl.Archive.Dreaming.Commit
   alias SymmetryControl.Archive.Dreaming.Lifecycle
+  alias SymmetryControl.Archive.Ingest
   alias SymmetryControl.Archive.MemoryCitation
   alias SymmetryControl.Archive.MemoryRevision
   alias SymmetryControl.Archive.Quarantine
@@ -558,7 +559,7 @@ defmodule SymmetryControl.ArchiveDreamingConcurrencyTest do
           :ok = Sandbox.checkout(Repo, sandbox: false)
 
           try do
-            SymmetryControl.Archive.Ingest.ingest(
+            Ingest.ingest(
               ctx.credential,
               body(ctx.instance, ctx.repository, [
                 %{
@@ -622,6 +623,182 @@ defmodule SymmetryControl.ArchiveDreamingConcurrencyTest do
 
     for res <- Task.await_many(fetch_tasks, 10_000) do
       assert res in [{:error, :credential_rotation_required}, {:error, :run_fence_stale}] or match?({:ok, _}, res)
+    end
+  end
+
+  test "P1-12: concurrent multi-note [B, A] Dream commit vs [A, B] Quarantine never deadlocks", ctx do
+    r_seed =
+      ingest!(
+        ctx.token,
+        body(ctx.instance, ctx.repository, [
+          %{
+            "native_session_id" => "p1-12-seed-#{System.unique_integer([:positive])}",
+            "outcome" => "succeeded",
+            "turns" => [
+              turn(1, "historical quarantine trigger alpha beta"),
+              turn(2, "clean current evidence alpha beta")
+            ]
+          }
+        ])
+      )
+
+    [t_hist, _t_clean] = hd(r_seed["sessions"])["turns"]
+    {:ok, c1} = Dreaming.claim(ctx.project.id, owner: "seed-1")
+
+    prop1 = %{
+      "notes" => [
+        %{
+          "slug" => "note-alpha",
+          "category" => "repo_gotcha",
+          "title" => "Alpha v1",
+          "summary_line" => "Alpha v1",
+          "body_markdown" => "Alpha v1 body",
+          "citations" => [%{"turn_id" => t_hist["turn_id"], "excerpt" => "historical quarantine trigger"}]
+        },
+        %{
+          "slug" => "note-beta",
+          "category" => "repo_gotcha",
+          "title" => "Beta v1",
+          "summary_line" => "Beta v1",
+          "body_markdown" => "Beta v1 body",
+          "citations" => [%{"turn_id" => t_hist["turn_id"], "excerpt" => "historical quarantine trigger"}]
+        }
+      ]
+    }
+
+    {:ok, res1} = Commit.commit(c1.claim_id, c1.attempt_id, c1.owner, prop1)
+    [n1, n2] = res1["notes"]
+    {slug_high, slug_low} = if n1["note_id"] > n2["note_id"], do: {n1["slug"], n2["slug"]}, else: {n2["slug"], n1["slug"]}
+
+    {:ok, _} =
+      Lifecycle.edit(ctx.credential, n1["note_id"], %{"title" => "A2", "summary_line" => "A2", "body_markdown" => "A2"})
+
+    {:ok, _} =
+      Lifecycle.edit(ctx.credential, n2["note_id"], %{"title" => "B2", "summary_line" => "B2", "body_markdown" => "B2"})
+
+    r_fresh =
+      ingest!(
+        ctx.token,
+        body(ctx.instance, ctx.repository, [
+          %{
+            "native_session_id" => "p1-12-fresh-#{System.unique_integer([:positive])}",
+            "outcome" => "succeeded",
+            "turns" => [turn(1, "fresh disjoint turn evidence")]
+          }
+        ])
+      )
+
+    [t_fresh] = hd(r_fresh["sessions"])["turns"]
+    {:ok, c2} = Dreaming.claim(ctx.project.id, owner: "dream-ba")
+
+    prop_ba = %{
+      "notes" => [
+        %{
+          "slug" => slug_high,
+          "category" => "repo_gotcha",
+          "title" => "High updated",
+          "summary_line" => "High",
+          "body_markdown" => "High body",
+          "citations" => [%{"turn_id" => t_fresh["turn_id"], "excerpt" => "fresh disjoint turn"}]
+        },
+        %{
+          "slug" => slug_low,
+          "category" => "repo_gotcha",
+          "title" => "Low updated",
+          "summary_line" => "Low",
+          "body_markdown" => "Low body",
+          "citations" => [%{"turn_id" => t_fresh["turn_id"], "excerpt" => "fresh disjoint turn"}]
+        }
+      ]
+    }
+
+    dream_task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          Commit.commit(c2.claim_id, c2.attempt_id, c2.owner, prop_ba)
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    quarantine_task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          Quarantine.quarantine(ctx.credential, %{
+            "schema_version" => "symmetry.v2.archive_quarantine_request",
+            "turn_ids" => [t_hist["turn_id"]]
+          })
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    assert {:ok, %{"quarantined_turns" => 1}} = Task.await(quarantine_task, 10_000)
+    assert {:ok, %{"notes" => [out_first, out_second]}} = Task.await(dream_task, 10_000)
+    assert out_first["slug"] == slug_high
+    assert out_second["slug"] == slug_low
+  end
+
+  test "P2-6: concurrent reversed multi-session [B, A] Ingest vs [A, B] Quarantine never deadlocks", ctx do
+    n_one = "p2-6-sess-one-#{System.unique_integer([:positive])}"
+    n_two = "p2-6-sess-two-#{System.unique_integer([:positive])}"
+
+    r_multi =
+      ingest!(
+        ctx.token,
+        body(ctx.instance, ctx.repository, [
+          %{"native_session_id" => n_one, "turns" => [turn(1, "s1 turn 1")]},
+          %{"native_session_id" => n_two, "turns" => [turn(1, "s2 turn 1")]}
+        ])
+      )
+
+    [s_one, s_two] = r_multi["sessions"]
+    {n_high, n_low} = if s_one["session_id"] > s_two["session_id"], do: {n_one, n_two}, else: {n_two, n_one}
+    t_ids = [hd(s_one["turns"])["turn_id"], hd(s_two["turns"])["turn_id"]]
+
+    ingest_tasks =
+      for seq <- 2..5 do
+        Task.async(fn ->
+          :ok = Sandbox.checkout(Repo, sandbox: false)
+
+          try do
+            Ingest.ingest(
+              ctx.credential,
+              body(ctx.instance, ctx.repository, [
+                %{"native_session_id" => n_high, "turns" => [turn(seq, "high #{seq}")]},
+                %{"native_session_id" => n_low, "turns" => [turn(seq, "low #{seq}")]}
+              ])
+            )
+          after
+            Sandbox.checkin(Repo)
+          end
+        end)
+      end
+
+    quarantine_task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          Quarantine.quarantine(ctx.credential, %{
+            "schema_version" => "symmetry.v2.archive_quarantine_request",
+            "turn_ids" => t_ids
+          })
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    assert {:ok, %{"quarantined_turns" => 2}} = Task.await(quarantine_task, 10_000)
+
+    for res <- Task.await_many(ingest_tasks, 10_000) do
+      assert {:ok, %{"sessions" => [first_out, second_out]}} = res
+      assert first_out["native_session_id"] == n_high
+      assert second_out["native_session_id"] == n_low
     end
   end
 

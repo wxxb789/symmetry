@@ -2,13 +2,19 @@ defmodule SymmetryControl.Archive.SnippetSpans do
   @moduledoc """
   Plain-text excerpt and grapheme-offset span extraction for PostgreSQL FTS hits.
 
-  Derives exact character spans over original UTF-8 grapheme indices so
-  case-folding length changes (e.g. İ, ß) never skew offsets, and emits bounded
-  match spans + `match_field` indicators even when PostgreSQL FTS matched via
-  English stemming or metadata (`tool_name`, `files_touched`).
+  Uses PostgreSQL's own `ts_headline` sentinel markers (stripped to plain text —
+  never HTML) as the authoritative source of FTS lexeme/stem spans over
+  `content_text`, with exact case-insensitive grapheme fallback when no
+  `content_headline` is provided. NEVER fabricates a highlight span over
+  unrelated opening graphemes when no match exists in content: metadata-only
+  matches report `spans: []` (or exact metadata spans if matched in metadata)
+  paired with `matched_in` / `match_field`.
   """
 
   alias SymmetryControl.Archive.Bounds
+
+  @start_sel <<0x1E>>
+  @stop_sel <<0x1F>>
 
   @spec resolve(String.t(), map(), String.t(), pos_integer()) :: {String.t(), [[non_neg_integer()]], String.t()}
   def resolve(content, row, query, max_bytes) do
@@ -16,23 +22,23 @@ defmodule SymmetryControl.Archive.SnippetSpans do
     {content_snippet, content_spans} = snippet_with_spans(content, terms, max_bytes)
 
     if content_spans == [] do
-      case find_metadata_match(row, terms, max_bytes) do
-        {meta_snippet, meta_spans, field} ->
-          {meta_snippet, meta_spans, field}
+      case parse_pg_headline(row["content_headline"], max_bytes) do
+        {hl_snippet, [_ | _] = hl_spans} ->
+          {hl_snippet, hl_spans, "content_text"}
 
-        nil ->
-          {stem_snippet, stem_spans} = stem_snippet_with_spans(content, terms, max_bytes)
+        _ ->
+          case find_metadata_match(row, terms, max_bytes) do
+            {meta_snippet, field} ->
+              # Match occurred in metadata rather than content_text: return
+              # `spans: []` (never fabricate spans over unrelated content!).
+              {meta_snippet, [], field}
 
-          cond do
-            stem_spans != [] ->
-              {stem_snippet, stem_spans, "content_text"}
-
-            content_snippet != "" ->
-              {content_snippet, non_empty_span(content_snippet, []), "content_text"}
-
-            true ->
-              meta = fallback_metadata_excerpt(row, max_bytes)
-              {meta, non_empty_span(meta, []), "metadata"}
+            nil ->
+              if content_snippet == "" do
+                {fallback_metadata_excerpt(row, max_bytes), [], "metadata"}
+              else
+                {content_snippet, [], "content_text"}
+              end
           end
       end
     else
@@ -53,20 +59,59 @@ defmodule SymmetryControl.Archive.SnippetSpans do
     cond do
       tool != "" and terms_match_text?(tool, terms) ->
         excerpt = Bounds.trim_utf8("tool:" <> tool, max_bytes)
-        {_, spans} = snippet_with_spans(excerpt, terms, max_bytes)
-        spans = if spans == [], do: stem_spans_in_text(excerpt, terms), else: spans
-        {excerpt, non_empty_span(excerpt, spans), "tool_name"}
+        {excerpt, "tool_name"}
 
       files != [] and Enum.any?(files, &terms_match_text?(&1, terms)) ->
         matching_files = Enum.filter(files, &terms_match_text?(&1, terms))
         excerpt = Bounds.trim_utf8("files:" <> Enum.join(Enum.take(matching_files, 5), ", "), max_bytes)
-        {_, spans} = snippet_with_spans(excerpt, terms, max_bytes)
-        spans = if spans == [], do: stem_spans_in_text(excerpt, terms), else: spans
-        {excerpt, non_empty_span(excerpt, spans), "files_touched"}
+        {excerpt, "files_touched"}
 
       true ->
         nil
     end
+  end
+
+  # Parse PostgreSQL `ts_headline(..., 'StartSel=\x1E, StopSel=\x1F, ...')` into
+  # plain text (zero markup/control bytes) plus exact UTF-8 grapheme spans.
+  defp parse_pg_headline(headline, max_bytes) when is_binary(headline) and headline != "" do
+    if String.contains?(headline, @start_sel) and String.contains?(headline, @stop_sel) do
+      {plain, spans} = extract_sentinel_spans(headline)
+      {trimmed, _cut?, _total} = Bounds.truncate_text(plain, max_bytes)
+      trimmed_len = String.length(trimmed)
+
+      bounded_spans =
+        spans
+        |> Enum.filter(fn [s, e] -> s < trimmed_len and e > s end)
+        |> Enum.map(fn [s, e] -> [s, min(e, trimmed_len)] end)
+
+      {trimmed, bounded_spans}
+    else
+      {nil, []}
+    end
+  end
+
+  defp parse_pg_headline(_headline, _max_bytes), do: {nil, []}
+
+  defp extract_sentinel_spans(headline) do
+    headline
+    |> String.graphemes()
+    |> Enum.reduce({[], 0, nil, []}, fn
+      @start_sel, {chars, idx, _open, spans} ->
+        {chars, idx, idx, spans}
+
+      @stop_sel, {chars, idx, open, spans} when is_integer(open) and idx > open ->
+        {chars, idx, nil, [[open, idx] | spans]}
+
+      @stop_sel, {chars, idx, _open, spans} ->
+        {chars, idx, nil, spans}
+
+      g, {chars, idx, open, spans} ->
+        {[g | chars], idx + 1, open, spans}
+    end)
+    |> then(fn {chars, _idx, _open, spans} ->
+      plain = chars |> Enum.reverse() |> IO.iodata_to_binary()
+      {plain, Enum.reverse(spans)}
+    end)
   end
 
   defp terms_match_text?(text, terms) do
@@ -80,13 +125,6 @@ defmodule SymmetryControl.Archive.SnippetSpans do
   defp stem_match_in_down?(down, term) do
     stem = stem_prefix(term)
     byte_size(stem) >= 3 and String.contains?(down, stem)
-  end
-
-  defp non_empty_span(_text, [_ | _] = spans), do: spans
-
-  defp non_empty_span(text, []) do
-    len = String.length(text)
-    if len > 0, do: [[0, min(len, 16)]], else: []
   end
 
   defp fallback_metadata_excerpt(row, max_bytes) do
@@ -134,23 +172,6 @@ defmodule SymmetryControl.Archive.SnippetSpans do
     {text, spans}
   end
 
-  defp stem_snippet_with_spans(content, terms, max_bytes) do
-    graphemes = String.graphemes(content)
-    downcased = Enum.map(graphemes, &String.downcase/1)
-    stems = terms |> Enum.map(&stem_prefix/1) |> Enum.filter(&(String.length(&1) >= 3)) |> Enum.uniq()
-
-    anchor_char =
-      Enum.find_value(stems, 0, fn stem ->
-        case find_grapheme_match(downcased, String.graphemes(stem)) do
-          {idx, _len} -> max(idx - div(max_bytes, 4), 0)
-          nil -> nil
-        end
-      end)
-
-    text = slice_from_grapheme(content, graphemes, anchor_char, max_bytes)
-    {text, stem_spans_in_text(text, terms)}
-  end
-
   defp slice_from_grapheme(content, graphemes, anchor_char, max_bytes) do
     start_byte =
       graphemes
@@ -167,32 +188,6 @@ defmodule SymmetryControl.Archive.SnippetSpans do
 
     {text, _truncated, _total} = Bounds.truncate_text(slice_source, max_bytes)
     text
-  end
-
-  defp stem_spans_in_text(text, terms) do
-    text_down = text |> String.graphemes() |> Enum.map(&String.downcase/1)
-    stems = terms |> Enum.map(&stem_prefix/1) |> Enum.filter(&(String.length(&1) >= 3)) |> Enum.uniq()
-
-    stems
-    |> Enum.flat_map(fn stem ->
-      case find_grapheme_match(text_down, String.graphemes(stem)) do
-        {start_idx, len} ->
-          stop_idx = extend_word_end(text_down, start_idx + len)
-          [[start_idx, stop_idx]]
-
-        nil ->
-          []
-      end
-    end)
-    |> Enum.uniq()
-    |> Enum.sort()
-  end
-
-  defp extend_word_end(graphemes, idx) do
-    case Enum.at(graphemes, idx) do
-      nil -> idx
-      g -> if Regex.match?(~r/^[[:alnum:]_]$/u, g), do: extend_word_end(graphemes, idx + 1), else: idx
-    end
   end
 
   defp stem_prefix(term) do

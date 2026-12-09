@@ -287,6 +287,7 @@ defmodule SymmetryControl.ArchiveRound2HardeningTest do
       Keyword.merge(Application.get_env(:symmetry_control, :dreaming),
         max_input_bytes: 64_000,
         max_response_bytes: 64,
+        attempt_budget_microusd: 1_000_000,
         req_plug: fn conn ->
           Plug.Conn.send_resp(conn, 500, String.duplicate("E", 4096))
         end
@@ -296,7 +297,7 @@ defmodule SymmetryControl.ArchiveRound2HardeningTest do
     assert {:error, {:spend, booked_spend, :response_too_large}} =
              ReqModel.propose(%{"project_id" => ctx.project.id, "turns" => []})
 
-    assert booked_spend >= 50_000
+    assert booked_spend >= 1_000_000
 
     # Zero-spend settled pre-dispatch abort must NOT consume daily budget.
     ingest!(

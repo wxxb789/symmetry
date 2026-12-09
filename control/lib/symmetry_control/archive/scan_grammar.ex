@@ -2,11 +2,12 @@ defmodule SymmetryControl.Archive.ScanGrammar do
   @moduledoc """
   Explicit, bounded O(n) linear-time scan grammar for `symmetry_scan`.
 
-  Supported syntax (case-insensitive):
+  Supported linear glob / anchored-alternation syntax (case-insensitive):
   - Literal substrings
   - `|` alternation between non-empty clauses
   - `.*` or `*` unbounded wildcards within a clause
-  - `^` start-of-field and `$` end-of-field anchors (at clause boundaries only)
+  - `^` start-of-field and `$` end-of-field anchors (at clause boundaries only;
+    `^$` matches ONLY an empty field `""`)
   - Backslash escapes for grammar metacharacters: `\\|`, `\\*`, `\\.`, `\\^`, `\\$`, `\\\\`
 
   Any unsupported regular expression syntax — character classes (`[...]`),
@@ -146,11 +147,20 @@ defmodule SymmetryControl.Archive.ScanGrammar do
         %{
           start: anchored_start and not leading_wild?,
           end: anchored_end and not trailing_wild?,
+          has_wildcard: Enum.any?(tokens, &(&1 == :wildcard)),
+          raw_start: anchored_start,
+          raw_end: anchored_end,
           segments: segments
         }
       end)
 
     {:ok, branches}
+  end
+
+  # Anchor-only `^$` (no wildcard, no literal segments) matches ONLY an empty
+  # field (`""`), NEVER every non-empty field.
+  defp match_branch?(haystack, %{segments: [], has_wildcard: false, raw_start: true, raw_end: true}) do
+    haystack == ""
   end
 
   defp match_branch?(_haystack, %{segments: []}), do: true

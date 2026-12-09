@@ -18,6 +18,7 @@ defmodule SymmetryControl.Archive.Quarantine do
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Archive.CollectedSession
   alias SymmetryControl.Archive.CollectedTurn
+  alias SymmetryControl.Archive.QuarantineRemediationWorker
   alias SymmetryControl.Archive.Scope
   alias SymmetryControl.Archive.UUID
   alias SymmetryControl.Repo
@@ -31,21 +32,16 @@ defmodule SymmetryControl.Archive.Quarantine do
          {:ok, turn_ids} <- resolve_targets(project_ids, request) do
       # Split incident remediation into two deadlock-free durable transactions:
       # 1. Core quarantine (`turns -> sessions -> attempts -> notes -> revisions -> workrooms`)
-      #    computes matched credential IDs without acquiring credential/lease locks while holding
-      #    session locks, preventing both the 2-way `session <-> lease` cycle (with `Runs.settle_terminal`)
-      #    and the 3-way `credential -> run -> session -> credential` cycle (with `Credentials.fetch` + `Ingest`).
-      # 2. Credential remediation locks strictly in global `credential -> lease` order matching `Credentials.fetch`.
+      #    computes matched credential IDs AND durably persists a `quarantine_remediations`
+      #    record + Oban recovery job inside the SAME redaction transaction without acquiring
+      #    credential/lease locks while holding session locks.
+      # 2. Post-commit, run `apply_remediation/1` immediately and idempotently in global
+      #    `run -> credential -> lease` order matching `Credentials.fetch`; if this process
+      #    crashes after redaction commit, Oban drains the durable pending remediation record.
       with {:ok, {core, remediation_plan}} <-
              Repo.transaction(fn -> quarantine_core_tx(team_id, project_ids, turn_ids, request["credential_names"]) end),
            {:ok, remediation} <-
-             Repo.transaction(fn ->
-               remediate_credentials_tx(
-                 team_id,
-                 remediation_plan.affected_projects,
-                 remediation_plan.turn_ids,
-                 remediation_plan.matched_ids
-               )
-             end) do
+             apply_remediation(remediation_plan.remediation_id) do
         {:ok,
          Map.merge(core, %{
            "rotation_flagged" => remediation.flagged_count > 0,
@@ -53,6 +49,59 @@ defmodule SymmetryControl.Archive.Quarantine do
            "revoked_lease_count" => remediation.revoked_lease_count
          })}
       end
+    end
+  end
+
+  @doc """
+  Executes (or idempotently completes) a durable `quarantine_remediations` plan
+  recorded inside a Quarantine redaction transaction. Safe to invoke from both
+  the immediate post-commit path and the durable `QuarantineRemediationWorker`.
+  """
+  @spec apply_remediation(binary() | nil) :: {:ok, map()} | {:error, atom()}
+  def apply_remediation(nil) do
+    {:ok, %{flagged_count: 0, credential_ids: [], revoked_lease_count: 0}}
+  end
+
+  def apply_remediation(remediation_id) when is_binary(remediation_id) do
+    case Repo.transaction(fn ->
+           case Repo.query!(
+                  """
+                  SELECT id::text, team_id::text, affected_project_ids, turn_ids, credential_ids, status
+                  FROM quarantine_remediations
+                  WHERE id = $1::uuid
+                  FOR UPDATE
+                  """,
+                  [UUID.dump(remediation_id)]
+                ) do
+             %{rows: [[_id, team_id, proj_uuids, turn_uuids, cred_uuids, "completed"]]} ->
+               _ = {team_id, proj_uuids, turn_uuids}
+               cred_ids = Enum.map(cred_uuids || [], &Ecto.UUID.load!/1)
+               %{flagged_count: length(cred_ids), credential_ids: cred_ids, revoked_lease_count: 0}
+
+             %{rows: [[_id, team_id, proj_uuids, turn_uuids, cred_uuids, "pending"]]} ->
+               affected_projects = Enum.map(proj_uuids || [], &Ecto.UUID.load!/1)
+               turn_ids = Enum.map(turn_uuids || [], &Ecto.UUID.load!/1)
+               matched_ids = Enum.map(cred_uuids || [], &Ecto.UUID.load!/1)
+
+               result = remediate_credentials_tx(team_id, affected_projects, turn_ids, matched_ids)
+
+               Repo.query!(
+                 """
+                 UPDATE quarantine_remediations
+                 SET status = 'completed', completed_at = now()
+                 WHERE id = $1::uuid
+                 """,
+                 [UUID.dump(remediation_id)]
+               )
+
+               result
+
+             %{rows: []} ->
+               Repo.rollback(:not_found)
+           end
+         end) do
+      {:ok, result} -> {:ok, result}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -150,6 +199,7 @@ defmodule SymmetryControl.Archive.Quarantine do
     affected_projects = affected_projects(sessions, project_ids)
     tombstone_room_events(ids)
     matched_ids = matched_credential_ids(team_id, affected_projects, locked, credential_names)
+    remediation_id = persist_durable_remediation!(team_id, affected_projects, ids, matched_ids)
 
     core = %{
       "quarantined_turns" => cleared,
@@ -159,6 +209,7 @@ defmodule SymmetryControl.Archive.Quarantine do
     }
 
     plan = %{
+      remediation_id: remediation_id,
       affected_projects: affected_projects,
       turn_ids: ids,
       matched_ids: matched_ids
@@ -167,8 +218,39 @@ defmodule SymmetryControl.Archive.Quarantine do
     {core, plan}
   end
 
-  # Atomically revoke any claimed or dispatching Dream attempt referencing a
-  # quarantined turn so pre-egress verification blocks model dispatch.
+  defp persist_durable_remediation!(_team_id, _affected_projects, _turn_ids, []), do: nil
+
+  defp persist_durable_remediation!(team_id, affected_projects, turn_ids, matched_ids) do
+    remediation_id = UUID.generate()
+
+    Repo.query!(
+      """
+      INSERT INTO quarantine_remediations (id, team_id, affected_project_ids, turn_ids, credential_ids, status, inserted_at)
+      VALUES ($1::uuid, $2::uuid, $3::uuid[], $4::uuid[], $5::uuid[], 'pending', now())
+      """,
+      [
+        UUID.dump(remediation_id),
+        UUID.dump(team_id),
+        UUID.dump_all(affected_projects),
+        UUID.dump_all(turn_ids),
+        UUID.dump_all(matched_ids)
+      ]
+    )
+
+    _ =
+      %{"remediation_id" => remediation_id}
+      |> QuarantineRemediationWorker.new()
+      |> Oban.insert()
+
+    remediation_id
+  end
+
+  # P1-5: Atomically transition active Dream attempts referencing a quarantined turn:
+  # - `claimed` or `dispatching` (not yet admitted to egress) -> `revoked` so
+  #   `Dreaming.admit_dispatch_egress/4` rejects pre-egress and NEVER calls the model.
+  # - `in_flight` (already past the atomic point-of-no-return admission) ->
+  #   `quarantine_pending_abort` so `Commit` unconditionally rejects its output
+  #   without falsely claiming the call was revoked pre-egress.
   defp revoke_dream_attempts(turn_ids) do
     Repo.query!(
       """
@@ -177,7 +259,7 @@ defmodule SymmetryControl.Archive.Quarantine do
         FROM dream_claim_attempts a
         JOIN dream_attempt_inputs i ON i.claim_attempt_id = a.claim_attempt_id
         WHERE i.turn_id = ANY($1::uuid[])
-          AND a.dispatch_state IN ('claimed', 'dispatching')
+          AND a.dispatch_state IN ('claimed', 'dispatching', 'in_flight')
         ORDER BY a.claim_attempt_id ASC
       ),
       locked_attempts AS (
@@ -188,7 +270,10 @@ defmodule SymmetryControl.Archive.Quarantine do
         FOR UPDATE
       )
       UPDATE dream_claim_attempts a
-      SET dispatch_state = 'revoked'
+      SET dispatch_state = CASE
+        WHEN a.dispatch_state = 'in_flight' THEN 'quarantine_pending_abort'
+        ELSE 'revoked'
+      END
       FROM locked_attempts la
       WHERE a.claim_attempt_id = la.claim_attempt_id
       """,

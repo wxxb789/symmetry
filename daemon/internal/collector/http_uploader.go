@@ -247,10 +247,11 @@ type archiveIngestResponseSession struct {
 }
 
 type archiveIngestResponseTurn struct {
-	TurnID         string `json:"turn_id"`
-	IncarnationSeq int    `json:"incarnation_seq"`
-	TurnSeq        int    `json:"turn_seq"`
-	Replayed       bool   `json:"replayed"`
+	TurnID               string `json:"turn_id"`
+	SourceIncarnationSeq int    `json:"source_incarnation_seq"`
+	IncarnationSeq       int    `json:"incarnation_seq"`
+	TurnSeq              int    `json:"turn_seq"`
+	Replayed             bool   `json:"replayed"`
 }
 
 type expectedAckTurn struct {
@@ -372,7 +373,7 @@ func validateIngestResponseBody(body []byte, expectedBatchID string, expected *e
 			return fmt.Errorf("collector: invalid session identity in ingest ack for batch %s", expectedBatchID)
 		}
 		for _, turn := range sess.Turns {
-			if !isLowerUUID(turn.TurnID) || !isSafeWireSeq(turn.IncarnationSeq) || !isSafeWireSeq(turn.TurnSeq) {
+			if !isLowerUUID(turn.TurnID) || !isSafeWireSeq(turn.SourceIncarnationSeq) || !isSafeWireSeq(turn.IncarnationSeq) || !isSafeWireSeq(turn.TurnSeq) {
 				return fmt.Errorf("collector: invalid turn entry in ingest ack for batch %s", expectedBatchID)
 			}
 			if _, dup := seenTurnIDs[turn.TurnID]; dup {
@@ -403,43 +404,58 @@ func validateIngestResponseBody(body []byte, expectedBatchID string, expected *e
 			return fmt.Errorf("collector: ingest ack session[%d] turn count %d does not cover sent turns %d for batch %s",
 				i, len(gotSess.Turns), len(expSess.turns), expectedBatchID)
 		}
-		// Verify exact (harness_kind, native_session_id, src_incarnation_seq, turn_seq)
-		// bijection per session. Control may bump source incarnation_seq to a
-		// strictly distinct control incarnation_seq >= src_incarnation_seq, so
-		// enforce a bijection (both src->ctrl and ctrl->src) across source and
-		// Control incarnations alongside exact turn_seq matching.
+		// Verify exact (harness_kind, native_session_id, source_incarnation_seq, turn_seq)
+		// coverage per session separately from Control-coordinate uniqueness and
+		// source<->Control incarnation bijection. Swapping two turns with different
+		// source_incarnation_seq values (e.g. (1,1) vs (2,1)) is rejected because
+		// each ACK turn explicitly carries its source_incarnation_seq.
+		expTurnSet := make(map[expectedAckTurn]struct{}, len(expSess.turns))
+		for _, expTurn := range expSess.turns {
+			expTurnSet[expTurn] = struct{}{}
+		}
 		srcToCtrlInc := make(map[int]int)
 		ctrlToSrcInc := make(map[int]int)
-		seenCoords := make(map[expectedAckTurn]struct{}, len(gotSess.Turns))
+		seenSrcCoords := make(map[expectedAckTurn]struct{}, len(gotSess.Turns))
+		seenCtrlCoords := make(map[expectedAckTurn]struct{}, len(gotSess.Turns))
 		for j, expTurn := range expSess.turns {
 			gotTurn := gotSess.Turns[j]
+			if gotTurn.SourceIncarnationSeq != expTurn.incarnationSeq {
+				return fmt.Errorf("collector: ingest ack session[%d] turn[%d] source_incarnation_seq %d does not match sent %d for batch %s",
+					i, j, gotTurn.SourceIncarnationSeq, expTurn.incarnationSeq, expectedBatchID)
+			}
 			if gotTurn.TurnSeq != expTurn.turnSeq {
 				return fmt.Errorf("collector: ingest ack session[%d] turn[%d] turn_seq %d does not match sent %d for batch %s",
 					i, j, gotTurn.TurnSeq, expTurn.turnSeq, expectedBatchID)
 			}
-			if gotTurn.IncarnationSeq < expTurn.incarnationSeq {
-				return fmt.Errorf("collector: ingest ack session[%d] turn[%d] incarnation_seq %d precedes sent %d for batch %s",
-					i, j, gotTurn.IncarnationSeq, expTurn.incarnationSeq, expectedBatchID)
+			srcCoord := expectedAckTurn{incarnationSeq: gotTurn.SourceIncarnationSeq, turnSeq: gotTurn.TurnSeq}
+			if _, ok := expTurnSet[srcCoord]; !ok {
+				return fmt.Errorf("collector: ingest ack session[%d] unexpected source turn coordinate (%d,%d) for batch %s",
+					i, srcCoord.incarnationSeq, srcCoord.turnSeq, expectedBatchID)
 			}
-			if prevCtrl, ok := srcToCtrlInc[expTurn.incarnationSeq]; ok {
+			if _, dup := seenSrcCoords[srcCoord]; dup {
+				return fmt.Errorf("collector: ingest ack session[%d] duplicate source turn coordinate (%d,%d) for batch %s",
+					i, srcCoord.incarnationSeq, srcCoord.turnSeq, expectedBatchID)
+			}
+			seenSrcCoords[srcCoord] = struct{}{}
+			if prevCtrl, ok := srcToCtrlInc[gotTurn.SourceIncarnationSeq]; ok {
 				if prevCtrl != gotTurn.IncarnationSeq {
 					return fmt.Errorf("collector: ingest ack session[%d] inconsistent incarnation mapping for source incarnation %d in batch %s",
-						i, expTurn.incarnationSeq, expectedBatchID)
+						i, gotTurn.SourceIncarnationSeq, expectedBatchID)
 				}
 			} else {
-				if prevSrc, used := ctrlToSrcInc[gotTurn.IncarnationSeq]; used && prevSrc != expTurn.incarnationSeq {
+				if prevSrc, used := ctrlToSrcInc[gotTurn.IncarnationSeq]; used && prevSrc != gotTurn.SourceIncarnationSeq {
 					return fmt.Errorf("collector: ingest ack session[%d] control incarnation %d claimed by multiple source incarnations (%d and %d) in batch %s",
-						i, gotTurn.IncarnationSeq, prevSrc, expTurn.incarnationSeq, expectedBatchID)
+						i, gotTurn.IncarnationSeq, prevSrc, gotTurn.SourceIncarnationSeq, expectedBatchID)
 				}
-				srcToCtrlInc[expTurn.incarnationSeq] = gotTurn.IncarnationSeq
-				ctrlToSrcInc[gotTurn.IncarnationSeq] = expTurn.incarnationSeq
+				srcToCtrlInc[gotTurn.SourceIncarnationSeq] = gotTurn.IncarnationSeq
+				ctrlToSrcInc[gotTurn.IncarnationSeq] = gotTurn.SourceIncarnationSeq
 			}
-			coord := expectedAckTurn{incarnationSeq: gotTurn.IncarnationSeq, turnSeq: gotTurn.TurnSeq}
-			if _, dup := seenCoords[coord]; dup {
+			ctrlCoord := expectedAckTurn{incarnationSeq: gotTurn.IncarnationSeq, turnSeq: gotTurn.TurnSeq}
+			if _, dup := seenCtrlCoords[ctrlCoord]; dup {
 				return fmt.Errorf("collector: ingest ack session[%d] duplicate turn coordinate (%d,%d) for batch %s",
-					i, coord.incarnationSeq, coord.turnSeq, expectedBatchID)
+					i, ctrlCoord.incarnationSeq, ctrlCoord.turnSeq, expectedBatchID)
 			}
-			seenCoords[coord] = struct{}{}
+			seenCtrlCoords[ctrlCoord] = struct{}{}
 		}
 	}
 	return nil
@@ -578,7 +594,7 @@ func decodeStrictIngestResponseTurns(dec *json.Decoder) ([]archiveIngestResponse
 			return nil, err
 		}
 		var t archiveIngestResponseTurn
-		var seen [4]bool
+		var seen [5]bool
 		for dec.More() {
 			key, err := readObjectKey(dec)
 			if err != nil {
@@ -590,6 +606,13 @@ func decodeStrictIngestResponseTurns(dec *json.Decoder) ([]archiveIngestResponse
 					return nil, err
 				}
 				if t.TurnID, err = readStrictString(dec, key); err != nil {
+					return nil, err
+				}
+			case "source_incarnation_seq":
+				if err := markSeen(&seen[4], key); err != nil {
+					return nil, err
+				}
+				if t.SourceIncarnationSeq, err = readStrictInt(dec, key); err != nil {
 					return nil, err
 				}
 			case "incarnation_seq":
@@ -620,7 +643,7 @@ func decodeStrictIngestResponseTurns(dec *json.Decoder) ([]archiveIngestResponse
 		if err := expectDelim(dec, '}'); err != nil {
 			return nil, err
 		}
-		if !seen[0] || !seen[1] || !seen[2] || !seen[3] {
+		if !seen[0] || !seen[1] || !seen[2] || !seen[3] || !seen[4] {
 			return nil, errors.New("missing required turn field")
 		}
 		out = append(out, t)

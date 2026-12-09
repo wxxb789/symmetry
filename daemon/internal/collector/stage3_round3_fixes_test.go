@@ -160,7 +160,7 @@ func TestHTTPUploaderEnforcesExactSessionAndIncarnationBijection(t *testing.T) {
 	t.Run("swapped_multi_session_receipt_rejected", func(t *testing.T) {
 		reqBody := []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude","native_session_id":"sess-alpha","turns":[{"incarnation_seq":1,"turn_seq":1}]},{"harness_kind":"codex","native_session_id":"sess-beta","turns":[{"incarnation_seq":1,"turn_seq":1}]}]}`)
 		// Swap sess-beta and sess-alpha in the 2xx ACK even though turn positions match.
-		swappedAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"codex","native_session_id":"sess-beta","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","incarnation_seq":1,"turn_seq":1,"replayed":false}]},{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000002","harness_kind":"claude","native_session_id":"sess-alpha","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`)
+		swappedAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"codex","native_session_id":"sess-beta","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":1,"turn_seq":1,"replayed":false}]},{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000002","harness_kind":"claude","native_session_id":"sess-alpha","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","source_incarnation_seq":1,"incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("content-type", "application/json")
 			_, _ = w.Write(swappedAck)
@@ -182,7 +182,7 @@ func TestHTTPUploaderEnforcesExactSessionAndIncarnationBijection(t *testing.T) {
 	t.Run("two_to_one_source_to_control_incarnation_collision_rejected", func(t *testing.T) {
 		reqBody := []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude","native_session_id":"sess-collide","turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":2,"turn_seq":2}]}]}`)
 		// Both source incarnation 1 and source incarnation 2 claim Control incarnation 3.
-		collidingAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-collide","incarnation_seq":3,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","incarnation_seq":3,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","incarnation_seq":3,"turn_seq":2,"replayed":false}]}]}`)
+		collidingAck := []byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"` + batchID + `","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-collide","incarnation_seq":3,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":3,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","source_incarnation_seq":2,"incarnation_seq":3,"turn_seq":2,"replayed":false}]}]}`)
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("content-type", "application/json")
 			_, _ = w.Write(collidingAck)
@@ -220,10 +220,11 @@ func TestHTTPUploaderEnforcesExactSessionAndIncarnationBijection(t *testing.T) {
 					"native_session_id": "sess-someone-else",
 					"incarnation_seq":   1,
 					"turns": []map[string]any{{
-						"turn_id":         "bbbbbbbb-bbbb-4bbb-8bbb-000000000001",
-						"incarnation_seq": 1,
-						"turn_seq":        1,
-						"replayed":        false,
+						"turn_id":                "bbbbbbbb-bbbb-4bbb-8bbb-000000000001",
+						"source_incarnation_seq": 1,
+						"incarnation_seq":        1,
+						"turn_seq":               1,
+						"replayed":               false,
 					}},
 				}},
 			})
@@ -583,8 +584,8 @@ func TestStructuredPayloadSizingMatchesPGJSONBTextForNestedAndExponentFloat(t *t
 
 	// Also verify exponent-float sizing directly against PG numeric_out decimal width.
 	expObj := json.RawMessage(`{"big":1e50,"small":1e-20}`)
-	// `{"big": ` (8) + 51 + `, ` (2) + `"small": ` (9) + 22 (`0.` + 19 zeros + `1`) + `}` (1) = 93
-	if got := pgJSONBTextBytes(expObj); got != 93 {
-		t.Fatalf("pgJSONBTextBytes(%s) = %d, want 93", expObj, got)
+	// `{"big": ` (8) + 51 + `, ` (2) + `"small": ` (9) + 23 (`0.` + 19 zeros + `10`, preserving PG fractional trailing zero) + `}` (1) = 94
+	if got := pgJSONBTextBytes(expObj); got != 94 {
+		t.Fatalf("pgJSONBTextBytes(%s) = %d, want 94", expObj, got)
 	}
 }

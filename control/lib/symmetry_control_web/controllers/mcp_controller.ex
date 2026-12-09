@@ -184,6 +184,8 @@ defmodule SymmetryControlWeb.McpController do
       "session_id" => "00000000-0000-0000-0000-000000000000",
       "incarnation_seq" => 1,
       "turn_seq" => 1,
+      "total_bytes" => 0,
+      "portal_path" => "/portal/archive/00000000-0000-0000-0000-000000000000?incarnation=1#turn-1",
       "truncated" => true
     }
 
@@ -225,13 +227,16 @@ defmodule SymmetryControlWeb.McpController do
   end
 
   defp trim_result_to_cap(id, %{"turns" => [first | _]} = result, cap) do
-    minimal_turn = %{
-      "turn_id" => first["turn_id"],
-      "session_id" => first["session_id"],
-      "incarnation_seq" => first["incarnation_seq"],
-      "turn_seq" => first["turn_seq"],
-      "truncated" => true
-    }
+    minimal_turn =
+      %{
+        "turn_id" => first["turn_id"],
+        "session_id" => first["session_id"],
+        "incarnation_seq" => first["incarnation_seq"],
+        "turn_seq" => first["turn_seq"],
+        "truncated" => true
+      }
+      |> maybe_put_field("total_bytes", first["total_bytes"])
+      |> maybe_put_field("portal_path", first["portal_path"])
 
     candidate = maybe_put_next_cursor(%{"turns" => [minimal_turn], "truncated" => true}, result["next_cursor"])
 
@@ -240,7 +245,8 @@ defmodule SymmetryControlWeb.McpController do
     if byte_size(encoded) <= cap do
       {:ok, encoded}
     else
-      # Never silently drop the sole requested turn or return an oversized response.
+      # Never silently strip required provenance (`total_bytes`, `portal_path`),
+      # drop the sole requested turn, or return an oversized response.
       {:error, :budget_too_small}
     end
   end

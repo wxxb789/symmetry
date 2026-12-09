@@ -25,10 +25,11 @@ func validIngestAckForRequest(req ArchiveIngestRequest) []byte {
 				maxInc = tr.IncarnationSeq
 			}
 			turns = append(turns, map[string]any{
-				"turn_id":         fmt.Sprintf("00000000-0000-4000-8000-%04x%08x", si+1, ti+1),
-				"incarnation_seq": tr.IncarnationSeq,
-				"turn_seq":        tr.TurnSeq,
-				"replayed":        false,
+				"turn_id":                fmt.Sprintf("00000000-0000-4000-8000-%04x%08x", si+1, ti+1),
+				"source_incarnation_seq": tr.IncarnationSeq,
+				"incarnation_seq":        tr.IncarnationSeq,
+				"turn_seq":               tr.TurnSeq,
+				"replayed":               false,
 			})
 		}
 		sessions = append(sessions, map[string]any{
@@ -98,7 +99,7 @@ func TestHTTPUploaderPostsCompressedInstanceAuthenticatedBatch(t *testing.T) {
 			t.Errorf("unexpected body: %s", body)
 		}
 		w.Header().Set("content-type", "application/json")
-		_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-1","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`))
+		_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-1","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`))
 	}))
 	defer server.Close()
 
@@ -302,7 +303,7 @@ func TestHTTPUploaderRejectsInvalid2xxAcks(t *testing.T) {
 	t.Run("missing_turn_coordinate_in_ack_rejected", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("content-type", "application/json")
-			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-1","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`))
+			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-1","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`))
 		}))
 		defer server.Close()
 		uploader, err := NewHTTPUploader(HTTPUploaderOptions{BaseURL: server.URL, InstanceToken: "sym_inst_test"})
@@ -320,7 +321,7 @@ func TestHTTPUploaderRejectsInvalid2xxAcks(t *testing.T) {
 	t.Run("bumped_control_incarnation_seq_accepted_when_consistent", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("content-type", "application/json")
-			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-1","incarnation_seq":3,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","incarnation_seq":3,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","incarnation_seq":3,"turn_seq":2,"replayed":false}]}]}`))
+			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-1","incarnation_seq":3,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","source_incarnation_seq":1,"incarnation_seq":3,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","source_incarnation_seq":1,"incarnation_seq":3,"turn_seq":2,"replayed":false}]}]}`))
 		}))
 		defer server.Close()
 		uploader, err := NewHTTPUploader(HTTPUploaderOptions{BaseURL: server.URL, InstanceToken: "sym_inst_test"})

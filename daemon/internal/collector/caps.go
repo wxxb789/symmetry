@@ -260,13 +260,65 @@ func pgJSONBNumberBytes(num string) int {
 	compactLen := len(num)
 	idx := strings.IndexAny(num, "eE")
 	if idx < 0 {
+		// Plain integers (no `.` and no `e`/`E`) are decoded as exact integers
+		// by Jason and stay their exact literal length in PostgreSQL jsonb::text.
+		// Plain decimal floats (containing `.`) are decoded as IEEE-754 floats
+		// by Jason and re-encoded via `:erlang.float_to_binary(f, [:short])`,
+		// which can expand tiny floats (e.g. `0.00000000000000000001` ->
+		// `1.0e-20` -> PG `0.000000000000000000010`).
+		if strings.Contains(num, ".") {
+			if f, err := strconv.ParseFloat(num, 64); err == nil {
+				if jasonLen := pgJasonFloatExpandedBytes(f); jasonLen > compactLen {
+					return jasonLen
+				}
+			}
+		}
 		return compactLen
 	}
-	mantissa := num[:idx]
 	exp, err := strconv.Atoi(num[idx+1:])
 	if err != nil {
 		return compactLen
 	}
+	// Preserve the exact float representation Control's Jason encoder sends to
+	// PostgreSQL 18 (`:erlang.float_to_binary(f, [:short])` always emits a
+	// decimal point like `1.0e-20`, and PG 18 `numeric_out` preserves
+	// fractional trailing zeroes: `1.0e-20` -> `0.000000000000000000010` = 23B).
+	// Parse as float64 when possible to catch `1e-20` -> `1.0e-20` scale growth,
+	// and take the max of the raw literal expansion and the Jason float expansion.
+	expanded := pgDecimalExpandedBytes(num[:idx], exp)
+	if f, err := strconv.ParseFloat(num, 64); err == nil {
+		if je := pgJasonFloatExpandedBytes(f); je > expanded {
+			expanded = je
+		}
+	}
+	if expanded > compactLen {
+		return expanded
+	}
+	return compactLen
+}
+
+// pgJasonFloatExpandedBytes computes the PostgreSQL 18 `jsonb::text` byte
+// length for a float64 after Control round-trips it through Jason
+// (`:erlang.float_to_binary(f, [:short])`, which always includes a fractional
+// digit such as `1.0e-20` and preserves fractional trailing zeroes in PG).
+func pgJasonFloatExpandedBytes(f float64) int {
+	jasonLike := strconv.FormatFloat(f, 'e', -1, 64)
+	jIdx := strings.IndexAny(jasonLike, "eE")
+	if jIdx < 0 {
+		return len(jasonLike)
+	}
+	jExp, err := strconv.Atoi(jasonLike[jIdx+1:])
+	if err != nil {
+		return len(jasonLike)
+	}
+	jMant := jasonLike[:jIdx]
+	if !strings.Contains(jMant, ".") {
+		jMant += ".0"
+	}
+	return pgDecimalExpandedBytes(jMant, jExp)
+}
+
+func pgDecimalExpandedBytes(mantissa string, exp int) int {
 	signBytes := 0
 	unsigned := mantissa
 	if strings.HasPrefix(unsigned, "-") {
@@ -276,24 +328,29 @@ func pgJSONBNumberBytes(num string) int {
 		unsigned = unsigned[1:]
 	}
 	intPart, fracPart, _ := strings.Cut(unsigned, ".")
-	digits := strings.TrimRight(intPart+fracPart, "0")
-	if digits == "" {
-		digits = "0"
+	fracScale := len(fracPart) - exp
+	if fracScale < 0 {
+		fracScale = 0
 	}
-	decimalPos := len(intPart) + exp
-	expanded := compactLen
-	switch {
-	case decimalPos >= len(digits):
-		expanded = signBytes + decimalPos
-	case decimalPos <= 0:
-		expanded = signBytes + 2 + (-decimalPos) + len(digits)
-	default:
-		expanded = signBytes + len(digits) + 1
+	// Significant integer digits before the decimal point:
+	allDigits := strings.TrimLeft(intPart+fracPart, "0")
+	if allDigits == "" {
+		if fracScale > 0 {
+			return signBytes + 2 + fracScale
+		}
+		return signBytes + 1
 	}
-	if expanded > compactLen {
-		return expanded
+	// Position of the decimal point relative to the start of `allDigits`.
+	leadingZeros := len(intPart+fracPart) - len(allDigits)
+	decimalPos := len(intPart) + exp - leadingZeros
+	if decimalPos <= 0 {
+		// `0.` + fracScale fractional digits (preserving trailing zeroes).
+		return signBytes + 2 + fracScale
 	}
-	return compactLen
+	if fracScale == 0 {
+		return signBytes + decimalPos
+	}
+	return signBytes + decimalPos + 1 + fracScale
 }
 
 func hashHex(value []byte) string {

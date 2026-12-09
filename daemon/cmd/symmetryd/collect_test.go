@@ -88,10 +88,11 @@ func validIngestAck(req collector.ArchiveIngestRequest) []byte {
 				maxInc = tr.IncarnationSeq
 			}
 			turns = append(turns, map[string]any{
-				"turn_id":         "00000000-0000-4000-8000-" + hexUint48(uint64(si+1)<<32|uint64(ti+1)),
-				"incarnation_seq": tr.IncarnationSeq,
-				"turn_seq":        tr.TurnSeq,
-				"replayed":        false,
+				"turn_id":                "00000000-0000-4000-8000-" + hexUint48(uint64(si+1)<<32|uint64(ti+1)),
+				"source_incarnation_seq": tr.IncarnationSeq,
+				"incarnation_seq":        tr.IncarnationSeq,
+				"turn_seq":               tr.TurnSeq,
+				"replayed":               false,
 			})
 		}
 		sessions = append(sessions, map[string]any{

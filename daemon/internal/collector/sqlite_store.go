@@ -17,15 +17,20 @@ import (
 // retry rather than treat this as a permanent source failure.
 var ErrDiskFull = errors.New("collector: sqlite database is full")
 
+// ErrCollectorLockHeld reports that another collector engine/process already
+// owns the exclusive OS advisory file lock for this collector database.
+var ErrCollectorLockHeld = errors.New("collector: database already locked by another collector process")
+
 // SQLiteCursorStore is the durable single-writer SQLite WAL cursor and outbox
 // store. All mutations for one source happen inside one transaction, so an
 // acknowledged cursor can never advance past an unsent batch and a staged batch
 // can never be half-written.
 type SQLiteCursorStore struct {
-	path    string
-	writeDB *sql.DB
-	readDB  *sql.DB
-	mu      sync.Mutex
+	path     string
+	writeDB  *sql.DB
+	readDB   *sql.DB
+	lockFile *os.File
+	mu       sync.Mutex
 }
 
 var _ CursorStore = (*SQLiteCursorStore)(nil)
@@ -39,11 +44,17 @@ func OpenSQLiteCursorStore(path string) (*SQLiteCursorStore, error) {
 		return nil, fmt.Errorf("collector: create sqlite directory: %w", err)
 	}
 
+	lockFile, err := acquireExclusiveFileLock(path + ".lock")
+	if err != nil {
+		return nil, err
+	}
+
 	dsn := "file:" + filepath.ToSlash(path) +
 		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)"
 
 	writeDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
+		_ = releaseExclusiveFileLock(lockFile)
 		return nil, err
 	}
 	writeDB.SetMaxOpenConns(1)
@@ -51,11 +62,12 @@ func OpenSQLiteCursorStore(path string) (*SQLiteCursorStore, error) {
 	readDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		_ = writeDB.Close()
+		_ = releaseExclusiveFileLock(lockFile)
 		return nil, err
 	}
 	readDB.SetMaxOpenConns(4)
 
-	store := &SQLiteCursorStore{path: path, writeDB: writeDB, readDB: readDB}
+	store := &SQLiteCursorStore{path: path, writeDB: writeDB, readDB: readDB, lockFile: lockFile}
 	if err := store.applySchema(context.Background()); err != nil {
 		_ = store.Close()
 		return nil, err
@@ -112,7 +124,9 @@ func (s *SQLiteCursorStore) Close() error {
 	_, cpErr := s.Checkpoint(ctx)
 	readErr := s.readDB.Close()
 	writeErr := s.writeDB.Close()
-	return errors.Join(cpErr, readErr, writeErr)
+	lockErr := releaseExclusiveFileLock(s.lockFile)
+	s.lockFile = nil
+	return errors.Join(cpErr, readErr, writeErr, lockErr)
 }
 
 func (s *SQLiteCursorStore) Load(ctx context.Context, sourceID string) (SourceCursor, bool, error) {

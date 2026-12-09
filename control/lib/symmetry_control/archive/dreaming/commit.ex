@@ -76,6 +76,14 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
 
       verify_inputs!(turns, sessions, turn_ids, gathered_set, claim.project_id)
 
+      # P1-5: Verify attempt itself was not revoked or marked `quarantine_pending_abort`.
+      attempt_row =
+        Repo.one(from a in DreamClaimAttempt, where: a.claim_attempt_id == ^attempt_id, lock: "FOR UPDATE")
+
+      if is_nil(attempt_row) or attempt_row.dispatch_state in ["revoked", "quarantine_pending_abort"] do
+        Repo.rollback(:quarantined_input)
+      end
+
       :telemetry.execute(
         [:symmetry_control, :archive, :dreaming, :locked],
         %{count: length(turns)},
@@ -85,7 +93,13 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
       turn_map = Map.new(turns, &{&1.id, &1})
       session_project_map = Map.new(sessions, &{&1.id, &1.project_id})
       notes = normalize_notes!(proposal, turn_map, session_project_map, claim.project_id)
-      committed = Enum.map(notes, &commit_note!(claim, attempt_id, &1))
+
+      # P1-12: Pre-lock ALL existing affected `memory_notes` in canonical
+      # ascending UUID order (matching Quarantine and Lifecycle) BEFORE
+      # committing individual proposal items, while preserving the caller's
+      # outward proposal order separately.
+      locked_notes_by_slug = prelock_existing_notes!(claim.project_id, notes)
+      committed = commit_notes_preserving_order!(claim, attempt_id, notes, locked_notes_by_slug)
 
       mark_gathered!(attempt_id)
       finish_attempt!(attempt_id, Keyword.get(opts, :actual_spend_microusd, 0))
@@ -223,14 +237,34 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
   defp normalize_citations!(_citations, _turn_map, _session_project_map, _project_id),
     do: Repo.rollback(:invalid_citation)
 
-  defp commit_note!(claim, attempt_id, note) do
-    existing =
-      Repo.one(
-        from n in MemoryNote,
-          where: n.project_id == ^claim.project_id and n.slug == ^note.slug,
-          lock: "FOR UPDATE"
-      )
+  defp prelock_existing_notes!(project_id, notes) do
+    slugs = notes |> Enum.map(& &1.slug) |> Enum.uniq()
 
+    if slugs == [] do
+      %{}
+    else
+      from(n in MemoryNote,
+        where: n.project_id == ^project_id and n.slug in ^slugs,
+        order_by: [asc: n.id],
+        lock: "FOR UPDATE"
+      )
+      |> Repo.all()
+      |> Map.new(&{&1.slug, &1})
+    end
+  end
+
+  defp commit_notes_preserving_order!(claim, attempt_id, notes, locked_by_slug) do
+    {committed_rev, _final_map} =
+      Enum.reduce(notes, {[], locked_by_slug}, fn note, {acc, slug_map} ->
+        existing = Map.get(slug_map, note.slug)
+        {entry, updated_note_row} = commit_note!(claim, attempt_id, note, existing)
+        {[entry | acc], Map.put(slug_map, note.slug, updated_note_row)}
+      end)
+
+    Enum.reverse(committed_rev)
+  end
+
+  defp commit_note!(claim, attempt_id, note, existing) do
     {note_row, conflict?} = upsert_note!(existing, claim.project_id, note)
 
     revision_number =
@@ -305,14 +339,25 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
           "active"
       end
 
-    %{
-      "note_id" => note_row.id,
-      "revision_id" => revision_id,
-      "revision" => revision_number,
-      "slug" => note.slug,
-      "state" => final_state,
-      "citations" => Enum.map(note.citations, & &1.turn_id)
+    updated_note_row = %{
+      note_row
+      | state: final_state,
+        current_revision_id:
+          if(not conflict? and note_row.state not in ["archived", "superseded"],
+            do: revision_id,
+            else: note_row.current_revision_id
+          ),
+        lock_version: note_row.lock_version + 1
     }
+
+    {%{
+       "note_id" => note_row.id,
+       "revision_id" => revision_id,
+       "revision" => revision_number,
+       "slug" => note.slug,
+       "state" => final_state,
+       "citations" => Enum.map(note.citations, & &1.turn_id)
+     }, updated_note_row}
   end
 
   defp upsert_note!(nil, project_id, note) do

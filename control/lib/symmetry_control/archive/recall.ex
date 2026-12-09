@@ -142,7 +142,8 @@ defmodule SymmetryControl.Archive.Recall do
     },
     %{
       "name" => "symmetry_scan",
-      "description" => "Bounded keyword or linear RE2-subset scan over a session's turns.",
+      "description" =>
+        "Bounded linear glob/anchored-alternation scan over a session's turns (supports literal substrings, | alternation, * or .* wildcards, ^/$ anchors, and backslash escapes).",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -398,24 +399,30 @@ defmodule SymmetryControl.Archive.Recall do
       {memories, turns, trimmed?} =
         fit_recall(mem_page.rows, turn_page.rows, budget)
 
-      mem_more? = mem_page.has_more or length(memories) < length(mem_page.rows)
-      turn_more? = turn_page.has_more or length(turns) < length(turn_page.rows)
-      truncated = trimmed? or mem_more? or turn_more?
+      if (mem_page.rows != [] or turn_page.rows != []) and memories == [] and turns == [] do
+        # Never stall pagination on `prior + 0` when matching rows exist but
+        # cannot fit even a minimal provenance entry within the budget.
+        error(:bad_request, "invalid_params", "response budget cannot fit even a minimal provenance entry")
+      else
+        mem_more? = mem_page.has_more or length(memories) < length(mem_page.rows)
+        turn_more? = turn_page.has_more or length(turns) < length(turn_page.rows)
+        truncated = trimmed? or mem_more? or turn_more?
 
-      next_cursor =
-        if truncated do
-          next_mem = mem_offset + length(memories)
-          next_turn = turn_offset + length(turns)
-          "m:#{next_mem},t:#{next_turn}"
-        end
+        next_cursor =
+          if truncated do
+            next_mem = mem_offset + length(memories)
+            next_turn = turn_offset + length(turns)
+            "m:#{next_mem},t:#{next_turn}"
+          end
 
-      {:ok,
-       %{
-         "memories" => memories,
-         "turns" => turns,
-         "truncated" => truncated,
-         "next_cursor" => next_cursor
-       }}
+        {:ok,
+         %{
+           "memories" => memories,
+           "turns" => turns,
+           "truncated" => truncated,
+           "next_cursor" => next_cursor
+         }}
+      end
     else
       {:error, :invalid_cursor} -> error(:bad_request, "invalid_params", "invalid cursor")
     end
@@ -448,16 +455,21 @@ defmodule SymmetryControl.Archive.Recall do
       {:ok, page} ->
         budget = max(max_bytes - envelope_reserve(scope) - 96, 128)
         {kept, trimmed?} = Bounds.fit(page.rows, budget, &shrink_row/2)
-        truncated = trimmed? or page.has_more
-        next_cursor = if truncated, do: Integer.to_string(page.offset + length(kept))
 
-        {:ok,
-         %{
-           "scope" => key,
-           key => kept,
-           "truncated" => truncated,
-           "next_cursor" => next_cursor
-         }}
+        if page.rows != [] and kept == [] do
+          error(:bad_request, "invalid_params", "response budget cannot fit even a minimal provenance entry")
+        else
+          truncated = trimmed? or page.has_more
+          next_cursor = if truncated, do: Integer.to_string(page.offset + length(kept))
+
+          {:ok,
+           %{
+             "scope" => key,
+             key => kept,
+             "truncated" => truncated,
+             "next_cursor" => next_cursor
+           }}
+        end
 
       {:error, :invalid_cursor} ->
         error(:bad_request, "invalid_params", "invalid cursor")
@@ -567,7 +579,10 @@ defmodule SymmetryControl.Archive.Recall do
     if encoded_size(stripped) <= budget do
       stripped
     else
-      # Preserve immutable coordinates even under the tightest budget.
+      # Preserve immutable coordinates AND documented `total_bytes` + `portal_path`
+      # even under the tightest budget. If this still exceeds `budget`, the
+      # controller returns bounded JSON-RPC `-32602` instead of stripping
+      # required provenance.
       %{
         "turn_id" => turn["turn_id"],
         "session_id" => turn["session_id"],
@@ -575,6 +590,8 @@ defmodule SymmetryControl.Archive.Recall do
         "turn_seq" => turn["turn_seq"],
         "role" => turn["role"],
         "content_text" => "",
+        "total_bytes" => turn["total_bytes"],
+        "portal_path" => turn["portal_path"],
         "truncated" => true
       }
     end
@@ -764,6 +781,9 @@ defmodule SymmetryControl.Archive.Recall do
     |> shrink_text_field("content_text", budget)
     |> shrink_text_field("snippet", budget)
     |> shrink_text_field("preview", budget)
+    |> shrink_text_field("summary_line", budget)
+    |> shrink_text_field("title", budget)
+    |> shrink_text_field("slug", budget)
     |> Map.put("truncated", true)
   end
 

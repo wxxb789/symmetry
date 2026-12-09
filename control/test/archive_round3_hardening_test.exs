@@ -446,14 +446,16 @@ defmodule SymmetryControl.ArchiveRound3HardeningTest do
     assert {:ok, %{"turns" => [tool_hit]}} =
              Recall.execute(ctx.recall_credential, "symmetry_search_turns", %{"query" => "custom_tool_finder"})
 
-    assert tool_hit["spans"] != []
+    assert tool_hit["spans"] == []
     assert tool_hit["match_field"] == "tool_name"
+    assert tool_hit["matched_in"] == "tool_name"
 
     assert {:ok, %{"turns" => [file_hit]}} =
              Recall.execute(ctx.recall_credential, "symmetry_search_turns", %{"query" => "unique_path_marker"})
 
-    assert file_hit["spans"] != []
+    assert file_hit["spans"] == []
     assert file_hit["match_field"] == "files_touched"
+    assert file_hit["matched_in"] == "files_touched"
   end
 
   test "P2-3: Wire accounts for PG jsonb::text decimal expansion of exponent-form floats", ctx do

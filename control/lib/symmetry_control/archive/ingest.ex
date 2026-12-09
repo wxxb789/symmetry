@@ -62,10 +62,7 @@ defmodule SymmetryControl.Archive.Ingest do
             stored_response
 
           :new ->
-            results =
-              Enum.map(sessions, fn session ->
-                ingest_session!(credential, team_id, origin_kind, session)
-              end)
+            results = ingest_sessions_in_lock_order!(credential, team_id, origin_kind, sessions)
 
             response = %{
               "schema_version" => "symmetry.v2.archive_ingest_response",
@@ -149,41 +146,106 @@ defmodule SymmetryControl.Archive.Ingest do
     )
   end
 
-  defp ingest_session!(credential, team_id, origin_kind, session) do
-    harness = session["harness_kind"]
-    native_id = session["native_session_id"]
-    repository_slug = session["repository_slug"]
+  # P2-6: Upsert and pre-lock ALL sessions in this batch in canonical ascending
+  # session UUID order (matching Quarantine's `turns -> sessions` ascending UUID
+  # lock order) and lock runs in ascending run UUID order BEFORE locking
+  # sessions so reversed multi-session `[B, A]` vs `[A, B]` batches NEVER
+  # deadlock with each other or with Quarantine. Outward response ordering still
+  # preserves the caller's exact wire session order.
+  defp ingest_sessions_in_lock_order!(credential, team_id, origin_kind, sessions) do
+    prepared =
+      sessions
+      |> Enum.with_index()
+      |> Enum.map(fn {session, idx} ->
+        repository_slug = session["repository_slug"]
 
-    project_ctx =
-      case Scope.resolve_project(team_id, nil, repository_slug) do
-        {:ok, ctx} -> ctx
-        {:error, _} -> Repo.rollback(:project_unresolved)
+        project_ctx =
+          case Scope.resolve_project(team_id, nil, repository_slug) do
+            {:ok, ctx} -> ctx
+            {:error, _} -> Repo.rollback(:project_unresolved)
+          end
+
+        %{
+          idx: idx,
+          session: session,
+          project_ctx: project_ctx,
+          started_at: parse_time!(session["started_at"]),
+          last_activity_at: parse_time!(session["last_activity_at"])
+        }
+      end)
+
+    # Lock runs FIRST in ascending run UUID order (`run -> session` global order).
+    run_infos_by_idx =
+      prepared
+      |> Enum.sort_by(fn entry -> entry.session["run_id"] || "" end)
+      |> Map.new(fn entry ->
+        {entry.idx, resolve_run!(credential.instance_id, entry.project_ctx.project_id, entry.session)}
+      end)
+
+    # Upsert sessions in canonical `(harness_kind, native_session_id)` order so
+    # concurrent multi-session batches targeting the same sessions never invert
+    # INSERT ... ON CONFLICT unique-index lock order.
+    upserted_by_idx =
+      prepared
+      |> Enum.sort_by(fn entry -> {entry.session["harness_kind"] || "", entry.session["native_session_id"] || ""} end)
+      |> Map.new(fn entry ->
+        run_info = Map.fetch!(run_infos_by_idx, entry.idx)
+        outcome = derive_outcome(entry.session, run_info)
+
+        row =
+          upsert_session!(%{
+            instance_id: credential.instance_id,
+            user_id: credential.user_id,
+            origin_kind: origin_kind,
+            project_id: entry.project_ctx.project_id,
+            repository_id: entry.project_ctx.repository_id,
+            harness_kind: entry.session["harness_kind"],
+            native_session_id: entry.session["native_session_id"],
+            origin: entry.session["origin"],
+            git_branch: entry.session["git_branch"],
+            head_oid: entry.session["head_oid"],
+            outcome: outcome,
+            started_at: entry.started_at,
+            last_activity_at: entry.last_activity_at
+          })
+
+        {entry.idx, %{session_id: row.id, run_info: run_info, outcome: outcome}}
+      end)
+
+    # Pre-lock ALL session rows in ascending session UUID order matching Quarantine!
+    session_ids =
+      upserted_by_idx
+      |> Map.values()
+      |> Enum.map(& &1.session_id)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    locked_by_id =
+      if session_ids == [] do
+        %{}
+      else
+        from(s in CollectedSession,
+          where: s.id in ^session_ids,
+          order_by: [asc: s.id],
+          lock: "FOR UPDATE"
+        )
+        |> Repo.all()
+        |> Map.new(&{&1.id, &1})
       end
 
-    started_at = parse_time!(session["started_at"])
-    last_activity_at = parse_time!(session["last_activity_at"])
-    run_info = resolve_run!(credential.instance_id, project_ctx.project_id, session)
-    outcome = derive_outcome(session, run_info)
+    # Process sessions in ascending session UUID order, then restore wire index order.
+    prepared
+    |> Enum.sort_by(fn entry -> Map.fetch!(upserted_by_idx, entry.idx).session_id end)
+    |> Enum.map(fn entry ->
+      meta = Map.fetch!(upserted_by_idx, entry.idx)
+      locked = Map.fetch!(locked_by_id, meta.session_id)
+      {entry.idx, ingest_locked_session!(locked, entry.project_ctx, meta.run_info, meta.outcome, entry.session)}
+    end)
+    |> Enum.sort_by(&elem(&1, 0))
+    |> Enum.map(&elem(&1, 1))
+  end
 
-    session_row =
-      upsert_session!(%{
-        instance_id: credential.instance_id,
-        user_id: credential.user_id,
-        origin_kind: origin_kind,
-        project_id: project_ctx.project_id,
-        repository_id: project_ctx.repository_id,
-        harness_kind: harness,
-        native_session_id: native_id,
-        origin: session["origin"],
-        git_branch: session["git_branch"],
-        head_oid: session["head_oid"],
-        outcome: outcome,
-        started_at: started_at,
-        last_activity_at: last_activity_at
-      })
-
-    locked = lock_session!(session_row.id)
-
+  defp ingest_locked_session!(locked, project_ctx, run_info, outcome, session) do
     if locked.project_id != project_ctx.project_id do
       Repo.rollback(:project_mismatch)
     end
@@ -215,9 +277,10 @@ defmodule SymmetryControl.Archive.Ingest do
       "native_session_id" => locked.native_session_id,
       "incarnation_seq" => effective_incarnation,
       "turns" =>
-        Enum.map(inserted, fn {row, _turn, replayed} ->
+        Enum.map(inserted, fn {row, turn, replayed} ->
           %{
             "turn_id" => row.id,
+            "source_incarnation_seq" => validate_pg_int!(turn["incarnation_seq"]),
             "incarnation_seq" => row.incarnation_seq,
             "turn_seq" => row.turn_seq,
             "replayed" => replayed
@@ -722,10 +785,6 @@ defmodule SymmetryControl.Archive.Ingest do
       attrs.last_activity_at
     ])
     |> then(fn %{rows: [[id]]} -> %{id: id} end)
-  end
-
-  defp lock_session!(id) do
-    Repo.one!(from s in CollectedSession, where: s.id == ^id, lock: "FOR UPDATE")
   end
 
   defp validate_pg_int!(value) when is_integer(value) and value >= 1 and value <= @max_pg_int, do: value

@@ -35,7 +35,13 @@ defmodule SymmetryControl.Archive.PostgresFts do
       SELECT t.id::text, t.session_id::text, t.incarnation_seq, t.turn_seq, t.role,
              t.occurred_at, t.files_touched, t.tool_name, t.content_text,
              s.harness_kind, s.project_id::text, s.user_id::text,
-             ts_rank_cd(t.search_tsv, q.tsq) AS rank
+             ts_rank_cd(t.search_tsv, q.tsq) AS rank,
+             ts_headline(
+               'english',
+               coalesce(t.content_text, ''),
+               q.tsq,
+               'StartSel=\u001E, StopSel=\u001F, MaxWords=40, MinWords=10, MaxFragments=1, HighlightAll=false'
+             ) AS content_headline
       FROM collected_turns t
       JOIN collected_sessions s ON s.id = t.session_id
       CROSS JOIN LATERAL (
@@ -681,6 +687,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
       "snippet" => snippet,
       "spans" => spans,
       "match_field" => match_field,
+      "matched_in" => match_field,
       "portal_path" =>
         "/portal/archive/#{row["session_id"]}?incarnation=#{row["incarnation_seq"]}#turn-#{row["turn_seq"]}"
     }

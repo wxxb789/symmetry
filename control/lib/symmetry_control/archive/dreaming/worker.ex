@@ -39,8 +39,14 @@ defmodule SymmetryControl.Archive.Dreaming.Worker do
           %{claim_id: claim.claim_id, claim_attempt_id: claim.attempt_id}
         )
 
-        case Dreaming.verify_dispatch_egress(claim.claim_id, claim.attempt_id, owner) do
+        case Dreaming.admit_dispatch_egress(claim.claim_id, claim.attempt_id, owner, claim.orient_revisions) do
           :ok ->
+            :telemetry.execute(
+              [:symmetry_control, :archive, :dreaming, :after_admission],
+              %{count: 1},
+              %{claim_id: claim.claim_id, claim_attempt_id: claim.attempt_id}
+            )
+
             dispatch_model(claim, owner, validated_prompt)
 
           {:error, reason} ->
@@ -98,12 +104,21 @@ defmodule SymmetryControl.Archive.Dreaming.Worker do
         estimate_usage_microusd(proposal["usage"])
       end
 
+    reported_charge =
+      if is_integer(proposal["actual_spend_microusd"]) and proposal["actual_spend_microusd"] > 0 do
+        proposal["actual_spend_microusd"]
+      end
+
     cond do
+      is_integer(verified_usage_spend) and verified_usage_spend > 0 and is_integer(reported_charge) ->
+        # NEVER settle a lower token estimate when a higher provider charge was reported.
+        max(reported_charge, verified_usage_spend)
+
       is_integer(verified_usage_spend) and verified_usage_spend > 0 ->
         verified_usage_spend
 
-      is_integer(proposal["actual_spend_microusd"]) and proposal["actual_spend_microusd"] > 0 ->
-        max(proposal["actual_spend_microusd"], reserved_budget)
+      is_integer(reported_charge) ->
+        max(reported_charge, reserved_budget)
 
       is_map(proposal["usage"]) ->
         case estimate_usage_microusd(proposal["usage"]) do

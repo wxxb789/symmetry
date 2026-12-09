@@ -25,9 +25,10 @@
             "items": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["turn_id", "incarnation_seq", "turn_seq", "replayed"],
+              "required": ["turn_id", "source_incarnation_seq", "incarnation_seq", "turn_seq", "replayed"],
               "properties": {
                 "turn_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+                "source_incarnation_seq": {"type": "integer", "minimum": 1, "maximum": 2147483647},
                 "incarnation_seq": {"type": "integer", "minimum": 1},
                 "turn_seq": {"type": "integer", "minimum": 1},
                 "replayed": {"type": "boolean"}

@@ -11,6 +11,7 @@
       "turns": [
         {
           "turn_id": "0193ad32-1234-7abc-8def-0123456789ab",
+          "source_incarnation_seq": 1,
           "incarnation_seq": 1,
           "turn_seq": 1,
           "replayed": false

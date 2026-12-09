@@ -310,26 +310,36 @@ func (a *EnrolledAuthority) authorizeFromProbe(
 	if err != nil {
 		return Authorization{}, false, true, err
 	}
-	for _, managed := range managedList {
+	if len(managedList) > 0 {
 		if !probe.physicalIdentity().Complete() {
 			return Authorization{}, false, true, nil
 		}
-		if !matchesManagedProbe(managed, probe) {
-			return Authorization{}, false, false, nil
+		// Iterate ALL durable launch candidates and select the candidate whose
+		// live physical worktree identity matches the probed source. A stale
+		// historical launch on a removed checkout MUST NOT shadow a later valid
+		// matching candidate.
+		for _, managed := range managedList {
+			if !matchesManagedProbe(managed, probe) {
+				continue
+			}
+			repo, ok := a.resolveManagedRepo(managed, probe)
+			if !ok {
+				continue
+			}
+			fp := managedAuthFingerprint(repo, managed)
+			return Authorization{
+				Origin:           OriginSymmetryRun,
+				RepositorySlug:   repo.Slug,
+				RunID:            managed.RunID,
+				WorktreeRoot:     probe.toplevel,
+				AuthFingerprint:  fp,
+				EnrollmentDigest: repoEnrollmentDigest(repo),
+			}, true, false, nil
 		}
-		repo, ok := a.resolveManagedRepo(managed, probe)
-		if !ok {
-			return Authorization{}, false, false, nil
-		}
-		fp := managedAuthFingerprint(repo, managed)
-		return Authorization{
-			Origin:           OriginSymmetryRun,
-			RepositorySlug:   repo.Slug,
-			RunID:            managed.RunID,
-			WorktreeRoot:     probe.toplevel,
-			AuthFingerprint:  fp,
-			EnrollmentDigest: repoEnrollmentDigest(repo),
-		}, true, false, nil
+		// Durable managed launch bindings exist for this (harness, session)
+		// but none match the live source's physical identity/repository: deny
+		// without falling through to ad-hoc admission.
+		return Authorization{}, false, false, nil
 	}
 	for _, repo := range a.repos {
 		if repo.OriginURL != probe.originRemote {

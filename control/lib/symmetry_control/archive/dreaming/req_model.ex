@@ -42,14 +42,14 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
 
       encoded_body = Jason.encode!(wire_payload)
       worst_case_cost = Dreaming.worst_case_attempt_microusd(byte_size(encoded_body), max_output_tokens)
-      effective_cost_ceiling = max(max_cost_microusd, worst_case_cost)
 
       cond do
         byte_size(encoded_body) > max_input_bytes ->
           # Rejected before sending any bytes to the provider: zero provider spend.
           {:error, {:spend, 0, :input_budget_exceeded}}
 
-        worst_case_cost > effective_cost_ceiling ->
+        worst_case_cost > max_cost_microusd ->
+          # NEVER silently raise the cost ceiling above the durable reservation.
           {:error, {:spend, 0, :cost_limit_exceeded}}
 
         true ->
@@ -97,7 +97,7 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
             {:ok, resp} ->
               cond do
                 Req.Response.get_private(resp, :response_too_large, false) ->
-                  {:error, {:spend, effective_cost_ceiling, :response_too_large}}
+                  {:error, {:spend, max_cost_microusd, :response_too_large}}
 
                 resp.status in 200..299 ->
                   raw_body =
@@ -110,7 +110,7 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
                     raw_body,
                     max_response_bytes,
                     max_output_tokens,
-                    effective_cost_ceiling,
+                    max_cost_microusd,
                     worst_case_cost
                   )
 

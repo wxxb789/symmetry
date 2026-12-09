@@ -272,22 +272,30 @@ defmodule SymmetryControl.Archive.Wire do
             [i] -> {i, ""}
           end
 
-        digits = String.trim_trailing(int_part <> frac_part, "0")
-        digits = if digits == "", do: "0", else: digits
-        decimal_pos = byte_size(int_part) + exp
+        # PostgreSQL 18 `jsonb::text` preserves fractional trailing zeroes from
+        # Jason's float encoding (e.g. `1.0e-20` -> `0.000000000000000000010` =
+        # 23 bytes, NOT 22). Compute exact fractional scale `max(len(frac) - exp, 0)`
+        # without stripping trailing fractional zeroes.
+        frac_scale = max(byte_size(frac_part) - exp, 0)
+        combined = int_part <> frac_part
+        all_digits = String.trim_leading(combined, "0")
 
-        cond do
-          # Very large positive exponent: integer digits + trailing zeros
-          decimal_pos >= byte_size(digits) ->
-            sign_bytes + decimal_pos
+        if all_digits == "" do
+          if frac_scale > 0, do: sign_bytes + 2 + frac_scale, else: sign_bytes + 1
+        else
+          leading_zeros = byte_size(combined) - byte_size(all_digits)
+          decimal_pos = byte_size(int_part) + exp - leading_zeros
 
-          # Small negative exponent: `0.` + leading zeros + significant digits
-          decimal_pos <= 0 ->
-            sign_bytes + 2 + -decimal_pos + byte_size(digits)
+          cond do
+            decimal_pos <= 0 ->
+              sign_bytes + 2 + frac_scale
 
-          # Decimal point within significant digits
-          true ->
-            sign_bytes + byte_size(digits) + 1
+            frac_scale == 0 ->
+              sign_bytes + decimal_pos
+
+            true ->
+              sign_bytes + decimal_pos + 1 + frac_scale
+          end
         end
 
       [_plain] ->

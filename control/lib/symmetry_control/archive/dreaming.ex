@@ -35,8 +35,9 @@ defmodule SymmetryControl.Archive.Dreaming do
   # (defaults: $15 / 1M input tokens, $75 / 1M output tokens; 1 byte <= 1 token worst-case).
   @default_worst_case_input_microusd_per_token 15
   @default_worst_case_output_microusd_per_token 75
-  # Conservative bytes-per-token divisor for worst-case prompt token upper bound (default 3 bytes/tok).
-  @default_worst_case_bytes_per_token 3
+  # Conservative bytes-per-token divisor for worst-case prompt token upper bound
+  # (default 1 byte/token so worst-case prompt token count never underestimates).
+  @default_worst_case_bytes_per_token 1
 
   @type claim :: %{
           claim_id: binary(),
@@ -92,17 +93,21 @@ defmodule SymmetryControl.Archive.Dreaming do
 
       attempt_id = UUID.generate()
 
-      prompt =
-        maybe_put_model_name(%{
-          "project_id" => project_id,
-          "max_output_tokens" => max_output_tokens(),
-          "max_tokens" => max_output_tokens(),
-          "max_cost_microusd" => attempt_budget(),
-          "orient" => orient_payload,
-          "turns" => prompt_turns,
-          "transitive_turn_ids" => Enum.map(transitive, & &1.turn_id)
-        })
+      base_prompt =
+        build_final_request_payload(
+          project_id,
+          orient_payload,
+          prompt_turns,
+          Enum.map(transitive, & &1.turn_id),
+          attempt_budget()
+        )
 
+      # Compute reservation from the EXACT final wire JSON request payload.
+      # Account for the final `max_cost_microusd` integer width in one pass.
+      prelim_bytes = base_prompt |> Jason.encode!() |> byte_size()
+      prelim_ceiling = worst_case_attempt_microusd(prelim_bytes, max_output_tokens())
+      prelim_reserved = max(attempt_budget(), prelim_ceiling)
+      prompt = Map.put(base_prompt, "max_cost_microusd", prelim_reserved)
       encoded_prompt_bytes = prompt |> Jason.encode!() |> byte_size()
 
       if encoded_prompt_bytes > limit do
@@ -118,6 +123,11 @@ defmodule SymmetryControl.Archive.Dreaming do
       end
 
       prompt = Map.put(prompt, "max_cost_microusd", reserved_budget)
+      final_encoded_bytes = prompt |> Jason.encode!() |> byte_size()
+
+      if final_encoded_bytes > limit do
+        Repo.rollback(:input_budget_exceeded)
+      end
 
       Repo.insert_all(DreamClaimAttempt, [
         %{
@@ -307,10 +317,23 @@ defmodule SymmetryControl.Archive.Dreaming do
                   |> Map.put("orient", fresh_orient)
                   |> Map.put("turns", fresh_prompt_turns)
                   |> Map.put("max_tokens", max_output_tokens())
+                  |> Map.put("max_output_tokens", max_output_tokens())
+                  |> Map.put("max_completion_tokens", max_output_tokens())
+                  |> Map.put("max_cost_microusd", attempt_row.reserved_budget_microusd)
                   |> maybe_put_model_name()
 
-                if byte_size(Jason.encode!(fresh_prompt)) > max_input_bytes() do
-                  Repo.rollback(:input_budget_exceeded)
+                fresh_bytes = byte_size(Jason.encode!(fresh_prompt))
+                fresh_cost = worst_case_attempt_microusd(fresh_bytes, max_output_tokens())
+
+                cond do
+                  fresh_bytes > max_input_bytes() ->
+                    Repo.rollback(:input_budget_exceeded)
+
+                  fresh_cost > attempt_row.reserved_budget_microusd ->
+                    Repo.rollback(:cost_limit_exceeded)
+
+                  true ->
+                    :ok
                 end
 
                 Repo.update_all(
@@ -333,19 +356,25 @@ defmodule SymmetryControl.Archive.Dreaming do
   end
 
   @doc """
-  Final linearized egress verification executed at model-adapter entry right
-  before opening the network call. Confirms under row lock that the attempt is
-  still in `dispatch_state = "dispatching"` (not revoked by a concurrent
-  Quarantine) and that zero frozen input turns/sessions are quarantined.
-  Never holds DB locks across network I/O.
+  Atomic point-of-no-return admission transition executed immediately before
+  invoking the model adapter. Under ordered `FOR SHARE` locks on frozen turns,
+  sessions, and Orient revisions plus `FOR UPDATE` on the attempt row, this
+  atomically transitions `dispatching -> in_flight` (recording `admitted_at`)
+  ONLY if zero frozen inputs or Orient revisions are quarantined and the attempt
+  was not revoked.
+
+  - Any Quarantine committing BEFORE this transaction transitions the attempt to
+    `revoked`, so `admit_dispatch_egress/4` rejects with `{:error, :quarantined_input}`
+    and the worker NEVER invokes `propose`/`Req.post`.
+  - Any Quarantine committing AFTER this transaction observes `in_flight` and
+    marks the attempt `quarantine_pending_abort` (never misrepresenting an
+    already-admitted egress call as revoked pre-egress), ensuring `Commit`
+    unconditionally rejects its output.
   """
-  @spec verify_dispatch_egress(binary(), binary(), String.t()) :: :ok | {:error, atom()}
-  def verify_dispatch_egress(claim_id, attempt_id, owner) do
+  @spec admit_dispatch_egress(binary(), binary(), String.t(), [map()]) :: :ok | {:error, atom()}
+  def admit_dispatch_egress(claim_id, attempt_id, owner, orient_payload \\ []) do
     result =
       Repo.transaction(fn ->
-        attempt_row =
-          Repo.one(from a in DreamClaimAttempt, where: a.claim_attempt_id == ^attempt_id, lock: "FOR SHARE")
-
         claim_row = Repo.get(DreamBatchClaim, claim_id)
 
         cond do
@@ -353,33 +382,89 @@ defmodule SymmetryControl.Archive.Dreaming do
               claim_row.claim_attempt_id != attempt_id ->
             Repo.rollback(:stale_claim)
 
-          is_nil(attempt_row) or attempt_row.dispatch_state == "revoked" ->
-            Repo.rollback(:quarantined_input)
-
-          attempt_row.dispatch_state != "dispatching" ->
-            Repo.rollback(:stale_claim)
-
           DateTime.after?(now(), claim_row.lease_expires_at) ->
             Repo.rollback(:stale_claim)
 
           true ->
-            %{rows: [[quarantined_count]]} =
-              Repo.query!(
-                """
-                SELECT count(*)
-                FROM dream_attempt_inputs i
-                JOIN collected_turns t ON t.id = i.turn_id
-                JOIN collected_sessions s ON s.id = i.session_id
-                WHERE i.claim_attempt_id = $1::uuid
-                  AND (t.is_quarantined OR s.is_quarantined OR s.origin_kind != 'human')
-                """,
-                [UUID.dump(attempt_id)]
+            inputs =
+              Repo.all(
+                from i in DreamAttemptInput,
+                  where: i.claim_attempt_id == ^attempt_id,
+                  select: %{turn_id: i.turn_id, session_id: i.session_id}
               )
 
-            if quarantined_count > 0 do
-              Repo.rollback(:quarantined_input)
-            else
-              :ok
+            if inputs == [] do
+              Repo.rollback(:no_inputs)
+            end
+
+            turn_ids = Enum.map(inputs, & &1.turn_id)
+            session_ids = inputs |> Enum.map(& &1.session_id) |> Enum.uniq()
+            orient_ids = orient_payload |> Enum.map(& &1["revision_id"]) |> Enum.reject(&is_nil/1)
+
+            # Match the exact global lock order (`turns -> sessions -> orient_revisions -> attempts`)
+            # used by `prepare_dispatch` and `Quarantine`.
+            turns =
+              Repo.all(
+                from t in CollectedTurn,
+                  where: t.id in ^turn_ids,
+                  order_by: [asc: t.id],
+                  lock: "FOR SHARE"
+              )
+
+            sessions =
+              Repo.all(
+                from s in CollectedSession,
+                  where: s.id in ^session_ids,
+                  order_by: [asc: s.id],
+                  lock: "FOR SHARE"
+              )
+
+            orient_revisions =
+              if orient_ids == [] do
+                []
+              else
+                Repo.all(
+                  from r in MemoryRevision,
+                    where: r.id in ^orient_ids,
+                    order_by: [asc: r.id],
+                    lock: "FOR SHARE"
+                )
+              end
+
+            attempt_row =
+              Repo.one(from a in DreamClaimAttempt, where: a.claim_attempt_id == ^attempt_id, lock: "FOR UPDATE")
+
+            cond do
+              is_nil(attempt_row) or attempt_row.dispatch_state in ["revoked", "quarantine_pending_abort"] ->
+                Repo.rollback(:quarantined_input)
+
+              attempt_row.dispatch_state != "dispatching" ->
+                Repo.rollback(:stale_claim)
+
+              length(turns) != length(turn_ids) ->
+                Repo.rollback(:missing_input)
+
+              Enum.any?(turns, & &1.is_quarantined) ->
+                Repo.rollback(:quarantined_input)
+
+              Enum.any?(sessions, &(&1.is_quarantined or &1.origin_kind != "human")) ->
+                Repo.rollback(:quarantined_input)
+
+              length(orient_revisions) != length(orient_ids) ->
+                Repo.rollback(:quarantined_input)
+
+              Enum.any?(orient_revisions, &(&1.is_quarantined or &1.disposition == "rejected")) ->
+                Repo.rollback(:quarantined_input)
+
+              true ->
+                Repo.update_all(
+                  from(a in DreamClaimAttempt,
+                    where: a.claim_attempt_id == ^attempt_id and a.dispatch_state == "dispatching"
+                  ),
+                  set: [dispatch_state: "in_flight", admitted_at: now()]
+                )
+
+                :ok
             end
         end
       end)
@@ -390,6 +475,10 @@ defmodule SymmetryControl.Archive.Dreaming do
       {:error, _other} -> {:error, :dispatch_check_failed}
     end
   end
+
+  @doc "Backwards-compatible alias for `admit_dispatch_egress/4`."
+  @spec verify_dispatch_egress(binary(), binary(), String.t()) :: :ok | {:error, atom()}
+  def verify_dispatch_egress(claim_id, attempt_id, owner), do: admit_dispatch_egress(claim_id, attempt_id, owner, [])
 
   @doc """
   Deterministic worst-case provider spend ceiling in microUSD for a prompt of
@@ -550,8 +639,10 @@ defmodule SymmetryControl.Archive.Dreaming do
   end
 
   # Account for ALL outstanding/in-flight reservations (even attempts started before
-  # UTC midnight rollover) PLUS all settled attempts started today, so midnight
-  # rollover can never bypass the daily project spend cap.
+  # UTC midnight rollover) PLUS all settled attempts whose `started_at`,
+  # `dispatched_at`, `admitted_at`, OR `finished_at` (settlement time) falls in
+  # the current UTC day, so yesterday's attempt dispatched/settled after UTC
+  # midnight NEVER vanishes from today's daily budget.
   defp daily_remaining(project_id) do
     %{rows: [[spent]]} =
       Repo.query!(
@@ -565,7 +656,13 @@ defmodule SymmetryControl.Archive.Dreaming do
         FROM dream_claim_attempts a
         JOIN dream_batch_claims c ON c.id = a.dream_batch_id
         WHERE c.project_id = $1::uuid
-          AND (a.finished_at IS NULL OR a.started_at >= $2)
+          AND (
+            a.finished_at IS NULL
+            OR a.started_at >= $2
+            OR a.dispatched_at >= $2
+            OR a.admitted_at >= $2
+            OR a.finished_at >= $2
+          )
         """,
         [UUID.dump(project_id), day_start()]
       )
@@ -604,16 +701,8 @@ defmodule SymmetryControl.Archive.Dreaming do
     orient_cap = div(max_bytes, 2)
 
     envelope_overhead =
-      %{
-        "project_id" => project_id,
-        "max_output_tokens" => max_output_tokens(),
-        "max_tokens" => max_output_tokens(),
-        "max_cost_microusd" => attempt_budget(),
-        "orient" => [],
-        "turns" => [],
-        "transitive_turn_ids" => []
-      }
-      |> maybe_put_model_name()
+      project_id
+      |> build_final_request_payload([], [], [], attempt_budget())
       |> Jason.encode!()
       |> byte_size()
 
@@ -771,6 +860,21 @@ defmodule SymmetryControl.Archive.Dreaming do
       name when is_binary(name) and name != "" -> Map.put(prompt, "model", name)
       _ -> prompt
     end
+  end
+
+  defp build_final_request_payload(project_id, orient_payload, prompt_turns, transitive_ids, max_cost) do
+    max_out = max_output_tokens()
+
+    maybe_put_model_name(%{
+      "project_id" => project_id,
+      "max_output_tokens" => max_out,
+      "max_tokens" => max_out,
+      "max_completion_tokens" => max_out,
+      "max_cost_microusd" => max_cost,
+      "orient" => orient_payload,
+      "turns" => prompt_turns,
+      "transitive_turn_ids" => transitive_ids
+    })
   end
 
   defp day_start do

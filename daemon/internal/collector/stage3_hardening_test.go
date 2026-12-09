@@ -85,10 +85,11 @@ func TestEngineDoesNotSettleOutboxOnInvalid2xxAck(t *testing.T) {
 					"native_session_id": "sess-ack",
 					"incarnation_seq":   1,
 					"turns": []map[string]any{{
-						"turn_id":         "bbbbbbbb-bbbb-4bbb-8bbb-000000000001",
-						"incarnation_seq": 1,
-						"turn_seq":        99,
-						"replayed":        false,
+						"turn_id":                "bbbbbbbb-bbbb-4bbb-8bbb-000000000001",
+						"source_incarnation_seq": 1,
+						"incarnation_seq":        1,
+						"turn_seq":               99,
+						"replayed":               false,
 					}},
 				}},
 			})
