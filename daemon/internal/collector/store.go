@@ -16,13 +16,18 @@ import (
 // discovered metadata (raw CWD paths, git branch, harness version, title,
 // switch markers, unvalidated log IDs) so unscrubbed text can never enter the
 // durable outbox. AuthFingerprint is an opaque SHA-256 token binding replay
-// to the exact verified enrollment and physical root identity.
+// to the exact verified enrollment and physical root identity. EnrollmentDigest
+// is an opaque SHA-256 token of the enrolled repository's (slug, origin URL,
+// optional root identity) so a cold authority can immediately distinguish a
+// re-enrolled/re-slugged repository (confirmed revocation) from missing live
+// checkout proof (retain stage for rediscovery).
 type OutboxAuthRef struct {
-	Kind            string  `json:"kind,omitempty"`
-	NativeSessionID string  `json:"native_session_id,omitempty"`
-	OwnerSessionID  string  `json:"owner_session_id,omitempty"`
-	AuthFingerprint string  `json:"auth_fingerprint,omitempty"`
-	Binding         Binding `json:"binding"`
+	Kind             string  `json:"kind,omitempty"`
+	NativeSessionID  string  `json:"native_session_id,omitempty"`
+	OwnerSessionID   string  `json:"owner_session_id,omitempty"`
+	AuthFingerprint  string  `json:"auth_fingerprint,omitempty"`
+	EnrollmentDigest string  `json:"enrollment_digest,omitempty"`
+	Binding          Binding `json:"binding"`
 }
 
 // BatchWatermark records the exact source-consumption checkpoint committed by

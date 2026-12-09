@@ -161,7 +161,7 @@ func (e *Engine) drainPendingOutbox(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		allowed, authErr := e.reauthorizeStage(ctx, stage)
+		verdict, authErr := e.reauthorizeStage(ctx, stage)
 		if authErr != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -169,7 +169,13 @@ func (e *Engine) drainPendingOutbox(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("reauthorize outbox %s: %w", stage.SourceID, authErr))
 			continue
 		}
-		if !allowed {
+		switch verdict {
+		case OutboxAuthProofMissing:
+			// Do NOT upload while live proof is missing, and do NOT delete the
+			// replayable stage: wait for trusted rediscovery to re-bind or
+			// disprove the checkout.
+			continue
+		case OutboxAuthRevoked:
 			reconcile := reconciledAckedCursor(stage)
 			if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, reconcile); derr != nil {
 				errs = append(errs, fmt.Errorf("discard revoked outbox %s: %w", stage.SourceID, derr))
@@ -186,12 +192,22 @@ func (e *Engine) drainPendingOutbox(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-func (e *Engine) reauthorizeStage(ctx context.Context, stage OutboxStage) (bool, error) {
+func (e *Engine) reauthorizeStage(ctx context.Context, stage OutboxStage) (OutboxAuthVerdict, error) {
 	if stage.Auth.Binding.Origin == "" && stage.Auth.AuthFingerprint == "" {
-		return true, nil
+		return OutboxAuthAllowed, nil
+	}
+	if verdictAuth, ok := e.authority.(OutboxVerdictAuthority); ok {
+		return verdictAuth.VerifyOutbox(ctx, stage.Auth)
 	}
 	if durable, ok := e.authority.(OutboxAuthority); ok {
-		return durable.AuthorizeOutbox(ctx, stage.Auth)
+		allowed, err := durable.AuthorizeOutbox(ctx, stage.Auth)
+		if err != nil {
+			return OutboxAuthRevoked, err
+		}
+		if allowed {
+			return OutboxAuthAllowed, nil
+		}
+		return OutboxAuthRevoked, nil
 	}
 	auth, ok, err := e.authority.Authorize(ctx, SourceRef{
 		Kind:            stage.Auth.Kind,
@@ -201,15 +217,28 @@ func (e *Engine) reauthorizeStage(ctx context.Context, stage OutboxStage) (bool,
 		Binding:         stage.Auth.Binding,
 	})
 	if err != nil {
-		return false, err
+		return OutboxAuthRevoked, err
 	}
 	if !ok || !bindingMatches(stage.Auth.Binding, auth.binding()) {
-		return false, nil
+		return OutboxAuthRevoked, nil
 	}
 	if stage.Auth.AuthFingerprint != "" && auth.AuthFingerprint != stage.Auth.AuthFingerprint {
-		return false, nil
+		return OutboxAuthRevoked, nil
 	}
-	return true, nil
+	return OutboxAuthAllowed, nil
+}
+
+func stageMatchesAuthorization(stage OutboxStage, auth Authorization) bool {
+	if stage.Auth.Binding.Origin == "" && stage.Auth.AuthFingerprint == "" {
+		return true
+	}
+	if !bindingMatches(stage.Auth.Binding, auth.binding()) {
+		return false
+	}
+	if stage.Auth.AuthFingerprint != "" && auth.AuthFingerprint != stage.Auth.AuthFingerprint {
+		return false
+	}
+	return true
 }
 
 // reconciledAckedCursor constructs the exact cursor advancement reflecting
@@ -274,29 +303,47 @@ func bindingMatches(staged, current Binding) bool {
 }
 
 func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRef) error {
+	authorization, ok, err := e.authority.Authorize(ctx, ref)
+	if err != nil {
+		return fmt.Errorf("authorize: %w", err)
+	}
+
 	// Check for an already-pending outbox stage before accepting new source work.
-	// Note: drainPendingOutbox ran at Sync start; if a stage still exists here
-	// (e.g. concurrent admission), replay it with the same reauthorization guard.
-	if stage, ok, err := e.cursors.LoadOutbox(ctx, ref.SourceID); err != nil {
+	// Running Authorize(ref) first lets trusted rediscovery re-establish an
+	// unpinned ad-hoc checkout binding (after cold restart) or definitively
+	// disprove a replaced/changed checkout.
+	if stage, pending, err := e.cursors.LoadOutbox(ctx, ref.SourceID); err != nil {
 		return fmt.Errorf("load outbox: %w", err)
-	} else if ok {
-		allowed, authErr := e.reauthorizeStage(ctx, stage)
+	} else if pending {
+		verdict, authErr := e.reauthorizeStage(ctx, stage)
 		if authErr != nil {
 			return fmt.Errorf("reauthorize outbox: %w", authErr)
 		}
-		if !allowed {
+		switch verdict {
+		case OutboxAuthAllowed:
+			if err := e.drainOutbox(ctx, stage); err != nil {
+				return err
+			}
+		case OutboxAuthProofMissing:
+			// Discovery saw this exact source again, yet live authorization
+			// did NOT reproduce the staged binding/fingerprint: the checkout
+			// was replaced, altered, or unenrolled -> confirmed revocation.
+			if ok && stageMatchesAuthorization(stage, authorization) {
+				if err := e.drainOutbox(ctx, stage); err != nil {
+					return err
+				}
+			} else {
+				reconcile := reconciledAckedCursor(stage)
+				if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, reconcile); derr != nil {
+					return fmt.Errorf("discard revoked outbox: %w", derr)
+				}
+			}
+		default:
 			reconcile := reconciledAckedCursor(stage)
 			if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, reconcile); derr != nil {
 				return fmt.Errorf("discard revoked outbox: %w", derr)
 			}
-		} else if err := e.drainOutbox(ctx, stage); err != nil {
-			return err
 		}
-	}
-
-	authorization, ok, err := e.authority.Authorize(ctx, ref)
-	if err != nil {
-		return fmt.Errorf("authorize: %w", err)
 	}
 	if !ok {
 		return nil
@@ -363,7 +410,10 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 			if err != nil {
 				return fmt.Errorf("encode: %w", err)
 			}
-			watermarks := computeBatchWatermarks(cursor, next, turns, marks, batches)
+			watermarks, err := computeBatchWatermarks(cursor, next, turns, marks, batches, delta.PrunedRowKeys)
+			if err != nil {
+				return fmt.Errorf("watermark: %w", err)
+			}
 			if err := e.stageAndUpload(ctx, ref, authorization, cursor, next, batches, watermarks); err != nil {
 				return err
 			}
@@ -397,11 +447,12 @@ func (e *Engine) stageAndUpload(
 	watermarks []BatchWatermark,
 ) error {
 	authRef := OutboxAuthRef{
-		Kind:            ref.Kind,
-		NativeSessionID: normalizeNativeID(e.scrubber, ref.NativeSessionID),
-		OwnerSessionID:  normalizeNativeID(e.scrubber, ref.OwnerSessionID),
-		AuthFingerprint: authorization.AuthFingerprint,
-		Binding:         ref.Binding,
+		Kind:             ref.Kind,
+		NativeSessionID:  normalizeNativeID(e.scrubber, ref.NativeSessionID),
+		OwnerSessionID:   normalizeNativeID(e.scrubber, ref.OwnerSessionID),
+		AuthFingerprint:  authorization.AuthFingerprint,
+		EnrollmentDigest: authorization.EnrollmentDigest,
+		Binding:          ref.Binding,
 	}
 	stage := OutboxStage{
 		SourceID:        next.SourceID,
@@ -432,9 +483,10 @@ func computeBatchWatermarks(
 	turns []CollectedTurn,
 	marks []turnSourceMark,
 	batches []EncodedBatch,
-) []BatchWatermark {
+	prunedRowKeys []string,
+) ([]BatchWatermark, error) {
 	if len(batches) == 0 {
-		return nil
+		return nil, nil
 	}
 	watermarks := make([]BatchWatermark, len(batches))
 	isSnapshot := next.RowDigests != nil && (len(next.RowDigests) > 0 || len(previous.RowDigests) > 0)
@@ -443,6 +495,14 @@ func computeBatchWatermarks(
 		runningRows = maps.Clone(previous.RowDigests)
 		if runningRows == nil {
 			runningRows = make(map[string]RowDigest)
+		}
+		// On a verified final snapshot page, vanished rows have already been
+		// proved absent across the entire complete file; remove them from the
+		// partial watermark base so replacing rows at the 65,536 ceiling across
+		// multiple upload batches stays strictly <= maxSnapshotRowBudget in
+		// every durable and reconcilable checkpoint.
+		for _, prunedKey := range prunedRowKeys {
+			delete(runningRows, prunedKey)
 		}
 	}
 	// Build seq -> mark lookup for turns in this delta.
@@ -543,11 +603,14 @@ func computeBatchWatermarks(
 			}
 		}
 		if isSnapshot {
+			if len(runningRows) > maxSnapshotRowBudget {
+				return nil, fmt.Errorf("%w: partial upload watermark exceeds %d rows", ErrSnapshotBudgetExceeded, maxSnapshotRowBudget)
+			}
 			wm.RowDigests = maps.Clone(runningRows)
 		}
 		watermarks[bi] = wm
 	}
-	return watermarks
+	return watermarks, nil
 }
 
 func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {

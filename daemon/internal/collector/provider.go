@@ -90,6 +90,7 @@ type ParseDelta struct {
 	FileID         string
 	More           bool
 	RowDigests     map[string]RowDigest
+	PrunedRowKeys  []string
 	Continuation   json.RawMessage
 	FallbackTime   time.Time
 	Malformed      *MalformedRecord
@@ -128,6 +129,7 @@ func DeltaFromSnapshot(scan SnapshotResult, drafts []TurnDraft) ParseDelta {
 		FileID:         scan.FileID,
 		More:           scan.More,
 		RowDigests:     scan.RowDigests,
+		PrunedRowKeys:  scan.PrunedRowKeys,
 		Malformed:      scan.Malformed,
 	}
 }

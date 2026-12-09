@@ -108,17 +108,26 @@ type messageCounter struct {
 }
 
 type messageLedger struct {
-	Values       map[string]messageCounter `json:"v,omitempty"`
-	Order        []string                  `json:"o,omitempty"`
-	PendingQueue []pendingFallbackEvent    `json:"pf,omitempty"`
+	Values            map[string]messageCounter `json:"v,omitempty"`
+	Order             []string                  `json:"o,omitempty"`
+	PendingQueue      []pendingFallbackEvent    `json:"pf,omitempty"`
+	PublishedTurnKey  string                    `json:"ptk,omitempty"`
+	PublishedEvents   map[string]int            `json:"pe,omitempty"`
+	OverflowFencedKey string                    `json:"ofk,omitempty"`
 }
 
 func newMessageLedger(ledger *messageLedger) *messageLedger {
 	if ledger == nil {
-		return &messageLedger{Values: make(map[string]messageCounter, 16)}
+		return &messageLedger{
+			Values:          make(map[string]messageCounter, 16),
+			PublishedEvents: make(map[string]int, 16),
+		}
 	}
 	if ledger.Values == nil {
 		ledger.Values = make(map[string]messageCounter, 16)
+	}
+	if ledger.PublishedEvents == nil {
+		ledger.PublishedEvents = make(map[string]int, 16)
 	}
 	return ledger
 }
@@ -167,23 +176,50 @@ func (l *messageLedger) addCanonicalCredit(key string) {
 	l.trim()
 }
 
-// addEventCredit records one fallback event_msg that was already published at
-// EOF (no next page existed when it was scanned).
-func (l *messageLedger) addEventCredit(key string) {
+// addEventCredit records one fallback event_msg that was already published for
+// an active turn. Active-turn published fallback credits live in
+// PublishedEvents (never silently evicted by maxMessageLedger) and are cleared
+// once the active turn advances to a new turnKey.
+func (l *messageLedger) addEventCredit(turnKey, key string) {
 	if l == nil || key == "" {
 		return
 	}
-	l.touch(key)
-	cnt := l.Values[key]
-	cnt.Event++
-	l.Values[key] = cnt
-	l.trim()
+	if l.PublishedEvents == nil {
+		l.PublishedEvents = make(map[string]int, 16)
+	}
+	if l.PublishedTurnKey != turnKey {
+		clear(l.PublishedEvents)
+		l.PublishedTurnKey = turnKey
+	}
+	l.PublishedEvents[key]++
+}
+
+// resetActiveTurnPublished clears active-turn published fallback credits and
+// overflow fence once Codex advances to a distinct turn.
+func (l *messageLedger) resetActiveTurnPublished(newTurnKey string) {
+	if l == nil {
+		return
+	}
+	if l.PublishedTurnKey != "" && l.PublishedTurnKey != newTurnKey {
+		clear(l.PublishedEvents)
+		l.PublishedTurnKey = ""
+	}
+	if l.OverflowFencedKey != "" && l.OverflowFencedKey != newTurnKey {
+		l.OverflowFencedKey = ""
+	}
 }
 
 // consumeEventCredit consumes one published-fallback Event credit one-to-one.
-func (l *messageLedger) consumeEventCredit(key string) bool {
+func (l *messageLedger) consumeEventCredit(turnKey, key string) bool {
 	if l == nil || key == "" {
 		return false
+	}
+	if l.PublishedTurnKey == turnKey && l.PublishedEvents[key] > 0 {
+		l.PublishedEvents[key]--
+		if l.PublishedEvents[key] == 0 {
+			delete(l.PublishedEvents, key)
+		}
+		return true
 	}
 	cnt := l.Values[key]
 	if cnt.Event > 0 {
@@ -209,16 +245,17 @@ func (l *messageLedger) consumeCanonicalCredit(key string) bool {
 }
 
 // enqueuePending pushes an unmatched event_msg onto the single unified pairing
-// queue. If the queue exceeds maxMessageLedger, the oldest entry is evicted so
-// the caller can flush it immediately and keep continuation memory bounded.
-func (l *messageLedger) enqueuePending(ev pendingFallbackEvent) *pendingFallbackEvent {
-	l.PendingQueue = append(l.PendingQueue, ev)
-	if len(l.PendingQueue) > maxMessageLedger {
-		oldest := l.PendingQueue[0]
-		l.PendingQueue = l.PendingQueue[1:]
-		return &oldest
+// queue up to maxMessageLedger. When the active turn exceeds maxMessageLedger
+// unpaired fallback events, refuse silent eviction and explicitly fence the
+// turn (returning ok=false) so overflow events are never published without
+// retained proof.
+func (l *messageLedger) enqueuePending(ev pendingFallbackEvent) bool {
+	if len(l.PendingQueue) >= maxMessageLedger {
+		l.OverflowFencedKey = ev.TurnKey
+		return false
 	}
-	return nil
+	l.PendingQueue = append(l.PendingQueue, ev)
+	return true
 }
 
 // popPending removes and returns queued fallback events belonging to a turn
@@ -305,17 +342,100 @@ func decodeCodexWithMore(
 	}
 
 	flushFallback := func(pf pendingFallbackEvent) {
-		if draft, ok := livePending[liveKey(pf)]; ok {
+		var draft collector.TurnDraft
+		var ok bool
+		if d, found := livePending[liveKey(pf)]; found {
 			delete(livePending, liveKey(pf))
-			messages.addEventCredit(pf.Key)
-			drafts = append(drafts, draft)
+			draft, ok = d, true
+		} else {
+			draft, ok = reconstructCodexFallbackEvent(ref.Path, cursor.FileID, pf, lastTime)
+		}
+		if !ok {
 			return
 		}
-		if draft, ok := reconstructCodexFallbackEvent(ref.Path, cursor.FileID, pf, lastTime); ok {
-			messages.addEventCredit(pf.Key)
-			drafts = append(drafts, draft)
+		if pf.TurnKey == turnKey {
+			messages.addEventCredit(pf.TurnKey, pf.Key)
+		}
+		drafts = append(drafts, draft)
+	}
+
+	flushBoundary := func(boundaryRecord collector.Record, targetTurnKey string, flushAll bool) {
+		flushed := messages.popPending(targetTurnKey, flushAll)
+		if len(flushed) == 0 {
+			return
+		}
+		// If flushing a turn boundary or EOF produces <= MaxTurnsPerBatch
+		// drafts, stamp the boundary record's checkpoint + post-flush
+		// continuation atomically so every flushed turn shares one consistent
+		// checkpoint. If > MaxTurnsPerBatch pending fallbacks flush together
+		// (e.g. a 101-message event-only burst at EOF or turn change), emit
+		// each fallback with its own verified EndOffset + digests + exact
+		// continuation valid at that record's offset (without queuing suffix
+		// records beyond pf.EndOffset, which will be re-read from the file on
+		// partial-ACK revocation) so atomic batching splits cleanly across
+		// <=100-turn batches with zero duplicate emission.
+		if len(flushed) <= collector.MaxTurnsPerBatch {
+			before := len(drafts)
+			for _, pf := range flushed {
+				flushFallback(pf)
+			}
+			stampRecordCheckpoint(drafts, before, boundaryRecord, currentCont())
+			return
+		}
+		savedTurnKey := turnKey
+		savedQueue := messages.PendingQueue
+		for i, pf := range flushed {
+			before := len(drafts)
+			flushFallback(pf)
+			if len(drafts) == before {
+				continue
+			}
+			// Keep only pending items at or before pf.EndOffset so resuming at
+			// pf.EndOffset re-reads flushed[i+1:] from the file once without
+			// duplicating them from PendingQueue.
+			useOwnOffset := pf.EndOffset > 0 && pf.PrefixSHA256 != "" && pf.TailSHA256 != ""
+			var contSnap json.RawMessage
+			if useOwnOffset {
+				keptBefore := make([]pendingFallbackEvent, 0, len(savedQueue))
+				for _, q := range savedQueue {
+					if q.EndOffset > 0 && q.EndOffset <= pf.EndOffset {
+						keptBefore = append(keptBefore, q)
+					}
+				}
+				if !flushAll && pf.TurnKey != "" {
+					turnKey = pf.TurnKey
+				}
+				messages.PendingQueue = keptBefore
+				contSnap = encodeContinuation(currentCont())
+				turnKey = savedTurnKey
+				messages.PendingQueue = savedQueue
+			} else {
+				remaining := flushed[i+1:]
+				if len(remaining) > 0 {
+					combined := make([]pendingFallbackEvent, 0, len(remaining)+len(savedQueue))
+					combined = append(combined, remaining...)
+					combined = append(combined, savedQueue...)
+					messages.PendingQueue = combined
+				}
+				contSnap = encodeContinuation(currentCont())
+				messages.PendingQueue = savedQueue
+			}
+			for j := before; j < len(drafts); j++ {
+				if useOwnOffset {
+					drafts[j].SourceOffsetEnd = pf.EndOffset
+					drafts[j].SourcePrefixSHA256 = pf.PrefixSHA256
+					drafts[j].SourceTailSHA256 = pf.TailSHA256
+				} else {
+					drafts[j].SourceOffsetEnd = boundaryRecord.EndOffset
+					drafts[j].SourcePrefixSHA256 = boundaryRecord.PrefixSHA256
+					drafts[j].SourceTailSHA256 = boundaryRecord.TailSHA256
+				}
+				drafts[j].RecordContinuation = contSnap
+			}
 		}
 	}
+
+	unsupported := 0
 
 	for _, record := range records {
 		beforeDrafts := len(drafts)
@@ -362,9 +482,9 @@ func decodeCodexWithMore(
 				turnSeq++
 				turnKey = opaqueKey("turnseq", itoa(turnSeq))
 			}
-			for _, pf := range messages.popPending(turnKey, false) {
-				flushFallback(pf)
-			}
+			messages.resetActiveTurnPublished(turnKey)
+			flushBoundary(record, turnKey, false)
+			continue
 		case "compacted", "compaction":
 			payload := nested(object, "payload")
 			content := fieldString(payload, "message")
@@ -410,7 +530,7 @@ func decodeCodexWithMore(
 				if consumed, ok := messages.consumePending(pairKey); ok {
 					// Paired one-to-one with a queued (unpublished) event_msg.
 					delete(livePending, liveKey(consumed))
-				} else if messages.consumeEventCredit(pairKey) {
+				} else if messages.consumeEventCredit(turnKey, pairKey) {
 					// Already published as a fallback at an earlier EOF poll.
 					continue
 				} else {
@@ -486,9 +606,8 @@ func decodeCodexWithMore(
 			case "task_started":
 				if tid := fieldString(payload, "turn_id"); tid != "" {
 					turnKey = opaqueKey("turn", tid)
-					for _, pf := range messages.popPending(turnKey, false) {
-						flushFallback(pf)
-					}
+					messages.resetActiveTurnPublished(turnKey)
+					flushBoundary(record, turnKey, false)
 				}
 				continue
 			case "user_message", "agent_message":
@@ -541,28 +660,32 @@ func decodeCodexWithMore(
 				SourcePrefixSHA256: record.PrefixSHA256,
 				SourceTailSHA256:   record.TailSHA256,
 			}
-			if evicted := messages.enqueuePending(pf); evicted != nil {
-				flushFallback(*evicted)
+			if !messages.enqueuePending(pf) {
+				// Active turn exceeded maxMessageLedger (512) queued fallback
+				// events. Never silently evict proof of an earlier published
+				// fallback: drop the overflow fallback draft and report
+				// Unsupported while retaining all 512 active-turn proofs so a
+				// later canonical mirror of message #1 can never duplicate it.
+				delete(livePending, liveKey(pf))
+				unsupported++
 			}
 		}
 		stampRecordCheckpoint(drafts, beforeDrafts, record, currentCont())
 	}
 	// At EOF (no further pages pending), flush any remaining deferred fallbacks
 	// that never received a canonical response_item.
-	if !hasMorePages {
-		beforeFlush := len(drafts)
+	if !hasMorePages && len(records) > 0 {
+		flushBoundary(records[len(records)-1], turnKey, true)
+	} else if !hasMorePages {
 		for _, pf := range messages.popPending(turnKey, true) {
 			flushFallback(pf)
-		}
-		if len(records) > 0 && beforeFlush < len(drafts) {
-			stampRecordCheckpoint(drafts, beforeFlush, records[len(records)-1], currentCont())
 		}
 	}
 	return parseOutput{
 		Session:      session,
 		Turns:        drafts,
 		Continuation: currentCont(),
-		Unsupported:  tools.lostCount(),
+		Unsupported:  unsupported + tools.lostCount(),
 	}
 }
 

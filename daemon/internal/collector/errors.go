@@ -12,6 +12,7 @@ var (
 	ErrInvalidBatch              = errors.New("collector: invalid ingest batch")
 	ErrBatchIDMismatch           = errors.New("collector: ingest batch id does not match payload")
 	ErrTurnExceedsBatchLimits    = errors.New("collector: single turn exceeds batch limits")
+	ErrRecordExceedsBatchLimits  = errors.New("collector: single native record exceeds batch limits")
 	ErrCursorConflict            = errors.New("collector: cursor revision conflict")
 	ErrOutboxStagePending        = errors.New("collector: outbox stage already pending for source")
 	ErrOutboxStageMismatch       = errors.New("collector: outbox stage id mismatch")

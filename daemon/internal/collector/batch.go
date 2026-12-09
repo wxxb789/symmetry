@@ -83,10 +83,12 @@ func EncodeIngestBatch(source BatchSource, incarnationSeq int, turns []Collected
 
 // encodeIngestBatchesAtomic splits turns into batches respecting all wire
 // limits (100 turns, 2 MiB decompressed, 512 KiB compressed) while keeping
-// turns from the same native source record or snapshot row together whenever
-// the record's own turns fit within a single batch. This prevents a partial
-// batch ACK from stranding half of a multi-draft record (such as an assistant
-// message with multiple tool blocks or a multi-part OpenCode row).
+// turns from the same native source record or snapshot row atomic. If a single
+// native record or row produces more drafts than fit in one batch (>100 turns
+// or exceeding decompressed/compressed wire caps), fail closed with
+// ErrRecordExceedsBatchLimits before staging or sending any batch of it so a
+// partial ACK + revocation can never re-emit already-ACKed drafts at new
+// turn sequences.
 func encodeIngestBatchesAtomic(source BatchSource, incarnationSeq int, turns []CollectedTurn, marks []turnSourceMark) ([]EncodedBatch, error) {
 	if err := validateBatchSource(source); err != nil {
 		return nil, err
@@ -113,13 +115,7 @@ func encodeIngestBatchesAtomic(source BatchSource, incarnationSeq int, turns []C
 			nextGroup++
 		}
 		if turnEnd-turnStart > MaxTurnsPerBatch {
-			encoded, err := EncodeIngestBatch(source, incarnationSeq, turns[turnStart:turnEnd])
-			if err != nil {
-				return nil, err
-			}
-			batches = append(batches, encoded...)
-			groupStart = nextGroup
-			continue
+			return nil, fmt.Errorf("%w: %d turns exceed %d-turn batch cap", ErrRecordExceedsBatchLimits, turnEnd-turnStart, MaxTurnsPerBatch)
 		}
 		encoded, err := encodeChunkAtomic(source, incarnationSeq, turns[turnStart:turnEnd], groups[groupStart:nextGroup], turnStart)
 		if err != nil {
@@ -186,7 +182,10 @@ func encodeChunkAtomic(source BatchSource, incarnationSeq int, turns []Collected
 		}
 	}
 	if len(groups) <= 1 {
-		return encodeChunk(source, incarnationSeq, turns)
+		if len(turns) <= 1 {
+			return nil, ErrTurnExceedsBatchLimits
+		}
+		return nil, fmt.Errorf("%w: %d turns exceed batch payload limits", ErrRecordExceedsBatchLimits, len(turns))
 	}
 	mid := len(groups) / 2
 	splitTurn := groups[mid].start - base

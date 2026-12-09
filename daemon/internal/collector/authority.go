@@ -104,11 +104,12 @@ type ManagedWorktree struct {
 // is an opaque SHA-256 token derived at admission from the verified enrollment
 // and physical root identity so pending outbox replay never persists raw CWD.
 type Authorization struct {
-	Origin          Origin
-	RepositorySlug  string
-	RunID           string
-	WorktreeRoot    string
-	AuthFingerprint string
+	Origin           Origin
+	RepositorySlug   string
+	RunID            string
+	WorktreeRoot     string
+	AuthFingerprint  string
+	EnrollmentDigest string
 }
 
 func (a Authorization) binding() Binding {
@@ -126,6 +127,34 @@ type SourceAuthority interface {
 // the source's local CWD directory has been removed.
 type OutboxAuthority interface {
 	AuthorizeOutbox(ctx context.Context, ref OutboxAuthRef) (bool, error)
+}
+
+// OutboxAuthVerdict distinguishes confirmed authorization, confirmed
+// revocation, and temporarily missing live proof (for example, an unpinned
+// ad-hoc stage after a cold daemon restart before discovery re-proves the
+// checkout's live physical identity).
+type OutboxAuthVerdict int
+
+const (
+	// OutboxAuthRevoked confirms that the staged binding is no longer valid
+	// (enrollment removed, remote changed, or physical identity mismatch) and
+	// the pending stage should be reconciled and discarded.
+	OutboxAuthRevoked OutboxAuthVerdict = iota
+	// OutboxAuthAllowed confirms that the staged binding is currently valid and
+	// replay may proceed immediately.
+	OutboxAuthAllowed
+	// OutboxAuthProofMissing means the enrollment still exists, but the
+	// authority lacks live proof of the physical checkout (e.g. cold restart
+	// before discovery populates the in-memory ad-hoc binding map). The engine
+	// MUST NOT upload while proof is missing and MUST retain the stage until
+	// trusted rediscovery re-establishes or disproves the binding.
+	OutboxAuthProofMissing
+)
+
+// OutboxVerdictAuthority is optionally implemented by authorities that can
+// distinguish missing live proof from confirmed revocation.
+type OutboxVerdictAuthority interface {
+	VerifyOutbox(ctx context.Context, ref OutboxAuthRef) (OutboxAuthVerdict, error)
 }
 
 // AuthorityFunc adapts a function hook, primarily for tests and embedding.
@@ -270,11 +299,12 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 		}
 		fp := managedAuthFingerprint(repo, managed)
 		return Authorization{
-			Origin:          OriginSymmetryRun,
-			RepositorySlug:  repo.Slug,
-			RunID:           managed.RunID,
-			WorktreeRoot:    probe.toplevel,
-			AuthFingerprint: fp,
+			Origin:           OriginSymmetryRun,
+			RepositorySlug:   repo.Slug,
+			RunID:            managed.RunID,
+			WorktreeRoot:     probe.toplevel,
+			AuthFingerprint:  fp,
+			EnrollmentDigest: repoEnrollmentDigest(repo),
 		}, true, nil
 	}
 	for _, repo := range a.repos {
@@ -295,25 +325,37 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 			identity: id,
 		})
 		return Authorization{
-			Origin:          OriginLocalAdhoc,
-			RepositorySlug:  repo.Slug,
-			WorktreeRoot:    probe.toplevel,
-			AuthFingerprint: fp,
+			Origin:           OriginLocalAdhoc,
+			RepositorySlug:   repo.Slug,
+			WorktreeRoot:     probe.toplevel,
+			AuthFingerprint:  fp,
+			EnrollmentDigest: repoEnrollmentDigest(repo),
 		}, true, nil
 	}
 	return Authorization{}, false, nil
 }
 
 func (a *EnrolledAuthority) AuthorizeOutbox(ctx context.Context, ref OutboxAuthRef) (bool, error) {
-	if err := ctx.Err(); err != nil {
+	verdict, err := a.VerifyOutbox(ctx, ref)
+	if err != nil {
 		return false, err
 	}
+	return verdict == OutboxAuthAllowed, nil
+}
+
+func (a *EnrolledAuthority) VerifyOutbox(ctx context.Context, ref OutboxAuthRef) (OutboxAuthVerdict, error) {
+	if err := ctx.Err(); err != nil {
+		return OutboxAuthRevoked, err
+	}
 	if !isHexSHA256(ref.AuthFingerprint) {
-		return false, nil
+		return OutboxAuthRevoked, nil
 	}
 	repo, ok := a.repository(ref.Binding.RepositorySlug)
 	if !ok {
-		return false, nil
+		return OutboxAuthRevoked, nil
+	}
+	if ref.EnrollmentDigest != "" && ref.EnrollmentDigest != repoEnrollmentDigest(repo) {
+		return OutboxAuthRevoked, nil
 	}
 	switch ref.Binding.Origin {
 	case OriginSymmetryRun:
@@ -340,75 +382,83 @@ func (a *EnrolledAuthority) AuthorizeOutbox(ctx context.Context, ref OutboxAuthR
 				probe, ok, err := probeGitWorktree(ctx, managed.Path)
 				if err != nil {
 					if ctx.Err() != nil {
-						return false, ctx.Err()
+						return OutboxAuthRevoked, ctx.Err()
 					}
-					return false, nil
+					return OutboxAuthRevoked, nil
 				}
 				if !ok || !managed.matchesWorktree(probe) || probe.originRemote != repo.OriginURL {
-					return false, nil
+					return OutboxAuthRevoked, nil
 				}
 			}
-			return true, nil
+			return OutboxAuthAllowed, nil
 		}
-		return false, nil
+		return OutboxAuthRevoked, nil
 	case OriginLocalAdhoc:
 		if repo.WorktreeRoot != "" {
 			// For a root-pinned repository, probe the live pinned Git worktree
 			// directly so both physical worktree identity AND live origin remote
 			// are re-verified even across daemon restart without persisting CWD.
 			if _, exists := resolveExistingDir(repo.WorktreeRoot); !exists {
-				return false, nil
+				return OutboxAuthRevoked, nil
 			}
 			if liveRootID := dirFileID(repo.WorktreeRoot); liveRootID == "" || liveRootID != repo.rootID {
-				return false, nil
+				return OutboxAuthRevoked, nil
 			}
 			probe, ok, err := probeGitWorktree(ctx, repo.WorktreeRoot)
 			if err != nil {
 				if ctx.Err() != nil {
-					return false, ctx.Err()
+					return OutboxAuthRevoked, ctx.Err()
 				}
-				return false, nil
+				return OutboxAuthRevoked, nil
 			}
 			if !ok || !sameDirectory(repo.WorktreeRoot, probe.toplevel) || probe.originRemote != repo.OriginURL {
-				return false, nil
+				return OutboxAuthRevoked, nil
 			}
 			liveID := probe.physicalIdentity()
 			if !liveID.Complete() {
-				return false, nil
+				return OutboxAuthRevoked, nil
 			}
-			return adHocAuthFingerprint(repo, liveID) == ref.AuthFingerprint, nil
+			if adHocAuthFingerprint(repo, liveID) == ref.AuthFingerprint {
+				return OutboxAuthAllowed, nil
+			}
+			return OutboxAuthRevoked, nil
 		}
 		// For an unpinned ad-hoc repository, replay MUST prove the live
 		// admitted checkout still has the exact same physical Git worktree
-		// identity and origin remote. If this authority instance cannot prove
-		// that binding (e.g., checkout replaced/deleted or unseen across
-		// restart without a root pin), fail closed.
+		// identity and origin remote. When the enrolled repository still exists
+		// but this fresh authority instance has not yet discovered that
+		// checkout's live binding (cold restart), report OutboxAuthProofMissing
+		// so the engine withholds upload while retaining the pending stage for
+		// trusted rediscovery instead of destroying a replayable outbox.
 		binding, known := a.lookupAdHocBinding(ref.AuthFingerprint)
-		if !known || binding.repoSlug != repo.Slug || !binding.identity.Complete() {
-			return false, nil
+		if !known {
+			return OutboxAuthProofMissing, nil
+		}
+		if binding.repoSlug != repo.Slug || !binding.identity.Complete() {
+			return OutboxAuthRevoked, nil
 		}
 		if adHocAuthFingerprint(repo, binding.identity) != ref.AuthFingerprint {
-			return false, nil
+			return OutboxAuthRevoked, nil
 		}
 		if _, exists := resolveExistingDir(binding.toplevel); !exists {
-			return false, nil
+			return OutboxAuthRevoked, nil
 		}
 		probe, ok, err := probeGitWorktree(ctx, binding.toplevel)
 		if err != nil {
 			if ctx.Err() != nil {
-				return false, ctx.Err()
+				return OutboxAuthRevoked, ctx.Err()
 			}
-			return false, nil
+			return OutboxAuthRevoked, nil
 		}
 		if !ok || !sameDirectory(binding.toplevel, probe.toplevel) || probe.originRemote != repo.OriginURL {
-			return false, nil
+			return OutboxAuthRevoked, nil
 		}
 		if !binding.identity.Equal(probe.physicalIdentity()) {
-			return false, nil
+			return OutboxAuthRevoked, nil
 		}
-		return true, nil
+		return OutboxAuthAllowed, nil
 	default:
-		return false, nil
+		return OutboxAuthRevoked, nil
 	}
 }
 
@@ -444,6 +494,16 @@ func managedAuthFingerprint(repo Repository, m ManagedWorktree) string {
 		m.Identity.ToplevelID,
 		m.Identity.GitDirID,
 		m.Identity.CommonDirID,
+	}, "\x00")
+	return hashHex([]byte(parts))
+}
+
+func repoEnrollmentDigest(repo Repository) string {
+	parts := strings.Join([]string{
+		"repo",
+		repo.Slug,
+		repo.OriginURL,
+		repo.rootID,
 	}, "\x00")
 	return hashHex([]byte(parts))
 }
@@ -692,6 +752,7 @@ func trimRemoteSuffix(path string) string {
 }
 
 var (
-	_ SourceAuthority = (*EnrolledAuthority)(nil)
-	_ OutboxAuthority = (*EnrolledAuthority)(nil)
+	_ SourceAuthority        = (*EnrolledAuthority)(nil)
+	_ OutboxAuthority        = (*EnrolledAuthority)(nil)
+	_ OutboxVerdictAuthority = (*EnrolledAuthority)(nil)
 )

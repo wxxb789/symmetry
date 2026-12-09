@@ -136,9 +136,11 @@ func TestAdHocOutboxReplayReverifiesLiveGitIdentityAndOrigin(t *testing.T) {
 		}
 	})
 
-	// Case 3: Unpinned ad-hoc stage on a fresh EnrolledAuthority (cannot prove
-	// live binding without persisting raw CWD) -> fails closed.
-	t.Run("unpinned_fresh_authority_fails_closed", func(t *testing.T) {
+	// Case 3: Unpinned ad-hoc stage on a fresh EnrolledAuthority (cold restart
+	// before discovery): MUST withhold upload while proof is missing, RETAIN
+	// the pending outbox stage (never delete it!), and allow trusted
+	// rediscovery to re-establish the exact binding and drain the stage.
+	t.Run("unpinned_fresh_authority_retains_stage_until_rediscovery", func(t *testing.T) {
 		repoDir := filepath.Join(t.TempDir(), "unpinned-restart")
 		initTestGitRepo(t, repoDir, "https://example.com/Team/Repo.git")
 		auth1, err := NewEnrolledAuthority([]Repository{{
@@ -164,7 +166,7 @@ func TestAdHocOutboxReplayReverifiesLiveGitIdentityAndOrigin(t *testing.T) {
 		if err := engine1.Sync(ctx); err == nil {
 			t.Fatal("expected initial upload failure")
 		}
-		// Fresh authority instance has no live checkout binding for unpinned repo -> fails closed.
+		// Fresh authority instance has no live checkout binding yet for unpinned repo.
 		auth2, err := NewEnrolledAuthority([]Repository{{
 			Slug: "Team/Repo", OriginURL: "https://example.com/Team/Repo",
 		}}, nil)
@@ -184,6 +186,32 @@ func TestAdHocOutboxReplayReverifiesLiveGitIdentityAndOrigin(t *testing.T) {
 		}
 		if len(replayUploader.attempts) != 0 {
 			t.Fatalf("unverifiable unpinned stage replayed after restart: %#v", replayUploader.attempts)
+		}
+		// Stage MUST be retained (not destroyed!) while proof is missing.
+		staged, pending, err := store.LoadOutbox(ctx, ref.SourceID)
+		if err != nil || !pending || len(staged.Batches) != 1 {
+			t.Fatalf("cold restart destroyed replayable unpinned stage: pending=%v err=%v", pending, err)
+		}
+		origBatchID := staged.Batches[0].BatchID
+		// Now trusted rediscovery sees the unchanged source checkout -> re-binds
+		// the exact physical checkout and drains the preserved stage!
+		rediscoverEngine, err := NewEngine(EngineOptions{
+			Providers: []Provider{&stubProvider{ref: ref, parse: func(context.Context, SourceRef, SourceCursor) (ParseDelta, error) {
+				return ParseDelta{IncarnationSeq: 1, NextOffset: 10}, nil
+			}}},
+			Scrubber: ScrubberFunc{}, Authority: auth2, Uploader: replayUploader, Cursors: store,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := rediscoverEngine.Sync(ctx); err != nil {
+			t.Fatalf("rediscovery drain failed: %v", err)
+		}
+		if len(replayUploader.batches) != 1 || replayUploader.batches[0].BatchID != origBatchID {
+			t.Fatalf("rediscovery did not drain preserved stage: got %#v want batch %s", replayUploader.batches, origBatchID)
+		}
+		if _, stillPending, _ := store.LoadOutbox(ctx, ref.SourceID); stillPending {
+			t.Fatal("stage still pending after rediscovery drain")
 		}
 	})
 
@@ -375,7 +403,10 @@ func TestAtomicMultiDraftBatchBoundaryAndParserBoundPartialDigests(t *testing.T)
 		{FirstTurnSeq: 1, LastTurnSeq: 1},
 		{FirstTurnSeq: 2, LastTurnSeq: 2},
 	}
-	wms := computeBatchWatermarks(SourceCursor{}, SourceCursor{IncarnationState: IncarnationState{IncarnationSeq: 1, CommittedOffset: 200}}, dummyTurns, missingDigestMarks, dummyBatches)
+	wms, err := computeBatchWatermarks(SourceCursor{}, SourceCursor{IncarnationState: IncarnationState{IncarnationSeq: 1, CommittedOffset: 200}}, dummyTurns, missingDigestMarks, dummyBatches, nil)
+	if err != nil {
+		t.Fatalf("computeBatchWatermarks failed: %v", err)
+	}
 	if wms[0].HasOffset || wms[0].Offset != 0 {
 		t.Fatalf("watermark advanced without parser-bound digests: %#v", wms[0])
 	}
