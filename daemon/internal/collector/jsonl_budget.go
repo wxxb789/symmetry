@@ -580,18 +580,21 @@ func VerifyFileRangeChunkSlice(
 	size := info.Size()
 	modTime := info.ModTime()
 	lastEnd := chunkEnds[len(chunkEnds)-1]
-	if lastEnd < rangeStart || lastEnd > size {
+	if lastEnd < rangeStart {
 		return startIdx, 0, false, false, nil
 	}
 	cur := rangeStart
 	if startIdx > 0 {
 		cur = chunkEnds[startIdx-1]
+		if cur > size {
+			return startIdx, 0, false, false, nil
+		}
 	}
 	buf := make([]byte, 32<<10)
 	nextIdx = startIdx
 	for i := startIdx; i < len(chunkEnds); i++ {
 		end := chunkEnds[i]
-		if end < cur {
+		if end < cur || end > size {
 			return nextIdx, bytesRead, false, false, nil
 		}
 		chunkLen := end - cur

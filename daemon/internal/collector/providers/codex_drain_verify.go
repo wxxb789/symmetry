@@ -238,28 +238,13 @@ func codexVerifyDrainClosingBoundary(
 	maxB := int64(codexDrainPollMaxBytes)
 	allowOversizedFirst := true
 	if budget != nil {
-		// P1-R16a / P2-R15d: Locate the exact tail chunk(s) covering
-		// BoundaryOffset. If budget was just exhausted by reaching
-		// BoundaryOffset in this poll and the tail chunk(s) are small
-		// (<= 64 KiB), verify now; otherwise yield so the next fresh poll
-		// verifies cleanly (with SubOffset already advanced to BoundaryOffset).
-		tailStart := drain.FenceOffset
-		for _, cEnd := range drain.RangeChunkEnds {
-			if cEnd > drain.BoundaryOffset {
-				break
-			}
-			tailStart = cEnd
-		}
-		tailChunkLen := drain.RangeChunkEnds[len(drain.RangeChunkEnds)-1] - tailStart
 		if budget.bytesLeft <= 0 {
-			if tailChunkLen <= 0 || tailChunkLen > 64<<10 {
-				budget.exhausted = true
-				return codexDrainVerifyYield
-			}
-			maxB = tailChunkLen
-		} else {
-			maxB = budget.bytesLeft
+			// P2-R17f: Strict shared pre-I/O poll budget — never grant a
+			// post-exhaustion bonus window!
+			budget.exhausted = true
+			return codexDrainVerifyYield
 		}
+		maxB = budget.bytesLeft
 		allowOversizedFirst = budget.recordsConsumed == 0 && budget.bytesConsumed <= 2*(64<<10)
 	}
 	bytesRead, ok, hitBud, err := collector.VerifyFileRangeTailChunks(
@@ -384,7 +369,7 @@ func codexMakeDrainScanner(
 			// large record/chunk (<= 16 MiB) makes progress without violating
 			// the cap after prior heavy work.
 			strictCap := budget.recordsConsumed > 0 || budget.bytesConsumed > 2*(64<<10)
-			if strictCap && budget.bytesLeft < 128<<10 {
+			if strictCap && budget.bytesLeft <= 0 {
 				budget.exhausted = true
 				return codexDrainScanBudget
 			}
@@ -616,7 +601,11 @@ func codexReconstructB2Chunk(
 				pairKey, roleStr, text, isEv := codexEventMirrorKey(object, closedTurnKey)
 				resolved, validRole := roleOf(roleStr)
 				if isEv && validRole {
-					evModel, _ := getCurModel()
+					evModel, modHitBud := getCurModel()
+					if modHitBud {
+						hitBudCB = true
+						return false
+					}
 					out[idx] = codexChunkEvent{
 						pairKey:       pairKey,
 						role:          resolved,
@@ -799,4 +788,148 @@ type codexChunkEvent struct {
 	endOffset     int64
 	prefixSHA     string
 	tailSHA       string
+}
+
+// codexCompleteB2Chunk advances drain state after codexEmitB2ChunkEvents and
+// clears drain.Chunk (kept in codex_drain_verify.go so codex_drain.go stays
+// well below the 1,000 LOC ceiling).
+func codexCompleteB2Chunk(
+	drain *codexClosedTurnDrain,
+	prog *codexDrainChunkProgress,
+	hitCap bool,
+) bool {
+	if hitCap {
+		prog.ChunkStopped = true
+		prog.ChunkEndOff = drain.SubOffset
+		prog.ChunkEndPrefix = drain.SubPrefixSHA
+		prog.ChunkEndTail = drain.SubTailSHA
+		prog.ChunkEndTimeNS = drain.LastTimeUnixNano
+		prog.HasChunkEndTS = drain.HasLastTime
+		prog.ChunkModelOff = drain.ModelOffset
+		prog.ChunkHasModel = drain.HasModelOffset
+		prog.ChunkForeign = drain.Foreign
+		prog.ChunkOwnKey = drain.OwnSessionKey
+	}
+	chunkStoppedEarly := prog.ChunkStopped
+	drain.SubOffset = prog.ChunkEndOff
+	drain.SubPrefixSHA = prog.ChunkEndPrefix
+	drain.SubTailSHA = prog.ChunkEndTail
+	drain.LastTimeUnixNano = prog.ChunkEndTimeNS
+	drain.HasLastTime = prog.HasChunkEndTS
+	drain.ModelOffset = prog.ChunkModelOff
+	drain.HasModelOffset = prog.ChunkHasModel
+	drain.Foreign = prog.ChunkForeign
+	drain.OwnSessionKey = prog.ChunkOwnKey
+	drain.Chunk = nil
+	return chunkStoppedEarly
+}
+
+// codexNewB2ChunkProgress constructs a resumable codexDrainChunkProgress for a
+// newly collected B2 chunk.
+func codexNewB2ChunkProgress(
+	drain *codexClosedTurnDrain,
+	chunk []codexChunkEvent,
+	chunkKeys map[string]struct{},
+	chunkStartOff, chunkEndOff int64,
+	chunkBasePre, chunkBaseTail string,
+	chunkEndPre, chunkEndTail string,
+	chunkEndTime time.Time,
+	chunkStoppedEarly bool,
+	curModelOff int64, curHasModel, curForeign bool, curOwnKey string,
+	chunkBaseTS int64, chunkBaseHasTS bool,
+	chunkBaseMod int64, chunkBaseHasM, chunkBaseFor bool, chunkBaseOwn string,
+) *codexDrainChunkProgress {
+	endNS, hasEndTS := codexEncodeTime(chunkEndTime)
+	evOffs := make([]int64, len(chunk))
+	evKeys := make([]string, len(chunk))
+	for i, ev := range chunk {
+		evOffs[i] = ev.offset
+		evKeys[i] = ev.pairKey
+	}
+	initScanOff := drain.FenceOffset
+	initScanPre := drain.FencePrefixSHA
+	initScanTail := drain.FenceTailSHA
+	if !drain.CanonAcked && chunkStartOff == drain.FenceOffset {
+		initScanOff = drain.BoundaryOffset
+		initScanPre = drain.BoundaryPrefix
+		initScanTail = drain.BoundaryTail
+	}
+	return &codexDrainChunkProgress{
+		ChunkStartOff:  chunkStartOff,
+		ChunkEndOff:    chunkEndOff,
+		ChunkEndPrefix: chunkEndPre,
+		ChunkEndTail:   chunkEndTail,
+		ChunkEndTimeNS: endNS,
+		HasChunkEndTS:  hasEndTS,
+		ChunkStopped:   chunkStoppedEarly,
+		ChunkModelOff:  curModelOff,
+		ChunkHasModel:  curHasModel,
+		ChunkForeign:   curForeign,
+		ChunkOwnKey:    curOwnKey,
+		ChunkBaseOff:   chunkStartOff,
+		ChunkBasePre:   chunkBasePre,
+		ChunkBaseTail:  chunkBaseTail,
+		ChunkBaseTS:    chunkBaseTS,
+		ChunkBaseHasTS: chunkBaseHasTS,
+		ChunkBaseMod:   chunkBaseMod,
+		ChunkBaseHasM:  chunkBaseHasM,
+		ChunkBaseFor:   chunkBaseFor,
+		ChunkBaseOwn:   chunkBaseOwn,
+		EventOffsets:   evOffs,
+		EventKeys:      evKeys,
+		ScanOffset:     initScanOff,
+		ScanPrefix:     initScanPre,
+		ScanTail:       initScanTail,
+		PriorEventCnt:  make(map[string]int, len(chunkKeys)),
+		PostCanonCnt:   make(map[string]int, len(chunkKeys)),
+	}
+}
+
+// codexTransitionDrainB1ToB2 resets drain cursors back to FenceOffset for B2
+// fallback emission while preserving LastConsumedTimeNS/HasLastConsumedTS.
+func codexTransitionDrainB1ToB2(drain *codexClosedTurnDrain) {
+	drain.Phase = codexDrainPhaseFallbacks
+	drain.SubOffset = drain.FenceOffset
+	drain.SubPrefixSHA = drain.FencePrefixSHA
+	drain.SubTailSHA = drain.FenceTailSHA
+	drain.LastTimeUnixNano = drain.FenceLastTimeNano
+	drain.HasLastTime = drain.FenceHasLastTime
+	drain.ModelOffset = drain.FenceModelOffset
+	drain.HasModelOffset = drain.FenceHasModel
+	drain.Foreign = drain.FenceForeign
+	drain.OwnSessionKey = drain.FenceOwnSession
+	drain.B1ProgressEnds = nil
+	drain.B1ProgressSHAs = nil
+	drain.Chunk = nil
+}
+
+// codexSaveB1ProgressProof snapshots prefixProof into drain.B1ProgressEnds/SHAs
+// when B1 yields mid-turn.
+func codexSaveB1ProgressProof(path string, drain *codexClosedTurnDrain, prefixProof *codexB1PrefixProof) {
+	if path != "" && drain.SubOffset > drain.FenceOffset {
+		if ends, shas, okSnap := prefixProof.snapshot(); okSnap && len(ends) > 0 && ends[len(ends)-1] == drain.SubOffset {
+			drain.B1ProgressEnds = ends
+			drain.B1ProgressSHAs = shas
+		}
+	}
+}
+
+type codexDrainSubSnapshot struct {
+	subOff, timeNS, consumedNS int64
+	subPre, subTail            string
+	hasTime, hasConsumed       bool
+}
+
+func codexCaptureDrainSub(drain *codexClosedTurnDrain) codexDrainSubSnapshot {
+	return codexDrainSubSnapshot{
+		subOff: drain.SubOffset, subPre: drain.SubPrefixSHA, subTail: drain.SubTailSHA,
+		timeNS: drain.LastTimeUnixNano, hasTime: drain.HasLastTime,
+		consumedNS: drain.LastConsumedTimeNS, hasConsumed: drain.HasLastConsumedTS,
+	}
+}
+
+func (s codexDrainSubSnapshot) restore(drain *codexClosedTurnDrain) {
+	drain.SubOffset, drain.SubPrefixSHA, drain.SubTailSHA = s.subOff, s.subPre, s.subTail
+	drain.LastTimeUnixNano, drain.HasLastTime = s.timeNS, s.hasTime
+	drain.LastConsumedTimeNS, drain.HasLastConsumedTS = s.consumedNS, s.hasConsumed
 }

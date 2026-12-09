@@ -82,6 +82,16 @@ func (Codex) ParseIncremental(
 	// lines!) and charge its exact RawBytesRead against budget.
 	resumeBounded := hasPeek && peek.Messages != nil &&
 		(peek.Messages.ClosedDrain != nil || peek.Messages.Resolution != nil || peek.Messages.B1Ack != nil)
+	// P2-R17e: When a prior poll yielded on budget trying to reconstruct saved
+	// model or tool-call metadata for an oversized (>2 MiB) record (either an
+	// ordinary record or a ClosedDrain B1/B2 record like a 2.2 MiB canonical),
+	// preload small metadata FIRST while budget is fresh. Do NOT prefetch when
+	// the drain's own model record exceeds 2 MiB (that is handled lazily after
+	// scanning the small turn via the single-oversized-model-record path!).
+	if hasPeek && ref.Path != "" &&
+		(peek.PrefetchMetaFirst || (peek.Messages != nil && peek.Messages.ClosedDrain != nil && peek.Messages.ClosedDrain.PrefetchMetaFirst)) {
+		codexPrefetchMeta(ref.Path, cursor.FileID, peek, budget)
+	}
 	var scan collector.ScanResult
 	var err error
 	if resumeBounded && ref.Path != "" && cursor.CommittedOffset > 0 {
@@ -98,14 +108,11 @@ func (Codex) ParseIncremental(
 			scan = rescan
 		}
 	} else {
-		// P2-R16c: Bound ordinary initial scans directly by the shared 2 MiB
-		// pollBudget; keep 4 MiB only when PendingQueue has no active drain
-		// and cursor is at offset 0 for single-turn flushes >2 MiB.
-		initMax := budget.bytesLeft
-		if cursor.CommittedOffset == 0 && !resumeBounded {
-			initMax = 4 << 20
-		}
-		scan, err = collector.ScanJSONLBoundedStrict(ctx, ref.Path, cursor, initMax, codexDrainPollMaxRecords, false)
+		// P2-R17f: Enforce the exact same shared 2 MiB pre-I/O poll budget on
+		// initial offset-0 scans and later pages alike (single oversized
+		// first-record exception still lives inside ScanJSONLBoundedStrict when
+		// strictCap == false).
+		scan, err = collector.ScanJSONLBoundedStrict(ctx, ref.Path, cursor, budget.bytesLeft, codexDrainPollMaxRecords, false)
 		if err != nil {
 			return collector.ParseDelta{}, err
 		}
@@ -224,26 +231,33 @@ func decodeCodexWithScan(
 	saved := codexContinuation{}
 	decodeContinuation(cursor, &saved)
 	tools := newToolLedger(saved.Tools)
+	for k, info := range budget.prefetchedTools {
+		if _, ok := tools.Pending[k]; ok {
+			tools.live[k] = info
+		}
+	}
 	messages := newMessageLedger(saved.Messages)
 	drafts := make([]collector.TurnDraft, 0, len(records))
 	ownSessionKey := saved.OwnSessionKey
 	foreign := saved.Foreign
 	modelOffset := saved.ModelOffset
 	hasModelOffset := saved.HasModelOffset
+	prefetchMetaNext := false
 	// P2-R16c: Reconstruct saved model lazily ONLY when an emitted draft
 	// actually needs it so an oversized (>2 MiB) prior turn_context never
 	// consumes the entire poll ahead of active probe/drain progress!
 	modelLoaded := !hasModelOffset
 	model := ""
-	getModel := func() string {
+	getModel := func() (string, bool) {
 		if !modelLoaded && hasModelOffset {
 			m, hitBud := reconstructCodexModelMode(ref.Path, modelOffset, expectedFileID, budget, true)
-			if !hitBud {
-				model = m
-				modelLoaded = true
+			if hitBud {
+				return "", true
 			}
+			model = m
+			modelLoaded = true
 		}
-		return model
+		return model, false
 	}
 	// Assign a real non-empty key to the implicit initial turn (P2-R10d).
 	turnKey := normalizeCodexTurnKey(saved.TurnKey)
@@ -273,6 +287,7 @@ func decodeCodexWithScan(
 			LastConsumedTimeNS:  lctNS,
 			HasLastConsumedTime: hasLCT,
 			Messages:            messages,
+			PrefetchMetaFirst:   prefetchMetaNext,
 		}
 	}
 
@@ -284,9 +299,9 @@ func decodeCodexWithScan(
 		tailSHA:   cursor.TailSHA256,
 	}
 
-	flushAtCoord := func(coord codexCheckpointCoord, targetTurnKey string, flushAll bool) {
+	flushAtCoord := func(coord codexCheckpointCoord, targetTurnKey string, flushAll bool) bool {
 		flushed := messages.popPending(targetTurnKey, flushAll)
-		flushCodexDeferred(
+		return flushCodexDeferred(
 			flushed, coord, turnKey, messages, livePending, liveKey,
 			ref, expectedFileID, lastTime, session, currentCont, &drafts, budget,
 		)
@@ -426,48 +441,18 @@ func decodeCodexWithScan(
 			scanStartOffset, scanCoord, scanRangeSHA, budget,
 		)
 		if pairHit != nil {
-			if pairHit.hasModel {
-				modelOffset = pairHit.modelOff
-				hasModelOffset = true
-				if pairHit.modelVal != "" {
-					model = pairHit.modelVal
-					modelLoaded = true
-				} else {
-					modelLoaded = false
-					model = ""
-				}
+			emittedPair, pairBud := codexEmitImmediatePair(
+				pairHit, getModel, &modelOffset, &hasModelOffset, &model, &modelLoaded,
+				&lastTime, foreign, session, &drafts, &lastCoord, currentCont,
+			)
+			if pairBud {
+				prefetchMetaNext = true
+				stopped := lastCoord
+				stopped.probeMore = true
+				return emitOut(&stopped)
 			}
-			if pairHit.hasTime {
-				lastTime = codexDecodeTime(pairHit.lastTimeNS, true)
-			}
-			canonRec := pairHit.canonRec
-			canonObj, _ := decodeObject(canonRec.Line)
-			canonTS := timestampFromAny(fieldRaw(canonObj, "timestamp"))
-			if canonTS.IsZero() {
-				canonTS = lastTime
-			} else {
-				lastTime = canonTS
-			}
-			canonPayload := nested(canonObj, "payload")
-			if canonRole, okRole := roleOf(fieldString(canonPayload, "role")); okRole {
-				beforeCanon := len(drafts)
-				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:   fieldString(canonPayload, "id"),
-					Role:            canonRole,
-					Model:           getModel(),
-					Content:         contentText(fieldRaw(canonPayload, "content")),
-					NativeSeedHint:  foreign,
-					OccurredAt:      canonTS,
-					SourceOffsetEnd: canonRec.EndOffset,
-				})
-				lastCoord = codexCheckpointCoord{offsetEnd: canonRec.EndOffset, prefixSHA: canonRec.PrefixSHA256, tailSHA: canonRec.TailSHA256, probeMore: true}
-				stampRecordCheckpoint(drafts, beforeCanon, canonRec, currentCont())
-				if session != nil && beforeCanon < len(drafts) {
-					for i := beforeCanon; i < len(drafts); i++ {
-						copied := *session
-						drafts[i].RecordSession = &copied
-					}
-				}
+			if emittedPair {
+				lastCoord.probeMore = true
 				return emitOut(&lastCoord)
 			}
 		}
@@ -513,7 +498,11 @@ func decodeCodexWithScan(
 	// Flush any prior-turn pending fallbacks triggered by an earlier boundary
 	// BEFORE reading subsequent records of the new turn.
 	if len(messages.PendingQueue) > 0 {
-		flushAtCoord(lastCoord, turnKey, false)
+		if flushAtCoord(lastCoord, turnKey, false) {
+			stopped := lastCoord
+			stopped.probeMore = true
+			return emitOut(&stopped)
+		}
 	}
 
 	unsupported := 0
@@ -582,7 +571,12 @@ recordLoop:
 			}
 			consumeRecord()
 			messages.resetActiveTurnPublished(turnKey)
-			flushAtCoord(recCoord, turnKey, false)
+			if flushAtCoord(recCoord, turnKey, false) {
+				stopped := lastCoord
+				stopped.probeMore = true
+				stopCoord = &stopped
+				break recordLoop
+			}
 			continue
 		case "compacted", "compaction":
 			payload := nested(object, "payload")
@@ -628,26 +622,47 @@ recordLoop:
 					consumeRecord()
 					continue
 				}
-				if consumed, ok := messages.consumePending(pairKey); ok {
+				resolved, ok := roleOf(role)
+				if !ok {
+					if consumed, okP := messages.consumePending(pairKey); okP {
+						delete(livePending, liveKey(consumed))
+					} else {
+						messages.addCanonicalCredit(pairKey)
+					}
+					consumeRecord()
+					continue
+				}
+				msgModel, modBud := getModel()
+				if modBud {
+					prefetchMetaNext = true
+					stopped := lastCoord
+					stopped.probeMore = true
+					stopCoord = &stopped
+					break recordLoop
+				}
+				if consumed, okP := messages.consumePending(pairKey); okP {
 					delete(livePending, liveKey(consumed))
 				} else {
 					messages.addCanonicalCredit(pairKey)
 				}
-				resolved, ok := roleOf(role)
-				if !ok {
-					consumeRecord()
-					continue
-				}
 				drafts = append(drafts, collector.TurnDraft{
 					NativeEntryID:   entryID,
 					Role:            resolved,
-					Model:           getModel(),
+					Model:           msgModel,
 					Content:         text,
 					NativeSeedHint:  foreign,
 					OccurredAt:      occurredAt,
 					SourceOffsetEnd: record.EndOffset,
 				})
 			case "function_call", "custom_tool_call", "local_shell_call":
+				tcModel, modBud := getModel()
+				if modBud {
+					prefetchMetaNext = true
+					stopped := lastCoord
+					stopped.probeMore = true
+					stopCoord = &stopped
+					break recordLoop
+				}
 				payloadType := fieldString(payload, "type")
 				name := fieldString(payload, "name")
 				callID := fieldString(payload, "call_id")
@@ -659,7 +674,7 @@ recordLoop:
 				drafts = append(drafts, collector.TurnDraft{
 					NativeEntryID:     callID,
 					Role:              collector.RoleToolCall,
-					Model:             getModel(),
+					Model:             tcModel,
 					ToolName:          callInfo.Name,
 					ToolClass:         callInfo.Class,
 					Content:           contentStr,
@@ -673,7 +688,14 @@ recordLoop:
 				})
 			case "function_call_output", "custom_tool_call_output":
 				callID := fieldString(payload, "call_id")
-				info, resolved := tools.resolveBudgeted(callID, true, ref.Path, expectedFileID, reconstructCodexCall, budget)
+				info, resolved, resBud := tools.resolveBudgeted(callID, true, ref.Path, expectedFileID, reconstructCodexCall, budget)
+				if resBud {
+					prefetchMetaNext = true
+					stopped := lastCoord
+					stopped.probeMore = true
+					stopCoord = &stopped
+					break recordLoop
+				}
 				class := collector.ToolClassOther
 				if resolved {
 					class = info.Class
@@ -707,7 +729,12 @@ recordLoop:
 				if tid := fieldString(payload, "turn_id"); tid != "" {
 					turnKey = opaqueKey("turn", tid)
 					messages.resetActiveTurnPublished(turnKey)
-					flushAtCoord(recCoord, turnKey, false)
+					if flushAtCoord(recCoord, turnKey, false) {
+						stopped := lastCoord
+						stopped.probeMore = true
+						stopCoord = &stopped
+						break recordLoop
+					}
 				}
 				continue
 			case "user_message", "agent_message":
@@ -757,64 +784,21 @@ recordLoop:
 					scanStartOffset, scanCoord, scanRangeSHA, budget,
 				)
 				if pairHit != nil {
-					// P2-R11a: Verified immediate pair (same-page OR cross-page)
-					// `event(X), [same-turn turn_context / no-ops], canonical(X)`
-					// with no distinct next turn required!
-					if pairHit.hasModel {
-						modelOffset = pairHit.modelOff
-						hasModelOffset = true
-						if pairHit.modelVal != "" {
-							model = pairHit.modelVal
-							modelLoaded = true
-						} else {
-							modelLoaded = false
-							model = ""
-						}
+					emittedPair, pairBud := codexEmitImmediatePair(
+						pairHit, getModel, &modelOffset, &hasModelOffset, &model, &modelLoaded,
+						&lastTime, foreign, session, &drafts, &lastCoord, currentCont,
+					)
+					if pairBud {
+						prefetchMetaNext = true
+						stopped := lastCoord
+						stopped.probeMore = true
+						stopCoord = &stopped
+						break recordLoop
 					}
-					if pairHit.hasTime {
-						lastTime = codexDecodeTime(pairHit.lastTimeNS, true)
-					}
-					canonRec := pairHit.canonRec
-					canonObj, _ := decodeObject(canonRec.Line)
-					canonTS := timestampFromAny(fieldRaw(canonObj, "timestamp"))
-					if canonTS.IsZero() {
-						canonTS = lastTime
-					} else {
-						lastTime = canonTS
-					}
-					canonPayload := nested(canonObj, "payload")
-					canonEntryID := fieldString(canonPayload, "id")
-					canonRoleStr := fieldString(canonPayload, "role")
-					canonText := contentText(fieldRaw(canonPayload, "content"))
-					if canonRole, okRole := roleOf(canonRoleStr); okRole {
-						beforeCanon := len(drafts)
-						drafts = append(drafts, collector.TurnDraft{
-							NativeEntryID:   canonEntryID,
-							Role:            canonRole,
-							Model:           getModel(),
-							Content:         canonText,
-							NativeSeedHint:  foreign,
-							OccurredAt:      canonTS,
-							SourceOffsetEnd: canonRec.EndOffset,
-						})
-						lastCoord = codexCheckpointCoord{
-							offsetEnd: canonRec.EndOffset,
-							prefixSHA: canonRec.PrefixSHA256,
-							tailSHA:   canonRec.TailSHA256,
-						}
-						stampRecordCheckpoint(drafts, beforeCanon, canonRec, currentCont())
-						if session != nil && beforeCanon < len(drafts) {
-							for i := beforeCanon; i < len(drafts); i++ {
-								copied := *session
-								drafts[i].RecordSession = &copied
-							}
-						}
-						// If canonical(X) was on the current scan page, continue
-						// from it; if it was on a later page, stop cleanly at
-						// canonRec.EndOffset with More=true if bytes remain.
+					if emittedPair {
 						canonIdx := -1
 						for i := recIdx + 1; i < len(records); i++ {
-							if records[i].Offset == canonRec.Offset {
+							if records[i].Offset == pairHit.canonRec.Offset {
 								canonIdx = i
 								break
 							}
@@ -907,9 +891,17 @@ recordLoop:
 				HasModel:     hasModelOffset,
 				Foreign:      foreign,
 			}
+			evModel, modBud := getModel()
+			if modBud {
+				prefetchMetaNext = true
+				stopped := lastCoord
+				stopped.probeMore = true
+				stopCoord = &stopped
+				break recordLoop
+			}
 			livePending[liveKey(pf)] = collector.TurnDraft{
 				Role:           resolved,
-				Model:          getModel(),
+				Model:          evModel,
 				Content:        text,
 				NativeSeedHint: foreign,
 				OccurredAt:     occurredAt,
@@ -936,10 +928,16 @@ recordLoop:
 	// fence, flush any remaining deferred fallbacks at lastCoord.
 	if stopCoord != nil {
 		if !stopCoord.probeMore && messages.ClosedDrain == nil {
-			flushAtCoord(*stopCoord, turnKey, true)
+			if flushAtCoord(*stopCoord, turnKey, true) {
+				stopCoord.probeMore = true
+			}
 		}
 	} else if !hasMorePages {
-		flushAtCoord(lastCoord, turnKey, true)
+		if flushAtCoord(lastCoord, turnKey, true) {
+			stopped := lastCoord
+			stopped.probeMore = true
+			stopCoord = &stopped
+		}
 	}
 	return parseOutput{
 		Session:      session,

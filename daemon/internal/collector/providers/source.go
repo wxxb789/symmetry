@@ -174,7 +174,8 @@ func (l *toolLedger) resolve(
 	expectedFileID string,
 	reconstruct func(line []byte, callID string) (toolCallInfo, bool),
 ) (toolCallInfo, bool) {
-	return l.resolveBudgeted(callID, consume, sourcePath, expectedFileID, reconstruct, nil)
+	info, resolved, _ := l.resolveBudgeted(callID, consume, sourcePath, expectedFileID, reconstruct, nil)
+	return info, resolved
 }
 
 func (l *toolLedger) resolveBudgeted(
@@ -184,9 +185,9 @@ func (l *toolLedger) resolveBudgeted(
 	expectedFileID string,
 	reconstruct func(line []byte, callID string) (toolCallInfo, bool),
 	budget *codexPollBudget,
-) (toolCallInfo, bool) {
+) (toolCallInfo, bool, bool) {
 	if l == nil || callID == "" {
-		return toolCallInfo{}, false
+		return toolCallInfo{}, false, false
 	}
 	key := opaqueKey("call", callID)
 	info, inLive := l.live[key]
@@ -195,7 +196,7 @@ func (l *toolLedger) resolveBudgeted(
 		if l.Overflow {
 			l.lost++
 		}
-		return toolCallInfo{}, false
+		return toolCallInfo{}, false, false
 	}
 	if !inLive {
 		reconstructed := false
@@ -204,7 +205,13 @@ func (l *toolLedger) resolveBudgeted(
 			Overflow: true,
 		}
 		if reconstruct != nil && sourcePath != "" && ref.Offset >= 0 && ref.RecordSHA256 != "" {
-			if line, err := readRecordAtBudgeted(sourcePath, ref.Offset, expectedFileID, budget); err == nil {
+			line, err := readRecordAtBudgeted(sourcePath, ref.Offset, expectedFileID, budget)
+			if errors.Is(err, errReadRecordBudgetExhausted) {
+				// P2-R17e: Retryable budget yield — keep the pending call
+				// intact and signal caller to yield without emitting overflow!
+				return toolCallInfo{}, false, true
+			}
+			if err == nil {
 				if lineSHA256(line) == ref.RecordSHA256 {
 					if recovered, ok := reconstruct(line, callID); ok && recovered.Class == ref.Class {
 						recovered.Overflow = ref.Overflow || recovered.Overflow
@@ -228,7 +235,7 @@ func (l *toolLedger) resolveBudgeted(
 			}
 		}
 	}
-	return info, true
+	return info, true, false
 }
 
 func (l *toolLedger) lostCount() int {

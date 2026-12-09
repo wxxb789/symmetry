@@ -19,12 +19,14 @@ import (
 // scanning, and B2 draft reconstruction (P2-R10b). It is NEVER replenished
 // mid-poll.
 type codexPollBudget struct {
-	recordsLeft     int
-	bytesLeft       int64
-	recordsConsumed int
-	bytesConsumed   int64
-	exhausted       bool
-	modelCache      map[int64]string
+	recordsLeft      int
+	bytesLeft        int64
+	recordsConsumed  int
+	bytesConsumed    int64
+	exhausted        bool
+	modelCache       map[int64]string
+	prefetchedTools  map[string]toolCallInfo
+	prefetchMaxBytes int64
 }
 
 func newCodexPollBudget() *codexPollBudget {
@@ -482,10 +484,6 @@ func readRecordAtBudgeted(path string, offset int64, expectedFileID string, budg
 	return readRecordAtBudgetedMode(path, offset, expectedFileID, budget, false)
 }
 
-func readRecordAtBudgetedOversized(path string, offset int64, expectedFileID string, budget *codexPollBudget) ([]byte, error) {
-	return readRecordAtBudgetedMode(path, offset, expectedFileID, budget, true)
-}
-
 func readRecordAtBudgetedMode(path string, offset int64, expectedFileID string, budget *codexPollBudget, allowOversizedFirst bool) ([]byte, error) {
 	file, info, err := collector.OpenRegularFile(path)
 	if err != nil {
@@ -513,14 +511,20 @@ func readRecordAtBudgetedMode(path string, offset int64, expectedFileID string, 
 			budget.exhausted = true
 			return nil, errReadRecordBudgetExhausted
 		}
-		// Allow a single oversized record (<= 16 MiB) when the poll is fresh
-		// (zero records consumed and at most cursor-window verification bytes
-		// <= 128 KiB spent so far), OR when allowOversizedFirst is explicitly
-		// granted for the first draft emission whose referenced model record
-		// exceeds 2 MiB (still strictly requiring positive budget.bytesLeft and
-		// charging exact actual reader bytes!).
+		// P2-R17f: Allow a single oversized record (<= 16 MiB) ONLY on a
+		// genuinely fresh poll (zero records consumed and at most cursor-window
+		// verification bytes <= 128 KiB spent so far), OR when resolving an
+		// oversized saved model record on a fresh drain poll whose only prior
+		// I/O was cursor-window verification (at most 256 KiB total, never
+		// after heavy prior work such as 1 MiB!).
 		canExceed := (budget.recordsConsumed == 0 && budget.bytesConsumed <= 2*(64<<10)) ||
-			(allowOversizedFirst && budget.bytesConsumed <= codexDrainPollMaxBytes/2)
+			(allowOversizedFirst && budget.bytesConsumed <= 4*(64<<10))
+		if budget.prefetchMaxBytes > 0 {
+			canExceed = false
+			if readLimit > budget.prefetchMaxBytes {
+				readLimit = budget.prefetchMaxBytes
+			}
+		}
 		if !canExceed && readLimit > budget.bytesLeft {
 			readLimit = budget.bytesLeft
 		}
@@ -552,7 +556,9 @@ func readRecordAtBudgetedMode(path string, offset int64, expectedFileID string, 
 		}
 		budget.chargeRawBytes(cr.n)
 		if budget != nil && errors.Is(readErr, io.EOF) && offset+readLimit < info.Size() && cr.n >= readLimit {
-			budget.exhausted = true
+			if budget.prefetchMaxBytes <= 0 {
+				budget.exhausted = true
+			}
 			return nil, errReadRecordBudgetExhausted
 		}
 		return nil, readErr

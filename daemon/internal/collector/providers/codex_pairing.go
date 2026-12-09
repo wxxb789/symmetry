@@ -57,6 +57,13 @@ type codexContinuation struct {
 	LastConsumedTimeNS  int64          `json:"lct,omitempty"`
 	HasLastConsumedTime bool           `json:"hlct,omitempty"`
 	Messages            *messageLedger `json:"m,omitempty"`
+	// PrefetchMetaFirst is a non-secret flag set when an oversized (>2 MiB)
+	// record exhausted the poll budget before reconstructing its saved model or
+	// pending tool call. On the next fresh poll, the collector reconstructs the
+	// small metadata record FIRST (within the 2 MiB budget) BEFORE scanning the
+	// oversized record so neither model nor tool attribution is ever dropped
+	// and an oversized record never livelocks (P2-R17e)!
+	PrefetchMetaFirst bool `json:"pmf,omitempty"`
 }
 
 // pendingFallbackEvent holds an unpaired event_msg in the single unified
@@ -113,6 +120,11 @@ type codexResolutionProbe struct {
 	// VerifiedChunks tracks incremental multi-poll chunk verification progress
 	// across [FenceOffset, ScanOffset) without starving on >2 MiB prefixes (P2-R15c).
 	VerifiedChunks int `json:"vc,omitempty"`
+	// PrefixNeedsReverify marks that [FenceOffset, ScanOffset) was NOT
+	// verified on the last poll (skipped only to advance past a >2 MiB line).
+	// No immediate-pair or boundary commit is allowed until [FenceOffset,
+	// ScanOffset) is re-verified against ChunkSHAs (P1-R17a)!
+	PrefixNeedsReverify bool `json:"pnr,omitempty"`
 }
 
 const (
@@ -160,6 +172,13 @@ type codexDrainChunkProgress struct {
 	ScanTail       string         `json:"st,omitempty"`
 	PriorEventCnt  map[string]int `json:"pe,omitempty"`
 	PostCanonCnt   map[string]int `json:"pc,omitempty"`
+	// ClosingVerifyNeeded requests closing-boundary verification on the next
+	// fresh poll when an oversized (>2 MiB) closing boundary could not fit in
+	// the same poll as chunk reconstruction (P2-R17d).
+	ClosingVerifyNeeded bool `json:"cvn,omitempty"`
+	// ClosingVerified marks that the closing boundary chunk was already
+	// verified for this chunk on a dedicated fresh poll (P2-R17d).
+	ClosingVerified bool `json:"cv,omitempty"`
 }
 
 // codexB1AckProgress preserves verifiable B1 canonical ACK progress across
@@ -258,6 +277,10 @@ type codexClosedTurnDrain struct {
 	// CanonChunkEnds when RangeInvalidated is true and the ACK prefix exceeds
 	// one poll budget (P2-R15c).
 	VerifiedAckChunks int `json:"vac,omitempty"`
+	// PrefetchMetaFirst requests preloading the drain's model/tool metadata on
+	// the next fresh poll before reading an oversized (>2 MiB) drain record
+	// (P2-R17e).
+	PrefetchMetaFirst bool `json:"pmf,omitempty"`
 }
 
 type messageLedger struct {
@@ -568,20 +591,32 @@ func flushCodexDeferred(
 	currentCont func() codexContinuation,
 	drafts *[]collector.TurnDraft,
 	budget *codexPollBudget,
-) {
+) (hitBudget bool) {
 	if len(flushed) == 0 {
-		return
+		return false
 	}
 	currentTurnKey = normalizeCodexTurnKey(currentTurnKey)
 	savedQueue := messages.PendingQueue
 	for i, pf := range flushed {
 		var draft collector.TurnDraft
 		var ok bool
+		var budYield bool
 		if d, found := livePending[liveKey(pf)]; found {
 			delete(livePending, liveKey(pf))
 			draft, ok = d, true
 		} else {
-			draft, ok = reconstructCodexFallbackEvent(ref.Path, expectedFileID, pf, lastTime, budget)
+			draft, ok, budYield = reconstructCodexFallbackEvent(ref.Path, expectedFileID, pf, lastTime, budget)
+		}
+		if budYield {
+			// P1-R17b: Retryable budget exhaustion MUST NOT discard queued
+			// events! Re-queue flushed[i:] ahead of savedQueue so the next
+			// fresh poll reconstructs and emits them intact.
+			rest := flushed[i:]
+			combined := make([]pendingFallbackEvent, 0, len(rest)+len(savedQueue))
+			combined = append(combined, rest...)
+			combined = append(combined, savedQueue...)
+			messages.PendingQueue = combined
+			return true
 		}
 		if !ok {
 			continue
@@ -613,6 +648,7 @@ func flushCodexDeferred(
 		*drafts = append(*drafts, draft)
 	}
 	messages.PendingQueue = savedQueue
+	return false
 }
 
 func codexMirrorKey(turnKey, role, text string) string {
@@ -638,13 +674,7 @@ func reconstructCodexModelMode(path string, offset int64, expectedFileID string,
 			return cached, false
 		}
 	}
-	var line []byte
-	var err error
-	if allowOversized {
-		line, err = readRecordAtBudgetedOversized(path, offset, expectedFileID, budget)
-	} else {
-		line, err = readRecordAtBudgeted(path, offset, expectedFileID, budget)
-	}
+	line, err := readRecordAtBudgetedMode(path, offset, expectedFileID, budget, allowOversized)
 	if err != nil {
 		return "", errors.Is(err, errReadRecordBudgetExhausted)
 	}
@@ -668,39 +698,42 @@ func reconstructCodexFallbackEvent(
 	pf pendingFallbackEvent,
 	fallbackTime time.Time,
 	budget *codexPollBudget,
-) (collector.TurnDraft, bool) {
+) (collector.TurnDraft, bool, bool) {
 	if path == "" || pf.Offset < 0 || pf.RecordSHA256 == "" {
-		return collector.TurnDraft{}, false
+		return collector.TurnDraft{}, false, false
 	}
 	line, err := readRecordAtBudgeted(path, pf.Offset, expectedFileID, budget)
+	if errors.Is(err, errReadRecordBudgetExhausted) {
+		return collector.TurnDraft{}, false, true
+	}
 	if err != nil || lineSHA256(line) != pf.RecordSHA256 {
-		return collector.TurnDraft{}, false
+		return collector.TurnDraft{}, false, false
 	}
 	object, ok := decodeObject(line)
 	if !ok || fieldString(object, "type") != "event_msg" {
-		return collector.TurnDraft{}, false
+		return collector.TurnDraft{}, false, false
 	}
 	payload := nested(object, "payload")
 	if payload == nil {
-		return collector.TurnDraft{}, false
+		return collector.TurnDraft{}, false, false
 	}
 	evType := fieldString(payload, "type")
 	role := "user"
 	if evType == "agent_message" {
 		role = "assistant"
 	} else if evType != "user_message" {
-		return collector.TurnDraft{}, false
+		return collector.TurnDraft{}, false, false
 	}
 	text := fieldString(payload, "message")
 	if strings.TrimSpace(text) == "" {
 		text = contentText(fieldRaw(payload, "content"))
 	}
 	if strings.TrimSpace(text) == "" {
-		return collector.TurnDraft{}, false
+		return collector.TurnDraft{}, false, false
 	}
 	resolved, ok := roleOf(role)
 	if !ok {
-		return collector.TurnDraft{}, false
+		return collector.TurnDraft{}, false, false
 	}
 	occurredAt := timestampFromAny(fieldRaw(object, "timestamp"))
 	if occurredAt.IsZero() {
@@ -708,7 +741,11 @@ func reconstructCodexFallbackEvent(
 	}
 	model := ""
 	if pf.HasModel {
-		model = reconstructCodexModel(path, pf.ModelOffset, expectedFileID, budget)
+		m, hitBud := reconstructCodexModelBudgeted(path, pf.ModelOffset, expectedFileID, budget)
+		if hitBud {
+			return collector.TurnDraft{}, false, true
+		}
+		model = m
 	}
 	return collector.TurnDraft{
 		Role:           resolved,
@@ -716,7 +753,7 @@ func reconstructCodexFallbackEvent(
 		Content:        text,
 		NativeSeedHint: pf.Foreign,
 		OccurredAt:     occurredAt,
-	}, true
+	}, true, false
 }
 
 func codexApplyStopCoord(delta *collector.ParseDelta, stop *codexCheckpointCoord) {

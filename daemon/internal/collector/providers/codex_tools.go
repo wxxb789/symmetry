@@ -3,6 +3,7 @@ package providers
 import (
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 )
@@ -182,4 +183,139 @@ func codexResultEntryID(entryID, callID string) string {
 		return ""
 	}
 	return callID + ":result"
+}
+
+// codexPrefetchMeta preloads saved model and pending tool-call metadata BEFORE
+// scanning an oversized (>2 MiB) next record when a prior poll yielded on
+// metadata reconstruction budget (P2-R17e). Runs strictly inside the shared
+// pollBudget; never persists raw model/tool data in Continuation.
+func codexPrefetchMeta(
+	path, expectedFileID string,
+	peek codexContinuation,
+	budget *codexPollBudget,
+) {
+	wantPrefetch := peek.PrefetchMetaFirst ||
+		(peek.Messages != nil && peek.Messages.ClosedDrain != nil && peek.Messages.ClosedDrain.PrefetchMetaFirst)
+	if path == "" || !wantPrefetch {
+		return
+	}
+	// P2-R17e: Prefetch ONLY small metadata records (<= 64 KiB cap) so an
+	// oversized (>2 MiB) model record is never eagerly read (nor wastes 2 MiB
+	// trying and failing) before a small ClosedDrain scan, while small
+	// model/tool records load cleanly ahead of an oversized (>2 MiB)
+	// canonical/message!
+	if budget != nil {
+		// Cap prefetch read at 16 KiB so a >2 MiB model record never wastes
+		// significant budget during prefetch; it is read lazily when needed.
+		budget.prefetchMaxBytes = 16 << 10
+		defer func() { budget.prefetchMaxBytes = 0 }()
+	}
+	if peek.Messages != nil && peek.Messages.ClosedDrain != nil {
+		cd := peek.Messages.ClosedDrain
+		if cd.HasModelOffset && cd.ModelOffset >= 0 {
+			_, _ = reconstructCodexModelBudgeted(path, cd.ModelOffset, expectedFileID, budget)
+		}
+		if cd.FenceHasModel && cd.FenceModelOffset >= 0 {
+			_, _ = reconstructCodexModelBudgeted(path, cd.FenceModelOffset, expectedFileID, budget)
+		}
+	} else if peek.HasModelOffset && peek.ModelOffset >= 0 {
+		_, _ = reconstructCodexModelBudgeted(path, peek.ModelOffset, expectedFileID, budget)
+	}
+	if peek.Tools != nil && len(peek.Tools.Pending) > 0 && budget != nil {
+		if budget.prefetchedTools == nil {
+			budget.prefetchedTools = make(map[string]toolCallInfo, len(peek.Tools.Pending))
+		}
+		for _, k := range peek.Tools.Order {
+			refTool, ok := peek.Tools.Pending[k]
+			if !ok || refTool.Offset < 0 || refTool.RecordSHA256 == "" {
+				continue
+			}
+			line, rerr := readRecordAtBudgeted(path, refTool.Offset, expectedFileID, budget)
+			if rerr != nil {
+				break
+			}
+			if lineSHA256(line) == refTool.RecordSHA256 {
+				if obj, okObj := decodeObject(line); okObj {
+					p := nested(obj, "payload")
+					cid := firstNonEmpty(fieldString(p, "call_id"), fieldString(p, "id"))
+					if recovered, okRec := reconstructCodexCall(line, cid); okRec && recovered.Class == refTool.Class {
+						recovered.Overflow = refTool.Overflow || recovered.Overflow
+						budget.prefetchedTools[k] = recovered
+					}
+				}
+			}
+		}
+	}
+}
+
+// codexEmitImmediatePair emits an immediate pair canonical draft and updates
+// lastCoord/model/lastTime. Returns (emitted, hitBudget).
+func codexEmitImmediatePair(
+	pairHit *codexImmediatePairHit,
+	getModel func() (string, bool),
+	modelOffset *int64,
+	hasModelOffset *bool,
+	model *string,
+	modelLoaded *bool,
+	lastTime *time.Time,
+	foreign bool,
+	session *collector.CollectedSession,
+	drafts *[]collector.TurnDraft,
+	lastCoord *codexCheckpointCoord,
+	currentCont func() codexContinuation,
+) (emitted bool, hitBudget bool) {
+	if pairHit.hasModel {
+		*modelOffset = pairHit.modelOff
+		*hasModelOffset = true
+		if pairHit.modelVal != "" {
+			*model = pairHit.modelVal
+			*modelLoaded = true
+		} else {
+			*modelLoaded = false
+			*model = ""
+		}
+	}
+	if pairHit.hasTime {
+		*lastTime = codexDecodeTime(pairHit.lastTimeNS, true)
+	}
+	canonRec := pairHit.canonRec
+	canonObj, _ := decodeObject(canonRec.Line)
+	canonTS := timestampFromAny(fieldRaw(canonObj, "timestamp"))
+	if canonTS.IsZero() {
+		canonTS = *lastTime
+	} else {
+		*lastTime = canonTS
+	}
+	canonPayload := nested(canonObj, "payload")
+	canonRole, okRole := roleOf(fieldString(canonPayload, "role"))
+	if !okRole {
+		return false, false
+	}
+	pairModel, modBud := getModel()
+	if modBud {
+		return false, true
+	}
+	beforeCanon := len(*drafts)
+	*drafts = append(*drafts, collector.TurnDraft{
+		NativeEntryID:   fieldString(canonPayload, "id"),
+		Role:            canonRole,
+		Model:           pairModel,
+		Content:         contentText(fieldRaw(canonPayload, "content")),
+		NativeSeedHint:  foreign,
+		OccurredAt:      canonTS,
+		SourceOffsetEnd: canonRec.EndOffset,
+	})
+	*lastCoord = codexCheckpointCoord{
+		offsetEnd: canonRec.EndOffset,
+		prefixSHA: canonRec.PrefixSHA256,
+		tailSHA:   canonRec.TailSHA256,
+	}
+	stampRecordCheckpoint(*drafts, beforeCanon, canonRec, currentCont())
+	if session != nil && beforeCanon < len(*drafts) {
+		for i := beforeCanon; i < len(*drafts); i++ {
+			copied := *session
+			(*drafts)[i].RecordSession = &copied
+		}
+	}
+	return true, false
 }
