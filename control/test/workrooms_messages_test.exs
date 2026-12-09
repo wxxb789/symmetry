@@ -5,6 +5,7 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
   import SymmetryControl.AuthFixtures
   import SymmetryControl.GraphFixtures
 
+  alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms
 
@@ -135,13 +136,12 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
   test "publishing an agent reply enforces contiguity, debits hops, and appends one exhaustion notice", ctx do
     room = workroom(ctx.project, %{max_agent_hops: 1})
     run = run(ctx.instance, ctx.user, room, %{target_agent_profile: "codex"})
-    start_turn(run)
+    turn = start_turn(run)
 
     assert {:ok, receipt} =
              Workrooms.publish_reply(room, run.run_id, run_credential(run), %{
-               turn_id: "turn-1",
-               body: "@claude and @pi pick this up",
-               observed_room_seq: 0
+               turn_id: turn.turn_id,
+               body: "@claude and @pi pick this up"
              })
 
     assert receipt.event["seq"] == 1
@@ -160,14 +160,19 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     assert receipt.notice["kind"] == "system_notice"
     assert receipt.notice["payload"]["skipped_targets"] == ["pi"]
 
+    # Start a new turn on the stale run (observed_room_seq == 2), then advance room_seq to 3
+    # and verify caller-supplied observed_room_seq: 3 cannot bypass the locked DB watermark (P1-03).
+    turn2 = start_turn(run, %{turn_id: "turn-2"})
+    {:ok, _human} = Workrooms.post_message(room, ctx.credential, %{body: "newer", client_msg_id: "newer-1"})
+
     stale =
       Workrooms.publish_reply(room, run.run_id, run_credential(run), %{
-        turn_id: "turn-2",
+        turn_id: turn2.turn_id,
         body: "late",
-        observed_room_seq: 0
+        observed_room_seq: 3
       })
 
-    assert stale == {:error, {:stale_room_seq, 2}}
+    assert stale == {:error, {:stale_room_seq, 3}}
   end
 
   test "stale reply becomes a sequenced held draft with a bounded readonly reconcile while retaining the claim", ctx do
@@ -273,8 +278,16 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     room = workroom(ctx.project, %{max_agent_hops: 3})
     {:ok, _human} = Workrooms.post_message(room, ctx.credential, %{body: "human", client_msg_id: "h"})
 
-    assert {:ok, automation} =
+    # Non-human credentials cannot call post_message (P1-05).
+    assert {:error, :unauthorized_credential_class} =
              Workrooms.post_message(room, instance_credential(ctx.instance), %{
+               body: "@codex webhook event",
+               client_msg_id: "automation-1"
+             })
+
+    # Trusted internal automation entry point starts an automation epoch with 0 hops.
+    assert {:ok, automation} =
+             Workrooms.post_system_message(room, %{
                body: "@codex webhook event",
                client_msg_id: "automation-1"
              })
@@ -283,5 +296,141 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     assert automation.epoch_id == 2
     assert Repo.one(from(w in "workrooms", where: w.id == type(^room, :binary_id), select: w.epoch_kind)) == "automation"
     assert Repo.one(from(w in "workrooms", where: w.id == type(^room, :binary_id), select: w.agent_hops_remaining)) == 0
+  end
+
+  test "NO_REPLY settles readonly runs silently and emits compact mutation receipts for writers (P1-11)", ctx do
+    room = workroom(ctx.project)
+    ro_run = run(ctx.instance, ctx.user, room, %{target_agent_profile: "consultant", access_mode: "readonly"})
+    ro_turn = start_turn(ro_run)
+
+    assert {:ok, silent} =
+             Workrooms.publish_reply(room, ro_run.run_id, run_credential(ro_run), %{
+               turn_id: ro_turn.turn_id,
+               body: "  NO_REPLY  "
+             })
+
+    assert silent.silent == true
+    assert silent.event == nil
+    assert silent.room_seq == 0
+    assert Repo.one(from(w in "workrooms", where: w.id == type(^room, :binary_id), select: w.room_seq)) == 0
+
+    writer_run = run(ctx.instance, ctx.user, room, %{target_agent_profile: "codex", access_mode: "writer"})
+    writer_turn = start_turn(writer_run)
+
+    assert {:ok, receipt} =
+             Workrooms.publish_reply(room, writer_run.run_id, run_credential(writer_run), %{
+               turn_id: writer_turn.turn_id,
+               body: "NO_REPLY",
+               mutated_files: 2
+             })
+
+    refute receipt.silent
+    assert receipt.event["kind"] == "system_notice"
+    assert receipt.event["payload"]["body"] =~ "codex modified 2 files without prose comment"
+  end
+
+  test "held-draft chain propagates root_request_id across generations and stops at attempt 2 (P1-04)", ctx do
+    room = workroom(ctx.project)
+    root_run = run(ctx.instance, ctx.user, room, %{target_agent_profile: "codex"})
+    start_turn(root_run, %{turn_id: "root-turn"})
+    {:ok, _} = Workrooms.post_message(room, ctx.credential, %{body: "stale 1", client_msg_id: "chain-1"})
+
+    assert {:ok, r1} =
+             Workrooms.hold_stale_reply(room, root_run.run_id, run_credential(root_run), %{
+               turn_id: "root-turn",
+               body: "draft 1"
+             })
+
+    assert r1.state == "reconciling"
+    assert r1.reconcile_request_id
+
+    # Run the first reconcile request (R1) and let IT go stale too -> must propagate root_request_id!
+    {:ok, admitted_r1} =
+      Workrooms.admit_next(room, instance_credential(ctx.instance), %{request_id: r1.reconcile_request_id})
+
+    r1_cred = %Credential{
+      kind: :run_token,
+      id: admitted_r1["run_id"],
+      instance_id: ctx.instance.id,
+      user_id: ctx.user.id,
+      raw_token: admitted_r1["run_token"]
+    }
+
+    {:ok, _} =
+      Workrooms.start_turn(admitted_r1["run_id"], r1_cred, %{
+        turn_id: "r1-turn",
+        steer_mode: "unsupported",
+        claim_id: admitted_r1["claim_id"],
+        generation: admitted_r1["generation"]
+      })
+
+    {:ok, _} = Workrooms.post_message(room, ctx.credential, %{body: "stale 2", client_msg_id: "chain-2"})
+
+    assert {:ok, r2} =
+             Workrooms.hold_stale_reply(room, admitted_r1["run_id"], r1_cred, %{
+               turn_id: "r1-turn",
+               body: "draft 2",
+               claim_id: admitted_r1["claim_id"],
+               generation: admitted_r1["generation"]
+             })
+
+    assert r2.state == "reconciling"
+    assert r2.attempt == 2
+
+    # Run the second reconcile request (R2) and let IT go stale -> MUST hit held_for_human (no R3).
+    {:ok, admitted_r2} =
+      Workrooms.admit_next(room, instance_credential(ctx.instance), %{request_id: r2.reconcile_request_id})
+
+    r2_cred = %Credential{
+      kind: :run_token,
+      id: admitted_r2["run_id"],
+      instance_id: ctx.instance.id,
+      user_id: ctx.user.id,
+      raw_token: admitted_r2["run_token"]
+    }
+
+    {:ok, _} =
+      Workrooms.start_turn(admitted_r2["run_id"], r2_cred, %{
+        turn_id: "r2-turn",
+        steer_mode: "unsupported",
+        claim_id: admitted_r2["claim_id"],
+        generation: admitted_r2["generation"]
+      })
+
+    {:ok, _} = Workrooms.post_message(room, ctx.credential, %{body: "stale 3", client_msg_id: "chain-3"})
+
+    assert {:ok, r3} =
+             Workrooms.hold_stale_reply(room, admitted_r2["run_id"], r2_cred, %{
+               turn_id: "r2-turn",
+               body: "draft 3",
+               claim_id: admitted_r2["claim_id"],
+               generation: admitted_r2["generation"]
+             })
+
+    assert r3.state == "held_for_human"
+    assert r3.reconcile_request_id == nil
+  end
+
+  test "quarantine clears authoritative payload and suppresses undelivered commands (P1-06)", ctx do
+    room = workroom(ctx.project)
+    run = run(ctx.instance, ctx.user, room, %{target_agent_profile: "codex"})
+    start_turn(run)
+
+    {:ok, msg} =
+      Workrooms.post_message(room, ctx.credential, %{
+        body: "@codex secret_token_xyz",
+        client_msg_id: "redact-me"
+      })
+
+    assert {:ok, _} = Workrooms.redact(room, ctx.credential, msg.seq, "secret leak")
+
+    assert Repo.one(
+             from(e in "room_events",
+               where: e.workroom_id == type(^room, :binary_id) and e.seq == ^msg.seq,
+               select: e.payload
+             )
+           ) == %{}
+
+    assert Workrooms.pending_commands(room, instance_credential(ctx.instance)) == []
   end
 end

@@ -19,9 +19,10 @@ import (
 // TerminalKindPrefix names a durable terminal receipt effect. The run and transition
 // identities live in the kind so the payload stays the exact persisted body bytes.
 const (
-	TerminalKindPrefix  = "terminal_transition"
-	StopProofKindPrefix = "stop_proof"
-	EffectKindPrefix    = "external_effect"
+	TerminalKindPrefix         = "terminal_transition"
+	StopProofKindPrefix        = "stop_proof"
+	EffectKindPrefix           = "external_effect"
+	SwitchCompletionKindPrefix = "switch_completion"
 )
 
 // TerminalKind builds the outbox kind for one terminal receipt.
@@ -39,6 +40,11 @@ func EffectKind(actionKey string) string {
 	return EffectKindPrefix + ":" + actionKey
 }
 
+// SwitchCompletionKind builds the outbox kind for one final switch completion receipt (P1-09).
+func SwitchCompletionKind(switchID string) string {
+	return SwitchCompletionKindPrefix + ":" + switchID
+}
+
 // ParseTerminalKind splits a terminal receipt kind.
 func ParseTerminalKind(kind string) (runID, transitionID string, ok bool) {
 	parts := strings.SplitN(kind, ":", 3)
@@ -54,7 +60,7 @@ func ParseReceiptKind(kind string) (prefix, id string, ok bool) {
 	if len(parts) != 2 || parts[1] == "" {
 		return "", "", false
 	}
-	if parts[0] == StopProofKindPrefix || parts[0] == EffectKindPrefix {
+	if parts[0] == StopProofKindPrefix || parts[0] == EffectKindPrefix || parts[0] == SwitchCompletionKindPrefix {
 		return parts[0], parts[1], true
 	}
 	return "", "", false
@@ -69,6 +75,11 @@ type TerminalClient interface {
 // external-effect recovery receipts.
 type ReceiptClient interface {
 	SubmitReceipt(ctx context.Context, instanceToken, kind, id string, body []byte) (*control.ReceiptAck, error)
+}
+
+// SwitchCompletionClient is implemented by Control clients that accept final switch completion receipts.
+type SwitchCompletionClient interface {
+	SubmitSwitchCompletion(ctx context.Context, instanceToken, switchID string, body []byte) (*control.SwitchCompletionAck, error)
 }
 
 // ReceiptHandler handles non-terminal recovery receipts (stop proofs, external effects).
@@ -220,7 +231,17 @@ func (r *Runner) processItem(
 	if prefix, id, ok := ParseReceiptKind(item.Kind); ok {
 		submit := r.ReceiptSubmit
 		if submit == nil {
-			if rc, ok := r.Client.(ReceiptClient); ok {
+			if prefix == SwitchCompletionKindPrefix {
+				if sc, ok := r.Client.(SwitchCompletionClient); ok {
+					submit = func(ctx context.Context, instanceToken, _kind, id string, body []byte) (bool, error) {
+						ack, err := sc.SubmitSwitchCompletion(ctx, instanceToken, id, body)
+						if err != nil {
+							return false, err
+						}
+						return ack.Replayed, nil
+					}
+				}
+			} else if rc, ok := r.Client.(ReceiptClient); ok {
 				submit = func(ctx context.Context, instanceToken, kind, id string, body []byte) (bool, error) {
 					ack, err := rc.SubmitReceipt(ctx, instanceToken, kind, id, body)
 					if err != nil {

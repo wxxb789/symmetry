@@ -13,6 +13,10 @@ import (
 // ErrCCCMissing reports that the packaged local ccc binary is unavailable.
 var ErrCCCMissing = errors.New("local ccc binary is unavailable")
 
+// ErrNoTransferableConversation reports that ccc could not transfer the source conversation
+// and the caller should fall back cleanly to Constructed Context (P2-05).
+var ErrNoTransferableConversation = errors.New("no_transferable_conversation")
+
 // EvidencedTargets are the ccc-supported target harnesses.
 var EvidencedTargets = map[string]bool{
 	"codex":    true,
@@ -23,10 +27,22 @@ var EvidencedTargets = map[string]bool{
 	"dsh":      true,
 }
 
+// EvidencedSources are the ccc-supported source providers.
+var EvidencedSources = map[string]bool{
+	"codex":       true,
+	"claude":      true,
+	"claude_code": true,
+	"pi":          true,
+	"omp":         true,
+	"opencode":    true,
+	"dsh":         true,
+}
+
 // Source identifies the prior session handed to ccc.
 type Source struct {
 	Provider string
 	ID       string
+	Offset   int64
 }
 
 // Losses are honest itemized conversion losses.
@@ -76,9 +92,10 @@ func (ExecRunner) Run(ctx context.Context, dir, name string, args []string) ([]b
 
 // Client invokes `ccc continue ... --verify load --json`.
 type Client struct {
-	Runner  CommandRunner
-	Binary  string
-	Timeout time.Duration
+	Runner       CommandRunner
+	Binary       string
+	TargetBinary string
+	Timeout      time.Duration
 }
 
 // NewClient builds a ccc client from PATH.
@@ -95,13 +112,21 @@ func (c *Client) Available(target string) bool {
 	return err == nil
 }
 
+// SupportsDirection reports whether both source provider and target harness are evidenced for ccc (P2-05).
+func (c *Client) SupportsDirection(sourceProvider, target string) bool {
+	return EvidencedSources[sourceProvider] && c.Available(target)
+}
+
 // Continue converts one source session into the switch staging home.
 func (c *Client) Continue(ctx context.Context, dir string, source Source, target, stagingDir string) (Conversion, error) {
 	if !EvidencedTargets[target] {
 		return Conversion{}, fmt.Errorf("target %q is not an evidenced ccc target", target)
 	}
+	if !EvidencedSources[source.Provider] {
+		return Conversion{}, fmt.Errorf("%w: unsupported source provider %q", ErrNoTransferableConversation, source.Provider)
+	}
 	if source.Provider == "" || source.ID == "" {
-		return Conversion{}, errors.New("ccc source provider and session id are required")
+		return Conversion{}, fmt.Errorf("%w: ccc source provider and session id are required", ErrNoTransferableConversation)
 	}
 	if _, err := c.Runner.LookPath(c.Binary); err != nil {
 		return Conversion{}, ErrCCCMissing
@@ -114,17 +139,29 @@ func (c *Client) Continue(ctx context.Context, dir string, source Source, target
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	provider := source.Provider
+	if provider == "claude_code" {
+		provider = "claude"
+	}
 	args := []string{
 		"continue",
-		source.Provider + ":" + source.ID,
+		provider + ":" + source.ID,
 		"--to", target,
 		"--target-home", stagingDir,
+	}
+	if strings.TrimSpace(c.TargetBinary) != "" {
+		args = append(args, "--target-binary", strings.TrimSpace(c.TargetBinary))
+	}
+	args = append(args,
 		"--verify", "load",
 		"--json",
-	}
+	)
 
 	output, err := c.Runner.Run(runCtx, dir, c.Binary, args)
 	if err != nil {
+		if strings.Contains(err.Error(), "no_transferable_conversation") || strings.Contains(string(output), "no_transferable_conversation") {
+			return Conversion{}, fmt.Errorf("%w: %v", ErrNoTransferableConversation, err)
+		}
 		return Conversion{}, err
 	}
 
@@ -133,10 +170,14 @@ func (c *Client) Continue(ctx context.Context, dir string, source Source, target
 		Installed           *bool   `json:"installed"`
 		Loaded              *bool   `json:"loaded"`
 		SeededTargetSession string  `json:"seeded_target_session_id"`
+		Error               string  `json:"error"`
 		Losses              *Losses `json:"losses"`
 	}
 	if err := json.Unmarshal(output, &wire); err != nil {
 		return Conversion{}, fmt.Errorf("decode ccc json: %w", err)
+	}
+	if wire.Error == "no_transferable_conversation" {
+		return Conversion{}, ErrNoTransferableConversation
 	}
 	if wire.Converted == nil || wire.Installed == nil || wire.Loaded == nil {
 		return Conversion{}, errors.New("ccc json is missing converted/installed/loaded")

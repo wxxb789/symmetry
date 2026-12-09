@@ -1,0 +1,318 @@
+defmodule SymmetryControl.Workrooms.SnapshotRelay do
+  @moduledoc """
+  Consented candidate-bound worktree snapshot relay (`Human A -> Human B` fallback).
+
+  Stages an immutable scanned Git candidate (`candidate_oid`, `file_manifest_sha256`,
+  target instance, 5m expiry), binds driver consent strictly to that immutable tuple,
+  and rebinds `tasks.host_instance_id` + fences Instance A's stale claim only after
+  Instance B verifies exact `candidate_oid` readback.
+  """
+
+  import Ecto.Query
+
+  alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Driver
+  alias SymmetryControl.Workrooms.EventLog
+  alias SymmetryControl.Workrooms.Support
+
+  @default_ttl_seconds 300
+
+  @spec stage_candidate(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def stage_candidate(task_id, %Credential{kind: :instance_token, instance_id: source_instance_id} = credential, attrs) do
+    candidate_oid = Support.attr(attrs, :candidate_oid)
+    manifest_sha = Support.attr(attrs, :file_manifest_sha256)
+    target_instance_id = Support.attr(attrs, :target_instance_id)
+    manifest = Support.attr(attrs, :manifest, %{})
+    excluded_paths = Support.attr(attrs, :excluded_paths, [])
+
+    cond do
+      not valid_oid?(candidate_oid) ->
+        {:error, :invalid_candidate_oid}
+
+      not valid_sha256?(manifest_sha) ->
+        {:error, :invalid_manifest_digest}
+
+      not match?({:ok, _}, Support.cast_uuid(target_instance_id)) ->
+        {:error, :invalid_target_instance}
+
+      not is_map(manifest) ->
+        {:error, :invalid_manifest}
+
+      true ->
+        Repo.transaction(fn ->
+          task = Support.lock_task!(task_id)
+          Driver.authorize_task_member!(task, credential)
+          room = Support.lock_room!(Support.room_id_for_task!(task.id))
+
+          if task.host_instance_id != source_instance_id or is_nil(task.worktree_id) do
+            Repo.rollback(:host_instance_mismatch)
+          end
+
+          # Staging requires no active writer holding the worktree claim on source instance.
+          claim =
+            Repo.one(
+              from(c in "worktree_claims",
+                where:
+                  c.instance_id == type(^source_instance_id, :binary_id) and
+                    c.worktree_id == type(^task.worktree_id, :binary_id),
+                select: %{owner_run_id: c.owner_run_id, active_switch_id: c.active_switch_id},
+                lock: "FOR UPDATE"
+              )
+            )
+
+          if claim && (not is_nil(claim.owner_run_id) or not is_nil(claim.active_switch_id)) do
+            Repo.rollback(:worktree_claimed)
+          end
+
+          transfer_id = Ecto.UUID.generate()
+          ttl = normalize_ttl(Support.attr(attrs, :ttl_seconds))
+          expires_at = DateTime.shift(Support.now(), second: ttl)
+
+          Repo.insert_all("worktree_relay_transfers", [
+            %{
+              id: Ecto.UUID.dump!(transfer_id),
+              task_id: Ecto.UUID.dump!(task.id),
+              workroom_id: Ecto.UUID.dump!(room.id),
+              source_instance_id: Ecto.UUID.dump!(source_instance_id),
+              source_worktree_id: Ecto.UUID.dump!(task.worktree_id),
+              target_instance_id: Ecto.UUID.dump!(target_instance_id),
+              candidate_oid: candidate_oid,
+              file_manifest_sha256: manifest_sha,
+              manifest: manifest,
+              excluded_paths: List.wrap(excluded_paths),
+              state: "staged",
+              expires_at: expires_at
+            }
+          ])
+
+          %{
+            "transfer_id" => transfer_id,
+            "task_id" => task.id,
+            "candidate_oid" => candidate_oid,
+            "file_manifest_sha256" => manifest_sha,
+            "target_instance_id" => target_instance_id,
+            "state" => "staged",
+            "expires_at" => DateTime.to_iso8601(expires_at)
+          }
+        end)
+    end
+  end
+
+  def stage_candidate(_task_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
+
+  @spec consent(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def consent(transfer_id, %Credential{kind: :user_session} = credential, attrs) do
+    candidate_oid = Support.attr(attrs, :candidate_oid)
+    manifest_sha = Support.attr(attrs, :file_manifest_sha256)
+    target_instance_id = Support.attr(attrs, :target_instance_id)
+
+    result =
+      Repo.transaction(fn ->
+        transfer = lock_transfer!(transfer_id)
+        task = Support.lock_task!(transfer.task_id)
+        Driver.authorize_task_member!(task, credential)
+        room = Support.lock_room!(transfer.workroom_id)
+        Support.authorize_driver!(task, credential)
+
+        now = Support.now()
+
+        cond do
+          DateTime.after?(now, transfer.expires_at) ->
+            Repo.update_all(
+              from(t in "worktree_relay_transfers", where: t.id == type(^transfer.id, :binary_id)),
+              set: [state: "expired", updated_at: now]
+            )
+
+            Repo.rollback(:relay_consent_expired)
+
+          transfer.candidate_oid != candidate_oid or
+            transfer.file_manifest_sha256 != manifest_sha or
+              transfer.target_instance_id != target_instance_id ->
+            Repo.rollback(:relay_candidate_mismatch)
+
+          transfer.state == "consented" ->
+            %{replayed: true, transfer_id: transfer.id, state: "consented", event: nil}
+
+          transfer.state != "staged" ->
+            Repo.rollback(:relay_invalid_state)
+
+          true ->
+            Repo.update_all(
+              from(t in "worktree_relay_transfers", where: t.id == type(^transfer.id, :binary_id)),
+              set: [
+                state: "consented",
+                consented_by_user_id: Ecto.UUID.dump!(credential.user_id),
+                consented_at: now,
+                updated_at: now
+              ]
+            )
+
+            event =
+              EventLog.append!(room, %{
+                kind: "relay_state",
+                author_kind: "user",
+                author_user_id: credential.user_id,
+                payload: %{
+                  "relay_kind" => "snapshot_transfer",
+                  "state" => "consented",
+                  "transfer_id" => transfer.id,
+                  "candidate_oid" => transfer.candidate_oid,
+                  "file_manifest_sha256" => transfer.file_manifest_sha256,
+                  "target_instance_id" => transfer.target_instance_id
+                }
+              })
+
+            %{replayed: false, transfer_id: transfer.id, state: "consented", event: event}
+        end
+      end)
+
+    with {:ok, receipt} <- result do
+      if receipt.event, do: EventLog.broadcast(receipt.event)
+      {:ok, receipt}
+    end
+  end
+
+  def consent(_transfer_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
+
+  @spec complete_transfer(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def complete_transfer(
+        transfer_id,
+        %Credential{kind: :instance_token, instance_id: target_instance_id} = credential,
+        attrs
+      ) do
+    verified_oid = Support.attr(attrs, :verified_candidate_oid)
+    target_worktree_id = Support.attr(attrs, :target_worktree_id)
+
+    result =
+      Repo.transaction(fn ->
+        transfer = lock_transfer!(transfer_id)
+        task = Support.lock_task!(transfer.task_id)
+        Driver.authorize_task_member!(task, credential)
+        room = Support.lock_room!(transfer.workroom_id)
+
+        cond do
+          transfer.target_instance_id != target_instance_id ->
+            Repo.rollback(:unauthorized)
+
+          transfer.state == "transferred" and verified_oid == transfer.candidate_oid ->
+            %{replayed: true, transfer_id: transfer.id, state: "transferred", event: nil}
+
+          transfer.state != "consented" ->
+            Repo.rollback(:relay_consent_required)
+
+          verified_oid != transfer.candidate_oid ->
+            Repo.rollback(:relay_candidate_mismatch)
+
+          not match?({:ok, _}, Support.cast_uuid(target_worktree_id)) ->
+            Repo.rollback(:worktree_not_found)
+
+          true ->
+            now = Support.now()
+
+            # Fence the former host's worktree claim and rebind task host_instance_id + worktree_id.
+            Repo.update_all(
+              from(c in "worktree_claims",
+                where:
+                  c.instance_id == type(^transfer.source_instance_id, :binary_id) and
+                    c.worktree_id == type(^transfer.source_worktree_id, :binary_id)
+              ),
+              set: [owner_run_id: nil, owner_fence: nil, updated_at: now]
+            )
+
+            Repo.update_all(
+              from(t in "tasks", where: t.id == type(^task.id, :binary_id)),
+              set: [
+                host_instance_id: Ecto.UUID.dump!(target_instance_id),
+                worktree_id: Ecto.UUID.dump!(target_worktree_id),
+                updated_at: now
+              ]
+            )
+
+            Repo.update_all(
+              from(t in "worktree_relay_transfers", where: t.id == type(^transfer.id, :binary_id)),
+              set: [
+                state: "transferred",
+                verified_target_worktree_id: Ecto.UUID.dump!(target_worktree_id),
+                completed_at: now,
+                updated_at: now
+              ]
+            )
+
+            event =
+              EventLog.append!(room, %{
+                kind: "relay_state",
+                author_kind: "system",
+                payload: %{
+                  "relay_kind" => "snapshot_transfer",
+                  "state" => "transferred",
+                  "transfer_id" => transfer.id,
+                  "candidate_oid" => transfer.candidate_oid,
+                  "source_instance_id" => transfer.source_instance_id,
+                  "target_instance_id" => target_instance_id,
+                  "target_worktree_id" => target_worktree_id
+                }
+              })
+
+            %{
+              replayed: false,
+              transfer_id: transfer.id,
+              state: "transferred",
+              candidate_oid: transfer.candidate_oid,
+              event: event
+            }
+        end
+      end)
+
+    with {:ok, receipt} <- result do
+      if receipt.event, do: EventLog.broadcast(receipt.event)
+      {:ok, receipt}
+    end
+  end
+
+  def complete_transfer(_transfer_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
+
+  defp lock_transfer!(transfer_id) do
+    uuid = Support.uuid!(transfer_id)
+
+    case Repo.one(
+           from(t in "worktree_relay_transfers",
+             where: t.id == type(^uuid, :binary_id),
+             select: %{
+               id: t.id,
+               task_id: t.task_id,
+               workroom_id: t.workroom_id,
+               source_instance_id: t.source_instance_id,
+               source_worktree_id: t.source_worktree_id,
+               target_instance_id: t.target_instance_id,
+               candidate_oid: t.candidate_oid,
+               file_manifest_sha256: t.file_manifest_sha256,
+               state: t.state,
+               expires_at: t.expires_at
+             },
+             lock: "FOR UPDATE"
+           )
+         ) do
+      nil ->
+        Repo.rollback(:relay_not_found)
+
+      row ->
+        row
+        |> Map.update!(:id, &Support.uuid_string/1)
+        |> Map.update!(:task_id, &Support.uuid_string/1)
+        |> Map.update!(:workroom_id, &Support.uuid_string/1)
+        |> Map.update!(:source_instance_id, &Support.uuid_string/1)
+        |> Map.update!(:source_worktree_id, &Support.uuid_string/1)
+        |> Map.update!(:target_instance_id, &Support.uuid_string/1)
+    end
+  end
+
+  defp valid_oid?(value) when is_binary(value), do: Regex.match?(~r/^[0-9a-f]{40}([0-9a-f]{24})?$/, value)
+  defp valid_oid?(_), do: false
+
+  defp valid_sha256?(value) when is_binary(value), do: Regex.match?(~r/^[0-9a-f]{64}$/, value)
+  defp valid_sha256?(_), do: false
+
+  defp normalize_ttl(value) when is_integer(value) and value in 10..600, do: value
+  defp normalize_ttl(_), do: @default_ttl_seconds
+end

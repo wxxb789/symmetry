@@ -557,6 +557,24 @@ const gddStageSchema = v.nullable(
   }),
 );
 
+const snapshotDiffSchema = v.nullable(
+  v.strictObject({
+    branch: v.optional(v.pipe(v.string(), cpMaxLength(256))),
+    head: v.pipe(v.string(), v.regex(gitOid)),
+    dirty: v.boolean(),
+    changed_paths: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1000000)),
+    reported_at: v.optional(v.nullable(v.string())),
+  }),
+);
+
+const pinnedArtifactSchema = v.strictObject({
+  artifact_key: v.pipe(v.string(), cpMinLength(1), cpMaxLength(256)),
+  title: v.pipe(v.string(), cpMaxLength(512)),
+  kind: v.pipe(v.string(), cpMinLength(1), cpMaxLength(64)),
+  uri: v.optional(v.nullable(v.pipe(v.string(), cpMaxLength(2048)))),
+  sha256: v.optional(v.nullable(v.pipe(v.string(), v.regex(optionalSha256)))),
+});
+
 const joinEventSchema = v.union([roomEventSchema, quarantinedTombstoneSchema]);
 
 const workroomSnapshotSchema = v.strictObject({
@@ -565,6 +583,8 @@ const workroomSnapshotSchema = v.strictObject({
   contract_revision: contractRevisionSchema,
   plan: v.pipe(v.array(planItemSchema), v.maxLength(200)),
   gdd_stage: gddStageSchema,
+  diff: v.optional(snapshotDiffSchema),
+  artifacts: v.optional(v.pipe(v.array(pinnedArtifactSchema), v.maxLength(100))),
   recent_events: v.pipe(v.array(joinEventSchema), v.maxLength(100)),
   finalized_turns: v.pipe(v.array(workroomTurnSchema), v.maxLength(100)),
 });

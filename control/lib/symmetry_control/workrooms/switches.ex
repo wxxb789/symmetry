@@ -25,20 +25,23 @@ defmodule SymmetryControl.Workrooms.Switches do
 
   @spec initiate(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def initiate(task_id, credential, attrs) do
-    Support.authorize_human!(credential)
-    to_profile = Support.attr(attrs, :to_agent_profile)
-    from_run_id = Support.attr(attrs, :from_run_id)
-    expected_revision = Support.attr(attrs, :expected_driver_revision)
+    if credential.kind == :user_session do
+      to_profile = Support.attr(attrs, :to_agent_profile)
+      from_run_id = Support.attr(attrs, :from_run_id)
+      expected_revision = Support.attr(attrs, :expected_driver_revision)
 
-    cond do
-      not valid_profile?(to_profile) -> {:error, :invalid_agent_profile}
-      not match?({:ok, _}, Support.cast_uuid(from_run_id)) -> {:error, :invalid_run}
-      not is_integer(expected_revision) -> {:error, :invalid_driver_revision}
-      true -> do_initiate(task_id, credential, to_profile, from_run_id, expected_revision, attrs)
+      cond do
+        not valid_profile?(to_profile) -> {:error, :invalid_agent_profile}
+        not match?({:ok, _}, Support.cast_uuid(from_run_id)) -> {:error, :invalid_run}
+        not is_integer(expected_revision) -> {:error, :invalid_driver_revision}
+        true -> do_initiate(task_id, credential, to_profile, from_run_id, expected_revision, attrs)
+      end
+    else
+      {:error, :unauthorized_credential_class}
     end
   end
 
-  defp do_initiate(task_id, credential, to_profile, from_run_id, expected_revision, attrs) do
+  defp do_initiate(task_id, credential, to_profile, from_run_id, expected_revision, _attrs) do
     result =
       Repo.transaction(fn ->
         task = Support.lock_task!(task_id)
@@ -80,6 +83,12 @@ defmodule SymmetryControl.Workrooms.Switches do
           true ->
             switch_id = Ecto.UUID.generate()
 
+            # Prefer daemon-verified run.harness_session_id (or claim owner_fence.owner_session_id)
+            # over human-supplied source_session_id; never default to a turn ID.
+            verified_session =
+              non_empty(run.harness_session_id) ||
+                non_empty(Map.get(claim.owner_fence, "owner_session_id"))
+
             Repo.insert_all("agent_switch_handoffs", [
               %{
                 task_id: Ecto.UUID.dump!(task.id),
@@ -88,8 +97,8 @@ defmodule SymmetryControl.Workrooms.Switches do
                 from_run_id: Ecto.UUID.dump!(run.id),
                 from_fence: claim.owner_fence,
                 to_agent_profile: to_profile,
-                source_session_id: Support.attr(attrs, :source_session_id, run.active_turn_id),
-                source_end_offset: Support.attr(attrs, :source_end_offset),
+                source_session_id: verified_session,
+                source_end_offset: nil,
                 room_seq_cut: room.room_seq,
                 state: "pending"
               }
@@ -170,22 +179,36 @@ defmodule SymmetryControl.Workrooms.Switches do
     outcome = Support.attr(body, :outcome)
     fidelity = Support.attr(body, :fidelity)
     stop_proof = Support.attr(body, :stop_proof)
+    body_switch_id = Support.attr(body, :switch_id)
+    body_worktree_id = Support.attr(body, :worktree_id)
+    body_from_run_id = Support.attr(body, :from_run_id)
 
     cond do
+      body_switch_id != handoff.switch_id or
+        body_worktree_id != handoff.worktree_id or
+          body_from_run_id != handoff.from_run_id ->
+        {:error, :switch_identity_mismatch}
+
       outcome not in ["completed", "aborted"] ->
         {:error, :invalid_outcome}
-
-      not valid_fidelity?(fidelity) ->
-        {:error, :invalid_fidelity}
-
-      outcome == "completed" and not valid_seeded_session?(Support.attr(fidelity, :seeded_target_session_id)) ->
-        {:error, :invalid_seeded_session}
 
       not Support.valid_stop_proof?(stop_proof) ->
         {:error, :unproven_stop}
 
       true ->
-        run_completion(handoff, credential, outcome, fidelity, stop_proof, body)
+        case normalize_fidelity(fidelity) do
+          {:ok, normalized_fidelity} ->
+            if outcome == "completed" and
+                 not valid_seeded_session?(Support.attr(normalized_fidelity, :seeded_target_session_id)) do
+              {:error, :invalid_seeded_session}
+            else
+              normalized_body = Map.put(body, "fidelity", normalized_fidelity)
+              run_completion(handoff, credential, outcome, normalized_fidelity, stop_proof, normalized_body)
+            end
+
+          :error ->
+            {:error, :invalid_fidelity}
+        end
     end
   end
 
@@ -233,8 +256,10 @@ defmodule SymmetryControl.Workrooms.Switches do
     end
   end
 
-  defp apply_completion!(room, task, handoff, claim, outcome, fidelity, _stop_proof, _body) do
+  defp apply_completion!(room, task, handoff, claim, outcome, fidelity, _stop_proof, body) do
     seeded = Support.attr(fidelity, :seeded_target_session_id)
+    abort_error = Support.attr(body, :error)
+    completion_digest = completion_digest(outcome, fidelity, handoff.stop_proof, abort_error)
 
     Repo.update_all(
       from(h in "agent_switch_handoffs", where: h.id == type(^handoff.id, :binary_id)),
@@ -242,6 +267,8 @@ defmodule SymmetryControl.Workrooms.Switches do
         state: outcome,
         fidelity: fidelity,
         seeded_target_session_id: seeded,
+        completion_body_sha256: completion_digest,
+        completion_error: abort_error,
         updated_at: Support.now()
       ]
     )
@@ -287,7 +314,13 @@ defmodule SymmetryControl.Workrooms.Switches do
           access_mode: "writer",
           target_agent_profile: handoff.to_agent_profile,
           cause_event_seq: event["seq"],
-          epoch_id: room.epoch_id
+          epoch_id: room.epoch_id,
+          seed_payload: %{
+            "switch_id" => handoff.switch_id,
+            "seeded_target_session_id" => seeded,
+            "converted" => fidelity["converted"],
+            "loaded" => fidelity["loaded"]
+          }
         })
 
       %{
@@ -304,37 +337,59 @@ defmodule SymmetryControl.Workrooms.Switches do
           "notice" => "agent_switch_aborted",
           "switch_id" => handoff.switch_id,
           "to_agent_profile" => handoff.to_agent_profile,
-          "error" => Support.attr(fidelity, :error)
+          "error" => abort_error
         })
 
-      %{switch_id: handoff.switch_id, state: "aborted", fidelity: fidelity, event: event, replayed: false}
+      %{
+        switch_id: handoff.switch_id,
+        state: "aborted",
+        fidelity: fidelity,
+        error: abort_error,
+        event: event,
+        replayed: false
+      }
     end
   end
 
   defp replay_completion!(locked, body) do
-    stored = %{
-      "outcome" => locked.state,
-      "fidelity" => locked.fidelity,
-      "stop_proof" => locked.stop_proof
-    }
+    incoming_digest =
+      completion_digest(
+        Support.attr(body, :outcome),
+        Support.attr(body, :fidelity),
+        Support.attr(body, :stop_proof),
+        Support.attr(body, :error)
+      )
 
-    incoming = %{
-      "outcome" => Support.attr(body, :outcome),
-      "fidelity" => Support.attr(body, :fidelity),
-      "stop_proof" => Support.attr(body, :stop_proof)
-    }
+    matches? =
+      if is_binary(locked.completion_body_sha256) and
+           byte_size(locked.completion_body_sha256) == byte_size(incoming_digest) do
+        SymmetryControl.Accounts.Token.secure_compare(locked.completion_body_sha256, incoming_digest)
+      else
+        completion_digest(locked.state, locked.fidelity, locked.stop_proof, locked.completion_error) ==
+          incoming_digest
+      end
 
-    if CanonicalJson.sha256(stored) == CanonicalJson.sha256(incoming) do
+    if matches? do
       %{
         switch_id: locked.switch_id,
         state: locked.state,
         fidelity: locked.fidelity,
+        error: locked.completion_error,
         event: nil,
         replayed: true
       }
     else
       Repo.rollback(:idempotency_conflict)
     end
+  end
+
+  defp completion_digest(outcome, fidelity, stop_proof, error) do
+    CanonicalJson.sha256(%{
+      "outcome" => outcome,
+      "fidelity" => fidelity,
+      "stop_proof" => stop_proof,
+      "error" => error
+    })
   end
 
   defp replay_active_switch!(claim, run, to_profile) do
@@ -413,6 +468,8 @@ defmodule SymmetryControl.Workrooms.Switches do
         state: h.state,
         stop_proof: h.stop_proof,
         fidelity: h.fidelity,
+        completion_body_sha256: h.completion_body_sha256,
+        completion_error: h.completion_error,
         instance_id: r.instance_id
       },
       lock: "FOR UPDATE"
@@ -457,21 +514,32 @@ defmodule SymmetryControl.Workrooms.Switches do
 
   defp valid_seeded_session?(value), do: is_binary(value) and byte_size(value) in 1..256
 
-  defp valid_fidelity?(%{
-         "converted" => converted,
-         "installed" => installed,
-         "loaded" => loaded,
-         "resumed" => resumed,
-         "seeded_target_session_id" => seeded,
-         "losses" => losses
-       })
+  defp non_empty(value) when is_binary(value) and value != "", do: value
+  defp non_empty(_value), do: nil
+
+  defp normalize_fidelity(
+         %{
+           "converted" => converted,
+           "installed" => installed,
+           "loaded" => loaded,
+           "resumed" => resumed,
+           "seeded_target_session_id" => seeded,
+           "losses" => losses
+         } = fidelity
+       )
        when is_boolean(converted) and is_boolean(installed) and is_boolean(loaded) do
-    (is_boolean(resumed) or is_nil(resumed)) and (is_nil(seeded) or is_binary(seeded)) and valid_losses?(losses)
+    with true <- is_boolean(resumed) or is_nil(resumed),
+         true <- is_nil(seeded) or is_binary(seeded),
+         {:ok, normalized_losses} <- normalize_losses(losses) do
+      {:ok, Map.put(fidelity, "losses", normalized_losses)}
+    else
+      _ -> :error
+    end
   end
 
-  defp valid_fidelity?(_value), do: false
+  defp normalize_fidelity(_value), do: :error
 
-  defp valid_losses?(losses) when is_map(losses) do
+  defp normalize_losses(losses) when is_map(losses) do
     keys = [
       "encrypted_thinking_stripped",
       "role_flattened",
@@ -480,11 +548,17 @@ defmodule SymmetryControl.Workrooms.Switches do
       "fallback_constructed_context"
     ]
 
-    Enum.all?(keys, fn key ->
-      value = Map.get(losses, key)
-      is_integer(value) and value >= 0
-    end) and Enum.all?(Map.keys(losses), &(&1 in keys))
+    if Enum.all?(Map.keys(losses), &(&1 in keys)) do
+      Enum.reduce_while(keys, {:ok, %{}}, fn key, {:ok, acc} ->
+        case Support.exact_integer(Map.get(losses, key), 0) do
+          {:ok, int} when int <= 2_147_483_647 -> {:cont, {:ok, Map.put(acc, key, int)}}
+          _ -> {:halt, :error}
+        end
+      end)
+    else
+      :error
+    end
   end
 
-  defp valid_losses?(_losses), do: false
+  defp normalize_losses(_losses), do: :error
 end

@@ -84,6 +84,31 @@ type SwitchCompletionAck struct {
 	Replayed bool   `json:"replayed"`
 }
 
+// AdmitRequest filters optional workroom request admission.
+type AdmitRequest struct {
+	RequestID          string `json:"request_id,omitempty"`
+	TargetAgentProfile string `json:"target_agent_profile,omitempty"`
+}
+
+// AdmittedRun is Control's fenced admission receipt for one queued execution_request.
+type AdmittedRun struct {
+	RunID              string         `json:"run_id"`
+	ExecutionRequestID string         `json:"execution_request_id"`
+	WorkroomID         string         `json:"workroom_id"`
+	TaskID             string         `json:"task_id,omitempty"`
+	WorktreeID         string         `json:"worktree_id,omitempty"`
+	TargetAgentProfile string         `json:"target_agent_profile"`
+	AccessMode         string         `json:"access_mode"`
+	Kind               string         `json:"kind"`
+	Generation         int64          `json:"generation"`
+	ClaimID            string         `json:"claim_id"`
+	RuntimeEpoch       int64          `json:"runtime_epoch"`
+	RunToken           string         `json:"run_token"`
+	LeaseExpiresAt     string         `json:"lease_expires_at"`
+	ObservedRoomSeq    int64          `json:"observed_room_seq"`
+	EpochID            int64          `json:"epoch_id"`
+	SeedPayload        map[string]any `json:"seed_payload,omitempty"`
+}
 type enrollRequest struct {
 	SchemaVersion string `json:"schema_version"`
 	AccessToken   string `json:"access_token"`
@@ -266,6 +291,24 @@ func (c *Client) SubmitSwitchCompletion(
 		return nil, fmt.Errorf("switch completion ack has invalid state %q", ack.State)
 	}
 	return &ack, nil
+}
+
+// AdmitWorkroomRequest admits the next runnable workroom execution_request for this instance (P1-01).
+func (c *Client) AdmitWorkroomRequest(
+	ctx context.Context,
+	instanceToken, workroomID string,
+	req AdmitRequest,
+) (*AdmittedRun, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v2/workrooms/" + url.PathEscape(workroomID) + "/admit"
+	var admitted AdmittedRun
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &admitted, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &admitted, nil
 }
 
 // BaseURL returns the normalized base URL bound to this client.

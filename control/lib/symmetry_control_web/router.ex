@@ -64,7 +64,10 @@ defmodule SymmetryControlWeb.Router do
     post "/tasks/:task_id/driver", TaskController, :take_driver
     post "/tasks/:task_id/pause-takeover", TaskController, :pause_take_over
     post "/tasks/:task_id/switch", TaskController, :switch_agent
+    post "/relay-transfers/:transfer_id/consent", WorkroomController, :consent_relay_transfer
     post "/workrooms/:workroom_id/events/:seq/redact", WorkroomController, :redact
+    post "/workrooms/:workroom_id/threads/:thread_id/subscribe", WorkroomController, :subscribe_thread
+    post "/workrooms/:workroom_id/threads/:thread_id/summarize", WorkroomController, :summarize_thread
   end
 
   scope "/api/v2", SymmetryControlWeb do
@@ -99,6 +102,9 @@ defmodule SymmetryControlWeb.Router do
 
     get "/instances/:instance_id/credentials/:name", CredentialController, :show
     put "/receipts/switch-completion/:switch_id", WorkroomController, :switch_completion
+    post "/workrooms/:workroom_id/admit", WorkroomController, :admit_next
+    post "/tasks/:task_id/relay-transfers", WorkroomController, :stage_relay_candidate
+    post "/relay-transfers/:transfer_id/complete", WorkroomController, :complete_relay_transfer
   end
 
   scope "/api/v2", SymmetryControlWeb do

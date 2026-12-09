@@ -33,6 +33,15 @@ type CursorStore interface {
 	RecordCommandReceipt(ctx context.Context, runID string, commandSeq int64, commandID, state string) (bool, error)
 }
 
+// StatefulCursorStore is an optional extension providing exact command attempt states
+// (`admitted` / `applied` / `rejected` / `unknown`) for crash-safe command execution (P1-07).
+type StatefulCursorStore interface {
+	CommandReceiptState(ctx context.Context, runID string, commandSeq int64, commandID string) (string, bool, error)
+}
+
+// OutcomeCommandAcknowledger sends a correlated ACK carrying the settled outcome.
+type OutcomeCommandAcknowledger func(ctx context.Context, command Command, outcome string) error
+
 // Relay enforces contiguous replay and monotonic streaming chunks.
 type Relay struct {
 	mu             sync.Mutex
@@ -41,6 +50,7 @@ type Relay struct {
 	sink           Sink
 	onCommand      CommandHandler
 	ackCommand     CommandAcknowledger
+	ackOutcome     OutcomeCommandAcknowledger
 	cursor         int64
 	redaction      int64
 	active         map[string]Turn
@@ -67,6 +77,16 @@ func (r *Relay) SetCommandHandler(handler CommandHandler) { r.onCommand = handle
 
 // SetCommandAcknowledger installs the ack transport.
 func (r *Relay) SetCommandAcknowledger(ack CommandAcknowledger) { r.ackCommand = ack }
+
+// SetOutcomeCommandAcknowledger installs the correlated outcome ack transport.
+func (r *Relay) SetOutcomeCommandAcknowledger(ack OutcomeCommandAcknowledger) { r.ackOutcome = ack }
+
+// HasGap reports whether any out-of-order event is waiting on a missing earlier sequence (P2-02).
+func (r *Relay) HasGap() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.pending) > 0
+}
 
 // Cursor returns the last applied contiguous sequence.
 func (r *Relay) Cursor() int64 {
@@ -120,6 +140,7 @@ func (r *Relay) ApplyJoin(ctx context.Context, payload json.RawMessage) error {
 
 	r.redaction = response.RedactionVersion
 	r.active = turnSet(response.ActiveTurns)
+	r.pruneInactiveChunkMarksLocked()
 	if r.sink != nil {
 		r.sink.ActiveTurns(ctx, response.ActiveTurns)
 	}
@@ -130,18 +151,26 @@ func (r *Relay) ApplyJoin(ctx context.Context, payload json.RawMessage) error {
 		}
 	}
 
+	// Verify delta contiguity reached cut_seq before advancing the durable cursor (P2-02).
+	if len(r.pending) > 0 || r.cursor < response.CutSeq {
+		return ErrGap
+	}
+
 	return r.persist(ctx)
 }
 
-// ApplyRoomEvent applies one live `room:event` payload.
+// ApplyRoomEvent applies one live `room:event` payload. Phoenix `WorkroomChannel.handle_out/3`
+// pushes the event map directly (`room:event` payload IS the event); accept an optional
+// `{ "event": ... }` wrapper only for backwards test compatibility (P1-02).
 func (r *Relay) ApplyRoomEvent(ctx context.Context, payload json.RawMessage) error {
+	rawEvent := payload
 	var envelope struct {
 		Event json.RawMessage `json:"event"`
 	}
-	if err := json.Unmarshal(payload, &envelope); err != nil {
-		return fmt.Errorf("decode room event envelope: %w", err)
+	if err := json.Unmarshal(payload, &envelope); err == nil && len(envelope.Event) > 0 {
+		rawEvent = envelope.Event
 	}
-	event, err := decodeEvent(envelope.Event)
+	event, err := decodeEvent(rawEvent)
 	if err != nil {
 		return err
 	}
@@ -200,15 +229,22 @@ func (r *Relay) TurnStarted(ctx context.Context, payload json.RawMessage) error 
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.active[started.RunID+":"+started.TurnID] = started
-	r.lastChunk[started.RunID+":"+started.TurnID] = 0
+	key := started.RunID + ":" + started.TurnID
+	if _, exists := r.active[key]; !exists {
+		r.active[key] = started
+		r.lastChunk[key] = 0
+	}
 	if r.sink != nil {
 		r.sink.TurnStarted(ctx, started.RunID, started.TurnID)
 	}
 	return nil
 }
 
-// ApplyCommand executes and acknowledges one supervisory command exactly once.
+// ApplyCommand executes and acknowledges one supervisory command crash-safely (P1-07).
+// Before running any side effect, the attempt is durably recorded as `admitted`.
+// On crash/restart or timeout, an `admitted` or `unknown` command is never blindly
+// re-executed; its outcome is reconciled as `unknown` so Control holds `steer_unknown`
+// rather than double-applying a side effect.
 func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error {
 	var command Command
 	if err := json.Unmarshal(payload, &command); err != nil {
@@ -218,34 +254,65 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 		return errors.New("run command is missing identity")
 	}
 
-	matched, err := r.store.CommandReceiptMatches(ctx, command.RunID, command.CommandSeq, command.ID)
-	if err != nil {
-		return err
-	}
-	if matched {
-		if r.ackCommand != nil {
-			return r.ackCommand(ctx, command)
+	if stateful, ok := r.store.(StatefulCursorStore); ok {
+		state, found, err := stateful.CommandReceiptState(ctx, command.RunID, command.CommandSeq, command.ID)
+		if err != nil {
+			return err
 		}
-		return nil
+		if found {
+			outcome := state
+			if state == "admitted" {
+				// A previous crash occurred mid-effect: do NOT blindly replay the side effect.
+				outcome = "unknown"
+				_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "unknown")
+			}
+			return r.sendAck(ctx, command, outcome)
+		}
+	} else {
+		matched, err := r.store.CommandReceiptMatches(ctx, command.RunID, command.CommandSeq, command.ID)
+		if err != nil {
+			return err
+		}
+		if matched {
+			return r.sendAck(ctx, command, "applied")
+		}
 	}
 
 	if r.onCommand == nil {
 		return errors.New("no command handler installed")
 	}
 
+	// Durably record attempt BEFORE side effects so a crash cannot cause blind replay.
+	if _, err := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "admitted"); err != nil {
+		return err
+	}
+
 	commandCtx, cancel := context.WithTimeout(ctx, r.commandTimeout)
 	defer cancel()
 	if err := r.onCommand(commandCtx, command); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(commandCtx.Err(), context.DeadlineExceeded) {
+			// Timeout does not prove non-application: mark unknown instead of re-executing.
+			_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "unknown")
+			_ = r.sendAck(ctx, command, "unknown")
+			return fmt.Errorf("execute command %s (outcome unknown): %w", command.ID, err)
+		}
+		_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "rejected")
+		_ = r.sendAck(ctx, command, "rejected")
 		return fmt.Errorf("execute command %s: %w", command.ID, err)
 	}
 
 	if _, err := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "applied"); err != nil {
 		return err
 	}
+	return r.sendAck(ctx, command, "applied")
+}
+
+func (r *Relay) sendAck(ctx context.Context, command Command, outcome string) error {
+	if r.ackOutcome != nil {
+		return r.ackOutcome(ctx, command, outcome)
+	}
 	if r.ackCommand != nil {
-		if err := r.ackCommand(ctx, command); err != nil {
-			return err
-		}
+		return r.ackCommand(ctx, command)
 	}
 	return nil
 }
@@ -278,6 +345,32 @@ func (r *Relay) applyLocked(ctx context.Context, event Event) error {
 }
 
 func (r *Relay) emitEvent(ctx context.Context, event Event) {
+	// Live redaction_applied advances the durable redaction epoch and evicts the target
+	// payload from the sink via Tombstone (P1-06).
+	if event.Kind == "redaction_applied" && len(event.Payload) > 0 {
+		var redaction struct {
+			TargetEventID    string `json:"target_event_id"`
+			TargetSeq        int64  `json:"target_seq"`
+			RedactionVersion int64  `json:"redaction_version"`
+		}
+		if err := json.Unmarshal(event.Payload, &redaction); err == nil {
+			if redaction.RedactionVersion > r.redaction {
+				r.redaction = redaction.RedactionVersion
+			}
+			if r.sink != nil && redaction.TargetSeq > 0 && redaction.TargetEventID != "" {
+				r.sink.Tombstone(ctx, redaction.TargetSeq, redaction.TargetEventID)
+			}
+		}
+	}
+
+	// Finalize active turn and chunk state on durable settlement events (P2-03).
+	if (event.Kind == "message" || event.Kind == "held_draft" || event.Kind == "system_notice") &&
+		event.SourceRunID != "" && event.SourceTurn != "" {
+		key := event.SourceRunID + ":" + event.SourceTurn
+		delete(r.active, key)
+		delete(r.lastChunk, key)
+	}
+
 	if r.sink == nil {
 		return
 	}
@@ -286,6 +379,14 @@ func (r *Relay) emitEvent(ctx context.Context, event Event) {
 		return
 	}
 	r.sink.Event(ctx, event)
+}
+
+func (r *Relay) pruneInactiveChunkMarksLocked() {
+	for key := range r.lastChunk {
+		if _, ok := r.active[key]; !ok {
+			delete(r.lastChunk, key)
+		}
+	}
 }
 
 func (r *Relay) persist(ctx context.Context) error {

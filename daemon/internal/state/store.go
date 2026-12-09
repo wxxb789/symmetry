@@ -203,20 +203,12 @@ CREATE TABLE IF NOT EXISTS command_receipts (
   PRIMARY KEY (run_id, command_seq)
 );
 
-CREATE TABLE IF NOT EXISTS local_worktree_locks (
-  worktree_id TEXT PRIMARY KEY,
-  owner_run_id TEXT,
-  owner_session_id TEXT,
-  state TEXT NOT NULL,
-  switch_id TEXT,
-  updated_at TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS switch_seed_attempts (
   switch_id TEXT PRIMARY KEY,
   staging_dir TEXT NOT NULL,
   target_kind TEXT NOT NULL,
   seeded_target_session_id TEXT,
+  stop_proof_json TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL

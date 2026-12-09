@@ -80,16 +80,16 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
   end
 
   test "late application replay settles without reopening or waking a finished turn", ctx do
-    {:ok, message} =
+    {:ok, _message} =
       Workrooms.post_message(ctx.room, ctx.credential, %{body: "@codex apply", client_msg_id: "late-ack"})
 
     command = command_for(ctx.run.run_id)
 
-    assert {:ok, _published} =
-             Workrooms.publish_reply(ctx.room, ctx.run.run_id, run_credential(ctx.run), %{
+    # Turn finished via held_draft (room_seq advanced to message.seq while run observed 0).
+    assert {:ok, _held} =
+             Workrooms.hold_stale_reply(ctx.room, ctx.run.run_id, run_credential(ctx.run), %{
                turn_id: ctx.turn.turn_id,
-               body: "done before steer arrived",
-               observed_room_seq: message.seq
+               body: "done before steer arrived"
              })
 
     assert {:ok, receipt} =
@@ -110,7 +110,7 @@ defmodule SymmetryControl.Workrooms.SteeringTest do
       )
 
     assert run_state.active_turn_id == nil
-    assert run_state.observed_room_seq == message.seq + 1
+    assert run_state.observed_room_seq == 0
 
     refute Repo.exists?(
              from(e in "execution_requests",

@@ -162,6 +162,11 @@ var worktreeLockColumns = []struct{ name, definition string }{
 	{"generation", "INTEGER NOT NULL DEFAULT 0"},
 	{"runtime_epoch", "INTEGER NOT NULL DEFAULT 0"},
 	{"launch_state", "TEXT NOT NULL DEFAULT 'started'"},
+	{"switch_id", "TEXT NOT NULL DEFAULT ''"},
+}
+
+var switchSeedAttemptColumns = []struct{ name, definition string }{
+	{"stop_proof_json", "TEXT NOT NULL DEFAULT ''"},
 }
 
 var worktreeReleaseColumns = []struct{ name, definition string }{
@@ -207,6 +212,11 @@ func (s *Store) applyWorktreeSchema(ctx context.Context) error {
 	}
 	for _, column := range mergeApplyIntentColumns {
 		if err := s.ensureColumn(ctx, "harness_merge_apply_intents", column.name, column.definition); err != nil {
+			return err
+		}
+	}
+	for _, column := range switchSeedAttemptColumns {
+		if err := s.ensureColumn(ctx, "switch_seed_attempts", column.name, column.definition); err != nil {
 			return err
 		}
 	}

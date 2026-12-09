@@ -234,15 +234,18 @@ defmodule SymmetryControlWeb.RunController do
            |> Workrooms.publish_reply(run_id, conn.assigns.credential, %{
              turn_id: body["turn_id"],
              body: body["body"],
-             observed_room_seq: body["observed_room_seq"],
              claim_id: body["claim_id"],
              generation: body["generation"],
-             thread_id: body["thread_id"]
+             thread_id: body["thread_id"],
+             mutated_files: body["mutated_files"],
+             mutated_paths: body["mutated_paths"],
+             workspace_display: body["workspace_display"]
            }) do
         {:ok, receipt} ->
           conn
           |> put_status(:ok)
           |> json(%{
+            "silent" => Map.get(receipt, :silent, false),
             "seq" => receipt.seq,
             "event" => receipt.event,
             "wakeups" => receipt.wakeups,

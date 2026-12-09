@@ -1,0 +1,370 @@
+defmodule SymmetryControl.Workrooms.Stage3FixesTest do
+  use SymmetryControl.DataCase, async: false
+
+  import Ecto.Query
+  import Phoenix.ChannelTest
+  import SymmetryControl.AuthFixtures
+  import SymmetryControl.GraphFixtures
+
+  alias SymmetryControl.Accounts
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms
+
+  @endpoint SymmetryControlWeb.Endpoint
+
+  setup do
+    alice = user(%{"email" => "alice@example.com"})
+    bob = user(%{"email" => "bob@example.com"})
+    project = project()
+    {inst_a, inst_a_token} = instance(alice)
+    {inst_b, _inst_b_token} = instance(bob)
+    wt_a = worktree(inst_a)
+    wt_b = worktree(inst_b)
+
+    task_a = task(project, alice, %{host_instance_id: inst_a.id, worktree_id: wt_a})
+    room_a = workroom(project, %{task_id: task_a, max_agent_hops: 3})
+
+    task_b = task(project, bob, %{host_instance_id: inst_b.id, worktree_id: wt_b})
+    room_b = workroom(project, %{task_id: task_b, max_agent_hops: 3})
+
+    %{
+      alice: alice,
+      bob: bob,
+      project: project,
+      inst_a: inst_a,
+      inst_a_token: inst_a_token,
+      inst_b: inst_b,
+      wt_a: wt_a,
+      wt_b: wt_b,
+      task_a: task_a,
+      room_a: room_a,
+      task_b: task_b,
+      room_b: room_b
+    }
+  end
+
+  test "P1-05 & P2-01: credential class scope on join and room-scoped task commands", ctx do
+    run_a = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
+
+    # Run token for room A cannot join room B.
+    assert {:error, :unauthorized} =
+             Workrooms.join_payload(ctx.room_b, run_credential(run_a), 0, 0)
+
+    # Recall MCP token cannot join any workroom.
+    recall_cred = %SymmetryControl.Accounts.Credential{
+      kind: :recall_mcp_token,
+      id: Ecto.UUID.generate(),
+      user_id: ctx.alice.id
+    }
+
+    assert {:error, :unauthorized} = Workrooms.join_payload(ctx.room_a, recall_cred, 0, 0)
+
+    # On Room A channel, sending Room B's task_id fails closed with task_room_mismatch (P2-01).
+    {_s, raw_token} = session_token(ctx.bob)
+    {:ok, cred} = Accounts.authenticate_session(raw_token)
+    {:ok, grant} = Accounts.create_ws_grant(cred)
+
+    {:ok, socket} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
+
+    {:ok, _reply, channel} =
+      Phoenix.ChannelTest.join(socket, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+
+    ref =
+      push(channel, "take_driver", %{
+        "task_id" => ctx.task_b,
+        "expected_driver_user_id" => ctx.bob.id,
+        "expected_driver_revision" => 1
+      })
+
+    assert_reply ref, :error, %{error: "task_room_mismatch"}
+  end
+
+  test "P1-08: driver approval emits approve_tool command and expires on terminal/switch", ctx do
+    run_a = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
+    claim(ctx.inst_a, ctx.wt_a, run_a)
+    turn = start_turn(run_a)
+
+    assert {:ok, approval} =
+             Workrooms.request_approval(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+               turn_id: turn.turn_id,
+               payload: %{"tool" => "bash"}
+             })
+
+    assert {:ok, resolved} =
+             Workrooms.resolve_approval(ctx.room_a, approval.approval_id, user_credential(ctx.alice), "approved")
+
+    assert resolved.status == "approved"
+    assert resolved.command.kind == "approve_tool"
+    assert resolved.command.payload["decision"] == "approved"
+    assert resolved.command.payload["turn_id"] == turn.turn_id
+
+    # Request a second approval, settle run terminally, verify approval auto-expired.
+    assert {:ok, approval2} =
+             Workrooms.request_approval(ctx.room_a, run_a.run_id, instance_credential(ctx.inst_a), %{
+               turn_id: turn.turn_id,
+               payload: %{"tool" => "edit"}
+             })
+
+    {:ok, {:accepted, _}} =
+      SymmetryControl.Runs.settle_terminal(
+        run_a.run_id,
+        "trans-12345678",
+        %{
+          "schema_version" => "symmetry.v2.terminal_transition",
+          "generation" => 1,
+          "claim_id" => run_a.claim_id,
+          "transition_id" => "trans-12345678",
+          "state" => "succeeded",
+          "runtime_epoch" => 0
+        },
+        instance_credential(ctx.inst_a)
+      )
+
+    assert Repo.one(
+             from(a in "approval_requests", where: a.id == type(^approval2.approval_id, :binary_id), select: a.status)
+           ) ==
+             "expired"
+  end
+
+  test "P1-11 & Channel delta: silent NO_REPLY removes active turn on caught-up delta join", ctx do
+    ro_run =
+      run(ctx.inst_a, ctx.alice, ctx.room_a, %{
+        task_id: ctx.task_a,
+        access_mode: "readonly",
+        target_agent_profile: "consultant"
+      })
+
+    ro_turn = start_turn(ro_run)
+
+    {:ok, msg} =
+      Workrooms.post_message(ctx.room_a, user_credential(ctx.alice), %{body: "hello", client_msg_id: "silent-1"})
+
+    # Keep run observed_room_seq aligned via start_turn on a second run or fresh turn after post.
+    ro_run2 =
+      run(ctx.inst_a, ctx.alice, ctx.room_a, %{
+        task_id: ctx.task_a,
+        access_mode: "readonly",
+        target_agent_profile: "reviewer"
+      })
+
+    ro_turn2 = start_turn(ro_run2)
+
+    assert {:ok, delta_before} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), msg.seq, 0)
+
+    assert Enum.any?(
+             delta_before["active_turns"],
+             &(&1["run_id"] == ro_run2.run_id and &1["turn_id"] == ro_turn2.turn_id)
+           )
+
+    assert {:ok, %{silent: true}} =
+             Workrooms.publish_reply(ctx.room_a, ro_run2.run_id, run_credential(ro_run2), %{
+               turn_id: ro_turn2.turn_id,
+               body: "NO_REPLY"
+             })
+
+    assert {:ok, delta_after} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), msg.seq, 0)
+    assert delta_after["mode"] == "delta"
+    assert delta_after["events"] == []
+    refute Enum.any?(delta_after["active_turns"], &(&1["run_id"] == ro_run2.run_id))
+    assert Enum.any?(delta_after["active_turns"], &(&1["run_id"] == ro_run.run_id and &1["turn_id"] == ro_turn.turn_id))
+  end
+
+  test "P2-07: take_driver retry with client_command_id replays cleanly and rejects changed body", ctx do
+    assert {:ok, first} =
+             Workrooms.take_driver(ctx.task_a, user_credential(ctx.bob), %{
+               expected_driver_user_id: ctx.alice.id,
+               expected_driver_revision: 1,
+               client_command_id: "driver-cmd-1"
+             })
+
+    refute first.replayed
+    assert first.driver_revision == 2
+
+    # Exact retry succeeds with original receipt instead of 409 driver_revision_mismatch.
+    assert {:ok, replay} =
+             Workrooms.take_driver(ctx.task_a, user_credential(ctx.bob), %{
+               expected_driver_user_id: ctx.alice.id,
+               expected_driver_revision: 1,
+               client_command_id: "driver-cmd-1"
+             })
+
+    assert replay.replayed
+    assert replay.driver_revision == 2
+
+    # Reusing the same client_command_id with different params conflicts.
+    assert {:error, :idempotency_conflict} =
+             Workrooms.take_driver(ctx.task_a, user_credential(ctx.bob), %{
+               expected_driver_user_id: ctx.alice.id,
+               expected_driver_revision: 99,
+               client_command_id: "driver-cmd-1"
+             })
+  end
+
+  test "P2-09: snapshot diff/artifacts projection, thread subscribe/summarize, readonly reviewers, and consented snapshot relay",
+       ctx do
+    # Seed worktree read_only diff and pinned artifact.
+    Repo.update_all(
+      from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id)),
+      set: [
+        read_only: %{"branch" => "feat/13", "head" => String.duplicate("a", 40), "dirty" => true, "changed_paths" => 3}
+      ]
+    )
+
+    Repo.insert_all("task_pinned_artifacts", [
+      %{
+        task_id: Ecto.UUID.dump!(ctx.task_a),
+        artifact_key: "design-spec",
+        title: "Collaboration Spec",
+        kind: "doc",
+        uri: "docs/design/collaboration-and-context.md"
+      }
+    ])
+
+    {:ok, snap} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    assert :ok = SymmetryControl.Contracts.validate(:workroom_join, snap, SymmetryControl.Settings.contracts_dir())
+    assert snap["snapshot"]["diff"]["dirty"] == true
+    assert snap["snapshot"]["diff"]["changed_paths"] == 3
+    assert length(snap["snapshot"]["artifacts"]) == 1
+
+    # Mentioning a readonly reviewer profile creates a readonly execution_request.
+    {:ok, msg} =
+      Workrooms.post_message(ctx.room_a, user_credential(ctx.alice), %{
+        body: "@consultant please review",
+        client_msg_id: "ro-review-1"
+      })
+
+    assert msg.dispositions == %{"consultant" => "wake"}
+
+    assert Repo.one(
+             from(e in "execution_requests",
+               where: e.workroom_id == type(^ctx.room_a, :binary_id) and e.cause_event_seq == ^msg.seq,
+               select: e.access_mode
+             )
+           ) == "readonly"
+
+    # Thread subscribe + follower notification + summarize-back.
+    {:ok, thread} = Workrooms.open_thread(ctx.room_a, user_credential(ctx.alice), %{root_event_seq: msg.seq})
+    {:ok, _} = Workrooms.subscribe_thread(ctx.room_a, thread["thread_id"], user_credential(ctx.bob))
+
+    {:ok, reply} =
+      Workrooms.post_message(ctx.room_a, user_credential(ctx.alice), %{
+        body: "follower update",
+        client_msg_id: "t-sub-1",
+        thread_id: thread["thread_id"]
+      })
+
+    assert reply.notified_user_ids == [ctx.bob.id]
+
+    {:ok, summary} =
+      Workrooms.summarize_thread(ctx.room_a, thread["thread_id"], user_credential(ctx.bob), %{
+        summary: "Agreed on approach."
+      })
+
+    assert summary.event["kind"] == "thread_summary"
+
+    # Consented candidate-bound snapshot relay: stage -> consent -> complete -> task host rebound.
+    oid = String.duplicate("b", 40)
+    sha = String.duplicate("c", 64)
+
+    {:ok, staged} =
+      Workrooms.stage_relay_candidate(ctx.task_a, instance_credential(ctx.inst_a), %{
+        candidate_oid: oid,
+        file_manifest_sha256: sha,
+        target_instance_id: ctx.inst_b.id,
+        manifest: %{"files" => [%{"path" => "tracked.txt"}]}
+      })
+
+    # Mismatched candidate_oid must be rejected on consent.
+    assert {:error, :relay_candidate_mismatch} =
+             Workrooms.consent_relay_transfer(staged["transfer_id"], user_credential(ctx.alice), %{
+               candidate_oid: String.duplicate("f", 40),
+               file_manifest_sha256: sha,
+               target_instance_id: ctx.inst_b.id
+             })
+
+    assert {:ok, consented} =
+             Workrooms.consent_relay_transfer(staged["transfer_id"], user_credential(ctx.alice), %{
+               candidate_oid: oid,
+               file_manifest_sha256: sha,
+               target_instance_id: ctx.inst_b.id
+             })
+
+    assert consented.state == "consented"
+
+    assert {:ok, completed} =
+             Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+               verified_candidate_oid: oid,
+               target_worktree_id: ctx.wt_b
+             })
+
+    assert completed.state == "transferred"
+
+    assert Repo.one(from(t in "tasks", where: t.id == type(^ctx.task_a, :binary_id), select: t.host_instance_id)) ==
+             Ecto.UUID.dump!(ctx.inst_b.id)
+  end
+
+  test "P1-01: admission carries switch seed_payload into B and enforces writer claim ownership", ctx do
+    run_a = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
+    claim(ctx.inst_a, ctx.wt_a, run_a)
+
+    # Unowned writer run cannot start_turn while run_a holds the claim.
+    other_run = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, target_agent_profile: "claude"})
+
+    assert {:error, :worktree_claim_not_owned} =
+             Workrooms.start_turn(other_run.run_id, run_credential(other_run), %{
+               turn_id: "unowned-turn",
+               steer_mode: "unsupported",
+               claim_id: other_run.claim_id,
+               generation: 1
+             })
+
+    # Complete switch A -> B and verify admit_next carries seeded_target_session_id into B.
+    {:ok, sw} =
+      Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
+        from_run_id: run_a.run_id,
+        to_agent_profile: "claude",
+        expected_driver_revision: 1
+      })
+
+    stop_body = %{
+      "schema_version" => "symmetry.v2.switch_receipt",
+      "switch_id" => sw.switch_id,
+      "worktree_id" => ctx.wt_a,
+      "from_run_id" => run_a.run_id,
+      "stop_proof" => %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"},
+      "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
+    }
+
+    {:ok, _} = SymmetryControl.Runs.record_stop_proof(sw.switch_id, stop_body, instance_credential(ctx.inst_a))
+
+    {:ok, _} =
+      Workrooms.complete_switch(sw.switch_id, instance_credential(ctx.inst_a), %{
+        "schema_version" => "symmetry.v2.switch_completion",
+        "switch_id" => sw.switch_id,
+        "worktree_id" => ctx.wt_a,
+        "from_run_id" => run_a.run_id,
+        "outcome" => "completed",
+        "stop_proof" => %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"},
+        "fidelity" => %{
+          "converted" => true,
+          "installed" => true,
+          "loaded" => true,
+          "resumed" => nil,
+          "seeded_target_session_id" => "seeded-claude-99",
+          "losses" => %{
+            "encrypted_thinking_stripped" => 0,
+            "role_flattened" => 0,
+            "aborted_partial_tool" => 0,
+            "truncated_tool_output" => 0,
+            "fallback_constructed_context" => 0
+          }
+        }
+      })
+
+    {:ok, admitted} = Workrooms.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{target_agent_profile: "claude"})
+    assert admitted["target_agent_profile"] == "claude"
+    assert admitted["seed_payload"]["seeded_target_session_id"] == "seeded-claude-99"
+    assert admitted["seed_payload"]["switch_id"] == sw.switch_id
+  end
+end

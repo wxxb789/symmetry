@@ -1,0 +1,22 @@
+{
+  "schema_version": "symmetry.v2.workroom_join",
+  "mode": "delta",
+  "workroom_id": "01958b30-7a4b-7c1d-9e2f-111111111111",
+  "cut_seq": 5,
+  "redaction_version": 0,
+  "active_turns": [],
+  "events": [
+    {
+      "schema_version": "symmetry.v2.room_event",
+      "workroom_id": "01958b30-7a4b-7c1d-9e2f-111111111111",
+      "seq": 5,
+      "id": "01958b30-7a4b-7c1d-9e2f-222222222222",
+      "kind": "message",
+      "author_kind": "agent",
+      "author_agent_profile": "codex",
+      "archive_turn_id": "01958b30-7a4b-7c1d-9e2f-333333333333",
+      "payload": {"body": "partial archive link"},
+      "occurred_at": "2026-12-10T10:00:00Z"
+    }
+  ]
+}

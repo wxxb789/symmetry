@@ -27,6 +27,9 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   def join("workroom:" <> workroom_id, payload, socket) do
     credential = socket.assigns.credential
 
+    # Subscribe before reading the consistent DB snapshot so no event committed
+    # during join is ever lost between the snapshot cut and subscription (P2-02).
+    # WorkroomChannel already subscribes to "workroom:" <> workroom_id via Phoenix.Channel.
     case Workrooms.join_payload(
            workroom_id,
            credential,
@@ -36,9 +39,12 @@ defmodule SymmetryControlWeb.WorkroomChannel do
       {:ok, response} ->
         :ok = Endpoint.subscribe(UserSocket.id(socket))
 
+        room = Workrooms.room(workroom_id)
+
         socket =
           socket
           |> assign(:workroom_id, workroom_id)
+          |> assign(:task_id, room && room.task_id)
           |> assign(:chunk_marks, %{})
           |> assign(:revalidate_ref, Process.send_after(self(), :revalidate, @revalidate_interval_ms))
 
@@ -67,15 +73,20 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   end
 
   defp dispatch("post_message", payload, socket) do
-    attrs = %{
-      body: payload["body"],
-      client_msg_id: payload["client_msg_id"],
-      thread_id: payload["thread_id"]
-    }
+    if socket.assigns.credential_kind == :user_session do
+      attrs = %{
+        body: payload["body"],
+        client_msg_id: payload["client_msg_id"],
+        thread_id: payload["thread_id"],
+        readonly_targets: payload["readonly_targets"]
+      }
 
-    case Workrooms.post_message(socket.assigns.workroom_id, socket.assigns.credential, attrs) do
-      {:ok, receipt} -> {:reply, {:ok, ack(receipt)}, socket}
-      {:error, reason} -> {:reply, error(reason), socket}
+      case Workrooms.post_message(socket.assigns.workroom_id, socket.assigns.credential, attrs) do
+        {:ok, receipt} -> {:reply, {:ok, ack(receipt)}, socket}
+        {:error, reason} -> {:reply, error(reason), socket}
+      end
+    else
+      {:reply, error(:unauthorized_credential_class), socket}
     end
   end
 
@@ -83,7 +94,8 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     with_task(socket, payload, fn task_id ->
       Workrooms.take_driver(task_id, socket.assigns.credential, %{
         expected_driver_user_id: payload["expected_driver_user_id"],
-        expected_driver_revision: payload["expected_driver_revision"]
+        expected_driver_revision: payload["expected_driver_revision"],
+        client_command_id: payload["client_command_id"]
       })
     end)
   end
@@ -92,7 +104,8 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     with_task(socket, payload, fn task_id ->
       Workrooms.pause_take_over(task_id, socket.assigns.credential, %{
         expected_driver_revision: payload["expected_driver_revision"],
-        expected_mode_generation: payload["expected_mode_generation"]
+        expected_mode_generation: payload["expected_mode_generation"],
+        client_command_id: payload["client_command_id"]
       })
     end)
   end
@@ -106,6 +119,15 @@ defmodule SymmetryControlWeb.WorkroomChannel do
         source_session_id: payload["source_session_id"]
       })
     end)
+  end
+
+  defp dispatch("pull_commands", _payload, socket) do
+    commands =
+      socket.assigns.workroom_id
+      |> Workrooms.pending_commands(socket.assigns.credential)
+      |> Enum.map(&stringify/1)
+
+    {:reply, {:ok, %{commands: commands}}, socket}
   end
 
   defp dispatch("approve_tool", payload, socket) do
@@ -151,25 +173,26 @@ defmodule SymmetryControlWeb.WorkroomChannel do
       true ->
         case authorize_chunk(socket, run_id, turn_id) do
           :ok ->
-            key = run_id <> ":" <> turn_id
-            last = Map.get(socket.assigns.chunk_marks, key, 0)
+            stream_key = {socket.assigns.workroom_id, run_id, turn_id}
 
-            if chunk_seq == last + 1 do
-              Endpoint.broadcast(
-                "workroom:" <> socket.assigns.workroom_id,
-                "run:token_delta",
-                %{
-                  run_id: run_id,
-                  turn_id: turn_id,
-                  chunk_seq: chunk_seq,
-                  text: text,
-                  tentative: true
-                }
-              )
+            case advance_chunk_mark(stream_key, chunk_seq) do
+              :ok ->
+                Endpoint.broadcast(
+                  "workroom:" <> socket.assigns.workroom_id,
+                  "run:token_delta",
+                  %{
+                    run_id: run_id,
+                    turn_id: turn_id,
+                    chunk_seq: chunk_seq,
+                    text: text,
+                    tentative: true
+                  }
+                )
 
-              {:reply, :ok, assign(socket, :chunk_marks, Map.put(socket.assigns.chunk_marks, key, chunk_seq))}
-            else
-              {:reply, {:error, %{error: "chunk_seq_gap", expected: last + 1}}, socket}
+                {:reply, :ok, socket}
+
+              {:error, expected} ->
+                {:reply, {:error, %{error: "chunk_seq_gap", expected: expected}}, socket}
             end
 
           {:error, reason} ->
@@ -187,7 +210,8 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   defp dispatch("run:turn_started", payload, socket) do
     with true <- is_binary(payload["turn_id"]) and byte_size(payload["turn_id"]) in 1..256,
-         {:ok, _run} <- authorize_run(socket, payload["run_id"]) do
+         {:ok, run} <- authorize_run(socket, payload["run_id"]),
+         true <- run.active_turn_id == payload["turn_id"] and run.state in ["claimed", "running", "stopping"] do
       Endpoint.broadcast("workroom:" <> socket.assigns.workroom_id, "run:turn_started", %{
         run_id: payload["run_id"],
         turn_id: payload["turn_id"]
@@ -195,7 +219,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
       {:reply, :ok, socket}
     else
-      false -> {:reply, error(:invalid_chunk), socket}
+      false -> {:reply, error(:turn_not_active), socket}
       {:error, reason} -> {:reply, error(reason), socket}
     end
   end
@@ -203,15 +227,25 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   defp dispatch(_event, _payload, socket), do: {:reply, {:error, %{error: "unknown_event"}}, socket}
 
   defp with_task(socket, payload, fun) do
-    case payload["task_id"] do
-      task_id when is_binary(task_id) ->
-        case fun.(task_id) do
-          {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
-          {:error, reason} -> {:reply, error(reason), socket}
-        end
+    if socket.assigns.credential_kind == :user_session do
+      room_task_id = socket.assigns[:task_id] || (Workrooms.room(socket.assigns.workroom_id) || %{})[:task_id]
+      supplied_task_id = payload["task_id"]
 
-      _missing ->
-        {:reply, error(:task_required), socket}
+      cond do
+        is_nil(room_task_id) ->
+          {:reply, error(:task_required), socket}
+
+        is_binary(supplied_task_id) and supplied_task_id != room_task_id ->
+          {:reply, error(:task_room_mismatch), socket}
+
+        true ->
+          case fun.(room_task_id) do
+            {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
+            {:error, reason} -> {:reply, error(reason), socket}
+          end
+      end
+    else
+      {:reply, error(:unauthorized_credential_class), socket}
     end
   end
 
@@ -239,6 +273,12 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   @impl true
   def handle_out("room:event", %{event: event}, socket) do
+    # Clear shared chunk mark when a durable message or held_draft finalizes a turn (P2-03).
+    if event["kind"] in ["message", "held_draft", "system_notice"] and
+         is_binary(event["source_run_id"]) and is_binary(event["source_turn_id"]) do
+      clear_chunk_mark({socket.assigns.workroom_id, event["source_run_id"], event["source_turn_id"]})
+    end
+
     push(socket, "room:event", event)
     {:noreply, socket}
   end
@@ -369,4 +409,58 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   defp code({:stale_room_seq, seq}), do: "stale_room_seq:#{seq}"
   defp code(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp code(reason), do: inspect(reason)
+
+  @chunk_table :symmetry_workroom_chunk_marks
+
+  defp ensure_chunk_table do
+    case :ets.whereis(@chunk_table) do
+      :undefined ->
+        try do
+          :ets.new(@chunk_table, [:named_table, :public, :set, {:write_concurrency, true}])
+        rescue
+          ArgumentError -> @chunk_table
+        end
+
+      ref ->
+        ref
+    end
+  end
+
+  defp advance_chunk_mark(key, chunk_seq) do
+    table = ensure_chunk_table()
+    {room_id, run_id, turn_id} = key
+    flat_key = room_id <> ":" <> run_id <> ":" <> turn_id
+
+    case :ets.lookup(table, flat_key) do
+      [] when chunk_seq == 1 ->
+        if :ets.insert_new(table, {flat_key, 1}) do
+          :ok
+        else
+          advance_chunk_mark(key, chunk_seq)
+        end
+
+      [] ->
+        {:error, 1}
+
+      [{^flat_key, last}] when chunk_seq == last + 1 ->
+        if :ets.select_replace(table, [{{flat_key, last}, [], [{{flat_key, chunk_seq}}]}]) == 1 do
+          :ok
+        else
+          advance_chunk_mark(key, chunk_seq)
+        end
+
+      [{^flat_key, last}] ->
+        {:error, last + 1}
+    end
+  end
+
+  defp clear_chunk_mark(key) do
+    {room_id, run_id, turn_id} = key
+    flat_key = room_id <> ":" <> run_id <> ":" <> turn_id
+
+    case :ets.whereis(@chunk_table) do
+      :undefined -> :ok
+      table -> :ets.delete(table, flat_key)
+    end
+  end
 end

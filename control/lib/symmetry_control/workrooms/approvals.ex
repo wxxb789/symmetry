@@ -11,6 +11,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Commands
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Support
 
@@ -28,11 +29,19 @@ defmodule SymmetryControl.Workrooms.Approvals do
           room = Support.lock_room!(workroom_id)
           run = Support.lock_run!(run_id)
           request = Support.lock_request_of_run!(run)
+          lease = Support.lock_run_lease!(run)
 
           Support.authorize_run_owner!(run, credential)
+          Support.authorize_fence!(run, request, lease, attrs)
+          if DateTime.after?(Support.now(), lease.expires_at), do: Repo.rollback(:lease_expired)
           if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
           if run.state not in @active_states, do: Repo.rollback(:run_not_active)
           if run.active_turn_id != turn_id, do: Repo.rollback(:turn_not_active)
+
+          # Reject prompt creation once a switch or stop-fence has been initiated for the task worktree.
+          if switch_fenced?(room.task_id) do
+            Repo.rollback(:switch_in_progress)
+          end
 
           existing =
             Repo.one(
@@ -89,50 +98,87 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
   @spec resolve(String.t(), String.t(), Credential.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def resolve(workroom_id, approval_id, credential, decision) do
-    Support.authorize_human!(credential)
+    cond do
+      credential.kind != :user_session ->
+        {:error, :unauthorized_credential_class}
 
-    if decision in ["approved", "rejected"] do
-      result =
-        Repo.transaction(fn ->
-          room = Support.fetch_room!(workroom_id)
-          task = if room.task_id, do: Support.lock_task!(room.task_id)
-          room = Support.lock_room!(room.id)
-          Support.authorize_room_member!(room, credential)
-          Support.authorize_driver!(task, credential)
+      decision not in ["approved", "rejected"] ->
+        {:error, :invalid_decision}
 
-          approval = lock_pending!(room.id, approval_id)
+      true ->
+        result =
+          Repo.transaction(fn ->
+            room = Support.fetch_room!(workroom_id)
+            task = if room.task_id, do: Support.lock_task!(room.task_id)
+            room = Support.lock_room!(room.id)
+            Support.authorize_room_member!(room, credential)
+            Support.authorize_driver!(task, credential)
 
-          Repo.update_all(
-            from(a in "approval_requests", where: a.id == type(^approval.id, :binary_id)),
-            set: [
-              status: decision,
-              resolved_at: Support.now(),
-              resolved_by_user_id: Ecto.UUID.dump!(credential.user_id)
-            ]
-          )
+            approval = lock_pending!(room.id, approval_id)
+            run = Support.lock_run!(approval.run_id)
+            lease = Support.lock_run_lease!(run)
 
-          event =
-            EventLog.append!(room, %{
-              kind: "approval_state",
-              author_kind: "user",
-              author_user_id: credential.user_id,
-              payload: %{
-                "approval_request_id" => approval.id,
-                "status" => decision,
-                "run_id" => approval.run_id,
-                "turn_id" => approval.turn_id
+            if run.state not in @active_states or run.active_turn_id != approval.turn_id or
+                 is_nil(lease) or DateTime.after?(Support.now(), lease.expires_at) or
+                 switch_fenced?(room.task_id) do
+              expire_events = expire_for_run!(room, run.id)
+              %{expired: true, approval_id: approval.id, status: "expired", events: expire_events, room_id: room.id}
+            else
+              Repo.update_all(
+                from(a in "approval_requests", where: a.id == type(^approval.id, :binary_id)),
+                set: [
+                  status: decision,
+                  resolved_at: Support.now(),
+                  resolved_by_user_id: Ecto.UUID.dump!(credential.user_id)
+                ]
+              )
+
+              command =
+                Support.insert_command!(run.id, "approve_tool",
+                  payload: %{
+                    "approval_request_id" => approval.id,
+                    "decision" => decision,
+                    "run_id" => run.id,
+                    "turn_id" => approval.turn_id,
+                    "resolved_by_user_id" => credential.user_id
+                  }
+                )
+
+              event =
+                EventLog.append!(room, %{
+                  kind: "approval_state",
+                  author_kind: "user",
+                  author_user_id: credential.user_id,
+                  payload: %{
+                    "approval_request_id" => approval.id,
+                    "status" => decision,
+                    "run_id" => approval.run_id,
+                    "turn_id" => approval.turn_id,
+                    "command_id" => command.id
+                  }
+                })
+
+              %{
+                expired: false,
+                approval_id: approval.id,
+                status: decision,
+                event: event,
+                command: command,
+                room_id: room.id
               }
-            })
+            end
+          end)
 
-          %{approval_id: approval.id, status: decision, event: event}
-        end)
-
-      with {:ok, receipt} <- result do
-        EventLog.broadcast(receipt.event)
-        {:ok, receipt}
-      end
-    else
-      {:error, :invalid_decision}
+        with {:ok, receipt} <- result do
+          if receipt.expired do
+            Enum.each(receipt.events, &EventLog.broadcast/1)
+            {:error, :approval_expired}
+          else
+            EventLog.broadcast(receipt.event)
+            Commands.broadcast(receipt.room_id, receipt.command)
+            {:ok, Map.drop(receipt, [:expired, :room_id])}
+          end
+        end
     end
   end
 
@@ -198,6 +244,29 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
       _resolved ->
         Repo.rollback(:approval_already_resolved)
+    end
+  end
+
+  defp switch_fenced?(nil), do: false
+
+  defp switch_fenced?(task_id) do
+    case Repo.one(
+           from(t in "tasks",
+             where: t.id == type(^task_id, :binary_id),
+             select: %{host_instance_id: t.host_instance_id, worktree_id: t.worktree_id}
+           )
+         ) do
+      %{host_instance_id: host_id, worktree_id: wt_id} when not is_nil(host_id) and not is_nil(wt_id) ->
+        Repo.exists?(
+          from(c in "worktree_claims",
+            where:
+              c.instance_id == ^host_id and c.worktree_id == ^wt_id and
+                (not is_nil(c.active_switch_id) or not is_nil(c.fenced_until_stop_of_run_id))
+          )
+        )
+
+      _unbound ->
+        false
     end
   end
 end

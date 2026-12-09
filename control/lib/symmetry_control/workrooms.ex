@@ -10,6 +10,7 @@ defmodule SymmetryControl.Workrooms do
   import Ecto.Query
 
   alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Claims
   alias SymmetryControl.Workrooms.Commands
@@ -18,6 +19,7 @@ defmodule SymmetryControl.Workrooms do
   alias SymmetryControl.Workrooms.Messages
   alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.Redaction
+  alias SymmetryControl.Workrooms.SnapshotRelay
   alias SymmetryControl.Workrooms.Steering
   alias SymmetryControl.Workrooms.Support
   alias SymmetryControl.Workrooms.Switches
@@ -25,9 +27,13 @@ defmodule SymmetryControl.Workrooms do
   defdelegate create(project_id, attrs \\ %{}), to: Messages
   defdelegate promote(workroom_id, credential, attrs \\ %{}), to: Messages
   defdelegate open_thread(workroom_id, credential, attrs), to: Messages
+  defdelegate subscribe_thread(workroom_id, thread_id, credential), to: Messages
+  defdelegate summarize_thread(workroom_id, thread_id, credential, attrs), to: Messages
   defdelegate post_message(workroom_id, credential, attrs), to: Messages
+  defdelegate post_system_message(workroom_id, attrs), to: Messages
   defdelegate publish_reply(workroom_id, run_id, credential, attrs), to: Messages
   defdelegate hold_stale_reply(workroom_id, run_id, credential, attrs), to: Messages
+  defdelegate admit_next(workroom_id, credential, attrs \\ %{}), to: Admission
   defdelegate start_turn(run_id, credential, attrs), to: Steering
   defdelegate ack_steer_applied(run_id, command_id, credential, attrs), to: Steering, as: :ack_applied
   defdelegate resolve_unapplied_steer(run_id, command_id, credential, attrs), to: Steering, as: :resolve_unapplied
@@ -38,6 +44,9 @@ defmodule SymmetryControl.Workrooms do
   defdelegate pause_take_over(task_id, credential, attrs), to: Driver
   defdelegate initiate_switch(task_id, credential, attrs), to: Switches, as: :initiate
   defdelegate complete_switch(switch_id, credential, body), to: Switches, as: :complete
+  defdelegate stage_relay_candidate(task_id, credential, attrs), to: SnapshotRelay, as: :stage_candidate
+  defdelegate consent_relay_transfer(transfer_id, credential, attrs), to: SnapshotRelay, as: :consent
+  defdelegate complete_relay_transfer(transfer_id, credential, attrs), to: SnapshotRelay, as: :complete_transfer
   defdelegate redact(workroom_id, credential, seq, reason \\ nil), to: Redaction
   defdelegate request_approval(workroom_id, run_id, credential, attrs), to: Approvals, as: :request
   defdelegate resolve_approval(workroom_id, approval_id, credential, decision), to: Approvals, as: :resolve

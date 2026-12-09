@@ -2,6 +2,7 @@ package workroom
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,7 @@ type Dialer func(ctx context.Context, rawURL string, protocols []string, headers
 type Client struct {
 	BaseURL     string
 	Token       string
+	RunID       string
 	WorkroomID  string
 	Relay       *Relay
 	Dial        Dialer
@@ -41,7 +43,13 @@ type Client struct {
 	mu      sync.Mutex
 	socket  Socket
 	joinRef string
+	pending map[string]chan replyResult
 	ref     atomic.Int64
+}
+
+type replyResult struct {
+	Status   string
+	Response json.RawMessage
 }
 
 // NewClient builds a relay client for the configured control origin.
@@ -56,6 +64,7 @@ func NewClient(baseURL, token, workroomID string, relay *Relay, dial Dialer) *Cl
 		MinBackoff:  200 * time.Millisecond,
 		MaxBackoff:  5 * time.Second,
 		ReadTimeout: 60 * time.Second,
+		pending:     map[string]chan replyResult{},
 	}
 }
 
@@ -92,7 +101,14 @@ func (c *Client) session(ctx context.Context) error {
 		cursor, version = c.Relay.Cursor(), c.Relay.RedactionVersion()
 	}
 
-	socket, err := c.Dial(ctx, c.socketURL(), []string{"phoenix", c.Token}, nil)
+	// Phoenix Endpoint auth_token subprotocol format: base64url.bearer.phx.<base64url-no-pad(token)>
+	// plus explicit vsn=2.0.0 serializer query parameter (P1-02).
+	protocols := []string{"phoenix"}
+	if c.Token != "" {
+		protocols = append(protocols, AuthSubprotocol(c.Token))
+	}
+
+	socket, err := c.Dial(ctx, c.socketURL(), protocols, nil)
 	if err != nil {
 		return err
 	}
@@ -100,11 +116,16 @@ func (c *Client) session(ctx context.Context) error {
 	c.mu.Lock()
 	c.socket = socket
 	c.joinRef = c.nextRef()
+	c.pending = map[string]chan replyResult{}
 	joinRef := c.joinRef
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
 		c.socket = nil
+		for ref, ch := range c.pending {
+			close(ch)
+			delete(c.pending, ref)
+		}
 		c.mu.Unlock()
 		_ = socket.Close()
 	}()
@@ -129,6 +150,9 @@ func (c *Client) session(ctx context.Context) error {
 
 		if err := c.handleFrame(ctx, joinRef, payload); err != nil {
 			return err
+		}
+		if c.Relay != nil && c.Relay.HasGap() {
+			return ErrGap
 		}
 	}
 }
@@ -189,6 +213,19 @@ func (c *Client) handleReply(ctx context.Context, joinRef string, refRaw json.Ra
 	}
 
 	if ref != joinRef {
+		c.mu.Lock()
+		ch, ok := c.pending[ref]
+		if ok {
+			delete(c.pending, ref)
+		}
+		c.mu.Unlock()
+		if ok {
+			ch <- replyResult{Status: reply.Status, Response: reply.Response}
+			return nil
+		}
+		if reply.Status == "ok" && len(reply.Response) > 0 {
+			c.handlePulledCommands(ctx, reply.Response)
+		}
 		if reply.Status == "error" {
 			return fmt.Errorf("workroom push rejected: %s", string(reply.Response))
 		}
@@ -221,18 +258,89 @@ func (c *Client) heartbeat(stop <-chan struct{}, socket Socket) {
 			if err := socket.WriteText(frame); err != nil {
 				return
 			}
+			// Authoritative command pull on heartbeat so missed post-commit commands
+			// are recovered promptly without waiting for a reconnect (P1-07).
+			pullRef := c.nextRef()
+			_ = c.writeFrame(c.currentJoinRef(), pullRef, "pull_commands", map[string]any{})
 		}
 	}
 }
 
-// AckCommand pushes a durable command acknowledgement.
-func (c *Client) AckCommand(_ context.Context, command Command) error {
-	ref := c.nextRef()
-	return c.writeFrame(c.currentJoinRef(), ref, "run:command_ack", map[string]any{
+// AckCommand pushes a correlated durable command acknowledgement and waits for the server reply (P1-07).
+func (c *Client) AckCommand(ctx context.Context, command Command) error {
+	return c.AckCommandOutcome(ctx, command, "")
+}
+
+// AckCommandOutcome sends a correlated `run:command_ack` with optional terminal outcome (`applied`/`rejected`/`unknown`).
+func (c *Client) AckCommandOutcome(ctx context.Context, command Command, outcome string) error {
+	payload := map[string]any{
 		"run_id":      command.RunID,
 		"command_seq": command.CommandSeq,
 		"command_id":  command.ID,
-	})
+	}
+	if outcome != "" {
+		payload["outcome"] = outcome
+	}
+	_, err := c.pushAndWait(ctx, "run:command_ack", payload)
+	return err
+}
+
+func (c *Client) pushAndWait(ctx context.Context, event string, payload any) (json.RawMessage, error) {
+	ref := c.nextRef()
+	ch := make(chan replyResult, 1)
+
+	c.mu.Lock()
+	if c.pending == nil {
+		c.pending = map[string]chan replyResult{}
+	}
+	c.pending[ref] = ch
+	c.mu.Unlock()
+
+	if err := c.writeFrame(c.currentJoinRef(), ref, event, payload); err != nil {
+		c.mu.Lock()
+		delete(c.pending, ref)
+		c.mu.Unlock()
+		return nil, err
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	select {
+	case result, ok := <-ch:
+		if !ok {
+			return nil, errors.New("workroom socket closed awaiting push reply")
+		}
+		if result.Status != "ok" {
+			return nil, fmt.Errorf("workroom push %s rejected: %s", event, string(result.Response))
+		}
+		return result.Response, nil
+	case <-waitCtx.Done():
+		c.mu.Lock()
+		delete(c.pending, ref)
+		c.mu.Unlock()
+		return nil, waitCtx.Err()
+	}
+}
+
+func (c *Client) handlePulledCommands(ctx context.Context, response json.RawMessage) {
+	if c.Relay == nil {
+		return
+	}
+	var pulled struct {
+		Commands []json.RawMessage `json:"commands"`
+	}
+	if err := json.Unmarshal(response, &pulled); err != nil {
+		return
+	}
+	for _, raw := range pulled.Commands {
+		_ = c.Relay.ApplyCommand(ctx, raw)
+	}
+}
+
+// AuthSubprotocol encodes a bearer token into Phoenix's `base64url.bearer.phx.<token>` subprotocol.
+func AuthSubprotocol(token string) string {
+	return "base64url.bearer.phx." + base64.RawURLEncoding.EncodeToString([]byte(token))
 }
 
 func (c *Client) writeFrame(joinRef, ref, event string, payload any) error {
@@ -272,5 +380,11 @@ func (c *Client) socketURL() string {
 		parsed.Scheme = "ws"
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/") + "/socket/websocket"
+	query := parsed.Query()
+	query.Set("vsn", "2.0.0")
+	if c.RunID != "" {
+		query.Set("run_id", c.RunID)
+	}
+	parsed.RawQuery = query.Encode()
 	return parsed.String()
 }

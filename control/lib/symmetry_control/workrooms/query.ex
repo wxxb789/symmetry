@@ -22,14 +22,22 @@ defmodule SymmetryControl.Workrooms.Query do
   def join(workroom_id, credential, after_seq, redaction_version) do
     with {:ok, after_cursor} <- non_negative(after_seq),
          {:ok, client_version} <- non_negative(redaction_version) do
-      case authorized_room(workroom_id, credential) do
-        {:ok, room} -> join_room(room, after_cursor, client_version)
+      # Read the room cut, replay window, active turns, and inspector inside one
+      # repeatable-read snapshot transaction so redaction_version, cut_seq, events,
+      # and driver/worktree projections are guaranteed mutually consistent (P2-02).
+      case consistent_read(fn ->
+             case authorized_room(workroom_id, credential) do
+               {:ok, room} -> join_room_consistent(room, after_cursor, client_version)
+               {:error, reason} -> Repo.rollback(reason)
+             end
+           end) do
+        {:ok, payload} -> {:ok, payload}
         {:error, reason} -> {:error, reason}
       end
     end
   end
 
-  defp join_room(room, after_cursor, client_version) do
+  defp join_room_consistent(room, after_cursor, client_version) do
     cut = room.room_seq
 
     mode =
@@ -41,34 +49,50 @@ defmodule SymmetryControl.Workrooms.Query do
         true -> :delta
       end
 
-    payload =
-      case mode do
-        :snapshot -> snapshot_payload(room, cut)
-        :delta -> delta_payload(room, after_cursor, cut)
-      end
-
-    {:ok, payload}
+    case mode do
+      :snapshot -> snapshot_payload(room, cut)
+      :delta -> delta_payload(room, after_cursor, cut)
+    end
   end
 
   @spec events(String.t(), Credential.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def events(workroom_id, credential, opts) do
-    with {:ok, room} <- authorized_room(workroom_id, credential) do
-      page = EventLog.list(room.id, opts)
+    case consistent_read(fn ->
+           case authorized_room(workroom_id, credential) do
+             {:ok, room} ->
+               page = EventLog.list(room.id, opts)
 
-      {:ok,
-       %{
-         "workroom_id" => room.id,
-         "redaction_version" => page.redaction_version,
-         "cut_seq" => room.room_seq,
-         "events" => page.events
-       }}
+               %{
+                 "workroom_id" => room.id,
+                 "redaction_version" => page.redaction_version,
+                 "cut_seq" => room.room_seq,
+                 "events" => page.events
+               }
+
+             {:error, reason} ->
+               Repo.rollback(reason)
+           end
+         end) do
+      {:ok, page} -> {:ok, page}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp consistent_read(fun) do
+    if Repo.config()[:pool] == Ecto.Adapters.SQL.Sandbox or Repo.in_transaction?() do
+      Repo.transaction(fun)
+    else
+      Repo.transaction(fn ->
+        Repo.query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        fun.()
+      end)
     end
   end
 
   defp authorized_room(workroom_id, credential) do
     case Support.get_room(workroom_id) do
       nil -> {:error, :workroom_not_found}
-      room -> if Support.room_member?(room, credential.user_id), do: {:ok, room}, else: {:error, :unauthorized}
+      room -> if Support.room_credential_authorized?(room, credential), do: {:ok, room}, else: {:error, :unauthorized}
     end
   end
 
@@ -113,6 +137,8 @@ defmodule SymmetryControl.Workrooms.Query do
       "contract_revision" => contract_revision(room),
       "plan" => plan_items(task),
       "gdd_stage" => gdd_stage(task),
+      "diff" => worktree_diff(task),
+      "artifacts" => pinned_artifacts(task),
       "recent_events" => recent,
       "finalized_turns" => EventLog.finalized_turns(room.id)
     }
@@ -236,6 +262,60 @@ defmodule SymmetryControl.Workrooms.Query do
       nil -> nil
       stage -> %{"stage" => stage.stage, "state" => stage.state, "mode_generation" => stage.mode_generation}
     end
+  end
+
+  defp worktree_diff(nil), do: nil
+  defp worktree_diff(%{worktree_id: nil}), do: nil
+
+  defp worktree_diff(task) do
+    from(w in "worktrees",
+      where: w.id == type(^Support.uuid!(task.worktree_id), :binary_id),
+      select: %{read_only: w.read_only, reported_at: w.reported_at}
+    )
+    |> Repo.one()
+    |> case do
+      nil ->
+        nil
+
+      %{read_only: %{"head" => head} = ro, reported_at: reported_at} ->
+        %{
+          "branch" => ro["branch"] || "",
+          "head" => head || "",
+          "dirty" => ro["dirty"] == true,
+          "changed_paths" => ro["changed_paths"] || 0,
+          "reported_at" => if(reported_at, do: DateTime.to_iso8601(reported_at))
+        }
+
+      _empty ->
+        nil
+    end
+  end
+
+  defp pinned_artifacts(nil), do: []
+
+  defp pinned_artifacts(task) do
+    from(a in "task_pinned_artifacts",
+      where: a.task_id == type(^task.id, :binary_id),
+      order_by: [asc: a.inserted_at],
+      limit: 100,
+      select: %{
+        artifact_key: a.artifact_key,
+        title: a.title,
+        kind: a.kind,
+        uri: a.uri,
+        sha256: a.sha256
+      }
+    )
+    |> Repo.all()
+    |> Enum.map(fn item ->
+      %{
+        "artifact_key" => item.artifact_key,
+        "title" => item.title,
+        "kind" => item.kind,
+        "uri" => item.uri,
+        "sha256" => item.sha256
+      }
+    end)
   end
 
   defp non_negative(value) when is_integer(value) and value >= 0, do: {:ok, value}

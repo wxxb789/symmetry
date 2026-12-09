@@ -25,6 +25,10 @@ defmodule SymmetryControl.Workrooms.EventLog do
     :author_agent_profile,
     :source_run_id,
     :source_turn_id,
+    :archive_turn_id,
+    :archive_session_id,
+    :archive_incarnation_seq,
+    :archive_turn_seq,
     :is_quarantined,
     :payload,
     :occurred_at
@@ -132,7 +136,30 @@ defmodule SymmetryControl.Workrooms.EventLog do
       from(e in "room_events",
         where: e.workroom_id == type(^room.id, :binary_id) and e.seq == ^seq
       ),
-      set: [is_quarantined: true]
+      set: [is_quarantined: true, payload: %{}]
+    )
+
+    # Scrub/suppress any undelivered run_commands carrying a copy of the redacted event.
+    Repo.update_all(
+      from(c in "run_commands",
+        join: r in "runs",
+        on: r.id == c.run_id,
+        join: req in "execution_requests",
+        on: req.id == r.execution_request_id,
+        where:
+          req.workroom_id == type(^room.id, :binary_id) and
+            c.covered_room_seq == ^seq and
+            c.state in ["pending", "dispatched"]
+      ),
+      set: [state: "rejected", payload: %{"redacted" => true, "target_seq" => seq}, updated_at: Support.now()]
+    )
+
+    # Scrub any held_drafts bound to this redacted event so future reconciliation cannot leak it.
+    Repo.update_all(
+      from(h in "held_drafts",
+        where: h.workroom_id == type(^room.id, :binary_id) and h.event_seq == ^seq
+      ),
+      set: [missed_events: %{}, workspace_display: nil, updated_at: Support.now()]
     )
 
     {updated, _rows} =
@@ -266,6 +293,10 @@ defmodule SymmetryControl.Workrooms.EventLog do
       "author_agent_profile" => event.author_agent_profile,
       "source_run_id" => Support.uuid_string(event.source_run_id),
       "source_turn_id" => event.source_turn_id,
+      "archive_turn_id" => Support.uuid_string(Map.get(event, :archive_turn_id)),
+      "archive_session_id" => Support.uuid_string(Map.get(event, :archive_session_id)),
+      "archive_incarnation_seq" => Map.get(event, :archive_incarnation_seq),
+      "archive_turn_seq" => Map.get(event, :archive_turn_seq),
       "is_quarantined" => event.is_quarantined,
       "payload" => event.payload,
       "occurred_at" => DateTime.to_iso8601(event.occurred_at)

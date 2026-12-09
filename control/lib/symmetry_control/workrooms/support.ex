@@ -33,7 +33,8 @@ defmodule SymmetryControl.Workrooms.Support do
     :observed_room_seq,
     :started_room_seq,
     :state,
-    :last_turn_id
+    :last_turn_id,
+    :harness_session_id
   ]
 
   @doc false
@@ -292,11 +293,68 @@ defmodule SymmetryControl.Workrooms.Support do
   end
 
   @spec authorize_room_member!(map(), Credential.t()) :: :ok
-  def authorize_room_member!(room, %Credential{user_id: user_id}) when is_binary(user_id) do
-    if room_member?(room, user_id), do: :ok, else: Repo.rollback(:unauthorized)
+  def authorize_room_member!(room, credential) do
+    if room_credential_authorized?(room, credential), do: :ok, else: Repo.rollback(:unauthorized)
   end
 
-  def authorize_room_member!(_room, _credential), do: Repo.rollback(:unauthorized)
+  @spec room_credential_authorized?(map(), Credential.t()) :: boolean()
+  def room_credential_authorized?(room, %Credential{kind: :user_session, user_id: user_id}) when is_binary(user_id) do
+    room_member?(room, user_id)
+  end
+
+  def room_credential_authorized?(room, %Credential{kind: :instance_token, instance_id: instance_id, user_id: user_id})
+      when is_binary(instance_id) and is_binary(user_id) do
+    room_member?(room, user_id) and instance_active_for_room?(room, instance_id)
+  end
+
+  def room_credential_authorized?(room, %Credential{kind: :run_token, id: run_id, user_id: user_id})
+      when is_binary(run_id) and is_binary(user_id) do
+    room_member?(room, user_id) and run_belongs_to_room?(room.id, run_id)
+  end
+
+  # Recall MCP tokens are strictly scoped to read-only MCP recall, never Workroom Channel or mutations.
+  def room_credential_authorized?(_room, _credential), do: false
+
+  defp instance_active_for_room?(room, instance_id) do
+    # An instance token may join a room in its team when it is the task's host instance,
+    # owns a run in the room, or belongs to the same team (for initial writer admission).
+    if is_binary(room.task_id) do
+      case Repo.one(from(t in "tasks", where: t.id == type(^room.task_id, :binary_id), select: t.host_instance_id)) do
+        nil ->
+          true
+
+        host_id ->
+          uuid_string(host_id) == instance_id or
+            Repo.exists?(
+              from(r in "runs",
+                join: e in "execution_requests",
+                on: e.id == r.execution_request_id,
+                where:
+                  e.workroom_id == type(^room.id, :binary_id) and
+                    r.instance_id == type(^instance_id, :binary_id)
+              )
+            )
+      end
+    else
+      true
+    end
+  end
+
+  defp run_belongs_to_room?(room_id, run_id) do
+    case cast_uuid(run_id) do
+      {:ok, uuid} ->
+        Repo.exists?(
+          from(r in "runs",
+            join: e in "execution_requests",
+            on: e.id == r.execution_request_id,
+            where: r.id == type(^uuid, :binary_id) and e.workroom_id == type(^room_id, :binary_id)
+          )
+        )
+
+      :error ->
+        false
+    end
+  end
 
   @spec room_member?(map(), String.t()) :: boolean()
   def room_member?(%{project_id: project_id}, user_id) when is_binary(user_id) do
@@ -393,6 +451,7 @@ defmodule SymmetryControl.Workrooms.Support do
           cause_event_seq: attrs.cause_event_seq,
           epoch_id: attrs.epoch_id,
           reconcile_attempt: Map.get(attrs, :reconcile_attempt, 0),
+          seed_payload: attrs[:seed_payload],
           state: Map.get(attrs, :state, "pending")
         }
       ],
@@ -477,6 +536,77 @@ defmodule SymmetryControl.Workrooms.Support do
 
     :ok
   end
+
+  @spec lookup_mutation_receipt(String.t(), String.t(), String.t(), String.t() | nil, binary()) ::
+          :none | {:replay, map()} | :conflict
+  def lookup_mutation_receipt(_workroom_id, _user_id, _kind, nil, _digest), do: :none
+  def lookup_mutation_receipt(_workroom_id, _user_id, _kind, "", _digest), do: :none
+
+  def lookup_mutation_receipt(workroom_id, user_id, kind, client_command_id, digest) when is_binary(client_command_id) do
+    case Repo.one(
+           from(m in "workroom_mutation_receipts",
+             where:
+               m.workroom_id == type(^uuid!(workroom_id), :binary_id) and
+                 m.actor_user_id == type(^uuid!(user_id), :binary_id) and
+                 m.command_kind == ^kind and
+                 m.client_command_id == ^client_command_id,
+             select: %{request_sha256: m.request_sha256, response: m.response},
+             lock: "FOR UPDATE"
+           )
+         ) do
+      nil ->
+        :none
+
+      %{request_sha256: stored, response: response} ->
+        if byte_size(stored) == byte_size(digest) and
+             SymmetryControl.Accounts.Token.secure_compare(stored, digest) do
+          {:replay, response}
+        else
+          :conflict
+        end
+    end
+  end
+
+  @spec store_mutation_receipt!(String.t(), String.t(), String.t(), String.t() | nil, binary(), map()) :: :ok
+  def store_mutation_receipt!(_workroom_id, _user_id, _kind, nil, _digest, _response), do: :ok
+  def store_mutation_receipt!(_workroom_id, _user_id, _kind, "", _digest, _response), do: :ok
+
+  def store_mutation_receipt!(workroom_id, user_id, kind, client_command_id, digest, response)
+      when is_binary(client_command_id) do
+    Repo.insert_all(
+      "workroom_mutation_receipts",
+      [
+        %{
+          workroom_id: Ecto.UUID.dump!(uuid!(workroom_id)),
+          actor_user_id: Ecto.UUID.dump!(uuid!(user_id)),
+          command_kind: kind,
+          client_command_id: client_command_id,
+          request_sha256: digest,
+          response: response
+        }
+      ],
+      on_conflict: :nothing
+    )
+
+    :ok
+  end
+
+  @spec exact_integer(term(), integer()) :: {:ok, integer()} | :error
+  def exact_integer(value, min) when is_integer(value) and value >= min and value <= 9_007_199_254_740_991 do
+    {:ok, value}
+  end
+
+  def exact_integer(value, min) when is_float(value) do
+    truncated = trunc(value)
+
+    if truncated == value and truncated >= min and truncated <= 9_007_199_254_740_991 do
+      {:ok, truncated}
+    else
+      :error
+    end
+  end
+
+  def exact_integer(_value, _min), do: :error
 
   defp normalize_task(task) do
     task

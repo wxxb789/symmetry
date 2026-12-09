@@ -7,6 +7,11 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
       add :active_turn_id, :text
       add :active_turn_steer_mode, :string
       add :last_turn_id, :text
+      add :advisory_progress_seq, :bigint, null: false, default: 0
+    end
+
+    alter table(:execution_requests) do
+      add :seed_payload, :map
     end
 
     alter table(:agent_switch_handoffs) do
@@ -15,6 +20,10 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
       add :source_end_offset, :bigint
       add :room_seq_cut, :bigint
       add :seeded_target_session_id, :text
+      add :stop_receipt_body, :map
+      add :stop_receipt_sha256, :binary
+      add :completion_body_sha256, :binary
+      add :completion_error, :text
     end
 
     alter table(:worktree_claims) do
@@ -44,6 +53,73 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
     end
 
     create unique_index(:task_plan_items, [:task_id, :item_key])
+
+    create table(:task_pinned_artifacts, primary_key: false) do
+      add :id, :uuid, primary_key: true, default: fragment("uuidv7()")
+      add :task_id, references(:tasks, type: :uuid, on_delete: :delete_all), null: false
+      add :artifact_key, :text, null: false
+      add :title, :text, null: false
+      add :kind, :string, null: false, default: "note"
+      add :uri, :text
+      add :sha256, :string
+      add :metadata, :map, null: false, default: fragment("'{}'::jsonb")
+      add :inserted_at, :timestamptz, null: false, default: fragment("now()")
+    end
+
+    create unique_index(:task_pinned_artifacts, [:task_id, :artifact_key])
+
+    create table(:workroom_mutation_receipts, primary_key: false) do
+      add :workroom_id, references(:workrooms, type: :uuid, on_delete: :delete_all),
+        null: false,
+        primary_key: true
+
+      add :actor_user_id, references(:users, type: :uuid, on_delete: :delete_all),
+        null: false,
+        primary_key: true
+
+      add :command_kind, :string, null: false, primary_key: true
+      add :client_command_id, :string, null: false, primary_key: true
+      add :request_sha256, :binary, null: false
+      add :response, :map, null: false
+      add :inserted_at, :timestamptz, null: false, default: fragment("now()")
+    end
+
+    create table(:worktree_relay_transfers, primary_key: false) do
+      add :id, :uuid, primary_key: true, default: fragment("uuidv7()")
+      add :task_id, references(:tasks, type: :uuid, on_delete: :delete_all), null: false
+      add :workroom_id, references(:workrooms, type: :uuid, on_delete: :delete_all), null: false
+
+      add :source_instance_id, references(:instances, type: :uuid, on_delete: :restrict),
+        null: false
+
+      add :source_worktree_id, references(:worktrees, type: :uuid, on_delete: :restrict),
+        null: false
+
+      add :target_instance_id, references(:instances, type: :uuid, on_delete: :restrict),
+        null: false
+
+      add :candidate_oid, :string, null: false
+      add :file_manifest_sha256, :string, null: false
+      add :manifest, :map, null: false, default: fragment("'{}'::jsonb")
+      add :excluded_paths, {:array, :string}, null: false, default: []
+      add :state, :string, null: false, default: "staged"
+      add :consented_by_user_id, references(:users, type: :uuid, on_delete: :nilify_all)
+      add :consented_at, :timestamptz
+      add :expires_at, :timestamptz, null: false
+
+      add :verified_target_worktree_id,
+          references(:worktrees, type: :uuid, on_delete: :nilify_all)
+
+      add :completed_at, :timestamptz
+      add :inserted_at, :timestamptz, null: false, default: fragment("now()")
+      add :updated_at, :timestamptz, null: false, default: fragment("now()")
+    end
+
+    create index(:worktree_relay_transfers, [:task_id, :state])
+
+    create constraint(:worktree_relay_transfers, :worktree_relay_transfers_state_check,
+             check: "state IN ('staged', 'consented', 'transferred', 'expired', 'aborted')"
+           )
 
     create table(:threads, primary_key: false) do
       add :id, :uuid, primary_key: true, default: fragment("uuidv7()")
@@ -132,15 +208,32 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
     create constraint(:agent_switch_handoffs, :agent_switch_handoffs_profile_check,
              check: "to_agent_profile IS NULL OR char_length(to_agent_profile) BETWEEN 1 AND 128"
            )
+
+    execute "ALTER TABLE run_commands DROP CONSTRAINT run_commands_state_check"
+
+    create constraint(:run_commands, :run_commands_state_check,
+             check:
+               "state IN ('pending', 'dispatched', 'applied', 'rejected', 'expired', 'unknown')"
+           )
   end
 
   def down do
+    execute "ALTER TABLE run_commands DROP CONSTRAINT run_commands_state_check"
+
+    create constraint(:run_commands, :run_commands_state_check,
+             check: "state IN ('pending', 'dispatched', 'applied', 'rejected', 'expired')"
+           )
+
     execute "ALTER TABLE workrooms DROP CONSTRAINT workrooms_hop_bound_check"
     drop index(:room_events, [:workroom_id, :occurred_at])
     drop index(:runs, [:execution_request_id, :state])
     drop index(:execution_requests, [:workroom_id, :target_agent_profile, :state])
 
     alter table(:agent_switch_handoffs) do
+      remove :completion_error
+      remove :completion_body_sha256
+      remove :stop_receipt_sha256
+      remove :stop_receipt_body
       remove :to_agent_profile
       remove :source_session_id
       remove :source_end_offset
@@ -148,11 +241,16 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
       remove :seeded_target_session_id
     end
 
+    alter table(:execution_requests) do
+      remove :seed_payload
+    end
+
     alter table(:worktree_claims) do
       remove :last_stop_proof
     end
 
     alter table(:runs) do
+      remove :advisory_progress_seq
       remove :epoch_id
       remove :active_turn_id
       remove :active_turn_steer_mode
@@ -163,6 +261,9 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
     drop table(:held_drafts)
     drop table(:thread_subscriptions)
     drop table(:threads)
+    drop table(:worktree_relay_transfers)
+    drop table(:workroom_mutation_receipts)
+    drop table(:task_pinned_artifacts)
     drop table(:task_plan_items)
     drop table(:task_contract_revisions)
   end

@@ -146,6 +146,9 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     assert {:ok, replay} = Workrooms.complete_switch(initiated.switch_id, ctx.instance_credential, body)
     assert replay.replayed
     assert replay.state == "completed"
+
+    # Exact stop-proof replay must remain idempotent AFTER completion (P1-10).
+    assert {:ok, {:replayed, _}} = Runs.record_stop_proof(initiated.switch_id, stop_body, ctx.instance_credential)
   end
 
   test "an aborted switch rolls back cleanly without admitting the target", ctx do

@@ -14,6 +14,7 @@ defmodule SymmetryControl.Workrooms.Commands do
   alias SymmetryControl.Workrooms.Support
 
   @deliverable_states ["pending", "dispatched"]
+  @ackable_states ["applied", "rejected", "unknown"]
 
   @spec broadcast(String.t(), map()) :: :ok
   def broadcast(workroom_id, command) do
@@ -72,9 +73,13 @@ defmodule SymmetryControl.Workrooms.Commands do
   def acknowledge(workroom_id, credential, attrs) do
     run_id = Support.attr(attrs, :run_id)
     command_id = Support.attr(attrs, :command_id)
+    command_seq = Support.attr(attrs, :command_seq)
+    outcome = Support.attr(attrs, :outcome)
 
     with {:ok, run_uuid} <- Support.cast_uuid(run_id),
-         {:ok, command_uuid} <- Support.cast_uuid(command_id) do
+         {:ok, command_uuid} <- Support.cast_uuid(command_id),
+         true <- is_integer(command_seq) and command_seq >= 1,
+         true <- is_nil(outcome) or outcome in @ackable_states do
       fn ->
         command =
           Repo.one(
@@ -85,8 +90,9 @@ defmodule SymmetryControl.Workrooms.Commands do
               on: e.id == r.execution_request_id,
               where:
                 c.id == type(^command_uuid, :binary_id) and c.run_id == type(^run_uuid, :binary_id) and
+                  c.command_seq == ^command_seq and
                   e.workroom_id == type(^Support.uuid!(workroom_id), :binary_id),
-              select: %{id: c.id, state: c.state, instance_id: r.instance_id},
+              select: %{id: c.id, kind: c.kind, state: c.state, instance_id: r.instance_id},
               lock: "FOR UPDATE"
             )
           )
@@ -97,6 +103,16 @@ defmodule SymmetryControl.Workrooms.Commands do
 
           not owns_run?(credential, run_id, Support.uuid_string(command.instance_id)) ->
             Repo.rollback(:unauthorized)
+
+          outcome in @ackable_states ->
+            if command.state in ["pending", "dispatched"] do
+              Repo.update_all(
+                from(c in "run_commands", where: c.id == ^command.id),
+                set: [state: outcome, updated_at: Support.now()]
+              )
+            end
+
+            :ok
 
           command.state == "pending" ->
             Repo.update_all(
@@ -116,7 +132,7 @@ defmodule SymmetryControl.Workrooms.Commands do
         {:error, reason} -> {:error, reason}
       end
     else
-      :error -> {:error, :invalid_command}
+      _other -> {:error, :invalid_command}
     end
   end
 

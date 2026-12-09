@@ -43,6 +43,12 @@ defmodule SymmetryControl.Workrooms.Steering do
           authorize_epoch!(lease, Support.attr(attrs, :runtime_epoch))
           authorize_live_lease!(lease)
 
+          # Writer runs must own the physical worktree claim (and not be switch-fenced)
+          # when a task worktree is bound.
+          if request.access_mode == "writer" and not is_nil(room.task_id) do
+            verify_writer_claim_ownership!(room.task_id, run, lease)
+          end
+
           cond do
             run.state not in @active_states ->
               Repo.rollback(:run_not_active)
@@ -54,12 +60,15 @@ defmodule SymmetryControl.Workrooms.Steering do
               Repo.rollback(:turn_already_active)
 
             true ->
+              # Preserve the request's causal epoch so delayed requests never steal a newer epoch's hop budget.
+              turn_epoch = if request.epoch_id > 0, do: request.epoch_id, else: room.epoch_id
+
               Support.update_run!(run.id,
                 active_turn_id: turn_id,
                 active_turn_steer_mode: mode,
                 observed_room_seq: room.room_seq,
                 started_room_seq: room.room_seq,
-                epoch_id: room.epoch_id,
+                epoch_id: turn_epoch,
                 state: "running"
               )
 
@@ -91,6 +100,20 @@ defmodule SymmetryControl.Workrooms.Steering do
 
         if command.kind != "steer", do: Repo.rollback(:not_steer_command)
 
+        caller_covered = Support.attr(attrs, :covered_room_seq)
+
+        if not is_nil(caller_covered) and caller_covered != command.covered_room_seq do
+          Repo.rollback(:covered_seq_mismatch)
+        end
+
+        # Bind the receipt to either the currently active turn or the run's recorded historical turn.
+        turn_active? = run.active_turn_id == turn_id and run.state in @active_states
+        historical_turn? = is_nil(run.active_turn_id) and run.last_turn_id == turn_id
+
+        if not turn_active? and not historical_turn? do
+          Repo.rollback(:turn_mismatch)
+        end
+
         if command.state == "applied" do
           if command.applied_in_turn_id == turn_id do
             %{replayed: true, command_id: command_id, seq: run.observed_room_seq, settled: tracker.state}
@@ -102,6 +125,11 @@ defmodule SymmetryControl.Workrooms.Steering do
             Repo.rollback(:not_steer_tracker)
           end
 
+          # First settlement while active requires contiguous watermark advancement (K + 1 == covered_room_seq).
+          if turn_active? do
+            contiguous!(run, command.covered_room_seq)
+          end
+
           Repo.update_all(
             from(c in "run_commands", where: c.id == type(^command.id, :binary_id)),
             set: [state: "applied", applied_in_turn_id: turn_id, updated_at: Support.now()]
@@ -110,11 +138,9 @@ defmodule SymmetryControl.Workrooms.Steering do
           Support.update_request!(tracker.id, state: "applied")
 
           {advanced, seq} =
-            if run.active_turn_id == turn_id and run.state in @active_states do
-              seq_m = Support.attr(attrs, :covered_room_seq, command.covered_room_seq)
-              contiguous!(run, seq_m)
-              Support.update_run!(run.id, observed_room_seq: seq_m)
-              {true, seq_m}
+            if turn_active? do
+              Support.update_run!(run.id, observed_room_seq: command.covered_room_seq)
+              {true, command.covered_room_seq}
             else
               {false, run.observed_room_seq}
             end
@@ -177,7 +203,7 @@ defmodule SymmetryControl.Workrooms.Steering do
           {"receipt_unknown", "steer"} ->
             Repo.update_all(
               from(c in "run_commands", where: c.id == type(^command.id, :binary_id)),
-              set: [state: "dispatched", updated_at: Support.now()]
+              set: [state: "unknown", updated_at: Support.now()]
             )
 
             Repo.update_all(
@@ -185,7 +211,7 @@ defmodule SymmetryControl.Workrooms.Steering do
               set: [disposition: "steer_unknown", state: "pending", updated_at: Support.now()]
             )
 
-            %{replayed: false, disposition: "steer_unknown", command_state: "dispatched"}
+            %{replayed: false, disposition: "steer_unknown", command_state: "unknown"}
 
           {"receipt_unknown", "steer_unknown"} ->
             %{replayed: true, disposition: "steer_unknown", command_state: command.state}
@@ -257,10 +283,66 @@ defmodule SymmetryControl.Workrooms.Steering do
     cond do
       not is_integer(seq_m) -> Repo.rollback(:invalid_covered_seq)
       seq_m <= run.observed_room_seq -> Repo.rollback(:non_monotonic_covered_seq)
-      seq_m - run.observed_room_seq > 500 -> Repo.rollback(:non_contiguous_covered_seq)
+      seq_m != run.observed_room_seq + 1 -> Repo.rollback(:non_contiguous_covered_seq)
       true -> :ok
     end
   end
+
+  defp verify_writer_claim_ownership!(task_id, run, lease) do
+    task =
+      Repo.one(
+        from(t in "tasks",
+          where: t.id == type(^task_id, :binary_id),
+          select: %{host_instance_id: t.host_instance_id, worktree_id: t.worktree_id}
+        )
+      )
+
+    case task do
+      %{host_instance_id: host_id, worktree_id: wt_id} when not is_nil(host_id) and not is_nil(wt_id) ->
+        claim =
+          Repo.one(
+            from(c in "worktree_claims",
+              where: c.instance_id == ^host_id and c.worktree_id == ^wt_id,
+              select: %{
+                owner_run_id: c.owner_run_id,
+                owner_fence: c.owner_fence,
+                active_switch_id: c.active_switch_id,
+                fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id
+              },
+              lock: "FOR UPDATE"
+            )
+          )
+
+        cond do
+          is_nil(claim) ->
+            Repo.rollback(:worktree_claim_not_owned)
+
+          not is_nil(claim.active_switch_id) ->
+            Repo.rollback(:switch_in_progress)
+
+          not is_nil(claim.fenced_until_stop_of_run_id) ->
+            Repo.rollback(:worktree_claim_not_owned)
+
+          Support.uuid_string(claim.owner_run_id) != run.id ->
+            Repo.rollback(:worktree_claim_not_owned)
+
+          not owner_fence_matches?(claim.owner_fence, run, lease) ->
+            Repo.rollback(:ownership_lost)
+
+          true ->
+            :ok
+        end
+
+      _unbound ->
+        :ok
+    end
+  end
+
+  defp owner_fence_matches?(%{"claim_id" => cid, "generation" => gen, "runtime_epoch" => epoch}, run, lease) do
+    cid == run.claim_id and gen == run.generation and epoch == lease.runtime_epoch
+  end
+
+  defp owner_fence_matches?(_fence, _run, _lease), do: false
 
   defp authorize_epoch!(_lease, nil), do: :ok
 

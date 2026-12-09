@@ -12,6 +12,7 @@ defmodule SymmetryControl.Workrooms.Messages do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Commands
   alias SymmetryControl.Workrooms.EventLog
@@ -20,6 +21,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
   @max_body_bytes 65_536
   @max_reconcile_attempts 2
+  @readonly_profiles MapSet.new(["consultant", "reviewer", "opus-reviewer", "neon-reviewer", "security-reviewer"])
 
   @spec create(String.t(), map()) :: {:ok, map()} | {:error, term()}
   def create(project_id, attrs \\ %{}) do
@@ -132,80 +134,176 @@ defmodule SymmetryControl.Workrooms.Messages do
 
   @spec open_thread(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def open_thread(workroom_id, credential, attrs) do
-    Support.authorize_human!(credential)
-    root_seq = Support.attr(attrs, :root_event_seq)
+    if credential.kind == :user_session do
+      root_seq = Support.attr(attrs, :root_event_seq)
 
-    if not is_integer(root_seq) or root_seq < 1 do
-      {:error, :invalid_thread}
+      if not is_integer(root_seq) or root_seq < 1 do
+        {:error, :invalid_thread}
+      else
+        Repo.transaction(fn ->
+          room = Support.lock_room!(workroom_id)
+          Support.authorize_room_member!(room, credential)
+
+          if root_seq > room.room_seq do
+            Repo.rollback(:event_not_found)
+          end
+
+          id = Ecto.UUID.generate()
+
+          Repo.insert_all(
+            "threads",
+            [
+              %{
+                id: Ecto.UUID.dump!(id),
+                workroom_id: Ecto.UUID.dump!(room.id),
+                root_event_seq: root_seq,
+                title: Support.attr(attrs, :title)
+              }
+            ],
+            on_conflict: :nothing
+          )
+
+          thread_id =
+            Repo.one(
+              from(t in "threads",
+                where: t.workroom_id == type(^room.id, :binary_id) and t.root_event_seq == ^root_seq,
+                select: t.id
+              )
+            )
+
+          case Ecto.UUID.cast(thread_id) do
+            {:ok, uuid} ->
+              Repo.insert_all(
+                "thread_subscriptions",
+                [%{thread_id: Ecto.UUID.dump!(uuid), user_id: Ecto.UUID.dump!(credential.user_id)}],
+                on_conflict: :nothing
+              )
+
+              %{"thread_id" => uuid, "workroom_id" => room.id, "root_event_seq" => root_seq}
+
+            :error ->
+              Repo.rollback(:invalid_thread)
+          end
+        end)
+      end
     else
+      {:error, :unauthorized_credential_class}
+    end
+  end
+
+  @spec subscribe_thread(String.t(), String.t(), Credential.t()) :: {:ok, map()} | {:error, term()}
+  def subscribe_thread(workroom_id, thread_id, credential) do
+    if credential.kind == :user_session do
       Repo.transaction(fn ->
         room = Support.lock_room!(workroom_id)
-
-        if root_seq > room.room_seq do
-          Repo.rollback(:event_not_found)
-        end
-
-        id = Ecto.UUID.generate()
+        Support.authorize_room_member!(room, credential)
+        verified_thread_id = validate_thread!(room, thread_id)
 
         Repo.insert_all(
-          "threads",
-          [
-            %{
-              id: Ecto.UUID.dump!(id),
-              workroom_id: Ecto.UUID.dump!(room.id),
-              root_event_seq: root_seq,
-              title: Support.attr(attrs, :title)
-            }
-          ],
+          "thread_subscriptions",
+          [%{thread_id: Ecto.UUID.dump!(verified_thread_id), user_id: Ecto.UUID.dump!(credential.user_id)}],
           on_conflict: :nothing
         )
 
-        thread_id =
-          Repo.one(
-            from(t in "threads",
-              where: t.workroom_id == type(^room.id, :binary_id) and t.root_event_seq == ^root_seq,
-              select: t.id
-            )
-          )
-
-        case Ecto.UUID.cast(thread_id) do
-          {:ok, uuid} -> %{"thread_id" => uuid, "workroom_id" => room.id, "root_event_seq" => root_seq}
-          :error -> Repo.rollback(:invalid_thread)
-        end
+        %{"thread_id" => verified_thread_id, "user_id" => credential.user_id, "subscribed" => true}
       end)
+    else
+      {:error, :unauthorized_credential_class}
+    end
+  end
+
+  @spec summarize_thread(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def summarize_thread(workroom_id, thread_id, credential, attrs) do
+    if credential.kind == :user_session do
+      with {:ok, summary} <- validate_body(Support.attr(attrs, :summary) || Support.attr(attrs, :body)) do
+        result =
+          Repo.transaction(fn ->
+            room = Support.lock_room!(workroom_id)
+            Support.authorize_room_member!(room, credential)
+            verified_thread_id = validate_thread!(room, thread_id)
+
+            event =
+              EventLog.append!(room, %{
+                kind: "thread_summary",
+                author_kind: "user",
+                author_user_id: credential.user_id,
+                payload: %{
+                  "thread_id" => verified_thread_id,
+                  "body" => summary
+                }
+              })
+
+            %{event: event, seq: event["seq"], thread_id: verified_thread_id}
+          end)
+
+        with {:ok, receipt} <- result do
+          EventLog.broadcast(receipt.event)
+          {:ok, receipt}
+        end
+      end
+    else
+      {:error, :unauthorized_credential_class}
     end
   end
 
   @spec post_message(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def post_message(workroom_id, credential, attrs) do
+    if credential.kind == :user_session do
+      do_post_message(workroom_id, credential, attrs, true)
+    else
+      {:error, :unauthorized_credential_class}
+    end
+  end
+
+  @doc """
+  Internal automation/system post entry point (starts an automation epoch with 0 agent hops).
+  """
+  @spec post_system_message(String.t(), map()) :: {:ok, map()} | {:error, term()}
+  def post_system_message(workroom_id, attrs) do
+    do_post_message(workroom_id, %Credential{kind: :system, user_id: nil}, attrs, false)
+  end
+
+  defp do_post_message(workroom_id, credential, attrs, human?) do
     with {:ok, body} <- validate_body(Support.attr(attrs, :body)),
          {:ok, client_msg_id} <- validate_client_msg_id(Support.attr(attrs, :client_msg_id)) do
-      human? = credential.kind == :user_session
       author_kind = if human?, do: "user", else: "system"
       author_user_id = credential.user_id
+      thread_input = Support.attr(attrs, :thread_id)
+      readonly_targets = attrs |> Support.attr(:readonly_targets, []) |> List.wrap() |> MapSet.new()
+
+      req_digest =
+        CanonicalJson.sha256(%{
+          "body" => body,
+          "thread_id" => thread_input,
+          "client_msg_id" => client_msg_id
+        })
 
       result =
         Repo.transaction(fn ->
           room = Support.lock_room!(workroom_id)
-          Support.authorize_room_member!(room, credential)
-          thread_id = validate_thread!(room, Support.attr(attrs, :thread_id))
+          if human?, do: Support.authorize_room_member!(room, credential)
+          thread_id = validate_thread!(room, thread_input)
 
-          case existing_message(room.id, author_user_id, client_msg_id) do
-            %{seq: seq} = existing ->
+          case existing_message(room.id, author_user_id, client_msg_id, req_digest) do
+            :conflict ->
+              Repo.rollback(:idempotency_conflict)
+
+            %{seq: seq, event: stored_event, receipt: stored_receipt} ->
               %{
                 replayed: true,
                 event: nil,
                 seq: seq,
-                event_id: existing.id,
+                event_id: stored_event["id"],
                 client_msg_id: client_msg_id,
-                dispositions: %{},
-                room_seq: room.room_seq,
-                epoch_id: room.epoch_id
+                dispositions:
+                  Map.get(stored_receipt || %{}, "dispositions", get_in(stored_event, ["payload", "dispositions"]) || %{}),
+                room_seq: Map.get(stored_receipt || %{}, "room_seq", seq),
+                epoch_id: Map.get(stored_receipt || %{}, "epoch_id", room.epoch_id)
               }
 
             nil ->
               mentions = Mentions.extract(body)
-              targets = targets(human?, thread_id, mentions, room)
+              targets = targets(human?, thread_id, mentions, room, body)
               epoch_id = room.epoch_id + 1
               hops = if human?, do: room.max_agent_hops, else: 0
               epoch_kind = if human?, do: "human", else: "automation"
@@ -220,6 +318,39 @@ defmodule SymmetryControl.Workrooms.Messages do
                 ]
               )
 
+              next_seq = room.room_seq + 1
+
+              {dispositions, commands} =
+                Enum.reduce(targets, {%{}, []}, fn target, {dispositions, commands} ->
+                  mode = target_access_mode(target, readonly_targets)
+
+                  {disposition, command} =
+                    dispatch_target!(room, next_seq, target, mode, body, epoch_id, credential)
+
+                  command = if command, do: [command | commands], else: commands
+                  {Map.put(dispositions, target, disposition), command}
+                end)
+
+              notified_followers =
+                if thread_id do
+                  notify_thread_followers!(thread_id, author_user_id)
+                else
+                  []
+                end
+
+              payload =
+                then(
+                  %{
+                    "body" => body,
+                    "mentions" => mentions,
+                    "dispositions" => dispositions,
+                    "origin" => if(human?, do: "human", else: "automation")
+                  },
+                  fn p ->
+                    if notified_followers == [], do: p, else: Map.put(p, "notified_user_ids", notified_followers)
+                  end
+                )
+
               event =
                 EventLog.append!(%{room | epoch_id: epoch_id, epoch_kind: epoch_kind}, %{
                   kind: "message",
@@ -227,22 +358,27 @@ defmodule SymmetryControl.Workrooms.Messages do
                   client_msg_id: client_msg_id,
                   author_kind: author_kind,
                   author_user_id: author_user_id,
-                  payload: %{
-                    "body" => body,
-                    "mentions" => mentions,
-                    "dispositions" => Map.new(targets, &{&1, "pending"}),
-                    "origin" => if(human?, do: "human", else: "automation")
-                  }
+                  payload: payload
                 })
 
-              {dispositions, commands} =
-                Enum.reduce(targets, {%{}, []}, fn target, {dispositions, commands} ->
-                  {disposition, command} = dispatch_target!(room, event, target, body, epoch_id, credential)
-                  command = if command, do: [command | commands], else: commands
-                  {Map.put(dispositions, target, disposition), command}
-                end)
+              stored = %{
+                "seq" => event["seq"],
+                "event_id" => event["id"],
+                "dispositions" => dispositions,
+                "room_seq" => event["seq"],
+                "epoch_id" => epoch_id
+              }
 
-              event = put_in(event, ["payload", "dispositions"], dispositions)
+              if human? do
+                Support.store_mutation_receipt!(
+                  room.id,
+                  author_user_id,
+                  "post_message",
+                  client_msg_id,
+                  req_digest,
+                  stored
+                )
+              end
 
               %{
                 replayed: false,
@@ -254,7 +390,8 @@ defmodule SymmetryControl.Workrooms.Messages do
                 commands: Enum.reverse(commands),
                 room_id: room.id,
                 room_seq: event["seq"],
-                epoch_id: epoch_id
+                epoch_id: epoch_id,
+                notified_user_ids: notified_followers
               }
           end
         end)
@@ -292,38 +429,122 @@ defmodule SymmetryControl.Workrooms.Messages do
             Repo.rollback(:workroom_mismatch)
           end
 
-          observed = Support.attr(attrs, :observed_room_seq, run.observed_room_seq)
+          if run.active_turn_id != turn_id do
+            Repo.rollback(:turn_not_active)
+          end
 
-          if observed != room.room_seq do
+          # Authoritative freshness comes strictly from the locked runs.observed_room_seq column,
+          # never from caller-supplied observed_room_seq.
+          if run.observed_room_seq != room.room_seq do
             Repo.rollback({:stale_room_seq, room.room_seq})
           end
 
-          thread_id = validate_thread!(room, Support.attr(attrs, :thread_id))
-          mentions = Mentions.extract(body)
-          event = append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs)
+          trimmed = String.trim(body)
+          mutated_files = normalize_mutated_files(attrs)
 
-          Support.update_run!(run.id,
-            observed_room_seq: event["seq"],
-            active_turn_id: nil,
-            active_turn_steer_mode: nil,
-            last_turn_id: turn_id,
-            state: "running"
-          )
+          cond do
+            trimmed == "NO_REPLY" and request.access_mode == "readonly" and mutated_files == 0 ->
+              Support.update_run!(run.id,
+                active_turn_id: nil,
+                active_turn_steer_mode: nil,
+                last_turn_id: turn_id,
+                state: "running"
+              )
 
-          {wakeups, notice, hops} = spend_hops!(room, run, request, event, mentions, attrs)
+              %{
+                silent: true,
+                event: nil,
+                seq: nil,
+                wakeups: [],
+                notice: nil,
+                room_seq: room.room_seq,
+                agent_hops_remaining: room.agent_hops_remaining
+              }
 
-          %{
-            event: event,
-            seq: event["seq"],
-            wakeups: wakeups,
-            notice: notice,
-            room_seq: notice["seq"] || event["seq"],
-            agent_hops_remaining: hops
-          }
+            trimmed == "NO_REPLY" and request.access_mode == "writer" and mutated_files > 0 ->
+              receipt_body =
+                "[System] #{request.target_agent_profile} modified #{mutated_files} #{if mutated_files == 1, do: "file", else: "files"} without prose comment"
+
+              event =
+                EventLog.append!(room, %{
+                  kind: "system_notice",
+                  author_kind: "system",
+                  source_run_id: run.id,
+                  source_turn_id: turn_id,
+                  payload: %{
+                    "notice" => "writer_no_reply_mutation_receipt",
+                    "agent_profile" => request.target_agent_profile,
+                    "mutated_files" => mutated_files,
+                    "body" => receipt_body
+                  }
+                })
+
+              Support.update_run!(run.id,
+                active_turn_id: nil,
+                active_turn_steer_mode: nil,
+                last_turn_id: turn_id,
+                state: "running"
+              )
+
+              %{
+                silent: false,
+                event: event,
+                seq: event["seq"],
+                wakeups: [],
+                notice: nil,
+                room_seq: event["seq"],
+                agent_hops_remaining: room.agent_hops_remaining
+              }
+
+            trimmed == "NO_REPLY" ->
+              # Writer with zero tool/worktree side effects settles silently as well.
+              Support.update_run!(run.id,
+                active_turn_id: nil,
+                active_turn_steer_mode: nil,
+                last_turn_id: turn_id,
+                state: "running"
+              )
+
+              %{
+                silent: true,
+                event: nil,
+                seq: nil,
+                wakeups: [],
+                notice: nil,
+                room_seq: room.room_seq,
+                agent_hops_remaining: room.agent_hops_remaining
+              }
+
+            true ->
+              thread_id = validate_thread!(room, Support.attr(attrs, :thread_id))
+              mentions = Mentions.extract(body)
+              event = append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs)
+
+              # Keep observed_room_seq at S - 1 (the pre-publication causal watermark)
+              # so invariant I3 (observed_room_seq == S - 1) holds on the durable row.
+              Support.update_run!(run.id,
+                active_turn_id: nil,
+                active_turn_steer_mode: nil,
+                last_turn_id: turn_id,
+                state: "running"
+              )
+
+              {wakeups, notice, hops} = spend_hops!(room, run, request, event, mentions, attrs)
+
+              %{
+                silent: false,
+                event: event,
+                seq: event["seq"],
+                wakeups: wakeups,
+                notice: notice,
+                room_seq: notice["seq"] || event["seq"],
+                agent_hops_remaining: hops
+              }
+          end
         end)
 
       with {:ok, receipt} <- result do
-        EventLog.broadcast(receipt.event)
+        if receipt.event, do: EventLog.broadcast(receipt.event)
         if receipt.notice, do: EventLog.broadcast(receipt.notice)
         {:ok, receipt}
       end
@@ -373,7 +594,17 @@ defmodule SymmetryControl.Workrooms.Messages do
                 }
               })
 
-            attempt = reconcile_attempts(request.id)
+            root_id = request.root_request_id || request.id
+            attempt = reconcile_attempts(root_id)
+            missed_from = run.observed_room_seq + 1
+            missed_to = room.room_seq
+
+            missed_payload = %{
+              "from_seq" => missed_from,
+              "to_seq" => missed_to,
+              "held_event_seq" => event["seq"],
+              "diff_summary" => Support.attr(attrs, :workspace_display)
+            }
 
             {held_state, reconcile_request_id, attempt} =
               if attempt < @max_reconcile_attempts do
@@ -383,14 +614,15 @@ defmodule SymmetryControl.Workrooms.Messages do
                   Support.insert_request!(%{
                     workroom_id: room.id,
                     task_id: room.task_id,
-                    root_request_id: request.id,
+                    root_request_id: root_id,
                     kind: "reconcile_draft",
                     disposition: "wake",
                     access_mode: "readonly",
                     target_agent_profile: request.target_agent_profile,
                     cause_event_seq: event["seq"],
-                    epoch_id: room.epoch_id,
-                    reconcile_attempt: attempt
+                    epoch_id: request.epoch_id,
+                    reconcile_attempt: attempt,
+                    seed_payload: missed_payload
                   })
 
                 {"reconciling", request_id, attempt}
@@ -405,10 +637,10 @@ defmodule SymmetryControl.Workrooms.Messages do
                 turn_id: turn_id,
                 source_room_seq: run.observed_room_seq,
                 event_seq: event["seq"],
-                root_request_id: Support.dump_uuid(request.id),
+                root_request_id: Support.dump_uuid(root_id),
                 reconcile_attempt: attempt,
                 state: held_state,
-                missed_events: %{},
+                missed_events: missed_payload,
                 workspace_display: Support.attr(attrs, :workspace_display)
               }
             ])
@@ -460,6 +692,8 @@ defmodule SymmetryControl.Workrooms.Messages do
     if run.epoch_id != room.epoch_id or targets == [] do
       {[], nil, room.agent_hops_remaining}
     else
+      readonly_targets = attrs |> Support.attr(:readonly_targets, []) |> List.wrap() |> MapSet.new()
+
       {wakeups, remaining, skipped} =
         Enum.reduce(targets, {[], room.agent_hops_remaining, []}, fn target, {wakeups, hops, skipped} ->
           if hops > 0 do
@@ -469,7 +703,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                 task_id: room.task_id,
                 kind: "chat_turn",
                 disposition: "wake",
-                access_mode: "writer",
+                access_mode: target_access_mode(target, readonly_targets),
                 target_agent_profile: target,
                 cause_event_seq: event["seq"],
                 epoch_id: room.epoch_id,
@@ -500,9 +734,9 @@ defmodule SymmetryControl.Workrooms.Messages do
     end
   end
 
-  defp dispatch_target!(room, event, target, body, epoch_id, credential) do
+  defp dispatch_target!(room, event_seq, target, access_mode, body, epoch_id, credential) do
     case Support.active_writer_run(room, target) do
-      %{id: run_id, active_turn_steer_mode: "native_mid_turn"} ->
+      %{id: run_id, active_turn_steer_mode: "native_mid_turn"} when access_mode == "writer" ->
         Support.insert_request!(%{
           workroom_id: room.id,
           task_id: room.task_id,
@@ -510,18 +744,18 @@ defmodule SymmetryControl.Workrooms.Messages do
           disposition: "steer",
           access_mode: "writer",
           target_agent_profile: target,
-          cause_event_seq: event["seq"],
+          cause_event_seq: event_seq,
           epoch_id: epoch_id,
           state: "pending"
         })
 
         command =
           Support.insert_command!(run_id, "steer",
-            covered_room_seq: event["seq"],
+            covered_room_seq: event_seq,
             payload: %{
               "body" => body,
               "target_agent_profile" => target,
-              "source_event_seq" => event["seq"],
+              "source_event_seq" => event_seq,
               "relayed_by_user_id" => credential.user_id
             }
           )
@@ -534,9 +768,9 @@ defmodule SymmetryControl.Workrooms.Messages do
           task_id: room.task_id,
           kind: "chat_turn",
           disposition: "wake",
-          access_mode: "writer",
+          access_mode: access_mode,
           target_agent_profile: target,
-          cause_event_seq: event["seq"],
+          cause_event_seq: event_seq,
           epoch_id: epoch_id,
           state: "pending"
         })
@@ -545,11 +779,77 @@ defmodule SymmetryControl.Workrooms.Messages do
     end
   end
 
-  defp targets(false, _thread_id, _mentions, _room), do: []
-  defp targets(true, nil, [], %{default_agent_profile: profile}) when is_binary(profile), do: [profile]
-  defp targets(true, nil, [], _room), do: []
-  defp targets(true, _thread_id, [], _room), do: []
-  defp targets(true, _thread_id, mentions, _room), do: mentions
+  defp targets(false, _thread_id, _mentions, _room, _body), do: []
+
+  defp targets(true, thread_id, mentions, room, body) do
+    cond do
+      mentions != [] -> mentions
+      not is_nil(thread_id) -> []
+      String.starts_with?(String.trim_leading(body), "[discuss]") -> []
+      is_binary(room.default_agent_profile) -> [room.default_agent_profile]
+      true -> []
+    end
+  end
+
+  defp target_access_mode(target, readonly_targets) do
+    if MapSet.member?(readonly_targets, target) or MapSet.member?(@readonly_profiles, target) do
+      "readonly"
+    else
+      "writer"
+    end
+  end
+
+  defp normalize_mutated_files(attrs) do
+    cond do
+      is_integer(Support.attr(attrs, :mutated_files)) and Support.attr(attrs, :mutated_files) > 0 ->
+        Support.attr(attrs, :mutated_files)
+
+      is_list(Support.attr(attrs, :mutated_paths)) ->
+        length(Support.attr(attrs, :mutated_paths))
+
+      is_map(Support.attr(attrs, :workspace_display)) ->
+        changed =
+          get_in(Support.attr(attrs, :workspace_display), ["changed_paths"]) ||
+            get_in(Support.attr(attrs, :workspace_display), [:changed_paths]) || 0
+
+        if is_integer(changed) and changed > 0, do: changed, else: 0
+
+      true ->
+        0
+    end
+  end
+
+  defp notify_thread_followers!(thread_id, author_user_id) do
+    now = Support.now()
+
+    query =
+      from(s in "thread_subscriptions",
+        where: s.thread_id == type(^thread_id, :binary_id),
+        select: s.user_id
+      )
+
+    query =
+      if is_binary(author_user_id) do
+        where(query, [s], s.user_id != type(^author_user_id, :binary_id))
+      else
+        query
+      end
+
+    followers = query |> Repo.all() |> Enum.map(&Support.uuid_string/1)
+
+    if followers != [] do
+      Repo.update_all(
+        from(s in "thread_subscriptions",
+          where:
+            s.thread_id == type(^thread_id, :binary_id) and
+              s.user_id in ^Enum.map(followers, &Ecto.UUID.dump!/1)
+        ),
+        set: [notified_at: now]
+      )
+    end
+
+    followers
+  end
 
   defp validate_thread!(_room, nil), do: nil
   defp validate_thread!(_room, ""), do: nil
@@ -573,17 +873,52 @@ defmodule SymmetryControl.Workrooms.Messages do
     end
   end
 
-  defp existing_message(room_id, user_id, client_msg_id) do
-    from(e in "room_events",
-      where:
-        e.workroom_id == type(^room_id, :binary_id) and e.author_user_id == type(^user_id, :binary_id) and
-          e.client_msg_id == ^client_msg_id,
-      select: %{id: e.id, seq: e.seq}
-    )
-    |> Repo.one()
-    |> case do
-      nil -> nil
-      row -> %{id: Support.uuid_string(row.id), seq: row.seq}
+  defp existing_message(_room_id, nil, _client_msg_id, _req_digest), do: nil
+
+  defp existing_message(room_id, user_id, client_msg_id, req_digest) do
+    case Support.lookup_mutation_receipt(room_id, user_id, "post_message", client_msg_id, req_digest) do
+      :conflict ->
+        :conflict
+
+      {:replay, stored} ->
+        event =
+          Repo.one(
+            from(e in "room_events",
+              where:
+                e.workroom_id == type(^room_id, :binary_id) and e.author_user_id == type(^user_id, :binary_id) and
+                  e.client_msg_id == ^client_msg_id,
+              select: %{id: e.id, seq: e.seq, payload: e.payload}
+            )
+          )
+
+        %{
+          seq: stored["seq"] || (event && event.seq),
+          event: %{
+            "id" => stored["event_id"] || (event && Support.uuid_string(event.id)),
+            "payload" => (event && event.payload) || %{}
+          },
+          receipt: stored
+        }
+
+      :none ->
+        from(e in "room_events",
+          where:
+            e.workroom_id == type(^room_id, :binary_id) and e.author_user_id == type(^user_id, :binary_id) and
+              e.client_msg_id == ^client_msg_id,
+          select: %{id: e.id, seq: e.seq, payload: e.payload}
+        )
+        |> Repo.one()
+        |> case do
+          nil ->
+            nil
+
+          row ->
+            %{
+              seq: row.seq,
+              event: %{"id" => Support.uuid_string(row.id), "payload" => row.payload},
+              receipt: nil
+            }
+        end
     end
   end
 

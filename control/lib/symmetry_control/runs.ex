@@ -223,18 +223,34 @@ defmodule SymmetryControl.Runs do
           terminal_body_sha256: digest,
           terminal_body: body,
           terminal_accepted_at: now(),
+          active_turn_id: nil,
+          active_turn_steer_mode: nil,
           updated_at: now()
         ]
       )
 
     case updated do
       1 ->
+        expire_pending_approvals!(run.id)
         accepted = %{run | terminal_transition_id: transition_id, state: body["state"], terminal_body_sha256: digest}
         {:accepted, receipt(accepted, false)}
 
       0 ->
         classify_lost_race!(run, transition_id, digest, lease)
     end
+  end
+
+  defp expire_pending_approvals!(run_id) do
+    now_ts = now()
+
+    Repo.update_all(
+      from(a in "approval_requests",
+        where: a.run_id == type(^run_id, :binary_id) and a.status == "pending"
+      ),
+      set: [status: "expired", resolved_at: now_ts]
+    )
+
+    :ok
   end
 
   defp classify_lost_race!(run, transition_id, digest, _lease) do
@@ -312,9 +328,9 @@ defmodule SymmetryControl.Runs do
         from(r in "runs",
           where:
             r.id == type(^run.id, :binary_id) and is_nil(r.terminal_transition_id) and
-              r.observed_room_seq <= ^attrs.observed_room_seq
+              r.advisory_progress_seq <= ^attrs.observed_room_seq
         ),
-        set: [observed_room_seq: attrs.observed_room_seq, updated_at: now()]
+        set: [advisory_progress_seq: attrs.observed_room_seq, updated_at: now()]
       )
 
     case updated do
@@ -339,6 +355,8 @@ defmodule SymmetryControl.Runs do
          {:ok, from_run_uuid} <- Ecto.UUID.cast(body["from_run_id"] || ""),
          {:ok, worktree_uuid} <- Ecto.UUID.cast(body["worktree_id"] || ""),
          true <- body["switch_id"] == switch_id do
+      stop_digest = CanonicalJson.sha256(body)
+
       Repo.transaction(fn ->
         handoff =
           Repo.one(
@@ -355,7 +373,9 @@ defmodule SymmetryControl.Runs do
                 instance_id: r.instance_id,
                 state: h.state,
                 stop_proof: h.stop_proof,
-                fidelity: h.fidelity
+                fidelity: h.fidelity,
+                stop_receipt_body: h.stop_receipt_body,
+                stop_receipt_sha256: h.stop_receipt_sha256
               },
               lock: "FOR UPDATE"
             )
@@ -372,9 +392,23 @@ defmodule SymmetryControl.Runs do
               handoff.worktree_id != Ecto.UUID.dump!(worktree_uuid) ->
             Repo.rollback(:idempotency_conflict)
 
-          handoff.state in ["stop_proven", "completed"] and not is_nil(handoff.stop_proof) ->
-            if CanonicalJson.sha256(handoff.stop_proof) == CanonicalJson.sha256(body["stop_proof"]) and
-                 CanonicalJson.sha256(handoff.fidelity) == CanonicalJson.sha256(body["fidelity"]) do
+          handoff.state in ["stop_proven", "completed", "aborted", "superseded"] and
+              not is_nil(handoff.stop_proof) ->
+            matches? =
+              cond do
+                is_binary(handoff.stop_receipt_sha256) and
+                    byte_size(handoff.stop_receipt_sha256) == byte_size(stop_digest) ->
+                  Token.secure_compare(handoff.stop_receipt_sha256, stop_digest)
+
+                is_map(handoff.stop_receipt_body) ->
+                  CanonicalJson.sha256(handoff.stop_receipt_body) == stop_digest
+
+                true ->
+                  CanonicalJson.sha256(handoff.stop_proof) == CanonicalJson.sha256(body["stop_proof"]) and
+                    CanonicalJson.sha256(handoff.fidelity || %{}) == CanonicalJson.sha256(body["fidelity"])
+              end
+
+            if matches? do
               {:replayed, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => true, "outcome" => "replayed"}}
             else
               Repo.rollback(:idempotency_conflict)
@@ -405,7 +439,14 @@ defmodule SymmetryControl.Runs do
 
             Repo.update_all(
               from(h in "agent_switch_handoffs", where: h.id == ^handoff.id),
-              set: [state: "stop_proven", stop_proof: body["stop_proof"], fidelity: body["fidelity"], updated_at: now()]
+              set: [
+                state: "stop_proven",
+                stop_proof: body["stop_proof"],
+                fidelity: body["fidelity"],
+                stop_receipt_body: body,
+                stop_receipt_sha256: stop_digest,
+                updated_at: now()
+              ]
             )
 
             Repo.update_all(

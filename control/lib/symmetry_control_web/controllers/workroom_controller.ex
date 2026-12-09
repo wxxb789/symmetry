@@ -47,6 +47,75 @@ defmodule SymmetryControlWeb.WorkroomController do
     end
   end
 
+  def admit_next(conn, %{"workroom_id" => workroom_id}) do
+    case optional_body(conn) do
+      {:ok, body} ->
+        workroom_id
+        |> Workrooms.admit_next(conn.assigns.credential, %{
+          request_id: body["request_id"],
+          target_agent_profile: body["target_agent_profile"]
+        })
+        |> then(&WorkroomError.respond(conn, &1))
+
+      {:error, {:malformed, code, message}} ->
+        ContractRequest.malformed(conn, code, message)
+    end
+  end
+
+  def subscribe_thread(conn, %{"workroom_id" => workroom_id, "thread_id" => thread_id}) do
+    workroom_id
+    |> Workrooms.subscribe_thread(thread_id, conn.assigns.credential)
+    |> then(&WorkroomError.respond(conn, &1))
+  end
+
+  def summarize_thread(conn, %{"workroom_id" => workroom_id, "thread_id" => thread_id}) do
+    case ContractRequest.decode_map(conn) do
+      {:ok, body} ->
+        workroom_id
+        |> Workrooms.summarize_thread(thread_id, conn.assigns.credential, body)
+        |> then(&WorkroomError.respond(conn, &1))
+
+      {:error, code, message} ->
+        ContractRequest.malformed(conn, code, message)
+    end
+  end
+
+  def stage_relay_candidate(conn, %{"task_id" => task_id}) do
+    case ContractRequest.decode_map(conn) do
+      {:ok, body} ->
+        task_id
+        |> Workrooms.stage_relay_candidate(conn.assigns.credential, body)
+        |> then(&WorkroomError.respond(conn, &1))
+
+      {:error, code, message} ->
+        ContractRequest.malformed(conn, code, message)
+    end
+  end
+
+  def consent_relay_transfer(conn, %{"transfer_id" => transfer_id}) do
+    case ContractRequest.decode_map(conn) do
+      {:ok, body} ->
+        transfer_id
+        |> Workrooms.consent_relay_transfer(conn.assigns.credential, body)
+        |> then(&WorkroomError.respond(conn, &1))
+
+      {:error, code, message} ->
+        ContractRequest.malformed(conn, code, message)
+    end
+  end
+
+  def complete_relay_transfer(conn, %{"transfer_id" => transfer_id}) do
+    case ContractRequest.decode_map(conn) do
+      {:ok, body} ->
+        transfer_id
+        |> Workrooms.complete_relay_transfer(conn.assigns.credential, body)
+        |> then(&WorkroomError.respond(conn, &1))
+
+      {:error, code, message} ->
+        ContractRequest.malformed(conn, code, message)
+    end
+  end
+
   defp page_opts(params) do
     with {:ok, after_seq} <- optional_integer(params["after_seq"]),
          {:ok, before_seq} <- optional_integer(params["before_seq"]),

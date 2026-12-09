@@ -10,6 +10,7 @@ defmodule SymmetryControl.Workrooms.Driver do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Commands
@@ -18,184 +19,294 @@ defmodule SymmetryControl.Workrooms.Driver do
 
   @spec take_driver(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def take_driver(task_id, credential, attrs) do
-    Support.authorize_human!(credential)
-    expected_user = Support.attr(attrs, :expected_driver_user_id)
-    expected_revision = Support.attr(attrs, :expected_driver_revision)
+    if credential.kind == :user_session do
+      expected_user = Support.attr(attrs, :expected_driver_user_id)
+      expected_revision = Support.attr(attrs, :expected_driver_revision)
+      client_cmd_id = Support.attr(attrs, :client_command_id)
 
-    if not is_integer(expected_revision) or expected_revision < 1 do
-      {:error, :invalid_driver_revision}
-    else
-      result =
-        Repo.transaction(fn ->
-          task = Support.lock_task!(task_id)
-          authorize_task_member!(task, credential)
-          room = Support.lock_room!(Support.room_id_for_task!(task.id))
+      if not is_integer(expected_revision) or expected_revision < 1 do
+        {:error, :invalid_driver_revision}
+      else
+        req_digest =
+          CanonicalJson.sha256(%{
+            "task_id" => task_id,
+            "expected_driver_user_id" => expected_user,
+            "expected_driver_revision" => expected_revision
+          })
 
-          cond do
-            task.driver_revision != expected_revision ->
-              Repo.rollback(:driver_revision_mismatch)
+        result =
+          Repo.transaction(fn ->
+            task = Support.lock_task!(task_id)
+            authorize_task_member!(task, credential)
+            room = Support.lock_room!(Support.room_id_for_task!(task.id))
 
-            task.driver_user_id != expected_user ->
-              Repo.rollback(:driver_revision_mismatch)
+            case Support.lookup_mutation_receipt(room.id, credential.user_id, "take_driver", client_cmd_id, req_digest) do
+              :conflict ->
+                Repo.rollback(:idempotency_conflict)
 
-            task.driver_user_id == credential.user_id ->
-              event =
-                EventLog.append!(room, %{
-                  kind: "driver_changed",
-                  author_kind: "user",
-                  author_user_id: credential.user_id,
-                  payload: %{
-                    "previous_driver_user_id" => task.driver_user_id,
-                    "driver_user_id" => credential.user_id,
-                    "driver_revision" => task.driver_revision,
-                    "mode_generation" => task.mode_generation,
-                    "reason" => "already_driver"
-                  }
-                })
+              {:replay, stored} ->
+                %{
+                  driver_revision: stored["driver_revision"],
+                  event: stored["event"],
+                  event_seq: stored["event_seq"],
+                  replayed: true,
+                  broadcast: false
+                }
 
-              %{driver_revision: task.driver_revision, event: event, replayed: true}
+              :none ->
+                cond do
+                  task.driver_revision != expected_revision ->
+                    Repo.rollback(:driver_revision_mismatch)
 
-            true ->
-              Repo.update_all(
-                from(t in "tasks", where: t.id == type(^task.id, :binary_id)),
-                set: [
-                  driver_user_id: Ecto.UUID.dump!(credential.user_id),
-                  driver_revision: task.driver_revision + 1,
-                  updated_at: Support.now()
-                ]
-              )
+                  task.driver_user_id != expected_user ->
+                    Repo.rollback(:driver_revision_mismatch)
 
-              event =
-                EventLog.append!(room, %{
-                  kind: "driver_changed",
-                  author_kind: "user",
-                  author_user_id: credential.user_id,
-                  payload: %{
-                    "previous_driver_user_id" => task.driver_user_id,
-                    "driver_user_id" => credential.user_id,
-                    "driver_revision" => task.driver_revision + 1,
-                    "mode_generation" => task.mode_generation,
-                    "reason" => "take_driver"
-                  }
-                })
+                  task.driver_user_id == credential.user_id ->
+                    receipt = %{
+                      driver_revision: task.driver_revision,
+                      event: nil,
+                      event_seq: room.room_seq,
+                      replayed: true,
+                      broadcast: false
+                    }
 
-              %{driver_revision: task.driver_revision + 1, event: event, replayed: false}
-          end
-        end)
+                    Support.store_mutation_receipt!(
+                      room.id,
+                      credential.user_id,
+                      "take_driver",
+                      client_cmd_id,
+                      req_digest,
+                      %{
+                        "driver_revision" => task.driver_revision,
+                        "event" => nil,
+                        "event_seq" => room.room_seq
+                      }
+                    )
 
-      with {:ok, receipt} <- result do
-        EventLog.broadcast(receipt.event)
-        {:ok, detail(receipt)}
+                    receipt
+
+                  true ->
+                    Repo.update_all(
+                      from(t in "tasks", where: t.id == type(^task.id, :binary_id)),
+                      set: [
+                        driver_user_id: Ecto.UUID.dump!(credential.user_id),
+                        driver_revision: task.driver_revision + 1,
+                        updated_at: Support.now()
+                      ]
+                    )
+
+                    event =
+                      EventLog.append!(room, %{
+                        kind: "driver_changed",
+                        author_kind: "user",
+                        author_user_id: credential.user_id,
+                        payload: %{
+                          "previous_driver_user_id" => task.driver_user_id,
+                          "driver_user_id" => credential.user_id,
+                          "driver_revision" => task.driver_revision + 1,
+                          "mode_generation" => task.mode_generation,
+                          "reason" => "take_driver"
+                        }
+                      })
+
+                    Support.store_mutation_receipt!(
+                      room.id,
+                      credential.user_id,
+                      "take_driver",
+                      client_cmd_id,
+                      req_digest,
+                      %{
+                        "driver_revision" => task.driver_revision + 1,
+                        "event" => event,
+                        "event_seq" => event["seq"]
+                      }
+                    )
+
+                    %{driver_revision: task.driver_revision + 1, event: event, replayed: false, broadcast: true}
+                end
+            end
+          end)
+
+        with {:ok, receipt} <- result do
+          if Map.get(receipt, :broadcast, false) and receipt.event, do: EventLog.broadcast(receipt.event)
+          {:ok, detail(receipt)}
+        end
       end
+    else
+      {:error, :unauthorized_credential_class}
     end
   end
 
   @spec pause_take_over(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def pause_take_over(task_id, credential, attrs) do
-    Support.authorize_human!(credential)
-    expected_driver = Support.attr(attrs, :expected_driver_revision)
-    expected_mode = Support.attr(attrs, :expected_mode_generation)
+    if credential.kind == :user_session do
+      expected_driver = Support.attr(attrs, :expected_driver_revision)
+      expected_mode = Support.attr(attrs, :expected_mode_generation)
+      client_cmd_id = Support.attr(attrs, :client_command_id)
 
-    if not is_integer(expected_driver) or not is_integer(expected_mode) do
-      {:error, :invalid_revision}
-    else
-      result =
-        Repo.transaction(fn ->
-          task = Support.lock_task!(task_id)
-          authorize_task_member!(task, credential)
-          room = Support.lock_room!(Support.room_id_for_task!(task.id))
+      if not is_integer(expected_driver) or not is_integer(expected_mode) do
+        {:error, :invalid_revision}
+      else
+        req_digest =
+          CanonicalJson.sha256(%{
+            "task_id" => task_id,
+            "expected_driver_revision" => expected_driver,
+            "expected_mode_generation" => expected_mode
+          })
 
-          cond do
-            task.driver_revision != expected_driver ->
-              Repo.rollback(:driver_revision_mismatch)
+        result =
+          Repo.transaction(fn ->
+            task = Support.lock_task!(task_id)
+            authorize_task_member!(task, credential)
+            room = Support.lock_room!(Support.room_id_for_task!(task.id))
 
-            task.mode_generation != expected_mode ->
-              Repo.rollback(:mode_generation_mismatch)
+            case Support.lookup_mutation_receipt(
+                   room.id,
+                   credential.user_id,
+                   "pause_take_over",
+                   client_cmd_id,
+                   req_digest
+                 ) do
+              :conflict ->
+                Repo.rollback(:idempotency_conflict)
 
-            task.execution_mode == "interactive" and task.driver_user_id == credential.user_id ->
-              event =
-                EventLog.append!(room, %{
-                  kind: "driver_changed",
-                  author_kind: "user",
-                  author_user_id: credential.user_id,
-                  payload: %{
-                    "previous_driver_user_id" => task.driver_user_id,
-                    "driver_user_id" => credential.user_id,
-                    "driver_revision" => task.driver_revision,
-                    "mode_generation" => task.mode_generation,
-                    "reason" => "already_interactive"
-                  }
-                })
+              {:replay, stored} ->
+                %{
+                  driver_revision: stored["driver_revision"],
+                  mode_generation: stored["mode_generation"],
+                  event: stored["event"],
+                  event_seq: stored["event_seq"],
+                  abort_commands: [],
+                  approval_events: [],
+                  replayed: true,
+                  broadcast: false,
+                  room_id: room.id
+                }
 
-              %{event: event, abort_commands: [], replayed: true, mode_generation: task.mode_generation, room_id: room.id}
+              :none ->
+                cond do
+                  task.driver_revision != expected_driver ->
+                    Repo.rollback(:driver_revision_mismatch)
 
-            true ->
-              Repo.update_all(
-                from(t in "tasks", where: t.id == type(^task.id, :binary_id)),
-                set: [
-                  execution_mode: "interactive",
-                  mode_generation: task.mode_generation + 1,
-                  driver_user_id: Ecto.UUID.dump!(credential.user_id),
-                  driver_revision: task.driver_revision + 1,
-                  updated_at: Support.now()
-                ]
-              )
+                  task.mode_generation != expected_mode ->
+                    Repo.rollback(:mode_generation_mismatch)
 
-              event =
-                EventLog.append!(room, %{
-                  kind: "driver_changed",
-                  author_kind: "user",
-                  author_user_id: credential.user_id,
-                  payload: %{
-                    "previous_driver_user_id" => task.driver_user_id,
-                    "driver_user_id" => credential.user_id,
-                    "driver_revision" => task.driver_revision + 1,
-                    "mode_generation" => task.mode_generation + 1,
-                    "execution_mode" => "interactive",
-                    "reason" => "pause_take_over"
-                  }
-                })
+                  task.execution_mode == "interactive" and task.driver_user_id == credential.user_id ->
+                    Support.store_mutation_receipt!(
+                      room.id,
+                      credential.user_id,
+                      "pause_take_over",
+                      client_cmd_id,
+                      req_digest,
+                      %{
+                        "driver_revision" => task.driver_revision,
+                        "mode_generation" => task.mode_generation,
+                        "event" => nil,
+                        "event_seq" => room.room_seq
+                      }
+                    )
 
-              run_ids =
-                Repo.all(
-                  from(r in "runs",
-                    join: e in "execution_requests",
-                    on: e.id == r.execution_request_id,
-                    where:
-                      e.workroom_id == type(^room.id, :binary_id) and r.access_mode == "writer" and
-                        r.state in ["claimed", "running", "stopping"],
-                    select: r.id
-                  )
-                )
+                    %{
+                      driver_revision: task.driver_revision,
+                      event: nil,
+                      event_seq: room.room_seq,
+                      abort_commands: [],
+                      approval_events: [],
+                      replayed: true,
+                      broadcast: false,
+                      mode_generation: task.mode_generation,
+                      room_id: room.id
+                    }
 
-              commands =
-                Enum.map(run_ids, fn run_id ->
-                  Support.insert_command!(Support.uuid_string(run_id), "abort", payload: %{"reason" => "pause_take_over"})
-                end)
+                  true ->
+                    Repo.update_all(
+                      from(t in "tasks", where: t.id == type(^task.id, :binary_id)),
+                      set: [
+                        execution_mode: "interactive",
+                        mode_generation: task.mode_generation + 1,
+                        driver_user_id: Ecto.UUID.dump!(credential.user_id),
+                        driver_revision: task.driver_revision + 1,
+                        updated_at: Support.now()
+                      ]
+                    )
 
-              {approval_events, _seq} =
-                Enum.map_reduce(run_ids, event["seq"], fn run_id, seq ->
-                  events = Approvals.expire_for_run!(%{room | room_seq: seq}, Support.uuid_string(run_id))
-                  {events, last_event_seq(events, seq)}
-                end)
+                    event =
+                      EventLog.append!(room, %{
+                        kind: "driver_changed",
+                        author_kind: "user",
+                        author_user_id: credential.user_id,
+                        payload: %{
+                          "previous_driver_user_id" => task.driver_user_id,
+                          "driver_user_id" => credential.user_id,
+                          "driver_revision" => task.driver_revision + 1,
+                          "mode_generation" => task.mode_generation + 1,
+                          "execution_mode" => "interactive",
+                          "reason" => "pause_take_over"
+                        }
+                      })
 
-              %{
-                event: event,
-                abort_commands: commands,
-                approval_events: List.flatten(approval_events),
-                replayed: false,
-                mode_generation: task.mode_generation + 1,
-                room_id: room.id
-              }
-          end
-        end)
+                    run_ids =
+                      Repo.all(
+                        from(r in "runs",
+                          join: e in "execution_requests",
+                          on: e.id == r.execution_request_id,
+                          where:
+                            e.workroom_id == type(^room.id, :binary_id) and r.access_mode == "writer" and
+                              r.state in ["claimed", "running", "stopping"],
+                          select: r.id
+                        )
+                      )
 
-      with {:ok, receipt} <- result do
-        EventLog.broadcast(receipt.event)
-        Enum.each(Map.get(receipt, :abort_commands, []), &Commands.broadcast(receipt.room_id, &1))
-        Enum.each(Map.get(receipt, :approval_events, []), &EventLog.broadcast/1)
-        {:ok, detail(receipt)}
+                    commands =
+                      Enum.map(run_ids, fn run_id ->
+                        Support.insert_command!(Support.uuid_string(run_id), "abort",
+                          payload: %{"reason" => "pause_take_over"}
+                        )
+                      end)
+
+                    {approval_events, _seq} =
+                      Enum.map_reduce(run_ids, event["seq"], fn run_id, seq ->
+                        events = Approvals.expire_for_run!(%{room | room_seq: seq}, Support.uuid_string(run_id))
+                        {events, last_event_seq(events, seq)}
+                      end)
+
+                    Support.store_mutation_receipt!(
+                      room.id,
+                      credential.user_id,
+                      "pause_take_over",
+                      client_cmd_id,
+                      req_digest,
+                      %{
+                        "driver_revision" => task.driver_revision + 1,
+                        "mode_generation" => task.mode_generation + 1,
+                        "event" => event,
+                        "event_seq" => event["seq"]
+                      }
+                    )
+
+                    %{
+                      driver_revision: task.driver_revision + 1,
+                      event: event,
+                      abort_commands: commands,
+                      approval_events: List.flatten(approval_events),
+                      replayed: false,
+                      broadcast: true,
+                      mode_generation: task.mode_generation + 1,
+                      room_id: room.id
+                    }
+                end
+            end
+          end)
+
+        with {:ok, receipt} <- result do
+          if Map.get(receipt, :broadcast, false) and receipt.event, do: EventLog.broadcast(receipt.event)
+          Enum.each(Map.get(receipt, :abort_commands, []), &Commands.broadcast(receipt.room_id, &1))
+          Enum.each(Map.get(receipt, :approval_events, []), &EventLog.broadcast/1)
+          {:ok, detail(receipt)}
+        end
       end
+    else
+      {:error, :unauthorized_credential_class}
     end
   end
 
@@ -208,9 +319,11 @@ defmodule SymmetryControl.Workrooms.Driver do
 
   defp detail(receipt) do
     %{
-      driver_revision: Map.get(receipt, :driver_revision) || get_in(receipt.event, ["payload", "driver_revision"]),
+      driver_revision:
+        Map.get(receipt, :driver_revision) ||
+          (receipt.event && get_in(receipt.event, ["payload", "driver_revision"])),
       event: receipt.event,
-      event_seq: receipt.event["seq"],
+      event_seq: Map.get(receipt, :event_seq) || (receipt.event && receipt.event["seq"]),
       replayed: receipt.replayed,
       abort_commands: Map.get(receipt, :abort_commands, []),
       mode_generation: Map.get(receipt, :mode_generation)

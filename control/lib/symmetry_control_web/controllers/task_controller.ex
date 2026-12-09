@@ -10,7 +10,8 @@ defmodule SymmetryControlWeb.TaskController do
       task_id
       |> Workrooms.take_driver(conn.assigns.credential, %{
         expected_driver_user_id: body["expected_driver_user_id"],
-        expected_driver_revision: body["expected_driver_revision"]
+        expected_driver_revision: body["expected_driver_revision"],
+        client_command_id: body["client_command_id"]
       })
       |> then(&WorkroomError.respond(conn, &1))
     end)
@@ -21,7 +22,8 @@ defmodule SymmetryControlWeb.TaskController do
       task_id
       |> Workrooms.pause_take_over(conn.assigns.credential, %{
         expected_driver_revision: body["expected_driver_revision"],
-        expected_mode_generation: body["expected_mode_generation"]
+        expected_mode_generation: body["expected_mode_generation"],
+        client_command_id: body["client_command_id"]
       })
       |> then(&WorkroomError.respond(conn, &1))
     end)

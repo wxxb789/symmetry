@@ -14,7 +14,9 @@ defmodule SymmetryControlWeb.WorkroomError do
     :approval_not_found,
     :command_not_found,
     :worktree_not_found,
-    :worktree_claim_not_found
+    :worktree_claim_not_found,
+    :relay_not_found,
+    :no_runnable_request
   ]
 
   @forbidden [:unauthorized, :unauthorized_credential_class, :driver_required, :worktree_claim_not_owned]
@@ -41,10 +43,22 @@ defmodule SymmetryControlWeb.WorkroomError do
     :turn_already_active,
     :turn_not_active,
     :approval_already_resolved,
+    :approval_expired,
     :reply_not_stale,
     :not_steer_tracker,
     :room_sequence_conflict,
-    :redaction_version_conflict
+    :redaction_version_conflict,
+    :covered_seq_mismatch,
+    :turn_mismatch,
+    :switch_identity_mismatch,
+    :task_room_mismatch,
+    :host_instance_mismatch,
+    :run_already_active,
+    :physical_attempts_exhausted,
+    :relay_consent_expired,
+    :relay_candidate_mismatch,
+    :relay_invalid_state,
+    :relay_consent_required
   ]
 
   def respond(conn, {:ok, receipt}) do

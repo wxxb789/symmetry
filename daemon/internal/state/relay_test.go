@@ -44,9 +44,10 @@ func TestCommandReceiptsBindIdentity(t *testing.T) {
 	if err != nil || !inserted {
 		t.Fatalf("record receipt: inserted=%v err=%v", inserted, err)
 	}
-	inserted, err = store.RecordCommandReceipt(ctx, "run-1", 4, "cmd-a", "applied")
+	// Conflicting command_id at same (run_id, command_seq) is rejected (0 rows affected).
+	inserted, err = store.RecordCommandReceipt(ctx, "run-1", 4, "cmd-b", "applied")
 	if err != nil || inserted {
-		t.Fatalf("duplicate receipt: inserted=%v err=%v", inserted, err)
+		t.Fatalf("conflicting receipt: inserted=%v err=%v", inserted, err)
 	}
 
 	matches, err := store.CommandReceiptMatches(ctx, "run-1", 4, "cmd-a")
@@ -76,8 +77,9 @@ func TestLocalWorktreeLockIsSingleOwner(t *testing.T) {
 		t.Fatalf("same owner replay: claimed=%v err=%v", claimed, err)
 	}
 
-	if err := store.ReleaseLocalWorktreeLock(ctx, "wt-1", "switch-b"); err != nil {
-		t.Fatalf("foreign release: %v", err)
+	// Foreign switch release must fail closed with ErrWorktreeLockOwner (P1-09).
+	if err := store.ReleaseLocalWorktreeLock(ctx, "wt-1", "switch-b"); err == nil {
+		t.Fatal("foreign release succeeded; expected ErrWorktreeLockOwner")
 	}
 	lock, err := store.LocalWorktreeLock(ctx, "wt-1")
 	if err != nil || lock == nil || lock.OwnerRunID != "run-1" {
@@ -88,7 +90,7 @@ func TestLocalWorktreeLockIsSingleOwner(t *testing.T) {
 		t.Fatalf("release: %v", err)
 	}
 	lock, err = store.LocalWorktreeLock(ctx, "wt-1")
-	if err != nil || lock == nil || lock.OwnerRunID != "" || lock.SwitchID != "" {
+	if err != nil || lock != nil {
 		t.Fatalf("lock after release = %+v err=%v", lock, err)
 	}
 }
