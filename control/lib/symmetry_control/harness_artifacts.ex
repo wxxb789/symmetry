@@ -234,7 +234,7 @@ defmodule SymmetryControl.HarnessArtifacts do
 
     cond do
       toml_config?(artifact, file) -> toml_can_execute?(content)
-      yaml_config?(artifact, file) -> yaml_can_execute?(content)
+      yaml_config?(artifact, file) -> omp_overlay_can_execute?(content)
       json_config?(artifact, file) -> json_can_execute?(artifact, content)
       true -> false
     end
@@ -243,7 +243,107 @@ defmodule SymmetryControl.HarnessArtifacts do
   defp yaml_config?(artifact, file) do
     Enum.any?([artifact["target_path"], file["path"]], fn path ->
       String.downcase(Path.extname(path || "")) in [".yml", ".yaml"]
+    end) or omp_config_overlay?(artifact, file)
+  end
+
+  defp omp_config_overlay?(artifact, file) do
+    raw_target = artifact["target_path"] || ""
+    normalized = raw_target |> String.replace("\\", "/") |> clean_posix_path() |> String.trim_leading("/")
+
+    rel_target =
+      cond do
+        String.starts_with?(normalized, ".omp/agent/") -> String.replace_prefix(normalized, ".omp/agent/", "")
+        String.starts_with?(normalized, ".omp/") -> String.replace_prefix(normalized, ".omp/", "")
+        String.starts_with?(normalized, ".agents/") -> String.replace_prefix(normalized, ".agents/", "")
+        true -> nil
+      end
+
+    if is_nil(rel_target) do
+      false
+    else
+      files = artifact["files"] || []
+      is_dir = length(files) > 1 or String.ends_with?(raw_target, "/") or artifact["kind"] == "skill"
+
+      dest_rel =
+        if is_dir do
+          Path.join(rel_target, String.replace(file["path"] || "", "\\", "/"))
+        else
+          rel_target
+        end
+
+      cleaned = dest_rel |> clean_posix_path() |> String.trim_leading("/") |> String.downcase()
+      cleaned in ["config.yml", "config.yaml", "settings.json"]
+    end
+  end
+
+  defp clean_posix_path(path) do
+    path
+    |> String.split("/", trim: true)
+    |> Enum.reduce([], fn
+      ".", acc -> acc
+      "..", [_ | rest] -> rest
+      "..", [] -> []
+      seg, acc -> [seg | acc]
     end)
+    |> Enum.reverse()
+    |> then(fn
+      ["~" | rest] -> Enum.join(rest, "/")
+      segs -> Enum.join(segs, "/")
+    end)
+  end
+
+  # OMP v19.4.9 parses every `--config` overlay (`config.yml`, `config.yaml`,
+  # `settings.json`) with YAML.parse regardless of extension or artifact kind.
+  # Fail closed unless the document is strict duplicate-free JSON with only
+  # allowlisted inert scalar keys, or strict top-level inert scalar YAML.
+  defp omp_overlay_can_execute?(content) do
+    trimmed = String.trim_leading(content)
+
+    if String.starts_with?(trimmed, "{") do
+      case Jason.decode(content) do
+        {:ok, document} when is_map(document) ->
+          raw_duplicate_json_keys?(content) or not json_object_only_inert_yaml_scalars?(document)
+
+        _other ->
+          yaml_can_execute?(content)
+      end
+    else
+      yaml_can_execute?(content)
+    end
+  end
+
+  defp raw_duplicate_json_keys?(content) do
+    keys =
+      ~r/"((?:\\.|[^"\\])*)"\s*:/
+      |> Regex.scan(content)
+      |> Enum.map(fn [_, k] -> k end)
+
+    length(keys) != length(Enum.uniq(keys))
+  end
+
+  defp json_object_only_inert_yaml_scalars?(document) when is_map(document) do
+    document
+    |> Enum.reduce_while({true, MapSet.new()}, fn {key, value}, {_ok, seen} ->
+      norm_key = key |> String.downcase() |> String.replace(~r/[_-]/, "")
+
+      cond do
+        not Regex.match?(~r/^[A-Za-z0-9_-]+$/, key) ->
+          {:halt, {false, seen}}
+
+        norm_key not in @yaml_inert_scalar_keys ->
+          {:halt, {false, seen}}
+
+        MapSet.member?(seen, norm_key) ->
+          {:halt, {false, seen}}
+
+        not (is_binary(value) or is_boolean(value) or is_number(value)) ->
+          {:halt, {false, seen}}
+
+        true ->
+          {:cont, {true, MapSet.put(seen, norm_key)}}
+      end
+    end)
+    |> elem(0)
   end
 
   defp json_config?(artifact, file) do

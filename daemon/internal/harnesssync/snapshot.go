@@ -714,13 +714,13 @@ func piInstanceLocalArgs(piDir string, planned []plannedNativeFile) ([]string, e
 				return nil, fmt.Errorf("bind pi instance_local settings.json: %w", err)
 			}
 			args = append(args, flagArgs...)
-		case lower == "mcp.json" || strings.HasSuffix(lower, "/mcp.json"):
+		case item.kind == ArtifactSkill || strings.HasPrefix(lower, "skills/"):
+			skillRoots[projectedCollectionDir(piDir, item.destRel, "skills")] = struct{}{}
+		case lower == "mcp.json":
 			return nil, fmt.Errorf(
 				"bind pi instance_local %s: Pi 1.8.0 has no non-auth CLI flag to bind frozen mcp.json without overriding PI_CODING_AGENT_DIR; use team_credential mode or a consented project/user mcp.json flow",
 				item.destRel,
 			)
-		case item.kind == ArtifactSkill || strings.HasPrefix(lower, "skills/"):
-			skillRoots[projectedCollectionDir(piDir, item.destRel, "skills")] = struct{}{}
 		case strings.HasPrefix(lower, "prompts/") || strings.HasPrefix(lower, "prompt-templates/"):
 			templateRoots[filepath.Dir(full)] = struct{}{}
 		case strings.HasPrefix(lower, "themes/"):
@@ -796,9 +796,14 @@ func piSettingsArgs(raw []byte) ([]string, error) {
 // native SQLite `agent.db` directly.
 //
 // Because OMP v19.4.9 registers `--append-system-prompt` as a scalar string
-// flag (last flag wins), when 1+ frozen OMP rules exist we materialize a single
-// deterministic run-private file containing every rule in sorted path order and
-// pass `--append-system-prompt` exactly once.
+// flag (last flag wins):
+//   - When exactly 1 frozen OMP rule exists, we pass its projected path
+//     directly so OMP expands relative `@` imports against its native parent
+//     directory at full import depth.
+//   - When 2+ frozen OMP rules exist, we materialize one deterministic
+//     run-private file containing native `@<relative-projected-path>` include
+//     directives in sorted order so OMP v19.4.9's `expandAtImports` resolves
+//     each rule's own relative `@` imports against that rule's parent directory.
 func ompInstanceLocalArgs(runRoot *os.Root, ompDir string, planned []plannedNativeFile) ([]string, error) {
 	var configPaths []string
 	skillRoots := map[string]struct{}{}
@@ -832,21 +837,29 @@ func ompInstanceLocalArgs(runRoot *os.Root, ompDir string, planned []plannedNati
 		sort.Slice(rules, func(i, j int) bool {
 			return rules[i].destRel < rules[j].destRel
 		})
-		var combined strings.Builder
-		for i, rule := range rules {
-			if i > 0 {
-				combined.WriteString("\n\n---\n\n")
-			}
-			combined.Write(rule.content)
-			if len(rule.content) > 0 && rule.content[len(rule.content)-1] != '\n' {
+		if len(rules) == 1 {
+			args = append(args, "--append-system-prompt", filepath.Join(ompDir, filepath.FromSlash(rules[0].destRel)))
+		} else {
+			const combinedRel = "omp-combined-append-system.md"
+			var combined strings.Builder
+			for i, rule := range rules {
+				if i > 0 {
+					combined.WriteString("\n\n---\n\n")
+				}
+				importTarget := path.Join("omp", rule.destRel)
+				if strings.ContainsAny(importTarget, "\r\n\t") {
+					return nil, fmt.Errorf("bind omp instance_local rule %q: control whitespace cannot be represented in OMP @-import directive", rule.destRel)
+				}
+				escapedTarget := strings.ReplaceAll(importTarget, " ", `\ `)
+				combined.WriteString("@./")
+				combined.WriteString(escapedTarget)
 				combined.WriteByte('\n')
 			}
+			if err := writeFileAtomically(runRoot, combinedRel, []byte(combined.String()), 0o600, false); err != nil {
+				return nil, fmt.Errorf("write combined OMP append-system-prompt: %w", err)
+			}
+			args = append(args, "--append-system-prompt", filepath.Join(runRoot.Name(), combinedRel))
 		}
-		const combinedRel = "omp-combined-append-system.md"
-		if err := writeFileAtomically(runRoot, combinedRel, []byte(combined.String()), 0o600, false); err != nil {
-			return nil, fmt.Errorf("write combined OMP append-system-prompt: %w", err)
-		}
-		args = append(args, "--append-system-prompt", filepath.Join(runRoot.Name(), combinedRel))
 	}
 	return args, nil
 }

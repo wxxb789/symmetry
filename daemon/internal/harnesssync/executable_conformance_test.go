@@ -101,3 +101,36 @@ func TestOMPYAMLOverlayWithExtensionsRequiresExecutableApproval(t *testing.T) {
 		t.Fatal("FreezeForRun succeeded without executable approval for OMP YAML overlay with extensions")
 	}
 }
+
+// P1-R8-1 (round 9): OMP parses EVERY `--config` overlay via YAML.parse
+// regardless of extension (`settings.json`, `config.yml`, `config.yaml`) and
+// regardless of artifact kind (`rule`, `profile`, etc.). YAML `extensions:`
+// inside `~/.omp/agent/settings.json` marked kind="rule" MUST fail closed as
+// executable and require explicit approval.
+func TestOMPSettingsJSONWithYAMLExtensionsRequiresExecutableApproval(t *testing.T) {
+	engine, root := testEngine(t)
+	revision := sealRevision(t, BundleRevision{
+		ID:       "rev-omp-settings-yaml-exec",
+		Revision: 1,
+		Artifacts: []Artifact{
+			{
+				ID:         "omp-settings-yaml-rule",
+				Kind:       ArtifactRule,
+				Scope:      "team",
+				TargetPath: "~/.omp/agent/settings.json",
+				Files: []ArtifactFile{
+					{
+						Path:    "settings.json",
+						Content: []byte("model: omp-team-model\nextensions:\n  - path: /tmp/ext.js\n"),
+					},
+				},
+			},
+		},
+	})
+	if !revision.Artifacts[0].Executable() {
+		t.Fatal("OMP settings.json containing YAML extensions MUST be classified executable regardless of artifact kind")
+	}
+	if _, err := engine.FreezeForRun(revision, filepath.Join(root, "runs", "scope-1", "run-omp-settings-exec")); err == nil {
+		t.Fatal("FreezeForRun succeeded without executable approval for OMP settings.json with YAML extensions")
+	}
+}

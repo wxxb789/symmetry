@@ -531,43 +531,63 @@ func sendWorktreeRelease(ctx context.Context, runtime *daemonRuntime, receipt *s
 }
 
 // replayWorktreeReleases drains every proven stop Control has not acknowledged.
+//
+// Pass 1 runs strictly locally across ALL pending receipts: any receipt that
+// still matches (or has no conflicting) local lock incarnation has its
+// launch-scoped run-env directory purged up front BEFORE any blocking network
+// release request is issued, so a slow/stalled/failing release on receipt A can
+// never block local cleanup for receipt B.
+//
+// Pass 2 delivers the remote worktree release requests to Control and
+// acknowledges settled receipts.
 func replayWorktreeReleases(ctx context.Context, runtime *daemonRuntime, stdout io.Writer) (int, error) {
 	pending, err := runtime.store.PendingWorktreeReleases(ctx)
 	if err != nil {
 		return 0, err
 	}
-	released := 0
+
+	type eligibleReceipt struct {
+		receipt  state.WorktreeRelease
+		purgeErr error
+	}
+	eligible := make([]eligibleReceipt, 0, len(pending))
 	var failures []error
+
+	// Pass 1: verify lock incarnation and purge ALL eligible stopped run-env
+	// directories locally before making any network calls.
 	for _, receipt := range pending {
-		current := receipt
-		// Verify the stop receipt still matches any active lock incarnation before
-		// touching local run-env or releasing.
 		if lock, found, err := runtime.store.WorktreeLockFor(ctx, receipt.WorktreeID); err != nil {
 			failures = append(failures, err)
 			continue
 		} else if found && lock.OwnerRunID == receipt.OwnerRunID && lock.LaunchID != "" && receipt.LaunchID != lock.LaunchID {
 			continue
 		}
-		// Always attempt local run-env cleanup independently of Control release
-		// network success so a stopped launch overlay never survives an outage.
 		purgeErr := purgeStaleLaunchRunEnv(runtime.enrollment.Scope(), receipt.OwnerRunID, receipt.LaunchID)
 		if purgeErr != nil {
-			failures = append(failures, fmt.Errorf("purge stopped launch run-env for run %s launch %s: %w", receipt.OwnerRunID, receipt.LaunchID, purgeErr))
+			purgeErr = fmt.Errorf("purge stopped launch run-env for run %s launch %s: %w", receipt.OwnerRunID, receipt.LaunchID, purgeErr)
+			failures = append(failures, purgeErr)
 		}
+		eligible = append(eligible, eligibleReceipt{receipt: receipt, purgeErr: purgeErr})
+	}
+
+	// Pass 2: deliver remote release notifications to Control.
+	released := 0
+	for _, item := range eligible {
+		current := item.receipt
 		if err := sendWorktreeRelease(ctx, runtime, &current); err != nil {
 			failures = append(failures, err)
 			continue
 		}
-		if purgeErr != nil {
+		if item.purgeErr != nil {
 			continue
 		}
-		if err := runtime.store.AcknowledgeWorktreeRelease(ctx, receipt.WorktreeID, receipt.OwnerRunID, receipt.LaunchID, receipt.ReceiptID, utcNow()); err != nil {
+		if err := runtime.store.AcknowledgeWorktreeRelease(ctx, current.WorktreeID, current.OwnerRunID, current.LaunchID, current.ReceiptID, utcNow()); err != nil {
 			failures = append(failures, err)
 			continue
 		}
 		released++
 		if stdout != nil {
-			if _, err := fmt.Fprintf(stdout, "released %s run %s\n", receipt.WorktreeID, receipt.OwnerRunID); err != nil {
+			if _, err := fmt.Fprintf(stdout, "released %s run %s\n", current.WorktreeID, current.OwnerRunID); err != nil {
 				return released, err
 			}
 		}
@@ -609,7 +629,6 @@ func runSyncLoop(ctx context.Context, runtime *daemonRuntime, interval time.Dura
 		interval = 30 * time.Second
 	}
 	runOnce := func() {
-		_, _ = replayWorktreeReleases(ctx, runtime, nil)
 		ack, worktreeIDs, err := heartbeatOnce(ctx, runtime)
 		if err != nil {
 			return
@@ -636,8 +655,15 @@ func runSyncLoop(ctx context.Context, runtime *daemonRuntime, interval time.Dura
 // heartbeatOnce scrubs one heartbeat document, posts it, and pulls the bundle
 // revision Control selects so a published revision reaches a healthy host
 // without a manual `harness sync`.
+//
+// Pending worktree releases are replayed once per tick with a bounded remote
+// budget after purging all eligible local run-env directories up front so a
+// stalled release endpoint can neither block local cleanup nor hold up the
+// heartbeat for a full client timeout cycle.
 func heartbeatOnce(ctx context.Context, runtime *daemonRuntime) (*control.HeartbeatAck, []string, error) {
-	_, _ = replayWorktreeReleases(ctx, runtime, nil)
+	replayCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	_, _ = replayWorktreeReleases(replayCtx, runtime, nil)
+	cancel()
 	body, worktreeIDs, err := buildHeartbeat(ctx, runtime)
 	if err != nil {
 		return nil, nil, err

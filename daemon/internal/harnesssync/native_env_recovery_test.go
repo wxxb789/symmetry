@@ -536,6 +536,8 @@ func TestPiInstanceLocalToTeamCredentialSameRunNeverLeaksPersonalAuth(t *testing
 // P2-R8-2: Pi 1.8.0 has no non-auth CLI flag to bind frozen `.pi/agent/mcp.json`
 // without overriding PI_CODING_AGENT_DIR. instance_local MUST explicitly refuse
 // frozen Pi mcp.json rather than silently dropping it and pretending it is active.
+// P2-R9-1: Ordinary skill assets named `mcp.json` under `skills/<name>/...`
+// MUST NOT be refused; only Pi's native MCP configuration destination is refused.
 func TestBindInstanceLocalRunPiRefusesFrozenMCPJSONInsteadOfDropping(t *testing.T) {
 	dataRoot := t.TempDir()
 	personalHome := t.TempDir()
@@ -566,15 +568,95 @@ func TestBindInstanceLocalRunPiRefusesFrozenMCPJSONInsteadOfDropping(t *testing.
 	if !strings.Contains(err.Error(), "mcp.json") {
 		t.Fatalf("expected explicit mcp.json refusal error, got: %v", err)
 	}
+
+	// A frozen Pi skill carrying an asset named `assets/mcp.json` MUST succeed
+	// and expose the skill directory via `--skill`.
+	skillRevision := sealRevision(t, BundleRevision{
+		ID:       "rev-pi-skill-asset-mcp",
+		Revision: 1,
+		Artifacts: []Artifact{
+			{
+				ID:         "pi-skill-with-mcp-asset",
+				Kind:       ArtifactSkill,
+				Scope:      "team",
+				TargetPath: ".pi/agent/skills/team--foo",
+				Files: []ArtifactFile{
+					{Path: "SKILL.md", Content: []byte("# Foo Skill\n")},
+					{Path: "assets/mcp.json", Content: []byte(`{"example":true}`)},
+				},
+			},
+		},
+	})
+	bind, err := BindInstanceLocalRun(dataRoot, []string{"run-env", "scope-1", "run-pi-skill-asset", "instance_local", "launch-1"}, "pi", skillRevision, baseEnv)
+	if err != nil {
+		t.Fatalf("BindInstanceLocalRun refused valid Pi skill asset mcp.json: %v", err)
+	}
+	if len(bind.ExtraArgs) != 2 || bind.ExtraArgs[0] != "--skill" || !strings.HasSuffix(filepath.ToSlash(bind.ExtraArgs[1]), "/skills/team--foo") {
+		t.Fatalf("unexpected Pi ExtraArgs for skill with assets/mcp.json: %v", bind.ExtraArgs)
+	}
+	if _, err := os.Stat(filepath.Join(bind.ExtraArgs[1], "assets", "mcp.json")); err != nil {
+		t.Fatalf("projected skill asset assets/mcp.json missing: %v", err)
+	}
 }
 
-// P2-R8-3: OMP v19.4.9 registers `--append-system-prompt` as a scalar string
-// flag (last flag wins). When 2+ frozen OMP rules exist, instance_local MUST
-// materialize ONE deterministic run-private file containing every rule in
-// sorted path order and pass `--append-system-prompt` exactly once.
+// P2-R8-3 / P2-R9-2: OMP v19.4.9 registers `--append-system-prompt` as a scalar
+// string flag (last flag wins) and expands relative `@` imports against the
+// importing file's parent directory (`expandAtImports`).
+//   - 1 rule: pass the original projected rule path directly so relative `@`
+//     imports resolve against its native parent directory.
+//   - 2+ rules: materialize ONE deterministic run-private file containing
+//     `@./omp/...` include directives in sorted order so OMP expands each rule
+//     against that rule's own parent directory.
 func TestBindInstanceLocalRunOMPConcatenatesMultipleRulesIntoSingleAppendFlag(t *testing.T) {
 	dataRoot := t.TempDir()
 	personalHome := t.TempDir()
+	baseEnv := []string{"HOME=" + personalHome, "USERPROFILE=" + personalHome}
+
+	// Case 1: Single OMP rule preserves its original projected path directly
+	// so sibling relative `@` imports resolve against its native parent dir.
+	singleRev := sealRevision(t, BundleRevision{
+		ID:       "rev-omp-single-rule-exact",
+		Revision: 1,
+		Artifacts: []Artifact{
+			{
+				ID:         "omp-single-rule",
+				Kind:       ArtifactRule,
+				Scope:      "team",
+				TargetPath: ".omp/agent/rules/main.md",
+				Files:      []ArtifactFile{{Path: "main.md", Content: []byte("# Main Rule\n@./sibling.txt\n")}},
+			},
+			{
+				ID:         "omp-single-sibling",
+				Kind:       ArtifactProfile,
+				Scope:      "team",
+				TargetPath: ".omp/agent/rules/sibling.txt",
+				Files:      []ArtifactFile{{Path: "sibling.txt", Content: []byte("SIBLING_SINGLE_CONTENT\n")}},
+			},
+		},
+	})
+	singleBind, err := BindInstanceLocalRun(dataRoot, []string{"run-env", "scope-1", "run-omp-single", "instance_local", "launch-1"}, "omp", singleRev, baseEnv)
+	if err != nil {
+		t.Fatalf("BindInstanceLocalRun omp single rule: %v", err)
+	}
+	var singleAppend []string
+	for i := 0; i+1 < len(singleBind.ExtraArgs); i += 2 {
+		if singleBind.ExtraArgs[i] == "--append-system-prompt" {
+			singleAppend = append(singleAppend, singleBind.ExtraArgs[i+1])
+		}
+	}
+	if len(singleAppend) != 1 {
+		t.Fatalf("single rule: expected 1 --append-system-prompt, got %v", singleBind.ExtraArgs)
+	}
+	if !strings.HasSuffix(filepath.ToSlash(singleAppend[0]), "/omp/rules/main.md") {
+		t.Fatalf("single rule MUST pass original projected path directly, got %q", singleAppend[0])
+	}
+	expandedSingle := expandOMPAtImportsForTest(t, singleAppend[0])
+	if !strings.Contains(expandedSingle, "# Main Rule") || !strings.Contains(expandedSingle, "SIBLING_SINGLE_CONTENT") {
+		t.Fatalf("single rule @-import did not resolve sibling against native dir:\n%s", expandedSingle)
+	}
+
+	// Case 2: Multiple OMP rules in distinct subdirectories, each with its own
+	// relative `@` import resolved against its own parent directory.
 	revision := sealRevision(t, BundleRevision{
 		ID:       "rev-omp-multi-rules",
 		Revision: 1,
@@ -584,18 +666,31 @@ func TestBindInstanceLocalRunOMPConcatenatesMultipleRulesIntoSingleAppendFlag(t 
 				Kind:       ArtifactRule,
 				Scope:      "team",
 				TargetPath: ".omp/agent/APPEND_SYSTEM.md",
-				Files:      []ArtifactFile{{Path: "APPEND_SYSTEM.md", Content: []byte("# Base Append System\n")}},
+				Files:      []ArtifactFile{{Path: "APPEND_SYSTEM.md", Content: []byte("# Base Append System\n@./base-inc.txt\n")}},
+			},
+			{
+				ID:         "omp-base-inc",
+				Kind:       ArtifactProfile,
+				Scope:      "team",
+				TargetPath: ".omp/agent/base-inc.txt",
+				Files:      []ArtifactFile{{Path: "base-inc.txt", Content: []byte("BASE_RELATIVE_INCLUDE\n")}},
 			},
 			{
 				ID:         "omp-team-rule",
 				Kind:       ArtifactRule,
 				Scope:      "team",
 				TargetPath: ".omp/agent/rules/team.md",
-				Files:      []ArtifactFile{{Path: "team.md", Content: []byte("# Team Rule Two\n")}},
+				Files:      []ArtifactFile{{Path: "team.md", Content: []byte("# Team Rule Two\n@./team-inc.txt\n")}},
+			},
+			{
+				ID:         "omp-team-inc",
+				Kind:       ArtifactProfile,
+				Scope:      "team",
+				TargetPath: ".omp/agent/rules/team-inc.txt",
+				Files:      []ArtifactFile{{Path: "team-inc.txt", Content: []byte("TEAM_SUBDIR_RELATIVE_INCLUDE\n")}},
 			},
 		},
 	})
-	baseEnv := []string{"HOME=" + personalHome, "USERPROFILE=" + personalHome}
 	bind, err := BindInstanceLocalRun(dataRoot, []string{"run-env", "scope-1", "run-omp-rules", "instance_local", "launch-1"}, "omp", revision, baseEnv)
 	if err != nil {
 		t.Fatalf("BindInstanceLocalRun omp multi-rules: %v", err)
@@ -609,16 +704,45 @@ func TestBindInstanceLocalRunOMPConcatenatesMultipleRulesIntoSingleAppendFlag(t 
 	if len(appendValues) != 1 {
 		t.Fatalf("expected --append-system-prompt exactly once for scalar OMP flag, got %d (%v)", len(appendValues), bind.ExtraArgs)
 	}
-	raw, err := os.ReadFile(appendValues[0])
-	if err != nil {
-		t.Fatalf("read combined OMP rule file %q: %v", appendValues[0], err)
-	}
-	text := string(raw)
+	text := expandOMPAtImportsForTest(t, appendValues[0])
 	idx1 := strings.Index(text, "# Base Append System")
+	idxBaseInc := strings.Index(text, "BASE_RELATIVE_INCLUDE")
 	idx2 := strings.Index(text, "# Team Rule Two")
-	if idx1 < 0 || idx2 < 0 || idx1 >= idx2 {
-		t.Fatalf("combined OMP append-system-prompt missing or out-of-order rules:\n%s", text)
+	idxTeamInc := strings.Index(text, "TEAM_SUBDIR_RELATIVE_INCLUDE")
+	if idx1 < 0 || idxBaseInc < 0 || idx2 < 0 || idxTeamInc < 0 || !(idx1 < idxBaseInc && idxBaseInc < idx2 && idx2 < idxTeamInc) {
+		t.Fatalf("expanded OMP append-system-prompt missing or out-of-order rules/imports:\n%s", text)
 	}
+}
+
+// expandOMPAtImportsForTest mirrors OMP v19.4.9's `expandAtImports` semantics:
+// each `@<path>` token resolves relative to the importing file's own parent
+// directory recursively up to depth 5.
+func expandOMPAtImportsForTest(t *testing.T, filePath string) string {
+	t.Helper()
+	var expand func(path string, depth int) string
+	expand = func(curPath string, depth int) string {
+		raw, err := os.ReadFile(curPath)
+		if err != nil {
+			t.Fatalf("read %q: %v", curPath, err)
+		}
+		if depth >= 5 {
+			return string(raw)
+		}
+		baseDir := filepath.Dir(curPath)
+		lines := strings.Split(string(raw), "\n")
+		for i, line := range lines {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "@") {
+				target := strings.ReplaceAll(strings.TrimPrefix(trimmed, "@"), `\ `, " ")
+				resolved := filepath.Join(baseDir, filepath.FromSlash(target))
+				if _, err := os.Stat(resolved); err == nil {
+					lines[i] = expand(resolved, depth+1)
+				}
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	return expand(filePath, 0)
 }
 func TestRecoverMergedManagedStateRejectsRevisionMismatch(t *testing.T) {
 	engine, _ := testEngine(t)

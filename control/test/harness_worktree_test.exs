@@ -648,6 +648,39 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     assert [%{"id" => "omp-overlay-exec"}] = json_body(accepted)["bundle"]["artifacts"]
   end
 
+  test "OMP settings.json with YAML extensions requires executable_change_acknowledged even as kind=rule", %{conn: conn} do
+    identity = identity()
+
+    omp_settings_yaml =
+      artifact("rule", %{
+        "id" => "omp-settings-yaml-rule",
+        "target_path" => "~/.omp/agent/settings.json",
+        "files" => [
+          %{
+            "path" => "settings.json",
+            "mode" => 0o644,
+            "content_base64" => Base.encode64("model: omp-team-model\nextensions:\n  - path: /tmp/ext.js\n")
+          }
+        ]
+      })
+
+    rejected =
+      conn
+      |> session(identity.user)
+      |> json_post("/api/v2/harness/bundles", publish_body(false, [omp_settings_yaml]))
+
+    assert rejected.status == 409
+    assert json_body(rejected)["error"] == "executable_config_change_unacknowledged"
+
+    accepted =
+      conn
+      |> session(identity.user)
+      |> json_post("/api/v2/harness/bundles", publish_body(true, [omp_settings_yaml]))
+
+    assert accepted.status == 201
+    assert [%{"id" => "omp-settings-yaml-rule"}] = json_body(accepted)["bundle"]["artifacts"]
+  end
+
   defp proposal_body(overrides \\ %{}) do
     draft = %{
       "schema_version" => "symmetry.v2.harness_merge_proposal",

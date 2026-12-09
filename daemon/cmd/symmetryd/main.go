@@ -312,34 +312,32 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 		Client:  client,
 		Out:     stdout,
 	}
-	result, err := runner.Run(ctx)
-	if err != nil && !result.CheckpointBusy {
-		return err
+	result, outboxErr := runner.Run(ctx)
+	var writeErr error
+	if outboxErr == nil || result.CheckpointBusy {
+		_, writeErr = fmt.Fprintf(
+			stdout,
+			"recovered %d effect(s): %d replayed, %d still pending\n",
+			result.Acknowledged,
+			result.Replayed,
+			result.Pending,
+		)
 	}
 
-	_, writeErr := fmt.Fprintf(
-		stdout,
-		"recovered %d effect(s): %d replayed, %d still pending\n",
-		result.Acknowledged,
-		result.Replayed,
-		result.Pending,
-	)
-	if writeErr != nil {
-		return errors.Join(err, writeErr)
-	}
-
+	// Always run local stopped run-env cleanup and worktree-release replay even
+	// when generic outbox replay returns an error.
 	runtime, runtimeErr := openRuntimeAt(ctx, loaded.StatePath)
 	if runtimeErr != nil {
-		return errors.Join(err, runtimeErr)
+		return errors.Join(outboxErr, writeErr, runtimeErr)
 	}
 	defer runtime.close()
 	released, releaseErr := replayWorktreeReleases(ctx, runtime, stdout)
 	if released > 0 {
-		if _, writeErr := fmt.Fprintf(stdout, "replayed %d worktree release(s)\n", released); writeErr != nil {
-			return errors.Join(err, releaseErr, writeErr)
+		if _, relWriteErr := fmt.Fprintf(stdout, "replayed %d worktree release(s)\n", released); relWriteErr != nil {
+			return errors.Join(outboxErr, writeErr, releaseErr, relWriteErr)
 		}
 	}
-	return errors.Join(err, releaseErr)
+	return errors.Join(outboxErr, writeErr, releaseErr)
 }
 
 func platform() (string, string, error) {

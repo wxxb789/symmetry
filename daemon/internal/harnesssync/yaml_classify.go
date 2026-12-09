@@ -5,18 +5,97 @@ import (
 	"strings"
 )
 
-// looksLikeYAMLConfig detects YAML configuration files by extension so OMP
-// `--config` overlays (`.omp/config.yml`, `.omp/agent/config.yaml`, etc.) are
-// classified conservatively on both Control and daemon rather than falling
-// through as inert plain text.
-func looksLikeYAMLConfig(targetPath, filePath string) bool {
-	for _, candidate := range []string{targetPath, filePath} {
+// looksLikeYAMLConfig detects YAML configuration files by extension and every
+// OMP `--config` overlay destination (including `.omp/settings.json`,
+// `.omp/agent/settings.json`, and `.agents/settings.json`, which OMP v19.4.9
+// parses via YAML.parse regardless of extension).
+func looksLikeYAMLConfig(artifact Artifact, file ArtifactFile) bool {
+	for _, candidate := range []string{artifact.TargetPath, file.Path} {
 		ext := strings.ToLower(path.Ext(candidate))
 		if ext == ".yml" || ext == ".yaml" {
 			return true
 		}
 	}
-	return false
+	return isOMPConfigOverlay(artifact, file)
+}
+
+// isOMPConfigOverlay reports whether projecting this artifact/file lands on an
+// OMP `--config` overlay path (`config.yml`, `config.yaml`, or `settings.json`
+// at the root of `PI_CONFIG_DIR`), matching `planNativeConfigFiles` +
+// `ompInstanceLocalArgs`.
+func isOMPConfigOverlay(artifact Artifact, file ArtifactFile) bool {
+	target := strings.TrimPrefix(strings.TrimPrefix(path.Clean(strings.ReplaceAll(artifact.TargetPath, "\\", "/")), "~/"), "/")
+	var relTarget string
+	switch {
+	case strings.HasPrefix(target, ".omp/agent/"):
+		relTarget = strings.TrimPrefix(target, ".omp/agent/")
+	case strings.HasPrefix(target, ".omp/"):
+		relTarget = strings.TrimPrefix(target, ".omp/")
+	case strings.HasPrefix(target, ".agents/"):
+		relTarget = strings.TrimPrefix(target, ".agents/")
+	default:
+		return false
+	}
+	isDir := len(artifact.Files) > 1 || strings.HasSuffix(artifact.TargetPath, "/") || artifact.Kind == ArtifactSkill
+	destRel := relTarget
+	if isDir {
+		destRel = path.Join(relTarget, strings.ReplaceAll(file.Path, "\\", "/"))
+	}
+	destRel = strings.ToLower(strings.TrimPrefix(path.Clean(destRel), "/"))
+	return destRel == "config.yml" || destRel == "config.yaml" || destRel == "settings.json"
+}
+
+// ompOverlayCanExecute classifies any OMP `--config` overlay (`.yml`, `.yaml`,
+// or `settings.json`). Because OMP v19.4.9 runs every overlay through
+// `YAML.parse` regardless of extension or artifact kind, it fails closed unless
+// the bytes are EITHER:
+//   - strict duplicate-free JSON whose top-level mapping contains only
+//     allowlisted inert scalar keys (matching yamlInertScalarKeys), OR
+//   - strict top-level `key: scalar` YAML whose keys are in
+//     yamlInertScalarKeys.
+func ompOverlayCanExecute(content []byte) bool {
+	trimmed := strings.TrimSpace(string(content))
+	if strings.HasPrefix(trimmed, "{") {
+		doc, err := parseStrictJSONNoDuplicateKeys(content)
+		if err == nil {
+			return !jsonObjectOnlyInertYAMLScalars(doc)
+		}
+		// Invalid JSON may still be valid YAML (e.g. YAML flow/block syntax);
+		// fall through to the fail-closed YAML scanner which rejects anything
+		// outside the strict inert scalar allowlist.
+	}
+	return yamlConfigCanExecute(content)
+}
+
+func jsonObjectOnlyInertYAMLScalars(doc any) bool {
+	obj, ok := doc.(map[string]any)
+	if !ok {
+		return false
+	}
+	seen := make(map[string]struct{}, len(obj))
+	for k, v := range obj {
+		if k == "" || !isSimpleYAMLKey(k) {
+			return false
+		}
+		normKey := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(k, "_", ""), "-", ""))
+		if _, allowed := yamlInertScalarKeys[normKey]; !allowed {
+			return false
+		}
+		if _, dup := seen[normKey]; dup {
+			return false
+		}
+		seen[normKey] = struct{}{}
+		switch v.(type) {
+		case string, bool, float64:
+			// strict scalar
+		default:
+			// json.Number is also a scalar; reject nil, slices, maps
+			if _, isNum := v.(interface{ String() string }); !isNum {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // yamlInertScalarKeys lists the narrow allowlist of scalar-only YAML keys that

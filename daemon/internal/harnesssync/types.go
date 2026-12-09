@@ -121,8 +121,8 @@ func configFileCanExecute(artifact Artifact, file ArtifactFile) bool {
 	if looksLikeTOMLConfig(artifact.TargetPath, file.Path, file.Content) {
 		return tomlConfigCanExecute(file.Content)
 	}
-	if looksLikeYAMLConfig(artifact.TargetPath, file.Path) {
-		return yamlConfigCanExecute(file.Content)
+	if looksLikeYAMLConfig(artifact, file) {
+		return ompOverlayCanExecute(file.Content)
 	}
 	if !looksLikeJSONConfig(artifact.TargetPath, file.Path, file.Content) {
 		return false
