@@ -871,3 +871,46 @@ func ProbeJSONLPageVerifiedSlice(
 		BudgetHit:     more && !stopped && visited < maxLines && malformed == nil,
 	}, nil
 }
+
+// VerifyFileRangeTailChunks verifies all chunks from chunkEnds/chunkSHAs whose
+// byte spans overlap [fromOffset, rangeChunkEnds[len-1]) in ONE file open,
+// charging exact bytes read and respecting maxBytes (P1-R16a: proves the
+// closing boundary record still exists before B2 relies on or commits it!).
+func VerifyFileRangeTailChunks(
+	ctx context.Context,
+	path, expectedFileID string,
+	rangeStart int64,
+	chunkEnds []int64,
+	chunkSHAs []string,
+	fromOffset int64,
+	maxBytes int64,
+	allowOversizedFirst bool,
+) (bytesRead int64, ok bool, hitBudget bool, err error) {
+	if path == "" || len(chunkEnds) == 0 {
+		return 0, true, false, nil
+	}
+	if len(chunkEnds) != len(chunkSHAs) || rangeStart < 0 {
+		return 0, false, false, nil
+	}
+	firstIdx := len(chunkEnds) - 1
+	for i, cEnd := range chunkEnds {
+		if cEnd > fromOffset {
+			firstIdx = i
+			break
+		}
+	}
+	nextIdx, readN, verified, budHit, vErr := VerifyFileRangeChunkSlice(
+		ctx, path, expectedFileID, rangeStart, chunkEnds, chunkSHAs,
+		firstIdx, maxBytes, allowOversizedFirst,
+	)
+	if vErr != nil {
+		return readN, false, false, vErr
+	}
+	if !verified {
+		return readN, false, false, nil
+	}
+	if budHit || nextIdx < len(chunkEnds) {
+		return readN, false, true, nil
+	}
+	return readN, true, false, nil
+}

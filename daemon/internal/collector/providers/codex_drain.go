@@ -8,23 +8,6 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 )
 
-type codexChunkEvent struct {
-	pairKey       string
-	role          collector.Role
-	text          string
-	occurredAt    time.Time
-	model         string
-	modelOffset   int64
-	hasModel      bool
-	foreign       bool
-	ownSessionKey string
-	ordinal       int // 1-based occurrence ordinal of pairKey in [FenceOffset, BoundaryOffset)
-	offset        int64
-	endOffset     int64
-	prefixSHA     string
-	tailSHA       string
-}
-
 // codexRunClosedTurnDrainStep executes ONE strictly bounded step of the
 // unified two-phase closed-turn drain within [drain.FenceOffset, drain.BoundaryOffset):
 //
@@ -163,12 +146,24 @@ func codexRunClosedTurnDrainStep(
 		// unified B2 emission path (zero extra scan cost, exact per-draft
 		// SubOffset & continuation watermarks, LastConsumedTime preserved!).
 		if !b1ObservedCanon && !b1EventsCapped && len(*drafts)+len(b1ZeroCanonEvents) <= codexClosedDrainMaxBatch {
-			stop, b2Aborted, _, b2Done := codexRunClosedTurnDrainB2(
+			stop, b2Aborted, b2Mismatch, b2Done := codexRunClosedTurnDrainB2(
 				ctx, ref, expectedFileID, drain, fenceCoord, scanRange, stampDrainDraft,
 				messages, session, turnKey, turnSeq,
 				ownSessionKey, foreign, modelOffset, hasModelOffset, model, lastTime,
 				drafts, currentCont, budget, b1ZeroCanonEvents,
 			)
+			if b2Mismatch {
+				switch codexHandleDrainRangeMismatch(ctx, ref, expectedFileID, drain, messages, budget) {
+				case codexDrainVerifyYield:
+					fenceCoord.probeMore = true
+					return fenceCoord, false, false, false
+				case codexDrainVerifyRewrite:
+					return fenceCoord, true, false, true
+				default:
+					fenceCoord.probeMore = false
+					return fenceCoord, true, false, false
+				}
+			}
 			return stop, b2Aborted, b2Done, false
 		}
 	}
@@ -227,11 +222,17 @@ func codexRunClosedTurnDrainB1(
 	curTime := codexDecodeTime(drain.LastTimeUnixNano, drain.HasLastTime)
 	curModelOff := drain.ModelOffset
 	curHasModel := drain.HasModelOffset
-	curModel := *model
-	if curHasModel && ref.Path != "" {
-		if m := reconstructCodexModel(ref.Path, curModelOff, expectedFileID, budget); m != "" {
-			curModel = m
+	curModel := ""
+	curModelLoaded := !curHasModel
+	getCurModel := func() string {
+		if !curModelLoaded && curHasModel && ref.Path != "" {
+			m, hitBud := reconstructCodexModelMode(ref.Path, curModelOff, expectedFileID, budget, true)
+			if !hitBud {
+				curModel = m
+				curModelLoaded = true
+			}
 		}
+		return curModel
 	}
 	curForeign := drain.Foreign
 	curOwnKey := drain.OwnSessionKey
@@ -308,7 +309,7 @@ func codexRunClosedTurnDrainB1(
 								role:          resolved,
 								text:          text,
 								occurredAt:    occurredAt,
-								model:         curModel,
+								model:         getCurModel(),
 								modelOffset:   curModelOff,
 								hasModel:      curHasModel,
 								foreign:       curForeign,
@@ -342,6 +343,7 @@ func codexRunClosedTurnDrainB1(
 				payload := nested(object, "payload")
 				if value := fieldString(payload, "model"); value != "" {
 					curModel = value
+					curModelLoaded = true
 					curModelOff = rec.Offset
 					curHasModel = true
 					drain.ModelOffset = curModelOff
@@ -401,7 +403,7 @@ func codexRunClosedTurnDrainB1(
 					stampDrainDraft(collector.TurnDraft{
 						NativeEntryID:  entryID,
 						Role:           resolved,
-						Model:          curModel,
+						Model:          getCurModel(),
 						Content:        text,
 						NativeSeedHint: curForeign,
 						OccurredAt:     occurredAt,
@@ -422,7 +424,7 @@ func codexRunClosedTurnDrainB1(
 					stampDrainDraft(collector.TurnDraft{
 						NativeEntryID:     callID,
 						Role:              collector.RoleToolCall,
-						Model:             curModel,
+						Model:             getCurModel(),
 						ToolName:          callInfo.Name,
 						ToolClass:         callInfo.Class,
 						Content:           contentStr,
@@ -435,7 +437,7 @@ func codexRunClosedTurnDrainB1(
 					})
 				case "function_call_output", "custom_tool_call_output":
 					callID := fieldString(payload, "call_id")
-					info, resolved := tools.resolve(callID, true, ref.Path, expectedFileID, reconstructCodexCall)
+					info, resolved := tools.resolveBudgeted(callID, true, ref.Path, expectedFileID, reconstructCodexCall, budget)
 					class := collector.ToolClassOther
 					if resolved {
 						class = info.Class
@@ -517,79 +519,6 @@ func codexRunClosedTurnDrainB1(
 	return fenceCoord, false, false, true
 }
 
-// codexEmitB2ChunkEvents is the SINGLE unified B2 fallback emission helper.
-// It advances SubOffset and stamps exact per-draft continuation (with
-// drain.Chunk cleared in the stamped snapshot) on EVERY fallback so gzip-split
-// intermediate ACKs resume strictly after the last accepted fallback without
-// replaying on unchanged bytes (P1-R12b).
-func codexEmitB2ChunkEvents(
-	ref collector.SourceRef,
-	drain *codexClosedTurnDrain,
-	events []codexChunkEvent,
-	priorEventCnt map[string]int,
-	postCanonCnt map[string]int,
-	maxEmit int,
-	stampDrainDraft func(collector.TurnDraft),
-	messages *messageLedger,
-) (emitted int, hitCap bool) {
-	seen := make(map[string]int, len(events))
-	savedChunk := drain.Chunk
-	for _, ev := range events {
-		if emitted >= maxEmit {
-			return emitted, true
-		}
-		seen[ev.pairKey]++
-		ordinal := priorEventCnt[ev.pairKey] + seen[ev.pairKey]
-		preCanon := 0
-		if cnt, exists := messages.Values[ev.pairKey]; exists && cnt.Canonical > 0 {
-			preCanon = cnt.Canonical
-		}
-		preProof := drain.PreFenceProofs[ev.pairKey]
-		postCanon := postCanonCnt[ev.pairKey]
-		availCanon := preCanon
-		if postCanon > preProof {
-			availCanon += postCanon - preProof
-		}
-		drain.SubOffset = ev.endOffset
-		drain.SubPrefixSHA = ev.prefixSHA
-		drain.SubTailSHA = ev.tailSHA
-		drain.LastTimeUnixNano, drain.HasLastTime = codexEncodeTime(ev.occurredAt)
-		// P2-R13b: Stamp exact model and session ownership at this fallback's
-		// coordinate so resuming from this draft's ACK preserves model +
-		// NativeSeedHint on all subsequent fallbacks!
-		drain.ModelOffset = ev.modelOffset
-		drain.HasModelOffset = ev.hasModel
-		drain.Foreign = ev.foreign
-		drain.OwnSessionKey = ev.ownSessionKey
-		if ordinal <= availCanon {
-			continue
-		}
-		if !drain.B2Published {
-			drain.B2Published = true
-			if ref.Path != "" && len(drain.RangeChunkEnds) > 0 {
-				messages.ReliedRange = &codexReliedRange{
-					FileID:      drain.FileID,
-					StartOffset: drain.FenceOffset,
-					EndOffset:   drain.BoundaryEndOff,
-					ChunkEnds:   append([]int64(nil), drain.RangeChunkEnds...),
-					ChunkSHAs:   append([]string(nil), drain.RangeChunkSHAs...),
-				}
-			}
-		}
-		emitted++
-		drain.Chunk = nil
-		stampDrainDraft(collector.TurnDraft{
-			Role:           ev.role,
-			Model:          ev.model,
-			Content:        ev.text,
-			NativeSeedHint: ev.foreign,
-			OccurredAt:     ev.occurredAt,
-		})
-		drain.Chunk = savedChunk
-	}
-	return emitted, false
-}
-
 func codexRunClosedTurnDrainB2(
 	ctx context.Context,
 	ref collector.SourceRef,
@@ -618,7 +547,34 @@ func codexRunClosedTurnDrainB2(
 	budget *codexPollBudget,
 	prefetchedZeroCanon []codexChunkEvent,
 ) (codexCheckpointCoord, bool, bool, bool) {
+	// P1-R16a: Verify the closing boundary chunk(s) [BoundaryOffset, BoundaryEndOff)
+	// on disk RIGHT NOW before B2 can publish a fallback or commit the boundary
+	// checkpoint! Prevents oversized drains whose boundary is its own chunk from
+	// relying on stale VerifiedRangeChunks from an earlier poll.
+	closingVerifiedThisPoll := false
+	ensureClosingVerified := func() (codexCheckpointCoord, bool, bool, bool, bool) {
+		if closingVerifiedThisPoll || ref.Path == "" || len(drain.RangeChunkEnds) == 0 {
+			closingVerifiedThisPoll = true
+			return fenceCoord, false, false, false, true
+		}
+		switch codexVerifyDrainClosingBoundary(ctx, ref, expectedFileID, drain, budget) {
+		case codexDrainVerifyYield:
+			fenceCoord.probeMore = true
+			return fenceCoord, false, false, false, false
+		case codexDrainVerifyRewrite:
+			return fenceCoord, false, true, false, false
+		case codexDrainVerifyAbort:
+			messages.clearClosedDrain()
+			fenceCoord.probeMore = false
+			return fenceCoord, true, false, false, false
+		}
+		closingVerifiedThisPoll = true
+		return fenceCoord, false, false, false, true
+	}
 	if prefetchedZeroCanon != nil {
+		if c, ab, mm, done, ok := ensureClosingVerified(); !ok {
+			return c, ab, mm, done
+		}
 		codexEmitB2ChunkEvents(
 			ref, drain, prefetchedZeroCanon, nil, nil,
 			codexClosedDrainMaxBatch, stampDrainDraft, messages,
@@ -634,11 +590,17 @@ func codexRunClosedTurnDrainB2(
 	curTime := codexDecodeTime(drain.LastTimeUnixNano, drain.HasLastTime)
 	curModelOff := drain.ModelOffset
 	curHasModel := drain.HasModelOffset
-	curModel := *model
-	if curHasModel && ref.Path != "" {
-		if m := reconstructCodexModel(ref.Path, curModelOff, expectedFileID, budget); m != "" {
-			curModel = m
+	curModel := ""
+	curModelLoaded := !curHasModel
+	getCurModel := func() string {
+		if !curModelLoaded && curHasModel && ref.Path != "" {
+			m, hitBud := reconstructCodexModelMode(ref.Path, curModelOff, expectedFileID, budget, true)
+			if !hitBud {
+				curModel = m
+				curModelLoaded = true
+			}
 		}
+		return curModel
 	}
 	curForeign := drain.Foreign
 	curOwnKey := drain.OwnSessionKey
@@ -719,6 +681,7 @@ func codexRunClosedTurnDrainB2(
 						payload := nested(object, "payload")
 						if value := fieldString(payload, "model"); value != "" {
 							curModel = value
+							curModelLoaded = true
 							curModelOff = rec.Offset
 							curHasModel = true
 						}
@@ -738,7 +701,7 @@ func codexRunClosedTurnDrainB2(
 								role:          resolved,
 								text:          text,
 								occurredAt:    occurredAt,
-								model:         curModel,
+								model:         getCurModel(),
 								modelOffset:   curModelOff,
 								hasModel:      curHasModel,
 								foreign:       curForeign,
@@ -779,7 +742,7 @@ func codexRunClosedTurnDrainB2(
 			}
 
 			if len(chunk) == 0 {
-				if chunkStoppedEarly {
+				if chunkEndOff > drain.SubOffset {
 					drain.SubOffset = chunkEndOff
 					drain.SubPrefixSHA = chunkEndPre
 					drain.SubTailSHA = chunkEndTail
@@ -788,6 +751,8 @@ func codexRunClosedTurnDrainB2(
 					drain.HasModelOffset = curHasModel
 					drain.Foreign = curForeign
 					drain.OwnSessionKey = curOwnKey
+				}
+				if chunkStoppedEarly || chunkEndOff < drain.BoundaryOffset {
 					fenceCoord.probeMore = true
 					return fenceCoord, false, false, false
 				}
@@ -908,6 +873,12 @@ func codexRunClosedTurnDrainB2(
 		// Counting complete for this chunk! Reconstruct chunk drafts if resumed
 		// from a prior poll where chunk was nil, strictly within shared budget!
 		if len(chunk) == 0 && len(prog.EventOffsets) > 0 {
+			if ref.Path != "" && len(drain.RangeChunkEnds) > 0 &&
+				drain.RangeChunkEnds[len(drain.RangeChunkEnds)-1]-drain.FenceOffset > codexDrainPollMaxBytes {
+				if c, ab, mm, done, ok := ensureClosingVerified(); !ok {
+					return c, ab, mm, done
+				}
+			}
 			var reconAborted, reconMismatch, reconBudget bool
 			chunk, reconAborted, reconMismatch, reconBudget = codexReconstructB2Chunk(
 				ctx, ref.Path, expectedFileID, drain, closedTurnKey, prog, budget,
@@ -923,6 +894,21 @@ func codexRunClosedTurnDrainB2(
 			if reconBudget {
 				fenceCoord.probeMore = true
 				return fenceCoord, false, false, false
+			}
+		}
+
+		// Small turns (<= 2 MiB) already verified the ENTIRE range
+		// [FenceOffset, BoundaryEndOff) atomically inside
+		// ProbeJSONLPageVerifiedRange when scanning or reconstructing chunk!
+		smallRangeVerified := ref.Path != "" && len(drain.RangeChunkEnds) > 0 &&
+			drain.RangeChunkEnds[len(drain.RangeChunkEnds)-1]-drain.FenceOffset <= codexDrainPollMaxBytes
+		// P1-R16a: Re-verify the closing boundary chunk BEFORE emitting any
+		// B2 fallback so an edited boundary can never authorize fallback output.
+		if len(chunk) > 0 && !closingVerifiedThisPoll {
+			if smallRangeVerified {
+				closingVerifiedThisPoll = true
+			} else if c, ab, mm, done, ok := ensureClosingVerified(); !ok {
+				return c, ab, mm, done
 			}
 		}
 
@@ -967,6 +953,13 @@ func codexRunClosedTurnDrainB2(
 			continue
 		}
 		break
+	}
+
+	// P1-R16a: Prove the closing boundary record still matches its discovery
+	// proof immediately before committing the boundary checkpoint and clearing
+	// the drain!
+	if c, ab, mm, done, ok := ensureClosingVerified(); !ok {
+		return c, ab, mm, done
 	}
 
 	// B2 finished BoundaryOffset! Flush any pre-fence PendingQueue entries not

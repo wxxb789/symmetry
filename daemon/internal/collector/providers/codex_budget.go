@@ -1,10 +1,14 @@
 package providers
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"hash"
+	"io"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
@@ -20,6 +24,7 @@ type codexPollBudget struct {
 	recordsConsumed int
 	bytesConsumed   int64
 	exhausted       bool
+	modelCache      map[int64]string
 }
 
 func newCodexPollBudget() *codexPollBudget {
@@ -269,7 +274,7 @@ func codexVerifyRangeChunksIncremental(
 		maxB = budget.bytesLeft
 		allowOversizedFirst = budget.recordsConsumed == 0 && budget.bytesConsumed <= 2*(64<<10)
 	}
-	nextIdx, bytesRead, verified, hitBud, err := collector.VerifyFileRangeChunkSlice(
+	matchedIdx, bytesRead, verified, hitBud, err := collector.VerifyFileRangeChunkSlice(
 		ctx, path, expectedFileID, start, chunkEnds, chunkSHAs, *verifiedIdx, maxB, allowOversizedFirst,
 	)
 	if budget != nil && bytesRead > 0 {
@@ -278,11 +283,16 @@ func codexVerifyRangeChunksIncremental(
 	if err != nil {
 		return false, false
 	}
+	// P1-R16b: Preserve exact matched chunk count even on mismatch so callers
+	// (e.g. codexVerifyB1AckResolution) classify by the actual mismatching chunk
+	// index instead of the stale verification cursor at poll entry!
+	if matchedIdx > *verifiedIdx {
+		*verifiedIdx = matchedIdx
+	}
 	if !verified {
 		return false, false
 	}
-	*verifiedIdx = nextIdx
-	if hitBud || nextIdx < len(chunkEnds) {
+	if hitBud || matchedIdx < len(chunkEnds) {
 		if budget != nil {
 			budget.exhausted = true
 		}
@@ -460,4 +470,102 @@ func (p *codexB1PrefixProof) snapshot() ([]int64, []string, bool) {
 	copy(shas, p.baseSHAs)
 	shas[len(p.baseSHAs)] = p.lastSHA
 	return ends, shas, true
+}
+
+func readRecordAt(path string, offset int64, expectedFileID string) ([]byte, error) {
+	return readRecordAtBudgeted(path, offset, expectedFileID, nil)
+}
+
+var errReadRecordBudgetExhausted = errors.New("read record budget exhausted")
+
+func readRecordAtBudgeted(path string, offset int64, expectedFileID string, budget *codexPollBudget) ([]byte, error) {
+	return readRecordAtBudgetedMode(path, offset, expectedFileID, budget, false)
+}
+
+func readRecordAtBudgetedOversized(path string, offset int64, expectedFileID string, budget *codexPollBudget) ([]byte, error) {
+	return readRecordAtBudgetedMode(path, offset, expectedFileID, budget, true)
+}
+
+func readRecordAtBudgetedMode(path string, offset int64, expectedFileID string, budget *codexPollBudget, allowOversizedFirst bool) ([]byte, error) {
+	file, info, err := collector.OpenRegularFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if expectedFileID != "" {
+		if actual := collector.FileID(file, info); actual != "" && actual != expectedFileID {
+			return nil, collector.ErrSourceChangedDuringRead
+		}
+	}
+	if offset < 0 || offset >= info.Size() {
+		return nil, io.EOF
+	}
+	// P2-R16c: Enforce shared pollBudget strictly pre-I/O (even when 0 records
+	// were consumed after byte-only work!) and account for actual reader bytes
+	// read (including bufio read-ahead) via a bounded counting section reader.
+	var readLimit int64 = info.Size() - offset
+	maxRecordBytes := int64(16<<20) + 1
+	if readLimit > maxRecordBytes {
+		readLimit = maxRecordBytes
+	}
+	if budget != nil {
+		if budget.bytesLeft <= 0 {
+			budget.exhausted = true
+			return nil, errReadRecordBudgetExhausted
+		}
+		// Allow a single oversized record (<= 16 MiB) when the poll is fresh
+		// (zero records consumed and at most cursor-window verification bytes
+		// <= 128 KiB spent so far), OR when allowOversizedFirst is explicitly
+		// granted for the first draft emission whose referenced model record
+		// exceeds 2 MiB (still strictly requiring positive budget.bytesLeft and
+		// charging exact actual reader bytes!).
+		canExceed := (budget.recordsConsumed == 0 && budget.bytesConsumed <= 2*(64<<10)) ||
+			(allowOversizedFirst && budget.bytesConsumed <= codexDrainPollMaxBytes/2)
+		if !canExceed && readLimit > budget.bytesLeft {
+			readLimit = budget.bytesLeft
+		}
+	}
+	cr := &countingReader{r: io.NewSectionReader(file, offset, readLimit)}
+	// Use a compact read-ahead buffer (1 KiB) so reading short JSONL
+	// lines at random offsets does not pull 64 KiB of unrelated trailing file
+	// data per call and burn through the 2 MiB poll budget when reconstructing
+	// hundreds of deferred pending fallbacks (P2-R16c).
+	bufSz := int(min(readLimit, int64(1<<10)))
+	if bufSz < 16 {
+		bufSz = 16
+	}
+	reader := bufio.NewReaderSize(cr, bufSz)
+	var line []byte
+	for {
+		fragment, readErr := reader.ReadSlice('\n')
+		line = append(line, fragment...)
+		if len(line) > 16<<20 {
+			budget.chargeRawBytes(cr.n)
+			return nil, errors.New("record exceeds line limit")
+		}
+		if readErr == nil {
+			budget.chargeRawBytes(cr.n)
+			return bytes.TrimSuffix(line, []byte("\n")), nil
+		}
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			continue
+		}
+		budget.chargeRawBytes(cr.n)
+		if budget != nil && errors.Is(readErr, io.EOF) && offset+readLimit < info.Size() && cr.n >= readLimit {
+			budget.exhausted = true
+			return nil, errReadRecordBudgetExhausted
+		}
+		return nil, readErr
+	}
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }

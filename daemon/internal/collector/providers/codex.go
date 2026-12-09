@@ -98,10 +98,14 @@ func (Codex) ParseIncremental(
 			scan = rescan
 		}
 	} else {
-		// Ordinary (non-drain) ScanJSONLBounded uses the standard 8 MiB
-		// delta page cap (so ordinary >2 MiB non-drain flushes still run in
-		// one scan); charges exact bytes read against pollBudget.
-		scan, err = collector.ScanJSONLBoundedStrict(ctx, ref.Path, cursor, 0, codexDrainPollMaxRecords, false)
+		// P2-R16c: Bound ordinary initial scans directly by the shared 2 MiB
+		// pollBudget; keep 4 MiB only when PendingQueue has no active drain
+		// and cursor is at offset 0 for single-turn flushes >2 MiB.
+		initMax := budget.bytesLeft
+		if cursor.CommittedOffset == 0 && !resumeBounded {
+			initMax = 4 << 20
+		}
+		scan, err = collector.ScanJSONLBoundedStrict(ctx, ref.Path, cursor, initMax, codexDrainPollMaxRecords, false)
 		if err != nil {
 			return collector.ParseDelta{}, err
 		}
@@ -226,9 +230,20 @@ func decodeCodexWithScan(
 	foreign := saved.Foreign
 	modelOffset := saved.ModelOffset
 	hasModelOffset := saved.HasModelOffset
+	// P2-R16c: Reconstruct saved model lazily ONLY when an emitted draft
+	// actually needs it so an oversized (>2 MiB) prior turn_context never
+	// consumes the entire poll ahead of active probe/drain progress!
+	modelLoaded := !hasModelOffset
 	model := ""
-	if hasModelOffset {
-		model = reconstructCodexModel(ref.Path, modelOffset, expectedFileID, budget)
+	getModel := func() string {
+		if !modelLoaded && hasModelOffset {
+			m, hitBud := reconstructCodexModelMode(ref.Path, modelOffset, expectedFileID, budget, true)
+			if !hitBud {
+				model = m
+				modelLoaded = true
+			}
+		}
+		return model
 	}
 	// Assign a real non-empty key to the implicit initial turn (P2-R10d).
 	turnKey := normalizeCodexTurnKey(saved.TurnKey)
@@ -319,6 +334,7 @@ func decodeCodexWithScan(
 				return emitOut(&stop)
 			}
 			if completed {
+				modelLoaded = !hasModelOffset
 				if idx, retStop := finishDrainReturn(stop); retStop != nil {
 					return emitOut(retStop)
 				} else {
@@ -389,6 +405,7 @@ func decodeCodexWithScan(
 			return emitOut(&stop)
 		}
 		if completed {
+			modelLoaded = !hasModelOffset
 			if idx, retStop := finishDrainReturn(stop); retStop != nil {
 				return emitOut(retStop)
 			} else {
@@ -412,10 +429,12 @@ func decodeCodexWithScan(
 			if pairHit.hasModel {
 				modelOffset = pairHit.modelOff
 				hasModelOffset = true
-				if ref.Path != "" {
-					if m := reconstructCodexModel(ref.Path, modelOffset, expectedFileID, budget); m != "" {
-						model = m
-					}
+				if pairHit.modelVal != "" {
+					model = pairHit.modelVal
+					modelLoaded = true
+				} else {
+					modelLoaded = false
+					model = ""
 				}
 			}
 			if pairHit.hasTime {
@@ -435,7 +454,7 @@ func decodeCodexWithScan(
 				drafts = append(drafts, collector.TurnDraft{
 					NativeEntryID:   fieldString(canonPayload, "id"),
 					Role:            canonRole,
-					Model:           model,
+					Model:           getModel(),
 					Content:         contentText(fieldRaw(canonPayload, "content")),
 					NativeSeedHint:  foreign,
 					OccurredAt:      canonTS,
@@ -551,6 +570,7 @@ recordLoop:
 			payload := nested(object, "payload")
 			if value := fieldString(payload, "model"); value != "" {
 				model = value
+				modelLoaded = true
 				modelOffset = record.Offset
 				hasModelOffset = true
 			}
@@ -621,7 +641,7 @@ recordLoop:
 				drafts = append(drafts, collector.TurnDraft{
 					NativeEntryID:   entryID,
 					Role:            resolved,
-					Model:           model,
+					Model:           getModel(),
 					Content:         text,
 					NativeSeedHint:  foreign,
 					OccurredAt:      occurredAt,
@@ -639,7 +659,7 @@ recordLoop:
 				drafts = append(drafts, collector.TurnDraft{
 					NativeEntryID:     callID,
 					Role:              collector.RoleToolCall,
-					Model:             model,
+					Model:             getModel(),
 					ToolName:          callInfo.Name,
 					ToolClass:         callInfo.Class,
 					Content:           contentStr,
@@ -653,7 +673,7 @@ recordLoop:
 				})
 			case "function_call_output", "custom_tool_call_output":
 				callID := fieldString(payload, "call_id")
-				info, resolved := tools.resolve(callID, true, ref.Path, expectedFileID, reconstructCodexCall)
+				info, resolved := tools.resolveBudgeted(callID, true, ref.Path, expectedFileID, reconstructCodexCall, budget)
 				class := collector.ToolClassOther
 				if resolved {
 					class = info.Class
@@ -743,10 +763,12 @@ recordLoop:
 					if pairHit.hasModel {
 						modelOffset = pairHit.modelOff
 						hasModelOffset = true
-						if ref.Path != "" {
-							if m := reconstructCodexModel(ref.Path, modelOffset, expectedFileID, budget); m != "" {
-								model = m
-							}
+						if pairHit.modelVal != "" {
+							model = pairHit.modelVal
+							modelLoaded = true
+						} else {
+							modelLoaded = false
+							model = ""
 						}
 					}
 					if pairHit.hasTime {
@@ -769,7 +791,7 @@ recordLoop:
 						drafts = append(drafts, collector.TurnDraft{
 							NativeEntryID:   canonEntryID,
 							Role:            canonRole,
-							Model:           model,
+							Model:           getModel(),
 							Content:         canonText,
 							NativeSeedHint:  foreign,
 							OccurredAt:      canonTS,
@@ -854,6 +876,7 @@ recordLoop:
 					break recordLoop
 				}
 				if completed {
+					modelLoaded = !hasModelOffset
 					lastCoord = stop
 					if !hasMorePages && stop.offsetEnd >= scanCoord.offsetEnd {
 						stop.probeMore = false
@@ -886,7 +909,7 @@ recordLoop:
 			}
 			livePending[liveKey(pf)] = collector.TurnDraft{
 				Role:           resolved,
-				Model:          model,
+				Model:          getModel(),
 				Content:        text,
 				NativeSeedHint: foreign,
 				OccurredAt:     occurredAt,

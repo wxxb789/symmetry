@@ -174,6 +174,17 @@ func (l *toolLedger) resolve(
 	expectedFileID string,
 	reconstruct func(line []byte, callID string) (toolCallInfo, bool),
 ) (toolCallInfo, bool) {
+	return l.resolveBudgeted(callID, consume, sourcePath, expectedFileID, reconstruct, nil)
+}
+
+func (l *toolLedger) resolveBudgeted(
+	callID string,
+	consume bool,
+	sourcePath string,
+	expectedFileID string,
+	reconstruct func(line []byte, callID string) (toolCallInfo, bool),
+	budget *codexPollBudget,
+) (toolCallInfo, bool) {
 	if l == nil || callID == "" {
 		return toolCallInfo{}, false
 	}
@@ -193,7 +204,7 @@ func (l *toolLedger) resolve(
 			Overflow: true,
 		}
 		if reconstruct != nil && sourcePath != "" && ref.Offset >= 0 && ref.RecordSHA256 != "" {
-			if line, err := readRecordAt(sourcePath, ref.Offset, expectedFileID); err == nil {
+			if line, err := readRecordAtBudgeted(sourcePath, ref.Offset, expectedFileID, budget); err == nil {
 				if lineSHA256(line) == ref.RecordSHA256 {
 					if recovered, ok := reconstruct(line, callID); ok && recovered.Class == ref.Class {
 						recovered.Overflow = ref.Overflow || recovered.Overflow
@@ -225,80 +236,6 @@ func (l *toolLedger) lostCount() int {
 		return 0
 	}
 	return l.lost
-}
-
-func readRecordAt(path string, offset int64, expectedFileID string) ([]byte, error) {
-	return readRecordAtBudgeted(path, offset, expectedFileID, nil)
-}
-
-func readRecordAtBudgeted(path string, offset int64, expectedFileID string, budget *codexPollBudget) ([]byte, error) {
-	file, info, err := collector.OpenRegularFile(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	if expectedFileID != "" {
-		if actual := collector.FileID(file, info); actual != "" && actual != expectedFileID {
-			return nil, collector.ErrSourceChangedDuringRead
-		}
-	}
-	if offset < 0 || offset >= info.Size() {
-		return nil, io.EOF
-	}
-	// P2-R15b: Enforce shared pollBudget pre-I/O on read-at-offset
-	// reconstruction so model/event/meta/tool reconstruction never reads
-	// uncharged bytes past the poll cap!
-	var readLimit int64 = info.Size() - offset
-	if budget != nil {
-		if budget.bytesLeft <= 0 && budget.recordsConsumed > 0 {
-			budget.exhausted = true
-			return nil, collector.ErrSourceChangedDuringRead
-		}
-		// Cap reconstruction to remaining budget when prior multi-record work
-		// ran in this poll, while still allowing a single referenced oversized
-		// line (<=16 MiB) to reconstruct when <=1 record was consumed so far.
-		if budget.bytesLeft > 0 && readLimit > budget.bytesLeft && budget.recordsConsumed > 1 {
-			readLimit = budget.bytesLeft
-		}
-	}
-	var bytesRead int64
-	section := io.NewSectionReader(file, offset, info.Size()-offset)
-	bufSz := 64 << 10
-	if budget != nil && readLimit > 0 && readLimit < int64(bufSz) {
-		bufSz = int(readLimit)
-	}
-	if bufSz < 16 {
-		bufSz = 16
-	}
-	if budget != nil && readLimit < info.Size()-offset {
-		section = io.NewSectionReader(file, offset, readLimit)
-	}
-	reader := bufio.NewReaderSize(section, bufSz)
-	var line []byte
-	for {
-		fragment, readErr := reader.ReadSlice('\n')
-		bytesRead += int64(len(fragment))
-		line = append(line, fragment...)
-		if len(line) > 16<<20 {
-			if budget != nil {
-				budget.chargeRawBytes(bytesRead)
-			}
-			return nil, errors.New("record exceeds line limit")
-		}
-		if readErr == nil {
-			if budget != nil {
-				budget.chargeRawBytes(bytesRead)
-			}
-			return bytes.TrimSuffix(line, []byte("\n")), nil
-		}
-		if errors.Is(readErr, bufio.ErrBufferFull) {
-			continue
-		}
-		if budget != nil {
-			budget.chargeRawBytes(bytesRead)
-		}
-		return nil, readErr
-	}
 }
 
 // targetExtraction holds the statically extracted targets from a built-in file

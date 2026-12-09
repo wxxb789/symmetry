@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"maps"
+	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 )
@@ -214,6 +215,72 @@ func codexVerifyClosedDrainRange(
 		if !okRange {
 			return codexHandleDrainRangeMismatch(ctx, ref, expectedFileID, drain, messages, budget)
 		}
+	}
+	return codexDrainVerifyOK
+}
+
+// codexVerifyDrainClosingBoundary proves the closing boundary chunk(s)
+// covering [drain.BoundaryOffset, drain.BoundaryEndOff) match their discovery
+// proof RIGHT NOW before B2 publishes a fallback or commits the boundary
+// checkpoint (P1-R16a). Without this check, an oversized (>2 MiB) drain whose
+// closing boundary is its own proof chunk could publish or commit a stale
+// boundary after VerifiedRangeChunks == len(RangeChunkEnds) from an earlier poll.
+func codexVerifyDrainClosingBoundary(
+	ctx context.Context,
+	ref collector.SourceRef,
+	expectedFileID string,
+	drain *codexClosedTurnDrain,
+	budget *codexPollBudget,
+) codexDrainVerifyOutcome {
+	if ref.Path == "" || drain == nil || len(drain.RangeChunkEnds) == 0 || len(drain.RangeChunkEnds) != len(drain.RangeChunkSHAs) {
+		return codexDrainVerifyOK
+	}
+	maxB := int64(codexDrainPollMaxBytes)
+	allowOversizedFirst := true
+	if budget != nil {
+		// P1-R16a / P2-R15d: Locate the exact tail chunk(s) covering
+		// BoundaryOffset. If budget was just exhausted by reaching
+		// BoundaryOffset in this poll and the tail chunk(s) are small
+		// (<= 64 KiB), verify now; otherwise yield so the next fresh poll
+		// verifies cleanly (with SubOffset already advanced to BoundaryOffset).
+		tailStart := drain.FenceOffset
+		for _, cEnd := range drain.RangeChunkEnds {
+			if cEnd > drain.BoundaryOffset {
+				break
+			}
+			tailStart = cEnd
+		}
+		tailChunkLen := drain.RangeChunkEnds[len(drain.RangeChunkEnds)-1] - tailStart
+		if budget.bytesLeft <= 0 {
+			if tailChunkLen <= 0 || tailChunkLen > 64<<10 {
+				budget.exhausted = true
+				return codexDrainVerifyYield
+			}
+			maxB = tailChunkLen
+		} else {
+			maxB = budget.bytesLeft
+		}
+		allowOversizedFirst = budget.recordsConsumed == 0 && budget.bytesConsumed <= 2*(64<<10)
+	}
+	bytesRead, ok, hitBud, err := collector.VerifyFileRangeTailChunks(
+		ctx, ref.Path, expectedFileID,
+		drain.FenceOffset, drain.RangeChunkEnds, drain.RangeChunkSHAs,
+		drain.BoundaryOffset, maxB, allowOversizedFirst,
+	)
+	if budget != nil && bytesRead > 0 {
+		budget.chargeRawBytes(bytesRead)
+	}
+	if err != nil {
+		return codexDrainVerifyAbort
+	}
+	if hitBud {
+		if budget != nil {
+			budget.exhausted = true
+		}
+		return codexDrainVerifyYield
+	}
+	if !ok {
+		return codexDrainVerifyRewrite
 	}
 	return codexDrainVerifyOK
 }
@@ -451,14 +518,20 @@ func codexReconstructB2Chunk(
 	curModel := ""
 	curModelOff := prog.ChunkBaseMod
 	curHasModel := prog.ChunkBaseHasM
-	if prog.ChunkBaseHasM {
-		curModel = reconstructCodexModel(path, prog.ChunkBaseMod, expectedFileID, budget)
-		if budget != nil && budget.exhausted && curModel == "" {
-			return nil, false, false, true
-		}
-	}
+	curModelLoaded := !curHasModel
 	curForeign := prog.ChunkBaseFor
 	curOwnKey := prog.ChunkBaseOwn
+	getCurModel := func() (string, bool) {
+		if !curModelLoaded && curHasModel {
+			m, hitBud := reconstructCodexModelMode(path, curModelOff, expectedFileID, budget, true)
+			if hitBud {
+				return "", true
+			}
+			curModel = m
+			curModelLoaded = true
+		}
+		return curModel, false
+	}
 
 	wantedOffs := make(map[int64]int, len(prog.EventOffsets))
 	for i, off := range prog.EventOffsets {
@@ -485,7 +558,12 @@ func codexReconstructB2Chunk(
 			budget.exhausted = true
 			return nil, false, false, true
 		}
-		strictReconCap := budget != nil && (budget.recordsConsumed > 0 || budget.bytesConsumed > 2*(64<<10))
+		// Allow single-slice progress on a fresh poll (recordsConsumed == 0)
+		// even if a prior closing-boundary check ran first (e.g. a 1.5 MiB
+		// tail chunk sharing trailing whitespace with the closing boundary),
+		// so chunk reconstruction never livelocks while still charging exact
+		// bytes read against the shared pollBudget (P1-R16a, P2-R15d).
+		strictReconCap := budget != nil && budget.recordsConsumed > 0
 		if budget != nil && budget.bytesLeft <= 0 {
 			budget.exhausted = true
 			return nil, false, false, true
@@ -529,6 +607,7 @@ func codexReconstructB2Chunk(
 				payload := nested(object, "payload")
 				if value := fieldString(payload, "model"); value != "" {
 					curModel = value
+					curModelLoaded = true
 					curModelOff = rec.Offset
 					curHasModel = true
 				}
@@ -537,12 +616,13 @@ func codexReconstructB2Chunk(
 				pairKey, roleStr, text, isEv := codexEventMirrorKey(object, closedTurnKey)
 				resolved, validRole := roleOf(roleStr)
 				if isEv && validRole {
+					evModel, _ := getCurModel()
 					out[idx] = codexChunkEvent{
 						pairKey:       pairKey,
 						role:          resolved,
 						text:          text,
 						occurredAt:    occurredAt,
-						model:         curModel,
+						model:         evModel,
 						modelOffset:   curModelOff,
 						hasModel:      curHasModel,
 						foreign:       curForeign,
@@ -612,7 +692,7 @@ func codexReconstructB2Chunk(
 		if rangeMismatch || rewritten {
 			return nil, false, true, false
 		}
-		if hitBudCB || budHit || (budget != nil && budget.exhausted && nextOff < prog.ChunkEndOff) {
+		if hitBudCB || (budHit && filled < len(prog.EventOffsets)) || (budget != nil && budget.exhausted && nextOff < prog.ChunkEndOff && filled < len(prog.EventOffsets)) {
 			return nil, false, false, true
 		}
 		if nextOff <= curOff {
@@ -621,7 +701,7 @@ func codexReconstructB2Chunk(
 		curOff = nextOff
 		curPre = nextPre
 		curTail = nextTail
-		if !more {
+		if !more || filled == len(prog.EventOffsets) {
 			break
 		}
 	}
@@ -629,4 +709,94 @@ func codexReconstructB2Chunk(
 		return nil, true, false, false
 	}
 	return out, false, false, false
+}
+
+// codexEmitB2ChunkEvents is the SINGLE unified B2 fallback emission helper.
+// It advances SubOffset and stamps exact per-draft continuation (with
+// drain.Chunk cleared in the stamped snapshot) on EVERY fallback so gzip-split
+// intermediate ACKs resume strictly after the last accepted fallback without
+// replaying on unchanged bytes (P1-R12b).
+func codexEmitB2ChunkEvents(
+	ref collector.SourceRef,
+	drain *codexClosedTurnDrain,
+	events []codexChunkEvent,
+	priorEventCnt map[string]int,
+	postCanonCnt map[string]int,
+	maxEmit int,
+	stampDrainDraft func(collector.TurnDraft),
+	messages *messageLedger,
+) (emitted int, hitCap bool) {
+	seen := make(map[string]int, len(events))
+	savedChunk := drain.Chunk
+	for _, ev := range events {
+		if emitted >= maxEmit {
+			return emitted, true
+		}
+		seen[ev.pairKey]++
+		ordinal := priorEventCnt[ev.pairKey] + seen[ev.pairKey]
+		preCanon := 0
+		if cnt, exists := messages.Values[ev.pairKey]; exists && cnt.Canonical > 0 {
+			preCanon = cnt.Canonical
+		}
+		preProof := drain.PreFenceProofs[ev.pairKey]
+		postCanon := postCanonCnt[ev.pairKey]
+		availCanon := preCanon
+		if postCanon > preProof {
+			availCanon += postCanon - preProof
+		}
+		drain.SubOffset = ev.endOffset
+		drain.SubPrefixSHA = ev.prefixSHA
+		drain.SubTailSHA = ev.tailSHA
+		drain.LastTimeUnixNano, drain.HasLastTime = codexEncodeTime(ev.occurredAt)
+		// P2-R13b: Stamp exact model and session ownership at this fallback's
+		// coordinate so resuming from this draft's ACK preserves model +
+		// NativeSeedHint on all subsequent fallbacks!
+		drain.ModelOffset = ev.modelOffset
+		drain.HasModelOffset = ev.hasModel
+		drain.Foreign = ev.foreign
+		drain.OwnSessionKey = ev.ownSessionKey
+		if ordinal <= availCanon {
+			continue
+		}
+		if !drain.B2Published {
+			drain.B2Published = true
+			if ref.Path != "" && len(drain.RangeChunkEnds) > 0 {
+				messages.ReliedRange = &codexReliedRange{
+					FileID:      drain.FileID,
+					StartOffset: drain.FenceOffset,
+					EndOffset:   drain.BoundaryEndOff,
+					ChunkEnds:   append([]int64(nil), drain.RangeChunkEnds...),
+					ChunkSHAs:   append([]string(nil), drain.RangeChunkSHAs...),
+				}
+			}
+		}
+		emitted++
+		drain.Chunk = nil
+		stampDrainDraft(collector.TurnDraft{
+			Role:           ev.role,
+			Model:          ev.model,
+			Content:        ev.text,
+			NativeSeedHint: ev.foreign,
+			OccurredAt:     ev.occurredAt,
+		})
+		drain.Chunk = savedChunk
+	}
+	return emitted, false
+}
+
+type codexChunkEvent struct {
+	pairKey       string
+	role          collector.Role
+	text          string
+	occurredAt    time.Time
+	model         string
+	modelOffset   int64
+	hasModel      bool
+	foreign       bool
+	ownSessionKey string
+	ordinal       int // 1-based occurrence ordinal of pairKey in [FenceOffset, BoundaryOffset)
+	offset        int64
+	endOffset     int64
+	prefixSHA     string
+	tailSHA       string
 }

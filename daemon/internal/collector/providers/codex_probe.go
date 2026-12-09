@@ -36,6 +36,7 @@ type codexImmediatePairHit struct {
 	canonRec   collector.Record
 	modelOff   int64
 	hasModel   bool
+	modelVal   string
 	lastTimeNS int64
 	hasTime    bool
 }
@@ -164,6 +165,7 @@ type codexPairTracker struct {
 	eventKey string
 	modelOff int64
 	hasModel bool
+	modelVal string
 	timeNS   int64
 	hasTime  bool
 }
@@ -183,6 +185,7 @@ func (p *codexPairTracker) step(rec collector.Record, obj jsonObject, turnKey st
 		if val := fieldString(nested(obj, "payload"), "model"); val != "" {
 			p.modelOff = rec.Offset
 			p.hasModel = true
+			p.modelVal = val
 		}
 	case "event_msg":
 		if _, _, _, isEv := codexEventMirrorKey(obj, turnKey); isEv {
@@ -314,6 +317,7 @@ func codexAdvanceBoundaryProbe(
 					canonRec:   rec,
 					modelOff:   pair.modelOff,
 					hasModel:   pair.hasModel,
+					modelVal:   pair.modelVal,
 					lastTimeNS: pair.timeNS,
 					hasTime:    pair.hasTime,
 				}, false, false
@@ -477,6 +481,7 @@ func codexAdvanceBoundaryProbe(
 						canonRec:   rec,
 						modelOff:   pair.modelOff,
 						hasModel:   pair.hasModel,
+						modelVal:   pair.modelVal,
 						lastTimeNS: pair.timeNS,
 						hasTime:    pair.hasTime,
 					}
@@ -542,12 +547,16 @@ func codexAdvanceBoundaryProbe(
 		chunkEnds = append(chunkEnds, nextOff)
 		chunkSHAs = append(chunkSHAs, nextRangeSHA)
 	}
-	// Keep VerifiedChunks = 0 for small prefixes (<= 1 MiB) so equal-length
-	// middle rewrites are caught immediately on the next poll; for larger
-	// prefixes (> 1 MiB), carry forward len(chunkEnds) so multi-MiB discovery
-	// advances every poll without O(N^2) re-hashing (P2-R15c, P2-R15d).
+	// P2-R16d: When ProbeJSONLPageStrict made zero forward progress (nextOff ==
+	// startOffset) because strictProbeCap rejected a valid >2 MiB next line
+	// after prefix verification spent >128 KiB, persist VerifiedChunks =
+	// len(chunkEnds) so the next fresh poll skips re-verifying the same prefix
+	// and allows guaranteed single-record progress on that >2 MiB line!
+	// When discovery DID advance, keep VerifiedChunks = 0 for small prefixes
+	// (<= 1 MiB) so equal-length middle rewrites are caught immediately on the
+	// next poll, and carry forward len(chunkEnds) for >1 MiB prefixes.
 	nextVerifiedChunks := 0
-	if len(chunkEnds) > 0 && chunkEnds[len(chunkEnds)-1]-fenceCoord.offsetEnd > codexDrainPollMaxBytes/2 {
+	if len(chunkEnds) > 0 && (nextOff == startOffset || chunkEnds[len(chunkEnds)-1]-fenceCoord.offsetEnd > codexDrainPollMaxBytes/2) {
 		nextVerifiedChunks = len(chunkEnds)
 	}
 	messages.Resolution = &codexResolutionProbe{
@@ -825,11 +834,7 @@ func codexFinishClosedTurnDrain(
 	if drain.HasModelOffset {
 		*modelOffset = drain.ModelOffset
 		*hasModelOffset = true
-		if ref.Path != "" {
-			if m := reconstructCodexModel(ref.Path, drain.ModelOffset, expectedFileID, budget); m != "" {
-				*model = m
-			}
-		}
+		*model = ""
 	}
 
 	commitOffset := drain.BoundaryEndOff
@@ -853,11 +858,7 @@ func codexFinishClosedTurnDrain(
 	if drain.BoundaryHasModel {
 		*modelOffset = drain.BoundaryModelOff
 		*hasModelOffset = true
-		if ref.Path != "" {
-			if m := reconstructCodexModel(ref.Path, drain.BoundaryModelOff, expectedFileID, budget); m != "" {
-				*model = m
-			}
-		}
+		*model = ""
 	}
 	// P2-R12c: When the boundary record itself is untimestamped, inherit the
 	// latest nonzero timestamp observed on ANY consumed record in the turn

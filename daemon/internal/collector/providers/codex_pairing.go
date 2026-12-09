@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"errors"
 	"strings"
 	"time"
 
@@ -620,18 +621,45 @@ func codexMirrorKey(turnKey, role, text string) string {
 }
 
 func reconstructCodexModel(path string, offset int64, expectedFileID string, budget *codexPollBudget) string {
+	m, _ := reconstructCodexModelBudgeted(path, offset, expectedFileID, budget)
+	return m
+}
+
+func reconstructCodexModelBudgeted(path string, offset int64, expectedFileID string, budget *codexPollBudget) (string, bool) {
+	return reconstructCodexModelMode(path, offset, expectedFileID, budget, false)
+}
+
+func reconstructCodexModelMode(path string, offset int64, expectedFileID string, budget *codexPollBudget, allowOversized bool) (string, bool) {
 	if path == "" || offset < 0 {
-		return ""
+		return "", false
 	}
-	line, err := readRecordAtBudgeted(path, offset, expectedFileID, budget)
+	if budget != nil && budget.modelCache != nil {
+		if cached, ok := budget.modelCache[offset]; ok {
+			return cached, false
+		}
+	}
+	var line []byte
+	var err error
+	if allowOversized {
+		line, err = readRecordAtBudgetedOversized(path, offset, expectedFileID, budget)
+	} else {
+		line, err = readRecordAtBudgeted(path, offset, expectedFileID, budget)
+	}
 	if err != nil {
-		return ""
+		return "", errors.Is(err, errReadRecordBudgetExhausted)
 	}
 	object, ok := decodeObject(line)
 	if !ok || fieldString(object, "type") != "turn_context" {
-		return ""
+		return "", false
 	}
-	return fieldString(nested(object, "payload"), "model")
+	model := fieldString(nested(object, "payload"), "model")
+	if budget != nil {
+		if budget.modelCache == nil {
+			budget.modelCache = make(map[int64]string, 4)
+		}
+		budget.modelCache[offset] = model
+	}
+	return model, false
 }
 
 func reconstructCodexFallbackEvent(
