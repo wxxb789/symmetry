@@ -1,0 +1,262 @@
+defmodule SymmetryControl.Contracts.RawJson do
+  @moduledoc """
+  Strict raw-JSON wire scanner applied before schema validation.
+
+  Rejects invalid UTF-8, duplicate object members at any depth, bare integers
+  outside the IEEE-754 safe range, and trailing bytes. Schema validation alone
+  cannot see these defects because most JSON decoders silently keep the last
+  duplicate or lose integer precision.
+  """
+
+  @max_depth 256
+  @max_safe_digits "9007199254740991"
+
+  @type error_code :: :invalid_utf8 | :invalid_json | :duplicate_key | :unsafe_integer | :trailing_data
+
+  @spec scan(binary()) :: :ok | {:error, {error_code(), String.t()}}
+  def scan(binary) when is_binary(binary) do
+    if String.valid?(binary) do
+      scan_valid_utf8(binary)
+    else
+      {:error, {:invalid_utf8, "payload is not valid UTF-8"}}
+    end
+  end
+
+  defp scan_valid_utf8(binary) do
+    index = parse_value(binary, 0, 0)
+    index = skip_whitespace(binary, index)
+
+    if index == byte_size(binary) do
+      :ok
+    else
+      fail(:trailing_data, "JSON document has trailing data")
+    end
+  catch
+    {:wire, code, message} -> {:error, {code, message}}
+  end
+
+  defp fail(code, message), do: throw({:wire, code, message})
+
+  defp peek(binary, index) when index >= byte_size(binary), do: :eof
+  defp peek(binary, index), do: :binary.at(binary, index)
+
+  defp skip_whitespace(binary, index) do
+    case peek(binary, index) do
+      byte when byte in [0x20, 0x09, 0x0A, 0x0D] -> skip_whitespace(binary, index + 1)
+      _other -> index
+    end
+  end
+
+  defp parse_value(_binary, _index, depth) when depth > @max_depth do
+    fail(:invalid_json, "JSON nesting exceeds the supported depth")
+  end
+
+  defp parse_value(binary, index, depth) do
+    case peek(binary, index) do
+      ?{ -> parse_object(binary, index + 1, depth)
+      ?[ -> parse_array(binary, index + 1, depth)
+      ?" -> elem(parse_string(binary, index), 1)
+      ?t -> parse_literal(binary, index, "true")
+      ?f -> parse_literal(binary, index, "false")
+      ?n -> parse_literal(binary, index, "null")
+      ?- -> parse_number(binary, index)
+      byte when byte >= ?0 and byte <= ?9 -> parse_number(binary, index)
+      :eof -> fail(:invalid_json, "unexpected end of JSON document")
+      _other -> fail(:invalid_json, "invalid JSON value")
+    end
+  end
+
+  defp parse_literal(binary, index, literal) do
+    size = byte_size(literal)
+
+    if index + size <= byte_size(binary) and binary_part(binary, index, size) == literal do
+      index + size
+    else
+      fail(:invalid_json, "invalid JSON literal")
+    end
+  end
+
+  defp parse_object(binary, index, depth) do
+    index = skip_whitespace(binary, index)
+
+    if peek(binary, index) == ?} do
+      index + 1
+    else
+      parse_object_members(binary, index, depth + 1, MapSet.new())
+    end
+  end
+
+  defp parse_object_members(binary, index, depth, seen) do
+    index = skip_whitespace(binary, index)
+
+    if peek(binary, index) != ?" do
+      fail(:invalid_json, "object member name must be a string")
+    end
+
+    {name, index} = parse_string(binary, index)
+
+    if MapSet.member?(seen, name) do
+      fail(:duplicate_key, "duplicate JSON object member #{inspect(name)}")
+    end
+
+    index = skip_whitespace(binary, index)
+
+    if peek(binary, index) != ?: do
+      fail(:invalid_json, "expected ':' after object member name")
+    end
+
+    index = parse_value(binary, skip_whitespace(binary, index + 1), depth)
+    index = skip_whitespace(binary, index)
+
+    case peek(binary, index) do
+      ?, -> parse_object_members(binary, index + 1, depth, MapSet.put(seen, name))
+      ?} -> index + 1
+      _other -> fail(:invalid_json, "expected ',' or '}' in object")
+    end
+  end
+
+  defp parse_array(binary, index, depth) do
+    index = skip_whitespace(binary, index)
+
+    if peek(binary, index) == ?] do
+      index + 1
+    else
+      parse_array_members(binary, index, depth + 1)
+    end
+  end
+
+  defp parse_array_members(binary, index, depth) do
+    index = parse_value(binary, index, depth)
+    index = skip_whitespace(binary, index)
+
+    case peek(binary, index) do
+      ?, -> parse_array_members(binary, skip_whitespace(binary, index + 1), depth)
+      ?] -> index + 1
+      _other -> fail(:invalid_json, "expected ',' or ']' in array")
+    end
+  end
+
+  defp parse_string(binary, quote_index) do
+    parse_string(binary, quote_index + 1, quote_index + 1, [])
+  end
+
+  defp parse_string(binary, index, chunk_start, chunks) do
+    case peek(binary, index) do
+      :eof ->
+        fail(:invalid_json, "unterminated JSON string")
+
+      ?" ->
+        chunk = binary_part(binary, chunk_start, index - chunk_start)
+        {IO.iodata_to_binary(Enum.reverse([chunk | chunks])), index + 1}
+
+      ?\\ ->
+        chunk = binary_part(binary, chunk_start, index - chunk_start)
+        {escaped, next} = parse_escape(binary, index + 1)
+        parse_string(binary, next, next, [escaped, chunk | chunks])
+
+      byte when byte < 0x20 ->
+        fail(:invalid_json, "unescaped control character in JSON string")
+
+      _other ->
+        parse_string(binary, index + 1, chunk_start, chunks)
+    end
+  end
+
+  defp parse_escape(binary, index) do
+    case peek(binary, index) do
+      ?" -> {"\"", index + 1}
+      ?\\ -> {"\\", index + 1}
+      ?/ -> {"/", index + 1}
+      ?b -> {"\b", index + 1}
+      ?f -> {"\f", index + 1}
+      ?n -> {"\n", index + 1}
+      ?r -> {"\r", index + 1}
+      ?t -> {"\t", index + 1}
+      ?u -> parse_unicode_escape(binary, index + 1)
+      :eof -> fail(:invalid_json, "unterminated JSON escape")
+      _other -> fail(:invalid_json, "invalid JSON escape")
+    end
+  end
+
+  defp parse_unicode_escape(binary, index) do
+    {unit, next} = read_hex_unit(binary, index)
+
+    cond do
+      unit >= 0xD800 and unit <= 0xDBFF ->
+        if peek(binary, next) == ?\\ and peek(binary, next + 1) == ?u do
+          {low, after_low} = read_hex_unit(binary, next + 2)
+
+          if low >= 0xDC00 and low <= 0xDFFF do
+            codepoint = 0x10000 + (unit - 0xD800) * 0x400 + (low - 0xDC00)
+            {<<codepoint::utf8>>, after_low}
+          else
+            fail(:invalid_utf8, "invalid UTF-16 surrogate pair escape")
+          end
+        else
+          fail(:invalid_utf8, "lone UTF-16 high surrogate escape")
+        end
+
+      unit >= 0xDC00 and unit <= 0xDFFF ->
+        fail(:invalid_utf8, "lone UTF-16 low surrogate escape")
+
+      true ->
+        {<<unit::utf8>>, next}
+    end
+  end
+
+  defp read_hex_unit(binary, index) do
+    if index + 4 > byte_size(binary) do
+      fail(:invalid_json, "truncated \\u escape")
+    end
+
+    digits = binary_part(binary, index, 4)
+    chars = String.to_charlist(digits)
+
+    if Enum.any?(chars, &(hex_value(&1) == :invalid)) do
+      fail(:invalid_json, "invalid \\u escape hex digit")
+    end
+
+    value = Enum.reduce(chars, 0, fn digit, acc -> acc * 16 + hex_value(digit) end)
+    {value, index + 4}
+  end
+
+  defp hex_value(digit) when digit >= ?0 and digit <= ?9, do: digit - ?0
+  defp hex_value(digit) when digit >= ?A and digit <= ?F, do: digit - ?A + 10
+  defp hex_value(digit) when digit >= ?a and digit <= ?f, do: digit - ?a + 10
+  defp hex_value(_digit), do: :invalid
+
+  defp parse_number(binary, index) do
+    {lexeme, next} = scan_number_lexeme(binary, index, [])
+
+    if !Regex.match?(~r/^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/, lexeme) do
+      fail(:invalid_json, "invalid JSON number")
+    end
+
+    if Regex.match?(~r/^-?[0-9]+$/, lexeme) and unsafe_integer?(lexeme) do
+      fail(:unsafe_integer, "integer exceeds the JSON safe-integer range")
+    end
+
+    next
+  end
+
+  defp scan_number_lexeme(binary, index, acc) do
+    case peek(binary, index) do
+      byte
+      when byte in [?-, ?+, ?., ?e, ?E] or (byte >= ?0 and byte <= ?9) ->
+        scan_number_lexeme(binary, index + 1, [byte | acc])
+
+      _other ->
+        {IO.iodata_to_binary(Enum.reverse(acc)), index}
+    end
+  end
+
+  defp unsafe_integer?(lexeme) do
+    digits = String.trim_leading(lexeme, "-")
+
+    case String.length(digits) - String.length(@max_safe_digits) do
+      excess when excess > 0 -> true
+      0 -> digits > @max_safe_digits
+      _shorter -> false
+    end
+  end
+end

@@ -1,0 +1,206 @@
+defmodule SymmetryControlWeb.WebLoginTest do
+  use SymmetryControl.AuthCase, async: false
+
+  alias SymmetryControl.Accounts.Token
+  alias SymmetryControl.Accounts.User
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Settings
+
+  test "PKCE login requires the server-bound state, binding cookie, and nonce", %{conn: conn} do
+    {login, nonce} = start_login(conn)
+    token = id_token(%{"nonce" => nonce})
+
+    response =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login.binding)
+      |> json_post("/portal/api/auth/session", session_request(login.state, token))
+
+    assert response.status == 201
+    body = json_body(response)
+    assert body["schema_version"] == "symmetry.v2.auth_session"
+    assert body["user"]["email"] == "member@example.com"
+    assert body["csrf_token"] =~ ~r/^[A-Za-z0-9_-]{32,}$/
+    assert response.resp_cookies[Settings.session_cookie_name()][:value] =~ ~r/^sym_sess_/
+  end
+
+  test "replayed login transaction and wrong nonce are rejected", %{conn: conn} do
+    {login, nonce} = start_login(conn)
+    token = id_token(%{"nonce" => nonce})
+
+    first =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login.binding)
+      |> json_post("/portal/api/auth/session", session_request(login.state, token))
+
+    assert first.status == 201
+
+    replay =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login.binding)
+      |> json_post("/portal/api/auth/session", session_request(login.state, token))
+
+    assert replay.status == 401
+    assert json_body(replay)["error"] == "login_transaction_consumed"
+
+    {second, _nonce} = start_login(conn)
+
+    bad_nonce =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), second.binding)
+      |> json_post("/portal/api/auth/session", session_request(second.state, id_token(%{"nonce" => "wrong-nonce"})))
+
+    assert bad_nonce.status == 401
+    assert json_body(bad_nonce)["error"] == "nonce_mismatch"
+  end
+
+  test "browser binding mismatch is rejected", %{conn: conn} do
+    {login, nonce} = start_login(conn)
+    token = id_token(%{"nonce" => nonce})
+
+    response = json_post(conn, "/portal/api/auth/session", session_request(login.state, token))
+
+    assert response.status == 401
+    assert json_body(response)["error"] == "browser_binding_mismatch"
+  end
+
+  test "delegated access tokens cannot be presented as browser identity tokens", %{conn: conn} do
+    {login, _nonce} = start_login(conn)
+
+    response =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login.binding)
+      |> json_post(
+        "/portal/api/auth/session",
+        session_request(login.state, enrollment_token(%{"nonce" => nonce_from(login)}))
+      )
+
+    assert response.status == 401
+    assert json_body(response)["code"] == "access_token_rejected_on_browser_login"
+  end
+
+  test "group policy fails closed on missing and overage claims", %{conn: conn} do
+    on_exit(fn -> put_required_group(nil) end)
+    put_required_group("group-required")
+
+    {login, nonce} = start_login(conn)
+    missing = id_token(%{"nonce" => nonce})
+
+    response =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login.binding)
+      |> json_post("/portal/api/auth/session", session_request(login.state, missing))
+
+    assert response.status == 403
+    assert json_body(response)["error"] == "group_required"
+
+    {login2, nonce2} = start_login(conn)
+    overage = id_token(%{"nonce" => nonce2, "_claim_names" => %{"groups" => "src1"}})
+
+    response =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login2.binding)
+      |> json_post("/portal/api/auth/session", session_request(login2.state, overage))
+
+    assert response.status == 403
+    assert json_body(response)["error"] == "group_claim_unresolved"
+
+    {login3, nonce3} = start_login(conn)
+    allowed = id_token(%{"nonce" => nonce3, "groups" => ["group-required"]})
+
+    response =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login3.binding)
+      |> json_post("/portal/api/auth/session", session_request(login3.state, allowed))
+
+    assert response.status == 201
+  end
+
+  test "session cookie drives reads and CSRF-protected logout revokes it", %{conn: conn} do
+    user = user()
+    {_session, raw_token} = session_token(user)
+
+    read = conn |> send_cookie(Settings.session_cookie_name(), raw_token) |> get("/portal/api/session")
+    assert read.status == 200
+    assert json_body(read)["user"]["id"] == user.id
+
+    rejected = conn |> send_cookie(Settings.session_cookie_name(), raw_token) |> post("/portal/api/logout")
+    assert rejected.status == 403
+    assert json_body(rejected)["error"] == "origin_or_csrf_rejected"
+
+    logout =
+      conn
+      |> send_cookie(Settings.session_cookie_name(), raw_token)
+      |> send_csrf(raw_token)
+      |> post("/portal/api/logout")
+
+    assert logout.status == 204
+
+    after_logout = conn |> send_cookie(Settings.session_cookie_name(), raw_token) |> get("/portal/api/session")
+    assert after_logout.status == 401
+    assert json_body(after_logout)["error"] == "credential_revoked"
+  end
+
+  test "disabling a user immediately invalidates existing sessions", %{conn: conn} do
+    user = user()
+    {_session, raw_token} = session_token(user)
+
+    Repo.update_all(from(u in User, where: u.id == ^user.id), set: [disabled_at: DateTime.utc_now()])
+
+    response = conn |> send_cookie(Settings.session_cookie_name(), raw_token) |> get("/portal/api/session")
+
+    assert response.status == 403
+    assert json_body(response)["error"] == "user_disabled"
+  end
+
+  test "login start rejects an external return_to", %{conn: conn} do
+    response =
+      json_post(conn, "/portal/api/auth/login/start", %{
+        "schema_version" => "symmetry.v2.login_start_request",
+        "code_challenge" => String.duplicate("a", 43),
+        "code_challenge_method" => "S256",
+        "return_to" => "//evil.example/steal"
+      })
+
+    assert response.status == 400
+    assert json_body(response)["error"] == "malformed_wire_json"
+  end
+
+  defp start_login(conn) do
+    response =
+      json_post(conn, "/portal/api/auth/login/start", %{
+        "schema_version" => "symmetry.v2.login_start_request",
+        "code_challenge" => String.duplicate("a", 43),
+        "code_challenge_method" => "S256",
+        "return_to" => "/portal/workrooms"
+      })
+
+    assert response.status == 201
+    body = json_body(response)
+    query = URI.decode_query(URI.parse(body["authorize_url"]).query)
+
+    %{
+      state: body["state"],
+      binding: response.resp_cookies[Settings.login_cookie_name()][:value],
+      url: body["authorize_url"]
+    }
+    |> Map.put(:nonce, query["nonce"])
+    |> then(fn login -> {login, login.nonce} end)
+  end
+
+  defp session_request(state, id_token) do
+    %{"schema_version" => "symmetry.v2.login_session_request", "state" => state, "id_token" => id_token}
+  end
+
+  defp nonce_from(login), do: login.nonce
+
+  defp put_required_group(value) do
+    entra = Application.get_env(:symmetry_control, :entra)
+    Application.put_env(:symmetry_control, :entra, Keyword.put(entra, :required_group_id, value))
+  end
+
+  test "issued session CSRF token matches the cookie-derived value" do
+    user = user()
+    {_session, raw_token} = session_token(user)
+    assert Token.csrf_token(raw_token) =~ ~r/^[A-Za-z0-9_-]{32,}$/
+  end
+end

@@ -5,13 +5,17 @@ services:
     build:
       context: .
       dockerfile: docker/control.Dockerfile
-    environment:
+    environment: &control_environment
       DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
       PHX_HOST: ${PHX_HOST:?PHX_HOST is required}
       PORT: "4000"
       SECRET_KEY_BASE: ${SECRET_KEY_BASE:?SECRET_KEY_BASE is required}
-      SYMMETRY_ENROLLMENT_TOKEN: ${SYMMETRY_ENROLLMENT_TOKEN:?SYMMETRY_ENROLLMENT_TOKEN is required}
-      SYMMETRY_OPERATOR_TOKEN: ${SYMMETRY_OPERATOR_TOKEN:?SYMMETRY_OPERATOR_TOKEN is required}
+      SYMMETRY_PUBLIC_ORIGIN: ${SYMMETRY_PUBLIC_ORIGIN:?SYMMETRY_PUBLIC_ORIGIN is required}
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:?ENTRA_TENANT_ID is required}
+      ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID:?ENTRA_CLIENT_ID is required}
+      ENTRA_REQUIRED_GROUP_ID: ${ENTRA_REQUIRED_GROUP_ID:-}
+      SYMMETRY_CLOAK_PRIMARY_KEY: ${SYMMETRY_CLOAK_PRIMARY_KEY:?SYMMETRY_CLOAK_PRIMARY_KEY is required}
+      SYMMETRY_CLOAK_RETIRED_KEYS: ${SYMMETRY_CLOAK_RETIRED_KEYS:-}
     command: ["eval", "SymmetryControl.Release.migrate()"]
     networks:
       - backend
@@ -26,20 +30,11 @@ services:
       control-migrate:
         condition: service_completed_successfully
     environment:
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
-      PHX_HOST: ${PHX_HOST:?PHX_HOST is required}
+      <<: *control_environment
       PHX_SERVER: "true"
-      PORT: "4000"
-      SECRET_KEY_BASE: ${SECRET_KEY_BASE:?SECRET_KEY_BASE is required}
-      SYMMETRY_ENROLLMENT_TOKEN: ${SYMMETRY_ENROLLMENT_TOKEN:?SYMMETRY_ENROLLMENT_TOKEN is required}
-      SYMMETRY_OPERATOR_TOKEN: ${SYMMETRY_OPERATOR_TOKEN:?SYMMETRY_OPERATOR_TOKEN is required}
-      SYMMETRY_INTEGRATION_SYNC_INTERVAL_MS: ${SYMMETRY_INTEGRATION_SYNC_INTERVAL_MS:-300000}
     networks:
       - backend
       - database
-    volumes:
-      - provider_gh_state:/app/.config/gh
-      - provider_azure_state:/app/.azure
     restart: unless-stopped
 
   edge:
@@ -75,7 +70,3 @@ networks:
   backend:
     internal: true
   database:
-
-volumes:
-  provider_gh_state:
-  provider_azure_state:

@@ -20,13 +20,15 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    environment:
+    environment: &control_environment
       DATABASE_URL: postgresql://${POSTGRES_USER:-symmetry}:${POSTGRES_PASSWORD:-symmetry}@postgres:5432/${POSTGRES_DB:-symmetry_dev}
       PHX_HOST: localhost
       PORT: "4000"
       SECRET_KEY_BASE: development-only-secret-key-base-change-before-production-0123456789
-      SYMMETRY_ENROLLMENT_TOKEN: ${SYMMETRY_ENROLLMENT_TOKEN:-development-enrollment-token}
-      SYMMETRY_OPERATOR_TOKEN: ${SYMMETRY_OPERATOR_TOKEN:-development-operator-token}
+      SYMMETRY_PUBLIC_ORIGIN: http://localhost:4000
+      ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:-}
+      ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID:-}
+      SYMMETRY_CLOAK_PRIMARY_KEY: ${SYMMETRY_CLOAK_PRIMARY_KEY:-MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
     command: ["eval", "SymmetryControl.Release.migrate()"]
 
   control:
@@ -36,19 +38,10 @@ services:
     depends_on:
       control-migrate:
         condition: service_completed_successfully
-    environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-symmetry}:${POSTGRES_PASSWORD:-symmetry}@postgres:5432/${POSTGRES_DB:-symmetry_dev}
-      PHX_HOST: localhost
-      PORT: "4000"
-      SECRET_KEY_BASE: development-only-secret-key-base-change-before-production-0123456789
-      SYMMETRY_ENROLLMENT_TOKEN: ${SYMMETRY_ENROLLMENT_TOKEN:-development-enrollment-token}
-      SYMMETRY_OPERATOR_TOKEN: ${SYMMETRY_OPERATOR_TOKEN:-development-operator-token}
-      SYMMETRY_INTEGRATION_SYNC_INTERVAL_MS: ${SYMMETRY_INTEGRATION_SYNC_INTERVAL_MS:-300000}
+    environment: *control_environment
     ports:
       - "127.0.0.1:4000:4000"
-    volumes:
-      - provider_gh_state:/app/.config/gh
-      - provider_azure_state:/app/.azure
+    restart: unless-stopped
 
   daemon:
     build:
@@ -58,15 +51,12 @@ services:
       control:
         condition: service_started
     environment:
-      SYMMETRY_ENROLLMENT_TOKEN: ${SYMMETRY_ENROLLMENT_TOKEN:-development-enrollment-token}
+      SYMMETRY_CONTROL_URL: http://control:4000
+      XDG_STATE_HOME: /var/lib/symmetry
     volumes:
       - daemon_state:/var/lib/symmetry
-      - daemon_workspaces:/workspaces
-    restart: unless-stopped
+    restart: "no"
 
 volumes:
   postgres_data:
   daemon_state:
-  daemon_workspaces:
-  provider_gh_state:
-  provider_azure_state:

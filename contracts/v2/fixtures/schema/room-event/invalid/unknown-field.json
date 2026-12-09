@@ -1,0 +1,11 @@
+{
+  "schema_version": "symmetry.v2.room_event",
+  "workroom_id": "0193ad10-1234-7abc-8def-0123456789ab",
+  "seq": 180,
+  "id": "0193ad11-1234-7abc-8def-0123456789ab",
+  "kind": "message",
+  "author_kind": "agent",
+  "payload": {},
+  "occurred_at": "2026-12-09T14:06:02Z",
+  "unexpected_authority": "admin"
+}

@@ -1,0 +1,211 @@
+// Command symmetryd supervises local coding-agent CLIs for one Symmetry instance.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
+	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/config"
+	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/enroll"
+	"github.com/wxxb789/symmetry/daemon/internal/state"
+)
+
+const version = "2.0.0"
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		printUsage(stderr)
+		return errors.New("a subcommand is required")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+
+	switch args[0] {
+	case "version", "--version", "-v":
+		_, err := fmt.Fprintf(stdout, "symmetryd %s\n", version)
+		return err
+	case "status":
+		return runStatus(ctx, args[1:], stdout)
+	case "enroll":
+		return runEnroll(ctx, args[1:], stdout)
+	case "help", "--help", "-h":
+		printUsage(stdout)
+		return nil
+	default:
+		printUsage(stderr)
+		return fmt.Errorf("unknown subcommand %q", args[0])
+	}
+}
+
+func runStatus(ctx context.Context, args []string, stdout io.Writer) error {
+	flags := flag.NewFlagSet("status", flag.ContinueOnError)
+	statePath := flags.String("state", "", "state database path")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+
+	loaded, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if *statePath != "" {
+		loaded.StatePath = *statePath
+	}
+
+	store, err := state.Open(loaded.StatePath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	enrollment, err := store.Enrollment(ctx)
+	if err != nil {
+		return err
+	}
+	if enrollment == nil {
+		_, err := fmt.Fprintln(stdout, "not enrolled")
+		return err
+	}
+
+	_, err = fmt.Fprintf(stdout, "instance %s (%s) enrolled %s, token expires %s\n",
+		enrollment.InstanceID,
+		enrollment.InstanceKind,
+		enrollment.EnrolledAt.UTC().Format(time.RFC3339),
+		enrollment.ExpiresAt.UTC().Format(time.RFC3339),
+	)
+	return err
+}
+
+func runEnroll(ctx context.Context, args []string, stdout io.Writer) error {
+	flags := flag.NewFlagSet("enroll", flag.ContinueOnError)
+	statePath := flags.String("state", "", "state database path")
+	controlURL := flags.String("control", "", "control base URL")
+	automation := flags.Bool("automation", false, "enroll a dedicated automation instance")
+	hostname := flags.String("hostname", "", "reported hostname")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+
+	loaded, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if *statePath != "" {
+		loaded.StatePath = *statePath
+	}
+	if *controlURL != "" {
+		loaded.ControlURL = *controlURL
+	}
+
+	host, err := os.Hostname()
+	if err != nil {
+		return err
+	}
+	if *hostname != "" {
+		host = *hostname
+	}
+
+	instanceKind := "member"
+	if *automation {
+		instanceKind = "automation"
+	}
+
+	platformOS, platformArch, err := platform()
+	if err != nil {
+		return err
+	}
+
+	client, err := control.New(loaded.ControlURL)
+	if err != nil {
+		return err
+	}
+
+	authConfig, err := client.AuthConfig(ctx)
+	if err != nil {
+		return err
+	}
+
+	store, err := state.Open(loaded.StatePath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	device := &enroll.DeviceClient{
+		AuthorityURL: authConfig.AuthorityURL,
+		ClientID:     authConfig.ClientID,
+		Scope:        authConfig.EnrollScope,
+	}
+
+	flow := &enroll.Flow{
+		Device: device,
+		Enroll: func(ctx context.Context, accessToken string) (*control.EnrollResult, error) {
+			return client.Enroll(ctx, accessToken, control.EnrollAttrs{
+				InstanceKind:       instanceKind,
+				Hostname:           host,
+				OS:                 platformOS,
+				Arch:               platformArch,
+				MachineFingerprint: machineFingerprint(host, platformOS, platformArch),
+			})
+		},
+		Save: func(ctx context.Context, result *control.EnrollResult) error {
+			return store.SaveEnrollment(ctx, state.Enrollment{
+				InstanceID:    result.InstanceID,
+				InstanceToken: result.InstanceToken,
+				ExpiresAt:     result.TokenExpiresAt,
+				ControlURL:    loaded.ControlURL,
+				InstanceKind:  instanceKind,
+				EnrolledAt:    time.Now().UTC(),
+			})
+		},
+		Out: stdout,
+	}
+
+	return flow.Run(ctx)
+}
+
+func platform() (string, string, error) {
+	switch runtime.GOOS {
+	case "windows", "linux", "darwin":
+	default:
+		return "", "", fmt.Errorf("unsupported operating system %q", runtime.GOOS)
+	}
+	switch runtime.GOARCH {
+	case "amd64", "arm64":
+	default:
+		return "", "", fmt.Errorf("unsupported architecture %q", runtime.GOARCH)
+	}
+	return runtime.GOOS, runtime.GOARCH, nil
+}
+
+func machineFingerprint(host, platformOS, platformArch string) string {
+	digest := sha256.Sum256([]byte(host + "|" + platformOS + "|" + platformArch))
+	return "fp:" + hex.EncodeToString(digest[:])
+}
+
+func printUsage(writer io.Writer) {
+	fmt.Fprint(writer, `symmetryd `+version+`
+
+Usage:
+  symmetryd enroll [--automation] [--hostname NAME] [--control URL] [--state PATH]
+  symmetryd status [--state PATH]
+  symmetryd version
+`)
+}

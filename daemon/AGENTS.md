@@ -1,28 +1,27 @@
 # Go execution daemon
 
-Follow the root contract and `docs/design/harness.md`.
+Follow the root contract, [design decisions](../docs/design/README.md),
+[daemon harness and automation](../docs/design/daemon-harness-and-automation.md), and
+[quality gates](../docs/design/quality.md).
 
-- Keep native adapters in `internal/harness`; existing execution/platform/state
-  packages retain process supervision, OS behavior, and the local journal.
-- Propagate context cancellation through blocking IO. Every goroutine has an
-  owner and exit path. Drain/close process pipes, wait for the child, and bound
-  shutdown; never leave an unowned process or goroutine.
-- Journal launch intent before launch. Persist external session identity before
-  exposing successful attachment. Propagate write/fsync/rename failures.
-- Keep lease renewal independent of model output, provider calls, filesystem
-  cleanup, and backpressure. Preserve Linux/Windows process-tree behavior.
-- Use concrete types and small consumer-side interfaces. No custom DI container,
-  generic event bus, shell-string command construction, or automatic
-  interpretation of unknown native events as successful completion.
-- Decode external data at the boundary. Protocol identity and control fields
-  fail closed; optional diagnostic fields may be ignored explicitly.
-- A native session, worktree, and model are different identities. No cross-host
-  session transfer or permission escalation inferred from an opaque session ID.
+- `symmetryd` supervises local coding-agent CLIs, syncs team harness bundles, and streams scrubbed
+  events. It is never an LLM agent runtime. v2 retires exact executable SHA-256 promotion gates:
+  probes report an honest Capability Matrix and `--help`/semver is discovery, not proof.
+- `internal/state` is a single-writer SQLite WAL store at
+  `$XDG_STATE_HOME/symmetry/v2/state.db` (or the configured path). Journal launch intent before
+  launch; persist enrollment, outbox effects, stop receipts, and cursors before acknowledging.
+  Do not reintroduce temp-file JSON journals or rename-based locking.
+- Enrollment is Entra Device Code Flow redeeming only a delegated v2 API access token with the
+  exact client-ID audience, `azp`, and `Instance.Enroll` scope. Store the durable `instance_token`;
+  never authenticate restart recovery with an in-memory `run_token`.
+- Propagate context cancellation through blocking IO. Every goroutine has an owner and exit path.
+  Drain/close pipes, wait for the child, and bound shutdown; never leave an unowned process.
+- Process-tree termination uses Windows Job Objects and Unix process groups (`internal/proc`).
+  Preserve `WaitStopped` proof before releasing a physical worktree claim.
+- `internal/contracts` embeds the canonical `contracts/v2` schemas copied by
+  `pnpm contracts:generate`. Keep the copies byte-identical and scan raw JSON before decoding.
+- Decode external data at the boundary. Unknown control fields fail closed. A native session,
+  worktree, and model are different identities.
 
-From daemon/: `gofmt` on changed files; `go vet ./...`; `go test ./...`;
-`go test -race ./...` for concurrency/execution changes on supported runners.
-Actual native Windows behavior requires Windows tests, not only cross-compilation.
-
-Daemon-side recipes: `docs/runbooks/daemon-process-stop.md` (process-stop and
-terminal-cleanup contract) and `docs/runbooks/daemon-opencode-peer-ownership.md`
-(loopback peer ownership).
+From `daemon/`: `gofmt` on changed files, `go vet ./...`, `go test ./...`, and
+`go test -race ./...` for concurrency or execution changes.

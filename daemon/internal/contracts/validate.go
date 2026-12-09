@@ -1,0 +1,112 @@
+package contracts
+
+import (
+	"bytes"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"path"
+	"sort"
+	"strings"
+
+	"github.com/santhosh-tekuri/jsonschema/v5"
+)
+
+//go:embed schemas/*.schema.json
+var schemaFiles embed.FS
+
+const schemaBaseURL = "https://symmetry.dev/contracts/v2/"
+
+// Validator compiles every embedded Draft 7 contract once.
+type Validator struct {
+	schemas map[string]*jsonschema.Schema
+}
+
+// NewValidator compiles the embedded v2 schemas.
+func NewValidator() (*Validator, error) {
+	compiler := jsonschema.NewCompiler()
+
+	names, err := fs.Glob(schemaFiles, "schemas/*.schema.json")
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		data, err := schemaFiles.ReadFile(name)
+		if err != nil {
+			return nil, err
+		}
+		url := schemaBaseURL + path.Base(name)
+		if err := compiler.AddResource(url, bytes.NewReader(data)); err != nil {
+			return nil, err
+		}
+	}
+
+	validator := &Validator{schemas: make(map[string]*jsonschema.Schema)}
+	for _, name := range names {
+		url := schemaBaseURL + path.Base(name)
+		schema, err := compiler.Compile(url)
+		if err != nil {
+			return nil, fmt.Errorf("compile %s: %w", name, err)
+		}
+		validator.schemas[schemaName(name)] = schema
+	}
+	return validator, nil
+}
+
+func schemaName(file string) string {
+	return strings.TrimSuffix(path.Base(file), ".schema.json")
+}
+
+// Validate checks an already raw-scanned value against a named schema.
+func (v *Validator) Validate(schemaName string, value any) error {
+	schema, ok := v.schemas[schemaName]
+	if !ok {
+		return fmt.Errorf("unknown contract %q", schemaName)
+	}
+	if err := schema.Validate(value); err != nil {
+		return fmt.Errorf("schema_invalid: %w", err)
+	}
+	return nil
+}
+
+// Count reports the number of compiled contracts.
+func (v *Validator) Count() int {
+	return len(v.schemas)
+}
+
+// EmbeddedSchema returns one embedded schema document.
+func EmbeddedSchema(name string) ([]byte, error) {
+	return schemaFiles.ReadFile("schemas/" + name + ".schema.json")
+}
+
+// EmbeddedSchemaNames lists every embedded schema name.
+func EmbeddedSchemaNames() ([]string, error) {
+	names, err := fs.Glob(schemaFiles, "schemas/*.schema.json")
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(names)
+	var result []string
+	for _, name := range names {
+		result = append(result, schemaName(name))
+	}
+	return result, nil
+}
+
+// SchemaDialect returns the declared JSON Schema dialect.
+func SchemaDialect(name string) (string, error) {
+	raw, err := EmbeddedSchema(name)
+	if err != nil {
+		return "", err
+	}
+	var document struct {
+		Schema string `json:"$schema"`
+	}
+	if err := json.Unmarshal(raw, &document); err != nil {
+		return "", err
+	}
+	return document.Schema, nil
+}

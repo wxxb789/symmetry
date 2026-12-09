@@ -1,0 +1,13 @@
+{
+  "schema_version": "symmetry.v2.relay_envelope",
+  "relay_id": "0193ad40-1234-7abc-8def-0123456789ab",
+  "workroom_id": "0193ad10-1234-7abc-8def-0123456789ab",
+  "candidate_oid": "abc",
+  "destination": "github",
+  "file_count": 12,
+  "expires_at": "2026-12-09T15:00:00Z",
+  "consent": {
+    "approved_by": "0193ac20-1234-7abc-8def-0123456789ab",
+    "approved_at": "2026-12-09T14:06:02Z"
+  }
+}

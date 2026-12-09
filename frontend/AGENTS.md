@@ -1,29 +1,21 @@
-# TypeScript frontend (target directory)
+# TypeScript frontend
 
-This directory initially contains instructions only. Build the application here
-under goal 0007, following `docs/design/frontend.md` and `protocol.md`.
+Follow the root contract, [design decisions](../docs/design/README.md),
+[frontend Solid 2.0 UI/DX](../docs/design/frontend-solid2-ui-dx.md), and
+[quality gates](../docs/design/quality.md).
 
-- React + Vite + pnpm; TanStack Router owns URL state; TanStack Query owns server
-  cache; Effect owns IO decoding/errors/resource lifetime; React owns local UI.
-- Use strict TypeScript, noUncheckedIndexedAccess, exactOptionalPropertyTypes,
-  and discriminated unions. No `any`, double casts, or suppressions to bypass
-  domain mismatches. External JSON starts as unknown and is decoded.
-- Keep Effect execution at application/service boundaries, not scattered inside
-  components. Pass cancellation through. One retry owner per operation.
-- Never duplicate server permissions or transition policy in the UI. Display
-  server allowed_actions and reject stale state after server conflicts.
-- Reuse accessible primitives and design tokens. Preserve keyboard focus,
-  drafts, selection, and scroll during refresh. Do not render raw agent HTML.
-- jsdom owns decoding, state and DOM contracts; Playwright owns layout, scroll
-  retention, focus return and real-network flows. A jsdom assertion that only
-  simulates an interaction (scroll position, layout, focus) may not be the
-  authoritative test for it: the authoritative one lives in one of the
-  render-gate specs under `browser/tests/`.
-- Commands stay pending until authoritative acknowledgement. Optimistic state
-  is appropriate for reversible view interactions, not execution or approval.
-- Use the exact installed Effect major and its matching APIs. Do not mix v3
-  examples with v4 RC documentation.
+Goal 0011 replaces the v1 React/Effect application with a minimal Vite + TypeScript shell that
+implements the v2 Entra PKCE login flow. Goal 0015 lands the Solid 2.0 foundation; until then this
+directory must stay buildable and must not reintroduce React, TanStack Query, Effect, or the
+deleted `/api/v1` client.
 
-Target commands are defined in frontend.md and do not exist until the
-application lands.
-Until migration, browser/ remains the actual Playwright suite and CI contract.
+- Current shell: fetch `/api/v2/auth/config`, start a server-bound login transaction with a PKCE
+  `S256` challenge, keep `code_verifier`/`state` in `sessionStorage` for the redirect only, redeem
+  the code at the Entra token endpoint, and post `{state, id_token}` to
+  `/portal/api/auth/session`. Never store the session token in Web Storage; the server owns the
+  `HttpOnly` cookie.
+- Treat external JSON as `unknown` and decode at the boundary. Never `innerHTML` untrusted content.
+- Target stack for Goal 0015: `solid-js@2.0.5`, `@solidjs/web`, `@solidjs/router`, Vite 8,
+  `@ui-sdk/core` + `@ui-sdk/solid` behind `src/primitives/`, worker Shiki, and strict sanitization.
+- Commands: `pnpm --filter @symmetry/frontend typecheck` and
+  `pnpm --filter @symmetry/frontend build` (Vite output goes to `control/priv/static/portal`).

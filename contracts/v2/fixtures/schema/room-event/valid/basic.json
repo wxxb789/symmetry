@@ -1,0 +1,18 @@
+{
+  "schema_version": "symmetry.v2.room_event",
+  "workroom_id": "0193ad10-1234-7abc-8def-0123456789ab",
+  "seq": 180,
+  "id": "0193ad11-1234-7abc-8def-0123456789ab",
+  "kind": "message",
+  "client_msg_id": "0193ad0f-1234-7abc-8def-0123456789ab",
+  "author_kind": "agent",
+  "author_agent_profile": "codex",
+  "source_run_id": "0193ad09-1234-7abc-8def-0123456789ab",
+  "source_turn_id": "turn_42",
+  "archive_turn_id": "0193ad0e-1234-7abc-8def-0123456789ab",
+  "archive_session_id": "0193ad05-1234-7abc-8def-0123456789ab",
+  "archive_incarnation_seq": 1,
+  "archive_turn_seq": 14,
+  "payload": {"body": "Added group-overage fail-closed check."},
+  "occurred_at": "2026-12-09T14:06:02Z"
+}

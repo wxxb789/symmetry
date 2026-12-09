@@ -1,0 +1,345 @@
+// Package state owns the daemon's single-writer SQLite WAL store.
+package state
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// ErrReceiptConflict reports a differing body for an already stored transition.
+var ErrReceiptConflict = errors.New("recovery receipt body conflicts with the stored body")
+
+// Enrollment is the durable instance identity used after daemon restarts.
+type Enrollment struct {
+	InstanceID    string
+	InstanceToken string
+	ExpiresAt     time.Time
+	ControlURL    string
+	InstanceKind  string
+	EnrolledAt    time.Time
+}
+
+// OutboxItem is one durable pending external effect.
+type OutboxItem struct {
+	ID        string
+	Kind      string
+	Payload   []byte
+	CreatedAt time.Time
+	Attempts  int
+}
+
+// Store serializes all writes through one connection and allows WAL readers.
+type Store struct {
+	path    string
+	writeDB *sql.DB
+	readDB  *sql.DB
+	writeMu sync.Mutex
+	closed  sync.Once
+}
+
+// Open creates or opens the state database and applies its schema.
+func Open(path string) (*Store, error) {
+	if path == "" {
+		return nil, errors.New("state path is required")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("create state directory: %w", err)
+	}
+
+	dsn := "file:" + filepath.ToSlash(path) +
+		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(ON)"
+
+	writeDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	writeDB.SetMaxOpenConns(1)
+
+	readDB, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		_ = writeDB.Close()
+		return nil, err
+	}
+	readDB.SetMaxOpenConns(4)
+
+	store := &Store{path: path, writeDB: writeDB, readDB: readDB}
+	if err := store.applySchema(context.Background()); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+// Path returns the database file path.
+func (s *Store) Path() string { return s.path }
+
+func (s *Store) applySchema(ctx context.Context) error {
+	const schema = `
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS enrollment (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  instance_id TEXT NOT NULL,
+  instance_token TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  control_url TEXT NOT NULL,
+  instance_kind TEXT NOT NULL,
+  enrolled_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS outbox (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  payload BLOB NOT NULL,
+  created_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  acked_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS recovery_receipts (
+  run_id TEXT NOT NULL,
+  transition_id TEXT NOT NULL,
+  body BLOB NOT NULL,
+  accepted_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, transition_id)
+);
+
+CREATE TABLE IF NOT EXISTS cursors (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+INSERT INTO meta (key, value) VALUES ('schema_version', '1')
+ON CONFLICT (key) DO NOTHING;
+`
+	if _, err := s.writeDB.ExecContext(ctx, schema); err != nil {
+		return fmt.Errorf("apply schema: %w", err)
+	}
+	return nil
+}
+
+// Close checkpoints the WAL and closes both pools.
+func (s *Store) Close() error {
+	var errs []error
+	s.closed.Do(func() {
+		if _, err := s.writeDB.Exec("PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+			errs = append(errs, err)
+		}
+		if err := s.writeDB.Close(); err != nil {
+			errs = append(errs, err)
+		}
+		if err := s.readDB.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	})
+	return errors.Join(errs...)
+}
+
+// SaveEnrollment replaces the single durable enrollment row.
+func (s *Store) SaveEnrollment(ctx context.Context, enrollment Enrollment) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writeDB.ExecContext(ctx, `
+INSERT INTO enrollment (id, instance_id, instance_token, expires_at, control_url, instance_kind, enrolled_at)
+VALUES (1, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (id) DO UPDATE SET
+  instance_id = excluded.instance_id,
+  instance_token = excluded.instance_token,
+  expires_at = excluded.expires_at,
+  control_url = excluded.control_url,
+  instance_kind = excluded.instance_kind,
+  enrolled_at = excluded.enrolled_at
+`,
+		enrollment.InstanceID,
+		enrollment.InstanceToken,
+		formatTime(enrollment.ExpiresAt),
+		enrollment.ControlURL,
+		enrollment.InstanceKind,
+		formatTime(enrollment.EnrolledAt),
+	)
+	if err != nil {
+		return fmt.Errorf("save enrollment: %w", err)
+	}
+	return nil
+}
+
+// Enrollment returns the durable enrollment, if any.
+func (s *Store) Enrollment(ctx context.Context) (*Enrollment, error) {
+	row := s.readDB.QueryRowContext(ctx, `
+SELECT instance_id, instance_token, expires_at, control_url, instance_kind, enrolled_at
+FROM enrollment WHERE id = 1`)
+
+	var enrollment Enrollment
+	var expiresAt, enrolledAt string
+	if err := row.Scan(&enrollment.InstanceID, &enrollment.InstanceToken, &expiresAt, &enrollment.ControlURL, &enrollment.InstanceKind, &enrolledAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var err error
+	if enrollment.ExpiresAt, err = parseTime(expiresAt); err != nil {
+		return nil, err
+	}
+	if enrollment.EnrolledAt, err = parseTime(enrolledAt); err != nil {
+		return nil, err
+	}
+	return &enrollment, nil
+}
+
+// EnqueueOutbox inserts an external effect exactly once by id.
+func (s *Store) EnqueueOutbox(ctx context.Context, id, kind string, payload []byte) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writeDB.ExecContext(ctx, `
+INSERT INTO outbox (id, kind, payload, created_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (id) DO NOTHING`, id, kind, payload, formatTime(time.Now().UTC()))
+	if err != nil {
+		return fmt.Errorf("enqueue outbox %s: %w", id, err)
+	}
+	return nil
+}
+
+// PendingOutbox lists unacknowledged effects in creation order.
+func (s *Store) PendingOutbox(ctx context.Context, limit int) ([]OutboxItem, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.readDB.QueryContext(ctx, `
+SELECT id, kind, payload, created_at, attempts
+FROM outbox WHERE acked_at IS NULL ORDER BY created_at, id LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []OutboxItem
+	for rows.Next() {
+		var item OutboxItem
+		var createdAt string
+		if err := rows.Scan(&item.ID, &item.Kind, &item.Payload, &createdAt, &item.Attempts); err != nil {
+			return nil, err
+		}
+		if item.CreatedAt, err = parseTime(createdAt); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+// AckOutbox marks an effect acknowledged; repeated acks are harmless.
+func (s *Store) AckOutbox(ctx context.Context, id string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writeDB.ExecContext(ctx, `UPDATE outbox SET acked_at = ? WHERE id = ? AND acked_at IS NULL`, formatTime(time.Now().UTC()), id)
+	return err
+}
+
+// RecordDeliveryAttempt increments the attempt counter for an effect.
+func (s *Store) RecordDeliveryAttempt(ctx context.Context, id string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writeDB.ExecContext(ctx, `UPDATE outbox SET attempts = attempts + 1 WHERE id = ?`, id)
+	return err
+}
+
+// StoreRecoveryReceipt persists a terminal replay body exactly once.
+func (s *Store) StoreRecoveryReceipt(ctx context.Context, runID, transitionID string, body []byte) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existing []byte
+	err = tx.QueryRowContext(ctx, `SELECT body FROM recovery_receipts WHERE run_id = ? AND transition_id = ?`, runID, transitionID).Scan(&existing)
+	switch {
+	case err == nil:
+		if !bytes.Equal(existing, body) {
+			return ErrReceiptConflict
+		}
+		return nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO recovery_receipts (run_id, transition_id, body, accepted_at) VALUES (?, ?, ?, ?)`,
+		runID, transitionID, body, formatTime(time.Now().UTC())); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RecoveryReceipt loads one stored terminal replay body.
+func (s *Store) RecoveryReceipt(ctx context.Context, runID, transitionID string) ([]byte, error) {
+	var body []byte
+	err := s.readDB.QueryRowContext(ctx, `SELECT body FROM recovery_receipts WHERE run_id = ? AND transition_id = ?`, runID, transitionID).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return body, err
+}
+
+// SetCursor persists a named collector offset.
+func (s *Store) SetCursor(ctx context.Context, name, value string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writeDB.ExecContext(ctx, `
+INSERT INTO cursors (name, value, updated_at) VALUES (?, ?, ?)
+ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		name, value, formatTime(time.Now().UTC()))
+	return err
+}
+
+// Cursor loads a named collector offset.
+func (s *Store) Cursor(ctx context.Context, name string) (string, bool, error) {
+	var value string
+	err := s.readDB.QueryRowContext(ctx, `SELECT value FROM cursors WHERE name = ?`, name).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return value, err == nil, err
+}
+
+// JournalMode reports the active SQLite journal mode.
+func (s *Store) JournalMode(ctx context.Context) (string, error) {
+	var mode string
+	err := s.writeDB.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode)
+	return mode, err
+}
+
+func formatTime(value time.Time) string {
+	return value.UTC().Format(time.RFC3339Nano)
+}
+
+func parseTime(value string) (time.Time, error) {
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse state timestamp %q: %w", value, err)
+	}
+	return parsed, nil
+}

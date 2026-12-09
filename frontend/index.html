@@ -3,12 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="csrf-token" content="__SYMMETRY_CSRF__" />
-    <meta name="color-scheme" content="light" />
-    <title>Symmetry workspace</title>
+    <title>Symmetry</title>
+    <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <main id="app">
+      <h1>Symmetry v2</h1>
+      <p id="status">Loading authentication configuration…</p>
+      <button id="sign-in" type="button" disabled>Sign in with Microsoft</button>
+      <section id="session" hidden>
+        <h2>Signed in</h2>
+        <dl>
+          <dt>Email</dt>
+          <dd id="session-email"></dd>
+          <dt>Expires</dt>
+          <dd id="session-expires"></dd>
+        </dl>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

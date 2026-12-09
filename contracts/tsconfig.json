@@ -10,8 +10,10 @@
     "verbatimModuleSyntax": true,
     "erasableSyntaxOnly": true,
     "allowImportingTsExtensions": true,
+    "esModuleInterop": true,
     "noEmit": true,
-    "types": []
+    "types": [],
+    "skipLibCheck": true
   },
-  "include": ["ts/**/*.ts", "generated/ts/**/*.ts", "generated/effect/**/*.ts"]
+  "include": ["ts/**/*.ts"]
 }

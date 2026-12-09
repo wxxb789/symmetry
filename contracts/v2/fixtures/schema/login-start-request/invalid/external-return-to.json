@@ -1,0 +1,6 @@
+{
+  "schema_version": "symmetry.v2.login_start_request",
+  "code_challenge": "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ",
+  "code_challenge_method": "S256",
+  "return_to": "//evil.example/steal"
+}

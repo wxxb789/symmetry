@@ -1,5 +1,6 @@
 packages:
   - "contracts"
   - "frontend"
-  - "browser"
 registry: https://registry.npmjs.org/
+onlyBuiltDependencies:
+  - esbuild

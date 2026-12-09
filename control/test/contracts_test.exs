@@ -1,0 +1,79 @@
+defmodule SymmetryControl.ContractsTest do
+  use SymmetryControl.DataCase, async: false
+
+  alias SymmetryControl.Contracts
+  alias SymmetryControl.Contracts.RawJson
+  alias SymmetryControl.Settings
+
+  test "raw scanner accepts bounded valid documents" do
+    assert :ok = RawJson.scan(~s({"a":1,"b":[true,null,"x"],"c":{"d":-2}}))
+    assert :ok = RawJson.scan(~s({"max":9007199254740991,"min":-9007199254740991}))
+    assert :ok = RawJson.scan(~s({"escaped":"\\u00e9","emoji":"\\ud83d\\ude00"}))
+  end
+
+  test "raw scanner rejects duplicate members at any depth" do
+    assert {:error, {:duplicate_key, _}} = RawJson.scan(~s({"a":1,"a":2}))
+    assert {:error, {:duplicate_key, _}} = RawJson.scan(~s({"outer":{"b":1,"b":2}}))
+  end
+
+  test "raw scanner rejects invalid UTF-8 bytes" do
+    assert {:error, {:invalid_utf8, _}} = RawJson.scan(~s({"a":") <> <<0xFF>> <> ~s("}))
+    assert {:error, {:invalid_utf8, _}} = RawJson.scan(~s({"a":"\\ud800"}))
+  end
+
+  test "raw scanner rejects unsafe bare integers" do
+    assert {:error, {:unsafe_integer, _}} = RawJson.scan(~s({"n":9007199254740992}))
+    assert {:error, {:unsafe_integer, _}} = RawJson.scan(~s({"n":-9007199254740992}))
+  end
+
+  test "raw scanner rejects malformed and trailing documents" do
+    assert {:error, {:invalid_json, _}} = RawJson.scan(~s({"a":}))
+    assert {:error, {:invalid_json, _}} = RawJson.scan(~s({"a":"unterminated}))
+    assert {:error, {:trailing_data, _}} = RawJson.scan(~s({"a":1}garbage))
+    assert {:error, {:trailing_data, _}} = RawJson.scan(~s({"a":1}{"b":2}))
+  end
+
+  test "shared fixture corpus agrees across the Elixir boundary" do
+    assert :ok = Contracts.verify_corpus(Settings.contracts_dir())
+  end
+
+  test "every v2 schema declares JSON Schema Draft 7" do
+    directory = Path.join(Settings.contracts_dir(), "v2")
+
+    schemas =
+      directory
+      |> Path.join("*.schema.json")
+      |> Path.wildcard()
+
+    assert length(schemas) >= 14
+
+    for file <- schemas do
+      assert %{"$schema" => "http://json-schema.org/draft-07/schema#"} = file |> File.read!() |> Jason.decode!()
+    end
+  end
+
+  test "decode applies the raw scan before schema validation" do
+    valid =
+      File.read!(Path.join([Settings.contracts_dir(), "v2", "fixtures", "schema", "room-event", "valid", "basic.json"]))
+
+    assert {:ok, %{"schema_version" => "symmetry.v2.room_event"}} = Contracts.decode(:room_event, valid)
+
+    assert {:error, :duplicate_key, _} =
+             Contracts.decode(:room_event, ~s({"schema_version":"symmetry.v2.room_event","seq":1,"seq":2}))
+
+    invalid =
+      File.read!(
+        Path.join([
+          Settings.contracts_dir(),
+          "v2",
+          "fixtures",
+          "schema",
+          "room-event",
+          "invalid",
+          "version-mismatch.json"
+        ])
+      )
+
+    assert {:error, :schema_invalid, _} = Contracts.decode(:room_event, invalid)
+  end
+end

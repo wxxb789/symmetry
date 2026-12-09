@@ -5,16 +5,14 @@
   "packageManager": "pnpm@12.17.0",
   "scripts": {
     "contracts:generate": "node contracts/scripts/generate.mjs",
-    "contracts:check": "pnpm contracts:typecheck && pnpm contracts:test && node contracts/scripts/check.mjs && node contracts/scripts/check-effect.mjs",
-    "contracts:typecheck": "tsc --project contracts/tsconfig.json",
-    "contracts:test": "node --test contracts/scripts/*.test.mjs"
+    "contracts:check": "node contracts/scripts/generate.mjs --check && node node_modules/typescript/bin/tsc --project contracts/tsconfig.json && node --test contracts/scripts/contracts.test.mjs && node contracts/scripts/check.mjs",
+    "contracts:typecheck": "node node_modules/typescript/bin/tsc --project contracts/tsconfig.json",
+    "contracts:test": "node --test contracts/scripts/contracts.test.mjs"
   },
   "devDependencies": {
     "ajv": "8.20.0",
-    "ajv-formats": "3.0.1",
     "jscpd": "4.3.0",
-    "json-schema-to-typescript": "16.0.0",
-    "quicktype-core": "26.0.0",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "valibot": "1.5.0"
   }
 }
