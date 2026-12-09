@@ -18,7 +18,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
   @spec request(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def request(workroom_id, run_id, credential, attrs) do
-    turn_id = fetch(attrs, :turn_id, nil)
+    turn_id = Support.attr(attrs, :turn_id)
 
     if not is_binary(turn_id) or byte_size(turn_id) not in 1..256 do
       {:error, :invalid_turn_id}
@@ -57,7 +57,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
                   run_id: Ecto.UUID.dump!(run.id),
                   turn_id: turn_id,
                   status: "pending",
-                  payload: fetch(attrs, :payload, %{})
+                  payload: Support.attr(attrs, :payload, %{})
                 }
               ])
 
@@ -98,14 +98,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
           task = if room.task_id, do: Support.lock_task!(room.task_id)
           room = Support.lock_room!(room.id)
           Support.authorize_room_member!(room, credential)
-
-          case task do
-            nil ->
-              :ok
-
-            %{driver_user_id: driver_user_id} ->
-              if driver_user_id != credential.user_id, do: Repo.rollback(:driver_required)
-          end
+          Support.authorize_driver!(task, credential)
 
           approval = lock_pending!(room.id, approval_id)
 
@@ -206,9 +199,5 @@ defmodule SymmetryControl.Workrooms.Approvals do
       _resolved ->
         Repo.rollback(:approval_already_resolved)
     end
-  end
-
-  defp fetch(map, key, default) when is_map(map) do
-    Map.get(map, key, Map.get(map, Atom.to_string(key), default))
   end
 end

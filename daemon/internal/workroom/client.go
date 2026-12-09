@@ -154,7 +154,7 @@ func (c *Client) handleFrame(ctx context.Context, joinRef string, payload []byte
 
 	switch event {
 	case "phx_reply":
-		return c.handleReply(joinRef, frame[1], body)
+		return c.handleReply(ctx, joinRef, frame[1], body)
 	case "phx_error", "phx_close":
 		return fmt.Errorf("workroom channel %s", event)
 	case "room:event":
@@ -174,7 +174,7 @@ func (c *Client) handleFrame(ctx context.Context, joinRef string, payload []byte
 	}
 }
 
-func (c *Client) handleReply(joinRef string, refRaw json.RawMessage, body json.RawMessage) error {
+func (c *Client) handleReply(ctx context.Context, joinRef string, refRaw json.RawMessage, body json.RawMessage) error {
 	var ref string
 	if err := json.Unmarshal(refRaw, &ref); err != nil {
 		return nil
@@ -201,7 +201,7 @@ func (c *Client) handleReply(joinRef string, refRaw json.RawMessage, body json.R
 	if c.Relay == nil {
 		return nil
 	}
-	return c.Relay.ApplyJoin(context.Background(), reply.Response)
+	return c.Relay.ApplyJoin(ctx, reply.Response)
 }
 
 func (c *Client) heartbeat(stop <-chan struct{}, socket Socket) {

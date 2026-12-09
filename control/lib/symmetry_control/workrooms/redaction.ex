@@ -26,14 +26,7 @@ defmodule SymmetryControl.Workrooms.Redaction do
           room = Support.lock_room!(room.id)
 
           Support.authorize_room_member!(room, credential)
-
-          case task do
-            nil ->
-              :ok
-
-            %{driver_user_id: driver_user_id} ->
-              if driver_user_id != credential.user_id, do: Repo.rollback(:driver_required)
-          end
+          Support.authorize_driver!(task, credential)
 
           event = EventLog.redact!(room, seq, credential.user_id, reason)
           %{event: event, redaction_version: event["payload"]["redaction_version"]}

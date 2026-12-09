@@ -19,8 +19,8 @@ defmodule SymmetryControl.Workrooms.Steering do
 
   @spec start_turn(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def start_turn(run_id, credential, attrs) do
-    turn_id = fetch(attrs, :turn_id, nil)
-    mode = fetch(attrs, :steer_mode, "unsupported")
+    turn_id = Support.attr(attrs, :turn_id)
+    mode = Support.attr(attrs, :steer_mode, "unsupported")
 
     cond do
       not is_binary(turn_id) or byte_size(turn_id) not in 1..256 ->
@@ -40,7 +40,7 @@ defmodule SymmetryControl.Workrooms.Steering do
           Support.authorize_fence!(run, request, lease, attrs)
 
           if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
-          authorize_epoch!(lease, fetch(attrs, :runtime_epoch, nil))
+          authorize_epoch!(lease, Support.attr(attrs, :runtime_epoch))
           authorize_live_lease!(lease)
 
           cond do
@@ -71,7 +71,7 @@ defmodule SymmetryControl.Workrooms.Steering do
 
   @spec ack_applied(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def ack_applied(run_id, command_id, credential, attrs) do
-    turn_id = fetch(attrs, :turn_id, nil)
+    turn_id = Support.attr(attrs, :turn_id)
 
     if not is_binary(turn_id) or byte_size(turn_id) not in 1..256 do
       {:error, :invalid_turn_id}
@@ -111,7 +111,7 @@ defmodule SymmetryControl.Workrooms.Steering do
 
           {advanced, seq} =
             if run.active_turn_id == turn_id and run.state in @active_states do
-              seq_m = fetch(attrs, :covered_room_seq, command.covered_room_seq)
+              seq_m = Support.attr(attrs, :covered_room_seq, command.covered_room_seq)
               contiguous!(run, seq_m)
               Support.update_run!(run.id, observed_room_seq: seq_m)
               {true, seq_m}
@@ -134,7 +134,7 @@ defmodule SymmetryControl.Workrooms.Steering do
   @spec resolve_unapplied(String.t(), String.t(), Credential.t(), map()) ::
           {:ok, map()} | {:error, term()}
   def resolve_unapplied(run_id, command_id, credential, attrs) do
-    status = fetch(attrs, :status, nil)
+    status = Support.attr(attrs, :status)
 
     if status in ["not_applied_proven", "receipt_unknown"] do
       Repo.transaction(fn ->
@@ -272,9 +272,5 @@ defmodule SymmetryControl.Workrooms.Steering do
 
   defp authorize_live_lease!(lease) do
     if DateTime.after?(Support.now(), lease.expires_at), do: Repo.rollback(:lease_expired), else: :ok
-  end
-
-  defp fetch(map, key, default) when is_map(map) do
-    Map.get(map, key, Map.get(map, Atom.to_string(key), default))
   end
 end

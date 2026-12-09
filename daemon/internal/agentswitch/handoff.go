@@ -137,8 +137,9 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 		result.PostStopGit = snapshot
 	}
 
-	stagingDir := filepath.Join(stagingRoot(deps, req), req.SwitchID)
-	if !within(stagingRoot(deps, req), stagingDir) {
+	root := stagingRoot(deps, req)
+	stagingDir := filepath.Join(root, req.SwitchID)
+	if !within(root, stagingDir) {
 		return rollback(ctx, deps, req, result, errors.New("switch staging path escapes its root"))
 	}
 	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
@@ -295,6 +296,9 @@ func validStopProof(proof StopProof) bool {
 func stagingRoot(deps Deps, req Request) string {
 	if deps.StagingRoot != "" {
 		return deps.StagingRoot
+	}
+	if req.StagingRoot != "" {
+		return req.StagingRoot
 	}
 	return filepath.Dir(req.WorktreePath)
 }

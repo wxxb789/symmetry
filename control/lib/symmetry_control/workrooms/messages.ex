@@ -24,7 +24,7 @@ defmodule SymmetryControl.Workrooms.Messages do
   @spec create(String.t(), map()) :: {:ok, map()} | {:error, term()}
   def create(project_id, attrs \\ %{}) do
     project = Support.uuid!(project_id)
-    max_hops = attrs |> fetch(:max_agent_hops, 3) |> normalize_hops()
+    max_hops = attrs |> Support.attr(:max_agent_hops, 3) |> normalize_hops()
 
     room =
       "workrooms"
@@ -32,10 +32,10 @@ defmodule SymmetryControl.Workrooms.Messages do
         [
           %{
             project_id: Ecto.UUID.dump!(project),
-            task_id: Support.dump_uuid(fetch(attrs, :task_id, nil)),
+            task_id: Support.dump_uuid(Support.attr(attrs, :task_id)),
             max_agent_hops: max_hops,
             agent_hops_remaining: max_hops,
-            default_agent_profile: fetch(attrs, :default_agent_profile, nil)
+            default_agent_profile: Support.attr(attrs, :default_agent_profile)
           }
         ],
         returning: [:id]
@@ -51,8 +51,8 @@ defmodule SymmetryControl.Workrooms.Messages do
   @spec promote(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def promote(workroom_id, credential, attrs \\ %{}) do
     Support.authorize_human!(credential)
-    title = fetch(attrs, :title, "Promoted workroom")
-    contract = fetch(attrs, :contract, "")
+    title = Support.attr(attrs, :title, "Promoted workroom")
+    contract = Support.attr(attrs, :contract, "")
 
     result =
       Repo.transaction(fn ->
@@ -133,7 +133,7 @@ defmodule SymmetryControl.Workrooms.Messages do
   @spec open_thread(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def open_thread(workroom_id, credential, attrs) do
     Support.authorize_human!(credential)
-    root_seq = fetch(attrs, :root_event_seq, nil)
+    root_seq = Support.attr(attrs, :root_event_seq)
 
     if not is_integer(root_seq) or root_seq < 1 do
       {:error, :invalid_thread}
@@ -154,7 +154,7 @@ defmodule SymmetryControl.Workrooms.Messages do
               id: Ecto.UUID.dump!(id),
               workroom_id: Ecto.UUID.dump!(room.id),
               root_event_seq: root_seq,
-              title: fetch(attrs, :title, nil)
+              title: Support.attr(attrs, :title)
             }
           ],
           on_conflict: :nothing
@@ -178,8 +178,8 @@ defmodule SymmetryControl.Workrooms.Messages do
 
   @spec post_message(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def post_message(workroom_id, credential, attrs) do
-    with {:ok, body} <- validate_body(fetch(attrs, :body, nil)),
-         {:ok, client_msg_id} <- validate_client_msg_id(fetch(attrs, :client_msg_id, nil)) do
+    with {:ok, body} <- validate_body(Support.attr(attrs, :body)),
+         {:ok, client_msg_id} <- validate_client_msg_id(Support.attr(attrs, :client_msg_id)) do
       human? = credential.kind == :user_session
       author_kind = if human?, do: "user", else: "system"
       author_user_id = credential.user_id
@@ -188,7 +188,7 @@ defmodule SymmetryControl.Workrooms.Messages do
         Repo.transaction(fn ->
           room = Support.lock_room!(workroom_id)
           Support.authorize_room_member!(room, credential)
-          thread_id = validate_thread!(room, fetch(attrs, :thread_id, nil))
+          thread_id = validate_thread!(room, Support.attr(attrs, :thread_id))
 
           case existing_message(room.id, author_user_id, client_msg_id) do
             %{seq: seq} = existing ->
@@ -276,8 +276,8 @@ defmodule SymmetryControl.Workrooms.Messages do
 
   @spec publish_reply(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def publish_reply(workroom_id, run_id, credential, attrs) do
-    with {:ok, body} <- validate_body(fetch(attrs, :body, nil)),
-         {:ok, turn_id} <- validate_turn_id(fetch(attrs, :turn_id, nil)) do
+    with {:ok, body} <- validate_body(Support.attr(attrs, :body)),
+         {:ok, turn_id} <- validate_turn_id(Support.attr(attrs, :turn_id)) do
       result =
         Repo.transaction(fn ->
           room = Support.lock_room!(workroom_id)
@@ -292,13 +292,13 @@ defmodule SymmetryControl.Workrooms.Messages do
             Repo.rollback(:workroom_mismatch)
           end
 
-          observed = fetch(attrs, :observed_room_seq, run.observed_room_seq)
+          observed = Support.attr(attrs, :observed_room_seq, run.observed_room_seq)
 
           if observed != room.room_seq do
             Repo.rollback({:stale_room_seq, room.room_seq})
           end
 
-          thread_id = validate_thread!(room, fetch(attrs, :thread_id, nil))
+          thread_id = validate_thread!(room, Support.attr(attrs, :thread_id))
           mentions = Mentions.extract(body)
           event = append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs)
 
@@ -332,8 +332,8 @@ defmodule SymmetryControl.Workrooms.Messages do
 
   @spec hold_stale_reply(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def hold_stale_reply(workroom_id, run_id, credential, attrs) do
-    with {:ok, body} <- validate_body(fetch(attrs, :body, nil)),
-         {:ok, turn_id} <- validate_turn_id(fetch(attrs, :turn_id, nil)) do
+    with {:ok, body} <- validate_body(Support.attr(attrs, :body)),
+         {:ok, turn_id} <- validate_turn_id(Support.attr(attrs, :turn_id)) do
       result =
         Repo.transaction(fn ->
           room = Support.lock_room!(workroom_id)
@@ -409,7 +409,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                 reconcile_attempt: attempt,
                 state: held_state,
                 missed_events: %{},
-                workspace_display: fetch(attrs, :workspace_display, nil)
+                workspace_display: Support.attr(attrs, :workspace_display)
               }
             ])
 
@@ -449,7 +449,7 @@ defmodule SymmetryControl.Workrooms.Messages do
         "body" => body,
         "mentions" => mentions,
         "mode" => request.access_mode,
-        "turn_ref" => fetch(attrs, :turn_ref, nil)
+        "turn_ref" => Support.attr(attrs, :turn_ref)
       }
     })
   end
@@ -473,7 +473,7 @@ defmodule SymmetryControl.Workrooms.Messages do
                 target_agent_profile: target,
                 cause_event_seq: event["seq"],
                 epoch_id: room.epoch_id,
-                reconcile_attempt: fetch(attrs, :reconcile_attempt, 0)
+                reconcile_attempt: Support.attr(attrs, :reconcile_attempt, 0)
               })
 
             {[%{target: target, request_id: request_id} | wakeups], hops - 1, skipped}
@@ -620,8 +620,4 @@ defmodule SymmetryControl.Workrooms.Messages do
 
   defp normalize_hops(value) when is_integer(value) and value in 0..8, do: value
   defp normalize_hops(_value), do: 3
-
-  defp fetch(map, key, default) when is_map(map) do
-    Map.get(map, key, Map.get(map, Atom.to_string(key), default))
-  end
 end

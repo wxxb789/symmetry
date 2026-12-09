@@ -70,8 +70,8 @@ defmodule SymmetryControl.Workrooms.Commands do
 
   @spec acknowledge(String.t(), Credential.t(), map()) :: :ok | {:error, term()}
   def acknowledge(workroom_id, credential, attrs) do
-    run_id = fetch(attrs, :run_id, nil)
-    command_id = fetch(attrs, :command_id, nil)
+    run_id = Support.attr(attrs, :run_id)
+    command_id = Support.attr(attrs, :command_id)
 
     with {:ok, run_uuid} <- Support.cast_uuid(run_id),
          {:ok, command_uuid} <- Support.cast_uuid(command_id) do
@@ -136,8 +136,4 @@ defmodule SymmetryControl.Workrooms.Commands do
 
   defp owns_run?(%Credential{kind: :run_token, id: run_id}, run_id, _run_instance), do: true
   defp owns_run?(_credential, _run_id, _run_instance), do: false
-
-  defp fetch(map, key, default) when is_map(map) do
-    Map.get(map, key, Map.get(map, Atom.to_string(key), default))
-  end
 end

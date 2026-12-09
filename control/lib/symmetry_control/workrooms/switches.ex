@@ -26,9 +26,9 @@ defmodule SymmetryControl.Workrooms.Switches do
   @spec initiate(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def initiate(task_id, credential, attrs) do
     Support.authorize_human!(credential)
-    to_profile = fetch(attrs, :to_agent_profile, nil)
-    from_run_id = fetch(attrs, :from_run_id, nil)
-    expected_revision = fetch(attrs, :expected_driver_revision, nil)
+    to_profile = Support.attr(attrs, :to_agent_profile)
+    from_run_id = Support.attr(attrs, :from_run_id)
+    expected_revision = Support.attr(attrs, :expected_driver_revision)
 
     cond do
       not valid_profile?(to_profile) -> {:error, :invalid_agent_profile}
@@ -43,7 +43,7 @@ defmodule SymmetryControl.Workrooms.Switches do
       Repo.transaction(fn ->
         task = Support.lock_task!(task_id)
         Driver.authorize_task_member!(task, credential)
-        room = Support.lock_room!(room_id_for_task!(task.id))
+        room = Support.lock_room!(Support.room_id_for_task!(task.id))
 
         cond do
           task.driver_user_id != credential.user_id -> Repo.rollback(:driver_required)
@@ -88,8 +88,8 @@ defmodule SymmetryControl.Workrooms.Switches do
                 from_run_id: Ecto.UUID.dump!(run.id),
                 from_fence: claim.owner_fence,
                 to_agent_profile: to_profile,
-                source_session_id: fetch(attrs, :source_session_id, run.active_turn_id),
-                source_end_offset: fetch(attrs, :source_end_offset, nil),
+                source_session_id: Support.attr(attrs, :source_session_id, run.active_turn_id),
+                source_end_offset: Support.attr(attrs, :source_end_offset),
                 room_seq_cut: room.room_seq,
                 state: "pending"
               }
@@ -131,6 +131,7 @@ defmodule SymmetryControl.Workrooms.Switches do
 
             %{
               switch_id: switch_id,
+              room_id: room.id,
               state: "pending",
               event: event,
               approval_events: approval_events,
@@ -143,8 +144,8 @@ defmodule SymmetryControl.Workrooms.Switches do
     with {:ok, receipt} <- result do
       if receipt.event, do: EventLog.broadcast(receipt.event)
       Enum.each(Map.get(receipt, :approval_events, []), &EventLog.broadcast/1)
-      if Map.get(receipt, :abort_command), do: Commands.broadcast(room_id_for_task!(task_id), receipt.abort_command)
-      {:ok, receipt}
+      if Map.get(receipt, :abort_command), do: Commands.broadcast(receipt.room_id, receipt.abort_command)
+      {:ok, Map.delete(receipt, :room_id)}
     end
   end
 
@@ -166,9 +167,9 @@ defmodule SymmetryControl.Workrooms.Switches do
   def complete(_switch_id, _credential, _body), do: {:error, :unauthorized}
 
   defp do_complete(handoff, credential, body) do
-    outcome = fetch(body, :outcome, nil)
-    fidelity = fetch(body, :fidelity, nil)
-    stop_proof = fetch(body, :stop_proof, nil)
+    outcome = Support.attr(body, :outcome)
+    fidelity = Support.attr(body, :fidelity)
+    stop_proof = Support.attr(body, :stop_proof)
 
     cond do
       outcome not in ["completed", "aborted"] ->
@@ -177,10 +178,10 @@ defmodule SymmetryControl.Workrooms.Switches do
       not valid_fidelity?(fidelity) ->
         {:error, :invalid_fidelity}
 
-      outcome == "completed" and not valid_seeded_session?(fetch(fidelity, :seeded_target_session_id, nil)) ->
+      outcome == "completed" and not valid_seeded_session?(Support.attr(fidelity, :seeded_target_session_id)) ->
         {:error, :invalid_seeded_session}
 
-      not valid_stop_proof?(stop_proof) ->
+      not Support.valid_stop_proof?(stop_proof) ->
         {:error, :unproven_stop}
 
       true ->
@@ -193,7 +194,7 @@ defmodule SymmetryControl.Workrooms.Switches do
       Repo.transaction(fn ->
         task = Support.lock_task!(handoff.task_id)
         Driver.authorize_task_member!(task, credential)
-        room = Support.lock_room!(room_id_for_task!(task.id))
+        room = Support.lock_room!(Support.room_id_for_task!(task.id))
         locked = lock_handoff!(handoff.switch_id)
 
         if locked.state in @terminal_handoff_states do
@@ -233,7 +234,7 @@ defmodule SymmetryControl.Workrooms.Switches do
   end
 
   defp apply_completion!(room, task, handoff, claim, outcome, fidelity, _stop_proof, _body) do
-    seeded = fetch(fidelity, :seeded_target_session_id, nil)
+    seeded = Support.attr(fidelity, :seeded_target_session_id)
 
     Repo.update_all(
       from(h in "agent_switch_handoffs", where: h.id == type(^handoff.id, :binary_id)),
@@ -303,7 +304,7 @@ defmodule SymmetryControl.Workrooms.Switches do
           "notice" => "agent_switch_aborted",
           "switch_id" => handoff.switch_id,
           "to_agent_profile" => handoff.to_agent_profile,
-          "error" => fetch(fidelity, :error, nil)
+          "error" => Support.attr(fidelity, :error)
         })
 
       %{switch_id: handoff.switch_id, state: "aborted", fidelity: fidelity, event: event, replayed: false}
@@ -318,9 +319,9 @@ defmodule SymmetryControl.Workrooms.Switches do
     }
 
     incoming = %{
-      "outcome" => fetch(body, :outcome, nil),
-      "fidelity" => fetch(body, :fidelity, nil),
-      "stop_proof" => fetch(body, :stop_proof, nil)
+      "outcome" => Support.attr(body, :outcome),
+      "fidelity" => Support.attr(body, :fidelity),
+      "stop_proof" => Support.attr(body, :stop_proof)
     }
 
     if CanonicalJson.sha256(stored) == CanonicalJson.sha256(incoming) do
@@ -456,12 +457,6 @@ defmodule SymmetryControl.Workrooms.Switches do
 
   defp valid_seeded_session?(value), do: is_binary(value) and byte_size(value) in 1..256
 
-  defp valid_stop_proof?(%{"wait_stopped" => true, "os_mechanism" => mechanism}) do
-    mechanism in ["windows_job_object", "linux_process_group", "systemd_scope"]
-  end
-
-  defp valid_stop_proof?(_value), do: false
-
   defp valid_fidelity?(%{
          "converted" => converted,
          "installed" => installed,
@@ -492,17 +487,4 @@ defmodule SymmetryControl.Workrooms.Switches do
   end
 
   defp valid_losses?(_losses), do: false
-
-  defp room_id_for_task!(task_id) do
-    uuid = Support.uuid!(task_id)
-
-    case Repo.one(from(w in "workrooms", where: w.task_id == type(^uuid, :binary_id), select: w.id)) do
-      nil -> Repo.rollback(:workroom_not_found)
-      id -> Support.uuid_string(id)
-    end
-  end
-
-  defp fetch(map, key, default) when is_map(map) do
-    Map.get(map, key, Map.get(map, Atom.to_string(key), default))
-  end
 end

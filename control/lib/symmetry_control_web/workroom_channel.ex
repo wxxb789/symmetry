@@ -13,11 +13,11 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   import Ecto.Query
 
   alias Phoenix.Socket.Broadcast
-  alias SymmetryControl.Accounts
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms
   alias SymmetryControl.Workrooms.Support
   alias SymmetryControlWeb.Endpoint
+  alias SymmetryControlWeb.UserSocket
 
   @revalidate_interval_ms 60_000
 
@@ -34,7 +34,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
            payload["redaction_version"]
          ) do
       {:ok, response} ->
-        :ok = Endpoint.subscribe(SymmetryControlWeb.UserSocket.id(socket))
+        :ok = Endpoint.subscribe(UserSocket.id(socket))
 
         socket =
           socket
@@ -222,8 +222,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   def handle_info(:deliver_pending_commands, socket) do
     Enum.each(Workrooms.pending_commands(socket.assigns.workroom_id, socket.assigns.credential), fn command ->
-      payload = stringify(command)
-      if command_visible?(socket, payload), do: push(socket, "run:command", payload)
+      push(socket, "run:command", stringify(command))
     end)
 
     {:noreply, socket}
@@ -266,27 +265,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   def terminate(_reason, _socket), do: :ok
 
   defp revalidate(socket) do
-    raw = socket.assigns.raw_token
-
-    result =
-      case socket.assigns.credential_kind do
-        :user_session -> Accounts.authenticate_ws_grant(raw)
-        :instance_token -> Accounts.authenticate_instance(raw)
-        :recall_mcp_token -> Accounts.authenticate_recall(raw)
-        :run_token -> Accounts.authenticate_run(socket.assigns.run_id, raw)
-      end
-
-    case result do
-      {:ok, credential} ->
-        cond do
-          not Accounts.live_run_credential?(credential) -> {:error, :lease_expired}
-          Accounts.group_revalidation_required?(credential) -> {:error, :group_revalidation_required}
-          true -> :ok
-        end
-
-      {:error, reason} ->
-        {:error, reason}
-    end
+    UserSocket.revalidate_transport(socket)
   end
 
   defp authorize_chunk(socket, run_id, turn_id) do

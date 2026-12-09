@@ -352,7 +352,6 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     assert hops_in_bound!(world.room, model.hops)
     assert model.observed <= model.room_seq
 
-    # A target writer may exist only after a completed stop proof and handoff.
     if wake_request?(world.room, "pi") do
       assert model.switch_state == "completed"
     end

@@ -49,31 +49,19 @@ defmodule SymmetryControl.Workrooms do
   defdelegate envelope(event, participants \\ %{}), to: ContextBuilder
 
   @spec room(String.t()) :: map() | nil
-  def room(workroom_id) do
-    case Support.cast_uuid(workroom_id) do
-      {:ok, _uuid} ->
-        try do
-          Support.fetch_room!(workroom_id)
-        rescue
-          _error -> nil
-        end
-
-      :error ->
-        nil
-    end
-  end
+  def room(workroom_id), do: Support.get_room(workroom_id)
 
   @spec room_for_task(String.t()) :: map() | nil
   def room_for_task(task_id) do
     with {:ok, uuid} <- Support.cast_uuid(task_id),
-         %{id: id} <-
+         %{} = room <-
            Repo.one(
              from(w in "workrooms",
                where: w.task_id == type(^uuid, :binary_id),
-               select: %{id: w.id}
+               select: map(w, ^Support.room_columns())
              )
            ) do
-      Support.fetch_room!(Support.uuid_string(id))
+      Support.normalize_room(room)
     else
       _other -> nil
     end

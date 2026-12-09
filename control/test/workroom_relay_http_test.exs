@@ -71,7 +71,6 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
     assert relocked_task.worktree_id == Ecto.UUID.dump!(ctx.worktree)
     assert relocked_task.driver_revision == 2
 
-    # Instance B never gains a second worktree for this task.
     assert Repo.aggregate(
              from(w in "worktrees", where: w.id == type(^ctx.worktree, :binary_id)),
              :count

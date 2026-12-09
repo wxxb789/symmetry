@@ -203,7 +203,7 @@ defmodule SymmetryControl.Workrooms.Query do
     |> Repo.one()
     |> case do
       nil -> nil
-      contract -> %{"revision" => contract.revision, "body" => safe_prefix(contract.body, 8_000)}
+      contract -> %{"revision" => contract.revision, "body" => Support.truncate_utf8_bytes(contract.body, 8_000)}
     end
   end
 
@@ -241,25 +241,4 @@ defmodule SymmetryControl.Workrooms.Query do
   defp non_negative(value) when is_integer(value) and value >= 0, do: {:ok, value}
   defp non_negative(nil), do: {:ok, 0}
   defp non_negative(_value), do: {:error, :invalid_cursor}
-
-  defp safe_prefix(text, limit) do
-    if byte_size(text) <= limit do
-      text
-    else
-      text
-      |> String.to_charlist()
-      |> Enum.reduce_while({[], 0}, fn char, {acc, used} ->
-        size = byte_size(<<char::utf8>>)
-
-        if used + size > limit do
-          {:halt, {acc, used}}
-        else
-          {:cont, {[char | acc], used + size}}
-        end
-      end)
-      |> elem(0)
-      |> Enum.reverse()
-      |> IO.iodata_to_binary()
-    end
-  end
 end

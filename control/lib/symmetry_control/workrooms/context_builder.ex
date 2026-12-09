@@ -7,6 +7,8 @@ defmodule SymmetryControl.Workrooms.ContextBuilder do
   a provider-tokenizer guarantee. Every truncation leaves a drill-down pointer.
   """
 
+  alias SymmetryControl.Workrooms.Support
+
   @hard_byte_ceiling 12_800
   @tail_messages 15
   @section_caps %{
@@ -205,23 +207,7 @@ defmodule SymmetryControl.Workrooms.ContextBuilder do
       text
     else
       budget = max(limit - byte_size(suffix), 0)
-
-      kept =
-        text
-        |> String.to_charlist()
-        |> Enum.reduce_while({[], 0}, fn char, {acc, used} ->
-          size = byte_size(<<char::utf8>>)
-
-          if used + size > budget do
-            {:halt, {acc, used}}
-          else
-            {:cont, {[char | acc], used + size}}
-          end
-        end)
-        |> elem(0)
-        |> Enum.reverse()
-
-      IO.iodata_to_binary(kept) <> suffix
+      Support.truncate_utf8_bytes(text, budget) <> suffix
     end
   end
 

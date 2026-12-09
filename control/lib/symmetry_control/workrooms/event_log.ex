@@ -203,13 +203,13 @@ defmodule SymmetryControl.Workrooms.EventLog do
 
   @spec active_turns(String.t()) :: [%{String.t() => String.t()}]
   def active_turns(workroom_id) do
-    Support.uuid!(workroom_id)
+    uuid = Support.uuid!(workroom_id)
 
     from(r in "runs",
       join: e in "execution_requests",
       on: e.id == r.execution_request_id,
       where:
-        e.workroom_id == type(^Support.uuid!(workroom_id), :binary_id) and
+        e.workroom_id == type(^uuid, :binary_id) and
           r.state in ["claimed", "running", "stopping"] and not is_nil(r.active_turn_id),
       order_by: [asc: r.inserted_at],
       select: %{run_id: r.id, turn_id: r.active_turn_id}

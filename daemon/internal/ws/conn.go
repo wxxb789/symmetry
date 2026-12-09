@@ -59,15 +59,13 @@ func Dial(ctx context.Context, rawURL string, protocols []string, headers http.H
 		return nil, fmt.Errorf("unsupported websocket scheme %q", parsed.Scheme)
 	}
 
-	host := parsed.Host
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	network := "tcp"
-	conn, err := dialer.DialContext(ctx, network, host)
+	conn, err := dialer.DialContext(ctx, "tcp", parsed.Host)
 	if err != nil {
 		return nil, fmt.Errorf("dial websocket %s: %w", parsed.Host, err)
 	}
 	if secure {
-		tlsConn := tls.Client(conn, &tls.Config{ServerName: strings.Split(host, ":")[0], MinVersion: tls.VersionTLS12})
+		tlsConn := tls.Client(conn, &tls.Config{ServerName: parsed.Hostname(), MinVersion: tls.VersionTLS12})
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
 			_ = conn.Close()
 			return nil, fmt.Errorf("tls handshake: %w", err)

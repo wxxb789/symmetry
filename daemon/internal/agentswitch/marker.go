@@ -1,4 +1,4 @@
-// Package switch performs one fenced same-worktree agent handoff with durable stop proof.
+// Package agentswitch performs one fenced same-worktree agent handoff with durable stop proof.
 package agentswitch
 
 import (
@@ -50,25 +50,7 @@ func WriteMarker(dir string, marker Marker) (string, error) {
 	}
 
 	path := filepath.Join(dir, MarkerName)
-	temp, err := os.CreateTemp(dir, ".switch-marker-*")
-	if err != nil {
-		return "", fmt.Errorf("create marker temp: %w", err)
-	}
-	tempPath := temp.Name()
-	defer os.Remove(tempPath)
-
-	if _, err := temp.Write(encoded); err != nil {
-		_ = temp.Close()
-		return "", err
-	}
-	if err := temp.Sync(); err != nil {
-		_ = temp.Close()
-		return "", err
-	}
-	if err := temp.Close(); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tempPath, path); err != nil {
+	if err := atomicWrite(path, encoded); err != nil {
 		return "", err
 	}
 	return path, nil

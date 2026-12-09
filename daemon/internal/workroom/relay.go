@@ -111,8 +111,7 @@ func (r *Relay) ApplyJoin(ctx context.Context, payload json.RawMessage) error {
 			r.sink.Reset(ctx, response.CutSeq, response.RedactionVersion, response.ActiveTurns)
 			if response.Snapshot != nil {
 				for _, wire := range response.Snapshot.RecentEvents {
-					event := Event{Seq: wire.Seq, ID: wire.ID, Kind: wire.Kind, Payload: wire.Payload, Redacted: wire.Redacted}
-					r.emitEvent(ctx, event)
+					r.emitEvent(ctx, wire.toEvent())
 				}
 			}
 		}
@@ -126,8 +125,7 @@ func (r *Relay) ApplyJoin(ctx context.Context, payload json.RawMessage) error {
 	}
 
 	for _, wire := range response.Events {
-		event := Event{Seq: wire.Seq, ID: wire.ID, Kind: wire.Kind, Payload: wire.Payload, Redacted: wire.Redacted}
-		if err := r.applyLocked(ctx, event); err != nil {
+		if err := r.applyLocked(ctx, wire.toEvent()); err != nil {
 			return err
 		}
 	}
@@ -254,9 +252,6 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 
 func (r *Relay) applyLocked(ctx context.Context, event Event) error {
 	if event.Seq <= r.cursor {
-		if event.Seq == r.cursor {
-			return nil
-		}
 		return nil
 	}
 

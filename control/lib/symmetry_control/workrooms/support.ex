@@ -39,8 +39,28 @@ defmodule SymmetryControl.Workrooms.Support do
   @doc false
   def room_columns, do: @room_columns
 
+  @doc false
+  def normalize_room(room) do
+    room
+    |> Map.update!(:id, &uuid_string/1)
+    |> Map.update!(:project_id, &uuid_string/1)
+    |> Map.update!(:task_id, &uuid_string/1)
+  end
+
   @spec now() :: DateTime.t()
   def now, do: DateTime.truncate(DateTime.utc_now(), :microsecond)
+
+  @spec attr(map(), atom(), term()) :: term()
+  def attr(map, key, default \\ nil) when is_map(map) do
+    Map.get(map, key, Map.get(map, Atom.to_string(key), default))
+  end
+
+  @spec valid_stop_proof?(term()) :: boolean()
+  def valid_stop_proof?(%{"wait_stopped" => true, "os_mechanism" => mechanism}) do
+    mechanism in ["windows_job_object", "linux_process_group", "systemd_scope"]
+  end
+
+  def valid_stop_proof?(_proof), do: false
 
   @spec uuid!(String.t()) :: Ecto.UUID.t()
   def uuid!(value) do
@@ -61,6 +81,26 @@ defmodule SymmetryControl.Workrooms.Support do
   def dump_uuid(nil), do: nil
   def dump_uuid(<<_::128>> = value), do: value
   def dump_uuid(value), do: Ecto.UUID.dump!(value)
+
+  @spec truncate_utf8_bytes(String.t(), non_neg_integer()) :: String.t()
+  def truncate_utf8_bytes(text, limit) when byte_size(text) <= limit, do: text
+
+  def truncate_utf8_bytes(text, limit) do
+    text
+    |> String.to_charlist()
+    |> Enum.reduce_while({[], 0}, fn char, {acc, used} ->
+      size = byte_size(<<char::utf8>>)
+
+      if used + size > limit do
+        {:halt, {acc, used}}
+      else
+        {:cont, {[char | acc], used + size}}
+      end
+    end)
+    |> elem(0)
+    |> Enum.reverse()
+    |> IO.iodata_to_binary()
+  end
 
   @spec lock_room!(String.t()) :: map()
   def lock_room!(workroom_id) do
@@ -104,14 +144,14 @@ defmodule SymmetryControl.Workrooms.Support do
     end
   end
 
-  @spec task_id_for_room(String.t()) :: String.t() | nil
-  def task_id_for_room(workroom_id) do
-    from(w in "workrooms",
-      where: w.id == type(^uuid!(workroom_id), :binary_id),
-      select: w.task_id
-    )
-    |> Repo.one()
-    |> uuid_string()
+  @spec room_id_for_task!(String.t()) :: String.t()
+  def room_id_for_task!(task_id) do
+    uuid = uuid!(task_id)
+
+    case Repo.one(from(w in "workrooms", where: w.task_id == type(^uuid, :binary_id), select: w.id)) do
+      nil -> Repo.rollback(:workroom_not_found)
+      id -> uuid_string(id)
+    end
   end
 
   @spec lock_task!(String.t()) :: map()
@@ -138,47 +178,6 @@ defmodule SymmetryControl.Workrooms.Support do
          ) do
       nil -> Repo.rollback(:task_not_found)
       task -> normalize_task(task)
-    end
-  end
-
-  @spec fetch_task!(String.t()) :: map()
-  def fetch_task!(task_id) do
-    uuid = uuid!(task_id)
-
-    case Repo.one(
-           from(t in "tasks",
-             where: t.id == type(^uuid, :binary_id),
-             select: %{
-               id: t.id,
-               project_id: t.project_id,
-               driver_user_id: t.driver_user_id,
-               driver_revision: t.driver_revision,
-               execution_mode: t.execution_mode,
-               mode_generation: t.mode_generation,
-               worktree_id: t.worktree_id,
-               host_instance_id: t.host_instance_id,
-               state: t.state,
-               number: t.number
-             }
-           )
-         ) do
-      nil -> Repo.rollback(:task_not_found)
-      task -> normalize_task(task)
-    end
-  end
-
-  @spec room_for_task!(String.t()) :: map()
-  def room_for_task!(task_id) do
-    uuid = uuid!(task_id)
-
-    case Repo.one(
-           from(w in "workrooms",
-             where: w.task_id == type(^uuid, :binary_id),
-             select: map(w, ^@room_columns)
-           )
-         ) do
-      nil -> Repo.rollback(:workroom_not_found)
-      room -> normalize_room(room)
     end
   end
 
@@ -300,27 +299,31 @@ defmodule SymmetryControl.Workrooms.Support do
   def authorize_room_member!(_room, _credential), do: Repo.rollback(:unauthorized)
 
   @spec room_member?(map(), String.t()) :: boolean()
-  def room_member?(room, user_id) when is_binary(user_id) do
-    team_id =
-      Repo.one(
-        from(p in "projects",
-          where: p.id == type(^room.project_id, :binary_id),
-          select: p.team_id
-        )
-      )
-
-    user_team =
-      Repo.one(
-        from(u in "users",
-          where: u.id == type(^uuid!(user_id), :binary_id),
-          select: u.team_id
-        )
-      )
-
-    not is_nil(team_id) and team_id == user_team
+  def room_member?(%{project_id: project_id}, user_id) when is_binary(user_id) do
+    project_member?(project_id, user_id)
   end
 
   def room_member?(_room, _user_id), do: false
+
+  @spec project_member?(String.t(), String.t()) :: boolean()
+  def project_member?(project_id, user_id) when is_binary(project_id) and is_binary(user_id) do
+    Repo.exists?(
+      from(p in "projects",
+        join: u in "users",
+        on: u.team_id == p.team_id,
+        where: p.id == type(^project_id, :binary_id) and u.id == type(^uuid!(user_id), :binary_id)
+      )
+    )
+  end
+
+  def project_member?(_project_id, _user_id), do: false
+
+  @spec authorize_driver!(map() | nil, Credential.t()) :: :ok
+  def authorize_driver!(nil, _credential), do: :ok
+
+  def authorize_driver!(%{driver_user_id: driver_user_id}, %Credential{user_id: user_id}) do
+    if driver_user_id == user_id, do: :ok, else: Repo.rollback(:driver_required)
+  end
 
   @spec authorize_human!(Credential.t()) :: :ok
   def authorize_human!(%Credential{kind: :user_session}), do: :ok
@@ -473,13 +476,6 @@ defmodule SymmetryControl.Workrooms.Support do
     )
 
     :ok
-  end
-
-  defp normalize_room(room) do
-    room
-    |> Map.update!(:id, &uuid_string/1)
-    |> Map.update!(:project_id, &uuid_string/1)
-    |> Map.update!(:task_id, &uuid_string/1)
   end
 
   defp normalize_task(task) do

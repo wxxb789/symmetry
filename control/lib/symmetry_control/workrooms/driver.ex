@@ -19,8 +19,8 @@ defmodule SymmetryControl.Workrooms.Driver do
   @spec take_driver(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def take_driver(task_id, credential, attrs) do
     Support.authorize_human!(credential)
-    expected_user = fetch(attrs, :expected_driver_user_id, nil)
-    expected_revision = fetch(attrs, :expected_driver_revision, nil)
+    expected_user = Support.attr(attrs, :expected_driver_user_id)
+    expected_revision = Support.attr(attrs, :expected_driver_revision)
 
     if not is_integer(expected_revision) or expected_revision < 1 do
       {:error, :invalid_driver_revision}
@@ -29,7 +29,7 @@ defmodule SymmetryControl.Workrooms.Driver do
         Repo.transaction(fn ->
           task = Support.lock_task!(task_id)
           authorize_task_member!(task, credential)
-          room = Support.lock_room!(room_id_for_task!(task.id))
+          room = Support.lock_room!(Support.room_id_for_task!(task.id))
 
           cond do
             task.driver_revision != expected_revision ->
@@ -93,8 +93,8 @@ defmodule SymmetryControl.Workrooms.Driver do
   @spec pause_take_over(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def pause_take_over(task_id, credential, attrs) do
     Support.authorize_human!(credential)
-    expected_driver = fetch(attrs, :expected_driver_revision, nil)
-    expected_mode = fetch(attrs, :expected_mode_generation, nil)
+    expected_driver = Support.attr(attrs, :expected_driver_revision)
+    expected_mode = Support.attr(attrs, :expected_mode_generation)
 
     if not is_integer(expected_driver) or not is_integer(expected_mode) do
       {:error, :invalid_revision}
@@ -103,7 +103,7 @@ defmodule SymmetryControl.Workrooms.Driver do
         Repo.transaction(fn ->
           task = Support.lock_task!(task_id)
           authorize_task_member!(task, credential)
-          room = Support.lock_room!(room_id_for_task!(task.id))
+          room = Support.lock_room!(Support.room_id_for_task!(task.id))
 
           cond do
             task.driver_revision != expected_driver ->
@@ -201,35 +201,10 @@ defmodule SymmetryControl.Workrooms.Driver do
 
   @spec authorize_task_member!(map(), Credential.t()) :: :ok
   def authorize_task_member!(task, %Credential{user_id: user_id}) when is_binary(user_id) do
-    team_id =
-      Repo.one(
-        from(p in "projects",
-          where: p.id == type(^task.project_id, :binary_id),
-          select: p.team_id
-        )
-      )
-
-    user_team =
-      Repo.one(
-        from(u in "users",
-          where: u.id == type(^Support.uuid!(user_id), :binary_id),
-          select: u.team_id
-        )
-      )
-
-    if is_nil(team_id) or team_id != user_team, do: Repo.rollback(:unauthorized), else: :ok
+    if Support.project_member?(task.project_id, user_id), do: :ok, else: Repo.rollback(:unauthorized)
   end
 
   def authorize_task_member!(_task, _credential), do: Repo.rollback(:unauthorized)
-
-  defp room_id_for_task!(task_id) do
-    uuid = Support.uuid!(task_id)
-
-    case Repo.one(from(w in "workrooms", where: w.task_id == type(^uuid, :binary_id), select: w.id)) do
-      nil -> Repo.rollback(:workroom_not_found)
-      id -> Support.uuid_string(id)
-    end
-  end
 
   defp detail(receipt) do
     %{
@@ -244,8 +219,4 @@ defmodule SymmetryControl.Workrooms.Driver do
 
   defp last_event_seq([], fallback), do: fallback
   defp last_event_seq(events, _fallback), do: List.last(events)["seq"]
-
-  defp fetch(map, key, default) when is_map(map) do
-    Map.get(map, key, Map.get(map, Atom.to_string(key), default))
-  end
 end

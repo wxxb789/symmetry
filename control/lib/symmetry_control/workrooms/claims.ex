@@ -14,13 +14,12 @@ defmodule SymmetryControl.Workrooms.Claims do
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Support
 
-  @os_mechanisms ["windows_job_object", "linux_process_group", "systemd_scope"]
   @active_run_states ["claimed", "running", "stopping"]
 
   @spec acquire(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def acquire(worktree_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs) do
     Repo.transaction(fn ->
-      run = Support.lock_run!(fetch(attrs, :run_id, nil))
+      run = Support.lock_run!(Support.attr(attrs, :run_id))
       Support.authorize_run_owner!(run, credential)
 
       if run.instance_id != instance_id, do: Repo.rollback(:unauthorized)
@@ -29,9 +28,9 @@ defmodule SymmetryControl.Workrooms.Claims do
       lease = Support.lock_run_lease!(run)
       if is_nil(lease), do: Repo.rollback(:lease_expired)
 
-      if fetch(attrs, :claim_id, run.claim_id) != run.claim_id or
-           fetch(attrs, :generation, run.generation) != run.generation or
-           fetch(attrs, :runtime_epoch, lease.runtime_epoch) != lease.runtime_epoch do
+      if Support.attr(attrs, :claim_id, run.claim_id) != run.claim_id or
+           Support.attr(attrs, :generation, run.generation) != run.generation or
+           Support.attr(attrs, :runtime_epoch, lease.runtime_epoch) != lease.runtime_epoch do
         Repo.rollback(:ownership_lost)
       end
 
@@ -50,7 +49,7 @@ defmodule SymmetryControl.Workrooms.Claims do
           assign_owner!(claim, run, fence, instance_id, worktree_id)
           %{acquired: true, replayed: false, owner_run_id: run.id, claim_id: fence["claim_id"]}
 
-        uuid_string(claim.owner_run_id) == run.id ->
+        Support.uuid_string(claim.owner_run_id) == run.id ->
           if CanonicalJson.sha256(claim.owner_fence || %{}) == CanonicalJson.sha256(fence) do
             %{acquired: true, replayed: true, owner_run_id: run.id, claim_id: fence["claim_id"]}
           else
@@ -67,10 +66,10 @@ defmodule SymmetryControl.Workrooms.Claims do
 
   @spec release(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def release(worktree_id, %Credential{kind: :instance_token, instance_id: instance_id}, attrs) do
-    proof = fetch(attrs, :stop_proof, nil)
-    run_id = fetch(attrs, :run_id, nil)
+    proof = Support.attr(attrs, :stop_proof)
+    run_id = Support.attr(attrs, :run_id)
 
-    if valid_stop_proof?(proof) do
+    if Support.valid_stop_proof?(proof) do
       Repo.transaction(fn ->
         run = Support.lock_run!(run_id)
 
@@ -93,8 +92,8 @@ defmodule SymmetryControl.Workrooms.Claims do
               Repo.rollback(:worktree_claim_not_owned)
             end
 
-          uuid_string(claim.owner_run_id) != run.id and
-              uuid_string(claim.fenced_until_stop_of_run_id) != run.id ->
+          Support.uuid_string(claim.owner_run_id) != run.id and
+              Support.uuid_string(claim.fenced_until_stop_of_run_id) != run.id ->
             Repo.rollback(:worktree_claim_not_owned)
 
           not fence_matches_owner?(claim.owner_fence, attrs, run) ->
@@ -231,9 +230,9 @@ defmodule SymmetryControl.Workrooms.Claims do
 
   defp fence(attrs, run) do
     %{
-      "claim_id" => fetch(attrs, :claim_id, run.claim_id),
-      "generation" => fetch(attrs, :generation, run.generation),
-      "runtime_epoch" => fetch(attrs, :runtime_epoch, 0)
+      "claim_id" => Support.attr(attrs, :claim_id, run.claim_id),
+      "generation" => Support.attr(attrs, :generation, run.generation),
+      "runtime_epoch" => Support.attr(attrs, :runtime_epoch, 0)
     }
   end
 
@@ -253,19 +252,5 @@ defmodule SymmetryControl.Workrooms.Claims do
 
     validate_fence!(owner_fence) == :ok and validate_fence!(expected) == :ok and
       CanonicalJson.sha256(owner_fence) == CanonicalJson.sha256(expected)
-  end
-
-  defp valid_stop_proof?(%{"wait_stopped" => true, "os_mechanism" => mechanism}) do
-    mechanism in @os_mechanisms
-  end
-
-  defp valid_stop_proof?(_proof), do: false
-
-  defp uuid_string(nil), do: nil
-  defp uuid_string(<<_::128>> = value), do: Ecto.UUID.load!(value)
-  defp uuid_string(value), do: value
-
-  defp fetch(map, key, default) when is_map(map) do
-    Map.get(map, key, Map.get(map, Atom.to_string(key), default))
   end
 end

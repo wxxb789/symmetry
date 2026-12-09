@@ -16,9 +16,6 @@ var ErrInactiveTurn = errors.New("token chunk for inactive turn")
 // ErrChunkGap reports a missing token chunk.
 var ErrChunkGap = errors.New("token chunk sequence gap")
 
-// ErrCommandConflict reports a reused command sequence with a different identity.
-var ErrCommandConflict = errors.New("run command identity conflict")
-
 // Turn is one authoritative active turn.
 type Turn struct {
 	RunID  string `json:"run_id"`
@@ -63,6 +60,10 @@ type roomEventWire struct {
 	Redacted string          `json:"redacted_event_id"`
 }
 
+func (w roomEventWire) toEvent() Event {
+	return Event{Seq: w.Seq, ID: w.ID, Kind: w.Kind, Payload: w.Payload, Redacted: w.Redacted}
+}
+
 type snapshotWire struct {
 	RecentEvents []roomEventWire `json:"recent_events"`
 }
@@ -91,5 +92,5 @@ func decodeEvent(raw json.RawMessage) (Event, error) {
 	if wire.Seq < 1 {
 		return Event{}, fmt.Errorf("room event seq %d is not positive", wire.Seq)
 	}
-	return Event{Seq: wire.Seq, ID: wire.ID, Kind: wire.Kind, Payload: wire.Payload, Redacted: wire.Redacted}, nil
+	return wire.toEvent(), nil
 }
