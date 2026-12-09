@@ -1,6 +1,8 @@
 defmodule SymmetryControlWeb.EnrollmentTest do
   use SymmetryControl.AuthCase, async: false
 
+  alias Ecto.Adapters.SQL.Sandbox
+  alias SymmetryControl.Accounts.EnrollmentReceipt
   alias SymmetryControl.Accounts.Instance
   alias SymmetryControl.Accounts.User
   alias SymmetryControl.Repo
@@ -308,6 +310,69 @@ defmodule SymmetryControlWeb.EnrollmentTest do
     rejected = conn |> send_bearer(instance_token) |> json_post("/api/v2/recall-tokens", %{})
     assert rejected.status == 403
     assert json_body(rejected)["error"] == "user_disabled"
+  end
+
+  test "enrollment rolls back if proof expires while blocked on an instance FOR UPDATE lock" do
+    # Use an unshared sandbox checkout so two concurrent transactions contend on the real PG row lock.
+    Sandbox.mode(Repo, :auto)
+    on_exit(fn -> Sandbox.mode(Repo, :manual) end)
+
+    oid = Ecto.UUID.generate()
+    fingerprint = "machine:lock-deadline-#{Ecto.UUID.generate()}"
+    user = user(%{"oid" => oid})
+    {existing, original_token} = instance(user, %{machine_fingerprint: fingerprint})
+    original_sha = existing.token_sha256
+
+    on_exit(fn ->
+      Repo.delete_all(from(r in EnrollmentReceipt, where: r.instance_id == ^existing.id))
+      Repo.delete_all(from(i in Instance, where: i.id == ^existing.id))
+      Repo.delete_all(from(u in User, where: u.id == ^user.id))
+    end)
+
+    # Pin a proof whose acceptance deadline (exp + skew) is 1 second in the future.
+    skew = Settings.clock_skew_seconds()
+    exp = System.system_time(:second) - skew + 1
+    proof = enrollment_token(%{"oid" => oid, "exp" => exp})
+    parent = self()
+
+    locker =
+      Task.async(fn ->
+        Repo.transaction(fn ->
+          _ = Repo.one!(from(i in Instance, where: i.id == ^existing.id, lock: "FOR UPDATE"))
+          send(parent, :lock_acquired)
+          receive do: (:release_lock -> :ok)
+        end)
+      end)
+
+    assert_receive :lock_acquired, 2_000
+
+    enroller =
+      Task.async(fn ->
+        SymmetryControl.Accounts.enroll_instance(proof, %{
+          instance_kind: "member",
+          hostname: "eng-ws",
+          os: "windows",
+          arch: "amd64",
+          machine_fingerprint: fingerprint
+        })
+      end)
+
+    # Let the enrollment enter the transaction, pass the pre-lock check, and block on `FOR UPDATE`
+    # until after `exp + skew` has elapsed, then release the row lock.
+    Process.sleep(1_500)
+    send(locker.pid, :release_lock)
+    assert {:ok, :ok} = Task.await(locker, 5_000)
+    assert {:error, {:entra, :token_expired}} = Task.await(enroller, 5_000)
+
+    # The original credential and receipt table must be untouched (full rollback).
+    reloaded = Repo.get!(Instance, existing.id)
+    assert reloaded.token_sha256 == original_sha
+    assert {:ok, _} = SymmetryControl.Accounts.authenticate_instance(original_token)
+
+    assert Repo.aggregate(
+             from(r in EnrollmentReceipt, where: r.instance_id == ^existing.id),
+             :count
+           ) == 0
   end
 
   defp enroll(conn, access_token, fingerprint \\ nil, kind \\ "member") do

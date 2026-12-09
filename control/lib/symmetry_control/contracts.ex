@@ -7,6 +7,7 @@ defmodule SymmetryControl.Contracts do
   `400 malformed_wire_json` and never fall back to a lenient decoder.
   """
 
+  alias ExJsonSchema.Schema.Root
   alias SymmetryControl.Contracts.RawJson
 
   @schema_suffix ".schema.json"
@@ -177,7 +178,7 @@ defmodule SymmetryControl.Contracts do
   def schema_key(name) when is_atom(name), do: name |> Atom.to_string() |> schema_key()
   def schema_key(name) when is_binary(name), do: String.replace(name, "_", "-")
 
-  @spec schemas!(Path.t() | nil) :: %{String.t() => ExJsonSchema.Schema.Root.t()}
+  @spec schemas!(Path.t() | nil) :: %{String.t() => %{resolved: Root.t(), source: Root.t()}}
   def schemas!(contracts_dir \\ nil) do
     directory = Path.join(contracts_dir || default_contracts_dir(), "v2")
     cache_key = {__MODULE__, :resolved_schemas, directory}

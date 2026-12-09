@@ -197,7 +197,7 @@ defmodule SymmetryControl.Runs do
     end
   end
 
-  defp expected_runtime_epoch(%{"runtime_epoch" => epoch}, _credential) when is_integer(epoch), do: epoch
+  defp expected_runtime_epoch(%{"runtime_epoch" => epoch}, _credential) when is_integer(epoch) and epoch >= 0, do: epoch
 
   defp expected_runtime_epoch(_body, _credential), do: :required
 
@@ -434,6 +434,35 @@ defmodule SymmetryControl.Runs do
   end
 
   def record_stop_proof(_switch_id, _body, _credential), do: {:error, :unauthorized}
+
+  defp authorize_active_switch_claim!(nil, _handoff, _switch_uuid, _from_run_uuid), do: Repo.rollback(:ownership_lost)
+
+  defp authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid) do
+    switch_bin = Ecto.UUID.dump!(switch_uuid)
+    from_run_bin = Ecto.UUID.dump!(from_run_uuid)
+
+    owner_matches? =
+      claim.owner_run_id == from_run_bin or claim.fenced_until_stop_of_run_id == from_run_bin
+
+    fence_matches? =
+      cond do
+        is_map(handoff.from_fence) and is_map(claim.owner_fence) ->
+          CanonicalJson.sha256(handoff.from_fence) == CanonicalJson.sha256(claim.owner_fence)
+
+        is_map(claim.owner_fence) ->
+          claim.owner_fence["claim_id"] == uuid_string(handoff.run_claim_id) and
+            claim.owner_fence["generation"] == handoff.run_generation
+
+        true ->
+          false
+      end
+
+    if claim.active_switch_id == switch_bin and owner_matches? and fence_matches? do
+      :ok
+    else
+      Repo.rollback(:ownership_lost)
+    end
+  end
 
   @doc """
   Records an idempotent GDD stage / external-effect receipt keyed by `action_key`.

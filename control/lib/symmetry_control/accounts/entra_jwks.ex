@@ -9,6 +9,8 @@ defmodule SymmetryControl.Accounts.EntraJwks do
   GenServer mailbox never blocks and two upstream fetches never overlap.
   """
 
+  @behaviour JokenJwks.SignerMatchStrategy
+
   use GenServer, restart: :transient
 
   alias Joken.Signer
