@@ -134,6 +134,14 @@ type ParseDelta struct {
 	// and skips past this line so one bad oversized line never deadlocks the
 	// collector (Rule 3).
 	OversizedSingleLine bool
+	// RetiredContinuation, when HasRetiredCont is true on an
+	// OversizedSingleLine delta, is the exact provider continuation to commit
+	// if this isolated oversized record is retired with zero ACKs (Rule 3). It
+	// preserves pre-existing provider state while excluding unacknowledged side
+	// effects (such as Codex PublishedEvents credits) that only belong to an
+	// accepted turn.
+	RetiredContinuation json.RawMessage
+	HasRetiredCont      bool
 	// OversizedRecordOffsetEnd records the exact byte end offset of the
 	// isolated oversized single-line record when OversizedSingleLine is true.
 	// Rule 3 retirement is ONLY permitted for drafts/batches whose exact

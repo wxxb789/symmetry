@@ -221,10 +221,13 @@ func (s *codexMessageState) activeProofCount(turnKey string) int {
 
 type codexParseResult struct {
 	parseOutput
-	Fenced   bool
-	FenceOff int64
-	FencePre string
-	FenceTai string
+	Fenced         bool
+	FenceOff       int64
+	FencePre       string
+	FenceTai       string
+	OversizedMore  bool
+	RetiredCont    codexContinuation
+	HasRetiredCont bool
 }
 
 func codexMirrorKey(turnKey, role, text string) string {
@@ -258,7 +261,19 @@ func (Codex) ParseIncremental(
 		delta.NextOffset = output.FenceOff
 		delta.PrefixSHA256 = output.FencePre
 		delta.TailSHA256 = output.FenceTai
-		delta.More = false
+		delta.More = output.OversizedMore
+		if output.OversizedMore {
+			// Settled older pending work ahead of an unconsumed >64 MiB line:
+			// do not mark this pre-oversized flush as OversizedSingleLine or
+			// stop the local poll budget before the oversized line is isolated.
+			delta.OversizedSingleLine = false
+			delta.OversizedRecordOffsetEnd = 0
+			delta.LocalBudgetStopped = false
+		}
+	}
+	if output.HasRetiredCont {
+		delta.RetiredContinuation = encodeContinuation(output.RetiredCont)
+		delta.HasRetiredCont = true
 	}
 	if output.Session != nil {
 		delta.FallbackTime = output.Session.StartedAt
@@ -458,6 +473,9 @@ func decodeCodexRecordsWithFence(
 		}
 	}
 
+	var retiredCont codexContinuation
+	hasRetiredCont := false
+
 	for _, record := range records {
 		if fenced {
 			break
@@ -649,6 +667,29 @@ func decodeCodexRecordsWithFence(
 				if messages.consumeCanonical(pairKey) {
 					break
 				}
+				if oversizedSingleLine && len(records) == 1 && len(messages.Pending) > 0 {
+					// Settle ALL older same-turn pending events FIRST in strict
+					// FIFO order at the pre-oversized checkpoint (lastOffset)
+					// before consuming this isolated >64 MiB fallback record.
+					// On any transient reconstruction error, fence immediately;
+					// on success, checkpoint the older pending work and leave
+					// the >64 MiB line unconsumed for the next scan pass so
+					// strict FIFO turn_seq order and Rule 3 isolation both hold.
+					transient := flushDeferred(lastOffset, lastPrefix, lastTail, turnKey, true)
+					return codexParseResult{
+						parseOutput: parseOutput{
+							Session:      session,
+							Turns:        drafts,
+							Continuation: currentCont(),
+							Unsupported:  tools.lostCount() + lostDeferred,
+						},
+						Fenced:        true,
+						FenceOff:      lastOffset,
+						FencePre:      lastPrefix,
+						FenceTai:      lastTail,
+						OversizedMore: !transient,
+					}
+				}
 				resolved, ok := roleOf(role)
 				if !ok {
 					break
@@ -703,41 +744,28 @@ func decodeCodexRecordsWithFence(
 		}
 	}
 
-	if !fenced && oversizedSingleLine && hasMorePages && len(records) == 1 && len(messages.Pending) > 0 {
-		// Flush any fallback queued from THIS isolated oversized line immediately
-		// even when successor bytes follow (More == true) so Rule 3 terminal
-		// rejection retires only this oversized line without mixing it with
-		// subsequent records on the next poll.
+	if !fenced && oversizedSingleLine && len(records) == 1 && len(messages.Pending) > 0 {
+		// All older pending events were settled before consuming this isolated
+		// >64 MiB fallback line, so messages.Pending now contains ONLY the
+		// fallback queued from this exact line. Capture the pre-publish
+		// continuation (with Pending cleared, without adding PublishedEvents
+		// credit) so Rule 3 zero-ACK retirement advances past the oversized
+		// line without suppressing a subsequent same-text canonical record.
 		oversizedEnd := records[0].EndOffset
-		kept := messages.Pending[:0]
-		var sameLine []pendingFallbackEvent
-		for _, pf := range messages.Pending {
-			if pf.EndOffset == oversizedEnd {
-				sameLine = append(sameLine, pf)
-			} else {
-				kept = append(kept, pf)
-			}
-		}
-		if len(sameLine) > 0 {
-			// Preserve kept (older pending entries) in continuation snapshots
-			// stamped onto sameLine drafts while flushing ONLY sameLine.
-			messages.Pending = sameLine
-			beforeFlush := len(drafts)
-			if flushDeferred(lastOffset, lastPrefix, lastTail, turnKey, true) {
-				fenced = true
-			}
-			messages.Pending = append(kept, messages.Pending...)
-			if len(kept) > 0 {
-				for i := beforeFlush; i < len(drafts); i++ {
-					var snap codexContinuation
-					if decodeContinuation(collector.SourceCursor{Continuation: drafts[i].RecordContinuation}, &snap) && snap.Messages != nil {
-						snap.Messages.Pending = append(append([]pendingFallbackEvent(nil), kept...), snap.Messages.Pending...)
-						drafts[i].RecordContinuation = encodeContinuation(snap)
-					}
+		if len(messages.Pending) == 1 && messages.Pending[0].EndOffset == oversizedEnd {
+			savedPending := messages.Pending
+			messages.Pending = nil
+			if raw := encodeContinuation(currentCont()); len(raw) > 0 {
+				if decodeContinuation(collector.SourceCursor{Continuation: raw}, &retiredCont) {
+					hasRetiredCont = true
 				}
 			}
-		} else {
-			messages.Pending = kept
+			messages.Pending = savedPending
+			if hasMorePages {
+				if flushDeferred(lastOffset, lastPrefix, lastTail, turnKey, true) {
+					fenced = true
+				}
+			}
 		}
 	}
 
@@ -905,9 +933,11 @@ func decodeCodexRecordsWithFence(
 			Continuation: currentCont(),
 			Unsupported:  tools.lostCount() + lostDeferred,
 		},
-		Fenced:   fenced,
-		FenceOff: lastOffset,
-		FencePre: lastPrefix,
-		FenceTai: lastTail,
+		Fenced:         fenced,
+		FenceOff:       lastOffset,
+		FencePre:       lastPrefix,
+		FenceTai:       lastTail,
+		RetiredCont:    retiredCont,
+		HasRetiredCont: hasRetiredCont,
 	}
 }

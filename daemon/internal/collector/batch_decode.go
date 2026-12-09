@@ -8,14 +8,19 @@ import (
 	"io"
 	"math"
 	"strconv"
+	"unicode/utf8"
 )
 
 // decodeStrictArchiveIngestRequest performs a single-pass, case-sensitive,
 // presence-aware decode of contracts/v2/archive-ingest-request.schema.json.
 // Unlike encoding/json struct decoding, it rejects case-folded property names
 // (additionalProperties: false), duplicate keys, explicit JSON null on any
-// non-nullable property, non-integer numbers, and trailing content.
+// non-nullable property, malformed UTF-8, empty present pattern-constrained
+// optional strings, non-integer numbers, and trailing content.
 func decodeStrictArchiveIngestRequest(raw []byte) (ArchiveIngestRequest, error) {
+	if !utf8.Valid(raw) {
+		return ArchiveIngestRequest{}, fmt.Errorf("%w: invalid UTF-8", ErrInvalidBatch)
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	req, err := decodeArchiveIngestRequestObject(dec)
@@ -56,9 +61,14 @@ func decodeArchiveIngestRequestObject(dec *json.Decoder) (ArchiveIngestRequest, 
 				return ArchiveIngestRequest{}, fmt.Errorf("duplicate field %q", key)
 			}
 			seenBatchID = true
-			if req.BatchID, err = readStrictString(dec, key); err != nil {
+			v, err := readStrictString(dec, key)
+			if err != nil {
 				return ArchiveIngestRequest{}, err
 			}
+			if v == "" {
+				return ArchiveIngestRequest{}, errors.New("batch_id must not be empty")
+			}
+			req.BatchID = v
 		case "instance_id":
 			if seenInstance {
 				return ArchiveIngestRequest{}, fmt.Errorf("duplicate field %q", key)
@@ -155,9 +165,14 @@ func decodeArchiveIngestSession(dec *json.Decoder) (ArchiveIngestSession, error)
 			if err := markSeen(&seen[4], key); err != nil {
 				return ArchiveIngestSession{}, err
 			}
-			if s.HeadOID, err = readStrictString(dec, key); err != nil {
+			v, err := readStrictString(dec, key)
+			if err != nil {
 				return ArchiveIngestSession{}, err
 			}
+			if v == "" {
+				return ArchiveIngestSession{}, errors.New("head_oid must not be empty")
+			}
+			s.HeadOID = v
 		case "started_at":
 			if err := markSeen(&seen[5], key); err != nil {
 				return ArchiveIngestSession{}, err
@@ -324,9 +339,14 @@ func decodeArchiveIngestTurn(dec *json.Decoder) (ArchiveIngestTurn, error) {
 			if err := markSeen(&seen[9], key); err != nil {
 				return ArchiveIngestTurn{}, err
 			}
-			if t.OccurredAt, err = readStrictString(dec, key); err != nil {
+			v, err := readStrictString(dec, key)
+			if err != nil {
 				return ArchiveIngestTurn{}, err
 			}
+			if v == "" {
+				return ArchiveIngestTurn{}, errors.New("occurred_at must not be empty")
+			}
+			t.OccurredAt = v
 		default:
 			return ArchiveIngestTurn{}, fmt.Errorf("unknown field %q", key)
 		}

@@ -66,6 +66,8 @@ type OutboxStage struct {
 	BatchWatermarks     []BatchWatermark `json:"batch_watermarks,omitempty"`
 	Acked               int              `json:"acked"`
 	OversizedSingleLine bool             `json:"oversized_single_line,omitempty"`
+	RetiredContinuation json.RawMessage  `json:"retired_continuation,omitempty"`
+	HasRetiredCont      bool             `json:"has_retired_cont,omitempty"`
 }
 
 // CursorStore is the single-writer durable cursor and outbox persistence
@@ -292,5 +294,8 @@ func cloneOutboxStage(stage OutboxStage) OutboxStage {
 	}
 	stage.BaseCursor = cloneCursor(stage.BaseCursor)
 	stage.Cursor = cloneCursor(stage.Cursor)
+	if len(stage.RetiredContinuation) > 0 {
+		stage.RetiredContinuation = append([]byte(nil), stage.RetiredContinuation...)
+	}
 	return stage
 }

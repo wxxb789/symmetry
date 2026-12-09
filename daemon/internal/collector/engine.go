@@ -2,6 +2,7 @@ package collector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -490,6 +491,13 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 					if delta.Rewritten && state.IncarnationSeq > cursor.IncarnationSeq {
 						skipNext.LastTurnSeq = 0
 					}
+					if delta.HasRetiredCont {
+						if len(delta.RetiredContinuation) > 0 {
+							skipNext.Continuation = append([]byte(nil), delta.RetiredContinuation...)
+						} else {
+							skipNext.Continuation = nil
+						}
+					}
 					if saveErr := e.cursors.Save(ctx, skipNext, cursor.Revision); saveErr != nil {
 						return fmt.Errorf("save cursor after skipping oversized line: %w", saveErr)
 					}
@@ -505,7 +513,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 				return fmt.Errorf("watermark: %w", err)
 			}
 			markOversizedBatchProvenance(delta, turns, marks, batches, watermarks)
-			if err := e.stageAndUpload(ctx, ref, authorization, cursor, next, batches, watermarks, isolatedOversized); err != nil {
+			if err := e.stageAndUpload(ctx, ref, authorization, cursor, next, batches, watermarks, isolatedOversized, delta.RetiredContinuation, delta.HasRetiredCont); err != nil {
 				return err
 			}
 			// P2-1: Stop at the 64 MiB local threshold (or isolated oversized
@@ -539,6 +547,8 @@ func (e *Engine) stageAndUpload(
 	batches []EncodedBatch,
 	watermarks []BatchWatermark,
 	oversizedSingleLine bool,
+	retiredCont json.RawMessage,
+	hasRetiredCont bool,
 ) error {
 	authRef := OutboxAuthRef{
 		Kind:             ref.Kind,
@@ -558,6 +568,8 @@ func (e *Engine) stageAndUpload(
 		Batches:             batches,
 		BatchWatermarks:     watermarks,
 		OversizedSingleLine: oversizedSingleLine,
+		RetiredContinuation: append([]byte(nil), retiredCont...),
+		HasRetiredCont:      hasRetiredCont,
 	}
 	if err := e.cursors.StageOutbox(ctx, stage, previous.Revision); err != nil {
 		return fmt.Errorf("stage outbox: %w", err)
@@ -705,6 +717,13 @@ func retiredRejectedCursor(stage OutboxStage) SourceCursor {
 		retired.LastTurnSeq = 0
 	} else {
 		retired.LastTurnSeq = stage.BaseCursor.LastTurnSeq
+	}
+	if stage.HasRetiredCont {
+		if len(stage.RetiredContinuation) > 0 {
+			retired.Continuation = append([]byte(nil), stage.RetiredContinuation...)
+		} else {
+			retired.Continuation = nil
+		}
 	}
 	return retired
 }
