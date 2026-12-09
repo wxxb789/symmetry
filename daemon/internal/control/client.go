@@ -19,9 +19,8 @@ const maxResponseBytes = 1 << 20
 
 // APIError is a non-2xx control response with its machine-readable code.
 type APIError struct {
-	Status  int
-	Code    string
-	Message string
+	Status int
+	Code   string
 }
 
 func (e *APIError) Error() string {

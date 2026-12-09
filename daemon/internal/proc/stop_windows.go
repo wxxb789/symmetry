@@ -62,6 +62,10 @@ func waitForExit(ctx context.Context, process windows.Handle, grace time.Duratio
 		timeout = uint32(grace.Milliseconds())
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	event, err := windows.WaitForSingleObject(process, timeout)
 	if err != nil {
 		return err

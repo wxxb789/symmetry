@@ -24,7 +24,6 @@ const showSession = (email: string, expires: string): void => {
 };
 
 const beginLogin = async (): Promise<void> => {
-  const config = await authConfig();
   const verifier = createCodeVerifier();
   const challenge = await codeChallengeFor(verifier);
   const response = await startLogin(challenge, location.pathname);

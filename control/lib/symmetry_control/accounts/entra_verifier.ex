@@ -103,8 +103,7 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
   end
 
   defp issuer_mentions_tid?(issuer, tid) do
-    issuer == "https://login.microsoftonline.com/#{tid}/v2.0" or
-      issuer == "https://sts.windows.net/#{tid}/"
+    issuer == Settings.issuer_for_tid(tid) or issuer == "https://sts.windows.net/#{tid}/"
   end
 
   defp audience(%{"aud" => aud}) when is_binary(aud) do
@@ -130,18 +129,13 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
   end
 
   defp not_before(nil, _now, _skew), do: :ok
-  defp not_before(nbf, _now, _skew) when not is_integer(nbf), do: {:error, :token_invalid}
-
-  defp not_before(nbf, now, skew) do
-    if nbf > now + skew, do: {:error, :token_not_yet_valid}, else: :ok
-  end
+  defp not_before(nbf, now, skew), do: not_future(nbf, now, skew)
 
   defp issued_at(nil, _now, _skew), do: :ok
-  defp issued_at(iat, _now, _skew) when not is_integer(iat), do: {:error, :token_invalid}
+  defp issued_at(iat, now, skew), do: not_future(iat, now, skew)
 
-  defp issued_at(iat, now, skew) do
-    if iat > now + skew, do: {:error, :token_not_yet_valid}, else: :ok
-  end
+  defp not_future(timestamp, _now, _skew) when not is_integer(timestamp), do: {:error, :token_invalid}
+  defp not_future(timestamp, now, skew), do: if(timestamp > now + skew, do: {:error, :token_not_yet_valid}, else: :ok)
 
   defp subject(claims) do
     if present?(claims["oid"]), do: :ok, else: {:error, :missing_subject}
@@ -160,8 +154,6 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
 
     cond do
       claims["idtyp"] == "app" -> {:error, :invalid_enrollment_token_class}
-      not present?(claims["oid"]) -> {:error, :invalid_enrollment_token_class}
-      claims["aud"] != Settings.client_id() -> {:error, :invalid_enrollment_token_class}
       claims["azp"] != Settings.client_id() -> {:error, :authorized_party_mismatch}
       "Instance.Enroll" not in scopes -> {:error, :invalid_enrollment_token_class}
       true -> :ok

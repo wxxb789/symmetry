@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -125,19 +126,7 @@ func (d *DeviceClient) pollOnce(ctx context.Context, deviceCode string) (string,
 		"device_code": {deviceCode},
 	}
 
-	endpoint, err := d.resolve("/oauth2/v2.0/token")
-	if err != nil {
-		return "", 0, err
-	}
-
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", 0, err
-	}
-	request.Header.Set("content-type", "application/x-www-form-urlencoded")
-	request.Header.Set("accept", "application/json")
-
-	response, err := d.http().Do(request)
+	response, err := d.sendForm(ctx, "/oauth2/v2.0/token", form)
 	if err != nil {
 		return "", 0, fmt.Errorf("entra device poll: %w", err)
 	}
@@ -179,19 +168,7 @@ func (d *DeviceClient) pollOnce(ctx context.Context, deviceCode string) (string,
 }
 
 func (d *DeviceClient) postForm(ctx context.Context, path string, form url.Values, target any) error {
-	endpoint, err := d.resolve(path)
-	if err != nil {
-		return err
-	}
-
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return err
-	}
-	request.Header.Set("content-type", "application/x-www-form-urlencoded")
-	request.Header.Set("accept", "application/json")
-
-	response, err := d.http().Do(request)
+	response, err := d.sendForm(ctx, path, form)
 	if err != nil {
 		return fmt.Errorf("entra device request: %w", err)
 	}
@@ -203,10 +180,28 @@ func (d *DeviceClient) postForm(ctx context.Context, path string, form url.Value
 	return json.NewDecoder(io.LimitReader(response.Body, maxDeviceResponseBytes)).Decode(target)
 }
 
+func (d *DeviceClient) sendForm(ctx context.Context, path string, form url.Values) (*http.Response, error) {
+	endpoint, err := d.resolve(path)
+	if err != nil {
+		return nil, err
+	}
+
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("content-type", "application/x-www-form-urlencoded")
+	request.Header.Set("accept", "application/json")
+	return d.http().Do(request)
+}
+
 func (d *DeviceClient) resolve(path string) (string, error) {
 	parsed, err := url.Parse(strings.TrimRight(d.AuthorityURL, "/") + path)
 	if err != nil {
 		return "", err
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", errors.New("entra authority must use http or https")
 	}
 	if parsed.Scheme != "https" && !isLoopbackHost(parsed.Hostname()) {
 		return "", errors.New("entra authority must use https outside loopback development")
@@ -214,15 +209,26 @@ func (d *DeviceClient) resolve(path string) (string, error) {
 	return parsed.String(), nil
 }
 
+var defaultHTTPClient = &http.Client{
+	Timeout: 30 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 func (d *DeviceClient) http() *http.Client {
 	if d.HTTP != nil {
 		return d.HTTP
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return defaultHTTPClient
 }
 
 func isLoopbackHost(host string) bool {
-	return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Flow is the observable interactive enrollment sequence.

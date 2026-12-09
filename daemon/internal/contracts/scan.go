@@ -4,7 +4,6 @@ package contracts
 import (
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -345,18 +344,10 @@ func unsafeIntegerLexeme(lexeme string) bool {
 	if len(digits) > 0 && digits[0] == '-' {
 		digits = digits[1:]
 	}
-	digits = trimLeadingZeros(digits)
 	if len(digits) != len(maxSafeInteger) {
 		return len(digits) > len(maxSafeInteger)
 	}
 	return digits > maxSafeInteger
-}
-
-func trimLeadingZeros(value string) string {
-	for len(value) > 1 && value[0] == '0' {
-		value = value[1:]
-	}
-	return value
 }
 
 // Decode runs the raw scan, JSON decode, and Draft 7 validation in order.
@@ -372,12 +363,4 @@ func Decode(validator *Validator, schemaName string, data []byte) (map[string]an
 		return nil, err
 	}
 	return decoded, nil
-}
-
-// SafeInteger reports whether a decimal lexeme fits the JSON safe-integer range.
-func SafeInteger(lexeme string) bool {
-	if _, err := strconv.ParseInt(lexeme, 10, 64); err != nil {
-		return false
-	}
-	return !unsafeIntegerLexeme(lexeme)
 }

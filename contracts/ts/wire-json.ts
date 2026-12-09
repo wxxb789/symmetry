@@ -12,6 +12,18 @@ export type WireScanResult =
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const maxDepth = 256;
 const maxSafeIntegerDigits = "9007199254740991";
+const simpleEscapes: Record<string, string> = {
+  '"': '"',
+  "\\": "\\",
+  "/": "/",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+};
+const numberPattern = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
+const integerPattern = /^-?[0-9]+$/;
 
 class WireFailure extends Error {
   readonly code: WireFailureCode;
@@ -176,8 +188,7 @@ class JsonScanner {
       this.index += 1;
       const escape = this.text[this.index];
       if (escape === undefined) this.fail("invalid_json", "unterminated JSON escape");
-      const simple: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
-      const mapped = simple[escape];
+      const mapped = simpleEscapes[escape];
       if (mapped !== undefined) {
         value += mapped;
         this.index += 1;
@@ -217,24 +228,18 @@ class JsonScanner {
   }
 
   private scanNumber(): void {
-    const match = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/.exec(this.text.slice(this.index));
+    numberPattern.lastIndex = this.index;
+    const match = numberPattern.exec(this.text);
     if (match === null) this.fail("invalid_json", "invalid JSON number");
     const lexeme = match[0];
     this.index += lexeme.length;
-    if (lexeme.endsWith(".") ) this.fail("invalid_json", "invalid JSON number");
-    if (/^-?[0-9]+$/.test(lexeme) && isUnsafeIntegerLexeme(lexeme)) {
+    if (integerPattern.test(lexeme) && isUnsafeIntegerLexeme(lexeme)) {
       this.fail("unsafe_integer", "integer exceeds the JSON safe-integer range");
     }
   }
 }
 
-export const scanWireJson = (bytes: Uint8Array): WireScanResult => {
-  let text: string;
-  try {
-    text = utf8Decoder.decode(bytes);
-  } catch {
-    return { ok: false, code: "invalid_utf8", message: "payload is not valid UTF-8", offset: 0 };
-  }
+const scanDecodedText = (text: string): WireScanResult => {
   try {
     new JsonScanner(text).scanDocument();
     return { ok: true };
@@ -246,10 +251,33 @@ export const scanWireJson = (bytes: Uint8Array): WireScanResult => {
   }
 };
 
+const decodeUtf8 = (bytes: Uint8Array): string | null => {
+  try {
+    return utf8Decoder.decode(bytes);
+  } catch {
+    return null;
+  }
+};
+
+const invalidUtf8Failure: Extract<WireScanResult, { ok: false }> = {
+  ok: false,
+  code: "invalid_utf8",
+  message: "payload is not valid UTF-8",
+  offset: 0,
+};
+
+export const scanWireJson = (bytes: Uint8Array): WireScanResult => {
+  const text = decodeUtf8(bytes);
+  if (text === null) return invalidUtf8Failure;
+  return scanDecodedText(text);
+};
+
 export const parseWireJson = (bytes: Uint8Array): { ok: true; value: unknown } | Extract<WireScanResult, { ok: false }> => {
-  const scan = scanWireJson(bytes);
+  const text = decodeUtf8(bytes);
+  if (text === null) return invalidUtf8Failure;
+  const scan = scanDecodedText(text);
   if (!scan.ok) return scan;
-  return { ok: true, value: JSON.parse(utf8Decoder.decode(bytes)) };
+  return { ok: true, value: JSON.parse(text) };
 };
 
 export const isWireObject = (value: unknown): value is Record<string, unknown> =>

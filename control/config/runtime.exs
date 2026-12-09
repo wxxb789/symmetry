@@ -25,10 +25,12 @@ if config_env() == :prod do
   config :symmetry_control, SymmetryControlWeb.Endpoint,
     secret_key_base: System.fetch_env!("SECRET_KEY_BASE"),
     url: [host: System.get_env("PHX_HOST", "localhost")]
-end
 
-if config_env() == :prod do
   config :symmetry_control, :contracts, directory: System.get_env("SYMMETRY_CONTRACTS_DIR", "/app/contracts")
+
+  for variable <- ["ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "SYMMETRY_CLOAK_PRIMARY_KEY"] do
+    System.fetch_env!(variable)
+  end
 end
 
 public_origin =
@@ -69,12 +71,6 @@ end
 
 if config_env() != :prod do
   config :symmetry_control, :dev_auth_bypass, dev_auth_bypass
-end
-
-if config_env() == :prod do
-  for variable <- ["ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "SYMMETRY_CLOAK_PRIMARY_KEY"] do
-    System.fetch_env!(variable)
-  end
 end
 
 primary_key =

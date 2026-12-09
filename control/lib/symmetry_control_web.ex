@@ -10,8 +10,6 @@ defmodule SymmetryControlWeb do
       use Phoenix.Controller, formats: [:json], layouts: []
 
       import Plug.Conn
-
-      alias SymmetryControlWeb.Router.Helpers, as: Routes
     end
   end
 

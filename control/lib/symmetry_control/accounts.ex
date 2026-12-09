@@ -185,35 +185,38 @@ defmodule SymmetryControl.Accounts do
   @spec upsert_user!(map()) :: User.t()
   def upsert_user!(claims) do
     team = ensure_team!()
-    tid = claims["tid"]
-    oid = claims["oid"]
+    {tid, oid} = {claims["tid"], claims["oid"]}
     email = claims["email"] || claims["preferred_username"] || claims["upn"]
     display_name = claims["name"] || email
 
-    case Repo.one(from u in User, where: u.entra_tid == ^tid and u.entra_oid == ^oid) do
-      nil ->
-        %User{group_verified_at: now()}
-        |> User.changeset(%{
-          team_id: team.id,
-          entra_tid: tid,
-          entra_oid: oid,
-          email: email,
-          display_name: display_name
-        })
-        |> Repo.insert!()
+    User
+    |> Repo.get_by(entra_tid: tid, entra_oid: oid)
+    |> save_user!(team.id, tid, oid, email, display_name)
+  end
 
-      %User{disabled_at: disabled} when not is_nil(disabled) ->
-        Repo.rollback(:user_disabled)
+  defp save_user!(nil, team_id, tid, oid, email, display_name) do
+    %User{group_verified_at: now()}
+    |> User.changeset(%{
+      team_id: team_id,
+      entra_tid: tid,
+      entra_oid: oid,
+      email: email,
+      display_name: display_name
+    })
+    |> Repo.insert!()
+  end
 
-      %User{} = user ->
-        user
-        |> Ecto.Changeset.change(%{
-          email: email || user.email,
-          display_name: display_name || user.display_name,
-          group_verified_at: now()
-        })
-        |> Repo.update!()
-    end
+  defp save_user!(%User{disabled_at: disabled}, _team_id, _tid, _oid, _email, _display_name) when not is_nil(disabled),
+    do: Repo.rollback(:user_disabled)
+
+  defp save_user!(%User{} = user, _team_id, _tid, _oid, email, display_name) do
+    user
+    |> Ecto.Changeset.change(%{
+      email: email || user.email,
+      display_name: display_name || user.display_name,
+      group_verified_at: now()
+    })
+    |> Repo.update!()
   end
 
   @spec enroll_instance(String.t(), map()) ::
@@ -295,11 +298,7 @@ defmodule SymmetryControl.Accounts do
   end
 
   defp check_session(session) do
-    cond do
-      not is_nil(session.revoked_at) -> {:error, :credential_revoked}
-      expired?(session.expires_at) -> {:error, :credential_expired}
-      true -> :ok
-    end
+    check_active(session.revoked_at, session.expires_at)
   end
 
   defp check_user(%User{disabled_at: disabled}) when not is_nil(disabled), do: {:error, :user_disabled}
@@ -321,11 +320,7 @@ defmodule SymmetryControl.Accounts do
   end
 
   defp check_instance(instance) do
-    cond do
-      not is_nil(instance.revoked_at) -> {:error, :credential_revoked}
-      expired?(instance.token_expires_at) -> {:error, :credential_expired}
-      true -> :ok
-    end
+    check_active(instance.revoked_at, instance.token_expires_at)
   end
 
   @spec authenticate_recall(String.t() | nil) :: {:ok, Credential.t()} | {:error, atom()}
@@ -345,9 +340,13 @@ defmodule SymmetryControl.Accounts do
   end
 
   defp check_recall(token) do
+    check_active(token.revoked_at, token.expires_at)
+  end
+
+  defp check_active(revoked_at, expires_at) do
     cond do
-      not is_nil(token.revoked_at) -> {:error, :credential_revoked}
-      expired?(token.expires_at) -> {:error, :credential_expired}
+      not is_nil(revoked_at) -> {:error, :credential_revoked}
+      expired?(expires_at) -> {:error, :credential_expired}
       true -> :ok
     end
   end

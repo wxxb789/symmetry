@@ -7,12 +7,7 @@ defmodule SymmetryControlWeb.ContractRequest do
   alias SymmetryControl.Settings
 
   def decode(conn, schema) do
-    body = conn.assigns[:raw_body] || ""
-
-    case Contracts.decode(schema, body, Settings.contracts_dir()) do
-      {:ok, data} -> {:ok, data}
-      {:error, code, message} -> {:error, code, message}
-    end
+    Contracts.decode(schema, conn.assigns[:raw_body] || "", Settings.contracts_dir())
   end
 
   def malformed(conn, code, message) do

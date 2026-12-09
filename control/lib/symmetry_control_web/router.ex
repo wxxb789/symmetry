@@ -16,10 +16,6 @@ defmodule SymmetryControlWeb.Router do
     plug CredentialAuth, kinds: [:user_session], privileged: true
   end
 
-  pipeline :instance_token do
-    plug CredentialAuth, kinds: [:instance_token]
-  end
-
   pipeline :instance_token_privileged do
     plug CredentialAuth, kinds: [:instance_token], privileged: true
   end

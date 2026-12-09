@@ -3,6 +3,7 @@ defmodule SymmetryControlWeb.SessionCookie do
 
   import Plug.Conn
 
+  alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Settings
 
   def put_session(conn, raw_token, max_age_seconds) do
@@ -29,7 +30,7 @@ defmodule SymmetryControlWeb.SessionCookie do
         "display_name" => user.display_name || user.email || user.id
       },
       "expires_at" => DateTime.to_iso8601(expires_at),
-      "csrf_token" => SymmetryControl.Accounts.Token.csrf_token(raw_token)
+      "csrf_token" => Token.csrf_token(raw_token)
     }
   end
 

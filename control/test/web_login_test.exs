@@ -64,14 +64,14 @@ defmodule SymmetryControlWeb.WebLoginTest do
   end
 
   test "delegated access tokens cannot be presented as browser identity tokens", %{conn: conn} do
-    {login, _nonce} = start_login(conn)
+    {login, nonce} = start_login(conn)
 
     response =
       conn
       |> send_cookie(Settings.login_cookie_name(), login.binding)
       |> json_post(
         "/portal/api/auth/session",
-        session_request(login.state, enrollment_token(%{"nonce" => nonce_from(login)}))
+        session_request(login.state, enrollment_token(%{"nonce" => nonce}))
       )
 
     assert response.status == 401
@@ -190,8 +190,6 @@ defmodule SymmetryControlWeb.WebLoginTest do
   defp session_request(state, id_token) do
     %{"schema_version" => "symmetry.v2.login_session_request", "state" => state, "id_token" => id_token}
   end
-
-  defp nonce_from(login), do: login.nonce
 
   defp put_required_group(value) do
     entra = Application.get_env(:symmetry_control, :entra)

@@ -5,7 +5,6 @@ defmodule SymmetryControl.AuthFixtures do
   alias SymmetryControl.Accounts.Instance
   alias SymmetryControl.Accounts.RecallToken
   alias SymmetryControl.Accounts.Token
-  alias SymmetryControl.Accounts.UserSession
   alias SymmetryControl.Repo
 
   def user(overrides \\ %{}) do
@@ -65,23 +64,6 @@ defmodule SymmetryControl.AuthFixtures do
       )
 
     {Repo.insert!(RecallToken.changeset(%RecallToken{}, attrs)), raw_token}
-  end
-
-  def user_session(user, overrides \\ %{}) do
-    raw_token = Token.random("sym_sess_", 32)
-
-    attrs =
-      Map.merge(
-        %{
-          user_id: user.id,
-          token_sha256: Token.hash(raw_token),
-          expires_at: DateTime.shift(DateTime.utc_now(), hour: 1),
-          created_at: DateTime.utc_now()
-        },
-        overrides
-      )
-
-    {Repo.insert!(UserSession.changeset(%UserSession{}, attrs)), raw_token}
   end
 
   def run(instance, overrides \\ %{}) do

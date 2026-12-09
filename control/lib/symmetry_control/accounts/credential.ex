@@ -65,7 +65,4 @@ defmodule SymmetryControl.Accounts.Credential do
       record: token
     }
   end
-
-  @spec privileged?(t()) :: boolean()
-  def privileged?(%__MODULE__{kind: kind}), do: kind in [:user_session, :instance_token]
 end

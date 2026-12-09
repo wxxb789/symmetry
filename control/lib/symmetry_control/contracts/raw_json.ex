@@ -10,6 +10,18 @@ defmodule SymmetryControl.Contracts.RawJson do
 
   @max_depth 256
   @max_safe_digits "9007199254740991"
+  @number_regex ~r/^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/
+  @integer_regex ~r/^-?[0-9]+$/
+  @simple_escapes %{
+    ?" => "\"",
+    ?\\ => "\\",
+    ?/ => "/",
+    ?b => "\b",
+    ?f => "\f",
+    ?n => "\n",
+    ?r => "\r",
+    ?t => "\t"
+  }
 
   @type error_code :: :invalid_utf8 | :invalid_json | :duplicate_key | :unsafe_integer | :trailing_data
 
@@ -51,20 +63,18 @@ defmodule SymmetryControl.Contracts.RawJson do
     fail(:invalid_json, "JSON nesting exceeds the supported depth")
   end
 
-  defp parse_value(binary, index, depth) do
-    case peek(binary, index) do
-      ?{ -> parse_object(binary, index + 1, depth)
-      ?[ -> parse_array(binary, index + 1, depth)
-      ?" -> elem(parse_string(binary, index), 1)
-      ?t -> parse_literal(binary, index, "true")
-      ?f -> parse_literal(binary, index, "false")
-      ?n -> parse_literal(binary, index, "null")
-      ?- -> parse_number(binary, index)
-      byte when byte >= ?0 and byte <= ?9 -> parse_number(binary, index)
-      :eof -> fail(:invalid_json, "unexpected end of JSON document")
-      _other -> fail(:invalid_json, "invalid JSON value")
-    end
-  end
+  defp parse_value(binary, index, depth), do: dispatch_value(peek(binary, index), binary, index, depth)
+
+  defp dispatch_value(?{, binary, index, depth), do: parse_object(binary, index + 1, depth)
+  defp dispatch_value(?[, binary, index, depth), do: parse_array(binary, index + 1, depth)
+  defp dispatch_value(?", binary, index, _depth), do: elem(parse_string(binary, index), 1)
+  defp dispatch_value(?t, binary, index, _depth), do: parse_literal(binary, index, "true")
+  defp dispatch_value(?f, binary, index, _depth), do: parse_literal(binary, index, "false")
+  defp dispatch_value(?n, binary, index, _depth), do: parse_literal(binary, index, "null")
+  defp dispatch_value(?-, binary, index, _depth), do: parse_number(binary, index)
+  defp dispatch_value(byte, binary, index, _depth) when byte in ?0..?9, do: parse_number(binary, index)
+  defp dispatch_value(:eof, _binary, _index, _depth), do: fail(:invalid_json, "unexpected end of JSON document")
+  defp dispatch_value(_other, _binary, _index, _depth), do: fail(:invalid_json, "invalid JSON value")
 
   defp parse_literal(binary, index, literal) do
     size = byte_size(literal)
@@ -164,17 +174,16 @@ defmodule SymmetryControl.Contracts.RawJson do
 
   defp parse_escape(binary, index) do
     case peek(binary, index) do
-      ?" -> {"\"", index + 1}
-      ?\\ -> {"\\", index + 1}
-      ?/ -> {"/", index + 1}
-      ?b -> {"\b", index + 1}
-      ?f -> {"\f", index + 1}
-      ?n -> {"\n", index + 1}
-      ?r -> {"\r", index + 1}
-      ?t -> {"\t", index + 1}
       ?u -> parse_unicode_escape(binary, index + 1)
       :eof -> fail(:invalid_json, "unterminated JSON escape")
-      _other -> fail(:invalid_json, "invalid JSON escape")
+      byte -> simple_escape(byte, index)
+    end
+  end
+
+  defp simple_escape(byte, index) do
+    case Map.fetch(@simple_escapes, byte) do
+      {:ok, char} -> {char, index + 1}
+      :error -> fail(:invalid_json, "invalid JSON escape")
     end
   end
 
@@ -182,26 +191,25 @@ defmodule SymmetryControl.Contracts.RawJson do
     {unit, next} = read_hex_unit(binary, index)
 
     cond do
-      unit >= 0xD800 and unit <= 0xDBFF ->
-        if peek(binary, next) == ?\\ and peek(binary, next + 1) == ?u do
-          {low, after_low} = read_hex_unit(binary, next + 2)
-
-          if low >= 0xDC00 and low <= 0xDFFF do
-            codepoint = 0x10000 + (unit - 0xD800) * 0x400 + (low - 0xDC00)
-            {<<codepoint::utf8>>, after_low}
-          else
-            fail(:invalid_utf8, "invalid UTF-16 surrogate pair escape")
-          end
-        else
-          fail(:invalid_utf8, "lone UTF-16 high surrogate escape")
-        end
-
-      unit >= 0xDC00 and unit <= 0xDFFF ->
-        fail(:invalid_utf8, "lone UTF-16 low surrogate escape")
-
-      true ->
-        {<<unit::utf8>>, next}
+      unit in 0xD800..0xDBFF -> parse_surrogate_pair(binary, unit, next)
+      unit in 0xDC00..0xDFFF -> fail(:invalid_utf8, "lone UTF-16 low surrogate escape")
+      true -> {<<unit::utf8>>, next}
     end
+  end
+
+  defp parse_surrogate_pair(binary, high, index) do
+    if peek(binary, index) != ?\\ or peek(binary, index + 1) != ?u do
+      fail(:invalid_utf8, "lone UTF-16 high surrogate escape")
+    end
+
+    {low, after_low} = read_hex_unit(binary, index + 2)
+
+    if low not in 0xDC00..0xDFFF do
+      fail(:invalid_utf8, "invalid UTF-16 surrogate pair escape")
+    end
+
+    codepoint = 0x10000 + (high - 0xD800) * 0x400 + (low - 0xDC00)
+    {<<codepoint::utf8>>, after_low}
   end
 
   defp read_hex_unit(binary, index) do
@@ -228,11 +236,11 @@ defmodule SymmetryControl.Contracts.RawJson do
   defp parse_number(binary, index) do
     {lexeme, next} = scan_number_lexeme(binary, index, [])
 
-    if !Regex.match?(~r/^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$/, lexeme) do
+    if not Regex.match?(@number_regex, lexeme) do
       fail(:invalid_json, "invalid JSON number")
     end
 
-    if Regex.match?(~r/^-?[0-9]+$/, lexeme) and unsafe_integer?(lexeme) do
+    if Regex.match?(@integer_regex, lexeme) and unsafe_integer?(lexeme) do
       fail(:unsafe_integer, "integer exceeds the JSON safe-integer range")
     end
 

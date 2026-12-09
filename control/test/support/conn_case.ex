@@ -3,6 +3,9 @@ defmodule SymmetryControl.ConnCase do
 
   import Plug.Conn
 
+  alias SymmetryControl.Accounts.Token
+  alias SymmetryControl.Settings
+
   defmacro __using__(opts) do
     quote do
       use SymmetryControl.DataCase, unquote(opts)
@@ -45,7 +48,7 @@ defmodule SymmetryControl.ConnCase do
 
   def send_csrf(conn, raw_session_token) do
     conn
-    |> put_req_header("origin", SymmetryControl.Settings.public_origin())
-    |> put_req_header("x-symmetry-csrf", SymmetryControl.Accounts.Token.csrf_token(raw_session_token))
+    |> put_req_header("origin", Settings.public_origin())
+    |> put_req_header("x-symmetry-csrf", Token.csrf_token(raw_session_token))
   end
 end

@@ -13,16 +13,12 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
   - package-ecosystem: npm
-    # One entry for the whole pnpm workspace: `contracts/`, `frontend/` and `browser/`
-    # share the root `pnpm-lock.yaml`, the repository's only lockfile on the npm side.
     directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
   - package-ecosystem: github-actions
-    directories:
-      - /
-      - /.github/actions/*
+    directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
