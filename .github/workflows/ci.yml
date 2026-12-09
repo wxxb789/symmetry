@@ -145,7 +145,7 @@ jobs:
         with:
           node-version: "26"
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: "12.17.0"
 
@@ -186,7 +186,7 @@ jobs:
         with:
           node-version: "26"
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: "12.17.0"
 
