@@ -54,15 +54,16 @@ type BatchWatermark struct {
 // committed before the stage was admitted so a partial-ACK revocation can
 // carry forward the already-acknowledged prefix cleanly.
 type OutboxStage struct {
-	SourceID        string           `json:"source_id"`
-	StageID         string           `json:"stage_id"`
-	Revision        uint64           `json:"revision"`
-	Auth            OutboxAuthRef    `json:"auth"`
-	BaseCursor      SourceCursor     `json:"base_cursor"`
-	Cursor          SourceCursor     `json:"cursor"`
-	Batches         []EncodedBatch   `json:"batches"`
-	BatchWatermarks []BatchWatermark `json:"batch_watermarks,omitempty"`
-	Acked           int              `json:"acked"`
+	SourceID            string           `json:"source_id"`
+	StageID             string           `json:"stage_id"`
+	Revision            uint64           `json:"revision"`
+	Auth                OutboxAuthRef    `json:"auth"`
+	BaseCursor          SourceCursor     `json:"base_cursor"`
+	Cursor              SourceCursor     `json:"cursor"`
+	Batches             []EncodedBatch   `json:"batches"`
+	BatchWatermarks     []BatchWatermark `json:"batch_watermarks,omitempty"`
+	Acked               int              `json:"acked"`
+	OversizedSingleLine bool             `json:"oversized_single_line,omitempty"`
 }
 
 // CursorStore is the single-writer durable cursor and outbox persistence

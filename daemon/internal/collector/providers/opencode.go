@@ -3,7 +3,9 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -21,7 +23,7 @@ type OpenCode struct{}
 func (OpenCode) Kind() string { return "opencode" }
 
 func (OpenCode) Discover(ctx context.Context, roots []string) ([]collector.SourceRef, error) {
-	return walkSources(ctx, "opencode", roots, func(path string, head []byte) discovered {
+	jsonlRefs, jsonlErr := walkSources(ctx, "opencode", roots, func(path string, head []byte) discovered {
 		object, ok := decodeObject(head)
 		if !ok {
 			return discovered{}
@@ -51,6 +53,12 @@ func (OpenCode) Discover(ctx context.Context, roots []string) ([]collector.Sourc
 			OK: id != "",
 		}
 	})
+	sqliteRefs, sqliteErr := discoverOpenCodeSQLite(ctx, roots)
+	refs := make([]collector.SourceRef, 0, len(jsonlRefs)+len(sqliteRefs))
+	refs = append(refs, jsonlRefs...)
+	refs = append(refs, sqliteRefs...)
+	sort.Slice(refs, func(i, j int) bool { return refs[i].SourceID < refs[j].SourceID })
+	return refs, errors.Join(jsonlErr, sqliteErr)
 }
 
 func (OpenCode) ParseIncremental(
@@ -58,7 +66,10 @@ func (OpenCode) ParseIncremental(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 ) (collector.ParseDelta, error) {
-	scan, err := collector.ScanSnapshot(ctx, ref.Path, cursor, openCodeRecordID)
+	if isOpenCodeSQLitePath(ref.Path) {
+		return parseOpenCodeSQLite(ctx, ref, cursor)
+	}
+	scan, err := collector.ScanSnapshotVerified(ctx, ref, cursor, openCodeRecordID)
 	if err != nil {
 		return collector.ParseDelta{}, err
 	}

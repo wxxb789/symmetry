@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -281,7 +282,7 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 	if !ok {
 		return Authorization{}, false, nil
 	}
-	auth, admitted, _, err := a.authorizeFromProbe(ref, probe, true)
+	auth, admitted, _, err := a.authorizeFromProbe(ref, cwd, probe, true)
 	return auth, admitted, err
 }
 
@@ -292,6 +293,7 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 // (so callers distinguish an incomplete probe from a confirmed revocation).
 func (a *EnrolledAuthority) authorizeFromProbe(
 	ref SourceRef,
+	resolvedCWD string,
 	probe gitWorktreeProbe,
 	rememberAdHoc bool,
 ) (auth Authorization, admitted bool, incompleteProof bool, err error) {
@@ -332,6 +334,13 @@ func (a *EnrolledAuthority) authorizeFromProbe(
 		}
 		if repo.WorktreeRoot != "" && !sameDirectory(repo.WorktreeRoot, probe.toplevel) {
 			continue
+		}
+		// P1-2: Explicitly exclude ad-hoc sources whose initial CWD is $HOME,
+		// a filesystem root (e.g. `/` or `C:\`), or a multi-repo parent
+		// directory — even when that directory or an enclosing directory is
+		// itself an enrolled Git repository.
+		if excludedAdHocCWD(resolvedCWD) {
+			return Authorization{}, false, false, nil
 		}
 		id := probe.physicalIdentity()
 		if !id.Complete() {
@@ -633,7 +642,7 @@ func (a *EnrolledAuthority) VerifyUnpinnedRediscovery(
 	// Evaluate the full live admission policy (including managed session claim
 	// precedence) so a newly admitted managed run claim supersedes and revokes
 	// an older local_adhoc outbox stage instead of replaying stale provenance.
-	current, admitted, incompleteProof, err := a.authorizeFromProbe(ref, probe, false)
+	current, admitted, incompleteProof, err := a.authorizeFromProbe(ref, cwd, probe, false)
 	if err != nil {
 		return OutboxAuthProofMissing, err
 	}
@@ -715,6 +724,67 @@ func sameDirectory(a, b string) bool {
 		return false
 	}
 	return os.SameFile(left, right)
+}
+
+// userHomeDirFn is injectable in unit tests so $HOME exclusion can be verified
+// deterministically without mutating the operator's real home directory.
+var userHomeDirFn = os.UserHomeDir
+
+// excludedAdHocCWD reports whether a resolved canonical CWD is an ambiguous
+// root that MUST never be admitted for local_adhoc collection:
+//   - filesystem root (`/` on Unix, `C:\` / drive root on Windows)
+//   - user home directory (`$HOME`)
+//   - multi-repo parent directory (a directory containing >= 2 direct child
+//     directories that each contain a `.git` entry)
+func excludedAdHocCWD(resolvedCWD string) bool {
+	if resolvedCWD == "" {
+		return true
+	}
+	if isFilesystemRoot(resolvedCWD) {
+		return true
+	}
+	if home, err := userHomeDirFn(); err == nil && home != "" {
+		if resolvedHome, ok := resolveExistingDir(home); ok && sameDirectory(resolvedCWD, resolvedHome) {
+			return true
+		}
+	}
+	return isMultiRepoParent(resolvedCWD)
+}
+
+func isFilesystemRoot(path string) bool {
+	cleaned := filepath.Clean(path)
+	return filepath.Dir(cleaned) == cleaned
+}
+
+func isMultiRepoParent(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	childRepos := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == ".git" {
+			continue
+		}
+		if !entry.IsDir() {
+			// Follow symlinks to directories only when checking for child repos.
+			if entry.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			info, serr := os.Stat(filepath.Join(dir, name))
+			if serr != nil || !info.IsDir() {
+				continue
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, name, ".git")); err == nil {
+			childRepos++
+			if childRepos >= 2 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var (

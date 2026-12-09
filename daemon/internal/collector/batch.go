@@ -4,12 +4,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
+	"strings"
 	"time"
 )
 
@@ -17,6 +16,7 @@ import (
 // harnesses that share a native id, and the binding carries the authority
 // decision that allowed the upload.
 type BatchSource struct {
+	InstanceID            string    `json:"instance_id,omitempty"`
 	HarnessKind           string    `json:"harness_kind"`
 	HarnessVersion        string    `json:"harness_version,omitempty"`
 	NativeSessionID       string    `json:"native_session_id"`
@@ -25,6 +25,7 @@ type BatchSource struct {
 	RepositorySlug        string    `json:"repository_slug,omitempty"`
 	RunID                 string    `json:"run_id,omitempty"`
 	GitBranch             string    `json:"git_branch,omitempty"`
+	HeadOID               string    `json:"head_oid,omitempty"`
 	Title                 string    `json:"title,omitempty"`
 	SeedSwitchID          string    `json:"seed_switch_id,omitempty"`
 	SeedReceiptSHA256     string    `json:"seed_receipt_sha256,omitempty"`
@@ -52,6 +53,115 @@ type EncodedBatch struct {
 	DecompressedBytes int    `json:"decompressed_bytes"`
 	CompressedBytes   int    `json:"compressed_bytes"`
 	Payload           []byte `json:"payload"`
+}
+
+// IsValidWireHarnessKind reports whether kind is in the binding v2 schema enum.
+func IsValidWireHarnessKind(kind string) bool {
+	switch kind {
+	case "claude", "codex", "omp", "pi", "omo", "opencode", "dsh", "antigravity":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLowerUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := range 36 {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isLowerHexOID(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// formatV2Timestamp formats ts strictly matching the schema regex
+// ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$.
+func formatV2Timestamp(ts time.Time) string {
+	t := normalizeTimestamp(ts, time.Unix(0, 0).UTC()).UTC()
+	micro := t.Nanosecond() / 1000
+	if micro == 0 {
+		return t.Format("2006-01-02T15:04:05Z")
+	}
+	frac := fmt.Sprintf("%06d", micro)
+	frac = strings.TrimRight(frac, "0")
+	return t.Format("2006-01-02T15:04:05") + "." + frac + "Z"
+}
+
+func parseV2Timestamp(raw string) (time.Time, error) {
+	if len(raw) < 20 || raw[len(raw)-1] != 'Z' {
+		return time.Time{}, fmt.Errorf("%w: invalid timestamp %q", ErrInvalidBatch, raw)
+	}
+	if dot := strings.IndexByte(raw, '.'); dot >= 0 {
+		fracLen := len(raw) - 1 - (dot + 1)
+		if fracLen < 1 || fracLen > 6 {
+			return time.Time{}, fmt.Errorf("%w: timestamp fractional precision out of bounds %q", ErrInvalidBatch, raw)
+		}
+	}
+	parsed, err := time.Parse("2006-01-02T15:04:05.999999Z", raw)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%w: invalid timestamp %q", ErrInvalidBatch, raw)
+	}
+	return parsed.UTC(), nil
+}
+
+func wireHarnessKind(kind string) string {
+	if IsValidWireHarnessKind(kind) {
+		return kind
+	}
+	// Non-production synthetic harness names (e.g. unit-test stubs) default to
+	// "dsh" so every encoded wire payload still conforms to the binding enum.
+	return "dsh"
+}
+
+func wireFilesTouched(paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(paths), MaxFilesTouched))
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if len(p) > 512 {
+			p = truncateUTF8(p, 512)
+		}
+		if p == "" {
+			continue
+		}
+		out = append(out, p)
+		if len(out) >= MaxFilesTouched {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // EncodeIngestBatch splits turns into batches of at most 100 turns, 2 MiB
@@ -82,13 +192,12 @@ func EncodeIngestBatch(source BatchSource, incarnationSeq int, turns []Collected
 }
 
 // encodeIngestBatchesAtomic splits turns into batches respecting all wire
-// limits (100 turns, 2 MiB decompressed, 512 KiB compressed) while keeping
-// turns from the same native source record or snapshot row atomic. If a single
-// native record or row produces more drafts than fit in one batch (>100 turns
-// or exceeding decompressed/compressed wire caps), fail closed with
-// ErrRecordExceedsBatchLimits before staging or sending any batch of it so a
-// partial ACK + revocation can never re-emit already-ACKed drafts at new
-// turn sequences.
+// limits (100 turns, 2 MiB decompressed, 512 KiB compressed). Distinct native
+// source records are kept on clean batch boundaries whenever they fit in a
+// batch; when a single valid native record fans out to > 100 derived turns (or
+// exceeds the 2 MiB / 512 KiB wire payload cap), its turns are chunked cleanly
+// into consecutive <= 100-turn batches (P2-2) rather than deadlocking the
+// source.
 func encodeIngestBatchesAtomic(source BatchSource, incarnationSeq int, turns []CollectedTurn, marks []turnSourceMark) ([]EncodedBatch, error) {
 	if err := validateBatchSource(source); err != nil {
 		return nil, err
@@ -116,13 +225,26 @@ func encodeIngestBatchesAtomicWithSource(sourceFor func(firstIdx, lastIdx int) B
 	for groupStart < len(groups) {
 		turnStart := groups[groupStart].start
 		turnEnd := groups[groupStart].end
+		if turnEnd-turnStart > MaxTurnsPerBatch {
+			// P2-2: A single valid native record fanned out to >100 derived
+			// turns. Split that single record's derived turns cleanly into
+			// consecutive <=100-turn upload batches (still enforcing 2 MiB
+			// decompressed and 512 KiB compressed limits per batch).
+			for chunkStart := turnStart; chunkStart < turnEnd; chunkStart += MaxTurnsPerBatch {
+				chunkEnd := min(chunkStart+MaxTurnsPerBatch, turnEnd)
+				encoded, err := encodeTurnSliceBounded(sourceFor, incarnationSeq, turns[chunkStart:chunkEnd], chunkStart)
+				if err != nil {
+					return nil, err
+				}
+				batches = append(batches, encoded...)
+			}
+			groupStart++
+			continue
+		}
 		nextGroup := groupStart + 1
 		for nextGroup < len(groups) && (groups[nextGroup].end-turnStart) <= MaxTurnsPerBatch {
 			turnEnd = groups[nextGroup].end
 			nextGroup++
-		}
-		if turnEnd-turnStart > MaxTurnsPerBatch {
-			return nil, fmt.Errorf("%w: %d turns exceed %d-turn batch cap", ErrRecordExceedsBatchLimits, turnEnd-turnStart, MaxTurnsPerBatch)
 		}
 		encoded, err := encodeChunkAtomic(sourceFor, incarnationSeq, turns[turnStart:turnEnd], groups[groupStart:nextGroup], turnStart, turnStart)
 		if err != nil {
@@ -200,7 +322,9 @@ func encodeChunkAtomic(sourceFor func(firstIdx, lastIdx int) BatchSource, incarn
 		if len(turns) <= 1 {
 			return nil, ErrTurnExceedsBatchLimits
 		}
-		return nil, fmt.Errorf("%w: %d turns exceed batch payload limits", ErrRecordExceedsBatchLimits, len(turns))
+		// P2-2: Single native record produced <= 100 turns whose combined wire
+		// payload exceeded 2 MiB / 512 KiB; split cleanly at turn granularity.
+		return encodeTurnSliceBounded(sourceFor, incarnationSeq, turns, globalOffset)
 	}
 	mid := len(groups) / 2
 	splitTurn := groups[mid].start - base
@@ -209,6 +333,49 @@ func encodeChunkAtomic(sourceFor func(firstIdx, lastIdx int) BatchSource, incarn
 		return nil, err
 	}
 	right, err := encodeChunkAtomic(sourceFor, incarnationSeq, turns[splitTurn:], groups[mid:], base+splitTurn, globalOffset+splitTurn)
+	if err != nil {
+		return nil, err
+	}
+	return append(left, right...), nil
+}
+
+func encodeTurnSliceBounded(sourceFor func(firstIdx, lastIdx int) BatchSource, incarnationSeq int, turns []CollectedTurn, globalOffset int) ([]EncodedBatch, error) {
+	source := sourceFor(globalOffset, globalOffset+len(turns)-1)
+	if err := validateBatchSource(source); err != nil {
+		return nil, err
+	}
+	source.StartedAt = normalizeTimestamp(source.StartedAt, time.Unix(0, 0).UTC())
+	payload, batchID, err := marshalBatch(source, incarnationSeq, turns)
+	if err != nil {
+		return nil, err
+	}
+	if len(payload) <= MaxBatchDecompressedBytes {
+		compressed, err := compressPayload(payload)
+		if err != nil {
+			return nil, err
+		}
+		if len(compressed) <= MaxBatchCompressedBytes {
+			return []EncodedBatch{{
+				BatchID:           batchID,
+				IncarnationSeq:    incarnationSeq,
+				TurnCount:         len(turns),
+				FirstTurnSeq:      turns[0].TurnSeq,
+				LastTurnSeq:       turns[len(turns)-1].TurnSeq,
+				DecompressedBytes: len(payload),
+				CompressedBytes:   len(compressed),
+				Payload:           compressed,
+			}}, nil
+		}
+	}
+	if len(turns) <= 1 {
+		return nil, ErrTurnExceedsBatchLimits
+	}
+	mid := len(turns) / 2
+	left, err := encodeTurnSliceBounded(sourceFor, incarnationSeq, turns[:mid], globalOffset)
+	if err != nil {
+		return nil, err
+	}
+	right, err := encodeTurnSliceBounded(sourceFor, incarnationSeq, turns[mid:], globalOffset+mid)
 	if err != nil {
 		return nil, err
 	}
@@ -253,30 +420,71 @@ func encodeChunk(source BatchSource, incarnationSeq int, turns []CollectedTurn) 
 	return append(left, right...), nil
 }
 
-// marshalBatch serializes the turns once and assembles the envelope around the
-// exact turn bytes, so the batch id covers the same bytes that are uploaded.
+// marshalBatch serializes one batch strictly conforming to the binding v2 wire
+// schema `contracts/v2/archive-ingest-request.schema.json`. The deterministic
+// UUID-form batch_id is derived from the canonical wire session/turn bytes so
+// ACK-loss replays are byte-identical and idempotent.
 func marshalBatch(source BatchSource, incarnationSeq int, turns []CollectedTurn) ([]byte, string, error) {
-	turnBytes, err := encodeJSON(turns)
+	for _, turn := range turns {
+		if err := validateCollectedTurnCaps(turn); err != nil {
+			return nil, "", err
+		}
+	}
+	instanceID := source.InstanceID
+	if instanceID == "" {
+		instanceID = DefaultInstanceID
+	}
+	startedAt := normalizeTimestamp(source.StartedAt, time.Unix(0, 0).UTC())
+	lastActivity := startedAt
+	wireTurns := make([]ArchiveIngestTurn, len(turns))
+	for i, turn := range turns {
+		occ := normalizeTimestamp(turn.OccurredAt, startedAt)
+		if occ.After(lastActivity) {
+			lastActivity = occ
+		}
+		wireTurns[i] = ArchiveIngestTurn{
+			IncarnationSeq: turn.IncarnationSeq,
+			TurnSeq:        turn.TurnSeq,
+			NativeEntryID:  truncateUTF8(turn.NativeEntryID, MaxEntryIDBytes),
+			Role:           turn.Role,
+			ToolName:       truncateUTF8(turn.ToolName, MaxToolNameBytes),
+			FilesTouched:   wireFilesTouched(turn.FilesTouched),
+			ContentText:    turn.ContentText,
+			ContentSHA256:  turn.ContentSHA256,
+			OccurredAt:     formatV2Timestamp(occ),
+		}
+	}
+	gitBranch := truncateUTF8(source.GitBranch, 255)
+	headOID := ""
+	if isLowerHexOID(source.HeadOID) {
+		headOID = source.HeadOID
+	}
+	session := ArchiveIngestSession{
+		NativeSessionID: source.NativeSessionID,
+		HarnessKind:     wireHarnessKind(source.HarnessKind),
+		Origin:          source.Origin,
+		GitBranch:       gitBranch,
+		HeadOID:         headOID,
+		StartedAt:       formatV2Timestamp(startedAt),
+		LastActivityAt:  formatV2Timestamp(lastActivity),
+		Turns:           wireTurns,
+	}
+	sessionsBytes, err := encodeJSON([]ArchiveIngestSession{session})
 	if err != nil {
 		return nil, "", err
 	}
-	sourceBytes, err := encodeJSON(source)
+	batchID := computeBatchUUID(instanceID, sessionsBytes)
+	req := ArchiveIngestRequest{
+		SchemaVersion: ArchiveIngestSchemaVersion,
+		BatchID:       batchID,
+		InstanceID:    instanceID,
+		Sessions:      []ArchiveIngestSession{session},
+	}
+	payload, err := encodeJSON(req)
 	if err != nil {
 		return nil, "", err
 	}
-	batchID := computeBatchID(sourceBytes, incarnationSeq, turnBytes)
-	var out bytes.Buffer
-	out.Grow(len(turnBytes) + len(sourceBytes) + 128)
-	out.WriteString(`{"batch_id":"`)
-	out.WriteString(batchID)
-	out.WriteString(`","source":`)
-	out.Write(sourceBytes)
-	out.WriteString(`,"incarnation_seq":`)
-	out.WriteString(strconv.Itoa(incarnationSeq))
-	out.WriteString(`,"turns":`)
-	out.Write(turnBytes)
-	out.WriteString(`}`)
-	return out.Bytes(), batchID, nil
+	return payload, batchID, nil
 }
 
 // encodeJSON is the single canonical encoder shared by the sender and the
@@ -292,14 +500,21 @@ func encodeJSON(value any) ([]byte, error) {
 	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
 }
 
-func computeBatchID(sourceBytes []byte, incarnationSeq int, turnBytes []byte) string {
+// computeBatchUUID derives a deterministic RFC 4122 UUID-v5-shaped lowercase
+// hex batch_id from (schema_version, instance_id, sessions) so identical wire
+// payloads always produce the exact same UUID-form batch_id.
+func computeBatchUUID(instanceID string, sessionsBytes []byte) string {
 	hasher := sha256.New()
-	hasher.Write(sourceBytes)
+	hasher.Write([]byte(ArchiveIngestSchemaVersion))
 	hasher.Write([]byte{0})
-	hasher.Write([]byte(strconv.Itoa(incarnationSeq)))
+	hasher.Write([]byte(instanceID))
 	hasher.Write([]byte{0})
-	hasher.Write(turnBytes)
-	return hex.EncodeToString(hasher.Sum(nil))
+	hasher.Write(sessionsBytes)
+	sum := hasher.Sum(nil)
+	sum[6] = (sum[6] & 0x0f) | 0x50
+	sum[8] = (sum[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
 
 func compressPayload(payload []byte) ([]byte, error) {
@@ -317,37 +532,99 @@ func compressPayload(payload []byte) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-// DecodeBoundedIngestBatch enforces both ceilings with preallocated,
-// capacity-bounded buffers: at most 512 KiB + 1 of compressed input and 2 MiB
-// + 1 of inflated output are ever allocated before JSON decoding.
-func DecodeBoundedIngestBatch(reader io.Reader) (IngestBatch, error) {
+// DecodeBoundedArchiveIngestRequest enforces both compressed (512 KiB) and
+// decompressed (2 MiB) ceilings with preallocated, capacity-bounded buffers,
+// decodes the binding v2 ArchiveIngestRequest strictly (rejecting unknown
+// fields), and validates every contract constraint including batch_id.
+func DecodeBoundedArchiveIngestRequest(reader io.Reader) (ArchiveIngestRequest, error) {
 	compressed, ok, err := readBounded(reader, MaxBatchCompressedBytes)
 	if err != nil {
-		return IngestBatch{}, err
+		return ArchiveIngestRequest{}, err
 	}
 	if !ok {
-		return IngestBatch{}, ErrCompressedBatchTooLarge
+		return ArchiveIngestRequest{}, ErrCompressedBatchTooLarge
 	}
 	gzipReader, err := gzip.NewReader(bytes.NewReader(compressed))
 	if err != nil {
-		return IngestBatch{}, fmt.Errorf("%w: %v", ErrInvalidBatch, err)
+		return ArchiveIngestRequest{}, fmt.Errorf("%w: %v", ErrInvalidBatch, err)
 	}
 	defer gzipReader.Close()
 	decompressed, ok, err := readBounded(gzipReader, MaxBatchDecompressedBytes)
 	if err != nil {
-		return IngestBatch{}, fmt.Errorf("%w: %v", ErrInvalidBatch, err)
+		return ArchiveIngestRequest{}, fmt.Errorf("%w: %v", ErrInvalidBatch, err)
 	}
 	if !ok {
-		return IngestBatch{}, ErrDecompressedBatchTooLarge
+		return ArchiveIngestRequest{}, ErrDecompressedBatchTooLarge
 	}
-	var batch IngestBatch
-	if err := json.Unmarshal(decompressed, &batch); err != nil {
-		return IngestBatch{}, fmt.Errorf("%w: %v", ErrInvalidBatch, err)
+	var req ArchiveIngestRequest
+	dec := json.NewDecoder(bytes.NewReader(decompressed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return ArchiveIngestRequest{}, fmt.Errorf("%w: %v", ErrInvalidBatch, err)
 	}
-	if err := ValidateIngestBatch(batch); err != nil {
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return ArchiveIngestRequest{}, fmt.Errorf("%w: trailing JSON content", ErrInvalidBatch)
+	}
+	if err := ValidateArchiveIngestRequest(req); err != nil {
+		return ArchiveIngestRequest{}, err
+	}
+	return req, nil
+}
+
+// DecodeBoundedIngestBatch decodes and validates a compressed v2
+// ArchiveIngestRequest and projects its single session into an IngestBatch view
+// for callers and tests inspecting session/turn data.
+func DecodeBoundedIngestBatch(reader io.Reader) (IngestBatch, error) {
+	req, err := DecodeBoundedArchiveIngestRequest(reader)
+	if err != nil {
 		return IngestBatch{}, err
 	}
-	return batch, nil
+	if len(req.Sessions) != 1 || len(req.Sessions[0].Turns) == 0 {
+		return IngestBatch{}, fmt.Errorf("%w: expected single non-empty session", ErrInvalidBatch)
+	}
+	sess := req.Sessions[0]
+	startedAt, err := parseV2Timestamp(sess.StartedAt)
+	if err != nil {
+		return IngestBatch{}, err
+	}
+	incarnation := sess.Turns[0].IncarnationSeq
+	turns := make([]CollectedTurn, len(sess.Turns))
+	for i, wt := range sess.Turns {
+		var occ time.Time
+		if wt.OccurredAt != "" {
+			occ, err = parseV2Timestamp(wt.OccurredAt)
+			if err != nil {
+				return IngestBatch{}, err
+			}
+		}
+		turns[i] = CollectedTurn{
+			SessionID:        sess.NativeSessionID,
+			IncarnationSeq:   wt.IncarnationSeq,
+			TurnSeq:          wt.TurnSeq,
+			NativeEntryID:    wt.NativeEntryID,
+			Role:             wt.Role,
+			ToolName:         wt.ToolName,
+			FilesTouched:     wt.FilesTouched,
+			FilesTouchedText: FilesTouchedText(wt.FilesTouched),
+			ContentText:      wt.ContentText,
+			ContentSHA256:    wt.ContentSHA256,
+			OccurredAt:       occ,
+		}
+	}
+	return IngestBatch{
+		BatchID: req.BatchID,
+		Source: BatchSource{
+			InstanceID:      req.InstanceID,
+			HarnessKind:     sess.HarnessKind,
+			NativeSessionID: sess.NativeSessionID,
+			Origin:          sess.Origin,
+			GitBranch:       sess.GitBranch,
+			HeadOID:         sess.HeadOID,
+			StartedAt:       startedAt,
+		},
+		IncarnationSeq: incarnation,
+		Turns:          turns,
+	}, nil
 }
 
 // readBounded reads at most limit bytes and reports whether the input ended.
@@ -367,10 +644,122 @@ func readBounded(reader io.Reader, limit int) ([]byte, bool, error) {
 	return buffer[:filled], false, nil
 }
 
-// ValidateIngestBatch re-checks the server-aligned batch contract, including
-// recomputing the batch id from the canonical bytes the sender used.
+// ValidateArchiveIngestRequest enforces every rule of
+// contracts/v2/archive-ingest-request.schema.json plus batch_id integrity.
+func ValidateArchiveIngestRequest(req ArchiveIngestRequest) error {
+	if req.SchemaVersion != ArchiveIngestSchemaVersion {
+		return fmt.Errorf("%w: invalid schema_version %q", ErrInvalidBatch, req.SchemaVersion)
+	}
+	if !isLowerUUID(req.InstanceID) {
+		return fmt.Errorf("%w: invalid instance_id %q", ErrInvalidBatch, req.InstanceID)
+	}
+	if req.BatchID != "" && !isLowerUUID(req.BatchID) {
+		return fmt.Errorf("%w: invalid batch_id %q", ErrInvalidBatch, req.BatchID)
+	}
+	if len(req.Sessions) < 1 || len(req.Sessions) > 32 {
+		return fmt.Errorf("%w: sessions count %d out of [1,32]", ErrInvalidBatch, len(req.Sessions))
+	}
+	if req.BatchID != "" {
+		sessionsBytes, err := encodeJSON(req.Sessions)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidBatch, err)
+		}
+		if computeBatchUUID(req.InstanceID, sessionsBytes) != req.BatchID {
+			return ErrBatchIDMismatch
+		}
+	}
+	for _, sess := range req.Sessions {
+		if len(sess.NativeSessionID) < 1 || len(sess.NativeSessionID) > 256 {
+			return fmt.Errorf("%w: invalid native_session_id", ErrInvalidBatch)
+		}
+		if !IsValidWireHarnessKind(sess.HarnessKind) {
+			return fmt.Errorf("%w: invalid harness_kind %q", ErrInvalidBatch, sess.HarnessKind)
+		}
+		if !sess.Origin.Valid() {
+			return fmt.Errorf("%w: invalid origin %q", ErrInvalidBatch, sess.Origin)
+		}
+		if len(sess.GitBranch) > 255 {
+			return fmt.Errorf("%w: git_branch exceeds 255 bytes", ErrInvalidBatch)
+		}
+		if sess.HeadOID != "" && !isLowerHexOID(sess.HeadOID) {
+			return fmt.Errorf("%w: invalid head_oid", ErrInvalidBatch)
+		}
+		if _, err := parseV2Timestamp(sess.StartedAt); err != nil {
+			return err
+		}
+		if _, err := parseV2Timestamp(sess.LastActivityAt); err != nil {
+			return err
+		}
+		if len(sess.Turns) > MaxTurnsPerBatch {
+			return ErrBatchTurnLimit
+		}
+		for _, turn := range sess.Turns {
+			if turn.IncarnationSeq < 1 || turn.TurnSeq < 1 {
+				return fmt.Errorf("%w: invalid turn sequence", ErrInvalidBatch)
+			}
+			if !turn.Role.Valid() {
+				return fmt.Errorf("%w: invalid role %q", ErrInvalidBatch, turn.Role)
+			}
+			if len(turn.NativeEntryID) > MaxEntryIDBytes ||
+				len(turn.ToolName) > MaxToolNameBytes ||
+				len(turn.ContentText) > MaxContentTextBytes ||
+				len(turn.FilesTouched) > MaxFilesTouched {
+				return fmt.Errorf("%w: turn field exceeds cap", ErrInvalidBatch)
+			}
+			for _, f := range turn.FilesTouched {
+				if len(f) < 1 || len(f) > 512 {
+					return fmt.Errorf("%w: files_touched path length invalid", ErrInvalidBatch)
+				}
+			}
+			if metadataBytes(turn.FilesTouched) > MaxFileMetadataBytes {
+				return fmt.Errorf("%w: file metadata exceeds cap", ErrInvalidBatch)
+			}
+			if !isHexSHA256(turn.ContentSHA256) {
+				return fmt.Errorf("%w: invalid content_sha256", ErrInvalidBatch)
+			}
+			if turn.OccurredAt != "" {
+				if _, err := parseV2Timestamp(turn.OccurredAt); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateCollectedTurnCaps(turn CollectedTurn) error {
+	if turn.TurnSeq < 1 || turn.IncarnationSeq < 1 {
+		return fmt.Errorf("%w: inconsistent turn identity", ErrInvalidBatch)
+	}
+	if !turn.Role.Valid() {
+		return fmt.Errorf("%w: invalid role", ErrInvalidBatch)
+	}
+	if len(turn.ContentText) > MaxContentTextBytes ||
+		len(turn.FilesTouched) > MaxFilesTouched ||
+		len(turn.FilesTouchedText) > MaxFilesTouchedTextBytes ||
+		len(turn.ToolName) > MaxToolNameBytes ||
+		len(turn.NativeEntryID) > MaxEntryIDBytes ||
+		len(turn.ParentEntryID) > MaxEntryIDBytes ||
+		len(turn.Model) > MaxModelBytes {
+		return fmt.Errorf("%w: field exceeds cap", ErrInvalidBatch)
+	}
+	if metadataBytes(turn.FilesTouched) > MaxFileMetadataBytes {
+		return fmt.Errorf("%w: file metadata exceeds cap", ErrInvalidBatch)
+	}
+	if wire := encodedPayloadBytes(turn.StructuredPayload); wire > MaxStructuredPayloadBytes {
+		return fmt.Errorf("%w: structured payload exceeds cap", ErrInvalidBatch)
+	} else if len(turn.StructuredPayload) > 0 && wire < 0 {
+		return fmt.Errorf("%w: structured payload is not JSON", ErrInvalidBatch)
+	}
+	if !isHexSHA256(turn.ContentSHA256) {
+		return fmt.Errorf("%w: missing content digest", ErrInvalidBatch)
+	}
+	return nil
+}
+
+// ValidateIngestBatch re-checks the batch contract on an IngestBatch view.
 func ValidateIngestBatch(batch IngestBatch) error {
-	if batch.BatchID == "" || batch.IncarnationSeq < 1 {
+	if !isLowerUUID(batch.BatchID) || batch.IncarnationSeq < 1 {
 		return fmt.Errorf("%w: missing identity", ErrInvalidBatch)
 	}
 	if err := validateBatchSource(batch.Source); err != nil {
@@ -382,44 +771,12 @@ func ValidateIngestBatch(batch IngestBatch) error {
 	if len(batch.Turns) > MaxTurnsPerBatch {
 		return ErrBatchTurnLimit
 	}
-	turnBytes, err := encodeJSON(batch.Turns)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidBatch, err)
-	}
-	sourceBytes, err := encodeJSON(batch.Source)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidBatch, err)
-	}
-	if computeBatchID(sourceBytes, batch.IncarnationSeq, turnBytes) != batch.BatchID {
-		return ErrBatchIDMismatch
-	}
 	for _, turn := range batch.Turns {
-		if turn.TurnSeq < 1 || turn.IncarnationSeq != batch.IncarnationSeq ||
-			turn.SessionID != batch.Source.NativeSessionID {
+		if turn.IncarnationSeq != batch.IncarnationSeq || turn.SessionID != batch.Source.NativeSessionID {
 			return fmt.Errorf("%w: inconsistent turn identity", ErrInvalidBatch)
 		}
-		if !turn.Role.Valid() {
-			return fmt.Errorf("%w: invalid role", ErrInvalidBatch)
-		}
-		if len(turn.ContentText) > MaxContentTextBytes ||
-			len(turn.FilesTouched) > MaxFilesTouched ||
-			len(turn.FilesTouchedText) > MaxFilesTouchedTextBytes ||
-			len(turn.ToolName) > MaxToolNameBytes ||
-			len(turn.NativeEntryID) > MaxEntryIDBytes ||
-			len(turn.ParentEntryID) > MaxEntryIDBytes ||
-			len(turn.Model) > MaxModelBytes {
-			return fmt.Errorf("%w: field exceeds cap", ErrInvalidBatch)
-		}
-		if metadataBytes(turn.FilesTouched) > MaxFileMetadataBytes {
-			return fmt.Errorf("%w: file metadata exceeds cap", ErrInvalidBatch)
-		}
-		if wire := encodedPayloadBytes(turn.StructuredPayload); wire > MaxStructuredPayloadBytes {
-			return fmt.Errorf("%w: structured payload exceeds cap", ErrInvalidBatch)
-		} else if len(turn.StructuredPayload) > 0 && wire < 0 {
-			return fmt.Errorf("%w: structured payload is not JSON", ErrInvalidBatch)
-		}
-		if len(turn.ContentSHA256) != 64 {
-			return fmt.Errorf("%w: missing content digest", ErrInvalidBatch)
+		if err := validateCollectedTurnCaps(turn); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -436,6 +793,12 @@ func metadataBytes(paths []string) int {
 func validateBatchSource(source BatchSource) error {
 	if source.NativeSessionID == "" || source.HarnessKind == "" || !source.Origin.Valid() {
 		return fmt.Errorf("%w: missing source identity", ErrInvalidBatch)
+	}
+	if source.InstanceID != "" && !isLowerUUID(source.InstanceID) {
+		return fmt.Errorf("%w: invalid instance_id", ErrInvalidBatch)
+	}
+	if source.HeadOID != "" && !isLowerHexOID(source.HeadOID) {
+		return fmt.Errorf("%w: invalid head_oid", ErrInvalidBatch)
 	}
 	if len(source.HarnessKind) > MaxHarnessKindBytes ||
 		len(source.HarnessVersion) > MaxHarnessVersionBytes ||

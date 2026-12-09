@@ -2,6 +2,8 @@ package providers
 
 import (
 	"context"
+	"errors"
+	"io"
 	"strings"
 	"time"
 
@@ -230,7 +232,7 @@ func (Codex) ParseIncremental(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 ) (collector.ParseDelta, error) {
-	scan, err := collector.ScanJSONL(ctx, ref.Path, cursor)
+	scan, err := collector.ScanJSONLVerified(ctx, ref, cursor)
 	if err != nil {
 		return collector.ParseDelta{}, err
 	}
@@ -312,6 +314,7 @@ func decodeCodexRecords(
 	lastOffset := cursor.CommittedOffset
 	lastPrefix := cursor.PrefixSHA256
 	lastTail := cursor.TailSHA256
+	lostDeferred := 0
 
 	flushDeferred := func(offset int64, prefix, tail, activeTurn string, flushAll bool) {
 		flushed := messages.popPending(activeTurn, flushAll)
@@ -320,6 +323,7 @@ func decodeCodexRecords(
 		}
 		activeTurn = normalizeCodexTurnKey(activeTurn)
 		savedQueue := messages.Pending
+		var retainedTransient []pendingFallbackEvent
 		var sessionSnap *collector.CollectedSession
 		if session != nil {
 			copied := *session
@@ -328,21 +332,36 @@ func decodeCodexRecords(
 		for i, pf := range flushed {
 			var draft collector.TurnDraft
 			var ok bool
+			var reconStatus codexReconStatus
 			if d, found := livePending[liveKey(pf)]; found {
 				delete(livePending, liveKey(pf))
-				draft, ok = d, true
+				draft, ok, reconStatus = d, true, codexReconOK
 			} else {
-				draft, ok = reconstructCodexFallbackEvent(ref.Path, expectedFileID, pf, lastTime, modelCache)
+				draft, reconStatus = reconstructCodexFallbackEvent(ref.Path, expectedFileID, pf, lastTime, modelCache)
+				ok = reconStatus == codexReconOK
 			}
 			if !ok {
+				switch reconStatus {
+				case codexReconTransient:
+					// P2-3: Preserve the opaque pending checkpoint across
+					// transient I/O failures so a subsequent poll can retry
+					// reconstruction instead of silently dropping the event.
+					retainedTransient = append(retainedTransient, pf)
+				case codexReconTerminal:
+					// P2-3: Terminal hash/identity/decode mismatch — surface a
+					// diagnostic via ParseDelta.Unsupported rather than
+					// silently discarding the deferred event.
+					lostDeferred++
+				}
 				continue
 			}
 			if normalizeCodexTurnKey(pf.TurnKey) == activeTurn {
 				messages.addPublishedEvent(pf.TurnKey, pf.Key)
 			}
 			remaining := flushed[i+1:]
-			if len(remaining) > 0 || len(savedQueue) > 0 {
-				combined := make([]pendingFallbackEvent, 0, len(remaining)+len(savedQueue))
+			if len(retainedTransient) > 0 || len(remaining) > 0 || len(savedQueue) > 0 {
+				combined := make([]pendingFallbackEvent, 0, len(retainedTransient)+len(remaining)+len(savedQueue))
+				combined = append(combined, retainedTransient...)
 				combined = append(combined, remaining...)
 				combined = append(combined, savedQueue...)
 				messages.Pending = combined
@@ -363,7 +382,14 @@ func decodeCodexRecords(
 			draft.DeferredCheckpoint = true
 			drafts = append(drafts, draft)
 		}
-		messages.Pending = savedQueue
+		if len(retainedTransient) > 0 {
+			combined := make([]pendingFallbackEvent, 0, len(retainedTransient)+len(savedQueue))
+			combined = append(combined, retainedTransient...)
+			combined = append(combined, savedQueue...)
+			messages.Pending = combined
+		} else {
+			messages.Pending = savedQueue
+		}
 	}
 
 	// Flush any prior-turn pending fallbacks before consuming new records.
@@ -606,7 +632,7 @@ func decodeCodexRecords(
 		Session:      session,
 		Turns:        drafts,
 		Continuation: currentCont(),
-		Unsupported:  tools.lostCount(),
+		Unsupported:  tools.lostCount() + lostDeferred,
 	}
 }
 
@@ -630,45 +656,61 @@ func reconstructCodexModel(path string, offset int64, expectedFileID string, cac
 	return model
 }
 
+type codexReconStatus int
+
+const (
+	codexReconOK codexReconStatus = iota
+	codexReconTransient
+	codexReconTerminal
+)
+
+var readCodexRecordAtFn = readRecordAt
+
 func reconstructCodexFallbackEvent(
 	path string,
 	expectedFileID string,
 	pf pendingFallbackEvent,
 	fallbackTime time.Time,
 	modelCache map[int64]string,
-) (collector.TurnDraft, bool) {
+) (collector.TurnDraft, codexReconStatus) {
 	if path == "" || pf.Offset < 0 || pf.RecordSHA256 == "" {
-		return collector.TurnDraft{}, false
+		return collector.TurnDraft{}, codexReconTerminal
 	}
-	line, err := readRecordAt(path, pf.Offset, expectedFileID)
-	if err != nil || lineSHA256(line) != pf.RecordSHA256 {
-		return collector.TurnDraft{}, false
+	line, err := readCodexRecordAtFn(path, pf.Offset, expectedFileID)
+	if err != nil {
+		if errors.Is(err, collector.ErrSourceChangedDuringRead) || errors.Is(err, io.EOF) {
+			return collector.TurnDraft{}, codexReconTerminal
+		}
+		return collector.TurnDraft{}, codexReconTransient
+	}
+	if lineSHA256(line) != pf.RecordSHA256 {
+		return collector.TurnDraft{}, codexReconTerminal
 	}
 	object, ok := decodeObject(line)
 	if !ok || fieldString(object, "type") != "event_msg" {
-		return collector.TurnDraft{}, false
+		return collector.TurnDraft{}, codexReconTerminal
 	}
 	payload := nested(object, "payload")
 	if payload == nil {
-		return collector.TurnDraft{}, false
+		return collector.TurnDraft{}, codexReconTerminal
 	}
 	evType := fieldString(payload, "type")
 	role := "user"
 	if evType == "agent_message" {
 		role = "assistant"
 	} else if evType != "user_message" {
-		return collector.TurnDraft{}, false
+		return collector.TurnDraft{}, codexReconTerminal
 	}
 	text := fieldString(payload, "message")
 	if strings.TrimSpace(text) == "" {
 		text = contentText(fieldRaw(payload, "content"))
 	}
 	if strings.TrimSpace(text) == "" {
-		return collector.TurnDraft{}, false
+		return collector.TurnDraft{}, codexReconTerminal
 	}
 	resolved, ok := roleOf(role)
 	if !ok {
-		return collector.TurnDraft{}, false
+		return collector.TurnDraft{}, codexReconTerminal
 	}
 	occurredAt := timestampFromAny(fieldRaw(object, "timestamp"))
 	if occurredAt.IsZero() {
@@ -684,5 +726,5 @@ func reconstructCodexFallbackEvent(
 		Content:        text,
 		NativeSeedHint: pf.Foreign,
 		OccurredAt:     occurredAt,
-	}, true
+	}, codexReconOK
 }

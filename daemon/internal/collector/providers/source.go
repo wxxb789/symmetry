@@ -643,47 +643,8 @@ func validRFC3339Time(ts time.Time) time.Time {
 }
 
 func readHead(ctx context.Context, path string) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	file, _, err := collector.OpenRegularFile(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	reader := bufio.NewReaderSize(file, 64<<10)
-	var line []byte
-	inspected := 0
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		fragment, readErr := reader.ReadSlice('\n')
-		inspected += len(fragment)
-		if inspected > maxHeadBytes {
-			return nil, errors.New("session header exceeds limit")
-		}
-		line = append(line, fragment...)
-		if len(bytes.TrimSpace(line)) == 0 && readErr == nil {
-			line = line[:0]
-			continue
-		}
-		if len(line) > maxHeadBytes {
-			return nil, errors.New("session header exceeds limit")
-		}
-		if readErr == nil {
-			return bytes.TrimSpace(line), nil
-		}
-		if errors.Is(readErr, bufio.ErrBufferFull) {
-			continue
-		}
-		if errors.Is(readErr, io.EOF) {
-			if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
-				return trimmed, nil
-			}
-		}
-		return nil, readErr
-	}
+	head, _, _, _, err := collector.ReadHeaderAndFileID(ctx, path, maxHeadBytes)
+	return head, err
 }
 
 // readRecordAt reads one newline-terminated JSONL line starting at offset from
@@ -743,7 +704,7 @@ func walkSources(
 		if entry != nil && !entry.Type().IsRegular() {
 			return
 		}
-		head, err := readHead(ctx, path)
+		head, fileID, headerSHA, modTime, err := collector.ReadHeaderAndFileID(ctx, path, maxHeadBytes)
 		if err != nil {
 			return
 		}
@@ -764,20 +725,18 @@ func walkSources(
 			return
 		}
 		seen[sourceID] = struct{}{}
-		modifiedAt := time.Time{}
-		if info, err := os.Stat(absolute); err == nil {
-			modifiedAt = info.ModTime().UTC()
-		}
 		ref := collector.SourceRef{
-			Kind:            kind,
-			SourceID:        sourceID,
-			Path:            absolute,
-			NativeSessionID: match.NativeID,
-			OwnerSessionID:  match.OwnerSessionID,
-			CWD:             match.CWD,
-			GitBranch:       match.GitBranch,
-			HarnessVersion:  match.HarnessVersion,
-			ModifiedAt:      modifiedAt,
+			Kind:                  kind,
+			SourceID:              sourceID,
+			Path:                  absolute,
+			NativeSessionID:       match.NativeID,
+			OwnerSessionID:        match.OwnerSessionID,
+			CWD:                   match.CWD,
+			GitBranch:             match.GitBranch,
+			HarnessVersion:        match.HarnessVersion,
+			DiscoveryFileID:       fileID,
+			DiscoveryHeaderSHA256: headerSHA,
+			ModifiedAt:            modTime,
 		}
 		collector.AttachSeedMarker(&ref, absolute)
 		refs = append(refs, ref)
@@ -833,7 +792,7 @@ func parseJSONLSource(
 	cursor collector.SourceCursor,
 	decode decodeFunc,
 ) (collector.ParseDelta, error) {
-	scan, err := collector.ScanJSONL(ctx, ref.Path, cursor)
+	scan, err := collector.ScanJSONLVerified(ctx, ref, cursor)
 	if err != nil {
 		return collector.ParseDelta{}, err
 	}

@@ -14,7 +14,7 @@ import (
 )
 
 func testBatchSource() BatchSource {
-	return BatchSource{HarnessKind: "test", NativeSessionID: "session", Origin: OriginSymmetryRun}
+	return BatchSource{HarnessKind: "claude", NativeSessionID: "session", Origin: OriginSymmetryRun}
 }
 
 func batchTestTurns(count, contentSize int) []CollectedTurn {
@@ -162,7 +162,29 @@ func TestDecodeBoundedIngestBatchRejectsTurnLimit(t *testing.T) {
 func TestDecodeBoundedIngestBatchRejectsPayloadCapViolation(t *testing.T) {
 	turns := batchTestTurns(1, 8)
 	turns[0].StructuredPayload = []byte(`{"value":"` + strings.Repeat("<", MaxStructuredPayloadBytes) + `"}`)
-	raw, _, err := marshalBatch(testBatchSource(), 1, turns)
+	if _, _, err := marshalBatch(testBatchSource(), 1, turns); !errors.Is(err, ErrInvalidBatch) {
+		t.Fatalf("structured payload cap not enforced by encoder: %v", err)
+	}
+	// Also verify decoder rejects a crafted wire payload violating content_text cap.
+	badReq := ArchiveIngestRequest{
+		SchemaVersion: ArchiveIngestSchemaVersion,
+		InstanceID:    DefaultInstanceID,
+		Sessions: []ArchiveIngestSession{{
+			NativeSessionID: "session",
+			HarnessKind:     "claude",
+			Origin:          OriginSymmetryRun,
+			StartedAt:       "2026-01-01T00:00:00Z",
+			LastActivityAt:  "2026-01-01T00:00:00Z",
+			Turns: []ArchiveIngestTurn{{
+				IncarnationSeq: 1,
+				TurnSeq:        1,
+				Role:           RoleAssistant,
+				ContentText:    strings.Repeat("x", MaxContentTextBytes+1),
+				ContentSHA256:  hashHex([]byte("x")),
+			}},
+		}},
+	}
+	raw, err := encodeJSON(badReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +193,7 @@ func TestDecodeBoundedIngestBatchRejectsPayloadCapViolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := DecodeBoundedIngestBatch(bytes.NewReader(compressed)); !errors.Is(err, ErrInvalidBatch) {
-		t.Fatalf("wire payload cap not enforced by the decoder: %v", err)
+		t.Fatalf("wire content_text cap not enforced by the decoder: %v", err)
 	}
 }
 
@@ -194,7 +216,7 @@ func TestEncodeIngestBatchRoundTrip(t *testing.T) {
 	if decoded.Turns[0].ContentSHA256 != turns[0].ContentSHA256 {
 		t.Fatal("content digest mismatch")
 	}
-	if decoded.Source.HarnessKind != "test" || decoded.Source.Origin != OriginSymmetryRun {
+	if decoded.Source.HarnessKind != "claude" || decoded.Source.Origin != OriginSymmetryRun {
 		t.Fatalf("source binding lost: %#v", decoded.Source)
 	}
 }
@@ -729,7 +751,7 @@ func TestEngineKeepsSessionProvenanceStableAcrossDrainPasses(t *testing.T) {
 	if !reflect.DeepEqual(first.Source, second.Source) {
 		t.Fatalf("session provenance changed between passes: %#v vs %#v", first.Source, second.Source)
 	}
-	if second.Source.GitBranch != "main" || !second.Source.StartedAt.Equal(started) || second.Source.Title != "work" {
+	if second.Source.GitBranch != "main" || !second.Source.StartedAt.Equal(started) {
 		t.Fatalf("session provenance lost: %#v", second.Source)
 	}
 }

@@ -20,6 +20,7 @@ import (
 const (
 	prefixWindowBytes    = 64 << 10
 	tailWindowBytes      = 64 << 10
+	maxHeaderVerifyBytes = 1 << 20
 	MaxLocalReadBytes    = 64 << 20
 	maxDeltaBytes        = MaxLocalReadBytes
 	maxDeltaLines        = 2048
@@ -65,6 +66,9 @@ type ScanResult struct {
 	// batch (Rule 2). If processing/encoding/uploading that line fails, Engine
 	// reports the error and advances the cursor past this line (Rule 3).
 	OversizedSingleLine bool
+	// LocalBudgetStopped is true when ScanJSONL stopped at the local byte
+	// threshold (Rule 1) or isolated an oversized single line (Rule 2).
+	LocalBudgetStopped bool
 }
 
 // SnapshotResult is one bounded page of a mutable-record source. Records holds
@@ -92,6 +96,16 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 	return ScanJSONLBounded(ctx, path, cur, maxDeltaBytes, maxDeltaLines)
 }
 
+// ScanJSONLVerified scans path like ScanJSONL after verifying on the exact
+// opened file handle that its OS file identity and first non-empty header line
+// still match the discovery-time values recorded in ref. If the pathname was
+// replaced or its header rewritten after discovery, it aborts with
+// ErrSourceIdentityMismatch so the engine never emits turns from an unenrolled
+// checkout under a stale repository authorization.
+func ScanJSONLVerified(ctx context.Context, ref SourceRef, cur SourceCursor) (ScanResult, error) {
+	return scanJSONLBoundedVerified(ctx, ref.Path, ref.DiscoveryFileID, ref.DiscoveryHeaderSHA256, cur, maxDeltaBytes, maxDeltaLines)
+}
+
 // ScanJSONLBounded reads complete valid JSONL records at or beyond
 // cur.CommittedOffset using the 4-rule threshold algorithm:
 //  1. Threshold check: if adding the next line would exceed maxBytes (and the
@@ -112,6 +126,18 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 // The read is bounded to the file size captured before it starts, and stable
 // size/mtime is verified AFTER the final required read.
 func ScanJSONLBounded(ctx context.Context, path string, cur SourceCursor, maxBytes int64, maxLines int) (ScanResult, error) {
+	return scanJSONLBoundedVerified(ctx, path, "", "", cur, maxBytes, maxLines)
+}
+
+func scanJSONLBoundedVerified(
+	ctx context.Context,
+	path string,
+	expectedFileID string,
+	expectedHeaderSHA string,
+	cur SourceCursor,
+	maxBytes int64,
+	maxLines int,
+) (ScanResult, error) {
 	if maxBytes <= 0 || maxBytes > maxDeltaBytes {
 		maxBytes = maxDeltaBytes
 	}
@@ -126,6 +152,9 @@ func ScanJSONLBounded(ctx context.Context, path string, cur SourceCursor, maxByt
 	fileID := sourceFileID(file, info)
 	size := info.Size()
 	modTime := info.ModTime()
+	if err := verifyDiscoveryBinding(ctx, file, fileID, size, expectedFileID, expectedHeaderSHA); err != nil {
+		return ScanResult{}, err
+	}
 
 	incarnation := cur.IncarnationSeq
 	if incarnation < 1 {
@@ -141,7 +170,7 @@ func ScanJSONLBounded(ctx context.Context, path string, cur SourceCursor, maxByt
 		initTail = nil
 	}
 
-	records, consumed, prefix, tail, more, oversized, malformed, err := readRecordsWithDigests(
+	records, consumed, prefix, tail, more, oversized, budgetStopped, malformed, err := readRecordsWithDigests(
 		ctx, file, start, size, maxBytes, maxLines, true, initPrefix, initTail,
 	)
 	if err != nil {
@@ -165,11 +194,109 @@ func ScanJSONLBounded(ctx context.Context, path string, cur SourceCursor, maxByt
 		More:                more,
 		Malformed:           malformed,
 		OversizedSingleLine: oversized,
+		LocalBudgetStopped:  budgetStopped,
 	}
 	if !more && next < size && malformed == nil {
 		result.PartialBytes = size - next
 	}
 	return result, nil
+}
+
+// verifyDiscoveryBinding proves on the already-opened file descriptor that the
+// file matches the exact OS file identity and header-line SHA-256 captured at
+// discovery time. Both checks are skipped only when their expected values are
+// empty (e.g. direct ScanJSONL calls without discovery metadata).
+func verifyDiscoveryBinding(
+	ctx context.Context,
+	file io.ReaderAt,
+	actualFileID string,
+	size int64,
+	expectedFileID string,
+	expectedHeaderSHA string,
+) error {
+	if expectedFileID != "" && actualFileID != "" && actualFileID != expectedFileID {
+		return ErrSourceIdentityMismatch
+	}
+	if expectedHeaderSHA == "" {
+		return nil
+	}
+	head, err := readFirstNonEmptyLineAt(ctx, file, size, maxHeaderVerifyBytes)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		return ErrSourceIdentityMismatch
+	}
+	if hashHex(head) != expectedHeaderSHA {
+		return ErrSourceIdentityMismatch
+	}
+	return nil
+}
+
+// ReadHeaderAndFileID opens path non-blocking, captures its OS file identity,
+// reads the first non-empty trimmed header line (bounded to maxBytes), and
+// returns the header bytes, file ID, SHA-256 hex digest of the trimmed header,
+// and file modification time from the SAME opened handle.
+func ReadHeaderAndFileID(ctx context.Context, path string, maxBytes int) (head []byte, fileID, headerSHA string, modTime time.Time, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", "", time.Time{}, err
+	}
+	file, info, err := openRegularNonBlocking(path)
+	if err != nil {
+		return nil, "", "", time.Time{}, err
+	}
+	defer file.Close()
+	fileID = sourceFileID(file, info)
+	size := info.Size()
+	modTime = info.ModTime().UTC()
+	head, err = readFirstNonEmptyLineAt(ctx, file, size, maxBytes)
+	if err != nil {
+		return nil, "", "", time.Time{}, err
+	}
+	if err := ensureUnchanged(file, fileID, size, info.ModTime()); err != nil {
+		return nil, "", "", time.Time{}, err
+	}
+	return head, fileID, hashHex(head), modTime, nil
+}
+
+func readFirstNonEmptyLineAt(ctx context.Context, source io.ReaderAt, size int64, maxBytes int) ([]byte, error) {
+	if maxBytes <= 0 {
+		maxBytes = maxHeaderVerifyBytes
+	}
+	limit := min(size, int64(maxBytes)+1)
+	reader := bufio.NewReaderSize(io.NewSectionReader(source, 0, limit), min(64<<10, max(int(limit), 16)))
+	var line []byte
+	inspected := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		fragment, readErr := reader.ReadSlice('\n')
+		inspected += len(fragment)
+		if inspected > maxBytes {
+			return nil, errors.New("session header exceeds limit")
+		}
+		line = append(line, fragment...)
+		if len(bytes.TrimSpace(line)) == 0 && readErr == nil {
+			line = line[:0]
+			continue
+		}
+		if len(line) > maxBytes {
+			return nil, errors.New("session header exceeds limit")
+		}
+		if readErr == nil {
+			return bytes.TrimSpace(line), nil
+		}
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(readErr, io.EOF) {
+			if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+				return trimmed, nil
+			}
+		}
+		return nil, readErr
+	}
 }
 
 // ScanSnapshot evaluates one stable snapshot generation per file state, picks
@@ -193,6 +320,28 @@ func ScanSnapshot(
 	cur SourceCursor,
 	identity func(Record) (id, version string, ok bool),
 ) (SnapshotResult, error) {
+	return scanSnapshotVerified(ctx, path, "", "", cur, identity)
+}
+
+// ScanSnapshotVerified runs ScanSnapshot after verifying on the opened file
+// descriptor that its OS file identity and header digest still match ref.
+func ScanSnapshotVerified(
+	ctx context.Context,
+	ref SourceRef,
+	cur SourceCursor,
+	identity func(Record) (id, version string, ok bool),
+) (SnapshotResult, error) {
+	return scanSnapshotVerified(ctx, ref.Path, ref.DiscoveryFileID, ref.DiscoveryHeaderSHA256, cur, identity)
+}
+
+func scanSnapshotVerified(
+	ctx context.Context,
+	path string,
+	expectedFileID string,
+	expectedHeaderSHA string,
+	cur SourceCursor,
+	identity func(Record) (id, version string, ok bool),
+) (SnapshotResult, error) {
 	file, info, err := openRegularNonBlocking(path)
 	if err != nil {
 		return SnapshotResult{}, err
@@ -201,6 +350,9 @@ func ScanSnapshot(
 	fileID := sourceFileID(file, info)
 	size := info.Size()
 	modTime := info.ModTime()
+	if err := verifyDiscoveryBinding(ctx, file, fileID, size, expectedFileID, expectedHeaderSHA); err != nil {
+		return SnapshotResult{}, err
+	}
 
 	type winner struct {
 		digest  string
@@ -495,7 +647,7 @@ func readRecords(
 	start, captured, maxBytes int64,
 	maxLines int,
 ) (records []Record, consumed int64, more bool, malformed *MalformedRecord, err error) {
-	records, consumed, _, _, more, _, malformed, err = readRecordsWithDigests(
+	records, consumed, _, _, more, _, _, malformed, err = readRecordsWithDigests(
 		ctx, source, start, captured, maxBytes, maxLines, false, nil, nil,
 	)
 	return records, consumed, more, malformed, err
@@ -521,7 +673,7 @@ func readRecordsWithDigests(
 	maxLines int,
 	trackDigests bool,
 	initPrefix, initTail []byte,
-) (records []Record, consumed int64, prefixSHA, tailSHA string, more bool, oversizedSingle bool, malformed *MalformedRecord, err error) {
+) (records []Record, consumed int64, prefixSHA, tailSHA string, more bool, oversizedSingle bool, budgetStopped bool, malformed *MalformedRecord, err error) {
 	var tracker *rollingDigestTracker
 	if trackDigests {
 		tracker = newRollingDigestTracker(initPrefix, initTail)
@@ -534,7 +686,7 @@ func readRecordsWithDigests(
 	}
 	if start >= captured {
 		p, t := digestsAt(start)
-		return nil, 0, p, t, false, false, nil, nil
+		return nil, 0, p, t, false, false, false, nil, nil
 	}
 	bufSize := 64 << 10
 	if maxBytes > 0 && maxBytes < int64(bufSize) {
@@ -547,16 +699,16 @@ func readRecordsWithDigests(
 
 	for {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, 0, "", "", false, false, nil, ctxErr
+			return nil, 0, "", "", false, false, false, nil, ctxErr
 		}
 		if maxBytes > 0 && consumed >= maxBytes && (len(records) > 0 || consumed > 0) {
 			p, t := digestsAt(start + consumed)
-			return records, consumed, p, t, start+consumed < captured, false, nil, nil
+			return records, consumed, p, t, start+consumed < captured, false, start+consumed < captured, nil, nil
 		}
 		fragment, readErr := reader.ReadSlice('\n')
 		complete := readErr == nil
 		if readErr != nil && !errors.Is(readErr, bufio.ErrBufferFull) && !errors.Is(readErr, io.EOF) {
-			return nil, 0, "", "", false, false, nil, readErr
+			return nil, 0, "", "", false, false, false, nil, readErr
 		}
 		lineSize += int64(len(fragment))
 		// Rule 1: If adding this line would exceed maxBytes and we already have
@@ -564,14 +716,98 @@ func readRecordsWithDigests(
 		// stop BEFORE adding this line and leave it for the next poll.
 		if maxBytes > 0 && (len(records) > 0 || consumed > 0) && consumed+lineSize > maxBytes {
 			p, t := digestsAt(start + consumed)
-			return records, consumed, p, t, start+consumed < captured, false, nil, nil
+			return records, consumed, p, t, start+consumed < captured, false, true, nil, nil
+		}
+		// P1-4: Before growing an oversized (> maxBytes) line slice on an empty
+		// batch, scan ahead with a fixed-size 64 KiB buffer to prove a '\n'
+		// terminator exists within [start+consumed, captured). An arbitrarily
+		// large unterminated tail therefore returns immediately as partial with
+		// zero large RAM allocation and cursor unchanged.
+		if !complete && maxBytes > 0 && len(records) == 0 && consumed == 0 &&
+			(lineSize > maxBytes || (lineSize >= int64(bufSize) && captured-start > maxBytes)) {
+			if errors.Is(readErr, io.EOF) {
+				p, t := digestsAt(start + consumed)
+				return records, consumed, p, t, false, false, false, nil, nil
+			}
+			recStart := start + consumed
+			// Scan ahead from the already-read byte position (recStart+lineSize)
+			// with a fixed 64 KiB buffer to check whether '\n' exists at all
+			// before allocating more RAM.
+			remLen, foundNL, scanErr := findNewlineBounded(ctx, source, recStart+lineSize, captured)
+			if scanErr != nil {
+				return nil, 0, "", "", false, false, false, nil, scanErr
+			}
+			if !foundNL {
+				p, t := digestsAt(recStart)
+				return nil, 0, p, t, false, false, false, nil, nil
+			}
+			totalLineLen := lineSize + remLen
+			isOversized := totalLineLen > maxBytes
+			// Complete multi-buffer line verified: assemble once without
+			// re-reading bytes already in `line`/`fragment` and without
+			// redundant bytes.Clone copies.
+			fullLine := make([]byte, totalLineLen)
+			nCopied := copy(fullLine, line)
+			nCopied += copy(fullLine[nCopied:], fragment)
+			line = nil
+			if err := readFullAt(source, fullLine[nCopied:], recStart+lineSize); err != nil {
+				return nil, 0, "", "", false, false, false, nil, err
+			}
+			recordLine := fullLine[:len(fullLine)-1]
+			nonEmpty := len(bytes.TrimSpace(recordLine)) > 0
+			if nonEmpty && !json.Valid(recordLine) {
+				mal := &MalformedRecord{
+					Offset: recStart,
+					Bytes:  totalLineLen,
+					Reason: "invalid JSON record",
+				}
+				if isOversized {
+					if tracker != nil {
+						tracker.feed(fullLine)
+					}
+					consumed += totalLineLen
+					p, t := digestsAt(start + consumed)
+					return nil, consumed, p, t, start+consumed < captured, true, true, mal, nil
+				}
+				p, t := digestsAt(start + consumed)
+				return records, consumed, p, t, false, false, false, mal, nil
+			}
+			if tracker != nil {
+				tracker.feed(fullLine)
+			}
+			recEnd := recStart + totalLineLen
+			consumed += totalLineLen
+			if nonEmpty {
+				p, t := digestsAt(recEnd)
+				records = append(records, Record{
+					Offset:       recStart,
+					EndOffset:    recEnd,
+					PrefixSHA256: p,
+					TailSHA256:   t,
+					Line:         recordLine,
+				})
+			}
+			if isOversized && len(records) > 0 {
+				p, t := digestsAt(start + consumed)
+				return records, consumed, p, t, start+consumed < captured, true, true, nil, nil
+			}
+			if len(records) >= maxLines {
+				p, t := digestsAt(start + consumed)
+				return records, consumed, p, t, start+consumed < captured, false, false, nil, nil
+			}
+			// Re-sync the buffered reader after reading through recEnd.
+			section = io.NewSectionReader(source, recEnd, captured-recEnd)
+			reader.Reset(section)
+			line = make([]byte, 0, bufSize)
+			lineSize = 0
+			continue
 		}
 		line = append(line, fragment...)
 		if !complete {
 			if errors.Is(readErr, io.EOF) {
 				// Partial trailing line without '\n': hold for the next read.
 				p, t := digestsAt(start + consumed)
-				return records, consumed, p, t, false, false, nil, nil
+				return records, consumed, p, t, false, false, false, nil, nil
 			}
 			continue
 		}
@@ -594,10 +830,10 @@ func readRecordsWithDigests(
 				}
 				consumed += lineSize
 				p, t := digestsAt(start + consumed)
-				return nil, consumed, p, t, start+consumed < captured, true, mal, nil
+				return nil, consumed, p, t, start+consumed < captured, true, true, mal, nil
 			}
 			p, t := digestsAt(start + consumed)
-			return records, consumed, p, t, false, false, mal, nil
+			return records, consumed, p, t, false, false, false, mal, nil
 		}
 
 		if tracker != nil {
@@ -608,28 +844,71 @@ func readRecordsWithDigests(
 		consumed += lineSize
 		if nonEmpty {
 			p, t := digestsAt(recEnd)
+			recCopy := bytes.Clone(recordLine)
+			if isOversized {
+				// Hand off ownership of line directly without duplicating an
+				// oversized buffer.
+				recCopy = recordLine
+				line = nil
+			}
 			records = append(records, Record{
 				Offset:       recStart,
 				EndOffset:    recEnd,
 				PrefixSHA256: p,
 				TailSHA256:   t,
-				Line:         bytes.Clone(recordLine),
+				Line:         recCopy,
 			})
 		}
-		line = line[:0]
+		if line != nil {
+			line = line[:0]
+		}
 		lineSize = 0
 
 		// Rule 2: an oversized single line (> maxBytes) is emitted immediately
 		// as its own single-line batch; leave subsequent lines for the next poll.
 		if isOversized && len(records) > 0 {
 			p, t := digestsAt(start + consumed)
-			return records, consumed, p, t, start+consumed < captured, true, nil, nil
+			return records, consumed, p, t, start+consumed < captured, true, true, nil, nil
 		}
 		if len(records) >= maxLines {
 			p, t := digestsAt(start + consumed)
-			return records, consumed, p, t, start+consumed < captured, false, nil, nil
+			return records, consumed, p, t, start+consumed < captured, false, false, nil, nil
 		}
 	}
+}
+
+// findNewlineBounded scans [start, captured) using a fixed 64 KiB buffer to
+// check whether a '\n' terminator exists and returns the exact byte length of
+// the line including '\n'. It never allocates proportional to line size.
+func findNewlineBounded(ctx context.Context, source io.ReaderAt, start, captured int64) (lineLen int64, found bool, err error) {
+	var buf [64 << 10]byte
+	pos := start
+	for pos < captured {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return 0, false, ctxErr
+		}
+		toRead := min(int64(len(buf)), captured-pos)
+		n, readErr := source.ReadAt(buf[:toRead], pos)
+		if n > 0 {
+			if idx := bytes.IndexByte(buf[:n], '\n'); idx >= 0 {
+				return (pos - start) + int64(idx) + 1, true, nil
+			}
+			pos += int64(n)
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				if pos < captured {
+					return 0, false, ErrSourceChangedDuringRead
+				}
+				return 0, false, nil
+			}
+			return 0, false, readErr
+		}
+		if n == 0 {
+			return 0, false, ErrSourceChangedDuringRead
+		}
+	}
+	return 0, false, nil
 }
 
 // rollingDigestTracker computes exact [0, min(end, 64KiB)) prefix SHA-256 and

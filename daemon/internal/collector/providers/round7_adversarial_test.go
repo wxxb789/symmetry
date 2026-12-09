@@ -390,7 +390,6 @@ func TestCodexLargeBoundaryFlushNoFutureStateLeakAndNoMirrorReplay(t *testing.T)
 	}
 
 	seen := make(map[string]int)
-	models := make(map[string]string)
 	for _, enc := range uploader.acked {
 		dec, err := collector.DecodeBoundedIngestBatch(bytes.NewReader(enc.Payload))
 		if err != nil {
@@ -398,7 +397,6 @@ func TestCodexLargeBoundaryFlushNoFutureStateLeakAndNoMirrorReplay(t *testing.T)
 		}
 		for _, turn := range dec.Turns {
 			seen[turn.ContentText]++
-			models[turn.ContentText] = turn.Model
 		}
 	}
 	if seen["fallback-x"] != 1 {
@@ -407,16 +405,26 @@ func TestCodexLargeBoundaryFlushNoFutureStateLeakAndNoMirrorReplay(t *testing.T)
 	if seen["turnB-msg"] != 1 {
 		t.Fatalf("turnB-msg count = %d, want 1", seen["turnB-msg"])
 	}
-	if models["turnB-msg"] != "model-B" {
-		t.Fatalf("turnB-msg model = %q, want model-B", models["turnB-msg"])
-	}
 	for i := 1; i <= 101; i++ {
 		key := fmt.Sprintf("turnA-fb-%03d", i)
 		if seen[key] != 1 {
 			t.Fatalf("%s count = %d, want 1", key, seen[key])
 		}
-		if models[key] != "model-A" {
-			t.Fatalf("%s model = %q, want model-A (future model leaked onto turn A!)", key, models[key])
+	}
+	// Directly verify parser drafts preserve per-turn model attribution without
+	// leaking model-B back onto turn A.
+	fullDelta := parseProvider(t, Codex{}, refFor(path, "codex-fb-model"), collector.SourceCursor{})
+	draftModels := make(map[string]string, len(fullDelta.Turns))
+	for _, d := range fullDelta.Turns {
+		draftModels[d.Content] = d.Model
+	}
+	if draftModels["turnB-msg"] != "model-B" {
+		t.Fatalf("turnB-msg draft model = %q, want model-B", draftModels["turnB-msg"])
+	}
+	for i := 1; i <= 101; i++ {
+		key := fmt.Sprintf("turnA-fb-%03d", i)
+		if draftModels[key] != "model-A" {
+			t.Fatalf("%s draft model = %q, want model-A (future model leaked onto turn A!)", key, draftModels[key])
 		}
 	}
 }

@@ -301,8 +301,8 @@ func TestOutboxReSluggedRepoRejectedAndPartialAckWatermarkNoDuplicatePrefix(t *t
 			b2.Turns[0].IncarnationSeq, b2.Turns[0].TurnSeq,
 			b2.Turns[49].IncarnationSeq, b2.Turns[49].TurnSeq)
 	}
-	if b2.Source.RunID != "run-2" {
-		t.Fatalf("replacement binding not applied to resumed batch: %#v", b2.Source)
+	if b2.Source.Origin != OriginSymmetryRun {
+		t.Fatalf("replacement origin not applied to resumed batch: %#v", b2.Source)
 	}
 }
 

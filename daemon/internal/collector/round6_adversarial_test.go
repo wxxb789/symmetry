@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -117,7 +116,7 @@ func TestReadRecordsWithDigestsNeverReReadsParsedBytes(t *testing.T) {
 		mutated:      []byte(mutated),
 		readsPerByte: make([]int, len(orig)),
 	}
-	recs, consumed, finalPrefix, finalTail, more, _, malformed, err := readRecordsWithDigests(
+	recs, consumed, finalPrefix, finalTail, more, _, _, malformed, err := readRecordsWithDigests(
 		ctx, reader, 0, int64(len(orig)), maxDeltaBytes, maxDeltaLines, true, nil, nil,
 	)
 	if err != nil || malformed != nil || more {
@@ -151,15 +150,17 @@ func TestReadRecordsWithDigestsNeverReReadsParsedBytes(t *testing.T) {
 	}
 }
 
-// P1-4b: A single native record producing >100 drafts (e.g. 101 drafts from
-// one JSONL line) MUST be rejected before staging or sending ANY batch of it
-// so partial ACK + revocation can never duplicate already-ACKed drafts at new
-// sequences.
+// P2-2: A single normal-size native record producing >100 derived turns (e.g.
+// 101 drafts from one multi-tool Claude/Pi line) MUST be chunked cleanly across
+// consecutive <=100-turn upload batches (respecting wire caps and atomic
+// replay) rather than deadlocking the source, and a valid successor record MUST
+// emit cleanly after it.
 func TestOversizedSingleRecordRejectedBeforeAnyBatchSent(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "oversized-record.jsonl")
-	line := `{"id":"huge-1"}` + "\n"
-	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+	line1 := `{"id":"huge-1"}` + "\n"
+	line2 := `{"id":"succ-2"}` + "\n"
+	if err := os.WriteFile(path, []byte(line1+line2), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ref := SourceRef{
@@ -173,13 +174,24 @@ func TestOversizedSingleRecordRejectedBeforeAnyBatchSent(t *testing.T) {
 			if err != nil {
 				return ParseDelta{}, err
 			}
-			drafts := make([]TurnDraft, 0, 101)
-			for _, rec := range scan.Records {
-				for i := range 101 {
+			drafts := make([]TurnDraft, 0, 102)
+			for idx, rec := range scan.Records {
+				if idx == 0 {
+					for i := range 101 {
+						drafts = append(drafts, TurnDraft{
+							NativeEntryID:      fmt.Sprintf("tool-%03d", i),
+							Role:               RoleAssistant,
+							Content:            fmt.Sprintf("block-%03d", i),
+							SourceOffsetEnd:    rec.EndOffset,
+							SourcePrefixSHA256: rec.PrefixSHA256,
+							SourceTailSHA256:   rec.TailSHA256,
+						})
+					}
+				} else {
 					drafts = append(drafts, TurnDraft{
-						NativeEntryID:      fmt.Sprintf("tool-%03d", i),
+						NativeEntryID:      "succ-2",
 						Role:               RoleAssistant,
-						Content:            fmt.Sprintf("block-%03d", i),
+						Content:            "successor-record",
 						SourceOffsetEnd:    rec.EndOffset,
 						SourcePrefixSHA256: rec.PrefixSHA256,
 						SourceTailSHA256:   rec.TailSHA256,
@@ -205,18 +217,38 @@ func TestOversizedSingleRecordRejectedBeforeAnyBatchSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = engine.Sync(ctx)
-	if !errors.Is(err, ErrRecordExceedsBatchLimits) {
-		t.Fatalf("expected ErrRecordExceedsBatchLimits, got %v", err)
+	if err := engine.Sync(ctx); err != nil {
+		t.Fatalf("chunked >100-turn single record failed: %v", err)
 	}
-	if len(uploader.acked) != 0 {
-		t.Fatalf("oversized record uploaded %d batches before rejection", len(uploader.acked))
+	if len(uploader.acked) < 2 {
+		t.Fatalf("expected >= 2 chunked batches, got %d", len(uploader.acked))
+	}
+	totalTurns := 0
+	gotSucc := false
+	for _, b := range uploader.acked {
+		if b.TurnCount > MaxTurnsPerBatch {
+			t.Fatalf("batch exceeded %d turns: %d", MaxTurnsPerBatch, b.TurnCount)
+		}
+		dec, err := DecodeBoundedIngestBatch(bytes.NewReader(b.Payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, turn := range dec.Turns {
+			totalTurns++
+			if turn.NativeEntryID == "succ-2" && turn.ContentText == "successor-record" {
+				gotSucc = true
+			}
+		}
+	}
+	if totalTurns != 102 || !gotSucc {
+		t.Fatalf("totalTurns=%d gotSucc=%v, want 102/true", totalTurns, gotSucc)
 	}
 	if _, pending, _ := store.LoadOutbox(ctx, ref.SourceID); pending {
-		t.Fatal("oversized record left a pending outbox stage")
+		t.Fatal("chunked record left a pending outbox stage")
 	}
-	if _, exists, _ := store.Load(ctx, ref.SourceID); exists {
-		t.Fatal("oversized record advanced cursor")
+	cur, exists, _ := store.Load(ctx, ref.SourceID)
+	if !exists || cur.LastTurnSeq != 102 {
+		t.Fatalf("cursor = %+v (exists=%v), want LastTurnSeq=102", cur, exists)
 	}
 }
 

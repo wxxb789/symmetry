@@ -19,6 +19,7 @@ const (
 // cursor store are mandatory. Hints are low-latency fsnotify-style wakeups; the
 // periodic rescan remains authoritative.
 type EngineOptions struct {
+	InstanceID     string
 	Providers      []Provider
 	Roots          []string
 	Authority      SourceAuthority
@@ -32,6 +33,7 @@ type EngineOptions struct {
 }
 
 type Engine struct {
+	instanceID     string
 	providers      []Provider
 	roots          []string
 	authority      SourceAuthority
@@ -50,6 +52,12 @@ func NewEngine(options EngineOptions) (*Engine, error) {
 		options.Uploader == nil || options.Cursors == nil {
 		return nil, ErrEngineConfig
 	}
+	instanceID := options.InstanceID
+	if instanceID == "" {
+		instanceID = DefaultInstanceID
+	} else if !isLowerUUID(instanceID) {
+		return nil, fmt.Errorf("%w: invalid instance_id %q", ErrEngineConfig, instanceID)
+	}
 	interval := options.RescanInterval
 	if interval <= 0 {
 		interval = DefaultRescanInterval
@@ -61,6 +69,7 @@ func NewEngine(options EngineOptions) (*Engine, error) {
 	gate := make(chan struct{}, 1)
 	gate <- struct{}{}
 	return &Engine{
+		instanceID:     instanceID,
 		providers:      options.Providers,
 		roots:          append([]string(nil), options.Roots...),
 		authority:      options.Authority,
@@ -402,6 +411,14 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		}
 		delta, err := provider.ParseIncremental(ctx, ref, cursor)
 		if err != nil {
+			if errors.Is(err, ErrSourceIdentityMismatch) {
+				// P1-1: The file identity or header changed after discovery.
+				// Abort this stale authorization immediately so the next
+				// authoritative discovery re-authorizes the live file instead
+				// of emitting an unenrolled checkout under a stale binding.
+				e.onError(fmt.Errorf("source %s: %w", ref.SourceID, err))
+				return nil
+			}
 			return fmt.Errorf("parse: %w", err)
 		}
 		if delta.Malformed != nil {
@@ -432,7 +449,9 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if len(turns) > 0 {
 			sourceForRange := func(firstIdx, lastIdx int) BatchSource {
 				batchSession := sessionForTurnRange(cursor.Session, session, marks, firstIdx, lastIdx, len(turns), ref, e.scrubber)
-				return batchSourceOf(ref, batchSession, state.IncarnationSeq, e.scrubber)
+				src := batchSourceOf(ref, batchSession, state.IncarnationSeq, e.scrubber)
+				src.InstanceID = e.instanceID
+				return src
 			}
 			batches, err := encodeIngestBatchesAtomicWithSource(sourceForRange, state.IncarnationSeq, turns, marks)
 			if err != nil {
@@ -446,7 +465,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 						SourceID:         ref.SourceID,
 						IncarnationState: state,
 						RowDigests:       next.RowDigests,
-						Session:          session,
+						Session:          cursor.Session,
 					}
 					skipNext.LastTurnSeq = cursor.LastTurnSeq
 					if delta.Rewritten && state.IncarnationSeq > cursor.IncarnationSeq {
@@ -455,7 +474,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 					if saveErr := e.cursors.Save(ctx, skipNext, cursor.Revision); saveErr != nil {
 						return fmt.Errorf("save cursor after skipping oversized line: %w", saveErr)
 					}
-					if !delta.More {
+					if !delta.More || delta.LocalBudgetStopped || delta.OversizedSingleLine {
 						return nil
 					}
 					continue
@@ -466,10 +485,12 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 			if err != nil {
 				return fmt.Errorf("watermark: %w", err)
 			}
-			if err := e.stageAndUpload(ctx, ref, authorization, cursor, next, batches, watermarks); err != nil {
+			if err := e.stageAndUpload(ctx, ref, authorization, cursor, next, batches, watermarks, delta.OversizedSingleLine); err != nil {
 				return err
 			}
-			if !delta.More {
+			// P2-1: Stop at the 64 MiB local threshold (or isolated oversized
+			// line) per Sync poll instead of looping 32x (~2 GiB) in one Sync.
+			if !delta.More || delta.LocalBudgetStopped || delta.OversizedSingleLine {
 				return nil
 			}
 			continue
@@ -480,7 +501,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if err := e.cursors.Save(ctx, next, cursor.Revision); err != nil {
 			return fmt.Errorf("save cursor: %w", err)
 		}
-		if !delta.More {
+		if !delta.More || delta.LocalBudgetStopped || delta.OversizedSingleLine {
 			return nil
 		}
 	}
@@ -497,6 +518,7 @@ func (e *Engine) stageAndUpload(
 	next SourceCursor,
 	batches []EncodedBatch,
 	watermarks []BatchWatermark,
+	oversizedSingleLine bool,
 ) error {
 	authRef := OutboxAuthRef{
 		Kind:             ref.Kind,
@@ -507,14 +529,15 @@ func (e *Engine) stageAndUpload(
 		Binding:          ref.Binding,
 	}
 	stage := OutboxStage{
-		SourceID:        next.SourceID,
-		StageID:         computeStageID(next.SourceID, previous.Revision, batches),
-		Revision:        previous.Revision,
-		Auth:            authRef,
-		BaseCursor:      previous,
-		Cursor:          next,
-		Batches:         batches,
-		BatchWatermarks: watermarks,
+		SourceID:            next.SourceID,
+		StageID:             computeStageID(next.SourceID, previous.Revision, batches),
+		Revision:            previous.Revision,
+		Auth:                authRef,
+		BaseCursor:          previous,
+		Cursor:              next,
+		Batches:             batches,
+		BatchWatermarks:     watermarks,
+		OversizedSingleLine: oversizedSingleLine,
 	}
 	if err := e.cursors.StageOutbox(ctx, stage, previous.Revision); err != nil {
 		return fmt.Errorf("stage outbox: %w", err)
@@ -717,6 +740,20 @@ func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {
 			return err
 		}
 		if err := e.uploader.Upload(ctx, stage.Batches[index]); err != nil {
+			if IsTerminalReject(err) {
+				// P1-3 (Rule 3): Definitive, record-specific terminal upload
+				// rejection. Report the error and atomically retire the stage
+				// while advancing the cursor past the failed record's complete
+				// offset so subsequent records are never deadlocked.
+				// Transient/ACK-uncertain errors fall through untouched and
+				// preserve byte-identical replay.
+				e.onError(fmt.Errorf("source %s: terminal upload rejection for batch %s: %w", stage.SourceID, stage.Batches[index].BatchID, err))
+				skipCursor := retiredRejectedCursor(stage)
+				if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, &skipCursor); derr != nil {
+					return fmt.Errorf("retire rejected outbox %s: %w", stage.SourceID, derr)
+				}
+				return nil
+			}
 			return fmt.Errorf("upload %s: %w", stage.Batches[index].BatchID, err)
 		}
 		stage.Acked = index + 1
@@ -730,6 +767,26 @@ func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {
 		return fmt.Errorf("settle outbox: %w", err)
 	}
 	return nil
+}
+
+// retiredRejectedCursor constructs the durable cursor after a definitive
+// record-specific terminal upload rejection: it advances the file offset,
+// digests, continuation, and session state past the rejected record so later
+// lines proceed cleanly, while keeping LastTurnSeq at the last actually
+// acknowledged turn sequence (not counting the rejected batch's turns).
+func retiredRejectedCursor(stage OutboxStage) SourceCursor {
+	retired := cloneCursor(stage.Cursor)
+	retired.SourceID = stage.SourceID
+	if stage.Acked > 0 && stage.Acked <= len(stage.Batches) {
+		retired.LastTurnSeq = stage.Batches[stage.Acked-1].LastTurnSeq
+		return retired
+	}
+	if stage.Cursor.IncarnationSeq > stage.BaseCursor.IncarnationSeq {
+		retired.LastTurnSeq = 0
+	} else {
+		retired.LastTurnSeq = stage.BaseCursor.LastTurnSeq
+	}
+	return retired
 }
 
 func batchSourceOf(ref SourceRef, session *CollectedSession, incarnationSeq int, scrubber Scrubber) BatchSource {
@@ -747,6 +804,7 @@ func batchSourceOf(ref SourceRef, session *CollectedSession, incarnationSeq int,
 	if session != nil {
 		source.HarnessVersion = session.HarnessVersion
 		source.GitBranch = session.GitBranch
+		source.HeadOID = session.HeadOID
 		source.Title = session.Title
 		if session.OwnerSessionID != "" {
 			source.OwnerSessionID = normalizeNativeID(scrubber, session.OwnerSessionID)
@@ -879,6 +937,9 @@ func mergeSession(previous, delta *CollectedSession, ref SourceRef, scrubber Scr
 		}
 		if delta.GitBranch != "" {
 			merged.GitBranch = scrubMetadata(scrubber, sanitizeUTF8(delta.GitBranch), MaxGitBranchBytes)
+		}
+		if delta.HeadOID != "" {
+			merged.HeadOID = delta.HeadOID
 		}
 		if delta.Title != "" {
 			merged.Title = scrubMetadata(scrubber, sanitizeUTF8(delta.Title), MaxTitleBytes)

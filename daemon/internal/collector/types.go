@@ -63,12 +63,53 @@ type Binding struct {
 	RunID          string `json:"run_id,omitempty"`
 }
 
+const (
+	ArchiveIngestSchemaVersion = "symmetry.v2.archive_ingest_request"
+	DefaultInstanceID          = "00000000-0000-0000-0000-000000000000"
+)
+
+// ArchiveIngestRequest is the binding v2 wire envelope matching
+// contracts/v2/archive-ingest-request.schema.json with additionalProperties=false.
+type ArchiveIngestRequest struct {
+	SchemaVersion string                 `json:"schema_version"`
+	BatchID       string                 `json:"batch_id,omitempty"`
+	InstanceID    string                 `json:"instance_id"`
+	Sessions      []ArchiveIngestSession `json:"sessions"`
+}
+
+// ArchiveIngestSession is one session entry inside ArchiveIngestRequest.
+type ArchiveIngestSession struct {
+	NativeSessionID string              `json:"native_session_id"`
+	HarnessKind     string              `json:"harness_kind"`
+	Origin          Origin              `json:"origin"`
+	GitBranch       string              `json:"git_branch,omitempty"`
+	HeadOID         string              `json:"head_oid,omitempty"`
+	StartedAt       string              `json:"started_at"`
+	LastActivityAt  string              `json:"last_activity_at"`
+	Turns           []ArchiveIngestTurn `json:"turns"`
+}
+
+// ArchiveIngestTurn is one turn entry inside ArchiveIngestSession, strictly
+// limited to the fields allowed by contracts/v2/archive-ingest-request.schema.json.
+type ArchiveIngestTurn struct {
+	IncarnationSeq int      `json:"incarnation_seq"`
+	TurnSeq        int      `json:"turn_seq"`
+	NativeEntryID  string   `json:"native_entry_id,omitempty"`
+	Role           Role     `json:"role"`
+	ToolName       string   `json:"tool_name,omitempty"`
+	FilesTouched   []string `json:"files_touched,omitempty"`
+	ContentText    string   `json:"content_text"`
+	ContentSHA256  string   `json:"content_sha256"`
+	OccurredAt     string   `json:"occurred_at,omitempty"`
+}
+
 type CollectedSession struct {
 	HarnessKind     string    `json:"harness_kind,omitempty"`
 	HarnessVersion  string    `json:"harness_version,omitempty"`
 	NativeSessionID string    `json:"native_session_id,omitempty"`
 	OwnerSessionID  string    `json:"owner_session_id,omitempty"`
 	GitBranch       string    `json:"git_branch,omitempty"`
+	HeadOID         string    `json:"head_oid,omitempty"`
 	Title           string    `json:"title,omitempty"`
 	StartedAt       time.Time `json:"started_at,omitempty"`
 }

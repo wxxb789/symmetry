@@ -552,15 +552,46 @@ func TestSeedAuthRejectsContentOnlyMatchesAndCarriesDigestBoundary(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !b1.Turns[0].IsImportedSeed || b1.Turns[1].IsImportedSeed {
-		t.Fatalf("content-only digest or NativeSeedHint forged IsImportedSeed: %v, %v", b1.Turns[0].IsImportedSeed, b1.Turns[1].IsImportedSeed)
+	if len(b1.Turns) != 2 || b1.IncarnationSeq != 1 {
+		t.Fatalf("batch 1 unexpected: inc=%d turns=%d", b1.IncarnationSeq, len(b1.Turns))
 	}
-	if b1.Source.SeedTargetIncarnation != 1 || len(b1.Source.SeedEntryDigests) != 2 {
-		t.Fatalf("digest boundary missing from batch 1 envelope: %#v", b1.Source)
+	if len(b2.Turns) != 1 || b2.IncarnationSeq != 2 {
+		t.Fatalf("batch 2 unexpected: inc=%d turns=%d", b2.IncarnationSeq, len(b2.Turns))
 	}
-	// Incarnation 2 carries explicit SeedTargetIncarnation=1 and omits incarnation-1 boundary digests.
-	if b2.Source.SeedTargetIncarnation != 1 || len(b2.Source.SeedEntryDigests) != 0 || b2.Turns[0].IsImportedSeed {
-		t.Fatalf("incarnation 2 seed boundary leaked: source=%#v turn=%#v", b2.Source, b2.Turns[0])
+	// Verify authoritative BuildTurns / batchSourceOf seed enforcement for both incarnations.
+	lineage, verified, verr := VerifySwitchMarker(ctx, marker, "target-d", store)
+	if verr != nil || !verified || lineage == nil {
+		t.Fatalf("VerifySwitchMarker failed: %v %v", verified, verr)
+	}
+	refWithSeed := ref
+	refWithSeed.Seed = lineage
+	turnsInc1, _, err := BuildTurns(refWithSeed, SourceCursor{SourceID: ref.SourceID}, ParseDelta{
+		IncarnationSeq: 1,
+		Turns: []TurnDraft{
+			{NativeEntryID: "e1", Role: RoleUser, Content: "ok"},
+			{NativeEntryID: "e2", Role: RoleUser, Content: "ok", NativeSeedHint: true},
+		},
+	}, ScrubberFunc{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !turnsInc1[0].IsImportedSeed || turnsInc1[1].IsImportedSeed {
+		t.Fatalf("content-only digest or NativeSeedHint forged IsImportedSeed: %v, %v", turnsInc1[0].IsImportedSeed, turnsInc1[1].IsImportedSeed)
+	}
+	src1 := batchSourceOf(refWithSeed, nil, 1, ScrubberFunc{})
+	if src1.SeedTargetIncarnation != 1 || len(src1.SeedEntryDigests) != 2 {
+		t.Fatalf("digest boundary missing from incarnation 1 source: %#v", src1)
+	}
+	turnsInc2, _, err := BuildTurns(refWithSeed, SourceCursor{SourceID: ref.SourceID, IncarnationState: IncarnationState{IncarnationSeq: 1, LastTurnSeq: 2}}, ParseDelta{
+		IncarnationSeq: 2, Rewritten: true,
+		Turns: []TurnDraft{{NativeEntryID: "e1", Role: RoleUser, Content: "ok"}},
+	}, ScrubberFunc{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src2 := batchSourceOf(refWithSeed, nil, 2, ScrubberFunc{})
+	if src2.SeedTargetIncarnation != 1 || len(src2.SeedEntryDigests) != 0 || turnsInc2[0].IsImportedSeed {
+		t.Fatalf("incarnation 2 seed boundary leaked: source=%#v turn=%#v", src2, turnsInc2[0])
 	}
 
 	// Receipt lookup must respect context cancellation (P2-11).

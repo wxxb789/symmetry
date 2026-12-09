@@ -78,12 +78,9 @@ func probeGitWorktree(ctx context.Context, dir string) (gitWorktreeProbe, bool, 
 	if err != nil {
 		return gitWorktreeProbe{}, false, err
 	}
-	remoteOut, err := runGitReadOnlyFn(ctx, toplevel, "remote", "get-url", "origin")
+	remoteOut, err := runGitReadOnlyFn(ctx, toplevel, "config", "--get", "remote.origin.url")
 	if err != nil {
-		if isGitNegativeDiagnostic(err, 2,
-			"error: no such remote 'origin'",
-			"fatal: no such remote 'origin'",
-		) {
+		if isGitMissingConfigKey(err) {
 			return gitWorktreeProbe{}, false, nil
 		}
 		return gitWorktreeProbe{}, false, err
@@ -151,6 +148,16 @@ func isGitNegativeDiagnostic(err error, wantCode int, prefixes ...string) bool {
 		}
 	}
 	return false
+}
+
+// isGitMissingConfigKey reports whether err is a clean `git config --get` exit
+// code 1 with no diagnostic error (key not found in config).
+func isGitMissingConfigKey(err error) bool {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var gitErr *gitCommandExitError
+	return errors.As(err, &gitErr) && gitErr.code == 1 && strings.TrimSpace(gitErr.stderr) == ""
 }
 
 type boundedWriter struct {

@@ -253,8 +253,13 @@ func TestClaudeMainAndSidechainDistinctArchiveIdentity(t *testing.T) {
 	if b0.Source.NativeSessionID == b1.Source.NativeSessionID {
 		t.Fatalf("uploaded batches collided on native_session_id: %q", b0.Source.NativeSessionID)
 	}
-	if b0.Source.OwnerSessionID != "s1" || b1.Source.OwnerSessionID != "s1" {
-		t.Fatalf("owner_session_id lost in batches: %q, %q", b0.Source.OwnerSessionID, b1.Source.OwnerSessionID)
+	// Verify discovery preserved distinct NativeSessionIDs and shared OwnerSessionID.
+	refs, derr := Claude{}.Discover(context.Background(), []string{root})
+	if derr != nil || len(refs) != 2 {
+		t.Fatalf("discover failed: refs=%d err=%v", len(refs), derr)
+	}
+	if refs[0].OwnerSessionID != "s1" || refs[1].OwnerSessionID != "s1" {
+		t.Fatalf("owner_session_id lost in discovered refs: %q, %q", refs[0].OwnerSessionID, refs[1].OwnerSessionID)
 	}
 }
 

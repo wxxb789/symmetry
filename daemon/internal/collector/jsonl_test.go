@@ -526,10 +526,10 @@ func TestScanJSONLFourRuleThresholdAlgorithm(t *testing.T) {
 	})
 
 	// Rule 3 (Engine): when an oversized single line (> threshold) is valid JSON
-	// but fails downstream batch encoding (e.g. >100 turns in one single native
-	// record -> ErrRecordExceedsBatchLimits), Engine reports the error via
-	// OnError and advances the cursor past that line so subsequent lines are
-	// processed cleanly without deadlocking.
+	// but fails downstream batch encoding (e.g. ErrTurnExceedsBatchLimits),
+	// Engine reports the error via OnError and advances the cursor past that
+	// line so subsequent lines are processed cleanly on the next poll without
+	// deadlocking.
 	t.Run("rule3_engine_skips_oversized_single_line_on_encode_error", func(t *testing.T) {
 		store := NewMemoryCursorStore()
 		var reported []error
@@ -544,26 +544,28 @@ func TestScanJSONLFourRuleThresholdAlgorithm(t *testing.T) {
 			parse: func(_ context.Context, _ SourceRef, cur SourceCursor) (ParseDelta, error) {
 				calls++
 				if cur.CommittedOffset == 0 {
-					// Emit 101 turns all sharing one single oversized record
-					// offset -> triggers ErrRecordExceedsBatchLimits.
-					drafts := make([]TurnDraft, 101)
-					for i := range drafts {
-						drafts[i] = TurnDraft{
+					// Emit a single oversized line whose turn triggers an
+					// unrepresentable encoding error (invalid role/envelope via
+					// oversized NativeSessionID on delta.Session -> ErrInvalidBatch).
+					return ParseDelta{
+						IncarnationSeq: 1,
+						Session: &CollectedSession{
+							HarnessKind: "claude",
+							HeadOID:     "not-a-valid-oid-triggers-encode-error",
+						},
+						Turns: []TurnDraft{{
 							Role:               RoleUser,
-							Content:            "turn-" + strconv.Itoa(i),
+							Content:            "oversized-turn",
 							SourceOffsetEnd:    1000,
 							SourcePrefixSHA256: strings.Repeat("a", 64),
 							SourceTailSHA256:   strings.Repeat("b", 64),
-						}
-					}
-					return ParseDelta{
-						IncarnationSeq:      1,
-						Turns:               drafts,
+						}},
 						NextOffset:          1000,
 						PrefixSHA256:        strings.Repeat("a", 64),
 						TailSHA256:          strings.Repeat("b", 64),
 						More:                true,
 						OversizedSingleLine: true,
+						LocalBudgetStopped:  true,
 					}, nil
 				}
 				return ParseDelta{
@@ -601,6 +603,10 @@ func TestScanJSONLFourRuleThresholdAlgorithm(t *testing.T) {
 		}
 		if len(reported) != 1 || !strings.Contains(reported[0].Error(), "skipping oversized line") {
 			t.Fatalf("expected 1 reported error for skipped oversized line, got %#v", reported)
+		}
+		// P2-1: Oversized line stopped this poll; next Sync poll emits successor.
+		if err := engine.Sync(ctx); err != nil {
+			t.Fatalf("second engine.Sync failed: %v", err)
 		}
 		if len(uploader.attempts) != 1 {
 			t.Fatalf("expected 1 uploaded batch for subsequent line, got %d", len(uploader.attempts))

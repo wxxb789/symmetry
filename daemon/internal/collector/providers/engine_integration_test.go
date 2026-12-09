@@ -144,7 +144,7 @@ func TestEngineCarriesAuthorityBindingIntoBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	if decoded.Source.HarnessKind != "claude" || decoded.Source.NativeSessionID != "s1" ||
-		decoded.Source.Origin != collector.OriginLocalAdhoc || decoded.Source.RepositorySlug != "team/symmetry" ||
+		decoded.Source.Origin != collector.OriginLocalAdhoc ||
 		decoded.Source.GitBranch != "main" || decoded.Source.StartedAt.IsZero() {
 		t.Fatalf("batch provenance = %#v", decoded.Source)
 	}

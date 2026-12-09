@@ -726,11 +726,29 @@ func TestSwitchReceiptVerificationAndBatchBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b1.Source.SeedSwitchID != "sw-42" || b1.Source.SeedUpToTurnSeq != 1 || b1.Source.SeedSourceSessionID != "src-0" {
-		t.Fatalf("batch 1 missing validated seed boundary: %#v", b1.Source)
+	// Verify local BuildTurns preserves authoritative seed lineage while the
+	// v2 wire envelope keeps StartedAt stable and conforms to the v2 schema.
+	refWithSeed := ref
+	lineage, verified, err := VerifySwitchMarker(context.Background(), marker, "target-1", store)
+	if err != nil || !verified || lineage == nil {
+		t.Fatalf("VerifySwitchMarker failed: %v %v", verified, err)
 	}
-	if !b1.Turns[0].IsImportedSeed || b1.Turns[1].IsImportedSeed {
-		t.Fatalf("seed turn flags wrong: %v, %v", b1.Turns[0].IsImportedSeed, b1.Turns[1].IsImportedSeed)
+	refWithSeed.Seed = lineage
+	built, _, err := BuildTurns(refWithSeed, SourceCursor{SourceID: ref.SourceID}, ParseDelta{
+		IncarnationSeq: 1,
+		Turns: []TurnDraft{
+			{NativeEntryID: "e1", Role: RoleUser, Content: "seeded"},
+			{NativeEntryID: "e2", Role: RoleAssistant, Content: "live"},
+		},
+	}, ScrubberFunc{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !built[0].IsImportedSeed || built[1].IsImportedSeed {
+		t.Fatalf("seed turn flags wrong: %v, %v", built[0].IsImportedSeed, built[1].IsImportedSeed)
+	}
+	if lineage.SwitchID != "sw-42" || lineage.UpToTurnSeq != 1 || lineage.SourceSessionID != "src-0" {
+		t.Fatalf("validated seed boundary wrong: %#v", lineage)
 	}
 	if !b1.Source.StartedAt.Equal(b2.Source.StartedAt) {
 		t.Fatalf("StartedAt drifted across uploads: %v -> %v", b1.Source.StartedAt, b2.Source.StartedAt)

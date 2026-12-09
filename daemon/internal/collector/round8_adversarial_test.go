@@ -218,8 +218,8 @@ func TestColdRestartManagedClaimPrecedenceRevokesStaleAdHocStage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Source.Origin != OriginSymmetryRun || decoded.Source.RunID != "run-managed-8" {
-		t.Fatalf("uploaded origin/run = (%q, %q), want (symmetry_run, run-managed-8) — stale local_adhoc replayed!",
-			decoded.Source.Origin, decoded.Source.RunID)
+	if decoded.Source.Origin != OriginSymmetryRun {
+		t.Fatalf("uploaded origin = %q, want symmetry_run — stale local_adhoc replayed!",
+			decoded.Source.Origin)
 	}
 }

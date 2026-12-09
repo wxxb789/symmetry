@@ -675,10 +675,25 @@ func TestCodexSingleLineExceeding64MiBThresholdProcessesAndTruncatesCleanly(t *t
 		t.Fatal(err)
 	}
 	if err := engine.Sync(ctx); err != nil {
-		t.Fatalf("engine.Sync failed on >64 MiB single line: %v", err)
+		t.Fatalf("first engine.Sync (header + threshold stop) failed: %v", err)
 	}
-	if len(uploader.batches) < 2 {
-		t.Fatalf("expected >= 2 uploaded batches (oversized line isolated + trailing line), got %d", len(uploader.batches))
+	// P2-1: Poll 1 stops at the 64 MiB threshold before the 65 MiB line (only header committed).
+	if len(uploader.batches) != 0 {
+		t.Fatalf("poll 1 uploaded %d batches before oversized line, want 0", len(uploader.batches))
+	}
+	// Poll 2 processes the isolated 65 MiB single line (Rule 2) and stops.
+	if err := engine.Sync(ctx); err != nil {
+		t.Fatalf("second engine.Sync (65 MiB oversized line) failed: %v", err)
+	}
+	if len(uploader.batches) != 1 {
+		t.Fatalf("poll 2 expected 1 uploaded batch (oversized line isolated), got %d", len(uploader.batches))
+	}
+	// Poll 3 processes the trailing successor line.
+	if err := engine.Sync(ctx); err != nil {
+		t.Fatalf("third engine.Sync (trailing line) failed: %v", err)
+	}
+	if len(uploader.batches) != 2 {
+		t.Fatalf("expected 2 uploaded batches across polls (oversized line + trailing line), got %d", len(uploader.batches))
 	}
 	var gotBig, gotAfter bool
 	for _, b := range uploader.batches {
@@ -695,8 +710,8 @@ func TestCodexSingleLineExceeding64MiBThresholdProcessesAndTruncatesCleanly(t *t
 		for _, turn := range dec.Turns {
 			if turn.NativeEntryID == "big-1" {
 				gotBig = true
-				if !turn.ContentTruncated || len(turn.ContentText) > collector.MaxContentTextBytes {
-					t.Fatalf("oversized turn not truncated cleanly: truncated=%v len=%d", turn.ContentTruncated, len(turn.ContentText))
+				if len(turn.ContentText) > collector.MaxContentTextBytes || len(turn.ContentText) != collector.MaxContentTextBytes {
+					t.Fatalf("oversized turn not truncated cleanly to %d bytes: len=%d", collector.MaxContentTextBytes, len(turn.ContentText))
 				}
 			}
 			if turn.NativeEntryID == "after-1" && turn.ContentText == "after-oversized" {

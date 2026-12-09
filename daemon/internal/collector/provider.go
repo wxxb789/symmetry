@@ -9,20 +9,28 @@ import (
 // SourceRef is one discovered native source. Origin, Binding, and
 // WorktreeToplevel are empty until the authority authorizes the source; the
 // discovery layer never infers them from a pathname.
+//
+// DiscoveryFileID and DiscoveryHeaderSHA256 bind discovery-time authorization
+// to the exact file identity and header line that yielded the CWD/session
+// metadata. Parsers verify these on the opened handle before emitting turns so
+// a pathname swap or header rewrite after discovery aborts instead of emitting
+// an unenrolled checkout under a stale repository binding.
 type SourceRef struct {
-	Kind             string
-	SourceID         string
-	Path             string
-	NativeSessionID  string
-	OwnerSessionID   string
-	CWD              string
-	GitBranch        string
-	HarnessVersion   string
-	Seed             *SeedLineage
-	SwitchMarker     *SwitchMarker
-	ModifiedAt       time.Time
-	WorktreeToplevel string
-	Binding          Binding
+	Kind                  string
+	SourceID              string
+	Path                  string
+	NativeSessionID       string
+	OwnerSessionID        string
+	CWD                   string
+	GitBranch             string
+	HarnessVersion        string
+	DiscoveryFileID       string
+	DiscoveryHeaderSHA256 string
+	Seed                  *SeedLineage
+	SwitchMarker          *SwitchMarker
+	ModifiedAt            time.Time
+	WorktreeToplevel      string
+	Binding               Binding
 }
 
 // ToolTarget is one statically extracted path operand of a tool call.
@@ -115,6 +123,11 @@ type ParseDelta struct {
 	// and skips past this line so one bad oversized line never deadlocks the
 	// collector (Rule 3).
 	OversizedSingleLine bool
+	// LocalBudgetStopped indicates the scan stopped because the 64 MiB local
+	// per-poll byte threshold was hit (Rule 1) or an oversized single line was
+	// isolated (Rule 2). Engine stops the current Sync poll for this source and
+	// leaves remaining lines for the next authoritative Sync poll.
+	LocalBudgetStopped bool
 }
 
 type Provider interface {
@@ -135,6 +148,7 @@ func DeltaFromScan(scan ScanResult, drafts []TurnDraft) ParseDelta {
 		More:                scan.More,
 		Malformed:           scan.Malformed,
 		OversizedSingleLine: scan.OversizedSingleLine,
+		LocalBudgetStopped:  scan.LocalBudgetStopped,
 	}
 }
 
