@@ -373,21 +373,56 @@ func projectManagedValues(desired map[string]any, setKeys []string, references m
 // UnifiedDiff using the single typed safe-path + value validator:
 //   - credential-referenced paths become typed {team_credential_id} objects (with
 //     validated credential IDs),
-//   - strings are admitted in plaintext ONLY at explicitly typed safe schema paths
-//     whose values pass strict type/format validation (no query credentials on URLs,
-//     no opaque/free-form tokens),
+//   - scalar/container shapes are enforced BEFORE recursing via the single
+//     unified schema policy: scalar paths reject objects and arrays, and arrays
+//     are admitted ONLY where an explicit array schema is declared,
 //   - dynamic/unknown map keys under a managed subtree are replaced by a fixed
 //     redaction marker so arbitrary key names cannot leak secrets, and
 //   - all other opaque values become [REDACTED].
 func projectSafeValue(value any, path []string, refs []refPathEntry, usedRefs map[string]string, maskStrings bool) any {
+	projected, ok := projectTypedValue(value, path, refs, usedRefs, maskStrings, false)
+	if !ok {
+		if maskStrings {
+			return sensitiveMask
+		}
+		return nil
+	}
+	return projected
+}
+
+// projectDurableValue admits only typed non-secret values at known safe paths
+// and typed {team_credential_id} references to durable ManagedState using the
+// exact same shape/admission policy as projectSafeValue.
+func projectDurableValue(value any, path []string, refs []refPathEntry, usedRefs map[string]string) (any, bool) {
+	return projectTypedValue(value, path, refs, usedRefs, false, true)
+}
+
+// projectTypedValue enforces the single unified JSON shape and scalar admission
+// policy for both exported diffs/patches (durable=false) and durable state
+// (durable=true). Declared scalar paths reject containers (objects/arrays)
+// BEFORE recursing, and arrays are rejected everywhere unless an explicit array
+// schema is declared for path.
+func projectTypedValue(value any, path []string, refs []refPathEntry, usedRefs map[string]string, maskStrings bool, durable bool) (any, bool) {
 	if dotted, credID, ok := lookupRefPath(path, refs); ok {
 		if usedRefs != nil {
 			usedRefs[dotted] = credID
 		}
-		return map[string]any{credentialFieldName: credID}
+		return map[string]any{credentialFieldName: credID}, true
 	}
+	schemaKind := safePathSchema(path)
 	switch typed := value.(type) {
 	case map[string]any:
+		// Declared scalar paths reject objects unless an explicit credential
+		// reference exists underneath this path.
+		if schemaKind != safeKindNone && !hasDescendantRefPath(path, refs) {
+			if durable {
+				return nil, false
+			}
+			if maskStrings {
+				return sensitiveMask, true
+			}
+			return nil, true
+		}
 		out := make(map[string]any, len(typed))
 		hasDynamic := false
 		for k, v := range typed {
@@ -398,96 +433,96 @@ func projectSafeValue(value any, path []string, refs []refPathEntry, usedRefs ma
 				hasDynamic = true
 				continue
 			}
-			out[k] = projectSafeValue(v, childPath, refs, usedRefs, maskStrings)
-		}
-		if hasDynamic {
-			out[opaqueKeyMask] = sensitiveMask
-		}
-		return out
-	case []any:
-		out := make([]any, 0, len(typed))
-		for _, v := range typed {
-			out = append(out, projectSafeValue(v, path, refs, usedRefs, maskStrings))
-		}
-		return out
-	case string:
-		if !admitSafeStringValue(path, typed) {
-			if maskStrings {
-				return sensitiveMask
-			}
-			return nil
-		}
-		return typed
-	case json.Number:
-		if !admitSafeNumberValue(path, typed) {
-			if maskStrings {
-				return sensitiveMask
-			}
-			return nil
-		}
-		return typed
-	case bool:
-		if !admitSafeBoolValue(path) {
-			if maskStrings {
-				return sensitiveMask
-			}
-			return nil
-		}
-		return typed
-	case nil:
-		return nil
-	default:
-		return sensitiveMask
-	}
-}
-
-// projectDurableValue admits only typed non-secret values at known safe paths
-// and typed {team_credential_id} references to durable ManagedState.
-func projectDurableValue(value any, path []string, refs []refPathEntry, usedRefs map[string]string) (any, bool) {
-	if dotted, credID, ok := lookupRefPath(path, refs); ok {
-		if usedRefs != nil {
-			usedRefs[dotted] = credID
-		}
-		return map[string]any{credentialFieldName: credID}, true
-	}
-	switch typed := value.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(typed))
-		for k, v := range typed {
-			childPath := append(slices.Clone(path), k)
-			if !isKnownSafeMapKey(path, k, refs) {
-				continue
-			}
-			if admitted, ok := projectDurableValue(v, childPath, refs, usedRefs); ok {
+			if admitted, ok := projectTypedValue(v, childPath, refs, usedRefs, maskStrings, durable); ok {
 				out[k] = admitted
 			}
 		}
-		return out, len(out) > 0
+		if !durable && hasDynamic {
+			out[opaqueKeyMask] = sensitiveMask
+		}
+		if durable {
+			return out, len(out) > 0
+		}
+		return out, true
 	case []any:
+		// Arrays are permitted ONLY when an explicit array schema is declared
+		// for path; never recurse with a scalar path and inherit scalar approval.
+		elemKind, ok := safeArrayElemSchema(path)
+		if !ok {
+			if durable {
+				return nil, false
+			}
+			if maskStrings {
+				return sensitiveMask, true
+			}
+			return nil, true
+		}
 		out := make([]any, 0, len(typed))
-		for _, v := range typed {
-			if admitted, ok := projectDurableValue(v, path, refs, usedRefs); ok {
+		for _, elem := range typed {
+			if admitted, ok := admitScalarByKind(elemKind, elem); ok {
 				out = append(out, admitted)
+			} else if !durable && maskStrings {
+				out = append(out, sensitiveMask)
 			}
 		}
-		return out, len(out) > 0
-	case string:
-		if !admitSafeStringValue(path, typed) {
+		if durable {
+			return out, len(out) > 0
+		}
+		return out, true
+	case string, json.Number, bool:
+		if admitted, ok := admitScalarByKind(schemaKind, typed); ok {
+			return admitted, true
+		}
+		if durable {
 			return nil, false
 		}
-		return typed, true
-	case json.Number:
-		if !admitSafeNumberValue(path, typed) {
-			return nil, false
+		if maskStrings {
+			return sensitiveMask, true
 		}
-		return typed, true
-	case bool:
-		if !admitSafeBoolValue(path) {
-			return nil, false
-		}
-		return typed, true
+		return nil, true
 	case nil:
 		return nil, true
+	default:
+		if durable {
+			return nil, false
+		}
+		return sensitiveMask, true
+	}
+}
+
+func hasDescendantRefPath(path []string, refs []refPathEntry) bool {
+	for _, ref := range refs {
+		if len(ref.segments) > len(path) && slices.Equal(ref.segments[:len(path)], path) {
+			return true
+		}
+	}
+	return false
+}
+
+// safeArrayElemSchema returns the admitted scalar element kind for paths that
+// explicitly declare an array schema. Currently no managed schema path is an
+// array, so arrays are rejected at all scalar and untyped paths.
+func safeArrayElemSchema(path []string) (safeScalarKind, bool) {
+	_ = path
+	return safeKindNone, false
+}
+
+// admitScalarByKind validates a JSON scalar value against a single declared
+// safeScalarKind.
+func admitScalarByKind(kind safeScalarKind, value any) (any, bool) {
+	switch typed := value.(type) {
+	case string:
+		if admitSafeStringKind(kind, typed) {
+			return typed, true
+		}
+	case json.Number:
+		if admitSafeNumberKind(kind, typed) {
+			return typed, true
+		}
+	case bool:
+		if kind == safeKindBool {
+			return typed, true
+		}
 	}
 	return nil, false
 }
@@ -672,16 +707,10 @@ var knownPublicOrigins = map[string]struct{}{
 	"https://mcp.github.com":                    {},
 }
 
-// admitSafeBoolValue admits booleans ONLY at explicit boolean schema paths.
-func admitSafeBoolValue(path []string) bool {
-	return safePathSchema(path) == safeKindBool
-}
-
-// admitSafeNumberValue admits JSON numbers ONLY at explicit numeric schema
+// admitSafeNumberKind admits JSON numbers ONLY for explicit numeric schema
 // paths and strictly within narrow integer bounds (preventing numeric secrets
 // or arbitrary integers in model/endpoint/unknown paths).
-func admitSafeNumberValue(path []string, raw json.Number) bool {
-	kind := safePathSchema(path)
+func admitSafeNumberKind(kind safeScalarKind, raw json.Number) bool {
 	if kind != safeKindBoundedTimeout && kind != safeKindBoundedRetries {
 		return false
 	}
@@ -703,13 +732,12 @@ func admitSafeNumberValue(path []string, raw json.Number) bool {
 	}
 }
 
-// admitSafeStringValue validates both the explicit schema path AND the exact
+// admitSafeStringKind validates both the explicit schema kind AND the exact
 // value format against positively known public sets/origins so arbitrary
 // lowercase opaque credentials, path-bearing endpoint credentials, query
 // credentials, userinfo, and free-form secrets can never pass through
 // ManagedPatch, ManagedValues, or UnifiedDiff.
-func admitSafeStringValue(path []string, value string) bool {
-	kind := safePathSchema(path)
+func admitSafeStringKind(kind safeScalarKind, value string) bool {
 	switch kind {
 	case safeKindEnumMode:
 		switch value {

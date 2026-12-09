@@ -11,8 +11,9 @@ import (
 
 // directorySwapReceipt lives strictly inside the reserved daemon-owned
 // .symmetry-txn namespace. It carries ONLY the target path, owning artifact ID,
-// transaction ID, and expected new projection identity; all backup/staged/
-// cleanup paths are derived internally from (Target, TxnID) and never read from
+// transaction ID, expected new projection identity (including unique per-swap
+// commit token), and approved old backup identity; all backup/staged/cleanup
+// paths are derived internally from (Target, TxnID) and never read from
 // arbitrary receipt-supplied paths.
 type directorySwapReceipt struct {
 	Target                 string `json:"target"`
@@ -22,6 +23,10 @@ type directorySwapReceipt struct {
 	ExpectedBundleRevision int64  `json:"expected_bundle_revision,omitempty"`
 	ExpectedManifestSHA256 string `json:"expected_manifest_sha256,omitempty"`
 	ExpectedContentSHA256  string `json:"expected_content_sha256,omitempty"`
+	ExpectedSwapToken      string `json:"expected_swap_token,omitempty"`
+	ExpectedOldBundleRevID string `json:"expected_old_bundle_revision_id,omitempty"`
+	ExpectedOldContentSHA  string `json:"expected_old_content_sha256,omitempty"`
+	ExpectedOldSwapToken   string `json:"expected_old_swap_token,omitempty"`
 }
 
 func targetTxnKey(target string) string {
@@ -58,18 +63,63 @@ func txnStagedCleanupName(target, txnID string) string {
 }
 
 // expectedProjectionMatches reports whether liveProv proves that the second
-// rename committed the exact new projection named by receipt.
+// rename committed the exact staged directory named by receipt, including its
+// unique per-transaction SwapToken.
 func expectedProjectionMatches(receipt directorySwapReceipt, liveProv ProvenanceEntry) bool {
 	if liveProv.ArtifactID != receipt.ArtifactID || liveProv.TargetPath != receipt.Target {
 		return false
 	}
-	if receipt.ExpectedContentSHA256 == "" {
+	if receipt.ExpectedContentSHA256 == "" || receipt.ExpectedSwapToken == "" {
 		return false
 	}
 	return liveProv.BundleRevisionID == receipt.ExpectedBundleRevID &&
 		liveProv.BundleRevision == receipt.ExpectedBundleRevision &&
 		liveProv.ManifestSHA256 == receipt.ExpectedManifestSHA256 &&
-		liveProv.ContentSHA256 == receipt.ExpectedContentSHA256
+		liveProv.ContentSHA256 == receipt.ExpectedContentSHA256 &&
+		liveProv.SwapToken == receipt.ExpectedSwapToken
+}
+
+// expectedBackupMatches reports whether capturedProv inside the private backup
+// slot matches the approved old managed directory that preflight inspected.
+func expectedBackupMatches(receipt directorySwapReceipt, capturedProv ProvenanceEntry) bool {
+	if capturedProv.ArtifactID != receipt.ArtifactID || capturedProv.TargetPath != receipt.Target {
+		return false
+	}
+	if receipt.ExpectedOldBundleRevID != "" && capturedProv.BundleRevisionID != receipt.ExpectedOldBundleRevID {
+		return false
+	}
+	if receipt.ExpectedOldContentSHA != "" && capturedProv.ContentSHA256 != receipt.ExpectedOldContentSHA {
+		return false
+	}
+	if receipt.ExpectedOldSwapToken != "" && capturedProv.SwapToken != receipt.ExpectedOldSwapToken {
+		return false
+	}
+	return true
+}
+
+// verifyCapturedBackup checks that backupName inside txnRoot is a real
+// non-reparse directory carrying provenance matching the approved old managed
+// directory recorded in receipt.
+func verifyCapturedBackup(txnRoot *os.Root, backupName string, receipt directorySwapReceipt) error {
+	backupRel := path.Join(txnNamespaceDir, backupName)
+	info, err := txnRoot.Lstat(backupName)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%w: swap backup %s is not a real directory", ErrUnsafePath, backupRel)
+	}
+	if reparse, rErr := isPlatformReparsePoint(txnRoot, backupName); rErr == nil && reparse {
+		return fmt.Errorf("%w: swap backup %s is a reparse point", ErrUnsafePath, backupRel)
+	}
+	prov, provOK, provErr := readProvenanceReceipt(txnRoot, backupName)
+	if provErr != nil {
+		return provErr
+	}
+	if !provOK || !expectedBackupMatches(receipt, prov) {
+		return fmt.Errorf("%w: captured backup %s does not match approved managed directory", ErrUnmanagedCollision, backupRel)
+	}
+	return nil
 }
 
 // verifyAndMoveToCleanupSlot verifies that srcName inside txnRoot is a real
@@ -267,11 +317,9 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 		if reparse, rErr := isPlatformReparsePoint(txnRoot, backupName); rErr == nil && reparse {
 			return fmt.Errorf("%w: swap backup %s is a reparse point", ErrUnsafePath, backupRel)
 		}
-		prov, provOK, provErr := readProvenanceReceipt(txnRoot, backupName)
-		if provErr != nil {
+		if prov, provOK, provErr := readProvenanceReceipt(txnRoot, backupName); provErr != nil {
 			return provErr
-		}
-		if !provOK || prov.ArtifactID != receipt.ArtifactID || prov.TargetPath != target {
+		} else if !provOK || !expectedBackupMatches(receipt, prov) {
 			return fmt.Errorf("%w: swap backup %s ownership mismatch", ErrBundleIntegrity, backupRel)
 		}
 	}
@@ -359,45 +407,77 @@ func publishSwapReceiptAtomically(txnRoot *os.Root, target string, receipt direc
 
 // publishDirectoryUpdate executes the crash-recoverable directory swap using
 // daemon-derived paths in the private .symmetry-txn handle, handle-anchored
-// atomic no-replace renames between parentRoot and txnRoot, and cleanup-slot
-// transition before recursive backup deletion.
+// atomic no-replace renames between parentRoot and txnRoot, post-capture backup
+// provenance verification inside the private slot, and cleanup-slot transition
+// before recursive backup deletion.
+//
+// Ownership of stagedName transfers to the swap receipt the instant
+// publishSwapReceiptAtomically succeeds. The returned receiptPublished boolean
+// tells callers whether replay now owns stagedName cleanup (true) or whether
+// the caller still owns unreceipted staging (false).
 func publishDirectoryUpdate(root, txnRoot, parentRoot *os.Root, target, baseName, artifactID, txnID string, crashAt func(stage string) error) error {
+	_, err := publishDirectoryUpdateOwned(root, txnRoot, parentRoot, target, baseName, artifactID, txnID, crashAt)
+	return err
+}
+
+func publishDirectoryUpdateOwned(root, txnRoot, parentRoot *os.Root, target, baseName, artifactID, txnID string, crashAt func(stage string) error) (receiptPublished bool, err error) {
 	_ = root
 	backupName := txnBackupName(target, txnID)
 	stagedName := txnStagedName(target, txnID)
 	cleanupName := txnCleanupName(target, txnID)
+	stagedCleanupName := txnStagedCleanupName(target, txnID)
 	backupRel := path.Join(txnNamespaceDir, backupName)
 	stagedRel := path.Join(txnNamespaceDir, stagedName)
 	receiptName := txnReceiptName(target)
 
 	if _, err := txnRoot.Lstat(backupName); err == nil {
-		return fmt.Errorf("%w: backup slot %s already exists", ErrBundleIntegrity, backupRel)
+		return false, fmt.Errorf("%w: backup slot %s already exists", ErrBundleIntegrity, backupRel)
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return false, err
 	}
 	if info, err := txnRoot.Lstat(stagedName); err != nil || !info.IsDir() {
 		if err == nil {
 			err = ErrBundleIntegrity
 		}
-		return fmt.Errorf("harnesssync: staged tree %s missing: %w", stagedRel, err)
+		return false, fmt.Errorf("harnesssync: staged tree %s missing: %w", stagedRel, err)
 	}
 	stagedProv, stagedProvOK, stagedProvErr := readProvenanceReceipt(txnRoot, stagedName)
 	if stagedProvErr != nil {
-		return stagedProvErr
+		return false, stagedProvErr
 	}
 	if !stagedProvOK || stagedProv.ArtifactID != artifactID || stagedProv.TargetPath != target {
-		return fmt.Errorf("%w: staged tree %s missing matching provenance", ErrBundleIntegrity, stagedRel)
+		return false, fmt.Errorf("%w: staged tree %s missing matching provenance", ErrBundleIntegrity, stagedRel)
 	}
 	if stagedProv.ContentSHA256 == "" {
-		return fmt.Errorf("%w: staged tree %s missing expected content digest", ErrBundleIntegrity, stagedRel)
+		return false, fmt.Errorf("%w: staged tree %s missing expected content digest", ErrBundleIntegrity, stagedRel)
+	}
+	// Ensure the staged tree carries a unique per-transaction SwapToken so
+	// commit proof is bound to THIS exact staged directory, never to reusable
+	// revision/digest metadata alone.
+	if stagedProv.SwapToken == "" {
+		stagedProv.SwapToken = txnID + "-" + randomSuffix()
+		encoded, mErr := json.MarshalIndent(stagedProv, "", "  ")
+		if mErr != nil {
+			return false, mErr
+		}
+		if wErr := writeFileInRoot(txnRoot, path.Join(stagedName, provenanceFileName), append(encoded, '\n'), 0o644); wErr != nil {
+			return false, wErr
+		}
 	}
 	if info, err := parentRoot.Lstat(baseName); err != nil {
-		return err
+		return false, err
 	} else if !info.IsDir() {
-		return ErrUnmanagedCollision
+		return false, ErrUnmanagedCollision
 	}
 	if reparse, err := isPlatformReparsePoint(parentRoot, baseName); err == nil && reparse {
-		return fmt.Errorf("%w: target %s became a reparse point", ErrUnsafePath, target)
+		return false, fmt.Errorf("%w: target %s became a reparse point", ErrUnsafePath, target)
+	}
+	oldProv, oldProvOK, oldProvErr := readProvenanceReceipt(parentRoot, baseName)
+	if oldProvErr != nil {
+		return false, oldProvErr
+	}
+	if !oldProvOK || oldProv.ArtifactID != artifactID || oldProv.TargetPath != target {
+		return false, ErrUnmanagedCollision
 	}
 	receipt := directorySwapReceipt{
 		Target:                 target,
@@ -407,54 +487,89 @@ func publishDirectoryUpdate(root, txnRoot, parentRoot *os.Root, target, baseName
 		ExpectedBundleRevision: stagedProv.BundleRevision,
 		ExpectedManifestSHA256: stagedProv.ManifestSHA256,
 		ExpectedContentSHA256:  stagedProv.ContentSHA256,
+		ExpectedSwapToken:      stagedProv.SwapToken,
+		ExpectedOldBundleRevID: oldProv.BundleRevisionID,
+		ExpectedOldContentSHA:  oldProv.ContentSHA256,
+		ExpectedOldSwapToken:   oldProv.SwapToken,
 	}
 	if err := publishSwapReceiptAtomically(txnRoot, target, receipt, crashAt); err != nil {
-		return err
+		return false, err
 	}
+	// From this point on, the swap receipt is live and owns stagedName cleanup.
+	receiptPublished = true
 	if crashAt != nil {
 		if err := crashAt("before_first_rename"); err != nil {
-			return err
+			return true, err
 		}
 	}
 	if err := renameNoReplaceBetweenRoots(parentRoot, baseName, txnRoot, backupName); err != nil {
-		_ = txnRoot.Remove(receiptName)
-		return err
+		// First rename failed cleanly before moving live target: retire staged
+		// tree via the single replay-safe cleanup-slot path, then drop receipt.
+		if cErr := cleanupReceiptedStaging(txnRoot, stagedName, stagedCleanupName, receipt); cErr == nil {
+			_ = txnRoot.Remove(receiptName)
+		}
+		return true, err
 	}
 	if crashAt != nil {
 		if err := crashAt("after_first_rename"); err != nil {
-			return err
+			return true, err
 		}
+	}
+	// Verify the captured backup inside the private slot BEFORE publishing the
+	// staged tree or marking the backup for deletion. If an unmanaged directory
+	// replaced the live target between preflight and the first rename, restore
+	// it no-replace (or preserve it inside backupName on collision) and abort!
+	if vErr := verifyCapturedBackup(txnRoot, backupName, receipt); vErr != nil {
+		if restoreErr := renameNoReplaceBetweenRoots(txnRoot, backupName, parentRoot, baseName); restoreErr != nil {
+			return true, fmt.Errorf("%w: captured backup failed verification (%v) and restore failed (%v)", ErrUnmanagedCollision, vErr, restoreErr)
+		}
+		if cErr := cleanupReceiptedStaging(txnRoot, stagedName, stagedCleanupName, receipt); cErr == nil {
+			_ = txnRoot.Remove(receiptName)
+		}
+		return true, vErr
 	}
 	if err := renameNoReplaceBetweenRoots(txnRoot, stagedName, parentRoot, baseName); err != nil {
 		if restoreErr := renameNoReplaceBetweenRoots(txnRoot, backupName, parentRoot, baseName); restoreErr != nil {
-			return fmt.Errorf("harnesssync: publish %s failed (%v) and restore failed (%w)", target, err, restoreErr)
+			return true, fmt.Errorf("harnesssync: publish %s failed (%v) and restore failed (%w)", target, err, restoreErr)
 		}
-		_ = txnRoot.Remove(receiptName)
-		return err
+		if cErr := cleanupReceiptedStaging(txnRoot, stagedName, stagedCleanupName, receipt); cErr == nil {
+			_ = txnRoot.Remove(receiptName)
+		}
+		return true, err
 	}
 	if crashAt != nil {
 		if err := crashAt("after_second_rename"); err != nil {
-			return err
+			return true, err
 		}
 	}
 	// Transition verified backup into the cleanup-marked slot before RemoveAll
 	// so a crash or failure mid-deletion can safely resume without requiring
 	// the backup's provenance file to survive partial deletion.
 	if err := renameNoReplaceDir(txnRoot, backupName, cleanupName); err != nil {
-		return fmt.Errorf("harnesssync: mark swap backup %s for cleanup: %w", backupRel, err)
+		return true, fmt.Errorf("harnesssync: mark swap backup %s for cleanup: %w", backupRel, err)
 	}
 	if crashAt != nil {
 		if err := crashAt("after_cleanup_mark"); err != nil {
-			return err
+			return true, err
 		}
 	}
 	if err := txnRoot.RemoveAll(cleanupName); err != nil {
-		return fmt.Errorf("harnesssync: cleanup swap backup %s: %w", backupRel, err)
+		return true, fmt.Errorf("harnesssync: cleanup swap backup %s: %w", backupRel, err)
 	}
 	if err := txnRoot.Remove(receiptName); err != nil {
-		return fmt.Errorf("harnesssync: remove swap receipt %s: %w", receiptName, err)
+		return true, fmt.Errorf("harnesssync: remove swap receipt %s: %w", receiptName, err)
 	}
-	return nil
+	return true, nil
+}
+
+// cleanupReceiptedStaging transitions a verified staged directory into its
+// replay-safe cleanup slot before RemoveAll so interruption mid-removal never
+// strands a receipt with an unprovable partial stage.
+func cleanupReceiptedStaging(txnRoot *os.Root, stagedName, stagedCleanupName string, receipt directorySwapReceipt) error {
+	if err := verifyAndMoveToCleanupSlot(txnRoot, stagedName, stagedCleanupName, "swap staging", receipt); err != nil {
+		return err
+	}
+	return removeCleanupSlot(txnRoot, stagedCleanupName, "swap staging")
 }
 
 func publishDirectory(root *os.Root, target, temporary string, install bool) error {

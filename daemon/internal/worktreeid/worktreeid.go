@@ -340,17 +340,22 @@ func resolveShadowHead(ctx context.Context, dir string) (string, error) {
 		return "", fmt.Errorf("worktreeid: resolve HEAD: %w", err)
 	}
 	symRef := strings.TrimSpace(string(symOut))
-	if !strings.HasPrefix(symRef, "refs/") {
-		return "", fmt.Errorf("worktreeid: invalid symbolic HEAD %q", symRef)
+	if !strings.HasPrefix(symRef, "refs/heads/") || len(symRef) == len("refs/heads/") {
+		return "", fmt.Errorf("worktreeid: invalid symbolic HEAD branch %q", symRef)
 	}
-	// Confirm the target ref genuinely does not exist yet (unborn branch).
-	checkErr := newGitCommand(ctx, dir, "show-ref", "--verify", "--quiet", symRef).Run()
+	// Confirm the target branch genuinely does not exist yet using
+	// `git show-ref --exists`:
+	//   - exit 0: ref exists (yet rev-parse HEAD failed -> error)
+	//   - exit 2: ref strictly does not exist (genuine unborn branch)
+	//   - exit 1 (or any other error): ref lookup/backend error (e.g. ENOTDIR
+	//     file/dir conflict or unreadable ref) -> reject!
+	checkErr := newGitCommand(ctx, dir, "show-ref", "--exists", symRef).Run()
 	if checkErr == nil {
 		// Target ref exists yet rev-parse HEAD failed: treat as error.
 		return "", fmt.Errorf("worktreeid: resolve HEAD (%s): %w", symRef, err)
 	}
 	var exit *exec.ExitError
-	if errors.As(checkErr, &exit) && exit.ExitCode() == 1 {
+	if errors.As(checkErr, &exit) && exit.ExitCode() == 2 {
 		return "ref: " + symRef + "\n", nil
 	}
 	return "", fmt.Errorf("worktreeid: verify unborn HEAD %s: %w", symRef, checkErr)

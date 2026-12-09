@@ -85,6 +85,10 @@ type Engine struct {
 	Approvals   []ExecutableApprovalRecord
 	Now         func() time.Time
 	mu          sync.Mutex
+	// swapHook is an unexported test-only injection point passed to
+	// publishDirectoryUpdateOwned so production writeArtifactDirectory can be
+	// tested at exact swap boundaries without duplicating swap plumbing.
+	swapHook func(stage string) error
 }
 
 func (engine *Engine) now() time.Time {
@@ -426,7 +430,7 @@ func (engine *Engine) writeArtifact(root *os.Root, artifact Artifact, entry Prov
 		return err
 	}
 	if artifact.Kind == ArtifactSkill || len(artifact.Files) > 1 {
-		return writeArtifactDirectory(root, artifact, entry, install)
+		return writeArtifactDirectory(root, artifact, entry, install, engine.swapHook)
 	}
 	info, err := root.Lstat(artifact.TargetPath)
 	if err == nil {
@@ -492,7 +496,7 @@ func provenanceFor(revision BundleRevision, artifact Artifact, receivedAt time.T
 	}
 }
 
-func writeArtifactDirectory(root *os.Root, artifact Artifact, entry ProvenanceEntry, install bool) error {
+func writeArtifactDirectory(root *os.Root, artifact Artifact, entry ProvenanceEntry, install bool, swapHook func(stage string) error) error {
 	if err := reconcileDirectorySwap(root, artifact.TargetPath, artifact.ID); err != nil {
 		return err
 	}
@@ -559,15 +563,19 @@ func writeArtifactDirectory(root *os.Root, artifact Artifact, entry ProvenanceEn
 	if err := txnRoot.Mkdir(stagedRel, 0o700); err != nil {
 		return err
 	}
-	cleanup := true
+	// Direct deferred RemoveAll owns stagedRel ONLY while it is unreceipted.
+	// Once publishDirectoryUpdateOwned publishes the swap receipt, cleanup
+	// ownership transfers exclusively to the receipt/replay cleanup-slot path.
+	cleanupUnreceipted := true
 	defer func() {
-		if cleanup {
+		if cleanupUnreceipted {
 			_ = txnRoot.RemoveAll(stagedRel)
 		}
 	}()
 	if err := writeArtifactFiles(txnRoot, stagedRel, artifact.Files); err != nil {
 		return err
 	}
+	entry.SwapToken = txnID + "-" + randomSuffix()
 	receipt, err := json.MarshalIndent(entry, "", "  ")
 	if err != nil {
 		return err
@@ -575,10 +583,14 @@ func writeArtifactDirectory(root *os.Root, artifact Artifact, entry ProvenanceEn
 	if err := writeFileInRoot(txnRoot, path.Join(stagedRel, provenanceFileName), append(receipt, '\n'), 0o644); err != nil {
 		return err
 	}
-	if err := publishDirectoryUpdate(root, txnRoot, parentRoot, artifact.TargetPath, baseName, artifact.ID, txnID, nil); err != nil {
+	receiptPublished, err := publishDirectoryUpdateOwned(root, txnRoot, parentRoot, artifact.TargetPath, baseName, artifact.ID, txnID, swapHook)
+	if receiptPublished {
+		cleanupUnreceipted = false
+	}
+	if err != nil {
 		return err
 	}
-	cleanup = false
+	cleanupUnreceipted = false
 	return nil
 }
 

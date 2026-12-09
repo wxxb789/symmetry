@@ -25,14 +25,32 @@ type withheldPEM struct {
 
 // withheldSpan is the bounded continuation state of a withheld candidate.
 // It retains EVERY overlapping open detector simultaneously (exact credentials,
-// PEM private key blocks, independent pre-'@'/post-'@' URI phases, and token
-// span) and resumes normal scanning only when ALL active detectors reach their
-// proven boundaries.
+// PEM private key blocks, independent pre-'@'/post-'@' URI phases, token span,
+// and bounded detector-start trackers for openers straddling the overflow
+// boundary or beginning inside withheld bytes) and resumes normal scanning
+// only when ALL active detectors reach their proven boundaries.
 type withheldSpan struct {
 	conts     []credContinuation
 	pems      []withheldPEM
 	uriMask   uriPhaseMask
 	openToken bool
+	// Bounded start trackers advanced across overflow and every withheld byte:
+	// pemPrefixMask bit i (0 <= i < len(pemBeginBytes)) is set when the last
+	// (i+1) consumed bytes equal pemBeginBytes[:i+1].
+	pemPrefixMask uint16
+	// uriSchemeOpen is true when the immediately preceding byte ended a valid
+	// ASCII URI scheme ([A-Za-z][A-Za-z0-9+.-]*). uriSepMatched tracks partial
+	// "://" progress (0, 1 for ":", 2 for ":/") immediately after a valid scheme.
+	uriSchemeOpen bool
+	uriSepMatched uint8
+	// starterStates tracks active partial matches for each literalStarter.
+	starterStates []withheldStarter
+}
+
+// withheldStarter tracks one in-progress literalStarter match inside withheld bytes.
+type withheldStarter struct {
+	idx    uint8
+	offset uint8
 }
 
 // NewStreamScrubber returns a streaming prose scrubber and pins the registry's
@@ -57,7 +75,7 @@ func (s *StreamScrubber) Feed(chunk []byte) ([]byte, ScrubStats) {
 	credentials := s.credentials()
 	var out []byte
 	if s.withheld != nil {
-		emitted, done := s.advanceWithheld()
+		emitted, done := s.advanceWithheld(credentials)
 		out = append(out, emitted...)
 		if !done {
 			s.total.Add(stats)
@@ -198,6 +216,7 @@ func (s *StreamScrubber) enterWithheld(found candidate, rest []byte) {
 		}
 	}
 	if span.active() {
+		span.seedStartTrackers(rest)
 		s.withheld = span
 	} else {
 		s.withheld = nil
@@ -205,8 +224,225 @@ func (s *StreamScrubber) enterWithheld(found candidate, rest []byte) {
 	s.pending = s.pending[:0]
 }
 
+// seedStartTrackers initializes bounded detector-start state from the tail of
+// rest at the overflow boundary so a proper prefix of "-----BEGIN" (or a URI
+// scheme/"://" or literal starter) straddling overflow promotes seamlessly when
+// the next chunk arrives.
+func (w *withheldSpan) seedStartTrackers(rest []byte) {
+	// 1. Seed all proper prefixes of "-----BEGIN" ending at len(rest).
+	maxLen := len(pemBeginBytes) - 1
+	if maxLen > len(rest) {
+		maxLen = len(rest)
+	}
+	for l := 1; l <= maxLen; l++ {
+		if bytes.Equal(rest[len(rest)-l:], pemBeginBytes[:l]) {
+			w.pemPrefixMask |= 1 << uint(l-1)
+		}
+	}
+	// 2. Seed URI scheme + partial "://" ending at len(rest).
+	sepLen := suffixPrefix(rest, uriSchemeSep)
+	schemeEnd := len(rest) - sepLen
+	schemeStart := schemeEnd
+	for schemeStart > 0 && schemeEnd-schemeStart < maxURISchemeHold && isSchemeByte(rest[schemeStart-1]) {
+		schemeStart--
+	}
+	for schemeStart < schemeEnd && !isASCIILetter(rest[schemeStart]) {
+		schemeStart++
+	}
+	if schemeStart < schemeEnd {
+		if sepLen > 0 {
+			w.uriSepMatched = uint8(sepLen)
+		} else {
+			w.uriSchemeOpen = true
+		}
+	}
+	// 3. Seed literal starter prefixes ending at len(rest).
+	for idx, starter := range literalStarters {
+		limit := len(starter.sets) - 1
+		if limit > len(rest) {
+			limit = len(rest)
+		}
+		for l := 1; l <= limit; l++ {
+			matched := true
+			for off := range l {
+				if bytes.IndexByte(starter.sets[off], rest[len(rest)-l+off]) < 0 {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				w.starterStates = append(w.starterStates, withheldStarter{idx: uint8(idx), offset: uint8(l)})
+			}
+		}
+	}
+}
+
+// advanceStartTrackers advances bounded opener trackers over one byte already
+// consumed inside withheld mode, promoting any newly completed opener (PEM
+// "-----BEGIN", URI "scheme://", literal starter, or exact credential prefix)
+// into active withheld detectors.
+func (w *withheldSpan) advanceStartTrackers(b byte, credentials *credentialSet) {
+	// 1. Exact credential starters beginning at b.
+	if credentials != nil {
+		for _, valueIndex := range credentials.starts[b] {
+			value := credentials.values[valueIndex]
+			if len(value) > 1 {
+				w.addCredContinuation(credContinuation{value: value, offset: 1})
+			}
+		}
+	}
+
+	// 2. PEM "-----BEGIN" opener tracker (handles overlapping dashes like "------BEGIN").
+	w.stepPEMPrefix(b, true)
+
+	// 3. URI scheme + "://" opener tracker.
+	w.stepURIOpener(b, true)
+
+	// 4. Literal starters (e.g. sk-ant-, ghp_, AKIA, eyJ, sig=).
+	w.stepLiteralStarters(b, true)
+}
+
+// stepURIOpener advances the URI "scheme://" opener tracker by b. When
+// allowNewStart is false, only an already-open scheme or partial "://" can
+// advance; returns true iff an existing URI opener progressed or completed.
+func (w *withheldSpan) stepURIOpener(b byte, allowNewStart bool) bool {
+	switch w.uriSepMatched {
+	case 1:
+		if b == '/' {
+			w.uriSepMatched = 2
+			w.uriSchemeOpen = false
+			return true
+		}
+		w.uriSepMatched = 0
+		w.uriSchemeOpen = allowNewStart && isASCIILetter(b)
+		return false
+	case 2:
+		if b == '/' {
+			w.uriMask |= uriMaskAuthority
+			w.uriSepMatched = 0
+			w.uriSchemeOpen = false
+			return true
+		}
+		w.uriSepMatched = 0
+		w.uriSchemeOpen = allowNewStart && isASCIILetter(b)
+		return false
+	default:
+		if w.uriSchemeOpen {
+			if b == ':' {
+				w.uriSepMatched = 1
+				w.uriSchemeOpen = false
+				return true
+			}
+			if isSchemeByte(b) {
+				return true
+			}
+			w.uriSchemeOpen = false
+			return false
+		}
+		if allowNewStart && isASCIILetter(b) {
+			w.uriSchemeOpen = true
+		}
+		return false
+	}
+}
+
+// stepLiteralStarters advances active literal-starter prefix matches by b.
+func (w *withheldSpan) stepLiteralStarters(b byte, allowNewStart bool) bool {
+	extended := false
+	if len(w.starterStates) > 0 {
+		writeIdx := 0
+		for i := range w.starterStates {
+			st := w.starterStates[i]
+			sets := literalStarters[st.idx].sets
+			if int(st.offset) < len(sets) && bytes.IndexByte(sets[st.offset], b) >= 0 {
+				extended = true
+				if int(st.offset)+1 == len(sets) {
+					w.openToken = true
+				} else {
+					st.offset++
+					w.starterStates[writeIdx] = st
+					writeIdx++
+				}
+			}
+		}
+		w.starterStates = w.starterStates[:writeIdx]
+	}
+	if allowNewStart {
+		for idx, starter := range literalStarters {
+			if bytes.IndexByte(starter.sets[0], b) >= 0 {
+				if len(starter.sets) == 1 {
+					w.openToken = true
+				} else {
+					w.addStarterState(uint8(idx), 1)
+				}
+			}
+		}
+	}
+	return extended
+}
+
+func (w *withheldSpan) addPendingPEM(hdr []byte) {
+	for _, existing := range w.pems {
+		if existing.pending && bytes.Equal(existing.hdrBuf, hdr) {
+			return
+		}
+	}
+	w.pems = append(w.pems, withheldPEM{
+		pending: true,
+		hdrBuf:  bytes.Clone(hdr),
+	})
+}
+
+func (w *withheldSpan) addCredContinuation(cand credContinuation) {
+	for _, existing := range w.conts {
+		if existing.offset == cand.offset && bytes.Equal(existing.value, cand.value) {
+			return
+		}
+	}
+	w.conts = append(w.conts, cand)
+}
+
+func (w *withheldSpan) addStarterState(idx, offset uint8) {
+	for _, existing := range w.starterStates {
+		if existing.idx == idx && existing.offset == offset {
+			return
+		}
+	}
+	w.starterStates = append(w.starterStates, withheldStarter{idx: idx, offset: offset})
+}
+
+// stepPEMPrefix advances pemPrefixMask by b. When allowNewStart is true, a new
+// '-' prefix can also begin at b. Returns true if an existing prefix advanced
+// or promoted to a pending PEM header.
+func (w *withheldSpan) stepPEMPrefix(b byte, allowNewStart bool) bool {
+	var nextPEM uint16
+	extended := false
+	for l := 1; l < len(pemBeginBytes); l++ {
+		if w.pemPrefixMask&(1<<uint(l-1)) == 0 {
+			continue
+		}
+		if pemBeginBytes[l] == b {
+			extended = true
+			if l+1 == len(pemBeginBytes) {
+				w.addPendingPEM(pemBeginBytes)
+			} else {
+				nextPEM |= 1 << uint(l)
+			}
+		}
+	}
+	if (allowNewStart || extended) && b == pemBeginBytes[0] {
+		nextPEM |= 1
+	}
+	w.pemPrefixMask = nextPEM
+	return extended
+}
+
 func (w *withheldSpan) active() bool {
 	return len(w.conts) > 0 || len(w.pems) > 0 || w.uriMask != 0 || w.openToken
+}
+
+func (w *withheldSpan) stillTracking() bool {
+	return w.active() || w.pemPrefixMask != 0 || w.uriSepMatched != 0 || len(w.starterStates) > 0
 }
 
 // advanceWithheld consumes bytes across ALL still-open detectors in s.withheld
@@ -214,10 +450,10 @@ func (w *withheldSpan) active() bool {
 // chunk instead of O(n^2)). A byte is consumed as part of the withheld span
 // whenever ANY active detector still accepts it; normal scanning resumes ONLY
 // after every active detector has reached its own proven boundary.
-func (s *StreamScrubber) advanceWithheld() ([]byte, bool) {
+func (s *StreamScrubber) advanceWithheld(credentials *credentialSet) ([]byte, bool) {
 	w := s.withheld
 	pos := 0
-	for pos < len(s.pending) && w.active() {
+	for pos < len(s.pending) && w.stillTracking() {
 		b := s.pending[pos]
 		consumed := false
 
@@ -322,14 +558,45 @@ func (s *StreamScrubber) advanceWithheld() ([]byte, bool) {
 			// Every active detector terminated BEFORE b (i.e. b is a delimiter
 			// or post-span byte). Leave b in s.pending so normal drain handles
 			// it (preserving trailing delimiters and scanning any new secret).
+			// If an opener prefix (PEM "-----BEGIN", URI "scheme://", or a
+			// literal starter) ended immediately before b, advance it with b
+			// first: if b continues the opener, promote or remain withheld
+			// rather than dropping the buffered prefix!
+			extended := false
+			if w.pemPrefixMask != 0 && w.stepPEMPrefix(b, false) {
+				extended = true
+			}
+			if w.uriSepMatched != 0 && w.stepURIOpener(b, false) {
+				extended = true
+			}
+			if len(w.starterStates) > 0 && w.stepLiteralStarters(b, false) {
+				extended = true
+			}
+			if extended {
+				if credentials != nil {
+					for _, valueIndex := range credentials.starts[b] {
+						value := credentials.values[valueIndex]
+						if len(value) > 1 {
+							w.addCredContinuation(credContinuation{value: value, offset: 1})
+						}
+					}
+				}
+				pos++
+				continue
+			}
 			if pos > 0 {
 				s.pending = s.pending[:copy(s.pending, s.pending[pos:])]
 			}
 			s.withheld = nil
 			return nil, true
 		}
+		// Advance bounded opener trackers over this consumed withheld byte so
+		// any new detector (e.g. a split "-----BEGIN" across overflow or a new
+		// PEM/URI/exact-credential opener starting inside withheld bytes)
+		// promotes into active continuation state before exiting withheld mode.
+		w.advanceStartTrackers(b, credentials)
 		pos++
-		if !w.active() {
+		if !w.stillTracking() {
 			if pos > 0 {
 				s.pending = s.pending[:copy(s.pending, s.pending[pos:])]
 			}
@@ -340,7 +607,7 @@ func (s *StreamScrubber) advanceWithheld() ([]byte, bool) {
 	if pos > 0 {
 		s.pending = s.pending[:copy(s.pending, s.pending[pos:])]
 	}
-	if !w.active() {
+	if !w.stillTracking() {
 		s.withheld = nil
 		return nil, true
 	}

@@ -19,6 +19,11 @@ type ProvenanceEntry struct {
 	ContentSHA256    string       `json:"content_sha256"`
 	TargetPath       string       `json:"target_path"`
 	ReceivedAt       time.Time    `json:"received_at"`
+	// SwapToken binds a directory provenance receipt to the exact per-transaction
+	// staged directory that produced it so a separate copy carrying identical
+	// revision/digest metadata (e.g. during same-revision drift repair) cannot
+	// masquerade as a committed swap during replay recovery.
+	SwapToken string `json:"swap_token,omitempty"`
 }
 
 // Summary renders the human-facing provenance line.

@@ -426,6 +426,29 @@ func TestGitShadowNoLazyFetchUnbornAndFileMode(t *testing.T) {
 		t.Fatal("resolveShadowHead(corrupt HEAD) succeeded, want error")
 	}
 
+	// 3b. Symbolic HEAD pointing at a branch whose ref lookup fails (exit 1
+	// from `git show-ref --exists`, e.g. ENOTDIR because parent component
+	// refs/heads/conflict is a regular file) MUST fail closed rather than
+	// reporting an unborn branch.
+	refConflict := createRepo(t)
+	runGit(t, refConflict, "branch", "conflict")
+	if err := os.WriteFile(filepath.Join(refConflict, ".git", "HEAD"), []byte("ref: refs/heads/conflict/sub\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(conflicting symbolic HEAD) error = %v", err)
+	}
+	if _, err := resolveShadowHead(context.Background(), refConflict); err == nil {
+		t.Fatal("resolveShadowHead(symbolic target ref-lookup error) succeeded, want error")
+	}
+
+	// 3c. Symbolic HEAD pointing outside refs/heads/ (non-branch target) MUST fail closed.
+	nonBranch := t.TempDir()
+	runGit(t, nonBranch, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(nonBranch, ".git", "HEAD"), []byte("ref: refs/tags/not-a-branch\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(non-branch HEAD) error = %v", err)
+	}
+	if _, err := resolveShadowHead(context.Background(), nonBranch); err == nil {
+		t.Fatal("resolveShadowHead(non-branch symbolic HEAD) succeeded, want error")
+	}
+
 	// 4. Shadow config copies validated core.filemode rather than hardcoding false.
 	repo := createRepo(t)
 	runGit(t, repo, "config", "core.filemode", "true")
