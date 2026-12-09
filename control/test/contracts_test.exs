@@ -9,6 +9,7 @@ defmodule SymmetryControl.ContractsTest do
     assert :ok = RawJson.scan(~s({"a":1,"b":[true,null,"x"],"c":{"d":-2}}))
     assert :ok = RawJson.scan(~s({"max":9007199254740991,"min":-9007199254740991}))
     assert :ok = RawJson.scan(~s({"escaped":"\\u00e9","emoji":"\\ud83d\\ude00"}))
+    assert :ok = RawJson.scan(" \n\t" <> ~s({"a":1}) <> "\r\n ")
   end
 
   test "raw scanner rejects duplicate members at any depth" do
@@ -29,6 +30,7 @@ defmodule SymmetryControl.ContractsTest do
   test "raw scanner rejects malformed and trailing documents" do
     assert {:error, {:invalid_json, _}} = RawJson.scan(~s({"a":}))
     assert {:error, {:invalid_json, _}} = RawJson.scan(~s({"a":"unterminated}))
+    assert {:error, {:invalid_json, _}} = RawJson.scan("  \n{")
     assert {:error, {:trailing_data, _}} = RawJson.scan(~s({"a":1}garbage))
     assert {:error, {:trailing_data, _}} = RawJson.scan(~s({"a":1}{"b":2}))
   end

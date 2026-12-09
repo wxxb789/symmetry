@@ -110,27 +110,35 @@ defmodule SymmetryControl.Accounts do
     state_hash = Token.hash(state)
     binding_hash = Token.hash(binding || "")
 
-    Repo.transaction(fn ->
-      transaction =
-        Repo.one(
-          from t in LoginTransaction,
-            where: t.state_hash == ^state_hash,
-            lock: "FOR UPDATE"
-        )
+    # Entra verification is provider HTTP whenever the JWKS cache is cold or stale.
+    # It must stay outside the transaction: inside, a slow or failing provider holds the
+    # pool connection and the login row lock past the refresh timeout.
+    case EntraVerifier.verify_id_token(id_token) do
+      {:ok, claims} ->
+        Repo.transaction(fn ->
+          transaction =
+            Repo.one(
+              from t in LoginTransaction,
+                where: t.state_hash == ^state_hash,
+                lock: "FOR UPDATE"
+            )
 
-      validate_login_transaction!(transaction, binding_hash)
-      claims = verify_id_token!(id_token)
-      verify_nonce!(claims, transaction)
+          validate_login_transaction!(transaction, binding_hash)
+          verify_nonce!(claims, transaction)
 
-      transaction
-      |> Ecto.Changeset.change(consumed_at: now())
-      |> Repo.update!()
+          transaction
+          |> Ecto.Changeset.change(consumed_at: now())
+          |> Repo.update!()
 
-      user = upsert_user!(claims)
-      {session, raw_token} = insert_session!(user)
+          user = upsert_user!(claims)
+          {session, raw_token} = insert_session!(user)
 
-      %{user: user, session: session, token: raw_token}
-    end)
+          %{user: user, session: session, token: raw_token}
+        end)
+
+      {:error, reason} ->
+        {:error, {:entra, reason}}
+    end
   end
 
   defp validate_login_transaction!(nil, _binding_hash), do: Repo.rollback(:login_transaction_invalid)
@@ -143,13 +151,6 @@ defmodule SymmetryControl.Accounts do
       expired?(transaction.expires_at) -> Repo.rollback(:login_transaction_expired)
       not Token.secure_compare(transaction.browser_binding_hash, binding_hash) -> Repo.rollback(:browser_binding_mismatch)
       true -> :ok
-    end
-  end
-
-  defp verify_id_token!(id_token) do
-    case EntraVerifier.verify_id_token(id_token) do
-      {:ok, claims} -> claims
-      {:error, reason} -> Repo.rollback({:entra, reason})
     end
   end
 

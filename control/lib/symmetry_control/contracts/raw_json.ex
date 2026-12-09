@@ -43,7 +43,7 @@ defmodule SymmetryControl.Contracts.RawJson do
   end
 
   defp scan_valid_utf8(binary) do
-    index = parse_value(binary, 0, 0)
+    index = parse_value(binary, skip_whitespace(binary, 0), 0)
     index = skip_whitespace(binary, index)
 
     if index == byte_size(binary) do
