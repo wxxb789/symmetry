@@ -72,6 +72,10 @@ defmodule SymmetryControl.Settings do
 
   def dev_auth_bypass?, do: Application.get_env(:symmetry_control, :dev_auth_bypass, false) == true
 
+  def allow_loopback_jwks? do
+    Application.get_env(:symmetry_control, :allow_loopback_jwks, false) == true
+  end
+
   @doc """
   Raises unless the configured Entra surface is a single pinned v2 tenant.
 
@@ -122,9 +126,12 @@ defmodule SymmetryControl.Settings do
       %URI{scheme: "https", host: "login.microsoftonline.com", path: ^expected_path} ->
         :ok
 
-      %URI{scheme: "http", host: host}
-      when host in ["localhost", "127.0.0.1", "::1"] ->
-        :ok
+      %URI{scheme: "http", host: host} when host in ["localhost", "127.0.0.1", "::1"] ->
+        if allow_loopback_jwks?() do
+          :ok
+        else
+          invalid!(:jwks_url, url)
+        end
 
       _other ->
         invalid!(:jwks_url, url)

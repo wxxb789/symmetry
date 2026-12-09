@@ -40,6 +40,7 @@ var trees sync.Map
 type Tree struct {
 	pid      int
 	mu       sync.Mutex
+	stopMu   sync.Mutex
 	process  windows.Handle
 	job      windows.Handle
 	done     chan struct{}
@@ -185,6 +186,11 @@ func (t *Tree) Wait() error {
 // and JobObjectBasicProcessIdList, plus waits for every member process handle and root
 // to reach the signaled state before releasing handles.
 func (t *Tree) Stop(ctx context.Context, grace time.Duration) error {
+	// Serialize Stop operations so a second concurrent Stop can never observe or close
+	// the Job Object handle while another Stop is still terminating/querying it.
+	t.stopMu.Lock()
+	defer t.stopMu.Unlock()
+
 	t.mu.Lock()
 	if t.closed {
 		t.mu.Unlock()

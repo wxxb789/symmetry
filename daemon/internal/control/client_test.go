@@ -164,7 +164,81 @@ func TestAuthConfigScansAndValidatesTheResponse(t *testing.T) {
 	}
 }
 
+func TestSubmitTerminalAndReceiptValidateStrictDraft7Schemas(t *testing.T) {
+	const runID = "0193ad09-1234-7abc-8def-0123456789ab"
+	const transitionID = "terminal-one"
+
+	badCases := map[string]string{
+		"missing replayed": `{"run_id":"` + runID + `","transition_id":"` + transitionID + `","state":"succeeded","outcome":"accepted"}`,
+		"null replayed":    `{"run_id":"` + runID + `","transition_id":"` + transitionID + `","state":"succeeded","replayed":null,"outcome":"accepted"}`,
+		"unknown field":    `{"run_id":"` + runID + `","transition_id":"` + transitionID + `","state":"succeeded","replayed":false,"outcome":"accepted","extra":true}`,
+	}
+
+	for name, respBody := range badCases {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("content-type", "application/json")
+				_, _ = w.Write([]byte(respBody))
+			}))
+			defer server.Close()
+
+			client, err := New(server.URL)
+			if err != nil {
+				t.Fatalf("client: %v", err)
+			}
+			if _, err := client.SubmitTerminal(context.Background(), "sym_inst_x", runID, transitionID, []byte(`{}`)); err == nil {
+				t.Fatalf("%s: expected strict Draft 7 rejection", name)
+			}
+		})
+	}
+
+	// Valid stop_proof and external_effect receipt delivery + ReEnroll endpoint.
+	var paths []string
+	okServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.Method+" "+r.URL.Path)
+		w.Header().Set("content-type", "application/json")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v2/receipts/stop-proof/"):
+			_, _ = w.Write([]byte(`{"kind":"stop_proof","id":"switch-1","replayed":false,"outcome":"accepted"}`))
+		case strings.HasPrefix(r.URL.Path, "/api/v2/receipts/effects/"):
+			_, _ = w.Write([]byte(`{"kind":"external_effect","id":"action-1","replayed":true,"outcome":"replayed"}`))
+		case strings.HasPrefix(r.URL.Path, "/api/v2/instances/") && strings.HasSuffix(r.URL.Path, "/re-enroll"):
+			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.enroll_response","instance_id":"0193ac10-1234-7abc-8def-0123456789ab","instance_token":"sym_inst_re_enrolled_token_0123456789abcdef","token_expires_at":"2027-03-09T14:06:02Z"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer okServer.Close()
+
+	client, err := New(okServer.URL)
+	if err != nil {
+		t.Fatalf("ok client: %v", err)
+	}
+	ack1, err := client.SubmitReceipt(context.Background(), "sym_inst_x", "stop_proof", "switch-1", []byte(`{}`))
+	if err != nil || ack1.Replayed {
+		t.Fatalf("submit stop_proof: %+v %v", ack1, err)
+	}
+	ack2, err := client.SubmitReceipt(context.Background(), "sym_inst_x", "external_effect", "action-1", []byte(`{}`))
+	if err != nil || !ack2.Replayed {
+		t.Fatalf("submit external_effect: %+v %v", ack2, err)
+	}
+	reEnrolled, err := client.ReEnroll(context.Background(), "0193ac10-1234-7abc-8def-0123456789ab", "access-token", EnrollAttrs{
+		InstanceKind:       "member",
+		Hostname:           "eng-ws",
+		OS:                 "windows",
+		Arch:               "amd64",
+		MachineFingerprint: "machine:abcdef012345",
+	})
+	if err != nil || !strings.HasPrefix(reEnrolled.InstanceToken, "sym_inst_") {
+		t.Fatalf("re-enroll: %+v %v", reEnrolled, err)
+	}
+	if len(paths) != 3 {
+		t.Fatalf("unexpected paths: %v", paths)
+	}
+}
+
 func TestSubmitTerminalReplaysExactBytes(t *testing.T) {
+	const runID = "0193ac11-1234-7abc-8def-0123456789ab"
 	const body = "{\"claim_id\":\"0193ac10-aaaa-7abc-8def-0123456789ab\",\"generation\":1,\"state\":\"succeeded\",\"transition_id\":\"terminal-1\"}"
 
 	var seen []byte
@@ -178,7 +252,7 @@ func TestSubmitTerminalReplaysExactBytes(t *testing.T) {
 		seen, _ = io.ReadAll(request.Body)
 
 		writer.Header().Set("content-type", "application/json")
-		_, _ = writer.Write([]byte(`{"run_id":"run-1","transition_id":"terminal-1","state":"succeeded","replayed":true,"outcome":"replayed"}`))
+		_, _ = writer.Write([]byte(`{"run_id":"` + runID + `","transition_id":"terminal-1","state":"succeeded","replayed":true,"outcome":"replayed"}`))
 	}))
 	defer server.Close()
 
@@ -187,11 +261,11 @@ func TestSubmitTerminalReplaysExactBytes(t *testing.T) {
 		t.Fatalf("client: %v", err)
 	}
 
-	receipt, err := client.SubmitTerminal(context.Background(), "sym_inst_token", "run-1", "terminal-1", []byte(body))
+	receipt, err := client.SubmitTerminal(context.Background(), "sym_inst_token", runID, "terminal-1", []byte(body))
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
-	if method != http.MethodPut || path != "/api/v2/runs/run-1/terminal/terminal-1" {
+	if method != http.MethodPut || path != "/api/v2/runs/"+runID+"/terminal/terminal-1" {
 		t.Fatalf("unexpected request %s %s", method, path)
 	}
 	if authorization != "Bearer sym_inst_token" || idempotency != "terminal-1" {

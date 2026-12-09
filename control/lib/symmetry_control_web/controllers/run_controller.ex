@@ -65,17 +65,44 @@ defmodule SymmetryControlWeb.RunController do
     end
   end
 
-  defp progress_attrs(%{"observed_room_seq" => seq} = payload) when is_integer(seq) and seq >= 0 do
-    case Map.fetch(payload, "runtime_epoch") do
-      :error ->
-        {:ok, %{observed_room_seq: seq}}
+  def stop_proof(conn, %{"switch_id" => switch_id}) do
+    case ContractRequest.decode(conn, :receipts) do
+      {:ok, %{"schema_version" => "symmetry.v2.switch_receipt"} = body} ->
+        respond_receipt(conn, Runs.record_stop_proof(switch_id, body, conn.assigns.credential))
 
-      {:ok, epoch} when is_integer(epoch) and epoch >= 0 ->
-        {:ok, %{observed_room_seq: seq, runtime_epoch: epoch}}
+      {:ok, _wrong_variant} ->
+        error(conn, :bad_request, "invalid_receipt")
 
-      {:ok, _invalid} ->
-        {:error, :invalid_progress}
+      {:error, code, message} ->
+        ContractRequest.malformed(conn, code, message)
     end
+  end
+
+  def effect_receipt(conn, %{"action_key" => action_key}) do
+    case ContractRequest.decode(conn, :receipts) do
+      {:ok, %{"schema_version" => "symmetry.v2.gdd_stage_receipt"} = body} ->
+        respond_receipt(conn, Runs.record_effect_receipt(action_key, body, conn.assigns.credential))
+
+      {:ok, _wrong_variant} ->
+        error(conn, :bad_request, "invalid_receipt")
+
+      {:error, code, message} ->
+        ContractRequest.malformed(conn, code, message)
+    end
+  end
+
+  defp respond_receipt(conn, {:ok, {_outcome, receipt}}) do
+    conn |> put_status(:ok) |> json(receipt)
+  end
+
+  defp respond_receipt(conn, {:error, :receipt_not_found}), do: error(conn, :not_found, "receipt_not_found")
+  defp respond_receipt(conn, {:error, :unauthorized}), do: error(conn, :forbidden, "unauthorized_credential_class")
+  defp respond_receipt(conn, {:error, :idempotency_conflict}), do: error(conn, :conflict, "idempotency_conflict")
+  defp respond_receipt(conn, {:error, :invalid_receipt}), do: error(conn, :bad_request, "invalid_receipt")
+
+  defp progress_attrs(%{"observed_room_seq" => seq, "runtime_epoch" => epoch})
+       when is_integer(seq) and seq >= 0 and is_integer(epoch) and epoch >= 0 do
+    {:ok, %{observed_room_seq: seq, runtime_epoch: epoch}}
   end
 
   defp progress_attrs(_payload), do: {:error, :invalid_progress}

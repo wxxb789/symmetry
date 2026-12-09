@@ -1,0 +1,15 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/terminal-receipt.schema.json",
+  "title": "TerminalReceipt",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "transition_id", "state", "replayed", "outcome"],
+  "properties": {
+    "run_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "transition_id": {"type": "string", "pattern": "^[A-Za-z0-9:_-]{8,128}$"},
+    "state": {"type": "string", "enum": ["succeeded", "failed", "stopped"]},
+    "replayed": {"type": "boolean"},
+    "outcome": {"type": "string", "enum": ["accepted", "replayed"]}
+  }
+}

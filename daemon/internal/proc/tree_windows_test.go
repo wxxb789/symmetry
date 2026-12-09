@@ -124,6 +124,45 @@ func TestStopWhenRootExitsBeforeGrandchildAndConcurrentWaitStop(t *testing.T) {
 		t.Fatalf("grandchild %d survived Stop after root exited", grandchild)
 	}
 }
+
+func TestConcurrentDualStopNeverRacesOnJobHandle(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "dual-stop.pid")
+	script := fmt.Sprintf(
+		`$p = Start-Process -PassThru -NoNewWindow -FilePath ping -ArgumentList '-n','120','127.0.0.1'; Set-Content -Path '%s' -Value $p.Id; Start-Sleep -Seconds 120`,
+		pidFile,
+	)
+	tree, err := StartTree(Spec{Path: "powershell", Args: []string{"-NoProfile", "-NonInteractive", "-Command", script}})
+	if err != nil {
+		t.Fatalf("start tree: %v", err)
+	}
+	grandchild := waitForPIDFile(t, pidFile, 20*time.Second)
+	grandchildHandle := openCheckedProcess(t, grandchild)
+
+	errs := make([]error, 4)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range errs {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			errs[idx] = tree.Stop(ctx, 10*time.Second)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, stopErr := range errs {
+		if stopErr != nil {
+			t.Fatalf("concurrent Stop[%d] failed: %v", i, stopErr)
+		}
+	}
+	if handleAlive(t, grandchildHandle) {
+		t.Fatalf("grandchild %d survived concurrent Stop", grandchild)
+	}
+}
 func TestStopFailsClosedForUnmanagedProcess(t *testing.T) {
 	command := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30")
 	if err := command.Start(); err != nil {

@@ -154,16 +154,23 @@ Docker with Compose.
 
 The default `compose.yaml` is a trusted-local stack. It migrates PostgreSQL and
 starts `control` on `http://localhost:4000` (bound to `127.0.0.1:4000`) over HTTP.
-Set `ENTRA_TENANT_ID` and `ENTRA_CLIENT_ID` (from your Entra Public Client app registration
-with redirect URI `http://localhost:4000/portal/auth/callback` and exposed scope
-`api://<client_id>/Instance.Enroll`) before starting. The daemon deliberately does not
+Before starting, configure one Microsoft Entra app registration with:
+
+- **Single-page application (`spa`) platform** redirect URI `http://localhost:4000/portal/auth/callback`
+  (required for cross-origin browser PKCE token redemption via CORS; Web/Public-client redirect URIs are rejected by Entra for browser POSTs).
+- **Allow public client flows (`isFallbackPublicClient: true`)** enabled for RFC 8628 daemon device-code enrollment.
+- **Exposed API v2 access tokens**: expose scope `api://<client_id>/Instance.Enroll` and set
+  `api.requestedAccessTokenVersion: 2` in the app manifest so Entra issues `ver: "2.0"` access tokens matching the pinned `aud`.
+
+The daemon deliberately does not
 run inside this stack: an enrollment-initiated daemon must see a loopback control
 origin, so `symmetryd enroll --control http://localhost:4000` runs on the host.
 PostgreSQL data is kept in the `postgres_data` volume.
 
 ```sh
+export ENTRA_TENANT_ID="00000000-0000-0000-0000-000000000000"
+export ENTRA_CLIENT_ID="00000000-0000-0000-0000-000000000000"
 docker compose config
-ENTRA_TENANT_ID=<tenant-guid> ENTRA_CLIENT_ID=<client-guid> \
 docker compose up --build
 # open http://localhost:4000/portal
 docker compose down
@@ -205,9 +212,10 @@ Manager, macOS Keychain via `security`, or Linux Secret Service via `secret-tool
 hosts may opt into a `0600` file store only with `SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1`); only its
 lookup reference and SHA-256 digest are stored in SQLite. Legacy plaintext SQLite rows are dropped
 and vacuumed on open, and operators must revoke the old instance token on Control and re-run
-`symmetryd enroll`. After a crash, `go run ./cmd/symmetryd recover` replays durable receipts
-byte-identically against the persisted enrolled Control URL and acknowledges each one only after
-Control confirms it.
+`symmetryd enroll --re-enroll` (passing `--instance-id <uuid>` if local state was cleared). After a
+crash, `go run ./cmd/symmetryd recover` replays durable terminal, stop-proof, and external-effect
+receipts byte-identically against the persisted enrolled Control URL and acknowledges each one only
+after Control confirms it with a schema-validated receipt.
 
 ### Production topology
 

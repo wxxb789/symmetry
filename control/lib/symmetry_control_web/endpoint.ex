@@ -1,7 +1,7 @@
 defmodule SymmetryControlWeb.Endpoint do
   use Phoenix.Endpoint, otp_app: :symmetry_control
 
-  socket "/socket", SymmetryControlWeb.UserSocket,
+  socket "/socket", SymmetryControlWeb.UserSocketTransport,
     auth_token: true,
     websocket: [connect_info: [:auth_token]],
     longpoll: false

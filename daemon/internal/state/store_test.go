@@ -238,6 +238,38 @@ VALUES (1, 'legacy-instance', 'sym_inst_legacy_plaintext', '2030-01-01T00:00:00Z
 	if enrollment.SecretRef != "" || len(enrollment.TokenSHA256) != 0 {
 		t.Fatalf("rebuilt enrollment must not keep a plaintext credential: %+v", enrollment)
 	}
+
+	// Scrub marker must be cleared once VACUUM + verified TRUNCATE succeeded.
+	pendingScrub, err := reopened.metaFlag(context.Background(), "legacy_scrub_required")
+	if err != nil || pendingScrub {
+		t.Fatalf("expected legacy_scrub_required cleared after clean scrub, got %v err=%v", pendingScrub, err)
+	}
+}
+
+func TestLegacyScrubMarkerRetriesOnReopenAfterInterruptedScrub(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	// Simulate an interrupted migration where column was dropped but legacy_scrub_required remained set.
+	if _, err := store.writeDB.Exec(`INSERT INTO meta (key, value) VALUES ('legacy_scrub_required', '1') ON CONFLICT (key) DO UPDATE SET value = '1'`); err != nil {
+		t.Fatalf("set scrub marker: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen to retry scrub: %v", err)
+	}
+	defer reopened.Close()
+
+	pendingScrub, err := reopened.metaFlag(context.Background(), "legacy_scrub_required")
+	if err != nil || pendingScrub {
+		t.Fatalf("expected reopen to finish scrub and clear marker, got %v err=%v", pendingScrub, err)
+	}
 }
 
 func TestRecoveryReceiptIsIdempotentAndConflictAware(t *testing.T) {

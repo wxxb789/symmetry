@@ -57,6 +57,15 @@ defmodule SymmetryControl.SettingsTest do
     assert_raise ArgumentError, ~r/clock_skew_seconds/, fn -> Settings.validate_entra!() end
   end
 
+  test "boot validation rejects loopback JWKS URL when allow_loopback_jwks is false (production)" do
+    previous_allow = Application.get_env(:symmetry_control, :allow_loopback_jwks)
+    Application.put_env(:symmetry_control, :allow_loopback_jwks, false)
+    on_exit(fn -> Application.put_env(:symmetry_control, :allow_loopback_jwks, previous_allow) end)
+
+    configure(jwks_url: "http://127.0.0.1:4009/jwks")
+    assert_raise ArgumentError, ~r/jwks_url/, fn -> Settings.validate_entra!() end
+  end
+
   defp configure(overrides) do
     base = [
       tenant_id: @tenant,

@@ -64,6 +64,8 @@ defmodule SymmetryControlWeb.Router do
     pipe_through [:api, :instance_token_privileged]
 
     post "/recall-tokens", RecallTokenController, :create
+    put "/receipts/stop-proof/:switch_id", RunController, :stop_proof
+    put "/receipts/effects/:action_key", RunController, :effect_receipt
   end
 
   scope "/api/v2", SymmetryControlWeb do

@@ -207,6 +207,49 @@ func TestDevicePollingTransientFailureDoesNotUndercutLongFloorAndHonorsHTTPDateR
 	}
 }
 
+func TestDevicePollingBacksOffImmediatelyOnDefaultFiveSecondTimeout(t *testing.T) {
+	var calls int32
+	baseNow := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	clock := &fakeClock{now: baseNow}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"after-timeouts"}`))
+	}))
+	defer server.Close()
+
+	timeoutTransport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if atomic.AddInt32(&calls, 1) <= 3 {
+			return nil, fmt.Errorf("simulated network timeout")
+		}
+		return server.Client().Transport.RoundTrip(req)
+	})
+
+	device := &DeviceClient{
+		HTTP:         &http.Client{Transport: timeoutTransport},
+		AuthorityURL: server.URL,
+		ClientID:     "c",
+		Now:          clock.Now,
+		Sleep:        clock.Sleep,
+	}
+	code := &DeviceCode{DeviceCode: "device-code", ExpiresIn: 300, Interval: 5}
+
+	token, err := device.PollAccessToken(context.Background(), code)
+	if err != nil || token != "after-timeouts" {
+		t.Fatalf("poll: token=%q err=%v", token, err)
+	}
+	// Expected waits: initial 5s, then 10s, 20s, 30s (capped), strictly increasing above 5s floor.
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second}
+	if len(clock.recorded) != len(want) {
+		t.Fatalf("expected waits %v, got %v", want, clock.recorded)
+	}
+	for i := range want {
+		if clock.recorded[i] != want[i] {
+			t.Fatalf("wait[%d] = %v, want %v (all=%v)", i, clock.recorded[i], want[i], clock.recorded)
+		}
+	}
+}
+
 func TestDevicePollingRejectsLateSuccessAfterDeadline(t *testing.T) {
 	baseNow := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	clock := &fakeClock{now: baseNow}

@@ -399,6 +399,148 @@ func TestReplayRejectsMismatchedDestinationAndMalformedReceiptACK(t *testing.T) 
 	}
 }
 
+func TestReplayPreservesTypedStorageErrorAndSupportsCommitBeforeAckLoss(t *testing.T) {
+	const instanceID = "0193ac10-1234-7abc-8def-0123456789ab"
+	const runID = "0193ac11-1234-7abc-8def-0123456789ab"
+	const transitionID = "transition-ack-loss"
+	const secretToken = "sym_inst_commit_before_ack_loss_0123456789"
+	body := []byte(`{"schema_version":"symmetry.v2.terminal_transition","generation":1,"claim_id":"0193ac10-aaaa-7abc-8def-0123456789ab","transition_id":"transition-ack-loss","state":"succeeded","runtime_epoch":0}`)
+
+	var attempts int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/terminal/") {
+			if attempts == 1 {
+				// Simulate Control committing the terminal decision then dropping the connection before ACK.
+				hj, ok := w.(http.Hijacker)
+				if ok {
+					conn, _, err := hj.Hijack()
+					if err == nil {
+						_ = conn.Close()
+						return
+					}
+				}
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("content-type", "application/json")
+			_, _ = w.Write([]byte(`{"run_id":"` + runID + `","transition_id":"` + transitionID + `","state":"succeeded","replayed":true,"outcome":"replayed"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	path := filepath.Join(t.TempDir(), "state.db")
+	store, err := state.Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	memSecrets, err := secrets.NewFileStore(filepath.Join(t.TempDir(), "secrets"))
+	if err != nil {
+		t.Fatalf("secrets: %v", err)
+	}
+	ref := secrets.Ref(server.URL, instanceID)
+	_ = memSecrets.Set(context.Background(), ref, secretToken)
+	digest := sha256.Sum256([]byte(secretToken))
+	_ = store.SaveEnrollment(context.Background(), state.Enrollment{
+		InstanceID:   instanceID,
+		SecretRef:    ref,
+		TokenSHA256:  digest[:],
+		ExpiresAt:    time.Now().Add(time.Hour),
+		ControlURL:   server.URL,
+		InstanceKind: "member",
+		EnrolledAt:   time.Now(),
+	})
+	_ = store.StoreRecoveryReceipt(context.Background(), runID, transitionID, body)
+	_ = store.EnqueueOutbox(context.Background(), "eff-ack-loss", TerminalKind(runID, transitionID), body)
+	_ = store.Close()
+
+	// Reopen SQLite and run first recovery (Control commits then drops reply).
+	reopened, err := state.Open(path)
+	if err != nil {
+		t.Fatalf("reopen 1: %v", err)
+	}
+	client, err := control.New(server.URL)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	runner := &Runner{Store: reopened, Secrets: memSecrets, Client: client}
+	if _, err := runner.Run(context.Background()); err == nil {
+		t.Fatal("expected first run to fail when ACK is lost")
+	}
+	_ = reopened.Close()
+
+	// Reopen SQLite a second time; replay receives replayed=true and clears outbox.
+	reopened2, err := state.Open(path)
+	if err != nil {
+		t.Fatalf("reopen 2: %v", err)
+	}
+	defer reopened2.Close()
+	runner2 := &Runner{Store: reopened2, Secrets: memSecrets, Client: client}
+	res, err := runner2.Run(context.Background())
+	if err != nil {
+		t.Fatalf("second recovery after ACK loss failed: %v", err)
+	}
+	if res.Acknowledged != 1 || res.Replayed != 1 || res.Pending != 0 {
+		t.Fatalf("unexpected recovery result after ACK loss: %+v", res)
+	}
+
+	// Verify StopProof and ExternalEffect receipts drain via production control.Client (no test-injected ReceiptSubmit).
+	var receiptPaths []string
+	receiptServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receiptPaths = append(receiptPaths, r.Method+" "+r.URL.Path)
+		w.Header().Set("content-type", "application/json")
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v2/receipts/stop-proof/"):
+			_, _ = w.Write([]byte(`{"kind":"stop_proof","id":"switch-prod","replayed":false,"outcome":"accepted"}`))
+		case strings.HasPrefix(r.URL.Path, "/api/v2/receipts/effects/"):
+			_, _ = w.Write([]byte(`{"kind":"external_effect","id":"action-prod","replayed":false,"outcome":"accepted"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer receiptServer.Close()
+
+	path2 := filepath.Join(t.TempDir(), "state-receipts.db")
+	store2, err := state.Open(path2)
+	if err != nil {
+		t.Fatalf("open store2: %v", err)
+	}
+	defer store2.Close()
+	ref2 := secrets.Ref(receiptServer.URL, instanceID)
+	_ = memSecrets.Set(context.Background(), ref2, secretToken)
+	_ = store2.SaveEnrollment(context.Background(), state.Enrollment{
+		InstanceID:   instanceID,
+		SecretRef:    ref2,
+		TokenSHA256:  digest[:],
+		ExpiresAt:    time.Now().Add(time.Hour),
+		ControlURL:   receiptServer.URL,
+		InstanceKind: "member",
+		EnrolledAt:   time.Now(),
+	})
+	_ = store2.EnqueueOutbox(context.Background(), "stop-prod", StopProofKind("switch-prod"), []byte(`{"wait_stopped":true}`))
+	_ = store2.EnqueueOutbox(context.Background(), "eff-prod", EffectKind("action-prod"), []byte(`{"state":"succeeded"}`))
+	client2, err := control.New(receiptServer.URL)
+	if err != nil {
+		t.Fatalf("client2: %v", err)
+	}
+	runner3 := &Runner{Store: store2, Secrets: memSecrets, Client: client2}
+	res3, err := runner3.Run(context.Background())
+	if err != nil {
+		t.Fatalf("production stop/effect recovery failed: %v", err)
+	}
+	if res3.Acknowledged != 2 || res3.Pending != 0 || len(receiptPaths) != 2 {
+		t.Fatalf("expected 2 production receipts acknowledged, got %+v paths=%v", res3, receiptPaths)
+	}
+
+	// Verify closed-store count error is propagated (not silently turned into 0).
+	_ = store2.Close()
+	if _, err := runner3.Run(context.Background()); err == nil {
+		t.Fatal("expected storage error on closed store")
+	}
+}
+
 func mustRef(fixture *fixture) string {
 	enrollment, err := fixture.store.Enrollment(context.Background())
 	if err != nil || enrollment == nil {

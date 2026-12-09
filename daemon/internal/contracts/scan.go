@@ -301,51 +301,20 @@ func hexValue(b byte) (int, bool) {
 
 func (s *scanner) number() *Failure {
 	start := s.index
-	if s.index < len(s.data) && s.data[s.index] == '-' {
-		s.index++
-	}
-	if s.index >= len(s.data) {
-		return s.fail(codeInvalidJSON, "invalid JSON number")
-	}
-	if s.data[s.index] == '0' {
-		s.index++
-		if s.index < len(s.data) && s.data[s.index] >= '0' && s.data[s.index] <= '9' {
-			return s.fail(codeInvalidJSON, "leading zeros are not allowed in JSON numbers")
-		}
-	} else if s.data[s.index] >= '1' && s.data[s.index] <= '9' {
-		for s.index < len(s.data) && s.data[s.index] >= '0' && s.data[s.index] <= '9' {
+	for s.index < len(s.data) {
+		b := s.data[s.index]
+		if b == '-' || b == '+' || b == '.' || b == 'e' || b == 'E' || (b >= '0' && b <= '9') {
 			s.index++
-		}
-	} else {
-		return s.fail(codeInvalidJSON, "invalid JSON number")
-	}
-
-	integerOnly := true
-	if s.index < len(s.data) && s.data[s.index] == '.' {
-		integerOnly = false
-		s.index++
-		if s.index >= len(s.data) || s.data[s.index] < '0' || s.data[s.index] > '9' {
-			return s.fail(codeInvalidJSON, "invalid JSON number")
-		}
-		for s.index < len(s.data) && s.data[s.index] >= '0' && s.data[s.index] <= '9' {
-			s.index++
-		}
-	}
-	if s.index < len(s.data) && (s.data[s.index] == 'e' || s.data[s.index] == 'E') {
-		integerOnly = false
-		s.index++
-		if s.index < len(s.data) && (s.data[s.index] == '+' || s.data[s.index] == '-') {
-			s.index++
-		}
-		if s.index >= len(s.data) || s.data[s.index] < '0' || s.data[s.index] > '9' {
-			return s.fail(codeInvalidJSON, "invalid JSON number")
-		}
-		for s.index < len(s.data) && s.data[s.index] >= '0' && s.data[s.index] <= '9' {
-			s.index++
+		} else {
+			break
 		}
 	}
 
 	lexeme := string(s.data[start:s.index])
+	integerOnly, valid := validateNumberLexeme(lexeme)
+	if !valid {
+		return s.fail(codeInvalidJSON, "invalid JSON number")
+	}
 	if integerOnly {
 		if unsafeIntegerLexeme(lexeme) {
 			return s.fail(codeUnsafeInt, "integer exceeds the JSON safe-integer range")
@@ -357,6 +326,51 @@ func (s *scanner) number() *Failure {
 		return s.fail(codeInvalidJSON, "number exceeds the finite double range")
 	}
 	return nil
+}
+
+func validateNumberLexeme(lexeme string) (integerOnly bool, ok bool) {
+	i := 0
+	n := len(lexeme)
+	if i < n && lexeme[i] == '-' {
+		i++
+	}
+	if i >= n {
+		return false, false
+	}
+	if lexeme[i] == '0' {
+		i++
+	} else if lexeme[i] >= '1' && lexeme[i] <= '9' {
+		for i < n && lexeme[i] >= '0' && lexeme[i] <= '9' {
+			i++
+		}
+	} else {
+		return false, false
+	}
+	integerOnly = true
+	if i < n && lexeme[i] == '.' {
+		integerOnly = false
+		i++
+		if i >= n || lexeme[i] < '0' || lexeme[i] > '9' {
+			return false, false
+		}
+		for i < n && lexeme[i] >= '0' && lexeme[i] <= '9' {
+			i++
+		}
+	}
+	if i < n && (lexeme[i] == 'e' || lexeme[i] == 'E') {
+		integerOnly = false
+		i++
+		if i < n && (lexeme[i] == '+' || lexeme[i] == '-') {
+			i++
+		}
+		if i >= n || lexeme[i] < '0' || lexeme[i] > '9' {
+			return false, false
+		}
+		for i < n && lexeme[i] >= '0' && lexeme[i] <= '9' {
+			i++
+		}
+	}
+	return integerOnly, i == n
 }
 
 func unsafeIntegerLexeme(lexeme string) bool {

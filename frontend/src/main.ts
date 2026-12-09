@@ -1,16 +1,14 @@
-import { authConfig, completeLogin, currentSession, redeemCode, startLogin } from "./api";
-import { codeChallengeFor, createCodeVerifier } from "./pkce";
+import { authConfig, completeLogin, currentSession, redeemCode, startLogin } from "./api.ts";
+import { codeChallengeFor, createCodeVerifier } from "./pkce.ts";
 
-const verifierKey = "symmetry.pkce.verifier";
-const stateKey = "symmetry.pkce.state";
+export const verifierKey = "symmetry.pkce.verifier";
+export const stateKey = "symmetry.pkce.state";
 
-const status = document.querySelector<HTMLParagraphElement>("#status");
-const button = document.querySelector<HTMLButtonElement>("#sign-in");
-const sessionSection = document.querySelector<HTMLElement>("#session");
-const sessionEmail = document.querySelector<HTMLElement>("#session-email");
-const sessionExpires = document.querySelector<HTMLElement>("#session-expires");
+const queryElement = <T extends Element>(selector: string): T | null =>
+  typeof document === "undefined" ? null : document.querySelector<T>(selector);
 
 const setStatus = (message: string, state?: "error"): void => {
+  const status = queryElement<HTMLParagraphElement>("#status");
   if (!status) return;
   status.textContent = message;
   if (state) status.dataset["state"] = state;
@@ -18,6 +16,9 @@ const setStatus = (message: string, state?: "error"): void => {
 };
 
 const showSession = (email: string | undefined, expires: string): void => {
+  const sessionSection = queryElement<HTMLElement>("#session");
+  const sessionEmail = queryElement<HTMLElement>("#session-email");
+  const sessionExpires = queryElement<HTMLElement>("#session-expires");
   if (sessionSection) sessionSection.hidden = false;
   if (sessionEmail) sessionEmail.textContent = email ?? "";
   if (sessionExpires) sessionExpires.textContent = new Date(expires).toLocaleString();
@@ -33,7 +34,7 @@ const beginLogin = async (): Promise<void> => {
   location.assign(response.authorize_url);
 };
 
-const finishLogin = async (code: string, state: string): Promise<void> => {
+export const finishLogin = async (code: string, state: string): Promise<void> => {
   const verifier = sessionStorage.getItem(verifierKey);
   const expectedState = sessionStorage.getItem(stateKey);
   sessionStorage.removeItem(verifierKey);
@@ -59,6 +60,7 @@ const boot = async (): Promise<void> => {
     setStatus("No active session.");
   }
 
+  const button = queryElement<HTMLButtonElement>("#sign-in");
   if (button) {
     button.disabled = false;
     button.addEventListener("click", () => {
@@ -67,11 +69,14 @@ const boot = async (): Promise<void> => {
   }
 };
 
-const params = new URLSearchParams(location.search);
-if (location.pathname === "/portal/auth/callback" && params.get("code") && params.get("state")) {
-  finishLogin(params.get("code") ?? "", params.get("state") ?? "")
-    .then(() => boot())
-    .catch((error: unknown) => setStatus(String(error), "error"));
-} else {
-  boot().catch((error: unknown) => setStatus(String(error), "error"));
+export const handlePageLoad = async (): Promise<void> => {
+  const params = new URLSearchParams(location.search);
+  if (location.pathname === "/portal/auth/callback" && params.get("code") && params.get("state")) {
+    await finishLogin(params.get("code") ?? "", params.get("state") ?? "");
+  }
+  await boot();
+};
+
+if (typeof document !== "undefined") {
+  handlePageLoad().catch((error: unknown) => setStatus(String(error), "error"));
 }

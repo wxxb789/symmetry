@@ -73,7 +73,7 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
     if EntraJwks.fresh?() do
       :ok
     else
-      case EntraJwks.force_refresh() do
+      case EntraJwks.force_refresh(EntraJwks.force_refresh_timeout_ms()) do
         {:ok, _} ->
           if EntraJwks.fresh?() do
             :ok
@@ -196,22 +196,36 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
   end
 
   defp overage?(claims) do
-    has_claim_names_overage?(claims["_claim_names"]) or has_groups_marker?(claims["hasgroups"])
+    has_claim_names_overage?(claims) or has_groups_marker?(claims)
   end
 
-  defp has_claim_names_overage?(nil), do: false
-  defp has_claim_names_overage?(%{"groups" => _pointer}), do: true
-  defp has_claim_names_overage?(claim_names) when is_map(claim_names), do: false
-  # Malformed non-map _claim_names fails closed as unresolved overage.
-  defp has_claim_names_overage?(_malformed), do: true
+  defp has_claim_names_overage?(claims) do
+    if Map.has_key?(claims, "_claim_names") do
+      case claims["_claim_names"] do
+        %{"groups" => _pointer} -> true
+        claim_names when is_map(claim_names) -> false
+        # Explicit null or non-map _claim_names fails closed as unresolved overage.
+        _malformed -> true
+      end
+    else
+      false
+    end
+  end
 
-  defp has_groups_marker?(nil), do: false
-  defp has_groups_marker?(false), do: false
-  defp has_groups_marker?("false"), do: false
-  defp has_groups_marker?(true), do: true
-  defp has_groups_marker?("true"), do: true
-  # Any non-boolean/non-false hasgroups marker fails closed as unresolved overage.
-  defp has_groups_marker?(_malformed), do: true
+  defp has_groups_marker?(claims) do
+    if Map.has_key?(claims, "hasgroups") do
+      case claims["hasgroups"] do
+        false -> false
+        "false" -> false
+        true -> true
+        "true" -> true
+        # Explicit null or any non-boolean/non-false hasgroups marker fails closed.
+        _malformed -> true
+      end
+    else
+      false
+    end
+  end
 
   defp check_group_membership(nil, _required), do: {:error, :group_required}
 

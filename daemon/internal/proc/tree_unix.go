@@ -3,10 +3,15 @@
 package proc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -114,5 +119,77 @@ func stopGroup(ctx context.Context, pgid int, grace time.Duration) error {
 }
 
 func groupGone(pgid int) bool {
-	return errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH)
+	if errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+		return true
+	}
+	// An un-reaped orphan zombie stays visible to kill(-pgid, 0) in containers whose PID 1
+	// does not reap orphans. Distinguish dead zombies (state Z/X) from living members.
+	if living, ok := groupHasLivingProc(pgid); ok {
+		return !living
+	}
+	if living, ok := groupHasLivingPS(pgid); ok {
+		return !living
+	}
+	return false
+}
+
+// groupHasLivingProc inspects Linux /proc/<pid>/stat to check whether any non-zombie
+// process remains in pgid. Returns (_, false) when /proc is unavailable.
+func groupHasLivingProc(pgid int) (bool, bool) {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false, false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if _, err := strconv.Atoi(entry.Name()); err != nil {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		// Format: pid (comm) state ppid pgrp ...
+		closeParen := bytes.LastIndexByte(data, ')')
+		if closeParen < 0 || closeParen+2 >= len(data) {
+			continue
+		}
+		fields := strings.Fields(string(data[closeParen+2:]))
+		if len(fields) < 3 {
+			continue
+		}
+		state := fields[0]
+		pgrp, err := strconv.Atoi(fields[2])
+		if err != nil || pgrp != pgid {
+			continue
+		}
+		if state != "Z" && state != "X" && state != "x" {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+// groupHasLivingPS is the BSD/macOS fallback when /proc is absent.
+func groupHasLivingPS(pgid int) (bool, bool) {
+	out, err := exec.Command("ps", "-o", "stat=", "-g", strconv.Itoa(pgid)).Output()
+	if err != nil {
+		// ps exits non-zero when no processes match the process group.
+		if len(bytes.TrimSpace(out)) == 0 && errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+			return false, true
+		}
+		return false, false
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		state := strings.TrimSpace(line)
+		if state == "" {
+			continue
+		}
+		if !strings.HasPrefix(state, "Z") {
+			return true, true
+		}
+	}
+	return false, true
 }

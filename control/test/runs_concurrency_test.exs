@@ -66,6 +66,7 @@ defmodule SymmetryControl.RunsConcurrencyTest do
       "generation" => 1,
       "claim_id" => run.claim_id,
       "transition_id" => transition_id,
+      "runtime_epoch" => 0,
       "state" => state
     }
   end

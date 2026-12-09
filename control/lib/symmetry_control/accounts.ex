@@ -260,6 +260,9 @@ defmodule SymmetryControl.Accounts do
         replay_enrollment!(receipt, user, attrs, re_enroll_instance_id)
 
       nil ->
+        if System.system_time(:second) >= claims["exp"] + Settings.clock_skew_seconds() do
+          Repo.rollback({:entra, :token_expired})
+        end
         Repo.delete_all(from r in EnrollmentReceipt, where: r.proof_expires_at < ^now())
         enforce_enrollment_rate_limit!(user)
         {instance, raw_token} = upsert_instance!(user, attrs, re_enroll_instance_id)
@@ -417,11 +420,16 @@ defmodule SymmetryControl.Accounts do
 
     if run_ids != [] do
       Repo.update_all(
-        from(l in "leases", where: l.run_id in ^run_ids),
-        set: [
-          lease_token_sha256: Token.hash(Token.random("sym_revoked_", 32)),
-          expires_at: timestamp
-        ]
+        from(l in "leases",
+          where: l.run_id in ^run_ids,
+          update: [
+            set: [
+              lease_token_sha256: ^Token.hash(Token.random("sym_revoked_", 32)),
+              expires_at: fragment("LEAST(?, ?)", l.expires_at, ^timestamp)
+            ]
+          ]
+        ),
+        []
       )
     end
   end
@@ -609,6 +617,7 @@ defmodule SymmetryControl.Accounts do
             run_id: l.run_id,
             claim_id: l.claim_id,
             lease_token_sha256: l.lease_token_sha256,
+            runtime_epoch: l.runtime_epoch,
             expires_at: l.expires_at
           }
         )

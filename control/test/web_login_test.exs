@@ -148,6 +148,29 @@ defmodule SymmetryControlWeb.WebLoginTest do
 
     assert response.status == 403
     assert json_body(response)["error"] == "group_claim_unresolved"
+
+    # Explicit null overage markers fail closed instead of looking absent.
+    {login7, nonce7} = start_login(conn)
+    null_claim_names = id_token(%{"nonce" => nonce7, "_claim_names" => nil, "groups" => ["group-required"]})
+
+    response =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login7.binding)
+      |> json_post("/portal/api/auth/session", session_request(login7.state, null_claim_names))
+
+    assert response.status == 403
+    assert json_body(response)["error"] == "group_claim_unresolved"
+
+    {login8, nonce8} = start_login(conn)
+    null_hasgroups = id_token(%{"nonce" => nonce8, "hasgroups" => nil, "groups" => ["group-required"]})
+
+    response =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login8.binding)
+      |> json_post("/portal/api/auth/session", session_request(login8.state, null_hasgroups))
+
+    assert response.status == 403
+    assert json_body(response)["error"] == "group_claim_unresolved"
   end
 
   test "session cookie drives reads and CSRF-protected logout revokes it", %{conn: conn} do
@@ -267,18 +290,41 @@ defmodule SymmetryControlWeb.WebLoginTest do
     assert response.status == 201
     assert EntraJwks.fresh?()
 
-    # During a JWKS outage (strategy stopped / unreachable), stale cache refuses verification.
-    {login2, nonce2} = start_login(conn)
+    # Live stalled/failing JWKS endpoint returns :jwks_stale cleanly (no GenServer.call exit)
+    # and recovers without restarting the strategy once the endpoint responds again.
     stop_supervised!(EntraJwks)
     EntraJwks.reset_fetch_age()
+    {login2, nonce2} = start_login(conn)
 
-    response =
+    stalled =
       conn
       |> send_cookie(Settings.login_cookie_name(), login2.binding)
       |> json_post("/portal/api/auth/session", session_request(login2.state, id_token(%{"nonce" => nonce2})))
 
-    assert response.status == 401
-    assert json_body(response)["code"] == "jwks_stale"
+    assert stalled.status == 401
+    assert json_body(stalled)["code"] == "jwks_stale"
+
+    # Switch endpoint to healthy and let the in-flight stalled fetch drain, then verify recovery without restart.
+    :atomics.put(mode, 1, 0)
+    Process.sleep(700)
+
+    {login3, nonce3} = start_login(conn)
+
+    recovered =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login3.binding)
+      |> json_post("/portal/api/auth/session", session_request(login3.state, id_token(%{"nonce" => nonce3})))
+
+    assert recovered.status == 201
+    assert EntraJwks.fresh?()
+  end
+
+  test "auth config omits non-HTTPS loopback jwks_url so clients always receive Draft-7-valid config", %{conn: conn} do
+    response = get(conn, "/api/v2/auth/config")
+    assert response.status == 200
+    body = json_body(response)
+    refute Map.has_key?(body, "jwks_url")
+    assert :ok = SymmetryControl.Contracts.validate(:auth_config, body)
   end
 
   defp start_login(conn) do

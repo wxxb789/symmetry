@@ -24,7 +24,7 @@ const simpleEscapes: Record<string, string> = {
   r: "\r",
   t: "\t",
 };
-const numberPattern = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
+const numberPattern = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/;
 const integerPattern = /^-?[0-9]+$/;
 
 class WireFailure extends Error {
@@ -232,19 +232,25 @@ class JsonScanner {
 
   private scanNumber(): void {
     const start = this.index;
-    if (this.text[this.index] === "-") this.index += 1;
-    if (this.text[this.index] === "0") {
-      const next = this.text[this.index + 1];
-      if (next !== undefined && next >= "0" && next <= "9") {
-        this.fail("invalid_json", "leading zeros are not allowed in JSON numbers");
+    while (this.index < this.text.length) {
+      const ch = this.text[this.index];
+      if (
+        ch === "-" ||
+        ch === "+" ||
+        ch === "." ||
+        ch === "e" ||
+        ch === "E" ||
+        (ch !== undefined && ch >= "0" && ch <= "9")
+      ) {
+        this.index += 1;
+      } else {
+        break;
       }
     }
-    this.index = start;
-    numberPattern.lastIndex = this.index;
-    const match = numberPattern.exec(this.text);
-    if (match === null) this.fail("invalid_json", "invalid JSON number");
-    const lexeme = match[0];
-    this.index += lexeme.length;
+    const lexeme = this.text.slice(start, this.index);
+    if (!numberPattern.test(lexeme)) {
+      this.fail("invalid_json", "invalid JSON number");
+    }
     if (integerPattern.test(lexeme) && isUnsafeIntegerLexeme(lexeme)) {
       this.fail("unsafe_integer", "integer exceeds the JSON safe-integer range");
     }

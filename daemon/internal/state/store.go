@@ -167,6 +167,11 @@ func (s *Store) migrateLegacyEnrollment(ctx context.Context) error {
 	_, secretRef := columns["secret_ref"]
 
 	if legacyToken || !secretRef {
+		if _, err := s.writeDB.ExecContext(ctx, `
+INSERT INTO meta (key, value) VALUES ('legacy_scrub_required', '1')
+ON CONFLICT (key) DO UPDATE SET value = '1'`); err != nil {
+			return fmt.Errorf("mark legacy scrub required: %w", classify(err))
+		}
 		const rebuild = `
 ALTER TABLE enrollment RENAME TO enrollment_legacy;
 CREATE TABLE enrollment (
@@ -186,11 +191,25 @@ DROP TABLE enrollment_legacy;
 		if _, err := s.writeDB.ExecContext(ctx, rebuild); err != nil {
 			return fmt.Errorf("rebuild enrollment schema: %w", classify(err))
 		}
+	}
+
+	scrubRequired, err := s.metaFlag(ctx, "legacy_scrub_required")
+	if err != nil {
+		return err
+	}
+	if scrubRequired {
 		if _, err := s.writeDB.ExecContext(ctx, `VACUUM`); err != nil {
 			return fmt.Errorf("vacuum legacy plaintext pages: %w", classify(err))
 		}
-		if _, err := s.writeDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+		var busy, logFrames, checkpoints int
+		if err := s.writeDB.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logFrames, &checkpoints); err != nil {
 			return fmt.Errorf("truncate legacy wal: %w", classify(err))
+		}
+		if busy != 0 || (logFrames > 0 && checkpoints < logFrames) {
+			return fmt.Errorf("truncate legacy wal: %w", ErrCheckpointBusy)
+		}
+		if _, err := s.writeDB.ExecContext(ctx, `DELETE FROM meta WHERE key = 'legacy_scrub_required'`); err != nil {
+			return fmt.Errorf("clear legacy scrub marker: %w", classify(err))
 		}
 	}
 
@@ -198,6 +217,18 @@ DROP TABLE enrollment_legacy;
 		return fmt.Errorf("record schema version: %w", classify(err))
 	}
 	return nil
+}
+
+func (s *Store) metaFlag(ctx context.Context, key string) (bool, error) {
+	var value string
+	err := s.writeDB.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read meta %s: %w", key, classify(err))
+	}
+	return value == "1", nil
 }
 
 func (s *Store) enrollmentColumns(ctx context.Context) (map[string]struct{}, error) {

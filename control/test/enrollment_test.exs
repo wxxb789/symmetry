@@ -134,6 +134,46 @@ defmodule SymmetryControlWeb.EnrollmentTest do
     assert {:error, :credential_invalid} = SymmetryControl.Accounts.authenticate_run(live_run.run_id, live_run.run_token)
   end
 
+  test "re-enrollment never extends an already-expired run lease's terminal grace window", %{conn: conn} do
+    oid = Ecto.UUID.generate()
+    fingerprint = "machine:#{Ecto.UUID.generate()}"
+    first = enroll(conn, enrollment_token(%{"oid" => oid}), fingerprint)
+    assert first.status == 201
+    %{"instance_id" => instance_id} = json_body(first)
+
+    user = Repo.get_by!(User, entra_oid: oid)
+    instance_record = Repo.get!(Instance, instance_id)
+    long_expired_run = run(instance_record, %{expires_at: DateTime.shift(DateTime.utc_now(), hour: -2)})
+
+    assert :ok = SymmetryControl.Accounts.revoke_instance(instance_id, user.id)
+
+    re_enrolled =
+      json_post(
+        conn,
+        "/api/v2/instances/#{instance_id}/re-enroll",
+        enroll_body(enrollment_token(%{"oid" => oid}), fingerprint)
+      )
+
+    assert re_enrolled.status == 201
+    %{"instance_token" => new_instance_token} = json_body(re_enrolled)
+
+    # Attempting a new terminal settlement with the new instance token MUST fail with terminal_grace_expired.
+    late =
+      conn
+      |> send_bearer(new_instance_token)
+      |> json_put("/api/v2/runs/#{long_expired_run.run_id}/terminal/terminal-reopened-grace", %{
+        "schema_version" => "symmetry.v2.terminal_transition",
+        "generation" => 1,
+        "claim_id" => long_expired_run.claim_id,
+        "transition_id" => "terminal-reopened-grace",
+        "state" => "succeeded",
+        "runtime_epoch" => 0
+      })
+
+    assert late.status == 409
+    assert json_body(late)["error"] == "terminal_grace_expired"
+  end
+
   test "enrollment proof digest is retained through exp + clock skew and never returns a superseded bearer", %{conn: conn} do
     oid = Ecto.UUID.generate()
     fingerprint = "machine:#{Ecto.UUID.generate()}"

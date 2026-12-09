@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { authConfig, completeLogin, redeemCode } from "./api.ts";
+import { finishLogin, handlePageLoad, stateKey, verifierKey } from "./main.ts";
 
 const tenantId = "11111111-2222-3333-4444-555555555555";
 const validIdToken = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.signature";
@@ -110,5 +111,122 @@ test("api decoder rejects unknown properties and streaming payloads above 1 MiB"
     assert.ok(chunksRead < 10, `expected streaming abort before full consumption, read ${chunksRead} chunks`);
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+const installBrowserGlobals = (pathname: string, search: string) => {
+  const storage = new Map<string, string>();
+  const replacedPaths: string[] = [];
+
+  const originalLocation = globalThis.location;
+  const originalSessionStorage = globalThis.sessionStorage;
+  const originalHistory = globalThis.history;
+
+  Object.defineProperty(globalThis, "location", {
+    configurable: true,
+    value: { origin: "http://localhost:4000", pathname, search },
+  });
+  Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, value);
+      },
+      removeItem: (key: string) => {
+        storage.delete(key);
+      },
+    },
+  });
+  Object.defineProperty(globalThis, "history", {
+    configurable: true,
+    value: {
+      replaceState: (_data: unknown, _unused: string, url?: string | URL | null) => {
+        replacedPaths.push(String(url ?? ""));
+      },
+    },
+  });
+
+  return {
+    storage,
+    replacedPaths,
+    restore: () => {
+      Object.defineProperty(globalThis, "location", { configurable: true, value: originalLocation });
+      Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: originalSessionStorage });
+      Object.defineProperty(globalThis, "history", { configurable: true, value: originalHistory });
+    },
+  };
+};
+
+test("finishLogin callback redeems code at Entra and posts id_token to Control session", async () => {
+  const originalFetch = globalThis.fetch;
+  const env = installBrowserGlobals("/portal/auth/callback", "?code=cb-code-99&state=expected-state-token-0123456789ab");
+  env.storage.set(verifierKey, "pkce-verifier-from-storage");
+  env.storage.set(stateKey, "expected-state-token-0123456789ab");
+
+  const calls: Array<{ url: string; method: string; body: string }> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    calls.push({ url, method: init?.method ?? "GET", body: init?.body ? String(init.body) : "" });
+
+    if (url === "/api/v2/auth/config") {
+      return new Response(JSON.stringify(validAuthConfig), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url === `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`) {
+      return new Response(JSON.stringify({ id_token: validIdToken }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url === "/portal/api/auth/session") {
+      return new Response(JSON.stringify(validSession), { status: 201, headers: { "content-type": "application/json" } });
+    }
+    if (url === "/portal/api/session") {
+      return new Response(JSON.stringify(validSession), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    throw new Error(`unexpected fetch destination: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    await handlePageLoad();
+
+    assert.equal(calls[0]?.url, "/api/v2/auth/config");
+    assert.equal(calls[1]?.url, `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`);
+    const tokenParams = new URLSearchParams(calls[1]?.body ?? "");
+    assert.equal(tokenParams.get("code"), "cb-code-99");
+    assert.equal(tokenParams.get("code_verifier"), "pkce-verifier-from-storage");
+    assert.equal(tokenParams.get("redirect_uri"), "http://localhost:4000/portal/auth/callback");
+
+    assert.equal(calls[2]?.url, "/portal/api/auth/session");
+    assert.equal(calls[2]?.method, "POST");
+    const sessionBody = JSON.parse(calls[2]?.body ?? "{}") as { state?: string; id_token?: string };
+    assert.equal(sessionBody.state, "expected-state-token-0123456789ab");
+    assert.equal(sessionBody.id_token, validIdToken);
+    assert.deepEqual(env.replacedPaths, ["/portal"]);
+    assert.equal(env.storage.has(verifierKey), false);
+    assert.equal(env.storage.has(stateKey), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    env.restore();
+  }
+});
+
+test("finishLogin rejects mismatched state with zero network calls", async () => {
+  const originalFetch = globalThis.fetch;
+  const env = installBrowserGlobals("/portal/auth/callback", "?code=cb-code-99&state=tampered-state");
+  env.storage.set(verifierKey, "pkce-verifier-from-storage");
+  env.storage.set(stateKey, "expected-state-token-0123456789ab");
+
+  let fetchCount = 0;
+  globalThis.fetch = (async (): Promise<Response> => {
+    fetchCount += 1;
+    throw new Error("mismatched state must never redeem code or contact Control");
+  }) as typeof fetch;
+
+  try {
+    await assert.rejects(() => finishLogin("cb-code-99", "tampered-state"), /state mismatch/);
+    assert.equal(fetchCount, 0);
+    assert.equal(env.storage.has(verifierKey), false);
+    assert.equal(env.storage.has(stateKey), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+    env.restore();
   }
 });

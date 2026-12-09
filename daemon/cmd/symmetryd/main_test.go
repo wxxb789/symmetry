@@ -124,4 +124,7 @@ func TestUsageMentionsRecover(t *testing.T) {
 	if !strings.Contains(stdout.String(), "symmetryd recover") {
 		t.Fatalf("usage must document recovery: %q", stdout.String())
 	}
+	if !strings.Contains(stdout.String(), "--re-enroll") {
+		t.Fatalf("usage must document --re-enroll: %q", stdout.String())
+	}
 }

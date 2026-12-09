@@ -23,4 +23,7 @@ defmodule SymmetryControlWeb.AuthConfigController do
       |> json(%{"error" => "entra_not_configured"})
     end
   end
+
+  defp maybe_put_jwks_url(payload, "https://" <> _rest = url), do: Map.put(payload, "jwks_url", url)
+  defp maybe_put_jwks_url(payload, _url), do: payload
 end

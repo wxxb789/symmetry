@@ -62,14 +62,26 @@ public_uri = URI.parse(public_origin)
 loopback_origin? = public_uri.host in ["localhost", "127.0.0.1", "::1"]
 insecure_local_origin_allowed? = System.get_env("SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN") == "1"
 
+jwks_url_env = blank_to_nil.(System.get_env("ENTRA_JWKS_URL"))
+expected_jwks_url = if tenant_id, do: "https://login.microsoftonline.com/#{tenant_id}/discovery/v2.0/keys"
+
+if config_env() == :prod and not is_nil(jwks_url_env) and jwks_url_env != expected_jwks_url do
+  raise "ENTRA_JWKS_URL must match the exact HTTPS tenant discovery endpoint in production"
+end
+
+effective_jwks_url =
+  if config_env() == :prod do
+    expected_jwks_url
+  else
+    jwks_url_env || expected_jwks_url
+  end
+
 config :symmetry_control, :entra,
   tenant_id: tenant_id,
   allowed_tenant_ids: allowed_tenant_ids,
   client_id: client_id,
   required_group_id: blank_to_nil.(System.get_env("ENTRA_REQUIRED_GROUP_ID")),
-  jwks_url:
-    blank_to_nil.(System.get_env("ENTRA_JWKS_URL")) ||
-      if(tenant_id, do: "https://login.microsoftonline.com/#{tenant_id}/discovery/v2.0/keys"),
+  jwks_url: effective_jwks_url,
   issuer:
     blank_to_nil.(System.get_env("ENTRA_ISSUER")) ||
       if(tenant_id, do: "https://login.microsoftonline.com/#{tenant_id}/v2.0"),

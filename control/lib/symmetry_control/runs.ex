@@ -20,6 +20,12 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Repo
 
+  @type receipt_error ::
+          :receipt_not_found
+          | :unauthorized
+          | :idempotency_conflict
+          | :invalid_receipt
+
   @terminal_grace_seconds 480
   @run_columns [
     :id,
@@ -65,7 +71,7 @@ defmodule SymmetryControl.Runs do
           authorize_fence!(run, request, body)
           lease = lock_lease!(run)
           authorize_locked_lease!(run, lease, credential)
-          authorize_runtime_epoch!(lease)
+          authorize_runtime_epoch!(lease, expected_runtime_epoch(body, credential))
           authorize_grace!(lease)
           settle(run, lease, transition_id, body, digest)
       end
@@ -174,9 +180,12 @@ defmodule SymmetryControl.Runs do
   # Runtime epoch is owned by the lease (distinct from workroom/execution_request.epoch_id):
   # non-negative integer; if a caller supplies an expected runtime_epoch it must match,
   # and runtime_epoch must remain valid (>= 0) on the locked lease.
-  defp authorize_runtime_epoch!(%{runtime_epoch: epoch}, expected_epoch \\ nil) do
+  defp authorize_runtime_epoch!(%{runtime_epoch: epoch}, expected_epoch) do
     cond do
       not is_integer(epoch) or epoch < 0 ->
+        Repo.rollback(:ownership_lost)
+
+      expected_epoch == :required ->
         Repo.rollback(:ownership_lost)
 
       is_integer(expected_epoch) and expected_epoch != epoch ->
@@ -276,7 +285,7 @@ defmodule SymmetryControl.Runs do
       request = lock_request!(run.execution_request_id)
       lease = lock_lease!(run)
       authorize_locked_lease!(run, lease, credential)
-      authorize_runtime_epoch!(lease, Map.get(attrs, :runtime_epoch))
+      authorize_runtime_epoch!(lease, Map.get(attrs, :runtime_epoch, :required))
       authorize_progress!(run, request, lease)
       apply_progress(run, attrs)
     end)

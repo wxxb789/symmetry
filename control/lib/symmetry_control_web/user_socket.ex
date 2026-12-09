@@ -25,6 +25,15 @@ defmodule SymmetryControlWeb.UserSocket do
     end
   end
 
+  # Override Phoenix.Socket.Transport lifecycle callbacks so expiry, revocation, and
+  # heartbeat enforcement happen at the WebSocket transport layer—even for sockets
+  # that never join a channel.
+  def revalidate_transport(socket) do
+    with {:ok, credential} <- authenticate(socket.assigns.raw_token, socket.assigns.run_id) do
+      check_live_and_groups(credential)
+    end
+  end
+
   # Long-lived bearers (`sym_inst_`, `sym_recall_`, `sym_run_`) must travel via Phoenix's
   # subprotocol/header auth_token, never URL query strings that land in proxy access logs.
   # Only short-lived WS grants (`sym_ws_`) are permitted via query param if auth_token is absent.

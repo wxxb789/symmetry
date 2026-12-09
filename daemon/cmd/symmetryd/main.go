@@ -103,6 +103,8 @@ func runEnroll(ctx context.Context, args []string, stdout io.Writer) error {
 	statePath := flags.String("state", "", "state database path")
 	controlURL := flags.String("control", "", "control base URL")
 	automation := flags.Bool("automation", false, "enroll a dedicated automation instance")
+	reEnroll := flags.Bool("re-enroll", false, "explicitly re-enroll a revoked instance identity")
+	instanceIDFlag := flags.String("instance-id", "", "revoked instance ID for --re-enroll (defaults to persisted enrollment)")
 	hostname := flags.String("hostname", "", "reported hostname")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -153,6 +155,21 @@ func runEnroll(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	defer store.Close()
 
+	var targetInstanceID string
+	if *reEnroll {
+		targetInstanceID = strings.TrimSpace(*instanceIDFlag)
+		if targetInstanceID == "" {
+			existing, err := store.Enrollment(ctx)
+			if err != nil {
+				return fmt.Errorf("read existing enrollment for --re-enroll: %w", err)
+			}
+			if existing == nil || existing.InstanceID == "" {
+				return errors.New("--re-enroll requires --instance-id or an existing local enrollment")
+			}
+			targetInstanceID = existing.InstanceID
+		}
+	}
+
 	device := &enroll.DeviceClient{
 		AuthorityURL: authConfig.AuthorityURL,
 		ClientID:     authConfig.ClientID,
@@ -162,13 +179,17 @@ func runEnroll(ctx context.Context, args []string, stdout io.Writer) error {
 	flow := &enroll.Flow{
 		Device: device,
 		Enroll: func(ctx context.Context, accessToken string) (*control.EnrollResult, error) {
-			return client.Enroll(ctx, accessToken, control.EnrollAttrs{
+			attrs := control.EnrollAttrs{
 				InstanceKind:       instanceKind,
 				Hostname:           host,
 				OS:                 platformOS,
 				Arch:               platformArch,
 				MachineFingerprint: machineFingerprint(host, platformOS, platformArch),
-			})
+			}
+			if *reEnroll {
+				return client.ReEnroll(ctx, targetInstanceID, accessToken, attrs)
+			}
+			return client.Enroll(ctx, accessToken, attrs)
 		},
 		Save: func(ctx context.Context, result *control.EnrollResult) error {
 			secretStore := secrets.Default()
@@ -245,28 +266,21 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 		Store:      store,
 		Secrets:    secrets.Default(),
 		Client:     client,
-		ControlURL: enrollment.ControlURL,
 		Out:        stdout,
 	}
 	result, err := runner.Run(ctx)
-	if err != nil {
+	if err != nil && !result.CheckpointBusy {
 		return err
 	}
 
-	_, err = fmt.Fprintf(
+	_, writeErr := fmt.Fprintf(
 		stdout,
 		"recovered %d effect(s): %d replayed, %d still pending\n",
 		result.Acknowledged,
 		result.Replayed,
 		result.Pending,
 	)
-	if err != nil {
-		return err
-	}
-	if result.CheckpointBusy {
-		return fmt.Errorf("recovery completed but %w", state.ErrCheckpointBusy)
-	}
-	return err
+	return errors.Join(err, writeErr)
 }
 
 func platform() (string, string, error) {
@@ -292,7 +306,7 @@ func printUsage(writer io.Writer) {
 	fmt.Fprint(writer, `symmetryd `+version+`
 
 Usage:
-  symmetryd enroll [--automation] [--hostname NAME] [--control URL] [--state PATH]
+  symmetryd enroll [--re-enroll] [--instance-id ID] [--automation] [--hostname NAME] [--control URL] [--state PATH]
   symmetryd recover [--control URL] [--state PATH]
   symmetryd status [--state PATH]
   symmetryd version

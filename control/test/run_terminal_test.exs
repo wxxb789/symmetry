@@ -265,12 +265,43 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert wrong_epoch.status == 409
     assert json_body(wrong_epoch)["error"] == "ownership_lost"
 
+    omitted_epoch =
+      conn
+      |> send_bearer(run2.run_token)
+      |> json_post("/api/v2/runs/#{run2.run_id}/events", %{"observed_room_seq" => 1})
+
+    assert omitted_epoch.status == 400
+    assert json_body(omitted_epoch)["error"] == "invalid_progress"
+
     matching_epoch =
       conn
       |> send_bearer(run2.run_token)
       |> json_post("/api/v2/runs/#{run2.run_id}/events", %{"observed_room_seq" => 1, "runtime_epoch" => 3})
 
     assert matching_epoch.status == 204
+
+    # Instance-token new terminal settlement requires matching runtime_epoch.
+    stale_terminal =
+      conn
+      |> send_bearer(instance_token)
+      |> json_put(
+        "/api/v2/runs/#{run2.run_id}/terminal/terminal-stale-epoch",
+        transition_body(run2, "terminal-stale-epoch", %{"state" => "succeeded", "runtime_epoch" => 2})
+      )
+
+    assert stale_terminal.status == 409
+    assert json_body(stale_terminal)["error"] == "ownership_lost"
+
+    omitted_terminal =
+      conn
+      |> send_bearer(instance_token)
+      |> json_put(
+        "/api/v2/runs/#{run2.run_id}/terminal/terminal-no-epoch",
+        Map.delete(transition_body(run2, "terminal-no-epoch", %{"state" => "succeeded"}), "runtime_epoch")
+      )
+
+    assert omitted_terminal.status == 409
+    assert json_body(omitted_terminal)["error"] == "ownership_lost"
   end
 
   defp request_id(run) do
@@ -296,6 +327,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
           "claim_id" => run.claim_id,
           "transition_id" => transition_id,
           "state" => "succeeded",
+          "runtime_epoch" => 0,
           "outcome" => %{"summary" => "done", "exit_code" => 0}
         },
         overrides
@@ -307,6 +339,6 @@ defmodule SymmetryControlWeb.RunTerminalTest do
   defp progress(conn, run, observed_room_seq) do
     conn
     |> send_bearer(run.run_token)
-    |> json_post("/api/v2/runs/#{run.run_id}/events", %{"observed_room_seq" => observed_room_seq})
+    |> json_post("/api/v2/runs/#{run.run_id}/events", %{"observed_room_seq" => observed_room_seq, "runtime_epoch" => 0})
   end
 end

@@ -69,6 +69,14 @@ type TerminalReceipt struct {
 	Outcome      string `json:"outcome"`
 }
 
+// ReceiptAck is Control's authoritative acknowledgement for stop-proof or external-effect receipts.
+type ReceiptAck struct {
+	Kind     string `json:"kind"`
+	ID       string `json:"id"`
+	Replayed bool   `json:"replayed"`
+	Outcome  string `json:"outcome"`
+}
+
 type enrollRequest struct {
 	SchemaVersion string `json:"schema_version"`
 	AccessToken   string `json:"access_token"`
@@ -147,6 +155,28 @@ func (c *Client) Enroll(ctx context.Context, accessToken string, attrs EnrollAtt
 	return &result, nil
 }
 
+// ReEnroll explicitly re-enrolls a previously revoked instance identity.
+func (c *Client) ReEnroll(ctx context.Context, instanceID, accessToken string, attrs EnrollAttrs) (*EnrollResult, error) {
+	if strings.TrimSpace(instanceID) == "" {
+		return nil, errors.New("instance id is required for re-enrollment")
+	}
+	payload, err := json.Marshal(enrollRequest{
+		SchemaVersion: "symmetry.v2.enroll_request",
+		AccessToken:   accessToken,
+		EnrollAttrs:   attrs,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var result EnrollResult
+	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/re-enroll"
+	if err := c.doJSON(ctx, http.MethodPost, path, payload, "enroll-response", &result, requestOptions{}); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
 // SubmitTerminal replays one persisted terminal receipt byte-for-byte with the durable
 // instance credential, binding the path transition identity to the Idempotency-Key.
 func (c *Client) SubmitTerminal(
@@ -158,13 +188,53 @@ func (c *Client) SubmitTerminal(
 
 	var receipt TerminalReceipt
 	options := requestOptions{bearer: instanceToken, idempotencyKey: transitionID}
-	if err := c.doJSON(ctx, http.MethodPut, path, body, "", &receipt, options); err != nil {
+	if err := c.doJSON(ctx, http.MethodPut, path, body, "terminal-receipt", &receipt, options); err != nil {
 		return nil, err
 	}
 	if err := validateTerminalReceipt(&receipt, runID, transitionID); err != nil {
 		return nil, err
 	}
 	return &receipt, nil
+}
+
+// SubmitReceipt delivers one persisted stop-proof or external-effect receipt to Control
+// and validates the strict Draft 7 ACK before returning.
+func (c *Client) SubmitReceipt(
+	ctx context.Context,
+	instanceToken, kind, id string,
+	body []byte,
+) (*ReceiptAck, error) {
+	var path string
+	switch kind {
+	case "stop_proof":
+		path = "/api/v2/receipts/stop-proof/" + url.PathEscape(id)
+	case "external_effect":
+		path = "/api/v2/receipts/effects/" + url.PathEscape(id)
+	default:
+		return nil, fmt.Errorf("unsupported receipt kind %q", kind)
+	}
+
+	var ack ReceiptAck
+	options := requestOptions{bearer: instanceToken, idempotencyKey: id}
+	if err := c.doJSON(ctx, http.MethodPut, path, body, "receipt-ack", &ack, options); err != nil {
+		return nil, err
+	}
+	if ack.Kind != kind || ack.ID != id {
+		return nil, fmt.Errorf("receipt ack identity (%q, %q) does not match requested (%q, %q)", ack.Kind, ack.ID, kind, id)
+	}
+	switch ack.Outcome {
+	case "accepted":
+		if ack.Replayed {
+			return nil, errors.New("receipt ack outcome accepted conflicts with replayed=true")
+		}
+	case "replayed":
+		if !ack.Replayed {
+			return nil, errors.New("receipt ack outcome replayed conflicts with replayed=false")
+		}
+	default:
+		return nil, fmt.Errorf("receipt ack has invalid outcome %q", ack.Outcome)
+	}
+	return &ack, nil
 }
 
 // BaseURL returns the normalized base URL bound to this client.

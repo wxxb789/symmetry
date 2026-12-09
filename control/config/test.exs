@@ -26,6 +26,7 @@ config :symmetry_control, SymmetryControlWeb.Endpoint,
   secret_key_base: "dGhpcy1pcy1hLXRlc3Qtb25seS1zZWNyZXQta2V5LWJhc2UtMzJieXRlcw==",
   server: false
 
+config :symmetry_control, :allow_loopback_jwks, true
 config :symmetry_control, :dev_auth_bypass, true
 config :symmetry_control, :session, public_origin: "http://localhost:4002", secure_cookies: false
 

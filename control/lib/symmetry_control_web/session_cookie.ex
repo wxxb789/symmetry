@@ -22,8 +22,10 @@ defmodule SymmetryControlWeb.SessionCookie do
   def read_session(conn), do: conn.req_cookies[Settings.session_cookie_name()]
 
   def auth_payload(user, raw_token, expires_at) do
+    display_name = bounded_display_name(user.display_name || user.email || user.id, user.id)
+
     user_payload =
-      maybe_put_email(%{"id" => user.id, "display_name" => user.display_name || user.email || user.id}, user.email)
+      maybe_put_email(%{"id" => user.id, "display_name" => display_name}, user.email)
 
     %{
       "schema_version" => "symmetry.v2.auth_session",
@@ -33,7 +35,28 @@ defmodule SymmetryControlWeb.SessionCookie do
     }
   end
 
-  defp maybe_put_email(map, email) when is_binary(email) and byte_size(email) >= 3, do: Map.put(map, "email", email)
+  defp bounded_display_name(value, fallback) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    if trimmed == "" do
+      String.slice(fallback, 0, 200)
+    else
+      String.slice(trimmed, 0, 200)
+    end
+  end
+
+  defp bounded_display_name(_value, fallback), do: String.slice(fallback, 0, 200)
+
+  defp maybe_put_email(map, email) when is_binary(email) do
+    len = String.length(email)
+
+    if len >= 3 and len <= 320 do
+      Map.put(map, "email", email)
+    else
+      map
+    end
+  end
+
   defp maybe_put_email(map, _email), do: map
 
   defp cookie_opts(max_age_seconds) do

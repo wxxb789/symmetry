@@ -103,7 +103,7 @@ func (d *DeviceClient) PollAccessToken(ctx context.Context, code *DeviceCode) (s
 	}
 
 	transientAttempts := 0
-	transientBackoff := time.Duration(0)
+	effectiveDelay := floorDelay
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -131,34 +131,28 @@ func (d *DeviceClient) PollAccessToken(ctx context.Context, code *DeviceCode) (s
 
 		case pollPending:
 			transientAttempts = 0
-			transientBackoff = 0
 			nextDelay = floorDelay
 			if retryAfter > nextDelay {
 				nextDelay = retryAfter
 			}
+			effectiveDelay = nextDelay
 
 		case pollSlowDown:
 			transientAttempts = 0
-			transientBackoff = 0
 			floorDelay += 5 * time.Second
 			if retryAfter > floorDelay {
 				floorDelay = retryAfter
 			}
 			nextDelay = floorDelay
+			effectiveDelay = nextDelay
 
 		case pollTransient:
 			transientAttempts++
 			if transientAttempts > 3 {
 				return "", fmt.Errorf("entra device poll failed: %w", err)
 			}
-			transientBackoff = transientDelay(transientBackoff, retryAfter)
-			nextDelay = transientBackoff
-			if floorDelay > nextDelay {
-				nextDelay = floorDelay
-			}
-			if retryAfter > nextDelay {
-				nextDelay = retryAfter
-			}
+			nextDelay = transientDelay(effectiveDelay, floorDelay, retryAfter)
+			effectiveDelay = nextDelay
 		}
 
 		remaining := deadline.Sub(d.now())
@@ -184,13 +178,24 @@ const (
 	pollFatal
 )
 
-func transientDelay(current, retryAfter time.Duration) time.Duration {
-	backoff := current * 2
+// transientDelay derives the next transient wait from the current effective interval so
+// connection timeouts at the default 5s floor slow down immediately (10s, 20s, 30s) while
+// never undercutting a longer advertised, slow_down, or Retry-After floor.
+func transientDelay(effective, floor, retryAfter time.Duration) time.Duration {
+	base := effective
+	if floor > base {
+		base = floor
+	}
+	backoff := base * 2
 	if backoff < 500*time.Millisecond {
 		backoff = 500 * time.Millisecond
 	}
-	if backoff > 30*time.Second {
-		backoff = 30 * time.Second
+	capDelay := 30 * time.Second
+	if floor > capDelay {
+		capDelay = floor * 2
+	}
+	if backoff > capDelay {
+		backoff = capDelay
 	}
 	if retryAfter > backoff {
 		backoff = retryAfter

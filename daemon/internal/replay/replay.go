@@ -65,6 +65,12 @@ type TerminalClient interface {
 	SubmitTerminal(ctx context.Context, instanceToken, runID, transitionID string, body []byte) (*control.TerminalReceipt, error)
 }
 
+// ReceiptClient is implemented by Control clients that also accept stop-proof and
+// external-effect recovery receipts.
+type ReceiptClient interface {
+	SubmitReceipt(ctx context.Context, instanceToken, kind, id string, body []byte) (*control.ReceiptAck, error)
+}
+
 // ReceiptHandler handles non-terminal recovery receipts (stop proofs, external effects).
 type ReceiptHandler func(ctx context.Context, instanceToken, kind, id string, body []byte) (replayed bool, err error)
 
@@ -132,24 +138,35 @@ func (r *Runner) Run(ctx context.Context) (Result, error) {
 			cursorID = item.ID
 
 			if err := r.processItem(ctx, token, item, &result, &deferredErrors); err != nil {
-				result.Pending = r.pendingCount(ctx)
-				return result, err
+				count, countErr := r.Store.PendingOutboxCount(ctx)
+				if countErr == nil {
+					result.Pending = count
+				}
+				return result, errors.Join(err, wrapPendingCountErr(countErr))
 			}
 		}
 	}
 
-	result.Pending = r.pendingCount(ctx)
+	count, countErr := r.Store.PendingOutboxCount(ctx)
+	if countErr != nil {
+		return result, fmt.Errorf("count pending outbox: %w", countErr)
+	}
+	result.Pending = count
+
+	var finishErrors []error
+	finishErrors = append(finishErrors, deferredErrors...)
 
 	if _, err := r.Store.Checkpoint(ctx); err != nil {
 		if errors.Is(err, state.ErrCheckpointBusy) {
 			result.CheckpointBusy = true
+			finishErrors = append(finishErrors, fmt.Errorf("checkpoint after replay: %w", err))
 		} else {
-			return result, fmt.Errorf("checkpoint after replay: %w", err)
+			finishErrors = append(finishErrors, fmt.Errorf("checkpoint after replay: %w", err))
 		}
 	}
 
-	if len(deferredErrors) > 0 {
-		return result, errors.Join(deferredErrors...)
+	if len(finishErrors) > 0 {
+		return result, errors.Join(finishErrors...)
 	}
 	return result, nil
 }
@@ -170,7 +187,7 @@ func (r *Runner) processItem(
 		receipt, err := r.Client.SubmitTerminal(ctx, token, runID, transitionID, body)
 		if err != nil {
 			if attemptErr := r.Store.RecordDeliveryAttempt(ctx, item.ID); attemptErr != nil {
-				return fmt.Errorf("replay %s: %w (and record delivery attempt: %v)", item.ID, err, attemptErr)
+				return errors.Join(fmt.Errorf("replay %s: %w", item.ID, err), fmt.Errorf("record delivery attempt %s: %w", item.ID, attemptErr))
 			}
 			return fmt.Errorf("replay %s: %w", item.ID, err)
 		}
@@ -190,15 +207,27 @@ func (r *Runner) processItem(
 	}
 
 	if prefix, id, ok := ParseReceiptKind(item.Kind); ok {
-		if r.ReceiptSubmit == nil {
+		submit := r.ReceiptSubmit
+		if submit == nil {
+			if rc, ok := r.Client.(ReceiptClient); ok {
+				submit = func(ctx context.Context, instanceToken, kind, id string, body []byte) (bool, error) {
+					ack, err := rc.SubmitReceipt(ctx, instanceToken, kind, id, body)
+					if err != nil {
+						return false, err
+					}
+					return ack.Replayed, nil
+				}
+			}
+		}
+		if submit == nil {
 			result.Deferred++
 			*deferredErrors = append(*deferredErrors, fmt.Errorf("deferred %s (%s): no %s recovery handler configured", item.ID, item.Kind, prefix))
 			return nil
 		}
-		replayed, err := r.ReceiptSubmit(ctx, token, prefix, id, item.Payload)
+		replayed, err := submit(ctx, token, prefix, id, item.Payload)
 		if err != nil {
 			if attemptErr := r.Store.RecordDeliveryAttempt(ctx, item.ID); attemptErr != nil {
-				return fmt.Errorf("replay %s: %w (and record delivery attempt: %v)", item.ID, err, attemptErr)
+				return errors.Join(fmt.Errorf("replay %s: %w", item.ID, err), fmt.Errorf("record delivery attempt %s: %w", item.ID, attemptErr))
 			}
 			return fmt.Errorf("replay %s: %w", item.ID, err)
 		}
@@ -218,12 +247,11 @@ func (r *Runner) processItem(
 	return nil
 }
 
-func (r *Runner) pendingCount(ctx context.Context) int {
-	count, err := r.Store.PendingOutboxCount(ctx)
-	if err != nil {
-		return 0
+func wrapPendingCountErr(err error) error {
+	if err == nil {
+		return nil
 	}
-	return count
+	return fmt.Errorf("count pending outbox: %w", err)
 }
 
 func (r *Runner) boundInstanceToken(ctx context.Context) (string, error) {
