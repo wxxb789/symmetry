@@ -119,7 +119,11 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		if mechanism == "" {
 			return errors.Join(cause, purgeErr)
 		}
-		if err := runtime.store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
+		// Abort can follow a credential or bundle fetch that consumed the whole
+		// launch deadline; the durable receipt must not inherit an expired one.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
+		defer cancel()
+		if err := runtime.store.RecordWorktreeRelease(cleanupCtx, state.WorktreeRelease{
 			WorktreeID:     identity.WorktreeID,
 			OwnerRunID:     *runID,
 			OwnerSessionID: *session,
@@ -134,7 +138,7 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		}); err != nil {
 			return errors.Join(cause, purgeErr, err)
 		}
-		if _, err := releaseWriter(ctx, runtime, identity.WorktreeID, *runID, *session); err != nil {
+		if _, err := releaseWriter(cleanupCtx, runtime, identity.WorktreeID, *runID, *session); err != nil {
 			return errors.Join(cause, purgeErr, err)
 		}
 		return errors.Join(cause, purgeErr)
@@ -220,45 +224,61 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 	// already exclusively fenced at `starting`, and the child process is now
 	// live so we MUST continue to wait and stop it cleanly.
 	_ = runtime.store.TransitionWorktreeLockLaunchState(ctx, identity.WorktreeID, *runID, *session, launchID, state.LaunchStateStarting, state.LaunchStateStarted)
+	// finishStopped owns the whole post-start containment path: stop and prove
+	// the tree gone, persist the durable stop receipt, purge the disposable
+	// run-env directory, and release the writer claim. cause carries any earlier
+	// reporting error so containment still runs before the caller sees it.
+	finishStopped := func(cause error) error {
+		mechanism, err := proveStoppedTree(ctx, tree)
+		if err != nil {
+			// Containment is unproven: the writer fence must stay in place.
+			return errors.Join(cause, err)
+		}
+		// tree.Wait may block for the whole turn, so the outer launch context can
+		// already be past its 15-minute cap when the CLI exits. Persisting stop
+		// proof and releasing the claim MUST NOT inherit that expired deadline:
+		// without the receipt, releaseWriter can never clear the claim.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
+		defer cancel()
+		receipt := state.WorktreeRelease{
+			WorktreeID:     identity.WorktreeID,
+			OwnerRunID:     *runID,
+			OwnerSessionID: *session,
+			LaunchID:       launchID,
+			ReceiptID:      receiptID,
+			ClaimID:        *claimID,
+			Generation:     *generation,
+			RuntimeEpoch:   *runtimeEpoch,
+			OSMechanism:    mechanism,
+			Pid:            tree.Pid(),
+			ProvenAt:       utcNow(),
+		}
+		if err := runtime.store.RecordWorktreeRelease(cleanupCtx, receipt); err != nil {
+			return errors.Join(cause, err, purgeRunEnv())
+		}
+		purgeErr := purgeRunEnv()
+		if _, err := releaseWriter(cleanupCtx, runtime, identity.WorktreeID, *runID, *session); err != nil {
+			// The receipt is durable; replay with `symmetryd release`.
+			return errors.Join(cause, purgeErr, err)
+		}
+		return errors.Join(cause, purgeErr)
+	}
+
 	if _, err := fmt.Fprintf(stdout, "launched %s pid %d for run %s at %s\n", argv[0], tree.Pid(), *runID, snapshot); err != nil {
-		return err
+		// Reporting failed after the child started. Never return without
+		// containment: an unreported supervisor must not keep mutating the
+		// checkout or retain the writer claim without stop proof.
+		return finishStopped(err)
 	}
 
 	waitErr := tree.Wait()
-	if _, err := fmt.Fprintf(stdout, "supervised command exited: %v\n", waitErr); err != nil {
+	reportErr := func() error {
+		_, err := fmt.Fprintf(stdout, "supervised command exited: %v\n", waitErr)
 		return err
-	}
-
-	mechanism, err := proveStoppedTree(ctx, tree)
-	if err != nil {
-		// Containment is unproven: the writer fence must stay in place.
-		return err
-	}
-	// The process tree is proven stopped; record durable stop proof first, then
-	// remove this launch's isolated run-env directory and propagate any cleanup
-	// error cleanly (release / replay will also retry stale run-env cleanup).
-	receipt := state.WorktreeRelease{
-		WorktreeID:     identity.WorktreeID,
-		OwnerRunID:     *runID,
-		OwnerSessionID: *session,
-		LaunchID:       launchID,
-		ReceiptID:      receiptID,
-		ClaimID:        *claimID,
-		Generation:     *generation,
-		RuntimeEpoch:   *runtimeEpoch,
-		OSMechanism:    mechanism,
-		Pid:            tree.Pid(),
-		ProvenAt:       utcNow(),
-	}
-	if err := runtime.store.RecordWorktreeRelease(ctx, receipt); err != nil {
-		return errors.Join(err, purgeRunEnv())
-	}
-	purgeErr := purgeRunEnv()
-	if _, err := releaseWriter(ctx, runtime, identity.WorktreeID, *runID, *session); err != nil {
-		// The receipt is durable; replay with `symmetryd release`.
-		return errors.Join(purgeErr, err)
-	}
-	return purgeErr
+	}()
+	// Even a failed exit report must still prove containment and record the
+	// durable receipt for any surviving descendants.
+	return finishStopped(reportErr)
 }
 
 // purgeStaleLaunchRunEnv retries cleanup of any disposable launch run-env

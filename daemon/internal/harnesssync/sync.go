@@ -417,6 +417,10 @@ func (engine *Engine) Apply(revision BundleRevision, plan SyncPlan, state Manage
 			}
 		}
 	}
+	state, err = engine.reconcileInterruptedFileInstallsLocked(root, state)
+	if err != nil {
+		return ApplyResult{}, err
+	}
 	derived, approvedDirs, err := engine.planRevision(root, sealed, state, true)
 	if err != nil {
 		return ApplyResult{}, err
@@ -529,7 +533,26 @@ func (engine *Engine) writeArtifact(root *os.Root, artifact Artifact, entry Prov
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	return writeFileAtomically(root, artifact.TargetPath, artifact.Files[0].Content, artifact.Files[0].Mode, install)
+	// Single files have no in-tree provenance receipt, so announce the exact
+	// projection durably before publishing it. If the daemon dies before
+	// ManagedState is persisted, reconciliation adopts the file instead of
+	// classifying the daemon's own output as an unmanaged collision forever.
+	txnRoot, err := openPrivateTxnRoot(root)
+	if err != nil {
+		return err
+	}
+	defer txnRoot.Close()
+	intentName := txnFileIntentName(artifact.TargetPath)
+	if err := recordFileWriteIntent(txnRoot, entry, artifact.Files[0]); err != nil {
+		return err
+	}
+	if err := writeFileAtomically(root, artifact.TargetPath, artifact.Files[0].Content, artifact.Files[0].Mode, install); err != nil {
+		// Nothing was published; the intent must never later claim an
+		// unrelated file.
+		_ = txnRoot.Remove(intentName)
+		return err
+	}
+	return nil
 }
 
 func comparePlans(supplied, derived SyncPlan) error {

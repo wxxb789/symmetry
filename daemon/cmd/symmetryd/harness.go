@@ -344,6 +344,10 @@ func syncSelectedBundle(ctx context.Context, runtime *daemonRuntime) (*bundleSyn
 	if err := engine.ReconcileInterruptedSwaps(revision); err != nil {
 		return nil, fmt.Errorf("reconcile interrupted swaps: %w", err)
 	}
+	managed, err = engine.ReconcileInterruptedFileInstalls(managed)
+	if err != nil {
+		return nil, fmt.Errorf("reconcile interrupted file installs: %w", err)
+	}
 
 	plan, err := engine.Plan(revision, managed)
 	if err != nil {
