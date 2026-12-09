@@ -660,7 +660,7 @@ func TestBindInstanceLocalRunOMPConcatenatesMultipleRulesIntoSingleAppendFlag(t 
 	// and NBSP U+00A0, ordinary email text `ops@example.com`, and `@` tokens
 	// inside fenced or inline code blocks such as `npm install @types/node`)
 	// are concatenated losslessly by content into a single combined file.
-	rule1Content := "# Bang Rule\nContact ops@example.com for help.\n\n```sh\nnpm install @types/node\n```\n\nAlso run `npm install @types/node` or mention @?not-a-path.\n"
+	rule1Content := "# Bang Rule\nContact ops@example.com for help.\n\n```sh\nnpm install @types/node\n```\n\nAlso run `npm install @types/node`, mention @?not-a-path, or Note @.\u00a0next.\n"
 	rule2Content := "# NBSP Rule\nPreserve all team instructions.\n"
 	plainRev := sealRevision(t, BundleRevision{
 		ID:       "rev-omp-multi-plain-rules",
@@ -729,6 +729,55 @@ func TestBindInstanceLocalRunOMPConcatenatesMultipleRulesIntoSingleAppendFlag(t 
 	})
 	if _, err := BindInstanceLocalRun(dataRoot, []string{"run-env", "scope-1", "run-omp-rules-refused", "instance_local", "launch-1"}, "omp", revision, baseEnv); err == nil {
 		t.Fatal("expected BindInstanceLocalRun to explicitly refuse multi-rule OMP bundle containing @-import directives")
+	}
+
+	// Case 4 (P2-R9-2): Rule A ends inside an unclosed triple-backtick fence and
+	// rule B opens a triple-backtick fence around `@./extra.md`. Each rule alone
+	// has zero active imports, but concatenating them closes A's fence at B's
+	// opener and exposes `@./extra.md` to OMP's expander -> MUST fail closed.
+	crossFenceRev := sealRevision(t, BundleRevision{
+		ID:       "rev-omp-cross-fence-import",
+		Revision: 1,
+		Artifacts: []Artifact{
+			{
+				ID:         "omp-rule-unclosed-fence",
+				Kind:       ArtifactRule,
+				Scope:      "team",
+				TargetPath: ".omp/agent/rules/a-unclosed.md",
+				Files:      []ArtifactFile{{Path: "a-unclosed.md", Content: []byte("# Rule A\n```sh\necho hi\n")}},
+			},
+			{
+				ID:         "omp-rule-fenced-import",
+				Kind:       ArtifactRule,
+				Scope:      "team",
+				TargetPath: ".omp/agent/rules/b-fenced.md",
+				Files:      []ArtifactFile{{Path: "b-fenced.md", Content: []byte("# Rule B\n```\n@./extra.md\n```\n")}},
+			},
+		},
+	})
+	if _, err := BindInstanceLocalRun(dataRoot, []string{"run-env", "scope-1", "run-omp-cross-fence", "instance_local", "launch-1"}, "omp", crossFenceRev, baseEnv); err == nil {
+		t.Fatal("expected BindInstanceLocalRun to refuse multi-rule OMP bundle whose concatenation exposes an @-import across an unclosed fence")
+	}
+
+	// Case 5 (P3-R12-1): Punctuation-only `@.` terminated by ECMAScript `\s`
+	// whitespace (NBSP, ideographic space, BOM, etc.) is NOT an active import,
+	// while a genuine token before Unicode whitespace still counts and Unicode
+	// whitespace does not widen the ASCII-only leading boundary.
+	for _, tc := range []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{name: "nbsp after dot", in: "Note @.\u00a0next\n", want: false},
+		{name: "ideographic space after dot", in: "Note @.\u3000next\n", want: false},
+		{name: "bom after dot", in: "Note @.\ufeffnext\n", want: false},
+		{name: "line separator after dot", in: "Note @.\u2028next\n", want: false},
+		{name: "nbsp leading boundary not widened", in: "Note\u00a0@./secret.md\n", want: false},
+		{name: "valid path before nbsp", in: "Note @./secret.md\u00a0next\n", want: true},
+	} {
+		if got := ompRuleContainsAtImport([]byte(tc.in)); got != tc.want {
+			t.Errorf("ompRuleContainsAtImport(%s: %q) = %v, want %v", tc.name, tc.in, got, tc.want)
+		}
 	}
 }
 func TestRecoverMergedManagedStateRejectsRevisionMismatch(t *testing.T) {

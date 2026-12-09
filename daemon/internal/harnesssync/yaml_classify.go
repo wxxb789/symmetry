@@ -268,8 +268,12 @@ func isSafeYAMLInlineScalar(val string) bool {
 
 // ompAtImportRegex and ompAtImportTrailingPunct mirror OMP v19.4.9's
 // `packages/coding-agent/src/discovery/at-imports.ts` grammar exactly.
+// The token body stops at any ECMAScript `\s` whitespace character (ASCII
+// `\t\n\v\f\r `, NBSP `\u00a0`, `\u1680`, `\u2000-\u200a`, `\u2028`, `\u2029`,
+// `\u202f`, `\u205f`, `\u3000`, `\ufeff`), while preserving the upstream
+// ASCII-only leading boundary `(^|[ \t])`.
 var (
-	ompAtImportRegex         = regexp.MustCompile(`(^|[ \t])@([./~A-Za-z0-9_-](?:\\ |[^\s])*)`)
+	ompAtImportRegex         = regexp.MustCompile("(^|[ \t])@([./~A-Za-z0-9_-](?:\\\\ |[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff])*)")
 	ompAtImportTrailingPunct = regexp.MustCompile(`[.,;:!?)\]}"']+$`)
 )
 

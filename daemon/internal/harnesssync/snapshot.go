@@ -843,7 +843,11 @@ func ompInstanceLocalArgs(runRoot *os.Root, ompDir string, planned []plannedNati
 				}
 				combined.Write(rule.content)
 			}
-			if err := writeFileAtomically(runRoot, combinedRel, []byte(combined.String()), 0o600, false); err != nil {
+			combinedBytes := []byte(combined.String())
+			if ompRuleContainsAtImport(combinedBytes) {
+				return nil, fmt.Errorf("bind omp instance_local combined rules: concatenated multi-rule OMP prompt introduces @-import directives under OMP's scalar --append-system-prompt flag")
+			}
+			if err := writeFileAtomically(runRoot, combinedRel, combinedBytes, 0o600, false); err != nil {
 				return nil, fmt.Errorf("write combined OMP append-system-prompt: %w", err)
 			}
 			args = append(args, "--append-system-prompt", filepath.Join(runRoot.Name(), combinedRel))
