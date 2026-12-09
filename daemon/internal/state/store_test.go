@@ -278,9 +278,11 @@ func (c *failingQueryConn) QueryContext(_ context.Context, _ string, _ []driver.
 
 type failingRows struct{ err error }
 
-func (r *failingRows) Columns() []string              { return []string{"id", "kind", "payload", "created_at", "attempts"} }
-func (r *failingRows) Close() error                   { return nil }
-func (r *failingRows) Next([]driver.Value) error      { return r.err }
+func (r *failingRows) Columns() []string {
+	return []string{"id", "kind", "payload", "created_at", "attempts"}
+}
+func (r *failingRows) Close() error              { return nil }
+func (r *failingRows) Next([]driver.Value) error { return r.err }
 
 func TestLegacyPlaintextEnrollmentIsDroppedOnOpen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")

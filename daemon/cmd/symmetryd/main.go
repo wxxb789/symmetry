@@ -278,10 +278,10 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 
 	runner := &replay.Runner{
-		Store:      store,
-		Secrets:    secrets.Default(),
-		Client:     client,
-		Out:        stdout,
+		Store:   store,
+		Secrets: secrets.Default(),
+		Client:  client,
+		Out:     stdout,
 	}
 	result, err := runner.Run(ctx)
 	if err != nil && !result.CheckpointBusy {
