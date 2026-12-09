@@ -299,6 +299,117 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     })
   end
 
+  defp apply_operation(:run_chained_reconcile, model, world) do
+    # P2-08: Exercise chained reconciliation admission + readonly turn + second hold under
+    # real PG transactions, verifying root_request_id attempt cap (<= 2) and writer claim invariance.
+    owner_before = current_owner(world)
+
+    case Workrooms.admit_next(world.room, instance_credential(world.instance), %{
+           request_id: model.pending_reconcile_id
+         }) do
+      {:ok, admitted} ->
+        assert admitted["access_mode"] == "readonly"
+        assert admitted["seed_payload"]["held_event_seq"]
+
+        r_cred = %SymmetryControl.Accounts.Credential{
+          kind: :run_token,
+          id: admitted["run_id"],
+          instance_id: world.instance.id,
+          user_id: world.user.id,
+          raw_token: admitted["run_token"]
+        }
+
+        {:ok, _} =
+          Workrooms.start_turn(admitted["run_id"], r_cred, %{
+            turn_id: "rec-turn-#{model.counter}",
+            steer_mode: "unsupported",
+            seed_room_seq: admitted["seed_room_seq"],
+            claim_id: admitted["claim_id"],
+            generation: admitted["generation"]
+          })
+
+        # Advance room so the reconcile turn itself goes stale and chains!
+        {:ok, post} =
+          Workrooms.post_message(world.room, user_credential(world.user), %{
+            body: "chained reconcile interrupt #{model.counter}",
+            client_msg_id: "rec-int-#{model.counter}-#{System.unique_integer([:positive])}"
+          })
+
+        {:ok, held2} =
+          Workrooms.hold_stale_reply(world.room, admitted["run_id"], r_cred, %{
+            turn_id: "rec-turn-#{model.counter}",
+            body: "chained stale draft #{model.counter}",
+            claim_id: admitted["claim_id"],
+            generation: admitted["generation"]
+          })
+
+        assert current_owner(world) == owner_before
+        assert_one_owner(world)
+
+        total_reconciles =
+          Repo.aggregate(
+            from(e in "execution_requests",
+              where: e.root_request_id == type(^world.run1.request_id, :binary_id) and e.kind == "reconcile_draft"
+            ),
+            :count
+          )
+
+        assert total_reconciles <= 2
+
+        bump(%{
+          model
+          | room_seq: max(post.seq, held2.seq),
+            reconciles: model.reconciles + 1,
+            pending_reconcile_id: held2.reconcile_request_id
+        })
+
+      {:error, _reason} ->
+        bump(%{model | pending_reconcile_id: nil})
+    end
+  end
+
+  defp apply_operation(:request_approval_and_expire_lease, model, world) do
+    # P1-08 & P2-08: Request approval on active turn, expire run lease, verify both
+    # lease-fenced write rejection AND channel-independent durable expiry sweep.
+    owner_before = current_owner(world)
+
+    {:ok, approval} =
+      Workrooms.request_approval(world.room, world.run1.run_id, instance_credential(world.instance), %{
+        turn_id: model.active_turn,
+        payload: %{"tool" => "bash"}
+      })
+
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^world.run1.run_id, :binary_id)),
+      set: [expires_at: DateTime.shift(DateTime.utc_now(), minute: -2)]
+    )
+
+    # Lease expiry MUST NOT release the physical worktree writer claim (I1).
+    assert current_owner(world) == owner_before
+
+    # Lease expiry MUST block publication and allow channel-independent sweeper to expire prompt.
+    assert {:error, :lease_expired} =
+             Workrooms.publish_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
+               turn_id: model.active_turn,
+               body: "must fail after lease expiry"
+             })
+
+    {:ok, expired_events} = Workrooms.expire_all_stale_approvals()
+    assert Enum.any?(expired_events, &(&1["payload"]["approval_request_id"] == approval.approval_id))
+
+    new_seq = room_seq(world.room)
+    bump(%{model | room_seq: new_seq, lease_expired: true, pending_approval_id: nil})
+  end
+
+  defp apply_operation(:renew_lease, model, world) do
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^world.run1.run_id, :binary_id)),
+      set: [expires_at: DateTime.shift(DateTime.utc_now(), minute: 10)]
+    )
+
+    bump(%{model | lease_expired: false})
+  end
+
   defp apply_operation(:ack, model, world) do
     command = command!(model.command_id)
 

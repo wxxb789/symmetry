@@ -1,0 +1,488 @@
+defmodule SymmetryControl.Workrooms.Round3FixesTest do
+  @moduledoc """
+  Round 3A verification suite covering:
+  - Real independent-session PostgreSQL concurrency (Sandbox :auto + barrier sync) for
+    opposite-direction snapshot transfers (A->B and B->A) and first-writer claim races
+    against absent claim rows (R2 Control snapshot P1 + R2 DB-order P2).
+  - Server-owned producer lease & real Phoenix Channel disconnect/reconnect continuation
+    and anti-spoofing (P2-03).
+  - Supervised ApprovalSweeper channel-independent expiry + lock re-verification (P1-08).
+  - Switch receipt digest completeness (P2-07).
+  - Live Diff projection HTTP & Channel broadcast + consent grant read endpoint (P2-09).
+  """
+
+  use ExUnit.Case, async: false
+
+  import Ecto.Query
+  import Phoenix.ChannelTest
+  import SymmetryControl.AuthFixtures
+  import SymmetryControl.GraphFixtures
+
+  alias Ecto.Adapters.SQL.Sandbox
+  alias SymmetryControl.Accounts
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Runs
+  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.ApprovalSweeper
+  alias SymmetryControl.Worktrees
+
+  @endpoint SymmetryControlWeb.Endpoint
+
+  setup do
+    Sandbox.mode(Repo, :auto)
+
+    on_exit(fn ->
+      cleanup_database!()
+      Sandbox.mode(Repo, :manual)
+    end)
+
+    alice = user(%{"email" => "r3-alice-#{System.unique_integer([:positive])}@example.com"})
+    bob = user(%{"email" => "r3-bob-#{System.unique_integer([:positive])}@example.com"})
+    project = project()
+    {inst_a, inst_a_token} = instance(alice)
+    {inst_b, inst_b_token} = instance(bob)
+    wt_a = worktree(inst_a)
+    wt_b = worktree(inst_b)
+    task_a = task(project, alice, %{host_instance_id: inst_a.id, worktree_id: wt_a})
+    room_a = workroom(project, %{task_id: task_a, max_agent_hops: 3})
+
+    %{
+      alice: alice,
+      bob: bob,
+      project: project,
+      inst_a: inst_a,
+      inst_a_token: inst_a_token,
+      inst_b: inst_b,
+      inst_b_token: inst_b_token,
+      wt_a: wt_a,
+      wt_b: wt_b,
+      task_a: task_a,
+      room_a: room_a
+    }
+  end
+
+  test "R2 DB-order P2: opposite-direction snapshot transfers (A->B and B->A) over independent PG sessions never deadlock",
+       ctx do
+    # Task 1 transfers wt_a -> wt_b; Task 2 transfers wt_b -> wt_a concurrently!
+    task_b = task(ctx.project, ctx.bob, %{host_instance_id: ctx.inst_b.id, worktree_id: ctx.wt_b})
+    _room_b = workroom(ctx.project, %{task_id: task_b, max_agent_hops: 3})
+
+    oid_ab = String.duplicate("1", 40)
+    sha_ab = String.duplicate("2", 64)
+    oid_ba = String.duplicate("3", 40)
+    sha_ba = String.duplicate("4", 64)
+
+    {:ok, staged_ab} =
+      Workrooms.stage_relay_candidate(ctx.task_a, instance_credential(ctx.inst_a), %{
+        candidate_oid: oid_ab,
+        file_manifest_sha256: sha_ab,
+        target_instance_id: ctx.inst_b.id
+      })
+
+    {:ok, staged_ba} =
+      Workrooms.stage_relay_candidate(task_b, instance_credential(ctx.inst_b), %{
+        candidate_oid: oid_ba,
+        file_manifest_sha256: sha_ba,
+        target_instance_id: ctx.inst_a.id
+      })
+
+    {:ok, _} =
+      Workrooms.consent_relay_transfer(staged_ab["transfer_id"], user_credential(ctx.alice), %{
+        candidate_oid: oid_ab,
+        file_manifest_sha256: sha_ab,
+        target_instance_id: ctx.inst_b.id
+      })
+
+    {:ok, _} =
+      Workrooms.consent_relay_transfer(staged_ba["transfer_id"], user_credential(ctx.bob), %{
+        candidate_oid: oid_ba,
+        file_manifest_sha256: sha_ba,
+        target_instance_id: ctx.inst_a.id
+      })
+
+    # Synchronize both real independent PG sessions at a barrier so they collide on the two worktree rows.
+    parent = self()
+
+    t_ab =
+      Task.async(fn ->
+        send(parent, {:ready, :ab})
+        receive do: (:go -> :ok)
+
+        Workrooms.complete_relay_transfer(staged_ab["transfer_id"], instance_credential(ctx.inst_b), %{
+          verified_candidate_oid: oid_ab,
+          verified_manifest_sha256: sha_ab,
+          target_worktree_id: ctx.wt_b
+        })
+      end)
+
+    t_ba =
+      Task.async(fn ->
+        send(parent, {:ready, :ba})
+        receive do: (:go -> :ok)
+
+        Workrooms.complete_relay_transfer(staged_ba["transfer_id"], instance_credential(ctx.inst_a), %{
+          verified_candidate_oid: oid_ba,
+          verified_manifest_sha256: sha_ba,
+          target_worktree_id: ctx.wt_a
+        })
+      end)
+
+    assert_receive {:ready, :ab}, 2_000
+    assert_receive {:ready, :ba}, 2_000
+    send(t_ab.pid, :go)
+    send(t_ba.pid, :go)
+
+    [res_ab, res_ba] = Task.await_many([t_ab, t_ba], 10_000)
+    assert {:ok, %{state: "transferred"}} = res_ab
+    assert {:ok, %{state: "transferred"}} = res_ba
+
+    # Both tasks rebound cleanly with zero PG deadlocks!
+    assert Repo.one!(from(t in "tasks", where: t.id == type(^ctx.task_a, :binary_id), select: t.worktree_id)) ==
+             Ecto.UUID.dump!(ctx.wt_b)
+
+    assert Repo.one!(from(t in "tasks", where: t.id == type(^task_b, :binary_id), select: t.worktree_id)) ==
+             Ecto.UUID.dump!(ctx.wt_a)
+  end
+
+  test "R2 Snapshot P1: concurrent first-writer claim insertion (absent claim row) vs snapshot completion serializes strictly over independent PG sessions",
+       ctx do
+    # Set local_worktree_id on wt_a so Worktrees.claim/2 can target it, with ZERO claim row in worktree_claims!
+    local_wt_id = "local-wt-#{System.unique_integer([:positive])}"
+
+    Repo.update_all(
+      from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id)),
+      set: [local_worktree_id: local_wt_id]
+    )
+
+    refute Workrooms.fetch_claim(ctx.inst_a.id, ctx.wt_a)
+
+    oid = String.duplicate("5", 40)
+    sha = String.duplicate("6", 64)
+
+    {:ok, staged} =
+      Workrooms.stage_relay_candidate(ctx.task_a, instance_credential(ctx.inst_a), %{
+        candidate_oid: oid,
+        file_manifest_sha256: sha,
+        target_instance_id: ctx.inst_b.id
+      })
+
+    {:ok, _} =
+      Workrooms.consent_relay_transfer(staged["transfer_id"], user_credential(ctx.alice), %{
+        candidate_oid: oid,
+        file_manifest_sha256: sha,
+        target_instance_id: ctx.inst_b.id
+      })
+
+    writer_run = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, access_mode: "writer"})
+
+    # Race Worktrees.claim/2 (first writer inserting absent claim row) against SnapshotRelay.complete_transfer/3!
+    parent = self()
+
+    t_claim =
+      Task.async(fn ->
+        send(parent, {:ready, :claim})
+        receive do: (:go -> :ok)
+
+        Worktrees.claim(
+          %{
+            "local_worktree_id" => local_wt_id,
+            "owner_run_id" => writer_run.run_id,
+            "owner_session_id" =>
+              Repo.one!(
+                from(r in "runs", where: r.id == type(^writer_run.run_id, :binary_id), select: r.harness_session_id)
+              ),
+            "claim_id" => writer_run.claim_id,
+            "generation" => 1,
+            "runtime_epoch" => 0,
+            "launch_id" => "launch-race-1"
+          },
+          instance_credential(ctx.inst_a)
+        )
+      end)
+
+    t_transfer =
+      Task.async(fn ->
+        send(parent, {:ready, :transfer})
+        receive do: (:go -> :ok)
+
+        Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+          verified_candidate_oid: oid,
+          verified_manifest_sha256: sha,
+          target_worktree_id: ctx.wt_b
+        })
+      end)
+
+    assert_receive {:ready, :claim}, 2_000
+    assert_receive {:ready, :transfer}, 2_000
+    send(t_claim.pid, :go)
+    send(t_transfer.pid, :go)
+
+    [claim_res, transfer_res] = Task.await_many([t_claim, t_transfer], 10_000)
+
+    # Strictly ONE of the two succeeds; NEVER both!
+    case {claim_res, transfer_res} do
+      {{:ok, _}, {:error, :worktree_claimed}} ->
+        assert Workrooms.fetch_claim(ctx.inst_a.id, ctx.wt_a).owner_run_id == writer_run.run_id
+
+        assert Repo.one!(from(t in "tasks", where: t.id == type(^ctx.task_a, :binary_id), select: t.worktree_id)) ==
+                 Ecto.UUID.dump!(ctx.wt_a)
+
+      {{:error, :worktree_claim_conflict}, {:ok, %{state: "transferred"}}} ->
+        refute Workrooms.fetch_claim(ctx.inst_a.id, ctx.wt_a)
+
+        assert Repo.one!(from(t in "tasks", where: t.id == type(^ctx.task_a, :binary_id), select: t.worktree_id)) ==
+                 Ecto.UUID.dump!(ctx.wt_b)
+
+      other ->
+        flunk("expected strict mutual exclusion between absent-row claim and snapshot completion, got: #{inspect(other)}")
+    end
+  end
+
+  test "P2-03: server-owned producer lease blocks live spoofing (ignoring caller producer_id) and allows clean reconnect resume/reset",
+       ctx do
+    r = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
+    claim(ctx.inst_a, ctx.wt_a, r)
+    turn = start_turn(r)
+
+    {:ok, sock1} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{"run_id" => r.run_id},
+        connect_info: %{auth_token: ctx.inst_a_token}
+      )
+
+    {:ok, _reply, ch1} =
+      Phoenix.ChannelTest.join(sock1, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+
+    # Channel 1 claims chunk stream with server-owned producer lease.
+    ref1 =
+      push(ch1, "run:chunk", %{
+        "run_id" => r.run_id,
+        "turn_id" => turn.turn_id,
+        "chunk_seq" => 1,
+        "text" => "part-1",
+        "producer_id" => "spoofable-shared-id"
+      })
+
+    assert_reply ref1, :ok
+
+    # Concurrent Channel 2 supplying the EXACT same caller "producer_id" MUST STILL BE REJECTED!
+    {:ok, sock2} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{"run_id" => r.run_id},
+        connect_info: %{auth_token: ctx.inst_a_token}
+      )
+
+    {:ok, _reply, ch2} =
+      Phoenix.ChannelTest.join(sock2, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+
+    spoof_ref =
+      push(ch2, "run:chunk", %{
+        "run_id" => r.run_id,
+        "turn_id" => turn.turn_id,
+        "chunk_seq" => 2,
+        "text" => "spoof",
+        "producer_id" => "spoofable-shared-id"
+      })
+
+    assert_reply spoof_ref, :error, %{error: "producer_mismatch"}
+
+    # Channel 1 disconnects cleanly -> terminate/2 releases producer lease while keeping watermark (1).
+    Process.unlink(ch1.channel_pid)
+    mon = Process.monitor(ch1.channel_pid)
+    leave(ch1)
+    assert_receive {:DOWN, ^mon, :process, _, _}, 2_000
+
+    # Reconnected Channel 2 can now resume cleanly at chunk_seq == 2 (last + 1)!
+    resume_ref =
+      push(ch2, "run:chunk", %{
+        "run_id" => r.run_id,
+        "turn_id" => turn.turn_id,
+        "chunk_seq" => 2,
+        "text" => "part-2"
+      })
+
+    assert_reply resume_ref, :ok
+    assert_push "run:token_delta", %{chunk_seq: 2, text: "part-2"}
+
+    # Disconnect Channel 2 and verify a third reconnect can also cleanly reset at chunk_seq == 1.
+    Process.unlink(ch2.channel_pid)
+    mon2 = Process.monitor(ch2.channel_pid)
+    leave(ch2)
+    assert_receive {:DOWN, ^mon2, :process, _, _}, 2_000
+
+    {:ok, sock3} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{"run_id" => r.run_id},
+        connect_info: %{auth_token: ctx.inst_a_token}
+      )
+
+    {:ok, _reply, ch3} =
+      Phoenix.ChannelTest.join(sock3, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+
+    reset_ref =
+      push(ch3, "run:chunk", %{
+        "run_id" => r.run_id,
+        "turn_id" => turn.turn_id,
+        "chunk_seq" => 1,
+        "text" => "reset-1"
+      })
+
+    assert_reply reset_ref, :ok
+  end
+
+  test "P1-08: supervised ApprovalSweeper and run progress lifecycle expire pending approvals with zero Channels open",
+       ctx do
+    r = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
+    claim(ctx.inst_a, ctx.wt_a, r)
+    turn = start_turn(r)
+
+    {:ok, approval} =
+      Workrooms.request_approval(ctx.room_a, r.run_id, instance_credential(ctx.inst_a), %{
+        turn_id: turn.turn_id,
+        payload: %{"tool" => "bash"}
+      })
+
+    # Expire lease with ZERO Phoenix Channels joined.
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^r.run_id, :binary_id)),
+      set: [expires_at: DateTime.shift(DateTime.utc_now(), minute: -2)]
+    )
+
+    # Supervised ApprovalSweeper sweeps globally independent of any Channel process.
+    assert {:ok, events} = ApprovalSweeper.sweep_now()
+
+    assert Enum.any?(
+             events,
+             &(&1["payload"]["approval_request_id"] == approval.approval_id and &1["payload"]["status"] == "expired")
+           )
+
+    assert Repo.one!(
+             from(a in "approval_requests",
+               where: a.id == type(^approval.approval_id, :binary_id),
+               select: a.status
+             )
+           ) == "expired"
+
+    # Renew lease, create a second approval, expire lease again, and verify Runs.record_progress
+    # also durably expires the pending approval on lease expiry!
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^r.run_id, :binary_id)),
+      set: [expires_at: DateTime.shift(DateTime.utc_now(), minute: 10)]
+    )
+
+    {:ok, approval2} =
+      Workrooms.request_approval(ctx.room_a, r.run_id, instance_credential(ctx.inst_a), %{
+        turn_id: turn.turn_id,
+        payload: %{"tool" => "edit"}
+      })
+
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^r.run_id, :binary_id)),
+      set: [expires_at: DateTime.shift(DateTime.utc_now(), minute: -1)]
+    )
+
+    assert {:error, :lease_expired} =
+             Runs.record_progress(r.run_id, %{observed_room_seq: 0, runtime_epoch: 0}, run_credential(r))
+
+    assert Repo.one!(
+             from(a in "approval_requests",
+               where: a.id == type(^approval2.approval_id, :binary_id),
+               select: a.status
+             )
+           ) == "expired"
+  end
+
+  test "P2-07 & P2-09: switch ignores untrusted browser source_end_offset & conflicts on changed body; live diff projection persists & broadcasts",
+       ctx do
+    r = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
+    claim(ctx.inst_a, ctx.wt_a, r)
+    _turn = start_turn(r)
+
+    # P2-07: Switch initiation ignores untrusted browser source_end_offset (uses authoritative run.observed_room_seq == 0)
+    # and conflicts if client_command_id is reused with changed semantic body (to_agent_profile).
+    {:ok, sw} =
+      Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
+        from_run_id: r.run_id,
+        to_agent_profile: "claude",
+        expected_driver_revision: 1,
+        source_end_offset: 999_999,
+        client_command_id: "sw-cmd-1"
+      })
+
+    assert Repo.one!(
+             from(h in "agent_switch_handoffs",
+               where: h.switch_id == type(^sw.switch_id, :binary_id),
+               select: h.source_end_offset
+             )
+           ) == 0
+
+    assert {:error, :idempotency_conflict} =
+             Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
+               from_run_id: r.run_id,
+               to_agent_profile: "pi",
+               expected_driver_revision: 1,
+               client_command_id: "sw-cmd-1"
+             })
+
+    # P2-09: Live Diff projection updates worktrees.read_only and broadcasts room:diff_updated to Channel subscribers!
+    {_s, raw_token} = session_token(ctx.alice)
+    {:ok, cred} = Accounts.authenticate_session(raw_token)
+    {:ok, grant} = Accounts.create_ws_grant(cred)
+
+    {:ok, user_sock} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
+
+    {:ok, _reply, _user_ch} =
+      Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+
+    head = String.duplicate("d", 40)
+
+    {:ok, diff_res} =
+      Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+        "branch" => "feat/live-diff",
+        "head" => head,
+        "dirty" => true,
+        "changed_paths" => 2,
+        "diff_stat" => " lib/app.ex | 4 ++--\n 1 file changed",
+        "patch_preview" => "@@ -1,2 +1,2 @@\n-old\n+new"
+      })
+
+    assert diff_res["diff"]["branch"] == "feat/live-diff"
+    assert diff_res["diff"]["diff_stat"] =~ "lib/app.ex"
+    assert_push "room:diff_updated", %{"task_id" => task_id, "diff" => %{"head" => ^head, "dirty" => true}}
+    assert task_id == ctx.task_a
+
+    {:ok, snap} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    assert :ok = SymmetryControl.Contracts.validate(:workroom_join, snap, SymmetryControl.Settings.contracts_dir())
+    assert snap["snapshot"]["diff"]["diff_stat"] =~ "lib/app.ex"
+    assert snap["snapshot"]["diff"]["patch_preview"] =~ "+new"
+  end
+
+  defp cleanup_database! do
+    Repo.query!("""
+    TRUNCATE TABLE
+      worktree_relay_transfers,
+      workroom_mutation_receipts,
+      user_inbox_items,
+      thread_subscriptions,
+      threads,
+      held_drafts,
+      approval_requests,
+      task_pinned_artifacts,
+      task_plan_items,
+      task_contract_revisions,
+      agent_switch_handoffs,
+      run_commands,
+      room_events,
+      worktree_claims,
+      leases,
+      runs,
+      execution_requests,
+      workrooms,
+      tasks,
+      worktrees,
+      instances,
+      projects,
+      user_sessions,
+      users
+    CASCADE
+    """)
+  end
+end

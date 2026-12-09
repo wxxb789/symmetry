@@ -328,6 +328,57 @@ defmodule SymmetryControl.Workrooms.Admission do
     end
   end
 
+  defp bind_writer_claim!(instance_id, worktree_id, existing_claim, run_id, claim_id, generation, seeded_session, now) do
+    owner_fence =
+      then(
+        %{
+          "claim_id" => claim_id,
+          "generation" => generation,
+          "runtime_epoch" => 0
+        },
+        fn fence ->
+          if is_binary(seeded_session) and seeded_session != "" do
+            Map.put(fence, "owner_session_id", seeded_session)
+          else
+            fence
+          end
+        end
+      )
+
+    case existing_claim do
+      nil ->
+        Repo.insert_all("worktree_claims", [
+          %{
+            instance_id: Ecto.UUID.dump!(instance_id),
+            worktree_id: Ecto.UUID.dump!(worktree_id),
+            owner_run_id: Ecto.UUID.dump!(run_id),
+            owner_fence: owner_fence,
+            fenced_until_stop_of_run_id: nil,
+            lock_version: 1,
+            inserted_at: now,
+            updated_at: now
+          }
+        ])
+
+      claim ->
+        Repo.update_all(
+          from(c in "worktree_claims",
+            where:
+              c.instance_id == type(^instance_id, :binary_id) and
+                c.worktree_id == type(^worktree_id, :binary_id) and
+                c.lock_version == ^claim.lock_version
+          ),
+          set: [
+            owner_run_id: Ecto.UUID.dump!(run_id),
+            owner_fence: owner_fence,
+            fenced_until_stop_of_run_id: nil,
+            lock_version: claim.lock_version + 1,
+            updated_at: now
+          ]
+        )
+    end
+  end
+
   defp next_generation!(request) do
     prior_runs =
       Repo.aggregate(

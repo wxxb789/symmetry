@@ -97,16 +97,7 @@ defmodule SymmetryControl.Workrooms.Switches do
     end
   end
 
-  defp do_initiate_locked(
-         task,
-         room,
-         credential,
-         to_profile,
-         from_run_id,
-         expected_revision,
-         client_cmd_id,
-         req_digest
-       ) do
+  defp do_initiate_locked(task, room, credential, to_profile, from_run_id, expected_revision, client_cmd_id, req_digest) do
     cond do
       task.driver_user_id != credential.user_id -> Repo.rollback(:driver_required)
       task.driver_revision != expected_revision -> Repo.rollback(:driver_revision_mismatch)

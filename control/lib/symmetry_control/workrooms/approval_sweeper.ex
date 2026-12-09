@@ -11,6 +11,8 @@ defmodule SymmetryControl.Workrooms.ApprovalSweeper do
 
   alias SymmetryControl.Workrooms.Approvals
 
+  require Logger
+
   @default_interval_ms 15_000
 
   def start_link(opts \\ []) do

@@ -311,6 +311,43 @@ defmodule SymmetryControl.Workrooms.Approvals do
     end
   end
 
+  @doc """
+  Sweeps ALL workrooms containing stale pending approval prompts whose owning run
+  lease has expired or whose turn/run is no longer active (P1-08).
+  Safe to call from a supervised background process with zero connected Channels.
+  """
+  @spec expire_all_stale() :: {:ok, [map()]}
+  def expire_all_stale do
+    now = Support.now()
+
+    room_ids =
+      from(a in "approval_requests",
+        join: r in "runs",
+        on: r.id == a.run_id,
+        left_join: l in "leases",
+        on: l.run_id == r.id,
+        where:
+          a.status == "pending" and
+            (r.state not in ^@active_states or is_nil(l.expires_at) or l.expires_at < ^now or
+               is_nil(r.active_turn_id) or r.active_turn_id != a.turn_id),
+        distinct: true,
+        order_by: [asc: a.workroom_id],
+        select: a.workroom_id
+      )
+      |> Repo.all()
+      |> Enum.map(&Support.uuid_string/1)
+
+    events =
+      Enum.flat_map(room_ids, fn room_id ->
+        case expire_stale_for_room(room_id) do
+          {:ok, room_events} -> room_events
+          {:error, _reason} -> []
+        end
+      end)
+
+    {:ok, events}
+  end
+
   @doc false
   @spec expire_for_run!(map(), String.t()) :: [map()]
   def expire_for_run!(room, run_id) do

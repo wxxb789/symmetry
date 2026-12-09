@@ -188,6 +188,182 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
   def consent(_transfer_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
 
+  @doc """
+  Reads an authorized relay transfer grant so source/target daemons can verify committed
+  driver consent (`state == "consented"`, `candidate_oid`, `file_manifest_sha256`, expiry)
+  BEFORE exporting or materializing a snapshot (P2-09).
+  """
+  @spec get_transfer(String.t(), Credential.t()) :: {:ok, map()} | {:error, term()}
+  def get_transfer(transfer_id, %Credential{kind: kind} = credential) when kind in [:instance_token, :user_session] do
+    case Support.cast_uuid(transfer_id) do
+      {:ok, uuid} ->
+        row =
+          Repo.one(
+            from(t in "worktree_relay_transfers",
+              where: t.id == type(^uuid, :binary_id),
+              select: %{
+                id: t.id,
+                task_id: t.task_id,
+                workroom_id: t.workroom_id,
+                source_instance_id: t.source_instance_id,
+                source_worktree_id: t.source_worktree_id,
+                target_instance_id: t.target_instance_id,
+                candidate_oid: t.candidate_oid,
+                file_manifest_sha256: t.file_manifest_sha256,
+                manifest: t.manifest,
+                excluded_paths: t.excluded_paths,
+                state: t.state,
+                consented_by_user_id: t.consented_by_user_id,
+                consented_at: t.consented_at,
+                expires_at: t.expires_at,
+                verified_target_worktree_id: t.verified_target_worktree_id,
+                completed_at: t.completed_at
+              }
+            )
+          )
+
+        cond do
+          is_nil(row) ->
+            {:error, :relay_not_found}
+
+          not authorize_transfer_reader?(row, credential) ->
+            {:error, :unauthorized}
+
+          true ->
+            now = Support.now()
+
+            effective_state =
+              if row.state in ["staged", "consented"] and DateTime.after?(now, row.expires_at) do
+                "expired"
+              else
+                row.state
+              end
+
+            {:ok,
+             %{
+               "transfer_id" => Support.uuid_string(row.id),
+               "task_id" => Support.uuid_string(row.task_id),
+               "workroom_id" => Support.uuid_string(row.workroom_id),
+               "source_instance_id" => Support.uuid_string(row.source_instance_id),
+               "source_worktree_id" => Support.uuid_string(row.source_worktree_id),
+               "target_instance_id" => Support.uuid_string(row.target_instance_id),
+               "candidate_oid" => row.candidate_oid,
+               "file_manifest_sha256" => row.file_manifest_sha256,
+               "manifest" => row.manifest,
+               "excluded_paths" => row.excluded_paths,
+               "state" => effective_state,
+               "consented" => effective_state == "consented",
+               "consented_by_user_id" => Support.uuid_string(row.consented_by_user_id),
+               "consented_at" => row.consented_at && DateTime.to_iso8601(row.consented_at),
+               "expires_at" => DateTime.to_iso8601(row.expires_at),
+               "verified_target_worktree_id" => Support.uuid_string(row.verified_target_worktree_id),
+               "completed_at" => row.completed_at && DateTime.to_iso8601(row.completed_at)
+             }}
+        end
+
+      :error ->
+        {:error, :relay_not_found}
+    end
+  end
+
+  def get_transfer(_transfer_id, _credential), do: {:error, :unauthorized_credential_class}
+
+  @doc """
+  Accepts a daemon-reported live worktree Diff projection (`branch`, `head`, `dirty`,
+  `changed_paths`, scrubbed `diff_stat`, scrubbed `patch_preview`), persists it into
+  `worktrees.read_only` for the bound task worktree, and broadcasts `room:diff_updated`
+  to connected Workroom Channel subscribers (P2-09).
+  """
+  @spec report_diff_projection(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def report_diff_projection(task_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs) do
+    head = Support.attr(attrs, :head, "")
+    branch = Support.attr(attrs, :branch, "")
+    dirty = Support.attr(attrs, :dirty, false)
+    changed_paths = Support.attr(attrs, :changed_paths, 0)
+    diff_stat = Support.attr(attrs, :diff_stat)
+    patch_preview = Support.attr(attrs, :patch_preview)
+
+    cond do
+      not is_binary(head) or not (head == "" or valid_oid?(head)) ->
+        {:error, :invalid_diff_projection}
+
+      not is_binary(branch) or byte_size(branch) > 256 ->
+        {:error, :invalid_diff_projection}
+
+      not is_boolean(dirty) ->
+        {:error, :invalid_diff_projection}
+
+      not is_integer(changed_paths) or changed_paths < 0 or changed_paths > 1_000_000 ->
+        {:error, :invalid_diff_projection}
+
+      not is_nil(diff_stat) and not is_binary(diff_stat) ->
+        {:error, :invalid_diff_projection}
+
+      not is_nil(patch_preview) and not is_binary(patch_preview) ->
+        {:error, :invalid_diff_projection}
+
+      true ->
+        result =
+          Repo.transaction(fn ->
+            {task, room} = Support.lock_task_and_room_by_task!(task_id)
+            Driver.authorize_task_member!(task, credential)
+
+            if task.host_instance_id != instance_id or is_nil(task.worktree_id) do
+              Repo.rollback(:host_instance_mismatch)
+            end
+
+            lock_worktrees_sorted!([{instance_id, task.worktree_id}])
+            now = Support.now()
+
+            read_only =
+              %{
+                "branch" => branch,
+                "head" => head,
+                "dirty" => dirty,
+                "changed_paths" => changed_paths
+              }
+              |> maybe_put_truncated("diff_stat", diff_stat, 8_192)
+              |> maybe_put_truncated("patch_preview", patch_preview, 8_192)
+
+            Repo.update_all(
+              from(w in "worktrees",
+                where:
+                  w.id == type(^Support.uuid!(task.worktree_id), :binary_id) and
+                    w.instance_id == type(^Support.uuid!(instance_id), :binary_id)
+              ),
+              set: [read_only: read_only, reported_at: now, updated_at: now]
+            )
+
+            projection = Map.put(read_only, "reported_at", DateTime.to_iso8601(now))
+
+            %{
+              "task_id" => task.id,
+              "workroom_id" => room.id,
+              "worktree_id" => task.worktree_id,
+              "diff" => projection
+            }
+          end)
+
+        with {:ok, payload} <- result do
+          SymmetryControlWeb.Endpoint.broadcast(
+            "workroom:" <> payload["workroom_id"],
+            "room:diff_updated",
+            payload
+          )
+
+          {:ok, payload}
+        end
+    end
+  end
+
+  def report_diff_projection(_task_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
+
+  defp maybe_put_truncated(map, key, value, limit) when is_binary(value) and value != "" do
+    Map.put(map, key, Support.truncate_utf8_bytes(value, limit))
+  end
+
+  defp maybe_put_truncated(map, _key, _value, _limit), do: map
+
   @spec complete_transfer(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def complete_transfer(
         transfer_id,
