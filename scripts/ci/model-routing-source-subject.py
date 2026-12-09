@@ -22,20 +22,35 @@ it imports and its suite, so one command re-derives a whole subject row.
 
 from __future__ import annotations
 
+import importlib.util
 import pathlib
 import sys
+from typing import Any
 
-from source_subject import (
-    file_digest,
-    working_tree_digest,
-    working_tree_entry,
-    working_tree_executable_paths,
-    working_tree_paths,
-)
+
+def _load_source_subject() -> Any:
+    """Load sibling ``source_subject.py`` beside this script without global sys.path mutation."""
+    sibling = pathlib.Path(__file__).resolve().with_name("source_subject.py")
+    spec = importlib.util.spec_from_file_location("_model_routing_source_subject_lib", sibling)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {sibling}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_SOURCE_SUBJECT = _load_source_subject()
+file_digest = _SOURCE_SUBJECT.file_digest
+working_tree_digest = _SOURCE_SUBJECT.working_tree_digest
+working_tree_entry = _SOURCE_SUBJECT.working_tree_entry
+working_tree_executable_paths = _SOURCE_SUBJECT.working_tree_executable_paths
+working_tree_paths = _SOURCE_SUBJECT.working_tree_paths
 
 DELIVERED_TOOL_PATHS = (
     "scripts/ci/model-routing-evaluation.py",
+    "scripts/ci/model_routing_dependencies.py",
     "scripts/ci/model_routing_gates.py",
+    "scripts/ci/model_routing_primitives.py",
     "scripts/ci/model_routing_receipts.py",
     "scripts/ci/model_routing_records.py",
     "scripts/ci/model_routing_subject.py",

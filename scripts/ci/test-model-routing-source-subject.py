@@ -132,7 +132,9 @@ class SourceSubjectTests(unittest.TestCase):
             tool.DELIVERED_TOOL_PATHS,
             (
                 "scripts/ci/model-routing-evaluation.py",
+                "scripts/ci/model_routing_dependencies.py",
                 "scripts/ci/model_routing_gates.py",
+                "scripts/ci/model_routing_primitives.py",
                 "scripts/ci/model_routing_receipts.py",
                 "scripts/ci/model_routing_records.py",
                 "scripts/ci/model_routing_subject.py",

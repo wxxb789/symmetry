@@ -117,14 +117,35 @@ from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+from model_routing_dependencies import (
+    _dependency_tree,
+    dependency_tree_digest,
+    require_resolved_dependency_tree,
+    verify_dependency_tree,
+)
 from model_routing_gates import (
     DEFAULT_TIMEOUT,
     SOURCE_CHANGED_SUFFIX,
-    _dependency_tree,
-    dependency_tree_digest,
     execute_gate,
-    require_resolved_dependency_tree,
-    verify_dependency_tree,
+)
+from model_routing_primitives import (
+    MAX_PROVISIONING_LOG_BYTES,
+    MAX_RECEIPT_BYTES,
+    MAX_RECORD_BYTES,
+    MAX_ROUTES_BYTES,
+    MAX_TASK_BYTES,
+    MAX_USAGE_BYTES,
+    PROVISIONING_LOG_PATH,
+    SCHEMA,
+    Refused,
+    canonical_json,
+    read_bytes,
+    require_commit,
+    scan_no_secret_keys,
+    sha256_hex,
+    strict_json,
+    write_bytes,
+    write_json,
 )
 from model_routing_receipts import (
     ENTRY_SCRIPT,
@@ -142,31 +163,14 @@ from model_routing_receipts import (
     save_run,
 )
 from model_routing_records import (
-    MAX_PROVISIONING_LOG_BYTES,
-    MAX_RECEIPT_BYTES,
-    MAX_RECORD_BYTES,
-    MAX_ROUTES_BYTES,
-    MAX_TASK_BYTES,
-    MAX_USAGE_BYTES,
-    PROVISIONING_LOG_PATH,
-    SCHEMA,
-    Refused,
-    canonical_json,
-    read_bytes,
     redact_host_paths,
-    require_commit,
     review_semantic_blockers,
     sanitize_source_digest,
-    scan_no_secret_keys,
-    sha256_hex,
-    strict_json,
     validate_measured_mapping,
     validate_provisioning,
     validate_review_structure,
     validate_routes,
     validate_task,
-    write_bytes,
-    write_json,
 )
 from model_routing_subject import (
     collect_changes,

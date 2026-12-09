@@ -25,8 +25,10 @@ SCRIPT = pathlib.Path(__file__).with_name("model-routing-evaluation.py")
 
 MATERIALIZED_TOOL_NAMES = (
     SCRIPT.name,
+    "model_routing_primitives.py",
     "model_routing_records.py",
     "model_routing_subject.py",
+    "model_routing_dependencies.py",
     "model_routing_gates.py",
     "model_routing_receipts.py",
     "assert-go-test-json.py",
@@ -679,11 +681,11 @@ class EvaluationTests(FixtureRepo, unittest.TestCase):
         # STD-B06: replacing the built-in `sum` with `+=` dropped its compensated
         # float path, so `[1e16, 1.0, 1.0]` stopped rounding the way `sum` does.
         runner = load_runner_module()
-        records = importlib.import_module("model_routing_records")
-        self.assertEqual(records.number_sum([1e16, 1.0, 1.0], "fixture"), sum([1e16, 1.0, 1.0]))
-        self.assertNotEqual(records.number_sum([1e16, 1.0, 1.0], "fixture"), 1e16)
+        primitives = importlib.import_module("model_routing_primitives")
+        self.assertEqual(primitives.number_sum([1e16, 1.0, 1.0], "fixture"), sum([1e16, 1.0, 1.0]))
+        self.assertNotEqual(primitives.number_sum([1e16, 1.0, 1.0], "fixture"), 1e16)
         with self.assertRaisesRegex(runner.Refused, "finite number range"):
-            records.number_sum([10**400, 0.5], "fixture")
+            primitives.number_sum([10**400, 0.5], "fixture")
 
     def test_canonical_json_distinguishes_non_finite_from_unserializable(self) -> None:
         # Opus P3: `allow_nan=False` and the integer conversion-digit limit share a
@@ -1115,8 +1117,10 @@ class EvaluationTests(FixtureRepo, unittest.TestCase):
             set(sources),
             {
                 "model-routing-evaluation.py",
+                "model_routing_primitives.py",
                 "model_routing_records.py",
                 "model_routing_subject.py",
+                "model_routing_dependencies.py",
                 "model_routing_gates.py",
                 "model_routing_receipts.py",
                 "assert-go-test-json.py",
