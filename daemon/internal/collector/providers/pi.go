@@ -156,14 +156,13 @@ func decodePiFamily(
 				ParentEntryID:  parentID,
 				Role:           collector.RoleCompaction,
 				Content:        content,
-				IsImportedSeed: false,
 				OccurredAt:     occurredAt,
 			})
 		case "message":
 			if message == nil {
 				continue
 			}
-			drafts = appendPiMessage(drafts, ref.Path, cursor.FileID, record.Offset, message, entryID, parentID, model, tools, occurredAt)
+			drafts = appendPiMessage(drafts, ref.Path, cursor.FileID, record, message, entryID, parentID, model, tools, occurredAt)
 		}
 	}
 	return parseOutput{
@@ -174,6 +173,7 @@ func decodePiFamily(
 			ModelOffset:    modelOffset,
 			HasModelOffset: hasModelOffset,
 		},
+		Unsupported: tools.lostCount(),
 	}
 }
 
@@ -181,7 +181,7 @@ func appendPiMessage(
 	drafts []collector.TurnDraft,
 	sourcePath string,
 	expectedFileID string,
-	recordOffset int64,
+	record collector.Record,
 	message jsonObject,
 	entryID, parentID, fallbackModel string,
 	tools *toolLedger,
@@ -236,29 +236,27 @@ func appendPiMessage(
 				if structured == nil {
 					structured = normalizeArguments(fieldRaw(block, "input"))
 				}
-				extracted := extractToolTargets(name, structured)
 				class := piToolClass(name, block, structured)
 				allowMissing := class == collector.ToolClassFile && nameIn(name, piWriteTools)
-				tools.record(callID, recordOffset, toolCallInfo{
-					Name:         name,
-					Class:        class,
-					Paths:        extracted.Paths,
-					Overflow:     extracted.Overflow,
-					AllowMissing: allowMissing,
+				extracted := extractToolTargets(name, structured, allowMissing)
+				tools.record(callID, record, toolCallInfo{
+					Name:     name,
+					Class:    class,
+					Targets:  extracted.Targets,
+					Overflow: extracted.Overflow,
 				})
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:      callID,
-					ParentEntryID:      entryID,
-					Role:               collector.RoleToolCall,
-					Model:              model,
-					ToolName:           name,
-					ToolClass:          class,
-					StructuredPayload:  structured,
-					FilesTouched:       extracted.Paths,
-					ToolTargets:        extracted.Paths,
-					TargetOverflow:     extracted.Overflow,
-					AllowMissingTarget: allowMissing,
-					OccurredAt:         occurredAt,
+					NativeEntryID:     callID,
+					ParentEntryID:     entryID,
+					Role:              collector.RoleToolCall,
+					Model:             model,
+					ToolName:          name,
+					ToolClass:         class,
+					StructuredPayload: structured,
+					FilesTouched:      targetPaths(extracted.Targets),
+					ToolTargets:       extracted.Targets,
+					TargetOverflow:    extracted.Overflow,
+					OccurredAt:        occurredAt,
 				})
 			}
 		}
@@ -291,18 +289,17 @@ func appendPiMessage(
 			payload = structuredOut
 		}
 		drafts = append(drafts, collector.TurnDraft{
-			NativeEntryID:      codexResultEntryID(entryID, callID),
-			ParentEntryID:      callID,
-			Role:               collector.RoleToolResult,
-			ToolName:           info.Name,
-			ToolClass:          class,
-			Content:            content,
-			StructuredPayload:  payload,
-			FilesTouched:       info.Paths,
-			ToolTargets:        info.Paths,
-			TargetOverflow:     info.Overflow,
-			AllowMissingTarget: info.AllowMissing,
-			OccurredAt:         occurredAt,
+			NativeEntryID:     codexResultEntryID(entryID, callID),
+			ParentEntryID:     callID,
+			Role:              collector.RoleToolResult,
+			ToolName:          info.Name,
+			ToolClass:         class,
+			Content:           content,
+			StructuredPayload: payload,
+			FilesTouched:      targetPaths(info.Targets),
+			ToolTargets:       info.Targets,
+			TargetOverflow:    info.Overflow,
+			OccurredAt:        occurredAt,
 		})
 	}
 	return drafts
@@ -350,14 +347,14 @@ func reconstructPiCall(line []byte, callID string) (toolCallInfo, bool) {
 		if structured == nil {
 			structured = normalizeArguments(fieldRaw(block, "input"))
 		}
-		extracted := extractToolTargets(name, structured)
 		class := piToolClass(name, block, structured)
+		allowMissing := class == collector.ToolClassFile && nameIn(name, piWriteTools)
+		extracted := extractToolTargets(name, structured, allowMissing)
 		return toolCallInfo{
-			Name:         name,
-			Class:        class,
-			Paths:        extracted.Paths,
-			Overflow:     extracted.Overflow,
-			AllowMissing: class == collector.ToolClassFile && nameIn(name, piWriteTools),
+			Name:     name,
+			Class:    class,
+			Targets:  extracted.Targets,
+			Overflow: extracted.Overflow,
 		}, true
 	}
 	return toolCallInfo{}, false

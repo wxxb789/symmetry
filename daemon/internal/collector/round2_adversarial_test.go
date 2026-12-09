@@ -217,12 +217,11 @@ func TestPathProofMissingLeafCWDSymlinkAndSensitiveRoots(t *testing.T) {
 	outsideMissing := filepath.Join(outside, "deleted-secret.txt")
 	for _, allowMissing := range []bool{false, true} {
 		turns := buildTestTurns(t, ref, TurnDraft{
-			Role:               RoleToolResult,
-			ToolName:           "write",
-			ToolClass:          ToolClassFile,
-			Content:            "leaked",
-			ToolTargets:        []string{outsideMissing},
-			AllowMissingTarget: allowMissing,
+			Role:        RoleToolResult,
+			ToolName:    "write",
+			ToolClass:   ToolClassFile,
+			Content:     "leaked",
+			ToolTargets: []ToolTarget{{Path: outsideMissing, AllowMissing: allowMissing}},
 		})
 		if turns[0].ContentText != OmittedAdHocScope {
 			t.Fatalf("missing outside file accepted (allowMissing=%v): %#v", allowMissing, turns[0])
@@ -232,23 +231,21 @@ func TestPathProofMissingLeafCWDSymlinkAndSensitiveRoots(t *testing.T) {
 	// Missing leaf inside root: allowed for write/edit, rejected for read.
 	insideMissing := filepath.Join(root, "newfile.go")
 	readTurns := buildTestTurns(t, ref, TurnDraft{
-		Role:               RoleToolResult,
-		ToolName:           "read",
-		ToolClass:          ToolClassFile,
-		Content:            "deleted read",
-		ToolTargets:        []string{insideMissing},
-		AllowMissingTarget: false,
+		Role:        RoleToolResult,
+		ToolName:    "read",
+		ToolClass:   ToolClassFile,
+		Content:     "deleted read",
+		ToolTargets: []ToolTarget{{Path: insideMissing, AllowMissing: false}},
 	})
 	if readTurns[0].ContentText != OmittedAdHocScope {
 		t.Fatalf("missing read target inside root accepted: %#v", readTurns[0])
 	}
 	writeTurns := buildTestTurns(t, ref, TurnDraft{
-		Role:               RoleToolResult,
-		ToolName:           "write",
-		ToolClass:          ToolClassFile,
-		Content:            "written",
-		ToolTargets:        []string{insideMissing},
-		AllowMissingTarget: true,
+		Role:        RoleToolResult,
+		ToolName:    "write",
+		ToolClass:   ToolClassFile,
+		Content:     "written",
+		ToolTargets: []ToolTarget{{Path: insideMissing, AllowMissing: true}},
 	})
 	if writeTurns[0].ContentText != "written" || len(writeTurns[0].FilesTouched) != 1 || writeTurns[0].FilesTouched[0] != "newfile.go" {
 		t.Fatalf("valid write creation inside root rejected: %#v", writeTurns[0])
@@ -265,7 +262,7 @@ func TestPathProofMissingLeafCWDSymlinkAndSensitiveRoots(t *testing.T) {
 			ToolName:    "list",
 			ToolClass:   ToolClassFile,
 			Content:     "listing",
-			ToolTargets: []string{dir},
+			ToolTargets: []ToolTarget{{Path: dir}},
 		})
 		if turns[0].ContentText != OmittedAdHocScope {
 			t.Fatalf("sensitive directory root %s was not blocked: %#v", dirName, turns[0])
@@ -291,7 +288,7 @@ func TestPathProofMissingLeafCWDSymlinkAndSensitiveRoots(t *testing.T) {
 		ToolName:    "read",
 		ToolClass:   ToolClassFile,
 		Content:     "escaped",
-		ToolTargets: []string{"escape.txt"},
+		ToolTargets: []ToolTarget{{Path: "escape.txt"}},
 	})
 	if turns[0].ContentText != OmittedAdHocScope {
 		t.Fatalf("symlink+.. in base CWD escaped root: %#v", turns[0])
@@ -311,7 +308,7 @@ func TestAdHocScopeFailsClosedOnTargetOverflow(t *testing.T) {
 		ToolName:       "read",
 		ToolClass:      ToolClassFile,
 		Content:        "secret from target 33",
-		ToolTargets:    []string{inside},
+		ToolTargets:    []ToolTarget{{Path: inside}},
 		TargetOverflow: true,
 	})
 	if turns[0].ContentText != OmittedAdHocScope {
@@ -534,7 +531,7 @@ func TestSingletonBoundWithFullEnvelopeAndOutOfRangeTimestamps(t *testing.T) {
 		Title:           strings.Repeat("T", 20000),
 		StartedAt:       time.Date(-5, 1, 1, 0, 0, 0, 0, time.UTC),
 	}, maxRef, ScrubberFunc{})
-	batches, err := EncodeIngestBatch(batchSourceOf(maxRef, session, 1), 1, turns)
+	batches, err := EncodeIngestBatch(batchSourceOf(maxRef, session, 1, ScrubberFunc{}), 1, turns)
 	if err != nil {
 		t.Fatalf("worst-case full envelope + turn failed to encode: %v", err)
 	}
@@ -573,7 +570,7 @@ func TestScanSnapshotCrossPageWinnerAndLargeLedgerNoReplay(t *testing.T) {
 			}
 		}
 		cur = SourceCursor{
-			SourceID: "snap", SnapshotGeneration: res.SnapshotGeneration, PageOffset: res.PageOffset,
+			SourceID: "snap",
 			IncarnationState: IncarnationState{
 				FileID: res.FileID, IncarnationSeq: res.IncarnationSeq,
 				CommittedOffset: res.NextOffset, PrefixSHA256: res.PrefixSHA256, TailSHA256: res.TailSHA256,
@@ -607,7 +604,7 @@ func TestScanSnapshotCrossPageWinnerAndLargeLedgerNoReplay(t *testing.T) {
 		}
 		totalEmitted += len(res.Records)
 		cur = SourceCursor{
-			SourceID: "large", SnapshotGeneration: res.SnapshotGeneration, PageOffset: res.PageOffset,
+			SourceID:         "large",
 			IncarnationState: IncarnationState{FileID: res.FileID, IncarnationSeq: res.IncarnationSeq, CommittedOffset: res.NextOffset},
 			RowDigests:       res.RowDigests,
 		}
@@ -644,7 +641,7 @@ func TestSwitchReceiptVerificationAndBatchBoundary(t *testing.T) {
 	sha := strings.Repeat("b", 64)
 	marker := &SwitchMarker{SwitchID: "sw-42", SeededTargetSessionID: "target-1", SHA256: sha}
 	// Forged / unknown switch_id must grant nothing.
-	if lin, ok, err := VerifySwitchMarker(marker, "target-1", MemorySwitchReceiptStore{}); err != nil || ok || lin != nil {
+	if lin, ok, err := VerifySwitchMarker(context.Background(), marker, "target-1", MemorySwitchReceiptStore{}); err != nil || ok || lin != nil {
 		t.Fatalf("untrusted switch marker accepted: %#v %v %v", lin, ok, err)
 	}
 	// Digest mismatch must fail.
@@ -658,7 +655,7 @@ func TestSwitchReceiptVerificationAndBatchBoundary(t *testing.T) {
 			TargetUpToTurnSeq:     1,
 		},
 	}}
-	if lin, ok, err := VerifySwitchMarker(marker, "target-1", store); err != nil || ok || lin != nil {
+	if lin, ok, err := VerifySwitchMarker(context.Background(), marker, "target-1", store); err != nil || ok || lin != nil {
 		t.Fatalf("mismatched sha accepted: %#v %v %v", lin, ok, err)
 	}
 	// Exact receipt matches and transmits validated lineage boundary in batch JSON.

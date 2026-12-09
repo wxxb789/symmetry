@@ -48,6 +48,7 @@ func BuildTurns(
 	}
 
 	seedDigests := seedDigestSet(ref.Seed)
+	safeSessionID := normalizeNativeID(scrubber, ref.NativeSessionID)
 	seq := startSeq
 	turns := make([]CollectedTurn, 0, len(delta.Turns))
 	for _, draft := range delta.Turns {
@@ -61,8 +62,12 @@ func BuildTurns(
 		seq++
 		occurredAt := normalizeTimestamp(draft.OccurredAt, fallbackTime)
 		scrubbedFiles := scrubPaths(scrubber, files)
+		fullDigest := scrubbedFullSHA
+		if fullDigest == "" {
+			fullDigest = sha
+		}
 		turns = append(turns, CollectedTurn{
-			SessionID:         ref.NativeSessionID,
+			SessionID:         safeSessionID,
 			IncarnationSeq:    incarnation,
 			TurnSeq:           seq,
 			NativeEntryID:     scrubMetadata(scrubber, draft.NativeEntryID, MaxEntryIDBytes),
@@ -75,7 +80,7 @@ func BuildTurns(
 			ContentText:       content,
 			ContentSHA256:     sha,
 			StructuredPayload: payload,
-			IsImportedSeed:    importedSeed(ref, draft, incarnation, seq, sha, scrubbedFullSHA, seedDigests),
+			IsImportedSeed:    importedSeed(ref, draft, incarnation, seq, fullDigest, seedDigests),
 			OccurredAt:        occurredAt,
 			ContentTruncated:  truncated,
 			OmittedBytes:      omittedBytes,
@@ -103,8 +108,12 @@ func validateSourceIdentityCaps(ref SourceRef) error {
 	}
 	if ref.Seed != nil && (len(ref.Seed.SwitchID) > MaxSwitchIDBytes ||
 		len(ref.Seed.SourceSessionID) > MaxNativeSessionIDBytes ||
-		len(ref.Seed.TargetSessionID) > MaxNativeSessionIDBytes) {
+		len(ref.Seed.TargetSessionID) > MaxNativeSessionIDBytes ||
+		len(ref.Seed.EntryDigests) > MaxSeedEntryDigests) {
 		return ErrSourceIdentityTooLarge
+	}
+	if ref.Seed != nil && ref.Seed.ReceiptSHA256 != "" && !isHexSHA256(ref.Seed.ReceiptSHA256) {
+		return ErrInvalidReceipt
 	}
 	return nil
 }
@@ -124,34 +133,23 @@ func importedSeed(
 	ref SourceRef,
 	draft TurnDraft,
 	incarnation, seq int,
-	contentSHA, scrubbedFullSHA string,
+	fullScrubbedSHA string,
 	digests map[string]struct{},
 ) bool {
-	if draft.IsImportedSeed {
-		return true
-	}
 	seed := ref.Seed
-	if seed == nil || seed.TargetSessionID != ref.NativeSessionID || incarnation != 1 {
+	if seed == nil || seed.TargetSessionID != ref.NativeSessionID {
 		return false
 	}
-	if len(digests) > 0 {
-		if _, ok := digests[contentSHA]; ok {
+	targetInc := seed.TargetIncarnationSeq
+	if targetInc == 0 {
+		targetInc = 1
+	}
+	if incarnation != targetInc || incarnation != 1 {
+		return false
+	}
+	if len(digests) > 0 && draft.NativeEntryID != "" && fullScrubbedSHA != "" {
+		if _, ok := digests[SeedEntryDigest(draft.Role, draft.NativeEntryID, fullScrubbedSHA)]; ok {
 			return true
-		}
-		if scrubbedFullSHA != "" {
-			if _, ok := digests[scrubbedFullSHA]; ok {
-				return true
-			}
-		}
-		if draft.NativeEntryID != "" {
-			if _, ok := digests[SeedEntryDigest(draft.Role, draft.NativeEntryID, contentSHA)]; ok {
-				return true
-			}
-			if scrubbedFullSHA != "" && scrubbedFullSHA != contentSHA {
-				if _, ok := digests[SeedEntryDigest(draft.Role, draft.NativeEntryID, scrubbedFullSHA)]; ok {
-					return true
-				}
-			}
 		}
 	}
 	return seed.UpToTurnSeq > 0 && seq <= seed.UpToTurnSeq

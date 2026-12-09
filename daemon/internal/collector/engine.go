@@ -139,11 +139,19 @@ func (e *Engine) Sync(ctx context.Context) error {
 
 // drainPendingOutbox replays persisted stages independently of transcript
 // discovery so a deleted or renamed source never strands staged batches.
-// Explicit policy for revoked binding: if the staged ref has a recorded CWD
-// and authority explicitly revokes it (ok == false, err == nil), discard the
-// unsettled stage rather than uploading unauthorized data; if the source CWD
-// was deleted (non-existent) or ref carries no CWD, the already-authorized
-// scrubbed batches still drain cleanly.
+// Before replaying any stage, it checks durable authority authorization:
+//   - When the staged CWD still exists, re-run Authorize and verify the
+//     current binding matches the staged binding.
+//   - When the staged CWD has disappeared or cannot be resolved, still check
+//     durable enrollment via OutboxAuthority (if implemented) so removing a
+//     repository/managed enrollment revokes the stage even if CWD is gone; if
+//     the authority does not implement OutboxAuthority and CWD is non-empty
+//     but unresolvable, fail closed by re-running Authorize instead of
+//     skipping the check.
+//   - When a stage is revoked AFTER one or more batches were already
+//     acknowledged, reconcile the cursor with the acknowledged turn coordinates
+//     atomically while discarding the unacknowledged remainder so the accepted
+//     prefix is never forgotten or rebuilt under another binding.
 func (e *Engine) drainPendingOutbox(ctx context.Context) error {
 	stages, err := e.cursors.ListOutbox(ctx)
 	if err != nil {
@@ -154,23 +162,20 @@ func (e *Engine) drainPendingOutbox(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if stage.Ref.CWD != "" {
-			if _, exists := resolveExistingDir(stage.Ref.CWD); exists {
-				auth, ok, authErr := e.authority.Authorize(ctx, stage.Ref)
-				if authErr != nil {
-					if ctx.Err() != nil {
-						return ctx.Err()
-					}
-					errs = append(errs, fmt.Errorf("reauthorize outbox %s: %w", stage.SourceID, authErr))
-					continue
-				}
-				if !ok || !bindingMatches(stage.Ref.Binding, auth.binding()) {
-					if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID); derr != nil {
-						errs = append(errs, fmt.Errorf("discard revoked outbox %s: %w", stage.SourceID, derr))
-					}
-					continue
-				}
+		allowed, authErr := e.reauthorizeStage(ctx, stage)
+		if authErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
+			errs = append(errs, fmt.Errorf("reauthorize outbox %s: %w", stage.SourceID, authErr))
+			continue
+		}
+		if !allowed {
+			reconcile := reconciledAckedCursor(stage)
+			if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, reconcile); derr != nil {
+				errs = append(errs, fmt.Errorf("discard revoked outbox %s: %w", stage.SourceID, derr))
+			}
+			continue
 		}
 		if err := e.drainOutbox(ctx, stage); err != nil {
 			if ctx.Err() != nil {
@@ -180,6 +185,73 @@ func (e *Engine) drainPendingOutbox(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (e *Engine) reauthorizeStage(ctx context.Context, stage OutboxStage) (bool, error) {
+	if stage.Auth.Binding.Origin == "" && stage.Auth.CWD == "" {
+		return true, nil
+	}
+	if stage.Auth.CWD != "" {
+		if _, exists := resolveExistingDir(stage.Auth.CWD); exists {
+			auth, ok, err := e.authority.Authorize(ctx, SourceRef{
+				Kind:            stage.Auth.Kind,
+				SourceID:        stage.SourceID,
+				NativeSessionID: stage.Auth.NativeSessionID,
+				OwnerSessionID:  stage.Auth.OwnerSessionID,
+				CWD:             stage.Auth.CWD,
+				Binding:         stage.Auth.Binding,
+			})
+			if err != nil {
+				return false, err
+			}
+			return ok && bindingMatches(stage.Auth.Binding, auth.binding()), nil
+		}
+		// Recorded CWD is missing/unresolvable: check durable enrollment directly
+		// rather than skipping revocation checks.
+		if durable, ok := e.authority.(OutboxAuthority); ok {
+			return durable.AuthorizeOutbox(ctx, stage.Auth)
+		}
+		auth, ok, err := e.authority.Authorize(ctx, SourceRef{
+			Kind:            stage.Auth.Kind,
+			SourceID:        stage.SourceID,
+			NativeSessionID: stage.Auth.NativeSessionID,
+			OwnerSessionID:  stage.Auth.OwnerSessionID,
+			CWD:             stage.Auth.CWD,
+			Binding:         stage.Auth.Binding,
+		})
+		if err != nil {
+			return false, err
+		}
+		return ok && bindingMatches(stage.Auth.Binding, auth.binding()), nil
+	}
+	if durable, ok := e.authority.(OutboxAuthority); ok {
+		return durable.AuthorizeOutbox(ctx, stage.Auth)
+	}
+	return true, nil
+}
+
+// reconciledAckedCursor constructs the minimal cursor advancement reflecting
+// batches already acknowledged by Control before a stage was revoked, so a
+// later pass under a different binding never reuses already-accepted
+// (incarnation_seq, turn_seq) coordinates or re-emits the accepted prefix.
+func reconciledAckedCursor(stage OutboxStage) *SourceCursor {
+	if stage.Acked <= 0 || stage.Acked > len(stage.Batches) {
+		return nil
+	}
+	lastAcked := stage.Batches[stage.Acked-1]
+	reconciled := cloneCursor(stage.BaseCursor)
+	reconciled.SourceID = stage.SourceID
+	if lastAcked.IncarnationSeq > reconciled.IncarnationSeq {
+		reconciled.IncarnationSeq = lastAcked.IncarnationSeq
+		reconciled.LastTurnSeq = lastAcked.LastTurnSeq
+	} else if lastAcked.IncarnationSeq == reconciled.IncarnationSeq && lastAcked.LastTurnSeq > reconciled.LastTurnSeq {
+		reconciled.LastTurnSeq = lastAcked.LastTurnSeq
+	}
+	if stage.Cursor.Session != nil {
+		copied := *stage.Cursor.Session
+		reconciled.Session = &copied
+	}
+	return &reconciled
 }
 
 func bindingMatches(staged, current Binding) bool {
@@ -192,6 +264,26 @@ func bindingMatches(staged, current Binding) bool {
 }
 
 func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRef) error {
+	// Check for an already-pending outbox stage before accepting new source work.
+	// Note: drainPendingOutbox ran at Sync start; if a stage still exists here
+	// (e.g. concurrent admission), replay it with the same reauthorization guard.
+	if stage, ok, err := e.cursors.LoadOutbox(ctx, ref.SourceID); err != nil {
+		return fmt.Errorf("load outbox: %w", err)
+	} else if ok {
+		allowed, authErr := e.reauthorizeStage(ctx, stage)
+		if authErr != nil {
+			return fmt.Errorf("reauthorize outbox: %w", authErr)
+		}
+		if !allowed {
+			reconcile := reconciledAckedCursor(stage)
+			if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, reconcile); derr != nil {
+				return fmt.Errorf("discard revoked outbox: %w", derr)
+			}
+		} else if err := e.drainOutbox(ctx, stage); err != nil {
+			return err
+		}
+	}
+
 	authorization, ok, err := e.authority.Authorize(ctx, ref)
 	if err != nil {
 		return fmt.Errorf("authorize: %w", err)
@@ -202,8 +294,12 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 	ref.Binding = authorization.binding()
 	ref.WorktreeToplevel = authorization.WorktreeRoot
 
-	if ref.Seed == nil && ref.SwitchMarker != nil {
-		lineage, verified, verr := VerifySwitchMarker(ref.SwitchMarker, ref.NativeSessionID, e.switchReceipts)
+	// Never trust an unverified provider-supplied SeedLineage; derive seed
+	// lineage exclusively by authenticating SwitchMarker against the trusted
+	// SwitchReceiptStore.
+	ref.Seed = nil
+	if ref.SwitchMarker != nil {
+		lineage, verified, verr := VerifySwitchMarker(ctx, ref.SwitchMarker, ref.NativeSessionID, e.switchReceipts)
 		if verr != nil {
 			return fmt.Errorf("verify switch marker: %w", verr)
 		}
@@ -212,9 +308,6 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		}
 	}
 
-	if err := e.replayOutbox(ctx, ref.SourceID); err != nil {
-		return err
-	}
 	for range maxDrainPasses {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -242,18 +335,16 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		}
 		session := mergeSession(cursor.Session, delta.Session, ref, e.scrubber)
 		next := SourceCursor{
-			SourceID:           ref.SourceID,
-			IncarnationState:   state,
-			SnapshotGeneration: delta.SnapshotGeneration,
-			PageOffset:         delta.PageOffset,
-			RowDigests:         delta.RowDigests,
-			Session:            session,
+			SourceID:         ref.SourceID,
+			IncarnationState: state,
+			RowDigests:       delta.RowDigests,
+			Session:          session,
 		}
 		if next.RowDigests == nil {
 			next.RowDigests = cursor.RowDigests
 		}
 		if len(turns) > 0 {
-			batches, err := EncodeIngestBatch(batchSourceOf(ref, session, state.IncarnationSeq), state.IncarnationSeq, turns)
+			batches, err := EncodeIngestBatch(batchSourceOf(ref, session, state.IncarnationSeq, e.scrubber), state.IncarnationSeq, turns)
 			if err != nil {
 				return fmt.Errorf("encode: %w", err)
 			}
@@ -287,29 +378,24 @@ func (e *Engine) stageAndUpload(
 	next SourceCursor,
 	batches []EncodedBatch,
 ) error {
+	authRef := OutboxAuthRef{
+		Kind:            ref.Kind,
+		NativeSessionID: normalizeNativeID(e.scrubber, ref.NativeSessionID),
+		OwnerSessionID:  normalizeNativeID(e.scrubber, ref.OwnerSessionID),
+		CWD:             ref.CWD,
+		Binding:         ref.Binding,
+	}
 	stage := OutboxStage{
-		SourceID: next.SourceID,
-		StageID:  computeStageID(next.SourceID, previous.Revision, batches),
-		Revision: previous.Revision,
-		Ref:      ref,
-		Cursor:   next,
-		Batches:  batches,
+		SourceID:   next.SourceID,
+		StageID:    computeStageID(next.SourceID, previous.Revision, batches),
+		Revision:   previous.Revision,
+		Auth:       authRef,
+		BaseCursor: previous,
+		Cursor:     next,
+		Batches:    batches,
 	}
 	if err := e.cursors.StageOutbox(ctx, stage, previous.Revision); err != nil {
 		return fmt.Errorf("stage outbox: %w", err)
-	}
-	return e.drainOutbox(ctx, stage)
-}
-
-// replayOutbox resends a previously staged batch set before the source is read
-// again, so an ACK loss replays the original bytes under the original ids.
-func (e *Engine) replayOutbox(ctx context.Context, sourceID string) error {
-	stage, ok, err := e.cursors.LoadOutbox(ctx, sourceID)
-	if err != nil {
-		return fmt.Errorf("load outbox: %w", err)
-	}
-	if !ok {
-		return nil
 	}
 	return e.drainOutbox(ctx, stage)
 }
@@ -335,11 +421,13 @@ func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {
 	return nil
 }
 
-func batchSourceOf(ref SourceRef, session *CollectedSession, incarnationSeq int) BatchSource {
+func batchSourceOf(ref SourceRef, session *CollectedSession, incarnationSeq int, scrubber Scrubber) BatchSource {
+	safeNative := normalizeNativeID(scrubber, ref.NativeSessionID)
+	safeOwner := normalizeNativeID(scrubber, ref.OwnerSessionID)
 	source := BatchSource{
 		HarnessKind:     ref.Kind,
-		NativeSessionID: ref.NativeSessionID,
-		OwnerSessionID:  ref.OwnerSessionID,
+		NativeSessionID: safeNative,
+		OwnerSessionID:  safeOwner,
 		Origin:          ref.Binding.Origin,
 		RepositorySlug:  ref.Binding.RepositorySlug,
 		RunID:           ref.Binding.RunID,
@@ -350,19 +438,27 @@ func batchSourceOf(ref SourceRef, session *CollectedSession, incarnationSeq int)
 		source.GitBranch = session.GitBranch
 		source.Title = session.Title
 		if session.OwnerSessionID != "" {
-			source.OwnerSessionID = session.OwnerSessionID
+			source.OwnerSessionID = normalizeNativeID(scrubber, session.OwnerSessionID)
 		}
 		if !session.StartedAt.IsZero() {
 			source.StartedAt = normalizeTimestamp(session.StartedAt, source.StartedAt)
 		}
 	}
 	if ref.Seed != nil && ref.Seed.TargetSessionID == ref.NativeSessionID {
+		targetInc := ref.Seed.TargetIncarnationSeq
+		if targetInc == 0 {
+			targetInc = 1
+		}
 		source.SeedSwitchID = ref.Seed.SwitchID
 		source.SeedReceiptSHA256 = ref.Seed.ReceiptSHA256
-		source.SeedSourceSessionID = ref.Seed.SourceSessionID
+		source.SeedSourceSessionID = normalizeNativeID(scrubber, ref.Seed.SourceSessionID)
 		source.SeedIncarnationSeq = ref.Seed.SourceIncarnationSeq
-		if incarnationSeq == 1 {
+		source.SeedTargetIncarnation = targetInc
+		if incarnationSeq == targetInc && incarnationSeq == 1 {
 			source.SeedUpToTurnSeq = ref.Seed.UpToTurnSeq
+			if len(ref.Seed.EntryDigests) > 0 {
+				source.SeedEntryDigests = append([]string(nil), ref.Seed.EntryDigests...)
+			}
 		}
 	}
 	return source
@@ -376,8 +472,6 @@ func cursorEquals(a, b SourceCursor) bool {
 		a.PrefixSHA256 == b.PrefixSHA256 &&
 		a.TailSHA256 == b.TailSHA256 &&
 		a.LastTurnSeq == b.LastTurnSeq &&
-		a.SnapshotGeneration == b.SnapshotGeneration &&
-		a.PageOffset == b.PageOffset &&
 		string(a.Continuation) == string(b.Continuation) &&
 		sessionEquals(a.Session, b.Session) &&
 		maps.EqualFunc(a.RowDigests, b.RowDigests, func(left, right RowDigest) bool { return left == right })
@@ -429,8 +523,8 @@ func mergeSession(previous, delta *CollectedSession, ref SourceRef, scrubber Scr
 	merged := CollectedSession{
 		HarnessKind:     ref.Kind,
 		HarnessVersion:  scrubMetadata(scrubber, sanitizeUTF8(ref.HarnessVersion), MaxHarnessVersionBytes),
-		NativeSessionID: ref.NativeSessionID,
-		OwnerSessionID:  ref.OwnerSessionID,
+		NativeSessionID: normalizeNativeID(scrubber, ref.NativeSessionID),
+		OwnerSessionID:  normalizeNativeID(scrubber, ref.OwnerSessionID),
 		GitBranch:       scrubMetadata(scrubber, sanitizeUTF8(ref.GitBranch), MaxGitBranchBytes),
 	}
 	hasBaselineStart := false
@@ -448,10 +542,10 @@ func mergeSession(previous, delta *CollectedSession, ref SourceRef, scrubber Scr
 			merged.HarnessVersion = scrubMetadata(scrubber, sanitizeUTF8(delta.HarnessVersion), MaxHarnessVersionBytes)
 		}
 		if delta.NativeSessionID != "" {
-			merged.NativeSessionID = delta.NativeSessionID
+			merged.NativeSessionID = normalizeNativeID(scrubber, delta.NativeSessionID)
 		}
 		if delta.OwnerSessionID != "" {
-			merged.OwnerSessionID = delta.OwnerSessionID
+			merged.OwnerSessionID = normalizeNativeID(scrubber, delta.OwnerSessionID)
 		}
 		if delta.GitBranch != "" {
 			merged.GitBranch = scrubMetadata(scrubber, sanitizeUTF8(delta.GitBranch), MaxGitBranchBytes)

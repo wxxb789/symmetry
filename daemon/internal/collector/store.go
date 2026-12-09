@@ -10,19 +10,34 @@ import (
 	"sync"
 )
 
+// OutboxAuthRef is the minimal, scrub-safe replay-authorization descriptor
+// stored inside a durable OutboxStage. It intentionally excludes raw
+// discovered metadata (git branch, harness version, title, switch markers,
+// unvalidated log IDs) so unscrubbed text can never enter the durable outbox.
+type OutboxAuthRef struct {
+	Kind            string  `json:"kind,omitempty"`
+	NativeSessionID string  `json:"native_session_id,omitempty"`
+	OwnerSessionID  string  `json:"owner_session_id,omitempty"`
+	CWD             string  `json:"cwd,omitempty"`
+	Binding         Binding `json:"binding"`
+}
+
 // OutboxStage is the durable pre-send state of one source: the proposed cursor
 // plus the exact encoded batches. Staging it before the first send makes an
 // ACK-loss replay byte-identical even when the native source changed since.
 // StageID uniquely identifies the reserved stage; Revision is the cursor
-// revision that was reserved at admission.
+// revision that was reserved at admission. BaseCursor captures the cursor
+// committed before the stage was admitted so a partial-ACK revocation can
+// carry forward the already-acknowledged prefix cleanly.
 type OutboxStage struct {
-	SourceID string         `json:"source_id"`
-	StageID  string         `json:"stage_id"`
-	Revision uint64         `json:"revision"`
-	Ref      SourceRef      `json:"ref"`
-	Cursor   SourceCursor   `json:"cursor"`
-	Batches  []EncodedBatch `json:"batches"`
-	Acked    int            `json:"acked"`
+	SourceID   string         `json:"source_id"`
+	StageID    string         `json:"stage_id"`
+	Revision   uint64         `json:"revision"`
+	Auth       OutboxAuthRef  `json:"auth"`
+	BaseCursor SourceCursor   `json:"base_cursor"`
+	Cursor     SourceCursor   `json:"cursor"`
+	Batches    []EncodedBatch `json:"batches"`
+	Acked      int            `json:"acked"`
 }
 
 // CursorStore is the single-writer durable cursor and outbox persistence
@@ -34,6 +49,10 @@ type OutboxStage struct {
 //   - AdvanceOutbox records partial batch ACK progress keyed to StageID.
 //   - SettleOutbox atomically commits the staged cursor (CAS on stage.Revision)
 //     and removes the outbox entry in a single durable transaction.
+//   - DiscardOutbox atomically discards an unsettled stage; when
+//     reconcileCursor is non-nil (for a revoked stage with already-acknowledged
+//     batches), it commits the reconciled cursor and deletes the stage in one
+//     durable transaction so accepted turn coordinates are never forgotten.
 //   - ListOutbox returns all pending stages independently of transcript discovery.
 type CursorStore interface {
 	Load(ctx context.Context, sourceID string) (SourceCursor, bool, error)
@@ -43,7 +62,7 @@ type CursorStore interface {
 	StageOutbox(ctx context.Context, stage OutboxStage, expectedRevision uint64) error
 	AdvanceOutbox(ctx context.Context, sourceID, stageID string, acked int) error
 	SettleOutbox(ctx context.Context, stage OutboxStage) error
-	DiscardOutbox(ctx context.Context, sourceID, stageID string) error
+	DiscardOutbox(ctx context.Context, sourceID, stageID string, reconcileCursor *SourceCursor) error
 }
 
 // Uploader accepts compressed ingest batches and returns nil only after the
@@ -158,7 +177,7 @@ func (s *MemoryCursorStore) SettleOutbox(_ context.Context, stage OutboxStage) e
 	return nil
 }
 
-func (s *MemoryCursorStore) DiscardOutbox(_ context.Context, sourceID, stageID string) error {
+func (s *MemoryCursorStore) DiscardOutbox(_ context.Context, sourceID, stageID string, reconcileCursor *SourceCursor) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	existing, ok := s.outbox[sourceID]
@@ -167,6 +186,15 @@ func (s *MemoryCursorStore) DiscardOutbox(_ context.Context, sourceID, stageID s
 	}
 	if stageID != "" && existing.StageID != stageID {
 		return ErrOutboxStageMismatch
+	}
+	if reconcileCursor != nil {
+		if !s.revisionMatchesLocked(sourceID, existing.Revision) {
+			return ErrCursorConflict
+		}
+		committed := cloneCursor(*reconcileCursor)
+		committed.SourceID = sourceID
+		committed.Revision = existing.Revision + 1
+		s.cursors[sourceID] = committed
 	}
 	delete(s.outbox, sourceID)
 	return nil
@@ -211,15 +239,7 @@ func cloneOutboxStage(stage OutboxStage) OutboxStage {
 		batches[i] = b
 	}
 	stage.Batches = batches
+	stage.BaseCursor = cloneCursor(stage.BaseCursor)
 	stage.Cursor = cloneCursor(stage.Cursor)
-	if stage.Ref.Seed != nil {
-		seed := *stage.Ref.Seed
-		seed.EntryDigests = append([]string(nil), seed.EntryDigests...)
-		stage.Ref.Seed = &seed
-	}
-	if stage.Ref.SwitchMarker != nil {
-		marker := *stage.Ref.SwitchMarker
-		stage.Ref.SwitchMarker = &marker
-	}
 	return stage
 }

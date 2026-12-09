@@ -40,14 +40,16 @@ func (o Origin) Valid() bool {
 
 // SeedLineage is an authoritative ccc-switch receipt verified against a trusted
 // SwitchReceiptStore: the source session, its incarnation, and the imported
-// prefix expressed in target collected-turn coordinates or content/entry
-// digests bound to target incarnation 1.
+// prefix expressed in target collected-turn coordinates or authenticated
+// (role, native_entry_id, full_scrubbed_sha256) entry digests bound to an
+// explicit target incarnation (always incarnation 1).
 type SeedLineage struct {
 	SwitchID             string   `json:"switch_id,omitempty"`
 	ReceiptSHA256        string   `json:"receipt_sha256,omitempty"`
 	SourceSessionID      string   `json:"source_session_id,omitempty"`
 	SourceIncarnationSeq int      `json:"source_incarnation_seq,omitempty"`
 	TargetSessionID      string   `json:"target_session_id,omitempty"`
+	TargetIncarnationSeq int      `json:"target_incarnation_seq,omitempty"`
 	UpToTurnSeq          int      `json:"up_to_turn_seq,omitempty"`
 	EntryDigests         []string `json:"entry_digests,omitempty"`
 }
@@ -94,11 +96,11 @@ type CollectedTurn struct {
 	OmittedBytes      int             `json:"omitted_bytes,omitempty"`
 }
 
-// RowDigest is the bounded mutable-row ledger entry for snapshot sources. The
-// version keeps a revendored identical digest from re-emitting evidence.
+// RowDigest is the bounded mutable-row ledger entry for snapshot sources, keyed
+// by an opaque SHA-256 hash of the native row id so raw native identifiers are
+// never persisted unsanitized in cursor state.
 type RowDigest struct {
-	Digest  string `json:"digest"`
-	Version string `json:"version,omitempty"`
+	Digest string `json:"digest"`
 }
 
 // IncarnationState is the committed read position of one native source. A
@@ -116,14 +118,11 @@ type IncarnationState struct {
 
 // SourceCursor is the per-source resumable cursor. Revision provides the
 // compare-and-swap token that stops a stale pass from committing over a newer
-// one. SnapshotGeneration and PageOffset coordinate multi-page snapshot scans;
-// RowDigests holds the committed canonical state per row id.
+// one. RowDigests holds the committed canonical state per hashed row id.
 type SourceCursor struct {
 	SourceID string `json:"source_id"`
 	Revision uint64 `json:"revision"`
 	IncarnationState
-	SnapshotGeneration string               `json:"snapshot_generation,omitempty"`
-	PageOffset         int64                `json:"page_offset,omitempty"`
-	RowDigests         map[string]RowDigest `json:"row_digests,omitempty"`
-	Session            *CollectedSession    `json:"session,omitempty"`
+	RowDigests map[string]RowDigest `json:"row_digests,omitempty"`
+	Session    *CollectedSession    `json:"session,omitempty"`
 }

@@ -33,7 +33,6 @@ type jsonObject map[string]json.RawMessage
 type discovered struct {
 	NativeID       string
 	OwnerSessionID string
-	SidechainID    string
 	CWD            string
 	GitBranch      string
 	HarnessVersion string
@@ -44,33 +43,46 @@ type discovered struct {
 // the current delta or reconstructed by a bounded read of the call record at
 // Offset in the source file.
 type toolCallInfo struct {
-	Name         string
-	Class        collector.ToolClass
-	Paths        []string
-	Overflow     bool
-	AllowMissing bool
+	Name     string
+	Class    collector.ToolClass
+	Targets  []collector.ToolTarget
+	Overflow bool
+}
+
+func targetPaths(targets []collector.ToolTarget) []string {
+	if len(targets) == 0 {
+		return nil
+	}
+	paths := make([]string, len(targets))
+	for i, t := range targets {
+		paths[i] = t.Path
+	}
+	return paths
 }
 
 // pendingToolRef is the ONLY per-call state persisted in durable cursor
-// continuation: opaque hashed call key, native tool class, target flags, and
-// the source byte offset of the call record so tool name and targets can be
-// reconstructed on demand without persisting raw unredacted strings in durable
-// continuation state.
+// continuation: opaque hashed call key, native tool class, target overflow
+// flag, source byte offset, and the SHA-256 fingerprint of the captured call
+// record line. Reconstruction MUST authenticate the reread record bytes against
+// RecordSHA256 so an in-place mutation cannot forge targets or class.
 type pendingToolRef struct {
 	Class        collector.ToolClass `json:"c"`
 	Offset       int64               `json:"o"`
+	RecordSHA256 string              `json:"h"`
 	Overflow     bool                `json:"ov,omitempty"`
-	AllowMissing bool                `json:"am,omitempty"`
 }
 
 // toolLedger tracks outstanding (uncompleted) tool calls across delta
 // boundaries. Completed calls are consumed when their final result is observed,
-// so completed calls never evict older still-pending calls.
+// so completed calls never evict older still-pending calls. Overflow and failed
+// reconstructions are counted in LostEvents so providers surface them through
+// ParseDelta.Unsupported (and Engine OnError) instead of dropping silently.
 type toolLedger struct {
 	Pending  map[string]pendingToolRef `json:"p,omitempty"`
 	Order    []string                  `json:"o,omitempty"`
 	Overflow bool                      `json:"ov,omitempty"`
 	live     map[string]toolCallInfo
+	lost     int
 }
 
 func newToolLedger(ledger *toolLedger) *toolLedger {
@@ -98,7 +110,12 @@ func opaqueKey(kind, raw string) string {
 	return hex.EncodeToString(h.Sum(nil))[:24]
 }
 
-func (l *toolLedger) record(callID string, offset int64, info toolCallInfo) {
+func lineSHA256(line []byte) string {
+	sum := sha256.Sum256(line)
+	return hex.EncodeToString(sum[:])
+}
+
+func (l *toolLedger) record(callID string, record collector.Record, info toolCallInfo) {
 	if callID == "" {
 		return
 	}
@@ -109,9 +126,9 @@ func (l *toolLedger) record(callID string, offset int64, info toolCallInfo) {
 	}
 	l.Pending[key] = pendingToolRef{
 		Class:        info.Class,
-		Offset:       offset,
+		Offset:       record.Offset,
+		RecordSHA256: lineSHA256(record.Line),
 		Overflow:     info.Overflow,
-		AllowMissing: info.AllowMissing,
 	}
 	for len(l.Order) > maxPendingTools {
 		oldest := l.Order[0]
@@ -119,6 +136,7 @@ func (l *toolLedger) record(callID string, offset int64, info toolCallInfo) {
 		delete(l.Pending, oldest)
 		delete(l.live, oldest)
 		l.Overflow = true
+		l.lost++
 	}
 }
 
@@ -135,10 +153,10 @@ func (l *toolLedger) has(callID string) bool {
 }
 
 // resolve looks up callID in the pending ledger. If the call originated in an
-// earlier delta, reconstruct decodes the single source record at ref.Offset to
-// recover the tool name and target paths without storing raw strings in cursor
-// continuation. When consume is true, the pending entry is removed so completed
-// calls never evict still-outstanding calls.
+// earlier delta, reconstruct decodes the single source record at ref.Offset
+// AFTER verifying its SHA-256 fingerprint matches ref.RecordSHA256. On missing
+// or mismatched call records, resolve fails closed (ToolClassOther, no targets,
+// Overflow=true) and increments l.lost so the loss is surfaced explicitly.
 func (l *toolLedger) resolve(
 	callID string,
 	consume bool,
@@ -153,23 +171,30 @@ func (l *toolLedger) resolve(
 	info, inLive := l.live[key]
 	ref, inPending := l.Pending[key]
 	if !inLive && !inPending {
+		if l.Overflow {
+			l.lost++
+		}
 		return toolCallInfo{}, false
 	}
 	if !inLive {
+		reconstructed := false
 		info = toolCallInfo{
-			Class:        ref.Class,
-			Overflow:     ref.Overflow,
-			AllowMissing: ref.AllowMissing,
+			Class:    collector.ToolClassOther,
+			Overflow: true,
 		}
-		if reconstruct != nil && sourcePath != "" && ref.Offset >= 0 {
+		if reconstruct != nil && sourcePath != "" && ref.Offset >= 0 && ref.RecordSHA256 != "" {
 			if line, err := readRecordAt(sourcePath, ref.Offset, expectedFileID); err == nil {
-				if recovered, ok := reconstruct(line, callID); ok {
-					recovered.Class = ref.Class
-					recovered.Overflow = ref.Overflow || recovered.Overflow
-					recovered.AllowMissing = ref.AllowMissing
-					info = recovered
+				if lineSHA256(line) == ref.RecordSHA256 {
+					if recovered, ok := reconstruct(line, callID); ok && recovered.Class == ref.Class {
+						recovered.Overflow = ref.Overflow || recovered.Overflow
+						info = recovered
+						reconstructed = true
+					}
 				}
 			}
+		}
+		if !reconstructed {
+			l.lost++
 		}
 	}
 	if consume {
@@ -183,6 +208,13 @@ func (l *toolLedger) resolve(
 		}
 	}
 	return info, true
+}
+
+func (l *toolLedger) lostCount() int {
+	if l == nil {
+		return 0
+	}
+	return l.lost
 }
 
 func readRecordAt(path string, offset int64, expectedFileID string) ([]byte, error) {
@@ -223,16 +255,16 @@ func readRecordAt(path string, offset int64, expectedFileID string) ([]byte, err
 // present OR when any target field has a malformed/non-string type so ad-hoc
 // scope fails closed instead of silently dropping unverified paths.
 type targetExtraction struct {
-	Paths    []string
+	Targets  []collector.ToolTarget
 	Overflow bool
 }
 
-func extractTargets(input json.RawMessage) targetExtraction {
+func extractTargets(input json.RawMessage, allowMissing bool) targetExtraction {
 	object, ok := decodeObject(input)
 	if !ok {
 		return targetExtraction{}
 	}
-	var paths []string
+	var targets []collector.ToolTarget
 	var overflow bool
 	for _, key := range []string{
 		"file_path", "filePath", "path", "notebook_path", "notebookPath",
@@ -251,7 +283,7 @@ func extractTargets(input json.RawMessage) targetExtraction {
 			overflow = true
 			continue
 		}
-		paths = append(paths, value)
+		targets = append(targets, collector.ToolTarget{Path: value, AllowMissing: allowMissing})
 	}
 	for _, key := range []string{"files", "paths", "file_paths"} {
 		raw := fieldRaw(object, key)
@@ -266,7 +298,7 @@ func extractTargets(input json.RawMessage) targetExtraction {
 					overflow = true
 					continue
 				}
-				paths = append(paths, value)
+				targets = append(targets, collector.ToolTarget{Path: value, AllowMissing: allowMissing})
 			}
 			continue
 		}
@@ -275,22 +307,24 @@ func extractTargets(input json.RawMessage) targetExtraction {
 			if strings.TrimSpace(one) == "" {
 				overflow = true
 			} else {
-				paths = append(paths, one)
+				targets = append(targets, collector.ToolTarget{Path: one, AllowMissing: allowMissing})
 			}
 			continue
 		}
 		overflow = true
 	}
-	if len(paths) > maxToolTargets {
+	if len(targets) > maxToolTargets {
 		overflow = true
-		paths = paths[:maxToolTargets]
+		targets = targets[:maxToolTargets]
 	}
-	return targetExtraction{Paths: paths, Overflow: overflow}
+	return targetExtraction{Targets: targets, Overflow: overflow}
 }
 
 // extractApplyPatchTargets extracts every file path referenced by a patch
-// document (`*** Add File:`, `*** Update File:`, `*** Delete File:`,
-// `*** Move to:`). Any empty/malformed header or overflow fails closed.
+// document with per-operand missing-leaf permission:
+//   - `*** Add File:` and `*** Move to:` are creation-capable (AllowMissing: true)
+//   - `*** Update File:` and `*** Delete File:` require an existing target (AllowMissing: false)
+// Any empty/malformed header or overflow fails closed.
 func extractApplyPatchTargets(input json.RawMessage) targetExtraction {
 	var text string
 	if object, ok := decodeObject(input); ok {
@@ -301,38 +335,51 @@ func extractApplyPatchTargets(input json.RawMessage) targetExtraction {
 			}
 		}
 		if text == "" {
-			return extractTargets(input)
+			return extractTargets(input, false)
 		}
 	} else if json.Unmarshal(input, &text) != nil {
 		return targetExtraction{Overflow: len(input) > 0}
 	}
-	var paths []string
+	type headerSpec struct {
+		prefix       string
+		allowMissing bool
+	}
+	headers := []headerSpec{
+		{prefix: "*** Add File:", allowMissing: true},
+		{prefix: "*** Move to:", allowMissing: true},
+		{prefix: "*** Update File:", allowMissing: false},
+		{prefix: "*** Delete File:", allowMissing: false},
+	}
+	var targets []collector.ToolTarget
 	var overflow bool
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
-		for _, prefix := range []string{"*** Add File:", "*** Update File:", "*** Delete File:", "*** Move to:"} {
-			if rest, ok := strings.CutPrefix(trimmed, prefix); ok {
+		for _, spec := range headers {
+			if rest, ok := strings.CutPrefix(trimmed, spec.prefix); ok {
 				p := strings.TrimSpace(rest)
 				if p == "" {
 					overflow = true
 				} else {
-					paths = append(paths, p)
+					targets = append(targets, collector.ToolTarget{
+						Path:         p,
+						AllowMissing: spec.allowMissing,
+					})
 				}
 			}
 		}
 	}
-	if len(paths) > maxToolTargets {
+	if len(targets) > maxToolTargets {
 		overflow = true
-		paths = paths[:maxToolTargets]
+		targets = targets[:maxToolTargets]
 	}
-	return targetExtraction{Paths: paths, Overflow: overflow}
+	return targetExtraction{Targets: targets, Overflow: overflow}
 }
 
-func extractToolTargets(name string, input json.RawMessage) targetExtraction {
+func extractToolTargets(name string, input json.RawMessage, allowMissing bool) targetExtraction {
 	if strings.EqualFold(strings.TrimSpace(name), "apply_patch") {
 		return extractApplyPatchTargets(input)
 	}
-	return extractTargets(input)
+	return extractTargets(input, allowMissing)
 }
 
 type acceptFunc func(path string, head []byte) discovered
@@ -531,7 +578,10 @@ func validRFC3339Time(ts time.Time) time.Time {
 	return ts.UTC()
 }
 
-func readHead(path string) ([]byte, error) {
+func readHead(ctx context.Context, path string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	file, _, err := collector.OpenRegularFile(path)
 	if err != nil {
 		return nil, err
@@ -539,8 +589,16 @@ func readHead(path string) ([]byte, error) {
 	defer file.Close()
 	reader := bufio.NewReaderSize(file, 64<<10)
 	var line []byte
+	inspected := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		fragment, readErr := reader.ReadSlice('\n')
+		inspected += len(fragment)
+		if inspected > maxHeadBytes {
+			return nil, errors.New("session header exceeds limit")
+		}
 		line = append(line, fragment...)
 		if len(bytes.TrimSpace(line)) == 0 && readErr == nil {
 			line = line[:0]
@@ -583,7 +641,7 @@ func walkSources(
 		if entry != nil && !entry.Type().IsRegular() {
 			return
 		}
-		head, err := readHead(path)
+		head, err := readHead(ctx, path)
 		if err != nil {
 			return
 		}
@@ -610,7 +668,6 @@ func walkSources(
 			Path:            absolute,
 			NativeSessionID: match.NativeID,
 			OwnerSessionID:  match.OwnerSessionID,
-			SidechainID:     match.SidechainID,
 			CWD:             match.CWD,
 			GitBranch:       match.GitBranch,
 			HarnessVersion:  match.HarnessVersion,

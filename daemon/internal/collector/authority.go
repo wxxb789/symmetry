@@ -3,6 +3,7 @@ package collector
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -21,23 +22,64 @@ type Repository struct {
 	WorktreeRoot string
 }
 
+// PhysicalIdentity pins the OS-native filesystem identity (dev/ino on Unix,
+// vol/file-index on Windows) of a managed worktree captured at launch time.
+// Every field must be non-empty and match exactly at authorization time,
+// including after daemon restart when authority is reconstructed from durable
+// run state.
+type PhysicalIdentity struct {
+	ToplevelID  string `json:"toplevel_id"`
+	GitDirID    string `json:"git_dir_id"`
+	CommonDirID string `json:"common_dir_id"`
+}
+
+func (p PhysicalIdentity) Complete() bool {
+	return p.ToplevelID != "" && p.GitDirID != "" && p.CommonDirID != ""
+}
+
+func (p PhysicalIdentity) Equal(other PhysicalIdentity) bool {
+	return p.Complete() && other.Complete() &&
+		p.ToplevelID == other.ToplevelID &&
+		p.GitDirID == other.GitDirID &&
+		p.CommonDirID == other.CommonDirID
+}
+
+// CaptureWorktreeIdentity captures the launch-time physical filesystem identity
+// of a Git worktree at path. Callers persist this with the trusted run/session
+// binding so restarting the daemon cannot silently re-snapshot a directory
+// replaced at the same pathname.
+func CaptureWorktreeIdentity(ctx context.Context, path string) (PhysicalIdentity, error) {
+	dir, ok := resolveExistingDir(path)
+	if !ok {
+		return PhysicalIdentity{}, fmt.Errorf("%w: worktree path %q is not a directory", ErrAuthorityConfig, path)
+	}
+	probe, ok, err := probeGitWorktree(ctx, dir)
+	if err != nil || !ok || !sameDirectory(probe.toplevel, dir) {
+		return PhysicalIdentity{}, fmt.Errorf("%w: %q is not a git worktree root", ErrAuthorityConfig, path)
+	}
+	id := probe.physicalIdentity()
+	if !id.Complete() {
+		return PhysicalIdentity{}, fmt.Errorf("%w: physical filesystem identity unavailable for %q", ErrAuthorityConfig, path)
+	}
+	return id, nil
+}
+
 // ManagedWorktree is one daemon-launched run worktree bound to an exact Git
 // worktree identity (toplevel + git-dir + common-dir) and qualified native
 // session identity (HarnessKind + NativeSessionID). An ad-hoc session opened in
-// the same directory, or a replaced checkout at the same pathname, does not
-// satisfy the managed binding.
+// the same directory, or a replaced checkout at the same pathname (even across
+// daemon restart when Identity is persisted), does not satisfy the managed
+// binding.
 type ManagedWorktree struct {
 	RunID           string
 	RepositorySlug  string
 	Path            string
 	HarnessKind     string
 	NativeSessionID string
+	Identity        PhysicalIdentity
 
 	gitDir       string
 	gitCommonDir string
-	toplevelID   string
-	gitDirID     string
-	commonDirID  string
 }
 
 // Authorization is the verified provenance of one source. WorktreeRoot is a
@@ -57,6 +99,13 @@ func (a Authorization) binding() Binding {
 // binding, no upload: filesystem adjacency and path spellings are not proof.
 type SourceAuthority interface {
 	Authorize(ctx context.Context, ref SourceRef) (Authorization, bool, error)
+}
+
+// OutboxAuthority is optionally implemented by authorities that can verify
+// whether a previously staged binding is still durably enrolled even after
+// the source's local CWD directory has been removed.
+type OutboxAuthority interface {
+	AuthorizeOutbox(ctx context.Context, ref OutboxAuthRef) (bool, error)
 }
 
 // AuthorityFunc adapts a function hook, primarily for tests and embedding.
@@ -109,17 +158,30 @@ func NewEnrolledAuthority(repos []Repository, managed []ManagedWorktree) (*Enrol
 		if err != nil || !ok || !sameDirectory(probe.toplevel, path) || probe.originRemote != repo.OriginURL {
 			return nil, fmt.Errorf("%w: managed worktree %q failed git identity verification", ErrAuthorityConfig, worktree.RunID)
 		}
+		if repo.WorktreeRoot != "" && !sameDirectory(repo.WorktreeRoot, probe.toplevel) {
+			return nil, fmt.Errorf("%w: managed worktree %q violates repository worktree root pin", ErrAuthorityConfig, worktree.RunID)
+		}
+		liveID := probe.physicalIdentity()
+		if !liveID.Complete() {
+			return nil, fmt.Errorf("%w: managed worktree %q physical filesystem identity unavailable", ErrAuthorityConfig, worktree.RunID)
+		}
+		pinnedID := worktree.Identity
+		if pinnedID != (PhysicalIdentity{}) {
+			if !pinnedID.Complete() || !pinnedID.Equal(liveID) {
+				return nil, fmt.Errorf("%w: managed worktree %q physical identity mismatch (replaced checkout)", ErrAuthorityConfig, worktree.RunID)
+			}
+		} else {
+			pinnedID = liveID
+		}
 		authority.managed = append(authority.managed, ManagedWorktree{
 			RunID:           strings.TrimSpace(worktree.RunID),
 			RepositorySlug:  slug,
 			Path:            probe.toplevel,
 			HarnessKind:     strings.TrimSpace(worktree.HarnessKind),
 			NativeSessionID: strings.TrimSpace(worktree.NativeSessionID),
+			Identity:        pinnedID,
 			gitDir:          probe.gitDir,
 			gitCommonDir:    probe.gitCommonDir,
-			toplevelID:      probe.toplevelID,
-			gitDirID:        probe.gitDirID,
-			commonDirID:     probe.commonDirID,
 		})
 	}
 	if len(authority.repos) == 0 {
@@ -164,6 +226,9 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 		if !ok || repo.OriginURL != probe.originRemote {
 			return Authorization{}, false, nil
 		}
+		if repo.WorktreeRoot != "" && !sameDirectory(repo.WorktreeRoot, probe.toplevel) {
+			return Authorization{}, false, nil
+		}
 		return Authorization{
 			Origin: OriginSymmetryRun, RepositorySlug: repo.Slug, RunID: managed.RunID, WorktreeRoot: probe.toplevel,
 		}, true, nil
@@ -180,19 +245,65 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 	return Authorization{}, false, nil
 }
 
+func (a *EnrolledAuthority) AuthorizeOutbox(ctx context.Context, ref OutboxAuthRef) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	repo, ok := a.repository(ref.Binding.RepositorySlug)
+	if !ok {
+		return false, nil
+	}
+	switch ref.Binding.Origin {
+	case OriginSymmetryRun:
+		sessionOwner := ref.OwnerSessionID
+		if sessionOwner == "" {
+			sessionOwner = ref.NativeSessionID
+		}
+		for _, managed := range a.managed {
+			if managed.RunID != ref.Binding.RunID || managed.RepositorySlug != repo.Slug {
+				continue
+			}
+			if managed.HarnessKind != ref.Kind {
+				continue
+			}
+			if managed.NativeSessionID != ref.NativeSessionID && managed.NativeSessionID != sessionOwner {
+				continue
+			}
+			return true, nil
+		}
+		return false, nil
+	case OriginLocalAdhoc:
+		if repo.WorktreeRoot != "" {
+			if ref.CWD == "" {
+				return false, nil
+			}
+			// Do not trust lexical path prefix on a missing/unresolvable CWD
+			// when a repository is pinned to a specific checkout root; if the
+			// pinned root itself still exists, a missing CWD cannot be proven
+			// to remain inside it without symlink/rename resolution.
+			cleanRoot := strings.TrimRight(strings.ReplaceAll(repo.WorktreeRoot, "\\", "/"), "/")
+			cleanCWD := strings.TrimRight(strings.ReplaceAll(ref.CWD, "\\", "/"), "/")
+			if cleanCWD != cleanRoot && !strings.HasPrefix(cleanCWD, cleanRoot+"/") {
+				return false, nil
+			}
+			if strings.Contains(cleanCWD, "/..") || strings.HasSuffix(cleanCWD, "/..") {
+				return false, nil
+			}
+		}
+		return true, nil
+	default:
+		return false, nil
+	}
+}
+
 func (m ManagedWorktree) matchesWorktree(probe gitWorktreeProbe) bool {
 	if !sameDirectory(m.Path, probe.toplevel) ||
 		!sameDirectory(m.gitDir, probe.gitDir) ||
 		!sameDirectory(m.gitCommonDir, probe.gitCommonDir) {
 		return false
 	}
-	if m.toplevelID != "" && probe.toplevelID != "" && m.toplevelID != probe.toplevelID {
-		return false
-	}
-	if m.gitDirID != "" && probe.gitDirID != "" && m.gitDirID != probe.gitDirID {
-		return false
-	}
-	if m.commonDirID != "" && probe.commonDirID != "" && m.commonDirID != probe.commonDirID {
+	// Fail closed when either side lacks a complete physical identity.
+	if !m.Identity.Equal(probe.physicalIdentity()) {
 		return false
 	}
 	return true
@@ -241,6 +352,14 @@ type gitWorktreeProbe struct {
 	commonDirID  string
 }
 
+func (p gitWorktreeProbe) physicalIdentity() PhysicalIdentity {
+	return PhysicalIdentity{
+		ToplevelID:  p.toplevelID,
+		GitDirID:    p.gitDirID,
+		CommonDirID: p.commonDirID,
+	}
+}
+
 // probeGitWorktree queries native git read-only to verify that dir belongs to
 // an actual working tree, resolve its toplevel, git-dir, and git-common-dir,
 // and read the effective origin remote URL.
@@ -287,18 +406,43 @@ func probeGitWorktree(ctx context.Context, dir string) (gitWorktreeProbe, bool, 
 	}, true, nil
 }
 
+type boundedWriter struct {
+	buf   bytes.Buffer
+	limit int
+	over  bool
+}
+
+func (w *boundedWriter) Write(p []byte) (int, error) {
+	remaining := w.limit - w.buf.Len()
+	if remaining > 0 {
+		take := len(p)
+		if take > remaining {
+			take = remaining
+		}
+		w.buf.Write(p[:take])
+	}
+	if len(p) > remaining {
+		w.over = true
+		return 0, errors.New("collector: git probe output exceeds limit")
+	}
+	return len(p), nil
+}
+
 func runGitReadOnly(ctx context.Context, dir string, args ...string) (string, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, gitProbeTimeout)
 	defer cancel()
 	cmdArgs := append([]string{"-C", dir}, args...)
 	cmd := exec.CommandContext(probeCtx, "git", cmdArgs...)
 	cmd.Env = sanitizedGitEnv()
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
+	stdout := &boundedWriter{limit: MaxGitProbeOutputBytes}
+	cmd.Stdout = stdout
 	if err := cmd.Run(); err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	if stdout.over {
+		return "", errors.New("collector: git probe output exceeds limit")
+	}
+	return strings.TrimSpace(stdout.buf.String()), nil
 }
 
 func sanitizedGitEnv() []string {
@@ -376,4 +520,7 @@ func trimRemoteSuffix(path string) string {
 	return strings.TrimRight(trimmed, "/")
 }
 
-var _ SourceAuthority = (*EnrolledAuthority)(nil)
+var (
+	_ SourceAuthority = (*EnrolledAuthority)(nil)
+	_ OutboxAuthority = (*EnrolledAuthority)(nil)
+)

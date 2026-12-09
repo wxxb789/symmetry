@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -725,7 +726,7 @@ func TestEngineKeepsSessionProvenanceStableAcrossDrainPasses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Source != second.Source {
+	if !reflect.DeepEqual(first.Source, second.Source) {
 		t.Fatalf("session provenance changed between passes: %#v vs %#v", first.Source, second.Source)
 	}
 	if second.Source.GitBranch != "main" || !second.Source.StartedAt.Equal(started) || second.Source.Title != "work" {

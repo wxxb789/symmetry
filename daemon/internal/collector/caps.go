@@ -29,6 +29,7 @@ const (
 	MaxTitleBytes               = 512
 	MaxSwitchIDBytes            = 128
 	MaxSeedEntryDigests         = 512
+	MaxGitProbeOutputBytes      = 64 << 10
 	MaxTurnsPerBatch            = 100
 	MaxBatchDecompressedBytes   = 2 << 20
 	MaxBatchCompressedBytes     = 512 << 10
@@ -131,4 +132,41 @@ func encodedPayloadBytes(raw json.RawMessage) int {
 func hashHex(value []byte) string {
 	sum := sha256.Sum256(value)
 	return hex.EncodeToString(sum[:])
+}
+
+// normalizeNativeID validates an untrusted native session or owner identifier
+// before it enters wire envelopes, outbox stages, or cursor persistence.
+// Ordinary provider IDs (UUIDs, alphanumeric/slugs, sidechain qualifiers like
+// "<id>#sidechain:<disc>") pass through intact only when they contain no
+// whitespace/control/secret-bearing characters and do not change under the
+// scrubber; otherwise they are mapped to a stable opaque digest so arbitrary
+// log text can never bypass the scrub boundary.
+func normalizeNativeID(scrubber Scrubber, raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if len(raw) <= MaxNativeSessionIDBytes && isSafeNativeID(raw) {
+		if scrubber == nil || scrubber.ScrubText(raw) == raw {
+			return raw
+		}
+	}
+	return "id_" + hashHex([]byte("native_id\x00"+raw))[:32]
+}
+
+func isSafeNativeID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+		case c >= 'A' && c <= 'Z':
+		case c >= '0' && c <= '9':
+		case c == '-', c == '_', c == '.', c == ':', c == '#':
+		default:
+			return false
+		}
+	}
+	return true
 }

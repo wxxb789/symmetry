@@ -84,12 +84,12 @@ func TestProvidersAdHocTargetOverflowAndClassPreservation(t *testing.T) {
 		paths = append(paths, fmt.Sprintf("/repo/f%d.go", i))
 	}
 	rawPaths, _ := json.Marshal(map[string]any{"paths": paths})
-	extracted := extractToolTargets("read", rawPaths)
+	extracted := extractToolTargets("read", rawPaths, false)
 	if !extracted.Overflow {
 		t.Fatalf("expected TargetOverflow for 35 targets: %#v", extracted)
 	}
 	// Malformed target field (numeric instead of string) sets TargetOverflow.
-	malformed := extractToolTargets("read", json.RawMessage(`{"file_path":123}`))
+	malformed := extractToolTargets("read", json.RawMessage(`{"file_path":123}`), false)
 	if !malformed.Overflow {
 		t.Fatalf("expected TargetOverflow for malformed file_path: %#v", malformed)
 	}
@@ -152,7 +152,7 @@ func TestPendingCallLedgerSurvivesManyCompletedCalls(t *testing.T) {
 		t.Fatalf("turns = %#v", second.Turns)
 	}
 	res := second.Turns[0]
-	if res.ToolName != "Read" || res.ToolClass != collector.ToolClassFile || len(res.ToolTargets) != 1 || res.ToolTargets[0] != "/repo/keep.go" {
+	if res.ToolName != "Read" || res.ToolClass != collector.ToolClassFile || len(res.ToolTargets) != 1 || res.ToolTargets[0].Path != "/repo/keep.go" {
 		t.Fatalf("older pending call was evicted by completed calls: %#v", res)
 	}
 }

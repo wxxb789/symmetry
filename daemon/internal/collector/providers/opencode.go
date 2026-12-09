@@ -202,22 +202,21 @@ func appendOpenCodeData(
 				name := fieldString(block, "name")
 				state := nested(block, "state")
 				structured := normalizeArguments(fieldRaw(state, "input"))
-				extracted := extractToolTargets(name, structured)
 				class := openCodeToolClass(name, block, structured)
 				allowMissing := class == collector.ToolClassFile && nameIn(name, openCodeWriteTools)
+				extracted := extractToolTargets(name, structured, allowMissing)
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:      callID,
-					ParentEntryID:      entryID,
-					Role:               collector.RoleToolCall,
-					Model:              model,
-					ToolName:           name,
-					ToolClass:          class,
-					StructuredPayload:  structured,
-					FilesTouched:       extracted.Paths,
-					ToolTargets:        extracted.Paths,
-					TargetOverflow:     extracted.Overflow,
-					AllowMissingTarget: allowMissing,
-					OccurredAt:         occurredAt,
+					NativeEntryID:     callID,
+					ParentEntryID:     entryID,
+					Role:              collector.RoleToolCall,
+					Model:             model,
+					ToolName:          name,
+					ToolClass:         class,
+					StructuredPayload: structured,
+					FilesTouched:      targetPaths(extracted.Targets),
+					ToolTargets:       extracted.Targets,
+					TargetOverflow:    extracted.Overflow,
+					OccurredAt:        occurredAt,
 				})
 				outputText, structuredResult := openCodeStateOutput(state)
 				status := fieldString(state, "status")
@@ -227,18 +226,17 @@ func appendOpenCodeData(
 				meta := openCodeResultMeta{Status: status, Structured: structuredResult}
 				resultPayload, _ := json.Marshal(meta)
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:      callID + ":result",
-					ParentEntryID:      callID,
-					Role:               collector.RoleToolResult,
-					ToolName:           name,
-					ToolClass:          class,
-					Content:            outputText,
-					StructuredPayload:  resultPayload,
-					FilesTouched:       extracted.Paths,
-					ToolTargets:        extracted.Paths,
-					TargetOverflow:     extracted.Overflow,
-					AllowMissingTarget: allowMissing,
-					OccurredAt:         occurredAt,
+					NativeEntryID:     callID + ":result",
+					ParentEntryID:     callID,
+					Role:              collector.RoleToolResult,
+					ToolName:          name,
+					ToolClass:         class,
+					Content:           outputText,
+					StructuredPayload: resultPayload,
+					FilesTouched:      targetPaths(extracted.Targets),
+					ToolTargets:       extracted.Targets,
+					TargetOverflow:    extracted.Overflow,
+					OccurredAt:        occurredAt,
 				})
 			}
 		}

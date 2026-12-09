@@ -34,11 +34,10 @@ func (Claude) Discover(ctx context.Context, roots []string) ([]collector.SourceR
 		if ownerID == "" {
 			return discovered{}
 		}
-		nativeID, sidechainID := claudeSessionIdentity(path, object, ownerID)
+		nativeID := claudeSessionIdentity(path, object, ownerID)
 		return discovered{
 			NativeID:       nativeID,
 			OwnerSessionID: ownerID,
-			SidechainID:    sidechainID,
 			CWD:            fieldString(object, "cwd"),
 			GitBranch:      fieldString(object, "gitBranch"),
 			HarnessVersion: fieldString(object, "version"),
@@ -51,7 +50,7 @@ func (Claude) Discover(ctx context.Context, roots []string) ([]collector.SourceR
 // `isSidechain: true` / `agentId`) from their owning session so main and
 // sidechain transcripts never collide on (harness, native_session_id, turn_seq)
 // while preserving OwnerSessionID linkage.
-func claudeSessionIdentity(path string, object jsonObject, ownerID string) (nativeID, sidechainID string) {
+func claudeSessionIdentity(path string, object jsonObject, ownerID string) string {
 	agentID := fieldString(object, "agentId")
 	if agentID == "" {
 		agentID = fieldString(object, "agent_id")
@@ -59,7 +58,7 @@ func claudeSessionIdentity(path string, object jsonObject, ownerID string) (nati
 	base := fallbackSessionID(path)
 	isSidechain := fieldBool(object, "isSidechain") || agentID != "" || strings.HasPrefix(strings.ToLower(base), "agent-")
 	if !isSidechain {
-		return ownerID, ""
+		return ownerID
 	}
 	disc := agentID
 	if disc == "" {
@@ -68,7 +67,7 @@ func claudeSessionIdentity(path string, object jsonObject, ownerID string) (nati
 	if disc == "" || disc == ownerID {
 		disc = filepath.Base(path)
 	}
-	return ownerID + "#sidechain:" + disc, disc
+	return ownerID + "#sidechain:" + disc
 }
 
 func (Claude) ParseIncremental(
@@ -135,7 +134,7 @@ func decodeClaude(
 				ParentEntryID:  parentID,
 				Role:           collector.RoleCompaction,
 				Content:        content,
-				IsImportedSeed: imported,
+				NativeSeedHint: imported,
 				OccurredAt:     occurredAt,
 			})
 			continue
@@ -164,7 +163,7 @@ func decodeClaude(
 					Role:           resolvedRole,
 					Model:          model,
 					Content:        plain,
-					IsImportedSeed: imported,
+					NativeSeedHint: imported,
 					OccurredAt:     occurredAt,
 				})
 			}
@@ -188,34 +187,32 @@ func decodeClaude(
 				name := fieldString(block, "name")
 				input := fieldRaw(block, "input")
 				structured := normalizeArguments(input)
-				extracted := extractToolTargets(name, structured)
 				callID := fieldString(block, "id")
 				if callID == "" {
 					callID = entryID + ":tool:" + itoa(index)
 				}
 				class := claudeToolClass(name, block, structured)
 				allowMissing := class == collector.ToolClassFile && nameIn(name, claudeWriteTools)
-				tools.record(callID, record.Offset, toolCallInfo{
-					Name:         name,
-					Class:        class,
-					Paths:        extracted.Paths,
-					Overflow:     extracted.Overflow,
-					AllowMissing: allowMissing,
+				extracted := extractToolTargets(name, structured, allowMissing)
+				tools.record(callID, record, toolCallInfo{
+					Name:     name,
+					Class:    class,
+					Targets:  extracted.Targets,
+					Overflow: extracted.Overflow,
 				})
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:      callID,
-					ParentEntryID:      entryID,
-					Role:               collector.RoleToolCall,
-					Model:              model,
-					ToolName:           name,
-					ToolClass:          class,
-					StructuredPayload:  structured,
-					FilesTouched:       extracted.Paths,
-					ToolTargets:        extracted.Paths,
-					TargetOverflow:     extracted.Overflow,
-					AllowMissingTarget: allowMissing,
-					IsImportedSeed:     imported,
-					OccurredAt:         occurredAt,
+					NativeEntryID:     callID,
+					ParentEntryID:     entryID,
+					Role:              collector.RoleToolCall,
+					Model:             model,
+					ToolName:          name,
+					ToolClass:         class,
+					StructuredPayload: structured,
+					FilesTouched:      targetPaths(extracted.Targets),
+					ToolTargets:       extracted.Targets,
+					TargetOverflow:    extracted.Overflow,
+					NativeSeedHint:    imported,
+					OccurredAt:        occurredAt,
 				})
 			case "tool_result":
 				if role != "user" {
@@ -236,19 +233,18 @@ func decodeClaude(
 					payload = structuredOut
 				}
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:      claudeResultEntryID(entryID, callID, index),
-					ParentEntryID:      callID,
-					Role:               collector.RoleToolResult,
-					ToolName:           info.Name,
-					ToolClass:          class,
-					Content:            content,
-					StructuredPayload:  payload,
-					FilesTouched:       info.Paths,
-					ToolTargets:        info.Paths,
-					TargetOverflow:     info.Overflow,
-					AllowMissingTarget: info.AllowMissing,
-					IsImportedSeed:     imported,
-					OccurredAt:         occurredAt,
+					NativeEntryID:     claudeResultEntryID(entryID, callID, index),
+					ParentEntryID:     callID,
+					Role:              collector.RoleToolResult,
+					ToolName:          info.Name,
+					ToolClass:         class,
+					Content:           content,
+					StructuredPayload: payload,
+					FilesTouched:      targetPaths(info.Targets),
+					ToolTargets:       info.Targets,
+					TargetOverflow:    info.Overflow,
+					NativeSeedHint:    imported,
+					OccurredAt:        occurredAt,
 				})
 			}
 		}
@@ -259,7 +255,7 @@ func decodeClaude(
 				Role:           resolvedRole,
 				Model:          model,
 				Content:        text,
-				IsImportedSeed: imported,
+				NativeSeedHint: imported,
 				OccurredAt:     occurredAt,
 			})
 		}
@@ -268,6 +264,7 @@ func decodeClaude(
 		Session:      session,
 		Turns:        drafts,
 		Continuation: claudeContinuation{Tools: tools},
+		Unsupported:  tools.lostCount(),
 	}
 }
 
@@ -294,14 +291,14 @@ func reconstructClaudeCall(line []byte, callID string) (toolCallInfo, bool) {
 		}
 		name := fieldString(block, "name")
 		structured := normalizeArguments(fieldRaw(block, "input"))
-		extracted := extractToolTargets(name, structured)
 		class := claudeToolClass(name, block, structured)
+		allowMissing := class == collector.ToolClassFile && nameIn(name, claudeWriteTools)
+		extracted := extractToolTargets(name, structured, allowMissing)
 		return toolCallInfo{
-			Name:         name,
-			Class:        class,
-			Paths:        extracted.Paths,
-			Overflow:     extracted.Overflow,
-			AllowMissing: class == collector.ToolClassFile && nameIn(name, claudeWriteTools),
+			Name:     name,
+			Class:    class,
+			Targets:  extracted.Targets,
+			Overflow: extracted.Overflow,
 		}, true
 	}
 	return toolCallInfo{}, false

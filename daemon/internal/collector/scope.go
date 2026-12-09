@@ -47,18 +47,19 @@ func sensitivePath(path string) bool {
 // verifiedTargets certifies every recorded target. ok is true only when at
 // least one target exists and every one of them resolves inside the bound
 // worktree with a non-sensitive resolved name. Verified paths are returned
-// repo-relative, never as the caller's spelling.
-func verifiedTargets(targets []string, root, cwd string, allowMissingLeaf bool) ([]string, bool) {
+// repo-relative, never as the caller's spelling. Missing-leaf certification is
+// strictly per-operand via target.AllowMissing.
+func verifiedTargets(targets []ToolTarget, root, cwd string) ([]string, bool) {
 	if root == "" || len(targets) == 0 {
 		return nil, false
 	}
 	verified := make([]string, 0, len(targets))
 	seen := make(map[string]struct{}, len(targets))
-	for _, raw := range targets {
-		if strings.TrimSpace(raw) == "" {
+	for _, target := range targets {
+		if strings.TrimSpace(target.Path) == "" {
 			return nil, false
 		}
-		rel, ok := verifyTarget(root, cwd, raw, allowMissingLeaf)
+		rel, ok := verifyTarget(root, cwd, target.Path, target.AllowMissing)
 		if !ok {
 			return nil, false
 		}
@@ -88,10 +89,13 @@ func adHocScopeDecision(ref SourceRef, draft TurnDraft) (bool, []string) {
 		return false, nil
 	}
 	targets := draft.ToolTargets
-	if len(targets) == 0 {
-		targets = draft.FilesTouched
+	if len(targets) == 0 && len(draft.FilesTouched) > 0 {
+		targets = make([]ToolTarget, len(draft.FilesTouched))
+		for i, p := range draft.FilesTouched {
+			targets[i] = ToolTarget{Path: p}
+		}
 	}
-	files, allInside := verifiedTargets(targets, ref.WorktreeToplevel, ref.CWD, draft.AllowMissingTarget)
+	files, allInside := verifiedTargets(targets, ref.WorktreeToplevel, ref.CWD)
 	if draft.Role != RoleToolResult {
 		return false, files
 	}

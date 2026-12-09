@@ -159,19 +159,19 @@ func TestBuildTurnsAdHocFailsClosedWithoutVerifiedTarget(t *testing.T) {
 		{name: "no targets", draft: TurnDraft{Role: RoleToolResult, ToolName: "read", ToolClass: ToolClassFile, Content: "body"}},
 		{name: "blank target", draft: TurnDraft{
 			Role: RoleToolResult, ToolName: "read", ToolClass: ToolClassFile, Content: "body",
-			ToolTargets: []string{" "},
+			ToolTargets: []ToolTarget{{Path: " "}},
 		}},
 		{name: "shell class", draft: TurnDraft{
 			Role: RoleToolResult, ToolName: "exec_command", ToolClass: ToolClassShell, Content: "body",
-			ToolTargets: []string{inside},
+			ToolTargets: []ToolTarget{{Path: inside}},
 		}},
 		{name: "mcp class", draft: TurnDraft{
 			Role: RoleToolResult, ToolName: "provider_tool", ToolClass: ToolClassMCP, Content: "body",
-			ToolTargets: []string{inside},
+			ToolTargets: []ToolTarget{{Path: inside}},
 		}},
 		{name: "unknown class", draft: TurnDraft{
 			Role: RoleToolResult, ToolName: "mystery", ToolClass: ToolClassOther, Content: "body",
-			ToolTargets: []string{inside},
+			ToolTargets: []ToolTarget{{Path: inside}},
 		}},
 	}
 	for _, testCase := range cases {
@@ -196,7 +196,7 @@ func TestBuildTurnsAdHocVerifiedStructuredToolRetained(t *testing.T) {
 	ref := adHocRef("src", "session", root)
 	turns := buildTestTurns(t, ref, TurnDraft{
 		Role: RoleToolResult, ToolName: "read", ToolClass: ToolClassFile,
-		Content: "package internal", FilesTouched: []string{inside}, ToolTargets: []string{inside},
+		Content: "package internal", FilesTouched: []string{inside}, ToolTargets: []ToolTarget{{Path: inside}},
 	})
 	if turns[0].ContentText != "package internal" {
 		t.Fatalf("verified in-repo body changed: %q", turns[0].ContentText)
@@ -219,7 +219,7 @@ func TestBuildTurnsAdHocRejectsSymlinkToEnvLocal(t *testing.T) {
 	ref := adHocRef("src", "session", root)
 	turns := buildTestTurns(t, ref, TurnDraft{
 		Role: RoleToolResult, ToolName: "read", ToolClass: ToolClassFile,
-		Content: "TEAM_TOKEN=abc", ToolTargets: []string{"settings.txt"},
+		Content: "TEAM_TOKEN=abc", ToolTargets: []ToolTarget{{Path: "settings.txt"}},
 	})
 	if turns[0].ContentText != OmittedAdHocScope {
 		t.Fatalf("symlinked .env.local body was archived: %q", turns[0].ContentText)
@@ -242,7 +242,7 @@ func TestBuildTurnsAdHocResolvesDotDotAfterSymlink(t *testing.T) {
 	ref := adHocRef("src", "session", root)
 	turns := buildTestTurns(t, ref, TurnDraft{
 		Role: RoleToolResult, ToolName: "read", ToolClass: ToolClassFile,
-		Content: "outside", ToolTargets: []string{"proj/up/../proj/secret.txt"},
+		Content: "outside", ToolTargets: []ToolTarget{{Path: "proj/up/../proj/secret.txt"}},
 	})
 	if turns[0].ContentText != OmittedAdHocScope {
 		t.Fatalf("dot-dot before symlink escaped the worktree: %q", turns[0].ContentText)
@@ -413,7 +413,7 @@ func TestBuildTurnsOmittedPayloadDropsFreeFormStatus(t *testing.T) {
 	turns := buildTestTurns(t, ref, TurnDraft{
 		Role: RoleToolResult, ToolName: "bash", ToolClass: ToolClassShell, Content: "root:x:0:0",
 		StructuredPayload: json.RawMessage(`{"exit_code":1,"stdout":"leak","status":"completed"}`),
-		ToolTargets:       []string{filepath.Join(root, "a.go")},
+		ToolTargets:       []ToolTarget{{Path: filepath.Join(root, "a.go")}},
 	})
 	var payload map[string]any
 	if err := json.Unmarshal(turns[0].StructuredPayload, &payload); err != nil {

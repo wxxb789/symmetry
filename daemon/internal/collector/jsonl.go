@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,21 +59,19 @@ type ScanResult struct {
 
 // SnapshotResult is one bounded page of a mutable-record source. Records holds
 // only rows that must be emitted: one canonical winner per logical identity
-// across the entire snapshot generation, and only when that winner is new or
-// changed compared to the previously committed RowDigests.
+// across the entire snapshot, and only when that winner is new or changed
+// compared to the previously committed RowDigests (keyed by opaque row hashes).
 type SnapshotResult struct {
-	Records            []Record
-	NextOffset         int64
-	PageOffset         int64
-	More               bool
-	IncarnationSeq     int
-	Rewritten          bool
-	PrefixSHA256       string
-	TailSHA256         string
-	FileID             string
-	SnapshotGeneration string
-	RowDigests         map[string]RowDigest
-	Malformed          *MalformedRecord
+	Records        []Record
+	NextOffset     int64
+	More           bool
+	IncarnationSeq int
+	Rewritten      bool
+	PrefixSHA256   string
+	TailSHA256     string
+	FileID         string
+	RowDigests     map[string]RowDigest
+	Malformed      *MalformedRecord
 }
 
 // ScanJSONL reads only complete accepted records at or beyond the committed
@@ -148,8 +144,18 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 // ScanSnapshot evaluates one stable snapshot generation per file state, picks
 // the single deterministic canonical winner per logical row identity across the
 // entire file (never per physical page), and pages changed/new winners in
-// deterministic key order without replaying unchanged rows on replacement,
-// reordering, or large row counts.
+// deterministic hashed-key order without replaying unchanged rows on
+// replacement or reordering.
+//
+// Invariants:
+//   - Row checkpoint keys are opaque SHA-256 hashes of the native row ID so
+//     untrusted row IDs never enter cursor state raw.
+//   - Over-budget snapshots (> maxSnapshotRowBudget distinct active rows) fail
+//     closed with ErrSnapshotBudgetExceeded without advancing the cursor or
+//     evicting active rows.
+//   - Vanished rows are pruned ONLY when the entire file parsed cleanly to EOF
+//     with no malformed or incomplete trailing bytes and no remaining pages, so
+//     a partial/malformed tail can never erase valid checkpoints.
 func ScanSnapshot(
 	ctx context.Context,
 	path string,
@@ -164,11 +170,6 @@ func ScanSnapshot(
 	fileID := sourceFileID(file, info)
 	size := info.Size()
 	modTime := info.ModTime()
-
-	generation, err := snapshotGeneration(file, fileID, size, modTime)
-	if err != nil {
-		return SnapshotResult{}, err
-	}
 
 	type winner struct {
 		digest  string
@@ -194,10 +195,14 @@ func ScanSnapshot(
 			if !ok || id == "" {
 				continue
 			}
+			key := snapshotRowKey(id)
 			digest := hashHex(record.Line)
-			current, seen := winners[id]
+			current, seen := winners[key]
+			if !seen && len(winners) >= maxSnapshotRowBudget {
+				return SnapshotResult{}, fmt.Errorf("%w: exceeds %d active rows", ErrSnapshotBudgetExceeded, maxSnapshotRowBudget)
+			}
 			if !seen || canonicalBetter(version, digest, current.version, current.digest) {
-				winners[id] = winner{
+				winners[key] = winner{
 					digest:  digest,
 					version: version,
 					offset:  record.Offset,
@@ -221,25 +226,25 @@ func ScanSnapshot(
 		committed = make(map[string]RowDigest, len(winners))
 	}
 
-	// Select changed or new canonical winners in deterministic ID order so
-	// pagination across a single snapshot generation is stable and resumable.
-	changedIDs := make([]string, 0, len(winners))
-	for _, id := range slices.Sorted(maps.Keys(winners)) {
-		win := winners[id]
-		if prev, seen := committed[id]; seen && prev.Digest == win.digest {
+	// Select changed or new canonical winners in deterministic hashed-key order
+	// so pagination across a snapshot is stable and resumable.
+	changedKeys := make([]string, 0, len(winners))
+	for _, key := range slices.Sorted(maps.Keys(winners)) {
+		win := winners[key]
+		if prev, seen := committed[key]; seen && prev.Digest == win.digest {
 			continue
 		}
-		changedIDs = append(changedIDs, id)
+		changedKeys = append(changedKeys, key)
 	}
 
-	emit := make([]Record, 0, min(len(changedIDs), maxSnapshotPageRows))
+	emit := make([]Record, 0, min(len(changedKeys), maxSnapshotPageRows))
 	var emittedBytes int64
 	emittedCount := 0
-	for _, id := range changedIDs {
+	for _, key := range changedKeys {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return SnapshotResult{}, ctxErr
 		}
-		win := winners[id]
+		win := winners[key]
 		if emittedCount > 0 && (emittedCount >= maxSnapshotPageRows || emittedBytes+win.length > maxSnapshotPageBytes) {
 			break
 		}
@@ -251,11 +256,11 @@ func ScanSnapshot(
 			return SnapshotResult{}, ErrSourceChangedDuringRead
 		}
 		emit = append(emit, Record{Offset: win.offset, Line: line})
-		committed[id] = RowDigest{Digest: win.digest, Version: win.version}
+		committed[key] = RowDigest{Digest: win.digest}
 		emittedBytes += win.length
 		emittedCount++
 	}
-	more := emittedCount < len(changedIDs)
+	more := emittedCount < len(changedKeys)
 
 	// Recompute committed digests before the final file-stability check.
 	prefix, tail, err := committedDigests(file, offset)
@@ -266,18 +271,13 @@ func ScanSnapshot(
 		return SnapshotResult{}, err
 	}
 
-	// Only prune vanished rows once the snapshot has finished draining so a
-	// still-pending generation keeps its complete committed set; never evict
-	// active present rows from the ledger (up to maxSnapshotRowBudget).
-	if !more {
-		for id := range committed {
-			if _, present := winners[id]; !present {
-				delete(committed, id)
-			}
-		}
-		if len(committed) > maxSnapshotRowBudget {
-			for _, id := range slices.Sorted(maps.Keys(committed))[maxSnapshotRowBudget:] {
-				delete(committed, id)
+	// Prune vanished rows ONLY when the entire file parsed cleanly to EOF
+	// (no malformed record, no partial trailing bytes) and no pages remain.
+	completeRead := malformed == nil && offset == size
+	if !more && completeRead {
+		for key := range committed {
+			if _, present := winners[key]; !present {
+				delete(committed, key)
 			}
 		}
 	}
@@ -286,48 +286,30 @@ func ScanSnapshot(
 	if incarnation < 1 {
 		incarnation = 1
 	}
-	nextPage := int64(0)
-	nextGen := ""
-	if more {
-		nextPage = int64(emittedCount)
-		nextGen = generation
-	}
 
 	return SnapshotResult{
-		Records:            emit,
-		NextOffset:         offset,
-		PageOffset:         nextPage,
-		More:               more,
-		IncarnationSeq:     incarnation,
-		Rewritten:          false,
-		PrefixSHA256:       prefix,
-		TailSHA256:         tail,
-		FileID:             fileID,
-		SnapshotGeneration: nextGen,
-		RowDigests:         committed,
-		Malformed:          malformed,
+		Records:        emit,
+		NextOffset:     offset,
+		More:           more,
+		IncarnationSeq: incarnation,
+		Rewritten:      false,
+		PrefixSHA256:   prefix,
+		TailSHA256:     tail,
+		FileID:         fileID,
+		RowDigests:     committed,
+		Malformed:      malformed,
 	}, nil
+}
+
+// snapshotRowKey maps an untrusted native snapshot row identifier to a fixed
+// opaque SHA-256 key so raw native IDs are never persisted in cursor state.
+func snapshotRowKey(rawID string) string {
+	return hashHex([]byte("row\x00" + rawID))
 }
 
 // FileID returns the OS-native file identity string for an opened regular file.
 func FileID(file *os.File, info os.FileInfo) string {
 	return sourceFileID(file, info)
-}
-
-func snapshotGeneration(file *os.File, fileID string, size int64, modTime time.Time) (string, error) {
-	prefix, tail, err := committedDigests(file, size)
-	if err != nil {
-		return "", err
-	}
-	h := sha256.New()
-	h.Write([]byte(fileID))
-	h.Write([]byte{0})
-	h.Write([]byte(fmt.Sprintf("%d:%d", size, modTime.UnixNano())))
-	h.Write([]byte{0})
-	h.Write([]byte(prefix))
-	h.Write([]byte{0})
-	h.Write([]byte(tail))
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func canonicalBetter(version, digest, otherVersion, otherDigest string) bool {

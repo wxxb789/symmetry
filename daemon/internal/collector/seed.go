@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -30,19 +31,22 @@ type SwitchMarker struct {
 // SwitchReceipt is the daemon/control-trusted record for one completed switch
 // installation. Lookup by switch_id authenticates an on-disk SwitchMarker and
 // supplies the authoritative source lineage and target import boundary.
+// TargetIncarnationSeq binds the receipt to one target incarnation (defaults
+// to 1 when omitted; values other than 1 are rejected).
 type SwitchReceipt struct {
 	SwitchID              string
 	SeededTargetSessionID string
 	MarkerSHA256          string
 	SourceSessionID       string
 	SourceIncarnationSeq  int
+	TargetIncarnationSeq  int
 	TargetUpToTurnSeq     int
 	EntryDigests          []string
 }
 
 // SwitchReceiptStore resolves trusted switch receipts by switch_id.
 type SwitchReceiptStore interface {
-	LookupSwitchReceipt(switchID string) (SwitchReceipt, bool, error)
+	LookupSwitchReceipt(ctx context.Context, switchID string) (SwitchReceipt, bool, error)
 }
 
 // MemorySwitchReceiptStore is an in-memory SwitchReceiptStore for tests and
@@ -51,7 +55,10 @@ type MemorySwitchReceiptStore struct {
 	Receipts map[string]SwitchReceipt
 }
 
-func (s MemorySwitchReceiptStore) LookupSwitchReceipt(switchID string) (SwitchReceipt, bool, error) {
+func (s MemorySwitchReceiptStore) LookupSwitchReceipt(ctx context.Context, switchID string) (SwitchReceipt, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return SwitchReceipt{}, false, err
+	}
 	if s.Receipts == nil {
 		return SwitchReceipt{}, false, nil
 	}
@@ -73,13 +80,18 @@ func SeedEntryDigest(role Role, nativeEntryID, contentSHA256 string) string {
 
 // VerifySwitchMarker validates an installed marker against the trusted receipt
 // store. It requires matching switch_id, target session id, SHA-256 digest,
-// non-empty source lineage (source session id and positive incarnation), and
-// an explicit target boundary (UpToTurnSeq > 0 or EntryDigests).
+// non-empty source lineage (source session id and positive incarnation), target
+// incarnation 1, and an explicit target boundary (UpToTurnSeq > 0 or
+// authenticated EntryDigests).
 func VerifySwitchMarker(
+	ctx context.Context,
 	marker *SwitchMarker,
 	targetSessionID string,
 	store SwitchReceiptStore,
 ) (*SeedLineage, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	if marker == nil || store == nil || strings.TrimSpace(targetSessionID) == "" {
 		return nil, false, nil
 	}
@@ -89,7 +101,7 @@ func VerifySwitchMarker(
 	if switchID == "" || markerTarget == "" || markerTarget != targetSessionID || !isHexSHA256(markerSHA) {
 		return nil, false, nil
 	}
-	receipt, ok, err := store.LookupSwitchReceipt(switchID)
+	receipt, ok, err := store.LookupSwitchReceipt(ctx, switchID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -102,6 +114,13 @@ func VerifySwitchMarker(
 		return nil, false, nil
 	}
 	if strings.TrimSpace(receipt.SourceSessionID) == "" || receipt.SourceIncarnationSeq < 1 {
+		return nil, false, nil
+	}
+	targetInc := receipt.TargetIncarnationSeq
+	if targetInc == 0 {
+		targetInc = 1
+	}
+	if targetInc != 1 {
 		return nil, false, nil
 	}
 	digests := make([]string, 0, len(receipt.EntryDigests))
@@ -124,6 +143,7 @@ func VerifySwitchMarker(
 		SourceSessionID:      strings.TrimSpace(receipt.SourceSessionID),
 		SourceIncarnationSeq: receipt.SourceIncarnationSeq,
 		TargetSessionID:      targetSessionID,
+		TargetIncarnationSeq: targetInc,
 		UpToTurnSeq:          receipt.TargetUpToTurnSeq,
 		EntryDigests:         digests,
 	}, true, nil

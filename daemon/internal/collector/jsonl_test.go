@@ -301,8 +301,9 @@ func TestScanSnapshotDeterministicTieBreak(t *testing.T) {
 	if len(again.Records) != 0 {
 		t.Fatalf("reordering rows re-emitted evidence: %#v", again.Records)
 	}
-	if again.RowDigests["m1"].Digest != scan.RowDigests["m1"].Digest {
-		t.Fatalf("tie-break is not deterministic: %q vs %q", again.RowDigests["m1"].Digest, scan.RowDigests["m1"].Digest)
+	key := snapshotRowKey("m1")
+	if again.RowDigests[key].Digest != scan.RowDigests[key].Digest {
+		t.Fatalf("tie-break is not deterministic: %q vs %q", again.RowDigests[key].Digest, scan.RowDigests[key].Digest)
 	}
 }
 
@@ -369,7 +370,7 @@ func TestScanSnapshotPagesLargeSources(t *testing.T) {
 			}
 			emitted[id] = struct{}{}
 		}
-		cursor = SourceCursor{SourceID: "rows", PageOffset: scan.PageOffset, IncarnationState: IncarnationState{
+		cursor = SourceCursor{SourceID: "rows", IncarnationState: IncarnationState{
 			FileID: scan.FileID, IncarnationSeq: scan.IncarnationSeq, CommittedOffset: scan.NextOffset,
 			PrefixSHA256: scan.PrefixSHA256, TailSHA256: scan.TailSHA256,
 		}, RowDigests: scan.RowDigests}

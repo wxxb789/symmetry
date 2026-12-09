@@ -62,7 +62,6 @@ func advanceCursor(ref collector.SourceRef, cursor collector.SourceCursor, delta
 			LastTurnSeq:     last,
 			Continuation:    delta.Continuation,
 		},
-		PageOffset: delta.PageOffset,
 		RowDigests: delta.RowDigests,
 	}
 }
@@ -124,7 +123,7 @@ func TestClaudeParserMultiTurn(t *testing.T) {
 		t.Fatalf("tool result = %#v", result)
 	}
 	compaction, ok := draftWithRole(delta.Turns, collector.RoleCompaction)
-	if !ok || compaction.Content != "brief" || !compaction.IsImportedSeed {
+	if !ok || compaction.Content != "brief" || !compaction.NativeSeedHint {
 		t.Fatalf("compaction = %#v", compaction)
 	}
 }
@@ -174,7 +173,7 @@ func TestClaudeResultResolvesCallAcrossDeltas(t *testing.T) {
 	}
 	result := second.Turns[0]
 	if result.ToolName != "Read" || result.ToolClass != collector.ToolClassFile ||
-		len(result.ToolTargets) != 1 || result.ToolTargets[0] != "/repo/a.go" {
+		len(result.ToolTargets) != 1 || result.ToolTargets[0].Path != "/repo/a.go" {
 		t.Fatalf("result lost its call context across deltas: %#v", result)
 	}
 }
@@ -202,12 +201,12 @@ func TestCodexParserMultiTurnAndImportedReplay(t *testing.T) {
 		t.Fatalf("drafts = %d: %#v", len(delta.Turns), delta.Turns)
 	}
 	for _, draft := range delta.Turns {
-		if draft.Role == collector.RoleUser && draft.Content == "build it" && !draft.IsImportedSeed {
+		if draft.Role == collector.RoleUser && draft.Content == "build it" && !draft.NativeSeedHint {
 			break
 		}
 	}
 	assistant, _ := draftWithRole(delta.Turns, collector.RoleAssistant)
-	if assistant.Model != "gpt-x" || assistant.Content != "done" || assistant.IsImportedSeed {
+	if assistant.Model != "gpt-x" || assistant.Content != "done" || assistant.NativeSeedHint {
 		t.Fatalf("assistant = %#v", assistant)
 	}
 	result, _ := draftWithRole(delta.Turns, collector.RoleToolResult)
@@ -220,11 +219,11 @@ func TestCodexParserMultiTurnAndImportedReplay(t *testing.T) {
 		t.Fatalf("codex shell spelling was not classified: %#v", call)
 	}
 	imported, ok := draftWithEntry(delta.Turns, "m3")
-	if !ok || !imported.IsImportedSeed {
+	if !ok || !imported.NativeSeedHint {
 		t.Fatalf("replayed parent turn not marked imported: %#v", imported)
 	}
 	compaction, _ := draftWithRole(delta.Turns, collector.RoleCompaction)
-	if compaction.Content != "summary" || !compaction.IsImportedSeed {
+	if compaction.Content != "summary" || !compaction.NativeSeedHint {
 		t.Fatalf("compaction = %#v", compaction)
 	}
 }
@@ -327,10 +326,10 @@ func TestDSHParserSeedPrefixAndToolCalls(t *testing.T) {
 		t.Fatalf("drafts = %d: %#v", len(delta.Turns), delta.Turns)
 	}
 	for _, draft := range delta.Turns {
-		if draft.NativeEntryID == "m1" && !draft.IsImportedSeed {
+		if draft.NativeEntryID == "m1" && !draft.NativeSeedHint {
 			t.Fatalf("seeded turn not marked: %#v", draft)
 		}
-		if draft.NativeEntryID == "m2" && draft.IsImportedSeed {
+		if draft.NativeEntryID == "m2" && draft.NativeSeedHint {
 			t.Fatalf("own turn marked imported: %#v", draft)
 		}
 	}
@@ -466,7 +465,7 @@ func TestDiscoveryUsesLoggedSessionIdentityAndReceipt(t *testing.T) {
 			TargetUpToTurnSeq:     2,
 		},
 	}}
-	lineage, verified, err := collector.VerifySwitchMarker(refs[0].SwitchMarker, refs[0].NativeSessionID, store)
+	lineage, verified, err := collector.VerifySwitchMarker(context.Background(), refs[0].SwitchMarker, refs[0].NativeSessionID, store)
 	if err != nil || !verified || lineage.UpToTurnSeq != 2 || lineage.SourceSessionID != "old" {
 		t.Fatalf("verified lineage = %#v ok=%v err=%v", lineage, verified, err)
 	}
@@ -556,7 +555,7 @@ func TestCodexImportedFlagSurvivesDeltaBoundary(t *testing.T) {
 			`{"timestamp":"2026-01-01T00:00:03Z","type":"response_item","payload":{"type":"message","role":"user","id":"m3","content":[{"type":"input_text","text":"parent history"}]}}`+"\n",
 	)
 	second := parseProvider(t, Codex{}, ref, cursor)
-	if len(second.Turns) != 1 || !second.Turns[0].IsImportedSeed {
+	if len(second.Turns) != 1 || !second.Turns[0].NativeSeedHint {
 		t.Fatalf("foreign-session flag lost across the delta: %#v", second.Turns)
 	}
 }
@@ -574,7 +573,7 @@ func TestCodexToolResultResolvesCallAcrossDeltas(t *testing.T) {
 	second := parseProvider(t, Codex{}, ref, cursor)
 	if len(second.Turns) != 1 || second.Turns[0].ToolName != "read_file" ||
 		second.Turns[0].ToolClass != collector.ToolClassFile ||
-		len(second.Turns[0].ToolTargets) != 1 || second.Turns[0].ToolTargets[0] != "/repo/a.go" {
+		len(second.Turns[0].ToolTargets) != 1 || second.Turns[0].ToolTargets[0].Path != "/repo/a.go" {
 		t.Fatalf("call context lost across the delta: %#v", second.Turns)
 	}
 }
@@ -587,13 +586,13 @@ func TestDSHSeedHeaderSurvivesDeltaBoundary(t *testing.T) {
 	)
 	ref := refFor(path, "d1")
 	first := parseProvider(t, DSH{}, ref, collector.SourceCursor{})
-	if len(first.Turns) != 1 || !first.Turns[0].IsImportedSeed {
+	if len(first.Turns) != 1 || !first.Turns[0].NativeSeedHint {
 		t.Fatalf("first delta seed flag = %#v", first.Turns)
 	}
 	cursor := advanceCursor(ref, collector.SourceCursor{}, first)
 	appendSession(t, path, `{"type":"user/message","seq":2,"time":1760000002000,"surfaceOp":"append","data":{"message":{"id":"m2","role":"user","content":[{"type":"text","text":"still seeded"}]}}}`+"\n")
 	second := parseProvider(t, DSH{}, ref, cursor)
-	if len(second.Turns) != 1 || !second.Turns[0].IsImportedSeed {
+	if len(second.Turns) != 1 || !second.Turns[0].NativeSeedHint {
 		t.Fatalf("seed header lost across the delta: %#v", second.Turns)
 	}
 }

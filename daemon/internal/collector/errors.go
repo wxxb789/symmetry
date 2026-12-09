@@ -21,4 +21,5 @@ var (
 	ErrUnsupportedRecord         = errors.New("collector: record has no supported semantics")
 	ErrSourceChangedDuringRead   = errors.New("collector: source rewrote during read")
 	ErrInvalidReceipt            = errors.New("collector: unverified switch receipt")
+	ErrSnapshotBudgetExceeded    = errors.New("collector: snapshot exceeds row ledger budget")
 )

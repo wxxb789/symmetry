@@ -60,42 +60,88 @@ type codexContinuation struct {
 	Messages       *messageLedger `json:"m,omitempty"`
 }
 
+// messageCounter tracks unpaired canonical/event message counts per opaque
+// (turnScope, role, contentHash) key. Positive Canonical means canonical
+// response_item messages have been emitted awaiting their event_msg mirrors;
+// positive Event means an event_msg fallback was emitted awaiting a matching
+// canonical response_item. Because counts are integer balances rather than a
+// single boolean slot, N identical canonical messages + N identical mirrors
+// cancel pairwise cleanly (producing N turns, not N+1).
+type messageCounter struct {
+	Canonical int `json:"c,omitempty"`
+	Event     int `json:"e,omitempty"`
+}
+
 type messageLedger struct {
-	Values map[string]string `json:"v,omitempty"`
-	Order  []string          `json:"o,omitempty"`
+	Values map[string]messageCounter `json:"v,omitempty"`
+	Order  []string                  `json:"o,omitempty"`
 }
 
 func newMessageLedger(ledger *messageLedger) *messageLedger {
 	if ledger == nil {
-		return &messageLedger{Values: make(map[string]string, 16)}
+		return &messageLedger{Values: make(map[string]messageCounter, 16)}
 	}
 	if ledger.Values == nil {
-		ledger.Values = make(map[string]string, 16)
+		ledger.Values = make(map[string]messageCounter, 16)
 	}
 	return ledger
 }
 
-func (l *messageLedger) get(key string) (string, bool) {
-	if l == nil || key == "" {
-		return "", false
-	}
-	value, ok := l.Values[key]
-	return value, ok
-}
-
-func (l *messageLedger) put(key, value string) {
-	if key == "" {
-		return
-	}
+func (l *messageLedger) touch(key string) {
 	if _, exists := l.Values[key]; !exists {
 		l.Order = append(l.Order, key)
 	}
-	l.Values[key] = value
+}
+
+func (l *messageLedger) trim() {
 	for len(l.Order) > maxMessageLedger {
 		oldest := l.Order[0]
 		l.Order = l.Order[1:]
 		delete(l.Values, oldest)
 	}
+}
+
+// recordCanonical accounts for one canonical response_item message. If an
+// earlier delta already emitted an unmatched event_msg fallback for the same
+// key, it consumes one pending Event credit and returns suppressed=true;
+// otherwise it increments Canonical credit for a future event_msg mirror.
+func (l *messageLedger) recordCanonical(key string) (suppressed bool) {
+	if l == nil || key == "" {
+		return false
+	}
+	l.touch(key)
+	cnt := l.Values[key]
+	if cnt.Event > 0 {
+		cnt.Event--
+		l.Values[key] = cnt
+		l.trim()
+		return true
+	}
+	cnt.Canonical++
+	l.Values[key] = cnt
+	l.trim()
+	return false
+}
+
+// recordEvent accounts for one event_msg mirror. If an earlier canonical
+// response_item emitted this key, it consumes one Canonical credit and returns
+// suppressed=true; otherwise it increments Event credit.
+func (l *messageLedger) recordEvent(key string) (suppressed bool) {
+	if l == nil || key == "" {
+		return false
+	}
+	l.touch(key)
+	cnt := l.Values[key]
+	if cnt.Canonical > 0 {
+		cnt.Canonical--
+		l.Values[key] = cnt
+		l.trim()
+		return true
+	}
+	cnt.Event++
+	l.Values[key] = cnt
+	l.trim()
+	return false
 }
 
 func decodeCodex(
@@ -124,12 +170,13 @@ func decodeCodex(
 		lastTime = cursor.Session.StartedAt
 	}
 
-	// Pre-scan the delta to see which turn+role+content hashes appear as
-	// canonical response_item messages, so event_msg mirrors with unequal
-	// timestamps or either arrival order never duplicate a canonical message.
-	// Canonical messages themselves are NEVER deduplicated against each other by
-	// clock; only distinct representations (event_msg <-> response_item) within
-	// the same turn scope correlate via hashed (turnScope, role, contentHash).
+	// Pre-scan the current delta so when both an event_msg and its canonical
+	// response_item appear in the same batch (even event-first), we suppress
+	// the lower-fidelity event_msg and preserve the canonical response_item
+	// (along with its NativeEntryID).
+	canonicalInDelta := prescanCodexCanonical(records, turnKey, turnSeq)
+	canonicalSeen := make(map[string]int)
+
 	for _, record := range records {
 		object, ok := decodeObject(record.Line)
 		if !ok {
@@ -184,7 +231,7 @@ func decodeCodex(
 				NativeEntryID:  fieldString(payload, "id"),
 				Role:           collector.RoleCompaction,
 				Content:        content,
-				IsImportedSeed: foreign,
+				NativeSeedHint: foreign,
 				OccurredAt:     occurredAt,
 			})
 		case "response_item":
@@ -203,14 +250,11 @@ func decodeCodex(
 				if strings.TrimSpace(text) == "" {
 					continue
 				}
-				// Dedup only against an already-emitted event_msg mirror in the
-				// same turn scope, never against another distinct canonical message.
 				pairKey := codexMirrorKey(turnKey, role, text)
-				if source, seen := messages.get(pairKey); seen && source == "event" {
-					messages.put(pairKey, "canonical")
+				canonicalSeen[pairKey]++
+				if messages.recordCanonical(pairKey) {
 					continue
 				}
-				messages.put(pairKey, "canonical")
 				resolved, ok := roleOf(role)
 				if !ok {
 					continue
@@ -220,7 +264,7 @@ func decodeCodex(
 					Role:           resolved,
 					Model:          model,
 					Content:        text,
-					IsImportedSeed: foreign,
+					NativeSeedHint: foreign,
 					OccurredAt:     occurredAt,
 				})
 			case "function_call", "custom_tool_call", "local_shell_call":
@@ -235,29 +279,36 @@ func decodeCodex(
 					arguments = fieldRaw(payload, "input")
 				}
 				structured := normalizeArguments(arguments)
-				extracted := extractToolTargets(name, structured)
 				class := codexToolClass(payloadType, name, payload, structured)
 				allowMissing := class == collector.ToolClassFile && nameIn(name, codexWriteTools)
-				tools.record(callID, record.Offset, toolCallInfo{
-					Name:         name,
-					Class:        class,
-					Paths:        extracted.Paths,
-					Overflow:     extracted.Overflow,
-					AllowMissing: allowMissing,
+				targetInput := structured
+				if len(targetInput) == 0 && payloadType == "custom_tool_call" && strings.EqualFold(strings.TrimSpace(name), "apply_patch") {
+					targetInput = arguments
+				}
+				extracted := extractToolTargets(name, targetInput, allowMissing)
+				tools.record(callID, record, toolCallInfo{
+					Name:     name,
+					Class:    class,
+					Targets:  extracted.Targets,
+					Overflow: extracted.Overflow,
 				})
+				contentText := ""
+				if len(structured) == 0 {
+					contentText, _ = decodeStructuredOrText(arguments)
+				}
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:      callID,
-					Role:               collector.RoleToolCall,
-					Model:              model,
-					ToolName:           name,
-					ToolClass:          class,
-					StructuredPayload:  structured,
-					FilesTouched:       extracted.Paths,
-					ToolTargets:        extracted.Paths,
-					TargetOverflow:     extracted.Overflow,
-					AllowMissingTarget: allowMissing,
-					IsImportedSeed:     foreign,
-					OccurredAt:         occurredAt,
+					NativeEntryID:     callID,
+					Role:              collector.RoleToolCall,
+					Model:             model,
+					ToolName:          name,
+					ToolClass:         class,
+					Content:           contentText,
+					StructuredPayload: structured,
+					FilesTouched:      targetPaths(extracted.Targets),
+					ToolTargets:       extracted.Targets,
+					TargetOverflow:    extracted.Overflow,
+					NativeSeedHint:    foreign,
+					OccurredAt:        occurredAt,
 				})
 			case "function_call_output", "custom_tool_call_output":
 				callID := fieldString(payload, "call_id")
@@ -268,19 +319,18 @@ func decodeCodex(
 				}
 				content, structuredOut := decodeStructuredOrText(fieldRaw(payload, "output"))
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:      codexResultEntryID(entryID, callID),
-					ParentEntryID:      callID,
-					Role:               collector.RoleToolResult,
-					ToolName:           info.Name,
-					ToolClass:          class,
-					Content:            content,
-					StructuredPayload:  structuredOut,
-					FilesTouched:       info.Paths,
-					ToolTargets:        info.Paths,
-					TargetOverflow:     info.Overflow,
-					AllowMissingTarget: info.AllowMissing,
-					IsImportedSeed:     foreign,
-					OccurredAt:         occurredAt,
+					NativeEntryID:     codexResultEntryID(entryID, callID),
+					ParentEntryID:     callID,
+					Role:              collector.RoleToolResult,
+					ToolName:          info.Name,
+					ToolClass:         class,
+					Content:           content,
+					StructuredPayload: structuredOut,
+					FilesTouched:      targetPaths(info.Targets),
+					ToolTargets:       info.Targets,
+					TargetOverflow:    info.Overflow,
+					NativeSeedHint:    foreign,
+					OccurredAt:        occurredAt,
 				})
 			}
 		case "event_msg":
@@ -310,14 +360,16 @@ func decodeCodex(
 				continue
 			}
 			pairKey := codexMirrorKey(turnKey, role, text)
-			if source, seen := messages.get(pairKey); seen && source == "canonical" {
-				// Already emitted from the canonical response_item representation;
-				// consume the mirror mark so a genuinely repeated second message
-				// later in the same turn is not dropped.
-				messages.put(pairKey, "matched")
+			// If a canonical response_item with the same key appears later in
+			// this delta, drop the event_msg mirror so the canonical draft (with
+			// NativeEntryID) is emitted instead.
+			if canonicalInDelta[pairKey] > canonicalSeen[pairKey] {
+				canonicalInDelta[pairKey]--
 				continue
 			}
-			messages.put(pairKey, "event")
+			if messages.recordEvent(pairKey) {
+				continue
+			}
 			resolved, ok := roleOf(role)
 			if !ok {
 				continue
@@ -326,7 +378,7 @@ func decodeCodex(
 				Role:           resolved,
 				Model:          model,
 				Content:        text,
-				IsImportedSeed: foreign,
+				NativeSeedHint: foreign,
 				OccurredAt:     occurredAt,
 			})
 		}
@@ -344,9 +396,56 @@ func decodeCodex(
 			TurnSeq:        turnSeq,
 			Messages:       messages,
 		},
+		Unsupported: tools.lostCount(),
 	}
 }
 
+// prescanCodexCanonical counts canonical response_item messages per mirror key
+// in the current delta so an event_msg that precedes its canonical item in the
+// same delta is suppressed in favor of the higher-fidelity canonical item.
+func prescanCodexCanonical(records []collector.Record, startTurnKey string, startTurnSeq int) map[string]int {
+	counts := make(map[string]int)
+	turnKey := startTurnKey
+	turnSeq := startTurnSeq
+	for _, record := range records {
+		object, ok := decodeObject(record.Line)
+		if !ok {
+			continue
+		}
+		switch fieldString(object, "type") {
+		case "turn_context":
+			payload := nested(object, "payload")
+			if tid := firstNonEmpty(fieldString(payload, "turn_id"), fieldString(payload, "id")); tid != "" {
+				turnKey = opaqueKey("turn", tid)
+			} else {
+				turnSeq++
+				turnKey = opaqueKey("turnseq", itoa(turnSeq))
+			}
+		case "event_msg":
+			payload := nested(object, "payload")
+			if payload != nil && fieldString(payload, "type") == "task_started" {
+				if tid := fieldString(payload, "turn_id"); tid != "" {
+					turnKey = opaqueKey("turn", tid)
+				}
+			}
+		case "response_item":
+			payload := nested(object, "payload")
+			if payload == nil || fieldString(payload, "type") != "message" {
+				continue
+			}
+			role := fieldString(payload, "role")
+			if role != "user" && role != "assistant" {
+				continue
+			}
+			text := contentText(fieldRaw(payload, "content"))
+			if strings.TrimSpace(text) == "" {
+				continue
+			}
+			counts[codexMirrorKey(turnKey, role, text)]++
+		}
+	}
+	return counts
+}
 // codexMirrorKey returns an opaque hashed key scoped to the native turn id,
 // role, and content digest so canonical response_item and event_msg mirrors
 // correlate regardless of timestamp drift or arrival order without persisting
@@ -396,20 +495,25 @@ func reconstructCodexCall(line []byte, callID string) (toolCallInfo, bool) {
 		arguments = fieldRaw(payload, "input")
 	}
 	structured := normalizeArguments(arguments)
-	extracted := extractToolTargets(name, structured)
 	class := codexToolClass(payloadType, name, payload, structured)
+	allowMissing := class == collector.ToolClassFile && nameIn(name, codexWriteTools)
+	targetInput := structured
+	if len(targetInput) == 0 && payloadType == "custom_tool_call" && strings.EqualFold(strings.TrimSpace(name), "apply_patch") {
+		targetInput = arguments
+	}
+	extracted := extractToolTargets(name, targetInput, allowMissing)
 	return toolCallInfo{
-		Name:         name,
-		Class:        class,
-		Paths:        extracted.Paths,
-		Overflow:     extracted.Overflow,
-		AllowMissing: class == collector.ToolClassFile && nameIn(name, codexWriteTools),
+		Name:     name,
+		Class:    class,
+		Targets:  extracted.Targets,
+		Overflow: extracted.Overflow,
 	}, true
 }
 
 // codexToolClass checks native payload type, shell evidence, and MCP evidence
-// BEFORE the file-tool name allowlist so shell/MCP invocations can never pass
-// as built-in file tools.
+// BEFORE the file-tool name allowlist so shell/MCP invocations and arbitrary
+// custom_tool_call invocations (except Codex's built-in apply_patch with
+// valid patch input) can never pass as built-in file tools on bare name alone.
 func codexToolClass(payloadType, name string, payload jsonObject, structured json.RawMessage) collector.ToolClass {
 	switch {
 	case payloadType == "local_shell_call":
@@ -418,13 +522,67 @@ func codexToolClass(payloadType, name string, payload jsonObject, structured jso
 		return collector.ToolClassMCP
 	case nameIn(name, codexShellTools), hasCommandArgument(structured):
 		return collector.ToolClassShell
+	case payloadType == "custom_tool_call":
+		// Codex's custom_tool_call carries custom/freeform tools; only Codex's
+		// built-in apply_patch with a recognized patch document is a bounded
+		// file tool. All other custom_tool_call names fail closed as Other.
+		if strings.EqualFold(strings.TrimSpace(name), "apply_patch") && codexHasPatchPayload(payload, structured) {
+			return collector.ToolClassFile
+		}
+		return collector.ToolClassOther
 	case nameIn(name, codexFileTools):
+		if !codexFileSchemaValid(name, structured) {
+			return collector.ToolClassOther
+		}
 		return collector.ToolClassFile
 	default:
 		return collector.ToolClassOther
 	}
 }
 
+func codexHasPatchPayload(payload jsonObject, structured json.RawMessage) bool {
+	var text string
+	if object, ok := decodeObject(structured); ok {
+		for _, key := range []string{"input", "patch", "diff"} {
+			if v := fieldString(object, key); v != "" {
+				text = v
+				break
+			}
+		}
+	}
+	if text == "" && payload != nil {
+		text = fieldString(payload, "input")
+	}
+	return strings.Contains(text, "*** Begin Patch")
+}
+
+// codexFileSchemaValid checks that a built-in function_call file tool uses a
+// recognized structured schema whose keys do not include unknown extra path or
+// command fields that target extraction could miss.
+func codexFileSchemaValid(name string, structured json.RawMessage) bool {
+	if strings.EqualFold(strings.TrimSpace(name), "apply_patch") {
+		return codexHasPatchPayload(nil, structured)
+	}
+	object, ok := decodeObject(structured)
+	if !ok || len(object) == 0 {
+		return false
+	}
+	for key := range object {
+		switch key {
+		case "file_path", "filePath", "path", "notebook_path", "notebookPath",
+			"file", "target_file", "targetFile", "filepath",
+			"files", "paths", "file_paths",
+			"offset", "limit", "start_line", "end_line", "line", "lines",
+			"content", "old_string", "new_string", "old_str", "new_str",
+			"replace_all", "pattern", "query", "glob", "include", "exclude",
+			"depth", "max_depth", "recursive", "encoding", "view_range",
+			"indentation", "mode":
+		default:
+			return false
+		}
+	}
+	return true
+}
 func codexResultEntryID(entryID, callID string) string {
 	if entryID != "" {
 		return entryID

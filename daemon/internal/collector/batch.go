@@ -17,21 +17,23 @@ import (
 // harnesses that share a native id, and the binding carries the authority
 // decision that allowed the upload.
 type BatchSource struct {
-	HarnessKind         string    `json:"harness_kind"`
-	HarnessVersion      string    `json:"harness_version,omitempty"`
-	NativeSessionID     string    `json:"native_session_id"`
-	OwnerSessionID      string    `json:"owner_session_id,omitempty"`
-	Origin              Origin    `json:"origin"`
-	RepositorySlug      string    `json:"repository_slug,omitempty"`
-	RunID               string    `json:"run_id,omitempty"`
-	GitBranch           string    `json:"git_branch,omitempty"`
-	Title               string    `json:"title,omitempty"`
-	SeedSwitchID        string    `json:"seed_switch_id,omitempty"`
-	SeedReceiptSHA256   string    `json:"seed_receipt_sha256,omitempty"`
-	SeedSourceSessionID string    `json:"seed_source_session_id,omitempty"`
-	SeedIncarnationSeq  int       `json:"seed_incarnation_seq,omitempty"`
-	SeedUpToTurnSeq     int       `json:"seed_up_to_turn_seq,omitempty"`
-	StartedAt           time.Time `json:"started_at"`
+	HarnessKind             string    `json:"harness_kind"`
+	HarnessVersion          string    `json:"harness_version,omitempty"`
+	NativeSessionID         string    `json:"native_session_id"`
+	OwnerSessionID          string    `json:"owner_session_id,omitempty"`
+	Origin                  Origin    `json:"origin"`
+	RepositorySlug          string    `json:"repository_slug,omitempty"`
+	RunID                   string    `json:"run_id,omitempty"`
+	GitBranch               string    `json:"git_branch,omitempty"`
+	Title                   string    `json:"title,omitempty"`
+	SeedSwitchID            string    `json:"seed_switch_id,omitempty"`
+	SeedReceiptSHA256       string    `json:"seed_receipt_sha256,omitempty"`
+	SeedSourceSessionID     string    `json:"seed_source_session_id,omitempty"`
+	SeedIncarnationSeq      int       `json:"seed_incarnation_seq,omitempty"`
+	SeedTargetIncarnation   int       `json:"seed_target_incarnation,omitempty"`
+	SeedUpToTurnSeq         int       `json:"seed_up_to_turn_seq,omitempty"`
+	SeedEntryDigests        []string  `json:"seed_entry_digests,omitempty"`
+	StartedAt               time.Time `json:"started_at"`
 }
 
 type IngestBatch struct {
@@ -312,6 +314,20 @@ func validateBatchSource(source BatchSource) error {
 		len(source.SeedSwitchID) > MaxSwitchIDBytes ||
 		len(source.SeedSourceSessionID) > MaxNativeSessionIDBytes {
 		return fmt.Errorf("%w: source envelope exceeds cap", ErrInvalidBatch)
+	}
+	if source.SeedReceiptSHA256 != "" && !isHexSHA256(source.SeedReceiptSHA256) {
+		return fmt.Errorf("%w: invalid seed_receipt_sha256", ErrInvalidBatch)
+	}
+	if len(source.SeedEntryDigests) > MaxSeedEntryDigests {
+		return fmt.Errorf("%w: seed_entry_digests exceeds cap", ErrInvalidBatch)
+	}
+	for _, digest := range source.SeedEntryDigests {
+		if !isHexSHA256(digest) {
+			return fmt.Errorf("%w: invalid seed entry digest", ErrInvalidBatch)
+		}
+	}
+	if source.SeedTargetIncarnation < 0 {
+		return fmt.Errorf("%w: invalid seed_target_incarnation", ErrInvalidBatch)
 	}
 	if !source.StartedAt.IsZero() && !isMarshalableTime(source.StartedAt) {
 		return fmt.Errorf("%w: invalid started_at timestamp", ErrInvalidBatch)

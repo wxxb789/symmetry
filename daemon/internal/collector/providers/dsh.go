@@ -124,14 +124,14 @@ func decodeDSH(
 				continue
 			}
 			role := fieldString(message, "role")
-			if !dshEventRoleValid(eventType, role) {
+			if !dshEventMessageValid(eventType, message, role) {
 				unsupported++
 				continue
 			}
 			model := fieldString(nested(message, "source"), "model")
 			entryID := fieldString(message, "id")
 			parentID := firstNonEmpty(fieldString(message, "parentId"), fieldString(message, "parentID"))
-			drafts = appendDSHMessage(drafts, ref.Path, cursor.FileID, record.Offset, message, role, model, entryID, parentID, tools, occurredAt, imported)
+			drafts = appendDSHMessage(drafts, ref.Path, cursor.FileID, record, eventType, message, role, model, entryID, parentID, tools, occurredAt, imported)
 		case "tool/call":
 			callID := fieldString(data, "callId")
 			if callID == "" || tools.has(callID) {
@@ -139,28 +139,26 @@ func decodeDSH(
 			}
 			name := fieldString(data, "name")
 			structured := normalizeArguments(fieldRaw(data, "arguments"))
-			extracted := extractToolTargets(name, structured)
 			class := dshToolClass(name, data, structured)
 			allowMissing := class == collector.ToolClassFile && nameIn(name, dshWriteTools)
-			tools.record(callID, record.Offset, toolCallInfo{
-				Name:         name,
-				Class:        class,
-				Paths:        extracted.Paths,
-				Overflow:     extracted.Overflow,
-				AllowMissing: allowMissing,
+			extracted := extractToolTargets(name, structured, allowMissing)
+			tools.record(callID, record, toolCallInfo{
+				Name:     name,
+				Class:    class,
+				Targets:  extracted.Targets,
+				Overflow: extracted.Overflow,
 			})
 			drafts = append(drafts, collector.TurnDraft{
-				NativeEntryID:      callID,
-				Role:               collector.RoleToolCall,
-				ToolName:           name,
-				ToolClass:          class,
-				StructuredPayload:  structured,
-				FilesTouched:       extracted.Paths,
-				ToolTargets:        extracted.Paths,
-				TargetOverflow:     extracted.Overflow,
-				AllowMissingTarget: allowMissing,
-				IsImportedSeed:     imported,
-				OccurredAt:         occurredAt,
+				NativeEntryID:     callID,
+				Role:              collector.RoleToolCall,
+				ToolName:          name,
+				ToolClass:         class,
+				StructuredPayload: structured,
+				FilesTouched:      targetPaths(extracted.Targets),
+				ToolTargets:       extracted.Targets,
+				TargetOverflow:    extracted.Overflow,
+				NativeSeedHint:    imported,
+				OccurredAt:        occurredAt,
 			})
 		case "compaction/summary":
 			content := fieldString(data, "summary")
@@ -174,7 +172,7 @@ func decodeDSH(
 				NativeEntryID:  fieldString(nested(data, "message"), "id"),
 				Role:           collector.RoleCompaction,
 				Content:        content,
-				IsImportedSeed: imported,
+				NativeSeedHint: imported,
 				OccurredAt:     occurredAt,
 			})
 		}
@@ -187,7 +185,7 @@ func decodeDSH(
 			SeedActive: seedActive,
 			SeedLimit:  seedLimit,
 		},
-		Unsupported: unsupported,
+		Unsupported: unsupported + tools.lostCount(),
 	}
 }
 
@@ -200,14 +198,27 @@ func dshIsSurfaceEvent(eventType string) bool {
 	}
 }
 
-func dshEventRoleValid(eventType, role string) bool {
+// dshEventMessageValid validates the event-type/message-role pairing across
+// witnessed DSH schema versions while rejecting "system" and forged roles:
+//   - user/message: role == "user"
+//   - assistant/message: role == "assistant"
+//   - tool/result:
+//     * v2–v4: role in ("tool", "toolResult", "tool_result")
+//     * v0 native: role == "user" AND source.kind == "tool"
+func dshEventMessageValid(eventType string, message jsonObject, role string) bool {
 	switch eventType {
 	case "user/message":
 		return role == "user"
 	case "assistant/message":
 		return role == "assistant"
 	case "tool/result":
-		return role == "tool" || role == "toolResult" || role == "tool_result"
+		if role == "tool" || role == "toolResult" || role == "tool_result" {
+			return true
+		}
+		if role == "user" && fieldString(nested(message, "source"), "kind") == "tool" {
+			return true
+		}
+		return false
 	default:
 		return false
 	}
@@ -247,7 +258,8 @@ func appendDSHMessage(
 	drafts []collector.TurnDraft,
 	sourcePath string,
 	expectedFileID string,
-	recordOffset int64,
+	record collector.Record,
+	eventType string,
 	message jsonObject,
 	role, model, entryID, parentID string,
 	tools *toolLedger,
@@ -256,9 +268,18 @@ func appendDSHMessage(
 ) []collector.TurnDraft {
 	blocks, ok := blocksOf(fieldRaw(message, "content"))
 	if !ok {
+		if eventType == "tool/result" {
+			if msgCallID := firstNonEmpty(fieldString(message, "toolCallId"), fieldString(message, "tool_call_id")); msgCallID != "" {
+				content, structuredOut := decodeStructuredOrText(fieldRaw(message, "content"))
+				if strings.TrimSpace(content) != "" || len(structuredOut) > 0 {
+					drafts = appendDSHToolResult(drafts, sourcePath, expectedFileID, entryID, msgCallID, content, structuredOut, fieldBool(message, "isError"), tools, occurredAt, imported)
+				}
+			}
+		}
 		return drafts
 	}
 	var textParts []string
+	emittedToolResult := false
 	for _, block := range blocks {
 		switch fieldString(block, "type") {
 		case "text":
@@ -272,67 +293,51 @@ func appendDSHMessage(
 			callID := fieldString(block, "id")
 			name := fieldString(block, "name")
 			structured := normalizeArguments(fieldRaw(block, "arguments"))
-			extracted := extractToolTargets(name, structured)
 			class := dshToolClass(name, block, structured)
 			allowMissing := class == collector.ToolClassFile && nameIn(name, dshWriteTools)
-			tools.record(callID, recordOffset, toolCallInfo{
-				Name:         name,
-				Class:        class,
-				Paths:        extracted.Paths,
-				Overflow:     extracted.Overflow,
-				AllowMissing: allowMissing,
+			extracted := extractToolTargets(name, structured, allowMissing)
+			tools.record(callID, record, toolCallInfo{
+				Name:     name,
+				Class:    class,
+				Targets:  extracted.Targets,
+				Overflow: extracted.Overflow,
 			})
 			drafts = append(drafts, collector.TurnDraft{
-				NativeEntryID:      callID,
-				ParentEntryID:      entryID,
-				Role:               collector.RoleToolCall,
-				Model:              model,
-				ToolName:           name,
-				ToolClass:          class,
-				StructuredPayload:  structured,
-				FilesTouched:       extracted.Paths,
-				ToolTargets:        extracted.Paths,
-				TargetOverflow:     extracted.Overflow,
-				AllowMissingTarget: allowMissing,
-				IsImportedSeed:     imported,
-				OccurredAt:         occurredAt,
+				NativeEntryID:     callID,
+				ParentEntryID:     entryID,
+				Role:              collector.RoleToolCall,
+				Model:             model,
+				ToolName:          name,
+				ToolClass:         class,
+				StructuredPayload: structured,
+				FilesTouched:      targetPaths(extracted.Targets),
+				ToolTargets:       extracted.Targets,
+				TargetOverflow:    extracted.Overflow,
+				NativeSeedHint:    imported,
+				OccurredAt:        occurredAt,
 			})
 		case "tool-result":
-			if role != "tool" && role != "toolResult" && role != "tool_result" {
+			if eventType != "tool/result" {
 				continue
 			}
-			callID := fieldString(block, "toolCallId")
-			info, resolved := tools.resolve(callID, true, sourcePath, expectedFileID, reconstructDSHCall)
-			class := collector.ToolClassOther
-			if resolved {
-				class = info.Class
-			}
-			payload := json.RawMessage(nil)
-			if fieldBool(block, "isError") {
-				payload = json.RawMessage(`{"is_error":true}`)
-			}
+			callID := firstNonEmpty(fieldString(block, "toolCallId"), fieldString(message, "toolCallId"))
 			content, structuredOut := decodeStructuredOrText(fieldRaw(block, "content"))
-			if len(structuredOut) > 0 && len(payload) == 0 {
-				payload = structuredOut
-			}
-			drafts = append(drafts, collector.TurnDraft{
-				NativeEntryID:      dshResultID(entryID, callID),
-				ParentEntryID:      callID,
-				Role:               collector.RoleToolResult,
-				ToolName:           info.Name,
-				ToolClass:          class,
-				Content:            content,
-				StructuredPayload:  payload,
-				FilesTouched:       info.Paths,
-				ToolTargets:        info.Paths,
-				TargetOverflow:     info.Overflow,
-				AllowMissingTarget: info.AllowMissing,
-				IsImportedSeed:     imported,
-				OccurredAt:         occurredAt,
-			})
+			isErr := fieldBool(block, "isError") || fieldBool(message, "isError")
+			drafts = appendDSHToolResult(drafts, sourcePath, expectedFileID, entryID, callID, content, structuredOut, isErr, tools, occurredAt, imported)
+			emittedToolResult = true
 		}
 	}
-	if text := strings.Join(textParts, "\n"); strings.TrimSpace(text) != "" {
+	text := strings.Join(textParts, "\n")
+	if eventType == "tool/result" {
+		// DSH v4 carries role:"tool", message-level toolCallId, and text content blocks.
+		if !emittedToolResult && strings.TrimSpace(text) != "" {
+			if callID := firstNonEmpty(fieldString(message, "toolCallId"), fieldString(message, "tool_call_id")); callID != "" {
+				drafts = appendDSHToolResult(drafts, sourcePath, expectedFileID, entryID, callID, text, nil, fieldBool(message, "isError"), tools, occurredAt, imported)
+			}
+		}
+		return drafts
+	}
+	if strings.TrimSpace(text) != "" {
 		if resolved, ok := roleOf(role); ok {
 			drafts = append(drafts, collector.TurnDraft{
 				NativeEntryID:  entryID,
@@ -340,12 +345,51 @@ func appendDSHMessage(
 				Role:           resolved,
 				Model:          model,
 				Content:        text,
-				IsImportedSeed: imported,
+				NativeSeedHint: imported,
 				OccurredAt:     occurredAt,
 			})
 		}
 	}
 	return drafts
+}
+
+func appendDSHToolResult(
+	drafts []collector.TurnDraft,
+	sourcePath string,
+	expectedFileID string,
+	entryID, callID, content string,
+	structuredOut json.RawMessage,
+	isError bool,
+	tools *toolLedger,
+	occurredAt time.Time,
+	imported bool,
+) []collector.TurnDraft {
+	info, resolved := tools.resolve(callID, true, sourcePath, expectedFileID, reconstructDSHCall)
+	class := collector.ToolClassOther
+	if resolved {
+		class = info.Class
+	}
+	payload := json.RawMessage(nil)
+	if isError {
+		payload = json.RawMessage(`{"is_error":true}`)
+	}
+	if len(structuredOut) > 0 && len(payload) == 0 {
+		payload = structuredOut
+	}
+	return append(drafts, collector.TurnDraft{
+		NativeEntryID:     dshResultID(entryID, callID),
+		ParentEntryID:     callID,
+		Role:              collector.RoleToolResult,
+		ToolName:          info.Name,
+		ToolClass:         class,
+		Content:           content,
+		StructuredPayload: payload,
+		FilesTouched:      targetPaths(info.Targets),
+		ToolTargets:       info.Targets,
+		TargetOverflow:    info.Overflow,
+		NativeSeedHint:    imported,
+		OccurredAt:        occurredAt,
+	})
 }
 
 func reconstructDSHCall(line []byte, callID string) (toolCallInfo, bool) {
@@ -360,14 +404,14 @@ func reconstructDSHCall(line []byte, callID string) (toolCallInfo, bool) {
 		}
 		name := fieldString(data, "name")
 		structured := normalizeArguments(fieldRaw(data, "arguments"))
-		extracted := extractToolTargets(name, structured)
 		class := dshToolClass(name, data, structured)
+		allowMissing := class == collector.ToolClassFile && nameIn(name, dshWriteTools)
+		extracted := extractToolTargets(name, structured, allowMissing)
 		return toolCallInfo{
-			Name:         name,
-			Class:        class,
-			Paths:        extracted.Paths,
-			Overflow:     extracted.Overflow,
-			AllowMissing: class == collector.ToolClassFile && nameIn(name, dshWriteTools),
+			Name:     name,
+			Class:    class,
+			Targets:  extracted.Targets,
+			Overflow: extracted.Overflow,
 		}, true
 	}
 	blocks, ok := blocksOf(fieldRaw(nested(data, "message"), "content"))
@@ -380,14 +424,14 @@ func reconstructDSHCall(line []byte, callID string) (toolCallInfo, bool) {
 		}
 		name := fieldString(block, "name")
 		structured := normalizeArguments(fieldRaw(block, "arguments"))
-		extracted := extractToolTargets(name, structured)
 		class := dshToolClass(name, block, structured)
+		allowMissing := class == collector.ToolClassFile && nameIn(name, dshWriteTools)
+		extracted := extractToolTargets(name, structured, allowMissing)
 		return toolCallInfo{
-			Name:         name,
-			Class:        class,
-			Paths:        extracted.Paths,
-			Overflow:     extracted.Overflow,
-			AllowMissing: class == collector.ToolClassFile && nameIn(name, dshWriteTools),
+			Name:     name,
+			Class:    class,
+			Targets:  extracted.Targets,
+			Overflow: extracted.Overflow,
 		}, true
 	}
 	return toolCallInfo{}, false
