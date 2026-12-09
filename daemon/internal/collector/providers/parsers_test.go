@@ -1,0 +1,388 @@
+package providers
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/wxxb789/symmetry/daemon/internal/collector"
+)
+
+func writeSession(t *testing.T, path string, lines ...string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func appendSession(t *testing.T, path, text string) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.WriteString(text); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func parseProvider(
+	t *testing.T,
+	provider collector.Provider,
+	ref collector.SourceRef,
+	cursor collector.SourceCursor,
+) collector.ParseDelta {
+	t.Helper()
+	delta, err := provider.ParseIncremental(context.Background(), ref, cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return delta
+}
+
+func advanceCursor(ref collector.SourceRef, cursor collector.SourceCursor, delta collector.ParseDelta) collector.SourceCursor {
+	last := len(delta.Turns)
+	if delta.IncarnationSeq == cursor.IncarnationSeq {
+		last += cursor.LastTurnSeq
+	}
+	return collector.SourceCursor{
+		SourceID: ref.SourceID,
+		IncarnationState: collector.IncarnationState{
+			FileID:          delta.FileID,
+			IncarnationSeq:  delta.IncarnationSeq,
+			CommittedOffset: delta.NextOffset,
+			PrefixSHA256:    delta.PrefixSHA256,
+			LastTurnSeq:     last,
+		},
+		RowDigests: delta.RowDigests,
+	}
+}
+
+func draftWithEntry(drafts []collector.TurnDraft, entryID string) (collector.TurnDraft, bool) {
+	for _, draft := range drafts {
+		if draft.NativeEntryID == entryID {
+			return draft, true
+		}
+	}
+	return collector.TurnDraft{}, false
+}
+
+func draftWithRole(drafts []collector.TurnDraft, role collector.Role) (collector.TurnDraft, bool) {
+	for _, draft := range drafts {
+		if draft.Role == role {
+			return draft, true
+		}
+	}
+	return collector.TurnDraft{}, false
+}
+
+func refFor(path, sessionID string) collector.SourceRef {
+	return collector.SourceRef{
+		Kind:            "test",
+		SourceID:        "test:" + path,
+		Path:            path,
+		NativeSessionID: sessionID,
+		Origin:          collector.OriginSymmetryRun,
+	}
+}
+
+const claudeFirst = `{"type":"user","uuid":"u1","parentUuid":null,"sessionId":"s1","cwd":"/repo","gitBranch":"main","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"hello"}}`
+
+func TestClaudeParserMultiTurn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s1.jsonl")
+	writeSession(t, path,
+		claudeFirst,
+		`{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"s1","timestamp":"2026-01-01T00:00:01Z","message":{"role":"assistant","model":"claude-x","content":[{"type":"text","text":"hi"},{"type":"tool_use","id":"t1","name":"read","input":{"file_path":"/repo/a.go"}}]}}`,
+		`{"type":"user","uuid":"u2","parentUuid":"a1","sessionId":"s1","timestamp":"2026-01-01T00:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"package a"}]}]}}`,
+		`{"type":"user","uuid":"u3","parentUuid":"u2","sessionId":"other","isCompactSummary":true,"timestamp":"2026-01-01T00:00:03Z","message":{"role":"user","content":"brief"}}`,
+	)
+	delta := parseProvider(t, Claude{}, refFor(path, "s1"), collector.SourceCursor{})
+	if delta.Session == nil || delta.Session.CWD != "/repo" || delta.Session.GitBranch != "main" {
+		t.Fatalf("session metadata = %#v", delta.Session)
+	}
+	if len(delta.Turns) != 5 {
+		t.Fatalf("drafts = %d: %#v", len(delta.Turns), delta.Turns)
+	}
+	call, ok := draftWithEntry(delta.Turns, "t1")
+	if !ok || call.Role != collector.RoleToolCall || call.ToolName != "read" ||
+		len(call.FilesTouched) != 1 || call.FilesTouched[0] != "/repo/a.go" {
+		t.Fatalf("tool call = %#v", call)
+	}
+	result, ok := draftWithRole(delta.Turns, collector.RoleToolResult)
+	if !ok || result.ToolName != "read" || result.Content != "package a" || result.ParentEntryID != "t1" {
+		t.Fatalf("tool result = %#v", result)
+	}
+	compaction, ok := draftWithRole(delta.Turns, collector.RoleCompaction)
+	if !ok || compaction.Content != "brief" || !compaction.IsImportedSeed {
+		t.Fatalf("compaction = %#v", compaction)
+	}
+}
+
+func TestClaudeParserHoldsPartialLineUntilNewline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s1.jsonl")
+	writeSession(t, path, claudeFirst)
+	assistant := `{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"s1","timestamp":"2026-01-01T00:00:01Z","message":{"role":"assistant","content":"later"}}`
+	appendSession(t, path, assistant)
+	ref := refFor(path, "s1")
+	first := parseProvider(t, Claude{}, ref, collector.SourceCursor{})
+	if len(first.Turns) != 1 {
+		t.Fatalf("first parse drafts = %d", len(first.Turns))
+	}
+	cursor := advanceCursor(ref, collector.SourceCursor{}, first)
+	second := parseProvider(t, Claude{}, ref, cursor)
+	if len(second.Turns) != 0 || second.NextOffset != first.NextOffset || second.Rewritten {
+		t.Fatalf("partial line must be ignored: %#v", second)
+	}
+	appendSession(t, path, "\n")
+	third := parseProvider(t, Claude{}, ref, cursor)
+	if len(third.Turns) != 1 || third.Turns[0].NativeEntryID != "a1" || third.Rewritten {
+		t.Fatalf("completed line not emitted once: %#v", third)
+	}
+	fourth := parseProvider(t, Claude{}, ref, advanceCursor(ref, cursor, third))
+	if len(fourth.Turns) != 0 {
+		t.Fatalf("duplicate emission: %#v", fourth.Turns)
+	}
+}
+
+func TestCodexParserMultiTurnAndImportedReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	writeSession(t, path,
+		`{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"c1","cwd":"/repo","git":{"branch":"dev"}}}`,
+		`{"timestamp":"2026-01-01T00:00:01Z","type":"turn_context","payload":{"model":"gpt-x"}}`,
+		`{"timestamp":"2026-01-01T00:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"build it"}]}}`,
+		`{"timestamp":"2026-01-01T00:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"build it"}}`,
+		`{"timestamp":"2026-01-01T00:00:03Z","type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"call1","arguments":"{\"command\":\"ls\"}"}}`,
+		`{"timestamp":"2026-01-01T00:00:04Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call1","output":"a.go"}}`,
+		`{"timestamp":"2026-01-01T00:00:05Z","type":"response_item","payload":{"type":"message","role":"assistant","id":"m2","content":[{"type":"output_text","text":"done"}]}}`,
+		`{"timestamp":"2026-01-01T00:00:05Z","type":"event_msg","payload":{"type":"agent_message","message":"event reply"}}`,
+		`{"timestamp":"2026-01-01T00:00:06Z","type":"session_meta","payload":{"id":"c2"}}`,
+		`{"timestamp":"2026-01-01T00:00:07Z","type":"response_item","payload":{"type":"message","role":"user","id":"m3","content":[{"type":"input_text","text":"parent history"}]}}`,
+		`{"timestamp":"2026-01-01T00:00:08Z","type":"compacted","payload":{"message":"summary"}}`,
+	)
+	delta := parseProvider(t, Codex{}, refFor(path, "c1"), collector.SourceCursor{})
+	if delta.Session == nil || delta.Session.CWD != "/repo" || delta.Session.GitBranch != "dev" {
+		t.Fatalf("session = %#v", delta.Session)
+	}
+	if len(delta.Turns) != 7 {
+		t.Fatalf("drafts = %d: %#v", len(delta.Turns), delta.Turns)
+	}
+	assistant, _ := draftWithRole(delta.Turns, collector.RoleAssistant)
+	if assistant.Model != "gpt-x" || assistant.Content != "done" || assistant.IsImportedSeed {
+		t.Fatalf("assistant = %#v", assistant)
+	}
+	result, _ := draftWithRole(delta.Turns, collector.RoleToolResult)
+	if result.ToolName != "shell" || result.Content != "a.go" || result.ParentEntryID != "call1" {
+		t.Fatalf("tool result = %#v", result)
+	}
+	eventReply := false
+	for _, draft := range delta.Turns {
+		if draft.Content == "event reply" && draft.Role == collector.RoleAssistant {
+			eventReply = true
+		}
+	}
+	if !eventReply {
+		t.Fatalf("event_msg agent_message was not decoded: %#v", delta.Turns)
+	}
+	imported, ok := draftWithEntry(delta.Turns, "m3")
+	if !ok || !imported.IsImportedSeed {
+		t.Fatalf("replayed parent turn not marked imported: %#v", imported)
+	}
+	compaction, _ := draftWithRole(delta.Turns, collector.RoleCompaction)
+	if compaction.Content != "summary" || !compaction.IsImportedSeed {
+		t.Fatalf("compaction = %#v", compaction)
+	}
+}
+
+func TestPiFamilyParserMultiTurn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	writeSession(t, path,
+		`{"type":"session","id":"p1","cwd":"/repo","timestamp":"2026-01-01T00:00:00Z","title":"work","version":3}`,
+		`{"type":"model_change","id":"mc","timestamp":"2026-01-01T00:00:01Z","modelId":"pi-model"}`,
+		`{"type":"message","id":"u1","timestamp":"2026-01-01T00:00:02Z","message":{"role":"user","content":[{"type":"text","text":"hello"}]}}`,
+		`{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-01-01T00:00:03Z","message":{"role":"assistant","content":[{"type":"text","text":"hi"},{"type":"toolCall","id":"tc1","name":"read","arguments":{"path":"/repo/x.go"}}]}}`,
+		`{"type":"message","id":"r1","parentId":"a1","timestamp":"2026-01-01T00:00:04Z","message":{"role":"toolResult","toolCallId":"tc1","content":[{"type":"text","text":"data"}]}}`,
+		`{"type":"compaction","id":"cmp","parentId":"r1","timestamp":"2026-01-01T00:00:05Z","summary":"sum"}`,
+	)
+	delta := parseProvider(t, PiFamily{KindName: "omp"}, refFor(path, "p1"), collector.SourceCursor{})
+	if delta.Session == nil || delta.Session.HarnessKind != "omp" || delta.Session.CWD != "/repo" {
+		t.Fatalf("session = %#v", delta.Session)
+	}
+	if len(delta.Turns) != 5 {
+		t.Fatalf("drafts = %d: %#v", len(delta.Turns), delta.Turns)
+	}
+	call, ok := draftWithEntry(delta.Turns, "tc1")
+	if !ok || call.ToolName != "read" || call.Model != "pi-model" || len(call.FilesTouched) != 1 {
+		t.Fatalf("tool call = %#v", call)
+	}
+	result, _ := draftWithRole(delta.Turns, collector.RoleToolResult)
+	if result.ToolName != "read" || result.Content != "data" {
+		t.Fatalf("tool result = %#v", result)
+	}
+	compaction, _ := draftWithRole(delta.Turns, collector.RoleCompaction)
+	if compaction.Content != "sum" {
+		t.Fatalf("compaction = %#v", compaction)
+	}
+}
+
+func TestDSHParserSeedPrefixAndToolCalls(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	writeSession(t, path,
+		`{"version":2,"type":"session","id":"d1","createdAt":1760000000000,"cwd":"/repo","isSeeded":true,"seedLength":2}`,
+		`{"type":"user/message","seq":2,"time":1760000002000,"data":{"surfaceOp":"append","message":{"id":"m1","role":"user","source":{"kind":"user"},"content":[{"type":"text","text":"seeded prompt"}]}}}`,
+		`{"type":"user/message","seq":3,"time":1760000003000,"data":{"surfaceOp":"append","message":{"id":"m2","role":"user","source":{"kind":"user"},"content":[{"type":"text","text":"new prompt"}]}}}`,
+		`{"type":"assistant/message","seq":4,"time":1760000004000,"data":{"message":{"id":"m3","role":"assistant","source":{"kind":"model","model":"dsh-model","provider":"deepseek"},"content":[{"type":"text","text":"reply"},{"type":"tool-call","id":"c1","name":"bash","arguments":"{\"command\":\"ls\"}"}]}}}`,
+		`{"type":"tool/result","seq":5,"time":1760000005000,"data":{"surfaceOp":"append","message":{"id":"m4","role":"tool","source":{"kind":"tool"},"content":[{"type":"tool-result","toolCallId":"c1","content":[{"type":"text","text":"out"}]}]}}}`,
+	)
+	delta := parseProvider(t, DSH{}, refFor(path, "d1"), collector.SourceCursor{})
+	if delta.Session == nil || delta.Session.CWD != "/repo" || delta.Session.HarnessVersion != "2" {
+		t.Fatalf("session = %#v", delta.Session)
+	}
+	if len(delta.Turns) != 5 {
+		t.Fatalf("drafts = %d: %#v", len(delta.Turns), delta.Turns)
+	}
+	for _, draft := range delta.Turns {
+		if draft.NativeEntryID == "m1" && !draft.IsImportedSeed {
+			t.Fatalf("seeded turn not marked: %#v", draft)
+		}
+		if draft.NativeEntryID == "m2" && draft.IsImportedSeed {
+			t.Fatalf("own turn marked imported: %#v", draft)
+		}
+	}
+	call, ok := draftWithEntry(delta.Turns, "c1")
+	if !ok || call.ToolName != "bash" || call.Model != "dsh-model" {
+		t.Fatalf("tool call = %#v", call)
+	}
+	result, ok := draftWithEntry(delta.Turns, "m4:c1")
+	if !ok || result.ToolName != "bash" || result.Content != "out" {
+		t.Fatalf("tool result = %#v", result)
+	}
+}
+
+func TestOpenCodeMutableRowRevision(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "opencode.jsonl")
+	first := `{"id":"m1","type":"user","time_created":1760000000000,"data":{"text":"hello"}}`
+	second := `{"id":"m2","type":"assistant","time_created":1760000001000,"data":{"model":{"id":"oc-model"},"content":[{"type":"text","text":"one"}]}}`
+	writeSession(t, path, first, second)
+	ref := refFor(path, "oc1")
+	initial := parseProvider(t, OpenCode{}, ref, collector.SourceCursor{})
+	if initial.Rewritten || initial.IncarnationSeq != 1 || len(initial.Turns) != 2 || len(initial.RowDigests) != 2 {
+		t.Fatalf("initial = %#v", initial)
+	}
+	cursor := advanceCursor(ref, collector.SourceCursor{}, initial)
+	updated := `{"id":"m2","type":"assistant","time_created":1760000001000,"data":{"model":{"id":"oc-model"},"content":[{"type":"text","text":"two changed"}]}}`
+	writeSession(t, path, first, updated)
+	revision := parseProvider(t, OpenCode{}, ref, cursor)
+	if !revision.Rewritten || revision.IncarnationSeq != 2 || len(revision.Turns) != 2 {
+		t.Fatalf("revision = %#v", revision)
+	}
+	found := false
+	for _, draft := range revision.Turns {
+		if draft.Content == "two changed" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("updated row silently skipped: %#v", revision.Turns)
+	}
+}
+
+func TestOpenCodeAppendWithoutRevision(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "opencode.jsonl")
+	first := `{"id":"m1","type":"user","time_created":1760000000000,"data":{"text":"hello"}}`
+	writeSession(t, path, first)
+	ref := refFor(path, "oc1")
+	initial := parseProvider(t, OpenCode{}, ref, collector.SourceCursor{})
+	cursor := advanceCursor(ref, collector.SourceCursor{}, initial)
+	appendSession(t, path, `{"id":"m2","type":"user","time_created":1760000002000,"data":{"text":"next"}}`+"\n")
+	appended := parseProvider(t, OpenCode{}, ref, cursor)
+	if appended.Rewritten || len(appended.Turns) != 1 || appended.Turns[0].Content != "next" {
+		t.Fatalf("append = %#v", appended)
+	}
+}
+
+func TestOpenCodeShellAndGenericFallback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "opencode.jsonl")
+	writeSession(t, path,
+		`{"id":"m1","type":"shell","time_created":1760000000000,"data":{"command":"ls","output":"a.go","exit":0,"callID":"sh1"}}`,
+		`{"id":"g1","role":"user","content":"generic prompt","timestamp":"2026-01-01T00:00:00Z"}`,
+	)
+	delta := parseProvider(t, OpenCode{}, refFor(path, "oc1"), collector.SourceCursor{})
+	call, ok := draftWithEntry(delta.Turns, "sh1")
+	if !ok || call.ToolName != "bash" || call.Content != "ls" {
+		t.Fatalf("shell call = %#v", call)
+	}
+	result, ok := draftWithEntry(delta.Turns, "sh1:result")
+	if !ok || result.ToolName != "bash" || result.Content != "a.go" ||
+		!strings.Contains(string(result.StructuredPayload), "exit_code") {
+		t.Fatalf("shell result = %#v", result)
+	}
+	generic, ok := draftWithEntry(delta.Turns, "g1")
+	if !ok || generic.Role != collector.RoleUser || generic.Content != "generic prompt" {
+		t.Fatalf("generic fallback = %#v", generic)
+	}
+}
+
+func TestDiscoveryFindsProvidersAndSwitchMarker(t *testing.T) {
+	root := t.TempDir()
+	claudePath := filepath.Join(root, "claude", "session-1.jsonl")
+	writeSession(t, claudePath, claudeFirst)
+	marker := `{"switch_id":"sw1","seeded_target_session_id":"session-1","seeded_from_session_id":"old","seeded_up_to_turn_seq":2}`
+	if err := os.WriteFile(filepath.Join(filepath.Dir(claudePath), ".symmetry-switch-marker.json"), []byte(marker), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := Claude{}.Discover(context.Background(), []string{root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(refs) != 1 || refs[0].NativeSessionID != "session-1" || refs[0].Seed == nil ||
+		refs[0].Seed.UpToTurnSeq != 2 || refs[0].Origin != collector.OriginLocalAdhoc {
+		t.Fatalf("claude discovery = %#v", refs)
+	}
+
+	codexPath := filepath.Join(root, "codex", "rollout.jsonl")
+	writeSession(t, codexPath, `{"type":"session_meta","payload":{"id":"c1","cwd":"/repo"}}`)
+	refs, err = Codex{}.Discover(context.Background(), []string{root})
+	if err != nil || len(refs) != 1 || refs[0].NativeSessionID != "c1" {
+		t.Fatalf("codex discovery = %#v, %v", refs, err)
+	}
+
+	dshPath := filepath.Join(root, "dsh", "session.jsonl")
+	writeSession(t, dshPath, `{"version":2,"type":"session","id":"d1","createdAt":1760000000000}`)
+	refs, err = DSH{}.Discover(context.Background(), []string{root})
+	if err != nil || len(refs) != 1 || refs[0].NativeSessionID != "d1" {
+		t.Fatalf("dsh discovery = %#v, %v", refs, err)
+	}
+
+	opencodePath := filepath.Join(root, "opencode", "rows.jsonl")
+	writeSession(t, opencodePath, `{"id":"m1","type":"user","time_created":1760000000000,"data":{"text":"hi"}}`)
+	refs, err = OpenCode{}.Discover(context.Background(), []string{root})
+	if err != nil || len(refs) != 1 || refs[0].NativeSessionID != "rows" {
+		t.Fatalf("opencode discovery = %#v, %v", refs, err)
+	}
+}
+
+func TestDiscoverySeparatesPiFamilyHomes(t *testing.T) {
+	root := t.TempDir()
+	piPath := filepath.Join(root, ".pi", "sessions", "pi.jsonl")
+	ompPath := filepath.Join(root, ".omp", "sessions", "omp.jsonl")
+	writeSession(t, piPath, `{"type":"session","id":"p1","cwd":"/repo","timestamp":"2026-01-01T00:00:00Z"}`)
+	writeSession(t, ompPath, `{"type":"session","id":"o1","cwd":"/repo","timestamp":"2026-01-01T00:00:00Z"}`)
+	piRefs, err := PiFamily{KindName: "pi"}.Discover(context.Background(), []string{root})
+	if err != nil || len(piRefs) != 1 || piRefs[0].NativeSessionID != "p1" {
+		t.Fatalf("pi discovery = %#v, %v", piRefs, err)
+	}
+	ompRefs, err := PiFamily{KindName: "omp"}.Discover(context.Background(), []string{root})
+	if err != nil || len(ompRefs) != 1 || ompRefs[0].NativeSessionID != "o1" {
+		t.Fatalf("omp discovery = %#v, %v", ompRefs, err)
+	}
+	omoRefs, err := PiFamily{KindName: "omo"}.Discover(context.Background(), []string{root})
+	if err != nil || len(omoRefs) != 0 {
+		t.Fatalf("omo discovery = %#v, %v", omoRefs, err)
+	}
+}
