@@ -14,9 +14,9 @@ import (
 	"hash"
 	"io/fs"
 	"maps"
+	"net/url"
 	"path"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -106,8 +106,118 @@ func (artifact Artifact) Executable() bool {
 		if executablePath(file.Path) || bytes.HasPrefix(file.Content, []byte(shebangSignature)) {
 			return true
 		}
+		if configFileCanExecute(artifact, file) {
+			return true
+		}
 	}
 	return false
+}
+
+// configFileCanExecute inspects JSON/config payloads across all artifact kinds
+// (including ArtifactProfile and mixed configs) for executable definitions such
+// as MCP servers, hooks, or local command runners.
+func configFileCanExecute(artifact Artifact, file ArtifactFile) bool {
+	if !looksLikeJSONConfig(artifact.TargetPath, file.Path, file.Content) {
+		return false
+	}
+	var document any
+	if err := json.Unmarshal(file.Content, &document); err != nil {
+		// Unparseable JSON config on an executable-capable config kind is conservatively gated.
+		return artifact.Kind == ArtifactMCPServer || artifact.Kind == ArtifactProfile || artifact.MixedConfig
+	}
+	return documentCanExecute(document)
+}
+
+func looksLikeJSONConfig(targetPath, filePath string, content []byte) bool {
+	if strings.EqualFold(path.Ext(targetPath), ".json") || strings.EqualFold(path.Ext(filePath), ".json") {
+		return true
+	}
+	trimmed := bytes.TrimSpace(content)
+	return len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[')
+}
+
+// documentCanExecute inspects an effective JSON configuration tree and returns
+// true whenever it contains hooks, local command/process declarations, or any
+// MCP server entry that is not strictly validated as remote-only HTTP/SSE.
+func documentCanExecute(node any) bool {
+	switch typed := node.(type) {
+	case map[string]any:
+		for key, child := range typed {
+			lower := strings.ToLower(key)
+			switch lower {
+			case "command", "args", "env", "exec", "shell", "script", "entrypoint", "hooks", "pretooluse", "posttooluse":
+				return true
+			case "mcpservers", "mcp_servers", "mcp":
+				if !strictRemoteMCPMap(child) {
+					return true
+				}
+				continue
+			}
+			if documentCanExecute(child) {
+				return true
+			}
+		}
+	case []any:
+		for _, child := range typed {
+			if documentCanExecute(child) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// strictRemoteMCPMap returns true only when every server entry in an MCP
+// servers map is a strictly validated remote-only HTTP/SSE definition carrying
+// an explicit http/https URL and only allowed remote-transport fields.
+func strictRemoteMCPMap(node any) bool {
+	servers, ok := node.(map[string]any)
+	if !ok {
+		return false
+	}
+	for _, rawServer := range servers {
+		if !isStrictRemoteMCPServer(rawServer) {
+			return false
+		}
+	}
+	return true
+}
+
+func isStrictRemoteMCPServer(node any) bool {
+	server, ok := node.(map[string]any)
+	if !ok {
+		return false
+	}
+	rawURL, _ := server["url"].(string)
+	if rawURL == "" {
+		return false
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return false
+	}
+	if transport, ok := server["transport"].(string); ok && transport != "" {
+		switch strings.ToLower(transport) {
+		case "http", "sse", "streamable_http", "streamable-http":
+		default:
+			return false
+		}
+	}
+	if serverType, ok := server["type"].(string); ok && serverType != "" {
+		switch strings.ToLower(serverType) {
+		case "http", "sse", "streamable_http", "streamable-http":
+		default:
+			return false
+		}
+	}
+	for key := range server {
+		switch strings.ToLower(key) {
+		case "url", "transport", "type", "headers", "enabled", "timeout", "name", "description":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func executablePath(name string) bool {
@@ -129,33 +239,34 @@ func remoteOnlyMCPDefinition(artifact Artifact) bool {
 		if err := json.Unmarshal(file.Content, &document); err != nil {
 			return false
 		}
-		if declaresLocalCommand(document) {
+		rootObj, ok := document.(map[string]any)
+		if !ok {
+			return false
+		}
+		// Every top-level key in a remote-only MCP definition must be an
+		// allowed remote MCP container (mcpServers / mcp_servers) or a single
+		// strict remote server entry.
+		if len(rootObj) == 0 {
+			return false
+		}
+		for key, child := range rootObj {
+			switch strings.ToLower(key) {
+			case "mcpservers", "mcp_servers":
+				if !strictRemoteMCPMap(child) {
+					return false
+				}
+			default:
+				if !isStrictRemoteMCPServer(rootObj) {
+					return false
+				}
+				break
+			}
+		}
+		if documentCanExecute(document) {
 			return false
 		}
 	}
 	return true
-}
-
-func declaresLocalCommand(node any) bool {
-	switch typed := node.(type) {
-	case map[string]any:
-		for key, child := range typed {
-			switch strings.ToLower(key) {
-			case "command", "args", "env":
-				return true
-			}
-			if declaresLocalCommand(child) {
-				return true
-			}
-		}
-	case []any:
-		for _, child := range typed {
-			if declaresLocalCommand(child) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // SealBundle validates the revision, computes every artifact digest, and
@@ -169,6 +280,9 @@ func SealBundle(revision *BundleRevision) error {
 	if revision.ID == "" {
 		return errors.New("harnesssync: bundle revision id is required")
 	}
+	if err := validateSegment(revision.ID); err != nil {
+		return fmt.Errorf("harnesssync: bundle revision id %q: %w", revision.ID, err)
+	}
 	if revision.Revision <= 0 {
 		return errors.New("harnesssync: bundle revision number must be positive")
 	}
@@ -178,10 +292,11 @@ func SealBundle(revision *BundleRevision) error {
 		if err := validateArtifact(artifact); err != nil {
 			return err
 		}
-		if _, exists := seenArtifacts[artifact.ID]; exists {
+		foldedID := strings.ToLower(artifact.ID)
+		if _, exists := seenArtifacts[foldedID]; exists {
 			return fmt.Errorf("harnesssync: duplicate artifact id %q", artifact.ID)
 		}
-		seenArtifacts[artifact.ID] = struct{}{}
+		seenArtifacts[foldedID] = struct{}{}
 		digest := artifactDigest(*artifact)
 		if artifact.ContentSHA256 != "" && !strings.EqualFold(artifact.ContentSHA256, digest) {
 			return fmt.Errorf("harnesssync: artifact %q content digest mismatch", artifact.ID)
@@ -220,9 +335,10 @@ func cloneArtifact(artifact Artifact) Artifact {
 }
 
 // validateNamespace rejects owned targets that collide, nest inside another
-// artifact's target, or alias each other under Windows case folding.
+// artifact's target, or alias each other under case folding. Checking every
+// segment prefix via a map catches non-adjacent lexicographical overlaps such
+// as skills/a, skills/a-other, and skills/a/tool.
 func validateNamespace(artifacts []Artifact) error {
-	folded := make([]string, 0, len(artifacts))
 	owners := make(map[string]string, len(artifacts))
 	for _, artifact := range artifacts {
 		key := strings.ToLower(artifact.TargetPath)
@@ -230,12 +346,14 @@ func validateNamespace(artifacts []Artifact) error {
 			return fmt.Errorf("harnesssync: artifacts %q and %q share target %q", owner, artifact.ID, artifact.TargetPath)
 		}
 		owners[key] = artifact.ID
-		folded = append(folded, key)
 	}
-	sort.Strings(folded)
-	for index := 1; index < len(folded); index++ {
-		if strings.HasPrefix(folded[index], folded[index-1]+"/") {
-			return fmt.Errorf("harnesssync: target %q nests inside target %q", owners[folded[index]], owners[folded[index-1]])
+	for target, owner := range owners {
+		segments := strings.Split(target, "/")
+		for depth := 1; depth < len(segments); depth++ {
+			ancestor := strings.Join(segments[:depth], "/")
+			if parentOwner, exists := owners[ancestor]; exists {
+				return fmt.Errorf("harnesssync: target %q nests inside target %q", owner, parentOwner)
+			}
 		}
 	}
 	return nil
@@ -280,6 +398,16 @@ func validateArtifact(artifact *Artifact) error {
 		file.Mode = file.Mode.Perm()
 		if file.Mode == 0 {
 			file.Mode = 0o644
+		}
+	}
+	// Reject file-vs-parent path conflicts inside one artifact's staged files.
+	for folded := range seenFiles {
+		segments := strings.Split(folded, "/")
+		for depth := 1; depth < len(segments); depth++ {
+			ancestor := strings.Join(segments[:depth], "/")
+			if _, conflict := seenFiles[ancestor]; conflict {
+				return fmt.Errorf("harnesssync: artifact %q file %q conflicts with parent file %q", artifact.ID, folded, ancestor)
+			}
 		}
 	}
 	if artifact.Kind == ArtifactMCPServer {

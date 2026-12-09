@@ -1,10 +1,9 @@
 package scrubber
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -16,19 +15,42 @@ var (
 	errStructuredDepth    = errors.New("scrubber: structured payload exceeds the depth bound")
 )
 
+// rawJSONNode is one validated JSON value retaining its exact original encoded
+// byte span so the MaxStructuredFieldBytes bound is enforced on the source
+// encoding before any decoding or redaction can shorten it.
+type rawJSONNode struct {
+	kind   byte // '{', '[', '"', 'n', 'p' (primitive: true/false/null)
+	raw    []byte
+	text   string
+	fields []rawJSONField
+	items  []rawJSONNode
+}
+
+type rawJSONField struct {
+	keyRaw []byte
+	key    string
+	value  rawJSONNode
+}
+
 func scrubJSONValue(raw []byte, registry *Registry) ([]byte, ScrubStats) {
+	return scrubJSON(raw, registry, true)
+}
+
+// scrubStructuredPayload enforces MaxStructuredFieldBytes on the entire
+// structured field payload directly (non-envelope mode).
+func scrubStructuredPayload(raw []byte, registry *Registry) ([]byte, ScrubStats) {
+	return scrubJSON(raw, registry, false)
+}
+
+func scrubJSON(raw []byte, registry *Registry, isEnvelope bool) ([]byte, ScrubStats) {
 	var stats ScrubStats
-	if err := validateStructuredJSON(raw); err != nil {
-		stats.OmittedFields++
-		return marshalPlaceholderString(OmittedFieldPlaceholder), stats
-	}
-	value, err := decodeJSONValue(raw)
+	node, err := parseStrictJSON(raw)
 	if err != nil {
 		stats.OmittedFields++
 		return marshalPlaceholderString(OmittedFieldPlaceholder), stats
 	}
 	state := jsonScrubState{credentials: registry.snapshot(), stats: &stats}
-	scrubbed, _ := state.scrubValue(value, 0)
+	scrubbed := state.scrubNode(node, 0, isEnvelope)
 	encoded, err := json.Marshal(scrubbed)
 	if err != nil {
 		stats.OmittedFields++
@@ -42,181 +64,368 @@ type jsonScrubState struct {
 	stats       *ScrubStats
 }
 
-type jsonFrame struct {
-	object    bool
-	keys      map[string]struct{}
-	expectKey bool
+type strictJSONParser struct {
+	data []byte
+	pos  int
 }
 
-func topFrame(stack []*jsonFrame) *jsonFrame {
-	if len(stack) == 0 {
-		return nil
-	}
-	return stack[len(stack)-1]
-}
-
-// validateStructuredJSON rejects payloads encoding/json would silently repair:
-// invalid UTF-8, surrogate escapes that decode to U+FFFD, duplicate object
-// members, and values nested past the depth bound.
-func validateStructuredJSON(raw []byte) error {
+// parseStrictJSON validates strict UTF-8 JSON without silent repairs: invalid
+// UTF-8, unpaired UTF-16 surrogate escapes, duplicate object keys, trailing
+// garbage, and excessive nesting are rejected, while legitimate U+FFFD (both
+// literal UTF-8 and \ufffd) is preserved.
+func parseStrictJSON(raw []byte) (rawJSONNode, error) {
 	if !utf8.Valid(raw) {
-		return errStructuredEncoding
+		return rawJSONNode{}, errStructuredEncoding
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var stack []*jsonFrame
-	rootSeen := false
-	for {
-		token, err := decoder.Token()
-		if errors.Is(err, io.EOF) {
-			return nil
+	parser := strictJSONParser{data: raw}
+	parser.skipWS()
+	node, err := parser.parseValue(0)
+	if err != nil {
+		return rawJSONNode{}, err
+	}
+	parser.skipWS()
+	if parser.pos != len(parser.data) {
+		return rawJSONNode{}, errStructuredEncoding
+	}
+	return node, nil
+}
+
+func (p *strictJSONParser) skipWS() {
+	for p.pos < len(p.data) {
+		switch p.data[p.pos] {
+		case ' ', '\t', '\r', '\n':
+			p.pos++
+		default:
+			return
 		}
+	}
+}
+
+func (p *strictJSONParser) parseValue(depth int) (rawJSONNode, error) {
+	p.skipWS()
+	if p.pos >= len(p.data) {
+		return rawJSONNode{}, errStructuredEncoding
+	}
+	switch p.data[p.pos] {
+	case '{':
+		return p.parseObject(depth + 1)
+	case '[':
+		return p.parseArray(depth + 1)
+	case '"':
+		raw, decoded, err := p.parseString()
 		if err != nil {
-			return err
+			return rawJSONNode{}, err
 		}
-		if delimiter, ok := token.(json.Delim); ok {
-			if len(stack) == 0 && rootSeen {
-				return errStructuredEncoding
+		return rawJSONNode{kind: '"', raw: raw, text: decoded}, nil
+	case 't':
+		return p.parseLiteral("true")
+	case 'f':
+		return p.parseLiteral("false")
+	case 'n':
+		return p.parseLiteral("null")
+	default:
+		return p.parseNumber()
+	}
+}
+
+func (p *strictJSONParser) parseObject(depth int) (rawJSONNode, error) {
+	if depth > maxJSONDepth {
+		return rawJSONNode{}, errStructuredDepth
+	}
+	start := p.pos
+	p.pos++ // '{'
+	p.skipWS()
+	if p.pos < len(p.data) && p.data[p.pos] == '}' {
+		p.pos++
+		return rawJSONNode{kind: '{', raw: p.data[start:p.pos]}, nil
+	}
+	seen := map[string]struct{}{}
+	var fields []rawJSONField
+	for {
+		p.skipWS()
+		if p.pos >= len(p.data) || p.data[p.pos] != '"' {
+			return rawJSONNode{}, errStructuredEncoding
+		}
+		keyRaw, key, err := p.parseString()
+		if err != nil {
+			return rawJSONNode{}, err
+		}
+		if _, duplicate := seen[key]; duplicate {
+			return rawJSONNode{}, errStructuredEncoding
+		}
+		seen[key] = struct{}{}
+		p.skipWS()
+		if p.pos >= len(p.data) || p.data[p.pos] != ':' {
+			return rawJSONNode{}, errStructuredEncoding
+		}
+		p.pos++
+		val, err := p.parseValue(depth)
+		if err != nil {
+			return rawJSONNode{}, err
+		}
+		fields = append(fields, rawJSONField{keyRaw: keyRaw, key: key, value: val})
+		p.skipWS()
+		if p.pos >= len(p.data) {
+			return rawJSONNode{}, errStructuredEncoding
+		}
+		if p.data[p.pos] == '}' {
+			p.pos++
+			return rawJSONNode{kind: '{', raw: p.data[start:p.pos], fields: fields}, nil
+		}
+		if p.data[p.pos] != ',' {
+			return rawJSONNode{}, errStructuredEncoding
+		}
+		p.pos++
+	}
+}
+
+func (p *strictJSONParser) parseArray(depth int) (rawJSONNode, error) {
+	if depth > maxJSONDepth {
+		return rawJSONNode{}, errStructuredDepth
+	}
+	start := p.pos
+	p.pos++ // '['
+	p.skipWS()
+	if p.pos < len(p.data) && p.data[p.pos] == ']' {
+		p.pos++
+		return rawJSONNode{kind: '[', raw: p.data[start:p.pos]}, nil
+	}
+	var items []rawJSONNode
+	for {
+		item, err := p.parseValue(depth)
+		if err != nil {
+			return rawJSONNode{}, err
+		}
+		items = append(items, item)
+		p.skipWS()
+		if p.pos >= len(p.data) {
+			return rawJSONNode{}, errStructuredEncoding
+		}
+		if p.data[p.pos] == ']' {
+			p.pos++
+			return rawJSONNode{kind: '[', raw: p.data[start:p.pos], items: items}, nil
+		}
+		if p.data[p.pos] != ',' {
+			return rawJSONNode{}, errStructuredEncoding
+		}
+		p.pos++
+	}
+}
+
+func (p *strictJSONParser) parseString() ([]byte, string, error) {
+	start := p.pos
+	if p.pos >= len(p.data) || p.data[p.pos] != '"' {
+		return nil, "", errStructuredEncoding
+	}
+	p.pos++
+	for p.pos < len(p.data) {
+		ch := p.data[p.pos]
+		if ch == '"' {
+			p.pos++
+			raw := p.data[start:p.pos]
+			if err := validateStringSurrogates(raw); err != nil {
+				return nil, "", err
 			}
-			switch delimiter {
-			case '{', '[':
-				frame := &jsonFrame{object: delimiter == '{', expectKey: delimiter == '{'}
-				if frame.object {
-					frame.keys = map[string]struct{}{}
+			var decoded string
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				return nil, "", errStructuredEncoding
+			}
+			return raw, decoded, nil
+		}
+		if ch < 0x20 {
+			return nil, "", errStructuredEncoding
+		}
+		if ch == '\\' {
+			p.pos++
+			if p.pos >= len(p.data) {
+				return nil, "", errStructuredEncoding
+			}
+			switch p.data[p.pos] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+				p.pos++
+			case 'u':
+				if p.pos+4 >= len(p.data) {
+					return nil, "", errStructuredEncoding
 				}
-				stack = append(stack, frame)
-				if len(stack) > maxJSONDepth {
-					return errStructuredDepth
+				for i := 1; i <= 4; i++ {
+					if !isHexDigit(p.data[p.pos+i]) {
+						return nil, "", errStructuredEncoding
+					}
 				}
-			case '}', ']':
-				stack = stack[:len(stack)-1]
-				if len(stack) == 0 {
-					rootSeen = true
-				}
-				if top := topFrame(stack); top != nil && top.object {
-					top.expectKey = true
-				}
+				p.pos += 5
+			default:
+				return nil, "", errStructuredEncoding
 			}
 			continue
 		}
-		if len(stack) == 0 {
-			if rootSeen {
-				return errStructuredEncoding
-			}
-			rootSeen = true
+		p.pos++
+	}
+	return nil, "", errStructuredEncoding
+}
+
+// validateStringSurrogates inspects raw JSON \uXXXX escapes before Go decodes
+// them, rejecting unpaired UTF-16 surrogates while permitting valid U+FFFD.
+func validateStringSurrogates(raw []byte) error {
+	for i := 1; i < len(raw)-1; i++ {
+		if raw[i] != '\\' {
+			continue
 		}
-		text, isText := token.(string)
-		if isText && strings.ContainsRune(text, utf8.RuneError) {
+		if i+1 >= len(raw)-1 {
 			return errStructuredEncoding
 		}
-		top := topFrame(stack)
-		if top == nil || !top.object {
+		if raw[i+1] != 'u' {
+			i++
 			continue
 		}
-		if top.expectKey {
-			key, ok := token.(string)
-			if !ok {
+		if i+5 >= len(raw)-1 {
+			return errStructuredEncoding
+		}
+		code, err := strconv.ParseUint(string(raw[i+2:i+6]), 16, 16)
+		if err != nil {
+			return errStructuredEncoding
+		}
+		if code >= 0xDC00 && code <= 0xDFFF {
+			return errStructuredEncoding
+		}
+		if code >= 0xD800 && code <= 0xDBFF {
+			if i+11 >= len(raw)-1 || raw[i+6] != '\\' || raw[i+7] != 'u' {
 				return errStructuredEncoding
 			}
-			if _, duplicate := top.keys[key]; duplicate {
+			low, err := strconv.ParseUint(string(raw[i+8:i+12]), 16, 16)
+			if err != nil || low < 0xDC00 || low > 0xDFFF {
 				return errStructuredEncoding
 			}
-			top.keys[key] = struct{}{}
-			top.expectKey = false
+			i += 11
 			continue
 		}
-		top.expectKey = true
+		i += 5
 	}
+	return nil
 }
 
-func decodeJSONValue(raw []byte) (any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return nil, err
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+func (p *strictJSONParser) parseLiteral(literal string) (rawJSONNode, error) {
+	if p.pos+len(literal) > len(p.data) || string(p.data[p.pos:p.pos+len(literal)]) != literal {
+		return rawJSONNode{}, errStructuredEncoding
 	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return nil, errors.New("scrubber: multiple JSON values")
+	raw := p.data[p.pos : p.pos+len(literal)]
+	p.pos += len(literal)
+	return rawJSONNode{kind: 'p', raw: raw, text: literal}, nil
+}
+
+func (p *strictJSONParser) parseNumber() (rawJSONNode, error) {
+	start := p.pos
+	if p.pos < len(p.data) && p.data[p.pos] == '-' {
+		p.pos++
+	}
+	if p.pos >= len(p.data) {
+		return rawJSONNode{}, errStructuredEncoding
+	}
+	if p.data[p.pos] == '0' {
+		p.pos++
+	} else if p.data[p.pos] >= '1' && p.data[p.pos] <= '9' {
+		for p.pos < len(p.data) && p.data[p.pos] >= '0' && p.data[p.pos] <= '9' {
+			p.pos++
 		}
-		return nil, err
+	} else {
+		return rawJSONNode{}, errStructuredEncoding
 	}
-	return value, nil
+	if p.pos < len(p.data) && p.data[p.pos] == '.' {
+		p.pos++
+		if p.pos >= len(p.data) || p.data[p.pos] < '0' || p.data[p.pos] > '9' {
+			return rawJSONNode{}, errStructuredEncoding
+		}
+		for p.pos < len(p.data) && p.data[p.pos] >= '0' && p.data[p.pos] <= '9' {
+			p.pos++
+		}
+	}
+	if p.pos < len(p.data) && (p.data[p.pos] == 'e' || p.data[p.pos] == 'E') {
+		p.pos++
+		if p.pos < len(p.data) && (p.data[p.pos] == '+' || p.data[p.pos] == '-') {
+			p.pos++
+		}
+		if p.pos >= len(p.data) || p.data[p.pos] < '0' || p.data[p.pos] > '9' {
+			return rawJSONNode{}, errStructuredEncoding
+		}
+		for p.pos < len(p.data) && p.data[p.pos] >= '0' && p.data[p.pos] <= '9' {
+			p.pos++
+		}
+	}
+	raw := p.data[start:p.pos]
+	return rawJSONNode{kind: 'n', raw: raw, text: string(raw)}, nil
 }
 
-// scrubValue returns the scrubbed value and its encoded size, saturated at
-// MaxStructuredFieldBytes+1 so a parent can omit an oversized field without
-// re-measuring the subtree.
-func (state jsonScrubState) scrubValue(value any, depth int) (any, int) {
+// scrubNode enforces the MaxStructuredFieldBytes bound on the original source
+// encoding before any redaction or decoding can shorten it. When isEnvelope is
+// true and the root is an object, its members are the bounded structured fields
+// (including their keys); non-object roots are bounded directly.
+func (state jsonScrubState) scrubNode(node rawJSONNode, depth int, isEnvelope bool) any {
 	if depth > maxJSONDepth {
 		state.stats.OmittedFields++
-		return OmittedFieldPlaceholder, jsonStringSize(OmittedFieldPlaceholder)
+		return OmittedFieldPlaceholder
 	}
-	switch typed := value.(type) {
-	case map[string]any:
-		size := 2
-		scrubbed := make(map[string]any, len(typed))
-		for key, child := range typed {
-			if sensitiveKey(key) {
-				scrubbed[key] = StructuralFieldPlaceholder
+	if (!isEnvelope || node.kind != '{') && len(node.raw) > MaxStructuredFieldBytes {
+		state.stats.OmittedFields++
+		return OmittedFieldPlaceholder
+	}
+	switch node.kind {
+	case '{':
+		scrubbed := make(map[string]any, len(node.fields))
+		for _, field := range node.fields {
+			if len(field.keyRaw) > MaxStructuredFieldBytes || jsonStringSize(field.key) > MaxStructuredFieldBytes {
+				state.stats.OmittedFields++
+				continue
+			}
+			if state.keyIsSecret(field.key) {
+				state.stats.OmittedFields++
+				continue
+			}
+			if sensitiveKey(field.key) {
+				if len(field.value.raw) > MaxStructuredFieldBytes {
+					scrubbed[field.key] = OmittedFieldPlaceholder
+					state.stats.OmittedFields++
+					continue
+				}
+				scrubbed[field.key] = StructuralFieldPlaceholder
 				state.stats.RedactedCount++
-				size += jsonStringSize(key) + jsonStringSize(StructuralFieldPlaceholder) + 2
-				size = saturateSize(size)
 				continue
 			}
-			if state.keyIsSecret(key) {
-				state.stats.OmittedFields++
-				continue
-			}
-			scrubbedChild, childSize := state.scrubValue(child, depth+1)
-			if childSize > MaxStructuredFieldBytes {
-				scrubbedChild = OmittedFieldPlaceholder
-				childSize = jsonStringSize(OmittedFieldPlaceholder)
-				state.stats.OmittedFields++
-			}
-			scrubbed[key] = scrubbedChild
-			size += jsonStringSize(key) + childSize + 2
-			size = saturateSize(size)
+			scrubbed[field.key] = state.scrubNode(field.value, depth+1, false)
 		}
-		return scrubbed, size
-	case []any:
-		size := 2
-		scrubbed := make([]any, len(typed))
-		for index, child := range typed {
-			scrubbedChild, childSize := state.scrubValue(child, depth+1)
-			if childSize > MaxStructuredFieldBytes {
-				scrubbedChild = OmittedFieldPlaceholder
-				childSize = jsonStringSize(OmittedFieldPlaceholder)
-				state.stats.OmittedFields++
-			}
-			scrubbed[index] = scrubbedChild
-			size += childSize + 1
-			size = saturateSize(size)
+		return scrubbed
+	case '[':
+		scrubbed := make([]any, len(node.items))
+		for index, item := range node.items {
+			scrubbed[index] = state.scrubNode(item, depth+1, false)
 		}
-		return scrubbed, size
-	case string:
-		size := jsonStringSize(typed)
-		if size > MaxStructuredFieldBytes {
-			return OmittedFieldPlaceholder, size
+		return scrubbed
+	case '"':
+		if jsonStringSize(node.text) > MaxStructuredFieldBytes {
+			state.stats.OmittedFields++
+			return OmittedFieldPlaceholder
 		}
-		scrubbed, redacted, withheld := scrubCompleteString([]byte(typed), state.credentials)
+		scrubbed, redacted, withheld := scrubCompleteString([]byte(node.text), state.credentials)
 		state.stats.RedactedCount += redacted
 		state.stats.WithheldSpans += withheld
-		return scrubbed, jsonStringSize(scrubbed)
-	case json.Number:
-		if len(typed) > MaxStructuredFieldBytes {
-			state.stats.OmittedFields++
-			return OmittedFieldPlaceholder, jsonStringSize(OmittedFieldPlaceholder)
-		}
-		if _, matched := firstMatch([]byte(typed), state.credentials); matched {
+		return scrubbed
+	case 'n':
+		if _, matched := firstMatch(node.raw, state.credentials); matched {
 			state.stats.RedactedCount++
-			return StructuralFieldPlaceholder, jsonStringSize(StructuralFieldPlaceholder)
+			return StructuralFieldPlaceholder
 		}
-		return typed, len(typed)
+		return json.Number(node.text)
 	default:
-		return value, 5
+		switch node.text {
+		case "true":
+			return true
+		case "false":
+			return false
+		default:
+			return nil
+		}
 	}
 }
 
@@ -236,7 +445,8 @@ func scrubCompleteString(buf []byte, credentials *credentialSet) (string, int, i
 	for len(buf) > 0 {
 		foundMatch, hasMatch := firstMatch(buf, credentials)
 		foundCandidate, hasCandidate := firstCandidate(buf, true, credentials)
-		if hasCandidate && (!hasMatch || foundCandidate.start <= foundMatch.start) {
+		if hasCandidate && (!hasMatch || foundCandidate.start < foundMatch.start ||
+			(foundCandidate.start == foundMatch.start && (foundCandidate.open || foundCandidate.end >= foundMatch.end))) {
 			out = append(out, buf[:foundCandidate.start]...)
 			end := foundCandidate.end
 			if end <= foundCandidate.start || end > len(buf) {
@@ -265,13 +475,7 @@ func scrubCompleteString(buf []byte, credentials *credentialSet) (string, int, i
 	return string(out), redacted, withheld
 }
 
-func saturateSize(size int) int {
-	if size > MaxStructuredFieldBytes {
-		return MaxStructuredFieldBytes + 1
-	}
-	return size
-}
-
+// jsonStringSize matches encoding/json's HTML-escaped UTF-8 output length.
 func jsonStringSize(value string) int {
 	size := 2
 	for _, character := range value {
@@ -280,6 +484,8 @@ func jsonStringSize(value string) int {
 			size += 2
 		case character == '\n' || character == '\r' || character == '\t' || character == '\b' || character == '\f':
 			size += 2
+		case character == '<' || character == '>' || character == '&':
+			size += 6
 		case character < 0x20:
 			size += 6
 		case character == 0x2028 || character == 0x2029:

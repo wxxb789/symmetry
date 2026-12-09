@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
@@ -25,6 +24,9 @@ var (
 	ErrFilesystemIdentityUnavailable = errors.New("worktreeid: host filesystem identity unavailable")
 	// ErrInvalidArgument reports a missing context or directory.
 	ErrInvalidArgument = errors.New("worktreeid: invalid argument")
+	// ErrUnsafeGitConfig reports that the repository configures executable
+	// conversion filters that cannot be safely invoked on a read-only surface.
+	ErrUnsafeGitConfig = errors.New("worktreeid: repository configures executable git filters")
 )
 
 // Identity is a physically resolved worktree.
@@ -37,20 +39,15 @@ type Identity struct {
 	WorktreeID   string
 }
 
-// repositoryOverrides are the inherited Git variables that redirect discovery
-// or index reads away from the requested checkout.
-var repositoryOverrides = []string{
-	"GIT_DIR",
-	"GIT_WORK_TREE",
-	"GIT_INDEX_FILE",
-	"GIT_COMMON_DIR",
-}
-
 // trustedGitConfig pins metadata reads to configuration that cannot spawn a
-// helper process or run a text-conversion filter.
+// helper process, external diff, textconv, or conversion filter.
 var trustedGitConfig = []string{
 	"-c", "core.fsmonitor=false",
 	"-c", "diff.textconv=false",
+	"-c", "diff.external=",
+	"-c", "core.autocrlf=false",
+	"-c", "core.safecrlf=false",
+	"-c", "core.hooksPath=",
 }
 
 // DeriveWorktreeID hashes the exact filesystem identity pair.
@@ -119,14 +116,45 @@ func Resolve(ctx context.Context, dir string) (Identity, error) {
 }
 
 // ReadOnlyGitStatus returns porcelain status with GIT_OPTIONAL_LOCKS=0 so
-// metadata inspection never contends for the index lock.
+// metadata inspection never contends for the index lock or invokes filters.
 func ReadOnlyGitStatus(ctx context.Context, dir string) ([]byte, error) {
+	if err := rejectExecutableGitFilters(ctx, dir); err != nil {
+		return nil, err
+	}
 	return runReadOnlyGit(ctx, dir, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
 }
 
-// ReadOnlyGitDiff returns the unstaged diff with text conversion disabled.
+// ReadOnlyGitDiff returns the unstaged diff with external diff, textconv, and
+// worktree clean/smudge/process filters refused so read-only inspection never
+// executes repository-configured helper binaries.
 func ReadOnlyGitDiff(ctx context.Context, dir string) ([]byte, error) {
+	if err := rejectExecutableGitFilters(ctx, dir); err != nil {
+		return nil, err
+	}
 	return runReadOnlyGit(ctx, dir, "diff", "--no-ext-diff", "--no-textconv", "--no-color")
+}
+
+func rejectExecutableGitFilters(ctx context.Context, dir string) error {
+	if ctx == nil {
+		return fmt.Errorf("%w: nil context", ErrInvalidArgument)
+	}
+	if strings.TrimSpace(dir) == "" {
+		return fmt.Errorf("%w: empty directory", ErrInvalidArgument)
+	}
+	cmd := newGitCommand(ctx, dir, "config", "--get-regexp", `^filter\..*\.(clean|smudge|process)$`)
+	output, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		// git config --get-regexp exits 1 when no keys match.
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return nil
+		}
+		return fmt.Errorf("worktreeid: inspect git filter config: %w", err)
+	}
+	if len(strings.TrimSpace(string(output))) > 0 {
+		return ErrUnsafeGitConfig
+	}
+	return nil
 }
 
 func runReadOnlyGit(ctx context.Context, dir, subcommand string, args ...string) ([]byte, error) {
@@ -187,18 +215,27 @@ func newGitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	return command
 }
 
-// readOnlyGitEnv strips every inherited optional-lock and repository override
-// so metadata reads cannot be redirected away from the requested checkout.
+// readOnlyGitEnv strips every inherited GIT_* variable (including
+// GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_COMMON_DIR, GIT_CONFIG_COUNT,
+// GIT_CONFIG_KEY_*, GIT_CONFIG_VALUE_*, GIT_CONFIG_PARAMETERS,
+// GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, GIT_EXTERNAL_DIFF, etc.) and pins
+// GIT_OPTIONAL_LOCKS=0, GIT_CONFIG_NOSYSTEM=1, and GIT_CONFIG_GLOBAL=devnull
+// so metadata reads cannot be redirected or injected via environment config.
 func readOnlyGitEnv(base []string) []string {
-	environment := make([]string, 0, len(base)+1)
+	environment := make([]string, 0, len(base)+4)
 	for _, entry := range base {
 		key := strings.ToUpper(environmentKey(entry))
-		if key == "GIT_OPTIONAL_LOCKS" || slices.Contains(repositoryOverrides, key) {
+		if strings.HasPrefix(key, "GIT_") || key == "GIT_CONFIG" {
 			continue
 		}
 		environment = append(environment, entry)
 	}
-	return append(environment, "GIT_OPTIONAL_LOCKS=0")
+	return append(environment,
+		"GIT_OPTIONAL_LOCKS=0",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_TERMINAL_PROMPT=0",
+	)
 }
 
 func environmentKey(entry string) string {

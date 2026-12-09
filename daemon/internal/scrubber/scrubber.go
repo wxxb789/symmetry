@@ -179,7 +179,7 @@ func (s *Scrubber) ScrubJSONValue(raw []byte) ([]byte, ScrubStats) {
 
 // ScrubStructuredPayload is the tool/MCP field entry point.
 func (s *Scrubber) ScrubStructuredPayload(raw []byte) ([]byte, ScrubStats) {
-	return s.ScrubJSONValue(raw)
+	return scrubStructuredPayload(raw, s.Registry)
 }
 
 // ScrubJSONValue scrubs one complete JSON value without exact credentials.
@@ -189,7 +189,7 @@ func ScrubJSONValue(raw []byte) ([]byte, ScrubStats) {
 
 // ScrubStructuredPayload scrubs one complete JSON tool/MCP field payload.
 func ScrubStructuredPayload(raw []byte) ([]byte, ScrubStats) {
-	return scrubJSONValue(raw, nil)
+	return scrubStructuredPayload(raw, nil)
 }
 
 func redactionPlaceholder(kind string) string {

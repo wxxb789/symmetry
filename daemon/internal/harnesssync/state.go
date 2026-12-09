@@ -87,11 +87,19 @@ func (state *ManagedState) setEntry(entry ProvenanceEntry) {
 
 func (state *ManagedState) setManagedValues(target string, values map[string]json.RawMessage) {
 	state.ensure()
+	if len(values) == 0 {
+		delete(state.ManagedValues, target)
+		return
+	}
 	state.ManagedValues[target] = cloneRawMessages(values)
 }
 
 func (state *ManagedState) setCredentialReferences(target string, references map[string]string) {
 	state.ensure()
+	if len(references) == 0 {
+		delete(state.CredentialReferences, target)
+		return
+	}
 	state.CredentialReferences[target] = maps.Clone(references)
 }
 

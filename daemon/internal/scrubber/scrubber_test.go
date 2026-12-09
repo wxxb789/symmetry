@@ -103,22 +103,21 @@ func TestStreamScrubberRedactsCanariesExactly(t *testing.T) {
 	for _, item := range canaries() {
 		text := "pre " + item.value + " post"
 		placeholder := redactionPlaceholder(item.kind)
+		want := "pre " + placeholder + " post"
 		t.Run(item.name, func(t *testing.T) {
 			for offset := range len(text) + 1 {
 				output, stats := collectStream(t, NewStreamScrubber(nil), splitAt(text, offset), item.markers)
 				if stats.RedactedCount == 0 || stats.WithheldSpans != 0 {
 					t.Fatalf("offset %d stats = %+v, want one redaction and no withheld span", offset, stats)
 				}
-				if item.kind == kindURI {
-					head, found := strings.CutSuffix(output, placeholder+" post")
-					if !found || !strings.HasPrefix("pre https://", head) {
-						t.Fatalf("offset %d output = %q, want %q after a retainable prefix", offset, output, placeholder)
-					}
-					continue
-				}
-				if want := "pre " + placeholder + " post"; output != want {
+				if output != want {
 					t.Fatalf("offset %d output = %q, want %q", offset, output, want)
 				}
+			}
+			// Byte-at-a-time streaming must match the exact expected output.
+			byteOutput, byteStats := collectStream(t, NewStreamScrubber(nil), splitEvery(text, 1), item.markers)
+			if byteOutput != want || byteStats.RedactedCount != 1 || byteStats.WithheldSpans != 0 {
+				t.Fatalf("byte-at-a-time output = %q stats = %+v, want %q", byteOutput, byteStats, want)
 			}
 			random := rand.New(rand.NewPCG(uint64(len(item.value)), 42))
 			for range 8 {
@@ -129,9 +128,9 @@ func TestStreamScrubberRedactsCanariesExactly(t *testing.T) {
 					chunks = append(chunks, []byte(text[start:end]))
 					start = end
 				}
-				output, _ := collectStream(t, NewStreamScrubber(nil), chunks, item.markers)
-				if !strings.Contains(output, placeholder) {
-					t.Fatalf("random chunks output = %q, want %q", output, placeholder)
+				output, stats := collectStream(t, NewStreamScrubber(nil), chunks, item.markers)
+				if output != want || stats.RedactedCount != 1 || stats.WithheldSpans != 0 {
+					t.Fatalf("random chunks output = %q stats = %+v, want %q", output, stats, want)
 				}
 			}
 		})
@@ -204,6 +203,114 @@ func TestStreamScrubberKeepsRetiredCredentialMidStream(t *testing.T) {
 	}
 	if stats.RedactedCount != 2 {
 		t.Fatalf("stats = %+v, want both redactions counted", stats)
+	}
+}
+
+// TestStreamScrubberPinsSnapshotAtCreation proves that rotating the registry
+// between NewStreamScrubber and the first Feed still redacts the retired secret.
+func TestStreamScrubberPinsSnapshotAtCreation(t *testing.T) {
+	retired := "OpaqueInFlightSecretBeforeFirstDelta99"
+	fresh := "FreshActiveSecretAfterRotation88"
+	registry := NewRegistry()
+	if err := registry.Replace([]string{retired}); err != nil {
+		t.Fatalf("Replace(retired) error = %v", err)
+	}
+	stream := NewStreamScrubber(registry)
+	if err := registry.Replace([]string{fresh}); err != nil {
+		t.Fatalf("Replace(fresh) error = %v", err)
+	}
+	output, stats := collectStream(t, stream, splitEvery("old="+retired+" new="+fresh, 7), []string{retired, fresh})
+	want := "old=[REDACTED:TEAM_CREDENTIAL] new=[REDACTED:TEAM_CREDENTIAL]"
+	if output != want || stats.RedactedCount != 2 {
+		t.Fatalf("output = %q stats = %+v, want %q", output, stats, want)
+	}
+}
+
+// TestStreamScrubberURIPasswordWithQueryAndHashAndOverlappingExact covers P1-3:
+// '?' and '#' inside URI passwords before '@' must not split the candidate, and
+// a literal starter must not truncate a longer registered exact credential.
+func TestStreamScrubberURIPasswordWithQueryAndHashAndOverlappingExact(t *testing.T) {
+	uri := "https://deploy:pass?q=1#frag@example.test/repo"
+	markers := []string{"pass?q=1#frag", "deploy:pass"}
+	text := "url=" + uri + " done"
+	want := "url=[REDACTED:URI_USERINFO] done"
+	for offset := range len(text) + 1 {
+		output, stats := collectStream(t, NewStreamScrubber(nil), splitAt(text, offset), markers)
+		if output != want || stats.RedactedCount != 1 {
+			t.Fatalf("offset %d output = %q stats = %+v, want %q", offset, output, stats, want)
+		}
+	}
+
+	longCred := "sk-ant-prefix1234567890123456 trailing secret tail"
+	registry := NewRegistry()
+	if err := registry.Replace([]string{longCred}); err != nil {
+		t.Fatalf("Replace() error = %v", err)
+	}
+	streamText := "hdr " + longCred + " end"
+	wantCred := "hdr [REDACTED:TEAM_CREDENTIAL] end"
+	for offset := range len(streamText) + 1 {
+		output, stats := collectStream(t, NewStreamScrubber(registry), splitAt(streamText, offset), []string{"trailing secret tail", "sk-ant-prefix"})
+		if output != wantCred || stats.RedactedCount != 1 {
+			t.Fatalf("offset %d output = %q stats = %+v, want %q", offset, output, stats, wantCred)
+		}
+	}
+	// Complete JSON string must also redact the full exact credential, not only the prefix.
+	rawJSON, _ := json.Marshal(map[string]any{"msg": streamText})
+	scrubbedJSON, _ := New(registry).ScrubJSONValue(rawJSON)
+	var decoded map[string]any
+	if err := json.Unmarshal(scrubbedJSON, &decoded); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if decoded["msg"] != wantCred {
+		t.Fatalf("JSON msg = %q, want %q", decoded["msg"], wantCred)
+	}
+}
+
+// TestStreamScrubberOverflowMultiPrefixAndPEMFooterEdgeCases covers P1-4:
+// shared >4 KiB credential prefixes, partial matching PEM footer at overflow
+// boundary, matching END after unrelated END in same buffer, and single-Feed
+// oversized spans.
+func TestStreamScrubberOverflowMultiPrefixAndPEMFooterEdgeCases(t *testing.T) {
+	shared := strings.Repeat("S", MaxStreamCandidateBytes+64)
+	credA := shared + "ALPHA-TAIL-SECRET-AAAA"
+	credB := shared + "BETA-TAIL-SECRET-BBBB"
+	registry := NewRegistry()
+	if err := registry.Replace([]string{credA, credB}); err != nil {
+		t.Fatalf("Replace() error = %v", err)
+	}
+	for name, target := range map[string]string{"credA": credA, "credB": credB} {
+		t.Run(name, func(t *testing.T) {
+			tailMarker := target[len(shared):]
+			output, stats := collectStream(t, NewStreamScrubber(registry), splitEvery("pre "+target+" ok", 512), []string{tailMarker})
+			if want := "pre " + WithheldSpanPlaceholder + " ok"; output != want || stats.WithheldSpans != 1 {
+				t.Fatalf("output = %q stats = %+v, want %q", output, stats, want)
+			}
+			// Single-Feed oversized credential must also enter the withholding path.
+			singleOut, singleStats := collectStream(t, NewStreamScrubber(registry), [][]byte{[]byte("pre " + target + " ok")}, []string{tailMarker})
+			if want := "pre " + WithheldSpanPlaceholder + " ok"; singleOut != want || singleStats.WithheldSpans != 1 {
+				t.Fatalf("single-Feed output = %q stats = %+v, want %q", singleOut, singleStats, want)
+			}
+		})
+	}
+
+	// Partial matching PEM footer right at the overflow trigger point.
+	header := "-----BEGIN RSA PRIVATE KEY-----\n"
+	footer := "-----END RSA PRIVATE KEY-----"
+	bodyLen := MaxStreamCandidateBytes - len(header) + 5
+	body := strings.Repeat("B", bodyLen)
+	// Chunk 1 ends mid-footer after crossing MaxStreamCandidateBytes.
+	chunk1 := "pre " + header + body + "\n" + footer[:12]
+	chunk2 := footer[12:] + " after"
+	output, stats := collectStream(t, NewStreamScrubber(nil), [][]byte{[]byte(chunk1), []byte(chunk2)}, []string{body[:32]})
+	if want := "pre " + WithheldSpanPlaceholder + " after"; output != want || stats.WithheldSpans != 1 {
+		t.Fatalf("partial-footer overflow output = %q stats = %+v, want %q", output, stats, want)
+	}
+
+	// Matching END following an unrelated END in the same single buffer.
+	sameBuf := "pre " + header + "BODYSECRET\n-----END EC PRIVATE KEY-----\nMORE\n" + footer + " after"
+	outSame, statsSame := collectStream(t, NewStreamScrubber(nil), [][]byte{[]byte(sameBuf)}, []string{"BODYSECRET", "MORE"})
+	if want := "pre [REDACTED:PEM_PRIVATE_KEY] after"; outSame != want || statsSame.RedactedCount != 1 {
+		t.Fatalf("multi-END same buffer output = %q stats = %+v, want %q", outSame, statsSame, want)
 	}
 }
 
@@ -506,15 +613,16 @@ func TestScrubJSONValueRejectsAmbiguousEncodings(t *testing.T) {
 
 func TestScrubJSONValueOmitsSecretKeysAndNumbers(t *testing.T) {
 	value := "Zx9Qm2Lp0Vb7Nc4K"
+	sensitiveSecretKey := "my_secret_token_Zx9Qm2Lp0"
 	number := "9876543210987654321"
 	registry := NewRegistry()
-	if err := registry.Replace([]string{value, number}); err != nil {
+	if err := registry.Replace([]string{value, sensitiveSecretKey, number}); err != nil {
 		t.Fatalf("Replace() error = %v", err)
 	}
-	raw := []byte(`{"` + value + `":"opaque identifier","count":` + number +
+	raw := []byte(`{"` + value + `":"opaque identifier","` + sensitiveSecretKey + `":"must omit","count":` + number +
 		`,"safe":"ok","token_key":"x"}`)
 	output, stats := New(registry).ScrubJSONValue(raw)
-	for _, leaked := range []string{value, number} {
+	for _, leaked := range []string{value, sensitiveSecretKey, number} {
 		if bytes.Contains(output, []byte(leaked)) {
 			t.Fatalf("credential leaked through a key or number: %s", output)
 		}
@@ -525,6 +633,9 @@ func TestScrubJSONValueOmitsSecretKeysAndNumbers(t *testing.T) {
 	}
 	if _, ok := decoded[value]; ok {
 		t.Fatalf("secret key was re-emitted: %s", output)
+	}
+	if _, ok := decoded[sensitiveSecretKey]; ok {
+		t.Fatalf("sensitive secret key was re-emitted: %s", output)
 	}
 	if decoded["count"] != StructuralFieldPlaceholder {
 		t.Fatalf("count = %#v, want the structural placeholder", decoded["count"])
@@ -553,6 +664,75 @@ func TestScrubJSONValueUsesActiveCredentials(t *testing.T) {
 	}
 	if stats.RedactedCount == 0 {
 		t.Fatalf("stats = %+v, want redactions", stats)
+	}
+}
+
+// TestScrubJSONValuePermitsValidReplacementRuneAndBoundsOriginalRaw covers P2-1 & P2-2.
+func TestScrubJSONValuePermitsValidReplacementRuneAndBoundsOriginalRaw(t *testing.T) {
+	// Legitimate U+FFFD (literal UTF-8 and \ufffd) must be preserved, not discarded.
+	validFFFD := []byte(`{"literal":"ok ` + "\uFFFD" + ` end","escaped":"ok \ufffd end","pair":"\ud83d\ude00"}`)
+	output, stats := ScrubJSONValue(validFFFD)
+	if stats.OmittedFields != 0 {
+		t.Fatalf("valid U+FFFD was omitted: stats=%+v output=%s", stats, output)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(output, &decoded); err != nil {
+		t.Fatalf("Unmarshal() error = %v", err)
+	}
+	if decoded["literal"] != "ok \uFFFD end" || decoded["escaped"] != "ok \uFFFD end" || decoded["pair"] != "😀" {
+		t.Fatalf("decoded = %#v, want valid U+FFFD and surrogate pair preserved", decoded)
+	}
+
+	// Heavy \u0061 escaping whose raw JSON field exceeds 16 KiB even though decoded string is < 3 KiB.
+	escapedField := `{"heavy":"` + strings.Repeat(`\u0061`, (MaxStructuredFieldBytes/6)+10) + `","ok":"yes"}`
+	outHeavy, statsHeavy := ScrubJSONValue([]byte(escapedField))
+	var decHeavy map[string]any
+	if err := json.Unmarshal(outHeavy, &decHeavy); err != nil {
+		t.Fatalf("Unmarshal(heavy) error = %v", err)
+	}
+	if decHeavy["heavy"] != OmittedFieldPlaceholder || decHeavy["ok"] != "yes" || statsHeavy.OmittedFields != 1 {
+		t.Fatalf("heavy escaped field not omitted on raw size: %v stats=%+v", decHeavy, statsHeavy)
+	}
+
+	// Nested object > 16 KiB raw whose child is a sensitive key shortened to placeholder must still be omitted.
+	bigNested := `{"nested":{"token":"` + strings.Repeat("z", MaxStructuredFieldBytes+100) + `"},"ok":"yes"}`
+	outNested, statsNested := ScrubJSONValue([]byte(bigNested))
+	var decNested map[string]any
+	if err := json.Unmarshal(outNested, &decNested); err != nil {
+		t.Fatalf("Unmarshal(nested) error = %v", err)
+	}
+	if decNested["nested"] != OmittedFieldPlaceholder || decNested["ok"] != "yes" || statsNested.OmittedFields != 1 {
+		t.Fatalf("oversized nested object survived via redaction shortening: %v stats=%+v", decNested, statsNested)
+	}
+
+	// Unbounded root key (>16 KiB) must be omitted.
+	bigKey := strings.Repeat("k", MaxStructuredFieldBytes+10)
+	outBigKey, statsBigKey := ScrubJSONValue([]byte(`{"` + bigKey + `":"v","ok":"yes"}`))
+	var decBigKey map[string]any
+	if err := json.Unmarshal(outBigKey, &decBigKey); err != nil {
+		t.Fatalf("Unmarshal(bigKey) error = %v", err)
+	}
+	if _, exists := decBigKey[bigKey]; exists || decBigKey["ok"] != "yes" || statsBigKey.OmittedFields != 1 {
+		t.Fatalf("oversized root key was not omitted: stats=%+v", statsBigKey)
+	}
+
+	// HTML escaping of '<', '>', '&' expands 1 byte to 6 bytes in encoding/json.
+	htmlExpanded := `{"html":"` + strings.Repeat("<", (MaxStructuredFieldBytes/6)+10) + `","ok":"yes"}`
+	outHTML, statsHTML := ScrubJSONValue([]byte(htmlExpanded))
+	var decHTML map[string]any
+	if err := json.Unmarshal(outHTML, &decHTML); err != nil {
+		t.Fatalf("Unmarshal(html) error = %v", err)
+	}
+	if decHTML["html"] != OmittedFieldPlaceholder || statsHTML.OmittedFields != 1 {
+		t.Fatalf("HTML-expanded string not bounded: %v stats=%+v", decHTML, statsHTML)
+	}
+
+	// ScrubStructuredPayload bounds the entire payload directly (non-envelope).
+	bigPayload := `{"a":"` + strings.Repeat("a", 9000) + `","b":"` + strings.Repeat("b", 9000) + `"}`
+	outPayload, statsPayload := ScrubStructuredPayload([]byte(bigPayload))
+	var placeholder string
+	if err := json.Unmarshal(outPayload, &placeholder); err != nil || placeholder != OmittedFieldPlaceholder || statsPayload.OmittedFields != 1 {
+		t.Fatalf("ScrubStructuredPayload(oversized) = %s stats=%+v, want omitted placeholder", outPayload, statsPayload)
 	}
 }
 

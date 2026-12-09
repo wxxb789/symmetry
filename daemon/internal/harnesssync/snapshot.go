@@ -1,6 +1,7 @@
 package harnesssync
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,8 +10,25 @@ import (
 	"strings"
 )
 
+const snapshotMetaFileName = ".symmetry-snapshot.json"
+
+type snapshotMeta struct {
+	BundleRevisionID string `json:"bundle_revision_id"`
+	BundleRevision   int64  `json:"bundle_revision"`
+	ManifestSHA256   string `json:"manifest_sha256"`
+}
+
+// snapshotDirName returns a case-unambiguous, confined snapshot directory name
+// binding manifest digest, revision ID, and revision number so two revisions
+// differing only by case or revision number can never alias on case-insensitive
+// filesystems.
+func snapshotDirName(revision BundleRevision) string {
+	revHash := sha256Hex([]byte(fmt.Sprintf("%s\x00%d", revision.ID, revision.Revision)))[:16]
+	return "bundle-" + revision.ManifestSHA256 + "-" + revHash
+}
+
 // FreezeForRun copies the content-addressed bundle into a per-run, per-revision
-// frozen snapshot at <runSnapshotDir>/bundle-<manifest_sha256>-<revision_id>.
+// frozen snapshot under <runSnapshotDir>.
 // A run binds that path so background sync can never mutate files under a live
 // CLI, and an executable artifact without a current approval never reaches it.
 func (engine *Engine) FreezeForRun(revision BundleRevision, runSnapshotDir string) (string, error) {
@@ -38,12 +56,15 @@ func (engine *Engine) FreezeForRun(revision BundleRevision, runSnapshotDir strin
 		return "", err
 	}
 	defer runRoot.Close()
-	destination := "bundle-" + staged.ManifestSHA256 + "-" + sealed.ID
+	destination := snapshotDirName(sealed)
+	if err := ensureNoSymlinkParent(runRoot, destination); err != nil {
+		return "", err
+	}
 	if info, err := runRoot.Lstat(destination); err == nil {
 		if !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
 			return "", fmt.Errorf("%w: frozen snapshot destination is not a directory", ErrUnsafePath)
 		}
-		if err := verifyStagedBundle(runRoot, destination, sealed); err != nil {
+		if err := verifyFrozenSnapshot(runRoot, destination, sealed); err != nil {
 			return "", err
 		}
 		return path.Join(runRoot.Name(), destination), nil
@@ -55,7 +76,7 @@ func (engine *Engine) FreezeForRun(revision BundleRevision, runSnapshotDir strin
 		return "", err
 	}
 	defer cacheRoot.Close()
-	manifests, err := cacheRoot.OpenRoot(bundleManifestsDir)
+	manifests, err := openSubRoot(cacheRoot, bundleManifestsDir, 0o700)
 	if err != nil {
 		return "", err
 	}
@@ -73,12 +94,23 @@ func (engine *Engine) FreezeForRun(revision BundleRevision, runSnapshotDir strin
 	if err := copyTree(manifests, staged.Directory, runRoot, temporary); err != nil {
 		return "", err
 	}
-	if err := verifyStagedBundle(runRoot, temporary, sealed); err != nil {
+	metaBytes, err := json.MarshalIndent(snapshotMeta{
+		BundleRevisionID: sealed.ID,
+		BundleRevision:   sealed.Revision,
+		ManifestSHA256:   sealed.ManifestSHA256,
+	}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if err := writeFileInRoot(runRoot, path.Join(temporary, snapshotMetaFileName), append(metaBytes, '\n'), 0o644); err != nil {
+		return "", err
+	}
+	if err := verifyFrozenSnapshot(runRoot, temporary, sealed); err != nil {
 		return "", err
 	}
 	if err := runRoot.Rename(temporary, destination); err != nil {
 		if info, statErr := runRoot.Lstat(destination); statErr == nil && info.IsDir() {
-			if verifyErr := verifyStagedBundle(runRoot, destination, sealed); verifyErr != nil {
+			if verifyErr := verifyFrozenSnapshot(runRoot, destination, sealed); verifyErr != nil {
 				return "", verifyErr
 			}
 			return path.Join(runRoot.Name(), destination), nil
@@ -87,6 +119,21 @@ func (engine *Engine) FreezeForRun(revision BundleRevision, runSnapshotDir strin
 	}
 	cleanup = false
 	return path.Join(runRoot.Name(), destination), nil
+}
+
+func verifyFrozenSnapshot(root *os.Root, base string, revision BundleRevision) error {
+	metaRaw, err := root.ReadFile(path.Join(base, snapshotMetaFileName))
+	if err != nil {
+		return fmt.Errorf("%w: read snapshot metadata: %v", ErrBundleIntegrity, err)
+	}
+	var meta snapshotMeta
+	if err := json.Unmarshal(metaRaw, &meta); err != nil {
+		return fmt.Errorf("%w: parse snapshot metadata: %v", ErrBundleIntegrity, err)
+	}
+	if meta.BundleRevisionID != revision.ID || meta.BundleRevision != revision.Revision || meta.ManifestSHA256 != revision.ManifestSHA256 {
+		return fmt.Errorf("%w: snapshot revision mismatch", ErrBundleIntegrity)
+	}
+	return verifyStagedBundleWithExtras(root, base, revision, map[string]struct{}{snapshotMetaFileName: {}})
 }
 
 // Stage pushes one revision into the engine's immutable bundle cache.

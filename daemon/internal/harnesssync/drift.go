@@ -72,6 +72,11 @@ func (engine *Engine) Drift(revision BundleRevision, state ManagedState) (DriftR
 			report.Missing = append(report.Missing, artifact.ID)
 			continue
 		}
+		expectedEntry := provenanceFor(sealed, artifact, engine.now())
+		if !receiptMatches(entry, expectedEntry) {
+			report.Modified = append(report.Modified, artifact.ID)
+			continue
+		}
 		if err := engine.driftArtifact(root, sealed, artifact, &report); err != nil {
 			return DriftReport{}, err
 		}
@@ -86,6 +91,9 @@ func (engine *Engine) Drift(revision BundleRevision, state ManagedState) (DriftR
 }
 
 func (engine *Engine) driftArtifact(root *os.Root, revision BundleRevision, artifact Artifact, report *DriftReport) error {
+	if err := ensureNoSymlinkParent(root, artifact.TargetPath); err != nil {
+		return err
+	}
 	if artifact.MixedConfig {
 		current, exists, err := readManagedFile(root, artifact.TargetPath)
 		if err != nil {
@@ -118,6 +126,15 @@ func (engine *Engine) driftArtifact(root *os.Root, revision BundleRevision, arti
 	}
 	if artifact.Kind == ArtifactSkill || len(artifact.Files) > 1 {
 		if !info.IsDir() {
+			report.Modified = append(report.Modified, artifact.ID)
+			return nil
+		}
+		receipt, ok, err := readProvenanceReceipt(root, artifact.TargetPath)
+		if err != nil {
+			return err
+		}
+		expected := provenanceFor(revision, artifact, engine.now())
+		if !ok || !receiptMatches(receipt, expected) {
 			report.Modified = append(report.Modified, artifact.ID)
 			return nil
 		}

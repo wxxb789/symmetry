@@ -60,15 +60,15 @@ func buildMergeProposal(revision BundleRevision, artifact Artifact, current []by
 		managed[key] = struct{}{}
 	}
 	merged := cloneJSONValue(currentObject).(map[string]any)
-	setValues := make(map[string]any, len(keys))
 	var deletions []string
+	var setKeys []string
 	for _, key := range keys {
 		if value, ok := getJSONPath(desiredObject, key); ok {
 			if err := checkAncestorShape(merged, key, managed); err != nil {
 				return MergeProposal{}, err
 			}
 			setJSONPath(merged, key, cloneJSONValue(value))
-			setValues[key] = cloneJSONValue(value)
+			setKeys = append(setKeys, key)
 			continue
 		}
 		if _, ok := getJSONPath(merged, key); !ok {
@@ -77,16 +77,18 @@ func buildMergeProposal(revision BundleRevision, artifact Artifact, current []by
 		deleteJSONPath(merged, key)
 		deletions = append(deletions, key)
 	}
-	managedValues, usedReferences, err := sanitizeManagedValues(desiredObject, keys, artifact.CredentialReferences)
+	safeSet, managedValues, usedReferences, err := projectManagedValues(desiredObject, setKeys, artifact.CredentialReferences)
 	if err != nil {
 		return MergeProposal{}, err
 	}
-	patch, err := marshalManagedPatch(setValues, deletions)
+	patch, err := marshalManagedPatch(safeSet, deletions)
 	if err != nil {
 		return MergeProposal{}, err
 	}
-	maskedCurrent := marshalJSONObject(maskValue(currentObject, "", keys, artifact.CredentialReferences).(map[string]any))
-	maskedMerged := marshalJSONObject(maskValue(merged, "", keys, artifact.CredentialReferences).(map[string]any))
+	managedPaths := parsePathSegments(keys)
+	refPaths := parseRefPaths(artifact.CredentialReferences)
+	maskedCurrent := marshalJSONObject(projectManagedDocument(currentObject, nil, managedPaths, refPaths))
+	maskedMerged := marshalJSONObject(projectManagedDocument(merged, nil, managedPaths, refPaths))
 	return MergeProposal{
 		ArtifactID:           artifact.ID,
 		Kind:                 artifact.Kind,
@@ -105,6 +107,14 @@ func buildMergeProposal(revision BundleRevision, artifact Artifact, current []by
 		CreatedAt:            now,
 		merged:               marshalJSONObject(merged),
 	}, nil
+}
+
+func effectiveConfigCanExecute(raw []byte) bool {
+	var document any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		return true
+	}
+	return documentCanExecute(document)
 }
 
 // ApplyMerge writes an explicitly accepted mixed-config proposal. It re-derives
@@ -126,7 +136,9 @@ func (engine *Engine) ApplyMerge(revision BundleRevision, proposal MergeProposal
 	if !found || !artifact.MixedConfig {
 		return ApplyResult{}, fmt.Errorf("%w: no mixed artifact %q", ErrStaleMergeProposal, proposal.ArtifactID)
 	}
-	if proposal.ManifestSHA256 != sealed.ManifestSHA256 ||
+	if proposal.BundleRevisionID != sealed.ID ||
+		proposal.BundleRevision != sealed.Revision ||
+		proposal.ManifestSHA256 != sealed.ManifestSHA256 ||
 		proposal.ContentSHA256 != artifact.ContentSHA256 ||
 		proposal.TargetPath != artifact.TargetPath {
 		return ApplyResult{}, fmt.Errorf("%w: artifact %q changed", ErrStaleMergeProposal, artifact.ID)
@@ -139,6 +151,9 @@ func (engine *Engine) ApplyMerge(revision BundleRevision, proposal MergeProposal
 		return ApplyResult{}, err
 	}
 	defer root.Close()
+	if err := ensureNoSymlinkParent(root, artifact.TargetPath); err != nil {
+		return ApplyResult{}, err
+	}
 	info, statErr := root.Lstat(artifact.TargetPath)
 	exists := statErr == nil
 	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
@@ -163,6 +178,9 @@ func (engine *Engine) ApplyMerge(revision BundleRevision, proposal MergeProposal
 	if err != nil {
 		return ApplyResult{}, err
 	}
+	if effectiveConfigCanExecute(derived.merged) && !engine.approved(artifact) {
+		return ApplyResult{}, fmt.Errorf("%w: artifact %q", ErrApprovalRequired, artifact.ID)
+	}
 	if derived.UnifiedDiff != proposal.UnifiedDiff || !bytes.Equal(derived.ManagedPatch, proposal.ManagedPatch) {
 		return ApplyResult{}, fmt.Errorf("%w: proposal does not match the sealed artifact", ErrStaleMergeProposal)
 	}
@@ -172,19 +190,15 @@ func (engine *Engine) ApplyMerge(revision BundleRevision, proposal MergeProposal
 	}
 	action := ActionNoop
 	if !bytes.Equal(current, derived.merged) {
-		if err := writeFileAtomically(root, artifact.TargetPath, derived.merged, mode); err != nil {
+		if err := writeMixedConfigAtomically(root, artifact.TargetPath, derived.merged, mode, exists); err != nil {
 			return ApplyResult{}, err
 		}
 		action = ActionMerged
 	}
 	result := ApplyResult{State: state.Clone()}
 	result.State.setEntry(provenanceFor(sealed, artifact, engine.now()))
-	if len(derived.ManagedValues) > 0 {
-		result.State.setManagedValues(derived.TargetPath, derived.ManagedValues)
-	}
-	if len(derived.CredentialReferences) > 0 {
-		result.State.setCredentialReferences(derived.TargetPath, derived.CredentialReferences)
-	}
+	result.State.setManagedValues(derived.TargetPath, derived.ManagedValues)
+	result.State.setCredentialReferences(derived.TargetPath, derived.CredentialReferences)
 	result.Applied = append(result.Applied, AppliedAction{
 		ArtifactID:    artifact.ID,
 		Action:        action,
@@ -234,98 +248,192 @@ func marshalManagedPatch(set map[string]any, deletions []string) ([]byte, error)
 	return append(encoded, '\n'), nil
 }
 
-// maskValue keeps the managed projection readable and replaces every unmanaged
-// value with a fixed marker, so a diff can never copy unmanaged content.
-func maskValue(value any, prefix string, keys []string, references map[string]string) any {
-	if !pathTouchesManaged(prefix, keys) {
-		return unmanagedMask
-	}
-	if credentialID := references[prefix]; credentialID != "" {
-		return map[string]any{credentialFieldName: credentialID}
-	}
-	switch typed := value.(type) {
-	case map[string]any:
-		masked := make(map[string]any, len(typed))
-		for key, child := range typed {
-			masked[key] = maskValue(child, joinKey(prefix, key), keys, references)
-		}
-		return masked
-	case []any:
-		masked := make([]any, 0, len(typed))
-		for _, child := range typed {
-			masked = append(masked, maskValue(child, prefix, keys, references))
-		}
-		return masked
-	case string:
-		if sensitiveConfigKey(lastSegment(prefix)) {
-			return sensitiveMask
-		}
-		return typed
-	default:
-		return value
-	}
+type refPathEntry struct {
+	segments []string
+	dotted   string
+	credID   string
 }
 
-func pathTouchesManaged(prefix string, keys []string) bool {
-	if prefix == "" {
-		return true
+func parsePathSegments(keys []string) [][]string {
+	parsed := make([][]string, len(keys))
+	for i, key := range keys {
+		parsed[i] = strings.Split(key, ".")
 	}
-	for _, key := range keys {
-		if prefix == key || strings.HasPrefix(prefix, key+".") || strings.HasPrefix(key, prefix+".") {
-			return true
-		}
-	}
-	return false
+	return parsed
 }
 
-// sanitizeManagedValues admits only typed scalar data to durable state and
-// honors a credential reference at the exact managed path, whatever the leaf
-// is called.
-func sanitizeManagedValues(desired map[string]any, keys []string, references map[string]string) (map[string]json.RawMessage, map[string]string, error) {
-	values := make(map[string]json.RawMessage, len(keys))
+func parseRefPaths(references map[string]string) []refPathEntry {
+	if len(references) == 0 {
+		return nil
+	}
+	entries := make([]refPathEntry, 0, len(references))
+	for key, credID := range references {
+		if credID == "" {
+			continue
+		}
+		entries = append(entries, refPathEntry{
+			segments: strings.Split(key, "."),
+			dotted:   key,
+			credID:   credID,
+		})
+	}
+	return entries
+}
+
+func lookupRefPath(path []string, refs []refPathEntry) (string, string, bool) {
+	for _, entry := range refs {
+		if slices.Equal(path, entry.segments) {
+			return entry.dotted, entry.credID, true
+		}
+	}
+	return "", "", false
+}
+
+// segmentsTouchManaged returns true only when the real JSON segment path is an
+// ancestor of, equal to, or descendant of a managed path. Because comparison is
+// by segment slice rather than joined dotted string, a literal object key
+// "a.b" (path ["a.b"]) never matches nested managed path a.b (["a", "b"]).
+func segmentsTouchManaged(path []string, managedPaths [][]string) (exactOrDescendant bool, ancestorOnly bool) {
+	for _, managed := range managedPaths {
+		if len(path) >= len(managed) && slices.Equal(path[:len(managed)], managed) {
+			return true, false
+		}
+		if len(path) < len(managed) && slices.Equal(managed[:len(path)], path) {
+			ancestorOnly = true
+		}
+	}
+	return false, ancestorOnly
+}
+
+// projectManagedDocument projects only managed JSON paths from doc into a
+// credential-safe object for diff presentation. Unmanaged keys and their values
+// are omitted completely (never copied by name or value), and if any unmanaged
+// keys existed at an object level a single fixed placeholder marker records
+// their presence without revealing key names or contents.
+func projectManagedDocument(obj map[string]any, prefix []string, managedPaths [][]string, refs []refPathEntry) map[string]any {
+	projected := make(map[string]any)
+	hasUnmanaged := false
+	for key, child := range obj {
+		childPath := append(slices.Clone(prefix), key)
+		inside, ancestor := segmentsTouchManaged(childPath, managedPaths)
+		if !inside && !ancestor {
+			hasUnmanaged = true
+			continue
+		}
+		if inside {
+			projected[key] = projectSafeValue(child, childPath, refs, nil, true)
+			continue
+		}
+		// Ancestor of a managed path: only descend into nested objects.
+		if nested, ok := child.(map[string]any); ok {
+			projected[key] = projectManagedDocument(nested, childPath, managedPaths, refs)
+		} else {
+			hasUnmanaged = true
+		}
+	}
+	if hasUnmanaged {
+		projected[unmanagedMask] = unmanagedMask
+	}
+	return projected
+}
+
+// projectManagedValues builds both the credential-safe ManagedPatch set map and
+// the durable ManagedValues / CredentialReferences maps from one single
+// explicit non-secret projection so raw secrets never reach exported patch,
+// diff, or durable state.
+func projectManagedValues(desired map[string]any, setKeys []string, references map[string]string) (map[string]any, map[string]json.RawMessage, map[string]string, error) {
+	refs := parseRefPaths(references)
+	safeSet := make(map[string]any, len(setKeys))
+	durableValues := make(map[string]json.RawMessage, len(setKeys))
 	usedReferences := map[string]string{}
-	for _, key := range keys {
+	for _, key := range setKeys {
 		value, ok := getJSONPath(desired, key)
 		if !ok {
 			continue
 		}
-		sanitized, admitted := sanitizeManagedValue(value, key, references, usedReferences)
+		pathSegs := strings.Split(key, ".")
+		safeVal := projectSafeValue(value, pathSegs, refs, usedReferences, true)
+		safeSet[key] = safeVal
+		durableVal, admitted := projectDurableValue(value, pathSegs, refs, usedReferences)
 		if !admitted {
 			continue
 		}
-		encoded, err := json.Marshal(sanitized)
+		encoded, err := json.Marshal(durableVal)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		values[key] = encoded
+		durableValues[key] = encoded
 	}
-	return values, usedReferences, nil
+	return safeSet, durableValues, usedReferences, nil
 }
 
-func sanitizeManagedValue(value any, key string, references, usedReferences map[string]string) (any, bool) {
-	if credentialID := references[key]; credentialID != "" {
-		usedReferences[key] = credentialID
-		return map[string]any{credentialFieldName: credentialID}, true
+// projectSafeValue renders a managed value for exported ManagedPatch and
+// UnifiedDiff: credential-referenced paths become typed {team_credential_id}
+// objects; non-boolean/non-numeric strings are admitted only under the explicit
+// non-secret scalar policy and otherwise masked with [REDACTED].
+func projectSafeValue(value any, path []string, refs []refPathEntry, usedRefs map[string]string, maskStrings bool) any {
+	if dotted, credID, ok := lookupRefPath(path, refs); ok {
+		if usedRefs != nil {
+			usedRefs[dotted] = credID
+		}
+		return map[string]any{credentialFieldName: credID}
 	}
 	switch typed := value.(type) {
 	case map[string]any:
-		sanitized := make(map[string]any, len(typed))
-		for child, childValue := range typed {
-			if admitted, ok := sanitizeManagedValue(childValue, joinKey(key, child), references, usedReferences); ok {
-				sanitized[child] = admitted
-			}
+		out := make(map[string]any, len(typed))
+		for k, v := range typed {
+			out[k] = projectSafeValue(v, append(slices.Clone(path), k), refs, usedRefs, maskStrings)
 		}
-		return sanitized, len(sanitized) > 0
+		return out
 	case []any:
-		sanitized := make([]any, 0, len(typed))
-		for _, childValue := range typed {
-			if admitted, ok := sanitizeManagedValue(childValue, key, references, usedReferences); ok {
-				sanitized = append(sanitized, admitted)
+		out := make([]any, 0, len(typed))
+		for _, v := range typed {
+			out = append(out, projectSafeValue(v, path, refs, usedRefs, maskStrings))
+		}
+		return out
+	case string:
+		if !explicitNonSecretString(path, typed) {
+			if maskStrings {
+				return sensitiveMask
+			}
+			return nil
+		}
+		return typed
+	case json.Number, bool, nil:
+		return typed
+	default:
+		return sensitiveMask
+	}
+}
+
+// projectDurableValue admits only typed non-secret values and typed
+// {team_credential_id} references to durable ManagedState.
+func projectDurableValue(value any, path []string, refs []refPathEntry, usedRefs map[string]string) (any, bool) {
+	if dotted, credID, ok := lookupRefPath(path, refs); ok {
+		if usedRefs != nil {
+			usedRefs[dotted] = credID
+		}
+		return map[string]any{credentialFieldName: credID}, true
+	}
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k, v := range typed {
+			if admitted, ok := projectDurableValue(v, append(slices.Clone(path), k), refs, usedRefs); ok {
+				out[k] = admitted
 			}
 		}
-		return sanitized, len(sanitized) > 0
+		return out, len(out) > 0
+	case []any:
+		out := make([]any, 0, len(typed))
+		for _, v := range typed {
+			if admitted, ok := projectDurableValue(v, path, refs, usedRefs); ok {
+				out = append(out, admitted)
+			}
+		}
+		return out, len(out) > 0
 	case string:
-		if sensitiveConfigKey(lastSegment(key)) {
+		if !explicitNonSecretString(path, typed) {
 			return nil, false
 		}
 		return typed, true
@@ -335,32 +443,25 @@ func sanitizeManagedValue(value any, key string, references, usedReferences map[
 	return nil, false
 }
 
-func sensitiveConfigKey(key string) bool {
-	lower := strings.ToLower(key)
-	switch lower {
-	case "authorization", "cookie", "x-api-key":
-		return true
+// explicitNonSecretString implements an explicit allowlist policy for durable
+// and exported string fields instead of a leaf-name denylist heuristic. Only
+// known non-secret configuration fields whose values carry no embedded
+// credentials are admitted in plaintext; all other unreferenced strings are
+// treated as potentially sensitive and omitted/masked unless given a typed
+// credential reference.
+func explicitNonSecretString(path []string, value string) bool {
+	if len(path) == 0 {
+		return false
 	}
-	for _, fragment := range []string{"token", "secret", "password", "apikey", "api_key", "credential"} {
-		if strings.Contains(lower, fragment) {
-			return true
-		}
+	leaf := strings.ToLower(path[len(path)-1])
+	switch leaf {
+	case "model", "mode", "theme", "transport", "type", "name", "description", "version", "scope", "level", "format", "profile", "channel", "region":
+		return !strings.Contains(value, "://") || !strings.Contains(value, "@")
+	case "url", "endpoint":
+		return !strings.Contains(value, "@") && !strings.Contains(strings.ToLower(value), "sig=")
+	default:
+		return false
 	}
-	return false
-}
-
-func joinKey(prefix, segment string) string {
-	if prefix == "" {
-		return segment
-	}
-	return prefix + "." + segment
-}
-
-func lastSegment(key string) string {
-	if index := strings.LastIndexByte(key, '.'); index >= 0 {
-		return key[index+1:]
-	}
-	return key
 }
 
 func decodeJSONObject(raw []byte) (map[string]any, error) {

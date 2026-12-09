@@ -178,6 +178,12 @@ func TestReadOnlyGitEnvOverridesOptionalLocks(t *testing.T) {
 		"GIT_WORK_TREE=/elsewhere",
 		"GIT_INDEX_FILE=/elsewhere/index",
 		"git_common_dir=/elsewhere",
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=core.worktree",
+		"GIT_CONFIG_VALUE_0=/elsewhere",
+		"GIT_CONFIG_PARAMETERS='core.worktree=/elsewhere'",
+		"GIT_CONFIG_GLOBAL=/elsewhere/gitconfig",
+		"GIT_CONFIG_SYSTEM=/elsewhere/system",
 		"HOME=/home/test",
 	}
 	environment := readOnlyGitEnv(base)
@@ -190,7 +196,9 @@ func TestReadOnlyGitEnvOverridesOptionalLocks(t *testing.T) {
 			}
 		}
 		switch strings.ToUpper(environmentKey(entry)) {
-		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR":
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+			"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0",
+			"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_SYSTEM":
 			t.Fatalf("inherited repository override %q was not stripped", entry)
 		}
 	}
@@ -209,6 +217,53 @@ func TestReadOnlyGitEnvOverridesOptionalLocks(t *testing.T) {
 	}
 	if _, err := ReadOnlyGitStatus(context.Background(), ""); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("ReadOnlyGitStatus(empty dir) error = %v, want ErrInvalidArgument", err)
+	}
+}
+
+// TestGitIsolationBlocksEnvInjectionAndExecutableFilters covers P2-6:
+// GIT_CONFIG_COUNT/KEY/VALUE injection cannot redirect Resolve to another repo,
+// and configured clean/smudge/process filters are refused without invoking any
+// helper command.
+func TestGitIsolationBlocksEnvInjectionAndExecutableFilters(t *testing.T) {
+	repoA := createRepo(t)
+	repoB := createRepo(t)
+	wantA, err := Resolve(context.Background(), repoA)
+	if err != nil {
+		t.Fatalf("Resolve(repoA) error = %v", err)
+	}
+
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.worktree")
+	t.Setenv("GIT_CONFIG_VALUE_0", repoB)
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'core.worktree="+repoB+"'")
+	gotA, err := Resolve(context.Background(), repoA)
+	if err != nil {
+		t.Fatalf("Resolve(repoA with injected GIT_CONFIG_*) error = %v", err)
+	}
+	if gotA.WorktreeID != wantA.WorktreeID || gotA.Toplevel != wantA.Toplevel {
+		t.Fatalf("GIT_CONFIG_* redirected Resolve: got %+v, want %+v", gotA, wantA)
+	}
+
+	// Configure a malicious clean filter in repoA that would create a sentinel file if run.
+	sentinel := filepath.Join(t.TempDir(), "filter-ran.txt")
+	var filterCmd string
+	if runtime.GOOS == "windows" {
+		filterCmd = `cmd /c echo pwned > "` + sentinel + `" && type`
+	} else {
+		filterCmd = `sh -c 'echo pwned > "` + sentinel + `"; cat'`
+	}
+	writeFile(t, filepath.Join(repoA, ".gitattributes"), "README.md filter=evil\n")
+	runGit(t, repoA, "config", "filter.evil.clean", filterCmd)
+	writeFile(t, filepath.Join(repoA, "README.md"), "modified content\n")
+
+	if _, err := ReadOnlyGitDiff(context.Background(), repoA); !errors.Is(err, ErrUnsafeGitConfig) {
+		t.Fatalf("ReadOnlyGitDiff(evil filter) error = %v, want ErrUnsafeGitConfig", err)
+	}
+	if _, err := ReadOnlyGitStatus(context.Background(), repoA); !errors.Is(err, ErrUnsafeGitConfig) {
+		t.Fatalf("ReadOnlyGitStatus(evil filter) error = %v, want ErrUnsafeGitConfig", err)
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("malicious git filter helper was executed: sentinel %s exists", sentinel)
 	}
 }
 

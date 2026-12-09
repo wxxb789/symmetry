@@ -19,15 +19,23 @@ type StreamScrubber struct {
 // Keeping the exact type-specific continuation avoids resuming on bytes that
 // are still part of the secret.
 type withheldSpan struct {
-	kind   string
-	value  []byte
-	offset int
-	pemEnd []byte
+	kind       string
+	values     [][]byte
+	offset     int
+	pemEnd     []byte
+	pemPending bool
 }
 
-// NewStreamScrubber returns a streaming prose scrubber. registry may be nil.
+// NewStreamScrubber returns a streaming prose scrubber and pins the registry's
+// active credential snapshot at creation so a rotation before the first Feed
+// cannot retire an in-flight producer's secret. registry may be nil.
 func NewStreamScrubber(registry *Registry) *StreamScrubber {
-	return &StreamScrubber{registry: registry}
+	initial := registry.snapshot()
+	return &StreamScrubber{
+		registry: registry,
+		retained: initial,
+		source:   initial,
+	}
 }
 
 // Feed consumes one arbitrary chunk and returns only bytes that are safe to
@@ -83,7 +91,8 @@ func (s *StreamScrubber) drain(credentials *credentialSet, final bool, stats *Sc
 	for len(s.pending) > 0 {
 		foundMatch, hasMatch := firstMatch(s.pending, credentials)
 		foundCandidate, hasCandidate := firstCandidate(s.pending, final, credentials)
-		if hasCandidate && (!hasMatch || foundCandidate.start <= foundMatch.start) {
+		if hasCandidate && (!hasMatch || foundCandidate.start < foundMatch.start ||
+			(foundCandidate.start == foundMatch.start && (foundCandidate.open || foundCandidate.end >= foundMatch.end))) {
 			out = append(out, s.pending[:foundCandidate.start]...)
 			rest := s.pending[foundCandidate.start:]
 			span := foundCandidate.end - foundCandidate.start
@@ -98,10 +107,20 @@ func (s *StreamScrubber) drain(credentials *credentialSet, final bool, stats *Sc
 				out = append(out, WithheldSpanPlaceholder...)
 				stats.WithheldSpans++
 				if !final {
-					s.withheld = newWithheldSpan(foundCandidate)
+					s.enterWithheld(foundCandidate, rest)
+					if s.withheld == nil {
+						continue
+					}
+				} else {
+					s.pending = s.pending[:0]
 				}
-				s.pending = s.pending[:0]
 				break
+			}
+			if span > MaxStreamCandidateBytes {
+				out = append(out, WithheldSpanPlaceholder...)
+				stats.WithheldSpans++
+				s.pending = s.pending[:copy(s.pending, rest[span:])]
+				continue
 			}
 			out = append(out, redactionPlaceholder(foundCandidate.kind)...)
 			stats.RedactedCount++
@@ -110,12 +129,20 @@ func (s *StreamScrubber) drain(credentials *credentialSet, final bool, stats *Sc
 		}
 		if hasMatch {
 			out = append(out, s.pending[:foundMatch.start]...)
-			out = append(out, redactionPlaceholder(foundMatch.kind)...)
-			stats.RedactedCount++
+			if foundMatch.end-foundMatch.start > MaxStreamCandidateBytes {
+				out = append(out, WithheldSpanPlaceholder...)
+				stats.WithheldSpans++
+			} else {
+				out = append(out, redactionPlaceholder(foundMatch.kind)...)
+				stats.RedactedCount++
+			}
 			s.pending = s.pending[:copy(s.pending, s.pending[foundMatch.end:])]
 			continue
 		}
 		hold := suffixHold(s.pending)
+		if final {
+			hold = 0
+		}
 		if emit := len(s.pending) - hold; emit > 0 {
 			out = append(out, s.pending[:emit]...)
 			s.pending = s.pending[:copy(s.pending, s.pending[emit:])]
@@ -125,16 +152,34 @@ func (s *StreamScrubber) drain(credentials *credentialSet, final bool, stats *Sc
 	return out
 }
 
-func newWithheldSpan(found candidate) *withheldSpan {
+func (s *StreamScrubber) enterWithheld(found candidate, rest []byte) {
 	span := &withheldSpan{kind: found.kind}
 	switch found.kind {
 	case kindPEM:
-		span.pemEnd = append(append(append([]byte(nil), pemEndPrefix...), found.label...), pemDashBytes...)
+		if found.headerDone {
+			span.pemEnd = buildPEMEndMarker(found.label)
+			s.withheld = span
+			keep := len(span.pemEnd) - 1
+			if keep > len(rest) {
+				keep = len(rest)
+			}
+			s.pending = s.pending[:copy(s.pending, rest[len(rest)-keep:])]
+			return
+		}
+		span.pemPending = true
+		s.withheld = span
+		s.pending = s.pending[:0]
+		return
 	case kindTeamCred:
-		span.value = found.value
+		span.values = append([][]byte(nil), found.values...)
 		span.offset = found.progress
+		s.withheld = span
+		s.pending = s.pending[:0]
+		return
+	default:
+		s.withheld = span
+		s.pending = s.pending[:0]
 	}
-	return span
 }
 
 // advanceWithheld consumes bytes that belong to an already-withheld span and
@@ -143,6 +188,9 @@ func newWithheldSpan(found candidate) *withheldSpan {
 func (s *StreamScrubber) advanceWithheld() ([]byte, bool) {
 	switch s.withheld.kind {
 	case kindPEM:
+		if s.withheld.pemPending {
+			return s.consumeUntil(func(value byte) bool { return value == '\n' })
+		}
 		if index := bytes.Index(s.pending, s.withheld.pemEnd); index >= 0 {
 			s.pending = s.pending[:copy(s.pending, s.pending[index+len(s.withheld.pemEnd):])]
 			s.withheld = nil
@@ -151,17 +199,35 @@ func (s *StreamScrubber) advanceWithheld() ([]byte, bool) {
 		s.retainSuffix(len(s.withheld.pemEnd) - 1)
 		return nil, false
 	case kindTeamCred:
-		value := s.withheld.value
+		active := s.withheld.values
 		offset := s.withheld.offset
-		for offset < len(value) && len(s.pending) > 0 && s.pending[0] == value[offset] {
+		for len(s.pending) > 0 && len(active) > 0 {
+			nextByte := s.pending[0]
+			var matching [][]byte
+			completed := false
+			for _, value := range active {
+				if offset < len(value) && value[offset] == nextByte {
+					if offset+1 == len(value) {
+						completed = true
+					} else {
+						matching = append(matching, value)
+					}
+				}
+			}
+			if len(matching) == 0 && !completed {
+				s.withheld = nil
+				return nil, true
+			}
 			offset++
 			s.pending = s.pending[:copy(s.pending, s.pending[1:])]
+			active = matching
+			if len(active) == 0 {
+				s.withheld = nil
+				return nil, true
+			}
 		}
+		s.withheld.values = active
 		s.withheld.offset = offset
-		if offset == len(value) || len(s.pending) > 0 {
-			s.withheld = nil
-			return nil, true
-		}
 		return nil, false
 	case kindURI:
 		return s.consumeUntil(isURITerminator)
@@ -204,10 +270,11 @@ func (s *StreamScrubber) credentials() *credentialSet {
 
 // Reset discards buffered bytes and cumulative counters.
 func (s *StreamScrubber) Reset() {
+	initial := s.registry.snapshot()
 	s.pending = s.pending[:0]
 	s.withheld = nil
-	s.retained = nil
-	s.source = nil
+	s.retained = initial
+	s.source = initial
 	s.total = ScrubStats{}
 }
 

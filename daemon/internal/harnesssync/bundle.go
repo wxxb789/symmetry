@@ -121,6 +121,10 @@ func stagedResult(name, target string, revision BundleRevision) StagedBundle {
 }
 
 func verifyStagedBundle(root *os.Root, base string, revision BundleRevision) error {
+	return verifyStagedBundleWithExtras(root, base, revision, nil)
+}
+
+func verifyStagedBundleWithExtras(root *os.Root, base string, revision BundleRevision, allowedExtras map[string]struct{}) error {
 	encoded, err := root.ReadFile(path.Join(base, "manifest.json"))
 	if err != nil {
 		return fmt.Errorf("%w: read staged manifest: %v", ErrBundleIntegrity, err)
@@ -173,7 +177,9 @@ func verifyStagedBundle(root *os.Root, base string, revision BundleRevision) err
 			return nil
 		}
 		if _, ok := expected[name]; !ok {
-			return fmt.Errorf("%w: unexpected staged file %s", ErrBundleIntegrity, name)
+			if _, extra := allowedExtras[name]; !extra {
+				return fmt.Errorf("%w: unexpected staged file %s", ErrBundleIntegrity, name)
+			}
 		}
 		return nil
 	})

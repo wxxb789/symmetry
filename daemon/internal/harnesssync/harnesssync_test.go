@@ -181,9 +181,19 @@ func TestExecutableApprovalGate(t *testing.T) {
 	if got := string(readManaged(t, filepath.Join(skillRoot, "run.sh"))); !strings.Contains(got, "echo hi") {
 		t.Fatalf("script content = %q", got)
 	}
-	if _, err := engine.FreezeForRun(revision, filepath.Join(t.TempDir(), "run")); err != nil {
+	approvedRunDir := filepath.Join(t.TempDir(), "run")
+	frozenPath, err := engine.FreezeForRun(revision, approvedRunDir)
+	if err != nil {
 		t.Fatalf("FreezeForRun(approved) error = %v", err)
 	}
+	// Revoking approval and retrying the SAME previously approved snapshot must be rejected (P3-1).
+	engine.Approvals = nil
+	if _, err := engine.FreezeForRun(revision, approvedRunDir); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("FreezeForRun(revoked on existing snapshot %s) error = %v, want ErrApprovalRequired", frozenPath, err)
+	}
+	engine.Approvals = []ExecutableApprovalRecord{{
+		ArtifactID: "skill-script", ContentSHA256: digest, ApprovedByUserID: "user-1",
+	}}
 
 	changed := sealRevision(t, BundleRevision{
 		ID: "rev-2", Revision: 2,
@@ -231,7 +241,7 @@ func TestExecutableApprovalGate(t *testing.T) {
 	}
 	http := Artifact{
 		ID: "mcp-http", Kind: ArtifactMCPServer, Scope: "team", TargetPath: "mcp/http.json", Transport: "http",
-		Files: []ArtifactFile{{Path: "http.json", Content: []byte(`{"mcpServers":{}}`)}},
+		Files: []ArtifactFile{{Path: "http.json", Content: []byte(`{"mcpServers":{"docs":{"url":"https://mcp.example.test/sse","transport":"http"}}}`)}},
 	}
 	mcpRevision := sealRevision(t, BundleRevision{ID: "rev-3", Revision: 3, Artifacts: []Artifact{stdio, http}})
 	plan, err = engine.Plan(mcpRevision, NewManagedState())
@@ -250,6 +260,29 @@ func TestExecutableApprovalGate(t *testing.T) {
 	}}}
 	if err := SealBundle(&lying); err == nil {
 		t.Fatal("SealBundle() accepted an http transport that declares a local command")
+	}
+	// Arbitrary unknown JSON claiming http transport without strict remote server definition is rejected (P1-1).
+	arbitraryHTTP := BundleRevision{ID: "rev-6b", Revision: 6, Artifacts: []Artifact{{
+		ID: "mcp-arbitrary", Kind: ArtifactMCPServer, Scope: "team", TargetPath: "mcp/arbitrary.json", Transport: "http",
+		Files: []ArtifactFile{{Path: "arbitrary.json", Content: []byte(`{"mcpServers":{"x":{"binary":"/bin/sh"}}}`)}},
+	}}}
+	if err := SealBundle(&arbitraryHTTP); err == nil {
+		t.Fatal("SealBundle() accepted non-remote arbitrary JSON under http transport")
+	}
+	// ArtifactProfile carrying a local MCP command or hook must require executable approval (P1-1).
+	profileMCP := sealRevision(t, BundleRevision{ID: "rev-profile-exec", Revision: 7, Artifacts: []Artifact{{
+		ID: "profile-exec", Kind: ArtifactProfile, Scope: "team", TargetPath: "profiles/cli.json",
+		Files: []ArtifactFile{{Path: "cli.json", Content: []byte(`{"mcpServers":{"local":{"command":"node","args":["server.js"]}}}`)}},
+	}}})
+	plan, err = engine.Plan(profileMCP, NewManagedState())
+	if err != nil {
+		t.Fatalf("profile-exec Plan() error = %v", err)
+	}
+	if action := findAction(t, plan, "profile-exec"); action.Action != ActionPendingApproval {
+		t.Fatalf("ArtifactProfile with local MCP command action = %q, want pending_approval", action.Action)
+	}
+	if _, err := engine.FreezeForRun(profileMCP, filepath.Join(t.TempDir(), "run-prof")); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("FreezeForRun(profile-exec) error = %v, want ErrApprovalRequired", err)
 	}
 	engine.Approvals = append(engine.Approvals, ExecutableApprovalRecord{
 		ArtifactID: "mcp-team", ContentSHA256: mcpRevision.Artifacts[0].ContentSHA256,
@@ -293,6 +326,7 @@ func TestPathGuardsRejectTraversalAndSymlinkEscapes(t *testing.T) {
 	for _, target := range []string{
 		"../escape", "/absolute", `C:\windows\evil`, "safe/../../escape", "safe/./file",
 		"safe//file", "safe/file.", "safe/con", "safe/NUL.txt", "safe/COM1",
+		"safe/COM¹", "safe/COM².txt", "safe/COM³.json", "safe/LPT¹", "safe/LPT².md", "safe/LPT³",
 	} {
 		_, err := sealBundleWithTarget(target)
 		if !errors.Is(err, ErrUnsafePath) {
@@ -402,7 +436,7 @@ func TestPerRunSnapshotImmutability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FreezeForRun(v1) error = %v", err)
 	}
-	if want := "bundle-" + first.ManifestSHA256 + "-" + first.ID; filepath.Base(firstSnapshot) != want {
+	if want := snapshotDirName(first); filepath.Base(firstSnapshot) != want {
 		t.Fatalf("snapshot base = %q, want %q", filepath.Base(firstSnapshot), want)
 	}
 	if got := string(readManaged(t, filepath.Join(firstSnapshot, "artifacts", "skill-alpha", "SKILL.md"))); got != "v1\n" {
@@ -429,6 +463,18 @@ func TestPerRunSnapshotImmutability(t *testing.T) {
 	}
 	if twinSnapshot == firstSnapshot {
 		t.Fatal("distinct revisions shared one snapshot path")
+	}
+	// Case-only revision ID difference must also get distinct snapshot paths (P2-4).
+	caseRev := sealRevision(t, BundleRevision{ID: "REV-1", Revision: 1, Artifacts: []Artifact{{
+		ID: "skill-alpha", Kind: ArtifactSkill, Scope: "team", TargetPath: "skills/team--alpha",
+		Files: []ArtifactFile{{Path: "SKILL.md", Content: []byte("v1\n")}},
+	}}})
+	caseSnapshot, err := engine.FreezeForRun(caseRev, runDirectory)
+	if err != nil {
+		t.Fatalf("FreezeForRun(caseRev) error = %v", err)
+	}
+	if strings.EqualFold(caseSnapshot, firstSnapshot) {
+		t.Fatalf("case-differing revisions aliased snapshot path: %q vs %q", caseSnapshot, firstSnapshot)
 	}
 
 	second := sealRevision(t, BundleRevision{ID: "rev-2", Revision: 2, Artifacts: []Artifact{{
@@ -586,7 +632,7 @@ func TestFailedDirectoryRenameKeepsPreviousProjection(t *testing.T) {
 	if err := writeFileInRoot(root, filepath.ToSlash(filepath.Join(target, "SKILL.md")), []byte("v1\n"), 0o644); err != nil {
 		t.Fatalf("writeFileInRoot() error = %v", err)
 	}
-	if err := publishDirectory(root, target, "missing-staging-directory"); err == nil {
+	if err := publishDirectory(root, target, "missing-staging-directory", false); err == nil {
 		t.Fatal("publishDirectory(missing staging) error = nil, want failure")
 	}
 	content, err := root.ReadFile(filepath.ToSlash(filepath.Join(target, "SKILL.md")))
@@ -776,6 +822,28 @@ func TestBundleValidationAndStateIsolation(t *testing.T) {
 				{ID: "one", Kind: ArtifactSkill, Scope: "team", TargetPath: "skills/a", Files: validFile},
 				{ID: "two", Kind: ArtifactRule, Scope: "team", TargetPath: "skills/a/team.md", Files: validFile},
 			}
+		},
+		"non-adjacent nested targets": func(revision *BundleRevision) {
+			revision.Artifacts = []Artifact{
+				{ID: "one", Kind: ArtifactSkill, Scope: "team", TargetPath: "skills/a", Files: validFile},
+				{ID: "middle", Kind: ArtifactSkill, Scope: "team", TargetPath: "skills/a-other", Files: validFile},
+				{ID: "two", Kind: ArtifactRule, Scope: "team", TargetPath: "skills/a/tool", Files: validFile},
+			}
+		},
+		"case aliased artifact ids": func(revision *BundleRevision) {
+			revision.Artifacts = []Artifact{
+				{ID: "Foo", Kind: ArtifactRule, Scope: "team", TargetPath: "rules/a.md", Files: validFile},
+				{ID: "foo", Kind: ArtifactRule, Scope: "team", TargetPath: "rules/b.md", Files: validFile},
+			}
+		},
+		"file vs parent staged conflict": func(revision *BundleRevision) {
+			revision.Artifacts = []Artifact{{
+				ID: "conflict", Kind: ArtifactSkill, Scope: "team", TargetPath: "skills/c",
+				Files: []ArtifactFile{
+					{Path: "sub", Content: []byte("file")},
+					{Path: "sub/child.md", Content: []byte("child")},
+				},
+			}}
 		},
 		"case aliased files": func(revision *BundleRevision) {
 			revision.Artifacts = []Artifact{{

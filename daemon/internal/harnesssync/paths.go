@@ -39,7 +39,9 @@ var (
 var reservedDeviceNames = map[string]struct{}{
 	"con": {}, "prn": {}, "aux": {}, "nul": {}, "conin$": {}, "conout$": {},
 	"com1": {}, "com2": {}, "com3": {}, "com4": {}, "com5": {}, "com6": {}, "com7": {}, "com8": {}, "com9": {},
+	"com¹": {}, "com²": {}, "com³": {},
 	"lpt1": {}, "lpt2": {}, "lpt3": {}, "lpt4": {}, "lpt5": {}, "lpt6": {}, "lpt7": {}, "lpt8": {}, "lpt9": {},
+	"lpt¹": {}, "lpt²": {}, "lpt³": {},
 }
 
 func reservedDeviceName(segment string) bool {
@@ -47,6 +49,7 @@ func reservedDeviceName(segment string) bool {
 	if index := strings.IndexByte(base, '.'); index >= 0 {
 		base = base[:index]
 	}
+	base = strings.TrimRight(base, " ")
 	_, reserved := reservedDeviceNames[strings.ToLower(strings.TrimSuffix(base, ":"))]
 	return reserved
 }
@@ -111,6 +114,8 @@ func validateSegment(raw string) error {
 // secureResolve validates a relative path against a managed root, resolves
 // every existing parent through symlinks, refuses symlinks that leave the
 // root, and refuses a final path that is itself a symlink.
+// It also refuses any in-root symlink or junction component so two distinct
+// lexical targets can never alias each other inside the managed root.
 func secureResolve(root, relative string) (string, error) {
 	normalized, err := validateRelativePath(relative)
 	if err != nil {
@@ -142,8 +147,8 @@ func secureResolve(root, relative string) (string, error) {
 			}
 			return "", fmt.Errorf("%w: stat %s: %v", ErrUnsafePath, candidate, statErr)
 		}
-		if final && info.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("%w: refusing symlink target %s", ErrUnsafePath, candidate)
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%w: refusing symlink component %s", ErrUnsafePath, candidate)
 		}
 		// Resolve every existing component, not only entries Go reports as
 		// symlinks: Windows junctions can appear as ordinary directories in
@@ -154,6 +159,11 @@ func secureResolve(root, relative string) (string, error) {
 		}
 		if !withinRoot(realRoot, resolved) {
 			return "", fmt.Errorf("%w: %s escapes %s", ErrUnsafePath, candidate, realRoot)
+		}
+		// Reject in-root reparse points / junctions / symlinks whose resolved
+		// path aliases another location inside the same managed root.
+		if !sameCanonicalPath(candidate, resolved) {
+			return "", fmt.Errorf("%w: refusing aliased path component %s", ErrUnsafePath, candidate)
 		}
 		if final {
 			return resolved, nil
@@ -167,6 +177,71 @@ func secureResolve(root, relative string) (string, error) {
 	return current, nil
 }
 
+func sameCanonicalPath(a, b string) bool {
+	cleanA := filepath.Clean(a)
+	cleanB := filepath.Clean(b)
+	if cleanA == cleanB {
+		return true
+	}
+	// On case-insensitive volumes, EvalSymlinks may normalize casing of the
+	// same entry; verify identical parent and case-folded base name only when
+	// os.SameFile confirms the exact directory entry.
+	if strings.EqualFold(cleanA, cleanB) {
+		infoA, errA := os.Lstat(cleanA)
+		infoB, errB := os.Lstat(cleanB)
+		if errA == nil && errB == nil && os.SameFile(infoA, infoB) {
+			return true
+		}
+	}
+	return false
+}
+
+// ensureNoSymlinkParent checks every existing path component of relative inside
+// root with Lstat (and EvalSymlinks against root.Name()) so neither symlinks
+// nor Windows junctions can alias a parent or target inside the root.
+func ensureNoSymlinkParent(root *os.Root, relative string) error {
+	if relative == "" || relative == "." {
+		return nil
+	}
+	normalized, err := validateRelativePath(relative)
+	if err != nil {
+		return err
+	}
+	realRoot, err := filepath.EvalSymlinks(root.Name())
+	if err != nil {
+		realRoot = filepath.Clean(root.Name())
+	}
+	segments := strings.Split(normalized, "/")
+	prefix := ""
+	hostCurrent := realRoot
+	for _, segment := range segments {
+		if prefix == "" {
+			prefix = segment
+		} else {
+			prefix = prefix + "/" + segment
+		}
+		info, err := root.Lstat(prefix)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("%w: stat %s: %v", ErrUnsafePath, prefix, err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%w: refusing symlink component %s", ErrUnsafePath, prefix)
+		}
+		candidate := filepath.Join(hostCurrent, segment)
+		resolved, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			return fmt.Errorf("%w: resolve %s: %v", ErrUnsafePath, prefix, err)
+		}
+		if !withinRoot(realRoot, resolved) || !sameCanonicalPath(candidate, resolved) {
+			return fmt.Errorf("%w: refusing aliased component %s", ErrUnsafePath, prefix)
+		}
+		hostCurrent = resolved
+	}
+	return nil
+}
 func withinRoot(root, target string) bool {
 	relative, err := filepath.Rel(root, target)
 	if err != nil || filepath.IsAbs(relative) {
@@ -200,13 +275,22 @@ func openRoot(directory string, create bool) (*os.Root, error) {
 }
 
 // openSubRoot opens a subdirectory of one trusted root without following a
-// link that leaves it.
+// link (including an in-root symlink or junction into a sibling subtree).
 func openSubRoot(root *os.Root, relative string, perm fs.FileMode) (*os.Root, error) {
-	if _, err := root.Lstat(relative); errors.Is(err, fs.ErrNotExist) {
+	if err := ensureNoSymlinkParent(root, relative); err != nil {
+		return nil, err
+	}
+	info, err := root.Lstat(relative)
+	if errors.Is(err, fs.ErrNotExist) {
 		if err := root.Mkdir(relative, perm); err != nil && !errors.Is(err, fs.ErrExist) {
 			return nil, err
 		}
 	} else if err != nil {
+		return nil, err
+	} else if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+		return nil, fmt.Errorf("%w: %s is not a real directory", ErrUnsafePath, relative)
+	}
+	if err := ensureNoSymlinkParent(root, relative); err != nil {
 		return nil, err
 	}
 	return root.OpenRoot(relative)

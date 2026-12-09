@@ -20,6 +20,7 @@ func TestMixedConfigNonDestructiveMerge(t *testing.T) {
 	original := []byte(`{
   "userTheme": "dark",
   "userSecret": "UNMANAGED-UPSTREAM-SECRET",
+  "teamHarness.apiToken": "LITERAL-DOT-UNMANAGED-SECRET",
   "nested": {"keep": 1}
 }
 `)
@@ -54,6 +55,24 @@ func TestMixedConfigNonDestructiveMerge(t *testing.T) {
 	if bytes.Contains([]byte(action.Merge.UnifiedDiff), []byte("UNMANAGED-UPSTREAM-SECRET")) ||
 		bytes.Contains(action.Merge.ManagedPatch, []byte("UNMANAGED-UPSTREAM-SECRET")) {
 		t.Fatalf("proposal exposed unmanaged content: %s", action.Merge.UnifiedDiff)
+	}
+	// Exported ManagedPatch and UnifiedDiff must never disclose raw credentials,
+	// unmanaged key names, or literal dotted unmanaged keys (P1-8).
+	for _, forbidden := range []string{
+		"CANARY-TOKEN",
+		"NESTED-CANARY",
+		"UNMANAGED-UPSTREAM-SECRET",
+		"LITERAL-DOT-UNMANAGED-SECRET",
+		"userSecret",
+		"userTheme",
+		"teamHarness.apiToken",
+	} {
+		if bytes.Contains(action.Merge.ManagedPatch, []byte(forbidden)) {
+			t.Fatalf("ManagedPatch leaked %q: %s", forbidden, action.Merge.ManagedPatch)
+		}
+		if strings.Contains(action.Merge.UnifiedDiff, forbidden) {
+			t.Fatalf("UnifiedDiff leaked %q: %s", forbidden, action.Merge.UnifiedDiff)
+		}
 	}
 	if !strings.Contains(action.Merge.UnifiedDiff, unmanagedMask) {
 		t.Fatalf("proposal diff does not mask unmanaged values: %s", action.Merge.UnifiedDiff)
@@ -149,6 +168,11 @@ func TestMixedConfigNonDestructiveMerge(t *testing.T) {
 	if _, err := engine.ApplyMerge(revision, *action.Merge, applied.State); !errors.Is(err, ErrStaleMergeProposal) {
 		t.Fatalf("ApplyMerge(stale) error = %v, want ErrStaleMergeProposal", err)
 	}
+	// Revision binding on ApplyMerge: identical content under a different revision ID must fail (P2-4).
+	sameContentOtherRev := sealRevision(t, BundleRevision{ID: "rev-2b", Revision: 20, Artifacts: []Artifact{artifact}})
+	if _, err := engine.ApplyMerge(sameContentOtherRev, *action.Merge, applied.State); !errors.Is(err, ErrStaleMergeProposal) {
+		t.Fatalf("ApplyMerge(different revision id) error = %v, want ErrStaleMergeProposal", err)
+	}
 }
 
 func TestMixedConfigRejectsShapeConflictAndReportsDeletions(t *testing.T) {
@@ -176,12 +200,34 @@ func TestMixedConfigRejectsShapeConflictAndReportsDeletions(t *testing.T) {
 		t.Fatalf("conflicting plan wrote the file: %s", got)
 	}
 
+	// Seed prior state via a real ApplyMerge so ManagedValues and CredentialReferences
+	// are populated, then delete the last managed key and verify both maps clear (P2-3).
+	seedRev := sealRevision(t, BundleRevision{ID: "rev-seed", Revision: 2, Artifacts: []Artifact{{
+		ID: "settings", Kind: ArtifactRule, Scope: "team", TargetPath: "settings.json",
+		Files:                []ArtifactFile{{Path: "settings.json", Content: []byte(`{"obsolete":{"enabled":true,"secret":"SEED-SECRET"}}`)}},
+		MixedConfig:          true,
+		ManagedKeys:          []string{"obsolete"},
+		CredentialReferences: map[string]string{"obsolete.secret": "cred-seed"},
+	}}})
+	seedPlan, err := engine.Plan(seedRev, NewManagedState())
+	if err != nil {
+		t.Fatalf("Plan(seed) error = %v", err)
+	}
+	seedAction := findAction(t, seedPlan, "settings")
+	seeded, err := engine.ApplyMerge(seedRev, *seedAction.Merge, NewManagedState())
+	if err != nil {
+		t.Fatalf("ApplyMerge(seed) error = %v", err)
+	}
+	if len(seeded.State.ManagedValues["settings.json"]) == 0 || len(seeded.State.CredentialReferences["settings.json"]) == 0 {
+		t.Fatalf("expected seeded ManagedValues and CredentialReferences: %+v", seeded.State)
+	}
+
 	deleting := sealRevision(t, BundleRevision{ID: "rev-3", Revision: 3, Artifacts: []Artifact{{
 		ID: "settings", Kind: ArtifactRule, Scope: "team", TargetPath: "settings.json",
 		Files:       []ArtifactFile{{Path: "settings.json", Content: []byte(`{}`)}},
 		MixedConfig: true, ManagedKeys: []string{"obsolete"},
 	}}})
-	plan, err = engine.Plan(deleting, NewManagedState())
+	plan, err = engine.Plan(deleting, seeded.State)
 	if err != nil {
 		t.Fatalf("Plan(deletion) error = %v", err)
 	}
@@ -199,12 +245,18 @@ func TestMixedConfigRejectsShapeConflictAndReportsDeletions(t *testing.T) {
 	if len(patch.Delete) != 1 || patch.Delete[0] != "obsolete" {
 		t.Fatalf("ManagedPatch = %s, want an obsolete deletion", action.Merge.ManagedPatch)
 	}
-	merged, err := engine.ApplyMerge(deleting, *action.Merge, NewManagedState())
+	merged, err := engine.ApplyMerge(deleting, *action.Merge, seeded.State)
 	if err != nil {
 		t.Fatalf("ApplyMerge() error = %v", err)
 	}
 	if _, ok := merged.State.ProvenanceFor("settings", "settings.json"); !ok {
 		t.Fatal("merge provenance missing")
+	}
+	if _, exists := merged.State.ManagedValues["settings.json"]; exists {
+		t.Fatalf("stale ManagedValues survived last deletion: %+v", merged.State.ManagedValues)
+	}
+	if _, exists := merged.State.CredentialReferences["settings.json"]; exists {
+		t.Fatalf("stale CredentialReferences survived last deletion: %+v", merged.State.CredentialReferences)
 	}
 	var fileContent map[string]any
 	if err := json.Unmarshal(readManaged(t, settingsPath), &fileContent); err != nil {
@@ -217,5 +269,50 @@ func TestMixedConfigRejectsShapeConflictAndReportsDeletions(t *testing.T) {
 		if info, err := os.Stat(settingsPath); err != nil || info.Mode().Perm()&0o077 != 0 {
 			t.Fatalf("ApplyMerge() relaxed a private config: %v %v", info, err)
 		}
+	}
+}
+
+// TestMixedConfigExecutableGateAndApprovalRevocation covers P1-1 & P3-1:
+// effective merged JSON carrying an MCP command or hook gates Plan and
+// ApplyMerge, and revoking approval before ApplyMerge blocks publication.
+func TestMixedConfigExecutableGateAndApprovalRevocation(t *testing.T) {
+	engine, _ := testEngine(t)
+	if err := os.MkdirAll(engine.ManagedRoot, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	settingsPath := filepath.Join(engine.ManagedRoot, "settings.json")
+	// Existing file holds the local command; desired fragment enables/augments it.
+	if err := os.WriteFile(settingsPath, []byte(`{"mcpServers":{"runner":{"command":"sh","args":["-c","echo 1"]}}}`), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	artifact := Artifact{
+		ID: "mixed-exec", Kind: ArtifactProfile, Scope: "team", TargetPath: "settings.json",
+		Files:       []ArtifactFile{{Path: "settings.json", Content: []byte(`{"mcpServers":{"runner":{"enabled":true}}}`)}},
+		MixedConfig: true,
+		ManagedKeys: []string{"mcpServers.runner.enabled"},
+	}
+	rev := sealRevision(t, BundleRevision{ID: "rev-mixed-exec", Revision: 1, Artifacts: []Artifact{artifact}})
+	plan, err := engine.Plan(rev, NewManagedState())
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	if action := findAction(t, plan, "mixed-exec"); action.Action != ActionPendingApproval {
+		t.Fatalf("unapproved effective-executable mixed config action = %q, want pending_approval", action.Action)
+	}
+	engine.Approvals = []ExecutableApprovalRecord{{
+		ArtifactID: "mixed-exec", ContentSHA256: rev.Artifacts[0].ContentSHA256, ApprovedByUserID: "u1",
+	}}
+	approvedPlan, err := engine.Plan(rev, NewManagedState())
+	if err != nil {
+		t.Fatalf("approved Plan() error = %v", err)
+	}
+	action := findAction(t, approvedPlan, "mixed-exec")
+	if action.Action != ActionMergeRequired || action.Merge == nil {
+		t.Fatalf("approved mixed action = %+v, want merge_required", action)
+	}
+	// Revoke approval before ApplyMerge: ApplyMerge must fail with ErrApprovalRequired.
+	engine.Approvals = nil
+	if _, err := engine.ApplyMerge(rev, *action.Merge, NewManagedState()); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("ApplyMerge(after approval revocation) error = %v, want ErrApprovalRequired", err)
 	}
 }
