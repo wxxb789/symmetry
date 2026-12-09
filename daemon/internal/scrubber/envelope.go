@@ -118,7 +118,7 @@ func (p *strictJSONParser) parseEnvelopeObject(depth int) (rawJSONNode, error) {
 		p.pos++
 		p.skipWS()
 		if field.keyOmitted {
-			valEnd, err := p.scanValueEnd(p.pos)
+			valEnd, err := p.scanValueEndStrict(p.pos)
 			if err != nil {
 				return rawJSONNode{}, err
 			}

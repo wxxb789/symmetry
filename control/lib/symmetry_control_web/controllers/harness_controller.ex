@@ -83,10 +83,11 @@ defmodule SymmetryControlWeb.HarnessController do
   def proposal_status(conn, %{"instance_id" => instance_id, "proposal_id" => proposal_id} = params) do
     case WireErrors.authorize_instance(conn, instance_id) do
       :ok ->
-        expected_sha = params["proposal_sha256"] || params["preview_sha256"]
+        expected_sha = params["proposal_sha256"]
+        admit? = params["admit"] != "false"
 
         if is_binary(expected_sha) and String.trim(expected_sha) != "" do
-          case Harness.proposal_status(instance_id, proposal_id, conn.assigns.credential, expected_sha) do
+          case Harness.proposal_status(instance_id, proposal_id, conn.assigns.credential, expected_sha, admit: admit?) do
             {:ok, ack} -> json(conn, ack)
             {:error, reason} -> WireErrors.respond(conn, reason)
           end
@@ -102,10 +103,29 @@ defmodule SymmetryControlWeb.HarnessController do
   def proposal_applied(conn, %{"instance_id" => instance_id, "proposal_id" => proposal_id} = params) do
     case WireErrors.authorize_instance(conn, instance_id) do
       :ok ->
-        expected_sha = params["proposal_sha256"] || params["preview_sha256"]
+        expected_sha = params["proposal_sha256"]
 
         if is_binary(expected_sha) and String.trim(expected_sha) != "" do
           case Harness.mark_applied(instance_id, proposal_id, conn.assigns.credential, expected_sha) do
+            {:ok, ack} -> json(conn, ack)
+            {:error, reason} -> WireErrors.respond(conn, reason)
+          end
+        else
+          WireErrors.respond(conn, :proposal_preview_mismatch)
+        end
+
+      {:error, reason} ->
+        WireErrors.respond(conn, reason)
+    end
+  end
+
+  def proposal_release_admission(conn, %{"instance_id" => instance_id, "proposal_id" => proposal_id} = params) do
+    case WireErrors.authorize_instance(conn, instance_id) do
+      :ok ->
+        expected_sha = params["proposal_sha256"]
+
+        if is_binary(expected_sha) and String.trim(expected_sha) != "" do
+          case Harness.release_apply_admission(instance_id, proposal_id, conn.assigns.credential, expected_sha) do
             {:ok, ack} -> json(conn, ack)
             {:error, reason} -> WireErrors.respond(conn, reason)
           end

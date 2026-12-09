@@ -83,6 +83,10 @@ defmodule SymmetryControlWeb.Router do
          HarnessController,
          :proposal_applied
 
+    post "/instances/:instance_id/harness/merge-proposals/:proposal_id/release-admission",
+         HarnessController,
+         :proposal_release_admission
+
     get "/instances/:instance_id/credentials/:name", CredentialController, :show
   end
 

@@ -115,21 +115,50 @@ func RunProbe(ctx context.Context, spec ProbeSpec) (ProbeOutput, error) {
 	}
 	defer stderrRead.Close()
 
-	tree, err := proc.StartTree(proc.Spec{
-		Path:         spec.Executable,
-		Args:         spec.Args,
-		Dir:          spec.Dir,
-		Env:          spec.Env,
-		Stdout:       stdoutWrite,
-		Stderr:       stderrWrite,
-		StartContext: probeCtx,
-	})
-	// The child owns the write ends now; keeping them open in the parent would
-	// mask end-of-file until the daemon itself exits.
-	stdoutWrite.Close()
-	stderrWrite.Close()
-	if err != nil {
-		return ProbeOutput{}, fmt.Errorf("start probe %s: %w", filepath.Base(spec.Executable), err)
+	type startResult struct {
+		tree *proc.Tree
+		err  error
+	}
+	started := make(chan startResult, 1)
+	go func() {
+		t, startErr := proc.StartTree(proc.Spec{
+			Path:         spec.Executable,
+			Args:         spec.Args,
+			Dir:          spec.Dir,
+			Env:          spec.Env,
+			Stdout:       stdoutWrite,
+			Stderr:       stderrWrite,
+			StartContext: probeCtx,
+		})
+		started <- startResult{tree: t, err: startErr}
+	}()
+
+	var tree *proc.Tree
+	select {
+	case res := <-started:
+		// The child owns the write ends now; keeping them open in the parent
+		// would mask end-of-file until the daemon itself exits.
+		_ = stdoutWrite.Close()
+		_ = stderrWrite.Close()
+		if res.err != nil {
+			return ProbeOutput{}, fmt.Errorf("start probe %s: %w", filepath.Base(spec.Executable), res.err)
+		}
+		tree = res.tree
+	case <-probeCtx.Done():
+		// Deadline expired while StartTree was still blocked in synchronous
+		// process creation. Return immediately without extending the deadline,
+		// and clean up any late-started process tree asynchronously.
+		go func() {
+			res := <-started
+			_ = stdoutWrite.Close()
+			_ = stderrWrite.Close()
+			if res.tree != nil {
+				stopCtx, stopCancel := context.WithTimeout(context.Background(), 2*time.Second)
+				defer stopCancel()
+				_ = res.tree.Stop(stopCtx, time.Second)
+			}
+		}()
+		return ProbeOutput{TimedOut: true}, fmt.Errorf("%w: probe startup exceeded deadline", ErrContainmentUnproven)
 	}
 
 	var readers sync.WaitGroup

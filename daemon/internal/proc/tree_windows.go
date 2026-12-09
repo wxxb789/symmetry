@@ -167,6 +167,15 @@ func StartTree(spec Spec) (*Tree, error) {
 		return nil, fmt.Errorf("create process: %w", err)
 	}
 
+	if spec.StartContext != nil && spec.StartContext.Err() != nil {
+		_ = windows.TerminateProcess(processInfo.Process, 1)
+		_, _ = windows.WaitForSingleObject(processInfo.Process, startupCleanupWaitMillis(spec.StartContext))
+		windows.CloseHandle(processInfo.Thread)
+		windows.CloseHandle(processInfo.Process)
+		windows.CloseHandle(job)
+		return nil, spec.StartContext.Err()
+	}
+
 	if err := windows.AssignProcessToJobObject(job, processInfo.Process); err != nil {
 		_ = windows.TerminateProcess(processInfo.Process, 1)
 		_, _ = windows.WaitForSingleObject(processInfo.Process, startupCleanupWaitMillis(spec.StartContext))
@@ -174,6 +183,15 @@ func StartTree(spec Spec) (*Tree, error) {
 		windows.CloseHandle(processInfo.Process)
 		windows.CloseHandle(job)
 		return nil, fmt.Errorf("assign process to job object: %w", err)
+	}
+
+	if spec.StartContext != nil && spec.StartContext.Err() != nil {
+		_ = windows.TerminateJobObject(job, 1)
+		_, _ = windows.WaitForSingleObject(processInfo.Process, startupCleanupWaitMillis(spec.StartContext))
+		windows.CloseHandle(processInfo.Thread)
+		windows.CloseHandle(processInfo.Process)
+		windows.CloseHandle(job)
+		return nil, spec.StartContext.Err()
 	}
 
 	if _, err := windows.ResumeThread(processInfo.Thread); err != nil {
@@ -405,8 +423,33 @@ func snapshotJobHandles(job windows.Handle) []windows.Handle {
 
 func waitHandleSignaled(ctx context.Context, handle windows.Handle, limit time.Duration) error {
 	deadline := time.Now().Add(limit)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
 	for {
-		event, err := windows.WaitForSingleObject(handle, uint32(pollInterval.Milliseconds()))
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			event, err := windows.WaitForSingleObject(handle, 0)
+			if err != nil {
+				return err
+			}
+			if event == waitObject0 {
+				return nil
+			}
+			return ErrTreeStillRunning
+		}
+		wait := pollInterval
+		if remaining < wait {
+			wait = remaining
+		}
+		waitMillis := uint32(wait.Milliseconds())
+		if waitMillis == 0 {
+			waitMillis = 1
+		}
+		event, err := windows.WaitForSingleObject(handle, waitMillis)
 		if err != nil {
 			return err
 		}
@@ -414,12 +457,6 @@ func waitHandleSignaled(ctx context.Context, handle windows.Handle, limit time.D
 		case waitObject0:
 			return nil
 		case waitTimeout:
-			if !time.Now().Before(deadline) {
-				return ErrTreeStillRunning
-			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
 		default:
 			return syscall.EINVAL
 		}

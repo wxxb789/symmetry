@@ -284,6 +284,26 @@
           }
         ]
       }
+    },
+    {
+      "name": "toml-distinct-case-scalar-and-table-not-conflict",
+      "expected_executable": false,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.codex/config.toml",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.toml",
+            "mode": 420,
+            "content_base64": "UHJvZmlsZSA9ICJsb2NhbCIKW3Byb2ZpbGVdCm1vZGVsID0gInRlYW0iCg=="
+          }
+        ]
+      }
     }
   ]
 }

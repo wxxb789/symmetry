@@ -102,6 +102,14 @@ func (engine *Engine) RecoverMergedManagedState(revision BundleRevision, proposa
 	if !found || !artifact.MixedConfig {
 		return ManagedState{}, fmt.Errorf("%w: no mixed artifact %q", ErrStaleMergeProposal, proposal.ArtifactID)
 	}
+	if proposal.BundleRevisionID != sealed.ID ||
+		(proposal.BundleRevision > 0 && proposal.BundleRevision != sealed.Revision) ||
+		proposal.ManifestSHA256 != sealed.ManifestSHA256 ||
+		proposal.ContentSHA256 != artifact.ContentSHA256 ||
+		proposal.TargetPath != artifact.TargetPath {
+		return ManagedState{}, fmt.Errorf("%w: recovery revision/artifact identity mismatch for %q",
+			ErrStaleMergeProposal, artifact.ID)
+	}
 	currentSHA, current, err := engine.readManagedFile(artifact.TargetPath)
 	if err != nil {
 		return ManagedState{}, err

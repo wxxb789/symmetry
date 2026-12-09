@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS local_worktree_locks (
   claim_id TEXT NOT NULL DEFAULT '',
   generation INTEGER NOT NULL DEFAULT 0,
   runtime_epoch INTEGER NOT NULL DEFAULT 0,
+  launch_state TEXT NOT NULL DEFAULT 'started',
   state TEXT NOT NULL,
   claimed_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -128,6 +129,9 @@ CREATE TABLE IF NOT EXISTS worktree_releases (
 CREATE TABLE IF NOT EXISTS harness_merge_apply_intents (
   proposal_id TEXT PRIMARY KEY,
   preview_sha256 TEXT NOT NULL,
+  bundle_revision_id TEXT NOT NULL DEFAULT '',
+  manifest_sha256 TEXT NOT NULL DEFAULT '',
+  artifact_id TEXT NOT NULL DEFAULT '',
   base_content_sha256 TEXT NOT NULL,
   expected_content_sha256 TEXT NOT NULL DEFAULT '',
   target_path TEXT NOT NULL,
@@ -151,6 +155,7 @@ var worktreeLockColumns = []struct{ name, definition string }{
 	{"claim_id", "TEXT NOT NULL DEFAULT ''"},
 	{"generation", "INTEGER NOT NULL DEFAULT 0"},
 	{"runtime_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	{"launch_state", "TEXT NOT NULL DEFAULT 'started'"},
 }
 
 var worktreeReleaseColumns = []struct{ name, definition string }{
@@ -163,6 +168,9 @@ var worktreeReleaseColumns = []struct{ name, definition string }{
 
 var mergeApplyIntentColumns = []struct{ name, definition string }{
 	{"expected_content_sha256", "TEXT NOT NULL DEFAULT ''"},
+	{"bundle_revision_id", "TEXT NOT NULL DEFAULT ''"},
+	{"manifest_sha256", "TEXT NOT NULL DEFAULT ''"},
+	{"artifact_id", "TEXT NOT NULL DEFAULT ''"},
 }
 
 func (s *Store) applyWorktreeSchema(ctx context.Context) error {
@@ -497,6 +505,13 @@ func (s *Store) MarkWorktreesReported(ctx context.Context, worktreeIDs []string,
 	return classify(tx.Commit())
 }
 
+// Supervised launch incarnation lifecycle states in local_worktree_locks.
+const (
+	LaunchStateAdmitting = "admitting"
+	LaunchStateStarted   = "started"
+	LaunchStateStopped   = "stopped"
+)
+
 // WorktreeLock is the local physical writer claim.
 type WorktreeLock struct {
 	WorktreeID     string
@@ -506,15 +521,17 @@ type WorktreeLock struct {
 	ClaimID        string
 	Generation     int64
 	RuntimeEpoch   int64
+	LaunchState    string
 	State          string
 	ClaimedAt      time.Time
 	UpdatedAt      time.Time
 }
 
 // AcquireWorktreeLock takes or retains the writer claim for one exact owner.
-// When LaunchID is set, admission is strictly exclusive per physical launch
-// incarnation: a concurrent launch for the same owner is rejected instead of
-// starting a second process, and acquiring a new incarnation invalidates any
+// Admission is strictly exclusive per physical launch incarnation: a second
+// launch seeing an already active (`admitting`/`started`) lock fails with
+// ErrLaunchAlreadyActive instead of reusing the launch_id or starting a second
+// process tree. Acquiring a fresh incarnation invalidates any
 // stale prior stop receipt for `(worktree_id, owner_run_id)`.
 func (s *Store) AcquireWorktreeLock(ctx context.Context, lock WorktreeLock) error {
 	s.writeMu.Lock()
@@ -525,6 +542,9 @@ func (s *Store) AcquireWorktreeLock(ctx context.Context, lock WorktreeLock) erro
 	}
 	if lock.State == "" {
 		lock.State = "writer"
+	}
+	if lock.LaunchState == "" {
+		lock.LaunchState = LaunchStateStarted
 	}
 
 	tx, err := s.writeDB.BeginTx(ctx, nil)
@@ -541,10 +561,10 @@ func (s *Store) AcquireWorktreeLock(ctx context.Context, lock WorktreeLock) erro
 		lock.ClaimedAt = now
 	}
 
-	var ownerRunID, ownerSessionID, existingLaunchID string
+	var ownerRunID, ownerSessionID, existingLaunchID, existingLaunchState string
 	err = tx.QueryRowContext(ctx, `
-SELECT owner_run_id, owner_session_id, launch_id FROM local_worktree_locks WHERE worktree_id = ?`, lock.WorktreeID).
-		Scan(&ownerRunID, &ownerSessionID, &existingLaunchID)
+SELECT owner_run_id, owner_session_id, launch_id, launch_state FROM local_worktree_locks WHERE worktree_id = ?`, lock.WorktreeID).
+		Scan(&ownerRunID, &ownerSessionID, &existingLaunchID, &existingLaunchState)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("read worktree lock: %w", classify(err))
 	}
@@ -552,10 +572,10 @@ SELECT owner_run_id, owner_session_id, launch_id FROM local_worktree_locks WHERE
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO local_worktree_locks
-  (worktree_id, owner_run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch, state, claimed_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  (worktree_id, owner_run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch, launch_state, state, claimed_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			lock.WorktreeID, lock.OwnerRunID, lock.OwnerSessionID, lock.LaunchID,
-			lock.ClaimID, lock.Generation, lock.RuntimeEpoch, lock.State,
+			lock.ClaimID, lock.Generation, lock.RuntimeEpoch, lock.LaunchState, lock.State,
 			formatTime(lock.ClaimedAt), formatTime(now)); err != nil {
 			return fmt.Errorf("acquire worktree lock: %w", classify(err))
 		}
@@ -577,16 +597,63 @@ DELETE FROM worktree_releases WHERE worktree_id = ? AND owner_run_id = ?`,
 	if existingLaunchID != lock.LaunchID {
 		return fmt.Errorf("%w: %s is held by launch %s", ErrLaunchAlreadyActive, lock.WorktreeID, existingLaunchID)
 	}
+	// Once a physical launch incarnation exists with a non-empty launch_id,
+	// any second AcquireWorktreeLock attempt for the same worktree MUST fail
+	// with ErrLaunchAlreadyActive so a second live process can never be started
+	// under a reused launch_id.
+	if existingLaunchID != "" && (existingLaunchState == LaunchStateAdmitting || existingLaunchState == LaunchStateStarted) {
+		return fmt.Errorf("%w: %s already has active launch %s (%s)", ErrLaunchAlreadyActive, lock.WorktreeID, existingLaunchID, existingLaunchState)
+	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE local_worktree_locks
 SET launch_id = ?, claim_id = COALESCE(NULLIF(?, ''), claim_id),
     generation = CASE WHEN ? > 0 THEN ? ELSE generation END,
     runtime_epoch = ?,
-    state = ?, updated_at = ?
+    launch_state = ?, state = ?, updated_at = ?
 WHERE worktree_id = ?`,
 		existingLaunchID, lock.ClaimID, lock.Generation, lock.Generation,
-		lock.RuntimeEpoch, lock.State, formatTime(now), lock.WorktreeID); err != nil {
+		lock.RuntimeEpoch, lock.LaunchState, lock.State, formatTime(now), lock.WorktreeID); err != nil {
 		return fmt.Errorf("retain worktree lock: %w", classify(err))
+	}
+	return classify(tx.Commit())
+}
+
+// TransitionWorktreeLockLaunchState atomically advances an existing local
+// writer lock for the exact incarnation `(worktree_id, owner_run_id,
+// owner_session_id, launch_id)` from expectedFrom to nextState.
+func (s *Store) TransitionWorktreeLockLaunchState(
+	ctx context.Context,
+	worktreeID, ownerRunID, ownerSessionID, launchID, expectedFrom, nextState string,
+) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if worktreeID == "" || ownerRunID == "" || ownerSessionID == "" || launchID == "" {
+		return errors.New("worktree lock incarnation identity is required")
+	}
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return classify(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.verifyEnrollmentScopeTx(ctx, tx); err != nil {
+		return err
+	}
+
+	result, err := tx.ExecContext(ctx, `
+UPDATE local_worktree_locks
+SET launch_state = ?, updated_at = ?
+WHERE worktree_id = ? AND owner_run_id = ? AND owner_session_id = ? AND launch_id = ? AND launch_state = ?`,
+		nextState, formatTime(time.Now().UTC()), worktreeID, ownerRunID, ownerSessionID, launchID, expectedFrom)
+	if err != nil {
+		return fmt.Errorf("transition worktree lock launch state: %w", classify(err))
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return classify(err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("%w: %s launch %s is not in state %s", ErrLaunchAlreadyActive, worktreeID, launchID, expectedFrom)
 	}
 	return classify(tx.Commit())
 }
@@ -601,10 +668,10 @@ func (s *Store) WorktreeLockFor(ctx context.Context, worktreeID string) (*Worktr
 	var lock WorktreeLock
 	var claimedAt, updatedAt string
 	err = tx.QueryRowContext(ctx, `
-SELECT worktree_id, owner_run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch, state, claimed_at, updated_at
+SELECT worktree_id, owner_run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch, launch_state, state, claimed_at, updated_at
 FROM local_worktree_locks WHERE worktree_id = ?`, worktreeID).Scan(
 		&lock.WorktreeID, &lock.OwnerRunID, &lock.OwnerSessionID, &lock.LaunchID,
-		&lock.ClaimID, &lock.Generation, &lock.RuntimeEpoch, &lock.State, &claimedAt, &updatedAt)
+		&lock.ClaimID, &lock.Generation, &lock.RuntimeEpoch, &lock.LaunchState, &lock.State, &claimedAt, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -631,7 +698,7 @@ func (s *Store) WorktreeLocks(ctx context.Context) ([]WorktreeLock, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.QueryContext(ctx, `
-SELECT worktree_id, owner_run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch, state, claimed_at, updated_at
+SELECT worktree_id, owner_run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch, launch_state, state, claimed_at, updated_at
 FROM local_worktree_locks ORDER BY worktree_id`)
 	if err != nil {
 		return nil, classify(err)
@@ -644,7 +711,7 @@ FROM local_worktree_locks ORDER BY worktree_id`)
 		var claimedAt, updatedAt string
 		if err := rows.Scan(
 			&lock.WorktreeID, &lock.OwnerRunID, &lock.OwnerSessionID, &lock.LaunchID,
-			&lock.ClaimID, &lock.Generation, &lock.RuntimeEpoch, &lock.State, &claimedAt, &updatedAt,
+			&lock.ClaimID, &lock.Generation, &lock.RuntimeEpoch, &lock.LaunchState, &lock.State, &claimedAt, &updatedAt,
 		); err != nil {
 			return nil, classify(err)
 		}

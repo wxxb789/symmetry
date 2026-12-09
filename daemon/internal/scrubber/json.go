@@ -288,6 +288,16 @@ func (p *strictJSONParser) parseArray(depth int) (rawJSONNode, error) {
 // can be skipped without hitting the recursion depth cap or blowing the Go
 // call stack.
 func (p *strictJSONParser) scanValueEnd(pos int) (int, error) {
+	return p.scanValueEndWithMode(pos, false)
+}
+
+// scanValueEndStrict validates syntax, encoding, AND recursive duplicate object
+// member names across the entire skipped subtree.
+func (p *strictJSONParser) scanValueEndStrict(pos int) (int, error) {
+	return p.scanValueEndWithMode(pos, true)
+}
+
+func (p *strictJSONParser) scanValueEndWithMode(pos int, checkDuplicates bool) (int, error) {
 	data := p.data
 	if pos >= len(data) {
 		return 0, errStructuredEncoding
@@ -318,11 +328,19 @@ func (p *strictJSONParser) scanValueEnd(pos int) (int, error) {
 		arrVal                         // expecting value after ','
 		arrAfter                       // expecting ',' or ']'
 	)
-	var stack []containerState
+	type containerFrame struct {
+		state containerState
+		seen  map[[32]byte]struct{}
+	}
+	var stack []containerFrame
 	if data[pos] == '{' {
-		stack = append(stack, objStart)
+		frame := containerFrame{state: objStart}
+		if checkDuplicates {
+			frame.seen = map[[32]byte]struct{}{}
+		}
+		stack = append(stack, frame)
 	} else {
-		stack = append(stack, arrStart)
+		stack = append(stack, containerFrame{state: arrStart})
 	}
 	pos++
 	for len(stack) > 0 {
@@ -330,8 +348,8 @@ func (p *strictJSONParser) scanValueEnd(pos int) (int, error) {
 		if pos >= len(data) {
 			return 0, errStructuredEncoding
 		}
-		top := stack[len(stack)-1]
-		switch top {
+		top := &stack[len(stack)-1]
+		switch top.state {
 		case objStart:
 			if data[pos] == '}' {
 				pos++
@@ -347,6 +365,16 @@ func (p *strictJSONParser) scanValueEnd(pos int) (int, error) {
 			if err != nil {
 				return 0, err
 			}
+			if checkDuplicates {
+				keyHash, err := hashDecodedJSONString(data[pos:end])
+				if err != nil {
+					return 0, err
+				}
+				if _, dup := top.seen[keyHash]; dup {
+					return 0, errStructuredEncoding
+				}
+				top.seen[keyHash] = struct{}{}
+			}
 			pos = skipWSAt(data, end)
 			if pos >= len(data) || data[pos] != ':' {
 				return 0, errStructuredEncoding
@@ -355,13 +383,17 @@ func (p *strictJSONParser) scanValueEnd(pos int) (int, error) {
 			if pos >= len(data) {
 				return 0, errStructuredEncoding
 			}
-			stack[len(stack)-1] = objAfter
+			top.state = objAfter
 			switch data[pos] {
 			case '{':
-				stack = append(stack, objStart)
+				frame := containerFrame{state: objStart}
+				if checkDuplicates {
+					frame.seen = map[[32]byte]struct{}{}
+				}
+				stack = append(stack, frame)
 				pos++
 			case '[':
-				stack = append(stack, arrStart)
+				stack = append(stack, containerFrame{state: arrStart})
 				pos++
 			case '"':
 				end, err := p.scanStringEnd(pos)
@@ -404,7 +436,7 @@ func (p *strictJSONParser) scanValueEnd(pos int) (int, error) {
 				return 0, errStructuredEncoding
 			}
 			pos++
-			stack[len(stack)-1] = objKey
+			top.state = objKey
 		case arrStart:
 			if data[pos] == ']' {
 				pos++
@@ -413,13 +445,17 @@ func (p *strictJSONParser) scanValueEnd(pos int) (int, error) {
 			}
 			fallthrough
 		case arrVal:
-			stack[len(stack)-1] = arrAfter
+			top.state = arrAfter
 			switch data[pos] {
 			case '{':
-				stack = append(stack, objStart)
+				frame := containerFrame{state: objStart}
+				if checkDuplicates {
+					frame.seen = map[[32]byte]struct{}{}
+				}
+				stack = append(stack, frame)
 				pos++
 			case '[':
-				stack = append(stack, arrStart)
+				stack = append(stack, containerFrame{state: arrStart})
 				pos++
 			case '"':
 				end, err := p.scanStringEnd(pos)
@@ -462,7 +498,7 @@ func (p *strictJSONParser) scanValueEnd(pos int) (int, error) {
 				return 0, errStructuredEncoding
 			}
 			pos++
-			stack[len(stack)-1] = arrVal
+			top.state = arrVal
 		}
 	}
 	return pos, nil

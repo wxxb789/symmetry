@@ -406,10 +406,12 @@ func parseModels(output ProbeOutput) []Model {
 	if trimmed == "" {
 		return nil
 	}
-	// If output begins like a JSON document (`{` or `[`), parse ONLY as strict
-	// OpenCode native model JSON; never fall back to line-based text parsing on
-	// rejected or malformed JSON.
-	if trimmed[0] == '{' || trimmed[0] == '[' {
+	// If output begins with any valid JSON value (including a JSON object,
+	// array, string literal `"provider/model-1"`, number, boolean, or null),
+	// parse ONLY as strict native model JSON; never fall back to line-based
+	// text parsing on rejected, scalar, or malformed JSON.
+	var probe any
+	if trimmed[0] == '{' || trimmed[0] == '[' || trimmed[0] == '"' || json.Unmarshal([]byte(trimmed), &probe) == nil {
 		return parseModelsJSON([]byte(trimmed))
 	}
 	return parseModelsLines(output.Stdout)
@@ -461,7 +463,11 @@ func collectModelArray(value any, found map[string]string, insideExplicitModelsK
 			if !insideExplicitModelsKey && !isOpenCodeModelObject(item) {
 				continue
 			}
-			for _, field := range []string{"id", "model_id", "model"} {
+			fields := []string{"id", "model_id"}
+			if insideExplicitModelsKey {
+				fields = []string{"id", "model_id", "model"}
+			}
+			for _, field := range fields {
 				if text, ok := item[field].(string); ok && modelToken(text) {
 					found[text] = "listed"
 					break
@@ -474,27 +480,32 @@ func collectModelArray(value any, found map[string]string, insideExplicitModelsK
 // isOpenCodeModelObject recognizes OpenCode's native model object schema rather
 // than generic entity arrays like [{"id":"job-42"}].
 func isOpenCodeModelObject(item map[string]any) bool {
-	if _, ok := item["model_id"].(string); ok {
-		return true
-	}
-	if _, ok := item["model"].(string); ok {
+	hasProvider := nonEmptyStringField(item, "provider") ||
+		nonEmptyStringField(item, "provider_id") ||
+		nonEmptyStringField(item, "providerID")
+	if modelID, ok := item["model_id"].(string); ok && modelToken(modelID) && (hasProvider || strings.Contains(modelID, "/")) {
 		return true
 	}
 	if id, ok := item["id"].(string); ok && modelToken(id) {
-		if _, hasProvider := item["provider"]; hasProvider {
-			return true
-		}
-		if _, hasProviderID := item["provider_id"]; hasProviderID {
-			return true
-		}
-		if _, hasProviderID := item["providerID"]; hasProviderID {
+		if hasProvider {
 			return true
 		}
 		if strings.Contains(id, "/") {
+			// Reject explicit null/non-string provider field even when id has '/'.
+			if raw, exists := item["provider"]; exists {
+				if text, ok := raw.(string); !ok || strings.TrimSpace(text) == "" {
+					return false
+				}
+			}
 			return true
 		}
 	}
 	return false
+}
+
+func nonEmptyStringField(item map[string]any, key string) bool {
+	text, ok := item[key].(string)
+	return ok && strings.TrimSpace(text) != ""
 }
 
 // parseModelsLines reads one identity per line from a dedicated list command.

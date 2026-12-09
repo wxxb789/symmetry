@@ -464,6 +464,10 @@ func TestParseModelsRejectsGenericDataItemsAndTopLevelID(t *testing.T) {
 		`[{"id":"job-42"}]`,
 		"{\"errors\":[\n\"gpt-5.2-codex\"\n]}",
 		"{\n\"status\": \"error\",\n\"gpt-5.2-codex\"\n}",
+		`[{"id":"job-42","provider":null}]`,
+		`[{"model":"gpt-5.2-codex"}]`,
+		`[{"id":"anthropic/claude-sonnet-4","provider":null}]`,
+		`"provider/model-1"`,
 	} {
 		if models := parseModels(ProbeOutput{Stdout: []byte(raw)}); len(models) != 0 {
 			t.Fatalf("generic JSON %s produced inventory: %v", raw, modelIDs(models))

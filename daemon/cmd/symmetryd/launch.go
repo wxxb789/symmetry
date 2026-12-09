@@ -76,19 +76,18 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("register worktree for launch: %w", err)
 	}
 
-	// Recover an ambiguous prior admission for the exact same run/session/fence
-	// if a previous claim timed out after Control committed, reusing its exact
-	// launch_id idempotently instead of minting a conflicting new launch_id.
-	launchID := ""
-	if existing, found, err := runtime.store.WorktreeLockFor(ctx, identity.WorktreeID); err == nil && found &&
-		existing.OwnerRunID == *runID && existing.OwnerSessionID == *session &&
-		existing.ClaimID == *claimID && existing.Generation == *generation &&
-		existing.RuntimeEpoch == *runtimeEpoch && existing.LaunchID != "" {
-		launchID = existing.LaunchID
+	// Never admit a second live writer under a reused launch_id: if this
+	// worktree already holds an active local launch incarnation (`admitting` or
+	// `started`), fail closed immediately with ErrLaunchAlreadyActive.
+	if existing, found, err := runtime.store.WorktreeLockFor(ctx, identity.WorktreeID); err != nil {
+		return err
+	} else if found {
+		if existing.OwnerRunID != *runID || existing.OwnerSessionID != *session {
+			return fmt.Errorf("%w: %s is held by run %s session %s", state.ErrWorktreeClaimed, identity.WorktreeID, existing.OwnerRunID, existing.OwnerSessionID)
+		}
+		return fmt.Errorf("%w: %s already holds launch %s (%s)", state.ErrLaunchAlreadyActive, identity.WorktreeID, existing.LaunchID, existing.LaunchState)
 	}
-	if launchID == "" {
-		launchID = newLaunchIncarnationID()
-	}
+	launchID := newLaunchIncarnationID()
 	receiptID := newLaunchIncarnationID()
 	claimOpts := claimWriterOptions{
 		LaunchID:     launchID,
@@ -157,12 +156,21 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return abort(err)
 	}
-	nativeEnv, err := projectNativeConfigEnv(snapshot, revision)
-	if err != nil {
-		return abort(fmt.Errorf("project native CLI config for run %s: %w", *runID, err))
-	}
 	childEnv = append(childEnv, snapshotEnvVar+"="+snapshot)
-	childEnv = append(childEnv, nativeEnv...)
+	// Only isolate native CLI config roots in team_credential mode. In
+	// instance_local mode, preserve the member's personal CLI config roots
+	// (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, etc.) that hold local OAuth/login state.
+	if source == harness.TeamCredential {
+		runEnvRoot, err := ensureRunNativeEnvRoot(*runID, runtime.enrollment.Scope())
+		if err != nil {
+			return abort(fmt.Errorf("prepare native CLI config dir for run %s: %w", *runID, err))
+		}
+		nativeEnv, err := harnesssync.ProjectNativeConfigEnv(runEnvRoot, revision)
+		if err != nil {
+			return abort(fmt.Errorf("project native CLI config for run %s: %w", *runID, err))
+		}
+		childEnv = append(childEnv, nativeEnv...)
+	}
 
 	tree, err := proc.StartTree(proc.Spec{Path: argv[0], Args: argv[1:], Dir: identity.Toplevel, Env: childEnv})
 	if err != nil {
@@ -325,94 +333,18 @@ func ensureRunHome(runID, scope string) (string, error) {
 	return home, nil
 }
 
-// projectNativeConfigEnv projects the frozen run snapshot's artifacts into
-// run-private native CLI config directories inside `<snapshot>/.native-config/`
-// and returns the standard config environment variables so supported CLIs
-// (`claude`, `codex`, `opencode`, `pi`, `omp`) consume the frozen run bundle
-// natively instead of reading mutable host config.
-func projectNativeConfigEnv(snapshot string, revision harnesssync.BundleRevision) ([]string, error) {
-	nativeRoot := filepath.Join(snapshot, ".native-config")
-	dirs := map[string]string{
-		"CLAUDE_CONFIG_DIR":   filepath.Join(nativeRoot, "claude"),
-		"CODEX_HOME":          filepath.Join(nativeRoot, "codex"),
-		"OPENCODE_CONFIG_DIR": filepath.Join(nativeRoot, "opencode"),
-		"PI_AGENT_DIR":        filepath.Join(nativeRoot, "pi"),
-		"OMP_CONFIG_DIR":      filepath.Join(nativeRoot, "omp"),
+// ensureRunNativeEnvRoot returns the sibling per-run scratch root for native
+// CLI config projection, completely outside the verified frozen snapshot tree.
+func ensureRunNativeEnvRoot(runID, scope string) (string, error) {
+	root, err := harnessDataRoot()
+	if err != nil {
+		return "", err
 	}
-	for _, dir := range dirs {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return nil, fmt.Errorf("create native config dir %s: %w", dir, err)
-		}
+	envRoot := filepath.Join(root, "run-env", scope, runID)
+	if err := os.MkdirAll(envRoot, 0o700); err != nil {
+		return "", fmt.Errorf("create run native env root: %w", err)
 	}
-	for _, artifact := range revision.Artifacts {
-		target := strings.TrimPrefix(strings.TrimPrefix(filepath.ToSlash(artifact.TargetPath), "~/"), "/")
-		var destBase string
-		var rel string
-		switch {
-		case strings.HasPrefix(target, ".claude/"):
-			destBase = dirs["CLAUDE_CONFIG_DIR"]
-			rel = strings.TrimPrefix(target, ".claude/")
-		case strings.HasPrefix(target, ".codex/"):
-			destBase = dirs["CODEX_HOME"]
-			rel = strings.TrimPrefix(target, ".codex/")
-		case strings.HasPrefix(target, ".config/opencode/"):
-			destBase = dirs["OPENCODE_CONFIG_DIR"]
-			rel = strings.TrimPrefix(target, ".config/opencode/")
-		case strings.HasPrefix(target, ".opencode/"):
-			destBase = dirs["OPENCODE_CONFIG_DIR"]
-			rel = strings.TrimPrefix(target, ".opencode/")
-		case strings.HasPrefix(target, ".pi/"):
-			destBase = dirs["PI_AGENT_DIR"]
-			rel = strings.TrimPrefix(target, ".pi/")
-		case strings.HasPrefix(target, ".omp/"):
-			destBase = dirs["OMP_CONFIG_DIR"]
-			rel = strings.TrimPrefix(target, ".omp/")
-		case strings.HasPrefix(target, ".agents/"):
-			// Shared skills/agents directory: mirror into every supported native config dir.
-			for _, dir := range dirs {
-				if err := copyArtifactToNativeDir(dir, strings.TrimPrefix(target, ".agents/"), artifact); err != nil {
-					return nil, err
-				}
-			}
-			continue
-		default:
-			continue
-		}
-		if err := copyArtifactToNativeDir(destBase, rel, artifact); err != nil {
-			return nil, err
-		}
-	}
-	return []string{
-		"CLAUDE_CONFIG_DIR=" + dirs["CLAUDE_CONFIG_DIR"],
-		"CODEX_HOME=" + dirs["CODEX_HOME"],
-		"OPENCODE_CONFIG_DIR=" + dirs["OPENCODE_CONFIG_DIR"],
-		"PI_AGENT_DIR=" + dirs["PI_AGENT_DIR"],
-		"OMP_CONFIG_DIR=" + dirs["OMP_CONFIG_DIR"],
-	}, nil
-}
-
-func copyArtifactToNativeDir(baseDir, relTarget string, artifact harnesssync.Artifact) error {
-	cleanRel := filepath.Clean(filepath.FromSlash(relTarget))
-	if cleanRel == "." || strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
-		return nil
-	}
-	for _, file := range artifact.Files {
-		dest := filepath.Join(baseDir, cleanRel)
-		if len(artifact.Files) > 1 || strings.HasSuffix(artifact.TargetPath, "/") || artifact.Kind == harnesssync.ArtifactSkill {
-			dest = filepath.Join(baseDir, cleanRel, filepath.FromSlash(file.Path))
-		}
-		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-			return err
-		}
-		mode := file.Mode & 0o777
-		if mode == 0 {
-			mode = 0o600
-		}
-		if err := os.WriteFile(dest, file.Content, mode); err != nil {
-			return err
-		}
-	}
-	return nil
+	return envRoot, nil
 }
 
 // runSnapshotDir is the per-run freeze target inside the enrollment namespace.

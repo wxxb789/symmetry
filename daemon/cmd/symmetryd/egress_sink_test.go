@@ -446,6 +446,12 @@ func TestEnvelopePreservesStrictScrubberSemantics(t *testing.T) {
 	if _, _, err := boundary.Envelope([]byte(`{"a":1,"a":2}`)); err == nil {
 		t.Fatal("Envelope accepted duplicate JSON keys")
 	}
+	// Duplicate key nested inside an omitted subtree (oversized key >16 KiB)
+	// MUST still fail strict envelope validation.
+	oversizedKey := strings.Repeat("k", scrubber.MaxStructuredFieldBytes+10)
+	if _, _, err := boundary.Envelope([]byte(`{"` + oversizedKey + `":{"nested":{"dup":1,"dup":2}},"ok":"safe"}`)); err == nil {
+		t.Fatal("Envelope accepted duplicate JSON keys inside an omitted subtree")
+	}
 	if _, _, err := boundary.Envelope([]byte("{\"a\":\"\xff\"}")); err == nil {
 		t.Fatal("Envelope accepted invalid UTF-8")
 	}

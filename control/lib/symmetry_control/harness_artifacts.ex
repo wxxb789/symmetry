@@ -338,12 +338,12 @@ defmodule SymmetryControl.HarnessArtifacts do
               {:ok, parts} ->
                 lower_parts = Enum.map(parts, &String.downcase/1)
 
-                case ensure_toml_table_path(nodes, lower_parts) do
+                case ensure_toml_table_path(nodes, parts) do
                   {:ok, updated_nodes} ->
                     if Enum.any?(lower_parts, &(&1 in ["mcp_servers", "mcpservers", "mcp"] or directive_name?(&1))) do
-                      {:halt, {true, updated_nodes, lower_parts}}
+                      {:halt, {true, updated_nodes, parts}}
                     else
-                      {:cont, {false, updated_nodes, lower_parts}}
+                      {:cont, {false, updated_nodes, parts}}
                     end
 
                   :conflict ->
@@ -362,8 +362,8 @@ defmodule SymmetryControl.HarnessArtifacts do
             {:ok, key_raw, value_raw} ->
               with {:ok, parts} <- parse_toml_key_path(key_raw),
                    {:ok, parsed_value} <- parse_toml_scalar_or_array(value_raw),
+                   full_parts = table_parts ++ parts,
                    lower_parts = Enum.map(parts, &String.downcase/1),
-                   full_parts = table_parts ++ lower_parts,
                    {:ok, updated_nodes} <- insert_toml_leaf(nodes, full_parts) do
                 cond do
                   Enum.any?(lower_parts, &(&1 in ["mcp_servers", "mcpservers", "mcp"] or directive_name?(&1))) ->

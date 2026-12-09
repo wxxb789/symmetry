@@ -240,6 +240,27 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
     assert missing_applied.status == 422
     assert json_body(missing_applied)["error"] == "merge_proposal_preview_mismatch"
 
+    # Reject alternate preview_sha256 parameter; strictly require proposal_sha256.
+    alt_param_status =
+      conn
+      |> send_bearer(identity.token)
+      |> get("/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2?preview_sha256=#{preview}")
+
+    assert alt_param_status.status == 422
+    assert json_body(alt_param_status)["error"] == "merge_proposal_preview_mismatch"
+
+    # Un-admitted consented row MUST NOT be settled by mark_applied.
+    unadmitted_applied =
+      conn
+      |> send_bearer(identity.token)
+      |> json_post(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2/applied?proposal_sha256=#{preview}",
+        %{}
+      )
+
+    assert unadmitted_applied.status == 409
+    assert json_body(unadmitted_applied)["error"] == "merge_proposal_apply_not_admitted"
+
     mismatch_status =
       conn
       |> send_bearer(identity.token)
@@ -282,6 +303,27 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
 
     assert raced_submit.status == 409
     assert json_body(raced_submit)["error"] == "merge_proposal_apply_in_flight"
+
+    # Releasing an abandoned admission (proven no-write) allows a corrected
+    # preview or re-admission instead of bricking the proposal permanently.
+    released =
+      conn
+      |> send_bearer(identity.token)
+      |> json_post(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2/release-admission?proposal_sha256=#{preview}",
+        %{}
+      )
+
+    assert released.status == 200
+    assert json_body(released)["state"] == "consented"
+
+    # Re-admit before settling applied.
+    re_admitted =
+      conn
+      |> send_bearer(identity.token)
+      |> get("/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2?proposal_sha256=#{preview}")
+
+    assert re_admitted.status == 200
 
     mismatch_applied =
       conn
@@ -359,6 +401,27 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
 
     reg_b = register(conn, identity, @local_id_alt, "dev:1/ino:20", "ino:top-20")
     assert reg_b.status == 201
+
+    # A run without a bound authoritative worktree MUST fail closed on claim.
+    unbound_live = run(identity.instance)
+
+    unbound_claim =
+      conn
+      |> send_bearer(identity.token)
+      |> json_post("/api/v2/instances/#{identity.instance.id}/worktree-claims", %{
+        "schema_version" => "symmetry.v2.worktree_claim",
+        "local_worktree_id" => @local_id,
+        "owner_run_id" => unbound_live.run_id,
+        "owner_session_id" => "sess-unbound",
+        "claim_id" => unbound_live.claim_id,
+        "generation" => 1,
+        "runtime_epoch" => 0,
+        "launch_id" => "launch-unbound",
+        "access_mode" => "writer"
+      })
+
+    assert unbound_claim.status == 409
+    assert json_body(unbound_claim)["error"] == "worktree_claim_conflict"
 
     live = run(identity.instance)
 

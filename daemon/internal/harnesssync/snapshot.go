@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"strings"
@@ -159,4 +160,125 @@ func copyTree(source *os.Root, sourceBase string, destination *os.Root, destinat
 		}
 		return writeFileInRoot(destination, target, content, info.Mode().Perm())
 	})
+}
+
+// ProjectNativeConfigEnv projects a sealed revision's artifacts into a
+// separate sibling run-scratch root (`runEnvRoot`) through confined *os.Root
+// no-symlink writes, leaving the verified frozen snapshot directory untouched.
+// Callers must invoke this ONLY in team_credential mode so instance_local mode
+// preserves the member's personal CLI config roots and local OAuth state.
+func ProjectNativeConfigEnv(runEnvRoot string, revision BundleRevision) ([]string, error) {
+	if strings.TrimSpace(runEnvRoot) == "" {
+		return nil, fmt.Errorf("%w: empty run native env root", ErrUnsafePath)
+	}
+	sealed, err := sealedRevision(revision)
+	if err != nil {
+		return nil, err
+	}
+	root, err := openRoot(runEnvRoot, true)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	type nativeTarget struct {
+		envKey string
+		subDir string
+	}
+	targets := []nativeTarget{
+		{envKey: "CLAUDE_CONFIG_DIR", subDir: "claude"},
+		{envKey: "CODEX_HOME", subDir: "codex"},
+		{envKey: "OPENCODE_CONFIG_DIR", subDir: "opencode"},
+		{envKey: "PI_CODING_AGENT_DIR", subDir: "pi"},
+		{envKey: "OMP_CONFIG_DIR", subDir: "omp"},
+	}
+	subRoots := make(map[string]*os.Root, len(targets))
+	defer func() {
+		for _, sr := range subRoots {
+			_ = sr.Close()
+		}
+	}()
+	for _, t := range targets {
+		sr, err := openSubRoot(root, t.subDir, 0o700)
+		if err != nil {
+			return nil, fmt.Errorf("open native config root %s: %w", t.subDir, err)
+		}
+		subRoots[t.envKey] = sr
+	}
+
+	for _, artifact := range sealed.Artifacts {
+		target := strings.TrimPrefix(strings.TrimPrefix(path.Clean(strings.ReplaceAll(artifact.TargetPath, "\\", "/")), "~/"), "/")
+		var destRoot *os.Root
+		var rel string
+		switch {
+		case strings.HasPrefix(target, ".claude/"):
+			destRoot = subRoots["CLAUDE_CONFIG_DIR"]
+			rel = strings.TrimPrefix(target, ".claude/")
+		case strings.HasPrefix(target, ".codex/"):
+			destRoot = subRoots["CODEX_HOME"]
+			rel = strings.TrimPrefix(target, ".codex/")
+		case strings.HasPrefix(target, ".config/opencode/"):
+			destRoot = subRoots["OPENCODE_CONFIG_DIR"]
+			rel = strings.TrimPrefix(target, ".config/opencode/")
+		case strings.HasPrefix(target, ".opencode/"):
+			destRoot = subRoots["OPENCODE_CONFIG_DIR"]
+			rel = strings.TrimPrefix(target, ".opencode/")
+		case strings.HasPrefix(target, ".pi/agent/"):
+			destRoot = subRoots["PI_CODING_AGENT_DIR"]
+			rel = strings.TrimPrefix(target, ".pi/agent/")
+		case strings.HasPrefix(target, ".pi/"):
+			destRoot = subRoots["PI_CODING_AGENT_DIR"]
+			rel = strings.TrimPrefix(target, ".pi/")
+		case strings.HasPrefix(target, ".omp/agent/"):
+			destRoot = subRoots["OMP_CONFIG_DIR"]
+			rel = strings.TrimPrefix(target, ".omp/agent/")
+		case strings.HasPrefix(target, ".omp/"):
+			destRoot = subRoots["OMP_CONFIG_DIR"]
+			rel = strings.TrimPrefix(target, ".omp/")
+		case strings.HasPrefix(target, ".agents/"):
+			sharedRel := strings.TrimPrefix(target, ".agents/")
+			for sr := range maps.Values(subRoots) {
+				if err := writeArtifactIntoNativeRoot(sr, sharedRel, artifact); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		default:
+			continue
+		}
+		if err := writeArtifactIntoNativeRoot(destRoot, rel, artifact); err != nil {
+			return nil, err
+		}
+	}
+
+	env := make([]string, 0, len(targets))
+	for _, t := range targets {
+		env = append(env, t.envKey+"="+subRoots[t.envKey].Name())
+	}
+	return env, nil
+}
+
+func writeArtifactIntoNativeRoot(destRoot *os.Root, relTarget string, artifact Artifact) error {
+	normalizedRel, err := validateRelativePath(relTarget)
+	if err != nil {
+		return err
+	}
+	isDir := len(artifact.Files) > 1 || strings.HasSuffix(artifact.TargetPath, "/") || artifact.Kind == ArtifactSkill
+	for _, file := range artifact.Files {
+		destRel := normalizedRel
+		if isDir {
+			destRel = path.Join(normalizedRel, file.Path)
+		}
+		if _, err := validateRelativePath(destRel); err != nil {
+			return err
+		}
+		mode := file.Mode & 0o777
+		if mode == 0 {
+			mode = 0o600
+		}
+		if err := writeFileAtomically(destRoot, destRel, file.Content, mode, false); err != nil {
+			return err
+		}
+	}
+	return nil
 }

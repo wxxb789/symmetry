@@ -54,14 +54,25 @@ func (s *Store) RecordWorktreeRelease(ctx context.Context, release WorktreeRelea
 		return err
 	}
 
-	var lockRun, lockSession, lockLaunch string
+	var lockRun, lockSession, lockLaunch, lockClaim string
+	var lockGeneration, lockEpoch int64
 	lockErr := tx.QueryRowContext(ctx, `
-SELECT owner_run_id, owner_session_id, launch_id FROM local_worktree_locks WHERE worktree_id = ?`,
-		release.WorktreeID).Scan(&lockRun, &lockSession, &lockLaunch)
+SELECT owner_run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch
+FROM local_worktree_locks WHERE worktree_id = ?`,
+		release.WorktreeID).Scan(&lockRun, &lockSession, &lockLaunch, &lockClaim, &lockGeneration, &lockEpoch)
 	if lockErr == nil {
 		if lockRun != release.OwnerRunID || lockSession != release.OwnerSessionID ||
-			(lockLaunch != "" && lockLaunch != release.LaunchID) {
+			(lockLaunch != "" && lockLaunch != release.LaunchID) ||
+			(lockClaim != "" && lockClaim != release.ClaimID) ||
+			(lockGeneration > 0 && lockGeneration != release.Generation) ||
+			(lockClaim != "" && lockEpoch != release.RuntimeEpoch) {
 			return ErrWorktreeLockOwner
+		}
+		if _, err := tx.ExecContext(ctx, `
+UPDATE local_worktree_locks SET launch_state = ?, updated_at = ?
+WHERE worktree_id = ? AND owner_run_id = ? AND launch_id = ?`,
+			LaunchStateStopped, formatTime(time.Now().UTC()), release.WorktreeID, release.OwnerRunID, release.LaunchID); err != nil {
+			return fmt.Errorf("mark worktree lock stopped: %w", classify(err))
 		}
 	} else if !errors.Is(lockErr, sql.ErrNoRows) {
 		return fmt.Errorf("read active worktree lock: %w", classify(lockErr))
@@ -256,6 +267,9 @@ WHERE worktree_id = ? AND owner_run_id = ? AND launch_id = ?`,
 type MergeApplyIntent struct {
 	ProposalID            string
 	PreviewSHA256         string
+	BundleRevisionID      string
+	ManifestSHA256        string
+	ArtifactID            string
 	BaseContentSHA256     string
 	ExpectedContentSHA256 string
 	TargetPath            string
@@ -287,18 +301,21 @@ func (s *Store) SaveMergeApplyIntent(ctx context.Context, intent MergeApplyInten
 
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO harness_merge_apply_intents
-  (proposal_id, preview_sha256, base_content_sha256, expected_content_sha256, target_path, outcome, applied_sha256, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  (proposal_id, preview_sha256, bundle_revision_id, manifest_sha256, artifact_id, base_content_sha256, expected_content_sha256, target_path, outcome, applied_sha256, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (proposal_id) DO UPDATE SET
   preview_sha256 = excluded.preview_sha256,
+  bundle_revision_id = excluded.bundle_revision_id,
+  manifest_sha256 = excluded.manifest_sha256,
+  artifact_id = excluded.artifact_id,
   base_content_sha256 = excluded.base_content_sha256,
   expected_content_sha256 = excluded.expected_content_sha256,
   target_path = excluded.target_path,
   outcome = excluded.outcome,
   applied_sha256 = excluded.applied_sha256,
   updated_at = excluded.updated_at`,
-		intent.ProposalID, intent.PreviewSHA256, intent.BaseContentSHA256, intent.ExpectedContentSHA256,
-		intent.TargetPath, intent.Outcome, intent.AppliedSHA256, formatTime(intent.UpdatedAt))
+		intent.ProposalID, intent.PreviewSHA256, intent.BundleRevisionID, intent.ManifestSHA256, intent.ArtifactID,
+		intent.BaseContentSHA256, intent.ExpectedContentSHA256, intent.TargetPath, intent.Outcome, intent.AppliedSHA256, formatTime(intent.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("save merge apply intent: %w", classify(err))
 	}
@@ -313,13 +330,14 @@ func (s *Store) MergeApplyIntentFor(ctx context.Context, proposalID string) (*Me
 	}
 	defer func() { _ = tx.Rollback() }()
 	row := tx.QueryRowContext(ctx, `
-SELECT proposal_id, preview_sha256, base_content_sha256, expected_content_sha256, target_path, outcome, applied_sha256, updated_at
+SELECT proposal_id, preview_sha256, bundle_revision_id, manifest_sha256, artifact_id, base_content_sha256, expected_content_sha256, target_path, outcome, applied_sha256, updated_at
 FROM harness_merge_apply_intents WHERE proposal_id = ?`, proposalID)
 	var intent MergeApplyIntent
 	var updatedAt string
 	if err := row.Scan(
-		&intent.ProposalID, &intent.PreviewSHA256, &intent.BaseContentSHA256, &intent.ExpectedContentSHA256,
-		&intent.TargetPath, &intent.Outcome, &intent.AppliedSHA256, &updatedAt,
+		&intent.ProposalID, &intent.PreviewSHA256, &intent.BundleRevisionID, &intent.ManifestSHA256, &intent.ArtifactID,
+		&intent.BaseContentSHA256, &intent.ExpectedContentSHA256, &intent.TargetPath, &intent.Outcome,
+		&intent.AppliedSHA256, &updatedAt,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil

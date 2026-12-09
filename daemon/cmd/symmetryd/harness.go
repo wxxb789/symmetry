@@ -196,6 +196,48 @@ func cachedRevision(ctx context.Context, store *state.Store) (harnesssync.Bundle
 	return revision, cached, nil
 }
 
+// revisionByID resolves one exact immutable bundle revision by ID from local
+// SQLite cache first, falling back to Control (`?revision_id=`) when a newer
+// revision was cached locally, and verifying its manifest digest.
+func revisionByID(ctx context.Context, runtime *daemonRuntime, revisionID, expectedManifestSHA string) (harnesssync.BundleRevision, error) {
+	if revisionID == "" {
+		return harnesssync.BundleRevision{}, errors.New("bundle revision id is required")
+	}
+	var revision harnesssync.BundleRevision
+	if cached, err := runtime.store.HarnessBundleByID(ctx, revisionID); err != nil {
+		return harnesssync.BundleRevision{}, err
+	} else if cached != nil {
+		var wire control.HarnessBundleRevision
+		if err := json.Unmarshal(cached.Artifacts, &wire); err != nil {
+			return harnesssync.BundleRevision{}, fmt.Errorf("decode cached harness bundle %s: %w", revisionID, err)
+		}
+		revision, err = wireRevision(&wire)
+		if err != nil {
+			return harnesssync.BundleRevision{}, err
+		}
+	} else {
+		response, err := runtime.client.FetchHarnessBundleByID(ctx, runtime.token, runtime.instanceID(), revisionID)
+		if err != nil {
+			return harnesssync.BundleRevision{}, fmt.Errorf("fetch exact bundle revision %s: %w", revisionID, err)
+		}
+		if response == nil || response.Bundle == nil {
+			return harnesssync.BundleRevision{}, fmt.Errorf("bundle revision %s not found on Control", revisionID)
+		}
+		revision, err = wireRevision(response.Bundle)
+		if err != nil {
+			return harnesssync.BundleRevision{}, err
+		}
+		if err := cacheBundle(ctx, runtime.store, response); err != nil {
+			return harnesssync.BundleRevision{}, err
+		}
+	}
+	if revision.ID != revisionID || (expectedManifestSHA != "" && revision.ManifestSHA256 != expectedManifestSHA) {
+		return harnesssync.BundleRevision{}, fmt.Errorf("%w: revision %s manifest %s does not match proposal (%s)",
+			harnesssync.ErrStaleMergeProposal, revision.ID, revision.ManifestSHA256, expectedManifestSHA)
+	}
+	return revision, nil
+}
+
 func loadManagedState(ctx context.Context, store *state.Store) (harnesssync.ManagedState, error) {
 	persisted, err := store.HarnessStateFor(ctx, harnessScope)
 	if err != nil {
@@ -556,31 +598,10 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 		})
 	}
 
-	// Consent is Control's decision and MUST bind the exact reviewed preview
-	// digest so preview A consent can never authorize or mark preview B applied.
-	status, err := runtime.client.MergeProposalStatus(ctx, runtime.token, runtime.instanceID(), proposalID, previewSHA)
-	if err != nil {
-		return err
-	}
-	if status.PreviewSHA256 != "" && status.PreviewSHA256 != previewSHA {
-		return fmt.Errorf("merge proposal %q preview digest mismatch: control has %s, local has %s", proposalID, status.PreviewSHA256, previewSHA)
-	}
-	switch status.State {
-	case "consented":
-	case "applied":
-		if target.State != "applied" {
-			target.State = "applied"
-			if err := runtime.store.SaveProposal(ctx, *target); err != nil {
-				return err
-			}
-		}
-		_, writeErr := fmt.Fprintf(stdout, "merge proposal %s was already applied\n", proposalID)
-		return writeErr
-	default:
-		return fmt.Errorf("merge proposal %q is %s on Control; consent is required before applying", proposalID, status.State)
-	}
-
-	revision, _, err := cachedRevision(ctx, runtime.store)
+	// Load the EXACT immutable bundle revision bound to this proposal (never
+	// the newest cached revision) so recovery and apply always verify and
+	// reconstruct state from the exact proposal revision.
+	revision, err := revisionByID(ctx, runtime, target.BundleRevisionID, target.ManifestSHA256)
 	if err != nil {
 		return err
 	}
@@ -618,15 +639,25 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 	alreadyAppliedLocally := false
 	expectedSHA := ""
 	if priorIntent != nil && priorIntent.PreviewSHA256 == previewSHA {
+		if (priorIntent.BundleRevisionID != "" && priorIntent.BundleRevisionID != target.BundleRevisionID) ||
+			(priorIntent.ManifestSHA256 != "" && priorIntent.ManifestSHA256 != target.ManifestSHA256) ||
+			(priorIntent.ArtifactID != "" && priorIntent.ArtifactID != target.ArtifactID) {
+			return fmt.Errorf("%w: journaled intent identity mismatch for proposal %s", harnesssync.ErrStaleMergeProposal, proposalID)
+		}
 		expectedSHA = priorIntent.ExpectedContentSHA256
 		switch priorIntent.Outcome {
 		case "applied_local", "acked":
-			if expectedSHA != "" {
-				if recoveredState, recErr := engine.RecoverMergedManagedState(revision, proposal, managed, expectedSHA); recErr == nil {
-					if err := saveManagedState(ctx, runtime.store, revision, recoveredState); err != nil {
-						return err
-					}
-				}
+			if expectedSHA == "" || (priorIntent.AppliedSHA256 != "" && priorIntent.AppliedSHA256 != expectedSHA) {
+				return fmt.Errorf("%w: journaled applied_local digest mismatch for proposal %s",
+					harnesssync.ErrStaleMergeProposal, proposalID)
+			}
+			// NEVER suppress recovery errors on applied_local replay.
+			recoveredState, recErr := engine.RecoverMergedManagedState(revision, proposal, managed, expectedSHA)
+			if recErr != nil {
+				return fmt.Errorf("recover managed state for %s: %w", proposalID, recErr)
+			}
+			if err := saveManagedState(ctx, runtime.store, revision, recoveredState); err != nil {
+				return err
 			}
 			alreadyAppliedLocally = true
 		case "pending":
@@ -646,6 +677,9 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 				if err := runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
 					ProposalID:            proposalID,
 					PreviewSHA256:         previewSHA,
+					BundleRevisionID:      target.BundleRevisionID,
+					ManifestSHA256:        target.ManifestSHA256,
+					ArtifactID:            target.ArtifactID,
 					BaseContentSHA256:     target.BaseContentSHA256,
 					ExpectedContentSHA256: expectedSHA,
 					TargetPath:            target.TargetPath,
@@ -667,38 +701,87 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 		}
 	}
 
+	// Verify local base & expected post-image BEFORE reserving apply admission
+	// on Control so an editor change before write never permanently bricks
+	// subsequent corrected previews with merge_proposal_apply_in_flight.
 	if !alreadyAppliedLocally {
 		expected, _, previewErr := engine.PreviewMergeResult(revision, proposal, managed)
 		if previewErr != nil {
 			return previewErr
 		}
 		expectedSHA = expected
+	}
+
+	// Consent is Control's decision and MUST bind the exact reviewed preview
+	// digest so preview A consent can never authorize or mark preview B applied.
+	status, err := runtime.client.AdmitMergeProposalApply(ctx, runtime.token, runtime.instanceID(), proposalID, previewSHA)
+	if err != nil {
+		return err
+	}
+	if status.PreviewSHA256 != "" && status.PreviewSHA256 != previewSHA {
+		return fmt.Errorf("merge proposal %q preview digest mismatch: control has %s, local has %s", proposalID, status.PreviewSHA256, previewSHA)
+	}
+	switch status.State {
+	case "consented":
+	case "applied":
+		if target.State != "applied" {
+			target.State = "applied"
+			if err := runtime.store.SaveProposal(ctx, *target); err != nil {
+				return err
+			}
+		}
+		_, writeErr := fmt.Fprintf(stdout, "merge proposal %s was already applied\n", proposalID)
+		return writeErr
+	default:
+		return fmt.Errorf("merge proposal %q is %s on Control; consent is required before applying", proposalID, status.State)
+	}
+
+	if !alreadyAppliedLocally {
 		if err := runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
 			ProposalID:            proposalID,
 			PreviewSHA256:         previewSHA,
+			BundleRevisionID:      target.BundleRevisionID,
+			ManifestSHA256:        target.ManifestSHA256,
+			ArtifactID:            target.ArtifactID,
 			BaseContentSHA256:     target.BaseContentSHA256,
 			ExpectedContentSHA256: expectedSHA,
 			TargetPath:            target.TargetPath,
 			Outcome:               "pending",
 			UpdatedAt:             utcNow(),
 		}); err != nil {
+			_, _ = runtime.client.ReleaseMergeProposalAdmission(ctx, runtime.token, runtime.instanceID(), proposalID, previewSHA)
 			return err
 		}
 
 		result, applyErr := engine.ApplyMerge(revision, proposal, managed)
 		if applyErr != nil {
+			// Release Control admission ONLY if the local file is proven unchanged
+			// (still at base digest or stale before any write). Never release on
+			// an uncertain local effect.
+			if errors.Is(applyErr, harnesssync.ErrStaleMergeProposal) || errors.Is(applyErr, harnesssync.ErrApprovalRequired) {
+				if curSHA, rErr := engine.ReadManagedFileSHA256(target.TargetPath); rErr == nil && curSHA != expectedSHA {
+					_, _ = runtime.client.ReleaseMergeProposalAdmission(ctx, runtime.token, runtime.instanceID(), proposalID, previewSHA)
+				}
+			}
 			return applyErr
-		}
-		if err := saveManagedState(ctx, runtime.store, revision, result.State); err != nil {
-			return err
 		}
 		appliedSHA, err := engine.ReadManagedFileSHA256(target.TargetPath)
 		if err != nil {
 			return fmt.Errorf("verify applied merge target %s: %w", target.TargetPath, err)
 		}
+		if appliedSHA != expectedSHA {
+			return fmt.Errorf("%w: applied target %s digest %s does not match expected %s",
+				harnesssync.ErrStaleMergeProposal, target.TargetPath, appliedSHA, expectedSHA)
+		}
+		if err := saveManagedState(ctx, runtime.store, revision, result.State); err != nil {
+			return err
+		}
 		if err := runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
 			ProposalID:            proposalID,
 			PreviewSHA256:         previewSHA,
+			BundleRevisionID:      target.BundleRevisionID,
+			ManifestSHA256:        target.ManifestSHA256,
+			ArtifactID:            target.ArtifactID,
 			BaseContentSHA256:     target.BaseContentSHA256,
 			ExpectedContentSHA256: expectedSHA,
 			TargetPath:            target.TargetPath,
@@ -718,6 +801,9 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 	_ = runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
 		ProposalID:            proposalID,
 		PreviewSHA256:         previewSHA,
+		BundleRevisionID:      target.BundleRevisionID,
+		ManifestSHA256:        target.ManifestSHA256,
+		ArtifactID:            target.ArtifactID,
 		BaseContentSHA256:     target.BaseContentSHA256,
 		ExpectedContentSHA256: expectedSHA,
 		TargetPath:            target.TargetPath,

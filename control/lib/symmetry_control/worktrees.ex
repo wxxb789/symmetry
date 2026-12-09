@@ -391,9 +391,9 @@ defmodule SymmetryControl.Worktrees do
       Repo.rollback(:worktree_claim_conflict)
     end
 
-    # If the run is bound to a task with an authoritative worktree, only that
-    # exact physical worktree may be claimed.
-    if not is_nil(run.task_worktree_id) and run.task_worktree_id != worktree_id do
+    # Fail closed unless the run/task has a bound authoritative worktree that
+    # matches this exact physical worktree.
+    if is_nil(run.task_worktree_id) or run.task_worktree_id != worktree_id do
       Repo.rollback(:worktree_claim_conflict)
     end
 

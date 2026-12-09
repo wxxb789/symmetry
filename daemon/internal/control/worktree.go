@@ -217,6 +217,14 @@ func (c *Client) FetchHarnessBundleForRun(ctx context.Context, instanceToken, in
 	return c.fetchHarnessBundlePath(ctx, instanceToken, path)
 }
 
+// FetchHarnessBundleByID returns one specific immutable bundle revision by ID.
+func (c *Client) FetchHarnessBundleByID(ctx context.Context, instanceToken, instanceID, revisionID string) (*HarnessBundleResponse, error) {
+	query := url.Values{}
+	query.Set("revision_id", revisionID)
+	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/bundle?" + query.Encode()
+	return c.fetchHarnessBundlePath(ctx, instanceToken, path)
+}
+
 func (c *Client) fetchHarnessBundlePath(ctx context.Context, instanceToken, path string) (*HarnessBundleResponse, error) {
 	var bundle HarnessBundleResponse
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, "harness-bundle", &bundle, requestOptions{bearer: instanceToken}); err != nil {
@@ -244,15 +252,47 @@ func (c *Client) FetchHarnessApprovals(ctx context.Context, instanceToken, insta
 // MergeProposalStatus returns Control's authoritative decision for one proposal
 // bound to the exact reviewed preview digest when provided.
 func (c *Client) MergeProposalStatus(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256 string) (*MergeProposalAck, error) {
+	return c.mergeProposalStatus(ctx, instanceToken, instanceID, proposalID, previewSHA256, false)
+}
+
+// AdmitMergeProposalApply checks Control's authoritative decision for one
+// proposal AND atomically reserves apply admission for the exact preview digest.
+func (c *Client) AdmitMergeProposalApply(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256 string) (*MergeProposalAck, error) {
+	return c.mergeProposalStatus(ctx, instanceToken, instanceID, proposalID, previewSHA256, true)
+}
+
+func (c *Client) mergeProposalStatus(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256 string, admit bool) (*MergeProposalAck, error) {
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/merge-proposals/" + url.PathEscape(proposalID)
+	query := url.Values{}
+	if previewSHA256 != "" {
+		query.Set("proposal_sha256", previewSHA256)
+	}
+	if admit {
+		query.Set("admit", "true")
+	}
+	if encoded := query.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+
+	var ack MergeProposalAck
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, "harness-merge-proposal-ack", &ack, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &ack, nil
+}
+
+// ReleaseMergeProposalAdmission releases a previously reserved apply admission
+// ONLY after the daemon proves no local write occurred (target still at base or
+// failed preflight before any write).
+func (c *Client) ReleaseMergeProposalAdmission(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256 string) (*MergeProposalAck, error) {
+	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/merge-proposals/" + url.PathEscape(proposalID) + "/release-admission"
 	if previewSHA256 != "" {
 		query := url.Values{}
 		query.Set("proposal_sha256", previewSHA256)
 		path += "?" + query.Encode()
 	}
-
 	var ack MergeProposalAck
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, "harness-merge-proposal-ack", &ack, requestOptions{bearer: instanceToken}); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, "harness-merge-proposal-ack", &ack, requestOptions{bearer: instanceToken}); err != nil {
 		return nil, err
 	}
 	return &ack, nil

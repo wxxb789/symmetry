@@ -287,10 +287,43 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     assert json_body(missing)["error"] == "worktree_not_registered"
   end
 
+  defp bind_run_worktree!(instance, run_id, worktree_id) do
+    req_id =
+      Repo.one!(from r in "runs", where: r.id == ^Ecto.UUID.dump!(run_id), select: r.execution_request_id)
+
+    workroom_id =
+      Repo.one!(from er in "execution_requests", where: er.id == ^req_id, select: er.workroom_id)
+
+    project_id =
+      Repo.one!(from w in "workrooms", where: w.id == ^workroom_id, select: w.project_id)
+
+    task =
+      "tasks"
+      |> Repo.insert_all(
+        [
+          %{
+            project_id: project_id,
+            number: System.unique_integer([:positive]),
+            title: "Bound worktree task",
+            host_instance_id: Ecto.UUID.dump!(instance.id),
+            worktree_id: Ecto.UUID.dump!(worktree_id)
+          }
+        ],
+        returning: [:id]
+      )
+      |> elem(1)
+      |> hd()
+
+    Repo.update_all(from(er in "execution_requests", where: er.id == ^req_id), set: [task_id: task.id])
+  end
+
   test "at most one writer owns a worktree and only the same owner may release it", %{conn: conn} do
     identity = identity()
-    assert register(conn, identity, @local_id, "dev:1/ino:1").status == 201
+    reg = register(conn, identity, @local_id, "dev:1/ino:1")
+    assert reg.status == 201
+    worktree_id = json_body(reg)["worktree_id"]
     run = run(identity.instance)
+    bind_run_worktree!(identity.instance, run.run_id, worktree_id)
 
     claim = %{
       "schema_version" => "symmetry.v2.worktree_claim",
@@ -321,6 +354,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     assert json_body(retained)["outcome"] == "retained"
 
     other_run = run(identity.instance)
+    bind_run_worktree!(identity.instance, other_run.run_id, worktree_id)
 
     taken =
       conn
@@ -386,9 +420,12 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
 
   test "a writer claim binds the exact session and refuses a readonly run", %{conn: conn} do
     identity = identity()
-    assert register(conn, identity, @local_id, "dev:1/ino:1").status == 201
+    reg = register(conn, identity, @local_id, "dev:1/ino:1")
+    assert reg.status == 201
+    worktree_id = json_body(reg)["worktree_id"]
 
     run = run(identity.instance)
+    bind_run_worktree!(identity.instance, run.run_id, worktree_id)
 
     claim = %{
       "schema_version" => "symmetry.v2.worktree_claim",
@@ -684,6 +721,15 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
 
     assert replay.status == 200
     assert json_body(replay)["state"] == "consented"
+
+    admitted =
+      conn
+      |> send_bearer(identity.token)
+      |> get(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-1?proposal_sha256=#{proposal["preview_sha256"]}"
+      )
+
+    assert admitted.status == 200
 
     applied =
       conn

@@ -341,6 +341,7 @@ func claimWriterWithOptions(
 		ClaimID:        opts.ClaimID,
 		Generation:     opts.Generation,
 		RuntimeEpoch:   opts.RuntimeEpoch,
+		LaunchState:    state.LaunchStateAdmitting,
 		State:          "writer",
 	}
 	// Exclusively admit this physical launch incarnation in SQLite BEFORE
@@ -385,6 +386,10 @@ func claimWriterWithOptions(
 		return nil, err
 	}
 
+	if err := runtime.store.TransitionWorktreeLockLaunchState(ctx, worktreeID, runID, session, opts.LaunchID, state.LaunchStateAdmitting, state.LaunchStateStarted); err != nil {
+		return nil, err
+	}
+	lock.LaunchState = state.LaunchStateStarted
 	return &lock, nil
 }
 

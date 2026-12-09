@@ -529,20 +529,51 @@ func TestLaunchIncarnationExclusionAndOldStopReplayPrevention(t *testing.T) {
 	// First physical launch incarnation acquires lock.
 	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
 		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-1",
+		ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 0, LaunchState: LaunchStateAdmitting,
 	}); err != nil {
 		t.Fatalf("acquire launch-1: %v", err)
 	}
-	// Concurrent second launch for the SAME run+session MUST be rejected.
+	// Concurrent second launch for the SAME run+session MUST be rejected even
+	// if it tries to reuse launch-1's launch_id while admitting or started.
+	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
+		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-1",
+		ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 0, LaunchState: LaunchStateAdmitting,
+	}); !errors.Is(err, ErrLaunchAlreadyActive) {
+		t.Fatalf("reused launch_id while admitting = %v, want ErrLaunchAlreadyActive", err)
+	}
+	if err := store.TransitionWorktreeLockLaunchState(ctx, "wt-a", "run-1", "session-1", "launch-1", LaunchStateAdmitting, LaunchStateStarted); err != nil {
+		t.Fatalf("transition admitting->started: %v", err)
+	}
+	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
+		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-1",
+		ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 0, LaunchState: LaunchStateAdmitting,
+	}); !errors.Is(err, ErrLaunchAlreadyActive) {
+		t.Fatalf("reused launch_id while started = %v, want ErrLaunchAlreadyActive", err)
+	}
 	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
 		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-2",
+		ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 0, LaunchState: LaunchStateAdmitting,
 	}); !errors.Is(err, ErrLaunchAlreadyActive) {
 		t.Fatalf("duplicate concurrent launch = %v, want ErrLaunchAlreadyActive", err)
+	}
+
+	// Stop journaling MUST match the full active lock fence (claim_id,
+	// generation, runtime_epoch), not only owner_run_id/session/launch_id.
+	for _, bad := range []WorktreeRelease{
+		{WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-1", ReceiptID: "rcpt-bad", ClaimID: "claim-wrong", Generation: 1, RuntimeEpoch: 0, OSMechanism: "windows_job_object", Pid: 100},
+		{WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-1", ReceiptID: "rcpt-bad", ClaimID: "claim-1", Generation: 2, RuntimeEpoch: 0, OSMechanism: "windows_job_object", Pid: 100},
+		{WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-1", ReceiptID: "rcpt-bad", ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 9, OSMechanism: "windows_job_object", Pid: 100},
+	} {
+		if err := store.RecordWorktreeRelease(ctx, bad); !errors.Is(err, ErrWorktreeLockOwner) {
+			t.Fatalf("mismatched fence stop journal %+v = %v, want ErrWorktreeLockOwner", bad, err)
+		}
 	}
 
 	// Record and atomically acknowledge stop receipt for launch-1.
 	if err := store.RecordWorktreeRelease(ctx, WorktreeRelease{
 		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1",
-		LaunchID: "launch-1", ReceiptID: "rcpt-1", OSMechanism: "windows_job_object", Pid: 100,
+		LaunchID: "launch-1", ReceiptID: "rcpt-1", ClaimID: "claim-1", Generation: 1, RuntimeEpoch: 0,
+		OSMechanism: "windows_job_object", Pid: 100,
 	}); err != nil {
 		t.Fatalf("record launch-1 release: %v", err)
 	}
