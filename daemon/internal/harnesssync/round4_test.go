@@ -245,7 +245,7 @@ func TestInterruptedBackupCleanupResumesSafelyAndStagedRequiresProvenance(t *tes
 
 		txnID := "1122334455667788"
 		stagedName := txnStagedName("skills/team--alpha", txnID)
-		if err := writeArtifactFiles(txnRoot, stagedName, []ArtifactFile{{Path: "SKILL.md", Content: []byte("v2\n")}}); err != nil {
+		if err := writeArtifactFiles(txnRoot, stagedName, []ArtifactFile{{Path: "SKILL.md", Mode: 0o644, Content: []byte("v2\n")}}); err != nil {
 			t.Fatalf("writeArtifactFiles() error = %v", err)
 		}
 		stagedProv, _ := json.Marshal(ProvenanceEntry{

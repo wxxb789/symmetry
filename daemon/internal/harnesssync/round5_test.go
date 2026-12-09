@@ -210,7 +210,7 @@ func TestInterruptedSwapPreservesBackupOnUnrelatedLiveTarget(t *testing.T) {
 
 	txnID := "aabbccddeeff0011"
 	stagedName := txnStagedName("skills/team--alpha", txnID)
-	if err := writeArtifactFiles(txnRoot, stagedName, []ArtifactFile{{Path: "SKILL.md", Content: []byte("v2\n")}}); err != nil {
+	if err := writeArtifactFiles(txnRoot, stagedName, []ArtifactFile{{Path: "SKILL.md", Mode: 0o644, Content: []byte("v2\n")}}); err != nil {
 		t.Fatalf("writeArtifactFiles() error = %v", err)
 	}
 	stagedProv, _ := json.Marshal(ProvenanceEntry{
@@ -293,7 +293,7 @@ func TestInterruptedStagedCleanupResumesAfterProvenanceRemoved(t *testing.T) {
 	txnID := "2233445566778899"
 	stagedName := txnStagedName("skills/team--alpha", txnID)
 	stagedCleanupName := txnStagedCleanupName("skills/team--alpha", txnID)
-	if err := writeArtifactFiles(txnRoot, stagedName, []ArtifactFile{{Path: "SKILL.md", Content: []byte("v2\n")}}); err != nil {
+	if err := writeArtifactFiles(txnRoot, stagedName, []ArtifactFile{{Path: "SKILL.md", Mode: 0o644, Content: []byte("v2\n")}}); err != nil {
 		t.Fatalf("writeArtifactFiles() error = %v", err)
 	}
 	stagedProv, _ := json.Marshal(ProvenanceEntry{
