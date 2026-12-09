@@ -1,0 +1,578 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Symmetry — Sessions &amp; Memory</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'canvas': '#0C0D10',
+        'on-canvas': '#F2F1EC',
+        'rail': '#121419',
+        'on-rail': '#F2F1EC',
+        'surface': '#15171D',
+        'on-surface': '#F2F1EC',
+        'surface-float': '#1B1E26',
+        'code-well': '#0E1015',
+        'hairline': '#262932',
+        'ink-secondary': '#A09E96',
+        'ink-muted': '#66645E',
+        'primary': '#6C9BFF',
+        'on-primary': '#0C0D10',
+        'emerald': '#4ADE9A',
+        'emerald-tint': '#11241D',
+        'amber': '#E8A84C',
+        'amber-tint': '#211A12',
+        'rose': '#F07178',
+        'rose-tint': '#251519',
+        'light-canvas': '#F6F4EF',
+        'light-on-canvas': '#171614',
+        'light-rail': '#EFECE5',
+        'light-on-rail': '#171614',
+        'light-surface': '#FCFBF8',
+        'light-on-surface': '#171614',
+        'light-surface-float': '#FFFFFF',
+        'light-code-well': '#F3F0EA',
+        'light-hairline': '#E3DFD6',
+        'light-ink-secondary': '#5A5750',
+        'light-ink-muted': '#8B877E',
+        'light-primary': '#2452C9',
+        'light-on-primary': '#FFFFFF',
+        'light-emerald': '#157A54',
+        'light-emerald-tint': '#ECF7F2',
+        'light-amber': '#B4690E',
+        'light-amber-tint': '#FAF2E4',
+        'light-rose': '#B83B44',
+        'light-rose-tint': '#FDF0F1',
+      },
+      borderRadius: {
+        'xs': '4px',
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        '2xl': '32px',
+      },
+      fontFamily: {
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '-0.025em', fontWeight: '600' }],
+        'title-sm': ['13px', { lineHeight: '18px', letterSpacing: '-0.015em', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '-0.005em', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '19px', letterSpacing: '0em', fontWeight: '400' }],
+        'label-md': ['13px', { lineHeight: '18px', letterSpacing: '0em', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.01em', fontWeight: '500' }],
+        'label-xs': ['11px', { lineHeight: '14px', letterSpacing: '0.04em', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '18px', letterSpacing: '0em', fontWeight: '400' }],
+        'mono-xs': ['11px', { lineHeight: '16px', letterSpacing: '0em', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'spring': '240ms',
+        'theme-fade': '200ms',
+      },
+      transitionDelay: {
+        'spring': '0ms',
+        'theme-fade': '0ms',
+      },
+      transitionTimingFunction: {
+        'spring': 'cubic-bezier(0.22, 1, 0.36, 1)',
+        'theme-fade': 'ease-out',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    .alabaster-grain {
+      background-image:
+        radial-gradient(ellipse 65% 200px at 50% 0%, rgba(36, 82, 201, 0.035), transparent),
+        radial-gradient(ellipse 50% 140px at 50% 100%, rgba(36, 82, 201, 0.03), transparent),
+        repeating-radial-gradient(circle at 17% 32%, rgba(28, 25, 20, 0.014) 0px, transparent 1px, rgba(255, 255, 255, 0.02) 2px);
+    }
+    .milled-bevel {
+      border: 1px solid rgba(28, 25, 20, 0.08);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    }
+    .dual-shadow {
+      box-shadow:
+        0 1px 2px rgba(28, 25, 20, 0.05),
+        0 12px 28px -6px rgba(28, 25, 20, 0.08);
+    }
+    @keyframes calmPulse {
+      0%, 100% { opacity: 0.45; }
+      50% { opacity: 1; }
+    }
+    .breathe-pulse {
+      animation: calmPulse 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+    /* Jewel-like Status Indicators with Diffused Halo */
+    .jewel-emerald {
+      box-shadow: 0 0 7px 1px rgba(21, 122, 84, 0.28);
+    }
+    .jewel-sapphire {
+      box-shadow: 0 0 7px 1px rgba(36, 82, 201, 0.30);
+    }
+    .jewel-amber {
+      box-shadow: 0 0 7px 1px rgba(180, 105, 14, 0.28);
+    }
+    /* Whisper-Soft Ambient Radial Glow Behind Streaming Turn & Composer */
+    .streaming-glow {
+      background: radial-gradient(ellipse 80% 70% at 15% 40%, rgba(36, 82, 201, 0.035), transparent 70%);
+    }
+    .composer-glow {
+      background: radial-gradient(ellipse 70% 100% at 50% 100%, rgba(36, 82, 201, 0.04), transparent 75%);
+    }
+    /* Spring-Eased Hover Lift on Interactive Rows */
+    .spring-row {
+      transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .spring-row:hover {
+      transform: translateY(-1px);
+    }
+  </style>
+</head>
+<body class="bg-light-canvas text-light-on-surface font-body antialiased selection:bg-light-surface-float selection:text-light-primary">
+
+  <div class="min-h-[1024px] w-full alabaster-grain grid grid-cols-[220px_1fr] bg-light-surface" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- 1. LEFT NAVIGATION RAIL (220px, stone surface — shell parity with Workroom) -->
+    <aside aria-label="Primary navigation" class="min-h-[1024px] bg-light-rail/80 backdrop-blur-xl border-r border-light-hairline flex flex-col justify-between select-none" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div>
+        <!-- Brand & Presence Header -->
+        <div class="px-lg pt-lg pb-md flex items-start justify-between gap-sm">
+          <div class="flex flex-col gap-xs">
+            <div class="flex items-center gap-sm">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" class="shrink-0 text-light-on-rail">
+                <rect x="1.5" y="2.5" width="5.5" height="11" rx="1" stroke="currentColor" stroke-width="1.35"></rect>
+                <rect x="9" y="2.5" width="5.5" height="11" rx="1" stroke="currentColor" stroke-width="1.35"></rect>
+                <line x1="8" y1="1" x2="8" y2="15" stroke="#2452C9" stroke-width="1.2"></line>
+              </svg>
+              <span class="font-title text-title-md text-light-on-rail tracking-tight">Symmetry</span>
+            </div>
+            <div class="flex items-center gap-xs pl-xs">
+              <span class="w-1.5 h-1.5 rounded-full bg-light-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+              <span class="font-label text-label-sm text-light-ink-secondary tabular-nums">Core Platform · 6 online</span>
+            </div>
+          </div>
+          <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Collapse navigation rail" class="inline-flex items-center justify-center w-6 h-6 rounded-sm text-light-ink-secondary hover:text-light-on-rail hover:bg-light-surface-float focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change ease-state-change">
+            <span class="material-symbols-outlined text-[15px]" aria-hidden="true">dock_to_right</span>
+          </button>
+        </div>
+
+        <!-- Primary Navigation -->
+        <nav aria-label="Workspace sections" class="px-sm py-sm flex flex-col gap-xs">
+          <a href="#inbox" class="flex items-center justify-between px-sm py-xs rounded-sm text-light-ink-secondary hover:text-light-on-rail hover:bg-light-surface-float transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">inbox</span>
+              <span class="font-label text-label-md">Inbox</span>
+            </span>
+            <span class="font-mono text-mono-xs text-light-ink-secondary tabular-nums">3</span>
+          </a>
+
+          <a href="#workrooms" class="flex items-center justify-between px-sm py-xs rounded-sm text-light-ink-secondary hover:text-light-on-rail hover:bg-light-surface-float transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">terminal</span>
+              <span class="font-label text-label-md">Workrooms</span>
+            </span>
+          </a>
+
+          <a href="#projects" class="flex items-center justify-between px-sm py-xs rounded-sm text-light-ink-secondary hover:text-light-on-rail hover:bg-light-surface-float transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">layers</span>
+              <span class="font-label text-label-md">Projects &amp; Tasks</span>
+            </span>
+          </a>
+
+          <a href="#sessions" aria-current="page" class="flex items-center justify-between px-sm py-xs rounded-sm bg-light-surface-float text-light-on-rail transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px] text-light-primary" aria-hidden="true">history</span>
+              <span class="font-label text-label-md font-semibold">Sessions &amp; Memory</span>
+            </span>
+          </a>
+
+          <a href="#instances" class="flex items-center justify-between px-sm py-xs rounded-sm text-light-ink-secondary hover:text-light-on-rail hover:bg-light-surface-float transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">dns</span>
+              <span class="font-label text-label-md">Instances &amp; Harness</span>
+            </span>
+          </a>
+        </nav>
+
+        <!-- Active Workrooms Section -->
+        <div class="mt-lg px-sm">
+          <div class="px-sm pb-xs flex items-center justify-between">
+            <span class="font-label text-label-xs uppercase text-light-ink-secondary tracking-wider">Active Workrooms</span>
+          </div>
+          <div class="flex flex-col gap-xs">
+            <a href="#sym-142" class="flex items-center justify-between gap-xs px-sm py-xs rounded-sm text-light-ink-secondary hover:text-light-on-rail hover:bg-light-surface-float transition-colors duration-state-change ease-state-change">
+              <span class="flex items-center gap-sm min-w-0">
+                <span class="w-1.5 h-1.5 rounded-full bg-light-primary shrink-0" aria-hidden="true"></span>
+                <span class="font-label text-label-sm truncate">SYM-142 · Physical worktree lock</span>
+              </span>
+              <span class="font-mono text-mono-xs text-light-primary shrink-0 tabular-nums">CX</span>
+            </a>
+
+            <a href="#sym-138" class="flex items-center justify-between gap-xs px-sm py-xs rounded-sm text-light-ink-secondary hover:text-light-on-rail hover:bg-light-surface-float transition-colors duration-state-change ease-state-change">
+              <span class="flex items-center gap-sm min-w-0">
+                <span class="w-1.5 h-1.5 rounded-full bg-light-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+                <span class="font-label text-label-sm truncate">SYM-138 · Entra PKCE login</span>
+              </span>
+              <span class="font-mono text-mono-xs text-light-ink-secondary shrink-0 tabular-nums">CC</span>
+            </a>
+
+            <a href="#sym-135" class="flex items-center justify-between gap-xs px-sm py-xs rounded-sm text-light-ink-secondary hover:text-light-on-rail hover:bg-light-surface-float transition-colors duration-state-change ease-state-change">
+              <span class="flex items-center gap-sm min-w-0">
+                <span class="w-1.5 h-1.5 rounded-full bg-light-amber jewel-amber shrink-0" aria-hidden="true"></span>
+                <span class="font-label text-label-sm truncate">SYM-135 · Solid 2 virtualizer</span>
+              </span>
+              <span class="font-mono text-mono-xs text-light-ink-secondary shrink-0 tabular-nums">OMP</span>
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Utility Footer -->
+      <footer class="px-md py-md border-t border-light-hairline flex items-center justify-between">
+        <div class="flex items-center gap-sm">
+          <div class="w-6 h-6 rounded-full bg-light-surface border border-light-hairline flex items-center justify-center font-label text-label-xs text-light-on-surface">H</div>
+          <span class="font-label text-label-sm text-light-on-rail">Han</span>
+        </div>
+        <div class="flex items-center gap-xs">
+          <kbd class="px-xs py-xs rounded-xs bg-light-surface border border-light-hairline font-mono text-mono-xs text-light-ink-secondary tabular-nums">⌘K</kbd>
+          <button type="button" aria-label="Toggle theme" class="inline-flex items-center justify-center w-6 h-6 rounded-sm text-light-ink-secondary hover:text-light-on-rail hover:bg-light-surface-float transition-colors duration-state-change ease-state-change">
+            <span class="material-symbols-outlined text-[15px]" aria-hidden="true">light_mode</span>
+          </button>
+        </div>
+      </footer>
+    </aside>
+
+    <!-- 2. SPLIT VIEW: SESSIONS LIST (360px) + MEMORY / TRANSCRIPT READER (1fr) -->
+    <main class="min-h-[1024px] grid grid-cols-[360px_1fr] min-w-0" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+      <!-- Left Column (360px): Search + Filters + High-Density Virtualized Session List -->
+      <section aria-label="Team sessions" class="min-h-[1024px] bg-light-surface border-r border-light-hairline flex flex-col min-w-0" data-stitch-vh="min-h-[1024px]===min-h-screen">
+        <!-- Search Header (52px) -->
+        <div class="min-h-[52px] px-lg border-b border-light-hairline flex items-center">
+          <div class="relative flex items-center w-full">
+            <span class="material-symbols-outlined text-[16px] text-light-ink-secondary absolute left-sm pointer-events-none" aria-hidden="true">search</span>
+            <input type="search" aria-label="Search team sessions, files, decisions" placeholder="Search team sessions, files, decisions..." class="w-full pl-2xl pr-sm py-xs rounded-sm bg-light-canvas border border-light-hairline text-light-on-surface placeholder:text-light-ink-secondary font-body text-body-sm focus:bg-light-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary focus:outline-none transition-colors duration-state-change ease-state-change">
+          </div>
+        </div>
+
+        <!-- Subtle Inline Filters -->
+        <div class="min-h-8 px-lg bg-light-code-well border-b border-light-hairline flex items-center justify-between gap-sm">
+          <div class="flex items-center gap-md">
+            <button type="button" class="inline-flex items-center gap-xs font-label text-label-sm text-light-ink-secondary hover:text-light-on-surface transition-colors duration-state-change ease-state-change">
+              <span>Repo</span>
+              <span class="material-symbols-outlined text-[14px]" aria-hidden="true">expand_more</span>
+            </button>
+            <button type="button" class="inline-flex items-center gap-xs font-label text-label-sm text-light-ink-secondary hover:text-light-on-surface transition-colors duration-state-change ease-state-change">
+              <span>Member</span>
+              <span class="material-symbols-outlined text-[14px]" aria-hidden="true">expand_more</span>
+            </button>
+            <button type="button" class="inline-flex items-center gap-xs font-label text-label-sm text-light-ink-secondary hover:text-light-on-surface transition-colors duration-state-change ease-state-change">
+              <span>Harness</span>
+              <span class="material-symbols-outlined text-[14px]" aria-hidden="true">expand_more</span>
+            </button>
+          </div>
+          <span class="font-mono text-mono-xs text-light-ink-secondary tabular-nums">128 sessions</span>
+        </div>
+
+        <!-- High-Density Virtualized Session List (zero card borders, crisp hairline rows) -->
+        <div class="flex flex-col divide-y divide-light-hairline overflow-y-auto">
+          <button type="button" class="w-full text-left px-lg py-md bg-light-surface-float flex flex-col gap-xs transition-colors duration-state-change ease-state-change">
+            <div class="flex items-baseline justify-between gap-sm">
+              <span class="font-label text-label-md text-light-on-surface font-semibold truncate">SYM-142 · Physical worktree lock</span>
+              <span class="font-mono text-mono-xs text-light-ink-secondary shrink-0 tabular-nums">14m</span>
+            </div>
+            <div class="flex items-center justify-between gap-sm font-mono text-mono-xs text-light-ink-secondary tabular-nums">
+              <span>Bob · <span class="text-light-primary">Codex</span></span>
+              <span>2 files</span>
+            </div>
+          </button>
+
+          <button type="button" class="w-full text-left px-lg py-md hover:bg-light-code-well spring-row flex flex-col gap-xs duration-state-change ease-state-change">
+            <div class="flex items-baseline justify-between gap-sm">
+              <span class="font-label text-label-md text-light-on-surface truncate">SYM-138 · Entra PKCE token refresh</span>
+              <span class="font-mono text-mono-xs text-light-ink-secondary shrink-0 tabular-nums">2h</span>
+            </div>
+            <div class="flex items-center justify-between gap-sm font-mono text-mono-xs text-light-ink-secondary tabular-nums">
+              <span>Alice · Claude Code</span>
+              <span>5 files</span>
+            </div>
+          </button>
+
+          <button type="button" class="w-full text-left px-lg py-md hover:bg-light-code-well spring-row flex flex-col gap-xs duration-state-change ease-state-change">
+            <div class="flex items-baseline justify-between gap-sm">
+              <span class="font-label text-label-md text-light-on-surface truncate">SYM-135 · Solid 2 virtualizer scroll</span>
+              <span class="font-mono text-mono-xs text-light-ink-secondary shrink-0 tabular-nums">4h</span>
+            </div>
+            <div class="flex items-center justify-between gap-sm font-mono text-mono-xs text-light-ink-secondary tabular-nums">
+              <span>Han · OMP</span>
+              <span>3 files</span>
+            </div>
+          </button>
+
+          <button type="button" class="w-full text-left px-lg py-md hover:bg-light-code-well spring-row flex flex-col gap-xs duration-state-change ease-state-change">
+            <div class="flex items-baseline justify-between gap-sm">
+              <span class="font-label text-label-md text-light-on-surface truncate">SYM-118 · Bind-mount inode aliasing</span>
+              <span class="font-mono text-mono-xs text-light-ink-secondary shrink-0 tabular-nums">1d</span>
+            </div>
+            <div class="flex items-center justify-between gap-sm font-mono text-mono-xs text-light-ink-secondary tabular-nums">
+              <span>Alice · Claude Code</span>
+              <span>4 files</span>
+            </div>
+          </button>
+
+          <button type="button" class="w-full text-left px-lg py-md hover:bg-light-code-well spring-row flex flex-col gap-xs duration-state-change ease-state-change">
+            <div class="flex items-baseline justify-between gap-sm">
+              <span class="font-label text-label-md text-light-on-surface truncate">SYM-112 · Relay fidelity compaction</span>
+              <span class="font-mono text-mono-xs text-light-ink-secondary shrink-0 tabular-nums">2d</span>
+            </div>
+            <div class="flex items-center justify-between gap-sm font-mono text-mono-xs text-light-ink-secondary tabular-nums">
+              <span>Bob · Codex</span>
+              <span>7 files</span>
+            </div>
+          </button>
+
+          <button type="button" class="w-full text-left px-lg py-md hover:bg-light-code-well spring-row flex flex-col gap-xs duration-state-change ease-state-change">
+            <div class="flex items-baseline justify-between gap-sm">
+              <span class="font-label text-label-md text-light-on-surface truncate">SYM-104 · Daemon lockfile lease TTL</span>
+              <span class="font-mono text-mono-xs text-light-ink-secondary shrink-0 tabular-nums">3d</span>
+            </div>
+            <div class="flex items-center justify-between gap-sm font-mono text-mono-xs text-light-ink-secondary tabular-nums">
+              <span>Han · DSH</span>
+              <span>2 files</span>
+            </div>
+          </button>
+
+          <button type="button" class="w-full text-left px-lg py-md hover:bg-light-code-well spring-row flex flex-col gap-xs duration-state-change ease-state-change">
+            <div class="flex items-baseline justify-between gap-sm">
+              <span class="font-label text-label-md text-light-on-surface truncate">SYM-099 · Worktree GC orphan prune</span>
+              <span class="font-mono text-mono-xs text-light-ink-secondary shrink-0 tabular-nums">5d</span>
+            </div>
+            <div class="flex items-center justify-between gap-sm font-mono text-mono-xs text-light-ink-secondary tabular-nums">
+              <span>Alice · Codex</span>
+              <span>6 files</span>
+            </div>
+          </button>
+
+          <button type="button" class="w-full text-left px-lg py-md hover:bg-light-code-well spring-row flex flex-col gap-xs duration-state-change ease-state-change">
+            <div class="flex items-baseline justify-between gap-sm">
+              <span class="font-label text-label-md text-light-on-surface truncate">SYM-091 · SQLite WAL checkpointing</span>
+              <span class="font-mono text-mono-xs text-light-ink-secondary shrink-0 tabular-nums">1w</span>
+            </div>
+            <div class="flex items-center justify-between gap-sm font-mono text-mono-xs text-light-ink-secondary tabular-nums">
+              <span>Bob · Claude Code</span>
+              <span>3 files</span>
+            </div>
+          </button>
+        </div>
+      </section>
+
+      <!-- Right Area: Top Tab Switcher + Team Dreaming Memory / Transcript Reader -->
+      <section aria-label="Memory and transcript reader" class="min-h-[1024px] bg-light-canvas flex flex-col min-w-0" data-stitch-vh="min-h-[1024px]===min-h-screen">
+        <!-- Top Tab Bar (52px) -->
+        <header class="min-h-[52px] px-xl bg-light-surface/80 backdrop-blur-md border-b border-light-hairline flex items-center justify-between gap-lg">
+          <div role="tablist" aria-label="Session view" class="flex items-end gap-xl h-full pt-md">
+            <button role="tab" id="tab-transcript" type="button" aria-selected="false" aria-controls="panel-transcript" class="memory-tab pb-md border-b-2 border-transparent text-light-ink-secondary hover:text-light-on-surface font-label text-label-sm transition-colors duration-state-change ease-state-change">Transcript Reader</button>
+            <button role="tab" id="tab-dreaming" type="button" aria-selected="true" aria-controls="panel-dreaming" class="memory-tab pb-md border-b-2 border-light-primary text-light-on-surface font-label text-label-sm transition-colors duration-state-change ease-state-change">Team Dreaming Memory</button>
+          </div>
+
+          <!-- Focused / Trace / Skim Segmented Toggle -->
+          <div role="tablist" aria-label="Reading lens" class="inline-flex items-center p-xs rounded bg-light-canvas border border-light-hairline shrink-0">
+            <button role="tab" type="button" aria-selected="true" data-lens="focused" class="lens-btn px-sm py-xs rounded-xs bg-light-surface text-light-on-surface border border-light-hairline font-label text-label-sm transition-colors duration-state-change ease-state-change">Focused</button>
+            <button role="tab" type="button" aria-selected="false" data-lens="trace" class="lens-btn px-sm py-xs rounded-xs text-light-ink-secondary hover:text-light-on-surface font-label text-label-sm transition-colors duration-state-change ease-state-change">Trace</button>
+            <button role="tab" type="button" aria-selected="false" data-lens="skim" class="lens-btn px-sm py-xs rounded-xs text-light-ink-secondary hover:text-light-on-surface font-label text-label-sm transition-colors duration-state-change ease-state-change">Skim</button>
+          </div>
+        </header>
+
+        <!-- Active Panel: Team Dreaming Memory -->
+        <div role="tabpanel" id="panel-dreaming" aria-labelledby="tab-dreaming" class="px-xl py-xl max-w-[740px] w-full mx-auto flex flex-col gap-lg">
+          <div class="flex items-baseline justify-between gap-md pb-sm border-b border-light-hairline">
+            <div>
+              <h1 class="font-title text-title-md text-light-on-surface">Distilled Engineering Memory</h1>
+              <p class="font-body text-body-sm text-light-ink-secondary mt-xs">Verified architectural invariants consolidated from recent team workrooms.</p>
+            </div>
+            <span class="font-mono text-mono-xs text-light-ink-secondary tabular-nums shrink-0">4 active notes · main</span>
+          </div>
+
+          <!-- 4 Distilled Memory Notes -->
+          <div class="flex flex-col divide-y divide-light-hairline bg-light-surface milled-bevel dual-shadow rounded">
+            <!-- Note 1 -->
+            <article class="p-lg flex flex-col gap-sm">
+              <div class="flex items-baseline justify-between gap-md">
+                <div class="flex items-center gap-sm min-w-0">
+                  <span class="w-1.5 h-1.5 rounded-full bg-light-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+                  <h2 class="font-title text-title-sm text-light-on-surface">Worktree writer locks must key on kernel inode, never lexical path</h2>
+                </div>
+                <time class="font-mono text-mono-xs text-light-ink-secondary tabular-nums shrink-0">2026-12-08</time>
+              </div>
+              <p class="font-body text-body-sm text-light-ink-secondary text-pretty">
+                Linux bind mounts and Windows directory junctions alias identical git worktrees under different path strings. Always resolve <code class="font-mono text-mono-xs text-light-on-surface bg-light-canvas px-xs rounded-xs border border-light-hairline">--git-dir</code> to <code class="font-mono text-mono-xs text-light-on-surface bg-light-canvas px-xs rounded-xs border border-light-hairline">st_dev + st_ino</code> (POSIX) or volume serial + file index (Windows).
+              </p>
+              <div class="pt-xs flex items-center justify-between">
+                <a href="#sym-118-t24" class="inline-flex items-center gap-xs font-mono text-mono-xs text-light-primary hover:underline tabular-nums">
+                  3 source sessions · SYM-118 #t24 →
+                </a>
+                <span class="font-mono text-mono-xs text-light-emerald">Verified</span>
+              </div>
+            </article>
+
+            <!-- Note 2 -->
+            <article class="p-lg flex flex-col gap-sm">
+              <div class="flex items-baseline justify-between gap-md">
+                <div class="flex items-center gap-sm min-w-0">
+                  <span class="w-1.5 h-1.5 rounded-full bg-light-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+                  <h2 class="font-title text-title-sm text-light-on-surface">In-place agent relay omits raw thinking blocks to preserve context budget</h2>
+                </div>
+                <time class="font-mono text-mono-xs text-light-ink-secondary tabular-nums shrink-0">2026-12-06</time>
+              </div>
+              <p class="font-body text-body-sm text-light-ink-secondary text-pretty">
+                When handing off between Claude Code and Codex in the same worktree, replay all human turns and verified tool outputs verbatim while stripping ephemeral chain-of-thought tokens to prevent cross-harness prompt drift.
+              </p>
+              <div class="pt-xs flex items-center justify-between">
+                <a href="#sym-112-t19" class="inline-flex items-center gap-xs font-mono text-mono-xs text-light-primary hover:underline tabular-nums">
+                  2 source sessions · SYM-112 #t19 →
+                </a>
+                <span class="font-mono text-mono-xs text-light-emerald">Verified</span>
+              </div>
+            </article>
+
+            <!-- Note 3 -->
+            <article class="p-lg flex flex-col gap-sm">
+              <div class="flex items-baseline justify-between gap-md">
+                <div class="flex items-center gap-sm min-w-0">
+                  <span class="w-1.5 h-1.5 rounded-full bg-light-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+                  <h2 class="font-title text-title-sm text-light-on-surface">Daemon lockfile leases renew on 15s heartbeat with 45s fencing TTL</h2>
+                </div>
+                <time class="font-mono text-mono-xs text-light-ink-secondary tabular-nums shrink-0">2026-12-03</time>
+              </div>
+              <p class="font-body text-body-sm text-light-ink-secondary text-pretty">
+                Stale agent processes cannot corrupt an active worktree after workstation sleep because fencing tokens increment monotonically on every lease renewal and are checked before git index writes.
+              </p>
+              <div class="pt-xs flex items-center justify-between">
+                <a href="#sym-104-t08" class="inline-flex items-center gap-xs font-mono text-mono-xs text-light-primary hover:underline tabular-nums">
+                  4 source sessions · SYM-104 #t08 →
+                </a>
+                <span class="font-mono text-mono-xs text-light-emerald">Verified</span>
+              </div>
+            </article>
+
+            <!-- Note 4 -->
+            <article class="p-lg flex flex-col gap-sm">
+              <div class="flex items-baseline justify-between gap-md">
+                <div class="flex items-center gap-sm min-w-0">
+                  <span class="w-1.5 h-1.5 rounded-full bg-light-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+                  <h2 class="font-title text-title-sm text-light-on-surface">SQLite WAL checkpointing runs off the UI thread after relay commits</h2>
+                </div>
+                <time class="font-mono text-mono-xs text-light-ink-secondary tabular-nums shrink-0">2026-11-29</time>
+              </div>
+              <p class="font-body text-body-sm text-light-ink-secondary text-pretty">
+                Passive <code class="font-mono text-mono-xs text-light-on-surface bg-light-canvas px-xs rounded-xs border border-light-hairline">PRAGMA wal_checkpoint(PASSIVE)</code> is scheduled asynchronously on the daemon worker pool so transcript virtualizer scrolling stays locked at 120fps.
+              </p>
+              <div class="pt-xs flex items-center justify-between">
+                <a href="#sym-091-t31" class="inline-flex items-center gap-xs font-mono text-mono-xs text-light-primary hover:underline tabular-nums">
+                  2 source sessions · SYM-091 #t31 →
+                </a>
+                <span class="font-mono text-mono-xs text-light-emerald">Verified</span>
+              </div>
+            </article>
+          </div>
+        </div>
+
+        <!-- Inactive Panel: Transcript Reader -->
+        <div role="tabpanel" id="panel-transcript" aria-labelledby="tab-transcript" hidden class="px-xl py-xl max-w-[740px] w-full mx-auto flex flex-col gap-lg">
+          <div class="pb-sm border-b border-light-hairline flex items-baseline justify-between">
+            <h1 class="font-title text-title-md text-light-on-surface">SYM-142 · Physical worktree lock</h1>
+            <span class="font-mono text-mono-xs text-light-ink-secondary tabular-nums">42 turns · Codex</span>
+          </div>
+          <div class="bg-light-surface border border-light-hairline rounded p-lg flex flex-col gap-md">
+            <div class="flex items-baseline justify-between">
+              <span class="font-label text-label-sm text-light-on-surface font-semibold">Human · Bob</span>
+              <time class="font-mono text-mono-xs text-light-ink-secondary tabular-nums">10:18</time>
+            </div>
+            <p class="font-body text-body-sm text-light-on-surface">
+              Use host filesystem identity (st_dev, st_ino on POSIX; volume+file index on Windows) on --git-dir instead of hashing path strings.
+            </p>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const tabs = document.querySelectorAll('.memory-tab');
+      const panels = document.querySelectorAll('[role="tabpanel"]');
+      tabs.forEach((tab) => {
+        tab.addEventListener('click', () => {
+          tabs.forEach((t) => {
+            t.setAttribute('aria-selected', 'false');
+            t.classList.remove('border-light-primary', 'text-light-on-surface');
+            t.classList.add('border-transparent', 'text-light-ink-secondary');
+          });
+          panels.forEach((p) => p.setAttribute('hidden', ''));
+          tab.setAttribute('aria-selected', 'true');
+          tab.classList.remove('border-transparent', 'text-light-ink-secondary');
+          tab.classList.add('border-light-primary', 'text-light-on-surface');
+          const target = document.getElementById(tab.getAttribute('aria-controls'));
+          if (target) target.removeAttribute('hidden');
+        });
+      });
+
+      const lensBtns = document.querySelectorAll('.lens-btn');
+      lensBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          lensBtns.forEach((b) => {
+            b.setAttribute('aria-selected', 'false');
+            b.classList.remove('bg-light-surface', 'text-light-on-surface', 'border', 'border-light-hairline');
+            b.classList.add('text-light-ink-secondary');
+          });
+          btn.setAttribute('aria-selected', 'true');
+          btn.classList.add('bg-light-surface', 'text-light-on-surface', 'border', 'border-light-hairline');
+          btn.classList.remove('text-light-ink-secondary');
+        });
+      });
+    })();
+  </script>
+
+
+</body></html>

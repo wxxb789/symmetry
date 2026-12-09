@@ -1,0 +1,721 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Symmetry — Obsidian &amp; Liquid Glass (SYM-142)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'canvas': '#0C0D10',
+        'on-canvas': '#F2F1EC',
+        'rail': '#121419',
+        'on-rail': '#F2F1EC',
+        'surface': '#15171D',
+        'on-surface': '#F2F1EC',
+        'surface-float': '#1B1E26',
+        'code-well': '#0E1015',
+        'hairline': '#262932',
+        'ink-secondary': '#A09E96',
+        'ink-muted': '#66645E',
+        'primary': '#6C9BFF',
+        'on-primary': '#0C0D10',
+        'emerald': '#4ADE9A',
+        'emerald-tint': '#11241D',
+        'amber': '#E8A84C',
+        'amber-tint': '#211A12',
+        'rose': '#F07178',
+        'rose-tint': '#251519',
+        'light-canvas': '#F6F4EF',
+        'light-on-canvas': '#171614',
+        'light-rail': '#EFECE5',
+        'light-on-rail': '#171614',
+        'light-surface': '#FCFBF8',
+        'light-on-surface': '#171614',
+        'light-surface-float': '#FFFFFF',
+        'light-code-well': '#F3F0EA',
+        'light-hairline': '#E3DFD6',
+        'light-ink-secondary': '#5A5750',
+        'light-ink-muted': '#8B877E',
+        'light-primary': '#2452C9',
+        'light-on-primary': '#FFFFFF',
+        'light-emerald': '#157A54',
+        'light-emerald-tint': '#ECF7F2',
+        'light-amber': '#B4690E',
+        'light-amber-tint': '#FAF2E4',
+        'light-rose': '#B83B44',
+        'light-rose-tint': '#FDF0F1',
+      },
+      borderRadius: {
+        'xs': '4px',
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        '2xl': '32px',
+      },
+      fontFamily: {
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '-0.025em', fontWeight: '600' }],
+        'title-sm': ['13px', { lineHeight: '18px', letterSpacing: '-0.015em', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '-0.005em', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '19px', letterSpacing: '0em', fontWeight: '400' }],
+        'label-md': ['13px', { lineHeight: '18px', letterSpacing: '0em', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.01em', fontWeight: '500' }],
+        'label-xs': ['11px', { lineHeight: '14px', letterSpacing: '0.04em', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '18px', letterSpacing: '0em', fontWeight: '400' }],
+        'mono-xs': ['11px', { lineHeight: '16px', letterSpacing: '0em', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'spring': '240ms',
+        'theme-fade': '200ms',
+      },
+      transitionDelay: {
+        'spring': '0ms',
+        'theme-fade': '0ms',
+      },
+      transitionTimingFunction: {
+        'spring': 'cubic-bezier(0.22, 1, 0.36, 1)',
+        'theme-fade': 'ease-out',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    [hidden] {
+      display: none !important;
+    }
+
+    /* Tactile Obsidian Micro-Grain & Ambient Sapphire Mist */
+    .obsidian-grain {
+      background-image:
+        radial-gradient(ellipse 65% 200px at 50% 0%, rgba(108, 155, 255, 0.045), transparent),
+        radial-gradient(ellipse 50% 140px at 50% 100%, rgba(108, 155, 255, 0.04), transparent),
+        repeating-radial-gradient(circle at 17% 32%, rgba(255, 255, 255, 0.014) 0px, transparent 1px, rgba(0, 0, 0, 0.015) 2px);
+    }
+
+    /* Signature 1px Specular Top-Edge Bevel */
+    .milled-bevel {
+      border: 1px solid rgba(255, 255, 255, 0.04);
+      border-top-color: rgba(255, 255, 255, 0.09);
+    }
+
+    /* Dual-Layer Ambient + Contact Shadow */
+    .dual-shadow {
+      box-shadow:
+        0 1px 2px rgba(0, 0, 0, 0.48),
+        0 16px 36px -10px rgba(0, 0, 0, 0.65);
+    }
+
+    /* Jewel-like Primary Button Sheen */
+    .sapphire-sheen {
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.28),
+        0 1px 3px rgba(0, 0, 0, 0.45),
+        0 0 14px -3px rgba(108, 155, 255, 0.35);
+    }
+
+    /* Gentle 2.4s Breathing Pulse for Active Stream & Online Dots */
+    @keyframes calmPulse {
+      0%, 100% { opacity: 0.45; }
+      50% { opacity: 1; }
+    }
+    .breathe-pulse {
+      animation: calmPulse 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+
+    /* Silky Shimmer Sweep on Active Tool Bar */
+    @keyframes shimmerSweep {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(220%); }
+    }
+    .tool-shimmer::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      width: 45%;
+      background: linear-gradient(90deg, transparent, rgba(108, 155, 255, 0.08), transparent);
+      animation: shimmerSweep 3.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+      pointer-events: none;
+    }
+
+    /* Gradient Fading Handoff Hairline */
+    .fade-hairline-left {
+      background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.09));
+    }
+    .fade-hairline-right {
+      background: linear-gradient(90deg, rgba(255, 255, 255, 0.09), transparent);
+    }
+    /* Jewel-like Status Indicators with Diffused Halo */
+    .jewel-emerald {
+      box-shadow: 0 0 8px 1px rgba(74, 222, 154, 0.45);
+    }
+    .jewel-sapphire {
+      box-shadow: 0 0 8px 1px rgba(108, 155, 255, 0.50);
+    }
+    .jewel-amber {
+      box-shadow: 0 0 8px 1px rgba(232, 168, 76, 0.45);
+    }
+    /* Whisper-Soft Ambient Radial Glow Behind Streaming Turn & Composer */
+    .streaming-glow {
+      background: radial-gradient(ellipse 80% 70% at 15% 40%, rgba(108, 155, 255, 0.045), transparent 70%);
+    }
+    .composer-glow {
+      background: radial-gradient(ellipse 70% 100% at 50% 100%, rgba(108, 155, 255, 0.05), transparent 75%);
+    }
+    /* Spring-Eased Hover Lift on Interactive Rows */
+    .spring-row {
+      transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .spring-row:hover {
+      transform: translateY(-1px);
+    }
+  </style>
+</head>
+<body class="bg-canvas text-on-surface font-body antialiased selection:bg-primary/20 selection:text-primary">
+
+  <div class="min-h-[1024px] w-full grid grid-cols-[224px_1fr_1px_460px] bg-canvas obsidian-grain" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- 1. LEFT FROSTED NAVIGATION RAIL (224px, translucent graphite) -->
+    <aside aria-label="Primary navigation" class="min-h-[1024px] bg-rail/80 backdrop-blur-xl border-r border-hairline flex flex-col justify-between select-none" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div>
+        <!-- Etched-Glass Brand & Presence Header -->
+        <div class="px-lg pt-lg pb-md flex items-start justify-between gap-sm">
+          <div class="flex flex-col gap-xs">
+            <div class="flex items-center gap-sm">
+              <div class="w-6 h-6 rounded-xs bg-surface-float milled-bevel flex items-center justify-center">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <rect x="1.5" y="2.5" width="5" height="11" rx="1" stroke="#F2F1EC" stroke-width="1.35"></rect>
+                  <rect x="9.5" y="2.5" width="5" height="11" rx="1" stroke="#F2F1EC" stroke-width="1.35"></rect>
+                  <line x1="8" y1="1" x2="8" y2="15" stroke="#6C9BFF" stroke-width="1.3"></line>
+                </svg>
+              </div>
+              <span class="font-title text-title-md text-on-rail">Symmetry</span>
+            </div>
+            <div class="flex items-center gap-xs pl-xs">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+              <span class="font-label text-label-sm text-ink-secondary tabular-nums">Core · 6 online</span>
+            </div>
+          </div>
+          <button type="button" aria-label="Collapse navigation rail" class="inline-flex items-center justify-center w-6 h-6 rounded-xs text-ink-secondary hover:text-on-rail hover:bg-surface-float transition-colors duration-spring ease-spring">
+            <span class="material-symbols-outlined text-[15px]" aria-hidden="true">dock_to_right</span>
+          </button>
+        </div>
+
+        <!-- Whisper-Quiet Navigation List -->
+        <nav aria-label="Workspace sections" class="px-sm py-sm flex flex-col gap-xs">
+          <a href="#inbox" class="flex items-center justify-between px-sm py-xs rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float/60 transition-colors duration-spring ease-spring">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">inbox</span>
+              <span class="font-label text-label-md">Inbox</span>
+            </span>
+            <span class="px-xs rounded-xs bg-surface-float font-mono text-mono-xs text-ink-secondary tabular-nums milled-bevel">3</span>
+          </a>
+
+          <a href="#workrooms" aria-current="page" class="flex items-center justify-between px-sm py-xs rounded-sm bg-surface-float text-on-rail milled-bevel transition-colors duration-spring ease-spring">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px] text-primary" aria-hidden="true">terminal</span>
+              <span class="font-label text-label-md font-semibold">Workrooms</span>
+            </span>
+          </a>
+
+          <a href="#projects" class="flex items-center justify-between px-sm py-xs rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float/60 transition-colors duration-spring ease-spring">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">layers</span>
+              <span class="font-label text-label-md">Projects &amp; Tasks</span>
+            </span>
+          </a>
+
+          <a href="#sessions" class="flex items-center justify-between px-sm py-xs rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float/60 transition-colors duration-spring ease-spring">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">history</span>
+              <span class="font-label text-label-md">Sessions &amp; Memory</span>
+            </span>
+          </a>
+
+          <a href="#instances" class="flex items-center justify-between px-sm py-xs rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float/60 transition-colors duration-spring ease-spring">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">dns</span>
+              <span class="font-label text-label-md">Instances &amp; Harness</span>
+            </span>
+          </a>
+        </nav>
+
+        <!-- Active Workrooms -->
+        <div class="mt-lg px-sm">
+          <div class="px-sm pb-xs">
+            <span class="font-label text-label-xs uppercase text-ink-secondary tracking-wider">Active Workrooms</span>
+          </div>
+          <div class="flex flex-col gap-xs">
+            <a href="#sym-142" class="flex items-center justify-between gap-xs px-sm py-xs rounded-sm bg-surface-float/80 text-on-rail milled-bevel">
+              <span class="flex items-center gap-sm min-w-0">
+                <span class="w-1.5 h-1.5 rounded-full bg-primary breathe-pulse jewel-sapphire shrink-0" aria-hidden="true"></span>
+                <span class="font-label text-label-sm truncate">SYM-142 · Worktree writer lock</span>
+              </span>
+              <span class="font-mono text-mono-xs text-primary shrink-0 tabular-nums">CX</span>
+            </a>
+
+            <a href="#sym-138" class="flex items-center justify-between gap-xs px-sm py-xs rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float/50 transition-colors duration-spring ease-spring">
+              <span class="flex items-center gap-sm min-w-0">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald shrink-0" aria-hidden="true"></span>
+                <span class="font-label text-label-sm truncate">SYM-138 · Entra PKCE login</span>
+              </span>
+              <span class="font-mono text-mono-xs text-ink-secondary shrink-0 tabular-nums">CC</span>
+            </a>
+
+            <a href="#sym-135" class="flex items-center justify-between gap-xs px-sm py-xs rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float/50 transition-colors duration-spring ease-spring">
+              <span class="flex items-center gap-sm min-w-0">
+                <span class="w-1.5 h-1.5 rounded-full bg-amber jewel-amber shrink-0" aria-hidden="true"></span>
+                <span class="font-label text-label-sm truncate">SYM-135 · Solid 2 virtualizer</span>
+              </span>
+              <span class="font-mono text-mono-xs text-ink-secondary shrink-0 tabular-nums">OMP</span>
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <!-- Floating Bottom Utility Bar -->
+      <footer class="m-sm p-sm rounded bg-surface-float/70 milled-bevel flex items-center justify-between">
+        <div class="flex items-center gap-sm">
+          <div class="w-6 h-6 rounded-full bg-surface border border-primary/40 flex items-center justify-center font-label text-label-xs text-on-surface">H</div>
+          <span class="font-label text-label-sm text-on-rail">Han</span>
+        </div>
+        <div class="flex items-center gap-xs">
+          <kbd class="px-xs py-xs rounded-xs bg-surface border border-hairline font-mono text-mono-xs text-ink-secondary tabular-nums">⌘K</kbd>
+          <button type="button" aria-label="Switch theme" class="inline-flex items-center justify-center w-6 h-6 rounded-xs bg-surface text-ink-secondary hover:text-on-rail milled-bevel transition-colors duration-theme-fade ease-theme-fade">
+            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">dark_mode</span>
+          </button>
+        </div>
+      </footer>
+    </aside>
+
+    <!-- 2. CENTER STAGE — TASK WORKROOM (spacious editorial canvas) -->
+    <main class="min-h-[1024px] bg-surface/60 flex flex-col justify-between min-w-0 relative" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div>
+        <!-- Translucent Glass Top Header -->
+        <header class="min-h-[56px] px-xl bg-surface/80 backdrop-blur-md border-b border-hairline flex items-center justify-between gap-lg">
+          <div class="flex items-center gap-sm min-w-0">
+            <span class="font-mono text-mono-sm text-ink-secondary shrink-0 tabular-nums">symmetry / SYM-142</span>
+            <span class="text-ink-muted" aria-hidden="true">/</span>
+            <h1 class="font-title text-title-md text-on-surface truncate">Enforce host filesystem worktree writer lock</h1>
+          </div>
+
+          <div class="flex items-center gap-sm shrink-0">
+            <!-- Recessed Segmented Control -->
+            <div role="tablist" aria-label="Reading lens" class="inline-flex items-center p-xs rounded-sm bg-canvas border border-hairline">
+              <button role="tab" type="button" aria-selected="true" class="lens-btn px-sm py-xs rounded-xs bg-surface-float text-on-surface milled-bevel font-label text-label-sm transition-all duration-spring ease-spring">Focused</button>
+              <button role="tab" type="button" aria-selected="false" class="lens-btn px-sm py-xs rounded-xs text-ink-secondary hover:text-on-surface font-label text-label-sm transition-all duration-spring ease-spring">Trace</button>
+              <button role="tab" type="button" aria-selected="false" class="lens-btn px-sm py-xs rounded-xs text-ink-secondary hover:text-on-surface font-label text-label-sm transition-all duration-spring ease-spring">Skim</button>
+            </div>
+
+            <!-- Execution Mode Pill -->
+            <button type="button" class="inline-flex items-center gap-xs px-sm py-xs rounded-sm bg-surface-float text-on-surface milled-bevel hover:border-primary/40 font-label text-label-sm transition-colors duration-spring ease-spring">
+              <span class="w-1.5 h-1.5 rounded-full bg-primary breathe-pulse jewel-sapphire" aria-hidden="true"></span>
+              <span>Co-working</span>
+              <span class="material-symbols-outlined text-[14px] text-ink-secondary" aria-hidden="true">expand_more</span>
+            </button>
+
+            <!-- Milled Action Buttons -->
+            <button type="button" class="px-sm py-xs rounded-sm bg-surface-float text-on-surface milled-bevel hover:text-primary font-label text-label-sm transition-colors duration-spring ease-spring">
+              Switch Agent
+            </button>
+            <button type="button" class="px-sm py-xs rounded-sm bg-surface-float text-on-surface milled-bevel hover:text-primary font-label text-label-sm transition-colors duration-spring ease-spring">
+              Relay
+            </button>
+          </div>
+        </header>
+
+        <!-- Slim Champagne-Tinted Telemetry Ribbon -->
+        <div class="min-h-8 px-xl bg-amber-tint/70 border-b border-hairline flex items-center justify-between gap-lg">
+          <span class="font-body text-label-sm text-ink-secondary">
+            In-place relay · <span class="text-on-surface font-medium">Alice → Bob</span> (<span class="font-mono text-mono-xs text-on-surface">alice-win-workstation</span> · worktree intact)
+          </span>
+          <span class="font-mono text-mono-xs text-ink-secondary tabular-nums shrink-0">
+            Writer lock: <span class="text-primary">Codex</span> · main@8f4c1a
+          </span>
+        </div>
+
+        <!-- Flowing Conversation Stream -->
+        <div class="px-xl py-2xl max-w-[680px] mx-auto flex flex-col gap-2xl">
+
+          <!-- Turn 1: Human · Alice -->
+          <article class="flex flex-col gap-xs">
+            <div class="flex items-baseline justify-between gap-md">
+              <span class="font-label text-label-sm text-on-surface font-semibold">Human · Alice</span>
+              <time class="font-mono text-mono-xs text-ink-secondary tabular-nums">10:14</time>
+            </div>
+            <p class="font-body text-body-md text-on-surface/90 text-pretty">
+              Claude got stuck on Linux bind-mount aliasing in <code class="font-mono text-mono-sm text-on-surface bg-surface-float px-xs rounded-xs border border-hairline">worktree_id</code> hashing. Handing off to <span class="text-primary font-medium">@Bob</span> to finish in-place.
+            </p>
+          </article>
+
+          <!-- Architectural Handoff Seam -->
+          <div class="flex items-center gap-md py-xs" role="separator">
+            <div class="h-px flex-1 fade-hairline-left"></div>
+            <div class="px-md py-xs rounded-full bg-surface-float/90 backdrop-blur-md milled-bevel font-mono text-mono-xs text-ink-secondary tabular-nums text-center">
+              <span class="text-primary">✦</span> Switched agent: Claude Code → Codex · same worktree · 42/42 turns · 38 tools · thinking omitted
+            </div>
+            <div class="h-px flex-1 fade-hairline-right"></div>
+          </div>
+
+          <!-- Turn 2: Human · Bob -->
+          <article class="flex flex-col gap-xs">
+            <div class="flex items-baseline justify-between gap-md">
+              <span class="font-label text-label-sm text-on-surface font-semibold">Human · Bob</span>
+              <time class="font-mono text-mono-xs text-ink-secondary tabular-nums">10:18</time>
+            </div>
+            <p class="font-body text-body-md text-on-surface/90 text-pretty">
+              Use host filesystem identity (<code class="font-mono text-mono-sm bg-surface-float px-xs rounded-xs border border-hairline">st_dev</code>, <code class="font-mono text-mono-sm bg-surface-float px-xs rounded-xs border border-hairline">st_ino</code> on POSIX; volume+file index on Windows) on <code class="font-mono text-mono-sm bg-surface-float px-xs rounded-xs border border-hairline">--git-dir</code> instead of hashing path strings.
+            </p>
+          </article>
+
+          <!-- Turn 3: Agent · Codex · Streaming Live with Luminous Sapphire Rail -->
+          <article class="relative pl-lg py-sm rounded streaming-glow flex flex-col gap-md">
+            <div class="absolute left-0 top-1 bottom-1 w-0.5 rounded-full bg-primary breathe-pulse jewel-sapphire" aria-hidden="true"></div>
+
+            <div class="flex items-baseline justify-between gap-md">
+              <div class="flex items-center gap-sm">
+                <span class="font-label text-label-sm text-on-surface font-semibold">Agent · Codex</span>
+                <span class="font-mono text-mono-xs text-primary">Streaming live</span>
+              </div>
+              <time class="font-mono text-mono-xs text-ink-secondary tabular-nums">10:19</time>
+            </div>
+
+            <p class="font-body text-body-md text-on-surface/90 text-pretty">
+              Replaced lexical path hashing with kernel-level inode and volume serial resolution against the resolved <code class="font-mono text-mono-sm bg-surface-float px-xs rounded-xs border border-hairline">--git-dir</code>. Aliased bind mounts and junction points now converge on the exact same writer lock key.
+            </p>
+
+            <!-- Sleek Glass Collapsible Tool Bar with Shimmer -->
+            <div class="relative overflow-hidden rounded-sm bg-surface-float/80 milled-bevel tool-shimmer">
+              <button id="tool-summary-toggle" type="button" aria-expanded="false" class="w-full px-md py-xs flex items-center justify-between gap-sm text-left hover:bg-surface-float transition-colors duration-spring ease-spring">
+                <span class="font-mono text-mono-xs text-ink-secondary tabular-nums">
+                  Edited 2 files · <span class="text-on-surface">go test -race ./internal/workspace</span> — <span class="text-emerald font-medium">14 passed · 1.8s</span>
+                </span>
+                <span id="tool-summary-caret" class="font-mono text-mono-xs text-ink-secondary">▸</span>
+              </button>
+              <div id="tool-summary-details" hidden class="px-md py-sm border-t border-hairline font-mono text-mono-xs text-ink-secondary flex flex-col gap-xs tabular-nums">
+                <div>1. write_file daemon/internal/workspace/identity_posix.go (+24 −9)</div>
+                <div>2. write_file daemon/internal/workspace/identity_windows.go (+31 −6)</div>
+                <div>3. exec go test -race -count=1 ./internal/workspace → ok (1.812s)</div>
+              </div>
+            </div>
+
+            <!-- Recessed Obsidian Code Well -->
+            <div class="rounded bg-code-well milled-bevel overflow-hidden">
+              <div class="px-md py-xs border-b border-hairline bg-surface/60 flex items-center justify-between">
+                <span class="font-mono text-mono-xs text-ink-secondary">identity_posix.go</span>
+                <span class="font-mono text-mono-xs text-ink-secondary">go 1.23</span>
+              </div>
+              <pre class="p-md font-mono text-mono-sm leading-relaxed overflow-x-auto tabular-nums"><code><span class="text-ink-secondary select-none pr-lg">18</span><span class="text-primary">func</span> <span class="text-on-surface font-medium">HostIdentity</span>(gitDir <span class="text-primary">string</span>) (<span class="text-primary">string</span>, <span class="text-primary">error</span>) {
+<span class="text-ink-secondary select-none pr-lg">19</span>    <span class="text-primary">var</span> st syscall.Stat_t
+<span class="text-ink-secondary select-none pr-lg">20</span>    <span class="text-primary">if</span> err := syscall.Stat(gitDir, &amp;st); err != <span class="text-primary">nil</span> {
+<span class="text-ink-secondary select-none pr-lg">21</span>        <span class="text-primary">return</span> <span class="text-emerald">&#34;&#34;</span>, fmt.Errorf(<span class="text-emerald">&#34;stat git-dir: %w&#34;</span>, err)
+<span class="text-ink-secondary select-none pr-lg">22</span>    }
+<span class="text-ink-secondary select-none pr-lg">23</span>    <span class="text-primary">return</span> fmt.Sprintf(<span class="text-emerald">&#34;posix:%x:%x&#34;</span>, uint64(st.Dev), uint64(st.Ino)), <span class="text-primary">nil</span>
+<span class="text-ink-secondary select-none pr-lg">24</span>}</code></pre>
+            </div>
+          </article>
+
+        </div>
+      </div>
+
+      <!-- Floating Elevated Glass Composer (docked 16px above bottom) -->
+      <div class="px-xl pb-lg pt-sm composer-glow">
+        <div class="max-w-[680px] mx-auto">
+          <div class="bg-surface-float/90 backdrop-blur-xl rounded-md milled-bevel dual-shadow focus-within:border-primary/60 transition-colors duration-spring ease-spring">
+            <textarea rows="2" aria-label="Guide Codex" placeholder="Guide Codex, @mention a teammate or agent, or type /skill…" class="w-full px-md pt-md pb-sm bg-transparent border-0 resize-none font-body text-body-sm text-on-surface placeholder:text-ink-secondary focus:ring-0 focus:outline-none"></textarea>
+            <div class="px-md pb-sm pt-xs flex items-center justify-between gap-md">
+              <div class="flex items-center gap-sm">
+                <button type="button" class="px-xs py-xs rounded-xs font-mono text-mono-xs text-ink-secondary hover:text-on-surface hover:bg-surface transition-colors duration-spring ease-spring">@</button>
+                <button type="button" class="px-xs py-xs rounded-xs font-mono text-mono-xs text-ink-secondary hover:text-on-surface hover:bg-surface transition-colors duration-spring ease-spring">/skill</button>
+                <span class="text-hairline" aria-hidden="true">·</span>
+                <span class="font-label text-label-sm text-ink-secondary">Directing <span class="text-on-surface font-medium">Codex</span> · same worktree</span>
+              </div>
+              <button type="button" class="inline-flex items-center justify-center gap-xs px-md py-xs rounded-sm bg-primary text-on-primary sapphire-sheen font-label text-label-sm font-semibold hover:opacity-95 transition-opacity duration-spring ease-spring">
+                <span>Send ⌘↵</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ULTRA-THIN HAIRLINE SPLITTER WITH MICRO-PILL GRAB HANDLE -->
+    <div role="separator" aria-orientation="vertical" aria-label="Resize inspector" class="relative w-px bg-hairline flex items-center justify-center cursor-col-resize group">
+      <div class="w-1 h-8 rounded-full bg-hairline group-hover:bg-primary transition-colors duration-spring ease-spring"></div>
+    </div>
+
+    <!-- 3. RIGHT CONTEXT INSPECTOR (460px) -->
+    <aside aria-label="Context inspector" class="min-h-[1024px] bg-rail/90 backdrop-blur-xl flex flex-col justify-between min-w-0" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div class="flex flex-col min-w-0">
+        <!-- Tab Bar with Luminous Sliding Underline -->
+        <div role="tablist" aria-label="Inspector sections" class="min-h-[56px] px-lg bg-surface/60 border-b border-hairline flex items-end gap-xl">
+          <button role="tab" id="inspector-tab-plan" type="button" aria-selected="false" aria-controls="inspector-panel-plan" class="inspector-tab pb-md border-b-2 border-transparent text-ink-secondary hover:text-on-surface font-label text-label-sm transition-colors duration-spring ease-spring">Plan</button>
+          <button role="tab" id="inspector-tab-diff" type="button" aria-selected="true" aria-controls="inspector-panel-diff" class="inspector-tab pb-md border-b-2 border-primary text-on-surface font-label text-label-sm tabular-nums transition-colors duration-spring ease-spring">Diff (2)</button>
+          <button role="tab" id="inspector-tab-participants" type="button" aria-selected="false" aria-controls="inspector-panel-participants" class="inspector-tab pb-md border-b-2 border-transparent text-ink-secondary hover:text-on-surface font-label text-label-sm transition-colors duration-spring ease-spring">Participants</button>
+          <button role="tab" id="inspector-tab-memory" type="button" aria-selected="false" aria-controls="inspector-panel-memory" class="inspector-tab pb-md border-b-2 border-transparent text-ink-secondary hover:text-on-surface font-label text-label-sm transition-colors duration-spring ease-spring">Memory</button>
+        </div>
+
+        <!-- Diff View -->
+        <div role="tabpanel" id="inspector-panel-diff" aria-labelledby="inspector-tab-diff" class="p-lg flex flex-col gap-md">
+          <!-- File 1: Active Milled Diff Card -->
+          <div class="bg-code-well rounded milled-bevel dual-shadow overflow-hidden">
+            <div class="px-md py-sm border-b border-hairline bg-surface-float/60 flex items-center justify-between gap-sm">
+              <span class="font-mono text-mono-xs text-on-surface truncate">daemon/internal/workspace/identity_posix.go</span>
+              <span class="font-mono text-mono-xs shrink-0 tabular-nums">
+                <span class="text-emerald">+24</span>
+                <span class="text-rose">−9</span>
+              </span>
+            </div>
+            <div class="px-md py-xs border-b border-hairline bg-surface/50 flex items-center justify-between">
+              <span class="font-mono text-mono-xs text-ink-secondary">@@ -14,11 +14,18 @@ func HostIdentity</span>
+              <span class="inline-flex items-center gap-xs font-mono text-mono-xs text-emerald tabular-nums">
+                <span class="material-symbols-outlined text-[13px]" aria-hidden="true">check_circle</span>
+                OID 8f4c1a
+              </span>
+            </div>
+
+            <!-- Unified Diff Lines -->
+            <div class="font-mono text-mono-xs leading-5 overflow-x-auto tabular-nums">
+              <div class="grid grid-cols-[32px_32px_1fr] px-sm py-xs text-ink-secondary">
+                <span class="text-right pr-sm select-none">14</span>
+                <span class="text-right pr-sm select-none">14</span>
+                <span class="whitespace-pre"> func HostIdentity(gitDir string) (string, error) {</span>
+              </div>
+              <div class="grid grid-cols-[32px_32px_1fr] px-sm py-xs bg-rose-tint text-rose">
+                <span class="text-right pr-sm select-none">15</span>
+                <span class="text-right pr-sm select-none"></span>
+                <span class="whitespace-pre">-  clean := filepath.Clean(gitDir)</span>
+              </div>
+              <div class="grid grid-cols-[32px_32px_1fr] px-sm py-xs bg-rose-tint text-rose">
+                <span class="text-right pr-sm select-none">16</span>
+                <span class="text-right pr-sm select-none"></span>
+                <span class="whitespace-pre">-  sum := sha256.Sum256([]byte(clean))</span>
+              </div>
+              <div class="grid grid-cols-[32px_32px_1fr] px-sm py-xs bg-rose-tint text-rose">
+                <span class="text-right pr-sm select-none">17</span>
+                <span class="text-right pr-sm select-none"></span>
+                <span class="whitespace-pre">-  return hex.EncodeToString(sum[:12]), nil</span>
+              </div>
+              <div class="grid grid-cols-[32px_32px_1fr] px-sm py-xs bg-emerald-tint text-emerald">
+                <span class="text-right pr-sm select-none"></span>
+                <span class="text-right pr-sm select-none">15</span>
+                <span class="whitespace-pre">+  resolved, err := filepath.EvalSymlinks(gitDir)</span>
+              </div>
+              <div class="grid grid-cols-[32px_32px_1fr] px-sm py-xs bg-emerald-tint text-emerald">
+                <span class="text-right pr-sm select-none"></span>
+                <span class="text-right pr-sm select-none">16</span>
+                <span class="whitespace-pre">+  if err != nil {</span>
+              </div>
+              <div class="grid grid-cols-[32px_32px_1fr] px-sm py-xs bg-emerald-tint text-emerald">
+                <span class="text-right pr-sm select-none"></span>
+                <span class="text-right pr-sm select-none">17</span>
+                <span class="whitespace-pre">+    return &#34;&#34;, err</span>
+              </div>
+              <div class="grid grid-cols-[32px_32px_1fr] px-sm py-xs bg-emerald-tint text-emerald">
+                <span class="text-right pr-sm select-none"></span>
+                <span class="text-right pr-sm select-none">18</span>
+                <span class="whitespace-pre">+  }</span>
+              </div>
+              <div class="grid grid-cols-[32px_32px_1fr] px-sm py-xs bg-emerald-tint text-emerald">
+                <span class="text-right pr-sm select-none"></span>
+                <span class="text-right pr-sm select-none">19</span>
+                <span class="whitespace-pre">+  var st syscall.Stat_t</span>
+              </div>
+              <div class="grid grid-cols-[32px_32px_1fr] px-sm py-xs bg-emerald-tint text-emerald">
+                <span class="text-right pr-sm select-none"></span>
+                <span class="text-right pr-sm select-none">20</span>
+                <span class="whitespace-pre">+  if err := syscall.Stat(resolved, &amp;st); err != nil {</span>
+              </div>
+              <div class="grid grid-cols-[32px_32px_1fr] px-sm py-xs bg-emerald-tint text-emerald">
+                <span class="text-right pr-sm select-none"></span>
+                <span class="text-right pr-sm select-none">21</span>
+                <span class="whitespace-pre">+    return &#34;&#34;, fmt.Errorf(&#34;stat git-dir: %w&#34;, err)</span>
+              </div>
+              <div class="grid grid-cols-[32px_32px_1fr] px-sm py-xs bg-emerald-tint text-emerald">
+                <span class="text-right pr-sm select-none"></span>
+                <span class="text-right pr-sm select-none">22</span>
+                <span class="whitespace-pre">+  }</span>
+              </div>
+              <div class="grid grid-cols-[32px_32px_1fr] px-sm py-xs bg-emerald-tint text-emerald">
+                <span class="text-right pr-sm select-none"></span>
+                <span class="text-right pr-sm select-none">23</span>
+                <span class="whitespace-pre">+  return fmt.Sprintf(&#34;posix:%x:%x&#34;, st.Dev, st.Ino), nil</span>
+              </div>
+              <div class="grid grid-cols-[32px_32px_1fr] px-sm py-xs text-ink-secondary">
+                <span class="text-right pr-sm select-none">18</span>
+                <span class="text-right pr-sm select-none">24</span>
+                <span class="whitespace-pre"> }</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- File 2: Sleek Collapsed File Header -->
+          <div class="bg-surface-float/80 rounded milled-bevel overflow-hidden">
+            <button id="win-diff-toggle" type="button" aria-expanded="false" class="w-full px-md py-sm flex items-center justify-between gap-sm text-left hover:bg-surface-float transition-colors duration-spring ease-spring">
+              <span class="font-mono text-mono-xs text-on-surface truncate">daemon/internal/workspace/identity_windows.go</span>
+              <span class="font-mono text-mono-xs tabular-nums shrink-0">
+                <span class="text-emerald">+31</span>
+                <span class="text-rose">−6</span>
+              </span>
+            </button>
+            <div id="win-diff-body" hidden class="px-md py-sm border-t border-hairline font-mono text-mono-xs text-emerald bg-emerald-tint tabular-nums">
+              +31 lines: GetFileInformationByHandleEx volume serial + file index resolution.
+            </div>
+          </div>
+        </div>
+
+        <!-- Secondary Inspector Panels -->
+        <div role="tabpanel" id="inspector-panel-plan" aria-labelledby="inspector-tab-plan" hidden class="p-lg">
+          <div class="bg-surface-float rounded milled-bevel p-md flex flex-col gap-sm">
+            <span class="font-label text-label-sm text-on-surface font-semibold">Execution Plan · SYM-142</span>
+            <div class="flex flex-col gap-xs font-body text-body-sm text-ink-secondary">
+              <div>1. Replace path-string hashing with POSIX st_dev + st_ino</div>
+              <div>2. Implement Windows VolumeSerialNumber + FileIndex</div>
+              <div>3. Verify race-free lock acquisition across bind mounts</div>
+            </div>
+          </div>
+        </div>
+
+        <div role="tabpanel" id="inspector-panel-participants" aria-labelledby="inspector-tab-participants" hidden class="p-lg">
+          <div class="bg-surface-float rounded milled-bevel p-md flex flex-col gap-sm font-body text-body-sm">
+            <div class="flex items-center justify-between">
+              <span class="text-on-surface font-medium">Bob</span>
+              <span class="font-mono text-mono-xs text-ink-secondary">Driver · Human</span>
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="text-on-surface font-medium">Alice</span>
+              <span class="font-mono text-mono-xs text-ink-secondary">Relayed · Human</span>
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="text-primary font-medium">Codex</span>
+              <span class="font-mono text-mono-xs text-primary">Writer Lock</span>
+            </div>
+          </div>
+        </div>
+
+        <div role="tabpanel" id="inspector-panel-memory" aria-labelledby="inspector-tab-memory" hidden class="p-lg">
+          <div class="bg-surface-float rounded milled-bevel p-md font-body text-body-sm text-ink-secondary">
+            Worktree fidelity preserved at 42/42 turns from Claude Code handoff.
+          </div>
+        </div>
+      </div>
+
+      <!-- Frosted Bottom Summary Dock -->
+      <div class="px-lg py-md bg-surface/80 backdrop-blur-md border-t border-hairline flex items-center justify-between gap-md">
+        <span class="font-mono text-mono-xs text-ink-secondary tabular-nums">
+          2 files changed · 0 untracked · <span class="text-emerald">All tests green</span>
+        </span>
+        <button type="button" class="px-sm py-xs rounded-sm bg-surface-float text-on-surface milled-bevel hover:text-primary font-label text-label-sm transition-colors duration-spring ease-spring shrink-0">
+          Open PR
+        </button>
+      </div>
+    </aside>
+
+  </div>
+
+  <script>
+    (function () {
+      const tabs = document.querySelectorAll('.inspector-tab');
+      const panels = document.querySelectorAll('[role="tabpanel"]');
+      tabs.forEach((tab) => {
+        tab.addEventListener('click', () => {
+          tabs.forEach((t) => {
+            t.setAttribute('aria-selected', 'false');
+            t.classList.remove('border-primary', 'text-on-surface');
+            t.classList.add('border-transparent', 'text-ink-secondary');
+          });
+          panels.forEach((p) => p.setAttribute('hidden', ''));
+          tab.setAttribute('aria-selected', 'true');
+          tab.classList.remove('border-transparent', 'text-ink-secondary');
+          tab.classList.add('border-primary', 'text-on-surface');
+          const targetPanel = document.getElementById(tab.getAttribute('aria-controls'));
+          if (targetPanel) targetPanel.removeAttribute('hidden');
+        });
+      });
+
+      const lensBtns = document.querySelectorAll('.lens-btn');
+      lensBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          lensBtns.forEach((b) => {
+            b.setAttribute('aria-selected', 'false');
+            b.classList.remove('bg-surface-float', 'text-on-surface', 'milled-bevel');
+            b.classList.add('text-ink-secondary');
+          });
+          btn.setAttribute('aria-selected', 'true');
+          btn.classList.add('bg-surface-float', 'text-on-surface', 'milled-bevel');
+          btn.classList.remove('text-ink-secondary');
+        });
+      });
+
+      const toolToggle = document.getElementById('tool-summary-toggle');
+      const toolDetails = document.getElementById('tool-summary-details');
+      const toolCaret = document.getElementById('tool-summary-caret');
+      if (toolToggle && toolDetails && toolCaret) {
+        toolToggle.addEventListener('click', () => {
+          const isHidden = toolDetails.hasAttribute('hidden');
+          if (isHidden) {
+            toolDetails.removeAttribute('hidden');
+            toolToggle.setAttribute('aria-expanded', 'true');
+            toolCaret.textContent = '▾';
+          } else {
+            toolDetails.setAttribute('hidden', '');
+            toolToggle.setAttribute('aria-expanded', 'false');
+            toolCaret.textContent = '▸';
+          }
+        });
+      }
+
+      const winToggle = document.getElementById('win-diff-toggle');
+      const winBody = document.getElementById('win-diff-body');
+      if (winToggle && winBody) {
+        winToggle.addEventListener('click', () => {
+          const isHidden = winBody.hasAttribute('hidden');
+          if (isHidden) {
+            winBody.removeAttribute('hidden');
+            winToggle.setAttribute('aria-expanded', 'true');
+          } else {
+            winBody.setAttribute('hidden', '');
+            winToggle.setAttribute('aria-expanded', 'false');
+          }
+        });
+      }
+    })();
+  </script>
+
+
+</body></html>

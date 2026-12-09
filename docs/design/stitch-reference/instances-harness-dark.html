@@ -1,0 +1,558 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Symmetry — Instances &amp; Harness (Obsidian)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'canvas': '#0C0D10',
+        'on-canvas': '#F2F1EC',
+        'rail': '#121419',
+        'on-rail': '#F2F1EC',
+        'surface': '#15171D',
+        'on-surface': '#F2F1EC',
+        'surface-float': '#1B1E26',
+        'code-well': '#0E1015',
+        'hairline': '#262932',
+        'ink-secondary': '#A09E96',
+        'ink-muted': '#66645E',
+        'primary': '#6C9BFF',
+        'on-primary': '#0C0D10',
+        'emerald': '#4ADE9A',
+        'emerald-tint': '#11241D',
+        'amber': '#E8A84C',
+        'amber-tint': '#211A12',
+        'rose': '#F07178',
+        'rose-tint': '#251519',
+        'light-canvas': '#F6F4EF',
+        'light-on-canvas': '#171614',
+        'light-rail': '#EFECE5',
+        'light-on-rail': '#171614',
+        'light-surface': '#FCFBF8',
+        'light-on-surface': '#171614',
+        'light-surface-float': '#FFFFFF',
+        'light-code-well': '#F3F0EA',
+        'light-hairline': '#E3DFD6',
+        'light-ink-secondary': '#5A5750',
+        'light-ink-muted': '#8B877E',
+        'light-primary': '#2452C9',
+        'light-on-primary': '#FFFFFF',
+        'light-emerald': '#157A54',
+        'light-emerald-tint': '#ECF7F2',
+        'light-amber': '#B4690E',
+        'light-amber-tint': '#FAF2E4',
+        'light-rose': '#B83B44',
+        'light-rose-tint': '#FDF0F1',
+      },
+      borderRadius: {
+        'xs': '4px',
+        'sm': '6px',
+        'DEFAULT': '8px',
+        'md': '10px',
+        'lg': '12px',
+        'full': '9999px',
+      },
+      spacing: {
+        'xs': '4px',
+        'sm': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        '2xl': '32px',
+      },
+      fontFamily: {
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'title-md': ['15px', { lineHeight: '20px', letterSpacing: '-0.025em', fontWeight: '600' }],
+        'title-sm': ['13px', { lineHeight: '18px', letterSpacing: '-0.015em', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '-0.005em', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '19px', letterSpacing: '0em', fontWeight: '400' }],
+        'label-md': ['13px', { lineHeight: '18px', letterSpacing: '0em', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.01em', fontWeight: '500' }],
+        'label-xs': ['11px', { lineHeight: '14px', letterSpacing: '0.04em', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '18px', letterSpacing: '0em', fontWeight: '400' }],
+        'mono-xs': ['11px', { lineHeight: '16px', letterSpacing: '0em', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'spring': '240ms',
+        'theme-fade': '200ms',
+      },
+      transitionDelay: {
+        'spring': '0ms',
+        'theme-fade': '0ms',
+      },
+      transitionTimingFunction: {
+        'spring': 'cubic-bezier(0.22, 1, 0.36, 1)',
+        'theme-fade': 'ease-out',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    .obsidian-grain {
+      background-image:
+        radial-gradient(ellipse 65% 200px at 50% 0%, rgba(108, 155, 255, 0.045), transparent),
+        radial-gradient(ellipse 50% 140px at 50% 100%, rgba(108, 155, 255, 0.04), transparent),
+        repeating-radial-gradient(circle at 17% 32%, rgba(255, 255, 255, 0.014) 0px, transparent 1px, rgba(0, 0, 0, 0.015) 2px);
+    }
+    .milled-bevel {
+      border: 1px solid rgba(255, 255, 255, 0.04);
+      border-top-color: rgba(255, 255, 255, 0.09);
+    }
+    .dual-shadow {
+      box-shadow:
+        0 1px 2px rgba(0, 0, 0, 0.48),
+        0 16px 36px -10px rgba(0, 0, 0, 0.65);
+    }
+    @keyframes calmPulse {
+      0%, 100% { opacity: 0.45; }
+      50% { opacity: 1; }
+    }
+    .breathe-pulse {
+      animation: calmPulse 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+    }
+    /* Jewel-like Status Indicators with Diffused Halo */
+    .jewel-emerald {
+      box-shadow: 0 0 8px 1px rgba(74, 222, 154, 0.45);
+    }
+    .jewel-sapphire {
+      box-shadow: 0 0 8px 1px rgba(108, 155, 255, 0.50);
+    }
+    .jewel-amber {
+      box-shadow: 0 0 8px 1px rgba(232, 168, 76, 0.45);
+    }
+    /* Whisper-Soft Ambient Radial Glow Behind Streaming Turn & Composer */
+    .streaming-glow {
+      background: radial-gradient(ellipse 80% 70% at 15% 40%, rgba(108, 155, 255, 0.045), transparent 70%);
+    }
+    .composer-glow {
+      background: radial-gradient(ellipse 70% 100% at 50% 100%, rgba(108, 155, 255, 0.05), transparent 75%);
+    }
+    /* Spring-Eased Hover Lift on Interactive Rows */
+    .spring-row {
+      transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), background-color 240ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .spring-row:hover {
+      transform: translateY(-1px);
+    }
+  </style>
+</head>
+<body class="bg-canvas text-on-surface font-body antialiased selection:bg-surface-float selection:text-primary">
+
+  <div class="min-h-[1024px] w-full obsidian-grain grid grid-cols-[220px_1fr] bg-canvas" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- 1. LEFT NAVIGATION RAIL (220px, stone surface — shell parity) -->
+    <aside aria-label="Primary navigation" class="min-h-[1024px] bg-rail/80 backdrop-blur-xl border-r border-hairline flex flex-col justify-between select-none" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <div>
+        <!-- Brand & Presence Header -->
+        <div class="px-lg pt-lg pb-md flex items-start justify-between gap-sm">
+          <div class="flex flex-col gap-xs">
+            <div class="flex items-center gap-sm">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" class="shrink-0 text-on-rail">
+                <rect x="1.5" y="2.5" width="5.5" height="11" rx="1" stroke="#F2F1EC" stroke-width="1.35"></rect>
+                <rect x="9" y="2.5" width="5.5" height="11" rx="1" stroke="#F2F1EC" stroke-width="1.35"></rect>
+                <line x1="8" y1="1" x2="8" y2="15" stroke="#6C9BFF" stroke-width="1.2"></line>
+              </svg>
+              <span class="font-title text-title-md text-on-rail tracking-tight">Symmetry</span>
+            </div>
+            <div class="flex items-center gap-xs pl-xs">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+              <span class="font-label text-label-sm text-ink-secondary tabular-nums">Core Platform · 6 online</span>
+            </div>
+          </div>
+          <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Collapse navigation rail" class="inline-flex items-center justify-center w-6 h-6 rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors duration-state-change ease-state-change">
+            <span class="material-symbols-outlined text-[15px]" aria-hidden="true">dock_to_right</span>
+          </button>
+        </div>
+
+        <!-- Primary Navigation -->
+        <nav aria-label="Workspace sections" class="px-sm py-sm flex flex-col gap-xs">
+          <a href="#inbox" class="flex items-center justify-between px-sm py-xs rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">inbox</span>
+              <span class="font-label text-label-md">Inbox</span>
+            </span>
+            <span class="font-mono text-mono-xs text-ink-secondary tabular-nums">3</span>
+          </a>
+
+          <a href="#workrooms" class="flex items-center justify-between px-sm py-xs rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">terminal</span>
+              <span class="font-label text-label-md">Workrooms</span>
+            </span>
+          </a>
+
+          <a href="#projects" class="flex items-center justify-between px-sm py-xs rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">layers</span>
+              <span class="font-label text-label-md">Projects &amp; Tasks</span>
+            </span>
+          </a>
+
+          <a href="#sessions" class="flex items-center justify-between px-sm py-xs rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">history</span>
+              <span class="font-label text-label-md">Sessions &amp; Memory</span>
+            </span>
+          </a>
+
+          <a href="#instances" aria-current="page" class="flex items-center justify-between px-sm py-xs rounded-sm bg-surface-float text-on-rail transition-colors duration-state-change ease-state-change">
+            <span class="flex items-center gap-sm">
+              <span class="material-symbols-outlined text-[16px] text-primary" aria-hidden="true">dns</span>
+              <span class="font-label text-label-md font-semibold">Instances &amp; Harness</span>
+            </span>
+          </a>
+        </nav>
+
+        <!-- Active Workrooms Section -->
+        <div class="mt-lg px-sm">
+          <div class="px-sm pb-xs flex items-center justify-between">
+            <span class="font-label text-label-xs uppercase text-ink-secondary tracking-wider">Active Workrooms</span>
+          </div>
+          <div class="flex flex-col gap-xs">
+            <a href="#sym-142" class="flex items-center justify-between gap-xs px-sm py-xs rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float transition-colors duration-state-change ease-state-change">
+              <span class="flex items-center gap-sm min-w-0">
+                <span class="w-1.5 h-1.5 rounded-full bg-primary shrink-0" aria-hidden="true"></span>
+                <span class="font-label text-label-sm truncate">SYM-142 · Physical worktree lock</span>
+              </span>
+              <span class="font-mono text-mono-xs text-primary shrink-0 tabular-nums">CX</span>
+            </a>
+
+            <a href="#sym-138" class="flex items-center justify-between gap-xs px-sm py-xs rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float transition-colors duration-state-change ease-state-change">
+              <span class="flex items-center gap-sm min-w-0">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+                <span class="font-label text-label-sm truncate">SYM-138 · Entra PKCE login</span>
+              </span>
+              <span class="font-mono text-mono-xs text-ink-secondary shrink-0 tabular-nums">CC</span>
+            </a>
+
+            <a href="#sym-135" class="flex items-center justify-between gap-xs px-sm py-xs rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float transition-colors duration-state-change ease-state-change">
+              <span class="flex items-center gap-sm min-w-0">
+                <span class="w-1.5 h-1.5 rounded-full bg-amber jewel-amber shrink-0" aria-hidden="true"></span>
+                <span class="font-label text-label-sm truncate">SYM-135 · Solid 2 virtualizer</span>
+              </span>
+              <span class="font-mono text-mono-xs text-ink-secondary shrink-0 tabular-nums">OMP</span>
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Utility Footer -->
+      <footer class="px-md py-md border-t border-hairline flex items-center justify-between">
+        <div class="flex items-center gap-sm">
+          <div class="w-6 h-6 rounded-full bg-surface border border-hairline flex items-center justify-center font-label text-label-xs text-on-surface">H</div>
+          <span class="font-label text-label-sm text-on-rail">Han</span>
+        </div>
+        <div class="flex items-center gap-xs">
+          <kbd class="px-xs py-xs rounded-xs bg-surface border border-hairline font-mono text-mono-xs text-ink-secondary tabular-nums">⌘K</kbd>
+          <button type="button" aria-label="Toggle theme" class="inline-flex items-center justify-center w-6 h-6 rounded-sm text-ink-secondary hover:text-on-rail hover:bg-surface-float transition-colors duration-state-change ease-state-change">
+            <span class="material-symbols-outlined text-[15px]" aria-hidden="true">dark_mode</span>
+          </button>
+        </div>
+      </footer>
+    </aside>
+
+    <!-- 2. MAIN WORKSPACE: INSTANCES & HARNESS -->
+    <main class="min-h-[1024px] bg-canvas flex flex-col min-w-0" data-stitch-vh="min-h-[1024px]===min-h-screen">
+      <!-- Top Header (52px, 1px bottom hairline) -->
+      <header class="min-h-[52px] px-xl bg-surface/80 backdrop-blur-md border-b border-hairline flex items-center justify-between gap-lg">
+        <div class="flex items-center gap-sm">
+          <span class="font-mono text-mono-sm text-ink-secondary">symmetry</span>
+          <span class="text-hairline" aria-hidden="true">/</span>
+          <h1 class="font-title text-title-md text-on-surface">Instances &amp; Harness</h1>
+        </div>
+        <div class="flex items-center gap-md">
+          <span class="font-mono text-mono-xs text-ink-secondary tabular-nums">6 machines · bundle v24</span>
+          <button data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" class="inline-flex items-center justify-center gap-xs px-sm py-xs rounded-sm bg-surface-float text-on-surface milled-bevel hover:text-primary hover:border-hairline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors duration-state-change ease-state-change font-label text-label-sm">
+            <span data-design-text-token="label-sm">Sync All</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Two Clean Stacked Sections -->
+      <div class="px-xl py-xl max-w-[1000px] w-full mx-auto flex flex-col gap-2xl">
+
+        <!-- SECTION 1: CONNECTED TEAM INSTANCES -->
+        <section aria-labelledby="instances-heading" class="flex flex-col gap-md">
+          <div class="flex items-baseline justify-between gap-md">
+            <div>
+              <h2 id="instances-heading" class="font-title text-title-md text-on-surface">Connected Team Instances</h2>
+              <p class="font-body text-body-sm text-ink-secondary mt-xs">Active developer workstations running the Symmetry daemon and local agent harnesses.</p>
+            </div>
+            <span class="font-mono text-mono-xs text-ink-secondary tabular-nums">6 online · 0 offline</span>
+          </div>
+
+          <div class="bg-surface milled-bevel dual-shadow rounded overflow-hidden">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="border-b border-hairline bg-code-well font-label text-label-xs uppercase text-ink-secondary tracking-wider">
+                  <th class="py-sm px-lg font-medium">Member</th>
+                  <th class="py-sm px-lg font-medium">Machine</th>
+                  <th class="py-sm px-lg font-medium">OS</th>
+                  <th class="py-sm px-lg font-medium">Installed CLIs</th>
+                  <th class="py-sm px-lg font-medium text-right">Harness Sync</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-hairline font-body text-body-sm">
+                <tr class="spring-row hover:bg-code-well transition-colors duration-state-change ease-state-change">
+                  <td class="py-md px-lg">
+                    <div class="flex items-center gap-sm">
+                      <span class="w-1.5 h-1.5 rounded-full bg-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+                      <span class="font-medium text-on-surface">Alice</span>
+                    </div>
+                  </td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-on-surface">alice-win-workstation</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary">Windows 11</td>
+                  <td class="py-md px-lg">
+                    <div class="flex flex-wrap items-center gap-sm font-mono text-mono-xs text-ink-secondary">
+                      <span class="text-on-surface">Claude Code <span class="text-ink-secondary">(PTY)</span></span>
+                      <span class="text-hairline">·</span>
+                      <span class="text-on-surface">Codex <span class="text-primary">(Lock)</span></span>
+                      <span class="text-hairline">·</span>
+                      <span>DSH</span>
+                    </div>
+                  </td>
+                  <td class="py-md px-lg text-right font-mono text-mono-xs text-emerald tabular-nums">bundle v24 · synced</td>
+                </tr>
+
+                <tr class="spring-row hover:bg-code-well transition-colors duration-state-change ease-state-change">
+                  <td class="py-md px-lg">
+                    <div class="flex items-center gap-sm">
+                      <span class="w-1.5 h-1.5 rounded-full bg-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+                      <span class="font-medium text-on-surface">Bob</span>
+                    </div>
+                  </td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-on-surface">bob-mbp-m3</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary">macOS 15.2</td>
+                  <td class="py-md px-lg">
+                    <div class="flex flex-wrap items-center gap-sm font-mono text-mono-xs text-ink-secondary">
+                      <span class="text-on-surface">Codex <span class="text-ink-secondary">(RPC)</span></span>
+                      <span class="text-hairline">·</span>
+                      <span>Claude Code</span>
+                      <span class="text-hairline">·</span>
+                      <span>OMP</span>
+                    </div>
+                  </td>
+                  <td class="py-md px-lg text-right font-mono text-mono-xs text-emerald tabular-nums">bundle v24 · synced</td>
+                </tr>
+
+                <tr class="spring-row hover:bg-code-well transition-colors duration-state-change ease-state-change">
+                  <td class="py-md px-lg">
+                    <div class="flex items-center gap-sm">
+                      <span class="w-1.5 h-1.5 rounded-full bg-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+                      <span class="font-medium text-on-surface">Han</span>
+                    </div>
+                  </td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-on-surface">han-linux-dev01</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary">Ubuntu 24.04</td>
+                  <td class="py-md px-lg">
+                    <div class="flex flex-wrap items-center gap-sm font-mono text-mono-xs text-ink-secondary">
+                      <span class="text-on-surface">OMP <span class="text-ink-secondary">(Auto)</span></span>
+                      <span class="text-hairline">·</span>
+                      <span>Pi</span>
+                      <span class="text-hairline">·</span>
+                      <span>Claude Code</span>
+                      <span class="text-hairline">·</span>
+                      <span>DSH</span>
+                    </div>
+                  </td>
+                  <td class="py-md px-lg text-right font-mono text-mono-xs text-emerald tabular-nums">bundle v24 · synced</td>
+                </tr>
+
+                <tr class="spring-row hover:bg-code-well transition-colors duration-state-change ease-state-change">
+                  <td class="py-md px-lg">
+                    <div class="flex items-center gap-sm">
+                      <span class="w-1.5 h-1.5 rounded-full bg-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+                      <span class="font-medium text-on-surface">Maya</span>
+                    </div>
+                  </td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-on-surface">maya-arch-ws</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary">Arch Linux</td>
+                  <td class="py-md px-lg">
+                    <div class="flex flex-wrap items-center gap-sm font-mono text-mono-xs text-ink-secondary">
+                      <span>Claude Code</span>
+                      <span class="text-hairline">·</span>
+                      <span>Codex</span>
+                      <span class="text-hairline">·</span>
+                      <span>Pi</span>
+                    </div>
+                  </td>
+                  <td class="py-md px-lg text-right font-mono text-mono-xs text-on-surface tabular-nums">
+                    <span class="inline-flex items-center gap-xs">
+                      <span class="w-1.5 h-1.5 rounded-full bg-amber jewel-amber shrink-0" aria-hidden="true"></span>
+                      <span>bundle v23 · 1 drift</span>
+                    </span>
+                  </td>
+                </tr>
+
+                <tr class="spring-row hover:bg-code-well transition-colors duration-state-change ease-state-change">
+                  <td class="py-md px-lg">
+                    <div class="flex items-center gap-sm">
+                      <span class="w-1.5 h-1.5 rounded-full bg-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+                      <span class="font-medium text-on-surface">Devon</span>
+                    </div>
+                  </td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-on-surface">devon-studio-m2</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary">macOS 15.1</td>
+                  <td class="py-md px-lg">
+                    <div class="flex flex-wrap items-center gap-sm font-mono text-mono-xs text-ink-secondary">
+                      <span>Codex</span>
+                      <span class="text-hairline">·</span>
+                      <span>DSH</span>
+                    </div>
+                  </td>
+                  <td class="py-md px-lg text-right font-mono text-mono-xs text-emerald tabular-nums">bundle v24 · synced</td>
+                </tr>
+
+                <tr class="spring-row hover:bg-code-well transition-colors duration-state-change ease-state-change">
+                  <td class="py-md px-lg">
+                    <div class="flex items-center gap-sm">
+                      <span class="w-1.5 h-1.5 rounded-full bg-emerald breathe-pulse jewel-emerald shrink-0" aria-hidden="true"></span>
+                      <span class="font-medium text-on-surface">Priya</span>
+                    </div>
+                  </td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-on-surface">priya-wsl-rig</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary">WSL2 Ubuntu</td>
+                  <td class="py-md px-lg">
+                    <div class="flex flex-wrap items-center gap-sm font-mono text-mono-xs text-ink-secondary">
+                      <span>Claude Code</span>
+                      <span class="text-hairline">·</span>
+                      <span>OMP</span>
+                    </div>
+                  </td>
+                  <td class="py-md px-lg text-right font-mono text-mono-xs text-emerald tabular-nums">bundle v24 · synced</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- SECTION 2: TEAM HARNESS BUNDLE (SKILLS, RULES & MCP) -->
+        <section aria-labelledby="bundle-heading" class="flex flex-col gap-md">
+          <div class="flex items-center justify-between gap-md">
+            <div>
+              <h2 id="bundle-heading" class="font-title text-title-md text-on-surface">Team Harness Bundle (Skills, Rules &amp; MCP)</h2>
+              <p class="font-body text-body-sm text-ink-secondary mt-xs">Shared team capabilities and MCP servers synchronized across connected workstations.</p>
+            </div>
+            <div class="flex items-center gap-md shrink-0">
+              <span class="font-mono text-mono-xs text-ink-secondary tabular-nums">v24 · SHA 9c4e12</span>
+              <button data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" class="inline-flex items-center justify-center gap-xs px-sm py-xs rounded-sm bg-surface-float text-on-surface milled-bevel hover:text-primary hover:border-hairline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors duration-state-change ease-state-change font-label text-label-sm">
+                <span data-design-text-token="label-sm">Propose Skill</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Subtle Pending Approval Row -->
+          <div class="bg-amber-tint milled-bevel rounded px-lg py-md flex items-center justify-between gap-lg">
+            <div class="flex items-center gap-sm min-w-0">
+              <span class="w-1.5 h-1.5 rounded-full bg-amber jewel-amber shrink-0" aria-hidden="true"></span>
+              <span class="font-body text-body-sm text-on-surface">
+                Pending confirmation: <code class="font-mono text-mono-xs bg-surface px-xs rounded-xs border border-hairline">worktree-gc-prune</code> (executable script · proposed by Bob)
+              </span>
+            </div>
+            <div class="flex items-center gap-sm shrink-0">
+              <button type="button" class="px-sm py-xs rounded-sm bg-surface border border-hairline font-label text-label-sm text-ink-secondary hover:text-on-surface transition-colors duration-state-change ease-state-change">Inspect</button>
+              <button type="button" class="px-sm py-xs rounded-sm bg-surface border border-hairline font-label text-label-sm text-on-surface hover:border-hairline transition-colors duration-state-change ease-state-change">Confirm &amp; Sync</button>
+            </div>
+          </div>
+
+          <!-- Hairline Bundle Table -->
+          <div class="bg-surface milled-bevel dual-shadow rounded overflow-hidden">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="border-b border-hairline bg-code-well font-label text-label-xs uppercase text-ink-secondary tracking-wider">
+                  <th class="py-sm px-lg font-medium">Artifact</th>
+                  <th class="py-sm px-lg font-medium">Kind</th>
+                  <th class="py-sm px-lg font-medium">Scope</th>
+                  <th class="py-sm px-lg font-medium">Version</th>
+                  <th class="py-sm px-lg font-medium text-right">Sync State</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-hairline font-body text-body-sm">
+                <tr class="spring-row hover:bg-code-well transition-colors duration-state-change ease-state-change">
+                  <td class="py-md px-lg font-mono text-mono-xs text-on-surface font-medium">symmetry-worktree-lock</td>
+                  <td class="py-md px-lg font-label text-label-sm text-ink-secondary">Rule</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary">All harnesses</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary tabular-nums">v24</td>
+                  <td class="py-md px-lg text-right font-mono text-mono-xs text-emerald tabular-nums">6/6 synced</td>
+                </tr>
+
+                <tr class="spring-row hover:bg-code-well transition-colors duration-state-change ease-state-change">
+                  <td class="py-md px-lg font-mono text-mono-xs text-on-surface font-medium">relay-context-compact</td>
+                  <td class="py-md px-lg font-label text-label-sm text-ink-secondary">Skill</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary">Claude Code, Codex</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary tabular-nums">v24</td>
+                  <td class="py-md px-lg text-right font-mono text-mono-xs text-emerald tabular-nums">6/6 synced</td>
+                </tr>
+
+                <tr class="spring-row hover:bg-code-well transition-colors duration-state-change ease-state-change">
+                  <td class="py-md px-lg font-mono text-mono-xs text-on-surface font-medium">git-oid-verifier</td>
+                  <td class="py-md px-lg font-label text-label-sm text-ink-secondary">MCP Server</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary">stdio · local</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary tabular-nums">v24</td>
+                  <td class="py-md px-lg text-right font-mono text-mono-xs text-emerald tabular-nums">6/6 synced</td>
+                </tr>
+
+                <tr class="spring-row hover:bg-code-well transition-colors duration-state-change ease-state-change">
+                  <td class="py-md px-lg font-mono text-mono-xs text-on-surface font-medium">postgres-readonly-ro</td>
+                  <td class="py-md px-lg font-label text-label-sm text-ink-secondary">MCP Server</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary">stdio · staging</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary tabular-nums">v23</td>
+                  <td class="py-md px-lg text-right font-mono text-mono-xs text-on-surface tabular-nums">
+                    <span class="inline-flex items-center gap-xs">
+                      <span class="w-1.5 h-1.5 rounded-full bg-amber jewel-amber shrink-0" aria-hidden="true"></span>
+                      <span>5/6 · 1 drift</span>
+                    </span>
+                  </td>
+                </tr>
+
+                <tr class="spring-row hover:bg-code-well transition-colors duration-state-change ease-state-change">
+                  <td class="py-md px-lg font-mono text-mono-xs text-on-surface font-medium">go-race-test-runner</td>
+                  <td class="py-md px-lg font-label text-label-sm text-ink-secondary">Skill</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary">Codex, OMP, DSH</td>
+                  <td class="py-md px-lg font-mono text-mono-xs text-ink-secondary tabular-nums">v24</td>
+                  <td class="py-md px-lg text-right font-mono text-mono-xs text-emerald tabular-nums">6/6 synced</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+      </div>
+    </main>
+
+  </div>
+
+
+
+</body></html>
