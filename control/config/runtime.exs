@@ -76,6 +76,8 @@ effective_jwks_url =
     jwks_url_env || expected_jwks_url
   end
 
+config :symmetry_control, :allow_loopback_jwks, config_env() != :prod
+
 config :symmetry_control, :entra,
   tenant_id: tenant_id,
   allowed_tenant_ids: allowed_tenant_ids,

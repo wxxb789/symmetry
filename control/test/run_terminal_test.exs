@@ -304,6 +304,149 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert json_body(omitted_terminal)["error"] == "ownership_lost"
   end
 
+  test "stop-proof and external-effect receipt endpoints are idempotent and contract-validated", %{conn: conn} do
+    {instance_record, instance_token} = instance(user())
+    live_run = run(instance_record)
+
+    # Seed a worktree, task, handoff, and gdd_stage_intent for the instance's project/run.
+    %{project_id: project_id} =
+      Repo.one!(
+        from(r in "runs",
+          join: e in "execution_requests",
+          on: e.id == r.execution_request_id,
+          join: w in "workrooms",
+          on: w.id == e.workroom_id,
+          where: r.id == type(^live_run.run_id, :binary_id),
+          select: %{project_id: w.project_id}
+        )
+      )
+
+    repo_id =
+      "repositories"
+      |> Repo.insert_all(
+        [%{project_id: project_id, provider: "github", full_name: "acme/repo", default_branch: "main"}],
+        returning: [:id]
+      )
+      |> elem(1)
+      |> hd()
+      |> Map.fetch!(:id)
+
+    worktree_id =
+      "worktrees"
+      |> Repo.insert_all(
+        [
+          %{
+            instance_id: Ecto.UUID.dump!(instance_record.id),
+            repository_id: repo_id,
+            git_dir_fs_id: "git-#{System.unique_integer([:positive])}",
+            toplevel_fs_id: "top-#{System.unique_integer([:positive])}",
+            git_common_dir_fs_id: "common-#{System.unique_integer([:positive])}"
+          }
+        ],
+        returning: [:id]
+      )
+      |> elem(1)
+      |> hd()
+      |> Map.fetch!(:id)
+
+    task_id =
+      "tasks"
+      |> Repo.insert_all(
+        [%{project_id: project_id, number: System.unique_integer([:positive]), title: "Task", execution_mode: "gdd"}],
+        returning: [:id]
+      )
+      |> elem(1)
+      |> hd()
+      |> Map.fetch!(:id)
+
+    switch_id = Ecto.UUID.generate()
+
+    Repo.insert_all("agent_switch_handoffs", [
+      %{
+        task_id: task_id,
+        worktree_id: worktree_id,
+        switch_id: Ecto.UUID.dump!(switch_id),
+        from_run_id: Ecto.UUID.dump!(live_run.run_id),
+        state: "pending"
+      }
+    ])
+
+    stop_body = %{
+      "schema_version" => "symmetry.v2.switch_receipt",
+      "switch_id" => switch_id,
+      "worktree_id" => Ecto.UUID.load!(worktree_id),
+      "from_run_id" => live_run.run_id,
+      "stop_proof" => %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"},
+      "fidelity" => %{"converted" => true, "installed" => true, "loaded" => true, "losses" => []}
+    }
+
+    first_stop = conn |> send_bearer(instance_token) |> json_put("/api/v2/receipts/stop-proof/#{switch_id}", stop_body)
+    assert first_stop.status == 200
+
+    assert json_body(first_stop) == %{
+             "kind" => "stop_proof",
+             "id" => switch_id,
+             "replayed" => false,
+             "outcome" => "accepted"
+           }
+
+    replay_stop = conn |> send_bearer(instance_token) |> json_put("/api/v2/receipts/stop-proof/#{switch_id}", stop_body)
+    assert replay_stop.status == 200
+
+    assert json_body(replay_stop) == %{
+             "kind" => "stop_proof",
+             "id" => switch_id,
+             "replayed" => true,
+             "outcome" => "replayed"
+           }
+
+    action_key = "gdd:stage:publish:#{System.unique_integer([:positive])}"
+    commit_oid = String.duplicate("a", 40)
+
+    Repo.insert_all("gdd_stage_intents", [
+      %{
+        task_id: task_id,
+        mode_generation: 1,
+        stage: "publish",
+        subject_commit_oid: commit_oid,
+        contract_rev: 1,
+        check_policy_sha256: :crypto.strong_rand_bytes(32),
+        action_key: action_key,
+        state: "pending"
+      }
+    ])
+
+    effect_body = %{
+      "schema_version" => "symmetry.v2.gdd_stage_receipt",
+      "task_id" => Ecto.UUID.load!(task_id),
+      "stage" => "publish",
+      "subject_commit_oid" => commit_oid,
+      "state" => "succeeded",
+      "action_key" => action_key,
+      "remote_receipt" => %{"pr" => 42}
+    }
+
+    first_effect = conn |> send_bearer(instance_token) |> json_put("/api/v2/receipts/effects/#{action_key}", effect_body)
+    assert first_effect.status == 200
+
+    assert json_body(first_effect) == %{
+             "kind" => "external_effect",
+             "id" => action_key,
+             "replayed" => false,
+             "outcome" => "accepted"
+           }
+
+    replay_effect = conn |> send_bearer(instance_token) |> json_put("/api/v2/receipts/effects/#{action_key}", effect_body)
+    assert replay_effect.status == 200
+
+    assert json_body(replay_effect) == %{
+             "kind" => "external_effect",
+             "id" => action_key,
+             "replayed" => true,
+             "outcome" => "replayed"
+           }
+  end
+
   defp request_id(run) do
     Repo.one!(
       from(r in "runs",

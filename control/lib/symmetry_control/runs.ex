@@ -196,6 +196,13 @@ defmodule SymmetryControl.Runs do
     end
   end
 
+  defp expected_runtime_epoch(%{"runtime_epoch" => epoch}, _credential) when is_integer(epoch), do: epoch
+
+  defp expected_runtime_epoch(_body, %Credential{kind: :run_token, record: %{lease: %{runtime_epoch: epoch}}})
+       when is_integer(epoch), do: epoch
+
+  defp expected_runtime_epoch(_body, _credential), do: :required
+
   defp authorize_grace!(lease) do
     if DateTime.after?(now(), DateTime.shift(lease.expires_at, second: @terminal_grace_seconds)) do
       Repo.rollback(:terminal_grace_expired)
@@ -317,6 +324,131 @@ defmodule SymmetryControl.Runs do
       0 -> Repo.rollback(:terminal_already_settled)
     end
   end
+
+  @doc """
+  Records an idempotent switch/stop-proof receipt for an instance's owned run/handoff.
+  """
+  @spec record_stop_proof(String.t(), map(), Credential.t()) ::
+          {:ok, {:accepted | :replayed, map()}} | {:error, receipt_error()}
+  def record_stop_proof(switch_id, body, %Credential{kind: :instance_token, instance_id: instance_id}) do
+    with {:ok, switch_uuid} <- Ecto.UUID.cast(switch_id),
+         {:ok, from_run_uuid} <- Ecto.UUID.cast(body["from_run_id"] || ""),
+         {:ok, worktree_uuid} <- Ecto.UUID.cast(body["worktree_id"] || ""),
+         true <- body["switch_id"] == switch_id do
+      Repo.transaction(fn ->
+        handoff =
+          Repo.one(
+            from(h in "agent_switch_handoffs",
+              join: r in "runs",
+              on: r.id == h.from_run_id,
+              where: h.switch_id == type(^switch_uuid, :binary_id),
+              select: %{
+                id: h.id,
+                switch_id: h.switch_id,
+                worktree_id: h.worktree_id,
+                from_run_id: h.from_run_id,
+                instance_id: r.instance_id,
+                state: h.state,
+                stop_proof: h.stop_proof,
+                fidelity: h.fidelity
+              },
+              lock: "FOR UPDATE"
+            )
+          )
+
+        cond do
+          is_nil(handoff) ->
+            Repo.rollback(:receipt_not_found)
+
+          uuid_string(handoff.instance_id) != instance_id ->
+            Repo.rollback(:unauthorized)
+
+          handoff.from_run_id != Ecto.UUID.dump!(from_run_uuid) or
+              handoff.worktree_id != Ecto.UUID.dump!(worktree_uuid) ->
+            Repo.rollback(:idempotency_conflict)
+
+          handoff.state == "completed" and not is_nil(handoff.stop_proof) ->
+            if CanonicalJson.sha256(handoff.stop_proof) == CanonicalJson.sha256(body["stop_proof"]) and
+                 CanonicalJson.sha256(handoff.fidelity) == CanonicalJson.sha256(body["fidelity"]) do
+              {:replayed, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => true, "outcome" => "replayed"}}
+            else
+              Repo.rollback(:idempotency_conflict)
+            end
+
+          true ->
+            Repo.update_all(
+              from(h in "agent_switch_handoffs", where: h.id == ^handoff.id),
+              set: [state: "completed", stop_proof: body["stop_proof"], fidelity: body["fidelity"], updated_at: now()]
+            )
+
+            {:accepted, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => false, "outcome" => "accepted"}}
+        end
+      end)
+    else
+      _other -> {:error, :invalid_receipt}
+    end
+  end
+
+  def record_stop_proof(_switch_id, _body, _credential), do: {:error, :unauthorized}
+
+  @doc """
+  Records an idempotent GDD stage / external-effect receipt keyed by `action_key`.
+  """
+  @spec record_effect_receipt(String.t(), map(), Credential.t()) ::
+          {:ok, {:accepted | :replayed, map()}} | {:error, receipt_error()}
+  def record_effect_receipt(action_key, body, %Credential{kind: :instance_token}) do
+    with true <- is_binary(action_key) and body["action_key"] == action_key,
+         {:ok, task_uuid} <- Ecto.UUID.cast(body["task_id"] || "") do
+      Repo.transaction(fn ->
+        intent =
+          Repo.one(
+            from(g in "gdd_stage_intents",
+              where: g.action_key == ^action_key,
+              select: %{
+                id: g.id,
+                task_id: g.task_id,
+                stage: g.stage,
+                subject_commit_oid: g.subject_commit_oid,
+                state: g.state,
+                remote_receipt: g.remote_receipt
+              },
+              lock: "FOR UPDATE"
+            )
+          )
+
+        cond do
+          is_nil(intent) ->
+            Repo.rollback(:receipt_not_found)
+
+          intent.task_id != Ecto.UUID.dump!(task_uuid) or
+            intent.stage != body["stage"] or
+              intent.subject_commit_oid != body["subject_commit_oid"] ->
+            Repo.rollback(:idempotency_conflict)
+
+          intent.state != "pending" ->
+            if intent.state == body["state"] and
+                 CanonicalJson.sha256(intent.remote_receipt || %{}) ==
+                   CanonicalJson.sha256(body["remote_receipt"] || %{}) do
+              {:replayed, %{"kind" => "external_effect", "id" => action_key, "replayed" => true, "outcome" => "replayed"}}
+            else
+              Repo.rollback(:idempotency_conflict)
+            end
+
+          true ->
+            Repo.update_all(
+              from(g in "gdd_stage_intents", where: g.id == ^intent.id),
+              set: [state: body["state"], remote_receipt: body["remote_receipt"], updated_at: now()]
+            )
+
+            {:accepted, %{"kind" => "external_effect", "id" => action_key, "replayed" => false, "outcome" => "accepted"}}
+        end
+      end)
+    else
+      _other -> {:error, :invalid_receipt}
+    end
+  end
+
+  def record_effect_receipt(_action_key, _body, _credential), do: {:error, :unauthorized}
 
   defp normalize_run(run) do
     run

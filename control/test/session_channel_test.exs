@@ -4,6 +4,7 @@ defmodule SymmetryControlWeb.SessionChannelTest do
   import Phoenix.ChannelTest, except: [connect: 3]
 
   alias Phoenix.Socket.Broadcast
+  alias Phoenix.Socket.V2.JSONSerializer
   alias SymmetryControl.Accounts
   alias SymmetryControl.Accounts.User
   alias SymmetryControl.Settings
@@ -212,5 +213,78 @@ defmodule SymmetryControlWeb.SessionChannelTest do
 
   test "the settings helper exposes the WS grant lifetime" do
     assert Settings.ws_grant_seconds() == 300
+  end
+
+  test "transport-level heartbeat and timer terminate an unjoined socket on lease expiry and user disable" do
+    previous_interval = Application.get_env(:symmetry_control, :ws_revalidate_interval_ms)
+    Application.put_env(:symmetry_control, :ws_revalidate_interval_ms, 50)
+    on_exit(fn -> Application.put_env(:symmetry_control, :ws_revalidate_interval_ms, previous_interval) end)
+
+    user = user()
+    {instance_record, _raw_instance} = instance(user)
+    live_run = run(instance_record)
+
+    connect_map = %{
+      endpoint: SymmetryControlWeb.Endpoint,
+      transport: :websocket,
+      options: [serializer: [{JSONSerializer, "~> 2.0.0"}]],
+      params: %{"vsn" => "2.0.0", "run_id" => live_run.run_id},
+      connect_info: %{auth_token: live_run.run_token}
+    }
+
+    {:ok, state_socket} = SymmetryControlWeb.UserSocketTransport.connect(connect_map)
+    {:ok, state_socket} = SymmetryControlWeb.UserSocketTransport.init(state_socket)
+
+    # Heartbeat succeeds while lease is live (without joining any channel).
+    heartbeat_frame = Jason.encode!([nil, "1", "phoenix", "heartbeat", %{}])
+
+    assert {:reply, :ok, {:text, _reply}, state_socket} =
+             SymmetryControlWeb.UserSocketTransport.handle_in({heartbeat_frame, opcode: :text}, state_socket)
+
+    # Expire the run lease in PostgreSQL; the very next transport heartbeat MUST stop the socket.
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^live_run.run_id, :binary_id)),
+      set: [expires_at: DateTime.shift(DateTime.utc_now(), minute: -1)]
+    )
+
+    assert {:stop, {:shutdown, :credential_expired}, _state} =
+             SymmetryControlWeb.UserSocketTransport.handle_in({heartbeat_frame, opcode: :text}, state_socket)
+
+    # Also verify the transport timer closes an idle unjoined socket when the owning user is disabled.
+    {instance2, raw_instance2} = instance(user)
+
+    inst_connect = %{
+      endpoint: SymmetryControlWeb.Endpoint,
+      transport: :websocket,
+      options: [serializer: [{JSONSerializer, "~> 2.0.0"}]],
+      params: %{"vsn" => "2.0.0"},
+      connect_info: %{auth_token: raw_instance2}
+    }
+
+    {:ok, inst_state} = SymmetryControlWeb.UserSocketTransport.connect(inst_connect)
+    {:ok, inst_state} = SymmetryControlWeb.UserSocketTransport.init(inst_state)
+
+    # First timer tick while active stays open.
+    assert {:ok, inst_state} =
+             SymmetryControlWeb.UserSocketTransport.handle_info(:symmetry_transport_revalidate, inst_state)
+
+    assert :ok = Accounts.revoke_instance(instance2.id, user.id)
+
+    # Next timer tick terminates the idle transport.
+    assert {:stop, {:shutdown, :credential_expired}, _state} =
+             SymmetryControlWeb.UserSocketTransport.handle_info(:symmetry_transport_revalidate, inst_state)
+
+    # Revocation broadcast also stops an open transport immediately.
+    {_instance3, raw_instance3} = instance(user)
+
+    {:ok, inst3_state} =
+      SymmetryControlWeb.UserSocketTransport.connect(%{inst_connect | connect_info: %{auth_token: raw_instance3}})
+
+    {:ok, inst3_state} = SymmetryControlWeb.UserSocketTransport.init(inst3_state)
+    assert :ok = Accounts.disable_user(user.id)
+    assert_receive %Broadcast{event: "disconnect"} = disconnect_msg, 1_000
+
+    assert {:stop, {:shutdown, :disconnected}, _state} =
+             SymmetryControlWeb.UserSocketTransport.handle_info(disconnect_msg, inst3_state)
   end
 end

@@ -8,15 +8,20 @@ defmodule SymmetryControlWeb.AuthConfigController do
     client_id = Settings.client_id()
 
     if is_binary(tenant_id) and is_binary(client_id) do
-      json(conn, %{
-        "schema_version" => "symmetry.v2.auth_config",
-        "authority_url" => Settings.issuer_for_tid(tenant_id),
-        "client_id" => client_id,
-        "tenant_id" => tenant_id,
-        "browser_scopes" => ["openid", "profile", "email"],
-        "enroll_scope" => "api://#{client_id}/Instance.Enroll",
-        "jwks_url" => Settings.jwks_url()
-      })
+      payload =
+        maybe_put_jwks_url(
+          %{
+            "schema_version" => "symmetry.v2.auth_config",
+            "authority_url" => Settings.issuer_for_tid(tenant_id),
+            "client_id" => client_id,
+            "tenant_id" => tenant_id,
+            "browser_scopes" => ["openid", "profile", "email"],
+            "enroll_scope" => "api://#{client_id}/Instance.Enroll"
+          },
+          Settings.jwks_url()
+        )
+
+      json(conn, payload)
     else
       conn
       |> put_status(:service_unavailable)

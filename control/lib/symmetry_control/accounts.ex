@@ -263,6 +263,7 @@ defmodule SymmetryControl.Accounts do
         if System.system_time(:second) >= claims["exp"] + Settings.clock_skew_seconds() do
           Repo.rollback({:entra, :token_expired})
         end
+
         Repo.delete_all(from r in EnrollmentReceipt, where: r.proof_expires_at < ^now())
         enforce_enrollment_rate_limit!(user)
         {instance, raw_token} = upsert_instance!(user, attrs, re_enroll_instance_id)

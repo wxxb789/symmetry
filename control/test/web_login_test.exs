@@ -293,6 +293,43 @@ defmodule SymmetryControlWeb.WebLoginTest do
     # Live stalled/failing JWKS endpoint returns :jwks_stale cleanly (no GenServer.call exit)
     # and recovers without restarting the strategy once the endpoint responds again.
     stop_supervised!(EntraJwks)
+    mode = :atomics.new(1, [])
+    :atomics.put(mode, 1, 1)
+    jwk = SymmetryControl.AuthCase.key().jwk
+
+    flaky_plug = fn plug_conn, _opts ->
+      case :atomics.get(mode, 1) do
+        1 ->
+          Process.sleep(600)
+          Plug.Conn.send_resp(plug_conn, 503, "stalled")
+
+        _healthy ->
+          plug_conn
+          |> Plug.Conn.put_resp_content_type("application/json")
+          |> Plug.Conn.send_resp(200, Jason.encode!(%{"keys" => [jwk]}))
+      end
+    end
+
+    flaky_server = start_supervised!({Bandit, plug: flaky_plug, port: 0, ip: {127, 0, 0, 1}})
+    {:ok, {_addr, flaky_port}} = ThousandIsland.listener_info(flaky_server)
+    previous_entra = Application.get_env(:symmetry_control, :entra)
+
+    on_exit(fn ->
+      Application.put_env(:symmetry_control, :entra, previous_entra)
+    end)
+
+    Application.put_env(
+      :symmetry_control,
+      :entra,
+      previous_entra
+      |> Keyword.put(:jwks_url, "http://127.0.0.1:#{flaky_port}/jwks")
+      |> Keyword.put(:jwks_refresh_timeout_ms, 150)
+    )
+
+    start_supervised!(
+      {EntraJwks, first_fetch_sync: false, time_interval: 60_000, http_max_retries_per_fetch: 0, http_delay_per_retry: 10}
+    )
+
     EntraJwks.reset_fetch_age()
     {login2, nonce2} = start_login(conn)
 
@@ -307,6 +344,12 @@ defmodule SymmetryControlWeb.WebLoginTest do
     # Switch endpoint to healthy and let the in-flight stalled fetch drain, then verify recovery without restart.
     :atomics.put(mode, 1, 0)
     Process.sleep(700)
+
+    Application.put_env(
+      :symmetry_control,
+      :entra,
+      Keyword.put(Application.get_env(:symmetry_control, :entra), :jwks_refresh_timeout_ms, 5_000)
+    )
 
     {login3, nonce3} = start_login(conn)
 
