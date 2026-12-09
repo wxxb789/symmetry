@@ -1,7 +1,3 @@
-// Every @ui-sdk/solid import in the app goes through src/primitives/ (frontend-solid2-ui-dx.md §1).
-// Parts render in the browser top layer, so they inherit `<html data-theme>` tokens like
-// any other descendant of the document; focus trapping, Escape, outside presses and
-// focus return come from @ui-sdk/core.
 import type { JSX } from "@solidjs/web";
 import {
   Dialog,

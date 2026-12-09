@@ -1,6 +1,3 @@
-// A WorkroomSource backed by the deterministic fixture instead of Phoenix: the same
-// reducer, projection and page code, with joins, history pages and command receipts
-// answered locally. Used by the perf harness, stories and browser tests.
 import { createSignal } from "solid-js";
 import { WorkroomChannel, type ChannelHost } from "../lib/workroom-channel.ts";
 import { createWorkroomView } from "../lib/workroom-store.ts";
@@ -18,7 +15,6 @@ export interface FixtureSourceOptions {
 
 export function createFixtureSource(options: FixtureSourceOptions): WorkroomSource {
   const [state, setState] = createSignal<"connecting" | "live" | "offline">("connecting");
-  // Frames delivered live (advanceFixtureCut) extend the room beyond the initial cut.
   const cut = (): number => Math.max(options.cutSeq, channel.contiguousSeq);
   const host: ChannelHost = {
     join: () => {

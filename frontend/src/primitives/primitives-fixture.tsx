@@ -1,7 +1,3 @@
-// Step 1A fixture (frontend-solid2-ui-dx.md §2): one focus-trapped Dialog and one
-// dismissible Popover with <Show>/<For> state, rendered identically by the Vite app's
-// browser tests and by Storybook. The theme toggle writes `<html data-theme>`, which
-// open top-layer content must follow without a remount.
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 import { Dialog, DialogClose, DialogSurface, DialogTrigger } from "./dialog.tsx";

@@ -1,4 +1,3 @@
-// Hostile untrusted-content fixture shared by the Gate 5 browser test and story.
 import type { RoomEvent } from "./wire-schemas.ts";
 
 export const HOSTILE_MARKDOWN = [

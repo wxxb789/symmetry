@@ -1,7 +1,3 @@
-// Phoenix transport for one `workroom:<id>` channel. It is the reducer's ChannelHost:
-// it joins with `{ after_seq, redaction_version }`, owns the 250 ms gap timer and the
-// HTTP catch-up, and decodes every frame through the raw wire guard + valibot before
-// the reducer sees it.
 import { Socket, type Channel } from "phoenix";
 import * as v from "valibot";
 import { requestJson } from "./api.ts";
@@ -27,7 +23,6 @@ let socket: Socket | null = null;
 function sharedSocket(): Socket {
   if (socket !== null) return socket;
   socket = new Socket("/portal/socket", {
-    // Phoenix would JSON.parse frames itself; route them through the wire guard instead.
     decode: (raw: string, callback: (message: unknown) => void) => {
       const scanned = scanWireJson(raw);
       const decoded = scanned.ok ? decodeWireValue(PhoenixMessage, scanned.data) : null;

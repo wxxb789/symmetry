@@ -1,15 +1,3 @@
-// Solid projection of a WorkroomChannel (frontend-solid2-ui-dx.md §4).
-//
-// The reducer stays plain TypeScript; this module pulls its state into
-// property-level Solid stores so each mounted row depends only on its own key:
-// `rows[key]` changes when that row's model changes (redaction, reconciliation),
-// `streamText[key]` changes once per animation frame for a streaming turn. Appends,
-// window slides and streaming growth never notify an unrelated row (Gate 3).
-//
-// Stream text flushes on requestAnimationFrame. While the tab is hidden the
-// reducer coalesces deltas instead (rAF is paused) and the store flushes once when
-// the tab becomes visible.
-
 import { createSignal, createStore, onSettled, type Accessor, type Signal } from "solid-js";
 import type { CommandEntry, TimelineEntry, TurnKey, WorkroomChannel } from "./workroom-channel.ts";
 import type { DriverState, RoomEvent } from "./wire-schemas.ts";
@@ -33,8 +21,6 @@ export interface WorkroomView {
   readonly plan: Accessor<unknown>;
   readonly worktreeClaim: Accessor<unknown>;
   readonly commands: Accessor<readonly CommandEntry[]>;
-  readonly hasNewer: Accessor<boolean>;
-  readonly windowStartSeq: Accessor<number>;
   /** Pulls reducer changes into the stores (call after every reducer input). */
   readonly sync: () => void;
   /** Applies dirty stream text now (the rAF callback; tests call it directly). */
@@ -50,10 +36,8 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
   const [plan, setPlan] = createSignal<unknown>(null);
   const [worktreeClaim, setWorktreeClaim] = createSignal<unknown>(null);
   const [commands, setCommands] = createSignal<readonly CommandEntry[]>([]);
-  const [hasNewer, setHasNewer] = createSignal(false);
   const [entries, setEntries] = createSignal<readonly TimelineEntry[]>([]);
   let current = new Map<string, RowModel>();
-  const [windowStartSeq, setWindowStartSeq] = createSignal(0);
 
   const entryModels = new WeakMap<TimelineEntry, RowModel>();
   const streamModels = new Map<TurnKey, RowModel>();
@@ -102,6 +86,10 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
       }
     }
     for (const turnKey of streamModels.keys()) if (!channel.streamingBuffers.has(turnKey)) streamModels.delete(turnKey);
+    for (const id of pendingModels.keys()) {
+      const command = channel.commands.get(id);
+      if (command === undefined || command.status === "synced") pendingModels.delete(id);
+    }
     for (const [key, signal] of rowSignals) {
       if (!nextModels.has(key)) {
         signal[1](undefined);
@@ -116,7 +104,6 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
     current = nextModels;
     setStreamText((draft) => {
       for (const key of Object.keys(draft)) {
-        // Store records drop a key by deleting it; the key set is the reducer's turn keys.
         // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
         if (!channel.streamingBuffers.has(key)) delete draft[key];
       }
@@ -127,8 +114,6 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
     setPlan(() => channel.plan);
     setWorktreeClaim(() => channel.worktreeClaim);
     setCommands([...channel.commands.values()]);
-    setHasNewer(channel.hasNewer);
-    setWindowStartSeq(channel.entries[0]?.seq ?? 0);
   }
 
   function flushStreams(): void {
@@ -154,8 +139,6 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
     }
   }
 
-  // Hidden tabs pause rAF: the reducer coalesces deltas meanwhile, and the switch
-  // back to visible flushes them (or resnapshots after an overflow) in one frame.
   onSettled(() => {
     const onVisibility = (): void => {
       channel.setHidden(document.visibilityState === "hidden");
@@ -179,8 +162,6 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
     plan,
     worktreeClaim,
     commands,
-    hasNewer,
-    windowStartSeq,
     sync,
     flushStreams,
   };

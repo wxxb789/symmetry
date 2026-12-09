@@ -1,12 +1,9 @@
-// Task Workroom (visual-system-stitch.md §5.1): 56 px frosted header, amber relay /
-// writer-lock ribbon, virtualized editorial stream, docked composer, splitter and
-// the resizable context inspector.
 import type { JSX } from "@solidjs/web";
 import { useSearchParams } from "@solidjs/router";
-import { createMemo, createSignal, Show, untrack, useContext } from "solid-js";
+import { createMemo, createSignal, onSettled, Show, untrack, useContext } from "solid-js";
 import { Segmented } from "../primitives/tabs.tsx";
-import { INSPECTOR_DEFAULT, InspectorSplitter, SPRING_RESET_MS } from "../shell/splitter.tsx";
-import { ShellContext } from "../shell/shell-state.ts";
+import { InspectorSplitter, SPRING_RESET_MS } from "../shell/splitter.tsx";
+import { INSPECTOR_DEFAULT, ShellContext } from "../shell/shell-state.ts";
 import { Composer } from "./composer.tsx";
 import { Inspector, commandNotice } from "./inspector.tsx";
 import { profileLabel } from "./rows.tsx";
@@ -38,6 +35,8 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
   };
   const tab = (): string => (typeof search["tab"] === "string" ? search["tab"] : "diff");
   const [springing, setSpringing] = createSignal(false);
+  let springTimer: number | undefined;
+  onSettled(() => () => window.clearTimeout(springTimer));
   const driver = source.view.driver;
   const auto = createMemo(() => {
     const mode = driver()?.execution_mode;
@@ -57,7 +56,8 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
     setSpringing(true);
     shell.setInspectorOpen(true);
     shell.setInspectorWidth(INSPECTOR_DEFAULT);
-    window.setTimeout(() => setSpringing(false), SPRING_RESET_MS);
+    window.clearTimeout(springTimer);
+    springTimer = window.setTimeout(() => setSpringing(false), SPRING_RESET_MS);
   };
 
   return (

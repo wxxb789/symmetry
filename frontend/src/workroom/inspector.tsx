@@ -1,6 +1,3 @@
-// Right Context Inspector: Plan | Diff | Participants | Memory, plus the frosted
-// summary dock. Take Driver shows an explicit pending state that never implies
-// authority until the server's CAS receipt arrives (frontend-solid2-ui-dx.md §3.1.2).
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
 import { Tabs, TabsPanel, UnderlineTabList } from "../primitives/tabs.tsx";
@@ -25,20 +22,20 @@ function DiffCard(props: { readonly file: DiffFile; readonly oid: string | null 
       </Show>
       <div class="overflow-x-auto font-mono text-mono-xs leading-5 tabular-nums">
         <div class="min-w-max">
-        <For each={props.file.lines}>
-          {(line) => (
-            <div
-              class={[
-                "grid grid-cols-[32px_32px_1fr] px-sm",
-                { "bg-emerald-tint text-emerald": line.kind === "add", "bg-rose-tint text-rose": line.kind === "remove", "text-ink-secondary": line.kind === "context" || line.kind === "hunk" },
-              ]}
-            >
-              <span class="select-none pr-sm text-right">{line.oldNo ?? ""}</span>
-              <span class="select-none pr-sm text-right">{line.newNo ?? ""}</span>
-              <span class="whitespace-pre">{line.text}</span>
-            </div>
-          )}
-        </For>
+          <For each={props.file.lines}>
+            {(line) => (
+              <div
+                class={[
+                  "grid grid-cols-[32px_32px_1fr] px-sm",
+                  { "bg-emerald-tint text-emerald": line.kind === "add", "bg-rose-tint text-rose": line.kind === "remove", "text-ink-secondary": line.kind === "context" || line.kind === "hunk" },
+                ]}
+              >
+                <span class="select-none pr-sm text-right">{line.oldNo ?? ""}</span>
+                <span class="select-none pr-sm text-right">{line.newNo ?? ""}</span>
+                <span class="whitespace-pre">{line.text}</span>
+              </div>
+            )}
+          </For>
         </div>
       </div>
     </div>

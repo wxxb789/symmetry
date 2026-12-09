@@ -1,5 +1,3 @@
-// Shell-level view state: rail and inspector visibility, inspector width, theme and
-// Dynamic Text Size. Every value persists in localStorage (frontend-solid2-ui-dx.md §3.1.3).
 import { createContext, createSignal, type Accessor } from "solid-js";
 import { readPreference, writePreference } from "../lib/persist.ts";
 import { applyTextScale, applyTheme, readTextScale, readTheme, type Theme } from "./theme.ts";

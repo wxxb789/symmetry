@@ -1,6 +1,3 @@
-// Gate 5 hostile-content fixture (frontend-solid2-ui-dx.md §1.1): untrusted markdown,
-// links, code, search snippets and spoofed attribution must render inert — no script
-// execution, no network beacons, no untrusted string reaching an HTML sink.
 import { render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -95,7 +92,6 @@ describe("hostile content renders inert", () => {
     await settle();
     const root = view.getByTestId("hostile");
     for (const element of root.querySelectorAll("*")) {
-      // Dangerous elements: none may exist, whatever the source said.
       expect(["SCRIPT", "IFRAME", "IMG", "OBJECT", "EMBED", "FORM", "INPUT", "STYLE", "LINK", "META", "BASE"]).not.toContain(element.tagName);
       for (const attribute of element.attributes) {
         expect(attribute.name.startsWith("on")).toBe(false);
@@ -107,7 +103,6 @@ describe("hostile content renders inert", () => {
     for (const anchor of root.querySelectorAll("a")) expect(anchor.getAttribute("rel")).toBe("noopener noreferrer");
     expect(root.textContent).toContain("<script>window.__pwned = 1</script>");
     expect(root.querySelectorAll("mark")).toHaveLength(2);
-    // Interact: hover and click everything; nothing executes or navigates away.
     for (const element of root.querySelectorAll<HTMLElement>("*")) {
       element.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
       if (element.tagName !== "A") element.click();

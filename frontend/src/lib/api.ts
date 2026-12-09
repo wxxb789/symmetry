@@ -1,5 +1,3 @@
-// HTTP boundary: plain fetch + AbortController + `{ ok, data } | { ok, error }`.
-// Every body passes the raw wire guard and a valibot schema before it is used.
 import * as v from "valibot";
 import { decodeWire, type WireError } from "./wire-json.ts";
 

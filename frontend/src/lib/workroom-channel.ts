@@ -1,19 +1,3 @@
-// Gap-safe WorkroomChannel reducer (frontend-solid2-ui-dx.md §4.1–§4.2).
-//
-// This module owns the client's view of one `workroom:<id>` room_seq stream and
-// nothing else: it is plain TypeScript with no Solid dependency so the property
-// suite drives the exact reducer the app runs. Side effects (joins, the 250 ms gap
-// timer, HTTP catch-up) go out through `ChannelHost`; the Solid adapter in
-// workroom-store.ts pulls changes through the revision counters and
-// `takeDirtyStreams()`.
-//
-// Invariants:
-// - `contiguousSeq` only advances by exactly one applied sequence at a time; a
-//   frame beyond `contiguousSeq + 1` waits in `pendingOutOfOrder` (<= 64).
-// - Live chunks are admitted only for active, non-finalized turns.
-// - Authority (`driver`, execution mode) changes only from a room event or a
-//   server CAS receipt; a pending or rejected command never mutates it.
-
 import { LruSet, utf8ByteLength } from "./lru.ts";
 import type {
   CommandReceipt,
@@ -208,7 +192,6 @@ export class WorkroomChannel {
     this.catchUpInFlight = false;
     if (this.phase !== "live") return;
     for (const frame of frames) this.receiveFrame(frame);
-    // A catch-up page that still leaves the gap open cannot be trusted to close it.
     if (this.pendingOutOfOrder.size > 0) this.resnapshot();
   }
 
@@ -245,16 +228,9 @@ export class WorkroomChannel {
     if (this.finalizedTurns.has(key)) return "finalized";
     if (!this.activeTurns.has(key)) return "inactive";
     if (this.hidden) return this.coalesceHidden(key, delta);
-    let buffer = this.streamingBuffers.get(key);
+    const buffer = this.streamingBuffers.get(key);
     if (buffer !== undefined && delta.chunk_seq <= buffer.lastChunkSeq) return "duplicate";
-    if (buffer === undefined) {
-      buffer = { key, runId: delta.run_id, turnId: delta.turn_id, text: "", lastChunkSeq: -1 };
-      this.streamingBuffers.set(key, buffer);
-      this.revision += 1;
-    }
-    buffer.text += delta.text;
-    buffer.lastChunkSeq = delta.chunk_seq;
-    this.dirtyStreams.add(key);
+    this.appendStreamText(key, delta.run_id, delta.turn_id, delta.text, delta.chunk_seq);
     return "applied";
   }
 
@@ -287,15 +263,7 @@ export class WorkroomChannel {
     }
     for (const [key, hiddenBuffer] of buffers) {
       if (!this.activeTurns.has(key) || this.finalizedTurns.has(key)) continue;
-      let buffer = this.streamingBuffers.get(key);
-      if (buffer === undefined) {
-        buffer = { key, runId: hiddenBuffer.runId, turnId: hiddenBuffer.turnId, text: "", lastChunkSeq: -1 };
-        this.streamingBuffers.set(key, buffer);
-        this.revision += 1;
-      }
-      buffer.text += hiddenBuffer.chunks.join("");
-      buffer.lastChunkSeq = hiddenBuffer.lastChunkSeq;
-      this.dirtyStreams.add(key);
+      this.appendStreamText(key, hiddenBuffer.runId, hiddenBuffer.turnId, hiddenBuffer.chunks.join(""), hiddenBuffer.lastChunkSeq);
     }
   }
 
@@ -439,7 +407,7 @@ export class WorkroomChannel {
       if (frame.seq !== this.contiguousSeq + 1) break;
       this.maxSeenSeq = Math.max(this.maxSeenSeq, frame.seq);
       this.applySequenced(frame);
-      // applySequenced may resnapshot (redaction_version jump); TS keeps the narrowed phase.
+      // applySequenced can resnapshot; TS keeps the narrowed phase.
       // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
       if (this.phase !== "live") return false;
     }
@@ -594,6 +562,18 @@ export class WorkroomChannel {
     this.hiddenBuffers.delete(key);
     this.dirtyStreams.delete(key);
     if (this.streamingBuffers.delete(key)) this.revision += 1;
+  }
+
+  private appendStreamText(key: TurnKey, runId: string, turnId: string, text: string, chunkSeq: number): void {
+    let buffer = this.streamingBuffers.get(key);
+    if (buffer === undefined) {
+      buffer = { key, runId, turnId, text: "", lastChunkSeq: -1 };
+      this.streamingBuffers.set(key, buffer);
+      this.revision += 1;
+    }
+    buffer.text += text;
+    buffer.lastChunkSeq = chunkSeq;
+    this.dirtyStreams.add(key);
   }
 
   private coalesceHidden(key: TurnKey, delta: TokenDelta): DeltaOutcome {

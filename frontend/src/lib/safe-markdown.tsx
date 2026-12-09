@@ -1,10 +1,3 @@
-// Untrusted-content boundary for prose (frontend-solid2-ui-dx.md §1.1).
-//
-// `marked.lexer()` tokens render through Solid components as text nodes; nothing
-// here assigns innerHTML. Raw HTML blocks and inline HTML render as inert text.
-// Links survive only for https:, http:, mailto: and same-origin /portal/ paths,
-// with rel="noopener noreferrer"; images never load (no beacon), they render as
-// their alt text. Code fences render through the Shiki worker's token arrays.
 import DOMPurify from "dompurify";
 import { Lexer, marked, type Token, type Tokens } from "marked";
 import type { JSX } from "@solidjs/web";
@@ -32,7 +25,11 @@ const TOKEN_CACHE_ENTRIES = 1024;
 /** Lexes once per distinct source (rows remount while scrolling). */
 export function lexMarkdown(source: string): Token[] {
   const hit = tokenCache.get(source);
-  if (hit !== undefined) return hit;
+  if (hit !== undefined) {
+    tokenCache.delete(source);
+    tokenCache.set(source, hit);
+    return hit;
+  }
   const tokens = Lexer.lex(source, lexerOptions);
   tokenCache.set(source, tokens);
   if (tokenCache.size > TOKEN_CACHE_ENTRIES) {
@@ -63,7 +60,7 @@ let purifier: ReturnType<typeof DOMPurify> | null = null;
 export function exportSanitizedHtml(source: string): string {
   if (purifier === null) {
     purifier = DOMPurify(window);
-    // The same link allowlist as the renderer; DOMPurify alone keeps protocol-relative hrefs.
+    // DOMPurify allows protocol-relative hrefs; enforce safeHref.
     purifier.addHook("afterSanitizeAttributes", (node) => {
       const href = node.getAttribute("href");
       if (href !== null && safeHref(href) === null) node.removeAttribute("href");
@@ -86,7 +83,6 @@ function Block(props: { readonly token: Token; readonly blockKey: string }): JSX
   return <>{renderBlock(props.token, props.blockKey)}</>;
 }
 
-/** One block token as JSX. Tokens are immutable, so this runs once per mounted token. */
 function renderBlock(t: Token, blockKey: string): JSX.Element {
   switch (t.type) {
     case "space":
@@ -170,7 +166,6 @@ function renderBlock(t: Token, blockKey: string): JSX.Element {
       return <p class="md-p">{text.tokens === undefined ? text.text : <Inline tokens={text.tokens} />}</p>;
     }
     default:
-      // `html` and any unknown block: inert text, exactly as written.
       return <p class="md-p md-raw">{"raw" in t ? t.raw : ""}</p>;
   }
 }
@@ -230,14 +225,12 @@ function renderInline(t: Token): JSX.Element {
       return text.tokens === undefined ? <>{decodeEntities(text.text)}</> : <Inline tokens={text.tokens} />;
     }
     default:
-      // Inline `html` (and anything unknown) stays literal text.
       return <>{"raw" in t ? t.raw : ""}</>;
   }
 }
 
 const ENTITIES: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };
 
-/** marked escapes text for HTML output; text nodes need the original characters back. */
 function decodeEntities(text: string): string {
   return text.replace(/&(?:amp|lt|gt|quot|#39);/g, (entity) => ENTITIES[entity] ?? entity);
 }
@@ -251,8 +244,14 @@ export function CodeBlock(props: { readonly code: string; readonly lang: string;
         setLines(null);
         return;
       }
-      const cached = requestHighlight(request.blockId, request.lang, request.code, (result) => setLines(result));
+      let stale = false;
+      const cached = requestHighlight(request.blockId, request.lang, request.code, (result) => {
+        if (!stale) setLines(result);
+      });
       setLines(cached ?? null);
+      return () => {
+        stale = true;
+      };
     },
   );
   const plain = createMemo(() => props.code.split("\n"));

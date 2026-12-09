@@ -1,7 +1,3 @@
-// Main-thread side of the Shiki worker (frontend-solid2-ui-dx.md §4.2.2): bounded
-// pending queue (<= 32 jobs AND <= 2 MB of code), plain-text fallback for blocks over
-// 128 KB, superseded revisions of a block dropped before queueing, and a byte-bounded
-// (<= 16 MB) LRU of token results so scrolling back never re-tokenizes.
 import { utf8ByteLength } from "./lru.ts";
 import type { HighlightRequest, HighlightResponse, TokenLine } from "./highlight-protocol.ts";
 
@@ -38,6 +34,11 @@ function tokenBytes(lines: readonly TokenLine[]): number {
 function remember(key: string, lines: readonly TokenLine[]): void {
   const bytes = tokenBytes(lines);
   if (bytes > TOKEN_CACHE_BYTES) return;
+  const existing = cache.get(key);
+  if (existing !== undefined) {
+    cache.delete(key);
+    cacheBytes -= existing.bytes;
+  }
   cache.set(key, { lines, bytes });
   cacheBytes += bytes;
   for (const [oldKey, entry] of cache) {
@@ -89,7 +90,6 @@ export function requestHighlight(blockId: string, lang: string, code: string, do
   }
   const bytes = utf8ByteLength(code);
   if (bytes > MAX_BLOCK_BYTES || lang === "") return null;
-  // A newer revision of the same block supersedes the queued one.
   const superseded = pending.findIndex((job) => job.blockId === blockId);
   if (superseded >= 0) {
     const [old] = pending.splice(superseded, 1);

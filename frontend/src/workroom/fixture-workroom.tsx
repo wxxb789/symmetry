@@ -1,6 +1,3 @@
-// The real Workroom page inside the real shell, fed by the deterministic fixture
-// source and a memory router. Stories, browser tests and the perf harness mount
-// this; the production app mounts WorkroomRoute instead.
 import type { JSX } from "@solidjs/web";
 import { createRouter, memoryHistory } from "@solidjs/router";
 import { AppShell } from "../shell/app-shell.tsx";

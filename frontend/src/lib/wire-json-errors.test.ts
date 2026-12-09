@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { scanWireJson, type WireErrorCode } from "./wire-json.ts";
 
-// Every rejection path of the wire scanner, with the error code it must report.
 const REJECTED: readonly (readonly [string, WireErrorCode])[] = [
   ["", "syntax"],
   ["?", "syntax"],

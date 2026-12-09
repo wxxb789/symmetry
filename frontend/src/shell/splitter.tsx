@@ -1,9 +1,6 @@
-// Inspector splitter (frontend-solid2-ui-dx.md §3.1.1): pointer capture with
-// pointercancel recovery, 4 px drag slop, collapse below 260 px / reopen above
-// 290 px (hysteresis), double-click spring reset to 460 px, and keyboard resizing.
 import type { JSX } from "@solidjs/web";
 import { useContext } from "solid-js";
-import { INSPECTOR_DEFAULT, INSPECTOR_MAX, INSPECTOR_MIN, ShellContext } from "./shell-state.ts";
+import { INSPECTOR_MAX, INSPECTOR_MIN, ShellContext } from "./shell-state.ts";
 
 export const DRAG_SLOP_PX = 4;
 export const COLLAPSE_BELOW_PX = 260;
@@ -86,5 +83,3 @@ export function InspectorSplitter(props: { readonly onSpringReset: () => void })
     </div>
   );
 }
-
-export { INSPECTOR_DEFAULT };

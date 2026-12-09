@@ -1,11 +1,3 @@
-// Gate 5 (Storybook half) and Step 1A Storybook parity.
-//
-// Builds Storybook 10 (storybook-solidjs-vite) into a temp directory, serves the
-// static output, and for every story in BOTH themes runs axe-core (WCAG 2.1 A/AA)
-// in Playwright Chromium. Serious/critical violations fail the gate. The Step 1A
-// fixture story is additionally driven: focus trap, Escape dismissal, focus return,
-// outside-press popover dismissal and in-place theme switching of open top-layer
-// content. Usage: node scripts/storybook-gate.mjs [--static <dir>]
 import { spawnSync } from "node:child_process";
 import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
@@ -15,13 +7,14 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
+const storybookBin = path.join(root, "node_modules/storybook/dist/bin/dispatcher.js");
 const staticArg = process.argv.indexOf("--static");
 let staticDir = staticArg > 0 ? process.argv[staticArg + 1] : undefined;
 const ownsStaticDir = staticDir === undefined;
 if (staticDir === undefined) {
   staticDir = mkdtempSync(path.join(tmpdir(), "symmetry-storybook-"));
   const started = performance.now();
-  const build = spawnSync(`pnpm exec storybook build --quiet -o "${staticDir}"`, { cwd: root, stdio: "inherit", shell: true });
+  const build = spawnSync(process.execPath, [storybookBin, "build", "--quiet", "-o", staticDir], { cwd: root, stdio: "inherit" });
   if (build.status !== 0) process.exit(build.status ?? 1);
   console.log(`storybook build: ${Math.round(performance.now() - started)} ms -> ${staticDir}`);
 }

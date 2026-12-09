@@ -1,6 +1,3 @@
-// Timeline row renderers. Attribution comes only from structured room_event fields
-// (author_kind, author_display_name, author_agent_profile) — never from message text.
-// No row uses backdrop-filter: blur stays on fixed chrome (Gate 4 perf guard).
 import type { JSX } from "@solidjs/web";
 import { Match, Show, Switch, untrack } from "solid-js";
 import { Blocks, Markdown } from "../lib/safe-markdown.tsx";
@@ -47,16 +44,12 @@ export function fieldText(payload: Readonly<Record<string, unknown>>, key: strin
 
 function SwitchSeam(props: { readonly event: RoomEvent }): JSX.Element {
   const payload = (): Record<string, unknown> => props.event.payload;
-  const num = (key: string): string => {
-    const value = payload()[key];
-    return typeof value === "number" ? String(value) : "?";
-  };
   return (
     <div class="flex items-center gap-md py-xs" role="separator" aria-label="Agent switch">
       <div class="h-px flex-1 fade-hairline-left" />
       <div class="rounded-full bg-surface-float px-md py-xs text-center font-mono text-mono-xs tabular-nums text-ink-secondary milled-bevel">
         <span class="text-primary">✦</span> Switched agent: {profileLabel(fieldText(payload(), "from_profile"))} → {profileLabel(fieldText(payload(), "to_profile"))} · same worktree ·{" "}
-        {num("turns_converted")}/{num("turns_total")} turns · {num("tools")} tools
+        {fieldText(payload(), "turns_converted", "?")}/{fieldText(payload(), "turns_total", "?")} turns · {fieldText(payload(), "tools", "?")} tools
       </div>
       <div class="h-px flex-1 fade-hairline-right" />
     </div>
@@ -107,7 +100,6 @@ function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string })
 }
 
 function StreamRow(props: { readonly text: string; readonly rowKey: string }): JSX.Element {
-  // A row's key is its identity: the keyed <For> remounts a row rather than re-keying it.
   const blocks = createStreamingBlocks(() => props.text, `row-stream:${untrack(() => props.rowKey)}`);
   return (
     <article class="relative flex flex-col gap-md rounded py-sm pl-lg streaming-glow" aria-label="Agent turn, streaming" aria-busy="true">

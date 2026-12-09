@@ -1,6 +1,3 @@
-// Gate 5 accessibility half (Vitest Browser): axe-core WCAG 2.1 A/AA over the real
-// shell + Workroom (fixture-fed), the command palette, the sign-in page and the
-// Step 1A primitives, in BOTH themes. Serious and critical findings fail.
 import { cleanup, render } from "@solidjs/testing-library";
 import axe from "axe-core";
 import { createRouter, memoryHistory } from "@solidjs/router";
@@ -42,7 +39,9 @@ describe.each(THEMES)("axe-core WCAG 2.1 AA (%s)", (theme) => {
     expect(document.querySelector("[data-row-key]")).not.toBeNull();
     expect(await seriousViolations()).toEqual([]);
     for (const tab of ["Plan", "Participants", "Memory"]) {
-      await userEvent.click(document.querySelector<HTMLElement>(`[role="tab"]:nth-child(${String(["Plan", "Diff", "Participants", "Memory"].indexOf(tab) + 1)})`) ?? document.body);
+      const button = [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((el) => el.textContent.startsWith(tab));
+      if (button === undefined) throw new Error(`missing tab ${tab}`);
+      await userEvent.click(button);
       await settle(150);
       expect(await seriousViolations()).toEqual([]);
     }

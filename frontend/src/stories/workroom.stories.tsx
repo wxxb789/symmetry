@@ -2,8 +2,6 @@ import type { Meta, StoryObj } from "storybook-solidjs-vite";
 import { createFixtureSource } from "../workroom/fixture-source.ts";
 import { FixtureWorkroom } from "../workroom/fixture-workroom.tsx";
 
-// Flagship blueprint 1 (visual-system-stitch.md): three-zone shell, streaming tail,
-// pinned inspector. Theme comes from the toolbar global (preview.tsx).
 const meta = {
   title: "Shell/Workroom",
   component: FixtureWorkroom,

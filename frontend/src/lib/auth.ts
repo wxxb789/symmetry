@@ -1,10 +1,6 @@
-// Browser sign-in: server-bound login transaction + Entra PKCE (architecture-and-auth.md §3.2).
-// Only the PKCE code_verifier and the transaction state live in sessionStorage, and
-// only between the redirect out and the callback; the session itself is the
-// HttpOnly `__Host-sym_sess` cookie, never visible to script.
 import * as v from "valibot";
 import { requestJson, setCsrfToken, type ApiError, type ApiResult } from "./api.ts";
-import { scanWireJson } from "./wire-json.ts";
+import { decodeWire } from "./wire-json.ts";
 import { LoginStart, SessionUser, TokenResponse } from "./wire-schemas.ts";
 
 const PKCE_KEY = "symmetry:pkce";
@@ -66,13 +62,12 @@ export async function completeLogin(search: URLSearchParams): Promise<{ ok: true
   sessionStorage.removeItem(PKCE_KEY);
   const providerError = search.get("error");
   if (providerError !== null) return { ok: false, error: { kind: "provider", code: providerError.slice(0, 64) } };
-  const stored = raw === null ? null : scanWireJson(raw);
-  const pending = stored === null || !stored.ok ? null : v.safeParse(PendingLogin, stored.data);
+  const pending = raw === null ? null : decodeWire(PendingLogin, raw);
   const code = search.get("code");
-  if (pending === null || !pending.success || code === null || search.get("state") !== pending.output.state) {
+  if (pending === null || !pending.ok || code === null || search.get("state") !== pending.data.state) {
     return { ok: false, error: { kind: "state_mismatch" } };
   }
-  const login = pending.output;
+  const login = pending.data;
   const token = await requestJson(TokenResponse, login.tokenEndpoint, {
     method: "POST",
     credentials: "omit",
@@ -91,7 +86,3 @@ export async function completeLogin(search: URLSearchParams): Promise<{ ok: true
   return { ok: true, user: session.data };
 }
 
-export async function logout(): Promise<void> {
-  await requestJson(v.unknown(), "/portal/api/auth/logout", { method: "POST" });
-  setCsrfToken(null);
-}

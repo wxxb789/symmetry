@@ -1,5 +1,3 @@
-// Shiki in a Web Worker. Returns structured dual-theme token arrays — never HTML —
-// so the main thread renders code as text nodes (frontend-solid2-ui-dx.md §1.1).
 /// <reference lib="webworker" />
 import { createHighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
@@ -39,9 +37,6 @@ const highlighter = createHighlighterCore({
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
-// Stitch `--color-code-well` per theme (visual-system-stitch.md). Theme colors that
-// fall under WCAG AA 4.5:1 against the well are nudged toward the ink pole until
-// they pass, so every token stays readable at 12px in both themes.
 const CODE_WELL = { light: [0xf3, 0xf0, 0xea], dark: [0x0e, 0x10, 0x15] } as const;
 const MIN_CONTRAST = 4.6;
 const contrastCache = new Map<string, string>();

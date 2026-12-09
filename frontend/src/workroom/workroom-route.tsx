@@ -10,7 +10,6 @@ import { WorkroomPage } from "./workroom-page.tsx";
 
 function LiveWorkroom(props: { readonly id: string }): JSX.Element {
   const user = useContext(SessionContext);
-  // Keyed <Show> below remounts this component per workroom id.
   const id = untrack(() => props.id);
   const [state, setState] = createSignal<ConnectionState>("connecting");
   const connection = connectWorkroom(id);

@@ -34,7 +34,7 @@ export function utf8ByteLength(value: string): number {
     else if (c >= 0xd800 && c <= 0xdbff && isLowSurrogate(value.charCodeAt(i + 1))) {
       bytes += 4;
       i += 1;
-    } else bytes += 3; // BMP, or a lone surrogate (encoded as U+FFFD)
+    } else bytes += 3;
   }
   return bytes;
 }

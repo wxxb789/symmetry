@@ -3,8 +3,6 @@ import { HOSTILE_MARKDOWN, HOSTILE_SNIPPET } from "../lib/hostile-fixture.ts";
 import { Markdown } from "../lib/safe-markdown.tsx";
 import { SearchSnippet } from "../lib/search-snippet.tsx";
 
-// Untrusted-content boundary (frontend-solid2-ui-dx.md §1.1): the hostile fixture must
-// render as inert text with only allowlisted links.
 function HostileContent() {
   return (
     <main class="mx-auto max-w-[680px] p-2xl text-on-surface">

@@ -1,4 +1,3 @@
-// Unified diff parsing for the inspector's code-well diff cards (dual 32 px gutters).
 export interface DiffLine {
   readonly kind: "context" | "add" | "remove" | "hunk";
   readonly oldNo: number | null;

@@ -1,4 +1,3 @@
-// One outlined 16 px stroke icon set, bundled locally (visual-system-stitch.md §4).
 import type { JSX } from "@solidjs/web";
 
 type IconProps = { readonly class?: string; readonly size?: number };

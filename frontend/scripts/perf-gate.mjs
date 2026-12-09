@@ -1,22 +1,11 @@
-// Gate 4 (frontend-solid2-ui-dx.md §5): production frame-work, anchor and heap gate.
-//
-// Builds the perf harness (perf/, vite.perf.config.ts) with `vite build`, serves it
-// with `vite preview`, and drives the real shell + Workroom over the deterministic
-// 5,000-row fixture in Playwright Chromium:
-//   - frame work: Chrome trace (devtools.timeline) union of JS + style + layout slices
-//     on the renderer main thread, bucketed by `sym:frame` marks set at each rAF;
-//     50 warmup + 300 measured frames per scenario; dropped frames from rAF cadence.
-//   - anchor displacement of the row holding the viewport's top edge across upward
-//     scroll, history prepend, width resize, web-font load and unpinned tail growth.
-//   - peak JS heap (CDP Runtime.getHeapUsage sampled every 100 ms over the whole run,
-//     including the 10,000-turn paging and hidden/visible tab soaks).
-// Usage: node scripts/perf-gate.mjs [--skip-build]
 import { spawn, spawnSync } from "node:child_process";
 import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
+const viteBin = path.join(root, "node_modules/vite/bin/vite.js");
 const PORT = 4174;
 const ORIGIN = `http://127.0.0.1:${String(PORT)}`;
 const WARMUP = 50;
@@ -42,15 +31,13 @@ const WORK = new Set([
 ]);
 
 if (!process.argv.includes("--skip-build")) {
-  const build = spawnSync("pnpm exec vite build --config vite.perf.config.ts --logLevel warn", { cwd: root, stdio: "inherit", shell: true });
+  const build = spawnSync(process.execPath, [viteBin, "build", "--config", "vite.perf.config.ts", "--logLevel", "warn"], { cwd: root, stdio: "inherit" });
   if (build.status !== 0) process.exit(build.status ?? 1);
 }
-const preview = spawn(`pnpm exec vite preview --config vite.perf.config.ts --host 127.0.0.1 --port ${String(PORT)} --strictPort`, {
+const preview = spawn(process.execPath, [viteBin, "preview", "--config", "vite.perf.config.ts", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort"], {
   cwd: root,
-  shell: true,
   stdio: ["ignore", "pipe", "inherit"],
 });
-// Runs on every exit path, including a thrown scenario error.
 process.on("exit", () => {
   if (process.platform === "win32" && preview.pid !== undefined) spawnSync("taskkill", ["/pid", String(preview.pid), "/T", "/F"], { stdio: "ignore" });
   else preview.kill();

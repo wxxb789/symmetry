@@ -1,5 +1,3 @@
-// Authenticated layout gate: resolves the cookie session before rendering the shell
-// and sends unauthenticated readers to the sign-in page with a safe return path.
 import type { JSX } from "@solidjs/web";
 import { useLocation, useNavigate } from "@solidjs/router";
 import { createContext, createSignal, onSettled, Show } from "solid-js";
@@ -14,6 +12,14 @@ export function SessionGate(props: { readonly children: (user: SessionUser) => J
   const navigate = useNavigate();
   const location = useLocation();
   const [state, setState] = createSignal<GateState>({ status: "loading" });
+  const readyUser = (): SessionUser | undefined => {
+    const current = state();
+    return current.status === "ready" ? current.user : undefined;
+  };
+  const statusText = (): string => {
+    const current = state();
+    return current.status === "error" ? current.message : "Verifying your session…";
+  };
 
   onSettled(() => {
     const controller = new AbortController();
@@ -29,17 +35,11 @@ export function SessionGate(props: { readonly children: (user: SessionUser) => J
 
   return (
     <Show
-      when={(() => {
-        const current = state();
-        return current.status === "ready" ? current.user : undefined;
-      })()}
+      when={readyUser()}
       fallback={
         <main class="flex h-dvh items-center justify-center bg-canvas obsidian-grain text-on-surface">
           <p role="status" class="text-body-sm text-ink-secondary">
-            {(() => {
-              const current = state();
-              return current.status === "error" ? current.message : "Verifying your session…";
-            })()}
+            {statusText()}
           </p>
         </main>
       }

@@ -80,7 +80,6 @@
   --text-mono-xs--line-height: 1rem;
 
   --ease-spring: var(--ease-spring);
-  --animate-breathe: breathe-pulse 2.4s var(--ease-spring) infinite;
 }
 
 @keyframes breathe-pulse {
@@ -90,15 +89,6 @@
   }
   50% {
     opacity: 1;
-  }
-}
-
-@keyframes shimmer-sweep {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(220%);
   }
 }
 
@@ -172,27 +162,6 @@
 }
 @utility breathe-pulse {
   animation: breathe-pulse 2.4s var(--ease-spring) infinite;
-}
-@utility tool-shimmer {
-  position: relative;
-  overflow: hidden;
-  &::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    width: 45%;
-    background: linear-gradient(90deg, transparent, var(--shimmer-ink), transparent);
-    animation: shimmer-sweep 3.2s var(--ease-spring) infinite;
-    pointer-events: none;
-  }
-}
-@utility spring-row {
-  transition:
-    transform var(--duration-spring) var(--ease-spring),
-    background-color var(--duration-spring) var(--ease-spring);
-  &:hover {
-    transform: translateY(-1px);
-  }
 }
 @utility duration-spring {
   transition-duration: var(--duration-spring);

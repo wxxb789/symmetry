@@ -1,9 +1,3 @@
-// valibot schemas for the v2 Workroom Channel, command receipts and browser auth
-// wire shapes. They mirror the Draft 7 envelopes in docs/design/architecture-and-auth.md
-// ("Canonical Wire Envelope Fixtures") and frontend-solid2-ui-dx.md §4 until
-// `contracts/v2/` publishes the generated schemas; every external payload passes
-// `scanWireJson` first (see wire-json.ts).
-
 import * as v from "valibot";
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
@@ -12,7 +6,6 @@ const Seq = v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(MAX_SA
 const Counter = v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(MAX_SAFE));
 const Id = v.pipe(v.string(), v.minLength(1), v.maxLength(128));
 const Timestamp = v.pipe(v.string(), v.isoTimestamp());
-const Text = v.pipe(v.string(), v.maxLength(1_048_576));
 
 export const ROOM_EVENT_KINDS = [
   "message",
@@ -62,27 +55,6 @@ export type QuarantinedTombstone = v.InferOutput<typeof QuarantinedTombstone>;
 
 export const SequencedFrame = v.union([QuarantinedTombstone, RoomEvent]);
 export type SequencedFrame = v.InferOutput<typeof SequencedFrame>;
-
-export const MessagePayload = v.object({ body: Text });
-export const RedactionAppliedPayload = v.object({
-  target_event_id: Id,
-  target_seq: Seq,
-  redaction_version: Counter,
-});
-export const DriverChangedPayload = v.object({
-  driver_user_id: v.nullable(Id),
-  driver_revision: Counter,
-  execution_mode: v.optional(v.picklist(["co_working", "gdd_auto", "pr_review_auto"])),
-  mode_generation: v.optional(Counter),
-});
-export const SwitchReceiptPayload = v.object({
-  from_profile: v.pipe(v.string(), v.maxLength(64)),
-  to_profile: v.pipe(v.string(), v.maxLength(64)),
-  turns_converted: Counter,
-  turns_total: Counter,
-  tools: Counter,
-  losses: v.array(v.pipe(v.string(), v.maxLength(64))),
-});
 
 export const TurnRef = v.object({ run_id: Id, turn_id: Id });
 export type TurnRef = v.InferOutput<typeof TurnRef>;
@@ -167,7 +139,6 @@ export const CommandRejection = v.object({
 });
 export type CommandRejection = v.InferOutput<typeof CommandRejection>;
 
-// Browser sign-in (architecture-and-auth.md §3.2).
 export const LoginStart = v.object({
   authority_url: v.pipe(v.string(), v.url(), v.startsWith("https://")),
   client_id: Id,

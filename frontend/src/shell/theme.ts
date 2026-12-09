@@ -1,7 +1,4 @@
-// Theme and Dynamic Text Size live on <html> so every surface, top-layer popups
-// included, follows in 0 ms. index.html applies the persisted values before first
-// paint (no flash of the wrong theme); these helpers keep them in sync afterwards.
-import { readPreference, writePreference } from "../lib/persist.ts";
+import { writePreference } from "../lib/persist.ts";
 
 export type Theme = "dark" | "light";
 
@@ -27,10 +24,4 @@ export function applyTextScale(scale: number): number {
   document.documentElement.style.setProperty("--text-scale", String(clamped));
   writePreference("text-scale", String(clamped));
   return clamped;
-}
-
-export function initialPreferredTheme(): Theme {
-  const stored = readPreference("theme");
-  if (stored === "light" || stored === "dark") return stored;
-  return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }

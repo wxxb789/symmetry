@@ -1,6 +1,3 @@
-// Three-zone desktop shell (frontend-solid2-ui-dx.md §3): frosted left rail, center
-// stage, and (on workroom routes) the resizable right inspector. 100dvh, no outer
-// scroll; only inner regions scroll.
 import type { JSX } from "@solidjs/web";
 import { onSettled } from "solid-js";
 import { CommandPalette } from "./command-palette.tsx";

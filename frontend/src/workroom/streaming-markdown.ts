@@ -1,8 +1,3 @@
-// Incremental markdown for a streaming tail (frontend-solid2-ui-dx.md §4.2.2).
-// Text before the last blank line outside an open fence is "stable": it is lexed
-// once and its token objects never change, so finished blocks (and their closed
-// code fences, highlighted once) are not re-rendered or re-tokenized per chunk.
-// Only the unstable suffix is re-lexed on each flush.
 import type { Token } from "marked";
 import { createMemo, type Accessor } from "solid-js";
 import { lexMarkdown, lexUncached } from "../lib/safe-markdown.tsx";
@@ -22,7 +17,6 @@ export function createStreamingBlocks(text: Accessor<string>, name: string): Acc
     () => {
       const current = text();
       if (!current.startsWith(source)) {
-        // Replaced, not appended (snapshot reset): start over.
         stable = [];
         stableEnd = 0;
         scanPos = 0;

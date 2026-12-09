@@ -1,7 +1,3 @@
-// Archive search excerpts arrive as plain text plus [start, end] match offsets
-// (UTF-16 code units). They render as text and <mark> nodes — never as server HTML
-// such as ts_headline output (frontend-solid2-ui-dx.md §1.1).
-
 export interface TextSegment {
   readonly text: string;
   readonly match: boolean;

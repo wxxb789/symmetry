@@ -1,5 +1,3 @@
-// Gate 3 (frontend-solid2-ui-dx.md §5): mounted-row reactivity in the dev build,
-// observed with @solidjs/diagnostics attribution.
 import { captureArtifact, type RerunEvent } from "@solidjs/diagnostics";
 import { render } from "@solidjs/testing-library";
 import { flush } from "solid-js";
@@ -71,23 +69,23 @@ it("streams 200 token_delta frames with 0 reruns on mounted non-tail rows and <=
   if (source === undefined) throw new Error("source not created");
   const { channel, view } = source;
   channel.connect();
-    const snapshot: JoinSnapshot = {
-      mode: "snapshot",
-      cut_seq: 300,
-      redaction_version: 0,
-      recent_events: Array.from({ length: 300 }, (_, i) => shortEvent(i + 1)),
-      finalized_turns: [],
-      active_turns: [LIVE],
-      driver: { driver_user_id: "u-bob", driver_revision: 1, execution_mode: "co_working", mode_generation: 1 },
-      plan: null,
-      contract_rev: 1,
-      worktree_claim: null,
-      gdd_stage: null,
-    };
-    channel.applyJoinReply(snapshot);
-    channel.receiveTokenDelta({ ...LIVE, chunk_seq: 0, text: "Starting." });
-    view.sync();
-    view.flushStreams();
+  const snapshot: JoinSnapshot = {
+    mode: "snapshot",
+    cut_seq: 300,
+    redaction_version: 0,
+    recent_events: Array.from({ length: 300 }, (_, i) => shortEvent(i + 1)),
+    finalized_turns: [],
+    active_turns: [LIVE],
+    driver: { driver_user_id: "u-bob", driver_revision: 1, execution_mode: "co_working", mode_generation: 1 },
+    plan: null,
+    contract_rev: 1,
+    worktree_claim: null,
+    gdd_stage: null,
+  };
+  channel.applyJoinReply(snapshot);
+  channel.receiveTokenDelta({ ...LIVE, chunk_seq: 0, text: "Starting." });
+  view.sync();
+  view.flushStreams();
   for (let i = 0; i < 6; i += 1) await nextFrame();
 
   const mounted = viewportRows();

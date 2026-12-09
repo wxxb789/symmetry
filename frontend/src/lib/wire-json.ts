@@ -1,9 +1,3 @@
-// Raw wire guard for every JSON payload that crosses into the SPA (HTTP bodies and
-// Phoenix Channel frames). `JSON.parse` silently keeps the last duplicate key and
-// rounds integers beyond 2^53, so a hostile or buggy peer could smuggle a second
-// `seq` or a rounded `cut_seq` past schema validation. `scanWireJson` parses with
-// its own grammar and refuses those inputs before any schema sees them.
-
 import * as v from "valibot";
 
 export type WireErrorCode =
@@ -90,7 +84,6 @@ class Scanner {
 
   private object(path: string, depth: number): Record<string, unknown> {
     this.i += 1;
-    // Null prototype: a `__proto__` member is an ordinary key, never a prototype write.
     const out = Object.create(null) as Record<string, unknown>;
     const seen = new Set<string>();
     this.ws();
@@ -152,7 +145,6 @@ class Scanner {
       }
       if (c < 0x20) this.fail("syntax", "control character in string", path);
       if (c >= 0xd800 && c <= 0xdfff) {
-        // Raw surrogates come from the decoded UTF-16 source; a lone one cannot round-trip.
         const next = s.charCodeAt(this.i + 1);
         if (c <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
           this.i += 2;

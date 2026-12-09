@@ -1,12 +1,9 @@
-// Docked floating composer. Posting is optimistic (<16 ms to a pending row); the
-// draft persists per workroom; ⌘/Ctrl+Enter sends.
 import type { JSX } from "@solidjs/web";
 import { createSignal, untrack } from "solid-js";
 import { readPreference, writePreference } from "../lib/persist.ts";
 
 export function Composer(props: { readonly workroomId: string; readonly target: string; readonly onSend: (body: string) => void }): JSX.Element {
   const draftKey = (): string => `draft:${props.workroomId}`;
-  // The page remounts the composer per workroom; the draft is read once on mount.
   const [draft, setDraft] = createSignal(readPreference(untrack(draftKey)) ?? "");
   let field: HTMLTextAreaElement | undefined;
   const update = (value: string): void => {

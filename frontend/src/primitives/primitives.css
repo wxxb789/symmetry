@@ -1,5 +1,3 @@
-/* Primitive surfaces (plain CSS over tokens.css; no engine-specific syntax). */
-
 @layer components {
   .sr-only {
     position: absolute;
@@ -40,10 +38,6 @@
     transition:
       opacity var(--duration-spring) var(--ease-spring),
       transform var(--duration-spring) var(--ease-spring);
-  }
-  :root[data-theme="light"] .sym-dialog,
-  :root[data-theme="light"] .sym-popover {
-    box-shadow: var(--bevel-inset), var(--shadow-dual);
   }
   .sym-dialog {
     position: fixed;

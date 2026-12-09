@@ -1,9 +1,3 @@
-// Deterministic Workroom fixture (frontend-solid2-ui-dx.md §5 Gate 4): a seeded PRNG
-// mix of 70% prose/attribution turns (120–900 B), 20% fenced TypeScript/Elixir/Go
-// blocks (20–80 lines) and 10% unified diff / plan / switch receipts. Every seq is
-// generated from (seed, seq) alone, so any page of a 10,000-turn room is reproducible
-// without holding the room in memory. Used by the perf harness, stories and browser
-// tests; never imported by the production app routes.
 import type { JoinSnapshot, RoomEvent, SequencedFrame, TokenDelta } from "../lib/wire-schemas.ts";
 
 export const FIXTURE_WORKROOM = "0193ad10-0000-7000-8000-00000000f1x7";

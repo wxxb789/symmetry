@@ -1,6 +1,3 @@
-// ⌘K command palette: a focus-trapped Dialog over a filterable Command list. Focus
-// returns to whatever invoked it — the rail's ⌘K button or the element that had
-// focus when the shortcut was pressed (frontend-solid2-ui-dx.md §3.1.3).
 import type { JSX } from "@solidjs/web";
 import { useNavigate } from "@solidjs/router";
 import { createSignal, onSettled, useContext } from "solid-js";

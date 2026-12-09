@@ -1,11 +1,3 @@
-// Virtualized Workroom timeline over the byte-bounded event window.
-//
-// Paging: when the rendered range nears the window's start (or end, while newer
-// events exist beyond it) the next history slice is fetched and merged through the
-// reducer, which evicts the far side to stay within 600 events / 8 MB. The
-// virtualizer's `anchorTo: "end"` keeps the reading position across the prepend.
-// Follow mode: pinned within 24 px of the end, new rows and tail growth follow;
-// scrolled up, nothing moves and a "Jump to latest" pill appears.
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, onSettled, Show, untrack } from "solid-js";
 import { readPreference, writePreference } from "../lib/persist.ts";
@@ -19,7 +11,6 @@ const PAGE_SIZE = 100;
 const EDGE_ROWS = 40;
 
 function TimelineRow(props: { readonly rowKey: string; readonly view: WorkroomView; readonly list: VirtualList }): JSX.Element {
-  // A row's key is its identity: the keyed <For> remounts a row rather than re-keying it.
   const key = untrack(() => props.rowKey);
   const model = createMemo(() => props.view.row(key), { name: `row:${key}` });
   const streamText = (): string | undefined => {
@@ -76,6 +67,8 @@ export function Timeline(props: { readonly source: WorkroomSource; readonly scro
       else if (range.endIndex > range.count - EDGE_ROWS && source.channel.hasNewer) void loadPage("newer");
     },
   });
+
+  onSettled(() => () => window.clearTimeout(persistTimer));
 
   return (
     <div class="relative min-h-0 flex-1">

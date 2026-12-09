@@ -1,7 +1,3 @@
-// Gate 4 harness: the production build of the real shell + Workroom page over the
-// deterministic 5,000-row fixture. scripts/perf-gate.mjs drives it through
-// `window.__symPerf`; nothing here ships in the Phoenix bundle (vite.perf.config.ts
-// builds it into its own directory).
 import "@fontsource-variable/inter";
 import "@fontsource-variable/jetbrains-mono";
 import "../src/styles/app.css";
@@ -100,11 +96,6 @@ const api = {
   setHidden: setVisibility,
   /** What the "Jump to latest" pill does while the window is paged away from the tail. */
   jumpToLatest: () => source?.channel.connect(),
-  /** Ends the live turn with its committed message and starts a fresh one. */
-  rollTurn: () => {
-    if (source === undefined) return;
-    advanceFixtureCut(source, source.channel.contiguousSeq + 1);
-  },
   appendLive: (count: number) => {
     if (source !== undefined) advanceFixtureCut(source, source.channel.contiguousSeq + count);
   },

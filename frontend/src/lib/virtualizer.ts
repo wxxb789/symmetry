@@ -1,17 +1,3 @@
-// Solid 2 adapter over @tanstack/virtual-core (frontend-solid2-ui-dx.md §4.2.4).
-//
-// The core owns every scroll decision — `anchorTo: "end"` keeps the reading
-// position across history prepends and row growth, `followOnAppend` pins the tail
-// while the reader sits within `scrollEndThreshold` of the end. This adapter only
-// publishes the core's state into signals and feeds it row sizes; it never writes
-// scrollTop itself, so there is a single anchor authority.
-//
-// Rows render in normal flow inside a wrapper translated to the first rendered
-// item's start, so a mounted row reads no per-row layout signal: streaming growth
-// of the tail never re-runs another row's bindings (Gate 3). Row sizes come from one
-// shared ResizeObserver keyed by row key, which also covers container width
-// changes and web-font swaps (each re-measures every mounted row).
-
 import {
   Virtualizer,
   elementScroll,
