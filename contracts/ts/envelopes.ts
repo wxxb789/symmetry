@@ -2,6 +2,7 @@ import * as v from "valibot";
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const timestamp = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$/;
+const timestampNano = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z$/;
 const safeInteger = v.pipe(v.number(), v.integer(), v.minValue(-9007199254740991), v.maxValue(9007199254740991));
 const positiveInteger = v.pipe(safeInteger, v.minValue(1));
 const nonNegativeInteger = v.pipe(safeInteger, v.minValue(0));
@@ -83,7 +84,7 @@ const provenanceSchema = v.strictObject({
   target_path: v.pipe(v.string(), cpMinLength(1), cpMaxLength(1024)),
   bundle_revision_id: v.pipe(v.string(), v.regex(uuid)),
   content_sha256: v.pipe(v.string(), v.regex(sha256)),
-  received_at: v.pipe(v.string(), v.regex(timestamp)),
+  received_at: v.pipe(v.string(), v.regex(timestampNano)),
   summary: v.pipe(v.string(), cpMinLength(1), cpMaxLength(512)),
 });
 const harnessReportSchema = v.strictObject({
@@ -124,7 +125,7 @@ const harnessReportSchema = v.strictObject({
       v.maxLength(8),
     ),
   ),
-  probed_at: v.pipe(v.string(), v.regex(timestamp)),
+  probed_at: v.pipe(v.string(), v.regex(timestampNano)),
   probe_timed_out: v.boolean(),
   output_overflow: v.boolean(),
 });
@@ -285,7 +286,7 @@ export const harnessBundleSchema = v.strictObject({
       manifest_sha256: v.pipe(v.string(), v.regex(sha256)),
       git_commit_oid: v.pipe(v.string(), v.regex(gitOid)),
       approved_by_user_id: v.optional(v.nullable(v.pipe(v.string(), v.regex(uuid)))),
-      approved_at: v.optional(v.nullable(v.pipe(v.string(), v.regex(timestamp)))),
+      approved_at: v.optional(v.nullable(v.pipe(v.string(), v.regex(timestampNano)))),
       artifacts: v.pipe(v.array(artifactSchema), v.maxLength(64)),
     }),
   ),
@@ -317,7 +318,7 @@ export const harnessApprovalsSchema = v.strictObject({
         artifact_id: v.pipe(v.string(), cpMinLength(1), cpMaxLength(128)),
         content_sha256: v.pipe(v.string(), v.regex(sha256)),
         approved_by_user_id: v.pipe(v.string(), v.regex(uuid)),
-        approved_at: v.pipe(v.string(), v.regex(timestamp)),
+        approved_at: v.pipe(v.string(), v.regex(timestampNano)),
       }),
     ),
     v.maxLength(256),
@@ -356,7 +357,8 @@ export const harnessMergeProposalAckSchema = v.strictObject({
   proposal_id: v.pipe(v.string(), cpMinLength(1), cpMaxLength(128)),
   artifact_id: v.pipe(v.string(), cpMinLength(1), cpMaxLength(128)),
   state: v.picklist(["pending", "consented", "applied", "superseded"]),
-  updated_at: v.pipe(v.string(), v.regex(timestamp)),
+  preview_sha256: v.optional(v.pipe(v.string(), v.regex(sha256))),
+  updated_at: v.pipe(v.string(), v.regex(timestampNano)),
 });
 
 export const harnessDriftSchema = v.strictObject({
@@ -378,12 +380,12 @@ export const harnessDriftSchema = v.strictObject({
         unified_diff: v.pipe(v.string(), cpMinLength(1), cpMaxLength(65536)),
         managed_patch: v.pipe(v.string(), cpMaxLength(65536)),
         base_content_sha256: v.pipe(v.string(), v.regex(optionalSha256)),
-        created_at: v.pipe(v.string(), v.regex(timestamp)),
+        created_at: v.pipe(v.string(), v.regex(timestampNano)),
       }),
     ),
     v.maxLength(128),
   ),
-  reported_at: v.pipe(v.string(), v.regex(timestamp)),
+  reported_at: v.pipe(v.string(), v.regex(timestampNano)),
 });
 
 export const harnessTeamCredentialSchema = v.strictObject({
@@ -424,6 +426,10 @@ export const worktreeClaimSchema = v.strictObject({
   owner_run_id: v.pipe(v.string(), v.regex(uuid)),
   owner_session_id: v.pipe(v.string(), cpMinLength(1), cpMaxLength(256)),
   access_mode: v.literal("writer"),
+  claim_id: v.optional(v.pipe(v.string(), v.regex(uuid))),
+  generation: v.optional(positiveInteger),
+  runtime_epoch: v.optional(nonNegativeInteger),
+  launch_id: v.optional(v.pipe(v.string(), cpMinLength(1), cpMaxLength(128))),
   lock_version: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9007199254740991))),
 });
 
@@ -432,16 +438,22 @@ export const worktreeReleaseSchema = v.strictObject({
   local_worktree_id: v.pipe(v.string(), v.regex(sha256)),
   owner_run_id: v.pipe(v.string(), v.regex(uuid)),
   owner_session_id: v.pipe(v.string(), cpMinLength(1), cpMaxLength(256)),
+  claim_id: v.optional(v.pipe(v.string(), v.regex(uuid))),
+  generation: v.optional(positiveInteger),
+  runtime_epoch: v.optional(nonNegativeInteger),
+  launch_id: v.optional(v.pipe(v.string(), cpMinLength(1), cpMaxLength(128))),
   stop_proof: v.strictObject({
     wait_stopped: v.literal(true),
     os_mechanism: v.picklist(["windows_job_object", "linux_process_group", "systemd_scope"]),
+    launch_id: v.optional(v.pipe(v.string(), cpMinLength(1), cpMaxLength(128))),
+    receipt_id: v.optional(v.pipe(v.string(), cpMinLength(1), cpMaxLength(128))),
   }),
 });
 
 export const worktreeHeartbeatSchema = v.strictObject({
   schema_version: v.literal("symmetry.v2.worktree_heartbeat"),
   instance_id: v.pipe(v.string(), v.regex(uuid)),
-  generated_at: v.pipe(v.string(), v.regex(timestamp)),
+  generated_at: v.pipe(v.string(), v.regex(timestampNano)),
   worktrees: v.pipe(
     v.array(
       v.strictObject({
@@ -454,7 +466,7 @@ export const worktreeHeartbeatSchema = v.strictObject({
           ),
         }),
         read_only: readOnlySchema,
-        reported_at: v.optional(v.pipe(v.string(), v.regex(timestamp))),
+        reported_at: v.optional(v.pipe(v.string(), v.regex(timestampNano))),
       }),
     ),
     v.maxLength(64),
@@ -477,7 +489,7 @@ export const worktreeHeartbeatSchema = v.strictObject({
 export const worktreeHeartbeatAckSchema = v.strictObject({
   schema_version: v.literal("symmetry.v2.worktree_heartbeat_ack"),
   instance_id: v.pipe(v.string(), v.regex(uuid)),
-  accepted_at: v.pipe(v.string(), v.regex(timestamp)),
+  accepted_at: v.pipe(v.string(), v.regex(timestampNano)),
   registered_worktrees: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1000000)),
   bundle: v.nullable(
     v.strictObject({

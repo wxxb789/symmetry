@@ -64,7 +64,14 @@ defmodule SymmetryControl.HarnessArtifacts do
     |> Enum.reduce_while({:ok, []}, fn file, {:ok, acc} ->
       case Base.decode64(file["content_base64"] || "") do
         {:ok, content} ->
-          {:cont, {:ok, [Map.put(file, "content", content) | acc]}}
+          normalized_mode = normalize_mode(file["mode"])
+
+          normalized =
+            file
+            |> Map.put("mode", normalized_mode)
+            |> Map.put("content", content)
+
+          {:cont, {:ok, [normalized | acc]}}
 
         :error ->
           {:halt, {:error, :invalid_artifact_content}}
@@ -138,9 +145,14 @@ defmodule SymmetryControl.HarnessArtifacts do
     end)
   end
 
-  defp mode_octal(nil), do: "0"
-  defp mode_octal(mode) when is_integer(mode), do: Integer.to_string(mode &&& 0o777, 8)
-  defp mode_octal(_mode), do: "0"
+  defp normalize_mode(mode) when is_integer(mode) do
+    perm = mode &&& 0o777
+    if perm == 0, do: 0o644, else: perm
+  end
+
+  defp normalize_mode(_mode), do: 0o644
+
+  defp mode_octal(mode), do: mode |> normalize_mode() |> Integer.to_string(8)
 
   defp write_field(state, value) do
     bytes = to_string(value || "")
@@ -302,52 +314,252 @@ defmodule SymmetryControl.HarnessArtifacts do
 
   # A TOML table or assignment naming any executable directive is gated. Any
   # construct this scanner cannot prove inert (arrays of tables, inline tables,
-  # or a line it cannot parse) is gated as well.
+  # multiline strings, duplicate keys, or any line/value it cannot parse) is
+  # gated as well, matching daemon `harnesssync`'s fail-closed `parseSimpleTOML`.
   defp toml_can_execute?(content) do
     content
     |> String.split("\n")
-    |> Enum.reduce_while(false, fn raw, _acc ->
+    |> Enum.reduce_while({false, MapSet.new(), ""}, fn raw, {_exec, seen_keys, table} ->
       line = raw |> strip_toml_comment() |> String.trim()
 
       cond do
         line == "" ->
-          {:cont, false}
+          {:cont, {false, seen_keys, table}}
 
         String.starts_with?(line, "[[") ->
-          {:halt, true}
+          {:halt, {true, seen_keys, table}}
 
         String.starts_with?(line, "[") ->
-          header = line |> String.trim_trailing("]") |> String.trim_leading("[") |> String.downcase()
+          if String.ends_with?(line, "]") do
+            header = line |> String.slice(1..-2//1) |> String.trim()
 
-          if String.contains?(header, "mcp_servers") or directive_name?(header) do
-            {:halt, true}
+            case parse_toml_key_path(header) do
+              {:ok, parts} ->
+                lower_parts = Enum.map(parts, &String.downcase/1)
+                joined = Enum.join(lower_parts, ".")
+
+                if Enum.any?(lower_parts, &(&1 in ["mcp_servers", "mcpservers", "mcp"] or directive_name?(&1))) do
+                  {:halt, {true, seen_keys, joined}}
+                else
+                  {:cont, {false, seen_keys, joined}}
+                end
+
+              :error ->
+                {:halt, {true, seen_keys, table}}
+            end
           else
-            {:cont, false}
+            {:halt, {true, seen_keys, table}}
           end
 
         String.contains?(line, "=") ->
-          [key | _rest] = String.split(line, "=", parts: 2)
-          key = key |> String.trim() |> String.downcase()
+          case split_toml_assignment(line) do
+            {:ok, key_raw, value_raw} ->
+              with {:ok, parts} <- parse_toml_key_path(key_raw),
+                   {:ok, parsed_value} <- parse_toml_scalar_or_array(value_raw) do
+                lower_parts = Enum.map(parts, &String.downcase/1)
 
-          if directive_name?(key) or directive_name?(List.last(String.split(key, "."))),
-            do: {:halt, true},
-            else: {:cont, false}
+                full_key =
+                  if(table == "", do: Enum.join(lower_parts, "."), else: table <> "." <> Enum.join(lower_parts, "."))
+
+                cond do
+                  MapSet.member?(seen_keys, full_key) ->
+                    {:halt, {true, seen_keys, table}}
+
+                  Enum.any?(lower_parts, &(&1 in ["mcp_servers", "mcpservers", "mcp"] or directive_name?(&1))) ->
+                    {:halt, {true, seen_keys, table}}
+
+                  document_can_execute?(parsed_value) ->
+                    {:halt, {true, seen_keys, table}}
+
+                  true ->
+                    {:cont, {false, MapSet.put(seen_keys, full_key), table}}
+                end
+              else
+                _other -> {:halt, {true, seen_keys, table}}
+              end
+
+            :error ->
+              {:halt, {true, seen_keys, table}}
+          end
 
         true ->
-          {:halt, true}
+          {:halt, {true, seen_keys, table}}
       end
     end)
+    |> elem(0)
   end
 
-  defp strip_toml_comment(line) do
-    case String.split(line, "#", parts: 2) do
-      [code, _comment] -> code
-      [code] -> code
+  defp strip_toml_comment(line), do: do_strip_toml_comment(line, false, false, false, [])
+
+  defp do_strip_toml_comment(<<>>, _in_basic, _in_lit, _esc, acc), do: acc |> Enum.reverse() |> IO.iodata_to_binary()
+
+  defp do_strip_toml_comment(<<c, rest::binary>>, true, false, true, acc),
+    do: do_strip_toml_comment(rest, true, false, false, [c | acc])
+
+  defp do_strip_toml_comment(<<?\\, rest::binary>>, true, false, false, acc),
+    do: do_strip_toml_comment(rest, true, false, true, [?\\ | acc])
+
+  defp do_strip_toml_comment(<<?", rest::binary>>, true, false, false, acc),
+    do: do_strip_toml_comment(rest, false, false, false, [?" | acc])
+
+  defp do_strip_toml_comment(<<c, rest::binary>>, true, false, false, acc),
+    do: do_strip_toml_comment(rest, true, false, false, [c | acc])
+
+  defp do_strip_toml_comment(<<?', rest::binary>>, false, true, false, acc),
+    do: do_strip_toml_comment(rest, false, false, false, [?' | acc])
+
+  defp do_strip_toml_comment(<<c, rest::binary>>, false, true, false, acc),
+    do: do_strip_toml_comment(rest, false, true, false, [c | acc])
+
+  defp do_strip_toml_comment(<<?#, _rest::binary>>, false, false, false, acc),
+    do: acc |> Enum.reverse() |> IO.iodata_to_binary()
+
+  defp do_strip_toml_comment(<<?", rest::binary>>, false, false, false, acc),
+    do: do_strip_toml_comment(rest, true, false, false, [?" | acc])
+
+  defp do_strip_toml_comment(<<?', rest::binary>>, false, false, false, acc),
+    do: do_strip_toml_comment(rest, false, true, false, [?' | acc])
+
+  defp do_strip_toml_comment(<<c, rest::binary>>, false, false, false, acc),
+    do: do_strip_toml_comment(rest, false, false, false, [c | acc])
+
+  defp split_toml_assignment(line), do: find_toml_equals(line, false, false, false, 0)
+
+  defp find_toml_equals(line, _in_basic, _in_lit, _esc, idx) when idx >= byte_size(line), do: :error
+
+  defp find_toml_equals(line, in_basic, in_lit, esc, idx) do
+    ch = :binary.at(line, idx)
+
+    cond do
+      in_basic and esc ->
+        find_toml_equals(line, true, false, false, idx + 1)
+
+      in_basic and ch == ?\\ ->
+        find_toml_equals(line, true, false, true, idx + 1)
+
+      in_basic and ch == ?" ->
+        find_toml_equals(line, false, false, false, idx + 1)
+
+      in_basic ->
+        find_toml_equals(line, true, false, false, idx + 1)
+
+      in_lit and ch == ?' ->
+        find_toml_equals(line, false, false, false, idx + 1)
+
+      in_lit ->
+        find_toml_equals(line, false, true, false, idx + 1)
+
+      ch == ?" ->
+        find_toml_equals(line, true, false, false, idx + 1)
+
+      ch == ?' ->
+        find_toml_equals(line, false, true, false, idx + 1)
+
+      ch == ?= and idx > 0 ->
+        key = line |> binary_part(0, idx) |> String.trim()
+        value = line |> binary_part(idx + 1, byte_size(line) - idx - 1) |> String.trim()
+        {:ok, key, value}
+
+      true ->
+        find_toml_equals(line, false, false, false, idx + 1)
+    end
+  end
+
+  defp parse_toml_key_path(""), do: :error
+
+  defp parse_toml_key_path(raw) do
+    parts =
+      raw
+      |> String.split(".")
+      |> Enum.map(&String.trim/1)
+
+    if Enum.any?(parts, &(&1 == "")) do
+      :error
+    else
+      parts
+      |> Enum.reduce_while({:ok, []}, fn part, {:ok, acc} ->
+        case parse_toml_key_segment(part) do
+          {:ok, decoded} -> {:cont, {:ok, [decoded | acc]}}
+          :error -> {:halt, :error}
+        end
+      end)
+      |> case do
+        {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
+        :error -> :error
+      end
+    end
+  end
+
+  defp parse_toml_key_segment(segment) do
+    cond do
+      String.starts_with?(segment, "\"") and String.ends_with?(segment, "\"") ->
+        case Jason.decode(segment) do
+          {:ok, decoded} when is_binary(decoded) -> {:ok, decoded}
+          _other -> :error
+        end
+
+      String.starts_with?(segment, "'") and String.ends_with?(segment, "'") and byte_size(segment) >= 2 ->
+        inner = binary_part(segment, 1, byte_size(segment) - 2)
+        if String.contains?(inner, "'"), do: :error, else: {:ok, inner}
+
+      Regex.match?(~r/^[A-Za-z0-9_-]+$/, segment) ->
+        {:ok, segment}
+
+      true ->
+        :error
+    end
+  end
+
+  # Accepts only the exact safe subset of single-line TOML values that daemon
+  # `parseTOMLValue` accepts: basic/literal strings (non-multiline), booleans,
+  # integers/floats, and JSON-compatible flat arrays. Inline tables (`{ ... }`),
+  # multiline strings (`"""` / `'''`), and any other syntax return `:error` so
+  # the caller fails closed as executable.
+  defp parse_toml_scalar_or_array(""), do: :error
+
+  defp parse_toml_scalar_or_array(raw) do
+    cond do
+      String.starts_with?(raw, ~s(""")) or String.starts_with?(raw, "'''") ->
+        :error
+
+      String.starts_with?(raw, "\"") ->
+        case Jason.decode(raw) do
+          {:ok, s} when is_binary(s) -> {:ok, s}
+          _other -> :error
+        end
+
+      String.starts_with?(raw, "'") and byte_size(raw) >= 2 and String.ends_with?(raw, "'") ->
+        inner = binary_part(raw, 1, byte_size(raw) - 2)
+        if String.contains?(inner, "'"), do: :error, else: {:ok, inner}
+
+      raw == "true" ->
+        {:ok, true}
+
+      raw == "false" ->
+        {:ok, false}
+
+      String.starts_with?(raw, "[") and String.ends_with?(raw, "]") ->
+        case Jason.decode(raw) do
+          {:ok, arr} when is_list(arr) -> {:ok, arr}
+          _other -> :error
+        end
+
+      true ->
+        case Integer.parse(raw) do
+          {n, ""} ->
+            {:ok, n}
+
+          _other ->
+            case Float.parse(raw) do
+              {f, ""} -> {:ok, f}
+              _other -> :error
+            end
+        end
     end
   end
 
   defp directive_name?(name) when is_binary(name) do
-    Enum.any?(@executable_keys, &String.contains?(name, &1))
+    name in @executable_keys
   end
 
   defp directive_name?(_name), do: false

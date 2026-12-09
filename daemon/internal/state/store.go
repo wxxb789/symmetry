@@ -30,6 +30,13 @@ var ErrDiskFull = errors.New("sqlite database is full")
 // ErrCheckpointBusy reports that a WAL checkpoint could not drain every frame yet.
 var ErrCheckpointBusy = errors.New("wal checkpoint is blocked by active readers")
 
+// ErrEnrollmentScopeMismatch reports that a runtime tried to read or write
+// enrollment-scoped state after the active enrollment was switched.
+var ErrEnrollmentScopeMismatch = errors.New("state: enrollment scope no longer matches active enrollment")
+
+// OutboxScrubber transforms a raw outbox payload before SQLite persistence.
+type OutboxScrubber func(payload []byte) ([]byte, error)
+
 // Enrollment is the durable instance identity used after daemon restarts.
 type Enrollment struct {
 	InstanceID   string
@@ -74,11 +81,28 @@ type OutboxItem struct {
 
 // Store serializes all writes through one connection and allows WAL readers.
 type Store struct {
-	path    string
-	writeDB *sql.DB
-	readDB  *sql.DB
-	writeMu sync.Mutex
-	closed  sync.Once
+	path           string
+	writeDB        *sql.DB
+	readDB         *sql.DB
+	writeMu        sync.Mutex
+	closed         sync.Once
+	boundScope     string
+	outboxScrubber OutboxScrubber
+}
+
+// SetOutboxScrubber binds a mandatory pre-persistence scrubber to this store.
+// When set, EnqueueOutbox routes every payload through it before writing.
+func (s *Store) SetOutboxScrubber(fn OutboxScrubber) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.outboxScrubber = fn
+}
+
+// BoundEnrollmentScope returns the enrollment scope pinned on this store, if any.
+func (s *Store) BoundEnrollmentScope() string {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.boundScope
 }
 
 // Open creates or opens the state database and applies its schema.
@@ -426,32 +450,42 @@ func (s *Store) SaveEnrollment(ctx context.Context, enrollment Enrollment) error
 	defer s.writeMu.Unlock()
 
 	scope := enrollment.Scope()
-	var previousScope string
-	err := s.writeDB.QueryRowContext(ctx, `SELECT scope FROM enrollment WHERE id = 1`).Scan(&previousScope)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("read previous enrollment scope: %w", classify(err))
-	}
-
 	tx, err := s.writeDB.BeginTx(ctx, nil)
 	if err != nil {
 		return classify(err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if previousScope != "" && previousScope != scope {
-		// A different Control or instance identity invalidates every cached
-		// harness authority and physical worktree row this database still holds.
-		for _, table := range []string{
-			"local_worktrees",
-			"local_worktree_locks",
-			"worktree_releases",
-			"harness_bundles",
-			"harness_state",
-			"harness_approvals",
-			"harness_proposals",
-		} {
+	var previousScope, previousInstanceID, previousControlURL string
+	var hadEnrollment bool
+	err = tx.QueryRowContext(ctx, `SELECT scope, instance_id, control_url FROM enrollment WHERE id = 1`).
+		Scan(&previousScope, &previousInstanceID, &previousControlURL)
+	if err == nil {
+		hadEnrollment = true
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read previous enrollment scope: %w", classify(err))
+	}
+
+	effectivePrevious := previousScope
+	if effectivePrevious == "" && hadEnrollment {
+		effectivePrevious = EnrollmentScope(previousControlURL, previousInstanceID)
+	}
+
+	// Purge dependent tables whenever the enrollment changes OR when upgrading
+	// from a legacy unscoped (scope == '') row whose identity differs (or on any
+	// replacement enrollment with unscoped legacy data).
+	if hadEnrollment && (previousScope == "" || effectivePrevious != scope) && effectivePrevious != scope {
+		for _, table := range enrollmentScopedTables {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
 				return fmt.Errorf("clear foreign enrollment state in %s: %w", table, classify(err))
+			}
+		}
+	} else if !hadEnrollment {
+		// Ensure any orphaned legacy rows from an empty enrollment table cannot
+		// survive into a brand-new enrollment.
+		for _, table := range enrollmentScopedTables {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
+				return fmt.Errorf("clear orphaned enrollment state in %s: %w", table, classify(err))
 			}
 		}
 	}
@@ -481,7 +515,11 @@ ON CONFLICT (id) DO UPDATE SET
 	if err != nil {
 		return fmt.Errorf("save enrollment: %w", classify(err))
 	}
-	return classify(tx.Commit())
+	if err := tx.Commit(); err != nil {
+		return classify(err)
+	}
+	s.boundScope = scope
+	return nil
 }
 
 // Enrollment returns the durable enrollment, if any.
@@ -516,10 +554,20 @@ FROM enrollment WHERE id = 1`)
 	return &enrollment, nil
 }
 
-// EnqueueOutbox inserts an external effect exactly once by id.
+// EnqueueOutbox inserts an external effect exactly once by id. When an
+// OutboxScrubber is bound (all production runtimes), payload is scrubbed inside
+// the persistence boundary before hitting SQLite.
 func (s *Store) EnqueueOutbox(ctx context.Context, id, kind string, payload []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+
+	if s.outboxScrubber != nil {
+		scrubbed, err := s.outboxScrubber(payload)
+		if err != nil {
+			return fmt.Errorf("scrub outbox %s: %w", id, err)
+		}
+		payload = scrubbed
+	}
 
 	result, err := s.writeDB.ExecContext(ctx, `
 INSERT INTO outbox (id, kind, payload, created_at)

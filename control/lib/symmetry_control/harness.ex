@@ -32,6 +32,88 @@ defmodule SymmetryControl.Harness do
     end
   end
 
+  @doc """
+  Returns the exact bundle revision bound to a run (`runs.bundle_revision_id`)
+  when `run_id` is supplied, or a specific `revision_id` for the instance's team.
+  Fails closed when the requested run or revision does not belong to the
+  instance/team.
+  """
+  @spec bundle_for_instance(String.t(), map()) :: {:ok, map()} | {:error, term()}
+  def bundle_for_instance(instance_id, params) do
+    case instance_context(instance_id) do
+      nil ->
+        {:error, :instance_not_found}
+
+      %{id: instance_bin, team_id: team_id} ->
+        cond do
+          is_binary(params["run_id"]) and params["run_id"] != "" ->
+            bundle_for_run(instance_bin, team_id, params["run_id"])
+
+          is_binary(params["revision_id"]) and params["revision_id"] != "" ->
+            bundle_by_id(team_id, params["revision_id"])
+
+          true ->
+            {:ok, %{"schema_version" => "symmetry.v2.harness_bundle", "bundle" => bundle_for_team(team_id)}}
+        end
+    end
+  end
+
+  defp bundle_for_run(instance_bin, team_id, run_id) do
+    case dump_uuid(run_id) do
+      nil ->
+        {:error, :run_not_found}
+
+      run_bin ->
+        case Repo.one(
+               from r in "runs",
+                 where: r.id == ^run_bin and r.instance_id == ^instance_bin,
+                 select: %{bundle_revision_id: r.bundle_revision_id}
+             ) do
+          nil ->
+            {:error, :run_not_found}
+
+          %{bundle_revision_id: nil} ->
+            {:ok, %{"schema_version" => "symmetry.v2.harness_bundle", "bundle" => bundle_for_team(team_id)}}
+
+          %{bundle_revision_id: rev_bin} ->
+            bundle_by_binary_id(team_id, rev_bin)
+        end
+    end
+  end
+
+  defp bundle_by_id(team_id, revision_id) do
+    case dump_uuid(revision_id) do
+      nil -> {:error, :bundle_revision_not_found}
+      rev_bin -> bundle_by_binary_id(team_id, rev_bin)
+    end
+  end
+
+  defp bundle_by_binary_id(team_id, rev_bin) do
+    row =
+      Repo.one(
+        from(r in "harness_bundle_revisions",
+          where: r.id == ^rev_bin and r.team_id == ^team_id and not is_nil(r.manifest_sha256),
+          select: %{
+            id: r.id,
+            revision: r.revision,
+            manifest_sha256: r.manifest_sha256,
+            bundle_oid: r.bundle_oid,
+            manifest: r.manifest,
+            approved_by_user_id: r.approved_by_user_id,
+            approved_at: r.approved_at
+          }
+        )
+      )
+
+    case row do
+      nil ->
+        {:error, :bundle_revision_not_found}
+
+      found ->
+        {:ok, %{"schema_version" => "symmetry.v2.harness_bundle", "bundle" => format_bundle_row(found)}}
+    end
+  end
+
   @spec publish(map(), Credential.t()) :: {:ok, {:created | :replayed, map()}} | {:error, term()}
   def publish(body, %Credential{kind: :user_session, user_id: user_id}) do
     revision = body["revision"] || %{}
@@ -211,10 +293,10 @@ defmodule SymmetryControl.Harness do
                   }
                 ])
 
-                proposal_ack(body["proposal_id"], body["artifact_id"], "pending", now)
+                proposal_ack(body["proposal_id"], body["artifact_id"], "pending", preview, now)
 
               existing.state in ["pending", "consented"] and existing.preview_sha256 == preview ->
-                proposal_ack(body["proposal_id"], body["artifact_id"], existing.state, now())
+                proposal_ack(body["proposal_id"], body["artifact_id"], existing.state, existing.preview_sha256, now())
 
               existing.state in ["pending", "consented"] ->
                 now = now()
@@ -236,7 +318,7 @@ defmodule SymmetryControl.Harness do
                   ]
                 )
 
-                proposal_ack(body["proposal_id"], body["artifact_id"], "pending", now)
+                proposal_ack(body["proposal_id"], body["artifact_id"], "pending", preview, now)
 
               true ->
                 Repo.rollback(:proposal_already_decided)
@@ -248,8 +330,15 @@ defmodule SymmetryControl.Harness do
 
   def submit_proposal(_instance_id, _body, _credential), do: {:error, :unauthorized}
 
-  @spec proposal_status(String.t(), String.t(), Credential.t()) :: {:ok, map()} | {:error, term()}
-  def proposal_status(instance_id, proposal_id, %Credential{kind: :instance_token, instance_id: instance_id}) do
+  @spec proposal_status(String.t(), String.t(), Credential.t(), String.t() | nil) :: {:ok, map()} | {:error, term()}
+  def proposal_status(instance_id, proposal_id, credential, expected_preview_sha256 \\ nil)
+
+  def proposal_status(
+        instance_id,
+        proposal_id,
+        %Credential{kind: :instance_token, instance_id: instance_id},
+        expected_preview_sha256
+      ) do
     case instance_context(instance_id) do
       nil ->
         {:error, :instance_not_found}
@@ -260,15 +349,34 @@ defmodule SymmetryControl.Harness do
             {:error, :proposal_not_found}
 
           proposal ->
-            {:ok, proposal_ack(proposal.proposal_id, proposal.artifact_id, proposal.state, proposal.updated_at)}
+            if is_binary(expected_preview_sha256) and expected_preview_sha256 != "" and
+                 proposal.preview_sha256 != expected_preview_sha256 do
+              {:error, :proposal_preview_mismatch}
+            else
+              {:ok,
+               proposal_ack(
+                 proposal.proposal_id,
+                 proposal.artifact_id,
+                 proposal.state,
+                 proposal.preview_sha256,
+                 proposal.updated_at
+               )}
+            end
         end
     end
   end
 
-  def proposal_status(_instance_id, _proposal_id, _credential), do: {:error, :unauthorized}
+  def proposal_status(_instance_id, _proposal_id, _credential, _expected), do: {:error, :unauthorized}
 
-  @spec mark_applied(String.t(), String.t(), Credential.t()) :: {:ok, map()} | {:error, term()}
-  def mark_applied(instance_id, proposal_id, %Credential{kind: :instance_token, instance_id: instance_id}) do
+  @spec mark_applied(String.t(), String.t(), Credential.t(), String.t() | nil) :: {:ok, map()} | {:error, term()}
+  def mark_applied(instance_id, proposal_id, credential, expected_preview_sha256 \\ nil)
+
+  def mark_applied(
+        instance_id,
+        proposal_id,
+        %Credential{kind: :instance_token, instance_id: instance_id},
+        expected_preview_sha256
+      ) do
     case instance_context(instance_id) do
       nil ->
         {:error, :instance_not_found}
@@ -279,8 +387,18 @@ defmodule SymmetryControl.Harness do
           if is_nil(proposal), do: Repo.rollback(:proposal_not_found)
 
           cond do
+            is_binary(expected_preview_sha256) and expected_preview_sha256 != "" and
+                proposal.preview_sha256 != expected_preview_sha256 ->
+              Repo.rollback(:proposal_preview_mismatch)
+
             proposal.state == "applied" ->
-              proposal_ack(proposal.proposal_id, proposal.artifact_id, "applied", proposal.updated_at)
+              proposal_ack(
+                proposal.proposal_id,
+                proposal.artifact_id,
+                "applied",
+                proposal.preview_sha256,
+                proposal.updated_at
+              )
 
             proposal.state == "consented" ->
               now = now()
@@ -290,7 +408,7 @@ defmodule SymmetryControl.Harness do
                 set: [state: "applied", applied_at: now, updated_at: now]
               )
 
-              proposal_ack(proposal.proposal_id, proposal.artifact_id, "applied", now)
+              proposal_ack(proposal.proposal_id, proposal.artifact_id, "applied", proposal.preview_sha256, now)
 
             true ->
               Repo.rollback(:proposal_not_consented)
@@ -299,7 +417,7 @@ defmodule SymmetryControl.Harness do
     end
   end
 
-  def mark_applied(_instance_id, _proposal_id, _credential), do: {:error, :unauthorized}
+  def mark_applied(_instance_id, _proposal_id, _credential, _expected), do: {:error, :unauthorized}
 
   @spec consent(String.t(), map(), Credential.t()) :: {:ok, map()} | {:error, term()}
   def consent(proposal_id, body, %Credential{kind: :user_session, user_id: user_id}) do
@@ -352,7 +470,7 @@ defmodule SymmetryControl.Harness do
           Repo.rollback(:proposal_preview_mismatch)
 
         proposal.state == "consented" ->
-          proposal_ack(proposal_id, proposal.artifact_id, "consented", now())
+          proposal_ack(proposal_id, proposal.artifact_id, "consented", proposal.preview_sha256, now())
 
         proposal.state != "pending" ->
           Repo.rollback(:proposal_already_decided)
@@ -370,7 +488,7 @@ defmodule SymmetryControl.Harness do
             ]
           )
 
-          proposal_ack(proposal_id, proposal.artifact_id, "consented", now)
+          proposal_ack(proposal_id, proposal.artifact_id, "consented", proposal.preview_sha256, now)
       end
     end)
   end
@@ -474,16 +592,20 @@ defmodule SymmetryControl.Harness do
         nil
 
       row ->
-        %{
-          "revision_id" => uuid_text(row.id),
-          "revision" => row.revision,
-          "manifest_sha256" => row.manifest_sha256,
-          "git_commit_oid" => row.bundle_oid || "",
-          "approved_by_user_id" => uuid_text(row.approved_by_user_id),
-          "approved_at" => iso8601(row.approved_at),
-          "artifacts" => Enum.map((row.manifest || %{})["artifacts"] || [], &wire_artifact/1)
-        }
+        format_bundle_row(row)
     end
+  end
+
+  defp format_bundle_row(row) do
+    %{
+      "revision_id" => uuid_text(row.id),
+      "revision" => row.revision,
+      "manifest_sha256" => row.manifest_sha256,
+      "git_commit_oid" => row.bundle_oid || "",
+      "approved_by_user_id" => uuid_text(row.approved_by_user_id),
+      "approved_at" => iso8601(row.approved_at),
+      "artifacts" => Enum.map((row.manifest || %{})["artifacts"] || [], &wire_artifact/1)
+    }
   end
 
   defp wire_artifact(artifact) do
@@ -511,14 +633,20 @@ defmodule SymmetryControl.Harness do
     }
   end
 
-  defp proposal_ack(proposal_id, artifact_id, state, updated_at) do
-    %{
+  defp proposal_ack(proposal_id, artifact_id, state, preview_sha256, updated_at) do
+    base = %{
       "schema_version" => "symmetry.v2.harness_merge_proposal_ack",
       "proposal_id" => proposal_id,
       "artifact_id" => artifact_id,
       "state" => state,
       "updated_at" => iso8601(updated_at)
     }
+
+    if is_binary(preview_sha256) and preview_sha256 != "" do
+      Map.put(base, "preview_sha256", preview_sha256)
+    else
+      base
+    end
   end
 
   defp proposal_payload(row) do
@@ -563,6 +691,7 @@ defmodule SymmetryControl.Harness do
           proposal_id: p.proposal_id,
           artifact_id: p.artifact_id,
           state: p.state,
+          preview_sha256: p.preview_sha256,
           updated_at: p.updated_at
         },
         lock: "FOR UPDATE"

@@ -71,10 +71,10 @@ type Options struct {
 }
 
 func (options Options) withDefaults() Options {
-	if options.Timeout <= 0 {
+	if options.Timeout <= 0 || options.Timeout > MaxProbeTimeout {
 		options.Timeout = DefaultProbeTimeout
 	}
-	if options.MaxOutputBytes <= 0 {
+	if options.MaxOutputBytes <= 0 || options.MaxOutputBytes > MaxOutputBytes {
 		options.MaxOutputBytes = DefaultMaxOutputBytes
 	}
 	if options.Now == nil {
@@ -182,8 +182,8 @@ func discoverOne(
 		return report
 	}
 	modelOutput, ok := runDiscoveryProbe(ctx, options, kind, "models", executable, args, &report)
-	if !ok || modelOutput.ExitCode != 0 {
-		if ok {
+	if !ok || modelOutput.Truncated || modelOutput.ExitCode != 0 {
+		if ok && !modelOutput.Truncated {
 			report.ProbeErrors = append(report.ProbeErrors, ProbeError{Stage: "models", Code: "model_probe_nonzero_exit"})
 		}
 		report.ModelSource = ModelSourceFailed
@@ -262,9 +262,9 @@ func limitationsFor(declared Capabilities, probed, cccInstalled, cccDirection bo
 	return limitations
 }
 
-// probeCCCDirections resolves switch targets only from structured evidence: a
-// successful bounded `ccc --version` plus a successful `ccc --help` that names
-// the target as a value, not as an incidental substring.
+// probeCCCDirections resolves switch targets only from non-truncated,
+// structured CCC protocol/direction evidence (`ccc capabilities --json`).
+// Free-form `--help` text is never sufficient to claim `local_ccc_target`.
 func probeCCCDirections(ctx context.Context, options Options, cccPath string) map[Kind]bool {
 	versionCtx, cancelVersion := context.WithTimeout(ctx, options.Timeout)
 	defer cancelVersion()
@@ -276,7 +276,7 @@ func probeCCCDirections(ctx context.Context, options Options, cccPath string) ma
 		Timeout:    options.Timeout,
 		MaxBytes:   options.MaxOutputBytes,
 	})
-	if err != nil || version.TimedOut || version.ExitCode != 0 || len(version.Stdout) == 0 || parseVersion(version) == "" {
+	if err != nil || version.TimedOut || version.Truncated || version.ExitCode != 0 || len(version.Stdout) == 0 || parseVersion(version) == "" {
 		return nil
 	}
 
@@ -285,56 +285,55 @@ func probeCCCDirections(ctx context.Context, options Options, cccPath string) ma
 
 	output, err := options.Probe(probeCtx, ProbeSpec{
 		Executable: cccPath,
-		Args:       []string{"--help"},
+		Args:       []string{"capabilities", "--json"},
 		Dir:        options.WorkingDir,
 		Env:        options.Env,
 		Timeout:    options.Timeout,
 		MaxBytes:   options.MaxOutputBytes,
 	})
-	if err != nil || output.TimedOut || output.ExitCode != 0 {
+	if err != nil || output.TimedOut || output.Truncated || output.ExitCode != 0 {
 		return nil
 	}
 
-	tokens := helpTokens(output.Stdout)
-	if !containsToken(tokens, "--to") {
+	var caps struct {
+		ProtocolVersion int `json:"protocol_version"`
+		Directions      []struct {
+			From string `json:"from"`
+			To   string `json:"to"`
+		} `json:"directions"`
+	}
+	if err := json.Unmarshal(output.Stdout, &caps); err != nil {
+		return nil
+	}
+	if caps.ProtocolVersion < 1 || len(caps.Directions) == 0 {
 		return nil
 	}
 
-	directions := make(map[Kind]bool)
+	targetByName := map[string]Kind{}
 	for _, kind := range Kinds() {
 		name := kind.Executable()
 		if name == "" || name == "agy" {
 			continue
 		}
-		if containsToken(tokens, name) {
+		targetByName[strings.ToLower(name)] = kind
+		targetByName[strings.ToLower(string(kind))] = kind
+	}
+
+	directions := make(map[Kind]bool)
+	for _, dir := range caps.Directions {
+		from := strings.ToLower(strings.TrimSpace(dir.From))
+		to := strings.ToLower(strings.TrimSpace(dir.To))
+		if from == "" || to == "" || from == to {
+			continue
+		}
+		if _, ok := targetByName[from]; !ok {
+			continue
+		}
+		if kind, ok := targetByName[to]; ok {
 			directions[kind] = true
 		}
 	}
 	return directions
-}
-
-// helpTokens lowercases and splits one help document into standalone tokens so
-// a target is only accepted as an exact option value or listed name.
-func helpTokens(raw []byte) map[string]struct{} {
-	tokens := make(map[string]struct{}, 256)
-	for _, field := range strings.FieldsFunc(string(raw), func(char rune) bool {
-		switch char {
-		case ' ', '\t', '\r', '\n', ',', ';', '=', ':', '(', ')', '[', ']', '{', '}', '<', '>', '|', '*', '"', '\'', '`':
-			return true
-		}
-		return false
-	}) {
-		token := strings.ToLower(strings.TrimSuffix(field, "."))
-		if token != "" {
-			tokens[token] = struct{}{}
-		}
-	}
-	return tokens
-}
-
-func containsToken(tokens map[string]struct{}, token string) bool {
-	_, ok := tokens[strings.ToLower(token)]
-	return ok
 }
 
 func truncateDetail(detail string) string {
@@ -399,6 +398,9 @@ const maxVersionLength = 128
 // model JSON document, or one model identity per line. Help text and option
 // examples are never treated as inventory.
 func parseModels(output ProbeOutput) []Model {
+	if output.Truncated {
+		return nil
+	}
 	if models := parseModelsJSON(output.Stdout); len(models) > 0 {
 		return models
 	}
@@ -415,48 +417,49 @@ func parseModelsJSON(raw []byte) []Model {
 		return nil
 	}
 	found := map[string]string{}
-	collectModels(value, "", found)
+	collectNativeModels(value, found)
 	return sortedModels(found)
 }
 
-// collectModels walks only the native model shapes: a model list under a
-// models/profiles/data key, or objects whose id/model/name field names an
-// identity. Arbitrary JSON arrays are never inventory.
-func collectModels(value any, key string, found map[string]string) {
+// collectNativeModels accepts ONLY native model-listing shapes:
+//   - top-level object with explicit "models" or "profiles" array
+//   - top-level array of model strings or model objects (each with "id"/"model"/"model_id")
+//
+// Generic "data"/"items" envelopes or top-level {"id": ...} objects are rejected.
+func collectNativeModels(value any, found map[string]string) {
 	switch typed := value.(type) {
 	case map[string]any:
 		for name, child := range typed {
 			lower := strings.ToLower(name)
-			switch lower {
-			case "id", "model", "model_id", "name", "slug":
-				if text, ok := child.(string); ok && modelToken(text) {
-					found[text] = "listed"
-				}
-				continue
-			}
-			if modelContainerKey(lower) {
-				collectModels(child, lower, found)
+			if lower == "models" || lower == "profiles" {
+				collectModelArray(child, found)
 			}
 		}
 	case []any:
-		for _, child := range typed {
-			if text, ok := child.(string); ok {
-				if key != "" && modelToken(text) {
-					found[text] = "listed"
-				}
-				continue
-			}
-			collectModels(child, key, found)
-		}
+		collectModelArray(typed, found)
 	}
 }
 
-func modelContainerKey(key string) bool {
-	switch key {
-	case "models", "model", "profiles", "profile", "data", "items", "available":
-		return true
+func collectModelArray(value any, found map[string]string) {
+	entries, ok := value.([]any)
+	if !ok {
+		return
 	}
-	return false
+	for _, entry := range entries {
+		switch item := entry.(type) {
+		case string:
+			if modelToken(item) {
+				found[item] = "listed"
+			}
+		case map[string]any:
+			for _, field := range []string{"id", "model_id", "model"} {
+				if text, ok := item[field].(string); ok && modelToken(text) {
+					found[text] = "listed"
+					break
+				}
+			}
+		}
+	}
 }
 
 // parseModelsLines reads one identity per line from a dedicated list command.

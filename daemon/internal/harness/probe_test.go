@@ -109,7 +109,7 @@ func TestRunProbeCapsOversizedOutput(t *testing.T) {
 
 func TestRunProbeTerminatesOnDeadline(t *testing.T) {
 	started := time.Now()
-	output, err := probeHelper(t, "sleep", 300*time.Millisecond, DefaultMaxOutputBytes)
+	output, err := probeHelper(t, "sleep", 600*time.Millisecond, DefaultMaxOutputBytes)
 	elapsed := time.Since(started)
 	if err != nil {
 		t.Fatalf("run probe: %v", err)
@@ -117,8 +117,21 @@ func TestRunProbeTerminatesOnDeadline(t *testing.T) {
 	if !output.TimedOut {
 		t.Fatal("sleeping probe was not reported as timed out")
 	}
-	if elapsed > 10*time.Second {
+	if elapsed > 2*time.Second {
 		t.Fatalf("deadline was not enforced: %s", elapsed)
+	}
+}
+
+func TestRunProbeClampsOversizedMaxBytesTo64KiB(t *testing.T) {
+	output, err := probeHelper(t, "oversize", 4*time.Second, 256*1024)
+	if err != nil {
+		t.Fatalf("run probe: %v", err)
+	}
+	if !output.Truncated {
+		t.Fatal("output exceeding 64 KiB was not flagged truncated")
+	}
+	if captured := len(output.Stdout) + len(output.Stderr); captured > MaxOutputBytes {
+		t.Fatalf("captured %d bytes, exceeds hard 64 KiB cap (%d)", captured, MaxOutputBytes)
 	}
 }
 
@@ -170,7 +183,7 @@ func TestRunProbeIsNotStalledBySurvivingDescendant(t *testing.T) {
 	if !strings.Contains(string(output.Stdout), "spawned") {
 		t.Fatalf("stdout = %q", output.Stdout)
 	}
-	if elapsed > 3*DefaultProbeTimeout {
+	if elapsed > DefaultProbeTimeout {
 		t.Fatalf("surviving descendant stalled the probe for %s", elapsed)
 	}
 }

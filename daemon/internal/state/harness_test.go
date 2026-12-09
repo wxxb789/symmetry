@@ -463,3 +463,134 @@ func TestEnrollmentScopeChangeClearsForeignHarnessAuthority(t *testing.T) {
 		t.Fatalf("foreign proposals survived: %+v", proposals)
 	}
 }
+
+func TestLegacyUnscopedEnrollmentPurgesOnReplacementAndFencesStaleRuntime(t *testing.T) {
+	path := t.TempDir() + "/legacy.db"
+	storeA, err := Open(path)
+	if err != nil {
+		t.Fatalf("open storeA: %v", err)
+	}
+	defer storeA.Close()
+	ctx := context.Background()
+
+	first := Enrollment{
+		InstanceID:   "instance-legacy",
+		SecretRef:    "ref-legacy",
+		TokenSHA256:  []byte{1},
+		ExpiresAt:    time.Now().UTC().Add(time.Hour),
+		ControlURL:   "https://control-a.example",
+		InstanceKind: "member",
+		EnrolledAt:   time.Now().UTC(),
+	}
+	if err := storeA.SaveEnrollment(ctx, first); err != nil {
+		t.Fatalf("save first: %v", err)
+	}
+	if err := storeA.RegisterWorktree(ctx, testWorktree("wt-legacy", "dev:9", "ino:9")); err != nil {
+		t.Fatalf("register legacy worktree: %v", err)
+	}
+	// Simulate an upgraded DB where enrollment.scope defaulted to ''.
+	if _, err := storeA.writeDB.ExecContext(ctx, `UPDATE enrollment SET scope = '' WHERE id = 1`); err != nil {
+		t.Fatalf("clear scope: %v", err)
+	}
+
+	// Replacement enrollment as first action MUST purge unscoped legacy rows.
+	storeB, err := Open(path)
+	if err != nil {
+		t.Fatalf("open storeB: %v", err)
+	}
+	defer storeB.Close()
+	second := first
+	second.InstanceID = "instance-new"
+	second.ControlURL = "https://control-b.example"
+	second.SecretRef = "ref-new"
+	if err := storeB.SaveEnrollment(ctx, second); err != nil {
+		t.Fatalf("save replacement: %v", err)
+	}
+	if worktrees, err := storeB.Worktrees(ctx); err != nil || len(worktrees) != 0 {
+		t.Fatalf("legacy unscoped worktree survived replacement: %+v err=%v", worktrees, err)
+	}
+
+	// Stale already-open runtime storeA (pinned to first.Scope()) MUST fail
+	// closed on subsequent writes instead of polluting the replacement scope.
+	if err := storeA.RegisterWorktree(ctx, testWorktree("wt-stale", "dev:10", "ino:10")); !errors.Is(err, ErrEnrollmentScopeMismatch) {
+		t.Fatalf("stale runtime write = %v, want ErrEnrollmentScopeMismatch", err)
+	}
+	if err := storeA.AdoptEnrollmentScope(ctx, first.Scope()); !errors.Is(err, ErrEnrollmentScopeMismatch) {
+		t.Fatalf("stale AdoptEnrollmentScope = %v, want ErrEnrollmentScopeMismatch", err)
+	}
+}
+
+func TestLaunchIncarnationExclusionAndOldStopReplayPrevention(t *testing.T) {
+	store, _ := openStore(t)
+	ctx := context.Background()
+
+	// First physical launch incarnation acquires lock.
+	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
+		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-1",
+	}); err != nil {
+		t.Fatalf("acquire launch-1: %v", err)
+	}
+	// Concurrent second launch for the SAME run+session MUST be rejected.
+	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
+		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-2",
+	}); !errors.Is(err, ErrLaunchAlreadyActive) {
+		t.Fatalf("duplicate concurrent launch = %v, want ErrLaunchAlreadyActive", err)
+	}
+
+	// Record and atomically acknowledge stop receipt for launch-1.
+	if err := store.RecordWorktreeRelease(ctx, WorktreeRelease{
+		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1",
+		LaunchID: "launch-1", ReceiptID: "rcpt-1", OSMechanism: "windows_job_object", Pid: 100,
+	}); err != nil {
+		t.Fatalf("record launch-1 release: %v", err)
+	}
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-1", time.Now().UTC()); err != nil {
+		t.Fatalf("ack launch-1: %v", err)
+	}
+
+	// Reacquisition for launch-2 MUST clear the old stop receipt so old stop
+	// proof cannot be replayed against launch-2.
+	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
+		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1", LaunchID: "launch-2",
+	}); err != nil {
+		t.Fatalf("acquire launch-2: %v", err)
+	}
+	if receipt, err := store.WorktreeReleaseFor(ctx, "wt-a", "run-1"); err != nil || receipt != nil {
+		t.Fatalf("prior stop receipt survived reacquisition: %+v err=%v", receipt, err)
+	}
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-1", time.Now().UTC()); !errors.Is(err, ErrWorktreeReleaseNotProven) {
+		t.Fatalf("ack without new receipt = %v, want ErrWorktreeReleaseNotProven", err)
+	}
+}
+
+func TestPendingReleaseRecoversCrashBetweenAckAndLockDeletion(t *testing.T) {
+	store, _ := openStore(t)
+	ctx := context.Background()
+
+	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
+		WorktreeID: "wt-crash", OwnerRunID: "run-c", OwnerSessionID: "session-c", LaunchID: "launch-c",
+	}); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if err := store.RecordWorktreeRelease(ctx, WorktreeRelease{
+		WorktreeID: "wt-crash", OwnerRunID: "run-c", OwnerSessionID: "session-c",
+		LaunchID: "launch-c", OSMechanism: "linux_process_group", Pid: 77,
+	}); err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	// Simulate legacy partial settlement where receipt was marked acked while
+	// lock row remained present.
+	if _, err := store.writeDB.ExecContext(ctx, `UPDATE worktree_releases SET acknowledged_at = ? WHERE worktree_id = ?`, formatTime(time.Now().UTC()), "wt-crash"); err != nil {
+		t.Fatalf("simulate partial ack: %v", err)
+	}
+	pending, err := store.PendingWorktreeReleases(ctx)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("recovery must surface dangling lock with acked receipt: %+v err=%v", pending, err)
+	}
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-crash", "run-c", time.Now().UTC()); err != nil {
+		t.Fatalf("settle recovery: %v", err)
+	}
+	if _, found, _ := store.WorktreeLockFor(ctx, "wt-crash"); found {
+		t.Fatal("dangling lock survived atomic settlement")
+	}
+}

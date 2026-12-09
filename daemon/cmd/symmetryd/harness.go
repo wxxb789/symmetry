@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,6 +13,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
@@ -276,9 +279,6 @@ func syncSelectedBundle(ctx context.Context, runtime *daemonRuntime) (*bundleSyn
 	if err := saveApprovals(ctx, runtime.store, approvals); err != nil {
 		return nil, err
 	}
-	if err := cacheBundle(ctx, runtime.store, response); err != nil {
-		return nil, err
-	}
 
 	engine, err := harnessEngine(ctx, runtime.store, runtime.enrollment, utcNow)
 	if err != nil {
@@ -310,6 +310,12 @@ func syncSelectedBundle(ctx context.Context, runtime *daemonRuntime) (*bundleSyn
 	if err := saveManagedState(ctx, runtime.store, revision, result.State); err != nil {
 		return nil, err
 	}
+	// Persist the cached bundle revision ONLY AFTER staging and projection
+	// succeed, so a failed projection is retried on the next heartbeat instead
+	// of being short-circuited as already installed.
+	if err := cacheBundle(ctx, runtime.store, response); err != nil {
+		return nil, err
+	}
 
 	return &bundleSyncOutcome{
 		Revision:        revision.Revision,
@@ -338,7 +344,25 @@ func submitMergeProposals(
 		}
 		proposal := action.Merge
 		proposalID := mergeProposalID(revision.ID, proposal.ArtifactID)
-		preview := proposalPreviewSHA256(*proposal)
+
+		// Scrub both unified_diff and managed_patch through the mandatory
+		// egress boundary BEFORE persisting to SQLite or computing the
+		// preview digest, so raw secrets never reach SQLite or Control.
+		scrubbedDiffBytes, err := runtime.scrubText([]byte(proposal.UnifiedDiff))
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		scrubbedPatchBytes, err := runtime.scrubText(proposal.ManagedPatch)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		scrubbedDiff := string(scrubbedDiffBytes)
+		scrubbedProposal := *proposal
+		scrubbedProposal.UnifiedDiff = scrubbedDiff
+		scrubbedProposal.ManagedPatch = scrubbedPatchBytes
+		preview := proposalPreviewSHA256(scrubbedProposal)
 
 		persisted := state.Proposal{
 			ProposalID:        proposalID,
@@ -348,15 +372,11 @@ func submitMergeProposals(
 			ManifestSHA256:    revision.ManifestSHA256,
 			ContentSHA256:     proposal.ContentSHA256,
 			BaseContentSHA256: proposal.BaseContentSHA256,
-			UnifiedDiff:       proposal.UnifiedDiff,
+			UnifiedDiff:       scrubbedDiff,
 			ManagedKeys:       proposal.ManagedKeys,
-			ManagedPatch:      proposal.ManagedPatch,
+			ManagedPatch:      scrubbedPatchBytes,
 			PreviewSHA256:     preview,
 			State:             "pending",
-		}
-		if err := runtime.store.SaveProposal(ctx, persisted); err != nil {
-			failures = append(failures, err)
-			continue
 		}
 
 		body, err := json.Marshal(map[string]any{
@@ -368,9 +388,9 @@ func submitMergeProposals(
 			"manifest_sha256":     revision.ManifestSHA256,
 			"content_sha256":      proposal.ContentSHA256,
 			"base_content_sha256": proposal.BaseContentSHA256,
-			"unified_diff":        proposal.UnifiedDiff,
+			"unified_diff":        scrubbedDiff,
 			"managed_keys":        proposal.ManagedKeys,
-			"managed_patch":       string(proposal.ManagedPatch),
+			"managed_patch":       string(scrubbedPatchBytes),
 			"preview_sha256":      preview,
 		})
 		if err != nil {
@@ -382,8 +402,15 @@ func submitMergeProposals(
 			failures = append(failures, err)
 			continue
 		}
+		// Persist locally ONLY AFTER Control accepts the submission so a failed
+		// submit cannot silently replace a previously consented preview A with
+		// unsubmitted preview B.
 		if _, err := runtime.client.SubmitMergeProposal(ctx, runtime.token, runtime.instanceID(), scrubbed); err != nil {
 			failures = append(failures, fmt.Errorf("submit proposal %s: %w", proposalID, err))
+			continue
+		}
+		if err := runtime.store.SaveProposal(ctx, persisted); err != nil {
+			failures = append(failures, err)
 			continue
 		}
 		submitted++
@@ -485,10 +512,26 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 		return fmt.Errorf("merge proposal %q is not known to this daemon", proposalID)
 	}
 
-	// Consent is Control's decision, not a local assumption.
-	status, err := runtime.client.MergeProposalStatus(ctx, runtime.token, runtime.instanceID(), proposalID)
+	previewSHA := target.PreviewSHA256
+	if previewSHA == "" {
+		previewSHA = previewSHA256([]string{
+			target.ArtifactID,
+			target.TargetPath,
+			target.ContentSHA256,
+			target.BaseContentSHA256,
+			target.UnifiedDiff,
+			string(target.ManagedPatch),
+		})
+	}
+
+	// Consent is Control's decision and MUST bind the exact reviewed preview
+	// digest so preview A consent can never authorize or mark preview B applied.
+	status, err := runtime.client.MergeProposalStatus(ctx, runtime.token, runtime.instanceID(), proposalID, previewSHA)
 	if err != nil {
 		return err
+	}
+	if status.PreviewSHA256 != "" && status.PreviewSHA256 != previewSHA {
+		return fmt.Errorf("merge proposal %q preview digest mismatch: control has %s, local has %s", proposalID, status.PreviewSHA256, previewSHA)
 	}
 	switch status.State {
 	case "consented":
@@ -518,31 +561,96 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 		return err
 	}
 
-	proposal := harnesssync.MergeProposal{
-		ArtifactID:        target.ArtifactID,
-		TargetPath:        target.TargetPath,
-		BundleRevisionID:  target.BundleRevisionID,
-		BundleRevision:    revision.Revision,
-		ManifestSHA256:    target.ManifestSHA256,
-		ContentSHA256:     target.ContentSHA256,
+	// Check for an existing durable apply intent for this exact preview digest.
+	// If a previous attempt wrote the file locally and crashed before Control's
+	// applied ACK landed, replay the exact digest idempotently instead of
+	// failing with ErrStaleMergeProposal against the already-updated file.
+	priorIntent, err := runtime.store.MergeApplyIntentFor(ctx, proposalID)
+	if err != nil {
+		return err
+	}
+	alreadyAppliedLocally := false
+	if priorIntent != nil && priorIntent.PreviewSHA256 == previewSHA {
+		switch priorIntent.Outcome {
+		case "applied_local", "acked":
+			alreadyAppliedLocally = true
+		case "pending":
+			currentSHA, readErr := readManagedTargetSHA256(engine.ManagedRoot, target.TargetPath)
+			if readErr == nil && currentSHA != "" && currentSHA != target.BaseContentSHA256 {
+				alreadyAppliedLocally = true
+				if err := runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
+					ProposalID:        proposalID,
+					PreviewSHA256:     previewSHA,
+					BaseContentSHA256: target.BaseContentSHA256,
+					TargetPath:        target.TargetPath,
+					Outcome:           "applied_local",
+					AppliedSHA256:     currentSHA,
+					UpdatedAt:         utcNow(),
+				}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	if !alreadyAppliedLocally {
+		if err := runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
+			ProposalID:        proposalID,
+			PreviewSHA256:     previewSHA,
+			BaseContentSHA256: target.BaseContentSHA256,
+			TargetPath:        target.TargetPath,
+			Outcome:           "pending",
+			UpdatedAt:         utcNow(),
+		}); err != nil {
+			return err
+		}
+
+		proposal := harnesssync.MergeProposal{
+			ArtifactID:        target.ArtifactID,
+			TargetPath:        target.TargetPath,
+			BundleRevisionID:  target.BundleRevisionID,
+			BundleRevision:    revision.Revision,
+			ManifestSHA256:    target.ManifestSHA256,
+			ContentSHA256:     target.ContentSHA256,
+			BaseContentSHA256: target.BaseContentSHA256,
+			UnifiedDiff:       target.UnifiedDiff,
+			ManagedKeys:       target.ManagedKeys,
+			ManagedPatch:      target.ManagedPatch,
+		}
+		result, applyErr := engine.ApplyMerge(revision, proposal, managed)
+		if applyErr != nil {
+			return applyErr
+		}
+		if err := saveManagedState(ctx, runtime.store, revision, result.State); err != nil {
+			return err
+		}
+		appliedSHA, _ := readManagedTargetSHA256(engine.ManagedRoot, target.TargetPath)
+		if err := runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
+			ProposalID:        proposalID,
+			PreviewSHA256:     previewSHA,
+			BaseContentSHA256: target.BaseContentSHA256,
+			TargetPath:        target.TargetPath,
+			Outcome:           "applied_local",
+			AppliedSHA256:     appliedSHA,
+			UpdatedAt:         utcNow(),
+		}); err != nil {
+			return err
+		}
+	}
+
+	applied, err := runtime.client.MarkMergeProposalApplied(ctx, runtime.token, runtime.instanceID(), proposalID, previewSHA)
+	if err != nil {
+		return err
+	}
+
+	_ = runtime.store.SaveMergeApplyIntent(ctx, state.MergeApplyIntent{
+		ProposalID:        proposalID,
+		PreviewSHA256:     previewSHA,
 		BaseContentSHA256: target.BaseContentSHA256,
-		UnifiedDiff:       target.UnifiedDiff,
-		ManagedKeys:       target.ManagedKeys,
-		ManagedPatch:      target.ManagedPatch,
-	}
-	result, err := engine.ApplyMerge(revision, proposal, managed)
-	if err != nil {
-		return err
-	}
-	if err := saveManagedState(ctx, runtime.store, revision, result.State); err != nil {
-		return err
-	}
-
-	applied, err := runtime.client.MarkMergeProposalApplied(ctx, runtime.token, runtime.instanceID(), proposalID)
-	if err != nil {
-		return err
-	}
-
+		TargetPath:        target.TargetPath,
+		Outcome:           "acked",
+		UpdatedAt:         utcNow(),
+	})
 	target.State = applied.State
 	target.AppliedAt = utcNow()
 	if err := runtime.store.SaveProposal(ctx, *target); err != nil {
@@ -550,4 +658,13 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 	}
 	_, writeErr := fmt.Fprintf(stdout, "applied merge proposal %s to %s\n", proposalID, target.TargetPath)
 	return writeErr
+}
+
+func readManagedTargetSHA256(managedRoot, targetPath string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(managedRoot, filepath.FromSlash(targetPath)))
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(bytes.Clone(data))
+	return hex.EncodeToString(sum[:]), nil
 }

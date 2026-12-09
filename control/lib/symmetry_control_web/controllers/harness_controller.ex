@@ -12,8 +12,8 @@ defmodule SymmetryControlWeb.HarnessController do
   alias SymmetryControlWeb.ContractRequest
   alias SymmetryControlWeb.WireErrors
 
-  def current_bundle(conn, %{"instance_id" => instance_id}) do
-    instance_read(conn, instance_id, &Harness.current_bundle/1)
+  def current_bundle(conn, %{"instance_id" => instance_id} = params) do
+    instance_read(conn, instance_id, &Harness.bundle_for_instance(&1, params))
   end
 
   def publish(conn, _params) do
@@ -80,10 +80,12 @@ defmodule SymmetryControlWeb.HarnessController do
     end
   end
 
-  def proposal_status(conn, %{"instance_id" => instance_id, "proposal_id" => proposal_id}) do
+  def proposal_status(conn, %{"instance_id" => instance_id, "proposal_id" => proposal_id} = params) do
     case WireErrors.authorize_instance(conn, instance_id) do
       :ok ->
-        case Harness.proposal_status(instance_id, proposal_id, conn.assigns.credential) do
+        expected_sha = params["proposal_sha256"] || params["preview_sha256"]
+
+        case Harness.proposal_status(instance_id, proposal_id, conn.assigns.credential, expected_sha) do
           {:ok, ack} -> json(conn, ack)
           {:error, reason} -> WireErrors.respond(conn, reason)
         end
@@ -93,10 +95,12 @@ defmodule SymmetryControlWeb.HarnessController do
     end
   end
 
-  def proposal_applied(conn, %{"instance_id" => instance_id, "proposal_id" => proposal_id}) do
+  def proposal_applied(conn, %{"instance_id" => instance_id, "proposal_id" => proposal_id} = params) do
     case WireErrors.authorize_instance(conn, instance_id) do
       :ok ->
-        case Harness.mark_applied(instance_id, proposal_id, conn.assigns.credential) do
+        expected_sha = params["proposal_sha256"] || params["preview_sha256"]
+
+        case Harness.mark_applied(instance_id, proposal_id, conn.assigns.credential, expected_sha) do
           {:ok, ack} -> json(conn, ack)
           {:error, reason} -> WireErrors.respond(conn, reason)
         end

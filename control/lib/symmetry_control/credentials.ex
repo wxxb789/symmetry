@@ -19,23 +19,26 @@ defmodule SymmetryControl.Credentials do
   @doc "Fetches one decrypted team credential for a fenced live run."
   @spec fetch(String.t(), String.t(), map(), Credential.t()) :: {:ok, map()} | {:error, term()}
   def fetch(instance_id, name, fence, %Credential{kind: :instance_token, instance_id: instance_id}) do
-    with {:ok, context} <- instance_context(instance_id),
-         {:ok, _run} <- live_run(context, fence),
-         {:ok, credential} <- credential_row(context.team_id, name) do
-      provider_key = credential.kind
+    Repo.transaction(fn ->
+      with {:ok, context} <- instance_context(instance_id),
+           {:ok, _run} <- live_run(context, fence),
+           {:ok, credential} <- credential_row(context.team_id, name) do
+        provider_key = credential.kind
 
-      if Regex.match?(@provider_key, provider_key || "") do
-        {:ok,
-         %{
-           "schema_version" => "symmetry.v2.harness_team_credential",
-           "name" => credential.name,
-           "provider_key" => provider_key,
-           "value" => credential.secret
-         }}
+        if Regex.match?(@provider_key, provider_key || "") do
+          %{
+            "schema_version" => "symmetry.v2.harness_team_credential",
+            "name" => credential.name,
+            "provider_key" => provider_key,
+            "value" => credential.secret
+          }
+        else
+          Repo.rollback(:credential_kind_unsupported)
+        end
       else
-        {:error, :credential_kind_unsupported}
+        {:error, reason} -> Repo.rollback(reason)
       end
-    end
+    end)
   end
 
   def fetch(_instance_id, _name, _fence, _credential), do: {:error, :unauthorized}
@@ -48,7 +51,8 @@ defmodule SymmetryControl.Credentials do
                  join: u in "users",
                  on: u.id == i.owner_user_id,
                  where: i.id == type(^instance_uuid, :binary_id),
-                 select: %{id: i.id, team_id: u.team_id}
+                 select: %{id: i.id, team_id: u.team_id},
+                 lock: "FOR SHARE"
              ) do
           nil -> {:error, :instance_not_found}
           context -> {:ok, context}
@@ -69,15 +73,16 @@ defmodule SymmetryControl.Credentials do
       run =
         Repo.one(
           from r in "runs",
-            where: r.id == type(^run_uuid, :binary_id) and r.instance_id == type(^context.id, :binary_id),
-            select: %{id: r.id, state: r.state, claim_id: r.claim_id, generation: r.generation}
+            where: r.id == type(^run_uuid, :binary_id) and r.instance_id == ^context.id,
+            select: %{id: r.id, state: r.state, claim_id: r.claim_id, generation: r.generation},
+            lock: "FOR SHARE"
         )
 
       cond do
         is_nil(run) or run.state not in @active_run_states ->
           {:error, :run_fence_stale}
 
-        run.claim_id != claim_uuid or run.generation != generation ->
+        run.claim_id != Ecto.UUID.dump!(claim_uuid) or run.generation != generation ->
           {:error, :run_fence_stale}
 
         not live_lease?(run.id, claim_uuid, runtime_epoch) ->
@@ -95,23 +100,26 @@ defmodule SymmetryControl.Credentials do
     lease =
       Repo.one(
         from l in "leases",
-          where: l.run_id == type(^run_id, :binary_id),
-          select: %{claim_id: l.claim_id, runtime_epoch: l.runtime_epoch, expires_at: l.expires_at}
+          where: l.run_id == ^run_id,
+          select: %{claim_id: l.claim_id, runtime_epoch: l.runtime_epoch, expires_at: l.expires_at},
+          lock: "FOR SHARE"
       )
 
-    not is_nil(lease) and lease.claim_id == claim_uuid and lease.runtime_epoch == runtime_epoch and
+    not is_nil(lease) and lease.claim_id == Ecto.UUID.dump!(claim_uuid) and lease.runtime_epoch == runtime_epoch and
       DateTime.after?(lease.expires_at, DateTime.utc_now())
   end
 
   defp credential_row(team_id, name) do
+    team_uuid = Ecto.UUID.load!(team_id)
+
     case Repo.one(
            from c in TeamCredential,
-             where: c.team_id == ^team_id and c.name == ^name,
+             where: c.team_id == ^team_uuid and c.name == ^name,
              select: %{name: c.name, kind: c.kind, ciphertext: c.ciphertext},
              lock: "FOR SHARE"
          ) do
       nil -> {:error, :credential_not_found}
-      row -> {:ok, %{row | secret: row.ciphertext}}
+      row -> {:ok, Map.put(row, :secret, row.ciphertext)}
     end
   end
 

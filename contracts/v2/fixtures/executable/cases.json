@@ -224,6 +224,46 @@
           }
         ]
       }
+    },
+    {
+      "name": "toml-inline-table-under-ordinary-key",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.codex/config.toml",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.toml",
+            "mode": 420,
+            "content_base64": "cHJvZmlsZSA9IHsgbW9kZWwgPSAiZ3B0LTUiIH0K"
+          }
+        ]
+      }
+    },
+    {
+      "name": "toml-multiline-string-under-ordinary-key",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.codex/config.toml",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.toml",
+            "mode": 420,
+            "content_base64": "bm90ZSA9ICIiIgpoZWxsbwoiIiIK"
+          }
+        ]
+      }
     }
   ]
 }

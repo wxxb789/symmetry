@@ -87,12 +87,18 @@ func (t *Tree) Stop(ctx context.Context, grace time.Duration) error {
 		return err
 	}
 	// Wait for the reaper goroutine to finish reaping the root before returning.
+	reapWait := grace
+	if reapWait <= 0 {
+		reapWait = 50 * time.Millisecond
+	}
+	reapTimer := time.NewTimer(reapWait)
+	defer reapTimer.Stop()
 	select {
 	case <-t.done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-time.After(5 * time.Second):
+	case <-reapTimer.C:
 		return fmt.Errorf("%w: root %d was not reaped", ErrTreeStillRunning, t.pid)
 	}
 }
@@ -123,7 +129,11 @@ func stopGroup(ctx context.Context, pgid int, grace time.Duration) error {
 		return err
 	}
 
-	if err := waitUntilGone(ctx, func() bool { return groupGone(pgid) }, 5*time.Second); err != nil {
+	killWait := grace
+	if killWait <= 0 {
+		killWait = 50 * time.Millisecond
+	}
+	if err := waitUntilGone(ctx, func() bool { return groupGone(pgid) }, killWait); err != nil {
 		return fmt.Errorf("%w: process group %d", ErrTreeStillRunning, pgid)
 	}
 	return nil

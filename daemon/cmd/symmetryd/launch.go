@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -70,7 +72,17 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 	if _, err := registerWorktree(ctx, runtime, identity, summary); err != nil {
 		return fmt.Errorf("register worktree for launch: %w", err)
 	}
-	if _, err := claimWriter(ctx, runtime, identity.WorktreeID, *runID, *session); err != nil {
+
+	launchID := newLaunchIncarnationID()
+	receiptID := newLaunchIncarnationID()
+	claimOpts := claimWriterOptions{
+		LaunchID:     launchID,
+		ClaimID:      *claimID,
+		Generation:   *generation,
+		RuntimeEpoch: *runtimeEpoch,
+		HasEpoch:     *claimID != "" || *generation > 0 || *runtimeEpoch > 0,
+	}
+	if _, err := claimWriterWithOptions(ctx, runtime, identity.WorktreeID, *runID, *session, claimOpts); err != nil {
 		return err
 	}
 
@@ -86,6 +98,11 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 			WorktreeID:     identity.WorktreeID,
 			OwnerRunID:     *runID,
 			OwnerSessionID: *session,
+			LaunchID:       launchID,
+			ReceiptID:      receiptID,
+			ClaimID:        *claimID,
+			Generation:     *generation,
+			RuntimeEpoch:   *runtimeEpoch,
 			OSMechanism:    mechanism,
 			Pid:            0,
 			ProvenAt:       utcNow(),
@@ -149,6 +166,11 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		WorktreeID:     identity.WorktreeID,
 		OwnerRunID:     *runID,
 		OwnerSessionID: *session,
+		LaunchID:       launchID,
+		ReceiptID:      receiptID,
+		ClaimID:        *claimID,
+		Generation:     *generation,
+		RuntimeEpoch:   *runtimeEpoch,
 		OSMechanism:    mechanism,
 		Pid:            tree.Pid(),
 		ProvenAt:       utcNow(),
@@ -232,30 +254,41 @@ func parseCredentialSource(value string) (harness.CredentialSource, error) {
 	return "", fmt.Errorf("launch requires --credential team|local, got %q", value)
 }
 
-// frozenRunBundle returns the sealed selected revision and an engine bound to
-// the enrollment namespace, pulling once when nothing is cached yet.
+// frozenRunBundle fetches the authoritative bundle revision bound to runID
+// (`runs.bundle_revision_id`) from Control (falling back to cached copy by ID
+// if already cached locally) and verifies its seal before freezing.
 func frozenRunBundle(ctx context.Context, runtime *daemonRuntime, runID string) (harnesssync.BundleRevision, *harnesssync.Engine, error) {
-	revision, _, err := cachedRevision(ctx, runtime.store)
+	response, err := runtime.client.FetchHarnessBundleForRun(ctx, runtime.token, runtime.instanceID(), runID)
 	if err != nil {
-		if !errors.Is(err, errNoCachedBundle) {
-			return harnesssync.BundleRevision{}, nil, err
-		}
-		outcome, syncErr := syncSelectedBundle(ctx, runtime)
-		if syncErr != nil {
-			return harnesssync.BundleRevision{}, nil, syncErr
-		}
-		if outcome == nil {
-			return harnesssync.BundleRevision{}, nil, fmt.Errorf("run %s requires a published team harness bundle", runID)
-		}
-		if revision, _, err = cachedRevision(ctx, runtime.store); err != nil {
-			return harnesssync.BundleRevision{}, nil, err
-		}
+		return harnesssync.BundleRevision{}, nil, fmt.Errorf("fetch authoritative bundle for run %s: %w", runID, err)
+	}
+	if response == nil || response.Bundle == nil {
+		return harnesssync.BundleRevision{}, nil, fmt.Errorf("run %s requires a published team harness bundle", runID)
+	}
+	revision, err := wireRevision(response.Bundle)
+	if err != nil {
+		return harnesssync.BundleRevision{}, nil, err
+	}
+	approvals, err := runtime.client.FetchHarnessApprovals(ctx, runtime.token, runtime.instanceID())
+	if err != nil {
+		return harnesssync.BundleRevision{}, nil, fmt.Errorf("fetch harness approvals for run %s: %w", runID, err)
+	}
+	if err := saveApprovals(ctx, runtime.store, approvals); err != nil {
+		return harnesssync.BundleRevision{}, nil, err
 	}
 	engine, err := harnessEngine(ctx, runtime.store, runtime.enrollment, utcNow)
 	if err != nil {
 		return harnesssync.BundleRevision{}, nil, err
 	}
 	return revision, engine, nil
+}
+
+func newLaunchIncarnationID() string {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return fmt.Sprintf("launch-%d", time.Now().UTC().UnixNano())
+	}
+	return "launch-" + hex.EncodeToString(raw[:])
 }
 
 // ensureRunHome creates the daemon-owned per-run home directory so team mode

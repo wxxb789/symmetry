@@ -92,6 +92,16 @@ func openRuntimeAt(ctx context.Context, statePath string) (*daemonRuntime, error
 		_ = store.Close()
 		return nil, err
 	}
+	// Enforce the scrubbing boundary structurally on every outbox insertion
+	// through this runtime's store so raw bytes cannot bypass scrubbing.
+	store.SetOutboxScrubber(func(raw []byte) ([]byte, error) {
+		if isJSONObjectBytes(raw) {
+			scrubbed, _, err := boundary.Envelope(raw)
+			return scrubbed, err
+		}
+		scrubbed, _, err := boundary.StructuredPayload(raw)
+		return scrubbed, err
+	})
 
 	return &daemonRuntime{
 		client:     client,
@@ -111,17 +121,37 @@ func (r *daemonRuntime) close() error {
 
 func (r *daemonRuntime) instanceID() string { return r.enrollment.InstanceID }
 
-// scrubStructured routes one complete content-bearing document through the
-// mandatory boundary. A missing boundary is an error, never a raw passthrough.
+// scrubStructured routes one complete HTTP transport envelope through the
+// mandatory schema-preserving boundary. A missing boundary is an error, never a
+// raw passthrough. Unlike ScrubStructuredPayload, Envelope never collapses a
+// valid >16 KiB JSON object envelope into a bare JSON string placeholder.
 func (r *daemonRuntime) scrubStructured(raw []byte) ([]byte, error) {
 	if r == nil || r.boundary == nil {
 		return nil, egress.ErrUnavailable
 	}
-	scrubbed, _, err := r.boundary.StructuredPayload(raw)
+	scrubbed, _, err := r.boundary.Envelope(raw)
 	if err != nil {
 		return nil, err
 	}
 	return scrubbed, nil
+}
+
+// scrubText routes one prose/diff/patch field through the mandatory boundary
+// before local persistence or emission.
+func (r *daemonRuntime) scrubText(raw []byte) ([]byte, error) {
+	if r == nil || r.boundary == nil {
+		return nil, egress.ErrUnavailable
+	}
+	scrubbed, _, err := r.boundary.Text(raw)
+	if err != nil {
+		return nil, err
+	}
+	return scrubbed, nil
+}
+
+func isJSONObjectBytes(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}'
 }
 
 // journalOutbox persists one scrubbed effect before any HTTP attempt.

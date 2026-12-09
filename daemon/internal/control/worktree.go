@@ -97,6 +97,7 @@ type MergeProposalAck struct {
 	ProposalID    string `json:"proposal_id"`
 	ArtifactID    string `json:"artifact_id"`
 	State         string `json:"state"`
+	PreviewSHA256 string `json:"preview_sha256,omitempty"`
 	UpdatedAt     string `json:"updated_at"`
 }
 
@@ -204,7 +205,19 @@ func (c *Client) ReleaseWorktree(ctx context.Context, instanceToken, instanceID 
 // FetchHarnessBundle returns the current Team Harness Bundle revision.
 func (c *Client) FetchHarnessBundle(ctx context.Context, instanceToken, instanceID string) (*HarnessBundleResponse, error) {
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/bundle"
+	return c.fetchHarnessBundlePath(ctx, instanceToken, path)
+}
 
+// FetchHarnessBundleForRun returns the exact bundle revision bound to runID
+// (`runs.bundle_revision_id`) on Control.
+func (c *Client) FetchHarnessBundleForRun(ctx context.Context, instanceToken, instanceID, runID string) (*HarnessBundleResponse, error) {
+	query := url.Values{}
+	query.Set("run_id", runID)
+	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/bundle?" + query.Encode()
+	return c.fetchHarnessBundlePath(ctx, instanceToken, path)
+}
+
+func (c *Client) fetchHarnessBundlePath(ctx context.Context, instanceToken, path string) (*HarnessBundleResponse, error) {
 	var bundle HarnessBundleResponse
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, "harness-bundle", &bundle, requestOptions{bearer: instanceToken}); err != nil {
 		return nil, err
@@ -228,9 +241,15 @@ func (c *Client) FetchHarnessApprovals(ctx context.Context, instanceToken, insta
 	return &approvals, nil
 }
 
-// MergeProposalStatus returns Control's authoritative decision for one proposal.
-func (c *Client) MergeProposalStatus(ctx context.Context, instanceToken, instanceID, proposalID string) (*MergeProposalAck, error) {
+// MergeProposalStatus returns Control's authoritative decision for one proposal
+// bound to the exact reviewed preview digest when provided.
+func (c *Client) MergeProposalStatus(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256 string) (*MergeProposalAck, error) {
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/merge-proposals/" + url.PathEscape(proposalID)
+	if previewSHA256 != "" {
+		query := url.Values{}
+		query.Set("proposal_sha256", previewSHA256)
+		path += "?" + query.Encode()
+	}
 
 	var ack MergeProposalAck
 	if err := c.doJSON(ctx, http.MethodGet, path, nil, "harness-merge-proposal-ack", &ack, requestOptions{bearer: instanceToken}); err != nil {
@@ -239,9 +258,14 @@ func (c *Client) MergeProposalStatus(ctx context.Context, instanceToken, instanc
 	return &ack, nil
 }
 
-// MarkMergeProposalApplied reports the exact proposal this daemon applied.
-func (c *Client) MarkMergeProposalApplied(ctx context.Context, instanceToken, instanceID, proposalID string) (*MergeProposalAck, error) {
+// MarkMergeProposalApplied reports the exact preview digest this daemon applied.
+func (c *Client) MarkMergeProposalApplied(ctx context.Context, instanceToken, instanceID, proposalID, previewSHA256 string) (*MergeProposalAck, error) {
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/merge-proposals/" + url.PathEscape(proposalID) + "/applied"
+	if previewSHA256 != "" {
+		query := url.Values{}
+		query.Set("proposal_sha256", previewSHA256)
+		path += "?" + query.Encode()
+	}
 
 	var ack MergeProposalAck
 	if err := c.doJSON(ctx, http.MethodPost, path, nil, "harness-merge-proposal-ack", &ack, requestOptions{bearer: instanceToken}); err != nil {

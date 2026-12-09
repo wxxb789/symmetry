@@ -22,9 +22,11 @@ const (
 	MaxProbeTimeout = 5 * time.Second
 	// DefaultMaxOutputBytes bounds stdout+stderr combined for one probe.
 	DefaultMaxOutputBytes = 64 * 1024
-	// probePipeGrace bounds how long a probe waits for inherited pipe handles to
-	// close once the process tree is proven gone.
-	probePipeGrace = 2 * time.Second
+	// MaxOutputBytes is the hard absolute ceiling on stdout+stderr combined.
+	MaxOutputBytes = 64 * 1024
+	// probeCleanupReserve holds cleanup budget (stop + pipe drain) inside the
+	// single end-to-end probe deadline so cleanup never exceeds the total cap.
+	probeCleanupReserve = 250 * time.Millisecond
 )
 
 // ProbeSpec is one bounded, shell-free CLI invocation.
@@ -57,10 +59,14 @@ var ErrContainmentUnproven = errors.New("harness: probe containment could not be
 
 // RunProbe executes spec with no shell interpolation, a minimal environment,
 // an explicit working directory, and process-tree containment established
-// before the child executes untrusted code.
+// before the child executes untrusted code. One single end-to-end deadline
+// bounds process creation, execution, tree termination, and pipe drain.
 func RunProbe(ctx context.Context, spec ProbeSpec) (ProbeOutput, error) {
 	if strings.TrimSpace(spec.Executable) == "" {
 		return ProbeOutput{}, errors.New("harness: probe executable is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if spec.Timeout <= 0 {
 		spec.Timeout = DefaultProbeTimeout
@@ -68,8 +74,29 @@ func RunProbe(ctx context.Context, spec ProbeSpec) (ProbeOutput, error) {
 	if spec.Timeout > MaxProbeTimeout {
 		return ProbeOutput{}, fmt.Errorf("harness: probe timeout %s exceeds the %s bound", spec.Timeout, MaxProbeTimeout)
 	}
-	if spec.MaxBytes <= 0 {
+	if spec.MaxBytes <= 0 || spec.MaxBytes > MaxOutputBytes {
 		spec.MaxBytes = DefaultMaxOutputBytes
+	}
+
+	// Start ONE single end-to-end deadline BEFORE process creation so startup,
+	// execution, tree stop, and pipe drain all fit inside spec.Timeout (<= 5s).
+	probeCtx, cancel := context.WithTimeout(ctx, spec.Timeout)
+	defer cancel()
+	deadline, _ := probeCtx.Deadline()
+	if err := probeCtx.Err(); err != nil {
+		return ProbeOutput{TimedOut: true}, nil
+	}
+
+	// Reserve cleanup time inside the same end-to-end deadline so a sleeping
+	// child is interrupted early enough for Stop + pipe drain to finish before
+	// deadline expires.
+	reserve := probeCleanupReserve
+	if half := spec.Timeout / 3; half < reserve {
+		reserve = half
+	}
+	runDeadline := deadline.Add(-reserve)
+	if !runDeadline.After(time.Now()) {
+		runDeadline = deadline
 	}
 
 	budget := &outputBudget{remaining: spec.MaxBytes}
@@ -122,23 +149,37 @@ func RunProbe(ctx context.Context, spec ProbeSpec) (ProbeOutput, error) {
 		close(exited)
 	}()
 
-	timer := time.NewTimer(spec.Timeout)
-	defer timer.Stop()
+	runWait := time.Until(runDeadline)
+	if runWait < 0 {
+		runWait = 0
+	}
+	runTimer := time.NewTimer(runWait)
+	defer runTimer.Stop()
 	select {
 	case <-exited:
-	case <-ctx.Done():
+	case <-probeCtx.Done():
 		output.TimedOut = true
-	case <-timer.C:
+	case <-runTimer.C:
 		output.TimedOut = true
 	}
 
-	// Always terminate and prove the whole tree gone: a descendant of a
-	// "successful" probe must not survive with the daemon's pipe handles.
-	stopCtx, cancel := context.WithTimeout(context.Background(), probePipeGrace)
-	defer cancel()
-	if err := tree.Stop(stopCtx, probePipeGrace); err != nil {
+	// Always terminate and prove the whole tree gone within the SAME end-to-end
+	// deadline (never spawning fresh 2s+2s timers past expiry).
+	remaining := time.Until(deadline)
+	if remaining < 50*time.Millisecond {
+		remaining = 50 * time.Millisecond
+	}
+	stopGrace := remaining / 2
+	if stopGrace < 25*time.Millisecond {
+		stopGrace = 25 * time.Millisecond
+	}
+	stopCtx, stopCancel := context.WithDeadline(context.Background(), time.Now().Add(remaining))
+	defer stopCancel()
+	if err := tree.Stop(stopCtx, stopGrace); err != nil {
 		output.Stdout, output.Stderr = stdout.snapshot(), stderr.snapshot()
 		output.Truncated = budget.truncated()
+		_ = stdoutRead.Close()
+		_ = stderrRead.Close()
 		return output, fmt.Errorf("%w: %v", ErrContainmentUnproven, err)
 	}
 
@@ -147,13 +188,23 @@ func RunProbe(ctx context.Context, spec ProbeSpec) (ProbeOutput, error) {
 		readers.Wait()
 		close(readersDone)
 	}()
+	drainWait := time.Until(deadline)
+	if drainWait < 20*time.Millisecond {
+		drainWait = 20 * time.Millisecond
+	}
+	drainTimer := time.NewTimer(drainWait)
+	defer drainTimer.Stop()
 	select {
 	case <-readersDone:
-	case <-time.After(probePipeGrace):
-		// A surviving holder of the pipe would otherwise stall discovery. The
-		// tree is proven gone, so the report is bounded even if a handle leaked
-		// through an unrelated process.
-		budget.markTruncated()
+	case <-drainTimer.C:
+		// An inherited pipe handle is still open after tree stop: descendant
+		// containment is not proven (e.g. a child escaped its process group on
+		// Unix). Fail closed instead of treating a leaked pipe as benign.
+		_ = stdoutRead.Close()
+		_ = stderrRead.Close()
+		output.Stdout, output.Stderr = stdout.snapshot(), stderr.snapshot()
+		output.Truncated = budget.truncated()
+		return output, fmt.Errorf("%w: inherited probe pipe stayed open past deadline", ErrContainmentUnproven)
 	}
 
 	output.Stdout, output.Stderr = stdout.snapshot(), stderr.snapshot()

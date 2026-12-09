@@ -44,6 +44,10 @@ type claimBody struct {
 	OwnerRunID      string `json:"owner_run_id"`
 	OwnerSessionID  string `json:"owner_session_id"`
 	AccessMode      string `json:"access_mode"`
+	ClaimID         string `json:"claim_id,omitempty"`
+	Generation      int64  `json:"generation,omitempty"`
+	RuntimeEpoch    *int64 `json:"runtime_epoch,omitempty"`
+	LaunchID        string `json:"launch_id,omitempty"`
 }
 
 type releaseBody struct {
@@ -51,12 +55,18 @@ type releaseBody struct {
 	LocalWorktreeID string        `json:"local_worktree_id"`
 	OwnerRunID      string        `json:"owner_run_id"`
 	OwnerSessionID  string        `json:"owner_session_id"`
+	ClaimID         string        `json:"claim_id,omitempty"`
+	Generation      int64         `json:"generation,omitempty"`
+	RuntimeEpoch    *int64        `json:"runtime_epoch,omitempty"`
+	LaunchID        string        `json:"launch_id,omitempty"`
 	StopProof       stopProofBody `json:"stop_proof"`
 }
 
 type stopProofBody struct {
 	WaitStopped bool   `json:"wait_stopped"`
 	OSMechanism string `json:"os_mechanism"`
+	LaunchID    string `json:"launch_id,omitempty"`
+	ReceiptID   string `json:"receipt_id,omitempty"`
 }
 
 type heartbeatClaim struct {
@@ -294,6 +304,16 @@ func runClaim(ctx context.Context, args []string, stdout io.Writer) error {
 	return writeJSON(stdout, ack)
 }
 
+// claimWriterOptions carries optional fence and physical launch incarnation
+// identity so supervised launches bind exclusively to one OS process tree.
+type claimWriterOptions struct {
+	LaunchID     string
+	ClaimID      string
+	Generation   int64
+	RuntimeEpoch int64
+	HasEpoch     bool
+}
+
 // claimWriter takes the single writer claim on Control and mirrors it locally.
 // Only the owning session may retain it; a different session on the same run is
 // rejected by both stores.
@@ -302,32 +322,75 @@ func claimWriter(
 	runtime *daemonRuntime,
 	worktreeID, runID, session string,
 ) (*state.WorktreeLock, error) {
-	body, err := json.Marshal(claimBody{
+	return claimWriterWithOptions(ctx, runtime, worktreeID, runID, session, claimWriterOptions{})
+}
+
+func claimWriterWithOptions(
+	ctx context.Context,
+	runtime *daemonRuntime,
+	worktreeID, runID, session string,
+	opts claimWriterOptions,
+) (*state.WorktreeLock, error) {
+	lock := state.WorktreeLock{
+		WorktreeID:     worktreeID,
+		OwnerRunID:     runID,
+		OwnerSessionID: session,
+		LaunchID:       opts.LaunchID,
+		ClaimID:        opts.ClaimID,
+		Generation:     opts.Generation,
+		RuntimeEpoch:   opts.RuntimeEpoch,
+		State:          "writer",
+	}
+	// When a physical launch incarnation is requested, exclusively admit it in
+	// SQLite BEFORE contacting Control or starting a child process so two
+	// concurrent launches for the same owner can never both start processes.
+	if opts.LaunchID != "" {
+		if err := runtime.store.AcquireWorktreeLock(ctx, lock); err != nil {
+			return nil, err
+		}
+	}
+
+	req := claimBody{
 		SchemaVersion:   "symmetry.v2.worktree_claim",
 		LocalWorktreeID: worktreeID,
 		OwnerRunID:      runID,
 		OwnerSessionID:  session,
 		AccessMode:      "writer",
-	})
+		ClaimID:         opts.ClaimID,
+		Generation:      opts.Generation,
+		LaunchID:        opts.LaunchID,
+	}
+	if opts.HasEpoch {
+		epoch := opts.RuntimeEpoch
+		req.RuntimeEpoch = &epoch
+	}
+	body, err := json.Marshal(req)
 	if err != nil {
+		if opts.LaunchID != "" {
+			_ = runtime.store.ReleaseWorktreeLock(ctx, worktreeID, runID, session, true)
+		}
 		return nil, err
 	}
 	scrubbed, err := runtime.scrubStructured(body)
 	if err != nil {
+		if opts.LaunchID != "" {
+			_ = runtime.store.ReleaseWorktreeLock(ctx, worktreeID, runID, session, true)
+		}
 		return nil, err
 	}
 	if _, err := runtime.client.ClaimWorktree(ctx, runtime.token, runtime.instanceID(), scrubbed); err != nil {
+		if opts.LaunchID != "" {
+			// Control rejected admission before any child process was started;
+			// roll back the local pre-admission reservation.
+			_ = runtime.store.ReleaseWorktreeLock(ctx, worktreeID, runID, session, true)
+		}
 		return nil, err
 	}
 
-	lock := state.WorktreeLock{
-		WorktreeID:     worktreeID,
-		OwnerRunID:     runID,
-		OwnerSessionID: session,
-		State:          "writer",
-	}
-	if err := runtime.store.AcquireWorktreeLock(ctx, lock); err != nil {
-		return nil, fmt.Errorf("control admitted the claim but the local lock failed: %w", err)
+	if opts.LaunchID == "" {
+		if err := runtime.store.AcquireWorktreeLock(ctx, lock); err != nil {
+			return nil, fmt.Errorf("control admitted the claim but the local lock failed: %w", err)
+		}
 	}
 	return &lock, nil
 }
@@ -383,6 +446,13 @@ func releaseWriter(
 	if receipt.OSMechanism == "" {
 		return nil, state.ErrWorktreeReleaseNotProven
 	}
+	// Verify the stop receipt is bound to the active physical launch incarnation
+	// (if any) so an old stop proof can never release a newer launch.
+	if lock, found, err := runtime.store.WorktreeLockFor(ctx, worktreeID); err != nil {
+		return nil, err
+	} else if found && lock.OwnerRunID == runID && lock.LaunchID != "" && receipt.LaunchID != lock.LaunchID {
+		return nil, fmt.Errorf("%w: receipt launch %q does not match active launch %q", state.ErrWorktreeReleaseNotProven, receipt.LaunchID, lock.LaunchID)
+	}
 
 	if err := sendWorktreeRelease(ctx, runtime, receipt); err != nil {
 		return nil, err
@@ -396,13 +466,26 @@ func releaseWriter(
 // sendWorktreeRelease posts one proven stop and validates the ACK envelope.
 func sendWorktreeRelease(ctx context.Context, runtime *daemonRuntime, receipt *state.WorktreeRelease) error {
 	if receipt.AcknowledgedAt.IsZero() {
-		body, err := json.Marshal(releaseBody{
+		req := releaseBody{
 			SchemaVersion:   "symmetry.v2.worktree_release",
 			LocalWorktreeID: receipt.WorktreeID,
 			OwnerRunID:      receipt.OwnerRunID,
 			OwnerSessionID:  receipt.OwnerSessionID,
-			StopProof:       stopProofBody{WaitStopped: true, OSMechanism: receipt.OSMechanism},
-		})
+			ClaimID:         receipt.ClaimID,
+			Generation:      receipt.Generation,
+			LaunchID:        receipt.LaunchID,
+			StopProof: stopProofBody{
+				WaitStopped: true,
+				OSMechanism: receipt.OSMechanism,
+				LaunchID:    receipt.LaunchID,
+				ReceiptID:   receipt.ReceiptID,
+			},
+		}
+		if receipt.ClaimID != "" || receipt.Generation > 0 || receipt.RuntimeEpoch > 0 {
+			epoch := receipt.RuntimeEpoch
+			req.RuntimeEpoch = &epoch
+		}
+		body, err := json.Marshal(req)
 		if err != nil {
 			return err
 		}
@@ -445,6 +528,7 @@ func replayWorktreeReleases(ctx context.Context, runtime *daemonRuntime, stdout 
 
 func runHeartbeat(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("heartbeat", flag.ContinueOnError)
+	interval := flags.Duration("interval", 0, "periodic sync/heartbeat interval (0 = one-shot)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -455,6 +539,10 @@ func runHeartbeat(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	defer runtime.close()
 
+	if *interval > 0 {
+		return runSyncLoop(ctx, runtime, *interval, stdout)
+	}
+
 	ack, worktreeIDs, err := heartbeatOnce(ctx, runtime)
 	if err != nil {
 		return err
@@ -463,6 +551,36 @@ func runHeartbeat(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	return writeJSON(stdout, ack)
+}
+
+// runSyncLoop runs startup sync + heartbeat immediately, then repeats on every
+// tick (and retries on reconnect after transient errors) until ctx is canceled.
+func runSyncLoop(ctx context.Context, runtime *daemonRuntime, interval time.Duration, stdout io.Writer) error {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	runOnce := func() {
+		ack, worktreeIDs, err := heartbeatOnce(ctx, runtime)
+		if err != nil {
+			return
+		}
+		_ = runtime.store.MarkWorktreesReported(ctx, worktreeIDs, utcNow())
+		if stdout != nil {
+			_ = writeJSON(stdout, ack)
+		}
+	}
+
+	runOnce()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			runOnce()
+		}
+	}
 }
 
 // heartbeatOnce scrubs one heartbeat document, posts it, and pulls the bundle
@@ -520,12 +638,14 @@ func buildHeartbeat(ctx context.Context, runtime *daemonRuntime) ([]byte, []stri
 	reports := make([]heartbeatWorktree, 0, len(worktrees))
 	worktreeIDs := make([]string, 0, len(worktrees))
 	for _, worktree := range worktrees {
-		worktreeIDs = append(worktreeIDs, worktree.WorktreeID)
 		if worktree.ReportedAt.IsZero() {
 			if err := registerUnreportedWorktree(ctx, runtime, worktree); err != nil {
-				return nil, nil, err
+				// Isolate a replaced/unavailable unreported checkout instead of
+				// aborting heartbeat reporting for all healthy worktrees.
+				continue
 			}
 		}
+		worktreeIDs = append(worktreeIDs, worktree.WorktreeID)
 
 		summary, fresh, resolveErr := summarizeWorktree(ctx, worktree.Toplevel)
 		if resolveErr != nil {

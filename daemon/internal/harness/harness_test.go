@@ -212,9 +212,9 @@ func TestDiscoverDegradesForAbsentCLI(t *testing.T) {
 
 func TestDiscoverProjectsProbedCapabilities(t *testing.T) {
 	probes := map[string]ProbeOutput{
-		"codex --version": {Stdout: []byte("codex-cli 0.52.1\n")},
-		"ccc --version":   {Stdout: []byte("ccc 1.4.0\n")},
-		"ccc --help":      {Stdout: []byte("ccc continue --to codex|claude|omp\n")},
+		"codex --version":         {Stdout: []byte("codex-cli 0.52.1\n")},
+		"ccc --version":           {Stdout: []byte("ccc 1.4.0\n")},
+		"ccc capabilities --json": {Stdout: []byte(`{"protocol_version":1,"directions":[{"from":"claude","to":"codex"}]}`)},
 	}
 
 	reports, err := Discover(context.Background(), Options{
@@ -389,10 +389,9 @@ func TestDiscoverRequiresSuccessfulVersionBeforePromotingStart(t *testing.T) {
 
 func TestDiscoverRequiresStructuredCCCVersionBeforeTargets(t *testing.T) {
 	probes := map[string]ProbeOutput{
-		"codex --version": {Stdout: []byte("codex-cli 0.52.1\n")},
-		// A help document naming --to and a target is not enough without a
-		// successful ccc version response.
-		"ccc --help": {Stdout: []byte("ccc continue --to codex\n")},
+		"codex --version":         {Stdout: []byte("codex-cli 0.52.1\n")},
+		"ccc --version":           {Stdout: []byte("ccc 1.4.0\n")},
+		"ccc capabilities --json": {Stdout: []byte("ccc continue --to codex\n")},
 	}
 
 	reports, err := Discover(context.Background(), Options{
@@ -417,6 +416,55 @@ func TestDiscoverRequiresStructuredCCCVersionBeforeTargets(t *testing.T) {
 	report := reports[0]
 	if report.Capabilities.LocalCccTarget || report.Verified.LocalCccResolved {
 		t.Fatalf("ccc targets resolved without structured evidence: %+v", report)
+	}
+}
+
+func TestDiscoverRejectsTruncatedCCCAndModelOutputs(t *testing.T) {
+	reports, err := Discover(context.Background(), Options{
+		Candidates: []Kind{Opencode},
+		Lookup: func(name string) (string, bool) {
+			if name == "opencode" || name == "ccc" {
+				return "/fake/" + name, true
+			}
+			return "", false
+		},
+		Probe: func(_ context.Context, spec ProbeSpec) (ProbeOutput, error) {
+			key := strings.Join(append([]string{filepath.Base(spec.Executable)}, spec.Args...), " ")
+			switch key {
+			case "opencode --version":
+				return ProbeOutput{Stdout: []byte("opencode 0.3.1\n")}, nil
+			case "opencode models":
+				return ProbeOutput{Stdout: []byte("gpt-5.2-codex\n"), Truncated: true}, nil
+			case "ccc --version":
+				return ProbeOutput{Stdout: []byte("ccc 1.4.0\n")}, nil
+			case "ccc capabilities --json":
+				return ProbeOutput{Stdout: []byte(`{"protocol_version":1,"directions":[{"from":"claude","to":"opencode"}]}`), Truncated: true}, nil
+			default:
+				return ProbeOutput{}, fmt.Errorf("unexpected probe %q", key)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	report := reports[0]
+	if report.ModelSource != ModelSourceFailed || len(report.Models) != 0 {
+		t.Fatalf("truncated model output must be failed, got %+v", report)
+	}
+	if report.Capabilities.LocalCccTarget || report.Verified.LocalCccResolved {
+		t.Fatalf("truncated ccc capabilities must not claim local_ccc_target: %+v", report)
+	}
+}
+
+func TestParseModelsRejectsGenericDataItemsAndTopLevelID(t *testing.T) {
+	for _, raw := range []string{
+		`{"data":[{"id":"gpt-5.2-codex"}]}`,
+		`{"items":[{"id":"gpt-5.2-codex"}]}`,
+		`{"id":"gpt-5.2-codex","status":"ok"}`,
+	} {
+		if models := parseModels(ProbeOutput{Stdout: []byte(raw)}); len(models) != 0 {
+			t.Fatalf("generic JSON %s produced inventory: %v", raw, modelIDs(models))
+		}
 	}
 }
 

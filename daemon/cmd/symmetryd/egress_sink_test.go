@@ -79,6 +79,14 @@ func newTestRuntime(t *testing.T, server *httptest.Server, token string) *daemon
 	if err := boundary.Register([]string{token}); err != nil {
 		t.Fatalf("register token: %v", err)
 	}
+	store.SetOutboxScrubber(func(raw []byte) ([]byte, error) {
+		if isJSONObjectBytes(raw) {
+			scrubbed, _, err := boundary.Envelope(raw)
+			return scrubbed, err
+		}
+		scrubbed, _, err := boundary.StructuredPayload(raw)
+		return scrubbed, err
+	})
 
 	return &daemonRuntime{
 		client: client,
@@ -325,5 +333,130 @@ func TestProposalPreviewDigestMatchesSharedFixtures(t *testing.T) {
 		if got != testCase.Digest {
 			t.Fatalf("%s: preview digest = %s, want %s", testCase.Name, got, testCase.Digest)
 		}
+	}
+}
+
+// A valid >16 KiB HTTP envelope (e.g. a large heartbeat or merge proposal)
+// MUST remain a valid JSON object after scrubbing while redacting secrets.
+func TestLargeHTTPEnvelopePreservesObjectSchemaAndRedactsCanary(t *testing.T) {
+	recorder := &sinkRecorder{ack: map[string]any{
+		"schema_version":       "symmetry.v2.worktree_heartbeat_ack",
+		"instance_id":          testInstanceID,
+		"accepted_at":          "2026-12-09T10:00:00.123456789Z",
+		"registered_worktrees": 0,
+		"bundle":               nil,
+	}}
+	server := httptest.NewServer(recorder.handler())
+	defer server.Close()
+
+	runtime := newTestRuntime(t, server, credentialShape)
+	largeEntries := make([]map[string]any, 0, 120)
+	for i := range 120 {
+		largeEntries = append(largeEntries, map[string]any{
+			"artifact_id":        "skill-large",
+			"kind":               "skill",
+			"scope":              "team",
+			"target_path":        "~/.agents/skills/team--large",
+			"bundle_revision_id": testInstanceID,
+			"content_sha256":     testWorktreeID,
+			"received_at":        "2026-12-09T10:00:00.123456789Z",
+			"summary":            strings.Repeat("x", 180) + " " + credentialShape,
+			"idx":                i,
+		})
+	}
+	raw, err := json.Marshal(map[string]any{
+		"schema_version": "symmetry.v2.worktree_heartbeat",
+		"instance_id":    testInstanceID,
+		"generated_at":   "2026-12-09T10:00:00.123456789Z",
+		"worktrees":      []any{},
+		"harnesses":      []any{},
+		"harness": map[string]any{
+			"drift":                   map[string]any{"missing": []any{}, "modified": []any{}, "untracked": []any{}, "pending_approval": []any{}, "merge_required": []any{}},
+			"pending_merge_proposals": 0,
+			"provenance":              largeEntries,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal large envelope: %v", err)
+	}
+	if len(raw) <= scrubber.MaxStructuredFieldBytes {
+		t.Fatalf("test envelope must exceed 16 KiB, got %d bytes", len(raw))
+	}
+	scrubbed, err := runtime.scrubStructured(raw)
+	if err != nil {
+		t.Fatalf("scrubStructured large envelope: %v", err)
+	}
+	if strings.Contains(string(scrubbed), credentialShape) {
+		t.Fatalf("large envelope leaked canary")
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(scrubbed, &decoded); err != nil {
+		t.Fatalf("scrubbed large envelope is no longer a JSON object: %v (%s)", err, string(scrubbed[:min(80, len(scrubbed))]))
+	}
+	if decoded["schema_version"] != "symmetry.v2.worktree_heartbeat" {
+		t.Fatalf("schema_version lost: %v", decoded["schema_version"])
+	}
+}
+
+// Even calling Store.EnqueueOutbox directly on a production-configured store
+// enforces the scrubbing boundary structurally before SQLite persistence.
+func TestStoreEnqueueOutboxStructurallyScrubsWhenBound(t *testing.T) {
+	recorder := &sinkRecorder{ack: worktreeAck()}
+	server := httptest.NewServer(recorder.handler())
+	defer server.Close()
+
+	runtime := newTestRuntime(t, server, credentialShape)
+	ctx := context.Background()
+
+	if err := runtime.store.EnqueueOutbox(ctx, "direct-call-canary", "terminal_transition", []byte(`{"stdout":"`+credentialShape+`"}`)); err != nil {
+		t.Fatalf("direct EnqueueOutbox: %v", err)
+	}
+	pending, err := runtime.store.PendingOutbox(ctx, 10)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %+v err=%v", pending, err)
+	}
+	if strings.Contains(string(pending[0].Payload), credentialShape) {
+		t.Fatalf("direct Store.EnqueueOutbox leaked canary: %s", pending[0].Payload)
+	}
+}
+
+// An unavailable or replaced unreported checkout must be isolated instead of
+// aborting heartbeat reporting for healthy worktrees.
+func TestHeartbeatIsolatesReplacedUnreportedCheckout(t *testing.T) {
+	recorder := &sinkRecorder{ack: worktreeAck()}
+	server := httptest.NewServer(recorder.handler())
+	defer server.Close()
+
+	runtime := newTestRuntime(t, server, "sym_instance_token_1234567890")
+	ctx := context.Background()
+
+	// Healthy already-reported worktree.
+	if err := runtime.store.RegisterWorktree(ctx, state.Worktree{
+		WorktreeID: testWorktreeID, GitDirFSID: "dev:1/ino:1", ToplevelFSID: "dev:1/ino:2",
+		Toplevel: "/healthy", GitDir: "/healthy/.git", ReportedAt: utcNow(),
+	}); err != nil {
+		t.Fatalf("register healthy: %v", err)
+	}
+	// Unreported worktree whose registration fails (server returns 500 for it).
+	badID := strings.Repeat("b", 64)
+	recorder.statuses = map[string]int{
+		"/api/v2/instances/" + testInstanceID + "/worktrees/" + badID: http.StatusInternalServerError,
+	}
+	if err := runtime.store.RegisterWorktree(ctx, state.Worktree{
+		WorktreeID: badID, GitDirFSID: "dev:2/ino:1", ToplevelFSID: "dev:2/ino:2",
+		Toplevel: "/missing-checkout", GitDir: "/missing-checkout/.git",
+	}); err != nil {
+		t.Fatalf("register bad: %v", err)
+	}
+
+	body, reportedIDs, err := buildHeartbeat(ctx, runtime)
+	if err != nil {
+		t.Fatalf("buildHeartbeat aborted on single bad checkout: %v", err)
+	}
+	if len(reportedIDs) != 1 || reportedIDs[0] != testWorktreeID {
+		t.Fatalf("expected healthy worktree only, got %v", reportedIDs)
+	}
+	if !strings.Contains(string(body), testWorktreeID) || strings.Contains(string(body), badID) {
+		t.Fatalf("heartbeat body did not isolate bad checkout: %s", string(body))
 	}
 }
