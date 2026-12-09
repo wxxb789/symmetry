@@ -414,6 +414,7 @@ func copyArtifactToNativeDir(baseDir, relTarget string, artifact harnesssync.Art
 	}
 	return nil
 }
+
 // runSnapshotDir is the per-run freeze target inside the enrollment namespace.
 func runSnapshotDir(runID, scope string) string {
 	root, err := harnessDataRoot()

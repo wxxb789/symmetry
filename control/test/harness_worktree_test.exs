@@ -327,7 +327,11 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       |> send_bearer(identity.token)
       |> json_post(
         "/api/v2/instances/#{identity.instance.id}/worktree-claims",
-        Map.put(claim, "owner_run_id", other_run.run_id)
+        Map.merge(claim, %{
+          "owner_run_id" => other_run.run_id,
+          "claim_id" => other_run.claim_id,
+          "launch_id" => "launch-2"
+        })
       )
 
     assert taken.status == 409

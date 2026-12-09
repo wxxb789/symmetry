@@ -325,6 +325,13 @@ defmodule SymmetryControl.Harness do
               existing.state in ["pending", "consented"] and existing.preview_sha256 == preview ->
                 proposal_ack(body["proposal_id"], body["artifact_id"], existing.state, existing.preview_sha256, now())
 
+              existing.state == "consented" and
+                is_binary(existing.apply_admitted_preview_sha256) and
+                  existing.apply_admitted_preview_sha256 == existing.preview_sha256 ->
+                # An exact consented preview was already admitted for local apply;
+                # do not silently reset consent while the local effect is in flight.
+                Repo.rollback(:proposal_apply_in_flight)
+
               existing.state in ["pending", "consented"] ->
                 now = now()
 
