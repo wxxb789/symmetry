@@ -152,11 +152,12 @@ func decodePiFamily(
 				continue
 			}
 			drafts = append(drafts, collector.TurnDraft{
-				NativeEntryID:  entryID,
-				ParentEntryID:  parentID,
-				Role:           collector.RoleCompaction,
-				Content:        content,
-				OccurredAt:     occurredAt,
+				NativeEntryID:   entryID,
+				ParentEntryID:   parentID,
+				Role:            collector.RoleCompaction,
+				Content:         content,
+				OccurredAt:      occurredAt,
+				SourceOffsetEnd: record.EndOffset,
 			})
 		case "message":
 			if message == nil {
@@ -197,11 +198,12 @@ func appendPiMessage(
 	case "user":
 		if text := contentText(contentRaw); strings.TrimSpace(text) != "" {
 			drafts = append(drafts, collector.TurnDraft{
-				NativeEntryID: entryID,
-				ParentEntryID: parentID,
-				Role:          collector.RoleUser,
-				Content:       text,
-				OccurredAt:    occurredAt,
+				NativeEntryID:   entryID,
+				ParentEntryID:   parentID,
+				Role:            collector.RoleUser,
+				Content:         text,
+				OccurredAt:      occurredAt,
+				SourceOffsetEnd: record.EndOffset,
 			})
 		}
 	case "assistant":
@@ -209,12 +211,13 @@ func appendPiMessage(
 		if !ok {
 			if text := contentText(contentRaw); strings.TrimSpace(text) != "" {
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID: entryID,
-					ParentEntryID: parentID,
-					Role:          collector.RoleAssistant,
-					Model:         model,
-					Content:       text,
-					OccurredAt:    occurredAt,
+					NativeEntryID:   entryID,
+					ParentEntryID:   parentID,
+					Role:            collector.RoleAssistant,
+					Model:           model,
+					Content:         text,
+					OccurredAt:      occurredAt,
+					SourceOffsetEnd: record.EndOffset,
 				})
 			}
 			return drafts
@@ -257,17 +260,19 @@ func appendPiMessage(
 					ToolTargets:       extracted.Targets,
 					TargetOverflow:    extracted.Overflow,
 					OccurredAt:        occurredAt,
+					SourceOffsetEnd:   record.EndOffset,
 				})
 			}
 		}
 		if text := strings.Join(textParts, "\n"); strings.TrimSpace(text) != "" {
 			drafts = append(drafts, collector.TurnDraft{
-				NativeEntryID: entryID,
-				ParentEntryID: parentID,
-				Role:          collector.RoleAssistant,
-				Model:         model,
-				Content:       text,
-				OccurredAt:    occurredAt,
+				NativeEntryID:   entryID,
+				ParentEntryID:   parentID,
+				Role:            collector.RoleAssistant,
+				Model:           model,
+				Content:         text,
+				OccurredAt:      occurredAt,
+				SourceOffsetEnd: record.EndOffset,
 			})
 		}
 	case "toolResult", "tool_result":
@@ -300,6 +305,7 @@ func appendPiMessage(
 			ToolTargets:       info.Targets,
 			TargetOverflow:    info.Overflow,
 			OccurredAt:        occurredAt,
+			SourceOffsetEnd:   record.EndOffset,
 		})
 	}
 	return drafts

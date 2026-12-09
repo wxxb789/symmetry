@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
@@ -123,16 +124,19 @@ func VerifySwitchMarker(
 	if targetInc != 1 {
 		return nil, false, nil
 	}
+	// Reject over-cap digest-only receipts atomically instead of silently
+	// slicing them to MaxSeedEntryDigests and altering the authoritative
+	// import boundary.
+	if len(receipt.EntryDigests) > MaxSeedEntryDigests {
+		return nil, false, fmt.Errorf("%w: switch receipt %q exceeds %d entry digests", ErrInvalidReceipt, switchID, MaxSeedEntryDigests)
+	}
 	digests := make([]string, 0, len(receipt.EntryDigests))
 	for _, digest := range receipt.EntryDigests {
 		normalized := strings.ToLower(strings.TrimSpace(digest))
 		if !isHexSHA256(normalized) {
-			continue
+			return nil, false, fmt.Errorf("%w: switch receipt %q contains invalid entry digest", ErrInvalidReceipt, switchID)
 		}
 		digests = append(digests, normalized)
-		if len(digests) == MaxSeedEntryDigests {
-			break
-		}
 	}
 	if len(digests) == 0 && receipt.TargetUpToTurnSeq <= 0 {
 		return nil, false, nil

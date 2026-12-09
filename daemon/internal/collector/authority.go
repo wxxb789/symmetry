@@ -20,6 +20,8 @@ type Repository struct {
 	Slug         string
 	OriginURL    string
 	WorktreeRoot string
+
+	rootID string
 }
 
 // PhysicalIdentity pins the OS-native filesystem identity (dev/ino on Unix,
@@ -64,6 +66,20 @@ func CaptureWorktreeIdentity(ctx context.Context, path string) (PhysicalIdentity
 	return id, nil
 }
 
+// NewLaunchedManagedWorktree constructs a ManagedWorktree at the trusted daemon
+// launch boundary by capturing the physical filesystem identity of path once.
+// Callers must persist the returned ManagedWorktree.Identity with durable run
+// state so NewEnrolledAuthority can verify exact physical identity across
+// restarts without re-snapshotting a replaced directory.
+func NewLaunchedManagedWorktree(ctx context.Context, worktree ManagedWorktree) (ManagedWorktree, error) {
+	id, err := CaptureWorktreeIdentity(ctx, worktree.Path)
+	if err != nil {
+		return ManagedWorktree{}, err
+	}
+	worktree.Identity = id
+	return worktree, nil
+}
+
 // ManagedWorktree is one daemon-launched run worktree bound to an exact Git
 // worktree identity (toplevel + git-dir + common-dir) and qualified native
 // session identity (HarnessKind + NativeSessionID). An ad-hoc session opened in
@@ -83,12 +99,15 @@ type ManagedWorktree struct {
 }
 
 // Authorization is the verified provenance of one source. WorktreeRoot is a
-// local path used only for scope proof and is never uploaded.
+// local path used only for scope proof and is never uploaded. AuthFingerprint
+// is an opaque SHA-256 token derived at admission from the verified enrollment
+// and physical root identity so pending outbox replay never persists raw CWD.
 type Authorization struct {
-	Origin         Origin
-	RepositorySlug string
-	RunID          string
-	WorktreeRoot   string
+	Origin          Origin
+	RepositorySlug  string
+	RunID           string
+	WorktreeRoot    string
+	AuthFingerprint string
 }
 
 func (a Authorization) binding() Binding {
@@ -137,7 +156,12 @@ func NewEnrolledAuthority(repos []Repository, managed []ManagedWorktree) (*Enrol
 			if !ok {
 				return nil, fmt.Errorf("%w: %q worktree root is not a directory", ErrAuthorityConfig, slug)
 			}
+			rootID := dirFileID(root)
+			if rootID == "" {
+				return nil, fmt.Errorf("%w: %q worktree root physical identity unavailable", ErrAuthorityConfig, slug)
+			}
 			entry.WorktreeRoot = root
+			entry.rootID = rootID
 		}
 		authority.repos = append(authority.repos, entry)
 	}
@@ -166,12 +190,11 @@ func NewEnrolledAuthority(repos []Repository, managed []ManagedWorktree) (*Enrol
 			return nil, fmt.Errorf("%w: managed worktree %q physical filesystem identity unavailable", ErrAuthorityConfig, worktree.RunID)
 		}
 		pinnedID := worktree.Identity
-		if pinnedID != (PhysicalIdentity{}) {
-			if !pinnedID.Complete() || !pinnedID.Equal(liveID) {
-				return nil, fmt.Errorf("%w: managed worktree %q physical identity mismatch (replaced checkout)", ErrAuthorityConfig, worktree.RunID)
-			}
-		} else {
-			pinnedID = liveID
+		if !pinnedID.Complete() {
+			return nil, fmt.Errorf("%w: managed worktree %q missing launch-time physical identity", ErrAuthorityConfig, worktree.RunID)
+		}
+		if !pinnedID.Equal(liveID) {
+			return nil, fmt.Errorf("%w: managed worktree %q physical identity mismatch (replaced checkout)", ErrAuthorityConfig, worktree.RunID)
 		}
 		authority.managed = append(authority.managed, ManagedWorktree{
 			RunID:           strings.TrimSpace(worktree.RunID),
@@ -229,8 +252,13 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 		if repo.WorktreeRoot != "" && !sameDirectory(repo.WorktreeRoot, probe.toplevel) {
 			return Authorization{}, false, nil
 		}
+		fp := managedAuthFingerprint(repo, managed)
 		return Authorization{
-			Origin: OriginSymmetryRun, RepositorySlug: repo.Slug, RunID: managed.RunID, WorktreeRoot: probe.toplevel,
+			Origin:          OriginSymmetryRun,
+			RepositorySlug:  repo.Slug,
+			RunID:           managed.RunID,
+			WorktreeRoot:    probe.toplevel,
+			AuthFingerprint: fp,
 		}, true, nil
 	}
 	for _, repo := range a.repos {
@@ -240,7 +268,13 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 		if repo.WorktreeRoot != "" && !sameDirectory(repo.WorktreeRoot, probe.toplevel) {
 			continue
 		}
-		return Authorization{Origin: OriginLocalAdhoc, RepositorySlug: repo.Slug, WorktreeRoot: probe.toplevel}, true, nil
+		fp := adHocAuthFingerprint(repo)
+		return Authorization{
+			Origin:          OriginLocalAdhoc,
+			RepositorySlug:  repo.Slug,
+			WorktreeRoot:    probe.toplevel,
+			AuthFingerprint: fp,
+		}, true, nil
 	}
 	return Authorization{}, false, nil
 }
@@ -248,6 +282,9 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 func (a *EnrolledAuthority) AuthorizeOutbox(ctx context.Context, ref OutboxAuthRef) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
+	}
+	if !isHexSHA256(ref.AuthFingerprint) {
+		return false, nil
 	}
 	repo, ok := a.repository(ref.Binding.RepositorySlug)
 	if !ok {
@@ -269,24 +306,38 @@ func (a *EnrolledAuthority) AuthorizeOutbox(ctx context.Context, ref OutboxAuthR
 			if managed.NativeSessionID != ref.NativeSessionID && managed.NativeSessionID != sessionOwner {
 				continue
 			}
+			if managedAuthFingerprint(repo, managed) != ref.AuthFingerprint {
+				continue
+			}
+			// Re-verify the managed worktree on disk if still present so a
+			// replaced checkout at the same pathname revokes replay.
+			if _, exists := resolveExistingDir(managed.Path); exists {
+				probe, ok, err := probeGitWorktree(ctx, managed.Path)
+				if err != nil {
+					if ctx.Err() != nil {
+						return false, ctx.Err()
+					}
+					return false, nil
+				}
+				if !ok || !managed.matchesWorktree(probe) || probe.originRemote != repo.OriginURL {
+					return false, nil
+				}
+			}
 			return true, nil
 		}
 		return false, nil
 	case OriginLocalAdhoc:
+		if adHocAuthFingerprint(repo) != ref.AuthFingerprint {
+			return false, nil
+		}
 		if repo.WorktreeRoot != "" {
-			if ref.CWD == "" {
-				return false, nil
-			}
-			// Do not trust lexical path prefix on a missing/unresolvable CWD
-			// when a repository is pinned to a specific checkout root; if the
-			// pinned root itself still exists, a missing CWD cannot be proven
-			// to remain inside it without symlink/rename resolution.
-			cleanRoot := strings.TrimRight(strings.ReplaceAll(repo.WorktreeRoot, "\\", "/"), "/")
-			cleanCWD := strings.TrimRight(strings.ReplaceAll(ref.CWD, "\\", "/"), "/")
-			if cleanCWD != cleanRoot && !strings.HasPrefix(cleanCWD, cleanRoot+"/") {
-				return false, nil
-			}
-			if strings.Contains(cleanCWD, "/..") || strings.HasSuffix(cleanCWD, "/..") {
+			// Re-verify the pinned root physical identity on disk; if the pinned
+			// root was replaced or vanished, fail closed.
+			if _, exists := resolveExistingDir(repo.WorktreeRoot); exists {
+				if liveRootID := dirFileID(repo.WorktreeRoot); liveRootID == "" || liveRootID != repo.rootID {
+					return false, nil
+				}
+			} else {
 				return false, nil
 			}
 		}
@@ -294,6 +345,41 @@ func (a *EnrolledAuthority) AuthorizeOutbox(ctx context.Context, ref OutboxAuthR
 	default:
 		return false, nil
 	}
+}
+
+// managedAuthFingerprint computes an opaque SHA-256 fingerprint binding a
+// managed run authorization to its exact enrolled repository, remote URL,
+// optional pinned root identity, run ID, harness/session, and launch-time
+// physical worktree identity.
+func managedAuthFingerprint(repo Repository, m ManagedWorktree) string {
+	parts := strings.Join([]string{
+		"managed",
+		repo.Slug,
+		repo.OriginURL,
+		repo.rootID,
+		m.RunID,
+		m.HarnessKind,
+		m.NativeSessionID,
+		m.Identity.ToplevelID,
+		m.Identity.GitDirID,
+		m.Identity.CommonDirID,
+	}, "\x00")
+	return hashHex([]byte(parts))
+}
+
+// adHocAuthFingerprint computes an opaque SHA-256 fingerprint binding an
+// ad-hoc authorization to its exact enrolled repository slug, normalized
+// origin remote URL, and optional pinned worktree root physical identity.
+// Re-enrolling the same slug for a different origin URL or replacing the
+// pinned root produces a different fingerprint and revokes pending replay.
+func adHocAuthFingerprint(repo Repository) string {
+	parts := strings.Join([]string{
+		"adhoc",
+		repo.Slug,
+		repo.OriginURL,
+		repo.rootID,
+	}, "\x00")
+	return hashHex([]byte(parts))
 }
 
 func (m ManagedWorktree) matchesWorktree(probe gitWorktreeProbe) bool {

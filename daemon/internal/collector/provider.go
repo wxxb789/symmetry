@@ -41,6 +41,11 @@ type ToolTarget struct {
 // the limit or malformed target fields; ad-hoc scope must fail closed.
 // NativeSeedHint records an unverified provider-local seed indicator; it NEVER
 // grants authoritative CollectedTurn.IsImportedSeed without a verified receipt.
+// SourceOffsetEnd records the byte offset immediately after the JSONL record
+// that produced this turn (when known), and SnapshotRowKey/SnapshotRowDigest
+// record the snapshot row checkpoint contributed by this turn so partial-ACK
+// outbox revocation can advance the durable cursor to the exact committed
+// prefix of the last acknowledged batch.
 type TurnDraft struct {
 	NativeEntryID     string
 	ParentEntryID     string
@@ -55,6 +60,9 @@ type TurnDraft struct {
 	TargetOverflow    bool
 	NativeSeedHint    bool
 	OccurredAt        time.Time
+	SourceOffsetEnd   int64
+	SnapshotRowKey    string
+	SnapshotRowDigest string
 }
 
 // ParseDelta is one bounded incremental parse result. The engine only commits

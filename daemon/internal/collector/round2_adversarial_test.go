@@ -168,12 +168,16 @@ func TestEnrolledAuthorityRealGitAndWorktreeIdentity(t *testing.T) {
 	}
 
 	// 4. Managed worktree identity fails closed if the checkout is replaced at the same path.
-	managedAuth, err := NewEnrolledAuthority([]Repository{{
-		Slug: "Team/Repo", OriginURL: "https://example.com/Team/Repo",
-	}}, []ManagedWorktree{{
+	launched, err := NewLaunchedManagedWorktree(context.Background(), ManagedWorktree{
 		RunID: "run-9", RepositorySlug: "Team/Repo", Path: realDir,
 		HarnessKind: "claude", NativeSessionID: "sess-1",
-	}})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	managedAuth, err := NewEnrolledAuthority([]Repository{{
+		Slug: "Team/Repo", OriginURL: "https://example.com/Team/Repo",
+	}}, []ManagedWorktree{launched})
 	if err != nil {
 		t.Fatal(err)
 	}

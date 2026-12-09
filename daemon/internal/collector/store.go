@@ -12,14 +12,29 @@ import (
 
 // OutboxAuthRef is the minimal, scrub-safe replay-authorization descriptor
 // stored inside a durable OutboxStage. It intentionally excludes raw
-// discovered metadata (git branch, harness version, title, switch markers,
-// unvalidated log IDs) so unscrubbed text can never enter the durable outbox.
+// discovered metadata (raw CWD paths, git branch, harness version, title,
+// switch markers, unvalidated log IDs) so unscrubbed text can never enter the
+// durable outbox. AuthFingerprint is an opaque SHA-256 token binding replay
+// to the exact verified enrollment and physical root identity.
 type OutboxAuthRef struct {
 	Kind            string  `json:"kind,omitempty"`
 	NativeSessionID string  `json:"native_session_id,omitempty"`
 	OwnerSessionID  string  `json:"owner_session_id,omitempty"`
-	CWD             string  `json:"cwd,omitempty"`
+	AuthFingerprint string  `json:"auth_fingerprint,omitempty"`
 	Binding         Binding `json:"binding"`
+}
+
+// BatchWatermark records the exact source-consumption checkpoint committed by
+// one encoded batch inside an OutboxStage. When partial batch ACK occurs and
+// remaining batches are discarded on revocation/binding-change, the durable
+// cursor advances to the last acknowledged batch's watermark so already-ACKed
+// source bytes/rows are never re-emitted under a subsequent binding.
+type BatchWatermark struct {
+	HasOffset  bool                 `json:"ho,omitempty"`
+	Offset     int64                `json:"o,omitempty"`
+	PrefixSHA  string               `json:"p,omitempty"`
+	TailSHA    string               `json:"t,omitempty"`
+	RowDigests map[string]RowDigest `json:"rd,omitempty"`
 }
 
 // OutboxStage is the durable pre-send state of one source: the proposed cursor
@@ -30,14 +45,15 @@ type OutboxAuthRef struct {
 // committed before the stage was admitted so a partial-ACK revocation can
 // carry forward the already-acknowledged prefix cleanly.
 type OutboxStage struct {
-	SourceID   string         `json:"source_id"`
-	StageID    string         `json:"stage_id"`
-	Revision   uint64         `json:"revision"`
-	Auth       OutboxAuthRef  `json:"auth"`
-	BaseCursor SourceCursor   `json:"base_cursor"`
-	Cursor     SourceCursor   `json:"cursor"`
-	Batches    []EncodedBatch `json:"batches"`
-	Acked      int            `json:"acked"`
+	SourceID        string           `json:"source_id"`
+	StageID         string           `json:"stage_id"`
+	Revision        uint64           `json:"revision"`
+	Auth            OutboxAuthRef    `json:"auth"`
+	BaseCursor      SourceCursor     `json:"base_cursor"`
+	Cursor          SourceCursor     `json:"cursor"`
+	Batches         []EncodedBatch   `json:"batches"`
+	BatchWatermarks []BatchWatermark `json:"batch_watermarks,omitempty"`
+	Acked           int              `json:"acked"`
 }
 
 // CursorStore is the single-writer durable cursor and outbox persistence
@@ -239,6 +255,14 @@ func cloneOutboxStage(stage OutboxStage) OutboxStage {
 		batches[i] = b
 	}
 	stage.Batches = batches
+	if len(stage.BatchWatermarks) > 0 {
+		watermarks := make([]BatchWatermark, len(stage.BatchWatermarks))
+		for i, w := range stage.BatchWatermarks {
+			w.RowDigests = maps.Clone(w.RowDigests)
+			watermarks[i] = w
+		}
+		stage.BatchWatermarks = watermarks
+	}
 	stage.BaseCursor = cloneCursor(stage.BaseCursor)
 	stage.Cursor = cloneCursor(stage.Cursor)
 	return stage

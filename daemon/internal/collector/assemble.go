@@ -24,11 +24,27 @@ func BuildTurns(
 	delta ParseDelta,
 	scrubber Scrubber,
 ) ([]CollectedTurn, IncarnationState, error) {
+	turns, _, state, err := buildTurnsWithWatermarks(ref, cursor, delta, scrubber)
+	return turns, state, err
+}
+
+type turnSourceMark struct {
+	offsetEnd int64
+	rowKey    string
+	rowDigest string
+}
+
+func buildTurnsWithWatermarks(
+	ref SourceRef,
+	cursor SourceCursor,
+	delta ParseDelta,
+	scrubber Scrubber,
+) ([]CollectedTurn, []turnSourceMark, IncarnationState, error) {
 	if scrubber == nil {
-		return nil, IncarnationState{}, ErrScrubberRequired
+		return nil, nil, IncarnationState{}, ErrScrubberRequired
 	}
 	if err := validateSourceIdentityCaps(ref); err != nil {
-		return nil, IncarnationState{}, err
+		return nil, nil, IncarnationState{}, err
 	}
 	fallbackTime := normalizeTimestamp(delta.FallbackTime, ref.ModifiedAt)
 	incarnation := delta.IncarnationSeq
@@ -51,11 +67,12 @@ func BuildTurns(
 	safeSessionID := normalizeNativeID(scrubber, ref.NativeSessionID)
 	seq := startSeq
 	turns := make([]CollectedTurn, 0, len(delta.Turns))
+	marks := make([]turnSourceMark, 0, len(delta.Turns))
 	for _, draft := range delta.Turns {
 		if !draft.Role.Valid() {
 			continue
 		}
-		content, payload, files, sha, scrubbedFullSHA, truncated, omittedBytes := prepareTurn(ref, draft, scrubber)
+		content, payload, files, sha, scrubbedFullSHA, scopeOmitted, truncated, omittedBytes := prepareTurn(ref, draft, scrubber)
 		if strings.TrimSpace(content) == "" && len(payload) == 0 {
 			continue
 		}
@@ -80,10 +97,15 @@ func BuildTurns(
 			ContentText:       content,
 			ContentSHA256:     sha,
 			StructuredPayload: payload,
-			IsImportedSeed:    importedSeed(ref, draft, incarnation, seq, fullDigest, seedDigests),
+			IsImportedSeed:    importedSeed(ref, draft, incarnation, seq, fullDigest, scopeOmitted, seedDigests),
 			OccurredAt:        occurredAt,
 			ContentTruncated:  truncated,
 			OmittedBytes:      omittedBytes,
+		})
+		marks = append(marks, turnSourceMark{
+			offsetEnd: draft.SourceOffsetEnd,
+			rowKey:    draft.SnapshotRowKey,
+			rowDigest: draft.SnapshotRowDigest,
 		})
 	}
 	state := IncarnationState{
@@ -95,7 +117,7 @@ func BuildTurns(
 		LastTurnSeq:     seq,
 		Continuation:    delta.Continuation,
 	}
-	return turns, state, nil
+	return turns, marks, state, nil
 }
 
 func validateSourceIdentityCaps(ref SourceRef) error {
@@ -134,6 +156,7 @@ func importedSeed(
 	draft TurnDraft,
 	incarnation, seq int,
 	fullScrubbedSHA string,
+	scopeOmitted bool,
 	digests map[string]struct{},
 ) bool {
 	seed := ref.Seed
@@ -147,7 +170,12 @@ func importedSeed(
 	if incarnation != targetInc || incarnation != 1 {
 		return false
 	}
-	if len(digests) > 0 && draft.NativeEntryID != "" && fullScrubbedSHA != "" {
+	// Scope-omitted ad-hoc tool bodies carry the shared sentinel
+	// [OMITTED:UNVERIFIED_AD_HOC_TOOL_SCOPE], not full scrubbed body evidence.
+	// Exclude them from entry-digest matching so a receipt matching the sentinel
+	// can never mark a changed omitted body imported; only an authenticated
+	// UpToTurnSeq boundary may match a scope-omitted entry.
+	if !scopeOmitted && len(digests) > 0 && draft.NativeEntryID != "" && fullScrubbedSHA != "" {
 		if _, ok := digests[SeedEntryDigest(draft.Role, draft.NativeEntryID, fullScrubbedSHA)]; ok {
 			return true
 		}
@@ -177,8 +205,9 @@ func prepareTurn(
 	ref SourceRef,
 	draft TurnDraft,
 	scrubber Scrubber,
-) (content string, payload json.RawMessage, files []string, sha string, scrubbedFullSHA string, truncated bool, omittedBytes int) {
+) (content string, payload json.RawMessage, files []string, sha string, scrubbedFullSHA string, scopeOmitted bool, truncated bool, omittedBytes int) {
 	omitBody, verifiedFiles := adHocScopeDecision(ref, draft)
+	scopeOmitted = omitBody
 	files = verifiedFiles
 	scrubbedPayload := scrubStructured(scrubber, draft.StructuredPayload)
 	if omitBody {
@@ -204,7 +233,7 @@ func prepareTurn(
 		scrubbedFullSHA = hashHex([]byte(fullScrubbed))
 		payload = truncationPayload(payload, omittedBytes, scrubbedFullSHA)
 	}
-	return content, payload, files, sha, scrubbedFullSHA, truncated, omittedBytes
+	return content, payload, files, sha, scrubbedFullSHA, scopeOmitted, truncated, omittedBytes
 }
 
 // capContent applies the 32 KiB content ceiling. Tool bodies keep a bounded

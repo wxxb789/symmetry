@@ -324,22 +324,61 @@ func extractTargets(input json.RawMessage, allowMissing bool) targetExtraction {
 // document with per-operand missing-leaf permission:
 //   - `*** Add File:` and `*** Move to:` are creation-capable (AllowMissing: true)
 //   - `*** Update File:` and `*** Delete File:` require an existing target (AllowMissing: false)
-// Any empty/malformed header or overflow fails closed.
+// Any missing envelope (`*** Begin Patch` / `*** End Patch`), unknown `*** `
+// file header, empty/malformed header, missing target, or overflow fails
+// closed. Never falls back to generic path extraction.
 func extractApplyPatchTargets(input json.RawMessage) targetExtraction {
-	var text string
-	if object, ok := decodeObject(input); ok {
-		for _, key := range []string{"input", "patch", "diff"} {
-			if v := fieldString(object, key); v != "" {
-				text = v
-				break
-			}
-		}
-		if text == "" {
-			return extractTargets(input, false)
-		}
-	} else if json.Unmarshal(input, &text) != nil {
-		return targetExtraction{Overflow: len(input) > 0}
+	text, ok := extractPatchDocumentText(input)
+	if !ok {
+		return targetExtraction{Overflow: true}
 	}
+	return parseApplyPatchDocument(text)
+}
+
+// extractPatchDocumentText extracts the single canonical patch text from a
+// JSON string or a JSON object containing ONLY one recognized patch text field
+// ("input", "patch", or "diff") with no competing/unknown keys.
+func extractPatchDocumentText(input json.RawMessage) (string, bool) {
+	if len(input) == 0 {
+		return "", false
+	}
+	var text string
+	if json.Unmarshal(input, &text) == nil {
+		return text, strings.TrimSpace(text) != ""
+	}
+	object, ok := decodeObject(input)
+	if !ok || len(object) == 0 {
+		return "", false
+	}
+	var found string
+	foundCount := 0
+	for key, raw := range object {
+		switch key {
+		case "input", "patch", "diff":
+			var v string
+			if json.Unmarshal(raw, &v) != nil || strings.TrimSpace(v) == "" {
+				return "", false
+			}
+			found = v
+			foundCount++
+		default:
+			// Reject any extra/competing key (e.g., a decoy "path"/"file_path"
+			// or competing payload field) so classification and parsing can
+			// never disagree on operands.
+			return "", false
+		}
+	}
+	if foundCount != 1 {
+		return "", false
+	}
+	return found, true
+}
+
+// parseApplyPatchDocument performs an exhaustive parse of an apply_patch
+// document: it requires `*** Begin Patch` and `*** End Patch`, rejects any
+// unknown `*** ` directive, enforces per-operand missing-leaf permission, and
+// fails closed if zero targets are found or the target cap is exceeded.
+func parseApplyPatchDocument(text string) targetExtraction {
 	type headerSpec struct {
 		prefix       string
 		allowMissing bool
@@ -351,28 +390,58 @@ func extractApplyPatchTargets(input json.RawMessage) targetExtraction {
 		{prefix: "*** Delete File:", allowMissing: false},
 	}
 	var targets []collector.ToolTarget
-	var overflow bool
-	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		for _, spec := range headers {
-			if rest, ok := strings.CutPrefix(trimmed, spec.prefix); ok {
-				p := strings.TrimSpace(rest)
-				if p == "" {
-					overflow = true
-				} else {
+	inPatch := false
+	sawBegin := false
+	sawEnd := false
+	for _, rawLine := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
+		if !inPatch {
+			if trimmed == "" {
+				continue
+			}
+			if trimmed == "*** Begin Patch" && !sawBegin {
+				inPatch = true
+				sawBegin = true
+				continue
+			}
+			return targetExtraction{Overflow: true}
+		}
+		if trimmed == "*** End Patch" {
+			inPatch = false
+			sawEnd = true
+			continue
+		}
+		if trimmed == "*** End of File" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "*** ") {
+			matched := false
+			for _, spec := range headers {
+				if rest, ok := strings.CutPrefix(trimmed, spec.prefix); ok {
+					p := strings.TrimSpace(rest)
+					if p == "" {
+						return targetExtraction{Overflow: true}
+					}
 					targets = append(targets, collector.ToolTarget{
 						Path:         p,
 						AllowMissing: spec.allowMissing,
 					})
+					matched = true
+					break
 				}
+			}
+			if !matched {
+				return targetExtraction{Overflow: true}
 			}
 		}
 	}
-	if len(targets) > maxToolTargets {
-		overflow = true
-		targets = targets[:maxToolTargets]
+	if !sawBegin || !sawEnd || inPatch || len(targets) == 0 {
+		return targetExtraction{Overflow: true}
 	}
-	return targetExtraction{Targets: targets, Overflow: overflow}
+	if len(targets) > maxToolTargets {
+		return targetExtraction{Targets: targets[:maxToolTargets], Overflow: true}
+	}
+	return targetExtraction{Targets: targets}
 }
 
 func extractToolTargets(name string, input json.RawMessage, allowMissing bool) targetExtraction {

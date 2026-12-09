@@ -159,6 +159,7 @@ func decodeDSH(
 				TargetOverflow:    extracted.Overflow,
 				NativeSeedHint:    imported,
 				OccurredAt:        occurredAt,
+				SourceOffsetEnd:   record.EndOffset,
 			})
 		case "compaction/summary":
 			content := fieldString(data, "summary")
@@ -169,11 +170,12 @@ func decodeDSH(
 				continue
 			}
 			drafts = append(drafts, collector.TurnDraft{
-				NativeEntryID:  fieldString(nested(data, "message"), "id"),
-				Role:           collector.RoleCompaction,
-				Content:        content,
-				NativeSeedHint: imported,
-				OccurredAt:     occurredAt,
+				NativeEntryID:   fieldString(nested(data, "message"), "id"),
+				Role:            collector.RoleCompaction,
+				Content:         content,
+				NativeSeedHint:  imported,
+				OccurredAt:      occurredAt,
+				SourceOffsetEnd: record.EndOffset,
 			})
 		}
 	}
@@ -272,7 +274,7 @@ func appendDSHMessage(
 			if msgCallID := firstNonEmpty(fieldString(message, "toolCallId"), fieldString(message, "tool_call_id")); msgCallID != "" {
 				content, structuredOut := decodeStructuredOrText(fieldRaw(message, "content"))
 				if strings.TrimSpace(content) != "" || len(structuredOut) > 0 {
-					drafts = appendDSHToolResult(drafts, sourcePath, expectedFileID, entryID, msgCallID, content, structuredOut, fieldBool(message, "isError"), tools, occurredAt, imported)
+					drafts = appendDSHToolResult(drafts, sourcePath, expectedFileID, record.EndOffset, entryID, msgCallID, content, structuredOut, fieldBool(message, "isError"), tools, occurredAt, imported)
 				}
 			}
 		}
@@ -315,6 +317,7 @@ func appendDSHMessage(
 				TargetOverflow:    extracted.Overflow,
 				NativeSeedHint:    imported,
 				OccurredAt:        occurredAt,
+				SourceOffsetEnd:   record.EndOffset,
 			})
 		case "tool-result":
 			if eventType != "tool/result" {
@@ -323,7 +326,7 @@ func appendDSHMessage(
 			callID := firstNonEmpty(fieldString(block, "toolCallId"), fieldString(message, "toolCallId"))
 			content, structuredOut := decodeStructuredOrText(fieldRaw(block, "content"))
 			isErr := fieldBool(block, "isError") || fieldBool(message, "isError")
-			drafts = appendDSHToolResult(drafts, sourcePath, expectedFileID, entryID, callID, content, structuredOut, isErr, tools, occurredAt, imported)
+			drafts = appendDSHToolResult(drafts, sourcePath, expectedFileID, record.EndOffset, entryID, callID, content, structuredOut, isErr, tools, occurredAt, imported)
 			emittedToolResult = true
 		}
 	}
@@ -332,7 +335,7 @@ func appendDSHMessage(
 		// DSH v4 carries role:"tool", message-level toolCallId, and text content blocks.
 		if !emittedToolResult && strings.TrimSpace(text) != "" {
 			if callID := firstNonEmpty(fieldString(message, "toolCallId"), fieldString(message, "tool_call_id")); callID != "" {
-				drafts = appendDSHToolResult(drafts, sourcePath, expectedFileID, entryID, callID, text, nil, fieldBool(message, "isError"), tools, occurredAt, imported)
+				drafts = appendDSHToolResult(drafts, sourcePath, expectedFileID, record.EndOffset, entryID, callID, text, nil, fieldBool(message, "isError"), tools, occurredAt, imported)
 			}
 		}
 		return drafts
@@ -340,13 +343,14 @@ func appendDSHMessage(
 	if strings.TrimSpace(text) != "" {
 		if resolved, ok := roleOf(role); ok {
 			drafts = append(drafts, collector.TurnDraft{
-				NativeEntryID:  entryID,
-				ParentEntryID:  parentID,
-				Role:           resolved,
-				Model:          model,
-				Content:        text,
-				NativeSeedHint: imported,
-				OccurredAt:     occurredAt,
+				NativeEntryID:   entryID,
+				ParentEntryID:   parentID,
+				Role:            resolved,
+				Model:           model,
+				Content:         text,
+				NativeSeedHint:  imported,
+				OccurredAt:      occurredAt,
+				SourceOffsetEnd: record.EndOffset,
 			})
 		}
 	}
@@ -357,6 +361,7 @@ func appendDSHToolResult(
 	drafts []collector.TurnDraft,
 	sourcePath string,
 	expectedFileID string,
+	offsetEnd int64,
 	entryID, callID, content string,
 	structuredOut json.RawMessage,
 	isError bool,
@@ -389,6 +394,7 @@ func appendDSHToolResult(
 		TargetOverflow:    info.Overflow,
 		NativeSeedHint:    imported,
 		OccurredAt:        occurredAt,
+		SourceOffsetEnd:   offsetEnd,
 	})
 }
 

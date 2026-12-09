@@ -130,12 +130,13 @@ func decodeClaude(
 				content = contentText(fieldRaw(nested(object, "message"), "content"))
 			}
 			drafts = append(drafts, collector.TurnDraft{
-				NativeEntryID:  entryID,
-				ParentEntryID:  parentID,
-				Role:           collector.RoleCompaction,
-				Content:        content,
-				NativeSeedHint: imported,
-				OccurredAt:     occurredAt,
+				NativeEntryID:   entryID,
+				ParentEntryID:   parentID,
+				Role:            collector.RoleCompaction,
+				Content:         content,
+				NativeSeedHint:  imported,
+				OccurredAt:      occurredAt,
+				SourceOffsetEnd: record.EndOffset,
 			})
 			continue
 		}
@@ -158,13 +159,14 @@ func decodeClaude(
 		if json.Unmarshal(contentRaw, &plain) == nil {
 			if strings.TrimSpace(plain) != "" {
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:  entryID,
-					ParentEntryID:  parentID,
-					Role:           resolvedRole,
-					Model:          model,
-					Content:        plain,
-					NativeSeedHint: imported,
-					OccurredAt:     occurredAt,
+					NativeEntryID:   entryID,
+					ParentEntryID:   parentID,
+					Role:            resolvedRole,
+					Model:           model,
+					Content:         plain,
+					NativeSeedHint:  imported,
+					OccurredAt:      occurredAt,
+					SourceOffsetEnd: record.EndOffset,
 				})
 			}
 			continue
@@ -213,6 +215,7 @@ func decodeClaude(
 					TargetOverflow:    extracted.Overflow,
 					NativeSeedHint:    imported,
 					OccurredAt:        occurredAt,
+					SourceOffsetEnd:   record.EndOffset,
 				})
 			case "tool_result":
 				if role != "user" {
@@ -245,18 +248,20 @@ func decodeClaude(
 					TargetOverflow:    info.Overflow,
 					NativeSeedHint:    imported,
 					OccurredAt:        occurredAt,
+					SourceOffsetEnd:   record.EndOffset,
 				})
 			}
 		}
 		if text := strings.Join(textParts, "\n"); strings.TrimSpace(text) != "" {
 			drafts = append(drafts, collector.TurnDraft{
-				NativeEntryID:  entryID,
-				ParentEntryID:  parentID,
-				Role:           resolvedRole,
-				Model:          model,
-				Content:        text,
-				NativeSeedHint: imported,
-				OccurredAt:     occurredAt,
+				NativeEntryID:   entryID,
+				ParentEntryID:   parentID,
+				Role:            resolvedRole,
+				Model:           model,
+				Content:         text,
+				NativeSeedHint:  imported,
+				OccurredAt:      occurredAt,
+				SourceOffsetEnd: record.EndOffset,
 			})
 		}
 	}

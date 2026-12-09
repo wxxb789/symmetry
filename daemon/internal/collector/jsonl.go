@@ -26,9 +26,14 @@ const (
 )
 
 // Record is one complete newline-terminated JSON record.
+// EndOffset is the byte offset immediately following the record (including its
+// terminating newline) when read from a JSONL stream.
 type Record struct {
-	Offset int64
-	Line   []byte
+	Offset    int64
+	EndOffset int64
+	Line      []byte
+	RowKey    string
+	RowDigest string
 }
 
 // MalformedRecord is the first record the scanner cannot accept. It is never
@@ -221,9 +226,43 @@ func ScanSnapshot(
 		offset += consumed
 	}
 
+	// Refuse to publish records or mutate checkpoints when the snapshot read is
+	// incomplete (malformed record or partial/unterminated trailing bytes). A
+	// partial prefix could contain an older copy of a row whose canonical winner
+	// sits past the broken tail; mutating checkpoints from it would overwrite
+	// the winner and cause duplicate replay once the tail recovers.
+	completeRead := malformed == nil && offset == size
+	if !completeRead {
+		incarnation := cur.IncarnationSeq
+		if incarnation < 1 {
+			incarnation = 1
+		}
+		return SnapshotResult{
+			IncarnationSeq: incarnation,
+			FileID:         cur.FileID,
+			NextOffset:     cur.CommittedOffset,
+			PrefixSHA256:   cur.PrefixSHA256,
+			TailSHA256:     cur.TailSHA256,
+			RowDigests:     maps.Clone(cur.RowDigests),
+			Malformed:      malformed,
+		}, nil
+	}
+
 	committed := maps.Clone(cur.RowDigests)
 	if committed == nil {
 		committed = make(map[string]RowDigest, len(winners))
+	}
+	// Enforce maxSnapshotRowBudget on the total persisted committed union
+	// (existing committed rows + newly discovered active winners) so disjoint
+	// paginated snapshots can never grow the persisted ledger past 65,536.
+	unionCount := len(committed)
+	for key := range winners {
+		if _, exists := committed[key]; !exists {
+			unionCount++
+		}
+	}
+	if unionCount > maxSnapshotRowBudget {
+		return SnapshotResult{}, fmt.Errorf("%w: persisted row union exceeds %d rows", ErrSnapshotBudgetExceeded, maxSnapshotRowBudget)
 	}
 
 	// Select changed or new canonical winners in deterministic hashed-key order
@@ -255,7 +294,13 @@ func ScanSnapshot(
 		if hashHex(line) != win.digest {
 			return SnapshotResult{}, ErrSourceChangedDuringRead
 		}
-		emit = append(emit, Record{Offset: win.offset, Line: line})
+		emit = append(emit, Record{
+			Offset:    win.offset,
+			EndOffset: win.offset + win.length,
+			Line:      line,
+			RowKey:    key,
+			RowDigest: win.digest,
+		})
 		committed[key] = RowDigest{Digest: win.digest}
 		emittedBytes += win.length
 		emittedCount++
@@ -273,8 +318,7 @@ func ScanSnapshot(
 
 	// Prune vanished rows ONLY when the entire file parsed cleanly to EOF
 	// (no malformed record, no partial trailing bytes) and no pages remain.
-	completeRead := malformed == nil && offset == size
-	if !more && completeRead {
+	if !more {
 		for key := range committed {
 			if _, present := winners[key]; !present {
 				delete(committed, key)
@@ -464,7 +508,11 @@ func readRecords(
 					Offset: start + consumed, Bytes: lineSize, Reason: "invalid JSON record",
 				}, nil
 			}
-			records = append(records, Record{Offset: start + consumed, Line: bytes.Clone(recordLine)})
+			records = append(records, Record{
+				Offset:    start + consumed,
+				EndOffset: start + consumed + lineSize,
+				Line:      bytes.Clone(recordLine),
+			})
 		}
 		consumed += lineSize
 		line = line[:0]

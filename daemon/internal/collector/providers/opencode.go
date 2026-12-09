@@ -128,7 +128,13 @@ func decodeOpenCode(
 		rowType := fieldString(object, "type")
 		data := nested(object, "data")
 		if data != nil {
+			before := len(drafts)
 			drafts = appendOpenCodeData(drafts, data, rowType, entryID, parentID, occurredAt)
+			for i := before; i < len(drafts); i++ {
+				drafts[i].SourceOffsetEnd = record.EndOffset
+				drafts[i].SnapshotRowKey = record.RowKey
+				drafts[i].SnapshotRowDigest = record.RowDigest
+			}
 			continue
 		}
 		role, valid := openCodeRole(firstNonEmpty(fieldString(object, "role"), rowType))
@@ -149,6 +155,9 @@ func decodeOpenCode(
 			Content:           text,
 			StructuredPayload: structuredOut,
 			OccurredAt:        occurredAt,
+			SourceOffsetEnd:   record.EndOffset,
+			SnapshotRowKey:    record.RowKey,
+			SnapshotRowDigest: record.RowDigest,
 		})
 	}
 	return drafts, session

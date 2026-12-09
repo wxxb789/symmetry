@@ -176,12 +176,16 @@ func TestEnrolledAuthorityBindsOnlyEnrolledRemotes(t *testing.T) {
 	if _, ok, _ := authority.Authorize(ctx, collector.SourceRef{SourceID: "h", CWD: base}); ok {
 		t.Fatal("a directory with no checkout was authorized")
 	}
-	managed, err := collector.NewEnrolledAuthority([]collector.Repository{{
-		Slug: "team/symmetry", OriginURL: "https://example.com/team/symmetry",
-	}}, []collector.ManagedWorktree{{
+	launched, err := collector.NewLaunchedManagedWorktree(ctx, collector.ManagedWorktree{
 		RunID: "run-1", RepositorySlug: "team/symmetry", Path: repo,
 		HarnessKind: "claude", NativeSessionID: "s1",
-	}})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	managed, err := collector.NewEnrolledAuthority([]collector.Repository{{
+		Slug: "team/symmetry", OriginURL: "https://example.com/team/symmetry",
+	}}, []collector.ManagedWorktree{launched})
 	if err != nil {
 		t.Fatal(err)
 	}

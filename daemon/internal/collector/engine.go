@@ -139,19 +139,18 @@ func (e *Engine) Sync(ctx context.Context) error {
 
 // drainPendingOutbox replays persisted stages independently of transcript
 // discovery so a deleted or renamed source never strands staged batches.
-// Before replaying any stage, it checks durable authority authorization:
-//   - When the staged CWD still exists, re-run Authorize and verify the
-//     current binding matches the staged binding.
-//   - When the staged CWD has disappeared or cannot be resolved, still check
-//     durable enrollment via OutboxAuthority (if implemented) so removing a
-//     repository/managed enrollment revokes the stage even if CWD is gone; if
-//     the authority does not implement OutboxAuthority and CWD is non-empty
-//     but unresolvable, fail closed by re-running Authorize instead of
-//     skipping the check.
+// Before replaying any stage, it checks durable authority authorization using
+// only the opaque, scrub-safe OutboxAuthRef (never raw header CWD):
+//   - Authorities implementing OutboxAuthority verify the exact opaque
+//     AuthFingerprint against current enrollments and physical root identity.
+//   - Authorities without OutboxAuthority are re-checked via Authorize using
+//     scrub-safe fields (never raw CWD), and fail closed unless the current
+//     binding and optional AuthFingerprint still match.
 //   - When a stage is revoked AFTER one or more batches were already
 //     acknowledged, reconcile the cursor with the acknowledged turn coordinates
+//     AND the last acknowledged batch's source offset / row-ledger watermark
 //     atomically while discarding the unacknowledged remainder so the accepted
-//     prefix is never forgotten or rebuilt under another binding.
+//     prefix is never forgotten or re-emitted under another binding.
 func (e *Engine) drainPendingOutbox(ctx context.Context) error {
 	stages, err := e.cursors.ListOutbox(ctx)
 	if err != nil {
@@ -188,64 +187,68 @@ func (e *Engine) drainPendingOutbox(ctx context.Context) error {
 }
 
 func (e *Engine) reauthorizeStage(ctx context.Context, stage OutboxStage) (bool, error) {
-	if stage.Auth.Binding.Origin == "" && stage.Auth.CWD == "" {
+	if stage.Auth.Binding.Origin == "" && stage.Auth.AuthFingerprint == "" {
 		return true, nil
-	}
-	if stage.Auth.CWD != "" {
-		if _, exists := resolveExistingDir(stage.Auth.CWD); exists {
-			auth, ok, err := e.authority.Authorize(ctx, SourceRef{
-				Kind:            stage.Auth.Kind,
-				SourceID:        stage.SourceID,
-				NativeSessionID: stage.Auth.NativeSessionID,
-				OwnerSessionID:  stage.Auth.OwnerSessionID,
-				CWD:             stage.Auth.CWD,
-				Binding:         stage.Auth.Binding,
-			})
-			if err != nil {
-				return false, err
-			}
-			return ok && bindingMatches(stage.Auth.Binding, auth.binding()), nil
-		}
-		// Recorded CWD is missing/unresolvable: check durable enrollment directly
-		// rather than skipping revocation checks.
-		if durable, ok := e.authority.(OutboxAuthority); ok {
-			return durable.AuthorizeOutbox(ctx, stage.Auth)
-		}
-		auth, ok, err := e.authority.Authorize(ctx, SourceRef{
-			Kind:            stage.Auth.Kind,
-			SourceID:        stage.SourceID,
-			NativeSessionID: stage.Auth.NativeSessionID,
-			OwnerSessionID:  stage.Auth.OwnerSessionID,
-			CWD:             stage.Auth.CWD,
-			Binding:         stage.Auth.Binding,
-		})
-		if err != nil {
-			return false, err
-		}
-		return ok && bindingMatches(stage.Auth.Binding, auth.binding()), nil
 	}
 	if durable, ok := e.authority.(OutboxAuthority); ok {
 		return durable.AuthorizeOutbox(ctx, stage.Auth)
 	}
+	auth, ok, err := e.authority.Authorize(ctx, SourceRef{
+		Kind:            stage.Auth.Kind,
+		SourceID:        stage.SourceID,
+		NativeSessionID: stage.Auth.NativeSessionID,
+		OwnerSessionID:  stage.Auth.OwnerSessionID,
+		Binding:         stage.Auth.Binding,
+	})
+	if err != nil {
+		return false, err
+	}
+	if !ok || !bindingMatches(stage.Auth.Binding, auth.binding()) {
+		return false, nil
+	}
+	if stage.Auth.AuthFingerprint != "" && auth.AuthFingerprint != stage.Auth.AuthFingerprint {
+		return false, nil
+	}
 	return true, nil
 }
 
-// reconciledAckedCursor constructs the minimal cursor advancement reflecting
-// batches already acknowledged by Control before a stage was revoked, so a
-// later pass under a different binding never reuses already-accepted
-// (incarnation_seq, turn_seq) coordinates or re-emits the accepted prefix.
+// reconciledAckedCursor constructs the exact cursor advancement reflecting
+// batches already acknowledged by Control before a stage was revoked, including
+// the acknowledged turn coordinates and the source-consumption watermark
+// (byte offset + digests for JSONL, or committed row ledger for snapshots) so a
+// later pass under a different binding resumes strictly after the accepted
+// prefix instead of re-emitting already-acknowledged turns.
 func reconciledAckedCursor(stage OutboxStage) *SourceCursor {
 	if stage.Acked <= 0 || stage.Acked > len(stage.Batches) {
 		return nil
 	}
-	lastAcked := stage.Batches[stage.Acked-1]
+	idx := stage.Acked - 1
+	lastAcked := stage.Batches[idx]
 	reconciled := cloneCursor(stage.BaseCursor)
 	reconciled.SourceID = stage.SourceID
+	if stage.Cursor.FileID != "" {
+		reconciled.FileID = stage.Cursor.FileID
+	}
 	if lastAcked.IncarnationSeq > reconciled.IncarnationSeq {
 		reconciled.IncarnationSeq = lastAcked.IncarnationSeq
 		reconciled.LastTurnSeq = lastAcked.LastTurnSeq
+		reconciled.CommittedOffset = 0
+		reconciled.PrefixSHA256 = ""
+		reconciled.TailSHA256 = ""
+		reconciled.Continuation = nil
 	} else if lastAcked.IncarnationSeq == reconciled.IncarnationSeq && lastAcked.LastTurnSeq > reconciled.LastTurnSeq {
 		reconciled.LastTurnSeq = lastAcked.LastTurnSeq
+	}
+	if idx < len(stage.BatchWatermarks) {
+		wm := stage.BatchWatermarks[idx]
+		if wm.HasOffset {
+			reconciled.CommittedOffset = wm.Offset
+			reconciled.PrefixSHA256 = wm.PrefixSHA
+			reconciled.TailSHA256 = wm.TailSHA
+		}
+		if len(wm.RowDigests) > 0 {
+			reconciled.RowDigests = maps.Clone(wm.RowDigests)
+		}
 	}
 	if stage.Cursor.Session != nil {
 		copied := *stage.Cursor.Session
@@ -329,7 +332,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		if delta.Unsupported > 0 {
 			e.onError(fmt.Errorf("source %s: %w: %d records skipped", ref.SourceID, ErrUnsupportedRecord, delta.Unsupported))
 		}
-		turns, state, err := BuildTurns(ref, cursor, delta, e.scrubber)
+		turns, marks, state, err := buildTurnsWithWatermarks(ref, cursor, delta, e.scrubber)
 		if err != nil {
 			return err
 		}
@@ -348,7 +351,8 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 			if err != nil {
 				return fmt.Errorf("encode: %w", err)
 			}
-			if err := e.stageAndUpload(ctx, ref, cursor, next, batches); err != nil {
+			watermarks := computeBatchWatermarks(ref.Path, cursor, next, turns, marks, batches)
+			if err := e.stageAndUpload(ctx, ref, authorization, cursor, next, batches, watermarks); err != nil {
 				return err
 			}
 			if !delta.More {
@@ -374,30 +378,146 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 func (e *Engine) stageAndUpload(
 	ctx context.Context,
 	ref SourceRef,
+	authorization Authorization,
 	previous SourceCursor,
 	next SourceCursor,
 	batches []EncodedBatch,
+	watermarks []BatchWatermark,
 ) error {
 	authRef := OutboxAuthRef{
 		Kind:            ref.Kind,
 		NativeSessionID: normalizeNativeID(e.scrubber, ref.NativeSessionID),
 		OwnerSessionID:  normalizeNativeID(e.scrubber, ref.OwnerSessionID),
-		CWD:             ref.CWD,
+		AuthFingerprint: authorization.AuthFingerprint,
 		Binding:         ref.Binding,
 	}
 	stage := OutboxStage{
-		SourceID:   next.SourceID,
-		StageID:    computeStageID(next.SourceID, previous.Revision, batches),
-		Revision:   previous.Revision,
-		Auth:       authRef,
-		BaseCursor: previous,
-		Cursor:     next,
-		Batches:    batches,
+		SourceID:        next.SourceID,
+		StageID:         computeStageID(next.SourceID, previous.Revision, batches),
+		Revision:        previous.Revision,
+		Auth:            authRef,
+		BaseCursor:      previous,
+		Cursor:          next,
+		Batches:         batches,
+		BatchWatermarks: watermarks,
 	}
 	if err := e.cursors.StageOutbox(ctx, stage, previous.Revision); err != nil {
 		return fmt.Errorf("stage outbox: %w", err)
 	}
 	return e.drainOutbox(ctx, stage)
+}
+
+// computeBatchWatermarks derives the exact per-batch committed source offset
+// (with head/tail digests when the source file is readable) and snapshot row
+// ledger watermark for each encoded batch. When partial ACK occurs and a later
+// batch is revoked, reconciling to the last ACKed batch's watermark resumes
+// strictly after the acknowledged prefix.
+func computeBatchWatermarks(
+	sourcePath string,
+	previous SourceCursor,
+	next SourceCursor,
+	turns []CollectedTurn,
+	marks []turnSourceMark,
+	batches []EncodedBatch,
+) []BatchWatermark {
+	if len(batches) == 0 {
+		return nil
+	}
+	watermarks := make([]BatchWatermark, len(batches))
+	isSnapshot := next.RowDigests != nil && (len(next.RowDigests) > 0 || len(previous.RowDigests) > 0)
+	var runningRows map[string]RowDigest
+	if isSnapshot {
+		runningRows = maps.Clone(previous.RowDigests)
+		if runningRows == nil {
+			runningRows = make(map[string]RowDigest)
+		}
+	}
+	// Build seq -> mark lookup for turns in this delta.
+	markBySeq := make(map[int]turnSourceMark, len(turns))
+	for i, t := range turns {
+		if i < len(marks) {
+			markBySeq[t.TurnSeq] = marks[i]
+		}
+	}
+	runningOffset := previous.CommittedOffset
+	hasRunningOffset := false
+	if next.IncarnationSeq > previous.IncarnationSeq {
+		runningOffset = 0
+	}
+	for bi, batch := range batches {
+		var wm BatchWatermark
+		if bi == len(batches)-1 {
+			// The final batch commits the entire delta's proposed cursor.
+			wm.HasOffset = true
+			wm.Offset = next.CommittedOffset
+			wm.PrefixSHA = next.PrefixSHA256
+			wm.TailSHA = next.TailSHA256
+			if isSnapshot {
+				wm.RowDigests = maps.Clone(next.RowDigests)
+			}
+			watermarks[bi] = wm
+			continue
+		}
+		batchMaxOffset := runningOffset
+		batchHasOffset := hasRunningOffset
+		// Check whether the next batch starts on a turn produced by the same
+		// source record (multi-turn JSONL line, e.g. assistant message with
+		// multiple tool_use blocks). If so, we cannot advance the byte offset
+		// past that shared line without skipping the remaining turns in batch+1.
+		var nextBatchStartOffset int64
+		if nextFirst, ok := markBySeq[batches[bi+1].FirstTurnSeq]; ok {
+			nextBatchStartOffset = nextFirst.offsetEnd
+		}
+		for seq := batch.FirstTurnSeq; seq <= batch.LastTurnSeq; seq++ {
+			m, ok := markBySeq[seq]
+			if !ok {
+				continue
+			}
+			if m.offsetEnd > batchMaxOffset {
+				if nextBatchStartOffset == 0 || m.offsetEnd != nextBatchStartOffset {
+					batchMaxOffset = m.offsetEnd
+					batchHasOffset = true
+				}
+			}
+			if isSnapshot && m.rowKey != "" && m.rowDigest != "" {
+				// Likewise, only checkpoint a snapshot row once all turns from
+				// that row have been covered by this batch (not split across batches).
+				nextRowKey := ""
+				if nextFirst, ok := markBySeq[batches[bi+1].FirstTurnSeq]; ok {
+					nextRowKey = nextFirst.rowKey
+				}
+				if nextRowKey == "" || m.rowKey != nextRowKey {
+					runningRows[m.rowKey] = RowDigest{Digest: m.rowDigest}
+				}
+			}
+		}
+		if batchHasOffset {
+			runningOffset = batchMaxOffset
+			hasRunningOffset = true
+			wm.HasOffset = true
+			wm.Offset = batchMaxOffset
+			if sourcePath != "" {
+				if prefix, tail, err := sourceCommittedDigests(sourcePath, batchMaxOffset); err == nil {
+					wm.PrefixSHA = prefix
+					wm.TailSHA = tail
+				}
+			}
+		}
+		if isSnapshot {
+			wm.RowDigests = maps.Clone(runningRows)
+		}
+		watermarks[bi] = wm
+	}
+	return watermarks
+}
+
+func sourceCommittedDigests(path string, offset int64) (string, string, error) {
+	file, _, err := openRegularNonBlocking(path)
+	if err != nil {
+		return "", "", err
+	}
+	defer file.Close()
+	return committedDigests(file, offset)
 }
 
 func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {

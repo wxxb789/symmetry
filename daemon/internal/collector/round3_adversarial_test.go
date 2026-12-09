@@ -142,12 +142,18 @@ func TestEnrolledAuthorityRootPinAndLaunchTimePhysicalIdentity(t *testing.T) {
 	initTestGitRepo(t, checkoutA, "https://example.com/Team/Repo.git")
 	initTestGitRepo(t, checkoutB, "https://example.com/Team/Repo.git")
 
-	// 1. Repository pinned to checkoutA must reject managed worktree at checkoutB.
-	_, err := NewEnrolledAuthority([]Repository{{
+	// 1. Repository pinned to checkoutA must reject managed worktree at checkoutB,
+	// even when checkoutB has a valid captured launch identity.
+	ctx := context.Background()
+	launchB, err := CaptureWorktreeIdentity(ctx, checkoutB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = NewEnrolledAuthority([]Repository{{
 		Slug: "Team/Repo", OriginURL: "https://example.com/Team/Repo", WorktreeRoot: checkoutA,
 	}}, []ManagedWorktree{{
 		RunID: "run-b", RepositorySlug: "Team/Repo", Path: checkoutB,
-		HarnessKind: "claude", NativeSessionID: "s1",
+		HarnessKind: "claude", NativeSessionID: "s1", Identity: launchB,
 	}})
 	if !errors.Is(err, ErrAuthorityConfig) {
 		t.Fatalf("managed worktree bypassed repository worktree root pin: err=%v", err)
@@ -155,7 +161,6 @@ func TestEnrolledAuthorityRootPinAndLaunchTimePhysicalIdentity(t *testing.T) {
 
 	// 2. Capture launch-time identity for checkoutA, rebuild authority with it,
 	// then replace checkoutA at the same path and reconstruct authority (restart).
-	ctx := context.Background()
 	launchID, err := CaptureWorktreeIdentity(ctx, checkoutA)
 	if err != nil || !launchID.Complete() {
 		t.Fatalf("CaptureWorktreeIdentity = %#v err=%v", launchID, err)
