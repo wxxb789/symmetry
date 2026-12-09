@@ -735,9 +735,11 @@ func resolveExistingDirChecked(path string) (string, bool, error) {
 }
 
 // resolveHomeDirChecked resolves the value returned by os.UserHomeDir for $HOME
-// exclusion checks. Relative values (such as ".") are resolved via filepath.Abs
-// first; any remaining non-definite failure (except definite non-existence or
-// non-directory) returns an error so callers fail closed and withhold.
+// exclusion checks. Relative values (such as "." or "link/..") are resolved
+// component-by-component against os.Getwd() BEFORE collapsing ".." so symlink
+// parent semantics are preserved; any remaining non-definite failure (except
+// definite non-existence or non-directory) returns an error so callers fail
+// closed and withhold.
 func resolveHomeDirChecked(home string) (string, bool, error) {
 	trimmed := strings.TrimSpace(home)
 	if trimmed == "" {
@@ -746,15 +748,44 @@ func resolveHomeDirChecked(home string) (string, bool, error) {
 	if ambiguousPath(runtime.GOOS, trimmed) {
 		return "", false, fmt.Errorf("collector: ambiguous user home directory %q", trimmed)
 	}
-	candidate := trimmed
-	if !filepath.IsAbs(candidate) {
-		abs, err := filepath.Abs(candidate)
-		if err != nil {
-			return "", false, fmt.Errorf("collector: resolve relative home directory %q: %w", trimmed, err)
-		}
-		candidate = abs
+	if filepath.IsAbs(trimmed) {
+		return resolveExistingDirChecked(trimmed)
 	}
-	return resolveExistingDirChecked(candidate)
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", false, fmt.Errorf("collector: resolve relative home directory %q: %w", trimmed, err)
+	}
+	resolvedWD, ok := resolveCanonicalExisting(wd)
+	if !ok {
+		return "", false, fmt.Errorf("collector: cannot canonicalize cwd %q for relative home %q", wd, trimmed)
+	}
+	resolved, missing, ok := resolvePathComponents(resolvedWD, trimmed, false)
+	if ok && !missing {
+		info, err := os.Stat(resolved)
+		if err != nil {
+			if os.IsNotExist(err) || errors.Is(err, os.ErrNotExist) {
+				return "", false, nil
+			}
+			return "", false, err
+		}
+		if !info.IsDir() {
+			return "", false, nil
+		}
+		return resolved, true, nil
+	}
+	// Distinguish definite non-existence / non-directory from inconclusive
+	// canonicalization (e.g. symlink loop or permission error).
+	info, err := os.Stat(trimmed)
+	if err != nil {
+		if os.IsNotExist(err) || errors.Is(err, os.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if !info.IsDir() {
+		return "", false, nil
+	}
+	return "", false, fmt.Errorf("collector: cannot canonicalize relative home directory %q", trimmed)
 }
 
 func sameDirectory(a, b string) bool {

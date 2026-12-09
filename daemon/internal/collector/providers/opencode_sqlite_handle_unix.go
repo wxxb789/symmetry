@@ -61,19 +61,14 @@ func sqliteMainFileID(_ context.Context, conn *sql.Conn) (string, error) {
 			return fmt.Errorf("sqlite3_file_control(FILE_POINTER) failed: rc=%d", rc)
 		}
 		rawPtr := libc.GoBytes(pFilePtr, ptrSize)
-		var pFile uintptr
-		if ptrSize == 8 {
-			pFile = uintptr(binary.LittleEndian.Uint64(rawPtr))
-		} else {
-			pFile = uintptr(binary.LittleEndian.Uint32(rawPtr))
-		}
+		pFile := decodeNativeUintptr(rawPtr)
 		if pFile == 0 {
 			return fmt.Errorf("sqlite main database returned nil file pointer")
 		}
 		var sample sqlite3.TunixFile
 		fdOff := unsafe.Offsetof(sample.Fh)
 		fdBytes := libc.GoBytes(pFile+fdOff, 4)
-		fd := int(int32(binary.LittleEndian.Uint32(fdBytes)))
+		fd := decodeNativeInt32(fdBytes)
 		if fd < 0 {
 			return fmt.Errorf("sqlite main database returned invalid fd %d", fd)
 		}
@@ -96,4 +91,15 @@ func sqliteMainSameFile(ctx context.Context, conn *sql.Conn, _ *os.File, _ os.Fi
 		return driverFileID, false, nil
 	}
 	return driverFileID, driverFileID == pinFileID, nil
+}
+
+func decodeNativeUintptr(raw []byte) uintptr {
+	if len(raw) >= 8 {
+		return uintptr(binary.NativeEndian.Uint64(raw))
+	}
+	return uintptr(binary.NativeEndian.Uint32(raw))
+}
+
+func decodeNativeInt32(raw []byte) int {
+	return int(int32(binary.NativeEndian.Uint32(raw)))
 }

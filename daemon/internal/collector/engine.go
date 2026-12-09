@@ -617,6 +617,9 @@ func oversizedRecordEndOffset(delta ParseDelta) int64 {
 }
 
 func markMatchesOversizedRecord(m turnSourceMark, oversizedEnd int64) bool {
+	if m.originOffsetEnd > 0 {
+		return oversizedEnd > 0 && m.originOffsetEnd == oversizedEnd
+	}
 	if m.deferred {
 		return false
 	}

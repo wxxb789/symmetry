@@ -64,6 +64,7 @@ type codexContinuation struct {
 type pendingFallbackEvent struct {
 	Key          string `json:"k"`
 	Offset       int64  `json:"o"`
+	EndOffset    int64  `json:"eo,omitempty"`
 	RecordSHA256 string `json:"h"`
 	TurnKey      string `json:"tk,omitempty"`
 	ModelOffset  int64  `json:"mo,omitempty"`
@@ -422,6 +423,9 @@ func decodeCodexRecordsWithFence(
 			draft.SourceOffsetEnd = offset
 			draft.SourcePrefixSHA256 = prefix
 			draft.SourceTailSHA256 = tail
+			if pf.EndOffset > 0 {
+				draft.OriginOffsetEnd = pf.EndOffset
+			}
 			draft.RecordContinuation = contSnap
 			if sessionSnap != nil {
 				copied := *sessionSnap
@@ -667,6 +671,7 @@ func decodeCodexRecordsWithFence(
 				pf := pendingFallbackEvent{
 					Key:          pairKey,
 					Offset:       record.Offset,
+					EndOffset:    record.EndOffset,
 					RecordSHA256: lineSHA256(record.Line),
 					TurnKey:      turnKey,
 					ModelOffset:  modelOffset,
@@ -674,11 +679,12 @@ func decodeCodexRecordsWithFence(
 					Foreign:      foreign,
 				}
 				livePending[liveKey(pf)] = collector.TurnDraft{
-					Role:           resolved,
-					Model:          model,
-					Content:        text,
-					NativeSeedHint: foreign,
-					OccurredAt:     occurredAt,
+					Role:            resolved,
+					Model:           model,
+					Content:         text,
+					NativeSeedHint:  foreign,
+					OccurredAt:      occurredAt,
+					OriginOffsetEnd: record.EndOffset,
 				}
 				messages.Pending = append(messages.Pending, pf)
 			}
@@ -781,9 +787,12 @@ func decodeCodexRecordsWithFence(
 				_ = flushDeferred(preLoopOff, preLoopPre, preLoopTai, turnKey, true)
 				// Restore post-page state and propagate published event keys
 				// so future canonical response_items still deduplicate.
+				publishedTurnKey := messages.PublishedTurnKey
+				publishedCarried := make(map[string]int, len(messages.PublishedEvents))
 				for k, cnt := range messages.PublishedEvents {
+					publishedCarried[k] = cnt
 					for range cnt {
-						savedMessages.addPublishedEvent(messages.PublishedTurnKey, k)
+						savedMessages.addPublishedEvent(publishedTurnKey, k)
 					}
 				}
 				messages = savedMessages
@@ -796,13 +805,40 @@ func decodeCodexRecordsWithFence(
 				turnSeq = savedTurnSeq
 				session = savedSession
 				messages.Pending = currentPage
-				// Refresh pageDrafts' RecordContinuation snapshots so they do
-				// not retain already-flushed carried events in Pending.
-				updatedCont := encodeContinuation(currentCont())
+				// Patch each page draft's own RecordContinuation in place:
+				// remove only the carried-over events that were flushed before
+				// pageDrafts and record their published-event keys when the
+				// draft shares the same turn. Preserve every draft's exact
+				// parser state at its own byte offset so later current-page
+				// pending events are never leaked onto earlier checkpoints.
 				for i := range pageDrafts {
-					if !pageDrafts[i].DeferredCheckpoint {
-						pageDrafts[i].RecordContinuation = updatedCont
+					if len(pageDrafts[i].RecordContinuation) == 0 {
+						continue
 					}
+					var snap codexContinuation
+					if !decodeContinuation(collector.SourceCursor{Continuation: pageDrafts[i].RecordContinuation}, &snap) {
+						continue
+					}
+					if snap.Messages != nil {
+						snap.Messages = newCodexMessageState(snap.Messages)
+						if len(snap.Messages.Pending) > 0 {
+							filtered := snap.Messages.Pending[:0]
+							for _, pf := range snap.Messages.Pending {
+								if _, isCarried := reconstructedCarried[liveKey(pf)]; !isCarried {
+									filtered = append(filtered, pf)
+								}
+							}
+							snap.Messages.Pending = filtered
+						}
+						if normalizeCodexTurnKey(snap.TurnKey) == normalizeCodexTurnKey(publishedTurnKey) {
+							for k, cnt := range publishedCarried {
+								for range cnt {
+									snap.Messages.addPublishedEvent(publishedTurnKey, k)
+								}
+							}
+						}
+					}
+					pageDrafts[i].RecordContinuation = encodeContinuation(snap)
 				}
 				drafts = append(drafts, pageDrafts...)
 			}

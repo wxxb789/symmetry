@@ -80,6 +80,12 @@ type TurnDraft struct {
 	// SplitRecordCheckpoint so a revised record never inherits a stale skip
 	// count.
 	SourceRecordDigest string
+	// OriginOffsetEnd records the exact byte end offset of the native JSONL
+	// record that produced this draft when distinct from the replay checkpoint
+	// SourceOffsetEnd (for example, a deferred fallback event queued on a
+	// specific native line and flushed at a later boundary or EOF). When zero,
+	// Rule 3 provenance falls back to SourceOffsetEnd for non-deferred drafts.
+	OriginOffsetEnd    int64
 	RecordContinuation json.RawMessage
 	// DeferredCheckpoint is true when this draft was emitted from a provider's
 	// deferred flush queue (rather than sharing an indivisible native record).
