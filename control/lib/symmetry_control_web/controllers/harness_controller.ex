@@ -13,16 +13,7 @@ defmodule SymmetryControlWeb.HarnessController do
   alias SymmetryControlWeb.WireErrors
 
   def current_bundle(conn, %{"instance_id" => instance_id}) do
-    case authorize_instance(conn, instance_id) do
-      :ok ->
-        case Harness.current_bundle(instance_id) do
-          {:ok, payload} -> json(conn, payload)
-          {:error, reason} -> WireErrors.respond(conn, reason)
-        end
-
-      {:error, reason} ->
-        WireErrors.respond(conn, reason)
-    end
+    instance_read(conn, instance_id, &Harness.current_bundle/1)
   end
 
   def publish(conn, _params) do
@@ -44,16 +35,7 @@ defmodule SymmetryControlWeb.HarnessController do
   end
 
   def approvals(conn, %{"instance_id" => instance_id}) do
-    case authorize_instance(conn, instance_id) do
-      :ok ->
-        case Harness.approvals(instance_id) do
-          {:ok, payload} -> json(conn, payload)
-          {:error, reason} -> WireErrors.respond(conn, reason)
-        end
-
-      {:error, reason} ->
-        WireErrors.respond(conn, reason)
-    end
+    instance_read(conn, instance_id, &Harness.approvals/1)
   end
 
   def approve(conn, %{"instance_id" => instance_id}) do
@@ -70,7 +52,7 @@ defmodule SymmetryControlWeb.HarnessController do
   end
 
   def submit_proposal(conn, %{"instance_id" => instance_id}) do
-    with :ok <- authorize_instance(conn, instance_id),
+    with :ok <- WireErrors.authorize_instance(conn, instance_id),
          {:ok, body} <- ContractRequest.decode(conn, :harness_merge_proposal) do
       case Harness.submit_proposal(instance_id, body, conn.assigns.credential) do
         {:ok, ack} ->
@@ -99,23 +81,17 @@ defmodule SymmetryControlWeb.HarnessController do
   end
 
   def drift(conn, %{"instance_id" => instance_id}) do
-    case authorize_instance(conn, instance_id) do
-      :ok ->
-        case Harness.drift(instance_id) do
-          {:ok, payload} -> json(conn, payload)
-          {:error, reason} -> WireErrors.respond(conn, reason)
-        end
+    instance_read(conn, instance_id, &Harness.drift/1)
+  end
 
-      {:error, reason} ->
-        WireErrors.respond(conn, reason)
+  defp instance_read(conn, instance_id, loader) do
+    with :ok <- WireErrors.authorize_instance(conn, instance_id),
+         {:ok, payload} <- loader.(instance_id) do
+      json(conn, payload)
+    else
+      {:error, reason} -> WireErrors.respond(conn, reason)
     end
   end
-
-  defp authorize_instance(%{assigns: %{credential: %Credential{kind: :instance_token, instance_id: bound}}}, instance_id) do
-    if bound == instance_id, do: :ok, else: {:error, :instance_mismatch}
-  end
-
-  defp authorize_instance(_conn, _instance_id), do: {:error, :unauthorized}
 
   defp authorize_user(%{assigns: %{credential: %Credential{kind: :user_session}}}), do: :ok
   defp authorize_user(_conn), do: {:error, :unauthorized}

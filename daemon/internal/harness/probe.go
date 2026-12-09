@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -84,26 +83,20 @@ func RunProbe(ctx context.Context, spec ProbeSpec) (ProbeOutput, error) {
 	select {
 	case waitErr = <-done:
 	case <-ctx.Done():
-		process.terminate()
-		waitForProbe(done, command)
-		process.close()
 		output.TimedOut = true
-		output.Stdout, output.Stderr = stdout.snapshot(), stderr.snapshot()
-		output.Truncated = stdout.truncated() || stderr.truncated()
-		return output, nil
 	case <-timer.C:
+		output.TimedOut = true
+	}
+	if output.TimedOut {
 		process.terminate()
 		waitForProbe(done, command)
-		process.close()
-		output.TimedOut = true
-		output.Stdout, output.Stderr = stdout.snapshot(), stderr.snapshot()
-		output.Truncated = stdout.truncated() || stderr.truncated()
-		return output, nil
 	}
-
 	process.close()
 	output.Stdout, output.Stderr = stdout.snapshot(), stderr.snapshot()
 	output.Truncated = stdout.truncated() || stderr.truncated()
+	if output.TimedOut {
+		return output, nil
+	}
 	output.ExitCode = command.ProcessState.ExitCode()
 	if waitErr != nil {
 		var exitErr *exec.ExitError
@@ -201,47 +194,36 @@ func FindExecutable(name string, dirs []string) (string, bool) {
 	return "", false
 }
 
+var minimalEnvAllowed = map[string]struct{}{
+	"PATH":        {},
+	"PATHEXT":     {},
+	"HOME":        {},
+	"USERPROFILE": {},
+	"TMPDIR":      {},
+	"TEMP":        {},
+	"TMP":         {},
+	"SYSTEMROOT":  {},
+	"WINDIR":      {},
+	"COMSPEC":     {},
+	"LANG":        {},
+	"LC_ALL":      {},
+	"TZ":          {},
+}
+
 // MinimalEnv keeps only the variables a CLI needs to start. Nothing that can
 // carry a provider credential or an inherited loader injection survives.
 func MinimalEnv(base []string) []string {
-	allowed := map[string]struct{}{
-		"PATH":        {},
-		"PATHEXT":     {},
-		"HOME":        {},
-		"USERPROFILE": {},
-		"TMPDIR":      {},
-		"TEMP":        {},
-		"TMP":         {},
-		"SYSTEMROOT":  {},
-		"WINDIR":      {},
-		"COMSPEC":     {},
-		"LANG":        {},
-		"LC_ALL":      {},
-		"TZ":          {},
-	}
-
-	selected := make(map[string]string)
+	selected := make([]string, 0, len(minimalEnvAllowed))
 	for _, entry := range base {
 		key, value, found := strings.Cut(entry, "=")
 		if !found {
 			continue
 		}
 		upper := strings.ToUpper(key)
-		if _, ok := allowed[upper]; !ok {
+		if _, ok := minimalEnvAllowed[upper]; !ok {
 			continue
 		}
-		selected[upper] = value
+		selected = append(selected, upper+"="+value)
 	}
-
-	keys := make([]string, 0, len(selected))
-	for key := range selected {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-
-	env := make([]string, 0, len(keys))
-	for _, key := range keys {
-		env = append(env, key+"="+selected[key])
-	}
-	return env
+	return normalizeEnv(selected)
 }

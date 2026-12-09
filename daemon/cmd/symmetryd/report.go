@@ -149,12 +149,7 @@ func runProbe(ctx context.Context, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	encoded, err := json.MarshalIndent(reports, "", "  ")
-	if err != nil {
-		return err
-	}
-	_, writeErr := fmt.Fprintln(stdout, string(encoded))
-	return writeErr
+	return writeJSON(stdout, reports)
 }
 
 func runWorktree(ctx context.Context, args []string, stdout io.Writer) error {
@@ -183,29 +178,22 @@ func runWorktreeStatus(ctx context.Context, args []string, stdout io.Writer) err
 	if err != nil {
 		return err
 	}
-	encoded, err := json.MarshalIndent(map[string]any{
+	return writeJSON(stdout, map[string]any{
 		"worktree_id":    identity.WorktreeID,
 		"toplevel":       identity.Toplevel,
 		"git_dir":        identity.GitDir,
 		"git_dir_fs_id":  identity.GitDirFSID,
 		"toplevel_fs_id": identity.ToplevelFSID,
 		"read_only":      summary,
-	}, "", "  ")
-	if err != nil {
-		return err
-	}
-	_, writeErr := fmt.Fprintln(stdout, string(encoded))
-	return writeErr
+	})
 }
 
 func runWorktreeRegister(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("worktree register", flag.ContinueOnError)
 	path := flags.String("path", ".", "path inside the worktree")
-	statePath := flags.String("state", "", "state database path")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	_ = statePath
 
 	runtime, err := openRuntime(ctx)
 	if err != nil {
@@ -221,12 +209,7 @@ func runWorktreeRegister(ctx context.Context, args []string, stdout io.Writer) e
 	if err != nil {
 		return err
 	}
-	encoded, err := json.MarshalIndent(ack, "", "  ")
-	if err != nil {
-		return err
-	}
-	_, writeErr := fmt.Fprintln(stdout, string(encoded))
-	return writeErr
+	return writeJSON(stdout, ack)
 }
 
 func registerWorktree(
@@ -319,12 +302,7 @@ func runClaim(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("control admitted the claim but the local lock failed: %w", err)
 	}
 
-	encoded, err := json.MarshalIndent(ack, "", "  ")
-	if err != nil {
-		return err
-	}
-	_, writeErr := fmt.Fprintln(stdout, string(encoded))
-	return writeErr
+	return writeJSON(stdout, ack)
 }
 
 func runRelease(ctx context.Context, args []string, stdout io.Writer) error {
@@ -374,12 +352,7 @@ func runRelease(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 
-	encoded, err := json.MarshalIndent(ack, "", "  ")
-	if err != nil {
-		return err
-	}
-	_, writeErr := fmt.Fprintln(stdout, string(encoded))
-	return writeErr
+	return writeJSON(stdout, ack)
 }
 
 func runHeartbeat(ctx context.Context, args []string, stdout io.Writer) error {
@@ -394,7 +367,7 @@ func runHeartbeat(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	defer runtime.close()
 
-	body, err := buildHeartbeat(ctx, runtime)
+	body, worktreeIDs, err := buildHeartbeat(ctx, runtime)
 	if err != nil {
 		return err
 	}
@@ -403,34 +376,21 @@ func runHeartbeat(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 
-	reported := make([]string, 0)
-	worktrees, err := runtime.store.Worktrees(ctx)
-	if err != nil {
-		return err
-	}
-	for _, worktree := range worktrees {
-		reported = append(reported, worktree.WorktreeID)
-	}
-	if err := runtime.store.MarkWorktreesReported(ctx, reported, utcNow()); err != nil {
+	if err := runtime.store.MarkWorktreesReported(ctx, worktreeIDs, utcNow()); err != nil {
 		return err
 	}
 
-	encoded, err := json.MarshalIndent(ack, "", "  ")
-	if err != nil {
-		return err
-	}
-	_, writeErr := fmt.Fprintln(stdout, string(encoded))
-	return writeErr
+	return writeJSON(stdout, ack)
 }
 
-func buildHeartbeat(ctx context.Context, runtime *daemonRuntime) ([]byte, error) {
+func buildHeartbeat(ctx context.Context, runtime *daemonRuntime) ([]byte, []string, error) {
 	worktrees, err := runtime.store.Worktrees(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	locks, err := runtime.store.WorktreeLocks(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	lockByWorktree := make(map[string]state.WorktreeLock, len(locks))
 	for _, lock := range locks {
@@ -438,10 +398,12 @@ func buildHeartbeat(ctx context.Context, runtime *daemonRuntime) ([]byte, error)
 	}
 
 	reports := make([]heartbeatWorktree, 0, len(worktrees))
+	worktreeIDs := make([]string, 0, len(worktrees))
 	for _, worktree := range worktrees {
+		worktreeIDs = append(worktreeIDs, worktree.WorktreeID)
 		if worktree.ReportedAt.IsZero() {
 			if err := registerUnreportedWorktree(ctx, runtime, worktree); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 
@@ -467,15 +429,15 @@ func buildHeartbeat(ctx context.Context, runtime *daemonRuntime) ([]byte, error)
 
 	discovered, err := harness.Discover(ctx, harness.Options{})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	projection, err := harnessProjection(ctx, runtime)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	return json.Marshal(heartbeatBody{
+	body, err := json.Marshal(heartbeatBody{
 		SchemaVersion: "symmetry.v2.worktree_heartbeat",
 		InstanceID:    runtime.instanceID(),
 		GeneratedAt:   utcNow().Format(time.RFC3339Nano),
@@ -483,6 +445,7 @@ func buildHeartbeat(ctx context.Context, runtime *daemonRuntime) ([]byte, error)
 		Harnesses:     discovered,
 		Harness:       projection,
 	})
+	return body, worktreeIDs, err
 }
 
 // registerUnreportedWorktree re-submits a durable local worktree that a previous
@@ -541,29 +504,27 @@ func harnessProjection(ctx context.Context, runtime *daemonRuntime) (heartbeatPr
 		}
 	}
 
-	cached, err := runtime.store.HarnessBundle(ctx)
+	revision, cached, err := cachedRevision(ctx, runtime.store)
 	if err != nil {
+		if errors.Is(err, errNoCachedBundle) {
+			return projection, nil
+		}
 		return heartbeatProjection{}, err
-	}
-	if cached == nil {
-		return projection, nil
 	}
 	revisionID, manifest := cached.RevisionID, cached.ManifestSHA256
 	projection.BundleRevisionID = &revisionID
 	projection.ManifestSHA256 = &manifest
 
-	report, ok, err := localDrift(ctx, runtime)
+	report, err := computeDriftWithManaged(ctx, runtime.store, revision, managed)
 	if err != nil {
 		return heartbeatProjection{}, err
 	}
-	if ok {
-		projection.Drift = driftPayload{
-			Missing:         nonNil(report.Missing),
-			Modified:        nonNil(report.Modified),
-			Untracked:       nonNil(report.Untracked),
-			PendingApproval: nonNil(report.PendingApproval),
-			MergeRequired:   nonNil(report.MergeRequired),
-		}
+	projection.Drift = driftPayload{
+		Missing:         nonNil(report.Missing),
+		Modified:        nonNil(report.Modified),
+		Untracked:       nonNil(report.Untracked),
+		PendingApproval: nonNil(report.PendingApproval),
+		MergeRequired:   nonNil(report.MergeRequired),
 	}
 	return projection, nil
 }
@@ -594,4 +555,13 @@ func nonNil(values []string) []string {
 		return []string{}
 	}
 	return values
+}
+
+func writeJSON(stdout io.Writer, value any) error {
+	encoded, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, string(encoded))
+	return err
 }

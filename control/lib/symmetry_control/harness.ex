@@ -15,6 +15,7 @@ defmodule SymmetryControl.Harness do
   alias SymmetryControl.Repo
 
   @proposal_states ["pending", "consented", "applied", "superseded"]
+  @drift_keys ["missing", "modified", "untracked", "pending_approval", "merge_required"]
 
   @spec current_bundle(String.t()) :: {:ok, map()} | {:error, :instance_not_found}
   def current_bundle(instance_id) do
@@ -143,8 +144,7 @@ defmodule SymmetryControl.Harness do
                   }
                 ],
                 on_conflict: {:replace, [:approved_by_user_id, :approved_at, :revoked_at, :updated_at]},
-                conflict_target: [:team_id, :artifact_id, :content_sha256],
-                returning: [:artifact_id, :content_sha256, :approved_by_user_id, :approved_at]
+                conflict_target: [:team_id, :artifact_id, :content_sha256]
               )
 
               approvals(instance_id)
@@ -197,6 +197,8 @@ defmodule SymmetryControl.Harness do
               proposal_ack(body["proposal_id"], body["artifact_id"], "pending", now)
 
             existing.state == "pending" ->
+              now = now()
+
               Repo.update_all(
                 from(p in "harness_merge_proposals", where: p.id == ^existing.id),
                 set: [
@@ -204,11 +206,11 @@ defmodule SymmetryControl.Harness do
                   content_sha256: body["content_sha256"],
                   base_content_sha256: body["base_content_sha256"] || "",
                   manifest_sha256: body["manifest_sha256"],
-                  updated_at: now()
+                  updated_at: now
                 ]
               )
 
-              proposal_ack(body["proposal_id"], body["artifact_id"], "pending", now())
+              proposal_ack(body["proposal_id"], body["artifact_id"], "pending", now)
 
             true ->
               Repo.rollback(:proposal_already_decided)
@@ -477,25 +479,19 @@ defmodule SymmetryControl.Harness do
   end
 
   defp drift_clean?(drift) do
-    Enum.all?(["missing", "modified", "untracked", "pending_approval", "merge_required"], fn key ->
+    Enum.all?(@drift_keys, fn key ->
       (drift[key] || []) == []
     end)
   end
 
   defp normalize_drift(drift) do
-    Map.new(["missing", "modified", "untracked", "pending_approval", "merge_required"], fn key ->
+    Map.new(@drift_keys, fn key ->
       {key, drift[key] || []}
     end)
   end
 
   defp empty_drift do
-    %{
-      "missing" => [],
-      "modified" => [],
-      "untracked" => [],
-      "pending_approval" => [],
-      "merge_required" => []
-    }
+    Map.new(@drift_keys, &{&1, []})
   end
 
   defp iso8601(nil), do: nil

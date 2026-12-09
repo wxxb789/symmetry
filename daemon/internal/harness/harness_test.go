@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -224,7 +226,7 @@ func TestDiscoverProjectsProbedCapabilities(t *testing.T) {
 			return "", false
 		},
 		Probe: func(_ context.Context, spec ProbeSpec) (ProbeOutput, error) {
-			key := strings.Join(append([]string{filepathBase(spec.Executable)}, spec.Args...), " ")
+			key := strings.Join(append([]string{filepath.Base(spec.Executable)}, spec.Args...), " ")
 			output, ok := probes[key]
 			if !ok {
 				t.Fatalf("unexpected probe %q", key)
@@ -408,13 +410,6 @@ func TestReportJSONCarriesNoSecretMaterial(t *testing.T) {
 	}
 }
 
-func filepathBase(path string) string {
-	if index := strings.LastIndexAny(path, `/\`); index >= 0 {
-		return path[index+1:]
-	}
-	return path
-}
-
 func modelIDs(models []Model) []string {
 	ids := make([]string, 0, len(models))
 	for _, model := range models {
@@ -424,12 +419,7 @@ func modelIDs(models []Model) []string {
 }
 
 func contains(values []string, wanted string) bool {
-	for _, value := range values {
-		if value == wanted {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(values, wanted)
 }
 
 func hasProbeError(errors []ProbeError, code string) bool {

@@ -20,51 +20,46 @@ import (
 
 const harnessScope = "default"
 
+var errNoCachedBundle = errors.New("no team harness bundle has been fetched yet")
+
 func runHarness(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("harness requires a subcommand: sync|status|apply-merge")
 	}
 
+	var proposalID string
 	switch args[0] {
-	case "sync":
-		flags := flag.NewFlagSet("harness sync", flag.ContinueOnError)
+	case "sync", "status":
+		flags := flag.NewFlagSet("harness "+args[0], flag.ContinueOnError)
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
-		runtime, err := openRuntime(ctx)
-		if err != nil {
-			return err
-		}
-		defer runtime.close()
-		return syncHarness(ctx, runtime, stdout)
-	case "status":
-		flags := flag.NewFlagSet("harness status", flag.ContinueOnError)
-		if err := flags.Parse(args[1:]); err != nil {
-			return err
-		}
-		runtime, err := openRuntime(ctx)
-		if err != nil {
-			return err
-		}
-		defer runtime.close()
-		return harnessStatus(ctx, runtime, stdout)
 	case "apply-merge":
 		flags := flag.NewFlagSet("harness apply-merge", flag.ContinueOnError)
-		proposalID := flags.String("proposal", "", "merge proposal id")
+		flags.StringVar(&proposalID, "proposal", "", "merge proposal id")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
-		if *proposalID == "" {
+		if proposalID == "" {
 			return errors.New("harness apply-merge requires --proposal")
 		}
-		runtime, err := openRuntime(ctx)
-		if err != nil {
-			return err
-		}
-		defer runtime.close()
-		return applyMerge(ctx, runtime, *proposalID, stdout)
 	default:
 		return fmt.Errorf("unknown harness subcommand %q", args[0])
+	}
+
+	runtime, err := openRuntime(ctx)
+	if err != nil {
+		return err
+	}
+	defer runtime.close()
+
+	switch args[0] {
+	case "sync":
+		return syncHarness(ctx, runtime, stdout)
+	case "status":
+		return harnessStatus(ctx, runtime, stdout)
+	default:
+		return applyMerge(ctx, runtime, proposalID, stdout)
 	}
 }
 
@@ -160,7 +155,7 @@ func cachedRevision(ctx context.Context, store *state.Store) (harnesssync.Bundle
 		return harnesssync.BundleRevision{}, nil, err
 	}
 	if cached == nil {
-		return harnesssync.BundleRevision{}, nil, errors.New("no team harness bundle has been fetched yet")
+		return harnesssync.BundleRevision{}, nil, errNoCachedBundle
 	}
 
 	var wire control.HarnessBundleRevision
@@ -363,26 +358,20 @@ func mergeProposalID(revisionID, artifactID string) string {
 	return hex.EncodeToString(digest[:16])
 }
 
-// localDrift computes the projection drift from durable state only, so a
-// heartbeat never depends on a live Control fetch.
-func localDrift(ctx context.Context, runtime *daemonRuntime) (harnesssync.DriftReport, bool, error) {
-	revision, _, err := cachedRevision(ctx, runtime.store)
+func computeDrift(ctx context.Context, store *state.Store, revision harnesssync.BundleRevision) (harnesssync.DriftReport, error) {
+	managed, err := loadManagedState(ctx, store)
 	if err != nil {
-		return harnesssync.DriftReport{}, false, nil
+		return harnesssync.DriftReport{}, err
 	}
-	engine, err := harnessEngine(ctx, runtime.store, utcNow)
+	return computeDriftWithManaged(ctx, store, revision, managed)
+}
+
+func computeDriftWithManaged(ctx context.Context, store *state.Store, revision harnesssync.BundleRevision, managed harnesssync.ManagedState) (harnesssync.DriftReport, error) {
+	engine, err := harnessEngine(ctx, store, utcNow)
 	if err != nil {
-		return harnesssync.DriftReport{}, false, err
+		return harnesssync.DriftReport{}, err
 	}
-	managed, err := loadManagedState(ctx, runtime.store)
-	if err != nil {
-		return harnesssync.DriftReport{}, false, err
-	}
-	report, err := engine.Drift(revision, managed)
-	if err != nil {
-		return harnesssync.DriftReport{}, false, err
-	}
-	return report, true, nil
+	return engine.Drift(revision, managed)
 }
 
 func harnessStatus(ctx context.Context, runtime *daemonRuntime, stdout io.Writer) error {
@@ -390,15 +379,7 @@ func harnessStatus(ctx context.Context, runtime *daemonRuntime, stdout io.Writer
 	if err != nil {
 		return err
 	}
-	engine, err := harnessEngine(ctx, runtime.store, utcNow)
-	if err != nil {
-		return err
-	}
-	managed, err := loadManagedState(ctx, runtime.store)
-	if err != nil {
-		return err
-	}
-	report, err := engine.Drift(revision, managed)
+	report, err := computeDrift(ctx, runtime.store, revision)
 	if err != nil {
 		return err
 	}

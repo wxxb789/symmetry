@@ -62,7 +62,7 @@ func openRuntime(ctx context.Context) (*daemonRuntime, error) {
 		return nil, fmt.Errorf("control URL %q does not match enrolled control URL %q", loaded.ControlURL, enrollment.ControlURL)
 	}
 
-	token, err := enrollmentToken(ctx, store, enrollment)
+	token, err := enrollmentToken(ctx, enrollment)
 	if err != nil {
 		_ = store.Close()
 		return nil, err
@@ -88,7 +88,7 @@ func (r *daemonRuntime) instanceID() string { return r.enrollment.InstanceID }
 
 // enrollmentToken verifies the persisted keychain reference and token digest
 // before the daemon presents itself to Control.
-func enrollmentToken(ctx context.Context, store *state.Store, enrollment *state.Enrollment) (string, error) {
+func enrollmentToken(ctx context.Context, enrollment *state.Enrollment) (string, error) {
 	if enrollment.SecretRef == "" {
 		return "", errors.New("enrollment predates the keychain; re-run symmetryd enroll")
 	}

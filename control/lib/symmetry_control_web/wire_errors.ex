@@ -3,6 +3,15 @@ defmodule SymmetryControlWeb.WireErrors do
 
   import Plug.Conn
 
+  alias SymmetryControl.Accounts.Credential
+
+  @doc "Authorizes an instance token bound to the exact path instance_id."
+  def authorize_instance(%{assigns: %{credential: %Credential{kind: :instance_token, instance_id: bound}}}, instance_id) do
+    if bound == instance_id, do: :ok, else: {:error, :instance_mismatch}
+  end
+
+  def authorize_instance(_conn, _instance_id), do: {:error, :unauthorized}
+
   @doc "Maps a domain rejection to its stable HTTP status and wire code."
   def respond(conn, reason) do
     {status, code} = classify(reason)

@@ -191,7 +191,6 @@ FROM local_worktrees ORDER BY worktree_id`)
 		); err != nil {
 			return nil, classify(err)
 		}
-		var err error
 		if worktree.RegisteredAt, err = parseTime(registeredAt); err != nil {
 			return nil, err
 		}
@@ -272,22 +271,15 @@ WHERE local_worktree_locks.owner_run_id = excluded.owner_run_id
 		return fmt.Errorf("acquire worktree lock: %w", classify(err))
 	}
 
-	rows, err := s.writeDB.QueryContext(ctx, `
-SELECT owner_run_id, owner_session_id FROM local_worktree_locks WHERE worktree_id = ?`, lock.WorktreeID)
-	if err != nil {
-		return fmt.Errorf("read worktree lock: %w", classify(err))
-	}
-	defer rows.Close()
-
-	if !rows.Next() {
+	var ownerRunID, ownerSessionID string
+	err = s.writeDB.QueryRowContext(ctx, `
+SELECT owner_run_id, owner_session_id FROM local_worktree_locks WHERE worktree_id = ?`, lock.WorktreeID).
+		Scan(&ownerRunID, &ownerSessionID)
+	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("worktree lock vanished after acquire")
 	}
-	var ownerRunID, ownerSessionID string
-	if err := rows.Scan(&ownerRunID, &ownerSessionID); err != nil {
-		return classify(err)
-	}
-	if rows.Err() != nil {
-		return classify(rows.Err())
+	if err != nil {
+		return fmt.Errorf("read worktree lock: %w", classify(err))
 	}
 	if ownerRunID != lock.OwnerRunID || ownerSessionID != lock.OwnerSessionID {
 		return fmt.Errorf("%w: %s is held by run %s session %s", ErrWorktreeClaimed, lock.WorktreeID, ownerRunID, ownerSessionID)
@@ -338,7 +330,6 @@ FROM local_worktree_locks ORDER BY worktree_id`)
 		if err := rows.Scan(&lock.WorktreeID, &lock.OwnerRunID, &lock.OwnerSessionID, &lock.State, &claimedAt, &updatedAt); err != nil {
 			return nil, classify(err)
 		}
-		var err error
 		if lock.ClaimedAt, err = parseTime(claimedAt); err != nil {
 			return nil, err
 		}
@@ -592,7 +583,6 @@ FROM harness_approvals ORDER BY artifact_id, content_sha256`)
 		if err := rows.Scan(&approval.ArtifactID, &approval.ContentSHA256, &approval.ApprovedByUserID, &approvedAt); err != nil {
 			return nil, classify(err)
 		}
-		var err error
 		if approval.ApprovedAt, err = parseTime(approvedAt); err != nil {
 			return nil, err
 		}
@@ -695,7 +685,6 @@ FROM harness_proposals ORDER BY created_at, proposal_id`)
 		if err := json.Unmarshal([]byte(managedKeys), &proposal.ManagedKeys); err != nil {
 			return nil, fmt.Errorf("decode managed keys: %w", err)
 		}
-		var err error
 		if proposal.CreatedAt, err = parseTime(createdAt); err != nil {
 			return nil, err
 		}

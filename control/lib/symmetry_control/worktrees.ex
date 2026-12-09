@@ -257,13 +257,15 @@ defmodule SymmetryControl.Worktrees do
   end
 
   defp update_worktree!(id, attrs) do
+    now = now()
+
     Repo.update_all(
       from(w in "worktrees", where: w.id == ^id),
       set: [
         display_path: attrs["display_path"] || attrs["toplevel"],
         read_only: attrs["read_only"] || %{},
-        reported_at: now(),
-        updated_at: now()
+        reported_at: now,
+        updated_at: now
       ]
     )
 

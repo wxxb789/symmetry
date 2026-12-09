@@ -2,6 +2,8 @@
 // honest capability matrix without hashing executable bytes.
 package harness
 
+import "slices"
+
 // Kind identifies one supported coding-agent CLI family.
 type Kind string
 
@@ -34,12 +36,7 @@ func Kinds() []Kind {
 
 // Valid reports whether kind is a supported CLI family.
 func (kind Kind) Valid() bool {
-	for _, candidate := range kindOrder {
-		if kind == candidate {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(kindOrder, kind)
 }
 
 // Executable returns the PATH name the CLI installs.
@@ -82,78 +79,28 @@ func (kind Kind) ModelProbeArgs() []string {
 // never a discovery result: Discover only verifies executable availability and
 // version identity, and downgrades native_mid_turn until a turn receipt proves it.
 func (kind Kind) declaredCapabilities() Capabilities {
+	base := Capabilities{
+		StreamEvents:        true,
+		Cancel:              true,
+		SteerMode:           SteerNextTurn,
+		Resume:              true,
+		ReadonlyEnforcement: ReadonlyToolFlag,
+		UsageReporting:      UsageUnknown,
+	}
 	switch kind {
-	case ClaudeCode:
-		return Capabilities{
-			StreamEvents:        true,
-			Cancel:              true,
-			SteerMode:           SteerNextTurn,
-			Resume:              true,
-			ReadonlyEnforcement: ReadonlyToolFlag,
-			UsageReporting:      UsageUnknown,
-		}
+	case ClaudeCode, Pi, Omo, Opencode, Antigravity:
+		return base
 	case Codex:
-		return Capabilities{
-			StreamEvents:        true,
-			Cancel:              true,
-			SteerMode:           SteerNativeMidTurn,
-			Resume:              true,
-			ReadonlyEnforcement: ReadonlyOSSandbox,
-			UsageReporting:      UsageUnknown,
-		}
+		base.SteerMode = SteerNativeMidTurn
+		base.ReadonlyEnforcement = ReadonlyOSSandbox
+		return base
 	case Omp:
-		return Capabilities{
-			StreamEvents:        true,
-			Cancel:              true,
-			SteerMode:           SteerNativeMidTurn,
-			Resume:              true,
-			ReadonlyEnforcement: ReadonlyToolFlag,
-			UsageReporting:      UsageUnknown,
-		}
-	case Pi:
-		return Capabilities{
-			StreamEvents:        true,
-			Cancel:              true,
-			SteerMode:           SteerNextTurn,
-			Resume:              true,
-			ReadonlyEnforcement: ReadonlyToolFlag,
-			UsageReporting:      UsageUnknown,
-		}
-	case Omo:
-		return Capabilities{
-			StreamEvents:        true,
-			Cancel:              true,
-			SteerMode:           SteerNextTurn,
-			Resume:              true,
-			ReadonlyEnforcement: ReadonlyToolFlag,
-			UsageReporting:      UsageUnknown,
-		}
-	case Opencode:
-		return Capabilities{
-			StreamEvents:        true,
-			Cancel:              true,
-			SteerMode:           SteerNextTurn,
-			Resume:              true,
-			ReadonlyEnforcement: ReadonlyToolFlag,
-			UsageReporting:      UsageUnknown,
-		}
+		base.SteerMode = SteerNativeMidTurn
+		return base
 	case Dsh:
-		return Capabilities{
-			StreamEvents:        true,
-			Cancel:              true,
-			SteerMode:           SteerUnsupported,
-			ReadonlyEnforcement: ReadonlyToolFlag,
-			UsageReporting:      UsageUnknown,
-		}
-	case Antigravity:
-		return Capabilities{
-			StreamEvents:        true,
-			Cancel:              true,
-			SteerMode:           SteerNextTurn,
-			Resume:              true,
-			ReadonlyEnforcement: ReadonlyToolFlag,
-			UsageReporting:      UsageUnknown,
-		}
+		base.SteerMode = SteerUnsupported
+		base.Resume = false
+		return base
 	}
 	return Capabilities{SteerMode: SteerUnsupported, ReadonlyEnforcement: ReadonlyNone, UsageReporting: UsageUnknown}
 }
