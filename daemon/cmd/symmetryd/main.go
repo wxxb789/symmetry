@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/config"
@@ -35,6 +37,19 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		printUsage(stderr)
 		return errors.New("a subcommand is required")
+	}
+
+	// Long-lived daemon commands (`serve` and `heartbeat --interval`) use an
+	// uncapped signal-cancelable context so they survive past 15 minutes.
+	if args[0] == "serve" {
+		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runServe(sigCtx, args[1:], stdout)
+	}
+	if args[0] == "heartbeat" && hasIntervalFlag(args[1:]) {
+		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runHeartbeat(sigCtx, args[1:], stdout)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
@@ -362,7 +377,32 @@ Usage:
   symmetryd harness sync
   symmetryd harness status
   symmetryd harness apply-merge --proposal ID
-  symmetryd heartbeat
+  symmetryd heartbeat [--interval 30s]
+  symmetryd serve [--interval 30s]
   symmetryd version
 `)
+}
+
+func hasIntervalFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--interval" || arg == "-interval" ||
+			strings.HasPrefix(arg, "--interval=") || strings.HasPrefix(arg, "-interval=") {
+			return true
+		}
+	}
+	return false
+}
+
+func runServe(ctx context.Context, args []string, stdout io.Writer) error {
+	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	interval := flags.Duration("interval", 30*time.Second, "periodic sync and heartbeat interval")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	runtime, err := openRuntime(ctx)
+	if err != nil {
+		return err
+	}
+	defer runtime.close()
+	return runSyncLoop(ctx, runtime, *interval, stdout)
 }

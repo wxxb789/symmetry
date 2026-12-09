@@ -321,12 +321,12 @@ func TestWorktreeReleaseNeedsAProvenReceiptBeforeAnyClear(t *testing.T) {
 	ctx := context.Background()
 
 	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
-		WorktreeID: "wt-a", OwnerRunID: "run-a", OwnerSessionID: "session-1",
+		WorktreeID: "wt-a", OwnerRunID: "run-a", OwnerSessionID: "session-1", LaunchID: "launch-a",
 	}); err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
 
-	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-a", time.Time{}); !errors.Is(err, ErrWorktreeReleaseNotProven) {
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-a", "launch-a", "rcpt-a", time.Time{}); !errors.Is(err, ErrWorktreeReleaseNotProven) {
 		t.Fatalf("acknowledge without receipt error = %v, want ErrWorktreeReleaseNotProven", err)
 	}
 	lock, found, err := store.WorktreeLockFor(ctx, "wt-a")
@@ -340,7 +340,7 @@ func TestWorktreeReleaseJournalsThenClearsOnlyAfterAck(t *testing.T) {
 	ctx := context.Background()
 
 	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
-		WorktreeID: "wt-a", OwnerRunID: "run-a", OwnerSessionID: "session-1",
+		WorktreeID: "wt-a", OwnerRunID: "run-a", OwnerSessionID: "session-1", LaunchID: "launch-a",
 	}); err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
@@ -348,6 +348,8 @@ func TestWorktreeReleaseJournalsThenClearsOnlyAfterAck(t *testing.T) {
 		WorktreeID:     "wt-a",
 		OwnerRunID:     "run-a",
 		OwnerSessionID: "session-1",
+		LaunchID:       "launch-a",
+		ReceiptID:      "rcpt-a",
 		OSMechanism:    "windows_job_object",
 		Pid:            4242,
 	}
@@ -367,10 +369,10 @@ func TestWorktreeReleaseJournalsThenClearsOnlyAfterAck(t *testing.T) {
 		t.Fatal("journaling a stop receipt cleared the claim before Control acknowledged it")
 	}
 
-	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-a", time.Time{}); err != nil {
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-a", "launch-a", "rcpt-a", time.Time{}); err != nil {
 		t.Fatalf("acknowledge: %v", err)
 	}
-	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-a", time.Time{}); err != nil {
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-a", "launch-a", "rcpt-a", time.Time{}); err != nil {
 		t.Fatalf("re-acknowledge: %v", err)
 	}
 	if pending, err = store.PendingWorktreeReleases(ctx); err != nil || len(pending) != 0 {
@@ -381,8 +383,8 @@ func TestWorktreeReleaseJournalsThenClearsOnlyAfterAck(t *testing.T) {
 	}
 
 	receipt.OwnerSessionID = "session-2"
-	if err := store.RecordWorktreeRelease(ctx, receipt); err != nil {
-		t.Fatalf("re-record release: %v", err)
+	if err := store.RecordWorktreeRelease(ctx, receipt); !errors.Is(err, ErrWorktreeReleaseNotProven) {
+		t.Fatalf("re-record release with foreign session = %v, want ErrWorktreeReleaseNotProven", err)
 	}
 	stored, err := store.WorktreeReleaseFor(ctx, "wt-a", "run-a")
 	if err != nil || stored == nil || stored.OwnerSessionID != "session-1" {
@@ -544,7 +546,7 @@ func TestLaunchIncarnationExclusionAndOldStopReplayPrevention(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("record launch-1 release: %v", err)
 	}
-	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-1", time.Now().UTC()); err != nil {
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-1", "launch-1", "rcpt-1", time.Now().UTC()); err != nil {
 		t.Fatalf("ack launch-1: %v", err)
 	}
 
@@ -558,8 +560,26 @@ func TestLaunchIncarnationExclusionAndOldStopReplayPrevention(t *testing.T) {
 	if receipt, err := store.WorktreeReleaseFor(ctx, "wt-a", "run-1"); err != nil || receipt != nil {
 		t.Fatalf("prior stop receipt survived reacquisition: %+v err=%v", receipt, err)
 	}
-	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-1", time.Now().UTC()); !errors.Is(err, ErrWorktreeReleaseNotProven) {
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-1", "launch-1", "rcpt-1", time.Now().UTC()); !errors.Is(err, ErrWorktreeReleaseNotProven) {
 		t.Fatalf("ack without new receipt = %v, want ErrWorktreeReleaseNotProven", err)
+	}
+
+	// Record stop receipt for launch-2, then prove a delayed ACK for launch-1/rcpt-1
+	// can NEVER acknowledge launch-2's receipt or delete launch-2's lock.
+	if err := store.RecordWorktreeRelease(ctx, WorktreeRelease{
+		WorktreeID: "wt-a", OwnerRunID: "run-1", OwnerSessionID: "session-1",
+		LaunchID: "launch-2", ReceiptID: "rcpt-2", OSMechanism: "windows_job_object", Pid: 200,
+	}); err != nil {
+		t.Fatalf("record launch-2 release: %v", err)
+	}
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-1", "launch-1", "rcpt-1", time.Now().UTC()); !errors.Is(err, ErrWorktreeReleaseNotProven) {
+		t.Fatalf("stale launch-1 ACK must fail closed against launch-2, got %v", err)
+	}
+	if lock, found, _ := store.WorktreeLockFor(ctx, "wt-a"); !found || lock.LaunchID != "launch-2" {
+		t.Fatalf("stale launch-1 ACK corrupted launch-2 lock: found=%t lock=%+v", found, lock)
+	}
+	if stored, _ := store.WorktreeReleaseFor(ctx, "wt-a", "run-1"); stored == nil || !stored.AcknowledgedAt.IsZero() {
+		t.Fatalf("stale launch-1 ACK mutated launch-2 receipt: %+v", stored)
 	}
 }
 
@@ -574,7 +594,7 @@ func TestPendingReleaseRecoversCrashBetweenAckAndLockDeletion(t *testing.T) {
 	}
 	if err := store.RecordWorktreeRelease(ctx, WorktreeRelease{
 		WorktreeID: "wt-crash", OwnerRunID: "run-c", OwnerSessionID: "session-c",
-		LaunchID: "launch-c", OSMechanism: "linux_process_group", Pid: 77,
+		LaunchID: "launch-c", ReceiptID: "rcpt-c", OSMechanism: "linux_process_group", Pid: 77,
 	}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
@@ -587,10 +607,81 @@ func TestPendingReleaseRecoversCrashBetweenAckAndLockDeletion(t *testing.T) {
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("recovery must surface dangling lock with acked receipt: %+v err=%v", pending, err)
 	}
-	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-crash", "run-c", time.Now().UTC()); err != nil {
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-crash", "run-c", "launch-c", "rcpt-c", time.Now().UTC()); err != nil {
 		t.Fatalf("settle recovery: %v", err)
 	}
 	if _, found, _ := store.WorktreeLockFor(ctx, "wt-crash"); found {
 		t.Fatal("dangling lock survived atomic settlement")
+	}
+}
+
+// Concurrent replacement enrollment while a stale store handle reads must NEVER
+// let the stale handle observe rows published by the replacement enrollment:
+// scope verification and row read execute in one SQLite read snapshot.
+func TestStaleHandleNeverReadsReplacementRowsUnderConcurrentInterleaving(t *testing.T) {
+	path := t.TempDir() + "/interleave.db"
+	storeA, err := Open(path)
+	if err != nil {
+		t.Fatalf("open storeA: %v", err)
+	}
+	defer storeA.Close()
+	storeB, err := Open(path)
+	if err != nil {
+		t.Fatalf("open storeB: %v", err)
+	}
+	defer storeB.Close()
+	ctx := context.Background()
+
+	enrollA := Enrollment{
+		InstanceID: "inst-A", SecretRef: "ref-A", TokenSHA256: []byte{1},
+		ExpiresAt: time.Now().UTC().Add(time.Hour), ControlURL: "https://control-a.example",
+		InstanceKind: "member", EnrolledAt: time.Now().UTC(),
+	}
+	if err := storeA.SaveEnrollment(ctx, enrollA); err != nil {
+		t.Fatalf("save A: %v", err)
+	}
+	if err := storeA.RegisterWorktree(ctx, testWorktree("wt-from-A", "dev:1", "ino:1")); err != nil {
+		t.Fatalf("register wt-from-A: %v", err)
+	}
+
+	// Pin a read snapshot on storeA before B replaces the enrollment, proving
+	// beginScopedRead pins one consistent SQLite snapshot across scope + data.
+	snapTx, err := storeA.beginScopedRead(ctx)
+	if err != nil {
+		t.Fatalf("beginScopedRead under A: %v", err)
+	}
+
+	enrollB := enrollA
+	enrollB.InstanceID = "inst-B"
+	enrollB.ControlURL = "https://control-b.example"
+	enrollB.SecretRef = "ref-B"
+	if err := storeB.SaveEnrollment(ctx, enrollB); err != nil {
+		_ = snapTx.Rollback()
+		t.Fatalf("save B: %v", err)
+	}
+	if err := storeB.RegisterWorktree(ctx, testWorktree("wt-from-B", "dev:2", "ino:2")); err != nil {
+		_ = snapTx.Rollback()
+		t.Fatalf("register wt-from-B: %v", err)
+	}
+
+	// Reading through the pinned snapshot from before replacement MUST still
+	// see A's snapshot (wt-from-A), NEVER B's row (wt-from-B).
+	var seenID string
+	if err := snapTx.QueryRowContext(ctx, `SELECT worktree_id FROM local_worktrees`).Scan(&seenID); err != nil {
+		_ = snapTx.Rollback()
+		t.Fatalf("query pinned snapshot: %v", err)
+	}
+	_ = snapTx.Rollback()
+	if seenID != "wt-from-A" {
+		t.Fatalf("pinned snapshot leaked replacement row %q, want wt-from-A", seenID)
+	}
+
+	// Any fresh read on stale storeA after B committed MUST fail closed with
+	// ErrEnrollmentScopeMismatch and never return B's rows.
+	if wts, err := storeA.Worktrees(ctx); !errors.Is(err, ErrEnrollmentScopeMismatch) {
+		t.Fatalf("stale storeA.Worktrees = (%+v, %v), want ErrEnrollmentScopeMismatch", wts, err)
+	}
+	if b, err := storeA.HarnessBundle(ctx); !errors.Is(err, ErrEnrollmentScopeMismatch) {
+		t.Fatalf("stale storeA.HarnessBundle = (%+v, %v), want ErrEnrollmentScopeMismatch", b, err)
 	}
 }

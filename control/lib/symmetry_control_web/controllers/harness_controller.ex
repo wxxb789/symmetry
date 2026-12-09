@@ -85,9 +85,13 @@ defmodule SymmetryControlWeb.HarnessController do
       :ok ->
         expected_sha = params["proposal_sha256"] || params["preview_sha256"]
 
-        case Harness.proposal_status(instance_id, proposal_id, conn.assigns.credential, expected_sha) do
-          {:ok, ack} -> json(conn, ack)
-          {:error, reason} -> WireErrors.respond(conn, reason)
+        if is_binary(expected_sha) and String.trim(expected_sha) != "" do
+          case Harness.proposal_status(instance_id, proposal_id, conn.assigns.credential, expected_sha) do
+            {:ok, ack} -> json(conn, ack)
+            {:error, reason} -> WireErrors.respond(conn, reason)
+          end
+        else
+          WireErrors.respond(conn, :proposal_preview_mismatch)
         end
 
       {:error, reason} ->
@@ -100,9 +104,13 @@ defmodule SymmetryControlWeb.HarnessController do
       :ok ->
         expected_sha = params["proposal_sha256"] || params["preview_sha256"]
 
-        case Harness.mark_applied(instance_id, proposal_id, conn.assigns.credential, expected_sha) do
-          {:ok, ack} -> json(conn, ack)
-          {:error, reason} -> WireErrors.respond(conn, reason)
+        if is_binary(expected_sha) and String.trim(expected_sha) != "" do
+          case Harness.mark_applied(instance_id, proposal_id, conn.assigns.credential, expected_sha) do
+            {:ok, ack} -> json(conn, ack)
+            {:error, reason} -> WireErrors.respond(conn, reason)
+          end
+        else
+          WireErrors.respond(conn, :proposal_preview_mismatch)
         end
 
       {:error, reason} ->

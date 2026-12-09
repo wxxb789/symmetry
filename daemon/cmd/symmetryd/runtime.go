@@ -95,9 +95,8 @@ func openRuntimeAt(ctx context.Context, statePath string) (*daemonRuntime, error
 	// Enforce the scrubbing boundary structurally on every outbox insertion
 	// through this runtime's store so raw bytes cannot bypass scrubbing.
 	store.SetOutboxScrubber(func(raw []byte) ([]byte, error) {
-		if isJSONObjectBytes(raw) {
-			scrubbed, _, err := boundary.Envelope(raw)
-			return scrubbed, err
+		if scrubbed, _, err := boundary.Envelope(raw); err == nil {
+			return scrubbed, nil
 		}
 		scrubbed, _, err := boundary.StructuredPayload(raw)
 		return scrubbed, err
@@ -147,11 +146,6 @@ func (r *daemonRuntime) scrubText(raw []byte) ([]byte, error) {
 		return nil, err
 	}
 	return scrubbed, nil
-}
-
-func isJSONObjectBytes(raw []byte) bool {
-	trimmed := bytes.TrimSpace(raw)
-	return len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}'
 }
 
 // journalOutbox persists one scrubbed effect before any HTTP attempt.

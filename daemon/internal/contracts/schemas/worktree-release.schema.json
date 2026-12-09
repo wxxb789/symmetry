@@ -4,7 +4,17 @@
   "title": "WorktreeRelease",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "local_worktree_id", "owner_run_id", "owner_session_id", "stop_proof"],
+  "required": [
+    "schema_version",
+    "local_worktree_id",
+    "owner_run_id",
+    "owner_session_id",
+    "claim_id",
+    "generation",
+    "runtime_epoch",
+    "launch_id",
+    "stop_proof"
+  ],
   "properties": {
     "schema_version": {"const": "symmetry.v2.worktree_release"},
     "local_worktree_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
@@ -17,7 +27,7 @@
     "stop_proof": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["wait_stopped", "os_mechanism"],
+      "required": ["wait_stopped", "os_mechanism", "launch_id", "receipt_id"],
       "properties": {
         "wait_stopped": {"const": true},
         "os_mechanism": {"type": "string", "enum": ["windows_job_object", "linux_process_group", "systemd_scope"]},

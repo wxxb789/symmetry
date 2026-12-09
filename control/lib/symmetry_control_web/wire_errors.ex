@@ -37,6 +37,7 @@ defmodule SymmetryControlWeb.WireErrors do
   defp classify(:bundle_revision_not_found), do: {409, "bundle_revision_not_found"}
   defp classify(:proposal_already_decided), do: {409, "merge_proposal_already_decided"}
   defp classify(:proposal_not_consented), do: {409, "merge_proposal_not_consented"}
+  defp classify(:proposal_apply_in_flight), do: {409, "merge_proposal_apply_in_flight"}
   defp classify(:harness_bundle_missing), do: {409, "harness_bundle_missing"}
   defp classify(:artifact_not_in_bundle), do: {409, "artifact_not_in_bundle"}
   defp classify(:executable_change_unacknowledged), do: {409, "executable_config_change_unacknowledged"}

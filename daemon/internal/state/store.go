@@ -34,6 +34,10 @@ var ErrCheckpointBusy = errors.New("wal checkpoint is blocked by active readers"
 // enrollment-scoped state after the active enrollment was switched.
 var ErrEnrollmentScopeMismatch = errors.New("state: enrollment scope no longer matches active enrollment")
 
+// ErrOutboxScrubberRequired reports an attempt to persist outbox bytes without
+// a mandatory scrubbing boundary attached to the store.
+var ErrOutboxScrubberRequired = errors.New("state: outbox scrubber boundary is required")
+
 // OutboxScrubber transforms a raw outbox payload before SQLite persistence.
 type OutboxScrubber func(payload []byte) ([]byte, error)
 
@@ -554,20 +558,21 @@ FROM enrollment WHERE id = 1`)
 	return &enrollment, nil
 }
 
-// EnqueueOutbox inserts an external effect exactly once by id. When an
-// OutboxScrubber is bound (all production runtimes), payload is scrubbed inside
-// the persistence boundary before hitting SQLite.
+// EnqueueOutbox inserts an external effect exactly once by id. It fails closed
+// unless an OutboxScrubber boundary is attached to the store so raw bytes can
+// never bypass scrubbing into SQLite.
 func (s *Store) EnqueueOutbox(ctx context.Context, id, kind string, payload []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	if s.outboxScrubber != nil {
-		scrubbed, err := s.outboxScrubber(payload)
-		if err != nil {
-			return fmt.Errorf("scrub outbox %s: %w", id, err)
-		}
-		payload = scrubbed
+	if s.outboxScrubber == nil {
+		return fmt.Errorf("enqueue outbox %s: %w", id, ErrOutboxScrubberRequired)
 	}
+	scrubbed, err := s.outboxScrubber(payload)
+	if err != nil {
+		return fmt.Errorf("scrub outbox %s: %w", id, err)
+	}
+	payload = scrubbed
 
 	result, err := s.writeDB.ExecContext(ctx, `
 INSERT INTO outbox (id, kind, payload, created_at)

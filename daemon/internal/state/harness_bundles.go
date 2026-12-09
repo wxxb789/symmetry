@@ -71,10 +71,12 @@ ON CONFLICT (revision_id) DO UPDATE SET
 
 // HarnessBundle returns the highest cached revision.
 func (s *Store) HarnessBundle(ctx context.Context) (*HarnessBundle, error) {
-	if err := s.verifyEnrollmentScopeRead(ctx); err != nil {
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
 		return nil, err
 	}
-	row := s.readDB.QueryRowContext(ctx, `
+	defer func() { _ = tx.Rollback() }()
+	row := tx.QueryRowContext(ctx, `
 SELECT revision_id, revision, manifest_sha256, git_commit_oid, approved_by_user_id, approved_at, artifacts, fetched_at
 FROM harness_bundles ORDER BY revision DESC LIMIT 1`)
 
@@ -83,10 +85,12 @@ FROM harness_bundles ORDER BY revision DESC LIMIT 1`)
 
 // HarnessBundleByID returns one specific cached revision by ID, if present.
 func (s *Store) HarnessBundleByID(ctx context.Context, revisionID string) (*HarnessBundle, error) {
-	if err := s.verifyEnrollmentScopeRead(ctx); err != nil {
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
 		return nil, err
 	}
-	row := s.readDB.QueryRowContext(ctx, `
+	defer func() { _ = tx.Rollback() }()
+	row := tx.QueryRowContext(ctx, `
 SELECT revision_id, revision, manifest_sha256, git_commit_oid, approved_by_user_id, approved_at, artifacts, fetched_at
 FROM harness_bundles WHERE revision_id = ?`, revisionID)
 	return scanHarnessBundle(row)
@@ -171,10 +175,12 @@ ON CONFLICT (scope) DO UPDATE SET
 
 // HarnessStateFor loads one scope's managed state.
 func (s *Store) HarnessStateFor(ctx context.Context, scope string) (*HarnessState, error) {
-	if err := s.verifyEnrollmentScopeRead(ctx); err != nil {
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
 		return nil, err
 	}
-	row := s.readDB.QueryRowContext(ctx, `
+	defer func() { _ = tx.Rollback() }()
+	row := tx.QueryRowContext(ctx, `
 SELECT scope, revision_id, revision, manifest_sha256, state, updated_at
 FROM harness_state WHERE scope = ?`, scope)
 
@@ -187,7 +193,6 @@ FROM harness_state WHERE scope = ?`, scope)
 		}
 		return nil, classify(err)
 	}
-	var err error
 	if harness.UpdatedAt, err = parseTime(updatedAt); err != nil {
 		return nil, err
 	}
@@ -245,10 +250,12 @@ VALUES (?, ?, ?, ?)`)
 
 // Approvals lists the current executable approvals.
 func (s *Store) Approvals(ctx context.Context) ([]Approval, error) {
-	if err := s.verifyEnrollmentScopeRead(ctx); err != nil {
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
 		return nil, err
 	}
-	rows, err := s.readDB.QueryContext(ctx, `
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `
 SELECT artifact_id, content_sha256, approved_by_user_id, approved_at
 FROM harness_approvals ORDER BY artifact_id, content_sha256`)
 	if err != nil {
@@ -362,10 +369,12 @@ ON CONFLICT (proposal_id) DO UPDATE SET
 
 // Proposals lists stored merge proposals ordered by creation.
 func (s *Store) Proposals(ctx context.Context) ([]Proposal, error) {
-	if err := s.verifyEnrollmentScopeRead(ctx); err != nil {
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
 		return nil, err
 	}
-	rows, err := s.readDB.QueryContext(ctx, `
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `
 SELECT proposal_id, artifact_id, target_path, bundle_revision_id, manifest_sha256, content_sha256,
        base_content_sha256, unified_diff, managed_keys, managed_patch, preview_sha256, state,
        consented_at, applied_at, created_at, updated_at

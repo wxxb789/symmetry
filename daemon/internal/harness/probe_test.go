@@ -108,8 +108,9 @@ func TestRunProbeCapsOversizedOutput(t *testing.T) {
 }
 
 func TestRunProbeTerminatesOnDeadline(t *testing.T) {
+	const budget = 600 * time.Millisecond
 	started := time.Now()
-	output, err := probeHelper(t, "sleep", 600*time.Millisecond, DefaultMaxOutputBytes)
+	output, err := probeHelper(t, "sleep", budget, DefaultMaxOutputBytes)
 	elapsed := time.Since(started)
 	if err != nil {
 		t.Fatalf("run probe: %v", err)
@@ -117,8 +118,10 @@ func TestRunProbeTerminatesOnDeadline(t *testing.T) {
 	if !output.TimedOut {
 		t.Fatal("sleeping probe was not reported as timed out")
 	}
-	if elapsed > 2*time.Second {
-		t.Fatalf("deadline was not enforced: %s", elapsed)
+	// Allow small OS scheduler jitter (<= 150ms) but enforce the single
+	// end-to-end deadline bound tightly (no multi-second post-deadline grace).
+	if elapsed > budget+150*time.Millisecond {
+		t.Fatalf("deadline was not enforced tightly: elapsed %s > %s", elapsed, budget+150*time.Millisecond)
 	}
 }
 

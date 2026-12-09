@@ -27,8 +27,10 @@ type WorktreeRelease struct {
 }
 
 // RecordWorktreeRelease journals a proven stop for one exact writer owner.
-// Re-recording the same owner is idempotent; a different session or launch
-// incarnation keeps the earlier unacknowledged receipt so replay stays stable.
+// Re-recording the same `(worktree_id, owner_run_id, owner_session_id,
+// launch_id, receipt_id)` is idempotent. When a local writer lock is present
+// for the worktree, the stop receipt must match the active lock's owner and
+// launch_id so an unrelated receipt can never overwrite or release it.
 func (s *Store) RecordWorktreeRelease(ctx context.Context, release WorktreeRelease) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -36,7 +38,7 @@ func (s *Store) RecordWorktreeRelease(ctx context.Context, release WorktreeRelea
 	if release.WorktreeID == "" || release.OwnerRunID == "" || release.OwnerSessionID == "" {
 		return ErrWorktreeReleaseNotProven
 	}
-	if release.OSMechanism == "" {
+	if release.OSMechanism == "" || release.LaunchID == "" || release.ReceiptID == "" {
 		return ErrWorktreeReleaseNotProven
 	}
 	if release.ProvenAt.IsZero() {
@@ -52,20 +54,55 @@ func (s *Store) RecordWorktreeRelease(ctx context.Context, release WorktreeRelea
 		return err
 	}
 
+	var lockRun, lockSession, lockLaunch string
+	lockErr := tx.QueryRowContext(ctx, `
+SELECT owner_run_id, owner_session_id, launch_id FROM local_worktree_locks WHERE worktree_id = ?`,
+		release.WorktreeID).Scan(&lockRun, &lockSession, &lockLaunch)
+	if lockErr == nil {
+		if lockRun != release.OwnerRunID || lockSession != release.OwnerSessionID ||
+			(lockLaunch != "" && lockLaunch != release.LaunchID) {
+			return ErrWorktreeLockOwner
+		}
+	} else if !errors.Is(lockErr, sql.ErrNoRows) {
+		return fmt.Errorf("read active worktree lock: %w", classify(lockErr))
+	}
+
+	var existingSession, existingLaunch, existingReceipt string
+	var existingAck sql.NullString
+	existErr := tx.QueryRowContext(ctx, `
+SELECT owner_session_id, launch_id, receipt_id, acknowledged_at FROM worktree_releases
+WHERE worktree_id = ? AND owner_run_id = ?`,
+		release.WorktreeID, release.OwnerRunID).Scan(&existingSession, &existingLaunch, &existingReceipt, &existingAck)
+	if existErr == nil {
+		if existingSession != release.OwnerSessionID || existingLaunch != release.LaunchID || existingReceipt != release.ReceiptID {
+			if !existingAck.Valid {
+				return ErrWorktreeReleaseNotProven
+			}
+			if lockErr != nil || lockLaunch != release.LaunchID {
+				return ErrWorktreeReleaseNotProven
+			}
+			if _, err := tx.ExecContext(ctx, `
+UPDATE worktree_releases
+SET owner_session_id = ?, launch_id = ?, receipt_id = ?, claim_id = ?,
+    generation = ?, runtime_epoch = ?, os_mechanism = ?, pid = ?,
+    proven_at = ?, acknowledged_at = NULL
+WHERE worktree_id = ? AND owner_run_id = ?`,
+				release.OwnerSessionID, release.LaunchID, release.ReceiptID, release.ClaimID,
+				release.Generation, release.RuntimeEpoch, release.OSMechanism, release.Pid,
+				formatTime(release.ProvenAt), release.WorktreeID, release.OwnerRunID); err != nil {
+				return fmt.Errorf("replace acknowledged worktree release: %w", classify(err))
+			}
+			return classify(tx.Commit())
+		}
+		return classify(tx.Commit())
+	} else if !errors.Is(existErr, sql.ErrNoRows) {
+		return fmt.Errorf("read existing worktree release: %w", classify(existErr))
+	}
+
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO worktree_releases
   (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, os_mechanism, pid, proven_at, acknowledged_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-ON CONFLICT (worktree_id, owner_run_id) DO UPDATE SET
-  owner_session_id = worktree_releases.owner_session_id,
-  launch_id = CASE WHEN worktree_releases.launch_id != '' THEN worktree_releases.launch_id ELSE excluded.launch_id END,
-  receipt_id = CASE WHEN worktree_releases.receipt_id != '' THEN worktree_releases.receipt_id ELSE excluded.receipt_id END,
-  claim_id = CASE WHEN worktree_releases.claim_id != '' THEN worktree_releases.claim_id ELSE excluded.claim_id END,
-  generation = CASE WHEN worktree_releases.generation > 0 THEN worktree_releases.generation ELSE excluded.generation END,
-  runtime_epoch = CASE WHEN worktree_releases.runtime_epoch > 0 THEN worktree_releases.runtime_epoch ELSE excluded.runtime_epoch END,
-  os_mechanism = excluded.os_mechanism,
-  pid = excluded.pid,
-  proven_at = excluded.proven_at`,
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
 		release.WorktreeID, release.OwnerRunID, release.OwnerSessionID,
 		release.LaunchID, release.ReceiptID, release.ClaimID, release.Generation, release.RuntimeEpoch,
 		release.OSMechanism, release.Pid, formatTime(release.ProvenAt))
@@ -77,10 +114,12 @@ ON CONFLICT (worktree_id, owner_run_id) DO UPDATE SET
 
 // WorktreeReleaseFor returns the durable stop receipt for one owner, if any.
 func (s *Store) WorktreeReleaseFor(ctx context.Context, worktreeID, ownerRunID string) (*WorktreeRelease, error) {
-	if err := s.verifyEnrollmentScopeRead(ctx); err != nil {
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
 		return nil, err
 	}
-	row := s.readDB.QueryRowContext(ctx, `
+	defer func() { _ = tx.Rollback() }()
+	row := tx.QueryRowContext(ctx, `
 SELECT worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, os_mechanism, pid, proven_at, acknowledged_at
 FROM worktree_releases WHERE worktree_id = ? AND owner_run_id = ?`, worktreeID, ownerRunID)
 
@@ -98,7 +137,6 @@ FROM worktree_releases WHERE worktree_id = ? AND owner_run_id = ?`, worktreeID, 
 		}
 		return nil, classify(err)
 	}
-	var err error
 	if release.ProvenAt, err = parseTime(provenAt); err != nil {
 		return nil, err
 	}
@@ -113,10 +151,12 @@ FROM worktree_releases WHERE worktree_id = ? AND owner_run_id = ?`, worktreeID, 
 // PendingWorktreeReleases lists proven stops whose Control release never landed
 // or whose local lock still needs atomic settlement.
 func (s *Store) PendingWorktreeReleases(ctx context.Context) ([]WorktreeRelease, error) {
-	if err := s.verifyEnrollmentScopeRead(ctx); err != nil {
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
 		return nil, err
 	}
-	rows, err := s.readDB.QueryContext(ctx, `
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `
 SELECT r.worktree_id, r.owner_run_id, r.owner_session_id, r.launch_id, r.receipt_id,
        r.claim_id, r.generation, r.runtime_epoch, r.os_mechanism, r.pid, r.proven_at, r.acknowledged_at
 FROM worktree_releases r
@@ -155,13 +195,17 @@ ORDER BY r.proven_at, r.worktree_id`)
 	return releases, classify(rows.Err())
 }
 
-// AcknowledgeWorktreeRelease atomically marks the stop receipt acknowledged
-// AND clears the matching local claim inside one SQLite transaction, so a crash
-// between the two can never leave an acknowledged receipt with a dangling lock.
-func (s *Store) AcknowledgeWorktreeRelease(ctx context.Context, worktreeID, ownerRunID string, at time.Time) error {
+// AcknowledgeWorktreeRelease atomically marks the exact stop receipt
+// `(worktree_id, owner_run_id, launch_id, receipt_id)` acknowledged AND clears
+// ONLY the matching local claim inside one SQLite transaction. A delayed ACK
+// for launch A can never acknowledge launch B's receipt or delete launch B's lock.
+func (s *Store) AcknowledgeWorktreeRelease(ctx context.Context, worktreeID, ownerRunID, launchID, receiptID string, at time.Time) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
+	if worktreeID == "" || ownerRunID == "" || launchID == "" || receiptID == "" {
+		return ErrWorktreeReleaseNotProven
+	}
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
@@ -174,36 +218,33 @@ func (s *Store) AcknowledgeWorktreeRelease(ctx context.Context, worktreeID, owne
 		return err
 	}
 
-	var receiptLaunchID string
+	var storedLaunchID, storedReceiptID string
 	var acknowledged sql.NullString
 	err = tx.QueryRowContext(ctx, `
-SELECT launch_id, acknowledged_at FROM worktree_releases WHERE worktree_id = ? AND owner_run_id = ?`,
-		worktreeID, ownerRunID).Scan(&receiptLaunchID, &acknowledged)
+SELECT launch_id, receipt_id, acknowledged_at FROM worktree_releases
+WHERE worktree_id = ? AND owner_run_id = ?`,
+		worktreeID, ownerRunID).Scan(&storedLaunchID, &storedReceiptID, &acknowledged)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrWorktreeReleaseNotProven
 	}
 	if err != nil {
 		return fmt.Errorf("read worktree release: %w", classify(err))
 	}
+	if storedLaunchID != launchID || storedReceiptID != receiptID {
+		return ErrWorktreeReleaseNotProven
+	}
 	if !acknowledged.Valid {
 		if _, err := tx.ExecContext(ctx, `
 UPDATE worktree_releases SET acknowledged_at = ?
-WHERE worktree_id = ? AND owner_run_id = ? AND acknowledged_at IS NULL`,
-			formatTime(at), worktreeID, ownerRunID); err != nil {
+WHERE worktree_id = ? AND owner_run_id = ? AND launch_id = ? AND receipt_id = ? AND acknowledged_at IS NULL`,
+			formatTime(at), worktreeID, ownerRunID, launchID, receiptID); err != nil {
 			return fmt.Errorf("acknowledge worktree release: %w", classify(err))
 		}
 	}
-	if receiptLaunchID != "" {
-		_, err = tx.ExecContext(ctx, `
+	_, err = tx.ExecContext(ctx, `
 DELETE FROM local_worktree_locks
-WHERE worktree_id = ? AND owner_run_id = ? AND (launch_id = '' OR launch_id = ?)`,
-			worktreeID, ownerRunID, receiptLaunchID)
-	} else {
-		_, err = tx.ExecContext(ctx, `
-DELETE FROM local_worktree_locks
-WHERE worktree_id = ? AND owner_run_id = ?`,
-			worktreeID, ownerRunID)
-	}
+WHERE worktree_id = ? AND owner_run_id = ? AND launch_id = ?`,
+		worktreeID, ownerRunID, launchID)
 	if err != nil {
 		return fmt.Errorf("clear released worktree lock: %w", classify(err))
 	}
@@ -213,13 +254,14 @@ WHERE worktree_id = ? AND owner_run_id = ?`,
 // MergeApplyIntent records a recoverable local mixed-config apply intent and
 // outcome bound to the exact reviewed preview digest.
 type MergeApplyIntent struct {
-	ProposalID        string
-	PreviewSHA256     string
-	BaseContentSHA256 string
-	TargetPath        string
-	Outcome           string // "pending" | "applied_local" | "acked"
-	AppliedSHA256     string
-	UpdatedAt         time.Time
+	ProposalID            string
+	PreviewSHA256         string
+	BaseContentSHA256     string
+	ExpectedContentSHA256 string
+	TargetPath            string
+	Outcome               string // "pending" | "applied_local" | "acked"
+	AppliedSHA256         string
+	UpdatedAt             time.Time
 }
 
 // SaveMergeApplyIntent persists or updates one merge-apply intent atomically.
@@ -245,16 +287,17 @@ func (s *Store) SaveMergeApplyIntent(ctx context.Context, intent MergeApplyInten
 
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO harness_merge_apply_intents
-  (proposal_id, preview_sha256, base_content_sha256, target_path, outcome, applied_sha256, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?)
+  (proposal_id, preview_sha256, base_content_sha256, expected_content_sha256, target_path, outcome, applied_sha256, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (proposal_id) DO UPDATE SET
   preview_sha256 = excluded.preview_sha256,
   base_content_sha256 = excluded.base_content_sha256,
+  expected_content_sha256 = excluded.expected_content_sha256,
   target_path = excluded.target_path,
   outcome = excluded.outcome,
   applied_sha256 = excluded.applied_sha256,
   updated_at = excluded.updated_at`,
-		intent.ProposalID, intent.PreviewSHA256, intent.BaseContentSHA256,
+		intent.ProposalID, intent.PreviewSHA256, intent.BaseContentSHA256, intent.ExpectedContentSHA256,
 		intent.TargetPath, intent.Outcome, intent.AppliedSHA256, formatTime(intent.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("save merge apply intent: %w", classify(err))
@@ -264,16 +307,18 @@ ON CONFLICT (proposal_id) DO UPDATE SET
 
 // MergeApplyIntentFor loads one durable merge-apply intent by proposal_id.
 func (s *Store) MergeApplyIntentFor(ctx context.Context, proposalID string) (*MergeApplyIntent, error) {
-	if err := s.verifyEnrollmentScopeRead(ctx); err != nil {
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
 		return nil, err
 	}
-	row := s.readDB.QueryRowContext(ctx, `
-SELECT proposal_id, preview_sha256, base_content_sha256, target_path, outcome, applied_sha256, updated_at
+	defer func() { _ = tx.Rollback() }()
+	row := tx.QueryRowContext(ctx, `
+SELECT proposal_id, preview_sha256, base_content_sha256, expected_content_sha256, target_path, outcome, applied_sha256, updated_at
 FROM harness_merge_apply_intents WHERE proposal_id = ?`, proposalID)
 	var intent MergeApplyIntent
 	var updatedAt string
 	if err := row.Scan(
-		&intent.ProposalID, &intent.PreviewSHA256, &intent.BaseContentSHA256,
+		&intent.ProposalID, &intent.PreviewSHA256, &intent.BaseContentSHA256, &intent.ExpectedContentSHA256,
 		&intent.TargetPath, &intent.Outcome, &intent.AppliedSHA256, &updatedAt,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -281,7 +326,6 @@ FROM harness_merge_apply_intents WHERE proposal_id = ?`, proposalID)
 		}
 		return nil, classify(err)
 	}
-	var err error
 	if intent.UpdatedAt, err = parseTime(updatedAt); err != nil {
 		return nil, err
 	}

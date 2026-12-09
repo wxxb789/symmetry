@@ -27,6 +27,9 @@ type Spec struct {
 	// is created, so end-of-file means no supervised member still holds them.
 	Stdout *os.File
 	Stderr *os.File
+	// StartContext optionally bounds process creation and startup failure
+	// cleanup to the caller's deadline.
+	StartContext context.Context
 }
 
 // pollInterval is the bounded wait granularity used while proving tree disappearance.

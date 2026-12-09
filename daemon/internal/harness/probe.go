@@ -116,12 +116,13 @@ func RunProbe(ctx context.Context, spec ProbeSpec) (ProbeOutput, error) {
 	defer stderrRead.Close()
 
 	tree, err := proc.StartTree(proc.Spec{
-		Path:   spec.Executable,
-		Args:   spec.Args,
-		Dir:    spec.Dir,
-		Env:    spec.Env,
-		Stdout: stdoutWrite,
-		Stderr: stderrWrite,
+		Path:         spec.Executable,
+		Args:         spec.Args,
+		Dir:          spec.Dir,
+		Env:          spec.Env,
+		Stdout:       stdoutWrite,
+		Stderr:       stderrWrite,
+		StartContext: probeCtx,
 	})
 	// The child owns the write ends now; keeping them open in the parent would
 	// mask end-of-file until the daemon itself exits.
@@ -163,17 +164,14 @@ func RunProbe(ctx context.Context, spec ProbeSpec) (ProbeOutput, error) {
 		output.TimedOut = true
 	}
 
-	// Always terminate and prove the whole tree gone within the SAME end-to-end
-	// deadline (never spawning fresh 2s+2s timers past expiry).
+	// Always terminate and prove the whole tree gone within the exact SAME
+	// absolute end-to-end deadline (zero post-deadline grace extensions).
 	remaining := time.Until(deadline)
-	if remaining < 50*time.Millisecond {
-		remaining = 50 * time.Millisecond
+	if remaining < 0 {
+		remaining = 0
 	}
 	stopGrace := remaining / 2
-	if stopGrace < 25*time.Millisecond {
-		stopGrace = 25 * time.Millisecond
-	}
-	stopCtx, stopCancel := context.WithDeadline(context.Background(), time.Now().Add(remaining))
+	stopCtx, stopCancel := context.WithDeadline(context.Background(), deadline)
 	defer stopCancel()
 	if err := tree.Stop(stopCtx, stopGrace); err != nil {
 		output.Stdout, output.Stderr = stdout.snapshot(), stderr.snapshot()
@@ -189,13 +187,19 @@ func RunProbe(ctx context.Context, spec ProbeSpec) (ProbeOutput, error) {
 		close(readersDone)
 	}()
 	drainWait := time.Until(deadline)
-	if drainWait < 20*time.Millisecond {
-		drainWait = 20 * time.Millisecond
+	if drainWait < 0 {
+		drainWait = 0
 	}
 	drainTimer := time.NewTimer(drainWait)
 	defer drainTimer.Stop()
 	select {
 	case <-readersDone:
+	case <-probeCtx.Done():
+		_ = stdoutRead.Close()
+		_ = stderrRead.Close()
+		output.Stdout, output.Stderr = stdout.snapshot(), stderr.snapshot()
+		output.Truncated = budget.truncated()
+		return output, fmt.Errorf("%w: inherited probe pipe stayed open past deadline", ErrContainmentUnproven)
 	case <-drainTimer.C:
 		// An inherited pipe handle is still open after tree stop: descendant
 		// containment is not proven (e.g. a child escaped its process group on

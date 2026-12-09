@@ -4,7 +4,17 @@
   "title": "WorktreeClaim",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "local_worktree_id", "owner_run_id", "owner_session_id", "access_mode"],
+  "required": [
+    "schema_version",
+    "local_worktree_id",
+    "owner_run_id",
+    "owner_session_id",
+    "access_mode",
+    "claim_id",
+    "generation",
+    "runtime_epoch",
+    "launch_id"
+  ],
   "properties": {
     "schema_version": {"const": "symmetry.v2.worktree_claim"},
     "local_worktree_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},

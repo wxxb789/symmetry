@@ -74,8 +74,14 @@ defmodule SymmetryControl.Credentials do
         Repo.one(
           from r in "runs",
             where: r.id == type(^run_uuid, :binary_id) and r.instance_id == ^context.id,
-            select: %{id: r.id, state: r.state, claim_id: r.claim_id, generation: r.generation},
-            lock: "FOR SHARE"
+            select: %{
+              id: r.id,
+              state: r.state,
+              claim_id: r.claim_id,
+              generation: r.generation,
+              bundle_revision_id: r.bundle_revision_id
+            },
+            lock: "FOR UPDATE"
         )
 
       cond do
@@ -89,6 +95,29 @@ defmodule SymmetryControl.Credentials do
           {:error, :run_fence_stale}
 
         true ->
+          # Atomically bind the team's current head bundle_revision_id onto
+          # runs.bundle_revision_id inside this locked launch transaction if
+          # still unset, so two launches of the same run never observe different
+          # bundle revisions.
+          if is_nil(run.bundle_revision_id) do
+            case Repo.one(
+                   from b in "harness_bundle_revisions",
+                     where: b.team_id == ^context.team_id and not is_nil(b.manifest_sha256),
+                     order_by: [desc: b.revision],
+                     limit: 1,
+                     select: b.id
+                 ) do
+              nil ->
+                :ok
+
+              rev_id ->
+                Repo.update_all(
+                  from(r in "runs", where: r.id == ^run.id and is_nil(r.bundle_revision_id)),
+                  set: [bundle_revision_id: rev_id, updated_at: DateTime.utc_now()]
+                )
+            end
+          end
+
           {:ok, run}
       end
     else

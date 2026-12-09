@@ -314,20 +314,21 @@ defmodule SymmetryControl.HarnessArtifacts do
 
   # A TOML table or assignment naming any executable directive is gated. Any
   # construct this scanner cannot prove inert (arrays of tables, inline tables,
-  # multiline strings, duplicate keys, or any line/value it cannot parse) is
-  # gated as well, matching daemon `harnesssync`'s fail-closed `parseSimpleTOML`.
+  # multiline strings, duplicate keys, scalar/table prefix conflicts, or any
+  # line/value it cannot parse) is gated as well, matching daemon
+  # `harnesssync`'s fail-closed `parseSimpleTOML`.
   defp toml_can_execute?(content) do
     content
     |> String.split("\n")
-    |> Enum.reduce_while({false, MapSet.new(), ""}, fn raw, {_exec, seen_keys, table} ->
+    |> Enum.reduce_while({false, %{}, []}, fn raw, {_exec, nodes, table_parts} ->
       line = raw |> strip_toml_comment() |> String.trim()
 
       cond do
         line == "" ->
-          {:cont, {false, seen_keys, table}}
+          {:cont, {false, nodes, table_parts}}
 
         String.starts_with?(line, "[[") ->
-          {:halt, {true, seen_keys, table}}
+          {:halt, {true, nodes, table_parts}}
 
         String.starts_with?(line, "[") ->
           if String.ends_with?(line, "]") do
@@ -336,57 +337,82 @@ defmodule SymmetryControl.HarnessArtifacts do
             case parse_toml_key_path(header) do
               {:ok, parts} ->
                 lower_parts = Enum.map(parts, &String.downcase/1)
-                joined = Enum.join(lower_parts, ".")
 
-                if Enum.any?(lower_parts, &(&1 in ["mcp_servers", "mcpservers", "mcp"] or directive_name?(&1))) do
-                  {:halt, {true, seen_keys, joined}}
-                else
-                  {:cont, {false, seen_keys, joined}}
+                case ensure_toml_table_path(nodes, lower_parts) do
+                  {:ok, updated_nodes} ->
+                    if Enum.any?(lower_parts, &(&1 in ["mcp_servers", "mcpservers", "mcp"] or directive_name?(&1))) do
+                      {:halt, {true, updated_nodes, lower_parts}}
+                    else
+                      {:cont, {false, updated_nodes, lower_parts}}
+                    end
+
+                  :conflict ->
+                    {:halt, {true, nodes, table_parts}}
                 end
 
               :error ->
-                {:halt, {true, seen_keys, table}}
+                {:halt, {true, nodes, table_parts}}
             end
           else
-            {:halt, {true, seen_keys, table}}
+            {:halt, {true, nodes, table_parts}}
           end
 
         String.contains?(line, "=") ->
           case split_toml_assignment(line) do
             {:ok, key_raw, value_raw} ->
               with {:ok, parts} <- parse_toml_key_path(key_raw),
-                   {:ok, parsed_value} <- parse_toml_scalar_or_array(value_raw) do
-                lower_parts = Enum.map(parts, &String.downcase/1)
-
-                full_key =
-                  if(table == "", do: Enum.join(lower_parts, "."), else: table <> "." <> Enum.join(lower_parts, "."))
-
+                   {:ok, parsed_value} <- parse_toml_scalar_or_array(value_raw),
+                   lower_parts = Enum.map(parts, &String.downcase/1),
+                   full_parts = table_parts ++ lower_parts,
+                   {:ok, updated_nodes} <- insert_toml_leaf(nodes, full_parts) do
                 cond do
-                  MapSet.member?(seen_keys, full_key) ->
-                    {:halt, {true, seen_keys, table}}
-
                   Enum.any?(lower_parts, &(&1 in ["mcp_servers", "mcpservers", "mcp"] or directive_name?(&1))) ->
-                    {:halt, {true, seen_keys, table}}
+                    {:halt, {true, updated_nodes, table_parts}}
 
                   document_can_execute?(parsed_value) ->
-                    {:halt, {true, seen_keys, table}}
+                    {:halt, {true, updated_nodes, table_parts}}
 
                   true ->
-                    {:cont, {false, MapSet.put(seen_keys, full_key), table}}
+                    {:cont, {false, updated_nodes, table_parts}}
                 end
               else
-                _other -> {:halt, {true, seen_keys, table}}
+                _other -> {:halt, {true, nodes, table_parts}}
               end
 
             :error ->
-              {:halt, {true, seen_keys, table}}
+              {:halt, {true, nodes, table_parts}}
           end
 
         true ->
-          {:halt, {true, seen_keys, table}}
+          {:halt, {true, nodes, table_parts}}
       end
     end)
     |> elem(0)
+  end
+
+  defp ensure_toml_table_path(nodes, parts) do
+    parts
+    |> Enum.with_index(1)
+    |> Enum.reduce_while({:ok, nodes}, fn {_seg, len}, {:ok, acc} ->
+      prefix = Enum.take(parts, len)
+
+      case Map.get(acc, prefix) do
+        nil -> {:cont, {:ok, Map.put(acc, prefix, :table)}}
+        :table -> {:cont, {:ok, acc}}
+        :scalar -> {:halt, :conflict}
+      end
+    end)
+  end
+
+  defp insert_toml_leaf(nodes, full_parts) do
+    parent_parts = Enum.drop(full_parts, -1)
+
+    with {:ok, with_parents} <- ensure_toml_table_path(nodes, parent_parts) do
+      case Map.get(with_parents, full_parts) do
+        nil -> {:ok, Map.put(with_parents, full_parts, :scalar)}
+        _existing -> :conflict
+      end
+    end
   end
 
   defp strip_toml_comment(line), do: do_strip_toml_comment(line, false, false, false, [])

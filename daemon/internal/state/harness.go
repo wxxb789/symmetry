@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS harness_merge_apply_intents (
   proposal_id TEXT PRIMARY KEY,
   preview_sha256 TEXT NOT NULL,
   base_content_sha256 TEXT NOT NULL,
+  expected_content_sha256 TEXT NOT NULL DEFAULT '',
   target_path TEXT NOT NULL,
   outcome TEXT NOT NULL,
   applied_sha256 TEXT NOT NULL DEFAULT '',
@@ -160,6 +161,10 @@ var worktreeReleaseColumns = []struct{ name, definition string }{
 	{"runtime_epoch", "INTEGER NOT NULL DEFAULT 0"},
 }
 
+var mergeApplyIntentColumns = []struct{ name, definition string }{
+	{"expected_content_sha256", "TEXT NOT NULL DEFAULT ''"},
+}
+
 func (s *Store) applyWorktreeSchema(ctx context.Context) error {
 	if _, err := s.writeDB.ExecContext(ctx, worktreeSchema); err != nil {
 		return fmt.Errorf("apply worktree schema: %w", classify(err))
@@ -179,6 +184,11 @@ func (s *Store) applyWorktreeSchema(ctx context.Context) error {
 	}
 	for _, column := range worktreeReleaseColumns {
 		if err := s.ensureColumn(ctx, "worktree_releases", column.name, column.definition); err != nil {
+			return err
+		}
+	}
+	for _, column := range mergeApplyIntentColumns {
+		if err := s.ensureColumn(ctx, "harness_merge_apply_intents", column.name, column.definition); err != nil {
 			return err
 		}
 	}
@@ -295,27 +305,39 @@ func (s *Store) verifyEnrollmentScopeTx(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// verifyEnrollmentScopeRead checks the active enrollment row on the read pool.
-func (s *Store) verifyEnrollmentScopeRead(ctx context.Context) error {
+// beginScopedRead opens one SQLite read-only transaction (`BEGIN DEFERRED`)
+// and verifies the active enrollment scope inside that same snapshot before
+// returning the transaction. All enrollment-scoped reads execute their query
+// inside this single snapshot so a stale handle can never observe rows from a
+// replacement enrollment written concurrently.
+func (s *Store) beginScopedRead(ctx context.Context) (*sql.Tx, error) {
 	s.writeMu.Lock()
 	scope := s.boundScope
 	s.writeMu.Unlock()
+
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, classify(err)
+	}
 	if scope == "" {
-		return nil
+		return tx, nil
 	}
 	var stored, instanceID, controlURL string
-	err := s.readDB.QueryRowContext(ctx, `SELECT scope, instance_id, control_url FROM enrollment WHERE id = 1`).
+	err = tx.QueryRowContext(ctx, `SELECT scope, instance_id, control_url FROM enrollment WHERE id = 1`).
 		Scan(&stored, &instanceID, &controlURL)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrEnrollmentScopeMismatch
+		_ = tx.Rollback()
+		return nil, ErrEnrollmentScopeMismatch
 	}
 	if err != nil {
-		return classify(err)
+		_ = tx.Rollback()
+		return nil, classify(err)
 	}
 	if stored != scope || EnrollmentScope(controlURL, instanceID) != scope {
-		return ErrEnrollmentScopeMismatch
+		_ = tx.Rollback()
+		return nil, ErrEnrollmentScopeMismatch
 	}
-	return nil
+	return tx, nil
 }
 
 // Worktree is one physically identified Git worktree on this host.
@@ -397,10 +419,12 @@ ON CONFLICT (worktree_id) DO UPDATE SET
 
 // Worktrees lists every registered physical worktree.
 func (s *Store) Worktrees(ctx context.Context) ([]Worktree, error) {
-	if err := s.verifyEnrollmentScopeRead(ctx); err != nil {
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
 		return nil, err
 	}
-	rows, err := s.readDB.QueryContext(ctx, `
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `
 SELECT worktree_id, git_dir_fs_id, toplevel_fs_id, git_common_dir_fs_id, toplevel, git_dir, display_path, registered_at, reported_at
 FROM local_worktrees ORDER BY worktree_id`)
 	if err != nil {
@@ -548,44 +572,35 @@ DELETE FROM worktree_releases WHERE worktree_id = ? AND owner_run_id = ?`,
 	if ownerRunID != lock.OwnerRunID || ownerSessionID != lock.OwnerSessionID {
 		return fmt.Errorf("%w: %s is held by run %s session %s", ErrWorktreeClaimed, lock.WorktreeID, ownerRunID, ownerSessionID)
 	}
-	// If either the existing lock or the incoming acquisition carries a physical
-	// launch incarnation and they differ, reject duplicate concurrent launch.
-	if lock.LaunchID != "" && existingLaunchID != "" && existingLaunchID != lock.LaunchID {
+	// Every writer claim is bound to one physical launch incarnation; a
+	// differing launch_id or promoting an empty/mismatched lock is rejected.
+	if existingLaunchID != lock.LaunchID {
 		return fmt.Errorf("%w: %s is held by launch %s", ErrLaunchAlreadyActive, lock.WorktreeID, existingLaunchID)
-	}
-	nextLaunchID := existingLaunchID
-	if lock.LaunchID != "" {
-		nextLaunchID = lock.LaunchID
 	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE local_worktree_locks
 SET launch_id = ?, claim_id = COALESCE(NULLIF(?, ''), claim_id),
     generation = CASE WHEN ? > 0 THEN ? ELSE generation END,
-    runtime_epoch = CASE WHEN ? > 0 THEN ? ELSE runtime_epoch END,
+    runtime_epoch = ?,
     state = ?, updated_at = ?
 WHERE worktree_id = ?`,
-		nextLaunchID, lock.ClaimID, lock.Generation, lock.Generation,
-		lock.RuntimeEpoch, lock.RuntimeEpoch, lock.State, formatTime(now), lock.WorktreeID); err != nil {
+		existingLaunchID, lock.ClaimID, lock.Generation, lock.Generation,
+		lock.RuntimeEpoch, lock.State, formatTime(now), lock.WorktreeID); err != nil {
 		return fmt.Errorf("retain worktree lock: %w", classify(err))
-	}
-	if lock.LaunchID != "" && existingLaunchID == "" {
-		if _, err := tx.ExecContext(ctx, `
-DELETE FROM worktree_releases WHERE worktree_id = ? AND owner_run_id = ?`,
-			lock.WorktreeID, lock.OwnerRunID); err != nil {
-			return fmt.Errorf("invalidate prior stop receipt: %w", classify(err))
-		}
 	}
 	return classify(tx.Commit())
 }
 
 // WorktreeLockFor returns the current writer claim for a worktree.
 func (s *Store) WorktreeLockFor(ctx context.Context, worktreeID string) (*WorktreeLock, bool, error) {
-	if err := s.verifyEnrollmentScopeRead(ctx); err != nil {
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
 		return nil, false, err
 	}
+	defer func() { _ = tx.Rollback() }()
 	var lock WorktreeLock
 	var claimedAt, updatedAt string
-	err := s.readDB.QueryRowContext(ctx, `
+	err = tx.QueryRowContext(ctx, `
 SELECT worktree_id, owner_run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch, state, claimed_at, updated_at
 FROM local_worktree_locks WHERE worktree_id = ?`, worktreeID).Scan(
 		&lock.WorktreeID, &lock.OwnerRunID, &lock.OwnerSessionID, &lock.LaunchID,
@@ -610,10 +625,12 @@ FROM local_worktree_locks WHERE worktree_id = ?`, worktreeID).Scan(
 
 // WorktreeLocks lists every local writer claim.
 func (s *Store) WorktreeLocks(ctx context.Context) ([]WorktreeLock, error) {
-	if err := s.verifyEnrollmentScopeRead(ctx); err != nil {
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
 		return nil, err
 	}
-	rows, err := s.readDB.QueryContext(ctx, `
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `
 SELECT worktree_id, owner_run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch, state, claimed_at, updated_at
 FROM local_worktree_locks ORDER BY worktree_id`)
 	if err != nil {

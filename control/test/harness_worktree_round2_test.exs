@@ -220,6 +220,26 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
 
     wrong_sha = String.duplicate("9", 64)
 
+    # Missing/empty proposal_sha256 MUST be rejected on both status and applied.
+    missing_status =
+      conn
+      |> send_bearer(identity.token)
+      |> get("/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2")
+
+    assert missing_status.status == 422
+    assert json_body(missing_status)["error"] == "merge_proposal_preview_mismatch"
+
+    missing_applied =
+      conn
+      |> send_bearer(identity.token)
+      |> json_post(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2/applied",
+        %{}
+      )
+
+    assert missing_applied.status == 422
+    assert json_body(missing_applied)["error"] == "merge_proposal_preview_mismatch"
+
     mismatch_status =
       conn
       |> send_bearer(identity.token)
@@ -227,6 +247,41 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
 
     assert mismatch_status.status == 422
     assert json_body(mismatch_status)["error"] == "merge_proposal_preview_mismatch"
+
+    # Exact status GET reserves apply admission so a newer submission cannot
+    # silently reset consent while the daemon's local write is in flight.
+    admitted =
+      conn
+      |> send_bearer(identity.token)
+      |> get("/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-r2?proposal_sha256=#{preview}")
+
+    assert admitted.status == 200
+    assert json_body(admitted)["state"] == "consented"
+
+    competing_preview =
+      SymmetryControl.HarnessArtifacts.proposal_preview_sha256([
+        "rule-a",
+        "/home/dev/.codex/config.toml",
+        art["content_sha256"],
+        String.duplicate("d", 64),
+        "--- a\n+++ b\n+new\n",
+        ~s({"set":{"model":"team-v2"}})
+      ])
+
+    raced_submit =
+      conn
+      |> send_bearer(identity.token)
+      |> json_post(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals",
+        Map.merge(proposal, %{
+          "unified_diff" => "--- a\n+++ b\n+new\n",
+          "managed_patch" => ~s({"set":{"model":"team-v2"}}),
+          "preview_sha256" => competing_preview
+        })
+      )
+
+    assert raced_submit.status == 409
+    assert json_body(raced_submit)["error"] == "merge_proposal_apply_in_flight"
 
     mismatch_applied =
       conn
@@ -347,6 +402,10 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
         "local_worktree_id" => @local_id_alt,
         "owner_run_id" => live.run_id,
         "owner_session_id" => "sess-auth",
+        "claim_id" => live.claim_id,
+        "generation" => 1,
+        "runtime_epoch" => 0,
+        "launch_id" => "launch-1",
         "access_mode" => "writer"
       })
 
@@ -361,10 +420,28 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
         "local_worktree_id" => @local_id,
         "owner_run_id" => live.run_id,
         "owner_session_id" => "sess-other",
+        "claim_id" => live.claim_id,
+        "generation" => 1,
+        "runtime_epoch" => 0,
+        "launch_id" => "launch-1",
         "access_mode" => "writer"
       })
 
     assert wrong_sess.status == 409
+
+    # Missing required fence / launch_id fails schema validation (400).
+    missing_fence =
+      conn
+      |> send_bearer(identity.token)
+      |> json_post("/api/v2/instances/#{identity.instance.id}/worktree-claims", %{
+        "schema_version" => "symmetry.v2.worktree_claim",
+        "local_worktree_id" => @local_id,
+        "owner_run_id" => live.run_id,
+        "owner_session_id" => "sess-auth",
+        "access_mode" => "writer"
+      })
+
+    assert missing_fence.status == 400
 
     claimed =
       conn
@@ -427,5 +504,32 @@ defmodule SymmetryControlWeb.HarnessWorktreeRound2Test do
 
     assert fetched.status == 200
     assert json_body(fetched)["bundle"]["revision_id"] == rev1_id
+
+    # An initially unbound run (bundle_revision_id IS NULL) MUST atomically
+    # bind and persist the team's head revision on first fetch so publishing a
+    # newer revision later never changes what that run receives.
+    unbound_run = run(identity.instance)
+
+    first_fetch =
+      conn
+      |> send_bearer(identity.token)
+      |> get("/api/v2/instances/#{identity.instance.id}/harness/bundle?run_id=#{unbound_run.run_id}")
+
+    assert first_fetch.status == 200
+    assert json_body(first_fetch)["bundle"]["revision_id"] == rev2_id
+
+    art3 = skill_artifact("review-3", [%{"path" => "SKILL.md", "mode" => 420, "content_base64" => file_base64}])
+    third = conn |> session(identity.user) |> json_post("/api/v2/harness/bundles", publish_body(false, [art3]))
+    assert third.status == 201
+    rev3_id = json_body(third)["bundle"]["revision_id"]
+    assert rev3_id != rev2_id
+
+    second_fetch =
+      conn
+      |> send_bearer(identity.token)
+      |> get("/api/v2/instances/#{identity.instance.id}/harness/bundle?run_id=#{unbound_run.run_id}")
+
+    assert second_fetch.status == 200
+    assert json_body(second_fetch)["bundle"]["revision_id"] == rev2_id
   end
 end

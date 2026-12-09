@@ -461,10 +461,73 @@ func TestParseModelsRejectsGenericDataItemsAndTopLevelID(t *testing.T) {
 		`{"data":[{"id":"gpt-5.2-codex"}]}`,
 		`{"items":[{"id":"gpt-5.2-codex"}]}`,
 		`{"id":"gpt-5.2-codex","status":"ok"}`,
+		`[{"id":"job-42"}]`,
+		"{\"errors\":[\n\"gpt-5.2-codex\"\n]}",
+		"{\n\"status\": \"error\",\n\"gpt-5.2-codex\"\n}",
 	} {
 		if models := parseModels(ProbeOutput{Stdout: []byte(raw)}); len(models) != 0 {
 			t.Fatalf("generic JSON %s produced inventory: %v", raw, modelIDs(models))
 		}
+	}
+	// Native OpenCode model array with provider metadata IS accepted.
+	native := `[{"id":"anthropic/claude-sonnet-4","provider":"anthropic"}]`
+	if models := parseModels(ProbeOutput{Stdout: []byte(native)}); len(models) != 1 || models[0].ID != "anthropic/claude-sonnet-4" {
+		t.Fatalf("native OpenCode model array = %+v", models)
+	}
+}
+
+func TestDiscoverRejectsUnsupportedCCCProtocolVersionAndOmoTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target Kind
+		caps   string
+	}{
+		{
+			name:   "future protocol version 2",
+			target: Codex,
+			caps:   `{"protocol_version":2,"directions":[{"from":"claude","to":"codex"}]}`,
+		},
+		{
+			name:   "omo is not a supported ccc target",
+			target: Omo,
+			caps:   `{"protocol_version":1,"directions":[{"from":"claude","to":"omo"}]}`,
+		},
+		{
+			name:   "omo is not a supported ccc source",
+			target: Codex,
+			caps:   `{"protocol_version":1,"directions":[{"from":"omo","to":"codex"}]}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reports, err := Discover(context.Background(), Options{
+				Candidates: []Kind{tc.target},
+				Lookup: func(name string) (string, bool) {
+					if name == tc.target.Executable() || name == "ccc" {
+						return "/fake/" + name, true
+					}
+					return "", false
+				},
+				Probe: func(_ context.Context, spec ProbeSpec) (ProbeOutput, error) {
+					key := strings.Join(append([]string{filepath.Base(spec.Executable)}, spec.Args...), " ")
+					switch key {
+					case tc.target.Executable() + " --version":
+						return ProbeOutput{Stdout: []byte(tc.target.Executable() + " 1.0.0\n")}, nil
+					case "ccc --version":
+						return ProbeOutput{Stdout: []byte("ccc 1.4.0\n")}, nil
+					case "ccc capabilities --json":
+						return ProbeOutput{Stdout: []byte(tc.caps)}, nil
+					default:
+						return ProbeOutput{}, fmt.Errorf("unexpected probe %q", key)
+					}
+				},
+			})
+			if err != nil {
+				t.Fatalf("discover: %v", err)
+			}
+			if reports[0].Capabilities.LocalCccTarget || reports[0].Verified.LocalCccResolved {
+				t.Fatalf("%s must not claim local_ccc_target: %+v", tc.name, reports[0])
+			}
+		})
 	}
 }
 

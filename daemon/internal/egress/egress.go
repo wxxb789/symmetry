@@ -5,7 +5,6 @@ package egress
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -60,75 +59,18 @@ func (b *Boundary) StructuredPayload(raw []byte) ([]byte, scrubber.ScrubStats, e
 // Envelope scrubs one JSON transport envelope (such as an HTTP heartbeat,
 // worktree registration, or merge proposal) while preserving the top-level
 // JSON object structure and wire schema even when the combined envelope
-// exceeds 16 KiB. Nested string/free-text fields and individual members are
-// scrubbed or omitted per-field instead of collapsing the whole envelope into
-// a bare JSON string placeholder.
+// exceeds 16 KiB. It enforces strict UTF-8 JSON (rejecting duplicate keys and
+// malformed encodings), sensitive-key redaction, exact numeric credential
+// redaction, and per-field 16 KiB withholding.
 func (b *Boundary) Envelope(raw []byte) ([]byte, scrubber.ScrubStats, error) {
 	if b == nil || b.scrubber == nil {
 		return nil, scrubber.ScrubStats{}, ErrUnavailable
 	}
-	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
-		return nil, scrubber.ScrubStats{}, errors.New("egress: envelope must be a valid JSON object")
-	}
-	var total scrubber.ScrubStats
-	scrubbedValue := b.scrubEnvelopeValue(obj, &total)
-	encoded, err := json.Marshal(scrubbedValue)
+	encoded, stats, err := b.scrubber.ScrubEnvelopeJSON(raw)
 	if err != nil {
-		return nil, total, fmt.Errorf("egress: encode scrubbed envelope: %w", err)
+		return nil, stats, fmt.Errorf("egress: envelope must be strict UTF-8 JSON object: %w", err)
 	}
-	return encoded, total, nil
-}
-
-func (b *Boundary) scrubEnvelopeValue(value any, total *scrubber.ScrubStats) any {
-	switch typed := value.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(typed))
-		for k, v := range typed {
-			key := k
-			if scrubbedKey, stats, err := b.Text([]byte(k)); err == nil {
-				total.Add(stats)
-				key = string(scrubbedKey)
-			}
-			out[key] = b.scrubEnvelopeValue(v, total)
-		}
-		return out
-	case []any:
-		out := make([]any, len(typed))
-		for i, item := range typed {
-			out[i] = b.scrubEnvelopeValue(item, total)
-		}
-		return out
-	case string:
-		if typed == "" {
-			return typed
-		}
-		rawStr, err := json.Marshal(typed)
-		if err != nil {
-			return scrubber.OmittedFieldPlaceholder
-		}
-		if len(rawStr) <= scrubber.MaxStructuredFieldBytes {
-			scrubbed, stats := b.scrubber.ScrubStructuredPayload(rawStr)
-			total.Add(stats)
-			var decoded string
-			if err := json.Unmarshal(scrubbed, &decoded); err == nil {
-				return decoded
-			}
-			return scrubber.OmittedFieldPlaceholder
-		}
-		// Large string field (e.g. >16 KiB unified_diff or managed_patch):
-		// scrub through the streaming prose scrubber so secrets are redacted
-		// without breaking the enclosing envelope schema.
-		scrubbed, stats, err := b.Text([]byte(typed))
-		if err != nil {
-			total.OmittedFields++
-			return scrubber.OmittedFieldPlaceholder
-		}
-		total.Add(stats)
-		return string(scrubbed)
-	default:
-		return value
-	}
+	return encoded, stats, nil
 }
 
 // Text scrubs a one-shot prose payload (a log line or archive excerpt). An
@@ -153,25 +95,17 @@ func (b *Boundary) EnqueueOutbox(ctx context.Context, outbox Outbox, id, kind st
 	if b == nil || b.scrubber == nil {
 		return fmt.Errorf("egress: withhold outbox %s: %w", id, ErrUnavailable)
 	}
-	var scrubbed []byte
-	var err error
-	if isJSONObject(payload) {
-		scrubbed, _, err = b.Envelope(payload)
-	} else {
-		scrubbed, _, err = b.StructuredPayload(payload)
-	}
+	scrubbed, _, err := b.Envelope(payload)
 	if err != nil {
-		return fmt.Errorf("egress: withhold outbox %s: %w", id, err)
+		scrubbed, _, err = b.StructuredPayload(payload)
+		if err != nil {
+			return fmt.Errorf("egress: withhold outbox %s: %w", id, err)
+		}
 	}
 	if err := outbox.EnqueueOutbox(ctx, id, kind, scrubbed); err != nil {
 		return fmt.Errorf("enqueue scrubber-outbox %s: %w", id, err)
 	}
 	return nil
-}
-
-func isJSONObject(raw []byte) bool {
-	var obj map[string]any
-	return json.Unmarshal(raw, &obj) == nil && obj != nil
 }
 
 // Stream scrubs one live prose stream (WS deltas). It withholds any unresolved

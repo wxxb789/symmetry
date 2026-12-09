@@ -64,20 +64,42 @@ defmodule SymmetryControl.Harness do
         {:error, :run_not_found}
 
       run_bin ->
-        case Repo.one(
-               from r in "runs",
-                 where: r.id == ^run_bin and r.instance_id == ^instance_bin,
-                 select: %{bundle_revision_id: r.bundle_revision_id}
-             ) do
-          nil ->
-            {:error, :run_not_found}
+        Repo.transaction(fn ->
+          run =
+            Repo.one(
+              from r in "runs",
+                where: r.id == ^run_bin and r.instance_id == ^instance_bin,
+                select: %{id: r.id, bundle_revision_id: r.bundle_revision_id},
+                lock: "FOR UPDATE"
+            )
 
-          %{bundle_revision_id: nil} ->
-            {:ok, %{"schema_version" => "symmetry.v2.harness_bundle", "bundle" => bundle_for_team(team_id)}}
+          case run do
+            nil ->
+              Repo.rollback(:run_not_found)
 
-          %{bundle_revision_id: rev_bin} ->
-            bundle_by_binary_id(team_id, rev_bin)
-        end
+            %{bundle_revision_id: nil} ->
+              case bundle_for_team(team_id) do
+                nil ->
+                  %{"schema_version" => "symmetry.v2.harness_bundle", "bundle" => nil}
+
+                bundle ->
+                  rev_bin = dump_uuid(bundle["revision_id"])
+
+                  Repo.update_all(
+                    from(r in "runs", where: r.id == ^run.id and is_nil(r.bundle_revision_id)),
+                    set: [bundle_revision_id: rev_bin, updated_at: now()]
+                  )
+
+                  %{"schema_version" => "symmetry.v2.harness_bundle", "bundle" => bundle}
+              end
+
+            %{bundle_revision_id: rev_bin} ->
+              case bundle_by_binary_id(team_id, rev_bin) do
+                {:ok, payload} -> payload
+                {:error, reason} -> Repo.rollback(reason)
+              end
+          end
+        end)
     end
   end
 
@@ -264,7 +286,12 @@ defmodule SymmetryControl.Harness do
               Repo.one(
                 from p in "harness_merge_proposals",
                   where: p.instance_id == ^instance_bin and p.proposal_id == ^body["proposal_id"],
-                  select: %{id: p.id, state: p.state, preview_sha256: p.preview_sha256},
+                  select: %{
+                    id: p.id,
+                    state: p.state,
+                    preview_sha256: p.preview_sha256,
+                    apply_admitted_preview_sha256: p.apply_admitted_preview_sha256
+                  },
                   lock: "FOR UPDATE"
               )
 
@@ -311,6 +338,7 @@ defmodule SymmetryControl.Harness do
                     base_content_sha256: body["base_content_sha256"] || "",
                     manifest_sha256: body["manifest_sha256"],
                     preview_sha256: preview,
+                    apply_admitted_preview_sha256: nil,
                     state: "pending",
                     consented_by_user_id: nil,
                     consented_at: nil,
@@ -344,24 +372,46 @@ defmodule SymmetryControl.Harness do
         {:error, :instance_not_found}
 
       %{id: instance_bin, team_id: team_id} ->
-        case proposal_row(team_id, instance_bin, proposal_id) do
-          nil ->
-            {:error, :proposal_not_found}
+        if not is_binary(expected_preview_sha256) or String.trim(expected_preview_sha256) == "" do
+          {:error, :proposal_preview_mismatch}
+        else
+          Repo.transaction(fn ->
+            proposal = team_id |> proposal_row(instance_bin, proposal_id) |> lock_row()
+            if is_nil(proposal), do: Repo.rollback(:proposal_not_found)
 
-          proposal ->
-            if is_binary(expected_preview_sha256) and expected_preview_sha256 != "" and
-                 proposal.preview_sha256 != expected_preview_sha256 do
-              {:error, :proposal_preview_mismatch}
-            else
-              {:ok,
-               proposal_ack(
-                 proposal.proposal_id,
-                 proposal.artifact_id,
-                 proposal.state,
-                 proposal.preview_sha256,
-                 proposal.updated_at
-               )}
+            if proposal.preview_sha256 != expected_preview_sha256 do
+              Repo.rollback(:proposal_preview_mismatch)
             end
+
+            # Reserve apply admission on Control when returning consented status
+            # for this exact preview so a newer submission cannot reset consent
+            # mid-apply before the local write settles.
+            if proposal.state == "consented" and
+                 proposal.apply_admitted_preview_sha256 != expected_preview_sha256 do
+              now = now()
+
+              Repo.update_all(
+                from(p in "harness_merge_proposals", where: p.id == ^proposal.id),
+                set: [apply_admitted_preview_sha256: expected_preview_sha256, updated_at: now]
+              )
+
+              proposal_ack(
+                proposal.proposal_id,
+                proposal.artifact_id,
+                proposal.state,
+                proposal.preview_sha256,
+                now
+              )
+            else
+              proposal_ack(
+                proposal.proposal_id,
+                proposal.artifact_id,
+                proposal.state,
+                proposal.preview_sha256,
+                proposal.updated_at
+              )
+            end
+          end)
         end
     end
   end
@@ -382,38 +432,46 @@ defmodule SymmetryControl.Harness do
         {:error, :instance_not_found}
 
       %{id: instance_bin, team_id: team_id} ->
-        Repo.transaction(fn ->
-          proposal = team_id |> proposal_row(instance_bin, proposal_id) |> lock_row()
-          if is_nil(proposal), do: Repo.rollback(:proposal_not_found)
+        if not is_binary(expected_preview_sha256) or String.trim(expected_preview_sha256) == "" do
+          {:error, :proposal_preview_mismatch}
+        else
+          Repo.transaction(fn ->
+            proposal = team_id |> proposal_row(instance_bin, proposal_id) |> lock_row()
+            if is_nil(proposal), do: Repo.rollback(:proposal_not_found)
 
-          cond do
-            is_binary(expected_preview_sha256) and expected_preview_sha256 != "" and
-                proposal.preview_sha256 != expected_preview_sha256 ->
-              Repo.rollback(:proposal_preview_mismatch)
+            cond do
+              proposal.preview_sha256 != expected_preview_sha256 ->
+                Repo.rollback(:proposal_preview_mismatch)
 
-            proposal.state == "applied" ->
-              proposal_ack(
-                proposal.proposal_id,
-                proposal.artifact_id,
-                "applied",
-                proposal.preview_sha256,
-                proposal.updated_at
-              )
+              proposal.state == "applied" ->
+                proposal_ack(
+                  proposal.proposal_id,
+                  proposal.artifact_id,
+                  "applied",
+                  proposal.preview_sha256,
+                  proposal.updated_at
+                )
 
-            proposal.state == "consented" ->
-              now = now()
+              proposal.state == "consented" ->
+                now = now()
 
-              Repo.update_all(
-                from(p in "harness_merge_proposals", where: p.id == ^proposal.id),
-                set: [state: "applied", applied_at: now, updated_at: now]
-              )
+                Repo.update_all(
+                  from(p in "harness_merge_proposals", where: p.id == ^proposal.id),
+                  set: [
+                    state: "applied",
+                    apply_admitted_preview_sha256: expected_preview_sha256,
+                    applied_at: now,
+                    updated_at: now
+                  ]
+                )
 
-              proposal_ack(proposal.proposal_id, proposal.artifact_id, "applied", proposal.preview_sha256, now)
+                proposal_ack(proposal.proposal_id, proposal.artifact_id, "applied", proposal.preview_sha256, now)
 
-            true ->
-              Repo.rollback(:proposal_not_consented)
-          end
-        end)
+              true ->
+                Repo.rollback(:proposal_not_consented)
+            end
+          end)
+        end
     end
   end
 
@@ -675,6 +733,7 @@ defmodule SymmetryControl.Harness do
           artifact_id: p.artifact_id,
           state: p.state,
           preview_sha256: p.preview_sha256,
+          apply_admitted_preview_sha256: p.apply_admitted_preview_sha256,
           updated_at: p.updated_at
         }
     )
@@ -692,6 +751,7 @@ defmodule SymmetryControl.Harness do
           artifact_id: p.artifact_id,
           state: p.state,
           preview_sha256: p.preview_sha256,
+          apply_admitted_preview_sha256: p.apply_admitted_preview_sha256,
           updated_at: p.updated_at
         },
         lock: "FOR UPDATE"

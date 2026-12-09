@@ -279,11 +279,15 @@ func runClaim(ctx context.Context, args []string, stdout io.Writer) error {
 	path := flags.String("path", ".", "path inside the worktree")
 	runID := flags.String("run", "", "owning run id")
 	session := flags.String("session", "", "owning harness session id")
+	claimID := flags.String("claim", "", "authoritative run claim id")
+	generation := flags.Int64("generation", 0, "authoritative run generation")
+	runtimeEpoch := flags.Int64("runtime-epoch", 0, "authoritative lease runtime epoch")
+	launchID := flags.String("launch", "", "physical launch incarnation id")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if *runID == "" || *session == "" {
-		return errors.New("claim requires --run and --session")
+	if *runID == "" || *session == "" || *claimID == "" || *generation <= 0 || *launchID == "" {
+		return errors.New("claim requires --run, --session, --claim, --generation (>0), and --launch")
 	}
 
 	runtime, err := openRuntime(ctx)
@@ -297,7 +301,13 @@ func runClaim(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 
-	ack, err := claimWriter(ctx, runtime, identity.WorktreeID, *runID, *session)
+	ack, err := claimWriterWithOptions(ctx, runtime, identity.WorktreeID, *runID, *session, claimWriterOptions{
+		LaunchID:     *launchID,
+		ClaimID:      *claimID,
+		Generation:   *generation,
+		RuntimeEpoch: *runtimeEpoch,
+		HasEpoch:     true,
+	})
 	if err != nil {
 		return err
 	}
@@ -314,23 +324,15 @@ type claimWriterOptions struct {
 	HasEpoch     bool
 }
 
-// claimWriter takes the single writer claim on Control and mirrors it locally.
-// Only the owning session may retain it; a different session on the same run is
-// rejected by both stores.
-func claimWriter(
-	ctx context.Context,
-	runtime *daemonRuntime,
-	worktreeID, runID, session string,
-) (*state.WorktreeLock, error) {
-	return claimWriterWithOptions(ctx, runtime, worktreeID, runID, session, claimWriterOptions{})
-}
-
 func claimWriterWithOptions(
 	ctx context.Context,
 	runtime *daemonRuntime,
 	worktreeID, runID, session string,
 	opts claimWriterOptions,
 ) (*state.WorktreeLock, error) {
+	if opts.LaunchID == "" || opts.ClaimID == "" || opts.Generation <= 0 {
+		return nil, errors.New("writer claim requires non-empty launch_id, claim_id, and generation")
+	}
 	lock := state.WorktreeLock{
 		WorktreeID:     worktreeID,
 		OwnerRunID:     runID,
@@ -341,15 +343,14 @@ func claimWriterWithOptions(
 		RuntimeEpoch:   opts.RuntimeEpoch,
 		State:          "writer",
 	}
-	// When a physical launch incarnation is requested, exclusively admit it in
-	// SQLite BEFORE contacting Control or starting a child process so two
-	// concurrent launches for the same owner can never both start processes.
-	if opts.LaunchID != "" {
-		if err := runtime.store.AcquireWorktreeLock(ctx, lock); err != nil {
-			return nil, err
-		}
+	// Exclusively admit this physical launch incarnation in SQLite BEFORE
+	// contacting Control or starting a child process so two concurrent launches
+	// for the same owner can never both start processes.
+	if err := runtime.store.AcquireWorktreeLock(ctx, lock); err != nil {
+		return nil, err
 	}
 
+	epoch := opts.RuntimeEpoch
 	req := claimBody{
 		SchemaVersion:   "symmetry.v2.worktree_claim",
 		LocalWorktreeID: worktreeID,
@@ -358,40 +359,32 @@ func claimWriterWithOptions(
 		AccessMode:      "writer",
 		ClaimID:         opts.ClaimID,
 		Generation:      opts.Generation,
+		RuntimeEpoch:    &epoch,
 		LaunchID:        opts.LaunchID,
-	}
-	if opts.HasEpoch {
-		epoch := opts.RuntimeEpoch
-		req.RuntimeEpoch = &epoch
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
-		if opts.LaunchID != "" {
-			_ = runtime.store.ReleaseWorktreeLock(ctx, worktreeID, runID, session, true)
-		}
+		_ = runtime.store.ReleaseWorktreeLock(ctx, worktreeID, runID, session, true)
 		return nil, err
 	}
 	scrubbed, err := runtime.scrubStructured(body)
 	if err != nil {
-		if opts.LaunchID != "" {
-			_ = runtime.store.ReleaseWorktreeLock(ctx, worktreeID, runID, session, true)
-		}
+		_ = runtime.store.ReleaseWorktreeLock(ctx, worktreeID, runID, session, true)
 		return nil, err
 	}
 	if _, err := runtime.client.ClaimWorktree(ctx, runtime.token, runtime.instanceID(), scrubbed); err != nil {
-		if opts.LaunchID != "" {
-			// Control rejected admission before any child process was started;
-			// roll back the local pre-admission reservation.
+		// Roll back the local reservation ONLY on a definite Control 4xx
+		// rejection (never on an ambiguous transport/5xx error where Control
+		// may have committed the claim and lost the response). On ambiguous
+		// admission, keep the exact launch_id reservation durable so replay
+		// retries the same launch_id idempotently instead of colliding.
+		var apiErr *control.APIError
+		if errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 {
 			_ = runtime.store.ReleaseWorktreeLock(ctx, worktreeID, runID, session, true)
 		}
 		return nil, err
 	}
 
-	if opts.LaunchID == "" {
-		if err := runtime.store.AcquireWorktreeLock(ctx, lock); err != nil {
-			return nil, fmt.Errorf("control admitted the claim but the local lock failed: %w", err)
-		}
-	}
 	return &lock, nil
 }
 
@@ -457,7 +450,7 @@ func releaseWriter(
 	if err := sendWorktreeRelease(ctx, runtime, receipt); err != nil {
 		return nil, err
 	}
-	if err := runtime.store.AcknowledgeWorktreeRelease(ctx, worktreeID, runID, utcNow()); err != nil {
+	if err := runtime.store.AcknowledgeWorktreeRelease(ctx, worktreeID, runID, receipt.LaunchID, receipt.ReceiptID, utcNow()); err != nil {
 		return nil, err
 	}
 	return receipt, nil
@@ -466,6 +459,10 @@ func releaseWriter(
 // sendWorktreeRelease posts one proven stop and validates the ACK envelope.
 func sendWorktreeRelease(ctx context.Context, runtime *daemonRuntime, receipt *state.WorktreeRelease) error {
 	if receipt.AcknowledgedAt.IsZero() {
+		if receipt.LaunchID == "" || receipt.ReceiptID == "" || receipt.ClaimID == "" || receipt.Generation <= 0 {
+			return fmt.Errorf("%w: stop receipt is missing complete fence or receipt identity", state.ErrWorktreeReleaseNotProven)
+		}
+		epoch := receipt.RuntimeEpoch
 		req := releaseBody{
 			SchemaVersion:   "symmetry.v2.worktree_release",
 			LocalWorktreeID: receipt.WorktreeID,
@@ -473,6 +470,7 @@ func sendWorktreeRelease(ctx context.Context, runtime *daemonRuntime, receipt *s
 			OwnerSessionID:  receipt.OwnerSessionID,
 			ClaimID:         receipt.ClaimID,
 			Generation:      receipt.Generation,
+			RuntimeEpoch:    &epoch,
 			LaunchID:        receipt.LaunchID,
 			StopProof: stopProofBody{
 				WaitStopped: true,
@@ -480,10 +478,6 @@ func sendWorktreeRelease(ctx context.Context, runtime *daemonRuntime, receipt *s
 				LaunchID:    receipt.LaunchID,
 				ReceiptID:   receipt.ReceiptID,
 			},
-		}
-		if receipt.ClaimID != "" || receipt.Generation > 0 || receipt.RuntimeEpoch > 0 {
-			epoch := receipt.RuntimeEpoch
-			req.RuntimeEpoch = &epoch
 		}
 		body, err := json.Marshal(req)
 		if err != nil {
@@ -514,7 +508,7 @@ func replayWorktreeReleases(ctx context.Context, runtime *daemonRuntime, stdout 
 			failures = append(failures, err)
 			continue
 		}
-		if err := runtime.store.AcknowledgeWorktreeRelease(ctx, receipt.WorktreeID, receipt.OwnerRunID, utcNow()); err != nil {
+		if err := runtime.store.AcknowledgeWorktreeRelease(ctx, receipt.WorktreeID, receipt.OwnerRunID, receipt.LaunchID, receipt.ReceiptID, utcNow()); err != nil {
 			failures = append(failures, err)
 			continue
 		}

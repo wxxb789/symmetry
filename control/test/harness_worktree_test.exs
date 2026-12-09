@@ -297,6 +297,10 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       "local_worktree_id" => @local_id,
       "owner_run_id" => run.run_id,
       "owner_session_id" => "session-1",
+      "claim_id" => run.claim_id,
+      "generation" => 1,
+      "runtime_epoch" => 0,
+      "launch_id" => "launch-1",
       "access_mode" => "writer"
     }
 
@@ -334,7 +338,16 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       "local_worktree_id" => @local_id,
       "owner_run_id" => run.run_id,
       "owner_session_id" => "session-1",
-      "stop_proof" => %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+      "claim_id" => run.claim_id,
+      "generation" => 1,
+      "runtime_epoch" => 0,
+      "launch_id" => "launch-1",
+      "stop_proof" => %{
+        "wait_stopped" => true,
+        "os_mechanism" => "windows_job_object",
+        "launch_id" => "launch-1",
+        "receipt_id" => "rcpt-1"
+      }
     }
 
     foreign =
@@ -378,6 +391,10 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       "local_worktree_id" => @local_id,
       "owner_run_id" => run.run_id,
       "owner_session_id" => "session-1",
+      "claim_id" => run.claim_id,
+      "generation" => 1,
+      "runtime_epoch" => 0,
+      "launch_id" => "launch-1",
       "access_mode" => "writer"
     }
 
@@ -405,7 +422,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       |> send_bearer(identity.token)
       |> json_post(
         "/api/v2/instances/#{identity.instance.id}/worktree-claims",
-        Map.put(claim, "owner_run_id", readonly_run.run_id)
+        Map.merge(claim, %{"owner_run_id" => readonly_run.run_id, "claim_id" => readonly_run.claim_id})
       )
 
     assert readonly.status == 409
@@ -417,7 +434,16 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       "local_worktree_id" => @local_id,
       "owner_run_id" => run.run_id,
       "owner_session_id" => "session-2",
-      "stop_proof" => %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+      "claim_id" => run.claim_id,
+      "generation" => 1,
+      "runtime_epoch" => 0,
+      "launch_id" => "launch-1",
+      "stop_proof" => %{
+        "wait_stopped" => true,
+        "os_mechanism" => "windows_job_object",
+        "launch_id" => "launch-1",
+        "receipt_id" => "rcpt-1"
+      }
     }
 
     foreign_session =
@@ -658,7 +684,10 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     applied =
       conn
       |> send_bearer(identity.token)
-      |> json_post("/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-1/applied", %{})
+      |> json_post(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-1/applied?proposal_sha256=#{proposal["preview_sha256"]}",
+        %{}
+      )
 
     assert applied.status == 200
     assert json_body(applied)["state"] == "applied"
@@ -666,7 +695,9 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     status =
       conn
       |> send_bearer(identity.token)
-      |> get("/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-1")
+      |> get(
+        "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-1?proposal_sha256=#{proposal["preview_sha256"]}"
+      )
 
     assert status.status == 200
     assert json_body(status)["state"] == "applied"
@@ -762,7 +793,9 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     status =
       conn
       |> send_bearer(second_identity.token)
-      |> get("/api/v2/instances/#{second_identity.instance.id}/harness/merge-proposals/proposal-1")
+      |> get(
+        "/api/v2/instances/#{second_identity.instance.id}/harness/merge-proposals/proposal-1?proposal_sha256=#{proposal["preview_sha256"]}"
+      )
 
     assert json_body(status)["state"] == "consented"
   end

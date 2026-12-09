@@ -80,9 +80,8 @@ func newTestRuntime(t *testing.T, server *httptest.Server, token string) *daemon
 		t.Fatalf("register token: %v", err)
 	}
 	store.SetOutboxScrubber(func(raw []byte) ([]byte, error) {
-		if isJSONObjectBytes(raw) {
-			scrubbed, _, err := boundary.Envelope(raw)
-			return scrubbed, err
+		if scrubbed, _, err := boundary.Envelope(raw); err == nil {
+			return scrubbed, nil
 		}
 		scrubbed, _, err := boundary.StructuredPayload(raw)
 		return scrubbed, err
@@ -222,11 +221,13 @@ func TestReleaseKeepsLocalClaimUntilControlAcknowledges(t *testing.T) {
 
 	if err := runtime.store.AcquireWorktreeLock(ctx, state.WorktreeLock{
 		WorktreeID: testWorktreeID, OwnerRunID: testRunID, OwnerSessionID: "session-1",
+		LaunchID: "launch-1", ClaimID: testInstanceID, Generation: 1, RuntimeEpoch: 0,
 	}); err != nil {
 		t.Fatalf("acquire: %v", err)
 	}
 	if err := runtime.store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
 		WorktreeID: testWorktreeID, OwnerRunID: testRunID, OwnerSessionID: "session-1",
+		LaunchID: "launch-1", ReceiptID: "rcpt-1", ClaimID: testInstanceID, Generation: 1, RuntimeEpoch: 0,
 		OSMechanism: "windows_job_object", Pid: 4242,
 	}); err != nil {
 		t.Fatalf("record release: %v", err)
@@ -274,6 +275,13 @@ func TestOutboxSinkPersistsOnlyScrubbedBytes(t *testing.T) {
 	if err := boundary.Register([]string{credentialShape}); err != nil {
 		t.Fatalf("register: %v", err)
 	}
+	store.SetOutboxScrubber(func(raw []byte) ([]byte, error) {
+		if scrubbed, _, err := boundary.Envelope(raw); err == nil {
+			return scrubbed, nil
+		}
+		scrubbed, _, err := boundary.StructuredPayload(raw)
+		return scrubbed, err
+	})
 	runtime := &daemonRuntime{store: store, boundary: boundary}
 	ctx := context.Background()
 
@@ -360,8 +368,7 @@ func TestLargeHTTPEnvelopePreservesObjectSchemaAndRedactsCanary(t *testing.T) {
 			"bundle_revision_id": testInstanceID,
 			"content_sha256":     testWorktreeID,
 			"received_at":        "2026-12-09T10:00:00.123456789Z",
-			"summary":            strings.Repeat("x", 180) + " " + credentialShape,
-			"idx":                i,
+			"summary":            strings.Repeat("x", 160) + " #" + string(rune('a'+i%26)) + " " + credentialShape,
 		})
 	}
 	raw, err := json.Marshal(map[string]any{
@@ -395,6 +402,52 @@ func TestLargeHTTPEnvelopePreservesObjectSchemaAndRedactsCanary(t *testing.T) {
 	}
 	if decoded["schema_version"] != "symmetry.v2.worktree_heartbeat" {
 		t.Fatalf("schema_version lost: %v", decoded["schema_version"])
+	}
+	// Post the scrubbed >16 KiB heartbeat to Control client to prove wire validity.
+	if _, err := runtime.client.Heartbeat(context.Background(), runtime.token, runtime.instanceID(), scrubbed); err != nil {
+		t.Fatalf("client.Heartbeat rejected large scrubbed envelope: %v", err)
+	}
+	if strings.Contains(recorder.joined(), credentialShape) {
+		t.Fatalf("posted large heartbeat leaked canary")
+	}
+}
+
+// Envelope scrubbing MUST preserve structural sensitive-key redaction, numeric
+// exact-credential redaction, strict UTF-8 / duplicate-key rejection, and per-field
+// 16 KiB withholding.
+func TestEnvelopePreservesStrictScrubberSemantics(t *testing.T) {
+	reg := scrubber.NewRegistry()
+	if err := reg.Replace([]string{"98765432109876543210"}); err != nil {
+		t.Fatalf("register numeric secret: %v", err)
+	}
+	boundary := egress.New(reg)
+
+	// 1. Sensitive key opaque value + numeric exact credential + >16 KiB member.
+	oversized := strings.Repeat("z", scrubber.MaxStructuredFieldBytes+10)
+	raw := []byte(`{"nested":{"password":"opaque-not-a-prefix","pin":98765432109876543210},"big":"` + oversized + `","ok":"safe"}`)
+	scrubbed, stats, err := boundary.Envelope(raw)
+	if err != nil {
+		t.Fatalf("Envelope failed on valid strict JSON: %v", err)
+	}
+	if strings.Contains(string(scrubbed), "opaque-not-a-prefix") {
+		t.Fatalf("sensitive key password was not redacted: %s", scrubbed)
+	}
+	if strings.Contains(string(scrubbed), "98765432109876543210") {
+		t.Fatalf("numeric exact credential was not redacted: %s", scrubbed)
+	}
+	if strings.Contains(string(scrubbed), oversized) {
+		t.Fatalf("oversized field was not withheld: %s", scrubbed)
+	}
+	if stats.OmittedFields == 0 || stats.RedactedCount < 2 {
+		t.Fatalf("unexpected scrub stats: %+v", stats)
+	}
+
+	// 2. Duplicate keys and invalid UTF-8 MUST be rejected by Envelope.
+	if _, _, err := boundary.Envelope([]byte(`{"a":1,"a":2}`)); err == nil {
+		t.Fatal("Envelope accepted duplicate JSON keys")
+	}
+	if _, _, err := boundary.Envelope([]byte("{\"a\":\"\xff\"}")); err == nil {
+		t.Fatal("Envelope accepted invalid UTF-8")
 	}
 }
 

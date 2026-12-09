@@ -59,6 +59,11 @@ func StartTree(spec Spec) (*Tree, error) {
 	if spec.Path == "" {
 		return nil, errors.New("process path is required")
 	}
+	if spec.StartContext != nil {
+		if err := spec.StartContext.Err(); err != nil {
+			return nil, err
+		}
+	}
 
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -164,7 +169,7 @@ func StartTree(spec Spec) (*Tree, error) {
 
 	if err := windows.AssignProcessToJobObject(job, processInfo.Process); err != nil {
 		_ = windows.TerminateProcess(processInfo.Process, 1)
-		_, _ = windows.WaitForSingleObject(processInfo.Process, 5_000)
+		_, _ = windows.WaitForSingleObject(processInfo.Process, startupCleanupWaitMillis(spec.StartContext))
 		windows.CloseHandle(processInfo.Thread)
 		windows.CloseHandle(processInfo.Process)
 		windows.CloseHandle(job)
@@ -173,7 +178,7 @@ func StartTree(spec Spec) (*Tree, error) {
 
 	if _, err := windows.ResumeThread(processInfo.Thread); err != nil {
 		_ = windows.TerminateJobObject(job, 1)
-		_, _ = windows.WaitForSingleObject(job, 5_000)
+		_, _ = windows.WaitForSingleObject(processInfo.Process, startupCleanupWaitMillis(spec.StartContext))
 		windows.CloseHandle(processInfo.Thread)
 		windows.CloseHandle(processInfo.Process)
 		windows.CloseHandle(job)
@@ -449,6 +454,24 @@ func (t *Tree) releaseLocked() {
 		_ = windows.CloseHandle(t.process)
 		t.process = 0
 	}
+}
+
+func startupCleanupWaitMillis(ctx context.Context) uint32 {
+	if ctx == nil {
+		return 5_000
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return 5_000
+	}
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		return 0
+	}
+	if rem > 5*time.Second {
+		return 5_000
+	}
+	return uint32(rem.Milliseconds())
 }
 
 func buildCommandLine(spec Spec) string {

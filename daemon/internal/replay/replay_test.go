@@ -111,6 +111,7 @@ func newFixture(t *testing.T, recorder *recorder) *fixture {
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
+	store.SetOutboxScrubber(func(payload []byte) ([]byte, error) { return payload, nil })
 	t.Cleanup(func() { _ = store.Close() })
 
 	secretStore, err := secrets.NewFileStore(filepath.Join(t.TempDir(), "secrets"))
@@ -437,6 +438,7 @@ func TestReplayPreservesTypedStorageErrorAndSupportsCommitBeforeAckLoss(t *testi
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
+	store.SetOutboxScrubber(func(payload []byte) ([]byte, error) { return payload, nil })
 	memSecrets, err := secrets.NewFileStore(filepath.Join(t.TempDir(), "secrets"))
 	if err != nil {
 		t.Fatalf("secrets: %v", err)
@@ -508,6 +510,7 @@ func TestReplayPreservesTypedStorageErrorAndSupportsCommitBeforeAckLoss(t *testi
 	if err != nil {
 		t.Fatalf("open store2: %v", err)
 	}
+	store2.SetOutboxScrubber(func(payload []byte) ([]byte, error) { return payload, nil })
 	defer store2.Close()
 	ref2 := secrets.Ref(receiptServer.URL, instanceID)
 	_ = memSecrets.Set(context.Background(), ref2, secretToken)

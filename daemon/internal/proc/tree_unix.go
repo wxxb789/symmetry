@@ -30,6 +30,11 @@ func StartTree(spec Spec) (*Tree, error) {
 	if spec.Path == "" {
 		return nil, errors.New("process path is required")
 	}
+	if spec.StartContext != nil {
+		if err := spec.StartContext.Err(); err != nil {
+			return nil, err
+		}
+	}
 
 	command := exec.Command(spec.Path, spec.Args...)
 	command.Dir = spec.Dir
@@ -86,20 +91,11 @@ func (t *Tree) Stop(ctx context.Context, grace time.Duration) error {
 	if err := stopGroup(ctx, t.pid, grace); err != nil {
 		return err
 	}
-	// Wait for the reaper goroutine to finish reaping the root before returning.
-	reapWait := grace
-	if reapWait <= 0 {
-		reapWait = 50 * time.Millisecond
-	}
-	reapTimer := time.NewTimer(reapWait)
-	defer reapTimer.Stop()
 	select {
 	case <-t.done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-reapTimer.C:
-		return fmt.Errorf("%w: root %d was not reaped", ErrTreeStillRunning, t.pid)
 	}
 }
 
@@ -131,7 +127,12 @@ func stopGroup(ctx context.Context, pgid int, grace time.Duration) error {
 
 	killWait := grace
 	if killWait <= 0 {
-		killWait = 50 * time.Millisecond
+		if deadline, ok := ctx.Deadline(); ok {
+			killWait = time.Until(deadline)
+		}
+		if killWait < 0 {
+			killWait = 0
+		}
 	}
 	if err := waitUntilGone(ctx, func() bool { return groupGone(pgid) }, killWait); err != nil {
 		return fmt.Errorf("%w: process group %d", ErrTreeStillRunning, pgid)

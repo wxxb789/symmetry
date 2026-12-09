@@ -305,17 +305,18 @@ func probeCCCDirections(ctx context.Context, options Options, cccPath string) ma
 	if err := json.Unmarshal(output.Stdout, &caps); err != nil {
 		return nil
 	}
-	if caps.ProtocolVersion < 1 || len(caps.Directions) == 0 {
+	// Accept ONLY the exact documented CCC protocol version (1). Unknown or
+	// future incompatible protocol versions leave local_ccc_target false.
+	if caps.ProtocolVersion != 1 || len(caps.Directions) == 0 {
 		return nil
 	}
 
-	targetByName := map[string]Kind{}
-	for _, kind := range Kinds() {
-		name := kind.Executable()
-		if name == "" || name == "agy" {
-			continue
-		}
-		targetByName[strings.ToLower(name)] = kind
+	// Supported CCC targets per docs/design/collaboration-and-context.md:
+	// codex, claude, pi, omp, opencode, dsh (omo and antigravity are excluded).
+	supportedCCCKinds := []Kind{ClaudeCode, Codex, Pi, Omp, Opencode, Dsh}
+	targetByName := make(map[string]Kind, len(supportedCCCKinds)*2)
+	for _, kind := range supportedCCCKinds {
+		targetByName[strings.ToLower(kind.Executable())] = kind
 		targetByName[strings.ToLower(string(kind))] = kind
 	}
 
@@ -401,19 +402,22 @@ func parseModels(output ProbeOutput) []Model {
 	if output.Truncated {
 		return nil
 	}
-	if models := parseModelsJSON(output.Stdout); len(models) > 0 {
-		return models
+	trimmed := strings.TrimSpace(string(output.Stdout))
+	if trimmed == "" {
+		return nil
+	}
+	// If output begins like a JSON document (`{` or `[`), parse ONLY as strict
+	// OpenCode native model JSON; never fall back to line-based text parsing on
+	// rejected or malformed JSON.
+	if trimmed[0] == '{' || trimmed[0] == '[' {
+		return parseModelsJSON([]byte(trimmed))
 	}
 	return parseModelsLines(output.Stdout)
 }
 
 func parseModelsJSON(raw []byte) []Model {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || (trimmed[0] != '{' && trimmed[0] != '[') {
-		return nil
-	}
 	var value any
-	if err := json.Unmarshal([]byte(trimmed), &value); err != nil {
+	if err := json.Unmarshal(raw, &value); err != nil {
 		return nil
 	}
 	found := map[string]string{}
@@ -423,7 +427,9 @@ func parseModelsJSON(raw []byte) []Model {
 
 // collectNativeModels accepts ONLY native model-listing shapes:
 //   - top-level object with explicit "models" or "profiles" array
-//   - top-level array of model strings or model objects (each with "id"/"model"/"model_id")
+//   - top-level array of OpenCode native model objects (must identify a model
+//     via "provider"/"provider_id"/"model"/"model_id" or explicit provider/model
+//     "id" shape), NOT arbitrary generic [{"id":"job-42"}] arrays.
 //
 // Generic "data"/"items" envelopes or top-level {"id": ...} objects are rejected.
 func collectNativeModels(value any, found map[string]string) {
@@ -432,15 +438,15 @@ func collectNativeModels(value any, found map[string]string) {
 		for name, child := range typed {
 			lower := strings.ToLower(name)
 			if lower == "models" || lower == "profiles" {
-				collectModelArray(child, found)
+				collectModelArray(child, found, true)
 			}
 		}
 	case []any:
-		collectModelArray(typed, found)
+		collectModelArray(typed, found, false)
 	}
 }
 
-func collectModelArray(value any, found map[string]string) {
+func collectModelArray(value any, found map[string]string, insideExplicitModelsKey bool) {
 	entries, ok := value.([]any)
 	if !ok {
 		return
@@ -448,10 +454,13 @@ func collectModelArray(value any, found map[string]string) {
 	for _, entry := range entries {
 		switch item := entry.(type) {
 		case string:
-			if modelToken(item) {
+			if insideExplicitModelsKey && modelToken(item) {
 				found[item] = "listed"
 			}
 		case map[string]any:
+			if !insideExplicitModelsKey && !isOpenCodeModelObject(item) {
+				continue
+			}
 			for _, field := range []string{"id", "model_id", "model"} {
 				if text, ok := item[field].(string); ok && modelToken(text) {
 					found[text] = "listed"
@@ -460,6 +469,32 @@ func collectModelArray(value any, found map[string]string) {
 			}
 		}
 	}
+}
+
+// isOpenCodeModelObject recognizes OpenCode's native model object schema rather
+// than generic entity arrays like [{"id":"job-42"}].
+func isOpenCodeModelObject(item map[string]any) bool {
+	if _, ok := item["model_id"].(string); ok {
+		return true
+	}
+	if _, ok := item["model"].(string); ok {
+		return true
+	}
+	if id, ok := item["id"].(string); ok && modelToken(id) {
+		if _, hasProvider := item["provider"]; hasProvider {
+			return true
+		}
+		if _, hasProviderID := item["provider_id"]; hasProviderID {
+			return true
+		}
+		if _, hasProviderID := item["providerID"]; hasProviderID {
+			return true
+		}
+		if strings.Contains(id, "/") {
+			return true
+		}
+	}
+	return false
 }
 
 // parseModelsLines reads one identity per line from a dedicated list command.

@@ -371,7 +371,9 @@ defmodule SymmetryControl.Worktrees do
             harness_session_id: r.harness_session_id,
             claim_id: r.claim_id,
             generation: r.generation,
+            lease_claim_id: l.claim_id,
             runtime_epoch: l.runtime_epoch,
+            lease_expires_at: l.expires_at,
             task_worktree_id: t.worktree_id,
             task_host_instance_id: t.host_instance_id
           },
@@ -382,6 +384,13 @@ defmodule SymmetryControl.Worktrees do
   end
 
   defp validate_run_authority!(run, worktree_id, attrs) do
+    # Require a live, unexpired lease bound to the run's active claim_id.
+    if is_nil(run.lease_claim_id) or is_nil(run.lease_expires_at) or
+         run.lease_claim_id != run.claim_id or
+         not DateTime.after?(run.lease_expires_at, now()) do
+      Repo.rollback(:worktree_claim_conflict)
+    end
+
     # If the run is bound to a task with an authoritative worktree, only that
     # exact physical worktree may be claimed.
     if not is_nil(run.task_worktree_id) and run.task_worktree_id != worktree_id do
@@ -401,17 +410,20 @@ defmodule SymmetryControl.Worktrees do
       Repo.rollback(:worktree_claim_conflict)
     end
 
-    # If the caller supplied fence components, verify them against the run/lease.
-    if is_binary(attrs["claim_id"]) and dump_uuid(attrs["claim_id"]) != run.claim_id do
+    # Require complete, exact caller fence components + physical launch_id.
+    if not is_binary(attrs["claim_id"]) or dump_uuid(attrs["claim_id"]) != run.claim_id do
       Repo.rollback(:worktree_claim_conflict)
     end
 
-    if is_integer(attrs["generation"]) and attrs["generation"] != run.generation do
+    if not is_integer(attrs["generation"]) or attrs["generation"] != run.generation do
       Repo.rollback(:worktree_claim_conflict)
     end
 
-    if is_integer(attrs["runtime_epoch"]) and not is_nil(run.runtime_epoch) and
-         attrs["runtime_epoch"] != run.runtime_epoch do
+    if not is_integer(attrs["runtime_epoch"]) or attrs["runtime_epoch"] != run.runtime_epoch do
+      Repo.rollback(:worktree_claim_conflict)
+    end
+
+    if not is_binary(attrs["launch_id"]) or String.trim(attrs["launch_id"]) == "" do
       Repo.rollback(:worktree_claim_conflict)
     end
 
@@ -422,20 +434,13 @@ defmodule SymmetryControl.Worktrees do
   # runtime_epoch) so `Runs.record_stop_proof/3` accepts the exact same fence,
   # plus owner_session_id and optional physical launch_id.
   defp build_owner_fence(run, attrs) do
-    base = %{
+    %{
       "claim_id" => uuid_text(run.claim_id),
       "generation" => run.generation,
-      "runtime_epoch" => run.runtime_epoch || 0,
-      "owner_session_id" => attrs["owner_session_id"]
+      "runtime_epoch" => run.runtime_epoch,
+      "owner_session_id" => attrs["owner_session_id"],
+      "launch_id" => attrs["launch_id"]
     }
-
-    case attrs["launch_id"] do
-      launch_id when is_binary(launch_id) and launch_id != "" ->
-        Map.put(base, "launch_id", launch_id)
-
-      _other ->
-        base
-    end
   end
 
   defp same_claim_owner?(claim, owner_run, owner_fence) do
@@ -444,13 +449,17 @@ defmodule SymmetryControl.Worktrees do
 
   defp release_matches_fence?(%{} = fence, attrs) do
     stop_proof = attrs["stop_proof"] || %{}
-    proof_launch = stop_proof["launch_id"] || attrs["launch_id"]
+    proof_launch = stop_proof["launch_id"]
+    receipt_id = stop_proof["receipt_id"]
 
-    fence["owner_session_id"] == attrs["owner_session_id"] and
-      (is_nil(attrs["claim_id"]) or fence["claim_id"] == attrs["claim_id"]) and
-      (is_nil(attrs["generation"]) or fence["generation"] == attrs["generation"]) and
-      (is_nil(attrs["runtime_epoch"]) or fence["runtime_epoch"] == attrs["runtime_epoch"]) and
-      (is_nil(fence["launch_id"]) or fence["launch_id"] == proof_launch)
+    is_binary(receipt_id) and String.trim(receipt_id) != "" and
+      is_binary(proof_launch) and String.trim(proof_launch) != "" and
+      attrs["launch_id"] == proof_launch and
+      fence["owner_session_id"] == attrs["owner_session_id"] and
+      fence["claim_id"] == attrs["claim_id"] and
+      fence["generation"] == attrs["generation"] and
+      fence["runtime_epoch"] == attrs["runtime_epoch"] and
+      fence["launch_id"] == proof_launch
   end
 
   defp release_matches_fence?(_fence, _attrs), do: false

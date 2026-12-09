@@ -177,6 +177,16 @@ func (s *Scrubber) ScrubJSONValue(raw []byte) ([]byte, ScrubStats) {
 	return scrubJSONValue(raw, s.Registry)
 }
 
+// ScrubEnvelopeJSON scrubs one strict UTF-8 JSON object transport envelope
+// using the exact same structural, sensitive-key, numeric-credential, and
+// per-field 16 KiB withholding rules as ScrubJSONValue, while preserving the
+// top-level object shape even when the combined envelope exceeds 16 KiB.
+// Invalid UTF-8, duplicate object keys, non-object roots, or unparseable JSON
+// fail closed with an error.
+func (s *Scrubber) ScrubEnvelopeJSON(raw []byte) ([]byte, ScrubStats, error) {
+	return scrubEnvelopeJSON(raw, s.Registry)
+}
+
 // ScrubStructuredPayload is the tool/MCP field entry point.
 func (s *Scrubber) ScrubStructuredPayload(raw []byte) ([]byte, ScrubStats) {
 	return scrubStructuredPayload(raw, s.Registry)
