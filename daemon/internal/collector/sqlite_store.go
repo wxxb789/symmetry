@@ -154,7 +154,20 @@ func (s *SQLiteCursorStore) Save(ctx context.Context, cursor SourceCursor, expec
 }
 
 func (s *SQLiteCursorStore) LoadOutbox(ctx context.Context, sourceID string) (OutboxStage, bool, error) {
-	return s.loadStage(ctx, sourceID)
+	var raw []byte
+	err := s.readDB.QueryRowContext(ctx,
+		"SELECT stage_json FROM collector_outbox WHERE source_id = ?", sourceID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return OutboxStage{}, false, nil
+	}
+	if err != nil {
+		return OutboxStage{}, false, classifySQLite(err)
+	}
+	var stage OutboxStage
+	if err := json.Unmarshal(raw, &stage); err != nil {
+		return OutboxStage{}, false, err
+	}
+	return stage, true, nil
 }
 
 func (s *SQLiteCursorStore) ListOutbox(ctx context.Context) ([]OutboxStage, error) {
@@ -284,23 +297,6 @@ func (s *SQLiteCursorStore) DiscardOutbox(ctx context.Context, sourceID, stageID
 		_, err = tx.ExecContext(ctx, "DELETE FROM collector_outbox WHERE source_id = ?", sourceID)
 		return err
 	})
-}
-
-func (s *SQLiteCursorStore) loadStage(ctx context.Context, sourceID string) (OutboxStage, bool, error) {
-	var raw []byte
-	err := s.readDB.QueryRowContext(ctx,
-		"SELECT stage_json FROM collector_outbox WHERE source_id = ?", sourceID).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		return OutboxStage{}, false, nil
-	}
-	if err != nil {
-		return OutboxStage{}, false, classifySQLite(err)
-	}
-	var stage OutboxStage
-	if err := json.Unmarshal(raw, &stage); err != nil {
-		return OutboxStage{}, false, err
-	}
-	return stage, true, nil
 }
 
 func (s *SQLiteCursorStore) write(ctx context.Context, fn func(*sql.Tx) error) error {

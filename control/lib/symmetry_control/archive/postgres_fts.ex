@@ -17,6 +17,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
   alias SymmetryControl.Archive.CollectedSession
   alias SymmetryControl.Archive.CollectedTurn
   alias SymmetryControl.Archive.Scope
+  alias SymmetryControl.Archive.UUID
   alias SymmetryControl.Repo
 
   @snippet_bytes 240
@@ -46,7 +47,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
     LIMIT #{limit} OFFSET #{offset}
     """
 
-    rows = timed_query(sql, [params["query"], Enum.map(scope.project_ids, &dump_uuid/1) | values])
+    rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
     {:ok, Enum.map(rows, &turn_hit(&1, params["query"]))}
   end
 
@@ -77,7 +78,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
     LIMIT #{limit} OFFSET #{offset}
     """
 
-    rows = timed_query(sql, [params["query"], Enum.map(scope.project_ids, &dump_uuid/1) | values])
+    rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
 
     {:ok,
      Enum.map(rows, fn row ->
@@ -128,7 +129,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
     LIMIT #{limit} OFFSET #{offset}
     """
 
-    rows = timed_query(sql, [params["query"], Enum.map(scope.project_ids, &dump_uuid/1) | values])
+    rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
 
     {:ok,
      rows
@@ -143,7 +144,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
          "project_id" => row["project_id"],
          "title" => row["title"],
          "summary_line" => row["summary_line"],
-         "body_markdown" => truncate(row["body_markdown"] || "", 512),
+         "body_markdown" => Bounds.trim_utf8(row["body_markdown"] || "", 512),
          "human_verified" => row["human_verified"],
          "snippet" => snippet(row["body_markdown"] || "", params["query"], @snippet_bytes)
        }
@@ -171,7 +172,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
       LIMIT #{limit}
       """
 
-      rows = timed_query(sql, [Enum.map(scope.project_ids, &dump_uuid/1) | values])
+      rows = timed_query(sql, [UUID.dump_all(scope.project_ids) | values])
 
       case rows do
         [] ->
@@ -253,7 +254,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
                   "incarnation_seq" => row.incarnation_seq,
                   "turn_seq" => row.turn_seq,
                   "role" => row.role,
-                  "preview" => (row.content_text || "") |> Bounds.truncate_text(160) |> elem(0)
+                  "preview" => Bounds.trim_utf8(row.content_text || "", 160)
                 }
               end)
 
@@ -291,32 +292,30 @@ defmodule SymmetryControl.Archive.PostgresFts do
           |> Enum.uniq()
           |> Enum.take(30)
 
-        then(
-          %{
-            "session_id" => session.id,
-            "native_session_id" => session.native_session_id,
-            "harness_kind" => session.harness_kind,
-            "origin" => session.origin,
-            "outcome" => session.outcome,
-            "git_branch" => session.git_branch,
-            "incarnation_seq" => incarnation,
-            "current_incarnation_seq" => session.current_incarnation_seq,
-            "turn_count" => session.turn_count,
-            "started_at" => iso(session.started_at),
-            "last_activity_at" => iso(session.last_activity_at),
-            "files_touched" => files,
-            "outline" =>
-              Enum.map(turns, fn row ->
-                %{
-                  "turn_id" => row.id,
-                  "turn_seq" => row.turn_seq,
-                  "role" => row.role,
-                  "preview" => (row.content_text || "") |> Bounds.truncate_text(@outline_preview) |> elem(0)
-                }
-              end)
-          },
-          &{:ok, &1}
-        )
+        {:ok,
+         %{
+           "session_id" => session.id,
+           "native_session_id" => session.native_session_id,
+           "harness_kind" => session.harness_kind,
+           "origin" => session.origin,
+           "outcome" => session.outcome,
+           "git_branch" => session.git_branch,
+           "incarnation_seq" => incarnation,
+           "current_incarnation_seq" => session.current_incarnation_seq,
+           "turn_count" => session.turn_count,
+           "started_at" => iso(session.started_at),
+           "last_activity_at" => iso(session.last_activity_at),
+           "files_touched" => files,
+           "outline" =>
+             Enum.map(turns, fn row ->
+               %{
+                 "turn_id" => row.id,
+                 "turn_seq" => row.turn_seq,
+                 "role" => row.role,
+                 "preview" => Bounds.trim_utf8(row.content_text || "", @outline_preview)
+               }
+             end)
+         }}
     end
   end
 
@@ -356,7 +355,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
             ORDER BY e.seq ASC
             LIMIT #{limit}
             """,
-            [dump_uuid(workroom_id), from_seq, to_seq]
+            [UUID.dump(workroom_id), from_seq, to_seq]
           )
 
         {:ok,
@@ -408,7 +407,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
         slug when is_binary(slug) and slug != "" ->
           case Scope.repository_for(scope.team_id, slug) do
             {:ok, %{repository_id: repository_id}} ->
-              {clauses ++ ["AND s.repository_id = $#{next}::uuid"], values ++ [dump_uuid(repository_id)], next + 1}
+              {clauses ++ ["AND s.repository_id = $#{next}::uuid"], values ++ [UUID.dump(repository_id)], next + 1}
 
             {:error, _} ->
               {clauses ++ ["AND FALSE"], values, next}
@@ -434,7 +433,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
         slug when is_binary(slug) and slug != "" ->
           case Scope.repository_for(scope.team_id, slug) do
             {:ok, %{project_id: project_id}} ->
-              {clauses ++ ["AND n.project_id = $#{next}::uuid"], values ++ [dump_uuid(project_id)], next + 1}
+              {clauses ++ ["AND n.project_id = $#{next}::uuid"], values ++ [UUID.dump(project_id)], next + 1}
 
             {:error, _} ->
               {clauses ++ ["AND FALSE"], values, next}
@@ -449,7 +448,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
         path when is_binary(path) and path != "" ->
           {clauses ++
              [
-               "EXISTS (SELECT 1 FROM memory_revision_inputs mri JOIN collected_turns ct ON ct.id = mri.turn_id WHERE mri.revision_id = r.id AND ct.files_touched @> ARRAY[$#{next}]::text[])"
+               "AND EXISTS (SELECT 1 FROM memory_revision_inputs mri JOIN collected_turns ct ON ct.id = mri.turn_id WHERE mri.revision_id = r.id AND ct.files_touched @> ARRAY[$#{next}]::text[])"
              ], values ++ [path], next + 1}
 
         _ ->
@@ -461,7 +460,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
 
   defp add_uuid_filter(acc, nil, sql), do: add_filter(acc, nil, sql)
   defp add_uuid_filter(acc, "", sql), do: add_filter(acc, "", sql)
-  defp add_uuid_filter(acc, value, sql), do: add_filter(acc, dump_uuid(value), sql)
+  defp add_uuid_filter(acc, value, sql), do: add_filter(acc, UUID.dump(value), sql)
 
   defp add_filter(acc, nil, _sql), do: acc
   defp add_filter(acc, "", _sql), do: acc
@@ -470,12 +469,16 @@ defmodule SymmetryControl.Archive.PostgresFts do
     {clauses ++ ["AND " <> String.replace(sql, "IDX", Integer.to_string(index))], values ++ [value], index + 1}
   end
 
-  defp add_since_memory(acc, nil), do: acc
+  defp add_since_memory(acc, value), do: add_since_column(acc, value, "r.inserted_at")
+  defp add_since(acc, value), do: add_since_column(acc, value, "t.occurred_at")
 
-  defp add_since_memory({clauses, values, index}, value) when is_binary(value) do
+  defp add_since_column(acc, nil, _column), do: acc
+  defp add_since_column(acc, "", _column), do: acc
+
+  defp add_since_column({clauses, values, index}, value, column) when is_binary(value) do
     case DateTime.from_iso8601(value) do
       {:ok, datetime, _} ->
-        {clauses ++ ["AND r.inserted_at >= $#{index}::timestamptz"], values ++ [datetime], index + 1}
+        {clauses ++ ["AND #{column} >= $#{index}::timestamptz"], values ++ [datetime], index + 1}
 
       _ ->
         {clauses ++ ["AND FALSE"], values, index}
@@ -483,6 +486,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
   end
 
   defp add_harness_memory(acc, nil), do: acc
+  defp add_harness_memory(acc, ""), do: acc
 
   defp add_harness_memory({clauses, values, index}, value) when is_binary(value) do
     clause =
@@ -491,30 +495,18 @@ defmodule SymmetryControl.Archive.PostgresFts do
     {clauses ++ [clause], values ++ [value], index + 1}
   end
 
-  defp add_since({clauses, values, index}, nil), do: {clauses, values, index}
-
-  defp add_since({clauses, values, index}, value) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, datetime, _} ->
-        {clauses ++ ["AND t.occurred_at >= $#{index}::timestamptz"], values ++ [datetime], index + 1}
-
-      _ ->
-        {clauses ++ ["AND FALSE"], values, index}
-    end
-  end
-
   defp turn_identity(params, start_index) do
     cond do
       is_binary(params["turn_id"]) and params["turn_id"] != "" ->
-        {"AND t.id = $#{start_index}::uuid", [dump_uuid(params["turn_id"])]}
+        {"AND t.id = $#{start_index}::uuid", [UUID.dump(params["turn_id"])]}
 
       is_binary(params["session_id"]) and is_integer(params["turn_seq"]) ->
         if is_integer(params["incarnation_seq"]) do
           {"AND t.session_id = $#{start_index}::uuid AND t.incarnation_seq = $#{start_index + 1} AND t.turn_seq = $#{start_index + 2}",
-           [dump_uuid(params["session_id"]), params["incarnation_seq"], params["turn_seq"]]}
+           [UUID.dump(params["session_id"]), params["incarnation_seq"], params["turn_seq"]]}
         else
           {"AND t.session_id = $#{start_index}::uuid AND t.turn_seq = $#{start_index + 1}",
-           [dump_uuid(params["session_id"]), params["turn_seq"]]}
+           [UUID.dump(params["session_id"]), params["turn_seq"]]}
         end
 
       is_binary(params["session_id"]) and is_integer(params["from_seq"]) ->
@@ -523,10 +515,10 @@ defmodule SymmetryControl.Archive.PostgresFts do
 
         if is_integer(incarnation) do
           {"AND t.session_id = $#{start_index}::uuid AND t.incarnation_seq = $#{start_index + 1} AND t.turn_seq BETWEEN $#{start_index + 2} AND $#{start_index + 3}",
-           [dump_uuid(params["session_id"]), incarnation, params["from_seq"], to_seq]}
+           [UUID.dump(params["session_id"]), incarnation, params["from_seq"], to_seq]}
         else
           {"AND t.session_id = $#{start_index}::uuid AND t.turn_seq BETWEEN $#{start_index + 1} AND $#{start_index + 2}",
-           [dump_uuid(params["session_id"]), params["from_seq"], to_seq]}
+           [UUID.dump(params["session_id"]), params["from_seq"], to_seq]}
         end
 
       true ->
@@ -590,7 +582,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
       end)
 
     start = max(anchor || 0, 0)
-    start = if start >= byte_size(content), do: 0, else: valid_start(content, start)
+    start = if start >= byte_size(content), do: 0, else: Bounds.utf8_boundary(content, start)
     {text, _truncated, _total} = Bounds.truncate_text(binary_part(content, start, byte_size(content) - start), max_bytes)
 
     spans =
@@ -626,10 +618,6 @@ defmodule SymmetryControl.Archive.PostgresFts do
 
   defp char_offset(text, byte_index) do
     text |> binary_part(0, min(byte_index, byte_size(text))) |> String.length()
-  end
-
-  defp valid_start(text, index) do
-    if byte_size(text) > index and :binary.at(text, index) in 0x80..0xBF, do: valid_start(text, index - 1), else: index
   end
 
   defp matcher(nil), do: {:error, :invalid}
@@ -669,14 +657,6 @@ defmodule SymmetryControl.Archive.PostgresFts do
   defp clamp_limit(nil, default), do: default
   defp clamp_limit(value, default) when not is_integer(value), do: default
   defp clamp_limit(value, _default), do: min(max(value, 1), 20)
-
-  defp truncate(text, max) do
-    text |> Bounds.truncate_text(max) |> elem(0)
-  end
-
-  defp dump_uuid(<<_::128>> = value), do: value
-  defp dump_uuid(value) when is_binary(value), do: Ecto.UUID.dump!(value)
-  defp dump_uuid(value), do: value
 
   defp iso(nil), do: nil
   defp iso(%DateTime{} = value), do: DateTime.to_iso8601(value)

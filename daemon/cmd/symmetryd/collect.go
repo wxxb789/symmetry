@@ -113,7 +113,6 @@ func runCollectLoop(ctx context.Context, runtime *daemonRuntime, opts collectorO
 		if hints != nil {
 			_ = hints.Close()
 		}
-		_, _ = store.Checkpoint(context.Background())
 		_ = store.Close()
 	}()
 
@@ -188,11 +187,7 @@ func buildCollector(ctx context.Context, runtime *daemonRuntime, opts collectorO
 		interval = defaultCollectorRescan
 	}
 
-	var hints *collector.HintWatcher
 	hints, hintErr := collector.NewHintWatcher(opts.Roots)
-	if hintErr != nil {
-		hints = nil
-	}
 
 	engine, err := collector.NewEngine(collector.EngineOptions{
 		InstanceID:     runtime.enrollment.InstanceID,
@@ -279,7 +274,7 @@ func collectorOptionsFromSources(ctx context.Context, configPath, rootsFlag stri
 		rootsFlag = envRoots
 	}
 	if rootsFlag != "" {
-		opts.Roots = append(opts.Roots, splitPathList(rootsFlag)...)
+		opts.Roots = append(opts.Roots, splitList(rootsFlag)...)
 	}
 
 	for _, raw := range splitList(os.Getenv("SYMMETRY_COLLECT_REPOS")) {
@@ -368,21 +363,6 @@ func parseRepositorySpec(raw string) (collector.Repository, error) {
 	}, nil
 }
 
-func splitPathList(value string) []string {
-	parts := filepath.SplitList(value)
-	if len(parts) <= 1 {
-		parts = strings.Split(value, ",")
-	}
-	kept := make([]string, 0, len(parts))
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part != "" {
-			kept = append(kept, part)
-		}
-	}
-	return kept
-}
-
 func splitList(value string) []string {
 	if value == "" {
 		return nil
@@ -393,8 +373,9 @@ func splitList(value string) []string {
 	}
 	kept := make([]string, 0, len(parts))
 	for _, part := range parts {
-		if strings.TrimSpace(part) != "" {
-			kept = append(kept, strings.TrimSpace(part))
+		part = strings.TrimSpace(part)
+		if part != "" {
+			kept = append(kept, part)
 		}
 	}
 	return kept
@@ -453,11 +434,11 @@ func recoverCollectorOutbox(ctx context.Context, statePath string, out io.Writer
 	if err := engine.Flush(ctx); err != nil {
 		return err
 	}
-	busy, err := store.Checkpoint(ctx)
+	checkpointed, err := store.Checkpoint(ctx)
 	if err != nil {
 		return err
 	}
-	if busy {
+	if !checkpointed {
 		fmt.Fprintln(out, "collector: WAL checkpoint deferred by active readers")
 	}
 	fmt.Fprintln(out, "collector: pending upload batches flushed")

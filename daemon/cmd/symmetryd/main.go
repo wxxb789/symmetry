@@ -76,8 +76,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runEnroll(ctx, args[1:], stdout)
 	case "recover":
 		return runRecover(ctx, args[1:], stdout)
-	case "collect":
-		return runCollect(ctx, args[1:], stdout)
 	case "probe":
 		return runProbe(ctx, args[1:], stdout)
 	case "worktree":

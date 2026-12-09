@@ -12,6 +12,7 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
 
   import Ecto.Query
 
+  alias SymmetryControl.Archive.Bounds
   alias SymmetryControl.Archive.CollectedSession
   alias SymmetryControl.Archive.CollectedTurn
   alias SymmetryControl.Archive.DreamAttemptInput
@@ -78,9 +79,9 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
 
       turn_map = Map.new(turns, &{&1.id, &1})
       notes = normalize_notes!(proposal, turn_map)
-      committed = Enum.map(notes, &commit_note!(claim, attempt_id, turn_map, &1))
+      committed = Enum.map(notes, &commit_note!(claim, attempt_id, &1))
 
-      mark_gathered!(attempt_id, turn_ids)
+      mark_gathered!(attempt_id)
       finish_attempt!(attempt_id, Keyword.get(opts, :actual_spend_microusd, 0))
       succeed_claim!(claim_id)
 
@@ -159,7 +160,7 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
         category: category,
         title: truncate(note["title"] || slug, @max_title),
         summary_line: truncate(note["summary_line"] || "", @max_summary),
-        body_markdown: truncate_bytes(note["body_markdown"] || note["body"] || "", @max_body),
+        body_markdown: Bounds.trim_utf8(to_string(note["body_markdown"] || note["body"] || ""), @max_body),
         citations: citations
       }
     end)
@@ -194,7 +195,7 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
 
   defp normalize_citations!(_citations, _turn_map), do: Repo.rollback(:invalid_citation)
 
-  defp commit_note!(claim, attempt_id, _turn_map, note) do
+  defp commit_note!(claim, attempt_id, note) do
     existing =
       Repo.one(
         from n in MemoryNote,
@@ -315,14 +316,11 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
       SELECT $2::uuid, turn_id FROM dream_attempt_inputs WHERE claim_attempt_id = $1::uuid
       ON CONFLICT DO NOTHING
       """,
-      [dump_uuid(attempt_id), dump_uuid(revision_id)]
+      [UUID.dump(attempt_id), UUID.dump(revision_id)]
     )
   end
 
-  defp dump_uuid(<<_::128>> = value), do: value
-  defp dump_uuid(value) when is_binary(value), do: Ecto.UUID.dump!(value)
-
-  defp mark_gathered!(attempt_id, _turn_ids) do
+  defp mark_gathered!(attempt_id) do
     Repo.query!(
       """
       UPDATE collected_turns t
@@ -334,7 +332,7 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
         AND t.dream_committed_at IS NULL
         AND NOT t.is_quarantined
       """,
-      [dump_uuid(attempt_id)]
+      [UUID.dump(attempt_id)]
     )
   end
 
@@ -365,11 +363,4 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
 
   defp truncate(value, max) when is_binary(value), do: String.slice(value, 0, max)
   defp truncate(_value, _max), do: ""
-
-  defp truncate_bytes(value, max) when is_binary(value) do
-    {text, _truncated, _total} = SymmetryControl.Archive.Bounds.truncate_text(value, max)
-    text
-  end
-
-  defp truncate_bytes(_value, _max), do: ""
 end

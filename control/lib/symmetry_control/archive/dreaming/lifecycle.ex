@@ -14,6 +14,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   alias SymmetryControl.Archive.MemoryNote
   alias SymmetryControl.Archive.MemoryRevision
   alias SymmetryControl.Archive.Scope
+  alias SymmetryControl.Archive.UUID
   alias SymmetryControl.Repo
 
   @spec approve(term(), binary()) :: {:ok, map()} | {:error, atom()}
@@ -105,7 +106,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
         note = Repo.one!(from n in MemoryNote, where: n.id == ^note_id, lock: "FOR UPDATE")
         verify_project!(note.project_id, project_ids)
         revision = next_revision(note)
-        id = SymmetryControl.Archive.UUID.generate()
+        id = UUID.generate()
 
         Repo.insert_all(MemoryRevision, [
           %{
@@ -115,7 +116,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
             revision: revision,
             title: String.slice(to_string(attrs["title"] || ""), 0, 120),
             summary_line: String.slice(to_string(attrs["summary_line"] || ""), 0, 200),
-            body_markdown: truncate_bytes(to_string(attrs["body_markdown"] || ""), 8_192),
+            body_markdown: Bounds.trim_utf8(to_string(attrs["body_markdown"] || ""), 8_192),
             authored_by_kind: "human",
             authored_by_user_id: credential.user_id,
             human_verified: true,
@@ -197,9 +198,4 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   defp unwrap({:ok, value}), do: {:ok, value}
   defp unwrap({:error, reason}) when is_atom(reason), do: {:error, reason}
   defp unwrap({:error, _other}), do: {:error, :review_failed}
-
-  defp truncate_bytes(value, max) do
-    {text, _truncated, _total} = Bounds.truncate_text(value, max)
-    text
-  end
 end

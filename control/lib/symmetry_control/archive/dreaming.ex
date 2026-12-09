@@ -96,6 +96,16 @@ defmodule SymmetryControl.Archive.Dreaming do
 
       update_claim!(claim_row.id, %{claim_attempt_id: attempt_id, lease_expires_at: lease_deadline()})
 
+      orient_payload =
+        Enum.map(orient_revisions, fn revision ->
+          %{
+            "revision_id" => revision.id,
+            "title" => revision.title,
+            "summary_line" => revision.summary_line,
+            "body_markdown" => revision.body_markdown
+          }
+        end)
+
       %{
         claim_id: claim_row.id,
         attempt_id: attempt_id,
@@ -117,26 +127,10 @@ defmodule SymmetryControl.Archive.Dreaming do
               "occurred_at" => turn.occurred_at && DateTime.to_iso8601(turn.occurred_at)
             }
           end),
-        orient_revisions:
-          Enum.map(orient_revisions, fn revision ->
-            %{
-              "revision_id" => revision.id,
-              "title" => revision.title,
-              "summary_line" => revision.summary_line,
-              "body_markdown" => revision.body_markdown
-            }
-          end),
+        orient_revisions: orient_payload,
         prompt: %{
           "project_id" => project_id,
-          "orient" =>
-            Enum.map(orient_revisions, fn revision ->
-              %{
-                "revision_id" => revision.id,
-                "title" => revision.title,
-                "summary_line" => revision.summary_line,
-                "body_markdown" => revision.body_markdown
-              }
-            end),
+          "orient" => orient_payload,
           "turns" =>
             Enum.map(turns, fn turn ->
               %{
@@ -206,11 +200,8 @@ defmodule SymmetryControl.Archive.Dreaming do
 
   # --- claim helpers -----------------------------------------------------
 
-  defp dump_uuid(<<_::128>> = value), do: value
-  defp dump_uuid(value) when is_binary(value), do: Ecto.UUID.dump!(value)
-
   defp lock_project!(project_id) do
-    case Repo.query!("SELECT id FROM projects WHERE id = $1::uuid FOR UPDATE", [dump_uuid(project_id)]) do
+    case Repo.query!("SELECT id FROM projects WHERE id = $1::uuid FOR UPDATE", [UUID.dump(project_id)]) do
       %{rows: [_]} -> :ok
       _ -> Repo.rollback(:project_not_found)
     end
@@ -257,22 +248,7 @@ defmodule SymmetryControl.Archive.Dreaming do
 
   defp reopen_exhausted!(claim, owner) do
     update_claim!(claim.id, %{state: "failed"})
-
-    Repo.insert_all(DreamBatchClaim, [
-      %{
-        id: UUID.generate(),
-        project_id: claim.project_id,
-        claim_owner: owner,
-        claim_attempt_id: UUID.generate(),
-        lease_expires_at: lease_deadline(),
-        retry_count: 0,
-        state: "claimed",
-        inserted_at: now(),
-        updated_at: now()
-      }
-    ])
-
-    Repo.one!(from c in DreamBatchClaim, where: c.project_id == ^claim.project_id and c.state == "claimed")
+    create_claim!(claim.project_id, owner)
   end
 
   defp update_claim!(claim_id, attrs) do

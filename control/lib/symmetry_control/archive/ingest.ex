@@ -12,9 +12,11 @@ defmodule SymmetryControl.Archive.Ingest do
 
   import Ecto.Query
 
+  alias SymmetryControl.Archive.Bounds
   alias SymmetryControl.Archive.CollectedSession
   alias SymmetryControl.Archive.CollectedTurn
   alias SymmetryControl.Archive.Scope
+  alias SymmetryControl.Archive.UUID
   alias SymmetryControl.Repo
 
   @max_files 128
@@ -104,7 +106,7 @@ defmodule SymmetryControl.Archive.Ingest do
 
     locked = lock_session!(session_row.id)
 
-    {seeded_from_id, seeded_incarnation, seeded_up_to} =
+    {seeded_from_id, _seeded_incarnation, seeded_up_to} =
       resolve_seed!(locked, session)
 
     incoming = session["turns"] || []
@@ -122,15 +124,7 @@ defmodule SymmetryControl.Archive.Ingest do
             {row, true}
 
           nil ->
-            {insert_turn!(
-               locked,
-               turn,
-               target_incarnation,
-               bump_incarnation,
-               seeded_from_id,
-               seeded_incarnation,
-               seeded_up_to
-             ), false}
+            {insert_turn!(locked, turn, target_incarnation, bump_incarnation, seeded_from_id, seeded_up_to), false}
         end
       end)
 
@@ -227,7 +221,7 @@ defmodule SymmetryControl.Archive.Ingest do
     end
   end
 
-  defp insert_turn!(session, turn, fallback_incarnation, bump?, seeded_from_id, seeded_incarnation, seeded_up_to) do
+  defp insert_turn!(session, turn, fallback_incarnation, bump?, seeded_from_id, seeded_up_to) do
     incarnation =
       cond do
         bump? -> fallback_incarnation
@@ -238,7 +232,7 @@ defmodule SymmetryControl.Archive.Ingest do
     turn_seq = turn["turn_seq"]
     content = turn["content_text"] || ""
     files = normalize_files(turn["files_touched"] || [])
-    imported = imported_seed?(turn, turn_seq, seeded_from_id, seeded_incarnation, seeded_up_to)
+    imported = imported_seed?(turn, turn_seq, seeded_from_id, seeded_up_to)
 
     attrs = %{
       session_id: session.id,
@@ -255,7 +249,7 @@ defmodule SymmetryControl.Archive.Ingest do
       occurred_at: parse_time!(turn["occurred_at"] || session.started_at)
     }
 
-    changeset = CollectedTurn.changeset(%CollectedTurn{id: SymmetryControl.Archive.UUID.generate()}, attrs)
+    changeset = CollectedTurn.changeset(%CollectedTurn{id: UUID.generate()}, attrs)
 
     case Repo.insert(changeset,
            on_conflict: :nothing,
@@ -275,7 +269,7 @@ defmodule SymmetryControl.Archive.Ingest do
     end
   end
 
-  defp imported_seed?(turn, turn_seq, seeded_from_id, _seeded_incarnation, seeded_up_to) do
+  defp imported_seed?(turn, turn_seq, seeded_from_id, seeded_up_to) do
     turn["is_imported_seed"] == true or
       (not is_nil(seeded_from_id) and is_integer(seeded_up_to) and is_integer(turn_seq) and turn_seq <= seeded_up_to)
   end
@@ -322,7 +316,7 @@ defmodule SymmetryControl.Archive.Ingest do
               SET from_turn_seq = LEAST(run_session_segments.from_turn_seq, EXCLUDED.from_turn_seq),
                   to_turn_seq = GREATEST(run_session_segments.to_turn_seq, EXCLUDED.to_turn_seq)
             """,
-            [dump_uuid(run_id), dump_uuid(session.id), incarnation_seq, from_seq, to_seq]
+            [UUID.dump(run_id), UUID.dump(session.id), incarnation_seq, from_seq, to_seq]
           )
         end
       end
@@ -347,12 +341,12 @@ defmodule SymmetryControl.Archive.Ingest do
               origin, instance_id::text
     """
     |> Repo.query!([
-      dump_uuid(Ecto.UUID.generate()),
-      dump_uuid(attrs.instance_id),
-      dump_uuid(attrs.user_id),
+      UUID.dump(Ecto.UUID.generate()),
+      UUID.dump(attrs.instance_id),
+      UUID.dump(attrs.user_id),
       attrs.origin_kind,
-      dump_uuid(attrs.project_id),
-      dump_uuid(attrs.repository_id),
+      UUID.dump(attrs.project_id),
+      UUID.dump(attrs.repository_id),
       attrs.harness_kind,
       attrs.native_session_id,
       attrs.origin,
@@ -405,7 +399,7 @@ defmodule SymmetryControl.Archive.Ingest do
   defp normalize_files(files) do
     files
     |> Enum.filter(&is_binary/1)
-    |> Enum.map(&trim_utf8(&1, @max_path_bytes))
+    |> Enum.map(&Bounds.trim_utf8(&1, @max_path_bytes))
     |> Enum.reject(&(&1 == ""))
     |> Enum.uniq()
     |> Enum.take(@max_files)
@@ -416,33 +410,6 @@ defmodule SymmetryControl.Archive.Ingest do
     |> Enum.flat_map(fn path -> [path | String.split(path, ["/", "\\", "."], trim: true)] end)
     |> Enum.uniq()
     |> Enum.join(" ")
-    |> trim_utf8(@max_files_text_bytes)
-  end
-
-  defp dump_uuid(<<_::128>> = value), do: value
-  defp dump_uuid(value) when is_binary(value), do: Ecto.UUID.dump!(value)
-
-  defp trim_utf8(value, max) when byte_size(value) <= max, do: value
-
-  defp trim_utf8(value, max) do
-    cut = boundary(value, max)
-    binary_part(value, 0, cut)
-  end
-
-  defp boundary(_value, 0), do: 0
-
-  defp boundary(value, cut) do
-    if cut < byte_size(value) and not utf8_boundary?(value, cut) do
-      boundary(value, cut - 1)
-    else
-      cut
-    end
-  end
-
-  defp utf8_boundary?(value, cut) do
-    case :binary.at(value, cut) do
-      byte when byte in 0x80..0xBF -> false
-      _ -> true
-    end
+    |> Bounds.trim_utf8(@max_files_text_bytes)
   end
 end

@@ -164,7 +164,7 @@ defmodule SymmetryControl.ArchiveDreamingTest do
   test "human-verified notes route Dream output to proposed_conflict", ctx do
     seed_session(ctx, "conflict", ["human curated fact"])
 
-    note_id = insert_human_note(ctx, "human-note", "human curated fact")
+    note_id = insert_human_note(ctx, "human-note")
 
     {:ok, claim} = Dreaming.claim(ctx.project.id, owner: "worker-a")
     proposal = proposal(claim, "human-note", "human curated fact")
@@ -320,7 +320,6 @@ defmodule SymmetryControl.ArchiveDreamingTest do
 
       citations = Repo.all(from(c in MemoryCitation, where: c.revision_id == ^revision.id))
       assert citations != []
-      # --- helpers ----------------------------------------------------------
       assert Enum.all?(citations, &(&1.is_quarantined and &1.excerpt == ""))
     end
   end
@@ -456,7 +455,7 @@ defmodule SymmetryControl.ArchiveDreamingTest do
     }
   end
 
-  defp insert_human_note(ctx, slug, excerpt) do
+  defp insert_human_note(ctx, slug) do
     note_id = UUID.generate()
     revision_id = UUID.generate()
 
@@ -492,7 +491,6 @@ defmodule SymmetryControl.ArchiveDreamingTest do
 
     Repo.update_all(from(n in MemoryNote, where: n.id == ^note_id), set: [current_revision_id: revision_id])
 
-    _ = excerpt
     note_id
   end
 end

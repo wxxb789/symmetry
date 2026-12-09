@@ -95,11 +95,9 @@ func TestSQLiteCursorStorePersistsCursorAndOutboxAcrossRestart(t *testing.T) {
 
 	wal, err := os.Stat(path + "-wal")
 	if err == nil && wal.Size() > 0 {
-		// A non-truncated WAL is acceptable only when the checkpoint reported a
-		// reader; no reader exists here.
-		busy, cpErr := reopened.Checkpoint(ctx)
-		if cpErr != nil || busy {
-			t.Fatalf("wal not truncated: size=%d busy=%v err=%v", wal.Size(), busy, cpErr)
+		checkpointed, cpErr := reopened.Checkpoint(ctx)
+		if cpErr != nil || !checkpointed {
+			t.Fatalf("wal not truncated: size=%d checkpointed=%v err=%v", wal.Size(), checkpointed, cpErr)
 		}
 	}
 }

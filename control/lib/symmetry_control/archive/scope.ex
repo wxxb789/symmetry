@@ -67,17 +67,6 @@ defmodule SymmetryControl.Archive.Scope do
     end
   end
 
-  @spec project_for_repository(binary(), binary()) :: binary() | nil
-  def project_for_repository(team_id, repository_id) do
-    Repo.one(
-      from r in Repository,
-        join: p in Project,
-        on: p.id == r.project_id,
-        where: r.id == ^repository_id and p.team_id == ^team_id,
-        select: p.id
-    )
-  end
-
   defp escape_like(value) do
     value
     |> String.replace("\\", "\\\\")

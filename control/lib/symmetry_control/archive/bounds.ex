@@ -10,17 +10,23 @@ defmodule SymmetryControl.Archive.Bounds do
   @spec fit([map()], non_neg_integer()) :: {[map()], boolean()}
   def fit(entries, max_bytes) do
     {kept, _used, truncated?} =
-      Enum.reduce(entries, {[], 0, false}, fn entry, {kept, used, truncated?} ->
+      Enum.reduce_while(entries, {[], 0, false}, fn entry, {kept, used, false} ->
         size = entry |> Jason.encode!() |> byte_size()
 
-        cond do
-          truncated? -> {kept, used, true}
-          used + size > max_bytes -> {kept, used, true}
-          true -> {[entry | kept], used + size, false}
+        if used + size > max_bytes do
+          {:halt, {kept, used, true}}
+        else
+          {:cont, {[entry | kept], used + size, false}}
         end
       end)
 
     {Enum.reverse(kept), truncated?}
+  end
+
+  @spec trim_utf8(binary(), non_neg_integer()) :: binary()
+  def trim_utf8(text, max_bytes) do
+    {trimmed, _truncated?, _total} = truncate_text(text, max_bytes)
+    trimmed
   end
 
   @spec truncate_text(binary(), non_neg_integer()) :: {binary(), boolean(), non_neg_integer()}
@@ -35,19 +41,14 @@ defmodule SymmetryControl.Archive.Bounds do
     end
   end
 
-  defp utf8_boundary(_text, 0), do: 0
+  @spec utf8_boundary(binary(), non_neg_integer()) :: non_neg_integer()
+  def utf8_boundary(_text, 0), do: 0
 
-  defp utf8_boundary(text, cut) do
+  def utf8_boundary(text, cut) do
     cond do
       cut >= byte_size(text) -> byte_size(text)
-      byte_at(text, cut) in 0x80..0xBF -> utf8_boundary(text, cut - 1)
+      :binary.at(text, cut) in 0x80..0xBF -> utf8_boundary(text, cut - 1)
       true -> cut
     end
-  end
-
-  defp byte_at(text, index) do
-    :binary.at(text, index)
-  rescue
-    ArgumentError -> 0
   end
 end

@@ -226,36 +226,25 @@ defmodule SymmetryControl.Archive.Recall do
   end
 
   defp search_sessions(scope, args) do
-    with {:ok, rows} <- SearchBackend.impl().search_sessions(scope, normalize(args, 20)) do
-      {kept, truncated} = Bounds.fit(rows, @sessions_bytes - 128)
-
-      {:ok,
-       %{
-         "scope" => "sessions",
-         "sessions" => kept,
-         "truncated" => truncated,
-         "next_cursor" => cursor(truncated, length(kept))
-       }}
-    end
+    bounded_search(scope, args, :search_sessions, "sessions", @sessions_bytes)
   end
 
   defp search_turns(scope, args) do
-    with {:ok, rows} <- SearchBackend.impl().search_turns(scope, normalize(args, 20)) do
-      {kept, truncated} = Bounds.fit(rows, @turns_bytes - 128)
-
-      {:ok,
-       %{"scope" => "turns", "turns" => kept, "truncated" => truncated, "next_cursor" => cursor(truncated, length(kept))}}
-    end
+    bounded_search(scope, args, :search_turns, "turns", @turns_bytes)
   end
 
   defp search_memories(scope, args) do
-    with {:ok, rows} <- SearchBackend.impl().search_memories(scope, normalize(args, 20)) do
-      {kept, truncated} = Bounds.fit(rows, @memories_bytes - 128)
+    bounded_search(scope, args, :search_memories, "memories", @memories_bytes)
+  end
+
+  defp bounded_search(scope, args, callback, key, max_bytes) do
+    with {:ok, rows} <- apply(SearchBackend.impl(), callback, [scope, normalize(args, 20)]) do
+      {kept, truncated} = Bounds.fit(rows, max_bytes - 128)
 
       {:ok,
        %{
-         "scope" => "memories",
-         "memories" => kept,
+         "scope" => key,
+         key => kept,
          "truncated" => truncated,
          "next_cursor" => cursor(truncated, length(kept))
        }}
@@ -324,20 +313,16 @@ defmodule SymmetryControl.Archive.Recall do
 
   defp fit_recall(memories, turns, max_bytes) do
     {memories, turns, _used, truncated} =
-      Enum.reduce(Enum.map(memories, &{:memory, &1}) ++ Enum.map(turns, &{:turn, &1}), {[], [], 0, false}, fn
-        _entry, {memories, turns, used, true} = acc ->
-          _ = {memories, turns, used}
-          acc
-
+      Enum.reduce_while(Enum.map(memories, &{:memory, &1}) ++ Enum.map(turns, &{:turn, &1}), {[], [], 0, false}, fn
         {kind, entry}, {memories, turns, used, false} ->
           size = entry |> Jason.encode!() |> byte_size()
 
           if used + size > max_bytes do
-            {memories, turns, used, true}
+            {:halt, {memories, turns, used, true}}
           else
             case kind do
-              :memory -> {[entry | memories], turns, used + size, false}
-              :turn -> {memories, [entry | turns], used + size, false}
+              :memory -> {:cont, {[entry | memories], turns, used + size, false}}
+              :turn -> {:cont, {memories, [entry | turns], used + size, false}}
             end
           end
       end)
@@ -372,7 +357,7 @@ defmodule SymmetryControl.Archive.Recall do
     args
     |> Map.put("limit", clamp(args["limit"], limit))
     |> Map.put("query", args["query"] || args["q"] || "")
-    |> intify(["incarnation_seq", "turn_seq", "from_seq", "to_seq", "max_bytes", "limit", "from_seq", "to_seq"])
+    |> intify(["incarnation_seq", "turn_seq", "from_seq", "to_seq", "max_bytes", "limit"])
   end
 
   defp normalize_turn_args(args) do

@@ -11,6 +11,7 @@ defmodule SymmetryControl.Archive.Retention do
   """
 
   alias SymmetryControl.Archive.Scope
+  alias SymmetryControl.Archive.UUID
   alias SymmetryControl.Repo
 
   @default_days 365
@@ -60,7 +61,7 @@ defmodule SymmetryControl.Archive.Retention do
           AND #{referenced}
         RETURNING t.id
         """,
-        [Enum.map(project_ids, &dump_uuid/1), cutoff]
+        [UUID.dump_all(project_ids), cutoff]
       )
 
     %{rows: deleted_rows} =
@@ -75,14 +76,11 @@ defmodule SymmetryControl.Archive.Retention do
           AND NOT #{referenced}
         RETURNING t.id
         """,
-        [Enum.map(project_ids, &dump_uuid/1), cutoff]
+        [UUID.dump_all(project_ids), cutoff]
       )
 
     {length(expired_rows), length(deleted_rows)}
   end
-
-  defp dump_uuid(<<_::128>> = value), do: value
-  defp dump_uuid(value) when is_binary(value), do: Ecto.UUID.dump!(value)
 
   defp cutoff(nil, days) do
     DateTime.utc_now() |> DateTime.shift(second: -days(days)) |> DateTime.truncate(:microsecond)

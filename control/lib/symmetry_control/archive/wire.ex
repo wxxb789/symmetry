@@ -59,7 +59,7 @@ defmodule SymmetryControl.Archive.Wire do
   end
 
   defp gunzip_bounded(raw) do
-    {:ok, z} = {:ok, :zlib.open()}
+    z = :zlib.open()
 
     try do
       :ok = :zlib.inflateInit(z, 31)

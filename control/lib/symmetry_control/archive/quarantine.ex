@@ -15,6 +15,7 @@ defmodule SymmetryControl.Archive.Quarantine do
   alias SymmetryControl.Archive.CollectedSession
   alias SymmetryControl.Archive.CollectedTurn
   alias SymmetryControl.Archive.Scope
+  alias SymmetryControl.Archive.UUID
   alias SymmetryControl.Repo
 
   @type result :: {:ok, map()} | {:error, :forbidden | :project_not_found | :invalid}
@@ -139,7 +140,7 @@ defmodule SymmetryControl.Archive.Quarantine do
       )
       WHERE s.id = ANY($1::uuid[])
       """,
-      [Enum.map(sessions, &dump_uuid/1)]
+      [UUID.dump_all(sessions)]
     )
   end
 
@@ -157,7 +158,7 @@ defmodule SymmetryControl.Archive.Quarantine do
         WHERE r.id IN (SELECT revision_id FROM dependent)
         RETURNING r.id::text
         """,
-        [Enum.map(turn_ids, &dump_uuid/1)]
+        [UUID.dump_all(turn_ids)]
       )
 
     revision_ids = List.flatten(rows)
@@ -168,7 +169,7 @@ defmodule SymmetryControl.Archive.Quarantine do
       SET is_quarantined = true, excerpt = ''
       WHERE turn_id = ANY($1::uuid[]) OR revision_id = ANY($2::uuid[])
       """,
-      [Enum.map(turn_ids, &dump_uuid/1), Enum.map(revision_ids, &dump_uuid/1)]
+      [UUID.dump_all(turn_ids), UUID.dump_all(revision_ids)]
     )
 
     revision_ids
@@ -182,7 +183,7 @@ defmodule SymmetryControl.Archive.Quarantine do
         SET state = 'archived', updated_at = now()
         WHERE current_revision_id = ANY($1::uuid[])
         """,
-        [Enum.map(revision_ids, &dump_uuid/1)]
+        [UUID.dump_all(revision_ids)]
       )
     end
   end
@@ -208,7 +209,7 @@ defmodule SymmetryControl.Archive.Quarantine do
         FROM room_events
         WHERE archive_turn_id = ANY($1::uuid[])
         """,
-        [Enum.map(turn_ids, &dump_uuid/1)]
+        [UUID.dump_all(turn_ids)]
       )
 
     Enum.each(List.flatten(rows), fn workroom_id ->
@@ -221,18 +222,18 @@ defmodule SymmetryControl.Archive.Quarantine do
 
       Repo.query!(
         "UPDATE workrooms SET room_seq = GREATEST(room_seq, $2), updated_at = now() WHERE id = $1::uuid",
-        [dump_uuid(workroom_id), base + 2]
+        [UUID.dump(workroom_id), base + 2]
       )
     end)
   end
 
   defp lock_workroom!(workroom_id) do
-    Repo.query!("SELECT id FROM workrooms WHERE id = $1::uuid FOR UPDATE", [dump_uuid(workroom_id)])
+    Repo.query!("SELECT id FROM workrooms WHERE id = $1::uuid FOR UPDATE", [UUID.dump(workroom_id)])
   end
 
   defp next_seq(workroom_id) do
     %{rows: [[seq]]} =
-      Repo.query!("SELECT COALESCE(MAX(seq), 0) FROM room_events WHERE workroom_id = $1::uuid", [dump_uuid(workroom_id)])
+      Repo.query!("SELECT COALESCE(MAX(seq), 0) FROM room_events WHERE workroom_id = $1::uuid", [UUID.dump(workroom_id)])
 
     seq
   end
@@ -243,12 +244,9 @@ defmodule SymmetryControl.Archive.Quarantine do
       INSERT INTO room_events (workroom_id, seq, kind, author_kind, payload, occurred_at)
       VALUES ($1::uuid, $2, $3, 'system', $4::jsonb, now())
       """,
-      [dump_uuid(workroom_id), seq, kind, payload]
+      [UUID.dump(workroom_id), seq, kind, payload]
     )
   end
-
-  defp dump_uuid(<<_::128>> = value), do: value
-  defp dump_uuid(value) when is_binary(value), do: Ecto.UUID.dump!(value)
 
   defp flag_credentials(team_id, project_ids) do
     Repo.query!(
@@ -257,7 +255,7 @@ defmodule SymmetryControl.Archive.Quarantine do
       SET rotation_required = true, lock_version = lock_version + 1, updated_at = now()
       WHERE team_id = $1::uuid AND (project_id IS NULL OR project_id = ANY($2::uuid[]))
       """,
-      [dump_uuid(team_id), Enum.map(project_ids, &dump_uuid/1)]
+      [UUID.dump(team_id), UUID.dump_all(project_ids)]
     )
   end
 end
