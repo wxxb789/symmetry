@@ -24,6 +24,7 @@ type WorktreeRelease struct {
 	Pid            int
 	ProvenAt       time.Time
 	AcknowledgedAt time.Time
+	LastAttemptAt  time.Time
 }
 
 // RecordWorktreeRelease journals a proven stop for one exact writer owner.
@@ -96,7 +97,7 @@ WHERE worktree_id = ? AND owner_run_id = ?`,
 UPDATE worktree_releases
 SET owner_session_id = ?, launch_id = ?, receipt_id = ?, claim_id = ?,
     generation = ?, runtime_epoch = ?, os_mechanism = ?, pid = ?,
-    proven_at = ?, acknowledged_at = NULL
+    proven_at = ?, acknowledged_at = NULL, last_attempt_at = ''
 WHERE worktree_id = ? AND owner_run_id = ?`,
 				release.OwnerSessionID, release.LaunchID, release.ReceiptID, release.ClaimID,
 				release.Generation, release.RuntimeEpoch, release.OSMechanism, release.Pid,
@@ -160,7 +161,11 @@ FROM worktree_releases WHERE worktree_id = ? AND owner_run_id = ?`, worktreeID, 
 }
 
 // PendingWorktreeReleases lists proven stops whose Control release never landed
-// or whose local lock still needs atomic settlement.
+// or whose local lock still needs atomic settlement. Results are ordered
+// fairly by least-recently-attempted first (`last_attempt_at ASC`, with never-
+// attempted receipts first, then `proven_at ASC, worktree_id ASC`) so a
+// repeatedly stalled receipt rotates to the back and cannot starve later
+// receipts across replay ticks.
 func (s *Store) PendingWorktreeReleases(ctx context.Context) ([]WorktreeRelease, error) {
 	tx, err := s.beginScopedRead(ctx)
 	if err != nil {
@@ -169,13 +174,13 @@ func (s *Store) PendingWorktreeReleases(ctx context.Context) ([]WorktreeRelease,
 	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.QueryContext(ctx, `
 SELECT r.worktree_id, r.owner_run_id, r.owner_session_id, r.launch_id, r.receipt_id,
-       r.claim_id, r.generation, r.runtime_epoch, r.os_mechanism, r.pid, r.proven_at, r.acknowledged_at
+       r.claim_id, r.generation, r.runtime_epoch, r.os_mechanism, r.pid, r.proven_at, r.acknowledged_at, r.last_attempt_at
 FROM worktree_releases r
 LEFT JOIN local_worktree_locks l
   ON l.worktree_id = r.worktree_id AND l.owner_run_id = r.owner_run_id
 WHERE r.acknowledged_at IS NULL
    OR (l.worktree_id IS NOT NULL AND (r.launch_id = '' OR l.launch_id = '' OR l.launch_id = r.launch_id))
-ORDER BY r.proven_at, r.worktree_id`)
+ORDER BY r.last_attempt_at ASC, r.proven_at ASC, r.worktree_id ASC`)
 	if err != nil {
 		return nil, classify(err)
 	}
@@ -186,10 +191,12 @@ ORDER BY r.proven_at, r.worktree_id`)
 		var release WorktreeRelease
 		var provenAt string
 		var acknowledgedAt sql.NullString
+		var lastAttemptAt string
 		if err := rows.Scan(
 			&release.WorktreeID, &release.OwnerRunID, &release.OwnerSessionID,
 			&release.LaunchID, &release.ReceiptID, &release.ClaimID, &release.Generation, &release.RuntimeEpoch,
 			&release.OSMechanism, &release.Pid, &provenAt, &acknowledgedAt,
+			&lastAttemptAt,
 		); err != nil {
 			return nil, classify(err)
 		}
@@ -201,9 +208,44 @@ ORDER BY r.proven_at, r.worktree_id`)
 				return nil, err
 			}
 		}
+		if lastAttemptAt != "" {
+			if release.LastAttemptAt, err = parseTime(lastAttemptAt); err != nil {
+				return nil, err
+			}
+		}
 		releases = append(releases, release)
 	}
 	return releases, classify(rows.Err())
+}
+
+// MarkWorktreeReleaseAttempted updates `last_attempt_at` for an exact pending
+// stop receipt so a failed or timed-out head receipt rotates behind other
+// pending receipts on subsequent replay ticks.
+func (s *Store) MarkWorktreeReleaseAttempted(ctx context.Context, worktreeID, ownerRunID, launchID, receiptID string, at time.Time) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if worktreeID == "" || ownerRunID == "" {
+		return ErrWorktreeReleaseNotProven
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return classify(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.verifyEnrollmentScopeTx(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE worktree_releases SET last_attempt_at = ?
+WHERE worktree_id = ? AND owner_run_id = ? AND launch_id = ? AND receipt_id = ?`,
+		formatTime(at), worktreeID, ownerRunID, launchID, receiptID); err != nil {
+		return fmt.Errorf("mark worktree release attempted: %w", classify(err))
+	}
+	return classify(tx.Commit())
 }
 
 // AcknowledgeWorktreeRelease atomically marks the exact stop receipt

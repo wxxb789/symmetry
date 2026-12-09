@@ -599,21 +599,23 @@ func TestBindInstanceLocalRunPiRefusesFrozenMCPJSONInsteadOfDropping(t *testing.
 	}
 }
 
-// P2-R8-3 / P2-R9-2: OMP v19.4.9 registers `--append-system-prompt` as a scalar
-// string flag (last flag wins) and expands relative `@` imports against the
-// importing file's parent directory (`expandAtImports`).
-//   - 1 rule: pass the original projected rule path directly so relative `@`
-//     imports resolve against its native parent directory.
-//   - 2+ rules: materialize ONE deterministic run-private file containing
-//     `@./omp/...` include directives in sorted order so OMP expands each rule
-//     against that rule's own parent directory.
+// P2-R8-3 / P2-R9-2 (round 10): OMP v19.4.9 registers `--append-system-prompt`
+// as a scalar string flag (last flag wins) and expands `@` imports with fixed
+// depth/budget limits and token rules:
+//   - 1 rule: pass the original projected path directly (preserving relative
+//     `@` imports, 5-hop depth, and 256-expansion budget).
+//   - 2+ plain rules (no `@` imports), including filenames with `!` and NBSP:
+//     concatenate their exact contents losslessly into one combined file.
+//   - 2+ rules where any rule contains an `@` import: refuse explicitly rather
+//     than silently dropping imports, burning hops, or starving later rules.
 func TestBindInstanceLocalRunOMPConcatenatesMultipleRulesIntoSingleAppendFlag(t *testing.T) {
 	dataRoot := t.TempDir()
 	personalHome := t.TempDir()
 	baseEnv := []string{"HOME=" + personalHome, "USERPROFILE=" + personalHome}
 
-	// Case 1: Single OMP rule preserves its original projected path directly
-	// so sibling relative `@` imports resolve against its native parent dir.
+	// Case 1: Single OMP rule passes its original projected path directly so
+	// OMP resolves relative `@` imports against its native parent directory at
+	// full depth and budget.
 	singleRev := sealRevision(t, BundleRevision{
 		ID:       "rev-omp-single-rule-exact",
 		Revision: 1,
@@ -650,15 +652,62 @@ func TestBindInstanceLocalRunOMPConcatenatesMultipleRulesIntoSingleAppendFlag(t 
 	if !strings.HasSuffix(filepath.ToSlash(singleAppend[0]), "/omp/rules/main.md") {
 		t.Fatalf("single rule MUST pass original projected path directly, got %q", singleAppend[0])
 	}
-	expandedSingle := expandOMPAtImportsForTest(t, singleAppend[0])
-	if !strings.Contains(expandedSingle, "# Main Rule") || !strings.Contains(expandedSingle, "SIBLING_SINGLE_CONTENT") {
-		t.Fatalf("single rule @-import did not resolve sibling against native dir:\n%s", expandedSingle)
+	if _, err := os.Stat(filepath.Join(filepath.Dir(singleAppend[0]), "sibling.txt")); err != nil {
+		t.Fatalf("sibling.txt missing next to direct rule path %q: %v", singleAppend[0], err)
 	}
 
-	// Case 2: Multiple OMP rules in distinct subdirectories, each with its own
-	// relative `@` import resolved against its own parent directory.
+	// Case 2: Multiple plain OMP rules (including filenames with trailing `!`
+	// and NBSP U+00A0, and ordinary email text `ops@example.com`) are
+	// concatenated losslessly by content into a single combined file.
+	plainRev := sealRevision(t, BundleRevision{
+		ID:       "rev-omp-multi-plain-rules",
+		Revision: 1,
+		Artifacts: []Artifact{
+			{
+				ID:         "omp-rule-bang",
+				Kind:       ArtifactRule,
+				Scope:      "team",
+				TargetPath: ".omp/agent/rules/a-rule!",
+				Files:      []ArtifactFile{{Path: "a-rule!", Content: []byte("# Bang Rule\nContact ops@example.com for help.\n")}},
+			},
+			{
+				ID:         "omp-rule-nbsp",
+				Kind:       ArtifactRule,
+				Scope:      "team",
+				TargetPath: ".omp/agent/rules/b\u00a0rule.md",
+				Files:      []ArtifactFile{{Path: "b\u00a0rule.md", Content: []byte("# NBSP Rule\nPreserve all team instructions.\n")}},
+			},
+		},
+	})
+	plainBind, err := BindInstanceLocalRun(dataRoot, []string{"run-env", "scope-1", "run-omp-plain", "instance_local", "launch-1"}, "omp", plainRev, baseEnv)
+	if err != nil {
+		t.Fatalf("BindInstanceLocalRun omp multi plain rules: %v", err)
+	}
+	var plainAppend []string
+	for i := 0; i+1 < len(plainBind.ExtraArgs); i += 2 {
+		if plainBind.ExtraArgs[i] == "--append-system-prompt" {
+			plainAppend = append(plainAppend, plainBind.ExtraArgs[i+1])
+		}
+	}
+	if len(plainAppend) != 1 {
+		t.Fatalf("multi plain rules: expected 1 --append-system-prompt, got %d (%v)", len(plainAppend), plainBind.ExtraArgs)
+	}
+	combinedBytes, err := os.ReadFile(plainAppend[0])
+	if err != nil {
+		t.Fatalf("read combined append-system-prompt %q: %v", plainAppend[0], err)
+	}
+	combinedText := string(combinedBytes)
+	idx1 := strings.Index(combinedText, "# Bang Rule\nContact ops@example.com for help.")
+	idx2 := strings.Index(combinedText, "# NBSP Rule\nPreserve all team instructions.")
+	if idx1 < 0 || idx2 < 0 || !(idx1 < idx2) {
+		t.Fatalf("combined plain OMP rules missing or out-of-order:\n%s", combinedText)
+	}
+
+	// Case 3: Multiple OMP rules where any rule contains a relative `@` import
+	// MUST fail closed with an explicit error instead of silently losing hops,
+	// expansion budget, or relative resolution.
 	revision := sealRevision(t, BundleRevision{
-		ID:       "rev-omp-multi-rules",
+		ID:       "rev-omp-multi-rules-with-import",
 		Revision: 1,
 		Artifacts: []Artifact{
 			{
@@ -669,80 +718,17 @@ func TestBindInstanceLocalRunOMPConcatenatesMultipleRulesIntoSingleAppendFlag(t 
 				Files:      []ArtifactFile{{Path: "APPEND_SYSTEM.md", Content: []byte("# Base Append System\n@./base-inc.txt\n")}},
 			},
 			{
-				ID:         "omp-base-inc",
-				Kind:       ArtifactProfile,
-				Scope:      "team",
-				TargetPath: ".omp/agent/base-inc.txt",
-				Files:      []ArtifactFile{{Path: "base-inc.txt", Content: []byte("BASE_RELATIVE_INCLUDE\n")}},
-			},
-			{
 				ID:         "omp-team-rule",
 				Kind:       ArtifactRule,
 				Scope:      "team",
 				TargetPath: ".omp/agent/rules/team.md",
-				Files:      []ArtifactFile{{Path: "team.md", Content: []byte("# Team Rule Two\n@./team-inc.txt\n")}},
-			},
-			{
-				ID:         "omp-team-inc",
-				Kind:       ArtifactProfile,
-				Scope:      "team",
-				TargetPath: ".omp/agent/rules/team-inc.txt",
-				Files:      []ArtifactFile{{Path: "team-inc.txt", Content: []byte("TEAM_SUBDIR_RELATIVE_INCLUDE\n")}},
+				Files:      []ArtifactFile{{Path: "team.md", Content: []byte("# Team Rule Two\nPlain content.\n")}},
 			},
 		},
 	})
-	bind, err := BindInstanceLocalRun(dataRoot, []string{"run-env", "scope-1", "run-omp-rules", "instance_local", "launch-1"}, "omp", revision, baseEnv)
-	if err != nil {
-		t.Fatalf("BindInstanceLocalRun omp multi-rules: %v", err)
+	if _, err := BindInstanceLocalRun(dataRoot, []string{"run-env", "scope-1", "run-omp-rules-refused", "instance_local", "launch-1"}, "omp", revision, baseEnv); err == nil {
+		t.Fatal("expected BindInstanceLocalRun to explicitly refuse multi-rule OMP bundle containing @-import directives")
 	}
-	var appendValues []string
-	for i := 0; i+1 < len(bind.ExtraArgs); i += 2 {
-		if bind.ExtraArgs[i] == "--append-system-prompt" {
-			appendValues = append(appendValues, bind.ExtraArgs[i+1])
-		}
-	}
-	if len(appendValues) != 1 {
-		t.Fatalf("expected --append-system-prompt exactly once for scalar OMP flag, got %d (%v)", len(appendValues), bind.ExtraArgs)
-	}
-	text := expandOMPAtImportsForTest(t, appendValues[0])
-	idx1 := strings.Index(text, "# Base Append System")
-	idxBaseInc := strings.Index(text, "BASE_RELATIVE_INCLUDE")
-	idx2 := strings.Index(text, "# Team Rule Two")
-	idxTeamInc := strings.Index(text, "TEAM_SUBDIR_RELATIVE_INCLUDE")
-	if idx1 < 0 || idxBaseInc < 0 || idx2 < 0 || idxTeamInc < 0 || !(idx1 < idxBaseInc && idxBaseInc < idx2 && idx2 < idxTeamInc) {
-		t.Fatalf("expanded OMP append-system-prompt missing or out-of-order rules/imports:\n%s", text)
-	}
-}
-
-// expandOMPAtImportsForTest mirrors OMP v19.4.9's `expandAtImports` semantics:
-// each `@<path>` token resolves relative to the importing file's own parent
-// directory recursively up to depth 5.
-func expandOMPAtImportsForTest(t *testing.T, filePath string) string {
-	t.Helper()
-	var expand func(path string, depth int) string
-	expand = func(curPath string, depth int) string {
-		raw, err := os.ReadFile(curPath)
-		if err != nil {
-			t.Fatalf("read %q: %v", curPath, err)
-		}
-		if depth >= 5 {
-			return string(raw)
-		}
-		baseDir := filepath.Dir(curPath)
-		lines := strings.Split(string(raw), "\n")
-		for i, line := range lines {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "@") {
-				target := strings.ReplaceAll(strings.TrimPrefix(trimmed, "@"), `\ `, " ")
-				resolved := filepath.Join(baseDir, filepath.FromSlash(target))
-				if _, err := os.Stat(resolved); err == nil {
-					lines[i] = expand(resolved, depth+1)
-				}
-			}
-		}
-		return strings.Join(lines, "\n")
-	}
-	return expand(filePath, 0)
 }
 func TestRecoverMergedManagedStateRejectsRevisionMismatch(t *testing.T) {
 	engine, _ := testEngine(t)

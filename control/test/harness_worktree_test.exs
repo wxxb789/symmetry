@@ -681,6 +681,39 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     assert [%{"id" => "omp-settings-yaml-rule"}] = json_body(accepted)["bundle"]["artifacts"]
   end
 
+  test "OMP settings.json lone-CR YAML and escaped duplicate JSON key require executable_change_acknowledged", %{
+    conn: conn
+  } do
+    identity = identity()
+
+    for {id, kind, content} <- [
+          {"omp-settings-lone-cr-ext", "rule", "# comment\rextensions: []\n"},
+          {"omp-settings-lone-cr-unknown", "rule", "# comment\runknown: 1\n"},
+          {"omp-settings-escaped-dup-key", "profile", ~s({"model":"a","m\\u006fdel":"b"})}
+        ] do
+      item =
+        artifact(kind, %{
+          "id" => id,
+          "target_path" => "~/.omp/agent/settings.json",
+          "files" => [
+            %{
+              "path" => "settings.json",
+              "mode" => 0o644,
+              "content_base64" => Base.encode64(content)
+            }
+          ]
+        })
+
+      rejected =
+        conn
+        |> session(identity.user)
+        |> json_post("/api/v2/harness/bundles", publish_body(false, [item]))
+
+      assert rejected.status == 409
+      assert json_body(rejected)["error"] == "executable_config_change_unacknowledged"
+    end
+  end
+
   defp proposal_body(overrides \\ %{}) do
     draft = %{
       "schema_version" => "symmetry.v2.harness_merge_proposal",

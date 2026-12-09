@@ -530,17 +530,33 @@ func sendWorktreeRelease(ctx context.Context, runtime *daemonRuntime, receipt *s
 	return nil
 }
 
+// worktreeReleasePerReceiptTimeout bounds each individual remote release
+// request during replay so a single stalled receipt can never consume the
+// entire batch/heartbeat budget and starve later receipts.
+var worktreeReleasePerReceiptTimeout = 2 * time.Second
+
+// heartbeatReleaseReplayBudget bounds total remote worktree-release replay
+// work per heartbeat tick.
+var heartbeatReleaseReplayBudget = 5 * time.Second
+
 // replayWorktreeReleases drains every proven stop Control has not acknowledged.
 //
-// Pass 1 runs strictly locally across ALL pending receipts: any receipt that
-// still matches (or has no conflicting) local lock incarnation has its
-// launch-scoped run-env directory purged up front BEFORE any blocking network
-// release request is issued, so a slow/stalled/failing release on receipt A can
-// never block local cleanup for receipt B.
+// Pass 1 runs strictly locally under ctx (independent of any remote batch
+// timeout) across ALL pending receipts: any receipt that still matches (or has
+// no conflicting) local lock incarnation has its launch-scoped run-env
+// directory purged up front BEFORE any blocking network release request is
+// issued, so a slow/stalled/failing release on receipt A can never block local
+// cleanup for receipt B.
 //
-// Pass 2 delivers the remote worktree release requests to Control and
-// acknowledges settled receipts.
+// Pass 2 delivers remote worktree release requests to Control with an
+// independent per-receipt timeout (and optional outer remoteBudget) and rotates
+// failed receipts via MarkWorktreeReleaseAttempted so a repeatedly stalled head
+// receipt never starves later receipts within the same tick or across ticks.
 func replayWorktreeReleases(ctx context.Context, runtime *daemonRuntime, stdout io.Writer) (int, error) {
+	return replayWorktreeReleasesWithBudget(ctx, runtime, stdout, 0)
+}
+
+func replayWorktreeReleasesWithBudget(ctx context.Context, runtime *daemonRuntime, stdout io.Writer, remoteBudget time.Duration) (int, error) {
 	pending, err := runtime.store.PendingWorktreeReleases(ctx)
 	if err != nil {
 		return 0, err
@@ -571,14 +587,45 @@ func replayWorktreeReleases(ctx context.Context, runtime *daemonRuntime, stdout 
 	}
 
 	// Pass 2: deliver remote release notifications to Control.
+	var batchDeadline time.Time
+	if remoteBudget > 0 {
+		batchDeadline = time.Now().Add(remoteBudget)
+	}
+	perReceiptCap := worktreeReleasePerReceiptTimeout
 	released := 0
 	for _, item := range eligible {
+		if ctx.Err() != nil {
+			failures = append(failures, ctx.Err())
+			break
+		}
 		current := item.receipt
-		if err := sendWorktreeRelease(ctx, runtime, &current); err != nil {
-			failures = append(failures, err)
+		reqTimeout := perReceiptCap
+		if !batchDeadline.IsZero() {
+			remaining := time.Until(batchDeadline)
+			if remaining <= 0 {
+				failures = append(failures, context.DeadlineExceeded)
+				break
+			}
+			if reqTimeout <= 0 || remaining < reqTimeout {
+				reqTimeout = remaining
+			}
+		}
+		reqCtx := ctx
+		var cancelReq context.CancelFunc
+		if reqTimeout > 0 {
+			reqCtx, cancelReq = context.WithTimeout(ctx, reqTimeout)
+		}
+		sendErr := sendWorktreeRelease(reqCtx, runtime, &current)
+		if cancelReq != nil {
+			cancelReq()
+		}
+		if sendErr != nil {
+			_ = runtime.store.MarkWorktreeReleaseAttempted(ctx, current.WorktreeID, current.OwnerRunID, current.LaunchID, current.ReceiptID, utcNow())
+			failures = append(failures, sendErr)
 			continue
 		}
 		if item.purgeErr != nil {
+			_ = runtime.store.MarkWorktreeReleaseAttempted(ctx, current.WorktreeID, current.OwnerRunID, current.LaunchID, current.ReceiptID, utcNow())
 			continue
 		}
 		if err := runtime.store.AcknowledgeWorktreeRelease(ctx, current.WorktreeID, current.OwnerRunID, current.LaunchID, current.ReceiptID, utcNow()); err != nil {
@@ -661,9 +708,7 @@ func runSyncLoop(ctx context.Context, runtime *daemonRuntime, interval time.Dura
 // stalled release endpoint can neither block local cleanup nor hold up the
 // heartbeat for a full client timeout cycle.
 func heartbeatOnce(ctx context.Context, runtime *daemonRuntime) (*control.HeartbeatAck, []string, error) {
-	replayCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	_, _ = replayWorktreeReleases(replayCtx, runtime, nil)
-	cancel()
+	_, _ = replayWorktreeReleasesWithBudget(ctx, runtime, nil, heartbeatReleaseReplayBudget)
 	body, worktreeIDs, err := buildHeartbeat(ctx, runtime)
 	if err != nil {
 		return nil, nil, err

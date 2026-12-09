@@ -484,6 +484,66 @@
           }
         ]
       }
+    },
+    {
+      "name": "omp-settings-json-escaped-duplicate-json-key-fails-closed",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.omp/agent/settings.json",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "settings.json",
+            "mode": 420,
+            "content_base64": "eyJtb2RlbCI6ImEiLCJtXHUwMDZmZGVsIjoiYiJ9"
+          }
+        ]
+      }
+    },
+    {
+      "name": "omp-settings-json-yaml-lone-cr-extensions-fails-closed",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "rule",
+        "scope": "team",
+        "target_path": "~/.omp/agent/settings.json",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "settings.json",
+            "mode": 420,
+            "content_base64": "IyBjb21tZW50DWV4dGVuc2lvbnM6IFtdCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "omp-settings-json-yaml-lone-cr-unknown-key-fails-closed",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "rule",
+        "scope": "team",
+        "target_path": "~/.omp/agent/settings.json",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "settings.json",
+            "mode": 420,
+            "content_base64": "IyBjb21tZW50DXVua25vd246IDEK"
+          }
+        ]
+      }
     }
   ]
 }

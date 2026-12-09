@@ -792,18 +792,10 @@ func piSettingsArgs(raw []byte) ([]string, error) {
 // ompInstanceLocalArgs translates projected frozen OMP artifacts under ompDir
 // into documented non-auth OMP CLI flags (`--config`, `--skill`,
 // `--append-system-prompt`) while leaving PI_CONFIG_DIR, PI_CODING_AGENT_DIR,
-// and OMP_PROFILE completely untouched so default AND named profiles open their
-// native SQLite `agent.db` directly.
-//
-// Because OMP v19.4.9 registers `--append-system-prompt` as a scalar string
-// flag (last flag wins):
-//   - When exactly 1 frozen OMP rule exists, we pass its projected path
-//     directly so OMP expands relative `@` imports against its native parent
-//     directory at full import depth.
-//   - When 2+ frozen OMP rules exist, we materialize one deterministic
-//     run-private file containing native `@<relative-projected-path>` include
-//     directives in sorted order so OMP v19.4.9's `expandAtImports` resolves
-//     each rule's own relative `@` imports against that rule's parent directory.
+// and OMP_PROFILE untouched so native SQLite `agent.db` stays intact.
+// For `--append-system-prompt` (scalar, last flag wins): 1 rule passes its
+// projected path directly; 2+ plain rules concatenate losslessly by content;
+// 2+ rules with `@` imports fail closed rather than losing hops/budget/paths.
 func ompInstanceLocalArgs(runRoot *os.Root, ompDir string, planned []plannedNativeFile) ([]string, error) {
 	var configPaths []string
 	skillRoots := map[string]struct{}{}
@@ -843,17 +835,13 @@ func ompInstanceLocalArgs(runRoot *os.Root, ompDir string, planned []plannedNati
 			const combinedRel = "omp-combined-append-system.md"
 			var combined strings.Builder
 			for i, rule := range rules {
+				if ompRuleContainsAtImport(rule.content) {
+					return nil, fmt.Errorf("bind omp instance_local rule %q: multi-rule OMP bundles containing @-import directives cannot be losslessly combined under OMP's scalar --append-system-prompt flag", rule.destRel)
+				}
 				if i > 0 {
 					combined.WriteString("\n\n---\n\n")
 				}
-				importTarget := path.Join("omp", rule.destRel)
-				if strings.ContainsAny(importTarget, "\r\n\t") {
-					return nil, fmt.Errorf("bind omp instance_local rule %q: control whitespace cannot be represented in OMP @-import directive", rule.destRel)
-				}
-				escapedTarget := strings.ReplaceAll(importTarget, " ", `\ `)
-				combined.WriteString("@./")
-				combined.WriteString(escapedTarget)
-				combined.WriteByte('\n')
+				combined.Write(rule.content)
 			}
 			if err := writeFileAtomically(runRoot, combinedRel, []byte(combined.String()), 0o600, false); err != nil {
 				return nil, fmt.Errorf("write combined OMP append-system-prompt: %w", err)

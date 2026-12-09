@@ -134,3 +134,57 @@ func TestOMPSettingsJSONWithYAMLExtensionsRequiresExecutableApproval(t *testing.
 		t.Fatal("FreezeForRun succeeded without executable approval for OMP settings.json with YAML extensions")
 	}
 }
+
+// P1-R8-1 (round 10): Lone CR line breaks after a comment (which Bun YAML
+// splits into a new mapping line) and escaped duplicate JSON keys MUST both
+// fail closed as executable and require explicit approval.
+func TestOMPSettingsJSONLoneCRAndEscapedDuplicateKeyRequireApproval(t *testing.T) {
+	cases := []struct {
+		name    string
+		kind    ArtifactKind
+		content string
+	}{
+		{
+			name:    "lone-cr-extensions",
+			kind:    ArtifactRule,
+			content: "# comment\rextensions: []\n",
+		},
+		{
+			name:    "lone-cr-unknown",
+			kind:    ArtifactRule,
+			content: "# comment\runknown: 1\n",
+		},
+		{
+			name:    "unicode-nel-extensions",
+			kind:    ArtifactRule,
+			content: "# comment\u0085extensions: []\n",
+		},
+		{
+			name:    "escaped-duplicate-json-key",
+			kind:    ArtifactProfile,
+			content: `{"model":"a","m\u006fdel":"b"}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine, root := testEngine(t)
+			revision := sealRevision(t, BundleRevision{
+				ID:       "rev-omp-" + tc.name,
+				Revision: 1,
+				Artifacts: []Artifact{{
+					ID:         "omp-overlay-" + tc.name,
+					Kind:       tc.kind,
+					Scope:      "team",
+					TargetPath: "~/.omp/agent/settings.json",
+					Files:      []ArtifactFile{{Path: "settings.json", Content: []byte(tc.content)}},
+				}},
+			})
+			if !revision.Artifacts[0].Executable() {
+				t.Fatalf("%s: expected Executable() == true", tc.name)
+			}
+			if _, err := engine.FreezeForRun(revision, filepath.Join(root, "runs", "scope-1", "run-"+tc.name)); err == nil {
+				t.Fatalf("%s: FreezeForRun succeeded without executable approval", tc.name)
+			}
+		})
+	}
+}

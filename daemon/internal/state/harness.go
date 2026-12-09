@@ -125,6 +125,7 @@ CREATE TABLE IF NOT EXISTS worktree_releases (
   pid INTEGER NOT NULL,
   proven_at TEXT NOT NULL,
   acknowledged_at TEXT,
+  last_attempt_at TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (worktree_id, owner_run_id)
 );
 
@@ -169,6 +170,7 @@ var worktreeReleaseColumns = []struct{ name, definition string }{
 	{"claim_id", "TEXT NOT NULL DEFAULT ''"},
 	{"generation", "INTEGER NOT NULL DEFAULT 0"},
 	{"runtime_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	{"last_attempt_at", "TEXT NOT NULL DEFAULT ''"},
 }
 
 var mergeApplyIntentColumns = []struct{ name, definition string }{

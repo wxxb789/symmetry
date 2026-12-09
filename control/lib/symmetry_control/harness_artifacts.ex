@@ -313,12 +313,25 @@ defmodule SymmetryControl.HarnessArtifacts do
   end
 
   defp raw_duplicate_json_keys?(content) do
-    keys =
-      ~r/"((?:\\.|[^"\\])*)"\s*:/
-      |> Regex.scan(content)
-      |> Enum.map(fn [_, k] -> k end)
+    # Scan top-level and nested JSON member names, decoding each JSON string
+    # literal so escaped spellings such as `"m\u006fdel"` compare equal to
+    # `"model"`, matching Go's token-stream decoder.
+    ~r/"((?:\\.|[^"\\])*)"\s*:/
+    |> Regex.scan(content)
+    |> Enum.reduce_while({false, MapSet.new()}, fn [_, raw_key], {_dup, seen} ->
+      case Jason.decode("\"#{raw_key}\"") do
+        {:ok, decoded} when is_binary(decoded) ->
+          if MapSet.member?(seen, decoded) do
+            {:halt, {true, seen}}
+          else
+            {:cont, {false, MapSet.put(seen, decoded)}}
+          end
 
-    length(keys) != length(Enum.uniq(keys))
+        _other ->
+          {:halt, {true, seen}}
+      end
+    end)
+    |> elem(0)
   end
 
   defp json_object_only_inert_yaml_scalars?(document) when is_map(document) do
@@ -707,9 +720,19 @@ defmodule SymmetryControl.HarnessArtifacts do
   # unknown key, flow collection, block scalar, anchor, directive, or duplicate
   # key fails closed as executable.
   defp yaml_can_execute?(content) do
-    content
-    |> String.replace("\r\n", "\n")
-    |> String.split("\n")
+    if String.contains?(content, ["\u0085", "\u2028", "\u2029"]) do
+      true
+    else
+      content
+      |> String.replace("\r\n", "\n")
+      |> String.replace("\r", "\n")
+      |> String.split("\n")
+      |> yaml_lines_can_execute?()
+    end
+  end
+
+  defp yaml_lines_can_execute?(lines) do
+    lines
     |> Enum.reduce_while({false, MapSet.new()}, fn raw_line, {_exec, seen} ->
       trimmed_right = String.trim_trailing(raw_line, " \t")
       trimmed = String.trim(trimmed_right)

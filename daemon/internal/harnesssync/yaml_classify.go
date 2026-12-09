@@ -3,6 +3,8 @@ package harnesssync
 import (
 	"path"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // looksLikeYAMLConfig detects YAML configuration files by extension and every
@@ -126,8 +128,18 @@ var yamlInertScalarKeys = map[string]struct{}{
 // a single-line plain or quoted scalar (no sequences, flow collections, block
 // scalars, anchors/aliases, merge keys, document markers, or duplicate keys).
 func yamlConfigCanExecute(content []byte) bool {
+	text := string(content)
+	// Fail closed on Unicode line separators (NEL, LS, PS) that YAML/JS parsers
+	// may treat as line breaks outside LF/CR/CRLF.
+	if strings.ContainsAny(text, "\u0085\u2028\u2029") {
+		return true
+	}
+	// Normalize both CRLF and lone CR (which Bun YAML treats as a line break)
+	// BEFORE splitting lines so `# comment\rextensions: []` can never hide a
+	// mapping key behind a comment line.
+	normalized := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 	seen := map[string]struct{}{}
-	for _, rawLine := range strings.Split(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n") {
+	for _, rawLine := range strings.Split(normalized, "\n") {
 		trimmedRight := strings.TrimRight(rawLine, " \t")
 		trimmed := strings.TrimSpace(trimmedRight)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -253,4 +265,29 @@ func isSafeYAMLInlineScalar(val string) bool {
 		return false
 	}
 	return true
+}
+
+// ompRuleContainsAtImport conservatively detects whether an OMP rule file
+// contains any `@<path>` import token recognized by OMP v19.4.9's
+// `expandAtImports` (at start of text or after whitespace, followed by a
+// non-whitespace character). Ordinary email addresses (`a@b.com`) have a
+// non-whitespace character immediately before `@` and are not matched.
+func ompRuleContainsAtImport(content []byte) bool {
+	text := string(content)
+	prevSpace := true
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if r == '@' && prevSpace {
+			next := text[i+size:]
+			if len(next) > 0 {
+				nr, _ := utf8.DecodeRuneInString(next)
+				if !unicode.IsSpace(nr) {
+					return true
+				}
+			}
+		}
+		prevSpace = unicode.IsSpace(r)
+		i += size
+	}
+	return false
 }
