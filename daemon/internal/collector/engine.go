@@ -228,6 +228,31 @@ func (e *Engine) reauthorizeStage(ctx context.Context, stage OutboxStage) (Outbo
 	return OutboxAuthAllowed, nil
 }
 
+func (e *Engine) reauthorizeStageOnRediscovery(
+	ctx context.Context,
+	ref SourceRef,
+	stage OutboxStage,
+) (OutboxAuthVerdict, error) {
+	if stage.Auth.Binding.Origin == "" && stage.Auth.AuthFingerprint == "" {
+		return OutboxAuthAllowed, nil
+	}
+	if rediscover, ok := e.authority.(OutboxRediscoveryAuthority); ok {
+		return rediscover.VerifyUnpinnedRediscovery(ctx, ref, stage.Auth)
+	}
+	verdict, err := e.reauthorizeStage(ctx, stage)
+	if err != nil || verdict != OutboxAuthProofMissing {
+		return verdict, err
+	}
+	auth, ok, err := e.authority.Authorize(ctx, ref)
+	if err != nil {
+		return OutboxAuthProofMissing, err
+	}
+	if ok && stageMatchesAuthorization(stage, auth) {
+		return OutboxAuthAllowed, nil
+	}
+	return OutboxAuthRevoked, nil
+}
+
 func stageMatchesAuthorization(stage OutboxStage, auth Authorization) bool {
 	if stage.Auth.Binding.Origin == "" && stage.Auth.AuthFingerprint == "" {
 		return true
@@ -303,19 +328,16 @@ func bindingMatches(staged, current Binding) bool {
 }
 
 func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRef) error {
-	authorization, ok, err := e.authority.Authorize(ctx, ref)
-	if err != nil {
-		return fmt.Errorf("authorize: %w", err)
-	}
-
 	// Check for an already-pending outbox stage before accepting new source work.
-	// Running Authorize(ref) first lets trusted rediscovery re-establish an
-	// unpinned ad-hoc checkout binding (after cold restart) or definitively
-	// disprove a replaced/changed checkout.
+	// When proof is missing (cold restart of an unpinned ad-hoc checkout),
+	// re-probe via rediscovery and ONLY discard when an enrollment change or
+	// live Git probe positively disproves the staged binding. A transient
+	// probe failure (e.g. Git timeout or temporarily missing subdirectory)
+	// retains the pending stage and skips new work.
 	if stage, pending, err := e.cursors.LoadOutbox(ctx, ref.SourceID); err != nil {
 		return fmt.Errorf("load outbox: %w", err)
 	} else if pending {
-		verdict, authErr := e.reauthorizeStage(ctx, stage)
+		verdict, authErr := e.reauthorizeStageOnRediscovery(ctx, ref, stage)
 		if authErr != nil {
 			return fmt.Errorf("reauthorize outbox: %w", authErr)
 		}
@@ -325,25 +347,22 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 				return err
 			}
 		case OutboxAuthProofMissing:
-			// Discovery saw this exact source again, yet live authorization
-			// did NOT reproduce the staged binding/fingerprint: the checkout
-			// was replaced, altered, or unenrolled -> confirmed revocation.
-			if ok && stageMatchesAuthorization(stage, authorization) {
-				if err := e.drainOutbox(ctx, stage); err != nil {
-					return err
-				}
-			} else {
-				reconcile := reconciledAckedCursor(stage)
-				if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, reconcile); derr != nil {
-					return fmt.Errorf("discard revoked outbox: %w", derr)
-				}
-			}
+			// Live proof is still temporarily unavailable (for example, the
+			// recorded CWD subdirectory is temporarily missing or the live
+			// probe could not complete). Retain the pending stage and skip new
+			// source work until proof returns or revocation is positively proved.
+			return nil
 		default:
 			reconcile := reconciledAckedCursor(stage)
 			if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, reconcile); derr != nil {
 				return fmt.Errorf("discard revoked outbox: %w", derr)
 			}
 		}
+	}
+
+	authorization, ok, err := e.authority.Authorize(ctx, ref)
+	if err != nil {
+		return fmt.Errorf("authorize: %w", err)
 	}
 	if !ok {
 		return nil
@@ -553,9 +572,11 @@ func computeBatchWatermarks(
 		// multiple tool_use blocks). If so, we cannot advance the byte offset
 		// past that shared line without skipping the remaining turns in batch+1.
 		var nextBatchStartOffset int64
+		var nextBatchStartDeferred bool
 		var nextRowKey string
 		if nextFirst, ok := markBySeq[batches[bi+1].FirstTurnSeq]; ok {
 			nextBatchStartOffset = nextFirst.offsetEnd
+			nextBatchStartDeferred = nextFirst.deferred
 			nextRowKey = nextFirst.rowKey
 		}
 		for seq := batch.FirstTurnSeq; seq <= batch.LastTurnSeq; seq++ {
@@ -563,8 +584,28 @@ func computeBatchWatermarks(
 			if !ok {
 				continue
 			}
-			if m.offsetEnd > batchMaxOffset {
-				if (nextBatchStartOffset == 0 || m.offsetEnd != nextBatchStartOffset) &&
+			if m.deferred {
+				// Deferred flush drafts carry an exact provider-owned
+				// continuation snapshot paired with the verified scan/boundary
+				// byte offset (which may equal batchMaxOffset, e.g. prior-page
+				// flush or EOF flush after a canonical at the same offset).
+				// Advance whenever this draft's coordinate is at or beyond the
+				// running offset and has verified digests (or stays at base
+				// offset 0 with empty digests on an empty-records EOF flush).
+				if m.offsetEnd >= batchMaxOffset &&
+					(m.offsetEnd == 0 || (m.prefixSHA != "" && m.tailSHA != "")) {
+					batchMaxOffset = m.offsetEnd
+					batchPrefix = m.prefixSHA
+					batchTail = m.tailSHA
+					batchHasOffset = true
+					if m.continuation != nil {
+						batchCont = append([]byte(nil), m.continuation...)
+						batchHasCont = true
+					}
+				}
+			} else if m.offsetEnd > batchMaxOffset {
+				sharedNativeLine := nextBatchStartOffset > 0 && !nextBatchStartDeferred && m.offsetEnd == nextBatchStartOffset
+				if !sharedNativeLine &&
 					m.prefixSHA != "" && m.tailSHA != "" {
 					batchMaxOffset = m.offsetEnd
 					batchPrefix = m.prefixSHA

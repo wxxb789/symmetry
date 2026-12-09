@@ -118,7 +118,7 @@ func TestReadRecordsWithDigestsNeverReReadsParsedBytes(t *testing.T) {
 		readsPerByte: make([]int, len(orig)),
 	}
 	recs, consumed, finalPrefix, finalTail, more, malformed, err := readRecordsWithDigests(
-		ctx, reader, 0, int64(len(orig)), maxDeltaBytes, maxDeltaLines, nil, nil,
+		ctx, reader, 0, int64(len(orig)), maxDeltaBytes, maxDeltaLines, true, nil, nil,
 	)
 	if err != nil || malformed != nil || more {
 		t.Fatalf("readRecordsWithDigests failed: err=%v malformed=%v more=%v", err, malformed, more)

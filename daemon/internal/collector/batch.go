@@ -149,6 +149,9 @@ func groupTurnIndicesByRecord(marks []turnSourceMark) []recordGroup {
 }
 
 func sameSourceRecord(a, b turnSourceMark) bool {
+	if a.deferred || b.deferred {
+		return false
+	}
 	if a.rowKey != "" || b.rowKey != "" {
 		return a.rowKey != "" && a.rowKey == b.rowKey
 	}

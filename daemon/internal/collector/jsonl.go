@@ -125,7 +125,7 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 	}
 
 	records, consumed, prefix, tail, more, malformed, err := readRecordsWithDigests(
-		ctx, file, start, size, maxDeltaBytes, maxDeltaLines, initPrefix, initTail,
+		ctx, file, start, size, maxDeltaBytes, maxDeltaLines, true, initPrefix, initTail,
 	)
 	if err != nil {
 		return ScanResult{}, err
@@ -452,7 +452,7 @@ type rollingDigestTracker struct {
 	tailBuf      []byte
 }
 
-func newRollingDigestTracker(start int64, initPrefix, initTail []byte) *rollingDigestTracker {
+func newRollingDigestTracker(initPrefix, initTail []byte) *rollingDigestTracker {
 	t := &rollingDigestTracker{
 		prefixHasher: sha256.New(),
 		tailBuf:      make([]byte, 0, tailWindowBytes),
@@ -477,7 +477,6 @@ func newRollingDigestTracker(start int64, initPrefix, initTail []byte) *rollingD
 		// appends never panic when slicing/copying into tailBuf.
 		t.tailBuf = append(t.tailBuf[:0], take...)
 	}
-	_ = start
 	return t
 }
 
@@ -596,7 +595,7 @@ func readRecords(
 	maxLines int,
 ) (records []Record, consumed int64, more bool, malformed *MalformedRecord, err error) {
 	records, consumed, _, _, more, malformed, err = readRecordsWithDigests(
-		ctx, source, start, captured, maxBytes, maxLines, nil, nil,
+		ctx, source, start, captured, maxBytes, maxLines, false, nil, nil,
 	)
 	return records, consumed, more, malformed, err
 }
@@ -611,9 +610,19 @@ func readRecordsWithDigests(
 	source io.ReaderAt,
 	start, captured, maxBytes int64,
 	maxLines int,
+	trackDigests bool,
 	initPrefix, initTail []byte,
 ) (records []Record, consumed int64, prefixSHA, tailSHA string, more bool, malformed *MalformedRecord, err error) {
-	tracker := newRollingDigestTracker(start, initPrefix, initTail)
+	var tracker *rollingDigestTracker
+	if trackDigests {
+		tracker = newRollingDigestTracker(initPrefix, initTail)
+	}
+	digestsAt := func(endOffset int64) (string, string) {
+		if tracker == nil {
+			return "", ""
+		}
+		return tracker.digests(endOffset)
+	}
 	section := io.NewSectionReader(source, start, captured-start)
 	reader := bufio.NewReaderSize(section, 64<<10)
 	line := make([]byte, 0, 64<<10)
@@ -624,7 +633,7 @@ func readRecordsWithDigests(
 			return nil, 0, "", "", false, nil, ctxErr
 		}
 		if consumed >= maxBytes && len(records) > 0 {
-			p, t := tracker.digests(start + consumed)
+			p, t := digestsAt(start + consumed)
 			return records, consumed, p, t, true, nil, nil
 		}
 		fragment, readErr := reader.ReadSlice('\n')
@@ -635,14 +644,14 @@ func readRecordsWithDigests(
 		lineSize += int64(len(fragment))
 		line = append(line, fragment...)
 		if lineSize > maxLineBytes {
-			p, t := tracker.digests(start + consumed)
+			p, t := digestsAt(start + consumed)
 			return records, consumed, p, t, false, &MalformedRecord{
 				Offset: start + consumed, Bytes: lineSize, Reason: "record exceeds line limit",
 			}, nil
 		}
 		if !complete {
 			if errors.Is(readErr, io.EOF) {
-				p, t := tracker.digests(start + consumed)
+				p, t := digestsAt(start + consumed)
 				return records, consumed, p, t, false, nil, nil
 			}
 			continue
@@ -651,7 +660,7 @@ func readRecordsWithDigests(
 		nonEmpty := len(bytes.TrimSpace(recordLine)) > 0
 		if nonEmpty {
 			if !json.Valid(recordLine) {
-				p, t := tracker.digests(start + consumed)
+				p, t := digestsAt(start + consumed)
 				return records, consumed, p, t, false, &MalformedRecord{
 					Offset: start + consumed, Bytes: lineSize, Reason: "invalid JSON record",
 				}, nil
@@ -659,11 +668,13 @@ func readRecordsWithDigests(
 		}
 		// Feed the exact raw consumed line bytes (including trailing '\n' and
 		// skipped whitespace-only lines) into the rolling digest tracker.
-		tracker.feed(line)
+		if tracker != nil {
+			tracker.feed(line)
+		}
 		recStart := start + consumed
 		recEnd := recStart + lineSize
 		if nonEmpty {
-			p, t := tracker.digests(recEnd)
+			p, t := digestsAt(recEnd)
 			records = append(records, Record{
 				Offset:       recStart,
 				EndOffset:    recEnd,
@@ -676,7 +687,7 @@ func readRecordsWithDigests(
 		line = line[:0]
 		lineSize = 0
 		if len(records) >= maxLines {
-			p, t := tracker.digests(start + consumed)
+			p, t := digestsAt(start + consumed)
 			return records, consumed, p, t, start+consumed < captured, nil, nil
 		}
 	}

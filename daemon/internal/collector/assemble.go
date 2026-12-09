@@ -33,6 +33,7 @@ type turnSourceMark struct {
 	prefixSHA    string
 	tailSHA      string
 	continuation json.RawMessage
+	deferred     bool
 	rowKey       string
 	rowDigest    string
 }
@@ -110,6 +111,7 @@ func buildTurnsWithWatermarks(
 			prefixSHA:    draft.SourcePrefixSHA256,
 			tailSHA:      draft.SourceTailSHA256,
 			continuation: draft.RecordContinuation,
+			deferred:     draft.DeferredCheckpoint,
 			rowKey:       draft.SnapshotRowKey,
 			rowDigest:    draft.SnapshotRowDigest,
 		})

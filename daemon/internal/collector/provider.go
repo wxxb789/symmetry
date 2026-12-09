@@ -68,6 +68,14 @@ type TurnDraft struct {
 	SourcePrefixSHA256 string
 	SourceTailSHA256   string
 	RecordContinuation json.RawMessage
+	// DeferredCheckpoint is true when this draft was emitted from a provider's
+	// deferred flush queue (rather than sharing an indivisible native record).
+	// Each deferred draft carries its own exact RecordContinuation snapshot
+	// (paired with the verified scan/boundary byte offset and digests) so
+	// batching can split across wire limits (turns, 2 MiB, 512 KiB) and
+	// partial-ACK watermarks advance exact deferred-queue progress without
+	// rewinding or false atomic grouping.
+	DeferredCheckpoint bool
 	SnapshotRowKey     string
 	SnapshotRowDigest  string
 }
