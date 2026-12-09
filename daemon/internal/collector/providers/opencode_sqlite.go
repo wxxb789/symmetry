@@ -43,6 +43,7 @@ func isOpenCodeSQLitePath(path string) bool {
 // and reading session authority metadata + turn rows.
 type openCodeSQLiteSnapshot struct {
 	db     *sql.DB
+	conn   *sql.Conn
 	tx     *sql.Tx
 	pin    *os.File
 	fileID string
@@ -55,6 +56,9 @@ func (s *openCodeSQLiteSnapshot) Close() {
 	if s.tx != nil {
 		_ = s.tx.Rollback()
 	}
+	if s.conn != nil {
+		_ = s.conn.Close()
+	}
 	if s.db != nil {
 		_ = s.db.Close()
 	}
@@ -64,16 +68,20 @@ func (s *openCodeSQLiteSnapshot) Close() {
 }
 
 func openOpenCodeSQLiteSnapshot(ctx context.Context, path string) (*openCodeSQLiteSnapshot, error) {
-	pin, infoBefore, err := collector.OpenRegularFile(path)
-	if err != nil {
-		return nil, err
-	}
-	fileIDBefore := collector.FileID(pin, infoBefore)
-
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		abs = path
 	}
+	pin, infoBefore, err := collector.OpenRegularFile(abs)
+	if err != nil {
+		return nil, err
+	}
+	fileIDBefore := collector.FileID(pin, infoBefore)
+	if fileIDBefore == "" {
+		_ = pin.Close()
+		return nil, errors.New("collector: pinned sqlite file identity unavailable")
+	}
+
 	// Construct a strict read-only SQLite URI (`?mode=ro`) using forward slashes
 	// so Windows drive paths work cleanly with modernc.org/sqlite.
 	slashed := filepath.ToSlash(abs)
@@ -91,66 +99,58 @@ func openOpenCodeSQLiteSnapshot(ctx context.Context, path string) (*openCodeSQLi
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if err := db.PingContext(ctx); err != nil {
+	conn, err := db.Conn(ctx)
+	if err != nil {
 		_ = db.Close()
 		_ = pin.Close()
 		return nil, err
 	}
 	// Enforce read-only at the SQLite connection level as well.
-	if _, err := db.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
+	if _, err := conn.ExecContext(ctx, "PRAGMA query_only = ON"); err != nil {
+		_ = conn.Close()
 		_ = db.Close()
 		_ = pin.Close()
 		return nil, err
 	}
 	// Begin ONE read-only transaction so every metadata/authority check and
 	// message/part query sees one consistent SQLite snapshot.
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
+		_ = conn.Close()
 		_ = db.Close()
 		_ = pin.Close()
 		return nil, err
 	}
-	// Acquire the shared read snapshot immediately by querying PRAGMA
-	// database_list and verifying the exact main database file SQLite opened
-	// still matches the pinned OS file handle (pin kept open prevents inode
-	// reuse across the open window).
-	var seq int
-	var dbName, dbFile string
-	if err := tx.QueryRowContext(ctx, "PRAGMA database_list").Scan(&seq, &dbName, &dbFile); err != nil {
+	// Force SQLite to acquire the shared read lock on the main database inside
+	// tx BEFORE inspecting the driver's main-database OS handle so the file
+	// descriptor is guaranteed opened and locked for this exact transaction.
+	var schemaVersion int64
+	if err := tx.QueryRowContext(ctx, "PRAGMA schema_version").Scan(&schemaVersion); err != nil {
 		_ = tx.Rollback()
+		_ = conn.Close()
 		_ = db.Close()
 		_ = pin.Close()
 		return nil, err
 	}
-	checkPath := dbFile
-	if checkPath == "" {
-		checkPath = abs
-	}
-	afterFile, infoAfter, err := collector.OpenRegularFile(checkPath)
+	// P1-1: Prove on the SQLite driver's own live main-database OS handle
+	// (via sqlite3_file_control on conn) that SQLite opened the EXACT same
+	// physical file pinned by Go (no pathname re-open TOCTOU).
+	driverFileID, sameFile, err := sqliteMainSameFile(ctx, conn, pin, infoBefore, fileIDBefore)
 	if err != nil {
 		_ = tx.Rollback()
+		_ = conn.Close()
 		_ = db.Close()
 		_ = pin.Close()
 		return nil, err
 	}
-	fileIDAfter := collector.FileID(afterFile, infoAfter)
-	_ = afterFile.Close()
-	if !os.SameFile(infoBefore, infoAfter) || (fileIDBefore != "" && fileIDAfter != "" && fileIDBefore != fileIDAfter) {
+	if !sameFile {
 		_ = tx.Rollback()
+		_ = conn.Close()
 		_ = db.Close()
 		_ = pin.Close()
 		return nil, collector.ErrSourceIdentityMismatch
 	}
-	// Force SQLite to acquire the shared read lock on the main database inside
-	// tx before returning, binding the snapshot to this exact verified file.
-	var schemaVersion int64
-	if err := tx.QueryRowContext(ctx, "PRAGMA schema_version").Scan(&schemaVersion); err != nil {
-		_ = tx.Rollback()
-		_ = db.Close()
-		_ = pin.Close()
-		return nil, err
-	}
-	return &openCodeSQLiteSnapshot{db: db, tx: tx, pin: pin, fileID: fileIDBefore}, nil
+	return &openCodeSQLiteSnapshot{db: db, conn: conn, tx: tx, pin: pin, fileID: driverFileID}, nil
 }
 
 type sqliteQueryer interface {

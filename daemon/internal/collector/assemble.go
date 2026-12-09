@@ -32,6 +32,7 @@ type turnSourceMark struct {
 	offsetEnd    int64
 	prefixSHA    string
 	tailSHA      string
+	recordDigest string
 	continuation json.RawMessage
 	session      *CollectedSession
 	deferred     bool
@@ -128,6 +129,7 @@ func buildTurnsWithWatermarks(
 			offsetEnd:    draft.SourceOffsetEnd,
 			prefixSHA:    draft.SourcePrefixSHA256,
 			tailSHA:      draft.SourceTailSHA256,
+			recordDigest: draft.SourceRecordDigest,
 			continuation: draft.RecordContinuation,
 			session:      draft.RecordSession,
 			deferred:     draft.DeferredCheckpoint,
@@ -153,10 +155,22 @@ func draftMatchesSplitCheckpoint(draft TurnDraft, cp *SplitRecordCheckpoint) boo
 		return false
 	}
 	if cp.RecordRowKey != "" {
-		return draft.SnapshotRowKey == cp.RecordRowKey
+		if draft.SnapshotRowKey != cp.RecordRowKey {
+			return false
+		}
+		if cp.RecordDigest == "" || draft.SnapshotRowDigest == "" {
+			return false
+		}
+		return draft.SnapshotRowDigest == cp.RecordDigest
 	}
 	if cp.RecordOffset > 0 {
-		return !draft.DeferredCheckpoint && draft.SourceOffsetEnd == cp.RecordOffset
+		if draft.DeferredCheckpoint || draft.SourceOffsetEnd != cp.RecordOffset {
+			return false
+		}
+		if cp.RecordDigest != "" {
+			return draft.SourceRecordDigest == cp.RecordDigest
+		}
+		return true
 	}
 	return false
 }

@@ -342,6 +342,18 @@ func decodeCodexRecordsWithFence(
 	lastTail := cursor.TailSHA256
 	lostDeferred := 0
 	fenced := false
+	// Save pre-loop continuation/session baseline so that if an EOF flush
+	// discovers a transient I/O failure reconstructing a carried-over
+	// current-turn pending fallback event (queued on an earlier page), we roll
+	// back any newer same-turn drafts & offset progress from this page instead
+	// of emitting newer turns ahead of the unresolved older event (P2-3).
+	preLoopDrafts := 0
+	var preLoopSession *collector.CollectedSession
+	var preLoopCont codexContinuation
+	hasCarriedPending := false
+	var preLoopOff int64
+	var preLoopPre, preLoopTai string
+	preLoopLostDeferred := 0
 
 	// flushDeferred attempts to emit eligible pending fallback events in strict
 	// FIFO order. If reconstructing an older deferred event hits a transient I/O
@@ -426,6 +438,21 @@ func decodeCodexRecordsWithFence(
 	if len(messages.Pending) > 0 {
 		if flushDeferred(lastOffset, lastPrefix, lastTail, turnKey, false) {
 			fenced = true
+		}
+	}
+	if !fenced && len(messages.Pending) > 0 {
+		hasCarriedPending = true
+		preLoopDrafts = len(drafts)
+		preLoopOff, preLoopPre, preLoopTai = lastOffset, lastPrefix, lastTail
+		preLoopLostDeferred = lostDeferred
+		if session != nil {
+			copied := *session
+			preLoopSession = &copied
+		}
+		// Snapshot the exact pre-loop continuation via JSON round-trip so maps
+		// and slices (Pending, Counts, PublishedEvents, Tools) are isolated.
+		if raw := encodeContinuation(currentCont()); len(raw) > 0 {
+			_ = decodeContinuation(collector.SourceCursor{Continuation: raw}, &preLoopCont)
 		}
 	}
 
@@ -673,6 +700,113 @@ func decodeCodexRecordsWithFence(
 	}
 
 	if !fenced && !hasMorePages {
+		// P2-3: Before flushing current-turn deferred events at EOF, inspect
+		// carried-over pending events (queued on an earlier page, so not in
+		// livePending). If any carried-over event fails reconstruction with a
+		// transient I/O error, roll back to the pre-loop checkpoint so newer
+		// same-turn drafts & offset progress NEVER advance ahead of the
+		// unresolved older event. When all carried-over events reconstruct
+		// cleanly and newer drafts were emitted on this page, emit the older
+		// carried-over events BEFORE the newer same-turn drafts so monotonic
+		// turn_seq ordering matches transcript order.
+		if hasCarriedPending && len(messages.Pending) > 0 {
+			reconstructedCarried := make(map[string]collector.TurnDraft, len(messages.Pending))
+			hasCarriedToEmit := false
+			for _, pf := range messages.Pending {
+				if _, inLive := livePending[liveKey(pf)]; inLive {
+					continue
+				}
+				d, status := reconstructCodexFallbackEvent(ref.Path, expectedFileID, pf, lastTime, modelCache)
+				if status == codexReconTransient {
+					return codexParseResult{
+						parseOutput: parseOutput{
+							Session:      preLoopSession,
+							Turns:        drafts[:preLoopDrafts],
+							Continuation: preLoopCont,
+							Unsupported:  preLoopLostDeferred,
+						},
+						Fenced:   true,
+						FenceOff: preLoopOff,
+						FencePre: preLoopPre,
+						FenceTai: preLoopTai,
+					}
+				}
+				if status == codexReconOK {
+					reconstructedCarried[liveKey(pf)] = d
+					hasCarriedToEmit = true
+				}
+			}
+			for k, d := range reconstructedCarried {
+				livePending[k] = d
+			}
+			if hasCarriedToEmit && len(drafts) > preLoopDrafts {
+				pageDrafts := append([]collector.TurnDraft(nil), drafts[preLoopDrafts:]...)
+				drafts = drafts[:preLoopDrafts]
+				// Flush carried-over events first, anchored at preLoopOff so
+				// partial-ACK revocation cannot jump ahead of pageDrafts.
+				carried := make([]pendingFallbackEvent, 0, len(reconstructedCarried))
+				currentPage := make([]pendingFallbackEvent, 0, len(messages.Pending))
+				for _, pf := range messages.Pending {
+					if _, isCarried := reconstructedCarried[liveKey(pf)]; isCarried {
+						carried = append(carried, pf)
+					} else {
+						currentPage = append(currentPage, pf)
+					}
+				}
+				// Keep currentPage in Pending while flushing carried so
+				// RecordContinuation snapshots on carried drafts do not lose
+				// currentPage entries, and ensure carried drafts reflect
+				// preLoopCont's pre-page state rather than post-page state.
+				savedMessages := messages
+				savedTools := tools
+				savedOwn := ownSessionKey
+				savedForeign := foreign
+				savedModelOff := modelOffset
+				savedHasModel := hasModelOffset
+				savedTurnKey := turnKey
+				savedTurnSeq := turnSeq
+				savedSession := session
+				if preLoopCont.Messages != nil {
+					messages = newCodexMessageState(preLoopCont.Messages)
+				}
+				messages.Pending = carried
+				tools = newToolLedger(preLoopCont.Tools)
+				ownSessionKey = preLoopCont.OwnSessionKey
+				foreign = preLoopCont.Foreign
+				modelOffset = preLoopCont.ModelOffset
+				hasModelOffset = preLoopCont.HasModelOffset
+				turnKey = normalizeCodexTurnKey(preLoopCont.TurnKey)
+				turnSeq = preLoopCont.TurnSeq
+				session = preLoopSession
+				_ = flushDeferred(preLoopOff, preLoopPre, preLoopTai, turnKey, true)
+				// Restore post-page state and propagate published event keys
+				// so future canonical response_items still deduplicate.
+				for k, cnt := range messages.PublishedEvents {
+					for range cnt {
+						savedMessages.addPublishedEvent(messages.PublishedTurnKey, k)
+					}
+				}
+				messages = savedMessages
+				tools = savedTools
+				ownSessionKey = savedOwn
+				foreign = savedForeign
+				modelOffset = savedModelOff
+				hasModelOffset = savedHasModel
+				turnKey = savedTurnKey
+				turnSeq = savedTurnSeq
+				session = savedSession
+				messages.Pending = currentPage
+				// Refresh pageDrafts' RecordContinuation snapshots so they do
+				// not retain already-flushed carried events in Pending.
+				updatedCont := encodeContinuation(currentCont())
+				for i := range pageDrafts {
+					if !pageDrafts[i].DeferredCheckpoint {
+						pageDrafts[i].RecordContinuation = updatedCont
+					}
+				}
+				drafts = append(drafts, pageDrafts...)
+			}
+		}
 		if flushDeferred(lastOffset, lastPrefix, lastTail, turnKey, true) {
 			fenced = true
 		}

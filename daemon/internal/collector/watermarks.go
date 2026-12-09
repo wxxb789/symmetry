@@ -90,17 +90,22 @@ func computeBatchWatermarks(
 		var nextBatchStartOffset int64
 		var nextBatchStartDeferred bool
 		var nextRowKey string
+		var nextRowDigest string
+		var nextRecordDigest string
 		if nextFirst, ok := markBySeq[batches[bi+1].FirstTurnSeq]; ok {
 			nextBatchStartOffset = nextFirst.offsetEnd
 			nextBatchStartDeferred = nextFirst.deferred
 			nextRowKey = nextFirst.rowKey
+			nextRowDigest = nextFirst.rowDigest
+			nextRecordDigest = nextFirst.recordDigest
 		}
 		var splitCount int
 		splitMatches := func(m turnSourceMark) bool {
 			if nextRowKey != "" {
-				return m.rowKey == nextRowKey
+				return m.rowKey == nextRowKey && (nextRowDigest == "" || m.rowDigest == nextRowDigest)
 			}
-			return nextBatchStartOffset > 0 && !nextBatchStartDeferred && !m.deferred && m.offsetEnd == nextBatchStartOffset
+			return nextBatchStartOffset > 0 && !nextBatchStartDeferred && !m.deferred && m.offsetEnd == nextBatchStartOffset &&
+				(nextRecordDigest == "" || m.recordDigest == nextRecordDigest)
 		}
 		priorSplitCount := 0
 		for seq := batch.FirstTurnSeq; seq <= batch.LastTurnSeq; seq++ {
@@ -150,9 +155,15 @@ func computeBatchWatermarks(
 			}
 		}
 		if splitCount > 0 {
+			splitDigest := nextRecordDigest
+			if nextRowKey != "" {
+				splitDigest = nextRowDigest
+			}
 			if previous.SplitCheckpoint != nil && next.IncarnationSeq == previous.IncarnationSeq {
-				if (nextRowKey != "" && previous.SplitCheckpoint.RecordRowKey == nextRowKey) ||
-					(nextRowKey == "" && nextBatchStartOffset > 0 && previous.SplitCheckpoint.RecordOffset == nextBatchStartOffset) {
+				if (nextRowKey != "" && previous.SplitCheckpoint.RecordRowKey == nextRowKey &&
+					previous.SplitCheckpoint.RecordDigest != "" && previous.SplitCheckpoint.RecordDigest == splitDigest) ||
+					(nextRowKey == "" && nextBatchStartOffset > 0 && previous.SplitCheckpoint.RecordOffset == nextBatchStartOffset &&
+						(previous.SplitCheckpoint.RecordDigest == "" || previous.SplitCheckpoint.RecordDigest == splitDigest)) {
 					priorSplitCount = previous.SplitCheckpoint.AckedSubTurns
 				}
 			}
@@ -166,6 +177,7 @@ func computeBatchWatermarks(
 			wm.Split = &SplitRecordCheckpoint{
 				RecordOffset:  nextBatchStartOffset,
 				RecordRowKey:  nextRowKey,
+				RecordDigest:  splitDigest,
 				AckedSubTurns: priorSplitCount + splitCount,
 			}
 		}

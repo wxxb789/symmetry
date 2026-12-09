@@ -474,10 +474,12 @@ func marshalBatch(source BatchSource, incarnationSeq int, turns []CollectedTurn)
 		session.SeededFromSessionID = source.SeedSourceSessionID
 	}
 	if source.SeedIncarnationSeq > 0 {
-		session.SeededFromIncarnationSeq = source.SeedIncarnationSeq
+		v := source.SeedIncarnationSeq
+		session.SeededFromIncarnationSeq = &v
 	}
 	if source.SeedUpToTurnSeq > 0 {
-		session.SeededUpToTurnSeq = source.SeedUpToTurnSeq
+		v := source.SeedUpToTurnSeq
+		session.SeededUpToTurnSeq = &v
 	}
 	sessionsBytes, err := encodeJSON([]ArchiveIngestSession{session})
 	if err != nil {
@@ -622,6 +624,14 @@ func DecodeBoundedIngestBatch(reader io.Reader) (IngestBatch, error) {
 			OccurredAt:       occ,
 		}
 	}
+	seedInc := 0
+	if sess.SeededFromIncarnationSeq != nil {
+		seedInc = *sess.SeededFromIncarnationSeq
+	}
+	seedUpTo := 0
+	if sess.SeededUpToTurnSeq != nil {
+		seedUpTo = *sess.SeededUpToTurnSeq
+	}
 	return IngestBatch{
 		BatchID: req.BatchID,
 		Source: BatchSource{
@@ -632,8 +642,8 @@ func DecodeBoundedIngestBatch(reader io.Reader) (IngestBatch, error) {
 			GitBranch:           sess.GitBranch,
 			HeadOID:             sess.HeadOID,
 			SeedSourceSessionID: sess.SeededFromSessionID,
-			SeedIncarnationSeq:  sess.SeededFromIncarnationSeq,
-			SeedUpToTurnSeq:     sess.SeededUpToTurnSeq,
+			SeedIncarnationSeq:  seedInc,
+			SeedUpToTurnSeq:     seedUpTo,
 			StartedAt:           startedAt,
 		},
 		IncarnationSeq: incarnation,
@@ -707,10 +717,10 @@ func ValidateArchiveIngestRequest(req ArchiveIngestRequest) error {
 		if len(sess.SeededFromSessionID) > MaxNativeSessionIDBytes {
 			return fmt.Errorf("%w: seeded_from_session_id exceeds 256 bytes", ErrInvalidBatch)
 		}
-		if sess.SeededFromIncarnationSeq != 0 && !isSafeWireSeq(sess.SeededFromIncarnationSeq) {
+		if sess.SeededFromIncarnationSeq != nil && !isSafeWireSeq(*sess.SeededFromIncarnationSeq) {
 			return fmt.Errorf("%w: invalid seeded_from_incarnation_seq", ErrInvalidBatch)
 		}
-		if sess.SeededUpToTurnSeq != 0 && !isSafeWireSeq(sess.SeededUpToTurnSeq) {
+		if sess.SeededUpToTurnSeq != nil && !isSafeWireSeq(*sess.SeededUpToTurnSeq) {
 			return fmt.Errorf("%w: invalid seeded_up_to_turn_seq", ErrInvalidBatch)
 		}
 		if len(sess.Turns) > MaxTurnsPerBatch {

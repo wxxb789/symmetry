@@ -471,13 +471,14 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 				src.InstanceID = e.instanceID
 				return src
 			}
+			isolatedOversized := isIsolatedOversizedDelta(delta, marks)
 			batches, err := encodeIngestBatchesAtomicWithSource(sourceForRange, state.IncarnationSeq, turns, marks)
 			if err != nil {
-				if delta.OversizedSingleLine {
-					// Rule 3: an attempted single oversized line (>64 MiB)
-					// failed to encode/process — report the error and skip past
-					// that line by advancing the cursor so the collector never
-					// deadlocks on one bad oversized line.
+				if isolatedOversized {
+					// Rule 3 (P1-3): ONLY retire on encode error when EVERY
+					// emitted draft in this delta is provably derived from the
+					// isolated oversized single-line record itself (never an
+					// older deferred fallback record flushed while scanning it).
 					e.onError(fmt.Errorf("source %s: skipping oversized line at offset %d: %w", ref.SourceID, cursor.CommittedOffset, err))
 					skipNext := SourceCursor{
 						SourceID:         ref.SourceID,
@@ -503,7 +504,8 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 			if err != nil {
 				return fmt.Errorf("watermark: %w", err)
 			}
-			if err := e.stageAndUpload(ctx, ref, authorization, cursor, next, batches, watermarks, delta.OversizedSingleLine); err != nil {
+			markOversizedBatchProvenance(delta, turns, marks, batches, watermarks)
+			if err := e.stageAndUpload(ctx, ref, authorization, cursor, next, batches, watermarks, isolatedOversized); err != nil {
 				return err
 			}
 			// P2-1: Stop at the 64 MiB local threshold (or isolated oversized
@@ -570,13 +572,15 @@ func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {
 		}
 		if err := e.uploader.Upload(ctx, stage.Batches[index]); err != nil {
 			if IsTerminalReject(err) {
-				// P1-3 (Rule 3): ONLY retire the stage cursor when the rejected
-				// batch is a provably isolated oversized single-line record
-				// (OversizedSingleLine && single-batch Rule 3 attempt). For a
-				// normal multi-record delta, NEVER advance the cursor past
-				// unaffected or unsent successor batches — leave the staged
-				// outbox intact and return the error.
-				if stage.OversizedSingleLine && index == len(stage.Batches)-1 {
+				// P1-3 (Rule 3): ONLY retire the stage cursor when this exact
+				// rejected batch (and any remaining chunks in the stage) belong
+				// strictly to the isolated oversized single-line record itself.
+				// Never retire a batch containing an older deferred fallback
+				// record or a normal multi-record delta; conversely, if a truly
+				// isolated split oversized record fails terminally on any chunk
+				// (including chunk 0), retire the entire oversized record while
+				// preserving already-ACKed turn_seq coordinates.
+				if canRetireOversizedRejectedBatch(stage, index) {
 					e.onError(fmt.Errorf("source %s: terminal upload rejection for oversized single-line batch %s: %w", stage.SourceID, stage.Batches[index].BatchID, err))
 					skipCursor := retiredRejectedCursor(stage)
 					if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, &skipCursor); derr != nil {
@@ -599,6 +603,87 @@ func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {
 		return fmt.Errorf("settle outbox: %w", err)
 	}
 	return nil
+}
+
+// oversizedRecordEndOffset returns the exact native-record end offset for an
+// OversizedSingleLine delta. When OversizedRecordOffsetEnd is set (always true
+// for DeltaFromScan), it is returned verbatim; synthetic test deltas that set
+// OversizedSingleLine without OversizedRecordOffsetEnd fall back to NextOffset.
+func oversizedRecordEndOffset(delta ParseDelta) int64 {
+	if delta.OversizedRecordOffsetEnd > 0 {
+		return delta.OversizedRecordOffsetEnd
+	}
+	return delta.NextOffset
+}
+
+func markMatchesOversizedRecord(m turnSourceMark, oversizedEnd int64) bool {
+	if m.deferred {
+		return false
+	}
+	if m.offsetEnd == 0 {
+		// Synthetic single-record test drafts that omit SourceOffsetEnd still
+		// belong to the oversized delta when not marked deferred.
+		return true
+	}
+	return oversizedEnd > 0 && m.offsetEnd == oversizedEnd
+}
+
+func isIsolatedOversizedDelta(delta ParseDelta, marks []turnSourceMark) bool {
+	if !delta.OversizedSingleLine || len(marks) == 0 {
+		return false
+	}
+	oversizedEnd := oversizedRecordEndOffset(delta)
+	for _, m := range marks {
+		if !markMatchesOversizedRecord(m, oversizedEnd) {
+			return false
+		}
+	}
+	return true
+}
+
+func markOversizedBatchProvenance(
+	delta ParseDelta,
+	turns []CollectedTurn,
+	marks []turnSourceMark,
+	batches []EncodedBatch,
+	watermarks []BatchWatermark,
+) {
+	if !delta.OversizedSingleLine || len(batches) == 0 || len(watermarks) != len(batches) {
+		return
+	}
+	oversizedEnd := oversizedRecordEndOffset(delta)
+	markBySeq := make(map[int]turnSourceMark, len(turns))
+	for i, t := range turns {
+		if i < len(marks) {
+			markBySeq[t.TurnSeq] = marks[i]
+		}
+	}
+	for bi, batch := range batches {
+		allOversized := batch.TurnCount > 0
+		for seq := batch.FirstTurnSeq; seq <= batch.LastTurnSeq; seq++ {
+			m, ok := markBySeq[seq]
+			if !ok || !markMatchesOversizedRecord(m, oversizedEnd) {
+				allOversized = false
+				break
+			}
+		}
+		watermarks[bi].OversizedIsolated = allOversized
+	}
+}
+
+func canRetireOversizedRejectedBatch(stage OutboxStage, rejectedIdx int) bool {
+	if !stage.OversizedSingleLine && (rejectedIdx >= len(stage.BatchWatermarks) || !stage.BatchWatermarks[rejectedIdx].OversizedIsolated) {
+		return false
+	}
+	if len(stage.BatchWatermarks) == len(stage.Batches) {
+		for i := rejectedIdx; i < len(stage.Batches); i++ {
+			if !stage.BatchWatermarks[i].OversizedIsolated {
+				return false
+			}
+		}
+		return true
+	}
+	return stage.OversizedSingleLine
 }
 
 // retiredRejectedCursor constructs the durable cursor after a definitive

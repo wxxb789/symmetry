@@ -75,6 +75,11 @@ type TurnDraft struct {
 	SourceOffsetEnd    int64
 	SourcePrefixSHA256 string
 	SourceTailSHA256   string
+	// SourceRecordDigest is an opaque SHA-256 revision digest of the native
+	// JSONL record that produced this draft (when known), used by
+	// SplitRecordCheckpoint so a revised record never inherits a stale skip
+	// count.
+	SourceRecordDigest string
 	RecordContinuation json.RawMessage
 	// DeferredCheckpoint is true when this draft was emitted from a provider's
 	// deferred flush queue (rather than sharing an indivisible native record).
@@ -123,6 +128,12 @@ type ParseDelta struct {
 	// and skips past this line so one bad oversized line never deadlocks the
 	// collector (Rule 3).
 	OversizedSingleLine bool
+	// OversizedRecordOffsetEnd records the exact byte end offset of the
+	// isolated oversized single-line record when OversizedSingleLine is true.
+	// Rule 3 retirement is ONLY permitted for drafts/batches whose exact
+	// native-record provenance matches this isolated oversized line (never for
+	// older deferred fallback drafts flushed while scanning it).
+	OversizedRecordOffsetEnd int64
 	// LocalBudgetStopped indicates the scan stopped because the 64 MiB local
 	// per-poll byte threshold was hit (Rule 1) or an oversized single line was
 	// isolated (Rule 2). Engine stops the current Sync poll for this source and
@@ -137,18 +148,23 @@ type Provider interface {
 }
 
 func DeltaFromScan(scan ScanResult, drafts []TurnDraft) ParseDelta {
+	var oversizedEnd int64
+	if scan.OversizedSingleLine && len(scan.Records) == 1 {
+		oversizedEnd = scan.Records[0].EndOffset
+	}
 	return ParseDelta{
-		IncarnationSeq:      scan.IncarnationSeq,
-		Rewritten:           scan.Rewritten,
-		Turns:               drafts,
-		NextOffset:          scan.NextOffset,
-		PrefixSHA256:        scan.PrefixSHA256,
-		TailSHA256:          scan.TailSHA256,
-		FileID:              scan.FileID,
-		More:                scan.More,
-		Malformed:           scan.Malformed,
-		OversizedSingleLine: scan.OversizedSingleLine,
-		LocalBudgetStopped:  scan.LocalBudgetStopped,
+		IncarnationSeq:           scan.IncarnationSeq,
+		Rewritten:                scan.Rewritten,
+		Turns:                    drafts,
+		NextOffset:               scan.NextOffset,
+		PrefixSHA256:             scan.PrefixSHA256,
+		TailSHA256:               scan.TailSHA256,
+		FileID:                   scan.FileID,
+		More:                     scan.More,
+		Malformed:                scan.Malformed,
+		OversizedSingleLine:      scan.OversizedSingleLine,
+		OversizedRecordOffsetEnd: oversizedEnd,
+		LocalBudgetStopped:       scan.LocalBudgetStopped,
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 )
@@ -701,11 +702,24 @@ func resolveExistingDirChecked(path string) (string, bool, error) {
 	}
 	resolved, ok := resolveCanonicalExisting(path)
 	if !ok {
-		// Distinguish non-existence / not-a-dir from transient OS errors where possible.
-		if _, err := os.Stat(path); err != nil && !os.IsNotExist(err) && !errors.Is(err, os.ErrNotExist) {
+		if !filepath.IsAbs(path) || ambiguousPath(runtime.GOOS, path) {
+			return "", false, nil
+		}
+		// Distinguish definite non-existence / non-directory from
+		// inconclusive canonicalization or OS errors.
+		info, err := os.Stat(path)
+		if err != nil {
+			if os.IsNotExist(err) || errors.Is(err, os.ErrNotExist) {
+				return "", false, nil
+			}
 			return "", false, err
 		}
-		return "", false, nil
+		if !info.IsDir() {
+			return "", false, nil
+		}
+		// os.Stat proved a directory exists, yet canonicalization failed
+		// (e.g. relative path, symlink loop, or unresolvable component).
+		return "", false, fmt.Errorf("collector: cannot canonicalize directory %q", path)
 	}
 	info, err := os.Stat(resolved)
 	if err != nil {
@@ -718,6 +732,29 @@ func resolveExistingDirChecked(path string) (string, bool, error) {
 		return "", false, nil
 	}
 	return resolved, true, nil
+}
+
+// resolveHomeDirChecked resolves the value returned by os.UserHomeDir for $HOME
+// exclusion checks. Relative values (such as ".") are resolved via filepath.Abs
+// first; any remaining non-definite failure (except definite non-existence or
+// non-directory) returns an error so callers fail closed and withhold.
+func resolveHomeDirChecked(home string) (string, bool, error) {
+	trimmed := strings.TrimSpace(home)
+	if trimmed == "" {
+		return "", false, errors.New("collector: user home directory unavailable")
+	}
+	if ambiguousPath(runtime.GOOS, trimmed) {
+		return "", false, fmt.Errorf("collector: ambiguous user home directory %q", trimmed)
+	}
+	candidate := trimmed
+	if !filepath.IsAbs(candidate) {
+		abs, err := filepath.Abs(candidate)
+		if err != nil {
+			return "", false, fmt.Errorf("collector: resolve relative home directory %q: %w", trimmed, err)
+		}
+		candidate = abs
+	}
+	return resolveExistingDirChecked(candidate)
 }
 
 func sameDirectory(a, b string) bool {
@@ -774,7 +811,7 @@ func checkAdHocCWDExclusion(resolvedCWD string) (cwdExclusionState, error) {
 		}
 		return cwdExclusionUnavailable, homeErr
 	}
-	resolvedHome, homeExists, homeDirErr := resolveExistingDirChecked(home)
+	resolvedHome, homeExists, homeDirErr := resolveHomeDirChecked(home)
 	if homeDirErr != nil {
 		return cwdExclusionUnavailable, homeDirErr
 	}

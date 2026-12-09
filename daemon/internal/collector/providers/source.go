@@ -471,10 +471,12 @@ func stampRecordCheckpoint(drafts []collector.TurnDraft, start int, record colle
 		return
 	}
 	encoded := encodeContinuation(cont)
+	digest := lineSHA256(record.Line)
 	for i := start; i < len(drafts); i++ {
 		drafts[i].SourceOffsetEnd = record.EndOffset
 		drafts[i].SourcePrefixSHA256 = record.PrefixSHA256
 		drafts[i].SourceTailSHA256 = record.TailSHA256
+		drafts[i].SourceRecordDigest = digest
 		drafts[i].RecordContinuation = encoded
 	}
 }

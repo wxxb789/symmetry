@@ -87,8 +87,8 @@ type ArchiveIngestSession struct {
 	StartedAt                string              `json:"started_at"`
 	LastActivityAt           string              `json:"last_activity_at"`
 	SeededFromSessionID      string              `json:"seeded_from_session_id,omitempty"`
-	SeededFromIncarnationSeq int                 `json:"seeded_from_incarnation_seq,omitempty"`
-	SeededUpToTurnSeq        int                 `json:"seeded_up_to_turn_seq,omitempty"`
+	SeededFromIncarnationSeq *int                `json:"seeded_from_incarnation_seq,omitempty"`
+	SeededUpToTurnSeq        *int                `json:"seeded_up_to_turn_seq,omitempty"`
 	Turns                    []ArchiveIngestTurn `json:"turns"`
 }
 
@@ -157,6 +157,7 @@ type RowDigest struct {
 type SplitRecordCheckpoint struct {
 	RecordOffset  int64  `json:"ro,omitempty"`
 	RecordRowKey  string `json:"rk,omitempty"`
+	RecordDigest  string `json:"rd,omitempty"`
 	AckedSubTurns int    `json:"ast,omitempty"`
 }
 

@@ -352,7 +352,9 @@ func TestR2_P1_7_SafeIntegerCeilingAndWireSeedProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	sess := decoded.Sessions[0]
-	if sess.SeededFromSessionID != "src-sess-99" || sess.SeededFromIncarnationSeq != 2 || sess.SeededUpToTurnSeq != 1 {
+	if sess.SeededFromSessionID != "src-sess-99" ||
+		sess.SeededFromIncarnationSeq == nil || *sess.SeededFromIncarnationSeq != 2 ||
+		sess.SeededUpToTurnSeq == nil || *sess.SeededUpToTurnSeq != 1 {
 		t.Fatalf("wire seed ancestry missing/wrong: %+v", sess)
 	}
 	if !sess.Turns[0].IsImportedSeed || sess.Turns[1].IsImportedSeed {

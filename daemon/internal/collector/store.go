@@ -36,15 +36,16 @@ type OutboxAuthRef struct {
 // cursor advances to the last acknowledged batch's watermark so already-ACKed
 // source bytes/rows are never re-emitted under a subsequent binding.
 type BatchWatermark struct {
-	HasOffset    bool                   `json:"ho,omitempty"`
-	Offset       int64                  `json:"o,omitempty"`
-	PrefixSHA    string                 `json:"p,omitempty"`
-	TailSHA      string                 `json:"t,omitempty"`
-	RowDigests   map[string]RowDigest   `json:"rd,omitempty"`
-	Continuation json.RawMessage        `json:"c,omitempty"`
-	HasCont      bool                   `json:"hc,omitempty"`
-	Session      *CollectedSession      `json:"s,omitempty"`
-	Split        *SplitRecordCheckpoint `json:"sp,omitempty"`
+	HasOffset         bool                   `json:"ho,omitempty"`
+	Offset            int64                  `json:"o,omitempty"`
+	PrefixSHA         string                 `json:"p,omitempty"`
+	TailSHA           string                 `json:"t,omitempty"`
+	RowDigests        map[string]RowDigest   `json:"rd,omitempty"`
+	Continuation      json.RawMessage        `json:"c,omitempty"`
+	HasCont           bool                   `json:"hc,omitempty"`
+	Session           *CollectedSession      `json:"s,omitempty"`
+	Split             *SplitRecordCheckpoint `json:"sp,omitempty"`
+	OversizedIsolated bool                   `json:"oi,omitempty"`
 }
 
 // OutboxStage is the durable pre-send state of one source: the proposed cursor
