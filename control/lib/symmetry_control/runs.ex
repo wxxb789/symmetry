@@ -574,9 +574,22 @@ defmodule SymmetryControl.Runs do
   end
 
   defp stop_proof_matches_fence?(%{} = proof, %{} = owner_fence) do
-    claim_ok? = is_nil(proof["claim_id"]) or proof["claim_id"] == owner_fence["claim_id"]
-    gen_ok? = is_nil(proof["generation"]) or proof["generation"] == owner_fence["generation"]
-    epoch_ok? = is_nil(proof["runtime_epoch"]) or proof["runtime_epoch"] == owner_fence["runtime_epoch"]
+    # P1-09: Verify ALL fence fields against the locked claim/handoff owner_fence.
+    # Never silently accept omitted claim/generation/runtime_epoch/owner_session_id/launch_id
+    # when the authoritative owner_fence carries them!
+    claim_ok? = proof["claim_id"] == owner_fence["claim_id"]
+    gen_ok? = proof["generation"] == owner_fence["generation"]
+    epoch_ok? = proof["runtime_epoch"] == owner_fence["runtime_epoch"]
+
+    session_ok? =
+      case owner_fence["owner_session_id"] do
+        id when is_binary(id) and id != "" ->
+          proof["owner_session_id"] == id
+
+        _ ->
+          is_nil(proof["owner_session_id"]) or
+            (is_binary(proof["owner_session_id"]) and proof["owner_session_id"] != "")
+      end
 
     launch_ok? =
       case owner_fence["launch_id"] do
@@ -587,7 +600,7 @@ defmodule SymmetryControl.Runs do
           is_nil(proof["launch_id"]) or (is_binary(proof["launch_id"]) and proof["launch_id"] != "")
       end
 
-    claim_ok? and gen_ok? and epoch_ok? and launch_ok?
+    claim_ok? and gen_ok? and epoch_ok? and session_ok? and launch_ok?
   end
 
   defp stop_proof_matches_fence?(_proof, _owner_fence), do: false

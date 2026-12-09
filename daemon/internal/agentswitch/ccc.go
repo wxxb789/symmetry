@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -169,9 +168,6 @@ func (c *Client) Continue(ctx context.Context, dir string, source Source, target
 		provider + ":" + source.ID,
 		"--to", target,
 		"--target-home", stagingDir,
-	}
-	if source.Offset > 0 {
-		args = append(args, "--source-offset", strconv.FormatInt(source.Offset, 10))
 	}
 	if strings.TrimSpace(c.TargetBinary) != "" {
 		args = append(args, "--target-binary", strings.TrimSpace(c.TargetBinary))

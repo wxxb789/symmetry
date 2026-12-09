@@ -254,27 +254,38 @@ func ExportCandidateBundle(ctx context.Context, worktreeDir string, candidate Re
 // (no-follow symlink/reparse containment) so a symlink can NEVER escape the destination checkout
 // and partial errors never leave half-written destination files (New P1, P2-09).
 func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA string) (RelayCandidate, error) {
+	candidate, _, cleanup, err := ImportCandidateBundleTransactional(ctx, destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA)
+	if cleanup != nil {
+		cleanup()
+	}
+	return candidate, err
+}
+
+// ImportCandidateBundleTransactional performs the full no-follow staged import and returns
+// BOTH a `rollback` function (restoring every overwritten/deleted file if Control completion
+// rejects!) and a `cleanup` function (deleting the backup directory once settled) (R3 New P1).
+func ImportCandidateBundleTransactional(ctx context.Context, destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA string) (RelayCandidate, func() error, func(), error) {
 	if strings.TrimSpace(destWorktreeDir) == "" || strings.TrimSpace(bundlePath) == "" {
-		return RelayCandidate{}, errors.New("destination worktree and bundle path are required")
+		return RelayCandidate{}, nil, nil, errors.New("destination worktree and bundle path are required")
 	}
 	if strings.TrimSpace(expectedCandidateOID) == "" || strings.TrimSpace(expectedManifestSHA) == "" {
-		return RelayCandidate{}, errors.New("expected candidate_oid and file_manifest_sha256 are required")
+		return RelayCandidate{}, nil, nil, errors.New("expected candidate_oid and file_manifest_sha256 are required")
 	}
 	shadow, cleanupShadow, err := worktreeid.NewIsolatedGitShadow(ctx, destWorktreeDir)
 	if err != nil {
-		return RelayCandidate{}, fmt.Errorf("create isolated git shadow for relay import: %w", err)
+		return RelayCandidate{}, nil, nil, fmt.Errorf("create isolated git shadow for relay import: %w", err)
 	}
 	defer cleanupShadow()
 	destWorktreeDir = shadow.WorkTree
 
 	// Fetch strictly inside the ephemeral isolated shadow repo (never mutates real repo config/refs).
 	if _, err := runShadowGit(ctx, shadow, "", nil, "bundle", "verify", bundlePath); err != nil {
-		return RelayCandidate{}, fmt.Errorf("verify relay bundle: %w", err)
+		return RelayCandidate{}, nil, nil, fmt.Errorf("verify relay bundle: %w", err)
 	}
 	sourceRef := "refs/symmetry-relay/" + expectedCandidateOID[:12]
 	destRef := "refs/symmetry-relay/import-" + expectedCandidateOID[:12]
 	if _, err := runShadowGit(ctx, shadow, "", nil, "fetch", "--no-tags", bundlePath, sourceRef+":"+destRef); err != nil {
-		return RelayCandidate{}, fmt.Errorf("fetch relay bundle: %w", err)
+		return RelayCandidate{}, nil, nil, fmt.Errorf("fetch relay bundle: %w", err)
 	}
 	defer func() {
 		_, _ = runShadowGit(ctx, shadow, "", nil, "update-ref", "-d", destRef)
@@ -282,26 +293,26 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 
 	actualOID, err := runShadowGit(ctx, shadow, "", nil, "rev-parse", "--verify", destRef)
 	if err != nil {
-		return RelayCandidate{}, fmt.Errorf("resolve imported candidate oid: %w", err)
+		return RelayCandidate{}, nil, nil, fmt.Errorf("resolve imported candidate oid: %w", err)
 	}
 	actualOID = strings.TrimSpace(actualOID)
 	if actualOID != expectedCandidateOID {
-		return RelayCandidate{}, fmt.Errorf("imported candidate_oid %q != expected %q", actualOID, expectedCandidateOID)
+		return RelayCandidate{}, nil, nil, fmt.Errorf("imported candidate_oid %q != expected %q", actualOID, expectedCandidateOID)
 	}
 
 	// Verify the imported commit is strictly an orphan commit (0 parents).
 	parentsOut, err := runShadowGit(ctx, shadow, "", nil, "rev-list", "--parents", "-n", "1", actualOID)
 	if err != nil {
-		return RelayCandidate{}, fmt.Errorf("inspect imported commit parents: %w", err)
+		return RelayCandidate{}, nil, nil, fmt.Errorf("inspect imported commit parents: %w", err)
 	}
 	if len(strings.Fields(strings.TrimSpace(parentsOut))) != 1 {
-		return RelayCandidate{}, errors.New("refusing to import non-orphan candidate commit")
+		return RelayCandidate{}, nil, nil, errors.New("refusing to import non-orphan candidate commit")
 	}
 
 	// Recompute manifest from imported tree blobs and confirm exact digest match!
 	lsOut, err := worktreeid.RunIsolatedShadowGit(ctx, shadow, "", nil, "ls-tree", "-r", "-l", "-z", actualOID)
 	if err != nil {
-		return RelayCandidate{}, fmt.Errorf("list imported blobs: %w", err)
+		return RelayCandidate{}, nil, nil, fmt.Errorf("list imported blobs: %w", err)
 	}
 	var entries []CandidateEntry
 	var totalBytes int64
@@ -311,15 +322,15 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 		}
 		metaBytes, pathBytes, ok := bytes.Cut(rec, []byte{'\t'})
 		if !ok {
-			return RelayCandidate{}, errors.New("malformed imported ls-tree record")
+			return RelayCandidate{}, nil, nil, errors.New("malformed imported ls-tree record")
 		}
 		fields := strings.Fields(string(metaBytes))
 		if len(fields) < 4 || fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") {
-			return RelayCandidate{}, errors.New("imported tree contains non-blob or unsupported mode object")
+			return RelayCandidate{}, nil, nil, errors.New("imported tree contains non-blob or unsupported mode object")
 		}
 		size, err := strconv.ParseInt(fields[3], 10, 64)
 		if err != nil {
-			return RelayCandidate{}, err
+			return RelayCandidate{}, nil, nil, err
 		}
 		entries = append(entries, CandidateEntry{Path: string(pathBytes), Mode: fields[0], BlobOID: fields[2], Size: size})
 		totalBytes += size
@@ -327,14 +338,14 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
 	actualManifest := manifestDigest(actualOID, entries)
 	if actualManifest != expectedManifestSHA {
-		return RelayCandidate{}, fmt.Errorf("imported manifest digest %q != expected %q", actualManifest, expectedManifestSHA)
+		return RelayCandidate{}, nil, nil, fmt.Errorf("imported manifest digest %q != expected %q", actualManifest, expectedManifestSHA)
 	}
 
 	// Stage and verify every blob in a clean fenced temp directory BEFORE touching
 	// any destination file, preserving exact Git file modes (0644 / 0755) (New P1).
 	stageDir, err := os.MkdirTemp("", "symmetry-relay-import-stage-*")
 	if err != nil {
-		return RelayCandidate{}, err
+		return RelayCandidate{}, nil, nil, err
 	}
 	defer os.RemoveAll(stageDir)
 
@@ -346,14 +357,14 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 	staged := make([]stagedFile, 0, len(entries))
 	for _, entry := range entries {
 		if err := validateRelativeImportPath(entry.Path); err != nil {
-			return RelayCandidate{}, err
+			return RelayCandidate{}, nil, nil, err
 		}
 		blob, err := worktreeid.RunIsolatedShadowGit(ctx, shadow, "", nil, "cat-file", "blob", entry.BlobOID)
 		if err != nil {
-			return RelayCandidate{}, fmt.Errorf("read imported blob %s: %w", entry.Path, err)
+			return RelayCandidate{}, nil, nil, fmt.Errorf("read imported blob %s: %w", entry.Path, err)
 		}
 		if int64(len(blob)) != entry.Size {
-			return RelayCandidate{}, fmt.Errorf("imported blob %s size %d != manifest size %d", entry.Path, len(blob), entry.Size)
+			return RelayCandidate{}, nil, nil, fmt.Errorf("imported blob %s size %d != manifest size %d", entry.Path, len(blob), entry.Size)
 		}
 		perm := os.FileMode(0o644)
 		if entry.Mode == "100755" {
@@ -361,10 +372,10 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 		}
 		sp := filepath.Join(stageDir, filepath.FromSlash(entry.Path))
 		if err := os.MkdirAll(filepath.Dir(sp), 0o755); err != nil {
-			return RelayCandidate{}, err
+			return RelayCandidate{}, nil, nil, err
 		}
 		if err := os.WriteFile(sp, blob, perm); err != nil {
-			return RelayCandidate{}, err
+			return RelayCandidate{}, nil, nil, err
 		}
 		staged = append(staged, stagedFile{relPath: entry.Path, stagedPath: sp, perm: perm})
 	}
@@ -373,18 +384,19 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 	// writing a single byte to the destination checkout (New P1).
 	destRoot, err := os.OpenRoot(destWorktreeDir)
 	if err != nil {
-		return RelayCandidate{}, fmt.Errorf("open destination root %q: %w", destWorktreeDir, err)
+		return RelayCandidate{}, nil, nil, fmt.Errorf("open destination root %q: %w", destWorktreeDir, err)
 	}
-	defer destRoot.Close()
 
 	if err := scanDestinationNoSymlinks(destWorktreeDir); err != nil {
-		return RelayCandidate{}, err
+		_ = destRoot.Close()
+		return RelayCandidate{}, nil, nil, err
 	}
 
 	wantPaths := make(map[string]struct{}, len(staged))
 	for _, sf := range staged {
 		if err := rejectDestinationSymlinks(destRoot, sf.relPath); err != nil {
-			return RelayCandidate{}, err
+			_ = destRoot.Close()
+			return RelayCandidate{}, nil, nil, err
 		}
 		wantPaths[sf.relPath] = struct{}{}
 	}
@@ -394,9 +406,9 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 	// half-written files!
 	backupDir, err := os.MkdirTemp("", "symmetry-relay-backup-*")
 	if err != nil {
-		return RelayCandidate{}, err
+		_ = destRoot.Close()
+		return RelayCandidate{}, nil, nil, err
 	}
-	defer os.RemoveAll(backupDir)
 
 	type backupRecord struct {
 		relPath    string
@@ -405,74 +417,113 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 		perm       os.FileMode
 	}
 	var backups []backupRecord
-	rollbackDest := func() {
+	rollbackDest := func() error {
+		var rbErrs []error
 		for i := len(backups) - 1; i >= 0; i-- {
 			rec := backups[i]
-			if !rec.existed {
-				_ = destRoot.Remove(rec.relPath)
+			if err := rejectDestinationSymlinks(destRoot, rec.relPath); err != nil {
+				rbErrs = append(rbErrs, fmt.Errorf("rollback %q no-follow check: %w", rec.relPath, err))
 				continue
 			}
-			if raw, rErr := os.ReadFile(rec.backupPath); rErr == nil {
-				if f, oErr := destRoot.OpenFile(rec.relPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, rec.perm); oErr == nil {
-					_, _ = f.Write(raw)
-					_ = f.Chmod(rec.perm)
-					_ = f.Close()
+			if !rec.existed {
+				if err := destRoot.Remove(rec.relPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					rbErrs = append(rbErrs, fmt.Errorf("rollback remove %q: %w", rec.relPath, err))
 				}
+				continue
+			}
+			if err := copyStagedIntoRootAtomic(destRoot, rec.relPath, rec.backupPath, rec.perm); err != nil {
+				rbErrs = append(rbErrs, fmt.Errorf("rollback restore %q: %w", rec.relPath, err))
 			}
 		}
+		return errors.Join(rbErrs...)
+	}
+
+	cleanupFn := func() {
+		_ = destRoot.Close()
+		_ = os.RemoveAll(backupDir)
+	}
+
+	failWithRollback := func(cause error) (RelayCandidate, func() error, func(), error) {
+		if rbErr := rollbackDest(); rbErr != nil {
+			_ = destRoot.Close()
+			return RelayCandidate{}, nil, nil, fmt.Errorf("%w (rollback failed; backup retained at %s: %v)", cause, backupDir, rbErr)
+		}
+		cleanupFn()
+		return RelayCandidate{}, nil, nil, cause
 	}
 
 	// Materialize into the destination strictly through os.Root + temp-file rename (never
 	// following symlinks or pre-existing hard links) and check EVERY chmod error!
 	for _, sf := range staged {
 		rec := backupRecord{relPath: sf.relPath}
-		if info, statErr := destRoot.Lstat(sf.relPath); statErr == nil && !info.IsDir() {
-			if raw, rErr := destRoot.ReadFile(sf.relPath); rErr == nil {
-				bp := filepath.Join(backupDir, filepath.FromSlash(sf.relPath))
-				if mkErr := os.MkdirAll(filepath.Dir(bp), 0o700); mkErr != nil {
-					rollbackDest()
-					return RelayCandidate{}, mkErr
-				}
-				if wErr := os.WriteFile(bp, raw, 0o600); wErr != nil {
-					rollbackDest()
-					return RelayCandidate{}, wErr
-				}
-				rec.existed = true
-				rec.backupPath = bp
-				rec.perm = info.Mode().Perm()
+		if err := rejectDestinationSymlinks(destRoot, sf.relPath); err != nil {
+			return failWithRollback(err)
+		}
+		if info, statErr := destRoot.Lstat(sf.relPath); statErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+				return failWithRollback(fmt.Errorf("refusing to backup non-regular destination path %q", sf.relPath))
 			}
+			raw, rErr := destRoot.ReadFile(sf.relPath)
+			if rErr != nil {
+				return failWithRollback(fmt.Errorf("backup destination file %q: %w", sf.relPath, rErr))
+			}
+			bp := filepath.Join(backupDir, filepath.FromSlash(sf.relPath))
+			if mkErr := os.MkdirAll(filepath.Dir(bp), 0o700); mkErr != nil {
+				return failWithRollback(mkErr)
+			}
+			if wErr := os.WriteFile(bp, raw, 0o600); wErr != nil {
+				return failWithRollback(wErr)
+			}
+			rec.existed = true
+			rec.backupPath = bp
+			rec.perm = info.Mode().Perm()
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return failWithRollback(fmt.Errorf("stat destination file %q: %w", sf.relPath, statErr))
 		}
 		backups = append(backups, rec)
-		if err := copyStagedIntoRootAtomic(destRoot, destWorktreeDir, sf.relPath, sf.stagedPath, sf.perm); err != nil {
-			rollbackDest()
-			return RelayCandidate{}, err
+		if err := copyStagedIntoRootAtomic(destRoot, sf.relPath, sf.stagedPath, sf.perm); err != nil {
+			return failWithRollback(err)
 		}
 	}
 
 	// R3 New P1: Remove extra non-.git files in destination not present in the consented orphan tree!
+	// Fail closed if backing up ANY extra file fails (never deleting without a verified backup!).
 	extraPaths, err := findExtraDestinationFiles(destWorktreeDir, wantPaths)
 	if err != nil {
-		rollbackDest()
-		return RelayCandidate{}, err
+		return failWithRollback(err)
 	}
 	for _, extra := range extraPaths {
-		rec := backupRecord{relPath: extra}
-		if info, statErr := destRoot.Lstat(extra); statErr == nil && !info.IsDir() {
-			if raw, rErr := destRoot.ReadFile(extra); rErr == nil {
-				bp := filepath.Join(backupDir, filepath.FromSlash(extra))
-				if mkErr := os.MkdirAll(filepath.Dir(bp), 0o700); mkErr == nil {
-					if wErr := os.WriteFile(bp, raw, 0o600); wErr == nil {
-						rec.existed = true
-						rec.backupPath = bp
-						rec.perm = info.Mode().Perm()
-					}
-				}
-			}
+		if err := rejectDestinationSymlinks(destRoot, extra); err != nil {
+			return failWithRollback(err)
 		}
+		rec := backupRecord{relPath: extra}
+		info, statErr := destRoot.Lstat(extra)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+			return failWithRollback(fmt.Errorf("stat extra destination path %q: %w", extra, statErr))
+		}
+		if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+			return failWithRollback(fmt.Errorf("refusing to delete non-regular extra path %q", extra))
+		}
+		raw, rErr := destRoot.ReadFile(extra)
+		if rErr != nil {
+			return failWithRollback(fmt.Errorf("backup extra destination path %q before delete: %w", extra, rErr))
+		}
+		bp := filepath.Join(backupDir, filepath.FromSlash(extra))
+		if mkErr := os.MkdirAll(filepath.Dir(bp), 0o700); mkErr != nil {
+			return failWithRollback(fmt.Errorf("prepare backup dir for extra path %q: %w", extra, mkErr))
+		}
+		if wErr := os.WriteFile(bp, raw, 0o600); wErr != nil {
+			return failWithRollback(fmt.Errorf("write backup for extra path %q: %w", extra, wErr))
+		}
+		rec.existed = true
+		rec.backupPath = bp
+		rec.perm = info.Mode().Perm()
 		backups = append(backups, rec)
 		if err := destRoot.Remove(extra); err != nil && !errors.Is(err, os.ErrNotExist) {
-			rollbackDest()
-			return RelayCandidate{}, fmt.Errorf("remove extra destination path %q: %w", extra, err)
+			return failWithRollback(fmt.Errorf("remove extra destination path %q: %w", extra, err))
 		}
 	}
 
@@ -484,13 +535,11 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 	}
 	readbackEntries, readbackBytes, err := readBackDestinationTree(ctx, shadow, destWorktreeDir, expectedModes)
 	if err != nil {
-		rollbackDest()
-		return RelayCandidate{}, fmt.Errorf("read back destination checkout: %w", err)
+		return failWithRollback(fmt.Errorf("read back destination checkout: %w", err))
 	}
 	readbackManifest := manifestDigest(actualOID, readbackEntries)
 	if readbackManifest != expectedManifestSHA {
-		rollbackDest()
-		return RelayCandidate{}, fmt.Errorf("destination readback manifest %q != expected %q", readbackManifest, expectedManifestSHA)
+		return failWithRollback(fmt.Errorf("destination readback manifest %q != expected %q", readbackManifest, expectedManifestSHA))
 	}
 
 	return RelayCandidate{
@@ -498,7 +547,7 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 		ManifestSHA256: readbackManifest,
 		Entries:        readbackEntries,
 		TotalBytes:     readbackBytes,
-	}, nil
+	}, rollbackDest, cleanupFn, nil
 }
 
 func validateRelativeImportPath(rel string) error {
@@ -606,8 +655,9 @@ func findExtraDestinationFiles(destWorktreeDir string, want map[string]struct{})
 
 // copyStagedIntoRootAtomic validates every directory component (no-follow), writes into a
 // fresh unshared temporary file inside the target directory, checks chmod error, and atomically
-// replaces the destination path via rename (avoiding hard-link overwrite & partial truncation!).
-func copyStagedIntoRootAtomic(root *os.Root, destWorktreeDir, rel, stagedPath string, perm os.FileMode) error {
+// replaces the destination path via root.Rename (enforcing root-scoped no-follow and never
+// deleting a pre-existing `<file>.symmetry-tmp` without backup!).
+func copyStagedIntoRootAtomic(root *os.Root, rel, stagedPath string, perm os.FileMode) error {
 	parts := strings.Split(rel, "/")
 	cur := ""
 	for i := range len(parts) - 1 {
@@ -637,11 +687,24 @@ func copyStagedIntoRootAtomic(root *os.Root, destWorktreeDir, rel, stagedPath st
 	}
 	defer src.Close()
 
-	tmpRel := rel + ".symmetry-tmp"
-	_ = root.Remove(tmpRel)
-	dst, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, perm)
-	if err != nil {
-		return fmt.Errorf("create staged destination temp %q: %w", tmpRel, err)
+	// Use a unique O_EXCL temp name so we NEVER clobber or delete an existing user file
+	// named `<file>.symmetry-tmp` without backup!
+	var tmpRel string
+	var dst *os.File
+	for attempt := range 16 {
+		candidate := fmt.Sprintf("%s.symmetry-tmp-%d-%d", rel, os.Getpid(), attempt)
+		f, openErr := root.OpenFile(candidate, os.O_CREATE|os.O_WRONLY|os.O_EXCL, perm)
+		if openErr == nil {
+			tmpRel = candidate
+			dst = f
+			break
+		}
+		if !errors.Is(openErr, os.ErrExist) {
+			return fmt.Errorf("create staged destination temp %q: %w", candidate, openErr)
+		}
+	}
+	if dst == nil {
+		return fmt.Errorf("exhausted unique temp names for destination %q", rel)
 	}
 	if _, err := io.Copy(dst, src); err != nil {
 		_ = dst.Close()
@@ -663,9 +726,7 @@ func copyStagedIntoRootAtomic(root *os.Root, destWorktreeDir, rel, stagedPath st
 		_ = root.Remove(tmpRel)
 		return err
 	}
-	tmpAbs := filepath.Join(destWorktreeDir, filepath.FromSlash(tmpRel))
-	dstAbs := filepath.Join(destWorktreeDir, filepath.FromSlash(rel))
-	if err := os.Rename(tmpAbs, dstAbs); err != nil {
+	if err := root.Rename(tmpRel, rel); err != nil {
 		_ = root.Remove(tmpRel)
 		return fmt.Errorf("promote destination file %q: %w", rel, err)
 	}

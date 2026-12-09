@@ -33,6 +33,7 @@ defmodule SymmetryControl.Workrooms.Support do
     :observed_room_seq,
     :started_room_seq,
     :seed_room_seq,
+    :seed_sha256,
     :state,
     :last_turn_id,
     :harness_session_id
@@ -61,7 +62,9 @@ defmodule SymmetryControl.Workrooms.Support do
   def valid_stop_proof?(%{"wait_stopped" => true, "os_mechanism" => mechanism} = proof) do
     mechanism in ["windows_job_object", "linux_process_group", "systemd_scope"] and
       (is_nil(proof["launch_id"]) or (is_binary(proof["launch_id"]) and proof["launch_id"] != "")) and
-      (is_nil(proof["receipt_id"]) or (is_binary(proof["receipt_id"]) and proof["receipt_id"] != ""))
+      (is_nil(proof["receipt_id"]) or (is_binary(proof["receipt_id"]) and proof["receipt_id"] != "")) and
+      (is_nil(proof["owner_session_id"]) or
+         (is_binary(proof["owner_session_id"]) and proof["owner_session_id"] != ""))
   end
 
   def valid_stop_proof?(_proof), do: false

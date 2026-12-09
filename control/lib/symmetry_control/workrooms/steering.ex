@@ -390,16 +390,20 @@ defmodule SymmetryControl.Workrooms.Steering do
   defp valid_seed_receipt_shape?(_other), do: false
 
   defp verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt) do
-    # P1-03: Require explicit `seed_receipt` proof to advance observed_room_seq above 0
-    # on first turn of an admitted ("claimed") run; do NOT stamp `admitted_cut` when omitted!
-    # Also strictly enforce the first-turn upper bound even when run.seed_room_seq == 0.
+    # P1-03: On an admitted ("claimed") run, require an explicit verified `seed_receipt`
+    # whose `seed_sha256` equals the exact issued seed bytes digest (when recorded at admission)
+    # and NEVER stamp `admitted_cut` or accept an omitted receipt!
     receipt_seq =
       case seed_receipt do
         nil ->
           nil
 
-        %{"run_id" => r_id, "turn_id" => t_id, "seed_room_seq" => r_seq} ->
+        %{"run_id" => r_id, "turn_id" => t_id, "seed_room_seq" => r_seq, "seed_sha256" => r_sha} ->
           if r_id != run.id or t_id != turn_id do
+            Repo.rollback(:invalid_seed_receipt)
+          end
+
+          if is_binary(run.seed_sha256) and run.seed_sha256 != "" and r_sha != run.seed_sha256 do
             Repo.rollback(:invalid_seed_receipt)
           end
 
@@ -414,28 +418,21 @@ defmodule SymmetryControl.Workrooms.Steering do
 
     cond do
       run.state == "claimed" ->
-        cond do
+        if is_integer(receipt_seq) do
           # When seed_receipt is explicitly supplied, validate against room.room_seq AND
           # the authoritative admitted upper bound (even when run.seed_room_seq == 0!).
-          is_integer(receipt_seq) ->
-            if receipt_seq > room.room_seq do
-              Repo.rollback(:invalid_seed_room_seq)
-            end
+          if receipt_seq > room.room_seq do
+            Repo.rollback(:invalid_seed_room_seq)
+          end
 
-            if receipt_seq > run.seed_room_seq do
-              Repo.rollback(:seed_cut_mismatch)
-            end
+          if receipt_seq > run.seed_room_seq do
+            Repo.rollback(:seed_cut_mismatch)
+          end
 
-            receipt_seq
-
-          # Without an explicit seed_receipt proof on an admitted ("claimed") run,
-          # NEVER stamp run.seed_room_seq! If the caller claims seed_room_seq > 0 without
-          # a verified receipt, fail closed with :seed_receipt_required.
-          is_integer(requested_seed_seq) and requested_seed_seq > 0 ->
-            Repo.rollback(:seed_receipt_required)
-
-          true ->
-            0
+          receipt_seq
+        else
+          # P1-03: Omitting seed_receipt on an admitted ("claimed") run MUST fail closed!
+          Repo.rollback(:seed_receipt_required)
         end
 
       is_integer(effective_requested) ->

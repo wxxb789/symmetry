@@ -25,6 +25,7 @@
             "os_mechanism": {"type": "string", "enum": ["windows_job_object", "linux_process_group", "systemd_scope"]},
             "launch_id": {"type": "string", "minLength": 1, "maxLength": 128},
             "receipt_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            "owner_session_id": {"type": "string", "minLength": 1, "maxLength": 256},
             "claim_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
             "generation": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
             "runtime_epoch": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}

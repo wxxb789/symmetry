@@ -53,6 +53,18 @@ defmodule SymmetryControlWeb.WorkroomController do
     |> then(&WorkroomError.respond(conn, &1))
   end
 
+  def record_switch_resumed(conn, %{"switch_id" => switch_id}) do
+    case ContractRequest.decode_map(conn) do
+      {:ok, body} ->
+        switch_id
+        |> Workrooms.record_switch_resumed(conn.assigns.credential, body)
+        |> then(&WorkroomError.respond(conn, &1))
+
+      {:error, code, message} ->
+        ContractRequest.malformed(conn, code, message)
+    end
+  end
+
   def admit_next(conn, %{"workroom_id" => workroom_id}) do
     case optional_body(conn) do
       {:ok, body} ->
@@ -122,6 +134,18 @@ defmodule SymmetryControlWeb.WorkroomController do
       {:ok, body} ->
         transfer_id
         |> Workrooms.complete_relay_transfer(conn.assigns.credential, body)
+        |> then(&WorkroomError.respond(conn, &1))
+
+      {:error, code, message} ->
+        ContractRequest.malformed(conn, code, message)
+    end
+  end
+
+  def reserve_relay_transfer(conn, %{"transfer_id" => transfer_id}) do
+    case ContractRequest.decode_map(conn) do
+      {:ok, body} ->
+        transfer_id
+        |> Workrooms.reserve_relay_transfer(conn.assigns.credential, body)
         |> then(&WorkroomError.respond(conn, &1))
 
       {:error, code, message} ->

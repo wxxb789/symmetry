@@ -627,6 +627,12 @@ export const switchCompletionSchema = v.strictObject({
   stop_proof: v.strictObject({
     wait_stopped: v.literal(true),
     os_mechanism: v.picklist(["windows_job_object", "linux_process_group", "systemd_scope"]),
+    launch_id: v.optional(v.pipe(v.string(), cpMinLength(1), cpMaxLength(128))),
+    receipt_id: v.optional(v.pipe(v.string(), cpMinLength(1), cpMaxLength(128))),
+    owner_session_id: v.optional(v.pipe(v.string(), cpMinLength(1), cpMaxLength(256))),
+    claim_id: v.optional(v.pipe(v.string(), v.regex(uuid))),
+    generation: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991))),
+    runtime_epoch: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9007199254740991))),
   }),
   fidelity: v.strictObject({
     converted: v.boolean(),

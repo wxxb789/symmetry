@@ -11,6 +11,14 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
 
   @proof %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
 
+  defp fenced_proof(run) do
+    Map.merge(@proof, %{
+      "claim_id" => run.claim_id,
+      "generation" => 1,
+      "runtime_epoch" => 0
+    })
+  end
+
   setup do
     user = user()
     project = project()
@@ -108,7 +116,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
       "switch_id" => initiated.switch_id,
       "worktree_id" => ctx.worktree,
       "from_run_id" => ctx.run.run_id,
-      "stop_proof" => @proof,
+      "stop_proof" => fenced_proof(ctx.run),
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
 
@@ -117,6 +125,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     assert Workrooms.fetch_claim(ctx.instance.id, ctx.worktree).owner_run_id == nil
 
     body = completion_body(initiated.switch_id, ctx.worktree, ctx.run.run_id, "claude")
+    body = Map.put(body, "stop_proof", fenced_proof(ctx.run))
 
     assert {:ok, completed} = Workrooms.complete_switch(initiated.switch_id, ctx.instance_credential, body)
     assert completed.state == "completed"
@@ -164,7 +173,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
       "switch_id" => initiated.switch_id,
       "worktree_id" => ctx.worktree,
       "from_run_id" => ctx.run.run_id,
-      "stop_proof" => @proof,
+      "stop_proof" => fenced_proof(ctx.run),
       "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
     }
 
@@ -173,6 +182,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
     body =
       initiated.switch_id
       |> completion_body(ctx.worktree, ctx.run.run_id, "omo")
+      |> Map.put("stop_proof", fenced_proof(ctx.run))
       |> Map.put("outcome", "aborted")
       |> put_in(["fidelity", "seeded_target_session_id"], nil)
       |> put_in(["fidelity", "losses", "fallback_constructed_context"], 1)
@@ -206,7 +216,7 @@ defmodule SymmetryControl.Workrooms.SwitchesTest do
       "switch_id" => initiated.switch_id,
       "worktree_id" => ctx.worktree,
       "from_run_id" => ctx.run.run_id,
-      "stop_proof" => @proof,
+      "stop_proof" => fenced_proof(ctx.run),
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
 

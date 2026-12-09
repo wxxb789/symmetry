@@ -16,7 +16,6 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/replay"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
-	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 )
 
@@ -116,17 +115,16 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	// P1-01, P1-08 & P2-05: Wire a REAL live relay sink for this workroom so fallback
 	// receives real `TailTurns` and replacement writer B runs with live relay supervision!
 	sink := newWorkroomTimelineSink(stdout)
-	var wsClient *workroom.Client
 	if effectiveWorkroomID != "" {
 		var stopRelay func()
-		wsClient, _, stopRelay = startWorkroomLiveRelay(ctx, rt, effectiveWorkroomID, sink)
+		_, _, stopRelay = startWorkroomLiveRelay(ctx, rt, effectiveWorkroomID, sink)
 		defer stopRelay()
 	}
 
 	// P1-09 & P2-05: StopObserver validates the durable stop receipt against the full
-	// `(local_worktree_id, from_run_id, claim_id, generation, runtime_epoch, launch_id, receipt_id)`
-	// fence from Control + local OS stop receipt, and includes launch_id + receipt_id in
-	// the submitted StopProof verified by Control!
+	// `(local_worktree_id, from_run_id, owner_session_id, claim_id, generation, runtime_epoch,
+	// launch_id, receipt_id)` fence from Control + local OS stop receipt, and forwards the
+	// complete StopProof (including `*int64` RuntimeEpoch so `0` is NEVER omitted!) to Control!
 	stopObserver := func(stopCtx context.Context) (agentswitch.ObservedStopInfo, error) {
 		release, err := rt.store.WorktreeReleaseFor(stopCtx, identity.WorktreeID, *fromRunID)
 		if err != nil {
@@ -135,34 +133,40 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		if release == nil || release.OSMechanism == "" || release.LaunchID == "" || release.ReceiptID == "" {
 			return agentswitch.ObservedStopInfo{}, agentswitch.ErrStopUnproven
 		}
+		if release.ClaimID == "" || release.Generation <= 0 || release.OwnerSessionID == "" {
+			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: durable stop receipt missing complete fence or owner_session_id", agentswitch.ErrStopUnproven)
+		}
 		if expectedLaunchID != "" && release.LaunchID != expectedLaunchID {
 			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release launch_id %q != Control fence %q", agentswitch.ErrStopUnproven, release.LaunchID, expectedLaunchID)
 		}
-		if expectedClaimID != "" && release.ClaimID != "" && release.ClaimID != expectedClaimID {
+		if expectedClaimID != "" && release.ClaimID != expectedClaimID {
 			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release claim_id %q != Control fence %q", agentswitch.ErrStopUnproven, release.ClaimID, expectedClaimID)
 		}
-		if expectedGeneration > 0 && release.Generation > 0 && release.Generation != expectedGeneration {
+		if expectedGeneration > 0 && release.Generation != expectedGeneration {
 			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release generation %d != Control fence %d", agentswitch.ErrStopUnproven, release.Generation, expectedGeneration)
 		}
 		if release.RuntimeEpoch != expectedEpoch {
 			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release runtime_epoch %d != Control fence %d", agentswitch.ErrStopUnproven, release.RuntimeEpoch, expectedEpoch)
 		}
-
-		obsSession := nativeSourceSession
-		if obsSession == "" && release.OwnerSessionID != "" && !strings.HasPrefix(release.OwnerSessionID, "turn-") {
-			obsSession = release.OwnerSessionID
+		// P1-09: ALWAYS compare the durable local release's OwnerSessionID against the
+		// authoritative source session (NEVER transplanting handoff fields into the observation!).
+		if nativeSourceSession != "" && release.OwnerSessionID != nativeSourceSession {
+			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release owner_session_id %q != authoritative source session %q", agentswitch.ErrStopUnproven, release.OwnerSessionID, nativeSourceSession)
 		}
+
+		epochVal := release.RuntimeEpoch
 		return agentswitch.ObservedStopInfo{
 			Proof: agentswitch.StopProof{
-				WaitStopped:  true,
-				OSMechanism:  release.OSMechanism,
-				LaunchID:     release.LaunchID,
-				ReceiptID:    release.ReceiptID,
-				ClaimID:      release.ClaimID,
-				Generation:   release.Generation,
-				RuntimeEpoch: release.RuntimeEpoch,
+				WaitStopped:    true,
+				OSMechanism:    release.OSMechanism,
+				LaunchID:       release.LaunchID,
+				ReceiptID:      release.ReceiptID,
+				OwnerSessionID: release.OwnerSessionID,
+				ClaimID:        release.ClaimID,
+				Generation:     release.Generation,
+				RuntimeEpoch:   &epochVal,
 			},
-			SourceSession:  obsSession,
+			SourceSession:  release.OwnerSessionID,
 			SourceProvider: *sourceProvider,
 			SourceOffset:   nativeSourceOffset,
 			ClaimID:        release.ClaimID,
@@ -177,9 +181,28 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	}
 	cccClient.TargetBinary = *targetBinary
 
-	// P2-05: Load actual scrubbed durable room tail turns from live sink `TailTurns`,
-	// optional room-tail file, and persisted workroom cursor!
+	// P2-05: Load authoritative Task Contract + Plan + scrubbed TailTurns directly from
+	// Control's switch handoff response (falling back to CLI flags/live sink/file if supplied)!
+	effectiveContract := strings.TrimSpace(handoff.Contract)
+	if strings.TrimSpace(*contractText) != "" {
+		if effectiveContract != "" {
+			effectiveContract += "\n" + strings.TrimSpace(*contractText)
+		} else {
+			effectiveContract = strings.TrimSpace(*contractText)
+		}
+	}
+	var effectivePlan []string
+	for _, item := range handoff.Plan {
+		if cleaned, sErr := rt.scrubText([]byte(item)); sErr == nil {
+			effectivePlan = append(effectivePlan, string(cleaned))
+		}
+	}
 	var roomTurns []string
+	for _, t := range handoff.TailTurns {
+		if cleaned, sErr := rt.scrubText([]byte(t)); sErr == nil {
+			roomTurns = append(roomTurns, string(cleaned))
+		}
+	}
 	if liveTail := sink.TailTurns(12); len(liveTail) > 0 {
 		for _, t := range liveTail {
 			if cleaned, sErr := rt.scrubText([]byte(t)); sErr == nil {
@@ -217,6 +240,8 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		SwitchID:        *switchID,
 		WorktreeID:      *worktreeID,
 		LocalWorktreeID: identity.WorktreeID,
+		WorkroomID:      effectiveWorkroomID,
+		RoomSeqCut:      handoff.RoomSeqCut,
 		WorktreePath:    identity.Toplevel,
 		StagingRoot:     stagingRoot,
 		TargetKind:      *targetKind,
@@ -233,7 +258,8 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		},
 		Context: agentswitch.ContextInputs{
 			Attribution: "Supervised switch handoff from run " + *fromRunID,
-			Contract:    *contractText,
+			Contract:    effectiveContract,
+			Plan:        effectivePlan,
 			RoomTurns:   roomTurns,
 			TargetKind:  *targetKind,
 		},
@@ -300,7 +326,8 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	// P1-01 & P2-05: When `-- <argv...>` is supplied, admit the EXACT `wake_request_id`
 	// emitted by Control's switch completion, pass the REAL live relay sink & client
 	// (NEVER nil!), and wire BOTH fallback `result.SeedPath` AND converted `stagingHome`
-	// directly into replacement writer B!
+	// directly into replacement writer B, then submit the native `resumed` update AFTER B
+	// actually launches and consumes the seed!
 	argv := flags.Args()
 	if len(argv) > 0 && effectiveWorkroomID != "" && ack.State == "completed" {
 		bLaunchID := newLaunchIncarnationID()
@@ -317,7 +344,9 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		if result.Fidelity.Converted && result.Fidelity.Installed {
 			convertedHome = filepath.Join(stagingRoot, *switchID)
 		}
-		return executeAdmittedTurn(ctx, rt, admitted, identity.Toplevel, result.SeedPath, convertedHome, bLaunchID, argv, sink, wsClient, stdout)
+		turnErr := executeAdmittedTurn(ctx, rt, admitted, identity.Toplevel, result.SeedPath, convertedHome, bLaunchID, argv, sink, stdout)
+		_ = rt.client.RecordSwitchResumed(ctx, rt.token, *switchID, admitted.RunID, turnErr == nil)
+		return turnErr
 	}
 
 	return writeJSON(stdout, map[string]any{
@@ -564,12 +593,21 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 	}
 	defer func() { _ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, importFenceID) }()
 
-	// 4. Stage, verify manifest + modes, reject symlinks, promote atomically with rollback,
-	// remove extra paths, and read back actual destination tree digest!
-	imported, err := agentswitch.ImportCandidateBundle(ctx, identity.Toplevel, *bundlePath, grant.CandidateOID, grant.FileManifestSHA256)
+	// 4. R3 New P1: Pre-commit Control reservation (validating source binding, expiry, consent,
+	// and BOTH claim rows) BEFORE mutating a single destination file!
+	if _, err := rt.client.ReserveRelayTransfer(ctx, rt.token, *transferID, control.RelayReserveRequest{
+		TargetWorktreeID: resolvedControlWorktreeID,
+	}); err != nil {
+		return fmt.Errorf("reserve relay transfer on Control before destination mutation: %w", err)
+	}
+
+	// 5. Stage, verify manifest + modes, reject symlinks, promote atomically with recoverable
+	// rollback, remove extra paths, and read back actual destination tree digest!
+	imported, rollbackDest, cleanupBackup, err := agentswitch.ImportCandidateBundleTransactional(ctx, identity.Toplevel, *bundlePath, grant.CandidateOID, grant.FileManifestSHA256)
 	if err != nil {
 		return err
 	}
+	defer cleanupBackup()
 
 	receipt, err := rt.client.CompleteRelayTransfer(ctx, rt.token, *transferID, control.RelayCompleteRequest{
 		VerifiedCandidateOID:   imported.CandidateOID,
@@ -577,7 +615,10 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 		TargetWorktreeID:       resolvedControlWorktreeID,
 	})
 	if err != nil {
-		return err
+		if rbErr := rollbackDest(); rbErr != nil {
+			return fmt.Errorf("complete relay transfer failed (%w) and destination rollback failed (%v)", err, rbErr)
+		}
+		return fmt.Errorf("complete relay transfer rejected (destination cleanly restored): %w", err)
 	}
 	return writeJSON(stdout, map[string]any{
 		"imported": imported,

@@ -383,6 +383,60 @@ func TestChunkResetMarkerAndQuarantineCommandQueuePurge(t *testing.T) {
 	if len(sink.chunks) != 4 || sink.chunks[3] != 1 {
 		t.Fatalf("expected reset chunk 1 to be delivered, got %v", sink.chunks)
 	}
+	// Advance incarnation 2 to seq 2, then send stale/duplicate reset with incarnation <= 2:
+	// MUST be ignored without resetting the watermark (P2-03)!
+	if err := relay.ApplyChunk(context.Background(), json.RawMessage(`{"run_id":"`+runUUID+`","turn_id":"turn-1","chunk_seq":2,"text":"p2","producer_incarnation":2,"reset":false}`)); err != nil {
+		t.Fatalf("inc 2 seq 2 err = %v", err)
+	}
+	if err := relay.ApplyChunk(context.Background(), json.RawMessage(`{"run_id":"`+runUUID+`","turn_id":"turn-1","chunk_seq":1,"text":"stale-reset","producer_incarnation":2,"reset":true}`)); err != nil {
+		t.Fatalf("duplicate reset err = %v", err)
+	}
+	if len(sink.chunks) != 5 {
+		t.Fatalf("stale/duplicate reset was delivered: %v", sink.chunks)
+	}
+	// Next sequential chunk on incarnation 2 (seq 3) MUST still succeed (watermark was not reset)!
+	if err := relay.ApplyChunk(context.Background(), json.RawMessage(`{"run_id":"`+runUUID+`","turn_id":"turn-1","chunk_seq":3,"text":"p3","producer_incarnation":2,"reset":false}`)); err != nil {
+		t.Fatalf("inc 2 seq 3 after ignored stale reset err = %v", err)
+	}
+
+	// P1-03 & P1-06: Verify SQLite store persists applied_in_turn_id for lost-ACK replay AND
+	// durable quarantine tombstones reject dequeued commands referencing a redacted seq!
+	dbStore, err := state.Open(filepath.Join(t.TempDir(), "relay-r5.db"))
+	if err != nil {
+		t.Fatalf("open dbStore: %v", err)
+	}
+	defer dbStore.Close()
+	r5Relay := NewRelay("0193ad10-0000-7000-8000-000000000001", dbStore, &fakeSink{})
+	var ackTurns []string
+	r5Relay.SetCommandResultHandler(func(_ context.Context, _ Command) (string, error) {
+		return "turn-verified-99", nil
+	})
+	r5Relay.SetTurnOutcomeCommandAcknowledger(func(_ context.Context, _ Command, outcome, appliedTurnID string) error {
+		ackTurns = append(ackTurns, outcome+":"+appliedTurnID)
+		return nil
+	})
+	steerCmd := json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000c1","run_id":"` + runUUID + `","command_seq":1,"kind":"steer","covered_room_seq":3,"payload":{}}`)
+	if err := r5Relay.ApplyCommand(context.Background(), steerCmd); err != nil {
+		t.Fatalf("apply steer 1: %v", err)
+	}
+	// Replay the same command (simulating lost ACK reconnect): MUST replay exact applied_in_turn_id!
+	if err := r5Relay.ApplyCommand(context.Background(), steerCmd); err != nil {
+		t.Fatalf("replay steer 1: %v", err)
+	}
+	if len(ackTurns) != 2 || ackTurns[0] != "applied:turn-verified-99" || ackTurns[1] != "applied:turn-verified-99" {
+		t.Fatalf("expected persisted applied_in_turn_id on replay, got %v", ackTurns)
+	}
+	// Persist a durable quarantine tombstone for seq 12 and verify a dequeued command for seq 12 is rejected!
+	if err := dbStore.RecordQuarantineTombstone(context.Background(), "0193ad10-0000-7000-8000-000000000001", 12, "0193ad11-0000-7000-8000-000000000012"); err != nil {
+		t.Fatalf("record tombstone: %v", err)
+	}
+	quarantinedCmd := json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000c2","run_id":"` + runUUID + `","command_seq":2,"kind":"steer","covered_room_seq":12,"payload":{"body":"secret"}}`)
+	if err := r5Relay.ApplyCommand(context.Background(), quarantinedCmd); err != nil {
+		t.Fatalf("apply quarantined cmd: %v", err)
+	}
+	if len(ackTurns) != 2 {
+		t.Fatalf("quarantined command executed despite durable SQLite tombstone: acks=%v", ackTurns)
+	}
 
 	// P1-06: Quarantine purge drops queued unexecuted commands referencing the redacted seq!
 	q := newCommandQueue()

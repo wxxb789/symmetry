@@ -130,7 +130,13 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
       "switch_id" => switch_id,
       "worktree_id" => ctx.worktree,
       "from_run_id" => run.run_id,
-      "stop_proof" => %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"},
+      "stop_proof" => %{
+        "wait_stopped" => true,
+        "os_mechanism" => "windows_job_object",
+        "claim_id" => run.claim_id,
+        "generation" => 1,
+        "runtime_epoch" => 0
+      },
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
 
@@ -148,7 +154,13 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
       "worktree_id" => ctx.worktree,
       "from_run_id" => run.run_id,
       "outcome" => "completed",
-      "stop_proof" => %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"},
+      "stop_proof" => %{
+        "wait_stopped" => true,
+        "os_mechanism" => "windows_job_object",
+        "claim_id" => run.claim_id,
+        "generation" => 1,
+        "runtime_epoch" => 0
+      },
       "fidelity" => %{
         "converted" => true,
         "installed" => true,

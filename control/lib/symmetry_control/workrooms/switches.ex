@@ -271,6 +271,43 @@ defmodule SymmetryControl.Workrooms.Switches do
               )
             )
 
+          contract_body =
+            Repo.one(
+              from(c in "task_contract_revisions",
+                where: c.task_id == type(^handoff.task_id, :binary_id),
+                order_by: [desc: c.revision],
+                limit: 1,
+                select: c.body
+              )
+            )
+
+          plan_items =
+            from(p in "task_plan_items",
+              where: p.task_id == type(^handoff.task_id, :binary_id),
+              order_by: [asc: p.ordinal, asc: p.inserted_at],
+              limit: 200,
+              select: %{title: p.title, state: p.state}
+            )
+            |> Repo.all()
+            |> Enum.map(fn item -> "- [#{item.state}] #{item.title}" end)
+
+          tail_turns =
+            if workroom_id do
+              workroom_id
+              |> Support.uuid_string()
+              |> EventLog.list(before_seq: (handoff.room_seq_cut || 0) + 1, limit: 15)
+              |> Map.fetch!(:events)
+              |> Enum.reject(&(&1["kind"] == "quarantined_tombstone"))
+              |> Enum.flat_map(fn ev ->
+                case get_in(ev, ["payload", "body"]) do
+                  body when is_binary(body) and body != "" -> ["[seq #{ev["seq"]} #{ev["kind"]}] #{body}"]
+                  _ -> []
+                end
+              end)
+            else
+              []
+            end
+
           {:ok,
            %{
              "switch_id" => handoff.switch_id,
@@ -284,6 +321,9 @@ defmodule SymmetryControl.Workrooms.Switches do
              "source_session_id" => handoff.source_session_id,
              "source_end_offset" => handoff.source_end_offset,
              "room_seq_cut" => handoff.room_seq_cut,
+             "contract" => contract_body,
+             "plan" => plan_items,
+             "tail_turns" => tail_turns,
              "state" => handoff.state
            }}
         else
@@ -293,6 +333,53 @@ defmodule SymmetryControl.Workrooms.Switches do
   end
 
   def get_handoff(_switch_id, _credential), do: {:error, :unauthorized_credential_class}
+
+  @doc """
+  Records the post-launch native resume outcome (`resumed: true|false`) for a completed
+  switch handoff after replacement writer B has actually launched and consumed the seed (P2-05).
+  """
+  @spec record_resumed(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def record_resumed(switch_id, %Credential{kind: :instance_token, instance_id: instance_id}, attrs) do
+    resumed = Support.attr(attrs, :resumed)
+    run_id = Support.attr(attrs, :run_id)
+
+    if is_boolean(resumed) do
+      Repo.transaction(fn ->
+        handoff = fetch_handoff(switch_id)
+
+        cond do
+          is_nil(handoff) ->
+            Repo.rollback(:switch_not_found)
+
+          handoff.instance_id != instance_id ->
+            Repo.rollback(:unauthorized)
+
+          handoff.state != "completed" ->
+            Repo.rollback(:switch_fence_lost)
+
+          true ->
+            locked = lock_handoff!(switch_id)
+            updated_fidelity = Map.put(locked.fidelity || %{}, "resumed", resumed)
+
+            Repo.update_all(
+              from(h in "agent_switch_handoffs", where: h.id == type(^locked.id, :binary_id)),
+              set: [fidelity: updated_fidelity, updated_at: Support.now()]
+            )
+
+            %{
+              "switch_id" => locked.switch_id,
+              "run_id" => run_id,
+              "resumed" => resumed,
+              "fidelity" => updated_fidelity
+            }
+        end
+      end)
+    else
+      {:error, :invalid_fidelity}
+    end
+  end
+
+  def record_resumed(_switch_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
 
   defp do_complete(handoff, credential, body) do
     outcome = Support.attr(body, :outcome)

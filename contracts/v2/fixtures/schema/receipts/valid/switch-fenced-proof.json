@@ -1,0 +1,24 @@
+{
+  "schema_version": "symmetry.v2.switch_receipt",
+  "switch_id": "0193ad20-1234-7abc-8def-0123456789ac",
+  "worktree_id": "0193ac01-1234-7abc-8def-0123456789ac",
+  "from_run_id": "0193ad09-1234-7abc-8def-0123456789ac",
+  "stop_proof": {
+    "wait_stopped": true,
+    "os_mechanism": "windows_job_object",
+    "launch_id": "launch-0193ad20",
+    "receipt_id": "receipt-0193ad20",
+    "owner_session_id": "sess-codex-native-1",
+    "claim_id": "0193ac02-1234-7abc-8def-0123456789ac",
+    "generation": 1,
+    "runtime_epoch": 0
+  },
+  "fidelity": {
+    "converted": true,
+    "installed": false,
+    "loaded": false,
+    "resumed": null,
+    "seeded_target_session_id": "0193ad22-1234-7abc-8def-0123456789ac",
+    "losses": ["encrypted_thinking_stripped"]
+  }
+}

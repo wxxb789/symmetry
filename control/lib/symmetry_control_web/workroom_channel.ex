@@ -229,6 +229,25 @@ defmodule SymmetryControlWeb.WorkroomChannel do
             }
 
             Endpoint.broadcast("workroom:" <> socket.assigns.workroom_id, "run:token_delta", frame)
+
+            # P2-03: Re-verify turn stayed active after fan-out; if terminal settlement won
+            # the race right after the FOR SHARE lock returned, emit an explicit invalidating
+            # fence so downstream consumers never retain a post-settlement tentative chunk!
+            if !turn_still_active?(socket.assigns.workroom_id, run_id, turn_id) do
+              ChunkTracker.clear({socket.assigns.workroom_id, run_id, turn_id})
+
+              Endpoint.broadcast("workroom:" <> socket.assigns.workroom_id, "run:token_delta", %{
+                run_id: run_id,
+                turn_id: turn_id,
+                chunk_seq: chunk_seq,
+                text: "",
+                tentative: false,
+                producer_incarnation: inc,
+                reset: false,
+                invalidated: true
+              })
+            end
+
             {:reply, :ok, socket}
 
           {:error, {:chunk_seq_gap, expected}} ->
@@ -413,6 +432,25 @@ defmodule SymmetryControlWeb.WorkroomChannel do
           Repo.rollback(reason)
       end
     end)
+  end
+
+  defp turn_still_active?(workroom_id, run_id, turn_id) do
+    with {:ok, run_uuid} <- Support.cast_uuid(run_id),
+         {:ok, room_uuid} <- Support.cast_uuid(workroom_id) do
+      Repo.exists?(
+        from(r in "runs",
+          join: e in "execution_requests",
+          on: e.id == r.execution_request_id,
+          where:
+            r.id == type(^run_uuid, :binary_id) and
+              e.workroom_id == type(^room_uuid, :binary_id) and
+              r.active_turn_id == ^turn_id and
+              r.state in ["claimed", "running", "stopping"]
+        )
+      )
+    else
+      _ -> false
+    end
   end
 
   defp authorize_run_locked(socket, run_id) do

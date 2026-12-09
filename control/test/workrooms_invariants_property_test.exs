@@ -240,7 +240,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
     assert_dispositions!(world.room, receipt.seq)
 
-    latest = latest_command_id(world)
+    latest = latest_command_id(world, model.active_turn)
     covered = if latest, do: covered_seq(world.run1.run_id, latest)
 
     bump(%{
@@ -269,7 +269,16 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     assert current_owner(world) == owner_before
     assert_one_owner(world)
 
-    bump(%{model | room_seq: receipt.seq, hops: receipt.agent_hops_remaining, active_turn: nil, pending_approval_id: nil})
+    bump(%{
+      model
+      | room_seq: receipt.seq,
+        hops: receipt.agent_hops_remaining,
+        active_turn: nil,
+        command_id: nil,
+        command_covered: nil,
+        command_status: :none,
+        pending_approval_id: nil
+    })
   end
 
   defp apply_operation(:hold, model, world) do
@@ -331,7 +340,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
               "run_id" => admitted["run_id"],
               "turn_id" => "rec-turn-#{model.counter}",
               "seed_room_seq" => admitted["seed_room_seq"],
-              "seed_sha256" => String.duplicate("c", 64)
+              "seed_sha256" => admitted["seed_sha256"]
             },
             claim_id: admitted["claim_id"],
             generation: admitted["generation"]
@@ -496,6 +505,13 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   end
 
   defp apply_operation(:switch_stop, model, world) do
+    fenced_proof =
+      Map.merge(@proof, %{
+        "claim_id" => world.run1.claim_id,
+        "generation" => 1,
+        "runtime_epoch" => 0
+      })
+
     {:ok, {:accepted, _receipt}} =
       Runs.record_stop_proof(
         model.switch_id,
@@ -504,7 +520,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
           "switch_id" => model.switch_id,
           "worktree_id" => world.worktree,
           "from_run_id" => world.run1.run_id,
-          "stop_proof" => @proof,
+          "stop_proof" => fenced_proof,
           "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
         },
         instance_credential(world.instance)
@@ -518,13 +534,20 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   defp apply_operation(:switch_complete, model, world) do
     refute wake_request?(world.room, "pi")
 
+    fenced_proof =
+      Map.merge(@proof, %{
+        "claim_id" => world.run1.claim_id,
+        "generation" => 1,
+        "runtime_epoch" => 0
+      })
+
     body = %{
       "schema_version" => "symmetry.v2.switch_completion",
       "switch_id" => model.switch_id,
       "worktree_id" => world.worktree,
       "from_run_id" => world.run1.run_id,
       "outcome" => "completed",
-      "stop_proof" => @proof,
+      "stop_proof" => fenced_proof,
       "fidelity" => %{
         "converted" => true,
         "installed" => true,
@@ -550,13 +573,20 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   end
 
   defp apply_operation(:switch_abort, model, world) do
+    fenced_proof =
+      Map.merge(@proof, %{
+        "claim_id" => world.run1.claim_id,
+        "generation" => 1,
+        "runtime_epoch" => 0
+      })
+
     body = %{
       "schema_version" => "symmetry.v2.switch_completion",
       "switch_id" => model.switch_id,
       "worktree_id" => world.worktree,
       "from_run_id" => world.run1.run_id,
       "outcome" => "aborted",
-      "stop_proof" => @proof,
+      "stop_proof" => fenced_proof,
       "fidelity" => %{
         "converted" => false,
         "installed" => false,
@@ -675,9 +705,11 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     end
   end
 
-  defp latest_command_id(world) do
+  defp latest_command_id(world, active_turn) when is_binary(active_turn) do
     from(c in "run_commands",
-      where: c.run_id == type(^world.run1.run_id, :binary_id) and c.kind == "steer",
+      where:
+        c.run_id == type(^world.run1.run_id, :binary_id) and c.kind == "steer" and
+          c.state in ["pending", "dispatched"] and c.target_turn_id == ^active_turn,
       order_by: [desc: c.command_seq],
       limit: 1,
       select: c.id
@@ -685,6 +717,8 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     |> Repo.one()
     |> normalize_uuid()
   end
+
+  defp latest_command_id(_world, _active_turn), do: nil
 
   defp covered_seq(run_id, command_id) do
     Repo.one(

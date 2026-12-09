@@ -48,9 +48,11 @@ defmodule SymmetryControl.Workrooms do
   defdelegate initiate_switch(task_id, credential, attrs), to: Switches, as: :initiate
   defdelegate get_switch_handoff(switch_id, credential), to: Switches, as: :get_handoff
   defdelegate complete_switch(switch_id, credential, body), to: Switches, as: :complete
+  defdelegate record_switch_resumed(switch_id, credential, attrs), to: Switches, as: :record_resumed
   defdelegate stage_relay_candidate(task_id, credential, attrs), to: SnapshotRelay, as: :stage_candidate
   defdelegate get_relay_transfer(transfer_id, credential), to: SnapshotRelay, as: :get_transfer
   defdelegate consent_relay_transfer(transfer_id, credential, attrs), to: SnapshotRelay, as: :consent
+  defdelegate reserve_relay_transfer(transfer_id, credential, attrs), to: SnapshotRelay, as: :reserve_transfer
   defdelegate complete_relay_transfer(transfer_id, credential, attrs), to: SnapshotRelay, as: :complete_transfer
   defdelegate report_diff_projection(task_id, credential, attrs), to: SnapshotRelay, as: :report_diff_projection
   defdelegate redact(workroom_id, credential, seq, reason \\ nil, client_command_id \\ nil), to: Redaction

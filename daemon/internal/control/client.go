@@ -109,6 +109,8 @@ type AdmittedRun struct {
 	RunToken           string         `json:"run_token"`
 	LeaseExpiresAt     string         `json:"lease_expires_at"`
 	SeedRoomSeq        int64          `json:"seed_room_seq"`
+	SeedSHA256         string         `json:"seed_sha256,omitempty"`
+	OwnerSessionID     string         `json:"owner_session_id,omitempty"`
 	ObservedRoomSeq    int64          `json:"observed_room_seq"`
 	EpochID            int64          `json:"epoch_id"`
 	SeedPayload        map[string]any `json:"seed_payload,omitempty"`
@@ -214,6 +216,19 @@ type RelayCompleteReceipt struct {
 	Replayed     bool   `json:"replayed"`
 }
 
+// RelayReserveRequest pre-commits destination reservation on Control before mutating files (R3 New P1).
+type RelayReserveRequest struct {
+	TargetWorktreeID string `json:"target_worktree_id"`
+}
+
+// RelayReserveReceipt is Control's pre-commit reservation receipt.
+type RelayReserveReceipt struct {
+	TransferID       string `json:"transfer_id"`
+	State            string `json:"state"`
+	TargetWorktreeID string `json:"target_worktree_id"`
+	Replayed         bool   `json:"replayed"`
+}
+
 // RelayTransferGrant is Control's authoritative committed transfer grant returned by
 // `GET /api/v2/relay-transfers/:transfer_id` (New P1, P2-09).
 type RelayTransferGrant struct {
@@ -251,6 +266,9 @@ type SwitchHandoff struct {
 	SourceSessionID string         `json:"source_session_id,omitempty"`
 	SourceEndOffset int64          `json:"source_end_offset"`
 	RoomSeqCut      int64          `json:"room_seq_cut"`
+	Contract        string         `json:"contract,omitempty"`
+	Plan            []string       `json:"plan,omitempty"`
+	TailTurns       []string       `json:"tail_turns,omitempty"`
 	State           string         `json:"state"`
 }
 
@@ -547,6 +565,35 @@ func (c *Client) GetRelayTransfer(ctx context.Context, instanceToken, transferID
 // UpdateDiffProjection pushes a scrubbed live worktree diff projection to `PUT /api/v2/tasks/:task_id/diff` (P2-08/P2-09).
 func (c *Client) UpdateDiffProjection(ctx context.Context, instanceToken, taskID string, body []byte) error {
 	path := "/api/v2/tasks/" + url.PathEscape(taskID) + "/diff"
+	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken})
+}
+
+// ReserveRelayTransfer validates source binding, expiry, consent, and both claim rows on
+// Control BEFORE mutating destination files (R3 New P1).
+func (c *Client) ReserveRelayTransfer(ctx context.Context, instanceToken, transferID string, req RelayReserveRequest) (*RelayReserveReceipt, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v2/relay-transfers/" + url.PathEscape(transferID) + "/reserve"
+	var receipt RelayReserveReceipt
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &receipt, nil
+}
+
+// RecordSwitchResumed updates `fidelity.resumed` on Control AFTER replacement writer B
+// launches and consumes the seed (P2-05).
+func (c *Client) RecordSwitchResumed(ctx context.Context, instanceToken, switchID, runID string, resumed bool) error {
+	body, err := json.Marshal(map[string]any{
+		"run_id":  runID,
+		"resumed": resumed,
+	})
+	if err != nil {
+		return err
+	}
+	path := "/api/v2/switches/" + url.PathEscape(switchID) + "/resumed"
 	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken})
 }
 

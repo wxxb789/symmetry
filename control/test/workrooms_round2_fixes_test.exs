@@ -79,6 +79,22 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                  "run_id" => admitted["run_id"],
                  "turn_id" => "turn-cheat",
                  "seed_room_seq" => 2,
+                 "seed_sha256" => admitted["seed_sha256"]
+               },
+               claim_id: admitted["claim_id"],
+               generation: admitted["generation"]
+             })
+
+    # P1-03: Supplying a wrong seed_sha256 digest MUST fail closed with :invalid_seed_receipt!
+    assert {:error, :invalid_seed_receipt} =
+             Workrooms.start_turn(admitted["run_id"], run_cred, %{
+               turn_id: "turn-wrong-digest",
+               steer_mode: "native_mid_turn",
+               seed_room_seq: admitted["seed_room_seq"],
+               seed_receipt: %{
+                 "run_id" => admitted["run_id"],
+                 "turn_id" => "turn-wrong-digest",
+                 "seed_room_seq" => admitted["seed_room_seq"],
                  "seed_sha256" => String.duplicate("a", 64)
                },
                claim_id: admitted["claim_id"],
@@ -106,7 +122,7 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
           "run_id" => admitted["run_id"],
           "turn_id" => "turn-a",
           "seed_room_seq" => admitted["seed_room_seq"],
-          "seed_sha256" => String.duplicate("b", 64)
+          "seed_sha256" => admitted["seed_sha256"]
         },
         claim_id: admitted["claim_id"],
         generation: admitted["generation"]

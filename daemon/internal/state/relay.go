@@ -133,17 +133,24 @@ SELECT command_id, state FROM command_receipts WHERE run_id = ? AND command_seq 
 // Re-recording the same `(run_id, command_seq, command_id)` advances state (e.g.
 // `admitted` -> `applied`/`rejected`/`unknown`) atomically.
 func (s *Store) RecordCommandReceipt(ctx context.Context, runID string, commandSeq int64, commandID, state string) (bool, error) {
+	return s.RecordCommandReceiptWithTurn(ctx, runID, commandSeq, commandID, state, "")
+}
+
+// RecordCommandReceiptWithTurn stores one command state together with its verified
+// `applied_in_turn_id` so a lost-ACK replay always echoes the exact applied turn (P1-03).
+func (s *Store) RecordCommandReceiptWithTurn(ctx context.Context, runID string, commandSeq int64, commandID, state, appliedTurnID string) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
 	result, err := s.writeDB.ExecContext(ctx, `
-INSERT INTO command_receipts (run_id, command_seq, command_id, state, applied_at)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO command_receipts (run_id, command_seq, command_id, state, applied_in_turn_id, applied_at)
+VALUES (?, ?, ?, ?, ?, ?)
 ON CONFLICT (run_id, command_seq) DO UPDATE SET
   state = excluded.state,
+  applied_in_turn_id = COALESCE(NULLIF(excluded.applied_in_turn_id, ''), command_receipts.applied_in_turn_id),
   applied_at = excluded.applied_at
 WHERE command_receipts.command_id = excluded.command_id`,
-		runID, commandSeq, commandID, state, formatTime(time.Now().UTC()))
+		runID, commandSeq, commandID, state, appliedTurnID, formatTime(time.Now().UTC()))
 	if err != nil {
 		return false, fmt.Errorf("record command receipt: %w", classify(err))
 	}
@@ -156,20 +163,112 @@ WHERE command_receipts.command_id = excluded.command_id`,
 
 // CommandReceiptState returns the durable state of a command attempt if present.
 func (s *Store) CommandReceiptState(ctx context.Context, runID string, commandSeq int64, commandID string) (string, bool, error) {
-	var storedID, state string
+	state, _, found, err := s.CommandReceiptDetail(ctx, runID, commandSeq, commandID)
+	return state, found, err
+}
+
+// CommandReceiptDetail returns both the durable state AND the persisted `applied_in_turn_id`
+// for a command receipt so ACK replay always forwards the exact turn proof (P1-03).
+func (s *Store) CommandReceiptDetail(ctx context.Context, runID string, commandSeq int64, commandID string) (string, string, bool, error) {
+	var storedID, state, appliedTurnID string
 	err := s.readDB.QueryRowContext(ctx, `
-SELECT command_id, state FROM command_receipts WHERE run_id = ? AND command_seq = ?`,
-		runID, commandSeq).Scan(&storedID, &state)
+SELECT command_id, state, applied_in_turn_id FROM command_receipts WHERE run_id = ? AND command_seq = ?`,
+		runID, commandSeq).Scan(&storedID, &state, &appliedTurnID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	if err != nil {
-		return "", false, classify(err)
+		return "", "", false, classify(err)
 	}
 	if storedID != commandID {
-		return "", false, errors.New("command receipt id conflict")
+		return "", "", false, errors.New("command receipt id conflict")
 	}
-	return state, true, nil
+	return state, appliedTurnID, true, nil
+}
+
+// RecordQuarantineTombstone durably persists a redacted `(workroom_id, event_seq)` tombstone
+// in SQLite so quarantine invalidation survives disconnects, restarts, and crash recovery (P1-06).
+func (s *Store) RecordQuarantineTombstone(ctx context.Context, workroomID string, eventSeq int64, redactedEventID string) error {
+	if workroomID == "" || eventSeq <= 0 {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if _, err := s.writeDB.ExecContext(ctx, `
+INSERT INTO quarantine_tombstones (workroom_id, event_seq, redacted_event_id, recorded_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (workroom_id, event_seq) DO UPDATE SET
+  redacted_event_id = COALESCE(NULLIF(excluded.redacted_event_id, ''), quarantine_tombstones.redacted_event_id),
+  recorded_at = excluded.recorded_at`,
+		workroomID, eventSeq, redactedEventID, formatTime(time.Now().UTC())); err != nil {
+		return fmt.Errorf("record quarantine tombstone: %w", classify(err))
+	}
+	return nil
+}
+
+// HasQuarantineTombstoneUpTo reports whether any durably recorded quarantine tombstone exists
+// for workroomID at `event_seq <= maxSeq` (or any seq when `maxSeq <= 0`) (P1-06).
+func (s *Store) HasQuarantineTombstoneUpTo(ctx context.Context, workroomID string, maxSeq int64) (bool, error) {
+	if workroomID == "" {
+		return false, nil
+	}
+	var count int
+	var err error
+	if maxSeq > 0 {
+		err = s.readDB.QueryRowContext(ctx, `
+SELECT COUNT(1) FROM quarantine_tombstones WHERE workroom_id = ? AND event_seq <= ?`,
+			workroomID, maxSeq).Scan(&count)
+	} else {
+		err = s.readDB.QueryRowContext(ctx, `
+SELECT COUNT(1) FROM quarantine_tombstones WHERE workroom_id = ?`,
+			workroomID).Scan(&count)
+	}
+	if err != nil {
+		return false, classify(err)
+	}
+	return count > 0, nil
+}
+
+// IsSequenceOrEventQuarantined reports whether an exact `(workroom_id, seq)` or `redacted_event_id`
+// has been durably quarantined in SQLite (P1-06).
+func (s *Store) IsSequenceOrEventQuarantined(ctx context.Context, workroomID string, seq int64, eventID string) (bool, error) {
+	if workroomID == "" {
+		return false, nil
+	}
+	var count int
+	err := s.readDB.QueryRowContext(ctx, `
+SELECT COUNT(1) FROM quarantine_tombstones
+WHERE workroom_id = ?
+  AND ((? > 0 AND event_seq = ?) OR (? != '' AND redacted_event_id = ?))`,
+		workroomID, seq, seq, eventID, eventID).Scan(&count)
+	if err != nil {
+		return false, classify(err)
+	}
+	return count > 0, nil
+}
+
+// ListQuarantinedEventIDs returns all durably quarantined event IDs for workroomID (P1-06).
+func (s *Store) ListQuarantinedEventIDs(ctx context.Context, workroomID string) ([]string, error) {
+	if workroomID == "" {
+		return nil, nil
+	}
+	rows, err := s.readDB.QueryContext(ctx, `
+SELECT redacted_event_id FROM quarantine_tombstones
+WHERE workroom_id = ? AND redacted_event_id != ''`, workroomID)
+	if err != nil {
+		return nil, classify(err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, classify(err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, classify(rows.Err())
 }
 
 // CommandReceiptMatches reports whether the stored receipt binds the same command identity.

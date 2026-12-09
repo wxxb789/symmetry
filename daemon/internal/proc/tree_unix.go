@@ -39,6 +39,7 @@ func StartTree(spec Spec) (*Tree, error) {
 	command := exec.Command(spec.Path, spec.Args...)
 	command.Dir = spec.Dir
 	command.Env = spec.Env
+	command.Stdin = spec.Stdin
 	command.Stdout = spec.Stdout
 	command.Stderr = spec.Stderr
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

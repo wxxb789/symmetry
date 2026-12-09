@@ -473,7 +473,13 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       "switch_id" => switch_id,
       "worktree_id" => Ecto.UUID.load!(worktree_id),
       "from_run_id" => live_run.run_id,
-      "stop_proof" => %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"},
+      "stop_proof" => %{
+        "wait_stopped" => true,
+        "os_mechanism" => "windows_job_object",
+        "claim_id" => owner_fence["claim_id"],
+        "generation" => owner_fence["generation"],
+        "runtime_epoch" => owner_fence["runtime_epoch"]
+      },
       "fidelity" => %{"converted" => true, "installed" => true, "loaded" => true, "losses" => []}
     }
 

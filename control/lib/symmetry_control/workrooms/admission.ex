@@ -13,6 +13,7 @@ defmodule SymmetryControl.Workrooms.Admission do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Accounts.Token
+  alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Support
@@ -88,7 +89,7 @@ defmodule SymmetryControl.Workrooms.Admission do
       seeded_session =
         case request.seed_payload do
           %{"seeded_target_session_id" => session} when is_binary(session) and session != "" -> session
-          _ -> nil
+          _ -> "session-" <> run_id
         end
 
       # Build an authoritative seed cut and load the complete context up to seed_room_seq
@@ -96,6 +97,7 @@ defmodule SymmetryControl.Workrooms.Admission do
       # runs.observed_room_seq stays 0 until the daemon confirms seed receipt at start_turn!
       seed_room_seq = room.room_seq
       enriched_seed = enrich_seed_payload(room, request, seed_room_seq)
+      seed_sha256 = enriched_seed |> CanonicalJson.sha256() |> Base.encode16(case: :lower)
 
       Repo.update_all(
         from(e in "execution_requests", where: e.id == type(^request.id, :binary_id)),
@@ -113,6 +115,7 @@ defmodule SymmetryControl.Workrooms.Admission do
           epoch_id: request.epoch_id,
           harness_session_id: seeded_session,
           seed_room_seq: seed_room_seq,
+          seed_sha256: seed_sha256,
           started_room_seq: seed_room_seq,
           observed_room_seq: 0,
           state: "claimed"
@@ -162,6 +165,8 @@ defmodule SymmetryControl.Workrooms.Admission do
         "run_token" => raw_run_token,
         "lease_expires_at" => DateTime.to_iso8601(expires_at),
         "seed_room_seq" => seed_room_seq,
+        "seed_sha256" => seed_sha256,
+        "owner_session_id" => seeded_session,
         "observed_room_seq" => 0,
         "epoch_id" => request.epoch_id,
         "seed_payload" => enriched_seed

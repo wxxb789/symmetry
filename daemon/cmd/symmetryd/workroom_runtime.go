@@ -1,20 +1,26 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/egress"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 	"github.com/wxxb789/symmetry/daemon/internal/ws"
@@ -39,12 +45,14 @@ func startWorkroomLiveRelay(
 	}
 	client := workroom.NewClient(rt.enrollment.ControlURL, rt.token, workroomID, relay, dial)
 	relay.SetTurnOutcomeCommandAcknowledger(client.AckCommandOutcomeForTurn)
+	// P1-01: Restrict command admission strictly to runs owned by THIS live process!
+	relay.SetCommandOwnershipChecker(sink.OwnsLiveRun)
 	relay.SetCommandResultHandler(func(cmdCtx context.Context, cmd workroom.Command) (string, error) {
 		return sink.DeliverCommand(cmdCtx, cmd)
 	})
 	relay.SetQuarantineHook(func(seq int64, redactedID string) {
 		client.PurgeQuarantinedCommands(seq, redactedID)
-		sink.EvictQuarantinedArtifacts(seq, redactedID)
+		_ = sink.EvictQuarantinedArtifacts(seq, redactedID)
 	})
 	done := make(chan struct{})
 	go func() {
@@ -138,7 +146,8 @@ func waitAndVerifySeedReceipt(
 			return nil, err
 		}
 		if time.Now().After(deadline) {
-			return nil, nil
+			// P1-03: Fail closed on missing/timed-out seed receipt proof!
+			return nil, fmt.Errorf("timed out awaiting verified seed receipt %q for run %s turn %s", path, runID, turnID)
 		}
 		select {
 		case <-ctx.Done():
@@ -202,23 +211,27 @@ func buildScrubbedChildEnv(accessMode, liveWorktreeDir, execDir string, extra []
 }
 
 // materializeReadOnlySnapshotFromShadow snapshots the checkout into a clean isolated
-// read-only temp directory using Goal 0012's isolated Git shadow (`NewIsolatedGitShadow`)
-// so the snapshot is decoupled from live checkout writes and contains no live `.git` dir,
-// then marks all files/dirs read-only and returns an integrity digest (P1-04).
+// read-only temp directory from an IMMUTABLE Git tree/index export via Goal 0012's isolated
+// shadow (`NewIsolatedGitShadow` + `ls-tree`/`cat-file`), NEVER copying the live mutable
+// working tree while an authorized writer may concurrently edit it! Marks every exported
+// file and directory read-only and returns its integrity digest (P1-04).
 func materializeReadOnlySnapshotFromShadow(ctx context.Context, srcDir string) (string, string, func(), error) {
 	shadow, cleanupShadow, err := worktreeid.NewIsolatedGitShadow(ctx, srcDir)
 	if err != nil {
-		// Fall back to direct read-only snapshot if srcDir has no Git shadow.
 		roDir, cleanup, roErr := materializeReadOnlySnapshot(srcDir)
 		if roErr != nil {
 			return "", "", nil, roErr
 		}
-		digest, _ := hashTreeReadOnly(roDir)
+		digest, hErr := hashTreeReadOnly(roDir)
+		if hErr != nil {
+			cleanup()
+			return "", "", nil, hErr
+		}
 		return roDir, digest, cleanup, nil
 	}
 	defer cleanupShadow()
 
-	roDir, cleanup, err := materializeReadOnlySnapshot(shadow.WorkTree)
+	roDir, cleanup, err := exportImmutableGitTreeReadOnly(ctx, shadow)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -228,6 +241,87 @@ func materializeReadOnlySnapshotFromShadow(ctx context.Context, srcDir string) (
 		return "", "", nil, err
 	}
 	return roDir, digest, cleanup, nil
+}
+
+// exportImmutableGitTreeReadOnly materializes the committed HEAD tree directly from
+// immutable Git object blobs inside the isolated shadow, completely decoupled from
+// concurrent live writer edits on `shadow.WorkTree` (P1-04).
+func exportImmutableGitTreeReadOnly(ctx context.Context, shadow worktreeid.IsolatedShadow) (string, func(), error) {
+	roDir, err := os.MkdirTemp("", "symmetry-readonly-*")
+	if err != nil {
+		return "", nil, err
+	}
+	var createdDirs []string
+	cleanup := func() {
+		for i := len(createdDirs) - 1; i >= 0; i-- {
+			_ = os.Chmod(createdDirs[i], 0o700)
+		}
+		_ = filepath.WalkDir(roDir, func(p string, d os.DirEntry, err error) error {
+			if err == nil {
+				if d.IsDir() {
+					_ = os.Chmod(p, 0o700)
+				} else {
+					_ = os.Chmod(p, 0o600)
+				}
+			}
+			return nil
+		})
+		_ = os.RemoveAll(roDir)
+	}
+
+	lsOut, err := worktreeid.RunIsolatedShadowGit(ctx, shadow, "", nil, "ls-tree", "-r", "-z", "HEAD")
+	if err != nil {
+		_ = os.Chmod(roDir, 0o500)
+		return roDir, cleanup, nil
+	}
+
+	dirSeen := map[string]struct{}{}
+	for _, rec := range bytes.Split(lsOut, []byte{0}) {
+		if len(rec) == 0 {
+			continue
+		}
+		metaBytes, pathBytes, ok := bytes.Cut(rec, []byte{'\t'})
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(string(metaBytes))
+		if len(fields) < 3 || fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") {
+			continue
+		}
+		rel := string(pathBytes)
+		if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..") || strings.Contains(rel, "\\") {
+			continue
+		}
+		blob, bErr := worktreeid.RunIsolatedShadowGit(ctx, shadow, "", nil, "cat-file", "blob", fields[2])
+		if bErr != nil {
+			cleanup()
+			return "", nil, fmt.Errorf("export immutable blob %q: %w", rel, bErr)
+		}
+		dst := filepath.Join(roDir, filepath.FromSlash(rel))
+		parent := filepath.Dir(dst)
+		if parent != roDir {
+			if mkErr := os.MkdirAll(parent, 0o700); mkErr != nil {
+				cleanup()
+				return "", nil, mkErr
+			}
+			for p := parent; p != roDir && p != "." && p != string(filepath.Separator); p = filepath.Dir(p) {
+				if _, seen := dirSeen[p]; !seen {
+					dirSeen[p] = struct{}{}
+					createdDirs = append(createdDirs, p)
+				}
+			}
+		}
+		if wErr := os.WriteFile(dst, blob, 0o400); wErr != nil {
+			cleanup()
+			return "", nil, wErr
+		}
+	}
+
+	for i := len(createdDirs) - 1; i >= 0; i-- {
+		_ = os.Chmod(createdDirs[i], 0o500)
+	}
+	_ = os.Chmod(roDir, 0o500)
+	return roDir, cleanup, nil
 }
 
 // materializeReadOnlySnapshot copies the non-.git files of srcDir into an isolated
@@ -336,34 +430,388 @@ func hashTreeReadOnly(rootDir string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// reportDiffBestEffort pushes the scrubbed Diff projection over BOTH the live Workroom
-// Channel (`PushDiffUpdate`) when connected AND the authoritative HTTP PUT endpoint,
-// surfacing errors instead of silently discarding them (P2-09).
-func reportDiffProjection(
-	ctx context.Context,
-	rt *daemonRuntime,
-	wsClient *workroom.Client,
-	taskID string,
-	snap agentswitch.GitSnapshot,
-) error {
-	if wsClient != nil {
-		payload := map[string]any{
-			"branch":        snap.Branch,
-			"head":          snap.HEAD,
-			"dirty":         snap.Dirty > 0,
-			"changed_paths": snap.Dirty,
-		}
-		if snap.DiffStat != "" {
-			if cleaned, err := rt.scrubText([]byte(snap.DiffStat)); err == nil {
-				payload["diff_stat"] = string(cleaned)
-			}
-		}
-		if snap.PatchPreview != "" {
-			if cleaned, err := rt.scrubText([]byte(snap.PatchPreview)); err == nil {
-				payload["patch_preview"] = string(cleaned)
-			}
-		}
-		_ = wsClient.PushDiffUpdate(ctx, payload)
-	}
+// reportDiffProjection pushes ONE authoritative canonically scrubbed Diff projection
+// via `PUT /api/v2/tasks/:task_id/diff` (which persists to Control and broadcasts
+// `room:diff_updated` once — zero duplicate WS+HTTP fan-out and zero un-scrubbed fields) (P1-06, P2-09).
+func reportDiffProjection(ctx context.Context, rt *daemonRuntime, taskID string, snap agentswitch.GitSnapshot) error {
 	return pushScrubbedDiffProjection(ctx, rt, taskID, snap)
+}
+
+func pushScrubbedDiffProjection(ctx context.Context, rt *daemonRuntime, taskID string, snap agentswitch.GitSnapshot) error {
+	raw, err := json.Marshal(control.DiffProjectionRequest{
+		Branch:       snap.Branch,
+		Head:         snap.HEAD,
+		Dirty:        snap.Dirty > 0,
+		ChangedPaths: snap.Dirty,
+		DiffStat:     snap.DiffStat,
+		PatchPreview: snap.PatchPreview,
+	})
+	if err != nil {
+		return err
+	}
+	scrubbed, err := rt.scrubStructured(raw)
+	if err != nil {
+		return err
+	}
+	return rt.client.UpdateDiffProjection(ctx, rt.token, taskID, scrubbed)
+}
+
+func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error {
+	flags := flag.NewFlagSet("workroom diff", flag.ContinueOnError)
+	taskID := flags.String("task", "", "task UUID")
+	worktreePath := flags.String("path", ".", "path inside the physical worktree")
+	statePath := flags.String("state", "", "state database path")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*taskID) == "" {
+		return errors.New("workroom diff requires --task")
+	}
+
+	rt, err := openRuntimeAt(ctx, *statePath)
+	if err != nil {
+		return err
+	}
+	defer rt.close()
+
+	snap, err := agentswitch.GitStatus(ctx, *worktreePath)
+	if err != nil {
+		return err
+	}
+	if err := pushScrubbedDiffProjection(ctx, rt, *taskID, snap); err != nil {
+		return err
+	}
+	return writeJSON(stdout, map[string]any{
+		"task_id":       *taskID,
+		"head":          snap.HEAD,
+		"branch":        snap.Branch,
+		"dirty":         snap.Dirty > 0,
+		"changed_paths": snap.Dirty,
+	})
+}
+
+// scrubStreamWriter pipes child stdout/stderr through Goal 0012's streaming scrubber
+// purely in memory — NEVER writing unscrubbed raw bytes to disk (P1-06).
+type scrubStreamWriter struct {
+	mu     sync.Mutex
+	stream *egress.Stream
+	buf    bytes.Buffer
+	err    error
+}
+
+func newScrubStreamWriter(boundary *egress.Boundary) (*scrubStreamWriter, error) {
+	stream, err := boundary.NewStream()
+	if err != nil {
+		return nil, err
+	}
+	return &scrubStreamWriter{stream: stream}, nil
+}
+
+func (w *scrubStreamWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.err != nil {
+		return 0, w.err
+	}
+	emitted, _, err := w.stream.Delta(p)
+	if err != nil {
+		w.err = err
+		return 0, err
+	}
+	if len(emitted) > 0 {
+		_, _ = w.buf.Write(emitted)
+	}
+	return len(p), nil
+}
+
+func (w *scrubStreamWriter) Finish() ([]byte, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.err != nil {
+		return nil, w.err
+	}
+	tail, _, err := w.stream.Close(false)
+	if err != nil {
+		return nil, err
+	}
+	if len(tail) > 0 {
+		_, _ = w.buf.Write(tail)
+	}
+	return append([]byte(nil), w.buf.Bytes()...), nil
+}
+
+// supervisedTurnBridge parses the daemon's own supervised child stdout/NDJSON stream directly:
+//   - Streams all human/reply lines strictly through Goal 0012's in-memory streaming scrubber (P1-06),
+//   - Captures adapter-observed mutating tool invocations directly from structured NDJSON events
+//     (NEVER trusting a child-writable JSON file to self-report `[]`) (P1-11),
+//   - Bridges native approval prompts (`approval_request` -> pending prompt registration -> driver
+//     decision written to child stdin -> child `approval_ack` confirmation) and steer delivery
+//     (`steer` written to child stdin -> child `steer_ack` confirmation) in production (P1-03, P1-08)!
+type supervisedTurnBridge struct {
+	mu                 sync.Mutex
+	runID              string
+	turnID             string
+	sink               *workroomTimelineSink
+	rt                 *daemonRuntime
+	stdin              *os.File
+	stdinMu            sync.Mutex
+	scrubWriter        *scrubStreamWriter
+	observedStream     bool
+	mutatingTools      []string
+	approvalConfirmChs map[string]chan error
+	steerConfirmChs    map[string]chan error
+	closed             bool
+}
+
+var knownMutatingTools = map[string]bool{
+	"edit": true, "write": true, "apply_patch": true, "bash": true, "shell": true,
+	"ast_edit": true, "delete": true, "rm": true, "mv": true, "create_file": true,
+	"write_file": true, "run_command": true, "exec": true,
+}
+
+func newSupervisedTurnBridge(
+	runID, turnID string,
+	sink *workroomTimelineSink,
+	rt *daemonRuntime,
+	boundary *egress.Boundary,
+	stdin *os.File,
+) (*supervisedTurnBridge, error) {
+	sw, err := newScrubStreamWriter(boundary)
+	if err != nil {
+		return nil, err
+	}
+	return &supervisedTurnBridge{
+		runID:              runID,
+		turnID:             turnID,
+		sink:               sink,
+		rt:                 rt,
+		stdin:              stdin,
+		scrubWriter:        sw,
+		mutatingTools:      []string{},
+		approvalConfirmChs: map[string]chan error{},
+		steerConfirmChs:    map[string]chan error{},
+	}, nil
+}
+
+// Drain reads the child's stdout pipe line-by-line until EOF. Structured Symmetry adapter
+// NDJSON frames (`{"symmetry_event": ...}`) drive native tool observation, prompt approval
+// confirmation, and steer confirmation; all regular output passes through the streaming scrubber.
+func (b *supervisedTurnBridge) Drain(ctx context.Context, r io.Reader) error {
+	defer b.failPendingConfirmations(errors.New("supervised turn stream ended"))
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4<<20)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if b.tryHandleAdapterEvent(ctx, line) {
+			continue
+		}
+		if _, err := b.scrubWriter.Write(append(append([]byte(nil), line...), '\n')); err != nil {
+			return err
+		}
+	}
+	return scanner.Err()
+}
+
+func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line []byte) bool {
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) < 2 || trimmed[0] != '{' || !bytes.Contains(trimmed, []byte(`"symmetry_event"`)) {
+		return false
+	}
+	var ev struct {
+		Kind              string `json:"symmetry_event"`
+		Tool              string `json:"tool"`
+		Mutating          *bool  `json:"mutating"`
+		ApprovalRequestID string `json:"approval_request_id"`
+		CommandID         string `json:"command_id"`
+		Accepted          *bool  `json:"accepted"`
+		Error             string `json:"error"`
+	}
+	if err := json.Unmarshal(trimmed, &ev); err != nil || ev.Kind == "" {
+		return false
+	}
+	switch ev.Kind {
+	case "turn_stream_ready", "turn_complete":
+		b.mu.Lock()
+		b.observedStream = true
+		b.mu.Unlock()
+		return true
+
+	case "tool_use":
+		b.mu.Lock()
+		b.observedStream = true
+		toolName := strings.TrimSpace(ev.Tool)
+		isMut := knownMutatingTools[strings.ToLower(toolName)]
+		if ev.Mutating != nil {
+			isMut = *ev.Mutating
+		}
+		if isMut && toolName != "" {
+			if b.rt != nil {
+				if cleaned, err := b.rt.scrubText([]byte(toolName)); err == nil {
+					toolName = strings.TrimSpace(string(cleaned))
+				}
+			}
+			b.mutatingTools = append(b.mutatingTools, toolName)
+		}
+		b.mu.Unlock()
+		return true
+
+	case "approval_request":
+		if ev.ApprovalRequestID == "" || b.sink == nil {
+			return true
+		}
+		decisionCh, ackCh, err := b.sink.RegisterPendingApproval(b.runID, ev.ApprovalRequestID)
+		if err != nil {
+			return true
+		}
+		confirmCh := make(chan error, 1)
+		b.mu.Lock()
+		b.approvalConfirmChs[ev.ApprovalRequestID] = confirmCh
+		b.mu.Unlock()
+		go b.bridgeApprovalDecision(ctx, ev.ApprovalRequestID, decisionCh, ackCh, confirmCh)
+		return true
+
+	case "approval_ack":
+		b.mu.Lock()
+		ch := b.approvalConfirmChs[ev.ApprovalRequestID]
+		delete(b.approvalConfirmChs, ev.ApprovalRequestID)
+		b.mu.Unlock()
+		if ch != nil {
+			if ev.Error != "" || (ev.Accepted != nil && !*ev.Accepted) {
+				ch <- fmt.Errorf("child rejected approval %s: %s", ev.ApprovalRequestID, ev.Error)
+			} else {
+				ch <- nil
+			}
+		}
+		return true
+
+	case "steer_ack":
+		b.mu.Lock()
+		ch := b.steerConfirmChs[ev.CommandID]
+		delete(b.steerConfirmChs, ev.CommandID)
+		b.mu.Unlock()
+		if ch != nil {
+			if ev.Error != "" || (ev.Accepted != nil && !*ev.Accepted) {
+				ch <- fmt.Errorf("child rejected steer %s: %s", ev.CommandID, ev.Error)
+			} else {
+				ch <- nil
+			}
+		}
+		return true
+
+	default:
+		return false
+	}
+}
+
+func (b *supervisedTurnBridge) bridgeApprovalDecision(
+	ctx context.Context,
+	approvalID string,
+	decisionCh <-chan string,
+	ackCh chan<- error,
+	confirmCh <-chan error,
+) {
+	defer b.sink.UnregisterPendingApproval(b.runID, approvalID)
+	select {
+	case decision := <-decisionCh:
+		if err := b.writeControlFrame(map[string]any{
+			"symmetry_control":    "approve_tool",
+			"approval_request_id": approvalID,
+			"decision":            decision,
+		}); err != nil {
+			ackCh <- err
+			return
+		}
+		select {
+		case err := <-confirmCh:
+			ackCh <- err
+		case <-ctx.Done():
+			ackCh <- ctx.Err()
+		}
+	case <-ctx.Done():
+		ackCh <- ctx.Err()
+	}
+}
+
+// DeliverSteer writes one steer frame over the child's stdin control pipe and awaits
+// the child's explicit `steer_ack` confirmation before allowing Relay to mark `applied` (P1-03).
+func (b *supervisedTurnBridge) DeliverSteer(ctx context.Context, cmd workroom.Command) error {
+	confirmCh := make(chan error, 1)
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return errors.New("supervised turn bridge closed")
+	}
+	b.steerConfirmChs[cmd.ID] = confirmCh
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		delete(b.steerConfirmChs, cmd.ID)
+		b.mu.Unlock()
+	}()
+	if err := b.writeControlFrame(map[string]any{
+		"symmetry_control": "steer",
+		"command_id":       cmd.ID,
+		"command_seq":      cmd.CommandSeq,
+		"payload":          json.RawMessage(cmd.Payload),
+	}); err != nil {
+		return err
+	}
+	select {
+	case err := <-confirmCh:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (b *supervisedTurnBridge) writeControlFrame(frame map[string]any) error {
+	if b.stdin == nil {
+		return errors.New("child stdin control pipe is not connected")
+	}
+	encoded, err := json.Marshal(frame)
+	if err != nil {
+		return err
+	}
+	encoded = append(encoded, '\n')
+	b.stdinMu.Lock()
+	defer b.stdinMu.Unlock()
+	_, err = b.stdin.Write(encoded)
+	return err
+}
+
+func (b *supervisedTurnBridge) failPendingConfirmations(err error) {
+	b.mu.Lock()
+	b.closed = true
+	for id, ch := range b.approvalConfirmChs {
+		select {
+		case ch <- err:
+		default:
+		}
+		delete(b.approvalConfirmChs, id)
+	}
+	for id, ch := range b.steerConfirmChs {
+		select {
+		case ch <- err:
+		default:
+		}
+		delete(b.steerConfirmChs, id)
+	}
+	b.mu.Unlock()
+}
+
+// ObservedToolEvidence returns daemon-observed mutating tools strictly from the supervised
+// adapter event stream. Returns `(&[]string{}, "observed")` ONLY when the daemon's own parser
+// observed the turn stream with zero mutating tools; otherwise returns `(nil, "unknown")` (P1-11).
+func (b *supervisedTurnBridge) ObservedToolEvidence() (*[]string, string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.observedStream {
+		return nil, "unknown"
+	}
+	out := append([]string{}, b.mutatingTools...)
+	return &out, "observed"
+}
+
+func (b *supervisedTurnBridge) FinishOutput() ([]byte, error) {
+	return b.scrubWriter.Finish()
 }

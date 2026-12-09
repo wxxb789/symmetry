@@ -99,19 +99,23 @@ func StartTree(spec Spec) (*Tree, error) {
 
 	var startup windows.StartupInfo
 	startup.Cb = uint32(unsafe.Sizeof(startup))
-	inheritHandles := spec.Stdout != nil || spec.Stderr != nil
+	inheritHandles := spec.Stdin != nil || spec.Stdout != nil || spec.Stderr != nil
 	var standardInput *os.File
 	if inheritHandles {
-		// STARTF_USESTDHANDLES requires three valid inheritable handles; a
-		// console-less daemon has no stdin, so it points at the null device.
-		standardInput, err = os.Open(os.DevNull)
-		if err != nil {
-			windows.CloseHandle(job)
-			return nil, fmt.Errorf("open null stdin: %w", err)
+		stdinSource := spec.Stdin
+		if stdinSource == nil {
+			// STARTF_USESTDHANDLES requires three valid inheritable handles; a
+			// console-less daemon has no stdin, so it points at the null device.
+			standardInput, err = os.Open(os.DevNull)
+			if err != nil {
+				windows.CloseHandle(job)
+				return nil, fmt.Errorf("open null stdin: %w", err)
+			}
+			defer standardInput.Close()
+			stdinSource = standardInput
 		}
-		defer standardInput.Close()
 		startup.Flags |= windows.STARTF_USESTDHANDLES
-		if stdInput, handleErr := inheritableHandle(standardInput); handleErr != nil {
+		if stdInput, handleErr := inheritableHandle(stdinSource); handleErr != nil {
 			windows.CloseHandle(job)
 			return nil, handleErr
 		} else {

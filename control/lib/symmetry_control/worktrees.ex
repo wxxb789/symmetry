@@ -49,7 +49,8 @@ defmodule SymmetryControl.Worktrees do
                 id: w.id,
                 local_worktree_id: w.local_worktree_id,
                 git_dir_fs_id: w.git_dir_fs_id,
-                toplevel_fs_id: w.toplevel_fs_id
+                toplevel_fs_id: w.toplevel_fs_id,
+                read_only: w.read_only
               },
               lock: "FOR UPDATE"
           )
@@ -61,7 +62,7 @@ defmodule SymmetryControl.Worktrees do
 
           [existing] ->
             if identity_matches?(existing, attrs) do
-              worktree_id = update_worktree!(existing.id, attrs)
+              worktree_id = update_worktree!(existing.id, existing.read_only, attrs)
               {:updated, registration_ack(instance_id, worktree_id, instance, attrs, "updated")}
             else
               Repo.rollback(:worktree_identity_conflict)
@@ -320,15 +321,16 @@ defmodule SymmetryControl.Worktrees do
     |> Map.fetch!(:id)
   end
 
-  defp update_worktree!(id, attrs) do
+  defp update_worktree!(id, existing_read_only, attrs) do
     now = now()
+    merged_read_only = preserve_projected_diff_fields(existing_read_only, attrs["read_only"] || %{})
 
     Repo.update_all(
       from(w in "worktrees", where: w.id == ^id),
       set: [
         display_path: attrs["display_path"] || attrs["toplevel"],
         git_common_dir_fs_id: attrs["git_common_dir_fs_id"] || "",
-        read_only: attrs["read_only"] || %{},
+        read_only: merged_read_only,
         reported_at: now,
         updated_at: now
       ]

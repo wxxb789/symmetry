@@ -199,8 +199,17 @@ CREATE TABLE IF NOT EXISTS command_receipts (
   command_seq INTEGER NOT NULL,
   command_id TEXT NOT NULL,
   state TEXT NOT NULL,
+  applied_in_turn_id TEXT NOT NULL DEFAULT '',
   applied_at TEXT NOT NULL,
   PRIMARY KEY (run_id, command_seq)
+);
+
+CREATE TABLE IF NOT EXISTS quarantine_tombstones (
+  workroom_id TEXT NOT NULL,
+  event_seq INTEGER NOT NULL,
+  redacted_event_id TEXT NOT NULL DEFAULT '',
+  recorded_at TEXT NOT NULL,
+  PRIMARY KEY (workroom_id, event_seq)
 );
 
 CREATE TABLE IF NOT EXISTS switch_seed_attempts (
@@ -226,6 +235,9 @@ CREATE TABLE IF NOT EXISTS switch_seed_attempts (
 	}
 
 	if err := s.ensureColumn(ctx, "switch_seed_attempts", "losses_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "command_receipts", "applied_in_turn_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	for _, col := range []struct{ name, def string }{

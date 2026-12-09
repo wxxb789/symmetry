@@ -23,13 +23,14 @@ var ErrWorktreeBusy = errors.New("local worktree is owned by another run or swit
 
 // StopProof is the durable OS process-tree exit proof.
 type StopProof struct {
-	WaitStopped  bool   `json:"wait_stopped"`
-	OSMechanism  string `json:"os_mechanism"`
-	LaunchID     string `json:"launch_id,omitempty"`
-	ReceiptID    string `json:"receipt_id,omitempty"`
-	ClaimID      string `json:"claim_id,omitempty"`
-	Generation   int64  `json:"generation,omitempty"`
-	RuntimeEpoch int64  `json:"runtime_epoch,omitempty"`
+	WaitStopped    bool   `json:"wait_stopped"`
+	OSMechanism    string `json:"os_mechanism"`
+	LaunchID       string `json:"launch_id,omitempty"`
+	ReceiptID      string `json:"receipt_id,omitempty"`
+	OwnerSessionID string `json:"owner_session_id,omitempty"`
+	ClaimID        string `json:"claim_id,omitempty"`
+	Generation     int64  `json:"generation,omitempty"`
+	RuntimeEpoch   *int64 `json:"runtime_epoch,omitempty"`
 }
 
 // Fidelity is the four-state switch receipt plus itemized loss counts.
@@ -60,6 +61,8 @@ type Request struct {
 	SwitchID        string
 	WorktreeID      string // Control worktree UUID
 	LocalWorktreeID string // Filesystem-derived worktreeid.WorktreeID (local lock key, P1-09)
+	WorkroomID      string // Optional workroom UUID for durable quarantine tombstone checks (P1-06)
+	RoomSeqCut      int64  // Room cut seq covered by constructed fallback seed (P1-06)
 	WorktreePath    string
 	StagingRoot     string
 	TargetKind      string
@@ -84,6 +87,12 @@ type Store interface {
 // AttemptStore is an optional Store extension enabling crash-safe switch resumption (P1-09).
 type AttemptStore interface {
 	SwitchSeedAttempt(ctx context.Context, switchID string) (*state.SwitchSeedAttempt, error)
+}
+
+// QuarantineLookupStore is an optional Store extension checking durable quarantine
+// tombstones before reusing any materialized `SYMMETRY_SEED.md` on crash recovery (P1-06).
+type QuarantineLookupStore interface {
+	HasQuarantineTombstoneUpTo(ctx context.Context, workroomID string, maxSeq int64) (bool, error)
 }
 
 // ReclaimSwitchStore is an optional Store extension allowing the SAME switch_id to
@@ -231,6 +240,18 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 				if storedProof.LaunchID != "" && req.LaunchID != "" && storedProof.LaunchID != req.LaunchID {
 					return Result{}, fmt.Errorf("switch %s launch_id %q != stored %q", req.SwitchID, req.LaunchID, storedProof.LaunchID)
 				}
+				if storedProof.OwnerSessionID != "" && req.FromSession != "" && storedProof.OwnerSessionID != req.FromSession {
+					return Result{}, fmt.Errorf("switch %s owner_session_id %q != stored %q", req.SwitchID, req.FromSession, storedProof.OwnerSessionID)
+				}
+				if storedProof.ClaimID != "" && req.ClaimID != "" && storedProof.ClaimID != req.ClaimID {
+					return Result{}, fmt.Errorf("switch %s proof claim_id %q != stored %q", req.SwitchID, req.ClaimID, storedProof.ClaimID)
+				}
+				if storedProof.Generation > 0 && req.Generation > 0 && storedProof.Generation != req.Generation {
+					return Result{}, fmt.Errorf("switch %s proof generation %d != stored %d", req.SwitchID, req.Generation, storedProof.Generation)
+				}
+				if storedProof.RuntimeEpoch != nil && *storedProof.RuntimeEpoch != req.RuntimeEpoch {
+					return Result{}, fmt.Errorf("switch %s proof runtime_epoch %d != stored %d", req.SwitchID, req.RuntimeEpoch, *storedProof.RuntimeEpoch)
+				}
 			}
 		}
 	}
@@ -266,22 +287,34 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 			}
 		case "constructed":
 			seedPath := filepath.Join(priorAttempt.StagingDir, "SYMMETRY_SEED.md")
-			if _, err := os.Stat(seedPath); err == nil && priorAttempt.SeededTargetSession != "" {
-				_ = deps.Store.ReleaseLocalWorktreeLock(ctx, lockKey, req.SwitchID)
-				if persistedLosses.FallbackConstructed == 0 {
-					persistedLosses.FallbackConstructed = 1
-					persistedLosses.AbortedPartialTool = req.AbortedTools
+			quarantined := false
+			if qStore, ok := deps.Store.(QuarantineLookupStore); ok && req.WorkroomID != "" {
+				if q, qErr := qStore.HasQuarantineTombstoneUpTo(ctx, req.WorkroomID, req.RoomSeqCut); qErr == nil && q {
+					quarantined = true
+					_ = os.Chmod(seedPath, 0o600)
+					if rmErr := os.Remove(seedPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+						return Result{}, fmt.Errorf("evict quarantined fallback seed %q: %w", seedPath, rmErr)
+					}
 				}
-				result.Fidelity = Fidelity{
-					Converted:           false,
-					Installed:           false,
-					Loaded:              false,
-					Resumed:             nil,
-					SeededTargetSession: priorAttempt.SeededTargetSession,
-					Losses:              persistedLosses,
+			}
+			if !quarantined {
+				if _, err := os.Stat(seedPath); err == nil && priorAttempt.SeededTargetSession != "" {
+					_ = deps.Store.ReleaseLocalWorktreeLock(ctx, lockKey, req.SwitchID)
+					if persistedLosses.FallbackConstructed == 0 {
+						persistedLosses.FallbackConstructed = 1
+						persistedLosses.AbortedPartialTool = req.AbortedTools
+					}
+					result.Fidelity = Fidelity{
+						Converted:           false,
+						Installed:           false,
+						Loaded:              false,
+						Resumed:             nil,
+						SeededTargetSession: priorAttempt.SeededTargetSession,
+						Losses:              persistedLosses,
+					}
+					result.SeedPath = seedPath
+					return result, nil
 				}
-				result.SeedPath = seedPath
-				return result, nil
 			}
 		}
 	}

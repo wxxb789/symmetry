@@ -105,9 +105,11 @@ defmodule SymmetryControlWeb.Router do
     get "/instances/:instance_id/credentials/:name", CredentialController, :show
     get "/switches/:switch_id", WorkroomController, :show_switch_handoff
     put "/receipts/switch-completion/:switch_id", WorkroomController, :switch_completion
+    put "/switches/:switch_id/resumed", WorkroomController, :record_switch_resumed
     post "/workrooms/:workroom_id/admit", WorkroomController, :admit_next
     post "/tasks/:task_id/relay-transfers", WorkroomController, :stage_relay_candidate
     get "/relay-transfers/:transfer_id", WorkroomController, :show_relay_transfer
+    post "/relay-transfers/:transfer_id/reserve", WorkroomController, :reserve_relay_transfer
     post "/relay-transfers/:transfer_id/complete", WorkroomController, :complete_relay_transfer
     put "/tasks/:task_id/diff", WorkroomController, :update_diff_projection
   end

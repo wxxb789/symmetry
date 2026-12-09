@@ -355,7 +355,13 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
       "switch_id" => sw.switch_id,
       "worktree_id" => ctx.wt_a,
       "from_run_id" => run_a.run_id,
-      "stop_proof" => %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"},
+      "stop_proof" => %{
+        "wait_stopped" => true,
+        "os_mechanism" => "windows_job_object",
+        "claim_id" => run_a.claim_id,
+        "generation" => 1,
+        "runtime_epoch" => 0
+      },
       "fidelity" => %{"converted" => true, "installed" => false, "loaded" => false, "losses" => []}
     }
 
@@ -368,7 +374,13 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
         "worktree_id" => ctx.wt_a,
         "from_run_id" => run_a.run_id,
         "outcome" => "completed",
-        "stop_proof" => %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"},
+        "stop_proof" => %{
+          "wait_stopped" => true,
+          "os_mechanism" => "windows_job_object",
+          "claim_id" => run_a.claim_id,
+          "generation" => 1,
+          "runtime_epoch" => 0
+        },
         "fidelity" => %{
           "converted" => true,
           "installed" => true,

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
-	"github.com/wxxb789/symmetry/daemon/internal/egress"
 	"github.com/wxxb789/symmetry/daemon/internal/proc"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 	"github.com/wxxb789/symmetry/daemon/internal/workroom"
@@ -57,6 +55,9 @@ type liveControlConsumer struct {
 	turnID           string
 	tree             *proc.Tree
 	ch               chan workroom.Command
+	done             chan struct{}
+	closed           bool
+	steerDeliver     func(ctx context.Context, cmd workroom.Command) error
 	pendingApprovals map[string]chan string // approval_request_id -> response channel (P1-08)
 	approvalAcks     map[string]chan error  // approval_request_id -> native delivery ack
 }
@@ -117,7 +118,7 @@ func (s *workroomTimelineSink) Tombstone(_ context.Context, seq int64, redactedI
 	s.mu.Lock()
 	delete(s.events, seq)
 	s.mu.Unlock()
-	s.EvictQuarantinedArtifacts(seq, redactedID)
+	_ = s.EvictQuarantinedArtifacts(seq, redactedID)
 }
 
 // TrackSeedArtifact registers a materialized `seed.json` or `SYMMETRY_SEED.md` file for
@@ -138,8 +139,9 @@ func (s *workroomTimelineSink) TrackSeedArtifact(path string, maxSeq int64, even
 }
 
 // EvictQuarantinedArtifacts removes any tracked materialized seed file (`seed.json`,
-// `SYMMETRY_SEED.md`) covering a quarantined sequence or event ID (P1-06).
-func (s *workroomTimelineSink) EvictQuarantinedArtifacts(seq int64, redactedID string) {
+// `SYMMETRY_SEED.md`) covering a quarantined sequence or event ID and propagates any
+// removal error instead of silently ignoring it (P1-06).
+func (s *workroomTimelineSink) EvictQuarantinedArtifacts(seq int64, redactedID string) error {
 	s.mu.Lock()
 	var toRemove []string
 	for path, art := range s.seedArtifacts {
@@ -151,13 +153,31 @@ func (s *workroomTimelineSink) EvictQuarantinedArtifacts(seq int64, redactedID s
 		}
 	}
 	s.mu.Unlock()
+	var errs []error
 	for _, p := range toRemove {
-		_ = os.Chmod(p, 0o600)
-		_ = os.Remove(p)
+		if err := os.Chmod(p, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
+	return errors.Join(errs...)
 }
 
 func (s *workroomTimelineSink) Chunk(_ context.Context, _, _ string, _ int64, _ string) {}
+
+// ChunkWithMeta receives live token deltas along with server-owned incarnation & reset metadata (P2-03).
+func (s *workroomTimelineSink) ChunkWithMeta(_ context.Context, _, _ string, _ int64, _ string, _ int64, _ bool) {
+}
+
+// OwnsLiveRun reports whether THIS process currently owns an active supervised session for runID (P1-01).
+func (s *workroomTimelineSink) OwnsLiveRun(runID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.consumers[runID]
+	return ok && c != nil && !c.closed
+}
 
 func (s *workroomTimelineSink) TurnStarted(_ context.Context, runID, turnID string) {
 	s.mu.Lock()
@@ -175,6 +195,17 @@ func (s *workroomTimelineSink) ActiveTurns(_ context.Context, active []workroom.
 }
 
 func (s *workroomTimelineSink) RegisterSessionControl(runID, turnID string, tree *proc.Tree) chan workroom.Command {
+	return s.RegisterSessionControlWithSteer(runID, turnID, tree, nil)
+}
+
+// RegisterSessionControlWithSteer registers one live supervised process tree along with
+// its real native steer delivery callback so `steer` only marks `applied` after the child
+// actually drains and confirms it (P1-01, P1-03, P1-08).
+func (s *workroomTimelineSink) RegisterSessionControlWithSteer(
+	runID, turnID string,
+	tree *proc.Tree,
+	steerDeliver func(ctx context.Context, cmd workroom.Command) error,
+) chan workroom.Command {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ch := make(chan workroom.Command, 16)
@@ -182,6 +213,8 @@ func (s *workroomTimelineSink) RegisterSessionControl(runID, turnID string, tree
 		turnID:           turnID,
 		tree:             tree,
 		ch:               ch,
+		done:             make(chan struct{}),
+		steerDeliver:     steerDeliver,
 		pendingApprovals: map[string]chan string{},
 		approvalAcks:     map[string]chan error{},
 	}
@@ -219,6 +252,10 @@ func (s *workroomTimelineSink) UnregisterSessionControl(runID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if c, ok := s.consumers[runID]; ok {
+		if !c.closed {
+			c.closed = true
+			close(c.done)
+		}
 		for id, ackCh := range c.approvalAcks {
 			select {
 			case ackCh <- errors.New("session ended before approval prompt answered"):
@@ -226,7 +263,6 @@ func (s *workroomTimelineSink) UnregisterSessionControl(runID string) {
 			}
 			delete(c.approvalAcks, id)
 		}
-		close(c.ch)
 		delete(s.consumers, runID)
 	}
 }
@@ -247,31 +283,42 @@ func (s *workroomTimelineSink) DeliverCommand(ctx context.Context, cmd workroom.
 
 	s.mu.Lock()
 	consumer, ok := s.consumers[cmd.RunID]
-	s.mu.Unlock()
-	if !ok || consumer == nil {
+	if !ok || consumer == nil || consumer.closed {
+		s.mu.Unlock()
 		return "", fmt.Errorf("no live supervised control consumer registered for run %s", cmd.RunID)
 	}
+	turnID := consumer.turnID
+	tree := consumer.tree
+	steerDeliver := consumer.steerDeliver
+	doneCh := consumer.done
+	s.mu.Unlock()
 
 	switch cmd.Kind {
 	case "abort":
-		if consumer.tree == nil {
+		if tree == nil {
 			return "", fmt.Errorf("run %s has no supervised process tree to abort", cmd.RunID)
 		}
-		if err := consumer.tree.Stop(ctx, launchStopGrace); err != nil {
+		if err := tree.Stop(ctx, launchStopGrace); err != nil {
 			return "", fmt.Errorf("terminate supervised process tree for run %s: %w", cmd.RunID, err)
 		}
-		select {
-		case consumer.ch <- cmd:
-		default:
+		// P1-08: Guard channel notification with s.mu + closed check (and NEVER close consumer.ch
+		// concurrently) so abort can NEVER panic on teardown!
+		s.mu.Lock()
+		if !consumer.closed {
+			select {
+			case consumer.ch <- cmd:
+			default:
+			}
 		}
-		return consumer.turnID, nil
+		s.mu.Unlock()
+		return turnID, nil
 
 	case "approve_tool":
-		if targetTurn, _ := payloadMap["target_turn_id"].(string); targetTurn != "" && targetTurn != consumer.turnID {
-			return "", fmt.Errorf("command %s targets turn %q != live turn %q", cmd.ID, targetTurn, consumer.turnID)
+		if targetTurn, _ := payloadMap["target_turn_id"].(string); targetTurn != "" && targetTurn != turnID {
+			return "", fmt.Errorf("command %s targets turn %q != live turn %q", cmd.ID, targetTurn, turnID)
 		}
-		if turnID, _ := payloadMap["turn_id"].(string); turnID != "" && turnID != consumer.turnID {
-			return "", fmt.Errorf("command %s targets turn %q != live turn %q", cmd.ID, turnID, consumer.turnID)
+		if pTurnID, _ := payloadMap["turn_id"].(string); pTurnID != "" && pTurnID != turnID {
+			return "", fmt.Errorf("command %s targets turn %q != live turn %q", cmd.ID, pTurnID, turnID)
 		}
 		approvalID, _ := payloadMap["approval_request_id"].(string)
 		decision, _ := payloadMap["decision"].(string)
@@ -279,6 +326,10 @@ func (s *workroomTimelineSink) DeliverCommand(ctx context.Context, cmd workroom.
 			return "", fmt.Errorf("approve_tool command %s missing valid approval_request_id or decision", cmd.ID)
 		}
 		s.mu.Lock()
+		if consumer.closed {
+			s.mu.Unlock()
+			return "", fmt.Errorf("session %s closed before approval %q delivered", cmd.RunID, approvalID)
+		}
 		decisionCh, hasPrompt := consumer.pendingApprovals[approvalID]
 		ackCh := consumer.approvalAcks[approvalID]
 		s.mu.Unlock()
@@ -287,6 +338,8 @@ func (s *workroomTimelineSink) DeliverCommand(ctx context.Context, cmd workroom.
 		}
 		select {
 		case decisionCh <- decision:
+		case <-doneCh:
+			return "", fmt.Errorf("session %s closed while delivering approval %q", cmd.RunID, approvalID)
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
@@ -295,24 +348,29 @@ func (s *workroomTimelineSink) DeliverCommand(ctx context.Context, cmd workroom.
 			if ackErr != nil {
 				return "", fmt.Errorf("native approval prompt %q delivery failed: %w", approvalID, ackErr)
 			}
-			return consumer.turnID, nil
+			return turnID, nil
+		case <-doneCh:
+			return "", fmt.Errorf("session %s closed awaiting approval %q confirmation", cmd.RunID, approvalID)
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
 
 	case "steer":
-		if targetTurn, _ := payloadMap["target_turn_id"].(string); targetTurn != "" && targetTurn != consumer.turnID {
-			return "", fmt.Errorf("command %s targets turn %q != live turn %q", cmd.ID, targetTurn, consumer.turnID)
+		if targetTurn, _ := payloadMap["target_turn_id"].(string); targetTurn != "" && targetTurn != turnID {
+			return "", fmt.Errorf("command %s targets turn %q != live turn %q", cmd.ID, targetTurn, turnID)
 		}
-		if turnID, _ := payloadMap["turn_id"].(string); turnID != "" && turnID != consumer.turnID {
-			return "", fmt.Errorf("command %s targets turn %q != live turn %q", cmd.ID, turnID, consumer.turnID)
+		if pTurnID, _ := payloadMap["turn_id"].(string); pTurnID != "" && pTurnID != turnID {
+			return "", fmt.Errorf("command %s targets turn %q != live turn %q", cmd.ID, pTurnID, turnID)
 		}
-		select {
-		case consumer.ch <- cmd:
-			return consumer.turnID, nil
-		case <-ctx.Done():
-			return "", ctx.Err()
+		// P1-03: Only mark steer `applied` once the live native consumer actually drains
+		// and confirms it (NEVER merely enqueuing onto an undrained channel!).
+		if steerDeliver == nil {
+			return "", fmt.Errorf("run %s has no live native steer consumer", cmd.RunID)
 		}
+		if err := steerDeliver(ctx, cmd); err != nil {
+			return "", fmt.Errorf("native steer delivery on run %s turn %s failed: %w", cmd.RunID, turnID, err)
+		}
+		return turnID, nil
 
 	default:
 		return "", fmt.Errorf("unsupported command kind %q", cmd.Kind)
@@ -339,56 +397,6 @@ func (s *workroomTimelineSink) TailTurns(n int) []string {
 		out[i], out[j] = out[j], out[i]
 	}
 	return out
-}
-
-// scrubStreamWriter pipes child stdout/stderr through Goal 0012's streaming scrubber
-// purely in memory — NEVER writing unscrubbed raw bytes to disk (P1-06).
-type scrubStreamWriter struct {
-	mu     sync.Mutex
-	stream *egress.Stream
-	buf    bytes.Buffer
-	err    error
-}
-
-func newScrubStreamWriter(boundary *egress.Boundary) (*scrubStreamWriter, error) {
-	stream, err := boundary.NewStream()
-	if err != nil {
-		return nil, err
-	}
-	return &scrubStreamWriter{stream: stream}, nil
-}
-
-func (w *scrubStreamWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.err != nil {
-		return 0, w.err
-	}
-	emitted, _, err := w.stream.Delta(p)
-	if err != nil {
-		w.err = err
-		return 0, err
-	}
-	if len(emitted) > 0 {
-		_, _ = w.buf.Write(emitted)
-	}
-	return len(p), nil
-}
-
-func (w *scrubStreamWriter) Finish() ([]byte, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.err != nil {
-		return nil, w.err
-	}
-	tail, _, err := w.stream.Close(false)
-	if err != nil {
-		return nil, err
-	}
-	if len(tail) > 0 {
-		_, _ = w.buf.Write(tail)
-	}
-	return append([]byte(nil), w.buf.Bytes()...), nil
 }
 
 func runWorkroomRelay(ctx context.Context, args []string, stdout io.Writer) error {
@@ -420,12 +428,15 @@ func runWorkroomRelay(ctx context.Context, args []string, stdout io.Writer) erro
 
 	client := workroom.NewClient(rt.enrollment.ControlURL, rt.token, *workroomID, relay, dial)
 	relay.SetTurnOutcomeCommandAcknowledger(client.AckCommandOutcomeForTurn)
+	// P1-01: Idle `workroom relay` owns zero live child processes and MUST NOT admit or
+	// reject commands targeting runs owned by another live process!
+	relay.SetCommandOwnershipChecker(sink.OwnsLiveRun)
 	relay.SetCommandResultHandler(func(cmdCtx context.Context, cmd workroom.Command) (string, error) {
 		return sink.DeliverCommand(cmdCtx, cmd)
 	})
 	relay.SetQuarantineHook(func(seq int64, redactedID string) {
 		client.PurgeQuarantinedCommands(seq, redactedID)
-		sink.EvictQuarantinedArtifacts(seq, redactedID)
+		_ = sink.EvictQuarantinedArtifacts(seq, redactedID)
 	})
 	return client.Run(ctx)
 }
@@ -468,10 +479,10 @@ func runWorkroomAdmit(ctx context.Context, args []string, stdout io.Writer) erro
 
 	// P1-01 & P1-08: Wire a REAL live relay sink & consumer directly into admit (NEVER pass nil!).
 	sink := newWorkroomTimelineSink(stdout)
-	wsClient, _, stopRelay := startWorkroomLiveRelay(ctx, rt, *workroomID, sink)
+	_, _, stopRelay := startWorkroomLiveRelay(ctx, rt, *workroomID, sink)
 	defer stopRelay()
 
-	return executeAdmittedTurn(ctx, rt, admitted, *worktreePath, *seedPath, "", launchID, argv, sink, wsClient, stdout)
+	return executeAdmittedTurn(ctx, rt, admitted, *worktreePath, *seedPath, "", launchID, argv, sink, stdout)
 }
 
 // executeAdmittedTurn runs an admitted Workroom turn through Goal 0012's supervised
@@ -493,7 +504,6 @@ func executeAdmittedTurn(
 	launchID string,
 	argv []string,
 	sink *workroomTimelineSink,
-	wsClient *workroom.Client,
 	stdout io.Writer,
 ) error {
 	identity, err := worktreeid.Resolve(ctx, worktreePath)
@@ -512,40 +522,95 @@ func executeAdmittedTurn(
 		launchID = newLaunchIncarnationID()
 	}
 	receiptID := newLaunchIncarnationID()
+	ownerSessionID := admitted.OwnerSessionID
+	if ownerSessionID == "" {
+		if s, ok := admitted.SeedPayload["seeded_target_session_id"].(string); ok && s != "" {
+			ownerSessionID = s
+		}
+	}
+	if ownerSessionID == "" {
+		ownerSessionID = "session-" + admitted.RunID
+	}
 	if sink == nil {
 		sink = newWorkroomTimelineSink(stdout)
 	}
 
 	// P1-01: Writer turns acquire the local physical writer lock in SQLite bound to Control's
-	// atomically admitted `(run_id, claim_id, generation, runtime_epoch)` BEFORE launching!
+	// atomically admitted `(run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch)`
+	// using Goal 0012's incarnation-aware writer lock BEFORE launching!
 	if admitted.AccessMode == "writer" {
-		claimed, err := rt.store.ClaimLocalWorktreeLock(ctx, identity.WorktreeID, admitted.RunID, turnID, "")
-		if err != nil {
+		if err := rt.store.AcquireWorktreeLock(ctx, state.WorktreeLock{
+			WorktreeID:     identity.WorktreeID,
+			OwnerRunID:     admitted.RunID,
+			OwnerSessionID: ownerSessionID,
+			LaunchID:       launchID,
+			ClaimID:        admitted.ClaimID,
+			Generation:     admitted.Generation,
+			RuntimeEpoch:   admitted.RuntimeEpoch,
+			LaunchState:    state.LaunchStateStarted,
+			State:          "writer",
+		}); err != nil {
+			if errors.Is(err, state.ErrWorktreeClaimed) || errors.Is(err, state.ErrLaunchAlreadyActive) {
+				return agentswitch.ErrWorktreeBusy
+			}
 			return fmt.Errorf("acquire local writer lock: %w", err)
 		}
-		if !claimed {
-			return agentswitch.ErrWorktreeBusy
+	}
+
+	releaseWriterOnAbort := func() {
+		if admitted.AccessMode != "writer" {
+			return
+		}
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
+		defer cancel()
+		mech := stopMechanism()
+		if mech != "" {
+			_ = rt.store.RecordWorktreeRelease(cleanupCtx, state.WorktreeRelease{
+				WorktreeID:     identity.WorktreeID,
+				OwnerRunID:     admitted.RunID,
+				OwnerSessionID: ownerSessionID,
+				LaunchID:       launchID,
+				ReceiptID:      receiptID,
+				ClaimID:        admitted.ClaimID,
+				Generation:     admitted.Generation,
+				RuntimeEpoch:   admitted.RuntimeEpoch,
+				OSMechanism:    mech,
+				ProvenAt:       utcNow(),
+			})
+			_, _ = releaseWriter(cleanupCtx, rt, identity.WorktreeID, admitted.RunID, ownerSessionID)
 		}
 	}
 
 	// Capture before-turn content-sensitive worktree snapshot (P1-11).
 	beforeSnap, err := agentswitch.GitStatus(ctx, identity.Toplevel)
 	if err != nil {
-		if admitted.AccessMode == "writer" {
-			_ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, "")
-		}
+		releaseWriterOnAbort()
 		return fmt.Errorf("capture before-turn worktree state: %w", err)
 	}
 
 	// Prepare ephemeral turn dir (removed immediately after turn settles; no raw stdout.log ever written!).
 	turnDir, err := os.MkdirTemp("", "symmetry-turn-*")
 	if err != nil {
-		if admitted.AccessMode == "writer" {
-			_ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, "")
-		}
+		releaseWriterOnAbort()
 		return err
 	}
 	defer os.RemoveAll(turnDir)
+
+	// P1-06: Before reusing ANY materialized local switch seed (`SYMMETRY_SEED.md`), check
+	// the durable SQLite quarantine tombstone table and delete/reject stale quarantined artifacts!
+	if localSeedPath != "" && admitted.WorkroomID != "" {
+		if quarantined, qErr := rt.store.HasQuarantineTombstoneUpTo(ctx, admitted.WorkroomID, admitted.SeedRoomSeq); qErr != nil {
+			releaseWriterOnAbort()
+			return fmt.Errorf("check durable quarantine tombstones for %q: %w", localSeedPath, qErr)
+		} else if quarantined {
+			_ = os.Chmod(localSeedPath, 0o600)
+			if rmErr := os.Remove(localSeedPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				releaseWriterOnAbort()
+				return fmt.Errorf("remove quarantined local seed %q: %w", localSeedPath, rmErr)
+			}
+			localSeedPath = ""
+		}
+	}
 
 	// P1-03: Materialize & verify the exact scrubbed seed payload BEFORE registering the cut via StartTurn.
 	seedPayload := map[string]any{}
@@ -556,9 +621,7 @@ func executeAdmittedTurn(
 		if rawLocalSeed, readErr := os.ReadFile(localSeedPath); readErr == nil && len(rawLocalSeed) > 0 {
 			scrubbedSeed, scrubErr := rt.scrubText(rawLocalSeed)
 			if scrubErr != nil {
-				if admitted.AccessMode == "writer" {
-					_ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, "")
-				}
+				releaseWriterOnAbort()
 				return fmt.Errorf("scrub local switch seed: %w", scrubErr)
 			}
 			seedPayload["constructed_seed_markdown"] = string(scrubbedSeed)
@@ -566,27 +629,25 @@ func executeAdmittedTurn(
 	}
 	rawSeedBytes, err := json.Marshal(seedPayload)
 	if err != nil {
-		if admitted.AccessMode == "writer" {
-			_ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, "")
-		}
+		releaseWriterOnAbort()
 		return err
 	}
 	scrubbedSeedBytes, err := rt.scrubStructured(rawSeedBytes)
 	if err != nil {
-		if admitted.AccessMode == "writer" {
-			_ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, "")
-		}
+		releaseWriterOnAbort()
 		return fmt.Errorf("scrub turn seed payload: %w", err)
 	}
 	seedFile := filepath.Join(turnDir, "seed.json")
 	if err := os.WriteFile(seedFile, scrubbedSeedBytes, 0o400); err != nil {
-		if admitted.AccessMode == "writer" {
-			_ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, "")
-		}
+		releaseWriterOnAbort()
 		return err
 	}
 	seedSum := sha256.Sum256(scrubbedSeedBytes)
 	seedSHA := hex.EncodeToString(seedSum[:])
+	expectedSeedSHA := seedSHA
+	if admitted.SeedSHA256 != "" {
+		expectedSeedSHA = admitted.SeedSHA256
+	}
 	sink.TrackSeedArtifact(seedFile, admitted.SeedRoomSeq, nil)
 	if localSeedPath != "" {
 		sink.TrackSeedArtifact(localSeedPath, admitted.SeedRoomSeq, nil)
@@ -608,29 +669,34 @@ func executeAdmittedTurn(
 	}
 
 	// P1-06: Stream child stdout/stderr strictly through Goal 0012's streaming scrubber in memory
-	// via an OS pipe — NEVER writing unscrubbed raw bytes to stdout.log on disk!
-	scrubWriter, err := newScrubStreamWriter(rt.boundary)
+	// via an OS pipe AND wire the real native prompt/steer/tool-observation NDJSON bridge (P1-08, P1-11)!
+	inRead, inWrite, err := os.Pipe()
 	if err != nil {
-		if admitted.AccessMode == "writer" {
-			_ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, "")
-		}
-		return err
+		releaseWriterOnAbort()
+		return fmt.Errorf("create native control stdin pipe: %w", err)
 	}
 	outRead, outWrite, err := os.Pipe()
 	if err != nil {
-		if admitted.AccessMode == "writer" {
-			_ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, "")
-		}
+		_ = inRead.Close()
+		_ = inWrite.Close()
+		releaseWriterOnAbort()
 		return fmt.Errorf("create scrubbed output pipe: %w", err)
+	}
+	bridge, err := newSupervisedTurnBridge(admitted.RunID, turnID, sink, rt, rt.boundary, inWrite)
+	if err != nil {
+		_ = inRead.Close()
+		_ = inWrite.Close()
+		_ = outRead.Close()
+		_ = outWrite.Close()
+		releaseWriterOnAbort()
+		return err
 	}
 	drainDone := make(chan error, 1)
 	go func() {
 		defer outRead.Close()
-		_, copyErr := io.Copy(scrubWriter, outRead)
-		drainDone <- copyErr
+		drainDone <- bridge.Drain(ctx, outRead)
 	}()
 
-	toolReceiptFile := filepath.Join(turnDir, "native-tool-receipt.json")
 	seedReceiptFile := filepath.Join(turnDir, "seed-receipt.json")
 
 	extraEnv := []string{
@@ -639,9 +705,8 @@ func executeAdmittedTurn(
 		"SYMMETRY_WORKROOM_ID=" + admitted.WorkroomID,
 		"SYMMETRY_ACCESS_MODE=" + admitted.AccessMode,
 		"SYMMETRY_SEED_FILE=" + seedFile,
-		"SYMMETRY_SEED_SHA256=" + seedSHA,
+		"SYMMETRY_SEED_SHA256=" + expectedSeedSHA,
 		"SYMMETRY_SEED_RECEIPT_FILE=" + seedReceiptFile,
-		"SYMMETRY_TOOL_RECEIPT_FILE=" + toolReceiptFile,
 		"SYMMETRY_SEED_ROOM_SEQ=" + fmt.Sprintf("%d", admitted.SeedRoomSeq),
 	}
 	if seededSession, ok := seedPayload["seeded_target_session_id"].(string); ok && seededSession != "" {
@@ -659,70 +724,79 @@ func executeAdmittedTurn(
 		Args:   argv[1:],
 		Dir:    execDir,
 		Env:    childEnv,
+		Stdin:  inRead,
 		Stdout: outWrite,
 		Stderr: outWrite,
 	})
 	// Close parent's write end of the pipe immediately after child inherits it so
-	// io.Copy(scrubWriter, outRead) sees EOF as soon as the supervised tree exits!
+	// bridge.Drain(outRead) sees EOF as soon as the supervised tree exits!
+	_ = inRead.Close()
 	_ = outWrite.Close()
 	if err != nil {
+		_ = inWrite.Close()
 		<-drainDone
-		if admitted.AccessMode == "writer" {
-			_ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, "")
-		}
+		releaseWriterOnAbort()
 		return fmt.Errorf("start admitted workroom turn: %w", err)
 	}
+	defer inWrite.Close()
 
-	sink.RegisterSessionControl(admitted.RunID, turnID, tree)
+	sink.RegisterSessionControlWithSteer(admitted.RunID, turnID, tree, bridge.DeliverSteer)
 	defer sink.UnregisterSessionControl(admitted.RunID)
 
 	// P1-03: Read and verify `SYMMETRY_SEED_RECEIPT_FILE` written by the child/adapter after
 	// consuming `seed.json` BEFORE calling StartTurn with that verified `seed_receipt`!
-	seedReceipt, seedErr := waitAndVerifySeedReceipt(ctx, seedReceiptFile, admitted.RunID, turnID, admitted.SeedRoomSeq, seedSHA, 3*time.Second)
-	if seedErr != nil {
+	seedReceipt, seedErr := waitAndVerifySeedReceipt(ctx, seedReceiptFile, admitted.RunID, turnID, admitted.SeedRoomSeq, expectedSeedSHA, 3*time.Second)
+	if seedErr != nil || seedReceipt == nil {
 		_ = tree.Stop(ctx, launchStopGrace)
-		if admitted.AccessMode == "writer" {
-			_ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, "")
+		_ = inWrite.Close()
+		<-drainDone
+		releaseWriterOnAbort()
+		if seedErr == nil {
+			seedErr = errors.New("missing verified seed receipt")
 		}
 		return fmt.Errorf("verify child seed receipt before StartTurn: %w", seedErr)
 	}
 
 	startReq := control.StartTurnRequest{
 		TurnID:       turnID,
-		SteerMode:    "unsupported",
+		SteerMode:    "native_mid_turn",
 		RuntimeEpoch: admitted.RuntimeEpoch,
 		ClaimID:      admitted.ClaimID,
 		Generation:   admitted.Generation,
 	}
-	if seedReceipt != nil {
-		seq := seedReceipt.SeedRoomSeq
-		startReq.SeedRoomSeq = &seq
-		startReq.SeedReceipt = seedReceipt
-	}
+	seq := seedReceipt.SeedRoomSeq
+	startReq.SeedRoomSeq = &seq
+	startReq.SeedReceipt = seedReceipt
 	if err := rt.client.StartTurn(ctx, admitted.RunToken, admitted.RunID, startReq); err != nil {
 		_ = tree.Stop(ctx, launchStopGrace)
-		if admitted.AccessMode == "writer" {
-			_ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, "")
-		}
+		_ = inWrite.Close()
+		<-drainDone
+		releaseWriterOnAbort()
 		return fmt.Errorf("start admitted turn: %w", err)
 	}
 
 	waitErr := tree.Wait()
 	mechanism, stopErr := proveStoppedTree(ctx, tree)
 	if stopErr != nil {
+		_ = inWrite.Close()
 		<-drainDone
 		return fmt.Errorf("prove admitted turn stopped: %w", stopErr)
 	}
+	_ = inWrite.Close()
 	if drainErr := <-drainDone; drainErr != nil {
 		return fmt.Errorf("drain scrubbed turn output pipe: %w", drainErr)
 	}
 
-	// Record durable stop proof receipt and release local writer lock for writer turns (P1-01, P1-09).
+	// P1-01 & P1-09: Record durable stop proof receipt bound to exact owner_session_id +
+	// launch_id + fence AND release the Control worktree claim cleanly via Goal 0012's
+	// incarnation-aware `releaseWriter` path so normal writer turns NEVER strand the claim!
 	if admitted.AccessMode == "writer" {
-		if relErr := rt.store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
+		defer cancelCleanup()
+		if relErr := rt.store.RecordWorktreeRelease(cleanupCtx, state.WorktreeRelease{
 			WorktreeID:     identity.WorktreeID,
 			OwnerRunID:     admitted.RunID,
-			OwnerSessionID: turnID,
+			OwnerSessionID: ownerSessionID,
 			LaunchID:       launchID,
 			ReceiptID:      receiptID,
 			ClaimID:        admitted.ClaimID,
@@ -734,8 +808,11 @@ func executeAdmittedTurn(
 		}); relErr != nil {
 			return fmt.Errorf("journal durable writer stop proof: %w", relErr)
 		}
-		if unlockErr := rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, ""); unlockErr != nil {
-			return fmt.Errorf("release local writer lock after stop proof: %w", unlockErr)
+		if _, relErr := releaseWriter(cleanupCtx, rt, identity.WorktreeID, admitted.RunID, ownerSessionID); relErr != nil {
+			var apiErr *control.APIError
+			if !errors.As(relErr, &apiErr) || apiErr.Status != http.StatusConflict {
+				return fmt.Errorf("release writer claim after stop proof (journaled for replay): %w", relErr)
+			}
 		}
 	}
 
@@ -744,26 +821,23 @@ func executeAdmittedTurn(
 		return fmt.Errorf("capture after-turn worktree state: %w", err)
 	}
 
-	// P1-04: Fail closed if a readonly/reconciliation turn mutated the live writer checkout
-	// OR tampered with its isolated read-only snapshot directory!
+	// P1-04: Verify the isolated immutable read-only snapshot directory itself was NOT modified
+	// (without failing merely because an authorized concurrent writer legitimately edited the live checkout!).
 	if admitted.AccessMode == "readonly" {
-		if afterSnap.HEAD != beforeSnap.HEAD || afterSnap.StatusSHA256 != beforeSnap.StatusSHA256 || afterSnap.ContentSHA256 != beforeSnap.ContentSHA256 {
-			return errors.New("readonly boundary violation: live writer checkout mutated during readonly turn")
-		}
 		if roAfter, hErr := hashTreeReadOnly(execDir); hErr != nil || roAfter != roBeforeDigest {
 			return errors.New("readonly boundary violation: isolated read-only snapshot directory mutated")
 		}
 	}
 
-	// Push scrubbed live Diff projection to Control when a task_id is bound (P2-08/P2-09).
+	// Push ONE authoritative canonically scrubbed Diff projection to Control when a task_id is bound (P1-06, P2-08/P2-09).
 	var diffErrMsg string
 	if admitted.TaskID != "" {
-		if dErr := reportDiffProjection(ctx, rt, wsClient, admitted.TaskID, afterSnap); dErr != nil {
+		if dErr := reportDiffProjection(ctx, rt, admitted.TaskID, afterSnap); dErr != nil {
 			diffErrMsg = dErr.Error()
 		}
 	}
 
-	scrubbedOutput, err := scrubWriter.Finish()
+	scrubbedOutput, err := bridge.FinishOutput()
 	if err != nil {
 		return fmt.Errorf("finish scrubbing turn output: %w", err)
 	}
@@ -780,10 +854,9 @@ func executeAdmittedTurn(
 		}
 	}
 
-	// P1-11: Read and scrub native tool receipt; NEVER synthesize an empty `[]` when the
-	// receipt is missing, unreadable, invalid, or not bound to exact `(run_id, turn_id)`!
-	// Uses `*[]string` so `&[]string{}` serializes explicitly as `"mutating_tools": []`!
-	mutatingTools, evidenceStatus := readScrubbedToolReceipt(rt, toolReceiptFile, admitted.RunID, turnID)
+	// P1-11: Capture mutating-tool evidence strictly from the daemon's own supervised adapter
+	// stream parser — NEVER trusting a child-writable JSON file to self-report `[]`!
+	mutatingTools, evidenceStatus := bridge.ObservedToolEvidence()
 
 	msgReq := control.RoomMessageRequest{
 		WorkroomID:             admitted.WorkroomID,
@@ -834,91 +907,6 @@ func executeAdmittedTurn(
 		"mutated_files": mutatedFiles,
 		"diff_err":      diffErrMsg,
 		"exit_err":      errString(waitErr),
-	})
-}
-
-// readScrubbedToolReceipt parses and scrubs a turn's native tool receipt file.
-// Missing, unreadable, malformed, or unbound `(run_id, turn_id)` receipts return
-// `(nil, "unknown")`, while a verified empty receipt returns `(&[]string{}, "observed")`
-// so JSON serializes `"mutating_tools": []` explicitly on the wire (P1-11).
-func readScrubbedToolReceipt(rt *daemonRuntime, path, expectedRunID, expectedTurnID string) (*[]string, string) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, "unknown"
-	}
-	var receipt struct {
-		RunID         string   `json:"run_id"`
-		TurnID        string   `json:"turn_id"`
-		Observed      bool     `json:"observed"`
-		MutatingTools []string `json:"mutating_tools"`
-	}
-	if err := json.Unmarshal(raw, &receipt); err != nil || !receipt.Observed || receipt.MutatingTools == nil {
-		return nil, "unknown"
-	}
-	if receipt.RunID != expectedRunID || receipt.TurnID != expectedTurnID {
-		return nil, "unknown"
-	}
-	scrubbed := make([]string, 0, len(receipt.MutatingTools))
-	for _, tool := range receipt.MutatingTools {
-		cleaned, scrubErr := rt.scrubText([]byte(tool))
-		if scrubErr != nil {
-			return nil, "unknown"
-		}
-		scrubbed = append(scrubbed, strings.TrimSpace(string(cleaned)))
-	}
-	return &scrubbed, "observed"
-}
-
-func pushScrubbedDiffProjection(ctx context.Context, rt *daemonRuntime, taskID string, snap agentswitch.GitSnapshot) error {
-	raw, err := json.Marshal(control.DiffProjectionRequest{
-		Branch:       snap.Branch,
-		Head:         snap.HEAD,
-		Dirty:        snap.Dirty > 0,
-		ChangedPaths: snap.Dirty,
-		DiffStat:     snap.DiffStat,
-		PatchPreview: snap.PatchPreview,
-	})
-	if err != nil {
-		return err
-	}
-	scrubbed, err := rt.scrubStructured(raw)
-	if err != nil {
-		return err
-	}
-	return rt.client.UpdateDiffProjection(ctx, rt.token, taskID, scrubbed)
-}
-
-func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error {
-	flags := flag.NewFlagSet("workroom diff", flag.ContinueOnError)
-	taskID := flags.String("task", "", "task UUID")
-	worktreePath := flags.String("path", ".", "path inside the physical worktree")
-	statePath := flags.String("state", "", "state database path")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	if strings.TrimSpace(*taskID) == "" {
-		return errors.New("workroom diff requires --task")
-	}
-
-	rt, err := openRuntimeAt(ctx, *statePath)
-	if err != nil {
-		return err
-	}
-	defer rt.close()
-
-	snap, err := agentswitch.GitStatus(ctx, *worktreePath)
-	if err != nil {
-		return err
-	}
-	if err := pushScrubbedDiffProjection(ctx, rt, *taskID, snap); err != nil {
-		return err
-	}
-	return writeJSON(stdout, map[string]any{
-		"task_id":       *taskID,
-		"head":          snap.HEAD,
-		"branch":        snap.Branch,
-		"dirty":         snap.Dirty > 0,
-		"changed_paths": snap.Dirty,
 	})
 }
 

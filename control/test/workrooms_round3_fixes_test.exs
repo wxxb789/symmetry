@@ -504,6 +504,34 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     {:ok, snap_after_hb} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
     assert snap_after_hb["snapshot"]["diff"]["diff_stat"] =~ "lib/app.ex"
     assert snap_after_hb["snapshot"]["diff"]["patch_preview"] =~ "+new"
+
+    # P2-09: Re-registration of an existing worktree MUST ALSO preserve diff_stat & patch_preview!
+    wt_row =
+      Repo.one!(
+        from(w in "worktrees",
+          where: w.id == type(^ctx.wt_a, :binary_id),
+          select: %{git_dir: w.git_dir_fs_id, toplevel: w.toplevel_fs_id, common: w.git_common_dir_fs_id}
+        )
+      )
+
+    {:ok, {:updated, _}} =
+      Worktrees.register(
+        %{
+          "instance_id" => ctx.inst_a.id,
+          "worktree_id" => local_wt,
+          "git_dir_fs_id" => wt_row.git_dir,
+          "toplevel_fs_id" => wt_row.toplevel,
+          "git_common_dir_fs_id" => wt_row.common,
+          "toplevel" => "C:/repo",
+          "display_path" => "C:/repo",
+          "read_only" => %{"branch" => "feat/live-diff", "head" => head, "dirty" => true, "changed_paths" => 2}
+        },
+        instance_credential(ctx.inst_a)
+      )
+
+    {:ok, snap_after_reg} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    assert snap_after_reg["snapshot"]["diff"]["diff_stat"] =~ "lib/app.ex"
+    assert snap_after_reg["snapshot"]["diff"]["patch_preview"] =~ "+new"
   end
 
   test "R2 Control snapshot P1 & New P2: Claims.acquire revalidates task binding under lock and acquire/release share deterministic lock order without deadlock",
