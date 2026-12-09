@@ -157,6 +157,63 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 	return result, nil
 }
 
+// LookaheadJSONL reads complete valid JSONL records from path starting at
+// startOffset (strictly read-only, without rolling digests or cursor mutation)
+// across subsequent pages up to maxRecords records, invoking visit for each
+// record until visit returns false, EOF, malformed line, or the record budget
+// is reached. expectedFileID verifies the file has not been replaced.
+func LookaheadJSONL(
+	ctx context.Context,
+	path string,
+	expectedFileID string,
+	startOffset int64,
+	maxRecords int,
+	visit func(Record) bool,
+) error {
+	if path == "" || startOffset < 0 || maxRecords <= 0 || visit == nil {
+		return nil
+	}
+	file, info, err := openRegularNonBlocking(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	fileID := sourceFileID(file, info)
+	if expectedFileID != "" && fileID != "" && fileID != expectedFileID {
+		return ErrSourceChangedDuringRead
+	}
+	size := info.Size()
+	modTime := info.ModTime()
+	if startOffset >= size {
+		return nil
+	}
+	offset := startOffset
+	remaining := maxRecords
+	for offset < size && remaining > 0 {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		pageLines := min(maxDeltaLines, remaining)
+		records, consumed, _, malformed, readErr := readRecords(
+			ctx, file, offset, size, maxDeltaBytes, pageLines,
+		)
+		if readErr != nil {
+			return readErr
+		}
+		for _, rec := range records {
+			if !visit(rec) {
+				return ensureUnchanged(file, fileID, size, modTime)
+			}
+		}
+		remaining -= len(records)
+		if malformed != nil || consumed == 0 {
+			break
+		}
+		offset += consumed
+	}
+	return ensureUnchanged(file, fileID, size, modTime)
+}
+
 // ScanSnapshot evaluates one stable snapshot generation per file state, picks
 // the single deterministic canonical winner per logical row identity across the
 // entire file (never per physical page), and pages changed/new winners in

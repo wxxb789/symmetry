@@ -287,6 +287,20 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 	if !ok {
 		return Authorization{}, false, nil
 	}
+	auth, admitted, _, err := a.authorizeFromProbe(ref, probe, true)
+	return auth, admitted, err
+}
+
+// authorizeFromProbe evaluates the live admission policy (managed session
+// claim precedence first, then enrolled repository ad-hoc admission) for an
+// already-completed gitWorktreeProbe. incompleteProof is true when an enrolled
+// ad-hoc repository matched but physical filesystem identity could not be read
+// (so callers distinguish an incomplete probe from a confirmed revocation).
+func (a *EnrolledAuthority) authorizeFromProbe(
+	ref SourceRef,
+	probe gitWorktreeProbe,
+	rememberAdHoc bool,
+) (auth Authorization, admitted bool, incompleteProof bool, err error) {
 	sessionOwner := ref.OwnerSessionID
 	if sessionOwner == "" {
 		sessionOwner = ref.NativeSessionID
@@ -299,14 +313,14 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 			continue
 		}
 		if !managed.matchesWorktree(probe) {
-			return Authorization{}, false, nil
+			return Authorization{}, false, false, nil
 		}
 		repo, ok := a.repository(managed.RepositorySlug)
 		if !ok || repo.OriginURL != probe.originRemote {
-			return Authorization{}, false, nil
+			return Authorization{}, false, false, nil
 		}
 		if repo.WorktreeRoot != "" && !sameDirectory(repo.WorktreeRoot, probe.toplevel) {
-			return Authorization{}, false, nil
+			return Authorization{}, false, false, nil
 		}
 		fp := managedAuthFingerprint(repo, managed)
 		return Authorization{
@@ -316,7 +330,7 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 			WorktreeRoot:     probe.toplevel,
 			AuthFingerprint:  fp,
 			EnrollmentDigest: repoEnrollmentDigest(repo),
-		}, true, nil
+		}, true, false, nil
 	}
 	for _, repo := range a.repos {
 		if repo.OriginURL != probe.originRemote {
@@ -327,23 +341,25 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 		}
 		id := probe.physicalIdentity()
 		if !id.Complete() {
-			return Authorization{}, false, nil
+			return Authorization{}, false, true, nil
 		}
 		fp := adHocAuthFingerprint(repo, id)
-		a.rememberAdHocBinding(fp, adHocWorktreeBinding{
-			repoSlug: repo.Slug,
-			toplevel: probe.toplevel,
-			identity: id,
-		})
+		if rememberAdHoc {
+			a.rememberAdHocBinding(fp, adHocWorktreeBinding{
+				repoSlug: repo.Slug,
+				toplevel: probe.toplevel,
+				identity: id,
+			})
+		}
 		return Authorization{
 			Origin:           OriginLocalAdhoc,
 			RepositorySlug:   repo.Slug,
 			WorktreeRoot:     probe.toplevel,
 			AuthFingerprint:  fp,
 			EnrollmentDigest: repoEnrollmentDigest(repo),
-		}, true, nil
+		}, true, false, nil
 	}
-	return Authorization{}, false, nil
+	return Authorization{}, false, false, nil
 }
 
 func (a *EnrolledAuthority) AuthorizeOutbox(ctx context.Context, ref OutboxAuthRef) (bool, error) {
@@ -407,6 +423,18 @@ func (a *EnrolledAuthority) VerifyOutbox(ctx context.Context, ref OutboxAuthRef)
 		}
 		return OutboxAuthRevoked, nil
 	case OriginLocalAdhoc:
+		// If an enrolled managed claim now owns this harness/native session,
+		// an older local_adhoc stage is superseded and MUST be revoked.
+		sessionOwner := ref.OwnerSessionID
+		if sessionOwner == "" {
+			sessionOwner = ref.NativeSessionID
+		}
+		for _, managed := range a.managed {
+			if managed.HarnessKind == ref.Kind &&
+				(managed.NativeSessionID == ref.NativeSessionID || managed.NativeSessionID == sessionOwner) {
+				return OutboxAuthRevoked, nil
+			}
+		}
 		if repo.WorktreeRoot != "" {
 			// For a root-pinned repository, probe the live pinned Git worktree
 			// directly so both physical worktree identity AND live origin remote
@@ -431,7 +459,7 @@ func (a *EnrolledAuthority) VerifyOutbox(ctx context.Context, ref OutboxAuthRef)
 			}
 			liveID := probe.physicalIdentity()
 			if !liveID.Complete() {
-				return OutboxAuthRevoked, nil
+				return OutboxAuthProofMissing, nil
 			}
 			if adHocAuthFingerprint(repo, liveID) == ref.AuthFingerprint {
 				return OutboxAuthAllowed, nil
@@ -470,7 +498,11 @@ func (a *EnrolledAuthority) VerifyOutbox(ctx context.Context, ref OutboxAuthRef)
 		if !ok || !sameDirectory(binding.toplevel, probe.toplevel) || probe.originRemote != repo.OriginURL {
 			return OutboxAuthRevoked, nil
 		}
-		if !binding.identity.Equal(probe.physicalIdentity()) {
+		liveID := probe.physicalIdentity()
+		if !liveID.Complete() {
+			return OutboxAuthProofMissing, nil
+		}
+		if !binding.identity.Equal(liveID) {
 			return OutboxAuthRevoked, nil
 		}
 		return OutboxAuthAllowed, nil
@@ -604,32 +636,41 @@ func (a *EnrolledAuthority) VerifyUnpinnedRediscovery(
 	if !ok {
 		return OutboxAuthRevoked, nil
 	}
-	repo, ok := a.repository(stage.Binding.RepositorySlug)
-	if !ok {
-		return OutboxAuthRevoked, nil
+	// Evaluate the full live admission policy (including managed session claim
+	// precedence) so a newly admitted managed run claim supersedes and revokes
+	// an older local_adhoc outbox stage instead of replaying stale provenance.
+	current, admitted, incompleteProof, err := a.authorizeFromProbe(ref, probe, false)
+	if err != nil {
+		return OutboxAuthProofMissing, err
 	}
-	if stage.EnrollmentDigest != "" && stage.EnrollmentDigest != repoEnrollmentDigest(repo) {
-		return OutboxAuthRevoked, nil
-	}
-	if repo.OriginURL != probe.originRemote {
-		return OutboxAuthRevoked, nil
-	}
-	if repo.WorktreeRoot != "" && !sameDirectory(repo.WorktreeRoot, probe.toplevel) {
-		return OutboxAuthRevoked, nil
-	}
-	id := probe.physicalIdentity()
-	if !id.Complete() {
+	if incompleteProof {
 		return OutboxAuthProofMissing, nil
 	}
-	fp := adHocAuthFingerprint(repo, id)
-	if fp != stage.AuthFingerprint {
+	if !admitted {
 		return OutboxAuthRevoked, nil
 	}
-	a.rememberAdHocBinding(fp, adHocWorktreeBinding{
-		repoSlug: repo.Slug,
-		toplevel: probe.toplevel,
-		identity: id,
-	})
+	if stage.Binding.Origin != current.Origin ||
+		stage.Binding.RepositorySlug != current.RepositorySlug ||
+		stage.Binding.RunID != current.RunID {
+		return OutboxAuthRevoked, nil
+	}
+	if stage.EnrollmentDigest != "" && stage.EnrollmentDigest != current.EnrollmentDigest {
+		return OutboxAuthRevoked, nil
+	}
+	if current.AuthFingerprint != stage.AuthFingerprint {
+		return OutboxAuthRevoked, nil
+	}
+	if current.Origin == OriginLocalAdhoc {
+		id := probe.physicalIdentity()
+		if !id.Complete() {
+			return OutboxAuthProofMissing, nil
+		}
+		a.rememberAdHocBinding(current.AuthFingerprint, adHocWorktreeBinding{
+			repoSlug: current.RepositorySlug,
+			toplevel: probe.toplevel,
+			identity: id,
+		})
+	}
 	return OutboxAuthAllowed, nil
 }
 
@@ -716,30 +757,36 @@ func probeGitWorktree(ctx context.Context, dir string) (gitWorktreeProbe, bool, 
 		"--show-toplevel", "--git-dir", "--git-common-dir",
 	)
 	if err != nil {
-		if isGitNegativeResult(err) {
+		if isGitStderrMatch(err, "not a git repository", "must be run in a work tree") {
 			return gitWorktreeProbe{}, false, nil
 		}
 		return gitWorktreeProbe{}, false, err
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) == 0 {
+		return gitWorktreeProbe{}, false, errors.New("collector: incomplete git rev-parse output")
+	}
+	if strings.TrimSpace(lines[0]) == "false" {
+		return gitWorktreeProbe{}, false, nil
+	}
 	if len(lines) < 4 || strings.TrimSpace(lines[0]) != "true" {
-		return gitWorktreeProbe{}, false, nil
+		return gitWorktreeProbe{}, false, errors.New("collector: incomplete git rev-parse output")
 	}
-	toplevel, ok := resolveExistingDir(strings.TrimSpace(lines[1]))
-	if !ok {
-		return gitWorktreeProbe{}, false, nil
+	toplevel, err := requireProbeDir(lines[1], "git toplevel")
+	if err != nil {
+		return gitWorktreeProbe{}, false, err
 	}
-	gitDir, ok := resolveExistingDir(strings.TrimSpace(lines[2]))
-	if !ok {
-		return gitWorktreeProbe{}, false, nil
+	gitDir, err := requireProbeDir(lines[2], "git-dir")
+	if err != nil {
+		return gitWorktreeProbe{}, false, err
 	}
-	gitCommonDir, ok := resolveExistingDir(strings.TrimSpace(lines[3]))
-	if !ok {
-		return gitWorktreeProbe{}, false, nil
+	gitCommonDir, err := requireProbeDir(lines[3], "git-common-dir")
+	if err != nil {
+		return gitWorktreeProbe{}, false, err
 	}
 	remoteOut, err := runGitReadOnlyFn(ctx, toplevel, "remote", "get-url", "origin")
 	if err != nil {
-		if isGitNegativeResult(err) {
+		if isGitStderrMatch(err, "no such remote") {
 			return gitWorktreeProbe{}, false, nil
 		}
 		return gitWorktreeProbe{}, false, err
@@ -759,24 +806,58 @@ func probeGitWorktree(ctx context.Context, dir string) (gitWorktreeProbe, bool, 
 	}, true, nil
 }
 
-// isGitNegativeResult reports whether err is a normal non-zero exit from git
-// (such as exit 128 "not a git repository" or exit 2 "no such remote") rather
-// than a timeout, cancellation, spawn failure, or output-limit failure.
-func isGitNegativeResult(err error) bool {
+func requireProbeDir(raw, label string) (string, error) {
+	resolved, ok, err := resolveExistingDirChecked(strings.TrimSpace(raw))
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", fmt.Errorf("collector: %s disappeared during probe", label)
+	}
+	return resolved, nil
+}
+
+// gitCommandExitError captures a non-zero git exit with bounded stderr to
+// distinguish positive negative verdicts from operational/transient errors.
+type gitCommandExitError struct {
+	code   int
+	stderr string
+	err    error
+}
+
+func (e *gitCommandExitError) Error() string {
+	if e.stderr != "" {
+		return fmt.Sprintf("%v: %s", e.err, e.stderr)
+	}
+	return e.err.Error()
+}
+
+func (e *gitCommandExitError) Unwrap() error { return e.err }
+
+// isGitStderrMatch reports whether err is a clean non-zero git exit whose
+// stderr contains any of the specified positive-verdict substrings.
+func isGitStderrMatch(err error, needles ...string) bool {
 	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return false
 	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
+	var gitErr *gitCommandExitError
+	if !errors.As(err, &gitErr) {
 		return false
 	}
-	return exitErr.Exited() && exitErr.ExitCode() > 0
+	lower := strings.ToLower(gitErr.stderr)
+	for _, needle := range needles {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 type boundedWriter struct {
-	buf   bytes.Buffer
-	limit int
-	over  bool
+	buf             bytes.Buffer
+	limit           int
+	over            bool
+	discardOverflow bool
 }
 
 func (w *boundedWriter) Write(p []byte) (int, error) {
@@ -790,6 +871,9 @@ func (w *boundedWriter) Write(p []byte) (int, error) {
 	}
 	if len(p) > remaining {
 		w.over = true
+		if w.discardOverflow {
+			return len(p), nil
+		}
 		return 0, errors.New("collector: git probe output exceeds limit")
 	}
 	return len(p), nil
@@ -802,10 +886,20 @@ func runGitReadOnly(ctx context.Context, dir string, args ...string) (string, er
 	cmd := exec.CommandContext(probeCtx, "git", cmdArgs...)
 	cmd.Env = sanitizedGitEnv()
 	stdout := &boundedWriter{limit: MaxGitProbeOutputBytes}
+	stderr := &boundedWriter{limit: 4096, discardOverflow: true}
 	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		if probeCtx.Err() != nil {
 			return "", probeCtx.Err()
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.Exited() {
+			return "", &gitCommandExitError{
+				code:   exitErr.ExitCode(),
+				stderr: strings.TrimSpace(stderr.buf.String()),
+				err:    err,
+			}
 		}
 		return "", err
 	}
@@ -831,12 +925,16 @@ func sanitizedGitEnv() []string {
 			upper == "GIT_OBJECT_DIRECTORY",
 			upper == "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 			upper == "GIT_OPTIONAL_LOCKS",
+			upper == "LC_ALL",
+			upper == "LC_MESSAGES",
+			upper == "LANG",
+			upper == "LANGUAGE",
 			strings.HasPrefix(upper, "GIT_CONFIG"):
 			continue
 		}
 		filtered = append(filtered, entry)
 	}
-	filtered = append(filtered, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	filtered = append(filtered, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	return filtered
 }
 

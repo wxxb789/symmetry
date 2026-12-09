@@ -53,7 +53,7 @@ func (Codex) ParseIncremental(
 		cursor.PrefixSHA256 = ""
 		cursor.TailSHA256 = ""
 	}
-	output, stopCoord := decodeCodexWithScan(scan.Records, ref, cursor, scan.More, scan.FileID)
+	output, stopCoord := decodeCodexWithScan(ctx, scan.Records, ref, cursor, scan.More, scan.FileID, scan.NextOffset)
 	delta := collector.DeltaFromScan(scan, output.Turns)
 	codexApplyStopCoord(&delta, stopCoord)
 	if output.Session != nil {
@@ -70,16 +70,18 @@ func decodeCodex(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 ) parseOutput {
-	out, _ := decodeCodexWithScan(records, ref, cursor, false, cursor.FileID)
+	out, _ := decodeCodexWithScan(context.Background(), records, ref, cursor, false, cursor.FileID, 0)
 	return out
 }
 
 func decodeCodexWithScan(
+	ctx context.Context,
 	records []collector.Record,
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 	hasMorePages bool,
 	expectedFileID string,
+	scanNextOffset int64,
 ) (parseOutput, *codexCheckpointCoord) {
 	session := newCollectedSession("codex", ref)
 	saved := codexContinuation{}
@@ -153,7 +155,9 @@ func decodeCodexWithScan(
 
 	unsupported := 0
 	var stopCoord *codexCheckpointCoord
+	var fenceState *codexFenceLookahead
 
+recordLoop:
 	for recIdx, record := range records {
 		beforeDrafts := len(drafts)
 		recCoord := codexCheckpointCoord{
@@ -204,6 +208,9 @@ func decodeCodexWithScan(
 			} else {
 				turnSeq++
 				turnKey = opaqueKey("turnseq", itoa(turnSeq))
+			}
+			if fenceState != nil && fenceState.turnKey != turnKey {
+				fenceState = nil
 			}
 			messages.resetActiveTurnPublished(turnKey)
 			flushAtCoord(recCoord, turnKey, false)
@@ -259,7 +266,16 @@ func decodeCodexWithScan(
 				} else if messages.consumeEventCredit(turnKey, pairKey) {
 					lastCoord = recCoord
 					continue
+				} else if messages.consumeReservedOverflow(turnKey, pairKey) {
+					// Satisfied an earlier reserved fenced event_msg; emit
+					// canonically without adding an extra Canonical credit.
 				} else {
+					if fenceState != nil && fenceState.turnKey == turnKey {
+						// This canonical was counted in fenceState's ahead pool
+						// before we reached it; consume that slot now that it is
+						// already behind us (recorded as a Canonical credit).
+						fenceState.reserveCanonical(pairKey)
+					}
 					messages.addCanonicalCredit(pairKey)
 				}
 				resolved, ok := roleOf(role)
@@ -334,6 +350,9 @@ func decodeCodexWithScan(
 			case "task_started":
 				if tid := fieldString(payload, "turn_id"); tid != "" {
 					turnKey = opaqueKey("turn", tid)
+					if fenceState != nil && fenceState.turnKey != turnKey {
+						fenceState = nil
+					}
 					messages.resetActiveTurnPublished(turnKey)
 					flushAtCoord(recCoord, turnKey, false)
 				}
@@ -376,18 +395,46 @@ func decodeCodexWithScan(
 			// advancing past this record.
 			if messages.isOverflowFenced(turnKey) || messages.activeTurnProofCount(turnKey) >= maxMessageLedger {
 				messages.OverflowFencedKey = turnKey
-				pairFenced, turnBoundary := codexFenceResolution(records, recIdx+1, turnKey, pairKey)
-				if pairFenced {
-					// A canonical response_item for this exact message appears
-					// later in the same turn and will publish it canonically.
-					lastCoord = recCoord
-					continue
+				if fenceState == nil || fenceState.turnKey != turnKey {
+					fenceState = buildCodexFenceLookahead(
+						ctx, records, recIdx+1, turnKey, turnSeq,
+						messages, ref.Path, expectedFileID, hasMorePages, scanNextOffset,
+					)
 				}
-				if turnBoundary {
-					// The turn ends later in this scan; emit this fallback
-					// directly without growing PublishedEvents past the cap
-					// (no future poll can ever see a canonical mirror for this
-					// closed turn).
+				if fenceState.reserveCanonical(pairKey) {
+					// A distinct canonical response_item for this exact message
+					// (beyond already-outstanding proof) appears later in the
+					// same turn and will publish it canonically.
+					if messages.reservedOverflowCount(turnKey) < maxMessageLedger {
+						messages.addReservedOverflow(turnKey, pairKey)
+						lastCoord = recCoord
+						continue
+					}
+					// Reserved overflow cap reached: restore the unused slot and
+					// stop at lastCoord (do NOT fall through to turnClosed and
+					// double-emit an event whose canonical mirror exists ahead).
+					fenceState.availableCanonical[pairKey]++
+					unsupported++
+					stopped := lastCoord
+					stopCoord = &stopped
+					break recordLoop
+				}
+				if !fenceState.turnClosed {
+					// Neither a distinct canonical mirror for this message nor a
+					// turn boundary appears ahead: STOP at lastCoord, leaving
+					// this record unconsumed in the file until pairing or a
+					// verified turn boundary releases the fence, and surface
+					// Unsupported.
+					unsupported++
+					stopped := lastCoord
+					stopCoord = &stopped
+					break recordLoop
+				}
+				if fenceState.turnClosed {
+					// The turn ends later in this file (on this page or a
+					// verified subsequent page) and no unmatched canonical for
+					// this message exists ahead in the turn; emit this fallback
+					// directly without growing PublishedEvents past the cap.
 					drafts = append(drafts, collector.TurnDraft{
 						Role:               resolved,
 						Model:              model,
@@ -403,21 +450,10 @@ func decodeCodexWithScan(
 					lastCoord = recCoord
 					continue
 				}
-				// Neither a canonical mirror for this message nor a turn
-				// boundary appears ahead: STOP at lastCoord, leaving this
-				// record unconsumed in the file until pairing or a verified
-				// turn boundary releases the fence, and surface Unsupported.
-				unsupported++
-				stopped := lastCoord
-				stopCoord = &stopped
-				break
 			}
 			pf := pendingFallbackEvent{
 				Key:          pairKey,
 				Offset:       record.Offset,
-				EndOffset:    record.EndOffset,
-				PrefixSHA256: record.PrefixSHA256,
-				TailSHA256:   record.TailSHA256,
 				RecordSHA256: lineSHA256(record.Line),
 				TurnKey:      turnKey,
 				ModelOffset:  modelOffset,
@@ -425,21 +461,18 @@ func decodeCodexWithScan(
 				Foreign:      foreign,
 			}
 			livePending[liveKey(pf)] = collector.TurnDraft{
-				Role:               resolved,
-				Model:              model,
-				Content:            text,
-				NativeSeedHint:     foreign,
-				OccurredAt:         occurredAt,
-				SourceOffsetEnd:    record.EndOffset,
-				SourcePrefixSHA256: record.PrefixSHA256,
-				SourceTailSHA256:   record.TailSHA256,
+				Role:           resolved,
+				Model:          model,
+				Content:        text,
+				NativeSeedHint: foreign,
+				OccurredAt:     occurredAt,
 			}
 			if !messages.enqueuePending(pf) {
 				delete(livePending, liveKey(pf))
 				unsupported++
 				stopped := lastCoord
 				stopCoord = &stopped
-				break
+				break recordLoop
 			}
 		}
 		stampRecordCheckpoint(drafts, beforeDrafts, record, currentCont())

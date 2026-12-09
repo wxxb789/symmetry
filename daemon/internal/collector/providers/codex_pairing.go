@@ -1,12 +1,18 @@
 package providers
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 )
+
+// maxCodexFenceLookaheadRecords bounds cross-page read-ahead when resolving an
+// overflow fence so a turn boundary beyond the initial 2,048-record scan page
+// is still reachable without unbounded file scanning.
+const maxCodexFenceLookaheadRecords = 65536
 
 // codexContinuation persists ONLY bounded, opaque non-secret continuation
 // state: hashed pending call keys + offsets, hashed own-session/turn markers,
@@ -31,9 +37,6 @@ type codexContinuation struct {
 type pendingFallbackEvent struct {
 	Key          string `json:"k"`
 	Offset       int64  `json:"o"`
-	EndOffset    int64  `json:"eo,omitempty"`
-	PrefixSHA256 string `json:"p,omitempty"`
-	TailSHA256   string `json:"t,omitempty"`
 	RecordSHA256 string `json:"h"`
 	TurnKey      string `json:"tk,omitempty"`
 	ModelOffset  int64  `json:"mo,omitempty"`
@@ -58,6 +61,7 @@ type messageLedger struct {
 	PublishedTurnKey  string                    `json:"ptk,omitempty"`
 	PublishedEvents   map[string]int            `json:"pe,omitempty"`
 	OverflowFencedKey string                    `json:"ofk,omitempty"`
+	ReservedOverflow  map[string]int            `json:"ro,omitempty"`
 }
 
 func newMessageLedger(ledger *messageLedger) *messageLedger {
@@ -194,7 +198,48 @@ func (l *messageLedger) resetActiveTurnPublished(newTurnKey string) {
 	}
 	if l.OverflowFencedKey != "" && l.OverflowFencedKey != newTurnKey {
 		l.OverflowFencedKey = ""
+		clear(l.ReservedOverflow)
 	}
+}
+
+func (l *messageLedger) addReservedOverflow(turnKey, key string) {
+	if l == nil || key == "" {
+		return
+	}
+	if l.ReservedOverflow == nil {
+		l.ReservedOverflow = make(map[string]int, 4)
+	}
+	l.OverflowFencedKey = turnKey
+	l.ReservedOverflow[key]++
+}
+
+// reservedOverflowCount returns the total count of reserved overflow events
+// held for turnKey.
+func (l *messageLedger) reservedOverflowCount(turnKey string) int {
+	if l == nil || l.OverflowFencedKey != turnKey {
+		return 0
+	}
+	total := 0
+	for _, cnt := range l.ReservedOverflow {
+		if cnt > 0 {
+			total += cnt
+		}
+	}
+	return total
+}
+
+func (l *messageLedger) consumeReservedOverflow(turnKey, key string) bool {
+	if l == nil || key == "" || l.OverflowFencedKey != turnKey {
+		return false
+	}
+	if l.ReservedOverflow[key] > 0 {
+		l.ReservedOverflow[key]--
+		if l.ReservedOverflow[key] == 0 {
+			delete(l.ReservedOverflow, key)
+		}
+		return true
+	}
+	return false
 }
 
 // consumeEventCredit consumes one published-fallback Event credit one-to-one.
@@ -413,14 +458,11 @@ func reconstructCodexFallbackEvent(
 		model = reconstructCodexModel(path, pf.ModelOffset, expectedFileID)
 	}
 	return collector.TurnDraft{
-		Role:               resolved,
-		Model:              model,
-		Content:            text,
-		NativeSeedHint:     pf.Foreign,
-		OccurredAt:         occurredAt,
-		SourceOffsetEnd:    pf.EndOffset,
-		SourcePrefixSHA256: pf.PrefixSHA256,
-		SourceTailSHA256:   pf.TailSHA256,
+		Role:           resolved,
+		Model:          model,
+		Content:        text,
+		NativeSeedHint: pf.Foreign,
+		OccurredAt:     occurredAt,
 	}, true
 }
 
@@ -437,47 +479,133 @@ func codexApplyStopCoord(delta *collector.ParseDelta, stop *codexCheckpointCoord
 	delta.More = false
 }
 
-// codexFenceResolution looks ahead in the current scan starting at startIdx to
-// check whether the fenced active turn can safely resolve without growing
-// PublishedEvents past maxMessageLedger:
-//   - pairFenced: a canonical response_item for fencedPairKey appears later in
-//     the same turn (so the redundant event_msg can be skipped and the canonical
-//     will publish it cleanly).
-//   - turnBoundary: a turn_context or task_started ends the fenced turn later in
-//     this scan (so this overflow event can be safely emitted without expanding
-//     active-turn PublishedEvents).
-func codexFenceResolution(
+// codexFenceLookahead caches exact one-to-one canonical availability and turn
+// closure for a fenced turn. Each canonical response_item ahead in the same
+// turn is counted once, reduced by any already-outstanding proof (PendingQueue
+// + PublishedEvents) for that pairKey, and consumed at most once via
+// reserveCanonical so repeated overflow events never double-claim one mirror.
+type codexFenceLookahead struct {
+	turnKey            string
+	availableCanonical map[string]int
+	turnClosed         bool
+}
+
+func (l *codexFenceLookahead) reserveCanonical(pairKey string) bool {
+	if l == nil || pairKey == "" {
+		return false
+	}
+	if l.availableCanonical[pairKey] > 0 {
+		l.availableCanonical[pairKey]--
+		return true
+	}
+	return false
+}
+
+func buildCodexFenceLookahead(
+	ctx context.Context,
 	records []collector.Record,
 	startIdx int,
 	turnKey string,
-	fencedPairKey string,
-) (pairFenced bool, turnBoundary bool) {
+	turnSeq int,
+	messages *messageLedger,
+	path string,
+	expectedFileID string,
+	hasMorePages bool,
+	scanNextOffset int64,
+) *codexFenceLookahead {
+	state := &codexFenceLookahead{
+		turnKey:            turnKey,
+		availableCanonical: make(map[string]int),
+	}
+	// Track outstanding proof already held for this turn so canonical mirrors
+	// that will cancel already-published or already-queued fallbacks are not
+	// double-counted as available for new overflow events.
+	outstanding := make(map[string]int)
+	if messages != nil {
+		if messages.PublishedTurnKey == turnKey {
+			for k, cnt := range messages.PublishedEvents {
+				if cnt > 0 {
+					outstanding[k] += cnt
+				}
+			}
+		}
+		for _, pf := range messages.PendingQueue {
+			if pf.TurnKey == turnKey {
+				outstanding[pf.Key]++
+			}
+		}
+		if messages.OverflowFencedKey == turnKey {
+			for k, cnt := range messages.ReservedOverflow {
+				if cnt > 0 {
+					outstanding[k] += cnt
+				}
+			}
+		}
+	}
+	simSeq := turnSeq
+	visitObject := func(object jsonObject) bool {
+		if nextKey, changed := codexNextTurnKey(object, turnKey, &simSeq); changed && nextKey != turnKey {
+			state.turnClosed = true
+			return false
+		}
+		if pairKey, ok := codexCanonicalMirrorKey(object, turnKey); ok {
+			if outstanding[pairKey] > 0 {
+				outstanding[pairKey]--
+			} else {
+				state.availableCanonical[pairKey]++
+			}
+		}
+		return true
+	}
 	for i := startIdx; i < len(records); i++ {
 		object, ok := decodeObject(records[i].Line)
 		if !ok {
 			continue
 		}
-		if codexIsTurnBoundaryEvent(object) {
-			return pairFenced, true
-		}
-		if pairKey, ok := codexCanonicalMirrorKey(object, turnKey); ok && pairKey == fencedPairKey {
-			pairFenced = true
+		if !visitObject(object) {
+			return state
 		}
 	}
-	return pairFenced, false
+	// If the current scan page reached its limit without closing the fenced
+	// turn, perform bounded read-only lookahead across subsequent pages without
+	// advancing the acknowledged cursor or emitting records past the fence.
+	if hasMorePages && path != "" && scanNextOffset > 0 {
+		_ = collector.LookaheadJSONL(
+			ctx, path, expectedFileID, scanNextOffset, maxCodexFenceLookaheadRecords,
+			func(rec collector.Record) bool {
+				object, ok := decodeObject(rec.Line)
+				if !ok {
+					return true
+				}
+				return visitObject(object)
+			},
+		)
+	}
+	return state
 }
 
-func codexIsTurnBoundaryEvent(object jsonObject) bool {
+// codexNextTurnKey mirrors the Codex decoder's exact turn-key transition logic
+// for turn_context and task_started so a repeated marker for the SAME turnKey
+// is never misclassified as turn closure.
+func codexNextTurnKey(object jsonObject, currentTurnKey string, turnSeq *int) (string, bool) {
 	switch fieldString(object, "type") {
 	case "turn_context":
-		return true
+		payload := nested(object, "payload")
+		if tid := firstNonEmpty(fieldString(payload, "turn_id"), fieldString(payload, "id")); tid != "" {
+			next := opaqueKey("turn", tid)
+			return next, next != currentTurnKey
+		}
+		*turnSeq++
+		next := opaqueKey("turnseq", itoa(*turnSeq))
+		return next, next != currentTurnKey
 	case "event_msg":
 		payload := nested(object, "payload")
 		if payload != nil && fieldString(payload, "type") == "task_started" && fieldString(payload, "turn_id") != "" {
-			return true
+			next := opaqueKey("turn", fieldString(payload, "turn_id"))
+			return next, next != currentTurnKey
 		}
 	}
-	return false
+	return currentTurnKey, false
 }
 
 func codexCanonicalMirrorKey(object jsonObject, turnKey string) (string, bool) {
