@@ -239,9 +239,11 @@ type archiveIngestResponse struct {
 }
 
 type archiveIngestResponseSession struct {
-	SessionID      string                      `json:"session_id"`
-	IncarnationSeq int                         `json:"incarnation_seq"`
-	Turns          []archiveIngestResponseTurn `json:"turns"`
+	SessionID       string                      `json:"session_id"`
+	HarnessKind     string                      `json:"harness_kind"`
+	NativeSessionID string                      `json:"native_session_id"`
+	IncarnationSeq  int                         `json:"incarnation_seq"`
+	Turns           []archiveIngestResponseTurn `json:"turns"`
 }
 
 type archiveIngestResponseTurn struct {
@@ -256,20 +258,29 @@ type expectedAckTurn struct {
 	turnSeq        int
 }
 
+type expectedAckSessionKey struct {
+	harnessKind     string
+	nativeSessionID string
+}
+
 type expectedAckSession struct {
-	turns []expectedAckTurn
+	harnessKind     string
+	nativeSessionID string
+	turns           []expectedAckTurn
 }
 
 type expectedAckRequest struct {
 	sessions []expectedAckSession
-	total    int
 }
 
 func decodeExpectedRequestForAck(raw []byte, batch EncodedBatch) (*expectedAckRequest, error) {
 	var req struct {
-		BatchID  string `json:"batch_id"`
-		Sessions []struct {
-			Turns []struct {
+		SchemaVersion string `json:"schema_version"`
+		BatchID       string `json:"batch_id"`
+		Sessions      []struct {
+			HarnessKind     string `json:"harness_kind"`
+			NativeSessionID string `json:"native_session_id"`
+			Turns           []struct {
 				IncarnationSeq int `json:"incarnation_seq"`
 				TurnSeq        int `json:"turn_seq"`
 			} `json:"turns"`
@@ -278,32 +289,54 @@ func decodeExpectedRequestForAck(raw []byte, batch EncodedBatch) (*expectedAckRe
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, fmt.Errorf("%w: parse encoded batch json: %v", ErrInvalidBatch, err)
 	}
-	if req.BatchID != "" && req.BatchID != batch.BatchID {
+	if req.SchemaVersion != ArchiveIngestSchemaVersion {
+		return nil, fmt.Errorf("%w: encoded batch schema_version %q does not match %q", ErrInvalidBatch, req.SchemaVersion, ArchiveIngestSchemaVersion)
+	}
+	if !isLowerUUID(req.BatchID) || req.BatchID != batch.BatchID {
 		return nil, fmt.Errorf("%w: encoded batch_id %q does not match metadata %q", ErrInvalidBatch, req.BatchID, batch.BatchID)
 	}
 	if len(req.Sessions) == 0 {
-		if batch.TurnCount > 0 {
-			// Non-archive synthetic test fixture payloads (e.g. `{"hello":"archive"}`)
-			// without sessions still require non-empty receipt coverage for batch.TurnCount.
-			return &expectedAckRequest{total: batch.TurnCount}, nil
-		}
-		return &expectedAckRequest{}, nil
+		return nil, fmt.Errorf("%w: encoded batch has no sessions", ErrInvalidBatch)
 	}
 	out := &expectedAckRequest{
 		sessions: make([]expectedAckSession, 0, len(req.Sessions)),
 	}
+	seenSessionKeys := make(map[expectedAckSessionKey]struct{}, len(req.Sessions))
+	totalTurns := 0
 	for _, s := range req.Sessions {
-		expSess := expectedAckSession{
-			turns: make([]expectedAckTurn, 0, len(s.Turns)),
+		if !IsValidWireHarnessKind(s.HarnessKind) || len(s.NativeSessionID) < 1 || len(s.NativeSessionID) > MaxNativeSessionIDBytes {
+			return nil, fmt.Errorf("%w: encoded batch session has invalid harness_kind or native_session_id", ErrInvalidBatch)
 		}
+		sk := expectedAckSessionKey{harnessKind: s.HarnessKind, nativeSessionID: s.NativeSessionID}
+		if _, dup := seenSessionKeys[sk]; dup {
+			return nil, fmt.Errorf("%w: duplicate session (%s, %s) in encoded batch", ErrInvalidBatch, s.HarnessKind, s.NativeSessionID)
+		}
+		seenSessionKeys[sk] = struct{}{}
+		expSess := expectedAckSession{
+			harnessKind:     s.HarnessKind,
+			nativeSessionID: s.NativeSessionID,
+			turns:           make([]expectedAckTurn, 0, len(s.Turns)),
+		}
+		seenSrcCoords := make(map[expectedAckTurn]struct{}, len(s.Turns))
 		for _, t := range s.Turns {
+			if !isSafeWireSeq(t.IncarnationSeq) || !isSafeWireSeq(t.TurnSeq) {
+				return nil, fmt.Errorf("%w: encoded batch turn has invalid coordinates", ErrInvalidBatch)
+			}
+			coord := expectedAckTurn{incarnationSeq: t.IncarnationSeq, turnSeq: t.TurnSeq}
+			if _, dup := seenSrcCoords[coord]; dup {
+				return nil, fmt.Errorf("%w: duplicate turn coordinate (%d,%d) in encoded batch", ErrInvalidBatch, t.IncarnationSeq, t.TurnSeq)
+			}
+			seenSrcCoords[coord] = struct{}{}
 			expSess.turns = append(expSess.turns, expectedAckTurn{
 				incarnationSeq: t.IncarnationSeq,
 				turnSeq:        t.TurnSeq,
 			})
-			out.total++
+			totalTurns++
 		}
 		out.sessions = append(out.sessions, expSess)
+	}
+	if batch.TurnCount > 0 && totalTurns != batch.TurnCount {
+		return nil, fmt.Errorf("%w: encoded turn count %d does not match metadata %d", ErrInvalidBatch, totalTurns, batch.TurnCount)
 	}
 	return out, nil
 }
@@ -335,6 +368,9 @@ func validateIngestResponseBody(body []byte, expectedBatchID string, expected *e
 		if !isLowerUUID(sess.SessionID) || !isSafeWireSeq(sess.IncarnationSeq) {
 			return fmt.Errorf("collector: invalid session entry in ingest ack for batch %s", expectedBatchID)
 		}
+		if !IsValidWireHarnessKind(sess.HarnessKind) || len(sess.NativeSessionID) < 1 || len(sess.NativeSessionID) > MaxNativeSessionIDBytes {
+			return fmt.Errorf("collector: invalid session identity in ingest ack for batch %s", expectedBatchID)
+		}
 		for _, turn := range sess.Turns {
 			if !isLowerUUID(turn.TurnID) || !isSafeWireSeq(turn.IncarnationSeq) || !isSafeWireSeq(turn.TurnSeq) {
 				return fmt.Errorf("collector: invalid turn entry in ingest ack for batch %s", expectedBatchID)
@@ -348,57 +384,62 @@ func validateIngestResponseBody(body []byte, expectedBatchID string, expected *e
 	if expected == nil {
 		return nil
 	}
-	if len(expected.sessions) > 0 {
-		if len(ack.Sessions) != len(expected.sessions) {
-			return fmt.Errorf("collector: ingest ack session count %d does not cover sent sessions %d for batch %s",
-				len(ack.Sessions), len(expected.sessions), expectedBatchID)
+	if len(ack.Sessions) != len(expected.sessions) {
+		return fmt.Errorf("collector: ingest ack session count %d does not cover sent sessions %d for batch %s",
+			len(ack.Sessions), len(expected.sessions), expectedBatchID)
+	}
+	seenSessionIDs := make(map[string]struct{}, len(ack.Sessions))
+	for i, expSess := range expected.sessions {
+		gotSess := ack.Sessions[i]
+		if gotSess.HarnessKind != expSess.harnessKind || gotSess.NativeSessionID != expSess.nativeSessionID {
+			return fmt.Errorf("collector: ingest ack session[%d] identity (%s,%s) does not match sent (%s,%s) for batch %s",
+				i, gotSess.HarnessKind, gotSess.NativeSessionID, expSess.harnessKind, expSess.nativeSessionID, expectedBatchID)
 		}
-		for i, expSess := range expected.sessions {
-			gotSess := ack.Sessions[i]
-			if len(gotSess.Turns) != len(expSess.turns) {
-				return fmt.Errorf("collector: ingest ack session[%d] turn count %d does not cover sent turns %d for batch %s",
-					i, len(gotSess.Turns), len(expSess.turns), expectedBatchID)
+		if _, dup := seenSessionIDs[gotSess.SessionID]; dup {
+			return fmt.Errorf("collector: duplicate session_id %s in ingest ack for batch %s", gotSess.SessionID, expectedBatchID)
+		}
+		seenSessionIDs[gotSess.SessionID] = struct{}{}
+		if len(gotSess.Turns) != len(expSess.turns) {
+			return fmt.Errorf("collector: ingest ack session[%d] turn count %d does not cover sent turns %d for batch %s",
+				i, len(gotSess.Turns), len(expSess.turns), expectedBatchID)
+		}
+		// Verify exact (harness_kind, native_session_id, src_incarnation_seq, turn_seq)
+		// bijection per session. Control may bump source incarnation_seq to a
+		// strictly distinct control incarnation_seq >= src_incarnation_seq, so
+		// enforce a bijection (both src->ctrl and ctrl->src) across source and
+		// Control incarnations alongside exact turn_seq matching.
+		srcToCtrlInc := make(map[int]int)
+		ctrlToSrcInc := make(map[int]int)
+		seenCoords := make(map[expectedAckTurn]struct{}, len(gotSess.Turns))
+		for j, expTurn := range expSess.turns {
+			gotTurn := gotSess.Turns[j]
+			if gotTurn.TurnSeq != expTurn.turnSeq {
+				return fmt.Errorf("collector: ingest ack session[%d] turn[%d] turn_seq %d does not match sent %d for batch %s",
+					i, j, gotTurn.TurnSeq, expTurn.turnSeq, expectedBatchID)
 			}
-			// Verify exact coordinate coverage per session. Control may bump
-			// source incarnation_seq to a higher unique control_incarnation_seq
-			// on conflict, so map each source incarnation_seq consistently and
-			// verify every turn_seq matches exactly.
-			srcToCtrlInc := make(map[int]int)
-			seenCoords := make(map[expectedAckTurn]struct{}, len(gotSess.Turns))
-			for j, expTurn := range expSess.turns {
-				gotTurn := gotSess.Turns[j]
-				if gotTurn.TurnSeq != expTurn.turnSeq {
-					return fmt.Errorf("collector: ingest ack session[%d] turn[%d] turn_seq %d does not match sent %d for batch %s",
-						i, j, gotTurn.TurnSeq, expTurn.turnSeq, expectedBatchID)
-				}
-				if gotTurn.IncarnationSeq < expTurn.incarnationSeq {
-					return fmt.Errorf("collector: ingest ack session[%d] turn[%d] incarnation_seq %d precedes sent %d for batch %s",
-						i, j, gotTurn.IncarnationSeq, expTurn.incarnationSeq, expectedBatchID)
-				}
-				if prevCtrl, ok := srcToCtrlInc[expTurn.incarnationSeq]; ok {
-					if prevCtrl != gotTurn.IncarnationSeq {
-						return fmt.Errorf("collector: ingest ack session[%d] inconsistent incarnation mapping for source incarnation %d in batch %s",
-							i, expTurn.incarnationSeq, expectedBatchID)
-					}
-				} else {
-					srcToCtrlInc[expTurn.incarnationSeq] = gotTurn.IncarnationSeq
-				}
-				coord := expectedAckTurn{incarnationSeq: gotTurn.IncarnationSeq, turnSeq: gotTurn.TurnSeq}
-				if _, dup := seenCoords[coord]; dup {
-					return fmt.Errorf("collector: ingest ack session[%d] duplicate turn coordinate (%d,%d) for batch %s",
-						i, coord.incarnationSeq, coord.turnSeq, expectedBatchID)
-				}
-				seenCoords[coord] = struct{}{}
+			if gotTurn.IncarnationSeq < expTurn.incarnationSeq {
+				return fmt.Errorf("collector: ingest ack session[%d] turn[%d] incarnation_seq %d precedes sent %d for batch %s",
+					i, j, gotTurn.IncarnationSeq, expTurn.incarnationSeq, expectedBatchID)
 			}
-		}
-	} else if expected.total > 0 {
-		totalGot := 0
-		for _, sess := range ack.Sessions {
-			totalGot += len(sess.Turns)
-		}
-		if len(ack.Sessions) == 0 || totalGot < expected.total {
-			return fmt.Errorf("collector: ingest ack covers %d turns across %d sessions, want at least %d turns for batch %s",
-				totalGot, len(ack.Sessions), expected.total, expectedBatchID)
+			if prevCtrl, ok := srcToCtrlInc[expTurn.incarnationSeq]; ok {
+				if prevCtrl != gotTurn.IncarnationSeq {
+					return fmt.Errorf("collector: ingest ack session[%d] inconsistent incarnation mapping for source incarnation %d in batch %s",
+						i, expTurn.incarnationSeq, expectedBatchID)
+				}
+			} else {
+				if prevSrc, used := ctrlToSrcInc[gotTurn.IncarnationSeq]; used && prevSrc != expTurn.incarnationSeq {
+					return fmt.Errorf("collector: ingest ack session[%d] control incarnation %d claimed by multiple source incarnations (%d and %d) in batch %s",
+						i, gotTurn.IncarnationSeq, prevSrc, expTurn.incarnationSeq, expectedBatchID)
+				}
+				srcToCtrlInc[expTurn.incarnationSeq] = gotTurn.IncarnationSeq
+				ctrlToSrcInc[gotTurn.IncarnationSeq] = expTurn.incarnationSeq
+			}
+			coord := expectedAckTurn{incarnationSeq: gotTurn.IncarnationSeq, turnSeq: gotTurn.TurnSeq}
+			if _, dup := seenCoords[coord]; dup {
+				return fmt.Errorf("collector: ingest ack session[%d] duplicate turn coordinate (%d,%d) for batch %s",
+					i, coord.incarnationSeq, coord.turnSeq, expectedBatchID)
+			}
+			seenCoords[coord] = struct{}{}
 		}
 	}
 	return nil
@@ -467,7 +508,7 @@ func decodeStrictIngestResponseSessions(dec *json.Decoder) ([]archiveIngestRespo
 			return nil, err
 		}
 		var s archiveIngestResponseSession
-		var seen [3]bool
+		var seen [5]bool
 		for dec.More() {
 			key, err := readObjectKey(dec)
 			if err != nil {
@@ -479,6 +520,20 @@ func decodeStrictIngestResponseSessions(dec *json.Decoder) ([]archiveIngestRespo
 					return nil, err
 				}
 				if s.SessionID, err = readStrictString(dec, key); err != nil {
+					return nil, err
+				}
+			case "harness_kind":
+				if err := markSeen(&seen[3], key); err != nil {
+					return nil, err
+				}
+				if s.HarnessKind, err = readStrictString(dec, key); err != nil {
+					return nil, err
+				}
+			case "native_session_id":
+				if err := markSeen(&seen[4], key); err != nil {
+					return nil, err
+				}
+				if s.NativeSessionID, err = readStrictString(dec, key); err != nil {
 					return nil, err
 				}
 			case "incarnation_seq":
@@ -502,7 +557,7 @@ func decodeStrictIngestResponseSessions(dec *json.Decoder) ([]archiveIngestRespo
 		if err := expectDelim(dec, '}'); err != nil {
 			return nil, err
 		}
-		if !seen[0] || !seen[1] || !seen[2] {
+		if !seen[0] || !seen[1] || !seen[2] || !seen[3] || !seen[4] {
 			return nil, errors.New("missing required session field")
 		}
 		out = append(out, s)

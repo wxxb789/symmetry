@@ -944,7 +944,7 @@ func wireStructuredPayload(raw json.RawMessage) json.RawMessage {
 	if !ok || !isJSONObject(compacted) {
 		return nil
 	}
-	if len(compacted) > MaxStructuredPayloadBytes {
+	if pgSize := pgJSONBTextBytes(compacted); pgSize < 0 || pgSize > MaxStructuredPayloadBytes {
 		return json.RawMessage(OmittedStructuredPayloadRaw)
 	}
 	return compacted

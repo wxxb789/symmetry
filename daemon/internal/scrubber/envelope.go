@@ -1,6 +1,7 @@
 package scrubber
 
 import (
+	"bytes"
 	"encoding/json"
 	"unicode/utf8"
 )
@@ -22,12 +23,22 @@ func scrubEnvelopeJSON(raw []byte, registry *Registry) ([]byte, ScrubStats, erro
 	}
 	state := jsonScrubState{credentials: registry.snapshot(), stats: &stats}
 	scrubbed := state.scrubEnvelopeNode(node, 0)
-	encoded, err := json.Marshal(scrubbed)
+	encoded, err := marshalNoEscapeHTML(scrubbed)
 	if err != nil {
 		stats.OmittedFields++
 		return nil, stats, err
 	}
 	return encoded, stats, nil
+}
+
+func marshalNoEscapeHTML(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(value); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // parseStrictJSONEnvelope parses a strict UTF-8 JSON object envelope where

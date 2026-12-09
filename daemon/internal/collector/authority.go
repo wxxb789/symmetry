@@ -181,6 +181,7 @@ type EnrolledAuthority struct {
 	managed         []ManagedWorktree
 	managedMu       sync.RWMutex
 	managedProvider ManagedWorktreeProvider
+	managedLookup   ManagedWorktreeLookup
 	adHocMu         sync.RWMutex
 	adHocBindings   map[string]adHocWorktreeBinding
 }
@@ -305,25 +306,19 @@ func (a *EnrolledAuthority) authorizeFromProbe(
 	if sessionOwner == "" {
 		sessionOwner = ref.NativeSessionID
 	}
-	managedList, err := a.effectiveManaged(ctx)
+	managedList, err := a.lookupDurableManaged(ctx, ref.Kind, ref.NativeSessionID, sessionOwner)
 	if err != nil {
 		return Authorization{}, false, true, err
 	}
 	for _, managed := range managedList {
-		if managed.HarnessKind != ref.Kind {
-			continue
+		if !probe.physicalIdentity().Complete() {
+			return Authorization{}, false, true, nil
 		}
-		if managed.NativeSessionID != ref.NativeSessionID && managed.NativeSessionID != sessionOwner {
-			continue
-		}
-		if !managed.matchesWorktree(probe) {
+		if !matchesManagedProbe(managed, probe) {
 			return Authorization{}, false, false, nil
 		}
-		repo, ok := a.repository(managed.RepositorySlug)
-		if !ok || repo.OriginURL != probe.originRemote {
-			return Authorization{}, false, false, nil
-		}
-		if repo.WorktreeRoot != "" && !sameDirectory(repo.WorktreeRoot, probe.toplevel) {
+		repo, ok := a.resolveManagedRepo(managed, probe)
+		if !ok {
 			return Authorization{}, false, false, nil
 		}
 		fp := managedAuthFingerprint(repo, managed)
@@ -403,40 +398,49 @@ func (a *EnrolledAuthority) VerifyOutbox(ctx context.Context, ref OutboxAuthRef)
 	}
 	switch ref.Binding.Origin {
 	case OriginSymmetryRun:
-		managedList, err := a.effectiveManaged(ctx)
-		if err != nil {
-			return OutboxAuthProofMissing, err
-		}
 		sessionOwner := ref.OwnerSessionID
 		if sessionOwner == "" {
 			sessionOwner = ref.NativeSessionID
 		}
+		managedList, err := a.lookupDurableManaged(ctx, ref.Kind, ref.NativeSessionID, sessionOwner)
+		if err != nil {
+			return OutboxAuthProofMissing, err
+		}
 		for _, managed := range managedList {
-			if managed.RunID != ref.Binding.RunID || managed.RepositorySlug != repo.Slug {
+			if managed.RunID != ref.Binding.RunID {
 				continue
 			}
-			if managed.HarnessKind != ref.Kind {
-				continue
-			}
-			if managed.NativeSessionID != ref.NativeSessionID && managed.NativeSessionID != sessionOwner {
+			if managed.RepositorySlug != "" && managed.RepositorySlug != repo.Slug {
 				continue
 			}
 			if managedAuthFingerprint(repo, managed) != ref.AuthFingerprint {
 				continue
 			}
-			// Re-verify the managed worktree on disk if still present so a
-			// replaced checkout at the same pathname revokes replay.
-			if _, exists, dirErr := resolveExistingDirChecked(managed.Path); dirErr != nil {
+			// Re-verify the managed worktree on disk once if still present so
+			// a replaced checkout at the same pathname revokes replay, while a
+			// transient Git or filesystem probe error returns
+			// OutboxAuthProofMissing (retaining the staged batch for retry)
+			// instead of falsely revoking it.
+			if resolvedPath, exists, dirErr := resolveExistingDirChecked(managed.Path); dirErr != nil {
 				return OutboxAuthProofMissing, dirErr
 			} else if exists {
-				probe, ok, err := probeGitWorktree(ctx, managed.Path)
+				probe, ok, err := probeGitWorktree(ctx, resolvedPath)
 				if err != nil {
 					if ctx.Err() != nil {
-						return OutboxAuthRevoked, ctx.Err()
+						return OutboxAuthProofMissing, ctx.Err()
 					}
 					return OutboxAuthProofMissing, err
 				}
-				if !ok || !managed.matchesWorktree(probe) || probe.originRemote != repo.OriginURL {
+				if !ok {
+					return OutboxAuthRevoked, nil
+				}
+				if !probe.physicalIdentity().Complete() {
+					return OutboxAuthProofMissing, nil
+				}
+				if !matchesManagedProbe(managed, probe) || probe.originRemote != repo.OriginURL {
+					return OutboxAuthRevoked, nil
+				}
+				if repo.WorktreeRoot != "" && !sameDirectory(repo.WorktreeRoot, probe.toplevel) {
 					return OutboxAuthRevoked, nil
 				}
 			}
@@ -446,17 +450,35 @@ func (a *EnrolledAuthority) VerifyOutbox(ctx context.Context, ref OutboxAuthRef)
 	case OriginLocalAdhoc:
 		// If an enrolled managed claim now owns this harness/native session,
 		// an older local_adhoc stage is superseded and MUST be revoked.
-		managedList, err := a.effectiveManaged(ctx)
-		if err != nil {
-			return OutboxAuthProofMissing, err
-		}
 		sessionOwner := ref.OwnerSessionID
 		if sessionOwner == "" {
 			sessionOwner = ref.NativeSessionID
 		}
+		managedList, err := a.lookupDurableManaged(ctx, ref.Kind, ref.NativeSessionID, sessionOwner)
+		if err != nil {
+			return OutboxAuthProofMissing, err
+		}
 		for _, managed := range managedList {
-			if managed.HarnessKind == ref.Kind &&
-				(managed.NativeSessionID == ref.NativeSessionID || managed.NativeSessionID == sessionOwner) {
+			if managed.RepositorySlug != "" {
+				if _, enrolled := a.repository(managed.RepositorySlug); !enrolled {
+					continue
+				}
+			}
+			if resolvedPath, exists, dirErr := resolveExistingDirChecked(managed.Path); dirErr != nil {
+				return OutboxAuthProofMissing, dirErr
+			} else if !exists {
+				continue
+			} else {
+				probe, ok, probeErr := probeGitWorktree(ctx, resolvedPath)
+				if probeErr != nil {
+					return OutboxAuthProofMissing, probeErr
+				}
+				if !ok || !matchesManagedProbe(managed, probe) {
+					continue
+				}
+				if _, enrolled := a.resolveManagedRepo(managed, probe); !enrolled {
+					continue
+				}
 				return OutboxAuthRevoked, nil
 			}
 		}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -213,10 +214,176 @@ func forwardMCPFrame(
 		if err != nil {
 			return fmt.Errorf("mcp-proxy: scrub MCP reply: %w", err)
 		}
+		if maxBytes, capped := requestedMCPCapBytes(frame); capped && len(scrubbed) > maxBytes {
+			scrubbed, err = enforceMCPStdioCap(scrubbed, maxBytes)
+			if err != nil {
+				return fmt.Errorf("mcp-proxy: enforce max_bytes cap (%d): %w", maxBytes, err)
+			}
+		}
 		if _, err := stdout.Write(append(scrubbed, '\n')); err != nil {
 			return fmt.Errorf("mcp-proxy: write stdout: %w", err)
 		}
 		return nil
 	}
 	return errors.New("mcp-proxy: recall token rejected after refresh")
+}
+
+// requestedMCPCapBytes inspects an outgoing JSON-RPC `tools/call` request
+// frame and returns the effective wire byte cap enforced for the tool reply.
+// For `symmetry_get_turn`, an explicit `arguments.max_bytes` overrides the
+// default 16 KiB tool ceiling down to the requested cap.
+func requestedMCPCapBytes(frame []byte) (int, bool) {
+	var req struct {
+		Method string `json:"method"`
+		Params struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(frame, &req); err != nil || req.Method != "tools/call" || req.Params.Name == "" {
+		return 0, false
+	}
+	limit := mcpToolWireLimit(req.Params.Name)
+	if req.Params.Name == "symmetry_get_turn" {
+		if rawMax, ok := req.Params.Arguments["max_bytes"]; ok {
+			switch v := rawMax.(type) {
+			case float64:
+				if v > 0 && v == float64(int(v)) && int(v) < limit {
+					limit = int(v)
+				}
+			}
+		}
+	}
+	return limit, true
+}
+
+func mcpToolWireLimit(name string) int {
+	switch name {
+	case "symmetry_recall":
+		return 3072
+	case "symmetry_search_sessions":
+		return 4096
+	case "symmetry_search_turns":
+		return 3072
+	case "symmetry_search_memories":
+		return 3072
+	case "symmetry_get_turn":
+		return 16384
+	case "symmetry_sketch":
+		return 2048
+	case "symmetry_scan":
+		return 3072
+	case "symmetry_get_room_turns":
+		return 12288
+	default:
+		return 3072
+	}
+}
+
+// enforceMCPStdioCap shrinks an already-scrubbed JSON-RPC reply when
+// redaction-marker expansion pushes the final stdio-encoded bytes past
+// maxBytes, preserving valid JSON-RPC envelope structure and turn provenance
+// where possible and failing closed if even the minimal envelope cannot fit.
+func enforceMCPStdioCap(scrubbed []byte, maxBytes int) ([]byte, error) {
+	if len(scrubbed) <= maxBytes {
+		return scrubbed, nil
+	}
+	var env map[string]any
+	if err := json.Unmarshal(scrubbed, &env); err != nil {
+		return nil, fmt.Errorf("decode scrubbed reply: %w", err)
+	}
+	if _, isErr := env["error"]; isErr {
+		return scrubbed, nil
+	}
+	result, ok := env["result"].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("scrubbed MCP reply (%d bytes) exceeds cap %d", len(scrubbed), maxBytes)
+	}
+	if isErr, _ := result["isError"].(bool); isErr {
+		return scrubbed, nil
+	}
+	// Step 1: Clear summary text inside result.content[].text.
+	if content, ok := result["content"].([]any); ok {
+		for _, item := range content {
+			if obj, ok := item.(map[string]any); ok {
+				if _, hasText := obj["text"]; hasText {
+					obj["text"] = ""
+				}
+			}
+		}
+	}
+	if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
+		return encoded, nil
+	}
+	// Step 2: Trim structuredContent.turns[*].content_text / snippet to fit
+	// while marking truncated=true and preserving provenance fields.
+	if sc, ok := result["structuredContent"].(map[string]any); ok {
+		sc["truncated"] = true
+		if turns, ok := sc["turns"].([]any); ok && len(turns) > 0 {
+			for _, item := range turns {
+				turn, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				turn["truncated"] = true
+				for _, field := range []string{"content_text", "snippet"} {
+					if text, ok := turn[field].(string); ok && len(text) > 0 {
+						if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
+							return encoded, nil
+						}
+						// Binary search longest UTF-8 prefix that fits maxBytes.
+						lo, hi := 0, len(text)
+						best := ""
+						for lo <= hi {
+							mid := (lo + hi) / 2
+							cut := mid
+							for cut > 0 && cut < len(text) && (text[cut]&0xc0) == 0x80 {
+								cut--
+							}
+							turn[field] = text[:cut]
+							encoded, err := encodeMCPJSON(env)
+							if err == nil && len(encoded) <= maxBytes {
+								best = text[:cut]
+								lo = mid + 1
+							} else {
+								hi = mid - 1
+							}
+						}
+						turn[field] = best
+					}
+				}
+			}
+			if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
+				return encoded, nil
+			}
+			// Last resort: minimal provenance for first turn only.
+			if first, ok := turns[0].(map[string]any); ok {
+				minimal := map[string]any{"truncated": true}
+				for _, k := range []string{"turn_id", "session_id", "incarnation_seq", "turn_seq"} {
+					if v, exists := first[k]; exists {
+						minimal[k] = v
+					}
+				}
+				reduced := map[string]any{"turns": []any{minimal}, "truncated": true}
+				if cursor, ok := sc["next_cursor"]; ok {
+					reduced["next_cursor"] = cursor
+				}
+				result["structuredContent"] = reduced
+				if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
+					return encoded, nil
+				}
+			}
+		}
+	}
+	return nil, fmt.Errorf("scrubbed MCP reply cannot fit max_bytes=%d", maxBytes)
+}
+
+func encodeMCPJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }

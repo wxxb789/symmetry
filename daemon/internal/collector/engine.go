@@ -51,6 +51,8 @@ type Engine struct {
 	passGate       chan struct{}
 	discoverGate   chan struct{}
 	uploadGate     chan struct{}
+	sourceMu       sync.Mutex
+	sourceLocks    map[string]*sync.Mutex
 }
 
 func NewEngine(options EngineOptions) (*Engine, error) {
@@ -94,7 +96,23 @@ func NewEngine(options EngineOptions) (*Engine, error) {
 		passGate:       gate,
 		discoverGate:   discoverGate,
 		uploadGate:     uploadGate,
+		sourceLocks:    make(map[string]*sync.Mutex),
 	}, nil
+}
+
+// lockSource serializes outbox stage mutations, discard/reconciliation, and
+// in-flight HTTP upload ownership for a single sourceID while allowing
+// discovery and upload of distinct sources to proceed independently.
+func (e *Engine) lockSource(sourceID string) func() {
+	e.sourceMu.Lock()
+	mu, ok := e.sourceLocks[sourceID]
+	if !ok {
+		mu = &sync.Mutex{}
+		e.sourceLocks[sourceID] = mu
+	}
+	e.sourceMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 func (e *Engine) acquirePass(ctx context.Context) error {
@@ -276,40 +294,90 @@ func (e *Engine) drainPendingOutbox(ctx context.Context, retryBlocked bool) erro
 		if stage.Blocked != nil && !retryBlocked {
 			continue
 		}
-		verdict, authErr := e.reauthorizeStage(ctx, stage)
-		if authErr != nil {
+		if err := e.drainPendingStage(ctx, stage.SourceID, retryBlocked); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			errs = append(errs, fmt.Errorf("reauthorize outbox %s: %w", stage.SourceID, authErr))
-			continue
-		}
-		switch verdict {
-		case OutboxAuthProofMissing:
-			// Do NOT upload while live proof is missing, and do NOT delete the
-			// replayable stage: wait for trusted rediscovery to re-bind or
-			// disprove the checkout.
-			continue
-		case OutboxAuthRevoked:
-			reconcile := reconciledAckedCursor(stage)
-			if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, reconcile); derr != nil {
-				errs = append(errs, fmt.Errorf("discard revoked outbox %s: %w", stage.SourceID, derr))
-			}
-			continue
-		}
-		// P2-2: Keep durable blocked state intact until the explicit recovery
-		// upload receives a confirmed valid ACK. A crash, network timeout, or
-		// invalid 2xx ACK during recovery therefore leaves the exact
-		// (source_id, stage_id) durably blocked instead of restoring ordinary
-		// periodic retries.
-		if err := e.drainOutbox(ctx, stage, stage.Blocked != nil && retryBlocked); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			errs = append(errs, fmt.Errorf("replay outbox %s: %w", stage.SourceID, err))
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// drainPendingStage owns the full per-source reauthorization, discard, and
+// upload lifecycle for one sourceID under its per-source mutex so concurrent
+// discovery cannot discard a stage while a send/ACK is in flight or from a
+// stale Acked snapshot.
+func (e *Engine) drainPendingStage(ctx context.Context, sourceID string, retryBlocked bool) error {
+	unlock := e.lockSource(sourceID)
+	defer unlock()
+
+	stage, pending, err := e.cursors.LoadOutbox(ctx, sourceID)
+	if err != nil {
+		return fmt.Errorf("load outbox %s: %w", sourceID, err)
+	}
+	if !pending {
+		return nil
+	}
+	if stage.Blocked != nil && !retryBlocked {
+		return nil
+	}
+	verdict, authErr := e.reauthorizeStage(ctx, stage)
+	if authErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("reauthorize outbox %s: %w", stage.SourceID, authErr)
+	}
+	switch verdict {
+	case OutboxAuthProofMissing:
+		// Do NOT upload while live proof is missing, and do NOT delete the
+		// replayable stage: wait for trusted rediscovery to re-bind or
+		// disprove the checkout.
+		return nil
+	case OutboxAuthRevoked:
+		return e.discardStageLocked(ctx, stage)
+	}
+	// P2-2: Keep durable blocked state intact until the explicit recovery
+	// upload receives a confirmed valid ACK. A crash, network timeout, or
+	// invalid 2xx ACK during recovery therefore leaves the exact
+	// (source_id, stage_id) durably blocked instead of restoring ordinary
+	// periodic retries.
+	if err := e.drainOutboxLocked(ctx, stage, stage.Blocked != nil && retryBlocked); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("replay outbox %s: %w", stage.SourceID, err)
+	}
+	return nil
+}
+
+// discardStageLocked atomically re-reads the durable stage under the
+// per-source lock and reconciles from the latest persisted Acked watermark
+// before discarding, passing the exact expected Acked count when the store
+// supports CAS-guarded discards.
+func (e *Engine) discardStageLocked(ctx context.Context, stage OutboxStage) error {
+	latest, pending, err := e.cursors.LoadOutbox(ctx, stage.SourceID)
+	if err != nil {
+		return fmt.Errorf("reload outbox %s before discard: %w", stage.SourceID, err)
+	}
+	if !pending || latest.StageID != stage.StageID {
+		return nil
+	}
+	reconcile := reconciledAckedCursor(latest)
+	if cas, ok := e.cursors.(OutboxAckCASStore); ok {
+		if derr := cas.DiscardOutboxIfAcked(ctx, latest.SourceID, latest.StageID, latest.Acked, reconcile); derr != nil {
+			if errors.Is(derr, ErrOutboxStageMismatch) {
+				return nil
+			}
+			return fmt.Errorf("discard revoked outbox %s: %w", latest.SourceID, derr)
+		}
+		return nil
+	}
+	if derr := e.cursors.DiscardOutbox(ctx, latest.SourceID, latest.StageID, reconcile); derr != nil {
+		return fmt.Errorf("discard revoked outbox %s: %w", latest.SourceID, derr)
+	}
+	return nil
 }
 
 func (e *Engine) reauthorizeStage(ctx context.Context, stage OutboxStage) (OutboxAuthVerdict, error) {
@@ -460,6 +528,30 @@ func bindingMatches(staged, current Binding) bool {
 }
 
 func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRef, uploadInline bool) error {
+	// Check for an already-pending outbox stage under the per-source lock so
+	// discovery never races an in-flight upload or discards from a stale Acked
+	// snapshot. In decoupled mode (uploadInline == false), skip sources whose
+	// per-source mutex is currently held by an active upload so a stalled HTTP
+	// send for source A cannot block discovery of sources B, C, ...!
+	if !uploadInline {
+		e.sourceMu.Lock()
+		mu, ok := e.sourceLocks[ref.SourceID]
+		if !ok {
+			mu = &sync.Mutex{}
+			e.sourceLocks[ref.SourceID] = mu
+		}
+		e.sourceMu.Unlock()
+		if !mu.TryLock() {
+			// An upload for this exact source is currently in flight; leave it
+			// untouched and continue discovering other sources immediately.
+			return nil
+		}
+		defer mu.Unlock()
+	} else {
+		unlock := e.lockSource(ref.SourceID)
+		defer unlock()
+	}
+
 	// Check for an already-pending outbox stage before accepting new source work.
 	// When proof is missing (cold restart of an unpinned ad-hoc checkout),
 	// re-probe via rediscovery and ONLY discard when an enrollment change or
@@ -486,7 +578,7 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 				// independent egress loop; do not block discovery on HTTP I/O.
 				return nil
 			}
-			if err := e.drainOutbox(ctx, stage, false); err != nil {
+			if err := e.drainOutboxLocked(ctx, stage, false); err != nil {
 				return err
 			}
 		case OutboxAuthProofMissing:
@@ -496,9 +588,8 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 			// source work until proof returns or revocation is positively proved.
 			return nil
 		default:
-			reconcile := reconciledAckedCursor(stage)
-			if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, reconcile); derr != nil {
-				return fmt.Errorf("discard revoked outbox: %w", derr)
+			if derr := e.discardStageLocked(ctx, stage); derr != nil {
+				return derr
 			}
 		}
 	}
@@ -570,6 +661,15 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 			// An incomplete snapshot (malformed or unterminated tail) MUST NOT
 			// persist any cursor or session baseline (even on first discovery).
 			return nil
+		}
+		// P0-1: Refresh active/rotated team credential values AFTER capturing
+		// the raw source snapshot (ParseIncremental) and immediately BEFORE
+		// scrubbing/building turns and staging them. A concurrent managed
+		// `launch` records custody before starting the child process, so any
+		// credential written into the transcript bytes we just read is
+		// guaranteed to be present in custody now. Fail closed on error.
+		if err := e.refreshSecretsBeforeSource(); err != nil {
+			return err
 		}
 		turns, marks, state, err := buildTurnsWithWatermarks(ref, cursor, delta, e.scrubber)
 		if err != nil {
@@ -712,10 +812,10 @@ func (e *Engine) stageAndUpload(
 	if !uploadInline {
 		return nil
 	}
-	return e.drainOutbox(ctx, stage, false)
+	return e.drainOutboxLocked(ctx, stage, false)
 }
 
-func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage, clearBlockOnAck bool) error {
+func (e *Engine) drainOutboxLocked(ctx context.Context, stage OutboxStage, clearBlockOnAck bool) error {
 	for index := stage.Acked; index < len(stage.Batches); index++ {
 		if err := ctx.Err(); err != nil {
 			return err

@@ -142,7 +142,7 @@ func TestScrubCustodyProtectsActiveRunCredentialsFromEviction(t *testing.T) {
 		path:         filepath.Join(tmpDir, "runtime", "scrub-custody-active.enc"),
 		key:          deriveScrubCustodyKey("scope-active", "sym_inst_active"),
 		now:          func() time.Time { return now },
-		activeRunIDs: func() map[string]struct{} { return activeRuns },
+		activeRunIDs: func() (map[string]struct{}, error) { return activeRuns, nil },
 	}
 	if err := c.RecordForRun("run-active", []string{"active_run_secret_pinned_123"}, time.Minute); err != nil {
 		t.Fatalf("RecordForRun active: %v", err)
@@ -230,8 +230,11 @@ func TestCredentialRegisteredMidPassIsRedactedBeforeReadingSource(t *testing.T) 
 	}
 
 	opts := collectorOptions{
-		Roots:        []string{sourceRoot},
-		Repositories: []collector.Repository{{Slug: "org/e2e", OriginURL: origin}},
+		Roots: []string{sourceRoot},
+		// Pin WorktreeRoot so drainPendingOutbox on the second cold run
+		// proves and uploads first-source's staged outbox BEFORE discoverSources
+		// reads second-source (regardless of SHA-256 SourceID ordering).
+		Repositories: []collector.Repository{{Slug: "org/e2e", OriginURL: origin, WorktreeRoot: repoDir}},
 		DatabasePath: filepath.Join(tmpDir, "collector.db"),
 		Once:         true,
 	}

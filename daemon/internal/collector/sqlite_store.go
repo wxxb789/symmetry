@@ -268,6 +268,14 @@ func (s *SQLiteCursorStore) SettleOutbox(ctx context.Context, stage OutboxStage)
 }
 
 func (s *SQLiteCursorStore) DiscardOutbox(ctx context.Context, sourceID, stageID string, reconcileCursor *SourceCursor) error {
+	return s.discardOutbox(ctx, sourceID, stageID, -1, reconcileCursor)
+}
+
+func (s *SQLiteCursorStore) DiscardOutboxIfAcked(ctx context.Context, sourceID, stageID string, expectedAcked int, reconcileCursor *SourceCursor) error {
+	return s.discardOutbox(ctx, sourceID, stageID, expectedAcked, reconcileCursor)
+}
+
+func (s *SQLiteCursorStore) discardOutbox(ctx context.Context, sourceID, stageID string, expectedAcked int, reconcileCursor *SourceCursor) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		existing, ok, err := getStage(ctx, tx, sourceID)
 		if err != nil {
@@ -277,6 +285,9 @@ func (s *SQLiteCursorStore) DiscardOutbox(ctx context.Context, sourceID, stageID
 			return nil
 		}
 		if stageID != "" && existing.StageID != stageID {
+			return ErrOutboxStageMismatch
+		}
+		if expectedAcked >= 0 && existing.Acked != expectedAcked {
 			return ErrOutboxStageMismatch
 		}
 		if reconcileCursor != nil {
@@ -294,7 +305,7 @@ func (s *SQLiteCursorStore) DiscardOutbox(ctx context.Context, sourceID, stageID
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, "DELETE FROM collector_outbox WHERE source_id = ?", sourceID)
+		_, err = tx.ExecContext(ctx, "DELETE FROM collector_outbox WHERE source_id = ? AND stage_id = ?", sourceID, existing.StageID)
 		return err
 	})
 }

@@ -95,9 +95,11 @@ func validIngestAck(req collector.ArchiveIngestRequest) []byte {
 			})
 		}
 		sessions = append(sessions, map[string]any{
-			"session_id":      "aaaaaaaa-aaaa-4aaa-8aaa-" + hexUint48(uint64(si+1)),
-			"incarnation_seq": maxInc,
-			"turns":           turns,
+			"session_id":        "aaaaaaaa-aaaa-4aaa-8aaa-" + hexUint48(uint64(si+1)),
+			"harness_kind":      s.HarnessKind,
+			"native_session_id": s.NativeSessionID,
+			"incarnation_seq":   maxInc,
+			"turns":             turns,
 		})
 	}
 	ack, _ := json.Marshal(map[string]any{

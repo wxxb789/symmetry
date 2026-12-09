@@ -73,7 +73,7 @@ const (
 // contracts/v2/archive-ingest-request.schema.json with additionalProperties=false.
 type ArchiveIngestRequest struct {
 	SchemaVersion string                 `json:"schema_version"`
-	BatchID       string                 `json:"batch_id,omitempty"`
+	BatchID       string                 `json:"batch_id"`
 	InstanceID    string                 `json:"instance_id"`
 	Sessions      []ArchiveIngestSession `json:"sessions"`
 }

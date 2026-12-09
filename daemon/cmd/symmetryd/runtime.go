@@ -163,16 +163,19 @@ func (r *daemonRuntime) registerTeamSecretForRun(runID, secretValue string) erro
 	return r.refreshScrubRegistry()
 }
 
-func activeRunIDsLoader(store *state.Store) func() map[string]struct{} {
+func activeRunIDsLoader(store *state.Store) func() (map[string]struct{}, error) {
 	if store == nil {
 		return nil
 	}
-	return func() map[string]struct{} {
+	return func() (map[string]struct{}, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		locks, err := store.WorktreeLocks(ctx)
-		if err != nil || len(locks) == 0 {
-			return nil
+		if err != nil {
+			return nil, err
+		}
+		if len(locks) == 0 {
+			return nil, nil
 		}
 		active := make(map[string]struct{}, len(locks))
 		for _, lock := range locks {
@@ -180,7 +183,7 @@ func activeRunIDsLoader(store *state.Store) func() map[string]struct{} {
 				active[lock.OwnerRunID] = struct{}{}
 			}
 		}
-		return active
+		return active, nil
 	}
 }
 

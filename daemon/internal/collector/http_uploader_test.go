@@ -32,9 +32,11 @@ func validIngestAckForRequest(req ArchiveIngestRequest) []byte {
 			})
 		}
 		sessions = append(sessions, map[string]any{
-			"session_id":      fmt.Sprintf("aaaaaaaa-aaaa-4aaa-8aaa-%012x", si+1),
-			"incarnation_seq": maxInc,
-			"turns":           turns,
+			"session_id":        fmt.Sprintf("aaaaaaaa-aaaa-4aaa-8aaa-%012x", si+1),
+			"harness_kind":      s.HarnessKind,
+			"native_session_id": s.NativeSessionID,
+			"incarnation_seq":   maxInc,
+			"turns":             turns,
 		})
 	}
 	raw, _ := json.Marshal(map[string]any{
@@ -67,8 +69,13 @@ func encodedTestBatch(t *testing.T, payload []byte) EncodedBatch {
 	}
 }
 
+func testArchiveRequestJSON(batchID string) []byte {
+	return []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"` + batchID + `","instance_id":"11111111-1111-4111-8111-111111111111","sessions":[{"native_session_id":"sess-1","harness_kind":"claude","origin":"symmetry_run","started_at":"2026-12-01T10:00:00Z","last_activity_at":"2026-12-01T10:00:00Z","turns":[{"incarnation_seq":1,"turn_seq":1,"role":"user","content_text":"hi","content_sha256":"8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4"}]}]}`)
+}
+
 func TestHTTPUploaderPostsCompressedInstanceAuthenticatedBatch(t *testing.T) {
 	var calls atomic.Int32
+	wantPayload := testArchiveRequestJSON("11111111-1111-4111-8111-111111111111")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v2/archive/ingest" {
@@ -87,11 +94,11 @@ func TestHTTPUploaderPostsCompressedInstanceAuthenticatedBatch(t *testing.T) {
 		}
 		defer reader.Close()
 		body, _ := io.ReadAll(reader)
-		if string(body) != `{"hello":"archive"}` {
+		if !bytes.Equal(body, wantPayload) {
 			t.Errorf("unexpected body: %s", body)
 		}
 		w.Header().Set("content-type", "application/json")
-		_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`))
+		_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-1","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`))
 	}))
 	defer server.Close()
 
@@ -99,7 +106,7 @@ func TestHTTPUploaderPostsCompressedInstanceAuthenticatedBatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("uploader: %v", err)
 	}
-	if err := uploader.Upload(context.Background(), encodedTestBatch(t, []byte(`{"hello":"archive"}`))); err != nil {
+	if err := uploader.Upload(context.Background(), encodedTestBatch(t, wantPayload)); err != nil {
 		t.Fatalf("upload: %v", err)
 	}
 	if calls.Load() != 1 {
@@ -132,7 +139,7 @@ func TestHTTPUploaderClassifiesTerminalAndTransientFailures(t *testing.T) {
 			if err != nil {
 				t.Fatalf("uploader: %v", err)
 			}
-			err = uploader.Upload(context.Background(), encodedTestBatch(t, []byte(`{"x":1}`)))
+			err = uploader.Upload(context.Background(), encodedTestBatch(t, testArchiveRequestJSON("11111111-1111-4111-8111-111111111111")))
 			if err == nil {
 				t.Fatal("expected error")
 			}
@@ -190,7 +197,7 @@ func TestHTTPUploaderNetworkFailureIsTransient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("uploader: %v", err)
 	}
-	err = uploader.Upload(context.Background(), encodedTestBatch(t, []byte(`{"x":1}`)))
+	err = uploader.Upload(context.Background(), encodedTestBatch(t, testArchiveRequestJSON("11111111-1111-4111-8111-111111111111")))
 	if err == nil || !IsTransientUploadError(err) || IsTerminalReject(err) {
 		t.Fatalf("network error must be transient: %v", err)
 	}
@@ -223,7 +230,7 @@ func TestHTTPUploaderRejectsInvalid2xxAcks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = uploader.Upload(context.Background(), encodedTestBatch(t, []byte(`{"x":1}`)))
+		err = uploader.Upload(context.Background(), encodedTestBatch(t, testArchiveRequestJSON("11111111-1111-4111-8111-111111111111")))
 		if err == nil || !IsTransientUploadError(err) {
 			t.Fatalf("empty 2xx must fail transiently without settling outbox, got %v", err)
 		}
@@ -239,7 +246,7 @@ func TestHTTPUploaderRejectsInvalid2xxAcks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = uploader.Upload(context.Background(), encodedTestBatch(t, []byte(`{"x":1}`)))
+		err = uploader.Upload(context.Background(), encodedTestBatch(t, testArchiveRequestJSON("11111111-1111-4111-8111-111111111111")))
 		if err == nil || !strings.Contains(err.Error(), "does not match") {
 			t.Fatalf("mismatched batch_id must be rejected, got %v", err)
 		}
@@ -255,7 +262,7 @@ func TestHTTPUploaderRejectsInvalid2xxAcks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = uploader.Upload(context.Background(), encodedTestBatch(t, []byte(`{"x":1}`)))
+		err = uploader.Upload(context.Background(), encodedTestBatch(t, testArchiveRequestJSON("11111111-1111-4111-8111-111111111111")))
 		if err == nil {
 			t.Fatal("missing batch_id in 2xx ack must be rejected")
 		}
@@ -270,7 +277,7 @@ func TestHTTPUploaderRejectsInvalid2xxAcks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = uploader.Upload(context.Background(), encodedTestBatch(t, []byte(`{"x":1}`)))
+		err = uploader.Upload(context.Background(), encodedTestBatch(t, testArchiveRequestJSON("11111111-1111-4111-8111-111111111111")))
 		if err == nil || !strings.Contains(err.Error(), "simulated body read failure") {
 			t.Fatalf("body read error must not settle outbox, got %v", err)
 		}
@@ -286,7 +293,7 @@ func TestHTTPUploaderRejectsInvalid2xxAcks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = uploader.Upload(context.Background(), encodedTestBatch(t, []byte(`{"batch_id":"11111111-1111-4111-8111-111111111111","sessions":[{"turns":[{"incarnation_seq":1,"turn_seq":1}]}]}`)))
+		err = uploader.Upload(context.Background(), encodedTestBatch(t, testArchiveRequestJSON("11111111-1111-4111-8111-111111111111")))
 		if err == nil || !strings.Contains(err.Error(), "does not cover sent sessions") {
 			t.Fatalf("empty sessions ack must be rejected for non-empty batch, got %v", err)
 		}
@@ -295,14 +302,14 @@ func TestHTTPUploaderRejectsInvalid2xxAcks(t *testing.T) {
 	t.Run("missing_turn_coordinate_in_ack_rejected", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("content-type", "application/json")
-			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`))
+			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-1","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`))
 		}))
 		defer server.Close()
 		uploader, err := NewHTTPUploader(HTTPUploaderOptions{BaseURL: server.URL, InstanceToken: "sym_inst_test"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		batch := encodedTestBatch(t, []byte(`{"batch_id":"11111111-1111-4111-8111-111111111111","sessions":[{"turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":1,"turn_seq":2}]}]}`))
+		batch := encodedTestBatch(t, []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude","native_session_id":"sess-1","turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":1,"turn_seq":2}]}]}`))
 		batch.TurnCount = 2
 		err = uploader.Upload(context.Background(), batch)
 		if err == nil || !strings.Contains(err.Error(), "does not cover sent turns") {
@@ -313,14 +320,14 @@ func TestHTTPUploaderRejectsInvalid2xxAcks(t *testing.T) {
 	t.Run("bumped_control_incarnation_seq_accepted_when_consistent", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("content-type", "application/json")
-			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","incarnation_seq":3,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","incarnation_seq":3,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","incarnation_seq":3,"turn_seq":2,"replayed":false}]}]}`))
+			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","harness_kind":"claude","native_session_id":"sess-1","incarnation_seq":3,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","incarnation_seq":3,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","incarnation_seq":3,"turn_seq":2,"replayed":false}]}]}`))
 		}))
 		defer server.Close()
 		uploader, err := NewHTTPUploader(HTTPUploaderOptions{BaseURL: server.URL, InstanceToken: "sym_inst_test"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		batch := encodedTestBatch(t, []byte(`{"batch_id":"11111111-1111-4111-8111-111111111111","sessions":[{"turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":1,"turn_seq":2}]}]}`))
+		batch := encodedTestBatch(t, []byte(`{"schema_version":"symmetry.v2.archive_ingest_request","batch_id":"11111111-1111-4111-8111-111111111111","sessions":[{"harness_kind":"claude","native_session_id":"sess-1","turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":1,"turn_seq":2}]}]}`))
 		batch.TurnCount = 2
 		if err := uploader.Upload(context.Background(), batch); err != nil {
 			t.Fatalf("consistent bumped incarnation_seq should be accepted, got %v", err)

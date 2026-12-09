@@ -82,6 +82,71 @@ ON CONFLICT (run_id, harness_kind, native_session_id) DO UPDATE SET
 	return classify(tx.Commit())
 }
 
+// LookupManagedLaunches returns all durable Symmetry-managed launch
+// associations matching the exact harness_kind and native_session_id (or
+// optional owner session ID) without scanning unrelated runs.
+func (s *Store) LookupManagedLaunches(ctx context.Context, harnessKind string, sessionIDs ...string) ([]ManagedLaunch, error) {
+	var filtered []string
+	seen := make(map[string]struct{}, len(sessionIDs))
+	for _, id := range sessionIDs {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		filtered = append(filtered, id)
+	}
+	if harnessKind == "" || len(filtered) == 0 {
+		return nil, nil
+	}
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	args := make([]any, 0, 1+len(filtered))
+	args = append(args, harnessKind)
+	query := `
+SELECT run_id, harness_kind, native_session_id, repository_slug, worktree_path, toplevel_fs_id, git_dir_fs_id, common_dir_fs_id, launched_at
+FROM managed_launches
+WHERE harness_kind = ? AND native_session_id IN (`
+	for i, id := range filtered {
+		if i > 0 {
+			query += ","
+		}
+		query += "?"
+		args = append(args, id)
+	}
+	query += `) ORDER BY launched_at DESC, run_id ASC`
+
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, classify(err)
+	}
+	defer rows.Close()
+
+	var launches []ManagedLaunch
+	for rows.Next() {
+		var entry ManagedLaunch
+		var launchedAt string
+		if err := rows.Scan(
+			&entry.RunID, &entry.HarnessKind, &entry.NativeSessionID, &entry.RepositorySlug,
+			&entry.WorktreePath, &entry.ToplevelFSID, &entry.GitDirFSID, &entry.CommonDirFSID,
+			&launchedAt,
+		); err != nil {
+			return nil, classify(err)
+		}
+		if entry.LaunchedAt, err = parseTime(launchedAt); err != nil {
+			return nil, err
+		}
+		launches = append(launches, entry)
+	}
+	return launches, classify(rows.Err())
+}
+
 // ManagedLaunches lists all durable Symmetry-managed launch associations.
 func (s *Store) ManagedLaunches(ctx context.Context) ([]ManagedLaunch, error) {
 	tx, err := s.beginScopedRead(ctx)

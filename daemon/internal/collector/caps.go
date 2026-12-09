@@ -5,6 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -132,7 +135,165 @@ func encodedPayloadBytes(raw json.RawMessage) int {
 	if !ok {
 		return -1
 	}
-	return len(compacted)
+	return pgJSONBTextBytes(compacted)
+}
+
+// pgJSONBTextBytes computes the conservative PostgreSQL `jsonb::text` byte
+// length of a validated compact JSON value, matching Control's
+// `SymmetryControl.Archive.Wire.pg_jsonb_text_bytes/1`:
+//   - PostgreSQL `jsonb::text` inserts a single space after every `:` and `,`
+//     separator in objects and arrays (unlike compact JSON).
+//   - PostgreSQL `numeric_out` formats IEEE-754 exponent-form floats (e.g.
+//     `1e20` -> `100000000000000000000`, `1e-10` -> `0.0000000001`) as plain
+//     decimal digits rather than scientific notation.
+//
+// Returns -1 if raw is not valid JSON.
+func pgJSONBTextBytes(raw []byte) int {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	total, err := measurePGJSONBValue(dec)
+	if err != nil {
+		return -1
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return -1
+	}
+	return total
+}
+
+func measurePGJSONBValue(dec *json.Decoder) (int, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return 0, err
+	}
+	return measurePGJSONBToken(dec, tok)
+}
+
+func measurePGJSONBToken(dec *json.Decoder, tok json.Token) (int, error) {
+	switch v := tok.(type) {
+	case json.Delim:
+		switch v {
+		case '{':
+			count := 0
+			inner := 0
+			for dec.More() {
+				keyTok, err := dec.Token()
+				if err != nil {
+					return 0, err
+				}
+				key, ok := keyTok.(string)
+				if !ok {
+					return 0, io.ErrUnexpectedEOF
+				}
+				keyBytes, err := encodeJSONStringBytes(key)
+				if err != nil {
+					return 0, err
+				}
+				valBytes, err := measurePGJSONBValue(dec)
+				if err != nil {
+					return 0, err
+				}
+				inner += keyBytes + 2 + valBytes // `key` + `: ` + value
+				count++
+			}
+			endTok, err := dec.Token()
+			if err != nil {
+				return 0, err
+			}
+			if d, ok := endTok.(json.Delim); !ok || d != '}' {
+				return 0, io.ErrUnexpectedEOF
+			}
+			if count == 0 {
+				return 2, nil
+			}
+			return 2 + inner + (count-1)*2, nil // `{` + inner + `, `*(count-1) + `}`
+		case '[':
+			count := 0
+			inner := 0
+			for dec.More() {
+				elemBytes, err := measurePGJSONBValue(dec)
+				if err != nil {
+					return 0, err
+				}
+				inner += elemBytes
+				count++
+			}
+			endTok, err := dec.Token()
+			if err != nil {
+				return 0, err
+			}
+			if d, ok := endTok.(json.Delim); !ok || d != ']' {
+				return 0, io.ErrUnexpectedEOF
+			}
+			if count == 0 {
+				return 2, nil
+			}
+			return 2 + inner + (count-1)*2, nil // `[` + inner + `, `*(count-1) + `]`
+		default:
+			return 0, io.ErrUnexpectedEOF
+		}
+	case string:
+		return encodeJSONStringBytes(v)
+	case json.Number:
+		return pgJSONBNumberBytes(string(v)), nil
+	case bool:
+		if v {
+			return 4, nil
+		}
+		return 5, nil
+	case nil:
+		return 4, nil
+	default:
+		return 0, io.ErrUnexpectedEOF
+	}
+}
+
+func encodeJSONStringBytes(s string) (int, error) {
+	encoded, err := encodeJSON(s)
+	if err != nil {
+		return 0, err
+	}
+	return len(encoded), nil
+}
+
+func pgJSONBNumberBytes(num string) int {
+	compactLen := len(num)
+	idx := strings.IndexAny(num, "eE")
+	if idx < 0 {
+		return compactLen
+	}
+	mantissa := num[:idx]
+	exp, err := strconv.Atoi(num[idx+1:])
+	if err != nil {
+		return compactLen
+	}
+	signBytes := 0
+	unsigned := mantissa
+	if strings.HasPrefix(unsigned, "-") {
+		signBytes = 1
+		unsigned = unsigned[1:]
+	} else if strings.HasPrefix(unsigned, "+") {
+		unsigned = unsigned[1:]
+	}
+	intPart, fracPart, _ := strings.Cut(unsigned, ".")
+	digits := strings.TrimRight(intPart+fracPart, "0")
+	if digits == "" {
+		digits = "0"
+	}
+	decimalPos := len(intPart) + exp
+	expanded := compactLen
+	switch {
+	case decimalPos >= len(digits):
+		expanded = signBytes + decimalPos
+	case decimalPos <= 0:
+		expanded = signBytes + 2 + (-decimalPos) + len(digits)
+	default:
+		expanded = signBytes + len(digits) + 1
+	}
+	if expanded > compactLen {
+		return expanded
+	}
+	return compactLen
 }
 
 func hashHex(value []byte) string {

@@ -255,8 +255,8 @@ func buildCollector(ctx context.Context, runtime *daemonRuntime, opts collectorO
 	if runtime.store != nil {
 		reposCopy := append([]collector.Repository(nil), opts.Repositories...)
 		storeRef := runtime.store
-		authority.SetManagedProvider(func(lookupCtx context.Context) ([]collector.ManagedWorktree, error) {
-			return loadManagedWorktreesFromStore(lookupCtx, storeRef, reposCopy)
+		authority.SetManagedLookup(func(lookupCtx context.Context, harnessKind, nativeSessionID, ownerSessionID string) ([]collector.ManagedWorktree, error) {
+			return lookupManagedWorktreesFromStore(lookupCtx, storeRef, reposCopy, harnessKind, nativeSessionID, ownerSessionID)
 		})
 	}
 
@@ -350,21 +350,22 @@ func (s stateSwitchReceiptStore) LookupSwitchReceipt(ctx context.Context, switch
 	}, true, nil
 }
 
-func loadManagedWorktreesFromStore(ctx context.Context, store *state.Store, repos []collector.Repository) ([]collector.ManagedWorktree, error) {
-	launches, err := store.ManagedLaunches(ctx)
+func lookupManagedWorktreesFromStore(
+	ctx context.Context,
+	store *state.Store,
+	repos []collector.Repository,
+	harnessKind string,
+	nativeSessionID string,
+	ownerSessionID string,
+) ([]collector.ManagedWorktree, error) {
+	launches, err := store.LookupManagedLaunches(ctx, harnessKind, nativeSessionID, ownerSessionID)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]collector.ManagedWorktree, 0, len(launches))
 	for _, launch := range launches {
 		slug := strings.TrimSpace(launch.RepositorySlug)
-		if slug == "" {
-			matched, ok := collector.MatchEnrolledRepositorySlug(ctx, repos, launch.WorktreePath)
-			if !ok {
-				continue
-			}
-			slug = matched
-		} else if !hasRepositorySlug(repos, slug) {
+		if slug != "" && !hasRepositorySlug(repos, slug) {
 			continue
 		}
 		id := collector.PhysicalIdentity{
@@ -375,11 +376,10 @@ func loadManagedWorktreesFromStore(ctx context.Context, store *state.Store, repo
 		if !id.Complete() {
 			continue
 		}
-		// Skip stale/removed worktrees so an old finished launch cannot break
-		// authority startup for currently active launches.
-		if liveID, err := collector.CaptureWorktreeIdentity(ctx, launch.WorktreePath); err != nil || !id.Equal(liveID) {
-			continue
-		}
+		// Return the durable launch binding WITHOUT running a live Git probe
+		// here so EnrolledAuthority performs a single live verification and
+		// classifies transient Git/worktree probe failures as
+		// OutboxAuthProofMissing instead of revoked.
 		out = append(out, collector.ManagedWorktree{
 			RunID:           launch.RunID,
 			RepositorySlug:  slug,

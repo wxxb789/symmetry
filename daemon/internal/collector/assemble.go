@@ -285,6 +285,7 @@ func prepareTurn(
 	sha = hashHex([]byte(content))
 	if encodedPayloadBytes(payload) > MaxStructuredPayloadBytes {
 		payload = json.RawMessage(OmittedStructuredPayloadRaw)
+		truncated = true
 	}
 	if truncated {
 		scrubbedFullSHA = hashHex([]byte(fullScrubbed))

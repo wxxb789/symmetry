@@ -88,6 +88,13 @@ type OutboxBlockStore interface {
 	ClearOutboxBlock(ctx context.Context, sourceID, stageID string) error
 }
 
+// OutboxAckCASStore optionally guards stage discard with an exact expected
+// Acked count inside the durable transaction so a stale snapshot can never
+// discard a stage whose acknowledgment watermark has already advanced.
+type OutboxAckCASStore interface {
+	DiscardOutboxIfAcked(ctx context.Context, sourceID, stageID string, expectedAcked int, reconcileCursor *SourceCursor) error
+}
+
 // CursorStore is the single-writer durable cursor and outbox persistence
 // interface:
 //   - Save is a CAS on expectedRevision and MUST fail with ErrOutboxStagePending
@@ -233,6 +240,32 @@ func (s *MemoryCursorStore) DiscardOutbox(_ context.Context, sourceID, stageID s
 		return nil
 	}
 	if stageID != "" && existing.StageID != stageID {
+		return ErrOutboxStageMismatch
+	}
+	if reconcileCursor != nil {
+		if !s.revisionMatchesLocked(sourceID, existing.Revision) {
+			return ErrCursorConflict
+		}
+		committed := cloneCursor(*reconcileCursor)
+		committed.SourceID = sourceID
+		committed.Revision = existing.Revision + 1
+		s.cursors[sourceID] = committed
+	}
+	delete(s.outbox, sourceID)
+	return nil
+}
+
+func (s *MemoryCursorStore) DiscardOutboxIfAcked(_ context.Context, sourceID, stageID string, expectedAcked int, reconcileCursor *SourceCursor) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	existing, ok := s.outbox[sourceID]
+	if !ok {
+		return nil
+	}
+	if stageID != "" && existing.StageID != stageID {
+		return ErrOutboxStageMismatch
+	}
+	if existing.Acked != expectedAcked {
 		return ErrOutboxStageMismatch
 	}
 	if reconcileCursor != nil {
