@@ -11,11 +11,31 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/windows"
 )
+
+func openCheckedProcess(t *testing.T, pid int) windows.Handle {
+	t.Helper()
+	handle, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		t.Fatalf("OpenProcess(%d) failed: %v", pid, err)
+	}
+	t.Cleanup(func() { _ = windows.CloseHandle(handle) })
+	return handle
+}
+
+func handleAlive(t *testing.T, handle windows.Handle) bool {
+	t.Helper()
+	event, err := windows.WaitForSingleObject(handle, 0)
+	if err != nil {
+		t.Fatalf("WaitForSingleObject failed: %v", err)
+	}
+	return event == waitTimeout
+}
 
 func TestStartTreeStopsGrandchild(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
@@ -31,7 +51,10 @@ func TestStartTreeStopsGrandchild(t *testing.T) {
 	}
 
 	grandchild := waitForPIDFile(t, pidFile, 20*time.Second)
-	if !processAlive(grandchild) {
+	grandchildHandle := openCheckedProcess(t, grandchild)
+	rootHandle := openCheckedProcess(t, tree.Pid())
+
+	if !handleAlive(t, grandchildHandle) {
 		t.Fatalf("grandchild %d did not start", grandchild)
 	}
 
@@ -42,14 +65,65 @@ func TestStartTreeStopsGrandchild(t *testing.T) {
 		t.Fatalf("stop tree: %v", err)
 	}
 
-	if processAlive(grandchild) {
+	if handleAlive(t, grandchildHandle) {
 		t.Fatalf("grandchild %d survived Stop", grandchild)
 	}
-	if processAlive(tree.Pid()) {
+	if handleAlive(t, rootHandle) {
 		t.Fatalf("root %d survived Stop", tree.Pid())
 	}
 }
 
+func TestStopWhenRootExitsBeforeGrandchildAndConcurrentWaitStop(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "orphan.pid")
+
+	// Root spawns grandchild directly via .NET Process.Start and immediately exits 0;
+	// grandchild remains alive inside the retained Job Object.
+	script := fmt.Sprintf(
+		`$psi = [System.Diagnostics.ProcessStartInfo]::new('ping.exe', '-n 120 127.0.0.1'); $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $p = [System.Diagnostics.Process]::Start($psi); Set-Content -Path '%s' -Value $p.Id; exit 0`,
+		pidFile,
+	)
+
+	tree, err := StartTree(Spec{Path: "powershell", Args: []string{"-NoProfile", "-NonInteractive", "-Command", script}})
+	if err != nil {
+		t.Fatalf("start tree: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = tree.Stop(context.Background(), 5*time.Second)
+	})
+
+	grandchild := waitForPIDFile(t, pidFile, 20*time.Second)
+	grandchildHandle := openCheckedProcess(t, grandchild)
+
+	// Wait for root to exit first; job handle MUST stay open because grandchild is still active.
+	if err := tree.Wait(); err != nil {
+		t.Fatalf("root Wait failed: %v", err)
+	}
+	if !handleAlive(t, grandchildHandle) {
+		t.Fatalf("expected grandchild %d to still be alive after root exited", grandchild)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	var stopErr error
+	go func() {
+		defer wg.Done()
+		_ = tree.Wait()
+	}()
+	go func() {
+		defer wg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		stopErr = tree.Stop(ctx, 10*time.Second)
+	}()
+	wg.Wait()
+
+	if stopErr != nil {
+		t.Fatalf("Stop after root exit failed: %v", stopErr)
+	}
+	if handleAlive(t, grandchildHandle) {
+		t.Fatalf("grandchild %d survived Stop after root exited", grandchild)
+	}
+}
 func TestStopFailsClosedForUnmanagedProcess(t *testing.T) {
 	command := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30")
 	if err := command.Start(); err != nil {

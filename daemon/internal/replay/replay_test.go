@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -58,7 +61,20 @@ func (r *recorder) handler(t *testing.T) http.HandlerFunc {
 
 		writer.Header().Set("content-type", "application/json")
 		writer.WriteHeader(status)
-		_, _ = writer.Write([]byte(`{"run_id":"run-1","transition_id":"transition-1","state":"succeeded","replayed":false,"outcome":"accepted"}`))
+		// Echo the requested run_id and transition_id from /api/v2/runs/{run_id}/terminal/{transition_id}
+		parts := strings.Split(strings.TrimPrefix(request.URL.Path, "/api/v2/runs/"), "/terminal/")
+		runID, transitionID := "run-1", "transition-1"
+		if len(parts) == 2 {
+			runID, transitionID = parts[0], parts[1]
+		}
+		resp, _ := json.Marshal(map[string]any{
+			"run_id":        runID,
+			"transition_id": transitionID,
+			"state":         "succeeded",
+			"replayed":      false,
+			"outcome":       "accepted",
+		})
+		_, _ = writer.Write(resp)
 	}
 }
 
@@ -145,7 +161,18 @@ func TestReplayDrainsPersistedTerminalReceiptAfterRestart(t *testing.T) {
 		t.Fatalf("enqueue: %v", err)
 	}
 
-	result, err := fixture.runner.Run(context.Background())
+	// Close and reopen SQLite BEFORE draining to simulate a genuine daemon crash/restart.
+	if err := fixture.store.Close(); err != nil {
+		t.Fatalf("close store before restart: %v", err)
+	}
+	restarted, err := state.Open(fixture.path)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	defer restarted.Close()
+
+	runner := &Runner{Store: restarted, Secrets: fixture.secrets, Client: fixture.runner.Client}
+	result, err := runner.Run(context.Background())
 	if err != nil {
 		t.Fatalf("replay: %v", err)
 	}
@@ -169,16 +196,6 @@ func TestReplayDrainsPersistedTerminalReceiptAfterRestart(t *testing.T) {
 	if !bytes.Equal(requests[0].Body, body) {
 		t.Fatalf("replay body changed: %q", requests[0].Body)
 	}
-
-	if err := fixture.store.Close(); err != nil {
-		t.Fatalf("close store: %v", err)
-	}
-
-	restarted, err := state.Open(fixture.path)
-	if err != nil {
-		t.Fatalf("reopen store: %v", err)
-	}
-	defer restarted.Close()
 
 	second := &Runner{Store: restarted, Secrets: fixture.secrets, Client: fixture.runner.Client}
 	result, err = second.Run(context.Background())
@@ -264,16 +281,121 @@ func TestReplayRejectsUnknownEffectKinds(t *testing.T) {
 	recorder := &recorder{}
 	fixture := newFixture(t, recorder)
 
+	const runID = "0193ac11-1234-7abc-8def-0123456789ab"
+	const transitionID = "transition-after-unknown"
+	body := []byte(`{"claim_id":"0193ac10-aaaa-7abc-8def-0123456789ab","generation":1,"state":"succeeded","transition_id":"transition-after-unknown"}`)
+
 	if err := fixture.store.EnqueueOutbox(context.Background(), "effect-unknown", "mystery_effect", []byte(`{}`)); err != nil {
 		t.Fatalf("enqueue: %v", err)
 	}
+	if err := fixture.store.EnqueueOutbox(context.Background(), "effect-valid-after", TerminalKind(runID, transitionID), body); err != nil {
+		t.Fatalf("enqueue valid: %v", err)
+	}
 
-	_, err := fixture.runner.Run(context.Background())
+	result, err := fixture.runner.Run(context.Background())
 	if err == nil {
 		t.Fatal("expected an unsupported kind error")
 	}
-	if len(recorder.snapshot()) != 0 {
-		t.Fatal("unknown effects must not reach Control")
+	// Unknown item is deferred (reported as error, still pending) WITHOUT stranding the valid item after it.
+	if result.Acknowledged != 1 || result.Deferred != 1 || result.Pending != 1 {
+		t.Fatalf("unexpected partial drain result: %+v", result)
+	}
+	if len(recorder.snapshot()) != 1 {
+		t.Fatalf("expected only the valid terminal receipt to reach Control, got %d", len(recorder.snapshot()))
+	}
+}
+
+func TestReplayDrainsMoreThanOneBatchAndDispatchesStopAndEffectKinds(t *testing.T) {
+	recorder := &recorder{}
+	fixture := newFixture(t, recorder)
+
+	for i := range 105 {
+		runID := fmt.Sprintf("0193ac11-1234-7abc-8def-%012d", i)
+		transitionID := fmt.Sprintf("transition-%03d", i)
+		body := []byte(fmt.Sprintf(`{"transition_id":"%s","state":"succeeded"}`, transitionID))
+		if err := fixture.store.EnqueueOutbox(context.Background(), fmt.Sprintf("effect-%03d", i), TerminalKind(runID, transitionID), body); err != nil {
+			t.Fatalf("enqueue %d: %v", i, err)
+		}
+	}
+	if err := fixture.store.EnqueueOutbox(context.Background(), "stop-1", StopProofKind("switch-1"), []byte(`{"wait_stopped":true}`)); err != nil {
+		t.Fatalf("enqueue stop: %v", err)
+	}
+	if err := fixture.store.EnqueueOutbox(context.Background(), "gdd-1", EffectKind("action-1"), []byte(`{"state":"succeeded"}`)); err != nil {
+		t.Fatalf("enqueue effect: %v", err)
+	}
+
+	var handled []string
+	fixture.runner.Limit = 25
+	fixture.runner.ReceiptSubmit = func(_ context.Context, _ string, kind, id string, _ []byte) (bool, error) {
+		handled = append(handled, kind+":"+id)
+		return false, nil
+	}
+
+	result, err := fixture.runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("multi-batch replay: %v", err)
+	}
+	if result.Acknowledged != 107 || result.Pending != 0 {
+		t.Fatalf("expected all 107 effects drained, got %+v", result)
+	}
+	if len(handled) != 2 || handled[0] != "stop_proof:switch-1" || handled[1] != "external_effect:action-1" {
+		t.Fatalf("unexpected non-terminal receipts handled: %v", handled)
+	}
+}
+
+func TestReplayRejectsMismatchedDestinationAndMalformedReceiptACK(t *testing.T) {
+	recorder := &recorder{}
+	fixture := newFixture(t, recorder)
+
+	// Destination mismatch must fail BEFORE reading secret or sending any request.
+	wrongServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("mismatched destination must never receive a request")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer wrongServer.Close()
+	wrongClient, err := control.New(wrongServer.URL)
+	if err != nil {
+		t.Fatalf("wrong client: %v", err)
+	}
+	wrongRunner := &Runner{Store: fixture.store, Secrets: fixture.secrets, Client: wrongClient}
+	if _, err := wrongRunner.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "does not match enrolled control URL") {
+		t.Fatalf("expected destination mismatch error, got %v", err)
+	}
+
+	// Empty/wrong-ID 200 response must NOT acknowledge the local outbox row.
+	badAckServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer badAckServer.Close()
+	badClient, err := control.New(badAckServer.URL)
+	if err != nil {
+		t.Fatalf("bad client: %v", err)
+	}
+
+	const instanceID = "0193ac10-1234-7abc-8def-0123456789ab"
+	ref := secrets.Ref(badAckServer.URL, instanceID)
+	_ = fixture.secrets.Set(context.Background(), ref, fixture.secret)
+	digest := sha256.Sum256([]byte(fixture.secret))
+	_ = fixture.store.SaveEnrollment(context.Background(), state.Enrollment{
+		InstanceID:   instanceID,
+		SecretRef:    ref,
+		TokenSHA256:  digest[:],
+		ExpiresAt:    time.Now().Add(time.Hour),
+		ControlURL:   badAckServer.URL,
+		InstanceKind: "member",
+		EnrolledAt:   time.Now(),
+	})
+	_ = fixture.store.EnqueueOutbox(context.Background(), "effect-bad-ack", TerminalKind("run-x", "trans-x"), []byte(`{"state":"succeeded"}`))
+
+	badRunner := &Runner{Store: fixture.store, Secrets: fixture.secrets, Client: badClient}
+	if _, err := badRunner.Run(context.Background()); err == nil {
+		t.Fatal("expected malformed 200 {} receipt to be rejected")
+	}
+	pending, _ := fixture.store.PendingOutbox(context.Background(), 10)
+	if len(pending) != 1 {
+		t.Fatalf("local outbox row must remain pending after bad ACK, got %d", len(pending))
 	}
 }
 

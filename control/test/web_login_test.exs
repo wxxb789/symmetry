@@ -114,6 +114,40 @@ defmodule SymmetryControlWeb.WebLoginTest do
       |> json_post("/portal/api/auth/session", session_request(login3.state, allowed))
 
     assert response.status == 201
+
+    # Scalar groups string and mixed/malformed arrays fail closed.
+    {login4, nonce4} = start_login(conn)
+    scalar_group = id_token(%{"nonce" => nonce4, "groups" => "group-required"})
+
+    response =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login4.binding)
+      |> json_post("/portal/api/auth/session", session_request(login4.state, scalar_group))
+
+    assert response.status == 403
+    assert json_body(response)["error"] == "group_claim_unresolved"
+
+    {login5, nonce5} = start_login(conn)
+    mixed_groups = id_token(%{"nonce" => nonce5, "groups" => ["group-required", 123]})
+
+    response =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login5.binding)
+      |> json_post("/portal/api/auth/session", session_request(login5.state, mixed_groups))
+
+    assert response.status == 403
+    assert json_body(response)["error"] == "group_claim_unresolved"
+
+    {login6, nonce6} = start_login(conn)
+    malformed_overage = id_token(%{"nonce" => nonce6, "_claim_names" => "unexpected", "groups" => ["group-required"]})
+
+    response =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login6.binding)
+      |> json_post("/portal/api/auth/session", session_request(login6.state, malformed_overage))
+
+    assert response.status == 403
+    assert json_body(response)["error"] == "group_claim_unresolved"
   end
 
   test "session cookie drives reads and CSRF-protected logout revokes it", %{conn: conn} do
@@ -215,15 +249,33 @@ defmodule SymmetryControlWeb.WebLoginTest do
     assert accepted.status == 201
   end
 
-  test "a stale JWKS cache refuses verification until a fetch is observed", %{conn: conn} do
+  test "a stale JWKS cache refreshes on demand and recovers without restart, failing closed only during outage", %{
+    conn: conn
+  } do
     {login, nonce} = start_login(conn)
-    EntraJwks.reset_fetch_age()
+    # Simulate cache older than max key age while the JWKS endpoint is healthy (unchanged key).
+    EntraJwks.set_last_fetch_at(System.monotonic_time(:second) - 100_000)
+    refute EntraJwks.fresh?()
     on_exit(fn -> EntraJwks.handle_fetch([], %{}, %{}, nil) end)
 
+    # Verification triggers an on-demand refresh and succeeds without restart.
     response =
       conn
       |> send_cookie(Settings.login_cookie_name(), login.binding)
       |> json_post("/portal/api/auth/session", session_request(login.state, id_token(%{"nonce" => nonce})))
+
+    assert response.status == 201
+    assert EntraJwks.fresh?()
+
+    # During a JWKS outage (strategy stopped / unreachable), stale cache refuses verification.
+    {login2, nonce2} = start_login(conn)
+    stop_supervised!(EntraJwks)
+    EntraJwks.reset_fetch_age()
+
+    response =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login2.binding)
+      |> json_post("/portal/api/auth/session", session_request(login2.state, id_token(%{"nonce" => nonce2})))
 
     assert response.status == 401
     assert json_body(response)["code"] == "jwks_stale"

@@ -144,6 +144,45 @@ defmodule SymmetryControl.SchemaConstraintsTest do
         })
       )
     end)
+
+    # MATCH FULL rejects every partial-null combination (only all-null or all-4-matching is valid).
+    partial_combinations = [
+      %{archive_turn_id: dump(fixtures.turn.id)},
+      %{archive_session_id: dump(fixtures.session_id)},
+      %{archive_incarnation_seq: 1},
+      %{archive_turn_seq: 1},
+      %{archive_turn_id: dump(fixtures.turn.id), archive_session_id: dump(fixtures.session_id)},
+      %{
+        archive_turn_id: dump(fixtures.turn.id),
+        archive_session_id: dump(fixtures.session_id),
+        archive_incarnation_seq: 1
+      },
+      %{
+        archive_session_id: dump(fixtures.session_id),
+        archive_incarnation_seq: 1,
+        archive_turn_seq: 1
+      }
+    ]
+
+    for {partial, offset} <- Enum.with_index(partial_combinations, 10) do
+      assert_constraint_violation(fn ->
+        insert!(
+          "room_events",
+          Map.merge(event_attrs(fixtures.workroom_id, offset, Ecto.UUID.generate()), partial)
+        )
+      end)
+    end
+
+    # Valid full 4-tuple succeeds.
+    insert!(
+      "room_events",
+      Map.merge(event_attrs(fixtures.workroom_id, 25, Ecto.UUID.generate()), %{
+        archive_turn_id: dump(fixtures.turn.id),
+        archive_session_id: dump(fixtures.session_id),
+        archive_incarnation_seq: 1,
+        archive_turn_seq: 1
+      })
+    )
   end
 
   test "room event source runs are checked" do

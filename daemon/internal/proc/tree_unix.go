@@ -7,14 +7,21 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"sync"
 	"syscall"
 	"time"
 )
 
+var trees sync.Map
+
 // Tree is a root process started in its own process group.
+// A single background goroutine reaps the direct child once so Stop never blocks on an
+// unreaped zombie and root exit never short-circuits descendant termination.
 type Tree struct {
-	pid int
-	cmd *exec.Cmd
+	pid     int
+	cmd     *exec.Cmd
+	done    chan struct{}
+	waitErr error
 }
 
 // StartTree starts the root in a dedicated process group so every descendant inherits
@@ -31,27 +38,56 @@ func StartTree(spec Spec) (*Tree, error) {
 	if err := command.Start(); err != nil {
 		return nil, err
 	}
-	return &Tree{pid: command.Process.Pid, cmd: command}, nil
+
+	tree := &Tree{
+		pid:  command.Process.Pid,
+		cmd:  command,
+		done: make(chan struct{}),
+	}
+	trees.Store(tree.pid, tree)
+
+	go func() {
+		tree.waitErr = command.Wait()
+		close(tree.done)
+	}()
+
+	return tree, nil
 }
 
 // Pid is the root process identifier, which is also the process group id.
 func (t *Tree) Pid() int { return t.pid }
 
-// Wait reaps the root process.
-func (t *Tree) Wait() error { return t.cmd.Wait() }
+// Wait blocks until the root process has been reaped and returns its exit error.
+func (t *Tree) Wait() error {
+	<-t.done
+	return t.waitErr
+}
 
 // Stop signals the whole group, escalates to SIGKILL, and polls until the group is gone.
+// Even if the root already exited, Stop still terminates and verifies the entire process group.
 func (t *Tree) Stop(ctx context.Context, grace time.Duration) error {
-	if t.cmd.ProcessState != nil {
-		return nil
+	defer trees.Delete(t.pid)
+	if err := stopGroup(ctx, t.pid, grace); err != nil {
+		return err
 	}
-	return stopGroup(ctx, t.pid, grace)
+	// Wait for the reaper goroutine to finish reaping the root before returning.
+	select {
+	case <-t.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(5 * time.Second):
+		return fmt.Errorf("%w: root %d was not reaped", ErrTreeStillRunning, t.pid)
+	}
 }
 
 // Stop terminates the process group led by pid and proves every member disappeared.
 func Stop(ctx context.Context, pid int, grace time.Duration) error {
 	if pid <= 0 {
 		return nil
+	}
+	if value, ok := trees.Load(pid); ok {
+		return value.(*Tree).Stop(ctx, grace)
 	}
 	return stopGroup(ctx, pid, grace)
 }

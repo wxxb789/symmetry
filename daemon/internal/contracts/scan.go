@@ -309,6 +309,9 @@ func (s *scanner) number() *Failure {
 	}
 	if s.data[s.index] == '0' {
 		s.index++
+		if s.index < len(s.data) && s.data[s.index] >= '0' && s.data[s.index] <= '9' {
+			return s.fail(codeInvalidJSON, "leading zeros are not allowed in JSON numbers")
+		}
 	} else if s.data[s.index] >= '1' && s.data[s.index] <= '9' {
 		for s.index < len(s.data) && s.data[s.index] >= '0' && s.data[s.index] <= '9' {
 			s.index++

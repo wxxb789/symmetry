@@ -72,6 +72,34 @@ func TestStopEscalatesWhenGraceIsZeroButProvesDisappearance(t *testing.T) {
 	_ = tree.Wait()
 }
 
+func TestStopTerminatesSurvivingDescendantAfterRootExits(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "orphan.pid")
+
+	tree, err := StartTree(Spec{
+		Path: "sh",
+		Args: []string{"-c", fmt.Sprintf("sleep 120 & echo $! > %s; exit 0", pidFile)},
+	})
+	if err != nil {
+		t.Fatalf("start tree: %v", err)
+	}
+
+	grandchild := waitForPIDFile(t, pidFile, 10*time.Second)
+	if err := tree.Wait(); err != nil {
+		t.Fatalf("root wait: %v", err)
+	}
+	if pidGone(grandchild) {
+		t.Fatalf("expected grandchild %d to still be alive after root exit", grandchild)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := tree.Stop(ctx, 3*time.Second); err != nil {
+		t.Fatalf("stop tree after root exit: %v", err)
+	}
+	if !pidGone(grandchild) {
+		t.Fatalf("grandchild %d survived Stop after root exit", grandchild)
+	}
+}
 func waitForPIDFile(t *testing.T, path string, limit time.Duration) int {
 	t.Helper()
 

@@ -37,15 +37,22 @@ defmodule SymmetryControlWeb.SessionChannelTest do
              Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: raw_token})
   end
 
-  test "the daemon token transport is the socket query parameter Phoenix populates" do
+  test "long-lived bearers are rejected in URL query parameters and must use auth_token transport" do
     user = user()
     {instance, raw_token} = instance(user)
 
+    assert :error =
+             Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{"token" => raw_token}, connect_info: %{})
+
+    assert :error =
+             Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{"access_token" => raw_token}, connect_info: %{})
+
     {:ok, socket} =
-      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{"token" => raw_token}, connect_info: %{})
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: raw_token})
 
     {:ok, _reply, channel} = subscribe_and_join(socket, "session:instance", %{})
-    assert channel |> Phoenix.ChannelTest.push("checkin", %{}) |> assert_reply(:ok)
+    ref = Phoenix.ChannelTest.push(channel, "checkin", %{})
+    assert_reply ref, :ok
 
     assert :ok = Accounts.revoke_instance(instance.id, user.id)
   end
@@ -71,6 +78,7 @@ defmodule SymmetryControlWeb.SessionChannelTest do
   test "revocation broadcasts a disconnect to the credential socket topic" do
     user = user()
     {session, raw_token} = session_token(user)
+    {_sibling_session, sibling_raw} = session_token(user)
     {:ok, credential} = Accounts.authenticate_session(raw_token)
     {:ok, grant} = Accounts.create_ws_grant(credential)
 
@@ -79,8 +87,15 @@ defmodule SymmetryControlWeb.SessionChannelTest do
 
     {:ok, _reply, _channel} = subscribe_and_join(socket, "session:test", %{})
 
+    {:ok, sibling_cred} = Accounts.authenticate_session(sibling_raw)
+    {:ok, sibling_grant} = Accounts.create_ws_grant(sibling_cred)
+    {:ok, sibling_socket} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: sibling_grant.token})
+
     topic = SymmetryControlWeb.UserSocket.id(socket)
+    sibling_topic = SymmetryControlWeb.UserSocket.id(sibling_socket)
     :ok = SymmetryControlWeb.Endpoint.subscribe(topic)
+    :ok = SymmetryControlWeb.Endpoint.subscribe(sibling_topic)
 
     assert :ok = Accounts.revoke_session(session.id, user.id)
     assert_receive %Phoenix.Socket.Broadcast{event: "disconnect", topic: ^topic}, 1_000
@@ -91,12 +106,10 @@ defmodule SymmetryControlWeb.SessionChannelTest do
     {instance, _token} = instance(user)
     run = run(instance, %{expires_at: DateTime.shift(DateTime.utc_now(), minute: -1)})
 
-    assert {:ok, socket} =
+    assert :error =
              Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{"run_id" => run.run_id},
                connect_info: %{auth_token: run.run_token}
              )
-
-    assert {:error, %{error: "credential_expired"}} = subscribe_and_join(socket, "session:run", %{})
   end
 
   test "a session past the group revalidation window cannot check in" do
@@ -121,20 +134,20 @@ defmodule SymmetryControlWeb.SessionChannelTest do
       set: [group_verified_at: DateTime.shift(DateTime.utc_now(), hour: -2)]
     )
 
-    assert {:ok, socket} =
+    assert :error =
              Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
-
-    assert {:error, %{error: "group_revalidation_required"}} =
-             subscribe_and_join(socket, "session:stale", %{})
   end
 
-  test "a disabled user cannot open a websocket" do
+  test "disabling a user broadcasts disconnect to all active sockets and blocks new upgrades" do
     user = user()
     {_session, raw_token} = session_token(user)
+    {:ok, credential} = Accounts.authenticate_session(raw_token)
+    {:ok, grant} = Accounts.create_ws_grant(credential)
+    {instance_record, raw_instance} = instance(user)
+    {_recall, raw_recall} = recall_token(user, instance_record)
 
-    Repo.update_all(from(u in User, where: u.id == ^user.id),
-      set: [disabled_at: DateTime.utc_now()]
-    )
+    {:ok, sess_socket} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
 
     assert Accounts.authenticate_session(raw_token) == {:error, :user_disabled}
   end

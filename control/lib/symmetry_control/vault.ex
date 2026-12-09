@@ -27,8 +27,14 @@ defmodule SymmetryControl.Vault do
 
   defp entry!(%{id: id, key: key}) when is_binary(id) and id != "" and byte_size(key) == 32, do: %{id: id, key: key}
 
-  defp entry!(other) do
-    raise ArgumentError, "vault key entries require a non-empty id and a 32-byte key: #{inspect(other)}"
+  defp entry!(%{id: id, key: key}) do
+    id_status = if is_binary(id) and id != "", do: "id=#{inspect(id)}", else: "missing/empty id"
+    key_status = if is_binary(key), do: "key_bytes=#{byte_size(key)}", else: "invalid key type"
+    raise ArgumentError, "vault key entry invalid (#{id_status}, #{key_status}); requires a non-empty id and 32-byte key"
+  end
+
+  defp entry!(_other) do
+    raise ArgumentError, "vault key entries require a %{id: id, key: key} map with a non-empty id and a 32-byte key"
   end
 
   defp cipher(id, key) do

@@ -88,7 +88,7 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
       add :hostname, :string, null: false
       add :os, :string, null: false
       add :arch, :string, null: false
-      add :machine_fingerprint, :string, null: false
+      add :machine_fingerprint, :text, null: false
       add :token_sha256, :binary, null: false
       add :token_expires_at, :timestamptz, null: false
       add :revoked_at, :timestamptz
@@ -217,7 +217,7 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
       add :author_user_id, references(:users, type: :uuid, on_delete: :nilify_all)
       add :author_agent_profile, :string
       add :source_run_id, :uuid
-      add :source_turn_id, :string
+      add :source_turn_id, :text
       add :archive_turn_id, :uuid
       add :archive_session_id, :uuid
       add :archive_incarnation_seq, :integer
@@ -429,8 +429,8 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
 
       add :incarnation_seq, :integer, null: false, default: 1
       add :turn_seq, :integer, null: false
-      add :native_entry_id, :string
-      add :parent_entry_id, :string
+      add :native_entry_id, :text
+      add :parent_entry_id, :text
       add :is_imported_seed, :boolean, null: false, default: false
       add :is_quarantined, :boolean, null: false, default: false
       add :payload_expired_at, :timestamptz
@@ -628,6 +628,7 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
       ADD CONSTRAINT room_events_archive_turn_fkey
       FOREIGN KEY (archive_turn_id, archive_session_id, archive_incarnation_seq, archive_turn_seq)
       REFERENCES collected_turns (id, session_id, incarnation_seq, turn_seq)
+      MATCH FULL
       ON DELETE SET NULL
     """
 

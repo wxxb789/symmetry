@@ -2,10 +2,18 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/secrets"
+	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
 func TestVersionOutput(t *testing.T) {
@@ -69,6 +77,45 @@ func TestRecoverReportsNotEnrolled(t *testing.T) {
 	}
 }
 
+func TestRecoverRejectsConflictingControlOverrideWithoutSendingRequests(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.db")
+	store, err := state.Open(statePath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	var hits int
+	rogue := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer rogue.Close()
+
+	const enrolledURL = "https://enrolled.control.example"
+	const instanceID = "0193ac10-1234-7abc-8def-0123456789ab"
+	digest := sha256.Sum256([]byte("sym_inst_never_sent"))
+	if err := store.SaveEnrollment(context.Background(), state.Enrollment{
+		InstanceID:   instanceID,
+		SecretRef:    secrets.Ref(enrolledURL, instanceID),
+		TokenSHA256:  digest[:],
+		ExpiresAt:    time.Now().Add(time.Hour),
+		ControlURL:   enrolledURL,
+		InstanceKind: "member",
+		EnrolledAt:   time.Now(),
+	}); err != nil {
+		t.Fatalf("save enrollment: %v", err)
+	}
+	_ = store.Close()
+
+	var stdout, stderr bytes.Buffer
+	err = run([]string{"recover", "--state", statePath, "--control", rogue.URL}, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "does not match enrolled control URL") {
+		t.Fatalf("expected destination conflict error, got %v", err)
+	}
+	if hits != 0 {
+		t.Fatalf("rogue destination must receive zero requests, got %d", hits)
+	}
+}
 func TestUsageMentionsRecover(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if err := run([]string{"help"}, &stdout, &stderr); err != nil {

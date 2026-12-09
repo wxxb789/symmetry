@@ -114,3 +114,31 @@ func TestDefaultStoreIsInjectable(t *testing.T) {
 	var _ Store = Default()
 	var _ Store = (*FileStore)(nil)
 }
+
+func TestWindowsCredentialManagerRoundTrip(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows Credential Manager witness runs on Windows only")
+	}
+
+	ctx := context.Background()
+	store := Default()
+	ref := Ref("https://control.test.local", "0193ac10-test-cred-mgr-roundtrip")
+	t.Cleanup(func() { _ = store.Delete(ctx, ref) })
+
+	if err := store.Set(ctx, ref, "sym_inst_windows_credman_secret"); err != nil {
+		t.Fatalf("CredWriteW Set failed: %v", err)
+	}
+
+	// Re-instantiate Default() to prove persistence outside process memory.
+	reloaded, found, err := Default().Get(ctx, ref)
+	if err != nil || !found || reloaded != "sym_inst_windows_credman_secret" {
+		t.Fatalf("CredReadW Get mismatch: secret=%q found=%v err=%v", reloaded, found, err)
+	}
+
+	if err := Default().Delete(ctx, ref); err != nil {
+		t.Fatalf("CredDeleteW Delete failed: %v", err)
+	}
+	if _, found, err := Default().Get(ctx, ref); err != nil || found {
+		t.Fatalf("expected credential deleted: found=%v err=%v", found, err)
+	}
+}

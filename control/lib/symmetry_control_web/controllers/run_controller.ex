@@ -22,8 +22,8 @@ defmodule SymmetryControlWeb.RunController do
 
     with :ok <- Contracts.RawJson.scan(body),
          {:ok, payload} <- Jason.decode(body),
-         {:ok, observed_room_seq} <- observed_room_seq(payload) do
-      case Runs.record_progress(run_id, %{observed_room_seq: observed_room_seq}, conn.assigns.credential) do
+         {:ok, progress_attrs} <- progress_attrs(payload) do
+      case Runs.record_progress(run_id, progress_attrs, conn.assigns.credential) do
         :ok ->
           send_resp(conn, :no_content, "")
 
@@ -46,9 +46,16 @@ defmodule SymmetryControlWeb.RunController do
   defp respond(conn, {:error, reason}), do: settlement_error(conn, reason)
 
   defp check_transition_identity(conn, path_transition_id, body) do
-    header = conn |> get_req_header("idempotency-key") |> List.first()
+    headers = get_req_header(conn, "idempotency-key")
 
-    if body["transition_id"] == path_transition_id and header in [nil, path_transition_id] do
+    header_valid? =
+      case headers do
+        [] -> true
+        [single] -> single == path_transition_id
+        _multiple -> false
+      end
+
+    if body["transition_id"] == path_transition_id and header_valid? do
       :ok
     else
       conn
@@ -58,8 +65,20 @@ defmodule SymmetryControlWeb.RunController do
     end
   end
 
-  defp observed_room_seq(%{"observed_room_seq" => value}) when is_integer(value) and value >= 0, do: {:ok, value}
-  defp observed_room_seq(_payload), do: {:error, :invalid_progress}
+  defp progress_attrs(%{"observed_room_seq" => seq} = payload) when is_integer(seq) and seq >= 0 do
+    case Map.fetch(payload, "runtime_epoch") do
+      :error ->
+        {:ok, %{observed_room_seq: seq}}
+
+      {:ok, epoch} when is_integer(epoch) and epoch >= 0 ->
+        {:ok, %{observed_room_seq: seq, runtime_epoch: epoch}}
+
+      {:ok, _invalid} ->
+        {:error, :invalid_progress}
+    end
+  end
+
+  defp progress_attrs(_payload), do: {:error, :invalid_progress}
 
   defp settlement_error(conn, :run_not_found), do: error(conn, :not_found, "run_not_found")
   defp settlement_error(conn, :unauthorized), do: error(conn, :forbidden, "unauthorized_credential_class")

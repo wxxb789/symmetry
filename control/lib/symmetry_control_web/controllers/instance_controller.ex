@@ -74,7 +74,14 @@ defmodule SymmetryControlWeb.InstanceController do
   end
 
   defp error(conn, reason)
-       when reason in [:instance_revoked, :instance_kind_conflict, :instance_not_revoked, :instance_identity_mismatch] do
+       when reason in [
+              :instance_revoked,
+              :instance_kind_conflict,
+              :instance_not_revoked,
+              :instance_identity_mismatch,
+              :enrollment_proof_reused,
+              :enrollment_proof_superseded
+            ] do
     conn |> put_status(:conflict) |> json(%{"error" => Atom.to_string(reason)})
   end
 

@@ -73,8 +73,19 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
     if EntraJwks.fresh?() do
       :ok
     else
-      Logger.error("entra JWKS cache is older than the configured maximum key age")
-      {:error, :jwks_stale}
+      case EntraJwks.force_refresh() do
+        {:ok, _} ->
+          if EntraJwks.fresh?() do
+            :ok
+          else
+            Logger.error("entra JWKS cache remained stale after refresh")
+            {:error, :jwks_stale}
+          end
+
+        _other ->
+          Logger.error("entra JWKS cache is older than the configured maximum key age")
+          {:error, :jwks_stale}
+      end
     end
   end
 
@@ -185,18 +196,35 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
   end
 
   defp overage?(claims) do
-    case claims["_claim_names"] do
-      %{"groups" => _pointer} -> true
-      _other -> claims["hasgroups"] in [true, "true"]
+    has_claim_names_overage?(claims["_claim_names"]) or has_groups_marker?(claims["hasgroups"])
+  end
+
+  defp has_claim_names_overage?(nil), do: false
+  defp has_claim_names_overage?(%{"groups" => _pointer}), do: true
+  defp has_claim_names_overage?(claim_names) when is_map(claim_names), do: false
+  # Malformed non-map _claim_names fails closed as unresolved overage.
+  defp has_claim_names_overage?(_malformed), do: true
+
+  defp has_groups_marker?(nil), do: false
+  defp has_groups_marker?(false), do: false
+  defp has_groups_marker?("false"), do: false
+  defp has_groups_marker?(true), do: true
+  defp has_groups_marker?("true"), do: true
+  # Any non-boolean/non-false hasgroups marker fails closed as unresolved overage.
+  defp has_groups_marker?(_malformed), do: true
+
+  defp check_group_membership(nil, _required), do: {:error, :group_required}
+
+  defp check_group_membership(groups, required) when is_list(groups) do
+    if Enum.all?(groups, &(is_binary(&1) and &1 != "")) do
+      if required in groups, do: :ok, else: {:error, :group_required}
+    else
+      {:error, :group_claim_unresolved}
     end
   end
 
-  defp group_ids(claims) do
-    claims
-    |> Map.get("groups", [])
-    |> List.wrap()
-    |> Enum.filter(&is_binary/1)
-  end
+  # Scalar strings or non-list `groups` claims fail closed.
+  defp check_group_membership(_malformed, _required), do: {:error, :group_claim_unresolved}
 
   defp present?(value), do: is_binary(value) and value != ""
 end

@@ -161,9 +161,49 @@ func (c *Client) SubmitTerminal(
 	if err := c.doJSON(ctx, http.MethodPut, path, body, "", &receipt, options); err != nil {
 		return nil, err
 	}
+	if err := validateTerminalReceipt(&receipt, runID, transitionID); err != nil {
+		return nil, err
+	}
 	return &receipt, nil
 }
 
+// BaseURL returns the normalized base URL bound to this client.
+func (c *Client) BaseURL() string {
+	if c == nil || c.baseURL == nil {
+		return ""
+	}
+	return strings.TrimRight(c.baseURL.String(), "/")
+}
+
+func validateTerminalReceipt(receipt *TerminalReceipt, expectedRunID, expectedTransitionID string) error {
+	if receipt == nil {
+		return errors.New("terminal receipt response is empty")
+	}
+	if receipt.RunID != expectedRunID {
+		return fmt.Errorf("terminal receipt run_id %q does not match requested %q", receipt.RunID, expectedRunID)
+	}
+	if receipt.TransitionID != expectedTransitionID {
+		return fmt.Errorf("terminal receipt transition_id %q does not match requested %q", receipt.TransitionID, expectedTransitionID)
+	}
+	switch receipt.State {
+	case "succeeded", "failed", "stopped":
+	default:
+		return fmt.Errorf("terminal receipt has invalid state %q", receipt.State)
+	}
+	switch receipt.Outcome {
+	case "accepted":
+		if receipt.Replayed {
+			return errors.New("terminal receipt outcome accepted conflicts with replayed=true")
+		}
+	case "replayed":
+		if !receipt.Replayed {
+			return errors.New("terminal receipt outcome replayed conflicts with replayed=false")
+		}
+	default:
+		return fmt.Errorf("terminal receipt has invalid outcome %q", receipt.Outcome)
+	}
+	return nil
+}
 type requestOptions struct {
 	bearer         string
 	idempotencyKey string

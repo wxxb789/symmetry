@@ -153,15 +153,19 @@ Docker with Compose.
 ### Docker Compose (trusted-local development)
 
 The default `compose.yaml` is a trusted-local stack. It migrates PostgreSQL and
-starts `control` on `127.0.0.1:4000` over HTTP. The daemon deliberately does not
+starts `control` on `http://localhost:4000` (bound to `127.0.0.1:4000`) over HTTP.
+Set `ENTRA_TENANT_ID` and `ENTRA_CLIENT_ID` (from your Entra Public Client app registration
+with redirect URI `http://localhost:4000/portal/auth/callback` and exposed scope
+`api://<client_id>/Instance.Enroll`) before starting. The daemon deliberately does not
 run inside this stack: an enrollment-initiated daemon must see a loopback control
-origin, so `symmetryd enroll --control http://127.0.0.1:4000` runs on the host.
+origin, so `symmetryd enroll --control http://localhost:4000` runs on the host.
 PostgreSQL data is kept in the `postgres_data` volume.
 
 ```sh
 docker compose config
+ENTRA_TENANT_ID=<tenant-guid> ENTRA_CLIENT_ID=<client-guid> \
 docker compose up --build
-# open http://127.0.0.1:4000/portal
+# open http://localhost:4000/portal
 docker compose down
 ```
 
@@ -197,9 +201,13 @@ go run ./cmd/symmetryd status
 `$XDG_STATE_HOME/symmetry/v2/state.db` (Windows: `%LOCALAPPDATA%\symmetry\v2\state.db`). Plain
 HTTP control URLs are accepted only on loopback; every other control and Entra authority URL must
 use HTTPS. The 90-day `instance_token` lives in the OS credential store (Windows Credential
-Manager, or a `0600` file on POSIX); only its lookup reference and SHA-256 digest are stored in
-SQLite. After a crash, `go run ./cmd/symmetryd recover` replays durable receipts byte-identically
-and acknowledges each one only after Control confirms it.
+Manager, macOS Keychain via `security`, or Linux Secret Service via `secret-tool`; headless CI/test
+hosts may opt into a `0600` file store only with `SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1`); only its
+lookup reference and SHA-256 digest are stored in SQLite. Legacy plaintext SQLite rows are dropped
+and vacuumed on open, and operators must revoke the old instance token on Control and re-run
+`symmetryd enroll`. After a crash, `go run ./cmd/symmetryd recover` replays durable receipts
+byte-identically against the persisted enrolled Control URL and acknowledges each one only after
+Control confirms it.
 
 ### Production topology
 
@@ -208,7 +216,11 @@ terminating TLS on ports `80` and `443`, while the control plane remains on a pr
 network. It requires deployment-provided PostgreSQL, `SECRET_KEY_BASE`, `SYMMETRY_PUBLIC_ORIGIN`,
 the Microsoft Entra app registration (`ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, optional
 `ENTRA_REQUIRED_GROUP_ID`), and the ordered `SYMMETRY_CLOAK_PRIMARY_KEY` /
-`SYMMETRY_CLOAK_RETIRED_KEYS` key ring.
+`SYMMETRY_CLOAK_PRIMARY_KEY_ID` plus `SYMMETRY_CLOAK_RETIRED_KEYS` /
+`SYMMETRY_CLOAK_RETIRED_KEY_IDS` key ring. When rotating keys, keep the old primary's ID in
+`SYMMETRY_CLOAK_RETIRED_KEY_IDS` alongside its key in `SYMMETRY_CLOAK_RETIRED_KEYS` and assign a
+new distinct ID to `SYMMETRY_CLOAK_PRIMARY_KEY_ID` so existing `AES.GCM.V1.<id>` ciphertext stays
+decryptable.
 
 ## Configuration and protocol
 

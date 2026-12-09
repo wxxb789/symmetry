@@ -200,6 +200,79 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert matching.status == 200
   end
 
+  test "duplicate or conflicting Idempotency-Key headers are rejected", %{conn: conn} do
+    {instance, _instance_token} = instance(user())
+    run = run(instance)
+    body = transition_body(run, "terminal-dup-header", %{"state" => "succeeded"})
+
+    conflicting_list =
+      conn
+      |> send_bearer(run.run_token)
+      |> Map.update!(:req_headers, fn headers ->
+        headers ++ [{"idempotency-key", "terminal-dup-header"}, {"idempotency-key", "terminal-other"}]
+      end)
+      |> json_put("/api/v2/runs/#{run.run_id}/terminal/terminal-dup-header", body)
+
+    assert conflicting_list.status == 400
+    assert json_body(conflicting_list)["error"] == "transition_identity_mismatch"
+
+    combined_header =
+      conn
+      |> send_bearer(run.run_token)
+      |> put_req_header("idempotency-key", "terminal-dup-header, terminal-other")
+      |> json_put("/api/v2/runs/#{run.run_id}/terminal/terminal-dup-header", body)
+
+    assert combined_header.status == 400
+    assert json_body(combined_header)["error"] == "transition_identity_mismatch"
+  end
+
+  test "replaced lease claim rejects instance-token terminal settlement and changed runtime_epoch rejects progress", %{
+    conn: conn
+  } do
+    {instance, instance_token} = instance(user())
+    run = run(instance)
+
+    # Replace the lease's claim_id (simulating a replacement lease on the same run/instance).
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^run.run_id, :binary_id)),
+      set: [claim_id: Ecto.UUID.dump!(Ecto.UUID.generate())]
+    )
+
+    stale_instance =
+      conn
+      |> send_bearer(instance_token)
+      |> json_put(
+        "/api/v2/runs/#{run.run_id}/terminal/terminal-replaced-claim",
+        transition_body(run, "terminal-replaced-claim", %{"state" => "succeeded"})
+      )
+
+    assert stale_instance.status == 409
+    assert json_body(stale_instance)["error"] == "ownership_lost"
+
+    # Runtime epoch mismatch on progress is rejected even when lease is live and execution_request.epoch_id is 0.
+    run2 = run(instance)
+
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^run2.run_id, :binary_id)),
+      set: [runtime_epoch: 3]
+    )
+
+    wrong_epoch =
+      conn
+      |> send_bearer(run2.run_token)
+      |> json_post("/api/v2/runs/#{run2.run_id}/events", %{"observed_room_seq" => 1, "runtime_epoch" => 2})
+
+    assert wrong_epoch.status == 409
+    assert json_body(wrong_epoch)["error"] == "ownership_lost"
+
+    matching_epoch =
+      conn
+      |> send_bearer(run2.run_token)
+      |> json_post("/api/v2/runs/#{run2.run_id}/events", %{"observed_room_seq" => 1, "runtime_epoch" => 3})
+
+    assert matching_epoch.status == 204
+  end
+
   defp request_id(run) do
     Repo.one!(
       from(r in "runs",

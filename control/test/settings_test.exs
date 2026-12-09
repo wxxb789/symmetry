@@ -47,6 +47,12 @@ defmodule SymmetryControl.SettingsTest do
     configure(jwks_url: "http://keys.example.com/jwks")
     assert_raise ArgumentError, ~r/jwks_url/, fn -> Settings.validate_entra!() end
 
+    configure(jwks_url: "https://evil.example.com/jwks")
+    assert_raise ArgumentError, ~r/jwks_url/, fn -> Settings.validate_entra!() end
+
+    configure(jwks_url: "https://login.microsoftonline.com/33333333-4444-5555-6666-777777777777/discovery/v2.0/keys")
+    assert_raise ArgumentError, ~r/jwks_url/, fn -> Settings.validate_entra!() end
+
     configure(jwks_url: "https://login.microsoftonline.com/#{@tenant}/discovery/v2.0/keys", clock_skew_seconds: 600)
     assert_raise ArgumentError, ~r/clock_skew_seconds/, fn -> Settings.validate_entra!() end
   end

@@ -257,7 +257,7 @@ defmodule SymmetryControl.Accounts do
 
     case Repo.one(from r in EnrollmentReceipt, where: r.proof_sha256 == ^proof_sha256, lock: "FOR UPDATE") do
       %EnrollmentReceipt{} = receipt ->
-        replay_enrollment!(receipt, user, re_enroll_instance_id)
+        replay_enrollment!(receipt, user, attrs, re_enroll_instance_id)
 
       nil ->
         Repo.delete_all(from r in EnrollmentReceipt, where: r.proof_expires_at < ^now())
@@ -268,7 +268,7 @@ defmodule SymmetryControl.Accounts do
     end
   end
 
-  defp replay_enrollment!(receipt, user, re_enroll_instance_id) do
+  defp replay_enrollment!(receipt, user, attrs, re_enroll_instance_id) do
     cond do
       receipt.enrolling_user_id != user.id ->
         Repo.rollback(:enrollment_proof_reused)
@@ -277,12 +277,28 @@ defmodule SymmetryControl.Accounts do
         Repo.rollback(:instance_identity_mismatch)
 
       true ->
-        instance = Repo.get!(Instance, receipt.instance_id)
+        instance =
+          Repo.one!(
+            from i in Instance,
+              where: i.id == ^receipt.instance_id,
+              lock: "FOR UPDATE"
+          )
 
-        if is_nil(instance.revoked_at) do
-          %{user: user, instance: instance, token: receipt.issued_token_ciphertext, outcome: :replayed}
-        else
-          Repo.rollback(:instance_revoked)
+        issued_token = receipt.issued_token_ciphertext
+
+        cond do
+          not is_nil(instance.revoked_at) ->
+            Repo.rollback(:instance_revoked)
+
+          instance.machine_fingerprint != attrs.machine_fingerprint or
+              instance.instance_kind != attrs.instance_kind ->
+            Repo.rollback(:enrollment_proof_reused)
+
+          not Token.secure_compare(instance.token_sha256, Token.hash(issued_token)) ->
+            Repo.rollback(:enrollment_proof_superseded)
+
+          true ->
+            %{user: user, instance: instance, token: issued_token, outcome: :replayed}
         end
     end
   end
@@ -302,13 +318,17 @@ defmodule SymmetryControl.Accounts do
   end
 
   defp record_enrollment_receipt!(user, instance, proof_sha256, raw_token, claims) do
+    # Retain the consumed proof digest through the verifier's full acceptance window (exp + clock skew)
+    # so another enrollment can never purge an admissible proof while EntraVerifier still accepts it.
+    expires_at = DateTime.from_unix!(claims["exp"] + Settings.clock_skew_seconds())
+
     %EnrollmentReceipt{}
     |> EnrollmentReceipt.changeset(%{
       proof_sha256: proof_sha256,
       enrolling_user_id: user.id,
       instance_id: instance.id,
       issued_token_ciphertext: raw_token,
-      proof_expires_at: DateTime.from_unix!(claims["exp"])
+      proof_expires_at: expires_at
     })
     |> Repo.insert!()
   end
@@ -352,6 +372,10 @@ defmodule SymmetryControl.Accounts do
       %Instance{} = instance ->
         existing = authorize_instance_transition!(instance, attrs, re_enroll_instance_id)
 
+        if re_enroll_instance_id != nil do
+          invalidate_instance_children!(existing.id)
+        end
+
         updated =
           existing
           |> Ecto.Changeset.change(
@@ -369,6 +393,36 @@ defmodule SymmetryControl.Accounts do
           |> Repo.update!()
 
         {updated, raw_token}
+    end
+  end
+
+  # Durably revoke all derived recall tokens and expire/rotate active run leases belonging to
+  # a revoked instance before clearing `revoked_at` during explicit re-enrollment.
+  defp invalidate_instance_children!(instance_id) do
+    timestamp = now()
+    {:ok, instance_uuid} = Ecto.UUID.dump(instance_id)
+
+    Repo.update_all(
+      from(r in RecallToken, where: r.parent_instance_id == ^instance_id and is_nil(r.revoked_at)),
+      set: [revoked_at: timestamp]
+    )
+
+    run_ids =
+      Repo.all(
+        from(r in "runs",
+          where: r.instance_id == ^instance_uuid,
+          select: r.id
+        )
+      )
+
+    if run_ids != [] do
+      Repo.update_all(
+        from(l in "leases", where: l.run_id in ^run_ids),
+        set: [
+          lease_token_sha256: Token.hash(Token.random("sym_revoked_", 32)),
+          expires_at: timestamp
+        ]
+      )
     end
   end
 
@@ -670,7 +724,7 @@ defmodule SymmetryControl.Accounts do
           )
 
         if count == 1 do
-          disconnect_socket(:instance_token, instance_id)
+          disconnect_instance_and_children(instance_id)
           :ok
         else
           {:error, :not_found}
@@ -694,7 +748,7 @@ defmodule SymmetryControl.Accounts do
           )
 
         if count == 1 do
-          disconnect_socket(:user_session, session_id)
+          disconnect_session_and_children(session_id)
           :ok
         else
           {:error, :not_found}
@@ -703,6 +757,64 @@ defmodule SymmetryControl.Accounts do
       :error ->
         {:error, :not_found}
     end
+  end
+
+  @spec disable_user(String.t()) :: :ok | {:error, :not_found}
+  def disable_user(user_id) do
+    case Ecto.UUID.cast(user_id) do
+      {:ok, uuid} ->
+        {count, _rows} =
+          Repo.update_all(
+            from(u in User, where: u.id == type(^uuid, :binary_id) and is_nil(u.disabled_at)),
+            set: [disabled_at: now(), updated_at: now()]
+          )
+
+        if count == 1 do
+          disconnect_user_sockets(user_id)
+          :ok
+        else
+          {:error, :not_found}
+        end
+
+      :error ->
+        {:error, :not_found}
+    end
+  end
+
+  defp disconnect_instance_and_children(instance_id) do
+    disconnect_socket(:instance_token, instance_id)
+
+    recall_ids =
+      Repo.all(from(r in RecallToken, where: r.parent_instance_id == ^instance_id, select: r.id))
+
+    Enum.each(recall_ids, &disconnect_socket(:recall_mcp_token, &1))
+
+    {:ok, instance_uuid} = Ecto.UUID.dump(instance_id)
+
+    run_ids =
+      Repo.all(from(r in "runs", where: r.instance_id == ^instance_uuid, select: r.id))
+
+    Enum.each(run_ids, fn run_id -> disconnect_socket(:run_token, uuid_string(run_id)) end)
+  end
+
+  defp disconnect_session_and_children(session_id) do
+    disconnect_socket(:user_session, session_id)
+
+    recall_ids =
+      Repo.all(from(r in RecallToken, where: r.parent_session_id == ^session_id, select: r.id))
+
+    Enum.each(recall_ids, &disconnect_socket(:recall_mcp_token, &1))
+  end
+
+  defp disconnect_user_sockets(user_id) do
+    session_ids = Repo.all(from(s in UserSession, where: s.user_id == ^user_id, select: s.id))
+    Enum.each(session_ids, &disconnect_session_and_children/1)
+
+    instance_ids = Repo.all(from(i in Instance, where: i.owner_user_id == ^user_id, select: i.id))
+    Enum.each(instance_ids, &disconnect_instance_and_children/1)
+
+    recall_ids = Repo.all(from(r in RecallToken, where: r.user_id == ^user_id, select: r.id))
+    Enum.each(recall_ids, &disconnect_socket(:recall_mcp_token, &1))
   end
 
   @doc "The Phoenix socket topic for one credential, shared by sockets and revocation."

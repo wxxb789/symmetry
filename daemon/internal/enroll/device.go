@@ -90,26 +90,40 @@ func (d *DeviceClient) PollAccessToken(ctx context.Context, code *DeviceCode) (s
 	ctx, cancel := context.WithTimeout(ctx, lifetime)
 	defer cancel()
 
-	delay := time.Duration(code.Interval) * time.Second
-	if delay <= 0 {
-		delay = 5 * time.Second
+	// floorDelay tracks the RFC 8628 advertised / slow_down pacing floor independently of
+	// transient exponential backoff so a transient failure cap can never undercut it.
+	floorDelay := time.Duration(code.Interval) * time.Second
+	if floorDelay <= 0 {
+		floorDelay = 5 * time.Second
 	}
 
 	// RFC 8628 requires waiting the advertised interval before the first poll.
-	if err := d.sleep(ctx, delay); err != nil {
+	if err := d.sleep(ctx, floorDelay); err != nil {
 		return "", err
 	}
 
 	transientAttempts := 0
+	transientBackoff := time.Duration(0)
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		if !d.now().Before(deadline) {
 			return "", errors.New("device authorization expired before approval")
 		}
 
 		accessToken, retryAfter, outcome, err := d.pollOnce(ctx, code.DeviceCode)
+		var nextDelay time.Duration
 		switch outcome {
 		case pollToken:
+			// Recheck deadline/cancellation after decoding so a late response never wins over expiry.
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			if !d.now().Before(deadline) {
+				return "", errors.New("device authorization expired before approval")
+			}
 			return accessToken, nil
 
 		case pollFatal:
@@ -117,33 +131,44 @@ func (d *DeviceClient) PollAccessToken(ctx context.Context, code *DeviceCode) (s
 
 		case pollPending:
 			transientAttempts = 0
-			if retryAfter > delay {
-				delay = retryAfter
+			transientBackoff = 0
+			nextDelay = floorDelay
+			if retryAfter > nextDelay {
+				nextDelay = retryAfter
 			}
 
 		case pollSlowDown:
 			transientAttempts = 0
-			delay += 5 * time.Second
-			if retryAfter > delay {
-				delay = retryAfter
+			transientBackoff = 0
+			floorDelay += 5 * time.Second
+			if retryAfter > floorDelay {
+				floorDelay = retryAfter
 			}
+			nextDelay = floorDelay
 
 		case pollTransient:
 			transientAttempts++
 			if transientAttempts > 3 {
 				return "", fmt.Errorf("entra device poll failed: %w", err)
 			}
-			delay = transientDelay(delay, retryAfter)
+			transientBackoff = transientDelay(transientBackoff, retryAfter)
+			nextDelay = transientBackoff
+			if floorDelay > nextDelay {
+				nextDelay = floorDelay
+			}
+			if retryAfter > nextDelay {
+				nextDelay = retryAfter
+			}
 		}
 
 		remaining := deadline.Sub(d.now())
 		if remaining <= 0 {
 			return "", errors.New("device authorization expired before approval")
 		}
-		if delay > remaining {
-			delay = remaining
+		if nextDelay > remaining {
+			nextDelay = remaining
 		}
-		if err := d.sleep(ctx, delay); err != nil {
+		if err := d.sleep(ctx, nextDelay); err != nil {
 			return "", err
 		}
 	}
@@ -187,7 +212,7 @@ func (d *DeviceClient) pollOnce(ctx context.Context, deviceCode string) (string,
 	defer response.Body.Close()
 
 	limited := io.LimitReader(response.Body, maxDeviceResponseBytes)
-	retryAfter := retryAfterDelay(response.Header.Get("retry-after"))
+	retryAfter := retryAfterDelay(response.Header.Get("retry-after"), d.now())
 
 	if response.StatusCode == http.StatusOK {
 		var payload struct {
@@ -225,12 +250,24 @@ func (d *DeviceClient) pollOnce(ctx context.Context, deviceCode string) (string,
 	}
 }
 
-func retryAfterDelay(value string) time.Duration {
-	seconds, err := strconv.Atoi(strings.TrimSpace(value))
-	if err != nil || seconds <= 0 {
+func retryAfterDelay(value string, now time.Time) time.Duration {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
 		return 0
 	}
-	return time.Duration(seconds) * time.Second
+	if seconds, err := strconv.Atoi(trimmed); err == nil {
+		if seconds <= 0 {
+			return 0
+		}
+		return time.Duration(seconds) * time.Second
+	}
+	if parsed, err := http.ParseTime(trimmed); err == nil {
+		delta := parsed.Sub(now)
+		if delta > 0 {
+			return delta
+		}
+	}
+	return 0
 }
 
 func (d *DeviceClient) now() time.Time {

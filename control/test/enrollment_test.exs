@@ -101,6 +101,69 @@ defmodule SymmetryControlWeb.EnrollmentTest do
     assert is_nil(Repo.get!(Instance, instance_id).revoked_at)
   end
 
+  test "re-enrollment durably revokes prior child recall tokens and run tokens instead of reviving them", %{conn: conn} do
+    oid = Ecto.UUID.generate()
+    fingerprint = "machine:#{Ecto.UUID.generate()}"
+    first = enroll(conn, enrollment_token(%{"oid" => oid}), fingerprint)
+    assert first.status == 201
+    %{"instance_id" => instance_id} = json_body(first)
+
+    user = Repo.get_by!(User, entra_oid: oid)
+    instance_record = Repo.get!(Instance, instance_id)
+    {_recall, raw_recall} = recall_token(user, instance_record)
+    live_run = run(instance_record)
+
+    assert mcp(conn, raw_recall).status == 200
+    assert :ok = SymmetryControl.Accounts.revoke_instance(instance_id, user.id)
+
+    re_enrolled =
+      json_post(
+        conn,
+        "/api/v2/instances/#{instance_id}/re-enroll",
+        enroll_body(enrollment_token(%{"oid" => oid}), fingerprint)
+      )
+
+    assert re_enrolled.status == 201
+
+    # Old child recall token stays revoked even though parent instance is active again.
+    revoked_mcp = mcp(conn, raw_recall)
+    assert revoked_mcp.status == 401
+    assert json_body(revoked_mcp)["error"] == "credential_revoked"
+
+    # Old run token cannot be revived either.
+    assert {:error, :credential_invalid} = SymmetryControl.Accounts.authenticate_run(live_run.run_id, live_run.run_token)
+  end
+
+  test "enrollment proof digest is retained through exp + clock skew and never returns a superseded bearer", %{conn: conn} do
+    oid = Ecto.UUID.generate()
+    fingerprint = "machine:#{Ecto.UUID.generate()}"
+    # Proof 1 expires 10 seconds ago, still admissible under 60s clock skew.
+    proof_1 = enrollment_token(%{"oid" => oid, "exp" => System.system_time(:second) - 10})
+    first = enroll(conn, proof_1, fingerprint)
+    assert first.status == 201
+    %{"instance_token" => token_1} = json_body(first)
+
+    # Proof 2 enrolls a different fingerprint, triggering cleanup of expired receipts.
+    other = enroll(conn, enrollment_token(%{"oid" => oid}), "machine:#{Ecto.UUID.generate()}")
+    assert other.status == 201
+
+    # Proof 1 is still retained inside its skew window and replays its original token instead of minting a new one.
+    replay_1 = enroll(conn, proof_1, fingerprint)
+    assert replay_1.status == 200
+    assert json_body(replay_1)["instance_token"] == token_1
+
+    # Proof 3 rotates the instance's credential on the same fingerprint.
+    rotated = enroll(conn, enrollment_token(%{"oid" => oid}), fingerprint)
+    assert rotated.status == 201
+    %{"instance_token" => token_2} = json_body(rotated)
+    assert token_2 != token_1
+
+    # Replaying proof 1 must NOT return the superseded token_1.
+    superseded = enroll(conn, proof_1, fingerprint)
+    assert superseded.status == 409
+    assert json_body(superseded)["error"] == "enrollment_proof_superseded"
+  end
+
   test "re-enrollment rejects a live instance and a changed trust class", %{conn: conn} do
     oid = Ecto.UUID.generate()
     fingerprint = "machine:#{Ecto.UUID.generate()}"

@@ -24,15 +24,16 @@ defmodule SymmetryControlWeb.SessionCookie do
   def auth_payload(user, raw_token, expires_at) do
     %{
       "schema_version" => "symmetry.v2.auth_session",
-      "user" => %{
         "id" => user.id,
-        "email" => user.email || "",
         "display_name" => user.display_name || user.email || user.id
-      },
+      "user" => user_payload,
       "expires_at" => DateTime.to_iso8601(expires_at),
       "csrf_token" => Token.csrf_token(raw_token)
     }
   end
+
+  defp maybe_put_email(map, email) when is_binary(email) and byte_size(email) >= 3, do: Map.put(map, "email", email)
+  defp maybe_put_email(map, _email), do: map
 
   defp cookie_opts(max_age_seconds) do
     [

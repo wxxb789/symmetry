@@ -12,7 +12,7 @@
     "user": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["id", "email", "display_name"],
+      "required": ["id", "display_name"],
       "properties": {
         "id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
         "email": {"type": "string", "minLength": 3, "maxLength": 320},

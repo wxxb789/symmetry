@@ -15,6 +15,11 @@ if config_env() != :test do
     database: System.get_env("POSTGRES_DB", "symmetry_control_dev")
 end
 
+blank_to_nil = fn
+  nil -> nil
+  value -> if String.trim(value) == "", do: nil, else: String.trim(value)
+end
+
 if config_env() == :prod do
   config :symmetry_control, SymmetryControl.Repo, pool_size: String.to_integer(System.get_env("POOL_SIZE", "10"))
 
@@ -29,7 +34,9 @@ if config_env() == :prod do
   config :symmetry_control, :contracts, directory: System.get_env("SYMMETRY_CONTRACTS_DIR", "/app/contracts")
 
   for variable <- ["ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "SYMMETRY_CLOAK_PRIMARY_KEY"] do
-    System.fetch_env!(variable)
+    if is_nil(blank_to_nil.(System.get_env(variable))) do
+      raise "#{variable} must be set to a non-empty value in production"
+    end
   end
 end
 
@@ -39,11 +46,6 @@ public_origin =
   else
     System.get_env("SYMMETRY_PUBLIC_ORIGIN", "http://localhost:4000")
   end
-
-blank_to_nil = fn
-  nil -> nil
-  value -> if String.trim(value) == "", do: nil, else: String.trim(value)
-end
 
 tenant_id = blank_to_nil.(System.get_env("ENTRA_TENANT_ID"))
 client_id = blank_to_nil.(System.get_env("ENTRA_CLIENT_ID"))
@@ -67,7 +69,7 @@ config :symmetry_control, :entra,
   client_id: client_id,
   required_group_id: blank_to_nil.(System.get_env("ENTRA_REQUIRED_GROUP_ID")),
   jwks_url:
-    System.get_env("ENTRA_JWKS_URL") ||
+    blank_to_nil.(System.get_env("ENTRA_JWKS_URL")) ||
       if(tenant_id, do: "https://login.microsoftonline.com/#{tenant_id}/discovery/v2.0/keys"),
   issuer:
     blank_to_nil.(System.get_env("ENTRA_ISSUER")) ||
@@ -104,13 +106,21 @@ retired_keys =
   |> String.split(",", trim: true)
   |> Enum.map(&Base.decode64!/1)
 
-primary_key_id = System.get_env("SYMMETRY_CLOAK_PRIMARY_KEY_ID", "primary")
+primary_key_id = blank_to_nil.(System.get_env("SYMMETRY_CLOAK_PRIMARY_KEY_ID")) || "primary"
+
+if config_env() == :prod and is_nil(blank_to_nil.(System.get_env("SYMMETRY_CLOAK_PRIMARY_KEY_ID"))) do
+  raise "SYMMETRY_CLOAK_PRIMARY_KEY_ID must be explicitly configured in production so key rotations preserve ciphertext tags"
+end
 
 retired_key_ids =
   "SYMMETRY_CLOAK_RETIRED_KEY_IDS"
   |> System.get_env("")
   |> String.split(",", trim: true)
   |> Enum.map(&String.trim/1)
+
+if config_env() == :prod and retired_keys != [] and retired_key_ids == [] do
+  raise "SYMMETRY_CLOAK_RETIRED_KEY_IDS must be explicitly configured when SYMMETRY_CLOAK_RETIRED_KEYS is set in production"
+end
 
 retired_key_ids =
   if retired_key_ids == [] do

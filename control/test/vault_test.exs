@@ -35,4 +35,18 @@ defmodule SymmetryControl.VaultTest do
       Vault.ciphers!(primary: %{id: "same", key: @key_a}, retired: [%{id: "same", key: @key_b}])
     end
   end
+
+  test "vault config errors never leak raw key bytes" do
+    secret_bytes = "SUPER_SECRET_32_BYTE_VAULT_KEY!!"
+
+    error =
+      assert_raise ArgumentError, fn ->
+        Vault.ciphers!(primary: %{id: "", key: secret_bytes}, retired: [])
+      end
+
+    refute error.message =~ secret_bytes
+    refute error.message =~ "SUPER_SECRET"
+    assert error.message =~ "missing/empty id"
+    assert error.message =~ "key_bytes=32"
+  end
 end

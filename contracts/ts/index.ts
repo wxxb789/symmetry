@@ -8,5 +8,5 @@ export {
   readSchemaSources,
 } from "./schemas.ts";
 export type { SchemaFixture } from "./schemas.ts";
-export { typedEnvelopes } from "./envelopes.ts";
-export type { TypedEnvelopeName } from "./envelopes.ts";
+export { typedEnvelopes, decodeEnvelope } from "./envelopes.ts";
+export type { TypedEnvelopeName, AuthConfig, LoginStartResponse, AuthSession } from "./envelopes.ts";

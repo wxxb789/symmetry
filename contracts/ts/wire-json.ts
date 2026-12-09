@@ -231,6 +231,15 @@ class JsonScanner {
   }
 
   private scanNumber(): void {
+    const start = this.index;
+    if (this.text[this.index] === "-") this.index += 1;
+    if (this.text[this.index] === "0") {
+      const next = this.text[this.index + 1];
+      if (next !== undefined && next >= "0" && next <= "9") {
+        this.fail("invalid_json", "leading zeros are not allowed in JSON numbers");
+      }
+    }
+    this.index = start;
     numberPattern.lastIndex = this.index;
     const match = numberPattern.exec(this.text);
     if (match === null) this.fail("invalid_json", "invalid JSON number");

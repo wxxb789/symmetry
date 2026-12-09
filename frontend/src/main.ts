@@ -17,9 +17,9 @@ const setStatus = (message: string, state?: "error"): void => {
   else delete status.dataset["state"];
 };
 
-const showSession = (email: string, expires: string): void => {
+const showSession = (email: string | undefined, expires: string): void => {
   if (sessionSection) sessionSection.hidden = false;
-  if (sessionEmail) sessionEmail.textContent = email;
+  if (sessionEmail) sessionEmail.textContent = email ?? "";
   if (sessionExpires) sessionExpires.textContent = new Date(expires).toLocaleString();
 };
 

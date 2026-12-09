@@ -115,11 +115,15 @@ defmodule SymmetryControl.Settings do
   end
 
   defp validate_jwks_url!(url) do
+    tenant_id = entra(:tenant_id)
+    expected_path = "/#{tenant_id}/discovery/v2.0/keys"
+
     case URI.parse(url) do
-      %URI{scheme: "https", host: host} when is_binary(host) and host != "" ->
+      %URI{scheme: "https", host: "login.microsoftonline.com", path: ^expected_path} ->
         :ok
 
-      %URI{scheme: "http", host: host} when host in ["localhost", "127.0.0.1", "::1"] ->
+      %URI{scheme: "http", host: host}
+      when host in ["localhost", "127.0.0.1", "::1"] ->
         :ok
 
       _other ->

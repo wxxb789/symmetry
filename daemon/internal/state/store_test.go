@@ -125,24 +125,44 @@ func TestCheckpointReportsFramesAndBusyReaders(t *testing.T) {
 	store, _ := openStore(t)
 	ctx := context.Background()
 
-	for index := range 8 {
-		if err := store.EnqueueOutbox(ctx, fmt.Sprintf("effect-checkpoint-%d", index), "noop", []byte(`{}`)); err != nil {
+	if err := store.EnqueueOutbox(ctx, "effect-seed", "noop", []byte(`{}`)); err != nil {
+		t.Fatalf("seed enqueue: %v", err)
+	}
+
+	// Pin a read transaction on the read pool BEFORE appending new WAL frames.
+	readTx, err := store.readDB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin read tx: %v", err)
+	}
+	var pinnedCount int
+	if err := readTx.QueryRowContext(ctx, `SELECT COUNT(*) FROM outbox`).Scan(&pinnedCount); err != nil {
+		_ = readTx.Rollback()
+		t.Fatalf("pin reader snapshot: %v", err)
+	}
+
+	for index := range 16 {
+		if err := store.EnqueueOutbox(ctx, fmt.Sprintf("effect-checkpoint-%d", index), "noop", make([]byte, 512)); err != nil {
+			_ = readTx.Rollback()
 			t.Fatalf("enqueue: %v", err)
 		}
 	}
 
 	result, err := store.Checkpoint(ctx)
-	if errors.Is(err, ErrCheckpointBusy) {
-		if result.Busy == 0 {
-			t.Fatalf("busy checkpoint must report its busy flag: %+v", result)
-		}
-		return
+	if !errors.Is(err, ErrCheckpointBusy) {
+		_ = readTx.Rollback()
+		t.Fatalf("expected ErrCheckpointBusy while reader pins WAL, got result=%+v err=%v", result, err)
 	}
+
+	// Release the pinned reader; a follow-up checkpoint must drain cleanly.
+	if err := readTx.Rollback(); err != nil {
+		t.Fatalf("release reader: %v", err)
+	}
+	result, err = store.Checkpoint(ctx)
 	if err != nil {
-		t.Fatalf("checkpoint: %v", err)
+		t.Fatalf("checkpoint after reader release: %v", err)
 	}
-	if result.Busy != 0 {
-		t.Fatalf("expected a clean checkpoint, got %+v", result)
+	if result.Busy != 0 || (result.LogFrames > 0 && result.Checkpoints < result.LogFrames) {
+		t.Fatalf("expected a clean checkpoint after releasing reader, got %+v", result)
 	}
 }
 
@@ -161,6 +181,11 @@ func TestDiskFullIsSurfaced(t *testing.T) {
 	err := store.EnqueueOutbox(ctx, "effect-full", "terminal", large)
 	if !errors.Is(err, ErrDiskFull) {
 		t.Fatalf("expected SQLITE_FULL classification, got %v", err)
+	}
+
+	err = store.StoreRecoveryReceipt(ctx, "run-full", "trans-full", large)
+	if !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("expected SQLITE_FULL classification on StoreRecoveryReceipt, got %v", err)
 	}
 }
 

@@ -64,7 +64,7 @@ export const archiveTurnSchema = v.strictObject({
 
 export const terminalTransitionSchema = v.strictObject({
   schema_version: v.literal("symmetry.v2.terminal_transition"),
-  generation: safeInteger,
+  generation: positiveInteger,
   claim_id: v.pipe(v.string(), v.regex(uuid)),
   transition_id: v.pipe(v.string(), v.regex(/^[A-Za-z0-9:_-]{8,128}$/)),
   state: v.picklist(["succeeded", "failed", "stopped"]),
@@ -122,7 +122,7 @@ export const authSessionSchema = v.strictObject({
   csrf_token: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{32,128}$/)),
   user: v.strictObject({
     id: v.pipe(v.string(), v.regex(uuid)),
-    email: v.pipe(v.string(), v.minLength(3), v.maxLength(320)),
+    email: v.optional(v.pipe(v.string(), v.minLength(3), v.maxLength(320))),
     display_name: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
   }),
 });
@@ -151,3 +151,18 @@ export const typedEnvelopes = {
 } as const;
 
 export type TypedEnvelopeName = keyof typeof typedEnvelopes;
+
+export type AuthConfig = v.InferOutput<typeof authConfigSchema>;
+export type LoginStartResponse = v.InferOutput<typeof loginStartResponseSchema>;
+export type AuthSession = v.InferOutput<typeof authSessionSchema>;
+
+export const decodeEnvelope = <Name extends TypedEnvelopeName>(
+  name: Name,
+  value: unknown,
+): v.InferOutput<(typeof typedEnvelopes)[Name]> => {
+  const parsed = v.safeParse(typedEnvelopes[name], value);
+  if (!parsed.success) {
+    throw new Error(`contract_invalid:${name}`);
+  }
+  return parsed.output as v.InferOutput<(typeof typedEnvelopes)[Name]>;
+};

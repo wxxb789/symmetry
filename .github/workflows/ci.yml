@@ -74,6 +74,7 @@ jobs:
           ENTRA_CLIENT_ID: 11111111-2222-3333-4444-555555555555
           SECRET_KEY_BASE: ci-only-secret-key-base-0123456789abcdef
           SYMMETRY_PUBLIC_ORIGIN: https://symmetry.example.test
+          SYMMETRY_CLOAK_PRIMARY_KEY_ID: ci-key-1
           SYMMETRY_CLOAK_PRIMARY_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
         run: |
           mix compile --warnings-as-errors
@@ -87,10 +88,15 @@ jobs:
           SYMMETRY_PUBLIC_ORIGIN: https://symmetry.example.test
           ENTRA_TENANT_ID: 11111111-2222-3333-4444-555555555555
           ENTRA_CLIENT_ID: 11111111-2222-3333-4444-555555555555
+          SYMMETRY_CLOAK_PRIMARY_KEY_ID: ci-key-1
           SYMMETRY_CLOAK_PRIMARY_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
         run: |
           if SYMMETRY_DEV_AUTH_BYPASS=0 mix run --no-start -e ''; then
             echo "a production release must reject any SYMMETRY_DEV_AUTH_BYPASS presence"
+            exit 1
+          fi
+          if ENTRA_TENANT_ID="   " mix run --no-start -e ''; then
+            echo "a production release must reject blank ENTRA_TENANT_ID"
             exit 1
           fi
           ENTRA_REQUIRED_GROUP_ID= mix run --no-start -e ''
@@ -187,6 +193,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - run: pnpm --filter @symmetry/frontend build
+
+      - run: pnpm --filter @symmetry/frontend test
 
   hygiene:
     name: repository hygiene

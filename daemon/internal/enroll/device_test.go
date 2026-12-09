@@ -3,8 +3,10 @@ package enroll
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -78,7 +80,7 @@ func TestFlowEnrollsAndPersists(t *testing.T) {
 
 func TestDeviceClientResolvesEndpointsFromTheAdvertisedIssuer(t *testing.T) {
 	const tenant = "11111111-2222-3333-4444-555555555555"
-	var devicePath, tokenPath string
+	var requestedURLs []string
 
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		writer.Header().Set("content-type", "application/json")
@@ -94,10 +96,8 @@ func TestDeviceClientResolvesEndpointsFromTheAdvertisedIssuer(t *testing.T) {
 				"enroll_scope": "api://` + tenant + `/Instance.Enroll"
 			}`))
 		case "/" + tenant + "/oauth2/v2.0/devicecode":
-			devicePath = request.URL.Path
 			_, _ = writer.Write([]byte(`{"device_code":"d","user_code":"u","verification_uri":"https://example.com","expires_in":30,"interval":1}`))
 		case "/" + tenant + "/oauth2/v2.0/token":
-			tokenPath = request.URL.Path
 			_, _ = writer.Write([]byte(`{"access_token":"delegated"}`))
 		default:
 			t.Errorf("unexpected path %s", request.URL.Path)
@@ -105,6 +105,11 @@ func TestDeviceClientResolvesEndpointsFromTheAdvertisedIssuer(t *testing.T) {
 		}
 	}))
 	defer server.Close()
+
+	serverURL, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatalf("parse server URL: %v", err)
+	}
 
 	client, err := control.New(server.URL)
 	if err != nil {
@@ -115,14 +120,25 @@ func TestDeviceClientResolvesEndpointsFromTheAdvertisedIssuer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("auth config: %v", err)
 	}
-	if !strings.HasSuffix(config.AuthorityURL, "/v2.0") {
-		t.Fatalf("expected the advertised v2 issuer, got %q", config.AuthorityURL)
+	expectedAuthority := "https://login.microsoftonline.com/" + tenant + "/v2.0"
+	if config.AuthorityURL != expectedAuthority {
+		t.Fatalf("expected the advertised v2 issuer %q, got %q", expectedAuthority, config.AuthorityURL)
 	}
 
-	// The advertised authority carries the terminal /v2.0; the device endpoints must not
-	// grow a second /v2.0 segment.
+	// Pass config.AuthorityURL unchanged and intercept only the transport connection to
+	// prove the exact full HTTPS URLs requested by DeviceClient.
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		requestedURLs = append(requestedURLs, req.URL.String())
+		cloned := req.Clone(req.Context())
+		cloned.URL.Scheme = serverURL.Scheme
+		cloned.URL.Host = serverURL.Host
+		cloned.Host = serverURL.Host
+		return server.Client().Transport.RoundTrip(cloned)
+	})
+
 	device := &DeviceClient{
-		AuthorityURL: server.URL + "/" + tenant + "/v2.0",
+		HTTP:         &http.Client{Transport: transport},
+		AuthorityURL: config.AuthorityURL,
 		ClientID:     config.ClientID,
 		Scope:        config.EnrollScope,
 		Sleep:        func(context.Context, time.Duration) error { return nil },
@@ -132,15 +148,82 @@ func TestDeviceClientResolvesEndpointsFromTheAdvertisedIssuer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("request code: %v", err)
 	}
-	if devicePath != "/"+tenant+"/oauth2/v2.0/devicecode" {
-		t.Fatalf("device endpoint mismatch: %q", devicePath)
-	}
-
 	if _, err := device.PollAccessToken(context.Background(), code); err != nil {
 		t.Fatalf("poll: %v", err)
 	}
-	if tokenPath != "/"+tenant+"/oauth2/v2.0/token" {
-		t.Fatalf("token endpoint mismatch: %q", tokenPath)
+
+	wantDevice := fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/devicecode", tenant)
+	wantToken := fmt.Sprintf("https://login.microsoftonline.com/%s/oauth2/v2.0/token", tenant)
+	if len(requestedURLs) != 2 || requestedURLs[0] != wantDevice || requestedURLs[1] != wantToken {
+		t.Fatalf("unexpected requested URLs: got %v, want [%s %s]", requestedURLs, wantDevice, wantToken)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestDevicePollingTransientFailureDoesNotUndercutLongFloorAndHonorsHTTPDateRetryAfter(t *testing.T) {
+	var calls int32
+	baseNow := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	clock := &fakeClock{now: baseNow}
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("content-type", "application/json")
+		switch atomic.AddInt32(&calls, 1) {
+		case 1:
+			// 429 transient error after a 40s advertised interval: must NOT drop to 30s cap.
+			writer.WriteHeader(http.StatusTooManyRequests)
+			_, _ = writer.Write([]byte(`{"error":"temporarily_unavailable"}`))
+		case 2:
+			// HTTP-date Retry-After 55s from current fake clock time.
+			writer.Header().Set("retry-after", clock.Now().Add(55*time.Second).UTC().Format(http.TimeFormat))
+			writer.WriteHeader(http.StatusBadRequest)
+			_, _ = writer.Write([]byte(`{"error":"authorization_pending"}`))
+		default:
+			_, _ = writer.Write([]byte(`{"access_token":"delegated"}`))
+		}
+	}))
+	defer server.Close()
+
+	device := &DeviceClient{AuthorityURL: server.URL, ClientID: "c", Now: clock.Now, Sleep: clock.Sleep}
+	code := &DeviceCode{DeviceCode: "device-code", ExpiresIn: 3600, Interval: 40}
+
+	token, err := device.PollAccessToken(context.Background(), code)
+	if err != nil || token != "delegated" {
+		t.Fatalf("poll: token=%q err=%v", token, err)
+	}
+	if len(clock.recorded) != 3 {
+		t.Fatalf("expected 3 waits, got %v", clock.recorded)
+	}
+	if clock.recorded[0] != 40*time.Second {
+		t.Fatalf("initial wait mismatch: %v", clock.recorded)
+	}
+	if clock.recorded[1] < 40*time.Second {
+		t.Fatalf("transient backoff undercut 40s floor: %v", clock.recorded)
+	}
+	if clock.recorded[2] != 55*time.Second {
+		t.Fatalf("HTTP-date Retry-After not honored: %v", clock.recorded)
+	}
+}
+
+func TestDevicePollingRejectsLateSuccessAfterDeadline(t *testing.T) {
+	baseNow := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	clock := &fakeClock{now: baseNow}
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		// Advance clock past the device deadline while the HTTP request is in flight.
+		clock.now = clock.now.Add(10 * time.Second)
+		writer.Header().Set("content-type", "application/json")
+		_, _ = writer.Write([]byte(`{"access_token":"late-token"}`))
+	}))
+	defer server.Close()
+
+	device := &DeviceClient{AuthorityURL: server.URL, ClientID: "c", Now: clock.Now, Sleep: clock.Sleep}
+	code := &DeviceCode{DeviceCode: "device-code", ExpiresIn: 5, Interval: 1}
+
+	if _, err := device.PollAccessToken(context.Background(), code); err == nil {
+		t.Fatal("expected deadline expiry on late in-flight response")
 	}
 }
 

@@ -30,17 +30,19 @@ defmodule SymmetryControl.RunsConcurrencyTest do
     assert results |> Enum.map(&outcome/1) |> Enum.sort() == [:accepted, :replayed]
   end
 
-  test "two concurrent differing terminal bodies classify as conflicts, never a crash" do
+  test "two concurrent differing terminal bodies from an unsettled row classify as accepted plus conflict, never a crash" do
     run = committed_run()
     credential = instance_credential(run)
-    body = terminal_body(run, "concurrent-conflict", "succeeded")
+    body_a = terminal_body(run, "concurrent-conflict", "succeeded")
+    body_b = terminal_body(run, "concurrent-conflict", "failed")
 
-    assert {:ok, {:accepted, _receipt}} = Runs.settle_terminal(run.run_id, "concurrent-conflict", body, credential)
+    results =
+      concurrently_each([
+        fn -> Runs.settle_terminal(run.run_id, "concurrent-conflict", body_a, credential) end,
+        fn -> Runs.settle_terminal(run.run_id, "concurrent-conflict", body_b, credential) end
+      ])
 
-    differing = Map.put(body, "state", "failed")
-    results = concurrently(2, fn -> Runs.settle_terminal(run.run_id, "concurrent-conflict", differing, credential) end)
-
-    assert Enum.map(results, fn result -> match?({:error, :idempotency_conflict}, result) end) == [true, true]
+    assert results |> Enum.map(&outcome/1) |> Enum.sort() == [:accepted, {:error, :idempotency_conflict}]
   end
 
   defp committed_run do
@@ -72,10 +74,14 @@ defmodule SymmetryControl.RunsConcurrencyTest do
   defp outcome(other), do: other
 
   defp concurrently(count, fun) do
+    concurrently_each(List.duplicate(fun, count))
+  end
+
+  defp concurrently_each(funs) do
     parent = self()
 
     tasks =
-      for _index <- 1..count do
+      for fun <- funs do
         Task.async(fn ->
           :ok = Sandbox.checkout(Repo, sandbox: false)
           send(parent, {:ready, self()})
@@ -94,7 +100,7 @@ defmodule SymmetryControl.RunsConcurrencyTest do
         end)
       end
 
-    for _index <- 1..count, do: assert_receive({:ready, _pid}, 5_000)
+    for _fun <- funs, do: assert_receive({:ready, _pid}, 5_000)
     Enum.each(tasks, &send(&1.pid, :go))
     Task.await_many(tasks, 15_000)
   end

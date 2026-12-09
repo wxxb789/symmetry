@@ -27,8 +27,11 @@ services:
       SECRET_KEY_BASE: development-only-secret-key-base-change-before-production-0123456789
       SYMMETRY_PUBLIC_ORIGIN: http://localhost:4000
       SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN: "1"
+      # Required for Entra PKCE sign-in (register callback http://localhost:4000/portal/auth/callback)
+      # and daemon device enrollment (expose api://<ENTRA_CLIENT_ID>/Instance.Enroll).
       ENTRA_TENANT_ID: ${ENTRA_TENANT_ID:-}
       ENTRA_CLIENT_ID: ${ENTRA_CLIENT_ID:-}
+      SYMMETRY_CLOAK_PRIMARY_KEY_ID: ${SYMMETRY_CLOAK_PRIMARY_KEY_ID:-dev-primary}
       SYMMETRY_CLOAK_PRIMARY_KEY: ${SYMMETRY_CLOAK_PRIMARY_KEY:-MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
     command: ["eval", "SymmetryControl.Release.migrate()"]
 

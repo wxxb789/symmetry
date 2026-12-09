@@ -10,7 +10,8 @@ defmodule SymmetryControlWeb.UserSocket do
     run_id = params["run_id"]
 
     with token when is_binary(token) <- transport_token(connect_info, params),
-         {:ok, credential} <- authenticate(token, run_id) do
+         {:ok, credential} <- authenticate(token, run_id),
+         :ok <- check_live_and_groups(credential) do
       socket =
         socket
         |> Phoenix.Socket.assign(:credential_kind, credential.kind)
@@ -24,8 +25,28 @@ defmodule SymmetryControlWeb.UserSocket do
     end
   end
 
+  # Long-lived bearers (`sym_inst_`, `sym_recall_`, `sym_run_`) must travel via Phoenix's
+  # subprotocol/header auth_token, never URL query strings that land in proxy access logs.
+  # Only short-lived WS grants (`sym_ws_`) are permitted via query param if auth_token is absent.
   defp transport_token(connect_info, params) do
-    connect_info[:auth_token] || params["token"] || params["access_token"]
+    case connect_info[:auth_token] do
+      token when is_binary(token) and token != "" ->
+        token
+
+      _none ->
+        case params["token"] || params["access_token"] do
+          "sym_ws_" <> _rest = grant -> grant
+          _other -> nil
+        end
+    end
+  end
+
+  defp check_live_and_groups(credential) do
+    cond do
+      not Accounts.live_run_credential?(credential) -> {:error, :lease_expired}
+      Accounts.group_revalidation_required?(credential) -> {:error, :group_revalidation_required}
+      true -> :ok
+    end
   end
 
   defp authenticate("sym_ws_" <> _rest = token, _run_id), do: Accounts.authenticate_ws_grant(token)

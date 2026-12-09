@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/config"
@@ -208,9 +209,6 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 	if *statePath != "" {
 		loaded.StatePath = *statePath
 	}
-	if *controlURL != "" {
-		loaded.ControlURL = *controlURL
-	}
 
 	store, err := state.Open(loaded.StatePath)
 	if err != nil {
@@ -218,12 +216,38 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	defer store.Close()
 
-	client, err := control.New(loaded.ControlURL)
+	enrollment, err := store.Enrollment(ctx)
+	if err != nil {
+		return fmt.Errorf("read enrollment: %w", err)
+	}
+	if enrollment == nil {
+		return errors.New("daemon is not enrolled")
+	}
+	if enrollment.ControlURL == "" {
+		return errors.New("enrollment has no control URL")
+	}
+
+	enrolledURL := strings.TrimRight(enrollment.ControlURL, "/")
+	requestedURL := strings.TrimRight(*controlURL, "/")
+	if requestedURL == "" {
+		requestedURL = strings.TrimRight(os.Getenv("SYMMETRY_CONTROL_URL"), "/")
+	}
+	if requestedURL != "" && requestedURL != enrolledURL {
+		return fmt.Errorf("control URL %q does not match enrolled control URL %q", requestedURL, enrolledURL)
+	}
+
+	client, err := control.New(enrollment.ControlURL)
 	if err != nil {
 		return err
 	}
 
-	runner := &replay.Runner{Store: store, Secrets: secrets.Default(), Client: client, Out: stdout}
+	runner := &replay.Runner{
+		Store:      store,
+		Secrets:    secrets.Default(),
+		Client:     client,
+		ControlURL: enrollment.ControlURL,
+		Out:        stdout,
+	}
 	result, err := runner.Run(ctx)
 	if err != nil {
 		return err
@@ -236,6 +260,12 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 		result.Replayed,
 		result.Pending,
 	)
+	if err != nil {
+		return err
+	}
+	if result.CheckpointBusy {
+		return fmt.Errorf("recovery completed but %w", state.ErrCheckpointBusy)
+	}
 	return err
 }
 

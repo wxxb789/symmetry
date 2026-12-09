@@ -22,7 +22,9 @@ defmodule SymmetryControl.Application do
   end
 
   defp validate_settings! do
-    if SymmetryControl.Settings.entra(:tenant_id) do
+    if Application.get_env(:symmetry_control, :require_entra_config, false) or
+         not is_nil(SymmetryControl.Settings.entra(:tenant_id)) or
+         not is_nil(SymmetryControl.Settings.entra(:client_id)) do
       SymmetryControl.Settings.validate_entra!()
     end
   end

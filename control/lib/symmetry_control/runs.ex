@@ -54,6 +54,7 @@ defmodule SymmetryControl.Runs do
 
       cond do
         run.terminal_transition_id == transition_id ->
+          verify_locked_run_token!(run, credential)
           replay(run, digest)
 
         not is_nil(run.terminal_transition_id) ->
@@ -63,7 +64,8 @@ defmodule SymmetryControl.Runs do
           request = lock_request!(run.execution_request_id)
           authorize_fence!(run, request, body)
           lease = lock_lease!(run)
-          authorize_epoch!(lease, request)
+          authorize_locked_lease!(run, lease, credential)
+          authorize_runtime_epoch!(lease)
           authorize_grace!(lease)
           settle(run, lease, transition_id, body, digest)
       end
@@ -98,7 +100,12 @@ defmodule SymmetryControl.Runs do
   defp lock_lease!(run) do
     from(l in "leases",
       where: l.run_id == type(^run.id, :binary_id),
-      select: %{claim_id: l.claim_id, runtime_epoch: l.runtime_epoch, expires_at: l.expires_at},
+      select: %{
+        claim_id: l.claim_id,
+        lease_token_sha256: l.lease_token_sha256,
+        runtime_epoch: l.runtime_epoch,
+        expires_at: l.expires_at
+      },
       lock: "FOR UPDATE"
     )
     |> Repo.one()
@@ -127,9 +134,58 @@ defmodule SymmetryControl.Runs do
     end
   end
 
-  defp authorize_epoch!(%{runtime_epoch: 0}, _request), do: :ok
-  defp authorize_epoch!(%{runtime_epoch: epoch}, %{epoch_id: epoch}), do: :ok
-  defp authorize_epoch!(_lease, _request), do: Repo.rollback(:ownership_lost)
+  # Enforce authoritative lease claim binding inside the locked transaction and re-verify
+  # run-token hash against the locked lease so post-auth rotation/revocation cannot slip through.
+  defp authorize_locked_lease!(run, lease, %Credential{kind: :run_token, raw_token: raw_token}) do
+    cond do
+      lease.claim_id != run.claim_id ->
+        Repo.rollback(:ownership_lost)
+
+      not (is_binary(raw_token) and Token.secure_compare(lease.lease_token_sha256, Token.hash(raw_token))) ->
+        Repo.rollback(:unauthorized)
+
+      true ->
+        :ok
+    end
+  end
+
+  defp authorize_locked_lease!(run, lease, %Credential{kind: :instance_token}) do
+    if lease.claim_id == run.claim_id, do: :ok, else: Repo.rollback(:ownership_lost)
+  end
+
+  defp verify_locked_run_token!(run, %Credential{kind: :run_token, raw_token: raw_token}) do
+    case Repo.one(
+           from(l in "leases",
+             where: l.run_id == type(^run.id, :binary_id),
+             select: %{lease_token_sha256: l.lease_token_sha256},
+             lock: "FOR UPDATE"
+           )
+         ) do
+      %{lease_token_sha256: stored} when is_binary(raw_token) ->
+        if Token.secure_compare(stored, Token.hash(raw_token)), do: :ok, else: Repo.rollback(:unauthorized)
+
+      _other ->
+        Repo.rollback(:unauthorized)
+    end
+  end
+
+  defp verify_locked_run_token!(_run, _credential), do: :ok
+
+  # Runtime epoch is owned by the lease (distinct from workroom/execution_request.epoch_id):
+  # non-negative integer; if a caller supplies an expected runtime_epoch it must match,
+  # and runtime_epoch must remain valid (>= 0) on the locked lease.
+  defp authorize_runtime_epoch!(%{runtime_epoch: epoch}, expected_epoch \\ nil) do
+    cond do
+      not is_integer(epoch) or epoch < 0 ->
+        Repo.rollback(:ownership_lost)
+
+      is_integer(expected_epoch) and expected_epoch != epoch ->
+        Repo.rollback(:ownership_lost)
+
+      true ->
+        :ok
+    end
+  end
 
   defp authorize_grace!(lease) do
     if DateTime.after?(now(), DateTime.shift(lease.expires_at, second: @terminal_grace_seconds)) do
@@ -203,9 +259,9 @@ defmodule SymmetryControl.Runs do
   defp authorize_run!(_run, _credential), do: Repo.rollback(:unauthorized)
 
   @spec record_progress(String.t(), map(), Credential.t()) :: :ok | {:error, settlement_error()}
-  def record_progress(run_id, attrs, %Credential{kind: :run_token, id: run_id}) do
+  def record_progress(run_id, attrs, %Credential{kind: :run_token, id: run_id} = credential) do
     run_id
-    |> progress_transaction(attrs)
+    |> progress_transaction(attrs, credential)
     |> case do
       {:ok, :ok} -> :ok
       {:error, reason} -> {:error, reason}
@@ -214,11 +270,13 @@ defmodule SymmetryControl.Runs do
 
   def record_progress(_run_id, _attrs, _credential), do: {:error, :unauthorized}
 
-  defp progress_transaction(run_id, attrs) do
+  defp progress_transaction(run_id, attrs, credential) do
     Repo.transaction(fn ->
       run = lock_run!(run_id)
       request = lock_request!(run.execution_request_id)
       lease = lock_lease!(run)
+      authorize_locked_lease!(run, lease, credential)
+      authorize_runtime_epoch!(lease, Map.get(attrs, :runtime_epoch))
       authorize_progress!(run, request, lease)
       apply_progress(run, attrs)
     end)

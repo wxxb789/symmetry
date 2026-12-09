@@ -155,7 +155,8 @@ ON CONFLICT (key) DO NOTHING;
 }
 
 // migrateLegacyEnrollment rebuilds a pre-keychain enrollment row without the plaintext
-// bearer. The credential then has to be re-enrolled into the secret store.
+// bearer and vacuums free pages so former plaintext bytes do not remain in the database file.
+// Operators must revoke the legacy credential on Control and re-run `symmetryd enroll`.
 func (s *Store) migrateLegacyEnrollment(ctx context.Context) error {
 	columns, err := s.enrollmentColumns(ctx)
 	if err != nil {
@@ -184,6 +185,12 @@ DROP TABLE enrollment_legacy;
 `
 		if _, err := s.writeDB.ExecContext(ctx, rebuild); err != nil {
 			return fmt.Errorf("rebuild enrollment schema: %w", classify(err))
+		}
+		if _, err := s.writeDB.ExecContext(ctx, `VACUUM`); err != nil {
+			return fmt.Errorf("vacuum legacy plaintext pages: %w", classify(err))
+		}
+		if _, err := s.writeDB.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
+			return fmt.Errorf("truncate legacy wal: %w", classify(err))
 		}
 	}
 
@@ -353,6 +360,55 @@ FROM outbox WHERE acked_at IS NULL ORDER BY created_at, id LIMIT ?`, limit)
 	return items, rows.Err()
 }
 
+// PendingOutboxCount returns the exact number of unacknowledged outbox rows.
+func (s *Store) PendingOutboxCount(ctx context.Context) (int, error) {
+	var count int
+	if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM outbox WHERE acked_at IS NULL`).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+// PendingOutboxAfter lists up to limit unacknowledged effects strictly after the
+// `(createdAt, id)` keyset cursor, allowing callers to drain past blocked/deferred rows.
+func (s *Store) PendingOutboxAfter(ctx context.Context, afterCreatedAt time.Time, afterID string, limit int) ([]OutboxItem, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var rows *sql.Rows
+	var err error
+	if afterID == "" {
+		rows, err = s.readDB.QueryContext(ctx, `
+SELECT id, kind, payload, created_at, attempts
+FROM outbox WHERE acked_at IS NULL ORDER BY created_at, id LIMIT ?`, limit)
+	} else {
+		afterStr := formatTime(afterCreatedAt)
+		rows, err = s.readDB.QueryContext(ctx, `
+SELECT id, kind, payload, created_at, attempts
+FROM outbox
+WHERE acked_at IS NULL AND (created_at > ? OR (created_at = ? AND id > ?))
+ORDER BY created_at, id LIMIT ?`, afterStr, afterStr, afterID, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var items []OutboxItem
+	for rows.Next() {
+		var item OutboxItem
+		var createdAt string
+		if err := rows.Scan(&item.ID, &item.Kind, &item.Payload, &createdAt, &item.Attempts); err != nil {
+			return nil, err
+		}
+		if item.CreatedAt, err = parseTime(createdAt); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 // AckOutbox marks an effect acknowledged; repeated acks are harmless.
 func (s *Store) AckOutbox(ctx context.Context, id string) error {
 	s.writeMu.Lock()
@@ -381,7 +437,9 @@ func (s *Store) Checkpoint(ctx context.Context) (CheckpointResult, error) {
 	if err := row.Scan(&result.Busy, &result.LogFrames, &result.Checkpoints); err != nil {
 		return result, classify(err)
 	}
-	if result.Busy != 0 {
+	// SQLite PASSIVE checkpoint can return busy=0 even when an active reader pinned frames
+	// (checkpointed < log). Treat any uncheckpointed frame as busy so callers surface it.
+	if result.Busy != 0 || (result.LogFrames > 0 && result.Checkpoints < result.LogFrames) {
 		return result, ErrCheckpointBusy
 	}
 	return result, nil
@@ -394,7 +452,7 @@ func (s *Store) StoreRecoveryReceipt(ctx context.Context, runID, transitionID st
 
 	tx, err := s.writeDB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return classify(err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -407,15 +465,15 @@ func (s *Store) StoreRecoveryReceipt(ctx context.Context, runID, transitionID st
 		}
 		return nil
 	case !errors.Is(err, sql.ErrNoRows):
-		return err
+		return classify(err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
 INSERT INTO recovery_receipts (run_id, transition_id, body, accepted_at) VALUES (?, ?, ?, ?)`,
 		runID, transitionID, body, formatTime(time.Now().UTC())); err != nil {
-		return err
+		return classify(err)
 	}
-	return tx.Commit()
+	return classify(tx.Commit())
 }
 
 // RecoveryReceipt loads one stored terminal replay body.
@@ -437,7 +495,7 @@ func (s *Store) SetCursor(ctx context.Context, name, value string) error {
 INSERT INTO cursors (name, value, updated_at) VALUES (?, ?, ?)
 ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
 		name, value, formatTime(time.Now().UTC()))
-	return err
+	return classify(err)
 }
 
 // Cursor loads a named collector offset.
