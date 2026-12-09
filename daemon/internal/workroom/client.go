@@ -116,6 +116,7 @@ func (q *commandQueue) close() {
 	default:
 	}
 }
+
 type replyResult struct {
 	Status   string
 	Response json.RawMessage
