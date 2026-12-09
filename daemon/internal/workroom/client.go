@@ -117,6 +117,48 @@ func (q *commandQueue) close() {
 	}
 }
 
+// purgeQuarantined drops any queued unexecuted supervisory command whose
+// `covered_room_seq` or payload references a quarantined/redacted room sequence
+// or event ID so redacted input can NEVER execute after quarantine (P1-06).
+func (q *commandQueue) purgeQuarantined(targetSeq int64, targetEventID string) int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.items) == 0 {
+		return 0
+	}
+	kept := q.items[:0]
+	removed := 0
+	for _, raw := range q.items {
+		if commandReferencesQuarantined(raw, targetSeq, targetEventID) {
+			removed++
+			continue
+		}
+		kept = append(kept, raw)
+	}
+	for i := len(kept); i < len(q.items); i++ {
+		q.items[i] = nil
+	}
+	q.items = kept
+	return removed
+}
+
+func commandReferencesQuarantined(raw json.RawMessage, targetSeq int64, targetEventID string) bool {
+	var meta struct {
+		CoveredRoomSeq *int64          `json:"covered_room_seq"`
+		Payload        json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return false
+	}
+	if targetSeq > 0 && meta.CoveredRoomSeq != nil && *meta.CoveredRoomSeq == targetSeq {
+		return true
+	}
+	if targetEventID != "" && len(meta.Payload) > 0 && strings.Contains(string(meta.Payload), targetEventID) {
+		return true
+	}
+	return false
+}
+
 type replyResult struct {
 	Status   string
 	Response json.RawMessage
@@ -254,6 +296,18 @@ func (c *Client) session(ctx context.Context) error {
 	}
 }
 
+// PurgeQuarantinedCommands evicts any queued unexecuted supervisory commands
+// referencing the quarantined event/seq from the live client command queue (P1-06).
+func (c *Client) PurgeQuarantinedCommands(targetSeq int64, targetEventID string) int {
+	c.mu.Lock()
+	q := c.cmdQ
+	c.mu.Unlock()
+	if q == nil {
+		return 0
+	}
+	return q.purgeQuarantined(targetSeq, targetEventID)
+}
+
 func (c *Client) handleFrame(ctx context.Context, joinRef string, payload []byte) error {
 	// P2-06: Scan every incoming WebSocket frame through the strict wire JSON scanner.
 	if err := contracts.ScanWireJSON(payload); err != nil {
@@ -283,6 +337,9 @@ func (c *Client) handleFrame(ctx context.Context, joinRef string, payload []byte
 	case "phx_error", "phx_close":
 		return fmt.Errorf("workroom channel %s", event)
 	case "room:event":
+		// P1-06: On live redaction_applied / quarantined_tombstone, purge any queued
+		// unexecuted commands referencing the redacted seq/event before worker executes them!
+		c.maybePurgeFromRoomEvent(body)
 		return c.Relay.ApplyRoomEvent(ctx, body)
 	case "run:token_delta":
 		err := c.Relay.ApplyChunk(ctx, body)
@@ -303,6 +360,31 @@ func (c *Client) handleFrame(ctx context.Context, joinRef string, payload []byte
 		return decodeDiffUpdated(body)
 	default:
 		return nil
+	}
+}
+
+func (c *Client) maybePurgeFromRoomEvent(body json.RawMessage) {
+	var ev struct {
+		Kind            string `json:"kind"`
+		Seq             int64  `json:"seq"`
+		RedactedEventID string `json:"redacted_event_id"`
+		Payload         struct {
+			TargetSeq     int64  `json:"target_seq"`
+			TargetEventID string `json:"target_event_id"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(body, &ev); err != nil {
+		return
+	}
+	switch ev.Kind {
+	case "redaction_applied":
+		if ev.Payload.TargetSeq > 0 || ev.Payload.TargetEventID != "" {
+			c.PurgeQuarantinedCommands(ev.Payload.TargetSeq, ev.Payload.TargetEventID)
+		}
+	case "quarantined_tombstone":
+		if ev.Seq > 0 || ev.RedactedEventID != "" {
+			c.PurgeQuarantinedCommands(ev.Seq, ev.RedactedEventID)
+		}
 	}
 }
 

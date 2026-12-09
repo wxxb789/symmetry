@@ -22,6 +22,7 @@ defmodule SymmetryControl.Workrooms.Steering do
     turn_id = Support.attr(attrs, :turn_id)
     mode = Support.attr(attrs, :steer_mode, "unsupported")
     requested_seed_seq = Support.attr(attrs, :seed_room_seq)
+    seed_receipt = Support.attr(attrs, :seed_receipt)
 
     cond do
       not is_binary(turn_id) or byte_size(turn_id) not in 1..256 ->
@@ -32,6 +33,9 @@ defmodule SymmetryControl.Workrooms.Steering do
 
       not is_nil(requested_seed_seq) and (not is_integer(requested_seed_seq) or requested_seed_seq < 0) ->
         {:error, :invalid_seed_room_seq}
+
+      not is_nil(seed_receipt) and not valid_seed_receipt_shape?(seed_receipt) ->
+        {:error, :invalid_seed_receipt}
 
       true ->
         Repo.transaction(fn ->
@@ -70,7 +74,7 @@ defmodule SymmetryControl.Workrooms.Steering do
               # P1-03: Never blindly stamp current room.room_seq! Bound the starting
               # observed_room_seq strictly to the verified seed cut (runs.seed_room_seq
               # recorded at admission or daemon-proved seed_room_seq <= room.room_seq).
-              verified_seed = verified_seed_cut!(run, room, requested_seed_seq)
+              verified_seed = verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt)
 
               Support.update_run!(run.id,
                 active_turn_id: turn_id,
@@ -129,46 +133,67 @@ defmodule SymmetryControl.Workrooms.Steering do
           Repo.rollback(:turn_mismatch)
         end
 
-        if command.state == "applied" do
-          if command.applied_in_turn_id == turn_id do
-            %{replayed: true, command_id: command_id, seq: run.observed_room_seq, settled: tracker.state}
-          else
-            Repo.rollback(:idempotency_conflict)
-          end
-        else
-          if tracker.disposition not in ["steer", "steer_unknown"] do
-            Repo.rollback(:not_steer_tracker)
-          end
-
-          # First settlement while active requires contiguous watermark advancement (K + 1 == covered_room_seq).
-          if turn_active? do
-            contiguous!(run, command.covered_room_seq)
-          end
-
-          Repo.update_all(
-            from(c in "run_commands", where: c.id == type(^command.id, :binary_id)),
-            set: [state: "applied", applied_in_turn_id: turn_id, updated_at: Support.now()]
-          )
-
-          Support.update_request!(tracker.id, state: "applied")
-
-          {advanced, seq} =
-            if turn_active? do
-              Support.update_run!(run.id, observed_room_seq: command.covered_room_seq)
-              {true, command.covered_room_seq}
-            else
-              {false, run.observed_room_seq}
-            end
-
-          %{
-            replayed: false,
-            command_id: command_id,
-            seq: seq,
-            advanced: advanced,
-            settled: "applied"
-          }
-        end
+        settle_steer_applied_locked!(run, command, tracker, turn_id, turn_active?)
       end)
+    end
+  end
+
+  @doc """
+  Shared atomic steer settlement path used by BOTH `Steering.ack_applied/4` and
+  `Commands.acknowledge/3` so steer tracker settlement and watermark advancement
+  follow ONE single verified code path (P1-03).
+  """
+  @spec settle_steer_applied_locked!(map(), map(), map() | nil, String.t(), boolean()) :: map()
+  def settle_steer_applied_locked!(run, command, tracker, turn_id, turn_active?) do
+    if command.state == "applied" do
+      if command.applied_in_turn_id == turn_id do
+        %{
+          replayed: true,
+          command_id: command.id,
+          seq: run.observed_room_seq,
+          settled: (tracker && tracker.state) || "applied"
+        }
+      else
+        Repo.rollback(:idempotency_conflict)
+      end
+    else
+      if tracker && tracker.disposition not in ["steer", "steer_unknown"] do
+        Repo.rollback(:not_steer_tracker)
+      end
+
+      if command.state not in ["pending", "dispatched", "unknown"] do
+        Repo.rollback(:idempotency_conflict)
+      end
+
+      # First settlement while active requires contiguous watermark advancement (K + 1 == covered_room_seq).
+      if turn_active? do
+        contiguous!(run, command.covered_room_seq)
+      end
+
+      Repo.update_all(
+        from(c in "run_commands", where: c.id == type(^command.id, :binary_id)),
+        set: [state: "applied", applied_in_turn_id: turn_id, updated_at: Support.now()]
+      )
+
+      if tracker do
+        Support.update_request!(tracker.id, state: "applied")
+      end
+
+      {advanced, seq} =
+        if turn_active? do
+          Support.update_run!(run.id, observed_room_seq: command.covered_room_seq)
+          {true, command.covered_room_seq}
+        else
+          {false, run.observed_room_seq}
+        end
+
+      %{
+        replayed: false,
+        command_id: command.id,
+        seq: seq,
+        advanced: advanced,
+        settled: "applied"
+      }
     end
   end
 
@@ -352,43 +377,86 @@ defmodule SymmetryControl.Workrooms.Steering do
     if lease.runtime_epoch == expected, do: :ok, else: Repo.rollback(:ownership_lost)
   end
 
-  defp verified_seed_cut!(run, room, requested_seed_seq) do
+  defp valid_seed_receipt_shape?(%{
+         "run_id" => run_id,
+         "turn_id" => turn_id,
+         "seed_room_seq" => seq,
+         "seed_sha256" => sha
+       })
+       when is_binary(run_id) and is_binary(turn_id) and is_integer(seq) and seq >= 0 and is_binary(sha) do
+    Regex.match?(~r/^[0-9a-f]{64}$/, sha)
+  end
+
+  defp valid_seed_receipt_shape?(_other), do: false
+
+  defp verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt) do
+    # P1-03: Require explicit `seed_receipt` proof to advance observed_room_seq above 0
+    # on first turn of an admitted ("claimed") run; do NOT stamp `admitted_cut` when omitted!
+    # Also strictly enforce the first-turn upper bound even when run.seed_room_seq == 0.
+    receipt_seq =
+      case seed_receipt do
+        nil ->
+          nil
+
+        %{"run_id" => r_id, "turn_id" => t_id, "seed_room_seq" => r_seq} ->
+          if r_id != run.id or t_id != turn_id do
+            Repo.rollback(:invalid_seed_receipt)
+          end
+
+          if is_integer(requested_seed_seq) and requested_seed_seq != r_seq do
+            Repo.rollback(:seed_cut_mismatch)
+          end
+
+          r_seq
+      end
+
+    effective_requested = receipt_seq || requested_seed_seq
+
     cond do
-      is_integer(requested_seed_seq) ->
+      run.state == "claimed" ->
+        cond do
+          # When seed_receipt is explicitly supplied, validate against room.room_seq AND
+          # the authoritative admitted upper bound (even when run.seed_room_seq == 0!).
+          is_integer(receipt_seq) ->
+            if receipt_seq > room.room_seq do
+              Repo.rollback(:invalid_seed_room_seq)
+            end
+
+            if receipt_seq > run.seed_room_seq do
+              Repo.rollback(:seed_cut_mismatch)
+            end
+
+            receipt_seq
+
+          # Without an explicit seed_receipt proof on an admitted ("claimed") run,
+          # NEVER stamp run.seed_room_seq! If the caller claims seed_room_seq > 0 without
+          # a verified receipt, fail closed with :seed_receipt_required.
+          is_integer(requested_seed_seq) and requested_seed_seq > 0 ->
+            Repo.rollback(:seed_receipt_required)
+
+          true ->
+            0
+        end
+
+      is_integer(effective_requested) ->
         # Reject a claimed seed cut beyond the room's current sequence.
-        if requested_seed_seq > room.room_seq do
+        if effective_requested > room.room_seq do
           Repo.rollback(:invalid_seed_room_seq)
         end
 
-        # P1-03: On first turn of an admitted ("claimed") run, the daemon's seed receipt
-        # MUST NOT exceed the authoritative seed_room_seq delivered at admission.
         # On subsequent turns of an already-running run, freshness can advance ONLY through
-        # verified steer application receipts (runs.observed_room_seq), never by requesting
-        # an arbitrary higher room_seq on start_turn!
-        if run.state == "claimed" do
-          if run.seed_room_seq > 0 and requested_seed_seq > run.seed_room_seq do
-            Repo.rollback(:seed_cut_mismatch)
-          end
+        # verified steer application receipts (runs.observed_room_seq) or verified seed_receipt.
+        verified_floor = max(run.observed_room_seq, run.seed_room_seq)
 
-          requested_seed_seq
-        else
-          verified_floor = max(run.observed_room_seq, run.seed_room_seq)
-
-          if requested_seed_seq > verified_floor and verified_floor > 0 do
-            Repo.rollback(:seed_cut_mismatch)
-          end
-
-          if verified_floor == 0 and run.last_turn_id != nil and requested_seed_seq > 0 do
-            Repo.rollback(:seed_cut_mismatch)
-          end
-
-          requested_seed_seq
+        if effective_requested > verified_floor and verified_floor > 0 do
+          Repo.rollback(:seed_cut_mismatch)
         end
 
-      run.state == "claimed" ->
-        # First turn without an explicit seed_room_seq receipt uses the run's durable
-        # admitted seed_room_seq (bounded by room_seq, never silently advancing beyond admission).
-        min(run.seed_room_seq, room.room_seq)
+        if verified_floor == 0 and run.last_turn_id != nil and effective_requested > 0 do
+          Repo.rollback(:seed_cut_mismatch)
+        end
+
+        effective_requested
 
       true ->
         # Subsequent turns on an already-running run stay strictly at their last verified

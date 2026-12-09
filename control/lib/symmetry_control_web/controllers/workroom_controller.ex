@@ -47,13 +47,20 @@ defmodule SymmetryControlWeb.WorkroomController do
     end
   end
 
+  def show_switch_handoff(conn, %{"switch_id" => switch_id}) do
+    switch_id
+    |> Workrooms.get_switch_handoff(conn.assigns.credential)
+    |> then(&WorkroomError.respond(conn, &1))
+  end
+
   def admit_next(conn, %{"workroom_id" => workroom_id}) do
     case optional_body(conn) do
       {:ok, body} ->
         workroom_id
         |> Workrooms.admit_next(conn.assigns.credential, %{
           request_id: body["request_id"],
-          target_agent_profile: body["target_agent_profile"]
+          target_agent_profile: body["target_agent_profile"],
+          launch_id: body["launch_id"]
         })
         |> then(&WorkroomError.respond(conn, &1))
 

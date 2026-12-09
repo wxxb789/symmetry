@@ -192,6 +192,7 @@ defmodule SymmetryControlWeb.RunController do
         turn_id: body["turn_id"],
         steer_mode: body["steer_mode"],
         seed_room_seq: body["seed_room_seq"],
+        seed_receipt: body["seed_receipt"],
         runtime_epoch: body["runtime_epoch"],
         claim_id: body["claim_id"],
         generation: body["generation"]

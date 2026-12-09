@@ -118,7 +118,9 @@
         "turn_id": {"type": "string", "minLength": 1, "maxLength": 256},
         "chunk_seq": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
         "text": {"type": "string", "maxLength": 65536},
-        "tentative": {"type": "boolean"}
+        "tentative": {"type": "boolean"},
+        "producer_incarnation": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "reset": {"type": "boolean"}
       }
     },
     "run_token_delta_frame": {

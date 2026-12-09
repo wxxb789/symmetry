@@ -246,6 +246,13 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
                "workroom_id" => Support.uuid_string(row.workroom_id),
                "source_instance_id" => Support.uuid_string(row.source_instance_id),
                "source_worktree_id" => Support.uuid_string(row.source_worktree_id),
+               "source_local_worktree_id" =>
+                 Repo.one(
+                   from(w in "worktrees",
+                     where: w.id == ^row.source_worktree_id,
+                     select: w.local_worktree_id
+                   )
+                 ),
                "target_instance_id" => Support.uuid_string(row.target_instance_id),
                "candidate_oid" => row.candidate_oid,
                "file_manifest_sha256" => row.file_manifest_sha256,

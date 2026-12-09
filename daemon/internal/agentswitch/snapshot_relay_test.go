@@ -134,6 +134,19 @@ func TestSnapshotRelayStagesImmutableCandidateAndIgnoresLaterWorktreeEdits(t *te
 	if _, err := ImportCandidateBundle(ctx, destDir, bundlePath, candidate.CandidateOID, strings.Repeat("0", 64)); err == nil {
 		t.Fatal("expected mismatch error when expected manifest digest differs")
 	}
+
+	// R3 New P1: Extra destination files not in the consented orphan tree MUST be removed
+	// and readback manifest MUST match the exact on-disk resulting tree!
+	extraPath := filepath.Join(destDir, "stale-extra.txt")
+	if err := os.WriteFile(extraPath, []byte("extra\n"), 0o600); err != nil {
+		t.Fatalf("write extra: %v", err)
+	}
+	if _, err := ImportCandidateBundle(ctx, destDir, bundlePath, candidate.CandidateOID, candidate.ManifestSHA256); err != nil {
+		t.Fatalf("re-import removing extra file: %v", err)
+	}
+	if _, err := os.Stat(extraPath); !os.IsNotExist(err) {
+		t.Fatalf("expected extra destination file to be removed, stat err=%v", err)
+	}
 }
 
 // R2 Git snapshot P1 & New P1:
@@ -417,6 +430,10 @@ func TestNoTransferableConversationFallsBackToScrubbedConstructedContext(t *test
 		available: true,
 		err:       ErrNoTransferableConversation,
 	}
+	enrolledBoundary := egress.New(scrubber.NewRegistry())
+	if err := enrolledBoundary.Register([]string{"custom_enrolled_secret_xyz987654321"}); err != nil {
+		t.Fatalf("register secret: %v", err)
+	}
 
 	res, err := Execute(context.Background(), Deps{
 		Store: store,
@@ -425,6 +442,7 @@ func TestNoTransferableConversationFallsBackToScrubbedConstructedContext(t *test
 		},
 		Converter:   conv,
 		GitStatus:   GitStatus,
+		Boundary:    enrolledBoundary,
 		StagingRoot: filepath.Join(t.TempDir(), "staging"),
 	}, Request{
 		SwitchID:     testSwitchID,
@@ -435,7 +453,7 @@ func TestNoTransferableConversationFallsBackToScrubbedConstructedContext(t *test
 		Source:       Source{Provider: "claude", ID: "empty-sess"},
 		Context: ContextInputs{
 			Attribution: "agent",
-			Contract:    "secret=ghp_123456789012345678901234567890123456",
+			Contract:    "secret=ghp_123456789012345678901234567890123456 custom=custom_enrolled_secret_xyz987654321",
 			TargetKind:  "codex",
 		},
 		AbortedTools: 0,
@@ -450,11 +468,51 @@ func TestNoTransferableConversationFallsBackToScrubbedConstructedContext(t *test
 	if err != nil {
 		t.Fatalf("read seed: %v", err)
 	}
-	if strings.Contains(string(seedBytes), "ghp_123456789012345678901234567890123456") {
-		t.Fatal("raw secret leaked into fallback seed")
+	if strings.Contains(string(seedBytes), "ghp_123456789012345678901234567890123456") ||
+		strings.Contains(string(seedBytes), "custom_enrolled_secret_xyz987654321") {
+		t.Fatalf("raw or enrolled secret leaked into fallback seed:\n%s", string(seedBytes))
 	}
 	if !strings.Contains(string(seedBytes), "HEAD:") {
 		t.Fatalf("post-stop git status missing from fallback seed:\n%s", string(seedBytes))
+	}
+
+	// P1-09: Concurrent same-ID switch re-entry MUST be excluded by OS lock while live!
+	started := make(chan struct{})
+	release := make(chan struct{})
+	liveSwitchID := "0193ad20-0000-7000-8000-000000000077"
+	liveDeps := Deps{
+		Store: store,
+		Stop: func(context.Context) (StopProof, error) {
+			close(started)
+			<-release
+			return StopProof{WaitStopped: true, OSMechanism: "windows_job_object"}, nil
+		},
+		Converter:   conv,
+		GitStatus:   GitStatus,
+		StagingRoot: filepath.Join(t.TempDir(), "staging-live"),
+	}
+	liveReq := Request{
+		SwitchID:     liveSwitchID,
+		WorktreeID:   testWorktreeID,
+		WorktreePath: worktree,
+		TargetKind:   "codex",
+		FromRunID:    testRunID,
+		Source:       Source{Provider: "claude", ID: "empty-sess"},
+	}
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := Execute(context.Background(), liveDeps, liveReq)
+		firstDone <- err
+	}()
+	<-started
+	if _, err := Execute(context.Background(), liveDeps, liveReq); err != ErrWorktreeBusy {
+		close(release)
+		<-firstDone
+		t.Fatalf("expected ErrWorktreeBusy for concurrent same-ID switch, got %v", err)
+	}
+	close(release)
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first live switch err: %v", err)
 	}
 }
 

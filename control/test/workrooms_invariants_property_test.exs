@@ -293,6 +293,9 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       model
       | room_seq: receipt.seq,
         active_turn: nil,
+        command_id: nil,
+        command_covered: nil,
+        command_status: :none,
         pending_approval_id: nil,
         reconciles: model.reconciles + 1,
         pending_reconcile_id: receipt.reconcile_request_id
@@ -324,6 +327,12 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
             turn_id: "rec-turn-#{model.counter}",
             steer_mode: "unsupported",
             seed_room_seq: admitted["seed_room_seq"],
+            seed_receipt: %{
+              "run_id" => admitted["run_id"],
+              "turn_id" => "rec-turn-#{model.counter}",
+              "seed_room_seq" => admitted["seed_room_seq"],
+              "seed_sha256" => String.duplicate("c", 64)
+            },
             claim_id: admitted["claim_id"],
             generation: admitted["generation"]
           })

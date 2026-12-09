@@ -46,7 +46,9 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
     acquires the lease for itself (blocking any competing socket).
   """
   @spec advance({String.t(), String.t(), String.t()}, String.t(), pos_integer(), pid() | nil) ::
-          :ok | {:error, pos_integer()} | {:error, :producer_mismatch}
+          {:ok, %{incarnation: pos_integer(), reset: boolean()}}
+          | {:error, pos_integer()}
+          | {:error, :producer_mismatch}
   def advance({room_id, run_id, turn_id}, producer_id, chunk_seq, owner_pid \\ nil)
       when is_binary(room_id) and is_binary(run_id) and is_binary(turn_id) and is_binary(producer_id) and
              is_integer(chunk_seq) and chunk_seq >= 1 do
@@ -70,8 +72,8 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
         table
         |> :ets.tab2list()
         |> Enum.each(fn
-          {key, ^producer_id, _pid, last} ->
-            :ets.select_replace(table, [{{key, producer_id, :_, last}, [], [{{key, nil, nil, last}}]}])
+          {key, ^producer_id, _pid, last, inc} ->
+            :ets.select_replace(table, [{{key, producer_id, :_, last, inc}, [], [{{key, nil, nil, last, inc}}]}])
 
           _other ->
             :ok
@@ -116,8 +118,8 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
   defp do_advance(table, key, producer_id, owner_pid, chunk_seq) do
     case :ets.lookup(table, key) do
       [] when chunk_seq == 1 ->
-        if :ets.insert_new(table, {key, producer_id, owner_pid, 1}) do
-          :ok
+        if :ets.insert_new(table, {key, producer_id, owner_pid, 1, 1}) do
+          {:ok, %{incarnation: 1, reset: false}}
         else
           do_advance(table, key, producer_id, owner_pid, chunk_seq)
         end
@@ -125,31 +127,44 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
       [] ->
         {:error, 1}
 
-      [{^key, ^producer_id, existing_pid, last}] when chunk_seq == last + 1 ->
+      [{^key, ^producer_id, existing_pid, last, inc}] when chunk_seq == last + 1 ->
         if :ets.select_replace(table, [
-             {{key, producer_id, existing_pid, last}, [], [{{key, producer_id, owner_pid, chunk_seq}}]}
+             {{key, producer_id, existing_pid, last, inc}, [], [{{key, producer_id, owner_pid, chunk_seq, inc}}]}
            ]) == 1 do
-          :ok
+          {:ok, %{incarnation: inc, reset: false}}
         else
           do_advance(table, key, producer_id, owner_pid, chunk_seq)
         end
 
-      [{^key, ^producer_id, _existing_pid, last}] ->
+      [{^key, ^producer_id, _existing_pid, last, _inc}] ->
         {:error, last + 1}
 
-      [{^key, other_producer, other_pid, last}] ->
+      [{^key, other_producer, other_pid, last, inc}] ->
         if producer_released_or_dead?(other_producer, other_pid) do
           # Safe reconnect continuation (last + 1) or explicit stream reset (1).
-          if chunk_seq == last + 1 or chunk_seq == 1 do
-            if :ets.select_replace(table, [
-                 {{key, other_producer, other_pid, last}, [], [{{key, producer_id, owner_pid, chunk_seq}}]}
-               ]) == 1 do
-              :ok
-            else
-              do_advance(table, key, producer_id, owner_pid, chunk_seq)
-            end
-          else
-            {:error, last + 1}
+          cond do
+            chunk_seq == last + 1 ->
+              if :ets.select_replace(table, [
+                   {{key, other_producer, other_pid, last, inc}, [], [{{key, producer_id, owner_pid, chunk_seq, inc}}]}
+                 ]) == 1 do
+                {:ok, %{incarnation: inc, reset: false}}
+              else
+                do_advance(table, key, producer_id, owner_pid, chunk_seq)
+              end
+
+            chunk_seq == 1 ->
+              next_inc = inc + 1
+
+              if :ets.select_replace(table, [
+                   {{key, other_producer, other_pid, last, inc}, [], [{{key, producer_id, owner_pid, 1, next_inc}}]}
+                 ]) == 1 do
+                {:ok, %{incarnation: next_inc, reset: true}}
+              else
+                do_advance(table, key, producer_id, owner_pid, chunk_seq)
+              end
+
+            true ->
+              {:error, last + 1}
           end
         else
           {:error, :producer_mismatch}

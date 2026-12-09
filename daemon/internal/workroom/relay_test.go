@@ -315,9 +315,16 @@ func TestConcurrentCommandLoserPreservesLiveWinnerAdmittedRow(t *testing.T) {
 		t.Fatalf("same-relay loser err = %v", err)
 	}
 	otherRelay := NewRelay("0193ad10-0000-7000-8000-000000000001", store, &fakeSink{})
-	otherRelay.SetOutcomeCommandAcknowledger(func(context.Context, Command, string) error { return nil })
+	var otherOutcomes []string
+	otherRelay.SetOutcomeCommandAcknowledger(func(_ context.Context, _ Command, outcome string) error {
+		otherOutcomes = append(otherOutcomes, outcome)
+		return nil
+	})
 	if err := otherRelay.ApplyCommand(context.Background(), raw); err != nil {
 		t.Fatalf("other-relay loser err = %v", err)
+	}
+	if len(otherOutcomes) != 0 {
+		t.Fatalf("second relay sent false ACK %v while live winner held OS lock!", otherOutcomes)
 	}
 
 	// Winner's durable row in SQLite MUST STILL be `admitted` (NOT clobbered to `unknown`)!
@@ -350,5 +357,43 @@ func TestLiveFrameStrictDraft7RejectsExtraAndInvalidFields(t *testing.T) {
 	}
 	if err := relay.TurnStarted(context.Background(), json.RawMessage(`{"run_id":"not-a-uuid","turn_id":"t1"}`)); err == nil {
 		t.Fatal("expected non-uuid run_id on turn_started to be rejected")
+	}
+}
+
+// P2-03 & P1-06: Verify receiver honors explicit post-reconnect reset/producer_incarnation
+// without dropping chunks, and quarantine purges queued unexecuted commands!
+func TestChunkResetMarkerAndQuarantineCommandQueuePurge(t *testing.T) {
+	sink := &fakeSink{}
+	relay := NewRelay("0193ad10-0000-7000-8000-000000000001", &fakeCursorStore{}, sink)
+	runUUID := "0193ad10-0000-7000-8000-0000000000aa"
+	if err := relay.ApplyJoin(context.Background(), joinSnapshot(t, 0, []Turn{{RunID: runUUID, TurnID: "turn-1"}}, nil)); err != nil {
+		t.Fatalf("apply snapshot: %v", err)
+	}
+	for seq := 1; seq <= 3; seq++ {
+		chunk := json.RawMessage(`{"run_id":"` + runUUID + `","turn_id":"turn-1","chunk_seq":` + itoa(int64(seq)) + `,"text":"p","producer_incarnation":1,"reset":false}`)
+		if err := relay.ApplyChunk(context.Background(), chunk); err != nil {
+			t.Fatalf("chunk %d: %v", seq, err)
+		}
+	}
+	// Reconnected producer resets at chunk_seq=1 with incarnation=2 & reset=true: MUST be accepted!
+	resetChunk := json.RawMessage(`{"run_id":"` + runUUID + `","turn_id":"turn-1","chunk_seq":1,"text":"fresh","producer_incarnation":2,"reset":true}`)
+	if err := relay.ApplyChunk(context.Background(), resetChunk); err != nil {
+		t.Fatalf("reset chunk err = %v", err)
+	}
+	if len(sink.chunks) != 4 || sink.chunks[3] != 1 {
+		t.Fatalf("expected reset chunk 1 to be delivered, got %v", sink.chunks)
+	}
+
+	// P1-06: Quarantine purge drops queued unexecuted commands referencing the redacted seq!
+	q := newCommandQueue()
+	q.push(json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000b1","run_id":"` + runUUID + `","command_seq":1,"kind":"steer","covered_room_seq":7,"payload":{"body":"secret"}}`))
+	q.push(json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000b2","run_id":"` + runUUID + `","command_seq":2,"kind":"steer","covered_room_seq":8,"payload":{"body":"safe"}}`))
+	removed := q.purgeQuarantined(7, "0193ad11-0000-7000-8000-000000000007")
+	if removed != 1 {
+		t.Fatalf("expected 1 purged command, got %d", removed)
+	}
+	item, ok := q.pop(context.Background())
+	if !ok || !json.Valid(item) || string(item) == "" {
+		t.Fatalf("expected surviving seq 8 command, got ok=%v item=%s", ok, string(item))
 	}
 }

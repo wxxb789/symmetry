@@ -86,16 +86,28 @@ defmodule SymmetryControl.Worktrees do
 
         Enum.each(worktrees, fn entry ->
           local = entry["local_worktree_id"]
+          incoming = entry["read_only"] || %{}
 
-          {updated, _} =
-            Repo.update_all(
+          existing =
+            Repo.one(
               from(w in "worktrees",
-                where: w.instance_id == ^instance.id and w.local_worktree_id == ^local
-              ),
-              set: [read_only: entry["read_only"], reported_at: now, updated_at: now]
+                where: w.instance_id == ^instance.id and w.local_worktree_id == ^local,
+                select: %{id: w.id, read_only: w.read_only},
+                lock: "FOR UPDATE"
+              )
             )
 
-          if updated == 0, do: Repo.rollback(:worktree_not_registered)
+          if is_nil(existing), do: Repo.rollback(:worktree_not_registered)
+
+          # P2-09: Merge/preserve projected `diff_stat` and `patch_preview` fields on normal
+          # heartbeats instead of clobbering the entire `read_only` map when heartbeat only
+          # reports summary fields!
+          merged_read_only = preserve_projected_diff_fields(existing.read_only, incoming)
+
+          Repo.update_all(
+            from(w in "worktrees", where: w.id == ^existing.id),
+            set: [read_only: merged_read_only, reported_at: now, updated_at: now]
+          )
         end)
 
         harness = attrs["harness"] || %{}
@@ -473,6 +485,13 @@ defmodule SymmetryControl.Worktrees do
       "launch_id" => attrs["launch_id"]
     }
   end
+
+  defp preserve_projected_diff_fields(existing, incoming) when is_map(existing) and is_map(incoming) do
+    preserved = Map.take(existing, ["diff_stat", "patch_preview"])
+    Map.merge(preserved, incoming)
+  end
+
+  defp preserve_projected_diff_fields(_existing, incoming), do: incoming
 
   defp same_claim_owner?(claim, owner_run, owner_fence) do
     claim.owner_run_id == owner_run and claim.owner_fence == owner_fence

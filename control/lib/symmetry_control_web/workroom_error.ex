@@ -61,6 +61,8 @@ defmodule SymmetryControlWeb.WorkroomError do
     :relay_consent_required,
     :seed_cut_mismatch,
     :invalid_seed_room_seq,
+    :seed_receipt_required,
+    :invalid_seed_receipt,
     :lease_expired,
     :producer_mismatch
   ]

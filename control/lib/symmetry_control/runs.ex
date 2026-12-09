@@ -500,7 +500,7 @@ defmodule SymmetryControl.Runs do
                 )
               )
 
-            authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid)
+            authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid, body["stop_proof"])
 
             Repo.update_all(
               from(h in "agent_switch_handoffs", where: h.id == ^handoff.id),
@@ -539,9 +539,10 @@ defmodule SymmetryControl.Runs do
 
   def record_stop_proof(_switch_id, _body, _credential), do: {:error, :unauthorized}
 
-  defp authorize_active_switch_claim!(nil, _handoff, _switch_uuid, _from_run_uuid), do: Repo.rollback(:ownership_lost)
+  defp authorize_active_switch_claim!(nil, _handoff, _switch_uuid, _from_run_uuid, _stop_proof),
+    do: Repo.rollback(:ownership_lost)
 
-  defp authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid) do
+  defp authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid, stop_proof) do
     switch_bin = Ecto.UUID.dump!(switch_uuid)
     from_run_bin = Ecto.UUID.dump!(from_run_uuid)
 
@@ -560,12 +561,36 @@ defmodule SymmetryControl.Runs do
         handoff.from_fence["runtime_epoch"] == claim.owner_fence["runtime_epoch"] and
         CanonicalJson.sha256(handoff.from_fence) == CanonicalJson.sha256(claim.owner_fence)
 
-    if claim.active_switch_id == switch_bin and owner_matches? and fence_matches? do
+    # P1-09: Verify the submitted OS stop_proof receipt against the locked claim/handoff fence
+    # whenever launch_id / claim_id / generation / runtime_epoch are present (and require
+    # matching launch_id when the claim owner_fence carries one!).
+    proof_matches? = stop_proof_matches_fence?(stop_proof, claim.owner_fence)
+
+    if claim.active_switch_id == switch_bin and owner_matches? and fence_matches? and proof_matches? do
       :ok
     else
       Repo.rollback(:ownership_lost)
     end
   end
+
+  defp stop_proof_matches_fence?(%{} = proof, %{} = owner_fence) do
+    claim_ok? = is_nil(proof["claim_id"]) or proof["claim_id"] == owner_fence["claim_id"]
+    gen_ok? = is_nil(proof["generation"]) or proof["generation"] == owner_fence["generation"]
+    epoch_ok? = is_nil(proof["runtime_epoch"]) or proof["runtime_epoch"] == owner_fence["runtime_epoch"]
+
+    launch_ok? =
+      case owner_fence["launch_id"] do
+        id when is_binary(id) and id != "" ->
+          proof["launch_id"] == id and is_binary(proof["receipt_id"]) and proof["receipt_id"] != ""
+
+        _ ->
+          is_nil(proof["launch_id"]) or (is_binary(proof["launch_id"]) and proof["launch_id"] != "")
+      end
+
+    claim_ok? and gen_ok? and epoch_ok? and launch_ok?
+  end
+
+  defp stop_proof_matches_fence?(_proof, _owner_fence), do: false
 
   defp valid_fence?(%{"claim_id" => claim_id, "generation" => gen, "runtime_epoch" => epoch})
        when is_binary(claim_id) and is_integer(gen) and gen >= 1 and is_integer(epoch) and epoch >= 0 do

@@ -225,24 +225,26 @@ func decodeCommand(raw json.RawMessage) (Command, error) {
 
 // decodeChunk scans and strictly validates a live `run:token_delta` chunk frame against
 // the shared Draft 7 `workroom-live-frame` schema (P2-06).
-func decodeChunk(raw json.RawMessage) (runID, turnID string, chunkSeq int64, text string, err error) {
+func decodeChunk(raw json.RawMessage) (runID, turnID string, chunkSeq int64, text string, incarnation int64, reset bool, err error) {
 	normalizedBytes, normalizedVal, err := normalizeIntegralJSON(raw)
 	if err != nil {
-		return "", "", 0, "", fmt.Errorf("scan token chunk: %w", err)
+		return "", "", 0, "", 0, false, fmt.Errorf("scan token chunk: %w", err)
 	}
 	if err := validateLiveFrame("run:token_delta", normalizedVal); err != nil {
-		return "", "", 0, "", fmt.Errorf("validate token chunk: %w", err)
+		return "", "", 0, "", 0, false, fmt.Errorf("validate token chunk: %w", err)
 	}
 	var wire struct {
-		RunID    string `json:"run_id"`
-		TurnID   string `json:"turn_id"`
-		ChunkSeq int64  `json:"chunk_seq"`
-		Text     string `json:"text"`
+		RunID               string `json:"run_id"`
+		TurnID              string `json:"turn_id"`
+		ChunkSeq            int64  `json:"chunk_seq"`
+		Text                string `json:"text"`
+		ProducerIncarnation int64  `json:"producer_incarnation"`
+		Reset               bool   `json:"reset"`
 	}
 	if err := json.Unmarshal(normalizedBytes, &wire); err != nil {
-		return "", "", 0, "", fmt.Errorf("decode token chunk: %w", err)
+		return "", "", 0, "", 0, false, fmt.Errorf("decode token chunk: %w", err)
 	}
-	return wire.RunID, wire.TurnID, wire.ChunkSeq, wire.Text, nil
+	return wire.RunID, wire.TurnID, wire.ChunkSeq, wire.Text, wire.ProducerIncarnation, wire.Reset, nil
 }
 
 // decodeTurnStarted scans and strictly validates a live `run:turn_started` frame against

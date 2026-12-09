@@ -21,8 +21,17 @@ defmodule SymmetryControl.Workrooms.Claims do
     Repo.transaction(fn ->
       # Canonical lock ordering: task (if bound) -> worktree -> run -> claim (R2 Snapshot P1 & DB-order P2).
       run_id = Support.attr(attrs, :run_id)
-      lock_task_for_run!(run_id)
+      locked_task = lock_task_for_run!(run_id)
       ensure_worktree_owned!(worktree_id, instance_id)
+
+      # R2 Control snapshot P1: Revalidate under the task + worktree locks that a task-bound
+      # run is still bound to THIS exact `(instance_id, worktree_id)` (never re-claiming a
+      # former worktree after a concurrent snapshot relay transfer rebounds the task!).
+      if locked_task != nil and not is_nil(locked_task.worktree_id) do
+        if locked_task.host_instance_id != instance_id or locked_task.worktree_id != Support.uuid!(worktree_id) do
+          Repo.rollback(:worktree_claim_conflict)
+        end
+      end
 
       run = Support.lock_run!(run_id)
       Support.authorize_run_owner!(run, credential)
@@ -75,11 +84,14 @@ defmodule SymmetryControl.Workrooms.Claims do
 
     if Support.valid_stop_proof?(proof) do
       Repo.transaction(fn ->
+        # New P2: Lock in ONE deterministic order (`worktree -> run -> claim`) matching
+        # `Claims.acquire/3` so concurrent acquire + release on the same worktree/run
+        # can NEVER invert locks or deadlock!
+        ensure_worktree_owned!(worktree_id, instance_id)
         run = Support.lock_run!(run_id)
 
         if run.instance_id != instance_id, do: Repo.rollback(:unauthorized)
 
-        ensure_worktree_owned!(worktree_id, instance_id)
         claim = lock_claim!(instance_id, worktree_id)
 
         cond do
@@ -196,13 +208,31 @@ defmodule SymmetryControl.Workrooms.Claims do
           )
 
         if task_id do
-          _ = Repo.one(from(t in "tasks", where: t.id == ^task_id, select: t.id, lock: "FOR UPDATE"))
+          from(t in "tasks",
+            where: t.id == ^task_id,
+            select: %{
+              id: t.id,
+              host_instance_id: t.host_instance_id,
+              worktree_id: t.worktree_id
+            },
+            lock: "FOR UPDATE"
+          )
+          |> Repo.one()
+          |> case do
+            nil ->
+              nil
+
+            task ->
+              %{
+                id: Support.uuid_string(task.id),
+                host_instance_id: Support.uuid_string(task.host_instance_id),
+                worktree_id: Support.uuid_string(task.worktree_id)
+              }
+          end
         end
 
-        :ok
-
       :error ->
-        :ok
+        nil
     end
   end
 

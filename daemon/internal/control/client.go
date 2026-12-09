@@ -89,6 +89,7 @@ type SwitchCompletionAck struct {
 type AdmitRequest struct {
 	RequestID          string `json:"request_id,omitempty"`
 	TargetAgentProfile string `json:"target_agent_profile,omitempty"`
+	LaunchID           string `json:"launch_id,omitempty"`
 }
 
 // AdmittedRun is Control's fenced admission receipt for one queued execution_request.
@@ -98,6 +99,7 @@ type AdmittedRun struct {
 	WorkroomID         string         `json:"workroom_id"`
 	TaskID             string         `json:"task_id,omitempty"`
 	WorktreeID         string         `json:"worktree_id,omitempty"`
+	LocalWorktreeID    string         `json:"local_worktree_id,omitempty"`
 	TargetAgentProfile string         `json:"target_agent_profile"`
 	AccessMode         string         `json:"access_mode"`
 	Kind               string         `json:"kind"`
@@ -112,32 +114,44 @@ type AdmittedRun struct {
 	SeedPayload        map[string]any `json:"seed_payload,omitempty"`
 }
 
+// SeedReceipt proves that the launched child/adapter consumed the exact materialized
+// `seed.json` cut before `StartTurn` advances `observed_room_seq` (P1-03).
+type SeedReceipt struct {
+	RunID       string `json:"run_id"`
+	TurnID      string `json:"turn_id"`
+	SeedRoomSeq int64  `json:"seed_room_seq"`
+	SeedSHA256  string `json:"seed_sha256"`
+}
+
 // StartTurnRequest starts one fenced native turn on an admitted run.
 type StartTurnRequest struct {
-	TurnID       string `json:"turn_id"`
-	SteerMode    string `json:"steer_mode"`
-	SeedRoomSeq  *int64 `json:"seed_room_seq,omitempty"`
-	RuntimeEpoch int64  `json:"runtime_epoch"`
-	ClaimID      string `json:"claim_id"`
-	Generation   int64  `json:"generation"`
+	TurnID       string       `json:"turn_id"`
+	SteerMode    string       `json:"steer_mode"`
+	SeedRoomSeq  *int64       `json:"seed_room_seq,omitempty"`
+	SeedReceipt  *SeedReceipt `json:"seed_receipt,omitempty"`
+	RuntimeEpoch int64        `json:"runtime_epoch"`
+	ClaimID      string       `json:"claim_id"`
+	Generation   int64        `json:"generation"`
 }
 
 // RoomMessageRequest settles a turn's reply or silent NO_REPLY with before/after worktree evidence (P1-11).
+// MutatingTools uses `*[]string` with `omitempty` so `nil` (unknown) is omitted while `&[]string{}`
+// (measured zero mutations) serializes explicitly as `"mutating_tools": []`!
 type RoomMessageRequest struct {
-	WorkroomID             string   `json:"workroom_id"`
-	TurnID                 string   `json:"turn_id"`
-	Body                   string   `json:"body"`
-	ClaimID                string   `json:"claim_id"`
-	Generation             int64    `json:"generation"`
-	BeforeHead             string   `json:"before_head,omitempty"`
-	AfterHead              string   `json:"after_head,omitempty"`
-	BeforeStatusSHA256     string   `json:"before_status_sha256,omitempty"`
-	AfterStatusSHA256      string   `json:"after_status_sha256,omitempty"`
-	BeforeContentSHA256    string   `json:"before_content_sha256,omitempty"`
-	AfterContentSHA256     string   `json:"after_content_sha256,omitempty"`
-	MutatedFiles           int      `json:"mutated_files,omitempty"`
-	MutatingTools          []string `json:"mutating_tools,omitempty"`
-	MutationEvidenceStatus string   `json:"mutation_evidence_status,omitempty"`
+	WorkroomID             string    `json:"workroom_id"`
+	TurnID                 string    `json:"turn_id"`
+	Body                   string    `json:"body"`
+	ClaimID                string    `json:"claim_id"`
+	Generation             int64     `json:"generation"`
+	BeforeHead             string    `json:"before_head,omitempty"`
+	AfterHead              string    `json:"after_head,omitempty"`
+	BeforeStatusSHA256     string    `json:"before_status_sha256,omitempty"`
+	AfterStatusSHA256      string    `json:"after_status_sha256,omitempty"`
+	BeforeContentSHA256    string    `json:"before_content_sha256,omitempty"`
+	AfterContentSHA256     string    `json:"after_content_sha256,omitempty"`
+	MutatedFiles           int       `json:"mutated_files,omitempty"`
+	MutatingTools          *[]string `json:"mutating_tools,omitempty"`
+	MutationEvidenceStatus string    `json:"mutation_evidence_status,omitempty"`
 }
 
 // RoomMessageAck is Control's settlement response for a turn reply.
@@ -208,6 +222,7 @@ type RelayTransferGrant struct {
 	WorkroomID               string         `json:"workroom_id"`
 	SourceInstanceID         string         `json:"source_instance_id"`
 	SourceWorktreeID         string         `json:"source_worktree_id"`
+	SourceLocalWorktreeID    string         `json:"source_local_worktree_id,omitempty"`
 	TargetInstanceID         string         `json:"target_instance_id"`
 	CandidateOID             string         `json:"candidate_oid"`
 	FileManifestSHA256       string         `json:"file_manifest_sha256"`
@@ -220,6 +235,23 @@ type RelayTransferGrant struct {
 	ExpiresAt                string         `json:"expires_at"`
 	VerifiedTargetWorktreeID string         `json:"verified_target_worktree_id,omitempty"`
 	CompletedAt              string         `json:"completed_at,omitempty"`
+}
+
+// SwitchHandoff is Control's authoritative initiated switch handoff record returned by
+// `GET /api/v2/switches/:switch_id` (P1-09, P2-05).
+type SwitchHandoff struct {
+	SwitchID        string         `json:"switch_id"`
+	TaskID          string         `json:"task_id"`
+	WorkroomID      string         `json:"workroom_id"`
+	WorktreeID      string         `json:"worktree_id"`
+	LocalWorktreeID string         `json:"local_worktree_id,omitempty"`
+	FromRunID       string         `json:"from_run_id"`
+	FromFence       map[string]any `json:"from_fence"`
+	ToAgentProfile  string         `json:"to_agent_profile"`
+	SourceSessionID string         `json:"source_session_id,omitempty"`
+	SourceEndOffset int64          `json:"source_end_offset"`
+	RoomSeqCut      int64          `json:"room_seq_cut"`
+	State           string         `json:"state"`
 }
 
 // DiffProjectionRequest reports scrubbed live worktree diff stats & patch preview to Control (P2-08/P2-09).
@@ -389,6 +421,16 @@ func (c *Client) SubmitReceipt(
 		return nil, fmt.Errorf("receipt ack has invalid outcome %q", ack.Outcome)
 	}
 	return &ack, nil
+}
+
+// GetSwitchHandoff fetches Control's authoritative switch handoff record before stop proof or conversion (P1-09, P2-05).
+func (c *Client) GetSwitchHandoff(ctx context.Context, instanceToken, switchID string) (*SwitchHandoff, error) {
+	path := "/api/v2/switches/" + url.PathEscape(switchID)
+	var handoff SwitchHandoff
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, "", &handoff, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &handoff, nil
 }
 
 // SubmitSwitchCompletion reports the final four-state fidelity receipt for one switch.

@@ -75,17 +75,39 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                turn_id: "turn-cheat",
                steer_mode: "native_mid_turn",
                seed_room_seq: 2,
+               seed_receipt: %{
+                 "run_id" => admitted["run_id"],
+                 "turn_id" => "turn-cheat",
+                 "seed_room_seq" => 2,
+                 "seed_sha256" => String.duplicate("a", 64)
+               },
                claim_id: admitted["claim_id"],
                generation: admitted["generation"]
              })
 
-    # start_turn MUST NOT blindly stamp room.room_seq (2); it stays bounded at seed_room_seq (1)!
-    # Notice this succeeds WITHOUT manual acquire_claim because admit_next bound the claim atomically (P1-01).
+    # P1-03: Omitting seed_receipt while claiming seed_room_seq > 0 MUST fail closed!
+    assert {:error, :seed_receipt_required} =
+             Workrooms.start_turn(admitted["run_id"], run_cred, %{
+               turn_id: "turn-no-receipt",
+               steer_mode: "native_mid_turn",
+               seed_room_seq: admitted["seed_room_seq"],
+               claim_id: admitted["claim_id"],
+               generation: admitted["generation"]
+             })
+
+    # start_turn with an explicit verified seed_receipt advances to the admitted seed cut (1)
+    # and NEVER blindly stamps room.room_seq (2)!
     {:ok, started} =
       Workrooms.start_turn(admitted["run_id"], run_cred, %{
         turn_id: "turn-a",
         steer_mode: "native_mid_turn",
         seed_room_seq: admitted["seed_room_seq"],
+        seed_receipt: %{
+          "run_id" => admitted["run_id"],
+          "turn_id" => "turn-a",
+          "seed_room_seq" => admitted["seed_room_seq"],
+          "seed_sha256" => String.duplicate("b", 64)
+        },
         claim_id: admitted["claim_id"],
         generation: admitted["generation"]
       })
@@ -428,9 +450,9 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
        ctx do
     # ChunkTracker lives outside any channel process and binds producer_id.
     key = {ctx.room_a, Ecto.UUID.generate(), "turn-chunk-1"}
-    assert :ok = ChunkTracker.advance(key, "prod-A", 1)
+    assert {:ok, %{incarnation: 1, reset: false}} = ChunkTracker.advance(key, "prod-A", 1)
     assert {:error, :producer_mismatch} = ChunkTracker.advance(key, "prod-B", 2)
-    assert :ok = ChunkTracker.advance(key, "prod-A", 2)
+    assert {:ok, %{incarnation: 1, reset: false}} = ChunkTracker.advance(key, "prod-A", 2)
     assert :ok = ChunkTracker.clear(key)
 
     # P2-07: post_message digest includes readonly_targets.

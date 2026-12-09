@@ -241,6 +241,59 @@ defmodule SymmetryControl.Workrooms.Switches do
 
   def complete(_switch_id, _credential, _body), do: {:error, :unauthorized}
 
+  @doc """
+  Reads an authorized switch handoff record for the owning host instance so the daemon
+  verifies Control's authoritative `(worktree_id, local_worktree_id, from_run_id, from_fence,
+  to_agent_profile, source_session_id, source_end_offset)` BEFORE emitting stop proof or
+  converting sessions (P1-09, P2-05).
+  """
+  @spec get_handoff(String.t(), Credential.t()) :: {:ok, map()} | {:error, term()}
+  def get_handoff(switch_id, %Credential{kind: :instance_token, instance_id: instance_id}) do
+    case fetch_handoff(switch_id) do
+      nil ->
+        {:error, :switch_not_found}
+
+      handoff ->
+        if handoff.instance_id == instance_id do
+          local_worktree_id =
+            Repo.one(
+              from(w in "worktrees",
+                where: w.id == type(^handoff.worktree_id, :binary_id),
+                select: w.local_worktree_id
+              )
+            )
+
+          workroom_id =
+            Repo.one(
+              from(wr in "workrooms",
+                where: wr.task_id == type(^handoff.task_id, :binary_id),
+                select: wr.id
+              )
+            )
+
+          {:ok,
+           %{
+             "switch_id" => handoff.switch_id,
+             "task_id" => handoff.task_id,
+             "workroom_id" => Support.uuid_string(workroom_id),
+             "worktree_id" => handoff.worktree_id,
+             "local_worktree_id" => local_worktree_id,
+             "from_run_id" => handoff.from_run_id,
+             "from_fence" => handoff.from_fence || %{},
+             "to_agent_profile" => handoff.to_agent_profile,
+             "source_session_id" => handoff.source_session_id,
+             "source_end_offset" => handoff.source_end_offset,
+             "room_seq_cut" => handoff.room_seq_cut,
+             "state" => handoff.state
+           }}
+        else
+          {:error, :unauthorized}
+        end
+    end
+  end
+
+  def get_handoff(_switch_id, _credential), do: {:error, :unauthorized_credential_class}
+
   defp do_complete(handoff, credential, body) do
     outcome = Support.attr(body, :outcome)
     fidelity = Support.attr(body, :fidelity)
@@ -435,10 +488,26 @@ defmodule SymmetryControl.Workrooms.Switches do
       end
 
     if matches? do
+      wake_request_id =
+        if locked.state == "completed" do
+          from(e in "execution_requests",
+            where:
+              e.task_id == type(^locked.task_id, :binary_id) and
+                e.target_agent_profile == ^locked.to_agent_profile and
+                fragment("?->>'switch_id' = ?", e.seed_payload, ^locked.switch_id),
+            order_by: [desc: e.inserted_at],
+            limit: 1,
+            select: e.id
+          )
+          |> Repo.one()
+          |> Support.uuid_string()
+        end
+
       %{
         switch_id: locked.switch_id,
         state: locked.state,
         fidelity: locked.fidelity,
+        wake_request_id: wake_request_id,
         error: locked.completion_error,
         event: nil,
         replayed: true
@@ -503,6 +572,9 @@ defmodule SymmetryControl.Workrooms.Switches do
             from_run_id: h.from_run_id,
             from_fence: h.from_fence,
             to_agent_profile: h.to_agent_profile,
+            source_session_id: h.source_session_id,
+            source_end_offset: h.source_end_offset,
+            room_seq_cut: h.room_seq_cut,
             state: h.state,
             stop_proof: h.stop_proof,
             fidelity: h.fidelity,

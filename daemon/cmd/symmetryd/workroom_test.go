@@ -73,17 +73,51 @@ func TestWorkroomHelperProcess(t *testing.T) {
 			fmt.Fprintf(os.Stderr, "decode seed err: %v\n", err)
 			os.Exit(3)
 		}
-		// Write observed native tool receipt with zero mutations so Control sees explicit evidence.
+		// P1-03: Write verified bound seed consumption receipt BEFORE doing work!
+		seedReceiptPath := os.Getenv("SYMMETRY_SEED_RECEIPT_FILE")
+		if seedReceiptPath != "" {
+			var seq int64
+			_, _ = fmt.Sscanf(os.Getenv("SYMMETRY_SEED_ROOM_SEQ"), "%d", &seq)
+			rawReceipt, _ := json.Marshal(control.SeedReceipt{
+				RunID:       os.Getenv("SYMMETRY_RUN_ID"),
+				TurnID:      os.Getenv("SYMMETRY_TURN_ID"),
+				SeedRoomSeq: seq,
+				SeedSHA256:  os.Getenv("SYMMETRY_SEED_SHA256"),
+			})
+			_ = os.WriteFile(seedReceiptPath, rawReceipt, 0o600)
+		}
+		// P1-11: Write (run_id, turn_id)-bound observed native tool receipt with explicit zero mutations.
 		receiptPath := os.Getenv("SYMMETRY_TOOL_RECEIPT_FILE")
 		if receiptPath != "" {
-			_ = os.WriteFile(receiptPath, []byte(`{"observed":true,"mutating_tools":[]}`), 0o600)
+			rawTool, _ := json.Marshal(map[string]any{
+				"run_id":         os.Getenv("SYMMETRY_RUN_ID"),
+				"turn_id":        os.Getenv("SYMMETRY_TURN_ID"),
+				"observed":       true,
+				"mutating_tools": []string{},
+			})
+			_ = os.WriteFile(receiptPath, rawTool, 0o600)
 		}
-		// Emit both a canary secret (must be scrubbed in stream!) and the consumed seed session + markdown digest.
-		fmt.Printf("B_CONSUMED session=%v seed_has_dirty=%v secret=%s\n",
+		// Emit canary secret (must be scrubbed!), consumed seed session, staging home, and dirty marker.
+		fmt.Printf("B_CONSUMED session=%v seed_has_dirty=%v staging_home=%v secret=%s\n",
 			seed["seeded_target_session_id"],
 			strings.Contains(fmt.Sprint(seed["constructed_seed_markdown"]), "dirty-before-switch"),
+			os.Getenv("SYMMETRY_STAGING_HOME") != "",
 			"ghp_123456789012345678901234567890123456",
 		)
+		os.Exit(0)
+
+	case "run_writer_a":
+		// Real process A dirties the checkout then waits to be stopped by live abort!
+		_ = os.WriteFile("app.txt", []byte("dirty-before-switch\n"), 0o600)
+		if marker := os.Getenv("SYMMETRY_A_READY_FILE"); marker != "" {
+			_ = os.WriteFile(marker, []byte("ready"), 0o600)
+		}
+		time.Sleep(30 * time.Second)
+		os.Exit(0)
+
+	case "mock_ccc":
+		// Deterministic JSON-contract converter leg for P2-05 / P2-08!
+		fmt.Println(`{"converted":true,"installed":true,"loaded":true,"seeded_target_session_id":"ccc-converted-session-1","losses":{"encrypted_thinking_stripped":1,"role_flattened":0,"aborted_partial_tool":0,"truncated_tool_output":0,"fallback_constructed_context":0}}`)
 		os.Exit(0)
 
 	case "attempt_readonly_write":
@@ -124,12 +158,14 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 
 	const (
 		switchID      = "0193ad20-0000-7000-8000-000000000010"
+		switchIDCCC   = "0193ad20-0000-7000-8000-000000000011"
 		taskID        = "0193ad20-0000-7000-8000-000000000020"
 		workroomID    = "0193ad20-0000-7000-8000-000000000030"
 		srcCtrlWT     = "0193ad20-0000-7000-8000-000000000040"
 		destCtrlWT    = "0193ad20-0000-7000-8000-000000000041"
 		fromRunID     = "0193ad20-0000-7000-8000-000000000050"
 		bRunID        = "0193ad20-0000-7000-8000-000000000051"
+		bRunIDCCC     = "0193ad20-0000-7000-8000-000000000052"
 		wakeRequestID = "0193ad20-0000-7000-8000-000000000060"
 		transferID    = "0193ad20-0000-7000-8000-000000000070"
 		claimID       = "0193ad20-0000-7000-8000-000000000080"
@@ -138,11 +174,14 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 
 	var (
 		mu                   sync.Mutex
+		admitCount           int
 		stopProofBytes       []byte
 		completionBytes      []byte
 		admitRequestedID     string
 		startTurnCalled      bool
+		startTurnReceipt     *control.SeedReceipt
 		publishedMsg         control.RoomMessageRequest
+		publishedRawBody     []byte
 		diffUpdated          bool
 		transferGrantFetched bool
 		transferCompleted    bool
@@ -159,17 +198,51 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		defer mu.Unlock()
 
 		switch {
-		case r.Method == http.MethodPut && r.URL.Path == "/api/v2/receipts/stop-proof/"+switchID:
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/v2/switches/"+switchID || r.URL.Path == "/api/v2/switches/"+switchIDCCC):
+			sid := switchID
+			if strings.HasSuffix(r.URL.Path, switchIDCCC) {
+				sid = switchIDCCC
+			}
+			_ = json.NewEncoder(w).Encode(control.SwitchHandoff{
+				SwitchID:        sid,
+				TaskID:          taskID,
+				WorkroomID:      workroomID,
+				WorktreeID:      srcCtrlWT,
+				LocalWorktreeID: srcIdentity.WorktreeID,
+				FromRunID:       fromRunID,
+				FromFence: map[string]any{
+					"claim_id":         claimID,
+					"generation":       1,
+					"runtime_epoch":    0,
+					"launch_id":        "launch-a-real",
+					"owner_session_id": "sess-a-native",
+				},
+				ToAgentProfile:  "codex",
+				SourceSessionID: "sess-a-native",
+				SourceEndOffset: 5,
+				RoomSeqCut:      5,
+				State:           "pending",
+			})
+
+		case r.Method == http.MethodPut && (r.URL.Path == "/api/v2/receipts/stop-proof/"+switchID || r.URL.Path == "/api/v2/receipts/stop-proof/"+switchIDCCC):
 			stopProofBytes = append([]byte(nil), body...)
+			sid := switchID
+			if strings.HasSuffix(r.URL.Path, switchIDCCC) {
+				sid = switchIDCCC
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"kind":     "stop_proof",
-				"id":       switchID,
+				"id":       sid,
 				"replayed": false,
 				"outcome":  "accepted",
 			})
 
-		case r.Method == http.MethodPut && r.URL.Path == "/api/v2/receipts/switch-completion/"+switchID:
+		case r.Method == http.MethodPut && (r.URL.Path == "/api/v2/receipts/switch-completion/"+switchID || r.URL.Path == "/api/v2/receipts/switch-completion/"+switchIDCCC):
 			completionBytes = append([]byte(nil), body...)
+			sid := switchID
+			if strings.HasSuffix(r.URL.Path, switchIDCCC) {
+				sid = switchIDCCC
+			}
 			var parsed struct {
 				Fidelity struct {
 					SeededTargetSession string `json:"seeded_target_session_id"`
@@ -178,7 +251,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 			_ = json.Unmarshal(body, &parsed)
 			seededSession = parsed.Fidelity.SeededTargetSession
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"switch_id":       switchID,
+				"switch_id":       sid,
 				"state":           "completed",
 				"wake_request_id": wakeRequestID,
 				"replayed":        false,
@@ -188,12 +261,18 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 			var req control.AdmitRequest
 			_ = json.Unmarshal(body, &req)
 			admitRequestedID = req.RequestID
+			admitCount++
+			runIDOut := bRunID
+			if admitCount > 1 {
+				runIDOut = bRunIDCCC
+			}
 			_ = json.NewEncoder(w).Encode(control.AdmittedRun{
-				RunID:              bRunID,
+				RunID:              runIDOut,
 				ExecutionRequestID: wakeRequestID,
 				WorkroomID:         workroomID,
 				TaskID:             taskID,
 				WorktreeID:         srcCtrlWT,
+				LocalWorktreeID:    srcIdentity.WorktreeID,
 				TargetAgentProfile: "codex",
 				AccessMode:         "writer",
 				Kind:               "chat_turn",
@@ -210,7 +289,10 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				},
 			})
 
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+bRunID+"/turns":
+		case r.Method == http.MethodPost && (r.URL.Path == "/api/v2/runs/"+bRunID+"/turns" || r.URL.Path == "/api/v2/runs/"+bRunIDCCC+"/turns"):
+			var stReq control.StartTurnRequest
+			_ = json.Unmarshal(body, &stReq)
+			startTurnReceipt = stReq.SeedReceipt
 			startTurnCalled = true
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 
@@ -218,7 +300,8 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 			diffUpdated = true
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v2/runs/"+bRunID+"/room-messages":
+		case r.Method == http.MethodPost && (r.URL.Path == "/api/v2/runs/"+bRunID+"/room-messages" || r.URL.Path == "/api/v2/runs/"+bRunIDCCC+"/room-messages"):
+			publishedRawBody = append([]byte(nil), body...)
 			_ = json.Unmarshal(body, &publishedMsg)
 			_ = json.NewEncoder(w).Encode(control.RoomMessageAck{Silent: false, Seq: 6, RoomSeq: 6})
 
@@ -241,18 +324,19 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/relay-transfers/"+transferID:
 			transferGrantFetched = true
 			_ = json.NewEncoder(w).Encode(control.RelayTransferGrant{
-				TransferID:         transferID,
-				TaskID:             taskID,
-				WorkroomID:         workroomID,
-				SourceInstanceID:   testInstanceID,
-				SourceWorktreeID:   srcCtrlWT,
-				TargetInstanceID:   testInstanceID,
-				CandidateOID:       stagedCandidateOID,
-				FileManifestSHA256: stagedManifestSHA,
-				Manifest:           stagedManifest,
-				State:              "consented",
-				Consented:          true,
-				ExpiresAt:          time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339),
+				TransferID:            transferID,
+				TaskID:                taskID,
+				WorkroomID:            workroomID,
+				SourceInstanceID:      testInstanceID,
+				SourceWorktreeID:      srcCtrlWT,
+				SourceLocalWorktreeID: srcIdentity.WorktreeID,
+				TargetInstanceID:      testInstanceID,
+				CandidateOID:          stagedCandidateOID,
+				FileManifestSHA256:    stagedManifestSHA,
+				Manifest:              stagedManifest,
+				State:                 "consented",
+				Consented:             true,
+				ExpiresAt:             time.Now().UTC().Add(5 * time.Minute).Format(time.RFC3339),
 			})
 
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/instances/"+testInstanceID+"/worktrees/"):
@@ -320,29 +404,57 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("save enrollment: %v", err)
 	}
-	// Seed prior writer A's proven stop receipt bound to physical srcIdentity.WorktreeID.
+	// P2-08: Run and stop REAL process A (writing dirty app.txt), prove OS WaitStopped,
+	// and record its genuine durable OS stop proof receipt bound to srcIdentity.WorktreeID!
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	readyFile := filepath.Join(t.TempDir(), "a.ready")
+	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "run_writer_a")
+	t.Setenv("SYMMETRY_A_READY_FILE", readyFile)
+	treeA, err := proc.StartTree(proc.Spec{
+		Path: exe,
+		Args: []string{"-test.run=TestWorkroomHelperProcess"},
+		Dir:  srcRepo,
+		Env:  filterNonEmptyEnv(os.Environ()),
+	})
+	if err != nil {
+		t.Fatalf("start real writer A: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(readyFile); err == nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if err := treeA.Stop(ctx, launchStopGrace); err != nil {
+		t.Fatalf("stop real writer A: %v", err)
+	}
+	_ = treeA.Wait()
+	mechA, stopErrA := proveStoppedTree(ctx, treeA)
+	if stopErrA != nil {
+		t.Fatalf("prove writer A stopped: %v", stopErrA)
+	}
 	if err := store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
 		WorktreeID:     srcIdentity.WorktreeID,
 		OwnerRunID:     fromRunID,
-		OwnerSessionID: "sess-a",
-		LaunchID:       "launch-a-1",
+		OwnerSessionID: "sess-a-native",
+		LaunchID:       "launch-a-real",
 		ReceiptID:      "receipt-a-1",
 		ClaimID:        claimID,
 		Generation:     1,
 		RuntimeEpoch:   0,
-		OSMechanism:    stopMechanism(),
-		Pid:            4242,
+		OSMechanism:    mechA,
+		Pid:            treeA.Pid(),
 		ProvenAt:       time.Now().UTC(),
 	}); err != nil {
 		t.Fatalf("record stop receipt: %v", err)
 	}
 	_ = store.Close()
 
-	// Run production `workroom switch -- <test-binary helper>` launching B directly!
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatalf("os.Executable: %v", err)
-	}
+	// Leg 1 (Fallback): Run production `workroom switch -- <test-binary helper>` launching B directly!
 	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "consume_seed")
 
 	var out bytes.Buffer
@@ -368,11 +480,14 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	if len(stopProofBytes) == 0 || len(completionBytes) == 0 {
 		t.Fatalf("missing stop proof or completion HTTP receipts")
 	}
+	if !strings.Contains(string(stopProofBytes), `"launch_id":"launch-a-real"`) || !strings.Contains(string(stopProofBytes), `"receipt_id":"receipt-a-1"`) {
+		t.Fatalf("stop proof missing local launch_id/receipt_id binding: %s", string(stopProofBytes))
+	}
 	if admitRequestedID != wakeRequestID {
 		t.Fatalf("expected admit for exact wake_request_id %q, got %q", wakeRequestID, admitRequestedID)
 	}
-	if !startTurnCalled || !diffUpdated {
-		t.Fatalf("expected startTurn=%v and diffUpdated=%v", startTurnCalled, diffUpdated)
+	if !startTurnCalled || startTurnReceipt == nil || startTurnReceipt.SeedRoomSeq != 5 || !diffUpdated {
+		t.Fatalf("expected startTurn=%v seedReceipt=%+v and diffUpdated=%v", startTurnCalled, startTurnReceipt, diffUpdated)
 	}
 	if !strings.Contains(publishedMsg.Body, "B_CONSUMED") || !strings.Contains(publishedMsg.Body, "seed_has_dirty=true") {
 		t.Fatalf("B did not consume exact dirty switch seed: %q", publishedMsg.Body)
@@ -380,8 +495,41 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	if strings.Contains(publishedMsg.Body, "ghp_123456789012345678901234567890123456") {
 		t.Fatalf("raw secret leaked in B reply body: %q", publishedMsg.Body)
 	}
+	// P1-11: Measured zero mutating_tools MUST serialize explicitly as `"mutating_tools":[]` on the wire!
+	if !strings.Contains(string(publishedRawBody), `"mutating_tools":[]`) {
+		t.Fatalf("expected explicit empty mutating_tools array on wire, got: %s", string(publishedRawBody))
+	}
 	if publishedMsg.BeforeContentSHA256 == "" || publishedMsg.AfterContentSHA256 == "" || publishedMsg.MutationEvidenceStatus != "observed" {
 		t.Fatalf("missing content digest or observed tool evidence: %+v", publishedMsg)
+	}
+	mu.Unlock()
+
+	// Leg 2 (Deterministic JSON-contract CCC converter -> B with staging_home resume) (P2-05 & P2-08)!
+	// Write a tiny deterministic converter wrapper script/cmd invoking `TestWorkroomHelperProcess` in mock_ccc mode.
+	mockCCC := writeMockCCCBinary(t, exe)
+	t.Setenv("SYMMETRY_CCC_BIN", mockCCC)
+	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "consume_seed")
+	var cccOut bytes.Buffer
+	err = runWorkroomSwitch(ctx, []string{
+		"--switch", switchIDCCC,
+		"--worktree", srcCtrlWT,
+		"--workroom", workroomID,
+		"--path", srcRepo,
+		"--from-run", fromRunID,
+		"--claim", claimID,
+		"--generation", "1",
+		"--source-provider", "claude",
+		"--target", "codex",
+		"--state", statePath,
+		"--", exe, "-test.run=TestWorkroomHelperProcess",
+	}, &cccOut)
+	t.Setenv("SYMMETRY_CCC_BIN", "")
+	if err != nil {
+		t.Fatalf("runWorkroomSwitch (ccc converter leg): %v", err)
+	}
+	mu.Lock()
+	if !strings.Contains(publishedMsg.Body, "session=ccc-converted-session-1") || !strings.Contains(publishedMsg.Body, "staging_home=true") {
+		t.Fatalf("CCC converter leg did not resume converted session in B: %q", publishedMsg.Body)
 	}
 	mu.Unlock()
 
@@ -408,6 +556,22 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	}, &stageOut); err != nil {
 		t.Fatalf("runWorkroomStageRelay: %v", err)
 	}
+	// R3 New P1 & P2-09: Exporting WITHOUT --transfer and importing WITHOUT --transfer MUST fail closed!
+	if err := runWorkroomStageRelay(ctx, []string{
+		"--path", srcRepo,
+		"--bundle-out", bundlePath,
+		"--state", statePath,
+	}, io.Discard); err == nil {
+		t.Fatal("expected stage-relay --bundle-out without --transfer to fail closed")
+	}
+	if err := runWorkroomImportRelay(ctx, []string{
+		"--path", destRepo,
+		"--bundle", bundlePath,
+		"--state", statePath,
+	}, io.Discard); err == nil {
+		t.Fatal("expected import-relay without --transfer to fail closed")
+	}
+
 	// Now export verified bundle ONLY after verifying committed consent grant.
 	var exportOut bytes.Buffer
 	if err := runWorkroomStageRelay(ctx, []string{
@@ -481,7 +645,7 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 
 	// 2. Live control consumer: unregistered run MUST fail closed; registered live process MUST be killed by abort!
 	sink := newWorkroomTimelineSink(io.Discard)
-	if err := sink.DeliverCommand(ctx, workroom.Command{
+	if _, err := sink.DeliverCommand(ctx, workroom.Command{
 		ID: "0193ad11-0000-7000-8000-000000000001", RunID: testRunID, CommandSeq: 1, Kind: "approve_tool",
 	}); err == nil {
 		t.Fatal("expected unregistered consumer to fail closed")
@@ -500,8 +664,43 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	sink.RegisterSessionControl(testRunID, "turn-live", sleepTree)
 	defer sink.UnregisterSessionControl(testRunID)
 
+	// P1-08: approve_tool MUST match an exact active pending approval_request_id and wait for native response!
+	if _, err := sink.DeliverCommand(ctx, workroom.Command{
+		ID: "0193ad11-0000-7000-8000-000000000003", RunID: testRunID, CommandSeq: 3, Kind: "approve_tool",
+		Payload: json.RawMessage(`{"approval_request_id":"unknown-prompt","decision":"approved","turn_id":"turn-live"}`),
+	}); err == nil {
+		t.Fatal("expected approve_tool for unknown prompt ID to fail closed")
+	}
+	decCh, ackCh, regErr := sink.RegisterPendingApproval(testRunID, "prompt-42")
+	if regErr != nil {
+		t.Fatalf("RegisterPendingApproval: %v", regErr)
+	}
+	go func() {
+		dec := <-decCh
+		if dec == "approved" {
+			ackCh <- nil
+		} else {
+			ackCh <- fmt.Errorf("unexpected %q", dec)
+		}
+	}()
+	if appliedTurn, err := sink.DeliverCommand(ctx, workroom.Command{
+		ID: "0193ad11-0000-7000-8000-000000000004", RunID: testRunID, CommandSeq: 4, Kind: "approve_tool",
+		Payload: json.RawMessage(`{"approval_request_id":"prompt-42","decision":"approved","turn_id":"turn-live"}`),
+	}); err != nil || appliedTurn != "turn-live" {
+		t.Fatalf("approve_tool matched prompt = (%q, %v)", appliedTurn, err)
+	}
+
+	// P1-06: Quarantine eviction deletes tracked materialized seed.json / SYMMETRY_SEED.md!
+	seedEvict := filepath.Join(t.TempDir(), "seed.json")
+	_ = os.WriteFile(seedEvict, []byte(`{"secret":"redacted"}`), 0o400)
+	sink.TrackSeedArtifact(seedEvict, 10, []string{"ev-9"})
+	sink.Tombstone(ctx, 9, "ev-9")
+	if _, statErr := os.Stat(seedEvict); !os.IsNotExist(statErr) {
+		t.Fatalf("expected quarantine tombstone to evict tracked seed artifact, statErr=%v", statErr)
+	}
+
 	start := time.Now()
-	if err := sink.DeliverCommand(ctx, workroom.Command{
+	if _, err := sink.DeliverCommand(ctx, workroom.Command{
 		ID: "0193ad11-0000-7000-8000-000000000002", RunID: testRunID, CommandSeq: 2, Kind: "abort",
 	}); err != nil {
 		t.Fatalf("abort live consumer: %v", err)
@@ -513,11 +712,36 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 
 	// 3. Missing tool receipt MUST report "unknown" rather than an empty [] (P1-11).
 	rt := newTestRuntime(t, httptest.NewServer(http.NotFoundHandler()), "sym_inst_tok")
-	tools, status := readScrubbedToolReceipt(rt, filepath.Join(t.TempDir(), "missing.json"))
+	tools, status := readScrubbedToolReceipt(rt, filepath.Join(t.TempDir(), "missing.json"), testRunID, "turn-live")
 	if tools != nil || status != "unknown" {
 		t.Fatalf("missing tool receipt = (%v, %q), want (nil, unknown)", tools, status)
 	}
+	// Unbound tool receipt (wrong run_id/turn_id) MUST also report "unknown"!
+	wrongReceipt := filepath.Join(t.TempDir(), "wrong.json")
+	_ = os.WriteFile(wrongReceipt, []byte(`{"run_id":"other","turn_id":"turn-live","observed":true,"mutating_tools":[]}`), 0o600)
+	if tools2, status2 := readScrubbedToolReceipt(rt, wrongReceipt, testRunID, "turn-live"); tools2 != nil || status2 != "unknown" {
+		t.Fatalf("unbound tool receipt = (%v, %q), want (nil, unknown)", tools2, status2)
+	}
 	_ = agentswitch.ErrWorktreeBusy
+}
+
+func writeMockCCCBinary(t *testing.T, testExe string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if os.PathSeparator == '\\' {
+		p := filepath.Join(dir, "mock-ccc.cmd")
+		script := "@echo off\r\nset SYMMETRY_TEST_HELPER_MODE=mock_ccc\r\n\"" + testExe + "\" -test.run=TestWorkroomHelperProcess\r\n"
+		if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+			t.Fatalf("write mock ccc cmd: %v", err)
+		}
+		return p
+	}
+	p := filepath.Join(dir, "mock-ccc")
+	script := "#!/bin/sh\nSYMMETRY_TEST_HELPER_MODE=mock_ccc exec \"" + testExe + "\" -test.run=TestWorkroomHelperProcess\n"
+	if err := os.WriteFile(p, []byte(script), 0o700); err != nil {
+		t.Fatalf("write mock ccc sh: %v", err)
+	}
+	return p
 }
 
 func filterNonEmptyEnv(env []string) []string {

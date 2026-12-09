@@ -23,8 +23,13 @@ var ErrWorktreeBusy = errors.New("local worktree is owned by another run or swit
 
 // StopProof is the durable OS process-tree exit proof.
 type StopProof struct {
-	WaitStopped bool   `json:"wait_stopped"`
-	OSMechanism string `json:"os_mechanism"`
+	WaitStopped  bool   `json:"wait_stopped"`
+	OSMechanism  string `json:"os_mechanism"`
+	LaunchID     string `json:"launch_id,omitempty"`
+	ReceiptID    string `json:"receipt_id,omitempty"`
+	ClaimID      string `json:"claim_id,omitempty"`
+	Generation   int64  `json:"generation,omitempty"`
+	RuntimeEpoch int64  `json:"runtime_epoch,omitempty"`
 }
 
 // Fidelity is the four-state switch receipt plus itemized loss counts.
@@ -60,6 +65,7 @@ type Request struct {
 	TargetKind      string
 	FromRunID       string
 	FromSession     string
+	LaunchID        string
 	ClaimID         string // Full fence bound alongside physical+Control worktree identity (P1-09)
 	Generation      int64
 	RuntimeEpoch    int64
@@ -126,6 +132,8 @@ type Deps struct {
 	StopObserver StopObserverFunc
 	Converter    Converter
 	GitStatus    GitFunc
+	Boundary     *egress.Boundary // Enrolled daemon egress scrubber boundary (P1-06)
+	LockDir      string           // Directory for exclusive OS switch execution locks (P1-09)
 	StagingRoot  string
 }
 
@@ -162,6 +170,27 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 		lockKey = req.WorktreeID
 	}
 
+	// P1-09: Protect active switch execution with an OS-kernel-owned exclusive advisory
+	// lock keyed by `(worktree_id, switch_id)` so two concurrent processes with the SAME
+	// switch_id can NEVER run simultaneously or delete each other's staging directory,
+	// while a crashed process's restart cleanly reacquires the lock and resumes!
+	lockDir := deps.LockDir
+	if lockDir == "" {
+		if p, ok := deps.Store.(interface{ Path() string }); ok && p.Path() != "" {
+			lockDir = filepath.Dir(p.Path())
+		} else {
+			lockDir = root
+		}
+	}
+	osLock, lockErr := state.AcquireExclusiveOSLock(lockDir, "switch-exec-locks", lockKey+":"+req.SwitchID)
+	if errors.Is(lockErr, state.ErrOSLockHeld) {
+		return Result{}, ErrWorktreeBusy
+	}
+	if lockErr != nil {
+		return Result{}, fmt.Errorf("acquire exclusive switch OS lock: %w", lockErr)
+	}
+	defer osLock.Release()
+
 	// Check for an existing durable switch attempt before taking any new destructive action (P1-09).
 	var priorAttempt *state.SwitchSeedAttempt
 	if attemptStore, ok := deps.Store.(AttemptStore); ok {
@@ -184,11 +213,25 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 		if priorAttempt.FromRunID != "" && priorAttempt.FromRunID != req.FromRunID {
 			return Result{}, fmt.Errorf("switch %s from_run %q != stored %q", req.SwitchID, req.FromRunID, priorAttempt.FromRunID)
 		}
+		if priorAttempt.TargetKind != "" && priorAttempt.TargetKind != req.TargetKind {
+			return Result{}, fmt.Errorf("switch %s target_kind %q != stored %q", req.SwitchID, req.TargetKind, priorAttempt.TargetKind)
+		}
 		if priorAttempt.ClaimID != "" && req.ClaimID != "" && priorAttempt.ClaimID != req.ClaimID {
 			return Result{}, fmt.Errorf("switch %s claim_id %q != stored %q", req.SwitchID, req.ClaimID, priorAttempt.ClaimID)
 		}
 		if priorAttempt.Generation > 0 && req.Generation > 0 && priorAttempt.Generation != req.Generation {
 			return Result{}, fmt.Errorf("switch %s generation %d != stored %d", req.SwitchID, req.Generation, priorAttempt.Generation)
+		}
+		if priorAttempt.RuntimeEpoch != req.RuntimeEpoch && (priorAttempt.RuntimeEpoch > 0 || req.RuntimeEpoch > 0) {
+			return Result{}, fmt.Errorf("switch %s runtime_epoch %d != stored %d", req.SwitchID, req.RuntimeEpoch, priorAttempt.RuntimeEpoch)
+		}
+		if priorAttempt.StopProofJSON != "" {
+			var storedProof StopProof
+			if err := json.Unmarshal([]byte(priorAttempt.StopProofJSON), &storedProof); err == nil {
+				if storedProof.LaunchID != "" && req.LaunchID != "" && storedProof.LaunchID != req.LaunchID {
+					return Result{}, fmt.Errorf("switch %s launch_id %q != stored %q", req.SwitchID, req.LaunchID, storedProof.LaunchID)
+				}
+			}
 		}
 	}
 
@@ -392,7 +435,7 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 		if req.Context.DiffSummary != "" {
 			summary = req.Context.DiffSummary + "\n" + summary
 		}
-		req.Context.DiffSummary = scrubFallbackText(summary)
+		req.Context.DiffSummary = scrubFallbackText(deps.Boundary, summary)
 	}
 
 	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
@@ -489,13 +532,14 @@ func convert(ctx context.Context, deps Deps, req Request, lockKey string, result
 }
 
 func fallback(ctx context.Context, deps Deps, req Request, lockKey string, result Result, stagingDir string) (Result, error) {
-	// Scrub every constructed context text field through Goal 0012's scrubber before staging (P1-06/P2-05).
+	// P1-06 & P2-05: Scrub every constructed context text field through the ENROLLED
+	// daemon egress boundary (never a bare empty registry!) before staging to disk.
 	scrubbedInputs := ContextInputs{
-		Attribution: scrubFallbackText(req.Context.Attribution),
-		Contract:    scrubFallbackText(req.Context.Contract),
-		Plan:        scrubFallbackSlice(req.Context.Plan),
-		DiffSummary: scrubFallbackText(req.Context.DiffSummary),
-		RoomTurns:   scrubFallbackSlice(req.Context.RoomTurns),
+		Attribution: scrubFallbackText(deps.Boundary, req.Context.Attribution),
+		Contract:    scrubFallbackText(deps.Boundary, req.Context.Contract),
+		Plan:        scrubFallbackSlice(deps.Boundary, req.Context.Plan),
+		DiffSummary: scrubFallbackText(deps.Boundary, req.Context.DiffSummary),
+		RoomTurns:   scrubFallbackSlice(deps.Boundary, req.Context.RoomTurns),
 		TargetKind:  req.TargetKind,
 	}
 	bundle, err := WriteSeed(stagingDir, req.SwitchID, scrubbedInputs)
@@ -546,11 +590,13 @@ func fallback(ctx context.Context, deps Deps, req Request, lockKey string, resul
 	return result, nil
 }
 
-func scrubFallbackText(raw string) string {
+func scrubFallbackText(boundary *egress.Boundary, raw string) string {
 	if raw == "" {
 		return ""
 	}
-	boundary := egress.New(scrubber.NewRegistry())
+	if boundary == nil {
+		boundary = egress.New(scrubber.NewRegistry())
+	}
 	out, _, err := boundary.Text([]byte(raw))
 	if err != nil {
 		return "[REDACTED:UNSCRUBBABLE]"
@@ -558,13 +604,13 @@ func scrubFallbackText(raw string) string {
 	return string(out)
 }
 
-func scrubFallbackSlice(items []string) []string {
+func scrubFallbackSlice(boundary *egress.Boundary, items []string) []string {
 	if len(items) == 0 {
 		return nil
 	}
 	out := make([]string, len(items))
 	for i, item := range items {
-		out[i] = scrubFallbackText(item)
+		out[i] = scrubFallbackText(boundary, item)
 	}
 	return out
 }

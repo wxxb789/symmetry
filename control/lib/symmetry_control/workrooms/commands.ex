@@ -11,6 +11,7 @@ defmodule SymmetryControl.Workrooms.Commands do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Steering
   alias SymmetryControl.Workrooms.Support
 
   @deliverable_states ["pending", "dispatched"]
@@ -179,38 +180,19 @@ defmodule SymmetryControl.Workrooms.Commands do
           not turn_active? and not historical_turn? ->
             Repo.rollback(:turn_mismatch)
 
-          command.state == "applied" ->
-            if command.applied_in_turn_id == applied_in_turn_id, do: :ok, else: Repo.rollback(:idempotency_conflict)
+          true ->
+            normalized_cmd = Map.update!(command, :id, &Support.uuid_string/1)
+            normalized_tracker = tracker && Map.update!(tracker, :id, &Support.uuid_string/1)
 
-          command.state in ["pending", "dispatched", "unknown"] ->
-            if tracker && tracker.disposition not in ["steer", "steer_unknown"] do
-              Repo.rollback(:not_steer_tracker)
-            end
-
-            if turn_active? and command.covered_room_seq != run.observed_room_seq + 1 do
-              Repo.rollback(:non_contiguous_covered_seq)
-            end
-
-            Repo.update_all(
-              from(c in "run_commands", where: c.id == ^command.id),
-              set: [state: "applied", applied_in_turn_id: applied_in_turn_id, updated_at: Support.now()]
+            Steering.settle_steer_applied_locked!(
+              run,
+              normalized_cmd,
+              normalized_tracker,
+              applied_in_turn_id,
+              turn_active?
             )
 
-            if tracker do
-              Repo.update_all(
-                from(e in "execution_requests", where: e.id == ^tracker.id),
-                set: [state: "applied", updated_at: Support.now()]
-              )
-            end
-
-            if turn_active? do
-              Support.update_run!(run.id, observed_room_seq: command.covered_room_seq)
-            end
-
             :ok
-
-          true ->
-            Repo.rollback(:idempotency_conflict)
         end
 
       "unknown" ->

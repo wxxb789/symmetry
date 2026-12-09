@@ -26,6 +26,7 @@ defmodule SymmetryControl.Workrooms.Admission do
   def admit_next(workroom_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs) do
     request_id = Support.attr(attrs, :request_id)
     target_profile = Support.attr(attrs, :target_agent_profile)
+    launch_id = Support.attr(attrs, :launch_id)
 
     Repo.transaction(fn ->
       # Canonical lock ordering: task -> room -> request -> worktree -> claim -> run (New P2).
@@ -51,6 +52,16 @@ defmodule SymmetryControl.Workrooms.Admission do
 
           lock_worktree_row!(instance_id, task.worktree_id)
           lock_free_claim!(instance_id, task.worktree_id)
+        end
+
+      local_worktree_id =
+        if task && not is_nil(task.worktree_id) do
+          Repo.one(
+            from(w in "worktrees",
+              where: w.id == type(^task.worktree_id, :binary_id),
+              select: w.local_worktree_id
+            )
+          )
         end
 
       existing_active =
@@ -122,7 +133,17 @@ defmodule SymmetryControl.Workrooms.Admission do
       # the same transaction so start_turn never rejects an admitted writer for lacking its
       # own claim, and no competing writer can race in between admit_next and start_turn.
       if writer_bound? do
-        bind_writer_claim!(instance_id, task.worktree_id, locked_claim, run_id, claim_id, generation, seeded_session, now)
+        bind_writer_claim!(
+          instance_id,
+          task.worktree_id,
+          locked_claim,
+          run_id,
+          claim_id,
+          generation,
+          seeded_session,
+          launch_id,
+          now
+        )
       end
 
       %{
@@ -131,6 +152,7 @@ defmodule SymmetryControl.Workrooms.Admission do
         "workroom_id" => room.id,
         "task_id" => room.task_id,
         "worktree_id" => task && task.worktree_id,
+        "local_worktree_id" => local_worktree_id,
         "target_agent_profile" => request.target_agent_profile,
         "access_mode" => request.access_mode,
         "kind" => request.kind,
@@ -328,7 +350,17 @@ defmodule SymmetryControl.Workrooms.Admission do
     end
   end
 
-  defp bind_writer_claim!(instance_id, worktree_id, existing_claim, run_id, claim_id, generation, seeded_session, now) do
+  defp bind_writer_claim!(
+         instance_id,
+         worktree_id,
+         existing_claim,
+         run_id,
+         claim_id,
+         generation,
+         seeded_session,
+         launch_id,
+         now
+       ) do
     owner_fence =
       then(
         %{
@@ -337,11 +369,17 @@ defmodule SymmetryControl.Workrooms.Admission do
           "runtime_epoch" => 0
         },
         fn fence ->
-          if is_binary(seeded_session) and seeded_session != "" do
-            Map.put(fence, "owner_session_id", seeded_session)
-          else
-            fence
-          end
+          fence
+          |> then(fn f ->
+            if is_binary(seeded_session) and seeded_session != "",
+              do: Map.put(f, "owner_session_id", seeded_session),
+              else: f
+          end)
+          |> then(fn f ->
+            if is_binary(launch_id) and launch_id != "",
+              do: Map.put(f, "launch_id", launch_id),
+              else: f
+          end)
         end
       )
 

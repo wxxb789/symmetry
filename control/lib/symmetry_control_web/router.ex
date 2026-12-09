@@ -103,6 +103,7 @@ defmodule SymmetryControlWeb.Router do
          :proposal_release_admission
 
     get "/instances/:instance_id/credentials/:name", CredentialController, :show
+    get "/switches/:switch_id", WorkroomController, :show_switch_handoff
     put "/receipts/switch-completion/:switch_id", WorkroomController, :switch_completion
     post "/workrooms/:workroom_id/admit", WorkroomController, :admit_next
     post "/tasks/:task_id/relay-transfers", WorkroomController, :stage_relay_candidate

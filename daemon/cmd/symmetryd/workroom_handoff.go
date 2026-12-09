@@ -15,6 +15,8 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/agentswitch"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/replay"
+	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/workroom"
 	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 )
 
@@ -54,6 +56,54 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		return fmt.Errorf("resolve worktree identity for switch: %w", err)
 	}
 
+	// P1-09 & P2-05: Fetch the matching authoritative Control switch handoff BEFORE
+	// emitting stop proof or converting so fences, worktree identity, native source session,
+	// and source boundary come from Control + verified local stop receipt (never bare flags!).
+	handoff, hErr := rt.client.GetSwitchHandoff(ctx, rt.token, *switchID)
+	if hErr != nil {
+		return fmt.Errorf("fetch authoritative Control switch handoff %s: %w", *switchID, hErr)
+	}
+	if handoff.WorktreeID != *worktreeID || handoff.FromRunID != *fromRunID || handoff.ToAgentProfile != *targetKind {
+		return fmt.Errorf("switch %s Control handoff mismatch (wt=%s run=%s target=%s)", *switchID, handoff.WorktreeID, handoff.FromRunID, handoff.ToAgentProfile)
+	}
+	if handoff.LocalWorktreeID != "" && handoff.LocalWorktreeID != identity.WorktreeID {
+		return fmt.Errorf("switch %s physical worktree %q != Control handoff local_worktree_id %q", *switchID, identity.WorktreeID, handoff.LocalWorktreeID)
+	}
+	effectiveWorkroomID := *workroomID
+	if effectiveWorkroomID == "" {
+		effectiveWorkroomID = handoff.WorkroomID
+	}
+	expectedClaimID := *claimID
+	if v, ok := handoff.FromFence["claim_id"].(string); ok && v != "" {
+		if expectedClaimID != "" && expectedClaimID != v {
+			return fmt.Errorf("switch %s --claim %q != Control handoff claim_id %q", *switchID, expectedClaimID, v)
+		}
+		expectedClaimID = v
+	}
+	expectedGeneration := *generation
+	if v, ok := handoff.FromFence["generation"].(float64); ok && int64(v) > 0 {
+		if expectedGeneration > 0 && expectedGeneration != int64(v) {
+			return fmt.Errorf("switch %s --generation %d != Control handoff generation %d", *switchID, expectedGeneration, int64(v))
+		}
+		expectedGeneration = int64(v)
+	}
+	expectedEpoch := *runtimeEpoch
+	if v, ok := handoff.FromFence["runtime_epoch"].(float64); ok {
+		expectedEpoch = int64(v)
+	}
+	expectedLaunchID, _ := handoff.FromFence["launch_id"].(string)
+	nativeSourceSession := handoff.SourceSessionID
+	if nativeSourceSession == "" {
+		nativeSourceSession, _ = handoff.FromFence["owner_session_id"].(string)
+	}
+	if nativeSourceSession == "" {
+		nativeSourceSession = *fromSession
+	}
+	nativeSourceOffset := handoff.SourceEndOffset
+	if nativeSourceOffset == 0 {
+		nativeSourceOffset = *sourceOffset
+	}
+
 	dataRoot, err := harnessDataRoot()
 	if err != nil {
 		return err
@@ -63,10 +113,20 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		return err
 	}
 
+	// P1-01, P1-08 & P2-05: Wire a REAL live relay sink for this workroom so fallback
+	// receives real `TailTurns` and replacement writer B runs with live relay supervision!
+	sink := newWorkroomTimelineSink(stdout)
+	var wsClient *workroom.Client
+	if effectiveWorkroomID != "" {
+		var stopRelay func()
+		wsClient, _, stopRelay = startWorkroomLiveRelay(ctx, rt, effectiveWorkroomID, sink)
+		defer stopRelay()
+	}
+
 	// P1-09 & P2-05: StopObserver validates the durable stop receipt against the full
-	// `(local_worktree_id, from_run_id, claim_id, generation, runtime_epoch)` fence and
-	// returns daemon-observed native source session & offset so Execute binds them
-	// AFTER stop proof succeeds (not before!).
+	// `(local_worktree_id, from_run_id, claim_id, generation, runtime_epoch, launch_id, receipt_id)`
+	// fence from Control + local OS stop receipt, and includes launch_id + receipt_id in
+	// the submitted StopProof verified by Control!
 	stopObserver := func(stopCtx context.Context) (agentswitch.ObservedStopInfo, error) {
 		release, err := rt.store.WorktreeReleaseFor(stopCtx, identity.WorktreeID, *fromRunID)
 		if err != nil {
@@ -75,33 +135,36 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		if release == nil || release.OSMechanism == "" || release.LaunchID == "" || release.ReceiptID == "" {
 			return agentswitch.ObservedStopInfo{}, agentswitch.ErrStopUnproven
 		}
-		if *fromSession != "" && release.OwnerSessionID != "" && release.OwnerSessionID != *fromSession {
-			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release session %q != requested %q", agentswitch.ErrStopUnproven, release.OwnerSessionID, *fromSession)
+		if expectedLaunchID != "" && release.LaunchID != expectedLaunchID {
+			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release launch_id %q != Control fence %q", agentswitch.ErrStopUnproven, release.LaunchID, expectedLaunchID)
 		}
-		if *claimID != "" && release.ClaimID != "" && release.ClaimID != *claimID {
-			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release claim_id %q != requested %q", agentswitch.ErrStopUnproven, release.ClaimID, *claimID)
+		if expectedClaimID != "" && release.ClaimID != "" && release.ClaimID != expectedClaimID {
+			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release claim_id %q != Control fence %q", agentswitch.ErrStopUnproven, release.ClaimID, expectedClaimID)
 		}
-		if *generation > 0 && release.Generation > 0 && release.Generation != *generation {
-			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release generation %d != requested %d", agentswitch.ErrStopUnproven, release.Generation, *generation)
+		if expectedGeneration > 0 && release.Generation > 0 && release.Generation != expectedGeneration {
+			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release generation %d != Control fence %d", agentswitch.ErrStopUnproven, release.Generation, expectedGeneration)
 		}
-		if *runtimeEpoch > 0 && release.RuntimeEpoch != *runtimeEpoch {
-			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release runtime_epoch %d != requested %d", agentswitch.ErrStopUnproven, release.RuntimeEpoch, *runtimeEpoch)
+		if release.RuntimeEpoch != expectedEpoch {
+			return agentswitch.ObservedStopInfo{}, fmt.Errorf("%w: release runtime_epoch %d != Control fence %d", agentswitch.ErrStopUnproven, release.RuntimeEpoch, expectedEpoch)
 		}
 
-		obsOffset := *sourceOffset
-		if obsOffset == 0 && *workroomID != "" {
-			if cursor, ok, err := rt.store.WorkroomCursor(stopCtx, *workroomID); err == nil && ok {
-				obsOffset = cursor.AfterSeq
-			}
+		obsSession := nativeSourceSession
+		if obsSession == "" && release.OwnerSessionID != "" && !strings.HasPrefix(release.OwnerSessionID, "turn-") {
+			obsSession = release.OwnerSessionID
 		}
 		return agentswitch.ObservedStopInfo{
 			Proof: agentswitch.StopProof{
-				WaitStopped: true,
-				OSMechanism: release.OSMechanism,
+				WaitStopped:  true,
+				OSMechanism:  release.OSMechanism,
+				LaunchID:     release.LaunchID,
+				ReceiptID:    release.ReceiptID,
+				ClaimID:      release.ClaimID,
+				Generation:   release.Generation,
+				RuntimeEpoch: release.RuntimeEpoch,
 			},
-			SourceSession:  release.OwnerSessionID,
+			SourceSession:  obsSession,
 			SourceProvider: *sourceProvider,
-			SourceOffset:   obsOffset,
+			SourceOffset:   nativeSourceOffset,
 			ClaimID:        release.ClaimID,
 			Generation:     release.Generation,
 			RuntimeEpoch:   release.RuntimeEpoch,
@@ -109,10 +172,21 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	}
 
 	cccClient := agentswitch.NewClient()
+	if cccBin := strings.TrimSpace(os.Getenv("SYMMETRY_CCC_BIN")); cccBin != "" {
+		cccClient.Binary = cccBin
+	}
 	cccClient.TargetBinary = *targetBinary
 
-	// P2-05: Load actual scrubbed durable room tail turns when provided (plus persisted cursor).
+	// P2-05: Load actual scrubbed durable room tail turns from live sink `TailTurns`,
+	// optional room-tail file, and persisted workroom cursor!
 	var roomTurns []string
+	if liveTail := sink.TailTurns(12); len(liveTail) > 0 {
+		for _, t := range liveTail {
+			if cleaned, sErr := rt.scrubText([]byte(t)); sErr == nil {
+				roomTurns = append(roomTurns, string(cleaned))
+			}
+		}
+	}
 	if strings.TrimSpace(*roomTailFile) != "" {
 		if rawTail, readErr := os.ReadFile(*roomTailFile); readErr == nil {
 			var parsed []string
@@ -125,9 +199,9 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 			}
 		}
 	}
-	if *workroomID != "" {
-		if cursor, ok, err := rt.store.WorkroomCursor(ctx, *workroomID); err == nil && ok {
-			roomTurns = append(roomTurns, fmt.Sprintf("Workroom %s cut at seq %d (redaction_version %d)", *workroomID, cursor.AfterSeq, cursor.RedactionVersion))
+	if effectiveWorkroomID != "" {
+		if cursor, ok, err := rt.store.WorkroomCursor(ctx, effectiveWorkroomID); err == nil && ok {
+			roomTurns = append(roomTurns, fmt.Sprintf("Workroom %s cut at seq %d (redaction_version %d)", effectiveWorkroomID, cursor.AfterSeq, cursor.RedactionVersion))
 		}
 	}
 
@@ -136,6 +210,8 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		StopObserver: stopObserver,
 		Converter:    cccClient,
 		GitStatus:    agentswitch.GitStatus,
+		Boundary:     rt.boundary,
+		LockDir:      filepath.Dir(rt.store.Path()),
 		StagingRoot:  stagingRoot,
 	}, agentswitch.Request{
 		SwitchID:        *switchID,
@@ -145,14 +221,15 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 		StagingRoot:     stagingRoot,
 		TargetKind:      *targetKind,
 		FromRunID:       *fromRunID,
-		FromSession:     *fromSession,
-		ClaimID:         *claimID,
-		Generation:      *generation,
-		RuntimeEpoch:    *runtimeEpoch,
+		FromSession:     nativeSourceSession,
+		LaunchID:        expectedLaunchID,
+		ClaimID:         expectedClaimID,
+		Generation:      expectedGeneration,
+		RuntimeEpoch:    expectedEpoch,
 		Source: agentswitch.Source{
 			Provider: *sourceProvider,
-			ID:       *fromSession,
-			Offset:   *sourceOffset,
+			ID:       nativeSourceSession,
+			Offset:   nativeSourceOffset,
 		},
 		Context: agentswitch.ContextInputs{
 			Attribution: "Supervised switch handoff from run " + *fromRunID,
@@ -163,6 +240,9 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	})
 	if result.Blocked {
 		return execErr
+	}
+	if result.SeedPath != "" {
+		sink.TrackSeedArtifact(result.SeedPath, handoff.RoomSeqCut, nil)
 	}
 
 	// P1-06 & P1-09: Scrub BOTH stop-proof AND completion bodies ONCE into single canonical
@@ -217,20 +297,27 @@ func runWorkroomSwitch(ctx context.Context, args []string, stdout io.Writer) err
 	}
 	_ = rt.store.AckOutbox(ctx, completionOutboxID)
 
-	// P1-01: When `-- <argv...>` is supplied, admit the EXACT `wake_request_id` emitted by
-	// Control's switch completion (falling back to profile filter only if replay omitted it)
-	// and pass `result.SeedPath` directly into B's launched turn!
+	// P1-01 & P2-05: When `-- <argv...>` is supplied, admit the EXACT `wake_request_id`
+	// emitted by Control's switch completion, pass the REAL live relay sink & client
+	// (NEVER nil!), and wire BOTH fallback `result.SeedPath` AND converted `stagingHome`
+	// directly into replacement writer B!
 	argv := flags.Args()
-	if len(argv) > 0 && *workroomID != "" && ack.State == "completed" {
+	if len(argv) > 0 && effectiveWorkroomID != "" && ack.State == "completed" {
+		bLaunchID := newLaunchIncarnationID()
 		admitReq := control.AdmitRequest{
 			RequestID:          ack.WakeRequestID,
 			TargetAgentProfile: *targetKind,
+			LaunchID:           bLaunchID,
 		}
-		admitted, admitErr := rt.client.AdmitWorkroomRequest(ctx, rt.token, *workroomID, admitReq)
+		admitted, admitErr := rt.client.AdmitWorkroomRequest(ctx, rt.token, effectiveWorkroomID, admitReq)
 		if admitErr != nil {
 			return fmt.Errorf("admit replacement writer %s after switch: %w", *targetKind, admitErr)
 		}
-		return executeAdmittedTurn(ctx, rt, admitted, identity.Toplevel, result.SeedPath, argv, nil, stdout)
+		convertedHome := ""
+		if result.Fidelity.Converted && result.Fidelity.Installed {
+			convertedHome = filepath.Join(stagingRoot, *switchID)
+		}
+		return executeAdmittedTurn(ctx, rt, admitted, identity.Toplevel, result.SeedPath, convertedHome, bLaunchID, argv, sink, wsClient, stdout)
 	}
 
 	return writeJSON(stdout, map[string]any{
@@ -270,13 +357,32 @@ func runWorkroomStageRelay(ctx context.Context, args []string, stdout io.Writer)
 
 	// Consent-bound export of an ALREADY staged candidate_oid: fetch Control's committed
 	// transfer grant first and export THAT exact immutable orphan candidate_oid (never re-staging!).
-	if strings.TrimSpace(*bundleOut) != "" && rt != nil && strings.TrimSpace(*transferID) != "" && strings.TrimSpace(*taskID) == "" {
+	if strings.TrimSpace(*bundleOut) != "" {
+		// R3 New P1 & P2-09: Exporting a relay bundle ALWAYS requires `--transfer` with
+		// committed consent AND verified source instance + physical worktree identity!
+		if strings.TrimSpace(*transferID) == "" {
+			return errors.New("stage-relay --bundle-out requires --transfer to verify committed consent before export")
+		}
+		if rt == nil {
+			return errors.New("stage-relay --bundle-out requires an enrolled daemon runtime")
+		}
 		grant, gErr := rt.client.GetRelayTransfer(ctx, rt.token, *transferID)
 		if gErr != nil {
 			return fmt.Errorf("verify transfer consent before export: %w", gErr)
 		}
 		if !grant.Consented || grant.State != "consented" {
 			return fmt.Errorf("refusing to export unconsented transfer %s (state=%s)", *transferID, grant.State)
+		}
+		if grant.SourceInstanceID != rt.instanceID() {
+			return fmt.Errorf("refusing to export transfer %s: source_instance_id %s != local instance %s", *transferID, grant.SourceInstanceID, rt.instanceID())
+		}
+		if grant.SourceLocalWorktreeID != "" && grant.SourceLocalWorktreeID != identity.WorktreeID {
+			return fmt.Errorf("refusing to export transfer %s: physical worktree %q != authorized source %q", *transferID, identity.WorktreeID, grant.SourceLocalWorktreeID)
+		}
+		if grant.ExpiresAt != "" {
+			if exp, pErr := time.Parse(time.RFC3339Nano, grant.ExpiresAt); pErr == nil && time.Now().UTC().After(exp) {
+				return fmt.Errorf("refusing to export expired transfer %s (expired_at=%s)", *transferID, grant.ExpiresAt)
+			}
 		}
 		entries, eErr := candidateEntriesFromManifest(grant.Manifest)
 		if eErr != nil {
@@ -306,12 +412,6 @@ func runWorkroomStageRelay(ctx context.Context, args []string, stdout io.Writer)
 	candidate, err := agentswitch.StageRelayCandidate(ctx, identity.Toplevel, stageOpts)
 	if err != nil {
 		return err
-	}
-
-	if strings.TrimSpace(*bundleOut) != "" && strings.TrimSpace(*transferID) == "" {
-		if err := agentswitch.ExportCandidateBundle(ctx, identity.Toplevel, candidate, *bundleOut); err != nil {
-			return err
-		}
 	}
 
 	if rt != nil && strings.TrimSpace(*taskID) != "" && strings.TrimSpace(*targetInstance) != "" {
@@ -365,103 +465,122 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	// R3 New P1: Destination import ALWAYS requires `--transfer` so consent grant verification
+	// and destination writer fencing ALWAYS happen BEFORE mutating a single destination byte!
+	if strings.TrimSpace(*transferID) == "" {
+		return errors.New("workroom import-relay requires --transfer to verify committed consent before mutating destination")
+	}
 
 	summary, identity, err := summarizeWorktree(ctx, *path)
 	if err != nil {
 		return err
 	}
 
-	expectedOID := *candidateOID
-	expectedManifest := *manifestSHA
 	resolvedControlWorktreeID := *targetWorktreeID
 
-	var rt *daemonRuntime
-	if strings.TrimSpace(*transferID) != "" {
-		rt, err = openRuntimeAt(ctx, *statePath)
-		if err != nil {
-			return err
-		}
-		defer rt.close()
+	rt, err := openRuntimeAt(ctx, *statePath)
+	if err != nil {
+		return err
+	}
+	defer rt.close()
 
-		// 1. Fetch & verify committed consent-bound transfer grant BEFORE touching any destination file!
-		grant, err := rt.client.GetRelayTransfer(ctx, rt.token, *transferID)
-		if err != nil {
-			return fmt.Errorf("fetch relay transfer grant: %w", err)
+	// 1. Fetch & verify committed consent-bound transfer grant BEFORE touching any destination file!
+	grant, err := rt.client.GetRelayTransfer(ctx, rt.token, *transferID)
+	if err != nil {
+		return fmt.Errorf("fetch relay transfer grant: %w", err)
+	}
+	if !grant.Consented || grant.State != "consented" {
+		return fmt.Errorf("relay transfer %s is not consented (state=%s)", *transferID, grant.State)
+	}
+	if grant.TargetInstanceID != rt.instanceID() {
+		return fmt.Errorf("relay transfer %s targets instance %s != local instance %s", *transferID, grant.TargetInstanceID, rt.instanceID())
+	}
+	if grant.ExpiresAt != "" {
+		if exp, pErr := time.Parse(time.RFC3339Nano, grant.ExpiresAt); pErr == nil && time.Now().UTC().After(exp) {
+			return fmt.Errorf("relay transfer %s consent expired at %s", *transferID, grant.ExpiresAt)
 		}
-		if !grant.Consented || grant.State != "consented" {
-			return fmt.Errorf("relay transfer %s is not consented (state=%s)", *transferID, grant.State)
-		}
-		if grant.TargetInstanceID != rt.instanceID() {
-			return fmt.Errorf("relay transfer %s targets instance %s != local instance %s", *transferID, grant.TargetInstanceID, rt.instanceID())
-		}
-		if grant.ExpiresAt != "" {
-			if exp, pErr := time.Parse(time.RFC3339Nano, grant.ExpiresAt); pErr == nil && time.Now().UTC().After(exp) {
-				return fmt.Errorf("relay transfer %s consent expired at %s", *transferID, grant.ExpiresAt)
-			}
-		}
-
-		// 2. Register/verify destination physical worktree with Control so the physical
-		// `worktreeid.WorktreeID` is bound authoritatively to Control's destination worktree UUID!
-		regBody, err := json.Marshal(registrationBody{
-			SchemaVersion:    "symmetry.v2.worktree_registration",
-			InstanceID:       rt.instanceID(),
-			WorktreeID:       identity.WorktreeID,
-			GitDirFSID:       identity.GitDirFSID,
-			ToplevelFSID:     identity.ToplevelFSID,
-			GitCommonDirFSID: identity.CommonDirFSID,
-			Toplevel:         identity.Toplevel,
-			GitDir:           identity.GitDir,
-			DisplayPath:      identity.Toplevel,
-			ReadOnly:         &summary,
-		})
-		if err != nil {
-			return err
-		}
-		scrubbedReg, err := rt.scrubStructured(regBody)
-		if err != nil {
-			return err
-		}
-		wtAck, err := rt.client.RegisterWorktree(ctx, rt.token, rt.instanceID(), identity.WorktreeID, scrubbedReg)
-		if err != nil {
-			return fmt.Errorf("verify destination physical worktree with Control: %w", err)
-		}
-		if wtAck.LocalWorktreeID != identity.WorktreeID {
-			return fmt.Errorf("Control destination worktree %q != physical %q", wtAck.LocalWorktreeID, identity.WorktreeID)
-		}
-		if resolvedControlWorktreeID != "" && wtAck.WorktreeID != "" && wtAck.WorktreeID != resolvedControlWorktreeID {
-			return fmt.Errorf("supplied --worktree %q != Control registered worktree %q for physical %q", resolvedControlWorktreeID, wtAck.WorktreeID, identity.WorktreeID)
-		}
-		if wtAck.WorktreeID != "" {
-			resolvedControlWorktreeID = wtAck.WorktreeID
-		}
-
-		// Pin expected candidate OID & manifest strictly to the committed Control grant!
-		expectedOID = grant.CandidateOID
-		expectedManifest = grant.FileManifestSHA256
+	}
+	if *candidateOID != "" && *candidateOID != grant.CandidateOID {
+		return fmt.Errorf("supplied --candidate-oid %q != consented %q", *candidateOID, grant.CandidateOID)
+	}
+	if *manifestSHA != "" && *manifestSHA != grant.FileManifestSHA256 {
+		return fmt.Errorf("supplied --manifest-sha256 %q != consented %q", *manifestSHA, grant.FileManifestSHA256)
 	}
 
-	// 3. Stage, verify manifest + modes, reject symlinks, and copy via os.OpenRoot (no-follow).
-	imported, err := agentswitch.ImportCandidateBundle(ctx, identity.Toplevel, *bundlePath, expectedOID, expectedManifest)
+	// 2. Register/verify destination physical worktree with Control and verify NO active writer owns it!
+	regBody, err := json.Marshal(registrationBody{
+		SchemaVersion:    "symmetry.v2.worktree_registration",
+		InstanceID:       rt.instanceID(),
+		WorktreeID:       identity.WorktreeID,
+		GitDirFSID:       identity.GitDirFSID,
+		ToplevelFSID:     identity.ToplevelFSID,
+		GitCommonDirFSID: identity.CommonDirFSID,
+		Toplevel:         identity.Toplevel,
+		GitDir:           identity.GitDir,
+		DisplayPath:      identity.Toplevel,
+		ReadOnly:         &summary,
+	})
+	if err != nil {
+		return err
+	}
+	scrubbedReg, err := rt.scrubStructured(regBody)
+	if err != nil {
+		return err
+	}
+	wtAck, err := rt.client.RegisterWorktree(ctx, rt.token, rt.instanceID(), identity.WorktreeID, scrubbedReg)
+	if err != nil {
+		return fmt.Errorf("verify destination physical worktree with Control: %w", err)
+	}
+	if wtAck.LocalWorktreeID != identity.WorktreeID {
+		return fmt.Errorf("Control destination worktree %q != physical %q", wtAck.LocalWorktreeID, identity.WorktreeID)
+	}
+	if wtAck.State != "" && wtAck.State != "unclaimed" {
+		return fmt.Errorf("destination worktree %q is currently claimed (state=%s)", identity.WorktreeID, wtAck.State)
+	}
+	if resolvedControlWorktreeID != "" && wtAck.WorktreeID != "" && wtAck.WorktreeID != resolvedControlWorktreeID {
+		return fmt.Errorf("supplied --worktree %q != Control registered worktree %q for physical %q", resolvedControlWorktreeID, wtAck.WorktreeID, identity.WorktreeID)
+	}
+	if wtAck.WorktreeID != "" {
+		resolvedControlWorktreeID = wtAck.WorktreeID
+	}
+	if resolvedControlWorktreeID == "" {
+		return errors.New("destination Control worktree UUID could not be resolved")
+	}
+
+	// 3. Acquire local destination writer fence (exclusive SQLite lock + OS advisory lock)
+	// BEFORE mutating a single byte of the destination checkout so no local writer can race!
+	importFenceID := "relay-import:" + *transferID
+	osLock, lockErr := state.AcquireExclusiveOSLock(filepath.Dir(rt.store.Path()), "relay-import-locks", identity.WorktreeID)
+	if lockErr != nil {
+		return fmt.Errorf("acquire exclusive destination import OS lock: %w", lockErr)
+	}
+	defer osLock.Release()
+	claimed, err := rt.store.ClaimLocalWorktreeLock(ctx, identity.WorktreeID, importFenceID, "relay-import", importFenceID)
+	if err != nil {
+		return fmt.Errorf("acquire destination local writer fence: %w", err)
+	}
+	if !claimed {
+		return agentswitch.ErrWorktreeBusy
+	}
+	defer func() { _ = rt.store.ReleaseLocalWorktreeLock(ctx, identity.WorktreeID, importFenceID) }()
+
+	// 4. Stage, verify manifest + modes, reject symlinks, promote atomically with rollback,
+	// remove extra paths, and read back actual destination tree digest!
+	imported, err := agentswitch.ImportCandidateBundle(ctx, identity.Toplevel, *bundlePath, grant.CandidateOID, grant.FileManifestSHA256)
 	if err != nil {
 		return err
 	}
 
-	if rt != nil && strings.TrimSpace(*transferID) != "" {
-		if resolvedControlWorktreeID == "" {
-			return errors.New("destination Control worktree UUID could not be resolved")
-		}
-		receipt, err := rt.client.CompleteRelayTransfer(ctx, rt.token, *transferID, control.RelayCompleteRequest{
-			VerifiedCandidateOID:   imported.CandidateOID,
-			VerifiedManifestSHA256: imported.ManifestSHA256,
-			TargetWorktreeID:       resolvedControlWorktreeID,
-		})
-		if err != nil {
-			return err
-		}
-		return writeJSON(stdout, map[string]any{
-			"imported": imported,
-			"transfer": receipt,
-		})
+	receipt, err := rt.client.CompleteRelayTransfer(ctx, rt.token, *transferID, control.RelayCompleteRequest{
+		VerifiedCandidateOID:   imported.CandidateOID,
+		VerifiedManifestSHA256: imported.ManifestSHA256,
+		TargetWorktreeID:       resolvedControlWorktreeID,
+	})
+	if err != nil {
+		return err
 	}
-	return writeJSON(stdout, imported)
+	return writeJSON(stdout, map[string]any{
+		"imported": imported,
+		"transfer": receipt,
+	})
 }

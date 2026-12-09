@@ -46,6 +46,7 @@ defmodule SymmetryControl.Workrooms do
   defdelegate take_driver(task_id, credential, attrs), to: Driver
   defdelegate pause_take_over(task_id, credential, attrs), to: Driver
   defdelegate initiate_switch(task_id, credential, attrs), to: Switches, as: :initiate
+  defdelegate get_switch_handoff(switch_id, credential), to: Switches, as: :get_handoff
   defdelegate complete_switch(switch_id, credential, body), to: Switches, as: :complete
   defdelegate stage_relay_candidate(task_id, credential, attrs), to: SnapshotRelay, as: :stage_candidate
   defdelegate get_relay_transfer(transfer_id, credential), to: SnapshotRelay, as: :get_transfer

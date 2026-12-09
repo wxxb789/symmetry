@@ -325,6 +325,29 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
       })
 
     assert_reply reset_ref, :ok
+    assert_push "run:token_delta", %{chunk_seq: 1, text: "reset-1", producer_incarnation: 2, reset: true}
+
+    # P2-06: Oversized text (>65_536 bytes) and out-of-range chunk_seq (>max safe integer)
+    # MUST be rejected by Phoenix BEFORE broadcast/ACK!
+    oversized_ref =
+      push(ch3, "run:chunk", %{
+        "run_id" => r.run_id,
+        "turn_id" => turn.turn_id,
+        "chunk_seq" => 2,
+        "text" => String.duplicate("x", 65_537)
+      })
+
+    assert_reply oversized_ref, :error, %{error: "invalid_chunk"}
+
+    huge_seq_ref =
+      push(ch3, "run:chunk", %{
+        "run_id" => r.run_id,
+        "turn_id" => turn.turn_id,
+        "chunk_seq" => 9_007_199_254_740_992,
+        "text" => "bad-seq"
+      })
+
+    assert_reply huge_seq_ref, :error, %{error: "invalid_chunk"}
   end
 
   test "P1-08: supervised ApprovalSweeper and run progress lifecycle expire pending approvals with zero Channels open",
@@ -453,6 +476,119 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     assert :ok = SymmetryControl.Contracts.validate(:workroom_join, snap, SymmetryControl.Settings.contracts_dir())
     assert snap["snapshot"]["diff"]["diff_stat"] =~ "lib/app.ex"
     assert snap["snapshot"]["diff"]["patch_preview"] =~ "+new"
+
+    # P2-09: Normal heartbeat updating worktrees.read_only summary MUST merge/preserve
+    # projected `diff_stat` and `patch_preview` fields instead of clobbering them!
+    local_wt = "hb-local-#{System.unique_integer([:positive])}"
+
+    Repo.update_all(
+      from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id)),
+      set: [local_worktree_id: local_wt]
+    )
+
+    {:ok, _hb} =
+      Worktrees.heartbeat(
+        %{
+          "instance_id" => ctx.inst_a.id,
+          "generated_at" => DateTime.to_iso8601(DateTime.utc_now()),
+          "worktrees" => [
+            %{
+              "local_worktree_id" => local_wt,
+              "read_only" => %{"branch" => "feat/live-diff", "head" => head, "dirty" => true, "changed_paths" => 2}
+            }
+          ]
+        },
+        instance_credential(ctx.inst_a)
+      )
+
+    {:ok, snap_after_hb} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    assert snap_after_hb["snapshot"]["diff"]["diff_stat"] =~ "lib/app.ex"
+    assert snap_after_hb["snapshot"]["diff"]["patch_preview"] =~ "+new"
+  end
+
+  test "R2 Control snapshot P1 & New P2: Claims.acquire revalidates task binding under lock and acquire/release share deterministic lock order without deadlock",
+       ctx do
+    # 1. Rebound task: task_a transfers from wt_a -> wt_b; Claims.acquire on former wt_a MUST fail closed!
+    oid = String.duplicate("9", 40)
+    sha = String.duplicate("8", 64)
+    r_old = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, access_mode: "writer"})
+
+    {:ok, staged} =
+      Workrooms.stage_relay_candidate(ctx.task_a, instance_credential(ctx.inst_a), %{
+        candidate_oid: oid,
+        file_manifest_sha256: sha,
+        target_instance_id: ctx.inst_b.id
+      })
+
+    {:ok, _} =
+      Workrooms.consent_relay_transfer(staged["transfer_id"], user_credential(ctx.alice), %{
+        candidate_oid: oid,
+        file_manifest_sha256: sha,
+        target_instance_id: ctx.inst_b.id
+      })
+
+    {:ok, %{state: "transferred"}} =
+      Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+        verified_candidate_oid: oid,
+        verified_manifest_sha256: sha,
+        target_worktree_id: ctx.wt_b
+      })
+
+    assert {:error, :worktree_claim_conflict} =
+             Workrooms.acquire_claim(ctx.wt_a, instance_credential(ctx.inst_a), %{
+               run_id: r_old.run_id,
+               claim_id: r_old.claim_id,
+               generation: 1
+             })
+
+    # 2. New P2: Concurrent Claims.acquire & Claims.release on the same (worktree, run) over
+    # real independent PG sessions lock in ONE deterministic order (worktree -> run) and never deadlock!
+    task_c = task(ctx.project, ctx.alice, %{host_instance_id: ctx.inst_a.id, worktree_id: ctx.wt_a})
+    room_c = workroom(ctx.project, %{task_id: task_c, max_agent_hops: 3})
+    r_lock = run(ctx.inst_a, ctx.alice, room_c, %{task_id: task_c, access_mode: "writer"})
+    claim(ctx.inst_a, ctx.wt_a, r_lock)
+
+    proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+    cred = instance_credential(ctx.inst_a)
+    parent = self()
+
+    t_acq =
+      Task.async(fn ->
+        send(parent, {:ready, :acq})
+        receive do: (:go -> :ok)
+
+        Enum.map(1..5, fn _ ->
+          Workrooms.acquire_claim(ctx.wt_a, cred, %{
+            run_id: r_lock.run_id,
+            claim_id: r_lock.claim_id,
+            generation: 1
+          })
+        end)
+      end)
+
+    t_rel =
+      Task.async(fn ->
+        send(parent, {:ready, :rel})
+        receive do: (:go -> :ok)
+
+        Enum.map(1..5, fn _ ->
+          Workrooms.release_claim(ctx.wt_a, cred, %{
+            run_id: r_lock.run_id,
+            claim_id: r_lock.claim_id,
+            generation: 1,
+            stop_proof: proof
+          })
+        end)
+      end)
+
+    assert_receive {:ready, :acq}, 2_000
+    assert_receive {:ready, :rel}, 2_000
+    send(t_acq.pid, :go)
+    send(t_rel.pid, :go)
+
+    [acq_results, rel_results] = Task.await_many([t_acq, t_rel], 10_000)
+    assert Enum.all?(acq_results, &match?({:ok, _}, &1))
+    assert Enum.all?(rel_results, &match?({:ok, _}, &1))
   end
 
   defp cleanup_database! do

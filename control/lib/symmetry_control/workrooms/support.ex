@@ -58,8 +58,10 @@ defmodule SymmetryControl.Workrooms.Support do
   end
 
   @spec valid_stop_proof?(term()) :: boolean()
-  def valid_stop_proof?(%{"wait_stopped" => true, "os_mechanism" => mechanism}) do
-    mechanism in ["windows_job_object", "linux_process_group", "systemd_scope"]
+  def valid_stop_proof?(%{"wait_stopped" => true, "os_mechanism" => mechanism} = proof) do
+    mechanism in ["windows_job_object", "linux_process_group", "systemd_scope"] and
+      (is_nil(proof["launch_id"]) or (is_binary(proof["launch_id"]) and proof["launch_id"] != "")) and
+      (is_nil(proof["receipt_id"]) or (is_binary(proof["receipt_id"]) and proof["receipt_id"] != ""))
   end
 
   def valid_stop_proof?(_proof), do: false

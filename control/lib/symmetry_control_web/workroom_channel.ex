@@ -22,6 +22,9 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   @revalidate_interval_ms 60_000
   @stale_approval_sweep_ms 30_000
+  @max_chunk_seq 9_007_199_254_740_991
+  @max_chunk_text_bytes 65_536
+  @max_chunk_text_chars 65_536
 
   intercept(["room:event", "run:token_delta", "run:turn_started", "run:command", "room:diff_updated"])
 
@@ -198,44 +201,38 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     text = payload["text"]
 
     cond do
-      not is_binary(run_id) or not is_binary(turn_id) ->
+      not is_binary(run_id) or not is_binary(turn_id) or byte_size(turn_id) not in 1..256 ->
         {:reply, error(:invalid_chunk), socket}
 
-      not is_integer(chunk_seq) or chunk_seq < 1 ->
+      not is_integer(chunk_seq) or chunk_seq < 1 or chunk_seq > @max_chunk_seq ->
         {:reply, error(:invalid_chunk), socket}
 
-      not is_binary(text) ->
+      not is_binary(text) or not String.valid?(text) or byte_size(text) > @max_chunk_text_bytes or
+          String.length(text) > @max_chunk_text_chars ->
         {:reply, error(:invalid_chunk), socket}
 
       true ->
-        case authorize_chunk(socket, run_id, turn_id) do
-          :ok ->
-            stream_key = {socket.assigns.workroom_id, run_id, turn_id}
-            # P2-03: Always use the server-owned producer lease assigned at join (never caller-supplied producer_id).
-            producer_id = socket.assigns.producer_id
+        # P2-03 & P2-06: Fence active-turn authorization + ETS sequence advance inside a
+        # single FOR SHARE lock on the `runs` row so settlement cannot intervene mid-chunk,
+        # and emit explicit `producer_incarnation` + `reset` markers so Go consumers never
+        # silently drop post-reconnect chunks!
+        case authorize_and_advance_chunk(socket, run_id, turn_id, chunk_seq) do
+          {:ok, %{incarnation: inc, reset: reset?}} ->
+            frame = %{
+              run_id: run_id,
+              turn_id: turn_id,
+              chunk_seq: chunk_seq,
+              text: text,
+              tentative: true,
+              producer_incarnation: inc,
+              reset: reset?
+            }
 
-            case ChunkTracker.advance(stream_key, producer_id, chunk_seq, self()) do
-              :ok ->
-                Endpoint.broadcast(
-                  "workroom:" <> socket.assigns.workroom_id,
-                  "run:token_delta",
-                  %{
-                    run_id: run_id,
-                    turn_id: turn_id,
-                    chunk_seq: chunk_seq,
-                    text: text,
-                    tentative: true
-                  }
-                )
+            Endpoint.broadcast("workroom:" <> socket.assigns.workroom_id, "run:token_delta", frame)
+            {:reply, :ok, socket}
 
-                {:reply, :ok, socket}
-
-              {:error, :producer_mismatch} ->
-                {:reply, error(:producer_mismatch), socket}
-
-              {:error, expected} ->
-                {:reply, {:error, %{error: "chunk_seq_gap", expected: expected}}, socket}
-            end
+          {:error, {:chunk_seq_gap, expected}} ->
+            {:reply, {:error, %{error: "chunk_seq_gap", expected: expected}}, socket}
 
           {:error, reason} ->
             {:reply, error(reason), socket}
@@ -395,12 +392,54 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     UserSocket.revalidate_transport(socket)
   end
 
-  defp authorize_chunk(socket, run_id, turn_id) do
-    with {:ok, run} <- authorize_run(socket, run_id),
-         true <- run.active_turn_id == turn_id and run.state in ["claimed", "running", "stopping"] do
-      :ok
+  defp authorize_and_advance_chunk(socket, run_id, turn_id, chunk_seq) do
+    stream_key = {socket.assigns.workroom_id, run_id, turn_id}
+    producer_id = socket.assigns.producer_id
+
+    Repo.transaction(fn ->
+      case authorize_run_locked(socket, run_id) do
+        {:ok, run} ->
+          if run.active_turn_id == turn_id and run.state in ["claimed", "running", "stopping"] do
+            case ChunkTracker.advance(stream_key, producer_id, chunk_seq, self()) do
+              {:ok, meta} -> meta
+              {:error, :producer_mismatch} -> Repo.rollback(:producer_mismatch)
+              {:error, expected} -> Repo.rollback({:chunk_seq_gap, expected})
+            end
+          else
+            Repo.rollback(:turn_not_active)
+          end
+
+        {:error, reason} ->
+          Repo.rollback(reason)
+      end
+    end)
+  end
+
+  defp authorize_run_locked(socket, run_id) do
+    with {:ok, uuid} <- Support.cast_uuid(run_id),
+         %{} = run <-
+           Repo.one(
+             from(r in "runs",
+               join: e in "execution_requests",
+               on: e.id == r.execution_request_id,
+               where:
+                 r.id == type(^uuid, :binary_id) and
+                   e.workroom_id == type(^Support.uuid!(socket.assigns.workroom_id), :binary_id),
+               select: %{
+                 id: r.id,
+                 instance_id: r.instance_id,
+                 active_turn_id: r.active_turn_id,
+                 state: r.state
+               },
+               lock: "FOR SHARE OF r0"
+             )
+           ),
+         run = %{run | id: Support.uuid_string(run.id), instance_id: Support.uuid_string(run.instance_id)},
+         :ok <- credential_owns_run(socket, run.id, run.instance_id) do
+      {:ok, run}
     else
-      false -> {:error, :turn_not_active}
+      nil -> {:error, :run_not_found}
+      :error -> {:error, :invalid_chunk}
       {:error, reason} -> {:error, reason}
     end
   end

@@ -377,25 +377,127 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 	}
 	defer destRoot.Close()
 
+	if err := scanDestinationNoSymlinks(destWorktreeDir); err != nil {
+		return RelayCandidate{}, err
+	}
+
+	wantPaths := make(map[string]struct{}, len(staged))
 	for _, sf := range staged {
 		if err := rejectDestinationSymlinks(destRoot, sf.relPath); err != nil {
 			return RelayCandidate{}, err
 		}
+		wantPaths[sf.relPath] = struct{}{}
 	}
 
-	// Materialize into the destination strictly through os.Root (no-follow containment)
-	// and preserve exact file mode!
+	// R3 New P1: Capture a clean backup of existing destination files (and record extra
+	// non-tree paths) so ANY mid-import error rolls back atomically instead of leaving
+	// half-written files!
+	backupDir, err := os.MkdirTemp("", "symmetry-relay-backup-*")
+	if err != nil {
+		return RelayCandidate{}, err
+	}
+	defer os.RemoveAll(backupDir)
+
+	type backupRecord struct {
+		relPath    string
+		existed    bool
+		backupPath string
+		perm       os.FileMode
+	}
+	var backups []backupRecord
+	rollbackDest := func() {
+		for i := len(backups) - 1; i >= 0; i-- {
+			rec := backups[i]
+			if !rec.existed {
+				_ = destRoot.Remove(rec.relPath)
+				continue
+			}
+			if raw, rErr := os.ReadFile(rec.backupPath); rErr == nil {
+				if f, oErr := destRoot.OpenFile(rec.relPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, rec.perm); oErr == nil {
+					_, _ = f.Write(raw)
+					_ = f.Chmod(rec.perm)
+					_ = f.Close()
+				}
+			}
+		}
+	}
+
+	// Materialize into the destination strictly through os.Root + temp-file rename (never
+	// following symlinks or pre-existing hard links) and check EVERY chmod error!
 	for _, sf := range staged {
-		if err := copyStagedIntoRoot(destRoot, sf.relPath, sf.stagedPath, sf.perm); err != nil {
+		rec := backupRecord{relPath: sf.relPath}
+		if info, statErr := destRoot.Lstat(sf.relPath); statErr == nil && !info.IsDir() {
+			if raw, rErr := destRoot.ReadFile(sf.relPath); rErr == nil {
+				bp := filepath.Join(backupDir, filepath.FromSlash(sf.relPath))
+				if mkErr := os.MkdirAll(filepath.Dir(bp), 0o700); mkErr != nil {
+					rollbackDest()
+					return RelayCandidate{}, mkErr
+				}
+				if wErr := os.WriteFile(bp, raw, 0o600); wErr != nil {
+					rollbackDest()
+					return RelayCandidate{}, wErr
+				}
+				rec.existed = true
+				rec.backupPath = bp
+				rec.perm = info.Mode().Perm()
+			}
+		}
+		backups = append(backups, rec)
+		if err := copyStagedIntoRootAtomic(destRoot, destWorktreeDir, sf.relPath, sf.stagedPath, sf.perm); err != nil {
+			rollbackDest()
 			return RelayCandidate{}, err
 		}
 	}
 
+	// R3 New P1: Remove extra non-.git files in destination not present in the consented orphan tree!
+	extraPaths, err := findExtraDestinationFiles(destWorktreeDir, wantPaths)
+	if err != nil {
+		rollbackDest()
+		return RelayCandidate{}, err
+	}
+	for _, extra := range extraPaths {
+		rec := backupRecord{relPath: extra}
+		if info, statErr := destRoot.Lstat(extra); statErr == nil && !info.IsDir() {
+			if raw, rErr := destRoot.ReadFile(extra); rErr == nil {
+				bp := filepath.Join(backupDir, filepath.FromSlash(extra))
+				if mkErr := os.MkdirAll(filepath.Dir(bp), 0o700); mkErr == nil {
+					if wErr := os.WriteFile(bp, raw, 0o600); wErr == nil {
+						rec.existed = true
+						rec.backupPath = bp
+						rec.perm = info.Mode().Perm()
+					}
+				}
+			}
+		}
+		backups = append(backups, rec)
+		if err := destRoot.Remove(extra); err != nil && !errors.Is(err, os.ErrNotExist) {
+			rollbackDest()
+			return RelayCandidate{}, fmt.Errorf("remove extra destination path %q: %w", extra, err)
+		}
+	}
+
+	// R3 New P1: Compute the returned manifest digest by READING BACK the actual resulting
+	// destination tree from disk (NEVER echoing the bundle's manifest digest)!
+	expectedModes := make(map[string]string, len(entries))
+	for _, e := range entries {
+		expectedModes[e.Path] = e.Mode
+	}
+	readbackEntries, readbackBytes, err := readBackDestinationTree(ctx, shadow, destWorktreeDir, expectedModes)
+	if err != nil {
+		rollbackDest()
+		return RelayCandidate{}, fmt.Errorf("read back destination checkout: %w", err)
+	}
+	readbackManifest := manifestDigest(actualOID, readbackEntries)
+	if readbackManifest != expectedManifestSHA {
+		rollbackDest()
+		return RelayCandidate{}, fmt.Errorf("destination readback manifest %q != expected %q", readbackManifest, expectedManifestSHA)
+	}
+
 	return RelayCandidate{
 		CandidateOID:   actualOID,
-		ManifestSHA256: actualManifest,
-		Entries:        entries,
-		TotalBytes:     totalBytes,
+		ManifestSHA256: readbackManifest,
+		Entries:        readbackEntries,
+		TotalBytes:     readbackBytes,
 	}, nil
 }
 
@@ -445,7 +547,67 @@ func rejectDestinationSymlinks(root *os.Root, rel string) error {
 	return nil
 }
 
-func copyStagedIntoRoot(root *os.Root, rel, stagedPath string, perm os.FileMode) error {
+func scanDestinationNoSymlinks(destWorktreeDir string) error {
+	return filepath.WalkDir(destWorktreeDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(destWorktreeDir, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		if d.Name() == ".git" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to import into destination containing symlink %q", filepath.ToSlash(rel))
+		}
+		return nil
+	})
+}
+
+func findExtraDestinationFiles(destWorktreeDir string, want map[string]struct{}) ([]string, error) {
+	var extras []string
+	err := filepath.WalkDir(destWorktreeDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(destWorktreeDir, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		if d.Name() == ".git" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		slash := filepath.ToSlash(rel)
+		if _, ok := want[slash]; !ok {
+			extras = append(extras, slash)
+		}
+		return nil
+	})
+	sort.Strings(extras)
+	return extras, err
+}
+
+// copyStagedIntoRootAtomic validates every directory component (no-follow), writes into a
+// fresh unshared temporary file inside the target directory, checks chmod error, and atomically
+// replaces the destination path via rename (avoiding hard-link overwrite & partial truncation!).
+func copyStagedIntoRootAtomic(root *os.Root, destWorktreeDir, rel, stagedPath string, perm os.FileMode) error {
 	parts := strings.Split(rel, "/")
 	cur := ""
 	for i := range len(parts) - 1 {
@@ -465,7 +627,7 @@ func copyStagedIntoRoot(root *os.Root, rel, stagedPath string, perm os.FileMode)
 			return fmt.Errorf("refusing to traverse non-directory/symlink %q", cur)
 		}
 	}
-	// Re-check leaf right before open to prevent TOCTOU symlink swaps.
+	// Re-check leaf right before atomic swap to prevent TOCTOU symlink swaps.
 	if info, err := root.Lstat(rel); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("refusing to overwrite symlink %q", rel)
 	}
@@ -474,16 +636,101 @@ func copyStagedIntoRoot(root *os.Root, rel, stagedPath string, perm os.FileMode)
 		return err
 	}
 	defer src.Close()
-	dst, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+
+	tmpRel := rel + ".symmetry-tmp"
+	_ = root.Remove(tmpRel)
+	dst, err := root.OpenFile(tmpRel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, perm)
 	if err != nil {
-		return fmt.Errorf("open destination file %q: %w", rel, err)
+		return fmt.Errorf("create staged destination temp %q: %w", tmpRel, err)
 	}
 	if _, err := io.Copy(dst, src); err != nil {
 		_ = dst.Close()
+		_ = root.Remove(tmpRel)
 		return err
 	}
-	_ = dst.Chmod(perm)
-	return dst.Close()
+	if err := dst.Chmod(perm); err != nil {
+		_ = dst.Close()
+		_ = root.Remove(tmpRel)
+		return fmt.Errorf("chmod destination file %q: %w", rel, err)
+	}
+	if err := dst.Close(); err != nil {
+		_ = root.Remove(tmpRel)
+		return err
+	}
+
+	// Re-verify no symlink was introduced before atomic rename inside destination root.
+	if err := rejectDestinationSymlinks(root, rel); err != nil {
+		_ = root.Remove(tmpRel)
+		return err
+	}
+	tmpAbs := filepath.Join(destWorktreeDir, filepath.FromSlash(tmpRel))
+	dstAbs := filepath.Join(destWorktreeDir, filepath.FromSlash(rel))
+	if err := os.Rename(tmpAbs, dstAbs); err != nil {
+		_ = root.Remove(tmpRel)
+		return fmt.Errorf("promote destination file %q: %w", rel, err)
+	}
+	return nil
+}
+
+// readBackDestinationTree hashes every resulting non-.git file directly from the
+// destination checkout using the isolated Git shadow so the returned manifest digest
+// proves the EXACT on-disk destination tree rather than echoing the bundle!
+func readBackDestinationTree(ctx context.Context, shadow worktreeid.IsolatedShadow, destWorktreeDir string, expectedModes map[string]string) ([]CandidateEntry, int64, error) {
+	var entries []CandidateEntry
+	var totalBytes int64
+	err := filepath.WalkDir(destWorktreeDir, func(path string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(destWorktreeDir, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		if d.Name() == ".git" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("destination readback encountered symlink %q", filepath.ToSlash(rel))
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		oidBytes, err := worktreeid.RunIsolatedShadowGit(ctx, shadow, "", nil, "hash-object", "-t", "blob", "--", path)
+		if err != nil {
+			return fmt.Errorf("hash destination file %q: %w", rel, err)
+		}
+		mode := "100644"
+		if info.Mode()&0o111 != 0 || (expectedModes[filepath.ToSlash(rel)] == "100755" && os.PathSeparator == '\\') {
+			mode = "100755"
+		}
+		entries = append(entries, CandidateEntry{
+			Path:    filepath.ToSlash(rel),
+			Mode:    mode,
+			BlobOID: strings.TrimSpace(string(oidBytes)),
+			Size:    int64(len(raw)),
+		})
+		totalBytes += int64(len(raw))
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
+	return entries, totalBytes, nil
 }
 
 func verifyShadowTreeMatchesManifest(ctx context.Context, shadow worktreeid.IsolatedShadow, indexFile, treeish string, kept []CandidateEntry) error {
