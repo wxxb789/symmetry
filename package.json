@@ -11,7 +11,7 @@
   },
   "devDependencies": {
     "ajv": "8.20.0",
-    "jscpd": "4.3.0",
+    "jscpd": "5.4.3",
     "typescript": "7.0.2",
     "valibot": "1.5.0"
   }
