@@ -329,17 +329,21 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 		return backupErr
 	}
 	backupVerified := false
-	backupIsDir := false
 	var backupVerifyErr error
 	if backupExists {
-		if backupInfo.Mode()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("%w: swap backup %s is a symlink", ErrUnsafePath, backupRel)
+		isLink := backupInfo.Mode()&fs.ModeSymlink != 0
+		if !isLink {
+			if reparse, rErr := isPlatformReparsePoint(txnRoot, backupName); rErr == nil && reparse {
+				isLink = true
+			}
 		}
-		if reparse, rErr := isPlatformReparsePoint(txnRoot, backupName); rErr == nil && reparse {
-			return fmt.Errorf("%w: swap backup %s is a reparse point", ErrUnsafePath, backupRel)
-		}
-		if backupInfo.IsDir() {
-			backupIsDir = true
+		if isLink {
+			// Never follow, open as a directory, or recursively delete a
+			// captured symlink/reparse point; it is eligible ONLY for opaque
+			// no-replace restoration when valid transaction evidence proves
+			// the first rename captured it from the live target.
+			backupVerifyErr = fmt.Errorf("%w: captured backup %s is a symlink/reparse point", ErrUnsafePath, backupRel)
+		} else if backupInfo.IsDir() {
 			if vErr := verifyCapturedBackup(txnRoot, backupName, receipt); vErr == nil {
 				backupVerified = true
 			} else if errors.Is(vErr, ErrUnsafePath) {
@@ -350,7 +354,7 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 		} else if backupInfo.Mode().IsRegular() {
 			backupVerifyErr = fmt.Errorf("%w: captured backup %s is a regular file", ErrUnmanagedCollision, backupRel)
 		} else {
-			return fmt.Errorf("%w: swap backup %s is neither a directory nor a regular file", ErrUnsafePath, backupRel)
+			return fmt.Errorf("%w: swap backup %s is neither a directory, regular file, nor symlink", ErrUnsafePath, backupRel)
 		}
 	}
 	stagedExists := false
@@ -361,9 +365,10 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 	}
 	if !targetExists && backupExists {
 		// Restore atomically without replacing any concurrently created target.
-		// Any demonstrably transaction-captured non-symlink entry in the private
+		// Any demonstrably transaction-captured entry in the private
 		// backup slot (a verified directory, an unverified replacement directory,
-		// or a regular file that raced in at a directory target before a crash)
+		// a regular file, or a symlink/reparse point that raced in at a
+		// directory target before a crash)
 		// is eligible for no-replace restoration whenever the live target is
 		// absent, provided either it matches the approved old directory OR the
 		// receipt + staged slot prove a real swap transaction captured it.
@@ -389,7 +394,7 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 		backupExists = false
 	}
 	if targetExists && backupExists {
-		if !backupVerified || !backupIsDir {
+		if !backupVerified {
 			if receipt.ExpectedSwapToken == "" || receipt.ExpectedOldFSIdentity == "" {
 				return fmt.Errorf("%w: swap backup %s ownership mismatch", ErrBundleIntegrity, backupRel)
 			}

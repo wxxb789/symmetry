@@ -731,19 +731,14 @@ func suffixHold(buf []byte) int {
 	return hold
 }
 
-const maxURISchemeHold = 32
-
 func uriSuffixHold(buf []byte) int {
 	sepHold := suffixPrefix(buf, uriSchemeSep)
 	schemeEnd := len(buf) - sepHold
 	schemeStart := schemeEnd
-	for schemeStart > 0 && schemeEnd-schemeStart < maxURISchemeHold && isSchemeByte(buf[schemeStart-1]) {
+	for schemeStart > 0 && isSchemeByte(buf[schemeStart-1]) {
 		schemeStart--
 	}
-	for schemeStart < schemeEnd && !isASCIILetter(buf[schemeStart]) {
-		schemeStart++
-	}
-	if schemeStart < schemeEnd {
+	if schemeStart < schemeEnd && isASCIILetter(buf[schemeStart]) {
 		return len(buf) - schemeStart
 	}
 	return sepHold

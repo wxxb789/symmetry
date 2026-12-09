@@ -205,6 +205,20 @@ func (s *StreamScrubber) drain(credentials *credentialSet, final bool, stats *Sc
 			out = append(out, s.pending[:emit]...)
 			s.pending = s.pending[:copy(s.pending, s.pending[emit:])]
 		}
+		if !final && len(s.pending) > MaxStreamCandidateBytes {
+			// A trailing partial opener (e.g. a valid letter-led URI scheme
+			// run exceeding MaxStreamCandidateBytes before "://" arrives)
+			// overflowed the candidate bound. Withhold it and carry its opener
+			// state into withheld mode instead of dropping or buffering
+			// unboundedly.
+			out = append(out, WithheldSpanPlaceholder...)
+			stats.WithheldSpans++
+			s.enterWithheld(candidate{kind: kindURI}, s.pending, nil)
+			if s.withheld != nil && (s.withheld.uriSchemeOpen || s.withheld.uriSepMatched != 0) {
+				s.withheld.uriSchemeHeld = true
+			}
+			break
+		}
 		break
 	}
 	return out
@@ -762,11 +776,11 @@ func (s *StreamScrubber) advanceWithheld(credentials *credentialSet) ([]byte, bo
 				continue
 			}
 			if extended {
-				if len(w.probeBuf) >= maxURISchemeHold+len(pemBeginBytes) {
-					// Bounded probe cap while a valid URI scheme run is still
-					// open: fail closed by committing the probed bytes into
-					// withheld mode and holding the viable scheme state so a
-					// long digit/punctuation tail cannot drop uriSchemeOpen.
+				if len(w.probeBuf) >= MaxStreamCandidateBytes {
+					// Candidate-bound overflow while a valid URI scheme run is
+					// still open: fail closed by committing the probed bytes
+					// into withheld mode and holding the viable scheme state so
+					// a >MaxStreamCandidateBytes tail cannot drop uriSchemeOpen.
 					if w.uriSchemeOpen || w.uriSepMatched != 0 {
 						w.uriSchemeHeld = true
 						w.absorbPromotedProbe(b, credentials)

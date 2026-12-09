@@ -21,9 +21,9 @@ func TestStreamScrubberRound8LongURISchemePEMCoalescingAndPendingBytes(t *testin
 	t.Run("long_uri_scheme_digits_before_overflow_boundary", func(t *testing.T) {
 		reg := NewRegistry()
 		// Oversized exact credential ends in a valid letter-led URI scheme
-		// followed by >maxURISchemeHold (64) digits so the final 32 bytes have
+		// followed by 64 digits so the final 32 bytes have
 		// no ASCII letter at all.
-		oversizedCred := "cred-" + strings.Repeat("x", MaxStreamCandidateBytes+32) + " s" + strings.Repeat("9", maxURISchemeHold+32)
+		oversizedCred := "cred-" + strings.Repeat("x", MaxStreamCandidateBytes+32) + " s" + strings.Repeat("9", 64)
 		if err := reg.Replace([]string{oversizedCred}); err != nil {
 			t.Fatalf("Replace() error = %v", err)
 		}
@@ -44,7 +44,7 @@ func TestStreamScrubberRound8LongURISchemePEMCoalescingAndPendingBytes(t *testin
 	t.Run("long_uri_scheme_digits_hitting_probe_cap_after_overflow", func(t *testing.T) {
 		reg := NewRegistry()
 		// Oversized exact credential ends right at the single leading scheme
-		// letter 'a'; the next feed supplies >maxURISchemeHold+len(pemBeginBytes)
+		// letter 'a'; the next feed supplies >MaxStreamCandidateBytes
 		// digits (exceeding the provisional probe cap) before "://user:pass@host".
 		oversizedCred := "cred-" + strings.Repeat("y", MaxStreamCandidateBytes+32) + " a"
 		if err := reg.Replace([]string{oversizedCred}); err != nil {
@@ -53,7 +53,7 @@ func TestStreamScrubberRound8LongURISchemePEMCoalescingAndPendingBytes(t *testin
 		s := NewStreamScrubber(reg)
 		canary := "CANARY_LONG_SCHEME_AFTER_PROBE_CAP"
 		out1, _ := s.Feed([]byte(oversizedCred))
-		longDigits := strings.Repeat("7", maxURISchemeHold+len(pemBeginBytes)+24)
+		longDigits := strings.Repeat("7", MaxStreamCandidateBytes+64)
 		out2, _ := s.Feed([]byte(longDigits + "://user:" + canary + "@host.example/path SAFE_AFTER_LONG_URI_2"))
 		out3, _ := s.FlushIncomplete()
 		full := string(out1) + string(out2) + string(out3)
@@ -73,7 +73,7 @@ func TestStreamScrubberRound8LongURISchemePEMCoalescingAndPendingBytes(t *testin
 		}
 		s := NewStreamScrubber(reg)
 		out1, _ := s.Feed([]byte(oversizedCred))
-		longDigits := strings.Repeat("4", maxURISchemeHold+len(pemBeginBytes)+24)
+		longDigits := strings.Repeat("4", MaxStreamCandidateBytes+64)
 		out2, _ := s.Feed([]byte(longDigits + " SAFE_AFTER_NON_URI"))
 		out3, _ := s.FlushIncomplete()
 		full := string(out1) + string(out2) + string(out3)
