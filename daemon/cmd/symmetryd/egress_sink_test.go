@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/egress"
@@ -617,6 +618,12 @@ func TestClaimConcurrentOverlapAndRestartPreservesWinnerFenceOn409(t *testing.T)
 	var inFlight atomic.Int32
 	releaseLoser := make(chan struct{})
 	var releaseLoserOnce sync.Once
+	var bothInFlightOnce sync.Once
+	t.Cleanup(func() {
+		bothInFlightOnce.Do(func() { close(bothInFlight) })
+		releaseLoserOnce.Do(func() { close(releaseLoser) })
+	})
+	const rendezvousTimeout = 5 * time.Second
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
@@ -630,16 +637,32 @@ func TestClaimConcurrentOverlapAndRestartPreservesWinnerFenceOn409(t *testing.T)
 		case 2, 3:
 			// Concurrent overlap of A and B after store reopen.
 			if inFlight.Add(1) == 2 {
-				close(bothInFlight)
+				bothInFlightOnce.Do(func() { close(bothInFlight) })
 			}
-			<-bothInFlight
+			select {
+			case <-bothInFlight:
+			case <-r.Context().Done():
+				w.WriteHeader(http.StatusRequestTimeout)
+				return
+			case <-time.After(rendezvousTimeout):
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			}
 			if n == 2 {
 				w.Header().Set("content-type", "application/json")
 				_ = json.NewEncoder(w).Encode(ack)
 				return
 			}
 			// Delay loser B until A has won the `admitting -> starting` CAS.
-			<-releaseLoser
+			select {
+			case <-releaseLoser:
+			case <-r.Context().Done():
+				w.WriteHeader(http.StatusRequestTimeout)
+				return
+			case <-time.After(rendezvousTimeout):
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			}
 			w.WriteHeader(http.StatusConflict)
 			_, _ = w.Write([]byte(`{"error":"worktree_claim_conflict"}`))
 			return
@@ -724,7 +747,18 @@ func TestClaimConcurrentOverlapAndRestartPreservesWinnerFenceOn409(t *testing.T)
 	go runReplay(0, "launch-replay-a")
 	go runReplay(1, "launch-replay-b")
 
-	wg.Wait()
+	waitDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(rendezvousTimeout):
+		bothInFlightOnce.Do(func() { close(bothInFlight) })
+		releaseLoserOnce.Do(func() { close(releaseLoser) })
+		t.Fatal("timed out waiting for concurrent claim replay goroutines")
+	}
 
 	var winners, losers int
 	for _, res := range results {

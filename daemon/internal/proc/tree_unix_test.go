@@ -114,10 +114,10 @@ func TestStopShortDeadlineForcesSIGKILLOnSIGTERMImmunity(t *testing.T) {
 	}
 	defer stdoutRead.Close()
 
-	script := fmt.Sprintf("trap '' TERM; (trap '' TERM; exec sleep 120) & echo $! > %s; echo READY; wait", pidFile)
+	script := `trap '' TERM; (trap '' TERM; exec sleep 120) & echo $! > "$1"; echo READY; wait`
 	tree, err := StartTree(Spec{
 		Path:   "sh",
-		Args:   []string{"-c", script},
+		Args:   []string{"-c", script, "sh", pidFile},
 		Stdout: stdoutWrite,
 	})
 	_ = stdoutWrite.Close()
@@ -147,9 +147,18 @@ func TestStopShortDeadlineForcesSIGKILLOnSIGTERMImmunity(t *testing.T) {
 
 	// Outer deadline (50ms) is strictly shorter than soft grace (500ms),
 	// proving stopGroup escalates to SIGKILL even when ctx expires mid-grace.
-	stopCtx, stopCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	const (
+		outerDeadline = 50 * time.Millisecond
+		softGrace     = 500 * time.Millisecond
+	)
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), outerDeadline)
 	defer stopCancel()
-	_ = tree.Stop(stopCtx, 500*time.Millisecond)
+	start := time.Now()
+	_ = tree.Stop(stopCtx, softGrace)
+	elapsed := time.Since(start)
+	if elapsed >= softGrace {
+		t.Fatalf("Stop took %v (>= soft grace %v); outer deadline %v did not clamp grace before SIGKILL", elapsed, softGrace, outerDeadline)
+	}
 
 	// Even if synchronous proof hit the 50ms context deadline, SIGKILL MUST
 	// already have been delivered so BOTH the lead PID and the spawned child

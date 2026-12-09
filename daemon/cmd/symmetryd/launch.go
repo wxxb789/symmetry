@@ -101,20 +101,23 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 
 	var runEnvDataRoot string
 	var runEnvSegments []string
-	purgeRunEnv := func() {
+	purgeRunEnv := func() error {
 		if runEnvDataRoot != "" && len(runEnvSegments) > 0 {
-			_ = harnesssync.PurgeRunEnvUnderRoot(runEnvDataRoot, runEnvSegments)
+			if err := harnesssync.PurgeRunEnvUnderRoot(runEnvDataRoot, runEnvSegments); err != nil {
+				return fmt.Errorf("purge launch run-env %s: %w", strings.Join(runEnvSegments, "/"), err)
+			}
 		}
+		return nil
 	}
 
 	// A claim taken for a launch that never started a process still needs a
 	// durable proven-stop receipt before it may be released; otherwise the claim
 	// could only be cleared by an operator flag, which a turn must never do.
 	abort := func(cause error) error {
-		purgeRunEnv()
+		purgeErr := purgeRunEnv()
 		mechanism := stopMechanism()
 		if mechanism == "" {
-			return cause
+			return errors.Join(cause, purgeErr)
 		}
 		if err := runtime.store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
 			WorktreeID:     identity.WorktreeID,
@@ -129,12 +132,12 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 			Pid:            0,
 			ProvenAt:       utcNow(),
 		}); err != nil {
-			return errors.Join(cause, err)
+			return errors.Join(cause, purgeErr, err)
 		}
 		if _, err := releaseWriter(ctx, runtime, identity.WorktreeID, *runID, *session); err != nil {
-			return errors.Join(cause, err)
+			return errors.Join(cause, purgeErr, err)
 		}
-		return cause
+		return errors.Join(cause, purgeErr)
 	}
 
 	secret, err := resolveRunCredential(ctx, runtime, source, *credentialName, control.RunFence{
@@ -231,9 +234,9 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		// Containment is unproven: the writer fence must stay in place.
 		return err
 	}
-	// The process tree is proven stopped; remove this launch's isolated
-	// run-env overlay (including any copied personal auth.json) immediately.
-	purgeRunEnv()
+	// The process tree is proven stopped; record durable stop proof first, then
+	// remove this launch's isolated run-env directory and propagate any cleanup
+	// error cleanly (release / replay will also retry stale run-env cleanup).
 	receipt := state.WorktreeRelease{
 		WorktreeID:     identity.WorktreeID,
 		OwnerRunID:     *runID,
@@ -248,13 +251,34 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		ProvenAt:       utcNow(),
 	}
 	if err := runtime.store.RecordWorktreeRelease(ctx, receipt); err != nil {
-		return err
+		return errors.Join(err, purgeRunEnv())
 	}
+	purgeErr := purgeRunEnv()
 	if _, err := releaseWriter(ctx, runtime, identity.WorktreeID, *runID, *session); err != nil {
 		// The receipt is durable; replay with `symmetryd release`.
+		return errors.Join(purgeErr, err)
+	}
+	return purgeErr
+}
+
+// purgeStaleLaunchRunEnv retries cleanup of any disposable launch run-env
+// directory left behind after stop proof (both instance_local and
+// team_credential subdirectories for the stopped launch incarnation).
+func purgeStaleLaunchRunEnv(scope, runID, launchID string) error {
+	if scope == "" || runID == "" || launchID == "" {
+		return nil
+	}
+	dataRoot, err := harnessDataRoot()
+	if err != nil {
 		return err
 	}
-	return nil
+	var errs []error
+	for _, source := range []harness.CredentialSource{harness.InstanceLocal, harness.TeamCredential} {
+		if err := harnesssync.PurgeRunEnvUnderRoot(dataRoot, []string{"run-env", scope, runID, string(source), launchID}); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // proveStoppedTree terminates whatever is left of the supervised tree and

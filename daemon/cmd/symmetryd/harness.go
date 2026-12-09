@@ -13,9 +13,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"strconv"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/control"
@@ -27,42 +24,13 @@ const harnessScope = "default"
 
 var errNoCachedBundle = errors.New("no team harness bundle has been fetched yet")
 
-var (
-	// processBootNonce uniquely identifies this daemon process instance so an
-	// `in_flight` apply owner from a crashed/restarted process is distinguished
-	// from a live in-process concurrent invocation.
-	processBootNonce     = fmt.Sprintf("%d-%s", os.Getpid(), newLaunchIncarnationID())
-	liveMergeApplyOwners sync.Map // map[string]struct{}
-)
+// processBootNonce uniquely identifies this daemon process instance for
+// diagnostics and owner_id tagging; actual cross-process exclusion is owned by
+// the OS kernel advisory lock (`acquireMergeApplyOSLock`).
+var processBootNonce = fmt.Sprintf("%d-%s", os.Getpid(), newLaunchIncarnationID())
 
 func newMergeApplyOwnerID() string {
 	return processBootNonce + ":" + newLaunchIncarnationID()
-}
-
-func isMergeApplyOwnerAlive(existingOwnerID string) bool {
-	if existingOwnerID == "" {
-		return false
-	}
-	// Fast path: live invocation in this exact process.
-	if _, ok := liveMergeApplyOwners.Load(existingOwnerID); ok {
-		return true
-	}
-	// Same process boot nonce, but no longer registered in liveMergeApplyOwners:
-	// the earlier goroutine in this process already finished.
-	if strings.HasPrefix(existingOwnerID, processBootNonce+":") {
-		return false
-	}
-	// Cross-process owner: parse PID prefix `<pid>-...` and treat as alive
-	// ONLY if that OS process still exists.
-	dash := strings.IndexByte(existingOwnerID, '-')
-	if dash <= 0 {
-		return false
-	}
-	pid, err := strconv.Atoi(existingOwnerID[:dash])
-	if err != nil || pid <= 0 {
-		return false
-	}
-	return processExists(pid)
 }
 
 // bundleSyncOutcome reports one pull of the selected revision.
@@ -669,18 +637,21 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 		ManagedPatch:      target.ManagedPatch,
 	}
 
-	// Atomically acquire exclusive local ownership of this proposal's apply
-	// journal BEFORE touching Control or the target file. A concurrent live
-	// invocation immediately receives ErrMergeApplyInFlight without ever
-	// overwriting the owner's durable attempt_id or releasing its Control
-	// admission. Only cold-start recovery (no live owner) may read and
-	// reconcile/settle/release a persisted attempt_id.
+	// Acquire the OS-owned exclusive lock (`flock` / `LockFileEx`) for this
+	// proposal BEFORE touching SQLite, Control, or the target file. The OS
+	// kernel automatically releases this lock on process exit/crash with zero
+	// PID-reuse hazard, so holding it proves no other live invocation exists.
+	osLock, err := acquireMergeApplyOSLock(runtime.store.Path(), proposalID)
+	if err != nil {
+		return err
+	}
+	defer osLock.Release()
+
 	ownerID := newMergeApplyOwnerID()
-	liveMergeApplyOwners.Store(ownerID, struct{}{})
-	defer liveMergeApplyOwners.Delete(ownerID)
+	noOtherLiveOwner := func(string) bool { return false }
 
 	freshAttemptID := newLaunchIncarnationID()
-	acquired, priorOutcome, err := runtime.store.AcquireMergeApplyIntent(ctx, state.MergeApplyIntent{
+	acquireReq := state.MergeApplyIntent{
 		ProposalID:        proposalID,
 		PreviewSHA256:     previewSHA,
 		AttemptID:         freshAttemptID,
@@ -690,7 +661,18 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 		BaseContentSHA256: target.BaseContentSHA256,
 		TargetPath:        target.TargetPath,
 		UpdatedAt:         utcNow(),
-	}, ownerID, isMergeApplyOwnerAlive)
+	}
+	acquired, priorOutcome, err := runtime.store.AcquireMergeApplyIntent(ctx, acquireReq, ownerID, noOtherLiveOwner)
+	if errors.Is(err, state.ErrMergeApplyInFlight) && acquired != nil && acquired.PreviewSHA256 != "" && acquired.PreviewSHA256 != previewSHA {
+		// An earlier un-released row exists for a DIFFERENT preview digest
+		// (e.g. crash after remote release or after a non-admitted preview A
+		// was replaced by preview B under the same proposal ID). Reconcile via
+		// authoritative Control readback/release before replacing the journal.
+		if recErr := reconcileStalePriorMergeIntent(ctx, runtime, engine, proposalID, previewSHA, acquired); recErr != nil {
+			return recErr
+		}
+		acquired, priorOutcome, err = runtime.store.AcquireMergeApplyIntent(ctx, acquireReq, ownerID, noOtherLiveOwner)
+	}
 	if err != nil {
 		return err
 	}
@@ -810,14 +792,29 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 	// preview B and two invocations cannot release each other's admission.
 	status, err := runtime.client.AdmitMergeProposalApply(ctx, runtime.token, runtime.instanceID(), proposalID, previewSHA, attemptID)
 	if err != nil {
+		// Proven non-admission from Control: Control never created an admission
+		// for this fresh attempt (e.g. preview replaced/mismatched or proposal
+		// absent/already decided). Clear the local `admitting` journal only
+		// when no prior in-progress attempt existed so replacement previews are
+		// never stranded behind a ghost local row.
+		var apiErr *control.APIError
+		if priorOutcome == "" || priorOutcome == "released" {
+			if errors.As(err, &apiErr) && (apiErr.Code == "merge_proposal_preview_mismatch" || apiErr.Code == "merge_proposal_not_found" || apiErr.Code == "merge_proposal_already_decided") {
+				_ = updateOwned("released", "")
+			}
+		}
 		return err
 	}
 	if status.PreviewSHA256 != "" && status.PreviewSHA256 != previewSHA {
+		if priorOutcome == "" || priorOutcome == "released" {
+			_ = updateOwned("released", "")
+		}
 		return fmt.Errorf("merge proposal %q preview digest mismatch: control has %s, local has %s", proposalID, status.PreviewSHA256, previewSHA)
 	}
 	switch status.State {
 	case "consented":
 	case "applied":
+		_ = updateOwned("acked", expectedSHA)
 		if target.State != "applied" {
 			target.State = "applied"
 			if err := runtime.store.SaveProposal(ctx, *target); err != nil {
@@ -827,6 +824,12 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 		_, writeErr := fmt.Fprintf(stdout, "merge proposal %s was already applied\n", proposalID)
 		return writeErr
 	default:
+		// Control returned a non-consented state (e.g. `pending` / `rejected`):
+		// Control did NOT grant apply admission (`admit_or_read_proposal` is a
+		// read-only ack for non-consented states). Mark the local journal
+		// `released` immediately so a replacement preview B under the same
+		// proposal ID is never permanently blocked as merge_proposal_apply_in_flight.
+		_ = updateOwned("released", "")
 		return fmt.Errorf("merge proposal %q is %s on Control; consent is required before applying", proposalID, status.State)
 	}
 
@@ -882,4 +885,60 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 	}
 	_, writeErr := fmt.Fprintf(stdout, "applied merge proposal %s to %s\n", proposalID, target.TargetPath)
 	return writeErr
+}
+
+// reconcileStalePriorMergeIntent performs authoritative Control readback and
+// release checks when an un-released local journal row exists for an older
+// preview digest (`prior.PreviewSHA256 != currentPreviewSHA`) under the same
+// proposal ID. Caller MUST already hold the exclusive OS lock for proposalID.
+func reconcileStalePriorMergeIntent(
+	ctx context.Context,
+	runtime *daemonRuntime,
+	engine *harnesssync.Engine,
+	proposalID, currentPreviewSHA string,
+	prior *state.MergeApplyIntent,
+) error {
+	if prior == nil {
+		return state.ErrMergeApplyInFlight
+	}
+	// First ask Control for authoritative status of the CURRENT preview digest
+	// (read-only, admit=false). If Control already holds currentPreviewSHA as
+	// `pending` or `consented`, Control's submit_proposal already proved no
+	// active admission for the superseded preview A remained when preview B was
+	// accepted (Control rejects replacing an admitted preview with
+	// :proposal_apply_in_flight).
+	if status, err := runtime.client.MergeProposalStatus(ctx, runtime.token, runtime.instanceID(), proposalID, currentPreviewSHA); err == nil {
+		if status.PreviewSHA256 == "" || status.PreviewSHA256 == currentPreviewSHA {
+			switch status.State {
+			case "pending", "consented":
+				return runtime.store.ClearStaleMergeApplyIntent(ctx, proposalID, prior.PreviewSHA256, prior.AttemptID)
+			}
+		}
+	} else {
+		// If Control says preview mismatch / not found for currentPreviewSHA,
+		// check whether Control still holds prior.PreviewSHA256 and attempt an
+		// explicit release ONLY if we can prove the prior write never landed.
+		var apiErr *control.APIError
+		if !errors.As(err, &apiErr) || (apiErr.Code != "merge_proposal_preview_mismatch" && apiErr.Code != "merge_proposal_not_found") {
+			return fmt.Errorf("%w: authoritative readback failed for prior attempt %s: %v", state.ErrMergeApplyInFlight, prior.AttemptID, err)
+		}
+	}
+
+	// Fallback: Control did not confirm currentPreviewSHA is active; check if
+	// prior's local write never landed, then release prior.AttemptID on Control.
+	if prior.Outcome == "applied_local" || prior.Outcome == "acked" {
+		return state.ErrMergeApplyInFlight
+	}
+	if prior.ExpectedContentSHA256 != "" && prior.TargetPath != "" {
+		if curSHA, rErr := engine.ReadManagedFileSHA256(prior.TargetPath); rErr != nil || curSHA == prior.ExpectedContentSHA256 {
+			return state.ErrMergeApplyInFlight
+		}
+	}
+	if _, relErr := runtime.client.ReleaseMergeProposalAdmission(ctx, runtime.token, runtime.instanceID(), proposalID, prior.PreviewSHA256, prior.AttemptID); relErr != nil {
+		var apiErr *control.APIError
+		if !errors.As(relErr, &apiErr) || (apiErr.Code != "merge_proposal_preview_mismatch" && apiErr.Code != "merge_proposal_not_found") {
+			return fmt.Errorf("%w: prior preview %s release failed: %v", state.ErrMergeApplyInFlight, prior.PreviewSHA256, relErr)
+		}
+	}
+	return runtime.store.ClearStaleMergeApplyIntent(ctx, proposalID, prior.PreviewSHA256, prior.AttemptID)
 }

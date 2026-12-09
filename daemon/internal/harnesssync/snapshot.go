@@ -1,7 +1,6 @@
 package harnesssync
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -204,8 +203,8 @@ func ProjectNativeConfigEnvUnderRoot(dataRoot string, relSegments []string, revi
 }
 
 // PurgeRunEnvUnderRoot removes a per-launch run-env directory anchored under
-// dataRoot using no-follow traversal on every ancestor component so copied
-// personal overlays (e.g. auth.json) are removed on launch exit/abort/release.
+// dataRoot using no-follow traversal on every ancestor component so disposable
+// launch projection directories are removed on launch exit/abort/release.
 func PurgeRunEnvUnderRoot(dataRoot string, relSegments []string) error {
 	if len(relSegments) == 0 {
 		return fmt.Errorf("%w: empty run-env path segments", ErrUnsafePath)
@@ -342,6 +341,7 @@ type plannedNativeFile struct {
 	envKey     string
 	destRel    string
 	artifactID string
+	kind       ArtifactKind
 	content    []byte
 	mode       fs.FileMode
 }
@@ -376,6 +376,7 @@ func planNativeConfigFiles(sealed BundleRevision) ([]plannedNativeFile, error) {
 				envKey:     envKey,
 				destRel:    cleanDest,
 				artifactID: artifact.ID,
+				kind:       artifact.Kind,
 				content:    file.Content,
 				mode:       mode,
 			})
@@ -518,10 +519,14 @@ func writePlannedNativeConfig(root *os.Root, planned []plannedNativeFile) ([]str
 // preserving the member's personal OAuth/login roots untouched.
 type LocalRunBinding struct {
 	// ExtraArgs are documented CLI flags to insert right after argv[0]
-	// (e.g. Codex `-c key=value`, Claude `--settings`/`--mcp-config`/`--append-system-prompt-file`).
+	// (e.g. Codex `-c key=value`, Claude `--settings`/`--mcp-config`/`--append-system-prompt-file`,
+	// Pi `--skill`/`--append-system-prompt`/`--model`/`--thinking`,
+	// OMP `--config`/`--skill`/`--append-system-prompt`).
 	ExtraArgs []string
 	// ExtraEnv are documented non-auth env overrides (e.g. `OPENCODE_CONFIG`,
-	// or an overlay config root seeded with personal auth files).
+	// `OPENCODE_CONFIG_DIR`). Personal auth roots (`PI_CODING_AGENT_DIR`,
+	// `PI_CONFIG_DIR`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR`) are NEVER overridden
+	// and personal auth files are NEVER copied into disposable run-env overlays.
 	ExtraEnv []string
 }
 
@@ -535,12 +540,19 @@ type LocalRunBinding struct {
 //     configs (`--mcp-config`), and rules (`--append-system-prompt-file`) via
 //     documented CLI flags (keeping personal `CLAUDE_CONFIG_DIR` / OAuth intact).
 //   - OpenCode (`opencode`): binds `.config/opencode/opencode.json` /
-//     `.opencode/opencode.json` via documented `OPENCODE_CONFIG` (keeping
-//     personal XDG auth state intact).
-//   - Pi (`pi`) & OMP (`omp`): projects frozen run config into an anchored
-//     run-env root and preserves the member's personal `auth.json` /
-//     `oauth.json` credentials into that overlay root (never mutating the
-//     personal directory) so the child consumes BOTH frozen config and local OAuth.
+//     `.opencode/opencode.json` via `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR`
+//     (keeping personal XDG data/auth state intact).
+//   - Pi (`pi`): keeps the member's native `PI_CODING_AGENT_DIR` / `~/.pi/agent`
+//     writable so OAuth refresh-token rotation persists directly to the single
+//     native `auth.json`, and binds frozen run bundle skills (`--skill`),
+//     rules (`--append-system-prompt`), prompt templates (`--prompt-template`),
+//     themes (`--theme`), and supported settings flags (`--model`, `--thinking`,
+//     `--models`, `--use-theme`) via documented non-auth CLI flags.
+//   - OMP (`omp`): keeps the member's native `PI_CONFIG_DIR` / `PI_CODING_AGENT_DIR`
+//     / `OMP_PROFILE` intact so both default and named profiles open their native
+//     SQLite `agent.db` directly, and binds frozen run bundle config overlays
+//     (`--config`), skills (`--skill`), and rules (`--append-system-prompt`) via
+//     documented non-auth CLI flags.
 func BindInstanceLocalRun(
 	dataRoot string,
 	relSegments []string,
@@ -640,24 +652,19 @@ func bindInstanceLocalIntoRoot(
 		}
 	case "pi":
 		if piDir := projectedDirs["PI_CODING_AGENT_DIR"]; hasPlannedFor(planned, "PI_CODING_AGENT_DIR") {
-			if err := seedPersonalAuthFiles(baseEnv, []string{"PI_CODING_AGENT_DIR"}, []string{".pi", "agent"}, runRoot, "pi"); err != nil {
+			args, err := piInstanceLocalArgs(piDir, planned)
+			if err != nil {
 				return LocalRunBinding{}, err
 			}
-			binding.ExtraEnv = append(binding.ExtraEnv, "PI_CODING_AGENT_DIR="+piDir)
+			binding.ExtraArgs = append(binding.ExtraArgs, args...)
 		}
 	case "omp":
-		// OMP's native directory resolver reads PI_CONFIG_DIR and
-		// PI_CODING_AGENT_DIR (not OMP_CONFIG_DIR). Seed personal auth from
-		// PI_CONFIG_DIR / PI_CODING_AGENT_DIR / ~/.omp/agent into this
-		// per-launch isolated overlay and bind both native env vars.
 		if ompDir := projectedDirs["PI_CONFIG_DIR"]; hasPlannedFor(planned, "PI_CONFIG_DIR") {
-			if err := seedPersonalAuthFiles(baseEnv, []string{"PI_CONFIG_DIR", "PI_CODING_AGENT_DIR"}, []string{".omp", "agent"}, runRoot, "omp"); err != nil {
+			args, err := ompInstanceLocalArgs(ompDir, planned)
+			if err != nil {
 				return LocalRunBinding{}, err
 			}
-			binding.ExtraEnv = append(binding.ExtraEnv,
-				"PI_CONFIG_DIR="+ompDir,
-				"PI_CODING_AGENT_DIR="+ompDir,
-			)
+			binding.ExtraArgs = append(binding.ExtraArgs, args...)
 		}
 	default:
 		// For custom/wrapper binaries in instance_local mode, also expose
@@ -682,6 +689,160 @@ func bindInstanceLocalIntoRoot(
 
 	binding.ExtraEnv = append(binding.ExtraEnv, "SYMMETRY_HARNESS_RUN_ENV="+runRoot.Name())
 	return binding, nil
+}
+
+// piInstanceLocalArgs translates projected frozen Pi artifacts under piDir into
+// documented non-auth Pi CLI flags while leaving PI_CODING_AGENT_DIR untouched
+// so Pi writes refreshed OAuth directly to the member's single native auth.json.
+func piInstanceLocalArgs(piDir string, planned []plannedNativeFile) ([]string, error) {
+	var args []string
+	skillRoots := map[string]struct{}{}
+	templateRoots := map[string]struct{}{}
+	themeRoots := map[string]struct{}{}
+	var rules []string
+
+	for _, item := range planned {
+		if item.envKey != "PI_CODING_AGENT_DIR" {
+			continue
+		}
+		full := filepath.Join(piDir, filepath.FromSlash(item.destRel))
+		lower := strings.ToLower(item.destRel)
+		switch {
+		case lower == "settings.json":
+			flagArgs, err := piSettingsArgs(item.content)
+			if err != nil {
+				return nil, fmt.Errorf("bind pi instance_local settings.json: %w", err)
+			}
+			args = append(args, flagArgs...)
+		case item.kind == ArtifactSkill || strings.HasPrefix(lower, "skills/"):
+			skillRoots[projectedCollectionDir(piDir, item.destRel, "skills")] = struct{}{}
+		case strings.HasPrefix(lower, "prompts/") || strings.HasPrefix(lower, "prompt-templates/"):
+			templateRoots[filepath.Dir(full)] = struct{}{}
+		case strings.HasPrefix(lower, "themes/"):
+			themeRoots[filepath.Dir(full)] = struct{}{}
+		case item.kind == ArtifactRule || strings.HasSuffix(lower, ".md"):
+			rules = append(rules, full)
+		}
+	}
+
+	for _, dir := range sortedMapKeys(skillRoots) {
+		args = append(args, "--skill", dir)
+	}
+	for _, dir := range sortedMapKeys(templateRoots) {
+		args = append(args, "--prompt-template", dir)
+	}
+	for _, dir := range sortedMapKeys(themeRoots) {
+		args = append(args, "--theme", dir)
+	}
+	sort.Strings(rules)
+	for _, rulePath := range rules {
+		args = append(args, "--append-system-prompt", rulePath)
+	}
+	return args, nil
+}
+
+func piSettingsArgs(raw []byte) ([]string, error) {
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return nil, err
+	}
+	var args []string
+	provider, _ := cfg["defaultProvider"].(string)
+	if provider == "" {
+		provider, _ = cfg["provider"].(string)
+	}
+	model, _ := cfg["defaultModel"].(string)
+	if model == "" {
+		model, _ = cfg["model"].(string)
+	}
+	if provider != "" && model != "" && !strings.Contains(model, "/") {
+		args = append(args, "--provider", provider, "--model", model)
+	} else if model != "" {
+		args = append(args, "--model", model)
+	}
+	thinking, _ := cfg["defaultThinkingLevel"].(string)
+	if thinking == "" {
+		thinking, _ = cfg["thinking"].(string)
+	}
+	if thinking != "" {
+		args = append(args, "--thinking", thinking)
+	}
+	if theme, _ := cfg["theme"].(string); theme != "" {
+		args = append(args, "--use-theme", theme)
+	}
+	if rawModels, ok := cfg["enabledModels"].([]any); ok && len(rawModels) > 0 {
+		patterns := make([]string, 0, len(rawModels))
+		for _, entry := range rawModels {
+			if s, ok := entry.(string); ok && strings.TrimSpace(s) != "" {
+				patterns = append(patterns, strings.TrimSpace(s))
+			}
+		}
+		if len(patterns) > 0 {
+			args = append(args, "--models", strings.Join(patterns, ","))
+		}
+	}
+	return args, nil
+}
+
+// ompInstanceLocalArgs translates projected frozen OMP artifacts under ompDir
+// into documented non-auth OMP CLI flags (`--config`, `--skill`,
+// `--append-system-prompt`) while leaving PI_CONFIG_DIR, PI_CODING_AGENT_DIR,
+// and OMP_PROFILE completely untouched so default AND named profiles open their
+// native SQLite `agent.db` directly.
+func ompInstanceLocalArgs(ompDir string, planned []plannedNativeFile) ([]string, error) {
+	var configPaths []string
+	skillRoots := map[string]struct{}{}
+	var rules []string
+
+	for _, item := range planned {
+		if item.envKey != "PI_CONFIG_DIR" {
+			continue
+		}
+		full := filepath.Join(ompDir, filepath.FromSlash(item.destRel))
+		lower := strings.ToLower(item.destRel)
+		switch {
+		case lower == "config.yml" || lower == "config.yaml" || lower == "settings.json":
+			configPaths = append(configPaths, full)
+		case item.kind == ArtifactSkill || strings.HasPrefix(lower, "skills/"):
+			skillRoots[projectedCollectionDir(ompDir, item.destRel, "skills")] = struct{}{}
+		case item.kind == ArtifactRule || strings.HasSuffix(lower, ".md"):
+			rules = append(rules, full)
+		}
+	}
+
+	sort.Strings(configPaths)
+	var args []string
+	for _, cfgPath := range configPaths {
+		args = append(args, "--config", cfgPath)
+	}
+	for _, dir := range sortedMapKeys(skillRoots) {
+		args = append(args, "--skill", dir)
+	}
+	sort.Strings(rules)
+	for _, rulePath := range rules {
+		args = append(args, "--append-system-prompt", rulePath)
+	}
+	return args, nil
+}
+
+// projectedCollectionDir resolves the top-level skill directory below baseDir
+// (e.g. `skills/team--foo/SKILL.md` -> `<baseDir>/skills/team--foo`).
+func projectedCollectionDir(baseDir, destRel, prefix string) string {
+	clean := strings.TrimPrefix(path.Clean(destRel), "/")
+	parts := strings.Split(clean, "/")
+	if len(parts) >= 2 && strings.EqualFold(parts[0], prefix) {
+		return filepath.Join(baseDir, parts[0], parts[1])
+	}
+	return filepath.Dir(filepath.Join(baseDir, filepath.FromSlash(clean)))
+}
+
+func sortedMapKeys(m map[string]struct{}) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func hasPlannedFor(planned []plannedNativeFile, envKey string) bool {
@@ -780,65 +941,4 @@ func encodeTOMLOverrideValue(v any) (string, error) {
 	default:
 		return "", fmt.Errorf("unsupported TOML override value type %T", v)
 	}
-}
-
-// seedPersonalAuthFiles copies read-only personal OAuth/auth credential files
-// (auth.json / oauth.json) from the member's personal CLI config dir into the
-// isolated run-env overlay ONLY if the frozen bundle did not write that file.
-func seedPersonalAuthFiles(baseEnv []string, envVars []string, homeRel []string, runRoot *os.Root, subDir string) error {
-	var sourceDir string
-	for _, k := range envVars {
-		if v := envLookup(baseEnv, k); v != "" {
-			sourceDir = v
-			break
-		}
-	}
-	if sourceDir == "" {
-		home := envLookup(baseEnv, "HOME")
-		if home == "" {
-			home = envLookup(baseEnv, "USERPROFILE")
-		}
-		if home == "" {
-			return nil
-		}
-		parts := append([]string{home}, homeRel...)
-		sourceDir = filepath.Join(parts...)
-	}
-	info, err := os.Stat(sourceDir)
-	if err != nil || !info.IsDir() {
-		return nil
-	}
-	destRoot, err := openSubRoot(runRoot, subDir, 0o700)
-	if err != nil {
-		return err
-	}
-	defer destRoot.Close()
-	for _, name := range []string{"auth.json", "oauth.json", "credentials.json"} {
-		if _, err := destRoot.Lstat(name); err == nil {
-			continue
-		}
-		srcPath := filepath.Join(sourceDir, name)
-		fi, err := os.Lstat(srcPath)
-		if err != nil || fi.IsDir() || fi.Mode()&fs.ModeSymlink != 0 {
-			continue
-		}
-		content, err := os.ReadFile(srcPath)
-		if err != nil || len(bytes.TrimSpace(content)) == 0 {
-			continue
-		}
-		if err := writeFileAtomically(destRoot, name, content, 0o600, false); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func envLookup(entries []string, key string) string {
-	for i := len(entries) - 1; i >= 0; i-- {
-		k, v, ok := strings.Cut(entries[i], "=")
-		if ok && strings.EqualFold(k, key) {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
 }

@@ -476,6 +476,9 @@ func releaseWriter(
 	if err := sendWorktreeRelease(ctx, runtime, receipt); err != nil {
 		return nil, err
 	}
+	if err := purgeStaleLaunchRunEnv(runtime.enrollment.Scope(), receipt.OwnerRunID, receipt.LaunchID); err != nil {
+		return nil, fmt.Errorf("purge stopped launch run-env for run %s launch %s: %w", receipt.OwnerRunID, receipt.LaunchID, err)
+	}
 	if err := runtime.store.AcknowledgeWorktreeRelease(ctx, worktreeID, runID, receipt.LaunchID, receipt.ReceiptID, utcNow()); err != nil {
 		return nil, err
 	}
@@ -532,6 +535,10 @@ func replayWorktreeReleases(ctx context.Context, runtime *daemonRuntime, stdout 
 		current := receipt
 		if err := sendWorktreeRelease(ctx, runtime, &current); err != nil {
 			failures = append(failures, err)
+			continue
+		}
+		if err := purgeStaleLaunchRunEnv(runtime.enrollment.Scope(), receipt.OwnerRunID, receipt.LaunchID); err != nil {
+			failures = append(failures, fmt.Errorf("purge stopped launch run-env for run %s launch %s: %w", receipt.OwnerRunID, receipt.LaunchID, err))
 			continue
 		}
 		if err := runtime.store.AcknowledgeWorktreeRelease(ctx, receipt.WorktreeID, receipt.OwnerRunID, receipt.LaunchID, receipt.ReceiptID, utcNow()); err != nil {

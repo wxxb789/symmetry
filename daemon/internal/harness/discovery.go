@@ -596,8 +596,15 @@ func nonEmptyStringField(item map[string]any, key string) bool {
 	return ok && strings.TrimSpace(text) != ""
 }
 
-// parseModelsLines reads one identity per line from a dedicated list command.
-// Prose, flags, and option examples are rejected by the token rules.
+// openCodeLineModel matches OpenCode's native `opencode models` line output:
+// one `providerID/id` identifier per line (non-empty providerID + `/` +
+// non-empty model id), cleanly rejecting bare words, prose, and malformed
+// numeric scalars like `1e++` or `1e999`.
+var openCodeLineModel = regexp.MustCompile(`^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:-]+$`)
+
+// parseModelsLines reads one `providerID/id` identity per line from OpenCode's
+// dedicated `opencode models` command. Prose, flags, option examples, and
+// non-native scalars are rejected by requiring the native `providerID/id` format.
 func parseModelsLines(raw []byte) []Model {
 	found := map[string]string{}
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -605,23 +612,23 @@ func parseModelsLines(raw []byte) []Model {
 		if line == "" || strings.Contains(line, " ") || strings.Contains(line, "\t") {
 			continue
 		}
-		token := strings.Trim(line, "()[]{},;:\"'`<>|*")
-		if !modelToken(token) {
+		if len(line) < 3 || len(line) > 64 || !openCodeLineModel.MatchString(line) {
 			continue
 		}
-		found[token] = "listed"
+		provider, id, ok := strings.Cut(line, "/")
+		if !ok || provider == "" || id == "" || strings.HasPrefix(provider, "-") || strings.HasPrefix(provider, ".") || strings.HasPrefix(id, "-") || strings.HasPrefix(id, ".") {
+			continue
+		}
+		if !modelToken(line) {
+			continue
+		}
+		found[line] = "listed"
 	}
 	return sortedModels(found)
 }
 
-// numericLikeScalar matches bare numbers and malformed/incomplete scientific
-// notation fragments (e.g. `1e+`, `1e999`, `-3.14`, `0.5e-`) that must never
-// be misclassified as model identifiers in line-mode fallback output.
-var numericLikeScalar = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]*)?$`)
-
-// modelToken accepts provider/model identifiers and rejects prose words, flags,
-// placeholders, bare/malformed numeric scalars, and values that cannot be model
-// identities.
+// modelToken accepts structured model identifiers and rejects prose words,
+// flags, placeholders, and values that cannot be model identities.
 func modelToken(token string) bool {
 	if len(token) < 3 || len(token) > 64 {
 		return false
@@ -630,9 +637,6 @@ func modelToken(token string) bool {
 		return false
 	}
 	if strings.ContainsAny(token, " \t\r\n\\") {
-		return false
-	}
-	if numericLikeScalar.MatchString(token) {
 		return false
 	}
 	hasLetter, hasDigit, hasSeparator := false, false, false
