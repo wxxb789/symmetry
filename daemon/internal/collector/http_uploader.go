@@ -99,7 +99,12 @@ func NewHTTPUploader(options HTTPUploaderOptions) (*HTTPUploader, error) {
 // Upload validates the wire caps locally and returns nil only after control
 // durably acknowledged the exact batch id.
 func (u *HTTPUploader) Upload(ctx context.Context, batch EncodedBatch) error {
-	if err := validateEncodedBatch(batch); err != nil {
+	rawRequest, err := validateEncodedBatch(batch)
+	if err != nil {
+		return err
+	}
+	expectedReq, err := decodeExpectedRequestForAck(rawRequest, batch)
+	if err != nil {
 		return err
 	}
 
@@ -126,7 +131,7 @@ func (u *HTTPUploader) Upload(ctx context.Context, batch EncodedBatch) error {
 	}
 
 	if response.StatusCode >= 200 && response.StatusCode <= 299 {
-		return validateIngestResponseBody(body, batch.BatchID)
+		return validateIngestResponseBody(body, batch.BatchID, expectedReq)
 	}
 
 	rejection := &UploadRejection{Status: response.StatusCode, Code: errorCode(body), Detail: strings.TrimSpace(string(body))}
@@ -171,36 +176,36 @@ func permanentRejectionStatus(status int) bool {
 	}
 }
 
-func validateEncodedBatch(batch EncodedBatch) error {
+func validateEncodedBatch(batch EncodedBatch) ([]byte, error) {
 	if batch.BatchID == "" {
-		return fmt.Errorf("%w: missing batch id", ErrInvalidBatch)
+		return nil, fmt.Errorf("%w: missing batch id", ErrInvalidBatch)
 	}
 	if batch.TurnCount > MaxTurnsPerBatch {
-		return ErrBatchTurnLimit
+		return nil, ErrBatchTurnLimit
 	}
 	if len(batch.Payload) > MaxBatchCompressedBytes {
-		return ErrCompressedBatchTooLarge
+		return nil, ErrCompressedBatchTooLarge
 	}
 	if batch.DecompressedBytes > MaxBatchDecompressedBytes {
-		return ErrDecompressedBatchTooLarge
+		return nil, ErrDecompressedBatchTooLarge
 	}
 	if len(batch.Payload) < 2 || batch.Payload[0] != 0x1f || batch.Payload[1] != 0x8b {
-		return fmt.Errorf("%w: payload is not gzip", ErrInvalidBatch)
+		return nil, fmt.Errorf("%w: payload is not gzip", ErrInvalidBatch)
 	}
 	reader, err := gzip.NewReader(bytes.NewReader(batch.Payload))
 	if err != nil {
-		return fmt.Errorf("%w: invalid gzip payload", ErrInvalidBatch)
+		return nil, fmt.Errorf("%w: invalid gzip payload", ErrInvalidBatch)
 	}
 	defer reader.Close()
 	limited := io.LimitReader(reader, int64(MaxBatchDecompressedBytes)+1)
-	n, err := io.Copy(io.Discard, limited)
+	raw, err := io.ReadAll(limited)
 	if err != nil {
-		return fmt.Errorf("%w: decompress payload: %v", ErrInvalidBatch, err)
+		return nil, fmt.Errorf("%w: decompress payload: %v", ErrInvalidBatch, err)
 	}
-	if n > MaxBatchDecompressedBytes {
-		return ErrDecompressedBatchTooLarge
+	if len(raw) > MaxBatchDecompressedBytes {
+		return nil, ErrDecompressedBatchTooLarge
 	}
-	return nil
+	return raw, nil
 }
 
 func errorCode(body []byte) string {
@@ -246,7 +251,64 @@ type archiveIngestResponseTurn struct {
 	Replayed       bool   `json:"replayed"`
 }
 
-func validateIngestResponseBody(body []byte, expectedBatchID string) error {
+type expectedAckTurn struct {
+	incarnationSeq int
+	turnSeq        int
+}
+
+type expectedAckSession struct {
+	turns []expectedAckTurn
+}
+
+type expectedAckRequest struct {
+	sessions []expectedAckSession
+	total    int
+}
+
+func decodeExpectedRequestForAck(raw []byte, batch EncodedBatch) (*expectedAckRequest, error) {
+	var req struct {
+		BatchID  string `json:"batch_id"`
+		Sessions []struct {
+			Turns []struct {
+				IncarnationSeq int `json:"incarnation_seq"`
+				TurnSeq        int `json:"turn_seq"`
+			} `json:"turns"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, fmt.Errorf("%w: parse encoded batch json: %v", ErrInvalidBatch, err)
+	}
+	if req.BatchID != "" && req.BatchID != batch.BatchID {
+		return nil, fmt.Errorf("%w: encoded batch_id %q does not match metadata %q", ErrInvalidBatch, req.BatchID, batch.BatchID)
+	}
+	if len(req.Sessions) == 0 {
+		if batch.TurnCount > 0 {
+			// Non-archive synthetic test fixture payloads (e.g. `{"hello":"archive"}`)
+			// without sessions still require non-empty receipt coverage for batch.TurnCount.
+			return &expectedAckRequest{total: batch.TurnCount}, nil
+		}
+		return &expectedAckRequest{}, nil
+	}
+	out := &expectedAckRequest{
+		sessions: make([]expectedAckSession, 0, len(req.Sessions)),
+	}
+	for _, s := range req.Sessions {
+		expSess := expectedAckSession{
+			turns: make([]expectedAckTurn, 0, len(s.Turns)),
+		}
+		for _, t := range s.Turns {
+			expSess.turns = append(expSess.turns, expectedAckTurn{
+				incarnationSeq: t.IncarnationSeq,
+				turnSeq:        t.TurnSeq,
+			})
+			out.total++
+		}
+		out.sessions = append(out.sessions, expSess)
+	}
+	return out, nil
+}
+
+func validateIngestResponseBody(body []byte, expectedBatchID string, expected *expectedAckRequest) error {
 	if len(body) == 0 {
 		return fmt.Errorf("collector: empty ingest ack for batch %s", expectedBatchID)
 	}
@@ -268,6 +330,7 @@ func validateIngestResponseBody(body []byte, expectedBatchID string) error {
 	if !isLowerUUID(ack.BatchID) || ack.BatchID != expectedBatchID {
 		return fmt.Errorf("collector: ingest ack batch_id %q does not match sent batch %s", ack.BatchID, expectedBatchID)
 	}
+	seenTurnIDs := make(map[string]struct{})
 	for _, sess := range ack.Sessions {
 		if !isLowerUUID(sess.SessionID) || !isSafeWireSeq(sess.IncarnationSeq) {
 			return fmt.Errorf("collector: invalid session entry in ingest ack for batch %s", expectedBatchID)
@@ -276,6 +339,66 @@ func validateIngestResponseBody(body []byte, expectedBatchID string) error {
 			if !isLowerUUID(turn.TurnID) || !isSafeWireSeq(turn.IncarnationSeq) || !isSafeWireSeq(turn.TurnSeq) {
 				return fmt.Errorf("collector: invalid turn entry in ingest ack for batch %s", expectedBatchID)
 			}
+			if _, dup := seenTurnIDs[turn.TurnID]; dup {
+				return fmt.Errorf("collector: duplicate turn_id %s in ingest ack for batch %s", turn.TurnID, expectedBatchID)
+			}
+			seenTurnIDs[turn.TurnID] = struct{}{}
+		}
+	}
+	if expected == nil {
+		return nil
+	}
+	if len(expected.sessions) > 0 {
+		if len(ack.Sessions) != len(expected.sessions) {
+			return fmt.Errorf("collector: ingest ack session count %d does not cover sent sessions %d for batch %s",
+				len(ack.Sessions), len(expected.sessions), expectedBatchID)
+		}
+		for i, expSess := range expected.sessions {
+			gotSess := ack.Sessions[i]
+			if len(gotSess.Turns) != len(expSess.turns) {
+				return fmt.Errorf("collector: ingest ack session[%d] turn count %d does not cover sent turns %d for batch %s",
+					i, len(gotSess.Turns), len(expSess.turns), expectedBatchID)
+			}
+			// Verify exact coordinate coverage per session. Control may bump
+			// source incarnation_seq to a higher unique control_incarnation_seq
+			// on conflict, so map each source incarnation_seq consistently and
+			// verify every turn_seq matches exactly.
+			srcToCtrlInc := make(map[int]int)
+			seenCoords := make(map[expectedAckTurn]struct{}, len(gotSess.Turns))
+			for j, expTurn := range expSess.turns {
+				gotTurn := gotSess.Turns[j]
+				if gotTurn.TurnSeq != expTurn.turnSeq {
+					return fmt.Errorf("collector: ingest ack session[%d] turn[%d] turn_seq %d does not match sent %d for batch %s",
+						i, j, gotTurn.TurnSeq, expTurn.turnSeq, expectedBatchID)
+				}
+				if gotTurn.IncarnationSeq < expTurn.incarnationSeq {
+					return fmt.Errorf("collector: ingest ack session[%d] turn[%d] incarnation_seq %d precedes sent %d for batch %s",
+						i, j, gotTurn.IncarnationSeq, expTurn.incarnationSeq, expectedBatchID)
+				}
+				if prevCtrl, ok := srcToCtrlInc[expTurn.incarnationSeq]; ok {
+					if prevCtrl != gotTurn.IncarnationSeq {
+						return fmt.Errorf("collector: ingest ack session[%d] inconsistent incarnation mapping for source incarnation %d in batch %s",
+							i, expTurn.incarnationSeq, expectedBatchID)
+					}
+				} else {
+					srcToCtrlInc[expTurn.incarnationSeq] = gotTurn.IncarnationSeq
+				}
+				coord := expectedAckTurn{incarnationSeq: gotTurn.IncarnationSeq, turnSeq: gotTurn.TurnSeq}
+				if _, dup := seenCoords[coord]; dup {
+					return fmt.Errorf("collector: ingest ack session[%d] duplicate turn coordinate (%d,%d) for batch %s",
+						i, coord.incarnationSeq, coord.turnSeq, expectedBatchID)
+				}
+				seenCoords[coord] = struct{}{}
+			}
+		}
+	} else if expected.total > 0 {
+		totalGot := 0
+		for _, sess := range ack.Sessions {
+			totalGot += len(sess.Turns)
+		}
+		if len(ack.Sessions) == 0 || totalGot < expected.total {
+			return fmt.Errorf("collector: ingest ack covers %d turns across %d sessions, want at least %d turns for batch %s",
+				totalGot, len(ack.Sessions), expected.total, expectedBatchID)
 		}
 	}
 	return nil

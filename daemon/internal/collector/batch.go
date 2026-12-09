@@ -698,20 +698,11 @@ func ValidateArchiveIngestRequest(req ArchiveIngestRequest) error {
 	if !isLowerUUID(req.InstanceID) {
 		return fmt.Errorf("%w: invalid instance_id %q", ErrInvalidBatch, req.InstanceID)
 	}
-	if req.BatchID != "" && !isLowerUUID(req.BatchID) {
+	if !isLowerUUID(req.BatchID) {
 		return fmt.Errorf("%w: invalid batch_id %q", ErrInvalidBatch, req.BatchID)
 	}
 	if len(req.Sessions) < 1 || len(req.Sessions) > 32 {
 		return fmt.Errorf("%w: sessions count %d out of [1,32]", ErrInvalidBatch, len(req.Sessions))
-	}
-	if req.BatchID != "" {
-		sessionsBytes, err := encodeJSON(req.Sessions)
-		if err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidBatch, err)
-		}
-		if computeBatchUUID(req.InstanceID, sessionsBytes) != req.BatchID {
-			return ErrBatchIDMismatch
-		}
 	}
 	for _, sess := range req.Sessions {
 		if len(sess.NativeSessionID) < 1 || len(sess.NativeSessionID) > 256 {
@@ -802,6 +793,13 @@ func ValidateArchiveIngestRequest(req ArchiveIngestRequest) error {
 				}
 			}
 		}
+	}
+	sessionsBytes, err := encodeJSON(req.Sessions)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidBatch, err)
+	}
+	if computeBatchUUID(req.InstanceID, sessionsBytes) != req.BatchID {
+		return ErrBatchIDMismatch
 	}
 	return nil
 }

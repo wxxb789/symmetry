@@ -85,7 +85,7 @@ type OutboxStage struct {
 // auth failures on every 30s tick until recovery or re-authentication clears it.
 type OutboxBlockStore interface {
 	MarkOutboxBlocked(ctx context.Context, sourceID, stageID string, block OutboxBlock) error
-	ClearOutboxBlock(ctx context.Context, sourceID string) error
+	ClearOutboxBlock(ctx context.Context, sourceID, stageID string) error
 }
 
 // CursorStore is the single-writer durable cursor and outbox persistence
@@ -261,10 +261,13 @@ func (s *MemoryCursorStore) MarkOutboxBlocked(_ context.Context, sourceID, stage
 	return nil
 }
 
-func (s *MemoryCursorStore) ClearOutboxBlock(_ context.Context, sourceID string) error {
+func (s *MemoryCursorStore) ClearOutboxBlock(_ context.Context, sourceID, stageID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if sourceID == "" {
+		if stageID != "" {
+			return ErrOutboxStageMismatch
+		}
 		for id, stage := range s.outbox {
 			if stage.Blocked != nil {
 				stage.Blocked = nil
@@ -275,7 +278,10 @@ func (s *MemoryCursorStore) ClearOutboxBlock(_ context.Context, sourceID string)
 	}
 	stage, ok := s.outbox[sourceID]
 	if !ok {
-		return nil
+		return ErrOutboxStageMismatch
+	}
+	if stageID != "" && stage.StageID != stageID {
+		return ErrOutboxStageMismatch
 	}
 	stage.Blocked = nil
 	s.outbox[sourceID] = stage

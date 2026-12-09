@@ -125,12 +125,7 @@ func TestTeamCredentialFromLaunchPathIsScrubbedBySeparateCollectorRuntime(t *tes
 			uploadedBytes = append(uploadedBytes, raw)
 			mu.Unlock()
 			w.Header().Set("content-type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schema_version": "symmetry.v2.archive_ingest_response",
-				"batch_id":       req.BatchID,
-				"replayed":       false,
-				"sessions":       []any{},
-			})
+			_, _ = w.Write(validIngestAck(req))
 		default:
 			http.NotFound(w, r)
 		}
@@ -229,12 +224,7 @@ func TestBuildCollectorWiresManagedLaunchesAndSwitchReceiptsFromStateStore(t *te
 		reqs = append(reqs, req)
 		mu.Unlock()
 		w.Header().Set("content-type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"schema_version": "symmetry.v2.archive_ingest_response",
-			"batch_id":       req.BatchID,
-			"replayed":       false,
-			"sessions":       []any{},
-		})
+		_, _ = w.Write(validIngestAck(req))
 	}))
 	defer server.Close()
 
@@ -340,12 +330,7 @@ func TestRecoverCollectorHonorsCLIFlagsAndReportsRetainedStagesHonestly(t *testi
 			return
 		}
 		w.Header().Set("content-type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"schema_version": "symmetry.v2.archive_ingest_response",
-			"batch_id":       req.BatchID,
-			"replayed":       false,
-			"sessions":       []any{},
-		})
+		_, _ = w.Write(validIngestAck(req))
 	}))
 	defer server.Close()
 
@@ -422,12 +407,7 @@ func TestServeRuntimeJoinsCollectorGoroutineOnShutdown(t *testing.T) {
 				return
 			}
 			w.Header().Set("content-type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"schema_version": "symmetry.v2.archive_ingest_response",
-				"batch_id":       req.BatchID,
-				"replayed":       false,
-				"sessions":       []any{},
-			})
+			_, _ = w.Write(validIngestAck(req))
 		default:
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}

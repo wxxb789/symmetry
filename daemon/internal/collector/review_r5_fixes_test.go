@@ -34,6 +34,25 @@ func TestR5ExplicitNullSeedCaseFold(t *testing.T) {
 	}
 
 	validHash := strings.Repeat("c", 64)
+	validBaseSessions, err := encodeJSON([]ArchiveIngestSession{{
+		NativeSessionID:     "sess-seed-casefold",
+		HarnessKind:         "claude",
+		Origin:              OriginSymmetryRun,
+		StartedAt:           "2026-06-15T00:00:00Z",
+		LastActivityAt:      "2026-06-15T00:00:00Z",
+		SeededFromSessionID: "src-0",
+		Turns: []ArchiveIngestTurn{{
+			IncarnationSeq: 1,
+			TurnSeq:        1,
+			Role:           RoleUser,
+			ContentText:    "hello",
+			ContentSHA256:  validHash,
+		}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validBatchID := computeBatchUUID("11111111-2222-3333-4444-555555555555", validBaseSessions)
 	makePayload := func(extraField string) string {
 		extra := ""
 		if extraField != "" {
@@ -41,6 +60,7 @@ func TestR5ExplicitNullSeedCaseFold(t *testing.T) {
 		}
 		return fmt.Sprintf(`{
 			"schema_version": %q,
+			"batch_id": %q,
 			"instance_id": "11111111-2222-3333-4444-555555555555",
 			"sessions": [{
 				"native_session_id": "sess-seed-casefold",
@@ -58,7 +78,7 @@ func TestR5ExplicitNullSeedCaseFold(t *testing.T) {
 					"content_sha256": %q
 				}]
 			}]
-		}`, ArchiveIngestSchemaVersion, extra, validHash)
+		}`, ArchiveIngestSchemaVersion, validBatchID, extra, validHash)
 	}
 
 	for _, tc := range []struct {

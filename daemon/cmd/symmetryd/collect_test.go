@@ -74,14 +74,49 @@ func (r *ingestRecorder) handler(t *testing.T) http.HandlerFunc {
 		r.batches = append(r.batches, captured)
 		r.mu.Unlock()
 		w.Header().Set("content-type", "application/json")
-		ack, _ := json.Marshal(map[string]any{
-			"schema_version": "symmetry.v2.archive_ingest_response",
-			"batch_id":       batch.BatchID,
-			"replayed":       false,
-			"sessions":       []any{},
-		})
-		_, _ = w.Write(ack)
+		_, _ = w.Write(validIngestAck(batch))
 	}
+}
+
+func validIngestAck(req collector.ArchiveIngestRequest) []byte {
+	sessions := make([]map[string]any, 0, len(req.Sessions))
+	for si, s := range req.Sessions {
+		turns := make([]map[string]any, 0, len(s.Turns))
+		maxInc := 1
+		for ti, tr := range s.Turns {
+			if tr.IncarnationSeq > maxInc {
+				maxInc = tr.IncarnationSeq
+			}
+			turns = append(turns, map[string]any{
+				"turn_id":         "00000000-0000-4000-8000-" + hexUint48(uint64(si+1)<<32|uint64(ti+1)),
+				"incarnation_seq": tr.IncarnationSeq,
+				"turn_seq":        tr.TurnSeq,
+				"replayed":        false,
+			})
+		}
+		sessions = append(sessions, map[string]any{
+			"session_id":      "aaaaaaaa-aaaa-4aaa-8aaa-" + hexUint48(uint64(si+1)),
+			"incarnation_seq": maxInc,
+			"turns":           turns,
+		})
+	}
+	ack, _ := json.Marshal(map[string]any{
+		"schema_version": "symmetry.v2.archive_ingest_response",
+		"batch_id":       req.BatchID,
+		"replayed":       false,
+		"sessions":       sessions,
+	})
+	return ack
+}
+
+func hexUint48(v uint64) string {
+	const digits = "0123456789abcdef"
+	var out [12]byte
+	for i := 11; i >= 0; i-- {
+		out[i] = digits[v&0xf]
+		v >>= 4
+	}
+	return string(out[:])
 }
 
 func (r *ingestRecorder) attempted() []string {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
@@ -121,34 +122,80 @@ func runCollectLoop(ctx context.Context, runtime *daemonRuntime, opts collectorO
 	if interval <= 0 {
 		interval = defaultCollectorRescan
 	}
-	var ticker *time.Ticker
-	var tickCh <-chan time.Time
-	if !opts.Once {
-		ticker = time.NewTicker(interval)
-		defer ticker.Stop()
-		tickCh = ticker.C
-	}
-
-	backoff := time.Second
-	for {
+	if opts.Once {
 		if err := runtime.refreshScrubRegistry(); err != nil {
 			fmt.Fprintf(out, "collector: scrub registry refresh failed: %v\n", err)
-			if opts.Once {
-				return err
-			}
-			if !sleepOrDone(ctx, backoff) {
-				return nil
-			}
-			continue
+			return err
 		}
 		syncErr := engine.Sync(ctx)
 		if ctx.Err() != nil {
 			return nil
 		}
 		_, _ = store.Checkpoint(ctx)
+		reportCollectorError(out, syncErr)
+		return syncErr
+	}
 
-		if errors.Is(syncErr, collector.ErrDiskFull) {
-			fmt.Fprintf(out, "collector: %v; backing off %s\n", syncErr, backoff)
+	// P2-1: Decouple authoritative discovery/staging from slow HTTP egress.
+	// Discovery runs on the authoritative rescan ticker + fsnotify hints and
+	// stages batches into SQLite; a dedicated upload worker drains pending
+	// outbox stages independently so stalled uploads never starve discovery.
+	uploadWake := make(chan struct{}, 1)
+	signalUpload := func() {
+		select {
+		case uploadWake <- struct{}{}:
+		default:
+		}
+	}
+
+	var uploadWG sync.WaitGroup
+	uploadWG.Add(1)
+	go func() {
+		defer uploadWG.Done()
+		uploadTicker := time.NewTicker(interval)
+		defer uploadTicker.Stop()
+		backoff := time.Second
+		for {
+			uploadErr := engine.UploadPending(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			_, _ = store.Checkpoint(ctx)
+			if errors.Is(uploadErr, collector.ErrDiskFull) {
+				fmt.Fprintf(out, "collector: %v; backing off %s\n", uploadErr, backoff)
+				if !sleepOrDone(ctx, backoff) {
+					return
+				}
+				if backoff < time.Minute {
+					backoff *= 2
+				}
+				continue
+			}
+			backoff = time.Second
+			reportCollectorError(out, uploadErr)
+			select {
+			case <-ctx.Done():
+				return
+			case <-uploadWake:
+			case <-uploadTicker.C:
+			}
+		}
+	}()
+	defer uploadWG.Wait()
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	backoff := time.Second
+	for {
+		discoverErr := engine.DiscoverAndStage(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		signalUpload()
+		_, _ = store.Checkpoint(ctx)
+
+		if errors.Is(discoverErr, collector.ErrDiskFull) {
+			fmt.Fprintf(out, "collector: %v; backing off %s\n", discoverErr, backoff)
 			if !sleepOrDone(ctx, backoff) {
 				return nil
 			}
@@ -158,21 +205,7 @@ func runCollectLoop(ctx context.Context, runtime *daemonRuntime, opts collectorO
 			continue
 		}
 		backoff = time.Second
-		if syncErr != nil {
-			switch {
-			case errors.Is(syncErr, collector.ErrUploadUnauthorized):
-				fmt.Fprintf(out, "collector: auth failure (blocked pending re-auth/recovery): %v\n", syncErr)
-			case collector.IsTerminalReject(syncErr):
-				fmt.Fprintf(out, "collector: permanent batch rejection (blocked pending recovery): %v\n", syncErr)
-			case !collector.IsTransientUploadError(syncErr):
-				fmt.Fprintf(out, "collector: non-transient error: %v\n", syncErr)
-			default:
-				fmt.Fprintf(out, "collector: %v\n", syncErr)
-			}
-		}
-		if opts.Once {
-			return syncErr
-		}
+		reportCollectorError(out, discoverErr)
 
 		var hint <-chan struct{}
 		if hints != nil {
@@ -181,9 +214,25 @@ func runCollectLoop(ctx context.Context, runtime *daemonRuntime, opts collectorO
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-tickCh:
+		case <-ticker.C:
 		case <-hint:
 		}
+	}
+}
+
+func reportCollectorError(out io.Writer, err error) {
+	if err == nil {
+		return
+	}
+	switch {
+	case errors.Is(err, collector.ErrUploadUnauthorized):
+		fmt.Fprintf(out, "collector: auth failure (blocked pending re-auth/recovery): %v\n", err)
+	case collector.IsTerminalReject(err):
+		fmt.Fprintf(out, "collector: permanent batch rejection (blocked pending recovery): %v\n", err)
+	case !collector.IsTransientUploadError(err):
+		fmt.Fprintf(out, "collector: non-transient error: %v\n", err)
+	default:
+		fmt.Fprintf(out, "collector: %v\n", err)
 	}
 }
 
@@ -199,17 +248,16 @@ func buildCollector(ctx context.Context, runtime *daemonRuntime, opts collectorO
 	}
 
 	managed := append([]collector.ManagedWorktree(nil), opts.Managed...)
-	if runtime.store != nil {
-		dynamicManaged, err := loadManagedWorktreesFromStore(ctx, runtime.store, opts.Repositories)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("collect: load managed launches: %w", err)
-		}
-		managed = mergeManagedWorktrees(managed, dynamicManaged)
-	}
-
 	authority, err := collector.NewEnrolledAuthority(opts.Repositories, managed)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if runtime.store != nil {
+		reposCopy := append([]collector.Repository(nil), opts.Repositories...)
+		storeRef := runtime.store
+		authority.SetManagedProvider(func(lookupCtx context.Context) ([]collector.ManagedWorktree, error) {
+			return loadManagedWorktreesFromStore(lookupCtx, storeRef, reposCopy)
+		})
 	}
 
 	store, err := collector.OpenSQLiteCursorStore(opts.DatabasePath)
@@ -245,6 +293,7 @@ func buildCollector(ctx context.Context, runtime *daemonRuntime, opts collectorO
 		Authority:      authority,
 		SwitchReceipts: receipts,
 		Scrubber:       boundaryScrubber{runtime.boundary},
+		RefreshSecrets: runtime.refreshScrubRegistry,
 		Uploader:       uploader,
 		Cursors:        store,
 		RescanInterval: interval,
@@ -350,33 +399,6 @@ func hasRepositorySlug(repos []collector.Repository, slug string) bool {
 		}
 	}
 	return false
-}
-
-func mergeManagedWorktrees(explicit, dynamic []collector.ManagedWorktree) []collector.ManagedWorktree {
-	type key struct {
-		harness string
-		session string
-		runID   string
-	}
-	seen := make(map[key]struct{}, len(explicit))
-	out := make([]collector.ManagedWorktree, 0, len(explicit)+len(dynamic))
-	for _, m := range explicit {
-		k := key{harness: m.HarnessKind, session: m.NativeSessionID, runID: m.RunID}
-		if _, ok := seen[k]; ok {
-			continue
-		}
-		seen[k] = struct{}{}
-		out = append(out, m)
-	}
-	for _, m := range dynamic {
-		k := key{harness: m.HarnessKind, session: m.NativeSessionID, runID: m.RunID}
-		if _, ok := seen[k]; ok {
-			continue
-		}
-		seen[k] = struct{}{}
-		out = append(out, m)
-	}
-	return out
 }
 
 type boundaryScrubber struct {

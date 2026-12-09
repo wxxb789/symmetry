@@ -92,12 +92,17 @@ func openRuntimeAt(ctx context.Context, statePath string) (*daemonRuntime, error
 		_ = store.Close()
 		return nil, err
 	}
+	custody.activeRunIDs = activeRunIDsLoader(store)
 	// The durable instance credential is itself a bearer secret; preload it
 	// alongside any active/recent team credentials from the runtime scrub custody.
+	// Fail closed if the custody file exists on disk and cannot be decrypted/parsed.
 	initialSecrets := []string{token}
-	if activeTeamSecrets, err := custody.ActiveValues(); err == nil {
-		initialSecrets = append(initialSecrets, activeTeamSecrets...)
+	activeTeamSecrets, err := custody.ActiveValues()
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("load runtime scrub custody: %w", err)
 	}
+	initialSecrets = append(initialSecrets, activeTeamSecrets...)
 	if err := boundary.Register(initialSecrets); err != nil {
 		_ = store.Close()
 		return nil, err
@@ -137,6 +142,13 @@ func (r *daemonRuntime) instanceID() string { return r.enrollment.InstanceID }
 // occurrences of active/recently-rotated team credentials without persisting
 // plaintext secrets to SQLite or logs.
 func (r *daemonRuntime) registerTeamSecret(secretValue string) error {
+	return r.registerTeamSecretForRun("", secretValue)
+}
+
+// registerTeamSecretForRun records a decrypted team_credential pinned to a
+// specific runID so it is protected from TTL/cap eviction while the run's
+// local writer lock remains active.
+func (r *daemonRuntime) registerTeamSecretForRun(runID, secretValue string) error {
 	if r == nil || r.boundary == nil {
 		return egress.ErrUnavailable
 	}
@@ -144,11 +156,32 @@ func (r *daemonRuntime) registerTeamSecret(secretValue string) error {
 		return errors.New("team secret value is empty")
 	}
 	if r.custody != nil {
-		if err := r.custody.Record([]string{secretValue}, teamScrubCustodyTTL); err != nil {
+		if err := r.custody.RecordForRun(runID, []string{secretValue}, teamScrubCustodyTTL); err != nil {
 			return fmt.Errorf("record team credential in scrub custody: %w", err)
 		}
 	}
 	return r.refreshScrubRegistry()
+}
+
+func activeRunIDsLoader(store *state.Store) func() map[string]struct{} {
+	if store == nil {
+		return nil
+	}
+	return func() map[string]struct{} {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		locks, err := store.WorktreeLocks(ctx)
+		if err != nil || len(locks) == 0 {
+			return nil
+		}
+		active := make(map[string]struct{}, len(locks))
+		for _, lock := range locks {
+			if lock.OwnerRunID != "" && lock.LaunchState != state.LaunchStateStopped {
+				active[lock.OwnerRunID] = struct{}{}
+			}
+		}
+		return active
+	}
 }
 
 // refreshScrubRegistry reloads active and recently rotated team credential

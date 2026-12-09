@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,37 @@ import (
 	"sync/atomic"
 	"testing"
 )
+
+func validIngestAckForRequest(req ArchiveIngestRequest) []byte {
+	sessions := make([]map[string]any, 0, len(req.Sessions))
+	for si, s := range req.Sessions {
+		turns := make([]map[string]any, 0, len(s.Turns))
+		maxInc := 1
+		for ti, tr := range s.Turns {
+			if tr.IncarnationSeq > maxInc {
+				maxInc = tr.IncarnationSeq
+			}
+			turns = append(turns, map[string]any{
+				"turn_id":         fmt.Sprintf("00000000-0000-4000-8000-%04x%08x", si+1, ti+1),
+				"incarnation_seq": tr.IncarnationSeq,
+				"turn_seq":        tr.TurnSeq,
+				"replayed":        false,
+			})
+		}
+		sessions = append(sessions, map[string]any{
+			"session_id":      fmt.Sprintf("aaaaaaaa-aaaa-4aaa-8aaa-%012x", si+1),
+			"incarnation_seq": maxInc,
+			"turns":           turns,
+		})
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"schema_version": "symmetry.v2.archive_ingest_response",
+		"batch_id":       req.BatchID,
+		"replayed":       false,
+		"sessions":       sessions,
+	})
+	return raw
+}
 
 func encodedTestBatch(t *testing.T, payload []byte) EncodedBatch {
 	t.Helper()
@@ -58,7 +91,7 @@ func TestHTTPUploaderPostsCompressedInstanceAuthenticatedBatch(t *testing.T) {
 			t.Errorf("unexpected body: %s", body)
 		}
 		w.Header().Set("content-type", "application/json")
-		_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[]}`))
+		_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`))
 	}))
 	defer server.Close()
 
@@ -240,6 +273,57 @@ func TestHTTPUploaderRejectsInvalid2xxAcks(t *testing.T) {
 		err = uploader.Upload(context.Background(), encodedTestBatch(t, []byte(`{"x":1}`)))
 		if err == nil || !strings.Contains(err.Error(), "simulated body read failure") {
 			t.Fatalf("body read error must not settle outbox, got %v", err)
+		}
+	})
+
+	t.Run("empty_sessions_for_nonempty_batch_rejected", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("content-type", "application/json")
+			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[]}`))
+		}))
+		defer server.Close()
+		uploader, err := NewHTTPUploader(HTTPUploaderOptions{BaseURL: server.URL, InstanceToken: "sym_inst_test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = uploader.Upload(context.Background(), encodedTestBatch(t, []byte(`{"batch_id":"11111111-1111-4111-8111-111111111111","sessions":[{"turns":[{"incarnation_seq":1,"turn_seq":1}]}]}`)))
+		if err == nil || !strings.Contains(err.Error(), "does not cover sent sessions") {
+			t.Fatalf("empty sessions ack must be rejected for non-empty batch, got %v", err)
+		}
+	})
+
+	t.Run("missing_turn_coordinate_in_ack_rejected", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("content-type", "application/json")
+			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","incarnation_seq":1,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","incarnation_seq":1,"turn_seq":1,"replayed":false}]}]}`))
+		}))
+		defer server.Close()
+		uploader, err := NewHTTPUploader(HTTPUploaderOptions{BaseURL: server.URL, InstanceToken: "sym_inst_test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch := encodedTestBatch(t, []byte(`{"batch_id":"11111111-1111-4111-8111-111111111111","sessions":[{"turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":1,"turn_seq":2}]}]}`))
+		batch.TurnCount = 2
+		err = uploader.Upload(context.Background(), batch)
+		if err == nil || !strings.Contains(err.Error(), "does not cover sent turns") {
+			t.Fatalf("partial turn ack must be rejected, got %v", err)
+		}
+	})
+
+	t.Run("bumped_control_incarnation_seq_accepted_when_consistent", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("content-type", "application/json")
+			_, _ = w.Write([]byte(`{"schema_version":"symmetry.v2.archive_ingest_response","batch_id":"11111111-1111-4111-8111-111111111111","replayed":false,"sessions":[{"session_id":"aaaaaaaa-aaaa-4aaa-8aaa-000000000001","incarnation_seq":3,"turns":[{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000001","incarnation_seq":3,"turn_seq":1,"replayed":false},{"turn_id":"bbbbbbbb-bbbb-4bbb-8bbb-000000000002","incarnation_seq":3,"turn_seq":2,"replayed":false}]}]}`))
+		}))
+		defer server.Close()
+		uploader, err := NewHTTPUploader(HTTPUploaderOptions{BaseURL: server.URL, InstanceToken: "sym_inst_test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch := encodedTestBatch(t, []byte(`{"batch_id":"11111111-1111-4111-8111-111111111111","sessions":[{"turns":[{"incarnation_seq":1,"turn_seq":1},{"incarnation_seq":1,"turn_seq":2}]}]}`))
+		batch.TurnCount = 2
+		if err := uploader.Upload(context.Background(), batch); err != nil {
+			t.Fatalf("consistent bumped incarnation_seq should be accepted, got %v", err)
 		}
 	})
 }

@@ -177,10 +177,12 @@ func (f AuthorityFunc) Authorize(ctx context.Context, ref SourceRef) (Authorizat
 // (worktree physical identity + live origin remote) without ever persisting
 // raw paths into OutboxStage.
 type EnrolledAuthority struct {
-	repos         []Repository
-	managed       []ManagedWorktree
-	adHocMu       sync.RWMutex
-	adHocBindings map[string]adHocWorktreeBinding
+	repos           []Repository
+	managed         []ManagedWorktree
+	managedMu       sync.RWMutex
+	managedProvider ManagedWorktreeProvider
+	adHocMu         sync.RWMutex
+	adHocBindings   map[string]adHocWorktreeBinding
 }
 
 type adHocWorktreeBinding struct {
@@ -283,7 +285,7 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 	if !ok {
 		return Authorization{}, false, nil
 	}
-	auth, admitted, _, err := a.authorizeFromProbe(ref, cwd, probe, true)
+	auth, admitted, _, err := a.authorizeFromProbe(ctx, ref, cwd, probe, true)
 	return auth, admitted, err
 }
 
@@ -293,6 +295,7 @@ func (a *EnrolledAuthority) Authorize(ctx context.Context, ref SourceRef) (Autho
 // ad-hoc repository matched but physical filesystem identity could not be read
 // (so callers distinguish an incomplete probe from a confirmed revocation).
 func (a *EnrolledAuthority) authorizeFromProbe(
+	ctx context.Context,
 	ref SourceRef,
 	resolvedCWD string,
 	probe gitWorktreeProbe,
@@ -302,7 +305,11 @@ func (a *EnrolledAuthority) authorizeFromProbe(
 	if sessionOwner == "" {
 		sessionOwner = ref.NativeSessionID
 	}
-	for _, managed := range a.managed {
+	managedList, err := a.effectiveManaged(ctx)
+	if err != nil {
+		return Authorization{}, false, true, err
+	}
+	for _, managed := range managedList {
 		if managed.HarnessKind != ref.Kind {
 			continue
 		}
@@ -396,11 +403,15 @@ func (a *EnrolledAuthority) VerifyOutbox(ctx context.Context, ref OutboxAuthRef)
 	}
 	switch ref.Binding.Origin {
 	case OriginSymmetryRun:
+		managedList, err := a.effectiveManaged(ctx)
+		if err != nil {
+			return OutboxAuthProofMissing, err
+		}
 		sessionOwner := ref.OwnerSessionID
 		if sessionOwner == "" {
 			sessionOwner = ref.NativeSessionID
 		}
-		for _, managed := range a.managed {
+		for _, managed := range managedList {
 			if managed.RunID != ref.Binding.RunID || managed.RepositorySlug != repo.Slug {
 				continue
 			}
@@ -435,11 +446,15 @@ func (a *EnrolledAuthority) VerifyOutbox(ctx context.Context, ref OutboxAuthRef)
 	case OriginLocalAdhoc:
 		// If an enrolled managed claim now owns this harness/native session,
 		// an older local_adhoc stage is superseded and MUST be revoked.
+		managedList, err := a.effectiveManaged(ctx)
+		if err != nil {
+			return OutboxAuthProofMissing, err
+		}
 		sessionOwner := ref.OwnerSessionID
 		if sessionOwner == "" {
 			sessionOwner = ref.NativeSessionID
 		}
-		for _, managed := range a.managed {
+		for _, managed := range managedList {
 			if managed.HarnessKind == ref.Kind &&
 				(managed.NativeSessionID == ref.NativeSessionID || managed.NativeSessionID == sessionOwner) {
 				return OutboxAuthRevoked, nil
@@ -676,7 +691,7 @@ func (a *EnrolledAuthority) VerifyUnpinnedRediscovery(
 	// Evaluate the full live admission policy (including managed session claim
 	// precedence) so a newly admitted managed run claim supersedes and revokes
 	// an older local_adhoc outbox stage instead of replaying stale provenance.
-	current, admitted, incompleteProof, err := a.authorizeFromProbe(ref, cwd, probe, false)
+	current, admitted, incompleteProof, err := a.authorizeFromProbe(ctx, ref, cwd, probe, false)
 	if err != nil {
 		return OutboxAuthProofMissing, err
 	}

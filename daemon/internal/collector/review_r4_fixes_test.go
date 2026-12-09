@@ -121,6 +121,7 @@ func TestR4ExplicitSeedNull(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := fmt.Sprintf(`{
 				"schema_version": %q,
+				"batch_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
 				"instance_id": "11111111-2222-3333-4444-555555555555",
 				"sessions": [{
 					"native_session_id": "sess-seed-null",

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -26,6 +27,7 @@ type EngineOptions struct {
 	Authority      SourceAuthority
 	SwitchReceipts SwitchReceiptStore
 	Scrubber       Scrubber
+	RefreshSecrets func() error
 	Uploader       Uploader
 	Cursors        CursorStore
 	RescanInterval time.Duration
@@ -40,12 +42,15 @@ type Engine struct {
 	authority      SourceAuthority
 	switchReceipts SwitchReceiptStore
 	scrubber       Scrubber
+	refreshSecrets func() error
 	uploader       Uploader
 	cursors        CursorStore
 	rescanInterval time.Duration
 	hints          <-chan struct{}
 	onError        func(error)
 	passGate       chan struct{}
+	discoverGate   chan struct{}
+	uploadGate     chan struct{}
 }
 
 func NewEngine(options EngineOptions) (*Engine, error) {
@@ -69,6 +74,10 @@ func NewEngine(options EngineOptions) (*Engine, error) {
 	}
 	gate := make(chan struct{}, 1)
 	gate <- struct{}{}
+	discoverGate := make(chan struct{}, 1)
+	discoverGate <- struct{}{}
+	uploadGate := make(chan struct{}, 1)
+	uploadGate <- struct{}{}
 	return &Engine{
 		instanceID:     instanceID,
 		providers:      options.Providers,
@@ -76,12 +85,15 @@ func NewEngine(options EngineOptions) (*Engine, error) {
 		authority:      options.Authority,
 		switchReceipts: options.SwitchReceipts,
 		scrubber:       options.Scrubber,
+		refreshSecrets: options.RefreshSecrets,
 		uploader:       options.Uploader,
 		cursors:        options.Cursors,
 		rescanInterval: interval,
 		hints:          options.Hints,
 		onError:        onError,
 		passGate:       gate,
+		discoverGate:   discoverGate,
+		uploadGate:     uploadGate,
 	}, nil
 }
 
@@ -98,25 +110,94 @@ func (e *Engine) releasePass() {
 	e.passGate <- struct{}{}
 }
 
+func (e *Engine) acquireDiscover(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-e.discoverGate:
+		return nil
+	}
+}
+
+func (e *Engine) releaseDiscover() {
+	e.discoverGate <- struct{}{}
+}
+
+func (e *Engine) acquireUpload(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-e.uploadGate:
+		return nil
+	}
+}
+
+func (e *Engine) releaseUpload() {
+	e.uploadGate <- struct{}{}
+}
+
+func (e *Engine) refreshSecretsBeforeSource() error {
+	if e.refreshSecrets == nil {
+		return nil
+	}
+	if err := e.refreshSecrets(); err != nil {
+		return fmt.Errorf("refresh scrub secrets: %w", err)
+	}
+	return nil
+}
+
 // Flush drains every persisted outbox stage without discovering new sources.
 // Recovery uses it to replay accepted-but-unacknowledged batches after a
 // restart, including a deleted or renamed native source.
 func (e *Engine) Flush(ctx context.Context) error {
-	if err := e.acquirePass(ctx); err != nil {
+	if err := e.acquireUpload(ctx); err != nil {
 		return err
 	}
-	defer e.releasePass()
+	defer e.releaseUpload()
 	return e.drainPendingOutbox(ctx, true)
 }
 
-// Sync performs one authoritative pass: first draining persisted pending outbox
-// stages independently of transcript discovery, then discovering and draining
-// every authorized source. Passes are serialized with a context-selectable gate.
+// UploadPending drains all unblocked persisted outbox stages without running
+// transcript discovery. Long-running loops invoke DiscoverAndStage and
+// UploadPending on independent cycles so slow or stalled HTTP egress cannot
+// starve authoritative 30-second discovery and local staging.
+func (e *Engine) UploadPending(ctx context.Context) error {
+	if err := e.acquireUpload(ctx); err != nil {
+		return err
+	}
+	defer e.releaseUpload()
+	return e.drainPendingOutbox(ctx, false)
+}
+
+// DiscoverAndStage runs one authoritative discovery, parsing, scrubbing, and
+// local outbox staging pass across all configured providers without blocking
+// on HTTP egress. Sources that already have a pending outbox stage are
+// re-verified (re-binding or discarding revoked stages) and skipped for new
+// staging until the upload loop settles them.
+func (e *Engine) DiscoverAndStage(ctx context.Context) error {
+	if err := e.acquireDiscover(ctx); err != nil {
+		return err
+	}
+	defer e.releaseDiscover()
+	return e.discoverSources(ctx, false)
+}
+
+// Sync performs one full authoritative pass: first draining persisted pending
+// outbox stages independently of transcript discovery, then discovering,
+// staging, and uploading every authorized source.
 func (e *Engine) Sync(ctx context.Context) error {
 	if err := e.acquirePass(ctx); err != nil {
 		return err
 	}
 	defer e.releasePass()
+	if err := e.acquireDiscover(ctx); err != nil {
+		return err
+	}
+	defer e.releaseDiscover()
+	if err := e.acquireUpload(ctx); err != nil {
+		return err
+	}
+	defer e.releaseUpload()
 
 	var errs []error
 	if err := e.drainPendingOutbox(ctx, false); err != nil {
@@ -125,7 +206,17 @@ func (e *Engine) Sync(ctx context.Context) error {
 		}
 		errs = append(errs, err)
 	}
+	if err := e.discoverSources(ctx, true); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
 
+func (e *Engine) discoverSources(ctx context.Context, uploadInline bool) error {
+	var errs []error
 	seen := make(map[string]struct{})
 	for _, provider := range e.providers {
 		if err := ctx.Err(); err != nil {
@@ -147,7 +238,7 @@ func (e *Engine) Sync(ctx context.Context) error {
 				continue
 			}
 			seen[ref.SourceID] = struct{}{}
-			if err := e.syncSource(ctx, provider, ref); err != nil {
+			if err := e.syncSource(ctx, provider, ref, uploadInline); err != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
 					return ctxErr
 				}
@@ -206,16 +297,12 @@ func (e *Engine) drainPendingOutbox(ctx context.Context, retryBlocked bool) erro
 			}
 			continue
 		}
-		if stage.Blocked != nil && retryBlocked {
-			if bs, ok := e.cursors.(OutboxBlockStore); ok {
-				if cerr := bs.ClearOutboxBlock(ctx, stage.SourceID); cerr != nil {
-					errs = append(errs, fmt.Errorf("clear outbox block %s: %w", stage.SourceID, cerr))
-					continue
-				}
-				stage.Blocked = nil
-			}
-		}
-		if err := e.drainOutbox(ctx, stage); err != nil {
+		// P2-2: Keep durable blocked state intact until the explicit recovery
+		// upload receives a confirmed valid ACK. A crash, network timeout, or
+		// invalid 2xx ACK during recovery therefore leaves the exact
+		// (source_id, stage_id) durably blocked instead of restoring ordinary
+		// periodic retries.
+		if err := e.drainOutbox(ctx, stage, stage.Blocked != nil && retryBlocked); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -372,7 +459,7 @@ func bindingMatches(staged, current Binding) bool {
 		staged.RunID == current.RunID
 }
 
-func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRef) error {
+func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRef, uploadInline bool) error {
 	// Check for an already-pending outbox stage before accepting new source work.
 	// When proof is missing (cold restart of an unpinned ad-hoc checkout),
 	// re-probe via rediscovery and ONLY discard when an enrollment change or
@@ -394,7 +481,12 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 		}
 		switch verdict {
 		case OutboxAuthAllowed:
-			if err := e.drainOutbox(ctx, stage); err != nil {
+			if !uploadInline {
+				// Decoupled discovery mode: stage is valid and ready for the
+				// independent egress loop; do not block discovery on HTTP I/O.
+				return nil
+			}
+			if err := e.drainOutbox(ctx, stage, false); err != nil {
 				return err
 			}
 		case OutboxAuthProofMissing:
@@ -440,6 +532,13 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 	pollCtx, budget := withPollBudget(ctx, MaxLocalReadBytes)
 	for range maxDrainPasses {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// P0-1: Refresh active/rotated team credential values immediately
+		// before parsing, scrubbing, and staging this source so a concurrent
+		// `launch` started mid-pass is always redacted. Fail closed on custody
+		// read/decrypt/parse errors.
+		if err := e.refreshSecretsBeforeSource(); err != nil {
 			return err
 		}
 		cursor, ok, err := e.cursors.Load(ctx, ref.SourceID)
@@ -542,8 +641,14 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 				return fmt.Errorf("watermark: %w", err)
 			}
 			markOversizedBatchProvenance(delta, turns, marks, batches, watermarks)
-			if err := e.stageAndUpload(ctx, ref, authorization, cursor, next, batches, watermarks, isolatedOversized, delta.RetiredContinuation, delta.HasRetiredCont); err != nil {
+			if err := e.stageAndUpload(ctx, ref, authorization, cursor, next, batches, watermarks, isolatedOversized, delta.RetiredContinuation, delta.HasRetiredCont, uploadInline); err != nil {
 				return err
+			}
+			if !uploadInline {
+				// Decoupled discovery staged this source's batches cleanly;
+				// wait for the independent upload loop to settle them before
+				// reading the next page for this source.
+				return nil
 			}
 			// P2-1: Stop at the 64 MiB local threshold (or isolated oversized
 			// line) per Sync poll instead of looping 32x (~2 GiB) in one Sync.
@@ -578,6 +683,7 @@ func (e *Engine) stageAndUpload(
 	oversizedSingleLine bool,
 	retiredCont json.RawMessage,
 	hasRetiredCont bool,
+	uploadInline bool,
 ) error {
 	authRef := OutboxAuthRef{
 		Kind:             ref.Kind,
@@ -603,10 +709,13 @@ func (e *Engine) stageAndUpload(
 	if err := e.cursors.StageOutbox(ctx, stage, previous.Revision); err != nil {
 		return fmt.Errorf("stage outbox: %w", err)
 	}
-	return e.drainOutbox(ctx, stage)
+	if !uploadInline {
+		return nil
+	}
+	return e.drainOutbox(ctx, stage, false)
 }
 
-func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {
+func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage, clearBlockOnAck bool) error {
 	for index := stage.Acked; index < len(stage.Batches); index++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -637,6 +746,15 @@ func (e *Engine) drainOutbox(ctx context.Context, stage OutboxStage) error {
 				e.persistOutboxBlock(ctx, stage, batchID, err)
 			}
 			return fmt.Errorf("upload %s: %w", batchID, err)
+		}
+		if clearBlockOnAck && stage.Blocked != nil {
+			if bs, ok := e.cursors.(OutboxBlockStore); ok {
+				if cerr := bs.ClearOutboxBlock(ctx, stage.SourceID, stage.StageID); cerr != nil {
+					return fmt.Errorf("clear outbox block %s: %w", stage.SourceID, cerr)
+				}
+			}
+			stage.Blocked = nil
+			clearBlockOnAck = false
 		}
 		stage.Acked = index + 1
 		if stage.Acked < len(stage.Batches) {
@@ -675,180 +793,53 @@ func (e *Engine) persistOutboxBlock(ctx context.Context, stage OutboxStage, batc
 	}
 }
 
-// oversizedRecordEndOffset returns the exact native-record end offset for an
-// OversizedSingleLine delta. When OversizedRecordOffsetEnd is set (always true
-// for DeltaFromScan), it is returned verbatim; synthetic test deltas that set
-// OversizedSingleLine without OversizedRecordOffsetEnd fall back to NextOffset.
-func oversizedRecordEndOffset(delta ParseDelta) int64 {
-	if delta.OversizedRecordOffsetEnd > 0 {
-		return delta.OversizedRecordOffsetEnd
-	}
-	return delta.NextOffset
-}
-
-func markMatchesOversizedRecord(m turnSourceMark, oversizedEnd int64) bool {
-	if m.originOffsetEnd > 0 {
-		return oversizedEnd > 0 && m.originOffsetEnd == oversizedEnd
-	}
-	if m.deferred {
-		return false
-	}
-	if m.offsetEnd == 0 {
-		// Synthetic single-record test drafts that omit SourceOffsetEnd still
-		// belong to the oversized delta when not marked deferred.
-		return true
-	}
-	return oversizedEnd > 0 && m.offsetEnd == oversizedEnd
-}
-
-func isIsolatedOversizedDelta(delta ParseDelta, marks []turnSourceMark) bool {
-	if !delta.OversizedSingleLine || len(marks) == 0 {
-		return false
-	}
-	oversizedEnd := oversizedRecordEndOffset(delta)
-	for _, m := range marks {
-		if !markMatchesOversizedRecord(m, oversizedEnd) {
-			return false
-		}
-	}
-	return true
-}
-
-func markOversizedBatchProvenance(
-	delta ParseDelta,
-	turns []CollectedTurn,
-	marks []turnSourceMark,
-	batches []EncodedBatch,
-	watermarks []BatchWatermark,
-) {
-	if !delta.OversizedSingleLine || len(batches) == 0 || len(watermarks) != len(batches) {
-		return
-	}
-	oversizedEnd := oversizedRecordEndOffset(delta)
-	markBySeq := make(map[int]turnSourceMark, len(turns))
-	for i, t := range turns {
-		if i < len(marks) {
-			markBySeq[t.TurnSeq] = marks[i]
-		}
-	}
-	for bi, batch := range batches {
-		allOversized := batch.TurnCount > 0
-		for seq := batch.FirstTurnSeq; seq <= batch.LastTurnSeq; seq++ {
-			m, ok := markBySeq[seq]
-			if !ok || !markMatchesOversizedRecord(m, oversizedEnd) {
-				allOversized = false
-				break
-			}
-		}
-		watermarks[bi].OversizedIsolated = allOversized
-	}
-}
-
-func canRetireOversizedRejectedBatch(stage OutboxStage, rejectedIdx int) bool {
-	if !stage.OversizedSingleLine && (rejectedIdx >= len(stage.BatchWatermarks) || !stage.BatchWatermarks[rejectedIdx].OversizedIsolated) {
-		return false
-	}
-	if len(stage.BatchWatermarks) == len(stage.Batches) {
-		for i := rejectedIdx; i < len(stage.Batches); i++ {
-			if !stage.BatchWatermarks[i].OversizedIsolated {
-				return false
-			}
-		}
-		return true
-	}
-	return stage.OversizedSingleLine
-}
-
-// retiredRejectedCursor constructs the durable cursor after a definitive
-// record-specific terminal upload rejection: it advances the file offset,
-// digests, continuation, and session state past the rejected record so later
-// lines proceed cleanly, while keeping LastTurnSeq at the last actually
-// acknowledged turn sequence (not counting the rejected batch's turns).
-func retiredRejectedCursor(stage OutboxStage) SourceCursor {
-	retired := cloneCursor(stage.Cursor)
-	retired.SourceID = stage.SourceID
-	if stage.Acked > 0 && stage.Acked <= len(stage.Batches) {
-		retired.LastTurnSeq = stage.Batches[stage.Acked-1].LastTurnSeq
-		return retired
-	}
-	if stage.Cursor.IncarnationSeq > stage.BaseCursor.IncarnationSeq {
-		retired.LastTurnSeq = 0
-	} else {
-		retired.LastTurnSeq = stage.BaseCursor.LastTurnSeq
-	}
-	if stage.HasRetiredCont {
-		if len(stage.RetiredContinuation) > 0 {
-			retired.Continuation = append([]byte(nil), stage.RetiredContinuation...)
-		} else {
-			retired.Continuation = nil
-		}
-	}
-	return retired
-}
-
-func batchSourceOf(ref SourceRef, session *CollectedSession, incarnationSeq int, scrubber Scrubber) BatchSource {
-	safeNative := normalizeNativeID(scrubber, ref.NativeSessionID)
-	safeOwner := normalizeNativeID(scrubber, ref.OwnerSessionID)
-	source := BatchSource{
-		HarnessKind:     ref.Kind,
-		NativeSessionID: safeNative,
-		OwnerSessionID:  safeOwner,
-		Origin:          ref.Binding.Origin,
-		RepositorySlug:  ref.Binding.RepositorySlug,
-		RunID:           ref.Binding.RunID,
-		StartedAt:       normalizeTimestamp(ref.ModifiedAt, time.Unix(0, 0).UTC()),
-	}
-	if session != nil {
-		source.HarnessVersion = session.HarnessVersion
-		source.GitBranch = session.GitBranch
-		source.HeadOID = session.HeadOID
-		source.Title = session.Title
-		if session.OwnerSessionID != "" {
-			source.OwnerSessionID = normalizeNativeID(scrubber, session.OwnerSessionID)
-		}
-		if !session.StartedAt.IsZero() {
-			source.StartedAt = normalizeTimestamp(session.StartedAt, source.StartedAt)
-		}
-	}
-	if ref.Seed != nil && ref.Seed.TargetSessionID == ref.NativeSessionID {
-		targetInc := ref.Seed.TargetIncarnationSeq
-		if targetInc == 0 {
-			targetInc = 1
-		}
-		source.SeedSwitchID = ref.Seed.SwitchID
-		source.SeedReceiptSHA256 = ref.Seed.ReceiptSHA256
-		source.SeedSourceSessionID = normalizeNativeID(scrubber, ref.Seed.SourceSessionID)
-		source.SeedSourceHarnessKind = ref.Seed.SourceHarnessKind
-		source.SeedIncarnationSeq = ref.Seed.SourceIncarnationSeq
-		source.SeedTargetIncarnation = targetInc
-		if incarnationSeq == targetInc && incarnationSeq == 1 {
-			source.SeedUpToTurnSeq = ref.Seed.UpToTurnSeq
-			if len(ref.Seed.EntryDigests) > 0 {
-				source.SeedEntryDigests = append([]string(nil), ref.Seed.EntryDigests...)
-			}
-		}
-	}
-	return source
-}
-
-func cursorEquals(a, b SourceCursor) bool {
-	return a.SourceID == b.SourceID &&
-		a.FileID == b.FileID &&
-		a.IncarnationSeq == b.IncarnationSeq &&
-		a.CommittedOffset == b.CommittedOffset &&
-		a.PrefixSHA256 == b.PrefixSHA256 &&
-		a.TailSHA256 == b.TailSHA256 &&
-		a.LastTurnSeq == b.LastTurnSeq &&
-		string(a.Continuation) == string(b.Continuation) &&
-		splitCheckpointEquals(a.SplitCheckpoint, b.SplitCheckpoint) &&
-		sessionEquals(a.Session, b.Session) &&
-		maps.EqualFunc(a.RowDigests, b.RowDigests, func(left, right RowDigest) bool { return left == right })
-}
-
-// Run performs an immediate Sync, then rescans on the authoritative interval
-// and on every hint. Transient errors are reported and do not stop the loop.
+// Run runs authoritative discovery/staging on e.rescanInterval and hints
+// independently of HTTP egress so stalled or slow uploads never starve
+// authoritative discovery across ticker periods.
 func (e *Engine) Run(ctx context.Context) error {
-	if err := e.syncPass(ctx); err != nil {
+	uploadWake := make(chan struct{}, 1)
+	signalUpload := func() {
+		select {
+		case uploadWake <- struct{}{}:
+		default:
+		}
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		uploadTicker := time.NewTicker(e.rescanInterval)
+		defer uploadTicker.Stop()
+		for {
+			if err := e.UploadPending(ctx); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				e.onError(err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-uploadWake:
+			case <-uploadTicker.C:
+			}
+		}
+	}()
+	defer wg.Wait()
+
+	discoverPass := func() error {
+		if err := e.DiscoverAndStage(ctx); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			e.onError(err)
+		}
+		signalUpload()
+		return nil
+	}
+
+	if err := discoverPass(); err != nil {
 		return err
 	}
 	ticker := time.NewTicker(e.rescanInterval)
@@ -859,7 +850,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			if err := e.syncPass(ctx); err != nil {
+			if err := discoverPass(); err != nil {
 				return err
 			}
 		case _, ok := <-hints:
@@ -867,103 +858,9 @@ func (e *Engine) Run(ctx context.Context) error {
 				hints = nil
 				continue
 			}
-			if err := e.syncPass(ctx); err != nil {
+			if err := discoverPass(); err != nil {
 				return err
 			}
 		}
 	}
-}
-
-func (e *Engine) syncPass(ctx context.Context) error {
-	if err := e.Sync(ctx); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		e.onError(err)
-	}
-	return nil
-}
-
-func sessionForTurnRange(
-	previous *CollectedSession,
-	finalSession *CollectedSession,
-	marks []turnSourceMark,
-	firstIdx, lastIdx, totalTurns int,
-	ref SourceRef,
-	scrubber Scrubber,
-) *CollectedSession {
-	if lastIdx >= totalTurns-1 {
-		return finalSession
-	}
-	for i := lastIdx; i >= firstIdx && i >= 0; i-- {
-		if i < len(marks) && marks[i].session != nil {
-			return mergeSession(previous, marks[i].session, ref, scrubber)
-		}
-	}
-	return finalSession
-}
-
-// mergeSession keeps settled session metadata scrubbed, bounded, and
-// replay-stable: StartedAt comes from the native header or first accepted
-// baseline and is never overwritten by a later delta or page timestamp.
-func mergeSession(previous, delta *CollectedSession, ref SourceRef, scrubber Scrubber) *CollectedSession {
-	merged := CollectedSession{
-		HarnessKind:     ref.Kind,
-		HarnessVersion:  scrubMetadata(scrubber, sanitizeUTF8(ref.HarnessVersion), MaxHarnessVersionBytes),
-		NativeSessionID: normalizeNativeID(scrubber, ref.NativeSessionID),
-		OwnerSessionID:  normalizeNativeID(scrubber, ref.OwnerSessionID),
-		GitBranch:       scrubMetadata(scrubber, sanitizeUTF8(ref.GitBranch), MaxGitBranchBytes),
-	}
-	hasBaselineStart := false
-	if previous != nil {
-		merged = *previous
-		if isMarshalableTime(previous.StartedAt) {
-			hasBaselineStart = true
-		}
-	}
-	if delta != nil {
-		if delta.HarnessKind != "" {
-			merged.HarnessKind = delta.HarnessKind
-		}
-		if delta.HarnessVersion != "" {
-			merged.HarnessVersion = scrubMetadata(scrubber, sanitizeUTF8(delta.HarnessVersion), MaxHarnessVersionBytes)
-		}
-		if delta.NativeSessionID != "" {
-			merged.NativeSessionID = normalizeNativeID(scrubber, delta.NativeSessionID)
-		}
-		if delta.OwnerSessionID != "" {
-			merged.OwnerSessionID = normalizeNativeID(scrubber, delta.OwnerSessionID)
-		}
-		if delta.GitBranch != "" {
-			merged.GitBranch = scrubMetadata(scrubber, sanitizeUTF8(delta.GitBranch), MaxGitBranchBytes)
-		}
-		if delta.HeadOID != "" {
-			merged.HeadOID = delta.HeadOID
-		}
-		if delta.Title != "" {
-			merged.Title = scrubMetadata(scrubber, sanitizeUTF8(delta.Title), MaxTitleBytes)
-		}
-		if !hasBaselineStart && isMarshalableTime(delta.StartedAt) {
-			merged.StartedAt = delta.StartedAt.UTC()
-			hasBaselineStart = true
-		}
-	}
-	if !hasBaselineStart {
-		merged.StartedAt = normalizeTimestamp(ref.ModifiedAt, time.Unix(0, 0).UTC())
-	}
-	return &merged
-}
-
-func sessionEquals(a, b *CollectedSession) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return *a == *b
-}
-
-func splitCheckpointEquals(a, b *SplitRecordCheckpoint) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return *a == *b
 }

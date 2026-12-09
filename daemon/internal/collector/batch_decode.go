@@ -92,7 +92,7 @@ func decodeArchiveIngestRequestObject(dec *json.Decoder) (ArchiveIngestRequest, 
 	if err := expectDelim(dec, '}'); err != nil {
 		return ArchiveIngestRequest{}, err
 	}
-	if !seenSchema || !seenInstance || !seenSessions {
+	if !seenSchema || !seenBatchID || !seenInstance || !seenSessions {
 		return ArchiveIngestRequest{}, errors.New("missing required archive ingest field")
 	}
 	return req, nil

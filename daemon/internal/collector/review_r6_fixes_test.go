@@ -133,6 +133,11 @@ func TestR6StrictArchiveDecodeUTF8AndEmptyOptionalPatterns(t *testing.T) {
 				Turns:           turns,
 			}},
 		}
+		sessionsBytes, err := encodeJSON(req.Sessions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.BatchID = computeBatchUUID(req.InstanceID, sessionsBytes)
 		raw, err := json.Marshal(req)
 		if err != nil {
 			t.Fatal(err)

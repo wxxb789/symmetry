@@ -314,15 +314,24 @@ func (s *SQLiteCursorStore) MarkOutboxBlocked(ctx context.Context, sourceID, sta
 	})
 }
 
-func (s *SQLiteCursorStore) ClearOutboxBlock(ctx context.Context, sourceID string) error {
+func (s *SQLiteCursorStore) ClearOutboxBlock(ctx context.Context, sourceID, stageID string) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		if sourceID != "" {
 			stage, ok, err := getStage(ctx, tx, sourceID)
-			if err != nil || !ok || stage.Blocked == nil {
+			if err != nil {
 				return err
+			}
+			if !ok || (stageID != "" && stage.StageID != stageID) {
+				return ErrOutboxStageMismatch
+			}
+			if stage.Blocked == nil {
+				return nil
 			}
 			stage.Blocked = nil
 			return putStage(ctx, tx, stage)
+		}
+		if stageID != "" {
+			return ErrOutboxStageMismatch
 		}
 		rows, err := tx.QueryContext(ctx, "SELECT stage_json FROM collector_outbox")
 		if err != nil {

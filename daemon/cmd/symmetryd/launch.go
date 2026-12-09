@@ -221,16 +221,11 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 	}
 
-	tree, err := proc.StartTree(proc.Spec{Path: argv[0], Args: childArgs, Dir: identity.Toplevel, Env: childEnv})
-	if err != nil {
-		return abort(fmt.Errorf("start supervised command: %w", err))
-	}
-	// Best-effort advance `starting -> started` for observability; the lock is
-	// already exclusively fenced at `starting`, and the child process is now
-	// live so we MUST continue to wait and stop it cleanly.
-	_ = runtime.store.TransitionWorktreeLockLaunchState(ctx, identity.WorktreeID, *runID, *session, launchID, state.LaunchStateStarting, state.LaunchStateStarted)
+	// P1-9: Persist the managed launch association BEFORE starting the child
+	// process so a live collector (`serve`) never classifies early transcript
+	// lines as local_adhoc. Fail cleanly via abort if persistence fails.
 	if kind := inferLaunchHarnessKind(argv[0]); kind != "" {
-		_ = runtime.store.RecordManagedLaunch(ctx, state.ManagedLaunch{
+		if err := runtime.store.RecordManagedLaunch(ctx, state.ManagedLaunch{
 			RunID:           *runID,
 			HarnessKind:     kind,
 			NativeSessionID: *session,
@@ -239,8 +234,19 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 			GitDirFSID:      identity.GitDirFSID,
 			CommonDirFSID:   identity.CommonDirFSID,
 			LaunchedAt:      utcNow(),
-		})
+		}); err != nil {
+			return abort(fmt.Errorf("persist managed launch association: %w", err))
+		}
 	}
+
+	tree, err := proc.StartTree(proc.Spec{Path: argv[0], Args: childArgs, Dir: identity.Toplevel, Env: childEnv})
+	if err != nil {
+		return abort(fmt.Errorf("start supervised command: %w", err))
+	}
+	// Best-effort advance `starting -> started` for observability; the lock is
+	// already exclusively fenced at `starting`, and the child process is now
+	// live so we MUST continue to wait and stop it cleanly.
+	_ = runtime.store.TransitionWorktreeLockLaunchState(ctx, identity.WorktreeID, *runID, *session, launchID, state.LaunchStateStarting, state.LaunchStateStarted)
 	// finishStopped owns the whole post-start containment path: stop and prove
 	// the tree gone, persist the durable stop receipt, purge the disposable
 	// run-env directory, and release the writer claim. cause carries any earlier
@@ -361,7 +367,7 @@ func resolveRunCredential(
 	if err != nil {
 		return nil, err
 	}
-	if err := runtime.registerTeamSecret(secret.ChildEnvValue()); err != nil {
+	if err := runtime.registerTeamSecretForRun(fence.RunID, secret.ChildEnvValue()); err != nil {
 		return nil, err
 	}
 	return &secret, nil

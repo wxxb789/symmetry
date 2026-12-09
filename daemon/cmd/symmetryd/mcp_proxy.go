@@ -103,6 +103,11 @@ func serveMCPProxy(
 		if err != nil {
 			return "", fmt.Errorf("mcp-proxy: mint recall token: %w", err)
 		}
+		// P2-7: Register the minted Recall token in the daemon's scrubbing
+		// boundary so MCP replies can never echo the active bearer token.
+		if err := runtime.registerTeamSecret(minted.Token); err != nil {
+			return "", fmt.Errorf("mcp-proxy: register recall token in scrub boundary: %w", err)
+		}
 		cachedToken = minted.Token
 		expiresAt = minted.ExpiresAt
 		return cachedToken, nil
@@ -124,7 +129,7 @@ func serveMCPProxy(
 		if len(line) == 0 {
 			continue
 		}
-		if err := forwardMCPFrame(ctx, httpClient, endpoint, ensureToken, line, stdout); err != nil {
+		if err := forwardMCPFrame(ctx, runtime, httpClient, endpoint, ensureToken, line, stdout); err != nil {
 			return err
 		}
 	}
@@ -153,6 +158,7 @@ func buildMCPEndpoint(baseURL, mcpPath string) (string, error) {
 
 func forwardMCPFrame(
 	ctx context.Context,
+	runtime *daemonRuntime,
 	httpClient *http.Client,
 	endpoint string,
 	ensureToken func(forceRefresh bool) (string, error),
@@ -197,7 +203,17 @@ func forwardMCPFrame(
 		if len(trimmed) == 0 {
 			return nil
 		}
-		if _, err := stdout.Write(append(trimmed, '\n')); err != nil {
+		// P2-7: Refresh active team secrets and route every JSON-RPC reply
+		// through the mandatory Goal 0012 pre-emission scrubbing boundary
+		// before writing to stdio. Fail closed if refresh or scrubbing fails.
+		if err := runtime.refreshScrubRegistry(); err != nil {
+			return fmt.Errorf("mcp-proxy: refresh scrub boundary: %w", err)
+		}
+		scrubbed, err := runtime.scrubStructured(trimmed)
+		if err != nil {
+			return fmt.Errorf("mcp-proxy: scrub MCP reply: %w", err)
+		}
+		if _, err := stdout.Write(append(scrubbed, '\n')); err != nil {
 			return fmt.Errorf("mcp-proxy: write stdout: %w", err)
 		}
 		return nil

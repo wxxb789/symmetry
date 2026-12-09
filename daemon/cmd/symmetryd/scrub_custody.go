@@ -16,14 +16,16 @@ import (
 )
 
 const (
-	teamScrubCustodyTTL     = 24 * time.Hour
-	teamScrubCustodyMaxVals = 64
+	teamScrubCustodyTTL     = 7 * 24 * time.Hour
+	teamScrubCustodyMaxVals = 4096
 	teamScrubFilePrefix     = "scrub-custody-"
 )
 
 type scrubCustodyEntry struct {
-	Value     string    `json:"v"`
-	ExpiresAt time.Time `json:"e"`
+	Value      string    `json:"v"`
+	ExpiresAt  time.Time `json:"e"`
+	RunID      string    `json:"r,omitempty"`
+	RecordedAt time.Time `json:"t,omitempty"`
 }
 
 type scrubCustodyPayload struct {
@@ -41,11 +43,12 @@ type scrubCustodyPayload struct {
 // evicted automatically on every load/store, and the file is removed once no
 // live entries remain.
 type scrubCustody struct {
-	mu      sync.Mutex
-	path    string
-	key     [32]byte
-	entries []scrubCustodyEntry
-	now     func() time.Time
+	mu           sync.Mutex
+	path         string
+	key          [32]byte
+	entries      []scrubCustodyEntry
+	now          func() time.Time
+	activeRunIDs func() map[string]struct{}
 }
 
 var (
@@ -95,6 +98,13 @@ func deriveScrubCustodyKey(scope, instanceToken string) [32]byte {
 // persists the encrypted owner-only snapshot so separate collector processes
 // pick them up immediately.
 func (c *scrubCustody) Record(values []string, ttl time.Duration) error {
+	return c.RecordForRun("", values, ttl)
+}
+
+// RecordForRun registers one or more active team credential values optionally
+// pinned to a live runID so active run credentials cannot be evicted by TTL or
+// cap while the run still holds a live worktree lock.
+func (c *scrubCustody) RecordForRun(runID string, values []string, ttl time.Duration) error {
 	if c == nil {
 		return nil
 	}
@@ -104,22 +114,41 @@ func (c *scrubCustody) Record(values []string, ttl time.Duration) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	lock, err := acquireScrubCustodyLock(c.path)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
 	now := c.now()
-	merged := c.loadLocked(now)
+	activeRuns := c.currentActiveRuns()
+	merged, err := c.loadLocked(now, activeRuns)
+	if err != nil {
+		return err
+	}
 	exp := now.Add(ttl)
 	for _, val := range values {
 		if val == "" {
 			continue
 		}
-		merged = upsertScrubEntry(merged, scrubCustodyEntry{Value: val, ExpiresAt: exp})
+		merged = upsertScrubEntry(merged, scrubCustodyEntry{
+			Value:      val,
+			ExpiresAt:  exp,
+			RunID:      runID,
+			RecordedAt: now,
+		})
 	}
-	merged = pruneScrubEntries(merged, now)
+	merged = pruneScrubEntries(merged, now, activeRuns)
 	c.entries = merged
 	return c.saveLocked(merged)
 }
 
 // ActiveValues returns all non-expired exact-match credential values across
 // both in-process memory and the encrypted owner-only custody file.
+// If the encrypted custody file exists on disk and cannot be read, decrypted,
+// or parsed, ActiveValues fails closed with an explicit error so callers
+// withhold transcript scrubbing/upload rather than silently running with an
+// empty or stale registry.
 func (c *scrubCustody) ActiveValues() ([]string, error) {
 	if c == nil {
 		return nil, nil
@@ -127,8 +156,18 @@ func (c *scrubCustody) ActiveValues() ([]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	lock, err := acquireScrubCustodyLock(c.path)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Release()
+
 	now := c.now()
-	entries := c.loadLocked(now)
+	activeRuns := c.currentActiveRuns()
+	entries, err := c.loadLocked(now, activeRuns)
+	if err != nil {
+		return nil, err
+	}
 	c.entries = entries
 	values := make([]string, 0, len(entries))
 	for _, entry := range entries {
@@ -146,6 +185,13 @@ func (c *scrubCustody) Purge() error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	lock, err := acquireScrubCustodyLock(c.path)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
 	c.entries = nil
 	if err := os.Remove(c.path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -153,27 +199,40 @@ func (c *scrubCustody) Purge() error {
 	return nil
 }
 
-func (c *scrubCustody) loadLocked(now time.Time) []scrubCustodyEntry {
-	merged := pruneScrubEntries(c.entries, now)
+func (c *scrubCustody) currentActiveRuns() map[string]struct{} {
+	if c.activeRunIDs == nil {
+		return nil
+	}
+	return c.activeRunIDs()
+}
+
+func (c *scrubCustody) loadLocked(now time.Time, activeRuns map[string]struct{}) ([]scrubCustodyEntry, error) {
+	merged := pruneScrubEntries(c.entries, now, activeRuns)
 	raw, err := os.ReadFile(c.path)
 	if err != nil {
-		return merged
+		if errors.Is(err, os.ErrNotExist) {
+			return merged, nil
+		}
+		return nil, fmt.Errorf("read scrub custody %s: %w", c.path, err)
 	}
 	plaintext, err := openSealedCustody(c.key, raw)
 	if err != nil {
-		return merged
+		return nil, fmt.Errorf("decrypt scrub custody %s: %w", c.path, err)
 	}
 	var payload scrubCustodyPayload
 	if err := json.Unmarshal(plaintext, &payload); err != nil {
-		return merged
+		return nil, fmt.Errorf("parse scrub custody %s: %w", c.path, err)
 	}
 	for _, entry := range payload.Entries {
-		if entry.Value == "" || !entry.ExpiresAt.After(now) {
+		if entry.Value == "" {
+			continue
+		}
+		if !entry.ExpiresAt.After(now) && !isActiveRunEntry(entry, activeRuns) {
 			continue
 		}
 		merged = upsertScrubEntry(merged, entry)
 	}
-	return pruneScrubEntries(merged, now)
+	return pruneScrubEntries(merged, now, activeRuns), nil
 }
 
 func (c *scrubCustody) saveLocked(entries []scrubCustodyEntry) error {
@@ -258,22 +317,57 @@ func upsertScrubEntry(entries []scrubCustodyEntry, item scrubCustodyEntry) []scr
 			if item.ExpiresAt.After(entries[i].ExpiresAt) {
 				entries[i].ExpiresAt = item.ExpiresAt
 			}
+			if item.RunID != "" {
+				entries[i].RunID = item.RunID
+			}
+			if item.RecordedAt.After(entries[i].RecordedAt) {
+				entries[i].RecordedAt = item.RecordedAt
+			}
 			return entries
 		}
 	}
 	return append(entries, item)
 }
 
-func pruneScrubEntries(entries []scrubCustodyEntry, now time.Time) []scrubCustodyEntry {
+func isActiveRunEntry(entry scrubCustodyEntry, activeRuns map[string]struct{}) bool {
+	if entry.RunID == "" || len(activeRuns) == 0 {
+		return false
+	}
+	_, ok := activeRuns[entry.RunID]
+	return ok
+}
+
+func pruneScrubEntries(entries []scrubCustodyEntry, now time.Time, activeRuns map[string]struct{}) []scrubCustodyEntry {
 	out := make([]scrubCustodyEntry, 0, len(entries))
 	for _, entry := range entries {
-		if entry.Value == "" || !entry.ExpiresAt.After(now) {
+		if entry.Value == "" {
+			continue
+		}
+		if !entry.ExpiresAt.After(now) && !isActiveRunEntry(entry, activeRuns) {
 			continue
 		}
 		out = upsertScrubEntry(out, entry)
 	}
-	if len(out) > teamScrubCustodyMaxVals {
-		out = out[len(out)-teamScrubCustodyMaxVals:]
+	if len(out) <= teamScrubCustodyMaxVals {
+		return out
 	}
-	return out
+	// Never evict credentials pinned to active runs; only prune oldest inactive
+	// entries if inactive count exceeds the remaining budget.
+	active := make([]scrubCustodyEntry, 0, len(out))
+	inactive := make([]scrubCustodyEntry, 0, len(out))
+	for _, entry := range out {
+		if isActiveRunEntry(entry, activeRuns) {
+			active = append(active, entry)
+		} else {
+			inactive = append(inactive, entry)
+		}
+	}
+	budget := teamScrubCustodyMaxVals - len(active)
+	if budget < 0 {
+		budget = 0
+	}
+	if len(inactive) > budget {
+		inactive = inactive[len(inactive)-budget:]
+	}
+	return append(active, inactive...)
 }
