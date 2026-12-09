@@ -5,7 +5,7 @@ import { Segmented } from "../primitives/tabs.tsx";
 import { InspectorSplitter, SPRING_RESET_MS } from "../shell/splitter.tsx";
 import { INSPECTOR_DEFAULT, ShellContext } from "../shell/shell-state.ts";
 import { Composer } from "./composer.tsx";
-import { Inspector, commandNotice } from "./inspector.tsx";
+import { Inspector, commandNotice, takeoverLabel } from "./inspector.tsx";
 import { profileLabel } from "./rows.tsx";
 import type { WorkroomSource } from "./source.ts";
 import { Timeline } from "./timeline.tsx";
@@ -78,7 +78,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
             <span
               class={[
                 "inline-flex min-h-9 items-center gap-xs rounded-sm bg-surface-float px-sm text-label-sm milled-bevel",
-                auto() ? "text-amber" : "text-on-surface",
+                auto() ? "text-amber-ink" : "text-on-surface",
               ]}
               aria-label={`Execution mode: ${MODE_LABEL[driver()?.execution_mode ?? "co_working"]}`}
             >
@@ -90,9 +90,14 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
                 type="button"
                 class="inline-flex min-h-9 items-center rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary disabled:opacity-60"
                 disabled={pause()?.status === "pending"}
-                onClick={() => source.send("pause_takeover", { expected_mode_generation: driver()?.mode_generation ?? 0 })}
+                onClick={() => {
+                  const current = pause();
+                  // A takeover without a receipt is retried under its original id and payload (read back, never applied twice).
+                  if (current?.status === "unknown") source.send(current.kind, current.payload, current.clientMsgId);
+                  else source.send("pause_takeover", { expected_mode_generation: driver()?.mode_generation ?? 0 });
+                }}
               >
-                {pause()?.status === "pending" ? "Requesting takeover…" : "Pause & Take Over"}
+                {takeoverLabel(pause(), "Pause & Take Over")}
               </button>
             </Show>
             <button
@@ -123,7 +128,12 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
           )}
         </Show>
         <Timeline source={source} scrollKey={`workroom:${source.workroomId}`} lens={lens()} />
-        <Composer workroomId={source.workroomId} target={profileLabel(claim()?.holder ?? "codex")} onSend={(body) => source.send("post_message", { body })} />
+        <Composer
+          workroomId={source.workroomId}
+          target={profileLabel(claim()?.holder ?? "codex")}
+          onSend={(body, clientMsgId) => source.send("post_message", { body }, clientMsgId)}
+          command={(clientMsgId) => source.view.commands().find((command) => command.clientMsgId === clientMsgId)}
+        />
       </main>
       <InspectorSplitter onSpringReset={springReset} />
       <div

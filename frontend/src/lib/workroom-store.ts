@@ -5,7 +5,7 @@ import type { DriverState, RoomEvent } from "./wire-schemas.ts";
 export type RowModel =
   | { readonly kind: "event"; readonly key: string; readonly seq: number; readonly event: RoomEvent }
   | { readonly kind: "tombstone"; readonly key: string; readonly seq: number }
-  | { readonly kind: "stream"; readonly key: string; readonly turnKey: TurnKey; readonly runId: string; readonly turnId: string }
+  | { readonly kind: "stream"; readonly key: string; readonly turnKey: TurnKey; readonly runId: string; readonly turnId: string; readonly incomplete: boolean }
   | { readonly kind: "pending"; readonly key: string; readonly command: CommandEntry };
 
 export interface WorkroomView {
@@ -27,8 +27,16 @@ export interface WorkroomView {
   readonly flushStreams: () => void;
 }
 
-export function createWorkroomView(channel: WorkroomChannel, options: { readonly scheduleFrame?: (cb: () => void) => void } = {}): WorkroomView {
-  const scheduleFrame = options.scheduleFrame ?? ((cb: () => void) => requestAnimationFrame(cb));
+/** Schedules one stream flush; returns how to cancel it (or nothing when it cannot be cancelled). */
+export type FrameScheduler = (cb: () => void) => (() => void) | undefined;
+
+const animationFrame: FrameScheduler = (cb) => {
+  const handle = requestAnimationFrame(cb);
+  return () => cancelAnimationFrame(handle);
+};
+
+export function createWorkroomView(channel: WorkroomChannel, options: { readonly scheduleFrame?: FrameScheduler } = {}): WorkroomView {
+  const scheduleFrame = options.scheduleFrame ?? animationFrame;
   const [keys, setKeys] = createSignal<readonly string[]>([]);
   const rowSignals = new Map<string, Signal<RowModel | undefined>>();
   const [streamText, setStreamText] = createStore<Record<string, string>>({});
@@ -43,7 +51,9 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
   const streamModels = new Map<TurnKey, RowModel>();
   const pendingModels = new Map<string, { command: CommandEntry; model: RowModel }>();
   let lastRevision = -1;
+  let cancelFrame: (() => void) | undefined;
   let frameRequested = false;
+  let disposed = false;
 
   const modelForEntry = (entry: TimelineEntry): RowModel => {
     let model = entryModels.get(entry);
@@ -67,8 +77,8 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
     if (!channel.hasNewer) {
       for (const [turnKey, buffer] of channel.streamingBuffers) {
         let model = streamModels.get(turnKey);
-        if (model === undefined) {
-          model = { kind: "stream", key: `stream:${turnKey}`, turnKey, runId: buffer.runId, turnId: buffer.turnId };
+        if (model?.kind !== "stream" || model.incomplete !== buffer.incomplete) {
+          model = { kind: "stream", key: `stream:${turnKey}`, turnKey, runId: buffer.runId, turnId: buffer.turnId, incomplete: buffer.incomplete };
           streamModels.set(turnKey, model);
         }
         nextKeys.push(model.key);
@@ -118,6 +128,7 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
 
   function flushStreams(): void {
     frameRequested = false;
+    cancelFrame = undefined;
     const dirty = channel.takeDirtyStreams();
     if (dirty.length === 0) return;
     setStreamText((draft) => {
@@ -129,13 +140,14 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
   }
 
   function sync(): void {
+    if (disposed) return;
     if (channel.revision !== lastRevision) {
       lastRevision = channel.revision;
       project();
     }
     if (!frameRequested && !channel.hidden) {
       frameRequested = true;
-      scheduleFrame(flushStreams);
+      cancelFrame = scheduleFrame(flushStreams);
     }
   }
 
@@ -146,7 +158,11 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
     };
     channel.setHidden(document.visibilityState === "hidden");
     document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
+    return () => {
+      disposed = true;
+      cancelFrame?.();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   });
 
   return {

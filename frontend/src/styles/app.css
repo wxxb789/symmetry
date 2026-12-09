@@ -28,6 +28,7 @@
   --color-emerald-tint: var(--color-emerald-tint);
   --color-amber: var(--color-amber);
   --color-amber-tint: var(--color-amber-tint);
+  --color-amber-ink: var(--color-amber-ink);
   --color-rose: var(--color-rose);
   --color-rose-tint: var(--color-rose-tint);
   --color-transparent: transparent;
@@ -134,7 +135,7 @@
   box-shadow: var(--bevel-inset);
 }
 @utility dual-shadow {
-  box-shadow: var(--bevel-inset, 0 0 #0000), var(--shadow-dual);
+  box-shadow: var(--shadow-elevated);
 }
 @utility sapphire-sheen {
   box-shadow: var(--shadow-sheen);

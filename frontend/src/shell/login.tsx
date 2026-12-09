@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { useNavigate, useSearchParams } from "@solidjs/router";
 import { createSignal, onSettled, Show } from "solid-js";
-import { completeLogin, safeReturnTo, startLogin } from "../lib/auth.ts";
+import { completeLogin, startLogin } from "../lib/auth.ts";
 import { BrandGlyph } from "./icons.tsx";
 
 function Frame(props: { readonly children: JSX.Element }): JSX.Element {
@@ -30,7 +30,7 @@ export function LoginPage(): JSX.Element {
     setBusy(true);
     setError(null);
     const returnTo = typeof search["return_to"] === "string" ? search["return_to"] : null;
-    const failure = await startLogin(safeReturnTo(returnTo));
+    const failure = await startLogin(returnTo);
     if (failure.kind === "aborted") return;
     setBusy(false);
     setError(failure.kind === "network" ? "Control is unreachable. Try again shortly." : "Sign-in could not start. Ask an administrator to check the Entra configuration.");
@@ -56,10 +56,12 @@ export function AuthCallbackPage(): JSX.Element {
   const navigate = useNavigate();
   const [error, setError] = createSignal<string | null>(null);
   onSettled(() => {
+    // Capture, then scrub the authorization response (code, state, error) from the address bar and history.
     const search = new URLSearchParams(window.location.search);
+    window.history.replaceState(window.history.state, "", window.location.pathname);
     void completeLogin(search).then((result) => {
       if (result.ok) {
-        navigate("/portal/workrooms", { replace: true });
+        navigate(result.returnTo, { replace: true });
         return;
       }
       setError(result.error.kind === "state_mismatch" ? "This sign-in link expired or was already used." : "Sign-in failed. Start again.");

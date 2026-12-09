@@ -1,8 +1,8 @@
 import { createSignal } from "solid-js";
 import { WorkroomChannel, type ChannelHost } from "../lib/workroom-channel.ts";
-import { createWorkroomView } from "../lib/workroom-store.ts";
+import { createWorkroomView, type FrameScheduler } from "../lib/workroom-store.ts";
 import { uuidv7 } from "../lib/uuidv7.ts";
-import type { JoinSnapshot } from "../lib/wire-schemas.ts";
+import type { DriverState, JoinReply, JoinSnapshot } from "../lib/wire-schemas.ts";
 import { FIXTURE_WORKROOM, fixtureFrames, fixtureSnapshot } from "./fixture-data.ts";
 import type { WorkroomSource } from "./source.ts";
 
@@ -10,16 +10,26 @@ export interface FixtureSourceOptions {
   readonly cutSeq: number;
   readonly windowSize?: number;
   readonly activeTurns?: JoinSnapshot["active_turns"];
-  readonly scheduleFrame?: (cb: () => void) => void;
+  readonly driver?: DriverState;
+  readonly scheduleFrame?: FrameScheduler;
 }
 
 export function createFixtureSource(options: FixtureSourceOptions): WorkroomSource {
   const [state, setState] = createSignal<"connecting" | "live" | "offline">("connecting");
   const cut = (): number => Math.max(options.cutSeq, channel.contiguousSeq);
+  /** Like Control: a warm rejoin within 500 events replays a delta; a cold join gets a snapshot. */
+  const joinReply = (afterSeq: number, redactionVersion: number): JoinReply => {
+    const activeTurns = options.activeTurns ?? [];
+    if (afterSeq > 0 && cut() - afterSeq <= 500) {
+      return { mode: "delta", cut_seq: cut(), redaction_version: redactionVersion, active_turns: activeTurns, events: fixtureFrames(afterSeq + 1, cut()) };
+    }
+    const snapshot = fixtureSnapshot(cut(), options.windowSize ?? 600, 1, activeTurns);
+    return options.driver === undefined ? snapshot : { ...snapshot, driver: options.driver };
+  };
   const host: ChannelHost = {
-    join: () => {
+    join: (afterSeq, redactionVersion) => {
       queueMicrotask(() => {
-        channel.applyJoinReply(fixtureSnapshot(cut(), options.windowSize ?? 600, 1, options.activeTurns ?? []));
+        channel.applyJoinReply(joinReply(afterSeq, redactionVersion));
         view.sync();
         setState("live");
       });
@@ -42,7 +52,7 @@ export function createFixtureSource(options: FixtureSourceOptions): WorkroomSour
     view,
     state,
     send: (kind, payload, clientMsgId = uuidv7()) => {
-      channel.beginCommand(kind, clientMsgId, typeof payload["body"] === "string" ? payload["body"] : null);
+      channel.beginCommand(kind, clientMsgId, payload);
       view.sync();
       return clientMsgId;
     },

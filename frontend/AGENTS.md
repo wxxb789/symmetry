@@ -26,7 +26,14 @@ untrusted-content boundary, HCI contract, reducer bounds, the six gates) and
   allowlist `https:`/`http:`/`mailto:`/`/portal/*`. No `innerHTML`; DOMPurify
   only for copy/export strings.
 - Commands stay pending until an authoritative receipt; a pending or rejected
-  takeover never grants authority in the UI.
+  takeover never grants authority in the UI. A push timeout makes the outcome
+  `unknown`; a retry resends the original payload under the same
+  `client_msg_id`, and the composer keeps a draft until it is acknowledged.
+- Every `workroom:<id>` join attempt is a fresh Phoenix channel carrying the
+  reducer's cursor; `workroom-socket.ts` leaves a failed channel (cancelling
+  Phoenix's stale-param auto-rejoin) and rejoins through `channel.connect()`.
+  History pages carry a `historyTicket()` and are refetched when a redaction
+  raced them; "Jump to latest" is a tail-window request, not a reconnect.
 
 ## Commands (run from `frontend/`)
 

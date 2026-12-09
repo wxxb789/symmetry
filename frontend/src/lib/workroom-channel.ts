@@ -1,25 +1,31 @@
-import { LruSet, utf8ByteLength } from "./lru.ts";
-import type {
-  CommandReceipt,
-  CommandRejection,
-  DriverState,
-  JoinDelta,
-  JoinReply,
-  JoinSnapshot,
-  RoomEvent,
-  SequencedFrame,
-  TakeoverOutcome,
-  TokenDelta,
-  TurnRef,
+import { jsonByteSize, LruSet, utf8ByteLength } from "./lru.ts";
+import {
+  driverOf,
+  redactionOf,
+  type CommandReceipt,
+  type CommandRejection,
+  type DriverState,
+  type JoinDelta,
+  type JoinReply,
+  type JoinSnapshot,
+  type RoomEvent,
+  type SequencedFrame,
+  type TakeoverOutcome,
+  type TokenDelta,
+  type TurnRef,
 } from "./wire-schemas.ts";
 
 export const OUT_OF_ORDER_CAP = 64;
 export const GAP_TIMEOUT_MS = 250;
 export const FINALIZED_TURNS_CAP = 2048;
+/** Aggregate bytes and chunks held for all turns while the tab is hidden. */
 export const HIDDEN_BUFFER_CAP_BYTES = 256 * 1024;
+export const HIDDEN_BUFFER_MAX_CHUNKS = 4096;
 export const WINDOW_MAX_EVENTS = 600;
 export const WINDOW_MAX_BYTES = 8 * 1024 * 1024;
 const JOIN_BUFFER_CAP = 1024;
+/** Per-entry bookkeeping on top of the serialized size (entry object, keys, row model). */
+const ENTRY_OVERHEAD_BYTES = 64;
 
 export type TurnKey = string;
 export const turnKey = (runId: string, turnId: string): TurnKey => `${runId}:${turnId}`;
@@ -29,11 +35,14 @@ export type TimelineEntry =
   | { readonly type: "tombstone"; readonly key: string; readonly seq: number; readonly bytes: number };
 
 export type CommandKind = "post_message" | "take_driver" | "pause_takeover" | "approve_tool" | "switch_agent";
-export type CommandStatus = "pending" | "synced" | "rejected";
+/** `unknown`: the push timed out, so whether Control applied it is unknown until a retry reads it back. */
+export type CommandStatus = "pending" | "unknown" | "synced" | "rejected";
 
 export interface CommandEntry {
   readonly clientMsgId: string;
   readonly kind: CommandKind;
+  /** The exact payload sent; a retry resends it under the same `clientMsgId`. */
+  readonly payload: Readonly<Record<string, unknown>>;
   readonly body: string | null;
   readonly status: CommandStatus;
   readonly reason: CommandRejection["error"] | null;
@@ -48,6 +57,8 @@ export interface StreamBuffer {
   readonly turnId: string;
   text: string;
   lastChunkSeq: number;
+  /** A chunk was lost; the text stops at the gap until the turn's final room event replaces it. */
+  incomplete: boolean;
 }
 
 export interface ChannelHost {
@@ -59,7 +70,16 @@ export interface ChannelHost {
   fetchGap(afterSeq: number, toSeq: number): void;
 }
 
-export type DeltaOutcome = "applied" | "coalesced" | "duplicate" | "inactive" | "finalized" | "overflow" | "buffered";
+/** Identifies the window and redaction state a history request was issued against. */
+export interface HistoryTicket {
+  readonly generation: number;
+  readonly redactionVersion: number;
+}
+
+/** `refetch`: a redaction landed while the page was in flight, so its payloads may predate the quarantine. */
+export type HistoryOutcome = "applied" | "ignored" | "stale" | "refetch";
+
+export type DeltaOutcome = "applied" | "coalesced" | "duplicate" | "inactive" | "finalized" | "overflow" | "buffered" | "gap";
 
 type JoinBuffered =
   | { readonly t: "frame"; readonly frame: SequencedFrame }
@@ -68,9 +88,10 @@ type JoinBuffered =
   | { readonly t: "ended"; readonly ref: TurnRef };
 
 interface HiddenBuffer {
-  chunks: string[];
+  readonly chunks: string[];
   bytes: number;
   lastChunkSeq: number;
+  incomplete: boolean;
   readonly runId: string;
   readonly turnId: string;
 }
@@ -81,13 +102,16 @@ const isTombstone = (frame: SequencedFrame): frame is Extract<SequencedFrame, { 
 const FINALIZING_KINDS: Partial<Record<RoomEvent["kind"], true>> = { message: true, held_draft: true, switch_receipt: true };
 
 function toEntry(frame: SequencedFrame): TimelineEntry {
-  if (isTombstone(frame)) return { type: "tombstone", key: frame.redacted_event_id, seq: frame.seq, bytes: 64 };
-  return { type: "event", key: frame.id, seq: frame.seq, event: frame, bytes: estimateEventBytes(frame) };
+  const bytes = ENTRY_OVERHEAD_BYTES + jsonByteSize(frame);
+  if (isTombstone(frame)) return { type: "tombstone", key: frame.redacted_event_id, seq: frame.seq, bytes };
+  return { type: "event", key: frame.id, seq: frame.seq, event: frame, bytes };
 }
 
-function estimateEventBytes(event: RoomEvent): number {
-  const body = event.payload["body"];
-  return 256 + (typeof body === "string" ? utf8ByteLength(body) : 512);
+/** The frames `keep` selects, ascending; null when they do not form one contiguous run. */
+function contiguousRun(frames: readonly SequencedFrame[], keep: (frame: SequencedFrame) => boolean): SequencedFrame[] | null {
+  const run = frames.filter(keep).toSorted((a, b) => a.seq - b.seq);
+  for (let i = 1; i < run.length; i += 1) if (run[i]?.seq !== (run[i - 1]?.seq ?? 0) + 1) return null;
+  return run;
 }
 
 export class WorkroomChannel {
@@ -104,6 +128,8 @@ export class WorkroomChannel {
   /** Timeline window, ascending by seq (<= WINDOW_MAX_EVENTS and <= WINDOW_MAX_BYTES). */
   entries: TimelineEntry[] = [];
   windowBytes = 0;
+  /** Bumped whenever the window is replaced (snapshot or jump); history pages for an older window are stale. */
+  windowGeneration = 0;
   /** Newer events exist beyond the window's end (the user is reading history). */
   hasNewer = false;
   /** The window should keep the newest events (user pinned to the tail). */
@@ -123,6 +149,8 @@ export class WorkroomChannel {
   private joinBuffer: JoinBuffered[] = [];
   private joinBufferOverflowed = false;
   private readonly hiddenBuffers = new Map<TurnKey, HiddenBuffer>();
+  private hiddenBytes = 0;
+  private hiddenChunks = 0;
   private readonly dirtyStreams = new Set<TurnKey>();
 
   constructor(private readonly host: ChannelHost) {}
@@ -130,6 +158,14 @@ export class WorkroomChannel {
   /** Connects or reconnects; reconnects always resume from `contiguousSeq`. */
   connect(): void {
     this.startJoin(this.contiguousSeq);
+  }
+
+  /** The transport dropped: stop accepting frames until the next `connect()` replays from `contiguousSeq`. */
+  connectionLost(): void {
+    this.phase = "idle";
+    this.joinBuffer = [];
+    this.joinBufferOverflowed = false;
+    this.clearGapState();
   }
 
   applyJoinReply(reply: JoinReply): void {
@@ -160,19 +196,20 @@ export class WorkroomChannel {
     }
     if (this.phase === "idle" || frame.seq <= this.contiguousSeq) return;
     this.maxSeenSeq = Math.max(this.maxSeenSeq, frame.seq);
+    // A snapshot is already due on visibility: further frames are speculative.
+    if (this.hidden && this.needsSnapshotOnVisible) return;
     if (frame.seq === this.contiguousSeq + 1) {
       this.applySequenced(frame);
       this.drainPending();
       return;
     }
-    this.pendingOutOfOrder.set(frame.seq, frame);
-    if (this.pendingOutOfOrder.size > OUT_OF_ORDER_CAP) {
-      if (this.hidden) this.markHiddenGap();
-      else this.resnapshot();
-      return;
-    }
     if (this.hidden) {
       this.markHiddenGap();
+      return;
+    }
+    this.pendingOutOfOrder.set(frame.seq, frame);
+    if (this.pendingOutOfOrder.size > OUT_OF_ORDER_CAP) {
+      this.resnapshot();
       return;
     }
     if (!this.gapTimerArmed && !this.catchUpInFlight) {
@@ -219,6 +256,7 @@ export class WorkroomChannel {
     this.finalize(turnKey(ref.run_id, ref.turn_id));
   }
 
+  /** Admits only the next `chunk_seq` of an active turn; a forward jump marks the stream incomplete. */
   receiveTokenDelta(delta: TokenDelta): DeltaOutcome {
     if (this.phase === "joining") {
       this.bufferDuringJoin({ t: "delta", delta });
@@ -229,7 +267,13 @@ export class WorkroomChannel {
     if (!this.activeTurns.has(key)) return "inactive";
     if (this.hidden) return this.coalesceHidden(key, delta);
     const buffer = this.streamingBuffers.get(key);
-    if (buffer !== undefined && delta.chunk_seq <= buffer.lastChunkSeq) return "duplicate";
+    const last = buffer?.lastChunkSeq ?? -1;
+    if (delta.chunk_seq <= last) return "duplicate";
+    if (buffer?.incomplete === true) return "gap";
+    if (delta.chunk_seq !== last + 1) {
+      this.markIncomplete(key, delta.run_id, delta.turn_id);
+      return "gap";
+    }
     this.appendStreamText(key, delta.run_id, delta.turn_id, delta.text, delta.chunk_seq);
     return "applied";
   }
@@ -246,35 +290,52 @@ export class WorkroomChannel {
     if (hidden === this.hidden) return;
     this.hidden = hidden;
     if (hidden) {
-      if (this.gapTimerArmed) {
-        this.gapTimerArmed = false;
-        this.host.cancelGapTimer();
-        this.needsSnapshotOnVisible = true;
-      }
+      if (this.gapTimerArmed) this.markHiddenGap();
       return;
     }
     const overflowed = this.needsSnapshotOnVisible;
     this.needsSnapshotOnVisible = false;
     const buffers = [...this.hiddenBuffers.entries()];
-    this.hiddenBuffers.clear();
+    this.clearHiddenBuffers();
     if (overflowed) {
       this.resnapshot();
       return;
     }
     for (const [key, hiddenBuffer] of buffers) {
       if (!this.activeTurns.has(key) || this.finalizedTurns.has(key)) continue;
-      this.appendStreamText(key, hiddenBuffer.runId, hiddenBuffer.turnId, hiddenBuffer.chunks.join(""), hiddenBuffer.lastChunkSeq);
+      if (hiddenBuffer.chunks.length > 0 || hiddenBuffer.lastChunkSeq > (this.streamingBuffers.get(key)?.lastChunkSeq ?? -1)) {
+        this.appendStreamText(key, hiddenBuffer.runId, hiddenBuffer.turnId, hiddenBuffer.chunks.join(""), hiddenBuffer.lastChunkSeq);
+      }
+      if (hiddenBuffer.incomplete) this.markIncomplete(key, hiddenBuffer.runId, hiddenBuffer.turnId);
     }
   }
 
-  /** Registers an optimistic command; a repeated `clientMsgId` returns the original entry. */
-  beginCommand(kind: CommandKind, clientMsgId: string, body: string | null = null): CommandEntry {
+  /**
+   * Registers an optimistic command. A repeated `clientMsgId` returns the original entry; retrying an
+   * `unknown` (timed-out) command returns it to `pending` with its original payload.
+   */
+  beginCommand(kind: CommandKind, clientMsgId: string, payload: Readonly<Record<string, unknown>> = {}): CommandEntry {
     const existing = this.commands.get(clientMsgId);
-    if (existing !== undefined) return existing;
-    const entry: CommandEntry = { clientMsgId, kind, body, status: "pending", reason: null, outcome: null, seq: null };
+    if (existing !== undefined) {
+      if (existing.status !== "unknown") return existing;
+      const retried: CommandEntry = { ...existing, status: "pending" };
+      this.commands.set(clientMsgId, retried);
+      this.revision += 1;
+      return retried;
+    }
+    const body = typeof payload["body"] === "string" ? payload["body"] : null;
+    const entry: CommandEntry = { clientMsgId, kind, payload, body, status: "pending", reason: null, outcome: null, seq: null };
     this.commands.set(clientMsgId, entry);
     this.revision += 1;
     return entry;
+  }
+
+  /** No receipt arrived in time: the outcome is uncertain, never assumed applied or failed. */
+  commandTimedOut(clientMsgId: string): void {
+    const entry = this.commands.get(clientMsgId);
+    if (entry?.status !== "pending") return;
+    this.commands.set(clientMsgId, { ...entry, status: "unknown" });
+    this.revision += 1;
   }
 
   commandAccepted(receipt: CommandReceipt): void {
@@ -292,35 +353,41 @@ export class WorkroomChannel {
 
   commandRejected(rejection: CommandRejection): void {
     const entry = this.commands.get(rejection.client_msg_id);
-    if (entry?.status !== "pending") return;
+    if (entry?.status !== "pending" && entry?.status !== "unknown") return;
     this.commands.set(rejection.client_msg_id, { ...entry, status: "rejected", reason: rejection.error });
     this.revision += 1;
   }
 
+  /** Captures the window/redaction state a history request is issued against. */
+  historyTicket(): HistoryTicket {
+    return { generation: this.windowGeneration, redactionVersion: this.redactionVersion };
+  }
+
   /** Older history page ending right before the window start. */
-  prependHistory(frames: readonly SequencedFrame[]): void {
+  prependHistory(frames: readonly SequencedFrame[], ticket: HistoryTicket): HistoryOutcome {
+    const blocked = this.ticketOutcome(ticket);
+    if (blocked !== null) return blocked;
     const first = this.entries[0];
-    if (first === undefined) return;
-    const older = frames.filter((frame) => frame.seq < first.seq).toSorted((a, b) => a.seq - b.seq);
-    const last = older.at(-1);
-    if (last === undefined || last.seq !== first.seq - 1) return;
+    if (first === undefined) return "ignored";
+    const older = contiguousRun(frames, (frame) => frame.seq < first.seq);
+    if (older?.at(-1)?.seq !== first.seq - 1) return "ignored";
     const added = older.map(toEntry);
     this.entries = [...added, ...this.entries];
     for (const entry of added) this.windowBytes += entry.bytes;
     this.followTail = false;
     this.trimWindow("end");
     this.revision += 1;
+    return "applied";
   }
 
   /** Newer history page starting right after the window end while `hasNewer`. */
-  appendHistory(frames: readonly SequencedFrame[]): void {
+  appendHistory(frames: readonly SequencedFrame[], ticket: HistoryTicket): HistoryOutcome {
+    const blocked = this.ticketOutcome(ticket);
+    if (blocked !== null) return blocked;
     const last = this.entries.at(-1);
-    if (last === undefined || !this.hasNewer) return;
-    const newer = frames
-      .filter((frame) => frame.seq > last.seq && frame.seq <= this.contiguousSeq)
-      .toSorted((a, b) => a.seq - b.seq);
-    const head = newer[0];
-    if (head === undefined || head.seq !== last.seq + 1) return;
+    if (last === undefined || !this.hasNewer) return "ignored";
+    const newer = contiguousRun(frames, (frame) => frame.seq > last.seq && frame.seq <= this.contiguousSeq);
+    if (newer?.[0]?.seq !== last.seq + 1) return "ignored";
     const added = newer.map(toEntry);
     this.entries = [...this.entries, ...added];
     for (const entry of added) this.windowBytes += entry.bytes;
@@ -328,10 +395,36 @@ export class WorkroomChannel {
     this.hasNewer = tail !== undefined && tail.seq < this.contiguousSeq;
     this.trimWindow("start");
     this.revision += 1;
+    return "applied";
+  }
+
+  /**
+   * Replaces the window with one contiguous history slice (jump to the live tail, or restore a saved
+   * reading position). A slice ending at `contiguousSeq` re-pins the window to the tail.
+   */
+  replaceWindow(frames: readonly SequencedFrame[], ticket: HistoryTicket): HistoryOutcome {
+    const blocked = this.ticketOutcome(ticket);
+    if (blocked !== null) return blocked;
+    const slice = contiguousRun(frames, (frame) => frame.seq <= this.contiguousSeq);
+    const last = slice?.at(-1);
+    if (slice === null || last === undefined) return "ignored";
+    this.entries = slice.map(toEntry);
+    this.windowBytes = this.entries.reduce((sum, entry) => sum + entry.bytes, 0);
+    this.hasNewer = last.seq < this.contiguousSeq;
+    this.followTail = !this.hasNewer;
+    this.trimWindow(this.followTail ? "start" : "end");
+    this.windowGeneration += 1;
+    this.revision += 1;
+    return "applied";
   }
 
   setFollowTail(follow: boolean): void {
     this.followTail = follow;
+  }
+
+  private ticketOutcome(ticket: HistoryTicket): HistoryOutcome | null {
+    if (this.phase !== "live" || ticket.generation !== this.windowGeneration) return "stale";
+    return ticket.redactionVersion === this.redactionVersion ? null : "refetch";
   }
 
   private startJoin(afterSeq: number): void {
@@ -363,8 +456,10 @@ export class WorkroomChannel {
     this.joinBuffer.push(item);
   }
 
+  /** A hidden-tab gap is repaired by one snapshot on visibility; stop holding speculative frames now. */
   private markHiddenGap(): void {
     this.needsSnapshotOnVisible = true;
+    this.clearGapState();
   }
 
   private applySnapshot(snapshot: JoinSnapshot): void {
@@ -381,6 +476,7 @@ export class WorkroomChannel {
       .toSorted((a, b) => a.seq - b.seq)
       .map(toEntry);
     this.windowBytes = this.entries.reduce((sum, entry) => sum + entry.bytes, 0);
+    this.windowGeneration += 1;
     this.hasNewer = false;
     this.followTail = true;
     this.trimWindow("start");
@@ -433,7 +529,7 @@ export class WorkroomChannel {
       }
     }
     for (const key of this.hiddenBuffers.keys()) {
-      if (!this.activeTurns.has(key)) this.hiddenBuffers.delete(key);
+      if (!this.activeTurns.has(key)) this.dropHiddenBuffer(key);
     }
   }
 
@@ -451,11 +547,9 @@ export class WorkroomChannel {
   }
 
   private applySequenced(frame: SequencedFrame): void {
+    if (!isTombstone(frame) && frame.kind === "redaction_applied" && !this.applyRedaction(frame)) return;
     this.contiguousSeq = frame.seq;
-    if (!isTombstone(frame)) {
-      this.reconcileFromEvent(frame);
-      if (frame.kind === "redaction_applied" && !this.applyRedaction(frame)) return;
-    }
+    if (!isTombstone(frame)) this.reconcileFromEvent(frame);
     this.appendToWindow(toEntry(frame));
     this.revision += 1;
   }
@@ -492,22 +586,21 @@ export class WorkroomChannel {
     if (side === "end") this.hasNewer = true;
   }
 
-  /** Returns false when a version mismatch forced a snapshot reset. */
+  /** Evicts the target in place; false when a malformed or skipped version forced a snapshot reset. */
   private applyRedaction(event: RoomEvent): boolean {
-    const target = event.payload["target_event_id"];
-    const version = event.payload["redaction_version"];
-    if (typeof target !== "string" || typeof version !== "number") return true;
-    if (version > this.redactionVersion + 1) {
+    const redaction = redactionOf(event);
+    if (redaction === null || redaction.redaction_version > this.redactionVersion + 1) {
       this.resnapshot();
       return false;
     }
-    this.redactionVersion = Math.max(this.redactionVersion, version);
-    const index = this.entries.findIndex((entry) => entry.key === target);
+    this.redactionVersion = Math.max(this.redactionVersion, redaction.redaction_version);
+    const index = this.entries.findIndex((entry) => entry.key === redaction.target_event_id);
     const victim = this.entries[index];
     if (victim?.type === "event") {
       const next = this.entries.slice();
-      next[index] = { type: "tombstone", key: victim.key, seq: victim.seq, bytes: 64 };
-      this.windowBytes += 64 - victim.bytes;
+      const tombstone = toEntry({ seq: victim.seq, kind: "quarantined_tombstone", redacted_event_id: victim.key });
+      next[index] = tombstone;
+      this.windowBytes += tombstone.bytes - victim.bytes;
       this.entries = next;
     }
     return true;
@@ -524,24 +617,8 @@ export class WorkroomChannel {
       this.finalize(turnKey(event.source_run_id, event.source_turn_id));
     }
     if (event.kind === "plan_updated") this.plan = event.payload;
-    if (event.kind === "driver_changed") {
-      const driverUser = event.payload["driver_user_id"];
-      const revision = event.payload["driver_revision"];
-      if ((typeof driverUser === "string" || driverUser === null) && typeof revision === "number") {
-        const current = this.driver;
-        const mode = event.payload["execution_mode"];
-        const generation = event.payload["mode_generation"];
-        this.adoptDriver({
-          driver_user_id: driverUser,
-          driver_revision: revision,
-          execution_mode:
-            mode === "co_working" || mode === "gdd_auto" || mode === "pr_review_auto"
-              ? mode
-              : (current?.execution_mode ?? "co_working"),
-          mode_generation: typeof generation === "number" ? generation : (current?.mode_generation ?? 0),
-        });
-      }
-    }
+    const driver = driverOf(event);
+    if (driver !== null) this.adoptDriver(driver);
   }
 
   private adoptDriver(next: DriverState): void {
@@ -559,48 +636,87 @@ export class WorkroomChannel {
   private finalize(key: TurnKey): void {
     this.finalizedTurns.add(key);
     this.activeTurns.delete(key);
-    this.hiddenBuffers.delete(key);
+    this.dropHiddenBuffer(key);
     this.dirtyStreams.delete(key);
     if (this.streamingBuffers.delete(key)) this.revision += 1;
   }
 
-  private appendStreamText(key: TurnKey, runId: string, turnId: string, text: string, chunkSeq: number): void {
+  private streamBuffer(key: TurnKey, runId: string, turnId: string): StreamBuffer {
     let buffer = this.streamingBuffers.get(key);
     if (buffer === undefined) {
-      buffer = { key, runId, turnId, text: "", lastChunkSeq: -1 };
+      buffer = { key, runId, turnId, text: "", lastChunkSeq: -1, incomplete: false };
       this.streamingBuffers.set(key, buffer);
       this.revision += 1;
     }
+    return buffer;
+  }
+
+  private appendStreamText(key: TurnKey, runId: string, turnId: string, text: string, chunkSeq: number): void {
+    const buffer = this.streamBuffer(key, runId, turnId);
     buffer.text += text;
     buffer.lastChunkSeq = chunkSeq;
     this.dirtyStreams.add(key);
   }
 
+  private markIncomplete(key: TurnKey, runId: string, turnId: string): void {
+    const buffer = this.streamBuffer(key, runId, turnId);
+    if (buffer.incomplete) return;
+    buffer.incomplete = true;
+    this.revision += 1;
+  }
+
   private coalesceHidden(key: TurnKey, delta: TokenDelta): DeltaOutcome {
     if (this.needsSnapshotOnVisible) return "overflow";
+    const visible = this.streamingBuffers.get(key);
     let buffer = this.hiddenBuffers.get(key);
-    const visibleLast = this.streamingBuffers.get(key)?.lastChunkSeq ?? -1;
+    const last = buffer?.lastChunkSeq ?? visible?.lastChunkSeq ?? -1;
+    if (delta.chunk_seq <= last) return "duplicate";
+    if (visible?.incomplete === true || buffer?.incomplete === true) return "gap";
     if (buffer === undefined) {
-      buffer = { chunks: [], bytes: 0, lastChunkSeq: visibleLast, runId: delta.run_id, turnId: delta.turn_id };
+      buffer = { chunks: [], bytes: 0, lastChunkSeq: last, incomplete: false, runId: delta.run_id, turnId: delta.turn_id };
       this.hiddenBuffers.set(key, buffer);
     }
-    if (delta.chunk_seq <= buffer.lastChunkSeq) return "duplicate";
-    const bytes = utf8ByteLength(delta.text);
-    if (buffer.bytes + bytes > HIDDEN_BUFFER_CAP_BYTES) {
-      this.needsSnapshotOnVisible = true;
-      this.hiddenBuffers.clear();
-      return "overflow";
+    if (delta.chunk_seq !== last + 1) {
+      buffer.incomplete = true;
+      return "gap";
     }
-    buffer.chunks.push(delta.text);
-    buffer.bytes += bytes;
+    const bytes = utf8ByteLength(delta.text);
+    if (bytes > 0) {
+      if (this.hiddenBytes + bytes > HIDDEN_BUFFER_CAP_BYTES || this.hiddenChunks >= HIDDEN_BUFFER_MAX_CHUNKS) {
+        this.needsSnapshotOnVisible = true;
+        this.clearHiddenBuffers();
+        return "overflow";
+      }
+      buffer.chunks.push(delta.text);
+      buffer.bytes += bytes;
+      this.hiddenBytes += bytes;
+      this.hiddenChunks += 1;
+    }
     buffer.lastChunkSeq = delta.chunk_seq;
     return "coalesced";
   }
 
+  private dropHiddenBuffer(key: TurnKey): void {
+    const buffer = this.hiddenBuffers.get(key);
+    if (buffer === undefined) return;
+    this.hiddenBuffers.delete(key);
+    this.hiddenBytes -= buffer.bytes;
+    this.hiddenChunks -= buffer.chunks.length;
+  }
+
+  private clearHiddenBuffers(): void {
+    this.hiddenBuffers.clear();
+    this.hiddenBytes = 0;
+    this.hiddenChunks = 0;
+  }
+
   /** Total UTF-8 bytes currently held in hidden-tab coalescing buffers. */
   hiddenBufferedBytes(): number {
-    let total = 0;
-    for (const buffer of this.hiddenBuffers.values()) total += buffer.bytes;
-    return total;
+    return this.hiddenBytes;
+  }
+
+  /** Total chunks currently held in hidden-tab coalescing buffers. */
+  hiddenBufferedChunks(): number {
+    return this.hiddenChunks;
   }
 }

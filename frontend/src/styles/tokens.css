@@ -27,6 +27,7 @@
   --color-emerald-tint: #11241d;
   --color-amber: #e8a84c;
   --color-amber-tint: #211a12;
+  --color-amber-ink: #e8a84c;
   --color-rose: #f07178;
   --color-rose-tint: #251519;
 
@@ -38,6 +39,8 @@
   --bevel-top: rgb(255 255 255 / 0.09);
   --bevel-inset: none;
   --shadow-dual: 0 1px 2px rgb(0 0 0 / 0.48), 0 16px 36px -10px rgb(0 0 0 / 0.65);
+  /* Elevated surfaces: the full composite per theme (`none` cannot start a shadow list). */
+  --shadow-elevated: var(--shadow-dual);
   --shadow-sheen:
     inset 0 1px 0 rgb(255 255 255 / 0.28), 0 1px 3px rgb(0 0 0 / 0.45), 0 0 14px -3px rgb(108 155 255 / 0.35);
   --halo-emerald: 0 0 8px 1px rgb(74 222 154 / 0.45);
@@ -69,6 +72,8 @@
   --color-emerald-tint: #ecf7f2;
   --color-amber: #b4690e;
   --color-amber-tint: #faf2e4;
+  /* Small amber status text needs >= 4.5:1; #b4690e stays for jewels, borders and icons. */
+  --color-amber-ink: #975709;
   --color-rose: #b83b44;
   --color-rose-tint: #fdf0f1;
 
@@ -80,6 +85,7 @@
   --bevel-top: rgb(28 25 20 / 0.08);
   --bevel-inset: inset 0 1px 0 rgb(255 255 255 / 0.95);
   --shadow-dual: 0 1px 2px rgb(28 25 20 / 0.05), 0 12px 28px -6px rgb(28 25 20 / 0.08);
+  --shadow-elevated: var(--bevel-inset), var(--shadow-dual);
   --shadow-sheen:
     inset 0 1px 0 rgb(255 255 255 / 0.28), 0 1px 2px rgb(36 82 201 / 0.22), 0 6px 14px -4px rgb(36 82 201 / 0.28);
   --halo-emerald: 0 0 7px 1px rgb(21 122 84 / 0.28);

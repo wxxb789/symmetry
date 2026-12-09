@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { LruSet, utf8ByteLength } from "./lru.ts";
+import { jsonByteSize, LruSet, utf8ByteLength } from "./lru.ts";
 
 describe("LruSet", () => {
   it("matches a recency-list model for any capacity and access sequence", () => {
@@ -16,6 +16,18 @@ describe("LruSet", () => {
           expect(set.has(key)).toBe(model.includes(key));
           expect(set.size).toBe(model.length);
         }
+      }),
+      { numRuns: 1000 },
+    );
+  });
+});
+
+describe("jsonByteSize", () => {
+  it("equals the UTF-8 length of the JSON serialization for any JSON value", () => {
+    const encoder = new TextEncoder();
+    fc.assert(
+      fc.property(fc.oneof(fc.jsonValue({ maxDepth: 4 }), fc.jsonValue({ maxDepth: 3, stringUnit: "grapheme" })), (value) => {
+        expect(jsonByteSize(value)).toBe(encoder.encode(JSON.stringify(value)).length);
       }),
       { numRuns: 1000 },
     );

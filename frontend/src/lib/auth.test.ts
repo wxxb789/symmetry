@@ -1,0 +1,97 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { requestJson } from "./api.ts";
+import { completeLogin, loadSession, startLogin } from "./auth.ts";
+import * as v from "valibot";
+
+const STATE = "s".repeat(43);
+const CSRF = "c".repeat(43);
+const AUTHORITY = "https://login.microsoftonline.com/00000000-0000-4000-8000-000000000001";
+const REDIRECT = "https://symmetry.example/portal/auth/callback";
+
+type Call = { readonly url: string; readonly method: string; readonly body: unknown; readonly csrf?: string };
+
+/** Routes requests by URL and records each one with its decoded body. */
+function stubFetch(routes: Record<string, () => Response>): Call[] {
+  const calls: Call[] = [];
+  vi.stubGlobal("fetch", (url: string, init: RequestInit = {}) => {
+    const raw = init.body;
+    const body: unknown = typeof raw === "string" ? JSON.parse(raw) : raw instanceof URLSearchParams ? Object.fromEntries(raw) : null;
+    const csrf = new Headers(init.headers).get("x-symmetry-csrf");
+    calls.push({ url, method: init.method ?? "GET", body, ...(csrf === null ? {} : { csrf }) });
+    const route = routes[url];
+    return Promise.resolve(route === undefined ? new Response(null, { status: 404 }) : route());
+  });
+  return calls;
+}
+
+function stubBrowser(): { assigned: string[] } {
+  const store = new Map<string, string>();
+  const assigned: string[] = [];
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => store.set(key, value),
+    removeItem: (key: string) => store.delete(key),
+  });
+  vi.stubGlobal("window", { location: { origin: "https://symmetry.example", assign: (url: string) => assigned.push(url) } });
+  return { assigned };
+}
+
+const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status });
+const authSession = {
+  schema_version: "symmetry.v2.auth_session",
+  expires_at: "2026-12-10T00:00:00Z",
+  csrf_token: CSRF,
+  user: { id: "00000000-0000-4000-8000-000000000002", display_name: "Han" },
+};
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("auth against the v2 Control contracts", () => {
+  it("starts a PKCE login, follows Control's authorize URL and redeems the code at the same authority", async () => {
+    const { assigned } = stubBrowser();
+    const authorize = `${AUTHORITY}/oauth2/v2.0/authorize?${new URLSearchParams({ client_id: "client-1", redirect_uri: REDIRECT, state: STATE }).toString()}`;
+    const calls = stubFetch({
+      "/portal/api/auth/login/start": () => json({ schema_version: "symmetry.v2.login_start_response", state: STATE, authorize_url: authorize, expires_at: "2026-12-09T00:05:00Z" }, 201),
+      [`${AUTHORITY}/oauth2/v2.0/token`]: () => json({ id_token: "header.payload.signature" }),
+      "/portal/api/auth/session": () => json(authSession, 201),
+      "/portal/api/logout": () => json({}),
+    });
+
+    expect(await startLogin("/portal/workrooms/w1")).toEqual({ kind: "aborted" });
+    const start = calls[0]?.body as Record<string, unknown>;
+    expect(start).toMatchObject({ schema_version: "symmetry.v2.login_start_request", code_challenge_method: "S256", return_to: "/portal/workrooms/w1" });
+    expect(start["code_challenge"]).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(assigned).toEqual([authorize]);
+
+    const result = await completeLogin(new URLSearchParams({ code: "code-1", state: STATE }));
+    expect(result).toEqual({ ok: true, user: authSession.user, returnTo: "/portal/workrooms/w1" });
+    expect(calls[1]).toMatchObject({ url: `${AUTHORITY}/oauth2/v2.0/token`, method: "POST", body: { client_id: "client-1", grant_type: "authorization_code", code: "code-1", redirect_uri: REDIRECT } });
+    expect(calls[2]).toEqual({
+      url: "/portal/api/auth/session",
+      method: "POST",
+      body: { schema_version: "symmetry.v2.login_session_request", state: STATE, id_token: "header.payload.signature" },
+    });
+    // The session's CSRF token rides same-origin writes only, never the Entra token request.
+    expect(calls[1]?.csrf).toBeUndefined();
+    await requestJson(v.unknown(), "/portal/api/logout", { method: "POST" });
+    expect(calls[3]).toMatchObject({ url: "/portal/api/logout", csrf: CSRF });
+  });
+
+  it("refuses an authorize URL outside Entra without leaving the page", async () => {
+    const { assigned } = stubBrowser();
+    stubFetch({
+      "/portal/api/auth/login/start": () =>
+        json({ schema_version: "symmetry.v2.login_start_response", state: STATE, authorize_url: `https://evil.example/oauth2/v2.0/authorize?client_id=x&redirect_uri=${REDIRECT}`, expires_at: "2026-12-09T00:05:00Z" }, 201),
+    });
+    expect((await startLogin(null)).kind).toBe("wire");
+    expect(assigned).toEqual([]);
+  });
+
+  it("reads the current session from GET /portal/api/session", async () => {
+    const calls = stubFetch({ "/portal/api/session": () => json(authSession) });
+    expect(await loadSession()).toEqual({ ok: true, data: authSession.user });
+    expect(calls).toEqual([{ url: "/portal/api/session", method: "GET", body: null }]);
+  });
+});

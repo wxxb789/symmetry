@@ -2,7 +2,9 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   HIDDEN_BUFFER_CAP_BYTES,
+  HIDDEN_BUFFER_MAX_CHUNKS,
   OUT_OF_ORDER_CAP,
+  WINDOW_MAX_BYTES,
   WINDOW_MAX_EVENTS,
   WorkroomChannel,
   turnKey,
@@ -166,8 +168,8 @@ describe("WorkroomChannel history paging", () => {
           const first = channel.entries[0]?.seq ?? 1;
           const last = channel.entries.at(-1)?.seq ?? ROOM;
           const before = { revision: channel.revision, first, last };
-          if (page.older) channel.prependHistory(history(first - page.size, first - 1));
-          else channel.appendHistory(history(last + 1, last + page.size));
+          if (page.older) channel.prependHistory(history(first - page.size, first - 1), channel.historyTicket());
+          else channel.appendHistory(history(last + 1, last + page.size), channel.historyTicket());
           const changed = channel.entries[0]?.seq !== before.first || channel.entries.at(-1)?.seq !== before.last;
           // The view re-projects on revision changes only: a moved window must bump it.
           if (changed) expect(channel.revision).toBeGreaterThan(before.revision);
@@ -367,8 +369,8 @@ describe("WorkroomChannel commands", () => {
     fc.assert(
       fc.property(fc.integer({ min: 1, max: 5 }), fc.integer({ min: 1, max: 4 }), (begins, echoes) => {
         const { channel } = live(1);
-        const first = channel.beginCommand("post_message", "m1", "hello");
-        for (let i = 1; i < begins; i += 1) expect(channel.beginCommand("post_message", "m1", "hello")).toBe(first);
+        const first = channel.beginCommand("post_message", "m1", { body: "hello" });
+        for (let i = 1; i < begins; i += 1) expect(channel.beginCommand("post_message", "m1", { body: "hello" })).toBe(first);
         for (let i = 0; i < echoes; i += 1) channel.receiveFrame(event(2, { client_msg_id: "m1" }));
         channel.commandAccepted({ client_msg_id: "m1", status: "accepted", seq: 2 });
         expect(channel.commands.size).toBe(1);
@@ -433,6 +435,8 @@ describe("WorkroomChannel lifecycle fuzz", () => {
     | { t: "delta"; turn: number; chunk: number; size: number }
     | { t: "hidden"; on: boolean }
     | { t: "page"; older: boolean }
+    | { t: "tail" }
+    | { t: "lost" }
     | { t: "flush" };
   const fuzzStep: fc.Arbitrary<FuzzStep> = fc.oneof(
     fc.record({ t: fc.constant("grow" as const), n: fc.integer({ min: 1, max: 30 }) }),
@@ -444,6 +448,8 @@ describe("WorkroomChannel lifecycle fuzz", () => {
     fc.record({ t: fc.constant("delta" as const), turn: fc.nat(3), chunk: fc.nat(30), size: fc.constantFrom(8, 4096, 70_000) }),
     fc.record({ t: fc.constant("hidden" as const), on: fc.boolean() }),
     fc.record({ t: fc.constant("page" as const), older: fc.boolean() }),
+    fc.constant({ t: "tail" as const }),
+    fc.constant({ t: "lost" as const }),
     fc.constant({ t: "flush" as const }),
   );
 
@@ -506,18 +512,28 @@ describe("WorkroomChannel lifecycle fuzz", () => {
             case "page": {
               const first = channel.entries[0]?.seq ?? 1;
               const last = channel.entries.at(-1)?.seq ?? 0;
-              if (s.older) channel.prependHistory(range(first - 100, first - 1));
-              else channel.appendHistory(range(last + 1, last + 100));
+              if (s.older) channel.prependHistory(range(first - 100, first - 1), channel.historyTicket());
+              else channel.appendHistory(range(last + 1, last + 100), channel.historyTicket());
               break;
             }
+            case "tail":
+              channel.replaceWindow(range(channel.contiguousSeq - 99, channel.contiguousSeq), channel.historyTicket());
+              break;
+            case "lost":
+              channel.connectionLost();
+              pendingJoin = false;
+              break;
             case "flush":
               channel.takeDirtyStreams();
               break;
           }
           if (channel.phase === "joining") pendingJoin = true;
           expect(channel.entries.length).toBeLessThanOrEqual(WINDOW_MAX_EVENTS);
-          expect(channel.pendingOutOfOrder.size).toBeLessThanOrEqual(OUT_OF_ORDER_CAP + 1);
+          expect(channel.pendingOutOfOrder.size).toBeLessThanOrEqual(OUT_OF_ORDER_CAP);
           expect(channel.hiddenBufferedBytes()).toBeLessThanOrEqual(HIDDEN_BUFFER_CAP_BYTES);
+          expect(channel.hiddenBufferedChunks()).toBeLessThanOrEqual(HIDDEN_BUFFER_MAX_CHUNKS);
+          expect(channel.windowBytes).toBe(channel.entries.reduce((sum, entry) => sum + entry.bytes, 0));
+          expect(channel.windowBytes).toBeLessThanOrEqual(WINDOW_MAX_BYTES);
           expect(channel.contiguousSeq).toBeLessThanOrEqual(server.length);
           for (const entry of channel.entries) expect(entry.key).toBe(server[entry.seq - 1]?.id);
           for (const key of channel.streamingBuffers.keys()) {
@@ -529,5 +545,205 @@ describe("WorkroomChannel lifecycle fuzz", () => {
       }),
       RUNS,
     );
+  });
+});
+
+const room = (from: number, to: number): RoomEvent[] => Array.from({ length: to - from + 1 }, (_, i) => event(from + i));
+
+describe("WorkroomChannel history tickets", () => {
+  it("refetches a page that raced an out-of-window redaction instead of resurrecting the quarantined payload", () => {
+    const { channel } = live(0, { cut_seq: 1000, recent_events: room(401, 1000) });
+    channel.setFollowTail(false);
+    const ticket = channel.historyTicket();
+    // e350 is quarantined while it is outside the window; the page below was generated before that.
+    channel.receiveFrame(event(1001, { kind: "redaction_applied", payload: { target_event_id: "e350", target_seq: 350, redaction_version: 1 } }));
+    expect(channel.entries[0]?.seq).toBe(401);
+    expect(channel.prependHistory(room(301, 400), ticket)).toBe("refetch");
+    expect(channel.entries[0]?.seq).toBe(401);
+    const refetched: SequencedFrame[] = room(301, 400).map((frame) =>
+      frame.seq === 350 ? { seq: 350, kind: "quarantined_tombstone", redacted_event_id: "e350" } : frame,
+    );
+    expect(channel.prependHistory(refetched, channel.historyTicket())).toBe("applied");
+    const victim = channel.entries.find((entry) => entry.seq === 350);
+    expect(victim?.type).toBe("tombstone");
+  });
+
+  it("discards a page issued against a window that a snapshot or jump has since replaced", () => {
+    const { channel } = live(0, { cut_seq: 1000, recent_events: room(401, 1000) });
+    const ticket = channel.historyTicket();
+    expect(channel.replaceWindow(room(1, 100), channel.historyTicket())).toBe("applied");
+    expect(channel.appendHistory(room(101, 200), ticket)).toBe("stale");
+    expect(channel.entries.at(-1)?.seq).toBe(100);
+    channel.connect();
+    expect(channel.prependHistory(room(1, 99), channel.historyTicket())).toBe("stale");
+  });
+
+  it("jumps from a paged-away window to the live tail without a warm reconnect", () => {
+    const { channel, host } = live(0, { cut_seq: 2000, recent_events: room(1401, 2000) });
+    expect(channel.replaceWindow(room(100, 300), channel.historyTicket())).toBe("applied");
+    expect(channel.hasNewer).toBe(true);
+    expect(channel.followTail).toBe(false);
+    // Live frames keep advancing the watermark but not the paged-away window.
+    channel.receiveFrame(event(2001));
+    expect(channel.entries.at(-1)?.seq).toBe(300);
+    const joins = host.joins.length;
+    expect(channel.replaceWindow(room(1901, 2000), channel.historyTicket())).toBe("applied");
+    expect(channel.hasNewer).toBe(true);
+    expect(channel.replaceWindow(room(1902, 2001), channel.historyTicket())).toBe("applied");
+    expect(channel.hasNewer).toBe(false);
+    expect(channel.followTail).toBe(true);
+    expect(channel.entries.at(-1)?.seq).toBe(2001);
+    expect(host.joins.length).toBe(joins);
+    channel.receiveFrame(event(2002));
+    expect(channel.entries.at(-1)?.seq).toBe(2002);
+  });
+});
+
+describe("WorkroomChannel byte bounds", () => {
+  it("counts every retained payload field and keeps heterogeneous large payloads under 8 MB", () => {
+    const payloadArb = fc.oneof(
+      fc.integer({ min: 16 * 1024, max: 96 * 1024 }).map((n) => ({ kind: "message" as const, payload: { body: "m".repeat(n) } })),
+      fc.integer({ min: 10, max: 64 }).map((n) => ({ kind: "plan_updated" as const, payload: { steps: Array.from({ length: n }, () => "s".repeat(1500)), done: 0 } })),
+      fc.integer({ min: 16 * 1024, max: 96 * 1024 }).map((n) => ({ kind: "contract_updated" as const, payload: { clauses: { nested: [{ text: "c".repeat(n) }] } } })),
+    );
+    fc.assert(
+      fc.property(fc.array(payloadArb, { minLength: 1, maxLength: 220 }), (payloads) => {
+        const { channel } = live(0);
+        payloads.forEach((extra, i) => channel.receiveFrame(event(i + 1, extra)));
+        expect(channel.contiguousSeq).toBe(payloads.length);
+        expect(channel.windowBytes).toBeLessThanOrEqual(WINDOW_MAX_BYTES);
+        expect(channel.windowBytes).toBe(channel.entries.reduce((sum, entry) => sum + entry.bytes, 0));
+        for (const entry of channel.entries) {
+          if (entry.type === "event") expect(entry.bytes).toBeGreaterThan(new TextEncoder().encode(JSON.stringify(entry.event)).length);
+        }
+        expectContiguousWindow(channel);
+      }),
+      { numRuns: 25 },
+    );
+  });
+
+  it("stops growing the reorder queue once a hidden gap has made a snapshot due", () => {
+    const { channel, host } = live(3);
+    channel.setHidden(true);
+    for (let seq = 5; seq < 5005; seq += 1) {
+      channel.receiveFrame(event(seq));
+      expect(channel.pendingOutOfOrder.size).toBe(0);
+    }
+    expect(channel.needsSnapshotOnVisible).toBe(true);
+    expect(channel.contiguousSeq).toBe(3);
+    expect(host.joins).toHaveLength(1);
+    channel.setHidden(false);
+    expect(host.joins.at(-1)?.afterSeq).toBe(0);
+  });
+
+  it("bounds aggregate hidden bytes and chunks across turns; empty deltas hold nothing", () => {
+    const refs = [0, 1, 2].map((i) => ({ run_id: "r", turn_id: `t${String(i)}` }));
+    const { channel } = live(1, { active_turns: refs });
+    channel.setHidden(true);
+    for (let chunk = 0; chunk < 5000; chunk += 1) {
+      for (const ref of refs) expect(channel.receiveTokenDelta({ ...ref, chunk_seq: chunk, text: "" })).toBe("coalesced");
+    }
+    expect(channel.hiddenBufferedChunks()).toBe(0);
+    expect(channel.hiddenBufferedBytes()).toBe(0);
+    let overflowed = false;
+    for (let chunk = 5000; chunk < 7000 && !overflowed; chunk += 1) {
+      for (const ref of refs) overflowed ||= channel.receiveTokenDelta({ ...ref, chunk_seq: chunk, text: "y" }) === "overflow";
+      expect(channel.hiddenBufferedChunks()).toBeLessThanOrEqual(HIDDEN_BUFFER_MAX_CHUNKS);
+      expect(channel.hiddenBufferedBytes()).toBeLessThanOrEqual(HIDDEN_BUFFER_CAP_BYTES);
+    }
+    expect(overflowed).toBe(true);
+    expect(channel.needsSnapshotOnVisible).toBe(true);
+    expect(channel.hiddenBufferedChunks()).toBe(0);
+  });
+});
+
+describe("WorkroomChannel stream continuity", () => {
+  const ref = { run_id: "r", turn_id: "t" };
+  const key = turnKey("r", "t");
+
+  it("never glues chunks across a gap and holds the stream until its final event", () => {
+    const { channel } = live(1, { active_turns: [ref] });
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 0, text: "a" })).toBe("applied");
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 2, text: "c" })).toBe("gap");
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "b" })).toBe("gap");
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 3, text: "d" })).toBe("gap");
+    expect(channel.streamingBuffers.get(key)).toMatchObject({ text: "a", incomplete: true });
+    channel.receiveFrame(event(2, { author_kind: "agent", source_run_id: "r", source_turn_id: "t" }));
+    expect(channel.streamingBuffers.has(key)).toBe(false);
+  });
+
+  it("marks a stream joined mid-turn incomplete instead of showing a fragment", () => {
+    const { channel } = live(1);
+    channel.receiveTurnStarted(ref);
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 7, text: "middle" })).toBe("gap");
+    expect(channel.streamingBuffers.get(key)).toMatchObject({ text: "", incomplete: true });
+  });
+
+  it("does not resume an overflowed hidden stream across the discarded interval after the snapshot", () => {
+    const { channel } = live(1, { active_turns: [ref] });
+    channel.receiveTokenDelta({ ...ref, chunk_seq: 0, text: "a" });
+    channel.setHidden(true);
+    let chunk = 1;
+    while (channel.receiveTokenDelta({ ...ref, chunk_seq: chunk, text: "x".repeat(64 * 1024) }) !== "overflow") chunk += 1;
+    channel.setHidden(false);
+    expect(channel.phase).toBe("joining");
+    channel.applyJoinReply(snapshot(1, { active_turns: [ref] }));
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: chunk + 3, text: "z" })).toBe("gap");
+    expect(channel.streamingBuffers.get(key)).toMatchObject({ text: "a", incomplete: true });
+  });
+
+  it("carries a hidden gap into the visible stream as incomplete", () => {
+    const { channel } = live(1, { active_turns: [ref] });
+    channel.receiveTokenDelta({ ...ref, chunk_seq: 0, text: "a" });
+    channel.setHidden(true);
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "b" })).toBe("coalesced");
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 3, text: "d" })).toBe("gap");
+    channel.setHidden(false);
+    expect(channel.streamingBuffers.get(key)).toMatchObject({ text: "ab", incomplete: true });
+  });
+});
+
+describe("WorkroomChannel transport loss", () => {
+  it("ignores frames while disconnected and repairs a missed last event and a silent completion on rejoin", () => {
+    const ref = { run_id: "r", turn_id: "t" };
+    const { channel, host } = live(3, { active_turns: [ref] });
+    channel.receiveTokenDelta({ ...ref, chunk_seq: 0, text: "partial" });
+    channel.connectionLost();
+    channel.receiveFrame(event(4));
+    expect(channel.contiguousSeq).toBe(3);
+    channel.connect();
+    expect(host.joins.at(-1)).toEqual({ afterSeq: 3, redactionVersion: 0 });
+    channel.applyJoinReply({ mode: "delta", cut_seq: 4, redaction_version: 0, active_turns: [], events: [event(4)] });
+    expect(channel.phase).toBe("live");
+    expect(channel.contiguousSeq).toBe(4);
+    expect(channel.streamingBuffers.size).toBe(0);
+  });
+});
+
+describe("WorkroomChannel uncertain command outcomes", () => {
+  const driver: DriverState = { ...DRIVER, driver_user_id: "bob", driver_revision: 2, execution_mode: "co_working" };
+
+  it("marks a timed-out command unknown and retries it with its original payload", () => {
+    const { channel } = live(1);
+    channel.beginCommand("pause_takeover", "p1", { expected_mode_generation: 1 });
+    channel.commandTimedOut("p1");
+    expect(channel.commands.get("p1")?.status).toBe("unknown");
+    expect(channel.driver).toEqual(DRIVER);
+    const retried = channel.beginCommand("pause_takeover", "p1", { expected_mode_generation: 9 });
+    expect(retried).toMatchObject({ status: "pending", payload: { expected_mode_generation: 1 } });
+    channel.commandAccepted({ client_msg_id: "p1", status: "accepted", driver, intent_outcome: "already_issued" });
+    expect(channel.commands.get("p1")).toMatchObject({ status: "synced", outcome: "already_issued" });
+    expect(channel.driver).toEqual(driver);
+    channel.commandTimedOut("p1");
+    expect(channel.commands.get("p1")?.status).toBe("synced");
+  });
+
+  it("settles an unknown command from a late rejection without granting authority", () => {
+    const { channel } = live(1);
+    channel.beginCommand("take_driver", "d1", { expected_driver_revision: 1 });
+    channel.commandTimedOut("d1");
+    channel.commandRejected({ client_msg_id: "d1", error: "driver_revision_mismatch" });
+    expect(channel.commands.get("d1")).toMatchObject({ status: "rejected", reason: "driver_revision_mismatch" });
+    expect(channel.driver).toEqual(DRIVER);
   });
 });

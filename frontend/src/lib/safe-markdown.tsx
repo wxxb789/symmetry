@@ -1,15 +1,15 @@
 import DOMPurify from "dompurify";
-import { Lexer, marked, type Token, type Tokens } from "marked";
+import { marked, type Token, type Tokens } from "marked";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { requestHighlight, type HighlightResult } from "./highlighter.ts";
-
-const lexerOptions = { gfm: true, breaks: false } as const;
+import { isClosedFence, lexerOptions, lexMarkdown } from "./markdown-lex.ts";
+import { portalPath } from "./portal-path.ts";
 
 /** Returns the href to render, or null when the link must stay plain text. */
 export function safeHref(href: string): string | null {
   const trimmed = href.trim();
-  if (trimmed.startsWith("/portal/") && !trimmed.startsWith("//")) return trimmed;
+  if (trimmed.startsWith("/")) return portalPath(trimmed);
   let url: URL;
   try {
     url = new URL(trimmed);
@@ -17,41 +17,6 @@ export function safeHref(href: string): string | null {
     return null;
   }
   return url.protocol === "https:" || url.protocol === "http:" || url.protocol === "mailto:" ? url.href : null;
-}
-
-const tokenCache = new Map<string, Token[]>();
-const TOKEN_CACHE_ENTRIES = 1024;
-
-/** Lexes once per distinct source (rows remount while scrolling). */
-export function lexMarkdown(source: string): Token[] {
-  const hit = tokenCache.get(source);
-  if (hit !== undefined) {
-    tokenCache.delete(source);
-    tokenCache.set(source, hit);
-    return hit;
-  }
-  const tokens = Lexer.lex(source, lexerOptions);
-  tokenCache.set(source, tokens);
-  if (tokenCache.size > TOKEN_CACHE_ENTRIES) {
-    const oldest = tokenCache.keys().next();
-    if (!oldest.done) tokenCache.delete(oldest.value);
-  }
-  return tokens;
-}
-
-/** Lexes without caching (a streaming tail changes every frame). */
-export function lexUncached(source: string): Token[] {
-  return Lexer.lex(source, lexerOptions);
-}
-
-/** Whether a lexed fence has its closing delimiter (an open tail fence renders plain). */
-export function isClosedFence(token: Tokens.Code): boolean {
-  if (token.codeBlockStyle === "indented") return true;
-  const lines = token.raw.trimEnd().split("\n");
-  if (lines.length < 2) return false;
-  const opener = /^ {0,3}(`{3,}|~{3,})/.exec(lines[0] ?? "")?.[1];
-  const closer = lines.at(-1)?.trim() ?? "";
-  return opener !== undefined && closer.startsWith(opener[0] ?? "`") && /^(`{3,}|~{3,})$/.test(closer) && closer.length >= opener.length;
 }
 
 let purifier: ReturnType<typeof DOMPurify> | null = null;
@@ -244,14 +209,9 @@ export function CodeBlock(props: { readonly code: string; readonly lang: string;
         setLines(null);
         return;
       }
-      let stale = false;
-      const cached = requestHighlight(request.blockId, request.lang, request.code, (result) => {
-        if (!stale) setLines(result);
-      });
-      setLines(cached ?? null);
-      return () => {
-        stale = true;
-      };
+      const ticket = requestHighlight(request.blockId, request.lang, request.code, setLines);
+      setLines(ticket.cached ?? null);
+      return ticket.cancel;
     },
   );
   const plain = createMemo(() => props.code.split("\n"));

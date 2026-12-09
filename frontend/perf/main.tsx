@@ -6,7 +6,10 @@ import { streamChunks } from "../src/workroom/fixture-data.ts";
 import { advanceFixtureCut, createFixtureSource } from "../src/workroom/fixture-source.ts";
 import { FixtureWorkroom } from "../src/workroom/fixture-workroom.tsx";
 import type { WorkroomSource } from "../src/workroom/source.ts";
+import { loadHistory } from "../src/workroom/timeline.tsx";
 import { highlighterStats } from "../src/lib/highlighter.ts";
+import { markdownCacheStats } from "../src/lib/markdown-lex.ts";
+import { applyTextScale } from "../src/shell/theme.ts";
 
 const CUT = 5000;
 const LIVE = { run_id: "run-live", turn_id: "t-live" };
@@ -18,14 +21,17 @@ let historyGate: PromiseWithResolvers<undefined> | null = null;
 
 const nextFrame = (): Promise<number> => new Promise((resolve) => requestAnimationFrame(resolve));
 
-/** The mounted row that contains the scroller's top edge: the row a reader is anchored on. */
+/**
+ * The mounted row that contains the scroller's top edge: the row a reader is anchored on. Positions are
+ * relative to the scroller's top edge (chrome above it may change height with text size).
+ */
 function anchorRow(): { key: string; top: number } | null {
   const scroller = document.querySelector('[role="log"]');
   if (scroller === null) return null;
   const edge = scroller.getBoundingClientRect().top;
   for (const row of document.querySelectorAll<HTMLElement>("[data-row-key]")) {
     const rect = row.getBoundingClientRect();
-    if (rect.top <= edge && rect.bottom > edge) return { key: row.dataset["rowKey"] ?? "", top: rect.top };
+    if (rect.top <= edge && rect.bottom > edge) return { key: row.dataset["rowKey"] ?? "", top: rect.top - edge };
   }
   return null;
 }
@@ -84,7 +90,11 @@ const api = {
     for (let i = 0; i < frames; i += 1) await nextFrame();
   },
   anchor: anchorRow,
-  rowTop: (key: string): number | null => document.querySelector(`[data-row-key="${CSS.escape(key)}"]`)?.getBoundingClientRect().top ?? null,
+  rowTop: (key: string): number | null => {
+    const row = document.querySelector(`[data-row-key="${CSS.escape(key)}"]`);
+    const scroller = api.scroller();
+    return row === null || scroller === null ? null : row.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  },
   /** Holds history pages until released, so a prepend can be observed on its own. */
   holdHistory: () => {
     historyGate = Promise.withResolvers<undefined>();
@@ -94,8 +104,26 @@ const api = {
     historyGate = null;
   },
   setHidden: setVisibility,
-  /** What the "Jump to latest" pill does while the window is paged away from the tail. */
-  jumpToLatest: () => source?.channel.connect(),
+  /** What the "Jump to latest" pill does while the window is paged away from the tail: an explicit tail-window request. */
+  jumpToLatest: async (): Promise<boolean> => (source === undefined ? false : loadHistory(source, { kind: "tail" }, new AbortController().signal)),
+  /** Collapses or reopens the inspector from the keyboard (changes the timeline width). */
+  toggleInspector: () => {
+    const splitter = document.querySelector<HTMLElement>('[role="separator"][aria-label="Resize inspector"]');
+    splitter?.focus();
+    splitter?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  },
+  /** Dynamic Text Size (density) as the shell applies it. */
+  setTextScale: (scale: number) => applyTextScale(scale),
+  /** Pushes `bytes` of hidden-tab stream text in 16 KiB chunks (drives the hidden buffer past its cap). */
+  floodStream: (bytes: number) => {
+    if (source === undefined) return;
+    for (let sent = 0; sent < bytes; sent += 16 * 1024) {
+      const chunk = chunks[chunkIndex++];
+      if (chunk === undefined) return;
+      source.channel.receiveTokenDelta({ ...chunk, text: "x".repeat(16 * 1024) });
+    }
+    source.view.sync();
+  },
   appendLive: (count: number) => {
     if (source !== undefined) advanceFixtureCut(source, source.channel.contiguousSeq + count);
   },
@@ -107,10 +135,14 @@ const api = {
     contiguousSeq: source?.channel.contiguousSeq ?? 0,
     hasNewer: source?.channel.hasNewer ?? false,
     hidden: source?.channel.hidden ?? false,
+    phase: source?.channel.phase ?? "idle",
+    needsSnapshot: source?.channel.needsSnapshotOnVisible ?? false,
     hiddenBytes: source?.channel.hiddenBufferedBytes() ?? 0,
+    hiddenChunks: source?.channel.hiddenBufferedChunks() ?? 0,
     streamLength: source?.channel.streamingBuffers.get(`${LIVE.run_id}:${LIVE.turn_id}`)?.text.length ?? 0,
     mountedRows: document.querySelectorAll("[data-row-key]").length,
     highlighter: highlighterStats(),
+    markdownCache: markdownCacheStats(),
   }),
 };
 
@@ -130,9 +162,9 @@ if (root !== null) {
           const fixture = createFixtureSource({ cutSeq: CUT, activeTurns: [LIVE] });
           source = {
             ...fixture,
-            history: async (fromSeq, toSeq) => {
+            history: async (fromSeq, toSeq, signal) => {
               await historyGate?.promise;
-              return fixture.history(fromSeq, toSeq);
+              return fixture.history(fromSeq, toSeq, signal);
             },
           };
           return source;

@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { decodeWire, scanWireJson } from "./wire-json.ts";
-import { JoinReply, RoomEvent } from "./wire-schemas.ts";
+import { decodeWire, scanWireJson, WIRE_MAX_BYTES } from "./wire-json.ts";
+import { JoinReply, RoomEvent, SequencedFrame } from "./wire-schemas.ts";
 
 const RUNS = { numRuns: 1000 };
 
@@ -84,6 +84,12 @@ describe("scanWireJson", () => {
     expect(scanWireJson("{} {}")).toMatchObject({ ok: false, error: { code: "syntax" } });
     expect(scanWireJson("1e400")).toMatchObject({ ok: false, error: { code: "non_finite_number" } });
   });
+
+  it("rejects an oversized document before scanning it", () => {
+    const huge = `"${"x".repeat(WIRE_MAX_BYTES)}"`;
+    expect(scanWireJson(huge)).toMatchObject({ ok: false, error: { code: "too_large" } });
+    expect(scanWireJson(new Uint8Array(WIRE_MAX_BYTES + 1))).toMatchObject({ ok: false, error: { code: "too_large" } });
+  });
 });
 
 describe("decodeWire", () => {
@@ -97,6 +103,8 @@ describe("decodeWire", () => {
     occurred_at: "2026-12-09T14:06:02Z",
   };
 
+  const frame = (kind: string, payload: unknown): string => JSON.stringify({ ...event, kind, payload });
+
   it("decodes valid room events and join replies after the raw scan", () => {
     expect(decodeWire(RoomEvent, JSON.stringify(event)).ok).toBe(true);
     const delta = { mode: "delta", cut_seq: 12, redaction_version: 0, active_turns: [], events: [event] };
@@ -108,5 +116,28 @@ describe("decodeWire", () => {
     expect(decodeWire(RoomEvent, JSON.stringify({ ...event, kind: "script" })).ok).toBe(false);
     const smuggled = JSON.stringify(event).replace('"seq":12', '"seq":12,"seq":13');
     expect(decodeWire(RoomEvent, smuggled)).toMatchObject({ ok: false, error: { code: "duplicate_key" } });
+  });
+
+  it("rejects a state-changing event whose payload does not match its kind", () => {
+    const redaction = { target_event_id: "e3", target_seq: 3, redaction_version: 1 };
+    const driver = { driver_user_id: "u1", driver_revision: 4, execution_mode: "co_working", mode_generation: 2 };
+    expect(decodeWire(SequencedFrame, frame("redaction_applied", redaction)).ok).toBe(true);
+    expect(decodeWire(SequencedFrame, frame("driver_changed", driver)).ok).toBe(true);
+    const malformed: [string, unknown][] = [
+      ["redaction_applied", {}],
+      ["redaction_applied", { ...redaction, target_event_id: 3 }],
+      ["redaction_applied", { ...redaction, redaction_version: "2" }],
+      ["redaction_applied", { ...redaction, redaction_version: 0 }],
+      ["driver_changed", { driver_user_id: "u1", driver_revision: 5 }],
+      ["driver_changed", { ...driver, driver_revision: -1 }],
+      ["driver_changed", { ...driver, execution_mode: "root" }],
+      ["message", { body: 7 }],
+      ["held_draft", {}],
+      ["plan_updated", { steps: "all" }],
+      ["switch_receipt", { turns_total: "many" }],
+    ];
+    for (const [kind, payload] of malformed) {
+      expect(decodeWire(SequencedFrame, frame(kind, payload)), `${kind} ${JSON.stringify(payload)}`).toMatchObject({ ok: false, error: { code: "schema" } });
+    }
   });
 });

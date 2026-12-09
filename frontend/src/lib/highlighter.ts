@@ -1,10 +1,13 @@
 import { utf8ByteLength } from "./lru.ts";
 import type { HighlightRequest, HighlightResponse, TokenLine } from "./highlight-protocol.ts";
 
+/** Bounds on queued plus dispatched work (the job inside the Worker counts too). */
 export const MAX_PENDING_JOBS = 32;
 export const MAX_PENDING_BYTES = 2 * 1024 * 1024;
 export const MAX_BLOCK_BYTES = 128 * 1024;
 export const TOKEN_CACHE_BYTES = 16 * 1024 * 1024;
+/** Consecutive Worker crashes after which code blocks stay plain for the rest of the session. */
+const MAX_WORKER_FAILURES = 3;
 
 export type HighlightResult = readonly TokenLine[] | null;
 
@@ -15,15 +18,26 @@ interface Job {
   readonly code: string;
   readonly bytes: number;
   readonly done: (lines: HighlightResult) => void;
+  /** The requesting block unmounted: the result only settles the cache and the slot. */
+  withdrawn: boolean;
+}
+
+export interface HighlightTicket {
+  /** Tokens available synchronously from the cache; null when the block stays plain; undefined when queued. */
+  readonly cached: HighlightResult | undefined;
+  /** Withdraws a queued job, or detaches the callback of a dispatched one. */
+  readonly cancel: () => void;
 }
 
 const cache = new Map<string, { lines: readonly TokenLine[]; bytes: number }>();
 let cacheBytes = 0;
 const pending: Job[] = [];
 let pendingBytes = 0;
-let inFlight: { id: number; job: Job } | null = null;
+let inFlight: { readonly id: number; readonly job: Job } | null = null;
 let nextId = 1;
+let dispatched = 0;
 let worker: Worker | null = null;
+let workerFailures = 0;
 
 function tokenBytes(lines: readonly TokenLine[]): number {
   let bytes = 0;
@@ -48,68 +62,96 @@ function remember(key: string, lines: readonly TokenLine[]): void {
   }
 }
 
-function getWorker(): Worker {
-  if (worker !== null) return worker;
+/** Releases the Worker slot for `id` (a reply, or a failure that produced none) and dispatches the next job. */
+function settle(id: number, lines: HighlightResult): void {
+  const current = inFlight;
+  if (current?.id !== id) return;
+  inFlight = null;
+  if (lines !== null) remember(current.job.cacheKey, lines);
+  if (!current.job.withdrawn) current.job.done(lines);
+  pump();
+}
+
+function getWorker(): Worker | null {
+  if (worker !== null || workerFailures >= MAX_WORKER_FAILURES) return worker;
   const created = new Worker(new URL("../workers/highlighter.worker.ts", import.meta.url), { type: "module" });
   created.addEventListener("message", (event: MessageEvent<HighlightResponse>) => {
-    const current = inFlight;
-    inFlight = null;
-    if (current?.id === event.data.id) {
-      if (event.data.lines !== null) remember(current.job.cacheKey, event.data.lines);
-      current.job.done(event.data.lines);
-    }
-    pump();
+    workerFailures = 0;
+    settle(event.data.id, event.data.lines);
+  });
+  created.addEventListener("messageerror", () => {
+    if (inFlight !== null) settle(inFlight.id, null);
+  });
+  created.addEventListener("error", (event) => {
+    event.preventDefault();
+    workerFailures += 1;
+    created.terminate();
+    if (worker === created) worker = null;
+    if (inFlight !== null) settle(inFlight.id, null);
   });
   worker = created;
   return created;
 }
 
 function pump(): void {
-  if (inFlight !== null) return;
-  const job = pending.shift();
-  if (job === undefined) return;
-  pendingBytes -= job.bytes;
-  const id = nextId++;
-  inFlight = { id, job };
-  const request: HighlightRequest = { id, lang: job.lang, code: job.code };
-  getWorker().postMessage(request);
+  while (inFlight === null) {
+    const job = pending.shift();
+    if (job === undefined) return;
+    pendingBytes -= job.bytes;
+    const target = getWorker();
+    if (target === null) {
+      job.done(null);
+      continue;
+    }
+    const id = nextId++;
+    inFlight = { id, job };
+    dispatched += 1;
+    const request: HighlightRequest = { id, lang: job.lang, code: job.code };
+    target.postMessage(request);
+  }
+}
+
+function dropPending(index: number): Job | undefined {
+  const [job] = pending.splice(index, 1);
+  if (job !== undefined) pendingBytes -= job.bytes;
+  return job;
 }
 
 /**
- * Highlights one closed code block. `done` receives tokens, or null when the block
- * stays plain text (too large, unknown language, or dropped from a full queue).
- * Returns cached tokens synchronously when available.
+ * Highlights one closed code block. `done` receives tokens, or null when the block stays plain text
+ * (too large, unknown language, a failed job, or dropped from a full queue).
  */
-export function requestHighlight(blockId: string, lang: string, code: string, done: (lines: HighlightResult) => void): HighlightResult | undefined {
+export function requestHighlight(blockId: string, lang: string, code: string, done: (lines: HighlightResult) => void): HighlightTicket {
   const cacheKey = `${lang}\u0000${code}`;
   const hit = cache.get(cacheKey);
   if (hit !== undefined) {
     cache.delete(cacheKey);
     cache.set(cacheKey, hit);
-    return hit.lines;
+    return { cached: hit.lines, cancel: () => undefined };
   }
   const bytes = utf8ByteLength(code);
-  if (bytes > MAX_BLOCK_BYTES || lang === "") return null;
+  if (bytes > MAX_BLOCK_BYTES || lang === "") return { cached: null, cancel: () => undefined };
   const superseded = pending.findIndex((job) => job.blockId === blockId);
-  if (superseded >= 0) {
-    const [old] = pending.splice(superseded, 1);
-    if (old !== undefined) {
-      pendingBytes -= old.bytes;
-      old.done(null);
-    }
-  }
-  pending.push({ blockId, cacheKey, lang, code, bytes, done });
+  if (superseded >= 0) dropPending(superseded)?.done(null);
+  const job: Job = { blockId, cacheKey, lang, code, bytes, done, withdrawn: false };
+  pending.push(job);
   pendingBytes += bytes;
-  while (pending.length > MAX_PENDING_JOBS || pendingBytes > MAX_PENDING_BYTES) {
-    const dropped = pending.shift();
+  while (pending.length + (inFlight === null ? 0 : 1) > MAX_PENDING_JOBS || pendingBytes + (inFlight?.job.bytes ?? 0) > MAX_PENDING_BYTES) {
+    const dropped = dropPending(0);
     if (dropped === undefined) break;
-    pendingBytes -= dropped.bytes;
     dropped.done(null);
   }
   pump();
-  return undefined;
+  return {
+    cached: undefined,
+    cancel: () => {
+      job.withdrawn = true;
+      const index = pending.indexOf(job);
+      if (index >= 0) dropPending(index);
+    },
+  };
 }
 
-export function highlighterStats(): { pendingJobs: number; pendingBytes: number; cacheBytes: number; cacheEntries: number } {
-  return { pendingJobs: pending.length, pendingBytes, cacheBytes, cacheEntries: cache.size };
+export function highlighterStats(): { pendingJobs: number; pendingBytes: number; inFlight: boolean; dispatched: number; cacheBytes: number; cacheEntries: number } {
+  return { pendingJobs: pending.length, pendingBytes, inFlight: inFlight !== null, dispatched, cacheBytes, cacheEntries: cache.size };
 }

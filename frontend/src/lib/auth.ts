@@ -1,10 +1,19 @@
 import * as v from "valibot";
 import { requestJson, setCsrfToken, type ApiError, type ApiResult } from "./api.ts";
+import { portalPath } from "./portal-path.ts";
 import { decodeWire } from "./wire-json.ts";
-import { LoginStart, SessionUser, TokenResponse } from "./wire-schemas.ts";
+import { AuthSession, LoginStart, TokenResponse, type SessionUser } from "./wire-schemas.ts";
 
 const PKCE_KEY = "symmetry:pkce";
-const PendingLogin = v.object({ verifier: v.string(), state: v.string(), tokenEndpoint: v.string(), clientId: v.string(), redirectUri: v.string() });
+const DEFAULT_RETURN = "/portal/workrooms";
+const PendingLogin = v.object({
+  verifier: v.string(),
+  state: v.string(),
+  tokenEndpoint: v.string(),
+  clientId: v.string(),
+  redirectUri: v.string(),
+  returnTo: v.string(),
+});
 
 function base64url(bytes: Uint8Array): string {
   let binary = "";
@@ -18,46 +27,55 @@ export async function pkcePair(): Promise<{ verifier: string; challenge: string 
   return { verifier, challenge: base64url(new Uint8Array(digest)) };
 }
 
-/** Relative, same-app return paths only (the server re-validates). */
-export function safeReturnTo(path: string | null): string {
-  return path !== null && path.startsWith("/portal/") && !path.startsWith("//") ? path : "/portal/workrooms";
+/** The normalized return path when it stays under `/portal/` on this origin (the server re-validates). */
+function safeReturnTo(path: string | null): string {
+  return (path === null ? null : portalPath(path)) ?? DEFAULT_RETURN;
+}
+
+/** Keeps the session's CSRF token for later writes and hands the user to the shell. */
+function openSession(result: ApiResult<v.InferOutput<typeof AuthSession>>): ApiResult<SessionUser> {
+  setCsrfToken(result.ok ? result.data.csrf_token : null);
+  return result.ok ? { ok: true, data: result.data.user } : result;
 }
 
 export async function loadSession(signal?: AbortSignal): Promise<ApiResult<SessionUser>> {
-  const result = await requestJson(SessionUser, "/portal/api/auth/session", signal === undefined ? {} : { signal });
-  setCsrfToken(result.ok ? result.data.csrf_token : null);
-  return result;
+  return openSession(await requestJson(AuthSession, "/portal/api/session", signal === undefined ? {} : { signal }));
 }
 
 /** Starts the server login transaction and leaves for Entra; resolves only on failure. */
-export async function startLogin(returnTo: string): Promise<ApiError> {
-  const started = await requestJson(LoginStart, "/portal/api/auth/login/start", { method: "POST", body: { return_to: safeReturnTo(returnTo) } });
-  if (!started.ok) return started.error;
+export async function startLogin(returnTo: string | null): Promise<ApiError> {
+  const target = safeReturnTo(returnTo);
   const { verifier, challenge } = await pkcePair();
-  const authority = started.data.authority_url.replace(/\/+$/, "");
+  const started = await requestJson(LoginStart, "/portal/api/auth/login/start", {
+    method: "POST",
+    body: { schema_version: "symmetry.v2.login_start_request", code_challenge: challenge, code_challenge_method: "S256", return_to: target },
+  });
+  if (!started.ok) return started.error;
+  // Control builds the authorize URL (client, redirect, state, nonce, challenge); the code is redeemed
+  // at the same authority's token endpoint with the same client and redirect.
+  const authorize = new URL(started.data.authorize_url);
   sessionStorage.setItem(
     PKCE_KEY,
-    JSON.stringify({ verifier, state: started.data.state, tokenEndpoint: `${authority}/oauth2/v2.0/token`, clientId: started.data.client_id, redirectUri: started.data.redirect_uri }),
+    JSON.stringify({
+      verifier,
+      state: started.data.state,
+      tokenEndpoint: new URL(authorize.pathname.replace(/authorize$/, "token"), authorize.origin).href,
+      clientId: authorize.searchParams.get("client_id"),
+      redirectUri: authorize.searchParams.get("redirect_uri"),
+      returnTo: target,
+    }),
   );
-  const params = new URLSearchParams({
-    client_id: started.data.client_id,
-    response_type: "code",
-    redirect_uri: started.data.redirect_uri,
-    response_mode: "query",
-    scope: "openid profile email",
-    state: started.data.state,
-    nonce: started.data.nonce,
-    code_challenge: challenge,
-    code_challenge_method: "S256",
-  });
-  window.location.assign(`${authority}/oauth2/v2.0/authorize?${params.toString()}`);
+  window.location.assign(authorize.href);
   return { kind: "aborted" };
 }
 
 export type CallbackError = ApiError | { readonly kind: "state_mismatch" } | { readonly kind: "provider"; readonly code: string };
 
-/** Redeems the authorization code with the stored verifier and opens the server session. */
-export async function completeLogin(search: URLSearchParams): Promise<{ ok: true; user: SessionUser } | { ok: false; error: CallbackError }> {
+/**
+ * Redeems the authorization code with the stored verifier and opens the server session. Resolves the
+ * validated return path stored with this login transaction.
+ */
+export async function completeLogin(search: URLSearchParams): Promise<{ ok: true; user: SessionUser; returnTo: string } | { ok: false; error: CallbackError }> {
   const raw = sessionStorage.getItem(PKCE_KEY);
   sessionStorage.removeItem(PKCE_KEY);
   const providerError = search.get("error");
@@ -80,9 +98,12 @@ export async function completeLogin(search: URLSearchParams): Promise<{ ok: true
     }),
   });
   if (!token.ok) return { ok: false, error: token.error };
-  const session = await requestJson(SessionUser, "/portal/api/auth/session", { method: "POST", body: { state: login.state, id_token: token.data.id_token } });
+  const session = openSession(
+    await requestJson(AuthSession, "/portal/api/auth/session", {
+      method: "POST",
+      body: { schema_version: "symmetry.v2.login_session_request", state: login.state, id_token: token.data.id_token },
+    }),
+  );
   if (!session.ok) return { ok: false, error: session.error };
-  setCsrfToken(session.data.csrf_token);
-  return { ok: true, user: session.data };
+  return { ok: true, user: session.data, returnTo: safeReturnTo(login.returnTo) };
 }
-

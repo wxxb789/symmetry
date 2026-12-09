@@ -8,6 +8,7 @@ export type WireErrorCode =
   | "non_finite_number"
   | "unpaired_surrogate"
   | "too_deep"
+  | "too_large"
   | "schema";
 
 export interface WireError {
@@ -20,6 +21,8 @@ export interface WireError {
 export type WireResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly error: WireError };
 
 const MAX_DEPTH = 128;
+/** Largest accepted wire document (HTTP body bytes or WS frame UTF-16 units), checked before scanning. */
+export const WIRE_MAX_BYTES = 16 * 1024 * 1024;
 const MAX_SAFE_DIGITS = "9007199254740991";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
@@ -251,6 +254,9 @@ class Scanner {
 
 /** Parses untrusted JSON (UTF-8 bytes or an already-decoded string) under the wire policy. */
 export function scanWireJson(input: string | Uint8Array): WireResult<unknown> {
+  if ((typeof input === "string" ? input.length : input.byteLength) > WIRE_MAX_BYTES) {
+    return { ok: false, error: { code: "too_large", message: `payload exceeds ${String(WIRE_MAX_BYTES)} bytes`, path: "$" } };
+  }
   let source: string;
   if (typeof input === "string") {
     source = input;

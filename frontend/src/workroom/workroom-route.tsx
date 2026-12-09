@@ -21,13 +21,13 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
     view: connection.view,
     state,
     send: connection.send,
-    history: async (fromSeq, toSeq) => {
+    history: async (fromSeq, toSeq, signal) => {
       const query = new URLSearchParams({ after_seq: String(fromSeq - 1), to_seq: String(toSeq) });
-      const page = await requestJson(EventsPage, `/api/v2/workrooms/${encodeURIComponent(id)}/events?${query.toString()}`);
+      const page = await requestJson(EventsPage, `/api/v2/workrooms/${encodeURIComponent(id)}/events?${query.toString()}`, { signal });
       return page.ok ? page.data.events : [];
     },
   };
-  return <WorkroomPage source={source} meta={{ repo: "symmetry", reference: id.slice(0, 8), title: "Workroom" }} userId={user.user_id} />;
+  return <WorkroomPage source={source} meta={{ repo: "symmetry", reference: id.slice(0, 8), title: "Workroom" }} userId={user.id} />;
 }
 
 export default function WorkroomRoute(): JSX.Element {

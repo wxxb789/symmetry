@@ -3,22 +3,23 @@ import { createHighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 import type { HighlightRequest, HighlightResponse, TokenLine } from "../lib/highlight-protocol.ts";
 
-const LANGS: Record<string, string> = {
-  ts: "typescript",
-  typescript: "typescript",
-  tsx: "tsx",
-  js: "javascript",
-  javascript: "javascript",
-  ex: "elixir",
-  exs: "elixir",
-  elixir: "elixir",
-  go: "go",
-  diff: "diff",
-  json: "json",
-  sh: "shellscript",
-  bash: "shellscript",
-  shell: "shellscript",
-};
+/** Fence info string → bundled grammar; a Map, so inherited names (`constructor`, `__proto__`) never match. */
+const LANGS = new Map([
+  ["ts", "typescript"],
+  ["typescript", "typescript"],
+  ["tsx", "tsx"],
+  ["js", "javascript"],
+  ["javascript", "javascript"],
+  ["ex", "elixir"],
+  ["exs", "elixir"],
+  ["elixir", "elixir"],
+  ["go", "go"],
+  ["diff", "diff"],
+  ["json", "json"],
+  ["sh", "shellscript"],
+  ["bash", "shellscript"],
+  ["shell", "shellscript"],
+]);
 
 const highlighter = createHighlighterCore({
   themes: [import("shiki/themes/github-dark-default.mjs"), import("shiki/themes/github-light-default.mjs")],
@@ -67,28 +68,30 @@ function readable(color: string, theme: keyof typeof CODE_WELL): string {
   return result;
 }
 
-scope.addEventListener("message", (event: MessageEvent<HighlightRequest>) => {
-  const request = event.data;
-  void highlighter.then((h) => {
-    const lang = LANGS[request.lang.toLowerCase()];
-    let response: HighlightResponse;
-    if (lang === undefined) {
-      response = { id: request.id, lines: null };
-    } else {
-      const tokens = h.codeToTokensWithThemes(request.code, {
-        lang,
-        themes: { light: "github-light-default", dark: "github-dark-default" },
-      });
-      const lines: TokenLine[] = tokens.map((line) =>
-        line.map((token) => ({
-          content: token.content,
-          lightColor: readable(token.variants["light"]?.color ?? "", "light"),
-          darkColor: readable(token.variants["dark"]?.color ?? "", "dark"),
-          fontStyle: token.variants["dark"]?.fontStyle ?? 0,
-        })),
-      );
-      response = { id: request.id, lines };
-    }
-    scope.postMessage(response);
+async function highlight(request: HighlightRequest): Promise<readonly TokenLine[] | null> {
+  const lang = LANGS.get(request.lang.toLowerCase());
+  if (lang === undefined) return null;
+  const tokens = (await highlighter).codeToTokensWithThemes(request.code, {
+    lang,
+    themes: { light: "github-light-default", dark: "github-dark-default" },
   });
+  return tokens.map((line) =>
+    line.map((token) => ({
+      content: token.content,
+      lightColor: readable(token.variants["light"]?.color ?? "", "light"),
+      darkColor: readable(token.variants["dark"]?.color ?? "", "dark"),
+      fontStyle: token.variants["dark"]?.fontStyle ?? 0,
+    })),
+  );
+}
+
+// Every request gets exactly one reply: a failed init or tokenize answers plain text (null).
+scope.addEventListener("message", (event: MessageEvent<HighlightRequest>) => {
+  const { id } = event.data;
+  void highlight(event.data)
+    .catch(() => null)
+    .then((lines) => {
+      const response: HighlightResponse = { id, lines };
+      scope.postMessage(response);
+    });
 });

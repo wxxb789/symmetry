@@ -10,7 +10,10 @@ const PORT = 4174;
 const ORIGIN = `http://127.0.0.1:${String(PORT)}`;
 const WARMUP = 50;
 const MEASURED = 300;
-const LIMITS = { p95: 4.0, p99: 8.0, droppedPct: 1.0, anchorPx: 0.5, heapMb: 120 };
+// Anchor drift is compared unrounded against the declared rule: exactly 0 px.
+const LIMITS = { p95: 4.0, p99: 8.0, droppedPct: 1.0, anchorPx: 0, heapMb: 120 };
+/** Presentation interval of the declared 60 Hz display; drops are measured against it, not the run's own pace. */
+const VSYNC_MS = 1000 / 60;
 const TRACE_CATEGORIES = ["devtools.timeline", "disabled-by-default-devtools.timeline", "blink.user_timing", "v8"];
 // Main-thread slices that are JS, style or layout work. Nested slices are merged by the union.
 const WORK = new Set([
@@ -91,8 +94,8 @@ function frameWork(trace) {
 function summarize(name, work, stamps) {
   const sorted = work.toSorted((a, b) => a - b);
   const deltas = stamps.slice(1).map((t, i) => t - stamps[i]);
-  const vsync = deltas.toSorted((a, b) => a - b)[Math.floor(deltas.length / 2)] ?? 16.67;
-  const dropped = deltas.reduce((sum, d) => sum + Math.max(0, Math.round(d / vsync) - 1), 0);
+  const observed = deltas.toSorted((a, b) => a - b)[Math.floor(deltas.length / 2)] ?? VSYNC_MS;
+  const dropped = deltas.reduce((sum, d) => sum + Math.max(0, Math.round(d / VSYNC_MS) - 1), 0);
   return {
     name,
     frames: work.length,
@@ -100,7 +103,8 @@ function summarize(name, work, stamps) {
     p95: round(percentile(sorted, 95)),
     p99: round(percentile(sorted, 99)),
     max: round(sorted.at(-1) ?? 0),
-    vsyncMs: round(vsync),
+    vsyncMs: round(VSYNC_MS),
+    observedMedianIntervalMs: round(observed),
     droppedFrames: dropped,
     droppedPct: round((100 * dropped) / (dropped + deltas.length)),
   };
@@ -155,7 +159,7 @@ async function anchorCase(page, name, action, expectedShift = 0) {
 }
 
 async function recordAnchor(name, displacements) {
-  report.anchors.push({ name, cases: displacements.length, maxPx: round(Math.max(...displacements), 3) });
+  report.anchors.push({ name, cases: displacements.length, maxPx: Math.max(...displacements) });
 }
 
 const context = await browser.newContext({ deviceScaleFactor: 1 });
@@ -232,6 +236,16 @@ await page.setViewportSize({ width: 1600, height: 1000 });
 await recordAnchor("container width resize (1600 -> 1000 -> 1600 -> 1280)", resize);
 
 await toMiddle();
+const inspector = [];
+for (let i = 0; i < 4; i += 1) inspector.push(await anchorCase(page, "inspector collapse/expand", () => page.evaluate(() => window.__symPerf.toggleInspector())));
+await recordAnchor("inspector collapse/expand from the keyboard (2 x collapse + reopen)", inspector);
+
+await toMiddle();
+const density = [];
+for (const scale of [1.1, 1.2, 0.9, 1]) density.push(await anchorCase(page, "text density", () => page.evaluate((s) => window.__symPerf.setTextScale(s), scale)));
+await recordAnchor("dynamic text size 1.0 -> 1.1 -> 1.2 -> 0.9 -> 1.0", density);
+
+await toMiddle();
 const growth = [];
 await page.evaluate(() => window.__symPerf.startStream(60));
 for (let i = 0; i < 6; i += 1) {
@@ -277,7 +291,7 @@ await recordAnchor("unpinned tail growth (60 chunks/s + 60 appended events)", gr
   let maxEntries = 0;
   let maxWindowBytes = 0;
   await page.evaluate(async () => {
-    window.__symPerf.jumpToLatest();
+    await window.__symPerf.jumpToLatest();
     await window.__symPerf.settle(3, 200);
     window.__symPerf.scroller()?.scrollTo({ top: 1e9 });
     await window.__symPerf.settle(3, 200);
@@ -358,8 +372,29 @@ await recordAnchor("unpinned tail growth (60 chunks/s + 60 appended events)", gr
     });
   }
   await page.evaluate(() => window.__symPerf.stopStream());
-  report.soak.hiddenVisible = { cycles, hiddenSecondsPerCycle: 4 };
-  if (cycles.some((c) => c.maxHiddenKb > 256 || !c.tailMatchesStream)) report.soak.hiddenVisible.failed = true;
+  // Overflow cycle: 1 MiB of stream text while hidden must stay capped and recover through one snapshot.
+  const overflow = await page.evaluate(async () => {
+    window.__symPerf.setHidden(true);
+    window.__symPerf.appendLive(5);
+    window.__symPerf.floodStream(1024 * 1024);
+    const hidden = window.__symPerf.stats();
+    window.__symPerf.setHidden(false);
+    await window.__symPerf.settle(3, 200);
+    return { hidden, visible: window.__symPerf.stats() };
+  });
+  report.soak.hiddenVisible = {
+    visibility: "synthetic: document.visibilityState override + visibilitychange (headless tabs are never backgrounded)",
+    cycles,
+    hiddenSecondsPerCycle: 4,
+    overflow: {
+      hiddenKbAfterOverflow: round(overflow.hidden.hiddenBytes / 1024),
+      snapshotDue: overflow.hidden.needsSnapshot,
+      recoveredPhase: overflow.visible.phase,
+      windowEntries: overflow.visible.entries,
+    },
+  };
+  const overflowRecovered = overflow.hidden.needsSnapshot && overflow.hidden.hiddenBytes <= 256 * 1024 && overflow.visible.phase === "live" && !overflow.visible.needsSnapshot;
+  if (cycles.some((c) => c.maxHiddenKb > 256 || !c.tailMatchesStream) || !overflowRecovered) report.soak.hiddenVisible.failed = true;
 }
 
 close();
@@ -374,7 +409,7 @@ for (const f of report.frames) {
   if (f.p99 >= LIMITS.p99) failures.push(`${f.name}: p99 ${String(f.p99)} ms`);
   if (f.droppedPct >= LIMITS.droppedPct) failures.push(`${f.name}: dropped ${String(f.droppedPct)}%`);
 }
-for (const a of report.anchors) if (a.maxPx >= LIMITS.anchorPx) failures.push(`${a.name}: ${String(a.maxPx)} px`);
+for (const a of report.anchors) if (a.maxPx > LIMITS.anchorPx) failures.push(`${a.name}: ${String(a.maxPx)} px`);
 if (heap.peakMb >= LIMITS.heapMb) failures.push(`peak heap ${String(heap.peakMb)} MB`);
 if (report.soak.paging?.failed === true) failures.push("10,000-turn paging bounds");
 if (report.soak.hiddenVisible?.failed === true) failures.push("hidden/visible soak");

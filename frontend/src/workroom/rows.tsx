@@ -76,7 +76,7 @@ function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string })
           <TurnHeader
             label={authorLabel(props.event)}
             at={props.event.occurred_at}
-            status={props.event.kind === "held_draft" ? <span class="font-mono text-mono-xs text-amber">held draft</span> : undefined}
+            status={props.event.kind === "held_draft" ? <span class="font-mono text-mono-xs text-amber-ink">held draft</span> : undefined}
           />
           <div class="md-body text-body-md text-on-surface/90">
             <Markdown source={body()} blockKey={props.rowKey} />
@@ -99,12 +99,19 @@ function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string })
   );
 }
 
-function StreamRow(props: { readonly text: string; readonly rowKey: string }): JSX.Element {
+function StreamRow(props: { readonly text: string; readonly rowKey: string; readonly incomplete: boolean }): JSX.Element {
   const blocks = createStreamingBlocks(() => props.text, `row-stream:${untrack(() => props.rowKey)}`);
   return (
     <article class="relative flex flex-col gap-md rounded py-sm pl-lg streaming-glow" aria-label="Agent turn, streaming" aria-busy="true">
       <div class="absolute inset-y-1 left-0 w-0.5 rounded-full bg-primary jewel-sapphire breathe-pulse" aria-hidden="true" />
-      <TurnHeader label="Agent" status={<span class="font-mono text-mono-xs text-primary">Streaming live · tentative</span>} />
+      <TurnHeader
+        label="Agent"
+        status={
+          <span class="font-mono text-mono-xs text-primary">
+            {props.incomplete ? "Stream interrupted · tentative text is incomplete until the final message" : "Streaming live · tentative"}
+          </span>
+        }
+      />
       <div class="md-body text-body-md text-on-surface/90">
         <Blocks tokens={blocks().stable} blockKey={`${props.rowKey}:s`} />
         <Blocks tokens={blocks().tail} blockKey={`${props.rowKey}:t`} />
@@ -114,6 +121,11 @@ function StreamRow(props: { readonly text: string; readonly rowKey: string }): J
 }
 
 function PendingRow(props: { readonly model: Extract<RowModel, { kind: "pending" }> }): JSX.Element {
+  const status = (): string => {
+    const command = props.model.command;
+    if (command.status === "rejected") return `Not sent · ${command.reason ?? "rejected"}`;
+    return command.status === "unknown" ? "No receipt · delivery unknown, retry from the composer" : "Sending…";
+  };
   const rejected = (): boolean => props.model.command.status === "rejected";
   return (
     <article class={["flex flex-col gap-xs", { "opacity-70": !rejected() }]} aria-label="Your message">
@@ -121,7 +133,7 @@ function PendingRow(props: { readonly model: Extract<RowModel, { kind: "pending"
         label="You"
         status={
           <span class={["font-mono text-mono-xs", rejected() ? "text-rose" : "text-ink-secondary"]} role={rejected() ? "alert" : "status"}>
-            {rejected() ? `Not sent · ${props.model.command.reason ?? "rejected"}` : "Sending…"}
+            {status()}
           </span>
         }
       />
@@ -139,18 +151,29 @@ export function RowBody(props: { readonly model: RowModel; readonly streamText: 
         <Notice>Content quarantined · seq {String(props.model.kind === "tombstone" ? props.model.seq : 0)}</Notice>
       </Match>
       <Match when={props.model.kind === "stream"}>
-        <StreamRow text={props.streamText ?? ""} rowKey={props.rowKey} />
+        <StreamRow text={props.streamText ?? ""} rowKey={props.rowKey} incomplete={props.model.kind === "stream" && props.model.incomplete} />
       </Match>
       <Match when={props.model.kind === "pending" ? props.model : undefined}>{(model) => <PendingRow model={model()} />}</Match>
     </Switch>
   );
 }
 
+/** Estimates per event (the virtualizer asks again on every measurement rebuild; events are immutable). */
+const eventEstimates = new WeakMap<RoomEvent, number>();
+
 export function estimateRowSize(model: RowModel | undefined): number {
   if (model === undefined) return 96;
   if (model.kind === "tombstone" || model.kind === "pending") return 72;
   if (model.kind === "stream") return 160;
-  const event = model.event;
+  let estimate = eventEstimates.get(model.event);
+  if (estimate === undefined) {
+    estimate = estimateEventSize(model.event);
+    eventEstimates.set(model.event, estimate);
+  }
+  return estimate;
+}
+
+function estimateEventSize(event: RoomEvent): number {
   if (event.kind !== "message" && event.kind !== "held_draft" && event.kind !== "thread_summary") return 52;
   const body = event.payload["body"];
   if (typeof body !== "string") return 80;
@@ -168,4 +191,3 @@ export function estimateRowSize(model: RowModel | undefined): number {
   }
   return 62 + lines * 22 + (codeLines > 0 ? 48 + codeLines * 18 : 0);
 }
-

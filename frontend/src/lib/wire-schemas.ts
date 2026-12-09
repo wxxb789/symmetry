@@ -23,7 +23,50 @@ export const ROOM_EVENT_KINDS = [
 
 export const AuthorKind = v.picklist(["human", "agent", "system"]);
 
-export const RoomEvent = v.object({
+export type RoomEventKind = (typeof ROOM_EVENT_KINDS)[number];
+
+export const ExecutionMode = v.picklist(["co_working", "gdd_auto", "pr_review_auto"]);
+export type ExecutionMode = v.InferOutput<typeof ExecutionMode>;
+
+export const DriverState = v.object({
+  driver_user_id: v.nullable(Id),
+  driver_revision: Counter,
+  execution_mode: ExecutionMode,
+  mode_generation: Counter,
+});
+export type DriverState = v.InferOutput<typeof DriverState>;
+
+const Label = v.pipe(v.string(), v.maxLength(64));
+const Body = v.object({ body: v.pipe(v.string(), v.maxLength(1_048_576)) });
+const RedactionApplied = v.object({ target_event_id: Id, target_seq: Seq, redaction_version: v.pipe(Counter, v.minValue(1)) });
+export type RedactionApplied = v.InferOutput<typeof RedactionApplied>;
+const AnyPayload = v.record(v.string(), v.unknown());
+
+/** Payload shape per room event kind; the kinds the reducer or rows interpret are typed exactly. */
+const PAYLOADS: Readonly<Record<RoomEventKind, v.GenericSchema>> = {
+  message: Body,
+  held_draft: Body,
+  thread_summary: Body,
+  redaction_applied: RedactionApplied,
+  driver_changed: DriverState,
+  plan_updated: v.object({
+    steps: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(2_000))), v.maxLength(256))),
+    done: v.optional(Counter),
+  }),
+  switch_receipt: v.object({
+    from_profile: v.optional(Label),
+    to_profile: v.optional(Label),
+    turns_converted: v.optional(Counter),
+    turns_total: v.optional(Counter),
+    tools: v.optional(Counter),
+  }),
+  contract_updated: AnyPayload,
+  relay_state: AnyPayload,
+  approval_state: AnyPayload,
+  system_notice: AnyPayload,
+};
+
+const RoomEventFields = v.object({
   workroom_id: Id,
   seq: Seq,
   id: Id,
@@ -43,7 +86,23 @@ export const RoomEvent = v.object({
   payload: v.record(v.string(), v.unknown()),
   occurred_at: Timestamp,
 });
+
+/** A room event whose payload matches its kind; a malformed payload rejects the whole frame. */
+export const RoomEvent = v.pipe(
+  RoomEventFields,
+  v.check((event) => v.is(PAYLOADS[event.kind], event.payload), "payload does not match the event kind"),
+);
 export type RoomEvent = v.InferOutput<typeof RoomEvent>;
+
+/** The typed payload of a (decoded) `redaction_applied` event, or null when it is malformed. */
+export function redactionOf(event: RoomEvent): RedactionApplied | null {
+  return event.kind === "redaction_applied" && v.is(RedactionApplied, event.payload) ? event.payload : null;
+}
+
+/** The driver state carried by a (decoded) `driver_changed` event, or null when it is malformed. */
+export function driverOf(event: RoomEvent): DriverState | null {
+  return event.kind === "driver_changed" && v.is(DriverState, event.payload) ? event.payload : null;
+}
 
 /** Content-free projection of a quarantined `room_events` row; keeps replay contiguous. */
 export const QuarantinedTombstone = v.object({
@@ -58,17 +117,6 @@ export type SequencedFrame = v.InferOutput<typeof SequencedFrame>;
 
 export const TurnRef = v.object({ run_id: Id, turn_id: Id });
 export type TurnRef = v.InferOutput<typeof TurnRef>;
-
-export const ExecutionMode = v.picklist(["co_working", "gdd_auto", "pr_review_auto"]);
-export type ExecutionMode = v.InferOutput<typeof ExecutionMode>;
-
-export const DriverState = v.object({
-  driver_user_id: v.nullable(Id),
-  driver_revision: Counter,
-  execution_mode: ExecutionMode,
-  mode_generation: Counter,
-});
-export type DriverState = v.InferOutput<typeof DriverState>;
 
 export const JoinSnapshot = v.object({
   mode: v.literal("snapshot"),
@@ -139,21 +187,39 @@ export const CommandRejection = v.object({
 });
 export type CommandRejection = v.InferOutput<typeof CommandRejection>;
 
+const AuthToken = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{32,128}$/));
+
+/** An Entra authorize URL that carries what the browser needs to redeem the code itself. */
+function isAuthorizeUrl(input: string): boolean {
+  const url = URL.parse(input);
+  return (
+    url !== null &&
+    url.origin === "https://login.microsoftonline.com" &&
+    url.pathname.endsWith("/oauth2/v2.0/authorize") &&
+    url.searchParams.has("client_id") &&
+    url.searchParams.has("redirect_uri")
+  );
+}
+
+/** `contracts/v2/login-start-response.schema.json`. */
 export const LoginStart = v.object({
-  authority_url: v.pipe(v.string(), v.url(), v.startsWith("https://")),
-  client_id: Id,
-  redirect_uri: v.pipe(v.string(), v.url()),
-  state: v.pipe(v.string(), v.minLength(16), v.maxLength(256)),
-  nonce: v.pipe(v.string(), v.minLength(16), v.maxLength(256)),
+  schema_version: v.literal("symmetry.v2.login_start_response"),
+  state: AuthToken,
+  authorize_url: v.pipe(v.string(), v.maxLength(2048), v.check(isAuthorizeUrl, "authorize_url must be an Entra authorize URL")),
+  expires_at: v.string(),
 });
-export type LoginStart = v.InferOutput<typeof LoginStart>;
 
 export const TokenResponse = v.object({ id_token: v.pipe(v.string(), v.minLength(1), v.maxLength(16_384)) });
 
-export const SessionUser = v.object({
-  user_id: Id,
-  display_name: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
-  email: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(320)))),
-  csrf_token: v.pipe(v.string(), v.minLength(1), v.maxLength(512)),
+/** `contracts/v2/auth-session.schema.json`. */
+export const AuthSession = v.object({
+  schema_version: v.literal("symmetry.v2.auth_session"),
+  expires_at: v.string(),
+  csrf_token: AuthToken,
+  user: v.object({
+    id: Id,
+    display_name: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
+    email: v.optional(v.pipe(v.string(), v.maxLength(320))),
+  }),
 });
-export type SessionUser = v.InferOutput<typeof SessionUser>;
+export type SessionUser = v.InferOutput<typeof AuthSession>["user"];

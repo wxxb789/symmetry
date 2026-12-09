@@ -49,11 +49,21 @@ export function InspectorSplitter(props: { readonly onSpringReset: () => void })
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
     drag = null;
   };
+  // The announced range is 0 (collapsed) plus INSPECTOR_MIN..INSPECTOR_MAX: growing a collapsed pane
+  // opens it at the minimum, shrinking below the minimum collapses it.
   const onKeyDown = (event: KeyboardEvent): void => {
     const step = event.shiftKey ? 64 : 16;
-    if (event.key === "ArrowLeft") shell.setInspectorWidth(shell.inspectorWidth() + step);
-    else if (event.key === "ArrowRight") shell.setInspectorWidth(shell.inspectorWidth() - step);
-    else if (event.key === "Enter") shell.setInspectorOpen(!shell.inspectorOpen());
+    const open = shell.inspectorOpen();
+    if (event.key === "ArrowLeft") {
+      if (open) shell.setInspectorWidth(shell.inspectorWidth() + step);
+      else {
+        shell.setInspectorWidth(INSPECTOR_MIN);
+        shell.setInspectorOpen(true);
+      }
+    } else if (event.key === "ArrowRight") {
+      if (open && shell.inspectorWidth() - step < INSPECTOR_MIN) shell.setInspectorOpen(false);
+      else if (open) shell.setInspectorWidth(shell.inspectorWidth() - step);
+    } else if (event.key === "Enter") shell.setInspectorOpen(!open);
     else if (event.key === "Home") props.onSpringReset();
     else return;
     event.preventDefault();
@@ -65,9 +75,10 @@ export function InspectorSplitter(props: { readonly onSpringReset: () => void })
       tabindex="0"
       aria-orientation="vertical"
       aria-label="Resize inspector"
-      aria-valuemin={INSPECTOR_MIN}
+      aria-valuemin={0}
       aria-valuemax={INSPECTOR_MAX}
       aria-valuenow={shell.inspectorOpen() ? shell.inspectorWidth() : 0}
+      aria-valuetext={shell.inspectorOpen() ? `${String(shell.inspectorWidth())} px` : "Collapsed"}
       class="group relative z-10 flex w-px shrink-0 cursor-col-resize touch-none items-center justify-center bg-hairline outline-offset-0 before:absolute before:inset-y-0 before:-left-1.5 before:-right-1.5 before:content-['']"
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

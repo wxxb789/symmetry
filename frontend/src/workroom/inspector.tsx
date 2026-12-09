@@ -53,8 +53,15 @@ const TAKEOVER_LABEL: Record<string, string> = {
 export function commandNotice(command: CommandEntry | undefined): string | null {
   if (command === undefined) return null;
   if (command.status === "pending") return "Requesting takeover…";
+  if (command.status === "unknown") return "No reply from Control · the takeover may or may not have applied. Retry checks it with the same request.";
   if (command.status === "rejected") return command.reason === "driver_revision_mismatch" ? "Not applied · someone else changed the driver first." : `Not applied · ${command.reason ?? "rejected"}.`;
   return command.outcome === null ? "Driver changed." : (TAKEOVER_LABEL[command.outcome] ?? null);
+}
+
+/** Button text for a takeover control: pending disables it, an unknown outcome offers a same-id retry. */
+export function takeoverLabel(command: CommandEntry | undefined, idle: string): string {
+  if (command?.status === "pending") return "Requesting takeover…";
+  return command?.status === "unknown" ? "Retry takeover" : idle;
 }
 
 export function Inspector(props: { readonly source: WorkroomSource; readonly userId: string; readonly tab: string; readonly onTab: (tab: string) => void }): JSX.Element {
@@ -151,14 +158,18 @@ export function Inspector(props: { readonly source: WorkroomSource; readonly use
                 class="inline-flex min-h-9 items-center justify-center rounded-sm bg-surface-float px-md text-label-sm text-on-surface milled-bevel hover:text-primary disabled:opacity-60"
                 disabled={takeover()?.status === "pending"}
                 aria-describedby="take-driver-status"
-                onClick={() =>
-                  props.source.send("take_driver", {
-                    expected_driver_user_id: view().driver()?.driver_user_id ?? null,
-                    expected_driver_revision: view().driver()?.driver_revision ?? 0,
-                  })
-                }
+                onClick={() => {
+                  const current = takeover();
+                  if (current?.status === "unknown") props.source.send(current.kind, current.payload, current.clientMsgId);
+                  else {
+                    props.source.send("take_driver", {
+                      expected_driver_user_id: view().driver()?.driver_user_id ?? null,
+                      expected_driver_revision: view().driver()?.driver_revision ?? 0,
+                    });
+                  }
+                }}
               >
-                {takeover()?.status === "pending" ? "Requesting takeover…" : "Take Driver"}
+                {takeoverLabel(takeover(), "Take Driver")}
               </button>
             </Show>
             <p id="take-driver-status" role="status" class={["text-body-sm", takeover()?.status === "rejected" ? "text-rose" : "text-ink-secondary"]}>

@@ -11,6 +11,6 @@ export interface WorkroomSource {
   readonly view: WorkroomView;
   readonly state: Accessor<ConnectionState>;
   readonly send: (kind: CommandKind, payload: Record<string, unknown>, clientMsgId?: string) => string;
-  /** Frames with seq in [fromSeq, toSeq]; resolves empty when unavailable. */
-  readonly history: (fromSeq: number, toSeq: number) => Promise<readonly SequencedFrame[]>;
+  /** Frames with seq in [fromSeq, toSeq]; resolves empty when unavailable or aborted. */
+  readonly history: (fromSeq: number, toSeq: number, signal: AbortSignal) => Promise<readonly SequencedFrame[]>;
 }
