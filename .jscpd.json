@@ -3,7 +3,7 @@
   "mode": "mild",
   "formatsExts": {
     "bash": ["sh"],
-    "c": ["c"],
+    "c": ["c", "h"],
     "css": ["css"],
     "docker": ["Dockerfile"],
     "elixir": ["ex", "exs", "lock"],

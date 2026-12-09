@@ -4,13 +4,12 @@ import pathlib
 from collections.abc import Callable
 from typing import Any
 
-from model_routing_gates import (
-    VALIDATOR_SCRIPT,
-    recompute_gate,
+from model_routing_dependencies import (
     require_resolved_dependency_tree,
     verify_dependency_tree,
 )
-from model_routing_records import (
+from model_routing_gates import VALIDATOR_SCRIPT, recompute_gate
+from model_routing_primitives import (
     ATTEMPT_ENTRY_KEYS,
     ATTEMPT_KEYS,
     ATTEMPT_PATTERN,
@@ -23,7 +22,6 @@ from model_routing_records import (
     REQUIRED_ATTEMPT_KEYS,
     REQUIRED_RUN_KEYS,
     RUN_KEYS,
-    SANITIZE_SCRIPT,
     SCHEMA,
     SEALED_KEYS,
     Refused,
@@ -38,13 +36,17 @@ from model_routing_records import (
     require_object,
     require_optional_digest,
     require_optional_integer,
-    require_recorded_redaction,
     require_text,
-    requires_dependency_provisioning,
-    review_semantic_blockers,
     scan_no_secret_keys,
     sha256_hex,
     strict_json,
+    write_bytes,
+)
+from model_routing_records import (
+    SANITIZE_SCRIPT,
+    require_recorded_redaction,
+    requires_dependency_provisioning,
+    review_semantic_blockers,
     validate_attempt_provisioning,
     validate_environment,
     validate_review_structure,
@@ -52,7 +54,6 @@ from model_routing_records import (
     validate_task,
     validate_usage,
     validate_usage_against_review,
-    write_bytes,
 )
 from model_routing_subject import SOURCE_SUBJECT_SCRIPT, require_current_subject
 
@@ -63,8 +64,10 @@ ENTRY_SCRIPT = pathlib.Path(__file__).with_name("model-routing-evaluation.py").r
 SPLIT_SCRIPTS = tuple(
     pathlib.Path(__file__).with_name(name)
     for name in (
+        "model_routing_primitives.py",
         "model_routing_records.py",
         "model_routing_subject.py",
+        "model_routing_dependencies.py",
         "model_routing_gates.py",
         "model_routing_receipts.py",
     )

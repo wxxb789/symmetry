@@ -142,6 +142,8 @@ stage_host_auth_binaries_and_rootfs() {
     stage_guest_binary "$claude_executable" /usr/local/bin/claude "$claude_executable_sha" 'claude executable' claude
   fi
   sudo install -o root -g root -m 0755 "$repo/scripts/install-linux-owner.sh" "$rootfs/root/install-linux-owner.sh"
+  sudo install -o root -g root -m 0644 "$repo/scripts/install-linux-owner-artifacts.sh" "$rootfs/root/install-linux-owner-artifacts.sh"
+  sudo install -o root -g root -m 0644 "$repo/scripts/install-linux-owner-apparmor.sh" "$rootfs/root/install-linux-owner-apparmor.sh"
   sudo install -d -o root -g root -m 0700 "$rootfs/root/symmetry-linux-owner-stage"
   sudo install -d -o root -g root -m 0700 \
     "$rootfs/root/.cache" "$rootfs/root/.cache/go-build" "$rootfs/root/.cache/tmp"

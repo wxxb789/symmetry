@@ -10,7 +10,7 @@ import subprocess
 from collections.abc import Iterable
 from typing import Any
 
-from model_routing_records import PathMatcher, Refused, is_protected_asset, is_test_path, require_commit
+from model_routing_primitives import PathMatcher, Refused, is_protected_asset, is_test_path, require_commit
 
 SUBJECT_NAMESPACE = b"symmetry-acceptance-subject/v1"
 
