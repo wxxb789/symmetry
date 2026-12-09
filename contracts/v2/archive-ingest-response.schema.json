@@ -4,7 +4,7 @@
   "title": "ArchiveIngestResponse",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "sessions"],
+  "required": ["schema_version", "batch_id", "sessions"],
   "properties": {
     "schema_version": {"const": "symmetry.v2.archive_ingest_response"},
     "batch_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},

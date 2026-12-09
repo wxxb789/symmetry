@@ -132,7 +132,7 @@ defmodule SymmetryControl.Archive.Quarantine do
     archive_notes(redacted_revisions)
     tombstone_room_events(ids)
 
-    remediation = remediate_credentials(team_id, affected_projects, sessions, ids, credential_names)
+    remediation = remediate_credentials(team_id, affected_projects, locked, credential_names)
 
     %{
       "quarantined_turns" => cleared,
@@ -308,23 +308,34 @@ defmodule SymmetryControl.Archive.Quarantine do
     )
   end
 
-  defp remediate_credentials(team_id, affected_projects, sessions, turn_ids, credential_names) do
-    matched_ids = matched_credential_ids(team_id, affected_projects, sessions, credential_names)
+  defp remediate_credentials(team_id, affected_projects, locked_turns, credential_names) do
+    turn_ids = Enum.map(locked_turns, & &1.id)
+    matched_ids = matched_credential_ids(team_id, affected_projects, locked_turns, credential_names)
 
     if matched_ids == [] do
       %{flagged_count: 0, credential_ids: [], revoked_lease_count: 0}
     else
       dumped_ids = UUID.dump_all(matched_ids)
 
+      # Lock credentials in ascending UUID order BEFORE locking/revoking leases,
+      # matching `Credentials.fetch/4` (`credential -> lease`) to eliminate deadlocks.
       %{rows: flagged_rows} =
         Repo.query!(
           """
-          UPDATE team_credentials
+          WITH locked_creds AS (
+            SELECT id
+            FROM team_credentials
+            WHERE team_id = $1::uuid AND id = ANY($2::uuid[])
+            ORDER BY id ASC
+            FOR UPDATE
+          )
+          UPDATE team_credentials tc
           SET rotation_required = true,
               lock_version = lock_version + 1,
               updated_at = now()
-          WHERE team_id = $1::uuid AND id = ANY($2::uuid[])
-          RETURNING id::text, name
+          FROM locked_creds lc
+          WHERE tc.id = lc.id
+          RETURNING tc.id::text, tc.name
           """,
           [UUID.dump(team_id), dumped_ids]
         )
@@ -343,7 +354,7 @@ defmodule SymmetryControl.Archive.Quarantine do
     end
   end
 
-  defp matched_credential_ids(team_id, affected_projects, sessions, credential_names) do
+  defp matched_credential_ids(team_id, affected_projects, locked_turns, credential_names) do
     team_uuid = UUID.dump(team_id)
 
     # 1. Explicit operator-supplied credential names scoped to the team and affected projects (or global).
@@ -368,11 +379,17 @@ defmodule SymmetryControl.Archive.Quarantine do
           []
       end
 
-    # 2. Trusted runtime evidence: credentials actually granted to runs linked to the quarantined sessions.
+    # 2. Trusted runtime evidence: credentials granted ONLY to runs whose
+    # `run_session_segments` coordinate range overlaps a quarantined
+    # `(session_id, incarnation_seq, turn_seq)`.
     by_grant =
-      if sessions == [] do
+      if locked_turns == [] do
         []
       else
+        sess_uuids = Enum.map(locked_turns, &UUID.dump(&1.session_id))
+        incs = Enum.map(locked_turns, & &1.incarnation_seq)
+        seqs = Enum.map(locked_turns, & &1.turn_seq)
+
         %{rows: rows} =
           Repo.query!(
             """
@@ -380,10 +397,13 @@ defmodule SymmetryControl.Archive.Quarantine do
             FROM team_credential_grants g
             JOIN run_session_segments rss ON rss.run_id = g.run_id
             JOIN team_credentials tc ON tc.id = g.team_credential_id
-            WHERE rss.session_id = ANY($1::uuid[])
-              AND tc.team_id = $2::uuid
+            JOIN unnest($1::uuid[], $2::int4[], $3::int4[]) AS q(sess_id, inc_seq, t_seq)
+              ON rss.session_id = q.sess_id
+             AND rss.incarnation_seq = q.inc_seq
+             AND q.t_seq BETWEEN rss.from_turn_seq AND rss.to_turn_seq
+            WHERE tc.team_id = $4::uuid
             """,
-            [UUID.dump_all(sessions), team_uuid]
+            [sess_uuids, incs, seqs, team_uuid]
           )
 
         List.flatten(rows)
@@ -401,6 +421,7 @@ defmodule SymmetryControl.Archive.Quarantine do
         SELECT DISTINCT run_id
         FROM team_credential_grants
         WHERE team_credential_id = ANY($1::uuid[])
+        ORDER BY run_id ASC
         """,
         [credential_uuids]
       )
@@ -410,18 +431,27 @@ defmodule SymmetryControl.Archive.Quarantine do
     if run_uuids == [] do
       0
     else
-      {count, _} =
-        Repo.update_all(
-          from(l in "leases",
-            where: l.run_id in ^run_uuids and l.expires_at > ^now,
-            update: [
-              set: [
-                lease_token_sha256: ^Token.hash(Token.random("sym_rotated_", 32)),
-                expires_at: fragment("LEAST(?, ?)", l.expires_at, ^now)
-              ]
-            ]
+      %{rows: [[count]]} =
+        Repo.query!(
+          """
+          WITH locked_leases AS (
+            SELECT run_id
+            FROM leases
+            WHERE run_id = ANY($1::uuid[]) AND expires_at > $2
+            ORDER BY run_id ASC
+            FOR UPDATE
           ),
-          []
+          updated AS (
+            UPDATE leases l
+            SET lease_token_sha256 = $3,
+                expires_at = LEAST(l.expires_at, $2)
+            FROM locked_leases ll
+            WHERE l.run_id = ll.run_id
+            RETURNING l.run_id
+          )
+          SELECT count(*) FROM updated
+          """,
+          [run_uuids, now, Token.hash(Token.random("sym_rotated_", 32))]
         )
 
       count

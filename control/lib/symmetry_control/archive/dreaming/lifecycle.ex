@@ -22,7 +22,10 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   def approve(credential, revision_id) do
     with {:ok, project_ids} <- scope(credential) do
       fn ->
-        revision = fetch_revision!(revision_id)
+        # Always lock in deterministic order: MemoryNote -> MemoryRevision
+        # so concurrent review and edit transactions never deadlock.
+        {note, revision} = lock_note_then_revision!(revision_id)
+        verify_project!(note.project_id, project_ids)
 
         cond do
           revision.is_quarantined ->
@@ -37,9 +40,6 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
           true ->
             :ok
         end
-
-        note = Repo.one!(from n in MemoryNote, where: n.id == ^revision.note_id, lock: "FOR UPDATE")
-        verify_project!(note.project_id, project_ids)
 
         if not is_nil(note.current_revision_id) and note.current_revision_id != revision.id do
           Repo.update_all(
@@ -79,8 +79,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   def reject(credential, revision_id) do
     with {:ok, project_ids} <- scope(credential) do
       fn ->
-        revision = fetch_revision!(revision_id)
-        note = Repo.one!(from n in MemoryNote, where: n.id == ^revision.note_id, lock: "FOR UPDATE")
+        {note, revision} = lock_note_then_revision!(revision_id)
         verify_project!(note.project_id, project_ids)
 
         Repo.update_all(from(r in MemoryRevision, where: r.id == ^revision.id),
@@ -119,8 +118,18 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   def supersede(credential, note_id, by_note_id) do
     with {:ok, project_ids} <- scope(credential) do
       fn ->
-        note = fetch_note!(note_id)
-        replacement = fetch_note!(by_note_id)
+        # Lock both notes in ascending UUID order to avoid supersede deadlocks.
+        {note_uuid, replacement_uuid} = {cast_uuid!(note_id), cast_uuid!(by_note_id)}
+
+        {note, replacement} =
+          if note_uuid <= replacement_uuid do
+            {fetch_note!(note_uuid), fetch_note!(replacement_uuid)}
+          else
+            rep = fetch_note!(replacement_uuid)
+            n = fetch_note!(note_uuid)
+            {n, rep}
+          end
+
         verify_project!(note.project_id, project_ids)
 
         if replacement.project_id != note.project_id do
@@ -147,7 +156,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   def edit(credential, note_id, attrs) do
     with {:ok, project_ids} <- scope(credential) do
       fn ->
-        note = fetch_note!(note_id)
+        note = fetch_note!(cast_uuid!(note_id))
         verify_project!(note.project_id, project_ids)
         revision = next_revision(note)
         id = UUID.generate()
@@ -240,16 +249,24 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
     Repo.exists?(query)
   end
 
-  defp fetch_revision!(revision_id) do
-    case Ecto.UUID.cast(revision_id) do
-      {:ok, uuid} ->
-        case Repo.one(from r in MemoryRevision, where: r.id == ^uuid, lock: "FOR UPDATE") do
-          nil -> Repo.rollback(:not_found)
-          rev -> rev
-        end
+  defp lock_note_then_revision!(revision_id) do
+    rev_uuid = cast_uuid!(revision_id)
 
-      :error ->
+    case Repo.one(from r in MemoryRevision, where: r.id == ^rev_uuid, select: r.note_id) do
+      nil ->
         Repo.rollback(:not_found)
+
+      note_id ->
+        note = fetch_note!(note_id)
+        revision = Repo.one!(from r in MemoryRevision, where: r.id == ^rev_uuid, lock: "FOR UPDATE")
+        {note, revision}
+    end
+  end
+
+  defp cast_uuid!(revision_id) do
+    case Ecto.UUID.cast(revision_id) do
+      {:ok, uuid} -> uuid
+      :error -> Repo.rollback(:not_found)
     end
   end
 

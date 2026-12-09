@@ -1,0 +1,19 @@
+{
+  "schema_version": "symmetry.v2.archive_ingest_response",
+  "batch_id": "0193ad30-1234-7abc-8def-0123456789ab",
+  "replayed": false,
+  "sessions": [
+    {
+      "session_id": "0193ad31-1234-7abc-8def-0123456789ab",
+      "incarnation_seq": 1,
+      "turns": [
+        {
+          "turn_id": "0193ad32-1234-7abc-8def-0123456789ab",
+          "incarnation_seq": 1,
+          "turn_seq": 1,
+          "replayed": false
+        }
+      ]
+    }
+  ]
+}

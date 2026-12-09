@@ -210,9 +210,40 @@ defmodule SymmetryControl.Archive.Wire do
     end
   end
 
+  # PostgreSQL `jsonb::text` inserts a single space after `:` and `,` separators
+  # (unlike compact Jason). Account for those bytes conservatively so a wire-valid
+  # payload never violates `collected_turns_payload_check`.
   defp structured_payload_bytes(nil), do: 0
-  defp structured_payload_bytes(payload) when is_map(payload), do: payload |> Jason.encode!() |> byte_size()
+  defp structured_payload_bytes(payload) when is_map(payload), do: pg_jsonb_text_bytes(payload)
   defp structured_payload_bytes(_), do: @max_structured_payload_bytes + 1
+
+  defp pg_jsonb_text_bytes(map) when is_map(map) do
+    count = map_size(map)
+
+    if count == 0 do
+      2
+    else
+      inner =
+        Enum.reduce(map, 0, fn {k, v}, acc ->
+          acc + byte_size(Jason.encode!(to_string(k))) + 2 + pg_jsonb_text_bytes(v)
+        end)
+
+      2 + inner + (count - 1) * 2
+    end
+  end
+
+  defp pg_jsonb_text_bytes(list) when is_list(list) do
+    count = length(list)
+
+    if count == 0 do
+      2
+    else
+      inner = Enum.reduce(list, 0, fn elem, acc -> acc + pg_jsonb_text_bytes(elem) end)
+      2 + inner + (count - 1) * 2
+    end
+  end
+
+  defp pg_jsonb_text_bytes(scalar), do: scalar |> Jason.encode!() |> byte_size()
 
   defp failure(status, code, detail), do: %{status: status, code: code, detail: detail}
 end

@@ -582,11 +582,10 @@ defmodule SymmetryControl.Accounts do
   end
 
   @doc "Reports whether a credential is allowed to access team Recall/MCP."
+  # Base the negative isolation gate strictly on the authenticated instance's
+  # trust class (`automation` is isolated; trusted member runs including
+  # `readonly_review` are allowed to access team Recall).
   def recall_allowed?(%Credential{kind: :run_token, record: %{instance: %Instance{instance_kind: "automation"}}}) do
-    false
-  end
-
-  def recall_allowed?(%Credential{kind: :run_token, record: %{run: %{execution_request_kind: "readonly_review"}}}) do
     false
   end
 

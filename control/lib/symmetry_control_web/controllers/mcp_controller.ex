@@ -4,12 +4,20 @@ defmodule SymmetryControlWeb.McpController do
   alias SymmetryControl.Archive.Recall
   alias SymmetryControl.Contracts.RawJson
 
+  @max_id_bytes 128
+
   def handle(conn, _params) do
     body = conn.assigns[:raw_body] || ""
 
     case decode(body) do
       {:ok, %{"method" => method} = payload} ->
-        respond(conn, payload["id"], method, payload["params"] || %{})
+        case validate_id(payload["id"]) do
+          :ok ->
+            respond(conn, payload["id"], method, payload["params"] || %{})
+
+          :error ->
+            json_rpc_error(conn, nil, -32_600, "invalid request id")
+        end
 
       {:ok, _payload} ->
         json_rpc_error(conn, nil, -32_600, "invalid request")
@@ -30,6 +38,11 @@ defmodule SymmetryControlWeb.McpController do
       {:error, %Jason.DecodeError{}} -> {:error, :invalid_json}
     end
   end
+
+  defp validate_id(nil), do: :ok
+  defp validate_id(id) when is_integer(id), do: :ok
+  defp validate_id(id) when is_binary(id), do: if(byte_size(id) <= @max_id_bytes, do: :ok, else: :error)
+  defp validate_id(_), do: :error
 
   defp respond(conn, id, "initialize", _params) do
     json(conn, %{
@@ -58,20 +71,13 @@ defmodule SymmetryControlWeb.McpController do
         json_rpc_error(conn, id, -32_602, message)
 
       :ok ->
-        case Recall.execute(conn.assigns.credential, name, arguments) do
+        reserve = envelope_overhead(id, name)
+
+        case Recall.execute(conn.assigns.credential, name, arguments, envelope_reserve: reserve) do
           {:ok, result} ->
-            # Avoid duplicating the entire JSON payload in both `content[].text` and
-            # `structuredContent`, keeping the FULL encoded MCP response under the hard
-            # wire ceiling for the tool.
-            json(conn, %{
-              "jsonrpc" => "2.0",
-              "id" => id,
-              "result" => %{
-                "content" => [%{"type" => "text", "text" => summary_line(name, result)}],
-                "structuredContent" => result,
-                "isError" => false
-              }
-            })
+            cap = tool_cap(name, arguments)
+            envelope = build_capped_envelope(id, name, result, cap)
+            conn |> put_resp_content_type("application/json") |> send_resp(200, envelope)
 
           {:error, %{code: "invalid_params", message: message}} ->
             json_rpc_error(conn, id, -32_602, message)

@@ -11,6 +11,7 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
   @behaviour SymmetryControl.Archive.Dreaming.Model
 
   @default_max_output_tokens 8_000
+  @default_max_input_bytes 192 * 1024
   @default_max_response_bytes 128 * 1024
 
   @impl true
@@ -23,6 +24,7 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
     max_output_tokens =
       payload["max_output_tokens"] || Keyword.get(config, :max_output_tokens, @default_max_output_tokens)
 
+    max_input_bytes = Keyword.get(config, :max_input_bytes, @default_max_input_bytes)
     max_response_bytes = Keyword.get(config, :max_response_bytes, @default_max_response_bytes)
     max_cost_microusd = payload["max_cost_microusd"] || Keyword.get(config, :attempt_budget_microusd, 500_000)
 
@@ -35,27 +37,74 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
         |> Map.put("max_output_tokens", max_output_tokens)
         |> maybe_put_model(model_name)
 
-      request =
-        maybe_put_plug(
-          [
-            json: wire_payload,
-            redirect: false,
-            decode_body: false,
-            receive_timeout: Keyword.get(config, :model_timeout_ms, 60_000),
-            headers: if(api_key, do: [{"authorization", "Bearer #{api_key}"}], else: [])
-          ],
-          Keyword.get(config, :req_plug)
-        )
+      encoded_body = Jason.encode!(wire_payload)
 
-      case Req.post(url, request) do
-        {:ok, %{status: status, body: raw_body}} when status in 200..299 ->
-          decode_bounded_response(raw_body, max_response_bytes, max_output_tokens, max_cost_microusd)
+      if byte_size(encoded_body) > max_input_bytes do
+        # Rejected before sending any bytes to the provider: zero provider spend.
+        {:error, {:spend, 0, :input_budget_exceeded}}
+      else
+        headers =
+          [{"content-type", "application/json"}] ++
+            if(api_key, do: [{"authorization", "Bearer #{api_key}"}], else: [])
 
-        {:ok, %{status: status}} ->
-          {:error, {:model_http_status, status}}
+        into_fun = fn {:data, chunk}, {req, resp} ->
+          prev_bytes = Req.Response.get_private(resp, :stream_bytes, 0)
+          next_bytes = prev_bytes + byte_size(chunk)
 
-        {:error, reason} ->
-          {:error, reason}
+          if next_bytes > max_response_bytes do
+            resp =
+              resp
+              |> Req.Response.put_private(:response_too_large, true)
+              |> Map.put(:body, "")
+
+            {:halt, {req, resp}}
+          else
+            chunks = Req.Response.get_private(resp, :stream_chunks, [])
+
+            resp =
+              resp
+              |> Req.Response.put_private(:stream_bytes, next_bytes)
+              |> Req.Response.put_private(:stream_chunks, [chunk | chunks])
+
+            {:cont, {req, resp}}
+          end
+        end
+
+        request =
+          maybe_put_plug(
+            [
+              body: encoded_body,
+              headers: headers,
+              redirect: false,
+              decode_body: false,
+              into: into_fun,
+              receive_timeout: Keyword.get(config, :model_timeout_ms, 60_000)
+            ],
+            Keyword.get(config, :req_plug)
+          )
+
+        case Req.post(url, request) do
+          {:ok, resp} ->
+            cond do
+              Req.Response.get_private(resp, :response_too_large, false) ->
+                {:error, {:spend, max_cost_microusd, :response_too_large}}
+
+              resp.status in 200..299 ->
+                raw_body =
+                  resp
+                  |> Req.Response.get_private(:stream_chunks, [])
+                  |> Enum.reverse()
+                  |> IO.iodata_to_binary()
+
+                decode_bounded_response(raw_body, max_response_bytes, max_output_tokens, max_cost_microusd)
+
+              true ->
+                {:error, {:model_http_status, resp.status}}
+            end
+
+          {:error, reason} ->
+            {:error, reason}
+        end
       end
     end
   end

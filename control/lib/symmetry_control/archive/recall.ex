@@ -31,8 +31,10 @@ defmodule SymmetryControl.Archive.Recall do
   @scan_bytes 3_072
   @room_bytes 12_288
 
-  # Reserve envelope bytes for MCP JSON-RPC wrapper so full wire response stays <= cap.
+  # Default envelope reserve for HTTP callers; MCP callers pass exact overhead
+  # computed from the real JSON-RPC envelope (including `id` and summary text).
   @mcp_envelope_reserve 256
+  @min_turn_max_bytes 512
 
   @uuid_pattern "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
   @max_pg_int 2_147_483_647
@@ -120,7 +122,7 @@ defmodule SymmetryControl.Archive.Recall do
           "from_seq" => %{"type" => "integer", "minimum" => 1, "maximum" => @max_pg_int},
           "to_seq" => %{"type" => "integer", "minimum" => 1, "maximum" => @max_pg_int},
           "limit" => %{"type" => "integer", "minimum" => 1, "maximum" => 5},
-          "max_bytes" => %{"type" => "integer", "minimum" => 256, "maximum" => @turn_bytes}
+          "max_bytes" => %{"type" => "integer", "minimum" => @min_turn_max_bytes, "maximum" => @turn_bytes}
         }
       }
     },
@@ -210,17 +212,21 @@ defmodule SymmetryControl.Archive.Recall do
 
   def validate_arguments(_name, _args), do: error(:bad_request, "invalid_params", "arguments must be an object")
 
-  @spec execute(term(), String.t(), map()) ::
+  @spec execute(term(), String.t(), map(), keyword()) ::
           {:ok, map()} | {:error, %{code: String.t(), message: String.t(), status: atom()}}
-  def execute(credential, name, args) when is_map(args) do
+  def execute(credential, name, args, opts \\ [])
+
+  def execute(credential, name, args, opts) when is_map(args) do
+    envelope_reserve = Keyword.get(opts, :envelope_reserve, @mcp_envelope_reserve)
+
     with :ok <- check_trust_class(credential),
          :ok <- validate_arguments(name, args),
          {:ok, scope} <- scope(credential, args) do
-      dispatch(scope, name, args)
+      dispatch(Map.put(scope, :envelope_reserve, envelope_reserve), name, args)
     end
   end
 
-  def execute(_credential, _name, _args), do: error(:bad_request, "invalid_params", "arguments must be an object")
+  def execute(_credential, _name, _args, _opts), do: error(:bad_request, "invalid_params", "arguments must be an object")
 
   @spec search(term(), String.t(), map()) :: {:ok, map()} | {:error, map()}
   def search(credential, scope_name, args) do
@@ -269,6 +275,9 @@ defmodule SymmetryControl.Archive.Recall do
       has_coord and is_integer(args["from_seq"]) and is_integer(args["to_seq"]) and args["to_seq"] < args["from_seq"] ->
         error(:bad_request, "invalid_params", "to_seq must be >= from_seq")
 
+      is_integer(args["max_bytes"]) and args["max_bytes"] < @min_turn_max_bytes ->
+        error(:bad_request, "invalid_params", "max_bytes must be >= #{@min_turn_max_bytes}")
+
       has_coord ->
         :ok
 
@@ -285,7 +294,7 @@ defmodule SymmetryControl.Archive.Recall do
     if args["to_seq"] < args["from_seq"] do
       error(:bad_request, "invalid_params", "to_seq must be >= from_seq")
     else
-      :ok
+      validate_numeric_cursor(args["cursor"])
     end
   end
 
@@ -293,11 +302,23 @@ defmodule SymmetryControl.Archive.Recall do
     if is_integer(args["from_seq"]) and is_integer(args["to_seq"]) and args["to_seq"] < args["from_seq"] do
       error(:bad_request, "invalid_params", "to_seq must be >= from_seq")
     else
-      :ok
+      validate_numeric_cursor(args["cursor"])
     end
   end
 
   defp validate_tool_semantics(_name, _args), do: :ok
+
+  defp validate_numeric_cursor(nil), do: :ok
+  defp validate_numeric_cursor(""), do: :ok
+
+  defp validate_numeric_cursor(cursor) when is_binary(cursor) do
+    case Integer.parse(cursor) do
+      {int, ""} when int >= 0 and int <= @max_pg_int -> :ok
+      _ -> error(:bad_request, "invalid_params", "cursor must be a non-negative 32-bit integer")
+    end
+  end
+
+  defp validate_numeric_cursor(_), do: error(:bad_request, "invalid_params", "invalid cursor")
 
   defp resolve_tool_schema(name, schema) do
     cache_key = {__MODULE__, :tool_schema, name}
@@ -350,16 +371,17 @@ defmodule SymmetryControl.Archive.Recall do
 
   defp recall(scope, args) do
     limit = clamp(args["limit"], 10)
-    {mem_offset, turn_offset} = parse_recall_cursor(args["cursor"])
+    {:ok, {mem_offset, turn_offset}} = parse_recall_cursor(args["cursor"])
     params = normalize(args, limit)
     backend = SearchBackend.impl()
 
-    {:ok, mem_page} = memory_hits(backend, scope, Map.put(params, "cursor", Integer.to_string(mem_offset)), args)
-
-    {:ok, turn_page} =
-      backend.search_turns(scope, params |> Map.put("limit", limit) |> Map.put("cursor", Integer.to_string(turn_offset)))
-
-    budget = @recall_bytes - @mcp_envelope_reserve
+    with {:ok, mem_page} <- memory_hits(backend, scope, Map.put(params, "cursor", Integer.to_string(mem_offset)), args),
+         {:ok, turn_page} <-
+           backend.search_turns(
+             scope,
+             params |> Map.put("limit", limit) |> Map.put("cursor", Integer.to_string(turn_offset))
+           ) do
+      budget = max(@recall_bytes - envelope_reserve(scope) - 96, 128)
 
     {memories, turns, trimmed?} =
       fit_recall(mem_page.rows, turn_page.rows, budget)
@@ -382,6 +404,9 @@ defmodule SymmetryControl.Archive.Recall do
        "truncated" => truncated,
        "next_cursor" => next_cursor
      }}
+    else
+      {:error, :invalid_cursor} -> error(:bad_request, "invalid_params", "invalid cursor")
+    end
   end
 
   defp memory_hits(_backend, _scope, _params, %{"include_memory" => false}) do
@@ -407,26 +432,32 @@ defmodule SymmetryControl.Archive.Recall do
   defp bounded_search(scope, args, callback, key, max_bytes) do
     params = normalize(args, 20)
 
-    with {:ok, page} <- apply(SearchBackend.impl(), callback, [scope, params]) do
-      budget = max_bytes - @mcp_envelope_reserve
-      {kept, trimmed?} = Bounds.fit(page.rows, budget)
-      truncated = trimmed? or page.has_more
-      next_cursor = if truncated, do: Integer.to_string(page.offset + length(kept))
+    case apply(SearchBackend.impl(), callback, [scope, params]) do
+      {:ok, page} ->
+        budget = max(max_bytes - envelope_reserve(scope) - 96, 128)
+        {kept, trimmed?} = Bounds.fit(page.rows, budget, &shrink_row/2)
+        truncated = trimmed? or page.has_more
+        next_cursor = if truncated, do: Integer.to_string(page.offset + length(kept))
 
-      {:ok,
-       %{
-         "scope" => key,
-         key => kept,
-         "truncated" => truncated,
-         "next_cursor" => next_cursor
-       }}
+        {:ok,
+         %{
+           "scope" => key,
+           key => kept,
+           "truncated" => truncated,
+           "next_cursor" => next_cursor
+         }}
+
+      {:error, :invalid_cursor} ->
+        error(:bad_request, "invalid_params", "invalid cursor")
     end
   end
 
   defp get_turn(scope, args) do
     params = normalize_turn_args(args)
     requested_max = min(args["max_bytes"] || @turn_bytes, @turn_bytes)
-    budget = max(requested_max - @mcp_envelope_reserve, 256)
+    # Reserve the exact envelope overhead + wrapper keys (`{"turns":[],"truncated":true}`)
+    # so the full encoded response fits strictly within `requested_max`.
+    budget = max(requested_max - envelope_reserve(scope) - 48, 0)
 
     case SearchBackend.impl().get_turn(scope, params) do
       {:ok, turns} ->
@@ -447,7 +478,8 @@ defmodule SymmetryControl.Archive.Recall do
   defp fit_turns_with_dynamic_truncation(turns, max_bytes) do
     {kept, _used, truncated?} =
       Enum.reduce_while(turns, {[], 0, false}, fn turn, {acc, used, trunc_acc} ->
-        remaining = max_bytes - used
+        sep = if acc == [], do: 0, else: 1
+        remaining = max_bytes - used - sep
 
         if remaining <= 0 do
           {:halt, {acc, used, true}}
@@ -456,18 +488,11 @@ defmodule SymmetryControl.Archive.Recall do
           size = fitted_turn |> Jason.encode!() |> byte_size()
 
           cond do
-            used + size <= max_bytes ->
-              {:cont, {[fitted_turn | acc], used + size, trunc_acc or turn_truncated?}}
+            used + sep + size <= max_bytes ->
+              {:cont, {[fitted_turn | acc], used + sep + size, trunc_acc or turn_truncated?}}
 
             acc == [] ->
-              # Never drop the sole requested turn: keep coordinates & bounded empty content if tiny budget.
-              minimal =
-                fitted_turn
-                |> Map.put("content_text", "")
-                |> Map.put("structured_payload", nil)
-                |> Map.put("files_touched", [])
-                |> Map.put("truncated", true)
-
+              minimal = shrink_turn_to_fit(fitted_turn, remaining)
               {:halt, {[minimal], used + encoded_size(minimal), true}}
 
             true ->
@@ -485,7 +510,6 @@ defmodule SymmetryControl.Archive.Recall do
     if full_size <= budget do
       {turn, turn["truncated"] == true}
     else
-      # Compute overhead of the turn metadata with empty content_text, then fill remaining bytes.
       base_turn =
         turn
         |> Map.put("content_text", "")
@@ -494,6 +518,13 @@ defmodule SymmetryControl.Archive.Recall do
       base_turn =
         if encoded_size(base_turn) > budget do
           Map.put(base_turn, "structured_payload", nil)
+        else
+          base_turn
+        end
+
+      base_turn =
+        if encoded_size(base_turn) > budget do
+          Map.put(base_turn, "files_touched", [])
         else
           base_turn
         end
@@ -510,6 +541,30 @@ defmodule SymmetryControl.Archive.Recall do
         |> Map.put("truncated", true)
 
       {fitted, true}
+    end
+  end
+
+  defp shrink_turn_to_fit(turn, budget) do
+    stripped =
+      turn
+      |> Map.put("content_text", "")
+      |> Map.put("structured_payload", nil)
+      |> Map.put("files_touched", [])
+      |> Map.put("truncated", true)
+
+    if encoded_size(stripped) <= budget do
+      stripped
+    else
+      # Preserve immutable coordinates even under the tightest budget.
+      %{
+        "turn_id" => turn["turn_id"],
+        "session_id" => turn["session_id"],
+        "incarnation_seq" => turn["incarnation_seq"],
+        "turn_seq" => turn["turn_seq"],
+        "role" => turn["role"],
+        "content_text" => "",
+        "truncated" => true
+      }
     end
   end
 
@@ -533,7 +588,7 @@ defmodule SymmetryControl.Archive.Recall do
   defp sketch(scope, args) do
     case SearchBackend.impl().sketch(scope, normalize(args, 1)) do
       {:ok, %{sketch: sketch_map, has_more: has_more, offset: offset}} ->
-        budget = @sketch_bytes - @mcp_envelope_reserve
+        budget = max(@sketch_bytes - envelope_reserve(scope) - 64, 128)
         {kept, trimmed?, consumed_outline} = fit_sketch(sketch_map, budget)
         truncated = trimmed? or has_more
         next_cursor = if truncated, do: Integer.to_string(offset + consumed_outline)
@@ -545,6 +600,9 @@ defmodule SymmetryControl.Archive.Recall do
 
       {:error, :not_found} ->
         error(:not_found, "session_not_found", "session not found")
+
+      {:error, :invalid_cursor} ->
+        error(:bad_request, "invalid_params", "invalid cursor")
     end
   end
 
@@ -561,7 +619,18 @@ defmodule SymmetryControl.Archive.Recall do
       end
 
     remaining = max(max_bytes - encoded_size(base) - 64, 0)
-    {kept_outline, outline_trimmed?} = Bounds.fit(outline, remaining)
+    {kept_outline, outline_trimmed?} = Bounds.fit(outline, remaining, &shrink_row/2)
+
+    # If files_touched was so large that even 1 outline item couldn't fit, drop files_touched to guarantee progress.
+    {base, kept_outline, base_trimmed?, outline_trimmed?} =
+      if kept_outline == [] and outline != [] and (base["files_touched"] || []) != [] do
+        trimmed_base = Map.put(base, "files_touched", [])
+        rem2 = max(max_bytes - encoded_size(trimmed_base) - 64, 0)
+        {ko, ot} = Bounds.fit(outline, rem2, &shrink_row/2)
+        {trimmed_base, ko, true, ot}
+      else
+        {base, kept_outline, base_trimmed?, outline_trimmed?}
+      end
 
     {Map.put(base, "outline", kept_outline), base_trimmed? or outline_trimmed?, length(kept_outline)}
   end
@@ -569,14 +638,17 @@ defmodule SymmetryControl.Archive.Recall do
   defp scan(scope, args) do
     case SearchBackend.impl().scan_turns(scope, normalize(args, 20)) do
       {:ok, page} ->
-        budget = @scan_bytes - @mcp_envelope_reserve
-        {kept, trimmed?} = Bounds.fit(page.rows, budget)
+        budget = max(@scan_bytes - envelope_reserve(scope) - 96, 128)
+        {kept, trimmed?} = Bounds.fit(page.rows, budget, &shrink_row/2)
         truncated = trimmed? or page.has_more
         next_cursor = if truncated, do: Integer.to_string(page.offset + length(kept))
         {:ok, %{"turns" => kept, "truncated" => truncated, "next_cursor" => next_cursor}}
 
       {:error, :not_found} ->
         error(:not_found, "session_not_found", "session not found")
+
+      {:error, :invalid_cursor} ->
+        error(:bad_request, "invalid_params", "invalid cursor")
 
       {:error, _} ->
         error(:bad_request, "invalid_params", "keyword_or_re2 is not a bounded linear expression")
@@ -586,14 +658,17 @@ defmodule SymmetryControl.Archive.Recall do
   defp room_turns(scope, args) do
     case SearchBackend.impl().room_turns(scope, normalize(args, 20)) do
       {:ok, page} ->
-        budget = @room_bytes - @mcp_envelope_reserve
-        {kept, trimmed?} = Bounds.fit(page.rows, budget)
+        budget = max(@room_bytes - envelope_reserve(scope) - 96, 128)
+        {kept, trimmed?} = Bounds.fit(page.rows, budget, &shrink_row/2)
         truncated = trimmed? or page.has_more
         next_cursor = if truncated, do: Integer.to_string(page.offset + length(kept))
         {:ok, %{"events" => kept, "truncated" => truncated, "next_cursor" => next_cursor}}
 
       {:error, :not_found} ->
         error(:not_found, "workroom_not_found", "workroom not found")
+
+      {:error, :invalid_cursor} ->
+        error(:bad_request, "invalid_params", "invalid cursor")
 
       {:error, _} ->
         error(:bad_request, "invalid_params", "from_seq/to_seq are required")
@@ -605,42 +680,95 @@ defmodule SymmetryControl.Archive.Recall do
   defp fit_recall(memories, turns, max_bytes) do
     # Interleave/budget memories first (up to half budget) then turns, keeping
     # total encoded size strictly within max_bytes.
-    {kept_mem, used_mem, mem_trimmed?} = fit_list(memories, div(max_bytes, 2))
-    {kept_turns, _used_turns, turns_trimmed?} = fit_list(turns, max_bytes - used_mem)
+    mem_budget = if turns == [], do: max_bytes, else: div(max_bytes, 2)
+    {kept_mem, used_mem, mem_trimmed?} = fit_list(memories, mem_budget)
+    {kept_turns, _used_turns, turns_trimmed?} = fit_list(turns, max(max_bytes - used_mem, 0))
     {kept_mem, kept_turns, mem_trimmed? or turns_trimmed?}
   end
 
   defp fit_list(entries, max_bytes) do
     {kept, used, trimmed?} =
       Enum.reduce_while(entries, {[], 0, false}, fn entry, {acc, used, false} ->
-        size = encoded_size(entry) + 1
+        sep = if acc == [], do: 0, else: 1
+        size = encoded_size(entry) + sep
 
-        if used + size > max_bytes do
-          {:halt, {acc, used, true}}
-        else
-          {:cont, {[entry | acc], used + size, false}}
+        cond do
+          used + size <= max_bytes ->
+            {:cont, {[entry | acc], used + size, false}}
+
+          acc == [] and max_bytes > 0 ->
+            shrunk = shrink_row(entry, max_bytes)
+            {:halt, {[shrunk], encoded_size(shrunk), true}}
+
+          true ->
+            {:halt, {acc, used, true}}
         end
       end)
 
     {Enum.reverse(kept), used, trimmed?}
   end
 
-  defp parse_recall_cursor(nil), do: {0, 0}
+  # Shrinks an oversized first row cleanly so pagination ALWAYS makes forward
+  # progress (`prior + >=1`, never stalled `prior + 0`) while preserving
+  # provenance identifiers.
+  defp shrink_row(row, budget) when is_map(row) do
+    row
+    |> shrink_field("payload", %{"truncated" => true}, budget)
+    |> shrink_field("files_touched", [], budget)
+    |> shrink_text_field("body_markdown", budget)
+    |> shrink_text_field("content_text", budget)
+    |> shrink_text_field("snippet", budget)
+    |> shrink_text_field("preview", budget)
+    |> Map.put("truncated", true)
+  end
+
+  defp shrink_field(row, key, replacement, budget) do
+    if Map.has_key?(row, key) and encoded_size(row) > budget do
+      Map.put(row, key, replacement)
+    else
+      row
+    end
+  end
+
+  defp shrink_text_field(row, key, budget) do
+    if is_binary(row[key]) and encoded_size(row) > budget do
+      base = Map.put(row, key, "")
+      avail = max(budget - encoded_size(base) - 16, 0)
+      {trimmed, _, _} = trim_json_encoded(row[key], avail)
+      row = Map.put(row, key, trimmed)
+      if key == "snippet", do: Map.put(row, "spans", []), else: row
+    else
+      row
+    end
+  end
+
+  defp envelope_reserve(%{envelope_reserve: reserve}) when is_integer(reserve) and reserve >= 0, do: reserve
+  defp envelope_reserve(_), do: @mcp_envelope_reserve
+
+  defp parse_recall_cursor(nil), do: {:ok, {0, 0}}
+  defp parse_recall_cursor(""), do: {:ok, {0, 0}}
 
   defp parse_recall_cursor(cursor) when is_binary(cursor) do
     case Regex.run(~r/^m:(\d+),t:(\d+)$/, cursor) do
       [_, m, t] ->
-        {String.to_integer(m), String.to_integer(t)}
+        m_int = String.to_integer(m)
+        t_int = String.to_integer(t)
+
+        if m_int <= @max_pg_int and t_int <= @max_pg_int do
+          {:ok, {m_int, t_int}}
+        else
+          {:error, :invalid_cursor}
+        end
 
       _ ->
         case Integer.parse(cursor) do
-          {n, ""} when n >= 0 -> {0, n}
-          _ -> {0, 0}
+          {n, ""} when n >= 0 and n <= @max_pg_int -> {:ok, {0, n}}
+          _ -> {:error, :invalid_cursor}
         end
     end
   end
 
-  defp parse_recall_cursor(_), do: {0, 0}
+  defp parse_recall_cursor(_), do: {:error, :invalid_cursor}
 
   defp encoded_size(term), do: term |> Jason.encode!() |> byte_size()
 

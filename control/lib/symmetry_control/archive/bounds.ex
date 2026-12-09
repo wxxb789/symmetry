@@ -7,16 +7,24 @@ defmodule SymmetryControl.Archive.Bounds do
   dropped and `truncated` is reported so callers can page with `next_cursor`.
   """
 
-  @spec fit([map()], non_neg_integer()) :: {[map()], boolean()}
-  def fit(entries, max_bytes) do
+  @spec fit([map()], non_neg_integer(), (map(), non_neg_integer() -> map()) | nil) :: {[map()], boolean()}
+  def fit(entries, max_bytes, shrink_fun \\ nil) do
     {kept, _used, truncated?} =
       Enum.reduce_while(entries, {[], 0, false}, fn entry, {kept, used, false} ->
-        size = entry |> Jason.encode!() |> byte_size()
+        # Account for JSON array comma separator between items.
+        sep = if kept == [], do: 0, else: 1
+        size = (entry |> Jason.encode!() |> byte_size()) + sep
 
-        if used + size > max_bytes do
-          {:halt, {kept, used, true}}
-        else
-          {:cont, {[entry | kept], used + size, false}}
+        cond do
+          used + size <= max_bytes ->
+            {:cont, {[entry | kept], used + size, false}}
+
+          kept == [] and is_function(shrink_fun, 2) ->
+            shrunk = shrink_fun.(entry, max_bytes)
+            {:halt, {[shrunk], byte_size(Jason.encode!(shrunk)), true}}
+
+          true ->
+            {:halt, {kept, used, true}}
         end
       end)
 

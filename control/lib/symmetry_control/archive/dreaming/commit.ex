@@ -270,27 +270,47 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
 
     copy_inputs!(attempt_id, revision_id)
 
-    if conflict? do
-      Repo.update_all(from(n in MemoryNote, where: n.id == ^note_row.id),
-        set: [state: "proposed_conflict", lock_version: note_row.lock_version + 1, updated_at: Dreaming.now()]
-      )
-    else
-      Repo.update_all(from(n in MemoryNote, where: n.id == ^note_row.id),
-        set: [
-          current_revision_id: revision_id,
-          state: "active",
-          lock_version: note_row.lock_version + 1,
-          updated_at: Dreaming.now()
-        ]
-      )
-    end
+    final_state =
+      cond do
+        # Never revive an archived or superseded note into `proposed_conflict`.
+        note_row.state in ["archived", "superseded"] ->
+          note_row.state
+
+        conflict? ->
+          Repo.update_all(from(n in MemoryNote, where: n.id == ^note_row.id),
+            set: [state: "proposed_conflict", lock_version: note_row.lock_version + 1, updated_at: Dreaming.now()]
+          )
+
+          "proposed_conflict"
+
+        true ->
+          if not is_nil(note_row.current_revision_id) do
+            Repo.update_all(
+              from(r in MemoryRevision,
+                where: r.id == ^note_row.current_revision_id and r.disposition == "proposed"
+              ),
+              set: [disposition: "superseded"]
+            )
+          end
+
+          Repo.update_all(from(n in MemoryNote, where: n.id == ^note_row.id),
+            set: [
+              current_revision_id: revision_id,
+              state: "active",
+              lock_version: note_row.lock_version + 1,
+              updated_at: Dreaming.now()
+            ]
+          )
+
+          "active"
+      end
 
     %{
       "note_id" => note_row.id,
       "revision_id" => revision_id,
       "revision" => revision_number,
       "slug" => note.slug,
-      "state" => if(conflict?, do: "proposed_conflict", else: "active"),
+      "state" => final_state,
       "citations" => Enum.map(note.citations, & &1.turn_id)
     }
   end

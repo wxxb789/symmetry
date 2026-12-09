@@ -10,11 +10,15 @@ defmodule SymmetryControl.ArchiveDreamingConcurrencyTest do
   import SymmetryControl.ArchiveFixtures
 
   alias Ecto.Adapters.SQL.Sandbox
+  alias SymmetryControl.Accounts
+  alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Archive.Dreaming
   alias SymmetryControl.Archive.Dreaming.Commit
+  alias SymmetryControl.Archive.Dreaming.Lifecycle
   alias SymmetryControl.Archive.MemoryCitation
   alias SymmetryControl.Archive.MemoryRevision
   alias SymmetryControl.Archive.Quarantine
+  alias SymmetryControl.Credentials
   alias SymmetryControl.Repo
 
   setup do
@@ -161,6 +165,233 @@ defmodule SymmetryControl.ArchiveDreamingConcurrencyTest do
     assert citation.excerpt == ""
   end
 
+  test "P1-5: pre-dispatch prepare_dispatch serializes with partial-session quarantine and never returns quarantined data",
+       ctx do
+    response =
+      ingest!(
+        ctx.token,
+        body(ctx.instance, ctx.repository, [
+          %{
+            "native_session_id" => "p1-5-partial-#{System.unique_integer([:positive])}",
+            "turns" => [turn(1, "clean turn"), turn(2, "secret turn")]
+          }
+        ])
+      )
+
+    [session] = response["sessions"]
+    [_t1, t2] = session["turns"]
+    mark_terminal!(session["session_id"])
+    {:ok, claim} = Dreaming.claim(ctx.project.id, owner: "worker-p1-5")
+
+    attach_blocker([:symmetry_control, :archive, :quarantine, :locked], [t2["turn_id"]])
+
+    quarantine_task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          Quarantine.quarantine(ctx.credential, %{
+            "schema_version" => "symmetry.v2.archive_quarantine_request",
+            "turn_ids" => [t2["turn_id"]]
+          })
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    assert_receive {:locked, pid}, 2_000
+    assert pid == quarantine_task.pid
+
+    dispatch_task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          Dreaming.prepare_dispatch(claim)
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    assert eventually(fn -> waiting_on_lock?("FOR SHARE") end)
+    send(quarantine_task.pid, {:release, self()})
+    assert {:ok, _} = Task.await(quarantine_task, 10_000)
+    assert {:error, :quarantined_input} = Task.await(dispatch_task, 10_000)
+  end
+
+  test "P1-12: concurrent review (approve/reject) and edit on the same note never deadlock", ctx do
+    claim = seed_claim(ctx)
+    [input] = claim.turns
+    proposal = proposal(claim, "concurrent-review-edit", input["content_text"])
+    {:ok, result} = Commit.commit(claim.claim_id, claim.attempt_id, claim.owner, proposal)
+    [note] = result["notes"]
+
+    tasks =
+      for i <- 1..8 do
+        Task.async(fn ->
+          :ok = Sandbox.checkout(Repo, sandbox: false)
+
+          try do
+            if rem(i, 2) == 0 do
+              Lifecycle.approve(ctx.credential, note["revision_id"])
+            else
+              Lifecycle.edit(ctx.credential, note["note_id"], %{
+                "title" => "Edit #{i}",
+                "summary_line" => "Summary #{i}",
+                "body_markdown" => "Body #{i}"
+              })
+            end
+          after
+            Sandbox.checkin(Repo)
+          end
+        end)
+      end
+
+    outcomes = Task.await_many(tasks, 10_000)
+
+    assert Enum.all?(outcomes, fn
+             {:ok, _} -> true
+             {:error, :revision_superseded} -> true
+             _ -> false
+           end)
+  end
+
+  test "P2-6: concurrent Credentials.fetch and Quarantine rotation share credential->lease lock order without deadlocking",
+       ctx do
+    team = Accounts.ensure_team!()
+    {:ok, enc} = SymmetryControl.Vault.Binary.dump("concurrent-secret")
+    cred_name = "CONC_CRED_#{System.unique_integer([:positive])}"
+
+    Repo.insert_all("team_credentials", [
+      %{
+        team_id: Ecto.UUID.dump!(team.id),
+        project_id: Ecto.UUID.dump!(ctx.project.id),
+        name: cred_name,
+        kind: "OPENAI_API_KEY",
+        ciphertext: enc
+      }
+    ])
+
+    workroom =
+      "workrooms"
+      |> Repo.insert_all([%{project_id: Ecto.UUID.dump!(ctx.project.id)}], returning: [:id])
+      |> elem(1)
+      |> hd()
+
+    request =
+      "execution_requests"
+      |> Repo.insert_all(
+        [
+          %{
+            workroom_id: workroom.id,
+            kind: "chat_turn",
+            disposition: "wake",
+            access_mode: "writer",
+            cause_event_seq: System.unique_integer([:positive]),
+            epoch_id: 0
+          }
+        ],
+        returning: [:id]
+      )
+      |> elem(1)
+      |> hd()
+
+    claim_id = Ecto.UUID.generate()
+    run_token = Token.random("sym_run_", 32)
+    expires_at = DateTime.shift(DateTime.utc_now(), minute: 5)
+
+    run =
+      "runs"
+      |> Repo.insert_all(
+        [
+          %{
+            execution_request_id: request.id,
+            instance_id: Ecto.UUID.dump!(ctx.instance.id),
+            generation: 1,
+            claim_id: Ecto.UUID.dump!(claim_id),
+            access_mode: "writer",
+            state: "running"
+          }
+        ],
+        returning: [:id]
+      )
+      |> elem(1)
+      |> hd()
+
+    Repo.insert_all("leases", [
+      %{
+        run_id: run.id,
+        claim_id: Ecto.UUID.dump!(claim_id),
+        lease_token_sha256: Token.hash(run_token),
+        runtime_epoch: 0,
+        expires_at: expires_at
+      }
+    ])
+
+    run_id = Ecto.UUID.load!(run.id)
+
+    fence = %{
+      "run_id" => run_id,
+      "claim_id" => claim_id,
+      "generation" => 1,
+      "runtime_epoch" => 0
+    }
+
+    assert {:ok, _} = Credentials.fetch(ctx.instance.id, cred_name, fence, ctx.credential)
+
+    resp =
+      ingest!(
+        ctx.token,
+        body(ctx.instance, ctx.repository, [
+          %{
+            "native_session_id" => "conc-cred-#{System.unique_integer([:positive])}",
+            "origin" => "symmetry_run",
+            "run_id" => run_id,
+            "turns" => [turn(1, "leaked under contention")]
+          }
+        ])
+      )
+
+    t_id = hd(hd(resp["sessions"])["turns"])["turn_id"]
+
+    fetch_tasks =
+      for _ <- 1..6 do
+        Task.async(fn ->
+          :ok = Sandbox.checkout(Repo, sandbox: false)
+
+          try do
+            Credentials.fetch(ctx.instance.id, cred_name, fence, ctx.credential)
+          after
+            Sandbox.checkin(Repo)
+          end
+        end)
+      end
+
+    quarantine_task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          Quarantine.quarantine(ctx.credential, %{
+            "schema_version" => "symmetry.v2.archive_quarantine_request",
+            "turn_ids" => [t_id]
+          })
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    assert {:ok, %{"rotation_flagged" => true}} = Task.await(quarantine_task, 10_000)
+    fetch_results = Task.await_many(fetch_tasks, 10_000)
+
+    assert Enum.all?(fetch_results, fn
+             {:ok, _} -> true
+             {:error, :credential_rotation_required} -> true
+             {:error, :run_fence_stale} -> true
+             _ -> false
+           end)
+  end
+
   defp seed_claim(ctx) do
     response =
       ingest!(
@@ -260,6 +491,12 @@ defmodule SymmetryControl.ArchiveDreamingConcurrencyTest do
       "DELETE FROM collected_turns WHERE session_id IN (SELECT id FROM collected_sessions WHERE project_id = $1)",
       "DELETE FROM collected_sessions WHERE project_id = $1",
       "DELETE FROM repositories WHERE project_id = $1",
+      "DELETE FROM team_credential_grants WHERE run_id IN (SELECT r.id FROM runs r JOIN execution_requests er ON er.id = r.execution_request_id JOIN workrooms w ON w.id = er.workroom_id WHERE w.project_id = $1)",
+      "DELETE FROM leases WHERE run_id IN (SELECT r.id FROM runs r JOIN execution_requests er ON er.id = r.execution_request_id JOIN workrooms w ON w.id = er.workroom_id WHERE w.project_id = $1)",
+      "DELETE FROM runs WHERE execution_request_id IN (SELECT er.id FROM execution_requests er JOIN workrooms w ON w.id = er.workroom_id WHERE w.project_id = $1)",
+      "DELETE FROM execution_requests WHERE workroom_id IN (SELECT id FROM workrooms WHERE project_id = $1)",
+      "DELETE FROM workrooms WHERE project_id = $1",
+      "DELETE FROM team_credentials WHERE project_id = $1",
       "DELETE FROM projects WHERE id = $1"
     ]
 

@@ -163,92 +163,131 @@ defmodule SymmetryControl.Archive.Dreaming do
         orient_revisions: orient_payload,
         prompt: original_prompt
       }) do
-    claim_row = Repo.get(DreamBatchClaim, claim_id)
+    # Execute the entire pre-dispatch rehydration & quarantine check inside a
+    # single transaction that acquires `FOR SHARE` row locks in deterministic
+    # ascending UUID order (`turns -> sessions -> orient_revisions`) matching
+    # `Quarantine`'s `FOR UPDATE` lock order. Any in-flight quarantine commit
+    # either finishes before our locks (so we see `is_quarantined = true` and
+    # abort) or waits until our coherent rehydration completes.
+    result =
+      Repo.transaction(fn ->
+        claim_row = Repo.get(DreamBatchClaim, claim_id)
 
-    cond do
-      is_nil(claim_row) or claim_row.state != "claimed" or claim_row.claim_owner != owner or
-          claim_row.claim_attempt_id != attempt_id ->
-        {:error, :stale_claim}
+        cond do
+          is_nil(claim_row) or claim_row.state != "claimed" or claim_row.claim_owner != owner or
+              claim_row.claim_attempt_id != attempt_id ->
+            Repo.rollback(:stale_claim)
 
-      DateTime.after?(now(), claim_row.lease_expires_at) ->
-        {:error, :stale_claim}
+          DateTime.after?(now(), claim_row.lease_expires_at) ->
+            Repo.rollback(:stale_claim)
 
-      true ->
-        inputs =
-          Repo.all(
-            from i in DreamAttemptInput,
-              where: i.claim_attempt_id == ^attempt_id,
-              select: %{turn_id: i.turn_id, session_id: i.session_id, input_kind: i.input_kind}
-          )
+          true ->
+            inputs =
+              Repo.all(
+                from i in DreamAttemptInput,
+                  where: i.claim_attempt_id == ^attempt_id,
+                  select: %{turn_id: i.turn_id, session_id: i.session_id, input_kind: i.input_kind}
+              )
 
-        if inputs == [] do
-          {:error, :no_inputs}
-        else
-          turn_ids = Enum.map(inputs, & &1.turn_id)
-          session_ids = inputs |> Enum.map(& &1.session_id) |> Enum.uniq()
-          gathered_ids = inputs |> Enum.filter(&(&1.input_kind == "gathered")) |> Enum.map(& &1.turn_id)
-
-          turns = Repo.all(from t in CollectedTurn, where: t.id in ^turn_ids)
-          sessions = Repo.all(from s in CollectedSession, where: s.id in ^session_ids)
-          orient_ids = Enum.map(orient_payload, & &1["revision_id"])
-
-          orient_revisions =
-            if orient_ids == [] do
-              []
-            else
-              Repo.all(from r in MemoryRevision, where: r.id in ^orient_ids)
+            if inputs == [] do
+              Repo.rollback(:no_inputs)
             end
 
-          gathered_turns = Enum.filter(turns, &(&1.id in gathered_ids))
+            turn_ids = Enum.map(inputs, & &1.turn_id)
+            session_ids = inputs |> Enum.map(& &1.session_id) |> Enum.uniq()
+            gathered_ids = inputs |> Enum.filter(&(&1.input_kind == "gathered")) |> Enum.map(& &1.turn_id)
 
-          cond do
-            length(turns) != length(turn_ids) ->
-              {:error, :missing_input}
+            # Acquire FOR SHARE locks in deterministic ascending UUID order matching
+            # Quarantine (`turns -> sessions`) so a quarantine commit in flight
+            # cannot race past pre-dispatch rehydration.
+            turns =
+              Repo.all(
+                from t in CollectedTurn,
+                  where: t.id in ^turn_ids,
+                  order_by: [asc: t.id],
+                  lock: "FOR SHARE"
+              )
 
-            Enum.any?(turns, & &1.is_quarantined) ->
-              {:error, :quarantined_input}
+            sessions =
+              Repo.all(
+                from s in CollectedSession,
+                  where: s.id in ^session_ids,
+                  order_by: [asc: s.id],
+                  lock: "FOR SHARE"
+              )
 
-            Enum.any?(sessions, &(&1.is_quarantined or &1.project_id != project_id)) ->
-              {:error, :quarantined_input}
+            orient_ids = Enum.map(orient_payload, & &1["revision_id"])
 
-            Enum.any?(gathered_turns, &(not is_nil(&1.payload_expired_at))) ->
-              {:error, :expired_input}
-
-            length(orient_revisions) != length(orient_ids) ->
-              {:error, :quarantined_input}
-
-            Enum.any?(orient_revisions, &(&1.is_quarantined or &1.disposition == "rejected")) ->
-              {:error, :quarantined_input}
-
-            true ->
-              turn_map = Map.new(turns, &{&1.id, &1})
-
-              fresh_prompt_turns =
-                Enum.map(original_prompt["turns"] || [], fn entry ->
-                  t = Map.fetch!(turn_map, entry["turn_id"])
-                  prompt_turn(t)
-                end)
-
-              rev_map = Map.new(orient_revisions, &{&1.id, &1})
-
-              fresh_orient =
-                Enum.map(orient_payload, fn entry ->
-                  r = Map.fetch!(rev_map, entry["revision_id"])
-                  orient_entry(r)
-                end)
-
-              fresh_prompt =
-                original_prompt
-                |> Map.put("orient", fresh_orient)
-                |> Map.put("turns", fresh_prompt_turns)
-
-              if byte_size(Jason.encode!(fresh_prompt)) > max_input_bytes() do
-                {:error, :input_budget_exceeded}
+            orient_revisions =
+              if orient_ids == [] do
+                []
               else
-                {:ok, fresh_prompt}
+                Repo.all(
+                  from r in MemoryRevision,
+                    where: r.id in ^orient_ids,
+                    order_by: [asc: r.id],
+                    lock: "FOR SHARE"
+                )
               end
-          end
+
+            gathered_turns = Enum.filter(turns, &(&1.id in gathered_ids))
+
+            cond do
+              length(turns) != length(turn_ids) ->
+                Repo.rollback(:missing_input)
+
+              Enum.any?(turns, & &1.is_quarantined) ->
+                Repo.rollback(:quarantined_input)
+
+              Enum.any?(sessions, &(&1.is_quarantined or &1.project_id != project_id)) ->
+                Repo.rollback(:quarantined_input)
+
+              Enum.any?(gathered_turns, &(not is_nil(&1.payload_expired_at))) ->
+                Repo.rollback(:expired_input)
+
+              length(orient_revisions) != length(orient_ids) ->
+                Repo.rollback(:quarantined_input)
+
+              Enum.any?(orient_revisions, &(&1.is_quarantined or &1.disposition == "rejected")) ->
+                Repo.rollback(:quarantined_input)
+
+              true ->
+                turn_map = Map.new(turns, &{&1.id, &1})
+
+                fresh_prompt_turns =
+                  Enum.map(original_prompt["turns"] || [], fn entry ->
+                    t = Map.fetch!(turn_map, entry["turn_id"])
+                    prompt_turn(t)
+                  end)
+
+                rev_map = Map.new(orient_revisions, &{&1.id, &1})
+
+                fresh_orient =
+                  Enum.map(orient_payload, fn entry ->
+                    r = Map.fetch!(rev_map, entry["revision_id"])
+                    orient_entry(r)
+                  end)
+
+                fresh_prompt =
+                  original_prompt
+                  |> Map.put("orient", fresh_orient)
+                  |> Map.put("turns", fresh_prompt_turns)
+                  |> Map.put("max_tokens", max_output_tokens())
+                  |> maybe_put_model_name()
+
+                if byte_size(Jason.encode!(fresh_prompt)) > max_input_bytes() do
+                  Repo.rollback(:input_budget_exceeded)
+                end
+
+                fresh_prompt
+            end
         end
+      end)
+
+    case result do
+      {:ok, fresh_prompt} -> {:ok, fresh_prompt}
+      {:error, reason} when is_atom(reason) -> {:error, reason}
+      {:error, _other} -> {:error, :dispatch_check_failed}
     end
   end
 
@@ -328,6 +367,9 @@ defmodule SymmetryControl.Archive.Dreaming do
   @spec now() :: DateTime.t()
   def now, do: DateTime.truncate(DateTime.utc_now(), :microsecond)
 
+  @spec adhoc_idle_cutoff() :: DateTime.t()
+  def adhoc_idle_cutoff, do: DateTime.shift(now(), minute: -adhoc_idle_minutes())
+
   # --- claim helpers -----------------------------------------------------
 
   defp lock_project!(project_id) do
@@ -395,8 +437,7 @@ defmodule SymmetryControl.Archive.Dreaming do
         SELECT COALESCE(SUM(
           CASE
             WHEN a.finished_at IS NULL THEN GREATEST(a.reserved_budget_microusd, a.actual_spend_microusd)
-            WHEN a.actual_spend_microusd > 0 THEN a.actual_spend_microusd
-            ELSE a.reserved_budget_microusd
+            ELSE a.actual_spend_microusd
           END
         ), 0)
         FROM dream_claim_attempts a
@@ -414,7 +455,7 @@ defmodule SymmetryControl.Archive.Dreaming do
   defp to_int(nil), do: 0
 
   defp eligible_sessions(project_id) do
-    idle_cutoff = DateTime.shift(now(), minute: -adhoc_idle_minutes())
+    idle_cutoff = adhoc_idle_cutoff()
 
     Repo.all(
       from s in CollectedSession,
@@ -443,11 +484,13 @@ defmodule SymmetryControl.Archive.Dreaming do
       %{
         "project_id" => project_id,
         "max_output_tokens" => max_output_tokens(),
+        "max_tokens" => max_output_tokens(),
         "max_cost_microusd" => attempt_budget(),
         "orient" => [],
         "turns" => [],
         "transitive_turn_ids" => []
       }
+      |> maybe_put_model_name()
       |> Jason.encode!()
       |> byte_size()
 
@@ -599,6 +642,13 @@ defmodule SymmetryControl.Archive.Dreaming do
   defp max_input_bytes, do: config(:max_input_bytes, @default_max_input_bytes)
   defp max_output_tokens, do: config(:max_output_tokens, @default_max_output_tokens)
   defp adhoc_idle_minutes, do: config(:adhoc_idle_minutes, @default_adhoc_idle_minutes)
+
+  defp maybe_put_model_name(prompt) do
+    case config(:model_name, nil) do
+      name when is_binary(name) and name != "" -> Map.put(prompt, "model", name)
+      _ -> prompt
+    end
+  end
 
   defp day_start do
     now = DateTime.utc_now()

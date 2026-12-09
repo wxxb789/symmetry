@@ -65,5 +65,6 @@ defmodule SymmetryControl.Archive.CollectedTurn do
     |> Ecto.Changeset.validate_number(:incarnation_seq, greater_than: 0, less_than_or_equal_to: 2_147_483_647)
     |> Ecto.Changeset.validate_number(:turn_seq, greater_than: 0, less_than_or_equal_to: 2_147_483_647)
     |> Ecto.Changeset.validate_number(:omitted_bytes, greater_than_or_equal_to: 0, less_than_or_equal_to: 2_147_483_647)
+    |> Ecto.Changeset.check_constraint(:structured_payload, name: :collected_turns_payload_check)
   end
 end

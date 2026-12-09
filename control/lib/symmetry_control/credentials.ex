@@ -21,8 +21,10 @@ defmodule SymmetryControl.Credentials do
   def fetch(instance_id, name, fence, %Credential{kind: :instance_token, instance_id: instance_id}) do
     Repo.transaction(fn ->
       with {:ok, context} <- instance_context(instance_id),
-           {:ok, run} <- live_run(context, fence),
-           {:ok, credential} <- credential_row(context.team_id, name) do
+           # Acquire credential lock BEFORE run/lease locks to share ONE global
+           # lock order (`credential -> lease`) with quarantine rotation.
+           {:ok, credential} <- credential_row(context.team_id, name),
+           {:ok, run} <- live_run(context, fence) do
         provider_key = credential.kind
 
         cond do

@@ -19,12 +19,15 @@ defmodule SymmetryControl.Archive.PostgresFts do
   @snippet_bytes 240
   @outline_preview 120
   @max_scan_pattern_bytes 256
+  @max_pg_int 2_147_483_647
+  @scan_budget_ms 1_500
 
   @impl true
   def search_turns(scope, params) do
     limit = clamp_limit(params["limit"], 20)
-    offset = clamp_offset(params["cursor"])
-    {where, values} = turn_filters(scope, params, 3)
+
+    with {:ok, offset} <- parse_offset(params["cursor"]) do
+      {where, values} = turn_filters(scope, params, 3)
 
     # Fetch limit + 1 to detect whether additional rows exist beyond this page.
     sql = """
@@ -48,12 +51,14 @@ defmodule SymmetryControl.Archive.PostgresFts do
     rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
     {page_rows, has_more} = split_page(rows, limit)
     {:ok, %{rows: Enum.map(page_rows, &turn_hit(&1, params["query"])), has_more: has_more, offset: offset}}
+    end
   end
 
   @impl true
   def search_sessions(scope, params) do
     limit = clamp_limit(params["limit"], 20)
-    offset = clamp_offset(params["cursor"])
+
+    with {:ok, offset} <- parse_offset(params["cursor"]) do
     {where, values} = turn_filters(scope, params, 3)
 
     # Aggregate distinct scalar paths via a lateral subquery so pathless hits
@@ -118,12 +123,14 @@ defmodule SymmetryControl.Archive.PostgresFts do
       end)
 
     {:ok, %{rows: mapped, has_more: has_more, offset: offset}}
+    end
   end
 
   @impl true
   def search_memories(scope, params) do
     limit = clamp_limit(params["limit"], 20)
-    offset = clamp_offset(params["cursor"])
+
+    with {:ok, offset} <- parse_offset(params["cursor"]) do
     {where, values} = memory_filters(scope, params, 3)
 
     sql = """
@@ -174,6 +181,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
       end)
 
     {:ok, %{rows: mapped, has_more: has_more, offset: offset}}
+    end
   end
 
   @impl true
@@ -246,6 +254,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
     session_id = params["session_id"] || params["session"]
 
     with {:ok, session_uuid} <- cast_uuid(session_id),
+         {:ok, offset} <- parse_offset(params["cursor"]),
          {:ok, fun} <- linear_matcher(params["keyword_or_re2"]) do
       case timed_scoped_session(scope, session_uuid) do
         nil ->
@@ -256,7 +265,6 @@ defmodule SymmetryControl.Archive.PostgresFts do
           from_seq = params["from_seq"] || 1
           to_seq = params["to_seq"] || 2_147_483_647
           limit = clamp_limit(params["limit"], 20)
-          offset = clamp_offset(params["cursor"])
           role_filter = normalize_role_filter(params["role_filter"])
 
           {role_clause, role_vals} =
@@ -282,10 +290,11 @@ defmodule SymmetryControl.Archive.PostgresFts do
           """
 
           rows = timed_query(sql, [session_uuid, incarnation, from_seq, to_seq | role_vals])
+          deadline = System.monotonic_time(:millisecond) + @scan_budget_ms
 
           matched =
             rows
-            |> Enum.filter(fn row -> fun.(row["content_text"] || "", row["tool_name"] || "") end)
+            |> filter_with_budget(fun, deadline)
             |> Enum.drop(offset)
 
           {page_rows, has_more} = split_page(matched, limit)
@@ -312,10 +321,9 @@ defmodule SymmetryControl.Archive.PostgresFts do
   @impl true
   def sketch(scope, params) do
     session_id = params["session_id"] || params["session"]
-    offset = clamp_offset(params["cursor"])
 
-    case cast_uuid(session_id) do
-      {:ok, session_uuid} ->
+    with {:ok, session_uuid} <- cast_uuid(session_id),
+         {:ok, offset} <- parse_offset(params["cursor"]) do
         case timed_scoped_session(scope, session_uuid) do
           nil ->
             {:error, :not_found}
@@ -383,10 +391,10 @@ defmodule SymmetryControl.Archive.PostgresFts do
     from_seq = params["from_seq"]
     to_seq = params["to_seq"]
     limit = clamp_limit(params["limit"], 20)
-    offset = clamp_offset(params["cursor"])
 
     with {:ok, workroom_uuid} <- cast_uuid(workroom_id),
-         true <- is_integer(from_seq) and is_integer(to_seq) and to_seq >= from_seq do
+         true <- is_integer(from_seq) and is_integer(to_seq) and to_seq >= from_seq,
+         {:ok, offset} <- parse_offset(params["cursor"]) do
       owns_sql = """
       SELECT w.id::text
       FROM workrooms w
@@ -647,7 +655,15 @@ defmodule SymmetryControl.Archive.PostgresFts do
   end
 
   defp turn_hit(row, query) do
-    {snippet, spans} = snippet_with_spans(row["content_text"] || "", query, @snippet_bytes)
+    content = row["content_text"] || ""
+    {snippet, spans} = snippet_with_spans(content, query, @snippet_bytes)
+
+    snippet =
+      if snippet == "" do
+        fallback_metadata_excerpt(row, @snippet_bytes)
+      else
+        snippet
+      end
 
     %{
       "turn_id" => row["id"],
@@ -676,6 +692,8 @@ defmodule SymmetryControl.Archive.PostgresFts do
     graphemes = String.graphemes(content)
     downcased_graphemes = Enum.map(graphemes, &String.downcase/1)
 
+    # When PostgreSQL FTS matched via English stemming, files_touched, or tool_name
+    # rather than a literal substring in content_text, anchor at 0 (bounded head excerpt).
     anchor_char =
       Enum.find_value(terms, 0, fn term ->
         case find_grapheme_match(downcased_graphemes, String.graphemes(term)) do
@@ -769,23 +787,79 @@ defmodule SymmetryControl.Archive.PostgresFts do
         {:error, :invalid}
 
       true ->
-        case :re.compile(pattern, [:unicode]) do
-          {:ok, compiled} ->
-            options = [{:capture, :none}, {:match_limit, 50_000}, {:match_limit_recursion, 256}]
+        branches =
+          pattern
+          |> String.split("|")
+          |> Enum.reject(&(&1 == ""))
+          |> Enum.map(&compile_linear_branch/1)
 
-            {:ok,
-             fn text, tool ->
-               :re.run(text, compiled, options) == :match or
-                 :re.run(tool, compiled, options) == :match
-             end}
+        if branches == [] do
+          {:error, :invalid}
+        else
+          {:ok,
+           fn text, tool ->
+             down_text = String.downcase(text)
+             down_tool = String.downcase(tool)
 
-          {:error, _} ->
-            {:ok, fn text, tool -> String.contains?(text, pattern) or String.contains?(tool, pattern) end}
+             Enum.any?(branches, fn branch ->
+               match_linear_branch?(down_text, branch) or match_linear_branch?(down_tool, branch)
+             end)
+           end}
         end
     end
   end
 
   defp linear_matcher(_), do: {:error, :invalid}
+
+  defp compile_linear_branch(raw) do
+    anchored_start = String.starts_with?(raw, "^")
+    trimmed = if anchored_start, do: String.slice(raw, 1..-1//1), else: raw
+    anchored_end = String.ends_with?(trimmed, "$")
+    trimmed = if anchored_end, do: String.slice(trimmed, 0..-2//1), else: trimmed
+
+    segments =
+      trimmed
+      |> String.downcase()
+      |> String.split([".*", "*"], trim: true)
+
+    %{start: anchored_start, end: anchored_end, segments: segments}
+  end
+
+  defp match_linear_branch?(_haystack, %{segments: []}), do: true
+
+  defp match_linear_branch?(haystack, %{start: anchored_start, end: anchored_end, segments: [first | rest]}) do
+    cond do
+      anchored_start and not String.starts_with?(haystack, first) ->
+        false
+
+      anchored_end and rest == [] ->
+        if anchored_start, do: haystack == first, else: String.ends_with?(haystack, first)
+
+      true ->
+        match_segments_linear?(haystack, [first | rest], 0, anchored_end)
+    end
+  end
+
+  defp match_segments_linear?(_haystack, [], _pos, _anchored_end), do: true
+
+  defp match_segments_linear?(haystack, [last], pos, true) do
+    hay_len = byte_size(haystack)
+    seg_len = byte_size(last)
+    hay_len - pos >= seg_len and binary_part(haystack, hay_len - seg_len, seg_len) == last
+  end
+
+  defp match_segments_linear?(haystack, [seg | rest], pos, anchored_end) do
+    remaining = byte_size(haystack) - pos
+
+    if remaining < byte_size(seg) do
+      false
+    else
+      case :binary.match(haystack, seg, scope: {pos, remaining}) do
+        {found, len} -> match_segments_linear?(haystack, rest, found + len, anchored_end)
+        :nomatch -> false
+      end
+    end
+  end
 
   defp unsafe_re2_pattern?(pattern) do
     # Reject backreferences (\1..\9, \k<...>), lookahead/lookbehind ((?=...), (?!...), (?<=...), (?<!...)),
@@ -815,17 +889,17 @@ defmodule SymmetryControl.Archive.PostgresFts do
 
   defp cast_uuid(_), do: :error
 
-  defp clamp_offset(nil), do: 0
-  defp clamp_offset(value) when is_integer(value), do: max(value, 0)
+  defp parse_offset(nil), do: {:ok, 0}
+  defp parse_offset(""), do: {:ok, 0}
 
   defp clamp_offset(value) when is_binary(value) do
     case Integer.parse(value) do
-      {int, ""} -> max(int, 0)
-      _ -> 0
+      {int, ""} when int >= 0 and int <= @max_pg_int -> {:ok, int}
+      _ -> {:error, :invalid_cursor}
     end
   end
 
-  defp clamp_offset(_), do: 0
+  defp parse_offset(_), do: {:error, :invalid_cursor}
 
   defp clamp_limit(nil, default), do: default
   defp clamp_limit(value, default) when not is_integer(value), do: default

@@ -24,14 +24,14 @@ defmodule SymmetryControlWeb.Ingress do
   @impl true
   def call(conn, _opts) do
     cond do
-      legacy_path?(conn.request_path) -> retire(conn)
+      legacy_path?(conn.path_info) -> retire(conn)
       conn.method in @mutating -> read_raw_body(conn)
       true -> conn
     end
   end
 
-  defp legacy_path?("/api/v1"), do: true
-  defp legacy_path?(path), do: String.starts_with?(path, "/api/v1/")
+  defp legacy_path?(["api", "v1" | _]), do: true
+  defp legacy_path?(_), do: false
 
   defp retire(conn) do
     conn
@@ -41,17 +41,36 @@ defmodule SymmetryControlWeb.Ingress do
   end
 
   defp read_raw_body(conn) do
-    {limit, error_code, detail} = body_limit(conn.request_path)
+    {limit, error_code, detail} = body_limit(conn.path_info)
 
     case read_body(conn, length: limit, read_length: @read_length, read_timeout: 15_000) do
-      {:ok, body, conn} -> assign(conn, :raw_body, body)
-      {:more, _partial, conn} -> send_error(conn, 413, error_code, detail)
-      {:error, :too_large} -> send_error(conn, 413, error_code, detail)
-      {:error, reason} -> send_error(conn, 400, "body_read_failed", inspect(reason))
+      {:ok, body, conn} ->
+        assign(conn, :raw_body, body)
+
+      {:more, partial, conn} when byte_size(partial) == limit ->
+        # Bandit HTTP/1 chunked reading returns `:more` upon hitting the read
+        # budget before reading the terminal zero chunk. Peek 1 byte to prove
+        # EOF vs actual excess.
+        case read_body(conn, length: 1, read_length: 1, read_timeout: 15_000) do
+          {:ok, "", conn} -> assign(conn, :raw_body, partial)
+          {:ok, _extra, conn} -> send_error(conn, 413, error_code, detail)
+          {:more, _extra, conn} -> send_error(conn, 413, error_code, detail)
+          {:error, :too_large} -> send_error(conn, 413, error_code, detail)
+          {:error, reason} -> send_error(conn, 400, "body_read_failed", inspect(reason))
+        end
+
+      {:more, _partial, conn} ->
+        send_error(conn, 413, error_code, detail)
+
+      {:error, :too_large} ->
+        send_error(conn, 413, error_code, detail)
+
+      {:error, reason} ->
+        send_error(conn, 400, "body_read_failed", inspect(reason))
     end
   end
 
-  defp body_limit("/api/v2/archive/ingest") do
+  defp body_limit(["api", "v2", "archive", "ingest"]) do
     {@archive_ingest_max_bytes, "compressed_body_too_large", "request body exceeds 512 KiB"}
   end
 
