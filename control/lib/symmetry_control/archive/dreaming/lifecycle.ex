@@ -4,7 +4,8 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
 
   Dream output never silently overwrites human-verified or pinned notes; the
   reviewer can approve a proposal (promoting it to the current revision),
-  reject it, supersede a note, or author a human revision.
+  reject it (marking its `disposition = "rejected"` so it can never be approved
+  or surfaced in recall), supersede a note, or author a human revision.
   """
 
   import Ecto.Query
@@ -21,17 +22,36 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   def approve(credential, revision_id) do
     with {:ok, project_ids} <- scope(credential) do
       fn ->
-        revision = Repo.one!(from r in MemoryRevision, where: r.id == ^revision_id, lock: "FOR UPDATE")
+        revision = fetch_revision!(revision_id)
 
-        if revision.is_quarantined do
-          Repo.rollback(:revision_quarantined)
+        cond do
+          revision.is_quarantined ->
+            Repo.rollback(:revision_quarantined)
+
+          revision.disposition == "rejected" ->
+            Repo.rollback(:revision_rejected)
+
+          revision.disposition == "superseded" ->
+            Repo.rollback(:revision_superseded)
+
+          true ->
+            :ok
         end
 
         note = Repo.one!(from n in MemoryNote, where: n.id == ^revision.note_id, lock: "FOR UPDATE")
         verify_project!(note.project_id, project_ids)
 
+        if not is_nil(note.current_revision_id) and note.current_revision_id != revision.id do
+          Repo.update_all(
+            from(r in MemoryRevision,
+              where: r.id == ^note.current_revision_id and r.disposition != "rejected"
+            ),
+            set: [disposition: "superseded"]
+          )
+        end
+
         Repo.update_all(from(r in MemoryRevision, where: r.id == ^revision.id),
-          set: [human_verified: true]
+          set: [human_verified: true, disposition: "approved"]
         )
 
         Repo.update_all(from(n in MemoryNote, where: n.id == ^note.id),
@@ -43,7 +63,12 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
           ]
         )
 
-        %{"note_id" => note.id, "revision_id" => revision.id, "state" => "active"}
+        %{
+          "note_id" => note.id,
+          "revision_id" => revision.id,
+          "disposition" => "approved",
+          "state" => "active"
+        }
       end
       |> Repo.transaction()
       |> unwrap()
@@ -54,17 +79,36 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   def reject(credential, revision_id) do
     with {:ok, project_ids} <- scope(credential) do
       fn ->
-        revision = Repo.one!(from r in MemoryRevision, where: r.id == ^revision_id, lock: "FOR UPDATE")
+        revision = fetch_revision!(revision_id)
         note = Repo.one!(from n in MemoryNote, where: n.id == ^revision.note_id, lock: "FOR UPDATE")
         verify_project!(note.project_id, project_ids)
 
-        state = if note.current_revision_id == revision.id, do: "archived", else: note.state
+        Repo.update_all(from(r in MemoryRevision, where: r.id == ^revision.id),
+          set: [disposition: "rejected", human_verified: false]
+        )
+
+        state =
+          cond do
+            note.current_revision_id == revision.id ->
+              "archived"
+
+            note.state == "proposed_conflict" and not has_pending_proposals?(note.id, note.current_revision_id) ->
+              if is_nil(note.current_revision_id), do: "archived", else: "active"
+
+            true ->
+              note.state
+          end
 
         Repo.update_all(from(n in MemoryNote, where: n.id == ^note.id),
           set: [state: state, lock_version: note.lock_version + 1, updated_at: Dreaming.now()]
         )
 
-        %{"note_id" => note.id, "revision_id" => revision.id, "state" => state}
+        %{
+          "note_id" => note.id,
+          "revision_id" => revision.id,
+          "disposition" => "rejected",
+          "state" => state
+        }
       end
       |> Repo.transaction()
       |> unwrap()
@@ -75,8 +119,8 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   def supersede(credential, note_id, by_note_id) do
     with {:ok, project_ids} <- scope(credential) do
       fn ->
-        note = Repo.one!(from n in MemoryNote, where: n.id == ^note_id, lock: "FOR UPDATE")
-        replacement = Repo.one!(from n in MemoryNote, where: n.id == ^by_note_id, lock: "FOR UPDATE")
+        note = fetch_note!(note_id)
+        replacement = fetch_note!(by_note_id)
         verify_project!(note.project_id, project_ids)
 
         if replacement.project_id != note.project_id do
@@ -103,10 +147,19 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   def edit(credential, note_id, attrs) do
     with {:ok, project_ids} <- scope(credential) do
       fn ->
-        note = Repo.one!(from n in MemoryNote, where: n.id == ^note_id, lock: "FOR UPDATE")
+        note = fetch_note!(note_id)
         verify_project!(note.project_id, project_ids)
         revision = next_revision(note)
         id = UUID.generate()
+
+        if not is_nil(note.current_revision_id) do
+          Repo.update_all(
+            from(r in MemoryRevision,
+              where: r.id == ^note.current_revision_id and r.disposition != "rejected"
+            ),
+            set: [disposition: "superseded"]
+          )
+        end
 
         Repo.insert_all(MemoryRevision, [
           %{
@@ -121,6 +174,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
             authored_by_user_id: credential.user_id,
             human_verified: true,
             is_quarantined: false,
+            disposition: "approved",
             inserted_at: Dreaming.now()
           }
         ])
@@ -149,7 +203,9 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
           from n in MemoryNote,
             join: r in MemoryRevision,
             on: r.id == n.current_revision_id,
-            where: n.project_id in ^project_ids and not r.is_quarantined,
+            where:
+              n.project_id in ^project_ids and n.state in ["active", "proposed_conflict"] and
+                not r.is_quarantined and r.disposition != "rejected",
             order_by: [desc: n.updated_at],
             limit: 100,
             select: %{
@@ -158,6 +214,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
               state: n.state,
               category: n.category,
               revision_id: r.id,
+              disposition: r.disposition,
               title: r.title,
               summary_line: r.summary_line
             }
@@ -167,6 +224,45 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
        Enum.map(rows, fn row ->
          Map.new(row, fn {key, value} -> {Atom.to_string(key), value} end)
        end)}
+    end
+  end
+
+  defp has_pending_proposals?(note_id, current_revision_id) do
+    query =
+      from r in MemoryRevision,
+        where: r.note_id == ^note_id and r.disposition == "proposed" and not r.is_quarantined
+
+    query =
+      if is_nil(current_revision_id),
+        do: query,
+        else: where(query, [r], r.id != ^current_revision_id)
+
+    Repo.exists?(query)
+  end
+
+  defp fetch_revision!(revision_id) do
+    case Ecto.UUID.cast(revision_id) do
+      {:ok, uuid} ->
+        case Repo.one(from r in MemoryRevision, where: r.id == ^uuid, lock: "FOR UPDATE") do
+          nil -> Repo.rollback(:not_found)
+          rev -> rev
+        end
+
+      :error ->
+        Repo.rollback(:not_found)
+    end
+  end
+
+  defp fetch_note!(note_id) do
+    case Ecto.UUID.cast(note_id) do
+      {:ok, uuid} ->
+        case Repo.one(from n in MemoryNote, where: n.id == ^uuid, lock: "FOR UPDATE") do
+          nil -> Repo.rollback(:not_found)
+          note -> note
+        end
+
+      :error ->
+        Repo.rollback(:not_found)
     end
   end
 

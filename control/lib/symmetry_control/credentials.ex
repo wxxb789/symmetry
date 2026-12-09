@@ -21,19 +21,26 @@ defmodule SymmetryControl.Credentials do
   def fetch(instance_id, name, fence, %Credential{kind: :instance_token, instance_id: instance_id}) do
     Repo.transaction(fn ->
       with {:ok, context} <- instance_context(instance_id),
-           {:ok, _run} <- live_run(context, fence),
+           {:ok, run} <- live_run(context, fence),
            {:ok, credential} <- credential_row(context.team_id, name) do
         provider_key = credential.kind
 
-        if Regex.match?(@provider_key, provider_key || "") do
-          %{
-            "schema_version" => "symmetry.v2.harness_team_credential",
-            "name" => credential.name,
-            "provider_key" => provider_key,
-            "value" => credential.secret
-          }
-        else
-          Repo.rollback(:credential_kind_unsupported)
+        cond do
+          credential.rotation_required ->
+            Repo.rollback(:credential_rotation_required)
+
+          Regex.match?(@provider_key, provider_key || "") ->
+            record_grant!(run.id, credential.id)
+
+            %{
+              "schema_version" => "symmetry.v2.harness_team_credential",
+              "name" => credential.name,
+              "provider_key" => provider_key,
+              "value" => credential.secret
+            }
+
+          true ->
+            Repo.rollback(:credential_kind_unsupported)
         end
       else
         {:error, reason} -> Repo.rollback(reason)
@@ -144,12 +151,29 @@ defmodule SymmetryControl.Credentials do
     case Repo.one(
            from c in TeamCredential,
              where: c.team_id == ^team_uuid and c.name == ^name,
-             select: %{name: c.name, kind: c.kind, ciphertext: c.ciphertext},
+             select: %{
+               id: c.id,
+               name: c.name,
+               kind: c.kind,
+               ciphertext: c.ciphertext,
+               rotation_required: c.rotation_required
+             },
              lock: "FOR SHARE"
          ) do
       nil -> {:error, :credential_not_found}
       row -> {:ok, Map.put(row, :secret, row.ciphertext)}
     end
+  end
+
+  defp record_grant!(run_id, credential_id) do
+    Repo.query!(
+      """
+      INSERT INTO team_credential_grants (run_id, team_credential_id, granted_at)
+      VALUES ($1::uuid, $2::uuid, now())
+      ON CONFLICT (run_id, team_credential_id) DO NOTHING
+      """,
+      [run_id, Ecto.UUID.dump!(credential_id)]
+    )
   end
 
   defp cast(value) when is_binary(value) do
@@ -184,5 +208,6 @@ defmodule SymmetryControl.Credentials.TeamCredential do
     field :name, :string
     field :kind, :string
     field :ciphertext, SymmetryControl.Vault.Binary
+    field :rotation_required, :boolean, default: false
   end
 end

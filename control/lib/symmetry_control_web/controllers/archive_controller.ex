@@ -108,12 +108,18 @@ defmodule SymmetryControlWeb.ArchiveController do
 
   defp respond_lifecycle(conn, {:ok, result}), do: json(conn, result)
   defp respond_lifecycle(conn, {:error, :forbidden}), do: error(conn, :not_found, "not_found")
+  defp respond_lifecycle(conn, {:error, :not_found}), do: error(conn, :not_found, "not_found")
   defp respond_lifecycle(conn, {:error, :revision_quarantined}), do: error(conn, :conflict, "revision_quarantined")
+  defp respond_lifecycle(conn, {:error, :revision_rejected}), do: error(conn, :conflict, "revision_rejected")
+  defp respond_lifecycle(conn, {:error, :revision_superseded}), do: error(conn, :conflict, "revision_superseded")
   defp respond_lifecycle(conn, {:error, reason}), do: error(conn, :unprocessable_entity, Atom.to_string(reason))
 
   defp ingest_error(conn, :instance_mismatch), do: error(conn, :forbidden, "instance_mismatch")
   defp ingest_error(conn, :not_instance), do: error(conn, :forbidden, "unauthorized_credential_class")
   defp ingest_error(conn, :project_unresolved), do: error(conn, :unprocessable_entity, "project_unresolved")
+  defp ingest_error(conn, :project_mismatch), do: error(conn, :conflict, "project_mismatch")
+  defp ingest_error(conn, :run_project_mismatch), do: error(conn, :unprocessable_entity, "run_project_mismatch")
+  defp ingest_error(conn, :batch_id_conflict), do: error(conn, :conflict, "batch_id_conflict")
   defp ingest_error(conn, :invalid_timestamp), do: error(conn, :unprocessable_entity, "invalid_timestamp")
   defp ingest_error(conn, :invalid_digest), do: error(conn, :unprocessable_entity, "invalid_digest")
   defp ingest_error(conn, :invalid_turn), do: error(conn, :unprocessable_entity, "invalid_turn")

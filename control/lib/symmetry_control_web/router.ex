@@ -29,7 +29,7 @@ defmodule SymmetryControlWeb.Router do
   end
 
   pipeline :mcp_credential do
-    plug CredentialAuth, kinds: [:recall_mcp_token, :run_token], privileged: true, live: true
+    plug CredentialAuth, kinds: [:recall_mcp_token, :run_token], privileged: true, live: true, recall: true
   end
 
   pipeline :csrf do

@@ -4,10 +4,16 @@ defmodule SymmetryControl.Archive.Ingest do
 
   `POST /api/v2/archive/ingest` authenticates an enrolled instance and derives
   `(instance_id, user_id, origin_kind)` from the durable instance row. The wire
-  never carries a user identity. Turns are immutable: a replayed coordinate
-  with the same `content_sha256` returns the existing `turn_id`; a differing
-  digest opens a new source incarnation with fresh turn ids instead of
-  overwriting cited text.
+  never carries a user identity.
+
+  - Durable `(instance_id, batch_id)` receipts bind the canonical request digest
+    to the exact response so replays stay idempotent even after retention, while
+    reusing `batch_id` with a different body fails with `:batch_id_conflict`.
+  - Turns are immutable and matched strictly on `(session_id, incarnation_seq,
+    turn_seq)` (never across sibling incarnations). A source-to-Control
+    incarnation map keeps subsequent appends aligned after a conflict bump.
+  - Imported seed turns (`is_imported_seed = true`) are excluded from
+    `turn_count`, token/cost rollups, search, and Dreaming.
   """
 
   import Ecto.Query
@@ -17,38 +23,63 @@ defmodule SymmetryControl.Archive.Ingest do
   alias SymmetryControl.Archive.CollectedTurn
   alias SymmetryControl.Archive.Scope
   alias SymmetryControl.Archive.UUID
+  alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Repo
 
   @max_files 128
   @max_path_bytes 512
   @max_files_text_bytes 4096
+  @max_pg_int 2_147_483_647
+  @terminal_outcomes ~w(succeeded failed aborted)
 
   @type result ::
           {:ok, map()}
-          | {:error, :instance_mismatch | :project_unresolved | :invalid_timestamp | :invalid_digest | :not_instance}
+          | {:error,
+             :instance_mismatch
+             | :project_unresolved
+             | :project_mismatch
+             | :run_project_mismatch
+             | :batch_id_conflict
+             | :invalid_timestamp
+             | :invalid_digest
+             | :invalid_turn
+             | :not_instance}
 
   @spec ingest(term(), map()) :: result()
   def ingest(credential, %{"instance_id" => instance_id, "sessions" => sessions} = body) when is_list(sessions) do
     with :ok <- authorize(credential, instance_id),
          {:ok, team_id} <- Scope.team_id(credential) do
       origin_kind = origin_kind(credential)
+      batch_id = body["batch_id"]
+      body_sha = if is_binary(batch_id), do: CanonicalJson.sha256(body)
 
       fn ->
-        results =
-          Enum.map(sessions, fn session ->
-            ingest_session!(credential, team_id, origin_kind, session)
-          end)
+        case check_receipt!(instance_id, batch_id, body_sha) do
+          {:replay, stored_response} ->
+            stored_response
 
-        response = %{
-          "schema_version" => "symmetry.v2.archive_ingest_response",
-          "replayed" => Enum.all?(results, & &1.replayed),
-          "sessions" => Enum.map(results, & &1.response)
-        }
+          :new ->
+            results =
+              Enum.map(sessions, fn session ->
+                ingest_session!(credential, team_id, origin_kind, session)
+              end)
 
-        if is_binary(body["batch_id"]) do
-          Map.put(response, "batch_id", body["batch_id"])
-        else
-          response
+            response = %{
+              "schema_version" => "symmetry.v2.archive_ingest_response",
+              "replayed" => Enum.all?(results, & &1.replayed),
+              "sessions" => Enum.map(results, & &1.response)
+            }
+
+            response =
+              if is_binary(batch_id) do
+                response = Map.put(response, "batch_id", batch_id)
+                persist_receipt!(instance_id, batch_id, body_sha, response)
+                response
+              else
+                response
+              end
+
+            response
         end
       end
       |> Repo.transaction()
@@ -74,6 +105,46 @@ defmodule SymmetryControl.Archive.Ingest do
   defp normalize_error(reason) when is_atom(reason), do: reason
   defp normalize_error(_other), do: :invalid_turn
 
+  defp check_receipt!(_instance_id, nil, _body_sha), do: :new
+
+  defp check_receipt!(instance_id, batch_id, body_sha) do
+    inst_uuid = UUID.dump(instance_id)
+    batch_uuid = cast_uuid!(batch_id, :invalid_turn)
+
+    # Advisory lock scoped to (instance_id, batch_id) serializes concurrent first-writes of the same batch_id.
+    lock_key = :erlang.phash2({instance_id, batch_id}, 2_147_483_647)
+    Repo.query!("SELECT pg_advisory_xact_lock($1)", [lock_key])
+
+    case Repo.query!(
+           """
+           SELECT request_body_sha256, response_json
+           FROM collected_ingest_receipts
+           WHERE instance_id = $1::uuid AND batch_id = $2::uuid
+           """,
+           [inst_uuid, batch_uuid]
+         ) do
+      %{rows: [[stored_sha, stored_response]]} ->
+        if Plug.Crypto.secure_compare(stored_sha, body_sha) do
+          {:replay, Map.put(stored_response, "replayed", true)}
+        else
+          Repo.rollback(:batch_id_conflict)
+        end
+
+      %{rows: []} ->
+        :new
+    end
+  end
+
+  defp persist_receipt!(instance_id, batch_id, body_sha, response) do
+    Repo.query!(
+      """
+      INSERT INTO collected_ingest_receipts (instance_id, batch_id, request_body_sha256, response_json)
+      VALUES ($1::uuid, $2::uuid, $3, $4::jsonb)
+      """,
+      [UUID.dump(instance_id), cast_uuid!(batch_id, :invalid_turn), body_sha, response]
+    )
+  end
+
   defp ingest_session!(credential, team_id, origin_kind, session) do
     harness = session["harness_kind"]
     native_id = session["native_session_id"]
@@ -87,6 +158,8 @@ defmodule SymmetryControl.Archive.Ingest do
 
     started_at = parse_time!(session["started_at"])
     last_activity_at = parse_time!(session["last_activity_at"])
+    run_info = resolve_run!(credential.instance_id, project_ctx.project_id, session)
+    outcome = derive_outcome(session, run_info)
 
     session_row =
       upsert_session!(%{
@@ -100,43 +173,43 @@ defmodule SymmetryControl.Archive.Ingest do
         origin: session["origin"],
         git_branch: session["git_branch"],
         head_oid: session["head_oid"],
+        outcome: outcome,
         started_at: started_at,
         last_activity_at: last_activity_at
       })
 
     locked = lock_session!(session_row.id)
 
-    {seeded_from_id, _seeded_incarnation, seeded_up_to} =
-      resolve_seed!(locked, session)
+    if locked.project_id != project_ctx.project_id do
+      Repo.rollback(:project_mismatch)
+    end
+
+    if not is_nil(locked.repository_id) and not is_nil(project_ctx.repository_id) and
+         locked.repository_id != project_ctx.repository_id do
+      Repo.rollback(:project_mismatch)
+    end
+
+    seed_info = resolve_seed!(locked, session)
 
     incoming = session["turns"] || []
-    {existing, by_seq} = existing_turns(locked.id, incoming)
-    bump_incarnation = conflict?(existing, by_seq, incoming)
-    target_incarnation = if bump_incarnation, do: locked.current_incarnation_seq + 1, else: locked.current_incarnation_seq
+    inc_map = load_incarnation_map(locked.id)
 
-    inserted =
-      Enum.map(incoming, fn turn ->
-        coordinate = {turn["incarnation_seq"], turn["turn_seq"]}
-        digest = decode_digest!(turn["content_sha256"])
+    {inserted, final_inc_map, max_incarnation} =
+      ingest_turns!(locked, incoming, inc_map, seed_info)
 
-        case replay_row(Map.get(existing, coordinate), Map.get(by_seq, turn["turn_seq"]), digest) do
-          %CollectedTurn{} = row ->
-            {row, true}
+    persist_incarnation_map!(locked.id, inc_map, final_inc_map)
 
-          nil ->
-            {insert_turn!(locked, turn, target_incarnation, bump_incarnation, seeded_from_id, seeded_up_to), false}
-        end
-      end)
+    new_rows = Enum.reject(inserted, fn {_row, _turn, replayed} -> replayed end)
+    effective_incarnation = max(locked.current_incarnation_seq, max_incarnation)
 
-    new_rows = Enum.reject(inserted, fn {_row, replayed} -> replayed end)
-    update_session_aggregates!(locked, inserted, target_incarnation)
-    maybe_segment!(locked, session, inserted, target_incarnation)
+    update_session_aggregates!(locked, new_rows, effective_incarnation, outcome)
+    maybe_segment!(locked, run_info, inserted)
 
     response = %{
       "session_id" => locked.id,
-      "incarnation_seq" => max(target_incarnation, locked.current_incarnation_seq),
+      "incarnation_seq" => effective_incarnation,
       "turns" =>
-        Enum.map(inserted, fn {row, replayed} ->
+        Enum.map(inserted, fn {row, _turn, replayed} ->
           %{
             "turn_id" => row.id,
             "incarnation_seq" => row.incarnation_seq,
@@ -149,143 +222,279 @@ defmodule SymmetryControl.Archive.Ingest do
     %{response: response, replayed: new_rows == []}
   end
 
+  defp resolve_run!(instance_id, project_id, session) do
+    run_id = session["run_id"]
+
+    if is_binary(run_id) and run_id != "" and session["origin"] == "symmetry_run" do
+      run_uuid = cast_uuid!(run_id, :invalid_turn)
+
+      case Repo.query!(
+             """
+             SELECT r.id::text, r.state, w.project_id::text
+             FROM runs r
+             JOIN execution_requests er ON er.id = r.execution_request_id
+             JOIN workrooms w ON w.id = er.workroom_id
+             WHERE r.id = $1::uuid AND r.instance_id = $2::uuid
+             """,
+             [run_uuid, UUID.dump(instance_id)]
+           ) do
+        %{rows: [[id, state, run_project_id]]} ->
+          if run_project_id != project_id do
+            Repo.rollback(:run_project_mismatch)
+          end
+
+          %{run_id: id, state: state}
+
+        %{rows: []} ->
+          Repo.rollback(:run_project_mismatch)
+      end
+    end
+  end
+
+  defp derive_outcome(_session, %{state: run_state}) when run_state in @terminal_outcomes, do: run_state
+
+  defp derive_outcome(session, _run_info) do
+    case session["outcome"] do
+      value when value in ~w(active succeeded failed aborted unknown) -> value
+      _ -> nil
+    end
+  end
+
   defp resolve_seed!(session, incoming_session) do
     native_source = incoming_session["seeded_from_session_id"]
+    source_harness = incoming_session["seeded_from_harness_kind"]
 
     if is_binary(native_source) and native_source != "" do
-      case Repo.one(
-             from s in CollectedSession,
-               where:
-                 s.instance_id == ^session.instance_id and s.harness_kind == ^session.harness_kind and
-                   s.native_session_id == ^native_source,
-               select: s.id
-           ) do
-        nil ->
-          {nil, nil, nil}
+      base =
+        from s in CollectedSession,
+          where:
+            s.instance_id == ^session.instance_id and s.native_session_id == ^native_source and
+              s.id != ^session.id,
+          order_by: [desc: s.last_activity_at],
+          limit: 2,
+          select: s.id
 
-        source_id ->
+      query =
+        if is_binary(source_harness) and source_harness != "" do
+          where(base, [s], s.harness_kind == ^source_harness)
+        else
+          base
+        end
+
+      case Repo.all(query) do
+        [source_id] ->
+          seeded_inc = incoming_session["seeded_from_incarnation_seq"]
+          seeded_up_to = incoming_session["seeded_up_to_turn_seq"]
+
           Repo.update_all(
             from(s in CollectedSession, where: s.id == ^session.id),
             set: [
               seeded_from_session_id: source_id,
-              seeded_from_incarnation_seq: incoming_session["seeded_from_incarnation_seq"],
-              seeded_up_to_turn_seq: incoming_session["seeded_up_to_turn_seq"]
+              seeded_from_incarnation_seq: seeded_inc,
+              seeded_up_to_turn_seq: seeded_up_to
             ]
           )
 
-          {source_id, incoming_session["seeded_from_incarnation_seq"], incoming_session["seeded_up_to_turn_seq"]}
+          %{
+            source_id: source_id,
+            seeded_incarnation: seeded_inc,
+            seeded_up_to: seeded_up_to,
+            target_incarnation: incoming_target_incarnation(incoming_session)
+          }
+
+        _ ->
+          %{source_id: nil, seeded_incarnation: nil, seeded_up_to: nil, target_incarnation: nil}
       end
     else
-      {session.seeded_from_session_id, session.seeded_from_incarnation_seq, session.seeded_up_to_turn_seq}
+      %{
+        source_id: session.seeded_from_session_id,
+        seeded_incarnation: session.seeded_from_incarnation_seq,
+        seeded_up_to: session.seeded_up_to_turn_seq,
+        target_incarnation: nil
+      }
     end
   end
 
-  defp conflict?(existing, by_seq, incoming) do
-    Enum.any?(incoming, fn turn ->
-      digest = decode_digest!(turn["content_sha256"])
+  defp incoming_target_incarnation(%{"turns" => [%{"incarnation_seq" => inc} | _]}) when is_integer(inc), do: inc
+  defp incoming_target_incarnation(_), do: 1
 
-      case Map.get(existing, {turn["incarnation_seq"], turn["turn_seq"]}) do
-        nil ->
-          false
+  defp load_incarnation_map(session_id) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT source_incarnation_seq, control_incarnation_seq
+        FROM collected_session_incarnations
+        WHERE session_id = $1::uuid
+        """,
+        [UUID.dump(session_id)]
+      )
 
-        row ->
-          row.content_sha256 != digest and replay_row(nil, Map.get(by_seq, turn["turn_seq"]), digest) == nil
+    Map.new(rows, fn [src, ctrl] -> {src, ctrl} end)
+  end
+
+  defp persist_incarnation_map!(session_id, before_map, after_map) do
+    Enum.each(after_map, fn {src, ctrl} ->
+      if Map.get(before_map, src) != ctrl do
+        Repo.query!(
+          """
+          INSERT INTO collected_session_incarnations (session_id, source_incarnation_seq, control_incarnation_seq, updated_at)
+          VALUES ($1::uuid, $2, $3, now())
+          ON CONFLICT (session_id, source_incarnation_seq) DO UPDATE
+            SET control_incarnation_seq = EXCLUDED.control_incarnation_seq,
+                updated_at = now()
+          """,
+          [UUID.dump(session_id), src, ctrl]
+        )
       end
     end)
   end
 
-  defp replay_row(%CollectedTurn{} = row, siblings, digest) do
-    if row.content_sha256 == digest, do: row, else: replay_row(nil, siblings, digest)
+  defp ingest_turns!(session, incoming, inc_map, seed_info) do
+    existing = existing_turns_by_coordinate(session.id)
+    max_existing_inc = existing |> Map.keys() |> Enum.map(&elem(&1, 0)) |> Enum.max(fn -> 0 end)
+    current_max = max(session.current_incarnation_seq, max_existing_inc)
+
+    # Group conflicts per incoming source_incarnation_seq so all turns in a rewritten
+    # batch move coherently to one bumped Control incarnation.
+    grouped_sources =
+      incoming
+      |> Enum.map(&validate_pg_int!(&1["incarnation_seq"]))
+      |> Enum.uniq()
+
+    {effective_map, next_max} =
+      Enum.reduce(grouped_sources, {inc_map, current_max}, fn src_inc, {map_acc, max_acc} ->
+        mapped_inc = Map.get(map_acc, src_inc, src_inc)
+
+        turns_for_src =
+          Enum.filter(incoming, fn turn -> turn["incarnation_seq"] == src_inc end)
+
+        has_conflict? =
+          Enum.any?(turns_for_src, fn turn ->
+            seq = validate_pg_int!(turn["turn_seq"])
+            digest = decode_digest!(turn["content_sha256"])
+
+            case Map.get(existing, {mapped_inc, seq}) do
+              nil -> false
+              %CollectedTurn{content_sha256: stored_digest} -> stored_digest != digest
+            end
+          end)
+
+        if has_conflict? do
+          bumped = max_acc + 1
+          {Map.put(map_acc, src_inc, bumped), bumped}
+        else
+          {Map.put_new(map_acc, src_inc, mapped_inc), max(max_acc, mapped_inc)}
+        end
+      end)
+
+    {inserted, final_max} =
+      Enum.map_reduce(incoming, next_max, fn turn, max_acc ->
+        src_inc = validate_pg_int!(turn["incarnation_seq"])
+        turn_seq = validate_pg_int!(turn["turn_seq"])
+        target_inc = Map.fetch!(effective_map, src_inc)
+        digest = decode_digest!(turn["content_sha256"])
+
+        case Map.get(existing, {target_inc, turn_seq}) do
+          %CollectedTurn{content_sha256: ^digest} = row ->
+            {{row, turn, true}, max(max_acc, row.incarnation_seq)}
+
+          nil ->
+            row = insert_turn!(session, turn, target_inc, seed_info)
+            {{row, turn, false}, max(max_acc, row.incarnation_seq)}
+
+          %CollectedTurn{} ->
+            # Defensive: duplicate conflicting turn_seq within the exact same request
+            Repo.rollback(:invalid_turn)
+        end
+      end)
+
+    {inserted, effective_map, final_max}
   end
 
-  defp replay_row(nil, siblings, digest) do
-    Enum.find(siblings || [], fn row -> row.content_sha256 == digest end)
+  defp existing_turns_by_coordinate(session_id) do
+    from(t in CollectedTurn, where: t.session_id == ^session_id, select: t)
+    |> Repo.all()
+    |> Map.new(fn row -> {{row.incarnation_seq, row.turn_seq}, row} end)
   end
 
-  defp existing_turns(session_id, incoming) do
-    turn_seqs = incoming |> Enum.map(& &1["turn_seq"]) |> Enum.reject(&is_nil/1) |> Enum.uniq()
-
-    if turn_seqs == [] do
-      {%{}, %{}}
-    else
-      rows =
-        Repo.all(
-          from t in CollectedTurn,
-            where: t.session_id == ^session_id and t.turn_seq in ^turn_seqs,
-            select: t
-        )
-
-      by_coordinate = Map.new(rows, fn row -> {{row.incarnation_seq, row.turn_seq}, row} end)
-      by_seq = Enum.group_by(rows, & &1.turn_seq)
-      {by_coordinate, by_seq}
-    end
-  end
-
-  defp insert_turn!(session, turn, fallback_incarnation, bump?, seeded_from_id, seeded_up_to) do
-    incarnation =
-      cond do
-        bump? -> fallback_incarnation
-        is_integer(turn["incarnation_seq"]) and turn["incarnation_seq"] > 0 -> turn["incarnation_seq"]
-        true -> fallback_incarnation
-      end
-
-    turn_seq = turn["turn_seq"]
+  defp insert_turn!(session, turn, incarnation, seed_info) do
+    turn_seq = validate_pg_int!(turn["turn_seq"])
     content = turn["content_text"] || ""
     files = normalize_files(turn["files_touched"] || [])
-    imported = imported_seed?(turn, turn_seq, seeded_from_id, seeded_up_to)
+    imported = imported_seed?(turn, incarnation, turn_seq, seed_info)
 
     attrs = %{
       session_id: session.id,
       incarnation_seq: incarnation,
       turn_seq: turn_seq,
       native_entry_id: turn["native_entry_id"],
+      parent_entry_id: turn["parent_entry_id"],
       is_imported_seed: imported,
       role: turn["role"],
+      model: turn["model"],
       tool_name: turn["tool_name"],
       files_touched: files,
       files_touched_text: files_text(files),
       content_text: content,
       content_sha256: decode_digest!(turn["content_sha256"]),
+      structured_payload: turn["structured_payload"],
+      content_truncated: turn["content_truncated"] == true,
+      omitted_bytes: turn["omitted_bytes"] || 0,
       occurred_at: parse_time!(turn["occurred_at"] || session.started_at)
     }
 
     changeset = CollectedTurn.changeset(%CollectedTurn{id: UUID.generate()}, attrs)
 
-    case Repo.insert(changeset,
-           on_conflict: :nothing,
-           conflict_target: [:session_id, :incarnation_seq, :turn_seq]
-         ) do
-      {:ok, %CollectedTurn{id: nil}} ->
-        Repo.one!(
-          from t in CollectedTurn,
-            where: t.session_id == ^session.id and t.incarnation_seq == ^incarnation and t.turn_seq == ^turn_seq
-        )
-
-      {:ok, row} ->
-        row
-
-      {:error, changeset} ->
-        Repo.rollback({:invalid_turn, changeset.errors})
+    case Repo.insert(changeset) do
+      {:ok, row} -> row
+      {:error, changeset} -> Repo.rollback({:invalid_turn, changeset.errors})
     end
   end
 
-  defp imported_seed?(turn, turn_seq, seeded_from_id, seeded_up_to) do
-    turn["is_imported_seed"] == true or
-      (not is_nil(seeded_from_id) and is_integer(seeded_up_to) and is_integer(turn_seq) and turn_seq <= seeded_up_to)
+  defp imported_seed?(turn, incarnation, turn_seq, seed_info) do
+    cond do
+      is_boolean(turn["is_imported_seed"]) ->
+        turn["is_imported_seed"]
+
+      not is_nil(seed_info.source_id) and is_integer(seed_info.seeded_up_to) and
+        incarnation == (seed_info.target_incarnation || 1) and turn_seq <= seed_info.seeded_up_to ->
+        true
+
+      true ->
+        false
+    end
   end
 
-  defp update_session_aggregates!(session, inserted, target_incarnation) do
-    new_rows = Enum.reject(inserted, fn {_row, replayed} -> replayed end)
-    max_seq = new_rows |> Enum.map(fn {row, _} -> row.turn_seq end) |> Enum.max(fn -> 0 end)
+  defp update_session_aggregates!(session, new_rows, effective_incarnation, outcome) do
+    non_seed_rows = Enum.reject(new_rows, fn {row, _turn, _replayed} -> row.is_imported_seed end)
+
+    max_seq =
+      new_rows
+      |> Enum.map(fn {row, _turn, _replayed} -> row.turn_seq end)
+      |> Enum.max(fn -> 0 end)
+
+    input_tokens = Enum.reduce(non_seed_rows, 0, fn {_row, turn, _}, acc -> acc + (turn["input_tokens"] || 0) end)
+    output_tokens = Enum.reduce(non_seed_rows, 0, fn {_row, turn, _}, acc -> acc + (turn["output_tokens"] || 0) end)
+    cost_microusd = Enum.reduce(non_seed_rows, 0, fn {_row, turn, _}, acc -> acc + (turn["cost_microusd"] || 0) end)
 
     updates = [
-      turn_count: session.turn_count + length(new_rows),
+      turn_count: session.turn_count + length(non_seed_rows),
       max_committed_turn_seq: max(session.max_committed_turn_seq, max_seq),
-      current_incarnation_seq: max(session.current_incarnation_seq, target_incarnation)
+      current_incarnation_seq: max(session.current_incarnation_seq, effective_incarnation),
+      total_input_tokens: session.total_input_tokens + input_tokens,
+      total_output_tokens: session.total_output_tokens + output_tokens,
+      cost_microusd: session.cost_microusd + cost_microusd
     ]
 
     updates =
-      if new_rows == [] do
+      if outcome != nil and should_update_outcome?(session.outcome, outcome) do
+        [{:outcome, outcome} | updates]
+      else
+        updates
+      end
+
+    updates =
+      if non_seed_rows == [] do
         updates
       else
         [{:is_quarantined, false} | updates]
@@ -294,51 +503,52 @@ defmodule SymmetryControl.Archive.Ingest do
     Repo.update_all(from(s in CollectedSession, where: s.id == ^session.id), set: updates)
   end
 
-  defp maybe_segment!(session, incoming_session, inserted, incarnation_seq) do
-    run_id = incoming_session["run_id"]
-
-    if is_binary(run_id) and run_id != "" and session.origin == "symmetry_run" do
-      if Repo.one(
-           from r in "runs",
-             where: r.id == type(^run_id, :binary_id) and r.instance_id == ^session.instance_id,
-             select: r.id
-         ) do
-        seqs = Enum.map(inserted, fn {row, _} -> row.turn_seq end)
-        from_seq = Enum.min(seqs, fn -> 0 end)
-        to_seq = Enum.max(seqs, fn -> 0 end)
-
-        if from_seq > 0 do
-          Repo.query!(
-            """
-            INSERT INTO run_session_segments (run_id, session_id, incarnation_seq, from_turn_seq, to_turn_seq)
-            VALUES ($1::uuid, $2::uuid, $3, $4, $5)
-            ON CONFLICT (run_id, session_id, incarnation_seq) DO UPDATE
-              SET from_turn_seq = LEAST(run_session_segments.from_turn_seq, EXCLUDED.from_turn_seq),
-                  to_turn_seq = GREATEST(run_session_segments.to_turn_seq, EXCLUDED.to_turn_seq)
-            """,
-            [UUID.dump(run_id), UUID.dump(session.id), incarnation_seq, from_seq, to_seq]
-          )
-        end
-      end
+  defp should_update_outcome?(existing, incoming) do
+    if existing in @terminal_outcomes and incoming not in @terminal_outcomes do
+      false
+    else
+      true
     end
+  end
+
+  defp maybe_segment!(_session, nil, _inserted), do: :ok
+
+  defp maybe_segment!(session, %{run_id: run_id}, inserted) do
+    inserted
+    |> Enum.group_by(fn {row, _turn, _replayed} -> row.incarnation_seq end)
+    |> Enum.each(fn {incarnation_seq, rows} ->
+      seqs = Enum.map(rows, fn {row, _turn, _replayed} -> row.turn_seq end)
+      from_seq = Enum.min(seqs, fn -> 0 end)
+      to_seq = Enum.max(seqs, fn -> 0 end)
+
+      if from_seq > 0 do
+        Repo.query!(
+          """
+          INSERT INTO run_session_segments (run_id, session_id, incarnation_seq, from_turn_seq, to_turn_seq)
+          VALUES ($1::uuid, $2::uuid, $3, $4, $5)
+          ON CONFLICT (run_id, session_id, incarnation_seq) DO UPDATE
+            SET from_turn_seq = LEAST(run_session_segments.from_turn_seq, EXCLUDED.from_turn_seq),
+                to_turn_seq = GREATEST(run_session_segments.to_turn_seq, EXCLUDED.to_turn_seq)
+          """,
+          [UUID.dump(run_id), UUID.dump(session.id), incarnation_seq, from_seq, to_seq]
+        )
+      end
+    end)
   end
 
   defp upsert_session!(attrs) do
     """
     INSERT INTO collected_sessions
       (id, instance_id, user_id, origin_kind, project_id, repository_id, harness_kind,
-       native_session_id, current_incarnation_seq, origin, git_branch, head_oid,
+       native_session_id, current_incarnation_seq, origin, git_branch, head_oid, outcome,
        started_at, last_activity_at)
-    VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7, $8, 1, $9, $10, $11, $12, $13)
+    VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7, $8, 1, $9, $10, $11, $12, $13, $14)
     ON CONFLICT (instance_id, harness_kind, native_session_id) DO UPDATE SET
       last_activity_at = GREATEST(collected_sessions.last_activity_at, EXCLUDED.last_activity_at),
       git_branch = COALESCE(EXCLUDED.git_branch, collected_sessions.git_branch),
       head_oid = COALESCE(EXCLUDED.head_oid, collected_sessions.head_oid),
-      repository_id = COALESCE(EXCLUDED.repository_id, collected_sessions.repository_id),
-      project_id = CASE WHEN EXCLUDED.project_id IS NULL THEN collected_sessions.project_id ELSE EXCLUDED.project_id END
-    RETURNING id::text, current_incarnation_seq, turn_count, max_committed_turn_seq,
-              seeded_from_session_id::text, seeded_from_incarnation_seq, seeded_up_to_turn_seq,
-              origin, instance_id::text
+      repository_id = COALESCE(collected_sessions.repository_id, EXCLUDED.repository_id)
+    RETURNING id::text
     """
     |> Repo.query!([
       UUID.dump(Ecto.UUID.generate()),
@@ -352,29 +562,28 @@ defmodule SymmetryControl.Archive.Ingest do
       attrs.origin,
       attrs.git_branch,
       attrs.head_oid,
+      attrs.outcome,
       attrs.started_at,
       attrs.last_activity_at
     ])
-    |> then(fn %{rows: [row]} -> session_from_row(row) end)
-  end
-
-  defp session_from_row([id, incarnation, turn_count, max_seq, seeded_id, seeded_inc, seeded_up, origin, instance_id]) do
-    %CollectedSession{
-      id: id,
-      current_incarnation_seq: incarnation,
-      turn_count: turn_count,
-      max_committed_turn_seq: max_seq,
-      seeded_from_session_id: seeded_id,
-      seeded_from_incarnation_seq: seeded_inc,
-      seeded_up_to_turn_seq: seeded_up,
-      origin: origin,
-      instance_id: instance_id
-    }
+    |> then(fn %{rows: [[id]]} -> %{id: id} end)
   end
 
   defp lock_session!(id) do
     Repo.one!(from s in CollectedSession, where: s.id == ^id, lock: "FOR UPDATE")
   end
+
+  defp validate_pg_int!(value) when is_integer(value) and value >= 1 and value <= @max_pg_int, do: value
+  defp validate_pg_int!(_), do: Repo.rollback(:invalid_turn)
+
+  defp cast_uuid!(value, error_reason) when is_binary(value) do
+    case Ecto.UUID.dump(value) do
+      {:ok, dumped} -> dumped
+      :error -> Repo.rollback(error_reason)
+    end
+  end
+
+  defp cast_uuid!(_value, error_reason), do: Repo.rollback(error_reason)
 
   defp parse_time!(%DateTime{} = value), do: DateTime.truncate(value, :microsecond)
 

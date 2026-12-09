@@ -69,7 +69,12 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
             lock: "FOR SHARE"
         )
 
-      verify_inputs!(turns, sessions, turn_ids)
+      gathered_set =
+        inputs
+        |> Enum.filter(&(&1.input_kind == "gathered"))
+        |> MapSet.new(& &1.turn_id)
+
+      verify_inputs!(turns, sessions, turn_ids, gathered_set, claim.project_id)
 
       :telemetry.execute(
         [:symmetry_control, :archive, :dreaming, :locked],
@@ -78,7 +83,8 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
       )
 
       turn_map = Map.new(turns, &{&1.id, &1})
-      notes = normalize_notes!(proposal, turn_map)
+      session_project_map = Map.new(sessions, &{&1.id, &1.project_id})
+      notes = normalize_notes!(proposal, turn_map, session_project_map, claim.project_id)
       committed = Enum.map(notes, &commit_note!(claim, attempt_id, &1))
 
       mark_gathered!(attempt_id)
@@ -111,17 +117,28 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
     end
   end
 
-  defp verify_inputs!(turns, sessions, expected_ids) do
+  defp verify_inputs!(turns, sessions, expected_ids, gathered_set, project_id) do
     if length(turns) != length(expected_ids) do
       Repo.rollback(:missing_input)
     end
 
-    if Enum.any?(turns, &(&1.is_quarantined or not is_nil(&1.payload_expired_at))) do
+    # Quarantine of ANY direct (gathered) or transitive (orient_transitive) turn aborts commit.
+    if Enum.any?(turns, & &1.is_quarantined) do
       Repo.rollback(:quarantined_input)
+    end
+
+    # Legitimately expired transitive lineage (payload_expired_at != nil && !is_quarantined)
+    # does NOT block future Dreaming; only gathered evidence must be unexpired.
+    if Enum.any?(turns, &(MapSet.member?(gathered_set, &1.id) and not is_nil(&1.payload_expired_at))) do
+      Repo.rollback(:expired_input)
     end
 
     if Enum.any?(sessions, & &1.is_quarantined) do
       Repo.rollback(:quarantined_input)
+    end
+
+    if Enum.any?(sessions, &(&1.project_id != project_id)) do
+      Repo.rollback(:cross_project_input)
     end
 
     :ok
@@ -135,7 +152,7 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
     )
   end
 
-  defp normalize_notes!(proposal, turn_map) do
+  defp normalize_notes!(proposal, turn_map, session_project_map, project_id) do
     notes = proposal["notes"] || proposal["revisions"] || []
 
     if not is_list(notes) or notes == [] do
@@ -143,7 +160,7 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
     end
 
     Enum.map(notes, fn note ->
-      citations = normalize_citations!(note["citations"] || [], turn_map)
+      citations = normalize_citations!(note["citations"] || [], turn_map, session_project_map, project_id)
       slug = normalize_slug!(note["slug"])
       category = note["category"]
 
@@ -166,7 +183,7 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
     end)
   end
 
-  defp normalize_citations!(citations, turn_map) when is_list(citations) do
+  defp normalize_citations!(citations, turn_map, session_project_map, project_id) when is_list(citations) do
     citations
     |> Enum.map(fn citation ->
       turn_id = citation["turn_id"]
@@ -177,8 +194,18 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
           Repo.rollback(:uncited_turn)
 
         turn ->
-          if excerpt == "" or not String.contains?(turn.content_text || "", excerpt) do
-            Repo.rollback(:invalid_citation)
+          cond do
+            Map.get(session_project_map, turn.session_id) != project_id ->
+              Repo.rollback(:cross_project_citation)
+
+            not is_nil(turn.payload_expired_at) ->
+              Repo.rollback(:expired_citation)
+
+            excerpt == "" or not String.contains?(turn.content_text || "", excerpt) ->
+              Repo.rollback(:invalid_citation)
+
+            true ->
+              :ok
           end
 
           %{
@@ -193,7 +220,8 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
     |> Enum.uniq_by(& &1.turn_id)
   end
 
-  defp normalize_citations!(_citations, _turn_map), do: Repo.rollback(:invalid_citation)
+  defp normalize_citations!(_citations, _turn_map, _session_project_map, _project_id),
+    do: Repo.rollback(:invalid_citation)
 
   defp commit_note!(claim, attempt_id, note) do
     existing =
@@ -226,6 +254,7 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
         authored_by_kind: "dream_worker",
         human_verified: false,
         is_quarantined: false,
+        disposition: "proposed",
         dream_batch_id: claim.id,
         claim_attempt_id: attempt_id,
         inserted_at: Dreaming.now()

@@ -571,7 +571,7 @@ defmodule SymmetryControl.Accounts do
         expires_at: lease.expires_at,
         group_verified_at: instance.group_verified_at || user.group_verified_at,
         user: user,
-        record: %{run: run, lease: lease}
+        record: %{run: run, lease: lease, instance: instance}
       }
 
       {:ok, credential}
@@ -580,6 +580,18 @@ defmodule SymmetryControl.Accounts do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  @doc "Reports whether a credential is allowed to access team Recall/MCP."
+  def recall_allowed?(%Credential{kind: :run_token, record: %{instance: %Instance{instance_kind: "automation"}}}) do
+    false
+  end
+
+  def recall_allowed?(%Credential{kind: :run_token, record: %{run: %{execution_request_kind: "readonly_review"}}}) do
+    false
+  end
+
+  def recall_allowed?(%Credential{}), do: true
+  def recall_allowed?(_), do: false
 
   defp check_live_fence(run, lease) do
     if lease.claim_id == run.claim_id, do: :ok, else: {:error, :ownership_lost}
@@ -608,7 +620,7 @@ defmodule SymmetryControl.Accounts do
           on: e.id == r.execution_request_id,
           where: r.id == type(^uuid, :binary_id),
           select: map(r, ^@run_columns),
-          select_merge: %{current_generation: e.current_generation}
+          select_merge: %{current_generation: e.current_generation, execution_request_kind: e.kind}
         )
         |> Repo.one()
         |> normalize_run()

@@ -255,6 +255,7 @@ defmodule SymmetryControl.Runs do
     case updated do
       1 ->
         approval_events = expire_pending_approvals!(room, run.id)
+        propagate_run_outcome_to_sessions!(run.id, body["state"])
         accepted = %{run | terminal_transition_id: transition_id, state: body["state"], terminal_body_sha256: digest}
         {:accepted, receipt(accepted, false), approval_events}
 
@@ -298,6 +299,21 @@ defmodule SymmetryControl.Runs do
       _ -> {nil, nil}
     end
   end
+
+  defp propagate_run_outcome_to_sessions!(run_id, state) when state in ["succeeded", "failed", "aborted"] do
+    Repo.query!(
+      """
+      UPDATE collected_sessions s
+      SET outcome = $2
+      FROM run_session_segments rss
+      WHERE rss.run_id = $1::uuid
+        AND rss.session_id = s.id
+      """,
+      [Ecto.UUID.dump!(run_id), state]
+    )
+  end
+
+  defp propagate_run_outcome_to_sessions!(_run_id, _state), do: :ok
 
   defp classify_lost_race!(run, transition_id, digest, _lease) do
     case lock_run!(run.id) do

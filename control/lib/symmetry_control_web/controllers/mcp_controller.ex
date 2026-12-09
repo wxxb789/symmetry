@@ -48,30 +48,45 @@ defmodule SymmetryControlWeb.McpController do
   end
 
   defp respond(conn, id, "tools/call", %{"name" => name} = params) when is_binary(name) do
-    arguments = params["arguments"] || %{}
+    arguments = Map.get(params, "arguments", %{})
 
-    case Recall.execute(conn.assigns.credential, name, arguments) do
-      {:ok, result} ->
-        json(conn, %{
-          "jsonrpc" => "2.0",
-          "id" => id,
-          "result" => %{
-            "content" => [%{"type" => "text", "text" => Jason.encode!(result)}],
-            "structuredContent" => result,
-            "isError" => false
-          }
-        })
+    case Recall.validate_arguments(name, arguments) do
+      {:error, %{code: "unknown_tool", message: message}} ->
+        json_rpc_error(conn, id, -32_601, message)
 
-      {:error, %{code: code, message: message}} ->
-        json(conn, %{
-          "jsonrpc" => "2.0",
-          "id" => id,
-          "result" => %{
-            "content" => [%{"type" => "text", "text" => message}],
-            "structuredContent" => %{"error" => code},
-            "isError" => true
-          }
-        })
+      {:error, %{code: "invalid_params", message: message}} ->
+        json_rpc_error(conn, id, -32_602, message)
+
+      :ok ->
+        case Recall.execute(conn.assigns.credential, name, arguments) do
+          {:ok, result} ->
+            # Avoid duplicating the entire JSON payload in both `content[].text` and
+            # `structuredContent`, keeping the FULL encoded MCP response under the hard
+            # wire ceiling for the tool.
+            json(conn, %{
+              "jsonrpc" => "2.0",
+              "id" => id,
+              "result" => %{
+                "content" => [%{"type" => "text", "text" => summary_line(name, result)}],
+                "structuredContent" => result,
+                "isError" => false
+              }
+            })
+
+          {:error, %{code: "invalid_params", message: message}} ->
+            json_rpc_error(conn, id, -32_602, message)
+
+          {:error, %{code: code, message: message}} ->
+            json(conn, %{
+              "jsonrpc" => "2.0",
+              "id" => id,
+              "result" => %{
+                "content" => [%{"type" => "text", "text" => message}],
+                "structuredContent" => %{"error" => code},
+                "isError" => true
+              }
+            })
+        end
     end
   end
 
@@ -89,6 +104,27 @@ defmodule SymmetryControlWeb.McpController do
 
   defp respond(conn, id, _method, _params) do
     json_rpc_error(conn, id, -32_601, "method not found")
+  end
+
+  defp summary_line("symmetry_recall", result) do
+    "memories=#{length(result["memories"] || [])} turns=#{length(result["turns"] || [])} truncated=#{result["truncated"] == true}"
+  end
+
+  defp summary_line("symmetry_sketch", result) do
+    "session=#{result["session_id"]} outline=#{length(result["outline"] || [])} truncated=#{result["truncated"] == true}"
+  end
+
+  defp summary_line(name, result) do
+    count =
+      cond do
+        is_list(result["turns"]) -> length(result["turns"])
+        is_list(result["sessions"]) -> length(result["sessions"])
+        is_list(result["memories"]) -> length(result["memories"])
+        is_list(result["events"]) -> length(result["events"])
+        true -> 0
+      end
+
+    "#{name} count=#{count} truncated=#{result["truncated"] == true}"
   end
 
   defp json_rpc_error(conn, id, code, message) do

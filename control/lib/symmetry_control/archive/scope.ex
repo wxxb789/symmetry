@@ -36,10 +36,7 @@ defmodule SymmetryControl.Archive.Scope do
         repository_for(team_id, repository_slug)
 
       true ->
-        case Repo.all(from p in Project, where: p.team_id == ^team_id, order_by: [asc: p.inserted_at], limit: 2) do
-          [%{id: id}] -> {:ok, %{project_id: id, repository_id: nil}}
-          _ -> {:error, :project_unresolved}
-        end
+        {:error, :project_unresolved}
     end
   end
 
@@ -48,29 +45,23 @@ defmodule SymmetryControl.Archive.Scope do
   def repository_for(team_id, slug) do
     trimmed = String.trim(slug)
 
-    found =
-      Repo.one(
-        from r in Repository,
-          join: p in Project,
-          on: p.id == r.project_id,
-          where:
-            p.team_id == ^team_id and
-              (r.full_name == ^trimmed or like(r.full_name, ^"%/#{escape_like(trimmed)}")),
-          order_by: [asc: r.full_name],
-          limit: 1,
-          select: %{project_id: p.id, repository_id: r.id}
-      )
+    if trimmed == "" do
+      {:error, :project_unresolved}
+    else
+      matches =
+        Repo.all(
+          from r in Repository,
+            join: p in Project,
+            on: p.id == r.project_id,
+            where: p.team_id == ^team_id and r.full_name == ^trimmed,
+            limit: 2,
+            select: %{project_id: p.id, repository_id: r.id}
+        )
 
-    case found do
-      nil -> {:error, :project_unresolved}
-      result -> {:ok, result}
+      case matches do
+        [result] -> {:ok, result}
+        _ -> {:error, :project_unresolved}
+      end
     end
-  end
-
-  defp escape_like(value) do
-    value
-    |> String.replace("\\", "\\\\")
-    |> String.replace("%", "\\%")
-    |> String.replace("_", "\\_")
   end
 end

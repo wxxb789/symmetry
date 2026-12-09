@@ -15,6 +15,7 @@ defmodule SymmetryControl.Archive.Wire do
   @decompressed_limit 2 * 1024 * 1024
   @max_turns 100
   @max_content_bytes 32 * 1024
+  @max_structured_payload_bytes 16 * 1024
   @inflate_input 4096
 
   @type failure :: %{status: atom(), code: String.t(), detail: String.t()}
@@ -63,7 +64,15 @@ defmodule SymmetryControl.Archive.Wire do
 
     try do
       :ok = :zlib.inflateInit(z, 31)
-      inflate(z, raw, [], 0)
+
+      case inflate(z, raw, [], 0) do
+        {:ok, binary} ->
+          :ok = :zlib.inflateEnd(z)
+          {:ok, binary}
+
+        {:error, _} = error ->
+          error
+      end
     rescue
       _error -> {:error, failure(:bad_request, "invalid_gzip", "request body is not valid gzip")}
     after
@@ -72,7 +81,16 @@ defmodule SymmetryControl.Archive.Wire do
   end
 
   defp inflate(z, <<>>, acc, size) do
-    finalize(:zlib.inflate(z, <<>>), acc, size)
+    case :zlib.safeInflate(z, <<>>) do
+      {:continue, output} ->
+        case collect(output, acc, size) do
+          {:ok, acc, size} -> inflate(z, <<>>, acc, size)
+          {:error, _} = error -> error
+        end
+
+      {:finished, output} ->
+        finalize(output, acc, size)
+    end
   end
 
   defp inflate(z, input, acc, size) do
@@ -83,12 +101,45 @@ defmodule SymmetryControl.Archive.Wire do
     case :zlib.safeInflate(z, chunk) do
       {:continue, output} ->
         case collect(output, acc, size) do
-          {:ok, acc, size} -> inflate(z, rest, acc, size)
+          {:ok, acc, size} -> drain_and_continue(z, rest, acc, size)
           {:error, _} = error -> error
         end
 
       {:finished, output} ->
-        finalize(output, acc, size)
+        case collect(output, acc, size) do
+          {:ok, acc, size} ->
+            if rest == <<>> do
+              {:ok, IO.iodata_to_binary(Enum.reverse(acc))}
+            else
+              inflate(z, rest, acc, size)
+            end
+
+          {:error, _} = error ->
+            error
+        end
+    end
+  end
+
+  defp drain_and_continue(z, rest, acc, size) do
+    case :zlib.safeInflate(z, <<>>) do
+      {:continue, output} ->
+        case collect(output, acc, size) do
+          {:ok, acc, size} -> drain_and_continue(z, rest, acc, size)
+          {:error, _} = error -> error
+        end
+
+      {:finished, output} ->
+        case collect(output, acc, size) do
+          {:ok, acc, size} ->
+            if rest == <<>> do
+              {:ok, IO.iodata_to_binary(Enum.reverse(acc))}
+            else
+              inflate(z, rest, acc, size)
+            end
+
+          {:error, _} = error ->
+            error
+        end
     end
   end
 
@@ -142,10 +193,14 @@ defmodule SymmetryControl.Archive.Wire do
     content = turn["content_text"] || ""
     declared = turn["content_sha256"] || ""
     computed = :sha256 |> :crypto.hash(content) |> Base.encode16(case: :lower)
+    payload_bytes = structured_payload_bytes(turn["structured_payload"])
 
     cond do
       byte_size(content) > @max_content_bytes ->
         {:error, failure(:unprocessable_entity, "content_too_large", "turn content exceeds 32 KiB")}
+
+      payload_bytes > @max_structured_payload_bytes ->
+        {:error, failure(:unprocessable_entity, "structured_payload_too_large", "structured_payload exceeds 16 KiB")}
 
       declared != computed ->
         {:error, failure(:unprocessable_entity, "content_sha256_mismatch", "content_sha256 does not match content_text")}
@@ -154,6 +209,10 @@ defmodule SymmetryControl.Archive.Wire do
         :ok
     end
   end
+
+  defp structured_payload_bytes(nil), do: 0
+  defp structured_payload_bytes(payload) when is_map(payload), do: payload |> Jason.encode!() |> byte_size()
+  defp structured_payload_bytes(_), do: @max_structured_payload_bytes + 1
 
   defp failure(status, code, detail), do: %{status: status, code: code, detail: detail}
 end

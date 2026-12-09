@@ -21,13 +21,14 @@ defmodule SymmetryControl.Archive.CollectedTurn do
     field :content_text, :string, default: ""
     field :content_sha256, :binary
     field :structured_payload, :map
+    field :content_truncated, :boolean, default: false
+    field :omitted_bytes, :integer, default: 0
     field :occurred_at, :utc_datetime_usec
     field :ingested_at, :utc_datetime_usec
   end
 
   def changeset(turn, attrs) do
-    turn
-    |> Ecto.Changeset.cast(attrs, [
+    cast_fields = [
       :session_id,
       :incarnation_seq,
       :turn_seq,
@@ -43,16 +44,26 @@ defmodule SymmetryControl.Archive.CollectedTurn do
       :content_text,
       :content_sha256,
       :structured_payload,
+      :content_truncated,
+      :omitted_bytes,
       :occurred_at
-    ])
+    ]
+
+    turn
+    |> Ecto.Changeset.cast(attrs, cast_fields, empty_values: [])
+    |> Ecto.Changeset.validate_change(:content_text, fn :content_text, value ->
+      if is_binary(value), do: [], else: [content_text: "must be a string"]
+    end)
     |> Ecto.Changeset.validate_required([
       :session_id,
       :incarnation_seq,
       :turn_seq,
       :role,
-      :content_text,
       :content_sha256,
       :occurred_at
     ])
+    |> Ecto.Changeset.validate_number(:incarnation_seq, greater_than: 0, less_than_or_equal_to: 2_147_483_647)
+    |> Ecto.Changeset.validate_number(:turn_seq, greater_than: 0, less_than_or_equal_to: 2_147_483_647)
+    |> Ecto.Changeset.validate_number(:omitted_bytes, greater_than_or_equal_to: 0, less_than_or_equal_to: 2_147_483_647)
   end
 end

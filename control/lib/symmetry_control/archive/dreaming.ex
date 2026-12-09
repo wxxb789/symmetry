@@ -5,8 +5,10 @@ defmodule SymmetryControl.Archive.Dreaming do
   A claim freezes the exact input `turn_id`s and `orient_transitive` lineage in
   `dream_attempt_inputs` before any model call. Lease takeover mints a fresh
   `claim_attempt_id` and a fresh spend reservation without mutating the prior
-  attempt. Commit is fenced by `(claim_owner, claim_attempt_id)` and serialized
-  against quarantine with `FOR SHARE` over every consumed turn.
+  attempt. Before dispatching to the model, `prepare_dispatch/1` rehydrates and
+  revalidates the exact frozen snapshot against quarantine. Spend is settled on
+  `dream_claim_attempts` on every model outcome regardless of whether commit
+  succeeds or loses a lease race.
   """
 
   import Ecto.Query
@@ -27,6 +29,8 @@ defmodule SymmetryControl.Archive.Dreaming do
   @default_attempt_budget 500_000
   @default_min_sessions 8
   @default_max_input_bytes 192 * 1024
+  @default_max_output_tokens 8_000
+  @default_adhoc_idle_minutes 30
 
   @type claim :: %{
           claim_id: binary(),
@@ -68,17 +72,36 @@ defmodule SymmetryControl.Archive.Dreaming do
         Repo.rollback(:insufficient_evidence)
       end
 
-      turns = gather_turns(sessions)
+      limit = max_input_bytes()
+
+      {_orient_revisions, orient_payload, transitive, base_prompt_bytes} =
+        build_bounded_orient(project_id, limit)
+
+      remaining_for_turns = max(limit - base_prompt_bytes, 0)
+      {turns, prompt_turns, total_prompt_bytes} = gather_bounded_turns(sessions, remaining_for_turns, base_prompt_bytes)
 
       if turns == [] do
         Repo.rollback(:insufficient_evidence)
       end
 
-      orient_revisions = orient_revisions(project_id)
-      transitive = transitive_inputs(orient_revisions)
-
       attempt_id = UUID.generate()
-      input_bytes = Enum.reduce(turns, 0, fn turn, acc -> acc + byte_size(turn.content_text || "") end)
+
+      prompt = %{
+        "project_id" => project_id,
+        "max_output_tokens" => max_output_tokens(),
+        "max_cost_microusd" => attempt_budget(),
+        "orient" => orient_payload,
+        "turns" => prompt_turns,
+        "transitive_turn_ids" => Enum.map(transitive, & &1.turn_id)
+      }
+
+      encoded_prompt_bytes = prompt |> Jason.encode!() |> byte_size()
+
+      if encoded_prompt_bytes > limit do
+        Repo.rollback(:input_budget_exceeded)
+      end
+
+      input_bytes = max(encoded_prompt_bytes, total_prompt_bytes)
 
       Repo.insert_all(DreamClaimAttempt, [
         %{
@@ -95,16 +118,6 @@ defmodule SymmetryControl.Archive.Dreaming do
       insert_inputs(attempt_id, turns, transitive)
 
       update_claim!(claim_row.id, %{claim_attempt_id: attempt_id, lease_expires_at: lease_deadline()})
-
-      orient_payload =
-        Enum.map(orient_revisions, fn revision ->
-          %{
-            "revision_id" => revision.id,
-            "title" => revision.title,
-            "summary_line" => revision.summary_line,
-            "body_markdown" => revision.body_markdown
-          }
-        end)
 
       %{
         claim_id: claim_row.id,
@@ -128,25 +141,135 @@ defmodule SymmetryControl.Archive.Dreaming do
             }
           end),
         orient_revisions: orient_payload,
-        prompt: %{
-          "project_id" => project_id,
-          "orient" => orient_payload,
-          "turns" =>
-            Enum.map(turns, fn turn ->
-              %{
-                "turn_id" => turn.id,
-                "role" => turn.role,
-                "tool_name" => turn.tool_name,
-                "content_text" => turn.content_text
-              }
-            end),
-          "transitive_turn_ids" => Enum.map(transitive, & &1.turn_id)
-        }
+        prompt: prompt
       }
     end
     |> Repo.transaction()
     |> unwrap()
   end
+
+  @doc """
+  Rehydrates and revalidates the exact frozen attempt snapshot immediately before
+  dispatching to the model. Aborts with `{:error, :quarantined_input}` or
+  `{:error, :stale_claim}` if any gathered or transitive Orient input (or
+  parent session) was quarantined after `claim/2`, or if ownership moved.
+  """
+  @spec prepare_dispatch(claim()) :: {:ok, map()} | {:error, atom()}
+  def prepare_dispatch(%{
+        claim_id: claim_id,
+        attempt_id: attempt_id,
+        owner: owner,
+        project_id: project_id,
+        orient_revisions: orient_payload,
+        prompt: original_prompt
+      }) do
+    claim_row = Repo.get(DreamBatchClaim, claim_id)
+
+    cond do
+      is_nil(claim_row) or claim_row.state != "claimed" or claim_row.claim_owner != owner or
+          claim_row.claim_attempt_id != attempt_id ->
+        {:error, :stale_claim}
+
+      DateTime.after?(now(), claim_row.lease_expires_at) ->
+        {:error, :stale_claim}
+
+      true ->
+        inputs =
+          Repo.all(
+            from i in DreamAttemptInput,
+              where: i.claim_attempt_id == ^attempt_id,
+              select: %{turn_id: i.turn_id, session_id: i.session_id, input_kind: i.input_kind}
+          )
+
+        if inputs == [] do
+          {:error, :no_inputs}
+        else
+          turn_ids = Enum.map(inputs, & &1.turn_id)
+          session_ids = inputs |> Enum.map(& &1.session_id) |> Enum.uniq()
+          gathered_ids = inputs |> Enum.filter(&(&1.input_kind == "gathered")) |> Enum.map(& &1.turn_id)
+
+          turns = Repo.all(from t in CollectedTurn, where: t.id in ^turn_ids)
+          sessions = Repo.all(from s in CollectedSession, where: s.id in ^session_ids)
+          orient_ids = Enum.map(orient_payload, & &1["revision_id"])
+
+          orient_revisions =
+            if orient_ids == [] do
+              []
+            else
+              Repo.all(from r in MemoryRevision, where: r.id in ^orient_ids)
+            end
+
+          gathered_turns = Enum.filter(turns, &(&1.id in gathered_ids))
+
+          cond do
+            length(turns) != length(turn_ids) ->
+              {:error, :missing_input}
+
+            Enum.any?(turns, & &1.is_quarantined) ->
+              {:error, :quarantined_input}
+
+            Enum.any?(sessions, &(&1.is_quarantined or &1.project_id != project_id)) ->
+              {:error, :quarantined_input}
+
+            Enum.any?(gathered_turns, &(not is_nil(&1.payload_expired_at))) ->
+              {:error, :expired_input}
+
+            length(orient_revisions) != length(orient_ids) ->
+              {:error, :quarantined_input}
+
+            Enum.any?(orient_revisions, &(&1.is_quarantined or &1.disposition == "rejected")) ->
+              {:error, :quarantined_input}
+
+            true ->
+              turn_map = Map.new(turns, &{&1.id, &1})
+
+              fresh_prompt_turns =
+                Enum.map(original_prompt["turns"] || [], fn entry ->
+                  t = Map.fetch!(turn_map, entry["turn_id"])
+                  prompt_turn(t)
+                end)
+
+              rev_map = Map.new(orient_revisions, &{&1.id, &1})
+
+              fresh_orient =
+                Enum.map(orient_payload, fn entry ->
+                  r = Map.fetch!(rev_map, entry["revision_id"])
+                  orient_entry(r)
+                end)
+
+              fresh_prompt =
+                original_prompt
+                |> Map.put("orient", fresh_orient)
+                |> Map.put("turns", fresh_prompt_turns)
+
+              if byte_size(Jason.encode!(fresh_prompt)) > max_input_bytes() do
+                {:error, :input_budget_exceeded}
+              else
+                {:ok, fresh_prompt}
+              end
+          end
+        end
+    end
+  end
+
+  @doc """
+  Records settled actual spend against `dream_claim_attempts` independently of
+  whether the proposal committed or lost its lease, so daily budget accounting
+  never ignores spent calls.
+  """
+  @spec settle_spend(binary(), integer()) :: :ok
+  def settle_spend(attempt_id, spend_microusd) when is_integer(spend_microusd) do
+    clamped = max(spend_microusd, 0)
+
+    Repo.update_all(
+      from(a in DreamClaimAttempt, where: a.claim_attempt_id == ^attempt_id),
+      set: [actual_spend_microusd: clamped, finished_at: now()]
+    )
+
+    :ok
+  end
+
+  def settle_spend(attempt_id, _spend), do: settle_spend(attempt_id, 0)
 
   @spec enqueue(binary()) :: {:ok, Oban.Job.t()} | {:error, term()}
   def enqueue(project_id) do
@@ -155,9 +278,20 @@ defmodule SymmetryControl.Archive.Dreaming do
     |> Oban.insert()
   end
 
-  @spec fail(binary(), binary(), String.t(), term()) :: :ok
-  def fail(claim_id, attempt_id, owner, reason) do
+  @spec fail(binary(), binary(), String.t(), term(), keyword()) :: :ok
+  def fail(claim_id, attempt_id, owner, reason, opts \\ []) do
+    actual_spend = Keyword.get(opts, :actual_spend_microusd)
+
     Repo.transaction(fn ->
+      if is_integer(actual_spend) do
+        settle_spend(attempt_id, actual_spend)
+      else
+        Repo.update_all(
+          from(a in DreamClaimAttempt, where: a.claim_attempt_id == ^attempt_id and is_nil(a.finished_at)),
+          set: [finished_at: now()]
+        )
+      end
+
       case Repo.one(
              from c in DreamBatchClaim,
                where:
@@ -171,10 +305,6 @@ defmodule SymmetryControl.Archive.Dreaming do
         claim ->
           Repo.update_all(from(c in DreamBatchClaim, where: c.id == ^claim.id),
             set: [state: "failed", updated_at: now()]
-          )
-
-          Repo.update_all(from(a in DreamClaimAttempt, where: a.claim_attempt_id == ^attempt_id),
-            set: [finished_at: now()]
           )
 
           _ = reason
@@ -256,14 +386,24 @@ defmodule SymmetryControl.Archive.Dreaming do
     Repo.update_all(from(c in DreamBatchClaim, where: c.id == ^claim_id), set: Map.to_list(attrs))
   end
 
+  # Account for active reservations (unsettled attempts) AND settled actual_spend_microusd
+  # (always deducting at least actual_spend, and retaining reserved_budget while in-flight).
   defp daily_remaining(project_id) do
-    spent =
-      Repo.one(
-        from a in DreamClaimAttempt,
-          join: c in DreamBatchClaim,
-          on: c.id == a.dream_batch_id,
-          where: c.project_id == ^project_id and a.started_at >= ^day_start(),
-          select: coalesce(sum(a.reserved_budget_microusd), 0)
+    %{rows: [[spent]]} =
+      Repo.query!(
+        """
+        SELECT COALESCE(SUM(
+          CASE
+            WHEN a.finished_at IS NULL THEN GREATEST(a.reserved_budget_microusd, a.actual_spend_microusd)
+            WHEN a.actual_spend_microusd > 0 THEN a.actual_spend_microusd
+            ELSE a.reserved_budget_microusd
+          END
+        ), 0)
+        FROM dream_claim_attempts a
+        JOIN dream_batch_claims c ON c.id = a.dream_batch_id
+        WHERE c.project_id = $1::uuid AND a.started_at >= $2
+        """,
+        [UUID.dump(project_id), day_start()]
       )
 
     max(daily_budget() - to_int(spent), 0)
@@ -274,12 +414,15 @@ defmodule SymmetryControl.Archive.Dreaming do
   defp to_int(nil), do: 0
 
   defp eligible_sessions(project_id) do
+    idle_cutoff = DateTime.shift(now(), minute: -adhoc_idle_minutes())
+
     Repo.all(
       from s in CollectedSession,
         as: :session,
         where:
           s.project_id == ^project_id and not s.is_quarantined and
-            s.outcome in ["succeeded", "failed", "aborted"],
+            (s.outcome in ["succeeded", "failed", "aborted"] or
+               (s.origin == "local_adhoc" and is_nil(s.outcome) and s.last_activity_at <= ^idle_cutoff)),
         where:
           exists(
             from t in CollectedTurn,
@@ -292,29 +435,90 @@ defmodule SymmetryControl.Archive.Dreaming do
     )
   end
 
-  defp gather_turns(sessions) do
+  defp build_bounded_orient(project_id, max_bytes) do
+    # Reserve at least half the prompt budget for gathered turns so Orient can never starve Gather.
+    orient_cap = div(max_bytes, 2)
+
+    envelope_overhead =
+      %{
+        "project_id" => project_id,
+        "max_output_tokens" => max_output_tokens(),
+        "max_cost_microusd" => attempt_budget(),
+        "orient" => [],
+        "turns" => [],
+        "transitive_turn_ids" => []
+      }
+      |> Jason.encode!()
+      |> byte_size()
+
+    revisions = orient_revisions(project_id)
+    transitive_by_rev = transitive_inputs_by_revision(revisions)
+
+    {kept_revs, kept_payload, kept_transitive, used} =
+      Enum.reduce_while(revisions, {[], [], MapSet.new(), envelope_overhead}, fn rev,
+                                                                                 {rev_acc, payload_acc, trans_acc,
+                                                                                  bytes_acc} ->
+        entry = orient_entry(rev)
+        entry_bytes = byte_size(Jason.encode!(entry)) + 1
+        new_trans = Map.get(transitive_by_rev, rev.id, [])
+        added_trans = Enum.reject(new_trans, &MapSet.member?(trans_acc, &1))
+        # Each UUID in JSON array is ~39 bytes ("<36-char-uuid>",)
+        trans_bytes = length(added_trans) * 39
+
+        if bytes_acc + entry_bytes + trans_bytes > orient_cap do
+          {:halt, {rev_acc, payload_acc, trans_acc, bytes_acc}}
+        else
+          next_trans = Enum.reduce(added_trans, trans_acc, &MapSet.put(&2, &1))
+          {:cont, {[rev | rev_acc], [entry | payload_acc], next_trans, bytes_acc + entry_bytes + trans_bytes}}
+        end
+      end)
+
+    transitive_list = kept_transitive |> MapSet.to_list() |> Enum.sort() |> Enum.map(&%{turn_id: &1})
+    {Enum.reverse(kept_revs), Enum.reverse(kept_payload), transitive_list, used}
+  end
+
+  defp gather_bounded_turns(sessions, budget_bytes, base_bytes) do
     session_ids = Enum.map(sessions, & &1.id)
-    limit = max_input_bytes()
 
-    from(t in CollectedTurn,
-      where:
-        t.session_id in ^session_ids and is_nil(t.dream_committed_at) and not t.is_quarantined and
-          not t.is_imported_seed and is_nil(t.payload_expired_at),
-      order_by: [asc: t.session_id, asc: t.turn_seq],
-      limit: 1_000
-    )
-    |> Repo.all()
-    |> Enum.reduce_while({[], 0}, fn turn, {acc, used} ->
-      size = byte_size(turn.content_text || "")
+    {turns, prompt_turns, used} =
+      from(t in CollectedTurn,
+        where:
+          t.session_id in ^session_ids and is_nil(t.dream_committed_at) and not t.is_quarantined and
+            not t.is_imported_seed and is_nil(t.payload_expired_at),
+        order_by: [asc: t.session_id, asc: t.turn_seq],
+        limit: 1_000
+      )
+      |> Repo.all()
+      |> Enum.reduce_while({[], [], 0}, fn turn, {turn_acc, prompt_acc, used} ->
+        entry = prompt_turn(turn)
+        entry_bytes = byte_size(Jason.encode!(entry)) + 1
 
-      if used + size > limit do
-        {:halt, {acc, used}}
-      else
-        {:cont, {[turn | acc], used + size}}
-      end
-    end)
-    |> elem(0)
-    |> Enum.reverse()
+        if used + entry_bytes > budget_bytes do
+          {:halt, {turn_acc, prompt_acc, used}}
+        else
+          {:cont, {[turn | turn_acc], [entry | prompt_acc], used + entry_bytes}}
+        end
+      end)
+
+    {Enum.reverse(turns), Enum.reverse(prompt_turns), base_bytes + used}
+  end
+
+  defp orient_entry(revision) do
+    %{
+      "revision_id" => revision.id,
+      "title" => revision.title,
+      "summary_line" => revision.summary_line,
+      "body_markdown" => revision.body_markdown
+    }
+  end
+
+  defp prompt_turn(turn) do
+    %{
+      "turn_id" => turn.id,
+      "role" => turn.role,
+      "tool_name" => turn.tool_name,
+      "content_text" => turn.content_text
+    }
   end
 
   defp orient_revisions(project_id) do
@@ -322,24 +526,26 @@ defmodule SymmetryControl.Archive.Dreaming do
       from n in MemoryNote,
         join: r in MemoryRevision,
         on: r.id == n.current_revision_id,
-        where: n.project_id == ^project_id and n.state == "active" and not r.is_quarantined,
+        where:
+          n.project_id == ^project_id and n.state == "active" and not r.is_quarantined and
+            r.disposition != "rejected",
         select: r,
         order_by: [asc: r.note_id]
     )
   end
 
-  defp transitive_inputs(revisions) do
+  defp transitive_inputs_by_revision(revisions) do
     revision_ids = Enum.map(revisions, & &1.id)
 
     if revision_ids == [] do
-      []
+      %{}
     else
-      Repo.all(
-        from i in MemoryRevisionInput,
-          where: i.revision_id in ^revision_ids,
-          select: %{turn_id: i.turn_id},
-          distinct: true
+      from(i in MemoryRevisionInput,
+        where: i.revision_id in ^revision_ids,
+        select: {i.revision_id, i.turn_id}
       )
+      |> Repo.all()
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     end
   end
 
@@ -391,6 +597,8 @@ defmodule SymmetryControl.Archive.Dreaming do
   defp min_sessions, do: config(:min_sessions, @default_min_sessions)
   defp max_sessions, do: config(:max_sessions, 40)
   defp max_input_bytes, do: config(:max_input_bytes, @default_max_input_bytes)
+  defp max_output_tokens, do: config(:max_output_tokens, @default_max_output_tokens)
+  defp adhoc_idle_minutes, do: config(:adhoc_idle_minutes, @default_adhoc_idle_minutes)
 
   defp day_start do
     now = DateTime.utc_now()

@@ -156,6 +156,17 @@ if Enum.any?(retired_keys, &(byte_size(&1) != 32)) do
   raise "every SYMMETRY_CLOAK_RETIRED_KEYS entry must decode to exactly 32 bytes"
 end
 
+dream_model_url = blank_to_nil.(System.get_env("SYMMETRY_DREAM_MODEL_URL"))
+dream_model_api_key = blank_to_nil.(System.get_env("SYMMETRY_DREAM_MODEL_API_KEY"))
+dream_model_name = blank_to_nil.(System.get_env("SYMMETRY_DREAM_MODEL_NAME"))
+
 config :symmetry_control, :vault_keys,
   primary: %{id: primary_key_id, key: primary_key},
   retired: Enum.map(Enum.zip(retired_key_ids, retired_keys), fn {id, key} -> %{id: id, key: key} end)
+
+if dream_model_url || dream_model_api_key || dream_model_name do
+  config :symmetry_control, :dreaming,
+    model_url: dream_model_url,
+    model_api_key: dream_model_api_key,
+    model_name: dream_model_name
+end

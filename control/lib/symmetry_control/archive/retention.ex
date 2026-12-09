@@ -15,6 +15,7 @@ defmodule SymmetryControl.Archive.Retention do
   alias SymmetryControl.Repo
 
   @default_days 365
+  @seconds_per_day 86_400
 
   @spec run(term(), map()) :: {:ok, map()} | {:error, :forbidden}
   def run(credential, params \\ %{}) do
@@ -32,6 +33,26 @@ defmodule SymmetryControl.Archive.Retention do
         {:ok, map} -> {:ok, map}
         {:error, reason} -> {:error, reason}
       end
+    end
+  end
+
+  @spec run_all(map()) :: {:ok, map()} | {:error, term()}
+  def run_all(params \\ %{}) do
+    cutoff = cutoff(params["before"], params["days"])
+
+    project_ids =
+      "SELECT id::text FROM projects"
+      |> Repo.query!()
+      |> Map.fetch!(:rows)
+      |> List.flatten()
+
+    if project_ids == [] do
+      {:ok, %{"expired_turns" => 0, "deleted_turns" => 0, "cutoff" => DateTime.to_iso8601(cutoff)}}
+    else
+      Repo.transaction(fn ->
+        {expired, deleted} = expire_turns(project_ids, cutoff)
+        %{"expired_turns" => expired, "deleted_turns" => deleted, "cutoff" => DateTime.to_iso8601(cutoff)}
+      end)
     end
   end
 
@@ -83,7 +104,9 @@ defmodule SymmetryControl.Archive.Retention do
   end
 
   defp cutoff(nil, days) do
-    DateTime.utc_now() |> DateTime.shift(second: -days(days)) |> DateTime.truncate(:microsecond)
+    DateTime.utc_now()
+    |> DateTime.shift(second: -(days(days) * @seconds_per_day))
+    |> DateTime.truncate(:microsecond)
   end
 
   defp cutoff(%DateTime{} = value, _days), do: DateTime.truncate(value, :microsecond)

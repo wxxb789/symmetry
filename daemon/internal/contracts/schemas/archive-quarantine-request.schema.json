@@ -12,6 +12,12 @@
   "properties": {
     "schema_version": {"const": "symmetry.v2.archive_quarantine_request"},
     "project_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "reason": {"type": "string", "maxLength": 512},
+    "credential_names": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {"type": "string", "minLength": 1, "maxLength": 128}
+    },
     "turn_ids": {
       "type": "array",
       "maxItems": 100,
@@ -26,8 +32,8 @@
         "required": ["session_id", "turn_seq"],
         "properties": {
           "session_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
-          "incarnation_seq": {"type": "integer", "minimum": 1},
-          "turn_seq": {"type": "integer", "minimum": 1},
+          "incarnation_seq": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+          "turn_seq": {"type": "integer", "minimum": 1, "maximum": 2147483647},
           "all_incarnations": {"type": "boolean"}
         }
       }

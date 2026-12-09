@@ -282,14 +282,22 @@ defmodule SymmetryControl.ArchiveSearchTest do
 
   test "quarantine flags project team credentials for rotation", ctx do
     credential_name = "cred-#{System.unique_integer([:positive])}"
+    unmatched_name = "unmatched-#{System.unique_integer([:positive])}"
 
     Repo.insert_all("team_credentials", [
       %{
         team_id: Ecto.UUID.dump!(ctx.team.id),
         project_id: Ecto.UUID.dump!(ctx.project.id),
         name: credential_name,
-        kind: "api_key",
+        kind: "OPENAI_API_KEY",
         ciphertext: <<1, 2, 3>>
+      },
+      %{
+        team_id: Ecto.UUID.dump!(ctx.team.id),
+        project_id: Ecto.UUID.dump!(ctx.project.id),
+        name: unmatched_name,
+        kind: "OPENAI_API_KEY",
+        ciphertext: <<4, 5, 6>>
       }
     ])
 
@@ -302,15 +310,25 @@ defmodule SymmetryControl.ArchiveSearchTest do
     [session] = response["sessions"]
     [stored_turn] = session["turns"]
 
-    assert {:ok, _} =
+    assert {:ok, res} =
              Quarantine.quarantine(ctx.user_credential, %{
                "schema_version" => "symmetry.v2.archive_quarantine_request",
-               "turn_ids" => [stored_turn["turn_id"]]
+               "turn_ids" => [stored_turn["turn_id"]],
+               "credential_names" => [credential_name]
              })
+
+    assert res["rotation_flagged"] == true
 
     assert Repo.one!(
              from(c in "team_credentials",
                where: c.team_id == ^Ecto.UUID.dump!(ctx.team.id) and c.name == ^credential_name,
+               select: c.rotation_required
+             )
+           )
+
+    refute Repo.one!(
+             from(c in "team_credentials",
+               where: c.team_id == ^Ecto.UUID.dump!(ctx.team.id) and c.name == ^unmatched_name,
                select: c.rotation_required
              )
            )

@@ -14,6 +14,7 @@ defmodule SymmetryControlWeb.Ingress do
   import Plug.Conn
 
   @max_body_bytes 1_048_576
+  @archive_ingest_max_bytes 512 * 1024
   @read_length 65_536
   @mutating ~w(POST PUT PATCH DELETE)
 
@@ -40,15 +41,23 @@ defmodule SymmetryControlWeb.Ingress do
   end
 
   defp read_raw_body(conn) do
-    case read_body(conn, length: @max_body_bytes, read_length: @read_length, read_timeout: 15_000) do
+    {limit, error_code, detail} = body_limit(conn.request_path)
+
+    case read_body(conn, length: limit, read_length: @read_length, read_timeout: 15_000) do
       {:ok, body, conn} -> assign(conn, :raw_body, body)
-      {:more, _partial, conn} -> too_large(conn)
-      {:error, :too_large} -> too_large(conn)
+      {:more, _partial, conn} -> send_error(conn, 413, error_code, detail)
+      {:error, :too_large} -> send_error(conn, 413, error_code, detail)
       {:error, reason} -> send_error(conn, 400, "body_read_failed", inspect(reason))
     end
   end
 
-  defp too_large(conn), do: send_error(conn, 413, "payload_too_large", "wire body exceeds 1 MiB")
+  defp body_limit("/api/v2/archive/ingest") do
+    {@archive_ingest_max_bytes, "compressed_body_too_large", "request body exceeds 512 KiB"}
+  end
+
+  defp body_limit(_path) do
+    {@max_body_bytes, "payload_too_large", "wire body exceeds 1 MiB"}
+  end
 
   defp send_error(conn, status, error, detail) do
     conn

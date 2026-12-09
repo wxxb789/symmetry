@@ -6,12 +6,16 @@ defmodule SymmetryControl.Archive.Quarantine do
   ascending UUID order. Clearing `content_text`, `files_touched`,
   `files_touched_text`, `tool_name`, and `structured_payload` regenerates
   PostgreSQL's `search_tsv` as empty without ever updating the GENERATED
-  column. Dependent memory revisions and citations are physically redacted and
-  linked room events receive tombstone/redaction records.
+  column. Dependent memory revisions and citations are physically redacted,
+  linked `room_events` are tombstoned in place with incremented workroom
+  `redaction_version` plus content-free `redaction_applied` events, and matched
+  team credentials are flagged for rotation with active leases revoked and an
+  operator alert emitted.
   """
 
   import Ecto.Query
 
+  alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Archive.CollectedSession
   alias SymmetryControl.Archive.CollectedTurn
   alias SymmetryControl.Archive.Scope
@@ -25,7 +29,7 @@ defmodule SymmetryControl.Archive.Quarantine do
     with {:ok, team_id} <- Scope.team_id(credential),
          {:ok, project_ids} <- project_scope(team_id, request["project_id"]),
          {:ok, turn_ids} <- resolve_targets(project_ids, request) do
-      fn -> quarantine_tx(team_id, project_ids, turn_ids, request["reason"]) end
+      fn -> quarantine_tx(team_id, project_ids, turn_ids, request["credential_names"]) end
       |> Repo.transaction()
       |> case do
         {:ok, result} -> {:ok, result}
@@ -82,7 +86,7 @@ defmodule SymmetryControl.Archive.Quarantine do
     if ids == [], do: {:error, :invalid}, else: {:ok, ids}
   end
 
-  defp quarantine_tx(team_id, project_ids, turn_ids, reason) do
+  defp quarantine_tx(team_id, project_ids, turn_ids, credential_names) do
     locked =
       Repo.all(
         from t in CollectedTurn,
@@ -92,14 +96,22 @@ defmodule SymmetryControl.Archive.Quarantine do
       )
 
     ids = Enum.map(locked, & &1.id)
+    sessions = locked |> Enum.map(& &1.session_id) |> Enum.uniq() |> Enum.sort()
+
+    # Lock parent sessions in ascending UUID order to match Dream commit's FOR SHARE lock order.
+    _locked_sessions =
+      Repo.all(
+        from s in CollectedSession,
+          where: s.id in ^sessions,
+          order_by: [asc: s.id],
+          lock: "FOR UPDATE"
+      )
 
     :telemetry.execute(
       [:symmetry_control, :archive, :quarantine, :locked],
       %{count: length(ids)},
       %{turn_ids: ids}
     )
-
-    sessions = locked |> Enum.map(& &1.session_id) |> Enum.uniq()
 
     {cleared, _} =
       Repo.update_all(
@@ -118,15 +130,18 @@ defmodule SymmetryControl.Archive.Quarantine do
     redacted_revisions = redact_revisions(ids)
     affected_projects = affected_projects(sessions, project_ids)
     archive_notes(redacted_revisions)
-    emit_room_events(ids, reason)
-    flag_credentials(team_id, affected_projects)
+    tombstone_room_events(ids)
+
+    remediation = remediate_credentials(team_id, affected_projects, sessions, ids, credential_names)
 
     %{
       "quarantined_turns" => cleared,
       "turn_ids" => ids,
       "affected_sessions" => sessions,
       "redacted_revisions" => redacted_revisions,
-      "rotation_flagged" => true
+      "rotation_flagged" => remediation.flagged_count > 0,
+      "flagged_credential_ids" => remediation.credential_ids,
+      "revoked_lease_count" => remediation.revoked_lease_count
     }
   end
 
@@ -154,7 +169,10 @@ defmodule SymmetryControl.Archive.Quarantine do
           SELECT revision_id FROM memory_citations WHERE turn_id = ANY($1::uuid[])
         )
         UPDATE memory_revisions r
-        SET is_quarantined = true, title = '', summary_line = '', body_markdown = ''
+        SET is_quarantined = true,
+            title = '',
+            summary_line = '',
+            body_markdown = ''
         WHERE r.id IN (SELECT revision_id FROM dependent)
         RETURNING r.id::text
         """,
@@ -201,61 +219,237 @@ defmodule SymmetryControl.Archive.Quarantine do
     end
   end
 
-  defp emit_room_events(turn_ids, reason) do
-    %{rows: rows} =
+  defp tombstone_room_events(turn_ids) do
+    %{rows: target_rows} =
       Repo.query!(
         """
-        SELECT DISTINCT workroom_id::text
+        SELECT workroom_id::text, seq, id::text
         FROM room_events
         WHERE archive_turn_id = ANY($1::uuid[])
+        ORDER BY workroom_id, seq
         """,
         [UUID.dump_all(turn_ids)]
       )
 
-    Enum.each(List.flatten(rows), fn workroom_id ->
-      lock_workroom!(workroom_id)
-      base = next_seq(workroom_id)
-      payload = Jason.encode!(%{"turn_ids" => turn_ids, "reason" => reason || "manual_quarantine"})
+    target_rows
+    |> Enum.group_by(fn [workroom_id, _seq, _event_id] -> workroom_id end)
+    |> Enum.sort_by(fn {workroom_id, _} -> workroom_id end)
+    |> Enum.each(fn {workroom_id, events} ->
+      workroom_uuid = UUID.dump(workroom_id)
+      %{rows: [[current_redaction_version]]} = lock_workroom!(workroom_uuid)
+      base_seq = next_seq(workroom_uuid)
 
-      insert_event(workroom_id, base + 1, "quarantined_tombstone", payload)
-      insert_event(workroom_id, base + 2, "redaction_applied", payload)
+      {final_seq, final_redaction_version} =
+        Enum.reduce(events, {base_seq, current_redaction_version}, fn [_wid, target_seq, target_event_id],
+                                                                      {seq_acc, red_ver} ->
+          next_red_ver = red_ver + 1
+
+          # Redact the original row IN PLACE so retention hard-delete (which sets
+          # archive_turn_id = NULL) can never re-expose its payload, and contiguous
+          # replay sees a content-free sequence tombstone at seq = target_seq.
+          Repo.query!(
+            """
+            UPDATE room_events
+            SET is_quarantined = true,
+                kind = 'quarantined_tombstone',
+                payload = '{}'::jsonb
+            WHERE workroom_id = $1::uuid AND seq = $2
+            """,
+            [workroom_uuid, target_seq]
+          )
+
+          redaction_seq = seq_acc + 1
+
+          redaction_payload =
+            %{
+              "target_event_id" => target_event_id,
+              "target_seq" => target_seq,
+              "redaction_version" => next_red_ver
+            }
+
+          insert_event(workroom_uuid, redaction_seq, "redaction_applied", redaction_payload)
+          {redaction_seq, next_red_ver}
+        end)
 
       Repo.query!(
-        "UPDATE workrooms SET room_seq = GREATEST(room_seq, $2), updated_at = now() WHERE id = $1::uuid",
-        [UUID.dump(workroom_id), base + 2]
+        """
+        UPDATE workrooms
+        SET room_seq = GREATEST(room_seq, $2),
+            redaction_version = $3,
+            updated_at = now()
+        WHERE id = $1::uuid
+        """,
+        [workroom_uuid, final_seq, final_redaction_version]
       )
     end)
   end
 
-  defp lock_workroom!(workroom_id) do
-    Repo.query!("SELECT id FROM workrooms WHERE id = $1::uuid FOR UPDATE", [UUID.dump(workroom_id)])
+  defp lock_workroom!(workroom_uuid) do
+    Repo.query!(
+      "SELECT redaction_version FROM workrooms WHERE id = $1::uuid FOR UPDATE",
+      [workroom_uuid]
+    )
   end
 
-  defp next_seq(workroom_id) do
+  defp next_seq(workroom_uuid) do
     %{rows: [[seq]]} =
-      Repo.query!("SELECT COALESCE(MAX(seq), 0) FROM room_events WHERE workroom_id = $1::uuid", [UUID.dump(workroom_id)])
+      Repo.query!("SELECT COALESCE(MAX(seq), 0) FROM room_events WHERE workroom_id = $1::uuid", [workroom_uuid])
 
     seq
   end
 
-  defp insert_event(workroom_id, seq, kind, payload) do
+  defp insert_event(workroom_uuid, seq, kind, payload) do
     Repo.query!(
       """
       INSERT INTO room_events (workroom_id, seq, kind, author_kind, payload, occurred_at)
       VALUES ($1::uuid, $2, $3, 'system', $4::jsonb, now())
       """,
-      [UUID.dump(workroom_id), seq, kind, payload]
+      [workroom_uuid, seq, kind, payload]
     )
   end
 
-  defp flag_credentials(team_id, project_ids) do
+  defp remediate_credentials(team_id, affected_projects, sessions, turn_ids, credential_names) do
+    matched_ids = matched_credential_ids(team_id, affected_projects, sessions, credential_names)
+
+    if matched_ids == [] do
+      %{flagged_count: 0, credential_ids: [], revoked_lease_count: 0}
+    else
+      dumped_ids = UUID.dump_all(matched_ids)
+
+      %{rows: flagged_rows} =
+        Repo.query!(
+          """
+          UPDATE team_credentials
+          SET rotation_required = true,
+              lock_version = lock_version + 1,
+              updated_at = now()
+          WHERE team_id = $1::uuid AND id = ANY($2::uuid[])
+          RETURNING id::text, name
+          """,
+          [UUID.dump(team_id), dumped_ids]
+        )
+
+      flagged_ids = Enum.map(flagged_rows, &hd/1)
+      flagged_names = Enum.map(flagged_rows, &Enum.at(&1, 1))
+      revoked_leases = revoke_credential_leases!(dumped_ids)
+
+      emit_operator_alerts!(team_id, affected_projects, flagged_ids, flagged_names, turn_ids, revoked_leases)
+
+      %{
+        flagged_count: length(flagged_ids),
+        credential_ids: flagged_ids,
+        revoked_lease_count: revoked_leases
+      }
+    end
+  end
+
+  defp matched_credential_ids(team_id, affected_projects, sessions, credential_names) do
+    team_uuid = UUID.dump(team_id)
+
+    # 1. Explicit operator-supplied credential names scoped to the team and affected projects (or global).
+    by_name =
+      case credential_names do
+        names when is_list(names) and names != [] ->
+          %{rows: rows} =
+            Repo.query!(
+              """
+              SELECT id::text
+              FROM team_credentials
+              WHERE team_id = $1::uuid
+                AND name = ANY($2::text[])
+                AND (project_id IS NULL OR project_id = ANY($3::uuid[]))
+              """,
+              [team_uuid, names, UUID.dump_all(affected_projects)]
+            )
+
+          List.flatten(rows)
+
+        _ ->
+          []
+      end
+
+    # 2. Trusted runtime evidence: credentials actually granted to runs linked to the quarantined sessions.
+    by_grant =
+      if sessions == [] do
+        []
+      else
+        %{rows: rows} =
+          Repo.query!(
+            """
+            SELECT DISTINCT g.team_credential_id::text
+            FROM team_credential_grants g
+            JOIN run_session_segments rss ON rss.run_id = g.run_id
+            JOIN team_credentials tc ON tc.id = g.team_credential_id
+            WHERE rss.session_id = ANY($1::uuid[])
+              AND tc.team_id = $2::uuid
+            """,
+            [UUID.dump_all(sessions), team_uuid]
+          )
+
+        List.flatten(rows)
+      end
+
+    (by_name ++ by_grant) |> Enum.uniq() |> Enum.sort()
+  end
+
+  defp revoke_credential_leases!(credential_uuids) do
+    now = DateTime.truncate(DateTime.utc_now(), :microsecond)
+
+    %{rows: run_rows} =
+      Repo.query!(
+        """
+        SELECT DISTINCT run_id
+        FROM team_credential_grants
+        WHERE team_credential_id = ANY($1::uuid[])
+        """,
+        [credential_uuids]
+      )
+
+    run_uuids = List.flatten(run_rows)
+
+    if run_uuids == [] do
+      0
+    else
+      {count, _} =
+        Repo.update_all(
+          from(l in "leases",
+            where: l.run_id in ^run_uuids and l.expires_at > ^now,
+            update: [
+              set: [
+                lease_token_sha256: ^Token.hash(Token.random("sym_rotated_", 32)),
+                expires_at: fragment("LEAST(?, ?)", l.expires_at, ^now)
+              ]
+            ]
+          ),
+          []
+        )
+
+      count
+    end
+  end
+
+  defp emit_operator_alerts!(team_id, affected_projects, credential_ids, credential_names, turn_ids, revoked_leases) do
+    project_id = List.first(affected_projects)
+
+    payload = %{
+      "credential_ids" => credential_ids,
+      "credential_names" => credential_names,
+      "turn_ids" => turn_ids,
+      "revoked_lease_count" => revoked_leases
+    }
+
     Repo.query!(
       """
-      UPDATE team_credentials
-      SET rotation_required = true, lock_version = lock_version + 1, updated_at = now()
-      WHERE team_id = $1::uuid AND (project_id IS NULL OR project_id = ANY($2::uuid[]))
+      INSERT INTO operator_alerts (id, team_id, project_id, kind, payload, inserted_at)
+      VALUES ($1::uuid, $2::uuid, $3::uuid, 'credential_rotation_required', $4::jsonb, now())
       """,
-      [UUID.dump(team_id), UUID.dump_all(project_ids)]
+      [UUID.dump(UUID.generate()), UUID.dump(team_id), UUID.dump(project_id), payload]
+    )
+
+    :telemetry.execute(
+      [:symmetry_control, :archive, :quarantine, :credential_rotation_alert],
+      %{flagged_count: length(credential_ids), revoked_lease_count: revoked_leases},
+      %{team_id: team_id, project_id: project_id, credential_ids: credential_ids}
     )
   end
 end

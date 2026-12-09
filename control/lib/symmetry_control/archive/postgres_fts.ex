@@ -11,17 +11,14 @@ defmodule SymmetryControl.Archive.PostgresFts do
 
   @behaviour SymmetryControl.Archive.SearchBackend
 
-  import Ecto.Query
-
   alias SymmetryControl.Archive.Bounds
-  alias SymmetryControl.Archive.CollectedSession
-  alias SymmetryControl.Archive.CollectedTurn
   alias SymmetryControl.Archive.Scope
   alias SymmetryControl.Archive.UUID
   alias SymmetryControl.Repo
 
   @snippet_bytes 240
   @outline_preview 120
+  @max_scan_pattern_bytes 256
 
   @impl true
   def search_turns(scope, params) do
@@ -29,6 +26,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
     offset = clamp_offset(params["cursor"])
     {where, values} = turn_filters(scope, params, 3)
 
+    # Fetch limit + 1 to detect whether additional rows exist beyond this page.
     sql = """
     SELECT t.id::text, t.session_id::text, t.incarnation_seq, t.turn_seq, t.role,
            t.occurred_at, t.files_touched, t.tool_name, t.content_text,
@@ -44,11 +42,12 @@ defmodule SymmetryControl.Archive.PostgresFts do
       AND s.project_id = ANY($2::uuid[])
       #{where}
     ORDER BY rank DESC, t.occurred_at DESC, t.id
-    LIMIT #{limit} OFFSET #{offset}
+    LIMIT #{limit + 1} OFFSET #{offset}
     """
 
     rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
-    {:ok, Enum.map(rows, &turn_hit(&1, params["query"]))}
+    {page_rows, has_more} = split_page(rows, limit)
+    {:ok, %{rows: Enum.map(page_rows, &turn_hit(&1, params["query"])), has_more: has_more, offset: offset}}
   end
 
   @impl true
@@ -57,13 +56,28 @@ defmodule SymmetryControl.Archive.PostgresFts do
     offset = clamp_offset(params["cursor"])
     {where, values} = turn_filters(scope, params, 3)
 
+    # Aggregate distinct scalar paths via a lateral subquery so pathless hits
+    # (files_touched = '{}') and uneven array lengths never crash array_agg(text[]).
     sql = """
     SELECT s.id::text, s.native_session_id, s.harness_kind, s.harness_version, s.origin,
            s.origin_kind, s.git_branch, s.head_oid, s.outcome, s.project_id::text,
            s.user_id::text, s.turn_count, s.started_at, s.last_activity_at, s.is_quarantined,
            max(ts_rank_cd(t.search_tsv, q.tsq)) AS rank,
            count(*) AS matching_turns,
-           (array_agg(t.files_touched ORDER BY ts_rank_cd(t.search_tsv, q.tsq) DESC))[1] AS files
+           COALESCE(
+             (
+               SELECT array_agg(f ORDER BY f)
+               FROM (
+                 SELECT DISTINCT unnest(t2.files_touched) AS f
+                 FROM collected_turns t2
+                 WHERE t2.session_id = s.id
+                   AND NOT t2.is_quarantined
+                   AND NOT t2.is_imported_seed
+                 LIMIT 30
+               ) pf
+             ),
+             '{}'::text[]
+           ) AS files
     FROM collected_turns t
     JOIN collected_sessions s ON s.id = t.session_id
     CROSS JOIN LATERAL (
@@ -74,33 +88,36 @@ defmodule SymmetryControl.Archive.PostgresFts do
       AND s.project_id = ANY($2::uuid[])
       #{where}
     GROUP BY s.id
-    ORDER BY rank DESC, s.last_activity_at DESC
-    LIMIT #{limit} OFFSET #{offset}
+    ORDER BY rank DESC, s.last_activity_at DESC, s.id
+    LIMIT #{limit + 1} OFFSET #{offset}
     """
 
     rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
+    {page_rows, has_more} = split_page(rows, limit)
 
-    {:ok,
-     Enum.map(rows, fn row ->
-       %{
-         "session_id" => row["id"],
-         "native_session_id" => row["native_session_id"],
-         "harness_kind" => row["harness_kind"],
-         "harness_version" => row["harness_version"],
-         "origin" => row["origin"],
-         "origin_kind" => row["origin_kind"],
-         "git_branch" => row["git_branch"],
-         "head_oid" => row["head_oid"],
-         "outcome" => row["outcome"],
-         "project_id" => row["project_id"],
-         "user_id" => row["user_id"],
-         "turn_count" => row["turn_count"],
-         "started_at" => iso(row["started_at"]),
-         "last_activity_at" => iso(row["last_activity_at"]),
-         "matching_turns" => row["matching_turns"],
-         "files_touched" => Enum.take(row["files"] || [], 30)
-       }
-     end)}
+    mapped =
+      Enum.map(page_rows, fn row ->
+        %{
+          "session_id" => row["id"],
+          "native_session_id" => row["native_session_id"],
+          "harness_kind" => row["harness_kind"],
+          "harness_version" => row["harness_version"],
+          "origin" => row["origin"],
+          "origin_kind" => row["origin_kind"],
+          "git_branch" => row["git_branch"],
+          "head_oid" => row["head_oid"],
+          "outcome" => row["outcome"],
+          "project_id" => row["project_id"],
+          "user_id" => row["user_id"],
+          "turn_count" => row["turn_count"],
+          "started_at" => iso(row["started_at"]),
+          "last_activity_at" => iso(row["last_activity_at"]),
+          "matching_turns" => row["matching_turns"],
+          "files_touched" => Enum.take(row["files"] || [], 30)
+        }
+      end)
+
+    {:ok, %{rows: mapped, has_more: has_more, offset: offset}}
   end
 
   @impl true
@@ -110,104 +127,117 @@ defmodule SymmetryControl.Archive.PostgresFts do
     {where, values} = memory_filters(scope, params, 3)
 
     sql = """
-    SELECT DISTINCT ON (n.id)
-           n.id::text AS note_id, n.slug, n.category, n.state, n.project_id::text,
-           r.id::text AS revision_id, r.revision, r.title, r.summary_line, r.body_markdown,
-           r.human_verified, r.inserted_at,
-           ts_rank_cd(to_tsvector('english', coalesce(r.title, '') || ' ' || coalesce(r.summary_line, '') || ' ' || coalesce(r.body_markdown, '')), q.tsq) AS rank
-    FROM memory_notes n
-    JOIN memory_revisions r ON r.note_id = n.id
-    CROSS JOIN LATERAL (
-      SELECT websearch_to_tsquery('english', $1) || websearch_to_tsquery('simple', $1) AS tsq
-    ) q
-    WHERE NOT r.is_quarantined
-      AND n.state IN ('active', 'proposed_conflict')
-      AND n.project_id = ANY($2::uuid[])
-      #{where}
-      AND to_tsvector('english', coalesce(r.title, '') || ' ' || coalesce(r.summary_line, '') || ' ' || coalesce(r.body_markdown, '')) @@ q.tsq
-    ORDER BY n.id, r.revision DESC
-    LIMIT #{limit} OFFSET #{offset}
+    SELECT note_id, slug, category, state, project_id, revision_id, revision,
+           title, summary_line, body_markdown, human_verified, disposition, inserted_at, rank
+    FROM (
+      SELECT DISTINCT ON (n.id)
+             n.id::text AS note_id, n.slug, n.category, n.state, n.project_id::text,
+             r.id::text AS revision_id, r.revision, r.title, r.summary_line, r.body_markdown,
+             r.human_verified, r.disposition, r.inserted_at,
+             ts_rank_cd(to_tsvector('english', coalesce(r.title, '') || ' ' || coalesce(r.summary_line, '') || ' ' || coalesce(r.body_markdown, '')), q.tsq) AS rank
+      FROM memory_notes n
+      JOIN memory_revisions r ON r.note_id = n.id
+      CROSS JOIN LATERAL (
+        SELECT websearch_to_tsquery('english', $1) || websearch_to_tsquery('simple', $1) AS tsq
+      ) q
+      WHERE NOT r.is_quarantined
+        AND r.disposition IN ('proposed', 'approved')
+        AND n.state IN ('active', 'proposed_conflict')
+        AND n.project_id = ANY($2::uuid[])
+        #{where}
+        AND to_tsvector('english', coalesce(r.title, '') || ' ' || coalesce(r.summary_line, '') || ' ' || coalesce(r.body_markdown, '')) @@ q.tsq
+      ORDER BY n.id, r.revision DESC
+    ) ranked
+    ORDER BY rank DESC, inserted_at DESC, note_id
+    LIMIT #{limit + 1} OFFSET #{offset}
     """
 
     rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
+    {page_rows, has_more} = split_page(rows, limit)
 
-    {:ok,
-     rows
-     |> Enum.sort_by(& &1["rank"], :desc)
-     |> Enum.map(fn row ->
-       %{
-         "note_id" => row["note_id"],
-         "revision_id" => row["revision_id"],
-         "slug" => row["slug"],
-         "category" => row["category"],
-         "state" => row["state"],
-         "project_id" => row["project_id"],
-         "title" => row["title"],
-         "summary_line" => row["summary_line"],
-         "body_markdown" => Bounds.trim_utf8(row["body_markdown"] || "", 512),
-         "human_verified" => row["human_verified"],
-         "snippet" => snippet(row["body_markdown"] || "", params["query"], @snippet_bytes)
-       }
-     end)}
+    mapped =
+      Enum.map(page_rows, fn row ->
+        %{
+          "note_id" => row["note_id"],
+          "revision_id" => row["revision_id"],
+          "slug" => row["slug"],
+          "category" => row["category"],
+          "state" => row["state"],
+          "disposition" => row["disposition"],
+          "project_id" => row["project_id"],
+          "title" => row["title"],
+          "summary_line" => row["summary_line"],
+          "body_markdown" => Bounds.trim_utf8(row["body_markdown"] || "", 512),
+          "human_verified" => row["human_verified"],
+          "snippet" => snippet(row["body_markdown"] || "", params["query"], @snippet_bytes)
+        }
+      end)
+
+    {:ok, %{rows: mapped, has_more: has_more, offset: offset}}
   end
 
   @impl true
   def get_turn(scope, params) do
-    limit = min(max(params["limit"] || 1, 1), 5)
-    {where, values} = turn_identity(params, 2)
+    limit = min(max(params["limit"] || 5, 1), 5)
 
-    if where == "" do
-      {:error, :invalid}
-    else
-      sql = """
-      SELECT t.id::text, t.session_id::text, t.incarnation_seq, t.turn_seq, t.role,
-             t.native_entry_id, t.tool_name, t.files_touched, t.content_text,
-             t.structured_payload, t.occurred_at, t.is_quarantined, t.is_imported_seed,
-             t.payload_expired_at, s.project_id::text, s.harness_kind, s.native_session_id
-      FROM collected_turns t
-      JOIN collected_sessions s ON s.id = t.session_id
-      WHERE s.project_id = ANY($1::uuid[])
-        #{where}
-      ORDER BY t.incarnation_seq, t.turn_seq
-      LIMIT #{limit}
-      """
+    case turn_identity(params, 2) do
+      {:error, :invalid} ->
+        {:error, :invalid}
 
-      rows = timed_query(sql, [UUID.dump_all(scope.project_ids) | values])
+      {:ok, {where, values}} ->
+        sql = """
+        SELECT t.id::text, t.session_id::text, t.incarnation_seq, t.turn_seq, t.role,
+               t.native_entry_id, t.parent_entry_id, t.model, t.tool_name, t.files_touched,
+               t.content_text, t.structured_payload, t.content_truncated, t.omitted_bytes,
+               t.occurred_at, t.is_quarantined, t.is_imported_seed,
+               t.payload_expired_at, s.project_id::text, s.harness_kind, s.native_session_id
+        FROM collected_turns t
+        JOIN collected_sessions s ON s.id = t.session_id
+        WHERE s.project_id = ANY($1::uuid[])
+          #{where}
+        ORDER BY t.incarnation_seq, t.turn_seq
+        LIMIT #{limit}
+        """
 
-      case rows do
-        [] ->
-          {:error, :not_found}
+        rows = timed_query(sql, [UUID.dump_all(scope.project_ids) | values])
 
-        rows ->
-          if Enum.any?(rows, & &1["is_quarantined"]) do
-            {:error, :quarantined}
-          else
-            {:ok,
-             Enum.map(rows, fn row ->
-               {text, truncated?, total} = Bounds.truncate_text(row["content_text"] || "", 16_384)
+        case rows do
+          [] ->
+            {:error, :not_found}
 
-               %{
-                 "turn_id" => row["id"],
-                 "session_id" => row["session_id"],
-                 "incarnation_seq" => row["incarnation_seq"],
-                 "turn_seq" => row["turn_seq"],
-                 "role" => row["role"],
-                 "harness_kind" => row["harness_kind"],
-                 "tool_name" => row["tool_name"],
-                 "files_touched" => row["files_touched"] || [],
-                 "content_text" => text,
-                 "structured_payload" => row["structured_payload"],
-                 "occurred_at" => iso(row["occurred_at"]),
-                 "is_imported_seed" => row["is_imported_seed"],
-                 "payload_expired_at" => iso(row["payload_expired_at"]),
-                 "truncated" => truncated?,
-                 "total_bytes" => total,
-                 "portal_path" =>
-                   "/portal/archive/#{row["session_id"]}?incarnation=#{row["incarnation_seq"]}#turn-#{row["turn_seq"]}"
-               }
-             end)}
-          end
-      end
+          rows ->
+            if Enum.any?(rows, & &1["is_quarantined"]) do
+              {:error, :quarantined}
+            else
+              {:ok,
+               Enum.map(rows, fn row ->
+                 content = row["content_text"] || ""
+
+                 %{
+                   "turn_id" => row["id"],
+                   "session_id" => row["session_id"],
+                   "incarnation_seq" => row["incarnation_seq"],
+                   "turn_seq" => row["turn_seq"],
+                   "role" => row["role"],
+                   "harness_kind" => row["harness_kind"],
+                   "native_entry_id" => row["native_entry_id"],
+                   "parent_entry_id" => row["parent_entry_id"],
+                   "model" => row["model"],
+                   "tool_name" => row["tool_name"],
+                   "files_touched" => row["files_touched"] || [],
+                   "content_text" => content,
+                   "structured_payload" => row["structured_payload"],
+                   "occurred_at" => iso(row["occurred_at"]),
+                   "is_imported_seed" => row["is_imported_seed"],
+                   "payload_expired_at" => iso(row["payload_expired_at"]),
+                   "truncated" => row["content_truncated"] == true,
+                   "total_bytes" => byte_size(content) + (row["omitted_bytes"] || 0),
+                   "portal_path" =>
+                     "/portal/archive/#{row["session_id"]}?incarnation=#{row["incarnation_seq"]}#turn-#{row["turn_seq"]}"
+                 }
+               end)}
+            end
+        end
     end
   end
 
@@ -215,169 +245,202 @@ defmodule SymmetryControl.Archive.PostgresFts do
   def scan_turns(scope, params) do
     session_id = params["session_id"] || params["session"]
 
-    if is_nil(session_id) do
-      {:error, :invalid}
-    else
-      session = scoped_session(scope, session_id)
+    with {:ok, session_uuid} <- cast_uuid(session_id),
+         {:ok, fun} <- linear_matcher(params["keyword_or_re2"]) do
+      case timed_scoped_session(scope, session_uuid) do
+        nil ->
+          {:error, :not_found}
 
-      if session == nil do
-        {:error, :not_found}
-      else
-        incarnation = params["incarnation_seq"] || session.current_incarnation_seq
-        from_seq = params["from_seq"] || 1
-        to_seq = params["to_seq"] || 2_147_483_647
-        limit = clamp_limit(params["limit"], 20)
+        session ->
+          incarnation = params["incarnation_seq"] || session["current_incarnation_seq"]
+          from_seq = params["from_seq"] || 1
+          to_seq = params["to_seq"] || 2_147_483_647
+          limit = clamp_limit(params["limit"], 20)
+          offset = clamp_offset(params["cursor"])
+          role_filter = normalize_role_filter(params["role_filter"])
 
-        rows =
-          Repo.all(
-            from t in CollectedTurn,
-              where:
-                t.session_id == ^session.id and t.incarnation_seq == ^incarnation and
-                  t.turn_seq >= ^from_seq and t.turn_seq <= ^to_seq and not t.is_quarantined and
-                  not t.is_imported_seed,
-              order_by: [asc: t.turn_seq],
-              limit: 500
-          )
+          {role_clause, role_vals} =
+            if role_filter == [] do
+              {"", []}
+            else
+              {"AND t.role = ANY($5::text[])", [role_filter]}
+            end
 
-        matcher = matcher(params["keyword_or_re2"])
+          sql = """
+          SELECT t.id::text, t.session_id::text, t.incarnation_seq, t.turn_seq, t.role,
+                 t.tool_name, t.content_text
+          FROM collected_turns t
+          WHERE t.session_id = $1::uuid
+            AND t.incarnation_seq = $2
+            AND t.turn_seq >= $3
+            AND t.turn_seq <= $4
+            AND NOT t.is_quarantined
+            AND NOT t.is_imported_seed
+            #{role_clause}
+          ORDER BY t.turn_seq ASC
+          LIMIT 500
+          """
 
-        case matcher do
-          {:ok, fun} ->
-            hits =
-              rows
-              |> Enum.filter(fn row -> fun.(row.content_text || "", row.tool_name || "") end)
-              |> Enum.take(limit)
-              |> Enum.map(fn row ->
-                %{
-                  "turn_id" => row.id,
-                  "session_id" => row.session_id,
-                  "incarnation_seq" => row.incarnation_seq,
-                  "turn_seq" => row.turn_seq,
-                  "role" => row.role,
-                  "preview" => Bounds.trim_utf8(row.content_text || "", 160)
-                }
-              end)
+          rows = timed_query(sql, [session_uuid, incarnation, from_seq, to_seq | role_vals])
 
-            {:ok, hits}
+          matched =
+            rows
+            |> Enum.filter(fn row -> fun.(row["content_text"] || "", row["tool_name"] || "") end)
+            |> Enum.drop(offset)
 
-          {:error, _} ->
-            {:error, :invalid}
-        end
+          {page_rows, has_more} = split_page(matched, limit)
+
+          hits =
+            Enum.map(page_rows, fn row ->
+              %{
+                "turn_id" => row["id"],
+                "session_id" => row["session_id"],
+                "incarnation_seq" => row["incarnation_seq"],
+                "turn_seq" => row["turn_seq"],
+                "role" => row["role"],
+                "preview" => Bounds.trim_utf8(row["content_text"] || "", 160)
+              }
+            end)
+
+          {:ok, %{rows: hits, has_more: has_more, offset: offset}}
       end
+    else
+      _ -> {:error, :invalid}
     end
   end
 
   @impl true
   def sketch(scope, params) do
     session_id = params["session_id"] || params["session"]
+    offset = clamp_offset(params["cursor"])
 
-    case session_id && scoped_session(scope, session_id) do
-      nil ->
+    case cast_uuid(session_id) do
+      {:ok, session_uuid} ->
+        case timed_scoped_session(scope, session_uuid) do
+          nil ->
+            {:error, :not_found}
+
+          session ->
+            incarnation = params["incarnation_seq"] || session["current_incarnation_seq"]
+
+            sql = """
+            SELECT t.id::text, t.turn_seq, t.role, t.files_touched, t.content_text
+            FROM collected_turns t
+            WHERE t.session_id = $1::uuid
+              AND t.incarnation_seq = $2
+              AND NOT t.is_quarantined
+            ORDER BY t.turn_seq ASC
+            LIMIT 61 OFFSET $3
+            """
+
+            rows = timed_query(sql, [session_uuid, incarnation, offset])
+            {page_rows, has_more} = split_page(rows, 60)
+
+            files =
+              page_rows
+              |> Enum.flat_map(&(&1["files_touched"] || []))
+              |> Enum.uniq()
+              |> Enum.take(30)
+
+            {:ok,
+             %{
+               sketch: %{
+                 "session_id" => session["id"],
+                 "native_session_id" => session["native_session_id"],
+                 "harness_kind" => session["harness_kind"],
+                 "origin" => session["origin"],
+                 "outcome" => session["outcome"],
+                 "git_branch" => session["git_branch"],
+                 "incarnation_seq" => incarnation,
+                 "current_incarnation_seq" => session["current_incarnation_seq"],
+                 "turn_count" => session["turn_count"],
+                 "started_at" => iso(session["started_at"]),
+                 "last_activity_at" => iso(session["last_activity_at"]),
+                 "files_touched" => files,
+                 "outline" =>
+                   Enum.map(page_rows, fn row ->
+                     %{
+                       "turn_id" => row["id"],
+                       "turn_seq" => row["turn_seq"],
+                       "role" => row["role"],
+                       "preview" => Bounds.trim_utf8(row["content_text"] || "", @outline_preview)
+                     }
+                   end)
+               },
+               has_more: has_more,
+               offset: offset
+             }}
+        end
+
+      _ ->
         {:error, :not_found}
-
-      session ->
-        incarnation = params["incarnation_seq"] || session.current_incarnation_seq
-
-        turns =
-          Repo.all(
-            from t in CollectedTurn,
-              where: t.session_id == ^session.id and t.incarnation_seq == ^incarnation and not t.is_quarantined,
-              order_by: [asc: t.turn_seq],
-              limit: 60
-          )
-
-        files =
-          turns
-          |> Enum.flat_map(& &1.files_touched)
-          |> Enum.uniq()
-          |> Enum.take(30)
-
-        {:ok,
-         %{
-           "session_id" => session.id,
-           "native_session_id" => session.native_session_id,
-           "harness_kind" => session.harness_kind,
-           "origin" => session.origin,
-           "outcome" => session.outcome,
-           "git_branch" => session.git_branch,
-           "incarnation_seq" => incarnation,
-           "current_incarnation_seq" => session.current_incarnation_seq,
-           "turn_count" => session.turn_count,
-           "started_at" => iso(session.started_at),
-           "last_activity_at" => iso(session.last_activity_at),
-           "files_touched" => files,
-           "outline" =>
-             Enum.map(turns, fn row ->
-               %{
-                 "turn_id" => row.id,
-                 "turn_seq" => row.turn_seq,
-                 "role" => row.role,
-                 "preview" => Bounds.trim_utf8(row.content_text || "", @outline_preview)
-               }
-             end)
-         }}
     end
   end
 
   @impl true
   def room_turns(scope, params) do
     workroom_id = params["workroom_id"]
-    from_seq = params["from_seq"] || 0
-    to_seq = params["to_seq"] || 0
-    limit = min(max(params["limit"] || 20, 1), 20)
+    from_seq = params["from_seq"]
+    to_seq = params["to_seq"]
+    limit = clamp_limit(params["limit"], 20)
+    offset = clamp_offset(params["cursor"])
 
-    if is_nil(workroom_id) or to_seq < from_seq do
-      {:error, :invalid}
-    else
-      owns =
-        Repo.one(
-          from w in "workrooms",
-            join: p in "projects",
-            on: p.id == w.project_id,
-            where: w.id == type(^workroom_id, :binary_id) and p.team_id == type(^scope.team_id, :binary_id),
-            select: w.id
-        )
+    with {:ok, workroom_uuid} <- cast_uuid(workroom_id),
+         true <- is_integer(from_seq) and is_integer(to_seq) and to_seq >= from_seq do
+      owns_sql = """
+      SELECT w.id::text
+      FROM workrooms w
+      JOIN projects p ON p.id = w.project_id
+      WHERE w.id = $1::uuid
+        AND p.team_id = $2::uuid
+        AND w.project_id = ANY($3::uuid[])
+      LIMIT 1
+      """
 
-      if owns == nil do
-        {:error, :not_found}
-      else
-        rows =
-          Repo.query!(
-            """
-            SELECT e.seq, e.id::text, e.kind, e.author_kind, e.author_user_id::text, e.payload,
-                   e.occurred_at, e.archive_turn_id::text, e.archive_session_id::text,
-                   e.archive_incarnation_seq, e.archive_turn_seq
-            FROM room_events e
-            LEFT JOIN collected_turns t ON t.id = e.archive_turn_id
-            WHERE e.workroom_id = $1::uuid AND e.seq >= $2 AND e.seq <= $3
-              AND NOT e.is_quarantined
-              AND (e.archive_turn_id IS NULL OR NOT t.is_quarantined)
-            ORDER BY e.seq ASC
-            LIMIT #{limit}
-            """,
-            [UUID.dump(workroom_id), from_seq, to_seq]
-          )
+      case timed_query(owns_sql, [workroom_uuid, UUID.dump(scope.team_id), UUID.dump_all(scope.project_ids)]) do
+        [] ->
+          {:error, :not_found}
 
-        {:ok,
-         Enum.map(rows.rows, fn row ->
-           [seq, id, kind, author_kind, author_user_id, payload, occurred_at, turn_id, session_id, inc, turn_seq] =
-             row
+        [_] ->
+          events_sql = """
+          SELECT e.seq, e.id::text, e.kind, e.author_kind, e.author_user_id::text, e.payload,
+                 e.occurred_at, e.archive_turn_id::text, e.archive_session_id::text,
+                 e.archive_incarnation_seq, e.archive_turn_seq
+          FROM room_events e
+          LEFT JOIN collected_turns t ON t.id = e.archive_turn_id
+          WHERE e.workroom_id = $1::uuid
+            AND e.seq >= $2
+            AND e.seq <= $3
+            AND NOT e.is_quarantined
+            AND (e.archive_turn_id IS NULL OR NOT t.is_quarantined)
+          ORDER BY e.seq ASC
+          LIMIT #{limit + 1} OFFSET #{offset}
+          """
 
-           %{
-             "seq" => seq,
-             "event_id" => id,
-             "kind" => kind,
-             "author_kind" => author_kind,
-             "author_user_id" => author_user_id,
-             "payload" => payload,
-             "occurred_at" => iso(occurred_at),
-             "archive_turn_id" => turn_id,
-             "archive_session_id" => session_id,
-             "archive_incarnation_seq" => inc,
-             "archive_turn_seq" => turn_seq
-           }
-         end)}
+          rows = timed_query(events_sql, [workroom_uuid, from_seq, to_seq])
+          {page_rows, has_more} = split_page(rows, limit)
+
+          mapped =
+            Enum.map(page_rows, fn row ->
+              %{
+                "seq" => row["seq"],
+                "event_id" => row["id"],
+                "kind" => row["kind"],
+                "author_kind" => row["author_kind"],
+                "author_user_id" => row["author_user_id"],
+                "payload" => row["payload"],
+                "occurred_at" => iso(row["occurred_at"]),
+                "archive_turn_id" => row["archive_turn_id"],
+                "archive_session_id" => row["archive_session_id"],
+                "archive_incarnation_seq" => row["archive_incarnation_seq"],
+                "archive_turn_seq" => row["archive_turn_seq"]
+              }
+            end)
+
+          {:ok, %{rows: mapped, has_more: has_more, offset: offset}}
       end
+    else
+      _ -> {:error, :invalid}
     end
   end
 
@@ -458,9 +521,20 @@ defmodule SymmetryControl.Archive.PostgresFts do
     {Enum.join(clauses, "\n      "), values}
   end
 
-  defp add_uuid_filter(acc, nil, sql), do: add_filter(acc, nil, sql)
-  defp add_uuid_filter(acc, "", sql), do: add_filter(acc, "", sql)
-  defp add_uuid_filter(acc, value, sql), do: add_filter(acc, UUID.dump(value), sql)
+  defp add_uuid_filter(acc, nil, _sql), do: acc
+  defp add_uuid_filter(acc, "", _sql), do: acc
+
+  defp add_uuid_filter({clauses, values, index}, value, sql) when is_binary(value) do
+    case Ecto.UUID.dump(value) do
+      {:ok, dumped} ->
+        {clauses ++ ["AND " <> String.replace(sql, "IDX", Integer.to_string(index))], values ++ [dumped], index + 1}
+
+      :error ->
+        {clauses ++ ["AND FALSE"], values, index}
+    end
+  end
+
+  defp add_uuid_filter({clauses, values, index}, _value, _sql), do: {clauses ++ ["AND FALSE"], values, index}
 
   defp add_filter(acc, nil, _sql), do: acc
   defp add_filter(acc, "", _sql), do: acc
@@ -495,34 +569,45 @@ defmodule SymmetryControl.Archive.PostgresFts do
     {clauses ++ [clause], values ++ [value], index + 1}
   end
 
+  # Coordinate selectors MUST supply an explicit incarnation_seq.
   defp turn_identity(params, start_index) do
     cond do
       is_binary(params["turn_id"]) and params["turn_id"] != "" ->
-        {"AND t.id = $#{start_index}::uuid", [UUID.dump(params["turn_id"])]}
-
-      is_binary(params["session_id"]) and is_integer(params["turn_seq"]) ->
-        if is_integer(params["incarnation_seq"]) do
-          {"AND t.session_id = $#{start_index}::uuid AND t.incarnation_seq = $#{start_index + 1} AND t.turn_seq = $#{start_index + 2}",
-           [UUID.dump(params["session_id"]), params["incarnation_seq"], params["turn_seq"]]}
-        else
-          {"AND t.session_id = $#{start_index}::uuid AND t.turn_seq = $#{start_index + 1}",
-           [UUID.dump(params["session_id"]), params["turn_seq"]]}
+        case cast_uuid(params["turn_id"]) do
+          {:ok, uuid} -> {:ok, {"AND t.id = $#{start_index}::uuid", [uuid]}}
+          :error -> {:error, :invalid}
         end
 
-      is_binary(params["session_id"]) and is_integer(params["from_seq"]) ->
-        to_seq = params["to_seq"] || params["from_seq"]
-        incarnation = params["incarnation_seq"]
+      is_binary(params["session_id"]) and is_integer(params["incarnation_seq"]) and is_integer(params["turn_seq"]) ->
+        case cast_uuid(params["session_id"]) do
+          {:ok, uuid} ->
+            {:ok,
+             {"AND t.session_id = $#{start_index}::uuid AND t.incarnation_seq = $#{start_index + 1} AND t.turn_seq = $#{start_index + 2}",
+              [uuid, params["incarnation_seq"], params["turn_seq"]]}}
 
-        if is_integer(incarnation) do
-          {"AND t.session_id = $#{start_index}::uuid AND t.incarnation_seq = $#{start_index + 1} AND t.turn_seq BETWEEN $#{start_index + 2} AND $#{start_index + 3}",
-           [UUID.dump(params["session_id"]), incarnation, params["from_seq"], to_seq]}
+          :error ->
+            {:error, :invalid}
+        end
+
+      is_binary(params["session_id"]) and is_integer(params["incarnation_seq"]) and is_integer(params["from_seq"]) ->
+        to_seq = params["to_seq"] || params["from_seq"]
+
+        if is_integer(to_seq) and to_seq >= params["from_seq"] do
+          case cast_uuid(params["session_id"]) do
+            {:ok, uuid} ->
+              {:ok,
+               {"AND t.session_id = $#{start_index}::uuid AND t.incarnation_seq = $#{start_index + 1} AND t.turn_seq BETWEEN $#{start_index + 2} AND $#{start_index + 3}",
+                [uuid, params["incarnation_seq"], params["from_seq"], to_seq]}}
+
+            :error ->
+              {:error, :invalid}
+          end
         else
-          {"AND t.session_id = $#{start_index}::uuid AND t.turn_seq BETWEEN $#{start_index + 1} AND $#{start_index + 2}",
-           [UUID.dump(params["session_id"]), params["from_seq"], to_seq]}
+          {:error, :invalid}
         end
 
       true ->
-        {"", []}
+        {:error, :invalid}
     end
   end
 
@@ -539,12 +624,26 @@ defmodule SymmetryControl.Archive.PostgresFts do
     end
   end
 
-  defp scoped_session(scope, session_id) do
-    Repo.one(
-      from s in CollectedSession,
-        where: s.id == ^session_id and s.project_id in ^scope.project_ids,
-        limit: 1
-    )
+  defp timed_scoped_session(scope, session_uuid) do
+    sql = """
+    SELECT s.id::text, s.native_session_id, s.harness_kind, s.origin, s.outcome,
+           s.git_branch, s.current_incarnation_seq, s.turn_count, s.started_at, s.last_activity_at
+    FROM collected_sessions s
+    WHERE s.id = $1::uuid AND s.project_id = ANY($2::uuid[])
+    LIMIT 1
+    """
+
+    sql
+    |> timed_query([session_uuid, UUID.dump_all(scope.project_ids)])
+    |> List.first()
+  end
+
+  defp split_page(rows, limit) do
+    if length(rows) > limit do
+      {Enum.take(rows, limit), true}
+    else
+      {rows, false}
+    end
   end
 
   defp turn_hit(row, query) do
@@ -569,36 +668,75 @@ defmodule SymmetryControl.Archive.PostgresFts do
     }
   end
 
+  # Compute match offsets directly over original UTF-8 codepoint indices so
+  # characters whose case folding changes UTF-8 byte length (e.g. İ, ß) never
+  # misalign byte offsets or split UTF-8 sequences.
   defp snippet_with_spans(content, query, max_bytes) do
     terms = query_terms(query)
-    lowered = String.downcase(content)
+    graphemes = String.graphemes(content)
+    downcased_graphemes = Enum.map(graphemes, &String.downcase/1)
 
-    anchor =
+    anchor_char =
       Enum.find_value(terms, 0, fn term ->
-        case :binary.match(lowered, term) do
-          {index, _length} -> max(index - div(max_bytes, 3), 0)
-          :nomatch -> nil
+        case find_grapheme_match(downcased_graphemes, String.graphemes(term)) do
+          {idx, _len} -> max(idx - div(max_bytes, 4), 0)
+          nil -> nil
         end
       end)
 
-    start = max(anchor || 0, 0)
-    start = if start >= byte_size(content), do: 0, else: Bounds.utf8_boundary(content, start)
-    {text, _truncated, _total} = Bounds.truncate_text(binary_part(content, start, byte_size(content) - start), max_bytes)
+    start_byte =
+      graphemes
+      |> Enum.take(anchor_char)
+      |> IO.iodata_to_binary()
+      |> byte_size()
+
+    slice_source =
+      if start_byte < byte_size(content) do
+        binary_part(content, start_byte, byte_size(content) - start_byte)
+      else
+        content
+      end
+
+    {text, _truncated, _total} = Bounds.truncate_text(slice_source, max_bytes)
+    text_down = text |> String.graphemes() |> Enum.map(&String.downcase/1)
 
     spans =
       terms
       |> Enum.flat_map(fn term ->
-        case :binary.match(String.downcase(text), term) do
-          {index, length} ->
-            [[char_offset(text, index), char_offset(text, index + length)]]
+        term_graphemes = String.graphemes(term)
 
-          :nomatch ->
-            []
+        case find_grapheme_match(text_down, term_graphemes) do
+          {start_idx, len} -> [[start_idx, start_idx + len]]
+          nil -> []
         end
       end)
       |> Enum.uniq()
+      |> Enum.sort()
 
     {text, spans}
+  end
+
+  defp find_grapheme_match(_haystack, []), do: nil
+
+  defp find_grapheme_match(haystack, needle) do
+    needle_len = length(needle)
+    hay_len = length(haystack)
+
+    if needle_len > hay_len do
+      nil
+    else
+      do_find_grapheme(haystack, needle, needle_len, 0, hay_len - needle_len)
+    end
+  end
+
+  defp do_find_grapheme(_haystack, _needle, _len, idx, max_idx) when idx > max_idx, do: nil
+
+  defp do_find_grapheme(haystack, needle, len, idx, max_idx) do
+    if Enum.take(haystack, len) == needle do
+      {idx, len}
+    else
+      do_find_grapheme(tl(haystack), needle, len, idx + 1, max_idx)
+    end
   end
 
   defp snippet(content, query, max_bytes) do
@@ -616,31 +754,66 @@ defmodule SymmetryControl.Archive.PostgresFts do
     |> Enum.take(8)
   end
 
-  defp char_offset(text, byte_index) do
-    text |> binary_part(0, min(byte_index, byte_size(text))) |> String.length()
-  end
+  # Safe bounded RE2-subset matcher: rejects backreferences, lookarounds, and
+  # nested quantifiers that can cause catastrophic backtracking, caps pattern
+  # length, and requires explicit `:match` (never `!= :nomatch`).
+  defp linear_matcher(nil), do: {:error, :invalid}
+  defp linear_matcher(""), do: {:error, :invalid}
 
-  defp matcher(nil), do: {:error, :invalid}
-  defp matcher(""), do: {:error, :invalid}
+  defp linear_matcher(pattern) when is_binary(pattern) do
+    cond do
+      byte_size(pattern) > @max_scan_pattern_bytes ->
+        {:error, :invalid}
 
-  defp matcher(pattern) when is_binary(pattern) do
-    case :re.compile(pattern, [:unicode]) do
-      {:ok, compiled} ->
-        options = [{:capture, :none}, {:match_limit, 200_000}, {:match_limit_recursion, 1_000}]
+      unsafe_re2_pattern?(pattern) ->
+        {:error, :invalid}
 
-        {:ok,
-         fn text, tool ->
-           :re.run(text, compiled, options) != :nomatch or
-             :re.run(tool, compiled, options) != :nomatch
-         end}
+      true ->
+        case :re.compile(pattern, [:unicode]) do
+          {:ok, compiled} ->
+            options = [{:capture, :none}, {:match_limit, 50_000}, {:match_limit_recursion, 256}]
 
-      {:error, _} ->
-        # A literal keyword that is not valid regex syntax is matched verbatim.
-        {:ok, fn text, tool -> String.contains?(text, pattern) or String.contains?(tool, pattern) end}
+            {:ok,
+             fn text, tool ->
+               :re.run(text, compiled, options) == :match or
+                 :re.run(tool, compiled, options) == :match
+             end}
+
+          {:error, _} ->
+            {:ok, fn text, tool -> String.contains?(text, pattern) or String.contains?(tool, pattern) end}
+        end
     end
   end
 
-  defp matcher(_), do: {:error, :invalid}
+  defp linear_matcher(_), do: {:error, :invalid}
+
+  defp unsafe_re2_pattern?(pattern) do
+    # Reject backreferences (\1..\9, \k<...>), lookahead/lookbehind ((?=...), (?!...), (?<=...), (?<!...)),
+    # atomic groups ((?>...)), conditional/recursive patterns ((?R), (?1)), and nested quantifiers ((a+)+, (a*)*).
+    Regex.match?(~r/\\[1-9]|\\k<|\(\?[=!<>\-R0-9]|\([^)]*[+*?][^)]*\)[+*?{]/, pattern)
+  end
+
+  defp normalize_role_filter(nil), do: []
+  defp normalize_role_filter(""), do: []
+
+  defp normalize_role_filter(role) when is_binary(role) do
+    if role in ~w(user assistant tool_call tool_result compaction), do: [role], else: []
+  end
+
+  defp normalize_role_filter(roles) when is_list(roles) do
+    Enum.filter(roles, &(&1 in ~w(user assistant tool_call tool_result compaction)))
+  end
+
+  defp normalize_role_filter(_), do: []
+
+  defp cast_uuid(value) when is_binary(value) do
+    case Ecto.UUID.dump(value) do
+      {:ok, dumped} -> {:ok, dumped}
+      :error -> :error
+    end
+  end
+
+  defp cast_uuid(_), do: :error
 
   defp clamp_offset(nil), do: 0
   defp clamp_offset(value) when is_integer(value), do: max(value, 0)
@@ -659,7 +832,6 @@ defmodule SymmetryControl.Archive.PostgresFts do
   defp clamp_limit(value, _default), do: min(max(value, 1), 20)
 
   defp iso(nil), do: nil
-  defp iso(%DateTime{} = value), do: DateTime.to_iso8601(value)
-  defp iso(value) when is_binary(value), do: value
-  defp iso(_), do: nil
+  defp iso(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
+  defp iso(other), do: to_string(other)
 end
