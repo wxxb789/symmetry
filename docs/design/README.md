@@ -65,6 +65,7 @@ Material deviations require an explicit evidence-backed design amendment approve
 | [`sessions-memory-dreaming.md`](sessions-memory-dreaming.md) | Pre-emission scrubber & quarantine/rotation procedure, immutable source-incarnation turn identity, decompressed/field/token caps, PG 18 `IMMUTABLE` FTS DDL, Funes MCP (`symmetry_get_turn` vs. `symmetry_get_room_turns`), and PG-claimed Team Dreaming proposals. |
 | [`daemon-harness-and-automation.md`](daemon-harness-and-automation.md) | Retained probe/stop barriers without SHA-256 pinning, single-source Harness Bundle sync & symlink/executable guards, enrolled Automation Instance isolation for external PRs, GDD OID subject binding, Pause/Takeover reconciliation, and `az devops invoke` PR threads. |
 | [`frontend-solid2-ui-dx.md`](frontend-solid2-ui-dx.md) | Solid 2.0 store & contiguous watermark Channel reducer, client command idempotency, untrusted Markdown/snippet sanitization, byte-bounded history/worker caches, two-step `@ui-sdk/solid` + StyleX/Tailwind 4 spike, and production frame-work vs. display-refresh gates. |
+| [`visual-system-stitch.md`](visual-system-stitch.md) | Owner-approved Google Stitch visual design system (**Obsidian Liquid Glass** Dark & **Warm Alabaster Silk Glass** Light): exact color/surface/bevel/shadow/motion/typography tokens and 3 flagship screen blueprints (Workroom, Sessions & Dreaming Memory, Instances & Harness). |
 | [`v1-archive/`](v1-archive/README.md) | Superseded v1 design documents retained strictly for historical provenance. |
 
 ---

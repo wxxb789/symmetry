@@ -8,9 +8,9 @@ Building on the verified Solid 2.0 foundation, design tokens, virtualizer, and C
 
 **Model Routing Directive (Owner-Locked):** Assign this frontend UI/UX/DX goal to **`m365/claude-opus-5.5`** or **`ghc/gemini-4-neon`**.
 
-Governed by [`frontend-solid2-ui-dx.md`](../design/frontend-solid2-ui-dx.md) (including §3.1 Interaction Craft & AI-HCI Contract), [`collaboration-and-context.md`](../design/collaboration-and-context.md), and [`sessions-memory-dreaming.md`](../design/sessions-memory-dreaming.md).
+Governed by [`frontend-solid2-ui-dx.md`](../design/frontend-solid2-ui-dx.md) (including §3.1 Interaction Craft & AI-HCI Contract), [`visual-system-stitch.md`](../design/visual-system-stitch.md) (Obsidian Liquid Glass Dark & Warm Alabaster Silk Glass Light blueprints), [`collaboration-and-context.md`](../design/collaboration-and-context.md), and [`sessions-memory-dreaming.md`](../design/sessions-memory-dreaming.md).
 
-**Prerequisite:** Goals 0013, 0014, and 0015 accepted, plus owner-supplied Stitch visual design package (Light & Dark themes).
+**Prerequisite:** Goals 0013, 0014, and 0015 accepted.
 
 ## Intended Advance
 
@@ -30,8 +30,8 @@ Governed by [`frontend-solid2-ui-dx.md`](../design/frontend-solid2-ui-dx.md) (in
 
 ## Open Questions to Refine Before Activation
 
-- Incorporate the owner-supplied Stitch visual design package (tokens, layout, Light/Dark themes) into `docs/design/frontend-solid2-ui-dx.md` and Goal 0015/0016 visual contracts.
 - Confirm whether Goal 0017 (GDD Autonomous & External PR Review Automation) lands before or after Goal 0016 so Mode 2/3 status panels bind directly to live endpoints vs. progressive enablement.
+- Confirm any visual refinements discovered after running Goal 0015's live Solid 2.0 shell against the Stitch token system.
 
 ## Provisional Acceptance Basis
 

@@ -38,7 +38,7 @@ Governed by the [Symmetry v2 Core Design](../design/README.md) (authored by Gemi
 | [0013](0013-workrooms-relay-and-agent-switching.md) | Multi-agent Workrooms, epoch bounds, in-place Human Relay & same-worktree Agent Switching (`ccc continue`) | `0012` | `ready` | DeepSeek GDD |
 | [0014](0014-session-archive-recall-mcp-and-dreaming.md) | Centralized session collector, PG 18 FTS, Funes Recall MCP, quarantine & Team Dreaming Memory | `0012` (parallel w/ `0013`) | `ready` | DeepSeek GDD |
 | [0015](0015-solid2-frontend-foundation-and-perf-gates.md) | Solid 2.0 foundation, two-step `@ui-sdk/solid` + StyleX/Tailwind 4 spike, Channel reducer & 5,000-row virtualizer perf gate | `0011` | `ready` | Opus 5.5 / Neon |
-| [0016](0016-solid2-product-surfaces-and-hci-polish.md) | Complete Solid 2.0 product surfaces (Workroom, Board, Sessions/Dreaming, Fleet Console) & HCI craft polish | `0013`, `0014`, `0015` + Stitch design | `provisional` | Opus 5.5 / Neon |
+| [0016](0016-solid2-product-surfaces-and-hci-polish.md) | Complete Solid 2.0 product surfaces (Workroom, Board, Sessions/Dreaming, Fleet Console) matching Stitch visual spec & HCI craft | `0013`, `0014`, `0015` | `provisional` | Opus 5.5 / Neon |
 | [0017](0017-gdd-autonomous-and-pr-review-automation.md) | GDD autonomous pipeline, native `git`/`gh`/`az` publication & externally isolated PR review automation | `0012`, `0013` | `provisional` | DeepSeek GDD |
 
 ## Archived Goals
