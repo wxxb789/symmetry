@@ -918,7 +918,7 @@ func validateManagedKey(key string) error {
 			return errors.New("managed key has an empty or traversal segment")
 		}
 	}
-	return nil
+	return rejectScalarAncestorPath(key)
 }
 
 // artifactDigest encodes the artifact with a version tag and an explicit count

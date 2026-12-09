@@ -326,7 +326,12 @@ func projectManagedDocument(obj map[string]any, prefix []string, managedPaths []
 			projected[key] = projectSafeValue(child, childPath, refs, nil, true)
 			continue
 		}
-		// Ancestor of a managed path: only descend into nested objects.
+		// Ancestor of a managed path: declared scalar paths cannot host nested
+		// managed objects, so enforce scalar shape before descending.
+		if safePathSchema(childPath) != safeKindNone {
+			projected[key] = projectSafeValue(child, childPath, refs, nil, true)
+			continue
+		}
 		if nested, ok := child.(map[string]any); ok {
 			projected[key] = projectManagedDocument(nested, childPath, managedPaths, refs)
 		} else {
@@ -412,9 +417,9 @@ func projectTypedValue(value any, path []string, refs []refPathEntry, usedRefs m
 	schemaKind := safePathSchema(path)
 	switch typed := value.(type) {
 	case map[string]any:
-		// Declared scalar paths reject objects unless an explicit credential
-		// reference exists underneath this path.
-		if schemaKind != safeKindNone && !hasDescendantRefPath(path, refs) {
+		// Declared scalar paths ALWAYS reject objects: credential references
+		// may substitute an exact scalar path, never nest beneath a scalar.
+		if schemaKind != safeKindNone {
 			if durable {
 				return nil, false
 			}
@@ -445,30 +450,15 @@ func projectTypedValue(value any, path []string, refs []refPathEntry, usedRefs m
 		}
 		return out, true
 	case []any:
-		// Arrays are permitted ONLY when an explicit array schema is declared
-		// for path; never recurse with a scalar path and inherit scalar approval.
-		elemKind, ok := safeArrayElemSchema(path)
-		if !ok {
-			if durable {
-				return nil, false
-			}
-			if maskStrings {
-				return sensitiveMask, true
-			}
-			return nil, true
-		}
-		out := make([]any, 0, len(typed))
-		for _, elem := range typed {
-			if admitted, ok := admitScalarByKind(elemKind, elem); ok {
-				out = append(out, admitted)
-			} else if !durable && maskStrings {
-				out = append(out, sensitiveMask)
-			}
-		}
+		// No managed schema path currently declares an array type: reject
+		// arrays across all scalar and untyped paths.
 		if durable {
-			return out, len(out) > 0
+			return nil, false
 		}
-		return out, true
+		if maskStrings {
+			return sensitiveMask, true
+		}
+		return nil, true
 	case string, json.Number, bool:
 		if admitted, ok := admitScalarByKind(schemaKind, typed); ok {
 			return admitted, true
@@ -490,21 +480,18 @@ func projectTypedValue(value any, path []string, refs []refPathEntry, usedRefs m
 	}
 }
 
-func hasDescendantRefPath(path []string, refs []refPathEntry) bool {
-	for _, ref := range refs {
-		if len(ref.segments) > len(path) && slices.Equal(ref.segments[:len(path)], path) {
-			return true
+// rejectScalarAncestorPath rejects any dotted managed or credential-reference
+// path that descends through a declared scalar schema field (e.g.
+// "teamHarness.timeout.secret" or "mode.nested"). An exact credential
+// reference on a scalar field itself (e.g. "teamHarness.url") remains valid.
+func rejectScalarAncestorPath(key string) error {
+	segments := strings.Split(key, ".")
+	for depth := 1; depth < len(segments); depth++ {
+		if safePathSchema(segments[:depth]) != safeKindNone {
+			return fmt.Errorf("%w: path %q descends through declared scalar field %q", ErrShapeConflict, key, strings.Join(segments[:depth], "."))
 		}
 	}
-	return false
-}
-
-// safeArrayElemSchema returns the admitted scalar element kind for paths that
-// explicitly declare an array schema. Currently no managed schema path is an
-// array, so arrays are rejected at all scalar and untyped paths.
-func safeArrayElemSchema(path []string) (safeScalarKind, bool) {
-	_ = path
-	return safeKindNone, false
+	return nil
 }
 
 // admitScalarByKind validates a JSON scalar value against a single declared

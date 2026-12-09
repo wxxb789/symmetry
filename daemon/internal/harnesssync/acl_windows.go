@@ -102,6 +102,51 @@ func sameWinFileIdentity(a, b windows.ByHandleFileInformation) bool {
 		a.FileIndexLow == b.FileIndexLow
 }
 
+// verifiedDirFSIdentity opens name relative to parent's kernel handle with
+// FILE_OPEN_REPARSE_POINT, verifies it is a real non-reparse directory, and
+// returns its stable host filesystem identity ("win:<vol>:<hi>:<lo>").
+// Passing "." inspects parent's own anchored directory handle directly.
+func verifiedDirFSIdentity(parent *os.Root, name string) (string, error) {
+	parentFile, parentHandle, err := winDirHandle(parent)
+	if err != nil {
+		return "", err
+	}
+	defer parentFile.Close()
+	var handle windows.Handle
+	if name == "." {
+		handle = parentHandle
+	} else {
+		handle, err = ntOpenRelative(
+			parentHandle,
+			name,
+			windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
+			windows.FILE_ATTRIBUTE_DIRECTORY,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+			windows.FILE_OPEN,
+			windows.FILE_SYNCHRONOUS_IO_NONALERT,
+			nil,
+		)
+		if err != nil {
+			return "", err
+		}
+		defer windows.CloseHandle(handle)
+	}
+	info, err := winFileIdentity(handle)
+	if err != nil {
+		return "", err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return "", fmt.Errorf("%w: %s is a Windows reparse point", ErrUnsafePath, name)
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		return "", fmt.Errorf("%w: %s is not a real directory", ErrUnsafePath, name)
+	}
+	if info.VolumeSerialNumber == 0 || (info.FileIndexHigh == 0 && info.FileIndexLow == 0) {
+		return "", fmt.Errorf("%w: %s lacks a stable Windows file identity", ErrUnsafePath, name)
+	}
+	return fmt.Sprintf("win:%08x:%08x:%08x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow), nil
+}
+
 // renameNoReplaceBetweenRoots atomically moves srcName inside srcRoot to
 // dstName inside dstRoot via NtSetInformationFile(FileRenameInformation) with
 // ReplaceIfExists=0, anchored directly on the open kernel directory handles of

@@ -27,6 +27,7 @@ type directorySwapReceipt struct {
 	ExpectedOldBundleRevID string `json:"expected_old_bundle_revision_id,omitempty"`
 	ExpectedOldContentSHA  string `json:"expected_old_content_sha256,omitempty"`
 	ExpectedOldSwapToken   string `json:"expected_old_swap_token,omitempty"`
+	ExpectedOldFSIdentity  string `json:"expected_old_fs_identity,omitempty"`
 }
 
 func targetTxnKey(target string) string {
@@ -98,21 +99,25 @@ func expectedBackupMatches(receipt directorySwapReceipt, capturedProv Provenance
 }
 
 // verifyCapturedBackup checks that backupName inside txnRoot is a real
-// non-reparse directory carrying provenance matching the approved old managed
-// directory recorded in receipt.
+// non-reparse directory matching BOTH the approved old directory's stable host
+// filesystem identity AND its recorded provenance receipt. A distinct copied
+// directory carrying copied provenance fails the filesystem-identity check and
+// is rejected before commit or deletion.
 func verifyCapturedBackup(txnRoot *os.Root, backupName string, receipt directorySwapReceipt) error {
 	backupRel := path.Join(txnNamespaceDir, backupName)
-	info, err := txnRoot.Lstat(backupName)
+	backupRoot, err := openVerifiedChildDirRoot(txnRoot, backupName, 0o700, false)
 	if err != nil {
 		return err
 	}
-	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
-		return fmt.Errorf("%w: swap backup %s is not a real directory", ErrUnsafePath, backupRel)
+	defer backupRoot.Close()
+	fsID, err := verifiedDirFSIdentity(backupRoot, ".")
+	if err != nil {
+		return err
 	}
-	if reparse, rErr := isPlatformReparsePoint(txnRoot, backupName); rErr == nil && reparse {
-		return fmt.Errorf("%w: swap backup %s is a reparse point", ErrUnsafePath, backupRel)
+	if receipt.ExpectedOldFSIdentity != "" && fsID != receipt.ExpectedOldFSIdentity {
+		return fmt.Errorf("%w: captured backup %s filesystem identity %s does not match approved old directory %s", ErrUnmanagedCollision, backupRel, fsID, receipt.ExpectedOldFSIdentity)
 	}
-	prov, provOK, provErr := readProvenanceReceipt(txnRoot, backupName)
+	prov, provOK, provErr := readProvenanceReceipt(backupRoot, ".")
 	if provErr != nil {
 		return provErr
 	}
@@ -310,6 +315,8 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 	if backupErr != nil && !errors.Is(backupErr, fs.ErrNotExist) {
 		return backupErr
 	}
+	backupVerified := false
+	var backupVerifyErr error
 	if backupExists {
 		if backupInfo.Mode()&fs.ModeSymlink != 0 || !backupInfo.IsDir() {
 			return fmt.Errorf("%w: swap backup %s is not a real directory", ErrUnsafePath, backupRel)
@@ -317,10 +324,12 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 		if reparse, rErr := isPlatformReparsePoint(txnRoot, backupName); rErr == nil && reparse {
 			return fmt.Errorf("%w: swap backup %s is a reparse point", ErrUnsafePath, backupRel)
 		}
-		if prov, provOK, provErr := readProvenanceReceipt(txnRoot, backupName); provErr != nil {
-			return provErr
-		} else if !provOK || !expectedBackupMatches(receipt, prov) {
-			return fmt.Errorf("%w: swap backup %s ownership mismatch", ErrBundleIntegrity, backupRel)
+		if vErr := verifyCapturedBackup(txnRoot, backupName, receipt); vErr == nil {
+			backupVerified = true
+		} else if errors.Is(vErr, ErrUnsafePath) {
+			return vErr
+		} else {
+			backupVerifyErr = vErr
 		}
 	}
 	stagedExists := false
@@ -331,12 +340,43 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 	}
 	if !targetExists && backupExists {
 		// Restore atomically without replacing any concurrently created target.
+		// A demonstrably transaction-captured entry in the private backup slot
+		// (from either a verified swap or an interrupted mismatch rollback that
+		// captured a replacement directory before verification) is eligible for
+		// no-replace restoration whenever the live target is absent, provided
+		// either it matches the approved old directory OR the receipt + live
+		// staged tree prove a real swap transaction that captured the backup.
+		if !backupVerified {
+			if receipt.ExpectedSwapToken == "" || receipt.ExpectedOldFSIdentity == "" {
+				return fmt.Errorf("%w: swap backup %s ownership mismatch", ErrBundleIntegrity, backupRel)
+			}
+			if stagedExists {
+				stagedProv, stagedOK, stagedErr := readProvenanceReceipt(txnRoot, stagedName)
+				if stagedErr != nil {
+					return stagedErr
+				}
+				if !stagedOK || !expectedProjectionMatches(receipt, stagedProv) {
+					return fmt.Errorf("%w: swap backup %s ownership mismatch", ErrBundleIntegrity, backupRel)
+				}
+			} else if _, cErr := txnRoot.Lstat(stagedCleanupName); cErr != nil {
+				return fmt.Errorf("%w: swap backup %s ownership mismatch", ErrBundleIntegrity, backupRel)
+			}
+		}
 		if err := renameNoReplaceBetweenRoots(txnRoot, backupName, parentRoot, baseName); err != nil {
 			return fmt.Errorf("harnesssync: restore interrupted directory swap %s: %w", target, err)
 		}
 		backupExists = false
 	}
 	if targetExists && backupExists {
+		if !backupVerified {
+			if receipt.ExpectedSwapToken == "" || receipt.ExpectedOldFSIdentity == "" {
+				return fmt.Errorf("%w: swap backup %s ownership mismatch", ErrBundleIntegrity, backupRel)
+			}
+			// Mismatch rollback could not restore while an unrelated live
+			// target occupies target: NEVER delete the captured directory;
+			// preserve it and report collision so replay restores once clear.
+			return fmt.Errorf("%w: interrupted mismatch rollback for %s cannot restore while live target exists (%v); backup preserved", ErrUnmanagedCollision, target, backupVerifyErr)
+		}
 		// Backup is still present alongside an existing live target. Only treat
 		// the swap as committed (and discard the backup) when the staged slot
 		// is gone AND the live target proves the expected new projection
@@ -464,15 +504,27 @@ func publishDirectoryUpdateOwned(root, txnRoot, parentRoot *os.Root, target, bas
 			return false, wErr
 		}
 	}
-	if info, err := parentRoot.Lstat(baseName); err != nil {
+	// Open the approved old target directory directly relative to parentRoot
+	// (non-reparse) and read BOTH its stable filesystem identity AND its
+	// provenance receipt from that single verified directory handle so a later
+	// replacement carrying copied provenance cannot match this identity.
+	oldRoot, err := openVerifiedChildDirRoot(parentRoot, baseName, 0o700, false)
+	if err != nil {
+		if errors.Is(err, ErrUnsafePath) {
+			if info, lErr := parentRoot.Lstat(baseName); lErr == nil && info.Mode()&fs.ModeSymlink == 0 && !info.IsDir() {
+				if reparse, rErr := isPlatformReparsePoint(parentRoot, baseName); rErr == nil && !reparse {
+					return false, ErrUnmanagedCollision
+				}
+			}
+		}
 		return false, err
-	} else if !info.IsDir() {
-		return false, ErrUnmanagedCollision
 	}
-	if reparse, err := isPlatformReparsePoint(parentRoot, baseName); err == nil && reparse {
-		return false, fmt.Errorf("%w: target %s became a reparse point", ErrUnsafePath, target)
+	oldFSID, idErr := verifiedDirFSIdentity(oldRoot, ".")
+	oldProv, oldProvOK, oldProvErr := readProvenanceReceipt(oldRoot, ".")
+	_ = oldRoot.Close()
+	if idErr != nil {
+		return false, idErr
 	}
-	oldProv, oldProvOK, oldProvErr := readProvenanceReceipt(parentRoot, baseName)
 	if oldProvErr != nil {
 		return false, oldProvErr
 	}
@@ -491,6 +543,7 @@ func publishDirectoryUpdateOwned(root, txnRoot, parentRoot *os.Root, target, bas
 		ExpectedOldBundleRevID: oldProv.BundleRevisionID,
 		ExpectedOldContentSHA:  oldProv.ContentSHA256,
 		ExpectedOldSwapToken:   oldProv.SwapToken,
+		ExpectedOldFSIdentity:  oldFSID,
 	}
 	if err := publishSwapReceiptAtomically(txnRoot, target, receipt, crashAt); err != nil {
 		return false, err
