@@ -187,10 +187,10 @@ defmodule SymmetryControl.Accounts.EntraVerifier do
         :ok
 
       required ->
-        cond do
-          overage?(claims) -> {:error, :group_claim_unresolved}
-          required in group_ids(claims) -> :ok
-          true -> {:error, :group_required}
+        if overage?(claims) do
+          {:error, :group_claim_unresolved}
+        else
+          check_group_membership(claims["groups"], required)
         end
     end
   end

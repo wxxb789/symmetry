@@ -22,10 +22,11 @@ defmodule SymmetryControlWeb.SessionCookie do
   def read_session(conn), do: conn.req_cookies[Settings.session_cookie_name()]
 
   def auth_payload(user, raw_token, expires_at) do
+    user_payload =
+      maybe_put_email(%{"id" => user.id, "display_name" => user.display_name || user.email || user.id}, user.email)
+
     %{
       "schema_version" => "symmetry.v2.auth_session",
-        "id" => user.id,
-        "display_name" => user.display_name || user.email || user.id
       "user" => user_payload,
       "expires_at" => DateTime.to_iso8601(expires_at),
       "csrf_token" => Token.csrf_token(raw_token)

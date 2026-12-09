@@ -204,6 +204,7 @@ func validateTerminalReceipt(receipt *TerminalReceipt, expectedRunID, expectedTr
 	}
 	return nil
 }
+
 type requestOptions struct {
 	bearer         string
 	idempotencyKey string

@@ -18,7 +18,11 @@ import (
 
 // TerminalKindPrefix names a durable terminal receipt effect. The run and transition
 // identities live in the kind so the payload stays the exact persisted body bytes.
-const TerminalKindPrefix = "terminal_transition"
+const (
+	TerminalKindPrefix  = "terminal_transition"
+	StopProofKindPrefix = "stop_proof"
+	EffectKindPrefix    = "external_effect"
+)
 
 // TerminalKind builds the outbox kind for one terminal receipt.
 func TerminalKind(runID, transitionID string) string {

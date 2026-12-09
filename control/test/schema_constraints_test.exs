@@ -75,6 +75,115 @@ defmodule SymmetryControl.SchemaConstraintsTest do
              excerpt
   end
 
+  test "canonical 256-character identifiers fit machine_fingerprint, source_turn_id, and native_entry_id" do
+    fixtures = archive_fixtures()
+    fingerprint_256 = "fp:" <> String.duplicate("a", 253)
+    source_turn_256 = "turn:" <> String.duplicate("b", 251)
+    native_entry_256 = "entry:" <> String.duplicate("c", 250)
+
+    assert String.length(fingerprint_256) == 256
+    assert String.length(source_turn_256) == 256
+    assert String.length(native_entry_256) == 256
+
+    instance_id =
+      insert!("instances", %{
+        owner_user_id: dump(insert_user()),
+        instance_kind: "member",
+        hostname: "host-#{unique()}",
+        os: "linux",
+        arch: "amd64",
+        machine_fingerprint: fingerprint_256,
+        token_sha256: :crypto.strong_rand_bytes(32),
+        token_expires_at: in_future()
+      })
+
+    assert Repo.one(
+             from(i in "instances", where: i.id == type(^uuid(instance_id), :binary_id), select: i.machine_fingerprint)
+           ) ==
+             fingerprint_256
+
+    turn_id =
+      insert!("collected_turns", %{
+        session_id: dump(fixtures.session_id),
+        incarnation_seq: 1,
+        turn_seq: 99,
+        native_entry_id: native_entry_256,
+        role: "assistant",
+        content_text: "boundary turn",
+        content_sha256: :crypto.hash(:sha256, "boundary turn"),
+        occurred_at: in_future()
+      })
+
+    assert Repo.one(
+             from(t in "collected_turns", where: t.id == type(^uuid(turn_id), :binary_id), select: t.native_entry_id)
+           ) ==
+             native_entry_256
+
+    event_id = Ecto.UUID.generate()
+
+    insert!(
+      "room_events",
+      Map.put(event_attrs(fixtures.workroom_id, 50, event_id), :source_turn_id, source_turn_256)
+    )
+
+    assert Repo.one(from(e in "room_events", where: e.id == type(^event_id, :binary_id), select: e.source_turn_id)) ==
+             source_turn_256
+  end
+
+  test "collected_turns generated search_tsv and both partial GIN indexes are active on PG18" do
+    fixtures = archive_fixtures()
+
+    Repo.query!(
+      """
+      UPDATE collected_turns
+      SET files_touched = ARRAY['control/lib/symmetry_control/runs.ex']::text[],
+          files_touched_text = 'control/lib/symmetry_control/runs.ex',
+          tool_name = 'apply_patch',
+          content_text = 'verified generated search vector weights'
+      WHERE id = $1
+      """,
+      [dump(fixtures.turn.id)]
+    )
+
+    %{rows: [[tsv_text, matches_file, matches_tool, matches_body]]} =
+      Repo.query!(
+        """
+        SELECT
+          search_tsv::text,
+          search_tsv @@ to_tsquery('simple', '''control/lib/symmetry_control/runs.ex'':A'),
+          search_tsv @@ to_tsquery('english', 'apply:B'),
+          search_tsv @@ to_tsquery('english', 'vector:C')
+        FROM collected_turns
+        WHERE id = $1
+        """,
+        [dump(fixtures.turn.id)]
+      )
+
+    assert is_binary(tsv_text) and tsv_text != ""
+    assert matches_file == true
+    assert matches_tool == true
+    assert matches_body == true
+
+    %{rows: index_rows} =
+      Repo.query!("""
+      SELECT indexname, indexdef
+      FROM pg_indexes
+      WHERE tablename = 'collected_turns'
+        AND indexname IN ('collected_turns_search_tsv_gin', 'collected_turns_files_gin')
+      ORDER BY indexname
+      """)
+
+    assert [
+             ["collected_turns_files_gin", files_def],
+             ["collected_turns_search_tsv_gin", search_def]
+           ] = index_rows
+
+    assert files_def =~ ~r/USING gin/i
+    assert files_def =~ ~r/WHERE \(NOT is_quarantined\)/i
+    assert search_def =~ ~r/USING gin/i
+    assert search_def =~ ~r/WHERE \(\(NOT is_quarantined\) AND \(NOT is_imported_seed\)\)/i
+  end
+
   test "room event ids are unique across workrooms" do
     fixtures = archive_fixtures()
     other_workroom = insert!("workrooms", %{project_id: dump(fixtures.project_id)})

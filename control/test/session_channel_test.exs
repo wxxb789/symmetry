@@ -3,6 +3,7 @@ defmodule SymmetryControlWeb.SessionChannelTest do
 
   import Phoenix.ChannelTest, except: [connect: 3]
 
+  alias Phoenix.Socket.Broadcast
   alias SymmetryControl.Accounts
   alias SymmetryControl.Accounts.User
   alias SymmetryControl.Settings
@@ -89,6 +90,7 @@ defmodule SymmetryControlWeb.SessionChannelTest do
 
     {:ok, sibling_cred} = Accounts.authenticate_session(sibling_raw)
     {:ok, sibling_grant} = Accounts.create_ws_grant(sibling_cred)
+
     {:ok, sibling_socket} =
       Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: sibling_grant.token})
 
@@ -98,7 +100,39 @@ defmodule SymmetryControlWeb.SessionChannelTest do
     :ok = SymmetryControlWeb.Endpoint.subscribe(sibling_topic)
 
     assert :ok = Accounts.revoke_session(session.id, user.id)
-    assert_receive %Phoenix.Socket.Broadcast{event: "disconnect", topic: ^topic}, 1_000
+    assert_receive %Broadcast{event: "disconnect", topic: ^topic}, 1_000
+    refute_receive %Broadcast{event: "disconnect", topic: ^sibling_topic}, 100
+  end
+
+  test "revoking an instance disconnects dependent recall and run sockets" do
+    user = user()
+    {instance_record, raw_instance} = instance(user)
+    {_recall, raw_recall} = recall_token(user, instance_record)
+    live_run = run(instance_record)
+
+    {:ok, inst_socket} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: raw_instance})
+
+    {:ok, recall_socket} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: raw_recall})
+
+    {:ok, run_socket} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{"run_id" => live_run.run_id},
+        connect_info: %{auth_token: live_run.run_token}
+      )
+
+    inst_topic = SymmetryControlWeb.UserSocket.id(inst_socket)
+    recall_topic = SymmetryControlWeb.UserSocket.id(recall_socket)
+    run_topic = SymmetryControlWeb.UserSocket.id(run_socket)
+
+    :ok = SymmetryControlWeb.Endpoint.subscribe(inst_topic)
+    :ok = SymmetryControlWeb.Endpoint.subscribe(recall_topic)
+    :ok = SymmetryControlWeb.Endpoint.subscribe(run_topic)
+
+    assert :ok = Accounts.revoke_instance(instance_record.id, user.id)
+    assert_receive %Broadcast{event: "disconnect", topic: ^inst_topic}, 1_000
+    assert_receive %Broadcast{event: "disconnect", topic: ^recall_topic}, 1_000
+    assert_receive %Broadcast{event: "disconnect", topic: ^run_topic}, 1_000
   end
 
   test "an expired run lease cannot open a run socket" do
@@ -149,7 +183,31 @@ defmodule SymmetryControlWeb.SessionChannelTest do
     {:ok, sess_socket} =
       Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
 
-    assert Accounts.authenticate_session(raw_token) == {:error, :user_disabled}
+    {:ok, inst_socket} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: raw_instance})
+
+    {:ok, recall_socket} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: raw_recall})
+
+    sess_topic = SymmetryControlWeb.UserSocket.id(sess_socket)
+    inst_topic = SymmetryControlWeb.UserSocket.id(inst_socket)
+    recall_topic = SymmetryControlWeb.UserSocket.id(recall_socket)
+
+    :ok = SymmetryControlWeb.Endpoint.subscribe(sess_topic)
+    :ok = SymmetryControlWeb.Endpoint.subscribe(inst_topic)
+    :ok = SymmetryControlWeb.Endpoint.subscribe(recall_topic)
+
+    assert :ok = Accounts.disable_user(user.id)
+
+    assert_receive %Broadcast{event: "disconnect", topic: ^sess_topic}, 1_000
+    assert_receive %Broadcast{event: "disconnect", topic: ^inst_topic}, 1_000
+    assert_receive %Broadcast{event: "disconnect", topic: ^recall_topic}, 1_000
+
+    assert :error =
+             Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
+
+    assert :error =
+             Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: raw_instance})
   end
 
   test "the settings helper exposes the WS grant lifetime" do

@@ -58,7 +58,6 @@ allowed_tenant_ids =
 
 dev_auth_bypass = System.get_env("SYMMETRY_DEV_AUTH_BYPASS")
 dev_auth_bypass_set? = dev_auth_bypass not in [nil, ""]
-
 public_uri = URI.parse(public_origin)
 loopback_origin? = public_uri.host in ["localhost", "127.0.0.1", "::1"]
 insecure_local_origin_allowed? = System.get_env("SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN") == "1"
@@ -75,6 +74,8 @@ config :symmetry_control, :entra,
     blank_to_nil.(System.get_env("ENTRA_ISSUER")) ||
       if(tenant_id, do: "https://login.microsoftonline.com/#{tenant_id}/v2.0"),
   ws_grant_seconds: 300
+
+config :symmetry_control, :require_entra_config, config_env() == :prod
 
 if config_env() == :prod and public_uri.scheme != "https" and
      not (loopback_origin? and insecure_local_origin_allowed?) do

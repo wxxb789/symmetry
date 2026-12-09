@@ -38,13 +38,15 @@ var trees sync.Map
 // The job handle stays open until Stop/Close proves ActiveProcesses == 0 so concurrent
 // Wait and Stop never race on handle closure or lose the descendant proof.
 type Tree struct {
-	pid     int
-	process windows.Handle
-	job     windows.Handle
-	done    chan struct{}
-	closed  sync.Once
-	stopped atomic.Bool
-	waitErr error
+	pid      int
+	mu       sync.Mutex
+	process  windows.Handle
+	job      windows.Handle
+	done     chan struct{}
+	exitCode uint32
+	exitErr  error
+	stopped  bool
+	closed   bool
 }
 
 // StartTree creates the root suspended, assigns it to a job before it can spawn any
