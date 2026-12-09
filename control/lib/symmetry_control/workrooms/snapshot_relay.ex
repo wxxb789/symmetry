@@ -357,17 +357,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
                 )
               )
 
-            cond do
-              is_binary(stored_local_wt) and stored_local_wt != "" ->
-                if not is_binary(local_worktree_id) or local_worktree_id != stored_local_wt do
-                  Repo.rollback(:ownership_lost)
-                end
-
-              not is_binary(worktree_id) or worktree_id != task.worktree_id ->
-                Repo.rollback(:ownership_lost)
-
-              true ->
-                :ok
+            if not (is_binary(stored_local_wt) and stored_local_wt != "" and local_worktree_id == stored_local_wt) do
+              Repo.rollback(:ownership_lost)
             end
 
             claim = lock_claim(instance_id, task.worktree_id)

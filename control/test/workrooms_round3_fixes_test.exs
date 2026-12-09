@@ -467,6 +467,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
       Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
 
     head = String.duplicate("d", 40)
+
     local_wt_a =
       Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.local_worktree_id))
 
