@@ -594,7 +594,7 @@ defmodule SymmetryControlWeb.WebLoginTest do
         |> json_post("/portal/api/auth/session", session_request(restart_login.state, restart_token))
       end)
 
-    Process.sleep(50)
+    wait_for_jwks_waiter!(2_000)
     send(replacement_handler_pid, :release_replacement)
 
     verify_resp = Task.await(verify_task, 2_000)
@@ -605,6 +605,20 @@ defmodule SymmetryControlWeb.WebLoginTest do
     Process.sleep(500)
     assert {:ok, _} = EntraJwks.match_signer_for_kid(fresh_jwk["kid"], [])
     assert {:error, :kid_does_not_match} = EntraJwks.match_signer_for_kid("stale-kid", [])
+  end
+
+  test "ETS lookup treats a missing or deleted table as empty/not-fresh without raising ArgumentError" do
+    tid = :ets.new(:deleted_jwks_test, [:set, :public])
+    :ets.insert(tid, {:signers, %{}, System.monotonic_time(:second)})
+    assert EntraJwks.fresh?(tid)
+    assert {:ok, %{}, _} = EntraJwks.lookup_entry(tid)
+
+    :ets.delete(tid)
+    assert :empty = EntraJwks.lookup_entry(tid)
+    assert nil == EntraJwks.last_fetch_age_seconds(tid)
+    refute EntraJwks.fresh?(tid)
+    assert :empty = EntraJwks.lookup_entry(:nonexistent_jwks_table)
+    refute EntraJwks.fresh?(:nonexistent_jwks_table)
   end
 
   test "auth config omits non-HTTPS loopback jwks_url so clients always receive Draft-7-valid config", %{conn: conn} do
@@ -668,6 +682,30 @@ defmodule SymmetryControlWeb.WebLoginTest do
   defp put_required_group(value) do
     entra = Application.get_env(:symmetry_control, :entra)
     Application.put_env(:symmetry_control, :entra, Keyword.put(entra, :required_group_id, value))
+  end
+
+  defp wait_for_jwks_waiter!(timeout_ms) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+
+    fn ->
+      case :sys.get_state(EntraJwks) do
+        %{waiters: [_ | _]} -> :ready
+        _ -> :waiting
+      end
+    end
+    |> Stream.repeatedly()
+    |> Enum.find(fn
+      :ready ->
+        true
+
+      :waiting ->
+        if System.monotonic_time(:millisecond) >= deadline do
+          flunk("timed out waiting for EntraJwks refresh waiter registration")
+        end
+
+        Process.sleep(5)
+        false
+    end)
   end
 
   test "issued session CSRF token matches the cookie-derived value" do

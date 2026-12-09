@@ -406,19 +406,20 @@ defmodule SymmetryControl.Accounts.EntraJwks do
   end
 
   defp lookup_entry do
-    case :ets.whereis(@table) do
-      :undefined ->
+    lookup_entry(@table)
+  end
+
+  @doc false
+  def lookup_entry(table) do
+    case :ets.lookup(table, :signers) do
+      [{:signers, signers, fetched_at}] when is_map(signers) and is_integer(fetched_at) ->
+        {:ok, signers, fetched_at}
+
+      [] ->
         :empty
-
-      _tid ->
-        case :ets.lookup(@table, :signers) do
-          [{:signers, signers, fetched_at}] when is_map(signers) and is_integer(fetched_at) ->
-            {:ok, signers, fetched_at}
-
-          [] ->
-            :empty
-        end
     end
+  rescue
+    ArgumentError -> :empty
   end
 
   defp reply_waiters(waiters, result) do
@@ -446,7 +447,12 @@ defmodule SymmetryControl.Accounts.EntraJwks do
   def set_last_fetch_at(monotonic_seconds) when is_integer(monotonic_seconds) do
     case lookup_entry() do
       {:ok, signers, _fetched_at} ->
-        :ets.insert(@table, {:signers, signers, monotonic_seconds})
+        try do
+          :ets.insert(@table, {:signers, signers, monotonic_seconds})
+        rescue
+          ArgumentError -> :ok
+        end
+
         :ok
 
       :empty ->
@@ -456,25 +462,31 @@ defmodule SymmetryControl.Accounts.EntraJwks do
 
   @doc "Forgets the last successful fetch so a fresh process must observe one."
   def reset_fetch_age do
-    case :ets.whereis(@table) do
-      :undefined ->
-        :ok
-
-      _tid ->
-        :ets.delete(@table, :signers)
-        :ok
-    end
+    :ets.delete(@table, :signers)
+    :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   def last_fetch_age_seconds do
-    case lookup_entry() do
+    last_fetch_age_seconds(@table)
+  end
+
+  @doc false
+  def last_fetch_age_seconds(table) do
+    case lookup_entry(table) do
       :empty -> nil
       {:ok, _signers, fetched_at} -> System.monotonic_time(:second) - fetched_at
     end
   end
 
   def fresh? do
-    case last_fetch_age_seconds() do
+    fresh?(@table)
+  end
+
+  @doc false
+  def fresh?(table) do
+    case last_fetch_age_seconds(table) do
       nil -> false
       age -> age <= Settings.jwks_max_key_age_seconds()
     end

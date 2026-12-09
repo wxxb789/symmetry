@@ -726,7 +726,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       run(instance_record, %{
         task_id: task_id,
         kind: "gdd_stage",
-        stage: "review",
+        stage: "simplify",
         disposition: "stage",
         subject_commit_oid: commit_oid
       })
@@ -809,21 +809,21 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       ])
     end
 
-    for {label, bad_run} <- [
-          {"chat", live_run},
-          {"wrong-task", wrong_task_run},
-          {"wrong-stage", wrong_stage_run},
-          {"wrong-stage-kind", wrong_stage_kind_run},
-          {"wrong-subject", wrong_subject_run},
-          {"nil-subject", nil_subject_run}
+    for {label, intent_stage, bad_run} <- [
+          {"chat", "publish", live_run},
+          {"wrong-task", "publish", wrong_task_run},
+          {"wrong-stage", "review", wrong_stage_run},
+          {"wrong-stage-kind", "publish", wrong_stage_kind_run},
+          {"wrong-subject", "publish", wrong_subject_run},
+          {"nil-subject", "publish", nil_subject_run}
         ] do
-      bad_key = "gdd:stage:publish:#{label}:#{System.unique_integer([:positive])}"
+      bad_key = "gdd:stage:#{intent_stage}:#{label}:#{System.unique_integer([:positive])}"
 
       Repo.insert_all("gdd_stage_intents", [
         %{
           task_id: task_id,
           mode_generation: 1,
-          stage: "publish",
+          stage: intent_stage,
           subject_commit_oid: commit_oid,
           contract_rev: 1,
           check_policy_sha256: :crypto.strong_rand_bytes(32),
@@ -840,7 +840,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
         |> json_put("/api/v2/receipts/effects/#{bad_key}", %{
           "schema_version" => "symmetry.v2.gdd_stage_receipt",
           "task_id" => Ecto.UUID.load!(task_id),
-          "stage" => "publish",
+          "stage" => intent_stage,
           "subject_commit_oid" => commit_oid,
           "state" => "succeeded",
           "action_key" => bad_key,
