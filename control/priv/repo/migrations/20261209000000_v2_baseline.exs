@@ -361,7 +361,7 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
           references(:harness_bundle_revisions, type: :uuid, on_delete: :restrict)
 
       add :admitted_instance_id, references(:instances, type: :uuid, on_delete: :restrict)
-      add :admitted_run_id, references(:runs, type: :uuid, on_delete: :nilify_all)
+      add :admitted_run_id, references(:runs, type: :uuid, on_delete: :restrict)
       add :action_key, :string, null: false
       add :state, :string, null: false, default: "pending"
       add :remote_receipt, :map
@@ -686,6 +686,11 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
     create constraint(:gdd_stage_intents, :gdd_stage_intents_state_check,
              check:
                "state IN ('pending', 'dispatch_admitted', 'running', 'succeeded', 'already_issued', 'potentially_issued', 'aborted_before_send', 'failed', 'unknown_needs_readback', 'superseded')"
+           )
+
+    create constraint(:gdd_stage_intents, :gdd_stage_intents_admitted_run_check,
+             check:
+               "state NOT IN ('dispatch_admitted', 'running') OR (admitted_instance_id IS NOT NULL AND admitted_run_id IS NOT NULL)"
            )
 
     create constraint(:agent_switch_handoffs, :agent_switch_handoffs_state_check,

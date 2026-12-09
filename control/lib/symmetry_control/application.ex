@@ -32,7 +32,7 @@ defmodule SymmetryControl.Application do
   defp jwks_children do
     case SymmetryControl.Settings.jwks_url() do
       nil -> []
-      _url -> [{EntraJwks, []}]
+      _url -> [{EntraJwks, first_fetch_sync: false}]
     end
   end
 

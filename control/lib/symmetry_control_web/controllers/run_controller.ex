@@ -9,8 +9,8 @@ defmodule SymmetryControlWeb.RunController do
     case ContractRequest.decode(conn, :terminal_transition) do
       {:ok, body} ->
         with :ok <- check_transition_identity(conn, transition_id, body),
-             :ok <- check_strict_integer_epoch(conn, body) do
-          respond(conn, Runs.settle_terminal(run_id, transition_id, body, conn.assigns.credential))
+             {:ok, normalized} <- normalize_terminal_integers(conn, body) do
+          respond(conn, Runs.settle_terminal(run_id, transition_id, normalized, conn.assigns.credential))
         end
 
       {:error, code, message} ->
@@ -66,14 +66,56 @@ defmodule SymmetryControlWeb.RunController do
     end
   end
 
-  defp check_strict_integer_epoch(_conn, %{"runtime_epoch" => epoch}) when is_integer(epoch) and epoch >= 0, do: :ok
+  # JSON Schema Draft 7 (and Go/JS/Valibot) treat exact integral JSON numbers like `2.0` as
+  # `type: "integer"`. Normalize integral floats on integer schema fields while rejecting any
+  # fractional or out-of-range value, keeping RFC 8785 digest equivalence with integer spelling.
+  defp normalize_terminal_integers(conn, body) do
+    with {:ok, generation} <- exact_integer(body["generation"], 1),
+         {:ok, epoch} <- exact_integer(body["runtime_epoch"], 0),
+         {:ok, outcome} <- normalize_outcome_integers(body["outcome"]) do
+      normalized =
+        body
+        |> Map.put("generation", generation)
+        |> Map.put("runtime_epoch", epoch)
+        |> then(fn map -> if is_nil(outcome), do: map, else: Map.put(map, "outcome", outcome) end)
 
-  defp check_strict_integer_epoch(conn, _body) do
-    conn
-    |> put_status(:bad_request)
-    |> json(%{"error" => "malformed_wire_json", "code" => "schema_invalid"})
-    |> halt()
+      {:ok, normalized}
+    else
+      :error ->
+        conn
+        |> put_status(:bad_request)
+        |> json(%{"error" => "malformed_wire_json", "code" => "schema_invalid"})
+        |> halt()
+    end
   end
+
+  defp normalize_outcome_integers(nil), do: {:ok, nil}
+
+  defp normalize_outcome_integers(%{"exit_code" => code} = outcome) do
+    case exact_integer(code, -9_007_199_254_740_991) do
+      {:ok, normalized_code} -> {:ok, Map.put(outcome, "exit_code", normalized_code)}
+      :error -> :error
+    end
+  end
+
+  defp normalize_outcome_integers(outcome) when is_map(outcome), do: {:ok, outcome}
+  defp normalize_outcome_integers(_outcome), do: :error
+
+  defp exact_integer(value, min) when is_integer(value) and value >= min and value <= 9_007_199_254_740_991 do
+    {:ok, value}
+  end
+
+  defp exact_integer(value, min) when is_float(value) do
+    truncated = trunc(value)
+
+    if truncated == value and truncated >= min and truncated <= 9_007_199_254_740_991 do
+      {:ok, truncated}
+    else
+      :error
+    end
+  end
+
+  defp exact_integer(_value, _min), do: :error
 
   def stop_proof(conn, %{"switch_id" => switch_id}) do
     case ContractRequest.decode(conn, :receipts) do
@@ -111,9 +153,13 @@ defmodule SymmetryControlWeb.RunController do
   defp respond_receipt(conn, {:error, :ownership_lost}), do: error(conn, :conflict, "ownership_lost")
   defp respond_receipt(conn, {:error, :invalid_receipt}), do: error(conn, :bad_request, "invalid_receipt")
 
-  defp progress_attrs(%{"observed_room_seq" => seq, "runtime_epoch" => epoch})
-       when is_integer(seq) and seq >= 0 and is_integer(epoch) and epoch >= 0 do
-    {:ok, %{observed_room_seq: seq, runtime_epoch: epoch}}
+  defp progress_attrs(%{"observed_room_seq" => seq, "runtime_epoch" => epoch}) do
+    with {:ok, norm_seq} <- exact_integer(seq, 0),
+         {:ok, norm_epoch} <- exact_integer(epoch, 0) do
+      {:ok, %{observed_room_seq: norm_seq, runtime_epoch: norm_epoch}}
+    else
+      :error -> {:error, :invalid_progress}
+    end
   end
 
   defp progress_attrs(_payload), do: {:error, :invalid_progress}

@@ -370,6 +370,86 @@ defmodule SymmetryControlWeb.WebLoginTest do
 
     assert recovered.status == 201
     assert EntraJwks.fresh?()
+
+    # Unknown-kid misses rate-limit upstream fetches via miss cooldown while cache is fresh,
+    # and restarting EntraJwks kills any previous generation's worker so stale results cannot overwrite ETS.
+    stop_supervised!(EntraJwks)
+    :atomics.put(requests, 1, 0)
+
+    start_supervised!(
+      {EntraJwks,
+       first_fetch_sync: false,
+       time_interval: 60_000,
+       miss_cooldown_ms: 5_000,
+       http_max_retries_per_fetch: 0,
+       http_delay_per_retry: 10}
+    )
+
+    assert {:ok, _signers} = EntraJwks.force_refresh(2_000)
+    after_init_count = :atomics.get(requests, 1)
+
+    # First miss triggers one refresh; subsequent rapid misses within cooldown must NOT spam upstream.
+    assert {:error, :kid_does_not_match} = EntraJwks.match_signer_for_kid("missing-kid-1", [])
+    Process.sleep(80)
+    after_first_miss = :atomics.get(requests, 1)
+    assert after_first_miss == after_init_count + 1
+
+    for n <- 2..6 do
+      assert {:error, :kid_does_not_match} = EntraJwks.match_signer_for_kid("missing-kid-#{n}", [])
+    end
+
+    Process.sleep(80)
+    assert :atomics.get(requests, 1) == after_first_miss
+
+    # Restarting EntraJwks while a slow fetch is in flight kills the old worker and prevents
+    # its stale response from publishing to ETS after the replacement instance starts.
+    stop_supervised!(EntraJwks)
+    stale_jwk = Map.put(SymmetryControl.TestKeys.generate().jwk, "kid", "stale-kid")
+    fresh_jwk = Map.put(SymmetryControl.TestKeys.generate().jwk, "kid", "fresh-kid")
+    test_pid = self()
+    fetch_seq = :atomics.new(1, [])
+
+    restart_plug = fn plug_conn, _opts ->
+      seq = :atomics.add_get(fetch_seq, 1, 1)
+
+      if seq == 1 do
+        send(test_pid, {:slow_worker_started, self()})
+        Process.sleep(400)
+
+        plug_conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, Jason.encode!(%{"keys" => [stale_jwk]}))
+      else
+        plug_conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, Jason.encode!(%{"keys" => [fresh_jwk]}))
+      end
+    end
+
+    restart_server = start_supervised!({Bandit, plug: restart_plug, port: 0, ip: {127, 0, 0, 1}}, id: :jwks_restart_srv)
+    {:ok, {_addr, restart_port}} = ThousandIsland.listener_info(restart_server)
+
+    Application.put_env(
+      :symmetry_control,
+      :entra,
+      Keyword.put(Application.get_env(:symmetry_control, :entra), :jwks_url, "http://127.0.0.1:#{restart_port}/jwks")
+    )
+
+    start_supervised!({EntraJwks, time_interval: 60_000, http_max_retries_per_fetch: 0, http_delay_per_retry: 10})
+
+    assert_receive {:slow_worker_started, _}, 2_000
+    # Stop and restart EntraJwks immediately while fetch #1 is still blocked on the server.
+    stop_supervised!(EntraJwks)
+
+    start_supervised!({EntraJwks, time_interval: 60_000, http_max_retries_per_fetch: 0, http_delay_per_retry: 10})
+
+    assert {:ok, signers} = EntraJwks.force_refresh(2_000)
+    assert Map.has_key?(signers, "fresh-kid")
+
+    # Wait past fetch #1's sleep window and verify ETS still holds only fresh_key (not stale_key).
+    Process.sleep(500)
+    assert {:ok, _} = EntraJwks.match_signer_for_kid("fresh-kid", [])
+    assert {:error, :kid_does_not_match} = EntraJwks.match_signer_for_kid("stale-kid", [])
   end
 
   test "auth config omits non-HTTPS loopback jwks_url so clients always receive Draft-7-valid config", %{conn: conn} do

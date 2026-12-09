@@ -216,7 +216,8 @@ ON CONFLICT (key) DO UPDATE SET value = '3'`); err != nil {
 
 // atomicRebuildEnrollment runs the legacy enrollment table replacement inside one explicit
 // IMMEDIATE transaction so a crash can never leave a live `enrollment_legacy` table or lose
-// the local identity row, and recovers cleanly if an older crash already left `enrollment_legacy`.
+// the local identity row, and recovers cleanly if an older crash already left `enrollment_legacy`
+// while preserving any valid modern keychain-backed enrollment row.
 func (s *Store) atomicRebuildEnrollment(ctx context.Context, legacyTableExists bool) error {
 	conn, err := s.writeDB.Conn(ctx)
 	if err != nil {
@@ -240,16 +241,6 @@ ON CONFLICT (key) DO UPDATE SET value = '1'`); err != nil {
 		return fmt.Errorf("mark legacy scrub required: %w", classify(err))
 	}
 
-	if !legacyTableExists {
-		if _, err := conn.ExecContext(ctx, `ALTER TABLE enrollment RENAME TO enrollment_legacy`); err != nil {
-			return fmt.Errorf("rename legacy enrollment: %w", classify(err))
-		}
-	} else {
-		if _, err := conn.ExecContext(ctx, `DROP TABLE IF EXISTS enrollment`); err != nil {
-			return fmt.Errorf("drop partial enrollment table: %w", classify(err))
-		}
-	}
-
 	const createEnrollment = `
 CREATE TABLE enrollment (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -261,15 +252,52 @@ CREATE TABLE enrollment (
   instance_kind TEXT NOT NULL,
   enrolled_at TEXT NOT NULL
 )`
-	if _, err := conn.ExecContext(ctx, createEnrollment); err != nil {
-		return fmt.Errorf("create rebuilt enrollment table: %w", classify(err))
-	}
 
-	const copyRows = `
+	if !legacyTableExists {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE enrollment RENAME TO enrollment_legacy`); err != nil {
+			return fmt.Errorf("rename legacy enrollment: %w", classify(err))
+		}
+		if _, err := conn.ExecContext(ctx, createEnrollment); err != nil {
+			return fmt.Errorf("create rebuilt enrollment table: %w", classify(err))
+		}
+		const copyRows = `
 INSERT INTO enrollment (id, instance_id, expires_at, control_url, instance_kind, enrolled_at)
   SELECT id, instance_id, expires_at, control_url, instance_kind, enrolled_at FROM enrollment_legacy`
-	if _, err := conn.ExecContext(ctx, copyRows); err != nil {
-		return fmt.Errorf("copy legacy enrollment row: %w", classify(err))
+		if _, err := conn.ExecContext(ctx, copyRows); err != nil {
+			return fmt.Errorf("copy legacy enrollment row: %w", classify(err))
+		}
+	} else {
+		modernCols, err := connEnrollmentColumns(ctx, conn)
+		if err != nil {
+			return err
+		}
+		_, hasLegacyToken := modernCols["instance_token"]
+		_, hasSecretRef := modernCols["secret_ref"]
+		modernSchemaValid := len(modernCols) > 0 && hasSecretRef && !hasLegacyToken
+
+		if !modernSchemaValid {
+			if _, err := conn.ExecContext(ctx, `DROP TABLE IF EXISTS enrollment`); err != nil {
+				return fmt.Errorf("drop partial enrollment table: %w", classify(err))
+			}
+			if _, err := conn.ExecContext(ctx, createEnrollment); err != nil {
+				return fmt.Errorf("create rebuilt enrollment table: %w", classify(err))
+			}
+		}
+
+		var modernValidCount int
+		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM enrollment WHERE id = 1 AND secret_ref != ''`).Scan(&modernValidCount); err != nil {
+			return fmt.Errorf("check modern enrollment row: %w", classify(err))
+		}
+		if modernValidCount == 0 {
+			// Preserve nothing stale if modern table is empty or only holds a blank shell;
+			// copy identity metadata from enrollment_legacy when modern enrollment is absent.
+			const copyMissing = `
+INSERT OR IGNORE INTO enrollment (id, instance_id, expires_at, control_url, instance_kind, enrolled_at)
+  SELECT id, instance_id, expires_at, control_url, instance_kind, enrolled_at FROM enrollment_legacy`
+			if _, err := conn.ExecContext(ctx, copyMissing); err != nil {
+				return fmt.Errorf("copy legacy enrollment row: %w", classify(err))
+			}
+		}
 	}
 
 	if _, err := conn.ExecContext(ctx, `DROP TABLE enrollment_legacy`); err != nil {
@@ -281,6 +309,27 @@ INSERT INTO enrollment (id, instance_id, expires_at, control_url, instance_kind,
 	}
 	committed = true
 	return nil
+}
+
+func connEnrollmentColumns(ctx context.Context, conn *sql.Conn) (map[string]struct{}, error) {
+	rows, err := conn.QueryContext(ctx, `PRAGMA table_info(enrollment)`)
+	if err != nil {
+		return nil, fmt.Errorf("inspect enrollment schema: %w", classify(err))
+	}
+	defer rows.Close()
+
+	columns := map[string]struct{}{}
+	for rows.Next() {
+		var position int
+		var name, kind string
+		var notNull, primaryKey int
+		var defaultValue any
+		if err := rows.Scan(&position, &name, &kind, &notNull, &defaultValue, &primaryKey); err != nil {
+			return nil, classify(err)
+		}
+		columns[name] = struct{}{}
+	}
+	return columns, classify(rows.Err())
 }
 
 func (s *Store) tableExists(ctx context.Context, name string) (bool, error) {

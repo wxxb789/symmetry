@@ -23,6 +23,7 @@ defmodule SymmetryControl.Accounts.EntraJwks do
   @table __MODULE__
   @fetch_key {__MODULE__, :last_fetch_at}
   @explicit_alg "RS256"
+  @default_miss_cooldown_ms 30_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -30,8 +31,10 @@ defmodule SymmetryControl.Accounts.EntraJwks do
 
   @impl GenServer
   def init(opts) do
+    Process.flag(:trap_exit, true)
     url = Keyword.get(opts, :jwks_url) || Settings.jwks_url() || raise "No url set for fetching JWKS!"
     refresh_interval = Keyword.get(opts, :time_interval, Settings.jwks_refresh_interval_ms())
+    miss_cooldown_ms = Keyword.get(opts, :miss_cooldown_ms, @default_miss_cooldown_ms)
     [_, _, {:jws, {:alg, supported_algs}}] = JOSE.JWA.supports()
 
     ensure_table()
@@ -47,19 +50,24 @@ defmodule SymmetryControl.Accounts.EntraJwks do
     state = %{
       jwks_url: url,
       refresh_interval: refresh_interval,
+      miss_cooldown_ms: miss_cooldown_ms,
+      last_miss_refresh_at_ms: nil,
+      miss_timer: nil,
       fetch_opts: fetch_opts,
       in_flight: nil,
       waiters: []
     }
 
-    if Keyword.get(opts, :first_fetch_sync, true) do
-      _ = fetch_and_cache(url, fetch_opts)
+    first_fetch_sync = Keyword.get(opts, :first_fetch_sync, false)
+
+    if first_fetch_sync do
+      publish_fetch_result(fetch_signers(url, fetch_opts))
     end
 
     schedule_periodic_refresh(refresh_interval)
 
     state =
-      if Keyword.get(opts, :first_fetch_sync, true) do
+      if first_fetch_sync do
         state
       else
         ensure_refresh_task(state)
@@ -75,7 +83,7 @@ defmodule SymmetryControl.Accounts.EntraJwks do
         {:ok, signer}
 
       {:ok, _signers} ->
-        trigger_refresh()
+        trigger_miss_refresh()
         {:error, :kid_does_not_match}
 
       :empty ->
@@ -93,10 +101,20 @@ defmodule SymmetryControl.Accounts.EntraJwks do
   end
 
   @impl GenServer
-  def handle_info({:jwks_fetch_done, worker_pid, result}, state) do
+  def handle_info(:miss_refresh_due, state) do
+    state =
+      %{state | miss_timer: nil}
+      |> record_miss_refresh_attempt()
+      |> ensure_refresh_task()
+
+    {:noreply, state}
+  end
+
+  @impl GenServer
+  def handle_info({:jwks_fetch_done, ref, worker_pid, result}, state) do
     case state.in_flight do
-      {ref, ^worker_pid} ->
-        Process.demonitor(ref, [:flush])
+      {^ref, ^worker_pid} ->
+        publish_fetch_result(result)
         reply_waiters(state.waiters, result)
         {:noreply, %{state | in_flight: nil, waiters: []}}
 
@@ -106,9 +124,17 @@ defmodule SymmetryControl.Accounts.EntraJwks do
   end
 
   @impl GenServer
-  def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
+  def handle_info({:EXIT, worker_pid, :normal}, state) do
     case state.in_flight do
-      {^ref, _pid} ->
+      {_ref, ^worker_pid} -> {:noreply, state}
+      _other -> {:noreply, state}
+    end
+  end
+
+  @impl GenServer
+  def handle_info({:EXIT, worker_pid, reason}, state) do
+    case state.in_flight do
+      {_ref, ^worker_pid} ->
         reply_waiters(state.waiters, {:error, {:refresh_crashed, reason}})
         {:noreply, %{state | in_flight: nil, waiters: []}}
 
@@ -132,9 +158,21 @@ defmodule SymmetryControl.Accounts.EntraJwks do
     {:noreply, ensure_refresh_task(state)}
   end
 
+  def handle_cast(:trigger_miss_refresh, state) do
+    {:noreply, schedule_or_start_miss_refresh(state)}
+  end
+
   def handle_cast({:cancel_waiter, ref}, state) do
     waiters = Enum.reject(state.waiters, fn {_pid, tag} -> tag == ref end)
     {:noreply, %{state | waiters: waiters}}
+  end
+
+  @doc "Triggers a rate-limited refresh for an unknown-`kid` lookup miss."
+  def trigger_miss_refresh do
+    case Process.whereis(__MODULE__) do
+      nil -> :ok
+      pid -> GenServer.cast(pid, :trigger_miss_refresh)
+    end
   end
 
   @doc "Triggers a non-blocking single-flight refresh if one is not already running."
@@ -183,29 +221,75 @@ defmodule SymmetryControl.Accounts.EntraJwks do
 
       _none ->
         parent = self()
+        ref = make_ref()
         url = state.jwks_url
         fetch_opts = state.fetch_opts
 
-        {pid, ref} =
-          spawn_monitor(fn ->
-            result = fetch_and_cache(url, fetch_opts)
-            send(parent, {:jwks_fetch_done, self(), result})
+        pid =
+          spawn_link(fn ->
+            result = fetch_signers(url, fetch_opts)
+            send(parent, {:jwks_fetch_done, ref, self(), result})
           end)
 
         %{state | in_flight: {ref, pid}}
     end
   end
 
-  defp fetch_and_cache(url, opts) do
+  defp schedule_or_start_miss_refresh(%{in_flight: {_ref, _pid}} = state), do: state
+
+  defp schedule_or_start_miss_refresh(state) do
+    if lookup_signers() == :empty or not fresh?() do
+      state
+      |> cancel_miss_timer()
+      |> record_miss_refresh_attempt()
+      |> ensure_refresh_task()
+    else
+      now_ms = System.monotonic_time(:millisecond)
+
+      case remaining_miss_cooldown_ms(state, now_ms) do
+        0 ->
+          state
+          |> cancel_miss_timer()
+          |> record_miss_refresh_attempt()
+          |> ensure_refresh_task()
+
+        wait_ms when is_nil(state.miss_timer) ->
+          timer = Process.send_after(self(), :miss_refresh_due, wait_ms)
+          %{state | miss_timer: timer}
+
+        _wait_ms ->
+          state
+      end
+    end
+  end
+
+  defp remaining_miss_cooldown_ms(%{miss_cooldown_ms: cooldown}, _now_ms) when not is_integer(cooldown) or cooldown <= 0,
+    do: 0
+
+  defp remaining_miss_cooldown_ms(%{last_miss_refresh_at_ms: nil}, _now_ms), do: 0
+
+  defp remaining_miss_cooldown_ms(%{last_miss_refresh_at_ms: last_ms, miss_cooldown_ms: cooldown}, now_ms) do
+    max(0, last_ms + cooldown - now_ms)
+  end
+
+  defp record_miss_refresh_attempt(state) do
+    %{state | last_miss_refresh_at_ms: System.monotonic_time(:millisecond)}
+  end
+
+  defp cancel_miss_timer(%{miss_timer: nil} = state), do: state
+
+  defp cancel_miss_timer(%{miss_timer: timer} = state) do
+    Process.cancel_timer(timer)
+    %{state | miss_timer: nil}
+  end
+
+  defp fetch_signers(url, opts) do
     with {:ok, keys} <- HttpFetcher.fetch_signers(url, opts),
          {:ok, signers} <- parse_signers(keys, opts) do
       if signers == %{} do
         Logger.warning("NO VALID SIGNERS FOUND!")
       end
 
-      ensure_table()
-      :ets.insert(@table, {:signers, signers})
-      record_fetch_now()
       {:ok, signers}
     else
       {:error, _reason} = err ->
@@ -217,6 +301,23 @@ defmodule SymmetryControl.Accounts.EntraJwks do
         {:error, other}
     end
   end
+
+  defp publish_fetch_result({:ok, signers}) do
+    ensure_table()
+    :ets.insert(@table, {:signers, signers})
+    record_fetch_now()
+    :ok
+  end
+
+  defp publish_fetch_result(_error), do: :ok
+
+  @impl GenServer
+  def terminate(_reason, %{in_flight: {_ref, pid}}) when is_pid(pid) do
+    Process.exit(pid, :kill)
+    :ok
+  end
+
+  def terminate(_reason, _state), do: :ok
 
   defp parse_signers(keys, opts) when is_list(keys) do
     Enum.reduce_while(keys, {:ok, %{}}, fn key, {:ok, acc} ->

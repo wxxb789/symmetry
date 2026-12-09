@@ -7,6 +7,7 @@ defmodule SymmetryControlWeb.SessionChannelTest do
   alias Phoenix.Socket.Broadcast
   alias Phoenix.Socket.V2.JSONSerializer
   alias SymmetryControl.Accounts
+  alias SymmetryControl.Accounts.Instance
   alias SymmetryControl.Accounts.User
   alias SymmetryControl.Settings
 
@@ -289,14 +290,13 @@ defmodule SymmetryControlWeb.SessionChannelTest do
              SymmetryControlWeb.UserSocketTransport.handle_info(disconnect_msg, inst3_state)
   end
 
-  test "live Bandit WebSocket endpoint closes an unjoined socket on heartbeat after lease expiry and on revocation" do
+  test "live Bandit WebSocket endpoint isolates heartbeat expiry closure and idle timer revocation closure" do
     # Use `:auto` sandbox mode for this real-TCP Bandit test so both the test process and
     # Bandit's connection handler share committed rows cleanly; clean up created rows on exit.
     Sandbox.mode(Repo, :auto)
     on_exit(fn -> Sandbox.mode(Repo, :manual) end)
 
     previous_interval = Application.get_env(:symmetry_control, :ws_revalidate_interval_ms)
-    Application.put_env(:symmetry_control, :ws_revalidate_interval_ms, 80)
     on_exit(fn -> Application.put_env(:symmetry_control, :ws_revalidate_interval_ms, previous_interval) end)
 
     server = start_supervised!({Bandit, plug: SymmetryControlWeb.Endpoint, port: 0, ip: {127, 0, 0, 1}})
@@ -310,11 +310,13 @@ defmodule SymmetryControlWeb.SessionChannelTest do
     on_exit(fn ->
       Repo.delete_all(from(l in "leases", where: l.run_id == type(^live_run.run_id, :binary_id)))
       Repo.delete_all(from(r in "runs", where: r.id == type(^live_run.run_id, :binary_id)))
-      Repo.delete_all(from(i in SymmetryControl.Accounts.Instance, where: i.id in [^instance_record.id, ^instance2.id]))
+      Repo.delete_all(from(i in Instance, where: i.id in [^instance_record.id, ^instance2.id]))
       Repo.delete_all(from(u in User, where: u.id == ^user.id))
     end)
 
-    # 1. Upgrade a real unjoined WebSocket at /socket/websocket with run_token via Phoenix auth_token subprotocol.
+    # 1. Disable transport timer so ONLY the heartbeat gate can close the unjoined socket after lease expiry.
+    Application.put_env(:symmetry_control, :ws_revalidate_interval_ms, 0)
+
     sock = ws_connect!(port, "/socket/websocket?vsn=2.0.0&run_id=#{live_run.run_id}", live_run.run_token)
     on_exit(fn -> :gen_tcp.close(sock) end)
 
@@ -323,16 +325,22 @@ defmodule SymmetryControlWeb.SessionChannelTest do
     assert {:text, reply_payload} = ws_recv_frame!(sock, 2_000)
     assert [nil, "1", "phoenix", "phx_reply", %{"status" => "ok"}] = Jason.decode!(reply_payload)
 
-    # Expire the run lease in PostgreSQL, then send a heartbeat: the real socket MUST close.
+    # Expire the run lease in PostgreSQL: with the timer disabled, the socket stays open until heartbeat.
     Repo.update_all(
       from(l in "leases", where: l.run_id == type(^live_run.run_id, :binary_id)),
       set: [expires_at: DateTime.shift(DateTime.utc_now(), minute: -1)]
     )
 
+    assert {:error, :timeout} = :gen_tcp.recv(sock, 0, 120)
+
+    # Sending a heartbeat on the expired lease closes the real socket via the heartbeat revalidation gate.
     ws_send_text!(sock, Jason.encode!([nil, "2", "phoenix", "heartbeat", %{}]))
     assert ws_wait_closed!(sock, 2_000) == :closed
 
-    # 2. Idle unjoined instance socket closes automatically via transport timer/disconnect on revocation.
+    # 2. Enable a short transport timer and revoke the instance directly in PostgreSQL WITHOUT
+    # broadcasting PubSub `disconnect`, proving the real transport timer alone closes an idle socket.
+    Application.put_env(:symmetry_control, :ws_revalidate_interval_ms, 80)
+
     sock2 = ws_connect!(port, "/socket/websocket?vsn=2.0.0", raw_instance2)
     on_exit(fn -> :gen_tcp.close(sock2) end)
 
@@ -340,7 +348,11 @@ defmodule SymmetryControlWeb.SessionChannelTest do
     assert {:text, reply2} = ws_recv_frame!(sock2, 2_000)
     assert [nil, "1", "phoenix", "phx_reply", %{"status" => "ok"}] = Jason.decode!(reply2)
 
-    assert :ok = Accounts.revoke_instance(instance2.id, user.id)
+    Repo.update_all(
+      from(i in Instance, where: i.id == ^instance2.id),
+      set: [status: "revoked", revoked_at: DateTime.truncate(DateTime.utc_now(), :microsecond)]
+    )
+
     assert ws_wait_closed!(sock2, 2_000) == :closed
   end
 

@@ -91,8 +91,9 @@ defmodule SymmetryControl.AuthFixtures do
         [
           %{
             workroom_id: workroom.id,
-            kind: "chat_turn",
-            disposition: "wake",
+            task_id: Map.get(overrides, :task_id),
+            kind: Map.get(overrides, :kind, "chat_turn"),
+            disposition: Map.get(overrides, :disposition, "wake"),
             access_mode: "writer",
             cause_event_seq: System.unique_integer([:positive]),
             epoch_id: 0

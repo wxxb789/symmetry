@@ -102,30 +102,31 @@ func TestStopTerminatesSurvivingDescendantAfterRootExits(t *testing.T) {
 	}
 }
 
-func TestParseProcStatAndGroupGoneWitnessesZombieOnlyGroup(t *testing.T) {
-	state, pgrp, ok := parseProcStat([]byte("1234 (my (proc)) Z 1 1234 1234 0 -1"))
-	if !ok || state != "Z" || pgrp != 1234 {
-		t.Fatalf("parseProcStat failed: state=%q pgrp=%d ok=%v", state, pgrp, ok)
-	}
-
-	// Start a direct child that exits immediately; before calling Wait() it is an unreaped zombie
-	// in its own process group, so kill(-pgid, 0) succeeds while every task is in state Z.
+func TestGroupGoneFailsClosedWhileUnreapedZombieHoldsPGID(t *testing.T) {
+	// Start a direct child that exits immediately without reaping it yet; while the kernel
+	// still reports the process group present (kill(-pgid, 0) != ESRCH), groupGone MUST NOT
+	// certify the group stopped via a userspace /proc zombie scan.
 	cmd := exec.Command("sh", "-c", "exit 0")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start zombie child: %v", err)
 	}
-	defer func() { _ = cmd.Wait() }()
 
 	pgid := cmd.Process.Pid
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if groupGone(pgid) {
-			return
-		}
-		time.Sleep(25 * time.Millisecond)
+	// Wait briefly for the child to exit into zombie state while still unreaped.
+	time.Sleep(100 * time.Millisecond)
+	if groupGone(pgid) {
+		_ = cmd.Wait()
+		t.Fatalf("groupGone must fail closed while unreaped process group %d is still visible to kill(-pgid, 0)", pgid)
 	}
-	t.Fatalf("expected zombie-only process group %d to satisfy groupGone", pgid)
+
+	// Once reaped, kill(-pgid, 0) returns ESRCH and groupGone certifies stop cleanly.
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("reap zombie child: %v", err)
+	}
+	if !groupGone(pgid) {
+		t.Fatalf("expected reaped process group %d to satisfy groupGone via ESRCH", pgid)
+	}
 }
 
 func waitForPIDFile(t *testing.T, path string, limit time.Duration) int {
@@ -147,13 +148,5 @@ func waitForPIDFile(t *testing.T, path string, limit time.Duration) int {
 }
 
 func pidStoppedOrZombie(pid int) bool {
-	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-		return true
-	}
-	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
-	if err != nil {
-		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
-	}
-	state, _, ok := parseProcStat(data)
-	return ok && isDeadProcState(state)
+	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }

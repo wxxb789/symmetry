@@ -56,129 +56,36 @@ defmodule SymmetryControl.Contracts do
 
   # `ex_json_schema` 0.11.5 counts grapheme clusters for `minLength`/`maxLength` instead of
   # Unicode code points as required by JSON Schema Draft 7. Strip those two keywords before
-  # handing the schema to `ExJsonSchema` and enforce exact code-point lengths here so Elixir,
-  # Go, and JS/Valibot agree on combining marks for both `minLength` and `maxLength`.
-  defp validate_resolved(%{resolved: resolved, source: source}, data) do
-    with :ok <- ExJsonSchema.Validator.validate(resolved, data) do
-      case validate_codepoint_lengths(source, source.schema, data, "#") do
-        [] -> :ok
-        errors -> {:error, errors}
-      end
-    end
+  # handing the schema to `ExJsonSchema` and enforce exact code-point lengths in the SAME
+  # validation pass via a `custom_format_validator` (`format: "symmetry_cp_len:<min>:<max>"`),
+  # so combinators (`oneOf`, `anyOf`, `allOf`, `not`, `if/then/else`) select branches with
+  # exact Unicode code-point semantics in a single pass.
+  defp validate_resolved(%Root{} = resolved, data) do
+    ExJsonSchema.Validator.validate(resolved, data)
   end
 
-  defp validate_codepoint_lengths(root, %{"$ref" => ref}, data, path) do
-    case ExJsonSchema.Schema.get_fragment(root, ref) do
-      {:ok, fragment} -> validate_codepoint_lengths(root, fragment, data, path)
-      _other -> []
-    end
-  end
-
-  defp validate_codepoint_lengths(root, schema, data, path) when is_map(schema) do
-    string_errors(schema, data, path) ++
-      object_errors(root, schema, data, path) ++
-      array_errors(root, schema, data, path) ++
-      combinator_errors(root, schema, data, path)
-  end
-
-  defp validate_codepoint_lengths(_root, _schema, _data, _path), do: []
-
-  defp string_errors(schema, data, path) when is_binary(data) do
+  @doc false
+  def validate_codepoint_format("symmetry_cp_len:" <> bounds, data) when is_binary(data) do
     len = length(String.to_charlist(data))
 
-    min_err =
-      case schema["minLength"] do
-        min when is_integer(min) and len < min ->
-          [{"Expected the value to have a minimum length of #{min} code points, got #{len}.", path}]
+    case String.split(bounds, ":", parts: 2) do
+      [min_str, max_str] ->
+        min_ok? = min_str == "" or len >= String.to_integer(min_str)
+        max_ok? = max_str == "" or len <= String.to_integer(max_str)
+        min_ok? and max_ok?
 
-        _other ->
-          []
-      end
-
-    max_err =
-      case schema["maxLength"] do
-        max when is_integer(max) and len > max ->
-          [{"Expected the value to have a maximum length of #{max} code points, got #{len}.", path}]
-
-        _other ->
-          []
-      end
-
-    min_err ++ max_err
+      _other ->
+        false
+    end
   end
 
-  defp string_errors(_schema, _data, _path), do: []
-
-  defp object_errors(root, schema, data, path) when is_map(data) do
-    properties = Map.get(schema, "properties", %{})
-
-    Enum.flat_map(data, fn {k, v} ->
-      case Map.fetch(properties, k) do
-        {:ok, prop_schema} -> validate_codepoint_lengths(root, prop_schema, v, "#{path}.#{k}")
-        :error -> []
-      end
-    end)
-  end
-
-  defp object_errors(_root, _schema, _data, _path), do: []
-
-  defp array_errors(root, %{"items" => item_schema}, data, path) when is_map(item_schema) and is_list(data) do
-    data
-    |> Enum.with_index()
-    |> Enum.flat_map(fn {item, idx} ->
-      validate_codepoint_lengths(root, item_schema, item, "#{path}[#{idx}]")
-    end)
-  end
-
-  defp array_errors(_root, _schema, _data, _path), do: []
-
-  defp combinator_errors(root, schema, data, path) do
-    all_of =
-      case schema["allOf"] do
-        list when is_list(list) ->
-          Enum.flat_map(list, &validate_codepoint_lengths(root, &1, data, path))
-
-        _other ->
-          []
-      end
-
-    one_of =
-      case schema["oneOf"] do
-        list when is_list(list) ->
-          matching = Enum.filter(list, &(ExJsonSchema.Validator.valid_fragment?(root, &1, data) == true))
-
-          case matching do
-            [single] -> validate_codepoint_lengths(root, single, data, path)
-            _other -> []
-          end
-
-        _other ->
-          []
-      end
-
-    any_of =
-      case schema["anyOf"] do
-        list when is_list(list) ->
-          matching = Enum.filter(list, &(ExJsonSchema.Validator.valid_fragment?(root, &1, data) == true))
-
-          if matching != [] and Enum.all?(matching, &(validate_codepoint_lengths(root, &1, data, path) != [])) do
-            [{"String length failed all matching anyOf branches.", path}]
-          else
-            []
-          end
-
-        _other ->
-          []
-      end
-
-    all_of ++ one_of ++ any_of
-  end
+  def validate_codepoint_format(_format, _data), do: true
 
   @spec schema_key(atom() | String.t()) :: String.t()
   def schema_key(name) when is_atom(name), do: name |> Atom.to_string() |> schema_key()
   def schema_key(name) when is_binary(name), do: String.replace(name, "_", "-")
 
-  @spec schemas!(Path.t() | nil) :: %{String.t() => %{resolved: Root.t(), source: Root.t()}}
+  @spec schemas!(Path.t() | nil) :: %{String.t() => Root.t()}
   def schemas!(contracts_dir \\ nil) do
     directory = Path.join(contracts_dir || default_contracts_dir(), "v2")
     cache_key = {__MODULE__, :resolved_schemas, directory}
@@ -199,21 +106,39 @@ defmodule SymmetryControl.Contracts do
     |> load_schema_sources!()
     |> Map.new(fn {key, source} ->
       {key,
-       %{
-         resolved: ExJsonSchema.Schema.resolve(strip_length_keywords(source)),
-         source: ExJsonSchema.Schema.resolve(source)
-       }}
+       ExJsonSchema.Schema.resolve(
+         rewrite_codepoint_lengths(source),
+         custom_format_validator: {__MODULE__, :validate_codepoint_format}
+       )}
     end)
   end
 
-  defp strip_length_keywords(map) when is_map(map) do
-    map
-    |> Map.drop(["minLength", "maxLength"])
-    |> Map.new(fn {k, v} -> {k, strip_length_keywords(v)} end)
+  defp rewrite_codepoint_lengths(map) when is_map(map) do
+    min_len = Map.get(map, "minLength")
+    max_len = Map.get(map, "maxLength")
+
+    rewritten =
+      map
+      |> Map.drop(["minLength", "maxLength"])
+      |> Map.new(fn {k, v} -> {k, rewrite_codepoint_lengths(v)} end)
+
+    if is_integer(min_len) or is_integer(max_len) do
+      format_value = "symmetry_cp_len:#{min_len || ""}:#{max_len || ""}"
+
+      case Map.get(rewritten, "format") do
+        nil ->
+          Map.put(rewritten, "format", format_value)
+
+        _existing ->
+          Map.update(rewritten, "allOf", [%{"format" => format_value}], &[%{"format" => format_value} | &1])
+      end
+    else
+      rewritten
+    end
   end
 
-  defp strip_length_keywords(list) when is_list(list), do: Enum.map(list, &strip_length_keywords/1)
-  defp strip_length_keywords(other), do: other
+  defp rewrite_codepoint_lengths(list) when is_list(list), do: Enum.map(list, &rewrite_codepoint_lengths/1)
+  defp rewrite_codepoint_lengths(other), do: other
 
   defp load_schema_sources!(directory) do
     case File.ls(directory) do

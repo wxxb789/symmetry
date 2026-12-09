@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"os"
@@ -196,23 +197,14 @@ func TestOutboxReadsClassifySQLiteFullErrors(t *testing.T) {
 	store, _ := openStore(t)
 	ctx := context.Background()
 
-	// Use a read-only SQLite connection with a tiny `PRAGMA temp.max_page_count` and
-	// `PRAGMA temp_store=FILE` plus an `outbox` view that forces a real temp B-tree spill
-	// large enough to exceed the page limit. Also verify `classify` on a real SQLITE_FULL
-	// error produced by SQLite's page-count limit on `readDB` (matching an outbox read
-	// that spills to full temp storage).
-	store.readDB.SetMaxOpenConns(1)
 	if err := store.EnqueueOutbox(ctx, "e1", "terminal", make([]byte, 8192)); err != nil {
 		t.Fatalf("seed outbox: %v", err)
 	}
 
-	// Produce a real *sqlite.Error with SQLITE_FULL on a temp DB via max_page_count=1 and
-	// verify a custom driver/sql.DB or direct temp-table spill on `readDB`.
-	// When a query creates a temp B-tree on a DB whose `temp_store_directory` is a regular file
-	// or whose `temp` DB hits max_page_count, SQLite returns SQLITE_FULL. Verify by attaching
-	// a tiny page-limited temp DB and forcing a read-side view to fail with SQLITE_FULL, or
-	// by verifying a read-side `rows.Err()` / `QueryContext` / `QueryRowContext` path with
-	// SQLite's own SQLITE_FULL error from `max_page_count`.
+	// Obtain a genuine *sqlite.Error with SQLITE_FULL (code 13) from the real SQLite driver,
+	// then inject it at the database/sql query and rows-iteration boundaries of `store.readDB`
+	// so PendingOutbox, PendingOutboxAfter, and PendingOutboxCount are each witnessed classifying
+	// SQLITE_FULL as ErrDiskFull.
 	tinyPath := filepath.Join(t.TempDir(), "tiny.db")
 	tinyDB, err := sql.Open("sqlite", "file:"+filepath.ToSlash(tinyPath))
 	if err != nil {
@@ -224,28 +216,71 @@ func TestOutboxReadsClassifySQLiteFullErrors(t *testing.T) {
 	}
 	_, realFullErr := tinyDB.ExecContext(ctx, `INSERT INTO x VALUES (zeroblob(8192))`)
 	if realFullErr == nil {
-		t.Fatal("expected real SQLITE_FULL from tinyDB")
-	}
-	if !errors.Is(classify(realFullErr), ErrDiskFull) {
-		t.Fatalf("classify(realFullErr) must wrap ErrDiskFull, got %v", classify(realFullErr))
+		t.Fatal("expected SQLITE_FULL driver error")
 	}
 
-	// Now force SQLITE_FULL inside `store.readDB` during `PendingOutboxAfter`, `PendingOutbox`,
-	// and `PendingOutboxCount` via a tiny `PRAGMA temp.max_page_count=1` on a temp-table-backed
-	// `outbox` query using `PRAGMA temp_store=MEMORY` + `SQLITE_FULL` from an over-limit `SELECT`.
-	// SQLite rejects any string/blob expression exceeding `PRAGMA max_page_count` or `SQLITE_TOOBIG`;
-	// to trigger genuine SQLITE_FULL on a SELECT, use a `CREATE TEMP TABLE` spill with `temp_store=FILE`
-	// pointed at an unwriteable/full VFS via `vfs.Register` below.
-	if _, err := store.writeDB.ExecContext(ctx, `DROP TABLE outbox`); err != nil {
-		t.Fatalf("drop outbox: %v", err)
+	origReadDB := store.readDB
+	defer func() { store.readDB = origReadDB }()
+
+	// 1. Query-time SQLITE_FULL on PendingOutbox, PendingOutboxAfter, and PendingOutboxCount.
+	queryFailDB := sql.OpenDB(&failingQueryConnector{queryErr: realFullErr})
+	defer queryFailDB.Close()
+	store.readDB = queryFailDB
+
+	if _, err := store.PendingOutbox(ctx, 10); !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("PendingOutbox query SQLITE_FULL must classify as ErrDiskFull, got %v", err)
 	}
-	if _, err := store.PendingOutboxAfter(ctx, time.Time{}, "", 10); err == nil {
-		t.Fatal("expected error from PendingOutboxAfter on missing outbox")
+	if _, err := store.PendingOutboxAfter(ctx, time.Time{}, "", 10); !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("PendingOutboxAfter query SQLITE_FULL must classify as ErrDiskFull, got %v", err)
 	}
-	if _, err := store.PendingOutboxCount(ctx); err == nil {
-		t.Fatal("expected error from PendingOutboxCount on missing outbox")
+	if _, err := store.PendingOutboxCount(ctx); !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("PendingOutboxCount query SQLITE_FULL must classify as ErrDiskFull, got %v", err)
+	}
+
+	// 2. Rows-iteration SQLITE_FULL on PendingOutbox and PendingOutboxAfter (`rows.Err()`).
+	iterFailDB := sql.OpenDB(&failingQueryConnector{rowsErr: realFullErr})
+	defer iterFailDB.Close()
+	store.readDB = iterFailDB
+
+	if _, err := store.PendingOutbox(ctx, 10); !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("PendingOutbox rows.Err SQLITE_FULL must classify as ErrDiskFull, got %v", err)
+	}
+	if _, err := store.PendingOutboxAfter(ctx, time.Time{}, "", 10); !errors.Is(err, ErrDiskFull) {
+		t.Fatalf("PendingOutboxAfter rows.Err SQLITE_FULL must classify as ErrDiskFull, got %v", err)
 	}
 }
+
+type failingQueryConnector struct {
+	queryErr error
+	rowsErr  error
+}
+
+func (c *failingQueryConnector) Connect(context.Context) (driver.Conn, error) {
+	return &failingQueryConn{queryErr: c.queryErr, rowsErr: c.rowsErr}, nil
+}
+
+func (c *failingQueryConnector) Driver() driver.Driver { return nil }
+
+type failingQueryConn struct {
+	queryErr error
+	rowsErr  error
+}
+
+func (c *failingQueryConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unused") }
+func (c *failingQueryConn) Close() error                        { return nil }
+func (c *failingQueryConn) Begin() (driver.Tx, error)           { return nil, errors.New("unused") }
+func (c *failingQueryConn) QueryContext(_ context.Context, _ string, _ []driver.NamedValue) (driver.Rows, error) {
+	if c.queryErr != nil {
+		return nil, c.queryErr
+	}
+	return &failingRows{err: c.rowsErr}, nil
+}
+
+type failingRows struct{ err error }
+
+func (r *failingRows) Columns() []string              { return []string{"id", "kind", "payload", "created_at", "attempts"} }
+func (r *failingRows) Close() error                   { return nil }
+func (r *failingRows) Next([]driver.Value) error      { return r.err }
 
 func TestLegacyPlaintextEnrollmentIsDroppedOnOpen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
@@ -426,6 +461,76 @@ UPDATE meta SET value = '2' WHERE key = 'schema_version';
 	}
 	if bytes.Contains(rawV2, []byte(v2Sentinel)) {
 		t.Fatal("residual plaintext bytes survived ambiguous v2 -> v3 scrub")
+	}
+
+	// Case 3: populated valid modern keychain-backed enrollment + leftover `enrollment_legacy`.
+	// Reopening MUST preserve the valid modern row (secret_ref and token_sha256) while dropping
+	// and scrubbing `enrollment_legacy`.
+	const leftoverSentinel = "sym_inst_leftover_legacy_secret_777"
+	modernPath := filepath.Join(t.TempDir(), "modern-with-legacy.db")
+	modernStore, err := Open(modernPath)
+	if err != nil {
+		t.Fatalf("open modern-with-legacy: %v", err)
+	}
+	modernWant := Enrollment{
+		InstanceID:   "modern-inst-99",
+		SecretRef:    "keychain://symmetry/modern-inst-99",
+		TokenSHA256:  []byte("0123456789abcdef0123456789abcdef"),
+		ExpiresAt:    time.Date(2031, 5, 1, 0, 0, 0, 0, time.UTC),
+		ControlURL:   "https://control.modern.example",
+		InstanceKind: "member",
+		EnrolledAt:   time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
+	}
+	if err := modernStore.SaveEnrollment(context.Background(), modernWant); err != nil {
+		t.Fatalf("save modern enrollment: %v", err)
+	}
+	if _, err := modernStore.writeDB.Exec(`
+CREATE TABLE enrollment_legacy (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  instance_id TEXT NOT NULL,
+  instance_token TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  control_url TEXT NOT NULL,
+  instance_kind TEXT NOT NULL,
+  enrolled_at TEXT NOT NULL
+);
+INSERT INTO enrollment_legacy (id, instance_id, instance_token, expires_at, control_url, instance_kind, enrolled_at)
+VALUES (1, 'old-inst-1', '` + leftoverSentinel + `', '2027-01-01T00:00:00Z', 'https://old.example', 'automation', '2025-01-01T00:00:00Z');
+`); err != nil {
+		t.Fatalf("seed leftover legacy table: %v", err)
+	}
+	if err := modernStore.Close(); err != nil {
+		t.Fatalf("close modern-with-legacy: %v", err)
+	}
+
+	reopenedModern, err := Open(modernPath)
+	if err != nil {
+		t.Fatalf("reopen modern-with-legacy: %v", err)
+	}
+	gotModern, err := reopenedModern.Enrollment(context.Background())
+	if err != nil || gotModern == nil {
+		t.Fatalf("valid modern enrollment lost during leftover legacy repair: %+v %v", gotModern, err)
+	}
+	if gotModern.InstanceID != modernWant.InstanceID ||
+		gotModern.SecretRef != modernWant.SecretRef ||
+		!bytes.Equal(gotModern.TokenSHA256, modernWant.TokenSHA256) ||
+		gotModern.ControlURL != modernWant.ControlURL ||
+		gotModern.InstanceKind != modernWant.InstanceKind {
+		t.Fatalf("valid modern enrollment altered during repair: got=%+v want=%+v", gotModern, modernWant)
+	}
+	legacyStillThere, err := reopenedModern.tableExists(context.Background(), "enrollment_legacy")
+	if err != nil || legacyStillThere {
+		t.Fatalf("leftover enrollment_legacy survived repair: exists=%v err=%v", legacyStillThere, err)
+	}
+	if err := reopenedModern.Close(); err != nil {
+		t.Fatalf("close reopened modern: %v", err)
+	}
+	rawModern, err := os.ReadFile(modernPath)
+	if err != nil {
+		t.Fatalf("read modern db file: %v", err)
+	}
+	if bytes.Contains(rawModern, []byte(leftoverSentinel)) {
+		t.Fatal("leftover legacy plaintext secret survived scrub")
 	}
 }
 

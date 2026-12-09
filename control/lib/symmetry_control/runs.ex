@@ -353,8 +353,6 @@ defmodule SymmetryControl.Runs do
                 from_run_id: h.from_run_id,
                 from_fence: h.from_fence,
                 instance_id: r.instance_id,
-                run_claim_id: r.claim_id,
-                run_generation: r.generation,
                 state: h.state,
                 stop_proof: h.stop_proof,
                 fidelity: h.fidelity
@@ -442,20 +440,19 @@ defmodule SymmetryControl.Runs do
     from_run_bin = Ecto.UUID.dump!(from_run_uuid)
 
     owner_matches? =
-      claim.owner_run_id == from_run_bin or claim.fenced_until_stop_of_run_id == from_run_bin
+      if is_nil(claim.owner_run_id) do
+        claim.fenced_until_stop_of_run_id == from_run_bin
+      else
+        claim.owner_run_id == from_run_bin
+      end
 
     fence_matches? =
-      cond do
-        is_map(handoff.from_fence) and is_map(claim.owner_fence) ->
-          CanonicalJson.sha256(handoff.from_fence) == CanonicalJson.sha256(claim.owner_fence)
-
-        is_map(claim.owner_fence) ->
-          claim.owner_fence["claim_id"] == uuid_string(handoff.run_claim_id) and
-            claim.owner_fence["generation"] == handoff.run_generation
-
-        true ->
-          false
-      end
+      valid_fence?(handoff.from_fence) and
+        valid_fence?(claim.owner_fence) and
+        handoff.from_fence["claim_id"] == claim.owner_fence["claim_id"] and
+        handoff.from_fence["generation"] == claim.owner_fence["generation"] and
+        handoff.from_fence["runtime_epoch"] == claim.owner_fence["runtime_epoch"] and
+        CanonicalJson.sha256(handoff.from_fence) == CanonicalJson.sha256(claim.owner_fence)
 
     if claim.active_switch_id == switch_bin and owner_matches? and fence_matches? do
       :ok
@@ -463,6 +460,13 @@ defmodule SymmetryControl.Runs do
       Repo.rollback(:ownership_lost)
     end
   end
+
+  defp valid_fence?(%{"claim_id" => claim_id, "generation" => gen, "runtime_epoch" => epoch})
+       when is_binary(claim_id) and is_integer(gen) and gen >= 1 and is_integer(epoch) and epoch >= 0 do
+    match?({:ok, _}, Ecto.UUID.cast(claim_id))
+  end
+
+  defp valid_fence?(_fence), do: false
 
   @doc """
   Records an idempotent GDD stage / external-effect receipt keyed by `action_key`.
@@ -549,6 +553,10 @@ defmodule SymmetryControl.Runs do
   def record_effect_receipt(_action_key, _body, _credential), do: {:error, :unauthorized}
 
   defp authorize_effect_fence!(intent, task_uuid, instance_id) do
+    if is_nil(intent.admitted_run_id) do
+      Repo.rollback(:ownership_lost)
+    end
+
     task =
       Repo.one(
         from(t in "tasks",
@@ -562,25 +570,48 @@ defmodule SymmetryControl.Runs do
       Repo.rollback(:ownership_lost)
     end
 
-    if not is_nil(intent.admitted_run_id) do
-      run =
-        Repo.one(
-          from(r in "runs",
-            join: e in "execution_requests",
-            on: e.id == r.execution_request_id,
-            where: r.id == ^intent.admitted_run_id,
-            select: %{instance_id: r.instance_id, generation: r.generation, current_generation: e.current_generation},
-            lock: "FOR UPDATE"
-          )
-        )
+    task_bin = Ecto.UUID.dump!(task_uuid)
 
-      if is_nil(run) or uuid_string(run.instance_id) != instance_id or run.generation != run.current_generation do
-        Repo.rollback(:ownership_lost)
-      end
+    run =
+      Repo.one(
+        from(r in "runs",
+          join: e in "execution_requests",
+          on: e.id == r.execution_request_id,
+          join: l in "leases",
+          on: l.run_id == r.id,
+          where: r.id == ^intent.admitted_run_id,
+          select: %{
+            instance_id: r.instance_id,
+            generation: r.generation,
+            claim_id: r.claim_id,
+            current_generation: e.current_generation,
+            task_id: e.task_id,
+            kind: e.kind,
+            disposition: e.disposition,
+            lease_claim_id: l.claim_id
+          },
+          lock: "FOR UPDATE"
+        )
+      )
+
+    allowed_kinds = allowed_request_kinds_for_stage(intent.stage)
+
+    if is_nil(run) or
+         uuid_string(run.instance_id) != instance_id or
+         run.task_id != task_bin or
+         run.kind not in allowed_kinds or
+         run.disposition != "stage" or
+         run.generation != run.current_generation or
+         run.lease_claim_id != run.claim_id do
+      Repo.rollback(:ownership_lost)
     end
 
     :ok
   end
+
+  defp allowed_request_kinds_for_stage("gates"), do: ["gate_check", "gdd_stage", "external_effect"]
+  defp allowed_request_kinds_for_stage("publish"), do: ["external_effect", "gdd_stage"]
+  defp allowed_request_kinds_for_stage(_stage), do: ["gdd_stage", "external_effect"]
 
   defp normalize_run(run) do
     run
