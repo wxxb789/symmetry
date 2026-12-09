@@ -29,28 +29,28 @@ defmodule SymmetryControl.Archive.PostgresFts do
     with {:ok, offset} <- parse_offset(params["cursor"]) do
       {where, values} = turn_filters(scope, params, 3)
 
-    # Fetch limit + 1 to detect whether additional rows exist beyond this page.
-    sql = """
-    SELECT t.id::text, t.session_id::text, t.incarnation_seq, t.turn_seq, t.role,
-           t.occurred_at, t.files_touched, t.tool_name, t.content_text,
-           s.harness_kind, s.project_id::text, s.user_id::text,
-           ts_rank_cd(t.search_tsv, q.tsq) AS rank
-    FROM collected_turns t
-    JOIN collected_sessions s ON s.id = t.session_id
-    CROSS JOIN LATERAL (
-      SELECT websearch_to_tsquery('english', $1) || websearch_to_tsquery('simple', $1) AS tsq
-    ) q
-    WHERE t.search_tsv @@ q.tsq
-      AND NOT t.is_quarantined AND NOT t.is_imported_seed AND NOT s.is_quarantined
-      AND s.project_id = ANY($2::uuid[])
-      #{where}
-    ORDER BY rank DESC, t.occurred_at DESC, t.id
-    LIMIT #{limit + 1} OFFSET #{offset}
-    """
+      # Fetch limit + 1 to detect whether additional rows exist beyond this page.
+      sql = """
+      SELECT t.id::text, t.session_id::text, t.incarnation_seq, t.turn_seq, t.role,
+             t.occurred_at, t.files_touched, t.tool_name, t.content_text,
+             s.harness_kind, s.project_id::text, s.user_id::text,
+             ts_rank_cd(t.search_tsv, q.tsq) AS rank
+      FROM collected_turns t
+      JOIN collected_sessions s ON s.id = t.session_id
+      CROSS JOIN LATERAL (
+        SELECT websearch_to_tsquery('english', $1) || websearch_to_tsquery('simple', $1) AS tsq
+      ) q
+      WHERE t.search_tsv @@ q.tsq
+        AND NOT t.is_quarantined AND NOT t.is_imported_seed AND NOT s.is_quarantined
+        AND s.project_id = ANY($2::uuid[])
+        #{where}
+      ORDER BY rank DESC, t.occurred_at DESC, t.id
+      LIMIT #{limit + 1} OFFSET #{offset}
+      """
 
-    rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
-    {page_rows, has_more} = split_page(rows, limit)
-    {:ok, %{rows: Enum.map(page_rows, &turn_hit(&1, params["query"])), has_more: has_more, offset: offset}}
+      rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
+      {page_rows, has_more} = split_page(rows, limit)
+      {:ok, %{rows: Enum.map(page_rows, &turn_hit(&1, params["query"])), has_more: has_more, offset: offset}}
     end
   end
 
@@ -59,70 +59,70 @@ defmodule SymmetryControl.Archive.PostgresFts do
     limit = clamp_limit(params["limit"], 20)
 
     with {:ok, offset} <- parse_offset(params["cursor"]) do
-    {where, values} = turn_filters(scope, params, 3)
+      {where, values} = turn_filters(scope, params, 3)
 
-    # Aggregate distinct scalar paths via a lateral subquery so pathless hits
-    # (files_touched = '{}') and uneven array lengths never crash array_agg(text[]).
-    sql = """
-    SELECT s.id::text, s.native_session_id, s.harness_kind, s.harness_version, s.origin,
-           s.origin_kind, s.git_branch, s.head_oid, s.outcome, s.project_id::text,
-           s.user_id::text, s.turn_count, s.started_at, s.last_activity_at, s.is_quarantined,
-           max(ts_rank_cd(t.search_tsv, q.tsq)) AS rank,
-           count(*) AS matching_turns,
-           COALESCE(
-             (
-               SELECT array_agg(f ORDER BY f)
-               FROM (
-                 SELECT DISTINCT unnest(t2.files_touched) AS f
-                 FROM collected_turns t2
-                 WHERE t2.session_id = s.id
-                   AND NOT t2.is_quarantined
-                   AND NOT t2.is_imported_seed
-                 LIMIT 30
-               ) pf
-             ),
-             '{}'::text[]
-           ) AS files
-    FROM collected_turns t
-    JOIN collected_sessions s ON s.id = t.session_id
-    CROSS JOIN LATERAL (
-      SELECT websearch_to_tsquery('english', $1) || websearch_to_tsquery('simple', $1) AS tsq
-    ) q
-    WHERE t.search_tsv @@ q.tsq
-      AND NOT t.is_quarantined AND NOT t.is_imported_seed AND NOT s.is_quarantined
-      AND s.project_id = ANY($2::uuid[])
-      #{where}
-    GROUP BY s.id
-    ORDER BY rank DESC, s.last_activity_at DESC, s.id
-    LIMIT #{limit + 1} OFFSET #{offset}
-    """
+      # Aggregate distinct scalar paths via a lateral subquery so pathless hits
+      # (files_touched = '{}') and uneven array lengths never crash array_agg(text[]).
+      sql = """
+      SELECT s.id::text, s.native_session_id, s.harness_kind, s.harness_version, s.origin,
+             s.origin_kind, s.git_branch, s.head_oid, s.outcome, s.project_id::text,
+             s.user_id::text, s.turn_count, s.started_at, s.last_activity_at, s.is_quarantined,
+             max(ts_rank_cd(t.search_tsv, q.tsq)) AS rank,
+             count(*) AS matching_turns,
+             COALESCE(
+               (
+                 SELECT array_agg(f ORDER BY f)
+                 FROM (
+                   SELECT DISTINCT unnest(t2.files_touched) AS f
+                   FROM collected_turns t2
+                   WHERE t2.session_id = s.id
+                     AND NOT t2.is_quarantined
+                     AND NOT t2.is_imported_seed
+                   LIMIT 30
+                 ) pf
+               ),
+               '{}'::text[]
+             ) AS files
+      FROM collected_turns t
+      JOIN collected_sessions s ON s.id = t.session_id
+      CROSS JOIN LATERAL (
+        SELECT websearch_to_tsquery('english', $1) || websearch_to_tsquery('simple', $1) AS tsq
+      ) q
+      WHERE t.search_tsv @@ q.tsq
+        AND NOT t.is_quarantined AND NOT t.is_imported_seed AND NOT s.is_quarantined
+        AND s.project_id = ANY($2::uuid[])
+        #{where}
+      GROUP BY s.id
+      ORDER BY rank DESC, s.last_activity_at DESC, s.id
+      LIMIT #{limit + 1} OFFSET #{offset}
+      """
 
-    rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
-    {page_rows, has_more} = split_page(rows, limit)
+      rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
+      {page_rows, has_more} = split_page(rows, limit)
 
-    mapped =
-      Enum.map(page_rows, fn row ->
-        %{
-          "session_id" => row["id"],
-          "native_session_id" => row["native_session_id"],
-          "harness_kind" => row["harness_kind"],
-          "harness_version" => row["harness_version"],
-          "origin" => row["origin"],
-          "origin_kind" => row["origin_kind"],
-          "git_branch" => row["git_branch"],
-          "head_oid" => row["head_oid"],
-          "outcome" => row["outcome"],
-          "project_id" => row["project_id"],
-          "user_id" => row["user_id"],
-          "turn_count" => row["turn_count"],
-          "started_at" => iso(row["started_at"]),
-          "last_activity_at" => iso(row["last_activity_at"]),
-          "matching_turns" => row["matching_turns"],
-          "files_touched" => Enum.take(row["files"] || [], 30)
-        }
-      end)
+      mapped =
+        Enum.map(page_rows, fn row ->
+          %{
+            "session_id" => row["id"],
+            "native_session_id" => row["native_session_id"],
+            "harness_kind" => row["harness_kind"],
+            "harness_version" => row["harness_version"],
+            "origin" => row["origin"],
+            "origin_kind" => row["origin_kind"],
+            "git_branch" => row["git_branch"],
+            "head_oid" => row["head_oid"],
+            "outcome" => row["outcome"],
+            "project_id" => row["project_id"],
+            "user_id" => row["user_id"],
+            "turn_count" => row["turn_count"],
+            "started_at" => iso(row["started_at"]),
+            "last_activity_at" => iso(row["last_activity_at"]),
+            "matching_turns" => row["matching_turns"],
+            "files_touched" => Enum.take(row["files"] || [], 30)
+          }
+        end)
 
-    {:ok, %{rows: mapped, has_more: has_more, offset: offset}}
+      {:ok, %{rows: mapped, has_more: has_more, offset: offset}}
     end
   end
 
@@ -131,56 +131,60 @@ defmodule SymmetryControl.Archive.PostgresFts do
     limit = clamp_limit(params["limit"], 20)
 
     with {:ok, offset} <- parse_offset(params["cursor"]) do
-    {where, values} = memory_filters(scope, params, 3)
+      {where, values} = memory_filters(scope, params, 3)
 
-    sql = """
-    SELECT note_id, slug, category, state, project_id, revision_id, revision,
-           title, summary_line, body_markdown, human_verified, disposition, inserted_at, rank
-    FROM (
-      SELECT DISTINCT ON (n.id)
-             n.id::text AS note_id, n.slug, n.category, n.state, n.project_id::text,
-             r.id::text AS revision_id, r.revision, r.title, r.summary_line, r.body_markdown,
-             r.human_verified, r.disposition, r.inserted_at,
-             ts_rank_cd(to_tsvector('english', coalesce(r.title, '') || ' ' || coalesce(r.summary_line, '') || ' ' || coalesce(r.body_markdown, '')), q.tsq) AS rank
-      FROM memory_notes n
-      JOIN memory_revisions r ON r.note_id = n.id
-      CROSS JOIN LATERAL (
-        SELECT websearch_to_tsquery('english', $1) || websearch_to_tsquery('simple', $1) AS tsq
-      ) q
-      WHERE NOT r.is_quarantined
-        AND r.disposition IN ('proposed', 'approved')
-        AND n.state IN ('active', 'proposed_conflict')
-        AND n.project_id = ANY($2::uuid[])
-        #{where}
-        AND to_tsvector('english', coalesce(r.title, '') || ' ' || coalesce(r.summary_line, '') || ' ' || coalesce(r.body_markdown, '')) @@ q.tsq
-      ORDER BY n.id, r.revision DESC
-    ) ranked
-    ORDER BY rank DESC, inserted_at DESC, note_id
-    LIMIT #{limit + 1} OFFSET #{offset}
-    """
+      sql = """
+      SELECT note_id, slug, category, state, project_id, revision_id, revision,
+             title, summary_line, body_markdown, human_verified, disposition, inserted_at, rank
+      FROM (
+        SELECT DISTINCT ON (n.id)
+               n.id::text AS note_id, n.slug, n.category, n.state, n.project_id::text,
+               r.id::text AS revision_id, r.revision, r.title, r.summary_line, r.body_markdown,
+               r.human_verified, r.disposition, r.inserted_at,
+               ts_rank_cd(to_tsvector('english', coalesce(r.title, '') || ' ' || coalesce(r.summary_line, '') || ' ' || coalesce(r.body_markdown, '')), q.tsq) AS rank
+        FROM memory_notes n
+        JOIN memory_revisions r ON r.note_id = n.id
+        CROSS JOIN LATERAL (
+          SELECT websearch_to_tsquery('english', $1) || websearch_to_tsquery('simple', $1) AS tsq
+        ) q
+        WHERE NOT r.is_quarantined
+          AND r.disposition IN ('proposed', 'approved')
+          AND n.state IN ('active', 'proposed_conflict')
+          AND (
+            r.id = n.current_revision_id
+            OR (n.state = 'proposed_conflict' AND r.disposition = 'proposed')
+          )
+          AND n.project_id = ANY($2::uuid[])
+          #{where}
+          AND to_tsvector('english', coalesce(r.title, '') || ' ' || coalesce(r.summary_line, '') || ' ' || coalesce(r.body_markdown, '')) @@ q.tsq
+        ORDER BY n.id, r.revision DESC
+      ) ranked
+      ORDER BY rank DESC, inserted_at DESC, note_id
+      LIMIT #{limit + 1} OFFSET #{offset}
+      """
 
-    rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
-    {page_rows, has_more} = split_page(rows, limit)
+      rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
+      {page_rows, has_more} = split_page(rows, limit)
 
-    mapped =
-      Enum.map(page_rows, fn row ->
-        %{
-          "note_id" => row["note_id"],
-          "revision_id" => row["revision_id"],
-          "slug" => row["slug"],
-          "category" => row["category"],
-          "state" => row["state"],
-          "disposition" => row["disposition"],
-          "project_id" => row["project_id"],
-          "title" => row["title"],
-          "summary_line" => row["summary_line"],
-          "body_markdown" => Bounds.trim_utf8(row["body_markdown"] || "", 512),
-          "human_verified" => row["human_verified"],
-          "snippet" => snippet(row["body_markdown"] || "", params["query"], @snippet_bytes)
-        }
-      end)
+      mapped =
+        Enum.map(page_rows, fn row ->
+          %{
+            "note_id" => row["note_id"],
+            "revision_id" => row["revision_id"],
+            "slug" => row["slug"],
+            "category" => row["category"],
+            "state" => row["state"],
+            "disposition" => row["disposition"],
+            "project_id" => row["project_id"],
+            "title" => row["title"],
+            "summary_line" => row["summary_line"],
+            "body_markdown" => Bounds.trim_utf8(row["body_markdown"] || "", 512),
+            "human_verified" => row["human_verified"],
+            "snippet" => snippet(row["body_markdown"] || "", params["query"], @snippet_bytes)
+          }
+        end)
 
-    {:ok, %{rows: mapped, has_more: has_more, offset: offset}}
+      {:ok, %{rows: mapped, has_more: has_more, offset: offset}}
     end
   end
 
@@ -324,61 +328,64 @@ defmodule SymmetryControl.Archive.PostgresFts do
 
     with {:ok, session_uuid} <- cast_uuid(session_id),
          {:ok, offset} <- parse_offset(params["cursor"]) do
-        case timed_scoped_session(scope, session_uuid) do
-          nil ->
-            {:error, :not_found}
+      case timed_scoped_session(scope, session_uuid) do
+        nil ->
+          {:error, :not_found}
 
-          session ->
-            incarnation = params["incarnation_seq"] || session["current_incarnation_seq"]
+        session ->
+          incarnation = params["incarnation_seq"] || session["current_incarnation_seq"]
 
-            sql = """
-            SELECT t.id::text, t.turn_seq, t.role, t.files_touched, t.content_text
-            FROM collected_turns t
-            WHERE t.session_id = $1::uuid
-              AND t.incarnation_seq = $2
-              AND NOT t.is_quarantined
-            ORDER BY t.turn_seq ASC
-            LIMIT 61 OFFSET $3
-            """
+          sql = """
+          SELECT t.id::text, t.turn_seq, t.role, t.files_touched, t.content_text
+          FROM collected_turns t
+          WHERE t.session_id = $1::uuid
+            AND t.incarnation_seq = $2
+            AND NOT t.is_quarantined
+          ORDER BY t.turn_seq ASC
+          LIMIT 61 OFFSET $3
+          """
 
-            rows = timed_query(sql, [session_uuid, incarnation, offset])
-            {page_rows, has_more} = split_page(rows, 60)
+          rows = timed_query(sql, [session_uuid, incarnation, offset])
+          {page_rows, has_more} = split_page(rows, 60)
 
-            files =
-              page_rows
-              |> Enum.flat_map(&(&1["files_touched"] || []))
-              |> Enum.uniq()
-              |> Enum.take(30)
+          files =
+            page_rows
+            |> Enum.flat_map(&(&1["files_touched"] || []))
+            |> Enum.uniq()
+            |> Enum.take(30)
 
-            {:ok,
-             %{
-               sketch: %{
-                 "session_id" => session["id"],
-                 "native_session_id" => session["native_session_id"],
-                 "harness_kind" => session["harness_kind"],
-                 "origin" => session["origin"],
-                 "outcome" => session["outcome"],
-                 "git_branch" => session["git_branch"],
-                 "incarnation_seq" => incarnation,
-                 "current_incarnation_seq" => session["current_incarnation_seq"],
-                 "turn_count" => session["turn_count"],
-                 "started_at" => iso(session["started_at"]),
-                 "last_activity_at" => iso(session["last_activity_at"]),
-                 "files_touched" => files,
-                 "outline" =>
-                   Enum.map(page_rows, fn row ->
-                     %{
-                       "turn_id" => row["id"],
-                       "turn_seq" => row["turn_seq"],
-                       "role" => row["role"],
-                       "preview" => Bounds.trim_utf8(row["content_text"] || "", @outline_preview)
-                     }
-                   end)
-               },
-               has_more: has_more,
-               offset: offset
-             }}
-        end
+          {:ok,
+           %{
+             sketch: %{
+               "session_id" => session["id"],
+               "native_session_id" => session["native_session_id"],
+               "harness_kind" => session["harness_kind"],
+               "origin" => session["origin"],
+               "outcome" => session["outcome"],
+               "git_branch" => session["git_branch"],
+               "incarnation_seq" => incarnation,
+               "current_incarnation_seq" => session["current_incarnation_seq"],
+               "turn_count" => session["turn_count"],
+               "started_at" => iso(session["started_at"]),
+               "last_activity_at" => iso(session["last_activity_at"]),
+               "files_touched" => files,
+               "outline" =>
+                 Enum.map(page_rows, fn row ->
+                   %{
+                     "turn_id" => row["id"],
+                     "turn_seq" => row["turn_seq"],
+                     "role" => row["role"],
+                     "preview" => Bounds.trim_utf8(row["content_text"] || "", @outline_preview)
+                   }
+                 end)
+             },
+             has_more: has_more,
+             offset: offset
+           }}
+      end
+    else
+      {:error, :invalid_cursor} ->
+        {:error, :invalid_cursor}
 
       _ ->
         {:error, :not_found}
@@ -684,6 +691,22 @@ defmodule SymmetryControl.Archive.PostgresFts do
     }
   end
 
+  defp fallback_metadata_excerpt(row, max_bytes) do
+    parts =
+      Enum.reject(
+        [
+          if(is_binary(row["tool_name"]) and row["tool_name"] != "", do: "tool:" <> row["tool_name"]),
+          case row["files_touched"] do
+            [_ | _] = files -> "files:" <> Enum.join(Enum.take(files, 5), ", ")
+            _ -> nil
+          end
+        ],
+        &is_nil/1
+      )
+
+    parts |> Enum.join(" ") |> Bounds.trim_utf8(max_bytes)
+  end
+
   # Compute match offsets directly over original UTF-8 codepoint indices so
   # characters whose case folding changes UTF-8 byte length (e.g. İ, ß) never
   # misalign byte offsets or split UTF-8 sequences.
@@ -772,9 +795,26 @@ defmodule SymmetryControl.Archive.PostgresFts do
     |> Enum.take(8)
   end
 
-  # Safe bounded RE2-subset matcher: rejects backreferences, lookarounds, and
-  # nested quantifiers that can cause catastrophic backtracking, caps pattern
-  # length, and requires explicit `:match` (never `!= :nomatch`).
+  defp filter_with_budget(rows, fun, deadline) do
+    rows
+    |> Enum.reduce_while([], fn row, acc ->
+      if System.monotonic_time(:millisecond) >= deadline do
+        {:halt, acc}
+      else
+        if fun.(row["content_text"] || "", row["tool_name"] || "") do
+          {:cont, [row | acc]}
+        else
+          {:cont, acc}
+        end
+      end
+    end)
+    |> Enum.reverse()
+  end
+
+  # Guaranteed O(n) linear-time scan matcher (zero PCRE / backtracking).
+  # Supports case-insensitive literal substrings, `|` alternation of literal or
+  # simple wildcard (`*` / `.*`) clauses, and `^`/`$` line anchors in strict
+  # linear time per row.
   defp linear_matcher(nil), do: {:error, :invalid}
   defp linear_matcher(""), do: {:error, :invalid}
 
@@ -892,7 +932,9 @@ defmodule SymmetryControl.Archive.PostgresFts do
   defp parse_offset(nil), do: {:ok, 0}
   defp parse_offset(""), do: {:ok, 0}
 
-  defp clamp_offset(value) when is_binary(value) do
+  defp parse_offset(value) when is_integer(value) and value >= 0 and value <= @max_pg_int, do: {:ok, value}
+
+  defp parse_offset(value) when is_binary(value) do
     case Integer.parse(value) do
       {int, ""} when int >= 0 and int <= @max_pg_int -> {:ok, int}
       _ -> {:error, :invalid_cursor}

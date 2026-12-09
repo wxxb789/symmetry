@@ -120,6 +120,12 @@ defmodule SymmetryControlWeb.ArchiveController do
   defp ingest_error(conn, :project_mismatch), do: error(conn, :conflict, "project_mismatch")
   defp ingest_error(conn, :run_project_mismatch), do: error(conn, :unprocessable_entity, "run_project_mismatch")
   defp ingest_error(conn, :batch_id_conflict), do: error(conn, :conflict, "batch_id_conflict")
+  defp ingest_error(conn, :batch_id_required), do: error(conn, :unprocessable_entity, "batch_id_required")
+  defp ingest_error(conn, :incarnation_overflow), do: error(conn, :conflict, "incarnation_overflow")
+
+  defp ingest_error(conn, :structured_payload_too_large),
+    do: error(conn, :unprocessable_entity, "structured_payload_too_large")
+
   defp ingest_error(conn, :invalid_timestamp), do: error(conn, :unprocessable_entity, "invalid_timestamp")
   defp ingest_error(conn, :invalid_digest), do: error(conn, :unprocessable_entity, "invalid_digest")
   defp ingest_error(conn, :invalid_turn), do: error(conn, :unprocessable_entity, "invalid_turn")

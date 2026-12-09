@@ -86,14 +86,16 @@ defmodule SymmetryControl.Archive.Dreaming do
 
       attempt_id = UUID.generate()
 
-      prompt = %{
-        "project_id" => project_id,
-        "max_output_tokens" => max_output_tokens(),
-        "max_cost_microusd" => attempt_budget(),
-        "orient" => orient_payload,
-        "turns" => prompt_turns,
-        "transitive_turn_ids" => Enum.map(transitive, & &1.turn_id)
-      }
+      prompt =
+        maybe_put_model_name(%{
+          "project_id" => project_id,
+          "max_output_tokens" => max_output_tokens(),
+          "max_tokens" => max_output_tokens(),
+          "max_cost_microusd" => attempt_budget(),
+          "orient" => orient_payload,
+          "turns" => prompt_turns,
+          "transitive_turn_ids" => Enum.map(transitive, & &1.turn_id)
+        })
 
       encoded_prompt_bytes = prompt |> Jason.encode!() |> byte_size()
 

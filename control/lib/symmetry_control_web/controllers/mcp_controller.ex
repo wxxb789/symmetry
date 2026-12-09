@@ -133,6 +133,79 @@ defmodule SymmetryControlWeb.McpController do
     "#{name} count=#{count} truncated=#{result["truncated"] == true}"
   end
 
+  defp tool_cap("symmetry_get_turn", %{"max_bytes" => max_bytes}) when is_integer(max_bytes) do
+    min(max_bytes, Recall.wire_limit("symmetry_get_turn"))
+  end
+
+  defp tool_cap(name, _arguments), do: Recall.wire_limit(name)
+
+  defp envelope_overhead(id, name) do
+    sample = %{
+      "jsonrpc" => "2.0",
+      "id" => id,
+      "result" => %{
+        "content" => [%{"type" => "text", "text" => "#{name} count=20 truncated=true"}],
+        "structuredContent" => %{},
+        "isError" => false
+      }
+    }
+
+    byte_size(Jason.encode!(sample)) + 32
+  end
+
+  defp build_capped_envelope(id, name, result, cap) do
+    encoded = encode_envelope(id, summary_line(name, result), result)
+
+    if byte_size(encoded) <= cap do
+      encoded
+    else
+      # First shorten the text summary, then trim structuredContent fields so the
+      # ACTUAL serialized JSON-RPC wire response NEVER exceeds `cap`.
+      encoded_short = encode_envelope(id, "", result)
+
+      if byte_size(encoded_short) <= cap do
+        encoded_short
+      else
+        trimmed_result = trim_result_to_cap(id, result, cap)
+        encode_envelope(id, "", trimmed_result)
+      end
+    end
+  end
+
+  defp encode_envelope(id, text, result) do
+    Jason.encode!(%{
+      "jsonrpc" => "2.0",
+      "id" => id,
+      "result" => %{
+        "content" => [%{"type" => "text", "text" => text}],
+        "structuredContent" => result,
+        "isError" => false
+      }
+    })
+  end
+
+  defp trim_result_to_cap(id, %{"turns" => [first | _]}, cap) do
+    minimal_turn = %{
+      "turn_id" => first["turn_id"],
+      "session_id" => first["session_id"],
+      "incarnation_seq" => first["incarnation_seq"],
+      "turn_seq" => first["turn_seq"],
+      "truncated" => true
+    }
+
+    candidate = %{"turns" => [minimal_turn], "truncated" => true}
+    if byte_size(encode_envelope(id, "", candidate)) <= cap, do: candidate, else: %{"turns" => [], "truncated" => true}
+  end
+
+  defp trim_result_to_cap(id, result, cap) do
+    stripped =
+      result
+      |> Map.put("truncated", true)
+      |> Map.delete("files_touched")
+
+    if byte_size(encode_envelope(id, "", stripped)) <= cap, do: stripped, else: %{"truncated" => true}
+  end
+
   defp json_rpc_error(conn, id, code, message) do
     json(conn, %{"jsonrpc" => "2.0", "id" => id, "error" => %{"code" => code, "message" => message}})
   end

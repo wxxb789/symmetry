@@ -437,8 +437,10 @@ defmodule SymmetryControl.Archive.Ingest do
     # Group conflicts per incoming source_incarnation_seq so all turns in a rewritten
     # batch move coherently to one fresh unused Control incarnation.
     {effective_map, next_max} =
-      Enum.reduce(grouped_sources, {inc_map, current_max}, fn src_inc, {map_acc, max_acc} ->
-        mapped_inc = Map.get(map_acc, src_inc, src_inc)
+      grouped_sources
+      |> Enum.reduce({candidate_map, used_after_candidates, max_after_candidates}, fn src_inc,
+                                                                                      {map_acc, used_acc, max_acc} ->
+        mapped_inc = Map.fetch!(map_acc, src_inc)
 
         turns_for_src =
           Enum.filter(incoming, fn turn -> turn["incarnation_seq"] == src_inc end)
@@ -476,6 +478,17 @@ defmodule SymmetryControl.Archive.Ingest do
 
           nil ->
             row = insert_turn!(session, turn, target_inc, seed_info)
+
+            entry = %{
+              id: row.id,
+              incarnation_seq: row.incarnation_seq,
+              turn_seq: row.turn_seq,
+              content_sha256: row.content_sha256,
+              is_imported_seed: row.is_imported_seed
+            }
+
+            {[{row, turn, false} | acc], Map.put(seen_acc, {target_inc, turn_seq}, entry),
+             max(max_acc, row.incarnation_seq)}
 
           %{} ->
             # Defensive: duplicate conflicting turn_seq within the exact same request

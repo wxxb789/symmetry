@@ -40,10 +40,10 @@ defmodule SymmetryControl.ArchiveDreamingConcurrencyTest do
 
     user = SymmetryControl.AuthFixtures.user()
     {instance, token} = SymmetryControl.AuthFixtures.instance(user)
-    team = SymmetryControl.Accounts.ensure_team!()
+    team = Accounts.ensure_team!()
     project = project(team)
     repository = repository(project, "org/concurrency-#{System.unique_integer([:positive])}")
-    {:ok, credential} = SymmetryControl.Accounts.authenticate_instance(token)
+    {:ok, credential} = Accounts.authenticate_instance(token)
 
     on_exit(fn ->
       :ok = Sandbox.checkout(Repo, sandbox: false)

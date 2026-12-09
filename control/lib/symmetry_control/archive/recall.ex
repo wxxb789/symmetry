@@ -306,6 +306,18 @@ defmodule SymmetryControl.Archive.Recall do
     end
   end
 
+  defp validate_tool_semantics("symmetry_recall", args) do
+    case parse_recall_cursor(args["cursor"]) do
+      {:ok, _} -> :ok
+      {:error, :invalid_cursor} -> error(:bad_request, "invalid_params", "invalid cursor")
+    end
+  end
+
+  defp validate_tool_semantics(name, args)
+       when name in ["symmetry_search_sessions", "symmetry_search_turns", "symmetry_search_memories", "symmetry_sketch"] do
+    validate_numeric_cursor(args["cursor"])
+  end
+
   defp validate_tool_semantics(_name, _args), do: :ok
 
   defp validate_numeric_cursor(nil), do: :ok
@@ -383,27 +395,27 @@ defmodule SymmetryControl.Archive.Recall do
            ) do
       budget = max(@recall_bytes - envelope_reserve(scope) - 96, 128)
 
-    {memories, turns, trimmed?} =
-      fit_recall(mem_page.rows, turn_page.rows, budget)
+      {memories, turns, trimmed?} =
+        fit_recall(mem_page.rows, turn_page.rows, budget)
 
-    mem_more? = mem_page.has_more or length(memories) < length(mem_page.rows)
-    turn_more? = turn_page.has_more or length(turns) < length(turn_page.rows)
-    truncated = trimmed? or mem_more? or turn_more?
+      mem_more? = mem_page.has_more or length(memories) < length(mem_page.rows)
+      turn_more? = turn_page.has_more or length(turns) < length(turn_page.rows)
+      truncated = trimmed? or mem_more? or turn_more?
 
-    next_cursor =
-      if truncated do
-        next_mem = mem_offset + length(memories)
-        next_turn = turn_offset + length(turns)
-        "m:#{next_mem},t:#{next_turn}"
-      end
+      next_cursor =
+        if truncated do
+          next_mem = mem_offset + length(memories)
+          next_turn = turn_offset + length(turns)
+          "m:#{next_mem},t:#{next_turn}"
+        end
 
-    {:ok,
-     %{
-       "memories" => memories,
-       "turns" => turns,
-       "truncated" => truncated,
-       "next_cursor" => next_cursor
-     }}
+      {:ok,
+       %{
+         "memories" => memories,
+         "turns" => turns,
+         "truncated" => truncated,
+         "next_cursor" => next_cursor
+       }}
     else
       {:error, :invalid_cursor} -> error(:bad_request, "invalid_params", "invalid cursor")
     end
