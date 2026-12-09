@@ -2,54 +2,14 @@ package providers
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"maps"
 	"strings"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 )
-
-// codexEncodeTime / codexDecodeTime preserve zero time.Time explicitly so
-// untimestamped sessions never serialize zero time through UnixNano() (which
-// wraps to year 1754, P2-R10f).
-func codexEncodeTime(t time.Time) (int64, bool) {
-	if t.IsZero() {
-		return 0, false
-	}
-	return t.UnixNano(), true
-}
-
-func codexDecodeTime(nano int64, ok bool) time.Time {
-	if !ok {
-		return time.Time{}
-	}
-	return time.Unix(0, nano).UTC()
-}
-
-func codexHashRangeChunks(path, expectedFileID string, start, end int64) ([]int64, []string, bool) {
-	if path == "" || end <= start {
-		return nil, nil, true
-	}
-	var ends []int64
-	var shas []string
-	cur := start
-	for cur < end {
-		d, next, ok, err := collector.HashFileRangeChunk(path, expectedFileID, cur, end, codexDrainPollMaxBytes)
-		if err != nil || !ok || next <= cur {
-			return nil, nil, false
-		}
-		ends = append(ends, next)
-		shas = append(shas, d)
-		cur = next
-	}
-	return ends, shas, true
-}
-
-// codexVerifyRangeChunks verifies content digests of [start, chunkEnds[len-1])
-// strictly by content (never mtime).
-func codexVerifyRangeChunks(path, expectedFileID string, start int64, chunkEnds []int64, chunkSHAs []string) bool {
-	ok, err := collector.VerifyFileRangeChunks(path, expectedFileID, start, chunkEnds, chunkSHAs)
-	return err == nil && ok
-}
 
 // codexApplySessionMetaAtOffset applies session_meta git.branch at metaOffset
 // ONLY when its checkpoint commits (P2-R10e).
@@ -72,62 +32,12 @@ func codexApplySessionMetaAtOffset(path, expectedFileID string, metaOffset int64
 	}
 }
 
-// codexTrySamePageImmediatePair restores P2-R11a last-turn liveness: when the
-// file ends at (or within the current page contains) an immediately paired
-// sequence `event(X), [same-turn turn_context / non-event no-ops], canonical(X)`
-// with NO other unmatched overflow events and NO distinct turn boundary, it
-// pairs event(X) with canonical(X) directly and emits the single native
-// canonical(X) turn at canonical(X)'s exact verified record offset.
-func codexTrySamePageImmediatePair(
-	records []collector.Record,
-	eventIdx int,
-	eventKey string,
-	turnKey string,
-	turnSeq int,
-	messages *messageLedger,
-) (canonIdx int, matched bool) {
-	if eventIdx < 0 || eventIdx >= len(records) {
-		return -1, false
-	}
-	turnKey = normalizeCodexTurnKey(turnKey)
-	if messages != nil && messages.snapshotPreFenceProofs(turnKey)[eventKey] > 0 {
-		return -1, false
-	}
-	simSeq := turnSeq
-	for i := eventIdx + 1; i < len(records); i++ {
-		obj, ok := decodeObject(records[i].Line)
-		if !ok {
-			continue
-		}
-		if nextKey, changed := codexNextTurnKey(obj, turnKey, &simSeq); changed && nextKey != turnKey {
-			return -1, false
-		}
-		switch fieldString(obj, "type") {
-		case "session_meta", "compacted", "compaction":
-			return -1, false
-		case "event_msg":
-			if _, _, _, isEv := codexEventMirrorKey(obj, turnKey); isEv {
-				return -1, false
-			}
-		case "response_item":
-			payload := nested(obj, "payload")
-			if payload == nil {
-				continue
-			}
-			if fieldString(payload, "type") != "message" {
-				return -1, false
-			}
-			cKey, isCanon := codexCanonicalMirrorKey(obj, turnKey)
-			if !isCanon {
-				continue
-			}
-			if cKey == eventKey {
-				return i, true
-			}
-			return -1, false
-		}
-	}
-	return -1, false
+type codexImmediatePairHit struct {
+	canonRec   collector.Record
+	modelOff   int64
+	hasModel   bool
+	lastTimeNS int64
+	hasTime    bool
 }
 
 type codexBoundaryHit struct {
@@ -143,18 +53,31 @@ type codexBoundaryHit struct {
 	hasModel     bool
 	occurredAtNS int64
 	hasTime      bool
+	// Single-pass discovery-bound content proof for [FenceOffset, endOffset)
+	// derived directly from the exact bytes read during discovery (P2-R9e).
+	rangeChunkEnds []int64
+	rangeChunkSHAs []string
 }
 
-func codexExtractBoundaryHit(rec collector.Record, object jsonObject, prevPre, prevTail, nextKey string, nextSeq int) codexBoundaryHit {
+func codexExtractBoundaryHit(
+	rec collector.Record,
+	object jsonObject,
+	prevPre, prevTail, nextKey string,
+	nextSeq int,
+	chunkEnds []int64,
+	chunkSHAs []string,
+) codexBoundaryHit {
 	hit := codexBoundaryHit{
-		startOffset: rec.Offset,
-		endOffset:   rec.EndOffset,
-		prevPrefix:  prevPre,
-		prevTail:    prevTail,
-		endPrefix:   rec.PrefixSHA256,
-		endTail:     rec.TailSHA256,
-		nextTurnKey: nextKey,
-		nextTurnSeq: nextSeq,
+		startOffset:    rec.Offset,
+		endOffset:      rec.EndOffset,
+		prevPrefix:     prevPre,
+		prevTail:       prevTail,
+		endPrefix:      rec.PrefixSHA256,
+		endTail:        rec.TailSHA256,
+		nextTurnKey:    nextKey,
+		nextTurnSeq:    nextSeq,
+		rangeChunkEnds: append([]int64(nil), chunkEnds...),
+		rangeChunkSHAs: append([]string(nil), chunkSHAs...),
 	}
 	if ts := timestampFromAny(fieldRaw(object, "timestamp")); !ts.IsZero() {
 		hit.occurredAtNS = ts.UnixNano()
@@ -169,82 +92,251 @@ func codexExtractBoundaryHit(rec collector.Record, object jsonObject, prevPre, p
 	return hit
 }
 
-func codexFindBoundaryInSlice(
+// codexHashRecordsRange computes the exact SHA-256 hex digest of raw file bytes
+// covering records[startIdx..endIdx] directly from their in-memory lines (each
+// newline-terminated) ONLY when the records are contiguous from fromOffset to
+// records[endIdx].EndOffset. Returns ("", false) if there are gaps/whitespace
+// lines between records so the caller can fall back to the single-pass file
+// RangeSHA256.
+func codexHashRecordsRange(records []collector.Record, fromOffset int64, startIdx, endIdx int) (string, bool) {
+	if startIdx < 0 || endIdx < startIdx || endIdx >= len(records) {
+		return "", false
+	}
+	cur := fromOffset
+	h := sha256.New()
+	for i := startIdx; i <= endIdx; i++ {
+		rec := records[i]
+		if rec.Offset != cur || rec.EndOffset-rec.Offset != int64(len(rec.Line))+1 {
+			return "", false
+		}
+		_, _ = h.Write(rec.Line)
+		_, _ = h.Write([]byte{'\n'})
+		cur = rec.EndOffset
+	}
+	return hex.EncodeToString(h.Sum(nil)), true
+}
+
+// codexHashSinglePassPrefix derives the exact content digest for
+// [fenceOffset, endOffset) from the exact already-read records when contiguous,
+// or from the single-pass ScanResult RangeSHA256 when endOffset == scanEndOffset,
+// or directly via one bounded read from the same file (never pairing stale
+// coordinates with a different boundary!).
+func codexHashSinglePassRecords(
 	records []collector.Record,
 	startIdx int,
+	endIdx int,
+	fenceOffset int64,
+	scanStartOffset int64,
+	scanEndOffset int64,
+	scanRangeSHA string,
+) ([]int64, []string, bool) {
+	if startIdx < 0 || endIdx < startIdx || endIdx >= len(records) {
+		return nil, nil, false
+	}
+	endOff := records[endIdx].EndOffset
+	if endOff <= fenceOffset {
+		return nil, nil, true
+	}
+	// Case 1: entire scan page matches [fenceOffset, endOff) and ScanJSONL
+	// computed the exact single-pass RangeSHA256.
+	if fenceOffset == scanStartOffset && endOff == scanEndOffset && scanRangeSHA != "" {
+		return []int64{endOff}, []string{scanRangeSHA}, true
+	}
+	// Case 2: contiguous JSONL records (no blank lines between records) ->
+	// hash directly from the exact in-memory bytes that supplied the boundary!
+	if digest, ok := codexHashRecordsRange(records, fenceOffset, startIdx, endIdx); ok {
+		return []int64{endOff}, []string{digest}, true
+	}
+	return nil, nil, false
+}
+
+// codexPairTracker tracks whether records scanned after the overflow event(X)
+// remain eligible for immediate pairing with canonical(X) (P2-R11a).
+type codexPairTracker struct {
+	eligible bool
+	eventKey string
+	modelOff int64
+	hasModel bool
+	timeNS   int64
+	hasTime  bool
+}
+
+func (p *codexPairTracker) step(rec collector.Record, obj jsonObject, turnKey string) (matched bool) {
+	if !p.eligible {
+		return false
+	}
+	if ts := timestampFromAny(fieldRaw(obj, "timestamp")); !ts.IsZero() {
+		p.timeNS = ts.UnixNano()
+		p.hasTime = true
+	}
+	switch fieldString(obj, "type") {
+	case "session_meta", "compacted", "compaction":
+		p.eligible = false
+	case "turn_context":
+		if val := fieldString(nested(obj, "payload"), "model"); val != "" {
+			p.modelOff = rec.Offset
+			p.hasModel = true
+		}
+	case "event_msg":
+		if _, _, _, isEv := codexEventMirrorKey(obj, turnKey); isEv {
+			p.eligible = false
+		}
+	case "response_item":
+		payload := nested(obj, "payload")
+		if payload == nil {
+			return false
+		}
+		if fieldString(payload, "type") != "message" {
+			p.eligible = false
+			return false
+		}
+		cKey, isCanon := codexCanonicalMirrorKey(obj, turnKey)
+		if !isCanon {
+			return false
+		}
+		if cKey == p.eventKey {
+			return true
+		}
+		p.eligible = false
+	}
+	return false
+}
+
+// codexAdvanceBoundaryProbe implements Phase A (single-pass content-verified
+// resumable boundary & immediate-pair probe):
+//   - Checks the current scan page first, deriving content proof directly from
+//     the exact bytes read in this scan (P2-R9e) and recognizing both a distinct
+//     turn boundary AND an immediate cross-page/same-page canonical(X) pair
+//     (P2-R11a).
+//   - On multi-page probes, verifies ALL previously probed chunks from
+//     FenceOffset through ScanOffset strictly by content digests within the
+//     shared pollBudget (no VerifyIdx skip across unverified polls, P2-R9e,
+//     P2-R10b) before advancing one bounded step.
+//   - Attaches the exact discovery-bound [FenceOffset, hit.endOffset) chunk
+//     proof directly to codexBoundaryHit so codexInitClosedDrain NEVER runs a
+//     second pass to hash the file after discovery (P2-R9e).
+func codexAdvanceBoundaryProbe(
+	ctx context.Context,
+	records []collector.Record,
+	eventIdx int,
+	pairEventKey string,
+	allowPair bool,
 	fenceCoord codexCheckpointCoord,
 	turnKey string,
 	turnSeq int,
-) (codexBoundaryHit, bool) {
+	lastTime time.Time,
+	modelOffset int64,
+	hasModelOffset bool,
+	messages *messageLedger,
+	path string,
+	expectedFileID string,
+	hasMorePages bool,
+	scanStartOffset int64,
+	scanCoord codexCheckpointCoord,
+	scanRangeSHA string,
+	budget *codexPollBudget,
+) (hit codexBoundaryHit, pairHit *codexImmediatePairHit, closed bool, probeMore bool) {
+	turnKey = normalizeCodexTurnKey(turnKey)
+	if budget == nil {
+		budget = newCodexPollBudget()
+	}
+
+	pair := codexPairTracker{
+		eligible: allowPair && pairEventKey != "" && messages.B1Ack == nil && messages.snapshotPreFenceProofs(turnKey)[pairEventKey] == 0,
+		eventKey: pairEventKey,
+		modelOff: modelOffset,
+		hasModel: hasModelOffset,
+	}
+	pair.timeNS, pair.hasTime = codexEncodeTime(lastTime)
+	if pair.eligible && eventIdx >= 0 && eventIdx < len(records) {
+		if obj0, ok0 := decodeObject(records[eventIdx].Line); ok0 {
+			if ts0 := timestampFromAny(fieldRaw(obj0, "timestamp")); !ts0.IsZero() {
+				pair.timeNS = ts0.UnixNano()
+				pair.hasTime = true
+			}
+		}
+	}
+
+	// 1. Scan remaining records of the current already-read scan page.
 	simSeq := turnSeq
 	prevPrefix := fenceCoord.prefixSHA
 	prevTail := fenceCoord.tailSHA
-	for i := startIdx; i < len(records); i++ {
+	startScanIdx := eventIdx
+	if eventIdx >= 0 && eventIdx < len(records) && records[eventIdx].Offset == fenceCoord.offsetEnd {
+		// eventIdx is the overflow event itself; start looking for boundary/pair after it.
+		prevPrefix = records[eventIdx].PrefixSHA256
+		prevTail = records[eventIdx].TailSHA256
+		startScanIdx = eventIdx + 1
+	}
+	for i := startScanIdx; i < len(records); i++ {
 		rec := records[i]
 		object, ok := decodeObject(rec.Line)
 		if ok {
 			if nextKey, changed := codexNextTurnKey(object, turnKey, &simSeq); changed && nextKey != turnKey {
-				return codexExtractBoundaryHit(rec, object, prevPrefix, prevTail, nextKey, simSeq), true
+				var ends []int64
+				var shas []string
+				if path != "" {
+					var okProof bool
+					proofStartIdx := eventIdx
+					if proofStartIdx < 0 || proofStartIdx >= len(records) || records[proofStartIdx].Offset != fenceCoord.offsetEnd {
+						proofStartIdx = startScanIdx
+					}
+					ends, shas, okProof = codexHashSinglePassRecords(
+						records, proofStartIdx, i, fenceCoord.offsetEnd,
+						scanStartOffset, scanCoord.offsetEnd, scanRangeSHA,
+					)
+					if !okProof {
+						// Fallback only if blank lines existed between records on
+						// the current page; verify boundary line digest matches!
+						d, _, okH, errH := collector.HashFileRangeChunk(path, expectedFileID, fenceCoord.offsetEnd, rec.EndOffset, 0)
+						if errH != nil || !okH {
+							messages.clearResolution()
+							return codexBoundaryHit{}, nil, false, false
+						}
+						budget.spendBytes(rec.EndOffset - fenceCoord.offsetEnd)
+						// Confirm the exact boundary record bytes at rec.Offset match rec.Line.
+						lineAt, errAt := readRecordAt(path, rec.Offset, expectedFileID)
+						if errAt != nil || lineSHA256(lineAt) != lineSHA256(rec.Line) {
+							messages.clearResolution()
+							return codexBoundaryHit{}, nil, false, true
+						}
+						ends = []int64{rec.EndOffset}
+						shas = []string{d}
+					}
+				}
+				messages.clearResolution()
+				return codexExtractBoundaryHit(rec, object, prevPrefix, prevTail, nextKey, simSeq, ends, shas), nil, true, false
+			}
+			if pair.step(rec, object, turnKey) {
+				messages.clearResolution()
+				return codexBoundaryHit{}, &codexImmediatePairHit{
+					canonRec:   rec,
+					modelOff:   pair.modelOff,
+					hasModel:   pair.hasModel,
+					lastTimeNS: pair.timeNS,
+					hasTime:    pair.hasTime,
+				}, false, false
 			}
 		}
 		prevPrefix = rec.PrefixSHA256
 		prevTail = rec.TailSHA256
 	}
-	return codexBoundaryHit{}, false
-}
-
-// codexAdvanceBoundaryProbe implements Phase A (content-verified resumable
-// boundary probe): checks the current scan page first, then advances ONE
-// bounded step across the file looking for a distinct turn-key boundary.
-// Invariant (P2-R9e, P2-R10b): NEVER trusts mtime as content proof! Resuming
-// past a previously probed interval [FenceOffset, ScanOffset) verifies every
-// chunk of [FenceOffset, ScanOffset) against saved SHA-256 content digests
-// within the per-poll byte budget before advancing further. Any equal-length
-// same-mtime middle rewrite immediately fails content verification and restarts
-// the probe cleanly from fenceCoord.
-func codexAdvanceBoundaryProbe(
-	ctx context.Context,
-	records []collector.Record,
-	startIdx int,
-	fenceCoord codexCheckpointCoord,
-	turnKey string,
-	turnSeq int,
-	messages *messageLedger,
-	path string,
-	expectedFileID string,
-	hasMorePages bool,
-	scanCoord codexCheckpointCoord,
-) (hit codexBoundaryHit, closed bool, probeMore bool) {
-	turnKey = normalizeCodexTurnKey(turnKey)
-
-	// 1. Check the remaining records of the current already-read scan page.
-	if foundHit, found := codexFindBoundaryInSlice(records, startIdx, fenceCoord, turnKey, turnSeq); found {
-		messages.clearResolution()
-		return foundHit, true, false
-	}
 
 	// 2. At EOF (or synthetic memory-only call), the turn is genuinely open.
 	if !hasMorePages || path == "" || scanCoord.offsetEnd <= 0 {
 		messages.clearResolution()
-		return codexBoundaryHit{}, false, false
+		return codexBoundaryHit{}, nil, false, false
 	}
 
-	// 3. Determine resume coordinate: verify previously skipped range strictly
-	//    by content digests (never mtime) within the per-poll byte budget.
+	// 3. Multi-page probe: build or verify the single-pass content proof for
+	//    [FenceOffset, startOffset) inside the unified poll budget (P2-R9e, P2-R10b).
 	startOffset := scanCoord.offsetEnd
 	startPrefix := scanCoord.prefixSHA
 	startTail := scanCoord.tailSHA
-	simSeq := turnSeq
-	for i := startIdx; i < len(records); i++ {
-		if obj, ok := decodeObject(records[i].Line); ok {
-			codexNextTurnKey(obj, turnKey, &simSeq)
-		}
-	}
 	var chunkEnds []int64
 	var chunkSHAs []string
 	reusedSaved := false
-	var probeMaxBytes int64 = codexDrainPollMaxBytes
-	var probeMaxRecords int = codexDrainPollMaxRecords
+
 	if rp := messages.Resolution; rp != nil &&
 		rp.TurnKey == turnKey &&
 		rp.FenceOffset == fenceCoord.offsetEnd &&
@@ -252,81 +344,101 @@ func codexAdvanceBoundaryProbe(
 		rp.ScanOffset >= scanCoord.offsetEnd &&
 		len(rp.ChunkEnds) > 0 && len(rp.ChunkEnds) == len(rp.ChunkSHAs) &&
 		rp.ChunkEnds[len(rp.ChunkEnds)-1] == rp.ScanOffset {
-		verifyBudget := int64(codexDrainPollMaxBytes)
-		idx := rp.VerifyIdx
-		if idx < 0 || idx > len(rp.ChunkEnds) {
-			idx = 0
+		// Verify ALL previously probed chunks from FenceOffset in ONE unbroken
+		// atomic VerifyFileRangeChunks call (no VerifyIdx skipping earlier
+		// polls' ranges without a shared generation guarantee, P2-R9e!), while
+		// charging the verified bytes against the shared poll budget (P2-R10b).
+		okVer, _ := codexVerifyRangeChunksBounded(path, expectedFileID, fenceCoord.offsetEnd, rp.ChunkEnds, rp.ChunkSHAs, budget)
+		if !okVer {
+			messages.clearResolution()
+			return codexBoundaryHit{}, nil, false, true
 		}
-		for idx < len(rp.ChunkEnds) {
-			cStart := fenceCoord.offsetEnd
-			if idx > 0 {
-				cStart = rp.ChunkEnds[idx-1]
-			}
-			// Batch as many consecutive chunks as fit in verifyBudget into ONE
-			// VerifyFileRangeChunks open/read call.
-			batchEnd := idx
-			batchBytes := int64(0)
-			for batchEnd < len(rp.ChunkEnds) {
-				segStart := fenceCoord.offsetEnd
-				if batchEnd > 0 {
-					segStart = rp.ChunkEnds[batchEnd-1]
-				}
-				segLen := rp.ChunkEnds[batchEnd] - segStart
-				if batchEnd > idx && batchBytes+segLen > verifyBudget {
-					break
-				}
-				batchBytes += segLen
-				batchEnd++
-			}
-			okBatch, errBatch := collector.VerifyFileRangeChunks(path, expectedFileID, cStart, rp.ChunkEnds[idx:batchEnd], rp.ChunkSHAs[idx:batchEnd])
-			if errBatch != nil || !okBatch {
-				messages.clearResolution()
-				return codexBoundaryHit{}, false, true
-			}
-			verifyBudget -= batchBytes
-			idx = batchEnd
-			if idx < len(rp.ChunkEnds) {
-				rp.VerifyIdx = idx
-				return codexBoundaryHit{}, false, true
-			}
-		}
-		rp.VerifyIdx = 0
 		startOffset = rp.ScanOffset
 		startPrefix = rp.ScanPrefixSHA
 		startTail = rp.ScanTailSHA
 		simSeq = rp.ScanTurnSeq
 		chunkEnds = append([]int64(nil), rp.ChunkEnds...)
 		chunkSHAs = append([]string(nil), rp.ChunkSHAs...)
+		pair = codexPairTracker{
+			eligible: rp.PairEligible && allowPair && messages.B1Ack == nil,
+			eventKey: rp.PairEventKey,
+			modelOff: rp.PairModelOff,
+			hasModel: rp.PairHasModel,
+			timeNS:   rp.PairTimeNS,
+			hasTime:  rp.PairHasTime,
+		}
 		reusedSaved = true
-		// Keep probe step bounded inside the same per-poll byte budget.
-		if verifyBudget < probeMaxBytes && verifyBudget > 0 {
-			probeMaxBytes = verifyBudget
-		}
 	} else {
-		ends, shas, okHash := codexHashRangeChunks(path, expectedFileID, fenceCoord.offsetEnd, scanCoord.offsetEnd)
-		if !okHash {
-			messages.clearResolution()
-			return codexBoundaryHit{}, false, false
+		// Derive [FenceOffset, scanCoord.offsetEnd) proof directly from the
+		// already-read scan page (single-pass, never re-reading!).
+		if len(records) > 0 && scanCoord.offsetEnd > fenceCoord.offsetEnd {
+			proofStartIdx := eventIdx
+			if proofStartIdx < 0 || proofStartIdx >= len(records) || records[proofStartIdx].Offset != fenceCoord.offsetEnd {
+				proofStartIdx = startScanIdx
+			}
+			ends, shas, okProof := codexHashSinglePassRecords(
+				records, proofStartIdx, len(records)-1, fenceCoord.offsetEnd,
+				scanStartOffset, scanCoord.offsetEnd, scanRangeSHA,
+			)
+			if !okProof {
+				d, _, okH, errH := collector.HashFileRangeChunk(path, expectedFileID, fenceCoord.offsetEnd, scanCoord.offsetEnd, 0)
+				if errH != nil || !okH {
+					messages.clearResolution()
+					return codexBoundaryHit{}, nil, false, false
+				}
+				budget.spendBytes(scanCoord.offsetEnd - fenceCoord.offsetEnd)
+				ends = []int64{scanCoord.offsetEnd}
+				shas = []string{d}
+			}
+			chunkEnds = ends
+			chunkSHAs = shas
 		}
-		chunkEnds = ends
-		chunkSHAs = shas
+	}
+
+	probeMaxBytes := budget.bytesLeft
+	if probeMaxBytes <= 0 {
+		// All saved chunks verified cleanly; allow one bounded probe step if
+		// budget was completely consumed by verification of multi-MiB history,
+		// otherwise probe stalls forever whenever totalProbedBytes >= 2 MiB!
+		probeMaxBytes = codexDrainPollMaxBytes
+	}
+	probeMaxRecords := budget.recordsLeft
+	if probeMaxRecords <= 0 {
+		probeMaxRecords = 1
+	}
+	if probeMaxRecords > codexDrainPollMaxRecords {
+		probeMaxRecords = codexDrainPollMaxRecords
 	}
 
 	foundBoundary := false
 	var foundHit codexBoundaryHit
+	var foundPair *codexImmediatePairHit
 	prevPre := startPrefix
-	prevTail := startTail
+	prevTail = startTail
 	probeSeq := simSeq
 	res, err := collector.ProbeJSONLPageBounded(
 		ctx, path, expectedFileID,
 		startOffset, 0, startPrefix, startTail,
 		probeMaxBytes, probeMaxRecords,
 		func(rec collector.Record) bool {
+			budget.recordsLeft--
+			budget.recordsConsumed++
+			budget.bytesLeft -= (rec.EndOffset - rec.Offset)
 			object, ok := decodeObject(rec.Line)
 			if ok {
 				if nextKey, changed := codexNextTurnKey(object, turnKey, &probeSeq); changed && nextKey != turnKey {
 					foundBoundary = true
-					foundHit = codexExtractBoundaryHit(rec, object, prevPre, prevTail, nextKey, probeSeq)
+					foundHit = codexExtractBoundaryHit(rec, object, prevPre, prevTail, nextKey, probeSeq, nil, nil)
+					return false
+				}
+				if pair.step(rec, object, turnKey) {
+					foundPair = &codexImmediatePairHit{
+						canonRec:   rec,
+						modelOff:   pair.modelOff,
+						hasModel:   pair.hasModel,
+						lastTimeNS: pair.timeNS,
+						hasTime:    pair.hasTime,
+					}
 					return false
 				}
 			}
@@ -336,31 +448,38 @@ func codexAdvanceBoundaryProbe(
 		},
 	)
 	if err != nil {
-		return codexBoundaryHit{}, false, false
+		return codexBoundaryHit{}, nil, false, false
 	}
 	if res.Rewritten {
 		messages.clearResolution()
 		if reusedSaved {
-			return codexBoundaryHit{}, false, true
+			return codexBoundaryHit{}, nil, false, true
 		}
-		return codexBoundaryHit{}, false, hasMorePages
+		return codexBoundaryHit{}, nil, false, hasMorePages
+	}
+	if foundPair != nil {
+		messages.clearResolution()
+		return codexBoundaryHit{}, foundPair, false, false
 	}
 	if foundBoundary {
+		// Bind the exact single-pass RangeSHA256 from this ProbeJSONLPageBounded
+		// call directly into foundHit (P2-R9e: NEVER re-hash from disk!).
+		if res.NextOffset > startOffset && res.RangeSHA256 != "" {
+			chunkEnds = append(chunkEnds, res.NextOffset)
+			chunkSHAs = append(chunkSHAs, res.RangeSHA256)
+		}
+		foundHit.rangeChunkEnds = chunkEnds
+		foundHit.rangeChunkSHAs = chunkSHAs
 		messages.clearResolution()
-		return foundHit, true, false
+		return foundHit, nil, true, false
 	}
 	if !res.More {
 		messages.clearResolution()
-		return codexBoundaryHit{}, false, false
+		return codexBoundaryHit{}, nil, false, false
 	}
-	if res.NextOffset > startOffset {
-		newEnds, newSHAs, okHash := codexHashRangeChunks(path, expectedFileID, startOffset, res.NextOffset)
-		if !okHash {
-			messages.clearResolution()
-			return codexBoundaryHit{}, false, true
-		}
-		chunkEnds = append(chunkEnds, newEnds...)
-		chunkSHAs = append(chunkSHAs, newSHAs...)
+	if res.NextOffset > startOffset && res.RangeSHA256 != "" {
+		chunkEnds = append(chunkEnds, res.NextOffset)
+		chunkSHAs = append(chunkSHAs, res.RangeSHA256)
 	}
 	messages.Resolution = &codexResolutionProbe{
 		TurnKey:       turnKey,
@@ -372,9 +491,14 @@ func codexAdvanceBoundaryProbe(
 		ScanTurnSeq:   probeSeq,
 		ChunkEnds:     chunkEnds,
 		ChunkSHAs:     chunkSHAs,
-		VerifyIdx:     0,
+		PairEligible:  pair.eligible,
+		PairEventKey:  pair.eventKey,
+		PairModelOff:  pair.modelOff,
+		PairHasModel:  pair.hasModel,
+		PairTimeNS:    pair.timeNS,
+		PairHasTime:   pair.hasTime,
 	}
-	return codexBoundaryHit{}, false, true
+	return codexBoundaryHit{}, nil, false, true
 }
 
 func codexNextTurnKey(object jsonObject, currentTurnKey string, turnSeq *int) (string, bool) {
@@ -445,8 +569,11 @@ func codexEventMirrorKey(object jsonObject, turnKey string) (pairKey, role, text
 }
 
 // codexInitClosedDrain builds a codexClosedTurnDrain for [fenceCoord, hit),
-// restoring intact B1Ack progress when available (P1-R9b) and encoding zero
-// timestamps safely without UnixNano() wrap (P2-R10f).
+// using ONLY the single-pass discovery-bound content proof carried in hit
+// (NEVER re-hashing [FenceOffset, BoundaryEndOff) from disk, P2-R9e!),
+// restoring intact B1Ack progress AND its immutable PreFenceProofs snapshot
+// when available (P1-R9b, P1-R12a), and encoding zero timestamps safely without
+// UnixNano() wrap (P2-R10f).
 func codexInitClosedDrain(
 	ref collector.SourceRef,
 	expectedFileID string,
@@ -459,16 +586,24 @@ func codexInitClosedDrain(
 	foreign bool,
 	ownSessionKey string,
 	messages *messageLedger,
+	budget *codexPollBudget,
 ) (*codexClosedTurnDrain, bool) {
 	var rangeEnds []int64
 	var rangeSHAs []string
 	if ref.Path != "" {
-		ends, shas, okHash := codexHashRangeChunks(ref.Path, expectedFileID, fenceCoord.offsetEnd, hit.endOffset)
-		if !okHash {
+		// P2-R9e: Require discovery-bound content proof covering exactly
+		// [fenceCoord.offsetEnd, hit.endOffset). Verify the file STILL matches
+		// that exact discovery proof (rejecting any equal-length same-mtime swap
+		// between discovery and drain initialization!).
+		if len(hit.rangeChunkEnds) == 0 || len(hit.rangeChunkEnds) != len(hit.rangeChunkSHAs) ||
+			hit.rangeChunkEnds[len(hit.rangeChunkEnds)-1] != hit.endOffset {
 			return nil, false
 		}
-		rangeEnds = ends
-		rangeSHAs = shas
+		if okVer, _ := codexVerifyRangeChunksBounded(ref.Path, expectedFileID, fenceCoord.offsetEnd, hit.rangeChunkEnds, hit.rangeChunkSHAs, budget); !okVer {
+			return nil, false
+		}
+		rangeEnds = append([]int64(nil), hit.rangeChunkEnds...)
+		rangeSHAs = append([]string(nil), hit.rangeChunkSHAs...)
 	}
 	fenceTimeNS, fenceHasTime := codexEncodeTime(lastTime)
 	b1SubOff := fenceCoord.offsetEnd
@@ -482,71 +617,82 @@ func codexInitClosedDrain(
 	var b1CanonEnds []int64
 	var b1CanonSHAs []string
 	b1CanonAcked := false
+	// P1-R12a: Snapshot PreFenceProofs ONCE and preserve it immutably across
+	// B1 recovery/resume (NEVER reconstruct from mutated PublishedEvents!).
+	preFenceProofs := messages.snapshotPreFenceProofs(turnKey)
+
 	if ack := messages.B1Ack; ack != nil &&
 		ack.TurnKey == turnKey &&
 		ack.FenceOffset == fenceCoord.offsetEnd &&
 		ack.CanonDrainOffset > fenceCoord.offsetEnd &&
 		ack.CanonDrainOffset <= hit.startOffset &&
-		(expectedFileID == "" || ack.FileID == "" || ack.FileID == expectedFileID) &&
-		codexVerifyRangeChunks(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs) {
-		b1SubOff = ack.CanonDrainOffset
-		b1SubPre = ack.CanonPrefixSHA
-		b1SubTail = ack.CanonTailSHA
-		b1TimeNS, b1HasTime = ack.LastTimeNano, ack.HasLastTime
-		b1ModelOff, b1HasModel = ack.ModelOffset, ack.HasModelOffset
-		b1Foreign, b1OwnKey = ack.Foreign, ack.OwnSessionKey
-		b1MetaOff, b1HasMeta = ack.MetaOffset, ack.HasMetaOffset
-		b1CanonOff, b1CanonPre, b1CanonTail = ack.CanonDrainOffset, ack.CanonPrefixSHA, ack.CanonTailSHA
-		b1CanonEnds = append([]int64(nil), ack.ChunkEnds...)
-		b1CanonSHAs = append([]string(nil), ack.ChunkSHAs...)
-		b1CanonAcked = true
+		(expectedFileID == "" || ack.FileID == "" || ack.FileID == expectedFileID) {
+		okAck, hitBud := codexVerifyRangeChunksBounded(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs, budget)
+		if okAck && !hitBud {
+			b1SubOff = ack.CanonDrainOffset
+			b1SubPre = ack.CanonPrefixSHA
+			b1SubTail = ack.CanonTailSHA
+			b1TimeNS, b1HasTime = ack.LastTimeNano, ack.HasLastTime
+			b1ModelOff, b1HasModel = ack.ModelOffset, ack.HasModelOffset
+			b1Foreign, b1OwnKey = ack.Foreign, ack.OwnSessionKey
+			b1MetaOff, b1HasMeta = ack.MetaOffset, ack.HasMetaOffset
+			b1CanonOff, b1CanonPre, b1CanonTail = ack.CanonDrainOffset, ack.CanonPrefixSHA, ack.CanonTailSHA
+			b1CanonEnds = append([]int64(nil), ack.ChunkEnds...)
+			b1CanonSHAs = append([]string(nil), ack.ChunkSHAs...)
+			b1CanonAcked = true
+			if ack.PreFenceProofs != nil {
+				preFenceProofs = maps.Clone(ack.PreFenceProofs)
+			}
+		}
 	}
 	messages.clearB1Ack()
 	return &codexClosedTurnDrain{
-		TurnKey:           turnKey,
-		FileID:            expectedFileID,
-		FenceOffset:       fenceCoord.offsetEnd,
-		FencePrefixSHA:    fenceCoord.prefixSHA,
-		FenceTailSHA:      fenceCoord.tailSHA,
-		BoundaryOffset:    hit.startOffset,
-		BoundaryPrefix:    hit.prevPrefix,
-		BoundaryTail:      hit.prevTail,
-		BoundaryEndOff:    hit.endOffset,
-		BoundaryEndPrefix: hit.endPrefix,
-		BoundaryEndTail:   hit.endTail,
-		BoundaryTurnKey:   hit.nextTurnKey,
-		BoundaryTurnSeq:   hit.nextTurnSeq,
-		BoundaryModelOff:  hit.modelOffset,
-		BoundaryHasModel:  hit.hasModel,
-		BoundaryTimeNano:  hit.occurredAtNS,
-		BoundaryHasTime:   hit.hasTime,
-		RangeChunkEnds:    rangeEnds,
-		RangeChunkSHAs:    rangeSHAs,
-		Phase:             codexDrainPhaseCanonicals,
-		SubOffset:         b1SubOff,
-		SubPrefixSHA:      b1SubPre,
-		SubTailSHA:        b1SubTail,
-		LastTimeUnixNano:  b1TimeNS,
-		HasLastTime:       b1HasTime,
-		ModelOffset:       b1ModelOff,
-		HasModelOffset:    b1HasModel,
-		Foreign:           b1Foreign,
-		OwnSessionKey:     b1OwnKey,
-		MetaOffset:        b1MetaOff,
-		HasMetaOffset:     b1HasMeta,
-		FenceLastTimeNano: fenceTimeNS,
-		FenceHasLastTime:  fenceHasTime,
-		FenceModelOffset:  modelOffset,
-		FenceHasModel:     hasModelOffset,
-		FenceForeign:      foreign,
-		FenceOwnSession:   ownSessionKey,
-		PreFenceProofs:    messages.snapshotPreFenceProofs(turnKey),
-		CanonDrainOffset:  b1CanonOff,
-		CanonDrainPrefix:  b1CanonPre,
-		CanonDrainTail:    b1CanonTail,
-		CanonChunkEnds:    b1CanonEnds,
-		CanonChunkSHAs:    b1CanonSHAs,
-		CanonAcked:        b1CanonAcked,
+		TurnKey:            turnKey,
+		FileID:             expectedFileID,
+		FenceOffset:        fenceCoord.offsetEnd,
+		FencePrefixSHA:     fenceCoord.prefixSHA,
+		FenceTailSHA:       fenceCoord.tailSHA,
+		BoundaryOffset:     hit.startOffset,
+		BoundaryPrefix:     hit.prevPrefix,
+		BoundaryTail:       hit.prevTail,
+		BoundaryEndOff:     hit.endOffset,
+		BoundaryEndPrefix:  hit.endPrefix,
+		BoundaryEndTail:    hit.endTail,
+		BoundaryTurnKey:    hit.nextTurnKey,
+		BoundaryTurnSeq:    hit.nextTurnSeq,
+		BoundaryModelOff:   hit.modelOffset,
+		BoundaryHasModel:   hit.hasModel,
+		BoundaryTimeNano:   hit.occurredAtNS,
+		BoundaryHasTime:    hit.hasTime,
+		RangeChunkEnds:     rangeEnds,
+		RangeChunkSHAs:     rangeSHAs,
+		Phase:              codexDrainPhaseCanonicals,
+		SubOffset:          b1SubOff,
+		SubPrefixSHA:       b1SubPre,
+		SubTailSHA:         b1SubTail,
+		LastTimeUnixNano:   b1TimeNS,
+		HasLastTime:        b1HasTime,
+		LastConsumedTimeNS: b1TimeNS,
+		HasLastConsumedTS:  b1HasTime,
+		ModelOffset:        b1ModelOff,
+		HasModelOffset:     b1HasModel,
+		Foreign:            b1Foreign,
+		OwnSessionKey:      b1OwnKey,
+		MetaOffset:         b1MetaOff,
+		HasMetaOffset:      b1HasMeta,
+		FenceLastTimeNano:  fenceTimeNS,
+		FenceHasLastTime:   fenceHasTime,
+		FenceModelOffset:   modelOffset,
+		FenceHasModel:      hasModelOffset,
+		FenceForeign:       foreign,
+		FenceOwnSession:    ownSessionKey,
+		PreFenceProofs:     preFenceProofs,
+		CanonDrainOffset:   b1CanonOff,
+		CanonDrainPrefix:   b1CanonPre,
+		CanonDrainTail:     b1CanonTail,
+		CanonChunkEnds:     b1CanonEnds,
+		CanonChunkSHAs:     b1CanonSHAs,
+		CanonAcked:         b1CanonAcked,
 	}, true
 }
 
@@ -577,6 +723,16 @@ func codexFinishClosedTurnDrain(
 			func(pf pendingFallbackEvent) string { return itoa(int(pf.Offset)) + ":" + pf.RecordSHA256 },
 			ref, expectedFileID, endTime, currentCont, drafts,
 		)
+	}
+	// Stamp pre-commit session metadata on any pre-fence pending drafts flushed
+	// above BEFORE applying suffix session_meta (P2-R10e).
+	if session != nil {
+		for i := range *drafts {
+			if (*drafts)[i].RecordSession == nil {
+				copied := *session
+				(*drafts)[i].RecordSession = &copied
+			}
+		}
 	}
 	if drain.HasMetaOffset && ref.Path != "" {
 		codexApplySessionMetaAtOffset(ref.Path, expectedFileID, drain.MetaOffset, session)
@@ -622,8 +778,14 @@ func codexFinishClosedTurnDrain(
 			}
 		}
 	}
+	// P2-R12c: When the boundary record itself is untimestamped, inherit the
+	// latest nonzero timestamp observed on ANY consumed record in the turn
+	// (including unknown top-level records), never dropping it for the last
+	// emitted event's earlier timestamp.
 	if drain.BoundaryHasTime {
 		*lastTime = codexDecodeTime(drain.BoundaryTimeNano, true)
+	} else if drain.HasLastConsumedTS {
+		*lastTime = codexDecodeTime(drain.LastConsumedTimeNS, true)
 	} else {
 		*lastTime = endTime
 	}
@@ -639,39 +801,61 @@ func codexFinishClosedTurnDrain(
 	return boundaryCoord
 }
 
+// codexReconstructB2Chunk reconstructs chunk event drafts strictly within the
+// shared poll budget (P2-R10b).
 func codexReconstructB2Chunk(
+	ctx context.Context,
 	path, expectedFileID string,
 	drain *codexClosedTurnDrain,
 	closedTurnKey string,
 	prog *codexDrainChunkProgress,
-) ([]codexChunkEvent, bool) {
+	budget *codexPollBudget,
+) (out []codexChunkEvent, aborted bool, hitBudget bool) {
 	if path == "" {
-		return nil, true
+		return nil, true, false
 	}
-	curTime := codexDecodeTime(drain.LastTimeUnixNano, drain.HasLastTime)
+	curTime := codexDecodeTime(prog.ChunkBaseTS, prog.ChunkBaseHasTS)
 	curModel := ""
-	if drain.HasModelOffset {
-		curModel = reconstructCodexModel(path, drain.ModelOffset, expectedFileID)
+	if prog.ChunkBaseHasM {
+		curModel = reconstructCodexModel(path, prog.ChunkBaseMod, expectedFileID)
 	}
-	curForeign := drain.Foreign
-	curOwnKey := drain.OwnSessionKey
+	curForeign := prog.ChunkBaseFor
+	curOwnKey := prog.ChunkBaseOwn
 
 	wantedOffs := make(map[int64]int, len(prog.EventOffsets))
 	for i, off := range prog.EventOffsets {
 		wantedOffs[off] = i
 	}
-	out := make([]codexChunkEvent, len(prog.EventOffsets))
+	out = make([]codexChunkEvent, len(prog.EventOffsets))
 	filled := 0
 
-	curOff := prog.ChunkStartOff
-	curPre := drain.SubPrefixSHA
-	curTail := drain.SubTailSHA
+	curOff := prog.ChunkBaseOff
+	curPre := prog.ChunkBasePre
+	curTail := prog.ChunkBaseTail
+	if curOff == 0 && prog.ChunkStartOff > 0 {
+		curOff = prog.ChunkStartOff
+		curPre = drain.SubPrefixSHA
+		curTail = drain.SubTailSHA
+	}
 	for curOff < prog.ChunkEndOff {
+		if budget != nil && (budget.recordsLeft <= 0 || budget.bytesLeft <= 0) {
+			budget.exhausted = true
+			return nil, false, true
+		}
+		maxB := int64(codexDrainPollMaxBytes)
+		maxR := codexDrainPollMaxRecords
+		if budget != nil {
+			maxB = budget.bytesLeft
+			maxR = budget.recordsLeft
+		}
 		res, err := collector.ProbeJSONLPageBounded(
-			context.Background(), path, expectedFileID,
+			ctx, path, expectedFileID,
 			curOff, prog.ChunkEndOff, curPre, curTail,
-			codexDrainPollMaxBytes, codexDrainPollMaxRecords,
+			maxB, maxR,
 			func(rec collector.Record) bool {
+				if budget != nil && !budget.spendRecord(rec.EndOffset-rec.Offset) {
+					return false
+				}
 				object, ok := decodeObject(rec.Line)
 				if !ok {
 					return true
@@ -720,8 +904,14 @@ func codexReconstructB2Chunk(
 				return true
 			},
 		)
-		if err != nil || res.Rewritten || res.NextOffset <= curOff {
-			return nil, true
+		if err != nil || res.Rewritten {
+			return nil, true, false
+		}
+		if budget != nil && budget.exhausted && res.NextOffset < prog.ChunkEndOff {
+			return nil, false, true
+		}
+		if res.NextOffset <= curOff {
+			return nil, true, false
 		}
 		curOff = res.NextOffset
 		curPre = res.PrefixSHA256
@@ -731,7 +921,7 @@ func codexReconstructB2Chunk(
 		}
 	}
 	if filled != len(prog.EventOffsets) {
-		return nil, true
+		return nil, true, false
 	}
-	return out, false
+	return out, false, false
 }

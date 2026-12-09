@@ -310,6 +310,11 @@ func reconciledAckedCursor(stage OutboxStage) *SourceCursor {
 				reconciled.Continuation = nil
 			}
 		}
+		if wm.Session != nil {
+			copied := *wm.Session
+			reconciled.Session = &copied
+			return &reconciled
+		}
 	}
 	if stage.Cursor.Session != nil {
 		copied := *stage.Cursor.Session
@@ -425,11 +430,15 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 			next.RowDigests = cursor.RowDigests
 		}
 		if len(turns) > 0 {
-			batches, err := encodeIngestBatchesAtomic(batchSourceOf(ref, session, state.IncarnationSeq, e.scrubber), state.IncarnationSeq, turns, marks)
+			sourceForRange := func(firstIdx, lastIdx int) BatchSource {
+				batchSession := sessionForTurnRange(cursor.Session, session, marks, firstIdx, lastIdx, len(turns), ref, e.scrubber)
+				return batchSourceOf(ref, batchSession, state.IncarnationSeq, e.scrubber)
+			}
+			batches, err := encodeIngestBatchesAtomicWithSource(sourceForRange, state.IncarnationSeq, turns, marks)
 			if err != nil {
 				return fmt.Errorf("encode: %w", err)
 			}
-			watermarks, err := computeBatchWatermarks(cursor, next, turns, marks, batches, delta.PrunedRowKeys)
+			watermarks, err := computeBatchWatermarks(cursor, next, turns, marks, batches, delta.PrunedRowKeys, ref, e.scrubber)
 			if err != nil {
 				return fmt.Errorf("watermark: %w", err)
 			}
@@ -503,6 +512,8 @@ func computeBatchWatermarks(
 	marks []turnSourceMark,
 	batches []EncodedBatch,
 	prunedRowKeys []string,
+	ref SourceRef,
+	scrubber Scrubber,
 ) ([]BatchWatermark, error) {
 	if len(batches) == 0 {
 		return nil, nil
@@ -537,11 +548,17 @@ func computeBatchWatermarks(
 	hasRunningOffset := false
 	runningCont := append([]byte(nil), previous.Continuation...)
 	hasRunningCont := false
+	var runningSession *CollectedSession
+	if previous.Session != nil {
+		copied := *previous.Session
+		runningSession = &copied
+	}
 	if next.IncarnationSeq > previous.IncarnationSeq {
 		runningOffset = 0
 		runningPrefix = ""
 		runningTail = ""
 		runningCont = nil
+		runningSession = nil
 	}
 	for bi, batch := range batches {
 		var wm BatchWatermark
@@ -555,6 +572,10 @@ func computeBatchWatermarks(
 			if len(next.Continuation) > 0 {
 				wm.Continuation = append([]byte(nil), next.Continuation...)
 			}
+			if next.Session != nil {
+				copied := *next.Session
+				wm.Session = &copied
+			}
 			if isSnapshot {
 				wm.RowDigests = maps.Clone(next.RowDigests)
 			}
@@ -567,6 +588,7 @@ func computeBatchWatermarks(
 		batchHasOffset := hasRunningOffset
 		batchCont := runningCont
 		batchHasCont := hasRunningCont
+		batchSession := runningSession
 		// Check whether the next batch starts on a turn produced by the same
 		// source record (multi-turn JSONL line, e.g. assistant message with
 		// multiple tool_use blocks). If so, we cannot advance the byte offset
@@ -602,6 +624,9 @@ func computeBatchWatermarks(
 						batchCont = append([]byte(nil), m.continuation...)
 						batchHasCont = true
 					}
+					if m.session != nil && scrubber != nil {
+						batchSession = mergeSession(previous.Session, m.session, ref, scrubber)
+					}
 				}
 			} else if m.offsetEnd > batchMaxOffset {
 				sharedNativeLine := nextBatchStartOffset > 0 && !nextBatchStartDeferred && m.offsetEnd == nextBatchStartOffset
@@ -614,6 +639,9 @@ func computeBatchWatermarks(
 					if m.continuation != nil {
 						batchCont = append([]byte(nil), m.continuation...)
 						batchHasCont = true
+					}
+					if m.session != nil && scrubber != nil {
+						batchSession = mergeSession(previous.Session, m.session, ref, scrubber)
 					}
 				}
 			}
@@ -642,6 +670,11 @@ func computeBatchWatermarks(
 			if len(batchCont) > 0 {
 				wm.Continuation = append([]byte(nil), batchCont...)
 			}
+		}
+		if batchSession != nil {
+			runningSession = batchSession
+			copied := *batchSession
+			wm.Session = &copied
 		}
 		if isSnapshot {
 			if len(runningRows) > maxSnapshotRowBudget {
@@ -768,6 +801,25 @@ func (e *Engine) syncPass(ctx context.Context) error {
 		e.onError(err)
 	}
 	return nil
+}
+
+func sessionForTurnRange(
+	previous *CollectedSession,
+	finalSession *CollectedSession,
+	marks []turnSourceMark,
+	firstIdx, lastIdx, totalTurns int,
+	ref SourceRef,
+	scrubber Scrubber,
+) *CollectedSession {
+	if lastIdx >= totalTurns-1 {
+		return finalSession
+	}
+	for i := lastIdx; i >= firstIdx && i >= 0; i-- {
+		if i < len(marks) && marks[i].session != nil {
+			return mergeSession(previous, marks[i].session, ref, scrubber)
+		}
+	}
+	return finalSession
 }
 
 // mergeSession keeps settled session metadata scrubbed, bounded, and

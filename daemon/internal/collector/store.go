@@ -43,6 +43,7 @@ type BatchWatermark struct {
 	RowDigests   map[string]RowDigest `json:"rd,omitempty"`
 	Continuation json.RawMessage      `json:"c,omitempty"`
 	HasCont      bool                 `json:"hc,omitempty"`
+	Session      *CollectedSession    `json:"s,omitempty"`
 }
 
 // OutboxStage is the durable pre-send state of one source: the proposed cursor
@@ -269,6 +270,10 @@ func cloneOutboxStage(stage OutboxStage) OutboxStage {
 			w.RowDigests = maps.Clone(w.RowDigests)
 			if len(w.Continuation) > 0 {
 				w.Continuation = append([]byte(nil), w.Continuation...)
+			}
+			if w.Session != nil {
+				copied := *w.Session
+				w.Session = &copied
 			}
 			watermarks[i] = w
 		}

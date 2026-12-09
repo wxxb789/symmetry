@@ -69,18 +69,26 @@ func (Codex) ParseIncremental(
 	// or rewrite of the relied-upon range triggers a clean rewrite
 	// (IncarnationSeq += 1) from offset 0 rather than emitting duplicate
 	// logical events in incarnation 1.
+	budget := newCodexPollBudget()
 	if !scan.Rewritten && ref.Path != "" && len(cursor.Continuation) > 0 {
 		var peek codexContinuation
 		decodeContinuation(cursor, &peek)
 		if peek.Messages != nil && peek.Messages.ReliedRange != nil {
 			rr := peek.Messages.ReliedRange
-			if (scan.FileID != "" && rr.FileID != "" && rr.FileID != scan.FileID) ||
-				!codexVerifyRangeChunks(ref.Path, scan.FileID, rr.StartOffset, rr.ChunkEnds, rr.ChunkSHAs) {
-				rescan, _, rerr := rescanRewritten()
-				if rerr != nil {
-					return collector.ParseDelta{}, rerr
+			// Avoid double-verifying the exact same range when ClosedDrain
+			// will verify it immediately inside decodeCodexWithScan (P2-R10b).
+			sameAsDrain := peek.Messages.ClosedDrain != nil &&
+				peek.Messages.ClosedDrain.FenceOffset == rr.StartOffset &&
+				peek.Messages.ClosedDrain.BoundaryEndOff == rr.EndOffset
+			if !sameAsDrain {
+				okRelied, _ := codexVerifyRangeChunksBounded(ref.Path, scan.FileID, rr.StartOffset, rr.ChunkEnds, rr.ChunkSHAs, budget)
+				if (scan.FileID != "" && rr.FileID != "" && rr.FileID != scan.FileID) || !okRelied {
+					rescan, _, rerr := rescanRewritten()
+					if rerr != nil {
+						return collector.ParseDelta{}, rerr
+					}
+					scan = rescan
 				}
-				scan = rescan
 			}
 		}
 	}
@@ -97,7 +105,10 @@ func (Codex) ParseIncremental(
 		prefixSHA: scan.PrefixSHA256,
 		tailSHA:   scan.TailSHA256,
 	}
-	output, stopCoord, drainRewritten := decodeCodexWithScan(ctx, scan.Records, ref, cursor, scan.More, scan.FileID, scanCoord)
+	output, stopCoord, drainRewritten := decodeCodexWithScan(
+		ctx, scan.Records, ref, cursor, scan.More, scan.FileID,
+		scan.StartOffset, scanCoord, scan.RangeSHA256, budget,
+	)
 	if drainRewritten && !scan.Rewritten && ref.Path != "" {
 		rescan, rewrittenCursor, rerr := rescanRewritten()
 		if rerr != nil {
@@ -109,7 +120,10 @@ func (Codex) ParseIncremental(
 			prefixSHA: scan.PrefixSHA256,
 			tailSHA:   scan.TailSHA256,
 		}
-		output, stopCoord, _ = decodeCodexWithScan(ctx, scan.Records, ref, rewrittenCursor, scan.More, scan.FileID, scanCoord)
+		output, stopCoord, _ = decodeCodexWithScan(
+			ctx, scan.Records, ref, rewrittenCursor, scan.More, scan.FileID,
+			scan.StartOffset, scanCoord, scan.RangeSHA256, newCodexPollBudget(),
+		)
 	}
 	delta := collector.DeltaFromScan(scan, output.Turns)
 	codexApplyStopCoord(&delta, stopCoord)
@@ -127,7 +141,7 @@ func decodeCodex(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 ) parseOutput {
-	out, _, _ := decodeCodexWithScan(context.Background(), records, ref, cursor, false, cursor.FileID, codexCheckpointCoord{})
+	out, _, _ := decodeCodexWithScan(context.Background(), records, ref, cursor, false, cursor.FileID, 0, codexCheckpointCoord{}, "", newCodexPollBudget())
 	return out
 }
 
@@ -138,8 +152,14 @@ func decodeCodexWithScan(
 	cursor collector.SourceCursor,
 	hasMorePages bool,
 	expectedFileID string,
+	scanStartOffset int64,
 	scanCoord codexCheckpointCoord,
+	scanRangeSHA string,
+	budget *codexPollBudget,
 ) (parseOutput, *codexCheckpointCoord, bool) {
+	if budget == nil {
+		budget = newCodexPollBudget()
+	}
 	session := newCollectedSession("codex", ref)
 	saved := codexContinuation{}
 	decodeContinuation(cursor, &saved)
@@ -209,7 +229,7 @@ func decodeCodexWithScan(
 				ctx, ref, expectedFileID, records, 0,
 				tools, messages, session, &turnKey, &turnSeq,
 				&ownSessionKey, &foreign, &modelOffset, &hasModelOffset, &model, &lastTime,
-				&drafts, currentCont,
+				&drafts, currentCont, budget, false,
 			)
 			if drainRewritten {
 				return parseOutput{}, nil, true
@@ -268,11 +288,14 @@ func decodeCodexWithScan(
 		ack.FenceOffset == lastCoord.offsetEnd &&
 		ack.CanonDrainOffset > lastCoord.offsetEnd &&
 		(expectedFileID == "" || ack.FileID == "" || ack.FileID == expectedFileID) {
-		if codexVerifyRangeChunks(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs) {
+		okAckPrefix, _ := codexVerifyRangeChunksBounded(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs, budget)
+		if okAckPrefix {
 			messages.OverflowFencedKey = turnKey
-			hit, closed, probeMore := codexAdvanceBoundaryProbe(
-				ctx, records, startRecIdx, lastCoord, turnKey, turnSeq,
-				messages, ref.Path, expectedFileID, hasMorePages, scanCoord,
+			hit, _, closed, probeMore := codexAdvanceBoundaryProbe(
+				ctx, records, startRecIdx, "", false, lastCoord, turnKey, turnSeq,
+				lastTime, modelOffset, hasModelOffset,
+				messages, ref.Path, expectedFileID, hasMorePages,
+				scanStartOffset, scanCoord, scanRangeSHA, budget,
 			)
 			if !closed {
 				stopped := lastCoord
@@ -286,7 +309,7 @@ func decodeCodexWithScan(
 			}
 			drainInit, okInit := codexInitClosedDrain(
 				ref, expectedFileID, lastCoord, hit, turnKey,
-				lastTime, modelOffset, hasModelOffset, foreign, ownSessionKey, messages,
+				lastTime, modelOffset, hasModelOffset, foreign, ownSessionKey, messages, budget,
 			)
 			if !okInit {
 				stopped := lastCoord
@@ -303,7 +326,7 @@ func decodeCodexWithScan(
 				ctx, ref, expectedFileID, records, startRecIdx,
 				tools, messages, session, &turnKey, &turnSeq,
 				&ownSessionKey, &foreign, &modelOffset, &hasModelOffset, &model, &lastTime,
-				&drafts, currentCont,
+				&drafts, currentCont, budget, true,
 			)
 			if drainRewritten {
 				return parseOutput{}, nil, true
@@ -590,66 +613,84 @@ recordLoop:
 			//               -> B2 chunked block-nested-loop fallbacks).
 			if messages.isOverflowFenced(turnKey) || messages.activeTurnProofCount(turnKey) >= maxMessageLedger {
 				messages.OverflowFencedKey = turnKey
-				hit, closed, probeMore := codexAdvanceBoundaryProbe(
-					ctx, records, recIdx+1, lastCoord, turnKey, turnSeq,
-					messages, ref.Path, expectedFileID, hasMorePages, scanCoord,
+				hit, pairHit, closed, probeMore := codexAdvanceBoundaryProbe(
+					ctx, records, recIdx, pairKey, true, lastCoord, turnKey, turnSeq,
+					lastTime, modelOffset, hasModelOffset,
+					messages, ref.Path, expectedFileID, hasMorePages,
+					scanStartOffset, scanCoord, scanRangeSHA, budget,
 				)
-				if !closed {
-					// P2-R11a: When no boundary exists and no further pages are
-					// pending, check whether this overflow event is immediately
-					// paired with its native canonical(X) in this scan page
-					// (e.g. `event(X), same-turn turn_context, canonical(X)` at
-					// EOF) so a fully paired last turn never stays withheld!
-					if !probeMore && !hasMorePages && messages.B1Ack == nil {
-						if canonIdx, matched := codexTrySamePageImmediatePair(records, recIdx, pairKey, turnKey, turnSeq, messages); matched {
-							for k := recIdx; k < canonIdx; k++ {
-								if objK, okK := decodeObject(records[k].Line); okK {
-									if tsK := timestampFromAny(fieldRaw(objK, "timestamp")); !tsK.IsZero() {
-										lastTime = tsK
-									}
-									if fieldString(objK, "type") == "turn_context" {
-										if val := fieldString(nested(objK, "payload"), "model"); val != "" {
-											model = val
-											modelOffset = records[k].Offset
-											hasModelOffset = true
-										}
-									}
-								}
-							}
-							canonRec := records[canonIdx]
-							canonObj, _ := decodeObject(canonRec.Line)
-							canonTS := timestampFromAny(fieldRaw(canonObj, "timestamp"))
-							if canonTS.IsZero() {
-								canonTS = lastTime
-							} else {
-								lastTime = canonTS
-							}
-							canonPayload := nested(canonObj, "payload")
-							canonEntryID := fieldString(canonPayload, "id")
-							canonRoleStr := fieldString(canonPayload, "role")
-							canonText := contentText(fieldRaw(canonPayload, "content"))
-							if canonRole, okRole := roleOf(canonRoleStr); okRole {
-								beforeCanon := len(drafts)
-								drafts = append(drafts, collector.TurnDraft{
-									NativeEntryID:   canonEntryID,
-									Role:            canonRole,
-									Model:           model,
-									Content:         canonText,
-									NativeSeedHint:  foreign,
-									OccurredAt:      canonTS,
-									SourceOffsetEnd: canonRec.EndOffset,
-								})
-								lastCoord = codexCheckpointCoord{
-									offsetEnd: canonRec.EndOffset,
-									prefixSHA: canonRec.PrefixSHA256,
-									tailSHA:   canonRec.TailSHA256,
-								}
-								stampRecordCheckpoint(drafts, beforeCanon, canonRec, currentCont())
-								recIdx = canonIdx
-								continue recordLoop
+				if pairHit != nil {
+					// P2-R11a: Verified immediate pair (same-page OR cross-page)
+					// `event(X), [same-turn turn_context / no-ops], canonical(X)`
+					// with no distinct next turn required!
+					if pairHit.hasModel {
+						modelOffset = pairHit.modelOff
+						hasModelOffset = true
+						if ref.Path != "" {
+							if m := reconstructCodexModel(ref.Path, modelOffset, expectedFileID); m != "" {
+								model = m
 							}
 						}
 					}
+					if pairHit.hasTime {
+						lastTime = codexDecodeTime(pairHit.lastTimeNS, true)
+					}
+					canonRec := pairHit.canonRec
+					canonObj, _ := decodeObject(canonRec.Line)
+					canonTS := timestampFromAny(fieldRaw(canonObj, "timestamp"))
+					if canonTS.IsZero() {
+						canonTS = lastTime
+					} else {
+						lastTime = canonTS
+					}
+					canonPayload := nested(canonObj, "payload")
+					canonEntryID := fieldString(canonPayload, "id")
+					canonRoleStr := fieldString(canonPayload, "role")
+					canonText := contentText(fieldRaw(canonPayload, "content"))
+					if canonRole, okRole := roleOf(canonRoleStr); okRole {
+						beforeCanon := len(drafts)
+						drafts = append(drafts, collector.TurnDraft{
+							NativeEntryID:   canonEntryID,
+							Role:            canonRole,
+							Model:           model,
+							Content:         canonText,
+							NativeSeedHint:  foreign,
+							OccurredAt:      canonTS,
+							SourceOffsetEnd: canonRec.EndOffset,
+						})
+						lastCoord = codexCheckpointCoord{
+							offsetEnd: canonRec.EndOffset,
+							prefixSHA: canonRec.PrefixSHA256,
+							tailSHA:   canonRec.TailSHA256,
+						}
+						stampRecordCheckpoint(drafts, beforeCanon, canonRec, currentCont())
+						if session != nil && beforeCanon < len(drafts) {
+							for i := beforeCanon; i < len(drafts); i++ {
+								copied := *session
+								drafts[i].RecordSession = &copied
+							}
+						}
+						// If canonical(X) was on the current scan page, continue
+						// from it; if it was on a later page, stop cleanly at
+						// canonRec.EndOffset with More=true if bytes remain.
+						canonIdx := -1
+						for i := recIdx + 1; i < len(records); i++ {
+							if records[i].Offset == canonRec.Offset {
+								canonIdx = i
+								break
+							}
+						}
+						if canonIdx >= 0 {
+							recIdx = canonIdx
+							continue recordLoop
+						}
+						stopped := lastCoord
+						stopped.probeMore = true
+						stopCoord = &stopped
+						break recordLoop
+					}
+				}
+				if !closed {
 					stopped := lastCoord
 					stopped.probeMore = probeMore
 					if !probeMore {
@@ -661,7 +702,7 @@ recordLoop:
 				// Verified distinct turn boundary found at [hit.startOffset, hit.endOffset)!
 				drainInit, okInit := codexInitClosedDrain(
 					ref, expectedFileID, lastCoord, hit, turnKey,
-					lastTime, modelOffset, hasModelOffset, foreign, ownSessionKey, messages,
+					lastTime, modelOffset, hasModelOffset, foreign, ownSessionKey, messages, budget,
 				)
 				if !okInit {
 					stopped := lastCoord
@@ -678,7 +719,7 @@ recordLoop:
 					ctx, ref, expectedFileID, records, recIdx,
 					tools, messages, session, &turnKey, &turnSeq,
 					&ownSessionKey, &foreign, &modelOffset, &hasModelOffset, &model, &lastTime,
-					&drafts, currentCont,
+					&drafts, currentCont, budget, true,
 				)
 				if drainRewritten {
 					return parseOutput{}, nil, true
@@ -737,6 +778,12 @@ recordLoop:
 		}
 		consumeRecord()
 		stampRecordCheckpoint(drafts, beforeDrafts, record, currentCont())
+		if session != nil && beforeDrafts < len(drafts) {
+			for i := beforeDrafts; i < len(drafts); i++ {
+				copied := *session
+				drafts[i].RecordSession = &copied
+			}
+		}
 	}
 
 	// At EOF (no further pages pending), or right before a resting overflow

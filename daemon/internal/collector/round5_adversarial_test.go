@@ -403,7 +403,7 @@ func TestAtomicMultiDraftBatchBoundaryAndParserBoundPartialDigests(t *testing.T)
 		{FirstTurnSeq: 1, LastTurnSeq: 1},
 		{FirstTurnSeq: 2, LastTurnSeq: 2},
 	}
-	wms, err := computeBatchWatermarks(SourceCursor{}, SourceCursor{IncarnationState: IncarnationState{IncarnationSeq: 1, CommittedOffset: 200}}, dummyTurns, missingDigestMarks, dummyBatches, nil)
+	wms, err := computeBatchWatermarks(SourceCursor{}, SourceCursor{IncarnationState: IncarnationState{IncarnationSeq: 1, CommittedOffset: 200}}, dummyTurns, missingDigestMarks, dummyBatches, nil, SourceRef{}, nil)
 	if err != nil {
 		t.Fatalf("computeBatchWatermarks failed: %v", err)
 	}

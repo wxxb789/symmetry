@@ -76,8 +76,14 @@ type TurnDraft struct {
 	// partial-ACK watermarks advance exact deferred-queue progress without
 	// rewinding or false atomic grouping.
 	DeferredCheckpoint bool
-	SnapshotRowKey     string
-	SnapshotRowDigest  string
+	// RecordSession, when non-nil, carries the exact watermark-scoped session
+	// metadata snapshot effective at this draft's checkpoint (P2-R10e). When
+	// present on drafts in a delta, each encoded batch and partial-ACK
+	// reconciliation uses the metadata effective at that batch's last turn
+	// instead of leaking final-delta suffix metadata into earlier batches.
+	RecordSession     *CollectedSession
+	SnapshotRowKey    string
+	SnapshotRowDigest string
 }
 
 // ParseDelta is one bounded incremental parse result. The engine only commits

@@ -84,8 +84,8 @@ type messageCounter struct {
 // codexResolutionProbe stores a content-verified, resumable read-only scan
 // coordinate used while a fenced turn searches ahead for a distinct turn-key
 // boundary. It NEVER trusts mtime as content proof (P2-R9e): each resumed poll
-// verifies [FenceOffset, ScanOffset) against ChunkSHAs in bounded steps before
-// advancing past ScanOffset.
+// verifies [FenceOffset, ScanOffset) against ChunkSHAs inside the single
+// shared per-poll budget before advancing past ScanOffset.
 type codexResolutionProbe struct {
 	TurnKey       string   `json:"tk,omitempty"`
 	FileID        string   `json:"fid,omitempty"`
@@ -96,7 +96,17 @@ type codexResolutionProbe struct {
 	ScanTurnSeq   int      `json:"sts,omitempty"`
 	ChunkEnds     []int64  `json:"ce,omitempty"`
 	ChunkSHAs     []string `json:"cs,omitempty"`
-	VerifyIdx     int      `json:"vi,omitempty"`
+	// Immediate-pair tracking across pages (P2-R11a): true while every record
+	// seen after the overflow event(X) in [FenceOffset, ScanOffset) has been
+	// a non-boundary, non-event, non-meta/compaction no-op (or same-turn
+	// turn_context). Allows cross-page pairing with matching canonical(X)
+	// without requiring a distinct next turn!
+	PairEligible bool   `json:"pe,omitempty"`
+	PairEventKey string `json:"pek,omitempty"`
+	PairModelOff int64  `json:"pmo,omitempty"`
+	PairHasModel bool   `json:"phm,omitempty"`
+	PairTimeNS   int64  `json:"ptm,omitempty"`
+	PairHasTime  bool   `json:"pht,omitempty"`
 }
 
 const (
@@ -128,6 +138,15 @@ type codexDrainChunkProgress struct {
 	ChunkHasModel  bool           `json:"chm,omitempty"`
 	ChunkForeign   bool           `json:"cf,omitempty"`
 	ChunkOwnKey    string         `json:"cok,omitempty"`
+	ChunkBaseOff   int64          `json:"cbo,omitempty"`
+	ChunkBasePre   string         `json:"cbp,omitempty"`
+	ChunkBaseTail  string         `json:"cbt,omitempty"`
+	ChunkBaseTS    int64          `json:"cbts,omitempty"`
+	ChunkBaseHasTS bool           `json:"cbht,omitempty"`
+	ChunkBaseMod   int64          `json:"cbm,omitempty"`
+	ChunkBaseHasM  bool           `json:"cbhm,omitempty"`
+	ChunkBaseFor   bool           `json:"cbf,omitempty"`
+	ChunkBaseOwn   string         `json:"cbo2,omitempty"`
 	EventOffsets   []int64        `json:"eo,omitempty"`
 	EventKeys      []string       `json:"ek,omitempty"`
 	ScanOffset     int64          `json:"so,omitempty"`
@@ -138,76 +157,82 @@ type codexDrainChunkProgress struct {
 }
 
 // codexB1AckProgress preserves verifiable B1 canonical ACK progress across
-// suffix truncation after CanonDrainOffset (P1-R9b).
+// suffix truncation after CanonDrainOffset (P1-R9b) AND preserves the original
+// immutable PreFenceProofs snapshot (P1-R12a).
 type codexB1AckProgress struct {
-	TurnKey          string   `json:"tk,omitempty"`
-	FileID           string   `json:"fid,omitempty"`
-	FenceOffset      int64    `json:"fo,omitempty"`
-	CanonDrainOffset int64    `json:"cdo,omitempty"`
-	CanonPrefixSHA   string   `json:"cp,omitempty"`
-	CanonTailSHA     string   `json:"ct,omitempty"`
-	ChunkEnds        []int64  `json:"ce,omitempty"`
-	ChunkSHAs        []string `json:"cs,omitempty"`
-	LastTimeNano     int64    `json:"lt,omitempty"`
-	HasLastTime      bool     `json:"hlt,omitempty"`
-	ModelOffset      int64    `json:"mo,omitempty"`
-	HasModelOffset   bool     `json:"hm,omitempty"`
-	Foreign          bool     `json:"f,omitempty"`
-	OwnSessionKey    string   `json:"os,omitempty"`
-	MetaOffset       int64    `json:"mto,omitempty"`
-	HasMetaOffset    bool     `json:"hmt,omitempty"`
+	TurnKey          string         `json:"tk,omitempty"`
+	FileID           string         `json:"fid,omitempty"`
+	FenceOffset      int64          `json:"fo,omitempty"`
+	CanonDrainOffset int64          `json:"cdo,omitempty"`
+	CanonPrefixSHA   string         `json:"cp,omitempty"`
+	CanonTailSHA     string         `json:"ct,omitempty"`
+	ChunkEnds        []int64        `json:"ce,omitempty"`
+	ChunkSHAs        []string       `json:"cs,omitempty"`
+	LastTimeNano     int64          `json:"lt,omitempty"`
+	HasLastTime      bool           `json:"hlt,omitempty"`
+	ModelOffset      int64          `json:"mo,omitempty"`
+	HasModelOffset   bool           `json:"hm,omitempty"`
+	Foreign          bool           `json:"f,omitempty"`
+	OwnSessionKey    string         `json:"os,omitempty"`
+	MetaOffset       int64          `json:"mto,omitempty"`
+	HasMetaOffset    bool           `json:"hmt,omitempty"`
+	PreFenceProofs   map[string]int `json:"pfp,omitempty"`
 }
 
 // codexClosedTurnDrain tracks bounded two-phase draining of an overflowed
 // closed turn strictly within [FenceOffset, BoundaryOffset).
 type codexClosedTurnDrain struct {
-	TurnKey           string                   `json:"tk,omitempty"`
-	FileID            string                   `json:"fid,omitempty"`
-	FenceOffset       int64                    `json:"fo,omitempty"`
-	FencePrefixSHA    string                   `json:"fp,omitempty"`
-	FenceTailSHA      string                   `json:"ft,omitempty"`
-	BoundaryOffset    int64                    `json:"bo,omitempty"`
-	BoundaryPrefix    string                   `json:"bp,omitempty"`
-	BoundaryTail      string                   `json:"bt,omitempty"`
-	BoundaryEndOff    int64                    `json:"beo,omitempty"`
-	BoundaryEndPrefix string                   `json:"bep,omitempty"`
-	BoundaryEndTail   string                   `json:"bet,omitempty"`
-	BoundaryTurnKey   string                   `json:"btk,omitempty"`
-	BoundaryTurnSeq   int                      `json:"bts,omitempty"`
-	BoundaryModelOff  int64                    `json:"bmo,omitempty"`
-	BoundaryHasModel  bool                     `json:"bhm,omitempty"`
-	BoundaryTimeNano  int64                    `json:"btn,omitempty"`
-	BoundaryHasTime   bool                     `json:"bht,omitempty"`
-	RangeChunkEnds    []int64                  `json:"rce,omitempty"`
-	RangeChunkSHAs    []string                 `json:"rcs,omitempty"`
-	Phase             string                   `json:"ph,omitempty"`
-	SubOffset         int64                    `json:"so,omitempty"`
-	SubPrefixSHA      string                   `json:"sp,omitempty"`
-	SubTailSHA        string                   `json:"st,omitempty"`
-	LastTimeUnixNano  int64                    `json:"lt,omitempty"`
-	HasLastTime       bool                     `json:"hlt,omitempty"`
-	ModelOffset       int64                    `json:"mo,omitempty"`
-	HasModelOffset    bool                     `json:"hm,omitempty"`
-	Foreign           bool                     `json:"f,omitempty"`
-	OwnSessionKey     string                   `json:"os,omitempty"`
-	MetaOffset        int64                    `json:"mto,omitempty"`
-	HasMetaOffset     bool                     `json:"hmt,omitempty"`
-	FenceLastTimeNano int64                    `json:"flt,omitempty"`
-	FenceHasLastTime  bool                     `json:"fhlt,omitempty"`
-	FenceModelOffset  int64                    `json:"fmo,omitempty"`
-	FenceHasModel     bool                     `json:"fhm,omitempty"`
-	FenceForeign      bool                     `json:"ff,omitempty"`
-	FenceOwnSession   string                   `json:"fos,omitempty"`
-	PreFenceProofs    map[string]int           `json:"pfp,omitempty"`
-	CanonDrainOffset  int64                    `json:"cdo,omitempty"`
-	CanonDrainPrefix  string                   `json:"cdp,omitempty"`
-	CanonDrainTail    string                   `json:"cdt,omitempty"`
-	CanonChunkEnds    []int64                  `json:"cce,omitempty"`
-	CanonChunkSHAs    []string                 `json:"ccs,omitempty"`
-	CanonAcked        bool                     `json:"cak,omitempty"`
-	B1ZeroCanonicals  bool                     `json:"b1z,omitempty"`
-	B2Published       bool                     `json:"b2p,omitempty"`
-	Chunk             *codexDrainChunkProgress `json:"chk,omitempty"`
+	TurnKey           string   `json:"tk,omitempty"`
+	FileID            string   `json:"fid,omitempty"`
+	FenceOffset       int64    `json:"fo,omitempty"`
+	FencePrefixSHA    string   `json:"fp,omitempty"`
+	FenceTailSHA      string   `json:"ft,omitempty"`
+	BoundaryOffset    int64    `json:"bo,omitempty"`
+	BoundaryPrefix    string   `json:"bp,omitempty"`
+	BoundaryTail      string   `json:"bt,omitempty"`
+	BoundaryEndOff    int64    `json:"beo,omitempty"`
+	BoundaryEndPrefix string   `json:"bep,omitempty"`
+	BoundaryEndTail   string   `json:"bet,omitempty"`
+	BoundaryTurnKey   string   `json:"btk,omitempty"`
+	BoundaryTurnSeq   int      `json:"bts,omitempty"`
+	BoundaryModelOff  int64    `json:"bmo,omitempty"`
+	BoundaryHasModel  bool     `json:"bhm,omitempty"`
+	BoundaryTimeNano  int64    `json:"btn,omitempty"`
+	BoundaryHasTime   bool     `json:"bht,omitempty"`
+	RangeChunkEnds    []int64  `json:"rce,omitempty"`
+	RangeChunkSHAs    []string `json:"rcs,omitempty"`
+	Phase             string   `json:"ph,omitempty"`
+	SubOffset         int64    `json:"so,omitempty"`
+	SubPrefixSHA      string   `json:"sp,omitempty"`
+	SubTailSHA        string   `json:"st,omitempty"`
+	LastTimeUnixNano  int64    `json:"lt,omitempty"`
+	HasLastTime       bool     `json:"hlt,omitempty"`
+	ModelOffset       int64    `json:"mo,omitempty"`
+	HasModelOffset    bool     `json:"hm,omitempty"`
+	Foreign           bool     `json:"f,omitempty"`
+	OwnSessionKey     string   `json:"os,omitempty"`
+	MetaOffset        int64    `json:"mto,omitempty"`
+	HasMetaOffset     bool     `json:"hmt,omitempty"`
+	FenceLastTimeNano int64    `json:"flt,omitempty"`
+	FenceHasLastTime  bool     `json:"fhlt,omitempty"`
+	FenceModelOffset  int64    `json:"fmo,omitempty"`
+	FenceHasModel     bool     `json:"fhm,omitempty"`
+	FenceForeign      bool     `json:"ff,omitempty"`
+	FenceOwnSession   string   `json:"fos,omitempty"`
+	// LastConsumedTime tracks the latest nonzero timestamp observed on ANY
+	// consumed record in [FenceOffset, BoundaryOffset), including unknown
+	// top-level records, separately from emitted event timestamps (P2-R12c).
+	LastConsumedTimeNS int64                    `json:"lct,omitempty"`
+	HasLastConsumedTS  bool                     `json:"hlct,omitempty"`
+	PreFenceProofs     map[string]int           `json:"pfp,omitempty"`
+	CanonDrainOffset   int64                    `json:"cdo,omitempty"`
+	CanonDrainPrefix   string                   `json:"cdp,omitempty"`
+	CanonDrainTail     string                   `json:"cdt,omitempty"`
+	CanonChunkEnds     []int64                  `json:"cce,omitempty"`
+	CanonChunkSHAs     []string                 `json:"ccs,omitempty"`
+	CanonAcked         bool                     `json:"cak,omitempty"`
+	B2Published        bool                     `json:"b2p,omitempty"`
+	Chunk              *codexDrainChunkProgress `json:"chk,omitempty"`
 }
 
 type messageLedger struct {

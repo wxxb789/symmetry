@@ -93,14 +93,21 @@ func encodeIngestBatchesAtomic(source BatchSource, incarnationSeq int, turns []C
 	if err := validateBatchSource(source); err != nil {
 		return nil, err
 	}
+	return encodeIngestBatchesAtomicWithSource(func(int, int) BatchSource { return source }, incarnationSeq, turns, marks)
+}
+
+func encodeIngestBatchesAtomicWithSource(sourceFor func(firstIdx, lastIdx int) BatchSource, incarnationSeq int, turns []CollectedTurn, marks []turnSourceMark) ([]EncodedBatch, error) {
+	if sourceFor == nil {
+		return nil, fmt.Errorf("%w: missing batch source", ErrInvalidBatch)
+	}
 	if incarnationSeq < 1 {
 		return nil, fmt.Errorf("%w: invalid incarnation", ErrInvalidBatch)
 	}
-	source.StartedAt = normalizeTimestamp(source.StartedAt, time.Unix(0, 0).UTC())
 	if len(turns) == 0 {
 		return nil, nil
 	}
 	if len(marks) != len(turns) {
+		source := sourceFor(0, len(turns)-1)
 		return EncodeIngestBatch(source, incarnationSeq, turns)
 	}
 	groups := groupTurnIndicesByRecord(marks)
@@ -117,7 +124,7 @@ func encodeIngestBatchesAtomic(source BatchSource, incarnationSeq int, turns []C
 		if turnEnd-turnStart > MaxTurnsPerBatch {
 			return nil, fmt.Errorf("%w: %d turns exceed %d-turn batch cap", ErrRecordExceedsBatchLimits, turnEnd-turnStart, MaxTurnsPerBatch)
 		}
-		encoded, err := encodeChunkAtomic(source, incarnationSeq, turns[turnStart:turnEnd], groups[groupStart:nextGroup], turnStart)
+		encoded, err := encodeChunkAtomic(sourceFor, incarnationSeq, turns[turnStart:turnEnd], groups[groupStart:nextGroup], turnStart, turnStart)
 		if err != nil {
 			return nil, err
 		}
@@ -161,7 +168,12 @@ func sameSourceRecord(a, b turnSourceMark) bool {
 	return false
 }
 
-func encodeChunkAtomic(source BatchSource, incarnationSeq int, turns []CollectedTurn, groups []recordGroup, base int) ([]EncodedBatch, error) {
+func encodeChunkAtomic(sourceFor func(firstIdx, lastIdx int) BatchSource, incarnationSeq int, turns []CollectedTurn, groups []recordGroup, base int, globalOffset int) ([]EncodedBatch, error) {
+	source := sourceFor(globalOffset, globalOffset+len(turns)-1)
+	if err := validateBatchSource(source); err != nil {
+		return nil, err
+	}
+	source.StartedAt = normalizeTimestamp(source.StartedAt, time.Unix(0, 0).UTC())
 	payload, batchID, err := marshalBatch(source, incarnationSeq, turns)
 	if err != nil {
 		return nil, err
@@ -192,11 +204,11 @@ func encodeChunkAtomic(source BatchSource, incarnationSeq int, turns []Collected
 	}
 	mid := len(groups) / 2
 	splitTurn := groups[mid].start - base
-	left, err := encodeChunkAtomic(source, incarnationSeq, turns[:splitTurn], groups[:mid], base)
+	left, err := encodeChunkAtomic(sourceFor, incarnationSeq, turns[:splitTurn], groups[:mid], base, globalOffset)
 	if err != nil {
 		return nil, err
 	}
-	right, err := encodeChunkAtomic(source, incarnationSeq, turns[splitTurn:], groups[mid:], base+splitTurn)
+	right, err := encodeChunkAtomic(sourceFor, incarnationSeq, turns[splitTurn:], groups[mid:], base+splitTurn, globalOffset+splitTurn)
 	if err != nil {
 		return nil, err
 	}

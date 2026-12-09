@@ -40,9 +40,12 @@ type Record struct {
 	EndOffset    int64
 	PrefixSHA256 string
 	TailSHA256   string
-	Line         []byte
-	RowKey       string
-	RowDigest    string
+	// RawSHA256 is the exact SHA-256 hex digest of raw bytes [Offset, EndOffset)
+	// including trailing newline (computed directly during the read pass).
+	RawSHA256 string
+	Line      []byte
+	RowKey    string
+	RowDigest string
 }
 
 // MalformedRecord is the first record the scanner cannot accept. It is never
@@ -69,6 +72,10 @@ type ScanResult struct {
 	FileID         string
 	More           bool
 	Malformed      *MalformedRecord
+	// RangeSHA256 is the SHA-256 hex digest of raw bytes [StartOffset, NextOffset)
+	// computed directly from the exact bytes read during this single pass.
+	RangeSHA256 string
+	StartOffset int64
 }
 
 // SnapshotResult is one bounded page of a mutable-record source. Records holds
@@ -124,7 +131,7 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 		initTail = nil
 	}
 
-	records, consumed, prefix, tail, more, malformed, err := readRecordsWithDigests(
+	records, consumed, prefix, tail, rangeSHA, more, malformed, err := readRecordsWithDigests(
 		ctx, file, start, size, maxDeltaBytes, maxDeltaLines, true, initPrefix, initTail,
 	)
 	if err != nil {
@@ -150,6 +157,8 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 		FileID:         fileID,
 		More:           more,
 		Malformed:      malformed,
+		RangeSHA256:    rangeSHA,
+		StartOffset:    start,
 	}
 	if !more && next < size {
 		result.PartialBytes = size - next
@@ -165,9 +174,12 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 // callers can enforce strict per-poll work budgets. More reports whether
 // complete records remain beyond NextOffset.
 type ProbePageResult struct {
-	NextOffset    int64
-	PrefixSHA256  string
-	TailSHA256    string
+	NextOffset   int64
+	PrefixSHA256 string
+	TailSHA256   string
+	// RangeSHA256 is the exact SHA-256 hex digest of raw bytes [startOffset, NextOffset)
+	// computed directly from the exact bytes read during this single probe pass.
+	RangeSHA256   string
 	FileSize      int64
 	ConsumedBytes int64
 	RecordsRead   int
@@ -250,7 +262,7 @@ func ProbeJSONLPageBounded(
 			More:         false,
 		}, nil
 	}
-	records, consumed, prefix, tail, more, malformed, readErr := readRecordsWithDigests(
+	records, consumed, prefix, tail, rangeSHA, more, malformed, readErr := readRecordsWithDigests(
 		ctx, file, startOffset, readLimit, maxBytes, maxLines, true, initPrefix, initTail,
 	)
 	if readErr != nil {
@@ -262,6 +274,7 @@ func ProbeJSONLPageBounded(
 	}
 	stopped := false
 	visited := 0
+	stoppedEarly := false
 	for _, rec := range records {
 		visited++
 		if !visit(rec) {
@@ -270,8 +283,23 @@ func ProbeJSONLPageBounded(
 			prefix = rec.PrefixSHA256
 			tail = rec.TailSHA256
 			more = false
+			stoppedEarly = true
 			break
 		}
+	}
+	if stoppedEarly && next < startOffset+consumed {
+		// Recompute exact range digest for [startOffset, next) from the SAME
+		// open file descriptor before ensureUnchanged verifies generation stability.
+		h := sha256.New()
+		if next > startOffset {
+			section := io.NewSectionReader(file, startOffset, next-startOffset)
+			if n, copyErr := io.Copy(h, section); copyErr != nil {
+				return ProbePageResult{}, copyErr
+			} else if n != next-startOffset {
+				return ProbePageResult{}, ErrSourceChangedDuringRead
+			}
+		}
+		rangeSHA = hex.EncodeToString(h.Sum(nil))
 	}
 	if err := ensureUnchanged(file, fileID, size, modTime); err != nil {
 		return ProbePageResult{}, err
@@ -283,6 +311,7 @@ func ProbeJSONLPageBounded(
 		NextOffset:    next,
 		PrefixSHA256:  prefix,
 		TailSHA256:    tail,
+		RangeSHA256:   rangeSHA,
 		FileSize:      size,
 		ConsumedBytes: next - startOffset,
 		RecordsRead:   visited,
@@ -304,154 +333,6 @@ func ProbeJSONLPage(
 	visit func(Record) bool,
 ) (ProbePageResult, error) {
 	return ProbeJSONLPageBounded(ctx, path, expectedFileID, startOffset, endOffset, expectedPrefixSHA, expectedTailSHA, maxDeltaBytes, maxDeltaLines, visit)
-}
-
-// VerifyFileWindow checks that the opened file still has the expected FileID
-// and exact [0, min(offset, 64KiB)) / [max(0, offset-64KiB), offset) digests.
-// Returns ok=false on any truncation, rewrite, or file replacement.
-func VerifyFileWindow(
-	path, expectedFileID string,
-	offset int64,
-	expectedPrefixSHA, expectedTailSHA string,
-) (bool, error) {
-	if path == "" || offset <= 0 {
-		return false, nil
-	}
-	file, info, err := openRegularNonBlocking(path)
-	if err != nil {
-		return false, err
-	}
-	defer file.Close()
-	fileID := sourceFileID(file, info)
-	if expectedFileID != "" && fileID != "" && fileID != expectedFileID {
-		return false, nil
-	}
-	size := info.Size()
-	modTime := info.ModTime()
-	if offset > size {
-		return false, nil
-	}
-	probeCur := SourceCursor{
-		IncarnationState: IncarnationState{
-			FileID:          expectedFileID,
-			IncarnationSeq:  1,
-			CommittedOffset: offset,
-			PrefixSHA256:    expectedPrefixSHA,
-			TailSHA256:      expectedTailSHA,
-		},
-	}
-	_, _, rewritten := verifyPrefixAndSeedState(file, probeCur, fileID, size)
-	if rewritten {
-		return false, nil
-	}
-	if err := ensureUnchanged(file, fileID, size, modTime); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// HashFileRangeChunk computes the exact SHA-256 hex digest of bytes
-// [start, end) from path while verifying FileID and read stability
-// (ensureUnchanged), capping the range at maxBytes when maxBytes > 0 (returning
-// actualEnd = min(end, start+maxBytes)).
-// Returns ok=false if the file was replaced, truncated, or smaller than end.
-func HashFileRangeChunk(path, expectedFileID string, start, end, maxBytes int64) (digest string, actualEnd int64, ok bool, err error) {
-	if path == "" || start < 0 || end < start {
-		return "", 0, false, nil
-	}
-	file, info, err := openRegularNonBlocking(path)
-	if err != nil {
-		return "", 0, false, err
-	}
-	defer file.Close()
-	fileID := sourceFileID(file, info)
-	if expectedFileID != "" && fileID != "" && fileID != expectedFileID {
-		return "", 0, false, nil
-	}
-	size := info.Size()
-	modTime := info.ModTime()
-	if end > size {
-		return "", 0, false, nil
-	}
-	actualEnd = end
-	if maxBytes > 0 && actualEnd-start > maxBytes {
-		actualEnd = start + maxBytes
-	}
-	h := sha256.New()
-	if actualEnd > start {
-		section := io.NewSectionReader(file, start, actualEnd-start)
-		n, copyErr := io.Copy(h, section)
-		if copyErr != nil {
-			return "", 0, false, copyErr
-		}
-		if n != actualEnd-start {
-			return "", 0, false, ErrSourceChangedDuringRead
-		}
-	}
-	if err := ensureUnchanged(file, fileID, size, modTime); err != nil {
-		return "", 0, false, err
-	}
-	return hex.EncodeToString(h.Sum(nil)), actualEnd, true, nil
-}
-
-// HashFileRange computes the exact SHA-256 hex digest of bytes [start, end).
-func HashFileRange(path, expectedFileID string, start, end int64) (digest string, ok bool, err error) {
-	digest, _, ok, err = HashFileRangeChunk(path, expectedFileID, start, end, 0)
-	return digest, ok, err
-}
-
-// VerifyFileRangeChunks opens path ONCE, verifies FileID and size, sequentially
-// hashes each consecutive chunk [start, chunkEnds[0]), [chunkEnds[0],
-// chunkEnds[1]), ..., comparing against chunkSHAs, and finishes with
-// ensureUnchanged. Returns ok=false on any mismatch, truncation, or replacement.
-func VerifyFileRangeChunks(path, expectedFileID string, start int64, chunkEnds []int64, chunkSHAs []string) (bool, error) {
-	if path == "" || len(chunkEnds) == 0 {
-		return true, nil
-	}
-	if len(chunkEnds) != len(chunkSHAs) || start < 0 {
-		return false, nil
-	}
-	file, info, err := openRegularNonBlocking(path)
-	if err != nil {
-		return false, err
-	}
-	defer file.Close()
-	fileID := sourceFileID(file, info)
-	if expectedFileID != "" && fileID != "" && fileID != expectedFileID {
-		return false, nil
-	}
-	size := info.Size()
-	modTime := info.ModTime()
-	lastEnd := chunkEnds[len(chunkEnds)-1]
-	if lastEnd < start || lastEnd > size {
-		return false, nil
-	}
-	cur := start
-	buf := make([]byte, 32<<10)
-	for i, end := range chunkEnds {
-		if end < cur {
-			return false, nil
-		}
-		h := sha256.New()
-		if end > cur {
-			section := io.NewSectionReader(file, cur, end-cur)
-			n, copyErr := io.CopyBuffer(h, section, buf)
-			if copyErr != nil {
-				return false, copyErr
-			}
-			if n != end-cur {
-				return false, ErrSourceChangedDuringRead
-			}
-		}
-		if hex.EncodeToString(h.Sum(nil)) != chunkSHAs[i] {
-			return false, nil
-		}
-		cur = end
-	}
-	if err := ensureUnchanged(file, fileID, size, modTime); err != nil {
-		return false, err
-	}
-	return true, nil
 }
 
 // ScanSnapshot evaluates one stable snapshot generation per file state, picks
@@ -891,7 +772,7 @@ func readRecords(
 	start, captured, maxBytes int64,
 	maxLines int,
 ) (records []Record, consumed int64, more bool, malformed *MalformedRecord, err error) {
-	records, consumed, _, _, more, malformed, err = readRecordsWithDigests(
+	records, consumed, _, _, _, more, malformed, err = readRecordsWithDigests(
 		ctx, source, start, captured, maxBytes, maxLines, false, nil, nil,
 	)
 	return records, consumed, more, malformed, err
@@ -909,16 +790,24 @@ func readRecordsWithDigests(
 	maxLines int,
 	trackDigests bool,
 	initPrefix, initTail []byte,
-) (records []Record, consumed int64, prefixSHA, tailSHA string, more bool, malformed *MalformedRecord, err error) {
+) (records []Record, consumed int64, prefixSHA, tailSHA, rangeSHA string, more bool, malformed *MalformedRecord, err error) {
 	var tracker *rollingDigestTracker
+	var rangeHasher hash.Hash
 	if trackDigests {
 		tracker = newRollingDigestTracker(initPrefix, initTail)
+		rangeHasher = sha256.New()
 	}
 	digestsAt := func(endOffset int64) (string, string) {
 		if tracker == nil {
 			return "", ""
 		}
 		return tracker.digests(endOffset)
+	}
+	rangeDigest := func() string {
+		if rangeHasher == nil {
+			return ""
+		}
+		return hex.EncodeToString(rangeHasher.Sum(nil))
 	}
 	section := io.NewSectionReader(source, start, captured-start)
 	reader := bufio.NewReaderSize(section, 64<<10)
@@ -927,38 +816,45 @@ func readRecordsWithDigests(
 
 	for {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, 0, "", "", false, nil, ctxErr
+			return nil, 0, "", "", "", false, nil, ctxErr
 		}
 		if consumed >= maxBytes && len(records) > 0 {
 			p, t := digestsAt(start + consumed)
-			return records, consumed, p, t, true, nil, nil
+			return records, consumed, p, t, rangeDigest(), true, nil, nil
 		}
 		fragment, readErr := reader.ReadSlice('\n')
 		complete := readErr == nil
 		if readErr != nil && !errors.Is(readErr, bufio.ErrBufferFull) && !errors.Is(readErr, io.EOF) {
-			return nil, 0, "", "", false, nil, readErr
+			return nil, 0, "", "", "", false, nil, readErr
 		}
 		lineSize += int64(len(fragment))
 		line = append(line, fragment...)
 		if lineSize > maxLineBytes {
 			p, t := digestsAt(start + consumed)
-			return records, consumed, p, t, false, &MalformedRecord{
+			return records, consumed, p, t, rangeDigest(), false, &MalformedRecord{
 				Offset: start + consumed, Bytes: lineSize, Reason: "record exceeds line limit",
 			}, nil
 		}
 		if !complete {
 			if errors.Is(readErr, io.EOF) {
 				p, t := digestsAt(start + consumed)
-				return records, consumed, p, t, false, nil, nil
+				return records, consumed, p, t, rangeDigest(), false, nil, nil
 			}
 			continue
+		}
+		// Check byte budget BEFORE consuming this record (P2-R10b). Only permit
+		// a single record exceeding maxBytes when len(records) == 0 so a single
+		// valid large line never stalls while multi-record scans NEVER overshoot maxBytes.
+		if len(records) > 0 && consumed+lineSize > maxBytes {
+			p, t := digestsAt(start + consumed)
+			return records, consumed, p, t, rangeDigest(), true, nil, nil
 		}
 		recordLine := line[:len(line)-1]
 		nonEmpty := len(bytes.TrimSpace(recordLine)) > 0
 		if nonEmpty {
 			if !json.Valid(recordLine) {
 				p, t := digestsAt(start + consumed)
-				return records, consumed, p, t, false, &MalformedRecord{
+				return records, consumed, p, t, rangeDigest(), false, &MalformedRecord{
 					Offset: start + consumed, Bytes: lineSize, Reason: "invalid JSON record",
 				}, nil
 			}
@@ -967,16 +863,22 @@ func readRecordsWithDigests(
 		// skipped whitespace-only lines) into the rolling digest tracker.
 		if tracker != nil {
 			tracker.feed(line)
+			_, _ = rangeHasher.Write(line)
 		}
 		recStart := start + consumed
 		recEnd := recStart + lineSize
 		if nonEmpty {
 			p, t := digestsAt(recEnd)
+			var rawSHA string
+			if tracker != nil {
+				rawSHA = hashHex(line)
+			}
 			records = append(records, Record{
 				Offset:       recStart,
 				EndOffset:    recEnd,
 				PrefixSHA256: p,
 				TailSHA256:   t,
+				RawSHA256:    rawSHA,
 				Line:         bytes.Clone(recordLine),
 			})
 		}
@@ -985,7 +887,7 @@ func readRecordsWithDigests(
 		lineSize = 0
 		if len(records) >= maxLines {
 			p, t := digestsAt(start + consumed)
-			return records, consumed, p, t, start+consumed < captured, nil, nil
+			return records, consumed, p, t, rangeDigest(), start+consumed < captured, nil, nil
 		}
 	}
 }

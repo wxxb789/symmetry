@@ -135,6 +135,10 @@ func TestCodexR9bUnreadSuffixTruncationNeverLosesOverflowEvent(t *testing.T) {
 	for range 2047 {
 		sb.WriteString(`{"timestamp":"2026-09-07T14:00:04Z","type":"event_msg","payload":{"type":"token_count"}}` + "\n")
 	}
+	// Add a second distinct overflow event before the canonical mirror so this
+	// test specifically exercises an UNPAIRED overflow event across suffix
+	// truncation (single-event immediate pairing is now resolved eagerly by P2-R11a).
+	sb.WriteString(`{"timestamp":"2026-09-07T14:00:04Z","type":"event_msg","payload":{"type":"agent_message","message":"other-unpaired"}}` + "\n")
 	sb.WriteString(`{"timestamp":"2026-09-07T14:00:05Z","type":"response_item","payload":{"type":"message","role":"assistant","id":"canon-later","content":[{"type":"output_text","text":"must-not-lose"}]}}` + "\n")
 	appendSession(t, path, sb.String())
 

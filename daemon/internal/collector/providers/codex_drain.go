@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"time"
 
@@ -22,50 +23,26 @@ type codexChunkEvent struct {
 	tailSHA    string
 }
 
-type codexPollBudget struct {
-	recordsLeft int
-	bytesLeft   int64
-	exhausted   bool
-}
-
-func newCodexPollBudget() *codexPollBudget {
-	return &codexPollBudget{
-		recordsLeft: codexDrainPollRecordCap,
-		bytesLeft:   codexDrainPollMaxBytes,
-	}
-}
-
-func (b *codexPollBudget) spendRecord(recBytes int64) bool {
-	if b.recordsLeft <= 0 || b.bytesLeft <= 0 {
-		b.exhausted = true
-		return false
-	}
-	b.recordsLeft--
-	if recBytes < 1 {
-		recBytes = 1
-	}
-	b.bytesLeft -= recBytes
-	if b.recordsLeft <= 0 || b.bytesLeft <= 0 {
-		b.exhausted = true
-	}
-	return true
-}
-
 // codexRunClosedTurnDrainStep executes ONE strictly bounded step of the
-// two-phase closed-turn drain within [drain.FenceOffset, drain.BoundaryOffset):
+// unified two-phase closed-turn drain within [drain.FenceOffset, drain.BoundaryOffset):
 //
-//   - Verifies [FenceOffset, BoundaryEndOff) by content digests (never mtime).
+//   - Verifies [FenceOffset, BoundaryEndOff) by content digests within the
+//     single shared pollBudget (never mtime, P2-R9e, P2-R10b).
 //     If mutated after B1 ACKed canonicals through CanonDrainOffset, preserves
-//     B1Ack for [FenceOffset, CanonDrainOffset) when that prefix is still
-//     content-intact so already-ACKed canonicals are NEVER replayed (P1-R9b).
+//     B1Ack (including its immutable PreFenceProofs snapshot, P1-R12a) for
+//     [FenceOffset, CanonDrainOffset) when that prefix is still content-intact
+//     so already-ACKed canonicals are NEVER replayed (P1-R9b).
 //   - Main cursor offset stays at FenceOffset until B2 completes BoundaryOffset;
-//     B1 suffix session_meta is isolated until final boundary commit (P2-R10e).
+//     every stamped drain draft carries its own RecordSession snapshot so suffix
+//     session_meta never leaks into earlier gzip-split wire batches (P2-R10e).
+//   - ONE unified B2 drain path (no separate zero-canonical fast path!): every
+//     stamped fallback advances SubOffset and exact per-draft continuation so
+//     gzip-split intermediate ACKs never replay accepted fallbacks (P1-R12b).
+//   - LastConsumedTime tracks the latest nonzero timestamp on ANY consumed
+//     record separately from emitted event timestamps (P2-R12c).
 //   - Once B2 publishes its first fallback, ReliedRange records content digests
 //     of [FenceOffset, BoundaryEndOff) so any later truncation/replacement of
 //     the closing boundary triggers a rewrite (IncarnationSeq += 1, P2-R10c).
-//   - Enforces a strict per-poll record/byte budget across ALL drain sub-phases
-//     (B1 scan, B2 chunk collection, B2 chunk counting), persisting resumable
-//     progress and returning More=true whenever budget is exhausted (P2-R10b).
 func codexRunClosedTurnDrainStep(
 	ctx context.Context,
 	ref collector.SourceRef,
@@ -85,6 +62,8 @@ func codexRunClosedTurnDrainStep(
 	lastTime *time.Time,
 	drafts *[]collector.TurnDraft,
 	currentCont func() codexContinuation,
+	budget *codexPollBudget,
+	skipRangeVerify bool,
 ) (stopCoord codexCheckpointCoord, aborted bool, completed bool, rewritten bool) {
 	drain := messages.ClosedDrain
 	fenceCoord := codexCheckpointCoord{
@@ -92,39 +71,62 @@ func codexRunClosedTurnDrainStep(
 		prefixSHA: drain.FencePrefixSHA,
 		tailSHA:   drain.FenceTailSHA,
 	}
-	budget := newCodexPollBudget()
+	if budget == nil {
+		budget = newCodexPollBudget()
+	}
 
-	// Verify [FenceOffset, BoundaryEndOff) content digests (never mtime).
-	if ref.Path != "" && len(drain.RangeChunkEnds) > 0 {
-		if !codexVerifyRangeChunks(ref.Path, expectedFileID, drain.FenceOffset, drain.RangeChunkEnds, drain.RangeChunkSHAs) {
+	// Snapshot session metadata at fence entry so every drain draft stamps
+	// the pre-boundary session metadata (NEVER leaking deferred suffix
+	// session_meta into earlier gzip-split wire batches, P2-R10e).
+	var fenceSessionSnap *collector.CollectedSession
+	if session != nil {
+		copied := *session
+		fenceSessionSnap = &copied
+	}
+
+	// Verify [FenceOffset, BoundaryEndOff) content digests within shared budget
+	// (skipped ONLY when codexInitClosedDrain just verified the exact same range
+	// in this poll so we never verify twice in one poll, P2-R10b).
+	if !skipRangeVerify && ref.Path != "" && len(drain.RangeChunkEnds) > 0 {
+		okRange, _ := codexVerifyRangeChunksBounded(
+			ref.Path, expectedFileID, drain.FenceOffset,
+			drain.RangeChunkEnds, drain.RangeChunkSHAs, budget,
+		)
+		if !okRange {
 			// If B2 already published fallbacks relying on BoundaryEndOff,
 			// mutating [FenceOffset, BoundaryEndOff) invalidates relied-upon
 			// proof -> trigger rewrite (IncarnationSeq += 1, P2-R10c).
 			if drain.B2Published || messages.ReliedRange != nil {
 				return fenceCoord, true, false, true
 			}
-			// Preserve ACKed B1 canonical progress for [FenceOffset,
-			// CanonDrainOffset) if that prefix is still intact (P1-R9b)!
+			// Preserve ACKed B1 canonical progress + immutable PreFenceProofs
+			// for [FenceOffset, CanonDrainOffset) if that prefix is still intact
+			// (P1-R9b, P1-R12a).
 			if drain.CanonAcked && drain.CanonDrainOffset > drain.FenceOffset &&
-				len(drain.CanonChunkEnds) > 0 &&
-				codexVerifyRangeChunks(ref.Path, expectedFileID, drain.FenceOffset, drain.CanonChunkEnds, drain.CanonChunkSHAs) {
-				messages.B1Ack = &codexB1AckProgress{
-					TurnKey:          drain.TurnKey,
-					FileID:           drain.FileID,
-					FenceOffset:      drain.FenceOffset,
-					CanonDrainOffset: drain.CanonDrainOffset,
-					CanonPrefixSHA:   drain.CanonDrainPrefix,
-					CanonTailSHA:     drain.CanonDrainTail,
-					ChunkEnds:        append([]int64(nil), drain.CanonChunkEnds...),
-					ChunkSHAs:        append([]string(nil), drain.CanonChunkSHAs...),
-					LastTimeNano:     drain.LastTimeUnixNano,
-					HasLastTime:      drain.HasLastTime,
-					ModelOffset:      drain.ModelOffset,
-					HasModelOffset:   drain.HasModelOffset,
-					Foreign:          drain.Foreign,
-					OwnSessionKey:    drain.OwnSessionKey,
-					MetaOffset:       drain.MetaOffset,
-					HasMetaOffset:    drain.HasMetaOffset,
+				len(drain.CanonChunkEnds) > 0 {
+				if okPrefix, _ := codexVerifyRangeChunksBounded(
+					ref.Path, expectedFileID, drain.FenceOffset,
+					drain.CanonChunkEnds, drain.CanonChunkSHAs, nil,
+				); okPrefix {
+					messages.B1Ack = &codexB1AckProgress{
+						TurnKey:          drain.TurnKey,
+						FileID:           drain.FileID,
+						FenceOffset:      drain.FenceOffset,
+						CanonDrainOffset: drain.CanonDrainOffset,
+						CanonPrefixSHA:   drain.CanonDrainPrefix,
+						CanonTailSHA:     drain.CanonDrainTail,
+						ChunkEnds:        append([]int64(nil), drain.CanonChunkEnds...),
+						ChunkSHAs:        append([]string(nil), drain.CanonChunkSHAs...),
+						LastTimeNano:     drain.LastTimeUnixNano,
+						HasLastTime:      drain.HasLastTime,
+						ModelOffset:      drain.ModelOffset,
+						HasModelOffset:   drain.HasModelOffset,
+						Foreign:          drain.Foreign,
+						OwnSessionKey:    drain.OwnSessionKey,
+						MetaOffset:       drain.MetaOffset,
+						HasMetaOffset:    drain.HasMetaOffset,
+						PreFenceProofs:   maps.Clone(drain.PreFenceProofs),
+					}
 				}
 			}
 			messages.clearClosedDrain()
@@ -132,19 +134,18 @@ func codexRunClosedTurnDrainStep(
 			fenceCoord.probeMore = false
 			return fenceCoord, true, false, false
 		}
+		// If the verified closed-turn range itself exceeds the 2 MiB poll byte
+		// budget (e.g. >65k no-ops = 5+ MiB), grant one bounded scan window so
+		// B1/B2 makes forward progress instead of stalling at 0 records scanned.
+		if budget.bytesLeft <= 0 && budget.recordsConsumed == 0 {
+			budget.bytesLeft = codexDrainPollMaxBytes
+			budget.exhausted = false
+		}
 	}
 
 	inMemoryWindow := len(records) > 0 &&
 		records[0].Offset <= drain.FenceOffset &&
 		records[len(records)-1].EndOffset >= drain.BoundaryOffset
-
-	// Track B1's discovered event_msg records in memory when B1 completes the
-	// entire turn with ZERO canonicals and <= codexClosedDrainMaxBatch events,
-	// so a single-page turn with 0 canonicals (e.g. 1 event + 2,047 no-ops)
-	// completes B1+B2 in ONE pass without rescanning 2,048 records twice!
-	var b1ZeroCanonEvents []codexChunkEvent
-	b1EventsCapped := false
-	b1ObservedCanon := drain.CanonAcked
 
 	scanRange := func(fromPre, fromTail string, startOff, endOff int64, visit func(collector.Record) bool) (ok bool, hitBudget bool) {
 		if ref.Path == "" || inMemoryWindow {
@@ -211,76 +212,62 @@ func codexRunClosedTurnDrainStep(
 		draft.SourcePrefixSHA256 = fenceCoord.prefixSHA
 		draft.SourceTailSHA256 = fenceCoord.tailSHA
 		draft.RecordContinuation = encodeContinuation(currentCont())
+		if fenceSessionSnap != nil {
+			copied := *fenceSessionSnap
+			draft.RecordSession = &copied
+		}
 		draft.DeferredCheckpoint = true
 		*drafts = append(*drafts, draft)
 	}
 
 	if drain.Phase == codexDrainPhaseCanonicals {
+		var b1ZeroCanonEvents []codexChunkEvent
+		b1EventsCapped := drain.SubOffset != drain.FenceOffset
+		b1ObservedCanon := drain.CanonAcked
 		b1Stop, b1Aborted, b1Done := codexRunClosedTurnDrainB1(
 			ref, expectedFileID, drain, fenceCoord, scanRange, stampDrainDraft,
 			tools, messages, *turnKey,
-			ownSessionKey, foreign, modelOffset, hasModelOffset, model, lastTime,
-			drafts, currentCont,
+			ownSessionKey, model,
+			drafts,
 			&b1ZeroCanonEvents, &b1EventsCapped, &b1ObservedCanon,
 		)
 		if b1Aborted || !b1Done {
 			return b1Stop, b1Aborted, false, false
 		}
-		// Fast single-pass completion when B1 scanned the ENTIRE turn from
-		// FenceOffset to BoundaryOffset with ZERO canonicals and <= 100 events:
-		// we already have every event in b1ZeroCanonEvents and proved postCanon==0!
-		if drain.B1ZeroCanonicals && !b1EventsCapped && len(*drafts)+len(b1ZeroCanonEvents) <= codexClosedDrainMaxBatch {
-			seen := make(map[string]int, len(b1ZeroCanonEvents))
-			for _, ev := range b1ZeroCanonEvents {
-				seen[ev.pairKey]++
-				preCanon := 0
-				if cnt, exists := messages.Values[ev.pairKey]; exists && cnt.Canonical > 0 {
-					preCanon = cnt.Canonical
-				}
-				if seen[ev.pairKey] <= preCanon {
-					continue
-				}
-				if !drain.B2Published {
-					drain.B2Published = true
-					if ref.Path != "" && len(drain.RangeChunkEnds) > 0 {
-						messages.ReliedRange = &codexReliedRange{
-							FileID:      drain.FileID,
-							StartOffset: drain.FenceOffset,
-							EndOffset:   drain.BoundaryEndOff,
-							ChunkEnds:   append([]int64(nil), drain.RangeChunkEnds...),
-							ChunkSHAs:   append([]string(nil), drain.RangeChunkSHAs...),
-						}
-					}
-				}
-				stampDrainDraft(collector.TurnDraft{
-					Role:           ev.role,
-					Model:          ev.model,
-					Content:        ev.text,
-					NativeSeedHint: ev.foreign,
-					OccurredAt:     ev.occurredAt,
-				})
-			}
-			endTime := codexDecodeTime(drain.LastTimeUnixNano, drain.HasLastTime)
-			if len(b1ZeroCanonEvents) > 0 {
-				endTime = b1ZeroCanonEvents[len(b1ZeroCanonEvents)-1].occurredAt
-			}
-			return codexFinishClosedTurnDrain(
-				ref, expectedFileID, drain, fenceCoord, messages, session,
-				turnKey, turnSeq, ownSessionKey, foreign, modelOffset, hasModelOffset, model, lastTime,
-				endTime, drafts, currentCont,
-			), false, true, false
-		}
-		// B1 finished BoundaryOffset: if batch cap or poll budget was reached,
-		// pause cleanly and run B2 on the next poll.
-		if len(*drafts) >= codexClosedDrainMaxBatch || budget.exhausted {
-			return b1Stop, false, false, false
+		// If B1 scanned the ENTIRE turn [FenceOffset, BoundaryOffset) in this
+		// single pass with ZERO canonicals and <= codexClosedDrainMaxBatch
+		// events, feed those already-scanned events directly into the SAME
+		// unified B2 emission path (zero extra scan cost, exact per-draft
+		// SubOffset & continuation watermarks, LastConsumedTime preserved!).
+		if !b1ObservedCanon && !b1EventsCapped && len(*drafts)+len(b1ZeroCanonEvents) <= codexClosedDrainMaxBatch {
+			stop, b2Aborted, b2Done := codexRunClosedTurnDrainB2(
+				ctx, ref, expectedFileID, drain, fenceCoord, scanRange, stampDrainDraft,
+				messages, session, turnKey, turnSeq,
+				ownSessionKey, foreign, modelOffset, hasModelOffset, model, lastTime,
+				drafts, currentCont, budget, b1ZeroCanonEvents,
+			)
+			return stop, b2Aborted, b2Done, false
 		}
 	}
+	// When resuming B2 across polls on a huge turn (>2 MiB), range verification
+	// may have already consumed budget.bytesLeft before scanning any B2 records;
+	// permit at least one bounded B2 scan step if we haven't scanned records yet
+	// in this poll so multi-MiB closed turns always make forward progress!
+	if len(*drafts) >= codexClosedDrainMaxBatch || (budget.exhausted && budget.recordsConsumed > 0) {
+		fenceCoord.probeMore = true
+		return fenceCoord, false, false, false
+	}
+	if budget.bytesLeft <= 0 && budget.recordsConsumed == 0 {
+		budget.bytesLeft = codexDrainPollMaxBytes
+		budget.exhausted = false
+	}
+	// ONE unified B2 drain path handles both zero-canonical and mixed turns
+	// cleanly with exact per-draft SubOffset & continuation watermarks (P1-R12b).
 	stop, b2Aborted, b2Done := codexRunClosedTurnDrainB2(
-		ref, expectedFileID, drain, fenceCoord, scanRange, stampDrainDraft,
+		ctx, ref, expectedFileID, drain, fenceCoord, scanRange, stampDrainDraft,
 		messages, session, turnKey, turnSeq,
 		ownSessionKey, foreign, modelOffset, hasModelOffset, model, lastTime,
-		drafts, currentCont, budget,
+		drafts, currentCont, budget, nil,
 	)
 	return stop, b2Aborted, b2Done, false
 }
@@ -296,21 +283,12 @@ func codexRunClosedTurnDrainB1(
 	messages *messageLedger,
 	turnKey string,
 	ownSessionKey *string,
-	foreign *bool,
-	modelOffset *int64,
-	hasModelOffset *bool,
 	model *string,
-	lastTime *time.Time,
 	drafts *[]collector.TurnDraft,
-	currentCont func() codexContinuation,
 	b1Events *[]codexChunkEvent,
 	b1EventsCapped *bool,
 	b1ObservedCanon *bool,
 ) (stop codexCheckpointCoord, aborted bool, phaseDone bool) {
-	startedAtFence := drain.SubOffset == drain.FenceOffset
-	if !startedAtFence {
-		*b1EventsCapped = true
-	}
 	curTime := codexDecodeTime(drain.LastTimeUnixNano, drain.HasLastTime)
 	curModelOff := drain.ModelOffset
 	curHasModel := drain.HasModelOffset
@@ -326,6 +304,27 @@ func codexRunClosedTurnDrainB1(
 		curOwnKey = *ownSessionKey
 	}
 
+	// Maintain an incremental prefix SHA-256 over [FenceOffset, rec.EndOffset)
+	// so EVERY stamped B1 canonical draft captures its own exact intact-prefix
+	// proof in its RecordContinuation (P1-R9b)!
+	prefixProof := newCodexB1PrefixProof(drain)
+	updateCanonProof := func(rec collector.Record) {
+		drain.CanonDrainOffset = rec.EndOffset
+		drain.CanonDrainPrefix = rec.PrefixSHA256
+		drain.CanonDrainTail = rec.TailSHA256
+		drain.CanonAcked = true
+		if ref.Path == "" {
+			return
+		}
+		if ends, shas, okSnap := prefixProof.snapshot(); okSnap {
+			drain.CanonChunkEnds = ends
+			drain.CanonChunkSHAs = shas
+		} else if d, _, okH, errH := collector.HashFileRangeChunk(ref.Path, expectedFileID, drain.FenceOffset, rec.EndOffset, 0); errH == nil && okH {
+			drain.CanonChunkEnds = []int64{rec.EndOffset}
+			drain.CanonChunkSHAs = []string{d}
+		}
+	}
+
 	emitted := 0
 	reachedCap := false
 	ok, hitBudget := scanRange(
@@ -336,6 +335,7 @@ func codexRunClosedTurnDrainB1(
 				reachedCap = true
 				return false
 			}
+			prefixProof.feedRecord(rec)
 			object, ok := decodeObject(rec.Line)
 			if !ok {
 				drain.SubOffset = rec.EndOffset
@@ -348,6 +348,9 @@ func codexRunClosedTurnDrainB1(
 				occurredAt = curTime
 			} else {
 				curTime = occurredAt
+				// P2-R12c: Update LastConsumedTime on EVERY consumed record
+				// including unknown top-level records.
+				drain.LastConsumedTimeNS, drain.HasLastConsumedTS = codexEncodeTime(occurredAt)
 			}
 			drain.SubOffset = rec.EndOffset
 			drain.SubPrefixSHA = rec.PrefixSHA256
@@ -409,10 +412,7 @@ func codexRunClosedTurnDrainB1(
 				if content == "" {
 					content = fieldString(payload, "summary")
 				}
-				drain.CanonDrainOffset = rec.EndOffset
-				drain.CanonDrainPrefix = rec.PrefixSHA256
-				drain.CanonDrainTail = rec.TailSHA256
-				drain.CanonAcked = true
+				updateCanonProof(rec)
 				emitted++
 				stampDrainDraft(collector.TurnDraft{
 					NativeEntryID:  fieldString(payload, "id"),
@@ -441,10 +441,7 @@ func codexRunClosedTurnDrainB1(
 					*b1Events = nil
 					pairKey := codexMirrorKey(turnKey, role, text)
 					if messages.consumeEventCredit(turnKey, pairKey) {
-						drain.CanonDrainOffset = rec.EndOffset
-						drain.CanonDrainPrefix = rec.PrefixSHA256
-						drain.CanonDrainTail = rec.TailSHA256
-						drain.CanonAcked = true
+						updateCanonProof(rec)
 						return true
 					}
 					_, _ = messages.consumePending(pairKey)
@@ -452,10 +449,7 @@ func codexRunClosedTurnDrainB1(
 					if !ok {
 						return true
 					}
-					drain.CanonDrainOffset = rec.EndOffset
-					drain.CanonDrainPrefix = rec.PrefixSHA256
-					drain.CanonDrainTail = rec.TailSHA256
-					drain.CanonAcked = true
+					updateCanonProof(rec)
 					emitted++
 					stampDrainDraft(collector.TurnDraft{
 						NativeEntryID:  entryID,
@@ -474,10 +468,7 @@ func codexRunClosedTurnDrainB1(
 					}
 					callInfo, structured, contentStr := parseCodexToolCall(payloadType, name, payload)
 					tools.record(callID, rec, callInfo)
-					drain.CanonDrainOffset = rec.EndOffset
-					drain.CanonDrainPrefix = rec.PrefixSHA256
-					drain.CanonDrainTail = rec.TailSHA256
-					drain.CanonAcked = true
+					updateCanonProof(rec)
 					emitted++
 					stampDrainDraft(collector.TurnDraft{
 						NativeEntryID:     callID,
@@ -501,10 +492,7 @@ func codexRunClosedTurnDrainB1(
 						class = info.Class
 					}
 					content, structuredOut := decodeStructuredOrText(fieldRaw(payload, "output"))
-					drain.CanonDrainOffset = rec.EndOffset
-					drain.CanonDrainPrefix = rec.PrefixSHA256
-					drain.CanonDrainTail = rec.TailSHA256
-					drain.CanonAcked = true
+					updateCanonProof(rec)
 					emitted++
 					stampDrainDraft(collector.TurnDraft{
 						NativeEntryID:     codexResultEntryID(entryID, callID),
@@ -530,27 +518,14 @@ func codexRunClosedTurnDrainB1(
 		fenceCoord.probeMore = false
 		return fenceCoord, true, false
 	}
-	// Compute exact content digests of [FenceOffset, CanonDrainOffset) and
-	// refresh the final draft's RecordContinuation so even partial-batch ACKs
-	// inside a single delta preserve CanonChunkEnds/CanonChunkSHAs (P1-R9b).
-	if drain.CanonAcked && drain.CanonDrainOffset > drain.FenceOffset && ref.Path != "" {
-		if cEnds, cSHAs, okHash := codexHashRangeChunks(ref.Path, expectedFileID, drain.FenceOffset, drain.CanonDrainOffset); okHash {
-			drain.CanonChunkEnds = cEnds
-			drain.CanonChunkSHAs = cSHAs
-			if len(*drafts) > 0 {
-				(*drafts)[len(*drafts)-1].RecordContinuation = encodeContinuation(currentCont())
-			}
-		}
-	}
 	if reachedCap || (hitBudget && drain.SubOffset < drain.BoundaryOffset) {
 		fenceCoord.probeMore = true
 		return fenceCoord, false, false
 	}
-	// B1 reached BoundaryOffset: save B1's final model/foreign/ownSession
-	// inside drain (applied at final boundary commit) and transition to B2
-	// starting back at FenceOffset with fence-entry metadata restored.
+	// B1 reached BoundaryOffset: transition cleanly to unified B2 starting back
+	// at FenceOffset with fence-entry metadata restored while preserving
+	// LastConsumedTimeNS/HasLastConsumedTS (P2-R12c).
 	drain.Phase = codexDrainPhaseFallbacks
-	drain.B1ZeroCanonicals = startedAtFence && !*b1ObservedCanon
 	drain.SubOffset = drain.FenceOffset
 	drain.SubPrefixSHA = drain.FencePrefixSHA
 	drain.SubTailSHA = drain.FenceTailSHA
@@ -565,7 +540,74 @@ func codexRunClosedTurnDrainB1(
 	return fenceCoord, false, true
 }
 
+// codexEmitB2ChunkEvents is the SINGLE unified B2 fallback emission helper.
+// It advances SubOffset and stamps exact per-draft continuation (with
+// drain.Chunk cleared in the stamped snapshot) on EVERY fallback so gzip-split
+// intermediate ACKs resume strictly after the last accepted fallback without
+// replaying on unchanged bytes (P1-R12b).
+func codexEmitB2ChunkEvents(
+	ref collector.SourceRef,
+	drain *codexClosedTurnDrain,
+	events []codexChunkEvent,
+	priorEventCnt map[string]int,
+	postCanonCnt map[string]int,
+	maxEmit int,
+	stampDrainDraft func(collector.TurnDraft),
+	messages *messageLedger,
+) (emitted int, hitCap bool) {
+	seen := make(map[string]int, len(events))
+	savedChunk := drain.Chunk
+	for _, ev := range events {
+		if emitted >= maxEmit {
+			return emitted, true
+		}
+		seen[ev.pairKey]++
+		ordinal := priorEventCnt[ev.pairKey] + seen[ev.pairKey]
+		preCanon := 0
+		if cnt, exists := messages.Values[ev.pairKey]; exists && cnt.Canonical > 0 {
+			preCanon = cnt.Canonical
+		}
+		preProof := drain.PreFenceProofs[ev.pairKey]
+		postCanon := postCanonCnt[ev.pairKey]
+		availCanon := preCanon
+		if postCanon > preProof {
+			availCanon += postCanon - preProof
+		}
+		drain.SubOffset = ev.endOffset
+		drain.SubPrefixSHA = ev.prefixSHA
+		drain.SubTailSHA = ev.tailSHA
+		drain.LastTimeUnixNano, drain.HasLastTime = codexEncodeTime(ev.occurredAt)
+		if ordinal <= availCanon {
+			continue
+		}
+		if !drain.B2Published {
+			drain.B2Published = true
+			if ref.Path != "" && len(drain.RangeChunkEnds) > 0 {
+				messages.ReliedRange = &codexReliedRange{
+					FileID:      drain.FileID,
+					StartOffset: drain.FenceOffset,
+					EndOffset:   drain.BoundaryEndOff,
+					ChunkEnds:   append([]int64(nil), drain.RangeChunkEnds...),
+					ChunkSHAs:   append([]string(nil), drain.RangeChunkSHAs...),
+				}
+			}
+		}
+		emitted++
+		drain.Chunk = nil
+		stampDrainDraft(collector.TurnDraft{
+			Role:           ev.role,
+			Model:          ev.model,
+			Content:        ev.text,
+			NativeSeedHint: ev.foreign,
+			OccurredAt:     ev.occurredAt,
+		})
+		drain.Chunk = savedChunk
+	}
+	return emitted, false
+}
+
 func codexRunClosedTurnDrainB2(
+	ctx context.Context,
 	ref collector.SourceRef,
 	expectedFileID string,
 	drain *codexClosedTurnDrain,
@@ -585,7 +627,20 @@ func codexRunClosedTurnDrainB2(
 	drafts *[]collector.TurnDraft,
 	currentCont func() codexContinuation,
 	budget *codexPollBudget,
+	prefetchedZeroCanon []codexChunkEvent,
 ) (codexCheckpointCoord, bool, bool) {
+	if prefetchedZeroCanon != nil {
+		codexEmitB2ChunkEvents(
+			ref, drain, prefetchedZeroCanon, nil, nil,
+			codexClosedDrainMaxBatch, stampDrainDraft, messages,
+		)
+		endTime := codexDecodeTime(drain.LastConsumedTimeNS, drain.HasLastConsumedTS)
+		return codexFinishClosedTurnDrain(
+			ref, expectedFileID, drain, fenceCoord, messages, session,
+			turnKey, turnSeq, ownSessionKey, foreign, modelOffset, hasModelOffset, model, lastTime,
+			endTime, drafts, currentCont,
+		), false, true
+	}
 	closedTurnKey := *turnKey
 	curTime := codexDecodeTime(drain.LastTimeUnixNano, drain.HasLastTime)
 	curModelOff := drain.ModelOffset
@@ -610,8 +665,8 @@ func codexRunClosedTurnDrainB2(
 		var prog *codexDrainChunkProgress
 
 		if drain.Chunk != nil {
-			// Resume an in-progress B2 chunk whose counting scan previously
-			// hit the per-poll work budget (P2-R10b).
+			// Resume an in-progress B2 chunk whose counting or reconstruction
+			// previously hit the per-poll work budget (P2-R10b).
 			prog = drain.Chunk
 			if prog.PriorEventCnt == nil {
 				prog.PriorEventCnt = make(map[string]int, len(prog.EventKeys))
@@ -633,6 +688,11 @@ func codexRunClosedTurnDrainB2(
 			chunkKeys = make(map[string]struct{}, 32)
 			chunkStoppedEarly := false
 			chunkStartOff := drain.SubOffset
+			chunkBasePre := drain.SubPrefixSHA
+			chunkBaseTail := drain.SubTailSHA
+			chunkBaseTS, chunkBaseHasTS := codexEncodeTime(curTime)
+			chunkBaseMod, chunkBaseHasM := curModelOff, curHasModel
+			chunkBaseFor, chunkBaseOwn := curForeign, curOwnKey
 			chunkEndOff := drain.SubOffset
 			chunkEndPre := drain.SubPrefixSHA
 			chunkEndTail := drain.SubTailSHA
@@ -654,6 +714,7 @@ func codexRunClosedTurnDrainB2(
 						occurredAt = curTime
 					} else {
 						curTime = occurredAt
+						drain.LastConsumedTimeNS, drain.HasLastConsumedTS = codexEncodeTime(occurredAt)
 					}
 					switch fieldString(object, "type") {
 					case "session_meta":
@@ -736,6 +797,17 @@ func codexRunClosedTurnDrainB2(
 				evOffs[i] = ev.offset
 				evKeys[i] = ev.pairKey
 			}
+			// Optimization without losing any invariant: if B1 observed zero
+			// canonicals (!drain.CanonAcked) AND ChunkStartOff == FenceOffset,
+			// both PriorEventCnt and PostCanonCnt are guaranteed empty!
+			initScanOff := drain.FenceOffset
+			initScanPre := drain.FencePrefixSHA
+			initScanTail := drain.FenceTailSHA
+			if !drain.CanonAcked && chunkStartOff == drain.FenceOffset {
+				initScanOff = drain.BoundaryOffset
+				initScanPre = drain.BoundaryPrefix
+				initScanTail = drain.BoundaryTail
+			}
 			prog = &codexDrainChunkProgress{
 				ChunkStartOff:  chunkStartOff,
 				ChunkEndOff:    chunkEndOff,
@@ -748,11 +820,20 @@ func codexRunClosedTurnDrainB2(
 				ChunkHasModel:  curHasModel,
 				ChunkForeign:   curForeign,
 				ChunkOwnKey:    curOwnKey,
+				ChunkBaseOff:   chunkStartOff,
+				ChunkBasePre:   chunkBasePre,
+				ChunkBaseTail:  chunkBaseTail,
+				ChunkBaseTS:    chunkBaseTS,
+				ChunkBaseHasTS: chunkBaseHasTS,
+				ChunkBaseMod:   chunkBaseMod,
+				ChunkBaseHasM:  chunkBaseHasM,
+				ChunkBaseFor:   chunkBaseFor,
+				ChunkBaseOwn:   chunkBaseOwn,
 				EventOffsets:   evOffs,
 				EventKeys:      evKeys,
-				ScanOffset:     drain.FenceOffset,
-				ScanPrefix:     drain.FencePrefixSHA,
-				ScanTail:       drain.FenceTailSHA,
+				ScanOffset:     initScanOff,
+				ScanPrefix:     initScanPre,
+				ScanTail:       initScanTail,
 				PriorEventCnt:  make(map[string]int, len(chunkKeys)),
 				PostCanonCnt:   make(map[string]int, len(chunkKeys)),
 			}
@@ -760,120 +841,85 @@ func codexRunClosedTurnDrainB2(
 		}
 
 		// Strictly O(len(chunkKeys)) <= 256 map counting scan, bounded by the
-		// per-poll record/byte budget (P2-R10b).
-		// Note: When ChunkStartOff == FenceOffset (the first chunk of B2),
-		// priorEventCount is guaranteed empty (no records < FenceOffset exist),
-		// and in general canonical mirrors only appear starting at B1's first
-		// canonical offset if tracked, so scanning only [ScanOffset,
-		// BoundaryOffset) stays strictly bounded.
-		okScan, hitBudget := scanRange(
-			prog.ScanPrefix, prog.ScanTail,
-			prog.ScanOffset, drain.BoundaryOffset,
-			func(rec collector.Record) bool {
-				prog.ScanOffset = rec.EndOffset
-				prog.ScanPrefix = rec.PrefixSHA256
-				prog.ScanTail = rec.TailSHA256
-				object, ok := decodeObject(rec.Line)
-				if !ok {
-					return true
-				}
-				if rec.Offset < prog.ChunkStartOff {
-					if evKey, _, _, isEv := codexEventMirrorKey(object, closedTurnKey); isEv {
-						if _, wanted := chunkKeys[evKey]; wanted {
-							prog.PriorEventCnt[evKey]++
+		// unified per-poll budget (P2-R10b).
+		if prog.ScanOffset < drain.BoundaryOffset {
+			scanEnd := drain.BoundaryOffset
+			if !drain.CanonAcked {
+				// No canonicals exist in [FenceOffset, BoundaryOffset); we only
+				// need PriorEventCnt over [FenceOffset, ChunkStartOff)!
+				scanEnd = prog.ChunkStartOff
+			}
+			if prog.ScanOffset < scanEnd {
+				okScan, hitBudget := scanRange(
+					prog.ScanPrefix, prog.ScanTail,
+					prog.ScanOffset, scanEnd,
+					func(rec collector.Record) bool {
+						prog.ScanOffset = rec.EndOffset
+						prog.ScanPrefix = rec.PrefixSHA256
+						prog.ScanTail = rec.TailSHA256
+						object, ok := decodeObject(rec.Line)
+						if !ok {
+							return true
 						}
-					}
+						if rec.Offset < prog.ChunkStartOff {
+							if evKey, _, _, isEv := codexEventMirrorKey(object, closedTurnKey); isEv {
+								if _, wanted := chunkKeys[evKey]; wanted {
+									prog.PriorEventCnt[evKey]++
+								}
+							}
+						}
+						if cKey, isCanon := codexCanonicalMirrorKey(object, closedTurnKey); isCanon {
+							if _, wanted := chunkKeys[cKey]; wanted {
+								prog.PostCanonCnt[cKey]++
+							}
+						}
+						return true
+					},
+				)
+				if !okScan {
+					messages.clearClosedDrain()
+					fenceCoord.probeMore = false
+					return fenceCoord, true, false
 				}
-				if cKey, isCanon := codexCanonicalMirrorKey(object, closedTurnKey); isCanon {
-					if _, wanted := chunkKeys[cKey]; wanted {
-						prog.PostCanonCnt[cKey]++
-					}
+				if hitBudget && prog.ScanOffset < scanEnd {
+					// Pause mid-chunk counting and resume on next poll!
+					fenceCoord.probeMore = true
+					return fenceCoord, false, false
 				}
-				return true
-			},
-		)
-		if !okScan {
-			messages.clearClosedDrain()
-			fenceCoord.probeMore = false
-			return fenceCoord, true, false
-		}
-		if hitBudget && prog.ScanOffset < drain.BoundaryOffset {
-			// Pause mid-chunk counting and resume on next poll!
-			fenceCoord.probeMore = true
-			return fenceCoord, false, false
+			}
+			prog.ScanOffset = drain.BoundaryOffset
 		}
 
 		// Counting complete for this chunk! Reconstruct chunk drafts if resumed
-		// from a prior poll where chunk was nil.
+		// from a prior poll where chunk was nil, strictly within shared budget!
 		if len(chunk) == 0 && len(prog.EventOffsets) > 0 {
-			var reconErr bool
-			chunk, reconErr = codexReconstructB2Chunk(
-				ref.Path, expectedFileID, drain, closedTurnKey, prog,
+			var reconAborted, reconBudget bool
+			chunk, reconAborted, reconBudget = codexReconstructB2Chunk(
+				ctx, ref.Path, expectedFileID, drain, closedTurnKey, prog, budget,
 			)
-			if reconErr {
+			if reconAborted {
 				messages.clearClosedDrain()
 				fenceCoord.probeMore = false
 				return fenceCoord, true, false
 			}
+			if reconBudget {
+				fenceCoord.probeMore = true
+				return fenceCoord, false, false
+			}
 		}
 
-		seenInChunk := make(map[string]int, len(chunkKeys))
-		for i := range chunk {
-			ev := &chunk[i]
-			seenInChunk[ev.pairKey]++
-			ev.ordinal = prog.PriorEventCnt[ev.pairKey] + seenInChunk[ev.pairKey]
-		}
-
-		for _, ev := range chunk {
-			if emittedInB2 >= codexClosedDrainMaxBatch {
-				prog.ChunkStopped = true
-				prog.ChunkEndOff = drain.SubOffset
-				prog.ChunkEndPrefix = drain.SubPrefixSHA
-				prog.ChunkEndTail = drain.SubTailSHA
-				prog.ChunkEndTimeNS = drain.LastTimeUnixNano
-				prog.HasChunkEndTS = drain.HasLastTime
-				break
-			}
-			preCanon := 0
-			if cnt, exists := messages.Values[ev.pairKey]; exists && cnt.Canonical > 0 {
-				preCanon = cnt.Canonical
-			}
-			preProof := drain.PreFenceProofs[ev.pairKey]
-			postCanon := prog.PostCanonCnt[ev.pairKey]
-			availCanon := preCanon
-			if postCanon > preProof {
-				availCanon += postCanon - preProof
-			}
-			drain.SubOffset = ev.endOffset
-			drain.SubPrefixSHA = ev.prefixSHA
-			drain.SubTailSHA = ev.tailSHA
-			drain.LastTimeUnixNano, drain.HasLastTime = codexEncodeTime(ev.occurredAt)
-			if ev.ordinal <= availCanon {
-				continue
-			}
-			// Record relied-upon range BEFORE emitting the first B2 fallback so
-			// any subsequent truncation/rewrite of the closing boundary triggers
-			// an incarnation increment instead of duplicate emission (P2-R10c).
-			if !drain.B2Published {
-				drain.B2Published = true
-				if ref.Path != "" && len(drain.RangeChunkEnds) > 0 {
-					messages.ReliedRange = &codexReliedRange{
-						FileID:      drain.FileID,
-						StartOffset: drain.FenceOffset,
-						EndOffset:   drain.BoundaryEndOff,
-						ChunkEnds:   append([]int64(nil), drain.RangeChunkEnds...),
-						ChunkSHAs:   append([]string(nil), drain.RangeChunkSHAs...),
-					}
-				}
-			}
-			emittedInB2++
-			stampDrainDraft(collector.TurnDraft{
-				Role:           ev.role,
-				Model:          ev.model,
-				Content:        ev.text,
-				NativeSeedHint: ev.foreign,
-				OccurredAt:     ev.occurredAt,
-			})
+		nEmitted, hitCap := codexEmitB2ChunkEvents(
+			ref, drain, chunk, prog.PriorEventCnt, prog.PostCanonCnt,
+			codexClosedDrainMaxBatch-emittedInB2, stampDrainDraft, messages,
+		)
+		emittedInB2 += nEmitted
+		if hitCap {
+			prog.ChunkStopped = true
+			prog.ChunkEndOff = drain.SubOffset
+			prog.ChunkEndPrefix = drain.SubPrefixSHA
+			prog.ChunkEndTail = drain.SubTailSHA
+			prog.ChunkEndTimeNS = drain.LastTimeUnixNano
+			prog.HasChunkEndTS = drain.HasLastTime
 		}
 
 		// Chunk finished! Clear resumable chunk state and advance SubOffset.
