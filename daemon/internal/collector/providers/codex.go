@@ -46,6 +46,44 @@ func (Codex) ParseIncremental(
 	if err != nil {
 		return collector.ParseDelta{}, err
 	}
+	rescanRewritten := func() (collector.ScanResult, collector.SourceCursor, error) {
+		rc := cursor
+		rc.IncarnationSeq = cursor.IncarnationSeq + 1
+		rc.CommittedOffset = 0
+		rc.PrefixSHA256 = ""
+		rc.TailSHA256 = ""
+		rc.LastTurnSeq = 0
+		rc.Continuation = nil
+		rc.Session = nil
+		rs, rerr := collector.ScanJSONL(ctx, ref.Path, rc)
+		if rerr != nil {
+			return collector.ScanResult{}, rc, rerr
+		}
+		rs.Rewritten = true
+		rs.IncarnationSeq = rc.IncarnationSeq
+		return rs, rc, nil
+	}
+	// P2-R10c: If a prior B2 fallback publication relied on a closing boundary
+	// range [ReliedRange.StartOffset, ReliedRange.EndOffset), verify that exact
+	// content range before continuing in the same incarnation. Any truncation
+	// or rewrite of the relied-upon range triggers a clean rewrite
+	// (IncarnationSeq += 1) from offset 0 rather than emitting duplicate
+	// logical events in incarnation 1.
+	if !scan.Rewritten && ref.Path != "" && len(cursor.Continuation) > 0 {
+		var peek codexContinuation
+		decodeContinuation(cursor, &peek)
+		if peek.Messages != nil && peek.Messages.ReliedRange != nil {
+			rr := peek.Messages.ReliedRange
+			if (scan.FileID != "" && rr.FileID != "" && rr.FileID != scan.FileID) ||
+				!codexVerifyRangeChunks(ref.Path, scan.FileID, rr.StartOffset, rr.ChunkEnds, rr.ChunkSHAs) {
+				rescan, _, rerr := rescanRewritten()
+				if rerr != nil {
+					return collector.ParseDelta{}, rerr
+				}
+				scan = rescan
+			}
+		}
+	}
 	if scan.Rewritten {
 		cursor.Continuation = nil
 		cursor.LastTurnSeq = 0
@@ -59,7 +97,20 @@ func (Codex) ParseIncremental(
 		prefixSHA: scan.PrefixSHA256,
 		tailSHA:   scan.TailSHA256,
 	}
-	output, stopCoord := decodeCodexWithScan(ctx, scan.Records, ref, cursor, scan.More, scan.FileID, scanCoord)
+	output, stopCoord, drainRewritten := decodeCodexWithScan(ctx, scan.Records, ref, cursor, scan.More, scan.FileID, scanCoord)
+	if drainRewritten && !scan.Rewritten && ref.Path != "" {
+		rescan, rewrittenCursor, rerr := rescanRewritten()
+		if rerr != nil {
+			return collector.ParseDelta{}, rerr
+		}
+		scan = rescan
+		scanCoord = codexCheckpointCoord{
+			offsetEnd: scan.NextOffset,
+			prefixSHA: scan.PrefixSHA256,
+			tailSHA:   scan.TailSHA256,
+		}
+		output, stopCoord, _ = decodeCodexWithScan(ctx, scan.Records, ref, rewrittenCursor, scan.More, scan.FileID, scanCoord)
+	}
 	delta := collector.DeltaFromScan(scan, output.Turns)
 	codexApplyStopCoord(&delta, stopCoord)
 	if output.Session != nil {
@@ -76,7 +127,7 @@ func decodeCodex(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 ) parseOutput {
-	out, _ := decodeCodexWithScan(context.Background(), records, ref, cursor, false, cursor.FileID, codexCheckpointCoord{})
+	out, _, _ := decodeCodexWithScan(context.Background(), records, ref, cursor, false, cursor.FileID, codexCheckpointCoord{})
 	return out
 }
 
@@ -88,7 +139,7 @@ func decodeCodexWithScan(
 	hasMorePages bool,
 	expectedFileID string,
 	scanCoord codexCheckpointCoord,
-) (parseOutput, *codexCheckpointCoord) {
+) (parseOutput, *codexCheckpointCoord, bool) {
 	session := newCollectedSession("codex", ref)
 	saved := codexContinuation{}
 	decodeContinuation(cursor, &saved)
@@ -154,19 +205,22 @@ func decodeCodexWithScan(
 		if drain.TurnKey == turnKey &&
 			drain.FenceOffset == lastCoord.offsetEnd &&
 			(expectedFileID == "" || drain.FileID == "" || drain.FileID == expectedFileID) {
-			stop, aborted, completed := codexRunClosedTurnDrainStep(
+			stop, aborted, completed, drainRewritten := codexRunClosedTurnDrainStep(
 				ctx, ref, expectedFileID, records, 0,
 				tools, messages, session, &turnKey, &turnSeq,
 				&ownSessionKey, &foreign, &modelOffset, &hasModelOffset, &model, &lastTime,
 				&drafts, currentCont,
 			)
+			if drainRewritten {
+				return parseOutput{}, nil, true
+			}
 			if !aborted && !completed {
 				return parseOutput{
 					Session:      session,
 					Turns:        drafts,
 					Continuation: currentCont(),
 					Unsupported:  tools.lostCount(),
-				}, &stop
+				}, &stop, false
 			}
 			if completed {
 				lastCoord = stop
@@ -179,7 +233,7 @@ func decodeCodexWithScan(
 						Turns:        drafts,
 						Continuation: currentCont(),
 						Unsupported:  tools.lostCount(),
-					}, &stop
+					}, &stop, false
 				}
 				foundIdx := -1
 				for i, rec := range records {
@@ -194,12 +248,106 @@ func decodeCodexWithScan(
 						Turns:        drafts,
 						Continuation: currentCont(),
 						Unsupported:  tools.lostCount(),
-					}, &stop
+					}, &stop, false
 				}
 				startRecIdx = foundIdx
 			}
 		} else {
 			messages.clearClosedDrain()
+		}
+	}
+
+	// P1-R9b: If a prior B1 drain was aborted after suffix truncation while
+	// preserving B1Ack for [FenceOffset, CanonDrainOffset), and the file still
+	// starts with that exact intact prefix at FenceOffset, jump directly to the
+	// closed-turn boundary probe/drain so records < CanonDrainOffset (including
+	// any already-ACKed canonicals) are NEVER re-emitted in incarnation 1,
+	// while overflow events < CanonDrainOffset still drain cleanly in B2!
+	if ack := messages.B1Ack; ack != nil &&
+		ack.TurnKey == turnKey &&
+		ack.FenceOffset == lastCoord.offsetEnd &&
+		ack.CanonDrainOffset > lastCoord.offsetEnd &&
+		(expectedFileID == "" || ack.FileID == "" || ack.FileID == expectedFileID) {
+		if codexVerifyRangeChunks(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs) {
+			messages.OverflowFencedKey = turnKey
+			hit, closed, probeMore := codexAdvanceBoundaryProbe(
+				ctx, records, startRecIdx, lastCoord, turnKey, turnSeq,
+				messages, ref.Path, expectedFileID, hasMorePages, scanCoord,
+			)
+			if !closed {
+				stopped := lastCoord
+				stopped.probeMore = probeMore
+				return parseOutput{
+					Session:      session,
+					Turns:        drafts,
+					Continuation: currentCont(),
+					Unsupported:  tools.lostCount(),
+				}, &stopped, false
+			}
+			drainInit, okInit := codexInitClosedDrain(
+				ref, expectedFileID, lastCoord, hit, turnKey,
+				lastTime, modelOffset, hasModelOffset, foreign, ownSessionKey, messages,
+			)
+			if !okInit {
+				stopped := lastCoord
+				stopped.probeMore = false
+				return parseOutput{
+					Session:      session,
+					Turns:        drafts,
+					Continuation: currentCont(),
+					Unsupported:  tools.lostCount(),
+				}, &stopped, false
+			}
+			messages.ClosedDrain = drainInit
+			stop, aborted, completed, drainRewritten := codexRunClosedTurnDrainStep(
+				ctx, ref, expectedFileID, records, startRecIdx,
+				tools, messages, session, &turnKey, &turnSeq,
+				&ownSessionKey, &foreign, &modelOffset, &hasModelOffset, &model, &lastTime,
+				&drafts, currentCont,
+			)
+			if drainRewritten {
+				return parseOutput{}, nil, true
+			}
+			if !aborted && !completed {
+				return parseOutput{
+					Session:      session,
+					Turns:        drafts,
+					Continuation: currentCont(),
+					Unsupported:  tools.lostCount(),
+				}, &stop, false
+			}
+			if completed {
+				lastCoord = stop
+				if !hasMorePages && stop.offsetEnd >= scanCoord.offsetEnd {
+					stop.probeMore = false
+					return parseOutput{
+						Session:      session,
+						Turns:        drafts,
+						Continuation: currentCont(),
+						Unsupported:  tools.lostCount(),
+					}, &stop, false
+				}
+				foundIdx := -1
+				for i, rec := range records {
+					if rec.Offset >= stop.offsetEnd {
+						foundIdx = i
+						break
+					}
+				}
+				if foundIdx < 0 {
+					return parseOutput{
+						Session:      session,
+						Turns:        drafts,
+						Continuation: currentCont(),
+						Unsupported:  tools.lostCount(),
+					}, &stop, false
+				}
+				startRecIdx = foundIdx
+			}
+		} else {
+			// The already-ACKed B1 prefix [FenceOffset, CanonDrainOffset) itself
+			// was truncated or modified -> trigger rewrite (IncarnationSeq += 1).
+			return parseOutput{}, nil, true
 		}
 	}
 
@@ -433,7 +581,11 @@ recordLoop:
 			// 2. Enforce the active-turn proof ceiling BEFORE consuming this
 			//    record. Never speculatively skip an overflow event or advance
 			//    the cursor past lastCoord (fenceOffset):
-			//      Phase A: resumable boundary probe (with mtime validation).
+			//      - P2-R11a last-turn liveness: if the current page contains
+			//        an immediate clean pair `event(X), [same-turn turn_context
+			//        / no-ops], canonical(X)` with no boundary and no pre-fence
+			//        claim on X, pair and emit canonical(X) immediately.
+			//      Phase A: content-verified resumable boundary probe.
 			//      Phase B: bounded two-phase closed-turn drain (B1 canonicals
 			//               -> B2 chunked block-nested-loop fallbacks).
 			if messages.isOverflowFenced(turnKey) || messages.activeTurnProofCount(turnKey) >= maxMessageLedger {
@@ -443,6 +595,61 @@ recordLoop:
 					messages, ref.Path, expectedFileID, hasMorePages, scanCoord,
 				)
 				if !closed {
+					// P2-R11a: When no boundary exists and no further pages are
+					// pending, check whether this overflow event is immediately
+					// paired with its native canonical(X) in this scan page
+					// (e.g. `event(X), same-turn turn_context, canonical(X)` at
+					// EOF) so a fully paired last turn never stays withheld!
+					if !probeMore && !hasMorePages && messages.B1Ack == nil {
+						if canonIdx, matched := codexTrySamePageImmediatePair(records, recIdx, pairKey, turnKey, turnSeq, messages); matched {
+							for k := recIdx; k < canonIdx; k++ {
+								if objK, okK := decodeObject(records[k].Line); okK {
+									if tsK := timestampFromAny(fieldRaw(objK, "timestamp")); !tsK.IsZero() {
+										lastTime = tsK
+									}
+									if fieldString(objK, "type") == "turn_context" {
+										if val := fieldString(nested(objK, "payload"), "model"); val != "" {
+											model = val
+											modelOffset = records[k].Offset
+											hasModelOffset = true
+										}
+									}
+								}
+							}
+							canonRec := records[canonIdx]
+							canonObj, _ := decodeObject(canonRec.Line)
+							canonTS := timestampFromAny(fieldRaw(canonObj, "timestamp"))
+							if canonTS.IsZero() {
+								canonTS = lastTime
+							} else {
+								lastTime = canonTS
+							}
+							canonPayload := nested(canonObj, "payload")
+							canonEntryID := fieldString(canonPayload, "id")
+							canonRoleStr := fieldString(canonPayload, "role")
+							canonText := contentText(fieldRaw(canonPayload, "content"))
+							if canonRole, okRole := roleOf(canonRoleStr); okRole {
+								beforeCanon := len(drafts)
+								drafts = append(drafts, collector.TurnDraft{
+									NativeEntryID:   canonEntryID,
+									Role:            canonRole,
+									Model:           model,
+									Content:         canonText,
+									NativeSeedHint:  foreign,
+									OccurredAt:      canonTS,
+									SourceOffsetEnd: canonRec.EndOffset,
+								})
+								lastCoord = codexCheckpointCoord{
+									offsetEnd: canonRec.EndOffset,
+									prefixSHA: canonRec.PrefixSHA256,
+									tailSHA:   canonRec.TailSHA256,
+								}
+								stampRecordCheckpoint(drafts, beforeCanon, canonRec, currentCont())
+								recIdx = canonIdx
+								continue recordLoop
+							}
+						}
+					}
 					stopped := lastCoord
 					stopped.probeMore = probeMore
 					if !probeMore {
@@ -452,67 +659,30 @@ recordLoop:
 					break recordLoop
 				}
 				// Verified distinct turn boundary found at [hit.startOffset, hit.endOffset)!
-				// Compute exact range digest [lastCoord.offsetEnd, hit.endOffset) and
-				// start Phase B closed-turn drain without advancing past
-				// lastCoord until B1 + B2 commit atomically at hit.endOffset.
-				rangeSHA := ""
-				modNano := hit.modNano
-				if ref.Path != "" {
-					digest, mNano, okHash, errHash := collector.HashFileRange(ref.Path, expectedFileID, lastCoord.offsetEnd, hit.endOffset)
-					if errHash != nil || !okHash {
-						stopped := lastCoord
-						stopped.probeMore = false
-						unsupported++
-						stopCoord = &stopped
-						break recordLoop
-					}
-					rangeSHA = digest
-					modNano = mNano
+				drainInit, okInit := codexInitClosedDrain(
+					ref, expectedFileID, lastCoord, hit, turnKey,
+					lastTime, modelOffset, hasModelOffset, foreign, ownSessionKey, messages,
+				)
+				if !okInit {
+					stopped := lastCoord
+					stopped.probeMore = false
+					unsupported++
+					stopCoord = &stopped
+					break recordLoop
 				}
-				messages.ClosedDrain = &codexClosedTurnDrain{
-					TurnKey:           turnKey,
-					FileID:            expectedFileID,
-					FenceOffset:       lastCoord.offsetEnd,
-					FencePrefixSHA:    lastCoord.prefixSHA,
-					FenceTailSHA:      lastCoord.tailSHA,
-					BoundaryOffset:    hit.startOffset,
-					BoundaryPrefix:    hit.prevPrefix,
-					BoundaryTail:      hit.prevTail,
-					BoundaryEndOff:    hit.endOffset,
-					BoundaryEndPrefix: hit.endPrefix,
-					BoundaryEndTail:   hit.endTail,
-					BoundaryTurnKey:   hit.nextTurnKey,
-					BoundaryTurnSeq:   hit.nextTurnSeq,
-					BoundaryModelOff:  hit.modelOffset,
-					BoundaryHasModel:  hit.hasModel,
-					BoundaryTimeNano:  hit.occurredAtNS,
-					RangeSHA256:       rangeSHA,
-					ModTimeUnixNano:   modNano,
-					Phase:             codexDrainPhaseCanonicals,
-					SubOffset:         lastCoord.offsetEnd,
-					SubPrefixSHA:      lastCoord.prefixSHA,
-					SubTailSHA:        lastCoord.tailSHA,
-					LastTimeUnixNano:  lastTime.UnixNano(),
-					ModelOffset:       modelOffset,
-					HasModelOffset:    hasModelOffset,
-					Foreign:           foreign,
-					OwnSessionKey:     ownSessionKey,
-					FenceLastTimeNano: lastTime.UnixNano(),
-					FenceModelOffset:  modelOffset,
-					FenceHasModel:     hasModelOffset,
-					FenceForeign:      foreign,
-					FenceOwnSession:   ownSessionKey,
-					PreFenceProofs:    messages.snapshotPreFenceProofs(turnKey),
-				}
+				messages.ClosedDrain = drainInit
 				// Execute the first bounded step of Phase B immediately so
 				// small closed turns drain smoothly and multi-page closed turns
 				// keep More=true across bounded passes.
-				stop, aborted, completed := codexRunClosedTurnDrainStep(
+				stop, aborted, completed, drainRewritten := codexRunClosedTurnDrainStep(
 					ctx, ref, expectedFileID, records, recIdx,
 					tools, messages, session, &turnKey, &turnSeq,
 					&ownSessionKey, &foreign, &modelOffset, &hasModelOffset, &model, &lastTime,
 					&drafts, currentCont,
 				)
+				if drainRewritten {
+					return parseOutput{}, nil, true
+				}
 				if aborted {
 					stop.probeMore = false
 					unsupported++
@@ -583,7 +753,7 @@ recordLoop:
 		Turns:        drafts,
 		Continuation: currentCont(),
 		Unsupported:  unsupported + tools.lostCount(),
-	}, stopCoord
+	}, stopCoord, false
 }
 
 func reconstructCodexCall(line []byte, callID string) (toolCallInfo, bool) {

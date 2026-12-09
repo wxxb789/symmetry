@@ -1,8 +1,6 @@
 package providers
 
 import (
-	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
@@ -24,6 +22,22 @@ const (
 	// codexClosedDrainChunkCap bounds the number of distinct event keys held in
 	// memory during a single B2 block-nested-loop fallback scan (P2-R10b).
 	codexClosedDrainChunkCap = 256
+
+	// codexClosedDrainB2ChunkEvents bounds the number of event_msg records
+	// collected into one B2 counting chunk (<= 256 distinct keys); emitted
+	// fallbacks still cap strictly at codexClosedDrainMaxBatch (100) per pass.
+	codexClosedDrainB2ChunkEvents = 256
+
+	// codexDrainPollMaxRecords and codexDrainPollMaxBytes bound total scan
+	// work performed in ONE ParseIncremental call across boundary probing,
+	// content verification, B1 scanning, and B2 chunk scans (P2-R10b).
+	codexDrainPollMaxRecords = 2048
+	codexDrainPollMaxBytes   = 2 << 20
+
+	// codexDrainPollRecordCap bounds total records scanned across B1+B2 in one
+	// closed-turn drain poll (P2-R10b). Set to 2049 so a 1-event + 2048-noop
+	// closed turn finishes B1 in 1 poll while still strictly bounding work.
+	codexDrainPollRecordCap = 2049
 )
 
 // codexContinuation persists ONLY bounded, opaque non-secret continuation
@@ -67,21 +81,22 @@ type messageCounter struct {
 	Event     int `json:"e,omitempty"`
 }
 
-// codexResolutionProbe stores a verified, resumable read-only scan coordinate
-// used while a fenced turn is searching ahead for a distinct turn-key boundary.
-// ModTimeUnixNano binds the probe to an exact file generation so any middle
-// rewrite (even equal-length rewrites outside the head/tail windows) forces
-// probe invalidation and restart from the fence.
+// codexResolutionProbe stores a content-verified, resumable read-only scan
+// coordinate used while a fenced turn searches ahead for a distinct turn-key
+// boundary. It NEVER trusts mtime as content proof (P2-R9e): each resumed poll
+// verifies [FenceOffset, ScanOffset) against ChunkSHAs in bounded steps before
+// advancing past ScanOffset.
 type codexResolutionProbe struct {
-	TurnKey         string `json:"tk,omitempty"`
-	FileID          string `json:"fid,omitempty"`
-	FenceOffset     int64  `json:"fo,omitempty"`
-	ScanOffset      int64  `json:"so,omitempty"`
-	ScanPrefixSHA   string `json:"sp,omitempty"`
-	ScanTailSHA     string `json:"st,omitempty"`
-	ScanTurnSeq     int    `json:"sts,omitempty"`
-	ModTimeUnixNano int64  `json:"mt,omitempty"`
-	HasClosedTurn   bool   `json:"cl,omitempty"`
+	TurnKey       string   `json:"tk,omitempty"`
+	FileID        string   `json:"fid,omitempty"`
+	FenceOffset   int64    `json:"fo,omitempty"`
+	ScanOffset    int64    `json:"so,omitempty"`
+	ScanPrefixSHA string   `json:"sp,omitempty"`
+	ScanTailSHA   string   `json:"st,omitempty"`
+	ScanTurnSeq   int      `json:"sts,omitempty"`
+	ChunkEnds     []int64  `json:"ce,omitempty"`
+	ChunkSHAs     []string `json:"cs,omitempty"`
+	VerifyIdx     int      `json:"vi,omitempty"`
 }
 
 const (
@@ -89,44 +104,110 @@ const (
 	codexDrainPhaseFallbacks  = "b2"
 )
 
+// codexReliedRange records a content-authenticated byte range [StartOffset,
+// EndOffset) whose stability was relied upon to publish B2 fallbacks (P2-R10c).
+type codexReliedRange struct {
+	FileID      string   `json:"fid,omitempty"`
+	StartOffset int64    `json:"so,omitempty"`
+	EndOffset   int64    `json:"eo,omitempty"`
+	ChunkEnds   []int64  `json:"ce,omitempty"`
+	ChunkSHAs   []string `json:"cs,omitempty"`
+}
+
+// codexDrainChunkProgress persists resumable B2 chunk counting state across
+// polls when a single chunk scan hits the per-poll work budget (P2-R10b).
+type codexDrainChunkProgress struct {
+	ChunkStartOff  int64          `json:"cs,omitempty"`
+	ChunkEndOff    int64          `json:"ce,omitempty"`
+	ChunkEndPrefix string         `json:"cp,omitempty"`
+	ChunkEndTail   string         `json:"ct,omitempty"`
+	ChunkEndTimeNS int64          `json:"ctm,omitempty"`
+	HasChunkEndTS  bool           `json:"cht,omitempty"`
+	ChunkStopped   bool           `json:"cst,omitempty"`
+	ChunkModelOff  int64          `json:"cmo,omitempty"`
+	ChunkHasModel  bool           `json:"chm,omitempty"`
+	ChunkForeign   bool           `json:"cf,omitempty"`
+	ChunkOwnKey    string         `json:"cok,omitempty"`
+	EventOffsets   []int64        `json:"eo,omitempty"`
+	EventKeys      []string       `json:"ek,omitempty"`
+	ScanOffset     int64          `json:"so,omitempty"`
+	ScanPrefix     string         `json:"sp,omitempty"`
+	ScanTail       string         `json:"st,omitempty"`
+	PriorEventCnt  map[string]int `json:"pe,omitempty"`
+	PostCanonCnt   map[string]int `json:"pc,omitempty"`
+}
+
+// codexB1AckProgress preserves verifiable B1 canonical ACK progress across
+// suffix truncation after CanonDrainOffset (P1-R9b).
+type codexB1AckProgress struct {
+	TurnKey          string   `json:"tk,omitempty"`
+	FileID           string   `json:"fid,omitempty"`
+	FenceOffset      int64    `json:"fo,omitempty"`
+	CanonDrainOffset int64    `json:"cdo,omitempty"`
+	CanonPrefixSHA   string   `json:"cp,omitempty"`
+	CanonTailSHA     string   `json:"ct,omitempty"`
+	ChunkEnds        []int64  `json:"ce,omitempty"`
+	ChunkSHAs        []string `json:"cs,omitempty"`
+	LastTimeNano     int64    `json:"lt,omitempty"`
+	HasLastTime      bool     `json:"hlt,omitempty"`
+	ModelOffset      int64    `json:"mo,omitempty"`
+	HasModelOffset   bool     `json:"hm,omitempty"`
+	Foreign          bool     `json:"f,omitempty"`
+	OwnSessionKey    string   `json:"os,omitempty"`
+	MetaOffset       int64    `json:"mto,omitempty"`
+	HasMetaOffset    bool     `json:"hmt,omitempty"`
+}
+
 // codexClosedTurnDrain tracks bounded two-phase draining of an overflowed
-// closed turn strictly within [FenceOffset, BoundaryOffset). RangeSHA256
-// authenticates [FenceOffset, BoundaryEndOff) so any truncation or rewrite
-// before BoundaryOffset invalidates the drain before advancing past FenceOffset.
+// closed turn strictly within [FenceOffset, BoundaryOffset).
 type codexClosedTurnDrain struct {
-	TurnKey           string         `json:"tk,omitempty"`
-	FileID            string         `json:"fid,omitempty"`
-	FenceOffset       int64          `json:"fo,omitempty"`
-	FencePrefixSHA    string         `json:"fp,omitempty"`
-	FenceTailSHA      string         `json:"ft,omitempty"`
-	BoundaryOffset    int64          `json:"bo,omitempty"`
-	BoundaryPrefix    string         `json:"bp,omitempty"`
-	BoundaryTail      string         `json:"bt,omitempty"`
-	BoundaryEndOff    int64          `json:"beo,omitempty"`
-	BoundaryEndPrefix string         `json:"bep,omitempty"`
-	BoundaryEndTail   string         `json:"bet,omitempty"`
-	BoundaryTurnKey   string         `json:"btk,omitempty"`
-	BoundaryTurnSeq   int            `json:"bts,omitempty"`
-	BoundaryModelOff  int64          `json:"bmo,omitempty"`
-	BoundaryHasModel  bool           `json:"bhm,omitempty"`
-	BoundaryTimeNano  int64          `json:"btn,omitempty"`
-	RangeSHA256       string         `json:"rsha,omitempty"`
-	ModTimeUnixNano   int64          `json:"mt,omitempty"`
-	Phase             string         `json:"ph,omitempty"`
-	SubOffset         int64          `json:"so,omitempty"`
-	SubPrefixSHA      string         `json:"sp,omitempty"`
-	SubTailSHA        string         `json:"st,omitempty"`
-	LastTimeUnixNano  int64          `json:"lt,omitempty"`
-	ModelOffset       int64          `json:"mo,omitempty"`
-	HasModelOffset    bool           `json:"hm,omitempty"`
-	Foreign           bool           `json:"f,omitempty"`
-	OwnSessionKey     string         `json:"os,omitempty"`
-	FenceLastTimeNano int64          `json:"flt,omitempty"`
-	FenceModelOffset  int64          `json:"fmo,omitempty"`
-	FenceHasModel     bool           `json:"fhm,omitempty"`
-	FenceForeign      bool           `json:"ff,omitempty"`
-	FenceOwnSession   string         `json:"fos,omitempty"`
-	PreFenceProofs    map[string]int `json:"pfp,omitempty"`
+	TurnKey           string                   `json:"tk,omitempty"`
+	FileID            string                   `json:"fid,omitempty"`
+	FenceOffset       int64                    `json:"fo,omitempty"`
+	FencePrefixSHA    string                   `json:"fp,omitempty"`
+	FenceTailSHA      string                   `json:"ft,omitempty"`
+	BoundaryOffset    int64                    `json:"bo,omitempty"`
+	BoundaryPrefix    string                   `json:"bp,omitempty"`
+	BoundaryTail      string                   `json:"bt,omitempty"`
+	BoundaryEndOff    int64                    `json:"beo,omitempty"`
+	BoundaryEndPrefix string                   `json:"bep,omitempty"`
+	BoundaryEndTail   string                   `json:"bet,omitempty"`
+	BoundaryTurnKey   string                   `json:"btk,omitempty"`
+	BoundaryTurnSeq   int                      `json:"bts,omitempty"`
+	BoundaryModelOff  int64                    `json:"bmo,omitempty"`
+	BoundaryHasModel  bool                     `json:"bhm,omitempty"`
+	BoundaryTimeNano  int64                    `json:"btn,omitempty"`
+	BoundaryHasTime   bool                     `json:"bht,omitempty"`
+	RangeChunkEnds    []int64                  `json:"rce,omitempty"`
+	RangeChunkSHAs    []string                 `json:"rcs,omitempty"`
+	Phase             string                   `json:"ph,omitempty"`
+	SubOffset         int64                    `json:"so,omitempty"`
+	SubPrefixSHA      string                   `json:"sp,omitempty"`
+	SubTailSHA        string                   `json:"st,omitempty"`
+	LastTimeUnixNano  int64                    `json:"lt,omitempty"`
+	HasLastTime       bool                     `json:"hlt,omitempty"`
+	ModelOffset       int64                    `json:"mo,omitempty"`
+	HasModelOffset    bool                     `json:"hm,omitempty"`
+	Foreign           bool                     `json:"f,omitempty"`
+	OwnSessionKey     string                   `json:"os,omitempty"`
+	MetaOffset        int64                    `json:"mto,omitempty"`
+	HasMetaOffset     bool                     `json:"hmt,omitempty"`
+	FenceLastTimeNano int64                    `json:"flt,omitempty"`
+	FenceHasLastTime  bool                     `json:"fhlt,omitempty"`
+	FenceModelOffset  int64                    `json:"fmo,omitempty"`
+	FenceHasModel     bool                     `json:"fhm,omitempty"`
+	FenceForeign      bool                     `json:"ff,omitempty"`
+	FenceOwnSession   string                   `json:"fos,omitempty"`
+	PreFenceProofs    map[string]int           `json:"pfp,omitempty"`
+	CanonDrainOffset  int64                    `json:"cdo,omitempty"`
+	CanonDrainPrefix  string                   `json:"cdp,omitempty"`
+	CanonDrainTail    string                   `json:"cdt,omitempty"`
+	CanonChunkEnds    []int64                  `json:"cce,omitempty"`
+	CanonChunkSHAs    []string                 `json:"ccs,omitempty"`
+	CanonAcked        bool                     `json:"cak,omitempty"`
+	B1ZeroCanonicals  bool                     `json:"b1z,omitempty"`
+	B2Published       bool                     `json:"b2p,omitempty"`
+	Chunk             *codexDrainChunkProgress `json:"chk,omitempty"`
 }
 
 type messageLedger struct {
@@ -138,6 +219,8 @@ type messageLedger struct {
 	OverflowFencedKey string                    `json:"ofk,omitempty"`
 	Resolution        *codexResolutionProbe     `json:"rp,omitempty"`
 	ClosedDrain       *codexClosedTurnDrain     `json:"cd,omitempty"`
+	B1Ack             *codexB1AckProgress       `json:"b1a,omitempty"`
+	ReliedRange       *codexReliedRange         `json:"rr,omitempty"`
 }
 
 func normalizeCodexTurnKey(turnKey string) string {
@@ -284,6 +367,9 @@ func (l *messageLedger) resetActiveTurnPublished(newTurnKey string) {
 	if l.ClosedDrain != nil && l.ClosedDrain.TurnKey != newTurnKey {
 		l.ClosedDrain = nil
 	}
+	if l.B1Ack != nil && l.B1Ack.TurnKey != newTurnKey {
+		l.B1Ack = nil
+	}
 }
 
 func (l *messageLedger) clearResolution() {
@@ -295,6 +381,18 @@ func (l *messageLedger) clearResolution() {
 func (l *messageLedger) clearClosedDrain() {
 	if l != nil {
 		l.ClosedDrain = nil
+	}
+}
+
+func (l *messageLedger) clearB1Ack() {
+	if l != nil {
+		l.B1Ack = nil
+	}
+}
+
+func (l *messageLedger) clearReliedRange() {
+	if l != nil {
+		l.ReliedRange = nil
 	}
 }
 
@@ -546,247 +644,3 @@ func codexApplyStopCoord(delta *collector.ParseDelta, stop *codexCheckpointCoord
 	delta.TailSHA256 = stop.tailSHA
 	delta.More = stop.probeMore
 }
-
-type codexBoundaryHit struct {
-	startOffset  int64
-	endOffset    int64
-	prevPrefix   string
-	prevTail     string
-	endPrefix    string
-	endTail      string
-	nextTurnKey  string
-	nextTurnSeq  int
-	modelOffset  int64
-	hasModel     bool
-	occurredAtNS int64
-	modNano      int64
-}
-
-func codexExtractBoundaryHit(rec collector.Record, object jsonObject, prevPre, prevTail, nextKey string, nextSeq int) codexBoundaryHit {
-	hit := codexBoundaryHit{
-		startOffset: rec.Offset,
-		endOffset:   rec.EndOffset,
-		prevPrefix:  prevPre,
-		prevTail:    prevTail,
-		endPrefix:   rec.PrefixSHA256,
-		endTail:     rec.TailSHA256,
-		nextTurnKey: nextKey,
-		nextTurnSeq: nextSeq,
-	}
-	if ts := timestampFromAny(fieldRaw(object, "timestamp")); !ts.IsZero() {
-		hit.occurredAtNS = ts.UnixNano()
-	}
-	if fieldString(object, "type") == "turn_context" {
-		if value := fieldString(nested(object, "payload"), "model"); value != "" {
-			hit.modelOffset = rec.Offset
-			hit.hasModel = true
-		}
-	}
-	return hit
-}
-
-func codexFindBoundaryInSlice(
-	records []collector.Record,
-	startIdx int,
-	fenceCoord codexCheckpointCoord,
-	turnKey string,
-	turnSeq int,
-) (codexBoundaryHit, bool) {
-	simSeq := turnSeq
-	prevPrefix := fenceCoord.prefixSHA
-	prevTail := fenceCoord.tailSHA
-	for i := startIdx; i < len(records); i++ {
-		rec := records[i]
-		object, ok := decodeObject(rec.Line)
-		if ok {
-			if nextKey, changed := codexNextTurnKey(object, turnKey, &simSeq); changed && nextKey != turnKey {
-				return codexExtractBoundaryHit(rec, object, prevPrefix, prevTail, nextKey, simSeq), true
-			}
-		}
-		prevPrefix = rec.PrefixSHA256
-		prevTail = rec.TailSHA256
-	}
-	return codexBoundaryHit{}, false
-}
-
-// codexAdvanceBoundaryProbe implements Phase A (resumable boundary probe):
-// checks the current scan page first, then advances ONE bounded probe page
-// across the file looking for a distinct turn-key boundary.
-// Invariant (P2-R9e): saved probe progress carries exact file ModTimeUnixNano;
-// any mtime change invalidates the probe and restarts cleanly from fenceCoord.
-func codexAdvanceBoundaryProbe(
-	ctx context.Context,
-	records []collector.Record,
-	startIdx int,
-	fenceCoord codexCheckpointCoord,
-	turnKey string,
-	turnSeq int,
-	messages *messageLedger,
-	path string,
-	expectedFileID string,
-	hasMorePages bool,
-	scanCoord codexCheckpointCoord,
-) (hit codexBoundaryHit, closed bool, probeMore bool) {
-	turnKey = normalizeCodexTurnKey(turnKey)
-
-	// 1. Check the remaining records of the current already-read scan page.
-	if foundHit, found := codexFindBoundaryInSlice(records, startIdx, fenceCoord, turnKey, turnSeq); found {
-		messages.clearResolution()
-		return foundHit, true, false
-	}
-
-	// 2. At EOF (or synthetic memory-only call), the turn is genuinely open.
-	if !hasMorePages || path == "" || scanCoord.offsetEnd <= 0 {
-		messages.clearResolution()
-		return codexBoundaryHit{}, false, false
-	}
-
-	// 3. Determine resume coordinate: reuse saved probe ONLY if it matches
-	//    (turnKey, fileID, fenceOffset) and its ModTimeUnixNano still matches.
-	startOffset := scanCoord.offsetEnd
-	startPrefix := scanCoord.prefixSHA
-	startTail := scanCoord.tailSHA
-	expectedModNano := int64(0)
-	simSeq := turnSeq
-	for i := startIdx; i < len(records); i++ {
-		if obj, ok := decodeObject(records[i].Line); ok {
-			codexNextTurnKey(obj, turnKey, &simSeq)
-		}
-	}
-	reusedSaved := false
-	if rp := messages.Resolution; rp != nil && !rp.HasClosedTurn &&
-		rp.TurnKey == turnKey &&
-		rp.FenceOffset == fenceCoord.offsetEnd &&
-		(expectedFileID == "" || rp.FileID == "" || rp.FileID == expectedFileID) &&
-		rp.ScanOffset >= scanCoord.offsetEnd {
-		startOffset = rp.ScanOffset
-		startPrefix = rp.ScanPrefixSHA
-		startTail = rp.ScanTailSHA
-		simSeq = rp.ScanTurnSeq
-		expectedModNano = rp.ModTimeUnixNano
-		reusedSaved = true
-	}
-
-	foundBoundary := false
-	var foundHit codexBoundaryHit
-	prevPre := startPrefix
-	prevTail := startTail
-	probeSeq := simSeq
-	res, err := collector.ProbeJSONLPage(
-		ctx, path, expectedFileID,
-		startOffset, 0, startPrefix, startTail, expectedModNano,
-		func(rec collector.Record) bool {
-			object, ok := decodeObject(rec.Line)
-			if ok {
-				if nextKey, changed := codexNextTurnKey(object, turnKey, &probeSeq); changed && nextKey != turnKey {
-					foundBoundary = true
-					foundHit = codexExtractBoundaryHit(rec, object, prevPre, prevTail, nextKey, probeSeq)
-					return false
-				}
-			}
-			prevPre = rec.PrefixSHA256
-			prevTail = rec.TailSHA256
-			return true
-		},
-	)
-	if err != nil {
-		return codexBoundaryHit{}, false, false
-	}
-	if res.Rewritten {
-		messages.clearResolution()
-		if reusedSaved {
-			return codexBoundaryHit{}, false, true
-		}
-		return codexBoundaryHit{}, false, hasMorePages
-	}
-	if foundBoundary {
-		foundHit.modNano = res.ModTimeUnixNano
-		messages.clearResolution()
-		return foundHit, true, false
-	}
-	if !res.More {
-		messages.clearResolution()
-		return codexBoundaryHit{}, false, false
-	}
-	messages.Resolution = &codexResolutionProbe{
-		TurnKey:         turnKey,
-		FileID:          expectedFileID,
-		FenceOffset:     fenceCoord.offsetEnd,
-		ScanOffset:      res.NextOffset,
-		ScanPrefixSHA:   res.PrefixSHA256,
-		ScanTailSHA:     res.TailSHA256,
-		ScanTurnSeq:     probeSeq,
-		ModTimeUnixNano: res.ModTimeUnixNano,
-		HasClosedTurn:   false,
-	}
-	return codexBoundaryHit{}, false, true
-}
-
-func codexNextTurnKey(object jsonObject, currentTurnKey string, turnSeq *int) (string, bool) {
-	currentTurnKey = normalizeCodexTurnKey(currentTurnKey)
-	switch fieldString(object, "type") {
-	case "turn_context":
-		payload := nested(object, "payload")
-		if tid := firstNonEmpty(fieldString(payload, "turn_id"), fieldString(payload, "id")); tid != "" {
-			next := opaqueKey("turn", tid)
-			return next, next != currentTurnKey
-		}
-		*turnSeq++
-		next := opaqueKey("turnseq", itoa(*turnSeq))
-		return next, next != currentTurnKey
-	case "event_msg":
-		payload := nested(object, "payload")
-		if payload != nil && fieldString(payload, "type") == "task_started" && fieldString(payload, "turn_id") != "" {
-			next := opaqueKey("turn", fieldString(payload, "turn_id"))
-			return next, next != currentTurnKey
-		}
-	}
-	return currentTurnKey, false
-}
-
-func codexCanonicalMirrorKey(object jsonObject, turnKey string) (string, bool) {
-	if fieldString(object, "type") != "response_item" {
-		return "", false
-	}
-	payload := nested(object, "payload")
-	if payload == nil || fieldString(payload, "type") != "message" {
-		return "", false
-	}
-	role := fieldString(payload, "role")
-	if role != "user" && role != "assistant" {
-		return "", false
-	}
-	text := contentText(fieldRaw(payload, "content"))
-	if strings.TrimSpace(text) == "" {
-		return "", false
-	}
-	return codexMirrorKey(turnKey, role, text), true
-}
-
-func codexEventMirrorKey(object jsonObject, turnKey string) (pairKey, role, text string, ok bool) {
-	if fieldString(object, "type") != "event_msg" {
-		return "", "", "", false
-	}
-	payload := nested(object, "payload")
-	if payload == nil {
-		return "", "", "", false
-	}
-	switch fieldString(payload, "type") {
-	case "user_message":
-		role = "user"
-	case "agent_message":
-		role = "assistant"
-	default:
-		return "", "", "", false
-	}
-	text = fieldString(payload, "message")
-	if strings.TrimSpace(text) == "" {
-		text = contentText(fieldRaw(payload, "content"))
-	}
-	if strings.TrimSpace(text) == "" {
-		return "", "", "", false
-	}
-	return codexMirrorKey(turnKey, role, text), role, text, true
-}
-
-var _ = json.RawMessage(nil)

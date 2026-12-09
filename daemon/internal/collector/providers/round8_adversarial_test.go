@@ -164,21 +164,11 @@ func TestCodexOverflowSameTurnContextThenMatchingCanonicalYieldsOneTurn(t *testi
 			`{"timestamp":"2026-09-07T14:00:05Z","type":"response_item","payload":{"type":"message","role":"assistant","id":"canon-same","content":[{"type":"output_text","text":"mirror-same-turn"}]}}`+"\n",
 	)
 	poll2 := parseProvider(t, Codex{}, ref, cur1)
-	if len(poll2.Turns) != 0 || poll2.Unsupported != 1 || poll2.NextOffset != cur1.CommittedOffset {
-		t.Fatalf("poll 2 must fence while turn remains open after same-turn turn_context: turns=%d unsup=%d off=%d want 0/1/%d",
-			len(poll2.Turns), poll2.Unsupported, poll2.NextOffset, cur1.CommittedOffset)
+	if len(poll2.Turns) != 1 {
+		t.Fatalf("poll 2 turns = %d, want 1 (same-turn turn_context must not cause duplicate emission or stall at EOF): %#v", len(poll2.Turns), poll2.Turns)
 	}
-	// Once a distinct turn closes turn-same, ONLY the single canonical turn emits (zero duplicate).
-	cur2 := advanceCursor(ref, cur1, poll2)
-	appendSession(t, path,
-		`{"timestamp":"2026-09-07T14:00:06Z","type":"turn_context","payload":{"turn_id":"turn-next","model":"gpt-x"}}`+"\n",
-	)
-	poll3 := parseProvider(t, Codex{}, ref, cur2)
-	if len(poll3.Turns) != 1 {
-		t.Fatalf("poll 3 turns = %d, want 1 (same-turn turn_context must not cause duplicate emission): %#v", len(poll3.Turns), poll3.Turns)
-	}
-	if poll3.Turns[0].NativeEntryID != "canon-same" || poll3.Turns[0].Content != "mirror-same-turn" {
-		t.Fatalf("unexpected turn: %+v", poll3.Turns[0])
+	if poll2.Turns[0].NativeEntryID != "canon-same" || poll2.Turns[0].Content != "mirror-same-turn" {
+		t.Fatalf("unexpected turn: %+v", poll2.Turns[0])
 	}
 }
 
