@@ -1,0 +1,481 @@
+defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
+  use SymmetryControl.DataCase, async: false
+  use ExUnitProperties
+
+  import Ecto.Query
+  import SymmetryControl.AuthFixtures
+  import SymmetryControl.GraphFixtures
+
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Runs
+  alias SymmetryControl.Workrooms
+
+  @proof %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+
+  @max_runs 1_000
+
+  @tag timeout: 300_000
+  test "stateful invariants I1-I4 over generated valid room and switch sequences" do
+    check all(choices <- list_of(integer(0..999), min_length: 1, max_length: 8), max_runs: @max_runs) do
+      result =
+        Repo.transaction(fn ->
+          world = world!()
+          model = initial_model(world)
+
+          final =
+            Enum.reduce(choices, model, fn choice, model ->
+              operation = choose(available(model), choice)
+              apply_operation(operation, model, world)
+            end)
+
+          assert_consistent!(final, world)
+          Repo.rollback(:discard)
+        end)
+
+      assert result == {:error, :discard}
+    end
+  end
+
+  defp world! do
+    user = user()
+    other = user()
+    project = project()
+    {instance_record, _instance_token} = instance(user)
+    worktree = worktree(instance_record)
+
+    task =
+      task(project, user, %{
+        host_instance_id: instance_record.id,
+        worktree_id: worktree,
+        execution_mode: "gdd"
+      })
+
+    room = workroom(project, %{task_id: task, max_agent_hops: 2})
+    run1 = run(instance_record, user, room, %{target_agent_profile: "codex", task_id: task})
+    run2 = run(instance_record, user, room, %{target_agent_profile: "claude", task_id: task})
+    claim(instance_record, worktree, run1)
+
+    %{
+      user: user,
+      other: other,
+      instance: instance_record,
+      worktree: worktree,
+      task: task,
+      room: room,
+      run1: run1,
+      run2: run2
+    }
+  end
+
+  defp initial_model(world) do
+    %{
+      room_seq: 0,
+      observed: 0,
+      hops: 2,
+      active_turn: nil,
+      command_id: nil,
+      command_covered: nil,
+      command_status: :none,
+      switch_id: nil,
+      switch_state: nil,
+      owner: world.run1.run_id,
+      run1_id: world.run1.run_id,
+      run2_id: world.run2.run_id,
+      counter: 0
+    }
+  end
+
+  defp available(model) do
+    base = [:post_mention, :post_default]
+
+    base
+    |> maybe(model.active_turn == nil, :start_turn)
+    |> maybe(model.active_turn != nil and model.observed == model.room_seq, :publish)
+    |> maybe(model.active_turn != nil and model.observed < model.room_seq, :hold)
+    |> maybe(
+      model.active_turn != nil and model.command_id != nil and model.command_status in [:none, :unknown] and
+        model.command_covered != nil and model.command_covered > model.observed,
+      :ack
+    )
+    |> maybe(model.active_turn != nil and model.command_id != nil and model.command_status == :none, :resolve_not_applied)
+    |> maybe(model.active_turn != nil and model.command_id != nil and model.command_status == :none, :resolve_unknown)
+    |> maybe(model.owner == nil and model.switch_state == nil, :acquire_run2)
+    |> maybe(model.owner == model.run2_id and model.switch_state == nil, :release)
+    |> maybe(model.owner == model.run1_id and model.switch_id == nil, :switch_initiate)
+    |> maybe(model.switch_state == "pending", :switch_stop)
+    |> maybe(model.switch_state == "stop_proven", :switch_complete)
+    |> maybe(model.switch_state == "stop_proven", :switch_abort)
+  end
+
+  defp maybe(operations, true, operation), do: operations ++ [operation]
+  defp maybe(operations, _false, _operation), do: operations
+
+  defp choose([], _choice), do: :noop
+  defp choose(operations, choice), do: Enum.at(operations, rem(choice, length(operations)))
+
+  defp apply_operation(:noop, model, _world), do: model
+
+  defp apply_operation(:start_turn, model, world) do
+    {:ok, _receipt} =
+      Workrooms.start_turn(world.run1.run_id, run_credential(world.run1), %{
+        turn_id: "turn-#{model.counter}",
+        steer_mode: "native_mid_turn",
+        runtime_epoch: 0,
+        claim_id: world.run1.claim_id,
+        generation: 1
+      })
+
+    bump(%{model | active_turn: "turn-#{model.counter}", observed: model.room_seq})
+  end
+
+  defp apply_operation(operation, model, world) when operation in [:post_mention, :post_default] do
+    body = if operation == :post_mention, do: "@codex and @claude please continue", else: "plain human turn"
+
+    {:ok, receipt} =
+      Workrooms.post_message(world.room, user_credential(world.user), %{
+        body: body,
+        client_msg_id: "cid-#{model.counter}-#{System.unique_integer([:positive])}"
+      })
+
+    assert_dispositions!(world.room, receipt.seq)
+
+    latest = latest_command_id(world)
+    covered = if latest, do: covered_seq(world.run1.run_id, latest)
+
+    bump(%{
+      model
+      | room_seq: receipt.seq,
+        command_id: latest || model.command_id,
+        command_covered: if(latest != nil and latest != model.command_id, do: covered, else: model.command_covered),
+        command_status: if(latest != nil and latest != model.command_id, do: :none, else: model.command_status)
+    })
+  end
+
+  defp apply_operation(:publish, model, world) do
+    owner_before = current_owner(world)
+
+    {:ok, receipt} =
+      Workrooms.publish_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
+        turn_id: model.active_turn,
+        body: "published reply without extra mentions",
+        observed_room_seq: model.observed
+      })
+
+    assert receipt.event["seq"] == model.room_seq + 1
+    assert current_owner(world) == owner_before
+    assert_one_owner(world)
+
+    bump(%{model | room_seq: receipt.seq, observed: receipt.seq, hops: receipt.agent_hops_remaining, active_turn: nil})
+  end
+
+  defp apply_operation(:hold, model, world) do
+    owner_before = current_owner(world)
+
+    {:ok, receipt} =
+      Workrooms.hold_stale_reply(world.room, world.run1.run_id, run_credential(world.run1), %{
+        turn_id: model.active_turn,
+        body: "stale draft"
+      })
+
+    assert receipt.event["kind"] == "held_draft"
+    assert current_owner(world) == owner_before
+    assert_one_owner(world)
+
+    bump(%{model | room_seq: receipt.seq, active_turn: nil})
+  end
+
+  defp apply_operation(:ack, model, world) do
+    command = command!(model.command_id)
+
+    {:ok, receipt} =
+      Workrooms.ack_steer_applied(world.run1.run_id, model.command_id, run_credential(world.run1), %{
+        turn_id: model.active_turn,
+        covered_room_seq: command.covered_room_seq
+      })
+
+    assert receipt.advanced
+    assert_steer_settled(model.command_id)
+
+    bump(%{model | observed: command.covered_room_seq, command_status: :applied})
+  end
+
+  defp apply_operation(:resolve_not_applied, model, world) do
+    {:ok, receipt} =
+      Workrooms.resolve_unapplied_steer(world.run1.run_id, model.command_id, run_credential(world.run1), %{
+        turn_id: model.active_turn,
+        status: "not_applied_proven"
+      })
+
+    assert receipt.disposition == "wake"
+    bump(%{model | command_status: :wake})
+  end
+
+  defp apply_operation(:resolve_unknown, model, world) do
+    {:ok, receipt} =
+      Workrooms.resolve_unapplied_steer(world.run1.run_id, model.command_id, run_credential(world.run1), %{
+        turn_id: model.active_turn,
+        status: "receipt_unknown"
+      })
+
+    assert receipt.disposition == "steer_unknown"
+    bump(%{model | command_status: :unknown})
+  end
+
+  defp apply_operation(:acquire_run2, model, world) do
+    {:ok, _receipt} =
+      Workrooms.acquire_claim(world.worktree, instance_credential(world.instance), %{
+        run_id: world.run2.run_id,
+        claim_id: world.run2.claim_id,
+        generation: 1
+      })
+
+    assert_one_owner(world)
+    bump(%{model | owner: world.run2.run_id})
+  end
+
+  defp apply_operation(:release, model, world) do
+    {:ok, _receipt} =
+      Workrooms.release_claim(world.worktree, instance_credential(world.instance), %{
+        run_id: model.owner,
+        claim_id: owner_claim_id(world),
+        generation: 1,
+        stop_proof: @proof
+      })
+
+    assert current_owner(world) == nil
+    bump(%{model | owner: nil})
+  end
+
+  defp apply_operation(:switch_initiate, model, world) do
+    {:ok, receipt} =
+      Workrooms.initiate_switch(world.task, user_credential(world.user), %{
+        from_run_id: world.run1.run_id,
+        to_agent_profile: "pi",
+        expected_driver_revision: 1
+      })
+
+    refute wake_request?(world.room, "pi")
+    assert current_owner(world) == world.run1.run_id
+
+    bump(%{model | switch_id: receipt.switch_id, switch_state: receipt.state, room_seq: receipt.event["seq"]})
+  end
+
+  defp apply_operation(:switch_stop, model, world) do
+    {:ok, {:accepted, _receipt}} =
+      Runs.record_stop_proof(
+        model.switch_id,
+        %{
+          "schema_version" => "symmetry.v2.switch_receipt",
+          "switch_id" => model.switch_id,
+          "worktree_id" => world.worktree,
+          "from_run_id" => world.run1.run_id,
+          "stop_proof" => @proof,
+          "fidelity" => %{"converted" => false, "installed" => false, "loaded" => false, "losses" => []}
+        },
+        instance_credential(world.instance)
+      )
+
+    refute wake_request?(world.room, "pi")
+    assert current_owner(world) == nil
+    bump(%{model | owner: nil, switch_state: "stop_proven"})
+  end
+
+  defp apply_operation(:switch_complete, model, world) do
+    refute wake_request?(world.room, "pi")
+
+    body = %{
+      "schema_version" => "symmetry.v2.switch_completion",
+      "switch_id" => model.switch_id,
+      "worktree_id" => world.worktree,
+      "from_run_id" => world.run1.run_id,
+      "outcome" => "completed",
+      "stop_proof" => @proof,
+      "fidelity" => %{
+        "converted" => true,
+        "installed" => true,
+        "loaded" => true,
+        "resumed" => nil,
+        "seeded_target_session_id" => "seed-#{model.counter}",
+        "losses" => %{
+          "encrypted_thinking_stripped" => 1,
+          "role_flattened" => 0,
+          "aborted_partial_tool" => 0,
+          "truncated_tool_output" => 0,
+          "fallback_constructed_context" => 0
+        }
+      }
+    }
+
+    {:ok, receipt} = Workrooms.complete_switch(model.switch_id, instance_credential(world.instance), body)
+
+    assert receipt.state == "completed"
+    assert wake_request?(world.room, "pi")
+
+    bump(%{model | switch_state: "completed", room_seq: receipt.event["seq"]})
+  end
+
+  defp apply_operation(:switch_abort, model, world) do
+    body = %{
+      "schema_version" => "symmetry.v2.switch_completion",
+      "switch_id" => model.switch_id,
+      "worktree_id" => world.worktree,
+      "from_run_id" => world.run1.run_id,
+      "outcome" => "aborted",
+      "stop_proof" => @proof,
+      "fidelity" => %{
+        "converted" => false,
+        "installed" => false,
+        "loaded" => false,
+        "resumed" => nil,
+        "seeded_target_session_id" => nil,
+        "losses" => %{
+          "encrypted_thinking_stripped" => 0,
+          "role_flattened" => 0,
+          "aborted_partial_tool" => 1,
+          "truncated_tool_output" => 0,
+          "fallback_constructed_context" => 1
+        }
+      },
+      "error" => "simulated failure"
+    }
+
+    {:ok, receipt} = Workrooms.complete_switch(model.switch_id, instance_credential(world.instance), body)
+    assert receipt.state == "aborted"
+    refute wake_request?(world.room, "pi")
+    bump(%{model | switch_state: "aborted", room_seq: receipt.event["seq"]})
+  end
+
+  defp assert_consistent!(model, world) do
+    assert_one_owner(world)
+    assert model.room_seq <= room_seq(world.room)
+
+    assert hops_in_bound!(world.room, model.hops)
+    assert model.observed <= model.room_seq
+
+    # A target writer may exist only after a completed stop proof and handoff.
+    if wake_request?(world.room, "pi") do
+      assert model.switch_state == "completed"
+    end
+  end
+
+  defp assert_dispositions!(room, cause_seq) do
+    rows =
+      Repo.all(
+        from(e in "execution_requests",
+          where: e.workroom_id == type(^room, :binary_id) and e.cause_event_seq == ^cause_seq,
+          select: %{target: e.target_agent_profile, disposition: e.disposition}
+        )
+      )
+
+    rows
+    |> Enum.group_by(& &1.target)
+    |> Enum.each(fn {_target, entries} ->
+      dispositions = entries |> Enum.map(& &1.disposition) |> Enum.uniq()
+      assert length(dispositions) == 1
+      assert hd(dispositions) in ["wake", "steer", "steer_unknown"]
+    end)
+  end
+
+  defp assert_steer_settled(command_id) do
+    state =
+      Repo.one(
+        from(c in "run_commands",
+          where: c.id == type(^command_id, :binary_id),
+          select: c.state
+        )
+      )
+
+    assert state == "applied"
+  end
+
+  defp assert_one_owner(world) do
+    owners =
+      Repo.all(
+        from(c in "worktree_claims",
+          where: c.worktree_id == type(^world.worktree, :binary_id),
+          select: c.owner_run_id
+        )
+      )
+
+    assert length(Enum.reject(owners, &is_nil/1)) <= 1
+  end
+
+  defp hops_in_bound!(room, hops) do
+    assert hops >= 0
+
+    assert hops <=
+             Repo.one(from(w in "workrooms", where: w.id == type(^room, :binary_id), select: w.max_agent_hops))
+
+    true
+  end
+
+  defp current_owner(world) do
+    from(c in "worktree_claims",
+      where: c.worktree_id == type(^world.worktree, :binary_id),
+      select: c.owner_run_id
+    )
+    |> Repo.one()
+    |> normalize_uuid()
+  end
+
+  defp owner_claim_id(world) do
+    case Repo.one(
+           from(c in "worktree_claims",
+             where: c.worktree_id == type(^world.worktree, :binary_id),
+             select: c.owner_fence
+           )
+         ) do
+      %{"claim_id" => claim_id} -> claim_id
+      _other -> Ecto.UUID.generate()
+    end
+  end
+
+  defp latest_command_id(world) do
+    from(c in "run_commands",
+      where: c.run_id == type(^world.run1.run_id, :binary_id) and c.kind == "steer",
+      order_by: [desc: c.command_seq],
+      limit: 1,
+      select: c.id
+    )
+    |> Repo.one()
+    |> normalize_uuid()
+  end
+
+  defp covered_seq(run_id, command_id) do
+    Repo.one(
+      from(c in "run_commands",
+        where: c.id == type(^command_id, :binary_id) and c.run_id == type(^run_id, :binary_id),
+        select: c.covered_room_seq
+      )
+    )
+  end
+
+  defp command!(command_id) do
+    Repo.one!(
+      from(c in "run_commands",
+        where: c.id == type(^command_id, :binary_id),
+        select: %{id: c.id, state: c.state, covered_room_seq: c.covered_room_seq}
+      )
+    )
+  end
+
+  defp wake_request?(room, target) do
+    Repo.exists?(
+      from(e in "execution_requests",
+        where:
+          e.workroom_id == type(^room, :binary_id) and e.target_agent_profile == ^target and
+            e.disposition == "wake"
+      )
+    )
+  end
+
+  defp room_seq(room) do
+    Repo.one(from(w in "workrooms", where: w.id == type(^room, :binary_id), select: w.room_seq))
+  end
+
+  defp normalize_uuid(nil), do: nil
+  defp normalize_uuid(<<_::128>> = value), do: Ecto.UUID.load!(value)
+  defp normalize_uuid(value), do: value
+
+  defp bump(model), do: %{model | counter: model.counter + 1}
+end

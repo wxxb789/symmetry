@@ -1,0 +1,508 @@
+defmodule SymmetryControl.Workrooms.Switches do
+  @moduledoc """
+  Durable same-worktree agent switch handoffs.
+
+  Initiation fences the physical writer claim with `active_switch_id` and issues one
+  `abort`. Completion is accepted only after the daemon has recorded a same-owner
+  `WaitStopped` proof; a timeout or dropped proof never admits the target writer.
+  The `switch_receipt` reports `converted`, `installed`, `loaded`, and `resumed`
+  independently, with itemized loss counts.
+  """
+
+  import Ecto.Query
+
+  alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Approvals
+  alias SymmetryControl.Workrooms.Commands
+  alias SymmetryControl.Workrooms.Driver
+  alias SymmetryControl.Workrooms.EventLog
+  alias SymmetryControl.Workrooms.Support
+
+  @active_run_states ["claimed", "running", "stopping"]
+  @terminal_handoff_states ["completed", "aborted", "superseded"]
+
+  @spec initiate(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def initiate(task_id, credential, attrs) do
+    Support.authorize_human!(credential)
+    to_profile = fetch(attrs, :to_agent_profile, nil)
+    from_run_id = fetch(attrs, :from_run_id, nil)
+    expected_revision = fetch(attrs, :expected_driver_revision, nil)
+
+    cond do
+      not valid_profile?(to_profile) -> {:error, :invalid_agent_profile}
+      not match?({:ok, _}, Support.cast_uuid(from_run_id)) -> {:error, :invalid_run}
+      not is_integer(expected_revision) -> {:error, :invalid_driver_revision}
+      true -> do_initiate(task_id, credential, to_profile, from_run_id, expected_revision, attrs)
+    end
+  end
+
+  defp do_initiate(task_id, credential, to_profile, from_run_id, expected_revision, attrs) do
+    result =
+      Repo.transaction(fn ->
+        task = Support.lock_task!(task_id)
+        Driver.authorize_task_member!(task, credential)
+        room = Support.lock_room!(room_id_for_task!(task.id))
+
+        cond do
+          task.driver_user_id != credential.user_id -> Repo.rollback(:driver_required)
+          task.driver_revision != expected_revision -> Repo.rollback(:driver_revision_mismatch)
+          is_nil(task.worktree_id) -> Repo.rollback(:worktree_required)
+          is_nil(task.host_instance_id) -> Repo.rollback(:host_instance_required)
+          true -> :ok
+        end
+
+        run = Support.lock_run!(from_run_id)
+        request = Support.lock_request_of_run!(run)
+
+        if request.workroom_id != room.id or
+             (run.instance_id != task.host_instance_id && not is_nil(task.host_instance_id)) do
+          Repo.rollback(:run_not_in_room)
+        end
+
+        if run.state not in @active_run_states, do: Repo.rollback(:run_not_active)
+
+        claim = lock_claim!(task.host_instance_id, task.worktree_id)
+
+        if is_nil(claim), do: Repo.rollback(:worktree_claim_not_found)
+
+        cond do
+          not is_nil(claim.active_switch_id) ->
+            replay_active_switch!(claim, run, to_profile)
+
+          claim.owner_run_id != Ecto.UUID.dump!(run.id) ->
+            Repo.rollback(:worktree_claim_not_owned)
+
+          not is_map(claim.owner_fence) ->
+            Repo.rollback(:ownership_lost)
+
+          true ->
+            switch_id = Ecto.UUID.generate()
+
+            Repo.insert_all("agent_switch_handoffs", [
+              %{
+                task_id: Ecto.UUID.dump!(task.id),
+                worktree_id: Ecto.UUID.dump!(task.worktree_id),
+                switch_id: Ecto.UUID.dump!(switch_id),
+                from_run_id: Ecto.UUID.dump!(run.id),
+                from_fence: claim.owner_fence,
+                to_agent_profile: to_profile,
+                source_session_id: fetch(attrs, :source_session_id, run.active_turn_id),
+                source_end_offset: fetch(attrs, :source_end_offset, nil),
+                room_seq_cut: room.room_seq,
+                state: "pending"
+              }
+            ])
+
+            Repo.update_all(
+              from(c in "worktree_claims",
+                where:
+                  c.instance_id == ^claim.instance_id and
+                    c.worktree_id == ^claim.worktree_id
+              ),
+              set: [
+                active_switch_id: Ecto.UUID.dump!(switch_id),
+                fenced_until_stop_of_run_id: Ecto.UUID.dump!(run.id),
+                lock_version: claim.lock_version + 1,
+                updated_at: Support.now()
+              ]
+            )
+
+            abort =
+              Support.insert_command!(run.id, "abort", payload: %{"reason" => "agent_switch", "switch_id" => switch_id})
+
+            event =
+              EventLog.append!(room, %{
+                kind: "relay_state",
+                author_kind: "user",
+                author_user_id: credential.user_id,
+                payload: %{
+                  "relay_kind" => "agent_switch",
+                  "state" => "stopping",
+                  "switch_id" => switch_id,
+                  "from_run_id" => run.id,
+                  "to_agent_profile" => to_profile,
+                  "room_seq_cut" => room.room_seq
+                }
+              })
+
+            approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
+
+            %{
+              switch_id: switch_id,
+              state: "pending",
+              event: event,
+              approval_events: approval_events,
+              abort_command: abort,
+              replayed: false
+            }
+        end
+      end)
+
+    with {:ok, receipt} <- result do
+      if receipt.event, do: EventLog.broadcast(receipt.event)
+      Enum.each(Map.get(receipt, :approval_events, []), &EventLog.broadcast/1)
+      if Map.get(receipt, :abort_command), do: Commands.broadcast(room_id_for_task!(task_id), receipt.abort_command)
+      {:ok, receipt}
+    end
+  end
+
+  @spec complete(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def complete(switch_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, body) do
+    case fetch_handoff(switch_id) do
+      nil ->
+        {:error, :switch_not_found}
+
+      handoff ->
+        if handoff.instance_id == instance_id do
+          do_complete(handoff, credential, body)
+        else
+          {:error, :unauthorized}
+        end
+    end
+  end
+
+  def complete(_switch_id, _credential, _body), do: {:error, :unauthorized}
+
+  defp do_complete(handoff, credential, body) do
+    outcome = fetch(body, :outcome, nil)
+    fidelity = fetch(body, :fidelity, nil)
+    stop_proof = fetch(body, :stop_proof, nil)
+
+    cond do
+      outcome not in ["completed", "aborted"] ->
+        {:error, :invalid_outcome}
+
+      not valid_fidelity?(fidelity) ->
+        {:error, :invalid_fidelity}
+
+      outcome == "completed" and not valid_seeded_session?(fetch(fidelity, :seeded_target_session_id, nil)) ->
+        {:error, :invalid_seeded_session}
+
+      not valid_stop_proof?(stop_proof) ->
+        {:error, :unproven_stop}
+
+      true ->
+        run_completion(handoff, credential, outcome, fidelity, stop_proof, body)
+    end
+  end
+
+  defp run_completion(handoff, credential, outcome, fidelity, stop_proof, body) do
+    result =
+      Repo.transaction(fn ->
+        task = Support.lock_task!(handoff.task_id)
+        Driver.authorize_task_member!(task, credential)
+        room = Support.lock_room!(room_id_for_task!(task.id))
+        locked = lock_handoff!(handoff.switch_id)
+
+        if locked.state in @terminal_handoff_states do
+          replay_completion!(locked, body)
+        else
+          cond do
+            locked.state != "stop_proven" ->
+              Repo.rollback(:stop_not_proven)
+
+            CanonicalJson.sha256(locked.stop_proof || %{}) != CanonicalJson.sha256(stop_proof) ->
+              Repo.rollback(:stop_proof_mismatch)
+
+            true ->
+              :ok
+          end
+
+          claim = lock_claim!(task.host_instance_id, task.worktree_id)
+
+          if is_nil(claim), do: Repo.rollback(:worktree_claim_not_found)
+
+          if not is_nil(claim.owner_run_id) do
+            Repo.rollback(:replacement_owner_present)
+          end
+
+          if claim.active_switch_id != Ecto.UUID.dump!(locked.switch_id) do
+            Repo.rollback(:switch_fence_lost)
+          end
+
+          apply_completion!(room, task, locked, claim, outcome, fidelity, stop_proof, body)
+        end
+      end)
+
+    with {:ok, receipt} <- result do
+      if receipt.event, do: EventLog.broadcast(receipt.event)
+      {:ok, receipt}
+    end
+  end
+
+  defp apply_completion!(room, task, handoff, claim, outcome, fidelity, _stop_proof, _body) do
+    seeded = fetch(fidelity, :seeded_target_session_id, nil)
+
+    Repo.update_all(
+      from(h in "agent_switch_handoffs", where: h.id == type(^handoff.id, :binary_id)),
+      set: [
+        state: outcome,
+        fidelity: fidelity,
+        seeded_target_session_id: seeded,
+        updated_at: Support.now()
+      ]
+    )
+
+    Repo.update_all(
+      from(c in "worktree_claims",
+        where:
+          c.instance_id == ^claim.instance_id and
+            c.worktree_id == ^claim.worktree_id
+      ),
+      set: [
+        active_switch_id: nil,
+        owner_run_id: nil,
+        owner_fence: nil,
+        fenced_until_stop_of_run_id: nil,
+        last_stop_proof: handoff.stop_proof,
+        lock_version: claim.lock_version + 1,
+        updated_at: Support.now()
+      ]
+    )
+
+    if outcome == "completed" do
+      event =
+        EventLog.append!(room, %{
+          kind: "switch_receipt",
+          author_kind: "system",
+          payload: %{
+            "switch_id" => handoff.switch_id,
+            "worktree_id" => handoff.worktree_id,
+            "from_run_id" => handoff.from_run_id,
+            "to_agent_profile" => handoff.to_agent_profile,
+            "stop_proof" => handoff.stop_proof,
+            "fidelity" => fidelity
+          }
+        })
+
+      wake_request =
+        Support.insert_request!(%{
+          workroom_id: room.id,
+          task_id: task.id,
+          kind: "chat_turn",
+          disposition: "wake",
+          access_mode: "writer",
+          target_agent_profile: handoff.to_agent_profile,
+          cause_event_seq: event["seq"],
+          epoch_id: room.epoch_id
+        })
+
+      %{
+        switch_id: handoff.switch_id,
+        state: "completed",
+        fidelity: fidelity,
+        event: event,
+        wake_request_id: wake_request,
+        replayed: false
+      }
+    else
+      event =
+        EventLog.system_notice!(room, %{
+          "notice" => "agent_switch_aborted",
+          "switch_id" => handoff.switch_id,
+          "to_agent_profile" => handoff.to_agent_profile,
+          "error" => fetch(fidelity, :error, nil)
+        })
+
+      %{switch_id: handoff.switch_id, state: "aborted", fidelity: fidelity, event: event, replayed: false}
+    end
+  end
+
+  defp replay_completion!(locked, body) do
+    stored = %{
+      "outcome" => locked.state,
+      "fidelity" => locked.fidelity,
+      "stop_proof" => locked.stop_proof
+    }
+
+    incoming = %{
+      "outcome" => fetch(body, :outcome, nil),
+      "fidelity" => fetch(body, :fidelity, nil),
+      "stop_proof" => fetch(body, :stop_proof, nil)
+    }
+
+    if CanonicalJson.sha256(stored) == CanonicalJson.sha256(incoming) do
+      %{
+        switch_id: locked.switch_id,
+        state: locked.state,
+        fidelity: locked.fidelity,
+        event: nil,
+        replayed: true
+      }
+    else
+      Repo.rollback(:idempotency_conflict)
+    end
+  end
+
+  defp replay_active_switch!(claim, run, to_profile) do
+    switch_id = Support.uuid_string(claim.active_switch_id)
+
+    handoff =
+      Repo.one(
+        from(h in "agent_switch_handoffs",
+          where: h.switch_id == ^claim.active_switch_id,
+          select: %{
+            switch_id: h.switch_id,
+            from_run_id: h.from_run_id,
+            to_agent_profile: h.to_agent_profile,
+            state: h.state
+          }
+        )
+      )
+
+    cond do
+      is_nil(handoff) ->
+        Repo.rollback(:switch_fence_lost)
+
+      handoff.from_run_id != Ecto.UUID.dump!(run.id) or handoff.to_agent_profile != to_profile ->
+        Repo.rollback(:switch_already_active)
+
+      handoff.state in ["pending", "stop_proven"] ->
+        %{switch_id: switch_id, state: handoff.state, event: nil, replayed: true}
+
+      true ->
+        Repo.rollback(:switch_already_active)
+    end
+  end
+
+  defp fetch_handoff(switch_id) do
+    case Support.cast_uuid(switch_id) do
+      {:ok, uuid} ->
+        from(h in "agent_switch_handoffs",
+          join: r in "runs",
+          on: r.id == h.from_run_id,
+          where: h.switch_id == type(^uuid, :binary_id),
+          select: %{
+            id: h.id,
+            switch_id: h.switch_id,
+            task_id: h.task_id,
+            worktree_id: h.worktree_id,
+            from_run_id: h.from_run_id,
+            from_fence: h.from_fence,
+            to_agent_profile: h.to_agent_profile,
+            state: h.state,
+            stop_proof: h.stop_proof,
+            fidelity: h.fidelity,
+            instance_id: r.instance_id
+          }
+        )
+        |> Repo.one()
+        |> normalize_handoff()
+
+      :error ->
+        nil
+    end
+  end
+
+  defp lock_handoff!(switch_id) do
+    from(h in "agent_switch_handoffs",
+      join: r in "runs",
+      on: r.id == h.from_run_id,
+      where: h.switch_id == type(^switch_id, :binary_id),
+      select: %{
+        id: h.id,
+        switch_id: h.switch_id,
+        task_id: h.task_id,
+        worktree_id: h.worktree_id,
+        from_run_id: h.from_run_id,
+        from_fence: h.from_fence,
+        to_agent_profile: h.to_agent_profile,
+        state: h.state,
+        stop_proof: h.stop_proof,
+        fidelity: h.fidelity,
+        instance_id: r.instance_id
+      },
+      lock: "FOR UPDATE"
+    )
+    |> Repo.one()
+    |> normalize_handoff()
+  end
+
+  defp normalize_handoff(nil), do: nil
+
+  defp normalize_handoff(handoff) do
+    handoff
+    |> Map.update!(:id, &Support.uuid_string/1)
+    |> Map.update!(:switch_id, &Support.uuid_string/1)
+    |> Map.update!(:task_id, &Support.uuid_string/1)
+    |> Map.update!(:worktree_id, &Support.uuid_string/1)
+    |> Map.update!(:from_run_id, &Support.uuid_string/1)
+    |> Map.update!(:instance_id, &Support.uuid_string/1)
+  end
+
+  defp lock_claim!(instance_id, worktree_id) do
+    Repo.one(
+      from(c in "worktree_claims",
+        where:
+          c.instance_id == type(^Support.uuid!(instance_id), :binary_id) and
+            c.worktree_id == type(^Support.uuid!(worktree_id), :binary_id),
+        select: %{
+          instance_id: c.instance_id,
+          worktree_id: c.worktree_id,
+          owner_run_id: c.owner_run_id,
+          owner_fence: c.owner_fence,
+          active_switch_id: c.active_switch_id,
+          fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
+          lock_version: c.lock_version
+        },
+        lock: "FOR UPDATE"
+      )
+    )
+  end
+
+  defp valid_profile?(value), do: is_binary(value) and byte_size(value) in 1..128
+
+  defp valid_seeded_session?(value), do: is_binary(value) and byte_size(value) in 1..256
+
+  defp valid_stop_proof?(%{"wait_stopped" => true, "os_mechanism" => mechanism}) do
+    mechanism in ["windows_job_object", "linux_process_group", "systemd_scope"]
+  end
+
+  defp valid_stop_proof?(_value), do: false
+
+  defp valid_fidelity?(%{
+         "converted" => converted,
+         "installed" => installed,
+         "loaded" => loaded,
+         "resumed" => resumed,
+         "seeded_target_session_id" => seeded,
+         "losses" => losses
+       })
+       when is_boolean(converted) and is_boolean(installed) and is_boolean(loaded) do
+    (is_boolean(resumed) or is_nil(resumed)) and (is_nil(seeded) or is_binary(seeded)) and valid_losses?(losses)
+  end
+
+  defp valid_fidelity?(_value), do: false
+
+  defp valid_losses?(losses) when is_map(losses) do
+    keys = [
+      "encrypted_thinking_stripped",
+      "role_flattened",
+      "aborted_partial_tool",
+      "truncated_tool_output",
+      "fallback_constructed_context"
+    ]
+
+    Enum.all?(keys, fn key ->
+      value = Map.get(losses, key)
+      is_integer(value) and value >= 0
+    end) and Enum.all?(Map.keys(losses), &(&1 in keys))
+  end
+
+  defp valid_losses?(_losses), do: false
+
+  defp room_id_for_task!(task_id) do
+    uuid = Support.uuid!(task_id)
+
+    case Repo.one(from(w in "workrooms", where: w.task_id == type(^uuid, :binary_id), select: w.id)) do
+      nil -> Repo.rollback(:workroom_not_found)
+      id -> Support.uuid_string(id)
+    end
+  end
+
+  defp fetch(map, key, default) when is_map(map) do
+    Map.get(map, key, Map.get(map, Atom.to_string(key), default))
+  end
+end

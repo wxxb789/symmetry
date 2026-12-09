@@ -1,0 +1,627 @@
+defmodule SymmetryControl.Workrooms.Messages do
+  @moduledoc """
+  Transactional room messages, epoch assignment, and stale-reply holding.
+
+  A human post starts one epoch, assigns exactly one disposition per initial target
+  (`wake` XOR `steer`), and never spends agent-to-agent hop credits. An agent reply
+  publishes only when its contiguous observed watermark equals the current room
+  sequence; a stale reply becomes a sequenced `held_draft` with a bounded
+  read-only reconciliation.
+  """
+
+  import Ecto.Query
+
+  alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Commands
+  alias SymmetryControl.Workrooms.EventLog
+  alias SymmetryControl.Workrooms.Mentions
+  alias SymmetryControl.Workrooms.Support
+
+  @max_body_bytes 65_536
+  @max_reconcile_attempts 2
+
+  @spec create(String.t(), map()) :: {:ok, map()} | {:error, term()}
+  def create(project_id, attrs \\ %{}) do
+    project = Support.uuid!(project_id)
+    max_hops = attrs |> fetch(:max_agent_hops, 3) |> normalize_hops()
+
+    room =
+      "workrooms"
+      |> Repo.insert_all(
+        [
+          %{
+            project_id: Ecto.UUID.dump!(project),
+            task_id: Support.dump_uuid(fetch(attrs, :task_id, nil)),
+            max_agent_hops: max_hops,
+            agent_hops_remaining: max_hops,
+            default_agent_profile: fetch(attrs, :default_agent_profile, nil)
+          }
+        ],
+        returning: [:id]
+      )
+      |> elem(1)
+      |> hd()
+
+    {:ok, Support.fetch_room!(Support.uuid_string(room.id))}
+  rescue
+    Ecto.ConstraintError -> {:error, :invalid_workroom}
+  end
+
+  @spec promote(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def promote(workroom_id, credential, attrs \\ %{}) do
+    Support.authorize_human!(credential)
+    title = fetch(attrs, :title, "Promoted workroom")
+    contract = fetch(attrs, :contract, "")
+
+    result =
+      Repo.transaction(fn ->
+        room = Support.lock_room!(workroom_id)
+
+        if room.task_id do
+          %{replayed: true, workroom: room, task_id: room.task_id}
+        else
+          project_uuid = Support.uuid!(room.project_id)
+
+          project =
+            Repo.one(
+              from(p in "projects",
+                where: p.id == type(^project_uuid, :binary_id),
+                select: %{id: p.id},
+                lock: "FOR UPDATE"
+              )
+            )
+
+          if is_nil(project), do: Repo.rollback(:project_not_found)
+
+          number =
+            from(t in "tasks",
+              where: t.project_id == type(^project_uuid, :binary_id),
+              select: max(t.number)
+            )
+            |> Repo.one()
+            |> Kernel.||(0)
+            |> Kernel.+(1)
+
+          task_id = Ecto.UUID.generate()
+
+          Repo.insert_all("tasks", [
+            %{
+              id: Ecto.UUID.dump!(task_id),
+              project_id: Ecto.UUID.dump!(room.project_id),
+              number: number,
+              title: title,
+              driver_user_id: Ecto.UUID.dump!(credential.user_id),
+              state: "open",
+              execution_mode: "interactive"
+            }
+          ])
+
+          Repo.insert_all("task_contract_revisions", [
+            %{
+              task_id: Ecto.UUID.dump!(task_id),
+              revision: 1,
+              body: contract,
+              authored_by_user_id: Ecto.UUID.dump!(credential.user_id)
+            }
+          ])
+
+          Repo.update_all(
+            from(w in "workrooms", where: w.id == type(^room.id, :binary_id)),
+            set: [task_id: Ecto.UUID.dump!(task_id), updated_at: Support.now()]
+          )
+
+          event =
+            EventLog.system_notice!(room, %{
+              "notice" => "promoted_to_task",
+              "task_id" => task_id,
+              "contract_revision" => 1
+            })
+
+          %{replayed: false, workroom: Support.fetch_room!(room.id), task_id: task_id, event: event}
+        end
+      end)
+
+    with {:ok, receipt} <- result do
+      if Map.get(receipt, :event), do: EventLog.broadcast(receipt.event)
+      {:ok, receipt}
+    end
+  rescue
+    Ecto.ConstraintError -> {:error, :promotion_conflict}
+  end
+
+  @spec open_thread(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def open_thread(workroom_id, credential, attrs) do
+    Support.authorize_human!(credential)
+    root_seq = fetch(attrs, :root_event_seq, nil)
+
+    if not is_integer(root_seq) or root_seq < 1 do
+      {:error, :invalid_thread}
+    else
+      Repo.transaction(fn ->
+        room = Support.lock_room!(workroom_id)
+
+        if root_seq > room.room_seq do
+          Repo.rollback(:event_not_found)
+        end
+
+        id = Ecto.UUID.generate()
+
+        Repo.insert_all(
+          "threads",
+          [
+            %{
+              id: Ecto.UUID.dump!(id),
+              workroom_id: Ecto.UUID.dump!(room.id),
+              root_event_seq: root_seq,
+              title: fetch(attrs, :title, nil)
+            }
+          ],
+          on_conflict: :nothing
+        )
+
+        thread_id =
+          Repo.one(
+            from(t in "threads",
+              where: t.workroom_id == type(^room.id, :binary_id) and t.root_event_seq == ^root_seq,
+              select: t.id
+            )
+          )
+
+        case Ecto.UUID.cast(thread_id) do
+          {:ok, uuid} -> %{"thread_id" => uuid, "workroom_id" => room.id, "root_event_seq" => root_seq}
+          :error -> Repo.rollback(:invalid_thread)
+        end
+      end)
+    end
+  end
+
+  @spec post_message(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def post_message(workroom_id, credential, attrs) do
+    with {:ok, body} <- validate_body(fetch(attrs, :body, nil)),
+         {:ok, client_msg_id} <- validate_client_msg_id(fetch(attrs, :client_msg_id, nil)) do
+      human? = credential.kind == :user_session
+      author_kind = if human?, do: "user", else: "system"
+      author_user_id = credential.user_id
+
+      result =
+        Repo.transaction(fn ->
+          room = Support.lock_room!(workroom_id)
+          Support.authorize_room_member!(room, credential)
+          thread_id = validate_thread!(room, fetch(attrs, :thread_id, nil))
+
+          case existing_message(room.id, author_user_id, client_msg_id) do
+            %{seq: seq} = existing ->
+              %{
+                replayed: true,
+                event: nil,
+                seq: seq,
+                event_id: existing.id,
+                client_msg_id: client_msg_id,
+                dispositions: %{},
+                room_seq: room.room_seq,
+                epoch_id: room.epoch_id
+              }
+
+            nil ->
+              mentions = Mentions.extract(body)
+              targets = targets(human?, thread_id, mentions, room)
+              epoch_id = room.epoch_id + 1
+              hops = if human?, do: room.max_agent_hops, else: 0
+              epoch_kind = if human?, do: "human", else: "automation"
+
+              Repo.update_all(
+                from(w in "workrooms", where: w.id == type(^room.id, :binary_id) and w.room_seq == ^room.room_seq),
+                set: [
+                  epoch_id: epoch_id,
+                  epoch_kind: epoch_kind,
+                  agent_hops_remaining: hops,
+                  updated_at: Support.now()
+                ]
+              )
+
+              event =
+                EventLog.append!(%{room | epoch_id: epoch_id, epoch_kind: epoch_kind}, %{
+                  kind: "message",
+                  thread_id: thread_id,
+                  client_msg_id: client_msg_id,
+                  author_kind: author_kind,
+                  author_user_id: author_user_id,
+                  payload: %{
+                    "body" => body,
+                    "mentions" => mentions,
+                    "dispositions" => Map.new(targets, &{&1, "pending"}),
+                    "origin" => if(human?, do: "human", else: "automation")
+                  }
+                })
+
+              {dispositions, commands} =
+                Enum.reduce(targets, {%{}, []}, fn target, {dispositions, commands} ->
+                  {disposition, command} = dispatch_target!(room, event, target, body, epoch_id, credential)
+                  command = if command, do: [command | commands], else: commands
+                  {Map.put(dispositions, target, disposition), command}
+                end)
+
+              event = put_in(event, ["payload", "dispositions"], dispositions)
+
+              %{
+                replayed: false,
+                event: event,
+                seq: event["seq"],
+                event_id: event["id"],
+                client_msg_id: client_msg_id,
+                dispositions: dispositions,
+                commands: Enum.reverse(commands),
+                room_id: room.id,
+                room_seq: event["seq"],
+                epoch_id: epoch_id
+              }
+          end
+        end)
+
+      case result do
+        {:ok, %{event: event} = receipt} ->
+          if event, do: EventLog.broadcast(event)
+          Enum.each(Map.get(receipt, :commands, []), &Commands.broadcast(receipt.room_id, &1))
+          {:ok, receipt}
+
+        {:ok, receipt} ->
+          {:ok, receipt}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end
+  end
+
+  @spec publish_reply(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def publish_reply(workroom_id, run_id, credential, attrs) do
+    with {:ok, body} <- validate_body(fetch(attrs, :body, nil)),
+         {:ok, turn_id} <- validate_turn_id(fetch(attrs, :turn_id, nil)) do
+      result =
+        Repo.transaction(fn ->
+          room = Support.lock_room!(workroom_id)
+          run = Support.lock_run!(run_id)
+          request = Support.lock_request_of_run!(run)
+          lease = Support.lock_run_lease!(run)
+
+          Support.authorize_run_owner!(run, credential)
+          Support.authorize_fence!(run, request, lease, attrs)
+
+          if request.workroom_id != room.id do
+            Repo.rollback(:workroom_mismatch)
+          end
+
+          observed = fetch(attrs, :observed_room_seq, run.observed_room_seq)
+
+          if observed != room.room_seq do
+            Repo.rollback({:stale_room_seq, room.room_seq})
+          end
+
+          thread_id = validate_thread!(room, fetch(attrs, :thread_id, nil))
+          mentions = Mentions.extract(body)
+          event = append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs)
+
+          Support.update_run!(run.id,
+            observed_room_seq: event["seq"],
+            active_turn_id: nil,
+            active_turn_steer_mode: nil,
+            last_turn_id: turn_id,
+            state: "running"
+          )
+
+          {wakeups, notice, hops} = spend_hops!(room, run, request, event, mentions, attrs)
+
+          %{
+            event: event,
+            seq: event["seq"],
+            wakeups: wakeups,
+            notice: notice,
+            room_seq: notice["seq"] || event["seq"],
+            agent_hops_remaining: hops
+          }
+        end)
+
+      with {:ok, receipt} <- result do
+        EventLog.broadcast(receipt.event)
+        if receipt.notice, do: EventLog.broadcast(receipt.notice)
+        {:ok, receipt}
+      end
+    end
+  end
+
+  @spec hold_stale_reply(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def hold_stale_reply(workroom_id, run_id, credential, attrs) do
+    with {:ok, body} <- validate_body(fetch(attrs, :body, nil)),
+         {:ok, turn_id} <- validate_turn_id(fetch(attrs, :turn_id, nil)) do
+      result =
+        Repo.transaction(fn ->
+          room = Support.lock_room!(workroom_id)
+          run = Support.lock_run!(run_id)
+          request = Support.lock_request_of_run!(run)
+          lease = Support.lock_run_lease!(run)
+
+          Support.authorize_run_owner!(run, credential)
+          Support.authorize_fence!(run, request, lease, attrs)
+
+          if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
+          if run.observed_room_seq >= room.room_seq, do: Repo.rollback(:reply_not_stale)
+
+          existing = existing_held(run.id, turn_id)
+
+          if existing do
+            %{
+              replayed: true,
+              event: nil,
+              seq: existing.event_seq,
+              state: existing.state,
+              reconcile_request_id: nil
+            }
+          else
+            event =
+              EventLog.append!(room, %{
+                kind: "held_draft",
+                author_kind: "agent",
+                author_agent_profile: request.target_agent_profile,
+                source_run_id: run.id,
+                source_turn_id: turn_id,
+                payload: %{
+                  "body" => body,
+                  "observed_room_seq" => run.observed_room_seq,
+                  "room_seq" => room.room_seq,
+                  "turn_id" => turn_id
+                }
+              })
+
+            attempt = reconcile_attempts(request.id)
+
+            {held_state, reconcile_request_id, attempt} =
+              if attempt < @max_reconcile_attempts do
+                attempt = attempt + 1
+
+                request_id =
+                  Support.insert_request!(%{
+                    workroom_id: room.id,
+                    task_id: room.task_id,
+                    root_request_id: request.id,
+                    kind: "reconcile_draft",
+                    disposition: "wake",
+                    access_mode: "readonly",
+                    target_agent_profile: request.target_agent_profile,
+                    cause_event_seq: event["seq"],
+                    epoch_id: room.epoch_id,
+                    reconcile_attempt: attempt
+                  })
+
+                {"reconciling", request_id, attempt}
+              else
+                {"held_for_human", nil, attempt}
+              end
+
+            Repo.insert_all("held_drafts", [
+              %{
+                workroom_id: Ecto.UUID.dump!(room.id),
+                run_id: Ecto.UUID.dump!(run.id),
+                turn_id: turn_id,
+                source_room_seq: run.observed_room_seq,
+                event_seq: event["seq"],
+                root_request_id: Support.dump_uuid(request.id),
+                reconcile_attempt: attempt,
+                state: held_state,
+                missed_events: %{},
+                workspace_display: fetch(attrs, :workspace_display, nil)
+              }
+            ])
+
+            Support.update_run!(run.id,
+              observed_room_seq: run.observed_room_seq,
+              active_turn_id: nil,
+              active_turn_steer_mode: nil,
+              last_turn_id: turn_id
+            )
+
+            %{
+              event: event,
+              seq: event["seq"],
+              state: held_state,
+              reconcile_request_id: reconcile_request_id,
+              attempt: attempt
+            }
+          end
+        end)
+
+      with {:ok, receipt} <- result do
+        if receipt.event, do: EventLog.broadcast(receipt.event)
+        {:ok, receipt}
+      end
+    end
+  end
+
+  defp append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs) do
+    EventLog.append!(room, %{
+      kind: "message",
+      thread_id: thread_id,
+      author_kind: "agent",
+      author_agent_profile: request.target_agent_profile,
+      source_run_id: run.id,
+      source_turn_id: turn_id,
+      payload: %{
+        "body" => body,
+        "mentions" => mentions,
+        "mode" => request.access_mode,
+        "turn_ref" => fetch(attrs, :turn_ref, nil)
+      }
+    })
+  end
+
+  defp spend_hops!(room, run, request, event, mentions, attrs) do
+    targets = Enum.reject(mentions, &(&1 == request.target_agent_profile))
+
+    if run.epoch_id != room.epoch_id or targets == [] do
+      {[], nil, room.agent_hops_remaining}
+    else
+      {wakeups, remaining, skipped} =
+        Enum.reduce(targets, {[], room.agent_hops_remaining, []}, fn target, {wakeups, hops, skipped} ->
+          if hops > 0 do
+            request_id =
+              Support.insert_request!(%{
+                workroom_id: room.id,
+                task_id: room.task_id,
+                kind: "chat_turn",
+                disposition: "wake",
+                access_mode: "writer",
+                target_agent_profile: target,
+                cause_event_seq: event["seq"],
+                epoch_id: room.epoch_id,
+                reconcile_attempt: fetch(attrs, :reconcile_attempt, 0)
+              })
+
+            {[%{target: target, request_id: request_id} | wakeups], hops - 1, skipped}
+          else
+            {wakeups, hops, [target | skipped]}
+          end
+        end)
+
+      Repo.update_all(
+        from(w in "workrooms", where: w.id == type(^room.id, :binary_id)),
+        set: [agent_hops_remaining: remaining, updated_at: Support.now()]
+      )
+
+      notice =
+        if skipped != [] do
+          EventLog.append!(%{room | room_seq: event["seq"]}, %{
+            kind: "system_notice",
+            author_kind: "system",
+            payload: %{"notice" => "agent_hop_budget_exhausted", "skipped_targets" => Enum.reverse(skipped)}
+          })
+        end
+
+      {Enum.reverse(wakeups), notice, remaining}
+    end
+  end
+
+  defp dispatch_target!(room, event, target, body, epoch_id, credential) do
+    case Support.active_writer_run(room, target) do
+      %{id: run_id, active_turn_steer_mode: "native_mid_turn"} ->
+        Support.insert_request!(%{
+          workroom_id: room.id,
+          task_id: room.task_id,
+          kind: "chat_turn",
+          disposition: "steer",
+          access_mode: "writer",
+          target_agent_profile: target,
+          cause_event_seq: event["seq"],
+          epoch_id: epoch_id,
+          state: "pending"
+        })
+
+        command =
+          Support.insert_command!(run_id, "steer",
+            covered_room_seq: event["seq"],
+            payload: %{
+              "body" => body,
+              "target_agent_profile" => target,
+              "source_event_seq" => event["seq"],
+              "relayed_by_user_id" => credential.user_id
+            }
+          )
+
+        {"steer", command}
+
+      _idle_or_unsupported ->
+        Support.insert_request!(%{
+          workroom_id: room.id,
+          task_id: room.task_id,
+          kind: "chat_turn",
+          disposition: "wake",
+          access_mode: "writer",
+          target_agent_profile: target,
+          cause_event_seq: event["seq"],
+          epoch_id: epoch_id,
+          state: "pending"
+        })
+
+        {"wake", nil}
+    end
+  end
+
+  defp targets(false, _thread_id, _mentions, _room), do: []
+  defp targets(true, nil, [], %{default_agent_profile: profile}) when is_binary(profile), do: [profile]
+  defp targets(true, nil, [], _room), do: []
+  defp targets(true, _thread_id, [], _room), do: []
+  defp targets(true, _thread_id, mentions, _room), do: mentions
+
+  defp validate_thread!(_room, nil), do: nil
+  defp validate_thread!(_room, ""), do: nil
+
+  defp validate_thread!(room, thread_id) do
+    case Support.cast_uuid(thread_id) do
+      {:ok, uuid} ->
+        if Repo.one(
+             from(t in "threads",
+               where: t.id == type(^uuid, :binary_id) and t.workroom_id == type(^room.id, :binary_id),
+               select: t.id
+             )
+           ) do
+          thread_id
+        else
+          Repo.rollback(:thread_not_found)
+        end
+
+      :error ->
+        Repo.rollback(:thread_not_found)
+    end
+  end
+
+  defp existing_message(room_id, user_id, client_msg_id) do
+    from(e in "room_events",
+      where:
+        e.workroom_id == type(^room_id, :binary_id) and e.author_user_id == type(^user_id, :binary_id) and
+          e.client_msg_id == ^client_msg_id,
+      select: %{id: e.id, seq: e.seq}
+    )
+    |> Repo.one()
+    |> case do
+      nil -> nil
+      row -> %{id: Support.uuid_string(row.id), seq: row.seq}
+    end
+  end
+
+  defp existing_held(run_id, turn_id) do
+    Repo.one(
+      from(h in "held_drafts",
+        where: h.run_id == type(^Support.uuid!(run_id), :binary_id) and h.turn_id == ^turn_id,
+        select: %{event_seq: h.event_seq, state: h.state}
+      )
+    )
+  end
+
+  defp reconcile_attempts(root_request_id) do
+    from(e in "execution_requests",
+      where:
+        e.root_request_id == type(^Support.uuid!(root_request_id), :binary_id) and
+          e.kind == "reconcile_draft",
+      select: count(e.id)
+    )
+    |> Repo.one()
+    |> Kernel.||(0)
+  end
+
+  defp validate_body(body) when is_binary(body) and byte_size(body) > 0 and byte_size(body) <= @max_body_bytes,
+    do: {:ok, body}
+
+  defp validate_body(_body), do: {:error, :invalid_body}
+
+  defp validate_client_msg_id(value) when is_binary(value) and byte_size(value) in 1..128, do: {:ok, value}
+  defp validate_client_msg_id(_value), do: {:error, :invalid_client_msg_id}
+
+  defp validate_turn_id(value) when is_binary(value) and byte_size(value) in 1..256, do: {:ok, value}
+  defp validate_turn_id(_value), do: {:error, :invalid_turn_id}
+
+  defp normalize_hops(value) when is_integer(value) and value in 0..8, do: value
+  defp normalize_hops(_value), do: 3
+
+  defp fetch(map, key, default) when is_map(map) do
+    Map.get(map, key, Map.get(map, Atom.to_string(key), default))
+  end
+end

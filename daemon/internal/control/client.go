@@ -77,6 +77,13 @@ type ReceiptAck struct {
 	Outcome  string `json:"outcome"`
 }
 
+// SwitchCompletionAck is Control's durable switch completion decision.
+type SwitchCompletionAck struct {
+	SwitchID string `json:"switch_id"`
+	State    string `json:"state"`
+	Replayed bool   `json:"replayed"`
+}
+
 type enrollRequest struct {
 	SchemaVersion string `json:"schema_version"`
 	AccessToken   string `json:"access_token"`
@@ -233,6 +240,30 @@ func (c *Client) SubmitReceipt(
 		}
 	default:
 		return nil, fmt.Errorf("receipt ack has invalid outcome %q", ack.Outcome)
+	}
+	return &ack, nil
+}
+
+// SubmitSwitchCompletion reports the final four-state fidelity receipt for one switch.
+func (c *Client) SubmitSwitchCompletion(
+	ctx context.Context,
+	instanceToken, switchID string,
+	body []byte,
+) (*SwitchCompletionAck, error) {
+	path := "/api/v2/receipts/switch-completion/" + url.PathEscape(switchID)
+
+	var ack SwitchCompletionAck
+	options := requestOptions{bearer: instanceToken, idempotencyKey: switchID}
+	if err := c.doJSON(ctx, http.MethodPut, path, body, "", &ack, options); err != nil {
+		return nil, err
+	}
+	if ack.SwitchID != switchID {
+		return nil, fmt.Errorf("switch completion ack %q does not match requested %q", ack.SwitchID, switchID)
+	}
+	switch ack.State {
+	case "completed", "aborted":
+	default:
+		return nil, fmt.Errorf("switch completion ack has invalid state %q", ack.State)
 	}
 	return &ack, nil
 }

@@ -1,0 +1,214 @@
+defmodule SymmetryControl.Workrooms.Approvals do
+  @moduledoc """
+  Native CLI approval prompt lifecycle bound to `(run_id, turn_id)`.
+
+  A pending request is resolved only by the current driver. Switching agents, aborting
+  the run, or a worktree fence expiry transitions pending requests to `expired` so a
+  stale prompt never blocks a replacement writer.
+  """
+
+  import Ecto.Query
+
+  alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.EventLog
+  alias SymmetryControl.Workrooms.Support
+
+  @active_states ["claimed", "running", "stopping"]
+
+  @spec request(String.t(), String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def request(workroom_id, run_id, credential, attrs) do
+    turn_id = fetch(attrs, :turn_id, nil)
+
+    if not is_binary(turn_id) or byte_size(turn_id) not in 1..256 do
+      {:error, :invalid_turn_id}
+    else
+      result =
+        Repo.transaction(fn ->
+          room = Support.lock_room!(workroom_id)
+          run = Support.lock_run!(run_id)
+          request = Support.lock_request_of_run!(run)
+
+          Support.authorize_run_owner!(run, credential)
+          if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
+          if run.state not in @active_states, do: Repo.rollback(:run_not_active)
+          if run.active_turn_id != turn_id, do: Repo.rollback(:turn_not_active)
+
+          existing =
+            Repo.one(
+              from(a in "approval_requests",
+                where: a.run_id == type(^run.id, :binary_id) and a.turn_id == ^turn_id and a.status == "pending",
+                select: %{id: a.id},
+                lock: "FOR UPDATE"
+              )
+            )
+
+          case existing do
+            %{id: id} ->
+              %{replayed: true, approval_id: Support.uuid_string(id), event: nil, state: "pending"}
+
+            nil ->
+              approval_id = Ecto.UUID.generate()
+
+              Repo.insert_all("approval_requests", [
+                %{
+                  id: Ecto.UUID.dump!(approval_id),
+                  workroom_id: Ecto.UUID.dump!(room.id),
+                  run_id: Ecto.UUID.dump!(run.id),
+                  turn_id: turn_id,
+                  status: "pending",
+                  payload: fetch(attrs, :payload, %{})
+                }
+              ])
+
+              event =
+                EventLog.append!(room, %{
+                  kind: "approval_state",
+                  author_kind: "agent",
+                  author_agent_profile: request.target_agent_profile,
+                  source_run_id: run.id,
+                  source_turn_id: turn_id,
+                  payload: %{
+                    "approval_request_id" => approval_id,
+                    "status" => "pending",
+                    "run_id" => run.id,
+                    "turn_id" => turn_id
+                  }
+                })
+
+              %{replayed: false, approval_id: approval_id, event: event, state: "pending"}
+          end
+        end)
+
+      with {:ok, receipt} <- result do
+        if receipt.event, do: EventLog.broadcast(receipt.event)
+        {:ok, receipt}
+      end
+    end
+  end
+
+  @spec resolve(String.t(), String.t(), Credential.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def resolve(workroom_id, approval_id, credential, decision) do
+    Support.authorize_human!(credential)
+
+    if decision in ["approved", "rejected"] do
+      result =
+        Repo.transaction(fn ->
+          room = Support.fetch_room!(workroom_id)
+          task = if room.task_id, do: Support.lock_task!(room.task_id)
+          room = Support.lock_room!(room.id)
+          Support.authorize_room_member!(room, credential)
+
+          case task do
+            nil ->
+              :ok
+
+            %{driver_user_id: driver_user_id} ->
+              if driver_user_id != credential.user_id, do: Repo.rollback(:driver_required)
+          end
+
+          approval = lock_pending!(room.id, approval_id)
+
+          Repo.update_all(
+            from(a in "approval_requests", where: a.id == type(^approval.id, :binary_id)),
+            set: [
+              status: decision,
+              resolved_at: Support.now(),
+              resolved_by_user_id: Ecto.UUID.dump!(credential.user_id)
+            ]
+          )
+
+          event =
+            EventLog.append!(room, %{
+              kind: "approval_state",
+              author_kind: "user",
+              author_user_id: credential.user_id,
+              payload: %{
+                "approval_request_id" => approval.id,
+                "status" => decision,
+                "run_id" => approval.run_id,
+                "turn_id" => approval.turn_id
+              }
+            })
+
+          %{approval_id: approval.id, status: decision, event: event}
+        end)
+
+      with {:ok, receipt} <- result do
+        EventLog.broadcast(receipt.event)
+        {:ok, receipt}
+      end
+    else
+      {:error, :invalid_decision}
+    end
+  end
+
+  @doc false
+  @spec expire_for_run!(map(), String.t()) :: [map()]
+  def expire_for_run!(room, run_id) do
+    rows =
+      Repo.all(
+        from(a in "approval_requests",
+          where:
+            a.workroom_id == type(^room.id, :binary_id) and a.run_id == type(^Support.uuid!(run_id), :binary_id) and
+              a.status == "pending",
+          select: %{id: a.id, turn_id: a.turn_id},
+          lock: "FOR UPDATE"
+        )
+      )
+
+    {events, _seq} =
+      Enum.map_reduce(rows, room.room_seq, fn row, seq ->
+        Repo.update_all(
+          from(a in "approval_requests", where: a.id == ^row.id),
+          set: [status: "expired", resolved_at: Support.now()]
+        )
+
+        event =
+          EventLog.append!(%{room | room_seq: seq}, %{
+            kind: "approval_state",
+            author_kind: "system",
+            payload: %{
+              "approval_request_id" => Support.uuid_string(row.id),
+              "status" => "expired",
+              "run_id" => run_id,
+              "turn_id" => row.turn_id
+            }
+          })
+
+        {event, event["seq"]}
+      end)
+
+    events
+  end
+
+  defp lock_pending!(workroom_id, approval_id) do
+    uuid = Support.uuid!(approval_id)
+
+    case Repo.one(
+           from(a in "approval_requests",
+             where: a.id == type(^uuid, :binary_id) and a.workroom_id == type(^workroom_id, :binary_id),
+             select: %{id: a.id, run_id: a.run_id, turn_id: a.turn_id, status: a.status},
+             lock: "FOR UPDATE"
+           )
+         ) do
+      nil ->
+        Repo.rollback(:approval_not_found)
+
+      %{status: "pending"} = approval ->
+        %{
+          id: Support.uuid_string(approval.id),
+          run_id: Support.uuid_string(approval.run_id),
+          turn_id: approval.turn_id,
+          status: approval.status
+        }
+
+      _resolved ->
+        Repo.rollback(:approval_already_resolved)
+    end
+  end
+
+  defp fetch(map, key, default) when is_map(map) do
+    Map.get(map, key, Map.get(map, Atom.to_string(key), default))
+  end
+end

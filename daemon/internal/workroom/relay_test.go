@@ -1,0 +1,261 @@
+package workroom
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"sync"
+	"testing"
+)
+
+type fakeSink struct {
+	mu         sync.Mutex
+	resets     []int64
+	events     []Event
+	tombstones []int64
+	chunks     []int64
+	started    []string
+	active     []Turn
+}
+
+func (s *fakeSink) Reset(_ context.Context, cutSeq, _ int64, active []Turn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.resets = append(s.resets, cutSeq)
+	s.active = active
+}
+
+func (s *fakeSink) Event(_ context.Context, event Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, event)
+}
+
+func (s *fakeSink) Tombstone(_ context.Context, seq int64, _ string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tombstones = append(s.tombstones, seq)
+}
+
+func (s *fakeSink) Chunk(_ context.Context, _, _ string, chunkSeq int64, _ string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.chunks = append(s.chunks, chunkSeq)
+}
+
+func (s *fakeSink) TurnStarted(_ context.Context, runID, turnID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.started = append(s.started, runID+":"+turnID)
+}
+
+func (s *fakeSink) ActiveTurns(_ context.Context, active []Turn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.active = active
+}
+
+type fakeCursorStore struct {
+	mu       sync.Mutex
+	cursor   int64
+	version  int64
+	receipts map[string]string
+}
+
+func (s *fakeCursorStore) SaveWorkroomCursor(_ context.Context, _ string, afterSeq, redactionVersion int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if afterSeq >= s.cursor {
+		s.cursor = afterSeq
+		s.version = redactionVersion
+	}
+	return nil
+}
+
+func (s *fakeCursorStore) CommandReceiptMatches(_ context.Context, runID string, commandSeq int64, commandID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := runID + ":" + itoa(commandSeq)
+	stored, ok := s.receipts[key]
+	return ok && stored == commandID, nil
+}
+
+func (s *fakeCursorStore) RecordCommandReceipt(_ context.Context, runID string, commandSeq int64, commandID, _ string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := runID + ":" + itoa(commandSeq)
+	if _, ok := s.receipts[key]; ok {
+		return false, nil
+	}
+	s.receipts[key] = commandID
+	return true, nil
+}
+
+func itoa(value int64) string {
+	return strconv.FormatInt(value, 10)
+}
+
+func joinSnapshot(t *testing.T, cut int64, active []Turn, events []map[string]any) json.RawMessage {
+	t.Helper()
+	payload := map[string]any{
+		"schema_version":    "symmetry.v2.workroom_join",
+		"mode":              "snapshot",
+		"workroom_id":       "0193ad10-0000-7000-8000-000000000001",
+		"cut_seq":           cut,
+		"redaction_version": 0,
+		"active_turns":      active,
+		"snapshot": map[string]any{
+			"recent_events": events,
+		},
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	return encoded
+}
+
+func TestSnapshotResetsCursorAndAdmitsChunksOnlyForActiveTurns(t *testing.T) {
+	sink := &fakeSink{}
+	store := &fakeCursorStore{}
+	relay := NewRelay("room", store, sink)
+
+	active := []Turn{{RunID: "run-1", TurnID: "turn-1"}}
+	if err := relay.ApplyJoin(context.Background(), joinSnapshot(t, 5, active, nil)); err != nil {
+		t.Fatalf("apply snapshot: %v", err)
+	}
+	if relay.Cursor() != 5 || store.cursor != 5 {
+		t.Fatalf("cursor = %d store=%d", relay.Cursor(), store.cursor)
+	}
+	if len(sink.resets) != 1 {
+		t.Fatalf("resets = %v", sink.resets)
+	}
+
+	chunk := json.RawMessage(`{"run_id":"run-1","turn_id":"turn-1","chunk_seq":1,"text":"a"}`)
+	if err := relay.ApplyChunk(context.Background(), chunk); err != nil {
+		t.Fatalf("apply active chunk: %v", err)
+	}
+	if err := relay.ApplyChunk(context.Background(), chunk); err != nil {
+		t.Fatalf("duplicate chunk: %v", err)
+	}
+	if len(sink.chunks) != 1 {
+		t.Fatalf("chunks = %v", sink.chunks)
+	}
+
+	inactive := json.RawMessage(`{"run_id":"run-1","turn_id":"settled","chunk_seq":2,"text":"b"}`)
+	if err := relay.ApplyChunk(context.Background(), inactive); !errors.Is(err, ErrInactiveTurn) {
+		t.Fatalf("inactive chunk err = %v", err)
+	}
+
+	gap := json.RawMessage(`{"run_id":"run-1","turn_id":"turn-1","chunk_seq":3,"text":"c"}`)
+	if err := relay.ApplyChunk(context.Background(), gap); !errors.Is(err, ErrChunkGap) {
+		t.Fatalf("chunk gap err = %v", err)
+	}
+}
+
+func TestLiveEventsBufferOutOfOrderAndRejectOverflow(t *testing.T) {
+	sink := &fakeSink{}
+	store := &fakeCursorStore{}
+	relay := NewRelay("room", store, sink)
+
+	if err := relay.ApplyJoin(context.Background(), joinSnapshot(t, 0, nil, nil)); err != nil {
+		t.Fatalf("apply snapshot: %v", err)
+	}
+
+	envelope := func(seq int) json.RawMessage {
+		return json.RawMessage(`{"event":{"schema_version":"symmetry.v2.room_event","seq":` + itoa(int64(seq)) +
+			`,"id":"0193ad11-0000-7000-8000-00000000000` + itoa(int64(seq%10)) + `","kind":"message","payload":{}}}`)
+	}
+
+	if err := relay.ApplyRoomEvent(context.Background(), envelope(2)); err != nil {
+		t.Fatalf("out of order event: %v", err)
+	}
+	if len(sink.events) != 0 {
+		t.Fatalf("buffered event was applied: %v", sink.events)
+	}
+	if err := relay.ApplyRoomEvent(context.Background(), envelope(1)); err != nil {
+		t.Fatalf("gap fill: %v", err)
+	}
+	if len(sink.events) != 2 || sink.events[0].Seq != 1 || sink.events[1].Seq != 2 {
+		t.Fatalf("events = %+v", sink.events)
+	}
+
+	overflowed := false
+	for seq := 4; seq <= 70; seq++ {
+		err := relay.ApplyRoomEvent(context.Background(), envelope(seq))
+		if errors.Is(err, ErrGap) {
+			overflowed = true
+			break
+		}
+		if err != nil {
+			t.Fatalf("seq %d err = %v", seq, err)
+		}
+	}
+	if !overflowed {
+		t.Fatal("out-of-order buffer never overflowed")
+	}
+}
+
+func TestTombstoneAndActiveTurnReplacement(t *testing.T) {
+	sink := &fakeSink{}
+	relay := NewRelay("room", &fakeCursorStore{}, sink)
+	if err := relay.ApplyJoin(context.Background(), joinSnapshot(t, 3, []Turn{{RunID: "run-1", TurnID: "turn-1"}}, nil)); err != nil {
+		t.Fatalf("apply snapshot: %v", err)
+	}
+
+	delta := json.RawMessage(`{
+		"schema_version":"symmetry.v2.workroom_join",
+		"mode":"delta",
+		"workroom_id":"0193ad10-0000-7000-8000-000000000001",
+		"cut_seq":5,
+		"redaction_version":1,
+		"active_turns":[],
+		"events":[
+			{"seq":4,"id":"0193ad11-0000-7000-8000-000000000001","kind":"quarantined_tombstone","redacted_event_id":"0193ad11-0000-7000-8000-000000000001"},
+			{"schema_version":"symmetry.v2.room_event","seq":5,"id":"0193ad11-0000-7000-8000-000000000002","kind":"redaction_applied","payload":{}}
+		]
+	}`)
+	if err := relay.ApplyJoin(context.Background(), delta); err != nil {
+		t.Fatalf("apply delta: %v", err)
+	}
+	if len(sink.tombstones) != 1 || sink.tombstones[0] != 4 {
+		t.Fatalf("tombstones = %v", sink.tombstones)
+	}
+	if len(sink.events) != 1 || sink.events[0].Seq != 5 {
+		t.Fatalf("events = %+v", sink.events)
+	}
+	if len(sink.active) != 0 {
+		t.Fatalf("active turns were not replaced: %+v", sink.active)
+	}
+	if relay.Cursor() != 5 || relay.RedactionVersion() != 1 {
+		t.Fatalf("cursor=%d version=%d", relay.Cursor(), relay.RedactionVersion())
+	}
+}
+
+func TestCommandExecutionIsExactlyOnce(t *testing.T) {
+	store := &fakeCursorStore{receipts: map[string]string{}}
+	relay := NewRelay("room", store, &fakeSink{})
+
+	calls := 0
+	acks := 0
+	relay.SetCommandHandler(func(context.Context, Command) error {
+		calls++
+		return nil
+	})
+	relay.SetCommandAcknowledger(func(context.Context, Command) error {
+		acks++
+		return nil
+	})
+
+	command := json.RawMessage(`{"run_id":"run-1","command_seq":1,"id":"cmd-1","kind":"steer","payload":{}}`)
+	if err := relay.ApplyCommand(context.Background(), command); err != nil {
+		t.Fatalf("apply command: %v", err)
+	}
+	if err := relay.ApplyCommand(context.Background(), command); err != nil {
+		t.Fatalf("replay command: %v", err)
+	}
+	if calls != 1 || acks != 2 {
+		t.Fatalf("calls=%d acks=%d", calls, acks)
+	}
+}

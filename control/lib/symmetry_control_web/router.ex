@@ -61,6 +61,16 @@ defmodule SymmetryControlWeb.Router do
     post "/harness/bundles", HarnessController, :publish
     post "/instances/:instance_id/harness/approvals", HarnessController, :approve
     post "/harness/merge-proposals/:proposal_id/consent", HarnessController, :consent
+    post "/tasks/:task_id/driver", TaskController, :take_driver
+    post "/tasks/:task_id/pause-takeover", TaskController, :pause_take_over
+    post "/tasks/:task_id/switch", TaskController, :switch_agent
+    post "/workrooms/:workroom_id/events/:seq/redact", WorkroomController, :redact
+  end
+
+  scope "/api/v2", SymmetryControlWeb do
+    pipe_through [:api, :user_session]
+
+    get "/workrooms/:workroom_id/events", WorkroomController, :events
   end
 
   scope "/api/v2", SymmetryControlWeb do
@@ -88,12 +98,19 @@ defmodule SymmetryControlWeb.Router do
          :proposal_release_admission
 
     get "/instances/:instance_id/credentials/:name", CredentialController, :show
+    put "/receipts/switch-completion/:switch_id", WorkroomController, :switch_completion
   end
 
   scope "/api/v2", SymmetryControlWeb do
     pipe_through [:api, :run_credential]
 
     put "/runs/:run_id/terminal/:transition_id", RunController, :terminal
+    post "/runs/:run_id/turns", RunController, :start_turn
+    put "/runs/:run_id/steer/:command_id/applied", RunController, :steer_applied
+    put "/runs/:run_id/steer/:command_id/unapplied", RunController, :steer_unapplied
+    post "/runs/:run_id/room-messages", RunController, :room_message
+    post "/runs/:run_id/room-held-drafts", RunController, :room_held_draft
+    post "/runs/:run_id/approvals", RunController, :request_approval
   end
 
   scope "/api/v2", SymmetryControlWeb do

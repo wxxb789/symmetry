@@ -186,6 +186,41 @@ CREATE TABLE IF NOT EXISTS cursors (
   value TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS workroom_cursors (
+  workroom_id TEXT PRIMARY KEY,
+  after_seq INTEGER NOT NULL,
+  redaction_version INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS command_receipts (
+  run_id TEXT NOT NULL,
+  command_seq INTEGER NOT NULL,
+  command_id TEXT NOT NULL,
+  state TEXT NOT NULL,
+  applied_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, command_seq)
+);
+
+CREATE TABLE IF NOT EXISTS local_worktree_locks (
+  worktree_id TEXT PRIMARY KEY,
+  owner_run_id TEXT,
+  owner_session_id TEXT,
+  state TEXT NOT NULL,
+  switch_id TEXT,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS switch_seed_attempts (
+  switch_id TEXT PRIMARY KEY,
+  staging_dir TEXT NOT NULL,
+  target_kind TEXT NOT NULL,
+  seeded_target_session_id TEXT,
+  state TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `
 	if _, err := s.writeDB.ExecContext(ctx, baseTables); err != nil {
 		return fmt.Errorf("apply schema: %w", classify(err))

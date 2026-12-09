@@ -1,0 +1,199 @@
+defmodule SymmetryControl.GraphFixtures do
+  @moduledoc false
+
+  alias SymmetryControl.Accounts
+  alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Accounts.Token
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Support
+
+  def project do
+    team = Accounts.ensure_team!()
+
+    "projects"
+    |> Repo.insert_all(
+      [%{team_id: Ecto.UUID.dump!(team.id), name: "Project", slug: "project-#{Ecto.UUID.generate()}"}],
+      returning: [:id]
+    )
+    |> elem(1)
+    |> hd()
+    |> Map.fetch!(:id)
+    |> Ecto.UUID.load!()
+  end
+
+  def task(project_id, user, attrs \\ %{}) do
+    task_id = Ecto.UUID.generate()
+
+    Repo.insert_all("tasks", [
+      %{
+        id: Ecto.UUID.dump!(task_id),
+        project_id: Ecto.UUID.dump!(project_id),
+        number: System.unique_integer([:positive]),
+        title: Map.get(attrs, :title, "Workroom task"),
+        state: "open",
+        execution_mode: Map.get(attrs, :execution_mode, "interactive"),
+        driver_user_id: Ecto.UUID.dump!(user.id),
+        driver_revision: Map.get(attrs, :driver_revision, 1),
+        mode_generation: Map.get(attrs, :mode_generation, 1),
+        host_instance_id: Support.dump_uuid(Map.get(attrs, :host_instance_id)),
+        worktree_id: Support.dump_uuid(Map.get(attrs, :worktree_id))
+      }
+    ])
+
+    Repo.insert_all("task_contract_revisions", [
+      %{
+        task_id: Ecto.UUID.dump!(task_id),
+        revision: 1,
+        body: "Initial contract",
+        authored_by_user_id: Ecto.UUID.dump!(user.id)
+      }
+    ])
+
+    task_id
+  end
+
+  def workroom(project_id, attrs \\ %{}) do
+    id = Ecto.UUID.generate()
+    max_hops = Map.get(attrs, :max_agent_hops, 3)
+
+    Repo.insert_all("workrooms", [
+      %{
+        id: Ecto.UUID.dump!(id),
+        project_id: Ecto.UUID.dump!(project_id),
+        task_id: Support.dump_uuid(Map.get(attrs, :task_id)),
+        max_agent_hops: max_hops,
+        agent_hops_remaining: max_hops,
+        default_agent_profile: Map.get(attrs, :default_agent_profile, "codex")
+      }
+    ])
+
+    id
+  end
+
+  def worktree(instance, attrs \\ %{}) do
+    id = Ecto.UUID.generate()
+
+    Repo.insert_all("worktrees", [
+      %{
+        id: Ecto.UUID.dump!(id),
+        instance_id: Ecto.UUID.dump!(instance.id),
+        git_dir_fs_id: "git-dir:#{Ecto.UUID.generate()}",
+        toplevel_fs_id: "toplevel:#{Ecto.UUID.generate()}",
+        git_common_dir_fs_id: "common:#{Ecto.UUID.generate()}",
+        display_path: Map.get(attrs, :display_path, "C:/repo")
+      }
+    ])
+
+    id
+  end
+
+  def run(instance, owner_user, workroom_id, attrs \\ %{}) do
+    run_id = Ecto.UUID.generate()
+    claim_id = Ecto.UUID.generate()
+    request_id = Ecto.UUID.generate()
+    run_token = Token.random("sym_run_", 32)
+    session_id = Ecto.UUID.generate()
+    cause_seq = Map.get(attrs, :cause_event_seq, System.unique_integer([:positive]))
+
+    Repo.insert_all("execution_requests", [
+      %{
+        id: Ecto.UUID.dump!(request_id),
+        workroom_id: Ecto.UUID.dump!(workroom_id),
+        task_id: Support.dump_uuid(Map.get(attrs, :task_id)),
+        kind: Map.get(attrs, :kind, "chat_turn"),
+        disposition: Map.get(attrs, :disposition, "wake"),
+        access_mode: Map.get(attrs, :access_mode, "writer"),
+        target_agent_profile: Map.get(attrs, :target_agent_profile, "codex"),
+        cause_event_seq: cause_seq,
+        epoch_id: Map.get(attrs, :epoch_id, 0),
+        state: "running"
+      }
+    ])
+
+    Repo.insert_all("runs", [
+      %{
+        id: Ecto.UUID.dump!(run_id),
+        execution_request_id: Ecto.UUID.dump!(request_id),
+        instance_id: Ecto.UUID.dump!(instance.id),
+        generation: 1,
+        claim_id: Ecto.UUID.dump!(claim_id),
+        access_mode: Map.get(attrs, :access_mode, "writer"),
+        epoch_id: Map.get(attrs, :epoch_id, 0),
+        state: "running",
+        started_room_seq: 0,
+        observed_room_seq: 0,
+        harness_session_id: session_id
+      }
+    ])
+
+    Repo.insert_all("leases", [
+      %{
+        run_id: Ecto.UUID.dump!(run_id),
+        claim_id: Ecto.UUID.dump!(claim_id),
+        lease_token_sha256: Token.hash(run_token),
+        runtime_epoch: Map.get(attrs, :runtime_epoch, 0),
+        expires_at: Map.get(attrs, :expires_at, DateTime.shift(DateTime.utc_now(), minute: 10))
+      }
+    ])
+
+    %{
+      run_id: run_id,
+      run_token: run_token,
+      claim_id: claim_id,
+      request_id: request_id,
+      instance: instance,
+      user: owner_user,
+      workroom_id: workroom_id
+    }
+  end
+
+  def start_turn(run, attrs \\ %{}) do
+    {:ok, receipt} =
+      Workrooms.start_turn(run.run_id, run_credential(run), %{
+        turn_id: Map.get(attrs, :turn_id, "turn_#{System.unique_integer([:positive])}"),
+        steer_mode: Map.get(attrs, :steer_mode, "native_mid_turn"),
+        runtime_epoch: 0,
+        claim_id: run.claim_id,
+        generation: 1
+      })
+
+    receipt
+  end
+
+  def user_credential(user) do
+    %Credential{kind: :user_session, id: Ecto.UUID.generate(), user_id: user.id, user: user}
+  end
+
+  def instance_credential(instance) do
+    %Credential{
+      kind: :instance_token,
+      id: instance.id,
+      instance_id: instance.id,
+      user_id: instance.owner_user_id,
+      user: nil
+    }
+  end
+
+  def run_credential(run) do
+    %Credential{
+      kind: :run_token,
+      id: run.run_id,
+      instance_id: run.instance.id,
+      user_id: run.user.id,
+      raw_token: run.run_token
+    }
+  end
+
+  def claim(instance, worktree_id, run) do
+    {:ok, receipt} =
+      Workrooms.acquire_claim(worktree_id, instance_credential(instance), %{
+        run_id: run.run_id,
+        claim_id: run.claim_id,
+        generation: 1,
+        runtime_epoch: 0
+      })
+
+    receipt
+  end
+end

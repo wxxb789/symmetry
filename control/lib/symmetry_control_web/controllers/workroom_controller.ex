@@ -1,0 +1,93 @@
+defmodule SymmetryControlWeb.WorkroomController do
+  use SymmetryControlWeb, :controller
+
+  alias SymmetryControl.Workrooms
+  alias SymmetryControlWeb.ContractRequest
+  alias SymmetryControlWeb.WorkroomError
+
+  def events(conn, %{"workroom_id" => workroom_id} = params) do
+    case page_opts(params) do
+      {:ok, opts} ->
+        workroom_id
+        |> Workrooms.events(conn.assigns.credential, opts)
+        |> then(&WorkroomError.respond(conn, &1))
+
+      {:error, reason} ->
+        conn |> put_status(:bad_request) |> json(%{"error" => Atom.to_string(reason)})
+    end
+  end
+
+  def redact(conn, %{"workroom_id" => workroom_id, "seq" => seq}) do
+    with {:ok, seq} <- integer(seq),
+         {:ok, body} <- optional_body(conn) do
+      workroom_id
+      |> Workrooms.redact(conn.assigns.credential, seq, body["reason"])
+      |> then(&WorkroomError.respond(conn, &1))
+    else
+      {:error, {:malformed, code, message}} ->
+        ContractRequest.malformed(conn, code, message)
+
+      {:error, reason} ->
+        conn |> put_status(:bad_request) |> json(%{"error" => Atom.to_string(reason)})
+    end
+  end
+
+  def switch_completion(conn, %{"switch_id" => switch_id}) do
+    case ContractRequest.decode(conn, :switch_completion) do
+      {:ok, %{"schema_version" => "symmetry.v2.switch_completion"} = body} ->
+        switch_id
+        |> Workrooms.complete_switch(conn.assigns.credential, body)
+        |> then(&WorkroomError.respond(conn, &1))
+
+      {:ok, _wrong_variant} ->
+        conn |> put_status(:bad_request) |> json(%{"error" => "invalid_receipt"})
+
+      {:error, code, message} ->
+        ContractRequest.malformed(conn, code, message)
+    end
+  end
+
+  defp page_opts(params) do
+    with {:ok, after_seq} <- optional_integer(params["after_seq"]),
+         {:ok, before_seq} <- optional_integer(params["before_seq"]),
+         {:ok, to_seq} <- optional_integer(params["to_seq"]),
+         {:ok, limit} <- optional_integer(params["limit"]) do
+      {:ok, [after_seq: after_seq, before_seq: before_seq, to_seq: to_seq, limit: limit || 100]}
+    end
+  end
+
+  defp optional_integer(nil), do: {:ok, nil}
+
+  defp optional_integer(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {parsed, ""} when parsed >= 0 -> {:ok, parsed}
+      _other -> {:error, :invalid_pagination}
+    end
+  end
+
+  defp optional_integer(value) when is_integer(value) and value >= 0, do: {:ok, value}
+  defp optional_integer(_value), do: {:error, :invalid_pagination}
+
+  defp integer(value) when is_binary(value) do
+    case Integer.parse(value) do
+      {parsed, ""} when parsed >= 1 -> {:ok, parsed}
+      _other -> {:error, :invalid_seq}
+    end
+  end
+
+  defp integer(value) when is_integer(value) and value >= 1, do: {:ok, value}
+  defp integer(_value), do: {:error, :invalid_seq}
+
+  defp optional_body(conn) do
+    case conn.assigns[:raw_body] do
+      empty when empty in ["", nil] ->
+        {:ok, %{}}
+
+      _body ->
+        case ContractRequest.decode_map(conn) do
+          {:ok, body} -> {:ok, body}
+          {:error, code, message} -> {:error, {:malformed, code, message}}
+        end
+    end
+  end
+end
