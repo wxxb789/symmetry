@@ -279,13 +279,15 @@ var (
 
 // ompRuleContainsAtImport detects whether an OMP rule file contains any
 // `@<path>` import token recognized by OMP v19.4.9's `expandAtImports`:
+// - a leading UTF-8 BOM (`\uFEFF`) is stripped, matching `Bun.file(input).text()`,
 // - fenced code blocks (``` or ~~~) are skipped verbatim,
 // - inline code spans (`...`) are skipped verbatim,
 // - `@` must sit at start-of-line or after ASCII space/tab (` ` or `\t`),
 // - the first character after `@` must match `[./~A-Za-z0-9_-]`,
 // - after stripping trailing sentence punctuation, the path token must be non-empty.
 func ompRuleContainsAtImport(content []byte) bool {
-	lines := strings.Split(string(content), "\n")
+	text := strings.TrimPrefix(string(content), "\uFEFF")
+	lines := strings.Split(text, "\n")
 	inFence := false
 	var fenceChar byte
 	fenceLen := 0

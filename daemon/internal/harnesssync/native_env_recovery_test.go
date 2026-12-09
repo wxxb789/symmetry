@@ -759,6 +759,36 @@ func TestBindInstanceLocalRunOMPConcatenatesMultipleRulesIntoSingleAppendFlag(t 
 		t.Fatal("expected BindInstanceLocalRun to refuse multi-rule OMP bundle whose concatenation exposes an @-import across an unclosed fence")
 	}
 
+	// Case 4b (P2-R9-2): Rule A starts with a leading UTF-8 BOM followed by an
+	// unclosed triple-backtick fence (`\uFEFF```) and rule B wraps `@./extra.md`
+	// in a fence. OMP reads the joined file via `Bun.file(input).text()`, which
+	// strips the document-start UTF-8 BOM before tracking fences, so rule A's
+	// fence opens, rule B's opener closes it, and `@./extra.md` is exposed ->
+	// MUST fail closed.
+	bomCrossFenceRev := sealRevision(t, BundleRevision{
+		ID:       "rev-omp-bom-cross-fence-import",
+		Revision: 1,
+		Artifacts: []Artifact{
+			{
+				ID:         "omp-rule-bom-unclosed-fence",
+				Kind:       ArtifactRule,
+				Scope:      "team",
+				TargetPath: ".omp/agent/rules/a-bom-unclosed.md",
+				Files:      []ArtifactFile{{Path: "a-bom-unclosed.md", Content: []byte("\uFEFF```\necho hi\n")}},
+			},
+			{
+				ID:         "omp-rule-bom-fenced-import",
+				Kind:       ArtifactRule,
+				Scope:      "team",
+				TargetPath: ".omp/agent/rules/b-bom-fenced.md",
+				Files:      []ArtifactFile{{Path: "b-bom-fenced.md", Content: []byte("# Rule B\n```\n@./extra.md\n```\n")}},
+			},
+		},
+	})
+	if _, err := BindInstanceLocalRun(dataRoot, []string{"run-env", "scope-1", "run-omp-bom-cross-fence", "instance_local", "launch-1"}, "omp", bomCrossFenceRev, baseEnv); err == nil {
+		t.Fatal("expected BindInstanceLocalRun to refuse multi-rule OMP bundle whose leading UTF-8 BOM unclosed fence exposes an @-import")
+	}
+
 	// Case 5 (P3-R12-1): Punctuation-only `@.` terminated by ECMAScript `\s`
 	// whitespace (NBSP, ideographic space, BOM, etc.) is NOT an active import,
 	// while a genuine token before Unicode whitespace still counts and Unicode
@@ -774,6 +804,8 @@ func TestBindInstanceLocalRunOMPConcatenatesMultipleRulesIntoSingleAppendFlag(t 
 		{name: "line separator after dot", in: "Note @.\u2028next\n", want: false},
 		{name: "nbsp leading boundary not widened", in: "Note\u00a0@./secret.md\n", want: false},
 		{name: "valid path before nbsp", in: "Note @./secret.md\u00a0next\n", want: true},
+		{name: "leading bom before import", in: "\ufeff@./secret.md\n", want: true},
+		{name: "mid-document bom not stripped before import", in: "Note\ufeff@./secret.md\n", want: false},
 	} {
 		if got := ompRuleContainsAtImport([]byte(tc.in)); got != tc.want {
 			t.Errorf("ompRuleContainsAtImport(%s: %q) = %v, want %v", tc.name, tc.in, got, tc.want)
