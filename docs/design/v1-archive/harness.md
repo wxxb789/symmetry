@@ -1,3 +1,5 @@
+> **ARCHIVED DESIGN (v1):** Superseded by the [Symmetry v2 Core Design](../README.md). Retained as historical architecture provenance for the v1 baseline; not an active implementation target.
+
 # Native harness boundary
 
 Normative target. Go adapters translate native protocols into Symmetry v1.

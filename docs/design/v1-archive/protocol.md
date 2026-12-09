@@ -1,3 +1,5 @@
+> **ARCHIVED DESIGN (v1):** Superseded by the [Symmetry v2 Core Design](../README.md). Retained as historical architecture provenance for the v1 baseline; not an active implementation target.
+
 # Wire contract, context and operator API
 
 Normative target; extends [v1](../protocol-v1.md). Preserve the existing fence:
