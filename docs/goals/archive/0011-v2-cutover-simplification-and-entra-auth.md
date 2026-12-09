@@ -1,10 +1,11 @@
 # Goal 0011 — v2 Clean-Break Cutover, Debt Deletion, Contracts & Zero-Secret Entra Auth
 
-Status: ready
+Status: **archived 2026-12-09** — implemented, gated, and merged with the Goal 0011 pull request;
+independent review returned `VERDICT: APPROVED` (GPT-6.2-Sol, 0 P0 / 0 P1 / 0 P2).
 
 ## Context & Purpose
 
-Symmetry is transitioning from its single-operator v1 design (which carried exact-binary SHA-256 promotion gates, dual-UID Linux containment, a server-side VCS mutation broker, and static bearer tokens) to **Symmetry v2**: a lean, team-native collaboration and orchestration platform governed by the normative [Symmetry v2 Core Design](../design/README.md) (specifically [`simplification-audit.md`](../design/simplification-audit.md) and [`architecture-and-auth.md`](../design/architecture-and-auth.md)).
+Symmetry is transitioning from its single-operator v1 design (which carried exact-binary SHA-256 promotion gates, dual-UID Linux containment, a server-side VCS mutation broker, and static bearer tokens) to **Symmetry v2**: a lean, team-native collaboration and orchestration platform governed by the normative [Symmetry v2 Core Design](../../design/README.md) (specifically [`simplification-audit.md`](../../design/simplification-audit.md) and [`architecture-and-auth.md`](../../design/architecture-and-auth.md)).
 
 This first goal establishes the clean v2 foundation so all subsequent goals build on a drastically smaller, faster-to-iterate codebase with real team identity and zero-secret Microsoft Entra ID authentication.
 
@@ -12,14 +13,14 @@ This first goal establishes the clean v2 foundation so all subsequent goals buil
 
 ## Scope & Material Constraints
 
-1. **Retire v1 Deadweight & Adopt Mature Packages** (per [`simplification-audit.md`](../design/simplification-audit.md)):
+1. **Retire v1 Deadweight & Adopt Mature Packages** (per [`simplification-audit.md`](../../design/simplification-audit.md)):
    - Remove the superseded v1 machinery listed in the audit: the dual-UID Linux containment stack (`daemon/native/linux-gate/`, `daemon/internal/clonebootstrap/`, Linux dual-UID containment scripts/helpers), exact executable SHA-256 promotion gates (`executable_digest.go`), hardcoded `--no-skills`/`--no-extensions` flag stripping, the single-operator `Goals` approval/settlement engine, the server-side `ProviderAccess` VCS mutation broker and raw `:httpc` wrapper, the 43-file JSON local state store, and the generated 45k-line v1 `schema_bundle.json` / Effect AST codegen.
    - Replace hand-rolled plumbing with the specified mature packages: Elixir `req`, `joken` + `joken_jwks`, `cloak_ecto` (ordered key ring), `Phoenix.Presence`; Go `modernc.org/sqlite` (single local WAL state DB at `$XDG_STATE_HOME/symmetry/v2/state.db`).
    - Update root `AGENTS.md` and `docs/goals/README.md` cutover directives to match the v2 normative design (retiring v1 binary-pinning directives).
 2. **Canonical Draft 7 Wire Contracts (`contracts/v2/`)**:
    - Establish clean JSON Schema Draft 7 wire contracts for v2 auth, instance enrollment, workroom/run commands, and archive/relay envelopes, embedded inside the Go module tree and validated with strict raw-JSON wire scanning (rejecting duplicate keys, invalid UTF-8, and bare integers outside IEEE-754 safe range) across Elixir (`ex_json_schema`), Go (`santhosh-tekuri/jsonschema`), and TypeScript (`valibot` / generated types), backed by shared positive/negative fixture corpora.
    - Retire `/api/v1/*` with `410 protocol_retired` while preserving v2's bounded late-terminal settlement parity (`lease_expires_at + 8 minutes` new terminal grace, exact stored `(run_id, transition_id)` + body idempotency, and post-restart `instance_token`-authenticated stop/effect replay).
-3. **v2 PostgreSQL 18 Baseline Schema & Zero-Secret Microsoft Entra ID Authentication** (per [`architecture-and-auth.md`](../design/architecture-and-auth.md)):
+3. **v2 PostgreSQL 18 Baseline Schema & Zero-Secret Microsoft Entra ID Authentication** (per [`architecture-and-auth.md`](../../design/architecture-and-auth.md)):
    - Author the squashed PostgreSQL 18 baseline migration for v2 core tables (`users`, `instances`, `team_credentials`, `projects`, `tasks`, `workrooms`, `worktree_claims`, `room_events`, `execution_requests`, `runs`, `leases`, `run_commands`, `gdd_stage_intents`, `agent_switch_handoffs`, `harness_bundle_revisions`, `collected_sessions`, `collected_turns`, `memory_notes`, `memory_revisions`, `memory_revision_inputs`, `memory_citations`, `dream_batch_claims`, `dream_claim_attempts`, `dream_attempt_inputs`, `webhook_deliveries`) with every constraint, unique index, and PG18 `IMMUTABLE` generated `search_tsv` column verified against a live PostgreSQL 18 instance.
    - Implement **zero-secret Entra ID authentication**:
      - Web SPA OAuth 2.0 Authorization Code + PKCE backed by a server-issued, browser-bound PostgreSQL login transaction (`state` + signed `nonce` consumed atomically), JWKS verification (`iss`, `aud`, `exp`, `nbf`, `tid`, optional `ENTRA_REQUIRED_GROUP_ID` with fail-closed group overage, rejecting delegated `scp` tokens while permitting valid ID token `roles` claims), issuing `__Host-sym_sess` (`HttpOnly`, `Secure`, `SameSite=Lax`) cookies.

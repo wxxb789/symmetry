@@ -10,7 +10,7 @@ Symmetry v1's React + Effect-TS frontend suffered from coarse whole-view invalid
 
 Governed by [`frontend-solid2-ui-dx.md`](../design/frontend-solid2-ui-dx.md) and [`visual-system-stitch.md`](../design/visual-system-stitch.md).
 
-**Prerequisite:** Goal 0011 (`0011-v2-cutover-simplification-and-entra-auth.md`) accepted (and Goal 0013 for live Workroom channel testing; may run against the v2 Channel contract mock/harness if started before Goal 0013 merges, then verified against live Phoenix).
+**Prerequisite:** Goal 0011 (`archive/0011-v2-cutover-simplification-and-entra-auth.md`) accepted (and Goal 0013 for live Workroom channel testing; may run against the v2 Channel contract mock/harness if started before Goal 0013 merges, then verified against live Phoenix).
 
 ## Scope & Material Constraints
 
