@@ -2,11 +2,8 @@ package collector
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"maps"
 	"os"
@@ -70,6 +67,11 @@ type ScanResult struct {
 	// RawBytesRead reports the exact number of raw file bytes read from the
 	// underlying file during this scan (including prefix/tail verification).
 	RawBytesRead int64
+	// RawPrefixBytesRead reports bytes read specifically for cursor prefix/tail
+	// window verification.
+	RawPrefixBytesRead int64
+	// BudgetHit is true when the scan stopped due to byte budget exhaustion.
+	BudgetHit bool
 }
 
 // SnapshotResult is one bounded page of a mutable-record source. Records holds
@@ -102,7 +104,19 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 // size captured before it starts, and stable size/mtime is verified AFTER the
 // final required read, rejecting both growth and short reads.
 func ScanJSONLBounded(ctx context.Context, path string, cur SourceCursor, maxBytes int64, maxLines int) (ScanResult, error) {
-	if maxBytes <= 0 || maxBytes > maxDeltaBytes {
+	return ScanJSONLBoundedStrict(ctx, path, cur, maxBytes, maxLines, false)
+}
+
+// ScanJSONLBoundedStrict behaves like ScanJSONLBounded, additionally enforcing
+// strictCap pre-I/O across BOTH cursor prefix/tail window verification and
+// stream record scanning so total raw bytes read from disk NEVER exceed
+// maxBytes when strictCap is true (P2-R15b).
+func ScanJSONLBoundedStrict(ctx context.Context, path string, cur SourceCursor, maxBytes int64, maxLines int, strictCap bool) (ScanResult, error) {
+	if maxBytes <= 0 {
+		if !strictCap {
+			maxBytes = maxDeltaBytes
+		}
+	} else if maxBytes > maxDeltaBytes {
 		maxBytes = maxDeltaBytes
 	}
 	if maxLines <= 0 || maxLines > maxDeltaLines {
@@ -122,7 +136,43 @@ func ScanJSONLBounded(ctx context.Context, path string, cur SourceCursor, maxByt
 		incarnation = 1
 	}
 	start := cur.CommittedOffset
-	initPrefix, initTail, verifyBytes, rewritten := verifyPrefixAndSeedState(file, cur, fileID, size)
+	if strictCap && maxBytes <= 0 {
+		return ScanResult{
+			NextOffset:     cur.CommittedOffset,
+			StartOffset:    cur.CommittedOffset,
+			IncarnationSeq: incarnation,
+			PrefixSHA256:   cur.PrefixSHA256,
+			TailSHA256:     cur.TailSHA256,
+			FileID:         fileID,
+			More:           cur.CommittedOffset < size,
+			BudgetHit:      true,
+		}, nil
+	}
+	windowNeed := cursorWindowBytesNeeded(cur, fileID, size)
+	if strictCap && maxBytes > 0 && windowNeed > maxBytes {
+		return ScanResult{
+			NextOffset:     cur.CommittedOffset,
+			StartOffset:    cur.CommittedOffset,
+			IncarnationSeq: incarnation,
+			PrefixSHA256:   cur.PrefixSHA256,
+			TailSHA256:     cur.TailSHA256,
+			FileID:         fileID,
+			More:           cur.CommittedOffset < size,
+			BudgetHit:      true,
+		}, nil
+	}
+	var verifyBytes int64
+	var initPrefix, initTail []byte
+	var rewritten bool
+	if maxBytes > 0 {
+		windowCap := maxBytes
+		if !strictCap && windowCap < windowNeed {
+			windowCap = windowNeed
+		}
+		initPrefix, initTail, verifyBytes, rewritten, _ = verifyPrefixAndSeedStateBudgeted(file, cur, fileID, size, windowCap)
+	} else {
+		initPrefix, initTail, verifyBytes, rewritten = verifyPrefixAndSeedState(file, cur, fileID, size)
+	}
 	if rewritten {
 		incarnation = cur.IncarnationSeq + 1
 		start = 0
@@ -136,9 +186,34 @@ func ScanJSONLBounded(ctx context.Context, path string, cur SourceCursor, maxByt
 		initPrefix = nil
 		initTail = nil
 	}
+	streamMaxBytes := maxBytes
+	if maxBytes > 0 {
+		streamMaxBytes = maxBytes - verifyBytes
+		if streamMaxBytes <= 0 {
+			if strictCap {
+				if err := ensureUnchanged(file, fileID, size, modTime); err != nil {
+					return ScanResult{}, err
+				}
+				return ScanResult{
+					NextOffset:         start,
+					StartOffset:        start,
+					IncarnationSeq:     incarnation,
+					Rewritten:          rewritten,
+					PrefixSHA256:       cur.PrefixSHA256,
+					TailSHA256:         cur.TailSHA256,
+					FileID:             fileID,
+					More:               start < size,
+					RawBytesRead:       verifyBytes,
+					RawPrefixBytesRead: verifyBytes,
+					BudgetHit:          true,
+				}, nil
+			}
+			streamMaxBytes = 1
+		}
+	}
 
-	records, consumed, rawRead, prefix, tail, rangeSHA, more, malformed, err := readRecordsWithDigests(
-		ctx, file, start, size, maxBytes, maxLines, true, initPrefix, initTail,
+	records, consumed, rawRead, prefix, tail, rangeSHA, more, malformed, err := readRecordsWithDigestsStrict(
+		ctx, file, start, size, streamMaxBytes, maxLines, true, initPrefix, initTail, strictCap,
 	)
 	if err != nil {
 		return ScanResult{}, err
@@ -154,18 +229,19 @@ func ScanJSONLBounded(ctx context.Context, path string, cur SourceCursor, maxByt
 		more = false
 	}
 	result := ScanResult{
-		Records:        records,
-		NextOffset:     next,
-		IncarnationSeq: incarnation,
-		Rewritten:      rewritten,
-		PrefixSHA256:   prefix,
-		TailSHA256:     tail,
-		FileID:         fileID,
-		More:           more,
-		Malformed:      malformed,
-		RangeSHA256:    rangeSHA,
-		StartOffset:    start,
-		RawBytesRead:   verifyBytes + rawRead,
+		Records:            records,
+		NextOffset:         next,
+		IncarnationSeq:     incarnation,
+		Rewritten:          rewritten,
+		PrefixSHA256:       prefix,
+		TailSHA256:         tail,
+		FileID:             fileID,
+		More:               more,
+		Malformed:          malformed,
+		RangeSHA256:        rangeSHA,
+		StartOffset:        start,
+		RawBytesRead:       verifyBytes + rawRead,
+		RawPrefixBytesRead: verifyBytes,
 	}
 	if !more && next < size {
 		result.PartialBytes = size - next
@@ -178,6 +254,13 @@ func ScanJSONLBounded(ctx context.Context, path string, cur SourceCursor, maxByt
 // cur.CommittedOffset. Reports RawBytesRead so callers charge the exact
 // verification I/O against their single poll budget (P2-R14c).
 func VerifyJSONLCursor(ctx context.Context, path string, cur SourceCursor) (ScanResult, error) {
+	return VerifyJSONLCursorBudgeted(ctx, path, cur, 0)
+}
+
+// VerifyJSONLCursorBudgeted verifies ONLY the existing cursor's file identity,
+// size, and prefix/tail digests, debiting window reads pre-I/O against
+// maxBytes when maxBytes > 0 (P2-R15b).
+func VerifyJSONLCursorBudgeted(ctx context.Context, path string, cur SourceCursor, maxBytes int64) (ScanResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ScanResult{}, err
 	}
@@ -194,7 +277,25 @@ func VerifyJSONLCursor(ctx context.Context, path string, cur SourceCursor) (Scan
 	if incarnation < 1 {
 		incarnation = 1
 	}
-	_, _, verifyBytes, rewritten := verifyPrefixAndSeedState(file, cur, fileID, size)
+	var verifyBytes int64
+	var rewritten, hitBudget bool
+	if maxBytes > 0 {
+		_, _, verifyBytes, rewritten, hitBudget = verifyPrefixAndSeedStateBudgeted(file, cur, fileID, size, maxBytes)
+		if hitBudget {
+			return ScanResult{
+				NextOffset:     cur.CommittedOffset,
+				StartOffset:    cur.CommittedOffset,
+				IncarnationSeq: incarnation,
+				PrefixSHA256:   cur.PrefixSHA256,
+				TailSHA256:     cur.TailSHA256,
+				FileID:         fileID,
+				More:           true,
+				BudgetHit:      true,
+			}, nil
+		}
+	} else {
+		_, _, verifyBytes, rewritten = verifyPrefixAndSeedState(file, cur, fileID, size)
+	}
 	if cur.CommittedOffset < 0 || cur.CommittedOffset > size {
 		rewritten = true
 	}
@@ -203,23 +304,25 @@ func VerifyJSONLCursor(ctx context.Context, path string, cur SourceCursor) (Scan
 	}
 	if rewritten {
 		return ScanResult{
-			IncarnationSeq: cur.IncarnationSeq + 1,
-			Rewritten:      true,
-			FileID:         fileID,
-			More:           size > 0,
-			RawBytesRead:   verifyBytes,
+			IncarnationSeq:     cur.IncarnationSeq + 1,
+			Rewritten:          true,
+			FileID:             fileID,
+			More:               size > 0,
+			RawBytesRead:       verifyBytes,
+			RawPrefixBytesRead: verifyBytes,
 		}, nil
 	}
 	return ScanResult{
-		NextOffset:     cur.CommittedOffset,
-		StartOffset:    cur.CommittedOffset,
-		IncarnationSeq: incarnation,
-		Rewritten:      false,
-		PrefixSHA256:   cur.PrefixSHA256,
-		TailSHA256:     cur.TailSHA256,
-		FileID:         fileID,
-		More:           cur.CommittedOffset < size,
-		RawBytesRead:   verifyBytes,
+		NextOffset:         cur.CommittedOffset,
+		StartOffset:        cur.CommittedOffset,
+		IncarnationSeq:     incarnation,
+		Rewritten:          false,
+		PrefixSHA256:       cur.PrefixSHA256,
+		TailSHA256:         cur.TailSHA256,
+		FileID:             fileID,
+		More:               cur.CommittedOffset < size,
+		RawBytesRead:       verifyBytes,
+		RawPrefixBytesRead: verifyBytes,
 	}, nil
 }
 
@@ -244,6 +347,7 @@ type ProbePageResult struct {
 	More          bool
 	Rewritten     bool
 	Stopped       bool
+	BudgetHit     bool
 }
 
 // ProbeJSONLPageBounded verifies that the file still matches (expectedFileID,
@@ -273,8 +377,11 @@ func ProbeJSONLPageBounded(
 
 // ProbeJSONLPageStrict behaves like ProbeJSONLPageBounded, additionally
 // accepting strictCap: when strictCap is true, even the very first record
-// cannot read past maxBytes on the underlying file (used when prior I/O in
-// the same poll already spent part of the budget, P2-R14c).
+// cannot read past maxBytes on the underlying file (used when prior I/O in the
+// same poll already spent part of the budget, P2-R14c). Cursor window reads
+// (prefix/tail verification) are debited pre-I/O against the SAME maxBytes cap
+// so total RawBytesRead (windows + stream) never exceeds maxBytes when
+// strictCap is true (P2-R15b).
 func ProbeJSONLPageStrict(
 	ctx context.Context,
 	path string,
@@ -293,7 +400,7 @@ func ProbeJSONLPageStrict(
 	}
 	if maxBytes <= 0 {
 		if strictCap {
-			return ProbePageResult{NextOffset: startOffset, PrefixSHA256: expectedPrefixSHA, TailSHA256: expectedTailSHA, More: true}, nil
+			return ProbePageResult{NextOffset: startOffset, PrefixSHA256: expectedPrefixSHA, TailSHA256: expectedTailSHA, More: true, BudgetHit: true}, nil
 		}
 		maxBytes = maxDeltaBytes
 	}
@@ -329,8 +436,26 @@ func ProbeJSONLPageStrict(
 				TailSHA256:      expectedTailSHA,
 			},
 		}
-		var rewritten bool
-		initPrefix, initTail, verifyBytes, rewritten = verifyPrefixAndSeedState(file, probeCur, fileID, size)
+		var rewritten, hitWinBudget bool
+		if strictCap {
+			initPrefix, initTail, verifyBytes, rewritten, hitWinBudget = verifyPrefixAndSeedStateBudgeted(file, probeCur, fileID, size, maxBytes)
+		} else {
+			winCap := maxBytes
+			if need := cursorWindowBytesNeeded(probeCur, fileID, size); winCap < need {
+				winCap = need
+			}
+			initPrefix, initTail, verifyBytes, rewritten, hitWinBudget = verifyPrefixAndSeedStateBudgeted(file, probeCur, fileID, size, winCap)
+		}
+		if hitWinBudget {
+			return ProbePageResult{
+				NextOffset:   startOffset,
+				PrefixSHA256: expectedPrefixSHA,
+				TailSHA256:   expectedTailSHA,
+				FileSize:     size,
+				More:         startOffset < size,
+				BudgetHit:    true,
+			}, nil
+		}
 		if rewritten {
 			return ProbePageResult{Rewritten: true, RawBytesRead: verifyBytes}, nil
 		}
@@ -352,8 +477,26 @@ func ProbeJSONLPageStrict(
 			RawBytesRead: verifyBytes,
 		}, nil
 	}
+	streamMaxBytes := maxBytes - verifyBytes
+	if streamMaxBytes <= 0 {
+		if strictCap {
+			if err := ensureUnchanged(file, fileID, size, modTime); err != nil {
+				return ProbePageResult{}, err
+			}
+			return ProbePageResult{
+				NextOffset:   startOffset,
+				PrefixSHA256: expectedPrefixSHA,
+				TailSHA256:   expectedTailSHA,
+				FileSize:     size,
+				RawBytesRead: verifyBytes,
+				More:         startOffset < readLimit,
+				BudgetHit:    true,
+			}, nil
+		}
+		streamMaxBytes = 1
+	}
 	visited, consumed, rawRead, prefix, tail, rangeSHA, more, stopped, malformed, readErr := streamRecordsWithDigests(
-		ctx, file, startOffset, readLimit, maxBytes, maxLines, true, initPrefix, initTail, strictCap, visit,
+		ctx, file, startOffset, readLimit, streamMaxBytes, maxLines, true, initPrefix, initTail, strictCap, visit,
 	)
 	if readErr != nil {
 		return ProbePageResult{}, readErr
@@ -379,6 +522,7 @@ func ProbeJSONLPageStrict(
 		RecordsRead:   visited,
 		More:          more,
 		Stopped:       stopped,
+		BudgetHit:     more && !stopped && visited < maxLines && malformed == nil,
 	}, nil
 }
 
@@ -683,96 +827,6 @@ func verifyPrefixAndSeedState(file io.ReaderAt, cur SourceCursor, fileID string,
 	return prefixBytes, tailBytes, rawRead, false
 }
 
-// rollingDigestTracker computes exact [0, min(end, 64KiB)) prefix SHA-256 and
-// [max(0, end-64KiB), end) rolling tail SHA-256 directly from the exact raw
-// bytes consumed by the parser (including delimiters and skipped whitespace).
-// It never performs a second ReadAt pass over parsed bytes.
-type rollingDigestTracker struct {
-	prefixHasher hash.Hash
-	prefixBytes  int64
-	prefixDone   string
-	tailBuf      []byte
-}
-
-func newRollingDigestTracker(initPrefix, initTail []byte) *rollingDigestTracker {
-	t := &rollingDigestTracker{
-		prefixHasher: sha256.New(),
-		tailBuf:      make([]byte, 0, tailWindowBytes),
-	}
-	if len(initPrefix) > 0 {
-		take := initPrefix
-		if len(take) > prefixWindowBytes {
-			take = take[:prefixWindowBytes]
-		}
-		_, _ = t.prefixHasher.Write(take)
-		t.prefixBytes = int64(len(take))
-		if t.prefixBytes >= prefixWindowBytes {
-			t.prefixDone = hex.EncodeToString(t.prefixHasher.Sum(nil))
-		}
-	}
-	if len(initTail) > 0 {
-		take := initTail
-		if len(take) > tailWindowBytes {
-			take = take[len(take)-tailWindowBytes:]
-		}
-		// Preserve full tailWindowBytes capacity so subsequent >=64 KiB
-		// appends never panic when slicing/copying into tailBuf.
-		t.tailBuf = append(t.tailBuf[:0], take...)
-	}
-	return t
-}
-
-// feed updates the rolling prefix and tail windows with raw bytes consumed by
-// the parser. Must be called in exact file order for every consumed byte.
-func (t *rollingDigestTracker) feed(raw []byte) {
-	if len(raw) == 0 {
-		return
-	}
-	if t.prefixBytes < prefixWindowBytes {
-		rem := int(prefixWindowBytes - t.prefixBytes)
-		take := raw
-		if len(take) > rem {
-			take = raw[:rem]
-		}
-		_, _ = t.prefixHasher.Write(take)
-		t.prefixBytes += int64(len(take))
-		if t.prefixBytes >= prefixWindowBytes {
-			t.prefixDone = hex.EncodeToString(t.prefixHasher.Sum(nil))
-		}
-	}
-	if len(raw) >= tailWindowBytes {
-		t.tailBuf = append(t.tailBuf[:0], raw[len(raw)-tailWindowBytes:]...)
-		return
-	}
-	total := len(t.tailBuf) + len(raw)
-	if total <= tailWindowBytes {
-		t.tailBuf = append(t.tailBuf, raw...)
-		return
-	}
-	keep := tailWindowBytes - len(raw)
-	if keep > 0 {
-		copy(t.tailBuf[:keep], t.tailBuf[len(t.tailBuf)-keep:])
-		t.tailBuf = append(t.tailBuf[:keep], raw...)
-	} else {
-		t.tailBuf = append(t.tailBuf[:0], raw[len(raw)-tailWindowBytes:]...)
-	}
-}
-
-func (t *rollingDigestTracker) digests(endOffset int64) (prefixSHA, tailSHA string) {
-	if endOffset <= 0 {
-		return "", ""
-	}
-	if t.prefixDone != "" {
-		prefixSHA = t.prefixDone
-	} else if t.prefixBytes > 0 {
-		prefixSHA = hex.EncodeToString(t.prefixHasher.Sum(nil))
-	}
-	if len(t.tailBuf) > 0 {
-		tailSHA = hashHex(t.tailBuf)
-	}
-	return prefixSHA, tailSHA
-}
-
 func committedDigests(file io.ReaderAt, committed int64) (string, string, error) {
 	prefix, err := hashWindow(file, 0, committed, prefixWindowBytes)
 	if err != nil {
@@ -850,8 +904,20 @@ func readRecordsWithDigests(
 	trackDigests bool,
 	initPrefix, initTail []byte,
 ) (records []Record, consumed int64, rawBytesRead int64, prefixSHA, tailSHA, rangeSHA string, more bool, malformed *MalformedRecord, err error) {
+	return readRecordsWithDigestsStrict(ctx, source, start, captured, maxBytes, maxLines, trackDigests, initPrefix, initTail, false)
+}
+
+func readRecordsWithDigestsStrict(
+	ctx context.Context,
+	source io.ReaderAt,
+	start, captured, maxBytes int64,
+	maxLines int,
+	trackDigests bool,
+	initPrefix, initTail []byte,
+	strictCap bool,
+) (records []Record, consumed int64, rawBytesRead int64, prefixSHA, tailSHA, rangeSHA string, more bool, malformed *MalformedRecord, err error) {
 	_, consumed, rawBytesRead, prefixSHA, tailSHA, rangeSHA, more, _, malformed, err = streamRecordsWithDigests(
-		ctx, source, start, captured, maxBytes, maxLines, trackDigests, initPrefix, initTail, false,
+		ctx, source, start, captured, maxBytes, maxLines, trackDigests, initPrefix, initTail, strictCap,
 		func(rec Record) bool {
 			records = append(records, rec)
 			return true

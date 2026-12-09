@@ -65,8 +65,9 @@ func (Codex) ParseIncremental(
 				More:           true,
 			}, rc, nil
 		}
-		// Keep rewrite rescan strictly inside remaining poll budget.
-		rs, rerr := collector.ScanJSONLBounded(ctx, ref.Path, rc, maxB, codexDrainPollMaxRecords)
+		// P2-R15b: Route rewrite rescan through strict budgeted scanner when
+		// prior I/O already ran in this poll (no uncharged large-record bypass!).
+		rs, rerr := collector.ScanJSONLBoundedStrict(ctx, ref.Path, rc, maxB, codexDrainPollMaxRecords, budget.bytesConsumed > 0 || budget.recordsConsumed > 0)
 		if rerr != nil {
 			return collector.ScanResult{}, rc, rerr
 		}
@@ -84,7 +85,7 @@ func (Codex) ParseIncremental(
 	var scan collector.ScanResult
 	var err error
 	if resumeBounded && ref.Path != "" && cursor.CommittedOffset > 0 {
-		scan, err = collector.VerifyJSONLCursor(ctx, ref.Path, cursor)
+		scan, err = collector.VerifyJSONLCursorBudgeted(ctx, ref.Path, cursor, budget.bytesLeft)
 		if err != nil {
 			return collector.ParseDelta{}, err
 		}
@@ -97,7 +98,10 @@ func (Codex) ParseIncremental(
 			scan = rescan
 		}
 	} else {
-		scan, err = collector.ScanJSONLBounded(ctx, ref.Path, cursor, budget.bytesLeft, codexDrainPollMaxRecords)
+		// Ordinary (non-drain) ScanJSONLBounded uses the standard 8 MiB
+		// delta page cap (so ordinary >2 MiB non-drain flushes still run in
+		// one scan); charges exact bytes read against pollBudget.
+		scan, err = collector.ScanJSONLBoundedStrict(ctx, ref.Path, cursor, 0, codexDrainPollMaxRecords, false)
 		if err != nil {
 			return collector.ParseDelta{}, err
 		}
@@ -224,7 +228,7 @@ func decodeCodexWithScan(
 	hasModelOffset := saved.HasModelOffset
 	model := ""
 	if hasModelOffset {
-		model = reconstructCodexModel(ref.Path, modelOffset, expectedFileID)
+		model = reconstructCodexModel(ref.Path, modelOffset, expectedFileID, budget)
 	}
 	// Assign a real non-empty key to the implicit initial turn (P2-R10d).
 	turnKey := normalizeCodexTurnKey(saved.TurnKey)
@@ -269,7 +273,7 @@ func decodeCodexWithScan(
 		flushed := messages.popPending(targetTurnKey, flushAll)
 		flushCodexDeferred(
 			flushed, coord, turnKey, messages, livePending, liveKey,
-			ref, expectedFileID, lastTime, session, currentCont, &drafts,
+			ref, expectedFileID, lastTime, session, currentCont, &drafts, budget,
 		)
 	}
 
@@ -337,82 +341,59 @@ func decodeCodexWithScan(
 		ack.FenceOffset == lastCoord.offsetEnd &&
 		ack.CanonDrainOffset > lastCoord.offsetEnd &&
 		(expectedFileID == "" || ack.FileID == "" || ack.FileID == expectedFileID) {
-		okAckPrefix, ackHitBud := codexVerifyRangeChunksBoundedMode(ref.Path, expectedFileID, ack.FenceOffset, ack.ChunkEnds, ack.ChunkSHAs, budget, budget.bytesConsumed <= 2*(64<<10))
-		if ackHitBud {
+		messages.OverflowFencedKey = turnKey
+		switch codexVerifyB1AckResolution(ctx, ref.Path, expectedFileID, turnKey, turnSeq, ack, messages, budget) {
+		case codexDrainVerifyYield:
+			stopped := lastCoord
+			stopped.probeMore = true
+			return emitOut(&stopped)
+		case codexDrainVerifyRewrite:
+			return parseOutput{}, nil, true
+		}
+		hit, _, closed, probeMore := codexAdvanceBoundaryProbe(
+			ctx, records, startRecIdx, "", false, lastCoord, turnKey, turnSeq,
+			lastTime, modelOffset, hasModelOffset,
+			messages, ref.Path, expectedFileID, hasMorePages,
+			scanStartOffset, scanCoord, scanRangeSHA, budget,
+		)
+		if !closed {
+			stopped := lastCoord
+			stopped.probeMore = probeMore
+			return emitOut(&stopped)
+		}
+		drainInit, okInit, initHitBud := codexInitClosedDrain(
+			ref, expectedFileID, lastCoord, hit, turnKey,
+			lastTime, modelOffset, hasModelOffset, foreign, ownSessionKey, messages, budget, true,
+		)
+		if initHitBud {
 			stopped := lastCoord
 			stopped.probeMore = true
 			return emitOut(&stopped)
 		}
-		if okAckPrefix {
-			messages.OverflowFencedKey = turnKey
-			// Seed messages.Resolution directly at the just-verified intact
-			// B1Ack prefix [FenceOffset, CanonDrainOffset) when no deeper
-			// Resolution probe exists yet, so boundary discovery starts right
-			// at CanonDrainOffset without re-scanning the 1.3+ MiB verified
-			// ACK prefix inside the same poll!
-			if messages.Resolution == nil && len(ack.ChunkEnds) > 0 && len(ack.ChunkEnds) == len(ack.ChunkSHAs) &&
-				ack.ChunkEnds[len(ack.ChunkEnds)-1] == ack.CanonDrainOffset {
-				messages.Resolution = &codexResolutionProbe{
-					TurnKey:       turnKey,
-					FileID:        expectedFileID,
-					FenceOffset:   ack.FenceOffset,
-					ScanOffset:    ack.CanonDrainOffset,
-					ScanPrefixSHA: ack.CanonPrefixSHA,
-					ScanTailSHA:   ack.CanonTailSHA,
-					ScanTurnSeq:   turnSeq,
-					ChunkEnds:     append([]int64(nil), ack.ChunkEnds...),
-					ChunkSHAs:     append([]string(nil), ack.ChunkSHAs...),
-				}
-			}
-			hit, _, closed, probeMore := codexAdvanceBoundaryProbe(
-				ctx, records, startRecIdx, "", false, lastCoord, turnKey, turnSeq,
-				lastTime, modelOffset, hasModelOffset,
-				messages, ref.Path, expectedFileID, hasMorePages,
-				scanStartOffset, scanCoord, scanRangeSHA, budget,
-			)
-			if !closed {
-				stopped := lastCoord
-				stopped.probeMore = probeMore
-				return emitOut(&stopped)
-			}
-			drainInit, okInit, initHitBud := codexInitClosedDrain(
-				ref, expectedFileID, lastCoord, hit, turnKey,
-				lastTime, modelOffset, hasModelOffset, foreign, ownSessionKey, messages, budget, true,
-			)
-			if initHitBud {
-				stopped := lastCoord
-				stopped.probeMore = true
-				return emitOut(&stopped)
-			}
-			if !okInit {
-				stopped := lastCoord
-				stopped.probeMore = false
-				return emitOut(&stopped)
-			}
-			messages.ClosedDrain = drainInit
-			stop, aborted, completed, drainRewritten := codexRunClosedTurnDrainStep(
-				ctx, ref, expectedFileID, records, startRecIdx, scanStartOffset,
-				tools, messages, session, &turnKey, &turnSeq,
-				&ownSessionKey, &foreign, &modelOffset, &hasModelOffset, &model, &lastTime,
-				&drafts, currentCont, budget, true,
-			)
-			if drainRewritten {
-				return parseOutput{}, nil, true
-			}
-			if !aborted && !completed {
-				return emitOut(&stop)
-			}
-			if completed {
-				if idx, retStop := finishDrainReturn(stop); retStop != nil {
-					return emitOut(retStop)
-				} else {
-					startRecIdx = idx
-				}
-			}
-		} else {
-			// The already-ACKed B1 prefix [FenceOffset, CanonDrainOffset) itself
-			// was truncated or modified -> trigger rewrite (IncarnationSeq += 1).
+		if !okInit {
+			stopped := lastCoord
+			stopped.probeMore = false
+			return emitOut(&stopped)
+		}
+		messages.ClosedDrain = drainInit
+		stop, aborted, completed, drainRewritten := codexRunClosedTurnDrainStep(
+			ctx, ref, expectedFileID, records, startRecIdx, scanStartOffset,
+			tools, messages, session, &turnKey, &turnSeq,
+			&ownSessionKey, &foreign, &modelOffset, &hasModelOffset, &model, &lastTime,
+			&drafts, currentCont, budget, true,
+		)
+		if drainRewritten {
 			return parseOutput{}, nil, true
+		}
+		if !aborted && !completed {
+			return emitOut(&stop)
+		}
+		if completed {
+			if idx, retStop := finishDrainReturn(stop); retStop != nil {
+				return emitOut(retStop)
+			} else {
+				startRecIdx = idx
+			}
 		}
 	}
 
@@ -432,7 +413,7 @@ func decodeCodexWithScan(
 				modelOffset = pairHit.modelOff
 				hasModelOffset = true
 				if ref.Path != "" {
-					if m := reconstructCodexModel(ref.Path, modelOffset, expectedFileID); m != "" {
+					if m := reconstructCodexModel(ref.Path, modelOffset, expectedFileID, budget); m != "" {
 						model = m
 					}
 				}
@@ -763,7 +744,7 @@ recordLoop:
 						modelOffset = pairHit.modelOff
 						hasModelOffset = true
 						if ref.Path != "" {
-							if m := reconstructCodexModel(ref.Path, modelOffset, expectedFileID); m != "" {
+							if m := reconstructCodexModel(ref.Path, modelOffset, expectedFileID, budget); m != "" {
 								model = m
 							}
 						}

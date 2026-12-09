@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"hash"
@@ -227,18 +228,67 @@ func codexVerifyRangeChunksBoundedMode(
 		return false, false
 	}
 	if budget != nil && totalBytes > 0 {
-		if allowSingleProgress && budget.recordsConsumed == 0 && budget.bytesLeft < totalBytes {
-			if budget.bytesLeft <= 0 {
-				budget.exhausted = true
+		if !budget.spendBytes(totalBytes) {
+			if allowSingleProgress && budget.recordsConsumed == 0 && budget.bytesLeft > 0 && budget.bytesConsumed <= 2*(64<<10) {
+				budget.chargeRawBytes(totalBytes)
+			} else {
 				return false, true
 			}
-			budget.chargeRawBytes(totalBytes)
-		} else if !budget.spendBytes(totalBytes) {
-			return false, true
 		}
 	}
 	verified, err := collector.VerifyFileRangeChunks(path, expectedFileID, start, chunkEnds, chunkSHAs)
 	return err == nil && verified, false
+}
+
+// codexVerifyRangeChunksIncremental verifies chunkEnds/chunkSHAs starting from
+// *verifiedIdx strictly within the shared pollBudget (advancing *verifiedIdx
+// across polls without ever re-verifying already-proven chunks or opening a
+// bonus 2 MiB page, P2-R15b, P2-R15c).
+func codexVerifyRangeChunksIncremental(
+	ctx context.Context,
+	path, expectedFileID string,
+	start int64,
+	chunkEnds []int64,
+	chunkSHAs []string,
+	verifiedIdx *int,
+	budget *codexPollBudget,
+) (ok bool, hitBudget bool) {
+	if path == "" || len(chunkEnds) == 0 || *verifiedIdx >= len(chunkEnds) {
+		return true, false
+	}
+	if len(chunkEnds) != len(chunkSHAs) || start < 0 || *verifiedIdx < 0 {
+		return false, false
+	}
+	maxB := int64(codexDrainPollMaxBytes)
+	allowOversizedFirst := true
+	if budget != nil {
+		if budget.bytesLeft <= 0 {
+			budget.exhausted = true
+			return false, true
+		}
+		maxB = budget.bytesLeft
+		allowOversizedFirst = budget.recordsConsumed == 0 && budget.bytesConsumed <= 2*(64<<10)
+	}
+	nextIdx, bytesRead, verified, hitBud, err := collector.VerifyFileRangeChunkSlice(
+		ctx, path, expectedFileID, start, chunkEnds, chunkSHAs, *verifiedIdx, maxB, allowOversizedFirst,
+	)
+	if budget != nil && bytesRead > 0 {
+		budget.chargeRawBytes(bytesRead)
+	}
+	if err != nil {
+		return false, false
+	}
+	if !verified {
+		return false, false
+	}
+	*verifiedIdx = nextIdx
+	if hitBud || nextIdx < len(chunkEnds) {
+		if budget != nil {
+			budget.exhausted = true
+		}
+		return false, true
+	}
+	return true, false
 }
 
 // codexB1PrefixProof maintains a running incremental SHA-256 digest over bytes
@@ -352,6 +402,33 @@ func (p *codexB1PrefixProof) feedRecord(rec collector.Record, segStart int64) {
 	_, _ = p.inlineHasher.Write([]byte{'\n'})
 	p.inlineEnd = rec.EndOffset
 	p.lastEnd = rec.EndOffset
+}
+
+// feedBlankSpan records a verified whitespace-only byte span [segStart, endOff)
+// with exact stream digest rangeSHA (covering all blank lines in the span) so
+// B1ProgressEnds/B1ProgressSHAs advance across whitespace-only pages even when
+// zero records were emitted (P2-R15d).
+func (p *codexB1PrefixProof) feedBlankSpan(segStart, endOff int64, rangeSHA string) {
+	if p.broken || endOff <= segStart || rangeSHA == "" {
+		return
+	}
+	if p.inlineHasher != nil {
+		if p.inlineEnd > p.inlineStart {
+			p.baseEnds = append(p.baseEnds, p.inlineEnd)
+			p.baseSHAs = append(p.baseSHAs, hex.EncodeToString(p.inlineHasher.Sum(nil)))
+			p.baseEnd = p.inlineEnd
+		}
+		p.inlineHasher = nil
+		p.segmentStart = p.baseEnd
+		p.lastEnd = p.baseEnd
+		p.lastSHA = ""
+	}
+	p.beginSegment(segStart)
+	if p.broken || endOff < p.lastEnd {
+		return
+	}
+	p.lastEnd = endOff
+	p.lastSHA = rangeSHA
 }
 
 func (p *codexB1PrefixProof) snapshot() ([]int64, []string, bool) {

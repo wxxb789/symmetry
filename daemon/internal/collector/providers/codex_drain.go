@@ -101,7 +101,7 @@ func codexRunClosedTurnDrainStep(
 
 	needRangeVerify := !skipRangeVerify || (ref.Path != "" && !inMemoryWindow)
 	if needRangeVerify && ref.Path != "" && len(drain.RangeChunkEnds) > 0 {
-		switch codexVerifyClosedDrainRange(ref, expectedFileID, drain, messages, budget) {
+		switch codexVerifyClosedDrainRange(ctx, ref, expectedFileID, drain, messages, budget) {
 		case codexDrainVerifyYield:
 			fenceCoord.probeMore = true
 			return fenceCoord, false, false, false
@@ -114,7 +114,7 @@ func codexRunClosedTurnDrainStep(
 	}
 
 	scanRange := codexMakeDrainScanner(
-		ctx, ref, expectedFileID, records, startIdx, scanStartOffset, inMemoryWindow, budget,
+		ctx, ref, expectedFileID, drain, records, startIdx, scanStartOffset, inMemoryWindow, budget,
 	)
 
 	stampDrainDraft := func(draft collector.TurnDraft) {
@@ -134,13 +134,26 @@ func codexRunClosedTurnDrainStep(
 		var b1ZeroCanonEvents []codexChunkEvent
 		b1EventsCapped := drain.SubOffset != drain.FenceOffset
 		b1ObservedCanon := drain.CanonAcked
-		b1Stop, b1Aborted, b1Done := codexRunClosedTurnDrainB1(
+		b1Stop, b1Aborted, b1Mismatch, b1Done := codexRunClosedTurnDrainB1(
 			ref, expectedFileID, drain, fenceCoord, scanRange, stampDrainDraft,
 			tools, messages, *turnKey,
 			ownSessionKey, model,
 			drafts,
 			&b1ZeroCanonEvents, &b1EventsCapped, &b1ObservedCanon,
+			budget,
 		)
+		if b1Mismatch {
+			switch codexHandleDrainRangeMismatch(ctx, ref, expectedFileID, drain, messages, budget) {
+			case codexDrainVerifyYield:
+				fenceCoord.probeMore = true
+				return fenceCoord, false, false, false
+			case codexDrainVerifyRewrite:
+				return fenceCoord, true, false, true
+			default:
+				fenceCoord.probeMore = false
+				return fenceCoord, true, false, false
+			}
+		}
 		if b1Aborted || !b1Done {
 			return b1Stop, b1Aborted, false, false
 		}
@@ -150,7 +163,7 @@ func codexRunClosedTurnDrainStep(
 		// unified B2 emission path (zero extra scan cost, exact per-draft
 		// SubOffset & continuation watermarks, LastConsumedTime preserved!).
 		if !b1ObservedCanon && !b1EventsCapped && len(*drafts)+len(b1ZeroCanonEvents) <= codexClosedDrainMaxBatch {
-			stop, b2Aborted, b2Done := codexRunClosedTurnDrainB2(
+			stop, b2Aborted, _, b2Done := codexRunClosedTurnDrainB2(
 				ctx, ref, expectedFileID, drain, fenceCoord, scanRange, stampDrainDraft,
 				messages, session, turnKey, turnSeq,
 				ownSessionKey, foreign, modelOffset, hasModelOffset, model, lastTime,
@@ -159,24 +172,32 @@ func codexRunClosedTurnDrainStep(
 			return stop, b2Aborted, b2Done, false
 		}
 	}
-	// P2-R10b: Never replenish pollBudget mid-poll; yield with More=true once
+	// P2-R15b: Never replenish pollBudget mid-poll; yield with More=true once
 	// drafts reach batch cap or budget is exhausted.
-	// Note: when entering B2 at poll start with 0 records scanned yet (e.g.
-	// range verification alone spent >2 MiB on a >65k-noop closed turn), allow
-	// B2's scanRange to run its ONE bounded progress page instead of yielding
-	// immediately at 0 records scanned!
-	if len(*drafts) >= codexClosedDrainMaxBatch || (budget.exhausted && budget.recordsConsumed > 0) {
+	if len(*drafts) >= codexClosedDrainMaxBatch || budget.exhausted {
 		fenceCoord.probeMore = true
 		return fenceCoord, false, false, false
 	}
 	// ONE unified B2 drain path handles both zero-canonical and mixed turns
 	// cleanly with exact per-draft SubOffset & continuation watermarks (P1-R12b).
-	stop, b2Aborted, b2Done := codexRunClosedTurnDrainB2(
+	stop, b2Aborted, b2Mismatch, b2Done := codexRunClosedTurnDrainB2(
 		ctx, ref, expectedFileID, drain, fenceCoord, scanRange, stampDrainDraft,
 		messages, session, turnKey, turnSeq,
 		ownSessionKey, foreign, modelOffset, hasModelOffset, model, lastTime,
 		drafts, currentCont, budget, nil,
 	)
+	if b2Mismatch {
+		switch codexHandleDrainRangeMismatch(ctx, ref, expectedFileID, drain, messages, budget) {
+		case codexDrainVerifyYield:
+			fenceCoord.probeMore = true
+			return fenceCoord, false, false, false
+		case codexDrainVerifyRewrite:
+			return fenceCoord, true, false, true
+		default:
+			fenceCoord.probeMore = false
+			return fenceCoord, true, false, false
+		}
+	}
 	return stop, b2Aborted, b2Done, false
 }
 
@@ -185,7 +206,12 @@ func codexRunClosedTurnDrainB1(
 	expectedFileID string,
 	drain *codexClosedTurnDrain,
 	fenceCoord codexCheckpointCoord,
-	scanRange func(fromPre, fromTail string, startOff, endOff int64, visit func(collector.Record, int64) bool) (bool, bool),
+	scanRange func(
+		fromPre, fromTail string,
+		startOff, endOff int64,
+		visit func(collector.Record, int64) bool,
+		onAdvance func(codexDrainScanAdvance),
+	) codexDrainScanOutcome,
 	stampDrainDraft func(collector.TurnDraft),
 	tools *toolLedger,
 	messages *messageLedger,
@@ -196,13 +222,14 @@ func codexRunClosedTurnDrainB1(
 	b1Events *[]codexChunkEvent,
 	b1EventsCapped *bool,
 	b1ObservedCanon *bool,
-) (stop codexCheckpointCoord, aborted bool, phaseDone bool) {
+	budget *codexPollBudget,
+) (stop codexCheckpointCoord, aborted bool, mismatch bool, phaseDone bool) {
 	curTime := codexDecodeTime(drain.LastTimeUnixNano, drain.HasLastTime)
 	curModelOff := drain.ModelOffset
 	curHasModel := drain.HasModelOffset
 	curModel := *model
 	if curHasModel && ref.Path != "" {
-		if m := reconstructCodexModel(ref.Path, curModelOff, expectedFileID); m != "" {
+		if m := reconstructCodexModel(ref.Path, curModelOff, expectedFileID, budget); m != "" {
 			curModel = m
 		}
 	}
@@ -238,7 +265,7 @@ func codexRunClosedTurnDrainB1(
 
 	emitted := 0
 	reachedCap := false
-	ok, hitBudget := scanRange(
+	scanOut := scanRange(
 		drain.SubPrefixSHA, drain.SubTailSHA,
 		drain.SubOffset, drain.BoundaryOffset,
 		func(rec collector.Record, segStart int64) bool {
@@ -436,16 +463,30 @@ func codexRunClosedTurnDrainB1(
 			}
 			return true
 		},
+		func(adv codexDrainScanAdvance) {
+			// P2-R15d: Carry forward verified whitespace-only byte progress
+			// and exact range digest even when a page produced zero records!
+			if adv.nextOff > drain.SubOffset {
+				prefixProof.feedBlankSpan(adv.segStart, adv.nextOff, adv.rangeSHA)
+				drain.SubOffset = adv.nextOff
+				drain.SubPrefixSHA = adv.prefixSHA
+				drain.SubTailSHA = adv.tailSHA
+			}
+		},
 	)
 	if proofUnavailable {
 		fenceCoord.probeMore = true
-		return fenceCoord, false, false
+		return fenceCoord, false, false, false
 	}
-	if !ok {
+	if scanOut == codexDrainScanMismatch {
+		return fenceCoord, false, true, false
+	}
+	if scanOut == codexDrainScanError {
 		messages.clearClosedDrain()
 		fenceCoord.probeMore = false
-		return fenceCoord, true, false
+		return fenceCoord, true, false, false
 	}
+	hitBudget := scanOut == codexDrainScanBudget
 	if reachedCap || (hitBudget && drain.SubOffset < drain.BoundaryOffset) {
 		if ref.Path != "" && drain.SubOffset > drain.FenceOffset {
 			if ends, shas, okSnap := prefixProof.snapshot(); okSnap && len(ends) > 0 && ends[len(ends)-1] == drain.SubOffset {
@@ -454,7 +495,7 @@ func codexRunClosedTurnDrainB1(
 			}
 		}
 		fenceCoord.probeMore = true
-		return fenceCoord, false, false
+		return fenceCoord, false, false, false
 	}
 	// B1 reached BoundaryOffset: transition cleanly to unified B2 starting back
 	// at FenceOffset with fence-entry metadata restored while preserving
@@ -473,7 +514,7 @@ func codexRunClosedTurnDrainB1(
 	drain.B1ProgressSHAs = nil
 	drain.Chunk = nil
 	fenceCoord.probeMore = true
-	return fenceCoord, false, true
+	return fenceCoord, false, false, true
 }
 
 // codexEmitB2ChunkEvents is the SINGLE unified B2 fallback emission helper.
@@ -555,7 +596,12 @@ func codexRunClosedTurnDrainB2(
 	expectedFileID string,
 	drain *codexClosedTurnDrain,
 	fenceCoord codexCheckpointCoord,
-	scanRange func(fromPre, fromTail string, startOff, endOff int64, visit func(collector.Record, int64) bool) (bool, bool),
+	scanRange func(
+		fromPre, fromTail string,
+		startOff, endOff int64,
+		visit func(collector.Record, int64) bool,
+		onAdvance func(codexDrainScanAdvance),
+	) codexDrainScanOutcome,
 	stampDrainDraft func(collector.TurnDraft),
 	messages *messageLedger,
 	session *collector.CollectedSession,
@@ -571,7 +617,7 @@ func codexRunClosedTurnDrainB2(
 	currentCont func() codexContinuation,
 	budget *codexPollBudget,
 	prefetchedZeroCanon []codexChunkEvent,
-) (codexCheckpointCoord, bool, bool) {
+) (codexCheckpointCoord, bool, bool, bool) {
 	if prefetchedZeroCanon != nil {
 		codexEmitB2ChunkEvents(
 			ref, drain, prefetchedZeroCanon, nil, nil,
@@ -581,8 +627,8 @@ func codexRunClosedTurnDrainB2(
 		return codexFinishClosedTurnDrain(
 			ref, expectedFileID, drain, fenceCoord, messages, session,
 			turnKey, turnSeq, ownSessionKey, foreign, modelOffset, hasModelOffset, model, lastTime,
-			endTime, drafts, currentCont,
-		), false, true
+			endTime, drafts, currentCont, budget,
+		), false, false, true
 	}
 	closedTurnKey := *turnKey
 	curTime := codexDecodeTime(drain.LastTimeUnixNano, drain.HasLastTime)
@@ -590,7 +636,7 @@ func codexRunClosedTurnDrainB2(
 	curHasModel := drain.HasModelOffset
 	curModel := *model
 	if curHasModel && ref.Path != "" {
-		if m := reconstructCodexModel(ref.Path, curModelOff, expectedFileID); m != "" {
+		if m := reconstructCodexModel(ref.Path, curModelOff, expectedFileID, budget); m != "" {
 			curModel = m
 		}
 	}
@@ -641,7 +687,7 @@ func codexRunClosedTurnDrainB2(
 			chunkEndTail := drain.SubTailSHA
 			chunkEndTime = curTime
 
-			ok, hitBudget := scanRange(
+			scanOut := scanRange(
 				drain.SubPrefixSHA, drain.SubTailSHA,
 				drain.SubOffset, drain.BoundaryOffset,
 				func(rec collector.Record, _ int64) bool {
@@ -710,12 +756,24 @@ func codexRunClosedTurnDrainB2(
 					chunkEndTime = curTime
 					return true
 				},
+				func(adv codexDrainScanAdvance) {
+					// P2-R15d: Advance verified byte coordinate across whitespace-only pages!
+					if adv.nextOff > chunkEndOff {
+						chunkEndOff = adv.nextOff
+						chunkEndPre = adv.prefixSHA
+						chunkEndTail = adv.tailSHA
+					}
+				},
 			)
-			if !ok {
+			if scanOut == codexDrainScanMismatch {
+				return fenceCoord, false, true, false
+			}
+			if scanOut == codexDrainScanError {
 				messages.clearClosedDrain()
 				fenceCoord.probeMore = false
-				return fenceCoord, true, false
+				return fenceCoord, true, false, false
 			}
+			hitBudget := scanOut == codexDrainScanBudget
 			if hitBudget && chunkEndOff < drain.BoundaryOffset {
 				chunkStoppedEarly = true
 			}
@@ -731,7 +789,7 @@ func codexRunClosedTurnDrainB2(
 					drain.Foreign = curForeign
 					drain.OwnSessionKey = curOwnKey
 					fenceCoord.probeMore = true
-					return fenceCoord, false, false
+					return fenceCoord, false, false, false
 				}
 				break
 			}
@@ -796,7 +854,7 @@ func codexRunClosedTurnDrainB2(
 				scanEnd = prog.ChunkStartOff
 			}
 			if prog.ScanOffset < scanEnd {
-				okScan, hitBudget := scanRange(
+				scanOut := scanRange(
 					prog.ScanPrefix, prog.ScanTail,
 					prog.ScanOffset, scanEnd,
 					func(rec collector.Record, _ int64) bool {
@@ -821,16 +879,27 @@ func codexRunClosedTurnDrainB2(
 						}
 						return true
 					},
+					func(adv codexDrainScanAdvance) {
+						if adv.nextOff > prog.ScanOffset {
+							prog.ScanOffset = adv.nextOff
+							prog.ScanPrefix = adv.prefixSHA
+							prog.ScanTail = adv.tailSHA
+						}
+					},
 				)
-				if !okScan {
+				if scanOut == codexDrainScanMismatch {
+					return fenceCoord, false, true, false
+				}
+				if scanOut == codexDrainScanError {
 					messages.clearClosedDrain()
 					fenceCoord.probeMore = false
-					return fenceCoord, true, false
+					return fenceCoord, true, false, false
 				}
+				hitBudget := scanOut == codexDrainScanBudget
 				if hitBudget && prog.ScanOffset < scanEnd {
 					// Pause mid-chunk counting and resume on next poll!
 					fenceCoord.probeMore = true
-					return fenceCoord, false, false
+					return fenceCoord, false, false, false
 				}
 			}
 			prog.ScanOffset = drain.BoundaryOffset
@@ -839,18 +908,21 @@ func codexRunClosedTurnDrainB2(
 		// Counting complete for this chunk! Reconstruct chunk drafts if resumed
 		// from a prior poll where chunk was nil, strictly within shared budget!
 		if len(chunk) == 0 && len(prog.EventOffsets) > 0 {
-			var reconAborted, reconBudget bool
-			chunk, reconAborted, reconBudget = codexReconstructB2Chunk(
+			var reconAborted, reconMismatch, reconBudget bool
+			chunk, reconAborted, reconMismatch, reconBudget = codexReconstructB2Chunk(
 				ctx, ref.Path, expectedFileID, drain, closedTurnKey, prog, budget,
 			)
+			if reconMismatch {
+				return fenceCoord, false, true, false
+			}
 			if reconAborted {
 				messages.clearClosedDrain()
 				fenceCoord.probeMore = false
-				return fenceCoord, true, false
+				return fenceCoord, true, false, false
 			}
 			if reconBudget {
 				fenceCoord.probeMore = true
-				return fenceCoord, false, false
+				return fenceCoord, false, false, false
 			}
 		}
 
@@ -890,7 +962,7 @@ func codexRunClosedTurnDrainB2(
 			// fully mirrored chunks never cause unbounded work in one poll!
 			if emittedInB2 > 0 || len(*drafts) >= codexClosedDrainMaxBatch || budget.exhausted {
 				fenceCoord.probeMore = true
-				return fenceCoord, false, false
+				return fenceCoord, false, false, false
 			}
 			continue
 		}
@@ -904,6 +976,6 @@ func codexRunClosedTurnDrainB2(
 	return codexFinishClosedTurnDrain(
 		ref, expectedFileID, drain, fenceCoord, messages, session,
 		turnKey, turnSeq, ownSessionKey, foreign, modelOffset, hasModelOffset, model, lastTime,
-		chunkEndTime, drafts, currentCont,
-	), false, true
+		chunkEndTime, drafts, currentCont, budget,
+	), false, false, true
 }

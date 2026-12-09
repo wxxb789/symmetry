@@ -16,71 +16,41 @@ const (
 	codexDrainVerifyRewrite
 )
 
-// codexVerifyClosedDrainRange validates [FenceOffset, BoundaryEndOff) for an
-// active closed-turn drain within the single shared pollBudget.
-//   - P2-R14b: Called whenever the drain will read from disk (never bypassed on
-//     a fresh file open).
-//   - P2-R14d: If full-range verification fails while B1 has an ACKed prefix
-//     and remaining budget cannot also verify the ACK prefix in the same poll,
-//     sets drain.RangeInvalidated = true and yields so the VERY NEXT poll skips
-//     the already-failed full-range check and immediately verifies the ACK
-//     prefix instead of starving forever!
-func codexVerifyClosedDrainRange(
+// codexHandleDrainRangeMismatch handles a verified mismatch in
+// [FenceOffset, BoundaryEndOff) for an active closed-turn drain. If B2 already
+// published (or ReliedRange is set), rotates incarnation immediately.
+// Otherwise marks drain.RangeInvalidated = true and verifies whether an ACKed
+// B1 prefix [FenceOffset, CanonDrainOffset) is still content-intact using
+// incremental chunk verification across polls (P2-R14d, P2-R15c).
+func codexHandleDrainRangeMismatch(
+	ctx context.Context,
 	ref collector.SourceRef,
 	expectedFileID string,
 	drain *codexClosedTurnDrain,
 	messages *messageLedger,
 	budget *codexPollBudget,
 ) codexDrainVerifyOutcome {
-	if ref.Path == "" || len(drain.RangeChunkEnds) == 0 {
-		return codexDrainVerifyOK
+	if drain.B2Published || messages.ReliedRange != nil {
+		return codexDrainVerifyRewrite
 	}
-	if !drain.RangeInvalidated {
-		// Allow single-progress override ONLY when this poll has not already
-		// done heavy probe/scan work (otherwise yield cleanly so the next poll
-		// verifies the range with a fresh single poll budget!).
-		allowRangeProgress := budget.recordsConsumed == 0 && budget.bytesConsumed <= 2*(64<<10)
-		okRange, hitBud := codexVerifyRangeChunksBoundedMode(
-			ref.Path, expectedFileID, drain.FenceOffset,
-			drain.RangeChunkEnds, drain.RangeChunkSHAs, budget, allowRangeProgress,
-		)
-		if hitBud {
-			return codexDrainVerifyYield
-		}
-		if okRange {
-			return codexDrainVerifyOK
-		}
-		// Full range failed verification!
-		if drain.B2Published || messages.ReliedRange != nil {
-			return codexDrainVerifyRewrite
-		}
-		drain.RangeInvalidated = true
-	}
-	// Full range is invalidated; check whether an ACKed B1 prefix
-	// [FenceOffset, CanonDrainOffset) is still intact.
+	drain.RangeInvalidated = true
+	drain.VerifiedRangeChunks = 0
 	if drain.CanonAcked && drain.CanonDrainOffset > drain.FenceOffset {
 		if len(drain.CanonChunkEnds) == 0 || len(drain.CanonChunkEnds) != len(drain.CanonChunkSHAs) ||
 			drain.CanonChunkEnds[len(drain.CanonChunkEnds)-1] != drain.CanonDrainOffset {
-			// P1-R14a: Never silently drop an ACKed B1 prefix without proof.
 			return codexDrainVerifyRewrite
 		}
-		// Allow single-progress override ONLY when this poll has not already
-		// spent bytes verifying the full range (otherwise yield with
-		// RangeInvalidated=true so the next poll verifies the ACK prefix cleanly
-		// within one single poll budget, P2-R14c, P2-R14d!).
-		allowPrefixProgress := budget.recordsConsumed == 0 && budget.bytesConsumed <= 2*(64<<10)
-		okPrefix, prefixHitBud := codexVerifyRangeChunksBoundedMode(
-			ref.Path, expectedFileID, drain.FenceOffset,
-			drain.CanonChunkEnds, drain.CanonChunkSHAs, budget, allowPrefixProgress,
+		if drain.VerifiedAckChunks < 0 || drain.VerifiedAckChunks > len(drain.CanonChunkEnds) {
+			drain.VerifiedAckChunks = 0
+		}
+		okPrefix, prefixHitBud := codexVerifyRangeChunksIncremental(
+			ctx, ref.Path, expectedFileID, drain.FenceOffset,
+			drain.CanonChunkEnds, drain.CanonChunkSHAs, &drain.VerifiedAckChunks, budget,
 		)
 		if prefixHitBud {
-			// Yield cleanly while keeping drain.RangeInvalidated = true so the
-			// next poll immediately verifies ONLY the ACK prefix (P2-R14d).
 			return codexDrainVerifyYield
 		}
 		if !okPrefix {
-			// P1-R13a / P1-R14a: Bytes inside the already-ACKed B1 prefix
-			// [FenceOffset, CanonDrainOffset) changed -> rotate incarnation!
 			return codexDrainVerifyRewrite
 		}
 		messages.B1Ack = &codexB1AckProgress{
@@ -108,22 +78,200 @@ func codexVerifyClosedDrainRange(
 	return codexDrainVerifyAbort
 }
 
+// codexVerifyB1AckResolution unifies B1Ack prefix verification with
+// messages.Resolution so an oversized ACK prefix (>2 MiB) + multi-page
+// replacement suffix verifies incrementally across polls without livelocking
+// (P2-R15c), while preserving the distinction between an edited ACK prefix
+// (must rotate incarnation!) and an edited replacement suffix (restart
+// discovery from CanonDrainOffset).
+func codexVerifyB1AckResolution(
+	ctx context.Context,
+	path, expectedFileID, turnKey string,
+	turnSeq int,
+	ack *codexB1AckProgress,
+	messages *messageLedger,
+	budget *codexPollBudget,
+) codexDrainVerifyOutcome {
+	if messages.Resolution == nil && len(ack.ChunkEnds) > 0 && len(ack.ChunkEnds) == len(ack.ChunkSHAs) &&
+		ack.ChunkEnds[len(ack.ChunkEnds)-1] == ack.CanonDrainOffset {
+		messages.Resolution = &codexResolutionProbe{
+			TurnKey:       turnKey,
+			FileID:        expectedFileID,
+			FenceOffset:   ack.FenceOffset,
+			ScanOffset:    ack.CanonDrainOffset,
+			ScanPrefixSHA: ack.CanonPrefixSHA,
+			ScanTailSHA:   ack.CanonTailSHA,
+			ScanTurnSeq:   turnSeq,
+			ChunkEnds:     append([]int64(nil), ack.ChunkEnds...),
+			ChunkSHAs:     append([]string(nil), ack.ChunkSHAs...),
+		}
+	}
+	if rp := messages.Resolution; rp != nil &&
+		rp.TurnKey == turnKey &&
+		rp.FenceOffset == ack.FenceOffset &&
+		len(rp.ChunkEnds) >= len(ack.ChunkEnds) {
+		if rp.VerifiedChunks < 0 || rp.VerifiedChunks > len(rp.ChunkEnds) {
+			rp.VerifiedChunks = 0
+		}
+		if rp.VerifiedChunks < len(rp.ChunkEnds) {
+			ackCount := len(ack.ChunkEnds)
+			okUni, uniHitBud := codexVerifyRangeChunksIncremental(
+				ctx, path, expectedFileID, ack.FenceOffset,
+				rp.ChunkEnds, rp.ChunkSHAs, &rp.VerifiedChunks, budget,
+			)
+			if uniHitBud {
+				return codexDrainVerifyYield
+			}
+			if !okUni {
+				if rp.VerifiedChunks < ackCount {
+					return codexDrainVerifyRewrite
+				}
+				messages.Resolution = &codexResolutionProbe{
+					TurnKey:        turnKey,
+					FileID:         expectedFileID,
+					FenceOffset:    ack.FenceOffset,
+					ScanOffset:     ack.CanonDrainOffset,
+					ScanPrefixSHA:  ack.CanonPrefixSHA,
+					ScanTailSHA:    ack.CanonTailSHA,
+					ScanTurnSeq:    turnSeq,
+					ChunkEnds:      append([]int64(nil), ack.ChunkEnds...),
+					ChunkSHAs:      append([]string(nil), ack.ChunkSHAs...),
+					VerifiedChunks: ackCount,
+				}
+				return codexDrainVerifyYield
+			}
+		}
+		return codexDrainVerifyOK
+	}
+	vIdx := 0
+	okAckPrefix, ackHitBud := codexVerifyRangeChunksIncremental(
+		ctx, path, expectedFileID, ack.FenceOffset,
+		ack.ChunkEnds, ack.ChunkSHAs, &vIdx, budget,
+	)
+	if ackHitBud {
+		return codexDrainVerifyYield
+	}
+	if !okAckPrefix {
+		return codexDrainVerifyRewrite
+	}
+	if len(ack.ChunkEnds) > 0 && len(ack.ChunkEnds) == len(ack.ChunkSHAs) &&
+		ack.ChunkEnds[len(ack.ChunkEnds)-1] == ack.CanonDrainOffset {
+		messages.Resolution = &codexResolutionProbe{
+			TurnKey:        turnKey,
+			FileID:         expectedFileID,
+			FenceOffset:    ack.FenceOffset,
+			ScanOffset:     ack.CanonDrainOffset,
+			ScanPrefixSHA:  ack.CanonPrefixSHA,
+			ScanTailSHA:    ack.CanonTailSHA,
+			ScanTurnSeq:    turnSeq,
+			ChunkEnds:      append([]int64(nil), ack.ChunkEnds...),
+			ChunkSHAs:      append([]string(nil), ack.ChunkSHAs...),
+			VerifiedChunks: len(ack.ChunkEnds),
+		}
+	}
+	return codexDrainVerifyOK
+}
+
+// codexVerifyClosedDrainRange checks RangeInvalidated (and for oversized turns
+// >2 MiB whose full range cannot be verified inside a single poll, verifies
+// chunks incrementally without opening a bonus 2 MiB page, P2-R15b, P2-R15c).
+// For turns <=2 MiB, verification AND payload consumption happen in ONE single
+// file open inside codexMakeDrainScanner via ProbeJSONLPageVerifiedRange
+// (P2-R15a), so this function does NOT run a separate pre-read open!
+func codexVerifyClosedDrainRange(
+	ctx context.Context,
+	ref collector.SourceRef,
+	expectedFileID string,
+	drain *codexClosedTurnDrain,
+	messages *messageLedger,
+	budget *codexPollBudget,
+) codexDrainVerifyOutcome {
+	if ref.Path == "" || len(drain.RangeChunkEnds) == 0 {
+		return codexDrainVerifyOK
+	}
+	if drain.RangeInvalidated {
+		return codexHandleDrainRangeMismatch(ctx, ref, expectedFileID, drain, messages, budget)
+	}
+	totalRange := drain.RangeChunkEnds[len(drain.RangeChunkEnds)-1] - drain.FenceOffset
+	if totalRange <= codexDrainPollMaxBytes {
+		// Small/medium turn: single-read ProbeJSONLPageVerifiedRange in
+		// codexMakeDrainScanner will atomically verify the entire range AND
+		// parse from the exact same bytes (zero TOCTOU, P2-R15a)!
+		return codexDrainVerifyOK
+	}
+	// Oversized (>2 MiB) turn: verify chunks incrementally until all chunks
+	// have been verified at least once; then each scan step uses
+	// ProbeJSONLPageVerifiedSlice to re-verify AND parse the exact chunk(s)
+	// being consumed in a single open (P2-R15a, P2-R15b, P2-R15d).
+	if drain.VerifiedRangeChunks < len(drain.RangeChunkEnds) {
+		okRange, hitBud := codexVerifyRangeChunksIncremental(
+			ctx, ref.Path, expectedFileID, drain.FenceOffset,
+			drain.RangeChunkEnds, drain.RangeChunkSHAs, &drain.VerifiedRangeChunks, budget,
+		)
+		if hitBud {
+			return codexDrainVerifyYield
+		}
+		if !okRange {
+			return codexHandleDrainRangeMismatch(ctx, ref, expectedFileID, drain, messages, budget)
+		}
+	}
+	return codexDrainVerifyOK
+}
+
+// codexDrainScanAdvance records verified byte progress across a page, including
+// whitespace-only pages that emitted zero records (P2-R15d).
+type codexDrainScanAdvance struct {
+	segStart  int64
+	nextOff   int64
+	prefixSHA string
+	tailSHA   string
+	rangeSHA  string
+}
+
+type codexDrainScanOutcome int
+
+const (
+	codexDrainScanOK codexDrainScanOutcome = iota
+	codexDrainScanBudget
+	codexDrainScanMismatch
+	codexDrainScanError
+)
+
 // codexMakeDrainScanner builds the single bounded range scanner shared by B1
-// and B2. It reports segStart (the exact start offset that each record's
-// PrefixRangeSHA256 is relative to, or -1 if relative to an earlier offset)
-// and enforces the single unified pollBudget pre-I/O without replenishing
-// budgets mid-poll (P1-R14a, P2-R14b, P2-R14c, P2-R14d).
+// and B2.
+//   - P2-R15a: On file-backed reads, ALWAYS verifies against drain's discovery
+//     chunk proof IN THE SAME SINGLE FILE READ that supplies the parsed bytes
+//     (ProbeJSONLPageVerifiedRange for <=2 MiB turns, ProbeJSONLPageVerifiedSlice
+//     for oversized >2 MiB turns), so equal-length same-mtime mutations can
+//     NEVER publish mixed-generation records!
+//   - P2-R15b: Strictly enforces the single unified pollBudget pre-I/O with
+//     ZERO bonus 2 MiB page-allowance resets after verification!
+//   - P2-R15d: Calls onAdvance with verified NextOffset, PrefixSHA256,
+//     TailSHA256, and RangeSHA256 even when a page consumed only whitespace
+//     lines (0 records emitted) so SubOffset and B1Progress proof advance every
+//     poll!
 func codexMakeDrainScanner(
 	ctx context.Context,
 	ref collector.SourceRef,
 	expectedFileID string,
+	drain *codexClosedTurnDrain,
 	records []collector.Record,
 	startIdx int,
 	scanStartOffset int64,
 	inMemoryWindow bool,
 	budget *codexPollBudget,
-) func(fromPre, fromTail string, startOff, endOff int64, visit func(collector.Record, int64) bool) (ok bool, hitBudget bool) {
-	return func(fromPre, fromTail string, startOff, endOff int64, visit func(collector.Record, int64) bool) (ok bool, hitBudget bool) {
+) func(
+	fromPre, fromTail string,
+	startOff, endOff int64,
+	visit func(collector.Record, int64) bool,
+	onAdvance func(codexDrainScanAdvance),
+) codexDrainScanOutcome {
+	return func(
+		fromPre, fromTail string,
+		startOff, endOff int64,
+		visit func(collector.Record, int64) bool,
+		onAdvance func(codexDrainScanAdvance),
+	) codexDrainScanOutcome {
 		if ref.Path == "" || inMemoryWindow {
 			segStart := scanStartOffset
 			if ref.Path == "" {
@@ -138,16 +286,21 @@ func codexMakeDrainScanner(
 					break
 				}
 				if !budget.spendRecordLargePermitted(rec.EndOffset - rec.Offset) {
-					return true, true
+					return codexDrainScanBudget
 				}
 				if !visit(rec, segStart) {
-					return true, false
+					return codexDrainScanOK
 				}
 				if budget.exhausted {
-					return true, true
+					return codexDrainScanBudget
 				}
 			}
-			return true, false
+			return codexDrainScanOK
+		}
+		useVerifiedRange := drain != nil && len(drain.RangeChunkEnds) > 0 && len(drain.RangeChunkEnds) == len(drain.RangeChunkSHAs)
+		totalRange := int64(0)
+		if useVerifiedRange {
+			totalRange = drain.RangeChunkEnds[len(drain.RangeChunkEnds)-1] - drain.FenceOffset
 		}
 		curOff := startOff
 		curPre := fromPre
@@ -155,91 +308,134 @@ func codexMakeDrainScanner(
 		for curOff < endOff {
 			if budget.recordsLeft <= 0 {
 				budget.exhausted = true
-				return true, true
+				return codexDrainScanBudget
 			}
-			// P2-R14c / P2-R14d: Strict single poll budget; allow one large
-			// record (>remaining budget, <=maxLineBytes) ONLY when 0 records
-			// have been consumed yet in this poll so valid 1.4+ MiB records
-			// always make guaranteed progress without repeating verification
-			// forever.
-			strictCap := budget.recordsConsumed > 0
-			if strictCap && budget.bytesLeft <= 0 {
+			// P2-R15b: Strict single poll budget; ZERO bonus 2 MiB resets!
+			// Non-strict single-progress override is permitted ONLY when 0
+			// records have been consumed AND total bytes consumed so far are
+			// within cursor-verification overhead (<= 128 KiB), so one valid
+			// large record/chunk (<= 16 MiB) makes progress without violating
+			// the cap after prior heavy work.
+			strictCap := budget.recordsConsumed > 0 || budget.bytesConsumed > 2*(64<<10)
+			if strictCap && budget.bytesLeft < 128<<10 {
 				budget.exhausted = true
-				return true, true
+				return codexDrainScanBudget
+			}
+			if budget.bytesLeft <= 0 {
+				budget.exhausted = true
+				return codexDrainScanBudget
 			}
 			pageMaxBytes := budget.bytesLeft
 			pageMaxLines := budget.recordsLeft
-			oversizedVerifyProgress := !strictCap && pageMaxBytes <= 0
-			if oversizedVerifyProgress {
-				// Range verification alone consumed >=2 MiB (e.g., a verified
-				// >2 MiB closed turn with >65k no-ops); allow ONE bounded
-				// progress page so multi-MiB turns advance steadily while
-				// still charging all bytes against the single poll budget.
-				pageMaxBytes = codexDrainPollMaxBytes
-				if pageMaxLines > codexDrainPollMaxRecords {
-					pageMaxLines = codexDrainPollMaxRecords
-				}
-			}
 			segStart := curOff
 			var recCharged int64
 			var hitBudInCallback bool
-			res, err := collector.ProbeJSONLPageStrict(
-				ctx, ref.Path, expectedFileID,
-				curOff, endOff, curPre, curTail,
-				pageMaxBytes, pageMaxLines, strictCap,
-				func(rec collector.Record) bool {
-					recLen := rec.EndOffset - rec.Offset
-					if oversizedVerifyProgress {
-						if budget.recordsLeft <= 0 {
-							budget.exhausted = true
-							hitBudInCallback = true
-							return false
-						}
-						budget.recordsLeft--
-						budget.recordsConsumed++
-						budget.bytesConsumed += recLen
-					} else if !budget.spendRecordLargePermitted(recLen) {
-						hitBudInCallback = true
-						return false
-					}
-					recCharged += recLen
-					return visit(rec, segStart)
-				},
-			)
-			if oversizedVerifyProgress {
-				budget.exhausted = true
+			var lastRecEnd int64 = curOff
+
+			callback := func(rec collector.Record) bool {
+				recLen := rec.EndOffset - rec.Offset
+				if !budget.spendRecordLargePermitted(recLen) {
+					hitBudInCallback = true
+					return false
+				}
+				recCharged += recLen
+				lastRecEnd = rec.EndOffset
+				return visit(rec, segStart)
 			}
-			if oversizedVerifyProgress && !res.More && !hitBudInCallback && res.NextOffset >= endOff {
-				budget.exhausted = false
+
+			var nextOff int64
+			var nextPre, nextTail, nextRangeSHA string
+			var rawBytesRead int64
+			var more, stopped, rangeMismatch, rewritten, budgetHit bool
+			var readErr error
+
+			if useVerifiedRange {
+				var vRes collector.VerifiedRangePageResult
+				if totalRange <= codexDrainPollMaxBytes {
+					vRes, readErr = collector.ProbeJSONLPageVerifiedRange(
+						ctx, ref.Path, expectedFileID,
+						drain.FenceOffset, drain.RangeChunkEnds, drain.RangeChunkSHAs,
+						curOff, endOff, curPre, curTail,
+						pageMaxBytes, pageMaxLines, strictCap, callback,
+					)
+				} else {
+					vRes, readErr = collector.ProbeJSONLPageVerifiedSlice(
+						ctx, ref.Path, expectedFileID,
+						drain.FenceOffset, drain.RangeChunkEnds, drain.RangeChunkSHAs,
+						curOff, endOff, curPre, curTail,
+						pageMaxBytes, pageMaxLines, strictCap, callback,
+					)
+				}
+				nextOff = vRes.NextOffset
+				nextPre = vRes.PrefixSHA256
+				nextTail = vRes.TailSHA256
+				nextRangeSHA = vRes.RangeSHA256
+				rawBytesRead = vRes.RawBytesRead
+				more = vRes.More
+				stopped = vRes.Stopped
+				rangeMismatch = vRes.RangeMismatch
+				rewritten = vRes.Rewritten
+				budgetHit = vRes.BudgetHit
+			} else {
+				pRes, pErr := collector.ProbeJSONLPageStrict(
+					ctx, ref.Path, expectedFileID,
+					curOff, endOff, curPre, curTail,
+					pageMaxBytes, pageMaxLines, strictCap, callback,
+				)
+				readErr = pErr
+				nextOff = pRes.NextOffset
+				nextPre = pRes.PrefixSHA256
+				nextTail = pRes.TailSHA256
+				nextRangeSHA = pRes.RangeSHA256
+				rawBytesRead = pRes.RawBytesRead
+				more = pRes.More
+				stopped = pRes.Stopped
+				rewritten = pRes.Rewritten
+				budgetHit = pRes.BudgetHit
 			}
-			if extra := res.RawBytesRead - recCharged; extra > 0 {
+
+			if extra := rawBytesRead - recCharged; extra > 0 {
 				budget.chargeRawBytes(extra)
 			}
-			if err != nil || res.Rewritten {
-				return false, false
+			if readErr != nil {
+				return codexDrainScanError
 			}
-			if hitBudInCallback || budget.exhausted {
-				return true, true
+			if rangeMismatch || rewritten {
+				return codexDrainScanMismatch
 			}
-			if oversizedVerifyProgress {
-				return true, res.NextOffset < endOff
+			// P2-R15d: ALWAYS notify caller when scanner advanced verified
+			// bytes beyond lastRecEnd (e.g., whitespace-only lines with 0
+			// emitted records) BEFORE returning on budget exhaustion!
+			if !hitBudInCallback && nextOff > lastRecEnd && onAdvance != nil {
+				onAdvance(codexDrainScanAdvance{
+					segStart:  segStart,
+					nextOff:   nextOff,
+					prefixSHA: nextPre,
+					tailSHA:   nextTail,
+					rangeSHA:  nextRangeSHA,
+				})
 			}
-			if res.Stopped || res.NextOffset <= curOff {
-				return true, false
+			if hitBudInCallback || budgetHit || budget.exhausted {
+				budget.exhausted = true
+				return codexDrainScanBudget
 			}
-			curOff = res.NextOffset
-			curPre = res.PrefixSHA256
-			curTail = res.TailSHA256
-			if !res.More {
+			if stopped || nextOff <= curOff {
+				return codexDrainScanOK
+			}
+			curOff = nextOff
+			curPre = nextPre
+			curTail = nextTail
+			if !more {
 				break
 			}
 		}
-		return true, false
+		return codexDrainScanOK
 	}
 }
 
 // codexReconstructB2Chunk reconstructs chunk event drafts strictly within the
-// shared poll budget (P2-R10b, P2-R14c).
+// shared poll budget AND bound to the drain's verified range chunks (P2-R15a,
+// P2-R15b).
 func codexReconstructB2Chunk(
 	ctx context.Context,
 	path, expectedFileID string,
@@ -247,16 +443,19 @@ func codexReconstructB2Chunk(
 	closedTurnKey string,
 	prog *codexDrainChunkProgress,
 	budget *codexPollBudget,
-) (out []codexChunkEvent, aborted bool, hitBudget bool) {
+) (out []codexChunkEvent, aborted bool, mismatch bool, hitBudget bool) {
 	if path == "" {
-		return nil, true, false
+		return nil, true, false, false
 	}
 	curTime := codexDecodeTime(prog.ChunkBaseTS, prog.ChunkBaseHasTS)
 	curModel := ""
 	curModelOff := prog.ChunkBaseMod
 	curHasModel := prog.ChunkBaseHasM
 	if prog.ChunkBaseHasM {
-		curModel = reconstructCodexModel(path, prog.ChunkBaseMod, expectedFileID)
+		curModel = reconstructCodexModel(path, prog.ChunkBaseMod, expectedFileID, budget)
+		if budget != nil && budget.exhausted && curModel == "" {
+			return nil, false, false, true
+		}
 	}
 	curForeign := prog.ChunkBaseFor
 	curOwnKey := prog.ChunkBaseOwn
@@ -276,15 +475,20 @@ func codexReconstructB2Chunk(
 		curPre = drain.SubPrefixSHA
 		curTail = drain.SubTailSHA
 	}
+	useVerifiedRange := drain != nil && len(drain.RangeChunkEnds) > 0 && len(drain.RangeChunkEnds) == len(drain.RangeChunkSHAs)
+	totalRange := int64(0)
+	if useVerifiedRange {
+		totalRange = drain.RangeChunkEnds[len(drain.RangeChunkEnds)-1] - drain.FenceOffset
+	}
 	for curOff < prog.ChunkEndOff {
 		if budget != nil && budget.recordsLeft <= 0 {
 			budget.exhausted = true
-			return nil, false, true
+			return nil, false, false, true
 		}
-		strictReconCap := budget != nil && budget.recordsConsumed > 0
-		if strictReconCap && budget.bytesLeft <= 0 {
+		strictReconCap := budget != nil && (budget.recordsConsumed > 0 || budget.bytesConsumed > 2*(64<<10))
+		if budget != nil && budget.bytesLeft <= 0 {
 			budget.exhausted = true
-			return nil, false, true
+			return nil, false, false, true
 		}
 		maxB := int64(codexDrainPollMaxBytes)
 		maxR := codexDrainPollMaxRecords
@@ -292,111 +496,137 @@ func codexReconstructB2Chunk(
 			maxB = budget.bytesLeft
 			maxR = budget.recordsLeft
 		}
-		oversizedVerifyRecon := !strictReconCap && maxB <= 0
-		if oversizedVerifyRecon {
-			maxB = codexDrainPollMaxBytes
-			if maxR > codexDrainPollMaxRecords {
-				maxR = codexDrainPollMaxRecords
-			}
-		}
 		var recCharged int64
-		res, err := collector.ProbeJSONLPageStrict(
-			ctx, path, expectedFileID,
-			curOff, prog.ChunkEndOff, curPre, curTail,
-			maxB, maxR, strictReconCap,
-			func(rec collector.Record) bool {
-				recLen := rec.EndOffset - rec.Offset
-				if budget != nil {
-					if oversizedVerifyRecon {
-						if budget.recordsLeft <= 0 {
-							budget.exhausted = true
-							return false
-						}
-						budget.recordsLeft--
-						budget.recordsConsumed++
-						budget.bytesConsumed += recLen
-					} else if !budget.spendRecordLargePermitted(recLen) {
-						return false
-					}
-				}
-				recCharged += recLen
-				object, ok := decodeObject(rec.Line)
-				if !ok {
-					return true
-				}
-				occurredAt := timestampFromAny(fieldRaw(object, "timestamp"))
-				if occurredAt.IsZero() {
-					occurredAt = curTime
-				} else {
-					curTime = occurredAt
-				}
-				switch fieldString(object, "type") {
-				case "session_meta":
-					payload := nested(object, "payload")
-					if id := fieldString(payload, "id"); id != "" {
-						key := opaqueKey("session", id)
-						if curOwnKey == "" {
-							curOwnKey = key
-						}
-						curForeign = curOwnKey != key
-					}
-				case "turn_context":
-					payload := nested(object, "payload")
-					if value := fieldString(payload, "model"); value != "" {
-						curModel = value
-						curModelOff = rec.Offset
-						curHasModel = true
-					}
-				}
-				if idx, want := wantedOffs[rec.Offset]; want {
-					pairKey, roleStr, text, isEv := codexEventMirrorKey(object, closedTurnKey)
-					resolved, validRole := roleOf(roleStr)
-					if isEv && validRole {
-						out[idx] = codexChunkEvent{
-							pairKey:       pairKey,
-							role:          resolved,
-							text:          text,
-							occurredAt:    occurredAt,
-							model:         curModel,
-							modelOffset:   curModelOff,
-							hasModel:      curHasModel,
-							foreign:       curForeign,
-							ownSessionKey: curOwnKey,
-							offset:        rec.Offset,
-							endOffset:     rec.EndOffset,
-							prefixSHA:     rec.PrefixSHA256,
-							tailSHA:       rec.TailSHA256,
-						}
-						filled++
-					}
-				}
+		var hitBudCB bool
+		cb := func(rec collector.Record) bool {
+			recLen := rec.EndOffset - rec.Offset
+			if budget != nil && !budget.spendRecordLargePermitted(recLen) {
+				hitBudCB = true
+				return false
+			}
+			recCharged += recLen
+			object, ok := decodeObject(rec.Line)
+			if !ok {
 				return true
-			},
-		)
-		if extra := res.RawBytesRead - recCharged; extra > 0 && budget != nil {
+			}
+			occurredAt := timestampFromAny(fieldRaw(object, "timestamp"))
+			if occurredAt.IsZero() {
+				occurredAt = curTime
+			} else {
+				curTime = occurredAt
+			}
+			switch fieldString(object, "type") {
+			case "session_meta":
+				payload := nested(object, "payload")
+				if id := fieldString(payload, "id"); id != "" {
+					key := opaqueKey("session", id)
+					if curOwnKey == "" {
+						curOwnKey = key
+					}
+					curForeign = curOwnKey != key
+				}
+			case "turn_context":
+				payload := nested(object, "payload")
+				if value := fieldString(payload, "model"); value != "" {
+					curModel = value
+					curModelOff = rec.Offset
+					curHasModel = true
+				}
+			}
+			if idx, want := wantedOffs[rec.Offset]; want {
+				pairKey, roleStr, text, isEv := codexEventMirrorKey(object, closedTurnKey)
+				resolved, validRole := roleOf(roleStr)
+				if isEv && validRole {
+					out[idx] = codexChunkEvent{
+						pairKey:       pairKey,
+						role:          resolved,
+						text:          text,
+						occurredAt:    occurredAt,
+						model:         curModel,
+						modelOffset:   curModelOff,
+						hasModel:      curHasModel,
+						foreign:       curForeign,
+						ownSessionKey: curOwnKey,
+						offset:        rec.Offset,
+						endOffset:     rec.EndOffset,
+						prefixSHA:     rec.PrefixSHA256,
+						tailSHA:       rec.TailSHA256,
+					}
+					filled++
+				}
+			}
+			return true
+		}
+
+		var nextOff int64
+		var nextPre, nextTail string
+		var rawRead int64
+		var more, rangeMismatch, rewritten, budHit bool
+		var readErr error
+		if useVerifiedRange {
+			var vRes collector.VerifiedRangePageResult
+			if totalRange <= codexDrainPollMaxBytes {
+				vRes, readErr = collector.ProbeJSONLPageVerifiedRange(
+					ctx, path, expectedFileID,
+					drain.FenceOffset, drain.RangeChunkEnds, drain.RangeChunkSHAs,
+					curOff, prog.ChunkEndOff, curPre, curTail,
+					maxB, maxR, strictReconCap, cb,
+				)
+			} else {
+				vRes, readErr = collector.ProbeJSONLPageVerifiedSlice(
+					ctx, path, expectedFileID,
+					drain.FenceOffset, drain.RangeChunkEnds, drain.RangeChunkSHAs,
+					curOff, prog.ChunkEndOff, curPre, curTail,
+					maxB, maxR, strictReconCap, cb,
+				)
+			}
+			nextOff = vRes.NextOffset
+			nextPre = vRes.PrefixSHA256
+			nextTail = vRes.TailSHA256
+			rawRead = vRes.RawBytesRead
+			more = vRes.More
+			rangeMismatch = vRes.RangeMismatch
+			rewritten = vRes.Rewritten
+			budHit = vRes.BudgetHit
+		} else {
+			pRes, pErr := collector.ProbeJSONLPageStrict(
+				ctx, path, expectedFileID,
+				curOff, prog.ChunkEndOff, curPre, curTail,
+				maxB, maxR, strictReconCap, cb,
+			)
+			readErr = pErr
+			nextOff = pRes.NextOffset
+			nextPre = pRes.PrefixSHA256
+			nextTail = pRes.TailSHA256
+			rawRead = pRes.RawBytesRead
+			more = pRes.More
+			rewritten = pRes.Rewritten
+			budHit = pRes.BudgetHit
+		}
+		if extra := rawRead - recCharged; extra > 0 && budget != nil {
 			budget.chargeRawBytes(extra)
 		}
-		if oversizedVerifyRecon && budget != nil {
-			budget.exhausted = true
+		if readErr != nil {
+			return nil, true, false, false
 		}
-		if err != nil || res.Rewritten {
-			return nil, true, false
+		if rangeMismatch || rewritten {
+			return nil, false, true, false
 		}
-		if budget != nil && budget.exhausted && res.NextOffset < prog.ChunkEndOff {
-			return nil, false, true
+		if hitBudCB || budHit || (budget != nil && budget.exhausted && nextOff < prog.ChunkEndOff) {
+			return nil, false, false, true
 		}
-		if res.NextOffset <= curOff {
-			return nil, true, false
+		if nextOff <= curOff {
+			return nil, true, false, false
 		}
-		curOff = res.NextOffset
-		curPre = res.PrefixSHA256
-		curTail = res.TailSHA256
-		if !res.More {
+		curOff = nextOff
+		curPre = nextPre
+		curTail = nextTail
+		if !more {
 			break
 		}
 	}
 	if filled != len(prog.EventOffsets) {
-		return nil, true, false
+		return nil, true, false, false
 	}
-	return out, false, false
+	return out, false, false, false
 }

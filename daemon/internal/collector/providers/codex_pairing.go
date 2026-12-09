@@ -109,6 +109,9 @@ type codexResolutionProbe struct {
 	PairHasModel bool   `json:"phm,omitempty"`
 	PairTimeNS   int64  `json:"ptm,omitempty"`
 	PairHasTime  bool   `json:"pht,omitempty"`
+	// VerifiedChunks tracks incremental multi-poll chunk verification progress
+	// across [FenceOffset, ScanOffset) without starving on >2 MiB prefixes (P2-R15c).
+	VerifiedChunks int `json:"vc,omitempty"`
 }
 
 const (
@@ -246,6 +249,14 @@ type codexClosedTurnDrain struct {
 	// repeating the failed full-range check (P2-R14d).
 	RangeInvalidated bool                     `json:"ri,omitempty"`
 	Chunk            *codexDrainChunkProgress `json:"chk,omitempty"`
+	// VerifiedRangeChunks tracks incremental multi-poll verification of
+	// RangeChunkEnds for oversized (>2 MiB) turns so verification never
+	// starves or opens a bonus 2 MiB page after exhausting budget (P2-R15b, P2-R15d).
+	VerifiedRangeChunks int `json:"vrc,omitempty"`
+	// VerifiedAckChunks tracks incremental multi-poll verification of
+	// CanonChunkEnds when RangeInvalidated is true and the ACK prefix exceeds
+	// one poll budget (P2-R15c).
+	VerifiedAckChunks int `json:"vac,omitempty"`
 }
 
 type messageLedger struct {
@@ -555,6 +566,7 @@ func flushCodexDeferred(
 	sessionSnap *collector.CollectedSession,
 	currentCont func() codexContinuation,
 	drafts *[]collector.TurnDraft,
+	budget *codexPollBudget,
 ) {
 	if len(flushed) == 0 {
 		return
@@ -568,7 +580,7 @@ func flushCodexDeferred(
 			delete(livePending, liveKey(pf))
 			draft, ok = d, true
 		} else {
-			draft, ok = reconstructCodexFallbackEvent(ref.Path, expectedFileID, pf, lastTime)
+			draft, ok = reconstructCodexFallbackEvent(ref.Path, expectedFileID, pf, lastTime, budget)
 		}
 		if !ok {
 			continue
@@ -607,11 +619,11 @@ func codexMirrorKey(turnKey, role, text string) string {
 	return opaqueKey("codex_msg", turnKey+"\x00"+role+"\x00"+strings.TrimSpace(text))
 }
 
-func reconstructCodexModel(path string, offset int64, expectedFileID string) string {
+func reconstructCodexModel(path string, offset int64, expectedFileID string, budget *codexPollBudget) string {
 	if path == "" || offset < 0 {
 		return ""
 	}
-	line, err := readRecordAt(path, offset, expectedFileID)
+	line, err := readRecordAtBudgeted(path, offset, expectedFileID, budget)
 	if err != nil {
 		return ""
 	}
@@ -627,11 +639,12 @@ func reconstructCodexFallbackEvent(
 	expectedFileID string,
 	pf pendingFallbackEvent,
 	fallbackTime time.Time,
+	budget *codexPollBudget,
 ) (collector.TurnDraft, bool) {
 	if path == "" || pf.Offset < 0 || pf.RecordSHA256 == "" {
 		return collector.TurnDraft{}, false
 	}
-	line, err := readRecordAt(path, pf.Offset, expectedFileID)
+	line, err := readRecordAtBudgeted(path, pf.Offset, expectedFileID, budget)
 	if err != nil || lineSHA256(line) != pf.RecordSHA256 {
 		return collector.TurnDraft{}, false
 	}
@@ -667,7 +680,7 @@ func reconstructCodexFallbackEvent(
 	}
 	model := ""
 	if pf.HasModel {
-		model = reconstructCodexModel(path, pf.ModelOffset, expectedFileID)
+		model = reconstructCodexModel(path, pf.ModelOffset, expectedFileID, budget)
 	}
 	return collector.TurnDraft{
 		Role:           resolved,
