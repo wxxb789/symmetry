@@ -1,0 +1,12 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/recall-token-request.schema.json",
+  "title": "RecallTokenRequest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version"],
+  "properties": {
+    "schema_version": {"const": "symmetry.v2.recall_token_request"},
+    "expires_in_seconds": {"type": "integer", "minimum": 60, "maximum": 43200}
+  }
+}

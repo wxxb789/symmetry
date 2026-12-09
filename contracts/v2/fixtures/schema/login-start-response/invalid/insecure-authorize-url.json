@@ -1,0 +1,6 @@
+{
+  "schema_version": "symmetry.v2.login_start_response",
+  "state": "abcdefghijklmnopqrstuvwxyz012345",
+  "authorize_url": "http://login.microsoftonline.com/authorize",
+  "expires_at": "2026-12-09T14:11:02Z"
+}

@@ -1,41 +1,41 @@
 defmodule SymmetryControl.Application do
-  # See https://elixir.hexdocs.pm/Application.html
-  # for more information on OTP Applications
   @moduledoc false
 
   use Application
 
+  alias SymmetryControl.Accounts.EntraJwks
+
   @impl true
   def start(_type, _args) do
+    validate_settings!()
+    EntraJwks.attach_telemetry()
+
     children =
       [
         SymmetryControl.Repo,
-        {DNSCluster, query: Application.get_env(:symmetry_control, :dns_cluster_query) || :ignore},
         {Phoenix.PubSub, name: SymmetryControl.PubSub},
-        SymmetryControl.Integrations.ProviderAccess,
-        SymmetryControl.Orchestration.Scheduler,
-        SymmetryControl.Orchestration.Reconciler
-      ] ++ goal_wakeup_children() ++ integration_children() ++ [SymmetryControlWeb.Endpoint]
+        {Oban, Application.fetch_env!(:symmetry_control, Oban)},
+        SymmetryControl.Vault
+      ] ++ jwks_children() ++ [SymmetryControlWeb.Endpoint]
 
-    # See https://elixir.hexdocs.pm/Supervisor.html
-    # for other strategies and supported options
-    opts = [strategy: :one_for_one, name: SymmetryControl.Supervisor]
-    Supervisor.start_link(children, opts)
+    Supervisor.start_link(children, strategy: :one_for_one, name: SymmetryControl.Supervisor)
   end
 
-  defp integration_children do
-    if Application.get_env(:symmetry_control, :integrations, [])[:syncer_enabled],
-      do: [SymmetryControl.Integrations.Syncer],
-      else: []
+  defp validate_settings! do
+    if Application.get_env(:symmetry_control, :require_entra_config, false) or
+         not is_nil(SymmetryControl.Settings.entra(:tenant_id)) or
+         not is_nil(SymmetryControl.Settings.entra(:client_id)) do
+      SymmetryControl.Settings.validate_entra!()
+    end
   end
 
-  defp goal_wakeup_children do
-    oban = Application.fetch_env!(:symmetry_control, Oban)
-    [{Oban, oban}]
+  defp jwks_children do
+    case SymmetryControl.Settings.jwks_url() do
+      nil -> []
+      _url -> [{EntraJwks, first_fetch_sync: false}]
+    end
   end
 
-  # Tell Phoenix to update the endpoint configuration
-  # whenever the application is updated.
   @impl true
   def config_change(changed, _new, removed) do
     SymmetryControlWeb.Endpoint.config_change(changed, removed)

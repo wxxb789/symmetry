@@ -1,0 +1,102 @@
+defmodule SymmetryControlWeb.IngressTest do
+  use SymmetryControl.AuthCase, async: false
+
+  @endpoint SymmetryControlWeb.Endpoint
+
+  test "the retired v1 surface answers before parsing and negotiation", %{conn: conn} do
+    cases = [
+      {:post, "/api/v1/machines"},
+      {:get, "/api/v1"},
+      {:head, "/api/v1/machines"},
+      {:options, "/api/v1/machines"},
+      {:get, "/api/v1/nested/path"},
+      {:put, "/api/v1/runs/1"}
+    ]
+
+    for {method, path} <- cases do
+      response =
+        conn
+        |> put_req_header("accept", "text/html")
+        |> put_req_header("content-type", "application/json")
+        |> Phoenix.ConnTest.dispatch(@endpoint, method, path, "{not json")
+
+      assert response.status == 410
+
+      if method == :head do
+        assert response.resp_body == ""
+      else
+        assert Jason.decode!(response.resp_body) == %{"error" => "protocol_retired"}
+      end
+    end
+  end
+
+  test "an oversized wire body fails before any parser or contract work", %{conn: conn} do
+    body = String.duplicate(" ", 1_048_577)
+
+    response =
+      conn
+      |> put_req_header("content-type", "application/json")
+      |> Phoenix.ConnTest.dispatch(@endpoint, :post, "/api/v2/instances/enroll", body)
+
+    assert response.status == 413
+    assert Jason.decode!(response.resp_body)["error"] == "payload_too_large"
+  end
+
+  test "the recall-token request is scanned before decoding", %{conn: conn} do
+    {_instance, token} = instance(user())
+
+    duplicate =
+      conn
+      |> send_bearer(token)
+      |> raw_post(
+        "/api/v2/recall-tokens",
+        ~s({"schema_version":"symmetry.v2.recall_token_request","schema_version":"symmetry.v2.recall_token_request"})
+      )
+
+    assert duplicate.status == 400
+    assert json_body(duplicate)["code"] == "duplicate_key"
+
+    invalid_ttl =
+      conn
+      |> send_bearer(token)
+      |> json_post("/api/v2/recall-tokens", %{
+        "schema_version" => "symmetry.v2.recall_token_request",
+        "expires_in_seconds" => 86_400
+      })
+
+    assert invalid_ttl.status == 400
+    assert json_body(invalid_ttl)["code"] == "schema_invalid"
+
+    accepted =
+      conn
+      |> send_bearer(token)
+      |> json_post("/api/v2/recall-tokens", %{"schema_version" => "symmetry.v2.recall_token_request"})
+
+    assert accepted.status == 201
+    assert json_body(accepted)["token"] =~ ~r/^sym_recall_/
+    assert {:ok, _expiry, _offset} = DateTime.from_iso8601(json_body(accepted)["expires_at"])
+  end
+
+  test "an MCP run token needs an explicit run identity and a live lease", %{conn: conn} do
+    {instance, _token} = instance(user())
+    run = run(instance)
+
+    missing = mcp(conn, run.run_token, "/mcp/symmetry")
+    assert missing.status == 403
+    assert json_body(missing)["error"] == "unauthorized_credential_class"
+
+    live = mcp(conn, run.run_token, "/mcp/symmetry?run_id=#{run.run_id}")
+    assert live.status == 200
+
+    stale = run(instance, %{expires_at: DateTime.shift(DateTime.utc_now(), minute: -1)})
+    expired = mcp(conn, stale.run_token, "/mcp/symmetry?run_id=#{stale.run_id}")
+    assert expired.status == 401
+    assert json_body(expired)["error"] == "credential_expired"
+  end
+
+  defp mcp(conn, token, path) do
+    conn
+    |> send_bearer(token)
+    |> json_post(path, %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/list"})
+  end
+end

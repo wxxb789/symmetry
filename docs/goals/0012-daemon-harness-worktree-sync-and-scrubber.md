@@ -8,7 +8,7 @@ With the lean v2 foundation and zero-secret Entra auth in place (Goal 0011), Sym
 1. Physical `(instance_id, worktree_id)` single-writer exclusion and durable `WaitStopped` lifecycle barriers ([`collaboration-and-context.md`](../design/collaboration-and-context.md) §3.2, [`daemon-harness-and-automation.md`](../design/daemon-harness-and-automation.md) §1).
 2. Non-destructive Team Harness Bundle sync (TeamAI pattern) and pre-emission secret scrubbing before any data leaves the daemon ([`daemon-harness-and-automation.md`](../design/daemon-harness-and-automation.md) §2, [`architecture-and-auth.md`](../design/architecture-and-auth.md) §4).
 
-**Prerequisite:** Goal 0011 (`0011-v2-cutover-simplification-and-entra-auth.md`) accepted.
+**Prerequisite:** Goal 0011 (`archive/0011-v2-cutover-simplification-and-entra-auth.md`) accepted.
 
 ## Scope & Material Constraints
 

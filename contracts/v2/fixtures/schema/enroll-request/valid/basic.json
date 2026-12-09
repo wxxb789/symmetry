@@ -1,0 +1,9 @@
+{
+  "schema_version": "symmetry.v2.enroll_request",
+  "access_token": "eyJhbGciOiJSUzI1NiJ9.eyJzY3AiOiJJbnN0YW5jZS5FbnJvbGwifQ.c2lnbmF0dXJlLXNpZ25hdHVyZS1zaWduYXR1cmUtdmFsdWU",
+  "instance_kind": "member",
+  "hostname": "eng-ws-01",
+  "os": "windows",
+  "arch": "amd64",
+  "machine_fingerprint": "machine:abcdef0123456789"
+}

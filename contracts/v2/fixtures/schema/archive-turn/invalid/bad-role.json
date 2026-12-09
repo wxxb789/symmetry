@@ -1,0 +1,11 @@
+{
+  "schema_version": "symmetry.v2.archive_turn",
+  "turn_id": "0193ad0e-1234-7abc-8def-0123456789ab",
+  "session_id": "0193ad05-1234-7abc-8def-0123456789ab",
+  "incarnation_seq": 1,
+  "turn_seq": 14,
+  "role": "system",
+  "files_touched": [],
+  "content_text": "",
+  "truncated": false
+}

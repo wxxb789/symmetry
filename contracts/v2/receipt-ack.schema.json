@@ -1,0 +1,14 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/receipt-ack.schema.json",
+  "title": "ReceiptAck",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "id", "replayed", "outcome"],
+  "properties": {
+    "kind": {"type": "string", "enum": ["stop_proof", "external_effect"]},
+    "id": {"type": "string", "minLength": 1, "maxLength": 256},
+    "replayed": {"type": "boolean"},
+    "outcome": {"type": "string", "enum": ["accepted", "replayed"]}
+  }
+}

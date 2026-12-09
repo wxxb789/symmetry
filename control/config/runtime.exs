@@ -1,162 +1,161 @@
 import Config
 
-# config/runtime.exs is executed for all environments, including
-# during releases. It is executed after compilation and before the
-# system starts, so it is typically used to load production configuration
-# and secrets from environment variables or elsewhere. Do not define
-# any compile-time configuration in here, as it won't be applied.
-# The block below contains prod specific runtime configuration.
-
-# ## Using releases
-#
-# If you use `mix release`, you need to explicitly enable the server
-# by passing the PHX_SERVER=true when you start it:
-#
-#     PHX_SERVER=true bin/symmetry_control start
-#
-# Alternatively, you can use `mix phx.gen.release` to generate a `bin/server`
-# script that automatically sets the env var above.
 if System.get_env("PHX_SERVER") do
   config :symmetry_control, SymmetryControlWeb.Endpoint, server: true
 end
 
-goals_rollout_enabled =
-  case System.get_env("SYMMETRY_GOALS_ROLLOUT_ENABLED", "false") do
-    "true" -> true
-    "false" -> false
-    _ -> raise "SYMMETRY_GOALS_ROLLOUT_ENABLED must be true or false"
-  end
-
-default_contracts_dir =
-  if config_env() == :prod,
-    do: "/app/contracts",
-    else: Path.expand("../../contracts", __DIR__)
-
-contracts_dir = System.get_env("SYMMETRY_CONTRACTS_DIR", default_contracts_dir)
-
-contracts_dir_required =
-  config_env() != :prod or goals_rollout_enabled or
-    not is_nil(System.get_env("SYMMETRY_CONTRACTS_DIR"))
-
 config :symmetry_control, SymmetryControlWeb.Endpoint, http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
-if contracts_dir_required and Path.type(contracts_dir) != :absolute do
-  raise "SYMMETRY_CONTRACTS_DIR must be an absolute path"
-end
-
-if contracts_dir_required and not File.dir?(contracts_dir) do
-  raise "SYMMETRY_CONTRACTS_DIR must name an existing directory"
-end
-
-config :symmetry_control, :contracts, directory: contracts_dir
-
 if config_env() != :test do
-  token = fn variable, development_default ->
-    if config_env() == :prod do
-      System.fetch_env!(variable)
-    else
-      System.get_env(variable, development_default)
-    end
-  end
+  config :symmetry_control, SymmetryControl.Repo,
+    username: System.get_env("POSTGRES_USER", "postgres"),
+    password: System.get_env("POSTGRES_PASSWORD", "postgres"),
+    hostname: System.get_env("POSTGRES_HOST", "localhost"),
+    port: String.to_integer(System.get_env("POSTGRES_PORT", "5432")),
+    database: System.get_env("POSTGRES_DB", "symmetry_control_dev")
+end
 
-  enrollment_token = token.("SYMMETRY_ENROLLMENT_TOKEN", "development-enrollment-token")
-  operator_token = token.("SYMMETRY_OPERATOR_TOKEN", "development-operator-token")
-
-  positive_integer = fn variable, default ->
-    case Integer.parse(System.get_env(variable, default)) do
-      {value, ""} when value >= 1 -> value
-      _ -> raise "#{variable} must be a positive integer"
-    end
-  end
-
-  integration_sync_interval_ms =
-    case Integer.parse(System.get_env("SYMMETRY_INTEGRATION_SYNC_INTERVAL_MS", "300000")) do
-      {value, ""} when value >= 30_000 -> value
-      _ -> raise "SYMMETRY_INTEGRATION_SYNC_INTERVAL_MS must be at least 30000"
-    end
-
-  lease_duration_ms =
-    case Integer.parse(System.get_env("SYMMETRY_LEASE_DURATION_MS", "120000")) do
-      {value, ""} when value >= 30_000 -> value
-      _ -> raise "SYMMETRY_LEASE_DURATION_MS must be at least 30000"
-    end
-
-  request_hash_write_mode =
-    case System.get_env("SYMMETRY_REQUEST_HASH_WRITE_MODE", "legacy") do
-      "legacy" -> :legacy
-      "canonical" -> :canonical
-      _ -> raise "SYMMETRY_REQUEST_HASH_WRITE_MODE must be legacy or canonical"
-    end
-
-  if enrollment_token == operator_token do
-    raise "SYMMETRY_ENROLLMENT_TOKEN and SYMMETRY_OPERATOR_TOKEN must differ"
-  end
-
-  goals = Application.get_env(:symmetry_control, :goals) || []
-  goals = Keyword.put(goals, :rollout_enabled, goals_rollout_enabled)
-
-  config :symmetry_control, :goals, goals
-
-  config :symmetry_control, :integrations,
-    syncer_enabled: true,
-    sync_interval_ms: integration_sync_interval_ms
-
-  config :symmetry_control, :orchestration,
-    enrollment_token: enrollment_token,
-    operator_token: operator_token,
-    heartbeat_interval_ms: positive_integer.("SYMMETRY_HEARTBEAT_INTERVAL_MS", "5000"),
-    poll_interval_ms: positive_integer.("SYMMETRY_POLL_INTERVAL_MS", "5000"),
-    lease_duration_ms: lease_duration_ms,
-    assignment_duration_ms: positive_integer.("SYMMETRY_ASSIGNMENT_DURATION_MS", "30000"),
-    reaper_interval_ms: positive_integer.("SYMMETRY_REAPER_INTERVAL_MS", "5000"),
-    portal_session_max_age_seconds: positive_integer.("SYMMETRY_PORTAL_SESSION_MAX_AGE_SECONDS", "28800"),
-    request_hash_write_mode: request_hash_write_mode,
-    reaper_enabled: true,
-    scheduler_enabled: true
+blank_to_nil = fn
+  nil -> nil
+  value -> if String.trim(value) == "", do: nil, else: String.trim(value)
 end
 
 if config_env() == :prod do
-  database_url =
-    System.get_env("DATABASE_URL") ||
-      raise """
-      environment variable DATABASE_URL is missing.
-      For example: ecto://USER:PASS@HOST/DATABASE
-      """
+  config :symmetry_control, SymmetryControl.Repo, pool_size: String.to_integer(System.get_env("POOL_SIZE", "10"))
 
-  maybe_ipv6 = if System.get_env("ECTO_IPV6") in ~w(true 1), do: [:inet6], else: []
-
-  # The secret key base is used to sign/encrypt cookies and other secrets.
-  # A default value is used in config/dev.exs and config/test.exs but you
-  # want to use a different value for prod and you most likely don't want
-  # to check this value into version control, so we use an environment
-  # variable instead.
-  secret_key_base =
-    System.get_env("SECRET_KEY_BASE") ||
-      raise """
-      environment variable SECRET_KEY_BASE is missing.
-      You can generate one by calling: mix phx.gen.secret
-      """
-
-  # For machines with several cores, consider starting multiple pools of `pool_size`
-  # pool_count: 4,
-  host = System.fetch_env!("PHX_HOST")
-
-  config :symmetry_control, SymmetryControl.Repo,
-    url: database_url,
-    pool_size: String.to_integer(System.get_env("POOL_SIZE") || "10"),
-    # ssl: true,
-    socket_options: maybe_ipv6
+  if database_url = System.get_env("DATABASE_URL") do
+    config :symmetry_control, SymmetryControl.Repo, url: database_url
+  end
 
   config :symmetry_control, SymmetryControlWeb.Endpoint,
-    url: [host: host, port: 443, scheme: "https"],
-    http: [
-      # Enable IPv6 and bind on all interfaces.
-      # Set it to  {0, 0, 0, 0, 0, 0, 0, 1} for local network only access.
-      # See the documentation on https://bandit.hexdocs.pm/Bandit.html#t:options/0
-      # for details about using IPv6 vs IPv4 and loopback vs public addresses.
-      ip: {0, 0, 0, 0, 0, 0, 0, 0}
-    ],
-    secret_key_base: secret_key_base
+    secret_key_base: System.fetch_env!("SECRET_KEY_BASE"),
+    url: [host: System.get_env("PHX_HOST", "localhost")]
 
-  config :symmetry_control, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
+  config :symmetry_control, :contracts, directory: System.get_env("SYMMETRY_CONTRACTS_DIR", "/app/contracts")
+
+  for variable <- ["ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "SYMMETRY_CLOAK_PRIMARY_KEY"] do
+    if is_nil(blank_to_nil.(System.get_env(variable))) do
+      raise "#{variable} must be set to a non-empty value in production"
+    end
+  end
 end
+
+public_origin =
+  if config_env() == :prod do
+    System.fetch_env!("SYMMETRY_PUBLIC_ORIGIN")
+  else
+    System.get_env("SYMMETRY_PUBLIC_ORIGIN", "http://localhost:4000")
+  end
+
+tenant_id = blank_to_nil.(System.get_env("ENTRA_TENANT_ID"))
+client_id = blank_to_nil.(System.get_env("ENTRA_CLIENT_ID"))
+
+allowed_tenant_ids =
+  "ENTRA_ALLOWED_TENANT_IDS"
+  |> System.get_env("")
+  |> String.split(",", trim: true)
+  |> Enum.map(&String.trim/1)
+
+dev_auth_bypass = System.get_env("SYMMETRY_DEV_AUTH_BYPASS")
+dev_auth_bypass_set? = dev_auth_bypass not in [nil, ""]
+public_uri = URI.parse(public_origin)
+loopback_origin? = public_uri.host in ["localhost", "127.0.0.1", "::1"]
+insecure_local_origin_allowed? = System.get_env("SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN") == "1"
+
+jwks_url_env = blank_to_nil.(System.get_env("ENTRA_JWKS_URL"))
+expected_jwks_url = if tenant_id, do: "https://login.microsoftonline.com/#{tenant_id}/discovery/v2.0/keys"
+
+if config_env() == :prod and not is_nil(jwks_url_env) and jwks_url_env != expected_jwks_url do
+  raise "ENTRA_JWKS_URL must match the exact HTTPS tenant discovery endpoint in production"
+end
+
+effective_jwks_url =
+  if config_env() == :prod do
+    expected_jwks_url
+  else
+    jwks_url_env || expected_jwks_url
+  end
+
+config :symmetry_control, :allow_loopback_jwks, config_env() != :prod
+
+config :symmetry_control, :entra,
+  tenant_id: tenant_id,
+  allowed_tenant_ids: allowed_tenant_ids,
+  client_id: client_id,
+  required_group_id: blank_to_nil.(System.get_env("ENTRA_REQUIRED_GROUP_ID")),
+  jwks_url: effective_jwks_url,
+  issuer:
+    blank_to_nil.(System.get_env("ENTRA_ISSUER")) ||
+      if(tenant_id, do: "https://login.microsoftonline.com/#{tenant_id}/v2.0"),
+  ws_grant_seconds: 300
+
+config :symmetry_control, :require_entra_config, config_env() == :prod
+
+if config_env() == :prod and public_uri.scheme != "https" and
+     not (loopback_origin? and insecure_local_origin_allowed?) do
+  raise "SYMMETRY_PUBLIC_ORIGIN must use https in production; a loopback http origin is only " <>
+          "accepted with SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN=1"
+end
+
+config :symmetry_control, :session,
+  public_origin: public_origin,
+  secure_cookies: public_uri.scheme == "https"
+
+if config_env() == :prod and dev_auth_bypass_set? do
+  raise "SYMMETRY_DEV_AUTH_BYPASS must never be present in a production release"
+end
+
+if config_env() != :prod do
+  config :symmetry_control, :dev_auth_bypass, dev_auth_bypass == "1"
+end
+
+primary_key =
+  case System.get_env("SYMMETRY_CLOAK_PRIMARY_KEY") do
+    nil -> :binary.copy(<<11>>, 32)
+    encoded -> Base.decode64!(encoded)
+  end
+
+retired_keys =
+  "SYMMETRY_CLOAK_RETIRED_KEYS"
+  |> System.get_env("")
+  |> String.split(",", trim: true)
+  |> Enum.map(&Base.decode64!/1)
+
+primary_key_id = blank_to_nil.(System.get_env("SYMMETRY_CLOAK_PRIMARY_KEY_ID")) || "primary"
+
+if config_env() == :prod and is_nil(blank_to_nil.(System.get_env("SYMMETRY_CLOAK_PRIMARY_KEY_ID"))) do
+  raise "SYMMETRY_CLOAK_PRIMARY_KEY_ID must be explicitly configured in production so key rotations preserve ciphertext tags"
+end
+
+retired_key_ids =
+  "SYMMETRY_CLOAK_RETIRED_KEY_IDS"
+  |> System.get_env("")
+  |> String.split(",", trim: true)
+  |> Enum.map(&String.trim/1)
+
+if config_env() == :prod and retired_keys != [] and retired_key_ids == [] do
+  raise "SYMMETRY_CLOAK_RETIRED_KEY_IDS must be explicitly configured when SYMMETRY_CLOAK_RETIRED_KEYS is set in production"
+end
+
+retired_key_ids =
+  if retired_key_ids == [] do
+    Enum.map(1..length(retired_keys)//1, &"retired-#{&1}")
+  else
+    retired_key_ids
+  end
+
+if length(retired_key_ids) != length(retired_keys) do
+  raise "SYMMETRY_CLOAK_RETIRED_KEY_IDS must name exactly one id per SYMMETRY_CLOAK_RETIRED_KEYS entry"
+end
+
+if byte_size(primary_key) != 32 do
+  raise "SYMMETRY_CLOAK_PRIMARY_KEY must decode to exactly 32 bytes"
+end
+
+if Enum.any?(retired_keys, &(byte_size(&1) != 32)) do
+  raise "every SYMMETRY_CLOAK_RETIRED_KEYS entry must decode to exactly 32 bytes"
+end
+
+config :symmetry_control, :vault_keys,
+  primary: %{id: primary_key_id, key: primary_key},
+  retired: Enum.map(Enum.zip(retired_key_ids, retired_keys), fn {id, key} -> %{id: id, key: key} end)

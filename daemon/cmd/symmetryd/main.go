@@ -1,0 +1,329 @@
+// Command symmetryd supervises local coding-agent CLIs for one Symmetry instance.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/config"
+	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/enroll"
+	"github.com/wxxb789/symmetry/daemon/internal/replay"
+	"github.com/wxxb789/symmetry/daemon/internal/secrets"
+	"github.com/wxxb789/symmetry/daemon/internal/state"
+)
+
+const version = "2.0.0"
+
+func main() {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		printUsage(stderr)
+		return errors.New("a subcommand is required")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+
+	switch args[0] {
+	case "version", "--version", "-v":
+		_, err := fmt.Fprintf(stdout, "symmetryd %s\n", version)
+		return err
+	case "status":
+		return runStatus(ctx, args[1:], stdout)
+	case "enroll":
+		return runEnroll(ctx, args[1:], stdout)
+	case "recover":
+		return runRecover(ctx, args[1:], stdout)
+	case "help", "--help", "-h":
+		printUsage(stdout)
+		return nil
+	default:
+		printUsage(stderr)
+		return fmt.Errorf("unknown subcommand %q", args[0])
+	}
+}
+
+func runStatus(ctx context.Context, args []string, stdout io.Writer) error {
+	flags := flag.NewFlagSet("status", flag.ContinueOnError)
+	statePath := flags.String("state", "", "state database path")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+
+	loaded, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if *statePath != "" {
+		loaded.StatePath = *statePath
+	}
+
+	store, err := state.Open(loaded.StatePath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	enrollment, err := store.Enrollment(ctx)
+	if err != nil {
+		return err
+	}
+	if enrollment == nil {
+		_, err := fmt.Fprintln(stdout, "not enrolled")
+		return err
+	}
+
+	_, err = fmt.Fprintf(stdout, "instance %s (%s) enrolled %s, token expires %s\n",
+		enrollment.InstanceID,
+		enrollment.InstanceKind,
+		enrollment.EnrolledAt.UTC().Format(time.RFC3339),
+		enrollment.ExpiresAt.UTC().Format(time.RFC3339),
+	)
+	return err
+}
+
+func runEnroll(ctx context.Context, args []string, stdout io.Writer) error {
+	flags := flag.NewFlagSet("enroll", flag.ContinueOnError)
+	statePath := flags.String("state", "", "state database path")
+	controlURL := flags.String("control", "", "control base URL")
+	automation := flags.Bool("automation", false, "enroll a dedicated automation instance")
+	reEnroll := flags.Bool("re-enroll", false, "explicitly re-enroll a revoked instance identity")
+	instanceIDFlag := flags.String("instance-id", "", "revoked instance ID for --re-enroll (defaults to persisted enrollment)")
+	hostname := flags.String("hostname", "", "reported hostname")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+
+	loaded, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if *statePath != "" {
+		loaded.StatePath = *statePath
+	}
+
+	host, err := os.Hostname()
+	if err != nil {
+		return err
+	}
+	if *hostname != "" {
+		host = *hostname
+	}
+
+	platformOS, platformArch, err := platform()
+	if err != nil {
+		return err
+	}
+
+	store, err := state.Open(loaded.StatePath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	explicitAutomation := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "automation" {
+			explicitAutomation = true
+		}
+	})
+
+	instanceKind := "member"
+	if *automation {
+		instanceKind = "automation"
+	}
+
+	var targetInstanceID string
+	if *reEnroll {
+		existing, err := store.Enrollment(ctx)
+		if err != nil {
+			return fmt.Errorf("read existing enrollment for --re-enroll: %w", err)
+		}
+		targetInstanceID = strings.TrimSpace(*instanceIDFlag)
+		if targetInstanceID == "" {
+			if existing == nil || existing.InstanceID == "" {
+				return errors.New("--re-enroll requires --instance-id or an existing local enrollment")
+			}
+			targetInstanceID = existing.InstanceID
+		}
+		if existing != nil {
+			if !explicitAutomation && existing.InstanceKind != "" {
+				instanceKind = existing.InstanceKind
+			}
+			if *controlURL == "" && existing.ControlURL != "" {
+				loaded.ControlURL = existing.ControlURL
+			}
+		}
+	}
+	if *controlURL != "" {
+		loaded.ControlURL = *controlURL
+	}
+
+	client, err := control.New(loaded.ControlURL)
+	if err != nil {
+		return err
+	}
+
+	authConfig, err := client.AuthConfig(ctx)
+	if err != nil {
+		return err
+	}
+
+	device := &enroll.DeviceClient{
+		AuthorityURL: authConfig.AuthorityURL,
+		ClientID:     authConfig.ClientID,
+		Scope:        authConfig.EnrollScope,
+	}
+
+	flow := &enroll.Flow{
+		Device: device,
+		Enroll: func(ctx context.Context, accessToken string) (*control.EnrollResult, error) {
+			attrs := control.EnrollAttrs{
+				InstanceKind:       instanceKind,
+				Hostname:           host,
+				OS:                 platformOS,
+				Arch:               platformArch,
+				MachineFingerprint: machineFingerprint(host, platformOS, platformArch),
+			}
+			if *reEnroll {
+				return client.ReEnroll(ctx, targetInstanceID, accessToken, attrs)
+			}
+			return client.Enroll(ctx, accessToken, attrs)
+		},
+		Save: func(ctx context.Context, result *control.EnrollResult) error {
+			secretStore := secrets.Default()
+			reference := secrets.Ref(loaded.ControlURL, result.InstanceID)
+			if err := secretStore.Set(ctx, reference, result.InstanceToken); err != nil {
+				return fmt.Errorf("store instance credential: %w", err)
+			}
+			digest := sha256.Sum256([]byte(result.InstanceToken))
+
+			return store.SaveEnrollment(ctx, state.Enrollment{
+				InstanceID:   result.InstanceID,
+				SecretRef:    reference,
+				TokenSHA256:  digest[:],
+				ExpiresAt:    result.TokenExpiresAt,
+				ControlURL:   loaded.ControlURL,
+				InstanceKind: instanceKind,
+				EnrolledAt:   time.Now().UTC(),
+			})
+		},
+		Out: stdout,
+	}
+
+	return flow.Run(ctx)
+}
+
+func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
+	flags := flag.NewFlagSet("recover", flag.ContinueOnError)
+	statePath := flags.String("state", "", "state database path")
+	controlURL := flags.String("control", "", "control base URL")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+
+	loaded, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if *statePath != "" {
+		loaded.StatePath = *statePath
+	}
+
+	store, err := state.Open(loaded.StatePath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	enrollment, err := store.Enrollment(ctx)
+	if err != nil {
+		return fmt.Errorf("read enrollment: %w", err)
+	}
+	if enrollment == nil {
+		return errors.New("daemon is not enrolled")
+	}
+	if enrollment.ControlURL == "" {
+		return errors.New("enrollment has no control URL")
+	}
+
+	enrolledURL := strings.TrimRight(enrollment.ControlURL, "/")
+	requestedURL := strings.TrimRight(*controlURL, "/")
+	if requestedURL == "" {
+		requestedURL = strings.TrimRight(os.Getenv("SYMMETRY_CONTROL_URL"), "/")
+	}
+	if requestedURL != "" && requestedURL != enrolledURL {
+		return fmt.Errorf("control URL %q does not match enrolled control URL %q", requestedURL, enrolledURL)
+	}
+
+	client, err := control.New(enrollment.ControlURL)
+	if err != nil {
+		return err
+	}
+
+	runner := &replay.Runner{
+		Store:   store,
+		Secrets: secrets.Default(),
+		Client:  client,
+		Out:     stdout,
+	}
+	result, err := runner.Run(ctx)
+	if err != nil && !result.CheckpointBusy {
+		return err
+	}
+
+	_, writeErr := fmt.Fprintf(
+		stdout,
+		"recovered %d effect(s): %d replayed, %d still pending\n",
+		result.Acknowledged,
+		result.Replayed,
+		result.Pending,
+	)
+	return errors.Join(err, writeErr)
+}
+
+func platform() (string, string, error) {
+	switch runtime.GOOS {
+	case "windows", "linux", "darwin":
+	default:
+		return "", "", fmt.Errorf("unsupported operating system %q", runtime.GOOS)
+	}
+	switch runtime.GOARCH {
+	case "amd64", "arm64":
+	default:
+		return "", "", fmt.Errorf("unsupported architecture %q", runtime.GOARCH)
+	}
+	return runtime.GOOS, runtime.GOARCH, nil
+}
+
+func machineFingerprint(host, platformOS, platformArch string) string {
+	digest := sha256.Sum256([]byte(host + "|" + platformOS + "|" + platformArch))
+	return "fp:" + hex.EncodeToString(digest[:])
+}
+
+func printUsage(writer io.Writer) {
+	fmt.Fprint(writer, `symmetryd `+version+`
+
+Usage:
+  symmetryd enroll [--re-enroll] [--instance-id ID] [--automation] [--hostname NAME] [--control URL] [--state PATH]
+  symmetryd recover [--control URL] [--state PATH]
+  symmetryd status [--state PATH]
+  symmetryd version
+`)
+}

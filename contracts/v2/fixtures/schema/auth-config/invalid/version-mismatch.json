@@ -1,0 +1,8 @@
+{
+  "schema_version": "symmetry.v1.auth_config",
+  "authority_url": "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0",
+  "client_id": "11111111-2222-3333-4444-555555555555",
+  "tenant_id": "11111111-2222-3333-4444-555555555555",
+  "browser_scopes": ["openid"],
+  "enroll_scope": "api://11111111-2222-3333-4444-555555555555/Instance.Enroll"
+}

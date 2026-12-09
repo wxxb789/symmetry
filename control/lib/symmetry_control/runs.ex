@@ -1,0 +1,639 @@
+defmodule SymmetryControl.Runs do
+  @moduledoc """
+  Fenced run progress and bounded late-terminal settlement.
+
+  Every terminal decision and progress write happens inside one transaction that locks the
+  authoritative `runs` row and re-reads `execution_requests.current_generation` plus the
+  current lease. A superseded generation, a replaced claim, a settled run, and an expired
+  live lease therefore fail closed instead of writing through stale data loaded earlier.
+
+  A new terminal transition is accepted within `lease_expires_at + 8 minutes`; an exact
+  stored `(run_id, transition_id)` plus RFC 8785 canonical body replay stays idempotent
+  forever, including after a daemon restart that presents only its durable
+  `instance_token`.
+  """
+
+  import Ecto.Query
+
+  alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Accounts.Token
+  alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Repo
+
+  @type receipt_error ::
+          :receipt_not_found
+          | :unauthorized
+          | :idempotency_conflict
+          | :invalid_receipt
+          | :ownership_lost
+
+  @terminal_grace_seconds 480
+  @run_columns [
+    :id,
+    :execution_request_id,
+    :instance_id,
+    :generation,
+    :claim_id,
+    :state,
+    :terminal_transition_id,
+    :terminal_body_sha256,
+    :terminal_body,
+    :terminal_accepted_at
+  ]
+
+  @type settlement_error ::
+          :run_not_found
+          | :unauthorized
+          | :ownership_lost
+          | :idempotency_conflict
+          | :terminal_already_settled
+          | :terminal_grace_expired
+          | :lease_expired
+
+  @spec settle_terminal(String.t(), String.t(), map(), Credential.t()) ::
+          {:ok, {:accepted | :replayed, map()}} | {:error, settlement_error()}
+  def settle_terminal(run_id, transition_id, body, credential) do
+    digest = CanonicalJson.sha256(body)
+
+    Repo.transaction(fn ->
+      run = lock_run!(run_id)
+      authorize_run!(run, credential)
+
+      cond do
+        run.terminal_transition_id == transition_id ->
+          verify_locked_run_token!(run, credential)
+          replay(run, digest)
+
+        not is_nil(run.terminal_transition_id) ->
+          Repo.rollback(:terminal_already_settled)
+
+        true ->
+          request = lock_request!(run.execution_request_id)
+          authorize_fence!(run, request, body)
+          lease = lock_lease!(run)
+          authorize_locked_lease!(run, lease, credential)
+          authorize_runtime_epoch!(lease, expected_runtime_epoch(body, credential))
+          authorize_grace!(lease)
+          settle(run, lease, transition_id, body, digest)
+      end
+    end)
+  end
+
+  defp lock_run!(run_id) do
+    with {:ok, uuid} <- Ecto.UUID.cast(run_id),
+         %{} = run <-
+           Repo.one(
+             from(r in "runs", where: r.id == type(^uuid, :binary_id), select: map(r, ^@run_columns), lock: "FOR UPDATE")
+           ) do
+      normalize_run(run)
+    else
+      _other -> Repo.rollback(:run_not_found)
+    end
+  end
+
+  defp lock_request!(execution_request_id) do
+    from(e in "execution_requests",
+      where: e.id == type(^execution_request_id, :binary_id),
+      select: %{current_generation: e.current_generation, epoch_id: e.epoch_id, state: e.state},
+      lock: "FOR UPDATE"
+    )
+    |> Repo.one()
+    |> case do
+      nil -> Repo.rollback(:run_not_found)
+      request -> request
+    end
+  end
+
+  defp lock_lease!(run) do
+    from(l in "leases",
+      where: l.run_id == type(^run.id, :binary_id),
+      select: %{
+        claim_id: l.claim_id,
+        lease_token_sha256: l.lease_token_sha256,
+        runtime_epoch: l.runtime_epoch,
+        expires_at: l.expires_at
+      },
+      lock: "FOR UPDATE"
+    )
+    |> Repo.one()
+    |> case do
+      nil -> Repo.rollback(:terminal_grace_expired)
+      lease -> Map.update!(lease, :claim_id, &uuid_string/1)
+    end
+  end
+
+  defp replay(run, digest) do
+    stored = run.terminal_body_sha256 || <<>>
+
+    if byte_size(stored) == byte_size(digest) and Token.secure_compare(stored, digest) do
+      {:replayed, receipt(run, true)}
+    else
+      Repo.rollback(:idempotency_conflict)
+    end
+  end
+
+  defp authorize_fence!(run, request, body) do
+    cond do
+      run.claim_id != body["claim_id"] -> Repo.rollback(:ownership_lost)
+      run.generation != body["generation"] -> Repo.rollback(:ownership_lost)
+      request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
+      true -> :ok
+    end
+  end
+
+  # Enforce authoritative lease claim binding inside the locked transaction and re-verify
+  # run-token hash against the locked lease so post-auth rotation/revocation cannot slip through.
+  defp authorize_locked_lease!(run, lease, %Credential{kind: :run_token, raw_token: raw_token}) do
+    cond do
+      lease.claim_id != run.claim_id ->
+        Repo.rollback(:ownership_lost)
+
+      not (is_binary(raw_token) and Token.secure_compare(lease.lease_token_sha256, Token.hash(raw_token))) ->
+        Repo.rollback(:unauthorized)
+
+      true ->
+        :ok
+    end
+  end
+
+  defp authorize_locked_lease!(run, lease, %Credential{kind: :instance_token}) do
+    if lease.claim_id == run.claim_id, do: :ok, else: Repo.rollback(:ownership_lost)
+  end
+
+  defp verify_locked_run_token!(run, %Credential{kind: :run_token, raw_token: raw_token}) do
+    case Repo.one(
+           from(l in "leases",
+             where: l.run_id == type(^run.id, :binary_id),
+             select: %{lease_token_sha256: l.lease_token_sha256},
+             lock: "FOR UPDATE"
+           )
+         ) do
+      %{lease_token_sha256: stored} when is_binary(raw_token) ->
+        if Token.secure_compare(stored, Token.hash(raw_token)), do: :ok, else: Repo.rollback(:unauthorized)
+
+      _other ->
+        Repo.rollback(:unauthorized)
+    end
+  end
+
+  defp verify_locked_run_token!(_run, _credential), do: :ok
+
+  # Runtime epoch is owned by the lease (distinct from workroom/execution_request.epoch_id):
+  # non-negative integer; if a caller supplies an expected runtime_epoch it must match,
+  # and runtime_epoch must remain valid (>= 0) on the locked lease.
+  defp authorize_runtime_epoch!(%{runtime_epoch: epoch}, expected_epoch) do
+    cond do
+      not is_integer(epoch) or epoch < 0 ->
+        Repo.rollback(:ownership_lost)
+
+      expected_epoch == :required ->
+        Repo.rollback(:ownership_lost)
+
+      is_integer(expected_epoch) and expected_epoch != epoch ->
+        Repo.rollback(:ownership_lost)
+
+      true ->
+        :ok
+    end
+  end
+
+  defp expected_runtime_epoch(%{"runtime_epoch" => epoch}, _credential) when is_integer(epoch) and epoch >= 0, do: epoch
+
+  defp expected_runtime_epoch(_body, _credential), do: :required
+
+  defp authorize_grace!(lease) do
+    if DateTime.after?(now(), DateTime.shift(lease.expires_at, second: @terminal_grace_seconds)) do
+      Repo.rollback(:terminal_grace_expired)
+    else
+      :ok
+    end
+  end
+
+  defp settle(run, lease, transition_id, body, digest) do
+    {updated, _rows} =
+      Repo.update_all(
+        from(r in "runs",
+          where:
+            r.id == type(^run.id, :binary_id) and is_nil(r.terminal_transition_id) and
+              r.claim_id == type(^run.claim_id, :binary_id) and r.generation == ^run.generation
+        ),
+        set: [
+          state: body["state"],
+          terminal_transition_id: transition_id,
+          terminal_body_sha256: digest,
+          terminal_body: body,
+          terminal_accepted_at: now(),
+          updated_at: now()
+        ]
+      )
+
+    case updated do
+      1 ->
+        accepted = %{run | terminal_transition_id: transition_id, state: body["state"], terminal_body_sha256: digest}
+        {:accepted, receipt(accepted, false)}
+
+      0 ->
+        classify_lost_race!(run, transition_id, digest, lease)
+    end
+  end
+
+  defp classify_lost_race!(run, transition_id, digest, _lease) do
+    case lock_run!(run.id) do
+      %{terminal_transition_id: ^transition_id} = reloaded ->
+        case replay(reloaded, digest) do
+          {:replayed, receipt} -> {:replayed, receipt}
+          other -> other
+        end
+
+      %{terminal_transition_id: nil} ->
+        Repo.rollback(:ownership_lost)
+
+      _reloaded ->
+        Repo.rollback(:terminal_already_settled)
+    end
+  end
+
+  defp receipt(run, replayed) do
+    %{
+      "run_id" => run.id,
+      "transition_id" => run.terminal_transition_id,
+      "state" => run.state,
+      "replayed" => replayed
+    }
+  end
+
+  defp authorize_run!(run, %Credential{kind: :run_token, id: run_id}) do
+    if run.id == run_id, do: :ok, else: Repo.rollback(:unauthorized)
+  end
+
+  defp authorize_run!(run, %Credential{kind: :instance_token, instance_id: instance_id}) do
+    if run.instance_id == instance_id, do: :ok, else: Repo.rollback(:unauthorized)
+  end
+
+  defp authorize_run!(_run, _credential), do: Repo.rollback(:unauthorized)
+
+  @spec record_progress(String.t(), map(), Credential.t()) :: :ok | {:error, settlement_error()}
+  def record_progress(run_id, attrs, %Credential{kind: :run_token, id: run_id} = credential) do
+    run_id
+    |> progress_transaction(attrs, credential)
+    |> case do
+      {:ok, :ok} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def record_progress(_run_id, _attrs, _credential), do: {:error, :unauthorized}
+
+  defp progress_transaction(run_id, attrs, credential) do
+    Repo.transaction(fn ->
+      run = lock_run!(run_id)
+      request = lock_request!(run.execution_request_id)
+      lease = lock_lease!(run)
+      authorize_locked_lease!(run, lease, credential)
+      authorize_runtime_epoch!(lease, Map.get(attrs, :runtime_epoch, :required))
+      authorize_progress!(run, request, lease)
+      apply_progress(run, attrs)
+    end)
+  end
+
+  defp authorize_progress!(run, request, lease) do
+    cond do
+      not is_nil(run.terminal_transition_id) -> Repo.rollback(:terminal_already_settled)
+      request.current_generation != run.generation -> Repo.rollback(:ownership_lost)
+      lease.claim_id != run.claim_id -> Repo.rollback(:ownership_lost)
+      DateTime.after?(now(), lease.expires_at) -> Repo.rollback(:lease_expired)
+      true -> :ok
+    end
+  end
+
+  defp apply_progress(run, attrs) do
+    {updated, _rows} =
+      Repo.update_all(
+        from(r in "runs",
+          where:
+            r.id == type(^run.id, :binary_id) and is_nil(r.terminal_transition_id) and
+              r.observed_room_seq <= ^attrs.observed_room_seq
+        ),
+        set: [observed_room_seq: attrs.observed_room_seq, updated_at: now()]
+      )
+
+    case updated do
+      1 -> :ok
+      0 -> Repo.rollback(:terminal_already_settled)
+    end
+  end
+
+  @doc """
+  Records an idempotent switch/stop-proof receipt for an instance's owned run/handoff.
+
+  First acceptance locks both the handoff and the authoritative `worktree_claims` row,
+  verifying that `switch_id` is the active switch and `from_run_id` / `owner_fence` match
+  the locked writer claim before recording stop evidence (`state = "stop_proven"`) and
+  clearing the fenced writer claim. Replays of already-stored evidence never mutate a
+  replacement claim or handoff.
+  """
+  @spec record_stop_proof(String.t(), map(), Credential.t()) ::
+          {:ok, {:accepted | :replayed, map()}} | {:error, receipt_error()}
+  def record_stop_proof(switch_id, body, %Credential{kind: :instance_token, instance_id: instance_id}) do
+    with {:ok, switch_uuid} <- Ecto.UUID.cast(switch_id),
+         {:ok, from_run_uuid} <- Ecto.UUID.cast(body["from_run_id"] || ""),
+         {:ok, worktree_uuid} <- Ecto.UUID.cast(body["worktree_id"] || ""),
+         true <- body["switch_id"] == switch_id do
+      Repo.transaction(fn ->
+        handoff =
+          Repo.one(
+            from(h in "agent_switch_handoffs",
+              join: r in "runs",
+              on: r.id == h.from_run_id,
+              where: h.switch_id == type(^switch_uuid, :binary_id),
+              select: %{
+                id: h.id,
+                switch_id: h.switch_id,
+                worktree_id: h.worktree_id,
+                from_run_id: h.from_run_id,
+                from_fence: h.from_fence,
+                instance_id: r.instance_id,
+                state: h.state,
+                stop_proof: h.stop_proof,
+                fidelity: h.fidelity
+              },
+              lock: "FOR UPDATE"
+            )
+          )
+
+        cond do
+          is_nil(handoff) ->
+            Repo.rollback(:receipt_not_found)
+
+          uuid_string(handoff.instance_id) != instance_id ->
+            Repo.rollback(:unauthorized)
+
+          handoff.from_run_id != Ecto.UUID.dump!(from_run_uuid) or
+              handoff.worktree_id != Ecto.UUID.dump!(worktree_uuid) ->
+            Repo.rollback(:idempotency_conflict)
+
+          handoff.state in ["stop_proven", "completed"] and not is_nil(handoff.stop_proof) ->
+            if CanonicalJson.sha256(handoff.stop_proof) == CanonicalJson.sha256(body["stop_proof"]) and
+                 CanonicalJson.sha256(handoff.fidelity) == CanonicalJson.sha256(body["fidelity"]) do
+              {:replayed, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => true, "outcome" => "replayed"}}
+            else
+              Repo.rollback(:idempotency_conflict)
+            end
+
+          handoff.state != "pending" ->
+            Repo.rollback(:ownership_lost)
+
+          true ->
+            claim =
+              Repo.one(
+                from(c in "worktree_claims",
+                  where:
+                    c.instance_id == type(^instance_id, :binary_id) and
+                      c.worktree_id == type(^worktree_uuid, :binary_id),
+                  select: %{
+                    owner_run_id: c.owner_run_id,
+                    owner_fence: c.owner_fence,
+                    active_switch_id: c.active_switch_id,
+                    fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
+                    lock_version: c.lock_version
+                  },
+                  lock: "FOR UPDATE"
+                )
+              )
+
+            authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid)
+
+            Repo.update_all(
+              from(h in "agent_switch_handoffs", where: h.id == ^handoff.id),
+              set: [state: "stop_proven", stop_proof: body["stop_proof"], fidelity: body["fidelity"], updated_at: now()]
+            )
+
+            Repo.update_all(
+              from(c in "worktree_claims",
+                where:
+                  c.instance_id == type(^instance_id, :binary_id) and
+                    c.worktree_id == type(^worktree_uuid, :binary_id)
+              ),
+              set: [
+                owner_run_id: nil,
+                owner_fence: nil,
+                fenced_until_stop_of_run_id: nil,
+                lock_version: claim.lock_version + 1,
+                updated_at: now()
+              ]
+            )
+
+            {:accepted, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => false, "outcome" => "accepted"}}
+        end
+      end)
+    else
+      _other -> {:error, :invalid_receipt}
+    end
+  end
+
+  def record_stop_proof(_switch_id, _body, _credential), do: {:error, :unauthorized}
+
+  defp authorize_active_switch_claim!(nil, _handoff, _switch_uuid, _from_run_uuid), do: Repo.rollback(:ownership_lost)
+
+  defp authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid) do
+    switch_bin = Ecto.UUID.dump!(switch_uuid)
+    from_run_bin = Ecto.UUID.dump!(from_run_uuid)
+
+    owner_matches? =
+      if is_nil(claim.owner_run_id) do
+        claim.fenced_until_stop_of_run_id == from_run_bin
+      else
+        claim.owner_run_id == from_run_bin
+      end
+
+    fence_matches? =
+      valid_fence?(handoff.from_fence) and
+        valid_fence?(claim.owner_fence) and
+        handoff.from_fence["claim_id"] == claim.owner_fence["claim_id"] and
+        handoff.from_fence["generation"] == claim.owner_fence["generation"] and
+        handoff.from_fence["runtime_epoch"] == claim.owner_fence["runtime_epoch"] and
+        CanonicalJson.sha256(handoff.from_fence) == CanonicalJson.sha256(claim.owner_fence)
+
+    if claim.active_switch_id == switch_bin and owner_matches? and fence_matches? do
+      :ok
+    else
+      Repo.rollback(:ownership_lost)
+    end
+  end
+
+  defp valid_fence?(%{"claim_id" => claim_id, "generation" => gen, "runtime_epoch" => epoch})
+       when is_binary(claim_id) and is_integer(gen) and gen >= 1 and is_integer(epoch) and epoch >= 0 do
+    match?({:ok, _}, Ecto.UUID.cast(claim_id))
+  end
+
+  defp valid_fence?(_fence), do: false
+
+  @doc """
+  Records an idempotent GDD stage / external-effect receipt keyed by `action_key`.
+
+  Only the instance bound to an admitted intent (`dispatch_admitted` or `running`) may
+  record the first receipt. Unadmitted (`pending`) intents, cross-instance callers, and
+  mode-generation mismatches fail closed; exact replays of terminal receipts stay idempotent.
+  """
+  @spec record_effect_receipt(String.t(), map(), Credential.t()) ::
+          {:ok, {:accepted | :replayed, map()}} | {:error, receipt_error()}
+  def record_effect_receipt(action_key, body, %Credential{kind: :instance_token, instance_id: instance_id}) do
+    with true <- is_binary(action_key) and body["action_key"] == action_key,
+         {:ok, task_uuid} <- Ecto.UUID.cast(body["task_id"] || "") do
+      Repo.transaction(fn ->
+        intent =
+          Repo.one(
+            from(g in "gdd_stage_intents",
+              where: g.action_key == ^action_key,
+              select: %{
+                id: g.id,
+                task_id: g.task_id,
+                mode_generation: g.mode_generation,
+                stage: g.stage,
+                subject_commit_oid: g.subject_commit_oid,
+                admitted_instance_id: g.admitted_instance_id,
+                admitted_run_id: g.admitted_run_id,
+                state: g.state,
+                remote_receipt: g.remote_receipt
+              },
+              lock: "FOR UPDATE"
+            )
+          )
+
+        cond do
+          is_nil(intent) ->
+            Repo.rollback(:receipt_not_found)
+
+          is_nil(intent.admitted_instance_id) ->
+            Repo.rollback(:ownership_lost)
+
+          uuid_string(intent.admitted_instance_id) != instance_id ->
+            Repo.rollback(:unauthorized)
+
+          intent.task_id != Ecto.UUID.dump!(task_uuid) or
+            intent.stage != body["stage"] or
+              intent.subject_commit_oid != body["subject_commit_oid"] ->
+            Repo.rollback(:idempotency_conflict)
+
+          intent.state in ["dispatch_admitted", "running"] ->
+            authorize_effect_fence!(intent, task_uuid, instance_id)
+
+            Repo.update_all(
+              from(g in "gdd_stage_intents", where: g.id == ^intent.id),
+              set: [state: body["state"], remote_receipt: body["remote_receipt"], updated_at: now()]
+            )
+
+            {:accepted, %{"kind" => "external_effect", "id" => action_key, "replayed" => false, "outcome" => "accepted"}}
+
+          intent.state in [
+            "succeeded",
+            "already_issued",
+            "potentially_issued",
+            "aborted_before_send",
+            "failed",
+            "unknown_needs_readback"
+          ] ->
+            if intent.state == body["state"] and
+                 CanonicalJson.sha256(intent.remote_receipt || %{}) ==
+                   CanonicalJson.sha256(body["remote_receipt"] || %{}) do
+              {:replayed, %{"kind" => "external_effect", "id" => action_key, "replayed" => true, "outcome" => "replayed"}}
+            else
+              Repo.rollback(:idempotency_conflict)
+            end
+
+          true ->
+            Repo.rollback(:ownership_lost)
+        end
+      end)
+    else
+      _other -> {:error, :invalid_receipt}
+    end
+  end
+
+  def record_effect_receipt(_action_key, _body, _credential), do: {:error, :unauthorized}
+
+  defp authorize_effect_fence!(intent, task_uuid, instance_id) do
+    if is_nil(intent.admitted_run_id) do
+      Repo.rollback(:ownership_lost)
+    end
+
+    if not is_binary(intent.subject_commit_oid) or intent.subject_commit_oid == "" do
+      Repo.rollback(:ownership_lost)
+    end
+
+    task =
+      Repo.one(
+        from(t in "tasks",
+          where: t.id == type(^task_uuid, :binary_id),
+          select: %{mode_generation: t.mode_generation},
+          lock: "FOR UPDATE"
+        )
+      )
+
+    if is_nil(task) or task.mode_generation != intent.mode_generation do
+      Repo.rollback(:ownership_lost)
+    end
+
+    task_bin = Ecto.UUID.dump!(task_uuid)
+
+    run =
+      Repo.one(
+        from(r in "runs",
+          join: e in "execution_requests",
+          on: e.id == r.execution_request_id,
+          join: l in "leases",
+          on: l.run_id == r.id,
+          where: r.id == ^intent.admitted_run_id,
+          select: %{
+            instance_id: r.instance_id,
+            generation: r.generation,
+            claim_id: r.claim_id,
+            subject_commit_oid: r.subject_commit_oid,
+            current_generation: e.current_generation,
+            task_id: e.task_id,
+            kind: e.kind,
+            stage: e.stage,
+            disposition: e.disposition,
+            lease_claim_id: l.claim_id
+          },
+          lock: "FOR UPDATE"
+        )
+      )
+
+    allowed_kinds = allowed_request_kinds_for_stage(intent.stage)
+
+    if is_nil(run) or
+         uuid_string(run.instance_id) != instance_id or
+         run.task_id != task_bin or
+         run.kind not in allowed_kinds or
+         run.stage != intent.stage or
+         not is_binary(run.subject_commit_oid) or
+         run.subject_commit_oid == "" or
+         run.subject_commit_oid != intent.subject_commit_oid or
+         run.disposition != "stage" or
+         run.generation != run.current_generation or
+         run.lease_claim_id != run.claim_id do
+      Repo.rollback(:ownership_lost)
+    end
+
+    :ok
+  end
+
+  defp allowed_request_kinds_for_stage("gates"), do: ["gate_check"]
+  defp allowed_request_kinds_for_stage("publish"), do: ["external_effect"]
+  defp allowed_request_kinds_for_stage(stage) when stage in ["implement", "simplify", "review"], do: ["gdd_stage"]
+  defp allowed_request_kinds_for_stage(_stage), do: []
+
+  defp normalize_run(run) do
+    run
+    |> Map.update!(:id, &uuid_string/1)
+    |> Map.update!(:execution_request_id, &uuid_string/1)
+    |> Map.update!(:instance_id, &uuid_string/1)
+    |> Map.update!(:claim_id, &uuid_string/1)
+  end
+
+  defp uuid_string(<<_::128>> = value), do: Ecto.UUID.load!(value)
+  defp uuid_string(value), do: value
+
+  defp now, do: DateTime.truncate(DateTime.utc_now(), :microsecond)
+end

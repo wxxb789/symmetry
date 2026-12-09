@@ -40,9 +40,9 @@ dialect.
 
 - [Why Symmetry](#why-symmetry)
 - [Architecture](#architecture)
-- [Native agent harnesses](#native-agent-harnesses)
-- [Engineering portal](#engineering-portal)
-- [Engineering connections](#engineering-connections)
+- [Coding-agent supervision](#coding-agent-supervision)
+- [Portal](#portal)
+- [External effects and connections](#external-effects-and-connections)
 - [Tech stack](#tech-stack)
 - [Getting started](#getting-started)
 - [Configuration and protocol](#configuration-and-protocol)
@@ -93,85 +93,56 @@ flowchart LR
 
 The repository is a small monorepo with two independently deployable services:
 
-- **`control/`** — the Elixir/OTP/Phoenix **control plane**. It owns orchestration
-  APIs, durable state transitions and live coordination, and it serves the
-  operator portal and API.
-- **`daemon/`** — the Go **execution daemon**. It runs on an execution machine,
-  owns machine-local agent and repository credentials, and reports execution
-  state to the control plane over a language-neutral protocol.
-- **`contracts/`** — canonical **JSON Schema** wire contracts plus generated
-  TypeScript (Effect 3) and Go types, shared by both sides.
-- **PostgreSQL** is the authoritative store for control state, tasks, runs,
-  leases and audit history. Live OTP state is reconstructible coordination
-  state, never durable business truth.
+- **`control/`** — the Elixir/OTP/Phoenix **control plane**. It owns authentication,
+  teams, projects, tasks, workrooms, run fences, archive FTS, and Team Dreaming.
+- **`daemon/`** — the Go **instance supervisor** (`symmetryd`). It enrolls the machine,
+  persists outbox/recovery state in a single-writer SQLite WAL database, and later
+  supervises installed coding-agent CLIs without implementing an agent loop.
+- **`contracts/`** — canonical **JSON Schema Draft 7** (`contracts/v2/`) shared by
+  Elixir, Go, and TypeScript after a strict raw-JSON scan.
+- **PostgreSQL 18** is the authoritative store for control state, run fences,
+  archive search, and Dreaming claims.
 
 The control plane never executes coding agents directly, and the daemon never
 owns shared orchestration truth. The cross-language contract is documented in
-[`docs/protocol-v1.md`](docs/protocol-v1.md).
+[design decisions](docs/design/README.md) and
+[architecture and auth](docs/design/architecture-and-auth.md).
 
-## Native agent harnesses
+## Coding-agent supervision
 
-Symmetry integrates with coding agents through native adapters in the Go daemon.
-Each adapter is probed for its installed version and reports only verified
-capabilities; unsupported controls fail closed instead of being emulated.
+Symmetry supervises installed coding-agent CLIs (Claude Code, Codex, OMP, Pi,
+OmO, OpenCode, DSH, Antigravity) instead of implementing an agent loop. v2
+retires exact-binary SHA-256 promotion gates: probes report an honest Capability
+Matrix and unsupported controls fail closed. Dynamic probing, managed harness
+bundle sync, and fail-closed pre-emission scrubbing land in Goal 0012.
 
-| Harness | Transport | Control model |
-| --- | --- | --- |
-| **Codex** | `codex app-server` over stdio JSON-RPC | Native thread/turn lifecycle; capability-probed steering, interrupt and approval mapping |
-| **Claude Code** | Headless CLI with JSON/stream-JSON output and explicit session resume | Next-turn guidance and process cancellation; no claimed safe pause without verified native support |
-| **pi** | Native `--mode rpc`, JSONL stdin/stdout | Prompt/steer/abort/session RPC mapping |
-| **OpenCode** | Daemon-owned loopback `serve`, HTTP API + SSE | Session/prompt/abort/event mapping with API-version-verified permissions |
+## Portal
 
-A `generic` adapter remains for legacy commands and deterministic fake-agent
-tests. Retained sessions, handoff and recovery are bounded by tested native
-versions and workspace fingerprints. See
-[`docs/design/harness.md`](docs/design/harness.md).
+`/portal` serves a Vite 8 + TypeScript shell that implements the zero-secret
+Entra PKCE login flow. Goal 0015 replaces it with the Solid 2.0 Workroom, Board,
+Sessions/Dreaming, and Fleet Console surfaces, and Goal 0016 completes the
+product experience. The server owns authorization and transition policy; the
+SPA only renders server state.
 
-## Engineering portal
+## External effects and connections
 
-The operator workspace is served at **`/portal`** and establishes a signed
-browser session from the configured operator token (never stored in browser
-storage). It groups work into projects and Kanban work items, connects
-repositories and CI, shows runtime and connection health, and presents agent runs
-with outcome-first detail while retaining paginated raw execution history.
-
-- **Projects and board** — create, edit, move and run work items; assign agent
-  profiles and machine-local workspace bindings.
-- **Runs and supervision** — start explicitly, then provide input, deliver
-  durable guidance, answer consequential decisions, pause, resume, cancel or
-  retry failed and cancelled work.
-- **Chat at `/portal/chat`** — workspace, project and run conversations. Start
-  work, inspect progress and deliver guidance. Ordinary questions are answered
-  from recorded evidence and do **not** interrupt execution; the control plane
-  does not make an extra language-model call.
-- **Attention workspace** — a single place for goals, blockers and pending
-  decisions.
-
-See [`docs/runbooks/portal.md`](docs/runbooks/portal.md) and
-[`docs/runbooks/chat-and-supervisory-control.md`](docs/runbooks/chat-and-supervisory-control.md).
-
-## Engineering connections
-
-GitHub and Azure DevOps connections import externally owned work, bind code and
-CI resources to projects, and refresh pull-request, review and pipeline state.
-
-Credentials are deliberately **not stored by Symmetry**. The control plane runs
-where the authenticated `gh` and `az` CLIs are available, requests tokens at call
-time, and keeps them inside the provider request process. Nothing is written to
-PostgreSQL or sent to execution daemons. See
-[`docs/runbooks/connections.md`](docs/runbooks/connections.md).
+External effects run on the instance through native `git`, `gh`, and `az`, with
+live pull-request head readback and all-state `action_key` reconciliation. The
+v1 server-side VCS mutation broker is retired. GitHub HMAC and Azure DevOps
+Basic service-hook receivers persist `webhook_deliveries` in the same PostgreSQL
+transaction as their Oban jobs.
 
 ## Tech stack
 
 | Layer | Technology |
 | --- | --- |
 | Control plane | Elixir 1.20, Erlang/OTP 29, Phoenix 1.8, Ecto, Oban, Bandit |
-| Execution daemon | Go 1.27, native harness adapters, process-tree containment |
+| Execution daemon | Go 1.27, supervised native CLIs, Windows Job Objects / Unix process groups, modernc SQLite WAL |
 | State | PostgreSQL 18 (authoritative), Phoenix Channels for wake hints only |
-| Contracts | JSON Schema Draft 7, generated TypeScript (Effect 3) and Go DTOs |
-| Portal | Phoenix-served workspace; React/Vite/TanStack/Effect frontend is the target under goal 0007 |
+| Contracts | JSON Schema Draft 7 (`contracts/v2/`), strict raw-JSON scanner, `ex_json_schema` / `jsonschema` / valibot |
+| Portal | Vite 8 + TypeScript Entra PKCE shell; Solid 2.0 target in Goal 0015 |
 | Deployment | Docker Compose for development, Nginx TLS edge for production |
-| Verification | ExUnit, Go tests, Node contract tests, Playwright browser acceptance, `pnpm contracts:check` |
+| Verification | ExUnit, `go test -race`, `pnpm contracts:check`, `pnpm --filter @symmetry/frontend build` |
 
 ## Getting started
 
@@ -181,26 +152,37 @@ Docker with Compose.
 
 ### Docker Compose (trusted-local development)
 
-The default `compose.yaml` is a trusted-local stack. It migrates PostgreSQL,
-starts `control`, and runs a deterministic fake agent through the real daemon
-execution path. PostgreSQL data is kept in the `postgres_data` volume and the
-control plane is published only to `127.0.0.1:4000` over HTTP.
+The default `compose.yaml` is a trusted-local stack. It migrates PostgreSQL and
+starts `control` on `http://localhost:4000` (bound to `127.0.0.1:4000`) over HTTP.
+Before starting, configure one Microsoft Entra app registration with:
+
+- **Single-page application (`spa`) platform** redirect URI `http://localhost:4000/portal/auth/callback`
+  (required for cross-origin browser PKCE token redemption via CORS; Web/Public-client redirect URIs are rejected by Entra for browser POSTs).
+- **Allow public client flows (`isFallbackPublicClient: true`)** enabled for RFC 8628 daemon device-code enrollment.
+- **Exposed API v2 access tokens**: expose scope `api://<client_id>/Instance.Enroll` and set
+  `api.requestedAccessTokenVersion: 2` in the app manifest so Entra issues `ver: "2.0"` access tokens matching the pinned `aud`.
+
+The daemon deliberately does not
+run inside this stack: an enrollment-initiated daemon must see a loopback control
+origin, so `symmetryd enroll --control http://localhost:4000` runs on the host.
+PostgreSQL data is kept in the `postgres_data` volume.
 
 ```sh
+export ENTRA_TENANT_ID="00000000-0000-0000-0000-000000000000"
+export ENTRA_CLIENT_ID="00000000-0000-0000-0000-000000000000"
 docker compose config
 docker compose up --build
-# open http://127.0.0.1:4000/portal
+# open http://localhost:4000/portal
 docker compose down
 ```
 
 Use `docker compose down -v` only when intentionally deleting local database
-data and the persisted GitHub/Azure CLI login state. The daemon image is a static
-Go binary and deliberately contains no machine-local coding-agent or repository
-credentials.
+data. The daemon image is a static Go binary and deliberately contains no
+machine-local coding-agent, repository, or provider credentials.
 
-### Local development (native Linux)
+### Local development
 
-Start PostgreSQL locally, then run the services from separate terminals:
+Start PostgreSQL 18 locally, then run the services from separate terminals:
 
 ```sh
 cd control
@@ -209,53 +191,64 @@ mix ecto.setup
 mix phx.server
 ```
 
+The control plane listens on `http://localhost:4000`. `/portal` serves the Vite login shell and
+`/api/v2/*` exposes the v2 API; `/api/v1/*` is retired and answers `410 protocol_retired`.
+
+Daemon enrollment is interactive:
+
 ```sh
 cd daemon
-go test ./...
-go run ./cmd/symmetry-daemon -config /absolute/path/to/daemon.json
+go test -race ./...
+go run ./cmd/symmetryd enroll --automation
+# open the printed verification URL and enter the user code
+go run ./cmd/symmetryd status
 ```
 
-The local control plane uses port `4000`, and `/portal` accepts the development
-operator token. A daemon using a plain HTTP URL must set
-`allow_insecure_http: true`; use that only for an explicitly trusted local or
-container network. Agent commands, workspace paths and allowed environment
-variables remain machine-local configuration. Start from the daemon
-configuration example in
-[`docs/runbooks/control-plane-and-daemon.md`](docs/runbooks/control-plane-and-daemon.md)
-and replace its paths with local absolute paths. The
-`cmd/symmetry-daemon/testdata` configuration is validation test data, not a
-runnable local profile.
+`symmetryd` keeps its single-writer SQLite WAL state at
+`$XDG_STATE_HOME/symmetry/v2/state.db` (Windows: `%LOCALAPPDATA%\symmetry\v2\state.db`). Plain
+HTTP control URLs are accepted only on loopback; every other control and Entra authority URL must
+use HTTPS. The 90-day `instance_token` lives in the OS credential store (Windows Credential
+Manager, macOS Keychain via `security`, or Linux Secret Service via `secret-tool`; headless CI/test
+hosts may opt into a `0600` file store only with `SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1`); only its
+lookup reference and SHA-256 digest are stored in SQLite. Legacy plaintext SQLite rows are dropped
+and vacuumed on open, and operators must revoke the old instance token on Control and re-run
+`symmetryd enroll --re-enroll` (passing `--instance-id <uuid>` if local state was cleared). After a
+crash, `go run ./cmd/symmetryd recover` replays durable terminal, stop-proof, and external-effect
+receipts byte-identically against the persisted enrolled Control URL and acknowledges each one only
+after Control confirms it with a schema-validated receipt.
 
 ### Production topology
 
-`compose.production.yaml` is an independent production topology: Nginx is the
-only public service, terminating TLS on ports `80` and `443`, while the control
-plane remains on a private Docker network. It requires deployment-provided
-database, application, enrollment, operator and TLS credentials. See the
-production deployment section in
-[`docs/runbooks/control-plane-and-daemon.md`](docs/runbooks/control-plane-and-daemon.md).
+`compose.production.yaml` is an independent production topology: Nginx is the only public service,
+terminating TLS on ports `80` and `443`, while the control plane remains on a private Docker
+network. It requires deployment-provided PostgreSQL, `SECRET_KEY_BASE`, `SYMMETRY_PUBLIC_ORIGIN`,
+the Microsoft Entra app registration (`ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, optional
+`ENTRA_REQUIRED_GROUP_ID`), and the ordered `SYMMETRY_CLOAK_PRIMARY_KEY` /
+`SYMMETRY_CLOAK_PRIMARY_KEY_ID` plus `SYMMETRY_CLOAK_RETIRED_KEYS` /
+`SYMMETRY_CLOAK_RETIRED_KEY_IDS` key ring. When rotating keys, keep the old primary's ID in
+`SYMMETRY_CLOAK_RETIRED_KEY_IDS` alongside its key in `SYMMETRY_CLOAK_RETIRED_KEYS` and assign a
+new distinct ID to `SYMMETRY_CLOAK_PRIMARY_KEY_ID` so existing `AES.GCM.V1.<id>` ciphertext stays
+decryptable.
 
 ## Configuration and protocol
 
-- **Operator API** — create tasks at `POST /api/v1/tasks` and durable cancel,
-  input, guidance, pause or resume instructions at
-  `POST /api/v1/tasks/{task_id}/commands`. Supervisory controls require a
-  compatible runtime and an explicit generation. Both write operations require
-  an `Idempotency-Key`; task commands return command resources rather than task
-  snapshots.
-- **Daemon protocol** — the daemon registers, claims work, renews leases,
-  journals events, records evidence and usage, and acknowledges commands over
-  the versioned HTTP contract. Phoenix Channels carry wake hints only; HTTP
-  performs every consequential transition.
-- **Agent input** — `input_mode: "goal"` sends the plain-text task goal, while
-  `input_mode: "json"` sends one JSON envelope with `goal` and structured
-  `input`. The separate `provider_access: true` profile option explicitly
-  enables the scoped provider broker for that JSON consumer.
-- **Contracts** — JSON Schema Draft 7 is the wire authority. Regenerate and
-  verify with `pnpm contracts:generate` and `pnpm contracts:check`.
+- **Wire contracts** — canonical JSON Schema Draft 7 in `contracts/v2/`, validated identically in
+  Elixir (`ex_json_schema`), Go (`santhosh-tekuri/jsonschema`), and TypeScript (`valibot` plus the
+  shared corpus) after a strict raw-JSON scan that rejects duplicate members, invalid UTF-8, and
+  integers outside the IEEE-754 safe range. Verify with `pnpm contracts:check`.
+- **Authentication** — zero-secret Microsoft Entra ID. Browser sign-in uses a server-bound PKCE
+  login transaction and an `HttpOnly` session cookie; daemon enrollment uses the Device Code Flow
+  and redeems only a delegated v2 API access token carrying `Instance.Enroll`.
+- **Credentials** — `user_session`, `instance_token`, `run_token`, and `recall_mcp_token` are
+  re-checked at every HTTP, WebSocket, MCP, and run use against expiry, `users.disabled_at IS NULL`,
+  parent-credential revocation, and bounded Entra group revalidation.
+- **Runs** — PostgreSQL owns `execution_requests`, `runs`, and `leases` fences. Terminal settlement
+  accepts a new unsuperseded transition within `lease_expires_at + 8 minutes`, keeps an exact
+  `(run_id, transition_id)` plus canonical-body replay idempotent, and recovers after restart with
+  the durable `instance_token`.
 
-See [`docs/protocol-v1.md`](docs/protocol-v1.md) for lifecycle, status and
-response semantics.
+See the [design decisions](docs/design/README.md), [architecture and auth](docs/design/architecture-and-auth.md),
+and [quality gates](docs/design/quality.md).
 
 ## Platform support
 
@@ -322,8 +315,9 @@ symmetry/
 
 ## Documentation
 
-`docs/runbooks/` is current operations, `docs/design/` and `docs/protocol-v1.md`
-are normative, `docs/goals/archive/` holds archived contracts (distinct from
+`docs/runbooks/` is current operations, `docs/design/` is normative,
+`docs/protocol-v1.md` is historical evidence of the retired v1 protocol,
+`docs/goals/archive/` holds archived contracts (distinct from
 `docs/archive/CLOSED-TODO.md`), and `docs/evidence/` is valid only for its own
 date, Subject and proof scope; `docs/TODO.md` holds only undone or in-progress
 work, with done items moved to `docs/archive/CLOSED-TODO.md`, whose entries older
@@ -331,14 +325,15 @@ than six months may be deleted.
 
 | Document | Contents |
 | --- | --- |
-| [Protocol v1](docs/protocol-v1.md) | Wire contract, lifecycle, authorization and recovery |
 | [Design decisions](docs/design/README.md) | Fixed core architecture and boundaries |
+| [Architecture and auth](docs/design/architecture-and-auth.md) | Topology, PG 18 schema, Entra PKCE/device auth, credential classes |
+| [Sessions, memory and dreaming](docs/design/sessions-memory-dreaming.md) | Archive FTS DDL, quarantine, recall MCP and Dreaming claims |
+| [Simplification audit](docs/design/simplification-audit.md) | v1 census, deletion sets and package custody |
+| [Quality gates](docs/design/quality.md) | Required checks, invariants and evidence rules |
 | [Runbooks](docs/runbooks/README.md) | Operator procedures and opt-in verification recipes |
-| [Control plane and daemon](docs/runbooks/control-plane-and-daemon.md) | Release build, production Compose edge, configuration, operator API |
-| [Portal](docs/runbooks/portal.md) | Engineering workspace, projects, Kanban and run workflows |
-| [Connections](docs/runbooks/connections.md) | GitHub and Azure DevOps authentication, binding and synchronization |
-| [Chat and supervisory control](docs/runbooks/chat-and-supervisory-control.md) | Chat, durable guidance, pause/resume and decisions |
-| [Harness design](docs/design/harness.md) | Native adapter contract and capability verification |
+| [Control plane and daemon](docs/runbooks/control-plane-and-daemon.md) | Historical v1 release build and operations notes |
+| [Portal](docs/runbooks/portal.md) | Historical v1 workspace notes |
+| [Connections](docs/runbooks/connections.md) | Historical v1 provider-client notes |
 | [Quality policy](docs/design/quality.md) | Risk routing, evidence and acceptance standards |
 
 ## Contributing

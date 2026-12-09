@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/receipts.schema.json",
+  "title": "Receipts",
+  "oneOf": [
+    {"$ref": "#/definitions/switch_receipt"},
+    {"$ref": "#/definitions/gdd_stage_receipt"}
+  ],
+  "definitions": {
+    "switch_receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "switch_id", "worktree_id", "from_run_id", "stop_proof", "fidelity"],
+      "properties": {
+        "schema_version": {"const": "symmetry.v2.switch_receipt"},
+        "switch_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+        "worktree_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+        "from_run_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+        "stop_proof": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["wait_stopped", "os_mechanism"],
+          "properties": {
+            "wait_stopped": {"const": true},
+            "os_mechanism": {"type": "string", "enum": ["windows_job_object", "linux_process_group", "systemd_scope"]}
+          }
+        },
+        "fidelity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["converted", "installed", "loaded", "losses"],
+          "properties": {
+            "converted": {"type": "boolean"},
+            "installed": {"type": "boolean"},
+            "loaded": {"type": "boolean"},
+            "resumed": {"type": ["boolean", "null"]},
+            "seeded_target_session_id": {"type": "string", "minLength": 1, "maxLength": 256},
+            "losses": {"type": "array", "maxItems": 32, "items": {"type": "string", "maxLength": 128}}
+          }
+        }
+      }
+    },
+    "gdd_stage_receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "task_id", "stage", "subject_commit_oid", "state", "action_key"],
+      "properties": {
+        "schema_version": {"const": "symmetry.v2.gdd_stage_receipt"},
+        "task_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+        "stage": {"type": "string", "enum": ["implement", "simplify", "review", "gates", "publish"]},
+        "subject_commit_oid": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"},
+        "state": {"type": "string", "enum": ["succeeded", "already_issued", "potentially_issued", "aborted_before_send", "failed", "unknown_needs_readback"]},
+        "action_key": {"type": "string", "pattern": "^[A-Za-z0-9:_-]{8,256}$"},
+        "remote_receipt": {"type": "object", "maxProperties": 64}
+      }
+    }
+  }
+}

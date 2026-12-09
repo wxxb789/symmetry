@@ -4,14 +4,25 @@ Read [fixed design](../design/README.md) and root `AGENTS.md` before executing.
 Goal payloads define completion, not implementation plans; a listed dependency is
 a prerequisite for starting, never permission to merge a partial or broken state.
 
-- **Next unsuffixed goal number:** `0018` (`0001`–`0010` are archived in `docs/goals/archive/`; `0011`–`0017` define the Symmetry v2 redesign series).
+- **Next unsuffixed goal number:** `0018` (`0001`–`0011` are archived in `docs/goals/archive/`; `0012`–`0017` are the open Symmetry v2 redesign series).
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
   annotations for archived goals `0006b`–`0010` live in [archive/CLOSURES.md](archive/CLOSURES.md).
 
 ## Active Directives & Boundaries
 
-- **Latest-stable harness tracking (2026-11-11):** until first prototype and release, every harness goal tracks latest stable (Pi, OMP, Codex, Claude Code, OmO `oh-my-openagent`, OpenCode V2). OpenCode V1.x is skipped (no V1 adapter). Older binary evidence is historical and cannot satisfy a newer pin.
-- **OpenCode V2 pin:** `2.4.1` (Windows promoted under Q6=F2, 2026-11-25; Linux stays fail-closed until `linux-native-v2-acceptance` `opencode_native_health` is green and binds the exact Linux ELF).
+- **Latest-stable harness tracking:** every harness goal tracks latest stable (Pi, OMP, Codex,
+  Claude Code, OmO `oh-my-openagent`, OpenCode V2); OpenCode V1.x is skipped (no V1 adapter).
+  Symmetry v2 retires exact executable SHA-256 promotion gates: probes report an honest runtime
+  Capability Matrix, and a `--help`/semver observation is discovery, never sandbox proof.
+- **v2 wire and auth cutover:** `contracts/v2/` Draft 7 schemas plus the strict raw-JSON scanner are
+  the only binding wire protocol; `/api/v1/*` answers `410 protocol_retired`. Authentication is
+  zero-secret Microsoft Entra ID (browser-bound PKCE login transaction and delegated API device
+  enrollment), with four credential classes and use-time revocation checks described in
+  [architecture-and-auth.md](../design/architecture-and-auth.md).
+- **Harness runtime honesty:** probes report an observed Capability Matrix per harness; the v1
+  exact-binary pin, dual-UID Linux containment workflow and `linux-native-v2-acceptance` gate are
+  retired with Goal 0011. v2 containment is the Windows Job Object / POSIX process group proof
+  described in [architecture-and-auth.md](../design/architecture-and-auth.md).
 - **Sizing & PR contract:** each active goal is one independently meaningful outcome sized for ~12 hours of the agent's own work (including evidence) in one complete PR — a feedback-window guide, not a deadline; waiting/other parties' decisions do not count and elapsed time never proves success. Every PR must keep the repo runnable standalone.
 - **Series receipts & owner verdicts:** each series ends with one release receipt from its last lettered goal (no `-final` goal; `0006-final` is historical). Runs separate `Done when` evidence from owner review; no model signs for the owner. Missing user-only input at start means stop and report the exact item.
 - **Verification boundaries:** native credentialed verification requires the named binary, credentials, provider identity, and permitted spend; missing inputs stay explicit blockers and synthetic evidence is never promoted. `0007d`/`0007e` use `fixtures_only` (real Portal API/DB + fixtures, not native verification). `0008` uses `reuse_existing` routing with observed models, provenance, and total known usage.
@@ -25,15 +36,22 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0008 | `0008a`–`0008d`; `0008d` produces series release receipt | Archived; `0008b`/`0008d` accepted, `0008c` awaiting verdict |
 | 0009 | Achieve-contract amendments A/B/C (prereq only for `0007h`) | Archived; accepted by owner (2026-11-17) |
 | 0010 | Whole-repository refactor program (W1–W5, tail W6) | Archived 2026-12-02 with owner's verdict |
-| 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | Active v2 series (`0011`–`0015` ready; `0016`–`0017` provisional) |
+| 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09; `0012`–`0015` ready, `0016`–`0017` provisional |
 
-## Active Symmetry v2 Goals (`0011`–`0017`)
+## Symmetry v2 Goals (`0011`–`0017`)
 
 Governed by the [Symmetry v2 Core Design](../design/README.md) (authored by Gemini 4 Carbon, adversarially reviewed across 5 rounds by GPT-6.2-Astra). Goals `0015` and `0016` (Solid 2.0 frontend UI/UX/DX) are owner-routed to `m365/claude-opus-5.5` or `ghc/gemini-4-neon`; backend/daemon/protocol Goals (`0011`–`0014`, `0017`) follow the DeepSeek GDD route.
 
+### Archived
+
+| Goal | Outcome | Evidence | Status & owner verdict |
+| --- | --- | --- | --- |
+| [0011](archive/0011-v2-cutover-simplification-and-entra-auth.md) | v2 clean-break cutover, deadweight deletion, Draft 7 contracts, PG 18 baseline & zero-secret Entra auth | Goal 0011 pull request (gates, CI & merge SHA recorded there) | **Archived 2026-12-09**; independent review `VERDICT: APPROVED` (GPT-6.2-Sol, 0 P0 / 0 P1 / 0 P2) |
+
+### Active (`0012`–`0017`)
+
 | Goal | Outcome | Prerequisite | Status | Routing |
 | --- | --- | --- | --- | --- |
-| [0011](0011-v2-cutover-simplification-and-entra-auth.md) | v2 clean-break cutover, deadweight deletion, Draft 7 contracts, PG 18 baseline & zero-secret Entra auth | None | `ready` | DeepSeek GDD |
 | [0012](0012-daemon-harness-worktree-sync-and-scrubber.md) | Dynamic harness probing, host-fs physical worktree lock, Team Harness Bundle sync & fail-closed pre-emission scrubber | `0011` | `ready` | DeepSeek GDD |
 | [0013](0013-workrooms-relay-and-agent-switching.md) | Multi-agent Workrooms, epoch bounds, in-place Human Relay & same-worktree Agent Switching (`ccc continue`) | `0012` | `ready` | DeepSeek GDD |
 | [0014](0014-session-archive-recall-mcp-and-dreaming.md) | Centralized session collector, PG 18 FTS, Funes Recall MCP, quarantine & Team Dreaming Memory | `0012` (parallel w/ `0013`) | `ready` | DeepSeek GDD |

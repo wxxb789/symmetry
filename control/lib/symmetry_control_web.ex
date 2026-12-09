@@ -1,31 +1,23 @@
 defmodule SymmetryControlWeb do
-  @moduledoc """
-  The entrypoint for defining your web interface, such
-  as controllers, components, channels, and so on.
+  @moduledoc false
 
-  This can be used in your application as:
+  defmacro __using__(which) when is_atom(which) do
+    apply(__MODULE__, which, [])
+  end
 
-      use SymmetryControlWeb, :controller
-      use SymmetryControlWeb, :html
+  def controller do
+    quote do
+      use Phoenix.Controller, formats: [:json], layouts: []
 
-  The definitions below will be executed for every controller,
-  component, etc, so keep them short and clean, focused
-  on imports, uses and aliases.
-
-  Do NOT define functions inside the quoted expressions
-  below. Instead, define additional modules and import
-  those modules here.
-  """
-
-  def static_paths, do: ~w(assets fonts images favicon.ico robots.txt)
+      import Plug.Conn
+    end
+  end
 
   def router do
     quote do
       use Phoenix.Router, helpers: false
 
       import Phoenix.Controller
-
-      # Import common connection and controller functions to use in pipelines
       import Plug.Conn
     end
   end
@@ -34,31 +26,5 @@ defmodule SymmetryControlWeb do
     quote do
       use Phoenix.Channel
     end
-  end
-
-  def controller do
-    quote do
-      use Phoenix.Controller, formats: [:html, :json]
-
-      import Plug.Conn
-
-      unquote(verified_routes())
-    end
-  end
-
-  def verified_routes do
-    quote do
-      use Phoenix.VerifiedRoutes,
-        endpoint: SymmetryControlWeb.Endpoint,
-        router: SymmetryControlWeb.Router,
-        statics: SymmetryControlWeb.static_paths()
-    end
-  end
-
-  @doc """
-  When used, dispatch to the appropriate controller/live_view/etc.
-  """
-  defmacro __using__(which) when is_atom(which) do
-    apply(__MODULE__, which, [])
   end
 end

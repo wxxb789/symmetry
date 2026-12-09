@@ -1,375 +1,314 @@
-import { SemanticError } from "./semantics.ts";
+export type WireFailureCode =
+  | "invalid_utf8"
+  | "invalid_json"
+  | "duplicate_key"
+  | "unsafe_integer"
+  | "trailing_data"
+  | "payload_too_large";
 
-export class WireJsonError extends Error {
-  readonly _tag = "WireJsonError" as const;
-  readonly code: string;
+export type WireScanResult =
+  | { ok: true }
+  | { ok: false; code: WireFailureCode; message: string; offset: number };
 
-  constructor(code: string, message: string) {
-    super(message);
-    this.name = "WireJsonError";
-    this.code = code;
-  }
-}
-
-export type JsonObject = Record<string, unknown>;
-
-export const isJsonObject = (value: unknown): value is JsonObject =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-
-export const isJsonArray = (value: unknown): value is unknown[] => Array.isArray(value);
-
-const jsonNumberPattern = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
+const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const maxInputBytes = 1_048_576;
+const maxDepth = 256;
 const maxSafeIntegerDigits = "9007199254740991";
-const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
-
-type NumberPolicy = "canonical" | "presentation";
-
-type NumberIssue = {
-  code: "noncanonical_number" | "nonfinite_number";
-  lexeme: string;
-  reason:
-    | "fractional or exponent number is not canonical"
-    | "integer exceeds the JSON safe-integer range"
-    | "number is not finite";
+const simpleEscapes: Record<string, string> = {
+  '"': '"',
+  "\\": "\\",
+  "/": "/",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
 };
+const numberPattern = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/;
+const integerPattern = /^-?[0-9]+$/;
 
-const isSafeIntegerLexeme = (lexeme: string): boolean => {
+class WireFailure extends Error {
+  readonly code: WireFailureCode;
+  readonly offset: number;
+
+  constructor(code: WireFailureCode, offset: number, message: string) {
+    super(message);
+    this.name = "WireFailure";
+    this.code = code;
+    this.offset = offset;
+  }
+}
+
+const isUnsafeIntegerLexeme = (lexeme: string): boolean => {
   const digits = lexeme.startsWith("-") ? lexeme.slice(1) : lexeme;
-  if (digits.length !== maxSafeIntegerDigits.length)
-    return digits.length < maxSafeIntegerDigits.length;
-  return digits <= maxSafeIntegerDigits;
+  if (digits.length !== maxSafeIntegerDigits.length) {
+    return digits.length > maxSafeIntegerDigits.length;
+  }
+  return digits > maxSafeIntegerDigits;
 };
 
-const findNumberIssue = (source: string, policy: NumberPolicy): NumberIssue | null => {
-  let inString = false;
-  let escaped = false;
+const hexValue = (code: number): number => {
+  if (code >= 0x30 && code <= 0x39) return code - 0x30;
+  if (code >= 0x41 && code <= 0x46) return code - 0x41 + 10;
+  if (code >= 0x61 && code <= 0x66) return code - 0x61 + 10;
+  return -1;
+};
 
-  for (let index = 0; index < source.length; index += 1) {
-    const character = source[index];
-    if (character === undefined) continue;
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (character === "\\") {
-        escaped = true;
-      } else if (character === '"') {
-        inString = false;
-      }
-      continue;
+class JsonScanner {
+  private index = 0;
+  private readonly text: string;
+
+  constructor(text: string) {
+    this.text = text;
+  }
+
+  scanDocument(): void {
+    this.skipWhitespace();
+    this.scanValue(0);
+    this.skipWhitespace();
+    if (this.index !== this.text.length) {
+      throw new WireFailure("trailing_data", this.index, "JSON document has trailing data");
     }
+  }
+
+  private fail(code: WireFailureCode, message: string): never {
+    throw new WireFailure(code, this.index, message);
+  }
+
+  private skipWhitespace(): void {
+    while (this.index < this.text.length) {
+      const code = this.text.charCodeAt(this.index);
+      if (code !== 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) return;
+      this.index += 1;
+    }
+  }
+
+  private scanValue(depth: number): void {
+    if (depth > maxDepth) this.fail("invalid_json", "JSON nesting exceeds the supported depth");
+    if (this.index >= this.text.length) this.fail("invalid_json", "unexpected end of JSON document");
+    const character = this.text[this.index];
+    if (character === "{") return this.scanObject(depth);
+    if (character === "[") return this.scanArray(depth);
     if (character === '"') {
-      inString = true;
-      continue;
+      this.scanString();
+      return;
     }
-    if (character !== "-" && (character < "0" || character > "9")) continue;
-
-    jsonNumberPattern.lastIndex = index;
-    const match = jsonNumberPattern.exec(source);
-    if (!match) continue;
-    const lexeme = match[0];
-    if (policy === "presentation") {
-      if (!Number.isFinite(Number(lexeme))) {
-        return { code: "nonfinite_number", lexeme, reason: "number is not finite" };
-      }
-    } else {
-      if (lexeme.includes(".") || /[eE]/u.test(lexeme)) {
-        return {
-          code: "noncanonical_number",
-          lexeme,
-          reason: "fractional or exponent number is not canonical",
-        };
-      }
-      if (!isSafeIntegerLexeme(lexeme)) {
-        return {
-          code: "noncanonical_number",
-          lexeme,
-          reason: "integer exceeds the JSON safe-integer range",
-        };
-      }
+    if (character === "-" || (character !== undefined && character >= "0" && character <= "9")) {
+      this.scanNumber();
+      return;
     }
-    index += lexeme.length - 1;
+    if (this.text.startsWith("true", this.index)) {
+      this.index += 4;
+      return;
+    }
+    if (this.text.startsWith("false", this.index)) {
+      this.index += 5;
+      return;
+    }
+    if (this.text.startsWith("null", this.index)) {
+      this.index += 4;
+      return;
+    }
+    this.fail("invalid_json", "invalid JSON value");
   }
-  return null;
-};
 
-type JsonDuplicateIssue = { key: string; path: string };
-type JsonValueScan = { end: number; duplicate: JsonDuplicateIssue | null };
-
-const skipJsonWhitespace = (source: string, start: number): number => {
-  let index = start;
-  while (index < source.length) {
-    const character = source[index];
-    if (character !== " " && character !== "\t" && character !== "\n" && character !== "\r") break;
-    index += 1;
-  }
-  return index;
-};
-
-const hexDigit = (codeUnit: number): number | null => {
-  if (codeUnit >= 0x30 && codeUnit <= 0x39) return codeUnit - 0x30;
-  if (codeUnit >= 0x41 && codeUnit <= 0x46) return codeUnit - 0x41 + 10;
-  if (codeUnit >= 0x61 && codeUnit <= 0x66) return codeUnit - 0x61 + 10;
-  return null;
-};
-
-const scanJsonString = (source: string, start: number): { end: number; value: string } | null => {
-  let index = start + 1;
-  let value = "";
-  while (index < source.length) {
-    const character = source[index];
-    if (character === undefined) return null;
-    const codeUnit = character.charCodeAt(0);
-    if (codeUnit === 0x22) return { end: index + 1, value };
-    if (codeUnit < 0x20) return null;
-    if (codeUnit !== 0x5c) {
-      value += character;
-      index += 1;
-      continue;
+  private scanObject(depth: number): void {
+    this.index += 1;
+    this.skipWhitespace();
+    if (this.text[this.index] === "}") {
+      this.index += 1;
+      return;
     }
+    const seen = new Set<string>();
+    for (;;) {
+      this.skipWhitespace();
+      if (this.text[this.index] !== '"') this.fail("invalid_json", "object member name must be a string");
+      const name = this.scanString();
+      if (seen.has(name)) this.fail("duplicate_key", `duplicate JSON object member ${JSON.stringify(name)}`);
+      seen.add(name);
+      this.skipWhitespace();
+      if (this.text[this.index] !== ":") this.fail("invalid_json", "expected ':' after object member name");
+      this.index += 1;
+      this.skipWhitespace();
+      this.scanValue(depth + 1);
+      this.skipWhitespace();
+      const separator = this.text[this.index];
+      if (separator === ",") {
+        this.index += 1;
+        continue;
+      }
+      if (separator === "}") {
+        this.index += 1;
+        return;
+      }
+      this.fail("invalid_json", "expected ',' or '}' in object");
+    }
+  }
 
-    const escape = source[index + 1];
-    if (escape === undefined) return null;
-    switch (escape) {
-      case '"':
-      case "\\":
-      case "/":
-        value += escape;
-        index += 2;
+  private scanArray(depth: number): void {
+    this.index += 1;
+    this.skipWhitespace();
+    if (this.text[this.index] === "]") {
+      this.index += 1;
+      return;
+    }
+    for (;;) {
+      this.skipWhitespace();
+      this.scanValue(depth + 1);
+      this.skipWhitespace();
+      const separator = this.text[this.index];
+      if (separator === ",") {
+        this.index += 1;
         continue;
-      case "b":
-        value += "\b";
-        index += 2;
+      }
+      if (separator === "]") {
+        this.index += 1;
+        return;
+      }
+      this.fail("invalid_json", "expected ',' or ']' in array");
+    }
+  }
+
+  private scanString(): string {
+    this.index += 1;
+    let value = "";
+    let chunkStart = this.index;
+    for (;;) {
+      if (this.index >= this.text.length) this.fail("invalid_json", "unterminated JSON string");
+      const code = this.text.charCodeAt(this.index);
+      if (code === 0x22) {
+        value += this.text.slice(chunkStart, this.index);
+        this.index += 1;
+        return value;
+      }
+      if (code < 0x20) this.fail("invalid_json", "unescaped control character in JSON string");
+      if (code !== 0x5c) {
+        this.index += 1;
         continue;
-      case "f":
-        value += "\f";
-        index += 2;
+      }
+      value += this.text.slice(chunkStart, this.index);
+      this.index += 1;
+      const escape = this.text[this.index];
+      if (escape === undefined) this.fail("invalid_json", "unterminated JSON escape");
+      const mapped = simpleEscapes[escape];
+      if (mapped !== undefined) {
+        value += mapped;
+        this.index += 1;
+        chunkStart = this.index;
         continue;
-      case "n":
-        value += "\n";
-        index += 2;
-        continue;
-      case "r":
-        value += "\r";
-        index += 2;
-        continue;
-      case "t":
-        value += "\t";
-        index += 2;
-        continue;
-      case "u": {
-        let decoded = 0;
-        for (let offset = 2; offset < 6; offset += 1) {
-          const digit = hexDigit(source.charCodeAt(index + offset));
-          if (digit === null) return null;
-          decoded = decoded * 16 + digit;
+      }
+      if (escape !== "u") this.fail("invalid_json", "invalid JSON escape");
+      this.index += 1;
+      const unit = this.readHexUnit();
+      if (unit >= 0xd800 && unit <= 0xdbff) {
+        if (this.text[this.index] !== "\\" || this.text[this.index + 1] !== "u") {
+          this.fail("invalid_utf8", "lone UTF-16 high surrogate escape");
         }
-        value += String.fromCharCode(decoded);
-        index += 6;
-        continue;
+        this.index += 2;
+        const low = this.readHexUnit();
+        if (low < 0xdc00 || low > 0xdfff) this.fail("invalid_utf8", "invalid UTF-16 surrogate pair escape");
+        value += String.fromCharCode(unit, low);
+      } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+        this.fail("invalid_utf8", "lone UTF-16 low surrogate escape");
+      } else {
+        value += String.fromCharCode(unit);
       }
-      default:
-        return null;
+      chunkStart = this.index;
     }
   }
-  return null;
-};
 
-const scanJsonNumber = (source: string, start: number): number | null => {
-  let index = start;
-  if (source[index] === "-") index += 1;
-
-  const integer = source[index];
-  if (integer === "0") {
-    index += 1;
-  } else if (integer !== undefined && integer >= "1" && integer <= "9") {
-    index += 1;
-    while (index < source.length) {
-      const digit = source[index];
-      if (digit === undefined || digit < "0" || digit > "9") break;
-      index += 1;
+  private readHexUnit(): number {
+    const digits = this.text.slice(this.index, this.index + 4);
+    if (digits.length !== 4) this.fail("invalid_json", "truncated \\u escape");
+    let unit = 0;
+    for (let position = 0; position < 4; position += 1) {
+      const digit = hexValue(digits.charCodeAt(position));
+      if (digit < 0) this.fail("invalid_json", "invalid \\u escape hex digit");
+      unit = unit * 16 + digit;
     }
-  } else {
-    return null;
+    this.index += 4;
+    return unit;
   }
 
-  if (source[index] === ".") {
-    index += 1;
-    const fractionStart = index;
-    while (index < source.length) {
-      const digit = source[index];
-      if (digit === undefined || digit < "0" || digit > "9") break;
-      index += 1;
+  private scanNumber(): void {
+    const start = this.index;
+    while (this.index < this.text.length) {
+      const ch = this.text[this.index];
+      if (
+        ch === "-" ||
+        ch === "+" ||
+        ch === "." ||
+        ch === "e" ||
+        ch === "E" ||
+        (ch !== undefined && ch >= "0" && ch <= "9")
+      ) {
+        this.index += 1;
+      } else {
+        break;
+      }
     }
-    if (index === fractionStart) return null;
-  }
-
-  if (source[index] === "e" || source[index] === "E") {
-    index += 1;
-    if (source[index] === "+" || source[index] === "-") index += 1;
-    const exponentStart = index;
-    while (index < source.length) {
-      const digit = source[index];
-      if (digit === undefined || digit < "0" || digit > "9") break;
-      index += 1;
+    const lexeme = this.text.slice(start, this.index);
+    if (!numberPattern.test(lexeme)) {
+      this.fail("invalid_json", "invalid JSON number");
     }
-    if (index === exponentStart) return null;
-  }
-
-  return index;
-};
-
-function scanJsonValue(source: string, start: number, path: string): JsonValueScan | null {
-  const index = skipJsonWhitespace(source, start);
-  const character = source[index];
-  if (character === '"') {
-    const string = scanJsonString(source, index);
-    return string === null ? null : { end: string.end, duplicate: null };
-  }
-  if (character === "{") return scanJsonObject(source, index, path);
-  if (character === "[") return scanJsonArray(source, index, path);
-  if (character === "t" && source.startsWith("true", index))
-    return { end: index + 4, duplicate: null };
-  if (character === "f" && source.startsWith("false", index))
-    return { end: index + 5, duplicate: null };
-  if (character === "n" && source.startsWith("null", index))
-    return { end: index + 4, duplicate: null };
-  if (character === "-" || (character !== undefined && character >= "0" && character <= "9")) {
-    const end = scanJsonNumber(source, index);
-    return end === null ? null : { end, duplicate: null };
-  }
-  return null;
-}
-
-function scanJsonObject(source: string, start: number, path: string): JsonValueScan | null {
-  let index = skipJsonWhitespace(source, start + 1);
-  let duplicate: JsonDuplicateIssue | null = null;
-  const seen = new Set<string>();
-  if (source[index] === "}") return { end: index + 1, duplicate };
-
-  while (true) {
-    if (source[index] !== '"') return null;
-    const key = scanJsonString(source, index);
-    if (key === null) return null;
-    if (seen.has(key.value) && duplicate === null) duplicate = { key: key.value, path };
-    seen.add(key.value);
-
-    index = skipJsonWhitespace(source, key.end);
-    if (source[index] !== ":") return null;
-    const value = scanJsonValue(source, index + 1, `${path}.${key.value}`);
-    if (value === null) return null;
-    if (value.duplicate !== null && duplicate === null) duplicate = value.duplicate;
-    index = skipJsonWhitespace(source, value.end);
-
-    const delimiter = source[index];
-    if (delimiter === "}") return { end: index + 1, duplicate };
-    if (delimiter !== ",") return null;
-    index = skipJsonWhitespace(source, index + 1);
+    if (integerPattern.test(lexeme) && isUnsafeIntegerLexeme(lexeme)) {
+      this.fail("unsafe_integer", "integer exceeds the JSON safe-integer range");
+    }
+    if (!integerPattern.test(lexeme) && !Number.isFinite(Number(lexeme))) {
+      this.fail("invalid_json", "number exceeds the finite double range");
+    }
   }
 }
 
-function scanJsonArray(source: string, start: number, path: string): JsonValueScan | null {
-  let index = skipJsonWhitespace(source, start + 1);
-  let element = 0;
-  let duplicate: JsonDuplicateIssue | null = null;
-  if (source[index] === "]") return { end: index + 1, duplicate };
-
-  while (true) {
-    const value = scanJsonValue(source, index, `${path}[${element}]`);
-    if (value === null) return null;
-    if (value.duplicate !== null && duplicate === null) duplicate = value.duplicate;
-    index = skipJsonWhitespace(source, value.end);
-
-    const delimiter = source[index];
-    if (delimiter === "]") return { end: index + 1, duplicate };
-    if (delimiter !== ",") return null;
-    element += 1;
-    index = skipJsonWhitespace(source, index + 1);
-  }
-}
-
-const findDuplicateJsonMember = (source: string): JsonDuplicateIssue | null => {
-  const value = scanJsonValue(source, 0, "$");
-  if (value === null || skipJsonWhitespace(source, value.end) !== source.length) return null;
-  return value.duplicate;
-};
-
-const parseJson = (input: string | Uint8Array, policy: NumberPolicy): unknown => {
-  let source: string;
-  if (typeof input === "string") {
-    source = input;
-  } else {
-    try {
-      source = utf8Decoder.decode(input);
-    } catch {
-      throw new WireJsonError("invalid_utf8", "JSON input is not valid UTF-8");
-    }
-  }
-
-  const numberIssue = findNumberIssue(source, policy);
-  if (numberIssue) {
-    throw new WireJsonError(numberIssue.code, `${numberIssue.reason}: ${numberIssue.lexeme}`);
-  }
-
-  const duplicate = findDuplicateJsonMember(source);
-  if (duplicate !== null) {
-    throw new WireJsonError(
-      "duplicate_json_member",
-      `duplicate JSON object member ${JSON.stringify(duplicate.key)} at ${duplicate.path}`,
-    );
-  }
-
+const scanDecodedText = (text: string): WireScanResult => {
   try {
-    return JSON.parse(source) as unknown;
+    new JsonScanner(text).scanDocument();
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof WireFailure) {
+      return { ok: false, code: error.code, message: error.message, offset: error.offset };
+    }
+    throw error;
+  }
+};
+
+const decodeUtf8 = (bytes: Uint8Array): string | null => {
+  try {
+    return utf8Decoder.decode(bytes);
   } catch {
-    throw new WireJsonError("invalid_json", "JSON input is invalid");
-  }
-};
-
-export const parseWireJson = (input: string | Uint8Array): unknown => parseJson(input, "canonical");
-
-// Presentation projections admit finite JSON numbers; their consumed fields still pass schema decoding.
-export const parsePresentationJson = (input: string | Uint8Array): unknown =>
-  parseJson(input, "presentation");
-
-const findUnpairedSurrogate = (value: string): "high" | "low" | null => {
-  for (let index = 0; index < value.length; index += 1) {
-    const codeUnit = value.charCodeAt(index);
-    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-      const next = value.charCodeAt(index + 1);
-      if (!Number.isInteger(next) || next < 0xdc00 || next > 0xdfff) return "high";
-      index += 1;
-    } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
-      return "low";
-    }
-  }
-  return null;
-};
-
-const findUnicodeIssue = (value: unknown, path = "$"): string | null => {
-  if (typeof value === "string") {
-    const kind = findUnpairedSurrogate(value);
-    return kind === null ? null : `${path} contains an unpaired ${kind} surrogate`;
-  }
-  if (isJsonArray(value)) {
-    for (let index = 0; index < value.length; index += 1) {
-      const issue = findUnicodeIssue(value[index], `${path}[${index}]`);
-      if (issue) return issue;
-    }
     return null;
   }
-  if (isJsonObject(value)) {
-    for (const [key, child] of Object.entries(value)) {
-      const keyKind = findUnpairedSurrogate(key);
-      if (keyKind !== null)
-        return `${path} contains an unpaired ${keyKind} surrogate in an object key`;
-      const issue = findUnicodeIssue(child, `${path}.${key}`);
-      if (issue) return issue;
-    }
-  }
-  return null;
 };
 
-export const assertUnicode = (value: unknown): void => {
-  const issue = findUnicodeIssue(value);
-  if (issue !== null) throw new SemanticError("unpaired_surrogate", issue);
+const invalidUtf8Failure: Extract<WireScanResult, { ok: false }> = {
+  ok: false,
+  code: "invalid_utf8",
+  message: "payload is not valid UTF-8",
+  offset: 0,
 };
+
+const tooLargeFailure: Extract<WireScanResult, { ok: false }> = {
+  ok: false,
+  code: "payload_too_large",
+  message: "payload exceeds the 1 MiB wire cap",
+  offset: 0,
+};
+
+export const scanWireJson = (bytes: Uint8Array): WireScanResult => {
+  if (bytes.length > maxInputBytes) return tooLargeFailure;
+  const text = decodeUtf8(bytes);
+  if (text === null) return invalidUtf8Failure;
+  return scanDecodedText(text);
+};
+
+export const parseWireJson = (bytes: Uint8Array): { ok: true; value: unknown } | Extract<WireScanResult, { ok: false }> => {
+  if (bytes.length > maxInputBytes) return tooLargeFailure;
+  const text = decodeUtf8(bytes);
+  if (text === null) return invalidUtf8Failure;
+  const scan = scanDecodedText(text);
+  if (!scan.ok) return scan;
+  return { ok: true, value: JSON.parse(text) };
+};
+
+export const isWireObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);

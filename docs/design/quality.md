@@ -1,0 +1,47 @@
+# Symmetry v2 Quality Gates
+
+Status: **normative contributor policy**; companion to [README.md](README.md) and root `AGENTS.md`.
+
+Every change states what it changed, which commands ran, and their outcomes. A green suite is
+necessary evidence, not proof of all quality. Missing checks stay missing; never assume a check
+passed because CI is unavailable locally.
+
+## Risk Routing
+
+| Change surface | Required checks after the last edit |
+| --- | --- |
+| `control/`, migrations, auth policy | `mix compile --warnings-as-errors`, `mix test` on live PostgreSQL 18, plus `MIX_ENV=prod mix compile --warnings-as-errors` when compile-time surfaces change |
+| `daemon/` | `go vet ./...`, `go test -race ./...` |
+| `contracts/v2/`, wire scanners, envelope types | `pnpm contracts:check` (raw scan + Draft 7 parity in Elixir, Go, TypeScript) |
+| `frontend/` | `pnpm --filter @symmetry/frontend build` |
+| docs only | link and command accuracy; no runtime suite is implied |
+
+Database work runs against PostgreSQL 18: `mix ecto.reset` must apply the v2 baseline migration,
+including the `collected_turns.search_tsv` `GENERATED ALWAYS AS (...) STORED` column and both
+partial GIN indexes, without an immutability error.
+
+The 1,000-line ceiling applies to hand-authored maintained source (`control/`, `daemon/`,
+`contracts/`, `frontend/`, `scripts/`, Compose and CI files). Lockfiles, generated schema copies,
+vendored data, and historical `docs/evidence/`, `docs/goals/archive/` and `docs/design/v1-archive/`
+records are outside the cap; the maintained code they describe remains inside it.
+
+## Mandatory Invariants
+
+- `/api/v1/*` answers `410 protocol_retired`; v2 clients use `/api/v2/*` and the sockets on `/socket`.
+- Dev/test authentication bypass modules and routes do not exist in `MIX_ENV=prod` builds.
+- Raw-JSON scanning precedes every schema decode: duplicate members, invalid UTF-8, and bare
+  integers outside `-(2^53 - 1)..(2^53 - 1)` are rejected before Draft 7 validation.
+- Credentials enforce expiry, `users.disabled_at IS NULL`, parent revocation, and bounded group
+  revalidation at every HTTP, WebSocket, MCP, and run use.
+- Terminal settlement preserves the stored `(run_id, transition_id)` plus canonical body replay,
+  the `lease_expires_at + 8 minutes` grace, and `instance_token` restart recovery.
+
+## Evidence And Escalation
+
+- Bind evidence to the exact revision under test; old evidence cannot validate new code.
+- Report the exact command, environment (PostgreSQL/Elixir/Go/pnpm versions), and outcome.
+- A failing or unavailable provider, credential, database, or host is an explicit blocker, never a
+  softened pass. Synthetic fixtures are labelled as such.
+- Do not delete, narrow, or skip a failing check to make a change look complete. A required contract
+  change needs written rationale and review independent of the implementing model.
+- Stop and report on spec/code conflict, repeated failed patches, or a request to weaken a boundary.

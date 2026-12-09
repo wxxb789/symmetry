@@ -1,40 +1,61 @@
-defmodule SymmetryControlWeb.ConnCase do
-  @moduledoc """
-  This module defines the test case to be used by
-  tests that require setting up a connection.
+defmodule SymmetryControl.ConnCase do
+  @moduledoc false
 
-  Such tests rely on `Phoenix.ConnTest` and also
-  import other functionality to make it easier
-  to build common data structures and query the data layer.
+  import Plug.Conn
 
-  Finally, if the test case interacts with the database,
-  we enable the SQL sandbox, so changes done to the database
-  are reverted at the end of every test. If you are using
-  PostgreSQL, you can even run database tests asynchronously
-  by setting `use SymmetryControlWeb.ConnCase, async: true`, although
-  this option is not recommended for other databases.
-  """
+  alias SymmetryControl.Accounts.Token
+  alias SymmetryControl.Settings
 
-  use ExUnit.CaseTemplate
-
-  using do
+  defmacro __using__(opts) do
     quote do
-      use SymmetryControlWeb, :verified_routes
+      use SymmetryControl.DataCase, unquote(opts)
 
       import Phoenix.ConnTest
-
-      # Import conveniences for testing with connections
       import Plug.Conn
-      import SymmetryControlWeb.ConnCase
+      import SymmetryControl.ConnCase
 
-      # The default endpoint for testing
       @endpoint SymmetryControlWeb.Endpoint
+
+      setup do
+        {:ok, conn: Phoenix.ConnTest.build_conn()}
+      end
     end
   end
 
-  setup tags do
-    SymmetryControlWeb.PortalBundle.require_staged!(tags)
-    SymmetryControl.DataCase.setup_sandbox(tags)
-    {:ok, conn: Phoenix.ConnTest.build_conn()}
+  def json_body(conn), do: Jason.decode!(conn.resp_body)
+
+  def json_post(conn, path, body) do
+    conn
+    |> put_req_header("content-type", "application/json")
+    |> put_req_header("accept", "application/json")
+    |> Phoenix.ConnTest.dispatch(SymmetryControlWeb.Endpoint, :post, path, Jason.encode!(body))
+  end
+
+  def json_put(conn, path, body) do
+    conn
+    |> put_req_header("content-type", "application/json")
+    |> put_req_header("accept", "application/json")
+    |> Phoenix.ConnTest.dispatch(SymmetryControlWeb.Endpoint, :put, path, Jason.encode!(body))
+  end
+
+  def raw_post(conn, path, body) do
+    conn
+    |> put_req_header("content-type", "application/json")
+    |> put_req_header("accept", "application/json")
+    |> Phoenix.ConnTest.dispatch(SymmetryControlWeb.Endpoint, :post, path, body)
+  end
+
+  def send_cookie(conn, name, value) do
+    put_req_header(conn, "cookie", "#{name}=#{value}")
+  end
+
+  def send_bearer(conn, token) do
+    put_req_header(conn, "authorization", "Bearer " <> token)
+  end
+
+  def send_csrf(conn, raw_session_token) do
+    conn
+    |> put_req_header("origin", Settings.public_origin())
+    |> put_req_header("x-symmetry-csrf", Token.csrf_token(raw_session_token))
   end
 end
