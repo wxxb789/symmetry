@@ -44,6 +44,7 @@ export const HOSTILE_SNIPPET = {
 };
 
 export const HOSTILE_EVENT: RoomEvent = {
+  schema_version: "symmetry.v2.room_event",
   workroom_id: "w-hostile",
   seq: 7,
   id: "evt-hostile",
@@ -60,6 +61,7 @@ export const HOSTILE_EVENT: RoomEvent = {
  * attribution from the structured fields) before it reaches a row.
  */
 export const HOSTILE_WIRE_FRAME = JSON.stringify({
+  schema_version: "symmetry.v2.room_event",
   workroom_id: "w-hostile",
   seq: 8,
   id: "evt-proto",

@@ -1,4 +1,4 @@
-import type { Token, Tokens } from "marked";
+import { Lexer, type Token, type Tokens } from "marked";
 import { describe, expect, it } from "vitest";
 import { isClosedFence } from "../lib/markdown-lex.ts";
 import { StreamingMarkdown, type StreamingBlocks } from "./streaming-markdown.ts";
@@ -60,5 +60,47 @@ describe("StreamingMarkdown", () => {
     const reset = blocks.update("Plain\n\n");
     expect(codeTokens(reset.stable)).toHaveLength(0);
     expect(reset.stable.map((token) => token.raw).join("")).toBe("Plain\n\n");
+  });
+
+  it("promotes a valid two-space-indented top-level fence at its closing line", () => {
+    const text = "Intro\n  ```ts\n  const a = 1;\n  ```\nProse after";
+    const steps = stream(text);
+    const closedAt = text.indexOf("  ```\n", 20) + 6;
+    expect(codeTokens(steps[closedAt - 2]?.stable ?? [])).toHaveLength(0);
+    const fence = codeTokens(steps[closedAt - 1]?.stable ?? [])[0];
+    expect(fence?.text).toBe("const a = 1;");
+    expect(fence !== undefined && isClosedFence(fence)).toBe(true);
+    for (const step of steps.slice(closedAt)) expect(codeTokens(step.stable)[0]).toBe(fence);
+  });
+
+  it("promotes a CRLF fence at its closing line and never shows the carriage returns as code", () => {
+    const text = "Intro\r\n```ts\r\nconst a = 1;\r\n```\r\nProse after";
+    const steps = stream(text);
+    const closedAt = text.indexOf("```\r\n", 10) + 5;
+    const open = steps[closedAt - 2]?.tail[0] as Tokens.Code | undefined;
+    expect(open?.text).toBe("const a = 1;");
+    expect(open !== undefined && isClosedFence(open)).toBe(false);
+    const fence = codeTokens(steps[closedAt - 1]?.stable ?? [])[0];
+    expect(fence?.text).toBe("const a = 1;");
+    expect(fence !== undefined && isClosedFence(fence)).toBe(true);
+  });
+
+  it("does not close a fence on a four-space-indented backtick line, in the splitter or the renderer", () => {
+    const blocks = new StreamingMarkdown();
+    const open = blocks.update("Intro\n\n```ts\nconst a = 1;\n    ```\nmore();\n");
+    expect(codeTokens(open.stable)).toHaveLength(0);
+    const tail = open.tail[0] as Tokens.Code;
+    expect(tail.text).toBe("const a = 1;\n    ```\nmore();");
+    expect(isClosedFence(tail)).toBe(false);
+    // The same raw text lexed as a whole (a final message) is an unclosed fence too.
+    const lexed = codeTokens(Lexer.lex("```ts\nconst a = 1;\n    ```\n", { gfm: true }))[0];
+    expect(lexed !== undefined && isClosedFence(lexed)).toBe(false);
+  });
+
+  it("keeps an indented fence inside a list item nested instead of splitting the list", () => {
+    const blocks = new StreamingMarkdown();
+    const result = blocks.update("- step one\n  ```sh\n  make\n  ```\n  still the item\n");
+    expect(result.stable).toHaveLength(0);
+    expect(result.tail.map((token) => token.type)).toEqual(["list"]);
   });
 });

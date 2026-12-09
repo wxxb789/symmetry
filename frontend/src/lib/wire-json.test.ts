@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { decodeWire, scanWireJson, WIRE_MAX_BYTES } from "./wire-json.ts";
-import { JoinReply, RoomEvent, SequencedFrame } from "./wire-schemas.ts";
+import { AuthSession, codePointLength, EventsPage, JoinReply, RoomEvent, SequencedFrame } from "./wire-schemas.ts";
 
 const RUNS = { numRuns: 1000 };
 
@@ -90,15 +90,25 @@ describe("scanWireJson", () => {
     expect(scanWireJson(huge)).toMatchObject({ ok: false, error: { code: "too_large" } });
     expect(scanWireJson(new Uint8Array(WIRE_MAX_BYTES + 1))).toMatchObject({ ok: false, error: { code: "too_large" } });
   });
+
+  it("caps a decoded WS text frame by its UTF-8 bytes, the same unit as an HTTP body", () => {
+    // Half the cap in UTF-16 units, but each "é" is two UTF-8 bytes on the wire.
+    const wide = `"${"é".repeat(WIRE_MAX_BYTES / 2)}"`;
+    expect(wide.length).toBeLessThan(WIRE_MAX_BYTES);
+    expect(scanWireJson(wide)).toMatchObject({ ok: false, error: { code: "too_large" } });
+    const fits = `"${"é".repeat(WIRE_MAX_BYTES / 2 - 1)}"`;
+    expect(scanWireJson(fits).ok).toBe(true);
+  });
 });
 
 describe("decodeWire", () => {
   const event = {
+    schema_version: "symmetry.v2.room_event",
     workroom_id: "w1",
     seq: 12,
     id: "e12",
     kind: "message",
-    author_kind: "human",
+    author_kind: "user",
     payload: { body: "hello" },
     occurred_at: "2026-12-09T14:06:02Z",
   };
@@ -135,9 +145,93 @@ describe("decodeWire", () => {
       ["held_draft", {}],
       ["plan_updated", { steps: "all" }],
       ["switch_receipt", { turns_total: "many" }],
+      ["system_notice", { body: 123 }],
+      ["system_notice", {}],
+      ["contract_updated", { contract_rev: "7" }],
+      ["relay_state", { state: 5 }],
+      ["approval_state", { status: { granted: true } }],
+      ["approval_state", { body: ["not", "text"] }],
     ];
     for (const [kind, payload] of malformed) {
       expect(decodeWire(SequencedFrame, frame(kind, payload)), `${kind} ${JSON.stringify(payload)}`).toMatchObject({ ok: false, error: { code: "schema" } });
     }
+    const typed: [string, unknown][] = [
+      ["system_notice", { body: "Agent hop budget exhausted — waiting for human" }],
+      ["contract_updated", { contract_rev: 3, clauses: { nested: [] } }],
+      ["relay_state", { state: "relayed", relayed_from_user_id: "u1" }],
+      ["approval_state", { approval_id: "a1", run_id: "r1", turn_id: "t1", status: "pending" }],
+    ];
+    for (const [kind, payload] of typed) expect(decodeWire(SequencedFrame, frame(kind, payload)).ok, kind).toBe(true);
+  });
+});
+
+const decodeEvent = (event: unknown): boolean => decodeWire(SequencedFrame, JSON.stringify(event)).ok;
+
+const session = (displayName: string): string =>
+  JSON.stringify({
+    schema_version: "symmetry.v2.auth_session",
+    user: { id: "0193ad10-1234-7abc-8def-0123456789ab", email: "engineer@example.com", display_name: displayName },
+    expires_at: "2026-12-16T14:06:02Z",
+    csrf_token: "abcdefghijklmnopqrstuvwxyz012345",
+  });
+
+/** The merged Goal 0011 fixtures (`contracts/v2/fixtures/schema/room-event`, `.../auth-session`), verbatim in shape. */
+describe("Goal 0011 contract fixtures", () => {
+  const roomEvent = {
+    schema_version: "symmetry.v2.room_event",
+    workroom_id: "0193ad10-1234-7abc-8def-0123456789ab",
+    seq: 180,
+    id: "0193ad11-1234-7abc-8def-0123456789ab",
+    kind: "message",
+    client_msg_id: "0193ad0f-1234-7abc-8def-0123456789ab",
+    author_kind: "agent",
+    author_agent_profile: "codex",
+    source_run_id: "0193ad09-1234-7abc-8def-0123456789ab",
+    source_turn_id: "turn_42",
+    archive_turn_id: "0193ad0e-1234-7abc-8def-0123456789ab",
+    archive_session_id: "0193ad05-1234-7abc-8def-0123456789ab",
+    archive_incarnation_seq: 1,
+    archive_turn_seq: 14,
+    payload: { body: "Added group-overage fail-closed check." },
+    occurred_at: "2026-12-09T14:06:02Z",
+  };
+  const bare = { ...roomEvent, payload: { body: "x" } } as Record<string, unknown>;
+  for (const key of ["client_msg_id", "author_agent_profile", "source_run_id", "source_turn_id", "archive_turn_id", "archive_session_id", "archive_incarnation_seq", "archive_turn_seq"]) {
+    bare[key] = undefined;
+  }
+
+  it("accepts the canonical room event, including a user author", () => {
+    expect(decodeEvent(roomEvent)).toBe(true);
+    expect(decodeEvent({ ...bare, author_kind: "user", author_user_id: "0193ad12-1234-7abc-8def-0123456789ab" })).toBe(true);
+    expect(decodeEvent({ ...bare, author_kind: "human" })).toBe(false);
+  });
+
+  it("rejects every canonical negative room event the client can observe", () => {
+    const invalid: Record<string, unknown> = {
+      "archive-seq-overflow": { ...roomEvent, archive_turn_seq: 2_147_483_648 },
+      "partial-archive-coordinates": { ...roomEvent, archive_session_id: undefined, archive_incarnation_seq: undefined, archive_turn_seq: undefined },
+      "seq-zero": { ...bare, seq: 0 },
+      "too-many-payload-members": { ...bare, payload: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`key_${String(i + 1)}`, "value"])) },
+      "version-mismatch": { ...bare, schema_version: "symmetry.v1.room_event", payload: {} },
+      "missing-version": { ...bare, schema_version: undefined },
+    };
+    for (const [name, event] of Object.entries(invalid)) expect(decodeEvent(event), name).toBe(false);
+  });
+
+  it("bounds auth-session display names in code points, as Draft 7 and Control do", () => {
+    const astral = "😀".repeat(101);
+    expect([codePointLength(astral), astral.length]).toEqual([101, 202]);
+    expect(decodeWire(AuthSession, session(astral)).ok).toBe(true);
+    expect(decodeWire(AuthSession, session("😀".repeat(200))).ok).toBe(true);
+    expect(decodeWire(AuthSession, session("é".repeat(200))).ok).toBe(true);
+    expect(decodeWire(AuthSession, session("e\u0301".repeat(100))).ok).toBe(true);
+    expect(decodeWire(AuthSession, session("😀".repeat(201)))).toMatchObject({ ok: false, error: { code: "schema", path: "$.user.display_name" } });
+    expect(decodeWire(AuthSession, session("e\u0301".repeat(200))).ok).toBe(false);
+    expect(decodeWire(AuthSession, session("")).ok).toBe(false);
+  });
+
+  it("decodes the redaction version an events page was read at", () => {
+    expect(decodeWire(EventsPage, JSON.stringify({ events: [roomEvent], redaction_version: 2 }))).toMatchObject({ ok: true, data: { redaction_version: 2 } });
+    expect(decodeWire(EventsPage, JSON.stringify({ events: [roomEvent] })).ok).toBe(false);
   });
 });

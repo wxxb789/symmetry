@@ -85,7 +85,8 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
               <span class={["size-1.5 rounded-full", auto() ? "bg-amber jewel-amber" : "bg-primary jewel-sapphire breathe-pulse"]} aria-hidden="true" />
               {MODE_LABEL[driver()?.execution_mode ?? "co_working"]}
             </span>
-            <Show when={auto()}>
+            {/* An unknown takeover keeps its same-id retry even once the mode has left automation. */}
+            <Show when={auto() || pause()?.status === "unknown"}>
               <button
                 type="button"
                 class="inline-flex min-h-9 items-center rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary disabled:opacity-60"
@@ -132,6 +133,10 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
           workroomId={source.workroomId}
           target={profileLabel(claim()?.holder ?? "codex")}
           onSend={(body, clientMsgId) => source.send("post_message", { body }, clientMsgId)}
+          restore={(clientMsgId, body) => {
+            source.channel.restoreCommand("post_message", clientMsgId, { body });
+            source.view.sync();
+          }}
           command={(clientMsgId) => source.view.commands().find((command) => command.clientMsgId === clientMsgId)}
         />
       </main>

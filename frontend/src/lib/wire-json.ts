@@ -1,4 +1,5 @@
 import * as v from "valibot";
+import { utf8ByteLength } from "./lru.ts";
 
 export type WireErrorCode =
   | "invalid_utf8"
@@ -21,7 +22,7 @@ export interface WireError {
 export type WireResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly error: WireError };
 
 const MAX_DEPTH = 128;
-/** Largest accepted wire document (HTTP body bytes or WS frame UTF-16 units), checked before scanning. */
+/** Largest accepted wire document in UTF-8 bytes (HTTP body or WS text frame alike), checked before scanning. */
 export const WIRE_MAX_BYTES = 16 * 1024 * 1024;
 const MAX_SAFE_DIGITS = "9007199254740991";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -252,9 +253,17 @@ class Scanner {
   }
 }
 
+/** UTF-8 size of a wire document; a string is measured only when its UTF-16 length leaves the answer open. */
+function exceedsWireCap(input: string | Uint8Array): boolean {
+  if (typeof input !== "string") return input.byteLength > WIRE_MAX_BYTES;
+  // Each UTF-16 unit encodes to 1..3 bytes (a surrogate pair's two units to 4).
+  if (input.length > WIRE_MAX_BYTES) return true;
+  return input.length * 3 > WIRE_MAX_BYTES && utf8ByteLength(input) > WIRE_MAX_BYTES;
+}
+
 /** Parses untrusted JSON (UTF-8 bytes or an already-decoded string) under the wire policy. */
 export function scanWireJson(input: string | Uint8Array): WireResult<unknown> {
-  if ((typeof input === "string" ? input.length : input.byteLength) > WIRE_MAX_BYTES) {
+  if (exceedsWireCap(input)) {
     return { ok: false, error: { code: "too_large", message: `payload exceeds ${String(WIRE_MAX_BYTES)} bytes`, path: "$" } };
   }
   let source: string;

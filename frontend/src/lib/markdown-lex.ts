@@ -40,12 +40,36 @@ export function lexUncached(source: string): Token[] {
   return Lexer.lex(source, lexerOptions);
 }
 
-/** Whether a lexed fence has its closing delimiter (an open tail fence renders plain). */
+/** A CommonMark fence opening line (CommonMark 4.5), given without its `\n`; a trailing `\r` is a CRLF ending. */
+export interface FenceOpener {
+  /** Leading spaces (0..3). */
+  readonly indent: number;
+  readonly marker: string;
+  readonly length: number;
+  readonly info: string;
+}
+
+const FENCE_OPENER = /^( {0,3})(`{3,}|~{3,})([^\r\n]*)\r?$/;
+const FENCE_CLOSER = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/;
+
+/** The fence `line` opens, or null; a backtick fence's info string cannot contain a backtick. */
+export function fenceOpener(line: string): FenceOpener | null {
+  const [, indent = "", run = "", info = ""] = FENCE_OPENER.exec(line) ?? [];
+  if (run === "" || (run[0] === "`" && info.includes("`"))) return null;
+  return { indent: indent.length, marker: run[0] ?? "`", length: run.length, info };
+}
+
+/** Whether `line` closes `opener`: 0..3 spaces, the same marker at least as long, then only spaces or tabs. */
+export function closesFence(line: string, opener: Pick<FenceOpener, "marker" | "length">): boolean {
+  const run = FENCE_CLOSER.exec(line)?.[1];
+  return run?.[0] === opener.marker && run.length >= opener.length;
+}
+
+/** Whether a lexed fence has its closing delimiter (an open tail fence renders plain). Same rule as the stream splitter. */
 export function isClosedFence(token: Tokens.Code): boolean {
   if (token.codeBlockStyle === "indented") return true;
   const lines = token.raw.trimEnd().split("\n");
   if (lines.length < 2) return false;
-  const opener = /^ {0,3}(`{3,}|~{3,})/.exec(lines[0] ?? "")?.[1];
-  const closer = lines.at(-1)?.trim() ?? "";
-  return opener !== undefined && closer.startsWith(opener[0] ?? "`") && /^(`{3,}|~{3,})$/.test(closer) && closer.length >= opener.length;
+  const opener = fenceOpener(lines[0] ?? "");
+  return opener !== null && closesFence(lines.at(-1) ?? "", opener);
 }

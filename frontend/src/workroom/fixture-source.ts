@@ -56,7 +56,7 @@ export function createFixtureSource(options: FixtureSourceOptions): WorkroomSour
       view.sync();
       return clientMsgId;
     },
-    history: (fromSeq, toSeq) => Promise.resolve(fixtureFrames(fromSeq, Math.min(toSeq, cut()))),
+    history: (fromSeq, toSeq) => Promise.resolve({ events: fixtureFrames(fromSeq, Math.min(toSeq, cut())), redaction_version: channel.redactionVersion }),
   };
 }
 

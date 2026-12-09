@@ -1,9 +1,37 @@
 import * as v from "valibot";
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
+const INT32_MAX = 2_147_483_647;
+
+/** Unicode code points in `value` (JSON Schema `minLength`/`maxLength` units), without allocating. */
+export function codePointLength(value: string): number {
+  let count = value.length;
+  for (let i = 0; i < value.length - 1; i += 1) {
+    const c = value.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        count -= 1;
+        i += 1;
+      }
+    }
+  }
+  return count;
+}
+
+/** A string bounded in code points, as Draft 7 counts `minLength`/`maxLength` (Control counts the same way). */
+const Chars = (min: number, max: number) =>
+  v.pipe(
+    v.string(),
+    v.check((value) => {
+      const length = codePointLength(value);
+      return length >= min && length <= max;
+    }, `length must be ${String(min)}..${String(max)} code points`),
+  );
 
 const Seq = v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(MAX_SAFE));
 const Counter = v.pipe(v.number(), v.safeInteger(), v.minValue(0), v.maxValue(MAX_SAFE));
+const ArchiveSeq = v.pipe(v.number(), v.safeInteger(), v.minValue(1), v.maxValue(INT32_MAX));
 const Id = v.pipe(v.string(), v.minLength(1), v.maxLength(128));
 const Timestamp = v.pipe(v.string(), v.isoTimestamp());
 
@@ -21,7 +49,8 @@ export const ROOM_EVENT_KINDS = [
   "system_notice",
 ] as const;
 
-export const AuthorKind = v.picklist(["human", "agent", "system"]);
+/** `contracts/v2/room-event.schema.json` `author_kind`. */
+export const AuthorKind = v.picklist(["user", "agent", "system"]);
 
 export type RoomEventKind = (typeof ROOM_EVENT_KINDS)[number];
 
@@ -37,21 +66,26 @@ export const DriverState = v.object({
 export type DriverState = v.InferOutput<typeof DriverState>;
 
 const Label = v.pipe(v.string(), v.maxLength(64));
-const Body = v.object({ body: v.pipe(v.string(), v.maxLength(1_048_576)) });
+const BodyText = v.pipe(v.string(), v.maxLength(1_048_576));
+const Body = v.object({ body: BodyText });
+/** A `body` is rendered (and scanned for diffs) on every kind, so where present it is always text. */
+const OptionalBody = v.optional(BodyText);
 const RedactionApplied = v.object({ target_event_id: Id, target_seq: Seq, redaction_version: v.pipe(Counter, v.minValue(1)) });
 export type RedactionApplied = v.InferOutput<typeof RedactionApplied>;
-const AnyPayload = v.record(v.string(), v.unknown());
+const MAX_PAYLOAD_MEMBERS = 64;
 
-/** Payload shape per room event kind; the kinds the reducer or rows interpret are typed exactly. */
+/** Payload shape per room event kind: every field the client reads is typed; unread fields pass through. */
 const PAYLOADS: Readonly<Record<RoomEventKind, v.GenericSchema>> = {
   message: Body,
   held_draft: Body,
   thread_summary: Body,
+  system_notice: Body,
   redaction_applied: RedactionApplied,
   driver_changed: DriverState,
   plan_updated: v.object({
     steps: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(2_000))), v.maxLength(256))),
     done: v.optional(Counter),
+    body: OptionalBody,
   }),
   switch_receipt: v.object({
     from_profile: v.optional(Label),
@@ -59,37 +93,62 @@ const PAYLOADS: Readonly<Record<RoomEventKind, v.GenericSchema>> = {
     turns_converted: v.optional(Counter),
     turns_total: v.optional(Counter),
     tools: v.optional(Counter),
+    body: OptionalBody,
   }),
-  contract_updated: AnyPayload,
-  relay_state: AnyPayload,
-  approval_state: AnyPayload,
-  system_notice: AnyPayload,
+  contract_updated: v.object({ contract_rev: v.optional(Counter), summary: v.optional(v.pipe(v.string(), v.maxLength(2_000))), body: OptionalBody }),
+  relay_state: v.object({
+    state: v.optional(Label),
+    relayed_from_user_id: v.optional(v.nullable(Id)),
+    target_agent_profile: v.optional(v.nullable(Label)),
+    body: OptionalBody,
+  }),
+  approval_state: v.object({
+    approval_id: v.optional(Id),
+    run_id: v.optional(Id),
+    turn_id: v.optional(Id),
+    status: v.optional(Label),
+    body: OptionalBody,
+  }),
 };
 
+/** `contracts/v2/room-event.schema.json` (Draft 7); nullable optionals and display-only attribution are tolerated. */
 const RoomEventFields = v.object({
+  schema_version: v.literal("symmetry.v2.room_event"),
   workroom_id: Id,
   seq: Seq,
   id: Id,
   kind: v.picklist(ROOM_EVENT_KINDS),
-  client_msg_id: v.optional(v.nullable(Id)),
+  thread_id: v.optional(v.nullable(Id)),
+  client_msg_id: v.optional(v.nullable(Chars(1, 128))),
   author_kind: AuthorKind,
   author_user_id: v.optional(v.nullable(Id)),
-  author_display_name: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(200)))),
-  author_agent_profile: v.optional(v.nullable(v.pipe(v.string(), v.maxLength(64)))),
+  author_display_name: v.optional(v.nullable(Chars(0, 200))),
+  author_agent_profile: v.optional(v.nullable(Chars(1, 128))),
   relayed_from_user_id: v.optional(v.nullable(Id)),
   source_run_id: v.optional(v.nullable(Id)),
-  source_turn_id: v.optional(v.nullable(Id)),
+  source_turn_id: v.optional(v.nullable(Chars(1, 256))),
   archive_turn_id: v.optional(v.nullable(Id)),
   archive_session_id: v.optional(v.nullable(Id)),
-  archive_incarnation_seq: v.optional(v.nullable(Counter)),
-  archive_turn_seq: v.optional(v.nullable(Counter)),
-  payload: v.record(v.string(), v.unknown()),
+  archive_incarnation_seq: v.optional(v.nullable(ArchiveSeq)),
+  archive_turn_seq: v.optional(v.nullable(ArchiveSeq)),
+  is_quarantined: v.optional(v.boolean()),
+  payload: v.pipe(
+    v.record(v.string(), v.unknown()),
+    v.check((payload) => Object.keys(payload).length <= MAX_PAYLOAD_MEMBERS, `payload has more than ${String(MAX_PAYLOAD_MEMBERS)} members`),
+  ),
   occurred_at: Timestamp,
 });
 
-/** A room event whose payload matches its kind; a malformed payload rejects the whole frame. */
+/** The four archive coordinates name one immutable turn together (schema `dependencies`): all or none. */
+function archiveComplete(event: v.InferOutput<typeof RoomEventFields>): boolean {
+  const present = [event.archive_turn_id, event.archive_session_id, event.archive_incarnation_seq, event.archive_turn_seq].filter((value) => value != null).length;
+  return present === 0 || present === 4;
+}
+
+/** A room event whose payload matches its kind; a malformed payload or partial archive link rejects the whole frame. */
 export const RoomEvent = v.pipe(
   RoomEventFields,
+  v.check(archiveComplete, "archive coordinates must be complete"),
   v.check((event) => v.is(PAYLOADS[event.kind], event.payload), "payload does not match the event kind"),
 );
 export type RoomEvent = v.InferOutput<typeof RoomEvent>;
@@ -145,8 +204,12 @@ export type JoinDelta = v.InferOutput<typeof JoinDelta>;
 export const JoinReply = v.variant("mode", [JoinSnapshot, JoinDelta]);
 export type JoinReply = v.InferOutput<typeof JoinReply>;
 
-/** `GET /api/v2/workrooms/:id/events?after_seq&to_seq` gap catch-up page. */
-export const EventsPage = v.object({ events: v.pipe(v.array(SequencedFrame), v.maxLength(500)) });
+/**
+ * `GET /api/v2/workrooms/:id/events?after_seq&to_seq` page (gap catch-up and history), with the room's
+ * `redaction_version` at the read: a page served under an older version may predate a quarantine.
+ */
+export const EventsPage = v.object({ events: v.pipe(v.array(SequencedFrame), v.maxLength(500)), redaction_version: Counter });
+export type EventsPage = v.InferOutput<typeof EventsPage>;
 
 export const TurnStarted = v.object({ run_id: Id, turn_id: Id });
 export const TokenDelta = v.object({
@@ -218,8 +281,8 @@ export const AuthSession = v.object({
   csrf_token: AuthToken,
   user: v.object({
     id: Id,
-    display_name: v.pipe(v.string(), v.minLength(1), v.maxLength(200)),
-    email: v.optional(v.pipe(v.string(), v.maxLength(320))),
+    display_name: Chars(1, 200),
+    email: v.optional(Chars(3, 320)),
   }),
 });
 export type SessionUser = v.InferOutput<typeof AuthSession>["user"];

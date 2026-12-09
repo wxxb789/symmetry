@@ -98,7 +98,7 @@ export function fixtureEvent(seq: number, seed = 1): RoomEvent {
   const roll = rand();
   const minute = seq % 60;
   const occurred_at = `2026-12-09T${String(9 + Math.floor(seq / 3600) % 12).padStart(2, "0")}:${String(Math.floor(seq / 60) % 60).padStart(2, "0")}:${String(minute).padStart(2, "0")}Z`;
-  const base = { workroom_id: FIXTURE_WORKROOM, seq, id: `evt-${String(seed)}-${String(seq)}`, occurred_at };
+  const base = { schema_version: "symmetry.v2.room_event", workroom_id: FIXTURE_WORKROOM, seq, id: `evt-${String(seed)}-${String(seq)}`, occurred_at } as const;
   const human = HUMANS[Math.floor(rand() * HUMANS.length)] ?? HUMANS[0];
   const agent = AGENTS[Math.floor(rand() * AGENTS.length)] ?? "codex";
   if (roll < 0.7) {
@@ -106,7 +106,7 @@ export function fixtureEvent(seq: number, seed = 1): RoomEvent {
     return {
       ...base,
       kind: "message",
-      author_kind: isHuman ? "human" : "agent",
+      author_kind: isHuman ? "user" : "agent",
       ...(isHuman ? { author_user_id: human.id, author_display_name: human.name } : { author_agent_profile: agent, source_run_id: `run-${String(seq)}`, source_turn_id: `t-${String(seq)}` }),
       payload: { body: prose(rand) },
     };

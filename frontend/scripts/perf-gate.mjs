@@ -14,6 +14,8 @@ const MEASURED = 300;
 const LIMITS = { p95: 4.0, p99: 8.0, droppedPct: 1.0, anchorPx: 0, heapMb: 120 };
 /** Presentation interval of the declared 60 Hz display; drops are measured against it, not the run's own pace. */
 const VSYNC_MS = 1000 / 60;
+/** What `droppedFrames` measures: an estimate from callback timing, not compositor presentation feedback. */
+const DROPPED_BASIS = "rAF callback gaps against a fixed 60 Hz interval (headless estimate; not compositor presentation data)";
 const TRACE_CATEGORIES = ["devtools.timeline", "disabled-by-default-devtools.timeline", "blink.user_timing", "v8"];
 // Main-thread slices that are JS, style or layout work. Nested slices are merged by the union.
 const WORK = new Set([
@@ -105,6 +107,7 @@ function summarize(name, work, stamps) {
     max: round(sorted.at(-1) ?? 0),
     vsyncMs: round(VSYNC_MS),
     observedMedianIntervalMs: round(observed),
+    droppedBasis: DROPPED_BASIS,
     droppedFrames: dropped,
     droppedPct: round((100 * dropped) / (dropped + deltas.length)),
   };
@@ -160,6 +163,12 @@ async function anchorCase(page, name, action, expectedShift = 0) {
 
 async function recordAnchor(name, displacements) {
   report.anchors.push({ name, cases: displacements.length, maxPx: Math.max(...displacements) });
+}
+
+/** A transition the gate claims to exercise must actually happen; a no-op would pass every anchor check. */
+const transitionFailures = [];
+function requireTransition(name, ok, detail) {
+  if (!ok) transitionFailures.push(`${name}: ${detail}`);
 }
 
 const context = await browser.newContext({ deviceScaleFactor: 1 });
@@ -235,10 +244,54 @@ resize.push(await anchorCase(page, "width resize", () => page.setViewportSize({ 
 await page.setViewportSize({ width: 1600, height: 1000 });
 await recordAnchor("container width resize (1600 -> 1000 -> 1600 -> 1280)", resize);
 
+// At 1280 px the open inspector narrows the timeline below the reading measure, so toggling it reflows rows.
+await page.setViewportSize({ width: 1280, height: 1000 });
 await toMiddle();
 const inspector = [];
-for (let i = 0; i < 4; i += 1) inspector.push(await anchorCase(page, "inspector collapse/expand", () => page.evaluate(() => window.__symPerf.toggleInspector())));
-await recordAnchor("inspector collapse/expand from the keyboard (2 x collapse + reopen)", inspector);
+const layouts = [await page.evaluate(() => window.__symPerf.layout())];
+for (let i = 0; i < 4; i += 1) {
+  inspector.push(await anchorCase(page, "inspector collapse/expand", () => page.evaluate(() => window.__symPerf.toggleInspector())));
+  layouts.push(await page.evaluate(() => window.__symPerf.layout()));
+}
+for (let i = 1; i < layouts.length; i += 1) {
+  const [before, after] = [layouts[i - 1], layouts[i]];
+  const collapsed = after.inspectorWidth === 0;
+  requireTransition(
+    `inspector toggle ${String(i)}`,
+    collapsed !== (before.inspectorWidth === 0) && after.timelineWidth !== before.timelineWidth && after.rowWidth !== before.rowWidth,
+    `pane ${String(before.inspectorWidth)} -> ${String(after.inspectorWidth)}, timeline ${String(before.timelineWidth)} -> ${String(after.timelineWidth)} px, row ${String(before.rowWidth)} -> ${String(after.rowWidth)} px`,
+  );
+}
+report.anchors.push({
+  name: "inspector collapse/expand from the keyboard at 1280 px (2 x collapse + reopen; rows reflow)",
+  cases: inspector.length,
+  maxPx: Math.max(...inspector),
+  rowWidthsPx: layouts.map((layout) => round(layout.rowWidth)),
+  paneWidthsPx: layouts.map((layout) => layout.inspectorWidth),
+});
+await page.setViewportSize({ width: 1600, height: 1000 });
+
+await toMiddle();
+const rows = [];
+for (const side of [-1, 1]) {
+  let lastHeight = null;
+  for (let i = 0; i < 4; i += 1) {
+    let resized = null;
+    rows.push(
+      await anchorCase(page, "row expand/collapse", async () => {
+        resized = await page.evaluate((s) => window.__symPerf.toggleRowExpansion(s, 240), side);
+      }),
+    );
+    const height = resized?.height ?? null;
+    requireTransition(
+      `row ${side < 0 ? "above" : "below"} anchor expand/collapse ${String(i + 1)}`,
+      height !== null && (lastHeight === null || Math.abs(Math.abs(height - lastHeight) - 240) < 0.5),
+      `neighbour row content height ${String(lastHeight)} -> ${String(height)} px`,
+    );
+    lastHeight = height;
+  }
+}
+await recordAnchor("row expand/collapse by 240 px (4 x above + 4 x below the anchor row)", rows);
 
 await toMiddle();
 const density = [];
@@ -413,6 +466,7 @@ for (const a of report.anchors) if (a.maxPx > LIMITS.anchorPx) failures.push(`${
 if (heap.peakMb >= LIMITS.heapMb) failures.push(`peak heap ${String(heap.peakMb)} MB`);
 if (report.soak.paging?.failed === true) failures.push("10,000-turn paging bounds");
 if (report.soak.hiddenVisible?.failed === true) failures.push("hidden/visible soak");
+failures.push(...transitionFailures);
 if (errors.length > 0) failures.push(`${String(errors.length)} page errors`);
 report.failures = failures;
 console.log(JSON.stringify(report, null, 2));

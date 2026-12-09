@@ -111,6 +111,11 @@ export function connectWorkroom(workroomId: string, options: { readonly socket?:
       joined.onError(() => {
         if (current()) lost();
       });
+      // A server-sent `phx_close` removes the channel while the socket stays up; our own leaves bump
+      // `attempt` first, so only an unexpected close of the current attempt reconnects.
+      joined.onClose(() => {
+        if (current()) lost();
+      });
       joined
         .join()
         .receive("ok", (reply: unknown) => {
@@ -200,8 +205,10 @@ export function connectWorkroom(workroomId: string, options: { readonly socket?:
       phoenixChannel
         .push("command", { ...entry.payload, kind: entry.kind, client_msg_id: clientMsgId })
         .receive("ok", (reply: unknown) => {
+          // Phoenix has cancelled the push timeout: an undecodable receipt leaves the outcome unknown (retryable).
           const receipt = decodeWireValue(CommandReceipt, reply);
           if (receipt.ok) channel.commandAccepted(receipt.data);
+          else channel.commandTimedOut(clientMsgId);
           view.sync();
         })
         .receive("error", (reply: unknown) => {

@@ -6,6 +6,10 @@ export const MAX_PENDING_JOBS = 32;
 export const MAX_PENDING_BYTES = 2 * 1024 * 1024;
 export const MAX_BLOCK_BYTES = 128 * 1024;
 export const TOKEN_CACHE_BYTES = 16 * 1024 * 1024;
+/** Charged per cache entry and per line array on top of token text, so empty results never cost 0 bytes. */
+const CACHE_ENTRY_OVERHEAD_BYTES = 96;
+const CACHE_LINE_OVERHEAD_BYTES = 32;
+const CACHE_TOKEN_OVERHEAD_BYTES = 48;
 /** Consecutive Worker crashes after which code blocks stay plain for the rest of the session. */
 const MAX_WORKER_FAILURES = 3;
 
@@ -39,14 +43,10 @@ let dispatched = 0;
 let worker: Worker | null = null;
 let workerFailures = 0;
 
-function tokenBytes(lines: readonly TokenLine[]): number {
-  let bytes = 0;
-  for (const line of lines) for (const token of line) bytes += 48 + token.content.length * 2;
-  return bytes;
-}
-
 function remember(key: string, lines: readonly TokenLine[]): void {
-  const bytes = tokenBytes(lines);
+  // The key holds the whole source (UTF-16), each line is an array, each token an object plus its text.
+  let bytes = CACHE_ENTRY_OVERHEAD_BYTES + key.length * 2 + lines.length * CACHE_LINE_OVERHEAD_BYTES;
+  for (const line of lines) for (const token of line) bytes += CACHE_TOKEN_OVERHEAD_BYTES + token.content.length * 2;
   if (bytes > TOKEN_CACHE_BYTES) return;
   const existing = cache.get(key);
   if (existing !== undefined) {
@@ -72,6 +72,13 @@ function settle(id: number, lines: HighlightResult): void {
   pump();
 }
 
+/** Counts a Worker failure and discards the Worker so the next job starts a fresh one (up to the failure cap). */
+function discardWorker(failed: Worker | null): void {
+  workerFailures += 1;
+  failed?.terminate();
+  if (worker === failed) worker = null;
+}
+
 function getWorker(): Worker | null {
   if (worker !== null || workerFailures >= MAX_WORKER_FAILURES) return worker;
   const created = new Worker(new URL("../workers/highlighter.worker.ts", import.meta.url), { type: "module" });
@@ -84,9 +91,7 @@ function getWorker(): Worker | null {
   });
   created.addEventListener("error", (event) => {
     event.preventDefault();
-    workerFailures += 1;
-    created.terminate();
-    if (worker === created) worker = null;
+    discardWorker(created);
     if (inFlight !== null) settle(inFlight.id, null);
   });
   worker = created;
@@ -98,16 +103,23 @@ function pump(): void {
     const job = pending.shift();
     if (job === undefined) return;
     pendingBytes -= job.bytes;
-    const target = getWorker();
-    if (target === null) {
-      job.done(null);
-      continue;
+    let target: Worker | null = null;
+    try {
+      target = getWorker();
+      if (target !== null) {
+        const request: HighlightRequest = { id: nextId++, lang: job.lang, code: job.code };
+        inFlight = { id: request.id, job };
+        target.postMessage(request);
+        dispatched += 1;
+        continue;
+      }
+    } catch {
+      // Construction or dispatch threw synchronously (e.g. InvalidStateError): no reply will come, so
+      // release the slot, settle the job plain below and keep draining.
+      inFlight = null;
+      discardWorker(target);
     }
-    const id = nextId++;
-    inFlight = { id, job };
-    dispatched += 1;
-    const request: HighlightRequest = { id, lang: job.lang, code: job.code };
-    target.postMessage(request);
+    job.done(null);
   }
 }
 
@@ -152,6 +164,16 @@ export function requestHighlight(blockId: string, lang: string, code: string, do
   };
 }
 
-export function highlighterStats(): { pendingJobs: number; pendingBytes: number; inFlight: boolean; dispatched: number; cacheBytes: number; cacheEntries: number } {
-  return { pendingJobs: pending.length, pendingBytes, inFlight: inFlight !== null, dispatched, cacheBytes, cacheEntries: cache.size };
+/** `pendingBytes` counts queued jobs only; `admittedBytes` adds the dispatched job (the bound the queue enforces). */
+export function highlighterStats(): {
+  pendingJobs: number;
+  pendingBytes: number;
+  admittedBytes: number;
+  inFlight: boolean;
+  dispatched: number;
+  cacheBytes: number;
+  cacheEntries: number;
+} {
+  const admittedBytes = pendingBytes + (inFlight?.job.bytes ?? 0);
+  return { pendingJobs: pending.length, pendingBytes, admittedBytes, inFlight: inFlight !== null, dispatched, cacheBytes, cacheEntries: cache.size };
 }

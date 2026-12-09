@@ -24,7 +24,7 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
     history: async (fromSeq, toSeq, signal) => {
       const query = new URLSearchParams({ after_seq: String(fromSeq - 1), to_seq: String(toSeq) });
       const page = await requestJson(EventsPage, `/api/v2/workrooms/${encodeURIComponent(id)}/events?${query.toString()}`, { signal });
-      return page.ok ? page.data.events : [];
+      return page.ok ? page.data : null;
     },
   };
   return <WorkroomPage source={source} meta={{ repo: "symmetry", reference: id.slice(0, 8), title: "Workroom" }} userId={user.id} />;

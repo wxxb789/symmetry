@@ -152,7 +152,8 @@ export function Inspector(props: { readonly source: WorkroomSource; readonly use
                 </span>
               </div>
             </div>
-            <Show when={!isDriver()}>
+            {/* An unknown takeover keeps its same-id retry even when a snapshot already shows this user driving. */}
+            <Show when={!isDriver() || takeover()?.status === "unknown"}>
               <button
                 type="button"
                 class="inline-flex min-h-9 items-center justify-center rounded-sm bg-surface-float px-md text-label-sm text-on-surface milled-bevel hover:text-primary disabled:opacity-60"

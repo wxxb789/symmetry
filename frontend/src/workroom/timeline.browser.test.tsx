@@ -53,7 +53,7 @@ describe("timeline windows", () => {
     const get = mount("jump");
     await until(() => get().channel.phase === "live" && document.querySelector("[data-row-key]") !== null);
     const source = get();
-    expect(source.channel.replaceWindow(fixtureFrames(300, 500), source.channel.historyTicket())).toBe("applied");
+    expect(source.channel.replaceWindow({ events: fixtureFrames(300, 500), redaction_version: 0 }, source.channel.historyTicket())).toBe("applied");
     source.view.sync();
     advanceFixtureCut(source, 2010);
     flush();
@@ -72,7 +72,7 @@ describe("timeline windows", () => {
     await page.viewport(1200, 900);
     const first = mount("restore");
     await until(() => first().channel.phase === "live" && document.querySelector("[data-row-key]") !== null);
-    expect(first().channel.replaceWindow(fixtureFrames(1000, 1200), first().channel.historyTicket())).toBe("applied");
+    expect(first().channel.replaceWindow({ events: fixtureFrames(1000, 1200), redaction_version: 0 }, first().channel.historyTicket())).toBe("applied");
     first().view.sync();
     flush();
     await until(() => document.querySelector('[data-row-key="evt-1-1100"]') !== null || scroller().scrollHeight > 0);
@@ -127,6 +127,7 @@ describe("composer delivery", () => {
           setCommands([entry(clientMsgId, body, "pending")]);
           return clientMsgId;
         }}
+        restore={() => undefined}
         command={(id) => commands().find((command) => command.clientMsgId === id)}
       />
     ));

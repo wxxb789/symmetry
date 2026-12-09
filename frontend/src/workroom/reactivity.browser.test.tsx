@@ -16,11 +16,12 @@ const host: ChannelHost = { join: () => undefined, armGapTimer: () => undefined,
 
 function shortEvent(seq: number): RoomEvent {
   return {
+    schema_version: "symmetry.v2.room_event",
     workroom_id: "w-gate3",
     seq,
     id: `g3-${String(seq)}`,
     kind: "message",
-    author_kind: seq % 2 === 0 ? "human" : "agent",
+    author_kind: seq % 2 === 0 ? "user" : "agent",
     author_display_name: "Alice",
     author_agent_profile: "codex",
     payload: { body: `Turn ${String(seq)}: writer lock verified.` },
@@ -57,7 +58,7 @@ it("streams 200 token_delta frames with 0 reruns on mounted non-tail rows and <=
       view,
       state: () => "live",
       send: () => "",
-      history: () => Promise.resolve([]),
+      history: () => Promise.resolve(null),
     };
     source = created;
     return (

@@ -28,12 +28,17 @@ untrusted-content boundary, HCI contract, reducer bounds, the six gates) and
 - Commands stay pending until an authoritative receipt; a pending or rejected
   takeover never grants authority in the UI. A push timeout makes the outcome
   `unknown`; a retry resends the original payload under the same
-  `client_msg_id`, and the composer keeps a draft until it is acknowledged.
+  `client_msg_id`, and the composer keeps a draft (and the posted
+  `client_msg_id`, restored on remount) until it is acknowledged. An unknown
+  takeover keeps its retry control visible whatever the current authority.
 - Every `workroom:<id>` join attempt is a fresh Phoenix channel carrying the
   reducer's cursor; `workroom-socket.ts` leaves a failed channel (cancelling
   Phoenix's stale-param auto-rejoin) and rejoins through `channel.connect()`.
-  History pages carry a `historyTicket()` and are refetched when a redaction
-  raced them; "Jump to latest" is a tail-window request, not a reconnect.
+  History pages carry a `historyTicket()` (join epoch, window generation,
+  redaction version) plus the page's own `redaction_version`, and are refetched
+  after a rejoin, a racing redaction, or an older server read; "Jump to latest"
+  is a tail-window request, not a reconnect. A server `phx_close` on the
+  current attempt is a lost connection.
 
 ## Commands (run from `frontend/`)
 

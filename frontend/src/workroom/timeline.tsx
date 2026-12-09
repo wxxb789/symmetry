@@ -20,9 +20,9 @@ export type HistoryRequest =
   | { readonly kind: "around"; readonly seq: number };
 
 /**
- * Fetches and applies one history page against the window and redaction state it was requested under.
- * A page that raced a redaction is refetched; a tail jump that raced new live events is repeated.
- * Resolves whether the reducer accepted a page.
+ * Fetches and applies one history page against the join, window and redaction state it was requested
+ * under. A page that raced a rejoin or a redaction, or was read under an older redaction version, is
+ * refetched; a tail jump that raced new live events is repeated. Resolves whether the reducer accepted a page.
  */
 export async function loadHistory(source: WorkroomSource, request: HistoryRequest, signal: AbortSignal): Promise<boolean> {
   const channel = source.channel;
@@ -40,14 +40,14 @@ export async function loadHistory(source: WorkroomSource, request: HistoryReques
             : [Math.max(1, request.seq - PAGE_SIZE), Math.min(live, request.seq + PAGE_SIZE)];
     if (to < from) return false;
     const ticket = channel.historyTicket();
-    const frames = await source.history(from, to, signal);
-    if (signal.aborted) return false;
+    const page = await source.history(from, to, signal);
+    if (signal.aborted || page === null) return false;
     const outcome =
       request.kind === "older"
-        ? channel.prependHistory(frames, ticket)
+        ? channel.prependHistory(page, ticket)
         : request.kind === "newer"
-          ? channel.appendHistory(frames, ticket)
-          : channel.replaceWindow(frames, ticket);
+          ? channel.appendHistory(page, ticket)
+          : channel.replaceWindow(page, ticket);
     source.view.sync();
     if (outcome === "refetch" || (outcome === "applied" && request.kind === "tail" && channel.hasNewer)) continue;
     return outcome === "applied";

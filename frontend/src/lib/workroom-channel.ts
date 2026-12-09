@@ -5,6 +5,7 @@ import {
   type CommandReceipt,
   type CommandRejection,
   type DriverState,
+  type EventsPage,
   type JoinDelta,
   type JoinReply,
   type JoinSnapshot,
@@ -70,13 +71,18 @@ export interface ChannelHost {
   fetchGap(afterSeq: number, toSeq: number): void;
 }
 
-/** Identifies the window and redaction state a history request was issued against. */
+/** Identifies the join, window and redaction state a history request was issued against. */
 export interface HistoryTicket {
+  readonly joinEpoch: number;
   readonly generation: number;
   readonly redactionVersion: number;
 }
 
-/** `refetch`: a redaction landed while the page was in flight, so its payloads may predate the quarantine. */
+/**
+ * `stale`: the window the page was requested for is gone. `refetch`: the page cannot be trusted under the
+ * current join or redaction state (a rejoin, a redaction in flight, or a server read older than the client's
+ * redaction version), so its payloads may predate a quarantine; request it again.
+ */
 export type HistoryOutcome = "applied" | "ignored" | "stale" | "refetch";
 
 export type DeltaOutcome = "applied" | "coalesced" | "duplicate" | "inactive" | "finalized" | "overflow" | "buffered" | "gap";
@@ -130,6 +136,8 @@ export class WorkroomChannel {
   windowBytes = 0;
   /** Bumped whenever the window is replaced (snapshot or jump); history pages for an older window are stale. */
   windowGeneration = 0;
+  /** Bumped by every join that goes live (cold or warm); history requested under another join is refetched. */
+  joinEpoch = 0;
   /** Newer events exist beyond the window's end (the user is reading history). */
   hasNewer = false;
   /** The window should keep the newest events (user pinned to the tail). */
@@ -177,6 +185,7 @@ export class WorkroomChannel {
     if (reply.mode === "snapshot") this.applySnapshot(reply);
     else if (!this.applyDelta(reply)) return;
     this.phase = "live";
+    this.joinEpoch += 1;
     if (overflowed) {
       this.resnapshot();
       return;
@@ -207,11 +216,12 @@ export class WorkroomChannel {
       this.markHiddenGap();
       return;
     }
-    this.pendingOutOfOrder.set(frame.seq, frame);
-    if (this.pendingOutOfOrder.size > OUT_OF_ORDER_CAP) {
+    // A new key at capacity resets instead of inserting: the map never holds more than the cap.
+    if (!this.pendingOutOfOrder.has(frame.seq) && this.pendingOutOfOrder.size >= OUT_OF_ORDER_CAP) {
       this.resnapshot();
       return;
     }
+    this.pendingOutOfOrder.set(frame.seq, frame);
     if (!this.gapTimerArmed && !this.catchUpInFlight) {
       this.gapTimerArmed = true;
       this.host.armGapTimer(GAP_TIMEOUT_MS);
@@ -330,6 +340,17 @@ export class WorkroomChannel {
     return entry;
   }
 
+  /**
+   * Re-registers a command sent by an earlier mount of this room whose receipt never arrived. Its outcome
+   * is `unknown` until a replayed event carrying its id or a same-id retry reads it back.
+   */
+  restoreCommand(kind: CommandKind, clientMsgId: string, payload: Readonly<Record<string, unknown>>): void {
+    if (this.commands.has(clientMsgId)) return;
+    const body = typeof payload["body"] === "string" ? payload["body"] : null;
+    this.commands.set(clientMsgId, { clientMsgId, kind, payload, body, status: "unknown", reason: null, outcome: null, seq: null });
+    this.revision += 1;
+  }
+
   /** No receipt arrived in time: the outcome is uncertain, never assumed applied or failed. */
   commandTimedOut(clientMsgId: string): void {
     const entry = this.commands.get(clientMsgId);
@@ -358,18 +379,18 @@ export class WorkroomChannel {
     this.revision += 1;
   }
 
-  /** Captures the window/redaction state a history request is issued against. */
+  /** Captures the join/window/redaction state a history request is issued against. */
   historyTicket(): HistoryTicket {
-    return { generation: this.windowGeneration, redactionVersion: this.redactionVersion };
+    return { joinEpoch: this.joinEpoch, generation: this.windowGeneration, redactionVersion: this.redactionVersion };
   }
 
   /** Older history page ending right before the window start. */
-  prependHistory(frames: readonly SequencedFrame[], ticket: HistoryTicket): HistoryOutcome {
-    const blocked = this.ticketOutcome(ticket);
+  prependHistory(page: EventsPage, ticket: HistoryTicket): HistoryOutcome {
+    const blocked = this.ticketOutcome(page, ticket);
     if (blocked !== null) return blocked;
     const first = this.entries[0];
     if (first === undefined) return "ignored";
-    const older = contiguousRun(frames, (frame) => frame.seq < first.seq);
+    const older = contiguousRun(page.events, (frame) => frame.seq < first.seq);
     if (older?.at(-1)?.seq !== first.seq - 1) return "ignored";
     const added = older.map(toEntry);
     this.entries = [...added, ...this.entries];
@@ -381,12 +402,12 @@ export class WorkroomChannel {
   }
 
   /** Newer history page starting right after the window end while `hasNewer`. */
-  appendHistory(frames: readonly SequencedFrame[], ticket: HistoryTicket): HistoryOutcome {
-    const blocked = this.ticketOutcome(ticket);
+  appendHistory(page: EventsPage, ticket: HistoryTicket): HistoryOutcome {
+    const blocked = this.ticketOutcome(page, ticket);
     if (blocked !== null) return blocked;
     const last = this.entries.at(-1);
     if (last === undefined || !this.hasNewer) return "ignored";
-    const newer = contiguousRun(frames, (frame) => frame.seq > last.seq && frame.seq <= this.contiguousSeq);
+    const newer = contiguousRun(page.events, (frame) => frame.seq > last.seq && frame.seq <= this.contiguousSeq);
     if (newer?.[0]?.seq !== last.seq + 1) return "ignored";
     const added = newer.map(toEntry);
     this.entries = [...this.entries, ...added];
@@ -402,10 +423,10 @@ export class WorkroomChannel {
    * Replaces the window with one contiguous history slice (jump to the live tail, or restore a saved
    * reading position). A slice ending at `contiguousSeq` re-pins the window to the tail.
    */
-  replaceWindow(frames: readonly SequencedFrame[], ticket: HistoryTicket): HistoryOutcome {
-    const blocked = this.ticketOutcome(ticket);
+  replaceWindow(page: EventsPage, ticket: HistoryTicket): HistoryOutcome {
+    const blocked = this.ticketOutcome(page, ticket);
     if (blocked !== null) return blocked;
-    const slice = contiguousRun(frames, (frame) => frame.seq <= this.contiguousSeq);
+    const slice = contiguousRun(page.events, (frame) => frame.seq <= this.contiguousSeq);
     const last = slice?.at(-1);
     if (slice === null || last === undefined) return "ignored";
     this.entries = slice.map(toEntry);
@@ -422,9 +443,10 @@ export class WorkroomChannel {
     this.followTail = follow;
   }
 
-  private ticketOutcome(ticket: HistoryTicket): HistoryOutcome | null {
+  private ticketOutcome(page: EventsPage, ticket: HistoryTicket): HistoryOutcome | null {
     if (this.phase !== "live" || ticket.generation !== this.windowGeneration) return "stale";
-    return ticket.redactionVersion === this.redactionVersion ? null : "refetch";
+    const current = ticket.joinEpoch === this.joinEpoch && ticket.redactionVersion === this.redactionVersion && page.redaction_version >= this.redactionVersion;
+    return current ? null : "refetch";
   }
 
   private startJoin(afterSeq: number): void {

@@ -92,11 +92,12 @@ async function until<T>(read: () => T | undefined | false, ms = 3000): Promise<T
 }
 
 const event = (seq: number): RoomEvent => ({
+  schema_version: "symmetry.v2.room_event",
   workroom_id: "w1",
   seq,
   id: `e${String(seq)}`,
   kind: "message",
-  author_kind: "human",
+  author_kind: "user",
   payload: { body: `body ${String(seq)}` },
   occurred_at: "2026-12-09T10:00:00Z",
 });
@@ -223,5 +224,41 @@ describe("workroom socket adapter", () => {
     await until(() => connection.channel.commands.get(unacked)?.status === "synced");
     expect(applied.size).toBe(2);
     expect([...connection.channel.commands.values()].filter((command) => command.clientMsgId === unacked)).toHaveLength(1);
+  });
+
+  it("treats an undecodable ACK as an unknown outcome that a same-id retry can still settle", async () => {
+    const { connection } = open();
+    const join = await until(() => server.joins[0]);
+    server.reply(join, "ok", snapshot(1));
+    await until(() => connection.channel.phase === "live");
+    const id = connection.send("take_driver", { expected_driver_user_id: "u1", expected_driver_revision: 1 });
+    const push = await until(() => server.commands[0]);
+    // Phoenix cancels the push timeout on any reply: a malformed receipt must not leave it pending forever.
+    server.reply(push, "ok", { client_msg_id: id, status: "maybe" });
+    await until(() => connection.channel.commands.get(id)?.status === "unknown");
+    connection.send("take_driver", {}, id);
+    const retry = await until(() => server.commands[1]);
+    expect(retry[4]).toEqual(push[4]);
+    server.reply(retry, "ok", { client_msg_id: id, status: "accepted" });
+    await until(() => connection.channel.commands.get(id)?.status === "synced");
+  });
+
+  it("leaves live on a server-sent phx_close and rejoins from the cursor, ignoring its own leaves", async () => {
+    const { connection, states } = open();
+    const first = await until(() => server.joins[0]);
+    server.reply(first, "ok", snapshot(3));
+    await until(() => states.at(-1) === "live");
+    // Control closes the channel cleanly; the socket itself stays connected.
+    server.current.receive([first[0], first[1], first[2], "phx_close", {}]);
+    await until(() => states.includes("offline"));
+    expect(connection.channel.phase).not.toBe("live");
+    const second = await until(() => server.joins[1]);
+    expect(second[4]).toEqual({ after_seq: 3, redaction_version: 0 });
+    server.reply(second, "ok", { mode: "delta", cut_seq: 3, redaction_version: 0, active_turns: [], events: [] });
+    await until(() => states.at(-1) === "live");
+    // The rejoin left the closed channel itself; that local close must not trigger another attempt.
+    await sleep(100);
+    expect(server.joins).toHaveLength(2);
+    expect(connection.channel.phase).toBe("live");
   });
 });

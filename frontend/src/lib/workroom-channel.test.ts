@@ -10,9 +10,12 @@ import {
   turnKey,
   type ChannelHost,
 } from "./workroom-channel.ts";
-import type { DriverState, JoinDelta, JoinSnapshot, RoomEvent, SequencedFrame, TurnRef } from "./wire-schemas.ts";
+import type { DriverState, EventsPage, JoinDelta, JoinSnapshot, RoomEvent, SequencedFrame, TurnRef } from "./wire-schemas.ts";
 
 const RUNS = { numRuns: 1000 };
+
+/** A history page as `GET .../events` returns it: frames plus the redaction version the server read them at. */
+const pageOf = (events: readonly SequencedFrame[], redactionVersion = 0): EventsPage => ({ events: [...events], redaction_version: redactionVersion });
 
 class FakeHost implements ChannelHost {
   joins: Array<{ afterSeq: number; redactionVersion: number }> = [];
@@ -36,11 +39,12 @@ const DRIVER: DriverState = { driver_user_id: "alice", driver_revision: 1, execu
 
 function event(seq: number, extra: Partial<RoomEvent> = {}): RoomEvent {
   return {
+    schema_version: "symmetry.v2.room_event",
     workroom_id: "w1",
     seq,
     id: `e${String(seq)}`,
     kind: "message",
-    author_kind: "human",
+    author_kind: "user",
     payload: { body: `body ${String(seq)}` },
     occurred_at: "2026-12-09T10:00:00Z",
     ...extra,
@@ -149,7 +153,20 @@ describe("WorkroomChannel contiguous room_seq", () => {
 
   it("falls back to a cut_seq snapshot when more than 64 frames wait out of order", () => {
     const { channel, host } = live(1);
-    for (let seq = 3; seq <= 3 + OUT_OF_ORDER_CAP; seq += 1) channel.receiveFrame(event(seq));
+    // Observe the map at every insert: it must reset at capacity, never hold cap + 1 first.
+    let peak = 0;
+    const insert = channel.pendingOutOfOrder.set.bind(channel.pendingOutOfOrder);
+    channel.pendingOutOfOrder.set = (seq, frame) => {
+      const result = insert(seq, frame);
+      peak = Math.max(peak, channel.pendingOutOfOrder.size);
+      return result;
+    };
+    for (let seq = 3; seq < 3 + OUT_OF_ORDER_CAP; seq += 1) channel.receiveFrame(event(seq));
+    expect(channel.pendingOutOfOrder.size).toBe(OUT_OF_ORDER_CAP);
+    channel.receiveFrame(event(3));
+    expect(channel.phase).toBe("live");
+    channel.receiveFrame(event(3 + OUT_OF_ORDER_CAP));
+    expect(peak).toBe(OUT_OF_ORDER_CAP);
     expect(channel.phase).toBe("joining");
     expect(host.joins.at(-1)).toEqual({ afterSeq: 0, redactionVersion: 0 });
     expect(channel.pendingOutOfOrder.size).toBe(0);
@@ -168,8 +185,8 @@ describe("WorkroomChannel history paging", () => {
           const first = channel.entries[0]?.seq ?? 1;
           const last = channel.entries.at(-1)?.seq ?? ROOM;
           const before = { revision: channel.revision, first, last };
-          if (page.older) channel.prependHistory(history(first - page.size, first - 1), channel.historyTicket());
-          else channel.appendHistory(history(last + 1, last + page.size), channel.historyTicket());
+          if (page.older) channel.prependHistory(pageOf(history(first - page.size, first - 1)), channel.historyTicket());
+          else channel.appendHistory(pageOf(history(last + 1, last + page.size)), channel.historyTicket());
           const changed = channel.entries[0]?.seq !== before.first || channel.entries.at(-1)?.seq !== before.last;
           // The view re-projects on revision changes only: a moved window must bump it.
           if (changed) expect(channel.revision).toBeGreaterThan(before.revision);
@@ -512,12 +529,12 @@ describe("WorkroomChannel lifecycle fuzz", () => {
             case "page": {
               const first = channel.entries[0]?.seq ?? 1;
               const last = channel.entries.at(-1)?.seq ?? 0;
-              if (s.older) channel.prependHistory(range(first - 100, first - 1), channel.historyTicket());
-              else channel.appendHistory(range(last + 1, last + 100), channel.historyTicket());
+              if (s.older) channel.prependHistory(pageOf(range(first - 100, first - 1), channel.redactionVersion), channel.historyTicket());
+              else channel.appendHistory(pageOf(range(last + 1, last + 100), channel.redactionVersion), channel.historyTicket());
               break;
             }
             case "tail":
-              channel.replaceWindow(range(channel.contiguousSeq - 99, channel.contiguousSeq), channel.historyTicket());
+              channel.replaceWindow(pageOf(range(channel.contiguousSeq - 99, channel.contiguousSeq), channel.redactionVersion), channel.historyTicket());
               break;
             case "lost":
               channel.connectionLost();
@@ -558,38 +575,69 @@ describe("WorkroomChannel history tickets", () => {
     // e350 is quarantined while it is outside the window; the page below was generated before that.
     channel.receiveFrame(event(1001, { kind: "redaction_applied", payload: { target_event_id: "e350", target_seq: 350, redaction_version: 1 } }));
     expect(channel.entries[0]?.seq).toBe(401);
-    expect(channel.prependHistory(room(301, 400), ticket)).toBe("refetch");
+    expect(channel.prependHistory(pageOf(room(301, 400)), ticket)).toBe("refetch");
     expect(channel.entries[0]?.seq).toBe(401);
     const refetched: SequencedFrame[] = room(301, 400).map((frame) =>
       frame.seq === 350 ? { seq: 350, kind: "quarantined_tombstone", redacted_event_id: "e350" } : frame,
     );
-    expect(channel.prependHistory(refetched, channel.historyTicket())).toBe("applied");
+    expect(channel.prependHistory(pageOf(refetched, 1), channel.historyTicket())).toBe("applied");
     const victim = channel.entries.find((entry) => entry.seq === 350);
     expect(victim?.type).toBe("tombstone");
+  });
+
+  it("refetches a page requested under an earlier join, even after a warm rejoin with an empty delta", () => {
+    const { channel } = live(0, { cut_seq: 1000, recent_events: room(401, 1000) });
+    channel.setFollowTail(false);
+    const ticket = channel.historyTicket();
+    channel.connectionLost();
+    channel.connect();
+    channel.applyJoinReply({ mode: "delta", cut_seq: 1000, redaction_version: 0, active_turns: [], events: [] });
+    expect(channel.phase).toBe("live");
+    // Same window and redaction version, but the page belongs to the pre-rejoin attempt.
+    expect(channel.prependHistory(pageOf(room(301, 400)), ticket)).toBe("refetch");
+    expect(channel.entries[0]?.seq).toBe(401);
+    expect(channel.prependHistory(pageOf(room(301, 400)), channel.historyTicket())).toBe("applied");
+  });
+
+  it("refetches a page the server read under an older redaction version than the client already holds", () => {
+    const { channel } = live(0, { cut_seq: 1000, recent_events: room(401, 1000) });
+    channel.setFollowTail(false);
+    // e350 (outside the window) was quarantined before this request was even issued.
+    channel.receiveFrame(event(1001, { kind: "redaction_applied", payload: { target_event_id: "e350", target_seq: 350, redaction_version: 1 } }));
+    const ticket = channel.historyTicket();
+    expect(ticket.redactionVersion).toBe(1);
+    // A lagging read still carries e350's payload under redaction version 0.
+    expect(channel.prependHistory(pageOf(room(301, 400), 0), ticket)).toBe("refetch");
+    expect(channel.entries.some((entry) => entry.seq === 350)).toBe(false);
+    const current: SequencedFrame[] = room(301, 400).map((frame) =>
+      frame.seq === 350 ? { seq: 350, kind: "quarantined_tombstone", redacted_event_id: "e350" } : frame,
+    );
+    expect(channel.prependHistory(pageOf(current, 1), ticket)).toBe("applied");
+    expect(channel.entries.find((entry) => entry.seq === 350)?.type).toBe("tombstone");
   });
 
   it("discards a page issued against a window that a snapshot or jump has since replaced", () => {
     const { channel } = live(0, { cut_seq: 1000, recent_events: room(401, 1000) });
     const ticket = channel.historyTicket();
-    expect(channel.replaceWindow(room(1, 100), channel.historyTicket())).toBe("applied");
-    expect(channel.appendHistory(room(101, 200), ticket)).toBe("stale");
+    expect(channel.replaceWindow(pageOf(room(1, 100)), channel.historyTicket())).toBe("applied");
+    expect(channel.appendHistory(pageOf(room(101, 200)), ticket)).toBe("stale");
     expect(channel.entries.at(-1)?.seq).toBe(100);
     channel.connect();
-    expect(channel.prependHistory(room(1, 99), channel.historyTicket())).toBe("stale");
+    expect(channel.prependHistory(pageOf(room(1, 99)), channel.historyTicket())).toBe("stale");
   });
 
   it("jumps from a paged-away window to the live tail without a warm reconnect", () => {
     const { channel, host } = live(0, { cut_seq: 2000, recent_events: room(1401, 2000) });
-    expect(channel.replaceWindow(room(100, 300), channel.historyTicket())).toBe("applied");
+    expect(channel.replaceWindow(pageOf(room(100, 300)), channel.historyTicket())).toBe("applied");
     expect(channel.hasNewer).toBe(true);
     expect(channel.followTail).toBe(false);
     // Live frames keep advancing the watermark but not the paged-away window.
     channel.receiveFrame(event(2001));
     expect(channel.entries.at(-1)?.seq).toBe(300);
     const joins = host.joins.length;
-    expect(channel.replaceWindow(room(1901, 2000), channel.historyTicket())).toBe("applied");
+    expect(channel.replaceWindow(pageOf(room(1901, 2000)), channel.historyTicket())).toBe("applied");
     expect(channel.hasNewer).toBe(true);
-    expect(channel.replaceWindow(room(1902, 2001), channel.historyTicket())).toBe("applied");
+    expect(channel.replaceWindow(pageOf(room(1902, 2001)), channel.historyTicket())).toBe("applied");
     expect(channel.hasNewer).toBe(false);
     expect(channel.followTail).toBe(true);
     expect(channel.entries.at(-1)?.seq).toBe(2001);
@@ -745,5 +793,17 @@ describe("WorkroomChannel uncertain command outcomes", () => {
     channel.commandRejected({ client_msg_id: "d1", error: "driver_revision_mismatch" });
     expect(channel.commands.get("d1")).toMatchObject({ status: "rejected", reason: "driver_revision_mismatch" });
     expect(channel.driver).toEqual(DRIVER);
+  });
+
+  it("restores a receipt-less post from an earlier mount as unknown and settles it from a replayed event", () => {
+    const host = new FakeHost();
+    const channel = new WorkroomChannel(host);
+    channel.restoreCommand("post_message", "m1", { body: "ship it" });
+    expect(channel.commands.get("m1")).toMatchObject({ status: "unknown", body: "ship it" });
+    channel.connect();
+    channel.applyJoinReply(snapshot(2, { recent_events: [event(1), event(2, { client_msg_id: "m1" })] }));
+    expect(channel.commands.get("m1")).toMatchObject({ status: "synced", seq: 2 });
+    channel.restoreCommand("post_message", "m1", { body: "ship it" });
+    expect(channel.commands.get("m1")?.status).toBe("synced");
   });
 });
