@@ -621,3 +621,90 @@ func TestCodexToolClassification(t *testing.T) {
 		})
 	}
 }
+
+// Verify Rule 2 end-to-end with Codex + Engine: a single Codex transcript line
+// exceeding the 64 MiB local threshold is NOT pre-skipped; it is read,
+// decoded, scrubbed/truncated to per-field caps (<= 32 KB content_text), and
+// uploaded cleanly within the <= 2 MB wire batch cap.
+func TestCodexSingleLineExceeding64MiBThresholdProcessesAndTruncatesCleanly(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping >64 MiB single-line allocation test in -short mode")
+	}
+	ctx := context.Background()
+	root := t.TempDir()
+	path := filepath.Join(root, "codex-oversized-65m.jsonl")
+
+	header := `{"timestamp":"2026-09-07T14:00:00Z","type":"session_meta","payload":{"id":"codex-65m","cwd":"` + filepath.ToSlash(root) + `"}}` + "\n"
+	// Build a single valid JSONL line > 64 MiB (65 MiB payload).
+	bigText := strings.Repeat("a", 65*1024*1024)
+	bigLine := `{"timestamp":"2026-09-07T14:00:01Z","type":"response_item","payload":{"type":"message","role":"assistant","id":"big-1","content":[{"type":"output_text","text":"` + bigText + `"}]}}` + "\n"
+	afterLine := `{"timestamp":"2026-09-07T14:00:02Z","type":"response_item","payload":{"type":"message","role":"user","id":"after-1","content":[{"type":"input_text","text":"after-oversized"}]}}` + "\n"
+
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, chunk := range []string{header, bigLine, afterLine} {
+		if _, err := f.WriteString(chunk); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store := collector.NewMemoryCursorStore()
+	uploader := &recordingUploader{}
+	engine, err := collector.NewEngine(collector.EngineOptions{
+		Providers: []collector.Provider{Codex{}},
+		Roots:     []string{root},
+		Authority: collector.AuthorityFunc(func(context.Context, collector.SourceRef) (collector.Authorization, bool, error) {
+			return collector.Authorization{
+				Origin:         collector.OriginSymmetryRun,
+				RepositorySlug: "team/repo",
+				RunID:          "run-65m",
+				WorktreeRoot:   root,
+			}, true, nil
+		}),
+		Scrubber: collector.ScrubberFunc{},
+		Uploader: uploader,
+		Cursors:  store,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Sync(ctx); err != nil {
+		t.Fatalf("engine.Sync failed on >64 MiB single line: %v", err)
+	}
+	if len(uploader.batches) < 2 {
+		t.Fatalf("expected >= 2 uploaded batches (oversized line isolated + trailing line), got %d", len(uploader.batches))
+	}
+	var gotBig, gotAfter bool
+	for _, b := range uploader.batches {
+		if b.DecompressedBytes > collector.MaxBatchDecompressedBytes {
+			t.Fatalf("decompressed batch %d > %d", b.DecompressedBytes, collector.MaxBatchDecompressedBytes)
+		}
+		if b.CompressedBytes > collector.MaxBatchCompressedBytes {
+			t.Fatalf("compressed batch %d > %d", b.CompressedBytes, collector.MaxBatchCompressedBytes)
+		}
+		dec, err := collector.DecodeBoundedIngestBatch(strings.NewReader(string(b.Payload)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, turn := range dec.Turns {
+			if turn.NativeEntryID == "big-1" {
+				gotBig = true
+				if !turn.ContentTruncated || len(turn.ContentText) > collector.MaxContentTextBytes {
+					t.Fatalf("oversized turn not truncated cleanly: truncated=%v len=%d", turn.ContentTruncated, len(turn.ContentText))
+				}
+			}
+			if turn.NativeEntryID == "after-1" && turn.ContentText == "after-oversized" {
+				gotAfter = true
+			}
+		}
+	}
+	if !gotBig || !gotAfter {
+		t.Fatalf("missing turns: gotBig=%v gotAfter=%v", gotBig, gotAfter)
+	}
+}

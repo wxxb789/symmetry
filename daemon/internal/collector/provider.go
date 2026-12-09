@@ -109,6 +109,12 @@ type ParseDelta struct {
 	FallbackTime   time.Time
 	Malformed      *MalformedRecord
 	Unsupported    int
+	// OversizedSingleLine indicates this delta came from a single line
+	// exceeding MaxLocalReadBytes (Rule 2). If downstream encoding fails
+	// permanently (e.g. ErrRecordExceedsBatchLimits), Engine reports the error
+	// and skips past this line so one bad oversized line never deadlocks the
+	// collector (Rule 3).
+	OversizedSingleLine bool
 }
 
 type Provider interface {
@@ -119,15 +125,16 @@ type Provider interface {
 
 func DeltaFromScan(scan ScanResult, drafts []TurnDraft) ParseDelta {
 	return ParseDelta{
-		IncarnationSeq: scan.IncarnationSeq,
-		Rewritten:      scan.Rewritten,
-		Turns:          drafts,
-		NextOffset:     scan.NextOffset,
-		PrefixSHA256:   scan.PrefixSHA256,
-		TailSHA256:     scan.TailSHA256,
-		FileID:         scan.FileID,
-		More:           scan.More,
-		Malformed:      scan.Malformed,
+		IncarnationSeq:      scan.IncarnationSeq,
+		Rewritten:           scan.Rewritten,
+		Turns:               drafts,
+		NextOffset:          scan.NextOffset,
+		PrefixSHA256:        scan.PrefixSHA256,
+		TailSHA256:          scan.TailSHA256,
+		FileID:              scan.FileID,
+		More:                scan.More,
+		Malformed:           scan.Malformed,
+		OversizedSingleLine: scan.OversizedSingleLine,
 	}
 }
 

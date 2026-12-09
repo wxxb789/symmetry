@@ -388,3 +388,226 @@ func TestScanSnapshotPagesLargeSources(t *testing.T) {
 		t.Fatalf("emitted rows = %d", len(emitted))
 	}
 }
+
+// Verify the 4-rule line/threshold algorithm (threshold = 64 MiB default,
+// parameterized via ScanJSONLBounded for fast deterministic coverage).
+func TestScanJSONLFourRuleThresholdAlgorithm(t *testing.T) {
+	if MaxLocalReadBytes != 64*1024*1024 {
+		t.Fatalf("MaxLocalReadBytes = %d, want %d", MaxLocalReadBytes, 64*1024*1024)
+	}
+	ctx := context.Background()
+
+	// Rule 1 & Rule 4: normal lines <= threshold accumulate until adding the
+	// next line would exceed threshold (with >= 1 line already in the batch);
+	// stop before the next line and leave it for the next poll.
+	t.Run("rule1_and_rule4_threshold_stops_before_overflowing_line", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "r14.jsonl")
+		l1 := `{"id":"1","text":"` + strings.Repeat("a", 100) + `"}` + "\n"
+		l2 := `{"id":"2","text":"` + strings.Repeat("b", 100) + `"}` + "\n"
+		l3 := `{"id":"3","text":"` + strings.Repeat("c", 100) + `"}` + "\n"
+		if err := os.WriteFile(path, []byte(l1+l2+l3), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		threshold := int64(len(l1) + len(l2) + 10)
+
+		scan1, err := ScanJSONLBounded(ctx, path, SourceCursor{SourceID: "r14"}, threshold, maxDeltaLines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(scan1.Records) != 2 || !scan1.More || scan1.OversizedSingleLine {
+			t.Fatalf("scan1 = records:%d more:%v oversized:%v, want 2/true/false",
+				len(scan1.Records), scan1.More, scan1.OversizedSingleLine)
+		}
+		if scan1.NextOffset != int64(len(l1)+len(l2)) {
+			t.Fatalf("scan1.NextOffset = %d, want %d", scan1.NextOffset, len(l1)+len(l2))
+		}
+
+		cur1 := cursorFromScan("r14", scan1, 2)
+		scan2, err := ScanJSONLBounded(ctx, path, cur1, threshold, maxDeltaLines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(scan2.Records) != 1 || scan2.More || scan2.OversizedSingleLine {
+			t.Fatalf("scan2 = records:%d more:%v oversized:%v, want 1/false/false",
+				len(scan2.Records), scan2.More, scan2.OversizedSingleLine)
+		}
+		if scan2.NextOffset != int64(len(l1)+len(l2)+len(l3)) {
+			t.Fatalf("scan2.NextOffset = %d, want EOF %d", scan2.NextOffset, len(l1)+len(l2)+len(l3))
+		}
+	})
+
+	// Rule 2: single line > threshold when batch is empty is NOT pre-skipped;
+	// it is returned as an unconstrained single-line batch and followed cleanly
+	// by subsequent normal lines on the next poll.
+	t.Run("rule2_oversized_single_line_not_preskipped", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "r2.jsonl")
+		l1 := `{"id":"1","text":"small"}` + "\n"
+		big := `{"id":"2","text":"` + strings.Repeat("x", 1024) + `"}` + "\n"
+		l3 := `{"id":"3","text":"after"}` + "\n"
+		if err := os.WriteFile(path, []byte(l1+big+l3), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		threshold := int64(256)
+
+		// Poll 1 takes l1 (normal), stops before big because l1+big > threshold.
+		scan1, err := ScanJSONLBounded(ctx, path, SourceCursor{SourceID: "r2"}, threshold, maxDeltaLines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(scan1.Records) != 1 || !scan1.More || scan1.OversizedSingleLine {
+			t.Fatalf("scan1 = records:%d more:%v oversized:%v, want 1/true/false",
+				len(scan1.Records), scan1.More, scan1.OversizedSingleLine)
+		}
+
+		// Poll 2 starts with empty batch on big (> threshold) -> reads & returns
+		// big as a single-line batch with OversizedSingleLine=true, leaving l3.
+		cur1 := cursorFromScan("r2", scan1, 1)
+		scan2, err := ScanJSONLBounded(ctx, path, cur1, threshold, maxDeltaLines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(scan2.Records) != 1 || !scan2.More || !scan2.OversizedSingleLine || scan2.Malformed != nil {
+			t.Fatalf("scan2 = records:%d more:%v oversized:%v mal:%v, want 1/true/true/nil",
+				len(scan2.Records), scan2.More, scan2.OversizedSingleLine, scan2.Malformed)
+		}
+		if string(scan2.Records[0].Line) != strings.TrimSuffix(big, "\n") {
+			t.Fatalf("scan2 did not return intact oversized line")
+		}
+
+		// Poll 3 consumes l3 cleanly.
+		cur2 := cursorFromScan("r2", scan2, 2)
+		scan3, err := ScanJSONLBounded(ctx, path, cur2, threshold, maxDeltaLines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(scan3.Records) != 1 || scan3.More || scan3.OversizedSingleLine {
+			t.Fatalf("scan3 = records:%d more:%v oversized:%v, want 1/false/false",
+				len(scan3.Records), scan3.More, scan3.OversizedSingleLine)
+		}
+	})
+
+	// Rule 3 (scanner): an oversized single line (> threshold) that fails JSON
+	// validation reports Malformed AND advances NextOffset past that line so the
+	// collector never deadlocks on one bad oversized line.
+	t.Run("rule3_malformed_oversized_single_line_reports_and_skips", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "r3-mal.jsonl")
+		badBig := `{"id":"bad","broken":"` + strings.Repeat("z", 1024) + "\n"
+		goodAfter := `{"id":"ok","text":"recovered"}` + "\n"
+		if err := os.WriteFile(path, []byte(badBig+goodAfter), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		threshold := int64(256)
+
+		scan1, err := ScanJSONLBounded(ctx, path, SourceCursor{SourceID: "r3"}, threshold, maxDeltaLines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if scan1.Malformed == nil || !scan1.OversizedSingleLine || !scan1.More {
+			t.Fatalf("scan1 = mal:%v oversized:%v more:%v, want non-nil/true/true",
+				scan1.Malformed, scan1.OversizedSingleLine, scan1.More)
+		}
+		if scan1.NextOffset != int64(len(badBig)) {
+			t.Fatalf("scan1.NextOffset = %d, want %d (past bad oversized line)", scan1.NextOffset, len(badBig))
+		}
+
+		// Next poll resumes cleanly on goodAfter without deadlocking.
+		cur1 := cursorFromScan("r3", scan1, 0)
+		scan2, err := ScanJSONLBounded(ctx, path, cur1, threshold, maxDeltaLines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(scan2.Records) != 1 || scan2.Malformed != nil || scan2.More {
+			t.Fatalf("scan2 = records:%d mal:%v more:%v, want 1/nil/false",
+				len(scan2.Records), scan2.Malformed, scan2.More)
+		}
+		if !strings.Contains(string(scan2.Records[0].Line), "recovered") {
+			t.Fatalf("scan2 line = %q, want recovered", string(scan2.Records[0].Line))
+		}
+	})
+
+	// Rule 3 (Engine): when an oversized single line (> threshold) is valid JSON
+	// but fails downstream batch encoding (e.g. >100 turns in one single native
+	// record -> ErrRecordExceedsBatchLimits), Engine reports the error via
+	// OnError and advances the cursor past that line so subsequent lines are
+	// processed cleanly without deadlocking.
+	t.Run("rule3_engine_skips_oversized_single_line_on_encode_error", func(t *testing.T) {
+		store := NewMemoryCursorStore()
+		var reported []error
+		uploader := &flakyUploader{}
+		ref := SourceRef{
+			Kind: "test", SourceID: "test:rule3-eng", NativeSessionID: "s-r3",
+			CWD: t.TempDir(),
+		}
+		calls := 0
+		provider := &stubProvider{
+			ref: ref,
+			parse: func(_ context.Context, _ SourceRef, cur SourceCursor) (ParseDelta, error) {
+				calls++
+				if cur.CommittedOffset == 0 {
+					// Emit 101 turns all sharing one single oversized record
+					// offset -> triggers ErrRecordExceedsBatchLimits.
+					drafts := make([]TurnDraft, 101)
+					for i := range drafts {
+						drafts[i] = TurnDraft{
+							Role:               RoleUser,
+							Content:            "turn-" + strconv.Itoa(i),
+							SourceOffsetEnd:    1000,
+							SourcePrefixSHA256: strings.Repeat("a", 64),
+							SourceTailSHA256:   strings.Repeat("b", 64),
+						}
+					}
+					return ParseDelta{
+						IncarnationSeq:      1,
+						Turns:               drafts,
+						NextOffset:          1000,
+						PrefixSHA256:        strings.Repeat("a", 64),
+						TailSHA256:          strings.Repeat("b", 64),
+						More:                true,
+						OversizedSingleLine: true,
+					}, nil
+				}
+				return ParseDelta{
+					IncarnationSeq: 1,
+					Turns: []TurnDraft{{
+						Role:               RoleUser,
+						Content:            "after-skipped-oversized",
+						SourceOffsetEnd:    1050,
+						SourcePrefixSHA256: strings.Repeat("c", 64),
+						SourceTailSHA256:   strings.Repeat("d", 64),
+					}},
+					NextOffset:   1050,
+					PrefixSHA256: strings.Repeat("c", 64),
+					TailSHA256:   strings.Repeat("d", 64),
+					More:         false,
+				}, nil
+			},
+		}
+		auth := AuthorityFunc(func(context.Context, SourceRef) (Authorization, bool, error) {
+			return Authorization{Origin: OriginSymmetryRun, RepositorySlug: "team/repo", RunID: "run-1"}, true, nil
+		})
+		engine, err := NewEngine(EngineOptions{
+			Providers: []Provider{provider},
+			Authority: auth,
+			Scrubber:  ScrubberFunc{},
+			Uploader:  uploader,
+			Cursors:   store,
+			OnError:   func(err error) { reported = append(reported, err) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := engine.Sync(ctx); err != nil {
+			t.Fatalf("engine.Sync failed instead of skipping bad oversized line: %v", err)
+		}
+		if len(reported) != 1 || !strings.Contains(reported[0].Error(), "skipping oversized line") {
+			t.Fatalf("expected 1 reported error for skipped oversized line, got %#v", reported)
+		}
+		if len(uploader.attempts) != 1 {
+			t.Fatalf("expected 1 uploaded batch for subsequent line, got %d", len(uploader.attempts))
+		}
+		cur, ok, err := store.Load(ctx, ref.SourceID)
+		if err != nil || !ok || cur.CommittedOffset != 1050 || cur.LastTurnSeq != 1 {
+			t.Fatalf("final cursor = %+v (ok=%v err=%v), want offset 1050 LastTurnSeq 1", cur, ok, err)
+		}
+	})
+}

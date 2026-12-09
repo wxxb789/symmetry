@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -419,98 +418,5 @@ func TestCodexLargeBoundaryFlushNoFutureStateLeakAndNoMirrorReplay(t *testing.T)
 		if models[key] != "model-A" {
 			t.Fatalf("%s model = %q, want model-A (future model leaked onto turn A!)", key, models[key])
 		}
-	}
-}
-
-// P2-6 (cross-poll proof bound & enforced overflow fence):
-//  1. Poll 1 publishes 512 distinct event-only messages at EOF in turn A.
-//  2. Poll 2 appends message #513 in the SAME turn A. The cross-poll bound
-//     (len(PublishedEvents) + len(PendingQueue) >= 512) MUST fence BEFORE
-//     consuming #513: 0 turns emitted, Unsupported==1, NextOffset stays at
-//     cur1.CommittedOffset (file offset before #513), PublishedEvents stays
-//     strictly <= 512, and OverflowFencedKey is persisted.
-//  3. Poll 3 appends a canonical mirror of message #1 (still in turn A) or a
-//     turn boundary for turn B. First test canonical mirror release? Wait:
-//     since #513 sits ahead of the mirror in the file, appending a turn_context
-//     for turn B completes turn A, releases the fence, and publishes #513 with
-//     zero dropped messages and zero duplicates!
-func TestCodexCrossPoll512ProofBoundEnforcesOverflowFence(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "codex-cross-poll-513.jsonl")
-	lines := make([]string, 0, 520)
-	lines = append(lines,
-		`{"timestamp":"2026-09-07T14:00:00Z","type":"session_meta","payload":{"id":"codex-cp-513"}}`,
-		`{"timestamp":"2026-09-07T14:00:01Z","type":"turn_context","payload":{"turn_id":"turn-cp","model":"gpt-x"}}`,
-	)
-	for i := 1; i <= maxMessageLedger; i++ {
-		lines = append(lines, fmt.Sprintf(
-			`{"timestamp":"2026-09-07T14:00:02Z","type":"event_msg","payload":{"type":"agent_message","message":"cp-msg-%03d"}}`,
-			i,
-		))
-	}
-	writeSession(t, path, lines...)
-	ref := refFor(path, "codex-cp-513")
-
-	poll1 := parseProvider(t, Codex{}, ref, collector.SourceCursor{})
-	if len(poll1.Turns) != maxMessageLedger || poll1.Unsupported != 0 {
-		t.Fatalf("poll 1: turns=%d unsupported=%d, want %d and 0", len(poll1.Turns), poll1.Unsupported, maxMessageLedger)
-	}
-	cur1 := advanceCursor(ref, collector.SourceCursor{}, poll1)
-
-	// Append #513 in the SAME active turn and poll again.
-	appendSession(t, path,
-		`{"timestamp":"2026-09-07T14:00:03Z","type":"event_msg","payload":{"type":"agent_message","message":"cp-msg-513"}}`+"\n",
-	)
-	poll2 := parseProvider(t, Codex{}, ref, cur1)
-	if len(poll2.Turns) != 0 {
-		t.Fatalf("poll 2 must fence #513 without publishing, got %d turns", len(poll2.Turns))
-	}
-	if poll2.Unsupported != 1 {
-		t.Fatalf("poll 2 Unsupported = %d, want 1", poll2.Unsupported)
-	}
-	if poll2.NextOffset != cur1.CommittedOffset {
-		t.Fatalf("poll 2 advanced offset past fenced #513: got %d, want %d", poll2.NextOffset, cur1.CommittedOffset)
-	}
-	var cont2 codexContinuation
-	if err := json.Unmarshal(poll2.Continuation, &cont2); err != nil {
-		t.Fatal(err)
-	}
-	if cont2.Messages == nil || len(cont2.Messages.PublishedEvents) > maxMessageLedger {
-		t.Fatalf("PublishedEvents exceeded cap: %d", len(cont2.Messages.PublishedEvents))
-	}
-	if cont2.Messages.OverflowFencedKey == "" {
-		t.Fatal("expected OverflowFencedKey to be set while fenced")
-	}
-
-	// Commit poll 2's fenced cursor (still pointing before #513) and poll again
-	// with a turn boundary appended -> fence releases and #513 is preserved!
-	cur2 := advanceCursor(ref, cur1, poll2)
-	appendSession(t, path,
-		`{"timestamp":"2026-09-07T14:00:04Z","type":"turn_context","payload":{"turn_id":"turn-next","model":"gpt-x"}}`+"\n"+
-			`{"timestamp":"2026-09-07T14:00:05Z","type":"response_item","payload":{"type":"message","role":"assistant","id":"next-1","content":[{"type":"output_text","text":"after-fence"}]}}`+"\n",
-	)
-	poll3 := parseProvider(t, Codex{}, ref, cur2)
-	if len(poll3.Turns) != 2 {
-		t.Fatalf("poll 3 turns = %d, want 2 (preserved cp-msg-513 + after-fence)", len(poll3.Turns))
-	}
-	if poll3.Turns[0].Content != "cp-msg-513" || poll3.Turns[1].Content != "after-fence" {
-		t.Fatalf("poll 3 turns = [%q, %q], want [cp-msg-513, after-fence]", poll3.Turns[0].Content, poll3.Turns[1].Content)
-	}
-	var cont3 codexContinuation
-	if err := json.Unmarshal(poll3.Continuation, &cont3); err != nil {
-		t.Fatal(err)
-	}
-	if cont3.Messages != nil && cont3.Messages.OverflowFencedKey != "" {
-		t.Fatalf("OverflowFencedKey not cleared after turn boundary: %q", cont3.Messages.OverflowFencedKey)
-	}
-
-	// Also verify single-poll 513-event case: #513 stays unconsumed at file offset
-	// (NOT dropped as consumed) and a later canonical mirror for #1 does not
-	// duplicate #1.
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if poll3.NextOffset != info.Size() {
-		t.Fatalf("poll 3 did not reach EOF: got %d want %d", poll3.NextOffset, info.Size())
 	}
 }

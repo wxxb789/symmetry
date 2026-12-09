@@ -436,6 +436,30 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 			}
 			batches, err := encodeIngestBatchesAtomicWithSource(sourceForRange, state.IncarnationSeq, turns, marks)
 			if err != nil {
+				if delta.OversizedSingleLine {
+					// Rule 3: an attempted single oversized line (>64 MiB)
+					// failed to encode/process — report the error and skip past
+					// that line by advancing the cursor so the collector never
+					// deadlocks on one bad oversized line.
+					e.onError(fmt.Errorf("source %s: skipping oversized line at offset %d: %w", ref.SourceID, cursor.CommittedOffset, err))
+					skipNext := SourceCursor{
+						SourceID:         ref.SourceID,
+						IncarnationState: state,
+						RowDigests:       next.RowDigests,
+						Session:          session,
+					}
+					skipNext.LastTurnSeq = cursor.LastTurnSeq
+					if delta.Rewritten && state.IncarnationSeq > cursor.IncarnationSeq {
+						skipNext.LastTurnSeq = 0
+					}
+					if saveErr := e.cursors.Save(ctx, skipNext, cursor.Revision); saveErr != nil {
+						return fmt.Errorf("save cursor after skipping oversized line: %w", saveErr)
+					}
+					if !delta.More {
+						return nil
+					}
+					continue
+				}
 				return fmt.Errorf("encode: %w", err)
 			}
 			watermarks, err := computeBatchWatermarks(cursor, next, turns, marks, batches, delta.PrunedRowKeys, ref, e.scrubber)

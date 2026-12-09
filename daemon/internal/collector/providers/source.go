@@ -174,20 +174,8 @@ func (l *toolLedger) resolve(
 	expectedFileID string,
 	reconstruct func(line []byte, callID string) (toolCallInfo, bool),
 ) (toolCallInfo, bool) {
-	info, resolved, _ := l.resolveBudgeted(callID, consume, sourcePath, expectedFileID, reconstruct, nil)
-	return info, resolved
-}
-
-func (l *toolLedger) resolveBudgeted(
-	callID string,
-	consume bool,
-	sourcePath string,
-	expectedFileID string,
-	reconstruct func(line []byte, callID string) (toolCallInfo, bool),
-	budget *codexPollBudget,
-) (toolCallInfo, bool, bool) {
 	if l == nil || callID == "" {
-		return toolCallInfo{}, false, false
+		return toolCallInfo{}, false
 	}
 	key := opaqueKey("call", callID)
 	info, inLive := l.live[key]
@@ -196,7 +184,7 @@ func (l *toolLedger) resolveBudgeted(
 		if l.Overflow {
 			l.lost++
 		}
-		return toolCallInfo{}, false, false
+		return toolCallInfo{}, false
 	}
 	if !inLive {
 		reconstructed := false
@@ -205,20 +193,7 @@ func (l *toolLedger) resolveBudgeted(
 			Overflow: true,
 		}
 		if reconstruct != nil && sourcePath != "" && ref.Offset >= 0 && ref.RecordSHA256 != "" {
-			line, err := readRecordAtBudgeted(sourcePath, ref.Offset, expectedFileID, budget)
-			if errors.Is(err, errReadRecordBudgetExhausted) {
-				// P2-R17e: Retryable budget yield — keep the pending call
-				// intact and signal caller to yield without emitting overflow!
-				if budget != nil {
-					budget.recordYieldDep(codexPendingDep{
-						Kind:         "tool",
-						Offset:       ref.Offset,
-						CallKey:      key,
-						RecordSHA256: ref.RecordSHA256,
-					})
-				}
-				return toolCallInfo{}, false, true
-			}
+			line, err := readRecordAt(sourcePath, ref.Offset, expectedFileID)
 			if err == nil {
 				if lineSHA256(line) == ref.RecordSHA256 {
 					if recovered, ok := reconstruct(line, callID); ok && recovered.Class == ref.Class {
@@ -243,7 +218,7 @@ func (l *toolLedger) resolveBudgeted(
 			}
 		}
 	}
-	return info, true, false
+	return info, true
 }
 
 func (l *toolLedger) lostCount() int {
@@ -706,6 +681,44 @@ func readHead(ctx context.Context, path string) ([]byte, error) {
 			if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
 				return trimmed, nil
 			}
+		}
+		return nil, readErr
+	}
+}
+
+// readRecordAt reads one newline-terminated JSONL line starting at offset from
+// path after checking expectedFileID (when non-empty). Used to reconstruct
+// model/tool/fallback metadata from opaque continuation offsets without storing
+// raw transcript text in durable cursor state.
+func readRecordAt(path string, offset int64, expectedFileID string) ([]byte, error) {
+	file, info, err := collector.OpenRegularFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if expectedFileID != "" {
+		if actual := collector.FileID(file, info); actual != "" && actual != expectedFileID {
+			return nil, collector.ErrSourceChangedDuringRead
+		}
+	}
+	if offset < 0 || offset >= info.Size() {
+		return nil, io.EOF
+	}
+	readLimit := info.Size() - offset
+	bufSz := int(min(readLimit, int64(4<<10)))
+	if bufSz < 16 {
+		bufSz = 16
+	}
+	reader := bufio.NewReaderSize(io.NewSectionReader(file, offset, readLimit), bufSz)
+	var line []byte
+	for {
+		fragment, readErr := reader.ReadSlice('\n')
+		line = append(line, fragment...)
+		if readErr == nil {
+			return bytes.TrimSuffix(line, []byte("\n")), nil
+		}
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			continue
 		}
 		return nil, readErr
 	}
