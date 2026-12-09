@@ -21,6 +21,7 @@ defmodule SymmetryControl.Workrooms.Steering do
   def start_turn(run_id, credential, attrs) do
     turn_id = Support.attr(attrs, :turn_id)
     mode = Support.attr(attrs, :steer_mode, "unsupported")
+    requested_seed_seq = Support.attr(attrs, :seed_room_seq)
 
     cond do
       not is_binary(turn_id) or byte_size(turn_id) not in 1..256 ->
@@ -29,9 +30,13 @@ defmodule SymmetryControl.Workrooms.Steering do
       mode not in @steer_modes ->
         {:error, :invalid_steer_mode}
 
+      not is_nil(requested_seed_seq) and (not is_integer(requested_seed_seq) or requested_seed_seq < 0) ->
+        {:error, :invalid_seed_room_seq}
+
       true ->
         Repo.transaction(fn ->
-          room = lock_room_for_run!(run_id)
+          # Canonical lock ordering: task -> room -> run -> request -> lease -> claim (New P2).
+          {_task, room} = Support.lock_task_and_room_for_run!(run_id)
           run = Support.lock_run!(run_id)
           request = Support.lock_request_of_run!(run)
           lease = Support.lock_run_lease!(run)
@@ -41,7 +46,6 @@ defmodule SymmetryControl.Workrooms.Steering do
 
           if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
           authorize_epoch!(lease, Support.attr(attrs, :runtime_epoch))
-          authorize_live_lease!(lease)
 
           # Writer runs must own the physical worktree claim (and not be switch-fenced)
           # when a task worktree is bound.
@@ -63,16 +67,22 @@ defmodule SymmetryControl.Workrooms.Steering do
               # Preserve the request's causal epoch so delayed requests never steal a newer epoch's hop budget.
               turn_epoch = if request.epoch_id > 0, do: request.epoch_id, else: room.epoch_id
 
+              # P1-03: Never blindly stamp current room.room_seq! Bound the starting
+              # observed_room_seq strictly to the verified seed cut (runs.seed_room_seq
+              # recorded at admission or daemon-proved seed_room_seq <= room.room_seq).
+              verified_seed = verified_seed_cut!(run, room, requested_seed_seq)
+
               Support.update_run!(run.id,
                 active_turn_id: turn_id,
                 active_turn_steer_mode: mode,
-                observed_room_seq: room.room_seq,
-                started_room_seq: room.room_seq,
+                seed_room_seq: verified_seed,
+                observed_room_seq: verified_seed,
+                started_room_seq: verified_seed,
                 epoch_id: turn_epoch,
                 state: "running"
               )
 
-              %{replayed: false, run_id: run.id, turn_id: turn_id, observed_room_seq: room.room_seq}
+              %{replayed: false, run_id: run.id, turn_id: turn_id, observed_room_seq: verified_seed}
           end
         end)
     end
@@ -86,7 +96,7 @@ defmodule SymmetryControl.Workrooms.Steering do
       {:error, :invalid_turn_id}
     else
       Repo.transaction(fn ->
-        room = lock_room_for_run!(run_id)
+        {_task, room} = Support.lock_task_and_room_for_run!(run_id)
         run = Support.lock_run!(run_id)
         request = Support.lock_request_of_run!(run)
         lease = Support.lock_run_lease!(run)
@@ -104,6 +114,11 @@ defmodule SymmetryControl.Workrooms.Steering do
 
         if not is_nil(caller_covered) and caller_covered != command.covered_room_seq do
           Repo.rollback(:covered_seq_mismatch)
+        end
+
+        # P1-03: Compare against the intended target_turn_id stored at steer dispatch!
+        if is_binary(command.target_turn_id) and command.target_turn_id != "" and command.target_turn_id != turn_id do
+          Repo.rollback(:turn_mismatch)
         end
 
         # Bind the receipt to either the currently active turn or the run's recorded historical turn.
@@ -164,7 +179,7 @@ defmodule SymmetryControl.Workrooms.Steering do
 
     if status in ["not_applied_proven", "receipt_unknown"] do
       Repo.transaction(fn ->
-        room = lock_room_for_run!(run_id)
+        {_task, room} = Support.lock_task_and_room_for_run!(run_id)
         run = Support.lock_run!(run_id)
         request = Support.lock_request_of_run!(run)
         lease = Support.lock_run_lease!(run)
@@ -225,20 +240,6 @@ defmodule SymmetryControl.Workrooms.Steering do
     end
   end
 
-  defp lock_room_for_run!(run_id) do
-    case Repo.one(
-           from(r in "runs",
-             join: e in "execution_requests",
-             on: e.id == r.execution_request_id,
-             where: r.id == type(^Support.uuid!(run_id), :binary_id),
-             select: e.workroom_id
-           )
-         ) do
-      nil -> Repo.rollback(:run_not_found)
-      workroom_id -> Support.lock_room!(Support.uuid_string(workroom_id))
-    end
-  end
-
   defp lock_command!(run_id, command_id) do
     uuid = Support.uuid!(command_id)
 
@@ -249,6 +250,7 @@ defmodule SymmetryControl.Workrooms.Steering do
                id: c.id,
                kind: c.kind,
                covered_room_seq: c.covered_room_seq,
+               target_turn_id: c.target_turn_id,
                state: c.state,
                applied_in_turn_id: c.applied_in_turn_id
              },
@@ -350,9 +352,32 @@ defmodule SymmetryControl.Workrooms.Steering do
     if lease.runtime_epoch == expected, do: :ok, else: Repo.rollback(:ownership_lost)
   end
 
-  defp authorize_live_lease!(nil), do: Repo.rollback(:lease_expired)
+  defp verified_seed_cut!(run, room, requested_seed_seq) do
+    cond do
+      is_integer(requested_seed_seq) ->
+        # Reject a claimed seed cut beyond the room's current sequence.
+        if requested_seed_seq > room.room_seq do
+          Repo.rollback(:invalid_seed_room_seq)
+        end
 
-  defp authorize_live_lease!(lease) do
-    if DateTime.after?(Support.now(), lease.expires_at), do: Repo.rollback(:lease_expired), else: :ok
+        # On first turn of a claimed run, do not exceed the admission seed_room_seq unless
+        # admission had seed_room_seq == 0 and the daemon explicitly presents its verified
+        # room cut fetched via join/events.
+        if run.state == "claimed" and run.seed_room_seq > 0 and requested_seed_seq > run.seed_room_seq do
+          Repo.rollback(:seed_cut_mismatch)
+        end
+
+        requested_seed_seq
+
+      run.state == "claimed" ->
+        # First turn uses the durable seed_room_seq recorded at admission (never advances to
+        # a newer room.room_seq posted between admission and start_turn).
+        min(run.seed_room_seq, room.room_seq)
+
+      true ->
+        # Subsequent turns on an already-running run start from the run's last verified
+        # observed_room_seq unless the daemon proves a newer seed cut explicitly.
+        min(max(run.observed_room_seq, run.seed_room_seq), room.room_seq)
+    end
   end
 end

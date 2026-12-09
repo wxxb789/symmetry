@@ -2,54 +2,68 @@ package agentswitch
 
 import (
 	"context"
-	"errors"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
-	"os/exec"
 	"strings"
+
+	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 )
 
 // GitSnapshot is the post-stop worktree state captured before seeding.
 type GitSnapshot struct {
-	HEAD      string
-	Dirty     int
-	Porcelain string
+	HEAD         string
+	Branch       string
+	Dirty        int
+	Porcelain    string
+	StatusSHA256 string
+	DiffStat     string
+	PatchPreview string
 }
 
-// GitStatus captures HEAD and dirty state with optional locks disabled.
+// GitStatus captures HEAD and dirty state using Goal 0012's hardened isolated
+// `worktreeid.ReadOnlyGitHead` + `worktreeid.ReadOnlyGitStatus` + `ReadOnlyGitDiff`
+// (New P1: never invokes unhardened raw `git status`).
 func GitStatus(ctx context.Context, dir string) (GitSnapshot, error) {
-	head, err := runGit(ctx, dir, "rev-parse", "HEAD")
+	identity, err := worktreeid.Resolve(ctx, dir)
 	if err != nil {
 		return GitSnapshot{}, err
 	}
-	status, err := runGit(ctx, dir, "status", "--porcelain=v2", "--branch")
+	head, branch, err := worktreeid.ReadOnlyGitHead(ctx, identity)
+	if err != nil {
+		return GitSnapshot{}, err
+	}
+	statusBytes, err := worktreeid.ReadOnlyGitStatus(ctx, identity.Toplevel)
 	if err != nil {
 		return GitSnapshot{}, err
 	}
 
+	sum := sha256.Sum256(statusBytes)
 	dirty := 0
-	for _, line := range strings.Split(status, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+	var lines []string
+	for _, entry := range strings.Split(string(statusBytes), "\x00") {
+		if entry == "" {
 			continue
 		}
 		dirty++
+		lines = append(lines, entry)
 	}
 
-	return GitSnapshot{HEAD: strings.TrimSpace(head), Dirty: dirty, Porcelain: status}, nil
-}
-
-func runGit(ctx context.Context, dir string, args ...string) (string, error) {
-	command := exec.CommandContext(ctx, "git", args...)
-	command.Dir = dir
-	command.Env = append(command.Env, "GIT_OPTIONAL_LOCKS=0")
-
-	output, err := command.Output()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(exitErr.Stderr)))
+	diffPreview := ""
+	if diffBytes, err := worktreeid.ReadOnlyGitDiff(ctx, identity.Toplevel); err == nil && len(diffBytes) > 0 {
+		if len(diffBytes) > 4096 {
+			diffBytes = diffBytes[:4096]
 		}
-		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		diffPreview = string(diffBytes)
 	}
-	return string(output), nil
+
+	return GitSnapshot{
+		HEAD:         strings.TrimSpace(head),
+		Branch:       branch,
+		Dirty:        dirty,
+		Porcelain:    strings.Join(lines, "\n"),
+		StatusSHA256: hex.EncodeToString(sum[:]),
+		DiffStat:     fmt.Sprintf("%d changed paths", dirty),
+		PatchPreview: diffPreview,
+	}, nil
 }

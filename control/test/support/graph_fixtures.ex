@@ -1,6 +1,8 @@
 defmodule SymmetryControl.GraphFixtures do
   @moduledoc false
 
+  import Ecto.Query
+
   alias SymmetryControl.Accounts
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Accounts.Token
@@ -149,10 +151,19 @@ defmodule SymmetryControl.GraphFixtures do
   end
 
   def start_turn(run, attrs \\ %{}) do
+    room_seq =
+      Repo.one(
+        from(w in "workrooms",
+          where: w.id == type(^run.workroom_id, :binary_id),
+          select: w.room_seq
+        )
+      ) || 0
+
     {:ok, receipt} =
       Workrooms.start_turn(run.run_id, run_credential(run), %{
         turn_id: Map.get(attrs, :turn_id, "turn_#{System.unique_integer([:positive])}"),
         steer_mode: Map.get(attrs, :steer_mode, "native_mid_turn"),
+        seed_room_seq: Map.get(attrs, :seed_room_seq, room_seq),
         runtime_epoch: 0,
         claim_id: run.claim_id,
         generation: 1

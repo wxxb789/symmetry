@@ -38,6 +38,18 @@ var EvidencedSources = map[string]bool{
 	"dsh":         true,
 }
 
+// EvidencedPairs enumerates verified `(source_provider, target_harness)` conversion
+// directions supported by `ccc continue` rather than combining independent allow-lists (P2-05).
+var EvidencedPairs = map[string]map[string]bool{
+	"codex":       {"codex": true, "claude": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
+	"claude":      {"codex": true, "claude": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
+	"claude_code": {"codex": true, "claude": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
+	"pi":          {"codex": true, "claude": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
+	"omp":         {"codex": true, "claude": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
+	"opencode":    {"codex": true, "claude": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
+	"dsh":         {"codex": true, "claude": true, "pi": true, "omp": true, "opencode": true, "dsh": true},
+}
+
 // Source identifies the prior session handed to ccc.
 type Source struct {
 	Provider string
@@ -112,9 +124,14 @@ func (c *Client) Available(target string) bool {
 	return err == nil
 }
 
-// SupportsDirection reports whether both source provider and target harness are evidenced for ccc (P2-05).
+// SupportsDirection reports whether the specific `(sourceProvider, target)` conversion
+// pair is evidenced and `ccc` is available locally (P2-05).
 func (c *Client) SupportsDirection(sourceProvider, target string) bool {
-	return EvidencedSources[sourceProvider] && c.Available(target)
+	targets, ok := EvidencedPairs[sourceProvider]
+	if !ok || !targets[target] {
+		return false
+	}
+	return c.Available(target)
 }
 
 // Continue converts one source session into the switch staging home.

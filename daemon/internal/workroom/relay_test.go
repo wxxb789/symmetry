@@ -261,7 +261,7 @@ func TestCommandExecutionIsExactlyOnce(t *testing.T) {
 		return nil
 	})
 
-	command := json.RawMessage(`{"run_id":"run-1","command_seq":1,"id":"cmd-1","kind":"steer","payload":{}}`)
+	command := json.RawMessage(`{"run_id":"0193ad10-0000-7000-8000-0000000000aa","command_seq":1,"id":"0193ad10-0000-7000-8000-0000000000bb","kind":"steer","payload":{}}`)
 	if err := relay.ApplyCommand(context.Background(), command); err != nil {
 		t.Fatalf("apply command: %v", err)
 	}

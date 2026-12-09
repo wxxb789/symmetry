@@ -19,6 +19,10 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Approvals
+  alias SymmetryControl.Workrooms.ChunkTracker
+  alias SymmetryControl.Workrooms.EventLog
+  alias SymmetryControl.Workrooms.Support
 
   @type receipt_error ::
           :receipt_not_found
@@ -55,28 +59,43 @@ defmodule SymmetryControl.Runs do
   def settle_terminal(run_id, transition_id, body, credential) do
     digest = CanonicalJson.sha256(body)
 
-    Repo.transaction(fn ->
-      run = lock_run!(run_id)
-      authorize_run!(run, credential)
+    result =
+      Repo.transaction(fn ->
+        # Canonical lock ordering: task -> room -> run -> request -> lease -> approval (New P2).
+        {_task, room} = lock_task_and_room_if_present(run_id)
+        run = lock_run!(run_id)
+        authorize_run!(run, credential)
 
-      cond do
-        run.terminal_transition_id == transition_id ->
-          verify_locked_run_token!(run, credential)
-          replay(run, digest)
+        cond do
+          run.terminal_transition_id == transition_id ->
+            verify_locked_run_token!(run, credential)
+            {status, r} = replay(run, digest)
+            {status, r, [], room && room.id}
 
-        not is_nil(run.terminal_transition_id) ->
-          Repo.rollback(:terminal_already_settled)
+          not is_nil(run.terminal_transition_id) ->
+            Repo.rollback(:terminal_already_settled)
 
-        true ->
-          request = lock_request!(run.execution_request_id)
-          authorize_fence!(run, request, body)
-          lease = lock_lease!(run)
-          authorize_locked_lease!(run, lease, credential)
-          authorize_runtime_epoch!(lease, expected_runtime_epoch(body, credential))
-          authorize_grace!(lease)
-          settle(run, lease, transition_id, body, digest)
-      end
-    end)
+          true ->
+            request = lock_request!(run.execution_request_id)
+            authorize_fence!(run, request, body)
+            lease = lock_lease!(run)
+            authorize_locked_lease!(run, lease, credential)
+            authorize_runtime_epoch!(lease, expected_runtime_epoch(body, credential))
+            authorize_grace!(lease)
+            {status, r, approval_events} = settle(room, run, lease, transition_id, body, digest)
+            {status, r, approval_events, room && room.id}
+        end
+      end)
+
+    case result do
+      {:ok, {status, r, approval_events, room_id}} ->
+        if is_binary(room_id), do: ChunkTracker.clear_for_run(room_id, run_id)
+        Enum.each(approval_events, &EventLog.broadcast/1)
+        {:ok, {status, r}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   defp lock_run!(run_id) do
@@ -209,7 +228,7 @@ defmodule SymmetryControl.Runs do
     end
   end
 
-  defp settle(run, lease, transition_id, body, digest) do
+  defp settle(room, run, lease, transition_id, body, digest) do
     {updated, _rows} =
       Repo.update_all(
         from(r in "runs",
@@ -231,16 +250,22 @@ defmodule SymmetryControl.Runs do
 
     case updated do
       1 ->
-        expire_pending_approvals!(run.id)
+        approval_events = expire_pending_approvals!(room, run.id)
         accepted = %{run | terminal_transition_id: transition_id, state: body["state"], terminal_body_sha256: digest}
-        {:accepted, receipt(accepted, false)}
+        {:accepted, receipt(accepted, false), approval_events}
 
       0 ->
-        classify_lost_race!(run, transition_id, digest, lease)
+        {status, r} = classify_lost_race!(run, transition_id, digest, lease)
+        {status, r, []}
     end
   end
 
-  defp expire_pending_approvals!(run_id) do
+  # P1-08: Emit durable Workroom approval_state expiry events when expiring pending prompts on terminal transition.
+  defp expire_pending_approvals!(%{} = room, run_id) do
+    Approvals.expire_for_run!(room, run_id)
+  end
+
+  defp expire_pending_approvals!(nil, run_id) do
     now_ts = now()
 
     Repo.update_all(
@@ -250,7 +275,24 @@ defmodule SymmetryControl.Runs do
       set: [status: "expired", resolved_at: now_ts]
     )
 
-    :ok
+    []
+  end
+
+  defp lock_task_and_room_if_present(run_id) do
+    with {:ok, uuid} <- Ecto.UUID.cast(run_id),
+         workroom_id when not is_nil(workroom_id) <-
+           Repo.one(
+             from(r in "runs",
+               join: e in "execution_requests",
+               on: e.id == r.execution_request_id,
+               where: r.id == type(^uuid, :binary_id),
+               select: e.workroom_id
+             )
+           ) do
+      Support.lock_task_and_room!(uuid_string(workroom_id))
+    else
+      _ -> {nil, nil}
+    end
   end
 
   defp classify_lost_race!(run, transition_id, digest, _lease) do

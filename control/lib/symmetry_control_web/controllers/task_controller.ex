@@ -36,7 +36,8 @@ defmodule SymmetryControlWeb.TaskController do
              to_agent_profile: body["to_agent_profile"],
              expected_driver_revision: body["expected_driver_revision"],
              source_session_id: body["source_session_id"],
-             source_end_offset: body["source_end_offset"]
+             source_end_offset: body["source_end_offset"],
+             client_command_id: body["client_command_id"]
            }) do
         {:ok, receipt} -> conn |> put_status(:accepted) |> json(receipt)
         {:error, reason} -> WorkroomError.error(conn, reason)

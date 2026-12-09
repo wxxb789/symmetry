@@ -191,6 +191,7 @@ defmodule SymmetryControlWeb.RunController do
       |> Workrooms.start_turn(conn.assigns.credential, %{
         turn_id: body["turn_id"],
         steer_mode: body["steer_mode"],
+        seed_room_seq: body["seed_room_seq"],
         runtime_epoch: body["runtime_epoch"],
         claim_id: body["claim_id"],
         generation: body["generation"]
@@ -239,6 +240,11 @@ defmodule SymmetryControlWeb.RunController do
              thread_id: body["thread_id"],
              mutated_files: body["mutated_files"],
              mutated_paths: body["mutated_paths"],
+             before_head: body["before_head"],
+             after_head: body["after_head"],
+             before_status_sha256: body["before_status_sha256"],
+             after_status_sha256: body["after_status_sha256"],
+             mutating_tools: body["mutating_tools"],
              workspace_display: body["workspace_display"]
            }) do
         {:ok, receipt} ->

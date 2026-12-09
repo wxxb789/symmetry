@@ -72,9 +72,10 @@ func TestLocalWorktreeLockIsSingleOwner(t *testing.T) {
 	if err != nil || claimed {
 		t.Fatalf("second claim: claimed=%v err=%v", claimed, err)
 	}
+	// P1-09: Single-winner CAS: a concurrent second claim with the SAME switch-a MUST NOT win!
 	claimed, err = store.ClaimLocalWorktreeLock(ctx, "wt-1", "run-1", "", "switch-a")
-	if err != nil || !claimed {
-		t.Fatalf("same owner replay: claimed=%v err=%v", claimed, err)
+	if err != nil || claimed {
+		t.Fatalf("duplicate concurrent switch claim should lose CAS: claimed=%v err=%v", claimed, err)
 	}
 
 	// Foreign switch release must fail closed with ErrWorktreeLockOwner (P1-09).

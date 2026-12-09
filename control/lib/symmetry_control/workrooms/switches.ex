@@ -41,112 +41,50 @@ defmodule SymmetryControl.Workrooms.Switches do
     end
   end
 
-  defp do_initiate(task_id, credential, to_profile, from_run_id, expected_revision, _attrs) do
+  defp do_initiate(task_id, credential, to_profile, from_run_id, expected_revision, attrs) do
+    client_cmd_id = Support.attr(attrs, :client_command_id)
+    source_end_offset = Support.attr(attrs, :source_end_offset)
+
+    req_digest =
+      CanonicalJson.sha256(%{
+        "task_id" => task_id,
+        "from_run_id" => from_run_id,
+        "to_agent_profile" => to_profile,
+        "expected_driver_revision" => expected_revision
+      })
+
     result =
       Repo.transaction(fn ->
-        task = Support.lock_task!(task_id)
+        {task, room} = Support.lock_task_and_room_by_task!(task_id)
         Driver.authorize_task_member!(task, credential)
-        room = Support.lock_room!(Support.room_id_for_task!(task.id))
 
-        cond do
-          task.driver_user_id != credential.user_id -> Repo.rollback(:driver_required)
-          task.driver_revision != expected_revision -> Repo.rollback(:driver_revision_mismatch)
-          is_nil(task.worktree_id) -> Repo.rollback(:worktree_required)
-          is_nil(task.host_instance_id) -> Repo.rollback(:host_instance_required)
-          true -> :ok
-        end
+        case Support.lookup_mutation_receipt(room.id, credential.user_id, "switch_agent", client_cmd_id, req_digest) do
+          :conflict ->
+            Repo.rollback(:idempotency_conflict)
 
-        run = Support.lock_run!(from_run_id)
-        request = Support.lock_request_of_run!(run)
-
-        if request.workroom_id != room.id or
-             (run.instance_id != task.host_instance_id && not is_nil(task.host_instance_id)) do
-          Repo.rollback(:run_not_in_room)
-        end
-
-        if run.state not in @active_run_states, do: Repo.rollback(:run_not_active)
-
-        claim = lock_claim!(task.host_instance_id, task.worktree_id)
-
-        if is_nil(claim), do: Repo.rollback(:worktree_claim_not_found)
-
-        cond do
-          not is_nil(claim.active_switch_id) ->
-            replay_active_switch!(claim, run, to_profile)
-
-          claim.owner_run_id != Ecto.UUID.dump!(run.id) ->
-            Repo.rollback(:worktree_claim_not_owned)
-
-          not is_map(claim.owner_fence) ->
-            Repo.rollback(:ownership_lost)
-
-          true ->
-            switch_id = Ecto.UUID.generate()
-
-            # Prefer daemon-verified run.harness_session_id (or claim owner_fence.owner_session_id)
-            # over human-supplied source_session_id; never default to a turn ID.
-            verified_session =
-              non_empty(run.harness_session_id) ||
-                non_empty(Map.get(claim.owner_fence, "owner_session_id"))
-
-            Repo.insert_all("agent_switch_handoffs", [
-              %{
-                task_id: Ecto.UUID.dump!(task.id),
-                worktree_id: Ecto.UUID.dump!(task.worktree_id),
-                switch_id: Ecto.UUID.dump!(switch_id),
-                from_run_id: Ecto.UUID.dump!(run.id),
-                from_fence: claim.owner_fence,
-                to_agent_profile: to_profile,
-                source_session_id: verified_session,
-                source_end_offset: nil,
-                room_seq_cut: room.room_seq,
-                state: "pending"
-              }
-            ])
-
-            Repo.update_all(
-              from(c in "worktree_claims",
-                where:
-                  c.instance_id == ^claim.instance_id and
-                    c.worktree_id == ^claim.worktree_id
-              ),
-              set: [
-                active_switch_id: Ecto.UUID.dump!(switch_id),
-                fenced_until_stop_of_run_id: Ecto.UUID.dump!(run.id),
-                lock_version: claim.lock_version + 1,
-                updated_at: Support.now()
-              ]
-            )
-
-            abort =
-              Support.insert_command!(run.id, "abort", payload: %{"reason" => "agent_switch", "switch_id" => switch_id})
-
-            event =
-              EventLog.append!(room, %{
-                kind: "relay_state",
-                author_kind: "user",
-                author_user_id: credential.user_id,
-                payload: %{
-                  "relay_kind" => "agent_switch",
-                  "state" => "stopping",
-                  "switch_id" => switch_id,
-                  "from_run_id" => run.id,
-                  "to_agent_profile" => to_profile,
-                  "room_seq_cut" => room.room_seq
-                }
-              })
-
-            approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
-
+          {:replay, stored} ->
             %{
-              switch_id: switch_id,
+              switch_id: stored["switch_id"],
               room_id: room.id,
-              state: "pending",
-              event: event,
-              approval_events: approval_events,
-              abort_command: abort,
-              replayed: false
+              state: stored["state"],
+              event: nil,
+              approval_events: [],
+              abort_command: nil,
+              replayed: true
             }
+
+          :none ->
+            do_initiate_locked(
+              task,
+              room,
+              credential,
+              to_profile,
+              from_run_id,
+              expected_revision,
+              source_end_offset,
+              client_cmd_id,
+              req_digest
+            )
         end
       end)
 
@@ -155,6 +93,147 @@ defmodule SymmetryControl.Workrooms.Switches do
       Enum.each(Map.get(receipt, :approval_events, []), &EventLog.broadcast/1)
       if Map.get(receipt, :abort_command), do: Commands.broadcast(receipt.room_id, receipt.abort_command)
       {:ok, Map.delete(receipt, :room_id)}
+    end
+  end
+
+  defp do_initiate_locked(
+         task,
+         room,
+         credential,
+         to_profile,
+         from_run_id,
+         expected_revision,
+         source_end_offset,
+         client_cmd_id,
+         req_digest
+       ) do
+    cond do
+      task.driver_user_id != credential.user_id -> Repo.rollback(:driver_required)
+      task.driver_revision != expected_revision -> Repo.rollback(:driver_revision_mismatch)
+      is_nil(task.worktree_id) -> Repo.rollback(:worktree_required)
+      is_nil(task.host_instance_id) -> Repo.rollback(:host_instance_required)
+      true -> :ok
+    end
+
+    run = Support.lock_run!(from_run_id)
+    request = Support.lock_request_of_run!(run)
+
+    if request.workroom_id != room.id or
+         (run.instance_id != task.host_instance_id && not is_nil(task.host_instance_id)) do
+      Repo.rollback(:run_not_in_room)
+    end
+
+    if run.state not in @active_run_states, do: Repo.rollback(:run_not_active)
+
+    claim = lock_claim!(task.host_instance_id, task.worktree_id)
+
+    if is_nil(claim), do: Repo.rollback(:worktree_claim_not_found)
+
+    cond do
+      not is_nil(claim.active_switch_id) ->
+        replay = replay_active_switch!(claim, run, to_profile)
+
+        Support.store_mutation_receipt!(
+          room.id,
+          credential.user_id,
+          "switch_agent",
+          client_cmd_id,
+          req_digest,
+          %{"switch_id" => replay.switch_id, "state" => replay.state}
+        )
+
+        Map.merge(replay, %{room_id: room.id, approval_events: [], abort_command: nil})
+
+      claim.owner_run_id != Ecto.UUID.dump!(run.id) ->
+        Repo.rollback(:worktree_claim_not_owned)
+
+      not is_map(claim.owner_fence) ->
+        Repo.rollback(:ownership_lost)
+
+      true ->
+        switch_id = Ecto.UUID.generate()
+
+        # Prefer daemon-verified run.harness_session_id (or claim owner_fence.owner_session_id)
+        # over human-supplied source_session_id; never default to a turn ID.
+        verified_session =
+          non_empty(run.harness_session_id) ||
+            non_empty(Map.get(claim.owner_fence, "owner_session_id"))
+
+        # P2-05: Record daemon-observed source_end_offset (preferring verified offset or observed_room_seq).
+        verified_offset =
+          if is_integer(source_end_offset) and source_end_offset >= 0 do
+            source_end_offset
+          else
+            run.observed_room_seq
+          end
+
+        Repo.insert_all("agent_switch_handoffs", [
+          %{
+            task_id: Ecto.UUID.dump!(task.id),
+            worktree_id: Ecto.UUID.dump!(task.worktree_id),
+            switch_id: Ecto.UUID.dump!(switch_id),
+            from_run_id: Ecto.UUID.dump!(run.id),
+            from_fence: claim.owner_fence,
+            to_agent_profile: to_profile,
+            source_session_id: verified_session,
+            source_end_offset: verified_offset,
+            room_seq_cut: room.room_seq,
+            state: "pending"
+          }
+        ])
+
+        Repo.update_all(
+          from(c in "worktree_claims",
+            where:
+              c.instance_id == ^claim.instance_id and
+                c.worktree_id == ^claim.worktree_id
+          ),
+          set: [
+            active_switch_id: Ecto.UUID.dump!(switch_id),
+            fenced_until_stop_of_run_id: Ecto.UUID.dump!(run.id),
+            lock_version: claim.lock_version + 1,
+            updated_at: Support.now()
+          ]
+        )
+
+        abort =
+          Support.insert_command!(run.id, "abort", payload: %{"reason" => "agent_switch", "switch_id" => switch_id})
+
+        event =
+          EventLog.append!(room, %{
+            kind: "relay_state",
+            author_kind: "user",
+            author_user_id: credential.user_id,
+            payload: %{
+              "relay_kind" => "agent_switch",
+              "state" => "stopping",
+              "switch_id" => switch_id,
+              "from_run_id" => run.id,
+              "to_agent_profile" => to_profile,
+              "room_seq_cut" => room.room_seq
+            }
+          })
+
+        approval_events = Approvals.expire_for_run!(%{room | room_seq: event["seq"]}, run.id)
+
+        Support.store_mutation_receipt!(
+          room.id,
+          credential.user_id,
+          "switch_agent",
+          client_cmd_id,
+          req_digest,
+          %{"switch_id" => switch_id, "state" => "pending", "event_seq" => event["seq"]}
+        )
+
+        %{
+          switch_id: switch_id,
+          room_id: room.id,
+          state: "pending",
+          event: event,
+          approval_events: approval_events,
+          abort_command: abort,
+          replayed: false
+        }
     end
   end
 
@@ -215,9 +294,8 @@ defmodule SymmetryControl.Workrooms.Switches do
   defp run_completion(handoff, credential, outcome, fidelity, stop_proof, body) do
     result =
       Repo.transaction(fn ->
-        task = Support.lock_task!(handoff.task_id)
+        {task, room} = Support.lock_task_and_room_by_task!(handoff.task_id)
         Driver.authorize_task_member!(task, credential)
-        room = Support.lock_room!(Support.room_id_for_task!(task.id))
         locked = lock_handoff!(handoff.switch_id)
 
         if locked.state in @terminal_handoff_states do

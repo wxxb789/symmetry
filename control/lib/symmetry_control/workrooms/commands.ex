@@ -75,12 +75,17 @@ defmodule SymmetryControl.Workrooms.Commands do
     command_id = Support.attr(attrs, :command_id)
     command_seq = Support.attr(attrs, :command_seq)
     outcome = Support.attr(attrs, :outcome)
+    turn_id = Support.attr(attrs, :turn_id)
 
     with {:ok, run_uuid} <- Support.cast_uuid(run_id),
          {:ok, command_uuid} <- Support.cast_uuid(command_id),
          true <- is_integer(command_seq) and command_seq >= 1,
          true <- is_nil(outcome) or outcome in @ackable_states do
       fn ->
+        # Canonical lock ordering: task -> room -> run -> command -> tracker (New P2).
+        {_task, room} = Support.lock_task_and_room!(workroom_id)
+        run = Support.lock_run!(run_id)
+
         command =
           Repo.one(
             from(c in "run_commands",
@@ -92,7 +97,16 @@ defmodule SymmetryControl.Workrooms.Commands do
                 c.id == type(^command_uuid, :binary_id) and c.run_id == type(^run_uuid, :binary_id) and
                   c.command_seq == ^command_seq and
                   e.workroom_id == type(^Support.uuid!(workroom_id), :binary_id),
-              select: %{id: c.id, kind: c.kind, state: c.state, instance_id: r.instance_id},
+              select: %{
+                id: c.id,
+                kind: c.kind,
+                state: c.state,
+                covered_room_seq: c.covered_room_seq,
+                target_turn_id: c.target_turn_id,
+                applied_in_turn_id: c.applied_in_turn_id,
+                instance_id: r.instance_id,
+                target_agent_profile: e.target_agent_profile
+              },
               lock: "FOR UPDATE"
             )
           )
@@ -105,14 +119,7 @@ defmodule SymmetryControl.Workrooms.Commands do
             Repo.rollback(:unauthorized)
 
           outcome in @ackable_states ->
-            if command.state in ["pending", "dispatched"] do
-              Repo.update_all(
-                from(c in "run_commands", where: c.id == ^command.id),
-                set: [state: outcome, updated_at: Support.now()]
-              )
-            end
-
-            :ok
+            settle_command_outcome!(room, run, command, outcome, turn_id)
 
           command.state == "pending" ->
             Repo.update_all(
@@ -134,6 +141,120 @@ defmodule SymmetryControl.Workrooms.Commands do
     else
       _other -> {:error, :invalid_command}
     end
+  end
+
+  # P1-07: Keep run_commands.applied_in_turn_id and steer tracker disposition strictly
+  # consistent with Steering receipts. Never mark a steer command `applied` without an
+  # applied_in_turn_id, and always transition the steer tracker alongside `unknown`/`rejected`.
+  defp settle_command_outcome!(room, run, %{kind: "steer"} = command, outcome, turn_id) do
+    tracker =
+      Repo.one(
+        from(e in "execution_requests",
+          where:
+            e.workroom_id == type(^room.id, :binary_id) and
+              e.cause_event_seq == ^command.covered_room_seq and
+              e.target_agent_profile == ^command.target_agent_profile and
+              e.disposition in ["steer", "steer_unknown", "wake"],
+          order_by: [desc: e.inserted_at],
+          limit: 1,
+          select: %{id: e.id, disposition: e.disposition, state: e.state},
+          lock: "FOR UPDATE"
+        )
+      )
+
+    case outcome do
+      "applied" ->
+        resolved_turn = turn_id || command.target_turn_id || run.active_turn_id
+
+        cond do
+          not is_binary(resolved_turn) or resolved_turn == "" ->
+            Repo.rollback(:invalid_turn_id)
+
+          is_binary(command.target_turn_id) and command.target_turn_id != "" and
+              command.target_turn_id != resolved_turn ->
+            Repo.rollback(:turn_mismatch)
+
+          command.state == "applied" ->
+            if command.applied_in_turn_id == resolved_turn, do: :ok, else: Repo.rollback(:idempotency_conflict)
+
+          command.state in ["pending", "dispatched", "unknown"] ->
+            turn_active? = run.active_turn_id == resolved_turn and run.state in ["claimed", "running", "stopping"]
+
+            if turn_active? and command.covered_room_seq != run.observed_room_seq + 1 do
+              Repo.rollback(:non_contiguous_covered_seq)
+            end
+
+            Repo.update_all(
+              from(c in "run_commands", where: c.id == ^command.id),
+              set: [state: "applied", applied_in_turn_id: resolved_turn, updated_at: Support.now()]
+            )
+
+            if tracker do
+              Repo.update_all(
+                from(e in "execution_requests", where: e.id == ^tracker.id),
+                set: [state: "applied", updated_at: Support.now()]
+              )
+            end
+
+            if turn_active? do
+              Support.update_run!(run.id, observed_room_seq: command.covered_room_seq)
+            end
+
+            :ok
+
+          true ->
+            Repo.rollback(:idempotency_conflict)
+        end
+
+      "unknown" ->
+        if command.state in ["pending", "dispatched"] do
+          Repo.update_all(
+            from(c in "run_commands", where: c.id == ^command.id),
+            set: [state: "unknown", updated_at: Support.now()]
+          )
+
+          if tracker && tracker.disposition == "steer" do
+            Repo.update_all(
+              from(e in "execution_requests", where: e.id == ^tracker.id),
+              set: [disposition: "steer_unknown", state: "pending", updated_at: Support.now()]
+            )
+          end
+        end
+
+        :ok
+
+      "rejected" ->
+        if command.state in ["pending", "dispatched"] do
+          Repo.update_all(
+            from(c in "run_commands", where: c.id == ^command.id),
+            set: [state: "rejected", updated_at: Support.now()]
+          )
+
+          if tracker && tracker.disposition == "steer" do
+            Repo.update_all(
+              from(e in "execution_requests", where: e.id == ^tracker.id),
+              set: [disposition: "wake", state: "pending", updated_at: Support.now()]
+            )
+          end
+        end
+
+        :ok
+    end
+  end
+
+  defp settle_command_outcome!(_room, _run, command, outcome, turn_id) do
+    if command.state in ["pending", "dispatched"] do
+      updates =
+        if outcome == "applied" and is_binary(turn_id) and turn_id != "" do
+          [state: outcome, applied_in_turn_id: turn_id, updated_at: Support.now()]
+        else
+          [state: outcome, updated_at: Support.now()]
+        end
+
+      Repo.update_all(from(c in "run_commands", where: c.id == ^command.id), set: updates)
+    end
+
+    :ok
   end
 
   defp scope(query, %Credential{kind: :instance_token, instance_id: instance_id}) do

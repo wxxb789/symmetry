@@ -190,6 +190,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       Workrooms.start_turn(world.run1.run_id, run_credential(world.run1), %{
         turn_id: "turn-#{model.counter}",
         steer_mode: "native_mid_turn",
+        seed_room_seq: model.room_seq,
         runtime_epoch: 0,
         claim_id: world.run1.claim_id,
         generation: 1

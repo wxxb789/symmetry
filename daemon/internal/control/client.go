@@ -105,9 +105,95 @@ type AdmittedRun struct {
 	RuntimeEpoch       int64          `json:"runtime_epoch"`
 	RunToken           string         `json:"run_token"`
 	LeaseExpiresAt     string         `json:"lease_expires_at"`
+	SeedRoomSeq        int64          `json:"seed_room_seq"`
 	ObservedRoomSeq    int64          `json:"observed_room_seq"`
 	EpochID            int64          `json:"epoch_id"`
 	SeedPayload        map[string]any `json:"seed_payload,omitempty"`
+}
+
+// StartTurnRequest starts one fenced native turn on an admitted run.
+type StartTurnRequest struct {
+	TurnID       string `json:"turn_id"`
+	SteerMode    string `json:"steer_mode"`
+	SeedRoomSeq  *int64 `json:"seed_room_seq,omitempty"`
+	RuntimeEpoch int64  `json:"runtime_epoch"`
+	ClaimID      string `json:"claim_id"`
+	Generation   int64  `json:"generation"`
+}
+
+// RoomMessageRequest settles a turn's reply or silent NO_REPLY with before/after worktree evidence (P1-11).
+type RoomMessageRequest struct {
+	WorkroomID         string   `json:"workroom_id"`
+	TurnID             string   `json:"turn_id"`
+	Body               string   `json:"body"`
+	ClaimID            string   `json:"claim_id"`
+	Generation         int64    `json:"generation"`
+	BeforeHead         string   `json:"before_head,omitempty"`
+	AfterHead          string   `json:"after_head,omitempty"`
+	BeforeStatusSHA256 string   `json:"before_status_sha256,omitempty"`
+	AfterStatusSHA256  string   `json:"after_status_sha256,omitempty"`
+	MutatedFiles       int      `json:"mutated_files,omitempty"`
+	MutatingTools      []string `json:"mutating_tools"`
+}
+
+// RoomMessageAck is Control's settlement response for a turn reply.
+type RoomMessageAck struct {
+	Silent  bool  `json:"silent"`
+	Seq     int64 `json:"seq"`
+	RoomSeq int64 `json:"room_seq"`
+}
+
+// HeldDraftRequest holds a stale reply for bounded read-only reconciliation (P1-04).
+type HeldDraftRequest struct {
+	WorkroomID string `json:"workroom_id"`
+	TurnID     string `json:"turn_id"`
+	Body       string `json:"body"`
+	ClaimID    string `json:"claim_id"`
+	Generation int64  `json:"generation"`
+}
+
+// SteerAppliedRequest acknowledges turn-bound native steer application (P1-03).
+type SteerAppliedRequest struct {
+	TurnID         string `json:"turn_id"`
+	CoveredRoomSeq int64  `json:"covered_room_seq"`
+	RuntimeEpoch   int64  `json:"runtime_epoch"`
+	ClaimID        string `json:"claim_id"`
+	Generation     int64  `json:"generation"`
+}
+
+// RelayStageRequest stages an immutable candidate on Control for driver consent (P2-09).
+type RelayStageRequest struct {
+	CandidateOID       string         `json:"candidate_oid"`
+	FileManifestSHA256 string         `json:"file_manifest_sha256"`
+	TargetInstanceID   string         `json:"target_instance_id"`
+	Manifest           map[string]any `json:"manifest"`
+	ExcludedPaths      []string       `json:"excluded_paths"`
+}
+
+// RelayStageReceipt is Control's staged transfer receipt.
+type RelayStageReceipt struct {
+	TransferID         string `json:"transfer_id"`
+	TaskID             string `json:"task_id"`
+	CandidateOID       string `json:"candidate_oid"`
+	FileManifestSHA256 string `json:"file_manifest_sha256"`
+	TargetInstanceID   string `json:"target_instance_id"`
+	State              string `json:"state"`
+	ExpiresAt          string `json:"expires_at"`
+}
+
+// RelayCompleteRequest reports verified destination import readback to Control (P2-09).
+type RelayCompleteRequest struct {
+	VerifiedCandidateOID   string `json:"verified_candidate_oid"`
+	VerifiedManifestSHA256 string `json:"verified_manifest_sha256"`
+	TargetWorktreeID       string `json:"target_worktree_id"`
+}
+
+// RelayCompleteReceipt is Control's final transfer receipt.
+type RelayCompleteReceipt struct {
+	TransferID   string `json:"transfer_id"`
+	State        string `json:"state"`
+	CandidateOID string `json:"candidate_oid"`
+	Replayed     bool   `json:"replayed"`
 }
 type enrollRequest struct {
 	SchemaVersion string `json:"schema_version"`
@@ -309,6 +395,78 @@ func (c *Client) AdmitWorkroomRequest(
 		return nil, err
 	}
 	return &admitted, nil
+}
+
+// StartTurn registers a fenced active turn with Control (P1-01, P1-03).
+func (c *Client) StartTurn(ctx context.Context, runToken, runID string, req StartTurnRequest) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/turns"
+	return c.doJSON(ctx, http.MethodPost, path, body, "", nil, requestOptions{bearer: runToken})
+}
+
+// PublishRoomMessage settles a turn reply or silent NO_REPLY with scrubbed evidence (P1-01, P1-11).
+func (c *Client) PublishRoomMessage(ctx context.Context, runToken, runID string, req RoomMessageRequest) (*RoomMessageAck, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/room-messages"
+	var ack RoomMessageAck
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &ack, requestOptions{bearer: runToken}); err != nil {
+		return nil, err
+	}
+	return &ack, nil
+}
+
+// HoldStaleReply submits a stale draft for bounded read-only reconciliation (P1-04).
+func (c *Client) HoldStaleReply(ctx context.Context, runToken, runID string, req HeldDraftRequest) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/room-held-drafts"
+	return c.doJSON(ctx, http.MethodPost, path, body, "", nil, requestOptions{bearer: runToken})
+}
+
+// AckSteerApplied submits a turn-bound steer application receipt (P1-03).
+func (c *Client) AckSteerApplied(ctx context.Context, runToken, runID, commandID string, req SteerAppliedRequest) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/steer/" + url.PathEscape(commandID) + "/applied"
+	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: runToken})
+}
+
+// StageRelayTransfer registers a scanned candidate on Control for driver consent (P2-09).
+func (c *Client) StageRelayTransfer(ctx context.Context, instanceToken, taskID string, req RelayStageRequest) (*RelayStageReceipt, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v2/tasks/" + url.PathEscape(taskID) + "/relay-transfers"
+	var receipt RelayStageReceipt
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &receipt, nil
+}
+
+// CompleteRelayTransfer reports verified destination import readback to Control (P2-09).
+func (c *Client) CompleteRelayTransfer(ctx context.Context, instanceToken, transferID string, req RelayCompleteRequest) (*RelayCompleteReceipt, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v2/relay-transfers/" + url.PathEscape(transferID) + "/complete"
+	var receipt RelayCompleteReceipt
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &receipt, nil
 }
 
 // BaseURL returns the normalized base URL bound to this client.

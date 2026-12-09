@@ -142,3 +142,111 @@ func TestClientAcknowledgesCommandsOverTheSocket(t *testing.T) {
 		t.Fatalf("payload = %v", payload)
 	}
 }
+
+// P1-07: Verify that receiving a live `run:command` inside `session()` does NOT deadlock
+// the single socket read loop when the command handler sends a correlated `run:command_ack`!
+type duplexFakeSocket struct {
+	inCh   chan []byte
+	outCh  chan []byte
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newDuplexFakeSocket() *duplexFakeSocket {
+	return &duplexFakeSocket{
+		inCh:   make(chan []byte, 16),
+		outCh:  make(chan []byte, 16),
+		closed: make(chan struct{}),
+	}
+}
+
+func (s *duplexFakeSocket) WriteText(payload []byte) error {
+	select {
+	case s.outCh <- append([]byte(nil), payload...):
+		return nil
+	case <-s.closed:
+		return io.EOF
+	}
+}
+
+func (s *duplexFakeSocket) ReadMessage() (int, []byte, error) {
+	select {
+	case msg, ok := <-s.inCh:
+		if !ok {
+			return 0, nil, io.EOF
+		}
+		return 1, msg, nil
+	case <-s.closed:
+		return 0, nil, io.EOF
+	}
+}
+
+func (s *duplexFakeSocket) Close() error {
+	s.once.Do(func() { close(s.closed) })
+	return nil
+}
+func (s *duplexFakeSocket) SetReadDeadline(_ time.Time) error { return nil }
+
+func TestClientSessionDispatchesCommandWithoutDeadlockingAckReadLoop(t *testing.T) {
+	sock := newDuplexFakeSocket()
+	store := &fakeCursorStore{receipts: map[string]string{}}
+	relay := NewRelay("0193ad10-0000-7000-8000-000000000001", store, &fakeSink{})
+	client := NewClient("http://127.0.0.1:4000", "tok", "0193ad10-0000-7000-8000-000000000001", relay, func(context.Context, string, []string, http.Header) (Socket, error) {
+		return sock, nil
+	})
+	relay.SetOutcomeCommandAcknowledger(client.AckCommandOutcome)
+
+	executed := make(chan Command, 1)
+	relay.SetCommandHandler(func(_ context.Context, cmd Command) error {
+		executed <- cmd
+		return nil
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sessionDone := make(chan error, 1)
+	go func() { sessionDone <- client.session(ctx) }()
+
+	// Read phx_join and reply OK.
+	joinReq := <-sock.outCh
+	if len(joinReq) == 0 {
+		t.Fatal("empty join")
+	}
+	sock.inCh <- []byte(`["1","1","workroom:0193ad10-0000-7000-8000-000000000001","phx_reply",{"status":"ok","response":{"schema_version":"symmetry.v2.workroom_join","mode":"snapshot","workroom_id":"0193ad10-0000-7000-8000-000000000001","cut_seq":0,"redaction_version":0,"active_turns":[],"snapshot":{"driver":null,"worktree_claim":null,"contract_revision":null,"plan":[],"gdd_stage":null,"recent_events":[],"finalized_turns":[]}}}]`)
+
+	// Push a live run:command while session's read loop is active.
+	sock.inCh <- []byte(`["1",null,"workroom:0193ad10-0000-7000-8000-000000000001","run:command",{"id":"0193ad11-0000-7000-8000-000000000099","run_id":"0193ad11-0000-7000-8000-000000000011","command_seq":1,"kind":"steer","covered_room_seq":1,"payload":{"body":"steer!"}}]`)
+
+	select {
+	case cmd := <-executed:
+		if cmd.Kind != "steer" || cmd.CommandSeq != 1 {
+			t.Fatalf("unexpected cmd: %+v", cmd)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for command execution")
+	}
+
+	// Client MUST send correlated run:command_ack and receive its phx_reply without deadlocking!
+	var ackFrame []any
+	select {
+	case raw := <-sock.outCh:
+		if err := json.Unmarshal(raw, &ackFrame); err != nil {
+			t.Fatalf("decode ack frame: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for run:command_ack frame")
+	}
+	if ackFrame[3] != "run:command_ack" {
+		t.Fatalf("expected run:command_ack, got %v", ackFrame[3])
+	}
+	ackRef := ackFrame[1].(string)
+	sock.inCh <- []byte(`["1","` + ackRef + `","workroom:0193ad10-0000-7000-8000-000000000001","phx_reply",{"status":"ok","response":{}}]`)
+
+	// Verify malformed live tombstone is rejected strictly (P2-06).
+	sock.inCh <- []byte(`["1",null,"workroom:0193ad10-0000-7000-8000-000000000001","room:event",{"seq":1,"kind":"quarantined_tombstone"}]`)
+
+	err := <-sessionDone
+	if err == nil || errors.Is(err, io.EOF) {
+		t.Fatalf("expected strict validation error for malformed tombstone, got %v", err)
+	}
+}

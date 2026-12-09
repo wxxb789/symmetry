@@ -14,6 +14,7 @@ defmodule SymmetryControl.Workrooms.Admission do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Support
 
   @lease_ttl_seconds 600
@@ -26,7 +27,8 @@ defmodule SymmetryControl.Workrooms.Admission do
     target_profile = Support.attr(attrs, :target_agent_profile)
 
     Repo.transaction(fn ->
-      room = Support.lock_room!(workroom_id)
+      # Canonical lock ordering: task -> room -> request -> claim -> run (New P2).
+      {task, room} = Support.lock_task_and_room!(workroom_id)
       Support.authorize_room_member!(room, credential)
 
       request = lock_next_runnable_request(room.id, request_id, target_profile)
@@ -34,8 +36,6 @@ defmodule SymmetryControl.Workrooms.Admission do
       if is_nil(request) do
         Repo.rollback(:no_runnable_request)
       end
-
-      task = if room.task_id, do: Support.lock_task!(room.task_id)
 
       # Writer requests on a worktree-bound task must verify the physical claim is not
       # held by another run, switch-fenced, or waiting on an unproven stop.
@@ -74,6 +74,11 @@ defmodule SymmetryControl.Workrooms.Admission do
           _ -> nil
         end
 
+      # Build an authoritative seed cut and, for reconcile_draft requests, load the
+      # held draft and missed range with redaction/quarantine applied (P1-03, P1-04).
+      seed_room_seq = room.room_seq
+      enriched_seed = enrich_seed_payload(room, request, seed_room_seq)
+
       Repo.update_all(
         from(e in "execution_requests", where: e.id == type(^request.id, :binary_id)),
         set: [current_generation: generation, state: "running", updated_at: now]
@@ -89,8 +94,9 @@ defmodule SymmetryControl.Workrooms.Admission do
           access_mode: request.access_mode,
           epoch_id: request.epoch_id,
           harness_session_id: seeded_session,
-          started_room_seq: room.room_seq,
-          observed_room_seq: room.room_seq,
+          seed_room_seq: seed_room_seq,
+          started_room_seq: seed_room_seq,
+          observed_room_seq: seed_room_seq,
           state: "claimed"
         }
       ])
@@ -119,14 +125,54 @@ defmodule SymmetryControl.Workrooms.Admission do
         "runtime_epoch" => 0,
         "run_token" => raw_run_token,
         "lease_expires_at" => DateTime.to_iso8601(expires_at),
-        "observed_room_seq" => room.room_seq,
+        "seed_room_seq" => seed_room_seq,
+        "observed_room_seq" => seed_room_seq,
         "epoch_id" => request.epoch_id,
-        "seed_payload" => request.seed_payload
+        "seed_payload" => enriched_seed
       }
     end)
   end
 
   def admit_next(_workroom_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
+
+  defp enrich_seed_payload(room, %{kind: "reconcile_draft", seed_payload: %{} = payload}, seed_room_seq) do
+    from_seq = payload["from_seq"]
+    to_seq = payload["to_seq"]
+    held_seq = payload["held_event_seq"]
+
+    held_event =
+      if is_integer(held_seq) and held_seq >= 1 do
+        room.id
+        |> EventLog.list(after_seq: held_seq - 1, to_seq: held_seq, limit: 1)
+        |> Map.fetch!(:events)
+        |> List.first()
+      end
+
+    missed_events =
+      if is_integer(from_seq) and is_integer(to_seq) and from_seq >= 1 and to_seq >= from_seq do
+        room.id
+        |> EventLog.list(after_seq: from_seq - 1, to_seq: to_seq, limit: 500)
+        |> Map.fetch!(:events)
+      else
+        []
+      end
+
+    payload
+    |> Map.put("seed_room_seq", seed_room_seq)
+    |> Map.put("redaction_version", room.redaction_version)
+    |> Map.put("held_event", held_event)
+    |> Map.put("missed_events", missed_events)
+  end
+
+  defp enrich_seed_payload(room, %{seed_payload: %{} = payload}, seed_room_seq) do
+    payload
+    |> Map.put_new("seed_room_seq", seed_room_seq)
+    |> Map.put("redaction_version", room.redaction_version)
+  end
+
+  defp enrich_seed_payload(room, _request, seed_room_seq) do
+    %{"seed_room_seq" => seed_room_seq, "redaction_version" => room.redaction_version}
+  end
 
   defp lock_next_runnable_request(workroom_id, request_id, target_profile) do
     query =

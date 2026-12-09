@@ -23,12 +23,15 @@ defmodule SymmetryControl.Workrooms do
   alias SymmetryControl.Workrooms.Steering
   alias SymmetryControl.Workrooms.Support
   alias SymmetryControl.Workrooms.Switches
+  alias SymmetryControl.Workrooms.Threads
 
   defdelegate create(project_id, attrs \\ %{}), to: Messages
   defdelegate promote(workroom_id, credential, attrs \\ %{}), to: Messages
   defdelegate open_thread(workroom_id, credential, attrs), to: Messages
   defdelegate subscribe_thread(workroom_id, thread_id, credential), to: Messages
   defdelegate summarize_thread(workroom_id, thread_id, credential, attrs), to: Messages
+  defdelegate list_inbox(credential, opts \\ []), to: Threads
+  defdelegate pin_artifact(task_id, credential, attrs), to: Threads
   defdelegate post_message(workroom_id, credential, attrs), to: Messages
   defdelegate post_system_message(workroom_id, attrs), to: Messages
   defdelegate publish_reply(workroom_id, run_id, credential, attrs), to: Messages
@@ -47,9 +50,14 @@ defmodule SymmetryControl.Workrooms do
   defdelegate stage_relay_candidate(task_id, credential, attrs), to: SnapshotRelay, as: :stage_candidate
   defdelegate consent_relay_transfer(transfer_id, credential, attrs), to: SnapshotRelay, as: :consent
   defdelegate complete_relay_transfer(transfer_id, credential, attrs), to: SnapshotRelay, as: :complete_transfer
-  defdelegate redact(workroom_id, credential, seq, reason \\ nil), to: Redaction
+  defdelegate redact(workroom_id, credential, seq, reason \\ nil, client_command_id \\ nil), to: Redaction
   defdelegate request_approval(workroom_id, run_id, credential, attrs), to: Approvals, as: :request
-  defdelegate resolve_approval(workroom_id, approval_id, credential, decision), to: Approvals, as: :resolve
+
+  defdelegate resolve_approval(workroom_id, approval_id, credential, decision, client_command_id \\ nil),
+    to: Approvals,
+    as: :resolve
+
+  defdelegate expire_stale_approvals(workroom_id), to: Approvals, as: :expire_stale_for_room
   defdelegate join_payload(workroom_id, credential, after_seq, redaction_version), to: Query, as: :join
   defdelegate events(workroom_id, credential, opts), to: Query
   defdelegate pending_commands(workroom_id, credential), to: Commands, as: :pending

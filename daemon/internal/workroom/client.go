@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/contracts"
 )
 
 // Socket is the minimal websocket surface used by the relay client.
@@ -44,7 +46,10 @@ type Client struct {
 	socket  Socket
 	joinRef string
 	pending map[string]chan replyResult
+	pullRef map[string]string
 	ref     atomic.Int64
+	cmdCh   chan json.RawMessage
+	writeMu sync.Mutex
 }
 
 type replyResult struct {
@@ -117,17 +122,46 @@ func (c *Client) session(ctx context.Context) error {
 	c.socket = socket
 	c.joinRef = c.nextRef()
 	c.pending = map[string]chan replyResult{}
+	c.pullRef = map[string]string{}
+	cmdCh := make(chan json.RawMessage, 128)
+	c.cmdCh = cmdCh
 	joinRef := c.joinRef
 	c.mu.Unlock()
+
+	// P1-07: Execute supervisory commands on a dedicated worker goroutine so the single
+	// socket read loop NEVER blocks awaiting a correlated `phx_reply` ACK that only the
+	// read loop itself can receive!
+	sessionCtx, cancelSession := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		for {
+			select {
+			case <-sessionCtx.Done():
+				return
+			case rawCmd, ok := <-cmdCh:
+				if !ok {
+					return
+				}
+				if c.Relay != nil {
+					_ = c.Relay.ApplyCommand(sessionCtx, rawCmd)
+				}
+			}
+		}
+	}()
+
 	defer func() {
+		cancelSession()
 		c.mu.Lock()
 		c.socket = nil
 		for ref, ch := range c.pending {
 			close(ch)
 			delete(c.pending, ref)
 		}
+		c.pullRef = map[string]string{}
 		c.mu.Unlock()
 		_ = socket.Close()
+		<-workerDone
 	}()
 
 	if err := c.writeFrame(joinRef, joinRef, "phx_join", map[string]any{
@@ -158,6 +192,10 @@ func (c *Client) session(ctx context.Context) error {
 }
 
 func (c *Client) handleFrame(ctx context.Context, joinRef string, payload []byte) error {
+	// P2-06: Scan every incoming WebSocket frame through the strict wire JSON scanner.
+	if err := contracts.ScanWireJSON(payload); err != nil {
+		return fmt.Errorf("scan phoenix frame: %w", err)
+	}
 	var frame []json.RawMessage
 	if err := json.Unmarshal(payload, &frame); err != nil {
 		return fmt.Errorf("decode phoenix frame: %w", err)
@@ -192,7 +230,8 @@ func (c *Client) handleFrame(ctx context.Context, joinRef string, payload []byte
 	case "run:turn_started":
 		return c.Relay.TurnStarted(ctx, body)
 	case "run:command":
-		return c.Relay.ApplyCommand(ctx, body)
+		c.enqueueCommand(ctx, body)
+		return nil
 	default:
 		return nil
 	}
@@ -218,12 +257,25 @@ func (c *Client) handleReply(ctx context.Context, joinRef string, refRaw json.Ra
 		if ok {
 			delete(c.pending, ref)
 		}
+		pullKind, isPull := c.pullRef[ref]
+		if isPull {
+			delete(c.pullRef, ref)
+		}
 		c.mu.Unlock()
 		if ok {
 			ch <- replyResult{Status: reply.Status, Response: reply.Response}
 			return nil
 		}
 		if reply.Status == "ok" && len(reply.Response) > 0 {
+			if isPull && pullKind == "events" {
+				// P2-02: Apply authoritative timeline catch-up pull response to heal any lost tail event.
+				if c.Relay != nil {
+					if err := c.Relay.ApplyJoin(ctx, reply.Response); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
 			c.handlePulledCommands(ctx, reply.Response)
 		}
 		if reply.Status == "error" {
@@ -255,13 +307,33 @@ func (c *Client) heartbeat(stop <-chan struct{}, socket Socket) {
 			if err != nil {
 				return
 			}
-			if err := socket.WriteText(frame); err != nil {
+			if err := c.writeRaw(socket, frame); err != nil {
 				return
 			}
 			// Authoritative command pull on heartbeat so missed post-commit commands
 			// are recovered promptly without waiting for a reconnect (P1-07).
 			pullRef := c.nextRef()
+			c.mu.Lock()
+			if c.pullRef != nil {
+				c.pullRef[pullRef] = "commands"
+			}
+			c.mu.Unlock()
 			_ = c.writeFrame(c.currentJoinRef(), pullRef, "pull_commands", map[string]any{})
+
+			// P2-02: Authoritative timeline catch-up pull on heartbeat to heal a lost final
+			// broadcast even when no subsequent room event ever arrives.
+			if c.Relay != nil {
+				eventsRef := c.nextRef()
+				c.mu.Lock()
+				if c.pullRef != nil {
+					c.pullRef[eventsRef] = "events"
+				}
+				c.mu.Unlock()
+				_ = c.writeFrame(c.currentJoinRef(), eventsRef, "pull_events", map[string]any{
+					"after_seq":         c.Relay.Cursor(),
+					"redaction_version": c.Relay.RedactionVersion(),
+				})
+			}
 		}
 	}
 }
@@ -334,7 +406,25 @@ func (c *Client) handlePulledCommands(ctx context.Context, response json.RawMess
 		return
 	}
 	for _, raw := range pulled.Commands {
-		_ = c.Relay.ApplyCommand(ctx, raw)
+		c.enqueueCommand(ctx, raw)
+	}
+}
+
+func (c *Client) enqueueCommand(ctx context.Context, raw json.RawMessage) {
+	c.mu.Lock()
+	ch := c.cmdCh
+	c.mu.Unlock()
+	if ch == nil {
+		// Unit tests driving handleFrame directly without session(): execute inline only if no worker.
+		if c.Relay != nil {
+			_ = c.Relay.ApplyCommand(ctx, raw)
+		}
+		return
+	}
+	copied := append(json.RawMessage(nil), raw...)
+	select {
+	case ch <- copied:
+	case <-ctx.Done():
 	}
 }
 
@@ -355,6 +445,12 @@ func (c *Client) writeFrame(joinRef, ref, event string, payload any) error {
 	if socket == nil {
 		return errors.New("workroom socket is not connected")
 	}
+	return c.writeRaw(socket, frame)
+}
+
+func (c *Client) writeRaw(socket Socket, frame []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	return socket.WriteText(frame)
 }
 

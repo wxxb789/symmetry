@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
+	"sync"
+	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/contracts"
 )
@@ -86,7 +89,9 @@ type snapshotWire struct {
 }
 
 var (
+	validatorMu   sync.Mutex
 	validatorOnce syncValidator
+	uuidPattern   = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 )
 
 type syncValidator struct {
@@ -95,6 +100,8 @@ type syncValidator struct {
 }
 
 func getValidator() (*contracts.Validator, error) {
+	validatorMu.Lock()
+	defer validatorMu.Unlock()
 	if validatorOnce.v == nil && validatorOnce.err == nil {
 		validatorOnce.v, validatorOnce.err = contracts.NewValidator()
 	}
@@ -175,7 +182,17 @@ func decodeEvent(raw json.RawMessage) (Event, error) {
 	if err != nil {
 		return Event{}, fmt.Errorf("scan room event: %w", err)
 	}
-	if m, ok := normalizedVal.(map[string]any); ok && m["kind"] != "quarantined_tombstone" {
+	m, ok := normalizedVal.(map[string]any)
+	if !ok {
+		return Event{}, errors.New("room event must be a JSON object")
+	}
+
+	if m["kind"] == "quarantined_tombstone" {
+		// P2-06: Validate live tombstones with the exact same strict contract as workroom-join.schema.json!
+		if err := validateTombstoneObject(m); err != nil {
+			return Event{}, fmt.Errorf("validate quarantined tombstone: %w", err)
+		}
+	} else {
 		validator, err := getValidator()
 		if err != nil {
 			return Event{}, fmt.Errorf("load contract validator: %w", err)
@@ -192,4 +209,127 @@ func decodeEvent(raw json.RawMessage) (Event, error) {
 		return Event{}, fmt.Errorf("room event seq %d is not positive", wire.Seq)
 	}
 	return wire.toEvent(), nil
+}
+
+// validateTombstoneObject enforces the exact `quarantined_tombstone` definition from
+// `contracts/v2/workroom-join.schema.json` (additionalProperties: false, required seq/id/kind/redacted_event_id/occurred_at).
+func validateTombstoneObject(m map[string]any) error {
+	allowed := map[string]bool{
+		"seq": true, "id": true, "kind": true, "redacted_event_id": true, "occurred_at": true,
+	}
+	for k := range m {
+		if !allowed[k] {
+			return fmt.Errorf("unexpected tombstone field %q", k)
+		}
+	}
+	seq, ok := m["seq"].(int64)
+	if !ok || seq < 1 || seq > 9007199254740991 {
+		return errors.New("tombstone seq must be a positive integer")
+	}
+	id, ok := m["id"].(string)
+	if !ok || !uuidPattern.MatchString(id) {
+		return errors.New("tombstone id must be a UUID")
+	}
+	redactedID, ok := m["redacted_event_id"].(string)
+	if !ok || !uuidPattern.MatchString(redactedID) {
+		return errors.New("tombstone redacted_event_id must be a UUID")
+	}
+	occurredAt, ok := m["occurred_at"].(string)
+	if !ok {
+		return errors.New("tombstone occurred_at must be a timestamp string")
+	}
+	if _, err := time.Parse(time.RFC3339Nano, occurredAt); err != nil {
+		return fmt.Errorf("tombstone occurred_at invalid: %w", err)
+	}
+	return nil
+}
+
+// decodeCommand scans and validates a live `run:command` payload through the strict wire scanner
+// and `run-command.schema.json` contract validator (P2-06).
+func decodeCommand(raw json.RawMessage) (Command, error) {
+	normalizedBytes, normalizedVal, err := normalizeIntegralJSON(raw)
+	if err != nil {
+		return Command{}, fmt.Errorf("scan run command: %w", err)
+	}
+	m, ok := normalizedVal.(map[string]any)
+	if !ok {
+		return Command{}, errors.New("run command must be a JSON object")
+	}
+
+	// Build the canonical schema object (Channel omits schema_version & includes id) and validate
+	// through run-command.schema.json while preserving strict field checks.
+	schemaObj := map[string]any{
+		"schema_version": "symmetry.v2.run_command",
+		"run_id":         m["run_id"],
+		"command_seq":    m["command_seq"],
+		"kind":           m["kind"],
+		"payload":        m["payload"],
+	}
+	if covered, hasCovered := m["covered_room_seq"]; hasCovered && covered != nil {
+		schemaObj["covered_room_seq"] = covered
+	}
+	validator, err := getValidator()
+	if err != nil {
+		return Command{}, fmt.Errorf("load contract validator: %w", err)
+	}
+	if err := validator.Validate("run-command", schemaObj); err != nil {
+		return Command{}, fmt.Errorf("validate run command: %w", err)
+	}
+
+	var cmd Command
+	if err := json.Unmarshal(normalizedBytes, &cmd); err != nil {
+		return Command{}, fmt.Errorf("decode run command: %w", err)
+	}
+	if cmd.ID == "" {
+		return Command{}, errors.New("run command is missing id")
+	}
+	return cmd, nil
+}
+
+// decodeChunk scans and strictly validates a live `run:token_delta` chunk frame (P2-06).
+func decodeChunk(raw json.RawMessage) (runID, turnID string, chunkSeq int64, text string, err error) {
+	_, normalizedVal, err := normalizeIntegralJSON(raw)
+	if err != nil {
+		return "", "", 0, "", fmt.Errorf("scan token chunk: %w", err)
+	}
+	m, ok := normalizedVal.(map[string]any)
+	if !ok {
+		return "", "", 0, "", errors.New("token chunk must be a JSON object")
+	}
+	rID, ok := m["run_id"].(string)
+	if !ok || rID == "" {
+		return "", "", 0, "", errors.New("token chunk missing run_id")
+	}
+	tID, ok := m["turn_id"].(string)
+	if !ok || tID == "" {
+		return "", "", 0, "", errors.New("token chunk missing turn_id")
+	}
+	seq, ok := m["chunk_seq"].(int64)
+	if !ok || seq < 1 {
+		return "", "", 0, "", errors.New("token chunk chunk_seq must be a positive integer")
+	}
+	txt, ok := m["text"].(string)
+	if !ok {
+		return "", "", 0, "", errors.New("token chunk text must be a string")
+	}
+	return rID, tID, seq, txt, nil
+}
+
+// decodeTurnStarted scans and strictly validates a live `run:turn_started` frame (P2-06).
+func decodeTurnStarted(raw json.RawMessage) (Turn, error) {
+	normalizedBytes, normalizedVal, err := normalizeIntegralJSON(raw)
+	if err != nil {
+		return Turn{}, fmt.Errorf("scan turn start: %w", err)
+	}
+	if _, ok := normalizedVal.(map[string]any); !ok {
+		return Turn{}, errors.New("turn start must be a JSON object")
+	}
+	var started Turn
+	if err := json.Unmarshal(normalizedBytes, &started); err != nil {
+		return Turn{}, fmt.Errorf("decode turn start: %w", err)
+	}
+	if started.RunID == "" || started.TurnID == "" {
+		return Turn{}, errors.New("turn start is missing identity")
+	}
+	return started, nil
 }

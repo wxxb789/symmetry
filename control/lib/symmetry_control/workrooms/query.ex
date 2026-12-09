@@ -278,7 +278,7 @@ defmodule SymmetryControl.Workrooms.Query do
         nil
 
       %{read_only: %{"head" => head} = ro, reported_at: reported_at} ->
-        %{
+        base = %{
           "branch" => ro["branch"] || "",
           "head" => head || "",
           "dirty" => ro["dirty"] == true,
@@ -286,10 +286,20 @@ defmodule SymmetryControl.Workrooms.Query do
           "reported_at" => if(reported_at, do: DateTime.to_iso8601(reported_at))
         }
 
+        base
+        |> maybe_put_diff("diff_stat", ro["diff_stat"])
+        |> maybe_put_diff("patch_preview", ro["patch_preview"])
+
       _empty ->
         nil
     end
   end
+
+  defp maybe_put_diff(map, key, value) when is_binary(value) and value != "" do
+    Map.put(map, key, Support.truncate_utf8_bytes(value, 8_192))
+  end
+
+  defp maybe_put_diff(map, _key, _value), do: map
 
   defp pinned_artifacts(nil), do: []
 

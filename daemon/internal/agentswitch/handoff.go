@@ -52,16 +52,17 @@ type Result struct {
 
 // Request describes one same-worktree switch.
 type Request struct {
-	SwitchID     string
-	WorktreeID   string
-	WorktreePath string
-	StagingRoot  string
-	TargetKind   string
-	FromRunID    string
-	FromSession  string
-	Source       Source
-	Context      ContextInputs
-	AbortedTools int
+	SwitchID        string
+	WorktreeID      string // Control worktree UUID
+	LocalWorktreeID string // Filesystem-derived worktreeid.WorktreeID (local lock key, P1-09)
+	WorktreePath    string
+	StagingRoot     string
+	TargetKind      string
+	FromRunID       string
+	FromSession     string
+	Source          Source
+	Context         ContextInputs
+	AbortedTools    int
 }
 
 // Store is the durable local switch fence.
@@ -128,6 +129,12 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 	if !within(root, stagingDir) {
 		return Result{}, errors.New("switch staging path escapes its root")
 	}
+	// P1-09: Use filesystem-derived LocalWorktreeID as the local SQLite lock key when
+	// provided so launch and switch share the exact same physical lock row!
+	lockKey := req.LocalWorktreeID
+	if strings.TrimSpace(lockKey) == "" {
+		lockKey = req.WorktreeID
+	}
 
 	// Check for an existing durable switch attempt before taking any new destructive action (P1-09).
 	var priorAttempt *state.SwitchSeedAttempt
@@ -148,17 +155,22 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 
 	// Already installed or constructed before crash/restart: resume idempotently without re-running stop or ccc.
 	if priorAttempt != nil && validStopProof(result.StopProof) {
+		var persistedLosses Losses
+		if priorAttempt.LossesJSON != "" {
+			_ = json.Unmarshal([]byte(priorAttempt.LossesJSON), &persistedLosses)
+		}
 		switch priorAttempt.State {
 		case "installed":
 			if marker, err := Reconcile(priorAttempt.StagingDir, req.SwitchID); err == nil &&
 				marker.SeededTargetSession == priorAttempt.SeededTargetSession {
-				_ = deps.Store.ReleaseLocalWorktreeLock(ctx, req.WorktreeID, req.SwitchID)
+				_ = deps.Store.ReleaseLocalWorktreeLock(ctx, lockKey, req.SwitchID)
 				result.Fidelity = Fidelity{
 					Converted:           true,
 					Installed:           true,
 					Loaded:              true,
 					Resumed:             nil,
 					SeededTargetSession: marker.SeededTargetSession,
+					Losses:              persistedLosses,
 				}
 				result.MarkerPath = filepath.Join(priorAttempt.StagingDir, MarkerName)
 				return result, nil
@@ -166,14 +178,18 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 		case "constructed":
 			seedPath := filepath.Join(priorAttempt.StagingDir, "SYMMETRY_SEED.md")
 			if _, err := os.Stat(seedPath); err == nil && priorAttempt.SeededTargetSession != "" {
-				_ = deps.Store.ReleaseLocalWorktreeLock(ctx, req.WorktreeID, req.SwitchID)
+				_ = deps.Store.ReleaseLocalWorktreeLock(ctx, lockKey, req.SwitchID)
+				if persistedLosses.FallbackConstructed == 0 {
+					persistedLosses.FallbackConstructed = 1
+					persistedLosses.AbortedPartialTool = req.AbortedTools
+				}
 				result.Fidelity = Fidelity{
 					Converted:           false,
 					Installed:           false,
 					Loaded:              false,
 					Resumed:             nil,
 					SeededTargetSession: priorAttempt.SeededTargetSession,
-					Losses:              Losses{FallbackConstructed: 1, AbortedPartialTool: req.AbortedTools},
+					Losses:              persistedLosses,
 				}
 				result.SeedPath = seedPath
 				return result, nil
@@ -181,7 +197,7 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 		}
 	}
 
-	claimed, err := deps.Store.ClaimLocalWorktreeLock(ctx, req.WorktreeID, req.FromRunID, req.FromSession, req.SwitchID)
+	claimed, err := deps.Store.ClaimLocalWorktreeLock(ctx, lockKey, req.FromRunID, req.FromSession, req.SwitchID)
 	if err != nil {
 		return Result{}, err
 	}
@@ -222,17 +238,23 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 	// Check for an interrupted install that wrote a verified switch-private marker before SQLite commit (P1-09).
 	if marker, err := Reconcile(stagingDir, req.SwitchID); err == nil {
 		proofBytes, _ := json.Marshal(result.StopProof)
+		var persistedLosses Losses
+		if priorAttempt != nil && priorAttempt.LossesJSON != "" {
+			_ = json.Unmarshal([]byte(priorAttempt.LossesJSON), &persistedLosses)
+		}
+		lossesBytes, _ := json.Marshal(persistedLosses)
 		if err := deps.Store.RecordSwitchSeedAttempt(ctx, state.SwitchSeedAttempt{
 			SwitchID:            req.SwitchID,
 			StagingDir:          stagingDir,
 			TargetKind:          req.TargetKind,
 			SeededTargetSession: marker.SeededTargetSession,
 			StopProofJSON:       string(proofBytes),
+			LossesJSON:          string(lossesBytes),
 			State:               "installed",
 		}); err != nil {
 			return Result{}, err
 		}
-		if err := deps.Store.ReleaseLocalWorktreeLock(ctx, req.WorktreeID, req.SwitchID); err != nil {
+		if err := deps.Store.ReleaseLocalWorktreeLock(ctx, lockKey, req.SwitchID); err != nil {
 			return Result{}, err
 		}
 		result.Fidelity = Fidelity{
@@ -241,6 +263,7 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 			Loaded:              true,
 			Resumed:             nil,
 			SeededTargetSession: marker.SeededTargetSession,
+			Losses:              persistedLosses,
 		}
 		result.MarkerPath = filepath.Join(stagingDir, MarkerName)
 		return result, nil
@@ -248,19 +271,22 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 		// Interrupted staging with no verified switch_id marker: clean staging dir and fall back cleanly.
 		_ = os.RemoveAll(stagingDir)
 		if err := os.MkdirAll(stagingDir, 0o700); err != nil {
-			return rollback(ctx, deps, req, result, err)
+			return rollback(ctx, deps, req, lockKey, result, err)
 		}
-		return fallback(ctx, deps, req, result, stagingDir)
+		return fallback(ctx, deps, req, lockKey, result, stagingDir)
 	}
 
 	if deps.GitStatus != nil {
 		snapshot, err := deps.GitStatus(ctx, req.WorktreePath)
 		if err != nil {
-			return rollback(ctx, deps, req, result, fmt.Errorf("capture post-stop git state: %w", err))
+			return rollback(ctx, deps, req, lockKey, result, fmt.Errorf("capture post-stop git state: %w", err))
 		}
 		result.PostStopGit = snapshot
 		// Fold actual scrubbed post-stop Git state into constructed context inputs (P2-05).
 		summary := fmt.Sprintf("HEAD: %s\nDirty files: %d\n%s", snapshot.HEAD, snapshot.Dirty, strings.TrimSpace(snapshot.Porcelain))
+		if snapshot.PatchPreview != "" {
+			summary += "\n--- diff ---\n" + snapshot.PatchPreview
+		}
 		if req.Context.DiffSummary != "" {
 			summary = req.Context.DiffSummary + "\n" + summary
 		}
@@ -268,7 +294,7 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 	}
 
 	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
-		return rollback(ctx, deps, req, result, err)
+		return rollback(ctx, deps, req, lockKey, result, err)
 	}
 
 	proofBytes, _ := json.Marshal(result.StopProof)
@@ -279,7 +305,7 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 		StopProofJSON: string(proofBytes),
 		State:         "staging",
 	}); err != nil {
-		return rollback(ctx, deps, req, result, err)
+		return rollback(ctx, deps, req, lockKey, result, err)
 	}
 
 	canConvert := deps.Converter != nil && EvidencedTargets[req.TargetKind] && deps.Converter.Available(req.TargetKind)
@@ -292,23 +318,23 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 	}
 
 	if canConvert {
-		return convert(ctx, deps, req, result, stagingDir)
+		return convert(ctx, deps, req, lockKey, result, stagingDir)
 	}
 
-	return fallback(ctx, deps, req, result, stagingDir)
+	return fallback(ctx, deps, req, lockKey, result, stagingDir)
 }
 
-func convert(ctx context.Context, deps Deps, req Request, result Result, stagingDir string) (Result, error) {
+func convert(ctx context.Context, deps Deps, req Request, lockKey string, result Result, stagingDir string) (Result, error) {
 	conversion, err := deps.Converter.Continue(ctx, req.WorktreePath, req.Source, req.TargetKind, stagingDir)
 	if err != nil {
 		// Documented non-transferable cases fall back cleanly to Constructed Context instead of aborting (P2-05).
 		if errors.Is(err, ErrNoTransferableConversation) || errors.Is(err, ErrCCCMissing) {
-			return fallback(ctx, deps, req, result, stagingDir)
+			return fallback(ctx, deps, req, lockKey, result, stagingDir)
 		}
-		return rollback(ctx, deps, req, result, err)
+		return rollback(ctx, deps, req, lockKey, result, err)
 	}
 	if !conversion.Converted || !conversion.Installed || !conversion.Loaded || conversion.SeededTargetSession == "" {
-		return rollback(ctx, deps, req, result, errors.New("ccc conversion did not prove converted+installed+loaded"))
+		return rollback(ctx, deps, req, lockKey, result, errors.New("ccc conversion did not prove converted+installed+loaded"))
 	}
 
 	markerPath, err := WriteMarker(stagingDir, Marker{
@@ -316,21 +342,23 @@ func convert(ctx context.Context, deps Deps, req Request, result Result, staging
 		SeededTargetSession: conversion.SeededTargetSession,
 	})
 	if err != nil {
-		return rollback(ctx, deps, req, result, err)
+		return rollback(ctx, deps, req, lockKey, result, err)
 	}
 
+	lossesBytes, _ := json.Marshal(conversion.Losses)
 	if err := deps.Store.RecordSwitchSeedAttempt(ctx, state.SwitchSeedAttempt{
 		SwitchID:            req.SwitchID,
 		StagingDir:          stagingDir,
 		TargetKind:          req.TargetKind,
 		SeededTargetSession: conversion.SeededTargetSession,
+		LossesJSON:          string(lossesBytes),
 		State:               "installed",
 	}); err != nil {
-		return rollback(ctx, deps, req, result, err)
+		return rollback(ctx, deps, req, lockKey, result, err)
 	}
 
-	if err := deps.Store.ReleaseLocalWorktreeLock(ctx, req.WorktreeID, req.SwitchID); err != nil {
-		return rollback(ctx, deps, req, result, err)
+	if err := deps.Store.ReleaseLocalWorktreeLock(ctx, lockKey, req.SwitchID); err != nil {
+		return rollback(ctx, deps, req, lockKey, result, err)
 	}
 
 	result.Fidelity = Fidelity{
@@ -345,7 +373,7 @@ func convert(ctx context.Context, deps Deps, req Request, result Result, staging
 	return result, nil
 }
 
-func fallback(ctx context.Context, deps Deps, req Request, result Result, stagingDir string) (Result, error) {
+func fallback(ctx context.Context, deps Deps, req Request, lockKey string, result Result, stagingDir string) (Result, error) {
 	// Scrub every constructed context text field through Goal 0012's scrubber before staging (P1-06/P2-05).
 	scrubbedInputs := ContextInputs{
 		Attribution: scrubFallbackText(req.Context.Attribution),
@@ -357,38 +385,41 @@ func fallback(ctx context.Context, deps Deps, req Request, result Result, stagin
 	}
 	bundle, err := WriteSeed(stagingDir, req.SwitchID, scrubbedInputs)
 	if err != nil {
-		return rollback(ctx, deps, req, result, err)
+		return rollback(ctx, deps, req, lockKey, result, err)
 	}
 
 	seededID := "constructed:" + bundle.Digest[:16]
+	abortedTools := req.AbortedTools
+	if abortedTools < 0 {
+		abortedTools = 0
+	}
+	fallbackLosses := Losses{
+		FallbackConstructed: 1,
+		AbortedPartialTool:  abortedTools,
+	}
+	lossesBytes, _ := json.Marshal(fallbackLosses)
 	if err := deps.Store.RecordSwitchSeedAttempt(ctx, state.SwitchSeedAttempt{
 		SwitchID:            req.SwitchID,
 		StagingDir:          stagingDir,
 		TargetKind:          req.TargetKind,
 		SeededTargetSession: seededID,
+		LossesJSON:          string(lossesBytes),
 		State:               "constructed",
 	}); err != nil {
-		return rollback(ctx, deps, req, result, err)
+		return rollback(ctx, deps, req, lockKey, result, err)
 	}
 
-	if err := deps.Store.ReleaseLocalWorktreeLock(ctx, req.WorktreeID, req.SwitchID); err != nil {
-		return rollback(ctx, deps, req, result, err)
+	if err := deps.Store.ReleaseLocalWorktreeLock(ctx, lockKey, req.SwitchID); err != nil {
+		return rollback(ctx, deps, req, lockKey, result, err)
 	}
 
-	abortedTools := req.AbortedTools
-	if abortedTools < 0 {
-		abortedTools = 0
-	}
 	result.Fidelity = Fidelity{
 		Converted:           false,
 		Installed:           false,
 		Loaded:              false,
 		Resumed:             nil,
 		SeededTargetSession: seededID,
-		Losses: Losses{
-			FallbackConstructed: 1,
-			AbortedPartialTool:  abortedTools,
-		},
+		Losses:              fallbackLosses,
 	}
 	result.SeedPath = bundle.Path
 	return result, nil
@@ -416,7 +447,7 @@ func scrubFallbackSlice(items []string) []string {
 	}
 	return out
 }
-func rollback(ctx context.Context, deps Deps, req Request, result Result, cause error) (Result, error) {
+func rollback(ctx context.Context, deps Deps, req Request, lockKey string, result Result, cause error) (Result, error) {
 	stagingDir := filepath.Join(stagingRoot(deps, req), req.SwitchID)
 	_ = os.RemoveAll(stagingDir)
 	_ = deps.Store.RecordSwitchSeedAttempt(ctx, state.SwitchSeedAttempt{
@@ -425,7 +456,7 @@ func rollback(ctx context.Context, deps Deps, req Request, result Result, cause 
 		TargetKind: req.TargetKind,
 		State:      "rolled_back",
 	})
-	_ = deps.Store.ReleaseLocalWorktreeLock(ctx, req.WorktreeID, req.SwitchID)
+	_ = deps.Store.ReleaseLocalWorktreeLock(ctx, lockKey, req.SwitchID)
 
 	result.RolledBack = true
 	result.Fidelity.Error = cause.Error()

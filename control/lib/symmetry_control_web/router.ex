@@ -64,6 +64,7 @@ defmodule SymmetryControlWeb.Router do
     post "/tasks/:task_id/driver", TaskController, :take_driver
     post "/tasks/:task_id/pause-takeover", TaskController, :pause_take_over
     post "/tasks/:task_id/switch", TaskController, :switch_agent
+    post "/tasks/:task_id/artifacts", WorkroomController, :pin_artifact
     post "/relay-transfers/:transfer_id/consent", WorkroomController, :consent_relay_transfer
     post "/workrooms/:workroom_id/events/:seq/redact", WorkroomController, :redact
     post "/workrooms/:workroom_id/threads/:thread_id/subscribe", WorkroomController, :subscribe_thread
@@ -74,6 +75,7 @@ defmodule SymmetryControlWeb.Router do
     pipe_through [:api, :user_session]
 
     get "/workrooms/:workroom_id/events", WorkroomController, :events
+    get "/inbox", WorkroomController, :inbox
   end
 
   scope "/api/v2", SymmetryControlWeb do

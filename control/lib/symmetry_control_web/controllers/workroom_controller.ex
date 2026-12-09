@@ -21,7 +21,7 @@ defmodule SymmetryControlWeb.WorkroomController do
     with {:ok, seq} <- integer(seq),
          {:ok, body} <- optional_body(conn) do
       workroom_id
-      |> Workrooms.redact(conn.assigns.credential, seq, body["reason"])
+      |> Workrooms.redact(conn.assigns.credential, seq, body["reason"], body["client_command_id"])
       |> then(&WorkroomError.respond(conn, &1))
     else
       {:error, {:malformed, code, message}} ->
@@ -114,6 +114,24 @@ defmodule SymmetryControlWeb.WorkroomController do
       {:error, code, message} ->
         ContractRequest.malformed(conn, code, message)
     end
+  end
+
+  def pin_artifact(conn, %{"task_id" => task_id}) do
+    case ContractRequest.decode_map(conn) do
+      {:ok, body} ->
+        task_id
+        |> Workrooms.pin_artifact(conn.assigns.credential, body)
+        |> then(&WorkroomError.respond(conn, &1))
+
+      {:error, code, message} ->
+        ContractRequest.malformed(conn, code, message)
+    end
+  end
+
+  def inbox(conn, _params) do
+    conn.assigns.credential
+    |> Workrooms.list_inbox()
+    |> then(&WorkroomError.respond(conn, &1))
   end
 
   defp page_opts(params) do

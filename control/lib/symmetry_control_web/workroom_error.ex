@@ -58,7 +58,11 @@ defmodule SymmetryControlWeb.WorkroomError do
     :relay_consent_expired,
     :relay_candidate_mismatch,
     :relay_invalid_state,
-    :relay_consent_required
+    :relay_consent_required,
+    :seed_cut_mismatch,
+    :invalid_seed_room_seq,
+    :lease_expired,
+    :producer_mismatch
   ]
 
   def respond(conn, {:ok, receipt}) do

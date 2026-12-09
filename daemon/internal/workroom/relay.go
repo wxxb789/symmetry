@@ -39,6 +39,12 @@ type StatefulCursorStore interface {
 	CommandReceiptState(ctx context.Context, runID string, commandSeq int64, commandID string) (string, bool, error)
 }
 
+// AtomicCommandAdmitter is an optional extension implementing a single-winner SQLite CAS
+// (`INSERT OR IGNORE`) so concurrent relays/workers can NEVER double-execute a command (P1-07).
+type AtomicCommandAdmitter interface {
+	AdmitCommandReceipt(ctx context.Context, runID string, commandSeq int64, commandID string) (won bool, existingState string, err error)
+}
+
 // OutcomeCommandAcknowledger sends a correlated ACK carrying the settled outcome.
 type OutcomeCommandAcknowledger func(ctx context.Context, command Command, outcome string) error
 
@@ -186,45 +192,37 @@ func (r *Relay) ApplyRoomEvent(ctx context.Context, payload json.RawMessage) err
 
 // ApplyChunk applies one live token delta.
 func (r *Relay) ApplyChunk(ctx context.Context, payload json.RawMessage) error {
-	var chunk struct {
-		RunID    string `json:"run_id"`
-		TurnID   string `json:"turn_id"`
-		ChunkSeq int64  `json:"chunk_seq"`
-		Text     string `json:"text"`
-	}
-	if err := json.Unmarshal(payload, &chunk); err != nil {
-		return fmt.Errorf("decode token chunk: %w", err)
+	runID, turnID, chunkSeq, text, err := decodeChunk(payload)
+	if err != nil {
+		return err
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	key := chunk.RunID + ":" + chunk.TurnID
+	key := runID + ":" + turnID
 	if _, ok := r.active[key]; !ok {
 		return ErrInactiveTurn
 	}
 	last := r.lastChunk[key]
-	if chunk.ChunkSeq <= last {
+	if chunkSeq <= last {
 		return nil
 	}
-	if last != 0 && chunk.ChunkSeq != last+1 {
+	if last != 0 && chunkSeq != last+1 {
 		return ErrChunkGap
 	}
-	r.lastChunk[key] = chunk.ChunkSeq
+	r.lastChunk[key] = chunkSeq
 	if r.sink != nil {
-		r.sink.Chunk(ctx, chunk.RunID, chunk.TurnID, chunk.ChunkSeq, chunk.Text)
+		r.sink.Chunk(ctx, runID, turnID, chunkSeq, text)
 	}
 	return nil
 }
 
 // TurnStarted admits one fenced turn announcement.
 func (r *Relay) TurnStarted(ctx context.Context, payload json.RawMessage) error {
-	var started Turn
-	if err := json.Unmarshal(payload, &started); err != nil {
-		return fmt.Errorf("decode turn start: %w", err)
-	}
-	if started.RunID == "" || started.TurnID == "" {
-		return errors.New("turn start is missing identity")
+	started, err := decodeTurnStarted(payload)
+	if err != nil {
+		return err
 	}
 
 	r.mu.Lock()
@@ -246,15 +244,27 @@ func (r *Relay) TurnStarted(ctx context.Context, payload json.RawMessage) error 
 // re-executed; its outcome is reconciled as `unknown` so Control holds `steer_unknown`
 // rather than double-applying a side effect.
 func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error {
-	var command Command
-	if err := json.Unmarshal(payload, &command); err != nil {
-		return fmt.Errorf("decode run command: %w", err)
-	}
-	if command.RunID == "" || command.CommandSeq < 1 || command.ID == "" {
-		return errors.New("run command is missing identity")
+	command, err := decodeCommand(payload)
+	if err != nil {
+		return err
 	}
 
-	if stateful, ok := r.store.(StatefulCursorStore); ok {
+	// P1-07: Prefer atomic single-winner CAS (`INSERT OR IGNORE`) when supported by the store.
+	if admitter, ok := r.store.(AtomicCommandAdmitter); ok {
+		won, existingState, err := admitter.AdmitCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID)
+		if err != nil {
+			return err
+		}
+		if !won {
+			outcome := existingState
+			if existingState == "admitted" {
+				// A prior crash occurred mid-effect: reconcile as `unknown` without re-executing.
+				outcome = "unknown"
+				_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "unknown")
+			}
+			return r.sendAck(ctx, command, outcome)
+		}
+	} else if stateful, ok := r.store.(StatefulCursorStore); ok {
 		state, found, err := stateful.CommandReceiptState(ctx, command.RunID, command.CommandSeq, command.ID)
 		if err != nil {
 			return err
@@ -268,6 +278,9 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 			}
 			return r.sendAck(ctx, command, outcome)
 		}
+		if _, err := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "admitted"); err != nil {
+			return err
+		}
 	} else {
 		matched, err := r.store.CommandReceiptMatches(ctx, command.RunID, command.CommandSeq, command.ID)
 		if err != nil {
@@ -276,15 +289,13 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 		if matched {
 			return r.sendAck(ctx, command, "applied")
 		}
+		if _, err := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "admitted"); err != nil {
+			return err
+		}
 	}
 
 	if r.onCommand == nil {
 		return errors.New("no command handler installed")
-	}
-
-	// Durably record attempt BEFORE side effects so a crash cannot cause blind replay.
-	if _, err := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "admitted"); err != nil {
-		return err
 	}
 
 	commandCtx, cancel := context.WithTimeout(ctx, r.commandTimeout)

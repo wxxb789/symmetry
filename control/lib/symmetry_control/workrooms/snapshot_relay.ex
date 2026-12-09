@@ -41,9 +41,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
       true ->
         Repo.transaction(fn ->
-          task = Support.lock_task!(task_id)
+          # Canonical lock ordering: task -> room -> claim (New P2).
+          {task, room} = Support.lock_task_and_room_by_task!(task_id)
           Driver.authorize_task_member!(task, credential)
-          room = Support.lock_room!(Support.room_id_for_task!(task.id))
 
           if task.host_instance_id != source_instance_id or is_nil(task.worktree_id) do
             Repo.rollback(:host_instance_mismatch)
@@ -56,12 +56,18 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
                 where:
                   c.instance_id == type(^source_instance_id, :binary_id) and
                     c.worktree_id == type(^task.worktree_id, :binary_id),
-                select: %{owner_run_id: c.owner_run_id, active_switch_id: c.active_switch_id},
+                select: %{
+                  owner_run_id: c.owner_run_id,
+                  active_switch_id: c.active_switch_id,
+                  fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id
+                },
                 lock: "FOR UPDATE"
               )
             )
 
-          if claim && (not is_nil(claim.owner_run_id) or not is_nil(claim.active_switch_id)) do
+          if claim &&
+               (not is_nil(claim.owner_run_id) or not is_nil(claim.active_switch_id) or
+                  not is_nil(claim.fenced_until_stop_of_run_id)) do
             Repo.rollback(:worktree_claimed)
           end
 
@@ -109,15 +115,19 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
     result =
       Repo.transaction(fn ->
-        transfer = lock_transfer!(transfer_id)
-        task = Support.lock_task!(transfer.task_id)
+        transfer_peek = fetch_transfer!(transfer_id)
+        # Canonical lock ordering: task -> room -> transfer (New P2).
+        {task, room} = Support.lock_task_and_room_by_task!(transfer_peek.task_id)
         Driver.authorize_task_member!(task, credential)
-        room = Support.lock_room!(transfer.workroom_id)
         Support.authorize_driver!(task, credential)
+        transfer = lock_transfer!(transfer_id)
 
         now = Support.now()
 
         cond do
+          task.host_instance_id != transfer.source_instance_id or task.worktree_id != transfer.source_worktree_id ->
+            Repo.rollback(:host_instance_mismatch)
+
           DateTime.after?(now, transfer.expires_at) ->
             Repo.update_all(
               from(t in "worktree_relay_transfers", where: t.id == type(^transfer.id, :binary_id)),
@@ -183,42 +193,71 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       ) do
     verified_oid = Support.attr(attrs, :verified_candidate_oid)
     target_worktree_id = Support.attr(attrs, :target_worktree_id)
+    verified_manifest_sha = Support.attr(attrs, :verified_manifest_sha256)
 
     result =
       Repo.transaction(fn ->
-        transfer = lock_transfer!(transfer_id)
-        task = Support.lock_task!(transfer.task_id)
+        transfer_peek = fetch_transfer!(transfer_id)
+        # Canonical lock ordering: task -> room -> transfer -> source/target claims (New P2).
+        {task, room} = Support.lock_task_and_room_by_task!(transfer_peek.task_id)
         Driver.authorize_task_member!(task, credential)
-        room = Support.lock_room!(transfer.workroom_id)
+        transfer = lock_transfer!(transfer_id)
+        now = Support.now()
 
         cond do
           transfer.target_instance_id != target_instance_id ->
             Repo.rollback(:unauthorized)
 
-          transfer.state == "transferred" and verified_oid == transfer.candidate_oid ->
+          transfer.state == "transferred" and verified_oid == transfer.candidate_oid and
+              transfer.verified_target_worktree_id == target_worktree_id ->
             %{replayed: true, transfer_id: transfer.id, state: "transferred", event: nil}
+
+          transfer.state == "transferred" ->
+            Repo.rollback(:idempotency_conflict)
 
           transfer.state != "consented" ->
             Repo.rollback(:relay_consent_required)
 
+          DateTime.after?(now, transfer.expires_at) ->
+            Repo.rollback(:relay_consent_expired)
+
           verified_oid != transfer.candidate_oid ->
             Repo.rollback(:relay_candidate_mismatch)
 
+          is_binary(verified_manifest_sha) and verified_manifest_sha != transfer.file_manifest_sha256 ->
+            Repo.rollback(:relay_candidate_mismatch)
+
+          # New P1: Revalidate current task source binding before rebinding!
+          task.host_instance_id != transfer.source_instance_id or task.worktree_id != transfer.source_worktree_id ->
+            Repo.rollback(:host_instance_mismatch)
+
+          # New P1: Verify destination instance actually owns destination worktree UUID!
           not match?({:ok, _}, Support.cast_uuid(target_worktree_id)) ->
             Repo.rollback(:worktree_not_found)
 
-          true ->
-            now = Support.now()
+          not destination_worktree_owned?(target_instance_id, target_worktree_id) ->
+            Repo.rollback(:worktree_not_found)
 
-            # Fence the former host's worktree claim and rebind task host_instance_id + worktree_id.
-            Repo.update_all(
-              from(c in "worktree_claims",
-                where:
-                  c.instance_id == type(^transfer.source_instance_id, :binary_id) and
-                    c.worktree_id == type(^transfer.source_worktree_id, :binary_id)
-              ),
-              set: [owner_run_id: nil, owner_fence: nil, updated_at: now]
-            )
+          true ->
+            # New P1: Lock source claim and NEVER clear a live writer or active switch on a transfer receipt!
+            source_claim = lock_claim(transfer.source_instance_id, transfer.source_worktree_id)
+
+            if source_claim &&
+                 (not is_nil(source_claim.owner_run_id) or not is_nil(source_claim.active_switch_id) or
+                    not is_nil(source_claim.fenced_until_stop_of_run_id)) do
+              Repo.rollback(:worktree_claimed)
+            end
+
+            # Also lock destination claim and ensure destination worktree is free of any active writer/switch.
+            target_claim = lock_claim(target_instance_id, target_worktree_id)
+
+            if target_claim &&
+                 (not is_nil(target_claim.owner_run_id) or not is_nil(target_claim.active_switch_id) or
+                    not is_nil(target_claim.fenced_until_stop_of_run_id)) do
+              Repo.rollback(:worktree_claimed)
+            end
+
+            # Rebind task host_instance_id + worktree_id only after both sides & consent are verified.
 
             Repo.update_all(
               from(t in "tasks", where: t.id == type(^task.id, :binary_id)),
@@ -272,6 +311,53 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
   def complete_transfer(_transfer_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
 
+  defp fetch_transfer!(transfer_id) do
+    uuid = Support.uuid!(transfer_id)
+
+    case Repo.one(
+           from(t in "worktree_relay_transfers",
+             where: t.id == type(^uuid, :binary_id),
+             select: %{id: t.id, task_id: t.task_id, workroom_id: t.workroom_id}
+           )
+         ) do
+      nil ->
+        Repo.rollback(:relay_not_found)
+
+      row ->
+        %{
+          id: Support.uuid_string(row.id),
+          task_id: Support.uuid_string(row.task_id),
+          workroom_id: Support.uuid_string(row.workroom_id)
+        }
+    end
+  end
+
+  defp destination_worktree_owned?(instance_id, worktree_id) do
+    Repo.exists?(
+      from(w in "worktrees",
+        where:
+          w.id == type(^Support.uuid!(worktree_id), :binary_id) and
+            w.instance_id == type(^Support.uuid!(instance_id), :binary_id)
+      )
+    )
+  end
+
+  defp lock_claim(instance_id, worktree_id) do
+    Repo.one(
+      from(c in "worktree_claims",
+        where:
+          c.instance_id == type(^Support.uuid!(instance_id), :binary_id) and
+            c.worktree_id == type(^Support.uuid!(worktree_id), :binary_id),
+        select: %{
+          owner_run_id: c.owner_run_id,
+          active_switch_id: c.active_switch_id,
+          fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id
+        },
+        lock: "FOR UPDATE"
+      )
+    )
+  end
+
   defp lock_transfer!(transfer_id) do
     uuid = Support.uuid!(transfer_id)
 
@@ -288,6 +374,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
                candidate_oid: t.candidate_oid,
                file_manifest_sha256: t.file_manifest_sha256,
                state: t.state,
+               verified_target_worktree_id: t.verified_target_worktree_id,
                expires_at: t.expires_at
              },
              lock: "FOR UPDATE"
@@ -298,6 +385,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
       row ->
         row
+        |> Map.update!(:verified_target_worktree_id, &Support.uuid_string/1)
         |> Map.update!(:id, &Support.uuid_string/1)
         |> Map.update!(:task_id, &Support.uuid_string/1)
         |> Map.update!(:workroom_id, &Support.uuid_string/1)

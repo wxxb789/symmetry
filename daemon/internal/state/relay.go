@@ -33,6 +33,7 @@ type SwitchSeedAttempt struct {
 	TargetKind          string
 	SeededTargetSession string
 	StopProofJSON       string
+	LossesJSON          string
 	State               string
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
@@ -76,6 +77,50 @@ FROM workroom_cursors WHERE workroom_id = ?`, workroomID).Scan(
 		return WorkroomCursor{}, false, err
 	}
 	return cursor, true, nil
+}
+
+// AdmitCommandReceipt atomically claims execution ownership of `(run_id, command_seq, command_id)`
+// via a single-winner SQLite `INSERT OR IGNORE` (P1-07). Only the single caller receiving
+// `won == true` may execute the command's side effect; any concurrent or restarted caller
+// receives `won == false` along with the existing durable state (`admitted`/`applied`/`rejected`/`unknown`).
+func (s *Store) AdmitCommandReceipt(ctx context.Context, runID string, commandSeq int64, commandID string) (won bool, existingState string, err error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, "", classify(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
+INSERT OR IGNORE INTO command_receipts (run_id, command_seq, command_id, state, applied_at)
+VALUES (?, ?, ?, 'admitted', ?)`,
+		runID, commandSeq, commandID, formatTime(time.Now().UTC()))
+	if err != nil {
+		return false, "", fmt.Errorf("admit command receipt: %w", classify(err))
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, "", err
+	}
+	if affected == 1 {
+		if err := tx.Commit(); err != nil {
+			return false, "", classify(err)
+		}
+		return true, "admitted", nil
+	}
+
+	var storedID, state string
+	if err := tx.QueryRowContext(ctx, `
+SELECT command_id, state FROM command_receipts WHERE run_id = ? AND command_seq = ?`,
+		runID, commandSeq).Scan(&storedID, &state); err != nil {
+		return false, "", fmt.Errorf("read existing command receipt: %w", classify(err))
+	}
+	if storedID != commandID {
+		return false, "", errors.New("command receipt id conflict")
+	}
+	return false, state, nil
 }
 
 // RecordCommandReceipt stores one applied command exactly once.
@@ -136,29 +181,49 @@ SELECT command_id FROM command_receipts WHERE run_id = ? AND command_seq = ?`,
 	return stored == commandID, nil
 }
 
-// ClaimLocalWorktreeLock admits exactly one local owner or the same active switch.
+// ClaimLocalWorktreeLock admits exactly one local owner or claims a switch fence
+// via an atomic single-winner CAS (P1-09): concurrent calls with the SAME switch_id
+// cannot both win; only the first claim that transitions the row to that switch_id
+// (or inserts a fresh row) returns true.
 func (s *Store) ClaimLocalWorktreeLock(ctx context.Context, worktreeID, ownerRunID, ownerSessionID, switchID string) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
 	now := formatTime(time.Now().UTC())
-	result, err := s.writeDB.ExecContext(ctx, `
+	if switchID != "" {
+		result, err := s.writeDB.ExecContext(ctx, `
 INSERT INTO local_worktree_locks (worktree_id, owner_run_id, owner_session_id, state, switch_id, claimed_at, updated_at)
 VALUES (?, ?, ?, 'owned', ?, ?, ?)
 ON CONFLICT (worktree_id) DO UPDATE SET
   owner_run_id = excluded.owner_run_id,
   owner_session_id = COALESCE(NULLIF(excluded.owner_session_id, ''), local_worktree_locks.owner_session_id),
   state = 'owned',
-  switch_id = CASE
-    WHEN excluded.switch_id != '' THEN excluded.switch_id
-    ELSE local_worktree_locks.switch_id
-  END,
+  switch_id = excluded.switch_id,
   updated_at = excluded.updated_at
-WHERE local_worktree_locks.owner_run_id = ''
-   OR local_worktree_locks.owner_run_id IS NULL
-   OR local_worktree_locks.owner_run_id = excluded.owner_run_id
-   OR (local_worktree_locks.switch_id != '' AND local_worktree_locks.switch_id = excluded.switch_id)`,
-		worktreeID, ownerRunID, ownerSessionID, switchID, now, now)
+WHERE (local_worktree_locks.switch_id = '' OR local_worktree_locks.switch_id IS NULL)
+  AND (local_worktree_locks.owner_run_id = '' OR local_worktree_locks.owner_run_id IS NULL OR local_worktree_locks.owner_run_id = excluded.owner_run_id)`,
+			worktreeID, ownerRunID, ownerSessionID, switchID, now, now)
+		if err != nil {
+			return false, fmt.Errorf("claim local worktree switch lock: %w", classify(err))
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		return affected == 1, nil
+	}
+
+	result, err := s.writeDB.ExecContext(ctx, `
+INSERT INTO local_worktree_locks (worktree_id, owner_run_id, owner_session_id, state, switch_id, claimed_at, updated_at)
+VALUES (?, ?, ?, 'owned', '', ?, ?)
+ON CONFLICT (worktree_id) DO UPDATE SET
+  owner_run_id = excluded.owner_run_id,
+  owner_session_id = COALESCE(NULLIF(excluded.owner_session_id, ''), local_worktree_locks.owner_session_id),
+  state = 'owned',
+  updated_at = excluded.updated_at
+WHERE (local_worktree_locks.switch_id = '' OR local_worktree_locks.switch_id IS NULL)
+  AND (local_worktree_locks.owner_run_id = '' OR local_worktree_locks.owner_run_id IS NULL OR local_worktree_locks.owner_run_id = excluded.owner_run_id)`,
+		worktreeID, ownerRunID, ownerSessionID, now, now)
 	if err != nil {
 		return false, fmt.Errorf("claim local worktree lock: %w", classify(err))
 	}
@@ -234,17 +299,18 @@ func (s *Store) RecordSwitchSeedAttempt(ctx context.Context, attempt SwitchSeedA
 		attempt.CreatedAt = now
 	}
 	if _, err := s.writeDB.ExecContext(ctx, `
-INSERT INTO switch_seed_attempts (switch_id, staging_dir, target_kind, seeded_target_session_id, stop_proof_json, state, created_at, updated_at)
-VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?)
+INSERT INTO switch_seed_attempts (switch_id, staging_dir, target_kind, seeded_target_session_id, stop_proof_json, losses_json, state, created_at, updated_at)
+VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?)
 ON CONFLICT (switch_id) DO UPDATE SET
   staging_dir = excluded.staging_dir,
   target_kind = excluded.target_kind,
   seeded_target_session_id = COALESCE(excluded.seeded_target_session_id, switch_seed_attempts.seeded_target_session_id),
   stop_proof_json = COALESCE(NULLIF(excluded.stop_proof_json, ''), switch_seed_attempts.stop_proof_json),
+  losses_json = COALESCE(NULLIF(excluded.losses_json, ''), switch_seed_attempts.losses_json),
   state = excluded.state,
   updated_at = excluded.updated_at`,
 		attempt.SwitchID, attempt.StagingDir, attempt.TargetKind, attempt.SeededTargetSession,
-		attempt.StopProofJSON, attempt.State, formatTime(attempt.CreatedAt), formatTime(now)); err != nil {
+		attempt.StopProofJSON, attempt.LossesJSON, attempt.State, formatTime(attempt.CreatedAt), formatTime(now)); err != nil {
 		return fmt.Errorf("record switch seed attempt: %w", classify(err))
 	}
 	return nil
@@ -253,12 +319,12 @@ ON CONFLICT (switch_id) DO UPDATE SET
 // SwitchSeedAttempt loads one switch-bound staging attempt.
 func (s *Store) SwitchSeedAttempt(ctx context.Context, switchID string) (*SwitchSeedAttempt, error) {
 	var attempt SwitchSeedAttempt
-	var seeded, stopProof sql.NullString
+	var seeded, stopProof, losses sql.NullString
 	var createdAt, updatedAt string
 	err := s.readDB.QueryRowContext(ctx, `
-SELECT switch_id, staging_dir, target_kind, seeded_target_session_id, stop_proof_json, state, created_at, updated_at
+SELECT switch_id, staging_dir, target_kind, seeded_target_session_id, stop_proof_json, losses_json, state, created_at, updated_at
 FROM switch_seed_attempts WHERE switch_id = ?`, switchID).Scan(
-		&attempt.SwitchID, &attempt.StagingDir, &attempt.TargetKind, &seeded, &stopProof,
+		&attempt.SwitchID, &attempt.StagingDir, &attempt.TargetKind, &seeded, &stopProof, &losses,
 		&attempt.State, &createdAt, &updatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -269,6 +335,7 @@ FROM switch_seed_attempts WHERE switch_id = ?`, switchID).Scan(
 	}
 	attempt.SeededTargetSession = seeded.String
 	attempt.StopProofJSON = stopProof.String
+	attempt.LossesJSON = losses.String
 	if attempt.CreatedAt, err = parseTime(createdAt); err != nil {
 		return nil, err
 	}

@@ -32,6 +32,7 @@ defmodule SymmetryControl.Workrooms.Support do
     :active_turn_steer_mode,
     :observed_room_seq,
     :started_room_seq,
+    :seed_room_seq,
     :state,
     :last_turn_id,
     :harness_session_id
@@ -116,6 +117,43 @@ defmodule SymmetryControl.Workrooms.Support do
          ) do
       nil -> Repo.rollback(:workroom_not_found)
       room -> normalize_room(room)
+    end
+  end
+
+  @doc """
+  Acquires row locks in canonical domain order: `task` (if bound) -> `workroom` (New P2).
+
+  Using one strict lock order across Admission, Steering, Messages, Switches,
+  Driver, Approvals, Redaction, and SnapshotRelay eliminates PostgreSQL lock-inversion
+  deadlocks under concurrent operator actions.
+  """
+  @spec lock_task_and_room!(String.t()) :: {map() | nil, map()}
+  def lock_task_and_room!(workroom_id) do
+    room_peek = fetch_room!(workroom_id)
+    task = if room_peek.task_id, do: lock_task!(room_peek.task_id)
+    room = lock_room!(room_peek.id)
+    {task, room}
+  end
+
+  @spec lock_task_and_room_by_task!(String.t()) :: {map(), map()}
+  def lock_task_and_room_by_task!(task_id) do
+    task = lock_task!(task_id)
+    room = lock_room!(room_id_for_task!(task.id))
+    {task, room}
+  end
+
+  @spec lock_task_and_room_for_run!(String.t()) :: {map() | nil, map()}
+  def lock_task_and_room_for_run!(run_id) do
+    case Repo.one(
+           from(r in "runs",
+             join: e in "execution_requests",
+             on: e.id == r.execution_request_id,
+             where: r.id == type(^uuid!(run_id), :binary_id),
+             select: e.workroom_id
+           )
+         ) do
+      nil -> Repo.rollback(:run_not_found)
+      workroom_id -> lock_task_and_room!(uuid_string(workroom_id))
     end
   end
 
@@ -284,6 +322,9 @@ defmodule SymmetryControl.Workrooms.Support do
       is_nil(lease) or lease.claim_id != run.claim_id ->
         Repo.rollback(:ownership_lost)
 
+      DateTime.after?(now(), lease.expires_at) ->
+        Repo.rollback(:lease_expired)
+
       is_integer(Map.get(attrs, :runtime_epoch)) and Map.get(attrs, :runtime_epoch) != lease.runtime_epoch ->
         Repo.rollback(:ownership_lost)
 
@@ -404,6 +445,7 @@ defmodule SymmetryControl.Workrooms.Support do
   def insert_command!(run_id, kind, opts) do
     id = Ecto.UUID.generate()
     seq = next_command_seq!(run_id)
+    target_turn_id = Keyword.get(opts, :target_turn_id)
 
     Repo.insert_all(
       "run_commands",
@@ -414,6 +456,7 @@ defmodule SymmetryControl.Workrooms.Support do
           command_seq: seq,
           kind: kind,
           covered_room_seq: Keyword.get(opts, :covered_room_seq),
+          target_turn_id: target_turn_id,
           payload: Keyword.get(opts, :payload, %{}),
           state: "pending"
         }
@@ -427,6 +470,7 @@ defmodule SymmetryControl.Workrooms.Support do
       command_seq: seq,
       kind: kind,
       covered_room_seq: Keyword.get(opts, :covered_room_seq),
+      target_turn_id: target_turn_id,
       payload: Keyword.get(opts, :payload, %{})
     }
   end

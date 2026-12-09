@@ -180,14 +180,14 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     task = task(ctx.project, ctx.user)
     worktree = worktree(ctx.instance)
     run = run(ctx.instance, ctx.user, room, %{target_agent_profile: "codex", task_id: task})
-    start_turn(run)
+    turn = start_turn(run)
     claim(ctx.instance, worktree, run)
 
     {:ok, _message} = Workrooms.post_message(room, ctx.credential, %{body: "new request", client_msg_id: "h1"})
 
     assert {:ok, receipt} =
              Workrooms.hold_stale_reply(room, run.run_id, run_credential(run), %{
-               turn_id: "turn-held",
+               turn_id: turn.turn_id,
                body: "I computed against the old room"
              })
 
@@ -213,7 +213,7 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     assert {:ok, replay} =
              Workrooms.hold_stale_reply(room, run.run_id, run_credential(run), %{
-               turn_id: "turn-held",
+               turn_id: turn.turn_id,
                body: "I computed against the old room"
              })
 

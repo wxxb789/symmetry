@@ -209,6 +209,7 @@ CREATE TABLE IF NOT EXISTS switch_seed_attempts (
   target_kind TEXT NOT NULL,
   seeded_target_session_id TEXT,
   stop_proof_json TEXT NOT NULL DEFAULT '',
+  losses_json TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -216,6 +217,10 @@ CREATE TABLE IF NOT EXISTS switch_seed_attempts (
 `
 	if _, err := s.writeDB.ExecContext(ctx, baseTables); err != nil {
 		return fmt.Errorf("apply schema: %w", classify(err))
+	}
+
+	if err := s.ensureColumn(ctx, "switch_seed_attempts", "losses_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
 	}
 
 	if err := s.migrateLegacyEnrollment(ctx); err != nil {

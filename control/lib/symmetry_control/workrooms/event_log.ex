@@ -154,12 +154,50 @@ defmodule SymmetryControl.Workrooms.EventLog do
       set: [state: "rejected", payload: %{"redacted" => true, "target_seq" => seq}, updated_at: Support.now()]
     )
 
+    # P1-06: Also scrub payload copies in already-settled run_commands referencing this event
+    # so quarantined content never remains durable in any run_commands row.
+    Repo.update_all(
+      from(c in "run_commands",
+        join: r in "runs",
+        on: r.id == c.run_id,
+        join: req in "execution_requests",
+        on: req.id == r.execution_request_id,
+        where:
+          req.workroom_id == type(^room.id, :binary_id) and
+            c.covered_room_seq == ^seq and
+            c.state not in ["pending", "dispatched"]
+      ),
+      set: [payload: %{"redacted" => true, "target_seq" => seq}, updated_at: Support.now()]
+    )
+
     # Scrub any held_drafts bound to this redacted event so future reconciliation cannot leak it.
     Repo.update_all(
       from(h in "held_drafts",
         where: h.workroom_id == type(^room.id, :binary_id) and h.event_seq == ^seq
       ),
       set: [missed_events: %{}, workspace_display: nil, updated_at: Support.now()]
+    )
+
+    # P1-06: Scrub execution_requests.seed_payload referencing this redacted event or held draft
+    # (either directly via cause_event_seq, held_event_seq, or missed range [from_seq, to_seq]).
+    Repo.update_all(
+      from(e in "execution_requests",
+        where:
+          e.workroom_id == type(^room.id, :binary_id) and
+            not is_nil(e.seed_payload) and
+            (e.cause_event_seq == ^seq or
+               fragment("(?->>'held_event_seq')::bigint = ?", e.seed_payload, ^seq) or
+               fragment(
+                 "(jsonb_exists(?, 'from_seq') AND jsonb_exists(?, 'to_seq') AND (?->>'from_seq')::bigint <= ? AND (?->>'to_seq')::bigint >= ?)",
+                 e.seed_payload,
+                 e.seed_payload,
+                 e.seed_payload,
+                 ^seq,
+                 e.seed_payload,
+                 ^seq
+               ))
+      ),
+      set: [seed_payload: %{"redacted" => true, "target_seq" => seq}, updated_at: Support.now()]
     )
 
     {updated, _rows} =

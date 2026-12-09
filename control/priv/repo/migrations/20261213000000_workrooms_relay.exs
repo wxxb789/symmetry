@@ -8,6 +8,11 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
       add :active_turn_steer_mode, :string
       add :last_turn_id, :text
       add :advisory_progress_seq, :bigint, null: false, default: 0
+      add :seed_room_seq, :bigint, null: false, default: 0
+    end
+
+    alter table(:run_commands) do
+      add :target_turn_id, :text
     end
 
     alter table(:execution_requests) do
@@ -138,6 +143,20 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
       add :inserted_at, :timestamptz, null: false, default: fragment("now()")
     end
 
+    create table(:user_inbox_items, primary_key: false) do
+      add :id, :uuid, primary_key: true, default: fragment("uuidv7()")
+      add :user_id, references(:users, type: :uuid, on_delete: :delete_all), null: false
+      add :workroom_id, references(:workrooms, type: :uuid, on_delete: :delete_all), null: false
+      add :thread_id, references(:threads, type: :uuid, on_delete: :delete_all)
+      add :event_seq, :bigint, null: false
+      add :kind, :string, null: false, default: "thread_reply"
+      add :read_at, :timestamptz
+      add :inserted_at, :timestamptz, null: false, default: fragment("now()")
+    end
+
+    create index(:user_inbox_items, [:user_id, :read_at, :inserted_at])
+    create unique_index(:user_inbox_items, [:user_id, :workroom_id, :event_seq])
+
     create table(:held_drafts, primary_key: false) do
       add :id, :uuid, primary_key: true, default: fragment("uuidv7()")
       add :workroom_id, references(:workrooms, type: :uuid, on_delete: :delete_all), null: false
@@ -250,6 +269,7 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
     end
 
     alter table(:runs) do
+      remove :seed_room_seq
       remove :advisory_progress_seq
       remove :epoch_id
       remove :active_turn_id
@@ -257,8 +277,13 @@ defmodule SymmetryControl.Repo.Migrations.WorkroomsRelay do
       remove :last_turn_id
     end
 
+    alter table(:run_commands) do
+      remove :target_turn_id
+    end
+
     drop table(:approval_requests)
     drop table(:held_drafts)
+    drop table(:user_inbox_items)
     drop table(:thread_subscriptions)
     drop table(:threads)
     drop table(:worktree_relay_transfers)

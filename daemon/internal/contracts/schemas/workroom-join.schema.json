@@ -200,7 +200,9 @@
                 "head": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64}|)$"},
                 "dirty": {"type": "boolean"},
                 "changed_paths": {"type": "integer", "minimum": 0, "maximum": 1000000},
-                "reported_at": {"type": ["string", "null"]}
+                "reported_at": {"type": ["string", "null"]},
+                "diff_stat": {"type": "string", "maxLength": 8192},
+                "patch_preview": {"type": "string", "maxLength": 8192}
               }
             }
           ]
