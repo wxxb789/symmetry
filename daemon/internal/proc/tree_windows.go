@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -91,20 +94,66 @@ func StartTree(spec Spec) (*Tree, error) {
 
 	var startup windows.StartupInfo
 	startup.Cb = uint32(unsafe.Sizeof(startup))
+	inheritHandles := spec.Stdout != nil || spec.Stderr != nil
+	var standardInput *os.File
+	if inheritHandles {
+		// STARTF_USESTDHANDLES requires three valid inheritable handles; a
+		// console-less daemon has no stdin, so it points at the null device.
+		standardInput, err = os.Open(os.DevNull)
+		if err != nil {
+			windows.CloseHandle(job)
+			return nil, fmt.Errorf("open null stdin: %w", err)
+		}
+		defer standardInput.Close()
+		startup.Flags |= windows.STARTF_USESTDHANDLES
+		if stdInput, handleErr := inheritableHandle(standardInput); handleErr != nil {
+			windows.CloseHandle(job)
+			return nil, handleErr
+		} else {
+			startup.StdInput = stdInput
+		}
+		if spec.Stdout != nil {
+			handle, handleErr := inheritableHandle(spec.Stdout)
+			if handleErr != nil {
+				windows.CloseHandle(job)
+				return nil, handleErr
+			}
+			startup.StdOutput = handle
+		}
+		if spec.Stderr != nil {
+			handle, handleErr := inheritableHandle(spec.Stderr)
+			if handleErr != nil {
+				windows.CloseHandle(job)
+				return nil, handleErr
+			}
+			startup.StdErr = handle
+		}
+	}
+
+	var environment *uint16
+	if spec.Env != nil {
+		environment, err = environmentBlock(spec.Env)
+		if err != nil {
+			windows.CloseHandle(job)
+			return nil, err
+		}
+	}
 
 	var processInfo windows.ProcessInformation
 	// CREATE_BREAKAWAY_FROM_JOB is omitted so child processes cannot break away unless permitted,
 	// and we keep the job without JOB_OBJECT_LIMIT_BREAKAWAY_OK so every descendant stays bound.
-	flags := uint32(windows.CREATE_SUSPENDED | windows.CREATE_NEW_PROCESS_GROUP)
+	// A UTF-16 environment block is only interpreted as Unicode when the
+	// corresponding creation flag is present.
+	flags := uint32(windows.CREATE_SUSPENDED | windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_UNICODE_ENVIRONMENT)
 
 	if err := windows.CreateProcess(
 		nil,
 		commandLine,
 		nil,
 		nil,
-		false,
+		inheritHandles,
 		flags,
-		nil,
+		environment,
 		directory,
 		&startup,
 		&processInfo,
@@ -156,6 +205,16 @@ func StartTree(spec Spec) (*Tree, error) {
 
 // Pid is the root process identifier.
 func (t *Tree) Pid() int { return t.pid }
+
+// ExitCode reports the root's exit code, or -1 when it is not known yet.
+func (t *Tree) ExitCode() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.exitErr != nil {
+		return -1
+	}
+	return int(t.exitCode)
+}
 
 // Wait blocks until the root exits and reports a non-zero exit code. It never closes
 // the Job Object while descendants may still be active; Stop owns job termination and
@@ -398,4 +457,45 @@ func buildCommandLine(spec Spec) string {
 		line += " " + windows.EscapeArg(argument)
 	}
 	return line
+}
+
+// inheritableHandle marks one stdio handle inheritable so CreateProcess can
+// pass it to the child, and returns it as a Windows handle.
+func inheritableHandle(file *os.File) (windows.Handle, error) {
+	handle := windows.Handle(file.Fd())
+	if err := windows.SetHandleInformation(handle, windows.HANDLE_FLAG_INHERIT, windows.HANDLE_FLAG_INHERIT); err != nil {
+		return 0, fmt.Errorf("make stdio handle inheritable: %w", err)
+	}
+	return handle, nil
+}
+
+// environmentBlock renders a sorted UTF-16 environment block for CreateProcess.
+// Duplicate names collapse last-wins, matching how a child would observe them.
+func environmentBlock(entries []string) (*uint16, error) {
+	values := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		key, value, found := strings.Cut(entry, "=")
+		if !found || key == "" {
+			return nil, fmt.Errorf("invalid environment entry %q", key)
+		}
+		values[strings.ToUpper(key)] = value
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	block := make([]uint16, 0, len(values)*32)
+	for _, key := range keys {
+		encoded, err := syscall.UTF16FromString(key + "=" + values[key])
+		if err != nil {
+			return nil, fmt.Errorf("encode environment entry %s: %w", key, err)
+		}
+		trimmed := encoded[:len(encoded)-1]
+		block = append(block, trimmed...)
+		block = append(block, 0)
+	}
+	block = append(block, 0)
+	return &block[0], nil
 }

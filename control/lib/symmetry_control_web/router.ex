@@ -77,6 +77,13 @@ defmodule SymmetryControlWeb.Router do
     get "/instances/:instance_id/harness/approvals", HarnessController, :approvals
     get "/instances/:instance_id/harness/drift", HarnessController, :drift
     post "/instances/:instance_id/harness/merge-proposals", HarnessController, :submit_proposal
+    get "/instances/:instance_id/harness/merge-proposals/:proposal_id", HarnessController, :proposal_status
+
+    post "/instances/:instance_id/harness/merge-proposals/:proposal_id/applied",
+         HarnessController,
+         :proposal_applied
+
+    get "/instances/:instance_id/credentials/:name", CredentialController, :show
   end
 
   scope "/api/v2", SymmetryControlWeb do
@@ -108,6 +115,7 @@ defmodule SymmetryControlWeb.Router do
     pipe_through [:api, :user_session]
 
     get "/session", AuthController, :show
+    get "/instances/:instance_id/harness/drift", HarnessController, :user_drift
   end
 
   scope "/portal/api", SymmetryControlWeb do

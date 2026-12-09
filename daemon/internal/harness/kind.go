@@ -62,15 +62,14 @@ func (kind Kind) Executable() string {
 	return ""
 }
 
-// ModelProbeArgs returns the read-only argv used to discover advertised models
-// or profiles. An empty result means the CLI publishes no listing surface and
-// discovery must report "not_advertised" rather than inventing entries.
+// ModelProbeArgs returns the read-only argv of a documented listing command.
+// An empty result means the CLI publishes no documented listing surface, and
+// discovery must report "not_advertised" rather than scraping `--help`, whose
+// option examples are not inventory.
 func (kind Kind) ModelProbeArgs() []string {
 	switch kind {
 	case Opencode:
 		return []string{"models"}
-	case ClaudeCode, Codex, Omp, Pi, Omo, Dsh, Antigravity:
-		return []string{"--help"}
 	}
 	return nil
 }

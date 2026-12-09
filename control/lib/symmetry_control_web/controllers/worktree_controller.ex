@@ -10,8 +10,6 @@ defmodule SymmetryControlWeb.WorktreeController do
   alias SymmetryControlWeb.ContractRequest
   alias SymmetryControlWeb.WireErrors
 
-  @ack_schema "symmetry.v2.worktree_ack"
-
   def register(conn, %{"instance_id" => instance_id, "local_worktree_id" => local_worktree_id}) do
     with :ok <- WireErrors.authorize_instance(conn, instance_id),
          {:ok, attrs} <- ContractRequest.decode(conn, :worktree_registration) do
@@ -58,7 +56,7 @@ defmodule SymmetryControlWeb.WorktreeController do
     with :ok <- WireErrors.authorize_instance(conn, instance_id),
          {:ok, attrs} <- ContractRequest.decode(conn, :worktree_claim) do
       case Worktrees.claim(attrs, conn.assigns.credential) do
-        {:ok, ack} -> json(conn, Map.put(ack, :schema_version, @ack_schema))
+        {:ok, ack} -> json(conn, ack)
         {:error, reason} -> WireErrors.respond(conn, reason)
       end
     else
@@ -71,7 +69,7 @@ defmodule SymmetryControlWeb.WorktreeController do
     with :ok <- WireErrors.authorize_instance(conn, instance_id),
          {:ok, attrs} <- ContractRequest.decode(conn, :worktree_release) do
       case Worktrees.release(attrs, conn.assigns.credential) do
-        {:ok, ack} -> json(conn, Map.put(ack, :schema_version, @ack_schema))
+        {:ok, ack} -> json(conn, ack)
         {:error, reason} -> WireErrors.respond(conn, reason)
       end
     else

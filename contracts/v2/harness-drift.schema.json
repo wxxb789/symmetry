@@ -37,12 +37,16 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["proposal_id", "artifact_id", "target_path", "state", "created_at"],
+        "required": ["proposal_id", "artifact_id", "target_path", "state", "preview_sha256", "unified_diff", "managed_patch", "base_content_sha256", "created_at"],
         "properties": {
           "proposal_id": {"type": "string", "minLength": 1, "maxLength": 128},
           "artifact_id": {"type": "string", "minLength": 1, "maxLength": 128},
           "target_path": {"type": "string", "minLength": 1, "maxLength": 1024},
           "state": {"type": "string", "enum": ["pending", "consented", "applied", "superseded"]},
+          "preview_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "unified_diff": {"type": "string", "minLength": 1, "maxLength": 65536},
+          "managed_patch": {"type": "string", "maxLength": 65536},
+          "base_content_sha256": {"type": "string", "pattern": "^([0-9a-f]{64}|)$"},
           "created_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z$"}
         }
       }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,18 @@ import (
 const harnessScope = "default"
 
 var errNoCachedBundle = errors.New("no team harness bundle has been fetched yet")
+
+// bundleSyncOutcome reports one pull of the selected revision.
+type bundleSyncOutcome struct {
+	Revision        int64
+	ManifestSHA256  string
+	StagedSHA256    string
+	Applied         int
+	Skipped         int
+	Proposals       int
+	ProposalErrors  []error
+	ApprovalsStored int
+}
 
 func runHarness(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) == 0 {
@@ -55,7 +68,21 @@ func runHarness(ctx context.Context, args []string, stdout io.Writer) error {
 
 	switch args[0] {
 	case "sync":
-		return syncHarness(ctx, runtime, stdout)
+		outcome, err := syncSelectedBundle(ctx, runtime)
+		if err != nil {
+			return err
+		}
+		if outcome == nil {
+			_, writeErr := fmt.Fprintln(stdout, "no team harness bundle published")
+			return writeErr
+		}
+		_, writeErr := fmt.Fprintf(
+			stdout,
+			"harness revision %d (%s): staged %s, applied %d, skipped %d, proposals submitted %d\n",
+			outcome.Revision, outcome.ManifestSHA256, outcome.StagedSHA256,
+			outcome.Applied, outcome.Skipped, outcome.Proposals,
+		)
+		return errors.Join(writeErr, errors.Join(outcome.ProposalErrors...))
 	case "status":
 		return harnessStatus(ctx, runtime, stdout)
 	default:
@@ -226,73 +253,74 @@ func saveApprovals(ctx context.Context, store *state.Store, approvals *control.H
 	return store.ReplaceApprovals(ctx, records)
 }
 
-func syncHarness(ctx context.Context, runtime *daemonRuntime, stdout io.Writer) error {
+// syncSelectedBundle pulls Control's selected revision, verifies it, projects
+// it into the enrollment-scoped managed root, and returns nil when Control has
+// published nothing yet.
+func syncSelectedBundle(ctx context.Context, runtime *daemonRuntime) (*bundleSyncOutcome, error) {
 	response, err := runtime.client.FetchHarnessBundle(ctx, runtime.token, runtime.instanceID())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if response.Bundle == nil {
-		_, writeErr := fmt.Fprintln(stdout, "no team harness bundle published")
-		return writeErr
+		return nil, nil
 	}
 
 	revision, err := wireRevision(response.Bundle)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	approvals, err := runtime.client.FetchHarnessApprovals(ctx, runtime.token, runtime.instanceID())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := saveApprovals(ctx, runtime.store, approvals); err != nil {
-		return err
+		return nil, err
 	}
 	if err := cacheBundle(ctx, runtime.store, response); err != nil {
-		return err
+		return nil, err
 	}
 
-	engine, err := harnessEngine(ctx, runtime.store, utcNow)
+	engine, err := harnessEngine(ctx, runtime.store, runtime.enrollment, utcNow)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	staged, err := engine.Stage(revision)
 	if err != nil {
-		return fmt.Errorf("stage harness bundle: %w", err)
+		return nil, fmt.Errorf("stage harness bundle: %w", err)
 	}
 	managed, err := loadManagedState(ctx, runtime.store)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := engine.ReconcileInterruptedSwaps(revision); err != nil {
-		return fmt.Errorf("reconcile interrupted swaps: %w", err)
+		return nil, fmt.Errorf("reconcile interrupted swaps: %w", err)
 	}
 
 	plan, err := engine.Plan(revision, managed)
 	if err != nil {
-		return fmt.Errorf("plan harness projection: %w", err)
+		return nil, fmt.Errorf("plan harness projection: %w", err)
 	}
 
 	submitted, submitErrors := submitMergeProposals(ctx, runtime, revision, plan)
 
 	result, err := engine.Apply(revision, plan, managed)
 	if err != nil {
-		return fmt.Errorf("apply harness bundle: %w", err)
+		return nil, fmt.Errorf("apply harness bundle: %w", err)
 	}
 	if err := saveManagedState(ctx, runtime.store, revision, result.State); err != nil {
-		return err
+		return nil, err
 	}
 
-	_, writeErr := fmt.Fprintf(
-		stdout,
-		"harness revision %d (%s): staged %s, applied %d, skipped %d, proposals submitted %d\n",
-		revision.Revision,
-		revision.ManifestSHA256,
-		staged.ManifestSHA256,
-		len(result.Applied),
-		len(result.Skipped),
-		submitted,
-	)
-	return errors.Join(writeErr, errors.Join(submitErrors...))
+	return &bundleSyncOutcome{
+		Revision:        revision.Revision,
+		ManifestSHA256:  revision.ManifestSHA256,
+		StagedSHA256:    staged.ManifestSHA256,
+		Applied:         len(result.Applied),
+		Skipped:         len(result.Skipped),
+		Proposals:       submitted,
+		ProposalErrors:  submitErrors,
+		ApprovalsStored: len(approvals.Approvals),
+	}, nil
 }
 
 func submitMergeProposals(
@@ -310,6 +338,7 @@ func submitMergeProposals(
 		}
 		proposal := action.Merge
 		proposalID := mergeProposalID(revision.ID, proposal.ArtifactID)
+		preview := proposalPreviewSHA256(*proposal)
 
 		persisted := state.Proposal{
 			ProposalID:        proposalID,
@@ -321,6 +350,8 @@ func submitMergeProposals(
 			BaseContentSHA256: proposal.BaseContentSHA256,
 			UnifiedDiff:       proposal.UnifiedDiff,
 			ManagedKeys:       proposal.ManagedKeys,
+			ManagedPatch:      proposal.ManagedPatch,
+			PreviewSHA256:     preview,
 			State:             "pending",
 		}
 		if err := runtime.store.SaveProposal(ctx, persisted); err != nil {
@@ -339,12 +370,19 @@ func submitMergeProposals(
 			"base_content_sha256": proposal.BaseContentSHA256,
 			"unified_diff":        proposal.UnifiedDiff,
 			"managed_keys":        proposal.ManagedKeys,
+			"managed_patch":       string(proposal.ManagedPatch),
+			"preview_sha256":      preview,
 		})
 		if err != nil {
 			failures = append(failures, err)
 			continue
 		}
-		if _, err := runtime.client.SubmitMergeProposal(ctx, runtime.token, runtime.instanceID(), body); err != nil {
+		scrubbed, err := runtime.scrubStructured(body)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if _, err := runtime.client.SubmitMergeProposal(ctx, runtime.token, runtime.instanceID(), scrubbed); err != nil {
 			failures = append(failures, fmt.Errorf("submit proposal %s: %w", proposalID, err))
 			continue
 		}
@@ -353,21 +391,41 @@ func submitMergeProposals(
 	return submitted, failures
 }
 
+// proposalPreviewSHA256 binds the exact preview a reviewer consented to: the
+// sealed artifact identity, the base bytes the patch applies to, and both the
+// human-readable diff and the machine patch. Control recomputes the same
+// length-prefixed digest before honouring a consent.
+func proposalPreviewSHA256(proposal harnesssync.MergeProposal) string {
+	return previewSHA256([]string{
+		proposal.ArtifactID,
+		proposal.TargetPath,
+		proposal.ContentSHA256,
+		proposal.BaseContentSHA256,
+		proposal.UnifiedDiff,
+		string(proposal.ManagedPatch),
+	})
+}
+
+// previewSHA256 is the shared preview encoding: every field is length-prefixed
+// with a big-endian uint64 so distinct tuples can never concatenate equally.
+func previewSHA256(fields []string) string {
+	digest := sha256.New()
+	var size [8]byte
+	for _, field := range fields {
+		binary.BigEndian.PutUint64(size[:], uint64(len(field)))
+		digest.Write(size[:])
+		digest.Write([]byte(field))
+	}
+	return hex.EncodeToString(digest.Sum(nil))
+}
+
 func mergeProposalID(revisionID, artifactID string) string {
 	digest := sha256.Sum256([]byte(revisionID + "\x00" + artifactID))
 	return hex.EncodeToString(digest[:16])
 }
 
-func computeDrift(ctx context.Context, store *state.Store, revision harnesssync.BundleRevision) (harnesssync.DriftReport, error) {
-	managed, err := loadManagedState(ctx, store)
-	if err != nil {
-		return harnesssync.DriftReport{}, err
-	}
-	return computeDriftWithManaged(ctx, store, revision, managed)
-}
-
-func computeDriftWithManaged(ctx context.Context, store *state.Store, revision harnesssync.BundleRevision, managed harnesssync.ManagedState) (harnesssync.DriftReport, error) {
-	engine, err := harnessEngine(ctx, store, utcNow)
+func computeDriftWithManaged(ctx context.Context, store *state.Store, enrollment *state.Enrollment, revision harnesssync.BundleRevision, managed harnesssync.ManagedState) (harnesssync.DriftReport, error) {
+	engine, err := harnessEngine(ctx, store, enrollment, utcNow)
 	if err != nil {
 		return harnesssync.DriftReport{}, err
 	}
@@ -379,7 +437,11 @@ func harnessStatus(ctx context.Context, runtime *daemonRuntime, stdout io.Writer
 	if err != nil {
 		return err
 	}
-	report, err := computeDrift(ctx, runtime.store, revision)
+	managed, err := loadManagedState(ctx, runtime.store)
+	if err != nil {
+		return err
+	}
+	report, err := computeDriftWithManaged(ctx, runtime.store, runtime.enrollment, revision, managed)
 	if err != nil {
 		return err
 	}
@@ -423,11 +485,31 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 		return fmt.Errorf("merge proposal %q is not known to this daemon", proposalID)
 	}
 
+	// Consent is Control's decision, not a local assumption.
+	status, err := runtime.client.MergeProposalStatus(ctx, runtime.token, runtime.instanceID(), proposalID)
+	if err != nil {
+		return err
+	}
+	switch status.State {
+	case "consented":
+	case "applied":
+		if target.State != "applied" {
+			target.State = "applied"
+			if err := runtime.store.SaveProposal(ctx, *target); err != nil {
+				return err
+			}
+		}
+		_, writeErr := fmt.Fprintf(stdout, "merge proposal %s was already applied\n", proposalID)
+		return writeErr
+	default:
+		return fmt.Errorf("merge proposal %q is %s on Control; consent is required before applying", proposalID, status.State)
+	}
+
 	revision, _, err := cachedRevision(ctx, runtime.store)
 	if err != nil {
 		return err
 	}
-	engine, err := harnessEngine(ctx, runtime.store, utcNow)
+	engine, err := harnessEngine(ctx, runtime.store, runtime.enrollment, utcNow)
 	if err != nil {
 		return err
 	}
@@ -446,6 +528,7 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 		BaseContentSHA256: target.BaseContentSHA256,
 		UnifiedDiff:       target.UnifiedDiff,
 		ManagedKeys:       target.ManagedKeys,
+		ManagedPatch:      target.ManagedPatch,
 	}
 	result, err := engine.ApplyMerge(revision, proposal, managed)
 	if err != nil {
@@ -455,7 +538,13 @@ func applyMerge(ctx context.Context, runtime *daemonRuntime, proposalID string, 
 		return err
 	}
 
-	target.State = "applied"
+	applied, err := runtime.client.MarkMergeProposalApplied(ctx, runtime.token, runtime.instanceID(), proposalID)
+	if err != nil {
+		return err
+	}
+
+	target.State = applied.State
+	target.AppliedAt = utcNow()
 	if err := runtime.store.SaveProposal(ctx, *target); err != nil {
 		return err
 	}

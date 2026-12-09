@@ -2,10 +2,12 @@ package control
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 )
 
 // WorktreeAck is Control's authoritative worktree registration or claim state.
@@ -98,6 +100,42 @@ type MergeProposalAck struct {
 	UpdatedAt     string `json:"updated_at"`
 }
 
+// TeamCredential is one Control-decrypted provider credential for a live run.
+// It exists only in daemon memory and must never be persisted.
+type TeamCredential struct {
+	SchemaVersion string `json:"schema_version"`
+	Name          string `json:"name"`
+	ProviderKey   string `json:"provider_key"`
+	Value         string `json:"value"`
+}
+
+// RunFence is the live run identity a credential retrieval must prove.
+type RunFence struct {
+	RunID        string
+	ClaimID      string
+	Generation   int64
+	RuntimeEpoch int64
+}
+
+// FetchTeamCredential retrieves one team credential for a fenced live run.
+func (c *Client) FetchTeamCredential(ctx context.Context, instanceToken, instanceID, name string, fence RunFence) (*TeamCredential, error) {
+	query := url.Values{}
+	query.Set("run_id", fence.RunID)
+	query.Set("claim_id", fence.ClaimID)
+	query.Set("generation", strconv.FormatInt(fence.Generation, 10))
+	query.Set("runtime_epoch", strconv.FormatInt(fence.RuntimeEpoch, 10))
+	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/credentials/" + url.PathEscape(name) + "?" + query.Encode()
+
+	var credential TeamCredential
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, "harness-team-credential", &credential, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	if credential.Name != name {
+		return nil, fmt.Errorf("team credential name %q does not match requested %q", credential.Name, name)
+	}
+	return &credential, nil
+}
+
 // RegisterWorktree submits one physically identified worktree.
 func (c *Client) RegisterWorktree(ctx context.Context, instanceToken, instanceID, localWorktreeID string, body []byte) (*WorktreeAck, error) {
 	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/worktrees/" + url.PathEscape(localWorktreeID)
@@ -136,6 +174,15 @@ func (c *Client) ClaimWorktree(ctx context.Context, instanceToken, instanceID st
 	}
 	if ack.State != "writer" {
 		return nil, fmt.Errorf("worktree claim ack state %q is not writer", ack.State)
+	}
+	var request struct {
+		OwnerSessionID string `json:"owner_session_id"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		return nil, fmt.Errorf("decode claim request: %w", err)
+	}
+	if ack.OwnerSessionID == nil || *ack.OwnerSessionID != request.OwnerSessionID {
+		return nil, errors.New("worktree claim ack does not retain the requesting session")
 	}
 	return &ack, nil
 }
@@ -179,6 +226,31 @@ func (c *Client) FetchHarnessApprovals(ctx context.Context, instanceToken, insta
 		return nil, err
 	}
 	return &approvals, nil
+}
+
+// MergeProposalStatus returns Control's authoritative decision for one proposal.
+func (c *Client) MergeProposalStatus(ctx context.Context, instanceToken, instanceID, proposalID string) (*MergeProposalAck, error) {
+	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/merge-proposals/" + url.PathEscape(proposalID)
+
+	var ack MergeProposalAck
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, "harness-merge-proposal-ack", &ack, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &ack, nil
+}
+
+// MarkMergeProposalApplied reports the exact proposal this daemon applied.
+func (c *Client) MarkMergeProposalApplied(ctx context.Context, instanceToken, instanceID, proposalID string) (*MergeProposalAck, error) {
+	path := "/api/v2/instances/" + url.PathEscape(instanceID) + "/harness/merge-proposals/" + url.PathEscape(proposalID) + "/applied"
+
+	var ack MergeProposalAck
+	if err := c.doJSON(ctx, http.MethodPost, path, nil, "harness-merge-proposal-ack", &ack, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	if ack.State != "applied" {
+		return nil, fmt.Errorf("merge proposal ack state %q is not applied", ack.State)
+	}
+	return &ack, nil
 }
 
 // SubmitMergeProposal publishes one daemon-computed mixed-config proposal.

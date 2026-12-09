@@ -55,6 +55,9 @@ func TestCapabilitiesNeverClaimUnprovenNativeMidTurn(t *testing.T) {
 		if projected.StreamEvents || projected.Cancel || projected.ApprovalBridge {
 			t.Fatalf("%s projected unproven execution guarantees: %+v", kind, projected)
 		}
+		if projected.Resume || projected.ReadonlyEnforcement != ReadonlyNone || projected.UsageReporting != UsageUnknown {
+			t.Fatalf("%s projected unproven resume/read-only/usage guarantees: %+v", kind, projected)
+		}
 		if projected.LocalCccTarget {
 			t.Fatalf("%s must not project a ccc target before the ccc probe", kind)
 		}
@@ -66,14 +69,14 @@ func TestCapabilitiesNeverClaimUnprovenNativeMidTurn(t *testing.T) {
 	}
 }
 
-func TestDeclaredNativeMidTurnIsReportedAsNextTurn(t *testing.T) {
+func TestDeclaredSteeringStaysDeclaredUntilVerified(t *testing.T) {
 	for _, kind := range []Kind{Codex, Omp} {
 		declared := kind.declaredCapabilities()
 		if declared.SteerMode != SteerNativeMidTurn {
 			t.Fatalf("%s declared steer mode = %q, want native_mid_turn", kind, declared.SteerMode)
 		}
-		if got := effectiveCapabilities(declared, true, true).SteerMode; got != SteerNextTurn {
-			t.Fatalf("%s effective steer mode = %q, want next_turn", kind, got)
+		if got := effectiveCapabilities(declared, true, true).SteerMode; got != SteerUnsupported {
+			t.Fatalf("%s effective steer mode = %q, want unsupported without a turn receipt", kind, got)
 		}
 	}
 
@@ -119,7 +122,7 @@ func TestParseVersionTokens(t *testing.T) {
 	}
 }
 
-func TestParseModelsJSONAndHelp(t *testing.T) {
+func TestParseModelsReadsNativeShapesOnly(t *testing.T) {
 	jsonOutput := ProbeOutput{Stdout: []byte(`{
 	  "models": [
 	    {"id": "gpt-5.2-codex", "name": "GPT 5.2 Codex"},
@@ -127,48 +130,47 @@ func TestParseModelsJSONAndHelp(t *testing.T) {
 	  ],
 	  "profiles": ["team-default"]
 	}`)}
-	models := parseModels(jsonOutput, true)
+	models := parseModels(jsonOutput)
 	ids := modelIDs(models)
 	if !contains(ids, "gpt-5.2-codex") || !contains(ids, "gpt-5.2-mini") || !contains(ids, "team-default") {
 		t.Fatalf("json models = %v", ids)
 	}
 	for _, model := range models {
-		if model.Source != "profile_list" {
+		if model.Source != "listed" {
 			t.Fatalf("model %s source = %q", model.ID, model.Source)
 		}
 	}
+}
 
+func TestParseModelsRejectsHelpExamplesAndProse(t *testing.T) {
 	help := ProbeOutput{Stdout: []byte(strings.Join([]string{
 		"--model <id>          Select a model (e.g. claude-opus-4-6, default)",
 		"--profile <name>      Load a profile",
 		"  provider/model      provider-scoped identifier",
 		"  --tools             unrelated flag",
 	}, "\n"))}
-	helpModels := modelIDs(parseModels(help, false))
-	if !contains(helpModels, "claude-opus-4-6") {
-		t.Fatalf("help models = %v", helpModels)
+	if models := parseModels(help); len(models) != 0 {
+		t.Fatalf("help text produced inventory: %v", modelIDs(models))
 	}
-	if !contains(helpModels, "provider/model") {
-		t.Fatalf("slash model missing: %v", helpModels)
-	}
-	for _, rejected := range []string{"default", "--model", "--tools", "<id>"} {
-		if contains(helpModels, rejected) {
-			t.Fatalf("help parsing accepted %q: %v", rejected, helpModels)
-		}
-	}
-}
 
-func TestParseModelsRejectsProseAndCapsList(t *testing.T) {
 	prose := ProbeOutput{Stdout: []byte("Configure the model settings to pick a default model for the agent.\n")}
-	if models := parseModels(prose, false); len(models) != 0 {
+	if models := parseModels(prose); len(models) != 0 {
 		t.Fatalf("prose produced models: %v", modelIDs(models))
 	}
 
+	// An unrelated JSON array is not a model listing.
+	unrelated := ProbeOutput{Stdout: []byte(`{"errors":["model-1","model-2"]}`)}
+	if models := parseModels(unrelated); len(models) != 0 {
+		t.Fatalf("unrelated JSON produced inventory: %v", modelIDs(models))
+	}
+}
+
+func TestParseModelsCapsAListCommandOutput(t *testing.T) {
 	var builder strings.Builder
 	for i := range maxDiscoveredModels + 10 {
 		fmt.Fprintf(&builder, "model-%03d\n", i)
 	}
-	models := parseModels(ProbeOutput{Stdout: []byte(builder.String())}, false)
+	models := parseModels(ProbeOutput{Stdout: []byte(builder.String())})
 	if len(models) != maxDiscoveredModels {
 		t.Fatalf("model list not capped: %d", len(models))
 	}
@@ -211,7 +213,6 @@ func TestDiscoverDegradesForAbsentCLI(t *testing.T) {
 func TestDiscoverProjectsProbedCapabilities(t *testing.T) {
 	probes := map[string]ProbeOutput{
 		"codex --version": {Stdout: []byte("codex-cli 0.52.1\n")},
-		"codex --help":    {Stdout: []byte("--model <id>\n  gpt-5.2-codex\n")},
 		"ccc --version":   {Stdout: []byte("ccc 1.4.0\n")},
 		"ccc --help":      {Stdout: []byte("ccc continue --to codex|claude|omp\n")},
 	}
@@ -245,7 +246,7 @@ func TestDiscoverProjectsProbedCapabilities(t *testing.T) {
 	if report.Version != "0.52.1" || report.VersionSource != VersionSourceParsed {
 		t.Fatalf("version: %q source %q", report.Version, report.VersionSource)
 	}
-	if !report.Capabilities.Start || report.Capabilities.SteerMode != SteerNextTurn {
+	if !report.Capabilities.Start || report.Capabilities.SteerMode != SteerUnsupported {
 		t.Fatalf("capabilities: %+v", report.Capabilities)
 	}
 	if !report.Capabilities.LocalCccTarget || !report.Verified.LocalCccResolved {
@@ -257,7 +258,7 @@ func TestDiscoverProjectsProbedCapabilities(t *testing.T) {
 	if report.Declared.SteerMode != SteerNativeMidTurn {
 		t.Fatalf("declared steer mode = %q", report.Declared.SteerMode)
 	}
-	if !contains(modelIDs(report.Models), "gpt-5.2-codex") || report.ModelSource != ModelSourceListed {
+	if len(report.Models) != 0 || report.ModelSource != ModelSourceNotAdvertised {
 		t.Fatalf("models: %+v source %q", report.Models, report.ModelSource)
 	}
 	if len(report.Limitations) == 0 {
@@ -314,8 +315,8 @@ func TestDiscoverFlagsOutputOverflow(t *testing.T) {
 	if !report.OutputOverflow || !hasProbeError(report.ProbeErrors, "probe_output_truncated") {
 		t.Fatalf("overflow not reported: %+v", report)
 	}
-	if !report.Capabilities.Start {
-		t.Fatalf("overflow after a successful version probe should still start: %+v", report)
+	if report.Capabilities.Start {
+		t.Fatalf("a truncated version response must not promote start: %+v", report)
 	}
 }
 
@@ -336,6 +337,86 @@ func TestDiscoverReportsStartFailure(t *testing.T) {
 	}
 	if report.ModelSource != ModelSourceNotAdvertised {
 		t.Fatalf("model source = %q", report.ModelSource)
+	}
+}
+
+func TestDiscoverReportsFailedModelProbeHonestly(t *testing.T) {
+	reports, err := Discover(context.Background(), Options{
+		Candidates: []Kind{Opencode},
+		Lookup:     func(string) (string, bool) { return "/fake/opencode", true },
+		Probe: func(_ context.Context, spec ProbeSpec) (ProbeOutput, error) {
+			if len(spec.Args) > 0 && spec.Args[0] == "models" {
+				return ProbeOutput{Stdout: []byte("model list unavailable\n"), ExitCode: 2}, nil
+			}
+			return ProbeOutput{Stdout: []byte("opencode 0.3.1\n")}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	report := reports[0]
+	if report.ModelSource != ModelSourceFailed || len(report.Models) != 0 {
+		t.Fatalf("failed model probe reported inventory: %+v", report)
+	}
+	if !hasProbeError(report.ProbeErrors, "model_probe_nonzero_exit") {
+		t.Fatalf("probe errors: %+v", report.ProbeErrors)
+	}
+}
+
+func TestDiscoverRequiresSuccessfulVersionBeforePromotingStart(t *testing.T) {
+	reports, err := Discover(context.Background(), Options{
+		Candidates: []Kind{Omp},
+		Lookup:     func(string) (string, bool) { return "/fake/omp", true },
+		Probe: func(context.Context, ProbeSpec) (ProbeOutput, error) {
+			// Help-like output with a version-shaped token but a failing exit code.
+			return ProbeOutput{Stdout: []byte("omp 1.0.0\n"), ExitCode: 1}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	report := reports[0]
+	if report.Capabilities.Start || report.Verified.VersionResponded {
+		t.Fatalf("nonzero exit promoted capabilities: %+v", report)
+	}
+	if report.Version != "" || report.VersionSource != VersionSourceUnparsed {
+		t.Fatalf("nonzero exit promoted a version: %q %q", report.Version, report.VersionSource)
+	}
+	if !hasProbeError(report.ProbeErrors, "version_probe_nonzero_exit") {
+		t.Fatalf("probe errors: %+v", report.ProbeErrors)
+	}
+}
+
+func TestDiscoverRequiresStructuredCCCVersionBeforeTargets(t *testing.T) {
+	probes := map[string]ProbeOutput{
+		"codex --version": {Stdout: []byte("codex-cli 0.52.1\n")},
+		// A help document naming --to and a target is not enough without a
+		// successful ccc version response.
+		"ccc --help": {Stdout: []byte("ccc continue --to codex\n")},
+	}
+
+	reports, err := Discover(context.Background(), Options{
+		Candidates: []Kind{Codex},
+		Lookup: func(name string) (string, bool) {
+			if name == "codex" || name == "ccc" {
+				return "/fake/" + name, true
+			}
+			return "", false
+		},
+		Probe: func(_ context.Context, spec ProbeSpec) (ProbeOutput, error) {
+			key := strings.Join(append([]string{filepath.Base(spec.Executable)}, spec.Args...), " ")
+			if output, ok := probes[key]; ok {
+				return output, nil
+			}
+			return ProbeOutput{}, fmt.Errorf("unexpected probe %q", key)
+		},
+	})
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	report := reports[0]
+	if report.Capabilities.LocalCccTarget || report.Verified.LocalCccResolved {
+		t.Fatalf("ccc targets resolved without structured evidence: %+v", report)
 	}
 }
 

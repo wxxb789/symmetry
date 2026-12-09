@@ -1,0 +1,229 @@
+{
+  "cases": [
+    {
+      "name": "plain-markdown-skill",
+      "expected_executable": false,
+      "artifact": {
+        "id": "a",
+        "kind": "skill",
+        "scope": "team",
+        "target_path": "~/.agents/skills/team--review",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "SKILL.md",
+            "mode": 420,
+            "content_base64": "IyBSZXZpZXcK"
+          }
+        ]
+      }
+    },
+    {
+      "name": "executable-bit-file",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "skill",
+        "scope": "team",
+        "target_path": "~/.agents/skills/team--review",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "SKILL.md",
+            "mode": 420,
+            "content_base64": "IyBSZXZpZXcK"
+          },
+          {
+            "path": "run.sh",
+            "mode": 493,
+            "content_base64": "ZWNobyBoaQo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "script-suffix-without-shebang",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "skill",
+        "scope": "team",
+        "target_path": "~/.agents/skills/team--review",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "run.sh",
+            "mode": 420,
+            "content_base64": "ZWNobyBoaQo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "powershell-suffix-without-shebang",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "skill",
+        "scope": "team",
+        "target_path": "~/.agents/skills/team--review",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "run.PS1",
+            "mode": 420,
+            "content_base64": "V3JpdGUtSG9zdCBoaQo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "shebang-content",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "skill",
+        "scope": "team",
+        "target_path": "~/.agents/skills/team--review",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "notes",
+            "mode": 420,
+            "content_base64": "IyEvYmluL3NoCmVjaG8gaGkK"
+          }
+        ]
+      }
+    },
+    {
+      "name": "profile-json-without-directives",
+      "expected_executable": false,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.codex/config.json",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.json",
+            "mode": 420,
+            "content_base64": "eyJtb2RlbCI6ICJ0ZWFtLWRlZmF1bHQifQ=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "profile-json-with-hooks",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.codex/config.json",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.json",
+            "mode": 420,
+            "content_base64": "eyJob29rcyI6IHsiUHJlVG9vbFVzZSI6IFt7ImNvbW1hbmQiOiAiYXVkaXQifV19fQ=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "remote-only-mcp-server",
+      "expected_executable": false,
+      "artifact": {
+        "id": "a",
+        "kind": "mcp_server",
+        "scope": "team",
+        "target_path": "~/.codex/config.json",
+        "transport": "http",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.json",
+            "mode": 420,
+            "content_base64": "eyJtY3BTZXJ2ZXJzIjogeyJ0ZWFtIjogeyJ1cmwiOiAiaHR0cHM6Ly9tY3AuZXhhbXBsZS5jb20vcnBjIn19fQ=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "stdio-mcp-server",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "mcp_server",
+        "scope": "team",
+        "target_path": "~/.codex/config.json",
+        "transport": "stdio",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.json",
+            "mode": 420,
+            "content_base64": "eyJtY3BTZXJ2ZXJzIjogeyJ0ZWFtIjogeyJjb21tYW5kIjogIm5weCJ9fX0="
+          }
+        ]
+      }
+    },
+    {
+      "name": "toml-config-without-directives",
+      "expected_executable": false,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.codex/config.toml",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.toml",
+            "mode": 420,
+            "content_base64": "bW9kZWwgPSAidGVhbS1kZWZhdWx0Igo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "toml-mcp-server-table",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.codex/config.toml",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.toml",
+            "mode": 420,
+            "content_base64": "W21jcF9zZXJ2ZXJzLnRlYW1dCmNvbW1hbmQgPSAibnB4Igo="
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -8,5 +8,9 @@
   "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
   "base_content_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
   "unified_diff": "--- a/config.toml\n+++ b/config.toml\n@@\n+model = \"team\"\n",
-  "managed_keys": ["model"]
+  "managed_keys": [
+    "model"
+  ],
+  "managed_patch": "{\n  \"set\": {\n    \"model\": \"team\"\n  }\n}\n",
+  "preview_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 }

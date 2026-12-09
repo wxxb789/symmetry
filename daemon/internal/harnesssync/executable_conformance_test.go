@@ -1,0 +1,73 @@
+package harnesssync
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// conformanceCase is one shared classification fixture. Control's publisher
+// gate and this engine must agree on every case, because either side alone
+// would let executable content through unacknowledged.
+type conformanceCase struct {
+	Name               string `json:"name"`
+	ExpectedExecutable bool   `json:"expected_executable"`
+	Artifact           struct {
+		ID          string `json:"id"`
+		Kind        string `json:"kind"`
+		Scope       string `json:"scope"`
+		TargetPath  string `json:"target_path"`
+		Transport   string `json:"transport"`
+		MixedConfig bool   `json:"mixed_config"`
+		Files       []struct {
+			Path          string `json:"path"`
+			Mode          uint32 `json:"mode"`
+			ContentBase64 string `json:"content_base64"`
+		} `json:"files"`
+	} `json:"artifact"`
+}
+
+func TestExecutableClassificationMatchesSharedFixtures(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "v2", "fixtures", "executable", "cases.json"))
+	if err != nil {
+		t.Fatalf("read shared classification fixtures: %v", err)
+	}
+	var corpus struct {
+		Cases []conformanceCase `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &corpus); err != nil {
+		t.Fatalf("parse shared classification fixtures: %v", err)
+	}
+	if len(corpus.Cases) < 8 {
+		t.Fatalf("shared classification corpus is too small: %d", len(corpus.Cases))
+	}
+
+	for _, testCase := range corpus.Cases {
+		artifact := Artifact{
+			ID:          testCase.Artifact.ID,
+			Kind:        ArtifactKind(testCase.Artifact.Kind),
+			Scope:       testCase.Artifact.Scope,
+			TargetPath:  testCase.Artifact.TargetPath,
+			Transport:   testCase.Artifact.Transport,
+			MixedConfig: testCase.Artifact.MixedConfig,
+		}
+		for _, file := range testCase.Artifact.Files {
+			content, decodeErr := base64.StdEncoding.DecodeString(file.ContentBase64)
+			if decodeErr != nil {
+				t.Fatalf("%s: decode %s: %v", testCase.Name, file.Path, decodeErr)
+			}
+			artifact.Files = append(artifact.Files, ArtifactFile{
+				Path:    file.Path,
+				Mode:    fs.FileMode(file.Mode),
+				Content: content,
+			})
+		}
+
+		if got := artifact.Executable(); got != testCase.ExpectedExecutable {
+			t.Fatalf("%s: Executable() = %t, want %t", testCase.Name, got, testCase.ExpectedExecutable)
+		}
+	}
+}

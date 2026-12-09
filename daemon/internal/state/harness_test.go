@@ -282,3 +282,184 @@ func TestProposalRoundTripKeepsManagedKeys(t *testing.T) {
 		t.Fatal("proposal without an id was accepted")
 	}
 }
+
+func TestProposalRoundTripKeepsReviewablePreview(t *testing.T) {
+	store, _ := openStore(t)
+	ctx := context.Background()
+
+	proposal := Proposal{
+		ProposalID:        "proposal-preview",
+		ArtifactID:        "rule-a",
+		TargetPath:        "/home/dev/.codex/config.toml",
+		BundleRevisionID:  "11111111-1111-1111-1111-111111111111",
+		ManifestSHA256:    "aaa",
+		ContentSHA256:     "bbb",
+		BaseContentSHA256: "ccc",
+		UnifiedDiff:       "--- a\n+++ b\n",
+		ManagedKeys:       []string{"model"},
+		ManagedPatch:      []byte(`{"set":{"model":"team"}}`),
+		PreviewSHA256:     "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+	}
+	if err := store.SaveProposal(ctx, proposal); err != nil {
+		t.Fatalf("save proposal: %v", err)
+	}
+
+	proposals, err := store.Proposals(ctx)
+	if err != nil || len(proposals) != 1 {
+		t.Fatalf("proposals = %+v err=%v", proposals, err)
+	}
+	if string(proposals[0].ManagedPatch) != string(proposal.ManagedPatch) {
+		t.Fatalf("managed patch roundtrip = %q", proposals[0].ManagedPatch)
+	}
+	if proposals[0].PreviewSHA256 != proposal.PreviewSHA256 {
+		t.Fatalf("preview digest roundtrip = %q", proposals[0].PreviewSHA256)
+	}
+}
+
+func TestWorktreeReleaseNeedsAProvenReceiptBeforeAnyClear(t *testing.T) {
+	store, _ := openStore(t)
+	ctx := context.Background()
+
+	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
+		WorktreeID: "wt-a", OwnerRunID: "run-a", OwnerSessionID: "session-1",
+	}); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-a", time.Time{}); !errors.Is(err, ErrWorktreeReleaseNotProven) {
+		t.Fatalf("acknowledge without receipt error = %v, want ErrWorktreeReleaseNotProven", err)
+	}
+	lock, found, err := store.WorktreeLockFor(ctx, "wt-a")
+	if err != nil || !found || lock.OwnerRunID != "run-a" {
+		t.Fatalf("unproven release cleared the claim: %+v found=%t err=%v", lock, found, err)
+	}
+}
+
+func TestWorktreeReleaseJournalsThenClearsOnlyAfterAck(t *testing.T) {
+	store, _ := openStore(t)
+	ctx := context.Background()
+
+	if err := store.AcquireWorktreeLock(ctx, WorktreeLock{
+		WorktreeID: "wt-a", OwnerRunID: "run-a", OwnerSessionID: "session-1",
+	}); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	receipt := WorktreeRelease{
+		WorktreeID:     "wt-a",
+		OwnerRunID:     "run-a",
+		OwnerSessionID: "session-1",
+		OSMechanism:    "windows_job_object",
+		Pid:            4242,
+	}
+	if err := store.RecordWorktreeRelease(ctx, receipt); err != nil {
+		t.Fatalf("record release: %v", err)
+	}
+
+	pending, err := store.PendingWorktreeReleases(ctx)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %+v err=%v", pending, err)
+	}
+	if pending[0].OwnerSessionID != "session-1" || pending[0].OSMechanism != "windows_job_object" {
+		t.Fatalf("pending receipt = %+v", pending[0])
+	}
+	// Journaling alone never clears the local claim.
+	if _, found, _ := store.WorktreeLockFor(ctx, "wt-a"); !found {
+		t.Fatal("journaling a stop receipt cleared the claim before Control acknowledged it")
+	}
+
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-a", time.Time{}); err != nil {
+		t.Fatalf("acknowledge: %v", err)
+	}
+	if err := store.AcknowledgeWorktreeRelease(ctx, "wt-a", "run-a", time.Time{}); err != nil {
+		t.Fatalf("re-acknowledge: %v", err)
+	}
+	if pending, err = store.PendingWorktreeReleases(ctx); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after ack = %+v err=%v", pending, err)
+	}
+	if _, found, _ := store.WorktreeLockFor(ctx, "wt-a"); found {
+		t.Fatal("acknowledged release kept the local claim")
+	}
+
+	receipt.OwnerSessionID = "session-2"
+	if err := store.RecordWorktreeRelease(ctx, receipt); err != nil {
+		t.Fatalf("re-record release: %v", err)
+	}
+	stored, err := store.WorktreeReleaseFor(ctx, "wt-a", "run-a")
+	if err != nil || stored == nil || stored.OwnerSessionID != "session-1" {
+		t.Fatalf("re-record replaced the durable receipt: %+v err=%v", stored, err)
+	}
+}
+
+func TestEnrollmentScopeChangeClearsForeignHarnessAuthority(t *testing.T) {
+	store, _ := openStore(t)
+	ctx := context.Background()
+
+	first := Enrollment{
+		InstanceID:   "instance-1",
+		SecretRef:    "ref-1",
+		TokenSHA256:  []byte{1},
+		ExpiresAt:    time.Now().UTC().Add(time.Hour),
+		ControlURL:   "https://control-a.example",
+		InstanceKind: "member",
+		EnrolledAt:   time.Now().UTC(),
+	}
+	if err := store.SaveEnrollment(ctx, first); err != nil {
+		t.Fatalf("save first enrollment: %v", err)
+	}
+	if err := store.AdoptEnrollmentScope(ctx, first.Scope()); err != nil {
+		t.Fatalf("adopt first scope: %v", err)
+	}
+
+	if err := store.RegisterWorktree(ctx, testWorktree("wt-a", "dev:1", "ino:2")); err != nil {
+		t.Fatalf("register worktree: %v", err)
+	}
+	if err := store.SaveHarnessBundle(ctx, HarnessBundle{
+		RevisionID: "11111111-1111-1111-1111-111111111111", Revision: 1, ManifestSHA256: "aaa",
+	}); err != nil {
+		t.Fatalf("save bundle: %v", err)
+	}
+	if err := store.ReplaceApprovals(ctx, []Approval{{
+		ArtifactID: "skill-a", ContentSHA256: "bbb",
+	}}); err != nil {
+		t.Fatalf("save approvals: %v", err)
+	}
+	if err := store.SaveProposal(ctx, Proposal{
+		ProposalID: "proposal-1", ArtifactID: "rule-a", TargetPath: "config.toml",
+		BundleRevisionID: "11111111-1111-1111-1111-111111111111", ManifestSHA256: "aaa",
+		ContentSHA256: "bbb", UnifiedDiff: "--- a\n+++ b\n",
+	}); err != nil {
+		t.Fatalf("save proposal: %v", err)
+	}
+
+	// Same identity: a rotated token keeps the cached authority.
+	rotated := first
+	rotated.TokenSHA256 = []byte{2}
+	if err := store.SaveEnrollment(ctx, rotated); err != nil {
+		t.Fatalf("rotate token: %v", err)
+	}
+	if bundles, _ := store.HarnessBundle(ctx); bundles == nil {
+		t.Fatal("token rotation cleared the cached harness bundle")
+	}
+
+	// A different Control/instance may not inherit the previous enrollment.
+	second := first
+	second.InstanceID = "instance-2"
+	second.ControlURL = "https://control-b.example"
+	second.SecretRef = "ref-2"
+	if err := store.SaveEnrollment(ctx, second); err != nil {
+		t.Fatalf("save second enrollment: %v", err)
+	}
+
+	if worktrees, _ := store.Worktrees(ctx); len(worktrees) != 0 {
+		t.Fatalf("foreign worktrees survived: %+v", worktrees)
+	}
+	if bundle, _ := store.HarnessBundle(ctx); bundle != nil {
+		t.Fatalf("foreign bundle survived: %+v", bundle)
+	}
+	if approvals, _ := store.Approvals(ctx); len(approvals) != 0 {
+		t.Fatalf("foreign approvals survived: %+v", approvals)
+	}
+	if proposals, _ := store.Proposals(ctx); len(proposals) != 0 {
+		t.Fatalf("foreign proposals survived: %+v", proposals)
+	}
+}

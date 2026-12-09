@@ -105,3 +105,44 @@ test("typed valibot envelopes agree with the schema corpus", () => {
     assert.equal(accepted, fixture.expectedValid, `${fixture.file}: valibot verdict mismatch`);
   }
 });
+
+const harnessWorktreeEnvelopes = [
+  "harness-bundle",
+  "harness-bundle-publish",
+  "harness-approval",
+  "harness-approvals",
+  "harness-report",
+  "harness-drift",
+  "harness-merge-proposal",
+  "harness-merge-proposal-ack",
+  "harness-proposal-consent",
+  "harness-team-credential",
+  "worktree-registration",
+  "worktree-ack",
+  "worktree-claim",
+  "worktree-release",
+  "worktree-heartbeat",
+  "worktree-heartbeat-ack",
+];
+
+test("every harness and worktree envelope is typed and runs both fixtures", () => {
+  const corpus = loadSchemaCorpus(ROOT_DIR);
+  for (const name of harnessWorktreeEnvelopes) {
+    assert.ok(Object.hasOwn(typedEnvelopes, name), `typed envelope missing for ${name}`);
+    const fixtures = corpus.filter((fixture) => fixture.schemaName === name);
+    const valid = fixtures.filter((fixture) => fixture.expectedValid);
+    const invalid = fixtures.filter((fixture) => !fixture.expectedValid);
+    assert.ok(valid.length >= 1, `${name} has no positive fixture`);
+    assert.ok(invalid.length >= 1, `${name} has no negative fixture`);
+
+    for (const fixture of fixtures) {
+      if (!scanWireJson(fixture.bytes).ok) {
+        assert.equal(fixture.expectedValid, false);
+        continue;
+      }
+      const data = JSON.parse(new TextDecoder().decode(fixture.bytes));
+      const accepted = v.safeParse(typedEnvelopes[name], data).success;
+      assert.equal(accepted, fixture.expectedValid, `${fixture.file}: valibot verdict mismatch`);
+    }
+  }
+});

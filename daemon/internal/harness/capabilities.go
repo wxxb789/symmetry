@@ -69,10 +69,11 @@ func (capabilities Capabilities) Validate() error {
 }
 
 // effectiveCapabilities downgrades every claim the probe did not prove. Only
-// `start` follows from a successful bounded probe; native_mid_turn is never
-// projected before a turn receipt exists.
-func effectiveCapabilities(declared Capabilities, installed, probed bool) Capabilities {
-	if !installed || !probed {
+// `start` follows from one successful, complete, exit-zero probe response.
+// Resume, stream/cancel, read-only enforcement, and steering stay in the
+// declared matrix until an execution-bound receipt exists.
+func effectiveCapabilities(declared Capabilities, installed, complete bool) Capabilities {
+	if !installed || !complete {
 		return Capabilities{
 			SteerMode:           SteerUnsupported,
 			ReadonlyEnforcement: ReadonlyNone,
@@ -80,18 +81,13 @@ func effectiveCapabilities(declared Capabilities, installed, probed bool) Capabi
 		}
 	}
 
-	steer := declared.SteerMode
-	if steer == SteerNativeMidTurn {
-		steer = SteerNextTurn
-	}
-
 	return Capabilities{
 		Start:               true,
 		StreamEvents:        false,
 		Cancel:              false,
-		SteerMode:           steer,
-		Resume:              declared.Resume,
-		ReadonlyEnforcement: declared.ReadonlyEnforcement,
+		SteerMode:           SteerUnsupported,
+		Resume:              false,
+		ReadonlyEnforcement: ReadonlyNone,
 		LocalCccTarget:      false,
 		ApprovalBridge:      false,
 		UsageReporting:      UsageUnknown,

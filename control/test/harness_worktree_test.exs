@@ -4,13 +4,15 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
   alias SymmetryControl.Repo
   alias SymmetryControl.Settings
 
-  @manifest "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-  @digest "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
   @local_id String.duplicate("a", 64)
   @local_id_alt String.duplicate("b", 64)
 
   defp identity do
     user = user()
+    identity_for(user)
+  end
+
+  defp identity_for(user) do
     {instance, token} = instance(user)
     %{user: user, instance: instance, token: token}
   end
@@ -75,8 +77,83 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     }
   end
 
-  defp artifact(kind \\ "skill") do
-    %{
+  # Independent implementation of the published artifact/manifest digest
+  # algorithm; Control must recompute exactly the same identity.
+  defp write_field(state, value) do
+    bytes = to_string(value || "")
+    state = :crypto.hash_update(state, <<byte_size(bytes)::unsigned-big-64>>)
+    :crypto.hash_update(state, bytes)
+  end
+
+  defp write_collection(state, tag, values) do
+    state = write_field(state, tag)
+    state = write_field(state, Integer.to_string(length(values)))
+    Enum.reduce(values, state, &write_field(&2, &1))
+  end
+
+  defp finish(state), do: state |> :crypto.hash_final() |> Base.encode16(case: :lower)
+
+  defp artifact_digest(artifact) do
+    files =
+      artifact["files"]
+      |> Enum.sort_by(& &1["path"])
+      |> Enum.flat_map(fn file ->
+        content =
+          case Base.decode64(file["content_base64"]) do
+            {:ok, decoded} -> decoded
+            :error -> ""
+          end
+
+        [
+          file["path"],
+          Integer.to_string(Bitwise.band(file["mode"], 0o777), 8),
+          :sha256 |> :crypto.hash(content) |> Base.encode16(case: :lower)
+        ]
+      end)
+
+    references =
+      (artifact["credential_references"] || %{})
+      |> Enum.sort_by(fn {key, _value} -> key end)
+      |> Enum.flat_map(fn {key, value} -> [key, value] end)
+
+    :sha256
+    |> :crypto.hash_init()
+    |> write_field("harnesssync/artifact/v2")
+    |> write_field("id")
+    |> write_field(artifact["id"])
+    |> write_field("kind")
+    |> write_field(artifact["kind"])
+    |> write_field("scope")
+    |> write_field(artifact["scope"])
+    |> write_field("target")
+    |> write_field(artifact["target_path"])
+    |> write_field("transport")
+    |> write_field(String.downcase(artifact["transport"]))
+    |> write_field("mixed")
+    |> write_field(if(artifact["mixed_config"], do: "1", else: "0"))
+    |> write_collection("managed_keys", Enum.sort(artifact["managed_keys"] || []))
+    |> write_collection("credential_references", references)
+    |> write_collection("files", files)
+    |> finish()
+  end
+
+  defp manifest_digest(artifacts) do
+    tuples =
+      artifacts
+      |> Enum.sort_by(& &1["id"])
+      |> Enum.flat_map(fn artifact ->
+        [artifact["id"], artifact["content_sha256"], artifact["kind"], artifact["target_path"]]
+      end)
+
+    :sha256
+    |> :crypto.hash_init()
+    |> write_field("harnesssync/manifest/v2")
+    |> write_collection("artifacts", tuples)
+    |> finish()
+  end
+
+  defp artifact(kind \\ "skill", overrides \\ %{}) do
+    base = %{
       "id" => "skill-review",
       "kind" => kind,
       "scope" => "team",
@@ -84,23 +161,25 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       "transport" => "skill_directory",
       "mixed_config" => false,
       "managed_keys" => [],
-      "content_sha256" => @digest,
       "files" => [
         %{"path" => "SKILL.md", "mode" => 420, "content_base64" => "IyBSZXZpZXcK"},
         %{"path" => "run.sh", "mode" => 493, "content_base64" => "IyEvYmluL3NoCg=="}
       ]
     }
+
+    artifact = Map.merge(base, overrides)
+    Map.put(artifact, "content_sha256", artifact_digest(artifact))
   end
 
-  defp publish_body(executable? \\ true) do
+  defp publish_body(executable? \\ true, artifacts \\ [artifact()]) do
     %{
       "schema_version" => "symmetry.v2.harness_bundle_publish",
       "executable_change_acknowledged" => executable?,
       "note" => "test revision",
       "revision" => %{
-        "manifest_sha256" => @manifest,
+        "manifest_sha256" => manifest_digest(artifacts),
         "git_commit_oid" => "cfaf081c00000000000000000000000000000000",
-        "artifacts" => [artifact()]
+        "artifacts" => artifacts
       }
     }
   end
@@ -152,18 +231,23 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     identity = identity()
     assert register(conn, identity, @local_id, "dev:1/ino:1").status == 201
 
+    published = conn |> session(identity.user) |> json_post("/api/v2/harness/bundles", publish_body())
+    assert published.status == 201
+    bundle = json_body(published)["bundle"]
+    expected_content = artifact()["content_sha256"]
+
     body =
       heartbeat_body(identity.instance.id, [@local_id], %{
-        "bundle_revision_id" => Ecto.UUID.generate(),
-        "manifest_sha256" => @manifest,
+        "bundle_revision_id" => bundle["revision_id"],
+        "manifest_sha256" => bundle["manifest_sha256"],
         "provenance" => [
           %{
             "artifact_id" => "skill-review",
             "kind" => "skill",
             "scope" => "team",
             "target_path" => "~/.agents/skills/team--review",
-            "bundle_revision_id" => Ecto.UUID.generate(),
-            "content_sha256" => @digest,
+            "bundle_revision_id" => bundle["revision_id"],
+            "content_sha256" => expected_content,
             "received_at" => DateTime.to_iso8601(DateTime.utc_now()),
             "summary" => "skill-review installed"
           }
@@ -179,6 +263,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     ack = json_body(response)
     assert ack["schema_version"] == "symmetry.v2.worktree_heartbeat_ack"
     assert ack["registered_worktrees"] == 1
+    assert ack["bundle"]["revision_id"] == bundle["revision_id"]
 
     drift =
       conn
@@ -282,6 +367,76 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     assert json_body(turn_completion)["code"] == "schema_invalid"
   end
 
+  test "a writer claim binds the exact session and refuses a readonly run", %{conn: conn} do
+    identity = identity()
+    assert register(conn, identity, @local_id, "dev:1/ino:1").status == 201
+
+    run = run(identity.instance)
+
+    claim = %{
+      "schema_version" => "symmetry.v2.worktree_claim",
+      "local_worktree_id" => @local_id,
+      "owner_run_id" => run.run_id,
+      "owner_session_id" => "session-1",
+      "access_mode" => "writer"
+    }
+
+    assert conn
+           |> send_bearer(identity.token)
+           |> json_post("/api/v2/instances/#{identity.instance.id}/worktree-claims", claim)
+           |> then(& &1.status) == 200
+
+    # Same authoritative run, different live session: never a silent overwrite.
+    wrong_session =
+      conn
+      |> send_bearer(identity.token)
+      |> json_post(
+        "/api/v2/instances/#{identity.instance.id}/worktree-claims",
+        Map.put(claim, "owner_session_id", "session-2")
+      )
+
+    assert wrong_session.status == 409
+    assert json_body(wrong_session)["error"] == "worktree_claim_conflict"
+
+    readonly_run = run(identity.instance, %{access_mode: "readonly"})
+
+    readonly =
+      conn
+      |> send_bearer(identity.token)
+      |> json_post(
+        "/api/v2/instances/#{identity.instance.id}/worktree-claims",
+        Map.put(claim, "owner_run_id", readonly_run.run_id)
+      )
+
+    assert readonly.status == 409
+    assert json_body(readonly)["error"] == "run_not_writer"
+
+    # The retained claim is still the original session.
+    release = %{
+      "schema_version" => "symmetry.v2.worktree_release",
+      "local_worktree_id" => @local_id,
+      "owner_run_id" => run.run_id,
+      "owner_session_id" => "session-2",
+      "stop_proof" => %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+    }
+
+    foreign_session =
+      conn
+      |> send_bearer(identity.token)
+      |> json_post("/api/v2/instances/#{identity.instance.id}/worktree-claims/release", release)
+
+    assert foreign_session.status == 409
+    assert json_body(foreign_session)["error"] == "worktree_claim_conflict"
+
+    assert conn
+           |> send_bearer(identity.token)
+           |> json_post(
+             "/api/v2/instances/#{identity.instance.id}/worktree-claims/release",
+             Map.put(release, "owner_session_id", "session-1")
+           )
+           |> then(& &1.status) == 200
+  end
+
   test "bundle publication is immutable and rejects unacknowledged executable changes", %{conn: conn} do
     identity = identity()
 
@@ -293,10 +448,13 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     assert rejected.status == 409
     assert json_body(rejected)["error"] == "executable_config_change_unacknowledged"
 
+    expected = artifact()
     created = conn |> session(identity.user) |> json_post("/api/v2/harness/bundles", publish_body())
     assert created.status == 201
     bundle = json_body(created)["bundle"]
-    assert bundle["manifest_sha256"] == @manifest
+    assert bundle["manifest_sha256"] == manifest_digest([expected])
+    assert [%{"content_sha256" => digest}] = bundle["artifacts"]
+    assert digest == expected["content_sha256"]
     assert bundle["revision"] == 1
     assert [%{"id" => "skill-review"}] = bundle["artifacts"]
 
@@ -313,15 +471,41 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     assert json_body(current)["bundle"]["revision_id"] == bundle["revision_id"]
   end
 
+  test "publication stores only the base64 transport form of binary content", %{conn: conn} do
+    identity = identity()
+
+    # A PNG header is not valid UTF-8 text; persistence must keep the base64
+    # form so the JSON manifest stays encodable while the digest still binds the
+    # exact bytes.
+    binary = <<0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xFF, 0xFE>>
+
+    artifacts = [
+      artifact("skill", %{
+        "files" => [
+          %{"path" => "logo.bin", "mode" => 420, "content_base64" => Base.encode64(binary)}
+        ]
+      })
+    ]
+
+    created = conn |> session(identity.user) |> json_post("/api/v2/harness/bundles", publish_body(true, artifacts))
+    assert created.status == 201
+
+    bundle = json_body(created)["bundle"]
+    assert [%{"files" => [%{"content_base64" => encoded}]}] = bundle["artifacts"]
+    assert Base.decode64!(encoded) == binary
+  end
+
   test "an executable artifact needs the exact content digest approval", %{conn: conn} do
     identity = identity()
     created = conn |> session(identity.user) |> json_post("/api/v2/harness/bundles", publish_body())
     assert created.status == 201
 
+    expected = artifact()
+
     approval = %{
       "schema_version" => "symmetry.v2.harness_approval",
       "artifact_id" => "skill-review",
-      "content_sha256" => @digest,
+      "content_sha256" => expected["content_sha256"],
       "executable_change_acknowledged" => true
     }
 
@@ -352,7 +536,8 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       |> json_post("/api/v2/instances/#{identity.instance.id}/harness/approvals", approval)
 
     assert approved.status == 200
-    assert [%{"artifact_id" => "skill-review", "content_sha256" => @digest}] = json_body(approved)["approvals"]
+    assert [%{"artifact_id" => "skill-review", "content_sha256" => digest}] = json_body(approved)["approvals"]
+    assert digest == expected["content_sha256"]
 
     listed =
       conn
@@ -363,20 +548,64 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     assert length(json_body(listed)["approvals"]) == 1
   end
 
-  test "a mixed-config merge proposal requires explicit user consent", %{conn: conn} do
-    identity = identity()
-
-    proposal = %{
+  defp proposal_body(overrides \\ %{}) do
+    draft = %{
       "schema_version" => "symmetry.v2.harness_merge_proposal",
       "proposal_id" => "proposal-1",
       "artifact_id" => "rule-a",
       "target_path" => "/home/dev/.codex/config.toml",
       "bundle_revision_id" => Ecto.UUID.generate(),
-      "manifest_sha256" => @manifest,
-      "content_sha256" => @digest,
+      "manifest_sha256" => manifest_digest([artifact()]),
+      "content_sha256" => artifact()["content_sha256"],
+      "base_content_sha256" => String.duplicate("d", 64),
       "unified_diff" => "--- a\n+++ b\n",
-      "managed_keys" => ["model"]
+      "managed_keys" => ["model"],
+      "managed_patch" => ~s({"set":{"model":"team"}})
     }
+
+    draft = Map.merge(draft, overrides)
+
+    preview =
+      draft
+      |> Map.take([
+        "artifact_id",
+        "target_path",
+        "content_sha256",
+        "base_content_sha256",
+        "unified_diff",
+        "managed_patch"
+      ])
+      |> then(fn fields ->
+        [
+          fields["artifact_id"],
+          fields["target_path"],
+          fields["content_sha256"],
+          fields["base_content_sha256"],
+          fields["unified_diff"],
+          fields["managed_patch"]
+        ]
+      end)
+      |> Enum.reduce(:crypto.hash_init(:sha256), &write_field(&2, &1))
+      |> finish()
+
+    Map.put(draft, "preview_sha256", Map.get(overrides, "preview_sha256", preview))
+  end
+
+  defp consent_body(instance_id, proposal, overrides \\ %{}) do
+    Map.merge(
+      %{
+        "schema_version" => "symmetry.v2.harness_proposal_consent",
+        "consent" => true,
+        "instance_id" => instance_id,
+        "proposal_sha256" => proposal["preview_sha256"]
+      },
+      overrides
+    )
+  end
+
+  test "a mixed-config merge proposal requires explicit user consent", %{conn: conn} do
+    identity = identity()
+    proposal = proposal_body()
 
     submitted =
       conn
@@ -386,17 +615,29 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
     assert submitted.status == 201
     assert json_body(submitted)["state"] == "pending"
 
-    declined = %{"schema_version" => "symmetry.v2.harness_proposal_consent", "consent" => false}
-
-    rejected =
+    declined =
       conn
       |> session(identity.user)
-      |> json_post("/api/v2/harness/merge-proposals/proposal-1/consent", declined)
+      |> json_post(
+        "/api/v2/harness/merge-proposals/proposal-1/consent",
+        consent_body(identity.instance.id, proposal, %{"consent" => false})
+      )
 
-    assert rejected.status == 400
-    assert json_body(rejected)["code"] == "schema_invalid"
+    assert declined.status == 400
+    assert json_body(declined)["code"] == "schema_invalid"
 
-    consent = %{"schema_version" => "symmetry.v2.harness_proposal_consent", "consent" => true}
+    stale =
+      conn
+      |> session(identity.user)
+      |> json_post(
+        "/api/v2/harness/merge-proposals/proposal-1/consent",
+        consent_body(identity.instance.id, proposal, %{"proposal_sha256" => String.duplicate("f", 64)})
+      )
+
+    assert stale.status == 422
+    assert json_body(stale)["error"] == "merge_proposal_preview_mismatch"
+
+    consent = consent_body(identity.instance.id, proposal)
 
     consented =
       conn
@@ -413,6 +654,117 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
 
     assert replay.status == 200
     assert json_body(replay)["state"] == "consented"
+
+    applied =
+      conn
+      |> send_bearer(identity.token)
+      |> json_post("/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-1/applied", %{})
+
+    assert applied.status == 200
+    assert json_body(applied)["state"] == "applied"
+
+    status =
+      conn
+      |> send_bearer(identity.token)
+      |> get("/api/v2/instances/#{identity.instance.id}/harness/merge-proposals/proposal-1")
+
+    assert status.status == 200
+    assert json_body(status)["state"] == "applied"
+  end
+
+  test "a changed preview voids an earlier consent and needs a new approval", %{conn: conn} do
+    identity = identity()
+    first = proposal_body()
+
+    assert conn
+           |> send_bearer(identity.token)
+           |> json_post("/api/v2/instances/#{identity.instance.id}/harness/merge-proposals", first)
+           |> then(&json_body(&1)["state"]) == "pending"
+
+    assert conn
+           |> session(identity.user)
+           |> json_post(
+             "/api/v2/harness/merge-proposals/proposal-1/consent",
+             consent_body(identity.instance.id, first)
+           )
+           |> then(&json_body(&1)["state"]) == "consented"
+
+    changed = proposal_body(%{"managed_patch" => ~s({"set":{"model":"team-2"}})})
+
+    resubmitted =
+      conn
+      |> send_bearer(identity.token)
+      |> json_post("/api/v2/instances/#{identity.instance.id}/harness/merge-proposals", changed)
+
+    assert resubmitted.status == 201
+    assert json_body(resubmitted)["state"] == "pending"
+
+    stale =
+      conn
+      |> session(identity.user)
+      |> json_post(
+        "/api/v2/harness/merge-proposals/proposal-1/consent",
+        consent_body(identity.instance.id, first)
+      )
+
+    assert stale.status == 422
+    assert json_body(stale)["error"] == "merge_proposal_preview_mismatch"
+
+    renewed =
+      conn
+      |> session(identity.user)
+      |> json_post(
+        "/api/v2/harness/merge-proposals/proposal-1/consent",
+        consent_body(identity.instance.id, changed)
+      )
+
+    assert renewed.status == 200
+    assert json_body(renewed)["state"] == "consented"
+  end
+
+  test "two same-team instances consent to their own proposal preview", %{conn: conn} do
+    first_identity = identity()
+    second_identity = identity_for(first_identity.user)
+    proposal = proposal_body()
+
+    for identity <- [first_identity, second_identity] do
+      submitted =
+        conn
+        |> send_bearer(identity.token)
+        |> json_post(
+          "/api/v2/instances/#{identity.instance.id}/harness/merge-proposals",
+          proposal
+        )
+
+      assert submitted.status == 201
+    end
+
+    consented =
+      conn
+      |> session(first_identity.user)
+      |> json_post(
+        "/api/v2/harness/merge-proposals/proposal-1/consent",
+        consent_body(first_identity.instance.id, proposal)
+      )
+
+    assert consented.status == 200
+
+    other =
+      conn
+      |> session(first_identity.user)
+      |> json_post(
+        "/api/v2/harness/merge-proposals/proposal-1/consent",
+        consent_body(second_identity.instance.id, proposal)
+      )
+
+    assert other.status == 200
+
+    status =
+      conn
+      |> send_bearer(second_identity.token)
+      |> get("/api/v2/instances/#{second_identity.instance.id}/harness/merge-proposals/proposal-1")
+
+    assert json_body(status)["state"] == "consented"
   end
 
   test "instance credentials cannot publish bundles and drift needs a heartbeat", %{conn: conn} do

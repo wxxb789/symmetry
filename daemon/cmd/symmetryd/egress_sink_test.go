@@ -1,0 +1,329 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/egress"
+	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
+	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
+)
+
+const (
+	testInstanceID  = "0193ac10-1234-7abc-8def-0123456789ab"
+	testWorktreeID  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	testRunID       = "0193ac10-5678-7abc-8def-0123456789ab"
+	credentialShape = "sk-ant-canary-0123456789abcdef"
+)
+
+// sinkRecorder captures the exact bytes the daemon posts to Control.
+type sinkRecorder struct {
+	bodies   [][]byte
+	paths    []string
+	statuses map[string]int
+	ack      map[string]any
+}
+
+func (s *sinkRecorder) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		s.bodies = append(s.bodies, body)
+		s.paths = append(s.paths, r.URL.Path)
+		if s.statuses != nil {
+			if status, ok := s.statuses[r.URL.Path]; ok && status >= 400 {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":"rejected"}`))
+				return
+			}
+		}
+		w.Header().Set("content-type", "application/json")
+		_ = json.NewEncoder(w).Encode(s.ack)
+	})
+}
+
+func (s *sinkRecorder) joined() string {
+	parts := make([]string, 0, len(s.bodies))
+	for _, body := range s.bodies {
+		parts = append(parts, string(body))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func newTestRuntime(t *testing.T, server *httptest.Server, token string) *daemonRuntime {
+	t.Helper()
+
+	client, err := control.New(server.URL)
+	if err != nil {
+		t.Fatalf("control client: %v", err)
+	}
+	store, err := state.Open(t.TempDir() + "/state.db")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	boundary := egress.New(scrubber.NewRegistry())
+	if boundary == nil {
+		t.Fatal("egress boundary is required")
+	}
+	if err := boundary.Register([]string{token}); err != nil {
+		t.Fatalf("register token: %v", err)
+	}
+
+	return &daemonRuntime{
+		client: client,
+		store:  store,
+		enrollment: &state.Enrollment{
+			InstanceID:   testInstanceID,
+			ControlURL:   server.URL,
+			InstanceKind: "member",
+		},
+		token:    token,
+		boundary: boundary,
+	}
+}
+
+func worktreeAck() map[string]any {
+	return map[string]any{
+		"schema_version":    "symmetry.v2.worktree_ack",
+		"instance_id":       testInstanceID,
+		"worktree_id":       "0193ac10-9999-7abc-8def-0123456789ab",
+		"local_worktree_id": testWorktreeID,
+		"owner_run_id":      testRunID,
+		"owner_session_id":  "session-1",
+		"state":             "writer",
+		"lock_version":      2,
+		"outcome":           "retained",
+	}
+}
+
+// The real HTTP sink must never carry a credential-shaped value, and the ACK it
+// receives must satisfy the shared worktree-ack schema including schema_version.
+func TestRegistrationSinkIsScrubbedAndAckIsVersioned(t *testing.T) {
+	recorder := &sinkRecorder{ack: worktreeAck()}
+	server := httptest.NewServer(recorder.handler())
+	defer server.Close()
+
+	runtime := newTestRuntime(t, server, credentialShape)
+	summary := readOnlySummary{Branch: "feature/" + credentialShape, Head: "", Dirty: true, ChangedPaths: 1}
+	identity := worktreeid.Identity{
+		WorktreeID:    testWorktreeID,
+		GitDirFSID:    "dev:1/ino:2",
+		ToplevelFSID:  "dev:1/ino:3",
+		CommonDirFSID: "dev:1/ino:4",
+		Toplevel:      "/repo/worktree",
+		GitDir:        "/repo/worktree/.git",
+	}
+
+	if _, err := registerWorktree(context.Background(), runtime, identity, summary); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	if got := recorder.joined(); strings.Contains(got, credentialShape) {
+		t.Fatalf("registration body leaked the credential-shaped token: %s", got)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(recorder.bodies[0], &body); err != nil {
+		t.Fatalf("decode registration body: %v", err)
+	}
+	if body["git_common_dir_fs_id"] != "dev:1/ino:4" {
+		t.Fatalf("registration must send the common-dir identity, got %v", body["git_common_dir_fs_id"])
+	}
+	// The client only returns after the shared schema accepted the ACK.
+	if recorder.paths[0] != "/api/v2/instances/"+testInstanceID+"/worktrees/"+testWorktreeID {
+		t.Fatalf("unexpected sink path %q", recorder.paths[0])
+	}
+}
+
+// A registration ACK without schema_version is exactly the envelope the Go
+// client used to reject; the client must keep rejecting it.
+func TestRegistrationRejectsUnversionedAck(t *testing.T) {
+	ack := worktreeAck()
+	delete(ack, "schema_version")
+
+	recorder := &sinkRecorder{ack: ack}
+	server := httptest.NewServer(recorder.handler())
+	defer server.Close()
+
+	runtime := newTestRuntime(t, server, "sym_instance_token_1234567890")
+	identity := worktreeid.Identity{
+		WorktreeID:    testWorktreeID,
+		GitDirFSID:    "dev:1/ino:2",
+		ToplevelFSID:  "dev:1/ino:3",
+		CommonDirFSID: "dev:1/ino:4",
+		Toplevel:      "/repo/worktree",
+		GitDir:        "/repo/worktree/.git",
+	}
+
+	if _, err := registerWorktree(context.Background(), runtime, identity, readOnlySummary{}); err == nil {
+		t.Fatal("an ACK without schema_version was accepted")
+	}
+}
+
+func TestReleaseRefusesWithoutDurableStopReceipt(t *testing.T) {
+	recorder := &sinkRecorder{ack: worktreeAck()}
+	server := httptest.NewServer(recorder.handler())
+	defer server.Close()
+
+	runtime := newTestRuntime(t, server, "sym_instance_token_1234567890")
+	ctx := context.Background()
+
+	if err := runtime.store.AcquireWorktreeLock(ctx, state.WorktreeLock{
+		WorktreeID: testWorktreeID, OwnerRunID: testRunID, OwnerSessionID: "session-1",
+	}); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+
+	_, err := releaseWriter(ctx, runtime, testWorktreeID, testRunID, "session-1")
+	if !errors.Is(err, state.ErrWorktreeReleaseNotProven) {
+		t.Fatalf("release without a receipt = %v, want ErrWorktreeReleaseNotProven", err)
+	}
+	if len(recorder.bodies) != 0 {
+		t.Fatalf("release without proof sent %d request(s)", len(recorder.bodies))
+	}
+	if _, found, _ := runtime.store.WorktreeLockFor(ctx, testWorktreeID); !found {
+		t.Fatal("release without proof cleared the local claim")
+	}
+}
+
+func TestReleaseKeepsLocalClaimUntilControlAcknowledges(t *testing.T) {
+	ack := worktreeAck()
+	ack["state"] = "unclaimed"
+	ack["owner_run_id"] = nil
+	ack["owner_session_id"] = nil
+	ack["outcome"] = "released"
+
+	recorder := &sinkRecorder{ack: ack, statuses: map[string]int{
+		"/api/v2/instances/" + testInstanceID + "/worktree-claims/release": http.StatusInternalServerError,
+	}}
+	server := httptest.NewServer(recorder.handler())
+	defer server.Close()
+
+	runtime := newTestRuntime(t, server, "sym_instance_token_1234567890")
+	ctx := context.Background()
+
+	if err := runtime.store.AcquireWorktreeLock(ctx, state.WorktreeLock{
+		WorktreeID: testWorktreeID, OwnerRunID: testRunID, OwnerSessionID: "session-1",
+	}); err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	if err := runtime.store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
+		WorktreeID: testWorktreeID, OwnerRunID: testRunID, OwnerSessionID: "session-1",
+		OSMechanism: "windows_job_object", Pid: 4242,
+	}); err != nil {
+		t.Fatalf("record release: %v", err)
+	}
+
+	if _, err := releaseWriter(ctx, runtime, testWorktreeID, testRunID, "session-1"); err == nil {
+		t.Fatal("release reported success without a Control acknowledgement")
+	}
+	if _, found, _ := runtime.store.WorktreeLockFor(ctx, testWorktreeID); !found {
+		t.Fatal("a failed release deleted the local claim before Control acknowledged it")
+	}
+	pending, err := runtime.store.PendingWorktreeReleases(ctx)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("lost replayable receipt: %+v err=%v", pending, err)
+	}
+
+	recorder.statuses = nil
+	if _, err := releaseWriter(ctx, runtime, testWorktreeID, testRunID, "session-1"); err != nil {
+		t.Fatalf("replay release: %v", err)
+	}
+	if len(recorder.bodies) != 2 {
+		t.Fatalf("replay sent %d requests, want 2", len(recorder.bodies))
+	}
+	if _, found, _ := runtime.store.WorktreeLockFor(ctx, testWorktreeID); found {
+		t.Fatal("acknowledged release kept the local claim")
+	}
+	if pending, err = runtime.store.PendingWorktreeReleases(ctx); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after acknowledgement = %+v err=%v", pending, err)
+	}
+	if strings.Contains(recorder.joined(), credentialShape) {
+		t.Fatal("release body leaked a credential-shaped value")
+	}
+}
+
+// The SQLite outbox is a real content-bearing sink: only scrubbed bytes may be
+// persisted, and a runtime without a boundary may not persist at all.
+func TestOutboxSinkPersistsOnlyScrubbedBytes(t *testing.T) {
+	store, err := state.Open(t.TempDir() + "/state.db")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	boundary := egress.New(scrubber.NewRegistry())
+	if err := boundary.Register([]string{credentialShape}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	runtime := &daemonRuntime{store: store, boundary: boundary}
+	ctx := context.Background()
+
+	payload := []byte(`{"tool":"bash","stdout":"` + credentialShape + `"}`)
+	if err := runtime.journalOutbox(ctx, "effect-canary", "terminal_transition", payload); err != nil {
+		t.Fatalf("journal outbox: %v", err)
+	}
+	pending, err := store.PendingOutbox(ctx, 10)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending outbox = %+v err=%v", pending, err)
+	}
+	if strings.Contains(string(pending[0].Payload), credentialShape) {
+		t.Fatalf("SQLite outbox leaked the credential: %s", pending[0].Payload)
+	}
+
+	unbounded := &daemonRuntime{store: store}
+	if err := unbounded.journalOutbox(ctx, "effect-unbounded", "terminal_transition", payload); !errors.Is(err, egress.ErrUnavailable) {
+		t.Fatalf("journal without a boundary = %v, want ErrUnavailable", err)
+	}
+	pending, err = store.PendingOutbox(ctx, 10)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("a boundary-less runtime persisted a row: %+v err=%v", pending, err)
+	}
+}
+
+// The daemon and Control must compute the identical reviewed-preview digest, or
+// every consent would be rejected as a stale preview.
+func TestProposalPreviewDigestMatchesSharedFixtures(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "v2", "fixtures", "preview", "cases.json"))
+	if err != nil {
+		t.Fatalf("read shared preview fixtures: %v", err)
+	}
+	var corpus struct {
+		Cases []struct {
+			Name   string            `json:"name"`
+			Fields map[string]string `json:"fields"`
+			Digest string            `json:"preview_sha256"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &corpus); err != nil {
+		t.Fatalf("parse shared preview fixtures: %v", err)
+	}
+	if len(corpus.Cases) < 2 {
+		t.Fatalf("shared preview corpus is too small: %d", len(corpus.Cases))
+	}
+
+	for _, testCase := range corpus.Cases {
+		fields := testCase.Fields
+		got := previewSHA256([]string{
+			fields["artifact_id"],
+			fields["target_path"],
+			fields["content_sha256"],
+			fields["base_content_sha256"],
+			fields["unified_diff"],
+			fields["managed_patch"],
+		})
+		if got != testCase.Digest {
+			t.Fatalf("%s: preview digest = %s, want %s", testCase.Name, got, testCase.Digest)
+		}
+	}
+}

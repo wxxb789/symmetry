@@ -1,0 +1,40 @@
+{
+  "cases": [
+    {
+      "name": "worked-patch",
+      "fields": {
+        "artifact_id": "rule-a",
+        "target_path": "/home/dev/.codex/config.toml",
+        "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "base_content_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "unified_diff": "--- a\n+++ b\n",
+        "managed_patch": "{\"set\":{\"model\":\"team\"}}\n"
+      },
+      "preview_sha256": "446b08b1f260d7c92f8e1547fb67f7284379eb8d3f7b75df0f4cd6b3463e0406"
+    },
+    {
+      "name": "empty-base-and-patch",
+      "fields": {
+        "artifact_id": "rule-a",
+        "target_path": "/home/dev/.codex/config.toml",
+        "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "base_content_sha256": "",
+        "unified_diff": "",
+        "managed_patch": ""
+      },
+      "preview_sha256": "07d8bb293f46411027b6e60ef1a78290ba58eebc851004eb580399a6ec69a449"
+    },
+    {
+      "name": "distinct-diff-and-patch",
+      "fields": {
+        "artifact_id": "skill-review",
+        "target_path": "~/.agents/skills/team--review",
+        "content_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "base_content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "unified_diff": "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n",
+        "managed_patch": "{\"set\":{}}\n"
+      },
+      "preview_sha256": "99c8cd20310893704dfff08c6e2fd4cec8ac5c797e0dfa5743d6aac3c22e9068"
+    }
+  ]
+}

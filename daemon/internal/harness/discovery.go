@@ -154,23 +154,26 @@ func discoverOne(
 	report.Executable = executable
 
 	versionOutput, probed := runDiscoveryProbe(ctx, options, report.Kind, "version", executable, []string{"--version"}, &report)
-	if probed {
+	complete := probed && !versionOutput.Truncated && versionOutput.ExitCode == 0
+	if complete {
 		report.Verified.ExecutableResolved = true
 		report.Verified.VersionResponded = true
 		if version := parseVersion(versionOutput); version != "" {
 			report.Version = version
 			report.VersionSource = VersionSourceParsed
 		}
+	} else if probed {
+		report.ProbeErrors = append(report.ProbeErrors, ProbeError{Stage: "version", Code: "version_probe_nonzero_exit"})
 	}
 
-	report.Capabilities = effectiveCapabilities(declared, true, probed)
-	if probed && cccDirection {
+	report.Capabilities = effectiveCapabilities(declared, true, complete)
+	if complete && cccDirection {
 		report.Capabilities.LocalCccTarget = true
 		report.Verified.LocalCccResolved = true
 	}
-	report.Limitations = limitationsFor(declared, probed, cccInstalled, cccDirection)
+	report.Limitations = limitationsFor(declared, complete, cccInstalled, cccDirection)
 
-	if !probed {
+	if !complete {
 		return report
 	}
 
@@ -179,11 +182,14 @@ func discoverOne(
 		return report
 	}
 	modelOutput, ok := runDiscoveryProbe(ctx, options, kind, "models", executable, args, &report)
-	if !ok {
+	if !ok || modelOutput.ExitCode != 0 {
+		if ok {
+			report.ProbeErrors = append(report.ProbeErrors, ProbeError{Stage: "models", Code: "model_probe_nonzero_exit"})
+		}
 		report.ModelSource = ModelSourceFailed
 		return report
 	}
-	models := parseModels(modelOutput, args[0] == "models")
+	models := parseModels(modelOutput)
 	if len(models) == 0 {
 		return report
 	}
@@ -240,13 +246,12 @@ func limitationsFor(declared Capabilities, probed, cccInstalled, cccDirection bo
 	if !probed {
 		return []string{"version probe did not complete; execution guarantees are unprojected"}
 	}
+	limitations = append(limitations,
+		fmt.Sprintf("resume=%t, steer_mode=%s, and readonly_enforcement=%s are declared only; a version response cannot verify them",
+			declared.Resume, declared.SteerMode, declared.ReadonlyEnforcement))
+	limitations = append(limitations, "stream_events, cancel, and approval bridging require a verified session probe")
 	if declared.SteerMode == SteerNativeMidTurn {
 		limitations = append(limitations, "native_mid_turn is declared but unproven until a turn-bound command receipt exists")
-	}
-	limitations = append(limitations, "stream_events, cancel, and approval bridging require a verified session probe")
-	if declared.ReadonlyEnforcement != ReadonlyNone {
-		limitations = append(limitations,
-			fmt.Sprintf("readonly_enforcement %s is CLI-declared, never proof of OS isolation against untrusted inputs", declared.ReadonlyEnforcement))
 	}
 	switch {
 	case !cccInstalled:
@@ -257,7 +262,24 @@ func limitationsFor(declared Capabilities, probed, cccInstalled, cccDirection bo
 	return limitations
 }
 
+// probeCCCDirections resolves switch targets only from structured evidence: a
+// successful bounded `ccc --version` plus a successful `ccc --help` that names
+// the target as a value, not as an incidental substring.
 func probeCCCDirections(ctx context.Context, options Options, cccPath string) map[Kind]bool {
+	versionCtx, cancelVersion := context.WithTimeout(ctx, options.Timeout)
+	defer cancelVersion()
+	version, err := options.Probe(versionCtx, ProbeSpec{
+		Executable: cccPath,
+		Args:       []string{"--version"},
+		Dir:        options.WorkingDir,
+		Env:        options.Env,
+		Timeout:    options.Timeout,
+		MaxBytes:   options.MaxOutputBytes,
+	})
+	if err != nil || version.TimedOut || version.ExitCode != 0 || len(version.Stdout) == 0 || parseVersion(version) == "" {
+		return nil
+	}
+
 	probeCtx, cancel := context.WithTimeout(ctx, options.Timeout)
 	defer cancel()
 
@@ -269,12 +291,12 @@ func probeCCCDirections(ctx context.Context, options Options, cccPath string) ma
 		Timeout:    options.Timeout,
 		MaxBytes:   options.MaxOutputBytes,
 	})
-	if err != nil || output.TimedOut {
+	if err != nil || output.TimedOut || output.ExitCode != 0 {
 		return nil
 	}
 
-	help := strings.ToLower(string(output.Stdout) + "\n" + string(output.Stderr))
-	if !strings.Contains(help, "--to") {
+	tokens := helpTokens(output.Stdout)
+	if !containsToken(tokens, "--to") {
 		return nil
 	}
 
@@ -284,11 +306,35 @@ func probeCCCDirections(ctx context.Context, options Options, cccPath string) ma
 		if name == "" || name == "agy" {
 			continue
 		}
-		if strings.Contains(help, name) {
+		if containsToken(tokens, name) {
 			directions[kind] = true
 		}
 	}
 	return directions
+}
+
+// helpTokens lowercases and splits one help document into standalone tokens so
+// a target is only accepted as an exact option value or listed name.
+func helpTokens(raw []byte) map[string]struct{} {
+	tokens := make(map[string]struct{}, 256)
+	for _, field := range strings.FieldsFunc(string(raw), func(char rune) bool {
+		switch char {
+		case ' ', '\t', '\r', '\n', ',', ';', '=', ':', '(', ')', '[', ']', '{', '}', '<', '>', '|', '*', '"', '\'', '`':
+			return true
+		}
+		return false
+	}) {
+		token := strings.ToLower(strings.TrimSuffix(field, "."))
+		if token != "" {
+			tokens[token] = struct{}{}
+		}
+	}
+	return tokens
+}
+
+func containsToken(tokens map[string]struct{}, token string) bool {
+	_, ok := tokens[strings.ToLower(token)]
+	return ok
 }
 
 func truncateDetail(detail string) string {
@@ -304,6 +350,11 @@ func parseVersion(output ProbeOutput) string {
 	combined := string(output.Stdout) + "\n" + string(output.Stderr)
 	for _, line := range strings.Split(combined, "\n") {
 		if version := versionToken(line); version != "" {
+			// The wire caps a version at 128 bytes; a longer suffix is not a
+			// version identity and must not invalidate the whole heartbeat.
+			if len(version) > maxVersionLength {
+				return ""
+			}
 			return version
 		}
 	}
@@ -342,16 +393,16 @@ func digits(value string) bool {
 
 const maxDiscoveredModels = 64
 
-func parseModels(output ProbeOutput, jsonPreferred bool) []Model {
+const maxVersionLength = 128
+
+// parseModels accepts only a documented listing command's own output: a native
+// model JSON document, or one model identity per line. Help text and option
+// examples are never treated as inventory.
+func parseModels(output ProbeOutput) []Model {
 	if models := parseModelsJSON(output.Stdout); len(models) > 0 {
 		return models
 	}
-	if !jsonPreferred {
-		if models := parseModelsJSON(output.Stderr); len(models) > 0 {
-			return models
-		}
-	}
-	return parseModelsHelp(append(append([]byte(nil), output.Stdout...), output.Stderr...))
+	return parseModelsLines(output.Stdout)
 }
 
 func parseModelsJSON(raw []byte) []Model {
@@ -364,64 +415,64 @@ func parseModelsJSON(raw []byte) []Model {
 		return nil
 	}
 	found := map[string]string{}
-	collectModels(value, "root", found)
+	collectModels(value, "", found)
 	return sortedModels(found)
 }
 
+// collectModels walks only the native model shapes: a model list under a
+// models/profiles/data key, or objects whose id/model/name field names an
+// identity. Arbitrary JSON arrays are never inventory.
 func collectModels(value any, key string, found map[string]string) {
 	switch typed := value.(type) {
 	case map[string]any:
 		for name, child := range typed {
-			collectModels(child, name, found)
+			lower := strings.ToLower(name)
+			switch lower {
+			case "id", "model", "model_id", "name", "slug":
+				if text, ok := child.(string); ok && modelToken(text) {
+					found[text] = "listed"
+				}
+				continue
+			}
+			if modelContainerKey(lower) {
+				collectModels(child, lower, found)
+			}
 		}
 	case []any:
 		for _, child := range typed {
 			if text, ok := child.(string); ok {
-				if modelToken(text) {
-					found[text] = "profile_list"
+				if key != "" && modelToken(text) {
+					found[text] = "listed"
 				}
 				continue
 			}
 			collectModels(child, key, found)
 		}
-	case string:
-		if !modelKey(key) || !modelToken(typed) {
-			return
-		}
-		found[typed] = "profile_list"
 	}
 }
 
-func modelKey(key string) bool {
-	switch strings.ToLower(key) {
-	case "id", "model", "model_id", "models", "profile", "profiles", "name", "slug":
+func modelContainerKey(key string) bool {
+	switch key {
+	case "models", "model", "profiles", "profile", "data", "items", "available":
 		return true
 	}
 	return false
 }
 
-func parseModelsHelp(raw []byte) []Model {
+// parseModelsLines reads one identity per line from a dedicated list command.
+// Prose, flags, and option examples are rejected by the token rules.
+func parseModelsLines(raw []byte) []Model {
 	found := map[string]string{}
-	inSection := false
 	for _, line := range strings.Split(string(raw), "\n") {
-		lower := strings.ToLower(line)
-		marked := strings.Contains(lower, "model") || strings.Contains(lower, "profile") || strings.Contains(lower, "preset")
-		switch {
-		case marked:
-			inSection = true
-		case strings.HasPrefix(line, "  ") && inSection:
-		default:
-			inSection = false
+		line = strings.TrimSpace(line)
+		if line == "" || strings.Contains(line, " ") || strings.Contains(line, "\t") {
 			continue
 		}
-		for _, field := range strings.Fields(line) {
-			token := strings.Trim(field, "()[]{},;:\"'`<>|*")
-			token = strings.TrimSuffix(token, ".")
-			if !modelToken(token) {
-				continue
-			}
-			found[token] = "help_text"
+		token := strings.Trim(line, "()[]{},;:\"'`<>|*")
+		if !modelToken(token) {
+			continue
 		}
+		found[token] = "listed"
 	}
 	return sortedModels(found)
 }

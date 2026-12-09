@@ -22,7 +22,7 @@ import (
 )
 
 // daemonRuntime binds the durable store, the Control client, and the single
-// scrubbing boundary every egress path writes through.
+// mandatory scrubbing boundary every content-bearing egress path writes through.
 type daemonRuntime struct {
 	client     *control.Client
 	store      *state.Store
@@ -32,9 +32,18 @@ type daemonRuntime struct {
 }
 
 func openRuntime(ctx context.Context) (*daemonRuntime, error) {
+	return openRuntimeAt(ctx, "")
+}
+
+// openRuntimeAt opens the runtime against an explicit state path, used by
+// recovery so it replays effects from the database it was pointed at.
+func openRuntimeAt(ctx context.Context, statePath string) (*daemonRuntime, error) {
 	loaded, err := config.Load()
 	if err != nil {
 		return nil, err
+	}
+	if statePath != "" {
+		loaded.StatePath = statePath
 	}
 
 	store, err := state.Open(loaded.StatePath)
@@ -50,6 +59,10 @@ func openRuntime(ctx context.Context) (*daemonRuntime, error) {
 	if enrollment == nil {
 		_ = store.Close()
 		return nil, errors.New("daemon is not enrolled")
+	}
+	if err := store.AdoptEnrollmentScope(ctx, enrollment.Scope()); err != nil {
+		_ = store.Close()
+		return nil, err
 	}
 
 	client, err := control.New(loaded.ControlURL)
@@ -68,12 +81,24 @@ func openRuntime(ctx context.Context) (*daemonRuntime, error) {
 		return nil, err
 	}
 
+	boundary := egress.New(scrubber.NewRegistry())
+	if boundary == nil {
+		_ = store.Close()
+		return nil, egress.ErrUnavailable
+	}
+	// The durable instance credential is itself a bearer secret; preload it so
+	// no later payload can echo it before a team credential is registered.
+	if err := boundary.Register([]string{token}); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+
 	return &daemonRuntime{
 		client:     client,
 		store:      store,
 		enrollment: enrollment,
 		token:      token,
-		boundary:   egress.New(scrubber.NewRegistry()),
+		boundary:   boundary,
 	}, nil
 }
 
@@ -85,6 +110,27 @@ func (r *daemonRuntime) close() error {
 }
 
 func (r *daemonRuntime) instanceID() string { return r.enrollment.InstanceID }
+
+// scrubStructured routes one complete content-bearing document through the
+// mandatory boundary. A missing boundary is an error, never a raw passthrough.
+func (r *daemonRuntime) scrubStructured(raw []byte) ([]byte, error) {
+	if r == nil || r.boundary == nil {
+		return nil, egress.ErrUnavailable
+	}
+	scrubbed, _, err := r.boundary.StructuredPayload(raw)
+	if err != nil {
+		return nil, err
+	}
+	return scrubbed, nil
+}
+
+// journalOutbox persists one scrubbed effect before any HTTP attempt.
+func (r *daemonRuntime) journalOutbox(ctx context.Context, id, kind string, payload []byte) error {
+	if r == nil || r.boundary == nil {
+		return egress.ErrUnavailable
+	}
+	return r.boundary.EnqueueOutbox(ctx, r.store, id, kind, payload)
+}
 
 // enrollmentToken verifies the persisted keychain reference and token digest
 // before the daemon presents itself to Control.
@@ -132,12 +178,17 @@ func harnessDataRoot() (string, error) {
 }
 
 // harnessEngine builds a harnesssync engine bound to the daemon's durable
-// approval set and Symmetry-owned roots.
-func harnessEngine(ctx context.Context, store *state.Store, now func() time.Time) (*harnesssync.Engine, error) {
+// approval set and to the exact enrollment namespace, so a replacement
+// enrollment can never project the previous one's managed roots.
+func harnessEngine(ctx context.Context, store *state.Store, enrollment *state.Enrollment, now func() time.Time) (*harnesssync.Engine, error) {
+	if enrollment == nil {
+		return nil, errors.New("harness engine requires an enrollment namespace")
+	}
 	root, err := harnessDataRoot()
 	if err != nil {
 		return nil, err
 	}
+	namespace := enrollment.Scope()
 
 	approvals, err := store.Approvals(ctx)
 	if err != nil {
@@ -154,8 +205,8 @@ func harnessEngine(ctx context.Context, store *state.Store, now func() time.Time
 	}
 
 	return &harnesssync.Engine{
-		ManagedRoot: filepath.Join(root, "harness"),
-		BundleRoot:  filepath.Join(root, "bundles"),
+		ManagedRoot: filepath.Join(root, "harness", namespace),
+		BundleRoot:  filepath.Join(root, "bundles", namespace),
 		Approvals:   records,
 		Now:         now,
 	}, nil

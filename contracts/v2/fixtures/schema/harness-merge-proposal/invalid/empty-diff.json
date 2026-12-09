@@ -7,5 +7,7 @@
   "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
   "unified_diff": "",
-  "managed_keys": []
+  "managed_keys": [],
+  "managed_patch": "{\"set\":{}}\n",
+  "preview_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 }

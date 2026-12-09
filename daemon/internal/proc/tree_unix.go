@@ -33,6 +33,9 @@ func StartTree(spec Spec) (*Tree, error) {
 
 	command := exec.Command(spec.Path, spec.Args...)
 	command.Dir = spec.Dir
+	command.Env = spec.Env
+	command.Stdout = spec.Stdout
+	command.Stderr = spec.Stderr
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := command.Start(); err != nil {
@@ -56,6 +59,19 @@ func StartTree(spec Spec) (*Tree, error) {
 
 // Pid is the root process identifier, which is also the process group id.
 func (t *Tree) Pid() int { return t.pid }
+
+// ExitCode reports the root's exit code, or -1 when it is not known yet.
+func (t *Tree) ExitCode() int {
+	select {
+	case <-t.done:
+	default:
+		return -1
+	}
+	if t.cmd.ProcessState == nil {
+		return -1
+	}
+	return t.cmd.ProcessState.ExitCode()
+}
 
 // Wait blocks until the root process has been reaped and returns its exit error.
 func (t *Tree) Wait() error {

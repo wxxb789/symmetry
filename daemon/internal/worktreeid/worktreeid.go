@@ -37,7 +37,10 @@ type Identity struct {
 	CommonDir    string
 	ToplevelFSID string
 	GitDirFSID   string
-	WorktreeID   string
+	// CommonDirFSID is the physical identity of the shared Git common
+	// directory, which every linked worktree of one repository shares.
+	CommonDirFSID string
+	WorktreeID    string
 }
 
 // trustedGitConfig pins metadata reads to configuration that cannot spawn a
@@ -116,13 +119,18 @@ func Resolve(ctx context.Context, dir string) (Identity, error) {
 	if err != nil {
 		return Identity{}, fmt.Errorf("%w: top level %s: %v", ErrFilesystemIdentityUnavailable, toplevel, err)
 	}
+	commonDirFSID, err := filesystemIdentity(commonDir)
+	if err != nil {
+		return Identity{}, fmt.Errorf("%w: common dir %s: %v", ErrFilesystemIdentityUnavailable, commonDir, err)
+	}
 	return Identity{
-		Toplevel:     toplevel,
-		GitDir:       gitDir,
-		CommonDir:    commonDir,
-		ToplevelFSID: toplevelFSID,
-		GitDirFSID:   gitDirFSID,
-		WorktreeID:   DeriveWorktreeID(gitDirFSID, toplevelFSID),
+		Toplevel:      toplevel,
+		GitDir:        gitDir,
+		CommonDir:     commonDir,
+		ToplevelFSID:  toplevelFSID,
+		GitDirFSID:    gitDirFSID,
+		CommonDirFSID: commonDirFSID,
+		WorktreeID:    DeriveWorktreeID(gitDirFSID, toplevelFSID),
 	}, nil
 }
 

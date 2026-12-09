@@ -1,0 +1,282 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/harness"
+	"github.com/wxxb789/symmetry/daemon/internal/harnesssync"
+	"github.com/wxxb789/symmetry/daemon/internal/proc"
+	"github.com/wxxb789/symmetry/daemon/internal/state"
+)
+
+const (
+	launchStopGrace = 10 * time.Second
+	snapshotEnvVar  = "SYMMETRY_HARNESS_SNAPSHOT"
+)
+
+// runLaunch is the only supervised launch path. It binds one verified
+// immutable bundle, one credential source, and one physical writer claim, then
+// records a durable stop receipt before the Control release.
+func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
+	flags := flag.NewFlagSet("launch", flag.ContinueOnError)
+	path := flags.String("path", ".", "path inside the worktree")
+	runID := flags.String("run", "", "owning run id")
+	session := flags.String("session", "", "owning harness session id")
+	credentialSource := flags.String("credential", "", "credential source: team|local")
+	credentialName := flags.String("credential-name", "", "team credential name for --credential team")
+	claimID := flags.String("claim", "", "run claim id (team credential fence)")
+	generation := flags.Int64("generation", 0, "run generation (team credential fence)")
+	runtimeEpoch := flags.Int64("runtime-epoch", 0, "lease runtime epoch (team credential fence)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	argv := flags.Args()
+	if *runID == "" || *session == "" {
+		return errors.New("launch requires --run and --session")
+	}
+	if len(argv) == 0 {
+		return errors.New("launch requires the supervised command after --")
+	}
+
+	source, err := parseCredentialSource(*credentialSource)
+	if err != nil {
+		return err
+	}
+
+	runtime, err := openRuntime(ctx)
+	if err != nil {
+		return err
+	}
+	defer runtime.close()
+
+	if source == harness.InstanceLocal && runtime.enrollment.InstanceKind == "automation" {
+		return errors.New("instance_local credentials are not allowed for an automation instance")
+	}
+
+	summary, identity, err := summarizeWorktree(ctx, *path)
+	if err != nil {
+		return err
+	}
+	if _, err := registerWorktree(ctx, runtime, identity, summary); err != nil {
+		return fmt.Errorf("register worktree for launch: %w", err)
+	}
+	if _, err := claimWriter(ctx, runtime, identity.WorktreeID, *runID, *session); err != nil {
+		return err
+	}
+
+	// A claim taken for a launch that never started a process still needs a
+	// durable proven-stop receipt before it may be released; otherwise the claim
+	// could only be cleared by an operator flag, which a turn must never do.
+	abort := func(cause error) error {
+		mechanism := stopMechanism()
+		if mechanism == "" {
+			return cause
+		}
+		if err := runtime.store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
+			WorktreeID:     identity.WorktreeID,
+			OwnerRunID:     *runID,
+			OwnerSessionID: *session,
+			OSMechanism:    mechanism,
+			Pid:            0,
+			ProvenAt:       utcNow(),
+		}); err != nil {
+			return errors.Join(cause, err)
+		}
+		if _, err := releaseWriter(ctx, runtime, identity.WorktreeID, *runID, *session); err != nil {
+			return errors.Join(cause, err)
+		}
+		return cause
+	}
+
+	secret, err := resolveRunCredential(ctx, runtime, source, *credentialName, control.RunFence{
+		RunID:        *runID,
+		ClaimID:      *claimID,
+		Generation:   *generation,
+		RuntimeEpoch: *runtimeEpoch,
+	})
+	if err != nil {
+		return abort(err)
+	}
+
+	revision, engine, err := frozenRunBundle(ctx, runtime, *runID)
+	if err != nil {
+		return abort(err)
+	}
+	snapshot, err := engine.FreezeForRun(revision, runSnapshotDir(*runID, runtime.enrollment.Scope()))
+	if err != nil {
+		return abort(fmt.Errorf("freeze harness bundle for run %s: %w", *runID, err))
+	}
+
+	home, err := ensureRunHome(*runID, runtime.enrollment.Scope())
+	if err != nil {
+		return abort(err)
+	}
+	childEnv, err := harness.BuildChildEnv(source, secret, os.Environ(), home)
+	if err != nil {
+		return abort(err)
+	}
+	childEnv = append(childEnv, snapshotEnvVar+"="+snapshot)
+
+	tree, err := proc.StartTree(proc.Spec{Path: argv[0], Args: argv[1:], Dir: identity.Toplevel, Env: childEnv})
+	if err != nil {
+		return abort(fmt.Errorf("start supervised command: %w", err))
+	}
+	if _, err := fmt.Fprintf(stdout, "launched %s pid %d for run %s at %s\n", argv[0], tree.Pid(), *runID, snapshot); err != nil {
+		return err
+	}
+
+	waitErr := tree.Wait()
+	if _, err := fmt.Fprintf(stdout, "supervised command exited: %v\n", waitErr); err != nil {
+		return err
+	}
+
+	mechanism, err := proveStoppedTree(ctx, tree)
+	if err != nil {
+		// Containment is unproven: the writer fence must stay in place.
+		return err
+	}
+	receipt := state.WorktreeRelease{
+		WorktreeID:     identity.WorktreeID,
+		OwnerRunID:     *runID,
+		OwnerSessionID: *session,
+		OSMechanism:    mechanism,
+		Pid:            tree.Pid(),
+		ProvenAt:       utcNow(),
+	}
+	if err := runtime.store.RecordWorktreeRelease(ctx, receipt); err != nil {
+		return err
+	}
+	if _, err := releaseWriter(ctx, runtime, identity.WorktreeID, *runID, *session); err != nil {
+		// The receipt is durable; replay with `symmetryd release`.
+		return err
+	}
+	return nil
+}
+
+// proveStoppedTree terminates whatever is left of the supervised tree and
+// returns the platform mechanism that proves it is gone.
+func proveStoppedTree(ctx context.Context, tree *proc.Tree) (string, error) {
+	mechanism := stopMechanism()
+	if mechanism == "" {
+		return "", fmt.Errorf("no durable stop mechanism is available on %s", runtime.GOOS)
+	}
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), launchStopGrace)
+	defer cancel()
+	if err := tree.Stop(stopCtx, launchStopGrace); err != nil {
+		return "", fmt.Errorf("%w: %v", proc.ErrTreeStillRunning, err)
+	}
+	return mechanism, nil
+}
+
+// resolveRunCredential selects exactly one credential origin for a run and
+// registers any team secret with the scrubbing boundary before launch, so no
+// process output can echo it unscrubbed.
+func resolveRunCredential(
+	ctx context.Context,
+	runtime *daemonRuntime,
+	source harness.CredentialSource,
+	name string,
+	fence control.RunFence,
+) (*harness.TeamSecret, error) {
+	if source == harness.InstanceLocal {
+		return nil, nil
+	}
+	if strings.TrimSpace(name) == "" {
+		return nil, errors.New("team credentials require --credential-name")
+	}
+	if fence.RunID == "" || fence.ClaimID == "" || fence.Generation <= 0 {
+		return nil, errors.New("team credentials require the live run fence: --claim and --generation")
+	}
+
+	credential, err := runtime.client.FetchTeamCredential(ctx, runtime.token, runtime.instanceID(), name, fence)
+	if err != nil {
+		return nil, err
+	}
+	secret, err := harness.NewTeamSecret(credential.ProviderKey, credential.Value)
+	if err != nil {
+		return nil, err
+	}
+	if err := runtime.boundary.Register([]string{runtime.token, secret.ChildEnvValue()}); err != nil {
+		return nil, err
+	}
+	return &secret, nil
+}
+
+func stopMechanism() string {
+	switch runtime.GOOS {
+	case "windows":
+		return "windows_job_object"
+	case "linux":
+		return "linux_process_group"
+	}
+	return ""
+}
+
+func parseCredentialSource(value string) (harness.CredentialSource, error) {
+	switch harness.CredentialSource(strings.TrimSpace(value)) {
+	case harness.TeamCredential:
+		return harness.TeamCredential, nil
+	case harness.InstanceLocal:
+		return harness.InstanceLocal, nil
+	}
+	return "", fmt.Errorf("launch requires --credential team|local, got %q", value)
+}
+
+// frozenRunBundle returns the sealed selected revision and an engine bound to
+// the enrollment namespace, pulling once when nothing is cached yet.
+func frozenRunBundle(ctx context.Context, runtime *daemonRuntime, runID string) (harnesssync.BundleRevision, *harnesssync.Engine, error) {
+	revision, _, err := cachedRevision(ctx, runtime.store)
+	if err != nil {
+		if !errors.Is(err, errNoCachedBundle) {
+			return harnesssync.BundleRevision{}, nil, err
+		}
+		outcome, syncErr := syncSelectedBundle(ctx, runtime)
+		if syncErr != nil {
+			return harnesssync.BundleRevision{}, nil, syncErr
+		}
+		if outcome == nil {
+			return harnesssync.BundleRevision{}, nil, fmt.Errorf("run %s requires a published team harness bundle", runID)
+		}
+		if revision, _, err = cachedRevision(ctx, runtime.store); err != nil {
+			return harnesssync.BundleRevision{}, nil, err
+		}
+	}
+	engine, err := harnessEngine(ctx, runtime.store, runtime.enrollment, utcNow)
+	if err != nil {
+		return harnesssync.BundleRevision{}, nil, err
+	}
+	return revision, engine, nil
+}
+
+// ensureRunHome creates the daemon-owned per-run home directory so team mode
+// never reads the member's personal CLI state.
+func ensureRunHome(runID, scope string) (string, error) {
+	root, err := harnessDataRoot()
+	if err != nil {
+		return "", err
+	}
+	home := filepath.Join(root, "runs", scope, runID, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return "", fmt.Errorf("create run home: %w", err)
+	}
+	return home, nil
+}
+
+// runSnapshotDir is the per-run freeze target inside the enrollment namespace.
+func runSnapshotDir(runID, scope string) string {
+	root, err := harnessDataRoot()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(root, "runs", scope, runID)
+}

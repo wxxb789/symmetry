@@ -1,5 +1,6 @@
-// Package egress is the daemon's single pre-emission scrubbing boundary. Every
-// WS delta, SQLite outbox row, archive upload, and MCP reply passes through it.
+// Package egress is the daemon's single mandatory pre-emission scrubbing
+// boundary. Every WS delta, SQLite outbox row, archive upload, and MCP reply
+// passes through it; an absent boundary is a hard error, never a raw passthrough.
 package egress
 
 import (
@@ -10,6 +11,10 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
 )
 
+// ErrUnavailable reports a missing boundary, scrubber, or stream. Callers must
+// withhold the payload instead of emitting it unscrubbed.
+var ErrUnavailable = errors.New("egress: scrubbing boundary is unavailable")
+
 // Outbox is the durable effect sink the boundary writes through.
 type Outbox interface {
 	EnqueueOutbox(ctx context.Context, id, kind string, payload []byte) error
@@ -17,34 +22,51 @@ type Outbox interface {
 
 // Boundary scrubs structured payloads and streaming prose before emission.
 type Boundary struct {
+	registry *scrubber.Registry
 	scrubber *scrubber.Scrubber
 }
 
 // New returns a boundary bound to one credential registry snapshot source.
 func New(registry *scrubber.Registry) *Boundary {
-	return &Boundary{scrubber: scrubber.New(registry)}
+	if registry == nil {
+		return nil
+	}
+	return &Boundary{registry: registry, scrubber: scrubber.New(registry)}
+}
+
+// Register installs credential values that later payloads must redact. It is
+// the preload step every launch path performs before process output exists.
+func (b *Boundary) Register(values []string) error {
+	if b == nil || b.registry == nil {
+		return ErrUnavailable
+	}
+	if err := b.registry.Replace(values); err != nil {
+		return fmt.Errorf("egress: register credential values: %w", err)
+	}
+	return nil
 }
 
 // StructuredPayload scrubs one complete JSON document. Unparseable or
 // oversized nested fields are omitted wholesale by the underlying scrubber.
-func (b *Boundary) StructuredPayload(raw []byte) ([]byte, scrubber.ScrubStats) {
+func (b *Boundary) StructuredPayload(raw []byte) ([]byte, scrubber.ScrubStats, error) {
 	if b == nil || b.scrubber == nil {
-		return append([]byte(nil), raw...), scrubber.ScrubStats{}
+		return nil, scrubber.ScrubStats{}, ErrUnavailable
 	}
-	return b.scrubber.ScrubStructuredPayload(raw)
+	scrubbed, stats := b.scrubber.ScrubStructuredPayload(raw)
+	return scrubbed, stats, nil
 }
 
 // Text scrubs a one-shot prose payload (a log line or archive excerpt). An
 // unresolved tail is withheld rather than emitted raw.
-func (b *Boundary) Text(raw []byte) ([]byte, scrubber.ScrubStats) {
+func (b *Boundary) Text(raw []byte) ([]byte, scrubber.ScrubStats, error) {
 	if b == nil || b.scrubber == nil {
-		return append([]byte(nil), raw...), scrubber.ScrubStats{}
+		return nil, scrubber.ScrubStats{}, ErrUnavailable
 	}
 	stream := b.scrubber.NewStream()
 	emitted, stats := stream.Feed(raw)
 	tail, tailStats := stream.FlushIncomplete()
 	stats.Add(tailStats)
-	return append(emitted, tail...), stats
+	return append(emitted, tail...), stats, nil
 }
 
 // EnqueueOutbox scrubs a structured payload before it becomes durable. A
@@ -53,7 +75,10 @@ func (b *Boundary) EnqueueOutbox(ctx context.Context, outbox Outbox, id, kind st
 	if outbox == nil {
 		return errors.New("egress: outbox is required")
 	}
-	scrubbed, _ := b.StructuredPayload(payload)
+	scrubbed, _, err := b.StructuredPayload(payload)
+	if err != nil {
+		return fmt.Errorf("egress: withhold outbox %s: %w", id, err)
+	}
 	if err := outbox.EnqueueOutbox(ctx, id, kind, scrubbed); err != nil {
 		return fmt.Errorf("enqueue scrubber-outbox %s: %w", id, err)
 	}
@@ -67,19 +92,24 @@ type Stream struct {
 }
 
 // NewStream opens a scrubbing stream.
-func (b *Boundary) NewStream() *Stream {
+func (b *Boundary) NewStream() (*Stream, error) {
 	if b == nil || b.scrubber == nil {
-		return &Stream{}
+		return nil, ErrUnavailable
 	}
-	return &Stream{stream: b.scrubber.NewStream()}
+	stream := b.scrubber.NewStream()
+	if stream == nil {
+		return nil, ErrUnavailable
+	}
+	return &Stream{stream: stream}, nil
 }
 
 // Delta consumes one arbitrary chunk and returns only emit-safe bytes.
-func (s *Stream) Delta(chunk []byte) ([]byte, scrubber.ScrubStats) {
+func (s *Stream) Delta(chunk []byte) ([]byte, scrubber.ScrubStats, error) {
 	if s == nil || s.stream == nil {
-		return append([]byte(nil), chunk...), scrubber.ScrubStats{}
+		return nil, scrubber.ScrubStats{}, ErrUnavailable
 	}
-	return s.stream.Feed(chunk)
+	emitted, stats := s.stream.Feed(chunk)
+	return emitted, stats, nil
 }
 
 // Pending reports the withheld candidate byte count.
@@ -90,15 +120,18 @@ func (s *Stream) Pending() int {
 	return s.stream.PendingBytes()
 }
 
-// Close withholds any unresolved tail, including on a daemon restart.
-func (s *Stream) Close(shutdown bool) ([]byte, scrubber.ScrubStats) {
+// Close flushes the unresolved tail at a lifecycle boundary. A shutdown close
+// withholds the tail entirely.
+func (s *Stream) Close(shutdown bool) ([]byte, scrubber.ScrubStats, error) {
 	if s == nil || s.stream == nil {
-		return nil, scrubber.ScrubStats{}
+		return nil, scrubber.ScrubStats{}, ErrUnavailable
 	}
 	if shutdown {
-		return s.stream.FlushOnShutdown()
+		tail, stats := s.stream.FlushOnShutdown()
+		return tail, stats, nil
 	}
-	return s.stream.FlushIncomplete()
+	tail, stats := s.stream.FlushIncomplete()
+	return tail, stats, nil
 }
 
 // Total reports cumulative stream scrub actions.

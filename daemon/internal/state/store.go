@@ -4,11 +4,14 @@ package state
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,6 +39,20 @@ type Enrollment struct {
 	ControlURL   string
 	InstanceKind string
 	EnrolledAt   time.Time
+}
+
+// Scope is the enrollment namespace every cached harness and worktree row
+// belongs to. A different Control URL or instance identity is a different
+// namespace, so a replacement enrollment can never inherit the previous one's
+// bundle, approvals, provenance, proposals, or worktrees.
+func (enrollment Enrollment) Scope() string {
+	return EnrollmentScope(enrollment.ControlURL, enrollment.InstanceID)
+}
+
+// EnrollmentScope derives the stable namespace for one Control/instance pair.
+func EnrollmentScope(controlURL, instanceID string) string {
+	digest := sha256.Sum256([]byte(strings.TrimRight(controlURL, "/") + "\x00" + instanceID))
+	return hex.EncodeToString(digest[:16])
 }
 
 // CheckpointResult is SQLite's `wal_checkpoint` result: `busy` is 1 when readers
@@ -115,7 +132,8 @@ CREATE TABLE IF NOT EXISTS enrollment (
   expires_at TEXT NOT NULL,
   control_url TEXT NOT NULL,
   instance_kind TEXT NOT NULL,
-  enrolled_at TEXT NOT NULL
+  enrolled_at TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS outbox (
@@ -407,9 +425,40 @@ func (s *Store) SaveEnrollment(ctx context.Context, enrollment Enrollment) error
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	_, err := s.writeDB.ExecContext(ctx, `
-INSERT INTO enrollment (id, instance_id, secret_ref, token_sha256, expires_at, control_url, instance_kind, enrolled_at)
-VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+	scope := enrollment.Scope()
+	var previousScope string
+	err := s.writeDB.QueryRowContext(ctx, `SELECT scope FROM enrollment WHERE id = 1`).Scan(&previousScope)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read previous enrollment scope: %w", classify(err))
+	}
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return classify(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if previousScope != "" && previousScope != scope {
+		// A different Control or instance identity invalidates every cached
+		// harness authority and physical worktree row this database still holds.
+		for _, table := range []string{
+			"local_worktrees",
+			"local_worktree_locks",
+			"worktree_releases",
+			"harness_bundles",
+			"harness_state",
+			"harness_approvals",
+			"harness_proposals",
+		} {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
+				return fmt.Errorf("clear foreign enrollment state in %s: %w", table, classify(err))
+			}
+		}
+	}
+
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO enrollment (id, instance_id, secret_ref, token_sha256, expires_at, control_url, instance_kind, enrolled_at, scope)
+VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (id) DO UPDATE SET
   instance_id = excluded.instance_id,
   secret_ref = excluded.secret_ref,
@@ -417,7 +466,8 @@ ON CONFLICT (id) DO UPDATE SET
   expires_at = excluded.expires_at,
   control_url = excluded.control_url,
   instance_kind = excluded.instance_kind,
-  enrolled_at = excluded.enrolled_at
+  enrolled_at = excluded.enrolled_at,
+  scope = excluded.scope
 `,
 		enrollment.InstanceID,
 		enrollment.SecretRef,
@@ -426,11 +476,12 @@ ON CONFLICT (id) DO UPDATE SET
 		enrollment.ControlURL,
 		enrollment.InstanceKind,
 		formatTime(enrollment.EnrolledAt),
+		scope,
 	)
 	if err != nil {
 		return fmt.Errorf("save enrollment: %w", classify(err))
 	}
-	return nil
+	return classify(tx.Commit())
 }
 
 // Enrollment returns the durable enrollment, if any.
@@ -681,6 +732,15 @@ func (s *Store) JournalMode(ctx context.Context) (string, error) {
 
 func formatTime(value time.Time) string {
 	return value.UTC().Format(time.RFC3339Nano)
+}
+
+// formatOptionalTime writes the empty marker for a zero time so optional
+// timestamps never claim the Unix epoch.
+func formatOptionalTime(value time.Time) string {
+	if value.IsZero() {
+		return ""
+	}
+	return formatTime(value)
 }
 
 func parseTime(value string) (time.Time, error) {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/control"
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/harnesssync"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
@@ -144,6 +145,9 @@ func runProbe(ctx context.Context, args []string, stdout io.Writer) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	if *timeout <= 0 || *timeout > harness.MaxProbeTimeout {
+		return fmt.Errorf("probe timeout must be positive and at most %s", harness.MaxProbeTimeout)
+	}
 
 	reports, err := harness.Discover(ctx, harness.Options{Timeout: *timeout})
 	if err != nil {
@@ -179,12 +183,13 @@ func runWorktreeStatus(ctx context.Context, args []string, stdout io.Writer) err
 		return err
 	}
 	return writeJSON(stdout, map[string]any{
-		"worktree_id":    identity.WorktreeID,
-		"toplevel":       identity.Toplevel,
-		"git_dir":        identity.GitDir,
-		"git_dir_fs_id":  identity.GitDirFSID,
-		"toplevel_fs_id": identity.ToplevelFSID,
-		"read_only":      summary,
+		"worktree_id":          identity.WorktreeID,
+		"toplevel":             identity.Toplevel,
+		"git_dir":              identity.GitDir,
+		"git_dir_fs_id":        identity.GitDirFSID,
+		"toplevel_fs_id":       identity.ToplevelFSID,
+		"git_common_dir_fs_id": identity.CommonDirFSID,
+		"read_only":            summary,
 	})
 }
 
@@ -222,7 +227,7 @@ func registerWorktree(
 		WorktreeID:       identity.WorktreeID,
 		GitDirFSID:       identity.GitDirFSID,
 		ToplevelFSID:     identity.ToplevelFSID,
-		GitCommonDirFSID: identity.ToplevelFSID,
+		GitCommonDirFSID: identity.CommonDirFSID,
 		Toplevel:         identity.Toplevel,
 		GitDir:           identity.GitDir,
 		DisplayPath:      identity.Toplevel,
@@ -237,7 +242,7 @@ func registerWorktree(
 		WorktreeID:       identity.WorktreeID,
 		GitDirFSID:       identity.GitDirFSID,
 		ToplevelFSID:     identity.ToplevelFSID,
-		GitCommonDirFSID: identity.ToplevelFSID,
+		GitCommonDirFSID: identity.CommonDirFSID,
 		Toplevel:         identity.Toplevel,
 		GitDir:           identity.GitDir,
 		DisplayPath:      identity.Toplevel,
@@ -246,7 +251,11 @@ func registerWorktree(
 	if err != nil {
 		return nil, err
 	}
-	if _, err := runtime.client.RegisterWorktree(ctx, runtime.token, runtime.instanceID(), identity.WorktreeID, body); err != nil {
+	scrubbed, err := runtime.scrubStructured(body)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := runtime.client.RegisterWorktree(ctx, runtime.token, runtime.instanceID(), identity.WorktreeID, scrubbed); err != nil {
 		return nil, err
 	}
 	if err := runtime.store.MarkWorktreesReported(ctx, []string{identity.WorktreeID}, utcNow()); err != nil {
@@ -278,31 +287,49 @@ func runClaim(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 
+	ack, err := claimWriter(ctx, runtime, identity.WorktreeID, *runID, *session)
+	if err != nil {
+		return err
+	}
+	return writeJSON(stdout, ack)
+}
+
+// claimWriter takes the single writer claim on Control and mirrors it locally.
+// Only the owning session may retain it; a different session on the same run is
+// rejected by both stores.
+func claimWriter(
+	ctx context.Context,
+	runtime *daemonRuntime,
+	worktreeID, runID, session string,
+) (*state.WorktreeLock, error) {
 	body, err := json.Marshal(claimBody{
 		SchemaVersion:   "symmetry.v2.worktree_claim",
-		LocalWorktreeID: identity.WorktreeID,
-		OwnerRunID:      *runID,
-		OwnerSessionID:  *session,
+		LocalWorktreeID: worktreeID,
+		OwnerRunID:      runID,
+		OwnerSessionID:  session,
 		AccessMode:      "writer",
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	ack, err := runtime.client.ClaimWorktree(ctx, runtime.token, runtime.instanceID(), body)
+	scrubbed, err := runtime.scrubStructured(body)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if _, err := runtime.client.ClaimWorktree(ctx, runtime.token, runtime.instanceID(), scrubbed); err != nil {
+		return nil, err
 	}
 
-	if err := runtime.store.AcquireWorktreeLock(ctx, state.WorktreeLock{
-		WorktreeID:     identity.WorktreeID,
-		OwnerRunID:     *runID,
-		OwnerSessionID: *session,
+	lock := state.WorktreeLock{
+		WorktreeID:     worktreeID,
+		OwnerRunID:     runID,
+		OwnerSessionID: session,
 		State:          "writer",
-	}); err != nil {
-		return fmt.Errorf("control admitted the claim but the local lock failed: %w", err)
 	}
-
-	return writeJSON(stdout, ack)
+	if err := runtime.store.AcquireWorktreeLock(ctx, lock); err != nil {
+		return nil, fmt.Errorf("control admitted the claim but the local lock failed: %w", err)
+	}
+	return &lock, nil
 }
 
 func runRelease(ctx context.Context, args []string, stdout io.Writer) error {
@@ -310,16 +337,11 @@ func runRelease(ctx context.Context, args []string, stdout io.Writer) error {
 	path := flags.String("path", ".", "path inside the worktree")
 	runID := flags.String("run", "", "owning run id")
 	session := flags.String("session", "", "owning harness session id")
-	mechanism := flags.String("mechanism", "windows_job_object", "WaitStopped proof mechanism")
-	waitStopped := flags.Bool("wait-stopped", false, "confirm the OS process tree is proven gone")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if *runID == "" || *session == "" {
 		return errors.New("release requires --run and --session")
-	}
-	if !*waitStopped {
-		return errors.New("release requires --wait-stopped; turn completion never releases a writer claim")
 	}
 
 	runtime, err := openRuntime(ctx)
@@ -333,26 +355,92 @@ func runRelease(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 
-	if err := runtime.store.ReleaseWorktreeLock(ctx, identity.WorktreeID, *runID, *session, true); err != nil {
-		return err
-	}
-
-	body, err := json.Marshal(releaseBody{
-		SchemaVersion:   "symmetry.v2.worktree_release",
-		LocalWorktreeID: identity.WorktreeID,
-		OwnerRunID:      *runID,
-		OwnerSessionID:  *session,
-		StopProof:       stopProofBody{WaitStopped: true, OSMechanism: *mechanism},
-	})
+	released, err := releaseWriter(ctx, runtime, identity.WorktreeID, *runID, *session)
 	if err != nil {
 		return err
 	}
-	ack, err := runtime.client.ReleaseWorktree(ctx, runtime.token, runtime.instanceID(), body)
+	return writeJSON(stdout, released)
+}
+
+// releaseWriter clears a writer claim only from a durable supervisor stop
+// receipt. The receipt is written after the OS proves the tree gone, so a lost
+// Control response replays instead of silently losing the release.
+func releaseWriter(
+	ctx context.Context,
+	runtime *daemonRuntime,
+	worktreeID, runID, session string,
+) (*state.WorktreeRelease, error) {
+	receipt, err := runtime.store.WorktreeReleaseFor(ctx, worktreeID, runID)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	if receipt == nil {
+		return nil, fmt.Errorf("%w: worktree %s run %s", state.ErrWorktreeReleaseNotProven, worktreeID, runID)
+	}
+	if receipt.OwnerSessionID != session {
+		return nil, fmt.Errorf("%w: receipt belongs to session %s", state.ErrWorktreeLockOwner, receipt.OwnerSessionID)
+	}
+	if receipt.OSMechanism == "" {
+		return nil, state.ErrWorktreeReleaseNotProven
 	}
 
-	return writeJSON(stdout, ack)
+	if err := sendWorktreeRelease(ctx, runtime, receipt); err != nil {
+		return nil, err
+	}
+	if err := runtime.store.AcknowledgeWorktreeRelease(ctx, worktreeID, runID, utcNow()); err != nil {
+		return nil, err
+	}
+	return receipt, nil
+}
+
+// sendWorktreeRelease posts one proven stop and validates the ACK envelope.
+func sendWorktreeRelease(ctx context.Context, runtime *daemonRuntime, receipt *state.WorktreeRelease) error {
+	if receipt.AcknowledgedAt.IsZero() {
+		body, err := json.Marshal(releaseBody{
+			SchemaVersion:   "symmetry.v2.worktree_release",
+			LocalWorktreeID: receipt.WorktreeID,
+			OwnerRunID:      receipt.OwnerRunID,
+			OwnerSessionID:  receipt.OwnerSessionID,
+			StopProof:       stopProofBody{WaitStopped: true, OSMechanism: receipt.OSMechanism},
+		})
+		if err != nil {
+			return err
+		}
+		scrubbed, err := runtime.scrubStructured(body)
+		if err != nil {
+			return err
+		}
+		if _, err := runtime.client.ReleaseWorktree(ctx, runtime.token, runtime.instanceID(), scrubbed); err != nil {
+			return fmt.Errorf("worktree release for run %s is journaled; replay with `symmetryd release`: %w", receipt.OwnerRunID, err)
+		}
+	}
+	return nil
+}
+
+// replayWorktreeReleases drains every proven stop Control has not acknowledged.
+func replayWorktreeReleases(ctx context.Context, runtime *daemonRuntime, stdout io.Writer) (int, error) {
+	pending, err := runtime.store.PendingWorktreeReleases(ctx)
+	if err != nil {
+		return 0, err
+	}
+	released := 0
+	var failures []error
+	for _, receipt := range pending {
+		current := receipt
+		if err := sendWorktreeRelease(ctx, runtime, &current); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if err := runtime.store.AcknowledgeWorktreeRelease(ctx, receipt.WorktreeID, receipt.OwnerRunID, utcNow()); err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		released++
+		if _, err := fmt.Fprintf(stdout, "released %s run %s\n", receipt.WorktreeID, receipt.OwnerRunID); err != nil {
+			return released, err
+		}
+	}
+	return released, errors.Join(failures...)
 }
 
 func runHeartbeat(ctx context.Context, args []string, stdout io.Writer) error {
@@ -367,20 +455,52 @@ func runHeartbeat(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	defer runtime.close()
 
-	body, worktreeIDs, err := buildHeartbeat(ctx, runtime)
+	ack, worktreeIDs, err := heartbeatOnce(ctx, runtime)
 	if err != nil {
 		return err
 	}
-	ack, err := runtime.client.Heartbeat(ctx, runtime.token, runtime.instanceID(), body)
-	if err != nil {
-		return err
-	}
-
 	if err := runtime.store.MarkWorktreesReported(ctx, worktreeIDs, utcNow()); err != nil {
 		return err
 	}
-
 	return writeJSON(stdout, ack)
+}
+
+// heartbeatOnce scrubs one heartbeat document, posts it, and pulls the bundle
+// revision Control selects so a published revision reaches a healthy host
+// without a manual `harness sync`.
+func heartbeatOnce(ctx context.Context, runtime *daemonRuntime) (*control.HeartbeatAck, []string, error) {
+	body, worktreeIDs, err := buildHeartbeat(ctx, runtime)
+	if err != nil {
+		return nil, nil, err
+	}
+	scrubbed, err := runtime.scrubStructured(body)
+	if err != nil {
+		return nil, nil, err
+	}
+	ack, err := runtime.client.Heartbeat(ctx, runtime.token, runtime.instanceID(), scrubbed)
+	if err != nil {
+		return nil, nil, err
+	}
+	if ack.Bundle != nil {
+		if err := adoptSelectedBundle(ctx, runtime, ack.Bundle); err != nil {
+			return nil, nil, err
+		}
+	}
+	return ack, worktreeIDs, nil
+}
+
+// adoptSelectedBundle pulls the bundle revision Control reported as selected
+// when it differs from the locally cached one.
+func adoptSelectedBundle(ctx context.Context, runtime *daemonRuntime, selected *control.BundleSummary) error {
+	cached, err := runtime.store.HarnessBundle(ctx)
+	if err != nil {
+		return err
+	}
+	if cached != nil && cached.RevisionID == selected.RevisionID && cached.ManifestSHA256 == selected.ManifestSHA256 {
+		return nil
+	}
+	_, err = syncSelectedBundle(ctx, runtime)
+	return err
 }
 
 func buildHeartbeat(ctx context.Context, runtime *daemonRuntime) ([]byte, []string, error) {
@@ -407,8 +527,14 @@ func buildHeartbeat(ctx context.Context, runtime *daemonRuntime) ([]byte, []stri
 			}
 		}
 
-		summary, _, err := summarizeWorktree(ctx, worktree.Toplevel)
-		if err != nil {
+		summary, fresh, resolveErr := summarizeWorktree(ctx, worktree.Toplevel)
+		if resolveErr != nil {
+			// A replaced or missing checkout is reported unavailable under its own
+			// registered identity instead of borrowing the old physical id.
+			summary = readOnlySummary{}
+		} else if fresh.WorktreeID != worktree.WorktreeID ||
+			fresh.GitDirFSID != worktree.GitDirFSID ||
+			fresh.ToplevelFSID != worktree.ToplevelFSID {
 			summary = readOnlySummary{}
 		}
 
@@ -453,17 +579,20 @@ func buildHeartbeat(ctx context.Context, runtime *daemonRuntime) ([]byte, []stri
 // Control row instead of failing on an unknown local id.
 func registerUnreportedWorktree(ctx context.Context, runtime *daemonRuntime, worktree state.Worktree) error {
 	identity := worktreeid.Identity{
-		Toplevel:     worktree.Toplevel,
-		GitDir:       worktree.GitDir,
-		CommonDir:    worktree.GitDir,
-		ToplevelFSID: worktree.ToplevelFSID,
-		GitDirFSID:   worktree.GitDirFSID,
-		WorktreeID:   worktree.WorktreeID,
+		Toplevel:      worktree.Toplevel,
+		GitDir:        worktree.GitDir,
+		CommonDir:     worktree.GitDir,
+		ToplevelFSID:  worktree.ToplevelFSID,
+		GitDirFSID:    worktree.GitDirFSID,
+		CommonDirFSID: worktree.GitCommonDirFSID,
+		WorktreeID:    worktree.WorktreeID,
 	}
 	summary, resolved, err := summarizeWorktree(ctx, worktree.Toplevel)
 	if err != nil {
 		summary = readOnlySummary{}
 		resolved = identity
+	} else if resolved.WorktreeID != worktree.WorktreeID {
+		return fmt.Errorf("worktree %s no longer resolves at %s", worktree.WorktreeID, worktree.Toplevel)
 	}
 	if _, err := registerWorktree(ctx, runtime, resolved, summary); err != nil {
 		return fmt.Errorf("register unreported worktree %s: %w", worktree.WorktreeID, err)
@@ -499,7 +628,7 @@ func harnessProjection(ctx context.Context, runtime *daemonRuntime) (heartbeatPr
 		return heartbeatProjection{}, err
 	}
 	for _, proposal := range proposals {
-		if proposal.State == "pending" {
+		if proposal.State == "pending" || proposal.State == "consented" {
 			projection.PendingMergeProposals++
 		}
 	}
@@ -515,7 +644,7 @@ func harnessProjection(ctx context.Context, runtime *daemonRuntime) (heartbeatPr
 	projection.BundleRevisionID = &revisionID
 	projection.ManifestSHA256 = &manifest
 
-	report, err := computeDriftWithManaged(ctx, runtime.store, revision, managed)
+	report, err := computeDriftWithManaged(ctx, runtime.store, runtime.enrollment, revision, managed)
 	if err != nil {
 		return heartbeatProjection{}, err
 	}

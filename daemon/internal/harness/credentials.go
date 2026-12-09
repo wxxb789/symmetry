@@ -91,13 +91,21 @@ func (secret TeamSecret) MarshalText() ([]byte, error) {
 // ErrCredentialSource reports an invalid or incomplete credential selection.
 var ErrCredentialSource = errors.New("harness: invalid credential source")
 
+// teamHomeVariables point a CLI's own state directory at the run namespace, so
+// team mode never reads — or falls back to — the member's personal CLI OAuth.
+var teamHomeVariables = []string{"HOME", "USERPROFILE"}
+
 // BuildChildEnv returns the exact child environment for one run.
 //
-//   - team_credential: starts from the minimal start-up allowlist, so every
-//     inherited provider variable is dropped, then sets exactly one key.
+//   - team_credential: starts from the minimal start-up allowlist with the
+//     personal home variables removed, redirects the CLI's state directory to
+//     the run-scoped home, and sets exactly one provider key.
 //   - instance_local: preserves the member's own environment, including local
 //     CLI OAuth variables, untouched.
-func BuildChildEnv(source CredentialSource, secret *TeamSecret, base []string) ([]string, error) {
+//
+// homeDir is the daemon-owned per-run directory. Team mode requires it; local
+// mode ignores it.
+func BuildChildEnv(source CredentialSource, secret *TeamSecret, base []string, homeDir string) ([]string, error) {
 	switch source {
 	case InstanceLocal:
 		if secret != nil {
@@ -108,8 +116,16 @@ func BuildChildEnv(source CredentialSource, secret *TeamSecret, base []string) (
 		if secret == nil {
 			return nil, fmt.Errorf("%w: team_credential requires a decrypted secret", ErrCredentialSource)
 		}
+		if strings.TrimSpace(homeDir) == "" {
+			return nil, fmt.Errorf("%w: team_credential requires a run-scoped home directory", ErrCredentialSource)
+		}
 		env := MinimalEnv(base)
 		env = append(env, secret.providerKey+"="+secret.value)
+		// normalizeEnv collapses duplicates last-wins, so the run home replaces
+		// any inherited personal home.
+		for _, variable := range teamHomeVariables {
+			env = append(env, variable+"="+homeDir)
+		}
 		return normalizeEnv(env), nil
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrCredentialSource, source)

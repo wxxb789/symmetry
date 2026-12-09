@@ -3,7 +3,9 @@ package harness
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -32,6 +34,28 @@ func TestProbeHelperProcess(t *testing.T) {
 	case "stderr-exit":
 		_, _ = os.Stderr.WriteString("probe failed\n")
 		os.Exit(3)
+	case "both-streams":
+		chunk := strings.Repeat("y", 1024)
+		for range 32 {
+			_, _ = os.Stdout.WriteString(chunk)
+			_, _ = os.Stderr.WriteString(chunk)
+		}
+	case "survivor":
+		// The root exits immediately while a descendant keeps the inherited
+		// stdout/stderr handles open. Only proven tree containment can unblock
+		// the reader.
+		self, err := os.Executable()
+		if err != nil {
+			os.Exit(8)
+		}
+		child := exec.Command(self, "-test.run=TestProbeHelperProcess")
+		child.Env = append(os.Environ(), probeHelperEnv+"=sleep")
+		child.Stdout = os.Stdout
+		child.Stderr = os.Stderr
+		if err := child.Start(); err != nil {
+			os.Exit(9)
+		}
+		_, _ = os.Stdout.WriteString("spawned\n")
 	}
 }
 
@@ -55,7 +79,7 @@ func probeHelper(t *testing.T, mode string, timeout time.Duration, maxBytes int)
 }
 
 func TestRunProbeCapturesStdout(t *testing.T) {
-	output, err := probeHelper(t, "version", 30*time.Second, DefaultMaxOutputBytes)
+	output, err := probeHelper(t, "version", 4*time.Second, DefaultMaxOutputBytes)
 	if err != nil {
 		t.Fatalf("run probe: %v", err)
 	}
@@ -71,7 +95,7 @@ func TestRunProbeCapturesStdout(t *testing.T) {
 }
 
 func TestRunProbeCapsOversizedOutput(t *testing.T) {
-	output, err := probeHelper(t, "oversize", 30*time.Second, 1024)
+	output, err := probeHelper(t, "oversize", 4*time.Second, 1024)
 	if err != nil {
 		t.Fatalf("run probe: %v", err)
 	}
@@ -99,7 +123,7 @@ func TestRunProbeTerminatesOnDeadline(t *testing.T) {
 }
 
 func TestRunProbeReportsNonZeroExitAndStderr(t *testing.T) {
-	output, err := probeHelper(t, "stderr-exit", 30*time.Second, DefaultMaxOutputBytes)
+	output, err := probeHelper(t, "stderr-exit", 4*time.Second, DefaultMaxOutputBytes)
 	if err != nil {
 		t.Fatalf("run probe: %v", err)
 	}
@@ -111,6 +135,53 @@ func TestRunProbeReportsNonZeroExitAndStderr(t *testing.T) {
 	}
 	if string(output.Stderr) == "" {
 		t.Fatal("stderr was not captured")
+	}
+}
+
+// Both streams share one budget: a probe cannot capture 64 KiB per stream.
+func TestRunProbeEnforcesOneCombinedOutputBudget(t *testing.T) {
+	output, err := probeHelper(t, "both-streams", 4*time.Second, 1024)
+	if err != nil {
+		t.Fatalf("run probe: %v", err)
+	}
+	if !output.Truncated {
+		t.Fatal("combined overflow was not flagged")
+	}
+	if captured := len(output.Stdout) + len(output.Stderr); captured > 1024 {
+		t.Fatalf("captured %d bytes across both streams, want at most 1024", captured)
+	}
+}
+
+// A descendant that survives the root must not stall the probe: containment is
+// established before the probe runs and proven gone before the readers finish.
+func TestRunProbeIsNotStalledBySurvivingDescendant(t *testing.T) {
+	started := time.Now()
+	output, err := probeHelper(t, "survivor", 5*time.Second, DefaultMaxOutputBytes)
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatalf("run probe: %v", err)
+	}
+	if output.TimedOut {
+		t.Fatal("probe timed out")
+	}
+	if output.ExitCode != 0 {
+		t.Fatalf("exit code = %d", output.ExitCode)
+	}
+	if !strings.Contains(string(output.Stdout), "spawned") {
+		t.Fatalf("stdout = %q", output.Stdout)
+	}
+	if elapsed > 3*DefaultProbeTimeout {
+		t.Fatalf("surviving descendant stalled the probe for %s", elapsed)
+	}
+}
+
+func TestRunProbeRejectsTimeoutBeyondTheHardBound(t *testing.T) {
+	_, err := RunProbe(context.Background(), ProbeSpec{
+		Executable: "/definitely/missing/binary",
+		Timeout:    MaxProbeTimeout + time.Second,
+	})
+	if err == nil || !strings.Contains(err.Error(), "bound") {
+		t.Fatalf("overlong timeout error = %v", err)
 	}
 }
 

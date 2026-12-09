@@ -73,7 +73,7 @@ func TestBuildChildEnvTeamCredentialStripsLocalProviderKeys(t *testing.T) {
 		"ANTHROPIC_AUTH_TOKEN=local-oauth",
 		"AWS_ACCESS_KEY_ID=aws-local",
 	}
-	env, err := BuildChildEnv(TeamCredential, &secret, base)
+	env, err := BuildChildEnv(TeamCredential, &secret, base, "/run/home")
 	if err != nil {
 		t.Fatalf("build env: %v", err)
 	}
@@ -88,6 +88,13 @@ func TestBuildChildEnvTeamCredentialStripsLocalProviderKeys(t *testing.T) {
 	}
 	if !contains(env, "PATH=/usr/bin") {
 		t.Fatalf("team credential env lost PATH: %v", env)
+	}
+	// Team mode must not fall back to the member's personal CLI state.
+	if contains(env, "HOME=/home/dev") || contains(env, "USERPROFILE=/home/dev") {
+		t.Fatalf("team credential env kept the personal home: %v", env)
+	}
+	if !contains(env, "HOME=/run/home") || !contains(env, "USERPROFILE=/run/home") {
+		t.Fatalf("team credential env did not bind the run home: %v", env)
 	}
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
@@ -104,7 +111,7 @@ func TestBuildChildEnvInstanceLocalPreservesOAuth(t *testing.T) {
 		"OPENAI_API_KEY=sk-openai-local",
 		"CLAUDE_CODE_OAUTH_TOKEN=local-oauth",
 	}
-	env, err := BuildChildEnv(InstanceLocal, nil, base)
+	env, err := BuildChildEnv(InstanceLocal, nil, base, "/run/home")
 	if err != nil {
 		t.Fatalf("build env: %v", err)
 	}
@@ -114,16 +121,24 @@ func TestBuildChildEnvInstanceLocalPreservesOAuth(t *testing.T) {
 		}
 	}
 
-	if _, err := BuildChildEnv(InstanceLocal, &TeamSecret{providerKey: "ANTHROPIC_API_KEY", value: "x"}, base); err == nil {
+	if _, err := BuildChildEnv(InstanceLocal, &TeamSecret{providerKey: "ANTHROPIC_API_KEY", value: "x"}, base, "/run/home"); err == nil {
 		t.Fatal("instance_local accepted a team credential")
 	}
 }
 
 func TestBuildChildEnvTeamCredentialRequiresSecret(t *testing.T) {
-	if _, err := BuildChildEnv(TeamCredential, nil, []string{"PATH=/usr/bin"}); err == nil {
+	if _, err := BuildChildEnv(TeamCredential, nil, []string{"PATH=/usr/bin"}, "/run/home"); err == nil {
 		t.Fatal("team_credential without a secret was accepted")
 	}
-	if _, err := BuildChildEnv("other", nil, nil); err == nil {
+
+	secret, err := NewTeamSecret("ANTHROPIC_API_KEY", "sk-ant-team")
+	if err != nil {
+		t.Fatalf("new secret: %v", err)
+	}
+	if _, err := BuildChildEnv(TeamCredential, &secret, []string{"PATH=/usr/bin"}, ""); err == nil {
+		t.Fatal("team_credential without a run home was accepted")
+	}
+	if _, err := BuildChildEnv("other", nil, nil, "/run/home"); err == nil {
 		t.Fatal("unknown credential source was accepted")
 	}
 }
@@ -133,7 +148,7 @@ func TestBuildChildEnvErrorsNeverCarrySecretValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new secret: %v", err)
 	}
-	_, err = BuildChildEnv("bogus", &secret, nil)
+	_, err = BuildChildEnv("bogus", &secret, nil, "/run/home")
 	if err == nil {
 		t.Fatal("expected an error")
 	}
@@ -147,11 +162,11 @@ func TestBuildChildEnvIsDeterministic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new secret: %v", err)
 	}
-	first, err := BuildChildEnv(TeamCredential, &secret, []string{"PATH=/bin", "HOME=/home/a"})
+	first, err := BuildChildEnv(TeamCredential, &secret, []string{"PATH=/bin", "HOME=/home/a"}, "/run/home")
 	if err != nil {
 		t.Fatalf("build env: %v", err)
 	}
-	second, err := BuildChildEnv(TeamCredential, &secret, []string{"HOME=/home/a", "PATH=/bin"})
+	second, err := BuildChildEnv(TeamCredential, &secret, []string{"HOME=/home/a", "PATH=/bin"}, "/run/home")
 	if err != nil {
 		t.Fatalf("build env: %v", err)
 	}

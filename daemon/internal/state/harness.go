@@ -17,6 +17,8 @@ var (
 	ErrWorktreeLockOwner = errors.New("worktree lock is owned by another run")
 	// ErrWorktreeStopProofRequired reports a release without a WaitStopped proof.
 	ErrWorktreeStopProofRequired = errors.New("worktree release requires a same-owner WaitStopped proof")
+	// ErrWorktreeReleaseNotProven reports a release with no durable supervisor receipt.
+	ErrWorktreeReleaseNotProven = errors.New("worktree release requires a durable supervisor stop receipt")
 )
 
 const worktreeSchema = `
@@ -82,17 +84,127 @@ CREATE TABLE IF NOT EXISTS harness_proposals (
   base_content_sha256 TEXT NOT NULL DEFAULT '',
   unified_diff TEXT NOT NULL,
   managed_keys TEXT NOT NULL DEFAULT '[]',
+  managed_patch TEXT NOT NULL DEFAULT '',
+  preview_sha256 TEXT NOT NULL DEFAULT '',
   state TEXT NOT NULL,
+  consented_at TEXT NOT NULL DEFAULT '',
+  applied_at TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS worktree_releases (
+  worktree_id TEXT NOT NULL,
+  owner_run_id TEXT NOT NULL,
+  owner_session_id TEXT NOT NULL,
+  os_mechanism TEXT NOT NULL,
+  pid INTEGER NOT NULL,
+  proven_at TEXT NOT NULL,
+  acknowledged_at TEXT,
+  PRIMARY KEY (worktree_id, owner_run_id)
+);
 `
+
+// harnessProposalColumns are added to a pre-existing harness_proposals table so
+// an upgraded database keeps the reviewed patch and preview binding.
+var harnessProposalColumns = []struct{ name, definition string }{
+	{"managed_patch", "TEXT NOT NULL DEFAULT ''"},
+	{"preview_sha256", "TEXT NOT NULL DEFAULT ''"},
+	{"consented_at", "TEXT NOT NULL DEFAULT ''"},
+	{"applied_at", "TEXT NOT NULL DEFAULT ''"},
+}
 
 func (s *Store) applyWorktreeSchema(ctx context.Context) error {
 	if _, err := s.writeDB.ExecContext(ctx, worktreeSchema); err != nil {
 		return fmt.Errorf("apply worktree schema: %w", classify(err))
 	}
+	if err := s.ensureColumn(ctx, "enrollment", "scope", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	for _, column := range harnessProposalColumns {
+		if err := s.ensureColumn(ctx, "harness_proposals", column.name, column.definition); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// ensureColumn adds one column when an existing table predates it.
+func (s *Store) ensureColumn(ctx context.Context, table, column, definition string) error {
+	rows, err := s.writeDB.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return fmt.Errorf("inspect %s columns: %w", table, classify(err))
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var position int
+		var name, kind string
+		var notNull, primaryKey int
+		var defaultValue any
+		if err := rows.Scan(&position, &name, &kind, &notNull, &defaultValue, &primaryKey); err != nil {
+			return classify(err)
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return classify(err)
+	}
+	rows.Close()
+	if _, err := s.writeDB.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+column+` `+definition); err != nil {
+		return fmt.Errorf("add %s.%s: %w", table, column, classify(err))
+	}
+	return nil
+}
+
+// AdoptEnrollmentScope binds every cached harness and worktree row to the
+// enrollment that produced it. When the persisted scope is absent or belongs to
+// another Control/instance pair, the namespaced state is cleared before use so
+// a replacement enrollment can never inherit foreign authority.
+func (s *Store) AdoptEnrollmentScope(ctx context.Context, scope string) error {
+	if scope == "" {
+		return errors.New("enrollment scope is required")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	var stored string
+	err := s.writeDB.QueryRowContext(ctx, `SELECT scope FROM enrollment WHERE id = 1`).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read enrollment scope: %w", classify(err))
+	}
+	if stored == scope {
+		return nil
+	}
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return classify(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, table := range []string{
+		"local_worktrees",
+		"local_worktree_locks",
+		"worktree_releases",
+		"harness_bundles",
+		"harness_state",
+		"harness_approvals",
+		"harness_proposals",
+	} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
+			return fmt.Errorf("clear foreign enrollment state in %s: %w", table, classify(err))
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE enrollment SET scope = ? WHERE id = 1`, scope); err != nil {
+		return fmt.Errorf("bind enrollment scope: %w", classify(err))
+	}
+	return classify(tx.Commit())
 }
 
 // Worktree is one physically identified Git worktree on this host.
@@ -602,9 +714,14 @@ type Proposal struct {
 	BaseContentSHA256 string
 	UnifiedDiff       string
 	ManagedKeys       []string
-	State             string
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	// ManagedPatch is the bounded, scrubbed patch the reviewer consented to.
+	ManagedPatch  []byte
+	PreviewSHA256 string
+	State         string
+	ConsentedAt   time.Time
+	AppliedAt     time.Time
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // SaveProposal upserts one merge proposal.
@@ -637,8 +754,9 @@ func (s *Store) SaveProposal(ctx context.Context, proposal Proposal) error {
 	_, err = s.writeDB.ExecContext(ctx, `
 INSERT INTO harness_proposals
   (proposal_id, artifact_id, target_path, bundle_revision_id, manifest_sha256, content_sha256,
-   base_content_sha256, unified_diff, managed_keys, state, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+   base_content_sha256, unified_diff, managed_keys, managed_patch, preview_sha256, state,
+   consented_at, applied_at, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (proposal_id) DO UPDATE SET
   artifact_id = excluded.artifact_id,
   target_path = excluded.target_path,
@@ -648,11 +766,16 @@ ON CONFLICT (proposal_id) DO UPDATE SET
   base_content_sha256 = excluded.base_content_sha256,
   unified_diff = excluded.unified_diff,
   managed_keys = excluded.managed_keys,
+  managed_patch = excluded.managed_patch,
+  preview_sha256 = excluded.preview_sha256,
   state = excluded.state,
+  consented_at = excluded.consented_at,
+  applied_at = excluded.applied_at,
   updated_at = excluded.updated_at`,
 		proposal.ProposalID, proposal.ArtifactID, proposal.TargetPath, proposal.BundleRevisionID,
 		proposal.ManifestSHA256, proposal.ContentSHA256, proposal.BaseContentSHA256,
-		proposal.UnifiedDiff, string(encodedKeys), proposal.State,
+		proposal.UnifiedDiff, string(encodedKeys), string(proposal.ManagedPatch), proposal.PreviewSHA256,
+		proposal.State, formatOptionalTime(proposal.ConsentedAt), formatOptionalTime(proposal.AppliedAt),
 		formatTime(proposal.CreatedAt), formatTime(proposal.UpdatedAt))
 	if err != nil {
 		return fmt.Errorf("save proposal: %w", classify(err))
@@ -664,7 +787,8 @@ ON CONFLICT (proposal_id) DO UPDATE SET
 func (s *Store) Proposals(ctx context.Context) ([]Proposal, error) {
 	rows, err := s.readDB.QueryContext(ctx, `
 SELECT proposal_id, artifact_id, target_path, bundle_revision_id, manifest_sha256, content_sha256,
-       base_content_sha256, unified_diff, managed_keys, state, created_at, updated_at
+       base_content_sha256, unified_diff, managed_keys, managed_patch, preview_sha256, state,
+       consented_at, applied_at, created_at, updated_at
 FROM harness_proposals ORDER BY created_at, proposal_id`)
 	if err != nil {
 		return nil, classify(err)
@@ -674,16 +798,30 @@ FROM harness_proposals ORDER BY created_at, proposal_id`)
 	var proposals []Proposal
 	for rows.Next() {
 		var proposal Proposal
-		var managedKeys, createdAt, updatedAt string
+		var managedKeys, managedPatch, consentedAt, appliedAt, createdAt, updatedAt string
 		if err := rows.Scan(
 			&proposal.ProposalID, &proposal.ArtifactID, &proposal.TargetPath, &proposal.BundleRevisionID,
 			&proposal.ManifestSHA256, &proposal.ContentSHA256, &proposal.BaseContentSHA256,
-			&proposal.UnifiedDiff, &managedKeys, &proposal.State, &createdAt, &updatedAt,
+			&proposal.UnifiedDiff, &managedKeys, &managedPatch, &proposal.PreviewSHA256,
+			&proposal.State, &consentedAt, &appliedAt, &createdAt, &updatedAt,
 		); err != nil {
 			return nil, classify(err)
 		}
 		if err := json.Unmarshal([]byte(managedKeys), &proposal.ManagedKeys); err != nil {
 			return nil, fmt.Errorf("decode managed keys: %w", err)
+		}
+		if managedPatch != "" {
+			proposal.ManagedPatch = []byte(managedPatch)
+		}
+		if consentedAt != "" {
+			if proposal.ConsentedAt, err = parseTime(consentedAt); err != nil {
+				return nil, err
+			}
+		}
+		if appliedAt != "" {
+			if proposal.AppliedAt, err = parseTime(appliedAt); err != nil {
+				return nil, err
+			}
 		}
 		if proposal.CreatedAt, err = parseTime(createdAt); err != nil {
 			return nil, err
@@ -694,4 +832,150 @@ FROM harness_proposals ORDER BY created_at, proposal_id`)
 		proposals = append(proposals, proposal)
 	}
 	return proposals, classify(rows.Err())
+}
+
+// WorktreeRelease is the durable supervisor stop receipt for one writer run.
+// It is written after the process tree is proven gone, before the Control
+// release is attempted, so a lost response replays instead of losing evidence.
+type WorktreeRelease struct {
+	WorktreeID     string
+	OwnerRunID     string
+	OwnerSessionID string
+	OSMechanism    string
+	Pid            int
+	ProvenAt       time.Time
+	AcknowledgedAt time.Time
+}
+
+// RecordWorktreeRelease journals a proven stop for one exact writer owner.
+// Re-recording the same owner is idempotent; a different session keeps the
+// earlier unacknowledged receipt so replay stays stable.
+func (s *Store) RecordWorktreeRelease(ctx context.Context, release WorktreeRelease) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if release.WorktreeID == "" || release.OwnerRunID == "" || release.OwnerSessionID == "" {
+		return ErrWorktreeReleaseNotProven
+	}
+	if release.OSMechanism == "" {
+		return ErrWorktreeReleaseNotProven
+	}
+	if release.ProvenAt.IsZero() {
+		release.ProvenAt = time.Now().UTC()
+	}
+
+	_, err := s.writeDB.ExecContext(ctx, `
+INSERT INTO worktree_releases
+  (worktree_id, owner_run_id, owner_session_id, os_mechanism, pid, proven_at, acknowledged_at)
+VALUES (?, ?, ?, ?, ?, ?, NULL)
+ON CONFLICT (worktree_id, owner_run_id) DO UPDATE SET
+  owner_session_id = worktree_releases.owner_session_id,
+  os_mechanism = excluded.os_mechanism,
+  pid = excluded.pid,
+  proven_at = excluded.proven_at`,
+		release.WorktreeID, release.OwnerRunID, release.OwnerSessionID,
+		release.OSMechanism, release.Pid, formatTime(release.ProvenAt))
+	if err != nil {
+		return fmt.Errorf("record worktree release: %w", classify(err))
+	}
+	return nil
+}
+
+// WorktreeReleaseFor returns the durable stop receipt for one owner, if any.
+func (s *Store) WorktreeReleaseFor(ctx context.Context, worktreeID, ownerRunID string) (*WorktreeRelease, error) {
+	row := s.readDB.QueryRowContext(ctx, `
+SELECT worktree_id, owner_run_id, owner_session_id, os_mechanism, pid, proven_at, acknowledged_at
+FROM worktree_releases WHERE worktree_id = ? AND owner_run_id = ?`, worktreeID, ownerRunID)
+
+	var release WorktreeRelease
+	var provenAt string
+	var acknowledgedAt sql.NullString
+	if err := row.Scan(
+		&release.WorktreeID, &release.OwnerRunID, &release.OwnerSessionID, &release.OSMechanism,
+		&release.Pid, &provenAt, &acknowledgedAt,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, classify(err)
+	}
+	var err error
+	if release.ProvenAt, err = parseTime(provenAt); err != nil {
+		return nil, err
+	}
+	if acknowledgedAt.Valid {
+		if release.AcknowledgedAt, err = parseTime(acknowledgedAt.String); err != nil {
+			return nil, err
+		}
+	}
+	return &release, nil
+}
+
+// PendingWorktreeReleases lists proven stops whose Control release never landed.
+func (s *Store) PendingWorktreeReleases(ctx context.Context) ([]WorktreeRelease, error) {
+	rows, err := s.readDB.QueryContext(ctx, `
+SELECT worktree_id, owner_run_id, owner_session_id, os_mechanism, pid, proven_at
+FROM worktree_releases WHERE acknowledged_at IS NULL
+ORDER BY proven_at, worktree_id`)
+	if err != nil {
+		return nil, classify(err)
+	}
+	defer rows.Close()
+
+	var releases []WorktreeRelease
+	for rows.Next() {
+		var release WorktreeRelease
+		var provenAt string
+		if err := rows.Scan(
+			&release.WorktreeID, &release.OwnerRunID, &release.OwnerSessionID,
+			&release.OSMechanism, &release.Pid, &provenAt,
+		); err != nil {
+			return nil, classify(err)
+		}
+		if release.ProvenAt, err = parseTime(provenAt); err != nil {
+			return nil, err
+		}
+		releases = append(releases, release)
+	}
+	return releases, classify(rows.Err())
+}
+
+// AcknowledgeWorktreeRelease records that Control accepted the release, then
+// clears the local claim for exactly that owner.
+func (s *Store) AcknowledgeWorktreeRelease(ctx context.Context, worktreeID, ownerRunID string, at time.Time) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	result, err := s.writeDB.ExecContext(ctx, `
+UPDATE worktree_releases SET acknowledged_at = ?
+WHERE worktree_id = ? AND owner_run_id = ? AND acknowledged_at IS NULL`,
+		formatTime(at), worktreeID, ownerRunID)
+	if err != nil {
+		return fmt.Errorf("acknowledge worktree release: %w", classify(err))
+	}
+	if affected, err := result.RowsAffected(); err == nil && affected == 0 {
+		var acknowledged sql.NullString
+		if err := s.writeDB.QueryRowContext(ctx, `
+SELECT acknowledged_at FROM worktree_releases WHERE worktree_id = ? AND owner_run_id = ?`,
+			worktreeID, ownerRunID).Scan(&acknowledged); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrWorktreeReleaseNotProven
+			}
+			return fmt.Errorf("read worktree release: %w", classify(err))
+		}
+		if !acknowledged.Valid {
+			return ErrWorktreeReleaseNotProven
+		}
+	}
+	_, err = s.writeDB.ExecContext(ctx, `
+DELETE FROM local_worktree_locks
+WHERE worktree_id = ? AND owner_run_id = ?`,
+		worktreeID, ownerRunID)
+	if err != nil {
+		return fmt.Errorf("clear released worktree lock: %w", classify(err))
+	}
+	return nil
 }

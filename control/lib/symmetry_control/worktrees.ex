@@ -22,6 +22,8 @@ defmodule SymmetryControl.Worktrees do
           | :worktree_identity_conflict
           | :worktree_not_found
 
+  @ack_schema "symmetry.v2.worktree_ack"
+
   @spec register(map(), Credential.t()) ::
           {:ok, {:created | :updated, map()}} | {:error, register_error()}
   def register(attrs, %Credential{kind: :instance_token, instance_id: instance_id}) do
@@ -29,12 +31,15 @@ defmodule SymmetryControl.Worktrees do
       Repo.transaction(fn ->
         instance = instance_row!(instance_id)
 
+        # Every identity constraint Control enforces is resolved here, so a
+        # colliding physical id never reaches an unhandled unique violation.
         existing =
           Repo.one(
             from w in "worktrees",
               where:
                 w.instance_id == ^instance.id and
                   (w.git_dir_fs_id == ^attrs["git_dir_fs_id"] or
+                     w.toplevel_fs_id == ^attrs["toplevel_fs_id"] or
                      w.local_worktree_id == ^attrs["worktree_id"]),
               select: %{
                 id: w.id,
@@ -88,36 +93,42 @@ defmodule SymmetryControl.Worktrees do
         harness = attrs["harness"] || %{}
         provenance = harness["provenance"] || %{}
 
-        Repo.insert_all(
-          "instance_harness_status",
-          [
-            %{
-              instance_id: instance.id,
-              bundle_revision_id: cast_uuid(harness["bundle_revision_id"]),
-              manifest_sha256: harness["manifest_sha256"],
-              drift: harness["drift"] || %{},
-              provenance: %{"entries" => provenance},
-              harnesses: %{"reports" => attrs["harnesses"] || []},
-              generated_at: cast_datetime(attrs["generated_at"]),
-              reported_at: now,
-              inserted_at: now,
-              updated_at: now
-            }
-          ],
-          on_conflict:
-            {:replace,
-             [
-               :bundle_revision_id,
-               :manifest_sha256,
-               :drift,
-               :provenance,
-               :harnesses,
-               :generated_at,
-               :reported_at,
-               :updated_at
-             ]},
-          conflict_target: :instance_id
-        )
+        case validate_bundle_reference(instance.team_id, harness["bundle_revision_id"]) do
+          :ok ->
+            Repo.insert_all(
+              "instance_harness_status",
+              [
+                %{
+                  instance_id: instance.id,
+                  bundle_revision_id: cast_uuid(harness["bundle_revision_id"]),
+                  manifest_sha256: harness["manifest_sha256"],
+                  drift: harness["drift"] || %{},
+                  provenance: %{"entries" => provenance},
+                  harnesses: %{"reports" => attrs["harnesses"] || []},
+                  generated_at: cast_datetime(attrs["generated_at"]),
+                  reported_at: now,
+                  inserted_at: now,
+                  updated_at: now
+                }
+              ],
+              on_conflict:
+                {:replace,
+                 [
+                   :bundle_revision_id,
+                   :manifest_sha256,
+                   :drift,
+                   :provenance,
+                   :harnesses,
+                   :generated_at,
+                   :reported_at,
+                   :updated_at
+                 ]},
+              conflict_target: :instance_id
+            )
+
+          {:error, reason} ->
+            Repo.rollback(reason)
+        end
 
         %{
           instance_id: instance_id,
@@ -139,36 +150,49 @@ defmodule SymmetryControl.Worktrees do
       run = run_row!(instance.id, attrs["owner_run_id"])
 
       if run.state not in @active_run_states, do: Repo.rollback(:run_not_active)
+      # The authoritative run decides whether a writer claim is admissible at all.
+      if run.access_mode != "writer", do: Repo.rollback(:run_not_writer)
 
       claim = lock_claim(instance.id, worktree.id) || insert_claim!(instance.id, worktree.id)
       owner_run = dump_uuid(attrs["owner_run_id"])
+      owner_fence = %{"owner_session_id" => attrs["owner_session_id"]}
 
-      if is_nil(claim.owner_run_id) or claim.owner_run_id == owner_run do
-        lock_version = (claim.lock_version || 1) + 1
+      cond do
+        # A stop-fenced or switch-owned claim is never overwritten by a turn claim.
+        not is_nil(claim.fenced_until_stop_of_run_id) ->
+          Repo.rollback(:worktree_claim_conflict)
 
-        Repo.update_all(
-          from(c in "worktree_claims",
-            where: c.instance_id == ^instance.id and c.worktree_id == ^worktree.id
-          ),
-          set: [
-            owner_run_id: owner_run,
-            owner_fence: %{"owner_session_id" => attrs["owner_session_id"]},
-            fenced_until_stop_of_run_id: nil,
-            lock_version: lock_version,
-            updated_at: now()
-          ]
-        )
+        not is_nil(claim.active_switch_id) ->
+          Repo.rollback(:worktree_claim_conflict)
 
-        ack(
-          instance_id,
-          worktree.id,
-          attrs,
-          "writer",
-          lock_version,
-          if(is_nil(claim.owner_run_id), do: "updated", else: "retained")
-        )
-      else
-        Repo.rollback(:worktree_claim_conflict)
+        is_nil(claim.owner_run_id) or
+            (claim.owner_run_id == owner_run and claim.owner_fence == owner_fence) ->
+          lock_version = (claim.lock_version || 1) + 1
+
+          Repo.update_all(
+            from(c in "worktree_claims",
+              where: c.instance_id == ^instance.id and c.worktree_id == ^worktree.id
+            ),
+            set: [
+              owner_run_id: owner_run,
+              owner_fence: owner_fence,
+              fenced_until_stop_of_run_id: nil,
+              lock_version: lock_version,
+              updated_at: now()
+            ]
+          )
+
+          ack(
+            instance_id,
+            worktree.id,
+            attrs,
+            "writer",
+            lock_version,
+            if(is_nil(claim.owner_run_id), do: "updated", else: "retained")
+          )
+
+        true ->
+          Repo.rollback(:worktree_claim_conflict)
       end
     end)
   end
@@ -182,6 +206,7 @@ defmodule SymmetryControl.Worktrees do
       worktree = worktree_row!(instance.id, attrs["local_worktree_id"])
       claim = lock_claim(instance.id, worktree.id)
       owner_run = dump_uuid(attrs["owner_run_id"])
+      owner_fence = %{"owner_session_id" => attrs["owner_session_id"]}
 
       cond do
         is_nil(claim) ->
@@ -191,6 +216,13 @@ defmodule SymmetryControl.Worktrees do
           ack(instance_id, worktree.id, attrs, "unclaimed", claim.lock_version, "released")
 
         claim.owner_run_id != owner_run ->
+          Repo.rollback(:worktree_claim_conflict)
+
+        claim.owner_fence != owner_fence ->
+          Repo.rollback(:worktree_claim_conflict)
+
+        # A switch handoff owns this fence; only its stop-proof receipt clears it.
+        not is_nil(claim.active_switch_id) or not is_nil(claim.fenced_until_stop_of_run_id) ->
           Repo.rollback(:worktree_claim_conflict)
 
         true ->
@@ -223,6 +255,7 @@ defmodule SymmetryControl.Worktrees do
     owner = claim && claim.owner_run_id
 
     %{
+      schema_version: @ack_schema,
       instance_id: instance_id,
       worktree_id: uuid_text(worktree_id_bin),
       local_worktree_id: attrs["worktree_id"],
@@ -238,7 +271,6 @@ defmodule SymmetryControl.Worktrees do
     now = now()
 
     %{
-      id: Ecto.UUID.bingenerate(),
       instance_id: instance.id,
       local_worktree_id: attrs["worktree_id"],
       git_dir_fs_id: attrs["git_dir_fs_id"],
@@ -263,6 +295,7 @@ defmodule SymmetryControl.Worktrees do
       from(w in "worktrees", where: w.id == ^id),
       set: [
         display_path: attrs["display_path"] || attrs["toplevel"],
+        git_common_dir_fs_id: attrs["git_common_dir_fs_id"] || "",
         read_only: attrs["read_only"] || %{},
         reported_at: now,
         updated_at: now
@@ -309,18 +342,46 @@ defmodule SymmetryControl.Worktrees do
       Repo.one(
         from r in "runs",
           where: r.id == ^dump_uuid(run_id) and r.instance_id == ^instance_id,
-          select: %{id: r.id, state: r.state},
+          select: %{id: r.id, state: r.state, access_mode: r.access_mode, harness_session_id: r.harness_session_id},
           lock: "FOR UPDATE"
       )
 
     run || Repo.rollback(:run_not_found)
   end
 
+  # A heartbeat may only cite a bundle revision this team published, so a
+  # replacement enrollment can never persist foreign or nonexistent provenance.
+  defp validate_bundle_reference(_team_id, nil), do: :ok
+
+  defp validate_bundle_reference(team_id, revision_id) do
+    case dump_uuid(revision_id) do
+      nil ->
+        {:error, :bundle_revision_not_found}
+
+      revision ->
+        if Repo.one(
+             from r in "harness_bundle_revisions",
+               where: r.id == ^revision and r.team_id == ^team_id,
+               select: r.id
+           ) do
+          :ok
+        else
+          {:error, :bundle_revision_not_found}
+        end
+    end
+  end
+
   defp lock_claim(instance_id, worktree_id) do
     Repo.one(
       from c in "worktree_claims",
         where: c.instance_id == ^instance_id and c.worktree_id == ^worktree_id,
-        select: %{owner_run_id: c.owner_run_id, lock_version: c.lock_version},
+        select: %{
+          owner_run_id: c.owner_run_id,
+          owner_fence: c.owner_fence,
+          active_switch_id: c.active_switch_id,
+          fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
+          lock_version: c.lock_version
+        },
         lock: "FOR UPDATE"
     )
   end
@@ -340,11 +401,18 @@ defmodule SymmetryControl.Worktrees do
       }
     ])
 
-    %{owner_run_id: nil, lock_version: 1}
+    %{
+      owner_run_id: nil,
+      owner_fence: nil,
+      active_switch_id: nil,
+      fenced_until_stop_of_run_id: nil,
+      lock_version: 1
+    }
   end
 
   defp ack(instance_id, worktree_id, attrs, state, lock_version, outcome) do
     %{
+      schema_version: @ack_schema,
       instance_id: instance_id,
       worktree_id: uuid_text(worktree_id),
       local_worktree_id: attrs["local_worktree_id"] || attrs["worktree_id"],

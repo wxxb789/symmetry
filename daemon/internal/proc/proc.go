@@ -4,6 +4,7 @@ package proc
 import (
 	"context"
 	"errors"
+	"os"
 	"time"
 )
 
@@ -19,6 +20,13 @@ type Spec struct {
 	Path string
 	Args []string
 	Dir  string
+	// Env replaces the inherited environment when non-nil.
+	Env []string
+	// Stdout and Stderr receive child output. The caller keeps the read ends;
+	// the write ends are inherited by the child and closed in the parent once it
+	// is created, so end-of-file means no supervised member still holds them.
+	Stdout *os.File
+	Stderr *os.File
 }
 
 // pollInterval is the bounded wait granularity used while proving tree disappearance.

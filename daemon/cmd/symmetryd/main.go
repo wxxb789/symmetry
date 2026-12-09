@@ -58,6 +58,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runClaim(ctx, args[1:], stdout)
 	case "release":
 		return runRelease(ctx, args[1:], stdout)
+	case "launch":
+		return runLaunch(ctx, args[1:], stdout)
 	case "harness":
 		return runHarness(ctx, args[1:], stdout)
 	case "heartbeat":
@@ -307,7 +309,22 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 		result.Replayed,
 		result.Pending,
 	)
-	return errors.Join(err, writeErr)
+	if writeErr != nil {
+		return errors.Join(err, writeErr)
+	}
+
+	runtime, runtimeErr := openRuntimeAt(ctx, loaded.StatePath)
+	if runtimeErr != nil {
+		return errors.Join(err, runtimeErr)
+	}
+	defer runtime.close()
+	released, releaseErr := replayWorktreeReleases(ctx, runtime, stdout)
+	if released > 0 {
+		if _, writeErr := fmt.Fprintf(stdout, "replayed %d worktree release(s)\n", released); writeErr != nil {
+			return errors.Join(err, releaseErr, writeErr)
+		}
+	}
+	return errors.Join(err, releaseErr)
 }
 
 func platform() (string, string, error) {
@@ -340,7 +357,8 @@ Usage:
   symmetryd worktree status --path DIR
   symmetryd worktree register --path DIR
   symmetryd claim --path DIR --run ID --session ID
-  symmetryd release --path DIR --run ID --session ID --wait-stopped [--mechanism MECHANISM]
+  symmetryd launch --path DIR --run ID --session ID --credential team|local [--credential-name NAME] [--claim ID --generation N --runtime-epoch N] -- COMMAND
+  symmetryd release --path DIR --run ID --session ID
   symmetryd harness sync
   symmetryd harness status
   symmetryd harness apply-merge --proposal ID
