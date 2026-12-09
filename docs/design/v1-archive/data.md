@@ -1,3 +1,5 @@
+> **ARCHIVED DESIGN (v1):** Superseded by the [Symmetry v2 Core Design](../README.md). Retained as historical architecture provenance for the v1 baseline; not an active implementation target.
+
 # Relational contract and migration
 
 Normative target; PostgreSQL/Ecto, UUID primary keys, UTC microsecond timestamps.
