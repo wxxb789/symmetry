@@ -65,10 +65,11 @@ defmodule SymmetryControl.ArchiveDreamingTest do
 
     assert {:ok, claim} = Dreaming.claim(ctx.project.id, owner: "worker-a")
     assert length(claim.turns) == 2
-    assert claim.reserved_budget_microusd == 100_000
+    expected_reserved = max(100_000, Dreaming.worst_case_attempt_microusd(byte_size(Jason.encode!(claim.prompt)), 8_000))
+    assert claim.reserved_budget_microusd == expected_reserved
 
     attempt = Repo.get!(DreamClaimAttempt, claim.attempt_id)
-    assert attempt.reserved_budget_microusd == 100_000
+    assert attempt.reserved_budget_microusd == expected_reserved
     assert attempt.finished_at == nil
 
     inputs = Repo.all(from(i in DreamAttemptInput, where: i.claim_attempt_id == ^claim.attempt_id))
@@ -90,7 +91,7 @@ defmodule SymmetryControl.ArchiveDreamingTest do
 
     prior = Repo.get!(DreamClaimAttempt, first.attempt_id)
     assert prior.finished_at == nil
-    assert prior.reserved_budget_microusd == 100_000
+    assert prior.reserved_budget_microusd == first.reserved_budget_microusd
 
     current = Repo.get!(DreamBatchClaim, first.claim_id)
     assert current.claim_owner == "worker-b"

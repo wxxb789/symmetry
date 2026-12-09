@@ -303,11 +303,24 @@ defmodule SymmetryControl.Runs do
   defp propagate_run_outcome_to_sessions!(run_id, state) when state in ["succeeded", "failed", "aborted"] do
     Repo.query!(
       """
+      WITH target_sessions AS (
+        SELECT DISTINCT s.id
+        FROM collected_sessions s
+        JOIN run_session_segments rss ON rss.session_id = s.id
+        WHERE rss.run_id = $1::uuid
+        ORDER BY s.id ASC
+      ),
+      locked_sessions AS (
+        SELECT s.id
+        FROM collected_sessions s
+        JOIN target_sessions ts ON ts.id = s.id
+        ORDER BY s.id ASC
+        FOR UPDATE
+      )
       UPDATE collected_sessions s
       SET outcome = $2
-      FROM run_session_segments rss
-      WHERE rss.run_id = $1::uuid
-        AND rss.session_id = s.id
+      FROM locked_sessions ls
+      WHERE s.id = ls.id
       """,
       [Ecto.UUID.dump!(run_id), state]
     )

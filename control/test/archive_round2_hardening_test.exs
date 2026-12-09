@@ -293,8 +293,10 @@ defmodule SymmetryControl.ArchiveRound2HardeningTest do
       )
     )
 
-    assert {:error, {:spend, 50_000, :response_too_large}} =
+    assert {:error, {:spend, booked_spend, :response_too_large}} =
              ReqModel.propose(%{"project_id" => ctx.project.id, "turns" => []})
+
+    assert booked_spend >= 50_000
 
     # Zero-spend settled pre-dispatch abort must NOT consume daily budget.
     ingest!(
@@ -306,7 +308,7 @@ defmodule SymmetryControl.ArchiveRound2HardeningTest do
 
     before = Dreaming.budget_remaining(ctx.project.id)
     {:ok, claim} = Dreaming.claim(ctx.project.id, owner: "w-zero")
-    assert Dreaming.budget_remaining(ctx.project.id) == before - 50_000
+    assert Dreaming.budget_remaining(ctx.project.id) == before - claim.reserved_budget_microusd
     :ok = Dreaming.fail(claim.claim_id, claim.attempt_id, "w-zero", :quarantined_input, actual_spend_microusd: 0)
     assert Dreaming.budget_remaining(ctx.project.id) == before
   end

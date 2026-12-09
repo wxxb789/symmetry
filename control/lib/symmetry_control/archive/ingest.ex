@@ -193,11 +193,6 @@ defmodule SymmetryControl.Archive.Ingest do
       Repo.rollback(:project_mismatch)
     end
 
-    # Re-read locked run outcome after session lock so concurrent terminal
-    # settlement cannot race past first-segment admission.
-    run_info = refresh_run_state!(run_info)
-    outcome = derive_outcome(session, run_info)
-
     seed_info = resolve_seed!(locked, session)
 
     incoming = session["turns"] || []
@@ -216,6 +211,8 @@ defmodule SymmetryControl.Archive.Ingest do
 
     response = %{
       "session_id" => locked.id,
+      "harness_kind" => locked.harness_kind,
+      "native_session_id" => locked.native_session_id,
       "incarnation_seq" => effective_incarnation,
       "turns" =>
         Enum.map(inserted, fn {row, _turn, replayed} ->
@@ -261,18 +258,6 @@ defmodule SymmetryControl.Archive.Ingest do
     end
   end
 
-  defp refresh_run_state!(nil), do: nil
-
-  defp refresh_run_state!(%{run_id: run_id} = run_info) do
-    case Repo.query!(
-           "SELECT state FROM runs WHERE id = $1::uuid FOR SHARE",
-           [UUID.dump(run_id)]
-         ) do
-      %{rows: [[state]]} -> %{run_info | state: state}
-      _ -> run_info
-    end
-  end
-
   defp derive_outcome(_session, %{state: run_state}) when run_state in @terminal_outcomes, do: run_state
 
   # Never accept client-supplied outcome for a nonterminal managed run; the
@@ -309,8 +294,10 @@ defmodule SymmetryControl.Archive.Ingest do
 
       case Repo.all(query) do
         [source_id] ->
-          seeded_inc = translate_source_incarnation(source_id, incoming_session["seeded_from_incarnation_seq"])
           seeded_up_to = incoming_session["seeded_up_to_turn_seq"]
+
+          seeded_inc =
+            translate_source_incarnation(source_id, incoming_session["seeded_from_incarnation_seq"], seeded_up_to)
 
           Repo.update_all(
             from(s in CollectedSession, where: s.id == ^session.id),
@@ -344,23 +331,65 @@ defmodule SymmetryControl.Archive.Ingest do
   defp incoming_target_incarnation(%{"turns" => [%{"incarnation_seq" => inc} | _]}) when is_integer(inc), do: inc
   defp incoming_target_incarnation(_), do: 1
 
-  defp translate_source_incarnation(_source_id, nil), do: nil
+  defp translate_source_incarnation(_source_id, nil, _seeded_up_to), do: nil
 
-  defp translate_source_incarnation(source_id, source_inc) when is_integer(source_inc) do
+  # Resolve a source incarnation strictly from verified Control evidence:
+  # 1. Exact mapping in `collected_session_incarnations` for `(source_id, source_inc)`
+  #    verified to hold turns on the source session (respecting `seeded_up_to` if present).
+  # 2. Otherwise leave unresolved (`nil`) instead of guessing a raw unmapped integer
+  #    that may belong to a different source incarnation or never existed.
+  defp translate_source_incarnation(source_id, source_inc, seeded_up_to) when is_integer(source_inc) do
+    source_uuid = UUID.dump(source_id)
+
     case Repo.query!(
            """
            SELECT control_incarnation_seq
            FROM collected_session_incarnations
            WHERE session_id = $1::uuid AND source_incarnation_seq = $2
            """,
-           [UUID.dump(source_id), source_inc]
+           [source_uuid, source_inc]
          ) do
-      %{rows: [[ctrl_inc]]} -> ctrl_inc
-      %{rows: []} -> source_inc
+      %{rows: [[ctrl_inc]]} ->
+        if source_incarnation_exists?(source_uuid, ctrl_inc, seeded_up_to), do: ctrl_inc
+
+      %{rows: []} ->
+        nil
     end
   end
 
-  defp translate_source_incarnation(_source_id, other), do: other
+  defp translate_source_incarnation(_source_id, _other, _seeded_up_to), do: nil
+
+  defp source_incarnation_exists?(source_uuid, ctrl_inc, seeded_up_to) do
+    if is_integer(seeded_up_to) and seeded_up_to >= 1 do
+      case Repo.query!(
+             """
+             SELECT 1
+             FROM collected_turns
+             WHERE session_id = $1::uuid
+               AND incarnation_seq = $2
+               AND turn_seq <= $3
+             LIMIT 1
+             """,
+             [source_uuid, ctrl_inc, seeded_up_to]
+           ) do
+        %{rows: [[1]]} -> true
+        _ -> false
+      end
+    else
+      case Repo.query!(
+             """
+             SELECT 1
+             FROM collected_turns
+             WHERE session_id = $1::uuid AND incarnation_seq = $2
+             LIMIT 1
+             """,
+             [source_uuid, ctrl_inc]
+           ) do
+        %{rows: [[1]]} -> true
+        _ -> false
+      end
+    end
+  end
 
   defp load_incarnation_map(session_id) do
     %{rows: rows} =
@@ -395,7 +424,18 @@ defmodule SymmetryControl.Archive.Ingest do
 
   defp ingest_turns!(session, incoming, inc_map, seed_info) do
     max_mapped_inc = inc_map |> Map.values() |> Enum.max(fn -> 0 end)
-    current_max = max(session.current_incarnation_seq, max_mapped_inc)
+    # High-water mark of ALL Control incarnations ever allocated on this session.
+    # When `inc_map` is empty (brand-new session with no committed turns yet),
+    # allow the first source incarnation to keep its own coordinate (e.g. 1).
+    # Once ANY Control incarnation has been allocated, unmapped source incarnations
+    # MUST allocate strictly above the high-water mark so retired Control
+    # incarnations (which still hold immutable historical turns) are NEVER reused.
+    high_water =
+      if inc_map == %{} and session.turn_count == 0 and session.max_committed_turn_seq == 0 do
+        0
+      else
+        max(session.current_incarnation_seq, max_mapped_inc)
+      end
 
     grouped_sources =
       incoming
@@ -404,19 +444,19 @@ defmodule SymmetryControl.Archive.Ingest do
 
     used_control_incs = inc_map |> Map.values() |> MapSet.new()
 
-    # Assign an injective candidate Control incarnation for each incoming source incarnation.
+    # Assign a monotonic, non-reusing candidate Control incarnation for each incoming source incarnation.
     {candidate_map, used_after_candidates, max_after_candidates} =
-      Enum.reduce(grouped_sources, {inc_map, used_control_incs, current_max}, fn src_inc, {map_acc, used_acc, max_acc} ->
+      Enum.reduce(grouped_sources, {inc_map, used_control_incs, high_water}, fn src_inc, {map_acc, used_acc, max_acc} ->
         case Map.fetch(map_acc, src_inc) do
           {:ok, existing_ctrl} ->
             {map_acc, MapSet.put(used_acc, existing_ctrl), max(max_acc, existing_ctrl)}
 
           :error ->
-            if MapSet.member?(used_acc, src_inc) do
+            if src_inc > max_acc and not MapSet.member?(used_acc, src_inc) do
+              {Map.put(map_acc, src_inc, src_inc), MapSet.put(used_acc, src_inc), src_inc}
+            else
               allocated = next_pg_incarnation!(max_acc)
               {Map.put(map_acc, src_inc, allocated), MapSet.put(used_acc, allocated), allocated}
-            else
-              {Map.put(map_acc, src_inc, src_inc), MapSet.put(used_acc, src_inc), max(max_acc, src_inc)}
             end
         end
       end)

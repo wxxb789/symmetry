@@ -621,30 +621,57 @@ defmodule SymmetryControl.Archive.Recall do
   defp fit_sketch(sketch_map, max_bytes) do
     outline = sketch_map["outline"] || []
     base = Map.put(sketch_map, "outline", [])
-    base_size = encoded_size(base)
 
-    {base, base_trimmed?} =
-      if base_size > max_bytes do
-        {Map.put(base, "files_touched", []), true}
-      else
-        {base, false}
-      end
-
+    {base, base_trimmed?} = shrink_sketch_base(base, max_bytes)
     remaining = max(max_bytes - encoded_size(base) - 64, 0)
     {kept_outline, outline_trimmed?} = Bounds.fit(outline, remaining, &shrink_row/2)
 
-    # If files_touched was so large that even 1 outline item couldn't fit, drop files_touched to guarantee progress.
+    # If metadata was so large that even 1 outline item couldn't fit, progressively trim
+    # optional metadata fields while preserving immutable `session_id` and `incarnation_seq`.
     {base, kept_outline, base_trimmed?, outline_trimmed?} =
-      if kept_outline == [] and outline != [] and (base["files_touched"] || []) != [] do
-        trimmed_base = Map.put(base, "files_touched", [])
-        rem2 = max(max_bytes - encoded_size(trimmed_base) - 64, 0)
+      if kept_outline == [] and outline != [] do
+        minimal_base = %{
+          "session_id" => base["session_id"],
+          "incarnation_seq" => base["incarnation_seq"],
+          "current_incarnation_seq" => base["current_incarnation_seq"],
+          "turn_count" => base["turn_count"],
+          "files_touched" => [],
+          "outline" => []
+        }
+
+        rem2 = max(max_bytes - encoded_size(minimal_base) - 64, 0)
         {ko, ot} = Bounds.fit(outline, rem2, &shrink_row/2)
-        {trimmed_base, ko, true, ot}
+        {minimal_base, ko, true, ot}
       else
         {base, kept_outline, base_trimmed?, outline_trimmed?}
       end
 
     {Map.put(base, "outline", kept_outline), base_trimmed? or outline_trimmed?, length(kept_outline)}
+  end
+
+  defp shrink_sketch_base(base, max_bytes) do
+    # Reserve space for at least one outline item (~128 bytes) + cursor/truncated fields.
+    target = max(max_bytes - 192, 128)
+
+    if encoded_size(base) <= target do
+      {base, false}
+    else
+      trimmed =
+        base
+        |> Map.put("files_touched", [])
+        |> shrink_optional_string("native_session_id", 64, target)
+        |> shrink_optional_string("git_branch", 64, target)
+
+      {trimmed, true}
+    end
+  end
+
+  defp shrink_optional_string(map, key, max_len, target) do
+    if is_binary(map[key]) and encoded_size(map) > target do
+      Map.put(map, key, Bounds.trim_utf8(map[key], max_len))
+    else
+      map
+    end
   end
 
   defp scan(scope, args) do
@@ -710,7 +737,13 @@ defmodule SymmetryControl.Archive.Recall do
 
           acc == [] and max_bytes > 0 ->
             shrunk = shrink_row(entry, max_bytes)
-            {:halt, {[shrunk], encoded_size(shrunk), true}}
+            shrunk_size = encoded_size(shrunk)
+
+            if shrunk_size <= max_bytes do
+              {:halt, {[shrunk], shrunk_size, true}}
+            else
+              {:halt, {[], 0, true}}
+            end
 
           true ->
             {:halt, {acc, used, true}}

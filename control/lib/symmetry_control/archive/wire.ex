@@ -243,7 +243,57 @@ defmodule SymmetryControl.Archive.Wire do
     end
   end
 
+  # PostgreSQL `jsonb::text` formats numeric values via `numeric_out`, which prints
+  # plain decimal digits instead of IEEE-754 scientific notation for many exponent-form
+  # floats (e.g. `1.0e20` -> `100000000000000000000`, `1.0e-10` -> `0.0000000001`),
+  # while preserving shortest decimal representation for ordinary floats. Size floats
+  # conservatively using expanded decimal width so Control never accepts a payload
+  # that violates `collected_turns_payload_check`.
+  defp pg_jsonb_text_bytes(value) when is_float(value) do
+    compact = Jason.encode!(value)
+    max(byte_size(compact), pg_float_decimal_bytes(value))
+  end
+
   defp pg_jsonb_text_bytes(scalar), do: scalar |> Jason.encode!() |> byte_size()
+
+  defp pg_float_decimal_bytes(value) when is_float(value) do
+    formatted = :erlang.float_to_binary(value, [:short])
+
+    case String.split(formatted, ["e", "E"]) do
+      [mantissa, exp_str] ->
+        {exp, ""} = Integer.parse(exp_str)
+
+        {sign_bytes, unsigned} =
+          if String.starts_with?(mantissa, "-"), do: {1, String.slice(mantissa, 1..-1//1)}, else: {0, mantissa}
+
+        {int_part, frac_part} =
+          case String.split(unsigned, ".") do
+            [i, f] -> {i, f}
+            [i] -> {i, ""}
+          end
+
+        digits = String.trim_trailing(int_part <> frac_part, "0")
+        digits = if digits == "", do: "0", else: digits
+        decimal_pos = byte_size(int_part) + exp
+
+        cond do
+          # Very large positive exponent: integer digits + trailing zeros
+          decimal_pos >= byte_size(digits) ->
+            sign_bytes + decimal_pos
+
+          # Small negative exponent: `0.` + leading zeros + significant digits
+          decimal_pos <= 0 ->
+            sign_bytes + 2 + -decimal_pos + byte_size(digits)
+
+          # Decimal point within significant digits
+          true ->
+            sign_bytes + byte_size(digits) + 1
+        end
+
+      [_plain] ->
+        byte_size(formatted)
+    end
+  end
 
   defp failure(status, code, detail), do: %{status: status, code: code, detail: detail}
 end

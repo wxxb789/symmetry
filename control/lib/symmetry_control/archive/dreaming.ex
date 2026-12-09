@@ -31,6 +31,12 @@ defmodule SymmetryControl.Archive.Dreaming do
   @default_max_input_bytes 192 * 1024
   @default_max_output_tokens 8_000
   @default_adhoc_idle_minutes 30
+  # Conservative worst-case pricing ceiling in microUSD per token
+  # (defaults: $15 / 1M input tokens, $75 / 1M output tokens; 1 byte <= 1 token worst-case).
+  @default_worst_case_input_microusd_per_token 15
+  @default_worst_case_output_microusd_per_token 75
+  # Conservative bytes-per-token divisor for worst-case prompt token upper bound (default 3 bytes/tok).
+  @default_worst_case_bytes_per_token 3
 
   @type claim :: %{
           claim_id: binary(),
@@ -62,7 +68,7 @@ defmodule SymmetryControl.Archive.Dreaming do
 
       remaining = daily_remaining(project_id)
 
-      if remaining < attempt_budget() do
+      if remaining <= 0 do
         Repo.rollback(:budget_exhausted)
       end
 
@@ -104,15 +110,24 @@ defmodule SymmetryControl.Archive.Dreaming do
       end
 
       input_bytes = max(encoded_prompt_bytes, total_prompt_bytes)
+      worst_case_ceiling = worst_case_attempt_microusd(encoded_prompt_bytes, max_output_tokens())
+      reserved_budget = max(attempt_budget(), worst_case_ceiling)
+
+      if remaining < reserved_budget do
+        Repo.rollback(:budget_exhausted)
+      end
+
+      prompt = Map.put(prompt, "max_cost_microusd", reserved_budget)
 
       Repo.insert_all(DreamClaimAttempt, [
         %{
           claim_attempt_id: attempt_id,
           dream_batch_id: claim_row.id,
           claim_owner: owner,
-          reserved_budget_microusd: attempt_budget(),
+          reserved_budget_microusd: reserved_budget,
           actual_spend_microusd: 0,
           input_bytes: input_bytes,
+          dispatch_state: "claimed",
           started_at: now()
         }
       ])
@@ -126,7 +141,7 @@ defmodule SymmetryControl.Archive.Dreaming do
         attempt_id: attempt_id,
         owner: owner,
         project_id: project_id,
-        reserved_budget_microusd: attempt_budget(),
+        reserved_budget_microusd: reserved_budget,
         input_bytes: input_bytes,
         turns:
           Enum.map(turns, fn turn ->
@@ -151,10 +166,12 @@ defmodule SymmetryControl.Archive.Dreaming do
   end
 
   @doc """
-  Rehydrates and revalidates the exact frozen attempt snapshot immediately before
-  dispatching to the model. Aborts with `{:error, :quarantined_input}` or
+  Rehydrates and revalidates the exact frozen attempt snapshot and atomically
+  transitions the attempt to `dispatch_state = "dispatching"` (recording
+  `dispatched_at`) under ordered `FOR SHARE` row locks (`turns -> sessions ->
+  orient_revisions`). Aborts with `{:error, :quarantined_input}` or
   `{:error, :stale_claim}` if any gathered or transitive Orient input (or
-  parent session) was quarantined after `claim/2`, or if ownership moved.
+  parent session) was quarantined, or if Quarantine revoked the attempt.
   """
   @spec prepare_dispatch(claim()) :: {:ok, map()} | {:error, atom()}
   def prepare_dispatch(%{
@@ -232,9 +249,21 @@ defmodule SymmetryControl.Archive.Dreaming do
                 )
               end
 
+            # Acquire attempt lock AFTER turns/sessions/orient_revisions so
+            # prepare_dispatch and Quarantine share ONE global lock order
+            # (`turns -> sessions -> attempts`) and can never deadlock.
+            attempt_row =
+              Repo.one(from a in DreamClaimAttempt, where: a.claim_attempt_id == ^attempt_id, lock: "FOR UPDATE")
+
             gathered_turns = Enum.filter(turns, &(&1.id in gathered_ids))
 
             cond do
+              is_nil(attempt_row) or attempt_row.dispatch_state == "revoked" ->
+                Repo.rollback(:quarantined_input)
+
+              attempt_row.dispatch_state != "claimed" ->
+                Repo.rollback(:stale_claim)
+
               length(turns) != length(turn_ids) ->
                 Repo.rollback(:missing_input)
 
@@ -243,6 +272,9 @@ defmodule SymmetryControl.Archive.Dreaming do
 
               Enum.any?(sessions, &(&1.is_quarantined or &1.project_id != project_id)) ->
                 Repo.rollback(:quarantined_input)
+
+              Enum.any?(sessions, &(&1.origin_kind != "human")) ->
+                Repo.rollback(:untrusted_origin)
 
               Enum.any?(gathered_turns, &(not is_nil(&1.payload_expired_at))) ->
                 Repo.rollback(:expired_input)
@@ -281,6 +313,13 @@ defmodule SymmetryControl.Archive.Dreaming do
                   Repo.rollback(:input_budget_exceeded)
                 end
 
+                Repo.update_all(
+                  from(a in DreamClaimAttempt,
+                    where: a.claim_attempt_id == ^attempt_id and a.dispatch_state == "claimed"
+                  ),
+                  set: [dispatch_state: "dispatching", dispatched_at: now()]
+                )
+
                 fresh_prompt
             end
         end
@@ -294,6 +333,86 @@ defmodule SymmetryControl.Archive.Dreaming do
   end
 
   @doc """
+  Final linearized egress verification executed at model-adapter entry right
+  before opening the network call. Confirms under row lock that the attempt is
+  still in `dispatch_state = "dispatching"` (not revoked by a concurrent
+  Quarantine) and that zero frozen input turns/sessions are quarantined.
+  Never holds DB locks across network I/O.
+  """
+  @spec verify_dispatch_egress(binary(), binary(), String.t()) :: :ok | {:error, atom()}
+  def verify_dispatch_egress(claim_id, attempt_id, owner) do
+    result =
+      Repo.transaction(fn ->
+        attempt_row =
+          Repo.one(from a in DreamClaimAttempt, where: a.claim_attempt_id == ^attempt_id, lock: "FOR SHARE")
+
+        claim_row = Repo.get(DreamBatchClaim, claim_id)
+
+        cond do
+          is_nil(claim_row) or claim_row.state != "claimed" or claim_row.claim_owner != owner or
+              claim_row.claim_attempt_id != attempt_id ->
+            Repo.rollback(:stale_claim)
+
+          is_nil(attempt_row) or attempt_row.dispatch_state == "revoked" ->
+            Repo.rollback(:quarantined_input)
+
+          attempt_row.dispatch_state != "dispatching" ->
+            Repo.rollback(:stale_claim)
+
+          DateTime.after?(now(), claim_row.lease_expires_at) ->
+            Repo.rollback(:stale_claim)
+
+          true ->
+            %{rows: [[quarantined_count]]} =
+              Repo.query!(
+                """
+                SELECT count(*)
+                FROM dream_attempt_inputs i
+                JOIN collected_turns t ON t.id = i.turn_id
+                JOIN collected_sessions s ON s.id = i.session_id
+                WHERE i.claim_attempt_id = $1::uuid
+                  AND (t.is_quarantined OR s.is_quarantined OR s.origin_kind != 'human')
+                """,
+                [UUID.dump(attempt_id)]
+              )
+
+            if quarantined_count > 0 do
+              Repo.rollback(:quarantined_input)
+            else
+              :ok
+            end
+        end
+      end)
+
+    case result do
+      {:ok, :ok} -> :ok
+      {:error, reason} when is_atom(reason) -> {:error, reason}
+      {:error, _other} -> {:error, :dispatch_check_failed}
+    end
+  end
+
+  @doc """
+  Deterministic worst-case provider spend ceiling in microUSD for a prompt of
+  `prompt_bytes` with `max_output_tokens`, using configured worst-case model rates.
+  """
+  @spec worst_case_attempt_microusd(non_neg_integer(), non_neg_integer()) :: non_neg_integer()
+  def worst_case_attempt_microusd(prompt_bytes, output_tokens)
+      when is_integer(prompt_bytes) and is_integer(output_tokens) do
+    bytes_per_token = max(config(:worst_case_bytes_per_token, @default_worst_case_bytes_per_token), 1)
+    in_rate = max(config(:worst_case_input_microusd_per_token, @default_worst_case_input_microusd_per_token), 1)
+    out_rate = max(config(:worst_case_output_microusd_per_token, @default_worst_case_output_microusd_per_token), 1)
+    est_in_tokens = div(prompt_bytes + bytes_per_token - 1, bytes_per_token)
+    est_in_tokens * in_rate + max(output_tokens, 0) * out_rate
+  end
+
+  @spec worst_case_rates() :: {pos_integer(), pos_integer()}
+  def worst_case_rates do
+    in_rate = max(config(:worst_case_input_microusd_per_token, @default_worst_case_input_microusd_per_token), 1)
+    out_rate = max(config(:worst_case_output_microusd_per_token, @default_worst_case_output_microusd_per_token), 1)
+    {in_rate, out_rate}
+  end
+
+  @doc """
   Records settled actual spend against `dream_claim_attempts` independently of
   whether the proposal committed or lost its lease, so daily budget accounting
   never ignores spent calls.
@@ -304,7 +423,7 @@ defmodule SymmetryControl.Archive.Dreaming do
 
     Repo.update_all(
       from(a in DreamClaimAttempt, where: a.claim_attempt_id == ^attempt_id),
-      set: [actual_spend_microusd: clamped, finished_at: now()]
+      set: [actual_spend_microusd: clamped, dispatch_state: "completed", finished_at: now()]
     )
 
     :ok
@@ -329,7 +448,7 @@ defmodule SymmetryControl.Archive.Dreaming do
       else
         Repo.update_all(
           from(a in DreamClaimAttempt, where: a.claim_attempt_id == ^attempt_id and is_nil(a.finished_at)),
-          set: [finished_at: now()]
+          set: [dispatch_state: "completed", finished_at: now()]
         )
       end
 
@@ -430,8 +549,9 @@ defmodule SymmetryControl.Archive.Dreaming do
     Repo.update_all(from(c in DreamBatchClaim, where: c.id == ^claim_id), set: Map.to_list(attrs))
   end
 
-  # Account for active reservations (unsettled attempts) AND settled actual_spend_microusd
-  # (always deducting at least actual_spend, and retaining reserved_budget while in-flight).
+  # Account for ALL outstanding/in-flight reservations (even attempts started before
+  # UTC midnight rollover) PLUS all settled attempts started today, so midnight
+  # rollover can never bypass the daily project spend cap.
   defp daily_remaining(project_id) do
     %{rows: [[spent]]} =
       Repo.query!(
@@ -444,7 +564,8 @@ defmodule SymmetryControl.Archive.Dreaming do
         ), 0)
         FROM dream_claim_attempts a
         JOIN dream_batch_claims c ON c.id = a.dream_batch_id
-        WHERE c.project_id = $1::uuid AND a.started_at >= $2
+        WHERE c.project_id = $1::uuid
+          AND (a.finished_at IS NULL OR a.started_at >= $2)
         """,
         [UUID.dump(project_id), day_start()]
       )
@@ -463,7 +584,7 @@ defmodule SymmetryControl.Archive.Dreaming do
       from s in CollectedSession,
         as: :session,
         where:
-          s.project_id == ^project_id and not s.is_quarantined and
+          s.project_id == ^project_id and not s.is_quarantined and s.origin_kind == "human" and
             (s.outcome in ["succeeded", "failed", "aborted"] or
                (s.origin == "local_adhoc" and is_nil(s.outcome) and s.last_activity_at <= ^idle_cutoff)),
         where:

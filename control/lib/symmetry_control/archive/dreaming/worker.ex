@@ -33,32 +33,19 @@ defmodule SymmetryControl.Archive.Dreaming.Worker do
   defp execute_claim(claim, owner) do
     case Dreaming.prepare_dispatch(claim) do
       {:ok, validated_prompt} ->
-        case Dreaming.model().propose(validated_prompt) do
-          {:ok, proposal} ->
-            spend = extract_spend(proposal, claim.reserved_budget_microusd)
-            Dreaming.settle_spend(claim.attempt_id, spend)
+        :telemetry.execute(
+          [:symmetry_control, :archive, :dreaming, :before_egress],
+          %{count: 1},
+          %{claim_id: claim.claim_id, claim_attempt_id: claim.attempt_id}
+        )
 
-            case Commit.commit(
-                   claim.claim_id,
-                   claim.attempt_id,
-                   owner,
-                   proposal,
-                   actual_spend_microusd: spend
-                 ) do
-              {:ok, _result} ->
-                :ok
-
-              {:error, reason} ->
-                Dreaming.fail(claim.claim_id, claim.attempt_id, owner, reason, actual_spend_microusd: spend)
-            end
-
-          {:error, {:spend, spend, reason}} when is_integer(spend) ->
-            Dreaming.fail(claim.claim_id, claim.attempt_id, owner, reason, actual_spend_microusd: max(spend, 0))
+        case Dreaming.verify_dispatch_egress(claim.claim_id, claim.attempt_id, owner) do
+          :ok ->
+            dispatch_model(claim, owner, validated_prompt)
 
           {:error, reason} ->
-            # Model call was attempted but failed without usage metadata; charge reserved attempt budget.
-            spend = if reason == :model_not_configured, do: 0, else: claim.reserved_budget_microusd
-            Dreaming.fail(claim.claim_id, claim.attempt_id, owner, reason, actual_spend_microusd: spend)
+            # Revoked before model egress; zero model spend.
+            Dreaming.fail(claim.claim_id, claim.attempt_id, owner, reason, actual_spend_microusd: 0)
         end
 
       {:error, reason} ->
@@ -67,31 +54,77 @@ defmodule SymmetryControl.Archive.Dreaming.Worker do
     end
   end
 
+  defp dispatch_model(claim, owner, validated_prompt) do
+    case Dreaming.model().propose(validated_prompt) do
+      {:ok, proposal} ->
+        spend = extract_spend(proposal, claim.reserved_budget_microusd)
+        Dreaming.settle_spend(claim.attempt_id, spend)
+
+        case Commit.commit(
+               claim.claim_id,
+               claim.attempt_id,
+               owner,
+               proposal,
+               actual_spend_microusd: spend
+             ) do
+          {:ok, _result} ->
+            :ok
+
+          {:error, reason} ->
+            Dreaming.fail(claim.claim_id, claim.attempt_id, owner, reason, actual_spend_microusd: spend)
+        end
+
+      {:error, {:spend, spend, reason}} when is_integer(spend) ->
+        # Never book less than the conservative worst-case reservation when a
+        # provider call failed mid-flight unless explicitly zero-call preflight (`spend == 0`).
+        booked = if spend == 0, do: 0, else: max(spend, claim.reserved_budget_microusd)
+        Dreaming.fail(claim.claim_id, claim.attempt_id, owner, reason, actual_spend_microusd: booked)
+
+      {:error, reason} ->
+        # Model call was attempted but failed without verified usage; charge full reserved ceiling.
+        spend = if reason == :model_not_configured, do: 0, else: claim.reserved_budget_microusd
+        Dreaming.fail(claim.claim_id, claim.attempt_id, owner, reason, actual_spend_microusd: spend)
+    end
+  end
+
+  # Never allow unverified/missing provider usage to release the reservation below
+  # the conservative worst-case ceiling. Only verified usage (`usage_verified == true`
+  # computed from trusted token counts with configured worst-case rates) can settle
+  # below the worst-case reservation; if actual spend exceeds the reservation, book
+  # the higher actual spend.
   defp extract_spend(proposal, reserved_budget) when is_map(proposal) do
+    verified_usage_spend =
+      if proposal["usage_verified"] == true and is_map(proposal["usage"]) do
+        estimate_usage_microusd(proposal["usage"])
+      end
+
     cond do
+      is_integer(verified_usage_spend) and verified_usage_spend > 0 ->
+        verified_usage_spend
+
       is_integer(proposal["actual_spend_microusd"]) and proposal["actual_spend_microusd"] > 0 ->
-        proposal["actual_spend_microusd"]
+        max(proposal["actual_spend_microusd"], reserved_budget)
 
       is_map(proposal["usage"]) ->
-        estimate_usage_microusd(proposal["usage"], reserved_budget)
+        case estimate_usage_microusd(proposal["usage"]) do
+          est when is_integer(est) and est > 0 -> max(est, reserved_budget)
+          _ -> reserved_budget
+        end
 
       true ->
-        # If the provider returned no cost/usage accounting, conservatively book the reservation.
         reserved_budget
     end
   end
 
   defp extract_spend(_proposal, reserved_budget), do: reserved_budget
 
-  defp estimate_usage_microusd(usage, fallback) do
+  defp estimate_usage_microusd(usage) do
     input_tokens = usage["prompt_tokens"] || usage["input_tokens"] || 0
     output_tokens = usage["completion_tokens"] || usage["output_tokens"] || 0
 
     if is_integer(input_tokens) and is_integer(output_tokens) and input_tokens + output_tokens > 0 do
-      # Conservative blended rate ($3 / 1M input + $15 / 1M output in microUSD)
-      input_tokens * 3 + output_tokens * 15
-    else
-      fallback
+      {in_rate, out_rate} = Dreaming.worst_case_rates()
+      input_tokens * in_rate + output_tokens * out_rate
     end
   end
 end

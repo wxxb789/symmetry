@@ -12,13 +12,14 @@ defmodule SymmetryControl.Archive.PostgresFts do
   @behaviour SymmetryControl.Archive.SearchBackend
 
   alias SymmetryControl.Archive.Bounds
+  alias SymmetryControl.Archive.ScanGrammar
   alias SymmetryControl.Archive.Scope
+  alias SymmetryControl.Archive.SnippetSpans
   alias SymmetryControl.Archive.UUID
   alias SymmetryControl.Repo
 
   @snippet_bytes 240
   @outline_preview 120
-  @max_scan_pattern_bytes 256
   @max_pg_int 2_147_483_647
   @scan_budget_ms 1_500
 
@@ -663,14 +664,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
 
   defp turn_hit(row, query) do
     content = row["content_text"] || ""
-    {snippet, spans} = snippet_with_spans(content, query, @snippet_bytes)
-
-    snippet =
-      if snippet == "" do
-        fallback_metadata_excerpt(row, @snippet_bytes)
-      else
-        snippet
-      end
+    {snippet, spans, match_field} = SnippetSpans.resolve(content, row, query, @snippet_bytes)
 
     %{
       "turn_id" => row["id"],
@@ -686,114 +680,13 @@ defmodule SymmetryControl.Archive.PostgresFts do
       "occurred_at" => iso(row["occurred_at"]),
       "snippet" => snippet,
       "spans" => spans,
+      "match_field" => match_field,
       "portal_path" =>
         "/portal/archive/#{row["session_id"]}?incarnation=#{row["incarnation_seq"]}#turn-#{row["turn_seq"]}"
     }
   end
 
-  defp fallback_metadata_excerpt(row, max_bytes) do
-    parts =
-      Enum.reject(
-        [
-          if(is_binary(row["tool_name"]) and row["tool_name"] != "", do: "tool:" <> row["tool_name"]),
-          case row["files_touched"] do
-            [_ | _] = files -> "files:" <> Enum.join(Enum.take(files, 5), ", ")
-            _ -> nil
-          end
-        ],
-        &is_nil/1
-      )
-
-    parts |> Enum.join(" ") |> Bounds.trim_utf8(max_bytes)
-  end
-
-  # Compute match offsets directly over original UTF-8 codepoint indices so
-  # characters whose case folding changes UTF-8 byte length (e.g. İ, ß) never
-  # misalign byte offsets or split UTF-8 sequences.
-  defp snippet_with_spans(content, query, max_bytes) do
-    terms = query_terms(query)
-    graphemes = String.graphemes(content)
-    downcased_graphemes = Enum.map(graphemes, &String.downcase/1)
-
-    # When PostgreSQL FTS matched via English stemming, files_touched, or tool_name
-    # rather than a literal substring in content_text, anchor at 0 (bounded head excerpt).
-    anchor_char =
-      Enum.find_value(terms, 0, fn term ->
-        case find_grapheme_match(downcased_graphemes, String.graphemes(term)) do
-          {idx, _len} -> max(idx - div(max_bytes, 4), 0)
-          nil -> nil
-        end
-      end)
-
-    start_byte =
-      graphemes
-      |> Enum.take(anchor_char)
-      |> IO.iodata_to_binary()
-      |> byte_size()
-
-    slice_source =
-      if start_byte < byte_size(content) do
-        binary_part(content, start_byte, byte_size(content) - start_byte)
-      else
-        content
-      end
-
-    {text, _truncated, _total} = Bounds.truncate_text(slice_source, max_bytes)
-    text_down = text |> String.graphemes() |> Enum.map(&String.downcase/1)
-
-    spans =
-      terms
-      |> Enum.flat_map(fn term ->
-        term_graphemes = String.graphemes(term)
-
-        case find_grapheme_match(text_down, term_graphemes) do
-          {start_idx, len} -> [[start_idx, start_idx + len]]
-          nil -> []
-        end
-      end)
-      |> Enum.uniq()
-      |> Enum.sort()
-
-    {text, spans}
-  end
-
-  defp find_grapheme_match(_haystack, []), do: nil
-
-  defp find_grapheme_match(haystack, needle) do
-    needle_len = length(needle)
-    hay_len = length(haystack)
-
-    if needle_len > hay_len do
-      nil
-    else
-      do_find_grapheme(haystack, needle, needle_len, 0, hay_len - needle_len)
-    end
-  end
-
-  defp do_find_grapheme(_haystack, _needle, _len, idx, max_idx) when idx > max_idx, do: nil
-
-  defp do_find_grapheme(haystack, needle, len, idx, max_idx) do
-    if Enum.take(haystack, len) == needle do
-      {idx, len}
-    else
-      do_find_grapheme(tl(haystack), needle, len, idx + 1, max_idx)
-    end
-  end
-
-  defp snippet(content, query, max_bytes) do
-    {text, _spans} = snippet_with_spans(content, query, max_bytes)
-    text
-  end
-
-  defp query_terms(query) when is_binary(query) do
-    query
-    |> String.downcase()
-    |> String.replace(~r/["()*:^|&!-]+/u, " ")
-    |> String.split(~r/\s+/u, trim: true)
-    |> Enum.reject(&(byte_size(&1) < 2))
-    |> Enum.uniq()
-    |> Enum.take(8)
-  end
+  defp snippet(content, query, max_bytes), do: SnippetSpans.snippet(content, query, max_bytes)
 
   defp filter_with_budget(rows, fun, deadline) do
     rows
@@ -811,101 +704,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
     |> Enum.reverse()
   end
 
-  # Guaranteed O(n) linear-time scan matcher (zero PCRE / backtracking).
-  # Supports case-insensitive literal substrings, `|` alternation of literal or
-  # simple wildcard (`*` / `.*`) clauses, and `^`/`$` line anchors in strict
-  # linear time per row.
-  defp linear_matcher(nil), do: {:error, :invalid}
-  defp linear_matcher(""), do: {:error, :invalid}
-
-  defp linear_matcher(pattern) when is_binary(pattern) do
-    cond do
-      byte_size(pattern) > @max_scan_pattern_bytes ->
-        {:error, :invalid}
-
-      unsafe_re2_pattern?(pattern) ->
-        {:error, :invalid}
-
-      true ->
-        branches =
-          pattern
-          |> String.split("|")
-          |> Enum.reject(&(&1 == ""))
-          |> Enum.map(&compile_linear_branch/1)
-
-        if branches == [] do
-          {:error, :invalid}
-        else
-          {:ok,
-           fn text, tool ->
-             down_text = String.downcase(text)
-             down_tool = String.downcase(tool)
-
-             Enum.any?(branches, fn branch ->
-               match_linear_branch?(down_text, branch) or match_linear_branch?(down_tool, branch)
-             end)
-           end}
-        end
-    end
-  end
-
-  defp linear_matcher(_), do: {:error, :invalid}
-
-  defp compile_linear_branch(raw) do
-    anchored_start = String.starts_with?(raw, "^")
-    trimmed = if anchored_start, do: String.slice(raw, 1..-1//1), else: raw
-    anchored_end = String.ends_with?(trimmed, "$")
-    trimmed = if anchored_end, do: String.slice(trimmed, 0..-2//1), else: trimmed
-
-    segments =
-      trimmed
-      |> String.downcase()
-      |> String.split([".*", "*"], trim: true)
-
-    %{start: anchored_start, end: anchored_end, segments: segments}
-  end
-
-  defp match_linear_branch?(_haystack, %{segments: []}), do: true
-
-  defp match_linear_branch?(haystack, %{start: anchored_start, end: anchored_end, segments: [first | rest]}) do
-    cond do
-      anchored_start and not String.starts_with?(haystack, first) ->
-        false
-
-      anchored_end and rest == [] ->
-        if anchored_start, do: haystack == first, else: String.ends_with?(haystack, first)
-
-      true ->
-        match_segments_linear?(haystack, [first | rest], 0, anchored_end)
-    end
-  end
-
-  defp match_segments_linear?(_haystack, [], _pos, _anchored_end), do: true
-
-  defp match_segments_linear?(haystack, [last], pos, true) do
-    hay_len = byte_size(haystack)
-    seg_len = byte_size(last)
-    hay_len - pos >= seg_len and binary_part(haystack, hay_len - seg_len, seg_len) == last
-  end
-
-  defp match_segments_linear?(haystack, [seg | rest], pos, anchored_end) do
-    remaining = byte_size(haystack) - pos
-
-    if remaining < byte_size(seg) do
-      false
-    else
-      case :binary.match(haystack, seg, scope: {pos, remaining}) do
-        {found, len} -> match_segments_linear?(haystack, rest, found + len, anchored_end)
-        :nomatch -> false
-      end
-    end
-  end
-
-  defp unsafe_re2_pattern?(pattern) do
-    # Reject backreferences (\1..\9, \k<...>), lookahead/lookbehind ((?=...), (?!...), (?<=...), (?<!...)),
-    # atomic groups ((?>...)), conditional/recursive patterns ((?R), (?1)), and nested quantifiers ((a+)+, (a*)*).
-    Regex.match?(~r/\\[1-9]|\\k<|\(\?[=!<>\-R0-9]|\([^)]*[+*?][^)]*\)[+*?{]/, pattern)
-  end
+  defp linear_matcher(pattern), do: ScanGrammar.compile(pattern)
 
   defp normalize_role_filter(nil), do: []
   defp normalize_role_filter(""), do: []

@@ -20,6 +20,7 @@ defmodule SymmetryControl.Archive.Dreaming.SchedulerWorker do
         FROM collected_sessions s
         JOIN collected_turns t ON t.session_id = s.id
         WHERE NOT s.is_quarantined
+          AND s.origin_kind = 'human'
           AND (
             s.outcome IN ('succeeded', 'failed', 'aborted')
             OR (s.origin = 'local_adhoc' AND s.outcome IS NULL AND s.last_activity_at <= $1)

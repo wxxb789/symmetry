@@ -21,7 +21,13 @@ defmodule SymmetryControl.Archive.Bounds do
 
           kept == [] and is_function(shrink_fun, 2) ->
             shrunk = shrink_fun.(entry, max_bytes)
-            {:halt, {[shrunk], byte_size(Jason.encode!(shrunk)), true}}
+            shrunk_size = byte_size(Jason.encode!(shrunk))
+
+            if shrunk_size <= max_bytes do
+              {:halt, {[shrunk], shrunk_size, true}}
+            else
+              {:halt, {[], 0, true}}
+            end
 
           true ->
             {:halt, {kept, used, true}}

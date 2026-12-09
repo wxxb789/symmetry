@@ -40,8 +40,14 @@ defmodule SymmetryControlWeb.McpController do
   end
 
   defp validate_id(nil), do: :ok
-  defp validate_id(id) when is_integer(id), do: :ok
-  defp validate_id(id) when is_binary(id), do: if(byte_size(id) <= @max_id_bytes, do: :ok, else: :error)
+  defp validate_id(id) when is_integer(id), do: if(byte_size(Jason.encode!(id)) <= @max_id_bytes, do: :ok, else: :error)
+
+  defp validate_id(id) when is_binary(id) do
+    # Bound the ACTUAL JSON-encoded byte size of `id` (accounting for \u00xx escapes
+    # on control characters and quotes), never just raw decoded UTF-8 byte_size.
+    if byte_size(Jason.encode!(id)) <= @max_id_bytes, do: :ok, else: :error
+  end
+
   defp validate_id(_), do: :error
 
   defp respond(conn, id, "initialize", _params) do
@@ -72,26 +78,45 @@ defmodule SymmetryControlWeb.McpController do
 
       :ok ->
         reserve = envelope_overhead(id, name)
+        cap = tool_cap(name, arguments)
 
-        case Recall.execute(conn.assigns.credential, name, arguments, envelope_reserve: reserve) do
-          {:ok, result} ->
-            cap = tool_cap(name, arguments)
-            envelope = build_capped_envelope(id, name, result, cap)
-            conn |> put_resp_content_type("application/json") |> send_resp(200, envelope)
+        if minimum_envelope_bytes(id, name) > cap do
+          json_rpc_error(
+            conn,
+            id,
+            -32_602,
+            "max_bytes (#{cap}) is too small to encode the JSON-RPC envelope, request id, and minimum provenance"
+          )
+        else
+          case Recall.execute(conn.assigns.credential, name, arguments, envelope_reserve: reserve) do
+            {:ok, result} ->
+              case build_capped_envelope(id, name, result, cap) do
+                {:ok, envelope} ->
+                  conn |> put_resp_content_type("application/json") |> send_resp(200, envelope)
 
-          {:error, %{code: "invalid_params", message: message}} ->
-            json_rpc_error(conn, id, -32_602, message)
+                {:error, :budget_too_small} ->
+                  json_rpc_error(
+                    conn,
+                    id,
+                    -32_602,
+                    "max_bytes (#{cap}) cannot fit the JSON-RPC envelope and required provenance"
+                  )
+              end
 
-          {:error, %{code: code, message: message}} ->
-            json(conn, %{
-              "jsonrpc" => "2.0",
-              "id" => id,
-              "result" => %{
-                "content" => [%{"type" => "text", "text" => message}],
-                "structuredContent" => %{"error" => code},
-                "isError" => true
-              }
-            })
+            {:error, %{code: "invalid_params", message: message}} ->
+              json_rpc_error(conn, id, -32_602, message)
+
+            {:error, %{code: code, message: message}} ->
+              json(conn, %{
+                "jsonrpc" => "2.0",
+                "id" => id,
+                "result" => %{
+                  "content" => [%{"type" => "text", "text" => message}],
+                  "structuredContent" => %{"error" => code},
+                  "isError" => true
+                }
+              })
+          end
         end
     end
   end
@@ -153,21 +178,36 @@ defmodule SymmetryControlWeb.McpController do
     byte_size(Jason.encode!(sample)) + 32
   end
 
+  defp minimum_envelope_bytes(id, "symmetry_get_turn") do
+    min_turn = %{
+      "turn_id" => "00000000-0000-0000-0000-000000000000",
+      "session_id" => "00000000-0000-0000-0000-000000000000",
+      "incarnation_seq" => 1,
+      "turn_seq" => 1,
+      "truncated" => true
+    }
+
+    byte_size(encode_envelope(id, "", %{"turns" => [min_turn], "truncated" => true}))
+  end
+
+  defp minimum_envelope_bytes(id, _name) do
+    byte_size(encode_envelope(id, "", %{"truncated" => true, "next_cursor" => "0"}))
+  end
+
   defp build_capped_envelope(id, name, result, cap) do
     encoded = encode_envelope(id, summary_line(name, result), result)
 
     if byte_size(encoded) <= cap do
-      encoded
+      {:ok, encoded}
     else
       # First shorten the text summary, then trim structuredContent fields so the
       # ACTUAL serialized JSON-RPC wire response NEVER exceeds `cap`.
       encoded_short = encode_envelope(id, "", result)
 
       if byte_size(encoded_short) <= cap do
-        encoded_short
+        {:ok, encoded_short}
       else
-        trimmed_result = trim_result_to_cap(id, result, cap)
-        encode_envelope(id, "", trimmed_result)
+        trim_result_to_cap(id, result, cap)
       end
     end
   end
@@ -184,7 +224,7 @@ defmodule SymmetryControlWeb.McpController do
     })
   end
 
-  defp trim_result_to_cap(id, %{"turns" => [first | _]}, cap) do
+  defp trim_result_to_cap(id, %{"turns" => [first | _]} = result, cap) do
     minimal_turn = %{
       "turn_id" => first["turn_id"],
       "session_id" => first["session_id"],
@@ -193,8 +233,16 @@ defmodule SymmetryControlWeb.McpController do
       "truncated" => true
     }
 
-    candidate = %{"turns" => [minimal_turn], "truncated" => true}
-    if byte_size(encode_envelope(id, "", candidate)) <= cap, do: candidate, else: %{"turns" => [], "truncated" => true}
+    candidate = maybe_put_next_cursor(%{"turns" => [minimal_turn], "truncated" => true}, result["next_cursor"])
+
+    encoded = encode_envelope(id, "", candidate)
+
+    if byte_size(encoded) <= cap do
+      {:ok, encoded}
+    else
+      # Never silently drop the sole requested turn or return an oversized response.
+      {:error, :budget_too_small}
+    end
   end
 
   defp trim_result_to_cap(id, result, cap) do
@@ -203,8 +251,33 @@ defmodule SymmetryControlWeb.McpController do
       |> Map.put("truncated", true)
       |> Map.delete("files_touched")
 
-    if byte_size(encode_envelope(id, "", stripped)) <= cap, do: stripped, else: %{"truncated" => true}
+    encoded_stripped = encode_envelope(id, "", stripped)
+
+    if byte_size(encoded_stripped) <= cap do
+      {:ok, encoded_stripped}
+    else
+      minimal =
+        %{"truncated" => true}
+        |> maybe_put_field("session_id", result["session_id"])
+        |> maybe_put_field("incarnation_seq", result["incarnation_seq"])
+        |> maybe_put_next_cursor(result["next_cursor"])
+
+      encoded_minimal = encode_envelope(id, "", minimal)
+
+      if byte_size(encoded_minimal) <= cap do
+        {:ok, encoded_minimal}
+      else
+        {:error, :budget_too_small}
+      end
+    end
   end
+
+  defp maybe_put_next_cursor(map, cursor) when is_binary(cursor) and cursor != "", do: Map.put(map, "next_cursor", cursor)
+
+  defp maybe_put_next_cursor(map, _cursor), do: map
+
+  defp maybe_put_field(map, _key, nil), do: map
+  defp maybe_put_field(map, key, val), do: Map.put(map, key, val)
 
   defp json_rpc_error(conn, id, code, message) do
     json(conn, %{"jsonrpc" => "2.0", "id" => id, "error" => %{"code" => code, "message" => message}})

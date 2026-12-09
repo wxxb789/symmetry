@@ -5,6 +5,8 @@
   "sessions": [
     {
       "session_id": "0193ad31-1234-7abc-8def-0123456789ab",
+      "harness_kind": "claude",
+      "native_session_id": "native-session-1",
       "incarnation_seq": 1,
       "turns": [
         {

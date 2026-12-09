@@ -387,7 +387,7 @@ defmodule SymmetryControl.Archive.Dreaming.Commit do
 
   defp finish_attempt!(attempt_id, spend) do
     Repo.update_all(from(a in DreamClaimAttempt, where: a.claim_attempt_id == ^attempt_id),
-      set: [actual_spend_microusd: max(spend, 0), finished_at: Dreaming.now()]
+      set: [actual_spend_microusd: max(spend, 0), dispatch_state: "completed", finished_at: Dreaming.now()]
     )
   end
 

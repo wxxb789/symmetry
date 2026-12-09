@@ -420,11 +420,12 @@ defmodule SymmetryControl.ArchiveReviewHardeningTest do
     assert {:error, {:spend, _, :response_too_large}} = ReqModel.propose(claim.prompt)
 
     before_remaining = Dreaming.budget_remaining(ctx.project.id)
-    Dreaming.settle_spend(claim.attempt_id, 75_000)
+    settled_spend = claim.reserved_budget_microusd + 25_000
+    Dreaming.settle_spend(claim.attempt_id, settled_spend)
     attempt = Repo.get!(DreamClaimAttempt, claim.attempt_id)
-    assert attempt.actual_spend_microusd == 75_000
+    assert attempt.actual_spend_microusd == settled_spend
     assert attempt.finished_at
-    assert Dreaming.budget_remaining(ctx.project.id) <= before_remaining
+    assert Dreaming.budget_remaining(ctx.project.id) == before_remaining - 25_000
   end
 
   test "P1-7: retention uses real days (86400s) and expired transitive lineage does not block future Dreaming", ctx do

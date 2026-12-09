@@ -20,6 +20,8 @@ defmodule SymmetryControl.ArchiveDreamingConcurrencyTest do
   alias SymmetryControl.Archive.Quarantine
   alias SymmetryControl.Credentials
   alias SymmetryControl.Repo
+  alias SymmetryControl.Runs
+  alias SymmetryControl.Vault.Binary
 
   setup do
     :ok = Sandbox.checkout(Repo, sandbox: false)
@@ -259,7 +261,7 @@ defmodule SymmetryControl.ArchiveDreamingConcurrencyTest do
   test "P2-6: concurrent Credentials.fetch and Quarantine rotation share credential->lease lock order without deadlocking",
        ctx do
     team = Accounts.ensure_team!()
-    {:ok, enc} = SymmetryControl.Vault.Binary.dump("concurrent-secret")
+    {:ok, enc} = Binary.dump("concurrent-secret")
     cred_name = "CONC_CRED_#{System.unique_integer([:positive])}"
 
     Repo.insert_all("team_credentials", [
@@ -390,6 +392,237 @@ defmodule SymmetryControl.ArchiveDreamingConcurrencyTest do
              {:error, :run_fence_stale} -> true
              _ -> false
            end)
+  end
+
+  test "P1-12: concurrent Quarantine and Lifecycle approve/edit on the same note/revision never deadlock", ctx do
+    claim = seed_claim(ctx)
+    [input] = claim.turns
+    proposal = proposal(claim, "quarantine-vs-lifecycle", input["content_text"])
+    {:ok, result} = Commit.commit(claim.claim_id, claim.attempt_id, claim.owner, proposal)
+    [note] = result["notes"]
+
+    lifecycle_tasks =
+      for i <- 1..6 do
+        Task.async(fn ->
+          :ok = Sandbox.checkout(Repo, sandbox: false)
+
+          try do
+            if rem(i, 2) == 0 do
+              Lifecycle.approve(ctx.credential, note["revision_id"])
+            else
+              Lifecycle.edit(ctx.credential, note["note_id"], %{
+                "title" => "Concurrent Edit #{i}",
+                "summary_line" => "Summary #{i}",
+                "body_markdown" => "Body #{i}"
+              })
+            end
+          after
+            Sandbox.checkin(Repo)
+          end
+        end)
+      end
+
+    quarantine_task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          Quarantine.quarantine(ctx.credential, %{
+            "schema_version" => "symmetry.v2.archive_quarantine_request",
+            "turn_ids" => [input["turn_id"]]
+          })
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    assert {:ok, %{"quarantined_turns" => 1}} = Task.await(quarantine_task, 10_000)
+    outcomes = Task.await_many(lifecycle_tasks, 10_000)
+
+    assert Enum.all?(outcomes, fn
+             {:ok, _} -> true
+             {:error, :revision_quarantined} -> true
+             {:error, :revision_superseded} -> true
+             _ -> false
+           end)
+  end
+
+  test "P2-6: concurrent Quarantine + Credentials.fetch + Ingest + Runs.settle_terminal never deadlock", ctx do
+    team = Accounts.ensure_team!()
+    {:ok, enc} = Binary.dump("four-way-secret")
+    cred_name = "FOUR_WAY_CRED_#{System.unique_integer([:positive])}"
+
+    Repo.insert_all("team_credentials", [
+      %{
+        team_id: Ecto.UUID.dump!(team.id),
+        project_id: Ecto.UUID.dump!(ctx.project.id),
+        name: cred_name,
+        kind: "OPENAI_API_KEY",
+        ciphertext: enc
+      }
+    ])
+
+    workroom =
+      "workrooms"
+      |> Repo.insert_all([%{project_id: Ecto.UUID.dump!(ctx.project.id)}], returning: [:id])
+      |> elem(1)
+      |> hd()
+
+    request =
+      "execution_requests"
+      |> Repo.insert_all(
+        [
+          %{
+            workroom_id: workroom.id,
+            kind: "chat_turn",
+            disposition: "wake",
+            access_mode: "writer",
+            cause_event_seq: System.unique_integer([:positive]),
+            epoch_id: 0
+          }
+        ],
+        returning: [:id]
+      )
+      |> elem(1)
+      |> hd()
+
+    claim_id = Ecto.UUID.generate()
+    run_token = Token.random("sym_run_", 32)
+    expires_at = DateTime.shift(DateTime.utc_now(), minute: 5)
+
+    run =
+      "runs"
+      |> Repo.insert_all(
+        [
+          %{
+            execution_request_id: request.id,
+            instance_id: Ecto.UUID.dump!(ctx.instance.id),
+            generation: 1,
+            claim_id: Ecto.UUID.dump!(claim_id),
+            access_mode: "writer",
+            state: "running"
+          }
+        ],
+        returning: [:id]
+      )
+      |> elem(1)
+      |> hd()
+
+    Repo.insert_all("leases", [
+      %{
+        run_id: run.id,
+        claim_id: Ecto.UUID.dump!(claim_id),
+        lease_token_sha256: Token.hash(run_token),
+        runtime_epoch: 0,
+        expires_at: expires_at
+      }
+    ])
+
+    run_id = Ecto.UUID.load!(run.id)
+    fence = %{"run_id" => run_id, "claim_id" => claim_id, "generation" => 1, "runtime_epoch" => 0}
+    assert {:ok, _} = Credentials.fetch(ctx.instance.id, cred_name, fence, ctx.credential)
+
+    native = "four-way-sess-#{System.unique_integer([:positive])}"
+
+    resp =
+      ingest!(
+        ctx.token,
+        body(ctx.instance, ctx.repository, [
+          %{
+            "native_session_id" => native,
+            "origin" => "symmetry_run",
+            "run_id" => run_id,
+            "turns" => [turn(1, "initial leaked turn")]
+          }
+        ])
+      )
+
+    t_id = hd(hd(resp["sessions"])["turns"])["turn_id"]
+
+    fetch_tasks =
+      for _ <- 1..3 do
+        Task.async(fn ->
+          :ok = Sandbox.checkout(Repo, sandbox: false)
+
+          try do
+            Credentials.fetch(ctx.instance.id, cred_name, fence, ctx.credential)
+          after
+            Sandbox.checkin(Repo)
+          end
+        end)
+      end
+
+    ingest_tasks =
+      for seq <- 2..4 do
+        Task.async(fn ->
+          :ok = Sandbox.checkout(Repo, sandbox: false)
+
+          try do
+            SymmetryControl.Archive.Ingest.ingest(
+              ctx.credential,
+              body(ctx.instance, ctx.repository, [
+                %{
+                  "native_session_id" => native,
+                  "origin" => "symmetry_run",
+                  "run_id" => run_id,
+                  "turns" => [turn(seq, "concurrent turn #{seq}")]
+                }
+              ])
+            )
+          after
+            Sandbox.checkin(Repo)
+          end
+        end)
+      end
+
+    settle_task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          Runs.settle_terminal(
+            run_id,
+            Ecto.UUID.generate(),
+            %{
+              "schema_version" => "symmetry.v2.terminal_transition",
+              "run_id" => run_id,
+              "claim_id" => claim_id,
+              "generation" => 1,
+              "runtime_epoch" => 0,
+              "state" => "succeeded",
+              "summary" => "done"
+            },
+            ctx.credential
+          )
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    quarantine_task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          Quarantine.quarantine(ctx.credential, %{
+            "schema_version" => "symmetry.v2.archive_quarantine_request",
+            "turn_ids" => [t_id]
+          })
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    assert {:ok, %{"rotation_flagged" => true}} = Task.await(quarantine_task, 10_000)
+    assert {:ok, {:accepted, _}} = Task.await(settle_task, 10_000)
+
+    for res <- Task.await_many(ingest_tasks, 10_000) do
+      assert match?({:ok, _}, res)
+    end
+
+    for res <- Task.await_many(fetch_tasks, 10_000) do
+      assert res in [{:error, :credential_rotation_required}, {:error, :run_fence_stale}] or match?({:ok, _}, res)
+    end
   end
 
   defp seed_claim(ctx) do

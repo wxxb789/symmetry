@@ -9,6 +9,8 @@ defmodule SymmetryControl.Archive.DreamClaimAttempt do
     field :reserved_budget_microusd, :integer
     field :actual_spend_microusd, :integer, default: 0
     field :input_bytes, :integer, default: 0
+    field :dispatch_state, :string, default: "claimed"
+    field :dispatched_at, :utc_datetime_usec
     field :started_at, :utc_datetime_usec
     field :finished_at, :utc_datetime_usec
   end

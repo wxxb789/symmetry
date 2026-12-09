@@ -23,12 +23,26 @@ defmodule SymmetryControlWeb.Ingress do
 
   @impl true
   def call(conn, _opts) do
+    normalized_path = normalize_path_info(conn.path_info)
+
     cond do
-      legacy_path?(conn.path_info) -> retire(conn)
-      conn.method in @mutating -> read_raw_body(conn)
+      legacy_path?(normalized_path) -> retire(conn)
+      conn.method in @mutating -> read_raw_body(conn, normalized_path)
       true -> conn
     end
   end
+
+  defp normalize_path_info(path_info) when is_list(path_info) do
+    Enum.map(path_info, fn segment ->
+      try do
+        URI.decode(segment)
+      rescue
+        ArgumentError -> segment
+      end
+    end)
+  end
+
+  defp normalize_path_info(other), do: other
 
   defp legacy_path?(["api", "v1" | _]), do: true
   defp legacy_path?(_), do: false
@@ -40,8 +54,8 @@ defmodule SymmetryControlWeb.Ingress do
     |> halt()
   end
 
-  defp read_raw_body(conn) do
-    {limit, error_code, detail} = body_limit(conn.path_info)
+  defp read_raw_body(conn, normalized_path) do
+    {limit, error_code, detail} = body_limit(normalized_path)
 
     case read_body(conn, length: limit, read_length: @read_length, read_timeout: 15_000) do
       {:ok, body, conn} ->

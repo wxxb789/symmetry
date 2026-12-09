@@ -29,11 +29,29 @@ defmodule SymmetryControl.Archive.Quarantine do
     with {:ok, team_id} <- Scope.team_id(credential),
          {:ok, project_ids} <- project_scope(team_id, request["project_id"]),
          {:ok, turn_ids} <- resolve_targets(project_ids, request) do
-      fn -> quarantine_tx(team_id, project_ids, turn_ids, request["credential_names"]) end
-      |> Repo.transaction()
-      |> case do
-        {:ok, result} -> {:ok, result}
-        {:error, reason} -> {:error, reason}
+      # Split incident remediation into two deadlock-free durable transactions:
+      # 1. Core quarantine (`turns -> sessions -> attempts -> notes -> revisions -> workrooms`)
+      #    computes matched credential IDs without acquiring credential/lease locks while holding
+      #    session locks, preventing both the 2-way `session <-> lease` cycle (with `Runs.settle_terminal`)
+      #    and the 3-way `credential -> run -> session -> credential` cycle (with `Credentials.fetch` + `Ingest`).
+      # 2. Credential remediation locks strictly in global `credential -> lease` order matching `Credentials.fetch`.
+      with {:ok, {core, remediation_plan}} <-
+             Repo.transaction(fn -> quarantine_core_tx(team_id, project_ids, turn_ids, request["credential_names"]) end),
+           {:ok, remediation} <-
+             Repo.transaction(fn ->
+               remediate_credentials_tx(
+                 team_id,
+                 remediation_plan.affected_projects,
+                 remediation_plan.turn_ids,
+                 remediation_plan.matched_ids
+               )
+             end) do
+        {:ok,
+         Map.merge(core, %{
+           "rotation_flagged" => remediation.flagged_count > 0,
+           "flagged_credential_ids" => remediation.credential_ids,
+           "revoked_lease_count" => remediation.revoked_lease_count
+         })}
       end
     end
   end
@@ -86,7 +104,7 @@ defmodule SymmetryControl.Archive.Quarantine do
     if ids == [], do: {:error, :invalid}, else: {:ok, ids}
   end
 
-  defp quarantine_tx(team_id, project_ids, turn_ids, credential_names) do
+  defp quarantine_core_tx(team_id, project_ids, turn_ids, credential_names) do
     locked =
       Repo.all(
         from t in CollectedTurn,
@@ -127,22 +145,55 @@ defmodule SymmetryControl.Archive.Quarantine do
       )
 
     recompute_sessions(sessions)
+    revoke_dream_attempts(ids)
     redacted_revisions = redact_revisions(ids)
     affected_projects = affected_projects(sessions, project_ids)
-    archive_notes(redacted_revisions)
     tombstone_room_events(ids)
+    matched_ids = matched_credential_ids(team_id, affected_projects, locked, credential_names)
 
-    remediation = remediate_credentials(team_id, affected_projects, locked, credential_names)
-
-    %{
+    core = %{
       "quarantined_turns" => cleared,
       "turn_ids" => ids,
       "affected_sessions" => sessions,
-      "redacted_revisions" => redacted_revisions,
-      "rotation_flagged" => remediation.flagged_count > 0,
-      "flagged_credential_ids" => remediation.credential_ids,
-      "revoked_lease_count" => remediation.revoked_lease_count
+      "redacted_revisions" => redacted_revisions
     }
+
+    plan = %{
+      affected_projects: affected_projects,
+      turn_ids: ids,
+      matched_ids: matched_ids
+    }
+
+    {core, plan}
+  end
+
+  # Atomically revoke any claimed or dispatching Dream attempt referencing a
+  # quarantined turn so pre-egress verification blocks model dispatch.
+  defp revoke_dream_attempts(turn_ids) do
+    Repo.query!(
+      """
+      WITH target_attempts AS (
+        SELECT DISTINCT a.claim_attempt_id
+        FROM dream_claim_attempts a
+        JOIN dream_attempt_inputs i ON i.claim_attempt_id = a.claim_attempt_id
+        WHERE i.turn_id = ANY($1::uuid[])
+          AND a.dispatch_state IN ('claimed', 'dispatching')
+        ORDER BY a.claim_attempt_id ASC
+      ),
+      locked_attempts AS (
+        SELECT a.claim_attempt_id
+        FROM dream_claim_attempts a
+        JOIN target_attempts ta ON ta.claim_attempt_id = a.claim_attempt_id
+        ORDER BY a.claim_attempt_id ASC
+        FOR UPDATE
+      )
+      UPDATE dream_claim_attempts a
+      SET dispatch_state = 'revoked'
+      FROM locked_attempts la
+      WHERE a.claim_attempt_id = la.claim_attempt_id
+      """,
+      [UUID.dump_all(turn_ids)]
+    )
   end
 
   defp recompute_sessions(sessions) do
@@ -160,7 +211,9 @@ defmodule SymmetryControl.Archive.Quarantine do
   end
 
   defp redact_revisions(turn_ids) do
-    %{rows: rows} =
+    dumped_turns = UUID.dump_all(turn_ids)
+
+    %{rows: dep_rows} =
       Repo.query!(
         """
         WITH dependent AS (
@@ -168,18 +221,64 @@ defmodule SymmetryControl.Archive.Quarantine do
           UNION
           SELECT revision_id FROM memory_citations WHERE turn_id = ANY($1::uuid[])
         )
+        SELECT r.id::text, r.note_id::text
+        FROM memory_revisions r
+        JOIN dependent d ON d.revision_id = r.id
+        ORDER BY r.note_id ASC, r.id ASC
+        """,
+        [dumped_turns]
+      )
+
+    revision_ids = dep_rows |> Enum.map(&hd/1) |> Enum.uniq() |> Enum.sort()
+    note_ids = dep_rows |> Enum.map(&Enum.at(&1, 1)) |> Enum.uniq() |> Enum.sort()
+
+    # Global lock order across ALL memory writers (`Lifecycle`, `Commit`, `Quarantine`):
+    # ALWAYS lock `memory_notes` (ascending UUID) BEFORE `memory_revisions` (ascending UUID).
+    if note_ids != [] do
+      Repo.query!(
+        """
+        SELECT id
+        FROM memory_notes
+        WHERE id = ANY($1::uuid[])
+        ORDER BY id ASC
+        FOR UPDATE
+        """,
+        [UUID.dump_all(note_ids)]
+      )
+    end
+
+    if revision_ids != [] do
+      dumped_revs = UUID.dump_all(revision_ids)
+
+      Repo.query!(
+        """
+        WITH locked_revs AS (
+          SELECT id
+          FROM memory_revisions
+          WHERE id = ANY($1::uuid[])
+          ORDER BY id ASC
+          FOR UPDATE
+        )
         UPDATE memory_revisions r
         SET is_quarantined = true,
             title = '',
             summary_line = '',
             body_markdown = ''
-        WHERE r.id IN (SELECT revision_id FROM dependent)
-        RETURNING r.id::text
+        FROM locked_revs lr
+        WHERE r.id = lr.id
         """,
-        [UUID.dump_all(turn_ids)]
+        [dumped_revs]
       )
 
-    revision_ids = List.flatten(rows)
+      Repo.query!(
+        """
+        UPDATE memory_notes
+        SET state = 'archived', updated_at = now()
+        WHERE current_revision_id = ANY($1::uuid[])
+        """,
+        [dumped_revs]
+      )
+    end
 
     Repo.query!(
       """
@@ -187,23 +286,10 @@ defmodule SymmetryControl.Archive.Quarantine do
       SET is_quarantined = true, excerpt = ''
       WHERE turn_id = ANY($1::uuid[]) OR revision_id = ANY($2::uuid[])
       """,
-      [UUID.dump_all(turn_ids), UUID.dump_all(revision_ids)]
+      [dumped_turns, UUID.dump_all(revision_ids)]
     )
 
     revision_ids
-  end
-
-  defp archive_notes(revision_ids) do
-    if revision_ids != [] do
-      Repo.query!(
-        """
-        UPDATE memory_notes
-        SET state = 'archived', updated_at = now()
-        WHERE current_revision_id = ANY($1::uuid[])
-        """,
-        [UUID.dump_all(revision_ids)]
-      )
-    end
   end
 
   defp affected_projects(sessions, fallback) do
@@ -308,17 +394,41 @@ defmodule SymmetryControl.Archive.Quarantine do
     )
   end
 
-  defp remediate_credentials(team_id, affected_projects, locked_turns, credential_names) do
-    turn_ids = Enum.map(locked_turns, & &1.id)
-    matched_ids = matched_credential_ids(team_id, affected_projects, locked_turns, credential_names)
-
+  defp remediate_credentials_tx(team_id, affected_projects, turn_ids, matched_ids) do
     if matched_ids == [] do
       %{flagged_count: 0, credential_ids: [], revoked_lease_count: 0}
     else
       dumped_ids = UUID.dump_all(matched_ids)
 
-      # Lock credentials in ascending UUID order BEFORE locking/revoking leases,
-      # matching `Credentials.fetch/4` (`credential -> lease`) to eliminate deadlocks.
+      # Acquire locks in global `run -> credential -> lease` order so concurrent
+      # `Credentials.fetch/4`, `Runs.settle_terminal/4`, `Ingest`, and `Quarantine`
+      # form a strict DAG with zero deadlock cycles.
+      %{rows: run_rows} =
+        Repo.query!(
+          """
+          SELECT DISTINCT run_id
+          FROM team_credential_grants
+          WHERE team_credential_id = ANY($1::uuid[])
+          ORDER BY run_id ASC
+          """,
+          [dumped_ids]
+        )
+
+      run_uuids = List.flatten(run_rows)
+
+      if run_uuids != [] do
+        Repo.query!(
+          """
+          SELECT id
+          FROM runs
+          WHERE id = ANY($1::uuid[])
+          ORDER BY id ASC
+          FOR SHARE
+          """,
+          [run_uuids]
+        )
+      end
+
       %{rows: flagged_rows} =
         Repo.query!(
           """
@@ -342,7 +452,7 @@ defmodule SymmetryControl.Archive.Quarantine do
 
       flagged_ids = Enum.map(flagged_rows, &hd/1)
       flagged_names = Enum.map(flagged_rows, &Enum.at(&1, 1))
-      revoked_leases = revoke_credential_leases!(dumped_ids)
+      revoked_leases = revoke_credential_leases!(dumped_ids, run_uuids)
 
       emit_operator_alerts!(team_id, affected_projects, flagged_ids, flagged_names, turn_ids, revoked_leases)
 
@@ -412,7 +522,7 @@ defmodule SymmetryControl.Archive.Quarantine do
     (by_name ++ by_grant) |> Enum.uniq() |> Enum.sort()
   end
 
-  defp revoke_credential_leases!(credential_uuids) do
+  defp revoke_credential_leases!(credential_uuids, already_locked_runs) do
     now = DateTime.truncate(DateTime.utc_now(), :microsecond)
 
     %{rows: run_rows} =
@@ -426,7 +536,7 @@ defmodule SymmetryControl.Archive.Quarantine do
         [credential_uuids]
       )
 
-    run_uuids = List.flatten(run_rows)
+    run_uuids = (already_locked_runs ++ List.flatten(run_rows)) |> Enum.uniq() |> Enum.sort()
 
     if run_uuids == [] do
       0
