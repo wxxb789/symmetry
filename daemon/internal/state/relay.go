@@ -34,6 +34,12 @@ type SwitchSeedAttempt struct {
 	SeededTargetSession string
 	StopProofJSON       string
 	LossesJSON          string
+	LocalWorktreeID     string
+	ControlWorktreeID   string
+	FromRunID           string
+	ClaimID             string
+	Generation          int64
+	RuntimeEpoch        int64
 	State               string
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
@@ -182,9 +188,9 @@ SELECT command_id FROM command_receipts WHERE run_id = ? AND command_seq = ?`,
 }
 
 // ClaimLocalWorktreeLock admits exactly one local owner or claims a switch fence
-// via an atomic single-winner CAS (P1-09): concurrent calls with the SAME switch_id
-// cannot both win; only the first claim that transitions the row to that switch_id
-// (or inserts a fresh row) returns true.
+// via an atomic single-winner CAS (P1-09). Concurrent live attempts with a different
+// switch_id are always rejected; re-entering an interrupted in-progress switch uses
+// ReclaimLocalWorktreeSwitchLock so restart recovery cannot strand its own fence.
 func (s *Store) ClaimLocalWorktreeLock(ctx context.Context, worktreeID, ownerRunID, ownerSessionID, switchID string) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -232,6 +238,45 @@ WHERE (local_worktree_locks.switch_id = '' OR local_worktree_locks.switch_id IS 
 		return false, err
 	}
 	return inserted == 1, nil
+}
+
+// ReclaimLocalWorktreeSwitchLock atomically claims a free local worktree lock OR
+// re-enters an existing lock already fenced by the exact same `(worktree_id, switch_id, owner_run_id)`
+// for crash/restart recovery of an interrupted in-progress switch attempt (`stop_proven`/`staging`),
+// while strictly rejecting any foreign `switch_id` or conflicting owner (P1-09).
+func (s *Store) ReclaimLocalWorktreeSwitchLock(ctx context.Context, worktreeID, ownerRunID, ownerSessionID, switchID string) (bool, error) {
+	if switchID == "" {
+		return s.ClaimLocalWorktreeLock(ctx, worktreeID, ownerRunID, ownerSessionID, "")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	now := formatTime(time.Now().UTC())
+	result, err := s.writeDB.ExecContext(ctx, `
+INSERT INTO local_worktree_locks (worktree_id, owner_run_id, owner_session_id, state, switch_id, claimed_at, updated_at)
+VALUES (?, ?, ?, 'owned', ?, ?, ?)
+ON CONFLICT (worktree_id) DO UPDATE SET
+  owner_run_id = excluded.owner_run_id,
+  owner_session_id = COALESCE(NULLIF(excluded.owner_session_id, ''), local_worktree_locks.owner_session_id),
+  state = 'owned',
+  switch_id = excluded.switch_id,
+  updated_at = excluded.updated_at
+WHERE (
+    (local_worktree_locks.switch_id = '' OR local_worktree_locks.switch_id IS NULL)
+    AND (local_worktree_locks.owner_run_id = '' OR local_worktree_locks.owner_run_id IS NULL OR local_worktree_locks.owner_run_id = excluded.owner_run_id)
+  ) OR (
+    local_worktree_locks.switch_id = excluded.switch_id
+    AND (local_worktree_locks.owner_run_id = '' OR local_worktree_locks.owner_run_id IS NULL OR local_worktree_locks.owner_run_id = excluded.owner_run_id)
+  )`,
+		worktreeID, ownerRunID, ownerSessionID, switchID, now, now)
+	if err != nil {
+		return false, fmt.Errorf("reclaim local worktree switch lock: %w", classify(err))
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected == 1, nil
 }
 
 // ReleaseLocalWorktreeLock clears the local owner only for the matching switch/run fence.
@@ -299,18 +344,30 @@ func (s *Store) RecordSwitchSeedAttempt(ctx context.Context, attempt SwitchSeedA
 		attempt.CreatedAt = now
 	}
 	if _, err := s.writeDB.ExecContext(ctx, `
-INSERT INTO switch_seed_attempts (switch_id, staging_dir, target_kind, seeded_target_session_id, stop_proof_json, losses_json, state, created_at, updated_at)
-VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?)
+INSERT INTO switch_seed_attempts (
+  switch_id, staging_dir, target_kind, seeded_target_session_id,
+  stop_proof_json, losses_json, local_worktree_id, control_worktree_id,
+  from_run_id, claim_id, generation, runtime_epoch, state, created_at, updated_at
+)
+VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (switch_id) DO UPDATE SET
   staging_dir = excluded.staging_dir,
   target_kind = excluded.target_kind,
   seeded_target_session_id = COALESCE(excluded.seeded_target_session_id, switch_seed_attempts.seeded_target_session_id),
   stop_proof_json = COALESCE(NULLIF(excluded.stop_proof_json, ''), switch_seed_attempts.stop_proof_json),
   losses_json = COALESCE(NULLIF(excluded.losses_json, ''), switch_seed_attempts.losses_json),
+  local_worktree_id = COALESCE(NULLIF(excluded.local_worktree_id, ''), switch_seed_attempts.local_worktree_id),
+  control_worktree_id = COALESCE(NULLIF(excluded.control_worktree_id, ''), switch_seed_attempts.control_worktree_id),
+  from_run_id = COALESCE(NULLIF(excluded.from_run_id, ''), switch_seed_attempts.from_run_id),
+  claim_id = COALESCE(NULLIF(excluded.claim_id, ''), switch_seed_attempts.claim_id),
+  generation = CASE WHEN excluded.generation > 0 THEN excluded.generation ELSE switch_seed_attempts.generation END,
+  runtime_epoch = CASE WHEN excluded.runtime_epoch > 0 THEN excluded.runtime_epoch ELSE switch_seed_attempts.runtime_epoch END,
   state = excluded.state,
   updated_at = excluded.updated_at`,
 		attempt.SwitchID, attempt.StagingDir, attempt.TargetKind, attempt.SeededTargetSession,
-		attempt.StopProofJSON, attempt.LossesJSON, attempt.State, formatTime(attempt.CreatedAt), formatTime(now)); err != nil {
+		attempt.StopProofJSON, attempt.LossesJSON, attempt.LocalWorktreeID, attempt.ControlWorktreeID,
+		attempt.FromRunID, attempt.ClaimID, attempt.Generation, attempt.RuntimeEpoch,
+		attempt.State, formatTime(attempt.CreatedAt), formatTime(now)); err != nil {
 		return fmt.Errorf("record switch seed attempt: %w", classify(err))
 	}
 	return nil
@@ -320,11 +377,15 @@ ON CONFLICT (switch_id) DO UPDATE SET
 func (s *Store) SwitchSeedAttempt(ctx context.Context, switchID string) (*SwitchSeedAttempt, error) {
 	var attempt SwitchSeedAttempt
 	var seeded, stopProof, losses sql.NullString
+	var localWT, controlWT, fromRun, claimID sql.NullString
 	var createdAt, updatedAt string
 	err := s.readDB.QueryRowContext(ctx, `
-SELECT switch_id, staging_dir, target_kind, seeded_target_session_id, stop_proof_json, losses_json, state, created_at, updated_at
+SELECT switch_id, staging_dir, target_kind, seeded_target_session_id, stop_proof_json, losses_json,
+       local_worktree_id, control_worktree_id, from_run_id, claim_id, generation, runtime_epoch,
+       state, created_at, updated_at
 FROM switch_seed_attempts WHERE switch_id = ?`, switchID).Scan(
 		&attempt.SwitchID, &attempt.StagingDir, &attempt.TargetKind, &seeded, &stopProof, &losses,
+		&localWT, &controlWT, &fromRun, &claimID, &attempt.Generation, &attempt.RuntimeEpoch,
 		&attempt.State, &createdAt, &updatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -336,6 +397,10 @@ FROM switch_seed_attempts WHERE switch_id = ?`, switchID).Scan(
 	attempt.SeededTargetSession = seeded.String
 	attempt.StopProofJSON = stopProof.String
 	attempt.LossesJSON = losses.String
+	attempt.LocalWorktreeID = localWT.String
+	attempt.ControlWorktreeID = controlWT.String
+	attempt.FromRunID = fromRun.String
+	attempt.ClaimID = claimID.String
 	if attempt.CreatedAt, err = parseTime(createdAt); err != nil {
 		return nil, err
 	}

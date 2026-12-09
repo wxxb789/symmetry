@@ -7,8 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -22,6 +22,7 @@ import (
 // CandidateEntry is one immutable staged Git blob entry inspected for snapshot relay.
 type CandidateEntry struct {
 	Path    string `json:"path"`
+	Mode    string `json:"mode,omitempty"`
 	BlobOID string `json:"blob_oid"`
 	Size    int64  `json:"size"`
 }
@@ -41,6 +42,9 @@ type RelayStageOptions struct {
 	MaxFileBytes  int64
 	MaxTotalBytes int64
 	ExcludeGlobs  []string
+	// Boundary is the enrolled daemon's egress scrubbing boundary (with registered
+	// instance/team credentials). When nil, a default scrubber registry is used.
+	Boundary *egress.Boundary
 }
 
 const (
@@ -48,66 +52,27 @@ const (
 	defaultMaxTotalBytes = 16 << 20 // 16 MiB total
 )
 
-// isolatedGitConfig matches Goal 0012's hardened git invocation so staging/export
-// cannot invoke clean/smudge filters, external diffs, hooks, or global/system config (New P1).
-var isolatedGitConfig = []string{
-	"--no-optional-locks",
-	"-c", "core.fsmonitor=false",
-	"-c", "diff.textconv=false",
-	"-c", "diff.external=",
-	"-c", "core.autocrlf=false",
-	"-c", "core.safecrlf=false",
-	"-c", "core.hooksPath=",
-	"-c", "core.attributesFile=" + os.DevNull,
-	"-c", "status.submoduleSummary=false",
-	"-c", "diff.ignoreSubmodules=all",
-	"-c", "submodule.recurse=false",
-}
-
-func isolatedGitEnv(extra ...string) []string {
-	base := os.Environ()
-	env := make([]string, 0, len(base)+len(extra)+6)
-	for _, entry := range base {
-		key := entry
-		if idx := strings.IndexByte(entry, '='); idx >= 0 {
-			key = entry[:idx]
-		}
-		upper := strings.ToUpper(key)
-		if strings.HasPrefix(upper, "GIT_") || upper == "GIT_CONFIG" {
-			continue
-		}
-		env = append(env, entry)
-	}
-	env = append(env,
-		"GIT_OPTIONAL_LOCKS=0",
-		"GIT_NO_LAZY_FETCH=1",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_ATTR_NOSYSTEM=1",
-		"GIT_CONFIG_GLOBAL="+os.DevNull,
-		"GIT_TERMINAL_PROMPT=0",
-	)
-	return append(env, extra...)
-}
-
 // StageRelayCandidate stages a local immutable Git commit candidate FIRST using a
-// temporary GIT_INDEX_FILE (never touching the repo's real index or git stash),
-// then scrubs/inspects ONLY the staged candidate's immutable blobs (`git ls-tree -z`
-// + `git cat-file blob`), failing closed on non-blob entries or prune errors, and
-// creates an ORPHAN commit (zero parent history) so `git bundle` NEVER exports
-// unscanned ancestor objects (New P1).
+// Goal 0012 private shadow GIT_DIR (`worktreeid.NewIsolatedGitShadow`) + `--attr-source`
+// + temporary GIT_INDEX_FILE so `.git/config`, `info/attributes`, and working-tree
+// `.gitattributes` are NEVER read and the real repo index is NEVER touched (R2 Git snapshot P1).
+// It then scrubs/inspects ONLY the staged candidate's immutable blobs through the enrolled
+// egress boundary, failing closed on non-blob entries or prune errors, and creates an ORPHAN
+// commit (zero parent history) so `git bundle` NEVER exports unscanned ancestor objects.
 func StageRelayCandidate(ctx context.Context, worktreeDir string, opts RelayStageOptions) (RelayCandidate, error) {
 	if strings.TrimSpace(worktreeDir) == "" {
 		return RelayCandidate{}, errors.New("worktree directory is required")
 	}
-	// Reuse Goal 0012's hardened preflight (rejects executable clean/smudge/process filters).
-	identity, err := worktreeid.Resolve(ctx, worktreeDir)
+	shadow, cleanupShadow, err := worktreeid.NewIsolatedGitShadow(ctx, worktreeDir)
 	if err != nil {
-		return RelayCandidate{}, fmt.Errorf("resolve worktree for relay candidate: %w", err)
+		return RelayCandidate{}, fmt.Errorf("create isolated git shadow for relay candidate: %w", err)
 	}
-	if _, err := worktreeid.ReadOnlyGitStatus(ctx, identity.Toplevel); err != nil {
-		return RelayCandidate{}, fmt.Errorf("preflight hardened git status: %w", err)
+	defer cleanupShadow()
+
+	boundary := opts.Boundary
+	if boundary == nil {
+		boundary = egress.New(scrubber.NewRegistry())
 	}
-	worktreeDir = identity.Toplevel
 
 	maxFile := opts.MaxFileBytes
 	if maxFile <= 0 {
@@ -125,24 +90,23 @@ func StageRelayCandidate(ctx context.Context, worktreeDir string, opts RelayStag
 	defer os.RemoveAll(tmpDir)
 
 	tempIndex := filepath.Join(tmpDir, "index")
-	env := isolatedGitEnv("GIT_INDEX_FILE=" + tempIndex)
 
-	// Seed the temp index from HEAD, then stage tracked + non-ignored untracked files.
-	if _, err := runGitEnv(ctx, worktreeDir, env, "read-tree", "HEAD"); err != nil {
+	// Seed the temp index from HEAD inside the private shadow repo, then stage working tree.
+	if _, err := runShadowGit(ctx, shadow, tempIndex, nil, "read-tree", "HEAD"); err != nil {
 		return RelayCandidate{}, fmt.Errorf("seed temp index: %w", err)
 	}
-	if _, err := runGitEnv(ctx, worktreeDir, env, "add", "--all", "."); err != nil {
+	if _, err := runShadowGit(ctx, shadow, tempIndex, nil, "add", "--all", "."); err != nil {
 		return RelayCandidate{}, fmt.Errorf("stage working tree into temp index: %w", err)
 	}
 
-	rawTreeOID, err := runGitEnv(ctx, worktreeDir, env, "write-tree")
+	rawTreeOID, err := runShadowGit(ctx, shadow, tempIndex, nil, "write-tree")
 	if err != nil {
 		return RelayCandidate{}, fmt.Errorf("write initial candidate tree: %w", err)
 	}
 	rawTreeOID = strings.TrimSpace(rawTreeOID)
 
-	// Inspect ONLY the immutable blobs referenced by rawTreeOID using NUL-delimited ls-tree -z (New P1).
-	lsOut, err := runGitBytesEnv(ctx, worktreeDir, env, "ls-tree", "-r", "-l", "-z", rawTreeOID)
+	// Inspect ONLY the immutable blobs referenced by rawTreeOID using NUL-delimited ls-tree -z.
+	lsOut, err := worktreeid.RunIsolatedShadowGit(ctx, shadow, tempIndex, nil, "ls-tree", "-r", "-l", "-z", rawTreeOID)
 	if err != nil {
 		return RelayCandidate{}, fmt.Errorf("list candidate blobs: %w", err)
 	}
@@ -182,51 +146,48 @@ func StageRelayCandidate(ctx context.Context, worktreeDir string, opts RelayStag
 			continue
 		}
 
-		blobBytes, err := runGitBytesEnv(ctx, worktreeDir, env, "cat-file", "blob", blobOID)
+		blobBytes, err := worktreeid.RunIsolatedShadowGit(ctx, shadow, tempIndex, nil, "cat-file", "blob", blobOID)
 		if err != nil {
 			return RelayCandidate{}, fmt.Errorf("read candidate blob %s (%s): %w", blobOID, relPath, err)
 		}
-		boundary := egress.New(scrubber.NewRegistry())
 		scrubbed, stats, scrubErr := boundary.Text(blobBytes)
 		if scrubErr != nil || stats.RedactedCount > 0 || stats.OmittedFields > 0 || stats.WithheldSpans > 0 || !bytes.Equal(scrubbed, blobBytes) {
 			excluded = append(excluded, relPath)
 			continue
 		}
 
-		kept = append(kept, CandidateEntry{Path: relPath, BlobOID: blobOID, Size: size})
+		kept = append(kept, CandidateEntry{Path: relPath, Mode: mode, BlobOID: blobOID, Size: size})
 		totalBytes += size
 	}
 
-	// If any staged blobs were excluded, prune them from the temp index and write a clean tree.
-	// Fail closed on ANY prune error so an excluded path can never remain in the final tree (New P1).
+	// Prune excluded paths from the temp index and fail closed on ANY prune error.
 	finalTreeOID := rawTreeOID
 	if len(excluded) > 0 {
 		for _, path := range excluded {
-			if _, err := runGitEnv(ctx, worktreeDir, env, "rm", "--cached", "--force", "--quiet", "--", path); err != nil {
+			if _, err := runShadowGit(ctx, shadow, tempIndex, nil, "rm", "--cached", "--force", "--quiet", "--", path); err != nil {
 				return RelayCandidate{}, fmt.Errorf("prune excluded path %q: %w", path, err)
 			}
 		}
-		finalTreeOID, err = runGitEnv(ctx, worktreeDir, env, "write-tree")
+		finalTreeOID, err = runShadowGit(ctx, shadow, tempIndex, nil, "write-tree")
 		if err != nil {
 			return RelayCandidate{}, fmt.Errorf("write scrubbed candidate tree: %w", err)
 		}
 		finalTreeOID = strings.TrimSpace(finalTreeOID)
 	}
 
-	// Verify the final tree contains ONLY the exact kept blob manifest before committing (New P1).
-	if err := verifyTreeMatchesManifest(ctx, worktreeDir, env, finalTreeOID, kept); err != nil {
+	// Verify the final tree contains ONLY the exact kept blob manifest & modes before committing.
+	if err := verifyShadowTreeMatchesManifest(ctx, shadow, tempIndex, finalTreeOID, kept); err != nil {
 		return RelayCandidate{}, err
 	}
 
-	// Create an ORPHAN commit (NO `-p parentOID`) so `git bundle` contains strictly
-	// the scanned tree & blobs and NEVER exports unscanned ancestor history (New P1)!
-	commitEnv := append(env,
+	// Create an ORPHAN commit (NO `-p parentOID`) inside the isolated shadow repo!
+	commitEnv := []string{
 		"GIT_AUTHOR_NAME=Symmetry Relay",
 		"GIT_AUTHOR_EMAIL=relay@symmetry.local",
 		"GIT_COMMITTER_NAME=Symmetry Relay",
 		"GIT_COMMITTER_EMAIL=relay@symmetry.local",
-	)
-	candidateOID, err := runGitEnv(ctx, worktreeDir, commitEnv, "commit-tree", finalTreeOID, "-m", "symmetry relay snapshot candidate")
+	}
+	candidateOID, err := runShadowGit(ctx, shadow, tempIndex, commitEnv, "commit-tree", finalTreeOID, "-m", "symmetry relay snapshot candidate")
 	if err != nil {
 		return RelayCandidate{}, fmt.Errorf("commit immutable relay candidate: %w", err)
 	}
@@ -244,17 +205,21 @@ func StageRelayCandidate(ctx context.Context, worktreeDir string, opts RelayStag
 	}, nil
 }
 
-// ExportCandidateBundle creates a Git bundle containing ONLY the already-scanned
-// immutable orphan `candidate_oid`, failing closed if the commit has any parents or
-// if the exported object set does not match the scanned manifest (New P1).
+// ExportCandidateBundle creates a Git bundle inside a Goal 0012 private shadow repo
+// containing ONLY the already-scanned immutable orphan `candidate_oid`, failing closed
+// if the commit has any parents or if the exported object set does not match the manifest.
 func ExportCandidateBundle(ctx context.Context, worktreeDir string, candidate RelayCandidate, bundlePath string) error {
 	if strings.TrimSpace(candidate.CandidateOID) == "" || strings.TrimSpace(bundlePath) == "" {
 		return errors.New("candidate_oid and bundle_path are required")
 	}
-	env := isolatedGitEnv()
+	shadow, cleanupShadow, err := worktreeid.NewIsolatedGitShadow(ctx, worktreeDir)
+	if err != nil {
+		return fmt.Errorf("create isolated git shadow for relay export: %w", err)
+	}
+	defer cleanupShadow()
 
 	// Fail closed if candidate_oid is NOT an orphan commit (must have 0 parents).
-	parentsOut, err := runGitEnv(ctx, worktreeDir, env, "rev-list", "--parents", "-n", "1", candidate.CandidateOID)
+	parentsOut, err := runShadowGit(ctx, shadow, "", nil, "rev-list", "--parents", "-n", "1", candidate.CandidateOID)
 	if err != nil {
 		return fmt.Errorf("inspect candidate commit parents: %w", err)
 	}
@@ -266,26 +231,28 @@ func ExportCandidateBundle(ctx context.Context, worktreeDir string, candidate Re
 	if manifestDigest(candidate.CandidateOID, candidate.Entries) != candidate.ManifestSHA256 {
 		return errors.New("candidate manifest digest mismatch")
 	}
-	if err := verifyTreeMatchesManifest(ctx, worktreeDir, env, candidate.CandidateOID, candidate.Entries); err != nil {
+	if err := verifyShadowTreeMatchesManifest(ctx, shadow, "", candidate.CandidateOID, candidate.Entries); err != nil {
 		return err
 	}
 
 	ref := "refs/symmetry-relay/" + candidate.CandidateOID[:12]
-	if _, err := runGitEnv(ctx, worktreeDir, env, "update-ref", ref, candidate.CandidateOID); err != nil {
+	if _, err := runShadowGit(ctx, shadow, "", nil, "update-ref", ref, candidate.CandidateOID); err != nil {
 		return fmt.Errorf("pin relay candidate ref: %w", err)
 	}
 	defer func() {
-		_, _ = runGitEnv(ctx, worktreeDir, env, "update-ref", "-d", ref)
+		_, _ = runShadowGit(ctx, shadow, "", nil, "update-ref", "-d", ref)
 	}()
-	if _, err := runGitEnv(ctx, worktreeDir, env, "bundle", "create", bundlePath, ref); err != nil {
+	if _, err := runShadowGit(ctx, shadow, "", nil, "bundle", "create", bundlePath, ref); err != nil {
 		return fmt.Errorf("create relay bundle: %w", err)
 	}
 	return nil
 }
 
-// ImportCandidateBundle imports a verified Git bundle into a destination worktree,
-// verifying the exact consented `candidate_oid` and `file_manifest_sha256` before
-// materializing files into the destination checkout (P2-09).
+// ImportCandidateBundle verifies and imports a consented Git bundle into a destination
+// worktree using Goal 0012 shadow-repo isolation, stages & verifies all blobs + file modes
+// in a clean fenced temp directory FIRST, and copies into the destination using `os.OpenRoot`
+// (no-follow symlink/reparse containment) so a symlink can NEVER escape the destination checkout
+// and partial errors never leave half-written destination files (New P1, P2-09).
 func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA string) (RelayCandidate, error) {
 	if strings.TrimSpace(destWorktreeDir) == "" || strings.TrimSpace(bundlePath) == "" {
 		return RelayCandidate{}, errors.New("destination worktree and bundle path are required")
@@ -293,22 +260,27 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 	if strings.TrimSpace(expectedCandidateOID) == "" || strings.TrimSpace(expectedManifestSHA) == "" {
 		return RelayCandidate{}, errors.New("expected candidate_oid and file_manifest_sha256 are required")
 	}
-	env := isolatedGitEnv()
+	shadow, cleanupShadow, err := worktreeid.NewIsolatedGitShadow(ctx, destWorktreeDir)
+	if err != nil {
+		return RelayCandidate{}, fmt.Errorf("create isolated git shadow for relay import: %w", err)
+	}
+	defer cleanupShadow()
+	destWorktreeDir = shadow.WorkTree
 
-	// Verify bundle integrity and fetch strictly into an isolated ref namespace.
-	if _, err := runGitEnv(ctx, destWorktreeDir, env, "bundle", "verify", bundlePath); err != nil {
+	// Fetch strictly inside the ephemeral isolated shadow repo (never mutates real repo config/refs).
+	if _, err := runShadowGit(ctx, shadow, "", nil, "bundle", "verify", bundlePath); err != nil {
 		return RelayCandidate{}, fmt.Errorf("verify relay bundle: %w", err)
 	}
 	sourceRef := "refs/symmetry-relay/" + expectedCandidateOID[:12]
 	destRef := "refs/symmetry-relay/import-" + expectedCandidateOID[:12]
-	if _, err := runGitEnv(ctx, destWorktreeDir, env, "fetch", "--no-tags", bundlePath, sourceRef+":"+destRef); err != nil {
+	if _, err := runShadowGit(ctx, shadow, "", nil, "fetch", "--no-tags", bundlePath, sourceRef+":"+destRef); err != nil {
 		return RelayCandidate{}, fmt.Errorf("fetch relay bundle: %w", err)
 	}
 	defer func() {
-		_, _ = runGitEnv(ctx, destWorktreeDir, env, "update-ref", "-d", destRef)
+		_, _ = runShadowGit(ctx, shadow, "", nil, "update-ref", "-d", destRef)
 	}()
 
-	actualOID, err := runGitEnv(ctx, destWorktreeDir, env, "rev-parse", "--verify", destRef)
+	actualOID, err := runShadowGit(ctx, shadow, "", nil, "rev-parse", "--verify", destRef)
 	if err != nil {
 		return RelayCandidate{}, fmt.Errorf("resolve imported candidate oid: %w", err)
 	}
@@ -317,8 +289,17 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 		return RelayCandidate{}, fmt.Errorf("imported candidate_oid %q != expected %q", actualOID, expectedCandidateOID)
 	}
 
+	// Verify the imported commit is strictly an orphan commit (0 parents).
+	parentsOut, err := runShadowGit(ctx, shadow, "", nil, "rev-list", "--parents", "-n", "1", actualOID)
+	if err != nil {
+		return RelayCandidate{}, fmt.Errorf("inspect imported commit parents: %w", err)
+	}
+	if len(strings.Fields(strings.TrimSpace(parentsOut))) != 1 {
+		return RelayCandidate{}, errors.New("refusing to import non-orphan candidate commit")
+	}
+
 	// Recompute manifest from imported tree blobs and confirm exact digest match!
-	lsOut, err := runGitBytesEnv(ctx, destWorktreeDir, env, "ls-tree", "-r", "-l", "-z", actualOID)
+	lsOut, err := worktreeid.RunIsolatedShadowGit(ctx, shadow, "", nil, "ls-tree", "-r", "-l", "-z", actualOID)
 	if err != nil {
 		return RelayCandidate{}, fmt.Errorf("list imported blobs: %w", err)
 	}
@@ -333,14 +314,14 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 			return RelayCandidate{}, errors.New("malformed imported ls-tree record")
 		}
 		fields := strings.Fields(string(metaBytes))
-		if len(fields) < 4 || fields[1] != "blob" {
-			return RelayCandidate{}, errors.New("imported tree contains non-blob object")
+		if len(fields) < 4 || fields[1] != "blob" || (fields[0] != "100644" && fields[0] != "100755") {
+			return RelayCandidate{}, errors.New("imported tree contains non-blob or unsupported mode object")
 		}
 		size, err := strconv.ParseInt(fields[3], 10, 64)
 		if err != nil {
 			return RelayCandidate{}, err
 		}
-		entries = append(entries, CandidateEntry{Path: string(pathBytes), BlobOID: fields[2], Size: size})
+		entries = append(entries, CandidateEntry{Path: string(pathBytes), Mode: fields[0], BlobOID: fields[2], Size: size})
 		totalBytes += size
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
@@ -349,20 +330,63 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 		return RelayCandidate{}, fmt.Errorf("imported manifest digest %q != expected %q", actualManifest, expectedManifestSHA)
 	}
 
-	// Materialize the verified blobs into the destination worktree safely.
+	// Stage and verify every blob in a clean fenced temp directory BEFORE touching
+	// any destination file, preserving exact Git file modes (0644 / 0755) (New P1).
+	stageDir, err := os.MkdirTemp("", "symmetry-relay-import-stage-*")
+	if err != nil {
+		return RelayCandidate{}, err
+	}
+	defer os.RemoveAll(stageDir)
+
+	type stagedFile struct {
+		relPath    string
+		stagedPath string
+		perm       os.FileMode
+	}
+	staged := make([]stagedFile, 0, len(entries))
 	for _, entry := range entries {
-		targetPath := filepath.Join(destWorktreeDir, filepath.FromSlash(entry.Path))
-		if !within(destWorktreeDir, targetPath) {
-			return RelayCandidate{}, fmt.Errorf("imported path %q escapes destination worktree", entry.Path)
+		if err := validateRelativeImportPath(entry.Path); err != nil {
+			return RelayCandidate{}, err
 		}
-		blob, err := runGitBytesEnv(ctx, destWorktreeDir, env, "cat-file", "blob", entry.BlobOID)
+		blob, err := worktreeid.RunIsolatedShadowGit(ctx, shadow, "", nil, "cat-file", "blob", entry.BlobOID)
 		if err != nil {
 			return RelayCandidate{}, fmt.Errorf("read imported blob %s: %w", entry.Path, err)
 		}
-		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+		if int64(len(blob)) != entry.Size {
+			return RelayCandidate{}, fmt.Errorf("imported blob %s size %d != manifest size %d", entry.Path, len(blob), entry.Size)
+		}
+		perm := os.FileMode(0o644)
+		if entry.Mode == "100755" {
+			perm = 0o755
+		}
+		sp := filepath.Join(stageDir, filepath.FromSlash(entry.Path))
+		if err := os.MkdirAll(filepath.Dir(sp), 0o755); err != nil {
 			return RelayCandidate{}, err
 		}
-		if err := os.WriteFile(targetPath, blob, 0o644); err != nil {
+		if err := os.WriteFile(sp, blob, perm); err != nil {
+			return RelayCandidate{}, err
+		}
+		staged = append(staged, stagedFile{relPath: entry.Path, stagedPath: sp, perm: perm})
+	}
+
+	// Pre-flight EVERY destination path component for symlinks/reparse points BEFORE
+	// writing a single byte to the destination checkout (New P1).
+	destRoot, err := os.OpenRoot(destWorktreeDir)
+	if err != nil {
+		return RelayCandidate{}, fmt.Errorf("open destination root %q: %w", destWorktreeDir, err)
+	}
+	defer destRoot.Close()
+
+	for _, sf := range staged {
+		if err := rejectDestinationSymlinks(destRoot, sf.relPath); err != nil {
+			return RelayCandidate{}, err
+		}
+	}
+
+	// Materialize into the destination strictly through os.Root (no-follow containment)
+	// and preserve exact file mode!
+	for _, sf := range staged {
+		if err := copyStagedIntoRoot(destRoot, sf.relPath, sf.stagedPath, sf.perm); err != nil {
 			return RelayCandidate{}, err
 		}
 	}
@@ -375,8 +399,95 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 	}, nil
 }
 
-func verifyTreeMatchesManifest(ctx context.Context, dir string, env []string, treeish string, kept []CandidateEntry) error {
-	lsOut, err := runGitBytesEnv(ctx, dir, env, "ls-tree", "-r", "-l", "-z", treeish)
+func validateRelativeImportPath(rel string) error {
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "\\") || strings.ContainsRune(rel, 0) {
+		return fmt.Errorf("invalid imported path %q", rel)
+	}
+	parts := strings.Split(rel, "/")
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." || part == ".git" {
+			return fmt.Errorf("unsafe imported path component in %q", rel)
+		}
+	}
+	return nil
+}
+
+// rejectDestinationSymlinks walks every existing path component inside destRoot via
+// root.Lstat and fails closed if ANY existing directory component or target path is
+// a symlink or reparse point (or if an intermediate component is a non-directory).
+func rejectDestinationSymlinks(root *os.Root, rel string) error {
+	parts := strings.Split(rel, "/")
+	cur := ""
+	for i, part := range parts {
+		if cur == "" {
+			cur = part
+		} else {
+			cur = cur + "/" + part
+		}
+		info, err := root.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return fmt.Errorf("inspect destination path %q: %w", cur, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to follow symlink at destination path %q", cur)
+		}
+		isLeaf := i == len(parts)-1
+		if !isLeaf && !info.IsDir() {
+			return fmt.Errorf("destination parent %q is not a directory", cur)
+		}
+		if isLeaf && info.IsDir() {
+			return fmt.Errorf("destination file %q collides with existing directory", cur)
+		}
+	}
+	return nil
+}
+
+func copyStagedIntoRoot(root *os.Root, rel, stagedPath string, perm os.FileMode) error {
+	parts := strings.Split(rel, "/")
+	cur := ""
+	for i := range len(parts) - 1 {
+		if cur == "" {
+			cur = parts[i]
+		} else {
+			cur = cur + "/" + parts[i]
+		}
+		if err := root.Mkdir(cur, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("create destination dir %q: %w", cur, err)
+		}
+		info, err := root.Lstat(cur)
+		if err != nil {
+			return fmt.Errorf("verify destination dir %q: %w", cur, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("refusing to traverse non-directory/symlink %q", cur)
+		}
+	}
+	// Re-check leaf right before open to prevent TOCTOU symlink swaps.
+	if info, err := root.Lstat(rel); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to overwrite symlink %q", rel)
+	}
+	src, err := os.Open(stagedPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return fmt.Errorf("open destination file %q: %w", rel, err)
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		return err
+	}
+	_ = dst.Chmod(perm)
+	return dst.Close()
+}
+
+func verifyShadowTreeMatchesManifest(ctx context.Context, shadow worktreeid.IsolatedShadow, indexFile, treeish string, kept []CandidateEntry) error {
+	lsOut, err := worktreeid.RunIsolatedShadowGit(ctx, shadow, indexFile, nil, "ls-tree", "-r", "-l", "-z", treeish)
 	if err != nil {
 		return fmt.Errorf("verify tree manifest: %w", err)
 	}
@@ -399,7 +510,7 @@ func verifyTreeMatchesManifest(ctx context.Context, dir string, env []string, tr
 		}
 		relPath := string(pathBytes)
 		want, ok := expected[relPath]
-		if !ok || want.BlobOID != fields[2] {
+		if !ok || want.BlobOID != fields[2] || (want.Mode != "" && want.Mode != fields[0]) {
 			return fmt.Errorf("verify tree: unscanned or mismatched object for %q", relPath)
 		}
 		seen++
@@ -409,11 +520,16 @@ func verifyTreeMatchesManifest(ctx context.Context, dir string, env []string, tr
 	}
 	return nil
 }
+
 func manifestDigest(candidateOID string, entries []CandidateEntry) string {
 	h := sha256.New()
 	_, _ = h.Write([]byte(candidateOID + "\n"))
 	for _, entry := range entries {
-		_, _ = fmt.Fprintf(h, "%s\x00%s\x00%d\n", entry.Path, entry.BlobOID, entry.Size)
+		mode := entry.Mode
+		if mode == "" {
+			mode = "100644"
+		}
+		_, _ = fmt.Fprintf(h, "%s\x00%s\x00%s\x00%d\n", entry.Path, mode, entry.BlobOID, entry.Size)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -434,25 +550,7 @@ func matchesExclude(relPath string, globs []string) bool {
 	return false
 }
 
-func runGitEnv(ctx context.Context, dir string, env []string, args ...string) (string, error) {
-	out, err := runGitBytesEnv(ctx, dir, env, args...)
+func runShadowGit(ctx context.Context, shadow worktreeid.IsolatedShadow, indexFile string, extraEnv []string, subcommand string, args ...string) (string, error) {
+	out, err := worktreeid.RunIsolatedShadowGit(ctx, shadow, indexFile, extraEnv, subcommand, args...)
 	return string(out), err
-}
-
-func runGitBytesEnv(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
-	argv := make([]string, 0, len(isolatedGitConfig)+len(args))
-	argv = append(argv, isolatedGitConfig...)
-	argv = append(argv, args...)
-	cmd := exec.CommandContext(ctx, "git", argv...)
-	cmd.Dir = dir
-	cmd.Env = env
-	out, err := cmd.Output()
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return nil, fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(exitErr.Stderr)))
-		}
-		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
-	}
-	return out, nil
 }

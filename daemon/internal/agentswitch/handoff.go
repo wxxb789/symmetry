@@ -60,6 +60,9 @@ type Request struct {
 	TargetKind      string
 	FromRunID       string
 	FromSession     string
+	ClaimID         string // Full fence bound alongside physical+Control worktree identity (P1-09)
+	Generation      int64
+	RuntimeEpoch    int64
 	Source          Source
 	Context         ContextInputs
 	AbortedTools    int
@@ -77,6 +80,13 @@ type AttemptStore interface {
 	SwitchSeedAttempt(ctx context.Context, switchID string) (*state.SwitchSeedAttempt, error)
 }
 
+// ReclaimSwitchStore is an optional Store extension allowing the SAME switch_id to
+// re-enter an interrupted in-progress switch fence on restart without stranding itself,
+// while still rejecting any foreign switch_id (P1-09).
+type ReclaimSwitchStore interface {
+	ReclaimLocalWorktreeSwitchLock(ctx context.Context, worktreeID, ownerRunID, ownerSessionID, switchID string) (bool, error)
+}
+
 // DirectionConverter is an optional Converter extension verifying both source and target directions (P2-05).
 type DirectionConverter interface {
 	SupportsDirection(sourceProvider, target string) bool
@@ -84,6 +94,21 @@ type DirectionConverter interface {
 
 // StopFunc proves the entire prior process tree is gone.
 type StopFunc func(ctx context.Context) (StopProof, error)
+
+// ObservedStopInfo carries daemon-observed native source session & offset captured
+// from the stop receipt so Execute selects them AFTER stop proof succeeds (P2-05).
+type ObservedStopInfo struct {
+	Proof          StopProof
+	SourceSession  string
+	SourceProvider string
+	SourceOffset   int64
+	ClaimID        string
+	Generation     int64
+	RuntimeEpoch   int64
+}
+
+// StopObserverFunc is an optional rich StopFunc returning daemon-observed native source details.
+type StopObserverFunc func(ctx context.Context) (ObservedStopInfo, error)
 
 // Converter invokes ccc for one evidenced direction.
 type Converter interface {
@@ -96,11 +121,12 @@ type GitFunc func(ctx context.Context, dir string) (GitSnapshot, error)
 
 // Deps are the switch's injected boundaries.
 type Deps struct {
-	Store       Store
-	Stop        StopFunc
-	Converter   Converter
-	GitStatus   GitFunc
-	StagingRoot string
+	Store        Store
+	Stop         StopFunc
+	StopObserver StopObserverFunc
+	Converter    Converter
+	GitStatus    GitFunc
+	StagingRoot  string
 }
 
 // Execute runs stop -> capture -> seed -> install under one local switch fence.
@@ -144,6 +170,26 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 			return Result{}, err
 		}
 		priorAttempt = loaded
+	}
+
+	// P1-09: Verify joint physical + Control identity binding on restart so a switch_id
+	// can never be resumed against a different worktree or run fence!
+	if priorAttempt != nil {
+		if priorAttempt.ControlWorktreeID != "" && priorAttempt.ControlWorktreeID != req.WorktreeID {
+			return Result{}, fmt.Errorf("switch %s control worktree %q != stored %q", req.SwitchID, req.WorktreeID, priorAttempt.ControlWorktreeID)
+		}
+		if priorAttempt.LocalWorktreeID != "" && req.LocalWorktreeID != "" && priorAttempt.LocalWorktreeID != req.LocalWorktreeID {
+			return Result{}, fmt.Errorf("switch %s physical worktree %q != stored %q", req.SwitchID, req.LocalWorktreeID, priorAttempt.LocalWorktreeID)
+		}
+		if priorAttempt.FromRunID != "" && priorAttempt.FromRunID != req.FromRunID {
+			return Result{}, fmt.Errorf("switch %s from_run %q != stored %q", req.SwitchID, req.FromRunID, priorAttempt.FromRunID)
+		}
+		if priorAttempt.ClaimID != "" && req.ClaimID != "" && priorAttempt.ClaimID != req.ClaimID {
+			return Result{}, fmt.Errorf("switch %s claim_id %q != stored %q", req.SwitchID, req.ClaimID, priorAttempt.ClaimID)
+		}
+		if priorAttempt.Generation > 0 && req.Generation > 0 && priorAttempt.Generation != req.Generation {
+			return Result{}, fmt.Errorf("switch %s generation %d != stored %d", req.SwitchID, req.Generation, priorAttempt.Generation)
+		}
 	}
 
 	if priorAttempt != nil && priorAttempt.StopProofJSON != "" {
@@ -197,7 +243,16 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 		}
 	}
 
-	claimed, err := deps.Store.ClaimLocalWorktreeLock(ctx, lockKey, req.FromRunID, req.FromSession, req.SwitchID)
+	// P1-09: Allow the SAME switch_id to re-enter an interrupted in-progress switch
+	// (`stop_proven` / `staging` / post-CAS pre-stop crash) on restart while strictly
+	// excluding any foreign switch_id.
+	var claimed bool
+	var err error
+	if reclaimStore, ok := deps.Store.(ReclaimSwitchStore); ok {
+		claimed, err = reclaimStore.ReclaimLocalWorktreeSwitchLock(ctx, lockKey, req.FromRunID, req.FromSession, req.SwitchID)
+	} else {
+		claimed, err = deps.Store.ClaimLocalWorktreeLock(ctx, lockKey, req.FromRunID, req.FromSession, req.SwitchID)
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -207,17 +262,50 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 
 	// Reuse persisted stop proof if crash occurred after physical stop; otherwise execute Stop and persist proof first.
 	if !validStopProof(result.StopProof) {
-		if deps.Stop == nil {
+		var proof StopProof
+		if deps.StopObserver != nil {
+			obs, stopErr := deps.StopObserver(ctx)
+			if stopErr != nil || !validStopProof(obs.Proof) {
+				result.Blocked = true
+				if stopErr != nil {
+					return result, fmt.Errorf("%w: %v", ErrStopUnproven, stopErr)
+				}
+				return result, fmt.Errorf("%w: no OS WaitStopped receipt", ErrStopUnproven)
+			}
+			proof = obs.Proof
+			// P2-05: Bind daemon-observed source session/provider/offset & fence AFTER stop proof!
+			if obs.SourceSession != "" {
+				req.FromSession = obs.SourceSession
+				req.Source.ID = obs.SourceSession
+			}
+			if obs.SourceProvider != "" && req.Source.Provider == "" {
+				req.Source.Provider = obs.SourceProvider
+			}
+			if obs.SourceOffset > 0 && req.Source.Offset == 0 {
+				req.Source.Offset = obs.SourceOffset
+			}
+			if obs.ClaimID != "" && req.ClaimID == "" {
+				req.ClaimID = obs.ClaimID
+			}
+			if obs.Generation > 0 && req.Generation == 0 {
+				req.Generation = obs.Generation
+			}
+			if obs.RuntimeEpoch > 0 && req.RuntimeEpoch == 0 {
+				req.RuntimeEpoch = obs.RuntimeEpoch
+			}
+		} else if deps.Stop != nil {
+			var stopErr error
+			proof, stopErr = deps.Stop(ctx)
+			if stopErr != nil || !validStopProof(proof) {
+				result.Blocked = true
+				if stopErr != nil {
+					return result, fmt.Errorf("%w: %v", ErrStopUnproven, stopErr)
+				}
+				return result, fmt.Errorf("%w: no OS WaitStopped receipt", ErrStopUnproven)
+			}
+		} else {
 			result.Blocked = true
 			return result, ErrStopUnproven
-		}
-		proof, err := deps.Stop(ctx)
-		if err != nil || !validStopProof(proof) {
-			result.Blocked = true
-			if err != nil {
-				return result, fmt.Errorf("%w: %v", ErrStopUnproven, err)
-			}
-			return result, fmt.Errorf("%w: no OS WaitStopped receipt", ErrStopUnproven)
 		}
 		result.StopProof = proof
 		proofBytes, err := json.Marshal(proof)
@@ -225,11 +313,17 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 			return Result{}, err
 		}
 		if err := deps.Store.RecordSwitchSeedAttempt(ctx, state.SwitchSeedAttempt{
-			SwitchID:      req.SwitchID,
-			StagingDir:    stagingDir,
-			TargetKind:    req.TargetKind,
-			StopProofJSON: string(proofBytes),
-			State:         "stop_proven",
+			SwitchID:          req.SwitchID,
+			StagingDir:        stagingDir,
+			TargetKind:        req.TargetKind,
+			StopProofJSON:     string(proofBytes),
+			LocalWorktreeID:   req.LocalWorktreeID,
+			ControlWorktreeID: req.WorktreeID,
+			FromRunID:         req.FromRunID,
+			ClaimID:           req.ClaimID,
+			Generation:        req.Generation,
+			RuntimeEpoch:      req.RuntimeEpoch,
+			State:             "stop_proven",
 		}); err != nil {
 			return Result{}, err
 		}
@@ -238,8 +332,10 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 	// Check for an interrupted install that wrote a verified switch-private marker before SQLite commit (P1-09).
 	if marker, err := Reconcile(stagingDir, req.SwitchID); err == nil {
 		proofBytes, _ := json.Marshal(result.StopProof)
-		var persistedLosses Losses
-		if priorAttempt != nil && priorAttempt.LossesJSON != "" {
+		// P1-09: Recover exact fidelity losses from the atomic marker written BEFORE SQLite update
+		// so a crash between WriteMarker and SQLite commit NEVER drops losses!
+		persistedLosses := marker.Losses
+		if persistedLosses == (Losses{}) && priorAttempt != nil && priorAttempt.LossesJSON != "" {
 			_ = json.Unmarshal([]byte(priorAttempt.LossesJSON), &persistedLosses)
 		}
 		lossesBytes, _ := json.Marshal(persistedLosses)
@@ -250,6 +346,12 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 			SeededTargetSession: marker.SeededTargetSession,
 			StopProofJSON:       string(proofBytes),
 			LossesJSON:          string(lossesBytes),
+			LocalWorktreeID:     req.LocalWorktreeID,
+			ControlWorktreeID:   req.WorktreeID,
+			FromRunID:           req.FromRunID,
+			ClaimID:             req.ClaimID,
+			Generation:          req.Generation,
+			RuntimeEpoch:        req.RuntimeEpoch,
 			State:               "installed",
 		}); err != nil {
 			return Result{}, err
@@ -299,11 +401,17 @@ func Execute(ctx context.Context, deps Deps, req Request) (Result, error) {
 
 	proofBytes, _ := json.Marshal(result.StopProof)
 	if err := deps.Store.RecordSwitchSeedAttempt(ctx, state.SwitchSeedAttempt{
-		SwitchID:      req.SwitchID,
-		StagingDir:    stagingDir,
-		TargetKind:    req.TargetKind,
-		StopProofJSON: string(proofBytes),
-		State:         "staging",
+		SwitchID:          req.SwitchID,
+		StagingDir:        stagingDir,
+		TargetKind:        req.TargetKind,
+		StopProofJSON:     string(proofBytes),
+		LocalWorktreeID:   req.LocalWorktreeID,
+		ControlWorktreeID: req.WorktreeID,
+		FromRunID:         req.FromRunID,
+		ClaimID:           req.ClaimID,
+		Generation:        req.Generation,
+		RuntimeEpoch:      req.RuntimeEpoch,
+		State:             "staging",
 	}); err != nil {
 		return rollback(ctx, deps, req, lockKey, result, err)
 	}
@@ -340,6 +448,7 @@ func convert(ctx context.Context, deps Deps, req Request, lockKey string, result
 	markerPath, err := WriteMarker(stagingDir, Marker{
 		SwitchID:            req.SwitchID,
 		SeededTargetSession: conversion.SeededTargetSession,
+		Losses:              conversion.Losses,
 	})
 	if err != nil {
 		return rollback(ctx, deps, req, lockKey, result, err)
@@ -352,6 +461,12 @@ func convert(ctx context.Context, deps Deps, req Request, lockKey string, result
 		TargetKind:          req.TargetKind,
 		SeededTargetSession: conversion.SeededTargetSession,
 		LossesJSON:          string(lossesBytes),
+		LocalWorktreeID:     req.LocalWorktreeID,
+		ControlWorktreeID:   req.WorktreeID,
+		FromRunID:           req.FromRunID,
+		ClaimID:             req.ClaimID,
+		Generation:          req.Generation,
+		RuntimeEpoch:        req.RuntimeEpoch,
 		State:               "installed",
 	}); err != nil {
 		return rollback(ctx, deps, req, lockKey, result, err)
@@ -404,6 +519,12 @@ func fallback(ctx context.Context, deps Deps, req Request, lockKey string, resul
 		TargetKind:          req.TargetKind,
 		SeededTargetSession: seededID,
 		LossesJSON:          string(lossesBytes),
+		LocalWorktreeID:     req.LocalWorktreeID,
+		ControlWorktreeID:   req.WorktreeID,
+		FromRunID:           req.FromRunID,
+		ClaimID:             req.ClaimID,
+		Generation:          req.Generation,
+		RuntimeEpoch:        req.RuntimeEpoch,
 		State:               "constructed",
 	}); err != nil {
 		return rollback(ctx, deps, req, lockKey, result, err)

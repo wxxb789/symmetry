@@ -1,0 +1,11 @@
+{
+  "event": "run:command",
+  "payload": {
+    "id": "0193ad11-0000-7000-8000-000000000099",
+    "run_id": "0193ad11-0000-7000-8000-000000000011",
+    "command_seq": 1,
+    "kind": "steer",
+    "covered_room_seq": 5,
+    "payload": {"body": "focus on tests"}
+  }
+}

@@ -79,9 +79,10 @@ type ReceiptAck struct {
 
 // SwitchCompletionAck is Control's durable switch completion decision.
 type SwitchCompletionAck struct {
-	SwitchID string `json:"switch_id"`
-	State    string `json:"state"`
-	Replayed bool   `json:"replayed"`
+	SwitchID      string `json:"switch_id"`
+	State         string `json:"state"`
+	WakeRequestID string `json:"wake_request_id,omitempty"`
+	Replayed      bool   `json:"replayed"`
 }
 
 // AdmitRequest filters optional workroom request admission.
@@ -123,17 +124,20 @@ type StartTurnRequest struct {
 
 // RoomMessageRequest settles a turn's reply or silent NO_REPLY with before/after worktree evidence (P1-11).
 type RoomMessageRequest struct {
-	WorkroomID         string   `json:"workroom_id"`
-	TurnID             string   `json:"turn_id"`
-	Body               string   `json:"body"`
-	ClaimID            string   `json:"claim_id"`
-	Generation         int64    `json:"generation"`
-	BeforeHead         string   `json:"before_head,omitempty"`
-	AfterHead          string   `json:"after_head,omitempty"`
-	BeforeStatusSHA256 string   `json:"before_status_sha256,omitempty"`
-	AfterStatusSHA256  string   `json:"after_status_sha256,omitempty"`
-	MutatedFiles       int      `json:"mutated_files,omitempty"`
-	MutatingTools      []string `json:"mutating_tools"`
+	WorkroomID             string   `json:"workroom_id"`
+	TurnID                 string   `json:"turn_id"`
+	Body                   string   `json:"body"`
+	ClaimID                string   `json:"claim_id"`
+	Generation             int64    `json:"generation"`
+	BeforeHead             string   `json:"before_head,omitempty"`
+	AfterHead              string   `json:"after_head,omitempty"`
+	BeforeStatusSHA256     string   `json:"before_status_sha256,omitempty"`
+	AfterStatusSHA256      string   `json:"after_status_sha256,omitempty"`
+	BeforeContentSHA256    string   `json:"before_content_sha256,omitempty"`
+	AfterContentSHA256     string   `json:"after_content_sha256,omitempty"`
+	MutatedFiles           int      `json:"mutated_files,omitempty"`
+	MutatingTools          []string `json:"mutating_tools,omitempty"`
+	MutationEvidenceStatus string   `json:"mutation_evidence_status,omitempty"`
 }
 
 // RoomMessageAck is Control's settlement response for a turn reply.
@@ -194,6 +198,38 @@ type RelayCompleteReceipt struct {
 	State        string `json:"state"`
 	CandidateOID string `json:"candidate_oid"`
 	Replayed     bool   `json:"replayed"`
+}
+
+// RelayTransferGrant is Control's authoritative committed transfer grant returned by
+// `GET /api/v2/relay-transfers/:transfer_id` (New P1, P2-09).
+type RelayTransferGrant struct {
+	TransferID               string         `json:"transfer_id"`
+	TaskID                   string         `json:"task_id"`
+	WorkroomID               string         `json:"workroom_id"`
+	SourceInstanceID         string         `json:"source_instance_id"`
+	SourceWorktreeID         string         `json:"source_worktree_id"`
+	TargetInstanceID         string         `json:"target_instance_id"`
+	CandidateOID             string         `json:"candidate_oid"`
+	FileManifestSHA256       string         `json:"file_manifest_sha256"`
+	Manifest                 map[string]any `json:"manifest,omitempty"`
+	ExcludedPaths            []string       `json:"excluded_paths,omitempty"`
+	State                    string         `json:"state"`
+	Consented                bool           `json:"consented"`
+	ConsentedByUserID        string         `json:"consented_by_user_id,omitempty"`
+	ConsentedAt              string         `json:"consented_at,omitempty"`
+	ExpiresAt                string         `json:"expires_at"`
+	VerifiedTargetWorktreeID string         `json:"verified_target_worktree_id,omitempty"`
+	CompletedAt              string         `json:"completed_at,omitempty"`
+}
+
+// DiffProjectionRequest reports scrubbed live worktree diff stats & patch preview to Control (P2-08/P2-09).
+type DiffProjectionRequest struct {
+	Branch       string `json:"branch"`
+	Head         string `json:"head"`
+	Dirty        bool   `json:"dirty"`
+	ChangedPaths int    `json:"changed_paths"`
+	DiffStat     string `json:"diff_stat,omitempty"`
+	PatchPreview string `json:"patch_preview,omitempty"`
 }
 type enrollRequest struct {
 	SchemaVersion string `json:"schema_version"`
@@ -453,6 +489,23 @@ func (c *Client) StageRelayTransfer(ctx context.Context, instanceToken, taskID s
 		return nil, err
 	}
 	return &receipt, nil
+}
+
+// GetRelayTransfer fetches Control's authoritative transfer grant so daemons verify
+// committed consent BEFORE exporting or materializing a snapshot (New P1, P2-09).
+func (c *Client) GetRelayTransfer(ctx context.Context, instanceToken, transferID string) (*RelayTransferGrant, error) {
+	path := "/api/v2/relay-transfers/" + url.PathEscape(transferID)
+	var grant RelayTransferGrant
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, "", &grant, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &grant, nil
+}
+
+// UpdateDiffProjection pushes a scrubbed live worktree diff projection to `PUT /api/v2/tasks/:task_id/diff` (P2-08/P2-09).
+func (c *Client) UpdateDiffProjection(ctx context.Context, instanceToken, taskID string, body []byte) error {
+	path := "/api/v2/tasks/" + url.PathEscape(taskID) + "/diff"
+	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken})
 }
 
 // CompleteRelayTransfer reports verified destination import readback to Control (P2-09).

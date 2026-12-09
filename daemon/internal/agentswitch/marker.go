@@ -25,6 +25,7 @@ var ErrNoMarker = errors.New("switch installation marker is absent")
 type Marker struct {
 	SwitchID            string `json:"switch_id"`
 	SeededTargetSession string `json:"seeded_target_session_id"`
+	Losses              Losses `json:"losses,omitempty"`
 	SHA256              string `json:"sha256"`
 }
 

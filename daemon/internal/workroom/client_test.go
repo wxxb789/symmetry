@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -248,5 +249,79 @@ func TestClientSessionDispatchesCommandWithoutDeadlockingAckReadLoop(t *testing.
 	err := <-sessionDone
 	if err == nil || errors.Is(err, io.EOF) {
 		t.Fatalf("expected strict validation error for malformed tombstone, got %v", err)
+	}
+}
+
+// P1-07: Saturation test with >128 queued supervisory commands (200 commands) arriving
+// in a burst BEFORE any ACK reply is sent. The single socket read loop MUST remain
+// non-blocking so correlated `phx_reply` ACKs still drain and all 200 commands complete!
+func TestClientSessionHandlesCommandBacklogOver128WithoutDeadlock(t *testing.T) {
+	const total = 200
+	sock := &duplexFakeSocket{
+		inCh:   make(chan []byte, total+64),
+		outCh:  make(chan []byte, total+64),
+		closed: make(chan struct{}),
+	}
+	store := &fakeCursorStore{receipts: map[string]string{}}
+	roomID := "0193ad10-0000-7000-8000-000000000001"
+	runID := "0193ad11-0000-7000-8000-000000000011"
+	relay := NewRelay(roomID, store, &fakeSink{})
+	client := NewClient("http://127.0.0.1:4000", "tok", roomID, relay, func(context.Context, string, []string, http.Header) (Socket, error) {
+		return sock, nil
+	})
+	relay.SetOutcomeCommandAcknowledger(client.AckCommandOutcome)
+
+	var mu sync.Mutex
+	execCount := 0
+	relay.SetCommandHandler(func(_ context.Context, _ Command) error {
+		mu.Lock()
+		execCount++
+		mu.Unlock()
+		return nil
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sessionDone := make(chan error, 1)
+	go func() { sessionDone <- client.session(ctx) }()
+
+	<-sock.outCh // phx_join
+	sock.inCh <- []byte(`["1","1","workroom:` + roomID + `","phx_reply",{"status":"ok","response":{"schema_version":"symmetry.v2.workroom_join","mode":"snapshot","workroom_id":"` + roomID + `","cut_seq":0,"redaction_version":0,"active_turns":[],"snapshot":{"driver":null,"worktree_claim":null,"contract_revision":null,"plan":[],"gdd_stage":null,"recent_events":[],"finalized_turns":[]}}}]`)
+
+	// Flood 200 valid run:command frames in one burst (>128) BEFORE answering a single ACK!
+	for i := 1; i <= total; i++ {
+		cmdID := fmt.Sprintf("0193ad11-0000-7000-8000-%012d", i)
+		sock.inCh <- []byte(fmt.Sprintf(
+			`["1",null,"workroom:%s","run:command",{"id":"%s","run_id":"%s","command_seq":%d,"kind":"steer","covered_room_seq":%d,"payload":{"body":"cmd-%d"}}]`,
+			roomID, cmdID, runID, i, i, i,
+		))
+	}
+
+	acked := 0
+	for acked < total {
+		select {
+		case raw := <-sock.outCh:
+			var frame []any
+			if err := json.Unmarshal(raw, &frame); err != nil {
+				t.Fatalf("decode outgoing frame: %v", err)
+			}
+			if frame[3] != "run:command_ack" {
+				continue
+			}
+			ackRef := frame[1].(string)
+			sock.inCh <- []byte(`["1","` + ackRef + `","workroom:` + roomID + `","phx_reply",{"status":"ok","response":{}}]`)
+			acked++
+		case <-ctx.Done():
+			t.Fatalf("deadlocked/timed out under >128 backlog after %d/%d ACKs", acked, total)
+		}
+	}
+	close(sock.inCh)
+	<-sessionDone
+
+	mu.Lock()
+	got := execCount
+	mu.Unlock()
+	if got != total {
+		t.Fatalf("executed=%d want %d", got, total)
 	}
 }

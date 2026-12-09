@@ -2,13 +2,17 @@ package agentswitch
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/wxxb789/symmetry/daemon/internal/egress"
+	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
+	"github.com/wxxb789/symmetry/daemon/internal/worktreeid"
 )
 
 func initTestRepo(t *testing.T) string {
@@ -87,7 +91,12 @@ func TestSnapshotRelayStagesImmutableCandidateAndIgnoresLaterWorktreeEdits(t *te
 	}
 
 	// Verify the blob inside candidate_oid still holds "dirty-before-stage\n".
-	blob, err := runGitEnv(ctx, dir, isolatedGitEnv(), "show", candidate.CandidateOID+":tracked.txt")
+	shadow, cleanupShadow, err := worktreeid.NewIsolatedGitShadow(ctx, dir)
+	if err != nil {
+		t.Fatalf("shadow: %v", err)
+	}
+	defer cleanupShadow()
+	blob, err := runShadowGit(ctx, shadow, "", nil, "show", candidate.CandidateOID+":tracked.txt")
 	if err != nil {
 		t.Fatalf("show candidate blob: %v", err)
 	}
@@ -96,7 +105,7 @@ func TestSnapshotRelayStagesImmutableCandidateAndIgnoresLaterWorktreeEdits(t *te
 	}
 
 	// New P1: Verify candidate_oid is an ORPHAN commit (0 parents) so ancestor history is never exported.
-	parents, err := runGitEnv(ctx, dir, isolatedGitEnv(), "rev-list", "--parents", "-n", "1", candidate.CandidateOID)
+	parents, err := runShadowGit(ctx, shadow, "", nil, "rev-list", "--parents", "-n", "1", candidate.CandidateOID)
 	if err != nil {
 		t.Fatalf("rev-list parents: %v", err)
 	}
@@ -124,6 +133,185 @@ func TestSnapshotRelayStagesImmutableCandidateAndIgnoresLaterWorktreeEdits(t *te
 	// Tampered expected manifest digest MUST fail closed on destination import.
 	if _, err := ImportCandidateBundle(ctx, destDir, bundlePath, candidate.CandidateOID, strings.Repeat("0", 64)); err == nil {
 		t.Fatal("expected mismatch error when expected manifest digest differs")
+	}
+}
+
+// R2 Git snapshot P1 & New P1:
+//   - Verify StageRelayCandidate uses Goal 0012 shadow-repo isolation (ignores worktree `.gitattributes`
+//     and uses the enrolled egress boundary so custom registered credentials are excluded).
+//   - Verify ImportCandidateBundle refuses to follow a destination symlink and leaves zero partial writes!
+func TestSnapshotRelayShadowIsolationEnrolledScrubberAndNoFollowImport(t *testing.T) {
+	dir := initTestRepo(t)
+	ctx := context.Background()
+
+	// Write a worktree .gitattributes trying to invoke a filter + a custom registered secret.
+	if err := os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("* filter=evil\n"), 0o600); err != nil {
+		t.Fatalf("write .gitattributes: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tracked.txt"), []byte("clean-v2\n"), 0o600); err != nil {
+		t.Fatalf("write tracked: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "team-secret.txt"), []byte("custom_team_secret_9876543210\n"), 0o600); err != nil {
+		t.Fatalf("write team secret: %v", err)
+	}
+
+	boundary := egress.New(scrubber.NewRegistry())
+	if err := boundary.Register([]string{"custom_team_secret_9876543210"}); err != nil {
+		t.Fatalf("register secret: %v", err)
+	}
+
+	candidate, err := StageRelayCandidate(ctx, dir, RelayStageOptions{Boundary: boundary})
+	if err != nil {
+		t.Fatalf("stage with enrolled boundary: %v", err)
+	}
+	for _, e := range candidate.Entries {
+		if e.Path == "team-secret.txt" {
+			t.Fatalf("registered team secret leaked into candidate entries")
+		}
+	}
+
+	bundlePath := filepath.Join(t.TempDir(), "relay.bundle")
+	if err := ExportCandidateBundle(ctx, dir, candidate, bundlePath); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+
+	// Place a symlink at destination `tracked.txt` pointing outside the checkout.
+	destDir := initTestRepo(t)
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("untouched-outside\n"), 0o600); err != nil {
+		t.Fatalf("write outside: %v", err)
+	}
+	_ = os.Remove(filepath.Join(destDir, "tracked.txt"))
+	if err := os.Symlink(outside, filepath.Join(destDir, "tracked.txt")); err != nil {
+		t.Skipf("symlinks unavailable on host without privilege: %v", err)
+	}
+	if _, err := ImportCandidateBundle(ctx, destDir, bundlePath, candidate.CandidateOID, candidate.ManifestSHA256); err == nil {
+		t.Fatal("expected ImportCandidateBundle to refuse following destination symlink")
+	}
+	gotOutside, _ := os.ReadFile(outside)
+	if string(gotOutside) != "untouched-outside\n" {
+		t.Fatalf("symlink escape modified outside file: %q", string(gotOutside))
+	}
+}
+
+// P1-11: Editing an already-dirty tracked file keeps the same porcelain status & HEAD
+// but MUST change ContentSHA256!
+func TestGitStatusContentDigestDetectsEditToAlreadyDirtyFile(t *testing.T) {
+	dir := initTestRepo(t)
+	ctx := context.Background()
+
+	if err := os.WriteFile(filepath.Join(dir, "tracked.txt"), []byte("dirty-edit-1\n"), 0o600); err != nil {
+		t.Fatalf("write edit 1: %v", err)
+	}
+	before, err := GitStatus(ctx, dir)
+	if err != nil {
+		t.Fatalf("before GitStatus: %v", err)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "tracked.txt"), []byte("dirty-edit-2-different-bytes\n"), 0o600); err != nil {
+		t.Fatalf("write edit 2: %v", err)
+	}
+	after, err := GitStatus(ctx, dir)
+	if err != nil {
+		t.Fatalf("after GitStatus: %v", err)
+	}
+
+	if before.HEAD != after.HEAD || before.StatusSHA256 != after.StatusSHA256 {
+		t.Fatalf("expected identical HEAD and porcelain status for dirty->dirty edit")
+	}
+	if before.ContentSHA256 == after.ContentSHA256 {
+		t.Fatalf("ContentSHA256 did not detect edit to already-dirty file: %s", before.ContentSHA256)
+	}
+}
+
+// P1-09: Interrupted in-progress switch (`staging` with active switch lock + marker
+// written before SQLite commit) MUST allow the SAME switch_id to re-enter its own
+// fence on restart and preserve exact fidelity losses, while STILL rejecting a foreign switch_id!
+func TestSwitchInterruptedInProgressReentersOwnFenceAndPreservesLosses(t *testing.T) {
+	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	worktree := initTestRepo(t)
+	identity, err := worktreeid.Resolve(context.Background(), worktree)
+	if err != nil {
+		t.Fatalf("resolve worktree: %v", err)
+	}
+	stagingRoot := filepath.Join(t.TempDir(), "staging")
+	stagingDir := filepath.Join(stagingRoot, testSwitchID)
+	if err := os.MkdirAll(stagingDir, 0o700); err != nil {
+		t.Fatalf("mkdir staging: %v", err)
+	}
+
+	// Simulate crash AFTER local lock CAS + stop proof + staging + WriteMarker, BEFORE SQLite `installed` commit!
+	claimed, err := store.ClaimLocalWorktreeLock(context.Background(), identity.WorktreeID, testRunID, "sess-a", testSwitchID)
+	if err != nil || !claimed {
+		t.Fatalf("seed lock: claimed=%v err=%v", claimed, err)
+	}
+	proofBytes, _ := json.Marshal(StopProof{WaitStopped: true, OSMechanism: "windows_job_object"})
+	if err := store.RecordSwitchSeedAttempt(context.Background(), state.SwitchSeedAttempt{
+		SwitchID:          testSwitchID,
+		StagingDir:        stagingDir,
+		TargetKind:        "codex",
+		StopProofJSON:     string(proofBytes),
+		LocalWorktreeID:   identity.WorktreeID,
+		ControlWorktreeID: testWorktreeID,
+		FromRunID:         testRunID,
+		ClaimID:           "claim-1",
+		Generation:        2,
+		RuntimeEpoch:      1,
+		State:             "staging",
+	}); err != nil {
+		t.Fatalf("seed attempt: %v", err)
+	}
+	expectedLosses := Losses{EncryptedThinkingStripped: 4, RoleFlattened: 2, TruncatedToolOutput: 1}
+	if _, err := WriteMarker(stagingDir, Marker{
+		SwitchID:            testSwitchID,
+		SeededTargetSession: "seeded-crash-recovered",
+		Losses:              expectedLosses,
+	}); err != nil {
+		t.Fatalf("write marker: %v", err)
+	}
+
+	// Foreign switch_id MUST still be excluded!
+	foreignReq := Request{
+		SwitchID:        "0193ad20-0000-7000-8000-000000000099",
+		WorktreeID:      testWorktreeID,
+		LocalWorktreeID: identity.WorktreeID,
+		WorktreePath:    worktree,
+		StagingRoot:     stagingRoot,
+		TargetKind:      "codex",
+		FromRunID:       testRunID,
+	}
+	if _, err := Execute(context.Background(), Deps{Store: store, StagingRoot: stagingRoot}, foreignReq); err != ErrWorktreeBusy {
+		t.Fatalf("expected ErrWorktreeBusy for foreign switch, got %v", err)
+	}
+
+	// Same switch_id MUST re-enter its own fence, reconcile marker + losses, and release lock!
+	sameReq := Request{
+		SwitchID:        testSwitchID,
+		WorktreeID:      testWorktreeID,
+		LocalWorktreeID: identity.WorktreeID,
+		WorktreePath:    worktree,
+		StagingRoot:     stagingRoot,
+		TargetKind:      "codex",
+		FromRunID:       testRunID,
+		ClaimID:         "claim-1",
+		Generation:      2,
+		RuntimeEpoch:    1,
+	}
+	res, err := Execute(context.Background(), Deps{Store: store, StagingRoot: stagingRoot}, sameReq)
+	if err != nil {
+		t.Fatalf("recover same switch_id: %v", err)
+	}
+	if res.Fidelity.SeededTargetSession != "seeded-crash-recovered" || res.Fidelity.Losses != expectedLosses {
+		t.Fatalf("unexpected recovered fidelity: %+v", res.Fidelity)
+	}
+	lock, err := store.LocalWorktreeLock(context.Background(), identity.WorktreeID)
+	if err != nil || lock != nil {
+		t.Fatalf("expected lock released after recovery, got %+v err=%v", lock, err)
 	}
 }
 

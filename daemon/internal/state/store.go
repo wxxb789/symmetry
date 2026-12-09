@@ -210,6 +210,12 @@ CREATE TABLE IF NOT EXISTS switch_seed_attempts (
   seeded_target_session_id TEXT,
   stop_proof_json TEXT NOT NULL DEFAULT '',
   losses_json TEXT NOT NULL DEFAULT '',
+  local_worktree_id TEXT NOT NULL DEFAULT '',
+  control_worktree_id TEXT NOT NULL DEFAULT '',
+  from_run_id TEXT NOT NULL DEFAULT '',
+  claim_id TEXT NOT NULL DEFAULT '',
+  generation INTEGER NOT NULL DEFAULT 0,
+  runtime_epoch INTEGER NOT NULL DEFAULT 0,
   state TEXT NOT NULL,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -221,6 +227,18 @@ CREATE TABLE IF NOT EXISTS switch_seed_attempts (
 
 	if err := s.ensureColumn(ctx, "switch_seed_attempts", "losses_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
+	}
+	for _, col := range []struct{ name, def string }{
+		{"local_worktree_id", "TEXT NOT NULL DEFAULT ''"},
+		{"control_worktree_id", "TEXT NOT NULL DEFAULT ''"},
+		{"from_run_id", "TEXT NOT NULL DEFAULT ''"},
+		{"claim_id", "TEXT NOT NULL DEFAULT ''"},
+		{"generation", "INTEGER NOT NULL DEFAULT 0"},
+		{"runtime_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := s.ensureColumn(ctx, "switch_seed_attempts", col.name, col.def); err != nil {
+			return err
+		}
 	}
 
 	if err := s.migrateLegacyEnrollment(ctx); err != nil {
@@ -630,6 +648,51 @@ ON CONFLICT (id) DO NOTHING`, id, kind, payload, formatTime(time.Now().UTC()))
 		}
 	}
 	return nil
+}
+
+// EnqueuePreScrubbedOutboxPair atomically persists two already-scrubbed canonical
+// outbox payloads in one SQLite transaction WITHOUT re-scrubbing them so the exact
+// bytes sent on initial HTTP and replayed on recovery are guaranteed identical (P1-06, P1-09).
+func (s *Store) EnqueuePreScrubbedOutboxPair(ctx context.Context, first, second OutboxItem) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if s.outboxScrubber == nil {
+		return fmt.Errorf("enqueue outbox pair %s/%s: %w", first.ID, second.ID, ErrOutboxScrubberRequired)
+	}
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return classify(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := formatTime(time.Now().UTC())
+	for _, item := range []OutboxItem{first, second} {
+		res, err := tx.ExecContext(ctx, `
+INSERT INTO outbox (id, kind, payload, created_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (id) DO NOTHING`, item.ID, item.Kind, item.Payload, now)
+		if err != nil {
+			return fmt.Errorf("enqueue outbox %s: %w", item.ID, classify(err))
+		}
+		inserted, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if inserted == 0 {
+			var existingKind string
+			var existingPayload []byte
+			if err := tx.QueryRowContext(ctx, `SELECT kind, payload FROM outbox WHERE id = ?`, item.ID).
+				Scan(&existingKind, &existingPayload); err != nil {
+				return fmt.Errorf("read conflicting outbox %s: %w", item.ID, classify(err))
+			}
+			if existingKind != item.Kind || !bytes.Equal(existingPayload, item.Payload) {
+				return fmt.Errorf("%w: %s", ErrOutboxConflict, item.ID)
+			}
+		}
+	}
+	return classify(tx.Commit())
 }
 
 // PendingOutbox lists unacknowledged effects in creation order.

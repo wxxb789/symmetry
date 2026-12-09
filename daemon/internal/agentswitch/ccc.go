@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -124,14 +125,17 @@ func (c *Client) Available(target string) bool {
 	return err == nil
 }
 
+// SupportsPair reports whether the explicit `(sourceProvider, target)` pair is
+// supported independently of binary PATH lookup (P2-05).
+func (c *Client) SupportsPair(sourceProvider, target string) bool {
+	targets, ok := EvidencedPairs[sourceProvider]
+	return ok && targets[target]
+}
+
 // SupportsDirection reports whether the specific `(sourceProvider, target)` conversion
 // pair is evidenced and `ccc` is available locally (P2-05).
 func (c *Client) SupportsDirection(sourceProvider, target string) bool {
-	targets, ok := EvidencedPairs[sourceProvider]
-	if !ok || !targets[target] {
-		return false
-	}
-	return c.Available(target)
+	return c.SupportsPair(sourceProvider, target) && c.Available(target)
 }
 
 // Continue converts one source session into the switch staging home.
@@ -139,8 +143,8 @@ func (c *Client) Continue(ctx context.Context, dir string, source Source, target
 	if !EvidencedTargets[target] {
 		return Conversion{}, fmt.Errorf("target %q is not an evidenced ccc target", target)
 	}
-	if !EvidencedSources[source.Provider] {
-		return Conversion{}, fmt.Errorf("%w: unsupported source provider %q", ErrNoTransferableConversation, source.Provider)
+	if !c.SupportsPair(source.Provider, target) {
+		return Conversion{}, fmt.Errorf("%w: unsupported conversion pair (%q -> %q)", ErrNoTransferableConversation, source.Provider, target)
 	}
 	if source.Provider == "" || source.ID == "" {
 		return Conversion{}, fmt.Errorf("%w: ccc source provider and session id are required", ErrNoTransferableConversation)
@@ -165,6 +169,9 @@ func (c *Client) Continue(ctx context.Context, dir string, source Source, target
 		provider + ":" + source.ID,
 		"--to", target,
 		"--target-home", stagingDir,
+	}
+	if source.Offset > 0 {
+		args = append(args, "--source-offset", strconv.FormatInt(source.Offset, 10))
 	}
 	if strings.TrimSpace(c.TargetBinary) != "" {
 		args = append(args, "--target-binary", strings.TrimSpace(c.TargetBinary))

@@ -48,10 +48,74 @@ type Client struct {
 	pending map[string]chan replyResult
 	pullRef map[string]string
 	ref     atomic.Int64
-	cmdCh   chan json.RawMessage
+	cmdQ    *commandQueue
 	writeMu sync.Mutex
 }
 
+// commandQueue decouples incoming supervisory commands from the single socket
+// read loop without a fixed channel capacity so a >128 command burst can NEVER
+// block the read loop that must deliver correlated `phx_reply` ACKs (P1-07).
+type commandQueue struct {
+	mu     sync.Mutex
+	items  []json.RawMessage
+	notify chan struct{}
+	closed bool
+}
+
+func newCommandQueue() *commandQueue {
+	return &commandQueue{notify: make(chan struct{}, 1)}
+}
+
+func (q *commandQueue) push(raw json.RawMessage) {
+	copied := append(json.RawMessage(nil), raw...)
+	q.mu.Lock()
+	if q.closed {
+		q.mu.Unlock()
+		return
+	}
+	q.items = append(q.items, copied)
+	q.mu.Unlock()
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+}
+
+func (q *commandQueue) pop(ctx context.Context) (json.RawMessage, bool) {
+	for {
+		q.mu.Lock()
+		if len(q.items) > 0 {
+			item := q.items[0]
+			q.items[0] = nil
+			q.items = q.items[1:]
+			if len(q.items) == 0 {
+				q.items = nil
+			}
+			q.mu.Unlock()
+			return item, true
+		}
+		closed := q.closed
+		q.mu.Unlock()
+		if closed {
+			return nil, false
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false
+		case <-q.notify:
+		}
+	}
+}
+
+func (q *commandQueue) close() {
+	q.mu.Lock()
+	q.closed = true
+	q.mu.Unlock()
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
+}
 type replyResult struct {
 	Status   string
 	Response json.RawMessage
@@ -123,37 +187,35 @@ func (c *Client) session(ctx context.Context) error {
 	c.joinRef = c.nextRef()
 	c.pending = map[string]chan replyResult{}
 	c.pullRef = map[string]string{}
-	cmdCh := make(chan json.RawMessage, 128)
-	c.cmdCh = cmdCh
+	cmdQ := newCommandQueue()
+	c.cmdQ = cmdQ
 	joinRef := c.joinRef
 	c.mu.Unlock()
 
-	// P1-07: Execute supervisory commands on a dedicated worker goroutine so the single
-	// socket read loop NEVER blocks awaiting a correlated `phx_reply` ACK that only the
-	// read loop itself can receive!
+	// P1-07: Execute supervisory commands on a dedicated worker goroutine draining an
+	// unbounded in-memory queue so the single socket read loop NEVER blocks on backlog
+	// (>128 commands) while awaiting correlated `phx_reply` ACKs!
 	sessionCtx, cancelSession := context.WithCancel(ctx)
 	workerDone := make(chan struct{})
 	go func() {
 		defer close(workerDone)
 		for {
-			select {
-			case <-sessionCtx.Done():
+			rawCmd, ok := cmdQ.pop(sessionCtx)
+			if !ok {
 				return
-			case rawCmd, ok := <-cmdCh:
-				if !ok {
-					return
-				}
-				if c.Relay != nil {
-					_ = c.Relay.ApplyCommand(sessionCtx, rawCmd)
-				}
+			}
+			if c.Relay != nil {
+				_ = c.Relay.ApplyCommand(sessionCtx, rawCmd)
 			}
 		}
 	}()
 
 	defer func() {
 		cancelSession()
+		cmdQ.close()
 		c.mu.Lock()
 		c.socket = nil
+		c.cmdQ = nil
 		for ref, ch := range c.pending {
 			close(ch)
 			delete(c.pending, ref)
@@ -230,8 +292,14 @@ func (c *Client) handleFrame(ctx context.Context, joinRef string, payload []byte
 	case "run:turn_started":
 		return c.Relay.TurnStarted(ctx, body)
 	case "run:command":
+		// P2-06: Strictly validate every live run:command frame before enqueuing.
+		if _, err := decodeCommand(body); err != nil {
+			return err
+		}
 		c.enqueueCommand(ctx, body)
 		return nil
+	case "room:diff_updated":
+		return decodeDiffUpdated(body)
 	default:
 		return nil
 	}
@@ -345,6 +413,12 @@ func (c *Client) AckCommand(ctx context.Context, command Command) error {
 
 // AckCommandOutcome sends a correlated `run:command_ack` with optional terminal outcome (`applied`/`rejected`/`unknown`).
 func (c *Client) AckCommandOutcome(ctx context.Context, command Command, outcome string) error {
+	return c.AckCommandOutcomeForTurn(ctx, command, outcome, "")
+}
+
+// AckCommandOutcomeForTurn sends a correlated `run:command_ack` carrying the daemon-verified
+// `applied_in_turn_id` when a native steer was actually applied to a live turn (P1-03, P1-07).
+func (c *Client) AckCommandOutcomeForTurn(ctx context.Context, command Command, outcome, appliedTurnID string) error {
 	payload := map[string]any{
 		"run_id":      command.RunID,
 		"command_seq": command.CommandSeq,
@@ -353,7 +427,16 @@ func (c *Client) AckCommandOutcome(ctx context.Context, command Command, outcome
 	if outcome != "" {
 		payload["outcome"] = outcome
 	}
+	if appliedTurnID != "" {
+		payload["applied_in_turn_id"] = appliedTurnID
+	}
 	_, err := c.pushAndWait(ctx, "run:command_ack", payload)
+	return err
+}
+
+// PushDiffUpdate pushes a live scrubbed worktree diff projection over the connected Workroom Channel (P2-08/P2-09).
+func (c *Client) PushDiffUpdate(ctx context.Context, payload map[string]any) error {
+	_, err := c.pushAndWait(ctx, "run:diff_update", payload)
 	return err
 }
 
@@ -412,20 +495,16 @@ func (c *Client) handlePulledCommands(ctx context.Context, response json.RawMess
 
 func (c *Client) enqueueCommand(ctx context.Context, raw json.RawMessage) {
 	c.mu.Lock()
-	ch := c.cmdCh
+	q := c.cmdQ
 	c.mu.Unlock()
-	if ch == nil {
+	if q == nil {
 		// Unit tests driving handleFrame directly without session(): execute inline only if no worker.
 		if c.Relay != nil {
 			_ = c.Relay.ApplyCommand(ctx, raw)
 		}
 		return
 	}
-	copied := append(json.RawMessage(nil), raw...)
-	select {
-	case ch <- copied:
-	case <-ctx.Done():
-	}
+	q.push(raw)
 }
 
 // AuthSubprotocol encodes a bearer token into Phoenix's `base64url.bearer.phx.<token>` subprotocol.

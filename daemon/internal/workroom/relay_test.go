@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"testing"
+
+	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
 type fakeSink struct {
@@ -270,5 +273,82 @@ func TestCommandExecutionIsExactlyOnce(t *testing.T) {
 	}
 	if calls != 1 || acks != 2 {
 		t.Fatalf("calls=%d acks=%d", calls, acks)
+	}
+}
+
+// P1-07: Concurrent CAS loser MUST NOT overwrite a live winner's `admitted` row to `unknown`!
+func TestConcurrentCommandLoserPreservesLiveWinnerAdmittedRow(t *testing.T) {
+	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	relay := NewRelay("0193ad10-0000-7000-8000-000000000001", store, &fakeSink{})
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	var ackMu sync.Mutex
+	var outcomes []string
+	relay.SetOutcomeCommandAcknowledger(func(_ context.Context, _ Command, outcome string) error {
+		ackMu.Lock()
+		outcomes = append(outcomes, outcome)
+		ackMu.Unlock()
+		return nil
+	})
+	relay.SetCommandHandler(func(_ context.Context, _ Command) error {
+		close(started)
+		<-release
+		return nil
+	})
+
+	runID := "0193ad10-0000-7000-8000-0000000000aa"
+	cmdID := "0193ad10-0000-7000-8000-0000000000bb"
+	raw := json.RawMessage(`{"run_id":"` + runID + `","command_seq":1,"id":"` + cmdID + `","kind":"steer","payload":{}}`)
+
+	winnerDone := make(chan error, 1)
+	go func() { winnerDone <- relay.ApplyCommand(context.Background(), raw) }()
+	<-started
+
+	// Concurrent loser on the same relay AND a second relay sharing SQLite MUST NOT overwrite `admitted` -> `unknown`.
+	if err := relay.ApplyCommand(context.Background(), raw); err != nil {
+		t.Fatalf("same-relay loser err = %v", err)
+	}
+	otherRelay := NewRelay("0193ad10-0000-7000-8000-000000000001", store, &fakeSink{})
+	otherRelay.SetOutcomeCommandAcknowledger(func(context.Context, Command, string) error { return nil })
+	if err := otherRelay.ApplyCommand(context.Background(), raw); err != nil {
+		t.Fatalf("other-relay loser err = %v", err)
+	}
+
+	// Winner's durable row in SQLite MUST STILL be `admitted` (NOT clobbered to `unknown`)!
+	st, found, err := store.CommandReceiptState(context.Background(), runID, 1, cmdID)
+	if err != nil || !found || st != "admitted" {
+		t.Fatalf("expected live winner row to stay admitted, got found=%v state=%q err=%v", found, st, err)
+	}
+
+	close(release)
+	if err := <-winnerDone; err != nil {
+		t.Fatalf("winner err = %v", err)
+	}
+	st, found, err = store.CommandReceiptState(context.Background(), runID, 1, cmdID)
+	if err != nil || !found || st != "applied" {
+		t.Fatalf("expected winner row to settle applied, got found=%v state=%q err=%v", found, st, err)
+	}
+}
+
+// P2-06: Strict Draft 7 validation rejects extra fields on live commands, tombstones, chunks, and turn starts.
+func TestLiveFrameStrictDraft7RejectsExtraAndInvalidFields(t *testing.T) {
+	relay := NewRelay("0193ad10-0000-7000-8000-000000000001", &fakeCursorStore{receipts: map[string]string{}}, &fakeSink{})
+	if err := relay.ApplyCommand(context.Background(), json.RawMessage(`{"id":"0193ad10-0000-7000-8000-0000000000bb","run_id":"0193ad10-0000-7000-8000-0000000000aa","command_seq":1,"kind":"steer","payload":{},"extra":true}`)); err == nil {
+		t.Fatal("expected extra field on run:command to be rejected")
+	}
+	if err := relay.ApplyRoomEvent(context.Background(), json.RawMessage(`{"seq":1,"id":"0193ad11-0000-7000-8000-000000000001","kind":"quarantined_tombstone","redacted_event_id":"0193ad11-0000-7000-8000-000000000001","occurred_at":"2026-12-10T10:00:00Z","payload":{"secret":1}}`)); err == nil {
+		t.Fatal("expected extra payload on quarantined_tombstone to be rejected")
+	}
+	if err := relay.ApplyChunk(context.Background(), json.RawMessage(`{"run_id":"not-a-uuid","turn_id":"t1","chunk_seq":1,"text":"hi"}`)); err == nil {
+		t.Fatal("expected non-uuid run_id on chunk to be rejected")
+	}
+	if err := relay.TurnStarted(context.Background(), json.RawMessage(`{"run_id":"not-a-uuid","turn_id":"t1"}`)); err == nil {
+		t.Fatal("expected non-uuid run_id on turn_started to be rejected")
 	}
 }

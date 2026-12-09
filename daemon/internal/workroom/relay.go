@@ -8,6 +8,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/contracts"
 )
 
 // Sink receives applied relay frames. Implementations must be non-blocking.
@@ -62,6 +64,7 @@ type Relay struct {
 	active         map[string]Turn
 	lastChunk      map[string]int64
 	pending        map[int64]Event
+	inFlightCmds   map[string]struct{}
 	commandTimeout time.Duration
 }
 
@@ -74,6 +77,7 @@ func NewRelay(workroomID string, store CursorStore, sink Sink) *Relay {
 		active:         map[string]Turn{},
 		lastChunk:      map[string]int64{},
 		pending:        map[int64]Event{},
+		inFlightCmds:   map[string]struct{}{},
 		commandTimeout: 10 * time.Second,
 	}
 }
@@ -166,9 +170,12 @@ func (r *Relay) ApplyJoin(ctx context.Context, payload json.RawMessage) error {
 }
 
 // ApplyRoomEvent applies one live `room:event` payload. Phoenix `WorkroomChannel.handle_out/3`
-// pushes the event map directly (`room:event` payload IS the event); accept an optional
-// `{ "event": ... }` wrapper only for backwards test compatibility (P1-02).
+// pushes the event map directly (`room:event` payload IS the event); scan raw wire JSON
+// BEFORE any unmarshal or optional `{ "event": ... }` unwrap (P1-02, P2-06).
 func (r *Relay) ApplyRoomEvent(ctx context.Context, payload json.RawMessage) error {
+	if err := contracts.ScanWireJSON(payload); err != nil {
+		return fmt.Errorf("scan room event envelope: %w", err)
+	}
 	rawEvent := payload
 	var envelope struct {
 		Event json.RawMessage `json:"event"`
@@ -242,11 +249,23 @@ func (r *Relay) TurnStarted(ctx context.Context, payload json.RawMessage) error 
 // Before running any side effect, the attempt is durably recorded as `admitted`.
 // On crash/restart or timeout, an `admitted` or `unknown` command is never blindly
 // re-executed; its outcome is reconciled as `unknown` so Control holds `steer_unknown`
-// rather than double-applying a side effect.
+// rather than double-applying a side effect. When a concurrent caller loses the CAS
+// while a live in-process winner is still executing, the loser NEVER overwrites the
+// winner's `admitted` row to `unknown`.
 func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error {
 	command, err := decodeCommand(payload)
 	if err != nil {
 		return err
+	}
+
+	cmdKey := command.RunID + ":" + fmt.Sprintf("%d", command.CommandSeq) + ":" + command.ID
+	r.mu.Lock()
+	_, liveInFlight := r.inFlightCmds[cmdKey]
+	r.mu.Unlock()
+	if liveInFlight {
+		// A live winner in this process is actively executing this exact command; do not
+		// corrupt its durable `admitted` state or race its ACK.
+		return nil
 	}
 
 	// P1-07: Prefer atomic single-winner CAS (`INSERT OR IGNORE`) when supported by the store.
@@ -256,13 +275,19 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 			return err
 		}
 		if !won {
-			outcome := existingState
 			if existingState == "admitted" {
-				// A prior crash occurred mid-effect: reconcile as `unknown` without re-executing.
-				outcome = "unknown"
-				_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "unknown")
+				// P1-07: Never let a concurrent CAS loser corrupt a live winner's `admitted` row!
+				// Leave the winner's `admitted` row intact in SQLite; only report `unknown`
+				// when no live in-process winner holds cmdKey.
+				r.mu.Lock()
+				_, stillLive := r.inFlightCmds[cmdKey]
+				r.mu.Unlock()
+				if stillLive {
+					return nil
+				}
+				return r.sendAck(ctx, command, "unknown")
 			}
-			return r.sendAck(ctx, command, outcome)
+			return r.sendAck(ctx, command, existingState)
 		}
 	} else if stateful, ok := r.store.(StatefulCursorStore); ok {
 		state, found, err := stateful.CommandReceiptState(ctx, command.RunID, command.CommandSeq, command.ID)
@@ -270,13 +295,16 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 			return err
 		}
 		if found {
-			outcome := state
 			if state == "admitted" {
-				// A previous crash occurred mid-effect: do NOT blindly replay the side effect.
-				outcome = "unknown"
-				_, _ = r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "unknown")
+				r.mu.Lock()
+				_, stillLive := r.inFlightCmds[cmdKey]
+				r.mu.Unlock()
+				if stillLive {
+					return nil
+				}
+				return r.sendAck(ctx, command, "unknown")
 			}
-			return r.sendAck(ctx, command, outcome)
+			return r.sendAck(ctx, command, state)
 		}
 		if _, err := r.store.RecordCommandReceipt(ctx, command.RunID, command.CommandSeq, command.ID, "admitted"); err != nil {
 			return err
@@ -293,6 +321,15 @@ func (r *Relay) ApplyCommand(ctx context.Context, payload json.RawMessage) error
 			return err
 		}
 	}
+
+	r.mu.Lock()
+	r.inFlightCmds[cmdKey] = struct{}{}
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.inFlightCmds, cmdKey)
+		r.mu.Unlock()
+	}()
 
 	if r.onCommand == nil {
 		return errors.New("no command handler installed")

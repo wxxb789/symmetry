@@ -179,6 +179,79 @@ func emptyTreeOID(format string) string {
 //
 // If shadow isolation cannot be constructed (e.g. non-repository or unknown
 // format/extension), it fails closed.
+// IsolatedShadow holds an ephemeral daemon-owned private GIT_DIR shadow
+// configured identically to Goal 0012's read-only isolation (minimal safe
+// config, empty info/attributes, --attr-source=<empty-tree>, real object dir).
+type IsolatedShadow struct {
+	GitDir       string
+	WorkTree     string
+	ObjectDir    string
+	IndexFile    string
+	Alternates   string
+	ObjectFormat string
+	EmptyTreeOID string
+}
+
+// NewIsolatedGitShadow exposes Goal 0012's private shadow-repo isolation for
+// snapshot staging, export, and read-only git commands so `.git/config`,
+// `info/attributes`, and working-tree `.gitattributes` are NEVER read (R2 Git snapshot P1).
+func NewIsolatedGitShadow(ctx context.Context, dir string) (IsolatedShadow, func(), error) {
+	if err := rejectExecutableGitFilters(ctx, dir); err != nil {
+		return IsolatedShadow{}, nil, err
+	}
+	shadow, cleanup, err := createIsolatedGitShadow(ctx, dir)
+	if err != nil {
+		return IsolatedShadow{}, nil, err
+	}
+	return IsolatedShadow{
+		GitDir:       shadow.gitDir,
+		WorkTree:     shadow.workTree,
+		ObjectDir:    shadow.objectDir,
+		IndexFile:    shadow.indexFile,
+		Alternates:   shadow.alternates,
+		ObjectFormat: shadow.objectFormat,
+		EmptyTreeOID: emptyTreeOID(shadow.objectFormat),
+	}, cleanup, nil
+}
+
+// RunIsolatedShadowGit runs one git subcommand strictly inside an IsolatedShadow
+// (private shadow GIT_DIR, --attr-source=<empty-tree>, trustedGitConfig, stripped GIT_* env).
+func RunIsolatedShadowGit(ctx context.Context, shadow IsolatedShadow, indexFile string, extraEnv []string, subcommand string, args ...string) ([]byte, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("%w: nil context", ErrInvalidArgument)
+	}
+	argv := make([]string, 0, 2+len(trustedGitConfig)+1+len(args))
+	argv = append(argv, "--no-optional-locks", "--attr-source="+shadow.EmptyTreeOID)
+	argv = append(argv, trustedGitConfig...)
+	argv = append(argv, subcommand)
+	argv = append(argv, args...)
+	cmd := exec.CommandContext(ctx, "git", argv...)
+	cmd.Dir = shadow.WorkTree
+	idx := indexFile
+	if idx == "" {
+		idx = shadow.IndexFile
+	}
+	env := append(readOnlyGitEnv(os.Environ()),
+		"GIT_DIR="+shadow.GitDir,
+		"GIT_WORK_TREE="+shadow.WorkTree,
+		"GIT_OBJECT_DIRECTORY="+shadow.ObjectDir,
+		"GIT_INDEX_FILE="+idx,
+	)
+	if shadow.Alternates != "" {
+		env = append(env, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+shadow.Alternates)
+	}
+	cmd.Env = append(env, extraEnv...)
+	out, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return nil, fmt.Errorf("worktreeid: git %s: %s", subcommand, strings.TrimSpace(string(exitErr.Stderr)))
+		}
+		return nil, fmt.Errorf("worktreeid: git %s: %w", subcommand, err)
+	}
+	return out, nil
+}
+
 func runReadOnlyGitNoFilters(ctx context.Context, dir, subcommand string, args ...string) ([]byte, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrInvalidArgument)
