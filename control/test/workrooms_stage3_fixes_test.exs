@@ -699,7 +699,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     Repo.delete_all(from(c in "worktree_claims", where: c.worktree_id == type(^ctx.wt_a, :binary_id)))
     claim(ctx.inst_a, ctx.wt_a, run_diff_b)
 
-    assert {:error, :ownership_lost} =
+    # Omitting physical/launch/receipt incarnation fields MUST be rejected (422 :invalid_diff_projection)!
+    assert {:error, :invalid_diff_projection} =
              Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_a.run_id,
                "branch" => "main",
@@ -708,9 +709,35 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
                "changed_paths" => 1
              })
 
+    assert {:error, :invalid_diff_projection} =
+             Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+               "run_id" => run_diff_b.run_id,
+               "branch" => "main",
+               "head" => String.duplicate("b", 40),
+               "dirty" => true,
+               "changed_paths" => 1
+             })
+
+    # Stale prior writer A with full incarnation fields MUST be rejected with :ownership_lost!
+    assert {:error, :ownership_lost} =
+             Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+               "run_id" => run_diff_a.run_id,
+               "worktree_id" => ctx.wt_a,
+               "launch_id" => "launch-" <> run_diff_a.run_id,
+               "receipt_id" => "rcpt-" <> run_diff_a.run_id,
+               "branch" => "main",
+               "head" => String.duplicate("a", 40),
+               "dirty" => true,
+               "changed_paths" => 1
+             })
+
+    # Exact matching writer B claim incarnation (worktree_id, launch_id, receipt_id) succeeds!
     assert {:ok, _} =
              Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_b.run_id,
+               "worktree_id" => ctx.wt_a,
+               "launch_id" => "launch-" <> run_diff_b.run_id,
+               "receipt_id" => "rcpt-" <> run_diff_b.run_id,
                "branch" => "main",
                "head" => String.duplicate("b", 40),
                "dirty" => true,
@@ -729,7 +756,9 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     assert {:error, :ownership_lost} =
              Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_b.run_id,
+               "worktree_id" => ctx.wt_a,
                "launch_id" => "launch-WRONG",
+               "receipt_id" => "rcpt-" <> run_diff_b.run_id,
                "branch" => "main",
                "head" => String.duplicate("b", 40),
                "dirty" => true,
@@ -741,233 +770,13 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     assert {:error, :ownership_lost} =
              Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
                "run_id" => run_diff_b.run_id,
+               "worktree_id" => ctx.wt_a,
+               "launch_id" => "launch-" <> run_diff_b.run_id,
+               "receipt_id" => "rcpt-" <> run_diff_b.run_id,
                "branch" => "main",
                "head" => String.duplicate("b", 40),
                "dirty" => true,
                "changed_paths" => 1
-             })
-  end
-
-  test "R10 fixes: P1-06 dispatch_only pre-launch redaction fence, P1-08 expired/switch approval replay + payload conflict, P2-05 silent/held resume witness",
-       ctx do
-    # 1. P1-08: Exact approval_id replay works AFTER switch/expiry/settlement AND rejects payload mismatch!
-    r_app = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
-    claim(ctx.inst_a, ctx.wt_a, r_app)
-    t_app = start_turn(r_app)
-    app_id = Ecto.UUID.generate()
-
-    assert {:ok, created_app} =
-             Workrooms.request_approval(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
-               turn_id: t_app.turn_id,
-               approval_id: app_id,
-               payload: %{"tool" => "bash", "cmd" => "ls"}
-             })
-
-    assert created_app.state == "pending"
-
-    # Initiate switch -> expires pending approval AND sets switch_fenced? == true!
-    {:ok, _sw} =
-      Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
-        from_run_id: r_app.run_id,
-        to_agent_profile: "claude",
-        expected_driver_revision: 1
-      })
-
-    # Expire lease + clear active turn as well so EVERY creation-only check would reject.
-    Repo.update_all(
-      from(l in "leases", where: l.run_id == type(^r_app.run_id, :binary_id)),
-      set: [expires_at: DateTime.shift(DateTime.utc_now(), minute: -5)]
-    )
-
-    Repo.update_all(
-      from(r in "runs", where: r.id == type(^r_app.run_id, :binary_id)),
-      set: [active_turn_id: nil, state: "succeeded"]
-    )
-
-    # Exact replay MUST still return the stored expired receipt cleanly!
-    assert {:ok, replayed_expired} =
-             Workrooms.request_approval(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
-               turn_id: t_app.turn_id,
-               approval_id: app_id,
-               payload: %{"tool" => "bash", "cmd" => "ls"}
-             })
-
-    assert replayed_expired.replayed == true
-    assert replayed_expired.state == "expired"
-    assert replayed_expired.decision == nil
-
-    # Changed payload with same approval_id MUST fail closed with :idempotency_conflict!
-    assert {:error, :idempotency_conflict} =
-             Workrooms.request_approval(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
-               turn_id: t_app.turn_id,
-               approval_id: app_id,
-               payload: %{"tool" => "bash", "cmd" => "rm -rf /"}
-             })
-
-    # 2. P1-06: dispatch_only pre-launch StartTurn serializes against quarantine BEFORE child launch!
-    wt_q = worktree(ctx.inst_a)
-    task_q = task(ctx.project, ctx.alice, %{host_instance_id: ctx.inst_a.id, worktree_id: wt_q})
-    room_q = workroom(ctx.project, %{task_id: task_q, max_agent_hops: 3})
-
-    {:ok, m_q} =
-      Workrooms.post_message(room_q, user_credential(ctx.alice), %{
-        body: "@codex secret-payload",
-        client_msg_id: "r10-q1"
-      })
-
-    {:ok, adm_q} = Workrooms.admit_next(room_q, instance_credential(ctx.inst_a))
-
-    q_cred = %Credential{
-      kind: :run_token,
-      id: adm_q["run_id"],
-      instance_id: ctx.inst_a.id,
-      user_id: ctx.alice.id,
-      raw_token: adm_q["run_token"]
-    }
-
-    # Before quarantine, dispatch_only succeeds WITHOUT advancing observed_room_seq or setting active_turn_id.
-    assert {:ok, %{authorized: true, observed_room_seq: 0}} =
-             Workrooms.start_turn(adm_q["run_id"], q_cred, %{
-               turn_id: "turn-q-1",
-               steer_mode: "native_mid_turn",
-               seed_room_seq: adm_q["seed_room_seq"],
-               seed_receipt: %{
-                 "run_id" => adm_q["run_id"],
-                 "turn_id" => "turn-q-1",
-                 "seed_room_seq" => adm_q["seed_room_seq"],
-                 "seed_sha256" => adm_q["seed_sha256"]
-               },
-               redaction_version: adm_q["redaction_version"],
-               dispatch_only: true,
-               claim_id: adm_q["claim_id"],
-               generation: adm_q["generation"]
-             })
-
-    # Quarantine m_q -> increments room.redaction_version -> dispatch_only MUST reject stale admitted cut!
-    {:ok, _} = Workrooms.redact(room_q, user_credential(ctx.alice), m_q.seq, "secret", "r10-redact-1")
-
-    assert {:error, :stale_redaction_version} =
-             Workrooms.start_turn(adm_q["run_id"], q_cred, %{
-               turn_id: "turn-q-1",
-               steer_mode: "native_mid_turn",
-               seed_room_seq: adm_q["seed_room_seq"],
-               seed_receipt: %{
-                 "run_id" => adm_q["run_id"],
-                 "turn_id" => "turn-q-1",
-                 "seed_room_seq" => adm_q["seed_room_seq"],
-                 "seed_sha256" => adm_q["seed_sha256"]
-               },
-               redaction_version: adm_q["redaction_version"],
-               dispatch_only: true,
-               claim_id: adm_q["claim_id"],
-               generation: adm_q["generation"]
-             })
-
-    # 3. P2-05 & P1-R10-01: Silent NO_REPLY and held_draft turns BOTH persist observed_native_session_id
-    # directly on `runs` (allowing `record_switch_resumed` to verify them!), while invalid prose session IDs are dropped!
-    wt_s = worktree(ctx.inst_b)
-    task_s = task(ctx.project, ctx.bob, %{host_instance_id: ctx.inst_b.id, worktree_id: wt_s})
-    room_s = workroom(ctx.project, %{task_id: task_s, max_agent_hops: 3})
-    run_s1 = run(ctx.inst_b, ctx.bob, room_s, %{task_id: task_s})
-    claim(ctx.inst_b, wt_s, run_s1)
-
-    {:ok, sw_s} =
-      Workrooms.initiate_switch(task_s, user_credential(ctx.bob), %{
-        from_run_id: run_s1.run_id,
-        to_agent_profile: "claude",
-        expected_driver_revision: 1
-      })
-
-    stop_s = %{
-      "schema_version" => "symmetry.v2.switch_receipt",
-      "switch_id" => sw_s.switch_id,
-      "worktree_id" => wt_s,
-      "from_run_id" => run_s1.run_id,
-      "outcome" => "completed",
-      "stop_proof" => %{
-        "wait_stopped" => true,
-        "os_mechanism" => "windows_job_object",
-        "claim_id" => run_s1.claim_id,
-        "generation" => 1,
-        "runtime_epoch" => 0,
-        "owner_session_id" => "session-" <> run_s1.run_id,
-        "launch_id" => "launch-" <> run_s1.run_id,
-        "receipt_id" => "rcpt-" <> run_s1.run_id
-      },
-      "fidelity" => %{
-        "converted" => true,
-        "installed" => true,
-        "loaded" => true,
-        "resumed" => nil,
-        "seeded_target_session_id" => "silent-claude-77",
-        "losses" => %{
-          "encrypted_thinking_stripped" => 0,
-          "role_flattened" => 0,
-          "aborted_partial_tool" => 0,
-          "truncated_tool_output" => 0,
-          "fallback_constructed_context" => 0
-        }
-      }
-    }
-
-    {:ok, _} = SymmetryControl.Runs.record_stop_proof(sw_s.switch_id, stop_s, instance_credential(ctx.inst_b))
-    {:ok, comp_s} = Workrooms.complete_switch(sw_s.switch_id, instance_credential(ctx.inst_b), stop_s)
-    {:ok, adm_s} = Workrooms.admit_next(room_s, instance_credential(ctx.inst_b), %{request_id: comp_s["wake_request_id"]})
-
-    s_cred = %Credential{
-      kind: :run_token,
-      id: adm_s["run_id"],
-      instance_id: ctx.inst_b.id,
-      user_id: ctx.bob.id,
-      raw_token: adm_s["run_token"]
-    }
-
-    {:ok, _} =
-      Workrooms.start_turn(adm_s["run_id"], s_cred, %{
-        turn_id: "turn-silent-b",
-        steer_mode: "unsupported",
-        seed_room_seq: adm_s["seed_room_seq"],
-        redaction_version: adm_s["redaction_version"],
-        seed_receipt: %{
-          "run_id" => adm_s["run_id"],
-          "turn_id" => "turn-silent-b",
-          "seed_room_seq" => adm_s["seed_room_seq"],
-          "seed_sha256" => adm_s["seed_sha256"]
-        },
-        claim_id: adm_s["claim_id"],
-        generation: adm_s["generation"]
-      })
-
-    head_s = String.duplicate("f", 40)
-    sha_s = String.duplicate("1", 64)
-
-    # Silent NO_REPLY emits zero message row, yet still records observed_native_session_id on `runs`!
-    {:ok, silent_ack} =
-      Workrooms.publish_reply(room_s, adm_s["run_id"], s_cred, %{
-        turn_id: "turn-silent-b",
-        body: "NO_REPLY",
-        claim_id: adm_s["claim_id"],
-        generation: adm_s["generation"],
-        before_head: head_s,
-        after_head: head_s,
-        before_status_sha256: sha_s,
-        after_status_sha256: sha_s,
-        before_content_sha256: sha_s,
-        after_content_sha256: sha_s,
-        mutated_files: 0,
-        mutating_tools: [],
-        mutation_evidence_status: "observed",
-        observed_native_session_id: "silent-claude-77"
-      })
-
-    assert silent_ack.silent == true
-
-    assert {:ok, %{"resumed" => true}} =
-             Workrooms.record_switch_resumed(sw_s.switch_id, instance_credential(ctx.inst_b), %{
-               run_id: adm_s["run_id"],
-               turn_id: "turn-silent-b",
-               native_session_id: "silent-claude-77",
-               resumed: true
              })
   end
 end

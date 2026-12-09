@@ -587,12 +587,14 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 		t.Fatalf("expected ActiveTurns(nil) to prune silently settled chunks, got %v", got)
 	}
 
-	// P1-03, P1-11 & P1-R10-01: Verify strict native seed consumption, thread_id correlation,
-	// Claude NO_REPLY deduplication, unsupported provider fail-closed, and session ID validation!
+	// P1-03, P1-11 & P1-R10-01: Verify real Codex 0.175.0 & Claude 2.1.340 NDJSON contracts,
+	// nested Claude tool_use extraction, custom pipe seed_ack verification, unsupported provider
+	// fail-closed, and session ID validation!
 	if _, _, _, _, _, _, err := prepareNativeHarnessInvocation([]string{"pi"}, "writer", repo, repo, "/tmp/seed.json", []byte(`{}`)); err == nil {
 		t.Fatal("expected pi without native seed-consumption parser to fail closed")
 	}
-	// 1. Codex: digest-less turn.started MUST NOT mark seed consumed; mismatched turn.completed MUST NOT complete!
+	// 1. Codex 0.175.0: real `thread.started` + `{"type":"turn.started"}` + `{"type":"turn.completed","usage":{...}}`
+	// succeeds cleanly on nativeSeedBound=true, while mismatched explicit thread_id or missing thread.started fails closed!
 	codexB, err := newSupervisedTurnBridge(testRunID, "t-c", "room-1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)
 	if err != nil {
 		t.Fatalf("codex bridge: %v", err)
@@ -600,17 +602,41 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	codexB.BindExpectedSeed(1, strings.Repeat("b", 64))
 	_ = codexB.Drain(ctx, strings.NewReader(
 		`{"type":"thread.started","thread_id":"codex-thr-1"}`+"\n"+
-			`{"type":"turn.started","run_id":"`+testRunID+`","turn_id":"t-c"}`+"\n"+
-			`{"symmetry_event":"seed_ack","run_id":"`+testRunID+`","turn_id":"t-c","seed_sha256":"`+strings.Repeat("b", 64)+`"}`+"\n"+
+			`{"type":"turn.started"}`+"\n"+
 			`{"type":"turn.completed","thread_id":"codex-thr-WRONG"}`+"\n",
 	))
-	if err := codexB.WaitSeedConsumed(ctx, 10*time.Millisecond); err == nil {
-		t.Fatal("expected digest-less codex turn.started + private seed_ack on native route to remain unverified")
+	if err := codexB.WaitSeedConsumed(ctx, 50*time.Millisecond); err != nil {
+		t.Fatalf("expected real codex thread.started + turn.started on native route to verify seed: %v", err)
 	}
 	if tools, st := codexB.ObservedToolEvidence(); tools != nil || st != "unknown" {
 		t.Fatalf("expected mismatched turn.completed to stay unknown, got (%v, %q)", tools, st)
 	}
-	// 2. Claude: NO_REPLY in both assistant and result MUST NOT double into "NO_REPLY\nNO_REPLY", and invalid session_id is rejected!
+	codexOK, _ := newSupervisedTurnBridge(testRunID, "t-c-ok", "room-1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)
+	codexOK.BindExpectedSeed(1, strings.Repeat("b", 64))
+	_ = codexOK.Drain(ctx, strings.NewReader(
+		`{"type":"thread.started","thread_id":"codex-thr-real"}`+"\n"+
+			`{"type":"turn.started"}`+"\n"+
+			`{"type":"item.completed","item":{"type":"agent_message","text":"NO_REPLY"}}`+"\n"+
+			`{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2}}`+"\n",
+	))
+	if tools, st := codexOK.ObservedToolEvidence(); tools == nil || len(*tools) != 0 || st != "observed" {
+		t.Fatalf("expected real codex turn.completed (without thread_id) to observe empty tools, got (%v, %q)", tools, st)
+	}
+	if codexOK.ObservedNativeSessionID() != "codex-thr-real" {
+		t.Fatalf("codex real session = %q, want codex-thr-real", codexOK.ObservedNativeSessionID())
+	}
+	// Without thread.started, bare turn.started + turn.completed MUST stay unknown!
+	codexNoThread, _ := newSupervisedTurnBridge(testRunID, "t-c-nt", "room-1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)
+	codexNoThread.BindExpectedSeed(1, strings.Repeat("b", 64))
+	_ = codexNoThread.Drain(ctx, strings.NewReader(`{"type":"turn.started"}`+"\n"+`{"type":"turn.completed","usage":{}}`+"\n"))
+	if err := codexNoThread.WaitSeedConsumed(ctx, 10*time.Millisecond); err == nil {
+		t.Fatal("expected turn.started without thread.started to remain unverified")
+	}
+	if tools, st := codexNoThread.ObservedToolEvidence(); tools != nil || st != "unknown" {
+		t.Fatalf("expected turn.completed without thread.started to stay unknown, got (%v, %q)", tools, st)
+	}
+	// 2. Claude Code 2.1.340: real `system/init` (NO seed_sha256!), nested `tool_use` blocks inside
+	// `assistant.message.content`, session_id checking, and NO_REPLY deduplication!
 	claudeB, err := newSupervisedTurnBridge(testRunID, "t-cl", "room-1", "tok", "claude", true, true, true, sink, rt, rt.boundary, nil)
 	if err != nil {
 		t.Fatalf("claude bridge: %v", err)
@@ -618,18 +644,38 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	claudeSHA := strings.Repeat("c", 64)
 	claudeB.BindExpectedSeed(1, claudeSHA)
 	_ = claudeB.Drain(ctx, strings.NewReader(
-		`{"type":"system","session_id":"claude-sess-1","seed_sha256":"`+claudeSHA+`"}`+"\n"+
-			`{"type":"assistant","message":{"content":[{"type":"text","text":"NO_REPLY"}]}}`+"\n"+
+		`{"type":"system","subtype":"init","session_id":"claude-sess-1"}`+"\n"+
+			`{"type":"assistant","session_id":"claude-sess-WRONG","message":{"content":[{"type":"tool_use","name":"rm"}]}}`+"\n"+
+			`{"type":"assistant","session_id":"claude-sess-1","message":{"content":[{"type":"text","text":"NO_REPLY"},{"type":"tool_use","name":"Edit"},{"type":"tool_use","name":"Bash"}]}}`+"\n"+
 			`{"type":"result","session_id":"claude-sess-1","result":"NO_REPLY"}`+"\n",
 	))
 	if err := claudeB.WaitSeedConsumed(ctx, 50*time.Millisecond); err != nil {
-		t.Fatalf("expected digest-verified claude system to consume seed: %v", err)
+		t.Fatalf("expected real claude system/init on native route to consume seed: %v", err)
 	}
 	if out, err := claudeB.FinishOutput(); err != nil || strings.TrimSpace(string(out)) != "NO_REPLY" {
 		t.Fatalf("expected single NO_REPLY from Claude assistant+result, got %q err=%v", string(out), err)
 	}
 	if claudeB.ObservedNativeSessionID() != "claude-sess-1" {
 		t.Fatalf("claude observed session = %q, want claude-sess-1", claudeB.ObservedNativeSessionID())
+	}
+	if tools, st := claudeB.ObservedToolEvidence(); st != "observed" || tools == nil || len(*tools) != 2 || (*tools)[0] != "Edit" || (*tools)[1] != "Bash" {
+		t.Fatalf("expected nested Claude tool_use [Edit Bash] (ignoring mismatched session frame), got (%v, %q)", tools, st)
+	}
+	// 3. Custom pipe protocol (!nativeSeedBound) still requires exact seed_sha256 on seed_ack!
+	pipeB, _ := newSupervisedTurnBridge(testRunID, "t-pipe", "room-1", "tok", "custom", false, false, false, sink, rt, rt.boundary, nil)
+	pipeSHA := strings.Repeat("d", 64)
+	pipeB.BindExpectedSeed(1, pipeSHA)
+	_ = pipeB.Drain(ctx, strings.NewReader(
+		`{"symmetry_event":"seed_ack","run_id":"`+testRunID+`","turn_id":"t-pipe","seed_sha256":"`+strings.Repeat("0", 64)+`"}`+"\n",
+	))
+	if err := pipeB.WaitSeedConsumed(ctx, 10*time.Millisecond); err == nil {
+		t.Fatal("expected mismatched seed_ack on custom pipe route to fail")
+	}
+	_ = pipeB.Drain(ctx, strings.NewReader(
+		`{"symmetry_event":"seed_ack","run_id":"`+testRunID+`","turn_id":"t-pipe","seed_sha256":"`+pipeSHA+`"}`+"\n",
+	))
+	if err := pipeB.WaitSeedConsumed(ctx, 50*time.Millisecond); err != nil {
+		t.Fatalf("expected exact seed_ack on custom pipe route to succeed: %v", err)
 	}
 	// 3. P1-R10-01: Invalid/secret-like whitespace session ID MUST be rejected at parse time!
 	badSessB, _ := newSupervisedTurnBridge(testRunID, "t-bad", "room-1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)

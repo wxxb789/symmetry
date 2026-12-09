@@ -531,6 +531,66 @@ func executeAdmittedTurn(
 		roBeforeDigest = digest
 	}
 
+	// P1-06: Commit irreversible pre-launch dispatch authorization directly against Control's
+	// `EventLog.redact!/4` lock (`StartTurn` with `DispatchOnly: true`) BEFORE preparing argv,
+	// launching `proc.StartTree`, or writing seed bytes to child argv/stdin!
+	// Control atomically transitions the run/request to `dispatched` (recording
+	// `dispatched_redaction_version`) and returns the authoritative canonical seed directly
+	// from that dispatch-authorized response — zero second stale pull after authorization!
+	seq := seedReceipt.SeedRoomSeq
+	_, _, _, _, _, preSteerMode, prePrepErr := prepareNativeHarnessInvocation(argv, admitted.AccessMode, identity.Toplevel, execDir, seedFile, canonicalSeedBytes)
+	if prePrepErr != nil {
+		_ = releaseWriterOnStartupAbort(nil)
+		return outcome, prePrepErr
+	}
+	dispatchReq := control.StartTurnRequest{
+		TurnID:           turnID,
+		SteerMode:        preSteerMode,
+		SeedRoomSeq:      &seq,
+		SeedReceipt:      seedReceipt,
+		RedactionVersion: &admittedRV,
+		DispatchOnly:     true,
+		RuntimeEpoch:     admitted.RuntimeEpoch,
+		ClaimID:          admitted.ClaimID,
+		Generation:       admitted.Generation,
+	}
+	dispatchReceipt, dispatchErr := rt.client.StartTurnWithReceipt(ctx, admitted.RunToken, admitted.RunID, dispatchReq)
+	if dispatchErr != nil {
+		_ = releaseWriterOnStartupAbort(nil)
+		return outcome, fmt.Errorf("pre-launch dispatch authorization rejected before child launch: %w", dispatchErr)
+	}
+	if dispatchReceipt != nil && dispatchReceipt.CanonicalSeedJSON != "" {
+		authRaw := []byte(dispatchReceipt.CanonicalSeedJSON)
+		if rt.boundary == nil {
+			_ = releaseWriterOnStartupAbort(nil)
+			return outcome, errors.New("scrub dispatch-authorized canonical seed: egress boundary unavailable")
+		}
+		_, stats, sErr := rt.boundary.Envelope(authRaw)
+		if sErr != nil {
+			_, stats, sErr = rt.boundary.StructuredPayload(authRaw)
+		}
+		if sErr != nil || stats.RedactedCount > 0 || stats.OmittedFields > 0 || stats.WithheldSpans > 0 {
+			_ = releaseWriterOnStartupAbort(nil)
+			return outcome, errors.New("dispatch-authorized canonical seed failed egress scrubbing")
+		}
+		_ = os.Chmod(seedFile, 0o600)
+		if wErr := os.WriteFile(seedFile, authRaw, 0o400); wErr != nil {
+			_ = releaseWriterOnStartupAbort(nil)
+			return outcome, wErr
+		}
+		expectedAuthSHA := dispatchReceipt.SeedSHA256
+		if expectedAuthSHA == "" {
+			expectedAuthSHA = expectedSeedSHA
+		}
+		var authErr error
+		seedReceipt, seedSHA, authErr = verifyMaterializedSeedReceipt(seedFile, admitted.RunID, turnID, admitted.SeedRoomSeq, expectedAuthSHA)
+		if authErr != nil {
+			_ = releaseWriterOnStartupAbort(nil)
+			return outcome, fmt.Errorf("verify dispatch-authorized canonical seed: %w", authErr)
+		}
+		canonicalSeedBytes = authRaw
+	}
+
 	// P1-03, P1-04 & P1-11: Bind canonical seed input & read-only sandbox flags directly into
 	// the native harness CLI contract, and distinguish known native harness adapters from
 	// arbitrary untrusted binaries (which report steer_mode="unsupported" & tool evidence="unknown").
@@ -612,54 +672,7 @@ func executeAdmittedTurn(
 	}
 	childEnv := buildScrubbedChildEnv(admitted.AccessMode, identity.Toplevel, execDir, extraEnv)
 
-	// P1-06: Serialize dispatch authorization directly against Control's `EventLog.redact!/4`
-	// transaction (`StartTurn` with `DispatchOnly: true`) BEFORE `proc.StartTree` or writing
-	// seed bytes to argv/stdin! Control locks `task -> room -> run -> request -> lease -> claim`
-	// and verifies `room.redaction_version == admittedRV` + `seed_receipt` BEFORE disclosure.
-	seq := seedReceipt.SeedRoomSeq
-	dispatchReq := control.StartTurnRequest{
-		TurnID:           turnID,
-		SteerMode:        steerMode,
-		SeedRoomSeq:      &seq,
-		SeedReceipt:      seedReceipt,
-		RedactionVersion: &admittedRV,
-		DispatchOnly:     true,
-		RuntimeEpoch:     admitted.RuntimeEpoch,
-		ClaimID:          admitted.ClaimID,
-		Generation:       admitted.Generation,
-	}
-	if dispatchErr := rt.client.StartTurn(ctx, admitted.RunToken, admitted.RunID, dispatchReq); dispatchErr != nil {
-		_ = inRead.Close()
-		_ = inWrite.Close()
-		_ = outRead.Close()
-		_ = outWrite.Close()
-		_ = errRead.Close()
-		_ = errWrite.Close()
-		<-drainDone
-		<-stderrDone
-		_ = releaseWriterOnStartupAbort(nil)
-		return outcome, fmt.Errorf("pre-launch dispatch authorization rejected before child launch: %w", dispatchErr)
-	}
-	if liveClient != nil && admitted.WorkroomID != "" {
-		preflightCtx, cancelPreflight := context.WithTimeout(ctx, 5*time.Second)
-		currentRV, pullErr := liveClient.PullEventsNow(preflightCtx)
-		cancelPreflight()
-		if pullErr != nil || currentRV != admittedRV {
-			_ = inRead.Close()
-			_ = inWrite.Close()
-			_ = outRead.Close()
-			_ = outWrite.Close()
-			_ = errRead.Close()
-			_ = errWrite.Close()
-			<-drainDone
-			<-stderrDone
-			_ = releaseWriterOnStartupAbort(nil)
-			if pullErr != nil {
-				return outcome, fmt.Errorf("pre-flight authoritative redaction_version check failed: %w", pullErr)
-			}
-			return outcome, fmt.Errorf("pre-flight redaction_version mismatch before launch: seed=%d Control=%d (quarantined)", admittedRV, currentRV)
-		}
-	}
+	_ = liveClient
 
 	// Start the supervised child process tree with the materialized seed file and separate stdout/stderr pipes.
 	tree, err := proc.StartTree(proc.Spec{

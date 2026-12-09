@@ -41,6 +41,7 @@ defmodule SymmetryControlWeb.WorkroomError do
     :conflicting_disposition,
     :run_not_active,
     :turn_already_active,
+    :turn_already_dispatched,
     :turn_not_active,
     :approval_already_resolved,
     :approval_expired,

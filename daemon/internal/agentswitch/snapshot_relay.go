@@ -560,6 +560,8 @@ func ImportCandidateBundleRecoverable(
 		// R3 New P1: Retain a durable `rollback_completed: true` journal marker when
 		// journalPath is configured so the outer layer can settle Control + local SQLite
 		// fence first and remove the marker only after BOTH settlements succeed!
+		// If writing the `RollbackCompleted: true` journal marker fails, return the error
+		// immediately and DO NOT delete BackupDir so recovery can safely retry!
 		if journalPath != "" {
 			j := RelayRecoveryJournal{
 				TransferID:        transferID,
@@ -573,7 +575,9 @@ func ImportCandidateBundleRecoverable(
 				Entries:           backups,
 				CreatedDirs:       createdDirs,
 			}
-			_ = writeRelayRecoveryJournal(journalPath, j)
+			if wErr := writeRelayRecoveryJournal(journalPath, j); wErr != nil {
+				return RelayCandidate{}, nil, nil, fmt.Errorf("%w (persist rollback_completed marker failed; backup retained at %s: %v)", cause, backupDir, wErr)
+			}
 			_ = os.RemoveAll(backupDir)
 		} else {
 			_ = os.RemoveAll(backupDir)

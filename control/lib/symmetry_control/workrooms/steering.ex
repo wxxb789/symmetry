@@ -11,7 +11,9 @@ defmodule SymmetryControl.Workrooms.Steering do
   import Ecto.Query
 
   alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Admission
   alias SymmetryControl.Workrooms.Support
 
   @active_states ["claimed", "running", "stopping"]
@@ -67,6 +69,14 @@ defmodule SymmetryControl.Workrooms.Steering do
             Repo.rollback(:stale_redaction_version)
           end
 
+          # P1-06: If dispatch authorization already committed an irreversible dispatch
+          # boundary for this turn, a subsequent quarantine MUST reject StartTurn!
+          if not dispatch_only? and is_integer(run.dispatched_redaction_version) and
+               (run.dispatched_redaction_version != room.redaction_version or
+                  requested_redaction_version != run.dispatched_redaction_version) do
+            Repo.rollback(:stale_redaction_version)
+          end
+
           # Writer runs must own the physical worktree claim (and not be switch-fenced)
           # when a task worktree is bound.
           if request.access_mode == "writer" and not is_nil(room.task_id) do
@@ -77,26 +87,65 @@ defmodule SymmetryControl.Workrooms.Steering do
             run.state not in @active_states ->
               Repo.rollback(:run_not_active)
 
-            # P1-06: Pre-launch dispatch authorization mode (`dispatch_only: true`).
+            # P1-06: Irreversible pre-launch dispatch authorization (`dispatch_only: true`).
             # Serialized under the exact same `task -> room -> run -> request -> lease -> claim`
-            # row lock as `EventLog.redact!/4`, proving `room.redaction_version == admitted_rv`
-            # and verifying the seed_receipt BEFORE the daemon invokes `proc.StartTree` or writes
-            # seed bytes to child argv/stdin, WITHOUT advancing `observed_room_seq` prematurely!
+            # row lock as `EventLog.redact!/4`: atomically transitions the run/request to
+            # `dispatched` (recording `dispatched_turn_id`, `dispatched_redaction_version`,
+            # `dispatched_at`) and returns the authoritative canonical seed directly from the
+            # dispatch-authorized response BEFORE the daemon launches or writes seed bytes!
             dispatch_only? ->
               if not is_nil(run.active_turn_id) and run.active_turn_id != turn_id do
                 Repo.rollback(:turn_already_active)
               end
 
-              _verified = verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt)
+              verified_seed = verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt)
+              dispatched_at = Support.now()
 
-              %{
-                replayed: false,
-                authorized: true,
-                run_id: run.id,
-                turn_id: turn_id,
-                redaction_version: room.redaction_version,
-                observed_room_seq: run.observed_room_seq
-              }
+              canonical_seed_json =
+                room
+                |> Admission.canonical_seed_for_request(request, verified_seed)
+                |> CanonicalJson.encode()
+
+              cond do
+                run.dispatched_turn_id == turn_id and run.dispatched_redaction_version == room.redaction_version ->
+                  %{
+                    replayed: true,
+                    authorized: true,
+                    run_id: run.id,
+                    turn_id: turn_id,
+                    redaction_version: room.redaction_version,
+                    dispatched_redaction_version: run.dispatched_redaction_version,
+                    dispatched_at: run.dispatched_at && DateTime.to_iso8601(run.dispatched_at),
+                    canonical_seed_json: canonical_seed_json,
+                    seed_sha256: :sha256 |> :crypto.hash(canonical_seed_json) |> Base.encode16(case: :lower),
+                    observed_room_seq: run.observed_room_seq
+                  }
+
+                not is_nil(run.dispatched_turn_id) and run.dispatched_turn_id != turn_id ->
+                  Repo.rollback(:turn_already_dispatched)
+
+                true ->
+                  Support.update_run!(run.id,
+                    dispatched_turn_id: turn_id,
+                    dispatched_redaction_version: room.redaction_version,
+                    dispatched_at: dispatched_at
+                  )
+
+                  Support.update_request!(request.id, state: "dispatched")
+
+                  %{
+                    replayed: false,
+                    authorized: true,
+                    run_id: run.id,
+                    turn_id: turn_id,
+                    redaction_version: room.redaction_version,
+                    dispatched_redaction_version: room.redaction_version,
+                    dispatched_at: DateTime.to_iso8601(dispatched_at),
+                    canonical_seed_json: canonical_seed_json,
+                    seed_sha256: :sha256 |> :crypto.hash(canonical_seed_json) |> Base.encode16(case: :lower),
+                    observed_room_seq: run.observed_room_seq
+                  }
+              end
 
             run.active_turn_id == turn_id and run.active_turn_steer_mode == mode ->
               %{replayed: true, run_id: run.id, turn_id: turn_id, observed_room_seq: run.observed_room_seq}
@@ -119,9 +168,13 @@ defmodule SymmetryControl.Workrooms.Steering do
                 seed_room_seq: verified_seed,
                 observed_room_seq: verified_seed,
                 started_room_seq: verified_seed,
+                dispatched_turn_id: nil,
+                dispatched_redaction_version: nil,
                 epoch_id: turn_epoch,
                 state: "running"
               )
+
+              Support.update_request!(request.id, state: "running")
 
               %{replayed: false, run_id: run.id, turn_id: turn_id, observed_room_seq: verified_seed}
           end

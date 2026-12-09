@@ -198,6 +198,11 @@ defmodule SymmetryControl.Workrooms.Admission do
 
   def admit_next(_workroom_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
 
+  @doc false
+  def canonical_seed_for_request(room, request, seed_room_seq) do
+    enrich_seed_payload(room, request, seed_room_seq)
+  end
+
   defp enrich_seed_payload(room, %{kind: "reconcile_draft", seed_payload: %{} = payload}, seed_room_seq) do
     from_seq = payload["from_seq"]
     held_seq = payload["held_event_seq"]

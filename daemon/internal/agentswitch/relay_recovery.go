@@ -32,6 +32,15 @@ type RelayRecoveryJournal struct {
 	CreatedDirs       []string             `json:"created_dirs,omitempty"`
 }
 
+var writeRelayRecoveryJournalHook func(journalPath string, journal RelayRecoveryJournal) error
+
+// SetWriteRelayRecoveryJournalHookForTest installs an optional hook around journal writes for unit tests.
+func SetWriteRelayRecoveryJournalHookForTest(fn func(journalPath string, journal RelayRecoveryJournal) error) func() {
+	prev := writeRelayRecoveryJournalHook
+	writeRelayRecoveryJournalHook = fn
+	return func() { writeRelayRecoveryJournalHook = prev }
+}
+
 // MarkRelayRecoveryRollbackCompleted durably records that destination files were already
 // cleanly restored so recovery retries NEVER reapply an already-consumed/removed backup
 // while still finishing Control abort confirmation and local fence release (R3 New P1).
@@ -46,6 +55,11 @@ func MarkRelayRecoveryRollbackCompleted(journalPath string, journal *RelayRecove
 func writeRelayRecoveryJournal(journalPath string, journal RelayRecoveryJournal) error {
 	if journalPath == "" {
 		return nil
+	}
+	if writeRelayRecoveryJournalHook != nil {
+		if err := writeRelayRecoveryJournalHook(journalPath, journal); err != nil {
+			return err
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(journalPath), 0o700); err != nil {
 		return err

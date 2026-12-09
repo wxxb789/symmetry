@@ -816,21 +816,8 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 		identity.WorktreeID, resolvedControlWorktreeID,
 	)
 	if err != nil {
-		// R3 New P1: Inspect whether a journal exists and whether internal rollback completed!
-		// Only settle Control `rolling_back -> aborted` + release local SQLite fence + delete
-		// the marker when either no journal was written OR `RollbackCompleted == true`.
-		// If rollback failed (`RollbackCompleted == false`), keep BOTH fences + journal + backup!
-		failedJournal, loadErr := agentswitch.LoadRelayRecoveryJournal(journalPath)
-		if loadErr == nil && (failedJournal == nil || failedJournal.RollbackCompleted) {
-			if _, rbErr := rt.client.ReconcileRelayTransfer(ctx, rt.token, *transferID, false); rbErr == nil {
-				if _, recErr := rt.client.ReconcileRelayTransfer(ctx, rt.token, *transferID, true); recErr == nil {
-					if relErr := releaseLocalFence(); relErr == nil && failedJournal != nil {
-						_ = os.Remove(journalPath)
-					}
-				}
-			}
-		} else {
-			_, _ = rt.client.ReconcileRelayTransfer(ctx, rt.token, *transferID, false)
+		if finErr := finalizeRolledBackTransfer(ctx, rt, *transferID, journalPath, releaseLocalFence, nil); finErr != nil {
+			return fmt.Errorf("%w (recovery fence retained: %v)", err, finErr)
 		}
 		return err
 	}
@@ -870,16 +857,16 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 			// R3 New P1: Do NOT delete backup, recovery journal, local SQLite fence, or Control reservation if rollback fails!
 			return fmt.Errorf("complete relay transfer rejected (%w) and destination rollback failed (%v); recovery journal & fences retained at %q", err, rbErr, journalPath)
 		}
-		if jLoaded, jErr := agentswitch.LoadRelayRecoveryJournal(journalPath); jErr == nil && jLoaded != nil {
-			_ = agentswitch.MarkRelayRecoveryRollbackCompleted(journalPath, jLoaded)
+		jLoaded, jErr := agentswitch.LoadRelayRecoveryJournal(journalPath)
+		if jErr != nil || jLoaded == nil {
+			return fmt.Errorf("complete relay transfer rolled back locally after (%w) but loading recovery journal %q failed (%v); backup & fences retained", err, journalPath, jErr)
 		}
-		if finalRec, finalErr := rt.client.ReconcileRelayTransfer(ctx, rt.token, *transferID, true); finalErr != nil || finalRec == nil || finalRec.State != "aborted" {
-			return fmt.Errorf("complete relay transfer rolled back locally after (%w) but Control abort confirmation failed (%v); fences retained", err, finalErr)
+		if mkErr := agentswitch.MarkRelayRecoveryRollbackCompleted(journalPath, jLoaded); mkErr != nil {
+			return fmt.Errorf("complete relay transfer rolled back locally after (%w) but persisting rollback_completed marker failed (%v); backup & fences retained", err, mkErr)
 		}
-		if relErr := releaseLocalFence(); relErr != nil {
-			return fmt.Errorf("release local fence after rollback of %s (journal retained): %w", *transferID, relErr)
+		if finErr := finalizeRolledBackTransfer(ctx, rt, *transferID, journalPath, releaseLocalFence, cleanupBackup); finErr != nil {
+			return fmt.Errorf("complete relay transfer rolled back locally after (%w) but %v", err, finErr)
 		}
-		cleanupBackup()
 		return fmt.Errorf("complete relay transfer aborted by Control reconcile (destination cleanly restored): %w", err)
 	}
 	// R3 New P1: Release the local SQLite fence FIRST (bounded fresh context, checking errors)
@@ -892,4 +879,46 @@ func runWorkroomImportRelay(ctx context.Context, args []string, stdout io.Writer
 		"imported": imported,
 		"transfer": receipt,
 	})
+}
+
+// finalizeRolledBackTransfer enforces ONE rollback-finalization path (R3 New P1):
+// ONLY finalize Control `aborted` (`rollback_completed: true`) and clear the local SQLite
+// fence AFTER verifying either no recovery journal was written OR `RollbackCompleted == true`
+// has been durably persisted to disk. Any load/marker error keeps BOTH fences + backup intact!
+func finalizeRolledBackTransfer(
+	ctx context.Context,
+	rt *daemonRuntime,
+	transferID string,
+	journalPath string,
+	releaseLocalFence func() error,
+	cleanupBackup func(),
+) error {
+	jLoaded, loadErr := agentswitch.LoadRelayRecoveryJournal(journalPath)
+	if loadErr != nil {
+		_, _ = rt.client.ReconcileRelayTransfer(ctx, rt.token, transferID, false)
+		return fmt.Errorf("load recovery journal %q: %w", journalPath, loadErr)
+	}
+	if jLoaded != nil && !jLoaded.RollbackCompleted {
+		_, _ = rt.client.ReconcileRelayTransfer(ctx, rt.token, transferID, false)
+		return fmt.Errorf("rollback_completed marker not yet durable in %q", journalPath)
+	}
+	if _, rbErr := rt.client.ReconcileRelayTransfer(ctx, rt.token, transferID, false); rbErr != nil {
+		return fmt.Errorf("transition transfer %s to rolling_back: %w", transferID, rbErr)
+	}
+	finalRec, finalErr := rt.client.ReconcileRelayTransfer(ctx, rt.token, transferID, true)
+	if finalErr != nil || finalRec == nil || finalRec.State != "aborted" {
+		return fmt.Errorf("confirm Control abort for %s: %v", transferID, finalErr)
+	}
+	if relErr := releaseLocalFence(); relErr != nil {
+		return fmt.Errorf("release local fence after rollback of %s (journal retained): %w", transferID, relErr)
+	}
+	if cleanupBackup != nil {
+		cleanupBackup()
+	} else if jLoaded != nil {
+		_ = os.Remove(journalPath)
+		if jLoaded.BackupDir != "" {
+			_ = os.RemoveAll(jLoaded.BackupDir)
+		}
+	}
+	return nil
 }

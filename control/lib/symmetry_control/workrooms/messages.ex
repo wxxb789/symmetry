@@ -460,7 +460,7 @@ defmodule SymmetryControl.Workrooms.Messages do
               mentions = Mentions.extract(body)
 
               event =
-                append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs, observed_session)
+                append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs)
 
               # Keep observed_room_seq at S - 1 (the pre-publication causal watermark)
               # so invariant I3 (observed_room_seq == S - 1) holds on the durable row.
@@ -647,23 +647,14 @@ defmodule SymmetryControl.Workrooms.Messages do
     end
   end
 
-  defp append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs, observed_session) do
+  defp append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs) do
     payload =
-      then(
-        %{
-          "body" => body,
-          "mentions" => mentions,
-          "mode" => request.access_mode,
-          "turn_ref" => Support.attr(attrs, :turn_ref)
-        },
-        fn p ->
-          if is_binary(observed_session) do
-            Map.put(p, "observed_native_session_id", observed_session)
-          else
-            p
-          end
-        end
-      )
+      %{
+        "body" => body,
+        "mentions" => mentions,
+        "mode" => request.access_mode,
+        "turn_ref" => Support.attr(attrs, :turn_ref)
+      }
 
     EventLog.append!(room, %{
       kind: "message",

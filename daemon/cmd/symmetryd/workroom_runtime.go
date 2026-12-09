@@ -288,9 +288,17 @@ func prepareNativeHarnessInvocation(argv []string, accessMode, liveWorktreeDir, 
 			fixedArgs = append(fixedArgs, seedPrompt)
 			return resolvedExe, fixedArgs, adapter, trustedProvider, trustedProvider, "unsupported", nil
 		}
+		if len(args) == 0 {
+			args = []string{"exec", "--json"}
+		} else if !hasAnyFlag(args, "--json") {
+			args = append(args, "--json")
+		}
 		args = append(args, seedPrompt)
 		return resolvedExe, args, adapter, trustedProvider, trustedProvider, "native_mid_turn", nil
 	case "claude":
+		if !hasAnyFlag(args, "--output-format") {
+			args = append(args, "--output-format", "stream-json", "--verbose")
+		}
 		args = append(args, "-p", seedPrompt)
 		return resolvedExe, args, adapter, trustedProvider, trustedProvider, "native_mid_turn", nil
 	case "pi", "omp", "opencode", "dsh":
@@ -683,8 +691,8 @@ func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error
 	taskID := flags.String("task", "", "task UUID")
 	runID := flags.String("run", "", "owning writer run UUID (required)")
 	worktreeID := flags.String("worktree", "", "Control worktree UUID (required)")
-	launchID := flags.String("launch-id", "", "optional writer launch incarnation id")
-	receiptID := flags.String("receipt-id", "", "optional writer receipt incarnation id")
+	launchID := flags.String("launch-id", "", "writer launch incarnation id (required unless resolved from local SQLite claim)")
+	receiptID := flags.String("receipt-id", "", "writer receipt incarnation id (required unless resolved from local SQLite claim)")
 	worktreePath := flags.String("path", ".", "path inside the physical worktree")
 	statePath := flags.String("state", "", "state database path")
 	if err := flags.Parse(args); err != nil {
@@ -711,11 +719,37 @@ func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error
 	}
 	defer osLock.Release()
 
+	effLaunchID := strings.TrimSpace(*launchID)
+	effReceiptID := strings.TrimSpace(*receiptID)
+	if effLaunchID == "" || effReceiptID == "" {
+		if rel, rErr := rt.store.WorktreeReleaseFor(ctx, identity.WorktreeID, *runID); rErr == nil && rel != nil {
+			if effLaunchID == "" {
+				effLaunchID = strings.TrimSpace(rel.LaunchID)
+			}
+			if effReceiptID == "" {
+				effReceiptID = strings.TrimSpace(rel.ReceiptID)
+			}
+		}
+	}
+	if effLaunchID == "" || effReceiptID == "" {
+		if lock, ok, lErr := rt.store.WorktreeLockFor(ctx, identity.WorktreeID); lErr == nil && ok && lock.OwnerRunID == *runID {
+			if effLaunchID == "" {
+				effLaunchID = strings.TrimSpace(lock.LaunchID)
+			}
+			if effReceiptID == "" {
+				effReceiptID = strings.TrimSpace(lock.ReceiptID)
+			}
+		}
+	}
+	if effLaunchID == "" || effReceiptID == "" {
+		return errors.New("workroom diff requires --launch-id and --receipt-id (or a matching local SQLite claim/release)")
+	}
+
 	snap, err := agentswitch.GitStatus(ctx, identity.Toplevel)
 	if err != nil {
 		return err
 	}
-	if err := pushScrubbedDiffProjection(ctx, rt, *taskID, *runID, *worktreeID, identity.WorktreeID, *launchID, *receiptID, snap); err != nil {
+	if err := pushScrubbedDiffProjection(ctx, rt, *taskID, *runID, *worktreeID, identity.WorktreeID, effLaunchID, effReceiptID, snap); err != nil {
 		return err
 	}
 	return writeJSON(stdout, map[string]any{

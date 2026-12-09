@@ -160,6 +160,22 @@ type StartTurnRequest struct {
 	Generation       int64        `json:"generation"`
 }
 
+// StartTurnReceipt is Control's response for `POST /api/v2/runs/:run_id/turns`,
+// including the irreversible dispatch authorization boundary and authoritative canonical
+// seed cut returned when `dispatch_only: true` (P1-06).
+type StartTurnReceipt struct {
+	Replayed                   bool   `json:"replayed"`
+	Authorized                 bool   `json:"authorized,omitempty"`
+	RunID                      string `json:"run_id,omitempty"`
+	TurnID                     string `json:"turn_id,omitempty"`
+	RedactionVersion           int64  `json:"redaction_version,omitempty"`
+	DispatchedRedactionVersion int64  `json:"dispatched_redaction_version,omitempty"`
+	DispatchedAt               string `json:"dispatched_at,omitempty"`
+	CanonicalSeedJSON          string `json:"canonical_seed_json,omitempty"`
+	SeedSHA256                 string `json:"seed_sha256,omitempty"`
+	ObservedRoomSeq            int64  `json:"observed_room_seq,omitempty"`
+}
+
 // RoomMessageRequest settles a turn's reply or silent NO_REPLY with before/after worktree evidence (P1-11).
 // MutatingTools uses `*[]string` with `omitempty` so `nil` (unknown) is omitted while `&[]string{}`
 // (measured zero mutations) serializes explicitly as `"mutating_tools": []`!
@@ -534,21 +550,23 @@ func (c *Client) AdmitWorkroomRequest(
 
 // StartTurn registers a fenced active turn with Control (P1-01, P1-03).
 func (c *Client) StartTurn(ctx context.Context, runToken, runID string, req StartTurnRequest) error {
-	body, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
-	path := "/api/v2/runs/" + url.PathEscape(runID) + "/turns"
-	return c.doJSON(ctx, http.MethodPost, path, body, "", nil, requestOptions{bearer: runToken})
+	_, err := c.StartTurnWithReceipt(ctx, runToken, runID, req)
+	return err
 }
 
-// PublishRoomMessage settles a turn reply or silent NO_REPLY with scrubbed evidence (P1-01, P1-11).
-func (c *Client) PublishRoomMessage(ctx context.Context, runToken, runID string, req RoomMessageRequest) (*RoomMessageAck, error) {
+// StartTurnWithReceipt submits `POST /api/v2/runs/:run_id/turns` and returns Control's
+// dispatch/turn receipt (including the dispatch-authorized canonical seed cut for P1-06).
+func (c *Client) StartTurnWithReceipt(ctx context.Context, runToken, runID string, req StartTurnRequest) (*StartTurnReceipt, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
-	return c.PublishRoomMessageBody(ctx, runToken, runID, body)
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/turns"
+	var receipt StartTurnReceipt
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: runToken}); err != nil {
+		return nil, err
+	}
+	return &receipt, nil
 }
 
 // PublishRoomMessageBody submits a pre-scrubbed JSON turn settlement payload to Control (P1-R10-01).
@@ -559,15 +577,6 @@ func (c *Client) PublishRoomMessageBody(ctx context.Context, runToken, runID str
 		return nil, err
 	}
 	return &ack, nil
-}
-
-// HoldStaleReply submits a stale draft for bounded read-only reconciliation (P1-04).
-func (c *Client) HoldStaleReply(ctx context.Context, runToken, runID string, req HeldDraftRequest) error {
-	body, err := json.Marshal(req)
-	if err != nil {
-		return err
-	}
-	return c.HoldStaleReplyBody(ctx, runToken, runID, body)
 }
 
 // HoldStaleReplyBody submits a pre-scrubbed JSON held-draft payload to Control (P1-R10-01).

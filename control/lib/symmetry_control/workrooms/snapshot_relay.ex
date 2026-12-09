@@ -287,7 +287,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   def report_diff_projection(task_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs) do
     run_id = Support.attr(attrs, :run_id)
     worktree_id = Support.attr(attrs, :worktree_id)
-    local_worktree_id = Support.attr(attrs, :local_worktree_id)
+    local_worktree_id = Support.attr(attrs, :local_worktree_id) || Support.attr(attrs, :physical_worktree_id)
     launch_id = Support.attr(attrs, :launch_id)
     receipt_id = Support.attr(attrs, :receipt_id)
     head = Support.attr(attrs, :head, "")
@@ -304,13 +304,18 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       not is_nil(worktree_id) and worktree_id != "" and not match?({:ok, _}, Support.cast_uuid(worktree_id)) ->
         {:error, :invalid_diff_projection}
 
-      not is_nil(local_worktree_id) and (not is_binary(local_worktree_id) or byte_size(local_worktree_id) > 256) ->
+      (not is_binary(worktree_id) or worktree_id == "") and
+          (not is_binary(local_worktree_id) or local_worktree_id == "") ->
         {:error, :invalid_diff_projection}
 
-      not is_nil(launch_id) and (not is_binary(launch_id) or byte_size(launch_id) > 256) ->
+      not is_nil(local_worktree_id) and
+          (not is_binary(local_worktree_id) or local_worktree_id == "" or byte_size(local_worktree_id) > 256) ->
         {:error, :invalid_diff_projection}
 
-      not is_nil(receipt_id) and (not is_binary(receipt_id) or byte_size(receipt_id) > 256) ->
+      not is_binary(launch_id) or launch_id == "" or byte_size(launch_id) > 256 ->
+        {:error, :invalid_diff_projection}
+
+      not is_binary(receipt_id) or receipt_id == "" or byte_size(receipt_id) > 256 ->
         {:error, :invalid_diff_projection}
 
       not is_binary(head) or not (head == "" or valid_oid?(head)) ->
@@ -347,20 +352,27 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
             lock_worktrees_sorted!([{instance_id, task.worktree_id}])
 
-            if is_binary(local_worktree_id) and local_worktree_id != "" do
-              stored_local_wt =
-                Repo.one(
-                  from(w in "worktrees",
-                    where:
-                      w.id == type(^Support.uuid!(task.worktree_id), :binary_id) and
-                        w.instance_id == type(^Support.uuid!(instance_id), :binary_id),
-                    select: w.local_worktree_id
-                  )
+            stored_local_wt =
+              Repo.one(
+                from(w in "worktrees",
+                  where:
+                    w.id == type(^Support.uuid!(task.worktree_id), :binary_id) and
+                      w.instance_id == type(^Support.uuid!(instance_id), :binary_id),
+                  select: w.local_worktree_id
                 )
+              )
 
-              if is_binary(stored_local_wt) and stored_local_wt != "" and stored_local_wt != local_worktree_id do
+            cond do
+              is_binary(stored_local_wt) and stored_local_wt != "" ->
+                if not is_binary(local_worktree_id) or local_worktree_id != stored_local_wt do
+                  Repo.rollback(:ownership_lost)
+                end
+
+              not is_binary(worktree_id) or worktree_id != task.worktree_id ->
                 Repo.rollback(:ownership_lost)
-              end
+
+              true ->
+                :ok
             end
 
             claim = lock_claim(instance_id, task.worktree_id)
@@ -470,13 +482,11 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     fence_launch = fence["launch_id"]
     fence_receipt = fence["receipt_id"]
 
-    if is_binary(launch_id) and launch_id != "" and is_binary(fence_launch) and fence_launch != "" and
-         launch_id != fence_launch do
+    if not is_binary(fence_launch) or fence_launch == "" or launch_id != fence_launch do
       Repo.rollback(:ownership_lost)
     end
 
-    if is_binary(receipt_id) and receipt_id != "" and is_binary(fence_receipt) and fence_receipt != "" and
-         receipt_id != fence_receipt do
+    if not is_binary(fence_receipt) or fence_receipt == "" or receipt_id != fence_receipt do
       Repo.rollback(:ownership_lost)
     end
 

@@ -35,6 +35,9 @@ defmodule SymmetryControl.Workrooms.Support do
     :seed_room_seq,
     :seed_sha256,
     :seed_redaction_version,
+    :dispatched_turn_id,
+    :dispatched_redaction_version,
+    :dispatched_at,
     :state,
     :last_turn_id,
     :harness_session_id,
@@ -261,6 +264,7 @@ defmodule SymmetryControl.Workrooms.Support do
                epoch_id: e.epoch_id,
                reconcile_attempt: e.reconcile_attempt,
                current_generation: e.current_generation,
+               seed_payload: e.seed_payload,
                state: e.state
              },
              lock: "FOR UPDATE"

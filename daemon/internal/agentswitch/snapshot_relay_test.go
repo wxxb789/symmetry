@@ -592,6 +592,60 @@ func TestNoTransferableConversationFallsBackToScrubbedConstructedContext(t *test
 	}
 }
 
+func TestImportCandidateBundleRecoverablePreservesBackupWhenRollbackMarkerWriteFails(t *testing.T) {
+	ctx := context.Background()
+	srcDir := initTestRepo(t)
+	destDir := initTestRepo(t)
+	if err := os.WriteFile(filepath.Join(srcDir, "tracked.txt"), []byte("updated-v2\n"), 0o600); err != nil {
+		t.Fatalf("write src tracked: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "sub.txt"), []byte("sub-v2\n"), 0o600); err != nil {
+		t.Fatalf("write src sub: %v", err)
+	}
+	cand, err := StageRelayCandidate(ctx, srcDir, RelayStageOptions{})
+	if err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+	bundlePath := filepath.Join(t.TempDir(), "relay.bundle")
+	if err := ExportCandidateBundle(ctx, srcDir, cand, bundlePath); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	// Place an extra directory at destDir/sub.txt to trigger failWithRollback after tracked.txt is written,
+	// or tamper via directory collision? Note rejectDestinationSymlinks runs before backup; instead
+	// make a non-writable file? Better: simulate journal write failure when RollbackCompleted=true
+	// by creating a destination file whose extra removal fails or by making a readback mismatch!
+	// Trigger failWithRollback during readback: fail RollbackCompleted write while using a tampered
+	// file written into destDir? Actually easiest deterministic path: place an extra non-regular
+	// file isn't allowed before mutation, so test failWithRollback by injecting a hook that
+	// corrupts destDir during initial journal write so readbackManifest != expectedManifestSHA!
+	journalPath := filepath.Join(t.TempDir(), "recovery", "t1.json")
+	restore := SetWriteRelayRecoveryJournalHookForTest(func(_ string, j RelayRecoveryJournal) error {
+		if !j.RollbackCompleted {
+			// Drop an unexpected extra file right before promotion completes so readback fails
+			// and invokes failWithRollback!
+			_ = os.WriteFile(filepath.Join(destDir, "concurrent-extra.txt"), []byte("boom\n"), 0o600)
+			return nil
+		}
+		return os.ErrPermission
+	})
+	defer restore()
+
+	_, _, _, err = ImportCandidateBundleRecoverable(ctx, destDir, bundlePath, cand.CandidateOID, cand.ManifestSHA256, "t1", journalPath)
+	if err == nil || !strings.Contains(err.Error(), "persist rollback_completed marker failed") {
+		t.Fatalf("expected rollback_completed marker write failure, got %v", err)
+	}
+	jLoaded, loadErr := LoadRelayRecoveryJournal(journalPath)
+	if loadErr != nil || jLoaded == nil {
+		t.Fatalf("expected journal retained, got (%+v, %v)", jLoaded, loadErr)
+	}
+	if jLoaded.RollbackCompleted {
+		t.Fatal("expected RollbackCompleted=false when marker write failed")
+	}
+	if _, statErr := os.Stat(jLoaded.BackupDir); statErr != nil {
+		t.Fatalf("expected BackupDir %q preserved when marker write failed: %v", jLoaded.BackupDir, statErr)
+	}
+}
+
 type countingConverter struct {
 	available  bool
 	conversion Conversion

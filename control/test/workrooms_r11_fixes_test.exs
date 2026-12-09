@@ -1,0 +1,419 @@
+defmodule SymmetryControl.Workrooms.R11FixesTest do
+  use SymmetryControl.DataCase, async: false
+
+  import Ecto.Query
+  import SymmetryControl.AuthFixtures
+  import SymmetryControl.GraphFixtures
+
+  alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms
+
+  setup do
+    alice = user(%{"email" => "alice-r11@example.com"})
+    bob = user(%{"email" => "bob-r11@example.com"})
+    project = project()
+    {inst_a, _} = instance(alice)
+    {inst_b, _} = instance(bob)
+    wt_a = worktree(inst_a)
+    wt_b = worktree(inst_b)
+    task_a = task(project, alice, %{host_instance_id: inst_a.id, worktree_id: wt_a})
+    room_a = workroom(project, %{task_id: task_a, max_agent_hops: 3})
+
+    %{
+      alice: alice,
+      bob: bob,
+      project: project,
+      inst_a: inst_a,
+      inst_b: inst_b,
+      wt_a: wt_a,
+      wt_b: wt_b,
+      task_a: task_a,
+      room_a: room_a
+    }
+  end
+
+  test "P1-08 expired/switch approval replay + payload conflict", ctx do
+    r_app = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
+    claim(ctx.inst_a, ctx.wt_a, r_app)
+    t_app = start_turn(r_app)
+    app_id = Ecto.UUID.generate()
+
+    assert {:ok, created_app} =
+             Workrooms.request_approval(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
+               turn_id: t_app.turn_id,
+               approval_id: app_id,
+               payload: %{"tool" => "bash", "cmd" => "ls"}
+             })
+
+    assert created_app.state == "pending"
+
+    {:ok, _sw} =
+      Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
+        from_run_id: r_app.run_id,
+        to_agent_profile: "claude",
+        expected_driver_revision: 1
+      })
+
+    Repo.update_all(
+      from(l in "leases", where: l.run_id == type(^r_app.run_id, :binary_id)),
+      set: [expires_at: DateTime.shift(DateTime.utc_now(), minute: -5)]
+    )
+
+    Repo.update_all(
+      from(r in "runs", where: r.id == type(^r_app.run_id, :binary_id)),
+      set: [active_turn_id: nil, state: "succeeded"]
+    )
+
+    assert {:ok, replayed_expired} =
+             Workrooms.request_approval(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
+               turn_id: t_app.turn_id,
+               approval_id: app_id,
+               payload: %{"tool" => "bash", "cmd" => "ls"}
+             })
+
+    assert replayed_expired.replayed == true
+    assert replayed_expired.state == "expired"
+    assert replayed_expired.decision == nil
+
+    assert {:error, :idempotency_conflict} =
+             Workrooms.request_approval(ctx.room_a, r_app.run_id, instance_credential(ctx.inst_a), %{
+               turn_id: t_app.turn_id,
+               approval_id: app_id,
+               payload: %{"tool" => "bash", "cmd" => "rm -rf /"}
+             })
+  end
+
+  test "P1-06 irreversible dispatch_only boundary: quarantine before blocks dispatch, quarantine after rejects StartTurn",
+       ctx do
+    # Leg 1: Quarantine committed BEFORE dispatch_only blocks dispatch atomically.
+    wt_q1 = worktree(ctx.inst_a)
+    task_q1 = task(ctx.project, ctx.alice, %{host_instance_id: ctx.inst_a.id, worktree_id: wt_q1})
+    room_q1 = workroom(ctx.project, %{task_id: task_q1, max_agent_hops: 3})
+
+    {:ok, m_q1} =
+      Workrooms.post_message(room_q1, user_credential(ctx.alice), %{
+        body: "@codex secret-before-dispatch",
+        client_msg_id: "r11-q1"
+      })
+
+    {:ok, adm_q1} = Workrooms.admit_next(room_q1, instance_credential(ctx.inst_a))
+
+    q1_cred = %Credential{
+      kind: :run_token,
+      id: adm_q1["run_id"],
+      instance_id: ctx.inst_a.id,
+      user_id: ctx.alice.id,
+      raw_token: adm_q1["run_token"]
+    }
+
+    {:ok, _} = Workrooms.redact(room_q1, user_credential(ctx.alice), m_q1.seq, "secret", "r11-redact-before")
+
+    assert {:error, :stale_redaction_version} =
+             Workrooms.start_turn(adm_q1["run_id"], q1_cred, %{
+               turn_id: "turn-q1",
+               steer_mode: "native_mid_turn",
+               seed_room_seq: adm_q1["seed_room_seq"],
+               seed_receipt: %{
+                 "run_id" => adm_q1["run_id"],
+                 "turn_id" => "turn-q1",
+                 "seed_room_seq" => adm_q1["seed_room_seq"],
+                 "seed_sha256" => adm_q1["seed_sha256"]
+               },
+               redaction_version: adm_q1["redaction_version"],
+               dispatch_only: true,
+               claim_id: adm_q1["claim_id"],
+               generation: adm_q1["generation"]
+             })
+
+    # Leg 2: dispatch_only transitions request -> "dispatched" + records dispatched_redaction_version
+    # and returns canonical_seed_json; a quarantine committed AFTER dispatch rejects StartTurn cleanly!
+    wt_q2 = worktree(ctx.inst_a)
+    task_q2 = task(ctx.project, ctx.alice, %{host_instance_id: ctx.inst_a.id, worktree_id: wt_q2})
+    room_q2 = workroom(ctx.project, %{task_id: task_q2, max_agent_hops: 3})
+
+    {:ok, m_q2} =
+      Workrooms.post_message(room_q2, user_credential(ctx.alice), %{
+        body: "@codex secret-after-dispatch",
+        client_msg_id: "r11-q2"
+      })
+
+    {:ok, adm_q2} = Workrooms.admit_next(room_q2, instance_credential(ctx.inst_a))
+
+    q2_cred = %Credential{
+      kind: :run_token,
+      id: adm_q2["run_id"],
+      instance_id: ctx.inst_a.id,
+      user_id: ctx.alice.id,
+      raw_token: adm_q2["run_token"]
+    }
+
+    assert {:ok,
+            %{
+              authorized: true,
+              observed_room_seq: 0,
+              dispatched_redaction_version: 0,
+              dispatched_at: dispatched_at,
+              canonical_seed_json: canonical_seed_json,
+              seed_sha256: dispatch_sha
+            }} =
+             Workrooms.start_turn(adm_q2["run_id"], q2_cred, %{
+               turn_id: "turn-q2",
+               steer_mode: "native_mid_turn",
+               seed_room_seq: adm_q2["seed_room_seq"],
+               seed_receipt: %{
+                 "run_id" => adm_q2["run_id"],
+                 "turn_id" => "turn-q2",
+                 "seed_room_seq" => adm_q2["seed_room_seq"],
+                 "seed_sha256" => adm_q2["seed_sha256"]
+               },
+               redaction_version: adm_q2["redaction_version"],
+               dispatch_only: true,
+               claim_id: adm_q2["claim_id"],
+               generation: adm_q2["generation"]
+             })
+
+    assert is_binary(dispatched_at) and dispatched_at != ""
+    assert is_binary(canonical_seed_json) and dispatch_sha == adm_q2["seed_sha256"]
+
+    # Verify durable state transition on execution_requests and runs!
+    assert Repo.one(
+             from(e in "execution_requests",
+               where: e.id == type(^adm_q2["execution_request_id"], :binary_id),
+               select: e.state
+             )
+           ) == "dispatched"
+
+    assert %{
+             dispatched_turn_id: "turn-q2",
+             dispatched_redaction_version: 0
+           } =
+             Repo.one(
+               from(r in "runs",
+                 where: r.id == type(^adm_q2["run_id"], :binary_id),
+                 select: %{
+                   dispatched_turn_id: r.dispatched_turn_id,
+                   dispatched_redaction_version: r.dispatched_redaction_version
+                 }
+               )
+             )
+
+    # Quarantine commits AFTER dispatch authorization -> StartTurn MUST fail closed!
+    {:ok, _} = Workrooms.redact(room_q2, user_credential(ctx.alice), m_q2.seq, "secret", "r11-redact-after")
+
+    assert {:error, :stale_redaction_version} =
+             Workrooms.start_turn(adm_q2["run_id"], q2_cred, %{
+               turn_id: "turn-q2",
+               steer_mode: "native_mid_turn",
+               seed_room_seq: adm_q2["seed_room_seq"],
+               seed_receipt: %{
+                 "run_id" => adm_q2["run_id"],
+                 "turn_id" => "turn-q2",
+                 "seed_room_seq" => adm_q2["seed_room_seq"],
+                 "seed_sha256" => adm_q2["seed_sha256"]
+               },
+               redaction_version: adm_q2["redaction_version"],
+               claim_id: adm_q2["claim_id"],
+               generation: adm_q2["generation"]
+             })
+  end
+
+  test "P2-05 & P1-R10-01: silent NO_REPLY, held_draft, and invalid session IDs", ctx do
+    # 1. Silent NO_REPLY persists observed_native_session_id on runs for record_switch_resumed.
+    {sw_s, adm_s, s_cred, room_s} = setup_switch_wake(ctx, "silent-claude-77")
+
+    {:ok, _} =
+      Workrooms.start_turn(adm_s["run_id"], s_cred, %{
+        turn_id: "turn-silent-b",
+        steer_mode: "unsupported",
+        seed_room_seq: adm_s["seed_room_seq"],
+        redaction_version: adm_s["redaction_version"],
+        seed_receipt: %{
+          "run_id" => adm_s["run_id"],
+          "turn_id" => "turn-silent-b",
+          "seed_room_seq" => adm_s["seed_room_seq"],
+          "seed_sha256" => adm_s["seed_sha256"]
+        },
+        claim_id: adm_s["claim_id"],
+        generation: adm_s["generation"]
+      })
+
+    head_s = String.duplicate("f", 40)
+    sha_s = String.duplicate("1", 64)
+
+    {:ok, silent_ack} =
+      Workrooms.publish_reply(room_s, adm_s["run_id"], s_cred, %{
+        turn_id: "turn-silent-b",
+        body: "NO_REPLY",
+        claim_id: adm_s["claim_id"],
+        generation: adm_s["generation"],
+        before_head: head_s,
+        after_head: head_s,
+        before_status_sha256: sha_s,
+        after_status_sha256: sha_s,
+        before_content_sha256: sha_s,
+        after_content_sha256: sha_s,
+        mutated_files: 0,
+        mutating_tools: [],
+        mutation_evidence_status: "observed",
+        observed_native_session_id: "silent-claude-77"
+      })
+
+    assert silent_ack.silent == true
+
+    assert {:ok, %{"resumed" => true}} =
+             Workrooms.record_switch_resumed(sw_s.switch_id, instance_credential(ctx.inst_b), %{
+               run_id: adm_s["run_id"],
+               turn_id: "turn-silent-b",
+               native_session_id: "silent-claude-77",
+               resumed: true
+             })
+
+    # 2. Held draft ALSO persists observed_native_session_id on runs so record_switch_resumed succeeds!
+    {sw_h, adm_h, h_cred, room_h} = setup_switch_wake(ctx, "held-claude-88")
+
+    {:ok, _} =
+      Workrooms.start_turn(adm_h["run_id"], h_cred, %{
+        turn_id: "turn-held-b",
+        steer_mode: "unsupported",
+        seed_room_seq: adm_h["seed_room_seq"],
+        redaction_version: adm_h["redaction_version"],
+        seed_receipt: %{
+          "run_id" => adm_h["run_id"],
+          "turn_id" => "turn-held-b",
+          "seed_room_seq" => adm_h["seed_room_seq"],
+          "seed_sha256" => adm_h["seed_sha256"]
+        },
+        claim_id: adm_h["claim_id"],
+        generation: adm_h["generation"]
+      })
+
+    # Advance room_seq so turn-held-b is stale and must settle via hold_stale_reply.
+    {:ok, _} = Workrooms.post_message(room_h, user_credential(ctx.bob), %{body: "newer", client_msg_id: "r11-held-bump"})
+
+    assert {:ok, held_res} =
+             Workrooms.hold_stale_reply(room_h, adm_h["run_id"], h_cred, %{
+               turn_id: "turn-held-b",
+               body: "stale draft reply",
+               claim_id: adm_h["claim_id"],
+               generation: adm_h["generation"],
+               observed_native_session_id: "held-claude-88"
+             })
+
+    assert held_res.state == "reconciling"
+
+    assert {:ok, %{"resumed" => true}} =
+             Workrooms.record_switch_resumed(sw_h.switch_id, instance_credential(ctx.inst_b), %{
+               run_id: adm_h["run_id"],
+               turn_id: "turn-held-b",
+               native_session_id: "held-claude-88",
+               resumed: true
+             })
+
+    # 3. Invalid / whitespace / secret-like observed_native_session_id is dropped on publish_reply & hold_stale_reply!
+    {sw_bad, adm_bad, bad_cred, room_bad} = setup_switch_wake(ctx, "valid-claude-99")
+
+    {:ok, _} =
+      Workrooms.start_turn(adm_bad["run_id"], bad_cred, %{
+        turn_id: "turn-bad-sess",
+        steer_mode: "unsupported",
+        seed_room_seq: adm_bad["seed_room_seq"],
+        redaction_version: adm_bad["redaction_version"],
+        seed_receipt: %{
+          "run_id" => adm_bad["run_id"],
+          "turn_id" => "turn-bad-sess",
+          "seed_room_seq" => adm_bad["seed_room_seq"],
+          "seed_sha256" => adm_bad["seed_sha256"]
+        },
+        claim_id: adm_bad["claim_id"],
+        generation: adm_bad["generation"]
+      })
+
+    {:ok, pub_bad} =
+      Workrooms.publish_reply(room_bad, adm_bad["run_id"], bad_cred, %{
+        turn_id: "turn-bad-sess",
+        body: "normal reply",
+        claim_id: adm_bad["claim_id"],
+        generation: adm_bad["generation"],
+        observed_native_session_id: "invalid prose Bearer ghp_secret"
+      })
+
+    refute Map.has_key?(pub_bad.event["payload"], "observed_native_session_id")
+
+    assert Repo.one(
+             from(r in "runs",
+               where: r.id == type(^adm_bad["run_id"], :binary_id),
+               select: r.observed_native_session_id
+             )
+           ) == nil
+
+    assert {:error, :invalid_fidelity} =
+             Workrooms.record_switch_resumed(sw_bad.switch_id, instance_credential(ctx.inst_b), %{
+               run_id: adm_bad["run_id"],
+               turn_id: "turn-bad-sess",
+               native_session_id: "valid-claude-99",
+               resumed: true
+             })
+  end
+
+  defp setup_switch_wake(ctx, seeded_session) do
+    wt = worktree(ctx.inst_b)
+    t = task(ctx.project, ctx.bob, %{host_instance_id: ctx.inst_b.id, worktree_id: wt})
+    rm = workroom(ctx.project, %{task_id: t, max_agent_hops: 3})
+    r1 = run(ctx.inst_b, ctx.bob, rm, %{task_id: t})
+    claim(ctx.inst_b, wt, r1)
+
+    {:ok, sw} =
+      Workrooms.initiate_switch(t, user_credential(ctx.bob), %{
+        from_run_id: r1.run_id,
+        to_agent_profile: "claude",
+        expected_driver_revision: 1
+      })
+
+    stop_receipt = %{
+      "schema_version" => "symmetry.v2.switch_receipt",
+      "switch_id" => sw.switch_id,
+      "worktree_id" => wt,
+      "from_run_id" => r1.run_id,
+      "outcome" => "completed",
+      "stop_proof" => %{
+        "wait_stopped" => true,
+        "os_mechanism" => "windows_job_object",
+        "claim_id" => r1.claim_id,
+        "generation" => 1,
+        "runtime_epoch" => 0,
+        "owner_session_id" => "session-" <> r1.run_id,
+        "launch_id" => "launch-" <> r1.run_id,
+        "receipt_id" => "rcpt-" <> r1.run_id
+      },
+      "fidelity" => %{
+        "converted" => true,
+        "installed" => true,
+        "loaded" => true,
+        "resumed" => nil,
+        "seeded_target_session_id" => seeded_session,
+        "losses" => %{
+          "encrypted_thinking_stripped" => 0,
+          "role_flattened" => 0,
+          "aborted_partial_tool" => 0,
+          "truncated_tool_output" => 0,
+          "fallback_constructed_context" => 0
+        }
+      }
+    }
+
+    {:ok, _} = SymmetryControl.Runs.record_stop_proof(sw.switch_id, stop_receipt, instance_credential(ctx.inst_b))
+    {:ok, comp} = Workrooms.complete_switch(sw.switch_id, instance_credential(ctx.inst_b), stop_receipt)
+    {:ok, adm} = Workrooms.admit_next(rm, instance_credential(ctx.inst_b), %{request_id: comp["wake_request_id"]})
+
+    cred = %Credential{
+      kind: :run_token,
+      id: adm["run_id"],
+      instance_id: ctx.inst_b.id,
+      user_id: ctx.bob.id,
+      raw_token: adm["run_token"]
+    }
+
+    {sw, adm, cred, rm}
+  end
+end

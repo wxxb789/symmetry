@@ -52,16 +52,12 @@ func TestWorkroomHelperProcess(t *testing.T) {
 			fmt.Fprintf(os.Stderr, "decode seed err: %v\n", err)
 			os.Exit(3)
 		}
-		actualSum := sha256.Sum256(data)
-		actualSHA := hex.EncodeToString(actualSum[:])
 		constructedMD := ""
 		if cPath := os.Getenv("SYMMETRY_CONSTRUCTED_SEED_FILE"); cPath != "" {
 			if raw, rErr := os.ReadFile(cPath); rErr == nil {
 				constructedMD = string(raw)
 			}
 		}
-		runID := os.Getenv("SYMMETRY_RUN_ID")
-		turnID := os.Getenv("SYMMETRY_TURN_ID")
 		nativeSess := "thread-codex-default"
 		if sh := os.Getenv("SYMMETRY_STAGING_HOME"); sh != "" {
 			if raw, rErr := os.ReadFile(filepath.Join(sh, "native-session.json")); rErr == nil {
@@ -73,8 +69,9 @@ func TestWorkroomHelperProcess(t *testing.T) {
 				}
 			}
 		}
+		// Real codex-cli 0.175.0 NDJSON contract: thread.started -> turn.started {} -> item.completed -> turn.completed {usage}!
 		fmt.Printf(`{"type":"thread.started","thread_id":%q}`+"\n", nativeSess)
-		fmt.Printf(`{"type":"turn.started","run_id":%q,"turn_id":%q,"seed_sha256":%q}`+"\n", runID, turnID, actualSHA)
+		fmt.Println(`{"type":"turn.started"}`)
 		// P2-08: Read back actual installed native session bytes from SYMMETRY_STAGING_HOME when present!
 		stagedSessionBytes := ""
 		if sh := os.Getenv("SYMMETRY_STAGING_HOME"); sh != "" {
@@ -98,24 +95,20 @@ func TestWorkroomHelperProcess(t *testing.T) {
 			},
 		})
 		fmt.Println(string(msgFrame))
-		fmt.Printf(`{"type":"turn.completed","thread_id":%q}`+"\n", nativeSess)
+		fmt.Println(`{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}`)
 		os.Exit(0)
 
 	case "run_writer_a":
-		// P1-03 & P2-08: Real admitted writer A reads and hashes the delivered seed bytes
-		// directly from disk (NEVER echoing SYMMETRY_SEED_SHA256 from env!), emits native
-		// Codex thread.started + turn.started, writes dirty app.txt, emits ready marker,
+		// P1-03 & P2-08: Real admitted writer A verifies seed file, emits real codex-cli 0.175.0
+		// thread.started + turn.started, writes dirty app.txt, emits ready marker,
 		// and waits to be stopped by live WS relay abort!
-		seedBytes, rErr := os.ReadFile(os.Getenv("SYMMETRY_SEED_FILE"))
+		_, rErr := os.ReadFile(os.Getenv("SYMMETRY_SEED_FILE"))
 		if rErr != nil {
 			fmt.Fprintf(os.Stderr, "writer A read seed err: %v\n", rErr)
 			os.Exit(2)
 		}
-		sum := sha256.Sum256(seedBytes)
-		actualSHA := hex.EncodeToString(sum[:])
-		fmt.Printf(`{"type":"thread.started","thread_id":"sess-a-native"}` + "\n")
-		fmt.Printf(`{"type":"turn.started","run_id":%q,"turn_id":%q,"seed_sha256":%q}`+"\n",
-			os.Getenv("SYMMETRY_RUN_ID"), os.Getenv("SYMMETRY_TURN_ID"), actualSHA)
+		fmt.Println(`{"type":"thread.started","thread_id":"sess-a-native"}`)
+		fmt.Println(`{"type":"turn.started"}`)
 		_ = os.WriteFile("app.txt", []byte("dirty-before-switch\n"), 0o600)
 		if marker := os.Getenv("SYMMETRY_A_READY_FILE"); marker != "" {
 			_ = os.WriteFile(marker, []byte("ready"), 0o600)
@@ -125,15 +118,14 @@ func TestWorkroomHelperProcess(t *testing.T) {
 
 	case "native_prompt_bridge":
 		// P1-03, P1-08 & P1-11: Real child speaking native Codex stream + Symmetry control bridge:
-		// starts with native thread.started + digest-verified turn.started, emits approval_request,
+		// starts with real codex-cli 0.175.0 thread.started + turn.started, emits approval_request,
 		// reads driver decision on stdin, emits approval_ack, emits native Codex item.completed
 		// file_change tool event (plus ignored private tool_use frame), receives steer on stdin,
-		// emits agent_message + turn.completed, and exits cleanly!
+		// emits agent_message + turn.completed {usage}, and exits cleanly!
 		runID := os.Getenv("SYMMETRY_RUN_ID")
 		turnID := os.Getenv("SYMMETRY_TURN_ID")
-		seedSHA := os.Getenv("SYMMETRY_TEST_SEED_SHA")
 		fmt.Println(`{"type":"thread.started","thread_id":"sess-bridge-1"}`)
-		fmt.Printf(`{"type":"turn.started","run_id":%q,"turn_id":%q,"seed_sha256":%q}`+"\n", runID, turnID, seedSHA)
+		fmt.Println(`{"type":"turn.started"}`)
 		fmt.Printf(`{"symmetry_event":"approval_request","run_id":%q,"turn_id":%q,"approval_request_id":"prompt-live-1","tool":"edit"}`+"\n", runID, turnID)
 		scanner := bufio.NewScanner(os.Stdin)
 		for scanner.Scan() {
@@ -151,7 +143,7 @@ func TestWorkroomHelperProcess(t *testing.T) {
 			case "steer":
 				fmt.Printf(`{"symmetry_event":"steer_ack","command_id":%q,"accepted":true}`+"\n", frame["command_id"])
 				fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"BRIDGE_DONE"}}`)
-				fmt.Println(`{"type":"turn.completed","thread_id":"sess-bridge-1"}`)
+				fmt.Println(`{"type":"turn.completed","usage":{"input_tokens":8,"output_tokens":4}}`)
 				os.Exit(0)
 			}
 		}

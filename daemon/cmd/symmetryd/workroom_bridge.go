@@ -443,9 +443,11 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 			return false
 		}
 		b.mu.Lock()
-		// P1-03 & P1-11: Require `thread.started` (valid observedSessionID + adapterIdentified)
-		// BEFORE `turn.started` opens the native turn window, AND require exact verified
-		// `seed_sha256` matching the canonical seed bytes (NEVER accepting digest-less start)!
+		// P1-03 & P1-11: Real `codex-cli 0.175.0` emits `{"type":"turn.started"}` with NO
+		// `seed_sha256` field. Require `thread.started` (valid observedSessionID + adapterIdentified)
+		// BEFORE opening the native turn window. When the daemon itself delivered the verified
+		// canonical seed bytes directly to the resolved trusted provider binary (`nativeSeedBound`),
+		// observing `thread.started` + `turn.started` proves real native turn start.
 		if b.trustedProvider && b.knownAdapter && b.adapterIdentified && b.observedSessionID != "" {
 			tid, _ := raw["thread_id"].(string)
 			tid = strings.TrimSpace(tid)
@@ -453,11 +455,15 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 				b.mu.Unlock()
 				return true
 			}
-			b.streamStarted = true
 			if sha, ok := raw["seed_sha256"].(string); ok && strings.TrimSpace(sha) != "" {
-				if b.seedSHA256 != "" && strings.EqualFold(strings.TrimSpace(sha), b.seedSHA256) {
-					b.markSeedConsumedLocked()
+				if b.seedSHA256 == "" || !strings.EqualFold(strings.TrimSpace(sha), b.seedSHA256) {
+					b.mu.Unlock()
+					return true
 				}
+			}
+			b.streamStarted = true
+			if b.nativeSeedBound && b.seedSHA256 != "" {
+				b.markSeedConsumedLocked()
 			}
 		}
 		b.mu.Unlock()
@@ -467,19 +473,26 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 		if !isClaude {
 			return false
 		}
+		if sub, ok := raw["subtype"].(string); ok && strings.TrimSpace(sub) != "" && strings.TrimSpace(sub) != "init" {
+			return true
+		}
 		sid, _ := raw["session_id"].(string)
 		sid = strings.TrimSpace(sid)
 		b.mu.Lock()
-		// P1-03 & P1-R10-01: Validate Claude session_id strictly AND require exact
-		// `seed_sha256` proof of canonical seed consumption (never digest-less `system`)!
+		// P1-03 & P1-R10-01: Real Claude Code 2.1.340 emits `{"type":"system","subtype":"init","session_id":...}`
+		// with NO `seed_sha256` field. Validate `session_id` strictly, open the telemetry window,
+		// and on native daemon-bound delivery mark canonical seed consumption once `system/init` arrives.
 		if b.trustedProvider && b.knownAdapter && isValidObservedNativeSessionID(sid) && b.observedSessionID == "" {
+			if sha, ok := raw["seed_sha256"].(string); ok && strings.TrimSpace(sha) != "" &&
+				(b.seedSHA256 == "" || !strings.EqualFold(strings.TrimSpace(sha), b.seedSHA256)) {
+				b.mu.Unlock()
+				return true
+			}
 			b.streamStarted = true
 			b.adapterIdentified = true
 			b.observedSessionID = sid
-			if sha, ok := raw["seed_sha256"].(string); ok && strings.TrimSpace(sha) != "" {
-				if b.seedSHA256 != "" && strings.EqualFold(strings.TrimSpace(sha), b.seedSHA256) {
-					b.markSeedConsumedLocked()
-				}
+			if b.nativeSeedBound && b.seedSHA256 != "" {
+				b.markSeedConsumedLocked()
 			}
 		}
 		b.mu.Unlock()
@@ -492,15 +505,12 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 		var replyText string
 		b.mu.Lock()
 		if b.trustedProvider && b.knownAdapter && b.streamStarted && !b.streamCompleted {
-			toolName := extractProviderToolName(raw)
-			if toolName != "" && knownMutatingTools[strings.ToLower(toolName)] {
-				if b.rt != nil {
-					if cleaned, err := b.rt.scrubText([]byte(toolName)); err == nil {
-						toolName = strings.TrimSpace(string(cleaned))
-					}
-				}
-				b.mutatingTools = append(b.mutatingTools, toolName)
+			tid, _ := raw["thread_id"].(string)
+			if tid = strings.TrimSpace(tid); tid != "" && tid != b.observedSessionID {
+				b.mu.Unlock()
+				return true
 			}
+			b.recordMutatingToolsLocked(extractProviderToolNames(raw))
 			if evType == "item.completed" {
 				replyText = extractProviderAgentMessage(raw)
 			}
@@ -519,15 +529,12 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 		emitText := false
 		b.mu.Lock()
 		if b.trustedProvider && b.knownAdapter && b.streamStarted && !b.streamCompleted {
-			toolName := extractProviderToolName(raw)
-			if toolName != "" && knownMutatingTools[strings.ToLower(toolName)] {
-				if b.rt != nil {
-					if cleaned, err := b.rt.scrubText([]byte(toolName)); err == nil {
-						toolName = strings.TrimSpace(string(cleaned))
-					}
-				}
-				b.mutatingTools = append(b.mutatingTools, toolName)
+			sid, _ := raw["session_id"].(string)
+			if sid = strings.TrimSpace(sid); sid != "" && sid != b.observedSessionID {
+				b.mu.Unlock()
+				return true
 			}
+			b.recordMutatingToolsLocked(extractProviderToolNames(raw))
 			if strings.TrimSpace(replyText) != "" {
 				b.claudeAssistantOut = true
 				emitText = true
@@ -546,10 +553,12 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 		tid, _ := raw["thread_id"].(string)
 		tid = strings.TrimSpace(tid)
 		b.mu.Lock()
-		// P1-11: Require explicit non-empty `thread_id` matching the thread opened by
-		// `thread.started` — NEVER accept absent correlation or overwrite `observedSessionID`!
+		// P1-11: Real `codex-cli 0.175.0` emits `{"type":"turn.completed","usage":{...}}`
+		// with NO `thread_id` field. Correlate it to the single active stream's opened
+		// `thread_id` from `thread.started`, rejecting if `thread.started` was never seen
+		// OR if an explicit mismatched `thread_id` is present!
 		if b.trustedProvider && b.knownAdapter && b.streamStarted && b.adapterIdentified &&
-			b.observedSessionID != "" && tid != "" && tid == b.observedSessionID {
+			b.observedSessionID != "" && (tid == "" || tid == b.observedSessionID) {
 			b.streamCompleted = true
 		}
 		b.mu.Unlock()
@@ -625,22 +634,47 @@ func extractProviderAgentMessage(raw map[string]any) string {
 	}
 	return ""
 }
-func extractProviderToolName(raw map[string]any) string {
+func extractProviderToolNames(raw map[string]any) []string {
+	var out []string
 	if t, ok := raw["tool"].(string); ok && t != "" {
-		return strings.TrimSpace(t)
+		out = append(out, strings.TrimSpace(t))
 	}
 	if name, ok := raw["name"].(string); ok && name != "" {
-		return strings.TrimSpace(name)
+		out = append(out, strings.TrimSpace(name))
 	}
 	if item, ok := raw["item"].(map[string]any); ok {
 		if itType, _ := item["type"].(string); itType == "command_execution" || itType == "file_change" || itType == "patch_apply" {
-			return "bash"
-		}
-		if name, ok := item["name"].(string); ok && name != "" {
-			return strings.TrimSpace(name)
+			out = append(out, "bash")
+		} else if name, ok := item["name"].(string); ok && name != "" {
+			out = append(out, strings.TrimSpace(name))
 		}
 	}
-	return ""
+	if msg, ok := raw["message"].(map[string]any); ok {
+		if content, ok := msg["content"].([]any); ok {
+			for _, c := range content {
+				if m, ok := c.(map[string]any); ok && m["type"] == "tool_use" {
+					if name, ok := m["name"].(string); ok && strings.TrimSpace(name) != "" {
+						out = append(out, strings.TrimSpace(name))
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (b *supervisedTurnBridge) recordMutatingToolsLocked(names []string) {
+	for _, toolName := range names {
+		if toolName == "" || !knownMutatingTools[strings.ToLower(toolName)] {
+			continue
+		}
+		if b.rt != nil {
+			if cleaned, err := b.rt.scrubText([]byte(toolName)); err == nil {
+				toolName = strings.TrimSpace(string(cleaned))
+			}
+		}
+		b.mutatingTools = append(b.mutatingTools, toolName)
+	}
 }
 
 func (b *supervisedTurnBridge) registerAndBridgeApproval(
