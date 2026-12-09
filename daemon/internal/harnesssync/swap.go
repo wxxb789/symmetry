@@ -318,15 +318,15 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 	if targetErr != nil && !errors.Is(targetErr, fs.ErrNotExist) {
 		return targetErr
 	}
-	if targetExists {
-		if reparse, rErr := isPlatformReparsePoint(parentRoot, baseName); rErr == nil && reparse {
-			return fmt.Errorf("%w: target %s is a reparse point", ErrUnsafePath, target)
-		}
-	}
 	backupInfo, backupErr := txnRoot.Lstat(backupName)
 	backupExists := backupErr == nil
 	if backupErr != nil && !errors.Is(backupErr, fs.ErrNotExist) {
 		return backupErr
+	}
+	if targetExists && backupExists {
+		if reparse, rErr := isPlatformReparsePoint(parentRoot, baseName); rErr == nil && reparse {
+			return fmt.Errorf("%w: target %s is a reparse point", ErrUnsafePath, target)
+		}
 	}
 	backupVerified := false
 	var backupVerifyErr error

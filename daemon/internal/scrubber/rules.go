@@ -646,15 +646,33 @@ func stepURIState(phase uriPhase, value byte) (next uriPhase, done bool) {
 	}
 }
 
+// trailingURISchemeStart scans backward over the contiguous scheme-byte run
+// ending at end (exclusive) and returns the start index of the earliest valid
+// RFC 3986 letter-led URI scheme suffix within that run. Leading non-letter
+// scheme-class punctuation or digits (such as diff prefixes "+https", "-https",
+// or prose punctuation ".https") are skipped rather than invalidating the
+// letter-led scheme suffix that follows. Returns (0, false) if no ASCII letter
+// appears in the trailing scheme-byte run.
+func trailingURISchemeStart(buf []byte, end int) (int, bool) {
+	start := end
+	for start > 0 && isSchemeByte(buf[start-1]) {
+		start--
+	}
+	for start < end && !isASCIILetter(buf[start]) {
+		start++
+	}
+	if start < end {
+		return start, true
+	}
+	return 0, false
+}
+
 // parseURICandidate implements the single unified URI userinfo grammar shared
 // by complete matching (firstMatch), streaming candidate scanning, and
 // post-overflow withheld consumption via stepURIState.
 func parseURICandidate(buf []byte, colon int, mode scanMode) (candidate, bool) {
-	schemeStart := colon
-	for schemeStart > 0 && isSchemeByte(buf[schemeStart-1]) {
-		schemeStart--
-	}
-	if schemeStart == colon || !isASCIILetter(buf[schemeStart]) {
+	schemeStart, ok := trailingURISchemeStart(buf, colon)
+	if !ok {
 		return candidate{}, false
 	}
 	authorityStart := colon + 3
@@ -734,11 +752,7 @@ func suffixHold(buf []byte) int {
 func uriSuffixHold(buf []byte) int {
 	sepHold := suffixPrefix(buf, uriSchemeSep)
 	schemeEnd := len(buf) - sepHold
-	schemeStart := schemeEnd
-	for schemeStart > 0 && isSchemeByte(buf[schemeStart-1]) {
-		schemeStart--
-	}
-	if schemeStart < schemeEnd && isASCIILetter(buf[schemeStart]) {
+	if schemeStart, ok := trailingURISchemeStart(buf, schemeEnd); ok {
 		return len(buf) - schemeStart
 	}
 	return sepHold

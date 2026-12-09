@@ -217,7 +217,6 @@ func (s *StreamScrubber) drain(credentials *credentialSet, final bool, stats *Sc
 			if s.withheld != nil && (s.withheld.uriSchemeOpen || s.withheld.uriSepMatched != 0) {
 				s.withheld.uriSchemeHeld = true
 			}
-			break
 		}
 		break
 	}
@@ -312,11 +311,7 @@ func (w *withheldSpan) seedStartTrackers(rest []byte) {
 	// in a long run of digits/+/./- never loses its opener state across overflow.
 	sepLen := suffixPrefix(rest, uriSchemeSep)
 	schemeEnd := len(rest) - sepLen
-	schemeStart := schemeEnd
-	for schemeStart > 0 && isSchemeByte(rest[schemeStart-1]) {
-		schemeStart--
-	}
-	if schemeStart < schemeEnd && isASCIILetter(rest[schemeStart]) {
+	if _, ok := trailingURISchemeStart(rest, schemeEnd); ok {
 		if sepLen > 0 {
 			w.uriSepMatched = uint8(sepLen)
 		} else {

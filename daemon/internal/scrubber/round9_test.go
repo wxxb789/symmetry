@@ -90,4 +90,65 @@ func TestStreamScrubberRound9NormalLongURISchemeAndProbeRetention(t *testing.T) 
 			t.Fatalf("disproven URI probe dropped benign continuation bytes: got %q, want suffix %q", full, wantTail)
 		}
 	})
+
+	t.Run("punctuation_prefixed_uri_scheme_agrees_across_one_chunk_and_splits", func(t *testing.T) {
+		for _, prefix := range []string{"+", "-", ".", "++", "--", "..", "9"} {
+			t.Run("prefix_"+prefix, func(t *testing.T) {
+				canary := "CANARY_PUNCT_URI_SECRET_" + prefix
+				fullInput := prefix + "https://user:" + canary + "@host.example/path SAFE_AFTER_PUNCT_URI"
+
+				wantOneChunk := prefix + redactionPlaceholder(kindURI) + " SAFE_AFTER_PUNCT_URI"
+
+				// 1. Complete recognition via firstMatch and single-chunk streaming.
+				m, ok := firstMatch([]byte(fullInput), nil)
+				if !ok || m.kind != kindURI || m.start != len(prefix) {
+					t.Fatalf("firstMatch(%q) = (%+v, %v), want kind=%s start=%d", prefix, m, ok, kindURI, len(prefix))
+				}
+				sOne := NewStreamScrubber(nil)
+				oneOut1, oneStats1 := sOne.Feed([]byte(fullInput))
+				oneOut2, oneStats2 := sOne.FlushIncomplete()
+				oneStats1.Add(oneStats2)
+				oneChunk := string(oneOut1) + string(oneOut2)
+				if strings.Contains(oneChunk, canary) {
+					t.Fatalf("one-chunk Feed(%q) leaked canary: %q", prefix, oneChunk)
+				}
+				if oneChunk != wantOneChunk || oneStats1.RedactedCount != 1 {
+					t.Fatalf("one-chunk Feed(%q) = (%q, redacted=%d), want (%q, redacted=1)", prefix, oneChunk, oneStats1.RedactedCount, wantOneChunk)
+				}
+
+				// 2. Streaming split right before "://" (and across ":" and ":/").
+				for _, splitAt := range []int{len(prefix) + len("https"), len(prefix) + len("https:"), len(prefix) + len("https:/")} {
+					s := NewStreamScrubber(nil)
+					out1, _ := s.Feed([]byte(fullInput[:splitAt]))
+					out2, _ := s.Feed([]byte(fullInput[splitAt:]))
+					out3, _ := s.FlushIncomplete()
+					streamed := string(out1) + string(out2) + string(out3)
+					if strings.Contains(streamed, canary) {
+						t.Fatalf("StreamScrubber(%q, split=%d) leaked canary: %q", prefix, splitAt, streamed)
+					}
+					if streamed != wantOneChunk {
+						t.Fatalf("StreamScrubber(%q, split=%d) = %q, want %q", prefix, splitAt, streamed, wantOneChunk)
+					}
+				}
+
+				// 3. Withheld tracker seeding across overflow with punctuation-prefixed scheme.
+				reg := NewRegistry()
+				oversizedCred := "cred-" + strings.Repeat("k", MaxStreamCandidateBytes+32) + " " + prefix + "https"
+				if err := reg.Replace([]string{oversizedCred}); err != nil {
+					t.Fatalf("Replace() error = %v", err)
+				}
+				s := NewStreamScrubber(reg)
+				out1, _ := s.Feed([]byte(oversizedCred))
+				out2, _ := s.Feed([]byte("://user:" + canary + "@host.example/path SAFE_AFTER_OVERFLOW_PUNCT_URI"))
+				out3, _ := s.FlushIncomplete()
+				overflowed := string(out1) + string(out2) + string(out3)
+				if strings.Contains(overflowed, canary) {
+					t.Fatalf("overflowed StreamScrubber(%q) leaked canary: %q", prefix, overflowed)
+				}
+				if !strings.Contains(overflowed, "SAFE_AFTER_OVERFLOW_PUNCT_URI") {
+					t.Fatalf("overflowed StreamScrubber(%q) dropped safe tail: %q", prefix, overflowed)
+				}
+			})
+		}
+	})
 }
