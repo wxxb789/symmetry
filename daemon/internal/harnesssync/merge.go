@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ const (
 	diffContext         = 3
 	unmanagedMask       = "[UNMANAGED]"
 	sensitiveMask       = "[REDACTED]"
+	opaqueKeyMask       = "[OPAQUE_KEY]"
 	credentialFieldName = "team_credential_id"
 )
 
@@ -368,9 +370,15 @@ func projectManagedValues(desired map[string]any, setKeys []string, references m
 }
 
 // projectSafeValue renders a managed value for exported ManagedPatch and
-// UnifiedDiff: credential-referenced paths become typed {team_credential_id}
-// objects; non-boolean/non-numeric strings are admitted only under the explicit
-// non-secret scalar policy and otherwise masked with [REDACTED].
+// UnifiedDiff using the single typed safe-path + value validator:
+// - credential-referenced paths become typed {team_credential_id} objects (with
+//   validated credential IDs),
+// - strings are admitted in plaintext ONLY at explicitly typed safe schema paths
+//   whose values pass strict type/format validation (no query credentials on URLs,
+//   no opaque/free-form tokens),
+// - dynamic/unknown map keys under a managed subtree are replaced by a fixed
+//   redaction marker so arbitrary key names cannot leak secrets, and
+// - all other opaque values become [REDACTED].
 func projectSafeValue(value any, path []string, refs []refPathEntry, usedRefs map[string]string, maskStrings bool) any {
 	if dotted, credID, ok := lookupRefPath(path, refs); ok {
 		if usedRefs != nil {
@@ -381,8 +389,19 @@ func projectSafeValue(value any, path []string, refs []refPathEntry, usedRefs ma
 	switch typed := value.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
+		hasDynamic := false
 		for k, v := range typed {
-			out[k] = projectSafeValue(v, append(slices.Clone(path), k), refs, usedRefs, maskStrings)
+			childPath := append(slices.Clone(path), k)
+			if !isKnownSafeMapKey(path, k, refs) {
+				// Dynamic/untyped map key under a managed subtree: do not echo
+				// the key name or raw value; collapse under a fixed marker.
+				hasDynamic = true
+				continue
+			}
+			out[k] = projectSafeValue(v, childPath, refs, usedRefs, maskStrings)
+		}
+		if hasDynamic {
+			out[opaqueKeyMask] = sensitiveMask
 		}
 		return out
 	case []any:
@@ -392,7 +411,7 @@ func projectSafeValue(value any, path []string, refs []refPathEntry, usedRefs ma
 		}
 		return out
 	case string:
-		if !explicitNonSecretString(path, typed) {
+		if !admitSafeStringValue(path, typed) {
 			if maskStrings {
 				return sensitiveMask
 			}
@@ -406,8 +425,8 @@ func projectSafeValue(value any, path []string, refs []refPathEntry, usedRefs ma
 	}
 }
 
-// projectDurableValue admits only typed non-secret values and typed
-// {team_credential_id} references to durable ManagedState.
+// projectDurableValue admits only typed non-secret values at known safe paths
+// and typed {team_credential_id} references to durable ManagedState.
 func projectDurableValue(value any, path []string, refs []refPathEntry, usedRefs map[string]string) (any, bool) {
 	if dotted, credID, ok := lookupRefPath(path, refs); ok {
 		if usedRefs != nil {
@@ -419,7 +438,11 @@ func projectDurableValue(value any, path []string, refs []refPathEntry, usedRefs
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		for k, v := range typed {
-			if admitted, ok := projectDurableValue(v, append(slices.Clone(path), k), refs, usedRefs); ok {
+			childPath := append(slices.Clone(path), k)
+			if !isKnownSafeMapKey(path, k, refs) {
+				continue
+			}
+			if admitted, ok := projectDurableValue(v, childPath, refs, usedRefs); ok {
 				out[k] = admitted
 			}
 		}
@@ -433,7 +456,7 @@ func projectDurableValue(value any, path []string, refs []refPathEntry, usedRefs
 		}
 		return out, len(out) > 0
 	case string:
-		if !explicitNonSecretString(path, typed) {
+		if !admitSafeStringValue(path, typed) {
 			return nil, false
 		}
 		return typed, true
@@ -443,25 +466,211 @@ func projectDurableValue(value any, path []string, refs []refPathEntry, usedRefs
 	return nil, false
 }
 
-// explicitNonSecretString implements an explicit allowlist policy for durable
-// and exported string fields instead of a leaf-name denylist heuristic. Only
-// known non-secret configuration fields whose values carry no embedded
-// credentials are admitted in plaintext; all other unreferenced strings are
-// treated as potentially sensitive and omitted/masked unless given a typed
-// credential reference.
-func explicitNonSecretString(path []string, value string) bool {
-	if len(path) == 0 {
-		return false
+// safeScalarKind names the strict value grammar required for an admitted
+// plaintext string field at an explicit safe schema path.
+type safeScalarKind uint8
+
+const (
+	safeKindNone safeScalarKind = iota
+	safeKindEnumMode
+	safeKindEnumTheme
+	safeKindEnumTransport
+	safeKindEnumScope
+	safeKindEnumLevel
+	safeKindEnumFormat
+	safeKindIdentifier // short controlled identifier (e.g. model/profile/channel/region/version)
+	safeKindCleanURL   // http(s) URL with NO userinfo, NO query string, NO fragment
+)
+
+// knownManagedSafeKeys defines the closed set of structural map keys allowed to
+// appear verbatim inside a managed subtree. Any other key is treated as a
+// dynamic/arbitrary map key unless it is an explicit ancestor of a declared
+// CredentialReferences path.
+var knownManagedSafeKeys = map[string]struct{}{
+	"enabled":   {},
+	"disabled":  {},
+	"timeout":   {},
+	"retries":   {},
+	"mode":      {},
+	"theme":     {},
+	"transport": {},
+	"type":      {},
+	"scope":     {},
+	"level":     {},
+	"format":    {},
+	"model":     {},
+	"profile":   {},
+	"channel":   {},
+	"region":    {},
+	"version":   {},
+	"url":       {},
+	"endpoint":  {},
+}
+
+// isKnownSafeMapKey reports whether key at parent path may be echoed verbatim
+// in exported patch/diff/state. A key is admitted if it is in the closed
+// structural schema allowlist OR is an exact/ancestor segment of a declared
+// CredentialReferences path (so referenced credentials keep their declared
+// structural location with {team_credential_id}).
+func isKnownSafeMapKey(parentPath []string, key string, refs []refPathEntry) bool {
+	childPath := append(slices.Clone(parentPath), key)
+	for _, ref := range refs {
+		if len(childPath) <= len(ref.segments) && slices.Equal(ref.segments[:len(childPath)], childPath) {
+			return true
+		}
 	}
-	leaf := strings.ToLower(path[len(path)-1])
-	switch leaf {
-	case "model", "mode", "theme", "transport", "type", "name", "description", "version", "scope", "level", "format", "profile", "channel", "region":
-		return !strings.Contains(value, "://") || !strings.Contains(value, "@")
+	_, ok := knownManagedSafeKeys[key]
+	return ok
+}
+
+// safePathSchema maps explicit canonical schema paths (not arbitrary leaf names
+// anywhere in a document) to their strict scalar validator.
+// Free-form fields like "description" or arbitrary nested paths are never
+// admitted in plaintext.
+func safePathSchema(path []string) safeScalarKind {
+	if len(path) == 0 {
+		return safeKindNone
+	}
+	// Explicit typed schema path table: only named 1- or 2-segment paths under
+	// known managed config namespaces are admitted in plaintext. Arbitrary leaf
+	// names inside unknown subtrees are never admitted.
+	if len(path) > 2 {
+		return safeKindNone
+	}
+	if len(path) == 2 {
+		switch path[0] {
+		case "teamHarness", "profile", "defaults", "harness", "symmetry":
+		default:
+			return safeKindNone
+		}
+	}
+	switch path[len(path)-1] {
+	case "mode":
+		return safeKindEnumMode
+	case "theme":
+		return safeKindEnumTheme
+	case "transport", "type":
+		return safeKindEnumTransport
+	case "scope":
+		return safeKindEnumScope
+	case "level":
+		return safeKindEnumLevel
+	case "format":
+		return safeKindEnumFormat
+	case "model", "profile", "channel", "region", "version":
+		return safeKindIdentifier
 	case "url", "endpoint":
-		return !strings.Contains(value, "@") && !strings.Contains(strings.ToLower(value), "sig=")
+		return safeKindCleanURL
+	default:
+		return safeKindNone
+	}
+}
+
+// admitSafeStringValue validates both the explicit schema path AND the exact
+// value format so opaque tokens, query credentials, userinfo, and free-form
+// secrets can never pass through ManagedPatch, ManagedValues, or UnifiedDiff.
+func admitSafeStringValue(path []string, value string) bool {
+	kind := safePathSchema(path)
+	switch kind {
+	case safeKindEnumMode:
+		switch value {
+		case "auto", "manual", "strict", "read-only", "workspace-write", "plan", "default":
+			return true
+		}
+		return false
+	case safeKindEnumTheme:
+		switch value {
+		case "dark", "light", "system", "auto", "high-contrast":
+			return true
+		}
+		return false
+	case safeKindEnumTransport:
+		switch strings.ToLower(value) {
+		case "http", "sse", "streamable_http", "streamable-http", "stdio":
+			return true
+		}
+		return false
+	case safeKindEnumScope:
+		switch value {
+		case "team", "org", "repo", "user", "project", "global", "workspace":
+			return true
+		}
+		return false
+	case safeKindEnumLevel:
+		switch value {
+		case "debug", "info", "warn", "warning", "error", "off", "low", "medium", "high":
+			return true
+		}
+		return false
+	case safeKindEnumFormat:
+		switch value {
+		case "json", "toml", "yaml", "text", "markdown", "compact":
+			return true
+		}
+		return false
+	case safeKindIdentifier:
+		return isControlledConfigIdentifier(value)
+	case safeKindCleanURL:
+		return isCredentialFreeHTTPURL(value)
 	default:
 		return false
 	}
+}
+
+// isControlledConfigIdentifier admits only short, lowercase/versioned model,
+// profile, channel, region, or version identifiers (e.g. "gpt-5.2",
+// "claude-sonnet-4", "us-east-1", "v1.2.0"). It rejects uppercase/mixed-case
+// opaque tokens, whitespace, and secret-like prefixes/entropy strings.
+func isControlledConfigIdentifier(value string) bool {
+	if len(value) == 0 || len(value) > 48 {
+		return false
+	}
+	// Must be strictly lowercase ASCII letters, digits, '.', '-', '_', '/'.
+	// Rejecting uppercase eliminates opaque tokens like CANARY-TOKEN, AKIA...,
+	// JWTs, and mixed-case bearer/API tokens.
+	for _, r := range value {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= '0' && r <= '9':
+		case r == '-', r == '_', r == '.', r == '/':
+		default:
+			return false
+		}
+	}
+	// Reject known secret-prefix patterns even if lowercase.
+	for _, prefix := range []string{"sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "sig=", "eyj"} {
+		if strings.HasPrefix(value, prefix) {
+			return false
+		}
+	}
+	return true
+}
+
+// isCredentialFreeHTTPURL admits only http/https URLs with a valid host,
+// NO userinfo (user:pass@), NO query string (?token=..., ?api_key=..., ?sig=...),
+// and NO fragment (#token=...).
+func isCredentialFreeHTTPURL(raw string) bool {
+	if raw == "" || len(raw) > 256 {
+		return false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return false
+	}
+	if parsed.Host == "" || parsed.User != nil {
+		return false
+	}
+	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return false
+	}
+	// Also reject raw '?' or '#' or '@' anywhere in the URL string.
+	if strings.ContainsAny(raw, "?#@") {
+		return false
+	}
+	return true
 }
 
 func decodeJSONObject(raw []byte) (map[string]any, error) {

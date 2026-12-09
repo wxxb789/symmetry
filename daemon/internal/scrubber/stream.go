@@ -20,8 +20,7 @@ type StreamScrubber struct {
 // are still part of the secret.
 type withheldSpan struct {
 	kind       string
-	values     [][]byte
-	offset     int
+	conts      []credContinuation
 	pemEnd     []byte
 	pemPending bool
 }
@@ -87,19 +86,21 @@ func (s *StreamScrubber) flush() ([]byte, ScrubStats) {
 
 // drain commits every resolved span. Unresolved bytes stay in pending.
 func (s *StreamScrubber) drain(credentials *credentialSet, final bool, stats *ScrubStats) []byte {
+	mode := scanStream
+	if final {
+		mode = scanFlush
+	}
 	var out []byte
 	for len(s.pending) > 0 {
-		foundMatch, hasMatch := firstMatch(s.pending, credentials)
-		foundCandidate, hasCandidate := firstCandidate(s.pending, final, credentials)
-		if hasCandidate && (!hasMatch || foundCandidate.start < foundMatch.start ||
-			(foundCandidate.start == foundMatch.start && (foundCandidate.open || foundCandidate.end >= foundMatch.end))) {
-			out = append(out, s.pending[:foundCandidate.start]...)
-			rest := s.pending[foundCandidate.start:]
-			span := foundCandidate.end - foundCandidate.start
+		chosen, ok := resolveNextSpan(s.pending, mode, credentials)
+		if ok {
+			out = append(out, s.pending[:chosen.start]...)
+			rest := s.pending[chosen.start:]
+			span := chosen.end - chosen.start
 			if span <= 0 || span > len(rest) {
 				span = len(rest)
 			}
-			if foundCandidate.open {
+			if chosen.open {
 				if !final && len(rest) <= MaxStreamCandidateBytes {
 					s.pending = s.pending[:copy(s.pending, rest)]
 					break
@@ -107,7 +108,7 @@ func (s *StreamScrubber) drain(credentials *credentialSet, final bool, stats *Sc
 				out = append(out, WithheldSpanPlaceholder...)
 				stats.WithheldSpans++
 				if !final {
-					s.enterWithheld(foundCandidate, rest)
+					s.enterWithheld(chosen, rest)
 					if s.withheld == nil {
 						continue
 					}
@@ -122,21 +123,9 @@ func (s *StreamScrubber) drain(credentials *credentialSet, final bool, stats *Sc
 				s.pending = s.pending[:copy(s.pending, rest[span:])]
 				continue
 			}
-			out = append(out, redactionPlaceholder(foundCandidate.kind)...)
+			out = append(out, redactionPlaceholder(chosen.kind)...)
 			stats.RedactedCount++
 			s.pending = s.pending[:copy(s.pending, rest[span:])]
-			continue
-		}
-		if hasMatch {
-			out = append(out, s.pending[:foundMatch.start]...)
-			if foundMatch.end-foundMatch.start > MaxStreamCandidateBytes {
-				out = append(out, WithheldSpanPlaceholder...)
-				stats.WithheldSpans++
-			} else {
-				out = append(out, redactionPlaceholder(foundMatch.kind)...)
-				stats.RedactedCount++
-			}
-			s.pending = s.pending[:copy(s.pending, s.pending[foundMatch.end:])]
 			continue
 		}
 		hold := suffixHold(s.pending)
@@ -171,8 +160,7 @@ func (s *StreamScrubber) enterWithheld(found candidate, rest []byte) {
 		s.pending = s.pending[:0]
 		return
 	case kindTeamCred:
-		span.values = append([][]byte(nil), found.values...)
-		span.offset = found.progress
+		span.conts = append([]credContinuation(nil), found.conts...)
 		s.withheld = span
 		s.pending = s.pending[:0]
 		return
@@ -199,18 +187,17 @@ func (s *StreamScrubber) advanceWithheld() ([]byte, bool) {
 		s.retainSuffix(len(s.withheld.pemEnd) - 1)
 		return nil, false
 	case kindTeamCred:
-		active := s.withheld.values
-		offset := s.withheld.offset
+		active := s.withheld.conts
 		for len(s.pending) > 0 && len(active) > 0 {
 			nextByte := s.pending[0]
-			var matching [][]byte
+			var matching []credContinuation
 			completed := false
-			for _, value := range active {
-				if offset < len(value) && value[offset] == nextByte {
-					if offset+1 == len(value) {
+			for _, c := range active {
+				if c.offset < len(c.value) && c.value[c.offset] == nextByte {
+					if c.offset+1 == len(c.value) {
 						completed = true
 					} else {
-						matching = append(matching, value)
+						matching = append(matching, credContinuation{value: c.value, offset: c.offset + 1})
 					}
 				}
 			}
@@ -218,7 +205,6 @@ func (s *StreamScrubber) advanceWithheld() ([]byte, bool) {
 				s.withheld = nil
 				return nil, true
 			}
-			offset++
 			s.pending = s.pending[:copy(s.pending, s.pending[1:])]
 			active = matching
 			if len(active) == 0 {
@@ -226,8 +212,7 @@ func (s *StreamScrubber) advanceWithheld() ([]byte, bool) {
 				return nil, true
 			}
 		}
-		s.withheld.values = active
-		s.withheld.offset = offset
+		s.withheld.conts = active
 		return nil, false
 	case kindURI:
 		return s.consumeUntil(isURITerminator)

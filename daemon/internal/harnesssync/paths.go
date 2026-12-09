@@ -56,8 +56,26 @@ func reservedDeviceName(segment string) bool {
 
 // validateRelativePath normalizes a manifest path and rejects absolute paths,
 // dot segments, backslash traversal, drive letters, alternate data streams,
-// Win32 device names, and empty segments.
+// Win32 device names, Win32-forbidden characters, control chars, reserved
+// daemon transaction namespace components, and empty segments.
 func validateRelativePath(raw string) (string, error) {
+	normalized, err := validateInternalRelativePath(raw)
+	if err != nil {
+		return "", err
+	}
+	first := normalized
+	if slash := strings.IndexByte(first, '/'); slash >= 0 {
+		first = first[:slash]
+	}
+	if strings.EqualFold(first, txnNamespaceDir) {
+		return "", fmt.Errorf("%w: reserved daemon namespace %q in %q", ErrUnsafePath, txnNamespaceDir, raw)
+	}
+	return normalized, nil
+}
+
+// validateInternalRelativePath applies all path safety and portability checks
+// without rejecting the daemon's own reserved .symmetry-txn namespace.
+func validateInternalRelativePath(raw string) (string, error) {
 	if raw == "" || strings.ContainsRune(raw, 0) {
 		return "", fmt.Errorf("%w: empty or NUL path", ErrUnsafePath)
 	}
@@ -68,18 +86,13 @@ func validateRelativePath(raw string) (string, error) {
 	if filepath.IsAbs(raw) || filepath.VolumeName(raw) != "" {
 		return "", fmt.Errorf("%w: absolute path %q", ErrUnsafePath, raw)
 	}
-	for _, segment := range strings.Split(normalized, "/") {
+	segments := strings.Split(normalized, "/")
+	for _, segment := range segments {
 		if segment == "" || segment == "." || segment == ".." {
 			return "", fmt.Errorf("%w: traversal or empty segment in %q", ErrUnsafePath, raw)
 		}
-		if strings.Contains(segment, ":") {
-			return "", fmt.Errorf("%w: drive or stream syntax in %q", ErrUnsafePath, raw)
-		}
-		if strings.HasSuffix(segment, " ") || strings.HasSuffix(segment, ".") {
-			return "", fmt.Errorf("%w: trailing space or dot in %q", ErrUnsafePath, raw)
-		}
-		if reservedDeviceName(segment) {
-			return "", fmt.Errorf("%w: reserved device name %q", ErrUnsafePath, raw)
+		if err := validatePortableComponent(segment); err != nil {
+			return "", fmt.Errorf("%w: %v in %q", ErrUnsafePath, err, raw)
 		}
 	}
 	if path.Clean(normalized) != normalized {
@@ -88,6 +101,27 @@ func validateRelativePath(raw string) (string, error) {
 	return normalized, nil
 }
 
+// validatePortableComponent enforces cross-platform component portability:
+// rejects Win32-forbidden characters (< > : " / \ | ? *), ASCII control chars
+// (0x00-0x1F), trailing space/dot, and Win32 reserved device names.
+func validatePortableComponent(segment string) error {
+	for _, r := range segment {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("control character 0x%02x", r)
+		}
+		switch r {
+		case '<', '>', ':', '"', '/', '\\', '|', '?', '*':
+			return fmt.Errorf("forbidden Win32 character %q", r)
+		}
+	}
+	if strings.HasSuffix(segment, " ") || strings.HasSuffix(segment, ".") {
+		return errors.New("trailing space or dot")
+	}
+	if reservedDeviceName(segment) {
+		return fmt.Errorf("reserved device name %q", segment)
+	}
+	return nil
+}
 func validateSegment(raw string) error {
 	if raw == "" {
 		return errors.New("empty path segment")
@@ -203,7 +237,7 @@ func ensureNoSymlinkParent(root *os.Root, relative string) error {
 	if relative == "" || relative == "." {
 		return nil
 	}
-	normalized, err := validateRelativePath(relative)
+	normalized, err := validateInternalRelativePath(relative)
 	if err != nil {
 		return err
 	}
@@ -276,24 +310,91 @@ func openRoot(directory string, create bool) (*os.Root, error) {
 
 // openSubRoot opens a subdirectory of one trusted root without following a
 // link (including an in-root symlink or junction into a sibling subtree).
+// It verifies the single component is not a symlink or Windows reparse point
+// immediately before and after opening the child *os.Root handle.
 func openSubRoot(root *os.Root, relative string, perm fs.FileMode) (*os.Root, error) {
 	if err := ensureNoSymlinkParent(root, relative); err != nil {
 		return nil, err
 	}
-	info, err := root.Lstat(relative)
+	return openChildDirRoot(root, relative, perm, true)
+}
+
+// openChildDirRoot opens a direct child directory segment of parentRoot as a
+// new *os.Root handle, refusing symlinks and Windows reparse points/junctions.
+func openChildDirRoot(parent *os.Root, segment string, perm fs.FileMode, create bool) (*os.Root, error) {
+	if reparse, err := isPlatformReparsePoint(parent, segment); err == nil {
+		if reparse {
+			return nil, fmt.Errorf("%w: %s is a reparse point or symlink", ErrUnsafePath, segment)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	info, err := parent.Lstat(segment)
 	if errors.Is(err, fs.ErrNotExist) {
-		if err := root.Mkdir(relative, perm); err != nil && !errors.Is(err, fs.ErrExist) {
+		if !create {
 			return nil, err
 		}
-	} else if err != nil {
-		return nil, err
-	} else if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
-		return nil, fmt.Errorf("%w: %s is not a real directory", ErrUnsafePath, relative)
+		if mkErr := parent.Mkdir(segment, perm); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
+			return nil, mkErr
+		}
+		info, err = parent.Lstat(segment)
 	}
-	if err := ensureNoSymlinkParent(root, relative); err != nil {
+	if err != nil {
 		return nil, err
 	}
-	return root.OpenRoot(relative)
+	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+		return nil, fmt.Errorf("%w: %s is not a real directory", ErrUnsafePath, segment)
+	}
+	if reparse, err := isPlatformReparsePoint(parent, segment); err != nil {
+		return nil, err
+	} else if reparse {
+		return nil, fmt.Errorf("%w: %s is a reparse point or symlink", ErrUnsafePath, segment)
+	}
+	child, err := parent.OpenRoot(segment)
+	if err != nil {
+		return nil, err
+	}
+	// Confirm the opened child did not alias outside/inside via reparse point.
+	if err := ensureNoSymlinkParent(parent, segment); err != nil {
+		_ = child.Close()
+		return nil, err
+	}
+	return child, nil
+}
+
+// openAnchoredParentRoot traverses each parent directory segment of relative
+// one step at a time, holding each open *os.Root handle as it descends, and
+// returns the final open *os.Root handle for path.Dir(relative) along with the
+// base name. Because subsequent operations execute directly against the
+// returned *os.Root handle, replacing an ancestor directory cannot redirect
+// writes, staging, or renames.
+func openAnchoredParentRoot(root *os.Root, relative string, create bool) (*os.Root, string, error) {
+	normalized, err := validateRelativePath(relative)
+	if err != nil {
+		return nil, "", err
+	}
+	segments := strings.Split(normalized, "/")
+	base := segments[len(segments)-1]
+	if len(segments) == 1 {
+		sub, err := root.OpenRoot(".")
+		if err != nil {
+			return nil, "", err
+		}
+		return sub, base, nil
+	}
+	current, err := root.OpenRoot(".")
+	if err != nil {
+		return nil, "", err
+	}
+	for _, seg := range segments[:len(segments)-1] {
+		next, err := openChildDirRoot(current, seg, 0o755, create)
+		_ = current.Close()
+		if err != nil {
+			return nil, "", err
+		}
+		current = next
+	}
+	return current, base, nil
 }
 
 func newTempDir(root *os.Root, parent, prefix string) (string, error) {

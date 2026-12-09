@@ -29,6 +29,7 @@ const (
 	shebangSignature   = "#!"
 	provenanceFileName = ".symmetry-provenance.json"
 	bundleManifestsDir = "bundles"
+	txnNamespaceDir    = ".symmetry-txn"
 )
 
 // ArtifactKind is the bundle entry category.
@@ -115,8 +116,12 @@ func (artifact Artifact) Executable() bool {
 
 // configFileCanExecute inspects JSON/config payloads across all artifact kinds
 // (including ArtifactProfile and mixed configs) for executable definitions such
-// as MCP servers, hooks, or local command runners.
+// as MCP servers, hooks, or local command runners, including native Codex
+// config.toml files.
 func configFileCanExecute(artifact Artifact, file ArtifactFile) bool {
+	if looksLikeTOMLConfig(artifact.TargetPath, file.Path, file.Content) {
+		return tomlConfigCanExecute(file.Content)
+	}
 	if !looksLikeJSONConfig(artifact.TargetPath, file.Path, file.Content) {
 		return false
 	}
@@ -134,6 +139,305 @@ func looksLikeJSONConfig(targetPath, filePath string, content []byte) bool {
 	}
 	trimmed := bytes.TrimSpace(content)
 	return len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[')
+}
+
+func looksLikeTOMLConfig(targetPath, filePath string, content []byte) bool {
+	if strings.EqualFold(path.Ext(targetPath), ".toml") || strings.EqualFold(path.Ext(filePath), ".toml") {
+		return true
+	}
+	if strings.EqualFold(path.Base(targetPath), "config.toml") || strings.EqualFold(path.Base(filePath), "config.toml") {
+		return true
+	}
+	// Detect inline TOML tables defining mcp_servers/hooks even without a .toml extension.
+	for _, rawLine := range strings.Split(string(content), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, "[") && strings.Contains(strings.ToLower(line), "mcp_servers") {
+			return true
+		}
+	}
+	return false
+}
+
+// tomlConfigCanExecute classifies native TOML configs (such as Codex
+// config.toml). It fails closed on malformed/unparseable TOML, on any
+// executable/hook/command directive, and on any [mcp_servers.*] entry that is
+// not strictly validated as a remote-only HTTP/SSE server.
+func tomlConfigCanExecute(content []byte) bool {
+	tables, err := parseSimpleTOML(string(content))
+	if err != nil {
+		// Fail closed on unparseable or unsupported TOML constructs (e.g.
+		// multiline strings/arrays or inline tables we cannot prove safe).
+		return true
+	}
+	return documentCanExecute(tables)
+}
+
+// parseSimpleTOML parses the safe subset of TOML needed to verify non-executable
+// configs into nested map[string]any tables. Any ambiguous, duplicate, or
+// unsupported syntax returns an error so the caller fails closed (demands
+// executable approval).
+func parseSimpleTOML(src string) (map[string]any, error) {
+	root := map[string]any{}
+	current := root
+	for _, rawLine := range strings.Split(src, "\n") {
+		line := strings.TrimSpace(stripTOMLComment(rawLine))
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "[[") {
+			// Array of tables: fail closed unless parsed; treat as executable.
+			return nil, errors.New("toml array-of-tables")
+		}
+		if strings.HasPrefix(line, "[") {
+			if !strings.HasSuffix(line, "]") {
+				return nil, errors.New("unterminated toml table header")
+			}
+			header := strings.TrimSpace(line[1 : len(line)-1])
+			parts, err := splitTOMLPath(header)
+			if err != nil || len(parts) == 0 {
+				return nil, errors.New("invalid toml table header")
+			}
+			target, err := ensureTOMLTable(root, parts)
+			if err != nil {
+				return nil, err
+			}
+			current = target
+			continue
+		}
+		eq := findTOMLEquals(line)
+		if eq <= 0 {
+			return nil, errors.New("invalid toml assignment")
+		}
+		keyPath, err := splitTOMLPath(strings.TrimSpace(line[:eq]))
+		if err != nil || len(keyPath) == 0 {
+			return nil, errors.New("invalid toml key")
+		}
+		valStr := strings.TrimSpace(line[eq+1:])
+		val, err := parseTOMLValue(valStr)
+		if err != nil {
+			return nil, err
+		}
+		parent := current
+		if len(keyPath) > 1 {
+			parent, err = ensureTOMLTable(current, keyPath[:len(keyPath)-1])
+			if err != nil {
+				return nil, err
+			}
+		}
+		leaf := keyPath[len(keyPath)-1]
+		if _, exists := parent[leaf]; exists {
+			return nil, errors.New("duplicate toml key")
+		}
+		parent[leaf] = val
+	}
+	return root, nil
+}
+
+func stripTOMLComment(line string) string {
+	inBasic := false
+	inLiteral := false
+	escaped := false
+	for i := range len(line) {
+		ch := line[i]
+		if inBasic {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inBasic = false
+			}
+			continue
+		}
+		if inLiteral {
+			if ch == '\'' {
+				inLiteral = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inBasic = true
+		} else if ch == '\'' {
+			inLiteral = true
+		} else if ch == '#' {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+func findTOMLEquals(line string) int {
+	inBasic := false
+	inLiteral := false
+	escaped := false
+	for i := range len(line) {
+		ch := line[i]
+		if inBasic {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inBasic = false
+			}
+			continue
+		}
+		if inLiteral {
+			if ch == '\'' {
+				inLiteral = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inBasic = true
+		} else if ch == '\'' {
+			inLiteral = true
+		} else if ch == '=' {
+			return i
+		}
+	}
+	return -1
+}
+
+func splitTOMLPath(raw string) ([]string, error) {
+	var parts []string
+	i := 0
+	for i < len(raw) {
+		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t') {
+			i++
+		}
+		if i >= len(raw) {
+			return nil, errors.New("trailing dot")
+		}
+		switch raw[i] {
+		case '"':
+			start := i
+			i++
+			escaped := false
+			for i < len(raw) {
+				if escaped {
+					escaped = false
+					i++
+					continue
+				}
+				if raw[i] == '\\' {
+					escaped = true
+					i++
+					continue
+				}
+				if raw[i] == '"' {
+					i++
+					break
+				}
+				i++
+			}
+			var decoded string
+			if err := json.Unmarshal([]byte(raw[start:i]), &decoded); err != nil {
+				return nil, err
+			}
+			parts = append(parts, decoded)
+		case '\'':
+			i++
+			start := i
+			for i < len(raw) && raw[i] != '\'' {
+				i++
+			}
+			if i >= len(raw) {
+				return nil, errors.New("unterminated literal key")
+			}
+			parts = append(parts, raw[start:i])
+			i++
+		default:
+			start := i
+			for i < len(raw) && ((raw[i] >= 'a' && raw[i] <= 'z') || (raw[i] >= 'A' && raw[i] <= 'Z') || (raw[i] >= '0' && raw[i] <= '9') || raw[i] == '_' || raw[i] == '-') {
+				i++
+			}
+			if i == start {
+				return nil, errors.New("invalid bare key")
+			}
+			parts = append(parts, raw[start:i])
+		}
+		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t') {
+			i++
+		}
+		if i < len(raw) {
+			if raw[i] != '.' {
+				return nil, errors.New("expected dot")
+			}
+			i++
+			if i >= len(raw) {
+				return nil, errors.New("trailing dot")
+			}
+		}
+	}
+	return parts, nil
+}
+
+func ensureTOMLTable(root map[string]any, parts []string) (map[string]any, error) {
+	cur := root
+	for _, part := range parts {
+		existing, ok := cur[part]
+		if !ok {
+			next := map[string]any{}
+			cur[part] = next
+			cur = next
+			continue
+		}
+		next, isMap := existing.(map[string]any)
+		if !isMap {
+			return nil, errors.New("toml table conflicts with scalar")
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+func parseTOMLValue(raw string) (any, error) {
+	if raw == "" {
+		return nil, errors.New("empty toml value")
+	}
+	if strings.HasPrefix(raw, `"""`) || strings.HasPrefix(raw, `'''`) {
+		return nil, errors.New("multiline toml string")
+	}
+	if strings.HasPrefix(raw, `"`) {
+		var s string
+		if err := json.Unmarshal([]byte(raw), &s); err != nil {
+			return nil, err
+		}
+		return s, nil
+	}
+	if strings.HasPrefix(raw, `'`) && len(raw) >= 2 && strings.HasSuffix(raw, `'`) {
+		inner := raw[1 : len(raw)-1]
+		if strings.ContainsRune(inner, '\'') {
+			return nil, errors.New("invalid literal string")
+		}
+		return inner, nil
+	}
+	if raw == "true" {
+		return true, nil
+	}
+	if raw == "false" {
+		return false, nil
+	}
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return float64(n), nil
+	}
+	if f, err := strconv.ParseFloat(raw, 64); err == nil {
+		return f, nil
+	}
+	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		// Parse flat single-line array via JSON when compatible, else fail closed.
+		var arr []any
+		if err := json.Unmarshal([]byte(raw), &arr); err == nil {
+			return arr, nil
+		}
+		return nil, errors.New("unsupported toml array")
+	}
+	return nil, errors.New("unsupported toml value")
 }
 
 // documentCanExecute inspects an effective JSON configuration tree and returns
@@ -188,36 +492,70 @@ func isStrictRemoteMCPServer(node any) bool {
 	if !ok {
 		return false
 	}
-	rawURL, _ := server["url"].(string)
-	if rawURL == "" {
-		return false
-	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return false
-	}
-	if transport, ok := server["transport"].(string); ok && transport != "" {
-		switch strings.ToLower(transport) {
-		case "http", "sse", "streamable_http", "streamable-http":
+	// Normalize and check every key: reject duplicate case-variant keys and
+	// enforce strict types on every allowed remote-MCP field.
+	seenKeys := make(map[string]struct{}, len(server))
+	hasURL := false
+	for key, val := range server {
+		lower := strings.ToLower(key)
+		if _, dup := seenKeys[lower]; dup {
+			return false
+		}
+		seenKeys[lower] = struct{}{}
+		// Reject case-variant discriminator keys (require canonical lowercase).
+		if key != lower {
+			return false
+		}
+		switch lower {
+		case "url":
+			rawURL, ok := val.(string)
+			if !ok || rawURL == "" {
+				return false
+			}
+			parsed, err := url.Parse(rawURL)
+			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+				return false
+			}
+			hasURL = true
+		case "transport", "type":
+			strVal, ok := val.(string)
+			if !ok || strVal == "" {
+				return false
+			}
+			switch strings.ToLower(strVal) {
+			case "http", "sse", "streamable_http", "streamable-http":
+			default:
+				return false
+			}
+		case "headers", "http_headers", "env_http_headers":
+			hdrs, ok := val.(map[string]any)
+			if !ok {
+				return false
+			}
+			for _, hv := range hdrs {
+				if _, ok := hv.(string); !ok {
+					return false
+				}
+			}
+		case "enabled":
+			if _, ok := val.(bool); !ok {
+				return false
+			}
+		case "timeout", "startup_timeout_sec", "tool_timeout_sec":
+			switch val.(type) {
+			case float64, int, int64, json.Number:
+			default:
+				return false
+			}
+		case "name", "description", "bearer_token_env_var":
+			if _, ok := val.(string); !ok {
+				return false
+			}
 		default:
 			return false
 		}
 	}
-	if serverType, ok := server["type"].(string); ok && serverType != "" {
-		switch strings.ToLower(serverType) {
-		case "http", "sse", "streamable_http", "streamable-http":
-		default:
-			return false
-		}
-	}
-	for key := range server {
-		switch strings.ToLower(key) {
-		case "url", "transport", "type", "headers", "enabled", "timeout", "name", "description":
-		default:
-			return false
-		}
-	}
-	return true
+	return hasURL
 }
 
 func executablePath(name string) bool {
@@ -335,17 +673,20 @@ func cloneArtifact(artifact Artifact) Artifact {
 }
 
 // validateNamespace rejects owned targets that collide, nest inside another
-// artifact's target, or alias each other under case folding. Checking every
-// segment prefix via a map catches non-adjacent lexicographical overlaps such
-// as skills/a, skills/a-other, and skills/a/tool.
+// artifact's target, alias each other under case folding, or spell a shared
+// parent directory with differing case (e.g., Dir/a and dir/b).
 func validateNamespace(artifacts []Artifact) error {
 	owners := make(map[string]string, len(artifacts))
+	dirSpellings := make(map[string]string)
 	for _, artifact := range artifacts {
 		key := strings.ToLower(artifact.TargetPath)
 		if owner, exists := owners[key]; exists {
 			return fmt.Errorf("harnesssync: artifacts %q and %q share target %q", owner, artifact.ID, artifact.TargetPath)
 		}
 		owners[key] = artifact.ID
+		if err := recordFoldedDirSpellings(dirSpellings, artifact.TargetPath); err != nil {
+			return fmt.Errorf("harnesssync: artifact %q target %q: %w", artifact.ID, artifact.TargetPath, err)
+		}
 	}
 	for target, owner := range owners {
 		segments := strings.Split(target, "/")
@@ -355,6 +696,22 @@ func validateNamespace(artifacts []Artifact) error {
 				return fmt.Errorf("harnesssync: target %q nests inside target %q", owner, parentOwner)
 			}
 		}
+	}
+	return nil
+}
+
+// recordFoldedDirSpellings enforces one exact case spelling per folded
+// directory node so Windows case-insensitive materialization never diverges
+// from the case-sensitive bundle verifier.
+func recordFoldedDirSpellings(spellings map[string]string, relPath string) error {
+	segments := strings.Split(relPath, "/")
+	for depth := 1; depth < len(segments); depth++ {
+		exact := strings.Join(segments[:depth], "/")
+		folded := strings.ToLower(exact)
+		if prev, exists := spellings[folded]; exists && prev != exact {
+			return fmt.Errorf("%w: inconsistent directory spelling %q vs %q", ErrUnsafePath, prev, exact)
+		}
+		spellings[folded] = exact
 	}
 	return nil
 }
@@ -380,6 +737,7 @@ func validateArtifact(artifact *Artifact) error {
 		return fmt.Errorf("harnesssync: artifact %q carries no files", artifact.ID)
 	}
 	seenFiles := make(map[string]struct{}, len(artifact.Files))
+	fileDirSpellings := make(map[string]string)
 	for index := range artifact.Files {
 		file := &artifact.Files[index]
 		normalized, err := validateRelativePath(file.Path)
@@ -389,6 +747,9 @@ func validateArtifact(artifact *Artifact) error {
 		file.Path = normalized
 		if strings.EqualFold(path.Base(normalized), provenanceFileName) {
 			return fmt.Errorf("harnesssync: artifact %q file %q uses the reserved receipt name", artifact.ID, file.Path)
+		}
+		if err := recordFoldedDirSpellings(fileDirSpellings, normalized); err != nil {
+			return fmt.Errorf("harnesssync: artifact %q file %q: %w", artifact.ID, normalized, err)
 		}
 		folded := strings.ToLower(normalized)
 		if _, exists := seenFiles[folded]; exists {
@@ -435,9 +796,12 @@ func validateArtifact(artifact *Artifact) error {
 			return fmt.Errorf("harnesssync: artifact %q managed key %q: %w", artifact.ID, key, err)
 		}
 	}
-	for key := range artifact.CredentialReferences {
+	for key, credID := range artifact.CredentialReferences {
 		if err := validateManagedKey(key); err != nil {
 			return fmt.Errorf("harnesssync: artifact %q credential reference %q: %w", artifact.ID, key, err)
+		}
+		if err := validateSegment(credID); err != nil {
+			return fmt.Errorf("harnesssync: artifact %q credential id %q: %w", artifact.ID, credID, err)
 		}
 	}
 	return nil

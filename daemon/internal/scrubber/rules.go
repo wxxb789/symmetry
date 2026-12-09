@@ -36,7 +36,6 @@ var secretRules = []secretRule{
 	{kind: kindAWS, re: regexp.MustCompile(`AKIA[0-9A-Z]{16}`)},
 	{kind: kindAzureSAS, re: regexp.MustCompile(`sig=[A-Za-z0-9%+/=_\-]{20,}`)},
 	{kind: kindJWT, re: regexp.MustCompile(`eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}`)},
-	{kind: kindURI, re: regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.\-]*://[^/\s:@]+:[^/\s@]+@[^\s"'<>` + "`" + `)\]},;]*`)},
 }
 
 // literalStarter is one detector start encoded as ordered byte alternatives,
@@ -136,6 +135,25 @@ type match struct {
 	kind  string
 }
 
+// scanMode controls how unresolved trailing prefixes are handled.
+type scanMode uint8
+
+const (
+	// scanStream is mid-stream Feed: open prefixes stay buffered.
+	scanStream scanMode = iota
+	// scanFlush is FlushIncomplete / FlushOnShutdown: unresolved open prefixes
+	// (including exact-credential prefixes held during Feed) stay open so they
+	// are withheld rather than emitted raw.
+	scanFlush
+	// scanComplete is a complete non-streaming string (e.g. a JSON string).
+	scanComplete
+)
+
+type credContinuation struct {
+	value  []byte
+	offset int
+}
+
 // candidate is an unresolved prefix that a complete detector could still
 // extend into a secret.
 type candidate struct {
@@ -143,24 +161,38 @@ type candidate struct {
 	end        int
 	kind       string
 	open       bool
-	values     [][]byte
+	conts      []credContinuation
 	label      []byte
-	progress   int
 	headerDone bool
 }
 
 func firstMatch(buf []byte, set *credentialSet) (match, bool) {
 	var best match
 	found := false
+	consider := func(m match) {
+		if !found || m.start < best.start || (m.start == best.start && m.end > best.end) {
+			best = m
+			found = true
+		}
+	}
 	for _, rule := range secretRules {
 		loc := rule.re.FindIndex(buf)
 		if loc == nil {
 			continue
 		}
-		if !found || loc[0] < best.start || (loc[0] == best.start && loc[1] > best.end) {
-			best = match{start: loc[0], end: loc[1], kind: rule.kind}
-			found = true
+		consider(match{start: loc[0], end: loc[1], kind: rule.kind})
+	}
+	for offset := 0; offset < len(buf); {
+		rel := bytes.Index(buf[offset:], uriSchemeSep)
+		if rel < 0 {
+			break
 		}
+		colon := offset + rel
+		if cand, ok := parseURICandidate(buf, colon, scanComplete); ok && !cand.open {
+			consider(match{start: cand.start, end: cand.end, kind: kindURI})
+			break
+		}
+		offset = colon + len(uriSchemeSep)
 	}
 	if set != nil {
 		for _, value := range set.values {
@@ -168,99 +200,207 @@ func firstMatch(buf []byte, set *credentialSet) (match, bool) {
 			if index < 0 {
 				continue
 			}
-			end := index + len(value)
-			if !found || index < best.start || (index == best.start && end > best.end) {
-				best = match{start: index, end: end, kind: kindTeamCred}
-				found = true
-			}
+			consider(match{start: index, end: index + len(value), kind: kindTeamCred})
 		}
 	}
 	return best, found
 }
 
-// firstCandidate returns the earliest span a complete detector could still
-// accept once more bytes arrive. It deliberately ignores word boundaries:
-// the complete regexes do not require them, so a preceding word character can
-// never make a live secret safe to emit.
-// When multiple detectors start at the same earliest offset, an exact
-// credential match or viable exact-credential prefix takes precedence over a
-// shorter heuristic span so a literal starter never truncates an active secret.
-func firstCandidate(buf []byte, final bool, set *credentialSet) (candidate, bool) {
-	for index := range len(buf) {
-		var best candidate
-		found := false
-		consider := func(next candidate) {
-			if !found {
-				best = next
-				found = true
-				return
-			}
-			if next.start != best.start {
-				if next.start < best.start {
-					best = next
-				}
-				return
-			}
-			if next.kind == kindTeamCred && best.kind != kindTeamCred {
-				if next.open || next.end > best.end || (!best.open && next.end >= best.end) {
-					best = next
-				}
-				return
-			}
-			if best.kind == kindTeamCred && next.kind != kindTeamCred {
-				if !best.open && (next.open || next.end > best.end) {
-					best = next
-				}
-				return
-			}
-			if next.end > best.end || (next.end == best.end && next.open && !best.open) {
-				best = next
-			}
+// candidateAt collects the strongest candidate starting at index (or whose
+// URI scheme separator is at index, yielding start < index).
+func candidateAt(buf []byte, index int, mode scanMode, set *credentialSet) (candidate, bool) {
+	var best candidate
+	found := false
+	consider := func(next candidate) {
+		if !found {
+			best = next
+			found = true
+			return
 		}
+		if next.start != best.start {
+			if next.start < best.start {
+				best = next
+			}
+			return
+		}
+		if next.kind == kindTeamCred && best.kind != kindTeamCred {
+			if next.open || next.end > best.end || (!best.open && next.end >= best.end) {
+				best = next
+			}
+			return
+		}
+		if best.kind == kindTeamCred && next.kind != kindTeamCred {
+			if !best.open && (next.open || next.end > best.end) {
+				best = next
+			}
+			return
+		}
+		if next.end > best.end || (next.end == best.end && next.open && !best.open) {
+			best = next
+		}
+	}
 
-		if set != nil {
-			if credCand, ok := matchExactCandidate(buf, index, final, set); ok {
-				consider(credCand)
-			}
+	if set != nil {
+		if credCand, ok := matchExactCandidate(buf, index, mode, set); ok {
+			consider(credCand)
 		}
-		if buf[index] == ':' && index+2 < len(buf) && buf[index+1] == '/' && buf[index+2] == '/' {
-			if found, ok := parseURICandidate(buf, index, final); ok {
-				consider(found)
-			}
+	}
+	if buf[index] == ':' && index+2 < len(buf) && buf[index+1] == '/' && buf[index+2] == '/' {
+		if foundURI, ok := parseURICandidate(buf, index, mode); ok {
+			consider(foundURI)
 		}
-		if buf[index] == '-' && bytes.HasPrefix(buf[index:], pemBeginBytes) {
-			if found, ok := parsePEMCandidate(buf, index); ok {
-				consider(found)
-			}
+	}
+	if buf[index] == '-' && bytes.HasPrefix(buf[index:], pemBeginBytes) {
+		if foundPEM, ok := parsePEMCandidate(buf, index); ok {
+			consider(foundPEM)
 		}
-		for _, starter := range starterIndex[buf[index]] {
-			if !hasStart(buf, index, starter.sets) {
-				continue
-			}
-			end := tokenSpanEnd(buf, index)
-			consider(candidate{start: index, end: end, kind: starter.kind, open: !final && end == len(buf)})
+	}
+	for _, starter := range starterIndex[buf[index]] {
+		if !hasStart(buf, index, starter.sets) {
+			continue
+		}
+		end := tokenSpanEnd(buf, index)
+		consider(candidate{start: index, end: end, kind: starter.kind, open: mode == scanStream && end == len(buf)})
+		break
+	}
+	return best, found
+}
+
+// firstCandidate returns the earliest span a complete detector could still
+// accept once more bytes arrive, coalescing any overlapping spans that begin
+// strictly inside it so a heuristic starting just before a registered exact
+// credential can never consume its prefix and release its tail.
+func firstCandidate(buf []byte, mode scanMode, set *credentialSet) (candidate, bool) {
+	var best candidate
+	found := false
+	for index := range len(buf) {
+		if cand, ok := candidateAt(buf, index, mode, set); ok {
+			best = cand
+			found = true
 			break
 		}
-		if found {
-			return best, true
+	}
+	if !found {
+		return candidate{}, false
+	}
+	return coalesceOverlaps(buf, best, mode, set), true
+}
+
+// resolveNextSpan chooses the earliest match or candidate in buf and resolves
+// all overlapping spans across start offsets before any bytes are committed.
+func resolveNextSpan(buf []byte, mode scanMode, set *credentialSet) (candidate, bool) {
+	foundMatch, hasMatch := firstMatch(buf, set)
+	foundCandidate, hasCandidate := firstCandidate(buf, mode, set)
+	if !hasMatch && !hasCandidate {
+		return candidate{}, false
+	}
+	var chosen candidate
+	if hasCandidate && (!hasMatch || foundCandidate.start < foundMatch.start ||
+		(foundCandidate.start == foundMatch.start && (foundCandidate.open || foundCandidate.end >= foundMatch.end))) {
+		chosen = foundCandidate
+	} else {
+		chosen = candidate{
+			start: foundMatch.start,
+			end:   foundMatch.end,
+			kind:  foundMatch.kind,
+			open:  false,
 		}
+	}
+	return coalesceOverlaps(buf, chosen, mode, set), true
+}
+
+// coalesceOverlaps scans every start offset strictly inside [best.start, best.end)
+// so an overlapping exact credential (or longer/open candidate) starting after
+// best.start extends best instead of losing its prefix and leaking its tail.
+func coalesceOverlaps(buf []byte, best candidate, mode scanMode, set *credentialSet) candidate {
+	if best.end <= best.start {
+		best.end = len(buf)
+	}
+	if best.end > len(buf) {
+		best.end = len(buf)
+	}
+	for pos := best.start + 1; pos < best.end; pos++ {
+		ov, ok := overlapCandidateAt(buf, pos, mode, set)
+		if !ok {
+			continue
+		}
+		if ov.end > best.end {
+			best.end = ov.end
+			if ov.kind == kindTeamCred {
+				best.kind = kindTeamCred
+			}
+		}
+		if ov.open {
+			if !best.open {
+				best.open = true
+				best.kind = ov.kind
+				best.conts = ov.conts
+				best.label = ov.label
+				best.headerDone = ov.headerDone
+				if ov.end > best.end {
+					best.end = ov.end
+				}
+			} else if ov.kind == kindTeamCred {
+				if best.kind == kindTeamCred {
+					best.conts = append(best.conts, ov.conts...)
+				} else {
+					best.kind = kindTeamCred
+					best.conts = ov.conts
+				}
+			} else if best.kind != kindTeamCred && ov.kind == kindPEM {
+				best.kind = kindPEM
+				best.label = ov.label
+				best.headerDone = ov.headerDone
+			}
+		}
+	}
+	return best
+}
+
+// overlapCandidateAt checks for overlapping credentials/detectors starting at
+// pos inside an already-selected span. Unlike candidateAt, it skips URI
+// scheme-backtracking because a URI starting earlier would already have been
+// found before best.start, and skips same-token starters already inside best.
+func overlapCandidateAt(buf []byte, pos int, mode scanMode, set *credentialSet) (candidate, bool) {
+	if set != nil {
+		if credCand, ok := matchExactCandidate(buf, pos, mode, set); ok {
+			return credCand, true
+		}
+	}
+	if buf[pos] == '-' && bytes.HasPrefix(buf[pos:], pemBeginBytes) {
+		if foundPEM, ok := parsePEMCandidate(buf, pos); ok {
+			return foundPEM, true
+		}
+	}
+	if buf[pos] == ':' && pos+2 < len(buf) && buf[pos+1] == '/' && buf[pos+2] == '/' {
+		if foundURI, ok := parseURICandidate(buf, pos, mode); ok {
+			return foundURI, true
+		}
+	}
+	for _, starter := range starterIndex[buf[pos]] {
+		if !hasStart(buf, pos, starter.sets) {
+			continue
+		}
+		end := tokenSpanEnd(buf, pos)
+		return candidate{start: pos, end: end, kind: starter.kind, open: mode == scanStream && end == len(buf)}, true
 	}
 	return candidate{}, false
 }
 
 // matchExactCandidate finds all exact credentials starting at index: complete
-// matches and/or open prefixes. Because set.values is sorted longest-first,
-// when open continuations exist (and !final) we keep them open so a shorter
-// complete credential or literal starter cannot cut off a longer credential.
-func matchExactCandidate(buf []byte, index int, final bool, set *credentialSet) (candidate, bool) {
+// matches and/or open prefixes. During streaming (scanStream) and stream flush
+// (scanFlush), open prefixes stay open so a shorter complete credential or
+// literal starter cannot cut off a longer credential, and a shutdown flush
+// withholds any active exact-credential prefix held during Feed.
+func matchExactCandidate(buf []byte, index int, mode scanMode, set *credentialSet) (candidate, bool) {
 	remainder := buf[index:]
-	var openValues [][]byte
+	var openConts []credContinuation
 	longestComplete := 0
 	for _, valueIndex := range set.starts[buf[index]] {
 		value := set.values[valueIndex]
 		if len(remainder) < len(value) {
 			if bytes.Equal(remainder, value[:len(remainder)]) {
-				openValues = append(openValues, value)
+				openConts = append(openConts, credContinuation{value: value, offset: len(remainder)})
 			}
 			continue
 		}
@@ -268,14 +408,13 @@ func matchExactCandidate(buf []byte, index int, final bool, set *credentialSet) 
 			longestComplete = len(value)
 		}
 	}
-	if len(openValues) > 0 && !final {
+	if len(openConts) > 0 && mode != scanComplete {
 		return candidate{
-			start:    index,
-			end:      len(buf),
-			kind:     kindTeamCred,
-			open:     true,
-			values:   openValues,
-			progress: len(remainder),
+			start: index,
+			end:   len(buf),
+			kind:  kindTeamCred,
+			open:  true,
+			conts: openConts,
 		}, true
 	}
 	if longestComplete > 0 {
@@ -339,13 +478,14 @@ func buildPEMEndMarker(label []byte) []byte {
 	return marker
 }
 
-// parseURICandidate reports a userinfo span. An authority that still runs to
-// the end of the buffer stays a candidate even for the final chunk: without
-// the userinfo separator the password may be complete but unseparated.
-// Its character boundary matches the URI regex exactly: only '/', whitespace,
-// or URI terminators end the userinfo scan before '@', so '?' or '#' inside a
-// password never split the candidate ahead of '@'.
-func parseURICandidate(buf []byte, colon int, final bool) (candidate, bool) {
+// parseURICandidate implements the single unified URI userinfo grammar shared
+// by both complete matching (firstMatch) and streaming candidate scanning.
+// Before '@', authority scanning allows ';' (as well as '?' and '#') inside
+// userinfo passwords and stops only on '/' or non-semicolon authority stops.
+// Once '@' is observed, any URI terminator (including ';') ends the URI span.
+// An authority with ':' that still runs to the end of the buffer stays open
+// even at flush/complete so an unseparated password is withheld, never emitted.
+func parseURICandidate(buf []byte, colon int, mode scanMode) (candidate, bool) {
 	schemeStart := colon
 	for schemeStart > 0 && isSchemeByte(buf[schemeStart-1]) {
 		schemeStart--
@@ -354,33 +494,43 @@ func parseURICandidate(buf []byte, colon int, final bool) (candidate, bool) {
 		return candidate{}, false
 	}
 	authorityStart := colon + 3
-	authorityEnd := authorityStart
-	for authorityEnd < len(buf) {
-		current := buf[authorityEnd]
-		if current == '/' || isURITerminator(current) {
+	lastAt := -1
+	pos := authorityStart
+	for pos < len(buf) {
+		current := buf[pos]
+		if current == '/' || isURIAuthorityStop(current) {
 			break
 		}
-		authorityEnd++
+		if current == '@' {
+			lastAt = pos
+			pos++
+			continue
+		}
+		if lastAt >= 0 && isURITerminator(current) {
+			break
+		}
+		pos++
 	}
-	authority := buf[authorityStart:authorityEnd]
-	at := bytes.LastIndexByte(authority, '@')
-	if at < 0 {
-		if authorityEnd == len(buf) && bytes.IndexByte(authority, ':') >= 0 {
+	if lastAt < 0 {
+		authority := buf[authorityStart:pos]
+		if pos == len(buf) && bytes.IndexByte(authority, ':') >= 0 {
 			return candidate{start: schemeStart, end: len(buf), kind: kindURI, open: true}, true
 		}
-		if authorityEnd == len(buf) && !final {
+		if pos == len(buf) && mode == scanStream {
 			return candidate{start: schemeStart, end: len(buf), kind: kindURI, open: true}, true
 		}
 		return candidate{}, false
 	}
-	if bytes.IndexByte(authority[:at], ':') < 0 {
+	userinfo := buf[authorityStart:lastAt]
+	colonIdx := bytes.IndexByte(userinfo, ':')
+	if colonIdx <= 0 || colonIdx+1 >= len(userinfo) {
 		return candidate{}, false
 	}
-	end := authorityEnd
+	end := pos
 	for end < len(buf) && !isURITerminator(buf[end]) {
 		end++
 	}
-	return candidate{start: schemeStart, end: end, kind: kindURI, open: !final && end == len(buf)}, true
+	return candidate{start: schemeStart, end: end, kind: kindURI, open: mode == scanStream && end == len(buf)}, true
 }
 
 // suffixHold reports how many trailing bytes could still begin a detector.
@@ -456,10 +606,14 @@ func isSpanByte(value byte) bool {
 	return isASCIILetter(value) || (value >= '0' && value <= '9')
 }
 
-func isURITerminator(value byte) bool {
+func isURIAuthorityStop(value byte) bool {
 	switch value {
-	case ' ', '\t', '\r', '\n', '"', '\'', '<', '>', '`', ')', ']', '}', ',', ';':
+	case ' ', '\t', '\r', '\n', '"', '\'', '<', '>', '`', ')', ']', '}', ',':
 		return true
 	}
 	return false
+}
+
+func isURITerminator(value byte) bool {
+	return value == ';' || isURIAuthorityStop(value)
 }

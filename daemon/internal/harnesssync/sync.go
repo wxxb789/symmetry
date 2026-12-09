@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -83,6 +84,7 @@ type Engine struct {
 	BundleRoot  string
 	Approvals   []ExecutableApprovalRecord
 	Now         func() time.Time
+	mu          sync.Mutex
 }
 
 func (engine *Engine) now() time.Time {
@@ -132,9 +134,6 @@ func (engine *Engine) planRevision(root *os.Root, revision BundleRevision, state
 	resolvedTargets := make(map[string]string, len(revision.Artifacts))
 	for _, artifact := range sortedArtifacts(revision.Artifacts) {
 		if err := ensureNoSymlinkParent(root, artifact.TargetPath); err != nil {
-			return SyncPlan{}, err
-		}
-		if err := reconcileDirectorySwap(root, artifact.TargetPath); err != nil {
 			return SyncPlan{}, err
 		}
 		action, err := engine.planArtifact(root, revision, artifact, state)
@@ -230,6 +229,17 @@ func (engine *Engine) planOwnedArtifact(root *os.Root, artifact Artifact, isDire
 	}
 	info, err := root.Lstat(artifact.TargetPath)
 	if errors.Is(err, fs.ErrNotExist) {
+		if isDirectory {
+			// Read-only Plan never mutates disk; if an interrupted daemon-owned
+			// swap left a verified backup in .symmetry-txn, report Update so
+			// Apply's serialized recovery reconciles it cleanly.
+			if pending, pErr := hasPendingOwnedDirectorySwap(root, artifact.TargetPath, artifact.ID); pErr != nil {
+				return PlanAction{}, pErr
+			} else if pending {
+				action.Action = ActionUpdate
+				return action, nil
+			}
+		}
 		action.Action = ActionInstall
 		return action, nil
 	}
@@ -312,6 +322,8 @@ func receiptMatches(receipt, expected ProvenanceEntry) bool {
 // state, refuses any supplied plan that does not match it, and writes only
 // owned artifacts. Mixed-config bodies are never written here.
 func (engine *Engine) Apply(revision BundleRevision, plan SyncPlan, state ManagedState) (ApplyResult, error) {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
 	sealed, err := sealedRevision(revision)
 	if err != nil {
 		return ApplyResult{}, err
@@ -327,6 +339,13 @@ func (engine *Engine) Apply(revision BundleRevision, plan SyncPlan, state Manage
 		return ApplyResult{}, err
 	}
 	defer root.Close()
+	for _, artifact := range sortedArtifacts(sealed.Artifacts) {
+		if artifact.Kind == ArtifactSkill || len(artifact.Files) > 1 {
+			if err := reconcileDirectorySwap(root, artifact.TargetPath, artifact.ID); err != nil {
+				return ApplyResult{}, err
+			}
+		}
+	}
 	derived, err := engine.planRevision(root, sealed, state)
 	if err != nil {
 		return ApplyResult{}, err
@@ -376,6 +395,30 @@ func (engine *Engine) Apply(revision BundleRevision, plan SyncPlan, state Manage
 		}
 	}
 	return result, nil
+}
+
+// ReconcileInterruptedSwaps runs serialized recovery for any interrupted
+// daemon-owned directory swaps belonging to revision's directory artifacts.
+func (engine *Engine) ReconcileInterruptedSwaps(revision BundleRevision) error {
+	engine.mu.Lock()
+	defer engine.mu.Unlock()
+	sealed, err := sealedRevision(revision)
+	if err != nil {
+		return err
+	}
+	root, err := engine.managedRoot()
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for _, artifact := range sortedArtifacts(sealed.Artifacts) {
+		if artifact.Kind == ArtifactSkill || len(artifact.Files) > 1 {
+			if err := reconcileDirectorySwap(root, artifact.TargetPath, artifact.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (engine *Engine) writeArtifact(root *os.Root, artifact Artifact, entry ProvenanceEntry, install bool, state ManagedState) error {
@@ -450,17 +493,25 @@ func provenanceFor(revision BundleRevision, artifact Artifact, receivedAt time.T
 }
 
 func writeArtifactDirectory(root *os.Root, artifact Artifact, entry ProvenanceEntry, install bool) error {
-	if err := reconcileDirectorySwap(root, artifact.TargetPath); err != nil {
+	if err := reconcileDirectorySwap(root, artifact.TargetPath, artifact.ID); err != nil {
 		return err
 	}
-	if info, err := root.Lstat(artifact.TargetPath); err == nil {
+	parentRoot, baseName, err := openNonReparseParent(root, artifact.TargetPath, true)
+	if err != nil {
+		return err
+	}
+	defer parentRoot.Close()
+	if info, err := parentRoot.Lstat(baseName); err == nil {
 		if install {
 			return ErrUnmanagedCollision
 		}
 		if !info.IsDir() {
 			return ErrUnmanagedCollision
 		}
-		receipt, ok, err := readProvenanceReceipt(root, artifact.TargetPath)
+		if reparse, rErr := isPlatformReparsePoint(parentRoot, baseName); rErr == nil && reparse {
+			return fmt.Errorf("%w: target %s is a reparse point", ErrUnsafePath, artifact.TargetPath)
+		}
+		receipt, ok, err := readProvenanceReceipt(parentRoot, baseName)
 		if err != nil {
 			return err
 		}
@@ -470,181 +521,64 @@ func writeArtifactDirectory(root *os.Root, artifact Artifact, entry ProvenanceEn
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if parent := path.Dir(artifact.TargetPath); parent != "." {
-		if err := ensureNoSymlinkParent(root, parent); err != nil {
+	if install {
+		temporary, err := newTempDir(parentRoot, ".", ".symmetry-stage-")
+		if err != nil {
 			return err
 		}
-		if err := root.MkdirAll(parent, 0o755); err != nil {
+		cleanup := true
+		defer func() {
+			if cleanup {
+				_ = parentRoot.RemoveAll(temporary)
+			}
+		}()
+		if err := writeArtifactFiles(parentRoot, temporary, artifact.Files); err != nil {
 			return err
 		}
+		receipt, err := json.MarshalIndent(entry, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := writeFileInRoot(parentRoot, path.Join(temporary, provenanceFileName), append(receipt, '\n'), 0o644); err != nil {
+			return err
+		}
+		if err := renameNoReplaceDir(parentRoot, temporary, baseName); err != nil {
+			return err
+		}
+		cleanup = false
+		return nil
 	}
-	temporary, err := newTempDir(root, path.Dir(artifact.TargetPath), ".symmetry-stage-")
+
+	txnRoot, err := openSubRoot(root, txnNamespaceDir, 0o700)
 	if err != nil {
+		return err
+	}
+	defer txnRoot.Close()
+	txnID := randomSuffix()
+	stagedRel := txnStagedName(artifact.TargetPath, txnID)
+	if err := txnRoot.Mkdir(stagedRel, 0o700); err != nil {
 		return err
 	}
 	cleanup := true
 	defer func() {
 		if cleanup {
-			_ = root.RemoveAll(temporary)
+			_ = txnRoot.RemoveAll(stagedRel)
 		}
 	}()
-	if err := writeArtifactFiles(root, temporary, artifact.Files); err != nil {
+	if err := writeArtifactFiles(txnRoot, stagedRel, artifact.Files); err != nil {
 		return err
 	}
 	receipt, err := json.MarshalIndent(entry, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := writeFileInRoot(root, path.Join(temporary, provenanceFileName), append(receipt, '\n'), 0o644); err != nil {
+	if err := writeFileInRoot(txnRoot, path.Join(stagedRel, provenanceFileName), append(receipt, '\n'), 0o644); err != nil {
 		return err
 	}
-	if err := publishDirectory(root, artifact.TargetPath, temporary, install); err != nil {
+	if err := publishDirectoryUpdate(root, txnRoot, parentRoot, artifact.TargetPath, baseName, artifact.ID, txnID, nil); err != nil {
 		return err
 	}
 	cleanup = false
-	return nil
-}
-
-type directorySwapReceipt struct {
-	Target string `json:"target"`
-	Backup string `json:"backup"`
-	Staged string `json:"staged"`
-}
-
-func swapReceiptPath(target string) string {
-	parent := path.Dir(target)
-	base := path.Base(target)
-	return path.Join(parent, ".symmetry-swap-"+base+".json")
-}
-
-func swapBackupPath(target string) string {
-	parent := path.Dir(target)
-	base := path.Base(target)
-	return path.Join(parent, ".symmetry-backup-"+base)
-}
-
-// reconcileDirectorySwap completes or rolls back a previously interrupted
-// directory swap using the deterministic swap receipt inside the managed root.
-func reconcileDirectorySwap(root *os.Root, target string) error {
-	receiptPath := swapReceiptPath(target)
-	info, err := root.Lstat(receiptPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if info.Mode()&fs.ModeSymlink != 0 {
-		return fmt.Errorf("%w: swap receipt %s is a symlink", ErrUnsafePath, receiptPath)
-	}
-	raw, err := root.ReadFile(receiptPath)
-	if err != nil {
-		return err
-	}
-	var receipt directorySwapReceipt
-	if err := json.Unmarshal(raw, &receipt); err != nil {
-		return fmt.Errorf("%w: corrupt swap receipt %s: %v", ErrBundleIntegrity, receiptPath, err)
-	}
-	if receipt.Target != target || receipt.Backup == "" {
-		return fmt.Errorf("%w: invalid swap receipt %s", ErrBundleIntegrity, receiptPath)
-	}
-	_, targetErr := root.Lstat(target)
-	targetExists := targetErr == nil
-	if targetErr != nil && !errors.Is(targetErr, fs.ErrNotExist) {
-		return targetErr
-	}
-	_, backupErr := root.Lstat(receipt.Backup)
-	backupExists := backupErr == nil
-	if backupErr != nil && !errors.Is(backupErr, fs.ErrNotExist) {
-		return backupErr
-	}
-	// If crash occurred after moving live target to backup and before moving
-	// staged tree into target, restore the previous valid projection.
-	if !targetExists && backupExists {
-		if err := root.Rename(receipt.Backup, target); err != nil {
-			return fmt.Errorf("harnesssync: restore interrupted directory swap %s: %w", target, err)
-		}
-		backupExists = false
-	}
-	if backupExists {
-		_ = root.RemoveAll(receipt.Backup)
-	}
-	if receipt.Staged != "" && receipt.Staged != target {
-		_ = root.RemoveAll(receipt.Staged)
-	}
-	return root.Remove(receiptPath)
-}
-
-// publishDirectory keeps the previous owned tree via a deterministic swap
-// receipt and backup path inside the root so crash interruption before or
-// after the first rename is deterministically recoverable on next entry.
-func publishDirectory(root *os.Root, target, temporary string, install bool) error {
-	if err := reconcileDirectorySwap(root, target); err != nil {
-		return err
-	}
-	if install {
-		// Install must never overwrite an existing target.
-		if _, err := root.Lstat(target); err == nil {
-			return ErrUnmanagedCollision
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		return root.Rename(temporary, target)
-	}
-	return publishDirectoryWithHook(root, target, temporary, nil)
-}
-
-// publishDirectoryWithHook allows tests to simulate a daemon exit at either
-// rename boundary ("before_first_rename" or "after_first_rename").
-func publishDirectoryWithHook(root *os.Root, target, temporary string, crashAt func(stage string) error) error {
-	receiptPath := swapReceiptPath(target)
-	backupPath := swapBackupPath(target)
-	hadTarget := false
-	if _, err := root.Lstat(target); err == nil {
-		hadTarget = true
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if hadTarget {
-		receiptBytes, err := json.Marshal(directorySwapReceipt{
-			Target: target,
-			Backup: backupPath,
-			Staged: temporary,
-		})
-		if err != nil {
-			return err
-		}
-		if err := writeFileInRoot(root, receiptPath, receiptBytes, 0o600); err != nil {
-			return err
-		}
-		if crashAt != nil {
-			if err := crashAt("before_first_rename"); err != nil {
-				return err
-			}
-		}
-		if err := root.Rename(target, backupPath); err != nil {
-			_ = root.Remove(receiptPath)
-			return err
-		}
-		if crashAt != nil {
-			if err := crashAt("after_first_rename"); err != nil {
-				return err
-			}
-		}
-	}
-	if err := root.Rename(temporary, target); err != nil {
-		if hadTarget {
-			if restoreErr := root.Rename(backupPath, target); restoreErr != nil {
-				return fmt.Errorf("harnesssync: publish %s failed (%v) and restore failed (%w)", target, err, restoreErr)
-			}
-			_ = root.Remove(receiptPath)
-		}
-		return err
-	}
-	if hadTarget {
-		_ = root.RemoveAll(backupPath)
-		_ = root.Remove(receiptPath)
-	}
 	return nil
 }
 
@@ -682,40 +616,24 @@ func writeFileInRoot(root *os.Root, destination string, content []byte, mode fs.
 }
 
 func writeFileAtomically(root *os.Root, relative string, content []byte, mode fs.FileMode, createExclusive bool) error {
-	parent := path.Dir(relative)
-	if parent != "." {
-		if err := ensureNoSymlinkParent(root, parent); err != nil {
-			return err
-		}
-		if err := root.MkdirAll(parent, 0o755); err != nil {
-			return err
-		}
-	}
-	if createExclusive {
-		file, err := root.OpenFile(relative, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-		if err != nil {
-			if errors.Is(err, fs.ErrExist) {
-				return ErrUnmanagedCollision
-			}
-			return err
-		}
-		if _, err := file.Write(content); err != nil {
-			_ = file.Close()
-			_ = root.Remove(relative)
-			return err
-		}
-		if err := file.Close(); err != nil {
-			_ = root.Remove(relative)
-			return err
-		}
-		return root.Chmod(relative, mode)
-	}
-	temporary := path.Join(parent, ".symmetry-"+randomSuffix()+".tmp")
-	if err := writeFileInRoot(root, temporary, content, mode); err != nil {
+	parentRoot, baseName, err := openNonReparseParent(root, relative, true)
+	if err != nil {
 		return err
 	}
-	if err := root.Rename(temporary, relative); err != nil {
-		_ = root.Remove(temporary)
+	defer parentRoot.Close()
+	if createExclusive {
+		return createExclusiveFileAtomically(parentRoot, baseName, content, mode)
+	}
+	temporary := ".symmetry-" + randomSuffix() + ".tmp"
+	if err := writeFileInRoot(parentRoot, temporary, content, mode); err != nil {
+		return err
+	}
+	if reparse, rErr := isPlatformReparsePoint(parentRoot, baseName); rErr == nil && reparse {
+		_ = parentRoot.Remove(temporary)
+		return fmt.Errorf("%w: target %s is a reparse point", ErrUnsafePath, relative)
+	}
+	if err := parentRoot.Rename(temporary, baseName); err != nil {
+		_ = parentRoot.Remove(temporary)
 		return err
 	}
 	return nil

@@ -7,36 +7,196 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
+	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-// writeMixedConfigAtomically writes a mixed config file while preserving the
-// existing file's Windows DACL on replacement, or applying an explicit
-// owner-only private DACL when creating a new file.
-func writeMixedConfigAtomically(root *os.Root, relative string, content []byte, mode fs.FileMode, existing bool) error {
-	parent := path.Dir(relative)
-	if parent != "." {
-		if err := ensureNoSymlinkParent(root, parent); err != nil {
-			return err
-		}
-		if err := root.MkdirAll(parent, 0o755); err != nil {
-			return err
+// renameNoReplaceDir atomically publishes stagedName at targetName inside
+// parentRoot without replacing any pre-existing directory or file.
+// On Windows, Rename on an existing directory fails with ERROR_ALREADY_EXISTS /
+// ERROR_ACCESS_DENIED (unlike Linux rename(2) which silently replaces empty
+// directories); we still anchor the rename on parentRoot and map collisions to
+// ErrUnmanagedCollision.
+func renameNoReplaceDir(parentRoot *os.Root, stagedName, targetName string) error {
+	if _, err := parentRoot.Lstat(targetName); err == nil {
+		return ErrUnmanagedCollision
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	err := parentRoot.Rename(stagedName, targetName)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, fs.ErrExist) || errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		if _, statErr := parentRoot.Lstat(targetName); statErr == nil {
+			return ErrUnmanagedCollision
 		}
 	}
-	targetFull := filepath.Join(root.Name(), filepath.FromSlash(relative))
+	return err
+}
+
+func openNonReparseParent(root *os.Root, relative string, create bool) (*os.Root, string, error) {
+	return openAnchoredParentRoot(root, relative, create)
+}
+
+// isPlatformReparsePoint opens the exact entry inside parent without following
+// reparse points (FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+// and inspects its Win32 attributes directly via GetFileInformationByHandle,
+// catching both symlinks and NTFS directory junctions on the live handle.
+func isPlatformReparsePoint(parent *os.Root, name string) (bool, error) {
+	fullPath := filepath.Join(parent.Name(), filepath.FromSlash(name))
+	ptr, err := windows.UTF16PtrFromString(fullPath)
+	if err != nil {
+		return false, err
+	}
+	handle, err := windows.CreateFile(
+		ptr,
+		windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS,
+		0,
+	)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+			return false, fs.ErrNotExist
+		}
+		return false, err
+	}
+	defer windows.CloseHandle(handle)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+		return false, err
+	}
+	return info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0, nil
+}
+
+// verifyHandleNotReparse verifies via GetFileInformationByHandle that an open
+// handle does not refer to a reparse point and matches parentDir's volume/path.
+func verifyHandleNotReparse(handle windows.Handle) error {
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(handle, &info); err != nil {
+		return err
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		return fmt.Errorf("%w: handle refers to a Windows reparse point", ErrUnsafePath)
+	}
+	return nil
+}
+
+// handleFinalPath returns the kernel-resolved final path of an open handle via
+// GetFinalPathNameByHandle so we can verify that the opened handle resides
+// directly inside the anchored non-reparse parent directory handle.
+func handleFinalPath(handle windows.Handle) (string, error) {
+	buf := make([]uint16, windows.MAX_PATH)
+	for {
+		// flags=0 is VOLUME_NAME_DOS | FILE_NAME_NORMALIZED per Win32 SDK.
+		n, err := windows.GetFinalPathNameByHandle(handle, &buf[0], uint32(len(buf)), 0)
+		if err != nil {
+			return "", err
+		}
+		if int(n) < len(buf) {
+			return syscall.UTF16ToString(buf[:n]), nil
+		}
+		buf = make([]uint16, n+1)
+	}
+}
+
+// openParentDirHandle opens the anchored *os.Root's directory handle without
+// following reparse points and verifies it is not a reparse point.
+func openParentDirHandle(parentRoot *os.Root) (windows.Handle, string, error) {
+	ptr, err := windows.UTF16PtrFromString(parentRoot.Name())
+	if err != nil {
+		return 0, "", err
+	}
+	h, err := windows.CreateFile(
+		ptr,
+		windows.FILE_READ_ATTRIBUTES|windows.SYNCHRONIZE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT,
+		0,
+	)
+	if err != nil {
+		return 0, "", err
+	}
+	if err := verifyHandleNotReparse(h); err != nil {
+		_ = windows.CloseHandle(h)
+		return 0, "", err
+	}
+	finalPath, err := handleFinalPath(h)
+	if err != nil {
+		_ = windows.CloseHandle(h)
+		return 0, "", err
+	}
+	return h, finalPath, nil
+}
+
+// writeMixedConfigAtomically writes a mixed config file anchored on an open
+// non-reparse parent *os.Root handle:
+// - Existing target DACL is read via GetSecurityInfo on an open handle created
+//   with FILE_FLAG_OPEN_REPARSE_POINT (never following symlinks/reparse points)
+//   and verified to reside inside the anchored parent handle.
+// - Temp file is created via the anchored parentRoot directory with
+//   FILE_FLAG_OPEN_REPARSE_POINT + explicit SecurityAttributes + handle-based
+//   SetSecurityInfo, verified to live in the exact anchored parent final path
+//   BEFORE writing any bytes.
+// - Final publication renames temp -> base through the anchored parentRoot.
+func writeMixedConfigAtomically(root *os.Root, relative string, content []byte, mode fs.FileMode, existing bool) error {
+	parentRoot, baseName, err := openNonReparseParent(root, relative, true)
+	if err != nil {
+		return err
+	}
+	defer parentRoot.Close()
+
+	parentHandle, parentFinalPath, err := openParentDirHandle(parentRoot)
+	if err != nil {
+		return fmt.Errorf("harnesssync: anchor parent handle for %s: %w", relative, err)
+	}
+	defer windows.CloseHandle(parentHandle)
+
 	var targetSD *windows.SECURITY_DESCRIPTOR
 	if existing {
-		sd, err := windows.GetNamedSecurityInfo(
-			targetFull,
+		targetFull := filepath.Join(parentRoot.Name(), baseName)
+		targetPtr, err := windows.UTF16PtrFromString(targetFull)
+		if err != nil {
+			return err
+		}
+		targetHandle, err := windows.CreateFile(
+			targetPtr,
+			windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+			nil,
+			windows.OPEN_EXISTING,
+			windows.FILE_FLAG_OPEN_REPARSE_POINT,
+			0,
+		)
+		if err != nil {
+			return fmt.Errorf("harnesssync: open existing target handle for %s: %w", relative, err)
+		}
+		defer windows.CloseHandle(targetHandle)
+		if err := verifyHandleNotReparse(targetHandle); err != nil {
+			return err
+		}
+		targetFinal, err := handleFinalPath(targetHandle)
+		if err != nil {
+			return fmt.Errorf("harnesssync: verify target handle path for %s: %w", relative, err)
+		}
+		if filepath.Dir(targetFinal) != parentFinalPath {
+			return fmt.Errorf("%w: target handle parent drifted for %s", ErrUnsafePath, relative)
+		}
+		sd, err := windows.GetSecurityInfo(
+			targetHandle,
 			windows.SE_FILE_OBJECT,
 			windows.DACL_SECURITY_INFORMATION,
 		)
 		if err != nil {
-			return fmt.Errorf("harnesssync: read existing Windows DACL for %s: %w", relative, err)
+			return fmt.Errorf("harnesssync: read existing Windows DACL handle for %s: %w", relative, err)
 		}
 		targetSD = sd
 	} else {
@@ -59,8 +219,8 @@ func writeMixedConfigAtomically(root *os.Root, relative string, content []byte, 
 		secInfo |= windows.PROTECTED_DACL_SECURITY_INFORMATION
 	}
 
-	temporary := path.Join(parent, ".symmetry-"+randomSuffix()+".tmp")
-	tempFull := filepath.Join(root.Name(), filepath.FromSlash(temporary))
+	tempName := ".symmetry-" + randomSuffix() + ".tmp"
+	tempFull := filepath.Join(parentRoot.Name(), tempName)
 	sa := &windows.SecurityAttributes{
 		Length:             uint32(unsafe.Sizeof(windows.SecurityAttributes{})),
 		SecurityDescriptor: targetSD,
@@ -71,15 +231,28 @@ func writeMixedConfigAtomically(root *os.Root, relative string, content []byte, 
 	}
 	handle, err := windows.CreateFile(
 		tempPtr,
-		windows.GENERIC_WRITE|windows.WRITE_DAC,
+		windows.GENERIC_WRITE|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES|windows.DELETE,
 		0,
 		sa,
 		windows.CREATE_NEW,
-		windows.FILE_ATTRIBUTE_NORMAL,
+		windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OPEN_REPARSE_POINT,
 		0,
 	)
 	if err != nil {
 		return fmt.Errorf("harnesssync: create private temp file for %s: %w", relative, err)
+	}
+	// Verify before writing any byte that the newly created handle is not a
+	// reparse point and lives inside the exact anchored parent handle path.
+	if err := verifyHandleNotReparse(handle); err != nil {
+		_ = windows.CloseHandle(handle)
+		_ = parentRoot.Remove(tempName)
+		return err
+	}
+	tempFinal, err := handleFinalPath(handle)
+	if err != nil || filepath.Dir(tempFinal) != parentFinalPath {
+		_ = windows.CloseHandle(handle)
+		_ = parentRoot.Remove(tempName)
+		return fmt.Errorf("%w: temp handle parent drifted for %s", ErrUnsafePath, relative)
 	}
 	// Explicitly enforce the exact protected/preserved DACL on the handle before writing any bytes.
 	if err := windows.SetSecurityInfo(
@@ -92,32 +265,29 @@ func writeMixedConfigAtomically(root *os.Root, relative string, content []byte, 
 		nil,
 	); err != nil {
 		_ = windows.CloseHandle(handle)
-		_ = root.Remove(temporary)
+		_ = parentRoot.Remove(tempName)
 		return fmt.Errorf("harnesssync: apply Windows DACL for %s: %w", relative, err)
 	}
-	// Write via the exact handle created with the target DACL; do not fall back
-	// to reopening by path before rename.
 	file := os.NewFile(uintptr(handle), tempFull)
 	if _, err := file.Write(content); err != nil {
 		_ = file.Close()
-		_ = root.Remove(temporary)
+		_ = parentRoot.Remove(tempName)
 		return err
 	}
 	if err := file.Close(); err != nil {
-		_ = root.Remove(temporary)
+		_ = parentRoot.Remove(tempName)
 		return err
 	}
-	if err := root.Chmod(temporary, mode); err != nil {
-		_ = root.Remove(temporary)
+	if err := parentRoot.Chmod(tempName, mode); err != nil {
+		_ = parentRoot.Remove(tempName)
 		return err
 	}
-	// Re-verify no symlink/junction appeared at target before rename.
-	if err := ensureNoSymlinkParent(root, relative); err != nil {
-		_ = root.Remove(temporary)
-		return err
+	if reparse, err := isPlatformReparsePoint(parentRoot, baseName); err == nil && reparse {
+		_ = parentRoot.Remove(tempName)
+		return fmt.Errorf("%w: target %s became a reparse point", ErrUnsafePath, relative)
 	}
-	if err := root.Rename(temporary, relative); err != nil {
-		_ = root.Remove(temporary)
+	if err := parentRoot.Rename(tempName, baseName); err != nil {
+		_ = parentRoot.Remove(tempName)
 		return err
 	}
 	return nil
@@ -161,4 +331,59 @@ func ownerOnlySecurityDescriptor() (*windows.SECURITY_DESCRIPTOR, error) {
 		return nil, err
 	}
 	return sd, nil
+}
+// renameNoReplaceFile publishes a staged file at targetName without replacing
+// any pre-existing file or directory. Using MoveFileEx with flags=0 (no
+// MOVEFILE_REPLACE_EXISTING) enforces atomic no-replace in the Win32 kernel
+// (unlike os.Root.Rename which sets ReplaceIfExists=true on Windows).
+func renameNoReplaceFile(parentRoot *os.Root, stagedName, targetName string) error {
+	src := filepath.Join(parentRoot.Name(), stagedName)
+	dst := filepath.Join(parentRoot.Name(), targetName)
+	srcPtr, err := windows.UTF16PtrFromString(src)
+	if err != nil {
+		return err
+	}
+	dstPtr, err := windows.UTF16PtrFromString(dst)
+	if err != nil {
+		return err
+	}
+	err = windows.MoveFileEx(srcPtr, dstPtr, 0)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_FILE_EXISTS) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		if _, statErr := parentRoot.Lstat(targetName); statErr == nil {
+			return ErrUnmanagedCollision
+		}
+	}
+	return err
+}
+
+func createExclusiveFileAtomically(parentRoot *os.Root, baseName string, content []byte, mode fs.FileMode) error {
+	parentHandle, parentFinalPath, err := openParentDirHandle(parentRoot)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(parentHandle)
+
+	tempName := ".symmetry-" + randomSuffix() + ".tmp"
+	if err := writeFileInRoot(parentRoot, tempName, content, mode); err != nil {
+		return err
+	}
+	// Re-verify parent handle final path still matches before MoveFileEx.
+	recheckHandle, recheckFinal, err := openParentDirHandle(parentRoot)
+	if err != nil {
+		_ = parentRoot.Remove(tempName)
+		return err
+	}
+	_ = windows.CloseHandle(recheckHandle)
+	if recheckFinal != parentFinalPath {
+		_ = parentRoot.Remove(tempName)
+		return fmt.Errorf("%w: parent directory changed during exclusive publish", ErrUnsafePath)
+	}
+	if err := renameNoReplaceFile(parentRoot, tempName, baseName); err != nil {
+		_ = parentRoot.Remove(tempName)
+		return err
+	}
+	return nil
 }

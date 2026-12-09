@@ -316,3 +316,88 @@ func TestMixedConfigExecutableGateAndApprovalRevocation(t *testing.T) {
 		t.Fatalf("ApplyMerge(after approval revocation) error = %v, want ErrApprovalRequired", err)
 	}
 }
+
+// TestMixedConfigTypedSafeExportPolicy covers R3 P1-4:
+// - Opaque tokens in fields like model/description/url (old AND new values)
+//   never leak into ManagedPatch, ManagedValues, or UnifiedDiff.
+// - URLs with query credentials (?token=..., ?api_key=..., ?sig=...) or
+//   userinfo are masked in all three outputs; clean http/https URLs and
+//   controlled lowercase model identifiers pass through.
+// - Dynamic map keys under a managed subtree are never echoed in ManagedPatch,
+//   ManagedValues, or UnifiedDiff.
+func TestMixedConfigTypedSafeExportPolicy(t *testing.T) {
+	engine, _ := testEngine(t)
+	if err := os.MkdirAll(engine.ManagedRoot, 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	settingsPath := filepath.Join(engine.ManagedRoot, "settings.json")
+	existing := []byte(`{
+  "teamHarness": {
+    "model": "OLD-CANARY-TOKEN-MODEL",
+    "description": "OLD-CANARY-DESC-SECRET",
+    "url": "https://api.example.test/v1?token=OLD-QUERY-SECRET",
+    "OLD-DYNAMIC-SECRET-KEY": "OLD-DYN-VAL"
+  }
+}
+`)
+	if err := os.WriteFile(settingsPath, existing, 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	desired := []byte(`{
+  "teamHarness": {
+    "model": "NEW-CANARY-TOKEN-MODEL",
+    "description": "NEW-CANARY-DESC-SECRET",
+    "url": "https://api.example.test/v2?api_key=NEW-QUERY-SECRET",
+    "NEW-DYNAMIC-SECRET-KEY": "NEW-DYN-VAL",
+    "mode": "strict",
+    "endpoint": "https://clean.example.test/api"
+  }
+}`)
+	rev := sealRevision(t, BundleRevision{ID: "rev-safe-export", Revision: 1, Artifacts: []Artifact{{
+		ID: "settings", Kind: ArtifactRule, Scope: "team", TargetPath: "settings.json",
+		Files:       []ArtifactFile{{Path: "settings.json", Content: desired}},
+		MixedConfig: true,
+		ManagedKeys: []string{"teamHarness"},
+	}}})
+	plan, err := engine.Plan(rev, NewManagedState())
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	action := findAction(t, plan, "settings")
+	if action.Merge == nil || action.Action != ActionMergeRequired {
+		t.Fatalf("action = %+v, want merge_required", action)
+	}
+	managedValuesJSON, err := json.Marshal(action.Merge.ManagedValues)
+	if err != nil {
+		t.Fatalf("Marshal(ManagedValues) error = %v", err)
+	}
+	forbidden := []string{
+		"OLD-CANARY-TOKEN-MODEL",
+		"NEW-CANARY-TOKEN-MODEL",
+		"OLD-CANARY-DESC-SECRET",
+		"NEW-CANARY-DESC-SECRET",
+		"OLD-QUERY-SECRET",
+		"NEW-QUERY-SECRET",
+		"OLD-DYNAMIC-SECRET-KEY",
+		"NEW-DYNAMIC-SECRET-KEY",
+		"OLD-DYN-VAL",
+		"NEW-DYN-VAL",
+	}
+	for _, secret := range forbidden {
+		if bytes.Contains(action.Merge.ManagedPatch, []byte(secret)) {
+			t.Fatalf("ManagedPatch leaked %q: %s", secret, action.Merge.ManagedPatch)
+		}
+		if bytes.Contains(managedValuesJSON, []byte(secret)) {
+			t.Fatalf("ManagedValues leaked %q: %s", secret, managedValuesJSON)
+		}
+		if strings.Contains(action.Merge.UnifiedDiff, secret) {
+			t.Fatalf("UnifiedDiff leaked %q: %s", secret, action.Merge.UnifiedDiff)
+		}
+	}
+	if !bytes.Contains(managedValuesJSON, []byte("strict")) || !bytes.Contains(managedValuesJSON, []byte("https://clean.example.test/api")) {
+		t.Fatalf("ManagedValues dropped valid typed non-secret fields: %s", managedValuesJSON)
+	}
+	if !bytes.Contains(action.Merge.ManagedPatch, []byte(opaqueKeyMask)) || !bytes.Contains(action.Merge.ManagedPatch, []byte(sensitiveMask)) {
+		t.Fatalf("ManagedPatch missing fixed redaction markers: %s", action.Merge.ManagedPatch)
+	}
+}

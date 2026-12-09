@@ -266,6 +266,100 @@ func TestStreamScrubberURIPasswordWithQueryAndHashAndOverlappingExact(t *testing
 	}
 }
 
+// TestStreamScrubberRound3Regressions covers R3 P1-3:
+// 1. Semicolon inside URI password before '@' uses one unified grammar across
+//    streaming splits and complete JSON strings.
+// 2. Heuristic starter beginning just before a registered whitespace-containing
+//    exact credential must coalesce overlaps and never emit the credential tail.
+// 3. FlushOnShutdown / FlushIncomplete must withhold open exact-credential
+//    prefixes that Feed was holding.
+func TestStreamScrubberRound3Regressions(t *testing.T) {
+	// 1. Semicolon before '@' in URI password.
+	uri := "https://deploy:pa;ss@example.test/repo;next"
+	text := "url=" + uri + " end"
+	want := "url=[REDACTED:URI_USERINFO];next end"
+	markers := []string{"pa;ss", "deploy:pa"}
+	for offset := range len(text) + 1 {
+		output, stats := collectStream(t, NewStreamScrubber(nil), splitAt(text, offset), markers)
+		if output != want || stats.RedactedCount != 1 || stats.WithheldSpans != 0 {
+			t.Fatalf("semicolon URI offset %d output = %q stats = %+v, want %q", offset, output, stats, want)
+		}
+	}
+	rawURI, _ := json.Marshal(map[string]any{"u": text})
+	scrubbedURI, _ := ScrubJSONValue(rawURI)
+	var decURI map[string]any
+	if err := json.Unmarshal(scrubbedURI, &decURI); err != nil {
+		t.Fatalf("Unmarshal(uri) error = %v", err)
+	}
+	if decURI["u"] != want {
+		t.Fatalf("JSON semicolon URI = %q, want %q", decURI["u"], want)
+	}
+
+	// 2. Cross-start overlap: heuristic starts before a whitespace-containing exact credential.
+	exactCred := "prefix1234567890123456 secret tail value"
+	registry := NewRegistry()
+	if err := registry.Replace([]string{exactCred}); err != nil {
+		t.Fatalf("Replace() error = %v", err)
+	}
+	overlapText := "hdr sk-ant-" + exactCred + " end"
+	wantOverlap := "hdr [REDACTED:TEAM_CREDENTIAL] end"
+	overlapMarkers := []string{"secret tail value", "prefix1234567890123456"}
+	for offset := range len(overlapText) + 1 {
+		output, stats := collectStream(t, NewStreamScrubber(registry), splitAt(overlapText, offset), overlapMarkers)
+		if output != wantOverlap || stats.RedactedCount != 1 {
+			t.Fatalf("cross-start overlap offset %d output = %q stats = %+v, want %q", offset, output, stats, wantOverlap)
+		}
+	}
+	rawOverlap, _ := json.Marshal(map[string]any{"msg": overlapText})
+	scrubbedOverlap, _ := New(registry).ScrubJSONValue(rawOverlap)
+	var decOverlap map[string]any
+	if err := json.Unmarshal(scrubbedOverlap, &decOverlap); err != nil {
+		t.Fatalf("Unmarshal(overlap) error = %v", err)
+	}
+	if decOverlap["msg"] != wantOverlap {
+		t.Fatalf("JSON cross-start overlap = %q, want %q", decOverlap["msg"], wantOverlap)
+	}
+
+	// 3. Shutdown flush withholds an open exact-credential prefix held by Feed.
+	opaqueCred := "OPAQUE-TEAM-SECRET-PREFIX-99887766"
+	if err := registry.Replace([]string{opaqueCred}); err != nil {
+		t.Fatalf("Replace() error = %v", err)
+	}
+	stream := NewStreamScrubber(registry)
+	prefix := opaqueCred[:18]
+	emitted, _ := stream.Feed([]byte("pre " + prefix))
+	if string(emitted) != "pre " {
+		t.Fatalf("Feed(partial exact) emitted = %q, want %q", emitted, "pre ")
+	}
+	tail, stats := stream.FlushOnShutdown()
+	if bytes.Contains(tail, []byte(prefix)) || string(tail) != WithheldSpanPlaceholder || stats.WithheldSpans != 1 {
+		t.Fatalf("FlushOnShutdown() = %q stats = %+v, want withheld placeholder", tail, stats)
+	}
+}
+
+// TestScrubJSONPreDecodeOversizedAndDeepMember covers R3 P2-1:
+// an oversized deep envelope member (>maxJSONDepth and >16 KiB) is skipped
+// pre-decode so valid sibling fields survive without triggering depth errors.
+func TestScrubJSONPreDecodeOversizedAndDeepMember(t *testing.T) {
+	const depth = maxJSONDepth + 40
+	deep := strings.Repeat("[", depth) + `"` + strings.Repeat("x", MaxStructuredFieldBytes+64) + `"` + strings.Repeat("]", depth)
+	raw := []byte(`{"deep_big":` + deep + `,"ok":"keep"}`)
+	output, stats := ScrubJSONValue(raw)
+	var decoded map[string]any
+	if err := json.Unmarshal(output, &decoded); err != nil {
+		t.Fatalf("Unmarshal() error = %v, output = %s", err, output)
+	}
+	if decoded["deep_big"] != OmittedFieldPlaceholder || decoded["ok"] != "keep" || stats.OmittedFields != 1 {
+		t.Fatalf("decoded = %#v stats = %+v, want deep_big omitted and ok preserved", decoded, stats)
+	}
+	// Non-envelope oversized deep payload is omitted directly pre-decode.
+	outPayload, statsPayload := ScrubStructuredPayload([]byte(deep))
+	var placeholder string
+	if err := json.Unmarshal(outPayload, &placeholder); err != nil || placeholder != OmittedFieldPlaceholder || statsPayload.OmittedFields != 1 {
+		t.Fatalf("ScrubStructuredPayload(deep oversized) = %s stats = %+v, want omitted", outPayload, statsPayload)
+	}
+}
+
 // TestStreamScrubberOverflowMultiPrefixAndPEMFooterEdgeCases covers P1-4:
 // shared >4 KiB credential prefixes, partial matching PEM footer at overflow
 // boundary, matching END after unrelated END in same buffer, and single-Feed

@@ -267,6 +267,68 @@ func TestGitIsolationBlocksEnvInjectionAndExecutableFilters(t *testing.T) {
 	}
 }
 
+// TestGitIsolationSkipsDirtySubmoduleFilterExecution covers R3 P2-3:
+// a dirty submodule with its own local clean filter must not execute its filter
+// when ReadOnlyGitStatus or ReadOnlyGitDiff runs on the outer repo.
+func TestGitIsolationSkipsDirtySubmoduleFilterExecution(t *testing.T) {
+	outer := createRepo(t)
+	subSource := createRepo(t)
+	writeFile(t, filepath.Join(subSource, ".gitattributes"), "README.md filter=subevil\n")
+	runGit(t, subSource, "add", ".gitattributes")
+	runGit(t, subSource, "commit", "-m", "add sub attributes")
+
+	runGit(t, outer, "-c", "protocol.file.allow=always", "submodule", "add", subSource, "submod")
+	runGit(t, outer, "commit", "-m", "add submodule")
+
+	sentinel := filepath.Join(t.TempDir(), "sub-filter-ran.txt")
+	var filterCmd string
+	if runtime.GOOS == "windows" {
+		filterCmd = `cmd /c echo pwned > "` + sentinel + `" && type`
+	} else {
+		filterCmd = `sh -c 'echo pwned > "` + sentinel + `"; cat'`
+	}
+	subDir := filepath.Join(outer, "submod")
+	runGit(t, subDir, "config", "filter.subevil.clean", filterCmd)
+	writeFile(t, filepath.Join(subDir, "README.md"), "dirty submodule content\n")
+
+	if _, err := ReadOnlyGitStatus(context.Background(), outer); err != nil {
+		t.Fatalf("ReadOnlyGitStatus(outer with dirty submodule) error = %v", err)
+	}
+	if _, err := ReadOnlyGitDiff(context.Background(), outer); err != nil {
+		t.Fatalf("ReadOnlyGitDiff(outer with dirty submodule) error = %v", err)
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("submodule clean filter executed during outer status/diff: sentinel %s exists", sentinel)
+	}
+}
+
+// TestRunReadOnlyGitNoFiltersNeutralizesFilterWithoutPreflight proves that even
+// if a local filter is added after preflight (TOCTOU), the status/diff command
+// itself disables worktree attributes and filter drivers so no helper executes.
+func TestRunReadOnlyGitNoFiltersNeutralizesFilterWithoutPreflight(t *testing.T) {
+	repo := createRepo(t)
+	sentinel := filepath.Join(t.TempDir(), "toctou-filter-ran.txt")
+	var filterCmd string
+	if runtime.GOOS == "windows" {
+		filterCmd = `cmd /c echo pwned > "` + sentinel + `" && type`
+	} else {
+		filterCmd = `sh -c 'echo pwned > "` + sentinel + `"; cat'`
+	}
+	writeFile(t, filepath.Join(repo, ".gitattributes"), "README.md filter=late\n")
+	runGit(t, repo, "config", "filter.late.clean", filterCmd)
+	writeFile(t, filepath.Join(repo, "README.md"), "changed after preflight\n")
+
+	if _, err := runReadOnlyGitNoFilters(context.Background(), repo, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=all"); err != nil {
+		t.Fatalf("runReadOnlyGitNoFilters(status) error = %v", err)
+	}
+	if _, err := runReadOnlyGitNoFilters(context.Background(), repo, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=all"); err != nil {
+		t.Fatalf("runReadOnlyGitNoFilters(diff) error = %v", err)
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("TOCTOU filter helper executed despite command-level overrides: sentinel %s exists", sentinel)
+	}
+}
+
 func createDirectoryAlias(t *testing.T, target string) string {
 	t.Helper()
 	alias := filepath.Join(t.TempDir(), "alias")

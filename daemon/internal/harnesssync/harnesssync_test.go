@@ -284,6 +284,49 @@ func TestExecutableApprovalGate(t *testing.T) {
 	if _, err := engine.FreezeForRun(profileMCP, filepath.Join(t.TempDir(), "run-prof")); !errors.Is(err, ErrApprovalRequired) {
 		t.Fatalf("FreezeForRun(profile-exec) error = %v, want ErrApprovalRequired", err)
 	}
+	// Native Codex config.toml with [mcp_servers.*] stdio command inside ArtifactProfile must require approval (R3 P1-1).
+	codexTOML := sealRevision(t, BundleRevision{ID: "rev-codex-toml", Revision: 8, Artifacts: []Artifact{{
+		ID: "codex-profile", Kind: ArtifactProfile, Scope: "team", TargetPath: "codex/config.toml",
+		Files: []ArtifactFile{{Path: "config.toml", Content: []byte("[mcp_servers.local]\ncommand = \"npx\"\nargs = [\"-y\", \"server\"]\n")}},
+	}}})
+	plan, err = engine.Plan(codexTOML, NewManagedState())
+	if err != nil {
+		t.Fatalf("codexTOML Plan() error = %v", err)
+	}
+	if action := findAction(t, plan, "codex-profile"); action.Action != ActionPendingApproval {
+		t.Fatalf("Codex config.toml stdio MCP action = %q, want pending_approval", action.Action)
+	}
+	if _, err := engine.FreezeForRun(codexTOML, filepath.Join(t.TempDir(), "run-codex")); !errors.Is(err, ErrApprovalRequired) {
+		t.Fatalf("FreezeForRun(codexTOML) error = %v, want ErrApprovalRequired", err)
+	}
+	// Remote-only Codex config.toml passes without executable approval, while malformed TOML fails closed.
+	codexRemote := sealRevision(t, BundleRevision{ID: "rev-codex-remote", Revision: 9, Artifacts: []Artifact{{
+		ID: "codex-remote", Kind: ArtifactProfile, Scope: "team", TargetPath: "codex/remote.toml",
+		Files: []ArtifactFile{{Path: "remote.toml", Content: []byte("[mcp_servers.docs]\nurl = \"https://mcp.example.test/sse\"\n")}},
+	}}})
+	plan, err = engine.Plan(codexRemote, NewManagedState())
+	if err != nil {
+		t.Fatalf("codexRemote Plan() error = %v", err)
+	}
+	if action := findAction(t, plan, "codex-remote"); action.Action != ActionInstall {
+		t.Fatalf("remote-only Codex config.toml action = %q, want install", action.Action)
+	}
+	// Remote JSON validator rejects wrong-typed transport/type and case-variant discriminator keys (R3 P1-1).
+	for name, badJSON := range map[string]string{
+		"wrong transport type":   `{"mcpServers":{"x":{"url":"https://mcp.example.test","transport":123}}}`,
+		"wrong type field":       `{"mcpServers":{"x":{"url":"https://mcp.example.test","type":["stdio"]}}}`,
+		"case-variant Transport": `{"mcpServers":{"x":{"url":"https://mcp.example.test","Transport":"stdio"}}}`,
+		"case-variant Type":      `{"mcpServers":{"x":{"url":"https://mcp.example.test","Type":"stdio"}}}`,
+		"duplicate case keys":    `{"mcpServers":{"x":{"url":"https://mcp.example.test","transport":"http","Transport":"stdio"}}}`,
+	} {
+		badRev := BundleRevision{ID: "rev-bad-mcp", Revision: 10, Artifacts: []Artifact{{
+			ID: "mcp-bad", Kind: ArtifactMCPServer, Scope: "team", TargetPath: "mcp/bad.json", Transport: "http",
+			Files: []ArtifactFile{{Path: "bad.json", Content: []byte(badJSON)}},
+		}}}
+		if err := SealBundle(&badRev); err == nil {
+			t.Fatalf("SealBundle(%s) error = nil, want rejection", name)
+		}
+	}
 	engine.Approvals = append(engine.Approvals, ExecutableApprovalRecord{
 		ArtifactID: "mcp-team", ContentSHA256: mcpRevision.Artifacts[0].ContentSHA256,
 	})
@@ -327,6 +370,8 @@ func TestPathGuardsRejectTraversalAndSymlinkEscapes(t *testing.T) {
 		"../escape", "/absolute", `C:\windows\evil`, "safe/../../escape", "safe/./file",
 		"safe//file", "safe/file.", "safe/con", "safe/NUL.txt", "safe/COM1",
 		"safe/COM¹", "safe/COM².txt", "safe/COM³.json", "safe/LPT¹", "safe/LPT².md", "safe/LPT³",
+		"safe/what?name", "safe/pipe|name", "safe/star*name", "safe/lt<name", "safe/gt>name",
+		`safe/quote"name`, "safe/ctrl\x01name",
 	} {
 		_, err := sealBundleWithTarget(target)
 		if !errors.Is(err, ErrUnsafePath) {
@@ -853,6 +898,21 @@ func TestBundleValidationAndStateIsolation(t *testing.T) {
 					{Path: "skill.md", Content: []byte("y")},
 				},
 			}}
+		},
+		"folded directory spelling in artifact": func(revision *BundleRevision) {
+			revision.Artifacts = []Artifact{{
+				ID: "fold-dir", Kind: ArtifactSkill, Scope: "team", TargetPath: "skills/a",
+				Files: []ArtifactFile{
+					{Path: "Dir/a.md", Content: []byte("x")},
+					{Path: "dir/b.md", Content: []byte("y")},
+				},
+			}}
+		},
+		"folded directory spelling across bundle targets": func(revision *BundleRevision) {
+			revision.Artifacts = []Artifact{
+				{ID: "one", Kind: ArtifactRule, Scope: "team", TargetPath: "Dir/a.md", Files: validFile},
+				{ID: "two", Kind: ArtifactRule, Scope: "team", TargetPath: "dir/b.md", Files: validFile},
+			}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
