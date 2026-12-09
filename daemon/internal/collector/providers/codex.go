@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 )
@@ -53,7 +54,12 @@ func (Codex) ParseIncremental(
 		cursor.PrefixSHA256 = ""
 		cursor.TailSHA256 = ""
 	}
-	output, stopCoord := decodeCodexWithScan(ctx, scan.Records, ref, cursor, scan.More, scan.FileID, scan.NextOffset)
+	scanCoord := codexCheckpointCoord{
+		offsetEnd: scan.NextOffset,
+		prefixSHA: scan.PrefixSHA256,
+		tailSHA:   scan.TailSHA256,
+	}
+	output, stopCoord := decodeCodexWithScan(ctx, scan.Records, ref, cursor, scan.More, scan.FileID, scanCoord)
 	delta := collector.DeltaFromScan(scan, output.Turns)
 	codexApplyStopCoord(&delta, stopCoord)
 	if output.Session != nil {
@@ -70,7 +76,7 @@ func decodeCodex(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 ) parseOutput {
-	out, _ := decodeCodexWithScan(context.Background(), records, ref, cursor, false, cursor.FileID, 0)
+	out, _ := decodeCodexWithScan(context.Background(), records, ref, cursor, false, cursor.FileID, codexCheckpointCoord{})
 	return out
 }
 
@@ -81,7 +87,7 @@ func decodeCodexWithScan(
 	cursor collector.SourceCursor,
 	hasMorePages bool,
 	expectedFileID string,
-	scanNextOffset int64,
+	scanCoord codexCheckpointCoord,
 ) (parseOutput, *codexCheckpointCoord) {
 	session := newCollectedSession("codex", ref)
 	saved := codexContinuation{}
@@ -135,6 +141,8 @@ func decodeCodexWithScan(
 		prefixSHA: cursor.PrefixSHA256,
 		tailSHA:   cursor.TailSHA256,
 	}
+	// Save initial live model for preMatch rollback when ref.Path is empty.
+	var preMatchModel string
 
 	flushAtCoord := func(coord codexCheckpointCoord, targetTurnKey string, flushAll bool) {
 		flushed := messages.popPending(targetTurnKey, flushAll)
@@ -155,7 +163,59 @@ func decodeCodexWithScan(
 
 	unsupported := 0
 	var stopCoord *codexCheckpointCoord
-	var fenceState *codexFenceLookahead
+	var closedTurnKey string
+	var closedCanonicals map[string]int
+	matchedOverflow := make(map[string]int)
+	// samePageCanonicals caches remaining unmatched canonical mirrors present
+	// strictly inside records[recIdx+1:] for the current turn, excluding
+	// canonicals already owed to PublishedEvents + PendingQueue.
+	var samePageTurnKey string
+	var samePageCanonicals map[string]int
+	// matchedOverflowCount tracks total active entries in matchedOverflow.
+	// Note: when len(matchedOverflow) > 0 and we reach the end of the page or
+	// fence, any unsatisfied matchedOverflow would mean we skipped an event
+	// without reaching its canonical; restorePreMatch guarantees we NEVER
+	// commit past an unsatisfied matchedOverflow skip.
+	// Rollback snapshot saved before the first active matchedOverflow skip so
+	// fencing before that canonical arrives restores exact pre-skip state.
+	var preMatchActive bool
+	var preMatchCoord codexCheckpointCoord
+	var preMatchDrafts int
+	var preMatchContBytes []byte
+	var preMatchLastTime time.Time
+	var preMatchLivePending map[string]collector.TurnDraft
+	restorePreMatch := func() bool {
+		if !preMatchActive {
+			return false
+		}
+		drafts = drafts[:preMatchDrafts]
+		var restored codexContinuation
+		_ = json.Unmarshal(preMatchContBytes, &restored)
+		tools = newToolLedger(restored.Tools)
+		messages = newMessageLedger(restored.Messages)
+		ownSessionKey = restored.OwnSessionKey
+		foreign = restored.Foreign
+		modelOffset = restored.ModelOffset
+		hasModelOffset = restored.HasModelOffset
+		if hasModelOffset {
+			model = reconstructCodexModel(ref.Path, modelOffset, expectedFileID)
+			if model == "" {
+				model = preMatchModel
+			}
+		} else {
+			model = ""
+		}
+		turnKey = restored.TurnKey
+		turnSeq = restored.TurnSeq
+		lastTime = preMatchLastTime
+		livePending = preMatchLivePending
+		lastCoord = preMatchCoord
+		clear(matchedOverflow)
+		preMatchActive = false
+		preMatchContBytes = nil
+		preMatchLivePending = nil
+		return true
+	}
 
 recordLoop:
 	for recIdx, record := range records {
@@ -170,14 +230,19 @@ recordLoop:
 			lastCoord = recCoord
 			continue
 		}
+		prevLastTime := lastTime
 		occurredAt := timestampFromAny(fieldRaw(object, "timestamp"))
 		if occurredAt.IsZero() {
 			occurredAt = lastTime
-		} else {
-			lastTime = occurredAt
+		}
+		commitLastTime := func() {
+			if !occurredAt.IsZero() {
+				lastTime = occurredAt
+			}
 		}
 		switch fieldString(object, "type") {
 		case "session_meta":
+			commitLastTime()
 			payload := nested(object, "payload")
 			if headerTime := timestampFromAny(fieldRaw(payload, "timestamp")); !headerTime.IsZero() && session.StartedAt.IsZero() && cursor.Session == nil {
 				session.StartedAt = headerTime
@@ -197,6 +262,7 @@ recordLoop:
 				}
 			}
 		case "turn_context":
+			commitLastTime()
 			payload := nested(object, "payload")
 			if value := fieldString(payload, "model"); value != "" {
 				model = value
@@ -209,14 +275,21 @@ recordLoop:
 				turnSeq++
 				turnKey = opaqueKey("turnseq", itoa(turnSeq))
 			}
-			if fenceState != nil && fenceState.turnKey != turnKey {
-				fenceState = nil
+			if closedTurnKey != "" && closedTurnKey != turnKey {
+				closedTurnKey = ""
+				closedCanonicals = nil
+				clear(matchedOverflow)
+			}
+			if samePageTurnKey != "" && samePageTurnKey != turnKey {
+				samePageTurnKey = ""
+				samePageCanonicals = nil
 			}
 			messages.resetActiveTurnPublished(turnKey)
 			flushAtCoord(recCoord, turnKey, false)
 			lastCoord = recCoord
 			continue
 		case "compacted", "compaction":
+			commitLastTime()
 			payload := nested(object, "payload")
 			content := fieldString(payload, "message")
 			if content == "" {
@@ -231,6 +304,7 @@ recordLoop:
 				SourceOffsetEnd: record.EndOffset,
 			})
 		case "response_item":
+			commitLastTime()
 			payload := nested(object, "payload")
 			if payload == nil {
 				lastCoord = recCoord
@@ -266,15 +340,28 @@ recordLoop:
 				} else if messages.consumeEventCredit(turnKey, pairKey) {
 					lastCoord = recCoord
 					continue
-				} else if messages.consumeReservedOverflow(turnKey, pairKey) {
-					// Satisfied an earlier reserved fenced event_msg; emit
-					// canonically without adding an extra Canonical credit.
+				} else if matchedOverflow[pairKey] > 0 {
+					// Satisfied an earlier overflow event_msg within this same
+					// scan page; emit canonically without adding an extra
+					// Canonical credit.
+					matchedOverflow[pairKey]--
+					if matchedOverflow[pairKey] == 0 {
+						delete(matchedOverflow, pairKey)
+					}
+					if len(matchedOverflow) == 0 {
+						preMatchActive = false
+						preMatchContBytes = nil
+						preMatchLivePending = nil
+					}
 				} else {
-					if fenceState != nil && fenceState.turnKey == turnKey {
-						// This canonical was counted in fenceState's ahead pool
-						// before we reached it; consume that slot now that it is
-						// already behind us (recorded as a Canonical credit).
-						fenceState.reserveCanonical(pairKey)
+					if samePageTurnKey == turnKey && samePageCanonicals[pairKey] > 0 {
+						samePageCanonicals[pairKey]--
+					}
+					if closedTurnKey == turnKey && closedCanonicals[pairKey] > 0 {
+						// This canonical was counted in closedCanonicals while
+						// ahead of the decoder; consume that slot now that it
+						// is behind us (recorded as a Canonical credit).
+						closedCanonicals[pairKey]--
 					}
 					messages.addCanonicalCredit(pairKey)
 				}
@@ -343,15 +430,23 @@ recordLoop:
 		case "event_msg":
 			payload := nested(object, "payload")
 			if payload == nil {
+				commitLastTime()
 				lastCoord = recCoord
 				continue
 			}
 			switch fieldString(payload, "type") {
 			case "task_started":
+				commitLastTime()
 				if tid := fieldString(payload, "turn_id"); tid != "" {
 					turnKey = opaqueKey("turn", tid)
-					if fenceState != nil && fenceState.turnKey != turnKey {
-						fenceState = nil
+					if closedTurnKey != "" && closedTurnKey != turnKey {
+						closedTurnKey = ""
+						closedCanonicals = nil
+						clear(matchedOverflow)
+					}
+					if samePageTurnKey != "" && samePageTurnKey != turnKey {
+						samePageTurnKey = ""
+						samePageCanonicals = nil
 					}
 					messages.resetActiveTurnPublished(turnKey)
 					flushAtCoord(recCoord, turnKey, false)
@@ -360,6 +455,7 @@ recordLoop:
 				continue
 			case "user_message", "agent_message":
 			default:
+				commitLastTime()
 				lastCoord = recCoord
 				continue
 			}
@@ -372,12 +468,14 @@ recordLoop:
 				text = contentText(fieldRaw(payload, "content"))
 			}
 			if strings.TrimSpace(text) == "" {
+				commitLastTime()
 				lastCoord = recCoord
 				continue
 			}
 			pairKey := codexMirrorKey(turnKey, role, text)
 			// 1. Pair one-to-one with an earlier canonical response_item.
 			if messages.consumeCanonicalCredit(pairKey) {
+				commitLastTime()
 				lastCoord = recCoord
 				continue
 			}
@@ -387,70 +485,145 @@ recordLoop:
 			// Unmatched entries flush cleanly at the next turn boundary or EOF.
 			resolved, ok := roleOf(role)
 			if !ok {
+				commitLastTime()
 				lastCoord = recCoord
 				continue
 			}
 			// Enforce the active-turn proof ceiling (PublishedEvents +
-			// PendingQueue across polls) and OverflowFencedKey BEFORE
-			// advancing past this record.
+			// PendingQueue across polls) BEFORE advancing past this record.
+			// Never speculatively consume an overflow event based on a mirror
+			// past the verified commit point:
+			//   (1) If a distinct unmatched canonical mirror is ALREADY in the
+			//       current scan page (records[recIdx+1:]), skip this event
+			//       now so the canonical emits later in THIS SAME page (one
+			//       turn, zero cursor-crossing speculation).
+			//   (2) Else check/advance the resumable turn-closure probe. Once
+			//       a distinct turn boundary closes the turn, emit fallback
+			//       directly for unmatched overflow events (never growing
+			//       PublishedEvents past maxMessageLedger). If a closed turn's
+			//       canonical mirror lies on a later page beyond this scan
+			//       page, emit fallback now ONLY if no canonical exists in the
+			//       closed turn; if a canonical exists on a later page, stop
+			//       before this record if progress was already made on this
+			//       page so the next scan page brings the mirror into range,
+			//       or emit fallback directly when recIdx == 0 (never losing
+			//       the event on unread-suffix truncation).
 			if messages.isOverflowFenced(turnKey) || messages.activeTurnProofCount(turnKey) >= maxMessageLedger {
-				messages.OverflowFencedKey = turnKey
-				if fenceState == nil || fenceState.turnKey != turnKey {
-					fenceState = buildCodexFenceLookahead(
-						ctx, records, recIdx+1, turnKey, turnSeq,
-						messages, ref.Path, expectedFileID, hasMorePages, scanNextOffset,
+				if samePageTurnKey != turnKey {
+					samePageTurnKey = turnKey
+					samePageCanonicals = codexSamePageAvailableCanonicals(
+						records, recIdx+1, turnKey, turnSeq, messages, matchedOverflow,
 					)
 				}
-				if fenceState.reserveCanonical(pairKey) {
-					// A distinct canonical response_item for this exact message
-					// (beyond already-outstanding proof) appears later in the
-					// same turn and will publish it canonically.
-					if messages.reservedOverflowCount(turnKey) < maxMessageLedger {
-						messages.addReservedOverflow(turnKey, pairKey)
-						lastCoord = recCoord
-						continue
+				if samePageCanonicals[pairKey] > 0 {
+					samePageCanonicals[pairKey]--
+					if closedTurnKey == turnKey && closedCanonicals[pairKey] > 0 {
+						closedCanonicals[pairKey]--
 					}
-					// Reserved overflow cap reached: restore the unused slot and
-					// stop at lastCoord (do NOT fall through to turnClosed and
-					// double-emit an event whose canonical mirror exists ahead).
-					fenceState.availableCanonical[pairKey]++
-					unsupported++
-					stopped := lastCoord
-					stopCoord = &stopped
-					break recordLoop
-				}
-				if !fenceState.turnClosed {
-					// Neither a distinct canonical mirror for this message nor a
-					// turn boundary appears ahead: STOP at lastCoord, leaving
-					// this record unconsumed in the file until pairing or a
-					// verified turn boundary releases the fence, and surface
-					// Unsupported.
-					unsupported++
-					stopped := lastCoord
-					stopCoord = &stopped
-					break recordLoop
-				}
-				if fenceState.turnClosed {
-					// The turn ends later in this file (on this page or a
-					// verified subsequent page) and no unmatched canonical for
-					// this message exists ahead in the turn; emit this fallback
-					// directly without growing PublishedEvents past the cap.
-					drafts = append(drafts, collector.TurnDraft{
-						Role:               resolved,
-						Model:              model,
-						Content:            text,
-						NativeSeedHint:     foreign,
-						OccurredAt:         occurredAt,
-						SourceOffsetEnd:    record.EndOffset,
-						SourcePrefixSHA256: record.PrefixSHA256,
-						SourceTailSHA256:   record.TailSHA256,
-						RecordContinuation: encodeContinuation(currentCont()),
-						DeferredCheckpoint: true,
-					})
+					// Guard: only skip when pairKey's canonical actually lies
+					// in the remaining records of this page (guaranteed by
+					// samePageCanonicals) and save rollback state if this is
+					// the first active skip.
+					if !preMatchActive {
+						preMatchActive = true
+						preMatchCoord = lastCoord
+						preMatchDrafts = len(drafts)
+						preMatchContBytes = encodeContinuation(currentCont())
+						preMatchLastTime = prevLastTime
+						preMatchModel = model
+						preMatchLivePending = make(map[string]collector.TurnDraft, len(livePending))
+						for k, v := range livePending {
+							preMatchLivePending[k] = v
+						}
+					}
+					matchedOverflow[pairKey]++
+					commitLastTime()
 					lastCoord = recCoord
 					continue
 				}
+				if closedTurnKey != turnKey {
+					closed, probeMore := codexResolveFenceClosure(
+						ctx, records, recIdx+1, turnKey, turnSeq,
+						messages, ref.Path, expectedFileID, hasMorePages, scanCoord,
+					)
+					if !closed {
+						savedResolution := messages.Resolution
+						if !restorePreMatch() {
+							lastTime = prevLastTime
+						}
+						messages.Resolution = savedResolution
+						messages.OverflowFencedKey = turnKey
+						stopped := lastCoord
+						stopped.probeMore = probeMore
+						if !probeMore {
+							unsupported++
+						}
+						stopCoord = &stopped
+						break recordLoop
+					}
+					avail, okClosed := codexClosedTurnAvailableCanonicals(
+						ctx, records, recIdx+1, turnKey, turnSeq,
+						messages, matchedOverflow, ref.Path, expectedFileID, scanCoord,
+					)
+					if !okClosed {
+						if !restorePreMatch() {
+							lastTime = prevLastTime
+						}
+						messages.OverflowFencedKey = turnKey
+						messages.clearResolution()
+						stopped := lastCoord
+						stopped.probeMore = hasMorePages
+						if !hasMorePages {
+							unsupported++
+						}
+						stopCoord = &stopped
+						break recordLoop
+					}
+					closedTurnKey = turnKey
+					closedCanonicals = avail
+					messages.OverflowFencedKey = turnKey
+				}
+				if closedCanonicals[pairKey] > 0 {
+					// Mirror exists in this closed turn on a LATER scan page.
+					// If we already made forward progress on this page, stop
+					// BEFORE this event (More=true) so the next scan page
+					// starts here and brings the mirror into the same page.
+					if recIdx > 0 && len(matchedOverflow) == 0 {
+						lastTime = prevLastTime
+						stopped := lastCoord
+						stopped.probeMore = true
+						stopCoord = &stopped
+						break recordLoop
+					}
+					if !restorePreMatch() {
+						lastTime = prevLastTime
+					}
+					stopped := lastCoord
+					stopped.probeMore = false
+					unsupported++
+					stopCoord = &stopped
+					break recordLoop
+				}
+				// No unmatched canonical exists ahead in this verified closed
+				// turn: emit this fallback directly without growing
+				// PublishedEvents past maxMessageLedger.
+				commitLastTime()
+				drafts = append(drafts, collector.TurnDraft{
+					Role:               resolved,
+					Model:              model,
+					Content:            text,
+					NativeSeedHint:     foreign,
+					OccurredAt:         occurredAt,
+					SourceOffsetEnd:    record.EndOffset,
+					SourcePrefixSHA256: record.PrefixSHA256,
+					SourceTailSHA256:   record.TailSHA256,
+					RecordContinuation: encodeContinuation(currentCont()),
+					DeferredCheckpoint: true,
+				})
+				lastCoord = recCoord
+				continue
 			}
+			commitLastTime()
 			pf := pendingFallbackEvent{
 				Key:          pairKey,
 				Offset:       record.Offset,
@@ -469,10 +642,19 @@ recordLoop:
 			}
 			if !messages.enqueuePending(pf) {
 				delete(livePending, liveKey(pf))
+				lastTime = prevLastTime
 				unsupported++
 				stopped := lastCoord
 				stopCoord = &stopped
 				break recordLoop
+			}
+			// A newly queued pending event claims one future canonical mirror
+			// of pairKey so any already-computed ahead pools stay exact.
+			if samePageTurnKey == turnKey && samePageCanonicals[pairKey] > 0 {
+				samePageCanonicals[pairKey]--
+			}
+			if closedTurnKey == turnKey && closedCanonicals[pairKey] > 0 {
+				closedCanonicals[pairKey]--
 			}
 		}
 		stampRecordCheckpoint(drafts, beforeDrafts, record, currentCont())
@@ -482,7 +664,13 @@ recordLoop:
 	// flush any remaining deferred fallbacks that never received a canonical
 	// response_item at the exact verified coordinate lastCoord.
 	if stopCoord != nil {
-		flushAtCoord(*stopCoord, turnKey, true)
+		// Only flush remaining PendingQueue at a resting fence (EOF / genuine
+		// open-turn fence). While the resumable resolution probe is still
+		// advancing across pages (probeMore=true), keep PendingQueue intact
+		// until the boundary or EOF is reached.
+		if !stopCoord.probeMore {
+			flushAtCoord(*stopCoord, turnKey, true)
+		}
 	} else if !hasMorePages {
 		flushAtCoord(lastCoord, turnKey, true)
 	}

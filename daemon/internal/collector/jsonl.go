@@ -157,61 +157,156 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 	return result, nil
 }
 
-// LookaheadJSONL reads complete valid JSONL records from path starting at
-// startOffset (strictly read-only, without rolling digests or cursor mutation)
-// across subsequent pages up to maxRecords records, invoking visit for each
-// record until visit returns false, EOF, malformed line, or the record budget
-// is reached. expectedFileID verifies the file has not been replaced.
-func LookaheadJSONL(
+// ProbePageResult captures one bounded read-only probe step over a JSONL file.
+// NextOffset is the verified byte offset immediately after the last inspected
+// record, PrefixSHA256 is the [0, min(NextOffset, 64KiB)) digest and
+// TailSHA256 is the [max(0, NextOffset-64KiB), NextOffset) digest when
+// NextOffset > 0. More reports whether complete records remain beyond
+// NextOffset.
+type ProbePageResult struct {
+	NextOffset   int64
+	PrefixSHA256 string
+	TailSHA256   string
+	More         bool
+	Rewritten    bool
+	Stopped      bool
+}
+
+// ProbeJSONLPage verifies that the prefix [0, startOffset) still matches
+// (expectedFileID, expectedPrefixSHA, expectedTailSHA) and then reads AT MOST
+// one bounded page (maxDeltaBytes / maxDeltaLines) of complete valid JSONL
+// records starting at startOffset, invoking visit for each record until visit
+// returns false, EOF, malformed line, or page cap. When startOffset > 0 and
+// the stored prefix/tail digests no longer match the file, Rewritten=true is
+// returned without invoking visit.
+func ProbeJSONLPage(
 	ctx context.Context,
 	path string,
 	expectedFileID string,
 	startOffset int64,
-	maxRecords int,
+	expectedPrefixSHA string,
+	expectedTailSHA string,
 	visit func(Record) bool,
-) error {
-	if path == "" || startOffset < 0 || maxRecords <= 0 || visit == nil {
-		return nil
+) (ProbePageResult, error) {
+	if path == "" || startOffset < 0 || visit == nil {
+		return ProbePageResult{}, nil
 	}
 	file, info, err := openRegularNonBlocking(path)
 	if err != nil {
-		return err
+		return ProbePageResult{}, err
 	}
 	defer file.Close()
 	fileID := sourceFileID(file, info)
 	if expectedFileID != "" && fileID != "" && fileID != expectedFileID {
-		return ErrSourceChangedDuringRead
+		return ProbePageResult{Rewritten: true}, nil
 	}
 	size := info.Size()
 	modTime := info.ModTime()
-	if startOffset >= size {
-		return nil
+	if startOffset > size {
+		return ProbePageResult{Rewritten: true}, nil
 	}
-	offset := startOffset
-	remaining := maxRecords
-	for offset < size && remaining > 0 {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+	var initPrefix, initTail []byte
+	if startOffset > 0 {
+		probeCur := SourceCursor{
+			IncarnationState: IncarnationState{
+				FileID:          expectedFileID,
+				IncarnationSeq:  1,
+				CommittedOffset: startOffset,
+				PrefixSHA256:    expectedPrefixSHA,
+				TailSHA256:      expectedTailSHA,
+			},
 		}
-		pageLines := min(maxDeltaLines, remaining)
-		records, consumed, _, malformed, readErr := readRecords(
-			ctx, file, offset, size, maxDeltaBytes, pageLines,
-		)
-		if readErr != nil {
-			return readErr
+		var rewritten bool
+		initPrefix, initTail, rewritten = verifyPrefixAndSeedState(file, probeCur, fileID, size)
+		if rewritten {
+			return ProbePageResult{Rewritten: true}, nil
 		}
-		for _, rec := range records {
-			if !visit(rec) {
-				return ensureUnchanged(file, fileID, size, modTime)
-			}
+	}
+	if startOffset >= size {
+		if err := ensureUnchanged(file, fileID, size, modTime); err != nil {
+			return ProbePageResult{}, err
 		}
-		remaining -= len(records)
-		if malformed != nil || consumed == 0 {
+		return ProbePageResult{
+			NextOffset:   startOffset,
+			PrefixSHA256: expectedPrefixSHA,
+			TailSHA256:   expectedTailSHA,
+			More:         false,
+		}, nil
+	}
+	records, consumed, prefix, tail, more, malformed, readErr := readRecordsWithDigests(
+		ctx, file, startOffset, size, maxDeltaBytes, maxDeltaLines, true, initPrefix, initTail,
+	)
+	if readErr != nil {
+		return ProbePageResult{}, readErr
+	}
+	next := startOffset + consumed
+	if next > size {
+		return ProbePageResult{}, ErrSourceChangedDuringRead
+	}
+	stopped := false
+	for _, rec := range records {
+		if !visit(rec) {
+			stopped = true
+			next = rec.EndOffset
+			prefix = rec.PrefixSHA256
+			tail = rec.TailSHA256
+			more = false
 			break
 		}
-		offset += consumed
 	}
-	return ensureUnchanged(file, fileID, size, modTime)
+	if err := ensureUnchanged(file, fileID, size, modTime); err != nil {
+		return ProbePageResult{}, err
+	}
+	if malformed != nil {
+		more = false
+	}
+	return ProbePageResult{
+		NextOffset:   next,
+		PrefixSHA256: prefix,
+		TailSHA256:   tail,
+		More:         more,
+		Stopped:      stopped,
+	}, nil
+}
+
+// VerifyFileWindow checks that the opened file still has the expected FileID
+// and exact [0, min(offset, 64KiB)) / [max(0, offset-64KiB), offset) digests.
+// Returns ok=false on any truncation, rewrite, or file replacement.
+func VerifyFileWindow(path, expectedFileID string, offset int64, expectedPrefixSHA, expectedTailSHA string) (bool, error) {
+	if path == "" || offset <= 0 {
+		return false, nil
+	}
+	file, info, err := openRegularNonBlocking(path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	fileID := sourceFileID(file, info)
+	if expectedFileID != "" && fileID != "" && fileID != expectedFileID {
+		return false, nil
+	}
+	size := info.Size()
+	modTime := info.ModTime()
+	if offset > size {
+		return false, nil
+	}
+	probeCur := SourceCursor{
+		IncarnationState: IncarnationState{
+			FileID:          expectedFileID,
+			IncarnationSeq:  1,
+			CommittedOffset: offset,
+			PrefixSHA256:    expectedPrefixSHA,
+			TailSHA256:      expectedTailSHA,
+		},
+	}
+	_, _, rewritten := verifyPrefixAndSeedState(file, probeCur, fileID, size)
+	if rewritten {
+		return false, nil
+	}
+	if err := ensureUnchanged(file, fileID, size, modTime); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ScanSnapshot evaluates one stable snapshot generation per file state, picks
