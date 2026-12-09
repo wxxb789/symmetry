@@ -1,6 +1,6 @@
 import { Lexer, type Token, type Tokens } from "marked";
 import { describe, expect, it } from "vitest";
-import { isClosedFence } from "../lib/markdown-lex.ts";
+import { isClosedFence, lexUncached } from "../lib/markdown-lex.ts";
 import { StreamingMarkdown, type StreamingBlocks } from "./streaming-markdown.ts";
 
 /** Streams `text` one character at a time, returning every intermediate result. */
@@ -94,6 +94,18 @@ describe("StreamingMarkdown", () => {
     expect(isClosedFence(tail)).toBe(false);
     // The same raw text lexed as a whole (a final message) is an unclosed fence too.
     const lexed = codeTokens(Lexer.lex("```ts\nconst a = 1;\n    ```\n", { gfm: true }))[0];
+    expect(lexed !== undefined && isClosedFence(lexed)).toBe(false);
+  });
+
+  it("does not close a fence on a backtick line ending in a no-break space, in the splitter or the renderer", () => {
+    const text = "Intro\n\n```ts\nconst a = 1;\n```\u00A0\nmore();\n";
+    for (const step of stream(text).slice(text.indexOf("```ts"))) {
+      expect(codeTokens(step.stable)).toHaveLength(0);
+      const tail = step.tail.at(-1);
+      expect(tail?.type === "code" && isClosedFence(tail as Tokens.Code)).toBe(false);
+    }
+    const lexed = codeTokens(lexUncached("```ts\nconst a = 1;\n```\u00A0\n"))[0];
+    expect(lexed?.text).toBe("const a = 1;\n```\u00A0");
     expect(lexed !== undefined && isClosedFence(lexed)).toBe(false);
   });
 

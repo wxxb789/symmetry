@@ -205,15 +205,16 @@ export function connectWorkroom(workroomId: string, options: { readonly socket?:
       phoenixChannel
         .push("command", { ...entry.payload, kind: entry.kind, client_msg_id: clientMsgId })
         .receive("ok", (reply: unknown) => {
-          // Phoenix has cancelled the push timeout: an undecodable receipt leaves the outcome unknown (retryable).
+          // Phoenix has cancelled the push timeout: an undecodable receipt, or one naming another command,
+          // leaves this push's outcome unknown (retryable).
           const receipt = decodeWireValue(CommandReceipt, reply);
-          if (receipt.ok) channel.commandAccepted(receipt.data);
+          if (receipt.ok && receipt.data.client_msg_id === clientMsgId) channel.commandAccepted(receipt.data);
           else channel.commandTimedOut(clientMsgId);
           view.sync();
         })
         .receive("error", (reply: unknown) => {
           const rejection = decodeWireValue(CommandRejection, reply);
-          if (rejection.ok) channel.commandRejected(rejection.data);
+          if (rejection.ok && rejection.data.client_msg_id === clientMsgId) channel.commandRejected(rejection.data);
           else channel.commandTimedOut(clientMsgId);
           view.sync();
         })

@@ -243,6 +243,31 @@ describe("workroom socket adapter", () => {
     await until(() => connection.channel.commands.get(id)?.status === "synced");
   });
 
+  it("settles a push answered by an ACK or NACK naming another client_msg_id as unknown, leaving that other command alone", async () => {
+    const { connection } = open();
+    const join = await until(() => server.joins[0]);
+    server.reply(join, "ok", snapshot(1));
+    await until(() => connection.channel.phase === "live");
+    const first = connection.send("take_driver", { expected_driver_user_id: "u1", expected_driver_revision: 1 });
+    const second = connection.send("pause_takeover", { expected_mode_generation: 1 });
+    const firstPush = await until(() => server.commands[0]);
+    const secondPush = await until(() => server.commands[1]);
+    // A structurally valid ACK for the wrong command must neither settle the other command nor wedge this one
+    // (replies are handled synchronously, well inside the 150 ms push timeout).
+    server.reply(firstPush, "ok", { client_msg_id: second, status: "accepted" });
+    expect(connection.channel.commands.get(first)?.status).toBe("unknown");
+    expect(connection.channel.commands.get(second)?.status).toBe("pending");
+    server.reply(secondPush, "error", { client_msg_id: "not-the-push-id", error: "driver_revision_mismatch" });
+    expect(connection.channel.commands.get(second)?.status).toBe("unknown");
+    // Both remain retryable under their own ids.
+    connection.send("take_driver", {}, first);
+    const retry = await until(() => server.commands[2]);
+    expect(retry[4]).toEqual(firstPush[4]);
+    server.reply(retry, "ok", { client_msg_id: first, status: "accepted" });
+    await until(() => connection.channel.commands.get(first)?.status === "synced");
+    expect(connection.channel.commands.get(second)?.status).toBe("unknown");
+  });
+
   it("leaves live on a server-sent phx_close and rejoins from the cursor, ignoring its own leaves", async () => {
     const { connection, states } = open();
     const first = await until(() => server.joins[0]);

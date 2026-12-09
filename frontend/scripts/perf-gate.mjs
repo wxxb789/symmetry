@@ -274,7 +274,7 @@ await page.setViewportSize({ width: 1600, height: 1000 });
 await toMiddle();
 const rows = [];
 for (const side of [-1, 1]) {
-  let lastHeight = null;
+  let expandedKey = null;
   for (let i = 0; i < 4; i += 1) {
     let resized = null;
     rows.push(
@@ -282,13 +282,15 @@ for (const side of [-1, 1]) {
         resized = await page.evaluate((s) => window.__symPerf.toggleRowExpansion(s, 240), side);
       }),
     );
-    const height = resized?.height ?? null;
+    // Even actions expand a neighbour by exactly +240 px; odd actions collapse that same neighbour by -240 px.
+    const expected = i % 2 === 0 ? 240 : -240;
+    const delta = resized === null ? Number.NaN : resized.after - resized.before;
     requireTransition(
       `row ${side < 0 ? "above" : "below"} anchor expand/collapse ${String(i + 1)}`,
-      height !== null && (lastHeight === null || Math.abs(Math.abs(height - lastHeight) - 240) < 0.5),
-      `neighbour row content height ${String(lastHeight)} -> ${String(height)} px`,
+      Math.abs(delta - expected) < 0.5 && (expected > 0 || resized?.key === expandedKey),
+      `neighbour ${String(resized?.key)} content height ${String(resized?.before)} -> ${String(resized?.after)} px (expected ${expected > 0 ? "+" : ""}${String(expected)} px on ${String(expected > 0 ? resized?.key : expandedKey)})`,
     );
-    lastHeight = height;
+    if (expected > 0) expandedKey = resized?.key ?? null;
   }
 }
 await recordAnchor("row expand/collapse by 240 px (4 x above + 4 x below the anchor row)", rows);

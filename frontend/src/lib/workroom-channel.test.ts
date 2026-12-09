@@ -616,6 +616,25 @@ describe("WorkroomChannel history tickets", () => {
     expect(channel.entries.find((entry) => entry.seq === 350)?.type).toBe("tombstone");
   });
 
+  it("refetches a lagging read older than a history page already applied ahead of the live redaction", () => {
+    const { channel } = live(0, { cut_seq: 1000, recent_events: room(401, 1000) });
+    // e950 is quarantined (version 1) on the server; the live redaction event has not arrived yet.
+    const redacted: SequencedFrame[] = room(901, 1000).map((frame) =>
+      frame.seq === 950 ? { seq: 950, kind: "quarantined_tombstone", redacted_event_id: "e950" } : frame,
+    );
+    expect(channel.replaceWindow(pageOf(redacted, 1), channel.historyTicket())).toBe("applied");
+    expect(channel.redactionVersion).toBe(0);
+    expect(channel.entries.find((entry) => entry.seq === 950)?.type).toBe("tombstone");
+    // A lagging replica still serves version 0 under the next current ticket: it must not reinstall e950.
+    expect(channel.replaceWindow(pageOf(room(901, 1000), 0), channel.historyTicket())).toBe("refetch");
+    expect(channel.entries.find((entry) => entry.seq === 950)?.type).toBe("tombstone");
+    expect(channel.replaceWindow(pageOf(redacted, 1), channel.historyTicket())).toBe("applied");
+    // The sequenced redaction then arrives and the join cursor advances only now.
+    channel.receiveFrame(event(1001, { kind: "redaction_applied", payload: { target_event_id: "e950", target_seq: 950, redaction_version: 1 } }));
+    expect(channel.redactionVersion).toBe(1);
+    expect(channel.entries.find((entry) => entry.seq === 950)?.type).toBe("tombstone");
+  });
+
   it("discards a page issued against a window that a snapshot or jump has since replaced", () => {
     const { channel } = live(0, { cut_seq: 1000, recent_events: room(401, 1000) });
     const ticket = channel.historyTicket();

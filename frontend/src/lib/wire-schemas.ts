@@ -73,13 +73,15 @@ const OptionalBody = v.optional(BodyText);
 const RedactionApplied = v.object({ target_event_id: Id, target_seq: Seq, redaction_version: v.pipe(Counter, v.minValue(1)) });
 export type RedactionApplied = v.InferOutput<typeof RedactionApplied>;
 const MAX_PAYLOAD_MEMBERS = 64;
+/** Goal 0013 notices (`agent_hop_budget_exhausted`) carry a code and its targets instead of a body. */
+const StructuredNotice = v.object({ notice: Label, skipped_targets: v.optional(v.array(v.string())), body: OptionalBody });
 
 /** Payload shape per room event kind: every field the client reads is typed; unread fields pass through. */
 const PAYLOADS: Readonly<Record<RoomEventKind, v.GenericSchema>> = {
   message: Body,
   held_draft: Body,
   thread_summary: Body,
-  system_notice: Body,
+  system_notice: v.union([Body, StructuredNotice]),
   redaction_applied: RedactionApplied,
   driver_changed: DriverState,
   plan_updated: v.object({
@@ -132,9 +134,11 @@ const RoomEventFields = v.object({
   archive_incarnation_seq: v.optional(v.nullable(ArchiveSeq)),
   archive_turn_seq: v.optional(v.nullable(ArchiveSeq)),
   is_quarantined: v.optional(v.boolean()),
+  // Draft 7 `maxProperties` counts the raw members, including names (`__proto__`, ...) `v.record` drops.
   payload: v.pipe(
-    v.record(v.string(), v.unknown()),
+    v.custom<Readonly<Record<string, unknown>>>((input) => typeof input === "object" && input !== null && !Array.isArray(input), "payload must be an object"),
     v.check((payload) => Object.keys(payload).length <= MAX_PAYLOAD_MEMBERS, `payload has more than ${String(MAX_PAYLOAD_MEMBERS)} members`),
+    v.record(v.string(), v.unknown()),
   ),
   occurred_at: Timestamp,
 });
@@ -275,11 +279,11 @@ export const LoginStart = v.object({
 export const TokenResponse = v.object({ id_token: v.pipe(v.string(), v.minLength(1), v.maxLength(16_384)) });
 
 /** `contracts/v2/auth-session.schema.json`. */
-export const AuthSession = v.object({
+export const AuthSession = v.strictObject({
   schema_version: v.literal("symmetry.v2.auth_session"),
   expires_at: v.string(),
   csrf_token: AuthToken,
-  user: v.object({
+  user: v.strictObject({
     id: Id,
     display_name: Chars(1, 200),
     email: v.optional(Chars(3, 320)),

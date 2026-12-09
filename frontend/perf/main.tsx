@@ -126,14 +126,16 @@ const api = {
   },
   /**
    * Expands (or collapses again) the mounted row just above (`side` -1) or below (+1) the anchor row by
-   * `px` of content, as an expandable row would; resolves the resized row's key and its new content height.
+   * `px` of content, as an expandable row would; resolves the resized row's key and its content height
+   * measured before and after the change.
    */
-  toggleRowExpansion: (side: -1 | 1, px: number): { key: string; height: number } | null => {
+  toggleRowExpansion: (side: -1 | 1, px: number): { key: string; before: number; after: number } | null => {
     const anchor = anchorRow();
     const anchorElement = anchor === null ? null : document.querySelector(`[data-row-key="${CSS.escape(anchor.key)}"]`);
     const sibling = side < 0 ? anchorElement?.previousElementSibling : anchorElement?.nextElementSibling;
     const content = sibling instanceof HTMLElement ? sibling.firstElementChild : null;
     if (!(sibling instanceof HTMLElement) || content === null) return null;
+    const before = content.getBoundingClientRect().height;
     const existing = content.querySelector("[data-perf-expansion]");
     if (existing === null) {
       const expansion = document.createElement("div");
@@ -141,7 +143,7 @@ const api = {
       expansion.style.height = `${String(px)}px`;
       content.append(expansion);
     } else existing.remove();
-    return { key: sibling.dataset["rowKey"] ?? "", height: content.getBoundingClientRect().height };
+    return { key: sibling.dataset["rowKey"] ?? "", before, after: content.getBoundingClientRect().height };
   },
   /** Dynamic Text Size (density) as the shell applies it. */
   setTextScale: (scale: number) => applyTextScale(scale),

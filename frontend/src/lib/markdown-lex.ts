@@ -51,6 +51,7 @@ export interface FenceOpener {
 
 const FENCE_OPENER = /^( {0,3})(`{3,}|~{3,})([^\r\n]*)\r?$/;
 const FENCE_CLOSER = /^ {0,3}(`{3,}|~{3,})[ \t]*\r?$/;
+const BLANK_LINE = /^[ \t]*\r?$/;
 
 /** The fence `line` opens, or null; a backtick fence's info string cannot contain a backtick. */
 export function fenceOpener(line: string): FenceOpener | null {
@@ -65,11 +66,16 @@ export function closesFence(line: string, opener: Pick<FenceOpener, "marker" | "
   return run?.[0] === opener.marker && run.length >= opener.length;
 }
 
-/** Whether a lexed fence has its closing delimiter (an open tail fence renders plain). Same rule as the stream splitter. */
+/**
+ * Whether a lexed fence has its closing delimiter (an open tail fence renders plain). Same rule as the stream
+ * splitter: only line endings and trailing blank lines are skipped; the closing candidate is matched intact.
+ */
 export function isClosedFence(token: Tokens.Code): boolean {
   if (token.codeBlockStyle === "indented") return true;
-  const lines = token.raw.trimEnd().split("\n");
-  if (lines.length < 2) return false;
+  const lines = token.raw.split("\n");
+  let last = lines.length - 1;
+  while (last > 0 && BLANK_LINE.test(lines[last] ?? "")) last -= 1;
+  if (last < 1) return false;
   const opener = fenceOpener(lines[0] ?? "");
-  return opener !== null && closesFence(lines.at(-1) ?? "", opener);
+  return opener !== null && closesFence(lines[last] ?? "", opener);
 }

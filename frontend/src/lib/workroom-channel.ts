@@ -138,6 +138,11 @@ export class WorkroomChannel {
   windowGeneration = 0;
   /** Bumped by every join that goes live (cold or warm); history requested under another join is refetched. */
   joinEpoch = 0;
+  /**
+   * Highest redaction version an accepted history page was read under. It can run ahead of the sequenced
+   * `redactionVersion` (never the join cursor): once such a page may show a quarantine, an older read cannot undo it.
+   */
+  historyReadVersion = 0;
   /** Newer events exist beyond the window's end (the user is reading history). */
   hasNewer = false;
   /** The window should keep the newest events (user pinned to the tail). */
@@ -445,8 +450,11 @@ export class WorkroomChannel {
 
   private ticketOutcome(page: EventsPage, ticket: HistoryTicket): HistoryOutcome | null {
     if (this.phase !== "live" || ticket.generation !== this.windowGeneration) return "stale";
-    const current = ticket.joinEpoch === this.joinEpoch && ticket.redactionVersion === this.redactionVersion && page.redaction_version >= this.redactionVersion;
-    return current ? null : "refetch";
+    const floor = Math.max(this.redactionVersion, this.historyReadVersion);
+    const current = ticket.joinEpoch === this.joinEpoch && ticket.redactionVersion === this.redactionVersion && page.redaction_version >= floor;
+    if (!current) return "refetch";
+    this.historyReadVersion = page.redaction_version;
+    return null;
   }
 
   private startJoin(afterSeq: number): void {

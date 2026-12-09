@@ -147,6 +147,9 @@ describe("decodeWire", () => {
       ["switch_receipt", { turns_total: "many" }],
       ["system_notice", { body: 123 }],
       ["system_notice", {}],
+      ["system_notice", { notice: 7, skipped_targets: [] }],
+      ["system_notice", { notice: "agent_hop_budget_exhausted", skipped_targets: "codex" }],
+      ["system_notice", { notice: "agent_hop_budget_exhausted", body: 123 }],
       ["contract_updated", { contract_rev: "7" }],
       ["relay_state", { state: 5 }],
       ["approval_state", { status: { granted: true } }],
@@ -157,6 +160,8 @@ describe("decodeWire", () => {
     }
     const typed: [string, unknown][] = [
       ["system_notice", { body: "Agent hop budget exhausted — waiting for human" }],
+      // Goal 0013 `Messages.spend_hops!` appends this shape, without a body.
+      ["system_notice", { notice: "agent_hop_budget_exhausted", skipped_targets: ["codex", "claude"] }],
       ["contract_updated", { contract_rev: 3, clauses: { nested: [] } }],
       ["relay_state", { state: "relayed", relayed_from_user_id: "u1" }],
       ["approval_state", { approval_id: "a1", run_id: "r1", turn_id: "t1", status: "pending" }],
@@ -166,6 +171,10 @@ describe("decodeWire", () => {
 });
 
 const decodeEvent = (event: unknown): boolean => decodeWire(SequencedFrame, JSON.stringify(event)).ok;
+
+/** A 64-member payload (`body`, 62 ordinary keys and `extra`). */
+const payloadWith = (extra: string): Record<string, unknown> =>
+  Object.fromEntries<string>([["body", "x"], ...Array.from({ length: 62 }, (_, i): [string, string] => [`key_${String(i + 1)}`, "value"]), [extra, "value"]]);
 
 const session = (displayName: string): string =>
   JSON.stringify({
@@ -216,6 +225,20 @@ describe("Goal 0011 contract fixtures", () => {
       "missing-version": { ...bare, schema_version: undefined },
     };
     for (const [name, event] of Object.entries(invalid)) expect(decodeEvent(event), name).toBe(false);
+  });
+
+  it("counts reserved member names toward the 64-member payload cap", () => {
+    for (const reserved of ["constructor", "prototype", "__proto__"]) {
+      expect(decodeEvent({ ...bare, payload: payloadWith(reserved) }), `64 with ${reserved}`).toBe(true);
+      expect(decodeEvent({ ...bare, payload: { ...payloadWith(reserved), key_63: "value" } }), `65 with ${reserved}`).toBe(false);
+    }
+  });
+
+  it("rejects an auth session with a member the contract does not define", () => {
+    const valid = JSON.parse(session("Engineer")) as Record<string, unknown>;
+    expect(decodeWire(AuthSession, JSON.stringify(valid)).ok).toBe(true);
+    expect(decodeWire(AuthSession, JSON.stringify({ ...valid, unexpected: true })).ok).toBe(false);
+    expect(decodeWire(AuthSession, JSON.stringify({ ...valid, user: { ...(valid["user"] as object), role: "admin" } })).ok).toBe(false);
   });
 
   it("bounds auth-session display names in code points, as Draft 7 and Control do", () => {
