@@ -320,46 +320,11 @@ func openSubRoot(root *os.Root, relative string, perm fs.FileMode) (*os.Root, er
 }
 
 // openChildDirRoot opens a direct child directory segment of parentRoot as a
-// new *os.Root handle, refusing symlinks and Windows reparse points/junctions.
+// new *os.Root handle using OS no-follow semantics and handle-identity
+// verification (fstat dev/ino on POSIX, GetFileInformationByHandle on Windows),
+// refusing symlinks and Windows reparse points/junctions.
 func openChildDirRoot(parent *os.Root, segment string, perm fs.FileMode, create bool) (*os.Root, error) {
-	if reparse, err := isPlatformReparsePoint(parent, segment); err == nil {
-		if reparse {
-			return nil, fmt.Errorf("%w: %s is a reparse point or symlink", ErrUnsafePath, segment)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	info, err := parent.Lstat(segment)
-	if errors.Is(err, fs.ErrNotExist) {
-		if !create {
-			return nil, err
-		}
-		if mkErr := parent.Mkdir(segment, perm); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
-			return nil, mkErr
-		}
-		info, err = parent.Lstat(segment)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
-		return nil, fmt.Errorf("%w: %s is not a real directory", ErrUnsafePath, segment)
-	}
-	if reparse, err := isPlatformReparsePoint(parent, segment); err != nil {
-		return nil, err
-	} else if reparse {
-		return nil, fmt.Errorf("%w: %s is a reparse point or symlink", ErrUnsafePath, segment)
-	}
-	child, err := parent.OpenRoot(segment)
-	if err != nil {
-		return nil, err
-	}
-	// Confirm the opened child did not alias outside/inside via reparse point.
-	if err := ensureNoSymlinkParent(parent, segment); err != nil {
-		_ = child.Close()
-		return nil, err
-	}
-	return child, nil
+	return openVerifiedChildDirRoot(parent, segment, perm, create)
 }
 
 // openAnchoredParentRoot traverses each parent directory segment of relative

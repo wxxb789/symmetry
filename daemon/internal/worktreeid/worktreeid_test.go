@@ -329,6 +329,60 @@ func TestRunReadOnlyGitNoFiltersNeutralizesFilterWithoutPreflight(t *testing.T) 
 	}
 }
 
+// TestGitIsolationBlocksInfoAttributesAndLateLocalDriver covers R4 P2-3:
+// even if a driver is declared ONLY in $GIT_DIR/info/attributes (which Git
+// loads independently of --attr-source) and configured in local .git/config
+// without running preflight, runReadOnlyGitNoFilters isolates Git into a
+// daemon-owned shadow GIT_DIR with empty info/attributes and safe config so no
+// filter executes, AND GIT_ATTR_NOSYSTEM=1 is always set.
+func TestGitIsolationBlocksInfoAttributesAndLateLocalDriver(t *testing.T) {
+	repo := createRepo(t)
+	sentinel := filepath.Join(t.TempDir(), "info-attr-filter-ran.txt")
+	var filterCmd string
+	if runtime.GOOS == "windows" {
+		filterCmd = `cmd /c echo pwned > "` + sentinel + `" && type`
+	} else {
+		filterCmd = `sh -c 'echo pwned > "` + sentinel + `"; cat'`
+	}
+	infoAttr := filepath.Join(repo, ".git", "info", "attributes")
+	if err := os.MkdirAll(filepath.Dir(infoAttr), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	writeFile(t, infoAttr, "README.md filter=infodriver\n")
+	runGit(t, repo, "config", "filter.infodriver.clean", filterCmd)
+	writeFile(t, filepath.Join(repo, "README.md"), "modified with info attr\n")
+
+	status, err := runReadOnlyGitNoFilters(context.Background(), repo, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=all")
+	if err != nil {
+		t.Fatalf("runReadOnlyGitNoFilters(status) error = %v", err)
+	}
+	if !strings.Contains(string(status), "README.md") {
+		t.Fatalf("status = %q, want README.md change", status)
+	}
+	diff, err := runReadOnlyGitNoFilters(context.Background(), repo, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=all")
+	if err != nil {
+		t.Fatalf("runReadOnlyGitNoFilters(diff) error = %v", err)
+	}
+	if !strings.Contains(string(diff), "+modified with info attr") {
+		t.Fatalf("diff = %q, want working tree change", diff)
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("info/attributes filter executed despite isolated shadow GIT_DIR: sentinel %s exists", sentinel)
+	}
+
+	// Verify GIT_ATTR_NOSYSTEM=1 is set in readOnlyGitEnv.
+	env := readOnlyGitEnv([]string{"GIT_ATTR_NOSYSTEM=0"})
+	foundAttrNoSystem := false
+	for _, kv := range env {
+		if kv == "GIT_ATTR_NOSYSTEM=1" {
+			foundAttrNoSystem = true
+		}
+	}
+	if !foundAttrNoSystem {
+		t.Fatalf("readOnlyGitEnv missing GIT_ATTR_NOSYSTEM=1: %v", env)
+	}
+}
+
 func createDirectoryAlias(t *testing.T, target string) string {
 	t.Helper()
 	alias := filepath.Join(t.TempDir(), "alias")

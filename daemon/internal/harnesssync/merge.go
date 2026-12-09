@@ -112,8 +112,8 @@ func buildMergeProposal(revision BundleRevision, artifact Artifact, current []by
 }
 
 func effectiveConfigCanExecute(raw []byte) bool {
-	var document any
-	if err := json.Unmarshal(raw, &document); err != nil {
+	document, err := parseStrictJSONNoDuplicateKeys(raw)
+	if err != nil {
 		return true
 	}
 	return documentCanExecute(document)
@@ -371,14 +371,14 @@ func projectManagedValues(desired map[string]any, setKeys []string, references m
 
 // projectSafeValue renders a managed value for exported ManagedPatch and
 // UnifiedDiff using the single typed safe-path + value validator:
-// - credential-referenced paths become typed {team_credential_id} objects (with
-//   validated credential IDs),
-// - strings are admitted in plaintext ONLY at explicitly typed safe schema paths
-//   whose values pass strict type/format validation (no query credentials on URLs,
-//   no opaque/free-form tokens),
-// - dynamic/unknown map keys under a managed subtree are replaced by a fixed
-//   redaction marker so arbitrary key names cannot leak secrets, and
-// - all other opaque values become [REDACTED].
+//   - credential-referenced paths become typed {team_credential_id} objects (with
+//     validated credential IDs),
+//   - strings are admitted in plaintext ONLY at explicitly typed safe schema paths
+//     whose values pass strict type/format validation (no query credentials on URLs,
+//     no opaque/free-form tokens),
+//   - dynamic/unknown map keys under a managed subtree are replaced by a fixed
+//     redaction marker so arbitrary key names cannot leak secrets, and
+//   - all other opaque values become [REDACTED].
 func projectSafeValue(value any, path []string, refs []refPathEntry, usedRefs map[string]string, maskStrings bool) any {
 	if dotted, credID, ok := lookupRefPath(path, refs); ok {
 		if usedRefs != nil {
@@ -478,8 +478,11 @@ const (
 	safeKindEnumScope
 	safeKindEnumLevel
 	safeKindEnumFormat
-	safeKindIdentifier // short controlled identifier (e.g. model/profile/channel/region/version)
-	safeKindCleanURL   // http(s) URL with NO userinfo, NO query string, NO fragment
+	safeKindKnownModel   // positively known public model identifier
+	safeKindKnownChannel // positively known release channel enum
+	safeKindKnownRegion  // positively known cloud region identifier
+	safeKindSemver       // strict numeric semantic version (v?MAJOR.MINOR.PATCH)
+	safeKindCleanOrigin  // http(s) origin-only URL (scheme + host[:port], optional "/") with NO path/userinfo/query/fragment
 )
 
 // knownManagedSafeKeys defines the closed set of structural map keys allowed to
@@ -557,18 +560,74 @@ func safePathSchema(path []string) safeScalarKind {
 		return safeKindEnumLevel
 	case "format":
 		return safeKindEnumFormat
-	case "model", "profile", "channel", "region", "version":
-		return safeKindIdentifier
+	case "model":
+		return safeKindKnownModel
+	case "channel":
+		return safeKindKnownChannel
+	case "region":
+		return safeKindKnownRegion
+	case "version":
+		return safeKindSemver
 	case "url", "endpoint":
-		return safeKindCleanURL
+		return safeKindCleanOrigin
 	default:
 		return safeKindNone
 	}
 }
 
+// knownPublicModelIDs is the positively enumerated set of well-known public
+// model identifiers permitted in plaintext across exported diffs, patches, and
+// durable ManagedValues. Any unlisted or custom/opaque string (even lowercase
+// <= 48 bytes) is redacted/omitted so credentials can never pass as a model ID.
+var knownPublicModelIDs = map[string]struct{}{
+	"gpt-4o":            {},
+	"gpt-4o-mini":       {},
+	"gpt-4.1":           {},
+	"gpt-5":             {},
+	"gpt-5-mini":        {},
+	"gpt-5.2":           {},
+	"gpt-5.4":           {},
+	"o3":                {},
+	"o3-mini":           {},
+	"o4-mini":           {},
+	"claude-sonnet-4":   {},
+	"claude-sonnet-4.5": {},
+	"claude-opus-4":     {},
+	"claude-opus-4.5":   {},
+	"claude-haiku-4.5":  {},
+	"gemini-2.5-pro":    {},
+	"gemini-2.5-flash":  {},
+}
+
+var knownPublicChannels = map[string]struct{}{
+	"stable":  {},
+	"beta":    {},
+	"nightly": {},
+	"canary":  {},
+	"rc":      {},
+	"lts":     {},
+}
+
+var knownPublicRegions = map[string]struct{}{
+	"us-east-1":      {},
+	"us-east-2":      {},
+	"us-west-1":      {},
+	"us-west-2":      {},
+	"eu-west-1":      {},
+	"eu-west-2":      {},
+	"eu-central-1":   {},
+	"ap-northeast-1": {},
+	"ap-southeast-1": {},
+	"global":         {},
+	"us":             {},
+	"eu":             {},
+}
+
 // admitSafeStringValue validates both the explicit schema path AND the exact
-// value format so opaque tokens, query credentials, userinfo, and free-form
-// secrets can never pass through ManagedPatch, ManagedValues, or UnifiedDiff.
+// value format against positively known public sets/origins so arbitrary
+// lowercase opaque credentials, path-bearing endpoint credentials, query
+// credentials, userinfo, and free-form secrets can never pass through
+// ManagedPatch, ManagedValues, or UnifiedDiff.
 func admitSafeStringValue(path []string, value string) bool {
 	kind := safePathSchema(path)
 	switch kind {
@@ -608,48 +667,51 @@ func admitSafeStringValue(path []string, value string) bool {
 			return true
 		}
 		return false
-	case safeKindIdentifier:
-		return isControlledConfigIdentifier(value)
-	case safeKindCleanURL:
-		return isCredentialFreeHTTPURL(value)
+	case safeKindKnownModel:
+		_, ok := knownPublicModelIDs[value]
+		return ok
+	case safeKindKnownChannel:
+		_, ok := knownPublicChannels[value]
+		return ok
+	case safeKindKnownRegion:
+		_, ok := knownPublicRegions[value]
+		return ok
+	case safeKindSemver:
+		return isStrictNumericSemver(value)
+	case safeKindCleanOrigin:
+		return isCredentialFreeHTTPOrigin(value)
 	default:
 		return false
 	}
 }
 
-// isControlledConfigIdentifier admits only short, lowercase/versioned model,
-// profile, channel, region, or version identifiers (e.g. "gpt-5.2",
-// "claude-sonnet-4", "us-east-1", "v1.2.0"). It rejects uppercase/mixed-case
-// opaque tokens, whitespace, and secret-like prefixes/entropy strings.
-func isControlledConfigIdentifier(value string) bool {
-	if len(value) == 0 || len(value) > 48 {
+// isStrictNumericSemver admits only pure numeric semantic versions such as
+// "1.2.3" or "v1.2.3" with bounded short digit components (no arbitrary
+// suffixes or opaque tokens).
+func isStrictNumericSemver(value string) bool {
+	trimmed := strings.TrimPrefix(value, "v")
+	parts := strings.Split(trimmed, ".")
+	if len(parts) < 2 || len(parts) > 3 {
 		return false
 	}
-	// Must be strictly lowercase ASCII letters, digits, '.', '-', '_', '/'.
-	// Rejecting uppercase eliminates opaque tokens like CANARY-TOKEN, AKIA...,
-	// JWTs, and mixed-case bearer/API tokens.
-	for _, r := range value {
-		switch {
-		case r >= 'a' && r <= 'z':
-		case r >= '0' && r <= '9':
-		case r == '-', r == '_', r == '.', r == '/':
-		default:
+	for _, part := range parts {
+		if len(part) == 0 || len(part) > 4 {
 			return false
 		}
-	}
-	// Reject known secret-prefix patterns even if lowercase.
-	for _, prefix := range []string{"sk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xox", "sig=", "eyj"} {
-		if strings.HasPrefix(value, prefix) {
-			return false
+		for i := range len(part) {
+			if part[i] < '0' || part[i] > '9' {
+				return false
+			}
 		}
 	}
 	return true
 }
 
-// isCredentialFreeHTTPURL admits only http/https URLs with a valid host,
-// NO userinfo (user:pass@), NO query string (?token=..., ?api_key=..., ?sig=...),
-// and NO fragment (#token=...).
-func isCredentialFreeHTTPURL(raw string) bool {
+// isCredentialFreeHTTPOrigin admits ONLY http/https origins (scheme + host +
+// optional port, and empty or root "/" path) with NO userinfo, NO path
+// segments (which can carry webhook/API credentials), NO query string, and NO
+// fragment.
+func isCredentialFreeHTTPOrigin(raw string) bool {
 	if raw == "" || len(raw) > 256 {
 		return false
 	}
@@ -661,6 +723,12 @@ func isCredentialFreeHTTPURL(raw string) bool {
 		return false
 	}
 	if parsed.Host == "" || parsed.User != nil {
+		return false
+	}
+	if parsed.Path != "" && parsed.Path != "/" {
+		return false
+	}
+	if parsed.RawPath != "" && parsed.RawPath != "/" {
 		return false
 	}
 	if parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {

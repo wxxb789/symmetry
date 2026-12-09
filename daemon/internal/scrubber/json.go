@@ -1,6 +1,7 @@
 package scrubber
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -80,12 +81,12 @@ type strictJSONParser struct {
 // garbage, and excessive nesting are rejected, while legitimate U+FFFD (both
 // literal UTF-8 and \ufffd) is preserved.
 // Raw span sizes are bounded BEFORE decoding or allocating child nodes:
-// - In non-envelope mode, a root value whose raw span exceeds
-//   MaxStructuredFieldBytes is omitted directly without decoding/allocating.
-// - In envelope mode with an object root, each member key or value whose raw
-//   span exceeds MaxStructuredFieldBytes is skipped syntactically without
-//   decoding or allocating child nodes (and without failing on deep nesting
-//   inside an already-oversized member).
+//   - In non-envelope mode, a root value whose raw span exceeds
+//     MaxStructuredFieldBytes is omitted directly without decoding/allocating.
+//   - In envelope mode with an object root, each member key or value whose raw
+//     span exceeds MaxStructuredFieldBytes is skipped syntactically without
+//     decoding or allocating child nodes (and without failing on deep nesting
+//     inside an already-oversized member).
 func parseStrictJSON(raw []byte, isEnvelope bool) (rawJSONNode, error) {
 	parser := strictJSONParser{data: raw}
 	parser.skipWS()
@@ -178,8 +179,7 @@ func (p *strictJSONParser) parseObject(depth int, envelopeRoot bool) (rawJSONNod
 		p.pos++
 		return rawJSONNode{kind: '{', raw: p.data[start:p.pos]}, nil
 	}
-	seen := map[string]struct{}{}
-	seenOversizedRaw := map[string]struct{}{}
+	seenHashes := map[[32]byte]struct{}{}
 	var fields []rawJSONField
 	for {
 		p.skipWS()
@@ -192,12 +192,16 @@ func (p *strictJSONParser) parseObject(depth int, envelopeRoot bool) (rawJSONNod
 			return rawJSONNode{}, err
 		}
 		var field rawJSONField
+		rawKey := p.data[keyStart:keyEnd]
+		keyHash, err := hashDecodedJSONString(rawKey)
+		if err != nil {
+			return rawJSONNode{}, err
+		}
+		if _, dup := seenHashes[keyHash]; dup {
+			return rawJSONNode{}, errStructuredEncoding
+		}
+		seenHashes[keyHash] = struct{}{}
 		if keyEnd-keyStart > MaxStructuredFieldBytes {
-			rawKey := p.data[keyStart:keyEnd]
-			if _, dup := seenOversizedRaw[string(rawKey)]; dup {
-				return rawJSONNode{}, errStructuredEncoding
-			}
-			seenOversizedRaw[string(rawKey)] = struct{}{}
 			p.pos = keyEnd
 			field.keyOmitted = true
 			field.keyRaw = rawKey
@@ -206,10 +210,6 @@ func (p *strictJSONParser) parseObject(depth int, envelopeRoot bool) (rawJSONNod
 			if err != nil {
 				return rawJSONNode{}, err
 			}
-			if _, duplicate := seen[key]; duplicate {
-				return rawJSONNode{}, errStructuredEncoding
-			}
-			seen[key] = struct{}{}
 			field.keyRaw = keyRaw
 			field.key = key
 		}
@@ -631,6 +631,95 @@ func validateStringSurrogates(raw []byte) error {
 
 func isHexDigit(b byte) bool {
 	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+// hashDecodedJSONString computes a bounded 32-byte SHA-256 fingerprint of the
+// decoded UTF-8 character stream of a validated JSON string literal without
+// materializing or copying the full string. This catches exact and
+// escape-equivalent duplicate keys (including when one spelling exceeds
+// MaxStructuredFieldBytes) in O(1) memory per key.
+func hashDecodedJSONString(raw []byte) ([32]byte, error) {
+	var zero [32]byte
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return zero, errStructuredEncoding
+	}
+	h := sha256.New()
+	var utf8Buf [utf8.UTFMax]byte
+	inner := raw[1 : len(raw)-1]
+	chunkStart := 0
+	for i := 0; i < len(inner); {
+		if inner[i] != '\\' {
+			i++
+			continue
+		}
+		if i > chunkStart {
+			_, _ = h.Write(inner[chunkStart:i])
+		}
+		if i+1 >= len(inner) {
+			return zero, errStructuredEncoding
+		}
+		switch inner[i+1] {
+		case '"':
+			_, _ = h.Write([]byte{'"'})
+			i += 2
+		case '\\':
+			_, _ = h.Write([]byte{'\\'})
+			i += 2
+		case '/':
+			_, _ = h.Write([]byte{'/'})
+			i += 2
+		case 'b':
+			_, _ = h.Write([]byte{'\b'})
+			i += 2
+		case 'f':
+			_, _ = h.Write([]byte{'\f'})
+			i += 2
+		case 'n':
+			_, _ = h.Write([]byte{'\n'})
+			i += 2
+		case 'r':
+			_, _ = h.Write([]byte{'\r'})
+			i += 2
+		case 't':
+			_, _ = h.Write([]byte{'\t'})
+			i += 2
+		case 'u':
+			if i+6 > len(inner) {
+				return zero, errStructuredEncoding
+			}
+			code, err := strconv.ParseUint(string(inner[i+2:i+6]), 16, 16)
+			if err != nil {
+				return zero, errStructuredEncoding
+			}
+			r := rune(code)
+			i += 6
+			if code >= 0xDC00 && code <= 0xDFFF {
+				return zero, errStructuredEncoding
+			}
+			if code >= 0xD800 && code <= 0xDBFF {
+				if i+6 > len(inner) || inner[i] != '\\' || inner[i+1] != 'u' {
+					return zero, errStructuredEncoding
+				}
+				low, err := strconv.ParseUint(string(inner[i+2:i+6]), 16, 16)
+				if err != nil || low < 0xDC00 || low > 0xDFFF {
+					return zero, errStructuredEncoding
+				}
+				r = 0x10000 + ((rune(code)-0xD800)<<10 | (rune(low) - 0xDC00))
+				i += 6
+			}
+			n := utf8.EncodeRune(utf8Buf[:], r)
+			_, _ = h.Write(utf8Buf[:n])
+		default:
+			return zero, errStructuredEncoding
+		}
+		chunkStart = i
+	}
+	if chunkStart < len(inner) {
+		_, _ = h.Write(inner[chunkStart:])
+	}
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum, nil
 }
 
 func (p *strictJSONParser) parseLiteral(literal string) (rawJSONNode, error) {

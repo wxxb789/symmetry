@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io"
 	"io/fs"
 	"maps"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -125,12 +127,91 @@ func configFileCanExecute(artifact Artifact, file ArtifactFile) bool {
 	if !looksLikeJSONConfig(artifact.TargetPath, file.Path, file.Content) {
 		return false
 	}
-	var document any
-	if err := json.Unmarshal(file.Content, &document); err != nil {
-		// Unparseable JSON config on an executable-capable config kind is conservatively gated.
+	document, err := parseStrictJSONNoDuplicateKeys(file.Content)
+	if err != nil {
+		// Duplicate keys are always gated; other unparseable JSON is gated on
+		// executable-capable config kinds (preserving plain-text non-JSON rules
+		// that happen to start with '{').
+		if errors.Is(err, errDuplicateJSONKey) {
+			return true
+		}
 		return artifact.Kind == ArtifactMCPServer || artifact.Kind == ArtifactProfile || artifact.MixedConfig
 	}
 	return documentCanExecute(document)
+}
+
+var errDuplicateJSONKey = errors.New("duplicate JSON key")
+
+// parseStrictJSONNoDuplicateKeys decodes raw JSON while rejecting exact
+// duplicate object keys at EVERY nesting level on the raw token stream and
+// rejecting trailing tokens.
+func parseStrictJSONNoDuplicateKeys(raw []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	val, err := decodeStrictJSONValue(dec)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing JSON token")
+	}
+	return val, nil
+}
+
+func decodeStrictJSONValue(dec *json.Decoder) (any, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	delim, isDelim := tok.(json.Delim)
+	if !isDelim {
+		return tok, nil
+	}
+	switch delim {
+	case '{':
+		obj := map[string]any{}
+		seen := map[string]struct{}{}
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return nil, errors.New("non-string JSON object key")
+			}
+			if _, dup := seen[key]; dup {
+				return nil, fmt.Errorf("%w: %q", errDuplicateJSONKey, key)
+			}
+			seen[key] = struct{}{}
+			val, err := decodeStrictJSONValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			obj[key] = val
+		}
+		endTok, err := dec.Token()
+		if err != nil || endTok != json.Delim('}') {
+			return nil, errors.New("unterminated JSON object")
+		}
+		return obj, nil
+	case '[':
+		var arr []any
+		for dec.More() {
+			val, err := decodeStrictJSONValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, val)
+		}
+		endTok, err := dec.Token()
+		if err != nil || endTok != json.Delim(']') {
+			return nil, errors.New("unterminated JSON array")
+		}
+		return arr, nil
+	default:
+		return nil, errors.New("unexpected JSON delimiter")
+	}
 }
 
 func looksLikeJSONConfig(targetPath, filePath string, content []byte) bool {
@@ -573,8 +654,8 @@ func remoteOnlyMCPDefinition(artifact Artifact) bool {
 		return false
 	}
 	for _, file := range artifact.Files {
-		var document any
-		if err := json.Unmarshal(file.Content, &document); err != nil {
+		document, err := parseStrictJSONNoDuplicateKeys(file.Content)
+		if err != nil {
 			return false
 		}
 		rootObj, ok := document.(map[string]any)
@@ -679,7 +760,7 @@ func validateNamespace(artifacts []Artifact) error {
 	owners := make(map[string]string, len(artifacts))
 	dirSpellings := make(map[string]string)
 	for _, artifact := range artifacts {
-		key := strings.ToLower(artifact.TargetPath)
+		key := portableFoldKey(artifact.TargetPath)
 		if owner, exists := owners[key]; exists {
 			return fmt.Errorf("harnesssync: artifacts %q and %q share target %q", owner, artifact.ID, artifact.TargetPath)
 		}
@@ -700,6 +781,27 @@ func validateNamespace(artifacts []Artifact) error {
 	return nil
 }
 
+// portableFoldKey maps a normalized relative path to a conservative
+// Windows/NTFS- and POSIX-safe case-equivalence key. Every rune is mapped to
+// the minimum rune in its Unicode SimpleFold orbit (matching NTFS upcase
+// equivalence for pairs like Greek σ/ς -> Σ as well as Turkish/Latin pairs)
+// after uppercase normalization, so any two names that NTFS or case-folding
+// filesystems treat as equivalent produce the exact same key.
+func portableFoldKey(relPath string) string {
+	var b strings.Builder
+	b.Grow(len(relPath))
+	for _, r := range strings.ToUpper(relPath) {
+		canonical := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			if next < canonical {
+				canonical = next
+			}
+		}
+		b.WriteRune(canonical)
+	}
+	return b.String()
+}
+
 // recordFoldedDirSpellings enforces one exact case spelling per folded
 // directory node so Windows case-insensitive materialization never diverges
 // from the case-sensitive bundle verifier.
@@ -707,7 +809,7 @@ func recordFoldedDirSpellings(spellings map[string]string, relPath string) error
 	segments := strings.Split(relPath, "/")
 	for depth := 1; depth < len(segments); depth++ {
 		exact := strings.Join(segments[:depth], "/")
-		folded := strings.ToLower(exact)
+		folded := portableFoldKey(exact)
 		if prev, exists := spellings[folded]; exists && prev != exact {
 			return fmt.Errorf("%w: inconsistent directory spelling %q vs %q", ErrUnsafePath, prev, exact)
 		}
@@ -751,7 +853,7 @@ func validateArtifact(artifact *Artifact) error {
 		if err := recordFoldedDirSpellings(fileDirSpellings, normalized); err != nil {
 			return fmt.Errorf("harnesssync: artifact %q file %q: %w", artifact.ID, normalized, err)
 		}
-		folded := strings.ToLower(normalized)
+		folded := portableFoldKey(normalized)
 		if _, exists := seenFiles[folded]; exists {
 			return fmt.Errorf("harnesssync: artifact %q has duplicate file %q", artifact.ID, normalized)
 		}

@@ -154,8 +154,28 @@ type credContinuation struct {
 	offset int
 }
 
+// uriPhase tracks the exact state of the unified URI userinfo authority
+// state machine across both pre-overflow scanning and post-overflow withheld
+// consumption.
+type uriPhase uint8
+
+const (
+	uriPhaseNone      uriPhase = iota
+	uriPhaseAuthority          // scanning authority before '@': ';' is allowed inside userinfo
+	uriPhasePostAt             // '@' observed: ';' and authority stops terminate the URI
+)
+
+// pemTrack holds one open PEM private key continuation.
+type pemTrack struct {
+	label      []byte
+	headerDone bool
+}
+
 // candidate is an unresolved prefix that a complete detector could still
-// extend into a secret.
+// extend into a secret. When multiple open detectors overlap (e.g. an open
+// exact credential overlapping an open PEM block or URI authority), ALL open
+// detector continuations are preserved so no secret tail can leak if one
+// detector ends before another.
 type candidate struct {
 	start      int
 	end        int
@@ -164,6 +184,9 @@ type candidate struct {
 	conts      []credContinuation
 	label      []byte
 	headerDone bool
+	uriState   uriPhase
+	openPEMs   []pemTrack
+	openToken  bool
 }
 
 func firstMatch(buf []byte, set *credentialSet) (match, bool) {
@@ -225,18 +248,37 @@ func candidateAt(buf []byte, index int, mode scanMode, set *credentialSet) (cand
 		}
 		if next.kind == kindTeamCred && best.kind != kindTeamCred {
 			if next.open || next.end > best.end || (!best.open && next.end >= best.end) {
+				prev := best
 				best = next
+				if prev.open {
+					recordOpenDetector(&best, best)
+					recordOpenDetector(&best, prev)
+				}
+			} else if next.open {
+				recordOpenDetector(&best, best)
+				recordOpenDetector(&best, next)
 			}
 			return
 		}
 		if best.kind == kindTeamCred && next.kind != kindTeamCred {
 			if !best.open && (next.open || next.end > best.end) {
 				best = next
+			} else if best.open && next.open {
+				recordOpenDetector(&best, best)
+				recordOpenDetector(&best, next)
 			}
 			return
 		}
 		if next.end > best.end || (next.end == best.end && next.open && !best.open) {
+			prev := best
 			best = next
+			if prev.open {
+				recordOpenDetector(&best, best)
+				recordOpenDetector(&best, prev)
+			}
+		} else if best.open && next.open {
+			recordOpenDetector(&best, best)
+			recordOpenDetector(&best, next)
 		}
 	}
 
@@ -260,7 +302,8 @@ func candidateAt(buf []byte, index int, mode scanMode, set *credentialSet) (cand
 			continue
 		}
 		end := tokenSpanEnd(buf, index)
-		consider(candidate{start: index, end: end, kind: starter.kind, open: mode == scanStream && end == len(buf)})
+		open := mode == scanStream && end == len(buf)
+		consider(candidate{start: index, end: end, kind: starter.kind, open: open, openToken: open})
 		break
 	}
 	return best, found
@@ -310,8 +353,9 @@ func resolveNextSpan(buf []byte, mode scanMode, set *credentialSet) (candidate, 
 }
 
 // coalesceOverlaps scans every start offset strictly inside [best.start, best.end)
-// so an overlapping exact credential (or longer/open candidate) starting after
-// best.start extends best instead of losing its prefix and leaking its tail.
+// so an overlapping exact credential, PEM block, URI authority, or token
+// starter starting after best.start extends best AND preserves every still-open
+// detector continuation simultaneously.
 func coalesceOverlaps(buf []byte, best candidate, mode scanMode, set *credentialSet) candidate {
 	if best.end <= best.start {
 		best.end = len(buf)
@@ -319,62 +363,100 @@ func coalesceOverlaps(buf []byte, best candidate, mode scanMode, set *credential
 	if best.end > len(buf) {
 		best.end = len(buf)
 	}
-	for pos := best.start + 1; pos < best.end; pos++ {
-		ov, ok := overlapCandidateAt(buf, pos, mode, set)
-		if !ok {
-			continue
-		}
-		if ov.end > best.end {
-			best.end = ov.end
-			if ov.kind == kindTeamCred {
-				best.kind = kindTeamCred
-			}
-		}
+	if best.open {
+		recordOpenDetector(&best, best)
+	}
+	// Also check same-start overlapping detectors (e.g. a URI whose scheme
+	// starts at best.start and an exact credential starting at best.start).
+	for _, ov := range overlapCandidatesAt(buf, best.start, mode, set) {
 		if ov.open {
 			if !best.open {
 				best.open = true
 				best.kind = ov.kind
-				best.conts = ov.conts
-				best.label = ov.label
-				best.headerDone = ov.headerDone
 				if ov.end > best.end {
 					best.end = ov.end
 				}
-			} else if ov.kind == kindTeamCred {
-				if best.kind == kindTeamCred {
-					best.conts = append(best.conts, ov.conts...)
-				} else {
+			}
+			recordOpenDetector(&best, ov)
+		}
+	}
+	for pos := best.start + 1; pos < best.end; pos++ {
+		overlaps := overlapCandidatesAt(buf, pos, mode, set)
+		if len(overlaps) == 0 {
+			continue
+		}
+		for _, ov := range overlaps {
+			if ov.end > best.end {
+				best.end = ov.end
+				if ov.kind == kindTeamCred {
 					best.kind = kindTeamCred
-					best.conts = ov.conts
 				}
-			} else if best.kind != kindTeamCred && ov.kind == kindPEM {
-				best.kind = kindPEM
-				best.label = ov.label
-				best.headerDone = ov.headerDone
+			}
+			if ov.open {
+				if !best.open {
+					best.open = true
+					best.kind = ov.kind
+					if ov.end > best.end {
+						best.end = ov.end
+					}
+				}
+				recordOpenDetector(&best, ov)
 			}
 		}
 	}
 	return best
 }
 
-// overlapCandidateAt checks for overlapping credentials/detectors starting at
-// pos inside an already-selected span. Unlike candidateAt, it skips URI
-// scheme-backtracking because a URI starting earlier would already have been
-// found before best.start, and skips same-token starters already inside best.
-func overlapCandidateAt(buf []byte, pos int, mode scanMode, set *credentialSet) (candidate, bool) {
+// recordOpenDetector merges src's open detector state into dst without
+// discarding any already-open detector tracked by dst.
+func recordOpenDetector(dst *candidate, src candidate) {
+	switch src.kind {
+	case kindTeamCred:
+		dst.conts = append(dst.conts, src.conts...)
+	case kindPEM:
+		addPEMTrack(dst, pemTrack{label: src.label, headerDone: src.headerDone})
+		if dst.kind == kindPEM && !dst.headerDone && src.headerDone {
+			dst.label = src.label
+			dst.headerDone = true
+		}
+	case kindURI:
+		// If an earlier URI is still in authority phase (pre-'@'), keep
+		// authority phase because it is strictly wider (allows ';' before '@').
+		if src.uriState == uriPhaseAuthority || dst.uriState == uriPhaseNone {
+			dst.uriState = src.uriState
+		}
+	default:
+		dst.openToken = true
+	}
+}
+
+func addPEMTrack(dst *candidate, track pemTrack) {
+	for _, existing := range dst.openPEMs {
+		if existing.headerDone == track.headerDone && bytes.Equal(existing.label, track.label) {
+			return
+		}
+	}
+	dst.openPEMs = append(dst.openPEMs, track)
+}
+
+// overlapCandidatesAt collects EVERY overlapping credential/detector starting
+// at pos inside an already-selected span so an exact credential match cannot
+// hide an overlapping PEM or URI detector at the same offset.
+func overlapCandidatesAt(buf []byte, pos int, mode scanMode, set *credentialSet) []candidate {
+	var found []candidate
 	if set != nil {
 		if credCand, ok := matchExactCandidate(buf, pos, mode, set); ok {
-			return credCand, true
+			found = append(found, credCand)
 		}
 	}
 	if buf[pos] == '-' && bytes.HasPrefix(buf[pos:], pemBeginBytes) {
 		if foundPEM, ok := parsePEMCandidate(buf, pos); ok {
-			return foundPEM, true
+			found = append(found, foundPEM)
 		}
 	}
 	if buf[pos] == ':' && pos+2 < len(buf) && buf[pos+1] == '/' && buf[pos+2] == '/' {
 		if foundURI, ok := parseURICandidate(buf, pos, mode); ok {
-			return foundURI, true
+			found = append(found, foundURI)
 		}
 	}
 	for _, starter := range starterIndex[buf[pos]] {
@@ -382,9 +464,10 @@ func overlapCandidateAt(buf []byte, pos int, mode scanMode, set *credentialSet) 
 			continue
 		}
 		end := tokenSpanEnd(buf, pos)
-		return candidate{start: pos, end: end, kind: starter.kind, open: mode == scanStream && end == len(buf)}, true
+		found = append(found, candidate{start: pos, end: end, kind: starter.kind, open: mode == scanStream && end == len(buf), openToken: mode == scanStream && end == len(buf)})
+		break
 	}
-	return candidate{}, false
+	return found
 }
 
 // matchExactCandidate finds all exact credentials starting at index: complete
@@ -478,13 +561,33 @@ func buildPEMEndMarker(label []byte) []byte {
 	return marker
 }
 
+// stepURIState advances the single unified URI authority state machine by one
+// byte. It is shared by pre-overflow candidate scanning (parseURICandidate)
+// AND post-overflow withheld consumption (advanceWithheld), guaranteeing that
+// ';' inside userinfo before '@' never prematurely terminates the URI.
+func stepURIState(phase uriPhase, value byte) (next uriPhase, done bool) {
+	switch phase {
+	case uriPhaseAuthority:
+		if value == '/' || isURIAuthorityStop(value) {
+			return uriPhaseNone, true
+		}
+		if value == '@' {
+			return uriPhasePostAt, false
+		}
+		return uriPhaseAuthority, false
+	case uriPhasePostAt:
+		if isURITerminator(value) {
+			return uriPhaseNone, true
+		}
+		return uriPhasePostAt, false
+	default:
+		return uriPhaseNone, true
+	}
+}
+
 // parseURICandidate implements the single unified URI userinfo grammar shared
-// by both complete matching (firstMatch) and streaming candidate scanning.
-// Before '@', authority scanning allows ';' (as well as '?' and '#') inside
-// userinfo passwords and stops only on '/' or non-semicolon authority stops.
-// Once '@' is observed, any URI terminator (including ';') ends the URI span.
-// An authority with ':' that still runs to the end of the buffer stays open
-// even at flush/complete so an unseparated password is withheld, never emitted.
+// by complete matching (firstMatch), streaming candidate scanning, and
+// post-overflow withheld consumption via stepURIState.
 func parseURICandidate(buf []byte, colon int, mode scanMode) (candidate, bool) {
 	schemeStart := colon
 	for schemeStart > 0 && isSchemeByte(buf[schemeStart-1]) {
@@ -496,6 +599,7 @@ func parseURICandidate(buf []byte, colon int, mode scanMode) (candidate, bool) {
 	authorityStart := colon + 3
 	lastAt := -1
 	pos := authorityStart
+	phase := uriPhaseAuthority
 	for pos < len(buf) {
 		current := buf[pos]
 		if current == '/' || isURIAuthorityStop(current) {
@@ -503,21 +607,26 @@ func parseURICandidate(buf []byte, colon int, mode scanMode) (candidate, bool) {
 		}
 		if current == '@' {
 			lastAt = pos
+			phase = uriPhasePostAt
 			pos++
 			continue
 		}
-		if lastAt >= 0 && isURITerminator(current) {
-			break
+		if lastAt >= 0 {
+			nextPhase, done := stepURIState(phase, current)
+			if done {
+				break
+			}
+			phase = nextPhase
 		}
 		pos++
 	}
 	if lastAt < 0 {
 		authority := buf[authorityStart:pos]
 		if pos == len(buf) && bytes.IndexByte(authority, ':') >= 0 {
-			return candidate{start: schemeStart, end: len(buf), kind: kindURI, open: true}, true
+			return candidate{start: schemeStart, end: len(buf), kind: kindURI, open: true, uriState: uriPhaseAuthority}, true
 		}
 		if pos == len(buf) && mode == scanStream {
-			return candidate{start: schemeStart, end: len(buf), kind: kindURI, open: true}, true
+			return candidate{start: schemeStart, end: len(buf), kind: kindURI, open: true, uriState: uriPhaseAuthority}, true
 		}
 		return candidate{}, false
 	}
@@ -527,10 +636,19 @@ func parseURICandidate(buf []byte, colon int, mode scanMode) (candidate, bool) {
 		return candidate{}, false
 	}
 	end := pos
-	for end < len(buf) && !isURITerminator(buf[end]) {
+	for end < len(buf) {
+		_, done := stepURIState(uriPhasePostAt, buf[end])
+		if done {
+			break
+		}
 		end++
 	}
-	return candidate{start: schemeStart, end: end, kind: kindURI, open: mode == scanStream && end == len(buf)}, true
+	open := mode == scanStream && end == len(buf)
+	state := uriPhaseNone
+	if open {
+		state = uriPhasePostAt
+	}
+	return candidate{start: schemeStart, end: end, kind: kindURI, open: open, uriState: state}, true
 }
 
 // suffixHold reports how many trailing bytes could still begin a detector.

@@ -35,6 +35,15 @@ func txnStagedName(target, txnID string) string {
 	return "stage-" + targetTxnKey(target) + "-" + txnID
 }
 
+// txnCleanupName is the private, independently recognizable cleanup slot that
+// a provenance-verified backup is durably moved into before recursive deletion.
+// Because the backup was already verified BEFORE moving into cleanup-, replay
+// after a crash mid-RemoveAll (even after .symmetry-provenance.json was deleted)
+// can safely resume and finish deleting cleanup- without getting blocked.
+func txnCleanupName(target, txnID string) string {
+	return "cleanup-" + targetTxnKey(target) + "-" + txnID
+}
+
 func validTxnID(id string) bool {
 	if len(id) != 16 {
 		return false
@@ -45,6 +54,13 @@ func validTxnID(id string) bool {
 		}
 	}
 	return true
+}
+
+// openPrivateTxnRoot creates (if absent) or opens the private daemon-owned
+// .symmetry-txn directory, verifying non-reparse identity and private
+// owner-only permissions/ACL before trusting it.
+func openPrivateTxnRoot(root *os.Root) (*os.Root, error) {
+	return createPrivateDir(root, txnNamespaceDir)
 }
 
 func openTxnRootIfExists(root *os.Root) (*os.Root, bool, error) {
@@ -58,13 +74,12 @@ func openTxnRootIfExists(root *os.Root) (*os.Root, bool, error) {
 	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
 		return nil, false, fmt.Errorf("%w: reserved transaction dir %s is not a real directory", ErrUnsafePath, txnNamespaceDir)
 	}
-	if reparse, err := isPlatformReparsePoint(root, txnNamespaceDir); err != nil {
-		return nil, false, err
-	} else if reparse {
-		return nil, false, fmt.Errorf("%w: reserved transaction dir %s is a reparse point", ErrUnsafePath, txnNamespaceDir)
-	}
-	txnRoot, err := root.OpenRoot(txnNamespaceDir)
+	txnRoot, err := openVerifiedChildDirRoot(root, txnNamespaceDir, 0o700, false)
 	if err != nil {
+		return nil, false, err
+	}
+	if err := verifyPrivateOwnedDir(txnRoot); err != nil {
+		_ = txnRoot.Close()
 		return nil, false, err
 	}
 	return txnRoot, true, nil
@@ -118,9 +133,11 @@ func readSwapReceipt(txnRoot *os.Root, target string) (directorySwapReceipt, boo
 
 // reconcileDirectorySwap completes or rolls back a previously interrupted
 // directory swap using ONLY daemon-derived paths inside the reserved
-// .symmetry-txn namespace. It proves backup ownership via its provenance
-// receipt before restoring or deleting anything, and preserves the swap
-// receipt if any cleanup step fails.
+// private daemon-owned .symmetry-txn namespace. It anchors both target parent
+// and txnRoot on verified handles, proves provenance of both backup and staged
+// trees before restoring or deleting, transitions verified backups into a
+// cleanup-marked slot before RemoveAll so interrupted deletion is replay-safe,
+// and preserves the swap receipt if any cleanup step fails.
 func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 	txnRoot, exists, err := openTxnRootIfExists(root)
 	if err != nil || !exists {
@@ -136,16 +153,26 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 	}
 	backupName := txnBackupName(target, receipt.TxnID)
 	stagedName := txnStagedName(target, receipt.TxnID)
+	cleanupName := txnCleanupName(target, receipt.TxnID)
 	backupRel := path.Join(txnNamespaceDir, backupName)
 	stagedRel := path.Join(txnNamespaceDir, stagedName)
+	cleanupRel := path.Join(txnNamespaceDir, cleanupName)
 
-	if err := ensureNoSymlinkParent(root, target); err != nil {
+	parentRoot, baseName, err := openNonReparseParent(root, target, false)
+	if err != nil {
 		return err
 	}
-	_, targetErr := root.Lstat(target)
+	defer parentRoot.Close()
+
+	_, targetErr := parentRoot.Lstat(baseName)
 	targetExists := targetErr == nil
 	if targetErr != nil && !errors.Is(targetErr, fs.ErrNotExist) {
 		return targetErr
+	}
+	if targetExists {
+		if reparse, rErr := isPlatformReparsePoint(parentRoot, baseName); rErr == nil && reparse {
+			return fmt.Errorf("%w: target %s is a reparse point", ErrUnsafePath, target)
+		}
 	}
 	backupInfo, backupErr := txnRoot.Lstat(backupName)
 	backupExists := backupErr == nil
@@ -156,6 +183,9 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 		if backupInfo.Mode()&fs.ModeSymlink != 0 || !backupInfo.IsDir() {
 			return fmt.Errorf("%w: swap backup %s is not a real directory", ErrUnsafePath, backupRel)
 		}
+		if reparse, rErr := isPlatformReparsePoint(txnRoot, backupName); rErr == nil && reparse {
+			return fmt.Errorf("%w: swap backup %s is a reparse point", ErrUnsafePath, backupRel)
+		}
 		prov, provOK, provErr := readProvenanceReceipt(txnRoot, backupName)
 		if provErr != nil {
 			return provErr
@@ -165,19 +195,46 @@ func reconcileDirectorySwap(root *os.Root, target, artifactID string) error {
 		}
 	}
 	if !targetExists && backupExists {
-		if err := root.Rename(backupRel, target); err != nil {
+		// Restore atomically without replacing any concurrently created target.
+		if err := renameNoReplaceBetweenRoots(txnRoot, backupName, parentRoot, baseName); err != nil {
 			return fmt.Errorf("harnesssync: restore interrupted directory swap %s: %w", target, err)
 		}
 		backupExists = false
 	}
 	if backupExists {
-		if err := txnRoot.RemoveAll(backupName); err != nil {
+		// Durably transition the provenance-verified backup into the cleanup-
+		// marked slot before recursive deletion so a crash after deleting its
+		// provenance file can safely resume cleanup on the next replay.
+		if err := renameNoReplaceDir(txnRoot, backupName, cleanupName); err != nil {
+			return fmt.Errorf("harnesssync: mark swap backup %s for cleanup: %w", backupRel, err)
+		}
+	}
+	if cleanupInfo, cErr := txnRoot.Lstat(cleanupName); cErr == nil {
+		if cleanupInfo.Mode()&fs.ModeSymlink != 0 || !cleanupInfo.IsDir() {
+			return fmt.Errorf("%w: swap cleanup %s is not a real directory", ErrUnsafePath, cleanupRel)
+		}
+		if reparse, rErr := isPlatformReparsePoint(txnRoot, cleanupName); rErr == nil && reparse {
+			return fmt.Errorf("%w: swap cleanup %s is a reparse point", ErrUnsafePath, cleanupRel)
+		}
+		if err := txnRoot.RemoveAll(cleanupName); err != nil {
 			return fmt.Errorf("harnesssync: cleanup swap backup %s: %w", backupRel, err)
 		}
+	} else if !errors.Is(cErr, fs.ErrNotExist) {
+		return cErr
 	}
 	if stagedInfo, sErr := txnRoot.Lstat(stagedName); sErr == nil {
 		if stagedInfo.Mode()&fs.ModeSymlink != 0 || !stagedInfo.IsDir() {
 			return fmt.Errorf("%w: swap staging %s is not a real directory", ErrUnsafePath, stagedRel)
+		}
+		if reparse, rErr := isPlatformReparsePoint(txnRoot, stagedName); rErr == nil && reparse {
+			return fmt.Errorf("%w: swap staging %s is a reparse point", ErrUnsafePath, stagedRel)
+		}
+		prov, provOK, provErr := readProvenanceReceipt(txnRoot, stagedName)
+		if provErr != nil {
+			return provErr
+		}
+		if !provOK || prov.ArtifactID != receipt.ArtifactID || prov.TargetPath != target {
+			return fmt.Errorf("%w: swap staging %s ownership mismatch", ErrBundleIntegrity, stagedRel)
 		}
 		if err := txnRoot.RemoveAll(stagedName); err != nil {
 			return fmt.Errorf("harnesssync: cleanup swap staging %s: %w", stagedRel, err)
@@ -214,10 +271,14 @@ func publishSwapReceiptAtomically(txnRoot *os.Root, target string, receipt direc
 }
 
 // publishDirectoryUpdate executes the crash-recoverable directory swap using
-// daemon-derived paths in .symmetry-txn and atomic receipt publication.
+// daemon-derived paths in the private .symmetry-txn handle, handle-anchored
+// atomic no-replace renames between parentRoot and txnRoot, and cleanup-slot
+// transition before recursive backup deletion.
 func publishDirectoryUpdate(root, txnRoot, parentRoot *os.Root, target, baseName, artifactID, txnID string, crashAt func(stage string) error) error {
+	_ = root
 	backupName := txnBackupName(target, txnID)
 	stagedName := txnStagedName(target, txnID)
+	cleanupName := txnCleanupName(target, txnID)
 	backupRel := path.Join(txnNamespaceDir, backupName)
 	stagedRel := path.Join(txnNamespaceDir, stagedName)
 	receiptName := txnReceiptName(target)
@@ -241,9 +302,6 @@ func publishDirectoryUpdate(root, txnRoot, parentRoot *os.Root, target, baseName
 	if reparse, err := isPlatformReparsePoint(parentRoot, baseName); err == nil && reparse {
 		return fmt.Errorf("%w: target %s became a reparse point", ErrUnsafePath, target)
 	}
-	if err := ensureNoSymlinkParent(root, target); err != nil {
-		return err
-	}
 	receipt := directorySwapReceipt{
 		Target:     target,
 		ArtifactID: artifactID,
@@ -257,7 +315,7 @@ func publishDirectoryUpdate(root, txnRoot, parentRoot *os.Root, target, baseName
 			return err
 		}
 	}
-	if err := root.Rename(target, backupRel); err != nil {
+	if err := renameNoReplaceBetweenRoots(parentRoot, baseName, txnRoot, backupName); err != nil {
 		_ = txnRoot.Remove(receiptName)
 		return err
 	}
@@ -266,14 +324,30 @@ func publishDirectoryUpdate(root, txnRoot, parentRoot *os.Root, target, baseName
 			return err
 		}
 	}
-	if err := root.Rename(stagedRel, target); err != nil {
-		if restoreErr := root.Rename(backupRel, target); restoreErr != nil {
+	if err := renameNoReplaceBetweenRoots(txnRoot, stagedName, parentRoot, baseName); err != nil {
+		if restoreErr := renameNoReplaceBetweenRoots(txnRoot, backupName, parentRoot, baseName); restoreErr != nil {
 			return fmt.Errorf("harnesssync: publish %s failed (%v) and restore failed (%w)", target, err, restoreErr)
 		}
 		_ = txnRoot.Remove(receiptName)
 		return err
 	}
-	if err := txnRoot.RemoveAll(backupName); err != nil {
+	if crashAt != nil {
+		if err := crashAt("after_second_rename"); err != nil {
+			return err
+		}
+	}
+	// Transition verified backup into the cleanup-marked slot before RemoveAll
+	// so a crash or failure mid-deletion can safely resume without requiring
+	// the backup's provenance file to survive partial deletion.
+	if err := renameNoReplaceDir(txnRoot, backupName, cleanupName); err != nil {
+		return fmt.Errorf("harnesssync: mark swap backup %s for cleanup: %w", backupRel, err)
+	}
+	if crashAt != nil {
+		if err := crashAt("after_cleanup_mark"); err != nil {
+			return err
+		}
+	}
+	if err := txnRoot.RemoveAll(cleanupName); err != nil {
 		return fmt.Errorf("harnesssync: cleanup swap backup %s: %w", backupRel, err)
 	}
 	if err := txnRoot.Remove(receiptName); err != nil {
@@ -291,7 +365,7 @@ func publishDirectory(root *os.Root, target, temporary string, install bool) err
 	if install {
 		return renameNoReplaceDir(parentRoot, path.Base(temporary), baseName)
 	}
-	txnRoot, err := openSubRoot(root, txnNamespaceDir, 0o700)
+	txnRoot, err := openPrivateTxnRoot(root)
 	if err != nil {
 		return err
 	}
@@ -306,10 +380,10 @@ func publishDirectory(root *os.Root, target, temporary string, install bool) err
 	}
 	txnID := randomSuffix()
 	stagedName := txnStagedName(target, txnID)
-	if _, statErr := root.Lstat(temporary); statErr != nil {
+	if _, statErr := parentRoot.Lstat(path.Base(temporary)); statErr != nil {
 		return statErr
 	}
-	if err := root.Rename(temporary, path.Join(txnNamespaceDir, stagedName)); err != nil {
+	if err := renameNoReplaceBetweenRoots(parentRoot, path.Base(temporary), txnRoot, stagedName); err != nil {
 		return err
 	}
 	return publishDirectoryUpdate(root, txnRoot, parentRoot, target, baseName, artifactID, txnID, nil)

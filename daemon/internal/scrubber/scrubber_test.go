@@ -267,12 +267,12 @@ func TestStreamScrubberURIPasswordWithQueryAndHashAndOverlappingExact(t *testing
 }
 
 // TestStreamScrubberRound3Regressions covers R3 P1-3:
-// 1. Semicolon inside URI password before '@' uses one unified grammar across
-//    streaming splits and complete JSON strings.
-// 2. Heuristic starter beginning just before a registered whitespace-containing
-//    exact credential must coalesce overlaps and never emit the credential tail.
-// 3. FlushOnShutdown / FlushIncomplete must withhold open exact-credential
-//    prefixes that Feed was holding.
+//  1. Semicolon inside URI password before '@' uses one unified grammar across
+//     streaming splits and complete JSON strings.
+//  2. Heuristic starter beginning just before a registered whitespace-containing
+//     exact credential must coalesce overlaps and never emit the credential tail.
+//  3. FlushOnShutdown / FlushIncomplete must withhold open exact-credential
+//     prefixes that Feed was holding.
 func TestStreamScrubberRound3Regressions(t *testing.T) {
 	// 1. Semicolon before '@' in URI password.
 	uri := "https://deploy:pa;ss@example.test/repo;next"
@@ -758,6 +758,122 @@ func TestScrubJSONValueUsesActiveCredentials(t *testing.T) {
 	}
 	if stats.RedactedCount == 0 {
 		t.Fatalf("stats = %+v, want redactions", stats)
+	}
+}
+
+// TestStreamScrubberOverflowURISemicolonAndOverlappingOpenDetectors covers R4 P1-2:
+//  1. After crossing MaxStreamCandidateBytes before '@' in URI userinfo, ';'
+//     inside userinfo password must NOT prematurely exit withheld state and
+//     leak secret bytes before '@'.
+//  2. When an open exact credential overlaps an open PEM private key block or
+//     open URI authority across the 4 KiB overflow boundary and the exact
+//     credential terminates first, the overlapping PEM/URI detector must still
+//     consume its secret tail until its own proven boundary.
+func TestStreamScrubberOverflowURISemicolonAndOverlappingOpenDetectors(t *testing.T) {
+	// Case 1: URI userinfo overflows 4 KiB before '@', then contains ';tail-secret@host/path;after'.
+	t.Run("uri_semicolon_before_at_after_overflow", func(t *testing.T) {
+		scrubber := NewStreamScrubber(nil)
+		secretTail := "CANARY_AFTER_SEMICOLON_BEFORE_AT"
+		prefix := "https://user:" + strings.Repeat("a", MaxStreamCandidateBytes+64)
+		rest := ";" + secretTail + "@db.example.test/app; SAFE_AFTER"
+		out1, _ := scrubber.Feed([]byte(prefix))
+		out2, _ := scrubber.Feed([]byte(rest))
+		out3, _ := scrubber.FlushIncomplete()
+		full := string(out1) + string(out2) + string(out3)
+		if strings.Contains(full, secretTail) || strings.Contains(full, "db.example.test") {
+			t.Fatalf("URI overflow leaked userinfo/host tail after semicolon: %q", full)
+		}
+		if !strings.Contains(full, WithheldSpanPlaceholder) {
+			t.Fatalf("missing withheld placeholder: %q", full)
+		}
+		if !strings.Contains(full, "SAFE_AFTER") {
+			t.Fatalf("safe text after post-@ semicolon not emitted: %q", full)
+		}
+	})
+
+	// Case 2: Open PEM block overlaps with an open exact credential at overflow;
+	// exact credential ends well before -----END RSA PRIVATE KEY-----.
+	t.Run("overlapping_exact_cred_and_open_pem", func(t *testing.T) {
+		exactCred := "EXACT_OVERLAP_CRED_" + strings.Repeat("Q", 40)
+		reg := NewRegistry()
+		if err := reg.Replace([]string{exactCred}); err != nil {
+			t.Fatalf("Replace() error = %v", err)
+		}
+		scrubber := NewStreamScrubber(reg)
+		pemTailCanary := "CANARY_PEM_TAIL_AFTER_EXACT_END"
+		// Put first half of exactCred at the end of the 4 KiB PEM body so both
+		// PEM and exactCred are open when overflow fires.
+		bodyPad := strings.Repeat("A", MaxStreamCandidateBytes+32)
+		chunk1 := "-----BEGIN RSA PRIVATE KEY-----\n" + bodyPad + exactCred[:20]
+		chunk2 := exactCred[20:] + "\n" + pemTailCanary + "\n-----END RSA PRIVATE KEY----- SAFE_AFTER_PEM"
+		out1, _ := scrubber.Feed([]byte(chunk1))
+		out2, _ := scrubber.Feed([]byte(chunk2))
+		out3, _ := scrubber.FlushIncomplete()
+		full := string(out1) + string(out2) + string(out3)
+		for _, forbidden := range []string{exactCred, pemTailCanary} {
+			if strings.Contains(full, forbidden) {
+				t.Fatalf("overlapping PEM+exact overflow leaked %q: %q", forbidden, full)
+			}
+		}
+		if !strings.Contains(full, "SAFE_AFTER_PEM") {
+			t.Fatalf("safe text after PEM end not emitted: %q", full)
+		}
+	})
+
+	// Case 3: Open URI authority overlaps with an open exact credential at overflow;
+	// exact credential ends before '@' while URI password tail continues.
+	t.Run("overlapping_exact_cred_and_open_uri", func(t *testing.T) {
+		exactCred := "EXACT_URI_OVERLAP_" + strings.Repeat("Z", 40)
+		reg := NewRegistry()
+		if err := reg.Replace([]string{exactCred}); err != nil {
+			t.Fatalf("Replace() error = %v", err)
+		}
+		scrubber := NewStreamScrubber(reg)
+		uriTailCanary := "CANARY_URI_TAIL_AFTER_EXACT"
+		chunk1 := "https://user:" + strings.Repeat("p", MaxStreamCandidateBytes+32) + exactCred[:20]
+		chunk2 := exactCred[20:] + ";" + uriTailCanary + "@host.example.test/db SAFE_AFTER_URI"
+		out1, _ := scrubber.Feed([]byte(chunk1))
+		out2, _ := scrubber.Feed([]byte(chunk2))
+		out3, _ := scrubber.FlushIncomplete()
+		full := string(out1) + string(out2) + string(out3)
+		for _, forbidden := range []string{exactCred, uriTailCanary, "host.example.test"} {
+			if strings.Contains(full, forbidden) {
+				t.Fatalf("overlapping URI+exact overflow leaked %q: %q", forbidden, full)
+			}
+		}
+		if !strings.Contains(full, "SAFE_AFTER_URI") {
+			t.Fatalf("safe text after URI end not emitted: %q", full)
+		}
+	})
+}
+
+// TestScrubJSONValueOversizedKeyEscapedDuplicateAndBoundedHash covers R4 P2-2:
+// an escaped oversized key and its shorter unescaped equivalent must collide
+// via streaming decoded-rune SHA-256 without retaining full raw key copies.
+func TestScrubJSONValueOversizedKeyEscapedDuplicateAndBoundedHash(t *testing.T) {
+	// 3000 'a' chars: raw unescaped key is 3002 bytes (<16 KiB), escaped key
+	// with \u0061 is 18002 bytes (>16 KiB). Both decode to the exact same key.
+	plainKey := strings.Repeat("a", 3000)
+	escapedKey := strings.Repeat(`\u0061`, 3000)
+	raw := []byte(`{"` + escapedKey + `":"first","` + plainKey + `":"second"}`)
+	out, stats := ScrubJSONValue(raw)
+	var placeholder string
+	if err := json.Unmarshal(out, &placeholder); err != nil || placeholder != OmittedFieldPlaceholder || stats.OmittedFields != 1 {
+		t.Fatalf("escaped/plain oversized duplicate key was not rejected: out=%s stats=%+v", out, stats)
+	}
+
+	// Distinct oversized keys with different tails must NOT collide and both
+	// are omitted while valid siblings survive.
+	oversizedA := strings.Repeat("x", MaxStructuredFieldBytes+32) + "A"
+	oversizedB := strings.Repeat("x", MaxStructuredFieldBytes+32) + "B"
+	rawDistinct := []byte(`{"` + oversizedA + `":1,"` + oversizedB + `":2,"ok":"kept"}`)
+	out2, stats2 := ScrubJSONValue(rawDistinct)
+	var decoded map[string]any
+	if err := json.Unmarshal(out2, &decoded); err != nil {
+		t.Fatalf("Unmarshal(distinct oversized) error = %v, out=%s", err, out2)
+	}
+	if decoded["ok"] != "kept" || len(decoded) != 1 || stats2.OmittedFields != 2 {
+		t.Fatalf("distinct oversized keys mishandled: decoded=%v stats=%+v", decoded, stats2)
 	}
 }
 

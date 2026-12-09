@@ -4,6 +4,7 @@
 package worktreeid
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -148,20 +149,28 @@ func ReadOnlyGitDiff(ctx context.Context, dir string) ([]byte, error) {
 // emptyTreeOID returns the well-known empty tree OID for the repository's
 // object format so --attr-source=<emptyTree> prevents git from reading any
 // worktree .gitattributes file during status/diff.
-func emptyTreeOID(ctx context.Context, dir string) string {
-	out, err := newGitCommand(ctx, dir, "rev-parse", "--show-object-format").Output()
-	if err == nil && strings.TrimSpace(string(out)) == "sha256" {
+func emptyTreeOID(format string) string {
+	if format == "sha256" {
 		return "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
 	}
 	return "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 }
 
-// runReadOnlyGitNoFilters runs a read-only git subcommand with:
-// - --attr-source=<empty-tree> so no worktree .gitattributes file is consulted,
-// - explicit -c filter.<driver>.{clean,smudge,process}= overrides for every
-//   filter driver referenced in <common-dir>/info/attributes or .gitattributes,
-// - --ignore-submodules=all + submodule.recurse=false so child submodules are
-//   never inspected or allowed to invoke their own local filters.
+// runReadOnlyGitNoFilters runs a read-only git subcommand inside an ephemeral
+// daemon-owned private GIT_DIR shadow so Git NEVER loads mutable repository
+// config ($GIT_DIR/config) or mutable repository info attributes
+// ($GIT_DIR/info/attributes) or system/global attributes:
+//   - GIT_ATTR_NOSYSTEM=1 + -c core.attributesFile=os.DevNull disable system and
+//     user attribute files,
+//   - --attr-source=<empty-tree> disables worktree .gitattributes,
+//   - the private shadow GIT_DIR contains a daemon-authored minimal safe config
+//     (no filter/diff/textconv/fsmonitor/hooks entries) and an empty
+//     info/attributes file, while pointing GIT_OBJECT_DIRECTORY to the real
+//     common dir's objects and GIT_INDEX_FILE to the real git dir's index,
+//   - --ignore-submodules=all + submodule.recurse=false disable child submodules.
+//
+// If shadow isolation cannot be constructed (e.g. non-repository or unknown
+// format/extension), it fails closed.
 func runReadOnlyGitNoFilters(ctx context.Context, dir, subcommand string, args ...string) ([]byte, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: nil context", ErrInvalidArgument)
@@ -169,16 +178,28 @@ func runReadOnlyGitNoFilters(ctx context.Context, dir, subcommand string, args .
 	if strings.TrimSpace(dir) == "" {
 		return nil, fmt.Errorf("%w: empty directory", ErrInvalidArgument)
 	}
-	extraConfig := filterDisableConfigArgs(ctx, dir)
-	argv := make([]string, 0, 2+len(trustedGitConfig)+len(extraConfig)+1+len(args))
-	argv = append(argv, "--no-optional-locks", "--attr-source="+emptyTreeOID(ctx, dir))
+	shadow, cleanup, err := createIsolatedGitShadow(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+
+	argv := make([]string, 0, 2+len(trustedGitConfig)+1+len(args))
+	argv = append(argv, "--no-optional-locks", "--attr-source="+emptyTreeOID(shadow.objectFormat))
 	argv = append(argv, trustedGitConfig...)
-	argv = append(argv, extraConfig...)
 	argv = append(argv, subcommand)
 	argv = append(argv, args...)
 	cmd := exec.CommandContext(ctx, "git", argv...)
 	cmd.Dir = dir
-	cmd.Env = readOnlyGitEnv(os.Environ())
+	cmd.Env = append(readOnlyGitEnv(os.Environ()),
+		"GIT_DIR="+shadow.gitDir,
+		"GIT_WORK_TREE="+shadow.workTree,
+		"GIT_OBJECT_DIRECTORY="+shadow.objectDir,
+		"GIT_INDEX_FILE="+shadow.indexFile,
+	)
+	if shadow.alternates != "" {
+		cmd.Env = append(cmd.Env, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+shadow.alternates)
+	}
 	output, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("worktreeid: git %s: %w", subcommand, err)
@@ -186,51 +207,112 @@ func runReadOnlyGitNoFilters(ctx context.Context, dir, subcommand string, args .
 	return output, nil
 }
 
-// filterDisableConfigArgs scans the repository's info/attributes (using the
-// discovered common dir so linked worktrees are covered) and .gitattributes
-// for any filter=<name> attributes and returns -c overrides setting
-// filter.<name>.clean=, filter.<name>.smudge=, filter.<name>.process=, and
-// filter.<name>.required=false directly on the git command invocation so even
-// a concurrent local .git/config edit after preflight cannot execute them.
-func filterDisableConfigArgs(ctx context.Context, dir string) []string {
-	drivers := map[string]struct{}{}
-	scanAttrFile := func(attrPath string) {
-		data, err := os.ReadFile(attrPath)
-		if err != nil {
-			return
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			for _, token := range strings.Fields(line)[1:] {
-				if name, ok := strings.CutPrefix(token, "filter="); ok && name != "" {
-					drivers[name] = struct{}{}
-				}
-			}
+type isolatedGitShadow struct {
+	gitDir       string
+	workTree     string
+	objectDir    string
+	indexFile    string
+	alternates   string
+	objectFormat string
+}
+
+// createIsolatedGitShadow builds an ephemeral, daemon-owned private GIT_DIR
+// containing only a minimal safe config (repository format/objectFormat/case
+// sensitivity, zero filters/hooks/textconv/ext-diff) and an empty
+// info/attributes file. Because Git's bootstrap_attr_stack reads
+// $GIT_DIR/info/attributes and $GIT_DIR/config independently of --attr-source,
+// pinning GIT_DIR to this private shadow eliminates mutable local attribute
+// and config inputs completely.
+func createIsolatedGitShadow(ctx context.Context, dir string) (isolatedGitShadow, func(), error) {
+	discovered, err := discover(ctx, dir)
+	if err != nil {
+		return isolatedGitShadow{}, nil, err
+	}
+	toplevel, err := filepath.EvalSymlinks(discovered[0])
+	if err != nil {
+		return isolatedGitShadow{}, nil, fmt.Errorf("%w: resolve top level %s: %v", ErrNotRepository, discovered[0], err)
+	}
+	gitDir, err := filepath.EvalSymlinks(discovered[1])
+	if err != nil {
+		return isolatedGitShadow{}, nil, fmt.Errorf("%w: resolve git dir %s: %v", ErrNotRepository, discovered[1], err)
+	}
+	commonDir, err := filepath.EvalSymlinks(discovered[2])
+	if err != nil {
+		return isolatedGitShadow{}, nil, fmt.Errorf("%w: resolve common dir %s: %v", ErrNotRepository, discovered[2], err)
+	}
+	if !withinDir(commonDir, gitDir) {
+		return isolatedGitShadow{}, nil, fmt.Errorf("%w: git dir %s is outside common dir %s", ErrNotRepository, gitDir, commonDir)
+	}
+
+	formatOut, err := newGitCommand(ctx, dir, "rev-parse", "--show-object-format").Output()
+	if err != nil {
+		return isolatedGitShadow{}, nil, fmt.Errorf("worktreeid: inspect object format: %w", err)
+	}
+	objectFormat := strings.TrimSpace(string(formatOut))
+	if objectFormat != "sha1" && objectFormat != "sha256" {
+		return isolatedGitShadow{}, nil, fmt.Errorf("worktreeid: unsupported git object format %q", objectFormat)
+	}
+
+	headSpec := "ref: refs/heads/unborn\n"
+	headOut, headErr := newGitCommand(ctx, dir, "rev-parse", "--verify", "HEAD^{commit}").Output()
+	if headErr == nil {
+		oid := strings.TrimSpace(string(headOut))
+		if oid != "" {
+			headSpec = oid + "\n"
 		}
 	}
-	if discovered, err := discover(ctx, dir); err == nil {
-		scanAttrFile(filepath.Join(discovered[0], ".gitattributes"))
-		scanAttrFile(filepath.Join(discovered[2], "info", "attributes"))
+
+	shadowDir, err := os.MkdirTemp("", "symmetry-gitshadow-*")
+	if err != nil {
+		return isolatedGitShadow{}, nil, fmt.Errorf("worktreeid: create isolated git dir: %w", err)
+	}
+	cleanup := func() { _ = os.RemoveAll(shadowDir) }
+
+	if err := os.MkdirAll(filepath.Join(shadowDir, "info"), 0o700); err != nil {
+		cleanup()
+		return isolatedGitShadow{}, nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(shadowDir, "refs"), 0o700); err != nil {
+		cleanup()
+		return isolatedGitShadow{}, nil, err
+	}
+	var cfg bytes.Buffer
+	if objectFormat == "sha256" {
+		cfg.WriteString("[core]\n\trepositoryformatversion = 1\n\tbare = false\n\tfilemode = false\n[extensions]\n\tobjectformat = sha256\n")
 	} else {
-		scanAttrFile(filepath.Join(dir, ".gitattributes"))
-		scanAttrFile(filepath.Join(dir, ".git", "info", "attributes"))
+		cfg.WriteString("[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfilemode = false\n")
 	}
-	if len(drivers) == 0 {
-		return nil
+	if ignoreCaseOut, err := newGitCommand(ctx, dir, "config", "--bool", "--get", "core.ignorecase").Output(); err == nil {
+		if val := strings.TrimSpace(string(ignoreCaseOut)); val == "true" || val == "false" {
+			cfg.WriteString("\tignorecase = " + val + "\n")
+		}
 	}
-	args := make([]string, 0, len(drivers)*8)
-	for name := range drivers {
-		args = append(args,
-			"-c", "filter."+name+".clean=",
-			"-c", "filter."+name+".smudge=",
-			"-c", "filter."+name+".process=",
-			"-c", "filter."+name+".required=false",
-		)
+	if err := os.WriteFile(filepath.Join(shadowDir, "config"), cfg.Bytes(), 0o600); err != nil {
+		cleanup()
+		return isolatedGitShadow{}, nil, err
 	}
-	return args
+	if err := os.WriteFile(filepath.Join(shadowDir, "info", "attributes"), nil, 0o600); err != nil {
+		cleanup()
+		return isolatedGitShadow{}, nil, err
+	}
+	if excludeBytes, err := os.ReadFile(filepath.Join(commonDir, "info", "exclude")); err == nil {
+		if err := os.WriteFile(filepath.Join(shadowDir, "info", "exclude"), excludeBytes, 0o600); err != nil {
+			cleanup()
+			return isolatedGitShadow{}, nil, err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(shadowDir, "HEAD"), []byte(headSpec), 0o600); err != nil {
+		cleanup()
+		return isolatedGitShadow{}, nil, err
+	}
+
+	return isolatedGitShadow{
+		gitDir:       shadowDir,
+		workTree:     toplevel,
+		objectDir:    filepath.Join(commonDir, "objects"),
+		indexFile:    filepath.Join(gitDir, "index"),
+		objectFormat: objectFormat,
+	}, cleanup, nil
 }
 
 func rejectExecutableGitFilters(ctx context.Context, dir string) error {
@@ -304,10 +386,11 @@ func newGitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 // GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, GIT_COMMON_DIR, GIT_CONFIG_COUNT,
 // GIT_CONFIG_KEY_*, GIT_CONFIG_VALUE_*, GIT_CONFIG_PARAMETERS,
 // GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM, GIT_EXTERNAL_DIFF, etc.) and pins
-// GIT_OPTIONAL_LOCKS=0, GIT_CONFIG_NOSYSTEM=1, and GIT_CONFIG_GLOBAL=devnull
-// so metadata reads cannot be redirected or injected via environment config.
+// GIT_OPTIONAL_LOCKS=0, GIT_CONFIG_NOSYSTEM=1, GIT_ATTR_NOSYSTEM=1, and
+// GIT_CONFIG_GLOBAL=devnull so metadata reads cannot be redirected or injected
+// via environment config or system attributes.
 func readOnlyGitEnv(base []string) []string {
-	environment := make([]string, 0, len(base)+4)
+	environment := make([]string, 0, len(base)+5)
 	for _, entry := range base {
 		key := strings.ToUpper(environmentKey(entry))
 		if strings.HasPrefix(key, "GIT_") || key == "GIT_CONFIG" {
@@ -318,6 +401,7 @@ func readOnlyGitEnv(base []string) []string {
 	return append(environment,
 		"GIT_OPTIONAL_LOCKS=0",
 		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_ATTR_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL="+os.DevNull,
 		"GIT_TERMINAL_PROMPT=0",
 	)

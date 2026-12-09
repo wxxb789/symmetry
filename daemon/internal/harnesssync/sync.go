@@ -549,7 +549,7 @@ func writeArtifactDirectory(root *os.Root, artifact Artifact, entry ProvenanceEn
 		return nil
 	}
 
-	txnRoot, err := openSubRoot(root, txnNamespaceDir, 0o700)
+	txnRoot, err := openPrivateTxnRoot(root)
 	if err != nil {
 		return err
 	}

@@ -1,8 +1,8 @@
 package harnesssync
 
 import (
-	"errors"
 	"encoding/json"
+	"errors"
 	"os"
 	"path"
 	"path/filepath"
@@ -36,9 +36,9 @@ func TestDirectorySwapCrashRecoveryAtAllBoundaries(t *testing.T) {
 				t.Fatalf("managedRoot() error = %v", err)
 			}
 			defer root.Close()
-			txnRoot, err := openSubRoot(root, txnNamespaceDir, 0o700)
+			txnRoot, err := openPrivateTxnRoot(root)
 			if err != nil {
-				t.Fatalf("openSubRoot(txn) error = %v", err)
+				t.Fatalf("openPrivateTxnRoot() error = %v", err)
 			}
 			defer txnRoot.Close()
 			parentRoot, baseName, err := openNonReparseParent(root, "skills/team--alpha", false)
@@ -51,6 +51,13 @@ func TestDirectorySwapCrashRecoveryAtAllBoundaries(t *testing.T) {
 			stagedName := txnStagedName("skills/team--alpha", txnID)
 			if err := writeArtifactFiles(txnRoot, stagedName, []ArtifactFile{{Path: "SKILL.md", Content: []byte("v2\n")}}); err != nil {
 				t.Fatalf("writeArtifactFiles() error = %v", err)
+			}
+			stagedProv, _ := json.Marshal(ProvenanceEntry{
+				ArtifactID: "skill-alpha",
+				TargetPath: "skills/team--alpha",
+			})
+			if err := writeFileInRoot(txnRoot, path.Join(stagedName, provenanceFileName), stagedProv, 0o644); err != nil {
+				t.Fatalf("writeFileInRoot(staged provenance) error = %v", err)
 			}
 			simCrash := errors.New("simulated daemon exit at " + stage)
 			err = publishDirectoryUpdate(root, txnRoot, parentRoot, "skills/team--alpha", baseName, "skill-alpha", txnID, func(s string) error {
@@ -98,10 +105,10 @@ func TestDirectorySwapCrashRecoveryAtAllBoundaries(t *testing.T) {
 }
 
 // TestReservedTxnNamespaceAndForgedReceiptGuards covers R3 P1-5:
-// - Manifest targets inside .symmetry-txn are rejected by SealBundle.
-// - A receipt cannot name arbitrary paths outside .symmetry-txn or delete
-//   unrelated managed entries (paths are derived internally, backup ownership
-//   is verified, and Plan never executes destructive receipt cleanup).
+//   - Manifest targets inside .symmetry-txn are rejected by SealBundle.
+//   - A receipt cannot name arbitrary paths outside .symmetry-txn or delete
+//     unrelated managed entries (paths are derived internally, backup ownership
+//     is verified, and Plan never executes destructive receipt cleanup).
 func TestReservedTxnNamespaceAndForgedReceiptGuards(t *testing.T) {
 	// 1. Manifest target in reserved .symmetry-txn namespace is rejected.
 	if _, err := sealBundleWithTarget(txnNamespaceDir + "/swap-evil.json"); !errors.Is(err, ErrUnsafePath) {
@@ -143,9 +150,9 @@ func TestReservedTxnNamespaceAndForgedReceiptGuards(t *testing.T) {
 		t.Fatalf("managedRoot() error = %v", err)
 	}
 	defer root.Close()
-	txnRoot, err := openSubRoot(root, txnNamespaceDir, 0o700)
+	txnRoot, err := openPrivateTxnRoot(root)
 	if err != nil {
-		t.Fatalf("openSubRoot(txn) error = %v", err)
+		t.Fatalf("openPrivateTxnRoot() error = %v", err)
 	}
 	defer txnRoot.Close()
 	txnID := "abcdef0123456789"

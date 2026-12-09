@@ -15,14 +15,23 @@ type StreamScrubber struct {
 	total    ScrubStats
 }
 
+// withheldPEM tracks one still-open PEM block continuation in withheld mode.
+type withheldPEM struct {
+	endMarker []byte
+	pending   bool // waiting for header newline before end marker is known
+	tail      []byte
+}
+
 // withheldSpan is the bounded continuation state of a withheld candidate.
-// Keeping the exact type-specific continuation avoids resuming on bytes that
-// are still part of the secret.
+// It retains EVERY overlapping open detector simultaneously (exact credentials,
+// PEM private key blocks, unified URI authority state, and token span) and
+// resumes normal scanning only when ALL active detectors reach their proven
+// boundaries.
 type withheldSpan struct {
-	kind       string
-	conts      []credContinuation
-	pemEnd     []byte
-	pemPending bool
+	conts     []credContinuation
+	pems      []withheldPEM
+	uriState  uriPhase
+	openToken bool
 }
 
 // NewStreamScrubber returns a streaming prose scrubber and pins the registry's
@@ -142,58 +151,82 @@ func (s *StreamScrubber) drain(credentials *credentialSet, final bool, stats *Sc
 }
 
 func (s *StreamScrubber) enterWithheld(found candidate, rest []byte) {
-	span := &withheldSpan{kind: found.kind}
-	switch found.kind {
-	case kindPEM:
-		if found.headerDone {
-			span.pemEnd = buildPEMEndMarker(found.label)
-			s.withheld = span
-			keep := len(span.pemEnd) - 1
+	span := &withheldSpan{
+		uriState:  found.uriState,
+		openToken: found.openToken,
+	}
+	if len(found.conts) > 0 {
+		span.conts = append([]credContinuation(nil), found.conts...)
+	}
+	for _, p := range found.openPEMs {
+		if p.headerDone {
+			marker := buildPEMEndMarker(p.label)
+			keep := len(marker) - 1
 			if keep > len(rest) {
 				keep = len(rest)
 			}
-			s.pending = s.pending[:copy(s.pending, rest[len(rest)-keep:])]
-			return
+			span.pems = append(span.pems, withheldPEM{
+				endMarker: marker,
+				tail:      bytes.Clone(rest[len(rest)-keep:]),
+			})
+		} else {
+			span.pems = append(span.pems, withheldPEM{pending: true})
 		}
-		span.pemPending = true
-		s.withheld = span
-		s.pending = s.pending[:0]
-		return
-	case kindTeamCred:
-		span.conts = append([]credContinuation(nil), found.conts...)
-		s.withheld = span
-		s.pending = s.pending[:0]
-		return
-	default:
-		s.withheld = span
-		s.pending = s.pending[:0]
 	}
+	// Fallback in case a candidate was constructed without populating open fields.
+	if !span.active() {
+		switch found.kind {
+		case kindPEM:
+			if found.headerDone {
+				marker := buildPEMEndMarker(found.label)
+				keep := len(marker) - 1
+				if keep > len(rest) {
+					keep = len(rest)
+				}
+				span.pems = append(span.pems, withheldPEM{
+					endMarker: marker,
+					tail:      bytes.Clone(rest[len(rest)-keep:]),
+				})
+			} else {
+				span.pems = append(span.pems, withheldPEM{pending: true})
+			}
+		case kindURI:
+			span.uriState = uriPhaseAuthority
+		case kindTeamCred:
+			span.conts = append([]credContinuation(nil), found.conts...)
+		default:
+			span.openToken = true
+		}
+	}
+	if span.active() {
+		s.withheld = span
+	} else {
+		s.withheld = nil
+	}
+	s.pending = s.pending[:0]
 }
 
-// advanceWithheld consumes bytes that belong to an already-withheld span and
-// reports whether normal scanning may resume. Each kind resumes only at a
-// proven boundary, never at arbitrary whitespace inside the secret.
+func (w *withheldSpan) active() bool {
+	return len(w.conts) > 0 || len(w.pems) > 0 || w.uriState != uriPhaseNone || w.openToken
+}
+
+// advanceWithheld consumes bytes byte-by-byte across ALL still-open detectors
+// in s.withheld and reports whether normal scanning may resume. A byte is
+// consumed as part of the withheld span whenever ANY active detector still
+// accepts it; normal scanning resumes ONLY after every active detector has
+// reached its own proven boundary.
 func (s *StreamScrubber) advanceWithheld() ([]byte, bool) {
-	switch s.withheld.kind {
-	case kindPEM:
-		if s.withheld.pemPending {
-			return s.consumeUntil(func(value byte) bool { return value == '\n' })
-		}
-		if index := bytes.Index(s.pending, s.withheld.pemEnd); index >= 0 {
-			s.pending = s.pending[:copy(s.pending, s.pending[index+len(s.withheld.pemEnd):])]
-			s.withheld = nil
-			return nil, true
-		}
-		s.retainSuffix(len(s.withheld.pemEnd) - 1)
-		return nil, false
-	case kindTeamCred:
-		active := s.withheld.conts
-		for len(s.pending) > 0 && len(active) > 0 {
-			nextByte := s.pending[0]
+	w := s.withheld
+	for len(s.pending) > 0 && w.active() {
+		b := s.pending[0]
+		consumed := false
+
+		// 1. Exact credential continuations.
+		if len(w.conts) > 0 {
 			var matching []credContinuation
 			completed := false
-			for _, c := range active {
-				if c.offset < len(c.value) && c.value[c.offset] == nextByte {
+			for _, c := range w.conts {
+				if c.offset < len(c.value) && c.value[c.offset] == b {
 					if c.offset+1 == len(c.value) {
 						completed = true
 					} else {
@@ -201,43 +234,72 @@ func (s *StreamScrubber) advanceWithheld() ([]byte, bool) {
 					}
 				}
 			}
-			if len(matching) == 0 && !completed {
-				s.withheld = nil
-				return nil, true
+			if len(matching) > 0 || completed {
+				consumed = true
 			}
-			s.pending = s.pending[:copy(s.pending, s.pending[1:])]
-			active = matching
-			if len(active) == 0 {
-				s.withheld = nil
-				return nil, true
+			w.conts = matching
+		}
+
+		// 2. Open PEM private key blocks.
+		if len(w.pems) > 0 {
+			var nextPEMs []withheldPEM
+			for _, p := range w.pems {
+				if p.pending {
+					consumed = true
+					if b != '\n' {
+						nextPEMs = append(nextPEMs, p)
+					}
+					continue
+				}
+				consumed = true
+				p.tail = append(p.tail, b)
+				if bytes.HasSuffix(p.tail, p.endMarker) {
+					continue
+				}
+				if maxKeep := len(p.endMarker) - 1; len(p.tail) > maxKeep {
+					p.tail = append(p.tail[:0], p.tail[len(p.tail)-maxKeep:]...)
+				}
+				nextPEMs = append(nextPEMs, p)
+			}
+			w.pems = nextPEMs
+		}
+
+		// 3. Unified URI authority state machine (same stepURIState as pre-overflow).
+		if w.uriState != uriPhaseNone {
+			nextPhase, done := stepURIState(w.uriState, b)
+			if !done {
+				consumed = true
+			}
+			w.uriState = nextPhase
+		}
+
+		// 4. Open generic token span.
+		if w.openToken {
+			if isSpanByte(b) {
+				consumed = true
+			} else {
+				w.openToken = false
 			}
 		}
-		s.withheld.conts = active
-		return nil, false
-	case kindURI:
-		return s.consumeUntil(isURITerminator)
-	default:
-		return s.consumeUntil(func(value byte) bool { return !isSpanByte(value) })
-	}
-}
 
-func (s *StreamScrubber) consumeUntil(isDelimiter func(byte) bool) ([]byte, bool) {
-	for index, value := range s.pending {
-		if isDelimiter(value) {
-			delimiter := s.pending[index]
-			s.pending = s.pending[:copy(s.pending, s.pending[index+1:])]
+		if !consumed {
+			// Every active detector terminated BEFORE b (i.e. b is a delimiter
+			// or post-span byte). Leave b in s.pending so normal drain handles
+			// it (preserving trailing delimiters and scanning any new secret).
 			s.withheld = nil
-			return []byte{delimiter}, true
+			return nil, true
+		}
+		s.pending = s.pending[:copy(s.pending, s.pending[1:])]
+		if !w.active() {
+			s.withheld = nil
+			return nil, true
 		}
 	}
-	s.pending = s.pending[:0]
-	return nil, false
-}
-
-func (s *StreamScrubber) retainSuffix(count int) {
-	if len(s.pending) > count {
-		s.pending = s.pending[:copy(s.pending, s.pending[len(s.pending)-count:])]
+	if !w.active() {
+		s.withheld = nil
+		return nil, true
 	}
+	return nil, false
 }
 
 // credentials returns the snapshot this stream may match: the active registry
