@@ -39,35 +39,14 @@ func (DSH) ParseIncremental(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 ) (collector.ParseDelta, error) {
-	scan, err := collector.ScanJSONL(ctx, ref.Path, cursor)
-	if err != nil {
-		return collector.ParseDelta{}, err
-	}
-	drafts, session := decodeDSH(scan.Records, ref)
-	delta := collector.DeltaFromScan(scan, drafts)
-	delta.FallbackTime = session.StartedAt
-	delta.Session = session
-	return delta, nil
-}
-
-type dshTool struct {
-	name  string
-	paths []string
+	return parseJSONLSource(ctx, ref, cursor, decodeDSH)
 }
 
 func decodeDSH(records []collector.Record, ref collector.SourceRef) ([]collector.TurnDraft, *collector.CollectedSession) {
-	session := &collector.CollectedSession{
-		HarnessKind:      "dsh",
-		NativeSessionID:  ref.NativeSessionID,
-		CWD:              ref.CWD,
-		Origin:           ref.Origin,
-		WorktreeToplevel: ref.WorktreeToplevel,
-		Seed:             ref.Seed,
-	}
-	tools := make(map[string]dshTool)
+	session := newCollectedSession("dsh", ref)
+	tools := make(map[string]toolMeta)
 	drafts := make([]collector.TurnDraft, 0, len(records))
 	var (
-		headerTime = time.Time{}
 		seedLimit  int64
 		seedActive bool
 		lastTime   time.Time
@@ -87,7 +66,7 @@ func decodeDSH(records []collector.Record, ref collector.SourceRef) ([]collector
 			session.CWD = firstNonEmpty(fieldString(object, "cwd"), session.CWD)
 			session.Title = fieldString(object, "title")
 			if millis := fieldInt(object, "createdAt"); millis > 0 {
-				headerTime = time.UnixMilli(millis).UTC()
+				headerTime := time.UnixMilli(millis).UTC()
 				session.StartedAt = headerTime
 				lastTime = headerTime
 			}
@@ -135,7 +114,7 @@ func decodeDSH(records []collector.Record, ref collector.SourceRef) ([]collector
 			arguments := fieldRaw(data, "arguments")
 			content, structured := normalizeArguments(arguments)
 			paths := toolPaths(structured)
-			tools[callID] = dshTool{name: name, paths: paths}
+			tools[callID] = toolMeta{name: name, paths: paths}
 			drafts = append(drafts, collector.TurnDraft{
 				NativeEntryID:     callID,
 				Role:              collector.RoleToolCall,
@@ -171,7 +150,7 @@ func appendDSHMessage(
 	drafts []collector.TurnDraft,
 	message jsonObject,
 	role, model, entryID string,
-	tools map[string]dshTool,
+	tools map[string]toolMeta,
 	occurredAt time.Time,
 	imported bool,
 ) []collector.TurnDraft {
@@ -195,7 +174,7 @@ func appendDSHMessage(
 			arguments := fieldRaw(block, "arguments")
 			content, structured := normalizeArguments(arguments)
 			paths := toolPaths(structured)
-			tools[callID] = dshTool{name: name, paths: paths}
+			tools[callID] = toolMeta{name: name, paths: paths}
 			drafts = append(drafts, collector.TurnDraft{
 				NativeEntryID:     callID,
 				ParentEntryID:     entryID,
@@ -231,14 +210,10 @@ func appendDSHMessage(
 		}
 	}
 	if text := strings.Join(textParts, "\n"); strings.TrimSpace(text) != "" {
-		draftRole := collector.RoleUser
-		if role == "assistant" {
-			draftRole = collector.RoleAssistant
-		}
 		drafts = append(drafts, collector.TurnDraft{
 			NativeEntryID:  entryID,
 			ParentEntryID:  entryID,
-			Role:           draftRole,
+			Role:           roleOf(role),
 			Model:          model,
 			Content:        text,
 			IsImportedSeed: imported,
@@ -246,13 +221,4 @@ func appendDSHMessage(
 		})
 	}
 	return drafts
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
 }

@@ -48,8 +48,25 @@ func sensitivePath(path string) bool {
 	return false
 }
 
-func containedPath(root, cwd, target string) bool {
-	if root == "" || target == "" {
+func normalizeRoot(root string) string {
+	if root == "" {
+		return ""
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
+		rootAbs = resolved
+	}
+	if runtime.GOOS == "windows" {
+		rootAbs = strings.ToLower(rootAbs)
+	}
+	return rootAbs
+}
+
+func containedPath(rootAbs, cwd, target string) bool {
+	if rootAbs == "" || target == "" {
 		return false
 	}
 	target = filepath.FromSlash(target)
@@ -60,10 +77,6 @@ func containedPath(root, cwd, target string) bool {
 		}
 		path = filepath.Join(cwd, path)
 	}
-	rootAbs, err := filepath.Abs(root)
-	if err != nil {
-		return false
-	}
 	pathAbs, err := filepath.Abs(path)
 	if err != nil {
 		return false
@@ -71,11 +84,7 @@ func containedPath(root, cwd, target string) bool {
 	if resolved, err := filepath.EvalSymlinks(pathAbs); err == nil {
 		pathAbs = resolved
 	}
-	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
-		rootAbs = resolved
-	}
 	if runtime.GOOS == "windows" {
-		rootAbs = strings.ToLower(rootAbs)
 		pathAbs = strings.ToLower(pathAbs)
 	}
 	rel, err := filepath.Rel(rootAbs, pathAbs)
@@ -91,12 +100,13 @@ func containedPath(root, cwd, target string) bool {
 func verifiedTargets(targets []string, ref SourceRef) ([]string, bool) {
 	verified := make([]string, 0, len(targets))
 	allInside := true
+	rootAbs := normalizeRoot(ref.WorktreeToplevel)
 	for _, raw := range targets {
 		target := normalizeToolPath(raw)
 		if target == "" {
 			continue
 		}
-		if sensitivePath(target) || !containedPath(ref.WorktreeToplevel, ref.CWD, target) {
+		if sensitivePath(target) || !containedPath(rootAbs, ref.CWD, target) {
 			allInside = false
 			continue
 		}
@@ -105,8 +115,6 @@ func verifiedTargets(targets []string, ref SourceRef) ([]string, bool) {
 	return NormalizeFilesTouched(verified), allInside
 }
 
-// adHocScopeDecision reports whether a tool result body must be replaced by
-// OmittedAdHocScope and which touched paths survive verification.
 func adHocScopeDecision(ref SourceRef, draft TurnDraft) (bool, []string) {
 	if ref.Origin != OriginLocalAdhoc {
 		return false, NormalizeFilesTouched(draft.FilesTouched)
@@ -125,7 +133,6 @@ func adHocScopeDecision(ref SourceRef, draft TurnDraft) (bool, []string) {
 	return false, files
 }
 
-// retainedOmittedPayload keeps only non-body scalars when a body is omitted.
 func retainedOmittedPayload(payload json.RawMessage, scrubber Scrubber) json.RawMessage {
 	if len(payload) == 0 {
 		return nil

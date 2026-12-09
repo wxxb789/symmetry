@@ -12,7 +12,7 @@ func NormalizeFilesTouched(paths []string) []string {
 	seen := make(map[string]struct{}, len(paths))
 	unique := make([]string, 0, len(paths))
 	for _, raw := range paths {
-		path := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+		path := normalizeToolPath(raw)
 		if path == "" || path == "." {
 			continue
 		}

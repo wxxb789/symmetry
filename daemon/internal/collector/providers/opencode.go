@@ -74,26 +74,13 @@ func openCodeRecordID(record collector.Record) (string, bool) {
 	return id, id != ""
 }
 
-type openCodeTool struct {
-	name  string
-	paths []string
-}
-
 type openCodeResultMeta struct {
 	Status   string `json:"status,omitempty"`
 	ExitCode *int   `json:"exit_code,omitempty"`
 }
 
 func decodeOpenCode(records []collector.Record, ref collector.SourceRef) ([]collector.TurnDraft, *collector.CollectedSession) {
-	session := &collector.CollectedSession{
-		HarnessKind:      "opencode",
-		NativeSessionID:  ref.NativeSessionID,
-		CWD:              ref.CWD,
-		Origin:           ref.Origin,
-		WorktreeToplevel: ref.WorktreeToplevel,
-		Seed:             ref.Seed,
-	}
-	tools := make(map[string]openCodeTool)
+	session := newCollectedSession("opencode", ref)
 	drafts := make([]collector.TurnDraft, 0, len(records))
 	for _, record := range records {
 		if record.Skipped {
@@ -120,7 +107,7 @@ func decodeOpenCode(records []collector.Record, ref collector.SourceRef) ([]coll
 		rowType := fieldString(object, "type")
 		data := nested(object, "data")
 		if data != nil {
-			drafts = appendOpenCodeData(drafts, data, rowType, entryID, parentID, tools, occurredAt)
+			drafts = appendOpenCodeData(drafts, data, rowType, entryID, parentID, occurredAt)
 			continue
 		}
 		role, valid := openCodeRole(firstNonEmpty(fieldString(object, "role"), rowType))
@@ -147,7 +134,6 @@ func appendOpenCodeData(
 	drafts []collector.TurnDraft,
 	data jsonObject,
 	rowType, entryID, parentID string,
-	tools map[string]openCodeTool,
 	occurredAt time.Time,
 ) []collector.TurnDraft {
 	role := firstNonEmpty(fieldString(data, "role"), rowType)
@@ -194,7 +180,6 @@ func appendOpenCodeData(
 				input := fieldRaw(state, "input")
 				content, structured := normalizeArguments(input)
 				paths := toolPaths(structured)
-				tools[callID] = openCodeTool{name: name, paths: paths}
 				drafts = append(drafts, collector.TurnDraft{
 					NativeEntryID:     callID,
 					ParentEntryID:     entryID,

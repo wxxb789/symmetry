@@ -3,6 +3,8 @@ package collector
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -97,7 +99,7 @@ func marshalBatch(sessionID string, incarnationSeq int, turns []CollectedTurn) (
 	if err != nil {
 		return nil, "", err
 	}
-	batchID := hashHex([]byte(sessionID + "\x00" + strconv.Itoa(incarnationSeq) + "\x00" + string(turnBytes)))
+	batchID := computeBatchID(sessionID, incarnationSeq, turnBytes)
 	payload, err := json.Marshal(IngestBatch{
 		BatchID:        batchID,
 		SessionID:      sessionID,
@@ -108,6 +110,16 @@ func marshalBatch(sessionID string, incarnationSeq int, turns []CollectedTurn) (
 		return nil, "", err
 	}
 	return payload, batchID, nil
+}
+
+func computeBatchID(sessionID string, incarnationSeq int, turnBytes []byte) string {
+	hasher := sha256.New()
+	hasher.Write([]byte(sessionID))
+	hasher.Write([]byte{0})
+	hasher.Write([]byte(strconv.Itoa(incarnationSeq)))
+	hasher.Write([]byte{0})
+	hasher.Write(turnBytes)
+	return hex.EncodeToString(hasher.Sum(nil))
 }
 
 func compressPayload(payload []byte) ([]byte, error) {
@@ -172,8 +184,7 @@ func ValidateIngestBatch(batch IngestBatch) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidBatch, err)
 	}
-	expected := hashHex([]byte(batch.SessionID + "\x00" + strconv.Itoa(batch.IncarnationSeq) + "\x00" + string(turnBytes)))
-	if expected != batch.BatchID {
+	if computeBatchID(batch.SessionID, batch.IncarnationSeq, turnBytes) != batch.BatchID {
 		return ErrBatchIDMismatch
 	}
 	for _, turn := range batch.Turns {

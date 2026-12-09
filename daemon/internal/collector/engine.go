@@ -157,11 +157,8 @@ func cursorEquals(a, b SourceCursor) bool {
 // Run performs an immediate Sync, then rescans on the authoritative interval
 // and on every hint. Transient errors are reported and do not stop the loop.
 func (e *Engine) Run(ctx context.Context) error {
-	if err := e.Sync(ctx); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		e.onError(err)
+	if err := e.syncPass(ctx); err != nil {
+		return err
 	}
 	ticker := time.NewTicker(e.rescanInterval)
 	defer ticker.Stop()
@@ -171,23 +168,27 @@ func (e *Engine) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			if err := e.Sync(ctx); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				e.onError(err)
+			if err := e.syncPass(ctx); err != nil {
+				return err
 			}
 		case _, ok := <-hints:
 			if !ok {
 				hints = nil
 				continue
 			}
-			if err := e.Sync(ctx); err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				e.onError(err)
+			if err := e.syncPass(ctx); err != nil {
+				return err
 			}
 		}
 	}
+}
+
+func (e *Engine) syncPass(ctx context.Context) error {
+	if err := e.Sync(ctx); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		e.onError(err)
+	}
+	return nil
 }

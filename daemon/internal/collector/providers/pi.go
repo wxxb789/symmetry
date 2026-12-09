@@ -55,20 +55,9 @@ func (p PiFamily) ParseIncremental(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 ) (collector.ParseDelta, error) {
-	scan, err := collector.ScanJSONL(ctx, ref.Path, cursor)
-	if err != nil {
-		return collector.ParseDelta{}, err
-	}
-	drafts, session := decodePiFamily(scan.Records, ref, p.Kind())
-	delta := collector.DeltaFromScan(scan, drafts)
-	delta.FallbackTime = session.StartedAt
-	delta.Session = session
-	return delta, nil
-}
-
-type piTool struct {
-	name  string
-	paths []string
+	return parseJSONLSource(ctx, ref, cursor, func(records []collector.Record, ref collector.SourceRef) ([]collector.TurnDraft, *collector.CollectedSession) {
+		return decodePiFamily(records, ref, p.Kind())
+	})
 }
 
 func decodePiFamily(
@@ -76,16 +65,8 @@ func decodePiFamily(
 	ref collector.SourceRef,
 	kind string,
 ) ([]collector.TurnDraft, *collector.CollectedSession) {
-	session := &collector.CollectedSession{
-		HarnessKind:      kind,
-		NativeSessionID:  ref.NativeSessionID,
-		CWD:              ref.CWD,
-		GitBranch:        ref.GitBranch,
-		Origin:           ref.Origin,
-		WorktreeToplevel: ref.WorktreeToplevel,
-		Seed:             ref.Seed,
-	}
-	tools := make(map[string]piTool)
+	session := newCollectedSession(kind, ref)
+	tools := make(map[string]toolMeta)
 	drafts := make([]collector.TurnDraft, 0, len(records))
 	var (
 		model    string
@@ -170,7 +151,7 @@ func appendPiMessage(
 	drafts []collector.TurnDraft,
 	message jsonObject,
 	entryID, parentID, fallbackModel string,
-	tools map[string]piTool,
+	tools map[string]toolMeta,
 	occurredAt time.Time,
 ) []collector.TurnDraft {
 	role := fieldString(message, "role")
@@ -224,7 +205,7 @@ func appendPiMessage(
 				}
 				content, structured := normalizeArguments(arguments)
 				paths := toolPaths(structured)
-				tools[callID] = piTool{name: name, paths: paths}
+				tools[callID] = toolMeta{name: name, paths: paths}
 				drafts = append(drafts, collector.TurnDraft{
 					NativeEntryID:     callID,
 					ParentEntryID:     entryID,

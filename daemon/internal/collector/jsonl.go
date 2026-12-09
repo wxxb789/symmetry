@@ -73,12 +73,7 @@ func ScanJSONL(ctx context.Context, path string, cur SourceCursor) (ScanResult, 
 		incarnation = 1
 	}
 	start := cur.CommittedOffset
-	rewritten := false
-	if cur.IncarnationSeq > 0 && cur.CommittedOffset > 0 {
-		rewritten = size < cur.CommittedOffset ||
-			(cur.FileID != "" && fileID != "" && cur.FileID != fileID) ||
-			committedHeadChanged(file, cur)
-	}
+	rewritten := isRewritten(file, cur, fileID, size)
 	if rewritten {
 		incarnation = cur.IncarnationSeq + 1
 		start = 0
@@ -135,10 +130,7 @@ func ScanSnapshot(
 	fileID := sourceFileID(file, info)
 	size := info.Size()
 
-	rewritten := cur.IncarnationSeq > 0 && cur.CommittedOffset > 0 &&
-		(size < cur.CommittedOffset ||
-			(cur.FileID != "" && fileID != "" && cur.FileID != fileID) ||
-			committedHeadChanged(file, cur))
+	rewritten := isRewritten(file, cur, fileID, size)
 
 	records, consumed, more, err := readRecords(ctx, file, 0, maxSnapshotBytes, maxRowDigests+1)
 	if err != nil {
@@ -148,11 +140,13 @@ func ScanSnapshot(
 		return SnapshotResult{}, ErrSnapshotTooManyRows
 	}
 	current := make(map[string]string, len(records))
-	for _, record := range records {
+	ids := make([]string, len(records))
+	for i, record := range records {
 		id, ok := identity(record)
 		if !ok || id == "" {
 			id = "@offset:" + strconv.FormatInt(record.Offset, 10)
 		}
+		ids[i] = id
 		if record.Skipped {
 			current[id] = "skipped"
 			continue
@@ -177,12 +171,8 @@ func ScanSnapshot(
 		incarnation = cur.IncarnationSeq + 1
 		emit = records
 	} else {
-		for _, record := range records {
-			id, ok := identity(record)
-			if !ok || id == "" {
-				id = "@offset:" + strconv.FormatInt(record.Offset, 10)
-			}
-			if _, seen := cur.RowDigests[id]; !seen {
+		for i, record := range records {
+			if _, seen := cur.RowDigests[ids[i]]; !seen {
 				emit = append(emit, record)
 			}
 		}
@@ -205,6 +195,15 @@ func ScanSnapshot(
 		result.PartialBytes = size - consumed
 	}
 	return result, nil
+}
+
+func isRewritten(file *os.File, cur SourceCursor, fileID string, size int64) bool {
+	if cur.IncarnationSeq <= 0 || cur.CommittedOffset <= 0 {
+		return false
+	}
+	return size < cur.CommittedOffset ||
+		(cur.FileID != "" && fileID != "" && cur.FileID != fileID) ||
+		committedHeadChanged(file, cur)
 }
 
 func committedHeadChanged(file *os.File, cur SourceCursor) bool {
@@ -306,10 +305,8 @@ func readRecords(
 		}
 	}
 	if len(records) >= maxLines && !limitHit {
-		limitHit = true
-		if _, peekErr := reader.Peek(1); peekErr == io.EOF {
-			limitHit = false
-		}
+		_, peekErr := reader.Peek(1)
+		limitHit = peekErr != io.EOF
 	}
 	return records, consumed, limitHit, nil
 }

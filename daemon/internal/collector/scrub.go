@@ -2,8 +2,7 @@ package collector
 
 import "encoding/json"
 
-// Scrubber runs before any turn is capped or batched. Goal 0012's scrubber
-// implements this interface directly.
+// Scrubber runs before any turn is capped or batched.
 type Scrubber interface {
 	ScrubText(text string) string
 	ScrubPayload(payload json.RawMessage) json.RawMessage

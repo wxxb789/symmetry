@@ -36,33 +36,12 @@ func (Claude) ParseIncremental(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 ) (collector.ParseDelta, error) {
-	scan, err := collector.ScanJSONL(ctx, ref.Path, cursor)
-	if err != nil {
-		return collector.ParseDelta{}, err
-	}
-	drafts, session := decodeClaude(scan.Records, ref)
-	delta := collector.DeltaFromScan(scan, drafts)
-	delta.FallbackTime = session.StartedAt
-	delta.Session = session
-	return delta, nil
-}
-
-type claudeTool struct {
-	name  string
-	paths []string
+	return parseJSONLSource(ctx, ref, cursor, decodeClaude)
 }
 
 func decodeClaude(records []collector.Record, ref collector.SourceRef) ([]collector.TurnDraft, *collector.CollectedSession) {
-	session := &collector.CollectedSession{
-		HarnessKind:      "claude",
-		NativeSessionID:  ref.NativeSessionID,
-		CWD:              ref.CWD,
-		GitBranch:        ref.GitBranch,
-		Origin:           ref.Origin,
-		WorktreeToplevel: ref.WorktreeToplevel,
-		Seed:             ref.Seed,
-	}
-	tools := make(map[string]claudeTool)
+	session := newCollectedSession("claude", ref)
+	tools := make(map[string]toolMeta)
 	drafts := make([]collector.TurnDraft, 0, len(records))
 	var lastTime = session.StartedAt
 
@@ -165,7 +144,7 @@ func decodeClaude(records []collector.Record, ref collector.SourceRef) ([]collec
 				if callID == "" {
 					callID = entryID + ":tool:" + itoa(index)
 				}
-				tools[callID] = claudeTool{name: name, paths: paths}
+				tools[callID] = toolMeta{name: name, paths: paths}
 				drafts = append(drafts, collector.TurnDraft{
 					NativeEntryID:     callID,
 					ParentEntryID:     entryID,
@@ -216,11 +195,4 @@ func decodeClaude(records []collector.Record, ref collector.SourceRef) ([]collec
 		}
 	}
 	return drafts, session
-}
-
-func roleOf(role string) collector.Role {
-	if role == "assistant" {
-		return collector.RoleAssistant
-	}
-	return collector.RoleUser
 }

@@ -2,6 +2,7 @@ package providers
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,11 @@ type discovered struct {
 	CWD       string
 	GitBranch string
 	OK        bool
+}
+
+type toolMeta struct {
+	name  string
+	paths []string
 }
 
 type acceptFunc func(path string, head []byte) discovered
@@ -168,10 +174,8 @@ func timestampFromAny(raw json.RawMessage) time.Time {
 	}
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
-		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05.000Z"} {
-			if parsed, err := time.Parse(layout, text); err == nil {
-				return parsed.UTC()
-			}
+		if parsed, err := time.Parse(time.RFC3339Nano, text); err == nil {
+			return parsed.UTC()
 		}
 		return time.Time{}
 	}
@@ -196,7 +200,7 @@ func readHead(path string) ([]byte, error) {
 	for {
 		fragment, readErr := reader.ReadSlice('\n')
 		line = append(line, fragment...)
-		if len(strings.TrimSpace(string(line))) == 0 && readErr == nil {
+		if len(bytes.TrimSpace(line)) == 0 && readErr == nil {
 			line = line[:0]
 			continue
 		}
@@ -204,20 +208,18 @@ func readHead(path string) ([]byte, error) {
 			return nil, errors.New("session header exceeds limit")
 		}
 		if readErr == nil {
-			return bytesTrim(line), nil
+			return bytes.TrimSpace(line), nil
 		}
 		if errors.Is(readErr, bufio.ErrBufferFull) {
 			continue
 		}
-		if errors.Is(readErr, io.EOF) && len(bytesTrim(line)) > 0 {
-			return bytesTrim(line), nil
+		if errors.Is(readErr, io.EOF) {
+			if trimmed := bytes.TrimSpace(line); len(trimmed) > 0 {
+				return trimmed, nil
+			}
 		}
 		return nil, readErr
 	}
-}
-
-func bytesTrim(line []byte) []byte {
-	return []byte(strings.TrimSpace(string(line)))
 }
 
 func walkSources(
@@ -322,6 +324,51 @@ func resolveWorktreeRoot(cwd string) string {
 			break
 		}
 		dir = parent
+	}
+	return ""
+}
+
+func parseJSONLSource(
+	ctx context.Context,
+	ref collector.SourceRef,
+	cursor collector.SourceCursor,
+	decode func([]collector.Record, collector.SourceRef) ([]collector.TurnDraft, *collector.CollectedSession),
+) (collector.ParseDelta, error) {
+	scan, err := collector.ScanJSONL(ctx, ref.Path, cursor)
+	if err != nil {
+		return collector.ParseDelta{}, err
+	}
+	drafts, session := decode(scan.Records, ref)
+	delta := collector.DeltaFromScan(scan, drafts)
+	delta.FallbackTime = session.StartedAt
+	delta.Session = session
+	return delta, nil
+}
+
+func newCollectedSession(kind string, ref collector.SourceRef) *collector.CollectedSession {
+	return &collector.CollectedSession{
+		HarnessKind:      kind,
+		NativeSessionID:  ref.NativeSessionID,
+		CWD:              ref.CWD,
+		GitBranch:        ref.GitBranch,
+		Origin:           ref.Origin,
+		WorktreeToplevel: ref.WorktreeToplevel,
+		Seed:             ref.Seed,
+	}
+}
+
+func roleOf(role string) collector.Role {
+	if role == "assistant" {
+		return collector.RoleAssistant
+	}
+	return collector.RoleUser
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
 	}
 	return ""
 }

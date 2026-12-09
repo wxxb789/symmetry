@@ -6,8 +6,7 @@ import (
 	"sync"
 )
 
-// CursorStore is the single-writer durable cursor seam; Goal 0011's SQLite
-// store plugs in here.
+// CursorStore is the single-writer durable cursor persistence interface.
 type CursorStore interface {
 	Load(ctx context.Context, sourceID string) (SourceCursor, bool, error)
 	Save(ctx context.Context, cursor SourceCursor) error

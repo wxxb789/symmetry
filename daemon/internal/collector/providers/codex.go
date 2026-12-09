@@ -41,33 +41,12 @@ func (Codex) ParseIncremental(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 ) (collector.ParseDelta, error) {
-	scan, err := collector.ScanJSONL(ctx, ref.Path, cursor)
-	if err != nil {
-		return collector.ParseDelta{}, err
-	}
-	drafts, session := decodeCodex(scan.Records, ref)
-	delta := collector.DeltaFromScan(scan, drafts)
-	delta.FallbackTime = session.StartedAt
-	delta.Session = session
-	return delta, nil
-}
-
-type codexTool struct {
-	name  string
-	paths []string
+	return parseJSONLSource(ctx, ref, cursor, decodeCodex)
 }
 
 func decodeCodex(records []collector.Record, ref collector.SourceRef) ([]collector.TurnDraft, *collector.CollectedSession) {
-	session := &collector.CollectedSession{
-		HarnessKind:      "codex",
-		NativeSessionID:  ref.NativeSessionID,
-		CWD:              ref.CWD,
-		GitBranch:        ref.GitBranch,
-		Origin:           ref.Origin,
-		WorktreeToplevel: ref.WorktreeToplevel,
-		Seed:             ref.Seed,
-	}
-	tools := make(map[string]codexTool)
+	session := newCollectedSession("codex", ref)
+	tools := make(map[string]toolMeta)
 	messageSeen := make(map[string]struct{})
 	drafts := make([]collector.TurnDraft, 0, len(records))
 	var (
@@ -187,7 +166,7 @@ func decodeCodex(records []collector.Record, ref collector.SourceRef) ([]collect
 				}
 				content, structured := normalizeArguments(arguments)
 				paths := toolPaths(structured)
-				tools[callID] = codexTool{name: name, paths: paths}
+				tools[callID] = toolMeta{name: name, paths: paths}
 				drafts = append(drafts, collector.TurnDraft{
 					NativeEntryID:     callID,
 					Role:              collector.RoleToolCall,
