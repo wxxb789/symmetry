@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -534,11 +535,38 @@ func TestReplayPreservesTypedStorageErrorAndSupportsCommitBeforeAckLoss(t *testi
 		t.Fatalf("expected 2 production receipts acknowledged, got %+v paths=%v", res3, receiptPaths)
 	}
 
-	// Verify closed-store count error is propagated (not silently turned into 0).
-	_ = store2.Close()
-	if _, err := runner3.Run(context.Background()); err == nil {
-		t.Fatal("expected storage error on closed store")
+	// Verify ErrDiskFull during PendingOutboxAfter and PendingOutboxCount preserves errors.Is through replay.Run.
+	readErrStore := &failingReadStore{Store: store2, failAfter: state.ErrDiskFull}
+	runnerReadErr := &Runner{Store: readErrStore, Secrets: memSecrets, Client: client2}
+	if _, err := runnerReadErr.Run(context.Background()); !errors.Is(err, state.ErrDiskFull) {
+		t.Fatalf("expected ErrDiskFull from PendingOutboxAfter through replay.Run, got %v", err)
 	}
+
+	countErrStore := &failingReadStore{Store: store2, failCount: state.ErrDiskFull}
+	runnerCountErr := &Runner{Store: countErrStore, Secrets: memSecrets, Client: client2}
+	if _, err := runnerCountErr.Run(context.Background()); !errors.Is(err, state.ErrDiskFull) {
+		t.Fatalf("expected ErrDiskFull from PendingOutboxCount through replay.Run, got %v", err)
+	}
+}
+
+type failingReadStore struct {
+	*state.Store
+	failAfter error
+	failCount error
+}
+
+func (f *failingReadStore) PendingOutboxAfter(ctx context.Context, afterCreatedAt time.Time, afterID string, limit int) ([]state.OutboxItem, error) {
+	if f.failAfter != nil {
+		return nil, f.failAfter
+	}
+	return f.Store.PendingOutboxAfter(ctx, afterCreatedAt, afterID, limit)
+}
+
+func (f *failingReadStore) PendingOutboxCount(ctx context.Context) (int, error) {
+	if f.failCount != nil {
+		return 0, f.failCount
+	}
+	return f.Store.PendingOutboxCount(ctx)
 }
 
 func mustRef(fixture *fixture) string {

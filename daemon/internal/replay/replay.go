@@ -88,10 +88,21 @@ type Result struct {
 	CheckpointBusy bool
 }
 
+// OutboxStore is the durable storage subset required by Runner (implemented by *state.Store).
+type OutboxStore interface {
+	Enrollment(ctx context.Context) (*state.Enrollment, error)
+	PendingOutboxAfter(ctx context.Context, afterCreatedAt time.Time, afterID string, limit int) ([]state.OutboxItem, error)
+	PendingOutboxCount(ctx context.Context) (int, error)
+	RecoveryReceipt(ctx context.Context, runID, transitionID string) ([]byte, error)
+	RecordDeliveryAttempt(ctx context.Context, id string) error
+	AckOutbox(ctx context.Context, id string) error
+	Checkpoint(ctx context.Context) (state.CheckpointResult, error)
+}
+
 // Runner replays persisted receipts byte-identically and acknowledges only after Control
 // confirms them.
 type Runner struct {
-	Store         *state.Store
+	Store         OutboxStore
 	Secrets       secrets.Store
 	Client        TerminalClient
 	ControlURL    string

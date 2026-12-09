@@ -250,6 +250,56 @@ func TestDevicePollingBacksOffImmediatelyOnDefaultFiveSecondTimeout(t *testing.T
 	}
 }
 
+func TestDevicePollingTimeoutAfterAboveCapRetryAfterNeverAccelerates(t *testing.T) {
+	var calls int32
+	baseNow := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	clock := &fakeClock{now: baseNow}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		switch atomic.LoadInt32(&calls) {
+		case 1:
+			// Pending with Retry-After: 55s while advertised floor is 5s.
+			w.Header().Set("retry-after", "55")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"authorization_pending"}`))
+		default:
+			_, _ = w.Write([]byte(`{"access_token":"after-retry-after-timeout"}`))
+		}
+	}))
+	defer server.Close()
+
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if atomic.AddInt32(&calls, 1) == 2 {
+			return nil, fmt.Errorf("simulated connection timeout after Retry-After 55s")
+		}
+		return server.Client().Transport.RoundTrip(req)
+	})
+
+	device := &DeviceClient{
+		HTTP:         &http.Client{Transport: transport},
+		AuthorityURL: server.URL,
+		ClientID:     "c",
+		Now:          clock.Now,
+		Sleep:        clock.Sleep,
+	}
+	code := &DeviceCode{DeviceCode: "device-code", ExpiresIn: 600, Interval: 5}
+
+	token, err := device.PollAccessToken(context.Background(), code)
+	if err != nil || token != "after-retry-after-timeout" {
+		t.Fatalf("poll: token=%q err=%v", token, err)
+	}
+	if len(clock.recorded) != 3 {
+		t.Fatalf("expected 3 waits, got %v", clock.recorded)
+	}
+	if clock.recorded[0] != 5*time.Second || clock.recorded[1] != 55*time.Second {
+		t.Fatalf("expected [5s, 55s, ...], got %v", clock.recorded)
+	}
+	if clock.recorded[2] <= 55*time.Second {
+		t.Fatalf("timeout after Retry-After: 55s accelerated polling to %v (all=%v)", clock.recorded[2], clock.recorded)
+	}
+}
+
 func TestDevicePollingRejectsLateSuccessAfterDeadline(t *testing.T) {
 	baseNow := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	clock := &fakeClock{now: baseNow}

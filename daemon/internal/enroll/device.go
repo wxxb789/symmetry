@@ -160,7 +160,7 @@ func (d *DeviceClient) PollAccessToken(ctx context.Context, code *DeviceCode) (s
 			return "", errors.New("device authorization expired before approval")
 		}
 		if nextDelay > remaining {
-			nextDelay = remaining
+			return "", errors.New("device authorization expired before approval")
 		}
 		if err := d.sleep(ctx, nextDelay); err != nil {
 			return "", err
@@ -179,8 +179,8 @@ const (
 )
 
 // transientDelay derives the next transient wait from the current effective interval so
-// connection timeouts at the default 5s floor slow down immediately (10s, 20s, 30s) while
-// never undercutting a longer advertised, slow_down, or Retry-After floor.
+// connection timeouts slow down immediately (e.g. 5s -> 10s -> 20s -> 30s) and NEVER
+// accelerate below the current effective interval (e.g. after Retry-After: 55s on a 5s floor).
 func transientDelay(effective, floor, retryAfter time.Duration) time.Duration {
 	base := effective
 	if floor > base {
@@ -191,11 +191,15 @@ func transientDelay(effective, floor, retryAfter time.Duration) time.Duration {
 		backoff = 500 * time.Millisecond
 	}
 	capDelay := 30 * time.Second
-	if floor > capDelay {
-		capDelay = floor * 2
+	if base >= capDelay {
+		// Never clamp below the current effective interval; strictly increase on timeout.
+		capDelay = base + 5*time.Second
 	}
 	if backoff > capDelay {
 		backoff = capDelay
+	}
+	if backoff <= base {
+		backoff = base + 5*time.Second
 	}
 	if retryAfter > backoff {
 		backoff = retryAfter

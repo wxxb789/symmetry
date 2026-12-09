@@ -4,7 +4,7 @@
   "title": "TerminalTransition",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "generation", "claim_id", "transition_id", "state"],
+  "required": ["schema_version", "generation", "claim_id", "transition_id", "state", "runtime_epoch"],
   "properties": {
     "schema_version": {"const": "symmetry.v2.terminal_transition"},
     "generation": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},

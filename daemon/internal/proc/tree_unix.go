@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -123,73 +124,173 @@ func groupGone(pgid int) bool {
 		return true
 	}
 	// An un-reaped orphan zombie stays visible to kill(-pgid, 0) in containers whose PID 1
-	// does not reap orphans. Distinguish dead zombies (state Z/X) from living members.
-	if living, ok := groupHasLivingProc(pgid); ok {
-		return !living
-	}
-	if living, ok := groupHasLivingPS(pgid); ok {
-		return !living
-	}
-	return false
+	// does not reap orphans. Only certify a zombie-only group stopped when two consecutive
+	// complete observations prove the exact same non-empty zombie set with zero living tasks
+	// and zero mid-scan disappearances (fail closed on any incomplete observation).
+	return groupZombieOnlyDoubleChecked(pgid)
 }
 
-// groupHasLivingProc inspects Linux /proc/<pid>/stat to check whether any non-zombie
-// process remains in pgid. Returns (_, false) when /proc is unavailable.
-func groupHasLivingProc(pgid int) (bool, bool) {
+type procScanOutcome int
+
+const (
+	scanUnavailable procScanOutcome = iota
+	scanIncomplete
+	scanHasLiving
+	scanZombieOnly
+)
+
+type zombieSet []string
+
+func (z zombieSet) equal(other zombieSet) bool {
+	if len(z) != len(other) {
+		return false
+	}
+	for i := range z {
+		if z[i] != other[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func groupZombieOnlyDoubleChecked(pgid int) bool {
+	first, firstSet := scanProcGroup(pgid)
+	if first == scanUnavailable {
+		return groupZombieOnlyPS(pgid)
+	}
+	if first != scanZombieOnly || len(firstSet) == 0 {
+		return false
+	}
+	if errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+		return true
+	}
+	second, secondSet := scanProcGroup(pgid)
+	if second != scanZombieOnly || !firstSet.equal(secondSet) {
+		return false
+	}
+	return true
+}
+
+// scanProcGroup inspects Linux /proc/<pid>/task/*/stat for every numeric PID in /proc.
+// Any mid-scan disappearance (ENOENT) or unreadable task entry returns scanIncomplete so
+// a racing fork/exit can NEVER certify a live group as stopped.
+func scanProcGroup(pgid int) (procScanOutcome, zombieSet) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return false, false
+		return scanUnavailable, nil
 	}
+
+	var zombies zombieSet
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
-		if _, err := strconv.Atoi(entry.Name()); err != nil {
+		pidStr := entry.Name()
+		if _, err := strconv.Atoi(pidStr); err != nil {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "stat"))
+		data, err := os.ReadFile(filepath.Join("/proc", pidStr, "stat"))
 		if err != nil {
+			// A process vanished mid-scan (ENOENT) or could not be observed: fail closed.
+			return scanIncomplete, nil
+		}
+		state, pgrp, ok := parseProcStat(data)
+		if !ok {
+			return scanIncomplete, nil
+		}
+		if pgrp != pgid {
 			continue
 		}
-		// Format: pid (comm) state ppid pgrp ...
-		closeParen := bytes.LastIndexByte(data, ')')
-		if closeParen < 0 || closeParen+2 >= len(data) {
-			continue
+		if !isDeadProcState(state) {
+			return scanHasLiving, nil
 		}
-		fields := strings.Fields(string(data[closeParen+2:]))
-		if len(fields) < 3 {
-			continue
+
+		// Thread-group leader is dead/zombie: verify EVERY task under /proc/<pid>/task/*.
+		tasks, err := os.ReadDir(filepath.Join("/proc", pidStr, "task"))
+		if err != nil {
+			return scanIncomplete, nil
 		}
-		state := fields[0]
-		pgrp, err := strconv.Atoi(fields[2])
-		if err != nil || pgrp != pgid {
-			continue
-		}
-		if state != "Z" && state != "X" && state != "x" {
-			return true, true
+		for _, task := range tasks {
+			tid := task.Name()
+			taskData, err := os.ReadFile(filepath.Join("/proc", pidStr, "task", tid, "stat"))
+			if err != nil {
+				return scanIncomplete, nil
+			}
+			tState, tPgrp, ok := parseProcStat(taskData)
+			if !ok {
+				return scanIncomplete, nil
+			}
+			if tPgrp == pgid && !isDeadProcState(tState) {
+				return scanHasLiving, nil
+			}
+			zombies = append(zombies, pidStr+":"+tid)
 		}
 	}
-	return false, true
+
+	if len(zombies) == 0 {
+		// kill(-pgid, 0) was non-ESRCH yet zero members were observed: a fork/exit raced
+		// the /proc snapshot. Never certify stopped from an empty scan.
+		return scanIncomplete, nil
+	}
+	sort.Strings(zombies)
+	return scanZombieOnly, zombies
 }
 
-// groupHasLivingPS is the BSD/macOS fallback when /proc is absent.
-func groupHasLivingPS(pgid int) (bool, bool) {
-	out, err := exec.Command("ps", "-o", "stat=", "-g", strconv.Itoa(pgid)).Output()
-	if err != nil {
-		// ps exits non-zero when no processes match the process group.
-		if len(bytes.TrimSpace(out)) == 0 && errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
-			return false, true
-		}
-		return false, false
+func parseProcStat(data []byte) (state string, pgrp int, ok bool) {
+	// Format: pid (comm) state ppid pgrp ...
+	closeParen := bytes.LastIndexByte(data, ')')
+	if closeParen < 0 || closeParen+2 >= len(data) {
+		return "", 0, false
 	}
+	fields := strings.Fields(string(data[closeParen+2:]))
+	if len(fields) < 3 {
+		return "", 0, false
+	}
+	pgrp, err := strconv.Atoi(fields[2])
+	if err != nil {
+		return "", 0, false
+	}
+	return fields[0], pgrp, true
+}
+
+func isDeadProcState(state string) bool {
+	return state == "Z" || state == "X" || state == "x"
+}
+
+// groupZombieOnlyPS is the BSD/macOS fallback when /proc is absent: requires two
+// consecutive non-empty zombie-only snapshots of identical PIDs.
+func groupZombieOnlyPS(pgid int) bool {
+	first, ok := scanPSGroup(pgid)
+	if !ok {
+		return false
+	}
+	if errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+		return true
+	}
+	second, ok := scanPSGroup(pgid)
+	return ok && first.equal(second)
+}
+
+func scanPSGroup(pgid int) (zombieSet, bool) {
+	out, err := exec.Command("ps", "-o", "pid=,stat=", "-g", strconv.Itoa(pgid)).Output()
+	if err != nil {
+		return nil, false
+	}
+	var zombies zombieSet
 	for _, line := range strings.Split(string(out), "\n") {
-		state := strings.TrimSpace(line)
-		if state == "" {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
 			continue
 		}
+		pid, state := fields[0], fields[1]
 		if !strings.HasPrefix(state, "Z") {
-			return true, true
+			return nil, false
 		}
+		zombies = append(zombies, pid)
 	}
-	return false, true
+	if len(zombies) == 0 {
+		return nil, false
+	}
+	sort.Strings(zombies)
+	return zombies, true
 }

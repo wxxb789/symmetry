@@ -19,8 +19,8 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
       add :team_id, references(:teams, type: :uuid, on_delete: :restrict), null: false
       add :entra_tid, :string, null: false
       add :entra_oid, :string, null: false
-      add :email, :string
-      add :display_name, :string
+      add :email, :text
+      add :display_name, :text
       add :disabled_at, :timestamptz
       add :group_verified_at, :timestamptz
       add :inserted_at, :timestamptz, null: false, default: fragment("now()")
@@ -360,6 +360,8 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
       add :bundle_revision_id,
           references(:harness_bundle_revisions, type: :uuid, on_delete: :restrict)
 
+      add :admitted_instance_id, references(:instances, type: :uuid, on_delete: :restrict)
+      add :admitted_run_id, references(:runs, type: :uuid, on_delete: :nilify_all)
       add :action_key, :string, null: false
       add :state, :string, null: false, default: "pending"
       add :remote_receipt, :map
@@ -375,6 +377,7 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
       add :worktree_id, references(:worktrees, type: :uuid, on_delete: :restrict), null: false
       add :switch_id, :uuid, null: false
       add :from_run_id, references(:runs, type: :uuid, on_delete: :restrict), null: false
+      add :from_fence, :map
       add :to_run_id, references(:runs, type: :uuid, on_delete: :nilify_all)
       add :state, :string, null: false, default: "pending"
       add :stop_proof, :map
@@ -683,6 +686,19 @@ defmodule SymmetryControl.Repo.Migrations.V2Baseline do
     create constraint(:gdd_stage_intents, :gdd_stage_intents_state_check,
              check:
                "state IN ('pending', 'dispatch_admitted', 'running', 'succeeded', 'already_issued', 'potentially_issued', 'aborted_before_send', 'failed', 'unknown_needs_readback', 'superseded')"
+           )
+
+    create constraint(:agent_switch_handoffs, :agent_switch_handoffs_state_check,
+             check: "state IN ('pending', 'stop_proven', 'completed', 'aborted', 'superseded')"
+           )
+
+    create constraint(:collected_turns, :collected_turns_positive_coords_check,
+             check: "incarnation_seq > 0 AND turn_seq > 0"
+           )
+
+    create constraint(:room_events, :room_events_positive_archive_coords_check,
+             check:
+               "(archive_incarnation_seq IS NULL OR archive_incarnation_seq > 0) AND (archive_turn_seq IS NULL OR archive_turn_seq > 0)"
            )
 
     create constraint(:collected_sessions, :collected_sessions_origin_kind_check,

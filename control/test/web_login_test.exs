@@ -294,10 +294,13 @@ defmodule SymmetryControlWeb.WebLoginTest do
     # and recovers without restarting the strategy once the endpoint responds again.
     stop_supervised!(EntraJwks)
     mode = :atomics.new(1, [])
+    requests = :atomics.new(1, [])
     :atomics.put(mode, 1, 1)
     jwk = SymmetryControl.AuthCase.key().jwk
 
     flaky_plug = fn plug_conn, _opts ->
+      :atomics.add(requests, 1, 1)
+
       case :atomics.get(mode, 1) do
         1 ->
           Process.sleep(600)
@@ -327,11 +330,16 @@ defmodule SymmetryControlWeb.WebLoginTest do
     )
 
     start_supervised!(
-      {EntraJwks, first_fetch_sync: false, time_interval: 60_000, http_max_retries_per_fetch: 0, http_delay_per_retry: 10}
+      {EntraJwks, first_fetch_sync: false, time_interval: 40, http_max_retries_per_fetch: 0, http_delay_per_retry: 10}
     )
 
     EntraJwks.reset_fetch_age()
     {login2, nonce2} = start_login(conn)
+
+    # While the initial async refresh is stalled and periodic ticks fire every 40ms,
+    # overlapping force_refresh and unknown-kid misses must coalesce onto the single in-flight request.
+    EntraJwks.match_signer_for_kid("unknown-kid", [])
+    forced_task = Task.async(fn -> EntraJwks.force_refresh(100) end)
 
     stalled =
       conn
@@ -340,6 +348,8 @@ defmodule SymmetryControlWeb.WebLoginTest do
 
     assert stalled.status == 401
     assert json_body(stalled)["code"] == "jwks_stale"
+    assert {:error, :timeout} = Task.await(forced_task, 1_000)
+    assert :atomics.get(requests, 1) == 1
 
     # Switch endpoint to healthy and let the in-flight stalled fetch drain, then verify recovery without restart.
     :atomics.put(mode, 1, 0)
@@ -368,6 +378,30 @@ defmodule SymmetryControlWeb.WebLoginTest do
     body = json_body(response)
     refute Map.has_key?(body, "jwks_url")
     assert :ok = SymmetryControl.Contracts.validate(:auth_config, body)
+  end
+
+  test "auth session bounds combining-mark display names and emails by Unicode code points", %{conn: conn} do
+    combining_name = String.duplicate("e\u0301", 200)
+    assert String.length(combining_name) == 200
+    assert length(String.to_charlist(combining_name)) == 400
+
+    combining_email = String.duplicate("e\u0301", 170) <> "@example.com"
+    assert String.length(combining_email) == 182
+    assert length(String.to_charlist(combining_email)) == 352
+
+    {login, nonce} = start_login(conn)
+    token = id_token(%{"nonce" => nonce, "name" => combining_name, "email" => combining_email})
+
+    response =
+      conn
+      |> send_cookie(Settings.login_cookie_name(), login.binding)
+      |> json_post("/portal/api/auth/session", session_request(login.state, token))
+
+    assert response.status == 201
+    body = json_body(response)
+    assert length(String.to_charlist(body["user"]["display_name"])) == 200
+    refute Map.has_key?(body["user"], "email")
+    assert :ok = SymmetryControl.Contracts.validate(:auth_session, body)
   end
 
   defp start_login(conn) do

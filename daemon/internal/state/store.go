@@ -101,7 +101,7 @@ func Open(path string) (*Store, error) {
 func (s *Store) Path() string { return s.path }
 
 func (s *Store) applySchema(ctx context.Context) error {
-	const schema = `
+	const baseTables = `
 CREATE TABLE IF NOT EXISTS meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -140,11 +140,8 @@ CREATE TABLE IF NOT EXISTS cursors (
   value TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-
-INSERT INTO meta (key, value) VALUES ('schema_version', '2')
-ON CONFLICT (key) DO NOTHING;
 `
-	if _, err := s.writeDB.ExecContext(ctx, schema); err != nil {
+	if _, err := s.writeDB.ExecContext(ctx, baseTables); err != nil {
 		return fmt.Errorf("apply schema: %w", classify(err))
 	}
 
@@ -154,10 +151,15 @@ ON CONFLICT (key) DO NOTHING;
 	return nil
 }
 
-// migrateLegacyEnrollment rebuilds a pre-keychain enrollment row without the plaintext
-// bearer and vacuums free pages so former plaintext bytes do not remain in the database file.
-// Operators must revoke the legacy credential on Control and re-run `symmetryd enroll`.
+// migrateLegacyEnrollment atomically rebuilds any pre-keychain enrollment table (or recovers
+// an interrupted `enrollment_legacy` rename), forces a one-time verified VACUUM + WAL TRUNCATE
+// scrub on any pre-v3 database, and records schema_version = '3' only after the scrub succeeds.
 func (s *Store) migrateLegacyEnrollment(ctx context.Context) error {
+	legacyTableExists, err := s.tableExists(ctx, "enrollment_legacy")
+	if err != nil {
+		return err
+	}
+
 	columns, err := s.enrollmentColumns(ctx)
 	if err != nil {
 		return err
@@ -165,31 +167,22 @@ func (s *Store) migrateLegacyEnrollment(ctx context.Context) error {
 
 	_, legacyToken := columns["instance_token"]
 	_, secretRef := columns["secret_ref"]
+	schemaVersion, err := s.metaValue(ctx, "schema_version")
+	if err != nil {
+		return err
+	}
+	existingDB := schemaVersion != ""
+	needsScrub := legacyTableExists || legacyToken || !secretRef || (existingDB && schemaVersion != "3")
 
-	if legacyToken || !secretRef {
+	if legacyTableExists || legacyToken || !secretRef {
+		if err := s.atomicRebuildEnrollment(ctx, legacyTableExists); err != nil {
+			return err
+		}
+	} else if needsScrub {
 		if _, err := s.writeDB.ExecContext(ctx, `
 INSERT INTO meta (key, value) VALUES ('legacy_scrub_required', '1')
 ON CONFLICT (key) DO UPDATE SET value = '1'`); err != nil {
 			return fmt.Errorf("mark legacy scrub required: %w", classify(err))
-		}
-		const rebuild = `
-ALTER TABLE enrollment RENAME TO enrollment_legacy;
-CREATE TABLE enrollment (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  instance_id TEXT NOT NULL,
-  secret_ref TEXT NOT NULL DEFAULT '',
-  token_sha256 BLOB NOT NULL DEFAULT x'',
-  expires_at TEXT NOT NULL,
-  control_url TEXT NOT NULL,
-  instance_kind TEXT NOT NULL,
-  enrolled_at TEXT NOT NULL
-);
-INSERT INTO enrollment (id, instance_id, expires_at, control_url, instance_kind, enrolled_at)
-  SELECT id, instance_id, expires_at, control_url, instance_kind, enrolled_at FROM enrollment_legacy;
-DROP TABLE enrollment_legacy;
-`
-		if _, err := s.writeDB.ExecContext(ctx, rebuild); err != nil {
-			return fmt.Errorf("rebuild enrollment schema: %w", classify(err))
 		}
 	}
 
@@ -213,20 +206,111 @@ DROP TABLE enrollment_legacy;
 		}
 	}
 
-	if _, err := s.writeDB.ExecContext(ctx, `UPDATE meta SET value = '2' WHERE key = 'schema_version'`); err != nil {
+	if _, err := s.writeDB.ExecContext(ctx, `
+INSERT INTO meta (key, value) VALUES ('schema_version', '3')
+ON CONFLICT (key) DO UPDATE SET value = '3'`); err != nil {
 		return fmt.Errorf("record schema version: %w", classify(err))
 	}
 	return nil
 }
 
-func (s *Store) metaFlag(ctx context.Context, key string) (bool, error) {
-	var value string
-	err := s.writeDB.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&value)
+// atomicRebuildEnrollment runs the legacy enrollment table replacement inside one explicit
+// IMMEDIATE transaction so a crash can never leave a live `enrollment_legacy` table or lose
+// the local identity row, and recovers cleanly if an older crash already left `enrollment_legacy`.
+func (s *Store) atomicRebuildEnrollment(ctx context.Context, legacyTableExists bool) error {
+	conn, err := s.writeDB.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migration conn: %w", classify(err))
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return fmt.Errorf("begin enrollment rebuild: %w", classify(err))
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
+		}
+	}()
+
+	if _, err := conn.ExecContext(ctx, `
+INSERT INTO meta (key, value) VALUES ('legacy_scrub_required', '1')
+ON CONFLICT (key) DO UPDATE SET value = '1'`); err != nil {
+		return fmt.Errorf("mark legacy scrub required: %w", classify(err))
+	}
+
+	if !legacyTableExists {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE enrollment RENAME TO enrollment_legacy`); err != nil {
+			return fmt.Errorf("rename legacy enrollment: %w", classify(err))
+		}
+	} else {
+		if _, err := conn.ExecContext(ctx, `DROP TABLE IF EXISTS enrollment`); err != nil {
+			return fmt.Errorf("drop partial enrollment table: %w", classify(err))
+		}
+	}
+
+	const createEnrollment = `
+CREATE TABLE enrollment (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  instance_id TEXT NOT NULL,
+  secret_ref TEXT NOT NULL DEFAULT '',
+  token_sha256 BLOB NOT NULL DEFAULT x'',
+  expires_at TEXT NOT NULL,
+  control_url TEXT NOT NULL,
+  instance_kind TEXT NOT NULL,
+  enrolled_at TEXT NOT NULL
+)`
+	if _, err := conn.ExecContext(ctx, createEnrollment); err != nil {
+		return fmt.Errorf("create rebuilt enrollment table: %w", classify(err))
+	}
+
+	const copyRows = `
+INSERT INTO enrollment (id, instance_id, expires_at, control_url, instance_kind, enrolled_at)
+  SELECT id, instance_id, expires_at, control_url, instance_kind, enrolled_at FROM enrollment_legacy`
+	if _, err := conn.ExecContext(ctx, copyRows); err != nil {
+		return fmt.Errorf("copy legacy enrollment row: %w", classify(err))
+	}
+
+	if _, err := conn.ExecContext(ctx, `DROP TABLE enrollment_legacy`); err != nil {
+		return fmt.Errorf("drop legacy enrollment table: %w", classify(err))
+	}
+
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return fmt.Errorf("commit enrollment rebuild: %w", classify(err))
+	}
+	committed = true
+	return nil
+}
+
+func (s *Store) tableExists(ctx context.Context, name string) (bool, error) {
+	var found string
+	err := s.writeDB.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, name).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read meta %s: %w", key, classify(err))
+		return false, fmt.Errorf("check table %s: %w", name, classify(err))
+	}
+	return found == name, nil
+}
+
+func (s *Store) metaValue(ctx context.Context, key string) (string, error) {
+	var value string
+	err := s.writeDB.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read meta %s: %w", key, classify(err))
+	}
+	return value, nil
+}
+
+func (s *Store) metaFlag(ctx context.Context, key string) (bool, error) {
+	value, err := s.metaValue(ctx, key)
+	if err != nil {
+		return false, err
 	}
 	return value == "1", nil
 }
@@ -320,7 +404,7 @@ FROM enrollment WHERE id = 1`)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, classify(err)
 	}
 	var err error
 	if enrollment.ExpiresAt, err = parseTime(expiresAt); err != nil {
@@ -372,7 +456,7 @@ func (s *Store) PendingOutbox(ctx context.Context, limit int) ([]OutboxItem, err
 SELECT id, kind, payload, created_at, attempts
 FROM outbox WHERE acked_at IS NULL ORDER BY created_at, id LIMIT ?`, limit)
 	if err != nil {
-		return nil, err
+		return nil, classify(err)
 	}
 	defer rows.Close()
 
@@ -381,21 +465,21 @@ FROM outbox WHERE acked_at IS NULL ORDER BY created_at, id LIMIT ?`, limit)
 		var item OutboxItem
 		var createdAt string
 		if err := rows.Scan(&item.ID, &item.Kind, &item.Payload, &createdAt, &item.Attempts); err != nil {
-			return nil, err
+			return nil, classify(err)
 		}
 		if item.CreatedAt, err = parseTime(createdAt); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	return items, classify(rows.Err())
 }
 
 // PendingOutboxCount returns the exact number of unacknowledged outbox rows.
 func (s *Store) PendingOutboxCount(ctx context.Context) (int, error) {
 	var count int
 	if err := s.readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM outbox WHERE acked_at IS NULL`).Scan(&count); err != nil {
-		return 0, err
+		return 0, classify(err)
 	}
 	return count, nil
 }
@@ -421,7 +505,7 @@ WHERE acked_at IS NULL AND (created_at > ? OR (created_at = ? AND id > ?))
 ORDER BY created_at, id LIMIT ?`, afterStr, afterStr, afterID, limit)
 	}
 	if err != nil {
-		return nil, err
+		return nil, classify(err)
 	}
 	defer rows.Close()
 
@@ -430,14 +514,14 @@ ORDER BY created_at, id LIMIT ?`, afterStr, afterStr, afterID, limit)
 		var item OutboxItem
 		var createdAt string
 		if err := rows.Scan(&item.ID, &item.Kind, &item.Payload, &createdAt, &item.Attempts); err != nil {
-			return nil, err
+			return nil, classify(err)
 		}
 		if item.CreatedAt, err = parseTime(createdAt); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
 	}
-	return items, rows.Err()
+	return items, classify(rows.Err())
 }
 
 // AckOutbox marks an effect acknowledged; repeated acks are harmless.
@@ -514,7 +598,7 @@ func (s *Store) RecoveryReceipt(ctx context.Context, runID, transitionID string)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
-	return body, err
+	return body, classify(err)
 }
 
 // SetCursor persists a named collector offset.
@@ -536,7 +620,7 @@ func (s *Store) Cursor(ctx context.Context, name string) (string, bool, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
-	return value, err == nil, err
+	return value, err == nil, classify(err)
 }
 
 // JournalMode reports the active SQLite journal mode.

@@ -117,9 +117,6 @@ func runEnroll(ctx context.Context, args []string, stdout io.Writer) error {
 	if *statePath != "" {
 		loaded.StatePath = *statePath
 	}
-	if *controlURL != "" {
-		loaded.ControlURL = *controlURL
-	}
 
 	host, err := os.Hostname()
 	if err != nil {
@@ -129,22 +126,7 @@ func runEnroll(ctx context.Context, args []string, stdout io.Writer) error {
 		host = *hostname
 	}
 
-	instanceKind := "member"
-	if *automation {
-		instanceKind = "automation"
-	}
-
 	platformOS, platformArch, err := platform()
-	if err != nil {
-		return err
-	}
-
-	client, err := control.New(loaded.ControlURL)
-	if err != nil {
-		return err
-	}
-
-	authConfig, err := client.AuthConfig(ctx)
 	if err != nil {
 		return err
 	}
@@ -155,19 +137,52 @@ func runEnroll(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	defer store.Close()
 
+	explicitAutomation := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "automation" {
+			explicitAutomation = true
+		}
+	})
+
+	instanceKind := "member"
+	if *automation {
+		instanceKind = "automation"
+	}
+
 	var targetInstanceID string
 	if *reEnroll {
+		existing, err := store.Enrollment(ctx)
+		if err != nil {
+			return fmt.Errorf("read existing enrollment for --re-enroll: %w", err)
+		}
 		targetInstanceID = strings.TrimSpace(*instanceIDFlag)
 		if targetInstanceID == "" {
-			existing, err := store.Enrollment(ctx)
-			if err != nil {
-				return fmt.Errorf("read existing enrollment for --re-enroll: %w", err)
-			}
 			if existing == nil || existing.InstanceID == "" {
 				return errors.New("--re-enroll requires --instance-id or an existing local enrollment")
 			}
 			targetInstanceID = existing.InstanceID
 		}
+		if existing != nil {
+			if !explicitAutomation && existing.InstanceKind != "" {
+				instanceKind = existing.InstanceKind
+			}
+			if *controlURL == "" && existing.ControlURL != "" {
+				loaded.ControlURL = existing.ControlURL
+			}
+		}
+	}
+	if *controlURL != "" {
+		loaded.ControlURL = *controlURL
+	}
+
+	client, err := control.New(loaded.ControlURL)
+	if err != nil {
+		return err
+	}
+
+	authConfig, err := client.AuthConfig(ctx)
+	if err != nil {
+		return err
 	}
 
 	device := &enroll.DeviceClient{

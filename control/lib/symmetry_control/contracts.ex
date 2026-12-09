@@ -43,7 +43,7 @@ defmodule SymmetryControl.Contracts do
 
     case contracts_dir |> schemas!() |> Map.fetch(key) do
       {:ok, resolved} ->
-        case ExJsonSchema.Validator.validate(resolved, data) do
+        case validate_resolved(resolved, data) do
           :ok -> :ok
           {:error, errors} -> {:error, :schema_invalid, format_errors(errors)}
         end
@@ -51,6 +51,126 @@ defmodule SymmetryControl.Contracts do
       :error ->
         {:error, :schema_invalid, "unknown contract #{key}"}
     end
+  end
+
+  # `ex_json_schema` 0.11.5 counts grapheme clusters for `minLength`/`maxLength` instead of
+  # Unicode code points as required by JSON Schema Draft 7. Strip those two keywords before
+  # handing the schema to `ExJsonSchema` and enforce exact code-point lengths here so Elixir,
+  # Go, and JS/Valibot agree on combining marks for both `minLength` and `maxLength`.
+  defp validate_resolved(%{resolved: resolved, source: source}, data) do
+    with :ok <- ExJsonSchema.Validator.validate(resolved, data) do
+      case validate_codepoint_lengths(source, source.schema, data, "#") do
+        [] -> :ok
+        errors -> {:error, errors}
+      end
+    end
+  end
+
+  defp validate_codepoint_lengths(root, %{"$ref" => ref}, data, path) do
+    case ExJsonSchema.Schema.get_fragment(root, ref) do
+      {:ok, fragment} -> validate_codepoint_lengths(root, fragment, data, path)
+      _other -> []
+    end
+  end
+
+  defp validate_codepoint_lengths(root, schema, data, path) when is_map(schema) do
+    string_errors(schema, data, path) ++
+      object_errors(root, schema, data, path) ++
+      array_errors(root, schema, data, path) ++
+      combinator_errors(root, schema, data, path)
+  end
+
+  defp validate_codepoint_lengths(_root, _schema, _data, _path), do: []
+
+  defp string_errors(schema, data, path) when is_binary(data) do
+    len = length(String.to_charlist(data))
+
+    min_err =
+      case schema["minLength"] do
+        min when is_integer(min) and len < min ->
+          [{"Expected the value to have a minimum length of #{min} code points, got #{len}.", path}]
+
+        _other ->
+          []
+      end
+
+    max_err =
+      case schema["maxLength"] do
+        max when is_integer(max) and len > max ->
+          [{"Expected the value to have a maximum length of #{max} code points, got #{len}.", path}]
+
+        _other ->
+          []
+      end
+
+    min_err ++ max_err
+  end
+
+  defp string_errors(_schema, _data, _path), do: []
+
+  defp object_errors(root, schema, data, path) when is_map(data) do
+    properties = Map.get(schema, "properties", %{})
+
+    Enum.flat_map(data, fn {k, v} ->
+      case Map.fetch(properties, k) do
+        {:ok, prop_schema} -> validate_codepoint_lengths(root, prop_schema, v, "#{path}.#{k}")
+        :error -> []
+      end
+    end)
+  end
+
+  defp object_errors(_root, _schema, _data, _path), do: []
+
+  defp array_errors(root, %{"items" => item_schema}, data, path) when is_map(item_schema) and is_list(data) do
+    data
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {item, idx} ->
+      validate_codepoint_lengths(root, item_schema, item, "#{path}[#{idx}]")
+    end)
+  end
+
+  defp array_errors(_root, _schema, _data, _path), do: []
+
+  defp combinator_errors(root, schema, data, path) do
+    all_of =
+      case schema["allOf"] do
+        list when is_list(list) ->
+          Enum.flat_map(list, &validate_codepoint_lengths(root, &1, data, path))
+
+        _other ->
+          []
+      end
+
+    one_of =
+      case schema["oneOf"] do
+        list when is_list(list) ->
+          matching = Enum.filter(list, &(ExJsonSchema.Validator.valid_fragment?(root, &1, data) == true))
+
+          case matching do
+            [single] -> validate_codepoint_lengths(root, single, data, path)
+            _other -> []
+          end
+
+        _other ->
+          []
+      end
+
+    any_of =
+      case schema["anyOf"] do
+        list when is_list(list) ->
+          matching = Enum.filter(list, &(ExJsonSchema.Validator.valid_fragment?(root, &1, data) == true))
+
+          if matching != [] and Enum.all?(matching, &(validate_codepoint_lengths(root, &1, data, path) != [])) do
+            [{"String length failed all matching anyOf branches.", path}]
+          else
+            []
+          end
+
+        _other ->
+          []
+      end
+
+    all_of ++ one_of ++ any_of
   end
 
   @spec schema_key(atom() | String.t()) :: String.t()
@@ -76,8 +196,23 @@ defmodule SymmetryControl.Contracts do
   defp resolve_directory!(directory) do
     directory
     |> load_schema_sources!()
-    |> Map.new(fn {key, source} -> {key, ExJsonSchema.Schema.resolve(source)} end)
+    |> Map.new(fn {key, source} ->
+      {key,
+       %{
+         resolved: ExJsonSchema.Schema.resolve(strip_length_keywords(source)),
+         source: ExJsonSchema.Schema.resolve(source)
+       }}
+    end)
   end
+
+  defp strip_length_keywords(map) when is_map(map) do
+    map
+    |> Map.drop(["minLength", "maxLength"])
+    |> Map.new(fn {k, v} -> {k, strip_length_keywords(v)} end)
+  end
+
+  defp strip_length_keywords(list) when is_list(list), do: Enum.map(list, &strip_length_keywords/1)
+  defp strip_length_keywords(other), do: other
 
   defp load_schema_sources!(directory) do
     case File.ls(directory) do
@@ -132,11 +267,29 @@ defmodule SymmetryControl.Contracts do
       {true, {:error, {code, _message}}} ->
         ["#{relative(file)}: expected valid wire JSON, got #{code}"]
 
-      {false, {:error, _}} ->
-        []
+      {false, {:error, {code, _message}}} ->
+        expected = expected_raw_code(Path.basename(file))
+
+        if code == expected do
+          []
+        else
+          ["#{relative(file)}: expected rejection class #{expected}, got #{code}"]
+        end
 
       {false, :ok} ->
         ["#{relative(file)}: expected rejection, got acceptance"]
+    end
+  end
+
+  defp expected_raw_code(name) do
+    cond do
+      String.starts_with?(name, "duplicate-key") -> :duplicate_key
+      String.starts_with?(name, "invalid-utf8") -> :invalid_utf8
+      String.starts_with?(name, "lone-") or String.starts_with?(name, "malformed-surrogate") -> :invalid_utf8
+      String.starts_with?(name, "unsafe-") -> :unsafe_integer
+      String.starts_with?(name, "trailing-garbage") -> :trailing_data
+      String.starts_with?(name, "oversized") -> :payload_too_large
+      true -> :invalid_json
     end
   end
 
@@ -157,7 +310,7 @@ defmodule SymmetryControl.Contracts do
     verdict =
       with :ok <- RawJson.scan(body),
            {:ok, data} <- Jason.decode(body) do
-        ExJsonSchema.Validator.validate(resolved, data)
+        validate_resolved(resolved, data)
       end
 
     case {expected_valid?, verdict} do

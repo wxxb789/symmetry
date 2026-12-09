@@ -39,16 +39,16 @@ defmodule SymmetryControlWeb.SessionCookie do
     trimmed = String.trim(value)
 
     if trimmed == "" do
-      String.slice(fallback, 0, 200)
+      truncate_codepoints(fallback, 200)
     else
-      String.slice(trimmed, 0, 200)
+      truncate_codepoints(trimmed, 200)
     end
   end
 
-  defp bounded_display_name(_value, fallback), do: String.slice(fallback, 0, 200)
+  defp bounded_display_name(_value, fallback), do: truncate_codepoints(fallback, 200)
 
   defp maybe_put_email(map, email) when is_binary(email) do
-    len = String.length(email)
+    len = codepoint_length(email)
 
     if len >= 3 and len <= 320 do
       Map.put(map, "email", email)
@@ -58,6 +58,15 @@ defmodule SymmetryControlWeb.SessionCookie do
   end
 
   defp maybe_put_email(map, _email), do: map
+
+  defp codepoint_length(value), do: length(String.to_charlist(value))
+
+  defp truncate_codepoints(value, max) do
+    value
+    |> String.to_charlist()
+    |> Enum.take(max)
+    |> List.to_string()
+  end
 
   defp cookie_opts(max_age_seconds) do
     [

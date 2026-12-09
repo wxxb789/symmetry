@@ -25,6 +25,7 @@ defmodule SymmetryControl.Runs do
           | :unauthorized
           | :idempotency_conflict
           | :invalid_receipt
+          | :ownership_lost
 
   @terminal_grace_seconds 480
   @run_columns [
@@ -198,9 +199,6 @@ defmodule SymmetryControl.Runs do
 
   defp expected_runtime_epoch(%{"runtime_epoch" => epoch}, _credential) when is_integer(epoch), do: epoch
 
-  defp expected_runtime_epoch(_body, %Credential{kind: :run_token, record: %{lease: %{runtime_epoch: epoch}}})
-       when is_integer(epoch), do: epoch
-
   defp expected_runtime_epoch(_body, _credential), do: :required
 
   defp authorize_grace!(lease) do
@@ -327,6 +325,12 @@ defmodule SymmetryControl.Runs do
 
   @doc """
   Records an idempotent switch/stop-proof receipt for an instance's owned run/handoff.
+
+  First acceptance locks both the handoff and the authoritative `worktree_claims` row,
+  verifying that `switch_id` is the active switch and `from_run_id` / `owner_fence` match
+  the locked writer claim before recording stop evidence (`state = "stop_proven"`) and
+  clearing the fenced writer claim. Replays of already-stored evidence never mutate a
+  replacement claim or handoff.
   """
   @spec record_stop_proof(String.t(), map(), Credential.t()) ::
           {:ok, {:accepted | :replayed, map()}} | {:error, receipt_error()}
@@ -347,7 +351,10 @@ defmodule SymmetryControl.Runs do
                 switch_id: h.switch_id,
                 worktree_id: h.worktree_id,
                 from_run_id: h.from_run_id,
+                from_fence: h.from_fence,
                 instance_id: r.instance_id,
+                run_claim_id: r.claim_id,
+                run_generation: r.generation,
                 state: h.state,
                 stop_proof: h.stop_proof,
                 fidelity: h.fidelity
@@ -367,7 +374,7 @@ defmodule SymmetryControl.Runs do
               handoff.worktree_id != Ecto.UUID.dump!(worktree_uuid) ->
             Repo.rollback(:idempotency_conflict)
 
-          handoff.state == "completed" and not is_nil(handoff.stop_proof) ->
+          handoff.state in ["stop_proven", "completed"] and not is_nil(handoff.stop_proof) ->
             if CanonicalJson.sha256(handoff.stop_proof) == CanonicalJson.sha256(body["stop_proof"]) and
                  CanonicalJson.sha256(handoff.fidelity) == CanonicalJson.sha256(body["fidelity"]) do
               {:replayed, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => true, "outcome" => "replayed"}}
@@ -375,10 +382,47 @@ defmodule SymmetryControl.Runs do
               Repo.rollback(:idempotency_conflict)
             end
 
+          handoff.state != "pending" ->
+            Repo.rollback(:ownership_lost)
+
           true ->
+            claim =
+              Repo.one(
+                from(c in "worktree_claims",
+                  where:
+                    c.instance_id == type(^instance_id, :binary_id) and
+                      c.worktree_id == type(^worktree_uuid, :binary_id),
+                  select: %{
+                    owner_run_id: c.owner_run_id,
+                    owner_fence: c.owner_fence,
+                    active_switch_id: c.active_switch_id,
+                    fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
+                    lock_version: c.lock_version
+                  },
+                  lock: "FOR UPDATE"
+                )
+              )
+
+            authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid)
+
             Repo.update_all(
               from(h in "agent_switch_handoffs", where: h.id == ^handoff.id),
-              set: [state: "completed", stop_proof: body["stop_proof"], fidelity: body["fidelity"], updated_at: now()]
+              set: [state: "stop_proven", stop_proof: body["stop_proof"], fidelity: body["fidelity"], updated_at: now()]
+            )
+
+            Repo.update_all(
+              from(c in "worktree_claims",
+                where:
+                  c.instance_id == type(^instance_id, :binary_id) and
+                    c.worktree_id == type(^worktree_uuid, :binary_id)
+              ),
+              set: [
+                owner_run_id: nil,
+                owner_fence: nil,
+                fenced_until_stop_of_run_id: nil,
+                lock_version: claim.lock_version + 1,
+                updated_at: now()
+              ]
             )
 
             {:accepted, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => false, "outcome" => "accepted"}}
@@ -393,10 +437,14 @@ defmodule SymmetryControl.Runs do
 
   @doc """
   Records an idempotent GDD stage / external-effect receipt keyed by `action_key`.
+
+  Only the instance bound to an admitted intent (`dispatch_admitted` or `running`) may
+  record the first receipt. Unadmitted (`pending`) intents, cross-instance callers, and
+  mode-generation mismatches fail closed; exact replays of terminal receipts stay idempotent.
   """
   @spec record_effect_receipt(String.t(), map(), Credential.t()) ::
           {:ok, {:accepted | :replayed, map()}} | {:error, receipt_error()}
-  def record_effect_receipt(action_key, body, %Credential{kind: :instance_token}) do
+  def record_effect_receipt(action_key, body, %Credential{kind: :instance_token, instance_id: instance_id}) do
     with true <- is_binary(action_key) and body["action_key"] == action_key,
          {:ok, task_uuid} <- Ecto.UUID.cast(body["task_id"] || "") do
       Repo.transaction(fn ->
@@ -407,8 +455,11 @@ defmodule SymmetryControl.Runs do
               select: %{
                 id: g.id,
                 task_id: g.task_id,
+                mode_generation: g.mode_generation,
                 stage: g.stage,
                 subject_commit_oid: g.subject_commit_oid,
+                admitted_instance_id: g.admitted_instance_id,
+                admitted_run_id: g.admitted_run_id,
                 state: g.state,
                 remote_receipt: g.remote_receipt
               },
@@ -420,12 +471,35 @@ defmodule SymmetryControl.Runs do
           is_nil(intent) ->
             Repo.rollback(:receipt_not_found)
 
+          is_nil(intent.admitted_instance_id) ->
+            Repo.rollback(:ownership_lost)
+
+          uuid_string(intent.admitted_instance_id) != instance_id ->
+            Repo.rollback(:unauthorized)
+
           intent.task_id != Ecto.UUID.dump!(task_uuid) or
             intent.stage != body["stage"] or
               intent.subject_commit_oid != body["subject_commit_oid"] ->
             Repo.rollback(:idempotency_conflict)
 
-          intent.state != "pending" ->
+          intent.state in ["dispatch_admitted", "running"] ->
+            authorize_effect_fence!(intent, task_uuid, instance_id)
+
+            Repo.update_all(
+              from(g in "gdd_stage_intents", where: g.id == ^intent.id),
+              set: [state: body["state"], remote_receipt: body["remote_receipt"], updated_at: now()]
+            )
+
+            {:accepted, %{"kind" => "external_effect", "id" => action_key, "replayed" => false, "outcome" => "accepted"}}
+
+          intent.state in [
+            "succeeded",
+            "already_issued",
+            "potentially_issued",
+            "aborted_before_send",
+            "failed",
+            "unknown_needs_readback"
+          ] ->
             if intent.state == body["state"] and
                  CanonicalJson.sha256(intent.remote_receipt || %{}) ==
                    CanonicalJson.sha256(body["remote_receipt"] || %{}) do
@@ -435,12 +509,7 @@ defmodule SymmetryControl.Runs do
             end
 
           true ->
-            Repo.update_all(
-              from(g in "gdd_stage_intents", where: g.id == ^intent.id),
-              set: [state: body["state"], remote_receipt: body["remote_receipt"], updated_at: now()]
-            )
-
-            {:accepted, %{"kind" => "external_effect", "id" => action_key, "replayed" => false, "outcome" => "accepted"}}
+            Repo.rollback(:ownership_lost)
         end
       end)
     else
@@ -449,6 +518,40 @@ defmodule SymmetryControl.Runs do
   end
 
   def record_effect_receipt(_action_key, _body, _credential), do: {:error, :unauthorized}
+
+  defp authorize_effect_fence!(intent, task_uuid, instance_id) do
+    task =
+      Repo.one(
+        from(t in "tasks",
+          where: t.id == type(^task_uuid, :binary_id),
+          select: %{mode_generation: t.mode_generation},
+          lock: "FOR UPDATE"
+        )
+      )
+
+    if is_nil(task) or task.mode_generation != intent.mode_generation do
+      Repo.rollback(:ownership_lost)
+    end
+
+    if not is_nil(intent.admitted_run_id) do
+      run =
+        Repo.one(
+          from(r in "runs",
+            join: e in "execution_requests",
+            on: e.id == r.execution_request_id,
+            where: r.id == ^intent.admitted_run_id,
+            select: %{instance_id: r.instance_id, generation: r.generation, current_generation: e.current_generation},
+            lock: "FOR UPDATE"
+          )
+        )
+
+      if is_nil(run) or uuid_string(run.instance_id) != instance_id or run.generation != run.current_generation do
+        Repo.rollback(:ownership_lost)
+      end
+    end
+
+    :ok
+  end
 
   defp normalize_run(run) do
     run

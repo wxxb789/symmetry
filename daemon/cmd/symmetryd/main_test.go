@@ -116,6 +116,50 @@ func TestRecoverRejectsConflictingControlOverrideWithoutSendingRequests(t *testi
 		t.Fatalf("rogue destination must receive zero requests, got %d", hits)
 	}
 }
+
+func TestReEnrollUsesPersistedKindAndControlURLByDefault(t *testing.T) {
+	statePath := filepath.Join(t.TempDir(), "state.db")
+	store, err := state.Open(statePath)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+
+	var authConfigHits int
+	persistedServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/auth/config" {
+			authConfigHits++
+			// Return 503 after recording that bare --re-enroll targeted the persisted Control URL.
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer persistedServer.Close()
+
+	const instanceID = "0193ac10-1234-7abc-8def-0123456789ab"
+	digest := sha256.Sum256([]byte("sym_inst_old"))
+	if err := store.SaveEnrollment(context.Background(), state.Enrollment{
+		InstanceID:   instanceID,
+		SecretRef:    secrets.Ref(persistedServer.URL, instanceID),
+		TokenSHA256:  digest[:],
+		ExpiresAt:    time.Now().Add(time.Hour),
+		ControlURL:   persistedServer.URL,
+		InstanceKind: "automation",
+		EnrolledAt:   time.Now(),
+	}); err != nil {
+		t.Fatalf("save enrollment: %v", err)
+	}
+	_ = store.Close()
+
+	// Running bare `enroll --re-enroll` without --control or --automation MUST contact the
+	// persisted Control URL rather than falling back to the default localhost:4000 config.
+	var stdout, stderr bytes.Buffer
+	_ = run([]string{"enroll", "--re-enroll", "--state", statePath}, &stdout, &stderr)
+	if authConfigHits != 1 {
+		t.Fatalf("expected bare --re-enroll to target persisted Control URL once, got %d hits", authConfigHits)
+	}
+}
+
 func TestUsageMentionsRecover(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if err := run([]string{"help"}, &stdout, &stderr); err != nil {

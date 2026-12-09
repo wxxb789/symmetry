@@ -260,15 +260,18 @@ defmodule SymmetryControl.Accounts do
         replay_enrollment!(receipt, user, attrs, re_enroll_instance_id)
 
       nil ->
-        if System.system_time(:second) >= claims["exp"] + Settings.clock_skew_seconds() do
-          Repo.rollback({:entra, :token_expired})
-        end
-
+        enforce_proof_deadline!(claims)
         Repo.delete_all(from r in EnrollmentReceipt, where: r.proof_expires_at < ^now())
         enforce_enrollment_rate_limit!(user)
-        {instance, raw_token} = upsert_instance!(user, attrs, re_enroll_instance_id)
+        {instance, raw_token} = upsert_instance!(user, attrs, re_enroll_instance_id, claims)
         record_enrollment_receipt!(user, instance, proof_sha256, raw_token, claims)
         %{user: user, instance: instance, token: raw_token, outcome: :issued}
+    end
+  end
+
+  defp enforce_proof_deadline!(claims) do
+    if System.system_time(:second) >= claims["exp"] + Settings.clock_skew_seconds() do
+      Repo.rollback({:entra, :token_expired})
     end
   end
 
@@ -337,7 +340,7 @@ defmodule SymmetryControl.Accounts do
     |> Repo.insert!()
   end
 
-  defp upsert_instance!(user, attrs, re_enroll_instance_id) do
+  defp upsert_instance!(user, attrs, re_enroll_instance_id, claims) do
     fingerprint = attrs.machine_fingerprint
     raw_token = Token.random("sym_inst_", 32)
 
@@ -354,6 +357,7 @@ defmodule SymmetryControl.Accounts do
          ) do
       nil ->
         if re_enroll_instance_id != nil, do: Repo.rollback(:instance_not_found)
+        enforce_proof_deadline!(claims)
 
         instance =
           %Instance{}
@@ -379,6 +383,10 @@ defmodule SymmetryControl.Accounts do
         if re_enroll_instance_id != nil do
           invalidate_instance_children!(existing.id)
         end
+
+        # Recheck proof expiry AFTER acquiring blocking instance/child locks so waiting on
+        # contention can never mint a new credential or save a receipt past `exp + skew`.
+        enforce_proof_deadline!(claims)
 
         updated =
           existing

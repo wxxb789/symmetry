@@ -8,7 +8,8 @@ defmodule SymmetryControlWeb.RunController do
   def terminal(conn, %{"run_id" => run_id, "transition_id" => transition_id}) do
     case ContractRequest.decode(conn, :terminal_transition) do
       {:ok, body} ->
-        with :ok <- check_transition_identity(conn, transition_id, body) do
+        with :ok <- check_transition_identity(conn, transition_id, body),
+             :ok <- check_strict_integer_epoch(conn, body) do
           respond(conn, Runs.settle_terminal(run_id, transition_id, body, conn.assigns.credential))
         end
 
@@ -65,6 +66,15 @@ defmodule SymmetryControlWeb.RunController do
     end
   end
 
+  defp check_strict_integer_epoch(_conn, %{"runtime_epoch" => epoch}) when is_integer(epoch) and epoch >= 0, do: :ok
+
+  defp check_strict_integer_epoch(conn, _body) do
+    conn
+    |> put_status(:bad_request)
+    |> json(%{"error" => "malformed_wire_json", "code" => "schema_invalid"})
+    |> halt()
+  end
+
   def stop_proof(conn, %{"switch_id" => switch_id}) do
     case ContractRequest.decode(conn, :receipts) do
       {:ok, %{"schema_version" => "symmetry.v2.switch_receipt"} = body} ->
@@ -98,6 +108,7 @@ defmodule SymmetryControlWeb.RunController do
   defp respond_receipt(conn, {:error, :receipt_not_found}), do: error(conn, :not_found, "receipt_not_found")
   defp respond_receipt(conn, {:error, :unauthorized}), do: error(conn, :forbidden, "unauthorized_credential_class")
   defp respond_receipt(conn, {:error, :idempotency_conflict}), do: error(conn, :conflict, "idempotency_conflict")
+  defp respond_receipt(conn, {:error, :ownership_lost}), do: error(conn, :conflict, "ownership_lost")
   defp respond_receipt(conn, {:error, :invalid_receipt}), do: error(conn, :bad_request, "invalid_receipt")
 
   defp progress_attrs(%{"observed_room_seq" => seq, "runtime_epoch" => epoch})

@@ -88,7 +88,7 @@ export const terminalTransitionSchema = v.strictObject({
   claim_id: v.pipe(v.string(), v.regex(uuid)),
   transition_id: v.pipe(v.string(), v.regex(/^[A-Za-z0-9:_-]{8,128}$/)),
   state: v.picklist(["succeeded", "failed", "stopped"]),
-  runtime_epoch: v.optional(nonNegativeInteger),
+  runtime_epoch: nonNegativeInteger,
   outcome: v.optional(
     v.strictObject({
       summary: v.optional(v.pipe(v.string(), cpMaxLength(4096))),

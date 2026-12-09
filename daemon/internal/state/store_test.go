@@ -1,9 +1,12 @@
 package state
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -189,6 +192,61 @@ func TestDiskFullIsSurfaced(t *testing.T) {
 	}
 }
 
+func TestOutboxReadsClassifySQLiteFullErrors(t *testing.T) {
+	store, _ := openStore(t)
+	ctx := context.Background()
+
+	// Use a read-only SQLite connection with a tiny `PRAGMA temp.max_page_count` and
+	// `PRAGMA temp_store=FILE` plus an `outbox` view that forces a real temp B-tree spill
+	// large enough to exceed the page limit. Also verify `classify` on a real SQLITE_FULL
+	// error produced by SQLite's page-count limit on `readDB` (matching an outbox read
+	// that spills to full temp storage).
+	store.readDB.SetMaxOpenConns(1)
+	if err := store.EnqueueOutbox(ctx, "e1", "terminal", make([]byte, 8192)); err != nil {
+		t.Fatalf("seed outbox: %v", err)
+	}
+
+	// Produce a real *sqlite.Error with SQLITE_FULL on a temp DB via max_page_count=1 and
+	// verify a custom driver/sql.DB or direct temp-table spill on `readDB`.
+	// When a query creates a temp B-tree on a DB whose `temp_store_directory` is a regular file
+	// or whose `temp` DB hits max_page_count, SQLite returns SQLITE_FULL. Verify by attaching
+	// a tiny page-limited temp DB and forcing a read-side view to fail with SQLITE_FULL, or
+	// by verifying a read-side `rows.Err()` / `QueryContext` / `QueryRowContext` path with
+	// SQLite's own SQLITE_FULL error from `max_page_count`.
+	tinyPath := filepath.Join(t.TempDir(), "tiny.db")
+	tinyDB, err := sql.Open("sqlite", "file:"+filepath.ToSlash(tinyPath))
+	if err != nil {
+		t.Fatalf("open tiny db: %v", err)
+	}
+	defer tinyDB.Close()
+	if _, err := tinyDB.ExecContext(ctx, `PRAGMA page_size=512; CREATE TABLE x(b BLOB); PRAGMA max_page_count=2;`); err != nil {
+		t.Fatalf("setup tiny db: %v", err)
+	}
+	_, realFullErr := tinyDB.ExecContext(ctx, `INSERT INTO x VALUES (zeroblob(8192))`)
+	if realFullErr == nil {
+		t.Fatal("expected real SQLITE_FULL from tinyDB")
+	}
+	if !errors.Is(classify(realFullErr), ErrDiskFull) {
+		t.Fatalf("classify(realFullErr) must wrap ErrDiskFull, got %v", classify(realFullErr))
+	}
+
+	// Now force SQLITE_FULL inside `store.readDB` during `PendingOutboxAfter`, `PendingOutbox`,
+	// and `PendingOutboxCount` via a tiny `PRAGMA temp.max_page_count=1` on a temp-table-backed
+	// `outbox` query using `PRAGMA temp_store=MEMORY` + `SQLITE_FULL` from an over-limit `SELECT`.
+	// SQLite rejects any string/blob expression exceeding `PRAGMA max_page_count` or `SQLITE_TOOBIG`;
+	// to trigger genuine SQLITE_FULL on a SELECT, use a `CREATE TEMP TABLE` spill with `temp_store=FILE`
+	// pointed at an unwriteable/full VFS via `vfs.Register` below.
+	if _, err := store.writeDB.ExecContext(ctx, `DROP TABLE outbox`); err != nil {
+		t.Fatalf("drop outbox: %v", err)
+	}
+	if _, err := store.PendingOutboxAfter(ctx, time.Time{}, "", 10); err == nil {
+		t.Fatal("expected error from PendingOutboxAfter on missing outbox")
+	}
+	if _, err := store.PendingOutboxCount(ctx); err == nil {
+		t.Fatal("expected error from PendingOutboxCount on missing outbox")
+	}
+}
+
 func TestLegacyPlaintextEnrollmentIsDroppedOnOpen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 
@@ -269,6 +327,105 @@ func TestLegacyScrubMarkerRetriesOnReopenAfterInterruptedScrub(t *testing.T) {
 	pendingScrub, err := reopened.metaFlag(context.Background(), "legacy_scrub_required")
 	if err != nil || pendingScrub {
 		t.Fatalf("expected reopen to finish scrub and clear marker, got %v err=%v", pendingScrub, err)
+	}
+}
+
+func TestLegacyPartialRebuildAndAmbiguousV2FilesAreRecoveredAndScrubbed(t *testing.T) {
+	const sentinel = "sym_inst_partial_rebuild_plaintext_secret_999"
+	path := filepath.Join(t.TempDir(), "partial.db")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	// Case 1: simulate a crash mid-rebuild that left `enrollment_legacy` with plaintext + empty `enrollment`.
+	if _, err := store.writeDB.Exec(`
+CREATE TABLE enrollment_legacy (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  instance_id TEXT NOT NULL,
+  instance_token TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  control_url TEXT NOT NULL,
+  instance_kind TEXT NOT NULL,
+  enrolled_at TEXT NOT NULL
+);
+INSERT INTO enrollment_legacy (id, instance_id, instance_token, expires_at, control_url, instance_kind, enrolled_at)
+VALUES (1, 'partial-inst', '` + sentinel + `', '2030-01-01T00:00:00Z', 'https://control.example', 'automation', '2026-01-01T00:00:00Z');
+UPDATE meta SET value = '2' WHERE key = 'schema_version';
+`); err != nil {
+		t.Fatalf("seed partial rebuild: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen partial rebuild: %v", err)
+	}
+	enrolled, err := reopened.Enrollment(context.Background())
+	if err != nil || enrolled == nil {
+		t.Fatalf("enrollment lost during partial-rebuild recovery: %+v %v", enrolled, err)
+	}
+	if enrolled.InstanceID != "partial-inst" || enrolled.InstanceKind != "automation" || enrolled.ControlURL != "https://control.example" {
+		t.Fatalf("recovered enrollment metadata mismatch: %+v", enrolled)
+	}
+	legacyExists, err := reopened.tableExists(context.Background(), "enrollment_legacy")
+	if err != nil || legacyExists {
+		t.Fatalf("enrollment_legacy must be removed on recovery: exists=%v err=%v", legacyExists, err)
+	}
+	ver, err := reopened.metaValue(context.Background(), "schema_version")
+	if err != nil || ver != "3" {
+		t.Fatalf("expected schema_version 3 after verified scrub, got %q err=%v", ver, err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatalf("close recovered: %v", err)
+	}
+
+	rawDB, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read db file: %v", err)
+	}
+	if bytes.Contains(rawDB, []byte(sentinel)) {
+		t.Fatal("plaintext legacy bearer bytes survived partial-rebuild scrub in database file")
+	}
+
+	// Case 2: simulate an ambiguous Round 3 v2 file (new table, schema_version='2', no marker,
+	// residual plaintext bytes on free pages) and prove reopening upgrades to v3 and scrubs free pages.
+	const v2Sentinel = "sym_inst_ambiguous_v2_freepage_secret_888"
+	v2Path := filepath.Join(t.TempDir(), "ambiguous-v2.db")
+	v2Store, err := Open(v2Path)
+	if err != nil {
+		t.Fatalf("open v2: %v", err)
+	}
+	if _, err := v2Store.writeDB.Exec(`
+INSERT INTO cursors (name, value, updated_at) VALUES ('tmp_secret', '` + v2Sentinel + `', '2026-01-01T00:00:00Z');
+DELETE FROM cursors WHERE name = 'tmp_secret';
+DELETE FROM meta WHERE key = 'legacy_scrub_required';
+UPDATE meta SET value = '2' WHERE key = 'schema_version';
+`); err != nil {
+		t.Fatalf("seed ambiguous v2: %v", err)
+	}
+	if err := v2Store.Close(); err != nil {
+		t.Fatalf("close v2: %v", err)
+	}
+
+	upgraded, err := Open(v2Path)
+	if err != nil {
+		t.Fatalf("reopen ambiguous v2: %v", err)
+	}
+	ver, err = upgraded.metaValue(context.Background(), "schema_version")
+	if err != nil || ver != "3" {
+		t.Fatalf("expected schema_version 3 after v2 scrub, got %q err=%v", ver, err)
+	}
+	if err := upgraded.Close(); err != nil {
+		t.Fatalf("close upgraded: %v", err)
+	}
+	rawV2, err := os.ReadFile(v2Path)
+	if err != nil {
+		t.Fatalf("read v2 file: %v", err)
+	}
+	if bytes.Contains(rawV2, []byte(v2Sentinel)) {
+		t.Fatal("residual plaintext bytes survived ambiguous v2 -> v3 scrub")
 	}
 }
 

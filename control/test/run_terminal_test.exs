@@ -76,6 +76,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
         "generation" => 1,
         "claim_id" => Ecto.UUID.generate(),
         "transition_id" => "terminal-superseded",
+        "runtime_epoch" => 0,
         "state" => "succeeded"
       })
 
@@ -300,13 +301,59 @@ defmodule SymmetryControlWeb.RunTerminalTest do
         Map.delete(transition_body(run2, "terminal-no-epoch", %{"state" => "succeeded"}), "runtime_epoch")
       )
 
-    assert omitted_terminal.status == 409
-    assert json_body(omitted_terminal)["error"] == "ownership_lost"
+    assert omitted_terminal.status == 400
+    assert json_body(omitted_terminal)["error"] == "malformed_wire_json"
+
+    # Run-token terminal submission MUST also reject omitted or float-encoded runtime_epoch.
+    omitted_run_terminal =
+      conn
+      |> send_bearer(run2.run_token)
+      |> json_put(
+        "/api/v2/runs/#{run2.run_id}/terminal/terminal-run-no-epoch",
+        Map.delete(transition_body(run2, "terminal-run-no-epoch", %{"state" => "succeeded"}), "runtime_epoch")
+      )
+
+    assert omitted_run_terminal.status == 400
+    assert json_body(omitted_run_terminal)["error"] == "malformed_wire_json"
+
+    float_epoch_body =
+      ~s({"schema_version":"symmetry.v2.terminal_transition","generation":1,"claim_id":"#{run2.claim_id}","transition_id":"terminal-float-epoch","state":"succeeded","runtime_epoch":3.0})
+
+    float_run_terminal =
+      conn
+      |> send_bearer(run2.run_token)
+      |> put_req_header("content-type", "application/json")
+      |> put_req_header("accept", "application/json")
+      |> Phoenix.ConnTest.dispatch(
+        SymmetryControlWeb.Endpoint,
+        :put,
+        "/api/v2/runs/#{run2.run_id}/terminal/terminal-float-epoch",
+        float_epoch_body
+      )
+
+    assert float_run_terminal.status == 400
+    assert json_body(float_run_terminal)["error"] == "malformed_wire_json"
+
+    # Stale epoch on run-token terminal is rejected even when run_token matches the lease.
+    stale_run_terminal =
+      conn
+      |> send_bearer(run2.run_token)
+      |> json_put(
+        "/api/v2/runs/#{run2.run_id}/terminal/terminal-run-stale-epoch",
+        transition_body(run2, "terminal-run-stale-epoch", %{"state" => "succeeded", "runtime_epoch" => 2})
+      )
+
+    assert stale_run_terminal.status == 409
+    assert json_body(stale_run_terminal)["error"] == "ownership_lost"
   end
 
-  test "stop-proof and external-effect receipt endpoints are idempotent and contract-validated", %{conn: conn} do
+  test "stop-proof and external-effect receipt endpoints enforce ownership, admission, fences, and idempotency", %{
+    conn: conn
+  } do
     {instance_record, instance_token} = instance(user())
+    {other_instance, other_instance_token} = instance(user())
     live_run = run(instance_record)
+    replacement_run = run(instance_record)
 
     # Seed a worktree, task, handoff, and gdd_stage_intent for the instance's project/run.
     %{project_id: project_id} =
@@ -360,6 +407,19 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       |> Map.fetch!(:id)
 
     switch_id = Ecto.UUID.generate()
+    owner_fence = %{"claim_id" => live_run.claim_id, "generation" => 1}
+
+    Repo.insert_all("worktree_claims", [
+      %{
+        instance_id: Ecto.UUID.dump!(instance_record.id),
+        worktree_id: worktree_id,
+        owner_run_id: Ecto.UUID.dump!(live_run.run_id),
+        owner_fence: owner_fence,
+        active_switch_id: Ecto.UUID.dump!(switch_id),
+        fenced_until_stop_of_run_id: Ecto.UUID.dump!(live_run.run_id),
+        lock_version: 1
+      }
+    ])
 
     Repo.insert_all("agent_switch_handoffs", [
       %{
@@ -367,6 +427,7 @@ defmodule SymmetryControlWeb.RunTerminalTest do
         worktree_id: worktree_id,
         switch_id: Ecto.UUID.dump!(switch_id),
         from_run_id: Ecto.UUID.dump!(live_run.run_id),
+        from_fence: owner_fence,
         state: "pending"
       }
     ])
@@ -390,6 +451,33 @@ defmodule SymmetryControlWeb.RunTerminalTest do
              "outcome" => "accepted"
            }
 
+    # Recording stop-proof marks the handoff `stop_proven` (distinct from full handoff completion)
+    # and clears the fenced writer claim.
+    assert Repo.one!(
+             from(h in "agent_switch_handoffs",
+               where: h.switch_id == type(^switch_id, :binary_id),
+               select: h.state
+             )
+           ) == "stop_proven"
+
+    # Simulate a replacement claim taking ownership of the worktree after stop proof was recorded.
+    replacement_switch_id = Ecto.UUID.generate()
+    replacement_fence = %{"claim_id" => replacement_run.claim_id, "generation" => 1}
+
+    Repo.update_all(
+      from(c in "worktree_claims",
+        where: c.instance_id == type(^instance_record.id, :binary_id) and c.worktree_id == ^worktree_id
+      ),
+      set: [
+        owner_run_id: Ecto.UUID.dump!(replacement_run.run_id),
+        owner_fence: replacement_fence,
+        active_switch_id: Ecto.UUID.dump!(replacement_switch_id),
+        fenced_until_stop_of_run_id: Ecto.UUID.dump!(replacement_run.run_id),
+        lock_version: 3
+      ]
+    )
+
+    # Replaying the earlier stored stop-proof stays idempotent and MUST NOT mutate the replacement claim.
     replay_stop = conn |> send_bearer(instance_token) |> json_put("/api/v2/receipts/stop-proof/#{switch_id}", stop_body)
     assert replay_stop.status == 200
 
@@ -400,7 +488,49 @@ defmodule SymmetryControlWeb.RunTerminalTest do
              "outcome" => "replayed"
            }
 
-    action_key = "gdd:stage:publish:#{System.unique_integer([:positive])}"
+    %{owner_run_id: current_owner, active_switch_id: current_switch, lock_version: current_version} =
+      Repo.one!(
+        from(c in "worktree_claims",
+          where: c.instance_id == type(^instance_record.id, :binary_id) and c.worktree_id == ^worktree_id,
+          select: %{
+            owner_run_id: c.owner_run_id,
+            active_switch_id: c.active_switch_id,
+            lock_version: c.lock_version
+          }
+        )
+      )
+
+    assert current_owner == Ecto.UUID.dump!(replacement_run.run_id)
+    assert current_switch == Ecto.UUID.dump!(replacement_switch_id)
+    assert current_version == 3
+
+    # A stale pending handoff whose switch_id is no longer the active_switch_id on worktree_claims is rejected.
+    stale_switch_id = Ecto.UUID.generate()
+
+    Repo.insert_all("agent_switch_handoffs", [
+      %{
+        task_id: task_id,
+        worktree_id: worktree_id,
+        switch_id: Ecto.UUID.dump!(stale_switch_id),
+        from_run_id: Ecto.UUID.dump!(live_run.run_id),
+        from_fence: owner_fence,
+        state: "pending"
+      }
+    ])
+
+    stale_stop =
+      conn
+      |> send_bearer(instance_token)
+      |> json_put(
+        "/api/v2/receipts/stop-proof/#{stale_switch_id}",
+        Map.put(stop_body, "switch_id", stale_switch_id)
+      )
+
+    assert stale_stop.status == 409
+    assert json_body(stale_stop)["error"] == "ownership_lost"
+
+    # Unadmitted (`pending`) external-effect intent MUST be rejected (not accepted without admission).
+    unadmitted_key = "gdd:stage:publish:pending:#{System.unique_integer([:positive])}"
     commit_oid = String.duplicate("a", 40)
 
     Repo.insert_all("gdd_stage_intents", [
@@ -411,8 +541,43 @@ defmodule SymmetryControlWeb.RunTerminalTest do
         subject_commit_oid: commit_oid,
         contract_rev: 1,
         check_policy_sha256: :crypto.strong_rand_bytes(32),
-        action_key: action_key,
+        action_key: unadmitted_key,
         state: "pending"
+      }
+    ])
+
+    unadmitted_resp =
+      conn
+      |> send_bearer(instance_token)
+      |> json_put("/api/v2/receipts/effects/#{unadmitted_key}", %{
+        "schema_version" => "symmetry.v2.gdd_stage_receipt",
+        "task_id" => Ecto.UUID.load!(task_id),
+        "stage" => "publish",
+        "subject_commit_oid" => commit_oid,
+        "state" => "succeeded",
+        "action_key" => unadmitted_key,
+        "remote_receipt" => %{"pr" => 41}
+      })
+
+    assert unadmitted_resp.status == 409
+    assert json_body(unadmitted_resp)["error"] == "ownership_lost"
+
+    # Admitted (`dispatch_admitted`) intent bound to `instance_record` rejects another instance
+    # and accepts authorized first delivery + exact replay.
+    action_key = "gdd:stage:publish:#{System.unique_integer([:positive])}"
+
+    Repo.insert_all("gdd_stage_intents", [
+      %{
+        task_id: task_id,
+        mode_generation: 1,
+        stage: "publish",
+        subject_commit_oid: commit_oid,
+        contract_rev: 1,
+        check_policy_sha256: :crypto.strong_rand_bytes(32),
+        admitted_instance_id: Ecto.UUID.dump!(instance_record.id),
+        admitted_run_id: Ecto.UUID.dump!(live_run.run_id),
+        action_key: action_key,
+        state: "dispatch_admitted"
       }
     ])
 
@@ -425,6 +590,14 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       "action_key" => action_key,
       "remote_receipt" => %{"pr" => 42}
     }
+
+    wrong_instance_effect =
+      conn
+      |> send_bearer(other_instance_token)
+      |> json_put("/api/v2/receipts/effects/#{action_key}", effect_body)
+
+    assert wrong_instance_effect.status == 403
+    assert json_body(wrong_instance_effect)["error"] == "unauthorized_credential_class"
 
     first_effect = conn |> send_bearer(instance_token) |> json_put("/api/v2/receipts/effects/#{action_key}", effect_body)
     assert first_effect.status == 200
@@ -445,6 +618,41 @@ defmodule SymmetryControlWeb.RunTerminalTest do
              "replayed" => true,
              "outcome" => "replayed"
            }
+
+    # Admitted intent in `running` state also accepts first delivery cleanly.
+    running_key = "gdd:stage:gates:#{System.unique_integer([:positive])}"
+
+    Repo.insert_all("gdd_stage_intents", [
+      %{
+        task_id: task_id,
+        mode_generation: 1,
+        stage: "gates",
+        subject_commit_oid: commit_oid,
+        contract_rev: 1,
+        check_policy_sha256: :crypto.strong_rand_bytes(32),
+        admitted_instance_id: Ecto.UUID.dump!(instance_record.id),
+        admitted_run_id: Ecto.UUID.dump!(live_run.run_id),
+        action_key: running_key,
+        state: "running"
+      }
+    ])
+
+    running_effect =
+      conn
+      |> send_bearer(instance_token)
+      |> json_put("/api/v2/receipts/effects/#{running_key}", %{
+        "schema_version" => "symmetry.v2.gdd_stage_receipt",
+        "task_id" => Ecto.UUID.load!(task_id),
+        "stage" => "gates",
+        "subject_commit_oid" => commit_oid,
+        "state" => "succeeded",
+        "action_key" => running_key,
+        "remote_receipt" => %{"passed" => true}
+      })
+
+    assert running_effect.status == 200
+    assert json_body(running_effect)["outcome"] == "accepted"
+    assert other_instance.id != instance_record.id
   end
 
   defp request_id(run) do

@@ -294,6 +294,72 @@ defmodule SymmetryControl.SchemaConstraintsTest do
     )
   end
 
+  test "archive sequence coordinates enforce positive int32 bounds (reject 0, accept INT32_MAX)" do
+    fixtures = archive_fixtures()
+
+    # Zero incarnation_seq or turn_seq on collected_turns is rejected.
+    assert_constraint_violation(fn ->
+      insert!("collected_turns", %{
+        session_id: dump(fixtures.session_id),
+        incarnation_seq: 0,
+        turn_seq: 1,
+        role: "assistant",
+        content_text: "zero inc",
+        content_sha256: :crypto.hash(:sha256, "zero inc"),
+        occurred_at: in_future()
+      })
+    end)
+
+    assert_constraint_violation(fn ->
+      insert!("collected_turns", %{
+        session_id: dump(fixtures.session_id),
+        incarnation_seq: 1,
+        turn_seq: 0,
+        role: "assistant",
+        content_text: "zero turn",
+        content_sha256: :crypto.hash(:sha256, "zero turn"),
+        occurred_at: in_future()
+      })
+    end)
+
+    # Negative coordinates are also rejected.
+    assert_constraint_violation(fn ->
+      insert!("collected_turns", %{
+        session_id: dump(fixtures.session_id),
+        incarnation_seq: -1,
+        turn_seq: 1,
+        role: "assistant",
+        content_text: "neg inc",
+        content_sha256: :crypto.hash(:sha256, "neg inc"),
+        occurred_at: in_future()
+      })
+    end)
+
+    # INT32_MAX (2_147_483_647) is accepted on both collected_turns and room_events.
+    max_int32 = 2_147_483_647
+
+    max_turn_id =
+      insert!("collected_turns", %{
+        session_id: dump(fixtures.session_id),
+        incarnation_seq: max_int32,
+        turn_seq: max_int32,
+        role: "assistant",
+        content_text: "max int32 turn",
+        content_sha256: :crypto.hash(:sha256, "max int32 turn"),
+        occurred_at: in_future()
+      })
+
+    insert!(
+      "room_events",
+      Map.merge(event_attrs(fixtures.workroom_id, 60, Ecto.UUID.generate()), %{
+        archive_turn_id: dump(max_turn_id),
+        archive_session_id: dump(fixtures.session_id),
+        archive_incarnation_seq: max_int32,
+        archive_turn_seq: max_int32
+      })
+    )
+  end
+
   test "room event source runs are checked" do
     fixtures = archive_fixtures()
 
