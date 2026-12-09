@@ -3,13 +3,18 @@ package collector
 import "errors"
 
 var (
-	ErrEngineConfig              = errors.New("collector: engine requires providers, uploader, and cursor store")
+	ErrEngineConfig              = errors.New("collector: engine requires providers, authority, scrubber, uploader, and cursor store")
+	ErrAuthorityConfig           = errors.New("collector: authority requires a slug and origin url per repository")
+	ErrScrubberRequired          = errors.New("collector: a scrubber is required before any upload")
 	ErrCompressedBatchTooLarge   = errors.New("collector: compressed batch exceeds 512 KiB")
 	ErrDecompressedBatchTooLarge = errors.New("collector: decompressed batch exceeds 2 MiB")
 	ErrBatchTurnLimit            = errors.New("collector: batch exceeds 100 turns")
 	ErrInvalidBatch              = errors.New("collector: invalid ingest batch")
 	ErrBatchIDMismatch           = errors.New("collector: ingest batch id does not match payload")
-	ErrSnapshotTooLarge          = errors.New("collector: snapshot source exceeds size limit")
-	ErrSnapshotTooManyRows       = errors.New("collector: snapshot source exceeds row ledger limit")
 	ErrTurnExceedsBatchLimits    = errors.New("collector: single turn exceeds batch limits")
+	ErrCursorConflict            = errors.New("collector: cursor revision conflict")
+	ErrSourceNotRegular          = errors.New("collector: source is not a regular file")
+	ErrMalformedRecord           = errors.New("collector: malformed or oversized record")
+	ErrUnsupportedRecord         = errors.New("collector: record has no supported semantics")
+	ErrSourceChangedDuringRead   = errors.New("collector: source rewrote during read")
 )

@@ -1,8 +1,10 @@
 package collector
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"unicode/utf8"
 )
@@ -11,7 +13,12 @@ const (
 	MaxContentTextBytes         = 32 << 10
 	MaxStructuredPayloadBytes   = 16 << 10
 	MaxFilesTouched             = 128
+	MaxPathBytes                = 1 << 10
+	MaxFileMetadataBytes        = 16 << 10
 	MaxFilesTouchedTextBytes    = 4 << 10
+	MaxToolNameBytes            = 256
+	MaxEntryIDBytes             = 256
+	MaxModelBytes               = 128
 	MaxTurnsPerBatch            = 100
 	MaxBatchDecompressedBytes   = 2 << 20
 	MaxBatchCompressedBytes     = 512 << 10
@@ -52,14 +59,42 @@ func tailUTF8(s string, max int) string {
 	return s[start:]
 }
 
-func headTailExcerpt(s string, head, tail int) (string, int) {
-	if len(s) <= head+tail {
+// headTailExcerpt returns a head/tail excerpt whose length, marker included,
+// never exceeds budget, plus the number of source bytes it dropped.
+func headTailExcerpt(s string, budget int) (string, int) {
+	if len(s) <= budget {
 		return s, 0
 	}
-	h := truncateUTF8(s, head)
-	t := tailUTF8(s, tail)
-	excerpt := h + contentTruncationMarker + t
-	return excerpt, len(s) - len(h) - len(t)
+	remaining := budget - len(contentTruncationMarker)
+	if remaining < 0 {
+		remaining = 0
+	}
+	head := truncateUTF8(s, remaining/2)
+	tail := tailUTF8(s, remaining-len(head))
+	return head + contentTruncationMarker + tail, len(s) - len(head) - len(tail)
+}
+
+// compactJSON is the canonical serialized form of a structured value. The wire
+// encoder emits raw payloads with HTML escaping disabled, so these bytes are
+// exactly the bytes the decoder measures.
+func compactJSON(raw []byte) ([]byte, bool) {
+	if len(raw) == 0 || !json.Valid(raw) {
+		return nil, false
+	}
+	var buffer bytes.Buffer
+	if err := json.Compact(&buffer, raw); err != nil {
+		return nil, false
+	}
+	return buffer.Bytes(), true
+}
+
+// encodedPayloadBytes is the exact wire length of a structured payload field.
+func encodedPayloadBytes(raw json.RawMessage) int {
+	compacted, ok := compactJSON(raw)
+	if !ok {
+		return -1
+	}
+	return len(compacted)
 }
 
 func hashHex(value []byte) string {

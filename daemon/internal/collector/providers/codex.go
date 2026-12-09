@@ -4,8 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
+)
+
+var (
+	codexFileTools = setOf("apply_patch", "read_file", "write_file", "edit_file", "list_dir",
+		"grep_files", "view_image", "create_file", "view")
+	codexShellTools = setOf("shell", "exec_command", "shell_command", "local_shell", "container.exec",
+		"shell_interact", "write_stdin")
 )
 
 type Codex struct{}
@@ -19,19 +27,12 @@ func (Codex) Discover(ctx context.Context, roots []string) ([]collector.SourceRe
 			return discovered{}
 		}
 		payload := nested(object, "payload")
-		id := fieldString(payload, "id")
-		if id == "" {
-			id = fieldString(payload, "session_id")
-		}
-		if id == "" {
-			id = fallbackSessionID(path)
-		}
-		cwd := fieldString(payload, "cwd")
+		id := firstNonEmpty(fieldString(payload, "id"), fieldString(payload, "session_id"), fallbackSessionID(path))
 		return discovered{
 			NativeID:  id,
-			CWD:       cwd,
+			CWD:       fieldString(payload, "cwd"),
 			GitBranch: fieldString(nested(payload, "git"), "branch"),
-			OK:        true,
+			OK:        id != "",
 		}
 	})
 }
@@ -44,22 +45,74 @@ func (Codex) ParseIncremental(
 	return parseJSONLSource(ctx, ref, cursor, decodeCodex)
 }
 
-func decodeCodex(records []collector.Record, ref collector.SourceRef) ([]collector.TurnDraft, *collector.CollectedSession) {
+// codexContinuation carries the poll-order-sensitive state across scans: the
+// chosen authoritative representation per native turn, pending call ids, the
+// owning session, and the active model.
+type codexContinuation struct {
+	Tools      *toolLedger    `json:"tools,omitempty"`
+	OwnSession string         `json:"own_session,omitempty"`
+	Foreign    bool           `json:"foreign,omitempty"`
+	Model      string         `json:"model,omitempty"`
+	Scope      string         `json:"scope,omitempty"`
+	Scopes     *messageLedger `json:"scopes,omitempty"`
+}
+
+type messageLedger struct {
+	Values map[string]string `json:"values,omitempty"`
+	Order  []string          `json:"order,omitempty"`
+}
+
+func newMessageLedger(ledger *messageLedger) *messageLedger {
+	if ledger == nil {
+		return &messageLedger{Values: make(map[string]string, 16)}
+	}
+	if ledger.Values == nil {
+		ledger.Values = make(map[string]string, 16)
+	}
+	return ledger
+}
+
+func (l *messageLedger) get(key string) (string, bool) {
+	if l == nil {
+		return "", false
+	}
+	value, ok := l.Values[key]
+	return value, ok
+}
+
+func (l *messageLedger) put(key, value string) {
+	if key == "" {
+		return
+	}
+	if _, exists := l.Values[key]; !exists {
+		l.Order = append(l.Order, key)
+	}
+	l.Values[key] = value
+	for len(l.Order) > maxMessageLedger {
+		oldest := l.Order[0]
+		l.Order = l.Order[1:]
+		delete(l.Values, oldest)
+	}
+}
+
+func decodeCodex(
+	records []collector.Record,
+	ref collector.SourceRef,
+	cursor collector.SourceCursor,
+) parseOutput {
 	session := newCollectedSession("codex", ref)
-	tools := make(map[string]toolMeta)
-	messageSeen := make(map[string]struct{})
+	saved := codexContinuation{}
+	decodeContinuation(cursor, &saved)
+	tools := newToolLedger(saved.Tools)
+	scopes := newMessageLedger(saved.Scopes)
 	drafts := make([]collector.TurnDraft, 0, len(records))
-	var (
-		ownSessionID string
-		foreign      bool
-		model        string
-		lastTime     = session.StartedAt
-	)
+	ownSessionID := saved.OwnSession
+	foreign := saved.Foreign
+	model := saved.Model
+	scope := saved.Scope
+	lastTime := session.StartedAt
 
 	for _, record := range records {
-		if record.Skipped {
-			continue
-		}
 		object, ok := decodeObject(record.Line)
 		if !ok {
 			continue
@@ -76,34 +129,23 @@ func decodeCodex(records []collector.Record, ref collector.SourceRef) ([]collect
 		switch fieldString(object, "type") {
 		case "session_meta":
 			payload := nested(object, "payload")
-			id := fieldString(payload, "id")
-			if id != "" {
+			if id := fieldString(payload, "id"); id != "" {
 				if ownSessionID == "" {
 					ownSessionID = id
 				}
 				foreign = ownSessionID != id
-			}
-			if cwd := fieldString(payload, "cwd"); cwd != "" {
-				session.CWD = cwd
 			}
 			if git := nested(payload, "git"); git != nil {
 				if branch := fieldString(git, "branch"); branch != "" {
 					session.GitBranch = branch
 				}
 			}
-			if session.Seed == nil {
-				source := fieldString(payload, "forked_from_id")
-				if source == "" {
-					source = fieldString(nested(payload, "history_base"), "thread_id")
-				}
-				if source != "" {
-					session.Seed = &collector.SeedLineage{SourceSessionID: source}
-				}
-			}
 		case "turn_context":
-			if value := fieldString(nested(object, "payload"), "model"); value != "" {
+			payload := nested(object, "payload")
+			if value := fieldString(payload, "model"); value != "" {
 				model = value
 			}
+			scope = firstNonEmpty(fieldString(payload, "turn_id"), fieldString(payload, "id"), scope)
 		case "compacted", "compaction":
 			payload := nested(object, "payload")
 			content := fieldString(payload, "message")
@@ -133,28 +175,26 @@ func decodeCodex(records []collector.Record, ref collector.SourceRef) ([]collect
 				if strings.TrimSpace(text) == "" {
 					continue
 				}
-				messageSeen[role+"\x00"+text] = struct{}{}
+				if _, seen := scopes.get(messageScope(scope, occurredAt, role)); seen {
+					continue
+				}
+				scopes.put(messageScope(scope, occurredAt, role), "canonical")
+				if entryID != "" {
+					scopes.put("entry:"+entryID, "canonical")
+				}
+				resolved, ok := roleOf(role)
+				if !ok {
+					continue
+				}
 				drafts = append(drafts, collector.TurnDraft{
 					NativeEntryID:  entryID,
-					Role:           roleOf(role),
+					Role:           resolved,
 					Model:          model,
 					Content:        text,
 					IsImportedSeed: foreign,
 					OccurredAt:     occurredAt,
 				})
-			case "agent_message":
-				text := fieldString(payload, "message")
-				if text != "" {
-					drafts = append(drafts, collector.TurnDraft{
-						NativeEntryID:  entryID,
-						Role:           collector.RoleAssistant,
-						Model:          model,
-						Content:        text,
-						IsImportedSeed: foreign,
-						OccurredAt:     occurredAt,
-					})
-				}
-			case "function_call", "custom_tool_call":
+			case "function_call", "custom_tool_call", "local_shell_call":
 				name := fieldString(payload, "name")
 				callID := fieldString(payload, "call_id")
 				if callID == "" {
@@ -164,15 +204,15 @@ func decodeCodex(records []collector.Record, ref collector.SourceRef) ([]collect
 				if len(arguments) == 0 {
 					arguments = fieldRaw(payload, "input")
 				}
-				content, structured := normalizeArguments(arguments)
+				structured := normalizeArguments(arguments)
 				paths := toolPaths(structured)
-				tools[callID] = toolMeta{name: name, paths: paths}
+				tools.put(callID, toolMeta{Name: name, Paths: paths})
 				drafts = append(drafts, collector.TurnDraft{
 					NativeEntryID:     callID,
 					Role:              collector.RoleToolCall,
 					Model:             model,
 					ToolName:          name,
-					Content:           content,
+					ToolClass:         codexToolClass(fieldString(payload, "type"), name, structured),
 					StructuredPayload: structured,
 					FilesTouched:      paths,
 					ToolTargets:       paths,
@@ -181,16 +221,16 @@ func decodeCodex(records []collector.Record, ref collector.SourceRef) ([]collect
 				})
 			case "function_call_output", "custom_tool_call_output":
 				callID := fieldString(payload, "call_id")
-				info := tools[callID]
-				output := responseOutputText(fieldRaw(payload, "output"))
+				info := tools.get(callID)
 				drafts = append(drafts, collector.TurnDraft{
-					NativeEntryID:  callID,
+					NativeEntryID:  resultEntryID(entryID, callID),
 					ParentEntryID:  callID,
 					Role:           collector.RoleToolResult,
-					ToolName:       info.name,
-					Content:        output,
-					FilesTouched:   info.paths,
-					ToolTargets:    info.paths,
+					ToolName:       info.Name,
+					ToolClass:      codexToolClass("", info.Name, nil),
+					Content:        responseOutputText(fieldRaw(payload, "output")),
+					FilesTouched:   info.Paths,
+					ToolTargets:    info.Paths,
 					IsImportedSeed: foreign,
 					OccurredAt:     occurredAt,
 				})
@@ -200,9 +240,8 @@ func decodeCodex(records []collector.Record, ref collector.SourceRef) ([]collect
 			if payload == nil {
 				continue
 			}
-			eventType := fieldString(payload, "type")
-			role := ""
-			switch eventType {
+			var role string
+			switch fieldString(payload, "type") {
 			case "user_message":
 				role = "user"
 			case "agent_message":
@@ -217,13 +256,17 @@ func decodeCodex(records []collector.Record, ref collector.SourceRef) ([]collect
 			if strings.TrimSpace(text) == "" {
 				continue
 			}
-			key := role + "\x00" + text
-			if _, seen := messageSeen[key]; seen {
+			key := messageScope(scope, occurredAt, role)
+			if _, seen := scopes.get(key); seen {
 				continue
 			}
-			messageSeen[key] = struct{}{}
+			scopes.put(key, "event")
+			resolved, ok := roleOf(role)
+			if !ok {
+				continue
+			}
 			drafts = append(drafts, collector.TurnDraft{
-				Role:           roleOf(role),
+				Role:           resolved,
 				Model:          model,
 				Content:        text,
 				IsImportedSeed: foreign,
@@ -231,7 +274,41 @@ func decodeCodex(records []collector.Record, ref collector.SourceRef) ([]collect
 			})
 		}
 	}
-	return drafts, session
+	return parseOutput{
+		Session: session,
+		Turns:   drafts,
+		Continuation: codexContinuation{
+			Tools: tools, OwnSession: ownSessionID, Foreign: foreign,
+			Model: model, Scope: scope, Scopes: scopes,
+		},
+	}
+}
+
+// messageScope is the native message identity shared by the event and canonical
+// representations of one message: they are written with the same timestamp.
+// Distinct prompts have distinct timestamps, so repeated "continue" prompts are
+// not collapsed; the turn id is the fallback when a record has no timestamp.
+func messageScope(scope string, occurredAt time.Time, role string) string {
+	key := occurredAt.UTC().Format(time.RFC3339Nano)
+	if occurredAt.IsZero() {
+		key = scope
+	}
+	return key + "\x00" + role
+}
+
+func codexToolClass(payloadType, name string, structured json.RawMessage) collector.ToolClass {
+	switch {
+	case payloadType == "local_shell_call":
+		return collector.ToolClassShell
+	case nameIn(name, codexFileTools):
+		return collector.ToolClassFile
+	case nameIn(name, codexShellTools), hasCommandArgument(structured):
+		return collector.ToolClassShell
+	case isMCPToolName(name):
+		return collector.ToolClassMCP
+	default:
+		return collector.ToolClassOther
+	}
 }
 
 func responseOutputText(raw json.RawMessage) string {

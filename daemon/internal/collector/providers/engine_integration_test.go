@@ -3,9 +3,12 @@ package providers
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 )
@@ -19,20 +22,49 @@ func (r *recordingUploader) Upload(_ context.Context, batch collector.EncodedBat
 	return nil
 }
 
+func symmetryAuthority(t *testing.T) collector.SourceAuthority {
+	t.Helper()
+	return collector.AuthorityFunc(func(_ context.Context, ref collector.SourceRef) (collector.Authorization, bool, error) {
+		if ref.CWD == "" {
+			return collector.Authorization{}, false, nil
+		}
+		return collector.Authorization{
+			Origin: collector.OriginSymmetryRun, RepositorySlug: "symmetry", RunID: "run-1",
+		}, true, nil
+	})
+}
+
+func claudeLine(t *testing.T, cwd, uuid, role, text string) string {
+	t.Helper()
+	cwdJSON, err := json.Marshal(cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	textJSON, err := json.Marshal(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf(
+		`{"type":%q,"uuid":%q,"sessionId":"s1","cwd":%s,"gitBranch":"main","timestamp":"2026-01-01T00:00:00Z","message":{"role":%q,"content":%s}}`,
+		role, uuid, cwdJSON, role, textJSON,
+	)
+}
+
 func TestEngineRewriteKeepsEarlierIncarnationImmutable(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "sessions", "s1.jsonl")
 	writeSession(t, path,
-		`{"type":"user","uuid":"u1","sessionId":"s1","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"original prompt"}}`,
-		`{"type":"assistant","uuid":"a1","parentUuid":"u1","sessionId":"s1","timestamp":"2026-01-01T00:00:01Z","message":{"role":"assistant","content":"original answer"}}`,
+		claudeLine(t, root, "u1", "user", "original prompt"),
+		claudeLine(t, root, "a1", "assistant", "original answer"),
 	)
 	uploader := &recordingUploader{}
 	engine, err := collector.NewEngine(collector.EngineOptions{
 		Providers: []collector.Provider{Claude{}},
 		Roots:     []string{root},
+		Authority: symmetryAuthority(t),
+		Scrubber:  collector.ScrubberFunc{},
 		Uploader:  uploader,
 		Cursors:   collector.NewMemoryCursorStore(),
-		Now:       func() time.Time { return time.Unix(0, 0).UTC() },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -53,9 +85,7 @@ func TestEngineRewriteKeepsEarlierIncarnationImmutable(t *testing.T) {
 		t.Fatalf("first batch = %#v", first.Turns)
 	}
 
-	writeSession(t, path,
-		`{"type":"user","uuid":"u9","sessionId":"s1","timestamp":"2026-01-01T00:00:09Z","message":{"role":"user","content":"replacement"}}`,
-	)
+	writeSession(t, path, claudeLine(t, root, "u9", "user", "replacement"))
 	if err := engine.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -78,5 +108,172 @@ func TestEngineRewriteKeepsEarlierIncarnationImmutable(t *testing.T) {
 		replayed.Turns[1].ContentText != "original answer" ||
 		replayed.Turns[0].IncarnationSeq != 1 {
 		t.Fatalf("earlier incarnation mutated: %#v", replayed.Turns)
+	}
+}
+
+func TestEngineCarriesAuthorityBindingIntoBatches(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "sessions", "s1.jsonl")
+	writeSession(t, path, claudeLine(t, root, "u1", "user", "prompt"))
+	uploader := &recordingUploader{}
+	authority := collector.AuthorityFunc(func(_ context.Context, ref collector.SourceRef) (collector.Authorization, bool, error) {
+		return collector.Authorization{
+			Origin: collector.OriginLocalAdhoc, RepositorySlug: "team/symmetry", WorktreeRoot: root,
+		}, true, nil
+	})
+	engine, err := collector.NewEngine(collector.EngineOptions{
+		Providers: []collector.Provider{Claude{}},
+		Roots:     []string{root},
+		Authority: authority,
+		Scrubber:  collector.ScrubberFunc{},
+		Uploader:  uploader,
+		Cursors:   collector.NewMemoryCursorStore(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(uploader.batches) != 1 {
+		t.Fatalf("batches = %d", len(uploader.batches))
+	}
+	decoded, err := collector.DecodeBoundedIngestBatch(bytes.NewReader(uploader.batches[0].Payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Source.HarnessKind != "claude" || decoded.Source.NativeSessionID != "s1" ||
+		decoded.Source.Origin != collector.OriginLocalAdhoc || decoded.Source.RepositorySlug != "team/symmetry" ||
+		decoded.Source.GitBranch != "main" || decoded.Source.StartedAt.IsZero() {
+		t.Fatalf("batch provenance = %#v", decoded.Source)
+	}
+}
+
+func TestEnrolledAuthorityBindsOnlyEnrolledRemotes(t *testing.T) {
+	base := t.TempDir()
+	repo := filepath.Join(base, "repo")
+	personal := filepath.Join(base, "personal")
+	writeGitConfig(t, repo, "https://example.com/team/symmetry.git")
+	writeGitConfig(t, personal, "https://example.com/lhan/private.git")
+	authority, err := collector.NewEnrolledAuthority([]collector.Repository{{
+		Slug: "team/symmetry", OriginURL: "https://example.com/team/symmetry",
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	authorization, ok, err := authority.Authorize(ctx, collector.SourceRef{SourceID: "s", CWD: repo})
+	if err != nil || !ok {
+		t.Fatalf("enrolled repository denied: %#v ok=%v err=%v", authorization, ok, err)
+	}
+	if authorization.Origin != collector.OriginLocalAdhoc || authorization.RepositorySlug != "team/symmetry" {
+		t.Fatalf("authorization = %#v", authorization)
+	}
+	if _, ok, err := authority.Authorize(ctx, collector.SourceRef{SourceID: "p", CWD: personal}); ok || err != nil {
+		t.Fatalf("unregistered personal repository authorized: ok=%v err=%v", ok, err)
+	}
+	if _, ok, _ := authority.Authorize(ctx, collector.SourceRef{SourceID: "h", CWD: base}); ok {
+		t.Fatal("a directory with no checkout was authorized")
+	}
+	managed, err := collector.NewEnrolledAuthority([]collector.Repository{{
+		Slug: "team/symmetry", OriginURL: "https://example.com/team/symmetry",
+	}}, []collector.ManagedWorktree{{RunID: "run-1", RepositorySlug: "team/symmetry", Path: repo}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorization, ok, err = managed.Authorize(ctx, collector.SourceRef{SourceID: "m", CWD: repo})
+	if err != nil || !ok || authorization.Origin != collector.OriginSymmetryRun || authorization.RunID != "run-1" {
+		t.Fatalf("managed worktree binding = %#v ok=%v err=%v", authorization, ok, err)
+	}
+}
+
+func TestEngineSkipsSessionsFromUnenrolledCheckouts(t *testing.T) {
+	base := t.TempDir()
+	enrolled := filepath.Join(base, "enrolled")
+	personal := filepath.Join(base, "personal")
+	writeGitConfig(t, enrolled, "https://example.com/team/symmetry.git")
+	writeGitConfig(t, personal, "https://example.com/lhan/private.git")
+	writeSession(t, filepath.Join(enrolled, "sessions", "a.jsonl"), claudeLine(t, enrolled, "u1", "user", "team prompt"))
+	writeSession(t, filepath.Join(personal, "sessions", "b.jsonl"), claudeLine(t, personal, "u2", "user", "personal prompt"))
+
+	authority, err := collector.NewEnrolledAuthority([]collector.Repository{{
+		Slug: "team/symmetry", OriginURL: "https://example.com/team/symmetry",
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uploader := &recordingUploader{}
+	engine, err := collector.NewEngine(collector.EngineOptions{
+		Providers: []collector.Provider{Claude{}},
+		Roots:     []string{base},
+		Authority: authority,
+		Scrubber:  collector.ScrubberFunc{},
+		Uploader:  uploader,
+		Cursors:   collector.NewMemoryCursorStore(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(uploader.batches) != 1 {
+		t.Fatalf("batches = %d", len(uploader.batches))
+	}
+	decoded, err := collector.DecodeBoundedIngestBatch(bytes.NewReader(uploader.batches[0].Payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Turns[0].ContentText != "team prompt" {
+		t.Fatalf("unbound session leaked: %#v", decoded.Turns)
+	}
+}
+
+func TestEngineMalformedRecordIsReportedNotCommitted(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "sessions", "s1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := claudeLine(t, root, "u1", "user", "kept") + "\n" + `{"type":"user",` + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var reported []error
+	engine, err := collector.NewEngine(collector.EngineOptions{
+		Providers: []collector.Provider{Claude{}},
+		Roots:     []string{root},
+		Authority: symmetryAuthority(t),
+		Scrubber:  collector.ScrubberFunc{},
+		Uploader:  &recordingUploader{},
+		Cursors:   collector.NewMemoryCursorStore(),
+		OnError:   func(err error) { reported = append(reported, err) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, err := range reported {
+		if strings.Contains(err.Error(), "malformed") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("malformed record was silent: %#v", reported)
+	}
+}
+
+func writeGitConfig(t *testing.T, dir, originURL string) {
+	t.Helper()
+	gitDir := filepath.Join(dir, ".git")
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = " + originURL + "\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+	if err := os.WriteFile(filepath.Join(gitDir, "config"), []byte(config), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

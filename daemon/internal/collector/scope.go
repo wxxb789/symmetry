@@ -2,31 +2,26 @@ package collector
 
 import (
 	"encoding/json"
-	"path/filepath"
-	"runtime"
 	"strings"
 )
 
 const OmittedAdHocScope = "[OMITTED:UNVERIFIED_AD_HOC_TOOL_SCOPE]"
 
-var opaqueShellTools = map[string]struct{}{
-	"bash": {}, "sh": {}, "pwsh": {}, "powershell": {}, "cmd": {}, "exec": {},
-	"shell": {}, "zsh": {},
-}
+// ToolClass is the provider's native semantics for a tool invocation. Ad-hoc
+// scope decisions use this classification rather than a name denylist, so a
+// provider-specific shell or MCP spelling cannot slip through as a file tool.
+type ToolClass string
 
-// IsOpaqueTool reports whether a tool body cannot be statically scoped to the
-// bound worktree: shell commands and external MCP calls.
-func IsOpaqueTool(name string) bool {
-	n := strings.ToLower(strings.TrimSpace(name))
-	if n == "" {
-		return false
-	}
-	if _, ok := opaqueShellTools[n]; ok {
-		return true
-	}
-	return strings.HasPrefix(n, "mcp__") || strings.HasPrefix(n, "mcp_") ||
-		strings.HasPrefix(n, "mcp.") || strings.HasPrefix(n, "mcp:")
-}
+const (
+	ToolClassFile  ToolClass = "file"
+	ToolClassShell ToolClass = "shell"
+	ToolClassMCP   ToolClass = "mcp"
+	ToolClassOther ToolClass = "other"
+)
+
+// Structured reports whether the class names a bounded file operation whose
+// targets can be statically certified.
+func (c ToolClass) Structured() bool { return c == ToolClassFile }
 
 func sensitivePath(path string) bool {
 	lower := strings.ToLower(strings.ReplaceAll(path, "\\", "/"))
@@ -48,92 +43,60 @@ func sensitivePath(path string) bool {
 	return false
 }
 
-func normalizeRoot(root string) string {
-	if root == "" {
-		return ""
+// verifiedTargets certifies every recorded target. ok is true only when at
+// least one target exists and every one of them resolves inside the bound
+// worktree with a non-sensitive resolved name. Verified paths are returned
+// repo-relative, never as the caller's spelling.
+func verifiedTargets(targets []string, root, cwd string) ([]string, bool) {
+	if root == "" || len(targets) == 0 {
+		return nil, false
 	}
-	rootAbs, err := filepath.Abs(root)
-	if err != nil {
-		return ""
-	}
-	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
-		rootAbs = resolved
-	}
-	if runtime.GOOS == "windows" {
-		rootAbs = strings.ToLower(rootAbs)
-	}
-	return rootAbs
-}
-
-func containedPath(rootAbs, cwd, target string) bool {
-	if rootAbs == "" || target == "" {
-		return false
-	}
-	target = filepath.FromSlash(target)
-	path := target
-	if isRelativePath(path) {
-		if cwd == "" {
-			return false
-		}
-		path = filepath.Join(cwd, path)
-	}
-	pathAbs, err := filepath.Abs(path)
-	if err != nil {
-		return false
-	}
-	if resolved, err := filepath.EvalSymlinks(pathAbs); err == nil {
-		pathAbs = resolved
-	}
-	if runtime.GOOS == "windows" {
-		pathAbs = strings.ToLower(pathAbs)
-	}
-	rel, err := filepath.Rel(rootAbs, pathAbs)
-	if err != nil {
-		return false
-	}
-	if rel == "." {
-		return true
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
-}
-
-func verifiedTargets(targets []string, ref SourceRef) ([]string, bool) {
 	verified := make([]string, 0, len(targets))
-	allInside := true
-	rootAbs := normalizeRoot(ref.WorktreeToplevel)
+	seen := make(map[string]struct{}, len(targets))
 	for _, raw := range targets {
-		target := normalizeToolPath(raw)
-		if target == "" {
+		if strings.TrimSpace(raw) == "" {
+			return nil, false
+		}
+		rel, ok := verifyTarget(root, cwd, raw)
+		if !ok {
+			return nil, false
+		}
+		if _, duplicate := seen[rel]; duplicate {
 			continue
 		}
-		if sensitivePath(target) || !containedPath(rootAbs, ref.CWD, target) {
-			allInside = false
-			continue
-		}
-		verified = append(verified, raw)
+		seen[rel] = struct{}{}
+		verified = append(verified, rel)
 	}
-	return NormalizeFilesTouched(verified), allInside
+	if len(verified) == 0 {
+		return nil, false
+	}
+	return NormalizeFilesTouched(verified), true
 }
 
+// adHocScopeDecision decides whether a draft body may be uploaded for an
+// ad-hoc local session. It returns the verified file metadata and whether the
+// body must be replaced by the omission marker.
 func adHocScopeDecision(ref SourceRef, draft TurnDraft) (bool, []string) {
-	if ref.Origin != OriginLocalAdhoc {
+	if ref.Binding.Origin != OriginLocalAdhoc {
 		return false, NormalizeFilesTouched(draft.FilesTouched)
 	}
 	targets := draft.ToolTargets
 	if len(targets) == 0 {
 		targets = draft.FilesTouched
 	}
-	files, allInside := verifiedTargets(targets, ref)
+	files, allInside := verifiedTargets(targets, ref.WorktreeToplevel, ref.CWD)
 	if draft.Role != RoleToolResult {
 		return false, files
 	}
-	if ref.WorktreeToplevel == "" || !allInside || IsOpaqueTool(draft.ToolName) || draft.ToolName == "" {
+	if !draft.ToolClass.Structured() || draft.ToolName == "" || !allInside {
 		return true, files
 	}
 	return false, files
 }
 
-func retainedOmittedPayload(payload json.RawMessage, scrubber Scrubber) json.RawMessage {
+// retainedOmittedPayload keeps only bounded, typed omission metadata for an
+// omitted body. Free-form status text carries no scope proof and is dropped.
+func retainedOmittedPayload(payload json.RawMessage) json.RawMessage {
 	if len(payload) == 0 {
 		return nil
 	}
@@ -150,15 +113,6 @@ func retainedOmittedPayload(payload json.RawMessage, scrubber Scrubber) json.Raw
 	for _, key := range []string{"is_error", "isError"} {
 		if raw, ok := object[key]; ok && (string(raw) == "true" || string(raw) == "false") {
 			out[key] = raw
-		}
-	}
-	if raw, ok := object["status"]; ok {
-		var status string
-		if json.Unmarshal(raw, &status) == nil {
-			status = scrubber.ScrubText(status)
-			if encoded, err := json.Marshal(status); err == nil {
-				out["status"] = encoded
-			}
 		}
 	}
 	if len(out) == 0 {

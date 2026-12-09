@@ -24,8 +24,9 @@ func (r Role) Valid() bool {
 	}
 }
 
-// Origin distinguishes Symmetry-managed worktree runs from ad-hoc local CLI
-// sessions, whose opaque tool scope cannot be proven.
+// Origin distinguishes a daemon-managed run worktree from an ad-hoc local CLI
+// session. Only a discovered source with an authority-verified binding is
+// uploaded at all.
 type Origin string
 
 const (
@@ -33,28 +34,40 @@ const (
 	OriginLocalAdhoc  Origin = "local_adhoc"
 )
 
-// SeedLineage records the native session history copied by a ccc continue
-// switch. Turns at or below UpToTurnSeq are imported prefixes.
+func (o Origin) Valid() bool {
+	return o == OriginSymmetryRun || o == OriginLocalAdhoc
+}
+
+// SeedLineage is an authoritative ccc-switch receipt: the source session, its
+// incarnation, and the imported prefix expressed in target collected-turn
+// coordinates or explicit imported entry digests. A bare source-side seed
+// count is not evidence of a target boundary.
 type SeedLineage struct {
-	SourceSessionID      string
-	SourceIncarnationSeq int
-	UpToTurnSeq          int
+	SwitchID             string   `json:"switch_id,omitempty"`
+	ReceiptSHA256        string   `json:"receipt_sha256,omitempty"`
+	SourceSessionID      string   `json:"source_session_id,omitempty"`
+	SourceIncarnationSeq int      `json:"source_incarnation_seq,omitempty"`
+	TargetSessionID      string   `json:"target_session_id,omitempty"`
+	UpToTurnSeq          int      `json:"up_to_turn_seq,omitempty"`
+	EntryDigests         []string `json:"entry_digests,omitempty"`
+}
+
+// Binding is the uploadable provenance of one source. Control derives human or
+// automation attribution server-side from the authenticated instance; the
+// collector never sends local filesystem paths as authority.
+type Binding struct {
+	Origin         Origin `json:"origin"`
+	RepositorySlug string `json:"repository_slug,omitempty"`
+	RunID          string `json:"run_id,omitempty"`
 }
 
 type CollectedSession struct {
-	HarnessKind      string
-	HarnessVersion   string
-	NativeSessionID  string
-	CWD              string
-	GitBranch        string
-	HeadOID          string
-	Title            string
-	Origin           Origin
-	ProjectRoot      string
-	WorktreeToplevel string
-	Seed             *SeedLineage
-	StartedAt        time.Time
-	LastActivityAt   time.Time
+	HarnessKind     string
+	HarnessVersion  string
+	NativeSessionID string
+	GitBranch       string
+	Title           string
+	StartedAt       time.Time
 }
 
 // CollectedTurn is one immutable scrubbed turn. Control assigns the durable
@@ -80,20 +93,35 @@ type CollectedTurn struct {
 	OmittedBytes      int             `json:"omitted_bytes,omitempty"`
 }
 
-// IncarnationState is the committed read position of one native source.
-// A rewrite, truncation, or file identity change opens a new incarnation.
-type IncarnationState struct {
-	FileID          string `json:"file_id,omitempty"`
-	IncarnationSeq  int    `json:"incarnation_seq"`
-	CommittedOffset int64  `json:"committed_offset"`
-	PrefixSHA256    string `json:"prefix_sha256,omitempty"`
-	LastTurnSeq     int    `json:"last_turn_seq"`
+// RowDigest is the bounded mutable-row ledger entry for snapshot sources. The
+// version keeps a revendored identical digest from re-emitting evidence.
+type RowDigest struct {
+	Digest  string `json:"digest"`
+	Version string `json:"version,omitempty"`
 }
 
-// SourceCursor is the per-source resumable cursor. RowDigests is the bounded
-// mutable-record ledger used by snapshot sources such as OpenCode.
+// IncarnationState is the committed read position of one native source. A
+// rewrite, truncation, or file identity change opens a new incarnation and
+// drops the provider continuation that belonged to the previous file content.
+type IncarnationState struct {
+	FileID          string          `json:"file_id,omitempty"`
+	IncarnationSeq  int             `json:"incarnation_seq"`
+	CommittedOffset int64           `json:"committed_offset"`
+	PrefixSHA256    string          `json:"prefix_sha256,omitempty"`
+	TailSHA256      string          `json:"tail_sha256,omitempty"`
+	LastTurnSeq     int             `json:"last_turn_seq"`
+	Continuation    json.RawMessage `json:"continuation,omitempty"`
+}
+
+// SourceCursor is the per-source resumable cursor. Revision provides the
+// compare-and-swap token that stops a stale pass from committing over a newer
+// one. PageOffset pages snapshot sources; RowDigests is the bounded overlap
+// ledger for their in-place row revisions.
 type SourceCursor struct {
 	SourceID string `json:"source_id"`
+	Revision uint64 `json:"revision"`
 	IncarnationState
-	RowDigests map[string]string `json:"row_digests,omitempty"`
+	PageOffset int64                `json:"page_offset,omitempty"`
+	RowDigests map[string]RowDigest `json:"row_digests,omitempty"`
+	Session    *CollectedSession    `json:"session,omitempty"`
 }

@@ -3,10 +3,16 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
+)
+
+var (
+	openCodeFileTools  = setOf("read", "write", "edit", "patch", "list", "glob", "grep", "view")
+	openCodeShellTools = setOf("bash", "shell", "exec", "run", "terminal")
 )
 
 type OpenCode struct{}
@@ -41,7 +47,7 @@ func (OpenCode) Discover(ctx context.Context, roots []string) ([]collector.Sourc
 				fieldString(object, "cwd"),
 				fieldString(object, "directory"),
 			),
-			OK: true,
+			OK: id != "",
 		}
 	})
 }
@@ -57,21 +63,30 @@ func (OpenCode) ParseIncremental(
 	}
 	drafts, session := decodeOpenCode(scan.Records, ref)
 	delta := collector.DeltaFromSnapshot(scan, drafts)
-	delta.FallbackTime = session.StartedAt
-	delta.Session = session
+	if session != nil {
+		delta.FallbackTime = session.StartedAt
+		delta.Session = session
+	}
 	return delta, nil
 }
 
-func openCodeRecordID(record collector.Record) (string, bool) {
-	if record.Skipped {
-		return "", false
-	}
+func openCodeRecordID(record collector.Record) (string, string, bool) {
 	object, ok := decodeObject(record.Line)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
 	id := firstNonEmpty(fieldString(object, "id"), fieldString(object, "messageID"))
-	return id, id != ""
+	if id == "" {
+		return "", "", false
+	}
+	version := ""
+	for _, key := range []string{"updated_at", "time_updated", "updated"} {
+		if millis := fieldInt(object, key); millis > 0 {
+			version = fmt.Sprintf("%013d", millis)
+			break
+		}
+	}
+	return id, version, true
 }
 
 type openCodeResultMeta struct {
@@ -83,9 +98,6 @@ func decodeOpenCode(records []collector.Record, ref collector.SourceRef) ([]coll
 	session := newCollectedSession("opencode", ref)
 	drafts := make([]collector.TurnDraft, 0, len(records))
 	for _, record := range records {
-		if record.Skipped {
-			continue
-		}
 		object, ok := decodeObject(record.Line)
 		if !ok {
 			continue
@@ -100,9 +112,6 @@ func decodeOpenCode(records []collector.Record, ref collector.SourceRef) ([]coll
 		)
 		if session.StartedAt.IsZero() && !occurredAt.IsZero() {
 			session.StartedAt = occurredAt
-		}
-		if cwd := firstNonEmpty(fieldString(object, "worktree"), fieldString(object, "cwd")); cwd != "" {
-			session.CWD = cwd
 		}
 		rowType := fieldString(object, "type")
 		data := nested(object, "data")
@@ -123,6 +132,7 @@ func decodeOpenCode(records []collector.Record, ref collector.SourceRef) ([]coll
 			ParentEntryID: parentID,
 			Role:          role,
 			ToolName:      firstNonEmpty(fieldString(object, "tool_name"), fieldString(object, "tool")),
+			ToolClass:     openCodeToolClass(firstNonEmpty(fieldString(object, "tool_name"), fieldString(object, "tool")), nil),
 			Content:       text,
 			OccurredAt:    occurredAt,
 		})
@@ -177,8 +187,7 @@ func appendOpenCodeData(
 				callID := firstNonEmpty(fieldString(block, "id"), entryID+":tool:"+itoa(index))
 				name := fieldString(block, "name")
 				state := nested(block, "state")
-				input := fieldRaw(state, "input")
-				content, structured := normalizeArguments(input)
+				structured := normalizeArguments(fieldRaw(state, "input"))
 				paths := toolPaths(structured)
 				drafts = append(drafts, collector.TurnDraft{
 					NativeEntryID:     callID,
@@ -186,7 +195,7 @@ func appendOpenCodeData(
 					Role:              collector.RoleToolCall,
 					Model:             model,
 					ToolName:          name,
-					Content:           content,
+					ToolClass:         openCodeToolClass(name, structured),
 					StructuredPayload: structured,
 					FilesTouched:      paths,
 					ToolTargets:       paths,
@@ -204,6 +213,7 @@ func appendOpenCodeData(
 					ParentEntryID:     callID,
 					Role:              collector.RoleToolResult,
 					ToolName:          name,
+					ToolClass:         openCodeToolClass(name, structured),
 					Content:           output,
 					StructuredPayload: resultPayload,
 					FilesTouched:      paths,
@@ -248,6 +258,7 @@ func appendOpenCodeData(
 			ParentEntryID:     entryID,
 			Role:              collector.RoleToolCall,
 			ToolName:          name,
+			ToolClass:         collector.ToolClassShell,
 			Content:           command,
 			StructuredPayload: commandPayload,
 			OccurredAt:        occurredAt,
@@ -261,6 +272,7 @@ func appendOpenCodeData(
 				ParentEntryID:     callID,
 				Role:              collector.RoleToolResult,
 				ToolName:          name,
+				ToolClass:         collector.ToolClassShell,
 				Content:           output,
 				StructuredPayload: resultPayload,
 				OccurredAt:        occurredAt,
@@ -331,6 +343,19 @@ func openCodeRole(role string) (collector.Role, bool) {
 		return collector.RoleCompaction, true
 	default:
 		return "", false
+	}
+}
+
+func openCodeToolClass(name string, structured json.RawMessage) collector.ToolClass {
+	switch {
+	case nameIn(name, openCodeFileTools):
+		return collector.ToolClassFile
+	case nameIn(name, openCodeShellTools), hasCommandArgument(structured):
+		return collector.ToolClassShell
+	case isMCPToolName(name):
+		return collector.ToolClassMCP
+	default:
+		return collector.ToolClassOther
 	}
 }
 

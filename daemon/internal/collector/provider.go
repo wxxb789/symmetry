@@ -6,29 +6,33 @@ import (
 	"time"
 )
 
+// SourceRef is one discovered native source. Origin, Binding, and
+// WorktreeToplevel are empty until the authority authorizes the source; the
+// discovery layer never infers them from a pathname.
 type SourceRef struct {
-	Kind               string
-	SourceID           string
-	Path               string
-	NativeSessionID    string
-	CWD                string
-	GitBranch          string
-	Origin             Origin
-	WorktreeToplevel   string
-	ProjectRoot        string
-	Seed               *SeedLineage
-	SwitchMarkerSHA256 string
-	ModifiedAt         time.Time
+	Kind             string
+	SourceID         string
+	Path             string
+	NativeSessionID  string
+	CWD              string
+	GitBranch        string
+	HarnessVersion   string
+	Seed             *SeedLineage
+	ModifiedAt       time.Time
+	WorktreeToplevel string
+	Binding          Binding
 }
 
-// TurnDraft is one decoded native turn before scrubbing and caps. ToolTargets
-// is the statically extracted path evidence used for ad-hoc scope checks.
+// TurnDraft is one decoded native turn before scrubbing and caps. ToolClass is
+// the provider's native classification of the tool; ToolTargets is the
+// statically extracted path evidence used for ad-hoc scope checks.
 type TurnDraft struct {
 	NativeEntryID     string
 	ParentEntryID     string
 	Role              Role
 	Model             string
 	ToolName          string
+	ToolClass         ToolClass
 	Content           string
 	StructuredPayload json.RawMessage
 	FilesTouched      []string
@@ -39,6 +43,8 @@ type TurnDraft struct {
 
 // ParseDelta is one bounded incremental parse result. The engine only commits
 // the proposed cursor after every batch of Turns is durably acknowledged.
+// Continuation is provider-owned state carried with the cursor so a call/result
+// pair or an imported prefix split across scans is not lost.
 type ParseDelta struct {
 	Session        *CollectedSession
 	IncarnationSeq int
@@ -46,10 +52,15 @@ type ParseDelta struct {
 	Turns          []TurnDraft
 	NextOffset     int64
 	PrefixSHA256   string
+	TailSHA256     string
 	FileID         string
 	More           bool
-	RowDigests     map[string]string
+	PageOffset     int64
+	RowDigests     map[string]RowDigest
+	Continuation   json.RawMessage
 	FallbackTime   time.Time
+	Malformed      *MalformedRecord
+	Unsupported    int
 }
 
 type Provider interface {
@@ -65,8 +76,10 @@ func DeltaFromScan(scan ScanResult, drafts []TurnDraft) ParseDelta {
 		Turns:          drafts,
 		NextOffset:     scan.NextOffset,
 		PrefixSHA256:   scan.PrefixSHA256,
+		TailSHA256:     scan.TailSHA256,
 		FileID:         scan.FileID,
 		More:           scan.More,
+		Malformed:      scan.Malformed,
 	}
 }
 
@@ -77,7 +90,11 @@ func DeltaFromSnapshot(scan SnapshotResult, drafts []TurnDraft) ParseDelta {
 		Turns:          drafts,
 		NextOffset:     scan.NextOffset,
 		PrefixSHA256:   scan.PrefixSHA256,
+		TailSHA256:     scan.TailSHA256,
 		FileID:         scan.FileID,
+		More:           scan.More,
+		PageOffset:     scan.PageOffset,
 		RowDigests:     scan.RowDigests,
+		Malformed:      scan.Malformed,
 	}
 }

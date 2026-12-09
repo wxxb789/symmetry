@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -18,23 +19,111 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 )
 
-const maxHeadBytes = 1 << 20
+const (
+	maxHeadBytes      = 1 << 20
+	maxPendingTools   = 256
+	maxToolTargets    = 32
+	maxMessageLedger  = 512
+	initialToolLedger = 8
+)
 
 type jsonObject map[string]json.RawMessage
 
 type discovered struct {
-	NativeID  string
-	CWD       string
-	GitBranch string
-	OK        bool
+	NativeID       string
+	CWD            string
+	GitBranch      string
+	HarnessVersion string
+	OK             bool
 }
 
 type toolMeta struct {
-	name  string
-	paths []string
+	Name  string   `json:"name"`
+	Paths []string `json:"paths,omitempty"`
+}
+
+// toolLedger is the bounded provider continuation for pending call ids: a
+// result appended in a later delta still resolves its tool name and targets.
+type toolLedger struct {
+	Entries map[string]toolMeta `json:"entries,omitempty"`
+	Order   []string            `json:"order,omitempty"`
+}
+
+func newToolLedger(ledger *toolLedger) *toolLedger {
+	if ledger == nil {
+		return &toolLedger{Entries: make(map[string]toolMeta, initialToolLedger)}
+	}
+	if ledger.Entries == nil {
+		ledger.Entries = make(map[string]toolMeta, initialToolLedger)
+	}
+	return ledger
+}
+
+func (l *toolLedger) put(id string, meta toolMeta) {
+	if id == "" {
+		return
+	}
+	if meta.Paths != nil && len(meta.Paths) > maxToolTargets {
+		meta.Paths = meta.Paths[:maxToolTargets]
+	}
+	if _, exists := l.Entries[id]; !exists {
+		l.Order = append(l.Order, id)
+	}
+	l.Entries[id] = meta
+	for len(l.Order) > maxPendingTools {
+		oldest := l.Order[0]
+		l.Order = l.Order[1:]
+		delete(l.Entries, oldest)
+	}
+}
+
+func (l *toolLedger) get(id string) toolMeta {
+	if l == nil || id == "" {
+		return toolMeta{}
+	}
+	return l.Entries[id]
+}
+
+func (l *toolLedger) seen(id string) bool {
+	if l == nil {
+		return false
+	}
+	_, ok := l.Entries[id]
+	return ok
 }
 
 type acceptFunc func(path string, head []byte) discovered
+
+type parseOutput struct {
+	Session      *collector.CollectedSession
+	Turns        []collector.TurnDraft
+	Continuation any
+	Unsupported  int
+}
+
+type decodeFunc func(
+	records []collector.Record,
+	ref collector.SourceRef,
+	cursor collector.SourceCursor,
+) parseOutput
+
+func decodeContinuation(cursor collector.SourceCursor, target any) bool {
+	if len(cursor.Continuation) == 0 {
+		return false
+	}
+	return json.Unmarshal(cursor.Continuation, target) == nil
+}
+
+func encodeContinuation(value any) json.RawMessage {
+	if value == nil {
+		return nil
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	return encoded
+}
 
 func decodeObject(raw []byte) (jsonObject, bool) {
 	var object jsonObject
@@ -121,19 +210,26 @@ func contentText(raw json.RawMessage) string {
 	return strings.Join(parts, "\n")
 }
 
-func normalizeArguments(raw json.RawMessage) (string, json.RawMessage) {
+// normalizeArguments returns the canonical structured value of a tool argument
+// payload. Text-only or unparseable arguments have no structured value; the
+// assembly layer derives every text projection from the scrubbed value.
+func normalizeArguments(raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 {
-		return "", nil
+		return nil
 	}
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
 		trimmed := strings.TrimSpace(text)
-		if json.Valid([]byte(trimmed)) && (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) {
-			return trimmed, json.RawMessage(trimmed)
+		if !json.Valid([]byte(trimmed)) {
+			return nil
 		}
-		return text, nil
+		raw = json.RawMessage(trimmed)
 	}
-	return string(raw), raw
+	var compacted bytes.Buffer
+	if json.Compact(&compacted, raw) != nil {
+		return nil
+	}
+	return compacted.Bytes()
 }
 
 func toolPaths(input json.RawMessage) []string {
@@ -165,6 +261,9 @@ func toolPaths(input json.RawMessage) []string {
 			paths = append(paths, one)
 		}
 	}
+	if len(paths) > maxToolTargets {
+		paths = paths[:maxToolTargets]
+	}
 	return paths
 }
 
@@ -190,11 +289,25 @@ func timestampFromAny(raw json.RawMessage) time.Time {
 }
 
 func readHead(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file: %s", path)
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() {
+		if err == nil {
+			err = errors.New("not a regular file")
+		}
+		return nil, err
+	}
 	reader := bufio.NewReaderSize(file, 64<<10)
 	var line []byte
 	for {
@@ -231,8 +344,14 @@ func walkSources(
 	refs := make([]collector.SourceRef, 0)
 	seen := make(map[string]struct{})
 	var errs []error
-	consider := func(path string) {
+	consider := func(path string, entry fs.DirEntry) {
+		if ctx.Err() != nil {
+			return
+		}
 		if !strings.HasSuffix(strings.ToLower(path), ".jsonl") {
+			return
+		}
+		if entry != nil && !entry.Type().IsRegular() {
 			return
 		}
 		head, err := readHead(path)
@@ -257,22 +376,21 @@ func walkSources(
 			modifiedAt = info.ModTime().UTC()
 		}
 		ref := collector.SourceRef{
-			Kind:             kind,
-			SourceID:         sourceID,
-			Path:             absolute,
-			NativeSessionID:  match.NativeID,
-			CWD:              match.CWD,
-			GitBranch:        match.GitBranch,
-			Origin:           originForPath(absolute),
-			WorktreeToplevel: resolveWorktreeRoot(match.CWD),
-			ModifiedAt:       modifiedAt,
+			Kind:            kind,
+			SourceID:        sourceID,
+			Path:            absolute,
+			NativeSessionID: match.NativeID,
+			CWD:             match.CWD,
+			GitBranch:       match.GitBranch,
+			HarnessVersion:  match.HarnessVersion,
+			ModifiedAt:      modifiedAt,
 		}
 		collector.AttachSeedMarker(&ref, absolute)
 		refs = append(refs, ref)
 	}
 	for _, root := range roots {
-		if ctx.Err() != nil {
-			return refs, ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return refs, err
 		}
 		info, err := os.Stat(root)
 		if err != nil {
@@ -282,15 +400,17 @@ func walkSources(
 			continue
 		}
 		if !info.IsDir() {
-			consider(root)
+			if info.Mode().IsRegular() {
+				consider(root, nil)
+			}
 			continue
 		}
 		walkErr := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return nil
 			}
-			if ctx.Err() != nil {
-				return ctx.Err()
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
 			}
 			if entry.IsDir() {
 				switch entry.Name() {
@@ -299,10 +419,13 @@ func walkSources(
 				}
 				return nil
 			}
-			consider(path)
+			consider(path, entry)
 			return nil
 		})
-		if walkErr != nil && !errors.Is(walkErr, context.Canceled) && !errors.Is(walkErr, context.DeadlineExceeded) {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return refs, ctxErr
+		}
+		if walkErr != nil {
 			errs = append(errs, walkErr)
 		}
 	}
@@ -310,58 +433,49 @@ func walkSources(
 	return refs, errors.Join(errs...)
 }
 
-func resolveWorktreeRoot(cwd string) string {
-	if cwd == "" || !filepath.IsAbs(cwd) {
-		return ""
-	}
-	dir := filepath.Clean(cwd)
-	for range 32 {
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return ""
-}
-
 func parseJSONLSource(
 	ctx context.Context,
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
-	decode func([]collector.Record, collector.SourceRef) ([]collector.TurnDraft, *collector.CollectedSession),
+	decode decodeFunc,
 ) (collector.ParseDelta, error) {
 	scan, err := collector.ScanJSONL(ctx, ref.Path, cursor)
 	if err != nil {
 		return collector.ParseDelta{}, err
 	}
-	drafts, session := decode(scan.Records, ref)
-	delta := collector.DeltaFromScan(scan, drafts)
-	delta.FallbackTime = session.StartedAt
-	delta.Session = session
+	if scan.Rewritten {
+		cursor.Continuation = nil
+		cursor.LastTurnSeq = 0
+	}
+	output := decode(scan.Records, ref, cursor)
+	delta := collector.DeltaFromScan(scan, output.Turns)
+	if output.Session != nil {
+		delta.FallbackTime = output.Session.StartedAt
+		delta.Session = output.Session
+	}
+	delta.Unsupported = output.Unsupported
+	delta.Continuation = encodeContinuation(output.Continuation)
 	return delta, nil
 }
 
 func newCollectedSession(kind string, ref collector.SourceRef) *collector.CollectedSession {
 	return &collector.CollectedSession{
-		HarnessKind:      kind,
-		NativeSessionID:  ref.NativeSessionID,
-		CWD:              ref.CWD,
-		GitBranch:        ref.GitBranch,
-		Origin:           ref.Origin,
-		WorktreeToplevel: ref.WorktreeToplevel,
-		Seed:             ref.Seed,
+		HarnessKind:     kind,
+		HarnessVersion:  ref.HarnessVersion,
+		NativeSessionID: ref.NativeSessionID,
+		GitBranch:       ref.GitBranch,
 	}
 }
 
-func roleOf(role string) collector.Role {
-	if role == "assistant" {
-		return collector.RoleAssistant
+func roleOf(role string) (collector.Role, bool) {
+	switch role {
+	case "user":
+		return collector.RoleUser, true
+	case "assistant":
+		return collector.RoleAssistant, true
+	default:
+		return "", false
 	}
-	return collector.RoleUser
 }
 
 func firstNonEmpty(values ...string) string {
@@ -371,15 +485,6 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func originForPath(path string) collector.Origin {
-	lower := strings.ToLower(filepath.ToSlash(path))
-	if strings.Contains(lower, "/switch-staging/") || strings.Contains(lower, "/.symmetry/") ||
-		strings.Contains(lower, "symmetry_run") {
-		return collector.OriginSymmetryRun
-	}
-	return collector.OriginLocalAdhoc
 }
 
 func familyPathAllowed(kind, path string) bool {
@@ -409,3 +514,38 @@ func fallbackSessionID(path string) string {
 }
 
 func itoa(value int) string { return strconv.Itoa(value) }
+
+// hasCommandArgument reports whether a structured argument value carries a
+// command field, which makes the invocation shell semantics regardless of the
+// provider's tool spelling.
+func hasCommandArgument(structured json.RawMessage) bool {
+	object, ok := decodeObject(structured)
+	if !ok {
+		return false
+	}
+	for _, key := range []string{"command", "cmd", "script", "shell_command"} {
+		if len(fieldRaw(object, key)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isMCPToolName(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasPrefix(lower, "mcp__") || strings.HasPrefix(lower, "mcp_") ||
+		strings.HasPrefix(lower, "mcp.") || strings.HasPrefix(lower, "mcp:")
+}
+
+func nameIn(name string, set map[string]struct{}) bool {
+	_, ok := set[strings.ToLower(strings.TrimSpace(name))]
+	return ok
+}
+
+func setOf(names ...string) map[string]struct{} {
+	set := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		set[strings.ToLower(name)] = struct{}{}
+	}
+	return set
+}

@@ -6,36 +6,55 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
+	"time"
 )
+
+// BatchSource is the qualified identity of a batch: harness kind separates two
+// harnesses that share a native id, and the binding carries the authority
+// decision that allowed the upload.
+type BatchSource struct {
+	HarnessKind         string    `json:"harness_kind"`
+	HarnessVersion      string    `json:"harness_version,omitempty"`
+	NativeSessionID     string    `json:"native_session_id"`
+	Origin              Origin    `json:"origin"`
+	RepositorySlug      string    `json:"repository_slug,omitempty"`
+	RunID               string    `json:"run_id,omitempty"`
+	GitBranch           string    `json:"git_branch,omitempty"`
+	Title               string    `json:"title,omitempty"`
+	SeedSourceSessionID string    `json:"seed_source_session_id,omitempty"`
+	SeedIncarnationSeq  int       `json:"seed_incarnation_seq,omitempty"`
+	StartedAt           time.Time `json:"started_at"`
+}
 
 type IngestBatch struct {
 	BatchID        string          `json:"batch_id"`
-	SessionID      string          `json:"session_id"`
+	Source         BatchSource     `json:"source"`
 	IncarnationSeq int             `json:"incarnation_seq"`
 	Turns          []CollectedTurn `json:"turns"`
 }
 
 type EncodedBatch struct {
-	BatchID           string
-	SessionID         string
-	IncarnationSeq    int
-	TurnCount         int
-	FirstTurnSeq      int
-	LastTurnSeq       int
-	DecompressedBytes int
-	CompressedBytes   int
-	Payload           []byte
+	BatchID           string `json:"batch_id"`
+	IncarnationSeq    int    `json:"incarnation_seq"`
+	TurnCount         int    `json:"turn_count"`
+	FirstTurnSeq      int    `json:"first_turn_seq"`
+	LastTurnSeq       int    `json:"last_turn_seq"`
+	DecompressedBytes int    `json:"decompressed_bytes"`
+	CompressedBytes   int    `json:"compressed_bytes"`
+	Payload           []byte `json:"payload"`
 }
 
 // EncodeIngestBatch splits turns into batches of at most 100 turns, 2 MiB
 // decompressed, and 512 KiB gzip. Batch ids are derived from the payload so an
-// ACK-loss replay is idempotent.
-func EncodeIngestBatch(sessionID string, incarnationSeq int, turns []CollectedTurn) ([]EncodedBatch, error) {
-	if sessionID == "" {
-		return nil, fmt.Errorf("%w: missing session id", ErrInvalidBatch)
+// ACK-loss replay is idempotent, and the caller's exact bytes are what is
+// staged in the durable outbox.
+func EncodeIngestBatch(source BatchSource, incarnationSeq int, turns []CollectedTurn) ([]EncodedBatch, error) {
+	if source.NativeSessionID == "" || source.HarnessKind == "" || !source.Origin.Valid() {
+		return nil, fmt.Errorf("%w: missing source identity", ErrInvalidBatch)
 	}
 	if incarnationSeq < 1 {
 		return nil, fmt.Errorf("%w: invalid incarnation", ErrInvalidBatch)
@@ -46,7 +65,7 @@ func EncodeIngestBatch(sessionID string, incarnationSeq int, turns []CollectedTu
 		if end > len(turns) {
 			end = len(turns)
 		}
-		encoded, err := encodeChunk(sessionID, incarnationSeq, turns[start:end])
+		encoded, err := encodeChunk(source, incarnationSeq, turns[start:end])
 		if err != nil {
 			return nil, err
 		}
@@ -55,8 +74,8 @@ func EncodeIngestBatch(sessionID string, incarnationSeq int, turns []CollectedTu
 	return batches, nil
 }
 
-func encodeChunk(sessionID string, incarnationSeq int, turns []CollectedTurn) ([]EncodedBatch, error) {
-	payload, batchID, err := marshalBatch(sessionID, incarnationSeq, turns)
+func encodeChunk(source BatchSource, incarnationSeq int, turns []CollectedTurn) ([]EncodedBatch, error) {
+	payload, batchID, err := marshalBatch(source, incarnationSeq, turns)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +87,6 @@ func encodeChunk(sessionID string, incarnationSeq int, turns []CollectedTurn) ([
 		if len(compressed) <= MaxBatchCompressedBytes {
 			return []EncodedBatch{{
 				BatchID:           batchID,
-				SessionID:         sessionID,
 				IncarnationSeq:    incarnationSeq,
 				TurnCount:         len(turns),
 				FirstTurnSeq:      turns[0].TurnSeq,
@@ -83,38 +101,59 @@ func encodeChunk(sessionID string, incarnationSeq int, turns []CollectedTurn) ([
 		return nil, ErrTurnExceedsBatchLimits
 	}
 	middle := len(turns) / 2
-	left, err := encodeChunk(sessionID, incarnationSeq, turns[:middle])
+	left, err := encodeChunk(source, incarnationSeq, turns[:middle])
 	if err != nil {
 		return nil, err
 	}
-	right, err := encodeChunk(sessionID, incarnationSeq, turns[middle:])
+	right, err := encodeChunk(source, incarnationSeq, turns[middle:])
 	if err != nil {
 		return nil, err
 	}
 	return append(left, right...), nil
 }
 
-func marshalBatch(sessionID string, incarnationSeq int, turns []CollectedTurn) ([]byte, string, error) {
-	turnBytes, err := json.Marshal(turns)
+// marshalBatch serializes the turns once and assembles the envelope around the
+// exact turn bytes, so the batch id covers the same bytes that are uploaded.
+func marshalBatch(source BatchSource, incarnationSeq int, turns []CollectedTurn) ([]byte, string, error) {
+	turnBytes, err := encodeJSON(turns)
 	if err != nil {
 		return nil, "", err
 	}
-	batchID := computeBatchID(sessionID, incarnationSeq, turnBytes)
-	payload, err := json.Marshal(IngestBatch{
-		BatchID:        batchID,
-		SessionID:      sessionID,
-		IncarnationSeq: incarnationSeq,
-		Turns:          turns,
-	})
+	sourceBytes, err := encodeJSON(source)
 	if err != nil {
 		return nil, "", err
 	}
-	return payload, batchID, nil
+	batchID := computeBatchID(sourceBytes, incarnationSeq, turnBytes)
+	var out bytes.Buffer
+	out.Grow(len(turnBytes) + len(sourceBytes) + 128)
+	out.WriteString(`{"batch_id":"`)
+	out.WriteString(batchID)
+	out.WriteString(`","source":`)
+	out.Write(sourceBytes)
+	out.WriteString(`,"incarnation_seq":`)
+	out.WriteString(strconv.Itoa(incarnationSeq))
+	out.WriteString(`,"turns":`)
+	out.Write(turnBytes)
+	out.WriteString(`}`)
+	return out.Bytes(), batchID, nil
 }
 
-func computeBatchID(sessionID string, incarnationSeq int, turnBytes []byte) string {
+// encodeJSON is the single canonical encoder shared by the sender and the
+// validator. HTML escaping is disabled so a raw payload's wire bytes are its
+// compacted bytes, which is what the structured-payload cap measures.
+func encodeJSON(value any) ([]byte, error) {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buffer.Bytes(), []byte("\n")), nil
+}
+
+func computeBatchID(sourceBytes []byte, incarnationSeq int, turnBytes []byte) string {
 	hasher := sha256.New()
-	hasher.Write([]byte(sessionID))
+	hasher.Write(sourceBytes)
 	hasher.Write([]byte{0})
 	hasher.Write([]byte(strconv.Itoa(incarnationSeq)))
 	hasher.Write([]byte{0})
@@ -137,14 +176,15 @@ func compressPayload(payload []byte) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-// DecodeBoundedIngestBatch enforces the compressed and decompressed ceilings
-// before JSON decoding, so a zip bomb cannot allocate past 2 MiB.
+// DecodeBoundedIngestBatch enforces both ceilings with preallocated,
+// capacity-bounded buffers: at most 512 KiB + 1 of compressed input and 2 MiB
+// + 1 of inflated output are ever allocated before JSON decoding.
 func DecodeBoundedIngestBatch(reader io.Reader) (IngestBatch, error) {
-	compressed, err := io.ReadAll(io.LimitReader(reader, MaxBatchCompressedBytes+1))
+	compressed, ok, err := readBounded(reader, MaxBatchCompressedBytes)
 	if err != nil {
 		return IngestBatch{}, err
 	}
-	if len(compressed) > MaxBatchCompressedBytes {
+	if !ok {
 		return IngestBatch{}, ErrCompressedBatchTooLarge
 	}
 	gzipReader, err := gzip.NewReader(bytes.NewReader(compressed))
@@ -152,11 +192,11 @@ func DecodeBoundedIngestBatch(reader io.Reader) (IngestBatch, error) {
 		return IngestBatch{}, fmt.Errorf("%w: %v", ErrInvalidBatch, err)
 	}
 	defer gzipReader.Close()
-	decompressed, err := io.ReadAll(io.LimitReader(gzipReader, MaxBatchDecompressedBytes+1))
+	decompressed, ok, err := readBounded(gzipReader, MaxBatchDecompressedBytes)
 	if err != nil {
 		return IngestBatch{}, fmt.Errorf("%w: %v", ErrInvalidBatch, err)
 	}
-	if len(decompressed) > MaxBatchDecompressedBytes {
+	if !ok {
 		return IngestBatch{}, ErrDecompressedBatchTooLarge
 	}
 	var batch IngestBatch
@@ -169,9 +209,28 @@ func DecodeBoundedIngestBatch(reader io.Reader) (IngestBatch, error) {
 	return batch, nil
 }
 
-// ValidateIngestBatch re-checks the server-aligned batch contract.
+// readBounded reads at most limit bytes and reports whether the input ended.
+func readBounded(reader io.Reader, limit int) ([]byte, bool, error) {
+	buffer := make([]byte, limit+1)
+	filled := 0
+	for filled < len(buffer) {
+		read, err := reader.Read(buffer[filled:])
+		filled += read
+		if errors.Is(err, io.EOF) {
+			return buffer[:filled], filled <= limit, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	return buffer[:filled], false, nil
+}
+
+// ValidateIngestBatch re-checks the server-aligned batch contract, including
+// recomputing the batch id from the canonical bytes the sender used.
 func ValidateIngestBatch(batch IngestBatch) error {
-	if batch.BatchID == "" || batch.SessionID == "" || batch.IncarnationSeq < 1 {
+	if batch.BatchID == "" || batch.Source.NativeSessionID == "" ||
+		batch.Source.HarnessKind == "" || !batch.Source.Origin.Valid() || batch.IncarnationSeq < 1 {
 		return fmt.Errorf("%w: missing identity", ErrInvalidBatch)
 	}
 	if len(batch.Turns) == 0 {
@@ -180,15 +239,20 @@ func ValidateIngestBatch(batch IngestBatch) error {
 	if len(batch.Turns) > MaxTurnsPerBatch {
 		return ErrBatchTurnLimit
 	}
-	turnBytes, err := json.Marshal(batch.Turns)
+	turnBytes, err := encodeJSON(batch.Turns)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidBatch, err)
 	}
-	if computeBatchID(batch.SessionID, batch.IncarnationSeq, turnBytes) != batch.BatchID {
+	sourceBytes, err := encodeJSON(batch.Source)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidBatch, err)
+	}
+	if computeBatchID(sourceBytes, batch.IncarnationSeq, turnBytes) != batch.BatchID {
 		return ErrBatchIDMismatch
 	}
 	for _, turn := range batch.Turns {
-		if turn.TurnSeq < 1 || turn.IncarnationSeq != batch.IncarnationSeq || turn.SessionID != batch.SessionID {
+		if turn.TurnSeq < 1 || turn.IncarnationSeq != batch.IncarnationSeq ||
+			turn.SessionID != batch.Source.NativeSessionID {
 			return fmt.Errorf("%w: inconsistent turn identity", ErrInvalidBatch)
 		}
 		if !turn.Role.Valid() {
@@ -196,13 +260,19 @@ func ValidateIngestBatch(batch IngestBatch) error {
 		}
 		if len(turn.ContentText) > MaxContentTextBytes ||
 			len(turn.FilesTouched) > MaxFilesTouched ||
-			len(turn.FilesTouchedText) > MaxFilesTouchedTextBytes {
+			len(turn.FilesTouchedText) > MaxFilesTouchedTextBytes ||
+			len(turn.ToolName) > MaxToolNameBytes ||
+			len(turn.NativeEntryID) > MaxEntryIDBytes ||
+			len(turn.ParentEntryID) > MaxEntryIDBytes ||
+			len(turn.Model) > MaxModelBytes {
 			return fmt.Errorf("%w: field exceeds cap", ErrInvalidBatch)
 		}
-		if len(turn.StructuredPayload) > MaxStructuredPayloadBytes {
-			return fmt.Errorf("%w: structured payload exceeds cap", ErrInvalidBatch)
+		if metadataBytes(turn.FilesTouched) > MaxFileMetadataBytes {
+			return fmt.Errorf("%w: file metadata exceeds cap", ErrInvalidBatch)
 		}
-		if len(turn.StructuredPayload) > 0 && !json.Valid(turn.StructuredPayload) {
+		if wire := encodedPayloadBytes(turn.StructuredPayload); wire > MaxStructuredPayloadBytes {
+			return fmt.Errorf("%w: structured payload exceeds cap", ErrInvalidBatch)
+		} else if len(turn.StructuredPayload) > 0 && wire < 0 {
 			return fmt.Errorf("%w: structured payload is not JSON", ErrInvalidBatch)
 		}
 		if len(turn.ContentSHA256) != 64 {
@@ -210,4 +280,12 @@ func ValidateIngestBatch(batch IngestBatch) error {
 		}
 	}
 	return nil
+}
+
+func metadataBytes(paths []string) int {
+	total := 0
+	for _, path := range paths {
+		total += len(path) + 1
+	}
+	return total
 }

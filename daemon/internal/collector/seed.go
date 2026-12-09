@@ -12,26 +12,56 @@ import (
 const (
 	switchMarkerName    = ".symmetry-switch-marker.json"
 	maxSwitchMarkerSize = 64 << 10
+	maxSeedEntryDigests = 512
 )
 
-// SwitchMarker is the explicit installation marker written by a Symmetry
-// agent switch next to the seeded target session home.
+// SwitchMarker is the installation receipt written by a Symmetry agent switch
+// next to the seeded target session home. Only a receipt that names the target,
+// carries its own digest, and states the imported prefix in target
+// collected-turn coordinates is accepted as ancestry evidence.
 type SwitchMarker struct {
-	SwitchID              string `json:"switch_id"`
-	SeededTargetSessionID string `json:"seeded_target_session_id"`
-	SourceSessionID       string `json:"seeded_from_session_id"`
-	SourceIncarnationSeq  int    `json:"seeded_from_incarnation_seq"`
-	SeededUpToTurnSeq     int    `json:"seeded_up_to_turn_seq"`
-	SeedLength            int    `json:"seed_length"`
-	SHA256                string `json:"sha256"`
+	SwitchID              string   `json:"switch_id"`
+	SeededTargetSessionID string   `json:"seeded_target_session_id"`
+	SourceSessionID       string   `json:"seeded_from_session_id"`
+	SourceIncarnationSeq  int      `json:"seeded_from_incarnation_seq"`
+	SeededUpToTurnSeq     int      `json:"seeded_up_to_turn_seq"`
+	SHA256                string   `json:"sha256"`
+	EntryDigests          []string `json:"seeded_entry_digests"`
 }
 
-// SeedTurnLimit is the imported-prefix length in collected turn sequence.
-func (m SwitchMarker) SeedTurnLimit() int {
-	if m.SeededUpToTurnSeq > m.SeedLength {
-		return m.SeededUpToTurnSeq
+// Lineage returns the ancestry this receipt proves for targetSessionID. A bare
+// source-side seed count is not proof of a target boundary, so a receipt with
+// neither target turn coordinates nor imported entry digests grants nothing.
+func (m SwitchMarker) Lineage(targetSessionID string) (*SeedLineage, bool) {
+	if m.SeededTargetSessionID == "" || m.SeededTargetSessionID != targetSessionID {
+		return nil, false
 	}
-	return m.SeedLength
+	if strings.TrimSpace(m.SHA256) == "" || strings.TrimSpace(m.SwitchID) == "" {
+		return nil, false
+	}
+	digests := make([]string, 0, len(m.EntryDigests))
+	for _, digest := range m.EntryDigests {
+		trimmed := strings.TrimSpace(digest)
+		if trimmed == "" {
+			continue
+		}
+		digests = append(digests, trimmed)
+		if len(digests) == maxSeedEntryDigests {
+			break
+		}
+	}
+	if len(digests) == 0 && m.SeededUpToTurnSeq <= 0 {
+		return nil, false
+	}
+	return &SeedLineage{
+		SwitchID:             strings.TrimSpace(m.SwitchID),
+		ReceiptSHA256:        strings.TrimSpace(m.SHA256),
+		SourceSessionID:      m.SourceSessionID,
+		SourceIncarnationSeq: m.SourceIncarnationSeq,
+		TargetSessionID:      targetSessionID,
+		UpToTurnSeq:          m.SeededUpToTurnSeq,
+		EntryDigests:         digests,
+	}, true
 }
 
 // ReadSwitchMarker decodes a marker file tolerantly; unknown fields and
@@ -58,9 +88,9 @@ func ReadSwitchMarker(path string) (*SwitchMarker, error) {
 		SeededTargetSessionID: markerString(fields, "seeded_target_session_id", "target_session_id"),
 		SourceSessionID:       markerString(fields, "seeded_from_session_id", "source_session_id"),
 		SourceIncarnationSeq:  markerInt(fields, "seeded_from_incarnation_seq", "source_incarnation_seq"),
-		SeededUpToTurnSeq:     markerInt(fields, "seeded_up_to_turn_seq", "seed_turn_count"),
-		SeedLength:            markerInt(fields, "seed_length"),
+		SeededUpToTurnSeq:     markerInt(fields, "seeded_up_to_turn_seq"),
 		SHA256:                markerString(fields, "sha256"),
+		EntryDigests:          markerStrings(fields, "seeded_entry_digests"),
 	}
 	if marker.SeededTargetSessionID == "" && marker.SwitchID == "" {
 		return nil, errors.New("collector: switch marker has no target identity")
@@ -96,8 +126,20 @@ func markerInt(fields map[string]json.RawMessage, keys ...string) int {
 	return 0
 }
 
-// AttachSeedMarker binds a matching switch marker found beside the native
-// session file. Mismatched markers are ignored rather than guessed.
+func markerStrings(fields map[string]json.RawMessage, key string) []string {
+	raw, ok := fields[key]
+	if !ok {
+		return nil
+	}
+	var values []string
+	if json.Unmarshal(raw, &values) != nil {
+		return nil
+	}
+	return values
+}
+
+// AttachSeedMarker binds a matching switch receipt found beside the native
+// session file. Mismatched or unverified receipts grant no ancestry.
 func AttachSeedMarker(ref *SourceRef, path string) {
 	if ref == nil || ref.NativeSessionID == "" {
 		return
@@ -112,19 +154,9 @@ func AttachSeedMarker(ref *SourceRef, path string) {
 		if err != nil {
 			continue
 		}
-		if marker.SeededTargetSessionID != ref.NativeSessionID {
-			continue
+		if lineage, ok := marker.Lineage(ref.NativeSessionID); ok {
+			ref.Seed = lineage
+			return
 		}
-		limit := marker.SeedTurnLimit()
-		if limit <= 0 {
-			continue
-		}
-		ref.Seed = &SeedLineage{
-			SourceSessionID:      marker.SourceSessionID,
-			SourceIncarnationSeq: marker.SourceIncarnationSeq,
-			UpToTurnSeq:          limit,
-		}
-		ref.SwitchMarkerSHA256 = strings.TrimSpace(marker.SHA256)
-		return
 	}
 }

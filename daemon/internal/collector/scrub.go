@@ -2,7 +2,8 @@ package collector
 
 import "encoding/json"
 
-// Scrubber runs before any turn is capped or batched.
+// Scrubber runs before any turn is capped, encoded, or batched. There is no
+// pass-through default: tests construct ScrubberFunc{} explicitly.
 type Scrubber interface {
 	ScrubText(text string) string
 	ScrubPayload(payload json.RawMessage) json.RawMessage
@@ -27,15 +28,3 @@ func (f ScrubberFunc) ScrubPayload(payload json.RawMessage) json.RawMessage {
 	}
 	return f.Payload(payload)
 }
-
-type passThroughScrubber struct{}
-
-func (passThroughScrubber) ScrubText(text string) string { return text }
-
-func (passThroughScrubber) ScrubPayload(payload json.RawMessage) json.RawMessage {
-	return payload
-}
-
-// PassThroughScrubber is the no-op default; production wiring injects the
-// real pre-emission scrubber.
-func PassThroughScrubber() Scrubber { return passThroughScrubber{} }

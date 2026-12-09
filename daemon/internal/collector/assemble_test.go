@@ -1,7 +1,11 @@
 package collector
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -10,286 +14,506 @@ import (
 	"unicode/utf8"
 )
 
+func managedRef(sourceID, sessionID string) SourceRef {
+	return SourceRef{
+		Kind: "test", SourceID: sourceID, NativeSessionID: sessionID,
+		Binding: Binding{Origin: OriginSymmetryRun, RepositorySlug: "symmetry", RunID: "run-1"},
+	}
+}
+
+func adHocRef(sourceID, sessionID, root string) SourceRef {
+	return SourceRef{
+		Kind: "test", SourceID: sourceID, NativeSessionID: sessionID,
+		CWD: root, WorktreeToplevel: root,
+		Binding: Binding{Origin: OriginLocalAdhoc, RepositorySlug: "symmetry"},
+	}
+}
+
 func buildTestTurns(t *testing.T, ref SourceRef, drafts ...TurnDraft) []CollectedTurn {
 	t.Helper()
-	cursor := SourceCursor{SourceID: ref.SourceID}
-	delta := ParseDelta{IncarnationSeq: 1, Turns: drafts, NextOffset: 10}
-	turns, state := BuildTurns(ref, cursor, delta, PassThroughScrubber(), func() time.Time {
-		return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	})
-	if state.LastTurnSeq != len(turns) {
-		t.Fatalf("last turn seq = %d, turns = %d", state.LastTurnSeq, len(turns))
+	turns, _, err := BuildTurns(ref, SourceCursor{SourceID: ref.SourceID}, ParseDelta{
+		IncarnationSeq: 1, Turns: drafts, NextOffset: 10, FileID: "file-1",
+	}, ScrubberFunc{})
+	if err != nil {
+		t.Fatal(err)
 	}
 	return turns
 }
 
-func TestBuildTurnsTruncatesToolOutputHeadTail(t *testing.T) {
-	ref := SourceRef{SourceID: "src", NativeSessionID: "session", Origin: OriginSymmetryRun}
-	turns := buildTestTurns(t, ref, TurnDraft{
-		Role:     RoleToolResult,
-		ToolName: "bash",
-		Content:  strings.Repeat("a", 40<<10),
-	})
-	if len(turns) != 1 {
-		t.Fatalf("turns = %d", len(turns))
-	}
-	turn := turns[0]
-	if len(turn.ContentText) > MaxContentTextBytes || !turn.ContentTruncated || turn.OmittedBytes == 0 {
-		t.Fatalf("unexpected truncation result: len=%d truncated=%v omitted=%d",
-			len(turn.ContentText), turn.ContentTruncated, turn.OmittedBytes)
-	}
-	if !strings.Contains(turn.ContentText, "[TRUNCATED]") {
-		t.Fatalf("missing truncation marker")
-	}
-	if !strings.HasPrefix(turn.ContentText, strings.Repeat("a", 1024)) {
-		t.Fatalf("missing head excerpt")
-	}
-	var meta map[string]any
-	if err := json.Unmarshal(turn.StructuredPayload, &meta); err != nil {
-		t.Fatalf("truncation metadata: %v", err)
-	}
-	if meta["truncated"] != true || meta["omitted_bytes"].(float64) <= 0 || meta["scrubbed_sha256"] == "" {
-		t.Fatalf("metadata = %#v", meta)
+func TestBuildTurnsRequiresScrubber(t *testing.T) {
+	ref := managedRef("src", "session")
+	_, _, err := BuildTurns(ref, SourceCursor{SourceID: "src"}, ParseDelta{
+		IncarnationSeq: 1,
+		Turns:          []TurnDraft{{Role: RoleUser, Content: "prompt"}},
+	}, nil)
+	if !errors.Is(err, ErrScrubberRequired) {
+		t.Fatalf("expected a fail-closed scrubber error, got %v", err)
 	}
 }
 
-func TestBuildTurnsTruncatesUTF8Safely(t *testing.T) {
-	ref := SourceRef{SourceID: "src", NativeSessionID: "session", Origin: OriginSymmetryRun}
-	turns := buildTestTurns(t, ref, TurnDraft{
-		Role:    RoleUser,
-		Content: strings.Repeat("é", 20_000),
-	})
-	if len(turns) != 1 {
-		t.Fatalf("turns = %d", len(turns))
+func TestNewEngineRequiresAuthorityAndScrubber(t *testing.T) {
+	base := EngineOptions{
+		Providers: []Provider{&stubProvider{}},
+		Uploader:  &flakyUploader{},
+		Cursors:   NewMemoryCursorStore(),
 	}
-	if len(turns[0].ContentText) > MaxContentTextBytes || !utf8.ValidString(turns[0].ContentText) {
-		t.Fatalf("invalid truncation: len=%d", len(turns[0].ContentText))
+	if _, err := NewEngine(base); !errors.Is(err, ErrEngineConfig) {
+		t.Fatalf("missing authority and scrubber must fail closed: %v", err)
+	}
+	base.Scrubber = ScrubberFunc{}
+	if _, err := NewEngine(base); !errors.Is(err, ErrEngineConfig) {
+		t.Fatalf("missing authority must fail closed: %v", err)
+	}
+	base.Authority = AuthorityFunc(func(context.Context, SourceRef) (Authorization, bool, error) {
+		return Authorization{}, false, nil
+	})
+	if _, err := NewEngine(base); err != nil {
+		t.Fatalf("configured engine rejected: %v", err)
 	}
 }
 
-func TestBuildTurnsOmitsOversizedStructuredPayload(t *testing.T) {
-	ref := SourceRef{SourceID: "src", NativeSessionID: "session", Origin: OriginSymmetryRun}
-	payload, err := json.Marshal(map[string]string{"value": strings.Repeat("x", 17<<10)})
+func TestBuildTurnsScrubsToolNameAndPathMetadata(t *testing.T) {
+	ref := managedRef("src", "session")
+	scrubber := ScrubberFunc{Text: func(text string) string {
+		return strings.ReplaceAll(text, "hunter2", "[REDACTED]")
+	}}
+	turns, _, err := BuildTurns(ref, SourceCursor{SourceID: "src"}, ParseDelta{
+		IncarnationSeq: 1,
+		Turns: []TurnDraft{{
+			Role:         RoleToolCall,
+			ToolName:     "read hunter2",
+			Content:      "hunter2",
+			FilesTouched: []string{"/repo/hunter2/notes.txt"},
+		}},
+	}, scrubber)
 	if err != nil {
 		t.Fatal(err)
 	}
-	turns := buildTestTurns(t, ref, TurnDraft{
-		Role:              RoleToolCall,
-		ToolName:          "read",
-		Content:           "read",
-		StructuredPayload: payload,
-	})
-	if string(turns[0].StructuredPayload) != OmittedStructuredPayloadRaw {
-		t.Fatalf("payload not omitted: %s", turns[0].StructuredPayload)
+	if len(turns) != 1 {
+		t.Fatalf("turns = %d", len(turns))
+	}
+	if strings.Contains(turns[0].ToolName, "hunter2") || strings.Contains(turns[0].ContentText, "hunter2") {
+		t.Fatalf("tool metadata was not scrubbed: %#v", turns[0])
+	}
+	if len(turns[0].FilesTouched) != 1 || strings.Contains(turns[0].FilesTouched[0], "hunter2") {
+		t.Fatalf("path metadata was not scrubbed: %#v", turns[0].FilesTouched)
+	}
+	if strings.Contains(turns[0].FilesTouchedText, "hunter2") {
+		t.Fatalf("search text was not scrubbed: %q", turns[0].FilesTouchedText)
 	}
 }
 
-func TestBuildTurnsCapsFiles(t *testing.T) {
-	ref := SourceRef{SourceID: "src", NativeSessionID: "session", Origin: OriginSymmetryRun}
-	files := make([]string, 0, 200)
-	for i := range 200 {
-		files = append(files, "control/lib/"+strings.Repeat("segment", 8)+"/file"+strconv.Itoa(i)+".ex")
-	}
-	turns := buildTestTurns(t, ref, TurnDraft{
-		Role:         RoleAssistant,
-		Content:      "touched",
-		FilesTouched: files,
-	})
-	if len(turns[0].FilesTouched) != MaxFilesTouched {
-		t.Fatalf("files = %d", len(turns[0].FilesTouched))
-	}
-	if len(turns[0].FilesTouchedText) > MaxFilesTouchedTextBytes {
-		t.Fatalf("files text bytes = %d", len(turns[0].FilesTouchedText))
-	}
-}
-
-func TestBuildTurnsAdHocOpaqueToolOmission(t *testing.T) {
-	root := t.TempDir()
-	inside := filepath.Join(root, "internal", "a.go")
-	ref := SourceRef{
-		SourceID:         "src",
-		NativeSessionID:  "session",
-		Origin:           OriginLocalAdhoc,
-		CWD:              root,
-		WorktreeToplevel: root,
-	}
-	turns := buildTestTurns(t, ref, TurnDraft{
-		Role:              RoleToolResult,
-		ToolName:          "bash",
-		Content:           "root:x:0:0",
-		StructuredPayload: json.RawMessage(`{"exit_code":1,"stdout":"leak","status":"completed"}`),
-		FilesTouched:      []string{inside},
-		ToolTargets:       []string{inside},
-	})
-	turn := turns[0]
-	if turn.ContentText != OmittedAdHocScope {
-		t.Fatalf("body not omitted: %q", turn.ContentText)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(turn.StructuredPayload, &payload); err != nil {
+func TestBuildTurnsDerivesToolTextFromScrubbedStructuredValue(t *testing.T) {
+	ref := managedRef("src", "session")
+	scrubber := ScrubberFunc{Payload: func(payload json.RawMessage) json.RawMessage {
+		var object map[string]any
+		if json.Unmarshal(payload, &object) != nil {
+			return payload
+		}
+		delete(object, "password")
+		encoded, err := json.Marshal(object)
+		if err != nil {
+			return payload
+		}
+		return encoded
+	}}
+	turns, _, err := BuildTurns(ref, SourceCursor{SourceID: "src"}, ParseDelta{
+		IncarnationSeq: 1,
+		Turns: []TurnDraft{{
+			Role:              RoleToolCall,
+			ToolName:          "read",
+			ToolClass:         ToolClassFile,
+			StructuredPayload: json.RawMessage(`{"password":"custom-secret","path":"/repo/a.go"}`),
+		}},
+	}, scrubber)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if payload["stdout"] != nil {
-		t.Fatalf("omitted payload leaked stdout: %#v", payload)
+	if len(turns) != 1 {
+		t.Fatalf("turns = %d", len(turns))
 	}
-	if payload["exit_code"].(float64) != 1 {
-		t.Fatalf("exit code lost: %#v", payload)
+	if strings.Contains(turns[0].ContentText, "custom-secret") ||
+		strings.Contains(string(turns[0].StructuredPayload), "custom-secret") {
+		t.Fatalf("scrubbed secret survived a second projection: %#v", turns[0])
 	}
-	if len(turn.FilesTouched) != 1 || turn.FilesTouched[0] != filepath.ToSlash(inside) &&
-		turn.FilesTouched[0] != strings.ReplaceAll(inside, "\\", "/") {
-		t.Fatalf("verified in-repo files lost: %#v", turn.FilesTouched)
+	if turns[0].ContentText != string(turns[0].StructuredPayload) {
+		t.Fatalf("tool text is not the scrubbed structured value: %q vs %q",
+			turns[0].ContentText, turns[0].StructuredPayload)
+	}
+}
+
+func TestBuildTurnsAdHocFailsClosedWithoutVerifiedTarget(t *testing.T) {
+	root := t.TempDir()
+	inside := filepath.Join(root, "internal", "a.go")
+	if err := os.MkdirAll(filepath.Dir(inside), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inside, []byte("package internal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ref := adHocRef("src", "session", root)
+	cases := []struct {
+		name  string
+		draft TurnDraft
+	}{
+		{name: "no targets", draft: TurnDraft{Role: RoleToolResult, ToolName: "read", ToolClass: ToolClassFile, Content: "body"}},
+		{name: "blank target", draft: TurnDraft{
+			Role: RoleToolResult, ToolName: "read", ToolClass: ToolClassFile, Content: "body",
+			ToolTargets: []string{" "},
+		}},
+		{name: "shell class", draft: TurnDraft{
+			Role: RoleToolResult, ToolName: "exec_command", ToolClass: ToolClassShell, Content: "body",
+			ToolTargets: []string{inside},
+		}},
+		{name: "mcp class", draft: TurnDraft{
+			Role: RoleToolResult, ToolName: "provider_tool", ToolClass: ToolClassMCP, Content: "body",
+			ToolTargets: []string{inside},
+		}},
+		{name: "unknown class", draft: TurnDraft{
+			Role: RoleToolResult, ToolName: "mystery", ToolClass: ToolClassOther, Content: "body",
+			ToolTargets: []string{inside},
+		}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			turns := buildTestTurns(t, ref, testCase.draft)
+			if len(turns) != 1 || turns[0].ContentText != OmittedAdHocScope {
+				t.Fatalf("unverified body was kept: %#v", turns)
+			}
+		})
 	}
 }
 
 func TestBuildTurnsAdHocVerifiedStructuredToolRetained(t *testing.T) {
 	root := t.TempDir()
-	ref := SourceRef{
-		SourceID: "src", NativeSessionID: "session", Origin: OriginLocalAdhoc,
-		CWD: root, WorktreeToplevel: root,
-	}
 	inside := filepath.Join(root, "internal", "a.go")
+	if err := os.MkdirAll(filepath.Dir(inside), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(inside, []byte("package internal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ref := adHocRef("src", "session", root)
 	turns := buildTestTurns(t, ref, TurnDraft{
-		Role:         RoleToolResult,
-		ToolName:     "read",
-		Content:      "package internal",
-		FilesTouched: []string{inside},
-		ToolTargets:  []string{inside},
+		Role: RoleToolResult, ToolName: "read", ToolClass: ToolClassFile,
+		Content: "package internal", FilesTouched: []string{inside}, ToolTargets: []string{inside},
 	})
 	if turns[0].ContentText != "package internal" {
 		t.Fatalf("verified in-repo body changed: %q", turns[0].ContentText)
 	}
-}
-
-func TestBuildTurnsAdHocUnverifiedTargetOmitted(t *testing.T) {
-	root := t.TempDir()
-	outside := filepath.Join(t.TempDir(), "elsewhere.txt")
-	ref := SourceRef{
-		SourceID: "src", NativeSessionID: "session", Origin: OriginLocalAdhoc,
-		CWD: root, WorktreeToplevel: root,
-	}
-	turns := buildTestTurns(t, ref, TurnDraft{
-		Role:        RoleToolResult,
-		ToolName:    "read",
-		Content:     "outside content",
-		ToolTargets: []string{outside},
-	})
-	if turns[0].ContentText != OmittedAdHocScope {
-		t.Fatalf("outside target kept: %q", turns[0].ContentText)
+	if len(turns[0].FilesTouched) != 1 || turns[0].FilesTouched[0] != "internal/a.go" {
+		t.Fatalf("verified repo-relative path not stored: %#v", turns[0].FilesTouched)
 	}
 }
 
-func TestBuildTurnsAdHocSensitiveTargetOmitted(t *testing.T) {
+func TestBuildTurnsAdHocRejectsSymlinkToEnvLocal(t *testing.T) {
 	root := t.TempDir()
-	secret := filepath.Join(root, ".ssh", "id_rsa")
-	ref := SourceRef{
-		SourceID: "src", NativeSessionID: "session", Origin: OriginLocalAdhoc,
-		CWD: root, WorktreeToplevel: root,
+	secret := filepath.Join(root, ".env.local")
+	if err := os.WriteFile(secret, []byte("TEAM_TOKEN=abc"), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	alias := filepath.Join(root, "settings.txt")
+	if err := os.Symlink(secret, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	ref := adHocRef("src", "session", root)
 	turns := buildTestTurns(t, ref, TurnDraft{
-		Role:        RoleToolResult,
-		ToolName:    "read",
-		Content:     "PRIVATE KEY",
-		ToolTargets: []string{secret},
+		Role: RoleToolResult, ToolName: "read", ToolClass: ToolClassFile,
+		Content: "TEAM_TOKEN=abc", ToolTargets: []string{"settings.txt"},
 	})
 	if turns[0].ContentText != OmittedAdHocScope {
-		t.Fatalf("sensitive target kept: %q", turns[0].ContentText)
+		t.Fatalf("symlinked .env.local body was archived: %q", turns[0].ContentText)
 	}
 }
 
-func TestBuildTurnsAdHocMCPToolOmitted(t *testing.T) {
+func TestBuildTurnsAdHocResolvesDotDotAfterSymlink(t *testing.T) {
 	root := t.TempDir()
-	inside := filepath.Join(root, "a.go")
-	ref := SourceRef{
-		SourceID: "src", NativeSessionID: "session", Origin: OriginLocalAdhoc,
-		CWD: root, WorktreeToplevel: root,
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	proj := filepath.Join(root, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(proj, "up")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	ref := adHocRef("src", "session", root)
 	turns := buildTestTurns(t, ref, TurnDraft{
-		Role:         RoleToolResult,
-		ToolName:     "mcp__github__get_file",
-		Content:      "private repo content",
-		ToolTargets:  []string{inside},
-		FilesTouched: []string{inside},
+		Role: RoleToolResult, ToolName: "read", ToolClass: ToolClassFile,
+		Content: "outside", ToolTargets: []string{"proj/up/../proj/secret.txt"},
 	})
 	if turns[0].ContentText != OmittedAdHocScope {
-		t.Fatalf("MCP body kept: %q", turns[0].ContentText)
+		t.Fatalf("dot-dot before symlink escaped the worktree: %q", turns[0].ContentText)
 	}
-	if len(turns[0].FilesTouched) != 1 {
-		t.Fatalf("verified files must survive MCP omission: %#v", turns[0].FilesTouched)
+}
+
+func TestAmbiguousPathRejectsWindowsDriveRelative(t *testing.T) {
+	cases := []struct {
+		goos string
+		path string
+		want bool
+	}{
+		{goos: "windows", path: `C:foo\bar`, want: true},
+		{goos: "windows", path: `\foo\bar`, want: true},
+		{goos: "windows", path: `\\server\share`, want: true},
+		{goos: "windows", path: `C:\repo\a.go`, want: false},
+		{goos: "windows", path: `repo\a.go`, want: false},
+		{goos: "linux", path: "C:foo", want: false},
+		{goos: "linux", path: "/repo/a.go", want: false},
+		{goos: "linux", path: "", want: true},
+	}
+	for _, testCase := range cases {
+		if got := ambiguousPath(testCase.goos, testCase.path); got != testCase.want {
+			t.Fatalf("ambiguousPath(%q, %q) = %v, want %v", testCase.goos, testCase.path, got, testCase.want)
+		}
+	}
+}
+
+func TestBuildTurnsCapsSerializedMetadata(t *testing.T) {
+	ref := managedRef("src", "session")
+	files := make([]string, 0, 200)
+	for index := range 200 {
+		files = append(files, "control/lib/"+strings.Repeat("segment", 100)+"/file"+strconv.Itoa(index)+".ex")
+	}
+	payload, err := json.Marshal(map[string]string{"value": strings.Repeat("x", 64<<10)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns, _, err := BuildTurns(ref, SourceCursor{SourceID: "src"}, ParseDelta{
+		IncarnationSeq: 1,
+		Turns: []TurnDraft{{
+			Role:              RoleToolCall,
+			ToolName:          strings.Repeat("t", 4096),
+			Content:           strings.Repeat("c", 64<<10),
+			StructuredPayload: payload,
+			FilesTouched:      files,
+		}},
+	}, ScrubberFunc{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := turns[0]
+	if len(turn.FilesTouched) > MaxFilesTouched {
+		t.Fatalf("files = %d", len(turn.FilesTouched))
+	}
+	if metadataBytes(turn.FilesTouched) > MaxFileMetadataBytes {
+		t.Fatalf("file metadata = %d", metadataBytes(turn.FilesTouched))
+	}
+	if len(turn.ToolName) > MaxToolNameBytes || len(turn.ContentText) > MaxContentTextBytes {
+		t.Fatalf("field cap violated: %#v", turn)
+	}
+	batches, err := EncodeIngestBatch(BatchSource{
+		HarnessKind: "test", NativeSessionID: "session", Origin: OriginSymmetryRun,
+	}, 1, turns)
+	if err != nil {
+		t.Fatalf("a capped singleton must stay encodable: %v", err)
+	}
+	if len(batches) != 1 {
+		t.Fatalf("batches = %d", len(batches))
+	}
+	decoded, err := DecodeBoundedIngestBatch(bytes.NewReader(batches[0].Payload))
+	if err != nil {
+		t.Fatalf("decoder rejected a capped singleton: %v", err)
+	}
+	if len(decoded.Turns) != 1 {
+		t.Fatalf("decoded turns = %d", len(decoded.Turns))
+	}
+}
+
+func TestBuildTurnsExcerptBudget(t *testing.T) {
+	ref := managedRef("src", "session")
+	original := strings.Repeat("a", 40<<10)
+	turns := buildTestTurns(t, ref, TurnDraft{
+		Role: RoleToolResult, ToolName: "bash", Content: original,
+	})
+	turn := turns[0]
+	if len(turn.ContentText) > ToolOutputExcerptBytes {
+		t.Fatalf("excerpt exceeds the total budget: %d", len(turn.ContentText))
+	}
+	if !strings.Contains(turn.ContentText, "[TRUNCATED]") {
+		t.Fatal("missing truncation marker")
+	}
+	retained := len(turn.ContentText) - len(contentTruncationMarker)
+	if turn.OmittedBytes != len(original)-retained {
+		t.Fatalf("omitted bytes = %d, want %d", turn.OmittedBytes, len(original)-retained)
+	}
+}
+
+func TestBuildTurnsCountsOmittedBytesAfterRuneRollback(t *testing.T) {
+	ref := managedRef("src", "session")
+	original := strings.Repeat("a", MaxContentTextBytes-1) + strings.Repeat("é", 100)
+	turns := buildTestTurns(t, ref, TurnDraft{Role: RoleUser, Content: original})
+	turn := turns[0]
+	if !utf8.ValidString(turn.ContentText) {
+		t.Fatal("truncation split a rune")
+	}
+	if turn.OmittedBytes != len(original)-len(turn.ContentText) {
+		t.Fatalf("omitted bytes = %d, want %d", turn.OmittedBytes, len(original)-len(turn.ContentText))
+	}
+	if turn.OmittedBytes == 0 {
+		t.Fatal("multibyte rollback dropped bytes without reporting them")
+	}
+}
+
+func TestBuildTurnsStructuredPayloadCapMatchesWireEncoding(t *testing.T) {
+	ref := managedRef("src", "session")
+	payload := json.RawMessage(`{"value":"` + strings.Repeat("<", 3000) + `"}`)
+	turns := buildTestTurns(t, ref, TurnDraft{
+		Role: RoleToolCall, ToolName: "read", ToolClass: ToolClassFile,
+		Content: "read", StructuredPayload: payload,
+	})
+	if wire := encodedPayloadBytes(turns[0].StructuredPayload); wire > MaxStructuredPayloadBytes {
+		t.Fatalf("payload wire bytes = %d", wire)
+	}
+	batches, err := EncodeIngestBatch(BatchSource{
+		HarnessKind: "test", NativeSessionID: "session", Origin: OriginSymmetryRun,
+	}, 1, turns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeBoundedIngestBatch(bytes.NewReader(batches[0].Payload)); err != nil {
+		t.Fatalf("decoder rejected its own sender: %v", err)
+	}
+}
+
+func TestBuildTurnsStructuredPayloadCapIsExactOnWire(t *testing.T) {
+	ref := managedRef("src", "session")
+	payload := json.RawMessage(`{"value":"` + strings.Repeat("<", 3000) + `"}`)
+	if len(payload) >= MaxStructuredPayloadBytes {
+		t.Fatalf("fixture must fit the raw cap: %d", len(payload))
+	}
+	turns := buildTestTurns(t, ref, TurnDraft{
+		Role: RoleToolCall, ToolName: "read", ToolClass: ToolClassFile,
+		StructuredPayload: payload,
+	})
+	turn := turns[0]
+	if wire := encodedPayloadBytes(turn.StructuredPayload); wire < 0 || wire > MaxStructuredPayloadBytes {
+		t.Fatalf("wire payload = %d", wire)
+	}
+	if !json.Valid(turn.StructuredPayload) {
+		t.Fatalf("payload is not JSON: %s", turn.StructuredPayload)
+	}
+	if !strings.Contains(string(turn.StructuredPayload), "<<<") {
+		t.Fatalf("payload was HTML-escaped on the wire: %s", turn.StructuredPayload[:32])
+	}
+	batches, err := EncodeIngestBatch(testBatchSource(), 1, turns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeBoundedIngestBatch(bytes.NewReader(batches[0].Payload)); err != nil {
+		t.Fatalf("decoder rejected its own sender: %v", err)
+	}
+}
+
+func TestBuildTurnsOmittedPayloadDropsFreeFormStatus(t *testing.T) {
+	root := t.TempDir()
+	ref := adHocRef("src", "session", root)
+	turns := buildTestTurns(t, ref, TurnDraft{
+		Role: RoleToolResult, ToolName: "bash", ToolClass: ToolClassShell, Content: "root:x:0:0",
+		StructuredPayload: json.RawMessage(`{"exit_code":1,"stdout":"leak","status":"completed"}`),
+		ToolTargets:       []string{filepath.Join(root, "a.go")},
+	})
+	var payload map[string]any
+	if err := json.Unmarshal(turns[0].StructuredPayload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["stdout"] != nil || payload["status"] != nil {
+		t.Fatalf("omitted payload leaked free-form text: %#v", payload)
+	}
+	if payload["exit_code"].(float64) != 1 {
+		t.Fatalf("typed exit code lost: %#v", payload)
+	}
+}
+
+func TestBuildTurnsSeedDigestsBindToIncarnation(t *testing.T) {
+	ref := managedRef("src", "session")
+	ref.Seed = &SeedLineage{
+		SwitchID: "sw1", ReceiptSHA256: "sha", TargetSessionID: "session",
+		SourceSessionID: "old", UpToTurnSeq: 1, EntryDigests: []string{"imported-only"},
+	}
+	cursor := SourceCursor{SourceID: "src"}
+	turns, _, err := BuildTurns(ref, cursor, ParseDelta{
+		IncarnationSeq: 1,
+		Turns: []TurnDraft{
+			{NativeEntryID: "imported-only", Role: RoleUser, Content: "seeded"},
+			{NativeEntryID: "own", Role: RoleAssistant, Content: "new"},
+		},
+	}, ScrubberFunc{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !turns[0].IsImportedSeed || turns[1].IsImportedSeed {
+		t.Fatalf("digest ancestry = %v, %v", turns[0].IsImportedSeed, turns[1].IsImportedSeed)
+	}
+	rewritten, _, err := BuildTurns(ref, SourceCursor{SourceID: "src", IncarnationState: IncarnationState{IncarnationSeq: 1}}, ParseDelta{
+		IncarnationSeq: 2, Rewritten: true,
+		Turns: []TurnDraft{{NativeEntryID: "imported-only", Role: RoleUser, Content: "seeded"}},
+	}, ScrubberFunc{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rewritten[0].IsImportedSeed {
+		t.Fatal("seed ancestry must not survive into a new incarnation")
+	}
+}
+
+func TestBuildTurnsRewriteStartsNewSequence(t *testing.T) {
+	ref := managedRef("src", "session")
+	cursor := SourceCursor{SourceID: "src", IncarnationState: IncarnationState{IncarnationSeq: 1, LastTurnSeq: 7}}
+	turns, state, err := BuildTurns(ref, cursor, ParseDelta{
+		IncarnationSeq: 2,
+		Rewritten:      true,
+		Turns:          []TurnDraft{{Role: RoleUser, Content: "rewritten"}},
+	}, ScrubberFunc{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(turns) != 1 || turns[0].IncarnationSeq != 2 || turns[0].TurnSeq != 1 || state.LastTurnSeq != 1 {
+		t.Fatalf("rewrite sequence not restarted: %#v %#v", turns, state)
 	}
 }
 
 func TestBuildTurnsSymmetryRunKeepsOpaqueOutput(t *testing.T) {
-	ref := SourceRef{SourceID: "src", NativeSessionID: "session", Origin: OriginSymmetryRun}
-	turns := buildTestTurns(t, ref, TurnDraft{
-		Role:     RoleToolResult,
-		ToolName: "bash",
-		Content:  "build output",
+	turns := buildTestTurns(t, managedRef("src", "session"), TurnDraft{
+		Role: RoleToolResult, ToolName: "bash", ToolClass: ToolClassShell, Content: "build output",
 	})
 	if turns[0].ContentText != "build output" {
 		t.Fatalf("symmetry run body lost: %q", turns[0].ContentText)
 	}
 }
 
-func TestBuildTurnsUnknownAdHocToolResultOmitted(t *testing.T) {
-	root := t.TempDir()
-	ref := SourceRef{
-		SourceID: "src", NativeSessionID: "session", Origin: OriginLocalAdhoc,
-		CWD: root, WorktreeToplevel: root,
-	}
-	turns := buildTestTurns(t, ref, TurnDraft{Role: RoleToolResult, Content: "unknown"})
-	if turns[0].ContentText != OmittedAdHocScope {
-		t.Fatalf("unknown tool result kept: %q", turns[0].ContentText)
+func TestBuildTurnsUsesStableFallbackTimestamp(t *testing.T) {
+	ref := managedRef("src", "session")
+	ref.ModifiedAt = time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
+	first := buildTestTurns(t, ref, TurnDraft{Role: RoleUser, Content: "prompt"})
+	second := buildTestTurns(t, ref, TurnDraft{Role: RoleUser, Content: "prompt"})
+	if !first[0].OccurredAt.Equal(second[0].OccurredAt) || !first[0].OccurredAt.Equal(ref.ModifiedAt) {
+		t.Fatalf("fallback timestamp is not replay-stable: %v vs %v", first[0].OccurredAt, second[0].OccurredAt)
 	}
 }
 
-func TestBuildTurnsScrubsBeforeCaps(t *testing.T) {
-	ref := SourceRef{SourceID: "src", NativeSessionID: "session", Origin: OriginSymmetryRun}
-	scrubber := ScrubberFunc{
-		Text: func(text string) string {
-			return strings.ReplaceAll(text, "canary", "[REDACTED]")
-		},
-		Payload: func(payload json.RawMessage) json.RawMessage {
-			return json.RawMessage(strings.ReplaceAll(string(payload), "canary", "[REDACTED]"))
-		},
-	}
-	turns, _ := BuildTurns(ref, SourceCursor{SourceID: "src"}, ParseDelta{
+func TestBuildTurnsTruncationMetadataContract(t *testing.T) {
+	ref := managedRef("src", "session")
+	original := strings.Repeat("a", 40<<10)
+	turns, _, err := BuildTurns(ref, SourceCursor{SourceID: "src"}, ParseDelta{
 		IncarnationSeq: 1,
 		Turns: []TurnDraft{{
-			Role:              RoleToolCall,
-			ToolName:          "read",
-			Content:           "canary value",
-			StructuredPayload: json.RawMessage(`{"key":"canary"}`),
+			Role: RoleToolResult, ToolName: "Read", ToolClass: ToolClassFile, Content: original,
 		}},
-	}, scrubber, func() time.Time { return time.Unix(0, 0) })
-	if strings.Contains(turns[0].ContentText, "canary") ||
-		strings.Contains(string(turns[0].StructuredPayload), "canary") {
-		t.Fatalf("scrubber did not run before assembly: %#v", turns[0])
+	}, ScrubberFunc{})
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestBuildTurnsMarksImportedSeedRange(t *testing.T) {
-	ref := SourceRef{
-		SourceID: "src", NativeSessionID: "session", Origin: OriginSymmetryRun,
-		Seed: &SeedLineage{SourceSessionID: "other", UpToTurnSeq: 1},
+	var meta map[string]any
+	if err := json.Unmarshal(turns[0].StructuredPayload, &meta); err != nil {
+		t.Fatalf("truncation metadata: %v", err)
 	}
-	turns := buildTestTurns(t, ref,
-		TurnDraft{Role: RoleUser, Content: "imported"},
-		TurnDraft{Role: RoleAssistant, Content: "own"},
-	)
-	if !turns[0].IsImportedSeed || turns[1].IsImportedSeed {
-		t.Fatalf("seed flags = %v, %v", turns[0].IsImportedSeed, turns[1].IsImportedSeed)
+	if meta["truncated"] != true || meta["omitted_bytes"].(float64) <= 0 {
+		t.Fatalf("metadata = %#v", meta)
 	}
-}
-
-func TestBuildTurnsRewriteStartsNewSequence(t *testing.T) {
-	ref := SourceRef{SourceID: "src", NativeSessionID: "session", Origin: OriginSymmetryRun}
-	cursor := SourceCursor{SourceID: "src", IncarnationState: IncarnationState{IncarnationSeq: 1, LastTurnSeq: 7}}
-	turns, state := BuildTurns(ref, cursor, ParseDelta{
-		IncarnationSeq: 2,
-		Rewritten:      true,
-		Turns:          []TurnDraft{{Role: RoleUser, Content: "rewritten"}},
-	}, PassThroughScrubber(), func() time.Time { return time.Unix(0, 0) })
-	if len(turns) != 1 || turns[0].IncarnationSeq != 2 || turns[0].TurnSeq != 1 || state.LastTurnSeq != 1 {
-		t.Fatalf("rewrite sequence not restarted: %#v %#v", turns, state)
+	if meta["scrubbed_sha256"] != hashHex([]byte(turns[0].ContentText)) {
+		t.Fatalf("metadata sha does not bind the retained text: %#v", meta)
 	}
 }

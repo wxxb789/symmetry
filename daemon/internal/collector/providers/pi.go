@@ -9,6 +9,11 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/collector"
 )
 
+var (
+	piFileTools  = setOf("read", "write", "edit", "apply_patch", "list", "glob", "grep", "view", "create")
+	piShellTools = setOf("bash", "shell", "exec", "run")
+)
+
 type PiFamily struct {
 	KindName string
 }
@@ -37,15 +42,13 @@ func (p PiFamily) Discover(ctx context.Context, roots []string) ([]collector.Sou
 			object["branchedFrom"] == nil {
 			return discovered{}
 		}
-		id := fieldString(object, "id")
-		if id == "" {
-			id = fallbackSessionID(path)
-		}
+		id := firstNonEmpty(fieldString(object, "id"), fallbackSessionID(path))
 		return discovered{
-			NativeID:  id,
-			CWD:       fieldString(object, "cwd"),
-			GitBranch: fieldString(object, "gitBranch"),
-			OK:        true,
+			NativeID:       id,
+			CWD:            fieldString(object, "cwd"),
+			GitBranch:      fieldString(object, "gitBranch"),
+			HarnessVersion: fieldString(object, "version"),
+			OK:             id != "",
 		}
 	})
 }
@@ -55,28 +58,36 @@ func (p PiFamily) ParseIncremental(
 	ref collector.SourceRef,
 	cursor collector.SourceCursor,
 ) (collector.ParseDelta, error) {
-	return parseJSONLSource(ctx, ref, cursor, func(records []collector.Record, ref collector.SourceRef) ([]collector.TurnDraft, *collector.CollectedSession) {
-		return decodePiFamily(records, ref, p.Kind())
+	kind := p.Kind()
+	return parseJSONLSource(ctx, ref, cursor, func(
+		records []collector.Record,
+		ref collector.SourceRef,
+		cursor collector.SourceCursor,
+	) parseOutput {
+		return decodePiFamily(records, ref, cursor, kind)
 	})
+}
+
+type piContinuation struct {
+	Tools *toolLedger `json:"tools,omitempty"`
+	Model string      `json:"model,omitempty"`
 }
 
 func decodePiFamily(
 	records []collector.Record,
 	ref collector.SourceRef,
+	cursor collector.SourceCursor,
 	kind string,
-) ([]collector.TurnDraft, *collector.CollectedSession) {
+) parseOutput {
 	session := newCollectedSession(kind, ref)
-	tools := make(map[string]toolMeta)
+	saved := piContinuation{}
+	decodeContinuation(cursor, &saved)
+	tools := newToolLedger(saved.Tools)
+	model := saved.Model
 	drafts := make([]collector.TurnDraft, 0, len(records))
-	var (
-		model    string
-		lastTime = session.StartedAt
-	)
+	lastTime := session.StartedAt
 
 	for _, record := range records {
-		if record.Skipped {
-			continue
-		}
 		object, ok := decodeObject(record.Line)
 		if !ok {
 			continue
@@ -102,9 +113,6 @@ func decodePiFamily(
 		case "session":
 			if value := fieldString(object, "id"); value != "" {
 				session.NativeSessionID = value
-			}
-			if value := fieldString(object, "cwd"); value != "" {
-				session.CWD = value
 			}
 			if value := fieldString(object, "title"); value != "" {
 				session.Title = value
@@ -144,14 +152,18 @@ func decodePiFamily(
 			drafts = appendPiMessage(drafts, message, entryID, parentID, model, tools, occurredAt)
 		}
 	}
-	return drafts, session
+	return parseOutput{
+		Session:      session,
+		Turns:        drafts,
+		Continuation: piContinuation{Tools: tools, Model: model},
+	}
 }
 
 func appendPiMessage(
 	drafts []collector.TurnDraft,
 	message jsonObject,
 	entryID, parentID, fallbackModel string,
-	tools map[string]toolMeta,
+	tools *toolLedger,
 	occurredAt time.Time,
 ) []collector.TurnDraft {
 	role := fieldString(message, "role")
@@ -199,20 +211,19 @@ func appendPiMessage(
 				if callID == "" {
 					callID = entryID + ":tool:" + itoa(index)
 				}
-				arguments := fieldRaw(block, "arguments")
-				if len(arguments) == 0 {
-					arguments = fieldRaw(block, "input")
+				structured := normalizeArguments(fieldRaw(block, "arguments"))
+				if structured == nil {
+					structured = normalizeArguments(fieldRaw(block, "input"))
 				}
-				content, structured := normalizeArguments(arguments)
 				paths := toolPaths(structured)
-				tools[callID] = toolMeta{name: name, paths: paths}
+				tools.put(callID, toolMeta{Name: name, Paths: paths})
 				drafts = append(drafts, collector.TurnDraft{
 					NativeEntryID:     callID,
 					ParentEntryID:     entryID,
 					Role:              collector.RoleToolCall,
 					Model:             model,
 					ToolName:          name,
-					Content:           content,
+					ToolClass:         piToolClass(name, structured),
 					StructuredPayload: structured,
 					FilesTouched:      paths,
 					ToolTargets:       paths,
@@ -235,22 +246,36 @@ func appendPiMessage(
 		if callID == "" {
 			callID = fieldString(message, "tool_call_id")
 		}
-		info := tools[callID]
+		info := tools.get(callID)
 		var payload json.RawMessage
 		if fieldBool(message, "isError") || fieldBool(message, "is_error") {
 			payload = json.RawMessage(`{"is_error":true}`)
 		}
 		drafts = append(drafts, collector.TurnDraft{
-			NativeEntryID:     callID,
+			NativeEntryID:     resultEntryID(entryID, callID),
 			ParentEntryID:     callID,
 			Role:              collector.RoleToolResult,
-			ToolName:          info.name,
+			ToolName:          info.Name,
+			ToolClass:         piToolClass(info.Name, nil),
 			Content:           contentText(contentRaw),
 			StructuredPayload: payload,
-			FilesTouched:      info.paths,
-			ToolTargets:       info.paths,
+			FilesTouched:      info.Paths,
+			ToolTargets:       info.Paths,
 			OccurredAt:        occurredAt,
 		})
 	}
 	return drafts
+}
+
+func piToolClass(name string, structured json.RawMessage) collector.ToolClass {
+	switch {
+	case nameIn(name, piFileTools):
+		return collector.ToolClassFile
+	case nameIn(name, piShellTools), hasCommandArgument(structured):
+		return collector.ToolClassShell
+	case isMCPToolName(name):
+		return collector.ToolClassMCP
+	default:
+		return collector.ToolClassOther
+	}
 }

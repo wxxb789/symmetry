@@ -1,18 +1,19 @@
 package collector
 
 import (
-	"path/filepath"
 	"sort"
 	"strings"
 )
 
-// NormalizeFilesTouched deduplicates, sorts, and caps touched paths. Paths are
-// stored slash-normalized so PostgreSQL path filters agree across platforms.
+// NormalizeFilesTouched deduplicates, sorts, and caps touched paths so the
+// batched turn is guaranteed encodable: one path, and the whole array, have
+// byte ceilings. Paths are stored slash-normalized so PostgreSQL path filters
+// agree across platforms.
 func NormalizeFilesTouched(paths []string) []string {
 	seen := make(map[string]struct{}, len(paths))
 	unique := make([]string, 0, len(paths))
 	for _, raw := range paths {
-		path := normalizeToolPath(raw)
+		path := truncateUTF8(normalizeToolPath(raw), MaxPathBytes)
 		if path == "" || path == "." {
 			continue
 		}
@@ -23,10 +24,19 @@ func NormalizeFilesTouched(paths []string) []string {
 		unique = append(unique, path)
 	}
 	sort.Strings(unique)
-	if len(unique) > MaxFilesTouched {
-		unique = unique[:MaxFilesTouched]
+	total := 0
+	capped := unique[:0]
+	for _, path := range unique {
+		if len(capped) >= MaxFilesTouched {
+			break
+		}
+		if total+len(path)+1 > MaxFileMetadataBytes {
+			break
+		}
+		total += len(path) + 1
+		capped = append(capped, path)
 	}
-	return unique
+	return capped
 }
 
 // FilesTouchedText builds the GENERATED search input: the full paths plus the
@@ -68,12 +78,4 @@ func FilesTouchedText(files []string) string {
 
 func normalizeToolPath(path string) string {
 	return strings.TrimSpace(strings.ReplaceAll(path, "\\", "/"))
-}
-
-func isRelativePath(path string) bool {
-	if filepath.IsAbs(path) {
-		return false
-	}
-	volume := filepath.VolumeName(path)
-	return volume == ""
 }

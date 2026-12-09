@@ -16,23 +16,24 @@ type truncationMetadata struct {
 // BuildTurns converts provider drafts into immutable turns, enforcing the
 // pre-emission scrubber, ad-hoc scope policy, per-field caps, and the
 // incarnation-bound turn sequence. It returns the cursor state that becomes
-// durable only after every emitted batch is acknowledged.
+// durable only after every emitted batch is acknowledged. Timestamps never
+// fall back to the wall clock: replaying an unchanged source must reproduce
+// byte-identical batches.
 func BuildTurns(
 	ref SourceRef,
 	cursor SourceCursor,
 	delta ParseDelta,
 	scrubber Scrubber,
-	now func() time.Time,
-) ([]CollectedTurn, IncarnationState) {
+) ([]CollectedTurn, IncarnationState, error) {
 	if scrubber == nil {
-		scrubber = PassThroughScrubber()
-	}
-	if now == nil {
-		now = time.Now
+		return nil, IncarnationState{}, ErrScrubberRequired
 	}
 	fallbackTime := delta.FallbackTime
 	if fallbackTime.IsZero() {
 		fallbackTime = ref.ModifiedAt
+	}
+	if fallbackTime.IsZero() {
+		fallbackTime = time.Unix(0, 0).UTC()
 	}
 	incarnation := delta.IncarnationSeq
 	if incarnation < 1 {
@@ -50,15 +51,14 @@ func BuildTurns(
 		startSeq = 0
 	}
 
+	seedDigests := seedDigestSet(ref.Seed)
 	seq := startSeq
 	turns := make([]CollectedTurn, 0, len(delta.Turns))
 	for _, draft := range delta.Turns {
 		if !draft.Role.Valid() {
 			continue
 		}
-		content, payload, files, truncated, omittedBytes := prepareTurn(
-			ref, draft, scrubber,
-		)
+		content, payload, files, sha, truncated, omittedBytes := prepareTurn(ref, draft, scrubber)
 		if strings.TrimSpace(content) == "" && len(payload) == 0 {
 			continue
 		}
@@ -67,28 +67,22 @@ func BuildTurns(
 		if occurredAt.IsZero() {
 			occurredAt = fallbackTime
 		}
-		if occurredAt.IsZero() {
-			occurredAt = now()
-		}
-		imported := draft.IsImportedSeed
-		if ref.Seed != nil && seq <= ref.Seed.UpToTurnSeq {
-			imported = true
-		}
+		scrubbedFiles := scrubPaths(scrubber, files)
 		turns = append(turns, CollectedTurn{
 			SessionID:         ref.NativeSessionID,
 			IncarnationSeq:    incarnation,
 			TurnSeq:           seq,
-			NativeEntryID:     draft.NativeEntryID,
-			ParentEntryID:     draft.ParentEntryID,
+			NativeEntryID:     scrubMetadata(scrubber, draft.NativeEntryID, MaxEntryIDBytes),
+			ParentEntryID:     scrubMetadata(scrubber, draft.ParentEntryID, MaxEntryIDBytes),
 			Role:              draft.Role,
-			Model:             draft.Model,
-			ToolName:          draft.ToolName,
-			FilesTouched:      files,
-			FilesTouchedText:  FilesTouchedText(files),
+			Model:             scrubMetadata(scrubber, draft.Model, MaxModelBytes),
+			ToolName:          scrubMetadata(scrubber, draft.ToolName, MaxToolNameBytes),
+			FilesTouched:      scrubbedFiles,
+			FilesTouchedText:  FilesTouchedText(scrubbedFiles),
 			ContentText:       content,
-			ContentSHA256:     hashHex([]byte(content)),
+			ContentSHA256:     sha,
 			StructuredPayload: payload,
-			IsImportedSeed:    imported,
+			IsImportedSeed:    importedSeed(ref, draft, incarnation, seq, seedDigests),
 			OccurredAt:        occurredAt.UTC(),
 			ContentTruncated:  truncated,
 			OmittedBytes:      omittedBytes,
@@ -99,60 +93,123 @@ func BuildTurns(
 		IncarnationSeq:  incarnation,
 		CommittedOffset: delta.NextOffset,
 		PrefixSHA256:    delta.PrefixSHA256,
+		TailSHA256:      delta.TailSHA256,
 		LastTurnSeq:     seq,
+		Continuation:    delta.Continuation,
 	}
-	return turns, state
+	return turns, state, nil
+}
+
+func seedDigestSet(seed *SeedLineage) map[string]struct{} {
+	if seed == nil || len(seed.EntryDigests) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(seed.EntryDigests))
+	for _, digest := range seed.EntryDigests {
+		set[digest] = struct{}{}
+	}
+	return set
+}
+
+func importedSeed(ref SourceRef, draft TurnDraft, incarnation, seq int, digests map[string]struct{}) bool {
+	if draft.IsImportedSeed {
+		return true
+	}
+	seed := ref.Seed
+	if seed == nil || seed.TargetSessionID != ref.NativeSessionID || incarnation != 1 {
+		return false
+	}
+	if len(digests) > 0 {
+		if _, ok := digests[draft.NativeEntryID]; ok {
+			return true
+		}
+	}
+	return seed.UpToTurnSeq > 0 && seq <= seed.UpToTurnSeq
+}
+
+func scrubMetadata(scrubber Scrubber, value string, max int) string {
+	if value == "" {
+		return ""
+	}
+	return truncateUTF8(scrubber.ScrubText(value), max)
+}
+
+func scrubPaths(scrubber Scrubber, files []string) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	scrubbed := make([]string, 0, len(files))
+	for _, file := range files {
+		scrubbed = append(scrubbed, scrubMetadata(scrubber, file, MaxPathBytes))
+	}
+	return NormalizeFilesTouched(scrubbed)
 }
 
 func prepareTurn(
 	ref SourceRef,
 	draft TurnDraft,
 	scrubber Scrubber,
-) (content string, payload json.RawMessage, files []string, truncated bool, omittedBytes int) {
+) (content string, payload json.RawMessage, files []string, sha string, truncated bool, omittedBytes int) {
 	omitBody, verifiedFiles := adHocScopeDecision(ref, draft)
 	files = verifiedFiles
+	payload = scrubStructured(scrubber, draft.StructuredPayload)
 	content = sanitizeUTF8(draft.Content)
+	if content == "" && len(payload) > 0 {
+		content = string(payload)
+	}
 	if omitBody {
 		content = OmittedAdHocScope
-		payload = retainedOmittedPayload(draft.StructuredPayload, scrubber)
+		payload = retainedOmittedPayload(draft.StructuredPayload)
 	} else {
 		content = scrubber.ScrubText(content)
-		payload = scrubPayload(scrubber, draft.StructuredPayload)
 	}
 
-	hash := hashHex([]byte(content))
-	if len(content) > MaxContentTextBytes {
-		truncated = true
-		if draft.Role == RoleToolResult || draft.Role == RoleToolCall {
-			excerpt, omitted := headTailExcerpt(content, ToolOutputExcerptBytes, ToolOutputExcerptBytes)
-			content = truncateUTF8(excerpt, MaxContentTextBytes)
-			omittedBytes = omitted
-		} else {
-			omittedBytes = len(content) - MaxContentTextBytes
-			content = truncateUTF8(content, MaxContentTextBytes)
-		}
-	}
-	if len(payload) > MaxStructuredPayloadBytes {
+	content, truncated, omittedBytes = capContent(content, draft.Role)
+	sha = hashHex([]byte(content))
+	if encodedPayloadBytes(payload) > MaxStructuredPayloadBytes {
 		payload = json.RawMessage(OmittedStructuredPayloadRaw)
 	}
 	if truncated {
-		payload = truncationPayload(payload, omittedBytes, hash)
+		payload = truncationPayload(payload, omittedBytes, sha)
 	}
-	return content, payload, files, truncated, omittedBytes
+	return content, payload, files, sha, truncated, omittedBytes
 }
 
-func scrubPayload(scrubber Scrubber, payload json.RawMessage) json.RawMessage {
+// capContent applies the 32 KiB content ceiling. Tool bodies keep a bounded
+// head/tail excerpt whose marker is inside the 4 KiB excerpt budget; omissions
+// are counted from the bytes actually dropped after rune-boundary rollback.
+func capContent(content string, role Role) (string, bool, int) {
+	if len(content) <= MaxContentTextBytes {
+		return content, false, 0
+	}
+	if role == RoleToolResult || role == RoleToolCall {
+		excerpt, omitted := headTailExcerpt(content, ToolOutputExcerptBytes)
+		return excerpt, true, omitted
+	}
+	clamped := truncateUTF8(content, MaxContentTextBytes)
+	return clamped, true, len(content) - len(clamped)
+}
+
+func scrubStructured(scrubber Scrubber, payload json.RawMessage) json.RawMessage {
 	if len(payload) == 0 {
 		return nil
 	}
-	scrubbed := scrubber.ScrubPayload(payload)
-	if len(scrubbed) == 0 || !json.Valid(scrubbed) {
+	compacted, ok := compactJSON(payload)
+	if !ok {
 		return nil
 	}
-	return scrubbed
+	scrubbed := scrubber.ScrubPayload(json.RawMessage(compacted))
+	compacted, ok = compactJSON(scrubbed)
+	if !ok {
+		return nil
+	}
+	return compacted
 }
 
 func truncationPayload(payload json.RawMessage, omitted int, sha string) json.RawMessage {
+	if len(payload) > 0 && encodedPayloadBytes(payload) < 0 {
+		payload = nil
+	}
 	meta := truncationMetadata{
 		Truncated:      true,
 		OmittedBytes:   omitted,
@@ -160,7 +217,7 @@ func truncationPayload(payload json.RawMessage, omitted int, sha string) json.Ra
 		Payload:        payload,
 	}
 	encoded, err := json.Marshal(meta)
-	if err != nil || len(encoded) > MaxStructuredPayloadBytes {
+	if err != nil || encodedPayloadBytes(encoded) > MaxStructuredPayloadBytes {
 		meta.Payload = nil
 		encoded, err = json.Marshal(meta)
 		if err != nil {
