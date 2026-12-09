@@ -82,6 +82,7 @@ defmodule SymmetryControlWeb.Router do
     pipe_through [:api, :instance_token_privileged]
 
     post "/recall-tokens", RecallTokenController, :create
+    post "/archive/ingest", ArchiveController, :ingest
     put "/receipts/stop-proof/:switch_id", RunController, :stop_proof
     put "/receipts/effects/:action_key", RunController, :effect_receipt
     put "/instances/:instance_id/worktrees/:local_worktree_id", WorktreeController, :register
@@ -137,6 +138,24 @@ defmodule SymmetryControlWeb.Router do
     pipe_through [:api, :mcp_credential]
 
     post "/symmetry", McpController, :handle
+  end
+
+  scope "/api/v2", SymmetryControlWeb do
+    pipe_through [:api, :mcp_credential]
+
+    post "/archive/search", ArchiveController, :search
+  end
+
+  scope "/api/v2", SymmetryControlWeb do
+    pipe_through [:api, :user_session_privileged, :csrf]
+
+    post "/archive/quarantine", ArchiveController, :quarantine
+    post "/archive/dreaming/:project_id", ArchiveController, :dream
+    get "/archive/memory-notes", ArchiveController, :memory_notes
+    post "/archive/memory-revisions/:revision_id/approve", ArchiveController, :approve
+    post "/archive/memory-revisions/:revision_id/reject", ArchiveController, :reject
+    post "/archive/memory-notes/:note_id/supersede", ArchiveController, :supersede
+    post "/archive/memory-notes/:note_id/edit", ArchiveController, :edit
   end
 
   scope "/portal/api/auth", SymmetryControlWeb do

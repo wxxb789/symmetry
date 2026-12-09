@@ -124,7 +124,7 @@ func decodeArchiveIngestSession(dec *json.Decoder) (ArchiveIngestSession, error)
 		return ArchiveIngestSession{}, err
 	}
 	var s ArchiveIngestSession
-	var seen [11]bool
+	var seen [13]bool
 	for dec.More() {
 		key, err := readObjectKey(dec)
 		if err != nil {
@@ -154,6 +154,20 @@ func decodeArchiveIngestSession(dec *json.Decoder) (ArchiveIngestSession, error)
 				return ArchiveIngestSession{}, err
 			}
 			s.Origin = Origin(v)
+		case "repository_slug":
+			if err := markSeen(&seen[11], key); err != nil {
+				return ArchiveIngestSession{}, err
+			}
+			if s.RepositorySlug, err = readStrictString(dec, key); err != nil {
+				return ArchiveIngestSession{}, err
+			}
+		case "run_id":
+			if err := markSeen(&seen[12], key); err != nil {
+				return ArchiveIngestSession{}, err
+			}
+			if s.RunID, err = readStrictString(dec, key); err != nil {
+				return ArchiveIngestSession{}, err
+			}
 		case "git_branch":
 			if err := markSeen(&seen[3], key); err != nil {
 				return ArchiveIngestSession{}, err

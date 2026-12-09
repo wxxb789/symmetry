@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -51,6 +52,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 		defer stop()
 		return runWorkroom(sigCtx, args[1:], stdout)
 	}
+	if args[0] == "collect" {
+		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runCollect(sigCtx, args[1:], stdout)
+	}
 	if args[0] == "heartbeat" && hasIntervalFlag(args[1:]) {
 		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -70,6 +76,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runEnroll(ctx, args[1:], stdout)
 	case "recover":
 		return runRecover(ctx, args[1:], stdout)
+	case "collect":
+		return runCollect(ctx, args[1:], stdout)
 	case "probe":
 		return runProbe(ctx, args[1:], stdout)
 	case "worktree":
@@ -344,7 +352,8 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 			return errors.Join(outboxErr, writeErr, releaseErr, relWriteErr)
 		}
 	}
-	return errors.Join(outboxErr, writeErr, releaseErr)
+	collectorErr := recoverCollectorOutbox(ctx, loaded.StatePath, stdout)
+	return errors.Join(outboxErr, writeErr, releaseErr, collectorErr)
 }
 
 func platform() (string, string, error) {
@@ -372,6 +381,7 @@ func printUsage(writer io.Writer) {
 Usage:
   symmetryd enroll [--re-enroll] [--instance-id ID] [--automation] [--hostname NAME] [--control URL] [--state PATH]
   symmetryd recover [--control URL] [--state PATH]
+  symmetryd collect [--once] [--roots PATHS] [--repo slug=url[|root]] [--config FILE] [--interval 30s]
   symmetryd status [--state PATH]
   symmetryd probe [--timeout 5s]
   symmetryd worktree status --path DIR
@@ -409,5 +419,24 @@ func runServe(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	defer runtime.close()
+
+	if collectorRequested() {
+		opts, err := collectorOptionsFromSources(ctx, "", "", nil)
+		if err != nil {
+			return err
+		}
+		if opts.DatabasePath == "" {
+			opts.DatabasePath = filepath.Join(filepath.Dir(runtime.store.Path()), "collector.db")
+		}
+		if opts.RescanInterval <= 0 {
+			opts.RescanInterval = defaultCollectorRescan
+		}
+		go func() {
+			if err := runCollectLoop(ctx, runtime, opts, stdout); err != nil && ctx.Err() == nil {
+				fmt.Fprintf(stdout, "collector stopped: %v\n", err)
+			}
+		}()
+	}
+
 	return runSyncLoop(ctx, runtime, *interval, stdout)
 }

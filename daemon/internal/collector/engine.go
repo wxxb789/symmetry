@@ -98,6 +98,17 @@ func (e *Engine) releasePass() {
 	e.passGate <- struct{}{}
 }
 
+// Flush drains every persisted outbox stage without discovering new sources.
+// Recovery uses it to replay accepted-but-unacknowledged batches after a
+// restart, including a deleted or renamed native source.
+func (e *Engine) Flush(ctx context.Context) error {
+	if err := e.acquirePass(ctx); err != nil {
+		return err
+	}
+	defer e.releasePass()
+	return e.drainPendingOutbox(ctx)
+}
+
 // Sync performs one authoritative pass: first draining persisted pending outbox
 // stages independently of transcript discovery, then discovering and draining
 // every authorized source. Passes are serialized with a context-selectable gate.

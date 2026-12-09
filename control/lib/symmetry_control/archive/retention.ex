@@ -1,0 +1,105 @@
+defmodule SymmetryControl.Archive.Retention do
+  @moduledoc """
+  Payload expiry that preserves lineage.
+
+  A turn referenced by `dream_attempt_inputs`, `memory_revision_inputs`, or
+  `memory_citations` is expired in place: every raw payload field is cleared,
+  `payload_expired_at` is set, and the tiny identity row survives so
+  `ON DELETE RESTRICT` lineage and citation integrity stay intact. PostgreSQL
+  regenerates `search_tsv` as empty on the update. Unreferenced expired turns
+  are hard-deleted.
+  """
+
+  alias SymmetryControl.Archive.Scope
+  alias SymmetryControl.Repo
+
+  @default_days 365
+
+  @spec run(term(), map()) :: {:ok, map()} | {:error, :forbidden}
+  def run(credential, params \\ %{}) do
+    with {:ok, team_id} <- Scope.team_id(credential) do
+      cutoff = cutoff(params["before"], params["days"])
+      project_ids = Scope.project_ids(team_id)
+
+      result =
+        Repo.transaction(fn ->
+          {expired, deleted} = expire_turns(project_ids, cutoff)
+          %{"expired_turns" => expired, "deleted_turns" => deleted, "cutoff" => DateTime.to_iso8601(cutoff)}
+        end)
+
+      case result do
+        {:ok, map} -> {:ok, map}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  @spec expire_turns([binary()], DateTime.t()) :: {non_neg_integer(), non_neg_integer()}
+  def expire_turns(project_ids, cutoff) do
+    referenced = """
+    (EXISTS (SELECT 1 FROM dream_attempt_inputs d WHERE d.turn_id = t.id)
+      OR EXISTS (SELECT 1 FROM memory_revision_inputs m WHERE m.turn_id = t.id)
+      OR EXISTS (SELECT 1 FROM memory_citations c WHERE c.turn_id = t.id))
+    """
+
+    %{rows: expired_rows} =
+      Repo.query!(
+        """
+        UPDATE collected_turns t
+        SET content_text = '',
+            structured_payload = NULL,
+            files_touched = '{}',
+            files_touched_text = '',
+            tool_name = NULL,
+            payload_expired_at = now()
+        FROM collected_sessions s
+        WHERE s.id = t.session_id
+          AND s.project_id = ANY($1::uuid[])
+          AND t.occurred_at < $2
+          AND t.payload_expired_at IS NULL
+          AND #{referenced}
+        RETURNING t.id
+        """,
+        [Enum.map(project_ids, &dump_uuid/1), cutoff]
+      )
+
+    %{rows: deleted_rows} =
+      Repo.query!(
+        """
+        DELETE FROM collected_turns t
+        USING collected_sessions s
+        WHERE s.id = t.session_id
+          AND s.project_id = ANY($1::uuid[])
+          AND t.occurred_at < $2
+          AND t.payload_expired_at IS NULL
+          AND NOT #{referenced}
+        RETURNING t.id
+        """,
+        [Enum.map(project_ids, &dump_uuid/1), cutoff]
+      )
+
+    {length(expired_rows), length(deleted_rows)}
+  end
+
+  defp dump_uuid(<<_::128>> = value), do: value
+  defp dump_uuid(value) when is_binary(value), do: Ecto.UUID.dump!(value)
+
+  defp cutoff(nil, days) do
+    DateTime.utc_now() |> DateTime.shift(second: -days(days)) |> DateTime.truncate(:microsecond)
+  end
+
+  defp cutoff(%DateTime{} = value, _days), do: DateTime.truncate(value, :microsecond)
+
+  defp cutoff(value, days) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, datetime, _} -> DateTime.truncate(datetime, :microsecond)
+      _ -> cutoff(nil, days)
+    end
+  end
+
+  defp cutoff(_value, days), do: cutoff(nil, days)
+
+  defp days(nil), do: @default_days
+  defp days(value) when is_integer(value) and value > 0, do: value
+  defp days(_), do: @default_days
+end

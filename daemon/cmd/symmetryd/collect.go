@@ -1,0 +1,465 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/collector"
+	"github.com/wxxb789/symmetry/daemon/internal/collector/providers"
+	"github.com/wxxb789/symmetry/daemon/internal/config"
+	"github.com/wxxb789/symmetry/daemon/internal/egress"
+	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
+)
+
+const defaultCollectorRescan = 30 * time.Second
+
+type collectorOptions struct {
+	Roots          []string
+	Repositories   []collector.Repository
+	Managed        []collector.ManagedWorktree
+	DatabasePath   string
+	RescanInterval time.Duration
+	Once           bool
+}
+
+type collectorFileConfig struct {
+	Roots            []string                `json:"roots"`
+	Repositories     []collectorRepository   `json:"repositories"`
+	ManagedWorktrees []collectorManagedEntry `json:"managed_worktrees"`
+}
+
+type collectorRepository struct {
+	Slug         string `json:"slug"`
+	OriginURL    string `json:"origin_url"`
+	WorktreeRoot string `json:"worktree_root"`
+}
+
+type collectorManagedEntry struct {
+	RunID           string                      `json:"run_id"`
+	RepositorySlug  string                      `json:"repository_slug"`
+	Path            string                      `json:"path"`
+	HarnessKind     string                      `json:"harness_kind"`
+	NativeSessionID string                      `json:"native_session_id"`
+	Identity        *collector.PhysicalIdentity `json:"identity"`
+}
+
+func collectorRequested() bool {
+	return os.Getenv("SYMMETRY_COLLECT_CONFIG") != "" || os.Getenv("SYMMETRY_COLLECT_ROOTS") != ""
+}
+
+func runCollect(ctx context.Context, args []string, stdout io.Writer) error {
+	flags := flag.NewFlagSet("collect", flag.ContinueOnError)
+	statePath := flags.String("state", "", "state database path")
+	collectorPath := flags.String("collector-state", "", "collector SQLite database path")
+	configPath := flags.String("config", "", "collector JSON config path")
+	roots := flags.String("roots", "", "session source roots (OS path list or comma separated)")
+	interval := flags.Duration("interval", defaultCollectorRescan, "authoritative rescan interval")
+	once := flags.Bool("once", false, "run one authoritative pass and exit")
+	var repos []string
+	flags.Func("repo", "enrolled repository as slug=origin_url[|worktree_root]", func(value string) error {
+		repos = append(repos, value)
+		return nil
+	})
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+
+	loaded, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if *statePath != "" {
+		loaded.StatePath = *statePath
+	}
+
+	opts, err := collectorOptionsFromSources(ctx, *configPath, *roots, repos)
+	if err != nil {
+		return err
+	}
+	if *collectorPath != "" {
+		opts.DatabasePath = *collectorPath
+	}
+	if opts.DatabasePath == "" {
+		opts.DatabasePath = filepath.Join(filepath.Dir(loaded.StatePath), "collector.db")
+	}
+	if *interval > 0 {
+		opts.RescanInterval = *interval
+	}
+	opts.Once = *once
+
+	runtime, err := openRuntimeAt(ctx, loaded.StatePath)
+	if err != nil {
+		return err
+	}
+	defer runtime.close()
+
+	return runCollectLoop(ctx, runtime, opts, stdout)
+}
+
+func runCollectLoop(ctx context.Context, runtime *daemonRuntime, opts collectorOptions, out io.Writer) error {
+	engine, store, hints, err := buildCollector(ctx, runtime, opts)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if hints != nil {
+			_ = hints.Close()
+		}
+		_, _ = store.Checkpoint(context.Background())
+		_ = store.Close()
+	}()
+
+	backoff := time.Second
+	for {
+		syncErr := engine.Sync(ctx)
+		if ctx.Err() != nil {
+			return nil
+		}
+		_, _ = store.Checkpoint(ctx)
+
+		if errors.Is(syncErr, collector.ErrDiskFull) {
+			fmt.Fprintf(out, "collector: %v; backing off %s\n", syncErr, backoff)
+			if !sleepOrDone(ctx, backoff) {
+				return nil
+			}
+			if backoff < time.Minute {
+				backoff *= 2
+			}
+			continue
+		}
+		backoff = time.Second
+		if syncErr != nil {
+			fmt.Fprintf(out, "collector: %v\n", syncErr)
+		}
+		if opts.Once {
+			return syncErr
+		}
+
+		var hint <-chan struct{}
+		if hints != nil {
+			hint = hints.Hints()
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(opts.RescanInterval):
+		case <-hint:
+		}
+	}
+}
+
+func buildCollector(ctx context.Context, runtime *daemonRuntime, opts collectorOptions) (*collector.Engine, *collector.SQLiteCursorStore, *collector.HintWatcher, error) {
+	if len(opts.Roots) == 0 {
+		return nil, nil, nil, errors.New("collect: at least one --roots or config root is required")
+	}
+	if len(opts.Repositories) == 0 {
+		return nil, nil, nil, errors.New("collect: at least one --repo or config repository is required")
+	}
+
+	authority, err := collector.NewEnrolledAuthority(opts.Repositories, opts.Managed)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	store, err := collector.OpenSQLiteCursorStore(opts.DatabasePath)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	uploader, err := collector.NewHTTPUploader(collector.HTTPUploaderOptions{
+		BaseURL:       runtime.enrollment.ControlURL,
+		InstanceToken: runtime.token,
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, nil, nil, err
+	}
+
+	interval := opts.RescanInterval
+	if interval <= 0 {
+		interval = defaultCollectorRescan
+	}
+
+	var hints *collector.HintWatcher
+	hints, hintErr := collector.NewHintWatcher(opts.Roots)
+	if hintErr != nil {
+		hints = nil
+	}
+
+	engine, err := collector.NewEngine(collector.EngineOptions{
+		InstanceID:     runtime.enrollment.InstanceID,
+		Providers:      providers.All(),
+		Roots:          opts.Roots,
+		Authority:      authority,
+		Scrubber:       boundaryScrubber{runtime.boundary},
+		Uploader:       uploader,
+		Cursors:        store,
+		RescanInterval: interval,
+		Hints:          hintChannel(hints),
+		OnError: func(err error) {
+			fmt.Fprintf(os.Stderr, "collector: %v\n", err)
+		},
+	})
+	if err != nil {
+		if hints != nil {
+			_ = hints.Close()
+		}
+		_ = store.Close()
+		return nil, nil, nil, err
+	}
+	if hints != nil {
+		hints.Start(ctx)
+	}
+	if hintErr != nil {
+		fmt.Fprintf(os.Stderr, "collector: fsnotify unavailable, using authoritative rescan only: %v\n", hintErr)
+	}
+	return engine, store, hints, nil
+}
+
+func hintChannel(hints *collector.HintWatcher) <-chan struct{} {
+	if hints == nil {
+		return nil
+	}
+	return hints.Hints()
+}
+
+type boundaryScrubber struct {
+	boundary *egress.Boundary
+}
+
+func (s boundaryScrubber) ScrubText(text string) string {
+	if s.boundary == nil {
+		return scrubber.OmittedFieldPlaceholder
+	}
+	scrubbed, _, err := s.boundary.Text([]byte(text))
+	if err != nil {
+		return scrubber.OmittedFieldPlaceholder
+	}
+	return string(scrubbed)
+}
+
+func (s boundaryScrubber) ScrubPayload(payload json.RawMessage) json.RawMessage {
+	if len(payload) == 0 {
+		return payload
+	}
+	if s.boundary == nil {
+		return nil
+	}
+	scrubbed, _, err := s.boundary.StructuredPayload(payload)
+	if err != nil {
+		return nil
+	}
+	return scrubbed
+}
+
+func collectorOptionsFromSources(ctx context.Context, configPath, rootsFlag string, repoFlags []string) (collectorOptions, error) {
+	opts := collectorOptions{RescanInterval: defaultCollectorRescan}
+
+	if configPath == "" {
+		configPath = os.Getenv("SYMMETRY_COLLECT_CONFIG")
+	}
+	if configPath != "" {
+		fileOpts, err := loadCollectorConfig(ctx, configPath)
+		if err != nil {
+			return collectorOptions{}, err
+		}
+		opts = mergeCollectorOptions(opts, fileOpts)
+	}
+
+	envRoots := os.Getenv("SYMMETRY_COLLECT_ROOTS")
+	if rootsFlag == "" {
+		rootsFlag = envRoots
+	}
+	if rootsFlag != "" {
+		opts.Roots = append(opts.Roots, splitPathList(rootsFlag)...)
+	}
+
+	for _, raw := range splitList(os.Getenv("SYMMETRY_COLLECT_REPOS")) {
+		repository, err := parseRepositorySpec(raw)
+		if err != nil {
+			return collectorOptions{}, err
+		}
+		opts.Repositories = append(opts.Repositories, repository)
+	}
+
+	for _, raw := range repoFlags {
+		repository, err := parseRepositorySpec(raw)
+		if err != nil {
+			return collectorOptions{}, err
+		}
+		opts.Repositories = append(opts.Repositories, repository)
+	}
+
+	if path := os.Getenv("SYMMETRY_COLLECT_DB"); path != "" {
+		opts.DatabasePath = path
+	}
+
+	opts.Roots = dedupe(opts.Roots)
+	return opts, nil
+}
+
+func loadCollectorConfig(ctx context.Context, path string) (collectorOptions, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return collectorOptions{}, fmt.Errorf("collect: read config %s: %w", path, err)
+	}
+	var file collectorFileConfig
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return collectorOptions{}, fmt.Errorf("collect: parse config %s: %w", path, err)
+	}
+
+	opts := collectorOptions{Roots: file.Roots}
+	for _, repository := range file.Repositories {
+		opts.Repositories = append(opts.Repositories, collector.Repository{
+			Slug:         repository.Slug,
+			OriginURL:    repository.OriginURL,
+			WorktreeRoot: repository.WorktreeRoot,
+		})
+	}
+	for _, managed := range file.ManagedWorktrees {
+		entry := collector.ManagedWorktree{
+			RunID:           managed.RunID,
+			RepositorySlug:  managed.RepositorySlug,
+			Path:            managed.Path,
+			HarnessKind:     managed.HarnessKind,
+			NativeSessionID: managed.NativeSessionID,
+		}
+		if managed.Identity != nil {
+			entry.Identity = *managed.Identity
+		}
+		captured, err := collector.NewLaunchedManagedWorktree(ctx, entry)
+		if err != nil {
+			return collectorOptions{}, err
+		}
+		opts.Managed = append(opts.Managed, captured)
+	}
+	return opts, nil
+}
+
+func mergeCollectorOptions(base, extra collectorOptions) collectorOptions {
+	base.Roots = append(base.Roots, extra.Roots...)
+	base.Repositories = append(base.Repositories, extra.Repositories...)
+	base.Managed = append(base.Managed, extra.Managed...)
+	if base.DatabasePath == "" {
+		base.DatabasePath = extra.DatabasePath
+	}
+	return base
+}
+
+func parseRepositorySpec(raw string) (collector.Repository, error) {
+	raw = strings.TrimSpace(raw)
+	slug, rest, ok := strings.Cut(raw, "=")
+	if !ok || strings.TrimSpace(slug) == "" || strings.TrimSpace(rest) == "" {
+		return collector.Repository{}, fmt.Errorf("collect: repository %q must be slug=origin_url[|worktree_root]", raw)
+	}
+	origin, root, _ := strings.Cut(rest, "|")
+	return collector.Repository{
+		Slug:         strings.TrimSpace(slug),
+		OriginURL:    strings.TrimSpace(origin),
+		WorktreeRoot: strings.TrimSpace(root),
+	}, nil
+}
+
+func splitPathList(value string) []string {
+	parts := filepath.SplitList(value)
+	if len(parts) <= 1 {
+		parts = strings.Split(value, ",")
+	}
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			kept = append(kept, part)
+		}
+	}
+	return kept
+}
+
+func splitList(value string) []string {
+	if value == "" {
+		return nil
+	}
+	parts := filepath.SplitList(value)
+	if len(parts) <= 1 {
+		parts = strings.Split(value, ",")
+	}
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if strings.TrimSpace(part) != "" {
+			kept = append(kept, strings.TrimSpace(part))
+		}
+	}
+	return kept
+}
+
+func dedupe(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	kept := make([]string, 0, len(values))
+	for _, value := range values {
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		kept = append(kept, value)
+	}
+	return kept
+}
+
+func sleepOrDone(ctx context.Context, duration time.Duration) bool {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func recoverCollectorOutbox(ctx context.Context, statePath string, out io.Writer) error {
+	if !collectorRequested() {
+		return nil
+	}
+	opts, err := collectorOptionsFromSources(ctx, "", "", nil)
+	if err != nil {
+		return err
+	}
+	if opts.DatabasePath == "" {
+		opts.DatabasePath = filepath.Join(filepath.Dir(statePath), "collector.db")
+	}
+	runtime, err := openRuntimeAt(ctx, statePath)
+	if err != nil {
+		return err
+	}
+	defer runtime.close()
+
+	engine, store, hints, err := buildCollector(ctx, runtime, opts)
+	if err != nil {
+		return err
+	}
+	if hints != nil {
+		_ = hints.Close()
+	}
+	defer store.Close()
+
+	if err := engine.Flush(ctx); err != nil {
+		return err
+	}
+	busy, err := store.Checkpoint(ctx)
+	if err != nil {
+		return err
+	}
+	if busy {
+		fmt.Fprintln(out, "collector: WAL checkpoint deferred by active readers")
+	}
+	fmt.Fprintln(out, "collector: pending upload batches flushed")
+	return nil
+}

@@ -1,0 +1,159 @@
+defmodule SymmetryControl.Archive.Wire do
+  @moduledoc """
+  Bounded body handling for archive ingest.
+
+  Compressed bytes are capped before any decompression allocation, gzip is
+  inflated in bounded input slices with a hard decompressed ceiling, and the
+  resulting UTF-8 JSON is validated against the binding v2 schema before any
+  row is touched. Errors carry the exact HTTP status and machine code the
+  controller returns.
+  """
+
+  alias SymmetryControl.Contracts
+
+  @compressed_limit 512 * 1024
+  @decompressed_limit 2 * 1024 * 1024
+  @max_turns 100
+  @max_content_bytes 32 * 1024
+  @inflate_input 4096
+
+  @type failure :: %{status: atom(), code: String.t(), detail: String.t()}
+
+  @spec decode_ingest(binary(), String.t() | nil, Path.t() | nil) ::
+          {:ok, map()} | {:error, failure()}
+  def decode_ingest(raw, content_encoding, contracts_dir \\ nil) when is_binary(raw) do
+    with {:ok, decompressed} <- decompress(raw, content_encoding),
+         {:ok, body} <- decode_schema(:archive_ingest_request, decompressed, contracts_dir),
+         :ok <- validate_turns(body) do
+      {:ok, body}
+    end
+  end
+
+  @spec decompress(binary(), String.t() | nil) :: {:ok, binary()} | {:error, failure()}
+  def decompress(raw, content_encoding) when is_binary(raw) do
+    if byte_size(raw) > @compressed_limit do
+      {:error, failure(:request_entity_too_large, "compressed_body_too_large", "request body exceeds 512 KiB")}
+    else
+      case normalize_encoding(content_encoding) do
+        :gzip -> gunzip_bounded(raw)
+        :identity -> allow_identity(raw)
+        :other -> {:error, failure(:unsupported_media_type, "unsupported_content_encoding", "only gzip is supported")}
+      end
+    end
+  end
+
+  defp normalize_encoding(nil), do: :identity
+
+  defp normalize_encoding(value) when is_binary(value) do
+    case value |> String.downcase() |> String.trim() do
+      "" -> :identity
+      "identity" -> :identity
+      "gzip" -> :gzip
+      "x-gzip" -> :gzip
+      _other -> :other
+    end
+  end
+
+  defp allow_identity(raw) do
+    if byte_size(raw) <= @decompressed_limit, do: {:ok, raw}, else: oversize()
+  end
+
+  defp gunzip_bounded(raw) do
+    {:ok, z} = {:ok, :zlib.open()}
+
+    try do
+      :ok = :zlib.inflateInit(z, 31)
+      inflate(z, raw, [], 0)
+    rescue
+      _error -> {:error, failure(:bad_request, "invalid_gzip", "request body is not valid gzip")}
+    after
+      :zlib.close(z)
+    end
+  end
+
+  defp inflate(z, <<>>, acc, size) do
+    finalize(:zlib.inflate(z, <<>>), acc, size)
+  end
+
+  defp inflate(z, input, acc, size) do
+    take = min(byte_size(input), @inflate_input)
+    chunk = binary_part(input, 0, take)
+    rest = binary_part(input, take, byte_size(input) - take)
+
+    case :zlib.safeInflate(z, chunk) do
+      {:continue, output} ->
+        case collect(output, acc, size) do
+          {:ok, acc, size} -> inflate(z, rest, acc, size)
+          {:error, _} = error -> error
+        end
+
+      {:finished, output} ->
+        finalize(output, acc, size)
+    end
+  end
+
+  defp finalize(output, acc, size) do
+    case collect(output, acc, size) do
+      {:ok, acc, _size} -> {:ok, IO.iodata_to_binary(Enum.reverse(acc))}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp collect(output, acc, size) do
+    chunk = IO.iodata_to_binary(output)
+    total = size + byte_size(chunk)
+
+    if total > @decompressed_limit do
+      oversize()
+    else
+      {:ok, [chunk | acc], total}
+    end
+  end
+
+  defp oversize do
+    {:error, failure(:request_entity_too_large, "decompressed_body_too_large", "decompressed body exceeds 2 MiB")}
+  end
+
+  defp decode_schema(schema, body, contracts_dir) do
+    case Contracts.decode(schema, body, contracts_dir) do
+      {:ok, decoded} -> {:ok, decoded}
+      {:error, code, message} -> {:error, failure(:unprocessable_entity, Atom.to_string(code), message)}
+    end
+  end
+
+  defp validate_turns(%{"sessions" => sessions}) do
+    turns = Enum.flat_map(sessions, fn session -> session["turns"] || [] end)
+
+    if length(turns) > @max_turns do
+      {:error, failure(:unprocessable_entity, "too_many_turns", "batch exceeds 100 turns")}
+    else
+      Enum.reduce_while(turns, :ok, fn turn, :ok ->
+        case validate_turn(turn) do
+          :ok -> {:cont, :ok}
+          {:error, _} = error -> {:halt, error}
+        end
+      end)
+    end
+  end
+
+  defp validate_turns(_body), do: {:error, failure(:unprocessable_entity, "invalid_request", "sessions are required")}
+
+  defp validate_turn(turn) do
+    content = turn["content_text"] || ""
+    declared = turn["content_sha256"] || ""
+    computed = :sha256 |> :crypto.hash(content) |> Base.encode16(case: :lower)
+
+    cond do
+      byte_size(content) > @max_content_bytes ->
+        {:error, failure(:unprocessable_entity, "content_too_large", "turn content exceeds 32 KiB")}
+
+      declared != computed ->
+        {:error, failure(:unprocessable_entity, "content_sha256_mismatch", "content_sha256 does not match content_text")}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp failure(status, code, detail), do: %{status: status, code: code, detail: detail}
+end

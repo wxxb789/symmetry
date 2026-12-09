@@ -128,6 +128,13 @@ func parseV2Timestamp(raw string) (time.Time, error) {
 	return parsed.UTC(), nil
 }
 
+func wireRunID(runID string) string {
+	if isLowerUUID(runID) {
+		return runID
+	}
+	return ""
+}
+
 func wireHarnessKind(kind string) string {
 	if IsValidWireHarnessKind(kind) {
 		return kind
@@ -464,6 +471,8 @@ func marshalBatch(source BatchSource, incarnationSeq int, turns []CollectedTurn)
 		NativeSessionID: source.NativeSessionID,
 		HarnessKind:     wireHarnessKind(source.HarnessKind),
 		Origin:          source.Origin,
+		RepositorySlug:  truncateUTF8(source.RepositorySlug, MaxRepositorySlugBytes),
+		RunID:           wireRunID(source.RunID),
 		GitBranch:       gitBranch,
 		HeadOID:         headOID,
 		StartedAt:       formatV2Timestamp(startedAt),

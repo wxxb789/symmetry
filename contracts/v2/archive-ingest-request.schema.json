@@ -21,6 +21,8 @@
           "native_session_id": {"type": "string", "minLength": 1, "maxLength": 256},
           "harness_kind": {"type": "string", "enum": ["claude", "codex", "omp", "pi", "omo", "opencode", "dsh", "antigravity"]},
           "origin": {"type": "string", "enum": ["symmetry_run", "local_adhoc"]},
+          "repository_slug": {"type": "string", "minLength": 1, "maxLength": 256},
+          "run_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
           "git_branch": {"type": "string", "maxLength": 255},
           "head_oid": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"},
           "started_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$"},

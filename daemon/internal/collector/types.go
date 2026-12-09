@@ -82,6 +82,8 @@ type ArchiveIngestSession struct {
 	NativeSessionID          string              `json:"native_session_id"`
 	HarnessKind              string              `json:"harness_kind"`
 	Origin                   Origin              `json:"origin"`
+	RepositorySlug           string              `json:"repository_slug,omitempty"`
+	RunID                    string              `json:"run_id,omitempty"`
 	GitBranch                string              `json:"git_branch,omitempty"`
 	HeadOID                  string              `json:"head_oid,omitempty"`
 	StartedAt                string              `json:"started_at"`
