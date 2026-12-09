@@ -244,7 +244,10 @@ defmodule SymmetryControlWeb.RunController do
              after_head: body["after_head"],
              before_status_sha256: body["before_status_sha256"],
              after_status_sha256: body["after_status_sha256"],
+             before_content_sha256: body["before_content_sha256"],
+             after_content_sha256: body["after_content_sha256"],
              mutating_tools: body["mutating_tools"],
+             mutation_evidence_status: body["mutation_evidence_status"],
              workspace_display: body["workspace_display"]
            }) do
         {:ok, receipt} ->

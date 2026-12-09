@@ -295,10 +295,33 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     assert {:ok, completed} =
              Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
                verified_candidate_oid: oid,
+               verified_manifest_sha256: sha,
                target_worktree_id: ctx.wt_b
              })
 
     assert completed.state == "transferred"
+
+    # Replay with missing or mismatched verified_manifest_sha256 MUST fail closed!
+    assert {:error, :invalid_manifest_digest} =
+             Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+               verified_candidate_oid: oid,
+               target_worktree_id: ctx.wt_b
+             })
+
+    assert {:error, :idempotency_conflict} =
+             Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+               verified_candidate_oid: oid,
+               verified_manifest_sha256: String.duplicate("9", 64),
+               target_worktree_id: ctx.wt_b
+             })
+
+    # Exact replay with matching verified_manifest_sha256 stays idempotent.
+    assert {:ok, %{replayed: true, state: "transferred"}} =
+             Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+               verified_candidate_oid: oid,
+               verified_manifest_sha256: sha,
+               target_worktree_id: ctx.wt_b
+             })
 
     assert Repo.one(from(t in "tasks", where: t.id == type(^ctx.task_a, :binary_id), select: t.host_instance_id)) ==
              Ecto.UUID.dump!(ctx.inst_b.id)

@@ -75,7 +75,7 @@ defmodule SymmetryControl.Workrooms.Commands do
     command_id = Support.attr(attrs, :command_id)
     command_seq = Support.attr(attrs, :command_seq)
     outcome = Support.attr(attrs, :outcome)
-    turn_id = Support.attr(attrs, :turn_id)
+    applied_in_turn_id = Support.attr(attrs, :applied_in_turn_id) || Support.attr(attrs, :turn_id)
 
     with {:ok, run_uuid} <- Support.cast_uuid(run_id),
          {:ok, command_uuid} <- Support.cast_uuid(command_id),
@@ -119,7 +119,7 @@ defmodule SymmetryControl.Workrooms.Commands do
             Repo.rollback(:unauthorized)
 
           outcome in @ackable_states ->
-            settle_command_outcome!(room, run, command, outcome, turn_id)
+            settle_command_outcome!(room, run, command, outcome, applied_in_turn_id)
 
           command.state == "pending" ->
             Repo.update_all(
@@ -143,10 +143,11 @@ defmodule SymmetryControl.Workrooms.Commands do
     end
   end
 
-  # P1-07: Keep run_commands.applied_in_turn_id and steer tracker disposition strictly
-  # consistent with Steering receipts. Never mark a steer command `applied` without an
-  # applied_in_turn_id, and always transition the steer tracker alongside `unknown`/`rejected`.
-  defp settle_command_outcome!(room, run, %{kind: "steer"} = command, outcome, turn_id) do
+  # P1-03 & P1-07: One verified steer-settlement policy matching Steering.ack_applied/4.
+  # NEVER substitute command.target_turn_id or run.active_turn_id for daemon-reported
+  # applied_in_turn_id, and NEVER accept `applied` unless the reported turn matches the
+  # intended target_turn_id AND is either the live active turn or the verified last_turn_id.
+  defp settle_command_outcome!(room, run, %{kind: "steer"} = command, outcome, applied_in_turn_id) do
     tracker =
       Repo.one(
         from(e in "execution_requests",
@@ -164,21 +165,27 @@ defmodule SymmetryControl.Workrooms.Commands do
 
     case outcome do
       "applied" ->
-        resolved_turn = turn_id || command.target_turn_id || run.active_turn_id
+        turn_active? = run.active_turn_id == applied_in_turn_id and run.state in ["claimed", "running", "stopping"]
+        historical_turn? = is_nil(run.active_turn_id) and run.last_turn_id == applied_in_turn_id
 
         cond do
-          not is_binary(resolved_turn) or resolved_turn == "" ->
+          not is_binary(applied_in_turn_id) or byte_size(applied_in_turn_id) not in 1..256 ->
             Repo.rollback(:invalid_turn_id)
 
           is_binary(command.target_turn_id) and command.target_turn_id != "" and
-              command.target_turn_id != resolved_turn ->
+              command.target_turn_id != applied_in_turn_id ->
+            Repo.rollback(:turn_mismatch)
+
+          not turn_active? and not historical_turn? ->
             Repo.rollback(:turn_mismatch)
 
           command.state == "applied" ->
-            if command.applied_in_turn_id == resolved_turn, do: :ok, else: Repo.rollback(:idempotency_conflict)
+            if command.applied_in_turn_id == applied_in_turn_id, do: :ok, else: Repo.rollback(:idempotency_conflict)
 
           command.state in ["pending", "dispatched", "unknown"] ->
-            turn_active? = run.active_turn_id == resolved_turn and run.state in ["claimed", "running", "stopping"]
+            if tracker && tracker.disposition not in ["steer", "steer_unknown"] do
+              Repo.rollback(:not_steer_tracker)
+            end
 
             if turn_active? and command.covered_room_seq != run.observed_room_seq + 1 do
               Repo.rollback(:non_contiguous_covered_seq)
@@ -186,7 +193,7 @@ defmodule SymmetryControl.Workrooms.Commands do
 
             Repo.update_all(
               from(c in "run_commands", where: c.id == ^command.id),
-              set: [state: "applied", applied_in_turn_id: resolved_turn, updated_at: Support.now()]
+              set: [state: "applied", applied_in_turn_id: applied_in_turn_id, updated_at: Support.now()]
             )
 
             if tracker do

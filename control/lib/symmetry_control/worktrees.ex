@@ -154,6 +154,12 @@ defmodule SymmetryControl.Worktrees do
   def claim(attrs, %Credential{kind: :instance_token, instance_id: instance_id}) do
     Repo.transaction(fn ->
       instance = instance_row!(instance_id)
+      # Canonical lock ordering: task (if bound) -> worktree -> run -> claim (R2 Snapshot P1 & DB-order P2).
+      # Locking task before worktree matches SnapshotRelay and Admission, preventing any
+      # lock-inversion deadlock while guaranteeing task.worktree_id / host_instance_id are
+      # revalidated under both the task lock and the physical worktree row lock even when
+      # no worktree_claims row exists yet!
+      lock_task_for_run!(attrs["owner_run_id"])
       worktree = worktree_row!(instance.id, attrs["local_worktree_id"])
       run = authoritative_run_row!(instance.id, attrs["owner_run_id"])
 
@@ -349,6 +355,31 @@ defmodule SymmetryControl.Worktrees do
       )
 
     worktree || Repo.rollback(:worktree_not_found)
+  end
+
+  defp lock_task_for_run!(run_id) do
+    case dump_uuid(run_id) do
+      nil ->
+        :ok
+
+      run_bin ->
+        task_id =
+          Repo.one(
+            from r in "runs",
+              join: req in "execution_requests",
+              on: req.id == r.execution_request_id,
+              left_join: wr in "workrooms",
+              on: wr.id == req.workroom_id,
+              where: r.id == ^run_bin,
+              select: coalesce(req.task_id, wr.task_id)
+          )
+
+        if task_id do
+          _ = Repo.one(from t in "tasks", where: t.id == ^task_id, select: t.id, lock: "FOR UPDATE")
+        end
+
+        :ok
+    end
   end
 
   defp authoritative_run_row!(instance_id, run_id) do

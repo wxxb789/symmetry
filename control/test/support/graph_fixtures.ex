@@ -151,19 +151,31 @@ defmodule SymmetryControl.GraphFixtures do
   end
 
   def start_turn(run, attrs \\ %{}) do
-    room_seq =
+    run_row =
       Repo.one(
-        from(w in "workrooms",
-          where: w.id == type(^run.workroom_id, :binary_id),
-          select: w.room_seq
+        from(r in "runs",
+          where: r.id == type(^run.run_id, :binary_id),
+          select: %{observed_room_seq: r.observed_room_seq, seed_room_seq: r.seed_room_seq, last_turn_id: r.last_turn_id}
         )
-      ) || 0
+      )
+
+    default_seed =
+      if is_nil(run_row) or is_nil(run_row.last_turn_id) do
+        Repo.one(
+          from(w in "workrooms",
+            where: w.id == type(^run.workroom_id, :binary_id),
+            select: w.room_seq
+          )
+        ) || 0
+      else
+        max(run_row.observed_room_seq, run_row.seed_room_seq)
+      end
 
     {:ok, receipt} =
       Workrooms.start_turn(run.run_id, run_credential(run), %{
         turn_id: Map.get(attrs, :turn_id, "turn_#{System.unique_integer([:positive])}"),
         steer_mode: Map.get(attrs, :steer_mode, "native_mid_turn"),
-        seed_room_seq: Map.get(attrs, :seed_room_seq, room_seq),
+        seed_room_seq: Map.get(attrs, :seed_room_seq, default_seed),
         runtime_epoch: 0,
         claim_id: run.claim_id,
         generation: 1

@@ -43,9 +43,14 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
         client_msg_id: "p103-1"
       })
 
-    # Admit at room_seq == 1 -> run.seed_room_seq == 1.
+    # P1-01 & P1-03: Admit at room_seq == 1 -> atomically binds writer claim to the new run
+    # without manual acquire_claim, delivers seed_events, and keeps observed_room_seq == 0
+    # until the daemon confirms seed receipt at start_turn!
     {:ok, admitted} = Workrooms.admit_next(ctx.room_a, instance_credential(ctx.inst_a))
     assert admitted["seed_room_seq"] == msg1.seq
+    assert admitted["observed_room_seq"] == 0
+    assert Enum.map(admitted["seed_payload"]["seed_events"], & &1["seq"]) == [msg1.seq]
+    assert Workrooms.fetch_claim(ctx.inst_a.id, ctx.wt_a).owner_run_id == admitted["run_id"]
 
     run_cred = %Credential{
       kind: :run_token,
@@ -54,13 +59,6 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
       user_id: ctx.alice.id,
       raw_token: admitted["run_token"]
     }
-
-    {:ok, _} =
-      Workrooms.acquire_claim(ctx.wt_a, instance_credential(ctx.inst_a), %{
-        run_id: admitted["run_id"],
-        claim_id: admitted["claim_id"],
-        generation: admitted["generation"]
-      })
 
     # New message arrives BEFORE start_turn (room_seq advances to 2).
     {:ok, msg2} =
@@ -71,11 +69,23 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
 
     assert msg2.seq == 2
 
+    # Requesting a seed_room_seq beyond the admitted seed cut (2 > 1) MUST fail closed!
+    assert {:error, :seed_cut_mismatch} =
+             Workrooms.start_turn(admitted["run_id"], run_cred, %{
+               turn_id: "turn-cheat",
+               steer_mode: "native_mid_turn",
+               seed_room_seq: 2,
+               claim_id: admitted["claim_id"],
+               generation: admitted["generation"]
+             })
+
     # start_turn MUST NOT blindly stamp room.room_seq (2); it stays bounded at seed_room_seq (1)!
+    # Notice this succeeds WITHOUT manual acquire_claim because admit_next bound the claim atomically (P1-01).
     {:ok, started} =
       Workrooms.start_turn(admitted["run_id"], run_cred, %{
         turn_id: "turn-a",
         steer_mode: "native_mid_turn",
+        seed_room_seq: admitted["seed_room_seq"],
         claim_id: admitted["claim_id"],
         generation: admitted["generation"]
       })
@@ -103,7 +113,12 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
       Repo.one!(
         from(c in "run_commands",
           where: c.run_id == type(^admitted["run_id"], :binary_id),
-          select: %{id: c.id, target_turn_id: c.target_turn_id, covered_room_seq: c.covered_room_seq}
+          select: %{
+            id: c.id,
+            command_seq: c.command_seq,
+            target_turn_id: c.target_turn_id,
+            covered_room_seq: c.covered_room_seq
+          }
         )
       )
 
@@ -115,6 +130,25 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
                covered_room_seq: cmd.covered_room_seq,
                claim_id: admitted["claim_id"],
                generation: admitted["generation"]
+             })
+
+    # P1-03: Commands.acknowledge MUST NOT substitute command.target_turn_id when turn_id/applied_in_turn_id
+    # is omitted, and MUST reject mismatched or non-active/non-last turns!
+    assert {:error, :invalid_turn_id} =
+             Workrooms.acknowledge_command(ctx.room_a, run_cred, %{
+               run_id: admitted["run_id"],
+               command_id: Ecto.UUID.load!(cmd.id),
+               command_seq: cmd.command_seq,
+               outcome: "applied"
+             })
+
+    assert {:error, :turn_mismatch} =
+             Workrooms.acknowledge_command(ctx.room_a, run_cred, %{
+               run_id: admitted["run_id"],
+               command_id: Ecto.UUID.load!(cmd.id),
+               command_seq: cmd.command_seq,
+               outcome: "applied",
+               applied_in_turn_id: "turn-other"
              })
   end
 
@@ -160,6 +194,12 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
 
     Repo.update_all(from(c in "run_commands", where: c.id == ^cmd_id), set: [state: "applied"])
 
+    {:ok, msg_visible} =
+      Workrooms.post_message(ctx.room_a, user_credential(ctx.alice), %{
+        body: "[discuss] visible context surviving redaction",
+        client_msg_id: "p104-visible"
+      })
+
     {:ok, held} =
       Workrooms.hold_stale_reply(ctx.room_a, r.run_id, run_credential(r), %{
         turn_id: turn.turn_id,
@@ -169,6 +209,7 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     assert held.reconcile_request_id
 
     # Redact msg (seq 1) -> MUST scrub settled run_commands AND execution_requests.seed_payload!
+    # P1-04: Routing metadata (held_event_seq, from_seq, to_seq) MUST survive redaction intact!
     {:ok, _} = Workrooms.redact(ctx.room_a, user_credential(ctx.alice), msg.seq, "leaked secret", "redact-cmd-1")
 
     assert Repo.one!(from(c in "run_commands", where: c.id == ^cmd_id, select: c.payload)) == %{
@@ -176,18 +217,40 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
              "target_seq" => msg.seq
            }
 
-    assert Repo.one!(
-             from(e in "execution_requests",
-               where: e.id == type(^held.reconcile_request_id, :binary_id),
-               select: e.seed_payload
-             )
-           ) == %{"redacted" => true, "target_seq" => msg.seq}
+    scrubbed_seed =
+      Repo.one!(
+        from(e in "execution_requests",
+          where: e.id == type(^held.reconcile_request_id, :binary_id),
+          select: e.seed_payload
+        )
+      )
+
+    assert scrubbed_seed["redacted"] == true
+    assert msg.seq in scrubbed_seed["redacted_seqs"]
+    assert scrubbed_seed["held_event_seq"] == held.seq
+    assert scrubbed_seed["from_seq"] == msg.seq
+    assert scrubbed_seed["to_seq"] == msg_visible.seq
 
     # Admitting a fresh reconcile request loads redacted tombstones instead of raw quarantined text.
     {:ok, admitted} =
       Workrooms.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{request_id: held.reconcile_request_id})
 
-    assert admitted["seed_payload"]["redaction_version"] == 1
+    seed = admitted["seed_payload"]
+    assert seed["redaction_version"] == 1
+    assert seed["held_event_seq"] == held.seq
+    assert seed["from_seq"] == msg.seq
+    assert seed["to_seq"] == admitted["seed_room_seq"]
+    assert seed["held_event"]["seq"] == held.seq
+    assert seed["held_event"]["kind"] == "held_draft"
+
+    tombstone = Enum.find(seed["missed_events"], &(&1["seq"] == msg.seq))
+    assert tombstone["kind"] == "quarantined_tombstone"
+    assert tombstone["redacted_event_id"] == msg.event_id
+    refute Map.has_key?(tombstone, "payload")
+
+    visible = Enum.find(seed["missed_events"], &(&1["seq"] == msg_visible.seq))
+    assert visible["kind"] == "message"
+    assert visible["payload"]["body"] == "[discuss] visible context surviving redaction"
   end
 
   test "P1-08 & P1-11: proactive approval expiry emits Workroom event; writer NO_REPLY requires verified clean before/after evidence",
@@ -226,23 +289,11 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
       set: [observed_room_seq: hd(expired_events)["seq"]]
     )
 
-    # Omitting before/after evidence MUST NOT silently settle a writer NO_REPLY!
+    # Omitting before/after evidence (or providing only porcelain status without content digest)
+    # MUST NOT silently settle a writer NO_REPLY!
     {:ok, unverified} =
       Workrooms.publish_reply(ctx.room_a, r.run_id, run_credential(r), %{
         turn_id: turn.turn_id,
-        body: "NO_REPLY"
-      })
-
-    refute unverified.silent
-    assert unverified.event["kind"] == "system_notice"
-    assert unverified.event["payload"]["evidence_verified"] == false
-
-    # Start next turn and provide daemon-verified clean before/after evidence -> settles silently!
-    turn2 = start_turn(r, %{turn_id: "clean-writer-turn"})
-
-    {:ok, clean} =
-      Workrooms.publish_reply(ctx.room_a, r.run_id, run_credential(r), %{
-        turn_id: turn2.turn_id,
         body: "NO_REPLY",
         before_head: String.duplicate("a", 40),
         after_head: String.duplicate("a", 40),
@@ -251,11 +302,63 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
         mutating_tools: []
       })
 
+    refute unverified.silent
+    assert unverified.event["kind"] == "system_notice"
+    assert unverified.event["payload"]["evidence_verified"] == false
+
+    # Start next turn on a freshly admitted run (or updated watermark after system_notice) to test unknown evidence.
+    Repo.update_all(
+      from(x in "runs", where: x.id == type(^r.run_id, :binary_id)),
+      set: [observed_room_seq: unverified.room_seq]
+    )
+
+    turn2 = start_turn(r, %{turn_id: "clean-writer-turn"})
+
+    {:ok, unknown_ev} =
+      Workrooms.publish_reply(ctx.room_a, r.run_id, run_credential(r), %{
+        turn_id: turn2.turn_id,
+        body: "NO_REPLY",
+        before_head: String.duplicate("a", 40),
+        after_head: String.duplicate("a", 40),
+        before_status_sha256: String.duplicate("b", 64),
+        after_status_sha256: String.duplicate("b", 64),
+        before_content_sha256: String.duplicate("c", 64),
+        after_content_sha256: String.duplicate("c", 64),
+        mutating_tools: [],
+        mutation_evidence_status: "unknown"
+      })
+
+    refute unknown_ev.silent
+    assert unknown_ev.event["payload"]["evidence_verified"] == false
+
+    Repo.update_all(
+      from(x in "runs", where: x.id == type(^r.run_id, :binary_id)),
+      set: [observed_room_seq: unknown_ev.room_seq]
+    )
+
+    # Start next turn and provide daemon-verified clean before/after HEAD + status + content digest
+    # AND explicitly observed empty mutating_tools -> settles silently!
+    turn3 = start_turn(r, %{turn_id: "verified-clean-writer-turn"})
+
+    {:ok, clean} =
+      Workrooms.publish_reply(ctx.room_a, r.run_id, run_credential(r), %{
+        turn_id: turn3.turn_id,
+        body: "NO_REPLY",
+        before_head: String.duplicate("a", 40),
+        after_head: String.duplicate("a", 40),
+        before_status_sha256: String.duplicate("b", 64),
+        after_status_sha256: String.duplicate("b", 64),
+        before_content_sha256: String.duplicate("c", 64),
+        after_content_sha256: String.duplicate("c", 64),
+        mutating_tools: []
+      })
+
     assert clean.silent == true
     assert clean.event == nil
   end
 
-  test "New P1 snapshot_relay: rejects live writer on source, unowned destination worktree, and expired consent", ctx do
+  test "New P1 snapshot_relay: requires verified_manifest_sha256 on first acceptance and replay, rejects live writer & foreign dest",
+       ctx do
     oid = String.duplicate("a", 40)
     sha = String.duplicate("b", 64)
 
@@ -266,6 +369,11 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
         target_instance_id: ctx.inst_b.id
       })
 
+    # Before consent, reading grant shows consented: false.
+    {:ok, grant_before} = Workrooms.get_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b))
+    assert grant_before["state"] == "staged"
+    assert grant_before["consented"] == false
+
     {:ok, _} =
       Workrooms.consent_relay_transfer(staged["transfer_id"], user_credential(ctx.alice), %{
         candidate_oid: oid,
@@ -273,10 +381,32 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
         target_instance_id: ctx.inst_b.id
       })
 
+    # After consent, target daemon can read committed consent grant BEFORE materializing.
+    {:ok, grant_after} = Workrooms.get_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b))
+    assert grant_after["state"] == "consented"
+    assert grant_after["consented"] == true
+    assert grant_after["file_manifest_sha256"] == sha
+
+    # Missing verified_manifest_sha256 MUST fail closed!
+    assert {:error, :invalid_manifest_digest} =
+             Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+               verified_candidate_oid: oid,
+               target_worktree_id: ctx.wt_b
+             })
+
+    # Mismatched verified_manifest_sha256 MUST fail closed!
+    assert {:error, :relay_candidate_mismatch} =
+             Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
+               verified_candidate_oid: oid,
+               verified_manifest_sha256: String.duplicate("9", 64),
+               target_worktree_id: ctx.wt_b
+             })
+
     # Destination worktree owned by Instance A (NOT Instance B) MUST fail closed!
     assert {:error, :worktree_not_found} =
              Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
                verified_candidate_oid: oid,
+               verified_manifest_sha256: sha,
                target_worktree_id: ctx.wt_a
              })
 
@@ -287,6 +417,7 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     assert {:error, :worktree_claimed} =
              Workrooms.complete_relay_transfer(staged["transfer_id"], instance_credential(ctx.inst_b), %{
                verified_candidate_oid: oid,
+               verified_manifest_sha256: sha,
                target_worktree_id: ctx.wt_b
              })
 

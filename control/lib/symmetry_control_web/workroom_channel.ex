@@ -23,7 +23,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   @revalidate_interval_ms 60_000
   @stale_approval_sweep_ms 30_000
 
-  intercept(["room:event", "run:token_delta", "run:turn_started", "run:command"])
+  intercept(["room:event", "run:token_delta", "run:turn_started", "run:command", "room:diff_updated"])
 
   @impl true
   def join("workroom:" <> workroom_id, payload, socket) do
@@ -134,7 +134,6 @@ defmodule SymmetryControlWeb.WorkroomChannel do
         to_agent_profile: payload["to_agent_profile"],
         expected_driver_revision: payload["expected_driver_revision"],
         source_session_id: payload["source_session_id"],
-        source_end_offset: payload["source_end_offset"],
         client_command_id: payload["client_command_id"]
       })
     end)
@@ -212,9 +211,10 @@ defmodule SymmetryControlWeb.WorkroomChannel do
         case authorize_chunk(socket, run_id, turn_id) do
           :ok ->
             stream_key = {socket.assigns.workroom_id, run_id, turn_id}
-            producer_id = payload["producer_id"] || socket.assigns.producer_id
+            # P2-03: Always use the server-owned producer lease assigned at join (never caller-supplied producer_id).
+            producer_id = socket.assigns.producer_id
 
-            case ChunkTracker.advance(stream_key, producer_id, chunk_seq) do
+            case ChunkTracker.advance(stream_key, producer_id, chunk_seq, self()) do
               :ok ->
                 Endpoint.broadcast(
                   "workroom:" <> socket.assigns.workroom_id,
@@ -263,6 +263,25 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     else
       false -> {:reply, error(:turn_not_active), socket}
       {:error, reason} -> {:reply, error(reason), socket}
+    end
+  end
+
+  # P2-09: Live daemon-reported Diff projection over Channel (persists to worktrees.read_only
+  # and broadcasts `room:diff_updated` to all connected Workroom subscribers).
+  defp dispatch("run:diff_update", payload, socket) do
+    if socket.assigns.credential_kind == :instance_token do
+      room_task_id = socket.assigns[:task_id] || (Workrooms.room(socket.assigns.workroom_id) || %{})[:task_id]
+
+      if is_nil(room_task_id) do
+        {:reply, error(:task_required), socket}
+      else
+        case Workrooms.report_diff_projection(room_task_id, socket.assigns.credential, payload) do
+          {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
+          {:error, reason} -> {:reply, error(reason), socket}
+        end
+      end
+    else
+      {:reply, error(:unauthorized_credential_class), socket}
     end
   end
 
@@ -355,8 +374,22 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     {:noreply, socket}
   end
 
+  def handle_out("room:diff_updated", payload, socket) do
+    push(socket, "room:diff_updated", stringify(payload))
+    {:noreply, socket}
+  end
+
   @impl true
-  def terminate(_reason, _socket), do: :ok
+  def terminate(_reason, socket) do
+    # P2-03: Release server-owned producer lease on disconnect so a legitimate
+    # reconnect can resume streaming at last+1 or reset cleanly without waiting
+    # for turn finalization, while preserving monotonic watermark tracking.
+    if producer_id = socket.assigns[:producer_id] do
+      ChunkTracker.release_producer(producer_id)
+    end
+
+    :ok
+  end
 
   defp revalidate(socket) do
     UserSocket.revalidate_transport(socket)

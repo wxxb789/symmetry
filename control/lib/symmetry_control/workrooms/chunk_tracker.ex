@@ -5,8 +5,8 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
   Owns the named ETS table independently of any Channel process lifetime so a
   joining/disconnecting browser or daemon channel never wipes live chunk marks.
   Each active `(workroom_id, run_id, turn_id)` stream is bound to a single
-  producer incarnation (`producer_id`, e.g. channel pid / socket transport id)
-  until the turn finalizes or the producer restarts cleanly.
+  server-owned producer lease (`producer_id`, channel pid + monotonic incarnation)
+  with safe reconnect continuation/reset when the prior producer terminates.
   """
 
   use GenServer
@@ -33,22 +33,52 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
 
   @doc """
   Advances the monotonic chunk sequence for `{workroom_id, run_id, turn_id}`
-  bound to `producer_id`.
+  bound to server-owned `producer_id` (optionally linked to `owner_pid`).
 
   Enforces:
   - First chunk (`chunk_seq == 1`) claims the stream for `producer_id`.
-  - Subsequent chunks MUST come from the same `producer_id` and equal `last + 1`.
-  - If a different `producer_id` attempts to write to an already-claimed turn
-    stream, it fails closed with `{:error, :producer_mismatch}`.
+  - While the owning producer is active (not released and its `owner_pid`, if any,
+    is alive), subsequent chunks MUST come from the same `producer_id` and equal `last + 1`.
+    A different live producer fails closed with `{:error, :producer_mismatch}`.
+  - Once the previous producer has released the lease (e.g. clean `terminate/2` or dead pid),
+    a legitimate reconnect with a fresh server-owned `producer_id` may safely resume
+    strictly at `last + 1` (continuation) OR at `chunk_seq == 1` (explicit reset) and
+    acquires the lease for itself (blocking any competing socket).
   """
-  @spec advance({String.t(), String.t(), String.t()}, String.t(), pos_integer()) ::
+  @spec advance({String.t(), String.t(), String.t()}, String.t(), pos_integer(), pid() | nil) ::
           :ok | {:error, pos_integer()} | {:error, :producer_mismatch}
-  def advance({room_id, run_id, turn_id}, producer_id, chunk_seq)
+  def advance({room_id, run_id, turn_id}, producer_id, chunk_seq, owner_pid \\ nil)
       when is_binary(room_id) and is_binary(run_id) and is_binary(turn_id) and is_binary(producer_id) and
              is_integer(chunk_seq) and chunk_seq >= 1 do
     table = ensure_table()
     key = flat_key(room_id, run_id, turn_id)
-    do_advance(table, key, producer_id, chunk_seq)
+    do_advance(table, key, producer_id, owner_pid, chunk_seq)
+  end
+
+  @doc """
+  Releases producer ownership held by `producer_id` (called from `WorkroomChannel.terminate/2`)
+  while preserving the stream's last `chunk_seq` watermark so a reconnecting producer can
+  resume cleanly at `last + 1` (or reset at `1`) without losing sequence tracking.
+  """
+  @spec release_producer(String.t()) :: :ok
+  def release_producer(producer_id) when is_binary(producer_id) do
+    case :ets.whereis(@table) do
+      :undefined ->
+        :ok
+
+      table ->
+        table
+        |> :ets.tab2list()
+        |> Enum.each(fn
+          {key, ^producer_id, _pid, last} ->
+            :ets.select_replace(table, [{{key, producer_id, :_, last}, [], [{{key, nil, nil, last}}]}])
+
+          _other ->
+            :ok
+        end)
+
+        :ok
+    end
   end
 
   @spec clear({String.t(), String.t(), String.t()}) :: :ok
@@ -74,7 +104,8 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
 
         table
         |> :ets.tab2list()
-        |> Enum.each(fn {k, _owner, _seq} ->
+        |> Enum.each(fn entry ->
+          k = elem(entry, 0)
           if is_binary(k) and String.starts_with?(k, prefix), do: :ets.delete(table, k)
         end)
 
@@ -82,32 +113,53 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
     end
   end
 
-  defp do_advance(table, key, producer_id, chunk_seq) do
+  defp do_advance(table, key, producer_id, owner_pid, chunk_seq) do
     case :ets.lookup(table, key) do
       [] when chunk_seq == 1 ->
-        if :ets.insert_new(table, {key, producer_id, 1}) do
+        if :ets.insert_new(table, {key, producer_id, owner_pid, 1}) do
           :ok
         else
-          do_advance(table, key, producer_id, chunk_seq)
+          do_advance(table, key, producer_id, owner_pid, chunk_seq)
         end
 
       [] ->
         {:error, 1}
 
-      [{^key, ^producer_id, last}] when chunk_seq == last + 1 ->
-        if :ets.select_replace(table, [{{key, producer_id, last}, [], [{{key, producer_id, chunk_seq}}]}]) == 1 do
+      [{^key, ^producer_id, existing_pid, last}] when chunk_seq == last + 1 ->
+        if :ets.select_replace(table, [
+             {{key, producer_id, existing_pid, last}, [], [{{key, producer_id, owner_pid, chunk_seq}}]}
+           ]) == 1 do
           :ok
         else
-          do_advance(table, key, producer_id, chunk_seq)
+          do_advance(table, key, producer_id, owner_pid, chunk_seq)
         end
 
-      [{^key, ^producer_id, last}] ->
+      [{^key, ^producer_id, _existing_pid, last}] ->
         {:error, last + 1}
 
-      [{^key, _other_producer, _last}] ->
-        {:error, :producer_mismatch}
+      [{^key, other_producer, other_pid, last}] ->
+        if producer_released_or_dead?(other_producer, other_pid) do
+          # Safe reconnect continuation (last + 1) or explicit stream reset (1).
+          if chunk_seq == last + 1 or chunk_seq == 1 do
+            if :ets.select_replace(table, [
+                 {{key, other_producer, other_pid, last}, [], [{{key, producer_id, owner_pid, chunk_seq}}]}
+               ]) == 1 do
+              :ok
+            else
+              do_advance(table, key, producer_id, owner_pid, chunk_seq)
+            end
+          else
+            {:error, last + 1}
+          end
+        else
+          {:error, :producer_mismatch}
+        end
     end
   end
+
+  defp producer_released_or_dead?(nil, _pid), do: true
+  defp producer_released_or_dead?(_producer, pid) when is_pid(pid), do: not Process.alive?(pid)
+  defp producer_released_or_dead?(_producer, _nil_pid), do: false
 
   defp flat_key(room_id, run_id, turn_id), do: room_id <> ":" <> run_id <> ":" <> turn_id
 

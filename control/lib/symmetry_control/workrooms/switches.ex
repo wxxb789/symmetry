@@ -43,8 +43,10 @@ defmodule SymmetryControl.Workrooms.Switches do
 
   defp do_initiate(task_id, credential, to_profile, from_run_id, expected_revision, attrs) do
     client_cmd_id = Support.attr(attrs, :client_command_id)
-    source_end_offset = Support.attr(attrs, :source_end_offset)
 
+    # P2-07 & P2-05: Browser callers never supply trusted source_end_offset; only
+    # authoritative Control/daemon observed sequence is persisted, and every accepted
+    # semantic input is hashed into the switch receipt canonical digest.
     req_digest =
       CanonicalJson.sha256(%{
         "task_id" => task_id,
@@ -81,7 +83,6 @@ defmodule SymmetryControl.Workrooms.Switches do
               to_profile,
               from_run_id,
               expected_revision,
-              source_end_offset,
               client_cmd_id,
               req_digest
             )
@@ -103,7 +104,6 @@ defmodule SymmetryControl.Workrooms.Switches do
          to_profile,
          from_run_id,
          expected_revision,
-         source_end_offset,
          client_cmd_id,
          req_digest
        ) do
@@ -159,13 +159,9 @@ defmodule SymmetryControl.Workrooms.Switches do
           non_empty(run.harness_session_id) ||
             non_empty(Map.get(claim.owner_fence, "owner_session_id"))
 
-        # P2-05: Record daemon-observed source_end_offset (preferring verified offset or observed_room_seq).
-        verified_offset =
-          if is_integer(source_end_offset) and source_end_offset >= 0 do
-            source_end_offset
-          else
-            run.observed_room_seq
-          end
+        # P2-05 & P2-07: Persist authoritative Control/daemon-observed watermark only
+        # (never untrusted browser-supplied source_end_offset).
+        verified_offset = run.observed_room_seq
 
         Repo.insert_all("agent_switch_handoffs", [
           %{

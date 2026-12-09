@@ -773,24 +773,33 @@ defmodule SymmetryControl.Workrooms.Messages do
     after_head = Support.attr(attrs, :after_head)
     before_status = Support.attr(attrs, :before_status_sha256)
     after_status = Support.attr(attrs, :after_status_sha256)
-    mutating_tools = attrs |> Support.attr(:mutating_tools, []) |> List.wrap() |> Enum.filter(&is_binary/1)
+    before_content = Support.attr(attrs, :before_content_sha256)
+    after_content = Support.attr(attrs, :after_content_sha256)
+    raw_tools = Support.attr(attrs, :mutating_tools)
+    tools_observed = is_list(raw_tools) and Enum.all?(raw_tools, &is_binary/1)
+    mutating_tools = if tools_observed, do: raw_tools, else: []
+    evidence_source = Support.attr(attrs, :mutation_evidence_status)
     mutated_files = extract_mutated_file_count(attrs)
 
     head_changed = is_binary(before_head) and is_binary(after_head) and before_head != after_head
     status_changed = is_binary(before_status) and is_binary(after_status) and before_status != after_status
+    content_changed = is_binary(before_content) and is_binary(after_content) and before_content != after_content
+    evidence_unavailable = evidence_source in ["unknown", "unreadable", "missing", "unavailable"]
 
-    has_before_after_proof =
-      is_binary(before_head) and is_binary(after_head) and is_binary(before_status) and is_binary(after_status)
+    has_head_proof = valid_git_oid?(before_head) and valid_git_oid?(after_head)
+    has_status_proof = valid_sha256?(before_status) and valid_sha256?(after_status)
+    has_content_proof = valid_sha256?(before_content) and valid_sha256?(after_content)
 
-    explicit_tool_evidence = not is_nil(Support.attr(attrs, :mutating_tools))
+    mutated = mutated_files > 0 or head_changed or status_changed or content_changed or mutating_tools != []
 
-    mutated = mutated_files > 0 or head_changed or status_changed or mutating_tools != []
-
-    # P1-11: For a writer run, silent NO_REPLY requires daemon-observed before/after worktree
-    # evidence AND tool evidence proving zero mutations; never silently default omitted counts to 0!
+    # P1-11: Distinguish unknown/missing/unreadable mutation evidence from measured zero!
+    # Silent NO_REPLY on a writer run requires explicit daemon-observed before/after HEAD,
+    # worktree content digest (detecting edits to already-dirty files), status digest, AND
+    # an explicitly observed empty mutating_tools list with no unavailable marker.
     clean_proven =
       if access_mode == "writer" do
-        has_before_after_proof and explicit_tool_evidence and not mutated
+        has_head_proof and has_status_proof and has_content_proof and tools_observed and
+          not evidence_unavailable and not mutated
       else
         not mutated
       end
@@ -800,9 +809,16 @@ defmodule SymmetryControl.Workrooms.Messages do
       clean_proven: clean_proven,
       mutated_files: mutated_files,
       head_changed: head_changed,
+      content_changed: content_changed,
       mutating_tools: mutating_tools
     }
   end
+
+  defp valid_git_oid?(value) when is_binary(value), do: Regex.match?(~r/^[0-9a-f]{40}([0-9a-f]{24})?$/, value)
+  defp valid_git_oid?(_), do: false
+
+  defp valid_sha256?(value) when is_binary(value), do: Regex.match?(~r/^[0-9a-f]{64}$/, value)
+  defp valid_sha256?(_), do: false
 
   defp extract_mutated_file_count(attrs) do
     cond do
@@ -831,6 +847,9 @@ defmodule SymmetryControl.Workrooms.Messages do
 
       evidence.head_changed ->
         "[System] #{profile} updated Git HEAD without prose comment"
+
+      evidence.content_changed ->
+        "[System] #{profile} modified worktree file contents without prose comment"
 
       evidence.mutating_tools != [] ->
         "[System] #{profile} invoked mutating tools (#{Enum.join(evidence.mutating_tools, ", ")}) without prose comment"

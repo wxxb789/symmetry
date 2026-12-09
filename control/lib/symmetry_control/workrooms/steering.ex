@@ -360,23 +360,39 @@ defmodule SymmetryControl.Workrooms.Steering do
           Repo.rollback(:invalid_seed_room_seq)
         end
 
-        # On first turn of a claimed run, do not exceed the admission seed_room_seq unless
-        # admission had seed_room_seq == 0 and the daemon explicitly presents its verified
-        # room cut fetched via join/events.
-        if run.state == "claimed" and run.seed_room_seq > 0 and requested_seed_seq > run.seed_room_seq do
-          Repo.rollback(:seed_cut_mismatch)
+        # P1-03: On first turn of an admitted ("claimed") run, the daemon's seed receipt
+        # MUST NOT exceed the authoritative seed_room_seq delivered at admission.
+        # On subsequent turns of an already-running run, freshness can advance ONLY through
+        # verified steer application receipts (runs.observed_room_seq), never by requesting
+        # an arbitrary higher room_seq on start_turn!
+        if run.state == "claimed" do
+          if run.seed_room_seq > 0 and requested_seed_seq > run.seed_room_seq do
+            Repo.rollback(:seed_cut_mismatch)
+          end
+
+          requested_seed_seq
+        else
+          verified_floor = max(run.observed_room_seq, run.seed_room_seq)
+
+          if requested_seed_seq > verified_floor and verified_floor > 0 do
+            Repo.rollback(:seed_cut_mismatch)
+          end
+
+          if verified_floor == 0 and run.last_turn_id != nil and requested_seed_seq > 0 do
+            Repo.rollback(:seed_cut_mismatch)
+          end
+
+          requested_seed_seq
         end
 
-        requested_seed_seq
-
       run.state == "claimed" ->
-        # First turn uses the durable seed_room_seq recorded at admission (never advances to
-        # a newer room.room_seq posted between admission and start_turn).
+        # First turn without an explicit seed_room_seq receipt uses the run's durable
+        # admitted seed_room_seq (bounded by room_seq, never silently advancing beyond admission).
         min(run.seed_room_seq, room.room_seq)
 
       true ->
-        # Subsequent turns on an already-running run start from the run's last verified
-        # observed_room_seq unless the daemon proves a newer seed cut explicitly.
+        # Subsequent turns on an already-running run stay strictly at their last verified
+        # observed_room_seq / seed_room_seq (never jumping ahead without a steer receipt).
         min(max(run.observed_room_seq, run.seed_room_seq), room.room_seq)
     end
   end

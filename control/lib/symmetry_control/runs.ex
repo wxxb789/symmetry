@@ -343,15 +343,38 @@ defmodule SymmetryControl.Runs do
   def record_progress(_run_id, _attrs, _credential), do: {:error, :unauthorized}
 
   defp progress_transaction(run_id, attrs, credential) do
-    Repo.transaction(fn ->
-      run = lock_run!(run_id)
-      request = lock_request!(run.execution_request_id)
-      lease = lock_lease!(run)
-      authorize_locked_lease!(run, lease, credential)
-      authorize_runtime_epoch!(lease, Map.get(attrs, :runtime_epoch, :required))
-      authorize_progress!(run, request, lease)
-      apply_progress(run, attrs)
-    end)
+    result =
+      Repo.transaction(fn ->
+        {_task, room} = lock_task_and_room_if_present(run_id)
+        run = lock_run!(run_id)
+        request = lock_request!(run.execution_request_id)
+        lease = lock_lease!(run)
+        authorize_locked_lease!(run, lease, credential)
+        authorize_runtime_epoch!(lease, Map.get(attrs, :runtime_epoch, :required))
+
+        if DateTime.after?(now(), lease.expires_at) do
+          # P1-08: Lease expiry observed in the run lifecycle itself expires pending approvals
+          # durably even when zero Phoenix Channels are open.
+          approval_events = expire_pending_approvals!(room, run.id)
+          {:lease_expired, approval_events}
+        else
+          authorize_progress!(run, request, lease)
+          apply_progress(run, attrs)
+          {:ok, []}
+        end
+      end)
+
+    case result do
+      {:ok, {:ok, _events}} ->
+        {:ok, :ok}
+
+      {:ok, {:lease_expired, approval_events}} ->
+        Enum.each(approval_events, &EventLog.broadcast/1)
+        {:error, :lease_expired}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   defp authorize_progress!(run, request, lease) do

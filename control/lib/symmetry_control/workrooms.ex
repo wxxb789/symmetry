@@ -48,8 +48,10 @@ defmodule SymmetryControl.Workrooms do
   defdelegate initiate_switch(task_id, credential, attrs), to: Switches, as: :initiate
   defdelegate complete_switch(switch_id, credential, body), to: Switches, as: :complete
   defdelegate stage_relay_candidate(task_id, credential, attrs), to: SnapshotRelay, as: :stage_candidate
+  defdelegate get_relay_transfer(transfer_id, credential), to: SnapshotRelay, as: :get_transfer
   defdelegate consent_relay_transfer(transfer_id, credential, attrs), to: SnapshotRelay, as: :consent
   defdelegate complete_relay_transfer(transfer_id, credential, attrs), to: SnapshotRelay, as: :complete_transfer
+  defdelegate report_diff_projection(task_id, credential, attrs), to: SnapshotRelay, as: :report_diff_projection
   defdelegate redact(workroom_id, credential, seq, reason \\ nil, client_command_id \\ nil), to: Redaction
   defdelegate request_approval(workroom_id, run_id, credential, attrs), to: Approvals, as: :request
 
@@ -58,6 +60,7 @@ defmodule SymmetryControl.Workrooms do
     as: :resolve
 
   defdelegate expire_stale_approvals(workroom_id), to: Approvals, as: :expire_stale_for_room
+  defdelegate expire_all_stale_approvals(), to: Approvals, as: :expire_all_stale
   defdelegate join_payload(workroom_id, credential, after_seq, redaction_version), to: Query, as: :join
   defdelegate events(workroom_id, credential, opts), to: Query
   defdelegate pending_commands(workroom_id, credential), to: Commands, as: :pending

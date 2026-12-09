@@ -178,27 +178,10 @@ defmodule SymmetryControl.Workrooms.EventLog do
       set: [missed_events: %{}, workspace_display: nil, updated_at: Support.now()]
     )
 
-    # P1-06: Scrub execution_requests.seed_payload referencing this redacted event or held draft
-    # (either directly via cause_event_seq, held_event_seq, or missed range [from_seq, to_seq]).
-    Repo.update_all(
-      from(e in "execution_requests",
-        where:
-          e.workroom_id == type(^room.id, :binary_id) and
-            not is_nil(e.seed_payload) and
-            (e.cause_event_seq == ^seq or
-               fragment("(?->>'held_event_seq')::bigint = ?", e.seed_payload, ^seq) or
-               fragment(
-                 "(jsonb_exists(?, 'from_seq') AND jsonb_exists(?, 'to_seq') AND (?->>'from_seq')::bigint <= ? AND (?->>'to_seq')::bigint >= ?)",
-                 e.seed_payload,
-                 e.seed_payload,
-                 e.seed_payload,
-                 ^seq,
-                 e.seed_payload,
-                 ^seq
-               ))
-      ),
-      set: [seed_payload: %{"redacted" => true, "target_seq" => seq}, updated_at: Support.now()]
-    )
+    # P1-04 & P1-06: Scrub execution_requests.seed_payload referencing this redacted event or held draft
+    # WITHOUT wiping nonsecret reconciliation routing metadata (held_event_seq, from_seq, to_seq).
+    # Redact ONLY the matching event payload / embedded text copies and record a redacted tombstone entry.
+    scrub_seed_payloads!(room.id, seq, event.id)
 
     {updated, _rows} =
       Repo.update_all(
@@ -221,6 +204,94 @@ defmodule SymmetryControl.Workrooms.EventLog do
         "reason" => reason
       }
     })
+  end
+
+  defp scrub_seed_payloads!(room_id, seq, event_id) do
+    now = Support.now()
+
+    rows =
+      Repo.all(
+        from(e in "execution_requests",
+          where:
+            e.workroom_id == type(^room_id, :binary_id) and
+              not is_nil(e.seed_payload) and
+              (e.cause_event_seq == ^seq or
+                 fragment("(?->>'held_event_seq')::bigint = ?", e.seed_payload, ^seq) or
+                 fragment(
+                   "(jsonb_exists(?, 'from_seq') AND jsonb_exists(?, 'to_seq') AND (?->>'from_seq')::bigint <= ? AND (?->>'to_seq')::bigint >= ?)",
+                   e.seed_payload,
+                   e.seed_payload,
+                   e.seed_payload,
+                   ^seq,
+                   e.seed_payload,
+                   ^seq
+                 )),
+          select: %{id: e.id, seed_payload: e.seed_payload},
+          lock: "FOR UPDATE"
+        )
+      )
+
+    tombstone = %{
+      "seq" => seq,
+      "id" => event_id,
+      "kind" => "quarantined_tombstone",
+      "redacted_event_id" => event_id
+    }
+
+    Enum.each(rows, fn %{id: id, seed_payload: payload} ->
+      scrubbed = scrub_single_seed_payload(payload, seq, tombstone)
+
+      Repo.update_all(
+        from(e in "execution_requests", where: e.id == ^id),
+        set: [seed_payload: scrubbed, updated_at: now]
+      )
+    end)
+  end
+
+  defp scrub_single_seed_payload(%{} = payload, seq, tombstone) do
+    redacted_seqs =
+      payload
+      |> Map.get("redacted_seqs", [])
+      |> List.wrap()
+      |> Kernel.++([seq])
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    payload
+    |> Map.delete("body")
+    |> Map.delete("diff_summary")
+    |> update_embedded_event("held_event", seq, tombstone)
+    |> update_embedded_event_list("missed_events", seq, tombstone)
+    |> update_embedded_event_list("seed_events", seq, tombstone)
+    |> Map.put("redacted", true)
+    |> Map.put("redacted_seqs", redacted_seqs)
+  end
+
+  defp scrub_single_seed_payload(_other, seq, _tombstone) do
+    %{"redacted" => true, "redacted_seqs" => [seq]}
+  end
+
+  defp update_embedded_event(payload, key, seq, tombstone) do
+    case Map.get(payload, key) do
+      %{"seq" => ^seq} -> Map.put(payload, key, tombstone)
+      _ -> payload
+    end
+  end
+
+  defp update_embedded_event_list(payload, key, seq, tombstone) do
+    case Map.get(payload, key) do
+      list when is_list(list) ->
+        updated =
+          Enum.map(list, fn
+            %{"seq" => ^seq} -> tombstone
+            other -> other
+          end)
+
+        Map.put(payload, key, updated)
+
+      _ ->
+        payload
+    end
   end
 
   @spec list(String.t(), keyword()) :: %{events: [map()], redaction_version: non_neg_integer()}

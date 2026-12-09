@@ -106,7 +106,9 @@ defmodule SymmetryControlWeb.Router do
     put "/receipts/switch-completion/:switch_id", WorkroomController, :switch_completion
     post "/workrooms/:workroom_id/admit", WorkroomController, :admit_next
     post "/tasks/:task_id/relay-transfers", WorkroomController, :stage_relay_candidate
+    get "/relay-transfers/:transfer_id", WorkroomController, :show_relay_transfer
     post "/relay-transfers/:transfer_id/complete", WorkroomController, :complete_relay_transfer
+    put "/tasks/:task_id/diff", WorkroomController, :update_diff_projection
   end
 
   scope "/api/v2", SymmetryControlWeb do

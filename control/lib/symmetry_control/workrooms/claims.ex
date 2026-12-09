@@ -19,7 +19,12 @@ defmodule SymmetryControl.Workrooms.Claims do
   @spec acquire(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def acquire(worktree_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs) do
     Repo.transaction(fn ->
-      run = Support.lock_run!(Support.attr(attrs, :run_id))
+      # Canonical lock ordering: task (if bound) -> worktree -> run -> claim (R2 Snapshot P1 & DB-order P2).
+      run_id = Support.attr(attrs, :run_id)
+      lock_task_for_run!(run_id)
+      ensure_worktree_owned!(worktree_id, instance_id)
+
+      run = Support.lock_run!(run_id)
       Support.authorize_run_owner!(run, credential)
 
       if run.instance_id != instance_id, do: Repo.rollback(:unauthorized)
@@ -34,7 +39,6 @@ defmodule SymmetryControl.Workrooms.Claims do
         Repo.rollback(:ownership_lost)
       end
 
-      ensure_worktree_owned!(worktree_id, instance_id)
       claim = lock_or_insert_claim!(instance_id, worktree_id)
       fence = fence(attrs, run)
 
@@ -167,11 +171,38 @@ defmodule SymmetryControl.Workrooms.Claims do
              where:
                w.id == type(^Support.uuid!(worktree_id), :binary_id) and
                  w.instance_id == type(^instance_id, :binary_id),
-             select: w.id
+             select: w.id,
+             lock: "FOR UPDATE"
            )
          )
        ) do
       Repo.rollback(:worktree_not_found)
+    end
+  end
+
+  defp lock_task_for_run!(run_id) do
+    case Support.cast_uuid(run_id) do
+      {:ok, uuid} ->
+        task_id =
+          Repo.one(
+            from(r in "runs",
+              join: req in "execution_requests",
+              on: req.id == r.execution_request_id,
+              left_join: wr in "workrooms",
+              on: wr.id == req.workroom_id,
+              where: r.id == type(^uuid, :binary_id),
+              select: coalesce(req.task_id, wr.task_id)
+            )
+          )
+
+        if task_id do
+          _ = Repo.one(from(t in "tasks", where: t.id == ^task_id, select: t.id, lock: "FOR UPDATE"))
+        end
+
+        :ok
+
+      :error ->
+        :ok
     end
   end
 

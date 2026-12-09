@@ -90,6 +90,9 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       run1_id: world.run1.run_id,
       run2_id: world.run2.run_id,
       reconciles: 0,
+      pending_reconcile_id: nil,
+      lease_expired: false,
+      pending_approval_id: nil,
       counter: 0
     }
   end
@@ -98,16 +101,41 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     base = [:post_mention, :post_default, :competing_claim_attempt]
 
     base
-    |> maybe(model.active_turn == nil and model.owner == model.run1_id and model.switch_state == nil, :start_turn)
-    |> maybe(model.active_turn != nil and model.observed == model.room_seq, :publish)
-    |> maybe(model.active_turn != nil and model.observed < model.room_seq, :hold)
     |> maybe(
-      model.active_turn != nil and model.command_id != nil and model.command_status in [:none, :unknown] and
+      model.active_turn == nil and model.owner == model.run1_id and model.switch_state == nil and not model.lease_expired,
+      :start_turn
+    )
+    |> maybe(
+      model.active_turn != nil and model.observed == model.room_seq and not model.lease_expired,
+      :publish
+    )
+    |> maybe(
+      model.active_turn != nil and model.observed < model.room_seq and not model.lease_expired,
+      :hold
+    )
+    |> maybe(model.pending_reconcile_id != nil, :run_chained_reconcile)
+    |> maybe(
+      model.active_turn != nil and not model.lease_expired and model.command_id != nil and
+        model.command_status in [:none, :unknown] and
         model.command_covered != nil and model.command_covered == model.observed + 1,
       :ack
     )
-    |> maybe(model.active_turn != nil and model.command_id != nil and model.command_status == :none, :resolve_not_applied)
-    |> maybe(model.active_turn != nil and model.command_id != nil and model.command_status == :none, :resolve_unknown)
+    |> maybe(
+      model.active_turn != nil and not model.lease_expired and model.command_id != nil and
+        model.command_status == :none,
+      :resolve_not_applied
+    )
+    |> maybe(
+      model.active_turn != nil and not model.lease_expired and model.command_id != nil and
+        model.command_status == :none,
+      :resolve_unknown
+    )
+    |> maybe(
+      model.active_turn != nil and not model.lease_expired and model.pending_approval_id == nil and
+        model.switch_state == nil,
+      :request_approval_and_expire_lease
+    )
+    |> maybe(model.lease_expired, :renew_lease)
     |> maybe(model.owner == nil and model.switch_state == nil, :acquire_run2)
     |> maybe(model.owner == model.run2_id and model.switch_state == nil, :release)
     |> maybe(model.owner == model.run1_id and model.switch_id == nil, :switch_initiate)
@@ -190,13 +218,15 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       Workrooms.start_turn(world.run1.run_id, run_credential(world.run1), %{
         turn_id: "turn-#{model.counter}",
         steer_mode: "native_mid_turn",
-        seed_room_seq: model.room_seq,
         runtime_epoch: 0,
         claim_id: world.run1.claim_id,
         generation: 1
       })
 
-    bump(%{model | active_turn: "turn-#{model.counter}", observed: model.room_seq})
+    observed =
+      Repo.one!(from(r in "runs", where: r.id == type(^world.run1.run_id, :binary_id), select: r.observed_room_seq))
+
+    bump(%{model | active_turn: "turn-#{model.counter}", observed: observed})
   end
 
   defp apply_operation(operation, model, world) when operation in [:post_mention, :post_default] do
@@ -239,7 +269,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     assert current_owner(world) == owner_before
     assert_one_owner(world)
 
-    bump(%{model | room_seq: receipt.seq, hops: receipt.agent_hops_remaining, active_turn: nil})
+    bump(%{model | room_seq: receipt.seq, hops: receipt.agent_hops_remaining, active_turn: nil, pending_approval_id: nil})
   end
 
   defp apply_operation(:hold, model, world) do
@@ -259,7 +289,14 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
       assert receipt.state == "held_for_human"
     end
 
-    bump(%{model | room_seq: receipt.seq, active_turn: nil, reconciles: model.reconciles + 1})
+    bump(%{
+      model
+      | room_seq: receipt.seq,
+        active_turn: nil,
+        pending_approval_id: nil,
+        reconciles: model.reconciles + 1,
+        pending_reconcile_id: receipt.reconcile_request_id
+    })
   end
 
   defp apply_operation(:ack, model, world) do
@@ -433,6 +470,17 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
     if wake_request?(world.room, "pi") do
       assert model.switch_state == "completed"
     end
+
+    # I2: Reconcile attempts per root request never exceed 2.
+    reconciles =
+      Repo.aggregate(
+        from(e in "execution_requests",
+          where: e.root_request_id == type(^world.run1.request_id, :binary_id) and e.kind == "reconcile_draft"
+        ),
+        :count
+      )
+
+    assert reconciles <= 2
   end
 
   defp assert_dispositions!(room, cause_seq) do

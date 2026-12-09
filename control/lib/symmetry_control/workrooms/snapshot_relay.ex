@@ -41,13 +41,16 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
 
       true ->
         Repo.transaction(fn ->
-          # Canonical lock ordering: task -> room -> claim (New P2).
+          # Canonical lock ordering: task -> room -> worktree -> claim (New P2).
           {task, room} = Support.lock_task_and_room_by_task!(task_id)
           Driver.authorize_task_member!(task, credential)
 
           if task.host_instance_id != source_instance_id or is_nil(task.worktree_id) do
             Repo.rollback(:host_instance_mismatch)
           end
+
+          # Lock parent worktree row so absent claim rows cannot race with a first writer.
+          lock_worktrees_sorted!([{source_instance_id, task.worktree_id}])
 
           # Staging requires no active writer holding the worktree claim on source instance.
           claim =
@@ -198,7 +201,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     result =
       Repo.transaction(fn ->
         transfer_peek = fetch_transfer!(transfer_id)
-        # Canonical lock ordering: task -> room -> transfer -> source/target claims (New P2).
+        # Canonical lock ordering: task -> room -> transfer -> sorted worktrees -> sorted claims (R2 P1 & DB-order P2).
         {task, room} = Support.lock_task_and_room_by_task!(transfer_peek.task_id)
         Driver.authorize_task_member!(task, credential)
         transfer = lock_transfer!(transfer_id)
@@ -208,7 +211,13 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
           transfer.target_instance_id != target_instance_id ->
             Repo.rollback(:unauthorized)
 
+          # R2 Control snapshot P1: Require exact verified_manifest_sha256 on BOTH first
+          # completion acceptance AND transferred replay!
+          not valid_sha256?(verified_manifest_sha) ->
+            Repo.rollback(:invalid_manifest_digest)
+
           transfer.state == "transferred" and verified_oid == transfer.candidate_oid and
+            verified_manifest_sha == transfer.file_manifest_sha256 and
               transfer.verified_target_worktree_id == target_worktree_id ->
             %{replayed: true, transfer_id: transfer.id, state: "transferred", event: nil}
 
@@ -224,7 +233,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
           verified_oid != transfer.candidate_oid ->
             Repo.rollback(:relay_candidate_mismatch)
 
-          is_binary(verified_manifest_sha) and verified_manifest_sha != transfer.file_manifest_sha256 ->
+          verified_manifest_sha != transfer.file_manifest_sha256 ->
             Repo.rollback(:relay_candidate_mismatch)
 
           # New P1: Revalidate current task source binding before rebinding!
@@ -239,23 +248,34 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             Repo.rollback(:worktree_not_found)
 
           true ->
-            # New P1: Lock source claim and NEVER clear a live writer or active switch on a transfer receipt!
-            source_claim = lock_claim(transfer.source_instance_id, transfer.source_worktree_id)
+            # R2 Control snapshot P1 + R2 DB-order P2:
+            # Lock BOTH existing parent `worktrees` rows in deterministic sorted UUID order
+            # (min(src_id, dst_id), max(src_id, dst_id)) BEFORE checking/locking `worktree_claims`.
+            # Because `Worktrees.claim/2`, `Claims.acquire/3`, and `Admission.admit_next/3` also
+            # lock the parent `worktrees` row before reading/inserting a claim:
+            #   1) An absent claim row is fenced against concurrent first-writer insertion; and
+            #   2) Opposite-direction transfers (A -> B and B -> A) lock in the exact same order
+            #      and never deadlock!
+            # Note: lock worktrees BEFORE checking claims; re-verify task binding matches source!
+            pairs =
+              [
+                {transfer.source_instance_id, transfer.source_worktree_id},
+                {target_instance_id, target_worktree_id}
+              ]
+              |> Enum.uniq_by(fn {_inst, wt_id} -> wt_id end)
+              |> Enum.sort_by(fn {_inst, wt_id} -> wt_id end)
 
-            if source_claim &&
-                 (not is_nil(source_claim.owner_run_id) or not is_nil(source_claim.active_switch_id) or
-                    not is_nil(source_claim.fenced_until_stop_of_run_id)) do
-              Repo.rollback(:worktree_claimed)
-            end
+            lock_worktrees_sorted!(pairs)
 
-            # Also lock destination claim and ensure destination worktree is free of any active writer/switch.
-            target_claim = lock_claim(target_instance_id, target_worktree_id)
+            Enum.each(pairs, fn {inst_id, wt_id} ->
+              claim = lock_claim(inst_id, wt_id)
 
-            if target_claim &&
-                 (not is_nil(target_claim.owner_run_id) or not is_nil(target_claim.active_switch_id) or
-                    not is_nil(target_claim.fenced_until_stop_of_run_id)) do
-              Repo.rollback(:worktree_claimed)
-            end
+              if claim &&
+                   (not is_nil(claim.owner_run_id) or not is_nil(claim.active_switch_id) or
+                      not is_nil(claim.fenced_until_stop_of_run_id)) do
+                Repo.rollback(:worktree_claimed)
+              end
+            end)
 
             # Rebind task host_instance_id + worktree_id only after both sides & consent are verified.
 
@@ -340,6 +360,38 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             w.instance_id == type(^Support.uuid!(instance_id), :binary_id)
       )
     )
+  end
+
+  defp lock_worktrees_sorted!(pairs) do
+    pairs
+    |> Enum.uniq_by(fn {_inst, wt_id} -> wt_id end)
+    |> Enum.sort_by(fn {_inst, wt_id} -> wt_id end)
+    |> Enum.each(fn {inst_id, wt_id} ->
+      case Repo.one(
+             from(w in "worktrees",
+               where:
+                 w.id == type(^Support.uuid!(wt_id), :binary_id) and
+                   w.instance_id == type(^Support.uuid!(inst_id), :binary_id),
+               select: w.id,
+               lock: "FOR UPDATE"
+             )
+           ) do
+        nil -> Repo.rollback(:worktree_not_found)
+        _id -> :ok
+      end
+    end)
+  end
+
+  defp authorize_transfer_reader?(row, %Credential{kind: :instance_token, instance_id: instance_id}) do
+    instance_id == Support.uuid_string(row.source_instance_id) or
+      instance_id == Support.uuid_string(row.target_instance_id)
+  end
+
+  defp authorize_transfer_reader?(row, %Credential{kind: :user_session, user_id: user_id}) do
+    case Repo.one(from(t in "tasks", where: t.id == ^row.task_id, select: t.project_id)) do
+      nil -> false
+      project_id -> Support.project_member?(Support.uuid_string(project_id), user_id)
+    end
   end
 
   defp lock_claim(instance_id, worktree_id) do

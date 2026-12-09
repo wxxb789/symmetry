@@ -229,6 +229,10 @@ defmodule SymmetryControl.Workrooms.Approvals do
   @doc """
   Proactively expires pending tool approval requests whose owning run lease has
   already expired, emitting durable `approval_state` expiry events (P1-08).
+
+  Re-verifies lease, run state, and turn state INSIDE the DB transaction AFTER
+  acquiring the run, lease, and approval row locks so a concurrently renewed lease
+  or active turn is never erroneously expired.
   """
   @spec expire_stale_for_room(String.t()) :: {:ok, [map()]} | {:error, term()}
   def expire_stale_for_room(workroom_id) do
@@ -238,7 +242,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
       Repo.transaction(fn ->
         {_task, room} = Support.lock_task_and_room!(workroom_id)
 
-        stale_run_ids =
+        candidate_run_ids =
           Repo.all(
             from(a in "approval_requests",
               join: r in "runs",
@@ -249,7 +253,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
                 a.workroom_id == type(^room.id, :binary_id) and
                   a.status == "pending" and
                   (r.state not in ^@active_states or is_nil(l.expires_at) or l.expires_at < ^now or
-                     r.active_turn_id != a.turn_id),
+                     is_nil(r.active_turn_id) or r.active_turn_id != a.turn_id),
               distinct: true,
               order_by: [asc: r.id],
               select: r.id
@@ -257,10 +261,37 @@ defmodule SymmetryControl.Workrooms.Approvals do
           )
 
         {events, _seq} =
-          Enum.map_reduce(stale_run_ids, room.room_seq, fn run_id_bin, seq ->
+          Enum.map_reduce(candidate_run_ids, room.room_seq, fn run_id_bin, seq ->
             run_id = Support.uuid_string(run_id_bin)
-            _run = Support.lock_run!(run_id)
-            expired = expire_for_run!(%{room | room_seq: seq}, run_id)
+            # Canonical lock ordering: task -> room -> run -> lease -> approvals (P1-08, New P2).
+            run = Support.lock_run!(run_id)
+            lease = Support.lock_run_lease!(run)
+            locked_now = Support.now()
+
+            pending =
+              Repo.all(
+                from(a in "approval_requests",
+                  where:
+                    a.workroom_id == type(^room.id, :binary_id) and
+                      a.run_id == type(^Support.uuid!(run_id), :binary_id) and
+                      a.status == "pending",
+                  order_by: [asc: a.id],
+                  select: %{id: a.id, turn_id: a.turn_id},
+                  lock: "FOR UPDATE"
+                )
+              )
+
+            run_stale? =
+              run.state not in @active_states or is_nil(lease) or
+                DateTime.after?(locked_now, lease.expires_at) or
+                switch_fenced?(room.task_id)
+
+            stale_rows =
+              Enum.filter(pending, fn row ->
+                run_stale? or is_nil(run.active_turn_id) or run.active_turn_id != row.turn_id
+              end)
+
+            expired = expire_locked_rows!(%{room | room_seq: seq}, run_id, stale_rows, locked_now)
 
             last_seq =
               case List.last(expired) do
@@ -289,16 +320,21 @@ defmodule SymmetryControl.Workrooms.Approvals do
           where:
             a.workroom_id == type(^room.id, :binary_id) and a.run_id == type(^Support.uuid!(run_id), :binary_id) and
               a.status == "pending",
+          order_by: [asc: a.id],
           select: %{id: a.id, turn_id: a.turn_id},
           lock: "FOR UPDATE"
         )
       )
 
+    expire_locked_rows!(room, run_id, rows, Support.now())
+  end
+
+  defp expire_locked_rows!(room, run_id, rows, now) do
     {events, _seq} =
       Enum.map_reduce(rows, room.room_seq, fn row, seq ->
         Repo.update_all(
           from(a in "approval_requests", where: a.id == ^row.id),
-          set: [status: "expired", resolved_at: Support.now()]
+          set: [status: "expired", resolved_at: now]
         )
 
         event =

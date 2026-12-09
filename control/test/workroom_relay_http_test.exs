@@ -216,4 +216,64 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
              )
            ) == "abort"
   end
+
+  test "P2-09 HTTP: live diff projection PUT and relay transfer grant GET endpoints", ctx do
+    head = String.duplicate("e", 40)
+
+    diff_conn =
+      build_conn()
+      |> send_bearer(ctx.instance_token)
+      |> json_put("/api/v2/tasks/#{ctx.task}/diff", %{
+        "branch" => "feat/http-diff",
+        "head" => head,
+        "dirty" => true,
+        "changed_paths" => 1,
+        "diff_stat" => " README.md | 1 +",
+        "patch_preview" => "+hello"
+      })
+
+    assert diff_conn.status == 200
+    assert json_body(diff_conn)["diff"]["head"] == head
+    assert json_body(diff_conn)["diff"]["diff_stat"] =~ "README.md"
+
+    {inst_b, inst_b_token} = instance(ctx.bob)
+    oid = String.duplicate("a", 40)
+    sha = String.duplicate("b", 64)
+
+    stage_conn =
+      build_conn()
+      |> send_bearer(ctx.instance_token)
+      |> json_post("/api/v2/tasks/#{ctx.task}/relay-transfers", %{
+        "candidate_oid" => oid,
+        "file_manifest_sha256" => sha,
+        "target_instance_id" => inst_b.id
+      })
+
+    assert stage_conn.status == 200
+    transfer_id = json_body(stage_conn)["transfer_id"]
+
+    consent_conn =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> send_csrf(ctx.alice_token)
+      |> json_post("/api/v2/relay-transfers/#{transfer_id}/consent", %{
+        "candidate_oid" => oid,
+        "file_manifest_sha256" => sha,
+        "target_instance_id" => inst_b.id
+      })
+
+    assert consent_conn.status == 200
+
+    grant_conn =
+      build_conn()
+      |> send_bearer(inst_b_token)
+      |> get("/api/v2/relay-transfers/#{transfer_id}")
+
+    assert grant_conn.status == 200
+    grant_body = json_body(grant_conn)
+    assert grant_body["consented"] == true
+    assert grant_body["state"] == "consented"
+    assert grant_body["candidate_oid"] == oid
+    assert grant_body["file_manifest_sha256"] == sha
+  end
 end
