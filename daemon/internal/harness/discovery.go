@@ -596,15 +596,24 @@ func nonEmptyStringField(item map[string]any, key string) bool {
 	return ok && strings.TrimSpace(text) != ""
 }
 
-// openCodeLineModel matches OpenCode's native `opencode models` line output:
-// one `providerID/id` identifier per line (non-empty providerID + `/` +
-// non-empty model id), cleanly rejecting bare words, prose, and malformed
-// numeric scalars like `1e++` or `1e999`.
-var openCodeLineModel = regexp.MustCompile(`^[a-zA-Z0-9._-]+/[a-zA-Z0-9._:-]+$`)
+// openCodeProviderID matches OpenCode's native `providerID` prefix before the
+// first `/` in `opencode models` line output.
+var openCodeProviderID = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+
+// openCodeModelSuffix matches OpenCode's opaque model ID suffix after the
+// first `/` (which explicitly permits nested `/` segments such as
+// `openrouter/anthropic/claude-sonnet-5.5` and optional `:variant` suffixes).
+var openCodeModelSuffix = regexp.MustCompile(`^[a-zA-Z0-9._:@+/-]+$`)
+
+// numericLikeScalar matches bare numbers and malformed/incomplete scientific
+// notation fragments (e.g. `1e+`, `1e999`, `-3.14`, `0.5e-`) that must never
+// be misclassified as model identifiers in JSON or line-mode outputs.
+var numericLikeScalar = regexp.MustCompile(`^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]*)?$`)
 
 // parseModelsLines reads one `providerID/id` identity per line from OpenCode's
 // dedicated `opencode models` command. Prose, flags, option examples, and
-// non-native scalars are rejected by requiring the native `providerID/id` format.
+// non-native scalars are rejected by splitting on the first `/` and validating
+// both providerID and the (possibly nested) model suffix.
 func parseModelsLines(raw []byte) []Model {
 	found := map[string]string{}
 	for _, line := range strings.Split(string(raw), "\n") {
@@ -612,11 +621,17 @@ func parseModelsLines(raw []byte) []Model {
 		if line == "" || strings.Contains(line, " ") || strings.Contains(line, "\t") {
 			continue
 		}
-		if len(line) < 3 || len(line) > 64 || !openCodeLineModel.MatchString(line) {
+		if len(line) < 3 || len(line) > 64 {
 			continue
 		}
 		provider, id, ok := strings.Cut(line, "/")
 		if !ok || provider == "" || id == "" || strings.HasPrefix(provider, "-") || strings.HasPrefix(provider, ".") || strings.HasPrefix(id, "-") || strings.HasPrefix(id, ".") {
+			continue
+		}
+		if !openCodeProviderID.MatchString(provider) || !openCodeModelSuffix.MatchString(id) {
+			continue
+		}
+		if strings.HasPrefix(id, "/") || strings.HasSuffix(id, "/") || strings.Contains(id, "//") {
 			continue
 		}
 		if !modelToken(line) {
@@ -628,7 +643,8 @@ func parseModelsLines(raw []byte) []Model {
 }
 
 // modelToken accepts structured model identifiers and rejects prose words,
-// flags, placeholders, and values that cannot be model identities.
+// flags, placeholders, bare/malformed numeric scalars, and values that cannot
+// be model identities.
 func modelToken(token string) bool {
 	if len(token) < 3 || len(token) > 64 {
 		return false
@@ -637,6 +653,9 @@ func modelToken(token string) bool {
 		return false
 	}
 	if strings.ContainsAny(token, " \t\r\n\\") {
+		return false
+	}
+	if numericLikeScalar.MatchString(token) {
 		return false
 	}
 	hasLetter, hasDigit, hasSeparator := false, false, false

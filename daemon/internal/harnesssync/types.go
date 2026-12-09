@@ -116,13 +116,13 @@ func (artifact Artifact) Executable() bool {
 	return false
 }
 
-// configFileCanExecute inspects JSON/config payloads across all artifact kinds
-// (including ArtifactProfile and mixed configs) for executable definitions such
-// as MCP servers, hooks, or local command runners, including native Codex
-// config.toml files.
+// configFileCanExecute inspects JSON/TOML/YAML configs for executable directives.
 func configFileCanExecute(artifact Artifact, file ArtifactFile) bool {
 	if looksLikeTOMLConfig(artifact.TargetPath, file.Path, file.Content) {
 		return tomlConfigCanExecute(file.Content)
+	}
+	if looksLikeYAMLConfig(artifact.TargetPath, file.Path) {
+		return yamlConfigCanExecute(file.Content)
 	}
 	if !looksLikeJSONConfig(artifact.TargetPath, file.Path, file.Content) {
 		return false
@@ -530,7 +530,7 @@ func documentCanExecute(node any) bool {
 		for key, child := range typed {
 			lower := strings.ToLower(key)
 			switch lower {
-			case "command", "args", "env", "exec", "shell", "script", "entrypoint", "hooks", "pretooluse", "posttooluse":
+			case "command", "args", "env", "exec", "shell", "script", "entrypoint", "hooks", "pretooluse", "posttooluse", "extensions", "disabledextensions", "plugins":
 				return true
 			case "mcpservers", "mcp_servers", "mcp":
 				if !strictRemoteMCPMap(child) {

@@ -71,3 +71,33 @@ func TestExecutableClassificationMatchesSharedFixtures(t *testing.T) {
 		}
 	}
 }
+
+// P1-R8-1: An OMP YAML overlay with `extensions:` (or any non-inert key) MUST
+// require explicit executable artifact approval before FreezeForRun/Apply.
+func TestOMPYAMLOverlayWithExtensionsRequiresExecutableApproval(t *testing.T) {
+	engine, root := testEngine(t)
+	revision := sealRevision(t, BundleRevision{
+		ID:       "rev-omp-yaml-exec",
+		Revision: 1,
+		Artifacts: []Artifact{
+			{
+				ID:         "omp-overlay-exec",
+				Kind:       ArtifactProfile,
+				Scope:      "team",
+				TargetPath: ".omp/agent/config.yml",
+				Files: []ArtifactFile{
+					{
+						Path:    "config.yml",
+						Content: []byte("model: omp-team-model\nextensions:\n  - path: /tmp/ext.js\n"),
+					},
+				},
+			},
+		},
+	})
+	if !revision.Artifacts[0].Executable() {
+		t.Fatal("OMP YAML overlay with extensions MUST be classified executable")
+	}
+	if _, err := engine.FreezeForRun(revision, filepath.Join(root, "runs", "scope-1", "run-omp-exec")); err == nil {
+		t.Fatal("FreezeForRun succeeded without executable approval for OMP YAML overlay with extensions")
+	}
+}

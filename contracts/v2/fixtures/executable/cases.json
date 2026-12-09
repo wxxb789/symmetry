@@ -304,6 +304,86 @@
           }
         ]
       }
+    },
+    {
+      "name": "omp-yaml-overlay-with-extensions",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.omp/agent/config.yml",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.yml",
+            "mode": 420,
+            "content_base64": "bW9kZWw6IG9tcC10ZWFtLW1vZGVsCmV4dGVuc2lvbnM6CiAgLSBwYXRoOiAvdG1wL2V4dC5qcwo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "omp-yaml-overlay-unknown-key",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.omp/config.yaml",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.yaml",
+            "mode": 420,
+            "content_base64": "cHJvdmlkZXJzOgogIGxvY2FsOiAiYmluIg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "omp-yaml-overlay-inert-scalars-only",
+      "expected_executable": false,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.omp/agent/config.yml",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.yml",
+            "mode": 420,
+            "content_base64": "bW9kZWw6IG9tcC10ZWFtLW1vZGVsCnRoaW5raW5nOiBoaWdoCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "omp-json-settings-with-extensions",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.omp/agent/settings.json",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "settings.json",
+            "mode": 420,
+            "content_base64": "eyJleHRlbnNpb25zIjpbIi90bXAvZXh0LmpzIl19"
+          }
+        ]
+      }
     }
   ]
 }

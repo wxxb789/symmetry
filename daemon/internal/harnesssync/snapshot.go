@@ -660,7 +660,7 @@ func bindInstanceLocalIntoRoot(
 		}
 	case "omp":
 		if ompDir := projectedDirs["PI_CONFIG_DIR"]; hasPlannedFor(planned, "PI_CONFIG_DIR") {
-			args, err := ompInstanceLocalArgs(ompDir, planned)
+			args, err := ompInstanceLocalArgs(runRoot, ompDir, planned)
 			if err != nil {
 				return LocalRunBinding{}, err
 			}
@@ -714,6 +714,11 @@ func piInstanceLocalArgs(piDir string, planned []plannedNativeFile) ([]string, e
 				return nil, fmt.Errorf("bind pi instance_local settings.json: %w", err)
 			}
 			args = append(args, flagArgs...)
+		case lower == "mcp.json" || strings.HasSuffix(lower, "/mcp.json"):
+			return nil, fmt.Errorf(
+				"bind pi instance_local %s: Pi 1.8.0 has no non-auth CLI flag to bind frozen mcp.json without overriding PI_CODING_AGENT_DIR; use team_credential mode or a consented project/user mcp.json flow",
+				item.destRel,
+			)
 		case item.kind == ArtifactSkill || strings.HasPrefix(lower, "skills/"):
 			skillRoots[projectedCollectionDir(piDir, item.destRel, "skills")] = struct{}{}
 		case strings.HasPrefix(lower, "prompts/") || strings.HasPrefix(lower, "prompt-templates/"):
@@ -789,10 +794,15 @@ func piSettingsArgs(raw []byte) ([]string, error) {
 // `--append-system-prompt`) while leaving PI_CONFIG_DIR, PI_CODING_AGENT_DIR,
 // and OMP_PROFILE completely untouched so default AND named profiles open their
 // native SQLite `agent.db` directly.
-func ompInstanceLocalArgs(ompDir string, planned []plannedNativeFile) ([]string, error) {
+//
+// Because OMP v19.4.9 registers `--append-system-prompt` as a scalar string
+// flag (last flag wins), when 1+ frozen OMP rules exist we materialize a single
+// deterministic run-private file containing every rule in sorted path order and
+// pass `--append-system-prompt` exactly once.
+func ompInstanceLocalArgs(runRoot *os.Root, ompDir string, planned []plannedNativeFile) ([]string, error) {
 	var configPaths []string
 	skillRoots := map[string]struct{}{}
-	var rules []string
+	var rules []plannedNativeFile
 
 	for _, item := range planned {
 		if item.envKey != "PI_CONFIG_DIR" {
@@ -806,7 +816,7 @@ func ompInstanceLocalArgs(ompDir string, planned []plannedNativeFile) ([]string,
 		case item.kind == ArtifactSkill || strings.HasPrefix(lower, "skills/"):
 			skillRoots[projectedCollectionDir(ompDir, item.destRel, "skills")] = struct{}{}
 		case item.kind == ArtifactRule || strings.HasSuffix(lower, ".md"):
-			rules = append(rules, full)
+			rules = append(rules, item)
 		}
 	}
 
@@ -818,9 +828,25 @@ func ompInstanceLocalArgs(ompDir string, planned []plannedNativeFile) ([]string,
 	for _, dir := range sortedMapKeys(skillRoots) {
 		args = append(args, "--skill", dir)
 	}
-	sort.Strings(rules)
-	for _, rulePath := range rules {
-		args = append(args, "--append-system-prompt", rulePath)
+	if len(rules) > 0 {
+		sort.Slice(rules, func(i, j int) bool {
+			return rules[i].destRel < rules[j].destRel
+		})
+		var combined strings.Builder
+		for i, rule := range rules {
+			if i > 0 {
+				combined.WriteString("\n\n---\n\n")
+			}
+			combined.Write(rule.content)
+			if len(rule.content) > 0 && rule.content[len(rule.content)-1] != '\n' {
+				combined.WriteByte('\n')
+			}
+		}
+		const combinedRel = "omp-combined-append-system.md"
+		if err := writeFileAtomically(runRoot, combinedRel, []byte(combined.String()), 0o600, false); err != nil {
+			return nil, fmt.Errorf("write combined OMP append-system-prompt: %w", err)
+		}
+		args = append(args, "--append-system-prompt", filepath.Join(runRoot.Name(), combinedRel))
 	}
 	return args, nil
 }

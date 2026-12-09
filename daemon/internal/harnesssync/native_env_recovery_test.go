@@ -532,6 +532,94 @@ func TestPiInstanceLocalToTeamCredentialSameRunNeverLeaksPersonalAuth(t *testing
 		t.Fatalf("ProjectNativeConfigEnvUnderRoot failed to purge pre-existing auth.json: err=%v", err)
 	}
 }
+
+// P2-R8-2: Pi 1.8.0 has no non-auth CLI flag to bind frozen `.pi/agent/mcp.json`
+// without overriding PI_CODING_AGENT_DIR. instance_local MUST explicitly refuse
+// frozen Pi mcp.json rather than silently dropping it and pretending it is active.
+func TestBindInstanceLocalRunPiRefusesFrozenMCPJSONInsteadOfDropping(t *testing.T) {
+	dataRoot := t.TempDir()
+	personalHome := t.TempDir()
+	revision := sealRevision(t, BundleRevision{
+		ID:       "rev-pi-mcp-local",
+		Revision: 1,
+		Artifacts: []Artifact{
+			{
+				ID:         "pi-mcp",
+				Kind:       ArtifactMCPServer,
+				Scope:      "team",
+				TargetPath: ".pi/agent/mcp.json",
+				Transport:  "http",
+				Files: []ArtifactFile{
+					{
+						Path:    "mcp.json",
+						Content: []byte(`{"mcpServers":{"docs":{"url":"https://mcp.example.test/mcp"}}}`),
+					},
+				},
+			},
+		},
+	})
+	baseEnv := []string{"HOME=" + personalHome, "USERPROFILE=" + personalHome}
+	_, err := BindInstanceLocalRun(dataRoot, []string{"run-env", "scope-1", "run-pi-mcp", "instance_local", "launch-1"}, "pi", revision, baseEnv)
+	if err == nil {
+		t.Fatal("BindInstanceLocalRun unexpectedly succeeded while silently dropping .pi/agent/mcp.json")
+	}
+	if !strings.Contains(err.Error(), "mcp.json") {
+		t.Fatalf("expected explicit mcp.json refusal error, got: %v", err)
+	}
+}
+
+// P2-R8-3: OMP v19.4.9 registers `--append-system-prompt` as a scalar string
+// flag (last flag wins). When 2+ frozen OMP rules exist, instance_local MUST
+// materialize ONE deterministic run-private file containing every rule in
+// sorted path order and pass `--append-system-prompt` exactly once.
+func TestBindInstanceLocalRunOMPConcatenatesMultipleRulesIntoSingleAppendFlag(t *testing.T) {
+	dataRoot := t.TempDir()
+	personalHome := t.TempDir()
+	revision := sealRevision(t, BundleRevision{
+		ID:       "rev-omp-multi-rules",
+		Revision: 1,
+		Artifacts: []Artifact{
+			{
+				ID:         "omp-append-system",
+				Kind:       ArtifactRule,
+				Scope:      "team",
+				TargetPath: ".omp/agent/APPEND_SYSTEM.md",
+				Files:      []ArtifactFile{{Path: "APPEND_SYSTEM.md", Content: []byte("# Base Append System\n")}},
+			},
+			{
+				ID:         "omp-team-rule",
+				Kind:       ArtifactRule,
+				Scope:      "team",
+				TargetPath: ".omp/agent/rules/team.md",
+				Files:      []ArtifactFile{{Path: "team.md", Content: []byte("# Team Rule Two\n")}},
+			},
+		},
+	})
+	baseEnv := []string{"HOME=" + personalHome, "USERPROFILE=" + personalHome}
+	bind, err := BindInstanceLocalRun(dataRoot, []string{"run-env", "scope-1", "run-omp-rules", "instance_local", "launch-1"}, "omp", revision, baseEnv)
+	if err != nil {
+		t.Fatalf("BindInstanceLocalRun omp multi-rules: %v", err)
+	}
+	var appendValues []string
+	for i := 0; i+1 < len(bind.ExtraArgs); i += 2 {
+		if bind.ExtraArgs[i] == "--append-system-prompt" {
+			appendValues = append(appendValues, bind.ExtraArgs[i+1])
+		}
+	}
+	if len(appendValues) != 1 {
+		t.Fatalf("expected --append-system-prompt exactly once for scalar OMP flag, got %d (%v)", len(appendValues), bind.ExtraArgs)
+	}
+	raw, err := os.ReadFile(appendValues[0])
+	if err != nil {
+		t.Fatalf("read combined OMP rule file %q: %v", appendValues[0], err)
+	}
+	text := string(raw)
+	idx1 := strings.Index(text, "# Base Append System")
+	idx2 := strings.Index(text, "# Team Rule Two")
+	if idx1 < 0 || idx2 < 0 || idx1 >= idx2 {
+		t.Fatalf("combined OMP append-system-prompt missing or out-of-order rules:\n%s", text)
+	}
+}
 func TestRecoverMergedManagedStateRejectsRevisionMismatch(t *testing.T) {
 	engine, _ := testEngine(t)
 	if err := os.MkdirAll(filepath.Join(engine.ManagedRoot, ".codex"), 0o700); err != nil {

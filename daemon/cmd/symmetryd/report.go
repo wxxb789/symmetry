@@ -473,11 +473,18 @@ func releaseWriter(
 		return nil, fmt.Errorf("%w: receipt launch %q does not match active launch %q", state.ErrWorktreeReleaseNotProven, receipt.LaunchID, lock.LaunchID)
 	}
 
-	if err := sendWorktreeRelease(ctx, runtime, receipt); err != nil {
-		return nil, err
+	// Local run-env cleanup is authorized by the matching durable stop receipt
+	// alone and MUST run independently of whether Control accepts the network
+	// release (outage, 5xx, or permanent 409 fence rejection).
+	purgeErr := purgeStaleLaunchRunEnv(runtime.enrollment.Scope(), receipt.OwnerRunID, receipt.LaunchID)
+	if purgeErr != nil {
+		purgeErr = fmt.Errorf("purge stopped launch run-env for run %s launch %s: %w", receipt.OwnerRunID, receipt.LaunchID, purgeErr)
 	}
-	if err := purgeStaleLaunchRunEnv(runtime.enrollment.Scope(), receipt.OwnerRunID, receipt.LaunchID); err != nil {
-		return nil, fmt.Errorf("purge stopped launch run-env for run %s launch %s: %w", receipt.OwnerRunID, receipt.LaunchID, err)
+	if err := sendWorktreeRelease(ctx, runtime, receipt); err != nil {
+		return nil, errors.Join(purgeErr, err)
+	}
+	if purgeErr != nil {
+		return nil, purgeErr
 	}
 	if err := runtime.store.AcknowledgeWorktreeRelease(ctx, worktreeID, runID, receipt.LaunchID, receipt.ReceiptID, utcNow()); err != nil {
 		return nil, err
@@ -533,12 +540,25 @@ func replayWorktreeReleases(ctx context.Context, runtime *daemonRuntime, stdout 
 	var failures []error
 	for _, receipt := range pending {
 		current := receipt
+		// Verify the stop receipt still matches any active lock incarnation before
+		// touching local run-env or releasing.
+		if lock, found, err := runtime.store.WorktreeLockFor(ctx, receipt.WorktreeID); err != nil {
+			failures = append(failures, err)
+			continue
+		} else if found && lock.OwnerRunID == receipt.OwnerRunID && lock.LaunchID != "" && receipt.LaunchID != lock.LaunchID {
+			continue
+		}
+		// Always attempt local run-env cleanup independently of Control release
+		// network success so a stopped launch overlay never survives an outage.
+		purgeErr := purgeStaleLaunchRunEnv(runtime.enrollment.Scope(), receipt.OwnerRunID, receipt.LaunchID)
+		if purgeErr != nil {
+			failures = append(failures, fmt.Errorf("purge stopped launch run-env for run %s launch %s: %w", receipt.OwnerRunID, receipt.LaunchID, purgeErr))
+		}
 		if err := sendWorktreeRelease(ctx, runtime, &current); err != nil {
 			failures = append(failures, err)
 			continue
 		}
-		if err := purgeStaleLaunchRunEnv(runtime.enrollment.Scope(), receipt.OwnerRunID, receipt.LaunchID); err != nil {
-			failures = append(failures, fmt.Errorf("purge stopped launch run-env for run %s launch %s: %w", receipt.OwnerRunID, receipt.LaunchID, err))
+		if purgeErr != nil {
 			continue
 		}
 		if err := runtime.store.AcknowledgeWorktreeRelease(ctx, receipt.WorktreeID, receipt.OwnerRunID, receipt.LaunchID, receipt.ReceiptID, utcNow()); err != nil {
@@ -546,8 +566,10 @@ func replayWorktreeReleases(ctx context.Context, runtime *daemonRuntime, stdout 
 			continue
 		}
 		released++
-		if _, err := fmt.Fprintf(stdout, "released %s run %s\n", receipt.WorktreeID, receipt.OwnerRunID); err != nil {
-			return released, err
+		if stdout != nil {
+			if _, err := fmt.Fprintf(stdout, "released %s run %s\n", receipt.WorktreeID, receipt.OwnerRunID); err != nil {
+				return released, err
+			}
 		}
 	}
 	return released, errors.Join(failures...)
@@ -587,6 +609,7 @@ func runSyncLoop(ctx context.Context, runtime *daemonRuntime, interval time.Dura
 		interval = 30 * time.Second
 	}
 	runOnce := func() {
+		_, _ = replayWorktreeReleases(ctx, runtime, nil)
 		ack, worktreeIDs, err := heartbeatOnce(ctx, runtime)
 		if err != nil {
 			return
@@ -614,6 +637,7 @@ func runSyncLoop(ctx context.Context, runtime *daemonRuntime, interval time.Dura
 // revision Control selects so a published revision reaches a healthy host
 // without a manual `harness sync`.
 func heartbeatOnce(ctx context.Context, runtime *daemonRuntime) (*control.HeartbeatAck, []string, error) {
+	_, _ = replayWorktreeReleases(ctx, runtime, nil)
 	body, worktreeIDs, err := buildHeartbeat(ctx, runtime)
 	if err != nil {
 		return nil, nil, err

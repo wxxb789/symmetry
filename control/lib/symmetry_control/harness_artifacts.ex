@@ -15,8 +15,12 @@ defmodule SymmetryControl.HarnessArtifacts do
   @artifact_digest_encoding "harnesssync/artifact/v2"
   @manifest_digest_encoding "harnesssync/manifest/v2"
   @script_suffixes ~w(.sh .ps1 .py .js .ts .exe .bat .cmd)
-  @executable_keys ~w(command args env exec shell script entrypoint hooks pretooluse posttooluse)
+  @executable_keys ~w(command args env exec shell script entrypoint hooks pretooluse posttooluse extensions disabledextensions plugins)
   @remote_mcp_keys ~w(url type transport headers name)
+  @yaml_inert_scalar_keys ~w(
+    model defaultmodel provider thinking thinkinglevel theme servicetier
+    hidethinking maxfps motion prepaint notitle spinnerinterval
+  )
 
   # --- canonical artifact identity -------------------------------------------
 
@@ -230,9 +234,16 @@ defmodule SymmetryControl.HarnessArtifacts do
 
     cond do
       toml_config?(artifact, file) -> toml_can_execute?(content)
+      yaml_config?(artifact, file) -> yaml_can_execute?(content)
       json_config?(artifact, file) -> json_can_execute?(artifact, content)
       true -> false
     end
+  end
+
+  defp yaml_config?(artifact, file) do
+    Enum.any?([artifact["target_path"], file["path"]], fn path ->
+      String.downcase(Path.extname(path || "")) in [".yml", ".yaml"]
+    end)
   end
 
   defp json_config?(artifact, file) do
@@ -589,4 +600,125 @@ defmodule SymmetryControl.HarnessArtifacts do
   end
 
   defp directive_name?(_name), do: false
+
+  # Conservative YAML classifier matching daemon `yamlConfigCanExecute`:
+  # only top-level `key: scalar` assignments for explicitly inert scalar keys
+  # are classified inert; any nested map/list (such as OMP `extensions:`),
+  # unknown key, flow collection, block scalar, anchor, directive, or duplicate
+  # key fails closed as executable.
+  defp yaml_can_execute?(content) do
+    content
+    |> String.replace("\r\n", "\n")
+    |> String.split("\n")
+    |> Enum.reduce_while({false, MapSet.new()}, fn raw_line, {_exec, seen} ->
+      trimmed_right = String.trim_trailing(raw_line, " \t")
+      trimmed = String.trim(trimmed_right)
+
+      cond do
+        trimmed == "" or String.starts_with?(trimmed, "#") ->
+          {:cont, {false, seen}}
+
+        String.starts_with?(raw_line, [" ", "\t", "-", "%"]) or trimmed in ["---", "..."] ->
+          {:halt, {true, seen}}
+
+        true ->
+          case :binary.match(trimmed_right, ":") do
+            {colon_idx, 1} when colon_idx > 0 ->
+              key = trimmed_right |> binary_part(0, colon_idx) |> String.trim()
+              rest = binary_part(trimmed_right, colon_idx + 1, byte_size(trimmed_right) - colon_idx - 1)
+              norm_key = key |> String.downcase() |> String.replace(~r/[_-]/, "")
+
+              cond do
+                not Regex.match?(~r/^[A-Za-z0-9_-]+$/, key) ->
+                  {:halt, {true, seen}}
+
+                norm_key not in @yaml_inert_scalar_keys ->
+                  {:halt, {true, seen}}
+
+                MapSet.member?(seen, norm_key) ->
+                  {:halt, {true, seen}}
+
+                not String.starts_with?(rest, [" ", "\t"]) ->
+                  {:halt, {true, seen}}
+
+                true ->
+                  val = rest |> strip_yaml_inline_comment() |> String.trim()
+
+                  if safe_yaml_inline_scalar?(val) do
+                    {:cont, {false, MapSet.put(seen, norm_key)}}
+                  else
+                    {:halt, {true, seen}}
+                  end
+              end
+
+            _other ->
+              {:halt, {true, seen}}
+          end
+      end
+    end)
+    |> elem(0)
+  end
+
+  defp strip_yaml_inline_comment(raw), do: do_strip_yaml_comment(raw, false, false, false, nil, [])
+
+  defp do_strip_yaml_comment(<<>>, _in_d, _in_s, _esc, _prev, acc), do: acc |> Enum.reverse() |> IO.iodata_to_binary()
+
+  defp do_strip_yaml_comment(<<c, rest::binary>>, true, false, true, _prev, acc),
+    do: do_strip_yaml_comment(rest, true, false, false, c, [c | acc])
+
+  defp do_strip_yaml_comment(<<?\\, rest::binary>>, true, false, false, _prev, acc),
+    do: do_strip_yaml_comment(rest, true, false, true, ?\\, [?\\ | acc])
+
+  defp do_strip_yaml_comment(<<?", rest::binary>>, true, false, false, _prev, acc),
+    do: do_strip_yaml_comment(rest, false, false, false, ?", [?" | acc])
+
+  defp do_strip_yaml_comment(<<c, rest::binary>>, true, false, false, _prev, acc),
+    do: do_strip_yaml_comment(rest, true, false, false, c, [c | acc])
+
+  defp do_strip_yaml_comment(<<?', rest::binary>>, false, true, false, _prev, acc),
+    do: do_strip_yaml_comment(rest, false, false, false, ?', [?' | acc])
+
+  defp do_strip_yaml_comment(<<c, rest::binary>>, false, true, false, _prev, acc),
+    do: do_strip_yaml_comment(rest, false, true, false, c, [c | acc])
+
+  defp do_strip_yaml_comment(<<?#, _rest::binary>>, false, false, false, prev, acc) when prev in [nil, ?\s, ?\t],
+    do: acc |> Enum.reverse() |> IO.iodata_to_binary()
+
+  defp do_strip_yaml_comment(<<?", rest::binary>>, false, false, false, _prev, acc),
+    do: do_strip_yaml_comment(rest, true, false, false, ?", [?" | acc])
+
+  defp do_strip_yaml_comment(<<?', rest::binary>>, false, false, false, _prev, acc),
+    do: do_strip_yaml_comment(rest, false, true, false, ?', [?' | acc])
+
+  defp do_strip_yaml_comment(<<c, rest::binary>>, false, false, false, _prev, acc),
+    do: do_strip_yaml_comment(rest, false, false, false, c, [c | acc])
+
+  defp safe_yaml_inline_scalar?(""), do: false
+
+  defp safe_yaml_inline_scalar?(val) do
+    first = :binary.at(val, 0)
+
+    cond do
+      first in [?[, ?{, ?|, ?>, ?&, ?*, ?!, ??, ?%, ?@, ?`] ->
+        false
+
+      first == ?" ->
+        byte_size(val) >= 2 and String.ends_with?(val, "\"") and
+          valid_double_quoted_inner?(binary_part(val, 1, byte_size(val) - 2), false)
+
+      first == ?' ->
+        byte_size(val) >= 2 and String.ends_with?(val, "'") and
+          not String.contains?(binary_part(val, 1, byte_size(val) - 2), "'")
+
+      true ->
+        not String.contains?(val, ["[", "]", "{", "}", "\t", "\r", "\n", ": "]) and
+          not String.ends_with?(val, ":")
+    end
+  end
+
+  defp valid_double_quoted_inner?(<<>>, esc), do: not esc
+  defp valid_double_quoted_inner?(<<_c, rest::binary>>, true), do: valid_double_quoted_inner?(rest, false)
+  defp valid_double_quoted_inner?(<<?\\, rest::binary>>, false), do: valid_double_quoted_inner?(rest, true)
+  defp valid_double_quoted_inner?(<<?", _rest::binary>>, false), do: false
+  defp valid_double_quoted_inner?(<<_c, rest::binary>>, false), do: valid_double_quoted_inner?(rest, false)
 end

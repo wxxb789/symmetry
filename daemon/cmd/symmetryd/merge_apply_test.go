@@ -707,6 +707,116 @@ func TestReleaseWriterPurgesStaleLaunchRunEnv(t *testing.T) {
 	}
 }
 
+// P2-R7-1: local run-env purge MUST run independently of Control release
+// network success (500/409), and heartbeatOnce MUST automatically replay
+// pending releases + local run-env cleanup when Control recovers.
+func TestReleasePurgesLocalRunEnvEvenWhenControlFailsAndHeartbeatReplays(t *testing.T) {
+	var releaseStatus int32 = http.StatusInternalServerError
+	var releaseCalls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/release"):
+			atomic.AddInt32(&releaseCalls, 1)
+			code := int(atomic.LoadInt32(&releaseStatus))
+			if code != http.StatusOK {
+				w.WriteHeader(code)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "release_failed"})
+				return
+			}
+			ack := worktreeAck()
+			ack["state"] = "unclaimed"
+			ack["owner_run_id"] = nil
+			ack["owner_session_id"] = nil
+			_ = json.NewEncoder(w).Encode(ack)
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"schema_version":       "symmetry.v2.worktree_heartbeat_ack",
+				"instance_id":          testInstanceID,
+				"accepted_at":          utcNow().Format(time.RFC3339),
+				"registered_worktrees": 0,
+				"bundle":               nil,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	dataDir := t.TempDir()
+	t.Setenv("SYMMETRY_DATA_DIR", dataDir)
+	rt := newTestRuntime(t, server, "sym_instance_token_1234567890")
+	ctx := context.Background()
+
+	const launchID = "launch-network-fail-1"
+	staleDir := filepath.Join(dataDir, "run-env", rt.enrollment.Scope(), testRunID, "instance_local", launchID, "pi")
+	if err := os.MkdirAll(staleDir, 0o700); err != nil {
+		t.Fatalf("mkdir stale run-env: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(staleDir, "auth.json"), []byte(`{"legacy":"secret"}`), 0o600); err != nil {
+		t.Fatalf("write stale auth file: %v", err)
+	}
+
+	if err := rt.store.RecordWorktreeRelease(ctx, state.WorktreeRelease{
+		WorktreeID:     testWorktreeID,
+		OwnerRunID:     testRunID,
+		OwnerSessionID: "session-1",
+		LaunchID:       launchID,
+		ReceiptID:      "receipt-netfail-1",
+		ClaimID:        testInstanceID,
+		Generation:     1,
+		RuntimeEpoch:   2,
+		OSMechanism:    "windows_job_object",
+		Pid:            42,
+		ProvenAt:       utcNow(),
+	}); err != nil {
+		t.Fatalf("record stop receipt: %v", err)
+	}
+
+	// 1. Control returns 500: releaseWriter MUST return an error AND still purge
+	// the local run-env directory immediately based on the matching stop proof.
+	if _, err := releaseWriter(ctx, rt, testWorktreeID, testRunID, "session-1"); err == nil {
+		t.Fatal("releaseWriter unexpectedly succeeded on HTTP 500")
+	}
+	if _, err := os.Stat(filepath.Dir(staleDir)); !os.IsNotExist(err) {
+		t.Fatalf("local run-env survived releaseWriter 500 failure: err=%v", err)
+	}
+
+	// 2. Simulate a leftover run-env file (e.g. crash between stop proof and
+	// purge) while Control rejects with 409: heartbeatOnce MUST purge locally
+	// even though Control rejects release, leaving receipt pending for replay.
+	if err := os.MkdirAll(staleDir, 0o700); err != nil {
+		t.Fatalf("re-create stale run-env: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(staleDir, "settings.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatalf("write stale settings: %v", err)
+	}
+	atomic.StoreInt32(&releaseStatus, http.StatusConflict)
+	if _, _, err := heartbeatOnce(ctx, rt); err != nil {
+		t.Fatalf("heartbeatOnce under 409 release: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(staleDir)); !os.IsNotExist(err) {
+		t.Fatalf("local run-env survived heartbeatOnce replay under 409: err=%v", err)
+	}
+	pending, err := rt.store.PendingWorktreeReleases(ctx)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("expected 1 still-pending release after 409, got %d err=%v", len(pending), err)
+	}
+
+	// 3. Once Control returns 200, heartbeatOnce settles the pending release.
+	atomic.StoreInt32(&releaseStatus, http.StatusOK)
+	if _, _, err := heartbeatOnce(ctx, rt); err != nil {
+		t.Fatalf("heartbeatOnce recovery: %v", err)
+	}
+	pending, err = rt.store.PendingWorktreeReleases(ctx)
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("expected 0 pending releases after heartbeatOnce recovery, got %d err=%v", len(pending), err)
+	}
+	if atomic.LoadInt32(&releaseCalls) < 3 {
+		t.Fatalf("expected >= 3 release attempts across failure + heartbeat replay, got %d", atomic.LoadInt32(&releaseCalls))
+	}
+}
+
 func replaceProposalWithNewBase(t *testing.T, fixture *mergeApplyFixture, newBase []byte) string {
 	t.Helper()
 	ctx := context.Background()

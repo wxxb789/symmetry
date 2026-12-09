@@ -481,6 +481,9 @@ func TestParseModelsRejectsGenericDataItemsAndTopLevelID(t *testing.T) {
 		`bare-token-without-provider`,
 		`/missing-provider`,
 		`missing-id/`,
+		`openrouter//claude-sonnet-5.5`,
+		`openrouter/anthropic/`,
+		`{"models":["1e999","1e+","3.14"]}`,
 		`[{"id":"job-42","provider":null,"provider":"openai"}]`,
 		`{"models":[{"id":"job-42","provider":null,"provider":"openai"}]}`,
 	} {
@@ -488,11 +491,12 @@ func TestParseModelsRejectsGenericDataItemsAndTopLevelID(t *testing.T) {
 			t.Fatalf("generic JSON %s produced inventory: %v", raw, modelIDs(models))
 		}
 	}
-	// Native `opencode models` providerID/id lines ARE accepted.
-	lineOutput := "openai/gpt-5.2\nanthropic/claude-sonnet-4:thinking\n1e++\nnot-a-model\n"
+	// Native `opencode models` providerID/id lines (including nested model IDs
+	// such as `openrouter/anthropic/claude-sonnet-5.5`) ARE accepted.
+	lineOutput := "openai/gpt-5.2\nanthropic/claude-sonnet-4:thinking\nopenrouter/anthropic/claude-sonnet-5.5\n1e++\nnot-a-model\n"
 	gotLines := modelIDs(parseModels(ProbeOutput{Stdout: []byte(lineOutput)}))
-	if !slices.Equal(gotLines, []string{"anthropic/claude-sonnet-4:thinking", "openai/gpt-5.2"}) {
-		t.Fatalf("native line output = %v, want [anthropic/claude-sonnet-4:thinking openai/gpt-5.2]", gotLines)
+	if !slices.Equal(gotLines, []string{"anthropic/claude-sonnet-4:thinking", "openai/gpt-5.2", "openrouter/anthropic/claude-sonnet-5.5"}) {
+		t.Fatalf("native line output = %v, want [anthropic/claude-sonnet-4:thinking openai/gpt-5.2 openrouter/anthropic/claude-sonnet-5.5]", gotLines)
 	}
 	// Native OpenCode model array with provider metadata IS accepted.
 	native := `[{"id":"anthropic/claude-sonnet-4","provider":"anthropic"}]`
