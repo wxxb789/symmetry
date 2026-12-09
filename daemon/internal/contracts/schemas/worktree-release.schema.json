@@ -1,0 +1,23 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/worktree-release.schema.json",
+  "title": "WorktreeRelease",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "local_worktree_id", "owner_run_id", "owner_session_id", "stop_proof"],
+  "properties": {
+    "schema_version": {"const": "symmetry.v2.worktree_release"},
+    "local_worktree_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "owner_run_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "owner_session_id": {"type": "string", "minLength": 1, "maxLength": 256},
+    "stop_proof": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["wait_stopped", "os_mechanism"],
+      "properties": {
+        "wait_stopped": {"const": true},
+        "os_mechanism": {"type": "string", "enum": ["windows_job_object", "linux_process_group", "systemd_scope"]}
+      }
+    }
+  }
+}

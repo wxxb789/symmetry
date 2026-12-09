@@ -148,7 +148,7 @@ CREATE TABLE IF NOT EXISTS cursors (
 	if err := s.migrateLegacyEnrollment(ctx); err != nil {
 		return err
 	}
-	return nil
+	return s.applyWorktreeSchema(ctx)
 }
 
 // migrateLegacyEnrollment atomically rebuilds any pre-keychain enrollment table (or recovers

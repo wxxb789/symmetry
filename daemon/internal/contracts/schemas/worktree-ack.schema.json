@@ -1,0 +1,19 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/worktree-ack.schema.json",
+  "title": "WorktreeAck",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "instance_id", "local_worktree_id", "state", "lock_version", "outcome"],
+  "properties": {
+    "schema_version": {"const": "symmetry.v2.worktree_ack"},
+    "instance_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "worktree_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "local_worktree_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "owner_run_id": {"type": ["string", "null"], "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "owner_session_id": {"type": ["string", "null"], "minLength": 0, "maxLength": 256},
+    "state": {"type": "string", "enum": ["unclaimed", "writer"]},
+    "lock_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "outcome": {"type": "string", "enum": ["created", "updated", "retained", "released"]}
+  }
+}

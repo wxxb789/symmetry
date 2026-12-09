@@ -1,0 +1,7 @@
+{
+  "schema_version": "symmetry.v2.worktree_release",
+  "local_worktree_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "owner_run_id": "0192f5b4-3333-7333-8333-333333333333",
+  "owner_session_id": "session-1",
+  "stop_proof": {"wait_stopped": true, "os_mechanism": "windows_job_object"}
+}

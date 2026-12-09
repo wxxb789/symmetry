@@ -1,0 +1,60 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/harness-bundle-publish.schema.json",
+  "title": "HarnessBundlePublish",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "revision", "executable_change_acknowledged"],
+  "properties": {
+    "schema_version": {"const": "symmetry.v2.harness_bundle_publish"},
+    "executable_change_acknowledged": {"type": "boolean"},
+    "note": {"type": "string", "minLength": 0, "maxLength": 500},
+    "revision": {"$ref": "#/definitions/bundle_revision"}
+  },
+  "definitions": {
+    "bundle_revision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["manifest_sha256", "git_commit_oid", "artifacts"],
+      "properties": {
+        "manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "git_commit_oid": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64}|)$"},
+        "artifacts": {"type": "array", "maxItems": 64, "items": {"$ref": "#/definitions/artifact"}}
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "scope", "target_path", "transport", "mixed_config", "files", "content_sha256"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "kind": {"type": "string", "enum": ["skill", "rule", "mcp_server", "profile"]},
+        "scope": {"type": "string", "minLength": 1, "maxLength": 256},
+        "target_path": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "transport": {"type": "string", "minLength": 1, "maxLength": 64},
+        "mixed_config": {"type": "boolean"},
+        "managed_keys": {"type": "array", "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
+        "credential_references": {
+          "type": "object",
+          "maxProperties": 16,
+          "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+        },
+        "content_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "files": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "mode", "content_base64"],
+            "properties": {
+              "path": {"type": "string", "minLength": 1, "maxLength": 1024},
+              "mode": {"type": "integer", "minimum": 0, "maximum": 511},
+              "content_base64": {"type": "string", "minLength": 0, "maxLength": 350000, "pattern": "^[A-Za-z0-9+/]*={0,2}$"}
+            }
+          }
+        }
+      }
+    }
+  }
+}

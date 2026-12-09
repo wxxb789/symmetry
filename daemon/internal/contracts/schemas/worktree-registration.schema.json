@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/worktree-registration.schema.json",
+  "title": "WorktreeRegistration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "instance_id", "worktree_id", "git_dir_fs_id", "toplevel_fs_id", "toplevel", "git_dir"],
+  "properties": {
+    "schema_version": {"const": "symmetry.v2.worktree_registration"},
+    "instance_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "worktree_id": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "git_dir_fs_id": {"type": "string", "minLength": 1, "maxLength": 256},
+    "toplevel_fs_id": {"type": "string", "minLength": 1, "maxLength": 256},
+    "git_common_dir_fs_id": {"type": "string", "minLength": 0, "maxLength": 256},
+    "toplevel": {"type": "string", "minLength": 1, "maxLength": 1024},
+    "git_dir": {"type": "string", "minLength": 1, "maxLength": 1024},
+    "display_path": {"type": "string", "minLength": 0, "maxLength": 1024},
+    "read_only": {"$ref": "#/definitions/read_only"}
+  },
+  "definitions": {
+    "read_only": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["head", "dirty", "changed_paths"],
+      "properties": {
+        "branch": {"type": "string", "minLength": 0, "maxLength": 256},
+        "head": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64}|)$"},
+        "dirty": {"type": "boolean"},
+        "changed_paths": {"type": "integer", "minimum": 0, "maximum": 1000000}
+      }
+    }
+  }
+}

@@ -50,6 +50,18 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runEnroll(ctx, args[1:], stdout)
 	case "recover":
 		return runRecover(ctx, args[1:], stdout)
+	case "probe":
+		return runProbe(ctx, args[1:], stdout)
+	case "worktree":
+		return runWorktree(ctx, args[1:], stdout)
+	case "claim":
+		return runClaim(ctx, args[1:], stdout)
+	case "release":
+		return runRelease(ctx, args[1:], stdout)
+	case "harness":
+		return runHarness(ctx, args[1:], stdout)
+	case "heartbeat":
+		return runHeartbeat(ctx, args[1:], stdout)
 	case "help", "--help", "-h":
 		printUsage(stdout)
 		return nil
@@ -324,6 +336,15 @@ Usage:
   symmetryd enroll [--re-enroll] [--instance-id ID] [--automation] [--hostname NAME] [--control URL] [--state PATH]
   symmetryd recover [--control URL] [--state PATH]
   symmetryd status [--state PATH]
+  symmetryd probe [--timeout 5s]
+  symmetryd worktree status --path DIR
+  symmetryd worktree register --path DIR
+  symmetryd claim --path DIR --run ID --session ID
+  symmetryd release --path DIR --run ID --session ID --wait-stopped [--mechanism MECHANISM]
+  symmetryd harness sync
+  symmetryd harness status
+  symmetryd harness apply-merge --proposal ID
+  symmetryd heartbeat
   symmetryd version
 `)
 }

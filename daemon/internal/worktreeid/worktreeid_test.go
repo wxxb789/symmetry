@@ -509,3 +509,54 @@ func createDirectoryAlias(t *testing.T, target string) string {
 	t.Log("directory symlink unsupported; alias coverage skipped")
 	return ""
 }
+
+func TestReadOnlyGitHeadReportsBranchAndDetachedState(t *testing.T) {
+	repo := createRepo(t)
+	identity, err := Resolve(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("Resolve error = %v", err)
+	}
+
+	head, branch, err := ReadOnlyGitHead(context.Background(), identity)
+	if err != nil {
+		t.Fatalf("ReadOnlyGitHead error = %v", err)
+	}
+	if branch != "main" {
+		t.Fatalf("branch = %q, want main", branch)
+	}
+	if want := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD")); head != want {
+		t.Fatalf("head = %q, want %q", head, want)
+	}
+
+	runGit(t, repo, "checkout", "--detach", "HEAD")
+	head, branch, err = ReadOnlyGitHead(context.Background(), identity)
+	if err != nil {
+		t.Fatalf("detached ReadOnlyGitHead error = %v", err)
+	}
+	if head == "" || branch != "" {
+		t.Fatalf("detached head/branch = %q/%q", head, branch)
+	}
+}
+
+func TestReadOnlyGitHeadHandlesUnbornRepository(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-b", "main")
+	identity, err := Resolve(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("Resolve error = %v", err)
+	}
+
+	head, branch, err := ReadOnlyGitHead(context.Background(), identity)
+	if err != nil {
+		t.Fatalf("unborn ReadOnlyGitHead error = %v", err)
+	}
+	if head != "" || branch != "main" {
+		t.Fatalf("unborn head/branch = %q/%q", head, branch)
+	}
+}
+
+func TestReadOnlyGitHeadRejectsUnresolvedIdentity(t *testing.T) {
+	if _, _, err := ReadOnlyGitHead(context.Background(), Identity{}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("unresolved identity error = %v, want ErrInvalidArgument", err)
+	}
+}

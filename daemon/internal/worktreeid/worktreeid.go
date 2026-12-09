@@ -479,3 +479,49 @@ func environmentKey(entry string) string {
 	}
 	return entry
 }
+
+// ReadOnlyGitHead reports the display commit OID and branch for an already
+// resolved worktree without executing repository configuration: the OID comes
+// from the isolated read-only shadow, and the branch is parsed from the real
+// `<git-dir>/HEAD` ref file. A detached HEAD reports an empty branch and an
+// unborn HEAD reports an empty OID.
+func ReadOnlyGitHead(ctx context.Context, identity Identity) (string, string, error) {
+	if strings.TrimSpace(identity.GitDir) == "" || strings.TrimSpace(identity.Toplevel) == "" {
+		return "", "", fmt.Errorf("%w: unresolved worktree identity", ErrInvalidArgument)
+	}
+
+	head := ""
+	if output, err := runReadOnlyGitNoFilters(ctx, identity.Toplevel, "rev-parse", "--verify", "HEAD"); err == nil {
+		head = strings.TrimSpace(string(output))
+	}
+
+	raw, err := os.ReadFile(filepath.Join(identity.GitDir, "HEAD"))
+	if err != nil {
+		return "", "", fmt.Errorf("worktreeid: read HEAD: %w", ErrNotRepository)
+	}
+	branch, err := headBranch(strings.TrimSpace(string(raw)))
+	if err != nil {
+		return "", "", err
+	}
+	return head, branch, nil
+}
+
+func headBranch(headFile string) (string, error) {
+	if strings.HasPrefix(headFile, "ref: ") {
+		ref := strings.TrimPrefix(headFile, "ref: ")
+		if !strings.HasPrefix(ref, "refs/heads/") || len(ref) == len("refs/heads/") {
+			return "", nil
+		}
+		name := strings.TrimPrefix(ref, "refs/heads/")
+		if strings.ContainsAny(name, "\x00\n\r") || strings.Contains(name, "..") || strings.HasPrefix(name, "-") {
+			return "", fmt.Errorf("%w: unsafe HEAD branch %q", ErrNotRepository, name)
+		}
+		return name, nil
+	}
+	if len(headFile) == 40 || len(headFile) == 64 {
+		if _, err := hex.DecodeString(headFile); err == nil {
+			return "", nil
+		}
+	}
+	return "", fmt.Errorf("%w: unrecognized HEAD content", ErrNotRepository)
+}

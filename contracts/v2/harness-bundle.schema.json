@@ -1,0 +1,62 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/harness-bundle.schema.json",
+  "title": "HarnessBundle",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "bundle"],
+  "properties": {
+    "schema_version": {"const": "symmetry.v2.harness_bundle"},
+    "bundle": {"oneOf": [{"type": "null"}, {"$ref": "#/definitions/bundle_revision"}]}
+  },
+  "definitions": {
+    "bundle_revision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revision_id", "revision", "manifest_sha256", "git_commit_oid", "artifacts"],
+      "properties": {
+        "revision_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+        "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "git_commit_oid": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64}|)$"},
+        "approved_by_user_id": {"type": ["string", "null"], "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+        "approved_at": {"type": ["string", "null"], "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z$"},
+        "artifacts": {"type": "array", "maxItems": 64, "items": {"$ref": "#/definitions/artifact"}}
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "scope", "target_path", "transport", "mixed_config", "files", "content_sha256"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "kind": {"type": "string", "enum": ["skill", "rule", "mcp_server", "profile"]},
+        "scope": {"type": "string", "minLength": 1, "maxLength": 256},
+        "target_path": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "transport": {"type": "string", "minLength": 1, "maxLength": 64},
+        "mixed_config": {"type": "boolean"},
+        "managed_keys": {"type": "array", "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
+        "credential_references": {
+          "type": "object",
+          "maxProperties": 16,
+          "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"}
+        },
+        "content_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "files": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "mode", "content_base64"],
+            "properties": {
+              "path": {"type": "string", "minLength": 1, "maxLength": 1024},
+              "mode": {"type": "integer", "minimum": 0, "maximum": 511},
+              "content_base64": {"type": "string", "minLength": 0, "maxLength": 350000, "pattern": "^[A-Za-z0-9+/]*={0,2}$"}
+            }
+          }
+        }
+      }
+    }
+  }
+}

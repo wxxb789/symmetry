@@ -1,0 +1,12 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/harness-proposal-consent.schema.json",
+  "title": "HarnessProposalConsent",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "consent"],
+  "properties": {
+    "schema_version": {"const": "symmetry.v2.harness_proposal_consent"},
+    "consent": {"const": true}
+  }
+}
