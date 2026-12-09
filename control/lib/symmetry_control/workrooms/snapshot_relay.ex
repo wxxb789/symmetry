@@ -285,6 +285,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   """
   @spec report_diff_projection(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
   def report_diff_projection(task_id, %Credential{kind: :instance_token, instance_id: instance_id} = credential, attrs) do
+    run_id = Support.attr(attrs, :run_id)
     head = Support.attr(attrs, :head, "")
     branch = Support.attr(attrs, :branch, "")
     dirty = Support.attr(attrs, :dirty, false)
@@ -293,6 +294,9 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
     patch_preview = Support.attr(attrs, :patch_preview)
 
     cond do
+      not is_nil(run_id) and run_id != "" and not match?({:ok, _}, Support.cast_uuid(run_id)) ->
+        {:error, :invalid_diff_projection}
+
       not is_binary(head) or not (head == "" or valid_oid?(head)) ->
         {:error, :invalid_diff_projection}
 
@@ -322,6 +326,8 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             end
 
             lock_worktrees_sorted!([{instance_id, task.worktree_id}])
+            claim = lock_claim(instance_id, task.worktree_id)
+            authorize_diff_writer!(task.id, instance_id, claim, run_id)
             now = Support.now()
 
             read_only =
@@ -331,6 +337,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
                 "dirty" => dirty,
                 "changed_paths" => changed_paths
               }
+              |> maybe_put_run_id(run_id)
               |> maybe_put_truncated("diff_stat", diff_stat, 8_192)
               |> maybe_put_truncated("patch_preview", patch_preview, 8_192)
 
@@ -366,6 +373,78 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   end
 
   def report_diff_projection(_task_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
+
+  defp authorize_diff_writer!(_task_id, _instance_id, _claim, nil), do: :ok
+  defp authorize_diff_writer!(_task_id, _instance_id, _claim, ""), do: :ok
+
+  defp authorize_diff_writer!(task_id, instance_id, claim, run_id) do
+    run_bin = Ecto.UUID.dump!(Support.uuid!(run_id))
+
+    run_row =
+      Repo.one(
+        from(r in "runs",
+          join: e in "execution_requests",
+          on: e.id == r.execution_request_id,
+          left_join: wr in "workrooms",
+          on: wr.id == e.workroom_id,
+          where:
+            r.id == ^run_bin and
+              r.instance_id == type(^instance_id, :binary_id) and
+              coalesce(e.task_id, wr.task_id) == type(^task_id, :binary_id),
+          select: %{id: r.id, access_mode: r.access_mode}
+        )
+      )
+
+    if is_nil(run_row) do
+      Repo.rollback(:ownership_lost)
+    end
+
+    # P1-01: Fence PUT /tasks/:task_id/diff by run_id against the locked worktree claim!
+    # If another writer B currently owns the claim (or a stop/switch fence is held for a
+    # different run), reject stale delayed PUTs from a stopped prior writer A.
+    cond do
+      claim && not is_nil(claim.owner_run_id) ->
+        if claim.owner_run_id != run_bin do
+          Repo.rollback(:ownership_lost)
+        end
+
+      claim && not is_nil(claim.fenced_until_stop_of_run_id) ->
+        if claim.fenced_until_stop_of_run_id != run_bin do
+          Repo.rollback(:ownership_lost)
+        end
+
+      true ->
+        # Claim is unclaimed: allow only if this run is the most-recent writer run for this task.
+        latest_writer =
+          Repo.one(
+            from(r in "runs",
+              join: e in "execution_requests",
+              on: e.id == r.execution_request_id,
+              left_join: wr in "workrooms",
+              on: wr.id == e.workroom_id,
+              where:
+                r.instance_id == type(^instance_id, :binary_id) and
+                  r.access_mode == "writer" and
+                  coalesce(e.task_id, wr.task_id) == type(^task_id, :binary_id),
+              order_by: [desc: r.inserted_at, desc: r.id],
+              limit: 1,
+              select: r.id
+            )
+          )
+
+        if not is_nil(latest_writer) and latest_writer != run_bin do
+          Repo.rollback(:ownership_lost)
+        end
+    end
+
+    :ok
+  end
+
+  defp maybe_put_run_id(map, run_id) when is_binary(run_id) and run_id != "" do
+    Map.put(map, "run_id", run_id)
+  end
+
+  defp maybe_put_run_id(map, _), do: map
 
   defp maybe_put_truncated(map, key, value, limit) when is_binary(value) and value != "" do
     Map.put(map, key, Support.truncate_utf8_bytes(value, limit))
@@ -534,7 +613,13 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
             "candidate_oid" => transfer.candidate_oid
           }
 
-        transfer.state in ["reserved", "rolling_back", "consented", "staged", "expired"] ->
+        # R3 New P1: Forbid jumping directly from `reserved` -> `aborted` even with
+        # `rollback_completed: true`! Callers MUST transition `reserved -> rolling_back`
+        # first under the destination OS lock before finalizing `rolling_back -> aborted`.
+        transfer.state == "reserved" and rollback_completed? ->
+          Repo.rollback(:relay_invalid_state)
+
+        transfer.state in ["rolling_back", "consented", "staged", "expired"] ->
           Repo.update_all(
             from(t in "worktree_relay_transfers", where: t.id == type(^transfer.id, :binary_id)),
             set: [state: "aborted", updated_at: now]

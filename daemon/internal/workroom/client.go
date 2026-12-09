@@ -452,9 +452,9 @@ func (c *Client) handleReply(ctx context.Context, joinRef string, refRaw json.Ra
 		}
 		if reply.Status == "ok" && len(reply.Response) > 0 {
 			if isPull && pullKind == "events" {
-				// P2-02: Apply authoritative timeline catch-up pull response to heal any lost tail event.
+				// P2-02 & P1-06: Apply authoritative timeline catch-up pull response without regressing newer live state.
 				if c.Relay != nil {
-					if err := c.Relay.ApplyJoin(ctx, reply.Response); err != nil {
+					if err := c.Relay.ApplyPull(ctx, reply.Response); err != nil {
 						return err
 					}
 				}
@@ -543,7 +543,7 @@ func (c *Client) PullEventsNow(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	if c.Relay != nil {
-		if err := c.Relay.ApplyJoin(ctx, resp); err != nil {
+		if err := c.Relay.ApplyPull(ctx, resp); err != nil {
 			return 0, err
 		}
 		return c.Relay.RedactionVersion(), nil

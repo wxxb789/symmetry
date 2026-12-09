@@ -483,13 +483,23 @@ defmodule SymmetryControl.Worktrees do
   # runtime_epoch) so `Runs.record_stop_proof/3` accepts the exact same fence,
   # plus owner_session_id and optional physical launch_id.
   defp build_owner_fence(run, attrs) do
+    receipt_id =
+      case attrs["receipt_id"] do
+        id when is_binary(id) ->
+          trimmed = String.trim(id)
+          if trimmed == "", do: nil, else: trimmed
+
+        _ ->
+          nil
+      end
+
     %{
       "claim_id" => uuid_text(run.claim_id),
       "generation" => run.generation,
       "runtime_epoch" => run.runtime_epoch,
       "owner_session_id" => attrs["owner_session_id"],
       "launch_id" => attrs["launch_id"],
-      "receipt_id" => attrs["receipt_id"] || attrs["launch_id"] || "rcpt-" <> uuid_text(run.id)
+      "receipt_id" => receipt_id || attrs["launch_id"] || "rcpt-" <> uuid_text(run.id)
     }
   end
 
@@ -508,9 +518,12 @@ defmodule SymmetryControl.Worktrees do
     stop_proof = attrs["stop_proof"] || %{}
     proof_launch = stop_proof["launch_id"]
     receipt_id = stop_proof["receipt_id"]
+    fence_receipt_id = fence["receipt_id"]
+    receipt_matches? = is_nil(fence_receipt_id) or fence_receipt_id == "" or fence_receipt_id == receipt_id
 
     is_binary(receipt_id) and String.trim(receipt_id) != "" and
       is_binary(proof_launch) and String.trim(proof_launch) != "" and
+      receipt_matches? and
       attrs["launch_id"] == proof_launch and
       fence["owner_session_id"] == attrs["owner_session_id"] and
       fence["claim_id"] == attrs["claim_id"] and

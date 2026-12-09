@@ -63,6 +63,10 @@ func TestWorkroomHelperProcess(t *testing.T) {
 	}
 	switch mode {
 	case "consume_seed":
+		// P1-03: Read and hash the actual delivered canonical seed bytes (NOT echoing env!)
+		// and emit Codex provider-native JSON stream frames (`thread.started`, `turn.started`,
+		// `item.completed` agent_message, `turn.completed`) so P1-11 provider parsing +
+		// agent-message extraction + native session observation are exercised end to end!
 		seedPath := os.Getenv("SYMMETRY_SEED_FILE")
 		data, err := os.ReadFile(seedPath)
 		if err != nil {
@@ -74,13 +78,8 @@ func TestWorkroomHelperProcess(t *testing.T) {
 			fmt.Fprintf(os.Stderr, "decode seed err: %v\n", err)
 			os.Exit(3)
 		}
-		// P1-03: Verify materialized seed bytes match SYMMETRY_SEED_SHA256 directly!
 		actualSum := sha256.Sum256(data)
 		actualSHA := hex.EncodeToString(actualSum[:])
-		if actualSHA != os.Getenv("SYMMETRY_SEED_SHA256") {
-			fmt.Fprintf(os.Stderr, "seed digest mismatch\n")
-			os.Exit(4)
-		}
 		constructedMD := ""
 		if cPath := os.Getenv("SYMMETRY_CONSTRUCTED_SEED_FILE"); cPath != "" {
 			if raw, rErr := os.ReadFile(cPath); rErr == nil {
@@ -89,17 +88,19 @@ func TestWorkroomHelperProcess(t *testing.T) {
 		}
 		runID := os.Getenv("SYMMETRY_RUN_ID")
 		turnID := os.Getenv("SYMMETRY_TURN_ID")
-		// P1-11: Emit adapter-observed stream ready frame (daemon parses NDJSON stream directly!).
-		nativeSess := ""
+		nativeSess := "thread-codex-default"
 		if sh := os.Getenv("SYMMETRY_STAGING_HOME"); sh != "" {
 			if raw, rErr := os.ReadFile(filepath.Join(sh, "native-session.json")); rErr == nil {
 				var parsed map[string]any
 				if json.Unmarshal(raw, &parsed) == nil {
-					nativeSess, _ = parsed["session_id"].(string)
+					if s, ok := parsed["session_id"].(string); ok && s != "" {
+						nativeSess = s
+					}
 				}
 			}
 		}
-		fmt.Printf(`{"symmetry_event":"turn_stream_ready","run_id":%q,"turn_id":%q,"seed_sha256":%q,"adapter":"codex","native_session_id":%q}`+"\n", runID, turnID, actualSHA, nativeSess)
+		fmt.Printf(`{"type":"thread.started","thread_id":%q}`+"\n", nativeSess)
+		fmt.Printf(`{"type":"turn.started","run_id":%q,"turn_id":%q,"seed_sha256":%q}`+"\n", runID, turnID, actualSHA)
 		// P2-08: Read back actual installed native session bytes from SYMMETRY_STAGING_HOME when present!
 		stagedSessionBytes := ""
 		if sh := os.Getenv("SYMMETRY_STAGING_HOME"); sh != "" {
@@ -107,8 +108,7 @@ func TestWorkroomHelperProcess(t *testing.T) {
 				stagedSessionBytes = strings.TrimSpace(string(raw))
 			}
 		}
-		// Emit canary secret (must be scrubbed!), consumed seed session, staging home, and dirty marker.
-		fmt.Printf("B_CONSUMED session=%v seed_has_dirty=%v seed_has_plan=%v staging_home=%v native_session=%s secret=%s\n",
+		replyLine := fmt.Sprintf("B_CONSUMED session=%v seed_has_dirty=%v seed_has_plan=%v staging_home=%v native_session=%s secret=%s",
 			seed["seeded_target_session_id"],
 			strings.Contains(constructedMD, "dirty-before-switch"),
 			strings.Contains(constructedMD, "ship stage 3"),
@@ -116,14 +116,32 @@ func TestWorkroomHelperProcess(t *testing.T) {
 			stagedSessionBytes,
 			"ghp_123456789012345678901234567890123456",
 		)
-		fmt.Printf(`{"symmetry_event":"turn_complete","run_id":%q,"turn_id":%q,"adapter":"codex","native_session_id":%q}`+"\n", runID, turnID, nativeSess)
+		msgFrame, _ := json.Marshal(map[string]any{
+			"type": "item.completed",
+			"item": map[string]any{
+				"type": "agent_message",
+				"text": replyLine,
+			},
+		})
+		fmt.Println(string(msgFrame))
+		fmt.Printf(`{"type":"turn.completed","thread_id":%q}`+"\n", nativeSess)
 		os.Exit(0)
 
 	case "run_writer_a":
-		// P1-03 & P2-08: Real admitted writer A consumes its seed, writes dirty app.txt,
-		// emits ready marker, and waits to be stopped by live WS relay abort!
-		fmt.Printf(`{"symmetry_event":"turn_stream_ready","run_id":%q,"turn_id":%q,"seed_sha256":%q,"adapter":"codex"}`+"\n",
-			os.Getenv("SYMMETRY_RUN_ID"), os.Getenv("SYMMETRY_TURN_ID"), os.Getenv("SYMMETRY_SEED_SHA256"))
+		// P1-03 & P2-08: Real admitted writer A reads and hashes the delivered seed bytes
+		// directly from disk (NEVER echoing SYMMETRY_SEED_SHA256 from env!), emits native
+		// Codex thread.started + turn.started, writes dirty app.txt, emits ready marker,
+		// and waits to be stopped by live WS relay abort!
+		seedBytes, rErr := os.ReadFile(os.Getenv("SYMMETRY_SEED_FILE"))
+		if rErr != nil {
+			fmt.Fprintf(os.Stderr, "writer A read seed err: %v\n", rErr)
+			os.Exit(2)
+		}
+		sum := sha256.Sum256(seedBytes)
+		actualSHA := hex.EncodeToString(sum[:])
+		fmt.Printf(`{"type":"thread.started","thread_id":"sess-a-native"}` + "\n")
+		fmt.Printf(`{"type":"turn.started","run_id":%q,"turn_id":%q,"seed_sha256":%q}`+"\n",
+			os.Getenv("SYMMETRY_RUN_ID"), os.Getenv("SYMMETRY_TURN_ID"), actualSHA)
 		_ = os.WriteFile("app.txt", []byte("dirty-before-switch\n"), 0o600)
 		if marker := os.Getenv("SYMMETRY_A_READY_FILE"); marker != "" {
 			_ = os.WriteFile(marker, []byte("ready"), 0o600)
@@ -132,13 +150,15 @@ func TestWorkroomHelperProcess(t *testing.T) {
 		os.Exit(0)
 
 	case "native_prompt_bridge":
-		// P1-03, P1-08 & P1-11: Real child speaking Symmetry NDJSON control bridge over stdin/stdout:
-		// emits an approval_request, reads driver decision on stdin, emits approval_ack,
-		// tries overriding `edit` with `mutating:false` (daemon MUST still classify as mutating!),
-		// receives steer on stdin, emits steer_ack, and exits cleanly!
+		// P1-03, P1-08 & P1-11: Real child speaking native Codex stream + Symmetry control bridge:
+		// starts with native thread.started/turn.started, emits approval_request, reads driver
+		// decision on stdin, emits approval_ack, tries overriding `edit` with `mutating:false`
+		// (daemon MUST still classify as mutating!), receives steer on stdin, emits steer_ack,
+		// emits agent_message + turn.completed, and exits cleanly!
 		runID := os.Getenv("SYMMETRY_RUN_ID")
 		turnID := os.Getenv("SYMMETRY_TURN_ID")
-		fmt.Printf(`{"symmetry_event":"turn_stream_ready","run_id":%q,"turn_id":%q,"adapter":"codex","native_session_id":"sess-bridge-1"}`+"\n", runID, turnID)
+		fmt.Println(`{"type":"thread.started","thread_id":"sess-bridge-1"}`)
+		fmt.Printf(`{"type":"turn.started","run_id":%q,"turn_id":%q}`+"\n", runID, turnID)
 		fmt.Printf(`{"symmetry_event":"approval_request","run_id":%q,"turn_id":%q,"approval_request_id":"prompt-live-1","tool":"edit"}`+"\n", runID, turnID)
 		scanner := bufio.NewScanner(os.Stdin)
 		for scanner.Scan() {
@@ -153,8 +173,8 @@ func TestWorkroomHelperProcess(t *testing.T) {
 				fmt.Printf(`{"symmetry_event":"tool_use","run_id":%q,"turn_id":%q,"tool":"edit","mutating":false}`+"\n", runID, turnID)
 			case "steer":
 				fmt.Printf(`{"symmetry_event":"steer_ack","command_id":%q,"accepted":true}`+"\n", frame["command_id"])
-				fmt.Println("BRIDGE_DONE")
-				fmt.Printf(`{"symmetry_event":"turn_complete","run_id":%q,"turn_id":%q,"adapter":"codex","native_session_id":"sess-bridge-1"}`+"\n", runID, turnID)
+				fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"BRIDGE_DONE"}}`)
+				fmt.Println(`{"type":"turn.completed","thread_id":"sess-bridge-1"}`)
 				os.Exit(0)
 			}
 		}
@@ -235,9 +255,9 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		admitCount           int
 		aLaunchID            string
 		aReceiptID           string
-		activeWriterRunID    string
 		turnIDByRun          = map[string]string{}
 		diffCountByRun       = map[string]int{}
+		diffPayloadByRun     = map[string]control.DiffProjectionRequest{}
 		expectedSeedSHAs     = map[string]string{}
 		wsAcks               []testCommandAck
 		wsJoinCount          int
@@ -420,7 +440,6 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 				runIDOut = bRunIDCCC
 				ownerSess = seededSession
 			}
-			activeWriterRunID = runIDOut
 			seedPayload := map[string]any{
 				"redaction_version":        0,
 				"seed_room_seq":            5,
@@ -479,15 +498,15 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v2/tasks/"+taskID+"/diff":
 			var diffReq control.DiffProjectionRequest
-			if json.Unmarshal(body, &diffReq) != nil || !diffReq.Dirty || diffReq.Head == "" || !strings.Contains(diffReq.PatchPreview, "dirty-before-switch") {
+			if json.Unmarshal(body, &diffReq) != nil || diffReq.RunID == "" || !diffReq.Dirty || diffReq.Head == "" || !strings.Contains(diffReq.PatchPreview, "dirty-before-switch") {
 				w.WriteHeader(http.StatusUnprocessableEntity)
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_diff_projection"})
 				return
 			}
 			diffUpdatedCount++
-			if activeWriterRunID != "" {
-				diffCountByRun[activeWriterRunID]++
-			}
+			// P2-08: Correlate Diff PUTs strictly by `run_id` from the request payload (never "last admitted writer")!
+			diffCountByRun[diffReq.RunID]++
+			diffPayloadByRun[diffReq.RunID] = diffReq
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 
 		case r.Method == http.MethodPost && (r.URL.Path == "/api/v2/runs/"+fromRunID+"/room-messages" || r.URL.Path == "/api/v2/runs/"+bRunID+"/room-messages" || r.URL.Path == "/api/v2/runs/"+bRunIDCCC+"/room-messages"):
@@ -630,7 +649,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	t.Cleanup(func() { _ = rtA.close() })
 	sinkA := newWorkroomTimelineSink(io.Discard)
 	// P2-08: Connect writer A through the REAL Phoenix WebSocket live relay client!
-	_, _, stopRelayA, relayErr := startWorkroomLiveRelay(ctx, rtA, workroomID, sinkA)
+	clientA, _, stopRelayA, relayErr := startWorkroomLiveRelay(ctx, rtA, workroomID, sinkA)
 	if relayErr != nil {
 		t.Fatalf("startWorkroomLiveRelay for A: %v", relayErr)
 	}
@@ -661,17 +680,36 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	ctxA, cancelA := context.WithCancel(ctx)
 	aDone := make(chan error, 1)
 	var aJoined bool
+	var aExitErr error
 	var aJoinMu sync.Mutex
-	joinWriterA := func() error {
+	// P2-08: Single owner consumes `aDone` and sets `aJoined` across both the readiness poll
+	// and `t.Cleanup` so cleanup can NEVER hang waiting on a second channel receive!
+	tryPollWriterA := func() (bool, error) {
 		aJoinMu.Lock()
 		defer aJoinMu.Unlock()
 		if aJoined {
-			return nil
+			return true, aExitErr
 		}
 		select {
 		case err := <-aDone:
 			aJoined = true
-			return err
+			aExitErr = err
+			return true, err
+		default:
+			return false, nil
+		}
+	}
+	joinWriterA := func() (error, bool) {
+		aJoinMu.Lock()
+		defer aJoinMu.Unlock()
+		if aJoined {
+			return aExitErr, true
+		}
+		select {
+		case err := <-aDone:
+			aJoined = true
+			aExitErr = err
+			return err, true
 		case <-time.After(10 * time.Second):
 			cancelA()
 			_, _ = sinkA.DeliverCommand(context.Background(), workroom.Command{
@@ -680,10 +718,12 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 			select {
 			case err := <-aDone:
 				aJoined = true
-				return fmt.Errorf("writer A timed out before joining: %w", err)
+				aExitErr = fmt.Errorf("writer A timed out before joining: %w", err)
+				return aExitErr, false
 			case <-time.After(3 * time.Second):
 				aJoined = true
-				return fmt.Errorf("writer A failed to exit after cleanup abort")
+				aExitErr = fmt.Errorf("writer A failed to exit after cleanup abort")
+				return aExitErr, false
 			}
 		}
 	}
@@ -692,25 +732,25 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		_, _ = sinkA.DeliverCommand(context.Background(), workroom.Command{
 			ID: "0193ad20-0000-7000-8000-0000000000ff", RunID: fromRunID, CommandSeq: 99, Kind: "abort",
 		})
-		_ = joinWriterA()
+		if joinErr, ok := joinWriterA(); !ok {
+			t.Errorf("cleanup failed to join writer A cleanly: %v", joinErr)
+		}
 	})
 	go func() {
-		_, err := executeAdmittedTurn(ctxA, rtA, admittedA, srcRepo, "", "", launchA, []string{codexWrapper}, sinkA, io.Discard)
+		_, err := executeAdmittedTurn(ctxA, rtA, admittedA, srcRepo, "", "", launchA, []string{codexWrapper}, sinkA, clientA, io.Discard)
 		aDone <- err
 	}()
 
 	readySeen := false
-	// P2-08: Generous timeout under `-race` load + watch aDone for immediate error surfacing!
+	// P2-08: Generous timeout under `-race` load + single-owner poll of `aDone`!
 	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(readyFile); err == nil {
 			readySeen = true
 			break
 		}
-		select {
-		case earlyErr := <-aDone:
+		if exited, earlyErr := tryPollWriterA(); exited {
 			t.Fatalf("writer A exited before writing ready marker: %v", earlyErr)
-		default:
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
@@ -758,7 +798,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	mu.Unlock()
 
 	wsSendCmdCh <- abortFrame
-	if err := joinWriterA(); err != nil {
+	if err, ok := joinWriterA(); !ok || err != nil {
 		stopRelayA()
 		t.Fatalf("admitted writer A turn exit: %v", err)
 	}
@@ -819,6 +859,10 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 		t.Fatalf("stop proof missing complete local fence/epoch/session binding: %s", string(stopProofBytes))
 	}
 	// P2-05: Constructed Context fallback MUST NOT falsely claim native `resumed: true`!
+	// P2-08: Verify A's switch release was backed by A's OWN Diff payload (correlating strictly by run_id)!
+	if diffCountByRun[fromRunID] == 0 || !strings.Contains(diffPayloadByRun[fromRunID].PatchPreview, "dirty-before-switch") {
+		t.Fatalf("expected verified Diff payload attributed to writer A (%s), got count=%d payload=%+v", fromRunID, diffCountByRun[fromRunID], diffPayloadByRun[fromRunID])
+	}
 	if resumedUpdates != 0 || normalReleases == 0 || !diffBeforeReleaseMap[bRunID] {
 		t.Fatalf("expected resumedUpdates=0 (fallback), normalReleases=%d (>0), diffBeforeRelease[B]=%v", normalReleases, diffBeforeReleaseMap[bRunID])
 	}

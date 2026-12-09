@@ -133,6 +133,8 @@ type ApprovalRequestBody struct {
 type ApprovalReceipt struct {
 	ApprovalID string `json:"approval_id"`
 	State      string `json:"state"`
+	Status     string `json:"status,omitempty"`
+	Decision   string `json:"decision,omitempty"`
 	Replayed   bool   `json:"replayed"`
 }
 
@@ -175,6 +177,7 @@ type RoomMessageRequest struct {
 	MutatedFiles           int       `json:"mutated_files,omitempty"`
 	MutatingTools          *[]string `json:"mutating_tools,omitempty"`
 	MutationEvidenceStatus string    `json:"mutation_evidence_status,omitempty"`
+	ObservedNativeSession  string    `json:"observed_native_session_id,omitempty"`
 }
 
 // RoomMessageAck is Control's settlement response for a turn reply.
@@ -303,6 +306,7 @@ type SwitchHandoff struct {
 
 // DiffProjectionRequest reports scrubbed live worktree diff stats & patch preview to Control (P2-08/P2-09).
 type DiffProjectionRequest struct {
+	RunID        string `json:"run_id,omitempty"`
 	Branch       string `json:"branch"`
 	Head         string `json:"head"`
 	Dirty        bool   `json:"dirty"`

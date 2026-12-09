@@ -716,9 +716,10 @@ func findExtraDestinationFiles(destWorktreeDir string, want map[string]struct{})
 
 // copyStagedIntoRootAtomic opens the anchored parent *os.Root component-by-component with
 // strict OS no-follow verification (O_NOFOLLOW|O_DIRECTORY + dev/ino on Linux; NtCreateFile
-// FILE_OPEN_REPARSE_POINT + handle identity on Windows) and writes staged bytes from the
-// private staging directory directly into leaf with kernel O_NOFOLLOW / FILE_OPEN_REPARSE_POINT
-// (never creating any `.symmetry-tmp` file in user checkout paths!) (R3 New P1).
+// FILE_OPEN_REPARSE_POINT + handle identity on Windows) and atomically replaces leaf with
+// a brand-new inode via unique attempt-scoped O_CREAT|O_EXCL temp file + atomic rename
+// (so hard links outside the consented checkout can NEVER be mutated in-place, and ONLY
+// this attempt's own temp file is cleaned up on error!) (R3 New P1).
 func copyStagedIntoRootAtomic(root *os.Root, rel, stagedPath string, perm os.FileMode) error {
 	parentRoot, leaf, err := openAnchoredParentNoFollow(root, rel, true)
 	if err != nil {

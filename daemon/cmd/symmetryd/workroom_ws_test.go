@@ -335,6 +335,14 @@ func TestReadOnlyIsolationAndLiveAbortConsumer(t *testing.T) {
 	if err := enforceReadOnlyArgv([]string{"codex", "--sandbox", "read-only"}, repo); err != nil {
 		t.Fatalf("expected known harness with --sandbox read-only to pass: %v", err)
 	}
+	if err := enforceReadOnlyArgv([]string{"codex", "unknown-subcommand", "--sandbox", "read-only"}, repo); err == nil {
+		t.Fatal("expected non-allowlisted subcommand to be rejected on readonly turn")
+	}
+	if _, args, _, _, _, _, err := prepareNativeHarnessInvocation([]string{"codex", "--sandbox", "read-only"}, "readonly", repo, "/tmp/ro-snap", "/tmp/seed.json", []byte(`{}`)); err != nil {
+		t.Fatalf("prepareNativeHarnessInvocation readonly codex: %v", err)
+	} else if len(args) < 6 || args[0] != "exec" || args[1] != "--sandbox" || args[2] != "read-only" || args[3] != "--json" || args[4] != "--cd" || args[5] != "/tmp/ro-snap" {
+		t.Fatalf("readonly codex invocation not fixed allowlisted shape: %v", args)
+	}
 	roDir, _, cleanupRO, err := materializeReadOnlySnapshotFromShadow(ctx, repo)
 	if err != nil {
 		t.Fatalf("materializeReadOnlySnapshotFromShadow: %v", err)

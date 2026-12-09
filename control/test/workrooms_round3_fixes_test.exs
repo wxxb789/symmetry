@@ -429,8 +429,8 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     claim(ctx.inst_a, ctx.wt_a, r)
     _turn = start_turn(r)
 
-    # P2-07: Switch initiation ignores untrusted browser source_end_offset (uses authoritative run.observed_room_seq == 0)
-    # and conflicts if client_command_id is reused with changed semantic body (to_agent_profile).
+    # P2-05 & P2-07: Switch initiation ignores untrusted browser source_end_offset (leaving it nil
+    # when unverified rather than stuffing observed_room_seq) and conflicts on changed semantic body.
     {:ok, sw} =
       Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{
         from_run_id: r.run_id,
@@ -445,7 +445,7 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
                where: h.switch_id == type(^sw.switch_id, :binary_id),
                select: h.source_end_offset
              )
-           ) == 0
+           ) == nil
 
     assert {:error, :idempotency_conflict} =
              Workrooms.initiate_switch(ctx.task_a, user_credential(ctx.alice), %{

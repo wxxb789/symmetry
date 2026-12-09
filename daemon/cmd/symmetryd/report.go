@@ -48,6 +48,7 @@ type claimBody struct {
 	Generation      int64  `json:"generation,omitempty"`
 	RuntimeEpoch    *int64 `json:"runtime_epoch,omitempty"`
 	LaunchID        string `json:"launch_id,omitempty"`
+	ReceiptID       string `json:"receipt_id,omitempty"`
 }
 
 type releaseBody struct {
@@ -283,6 +284,7 @@ func runClaim(ctx context.Context, args []string, stdout io.Writer) error {
 	generation := flags.Int64("generation", 0, "authoritative run generation")
 	runtimeEpoch := flags.Int64("runtime-epoch", 0, "authoritative lease runtime epoch")
 	launchID := flags.String("launch", "", "physical launch incarnation id")
+	receiptID := flags.String("receipt", "", "optional deterministic stop receipt id")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -303,6 +305,7 @@ func runClaim(ctx context.Context, args []string, stdout io.Writer) error {
 
 	ack, err := claimWriterWithOptions(ctx, runtime, identity.WorktreeID, *runID, *session, claimWriterOptions{
 		LaunchID:           *launchID,
+		ReceiptID:          *receiptID,
 		ClaimID:            *claimID,
 		Generation:         *generation,
 		RuntimeEpoch:       *runtimeEpoch,
@@ -319,6 +322,7 @@ func runClaim(ctx context.Context, args []string, stdout io.Writer) error {
 // identity so supervised launches bind exclusively to one OS process tree.
 type claimWriterOptions struct {
 	LaunchID     string
+	ReceiptID    string
 	ClaimID      string
 	Generation   int64
 	RuntimeEpoch int64
@@ -341,11 +345,16 @@ func claimWriterWithOptions(
 	if opts.LaunchID == "" || opts.ClaimID == "" || opts.Generation <= 0 {
 		return nil, errors.New("writer claim requires non-empty launch_id, claim_id, and generation")
 	}
+	receiptID := strings.TrimSpace(opts.ReceiptID)
+	if receiptID == "" {
+		receiptID = "rcpt-" + opts.LaunchID
+	}
 	lock := state.WorktreeLock{
 		WorktreeID:     worktreeID,
 		OwnerRunID:     runID,
 		OwnerSessionID: session,
 		LaunchID:       opts.LaunchID,
+		ReceiptID:      receiptID,
 		ClaimID:        opts.ClaimID,
 		Generation:     opts.Generation,
 		RuntimeEpoch:   opts.RuntimeEpoch,
@@ -361,6 +370,9 @@ func claimWriterWithOptions(
 			return nil, err
 		}
 		lock = admitted
+		if lock.ReceiptID == "" {
+			lock.ReceiptID = "rcpt-" + lock.LaunchID
+		}
 	} else {
 		if err := runtime.store.AcquireWorktreeLock(ctx, lock); err != nil {
 			return nil, err
@@ -378,6 +390,7 @@ func claimWriterWithOptions(
 		Generation:      opts.Generation,
 		RuntimeEpoch:    &epoch,
 		LaunchID:        lock.LaunchID,
+		ReceiptID:       lock.ReceiptID,
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -463,7 +476,7 @@ func releaseWriter(
 		return nil, fmt.Errorf("%w: receipt belongs to session %s", state.ErrWorktreeLockOwner, receipt.OwnerSessionID)
 	}
 	if receipt.EvidencePending {
-		if recErr := reconcilePendingWorktreeEvidence(ctx, runtime, receipt); recErr != nil {
+		if _, recErr := reconcilePendingWorktreeEvidence(ctx, runtime, receipt); recErr != nil {
 			return nil, fmt.Errorf("%w: final worktree evidence capture still pending: %v", state.ErrWorktreeReleaseNotProven, recErr)
 		}
 		receipt.EvidencePending = false
@@ -571,7 +584,7 @@ func replayWorktreeReleasesWithBudget(ctx context.Context, runtime *daemonRuntim
 		failures = append(failures, evErr)
 	} else {
 		for i := range pendingEvidence {
-			if rErr := reconcilePendingWorktreeEvidence(ctx, runtime, &pendingEvidence[i]); rErr != nil {
+			if _, rErr := reconcilePendingWorktreeEvidence(ctx, runtime, &pendingEvidence[i]); rErr != nil {
 				failures = append(failures, rErr)
 			}
 		}

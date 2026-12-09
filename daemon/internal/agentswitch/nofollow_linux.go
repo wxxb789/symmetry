@@ -3,6 +3,8 @@
 package agentswitch
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -121,8 +123,11 @@ func readRegularFileNoFollow(parentRoot *os.Root, leaf string) ([]byte, os.FileM
 	return raw, info.Mode().Perm(), true, nil
 }
 
-// writeRegularFileNoFollow writes raw bytes directly into leaf inside parentRoot with
-// O_WRONLY|O_CREATE|O_TRUNC|O_NOFOLLOW (never creating any `.symmetry-tmp` file in user paths) (R3 New P1).
+// writeRegularFileNoFollow atomically replaces leaf inside parentRoot with a brand-new inode:
+// creates an attempt-scoped unique temp file via O_CREAT|O_EXCL|O_NOFOLLOW, writes + fsyncs +
+// chmods it, re-verifies target leaf is not a symlink/directory, and atomically renames it into
+// place via Renameat (so hard links outside the checkout can NEVER be mutated in-place, and
+// ONLY this attempt's unique temp file is unlinked on error) (R3 New P1).
 func writeRegularFileNoFollow(parentRoot *os.Root, leaf string, raw []byte, perm os.FileMode) error {
 	parentDir, err := parentRoot.Open(".")
 	if err != nil {
@@ -138,22 +143,53 @@ func writeRegularFileNoFollow(parentRoot *os.Root, leaf string, raw []byte, perm
 		if st.Mode&unix.S_IFMT == unix.S_IFDIR {
 			return fmt.Errorf("refusing to overwrite directory %q", leaf)
 		}
-		_ = unix.Fchmodat(parentFD, leaf, uint32(perm&0o777)|0o600, 0)
 	}
-	fd, err := unix.Openat(parentFD, leaf, unix.O_WRONLY|unix.O_CREAT|unix.O_TRUNC|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(perm&0o777))
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	tmpName := ".symmetry-relay-" + hex.EncodeToString(nonce[:]) + ".tmp"
+	fd, err := unix.Openat(parentFD, tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
 			return fmt.Errorf("refusing to follow symlink %q", leaf)
 		}
 		return err
 	}
-	f := os.NewFile(uintptr(fd), leaf)
-	defer f.Close()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = unix.Unlinkat(parentFD, tmpName, 0)
+		}
+	}()
+	f := os.NewFile(uintptr(fd), tmpName)
 	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
 		return err
 	}
 	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
 		return err
 	}
-	return f.Close()
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	// Re-check leaf right before atomic rename so a concurrent symlink/dir cannot be replaced.
+	if err := unix.Fstatat(parentFD, leaf, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+			return fmt.Errorf("refusing to overwrite symlink %q", leaf)
+		}
+		if st.Mode&unix.S_IFMT == unix.S_IFDIR {
+			return fmt.Errorf("refusing to overwrite directory %q", leaf)
+		}
+	}
+	if err := unix.Renameat(parentFD, tmpName, parentFD, leaf); err != nil {
+		return err
+	}
+	cleanupTmp = false
+	return nil
 }

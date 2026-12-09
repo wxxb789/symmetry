@@ -638,6 +638,25 @@ defmodule SymmetryControl.Workrooms.Messages do
   end
 
   defp append_agent_message!(room, run, request, turn_id, body, mentions, thread_id, attrs) do
+    observed_session = Support.attr(attrs, :observed_native_session_id)
+
+    payload =
+      then(
+        %{
+          "body" => body,
+          "mentions" => mentions,
+          "mode" => request.access_mode,
+          "turn_ref" => Support.attr(attrs, :turn_ref)
+        },
+        fn p ->
+          if is_binary(observed_session) and String.trim(observed_session) != "" do
+            Map.put(p, "observed_native_session_id", String.trim(observed_session))
+          else
+            p
+          end
+        end
+      )
+
     EventLog.append!(room, %{
       kind: "message",
       thread_id: thread_id,
@@ -645,12 +664,7 @@ defmodule SymmetryControl.Workrooms.Messages do
       author_agent_profile: request.target_agent_profile,
       source_run_id: run.id,
       source_turn_id: turn_id,
-      payload: %{
-        "body" => body,
-        "mentions" => mentions,
-        "mode" => request.access_mode,
-        "turn_ref" => Support.attr(attrs, :turn_ref)
-      }
+      payload: payload
     })
   end
 

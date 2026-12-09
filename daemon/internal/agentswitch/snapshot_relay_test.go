@@ -205,6 +205,28 @@ func TestSnapshotRelayShadowIsolationEnrolledScrubberAndNoFollowImport(t *testin
 	if string(gotOutside) != "untouched-outside\n" {
 		t.Fatalf("symlink escape modified outside file: %q", string(gotOutside))
 	}
+
+	// R3 New P1: Hard link inside destination checkout pointing to an outside file MUST NOT
+	// be mutated in-place (atomic new-inode replacement via O_EXCL + rename breaks hard link)!
+	hardDest := initTestRepo(t)
+	outsideHard := filepath.Join(t.TempDir(), "outside-hardlink.txt")
+	if err := os.WriteFile(outsideHard, []byte("untouched-hardlink\n"), 0o600); err != nil {
+		t.Fatalf("write outside hardlink: %v", err)
+	}
+	_ = os.Remove(filepath.Join(hardDest, "tracked.txt"))
+	if err := os.Link(outsideHard, filepath.Join(hardDest, "tracked.txt")); err == nil {
+		if _, err := ImportCandidateBundle(ctx, hardDest, bundlePath, candidate.CandidateOID, candidate.ManifestSHA256); err != nil {
+			t.Fatalf("import over hardlink: %v", err)
+		}
+		gotHard, _ := os.ReadFile(outsideHard)
+		if string(gotHard) != "untouched-hardlink\n" {
+			t.Fatalf("hardlink outside checkout was mutated in-place: %q", string(gotHard))
+		}
+		gotDest, _ := os.ReadFile(filepath.Join(hardDest, "tracked.txt"))
+		if string(gotDest) != "clean-v2\n" {
+			t.Fatalf("destination tracked.txt after hardlink replacement = %q, want clean-v2", string(gotDest))
+		}
+	}
 }
 
 // P1-11: Editing an already-dirty tracked file keeps the same porcelain status & HEAD

@@ -228,6 +228,16 @@ func (r *Relay) Restore(cursor, redactionVersion int64) {
 
 // ApplyJoin applies a snapshot or delta join response.
 func (r *Relay) ApplyJoin(ctx context.Context, payload json.RawMessage) error {
+	return r.applyAuthoritative(ctx, payload, false)
+}
+
+// ApplyPull applies an authoritative `pull_events` reply without ever regressing
+// `cursor` or `redaction_version` if a newer live event was already processed (P1-06).
+func (r *Relay) ApplyPull(ctx context.Context, payload json.RawMessage) error {
+	return r.applyAuthoritative(ctx, payload, true)
+}
+
+func (r *Relay) applyAuthoritative(ctx context.Context, payload json.RawMessage, isPull bool) error {
 	response, err := decodeJoin(payload)
 	if err != nil {
 		return err
@@ -237,6 +247,16 @@ func (r *Relay) ApplyJoin(ctx context.Context, payload json.RawMessage) error {
 	defer r.mu.Unlock()
 
 	if response.Mode == "snapshot" {
+		if isPull {
+			// P1-06: Never allow an older in-flight pull snapshot to regress redaction_version
+			// or cursor after a newer live event has already advanced them!
+			if response.RedactionVersion < r.redaction {
+				return nil
+			}
+			if response.RedactionVersion == r.redaction && response.CutSeq < r.cursor {
+				return nil
+			}
+		}
 		r.cursor = response.CutSeq
 		r.redaction = response.RedactionVersion
 		r.pending = map[int64]Event{}
@@ -255,7 +275,13 @@ func (r *Relay) ApplyJoin(ctx context.Context, payload json.RawMessage) error {
 		return r.persist(ctx)
 	}
 
-	r.redaction = response.RedactionVersion
+	if isPull && response.RedactionVersion < r.redaction {
+		// Ignore stale pull delta from an older redaction epoch.
+		return nil
+	}
+	if response.RedactionVersion > r.redaction || !isPull {
+		r.redaction = response.RedactionVersion
+	}
 	r.active = turnSet(response.ActiveTurns)
 	r.pruneInactiveChunkMarksLocked()
 	if r.sink != nil {

@@ -206,11 +206,12 @@ func knownHarnessAdapter(binaryPath string) (string, bool) {
 
 // resolveTrustedHarnessExecutable verifies that `binaryPath` resolves to an allowlisted
 // Goal 0012 harness binary from the system PATH (not an arbitrary caller-supplied path
-// that merely shares a basename!). Returns `(resolvedPath, adapter, trustedProvider)` (P1-04, P1-11).
-func resolveTrustedHarnessExecutable(binaryPath string) (string, string, bool) {
+// that merely shares a basename!). When `FindExecutable` misses, returns `trustedProvider=false`
+// and an explicit error (NEVER claiming trust on a miss!) (P1-04, P1-11).
+func resolveTrustedHarnessExecutable(binaryPath string) (string, string, bool, error) {
 	adapter, known := knownHarnessAdapter(binaryPath)
 	if !known {
-		return binaryPath, "", false
+		return binaryPath, "", false, nil
 	}
 	var kind harness.Kind
 	switch adapter {
@@ -227,14 +228,14 @@ func resolveTrustedHarnessExecutable(binaryPath string) (string, string, bool) {
 	case "dsh":
 		kind = harness.Dsh
 	default:
-		return binaryPath, adapter, false
+		return binaryPath, adapter, false, fmt.Errorf("unsupported harness adapter %q", adapter)
 	}
 	// Bare executable name (no path separators): resolve strictly from trusted PATH!
 	if filepath.Base(binaryPath) == binaryPath && !strings.ContainsAny(binaryPath, `/\`) {
 		if found, ok := harness.FindExecutable(kind.Executable(), nil); ok {
-			return found, adapter, true
+			return found, adapter, true, nil
 		}
-		return binaryPath, adapter, true
+		return binaryPath, adapter, false, fmt.Errorf("trusted harness executable %q not found on PATH", kind.Executable())
 	}
 	// Caller supplied an explicit path: only trust it as a verified Goal 0012 provider
 	// if it matches the canonical executable resolved from PATH!
@@ -242,10 +243,10 @@ func resolveTrustedHarnessExecutable(binaryPath string) (string, string, bool) {
 		cleanCaller, err1 := filepath.Abs(binaryPath)
 		cleanFound, err2 := filepath.Abs(found)
 		if err1 == nil && err2 == nil && strings.EqualFold(filepath.Clean(cleanCaller), filepath.Clean(cleanFound)) {
-			return found, adapter, true
+			return found, adapter, true, nil
 		}
 	}
-	return binaryPath, adapter, false
+	return binaryPath, adapter, false, fmt.Errorf("harness executable %q does not match trusted PATH binary %q", binaryPath, kind.Executable())
 }
 
 // prepareNativeHarnessInvocation binds the verified canonical seed file into the
@@ -262,9 +263,12 @@ func prepareNativeHarnessInvocation(argv []string, accessMode, liveWorktreeDir, 
 		}
 	}
 	args := append([]string(nil), argv[1:]...)
-	resolvedExe, adapter, trustedProvider := resolveTrustedHarnessExecutable(argv[0])
+	resolvedExe, adapter, trustedProvider, resolveErr := resolveTrustedHarnessExecutable(argv[0])
 	if adapter == "" {
 		return argv[0], args, "", false, false, "unsupported", nil
+	}
+	if resolveErr != nil && filepath.Base(argv[0]) == argv[0] && !strings.ContainsAny(argv[0], `/\`) {
+		return "", nil, adapter, false, false, "unsupported", resolveErr
 	}
 	// P1-03: Never suppress canonical seed injection when caller-supplied prompt flags are
 	// already present — fail closed instead of pretending nativeSeedBound=true!
@@ -274,8 +278,15 @@ func prepareNativeHarnessInvocation(argv []string, accessMode, liveWorktreeDir, 
 	seedPrompt := fmt.Sprintf("Read and execute strictly from the canonical Symmetry turn seed file at %s\n\nCanonical Turn Seed JSON:\n%s", seedFile, string(canonicalSeedBytes))
 	switch adapter {
 	case "codex":
-		if accessMode == "readonly" && !hasArgValue(args, "--sandbox", "read-only") {
-			args = append([]string{"--sandbox", "read-only", "--cd", execDir}, args...)
+		if accessMode == "readonly" {
+			// P1-04: Construct a fixed, allowlisted Codex read-only invocation instead of
+			// forwarding caller-controlled subcommands or flags behind a denylist!
+			fixedArgs := []string{"exec", "--sandbox", "read-only", "--json", "--cd", execDir}
+			if model, ok := extractAllowlistedModelFlag(args); ok {
+				fixedArgs = append(fixedArgs, "--model", model)
+			}
+			fixedArgs = append(fixedArgs, seedPrompt)
+			return resolvedExe, fixedArgs, adapter, trustedProvider, trustedProvider, "unsupported", nil
 		}
 		args = append(args, seedPrompt)
 		return resolvedExe, args, adapter, trustedProvider, trustedProvider, "native_mid_turn", nil
@@ -305,34 +316,38 @@ func hasAnyFlag(args []string, flags ...string) bool {
 	return false
 }
 
-func hasArgValue(args []string, flagName, want string) bool {
-	for i, a := range args {
-		if a == flagName+"="+want {
-			return true
-		}
-		if a == flagName && i+1 < len(args) && args[i+1] == want {
-			return true
+// extractAllowlistedModelFlag extracts an optional `--model <val>` flag from allowlisted readonly args.
+func extractAllowlistedModelFlag(args []string) (string, bool) {
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "--model=") {
+			v := strings.TrimSpace(strings.TrimPrefix(args[i], "--model="))
+			if v != "" {
+				return v, true
+			}
+		} else if args[i] == "--model" && i+1 < len(args) {
+			v := strings.TrimSpace(args[i+1])
+			if v != "" {
+				return v, true
+			}
 		}
 	}
-	return false
+	return "", false
 }
 
-// enforceReadOnlyArgv enforces a real read-only harness invocation policy for
-// readonly/reconciliation turns (P1-04): ONLY verified, allowlisted Goal 0012 harness
-// profiles that actually document OS-enforced read-only sandboxing (`codex --sandbox read-only`)
-// resolved from the trusted harness registry are permitted; custom paths, arbitrary binaries,
-// and harnesses lacking an OS read-only sandbox (Claude plan mode, Pi/OMP/OpenCode/DSH)
-// are explicitly rejected!
+// enforceReadOnlyArgv enforces a strict allowlisted read-only harness invocation policy for
+// readonly/reconciliation turns (P1-04): ONLY verified `codex` resolved from trusted PATH is
+// permitted, and ONLY an explicit small allowlist of read-only flags (`exec`, `--sandbox read-only`,
+// `--json`, `--model <name>`) is accepted (no arbitrary subcommands, unknown flags, or live path refs).
 func enforceReadOnlyArgv(argv []string, liveWorktreeDir string) error {
 	if len(argv) == 0 {
 		return errors.New("readonly turn requires a non-empty command")
 	}
-	_, adapter, trustedProvider := resolveTrustedHarnessExecutable(argv[0])
+	_, adapter, trustedProvider, resolveErr := resolveTrustedHarnessExecutable(argv[0])
 	if adapter == "" {
 		return fmt.Errorf("readonly boundary violation: refusing arbitrary unrestricted binary %q in readonly mode (requires known read-only harness adapter)", argv[0])
 	}
-	if !trustedProvider {
-		return fmt.Errorf("readonly boundary violation: refusing custom untrusted path %q in readonly mode (requires allowlisted Goal 0012 harness from trusted registry)", argv[0])
+	if !trustedProvider || resolveErr != nil {
+		return fmt.Errorf("readonly boundary violation: refusing untrusted/unresolved path %q in readonly mode (%v)", argv[0], resolveErr)
 	}
 	if adapter != "codex" {
 		return fmt.Errorf("readonly boundary violation: harness %q does not provide a documented OS-enforced read-only sandbox (only codex --sandbox read-only is allowlisted for readonly turns)", adapter)
@@ -344,20 +359,35 @@ func enforceReadOnlyArgv(argv []string, liveWorktreeDir string) error {
 		if cleanLive != "" && (strings.Contains(lower, cleanLive) || strings.Contains(strings.ToLower(filepath.ToSlash(arg)), slashLive)) {
 			return fmt.Errorf("readonly boundary violation: argv %q references live checkout path", arg)
 		}
-		switch lower {
-		case "--dangerously-bypass-approvals-and-sandbox", "--dangerously-skip-permissions", "--write", "--allow-write",
-			"--sandbox=danger-full-access", "--sandbox=workspace-write", "--permission-mode=bypasspermissions", "--permission-mode=acceptedits",
-			"--full-auto", "--yolo":
-			return fmt.Errorf("readonly boundary violation: write-capable flag %q disallowed on readonly turn", arg)
-		}
 	}
+	// Strict allowlist of caller-supplied arguments in readonly mode.
 	for i := 1; i < len(argv); i++ {
-		lower := strings.ToLower(strings.TrimSpace(argv[i]))
-		if lower == "--sandbox" && i+1 < len(argv) && strings.ToLower(strings.TrimSpace(argv[i+1])) != "read-only" {
-			return fmt.Errorf("readonly boundary violation: %s --sandbox must be read-only, got %q", adapter, argv[i+1])
-		}
-		if lower == "--permission-mode" && i+1 < len(argv) && strings.ToLower(strings.TrimSpace(argv[i+1])) != "plan" {
-			return fmt.Errorf("readonly boundary violation: %s --permission-mode must be plan, got %q", adapter, argv[i+1])
+		arg := strings.TrimSpace(argv[i])
+		lower := strings.ToLower(arg)
+		switch {
+		case i == 1 && lower == "exec":
+			continue
+		case lower == "--json":
+			continue
+		case lower == "--sandbox=read-only":
+			continue
+		case lower == "--sandbox":
+			if i+1 >= len(argv) || strings.ToLower(strings.TrimSpace(argv[i+1])) != "read-only" {
+				return fmt.Errorf("readonly boundary violation: %s --sandbox must be read-only", adapter)
+			}
+			i++
+		case strings.HasPrefix(lower, "--model="):
+			val := strings.TrimSpace(arg[len("--model="):])
+			if val == "" || strings.HasPrefix(val, "-") {
+				return fmt.Errorf("readonly boundary violation: invalid --model value %q", arg)
+			}
+		case lower == "--model":
+			if i+1 >= len(argv) || strings.TrimSpace(argv[i+1]) == "" || strings.HasPrefix(strings.TrimSpace(argv[i+1]), "-") {
+				return fmt.Errorf("readonly boundary violation: invalid --model argument")
+			}
+			i++
+		default:
+			return fmt.Errorf("readonly boundary violation: non-allowlisted argument %q disallowed on readonly turn", arg)
 		}
 	}
 	return nil
@@ -532,8 +562,9 @@ func hashTreeReadOnly(rootDir string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func pushScrubbedDiffProjection(ctx context.Context, rt *daemonRuntime, taskID string, snap agentswitch.GitSnapshot) error {
+func pushScrubbedDiffProjection(ctx context.Context, rt *daemonRuntime, taskID, runID string, snap agentswitch.GitSnapshot) error {
 	raw, err := json.Marshal(control.DiffProjectionRequest{
+		RunID:        runID,
 		Branch:       snap.Branch,
 		Head:         snap.HEAD,
 		Dirty:        snap.Dirty > 0,
@@ -551,44 +582,90 @@ func pushScrubbedDiffProjection(ctx context.Context, rt *daemonRuntime, taskID s
 	return rt.client.UpdateDiffProjection(ctx, rt.token, taskID, scrubbed)
 }
 
-// reconcilePendingWorktreeEvidence captures final GitStatus + content/status digests +
-// scrubbed Diff projection for a stopped writer whose `ready_for_release` bit (`EvidencePending`)
-// was interrupted, and flips `ready_for_release = 1` ONLY after capture succeeds (P1-01).
-func reconcilePendingWorktreeEvidence(ctx context.Context, rt *daemonRuntime, rel *state.WorktreeRelease) error {
-	if rel == nil || !rel.EvidencePending {
-		return nil
+// reconcilePendingWorktreeEvidence serializes pending GitStatus + Diff projection capture
+// under an exclusive per-worktree OS lock, re-reads the exact pending receipt from SQLite,
+// re-resolves `WorktreePath` via `worktreeid.Resolve` to prove its physical `WorktreeID`
+// matches the receipt BEFORE capturing Git/Diff or sending PUT, and flips `ready_for_release = 1`
+// ONLY after capture & fenced PUT succeed (P1-01).
+func reconcilePendingWorktreeEvidence(ctx context.Context, rt *daemonRuntime, rel *state.WorktreeRelease) (agentswitch.GitSnapshot, error) {
+	var empty agentswitch.GitSnapshot
+	if rel == nil {
+		return empty, nil
 	}
-	wtPath := strings.TrimSpace(rel.WorktreePath)
+	osLock, lockErr := state.AcquireExclusiveOSLock(filepath.Dir(rt.store.Path()), "worktree-evidence-locks", rel.WorktreeID)
+	if lockErr != nil {
+		return empty, fmt.Errorf("acquire exclusive worktree evidence lock for %s: %w", rel.WorktreeID, lockErr)
+	}
+	defer osLock.Release()
+
+	fresh, err := rt.store.WorktreeReleaseFor(ctx, rel.WorktreeID, rel.OwnerRunID)
+	if err != nil {
+		return empty, err
+	}
+	if fresh == nil {
+		return empty, fmt.Errorf("%w: pending stop receipt vanished for worktree %s run %s", state.ErrWorktreeReleaseNotProven, rel.WorktreeID, rel.OwnerRunID)
+	}
+	if (rel.LaunchID != "" && fresh.LaunchID != rel.LaunchID) || (rel.ReceiptID != "" && fresh.ReceiptID != rel.ReceiptID) {
+		return empty, fmt.Errorf("%w: stop receipt incarnation changed for worktree %s run %s", state.ErrWorktreeReleaseNotProven, rel.WorktreeID, rel.OwnerRunID)
+	}
+	wtPath := strings.TrimSpace(fresh.WorktreePath)
 	if wtPath == "" {
-		if pending, err := rt.store.PendingEvidenceWorktreeReleases(ctx); err == nil {
+		wtPath = strings.TrimSpace(rel.WorktreePath)
+	}
+	taskID := strings.TrimSpace(fresh.TaskID)
+	if taskID == "" {
+		taskID = strings.TrimSpace(rel.TaskID)
+	}
+	if wtPath == "" {
+		if pending, pErr := rt.store.PendingEvidenceWorktreeReleases(ctx); pErr == nil {
 			for _, p := range pending {
-				if p.WorktreeID == rel.WorktreeID && p.OwnerRunID == rel.OwnerRunID && p.WorktreePath != "" {
+				if p.WorktreeID == fresh.WorktreeID && p.OwnerRunID == fresh.OwnerRunID && p.WorktreePath != "" {
 					wtPath = p.WorktreePath
-					if rel.TaskID == "" {
-						rel.TaskID = p.TaskID
+					if taskID == "" {
+						taskID = p.TaskID
 					}
 					break
 				}
 			}
 		}
 	}
+	if !fresh.EvidencePending {
+		rel.EvidencePending = false
+		if wtPath != "" {
+			if id, idErr := worktreeid.Resolve(ctx, wtPath); idErr == nil && id.WorktreeID == fresh.WorktreeID {
+				if snap, sErr := agentswitch.GitStatus(ctx, id.Toplevel); sErr == nil {
+					return snap, nil
+				}
+			}
+		}
+		return empty, nil
+	}
 	if wtPath == "" {
-		return fmt.Errorf("cannot recover pending worktree evidence for %s run %s: worktree_path unknown", rel.WorktreeID, rel.OwnerRunID)
+		return empty, fmt.Errorf("cannot recover pending worktree evidence for %s run %s: worktree_path unknown", fresh.WorktreeID, fresh.OwnerRunID)
 	}
-	snap, err := agentswitch.GitStatus(ctx, wtPath)
+	// P1-01: Re-resolve WorktreePath and verify its physical WorktreeID matches the receipt
+	// BEFORE running GitStatus or pushing Diff projection!
+	resolved, resErr := worktreeid.Resolve(ctx, wtPath)
+	if resErr != nil {
+		return empty, fmt.Errorf("re-resolve worktree %q for pending evidence %s: %w", wtPath, fresh.WorktreeID, resErr)
+	}
+	if resolved.WorktreeID != fresh.WorktreeID {
+		return empty, fmt.Errorf("physical worktree mismatch at %q: resolved %q != receipt %q", wtPath, resolved.WorktreeID, fresh.WorktreeID)
+	}
+	snap, err := agentswitch.GitStatus(ctx, resolved.Toplevel)
 	if err != nil {
-		return fmt.Errorf("capture pending worktree evidence for %s run %s: %w", rel.WorktreeID, rel.OwnerRunID, err)
+		return empty, fmt.Errorf("capture pending worktree evidence for %s run %s: %w", fresh.WorktreeID, fresh.OwnerRunID, err)
 	}
-	if rel.TaskID != "" {
-		if err := pushScrubbedDiffProjection(ctx, rt, rel.TaskID, snap); err != nil {
-			return fmt.Errorf("push pending diff projection for task %s run %s: %w", rel.TaskID, rel.OwnerRunID, err)
+	if taskID != "" {
+		if err := pushScrubbedDiffProjection(ctx, rt, taskID, fresh.OwnerRunID, snap); err != nil {
+			return snap, fmt.Errorf("push pending diff projection for task %s run %s: %w", taskID, fresh.OwnerRunID, err)
 		}
 	}
-	if err := rt.store.MarkWorktreeReleaseEvidenceReady(ctx, rel.WorktreeID, rel.OwnerRunID, rel.LaunchID, rel.ReceiptID); err != nil {
-		return err
+	if err := rt.store.MarkWorktreeReleaseEvidenceReady(ctx, fresh.WorktreeID, fresh.OwnerRunID, fresh.LaunchID, fresh.ReceiptID); err != nil {
+		return snap, err
 	}
 	rel.EvidencePending = false
-	return nil
+	return snap, nil
 }
 
 func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error {
@@ -613,7 +690,7 @@ func runWorkroomDiff(ctx context.Context, args []string, stdout io.Writer) error
 	if err != nil {
 		return err
 	}
-	if err := pushScrubbedDiffProjection(ctx, rt, *taskID, snap); err != nil {
+	if err := pushScrubbedDiffProjection(ctx, rt, *taskID, "", snap); err != nil {
 		return err
 	}
 	return writeJSON(stdout, map[string]any{

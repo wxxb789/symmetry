@@ -250,6 +250,7 @@ defmodule SymmetryControlWeb.RunController do
              after_content_sha256: body["after_content_sha256"],
              mutating_tools: body["mutating_tools"],
              mutation_evidence_status: body["mutation_evidence_status"],
+             observed_native_session_id: body["observed_native_session_id"],
              workspace_display: body["workspace_display"]
            }) do
         {:ok, receipt} ->

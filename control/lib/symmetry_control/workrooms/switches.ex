@@ -150,9 +150,9 @@ defmodule SymmetryControl.Workrooms.Switches do
           non_empty(run.harness_session_id) ||
             non_empty(Map.get(claim.owner_fence, "owner_session_id"))
 
-        # P2-05 & P2-07: Persist authoritative Control/daemon-observed watermark only
-        # (never untrusted browser-supplied source_end_offset).
-        verified_offset = run.observed_room_seq
+        # P2-05 & P2-07: Leave source_end_offset as nil when no native source boundary has
+        # been verified (NEVER stuff run.observed_room_seq into source_end_offset!).
+        verified_offset = nil
 
         Repo.insert_all("agent_switch_handoffs", [
           %{
@@ -345,7 +345,15 @@ defmodule SymmetryControl.Workrooms.Switches do
     turn_id = Support.attr(attrs, :turn_id)
     native_session_id = Support.attr(attrs, :native_session_id)
 
-    if is_boolean(resumed) and match?({:ok, _}, Support.cast_uuid(run_id)) do
+    # P2-05: Require explicit non-empty `turn_id` and `native_session_id` (no nil wildcards
+    # and no fallback to `wake_run.last_turn_id`!).
+    valid_turn_id? = is_binary(turn_id) and String.trim(turn_id) != ""
+    valid_session_id? = is_binary(native_session_id) and String.trim(native_session_id) != ""
+
+    if is_boolean(resumed) and match?({:ok, _}, Support.cast_uuid(run_id)) and valid_turn_id? and valid_session_id? do
+      turn_id = String.trim(turn_id)
+      native_session_id = String.trim(native_session_id)
+
       result =
         Repo.transaction(fn ->
           handoff = fetch_handoff(switch_id)
@@ -393,25 +401,36 @@ defmodule SymmetryControl.Workrooms.Switches do
               seeded_session = fidelity["seeded_target_session_id"]
               existing_resumed = fidelity["resumed"]
 
-              effective_turn_id =
-                if is_binary(turn_id) and turn_id != "" do
-                  turn_id
-                else
-                  wake_run && wake_run.last_turn_id
-                end
-
               turn_completed? =
                 not is_nil(wake_run) and
                   is_nil(wake_run.active_turn_id) and
                   is_binary(wake_run.last_turn_id) and wake_run.last_turn_id != "" and
-                  (is_nil(turn_id) or turn_id == "" or wake_run.last_turn_id == turn_id)
+                  wake_run.last_turn_id == turn_id
+
+              # P2-05: Verify an independently observed provider session ID recorded on the
+              # settled turn receipt (`room_events.payload->>'observed_native_session_id'`)
+              # rather than matching against admission-seeded `runs.harness_session_id` alone!
+              observed_turn_session =
+                if turn_completed? do
+                  Repo.one(
+                    from(ev in "room_events",
+                      where:
+                        ev.workroom_id == type(^room.id, :binary_id) and
+                          ev.source_run_id == type(^Support.uuid!(run_id), :binary_id) and
+                          ev.source_turn_id == ^turn_id,
+                      order_by: [desc: ev.seq],
+                      limit: 1,
+                      select: fragment("?->>'observed_native_session_id'", ev.payload)
+                    )
+                  )
+                end
 
               session_verified? =
                 not is_nil(wake_run) and
-                  is_binary(wake_run.harness_session_id) and wake_run.harness_session_id != "" and
                   is_binary(native_session_id) and native_session_id != "" and
                   native_session_id != "session-" <> run_id and
-                  native_session_id == wake_run.harness_session_id and
+                  is_binary(observed_turn_session) and observed_turn_session != "" and
+                  observed_turn_session == native_session_id and
                   is_binary(seeded_session) and seeded_session != "" and
                   seeded_session != "session-" <> run_id and
                   native_session_id == seeded_session
@@ -424,16 +443,17 @@ defmodule SymmetryControl.Workrooms.Switches do
                 is_nil(wake_run) ->
                   Repo.rollback(:run_not_in_room)
 
-                # P2-05: Exact idempotent replay requires matching (resumed, run_id, turn_id, native_session_id)!
+                # P2-05: Exact idempotent replay requires non-nil, exact match on ALL four fields
+                # `(resumed, run_id, turn_id, native_session_id)` — zero nil wildcards!
                 not is_nil(existing_resumed) ->
                   if existing_resumed == resumed and
-                       (is_nil(stored_run_id) or stored_run_id == run_id) and
-                       (is_nil(stored_turn_id) or is_nil(effective_turn_id) or stored_turn_id == effective_turn_id) and
-                       (stored_session_id || "") == (native_session_id || "") do
+                       is_binary(stored_run_id) and stored_run_id == run_id and
+                       is_binary(stored_turn_id) and stored_turn_id == turn_id and
+                       is_binary(stored_session_id) and stored_session_id == native_session_id do
                     %{
                       "switch_id" => locked.switch_id,
                       "run_id" => run_id,
-                      "turn_id" => effective_turn_id,
+                      "turn_id" => turn_id,
                       "resumed" => resumed,
                       "replayed" => true,
                       "observed_native_session_id" => native_session_id,
@@ -459,7 +479,7 @@ defmodule SymmetryControl.Workrooms.Switches do
                     fidelity
                     |> Map.put("resumed", resumed)
                     |> Map.put("resumed_run_id", run_id)
-                    |> Map.put("resumed_turn_id", effective_turn_id)
+                    |> Map.put("resumed_turn_id", turn_id)
                     |> Map.put("observed_native_session_id", native_session_id)
 
                   now = Support.now()
@@ -478,13 +498,13 @@ defmodule SymmetryControl.Workrooms.Switches do
                       kind: "switch_receipt",
                       author_kind: "system",
                       source_run_id: run_id,
-                      source_turn_id: effective_turn_id,
+                      source_turn_id: turn_id,
                       payload: %{
                         "switch_id" => locked.switch_id,
                         "worktree_id" => locked.worktree_id,
                         "from_run_id" => locked.from_run_id,
                         "resumed_run_id" => run_id,
-                        "resumed_turn_id" => effective_turn_id,
+                        "resumed_turn_id" => turn_id,
                         "observed_native_session_id" => native_session_id,
                         "to_agent_profile" => locked.to_agent_profile,
                         "stop_proof" => locked.stop_proof,
@@ -495,7 +515,7 @@ defmodule SymmetryControl.Workrooms.Switches do
                   %{
                     "switch_id" => locked.switch_id,
                     "run_id" => run_id,
-                    "turn_id" => effective_turn_id,
+                    "turn_id" => turn_id,
                     "resumed" => resumed,
                     "replayed" => false,
                     "observed_native_session_id" => native_session_id,

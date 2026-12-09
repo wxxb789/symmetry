@@ -84,8 +84,10 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 	// CAS-es `admitting -> starting` so at most one caller ever wins the right
 	// to invoke StartTree. Any `starting` or `started` row fails closed with
 	// ErrLaunchAlreadyActive.
+	generatedLaunchID := newLaunchIncarnationID()
 	claimOpts := claimWriterOptions{
-		LaunchID:           newLaunchIncarnationID(),
+		LaunchID:           generatedLaunchID,
+		ReceiptID:          "rcpt-" + generatedLaunchID,
 		ClaimID:            *claimID,
 		Generation:         *generation,
 		RuntimeEpoch:       *runtimeEpoch,
@@ -97,7 +99,10 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	launchID := admittedLock.LaunchID
-	receiptID := newLaunchIncarnationID()
+	receiptID := admittedLock.ReceiptID
+	if receiptID == "" {
+		receiptID = "rcpt-" + launchID
+	}
 
 	var runEnvDataRoot string
 	var runEnvSegments []string

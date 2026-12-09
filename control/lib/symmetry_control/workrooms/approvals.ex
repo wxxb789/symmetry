@@ -56,58 +56,114 @@ defmodule SymmetryControl.Workrooms.Approvals do
           Repo.rollback(:switch_in_progress)
         end
 
-        existing =
-          Repo.one(
-            from(a in "approval_requests",
-              where: a.run_id == type(^run.id, :binary_id) and a.turn_id == ^turn_id and a.status == "pending",
-              select: %{id: a.id},
-              lock: "FOR UPDATE"
+        # P1-08: Look up by exact client-supplied `approval_id` across ALL states
+        # (`pending`, `approved`, `rejected`, `expired`) FIRST so an ambiguous POST retry
+        # after the driver already resolved the prompt returns the committed row + decision
+        # instead of colliding on the primary key!
+        existing_by_id =
+          if is_binary(client_approval_id) do
+            Repo.one(
+              from(a in "approval_requests",
+                where: a.id == type(^client_approval_id, :binary_id),
+                select: %{
+                  id: a.id,
+                  workroom_id: a.workroom_id,
+                  run_id: a.run_id,
+                  turn_id: a.turn_id,
+                  status: a.status
+                },
+                lock: "FOR UPDATE"
+              )
             )
-          )
+          end
 
-        case existing do
-          %{id: id} ->
-            existing_id = Support.uuid_string(id)
-
-            if not is_nil(client_approval_id) and client_approval_id != existing_id do
+        case existing_by_id do
+          %{} = row ->
+            if Support.uuid_string(row.workroom_id) != room.id or
+                 Support.uuid_string(row.run_id) != run.id or
+                 row.turn_id != turn_id do
               Repo.rollback(:idempotency_conflict)
             end
 
-            %{replayed: true, approval_id: existing_id, event: nil, state: "pending"}
+            decision = if row.status in ["approved", "rejected"], do: row.status
+
+            %{
+              replayed: true,
+              approval_id: Support.uuid_string(row.id),
+              event: nil,
+              state: row.status,
+              status: row.status,
+              decision: decision
+            }
 
           nil ->
-            # P1-08: Honor daemon-supplied deterministic UUID so the daemon can
-            # pre-register `approval_id <-> native_prompt_id` BEFORE the HTTP POST
-            # and never race an immediate driver decision broadcast!
-            approval_id = client_approval_id || Ecto.UUID.generate()
+            existing_pending =
+              Repo.one(
+                from(a in "approval_requests",
+                  where: a.run_id == type(^run.id, :binary_id) and a.turn_id == ^turn_id and a.status == "pending",
+                  select: %{id: a.id, status: a.status},
+                  lock: "FOR UPDATE"
+                )
+              )
 
-            Repo.insert_all("approval_requests", [
-              %{
-                id: Ecto.UUID.dump!(approval_id),
-                workroom_id: Ecto.UUID.dump!(room.id),
-                run_id: Ecto.UUID.dump!(run.id),
-                turn_id: turn_id,
-                status: "pending",
-                payload: Support.attr(attrs, :payload, %{})
-              }
-            ])
+            case existing_pending do
+              %{id: id, status: status} ->
+                existing_id = Support.uuid_string(id)
 
-            event =
-              EventLog.append!(room, %{
-                kind: "approval_state",
-                author_kind: "agent",
-                author_agent_profile: request.target_agent_profile,
-                source_run_id: run.id,
-                source_turn_id: turn_id,
-                payload: %{
-                  "approval_request_id" => approval_id,
-                  "status" => "pending",
-                  "run_id" => run.id,
-                  "turn_id" => turn_id
+                if not is_nil(client_approval_id) and client_approval_id != existing_id do
+                  Repo.rollback(:idempotency_conflict)
+                end
+
+                %{
+                  replayed: true,
+                  approval_id: existing_id,
+                  event: nil,
+                  state: status,
+                  status: status,
+                  decision: nil
                 }
-              })
 
-            %{replayed: false, approval_id: approval_id, event: event, state: "pending"}
+              nil ->
+                # P1-08: Honor daemon-supplied deterministic UUID so the daemon can
+                # pre-register `approval_id <-> native_prompt_id` BEFORE the HTTP POST
+                # and never race an immediate driver decision broadcast!
+                approval_id = client_approval_id || Ecto.UUID.generate()
+
+                Repo.insert_all("approval_requests", [
+                  %{
+                    id: Ecto.UUID.dump!(approval_id),
+                    workroom_id: Ecto.UUID.dump!(room.id),
+                    run_id: Ecto.UUID.dump!(run.id),
+                    turn_id: turn_id,
+                    status: "pending",
+                    payload: Support.attr(attrs, :payload, %{})
+                  }
+                ])
+
+                event =
+                  EventLog.append!(room, %{
+                    kind: "approval_state",
+                    author_kind: "agent",
+                    author_agent_profile: request.target_agent_profile,
+                    source_run_id: run.id,
+                    source_turn_id: turn_id,
+                    payload: %{
+                      "approval_request_id" => approval_id,
+                      "status" => "pending",
+                      "run_id" => run.id,
+                      "turn_id" => turn_id
+                    }
+                  })
+
+                %{
+                  replayed: false,
+                  approval_id: approval_id,
+                  event: event,
+                  state: "pending",
+                  status: "pending",
+                  decision: nil
+                }
+            end
         end
       end)
 

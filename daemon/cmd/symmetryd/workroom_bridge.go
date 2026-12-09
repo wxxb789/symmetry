@@ -309,43 +309,32 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 		return true
 
 	case "turn_stream_ready":
-		adapterName := strings.TrimSpace(ev.Adapter)
+		// P1-11: Private `symmetry_event` `turn_stream_ready` frames MUST NOT masquerade
+		// as provider-native telemetry (`streamStarted` / `adapterIdentified` belong strictly
+		// to the provider-specific native JSON parser!). Only verified `(run_id, turn_id, seed_sha256)`
+		// seed consumption acknowledgement is honored here.
 		b.mu.Lock()
-		// P1-11: Only mark tool telemetry stream as verified when driven by a trusted
-		// daemon-owned provider parser AND verified `(run_id, turn_id)` identity!
 		identityVerified := evRunID == b.runID && evTurnID == b.turnID
-		if b.trustedProvider && b.knownAdapter && identityVerified && adapterName != "" &&
-			(b.expectedAdapter == "" || strings.EqualFold(adapterName, b.expectedAdapter)) {
-			b.streamStarted = true
-			b.adapterIdentified = true
-		}
-		if identityVerified && (b.seedSHA256 == "" || strings.EqualFold(strings.TrimSpace(ev.SeedSHA256), b.seedSHA256)) {
+		if identityVerified && ev.SeedSHA256 != "" &&
+			(b.seedSHA256 == "" || strings.EqualFold(strings.TrimSpace(ev.SeedSHA256), b.seedSHA256)) {
 			b.markSeedConsumedLocked()
-		}
-		if s := strings.TrimSpace(ev.NativeSessionID); s != "" {
-			b.observedSessionID = s
 		}
 		b.mu.Unlock()
 		return true
 
 	case "turn_complete":
-		adapterName := strings.TrimSpace(ev.Adapter)
-		b.mu.Lock()
-		identityVerified := evRunID == b.runID && evTurnID == b.turnID
-		if b.trustedProvider && b.knownAdapter && identityVerified && b.streamStarted && b.adapterIdentified &&
-			(adapterName == "" || b.expectedAdapter == "" || strings.EqualFold(adapterName, b.expectedAdapter)) {
-			b.streamCompleted = true
-		}
-		if s := strings.TrimSpace(ev.NativeSessionID); s != "" {
-			b.observedSessionID = s
-		}
-		b.mu.Unlock()
+		// P1-11: Private `symmetry_event` `turn_complete` frames NEVER qualify provider-native
+		// telemetry (`streamCompleted` / `observedSessionID` come solely from the provider stream parser).
 		return true
 
 	case "tool_use":
+		// P1-11: NEVER accept `tool_use` without exact verified `(run_id, turn_id)` correlation!
+		if evRunID != b.runID || evTurnID != b.turnID {
+			return true
+		}
 		b.mu.Lock()
-		// P1-11: Ignore tool_use frames outside the verified (run_id, turn_id) start..end interval!
-		if !b.streamStarted || b.streamCompleted {
+		// Ignore tool_use frames outside the verified provider-native start..end interval!
+		if !b.trustedProvider || !b.knownAdapter || !b.streamStarted || b.streamCompleted {
 			b.mu.Unlock()
 			return true
 		}
@@ -412,10 +401,12 @@ func (b *supervisedTurnBridge) tryHandleAdapterEvent(ctx context.Context, line [
 	}
 }
 
-// tryHandleProviderStreamEvent parses native JSON event streams from trusted Goal 0012
-// provider CLIs (e.g. Codex `--json` `thread.started`/`turn.started`/`item.completed`/
-// `turn.completed`, Claude `--output-format stream-json` `system`/`assistant`/`result`)
-// directly in the daemon's own parser (P1-03, P1-11).
+// tryHandleProviderStreamEvent parses native JSON event streams from the SELECTED trusted
+// Goal 0012 provider CLI (`codex` vs `claude` vs `pi`/`omp`/`opencode`) directly in the
+// daemon's own parser, requiring provider-matching framing + correlated turn identity,
+// classifying mutating tools daemon-side, and preserving agent-message reply content
+// through the streaming scrubber so native JSON replies are NEVER silently dropped before
+// `NO_REPLY` evaluation (P1-03, P1-11).
 func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool {
 	var raw map[string]any
 	if err := json.Unmarshal(trimmed, &raw); err != nil {
@@ -425,24 +416,100 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 	if evType == "" {
 		return false
 	}
+	// Reject provider frames carrying a conflicting run_id / turn_id correlation field.
+	if r, ok := raw["run_id"].(string); ok && strings.TrimSpace(r) != "" && strings.TrimSpace(r) != b.runID {
+		return true
+	}
+	if t, ok := raw["turn_id"].(string); ok && strings.TrimSpace(t) != "" && strings.TrimSpace(t) != b.turnID {
+		return true
+	}
+	adapter := strings.ToLower(strings.TrimSpace(b.expectedAdapter))
+	isCodex := adapter == "codex"
+	isClaude := adapter == "claude" || adapter == "claude-code" || adapter == "claude_code"
+
 	switch evType {
-	case "thread.started", "turn.started", "system":
+	case "thread.started":
+		if !isCodex {
+			return false
+		}
+		tid, _ := raw["thread_id"].(string)
+		tid = strings.TrimSpace(tid)
+		b.mu.Lock()
+		if b.trustedProvider && b.knownAdapter && tid != "" {
+			b.observedSessionID = tid
+			b.adapterIdentified = true
+		}
+		b.mu.Unlock()
+		return true
+
+	case "turn.started":
+		if !isCodex {
+			return false
+		}
 		b.mu.Lock()
 		if b.trustedProvider && b.knownAdapter {
 			b.streamStarted = true
 			b.adapterIdentified = true
-			b.markSeedConsumedLocked()
-		}
-		if tid, ok := raw["thread_id"].(string); ok && strings.TrimSpace(tid) != "" {
-			b.observedSessionID = strings.TrimSpace(tid)
-		} else if sid, ok := raw["session_id"].(string); ok && strings.TrimSpace(sid) != "" {
-			b.observedSessionID = strings.TrimSpace(sid)
+			if sha, ok := raw["seed_sha256"].(string); ok && sha != "" {
+				if b.seedSHA256 == "" || strings.EqualFold(strings.TrimSpace(sha), b.seedSHA256) {
+					b.markSeedConsumedLocked()
+				}
+			} else if b.observedSessionID != "" {
+				b.markSeedConsumedLocked()
+			}
 		}
 		b.mu.Unlock()
 		return true
-	case "item.started", "item.completed", "tool_use":
+
+	case "system":
+		if !isClaude {
+			return false
+		}
+		sid, _ := raw["session_id"].(string)
+		sid = strings.TrimSpace(sid)
 		b.mu.Lock()
-		if b.streamStarted && !b.streamCompleted {
+		if b.trustedProvider && b.knownAdapter && sid != "" {
+			b.streamStarted = true
+			b.adapterIdentified = true
+			b.observedSessionID = sid
+			b.markSeedConsumedLocked()
+		}
+		b.mu.Unlock()
+		return true
+
+	case "item.started", "item.completed":
+		if !isCodex {
+			return false
+		}
+		var replyText string
+		b.mu.Lock()
+		if b.trustedProvider && b.knownAdapter && b.streamStarted && !b.streamCompleted {
+			toolName := extractProviderToolName(raw)
+			if toolName != "" && knownMutatingTools[strings.ToLower(toolName)] {
+				if b.rt != nil {
+					if cleaned, err := b.rt.scrubText([]byte(toolName)); err == nil {
+						toolName = strings.TrimSpace(string(cleaned))
+					}
+				}
+				b.mutatingTools = append(b.mutatingTools, toolName)
+			}
+			if evType == "item.completed" {
+				replyText = extractProviderAgentMessage(raw)
+			}
+		}
+		b.mu.Unlock()
+		if replyText != "" {
+			_, _ = b.scrubWriter.Write([]byte(replyText + "\n"))
+		}
+		return true
+
+	case "assistant":
+		if !isClaude {
+			return false
+		}
+		replyText := extractProviderAgentMessage(raw)
+		b.mu.Lock()
+		if b.trustedProvider && b.knownAdapter && b.streamStarted && !b.streamCompleted {
 			toolName := extractProviderToolName(raw)
 			if toolName != "" && knownMutatingTools[strings.ToLower(toolName)] {
 				if b.rt != nil {
@@ -454,22 +521,93 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 			}
 		}
 		b.mu.Unlock()
+		if replyText != "" {
+			_, _ = b.scrubWriter.Write([]byte(replyText + "\n"))
+		}
 		return true
-	case "turn.completed", "result":
+
+	case "turn.completed":
+		if !isCodex {
+			return false
+		}
 		b.mu.Lock()
 		if b.trustedProvider && b.knownAdapter && b.streamStarted && b.adapterIdentified {
 			b.streamCompleted = true
 		}
-		if sid, ok := raw["session_id"].(string); ok && strings.TrimSpace(sid) != "" {
+		if tid, ok := raw["thread_id"].(string); ok && strings.TrimSpace(tid) != "" {
+			b.observedSessionID = strings.TrimSpace(tid)
+		} else if sid, ok := raw["session_id"].(string); ok && strings.TrimSpace(sid) != "" {
 			b.observedSessionID = strings.TrimSpace(sid)
 		}
 		b.mu.Unlock()
 		return true
+
+	case "result":
+		if !isClaude {
+			return false
+		}
+		sid, _ := raw["session_id"].(string)
+		sid = strings.TrimSpace(sid)
+		replyText, _ := raw["result"].(string)
+		b.mu.Lock()
+		if b.trustedProvider && b.knownAdapter && b.streamStarted && b.adapterIdentified &&
+			(sid == "" || b.observedSessionID == "" || sid == b.observedSessionID) {
+			b.streamCompleted = true
+			if sid != "" {
+				b.observedSessionID = sid
+			}
+		}
+		b.mu.Unlock()
+		if strings.TrimSpace(replyText) != "" {
+			_, _ = b.scrubWriter.Write([]byte(replyText + "\n"))
+		}
+		return true
+
 	default:
 		return false
 	}
 }
 
+// extractProviderAgentMessage extracts human-visible assistant reply text from
+// Codex `item.completed` (`item.type == "agent_message"`) and Claude `assistant` frames
+// so native JSON replies are preserved for `NO_REPLY` evaluation (P1-11).
+func extractProviderAgentMessage(raw map[string]any) string {
+	if item, ok := raw["item"].(map[string]any); ok {
+		itType, _ := item["type"].(string)
+		if itType == "agent_message" || itType == "message" || itType == "assistant_message" {
+			if txt, ok := item["text"].(string); ok && strings.TrimSpace(txt) != "" {
+				return txt
+			}
+			if content, ok := item["content"].([]any); ok {
+				var parts []string
+				for _, c := range content {
+					if m, ok := c.(map[string]any); ok {
+						if txt, ok := m["text"].(string); ok && strings.TrimSpace(txt) != "" {
+							parts = append(parts, txt)
+						}
+					}
+				}
+				return strings.Join(parts, "\n")
+			}
+		}
+	}
+	if msg, ok := raw["message"].(map[string]any); ok {
+		if content, ok := msg["content"].([]any); ok {
+			var parts []string
+			for _, c := range content {
+				if m, ok := c.(map[string]any); ok {
+					if t, _ := m["type"].(string); t == "text" {
+						if txt, ok := m["text"].(string); ok && strings.TrimSpace(txt) != "" {
+							parts = append(parts, txt)
+						}
+					}
+				}
+			}
+			return strings.Join(parts, "\n")
+		}
+	}
+	return ""
+}
 func extractProviderToolName(raw map[string]any) string {
 	if t, ok := raw["tool"].(string); ok && t != "" {
 		return strings.TrimSpace(t)
@@ -570,6 +708,17 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 			}
 		}
 		if reqErr != nil {
+			if isAmbiguousApprovalRequestErr(reqErr) {
+				// P1-08: On sustained ambiguous transport loss, Control may still hold a live
+				// prompt! Keep the pre-registered WS listener active and preserve unresolved
+				// status instead of unilaterally fabricating a driver rejection!
+				b.mu.Lock()
+				b.approvalErrs = append(b.approvalErrs, fmt.Errorf("approval %s registration transport uncertain (preserving unresolved): %w", nativeID, reqErr))
+				b.mu.Unlock()
+				b.bridgeApprovalDecision(ctx, controlApprovalID, nativeID, decisionCh, ackCh, confirmCh)
+				return
+			}
+			// Definite Control 4xx rejection: prompt was NOT created on Control.
 			b.sink.UnregisterPendingApproval(b.runID, controlApprovalID)
 			b.mu.Lock()
 			delete(b.approvalConfirmChs, nativeID)
@@ -581,6 +730,34 @@ func (b *supervisedTurnBridge) registerAndBridgeApproval(
 				"control_approval_id": controlApprovalID,
 				"decision":            "rejected",
 				"error":               reqErr.Error(),
+			})
+			return
+		}
+		// P1-08: If an idempotent retry returns an already-resolved decision (`approved` / `rejected`)
+		// or `expired`, immediately apply that authoritative Control outcome to the child!
+		resolvedStatus := receipt.Status
+		if resolvedStatus == "" {
+			resolvedStatus = receipt.State
+		}
+		if receipt.Decision == "approved" || receipt.Decision == "rejected" || resolvedStatus == "approved" || resolvedStatus == "rejected" {
+			decision := receipt.Decision
+			if decision == "" {
+				decision = resolvedStatus
+			}
+			b.deliverApprovalDecisionToChild(ctx, controlApprovalID, nativeID, decision, ackCh, confirmCh)
+			return
+		}
+		if resolvedStatus == "expired" {
+			b.sink.UnregisterPendingApproval(b.runID, controlApprovalID)
+			b.mu.Lock()
+			delete(b.approvalConfirmChs, nativeID)
+			b.mu.Unlock()
+			_ = b.writeControlFrame(map[string]any{
+				"symmetry_control":    "approve_tool",
+				"approval_request_id": nativeID,
+				"control_approval_id": controlApprovalID,
+				"decision":            "rejected",
+				"error":               "approval_expired",
 			})
 			return
 		}
