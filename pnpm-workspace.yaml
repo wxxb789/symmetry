@@ -2,5 +2,5 @@ packages:
   - "contracts"
   - "frontend"
 registry: https://registry.npmjs.org/
-onlyBuiltDependencies:
-  - esbuild
+allowBuilds:
+  esbuild: false

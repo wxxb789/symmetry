@@ -1,0 +1,21 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import"],
+  "categories": { "correctness": "error", "suspicious": "error", "perf": "error" },
+  "env": { "browser": true, "es2024": true },
+  "rules": {
+    // fast-check's documented idiom is `fc.assert(fc.property(...))`.
+    "import/no-named-as-default-member": "off",
+    // @tanstack/virtual-core's framework-adapter lifecycle is `_willUpdate` / `_didMount`.
+    "eslint/no-underscore-dangle": "off",
+    // Perf/browser gates step scenarios sequentially on purpose.
+    "eslint/no-await-in-loop": "off",
+    // CSS and font entry points are side-effect imports.
+    "import/no-unassigned-import": "off",
+    // Solid assigns `let el; <div ref={el}>` through the compiler.
+    "eslint/no-unassigned-vars": "off",
+    // Worker#postMessage has no targetOrigin parameter.
+    "unicorn/require-post-message-target-origin": "off"
+  },
+  "ignorePatterns": ["dist/**", "dist-perf/**", "storybook-static/**", "coverage/**", ".vitest/**"]
+}

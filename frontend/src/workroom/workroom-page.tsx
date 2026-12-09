@@ -1,0 +1,140 @@
+// Task Workroom (visual-system-stitch.md §5.1): 56 px frosted header, amber relay /
+// writer-lock ribbon, virtualized editorial stream, docked composer, splitter and
+// the resizable context inspector.
+import type { JSX } from "@solidjs/web";
+import { useSearchParams } from "@solidjs/router";
+import { createMemo, createSignal, Show, untrack, useContext } from "solid-js";
+import { Segmented } from "../primitives/tabs.tsx";
+import { INSPECTOR_DEFAULT, InspectorSplitter, SPRING_RESET_MS } from "../shell/splitter.tsx";
+import { ShellContext } from "../shell/shell-state.ts";
+import { Composer } from "./composer.tsx";
+import { Inspector, commandNotice } from "./inspector.tsx";
+import { profileLabel } from "./rows.tsx";
+import type { WorkroomSource } from "./source.ts";
+import { Timeline } from "./timeline.tsx";
+
+const LENSES = [
+  { value: "focused", label: "Focused" },
+  { value: "trace", label: "Trace" },
+  { value: "skim", label: "Skim" },
+] as const;
+type Lens = (typeof LENSES)[number]["value"];
+
+const MODE_LABEL = { co_working: "Co-working", gdd_auto: "GDD Auto", pr_review_auto: "PR Review Auto" } as const;
+
+export interface WorkroomMeta {
+  readonly repo: string;
+  readonly reference: string;
+  readonly title: string;
+}
+
+export function WorkroomPage(props: { readonly source: WorkroomSource; readonly meta: WorkroomMeta; readonly userId: string }): JSX.Element {
+  const shell = useContext(ShellContext);
+  const source = untrack(() => props.source);
+  const [search, setSearch] = useSearchParams();
+  const lens = (): Lens => {
+    const value = search["lens"];
+    return value === "trace" || value === "skim" ? value : "focused";
+  };
+  const tab = (): string => (typeof search["tab"] === "string" ? search["tab"] : "diff");
+  const [springing, setSpringing] = createSignal(false);
+  const driver = source.view.driver;
+  const auto = createMemo(() => {
+    const mode = driver()?.execution_mode;
+    return mode === "gdd_auto" || mode === "pr_review_auto";
+  });
+  const pause = createMemo(() => source.view.commands().findLast((command) => command.kind === "pause_takeover"));
+  const claim = createMemo(() => {
+    const value = source.view.worktreeClaim();
+    if (typeof value !== "object" || value === null) return null;
+    const holder = "holder_profile" in value && typeof value.holder_profile === "string" ? value.holder_profile : null;
+    const branch = "branch" in value && typeof value.branch === "string" ? value.branch : null;
+    const oid = "oid" in value && typeof value.oid === "string" ? value.oid : null;
+    return holder === null ? null : { holder, ref: branch === null || oid === null ? "" : ` · ${branch}@${oid}` };
+  });
+
+  const springReset = (): void => {
+    setSpringing(true);
+    shell.setInspectorOpen(true);
+    shell.setInspectorWidth(INSPECTOR_DEFAULT);
+    window.setTimeout(() => setSpringing(false), SPRING_RESET_MS);
+  };
+
+  return (
+    <div class="flex min-w-0 flex-1">
+      <main class="relative flex min-w-[520px] flex-1 flex-col bg-surface/60">
+        <header class="frosted-md z-10 flex min-h-[56px] items-center justify-between gap-lg border-b border-hairline bg-surface/80 px-xl">
+          <div class="flex min-w-0 items-baseline gap-sm">
+            <span class="shrink-0 font-mono text-mono-sm tabular-nums text-ink-secondary">
+              {props.meta.repo} / {props.meta.reference}
+            </span>
+            <span class="text-ink-muted" aria-hidden="true">
+              /
+            </span>
+            <h1 class="truncate text-title-md text-on-surface">{props.meta.title}</h1>
+          </div>
+          <div class="flex shrink-0 items-center gap-sm">
+            <Segmented label="Reading lens" items={LENSES} value={lens()} onChange={(value) => setSearch({ lens: value === "focused" ? undefined : value })} />
+            <span
+              class={[
+                "inline-flex min-h-9 items-center gap-xs rounded-sm bg-surface-float px-sm text-label-sm milled-bevel",
+                auto() ? "text-amber" : "text-on-surface",
+              ]}
+              aria-label={`Execution mode: ${MODE_LABEL[driver()?.execution_mode ?? "co_working"]}`}
+            >
+              <span class={["size-1.5 rounded-full", auto() ? "bg-amber jewel-amber" : "bg-primary jewel-sapphire breathe-pulse"]} aria-hidden="true" />
+              {MODE_LABEL[driver()?.execution_mode ?? "co_working"]}
+            </span>
+            <Show when={auto()}>
+              <button
+                type="button"
+                class="inline-flex min-h-9 items-center rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary disabled:opacity-60"
+                disabled={pause()?.status === "pending"}
+                onClick={() => source.send("pause_takeover", { expected_mode_generation: driver()?.mode_generation ?? 0 })}
+              >
+                {pause()?.status === "pending" ? "Requesting takeover…" : "Pause & Take Over"}
+              </button>
+            </Show>
+            <button
+              type="button"
+              class="inline-flex min-h-9 items-center rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary"
+              onClick={() => source.send("switch_agent", { target_agent_profile: "codex" })}
+            >
+              Switch Agent
+            </button>
+          </div>
+        </header>
+        <Show when={pause() !== undefined && pause()?.status !== "pending"}>
+          <p role="status" class={["border-b border-hairline px-xl py-xs text-label-sm", pause()?.status === "rejected" ? "bg-rose-tint text-rose" : "bg-amber-tint/70 text-on-surface"]}>
+            {commandNotice(pause())}
+          </p>
+        </Show>
+        <Show when={claim()}>
+          {(lock) => (
+            <div class="flex min-h-8 items-center justify-between gap-lg border-b border-hairline bg-amber-tint/70 px-xl">
+              <span class="text-label-sm text-ink-secondary">
+                Connection · <span class="font-medium text-on-surface">{source.state()}</span>
+              </span>
+              <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">
+                Writer lock: <span class="text-primary">{profileLabel(lock().holder)}</span>
+                {lock().ref}
+              </span>
+            </div>
+          )}
+        </Show>
+        <Timeline source={source} scrollKey={`workroom:${source.workroomId}`} lens={lens()} />
+        <Composer workroomId={source.workroomId} target={profileLabel(claim()?.holder ?? "codex")} onSend={(body) => source.send("post_message", { body })} />
+      </main>
+      <InspectorSplitter onSpringReset={springReset} />
+      <div
+        class={["shrink-0 overflow-hidden", { "transition-[width] duration-spring ease-spring": springing() }]}
+        style={{ width: shell.inspectorOpen() ? `${String(shell.inspectorWidth())}px` : "0px" }}
+        inert={!shell.inspectorOpen()}
+      >
+        <div class="h-full" style={{ width: `${String(shell.inspectorWidth())}px` }}>
+          <Inspector source={source} userId={props.userId} tab={tab()} onTab={(next) => setSearch({ tab: next })} />
+        </div>
+      </div>
+    </div>
+  );
+}

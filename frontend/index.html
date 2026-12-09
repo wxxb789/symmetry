@@ -1,10 +1,24 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="csrf-token" content="__SYMMETRY_CSRF__" />
+    <meta name="color-scheme" content="dark light" />
     <title>Symmetry</title>
-    <link rel="stylesheet" href="/src/styles.css" />
+    <script>
+      // Applies the persisted theme and text size before first paint (zero FOUC).
+      (function () {
+        var root = document.documentElement;
+        try {
+          var theme = localStorage.getItem("symmetry:theme");
+          if (theme !== "light" && theme !== "dark") theme = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+          root.dataset.theme = theme;
+          var scale = parseFloat(localStorage.getItem("symmetry:text-scale") || "");
+          if (scale >= 0.9 && scale <= 1.2) root.style.setProperty("--text-scale", String(scale));
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <main id="app">
