@@ -1,8 +1,11 @@
 defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   # The 1,000-run stateful property holds one sandbox owner for its whole runtime, so its
-  # connection-ownership window must outlast the test's own 900 s budget; a shorter window
+  # connection-ownership window must outlast the test's own 1,800 s budget; a shorter window
   # expires mid-run and surfaces as an unrelated "cannot find ownership process" error.
-  use SymmetryControl.DataCase, async: false, ownership_timeout: 1_000_000
+  # The budget itself absorbs shared-runner variance: the same revision has completed in
+  # under 3 minutes and taken over 15 on a PostgreSQL-saturated runner, without any
+  # behavioural difference, so a tighter timeout measures the machine rather than the code.
+  use SymmetryControl.DataCase, async: false, ownership_timeout: 1_900_000
   use ExUnitProperties
 
   import Ecto.Query
@@ -17,7 +20,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
   @max_runs 1_000
 
-  @tag timeout: 900_000
+  @tag timeout: 1_800_000
   test "stateful invariants I1-I4 over generated valid room and switch sequences" do
     check all(
             max_hops <- integer(0..5),
