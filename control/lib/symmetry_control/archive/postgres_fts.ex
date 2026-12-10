@@ -328,6 +328,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
           deadline = clock.() + scan_budget_ms()
 
           {matched_all, resume_seq} = filter_with_budget(rows, fun, deadline, clock)
+          unconsumed_offset? = cursor_mode == :offset and offset > 0 and length(matched_all) < offset
           matched = Enum.drop(matched_all, offset)
           {page_rows, matched_has_more} = split_page(matched, limit)
 
@@ -356,13 +357,16 @@ defmodule SymmetryControl.Archive.PostgresFts do
 
           next_seq =
             cond do
-              matched_has_more -> nil
+              matched_has_more -> List.last(page_rows)["turn_seq"] + 1
               is_integer(resume_seq) -> resume_seq
               is_integer(batch_next_seq) -> batch_next_seq
               true -> nil
             end
 
           cond do
+            unconsumed_offset? and is_integer(next_seq) ->
+              {:error, :scan_timeout}
+
             hits == [] and is_integer(resume_seq) and is_integer(first_seq) and resume_seq <= first_seq ->
               {:error, :scan_timeout}
 
@@ -375,7 +379,6 @@ defmodule SymmetryControl.Archive.PostgresFts do
                  rows: hits,
                  has_more: matched_has_more or is_integer(next_seq),
                  offset: offset,
-                 cursor_mode: cursor_mode,
                  next_seq: next_seq
                }}
           end

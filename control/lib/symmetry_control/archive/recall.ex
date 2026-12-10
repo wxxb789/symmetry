@@ -720,10 +720,7 @@ defmodule SymmetryControl.Archive.Recall do
                 nil
 
               kept != [] and (trimmed? or is_nil(Map.get(page, :next_seq))) ->
-                case Map.get(page, :cursor_mode) do
-                  :seq -> "s:#{List.last(kept)["turn_seq"] + 1}"
-                  _ -> Integer.to_string(page.offset + length(kept))
-                end
+                "s:#{List.last(kept)["turn_seq"] + 1}"
 
               is_integer(Map.get(page, :next_seq)) ->
                 "s:#{page.next_seq}"

@@ -1,22 +1,6 @@
 defmodule SymmetryControl.ArchiveRound5HardeningTest do
   @moduledoc """
-  Live PG 18.6 tests verifying Goal 0014B Round 5 fixes:
-  - P1-5: separate-connection, synchronized stale-worker lease takeover vs
-          `admit_dispatch_egress/4` (`dispatching -> in_flight`)
-  - P1-6: fixed-point `max_cost_microusd` integer-width convergence at the exact
-          1,666 -> 1,667 -> 1,668 byte digit boundary + `ReqModel` unknown model
-          pricing rejection
-  - P2-3: live PG 18.6 `1e1` (`10.0` = 4B) AND `1e-20` (23B) JSONB boundary
-          tests at 16,383 / 16,384 / 16,385 bytes
-  - P2-4: strict linear RE2 subset in `ScanGrammar` (`foo.*bar` matches,
-          `foo*bar` rejected as unsupported quantifier, `^$`, escaped `\\|` / `\\*`)
-  - P2-5: PG `ts_headline` sole authority (`"raft"` against `"aircraft flew over the raft"`
-          highlights `"raft"`, never `"aircraft"`) + source text containing
-          literal sentinel control bytes (`0x1E`/`0x1F`) cannot spoof spans
-  - P2-6: synchronized PG 18.6 opposite native-key vs UUID order (`UUID_A < UUID_B`,
-          `native_B < native_A`) contested locks between Ingest and Quarantine +
-          durable remediation receipt replay (`revoked_lease_count`,
-          `flagged_credential_ids`) + `Oban.insert` check
+  Live PG 18.6 hardening tests for Goal 0014B Rounds 5-9 (P1-5, P1-6, P2-3, P2-4, P2-5, P2-6).
   """
 
   use ExUnit.Case, async: false
@@ -508,13 +492,14 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
     end
 
     # 3. Scan deadline exhaustion mid-batch MUST NEVER claim `truncated: false, next_cursor: nil`.
-    prev_clock = Application.get_env(:symmetry_control, :archive_scan_clock)
-    prev_budget = Application.get_env(:symmetry_control, :archive_scan_budget_ms)
-    ticks = :atomics.new(1, [])
+    with_scan_clock(fn ->
+      set_tick_budget = fn n ->
+        t = :atomics.new(1, [])
+        Application.put_env(:symmetry_control, :archive_scan_budget_ms, n)
+        Application.put_env(:symmetry_control, :archive_scan_clock, fn -> :atomics.add_get(t, 1, 1) end)
+      end
 
-    try do
-      Application.put_env(:symmetry_control, :archive_scan_budget_ms, 5)
-      Application.put_env(:symmetry_control, :archive_scan_clock, fn -> :atomics.add_get(ticks, 1, 1) end)
+      set_tick_budget.(5)
 
       assert {:ok, %{"turns" => [], "truncated" => true, "next_cursor" => "s:5"}} = scan.(lit_pattern, %{})
 
@@ -526,15 +511,44 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
 
       Application.put_env(:symmetry_control, :archive_scan_budget_ms, 0)
       assert {:error, %{status: :request_timeout, code: "scan_timeout"}} = scan.(lit_pattern, %{})
-    after
-      if prev_clock,
-        do: Application.put_env(:symmetry_control, :archive_scan_clock, prev_clock),
-        else: Application.delete_env(:symmetry_control, :archive_scan_clock)
 
-      if prev_budget,
-        do: Application.put_env(:symmetry_control, :archive_scan_budget_ms, prev_budget),
-        else: Application.delete_env(:symmetry_control, :archive_scan_budget_ms)
-    end
+      # 4. Unified s:<seq> pagination (6 matching turns, limit 3) survives deadline interruption without replay,
+      #    and legacy numeric cursor "3" interrupted before consuming offset never emits "s:2" / replays 2..3.
+      {:ok, %{"sessions" => [s6]}} =
+        Ingest.ingest(
+          ctx.instance_cred,
+          body(ctx.instance, ctx.repository, [
+            %{
+              "native_session_id" => "p2-4-r9-#{System.unique_integer([:positive])}",
+              "turns" => Enum.map(1..6, &turn(&1, "tok_r9 #{&1}"))
+            }
+          ])
+        )
+
+      scan6 =
+        &Recall.execute(
+          ctx.recall_credential,
+          "symmetry_scan",
+          Map.merge(%{"session_id" => s6["session_id"], "keyword_or_re2" => "tok_r9", "limit" => 3}, &1)
+        )
+
+      Application.delete_env(:symmetry_control, :archive_scan_clock)
+      Application.delete_env(:symmetry_control, :archive_scan_budget_ms)
+      assert {:ok, %{"turns" => p1, "truncated" => true, "next_cursor" => "s:4"}} = scan6.(%{})
+      assert Enum.map(p1, & &1["turn_seq"]) == [1, 2, 3]
+
+      set_tick_budget.(2)
+      assert {:ok, %{"turns" => p2, "truncated" => true, "next_cursor" => "s:5"}} = scan6.(%{"cursor" => "s:4"})
+      assert Enum.map(p2, & &1["turn_seq"]) == [4]
+
+      set_tick_budget.(2)
+      assert {:error, %{status: :request_timeout, code: "scan_timeout"}} = scan6.(%{"cursor" => "3"})
+
+      Application.delete_env(:symmetry_control, :archive_scan_clock)
+      Application.delete_env(:symmetry_control, :archive_scan_budget_ms)
+      assert {:ok, %{"turns" => p3, "truncated" => false, "next_cursor" => nil}} = scan6.(%{"cursor" => "s:5"})
+      assert Enum.map(p3, & &1["turn_seq"]) == [5, 6]
+    end)
   end
 
   test "P2-5: PG ts_headline is sole FTS span authority (raft vs aircraft) and literal sentinel bytes cannot spoof spans",
@@ -832,9 +846,9 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
     claim_id = Ecto.UUID.generate()
     run_token = Token.random("sym_run_", 32)
 
-    request =
-      "execution_requests"
-      |> Repo.insert_all(
+    {1, [request]} =
+      Repo.insert_all(
+        "execution_requests",
         [
           %{
             workroom_id: workroom_id_bin,
@@ -847,12 +861,10 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
         ],
         returning: [:id]
       )
-      |> elem(1)
-      |> hd()
 
-    run =
-      "runs"
-      |> Repo.insert_all(
+    {1, [run]} =
+      Repo.insert_all(
+        "runs",
         [
           %{
             execution_request_id: request.id,
@@ -865,8 +877,6 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
         ],
         returning: [:id]
       )
-      |> elem(1)
-      |> hd()
 
     Repo.insert_all("leases", [
       %{
@@ -879,11 +889,11 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
     ])
 
     Repo.query!(
-      """
-      INSERT INTO team_credential_grants (run_id, team_credential_id, granted_at)
-      VALUES ($1::uuid, $2::uuid, now())
-      """,
-      [run.id, cred_id_bin]
+      "INSERT INTO team_credential_grants (run_id, team_credential_id, granted_at) VALUES ($1::uuid, $2::uuid, now())",
+      [
+        run.id,
+        cred_id_bin
+      ]
     )
 
     {:ok, Ecto.UUID.load!(run.id)}
@@ -892,10 +902,7 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
   defp waiting_on_lock?(marker) do
     %{rows: [[count]]} =
       Repo.query!(
-        """
-        SELECT count(*) FROM pg_stat_activity
-        WHERE wait_event_type = 'Lock' AND query ILIKE '%' || $1 || '%'
-        """,
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%' || $1 || '%'",
         [marker]
       )
 
@@ -905,14 +912,7 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
   defp blocked_pids_by(blocker_pg_pid, marker) do
     %{rows: rows} =
       Repo.query!(
-        """
-        SELECT pid
-        FROM pg_stat_activity
-        WHERE wait_event_type = 'Lock'
-          AND query ILIKE '%' || $2 || '%'
-          AND $1 = ANY(pg_blocking_pids(pid))
-        ORDER BY pid
-        """,
+        "SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%' || $2 || '%' AND $1 = ANY(pg_blocking_pids(pid)) ORDER BY pid",
         [blocker_pg_pid, marker]
       )
 
@@ -973,6 +973,23 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
     else
       Process.sleep(25)
       eventually(fun, attempts - 1)
+    end
+  end
+
+  defp with_scan_clock(fun) do
+    prev_clock = Application.get_env(:symmetry_control, :archive_scan_clock)
+    prev_budget = Application.get_env(:symmetry_control, :archive_scan_budget_ms)
+
+    try do
+      fun.()
+    after
+      if prev_clock,
+        do: Application.put_env(:symmetry_control, :archive_scan_clock, prev_clock),
+        else: Application.delete_env(:symmetry_control, :archive_scan_clock)
+
+      if prev_budget,
+        do: Application.put_env(:symmetry_control, :archive_scan_budget_ms, prev_budget),
+        else: Application.delete_env(:symmetry_control, :archive_scan_budget_ms)
     end
   end
 end
