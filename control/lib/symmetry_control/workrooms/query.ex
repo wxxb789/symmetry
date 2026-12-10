@@ -235,6 +235,32 @@ defmodule SymmetryControl.Workrooms.Query do
   def broadcast_room_state(nil), do: :ok
 
   def broadcast_room_state(workroom_id) when is_binary(workroom_id) do
+    topic = "workroom:" <> workroom_id
+
+    if has_room_subscribers?(topic) do
+      do_broadcast_room_state(workroom_id, topic)
+    else
+      :ok
+    end
+  rescue
+    _ -> :ok
+  end
+
+  defp has_room_subscribers?(topic) do
+    # Only build the repeatable-read room projection and broadcast when at least one
+    # local subscriber is attached to `workroom:<id>` (Symmetry runs single-node PG2 PubSub).
+    # Note: Phoenix.Channel subscribes before taking its join snapshot, so any live or
+    # joining client is already registered here.
+    case Registry.lookup(SymmetryControl.PubSub, topic) do
+      [] -> false
+      _ -> true
+    end
+  rescue
+    # If the PubSub registry adapter differs, fail open and broadcast.
+    _ -> true
+  end
+
+  defp do_broadcast_room_state(workroom_id, topic) do
     # Serialize projection readers per workroom and allocate `projection_version`
     # from PostgreSQL BEFORE fixing the repeatable-read snapshot so a higher
     # version NEVER describes an older DB snapshot (P1-05, P2-02).
@@ -257,13 +283,11 @@ defmodule SymmetryControl.Workrooms.Query do
         :ok
 
       {:ok, payload} ->
-        SymmetryControlWeb.Endpoint.broadcast("workroom:" <> payload["workroom_id"], "room:state_updated", payload)
+        SymmetryControlWeb.Endpoint.broadcast(topic, "room:state_updated", payload)
 
       _ ->
         :ok
     end
-  rescue
-    _ -> :ok
   end
 
   @spec broadcast_room_state_for_task(String.t() | nil) :: :ok
