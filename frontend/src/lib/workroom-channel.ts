@@ -2,8 +2,8 @@ import { HiddenBuffers } from "./hidden-buffers.ts";
 import { jsonByteSize, LruSet } from "./lru.ts";
 import {
   applyApprovalStateEvent,
-  isSwitchResolved,
-  localSwitchIds,
+  isSwitchSettled,
+  latestLocalSwitchId,
   switchProgressFromEvent,
   switchProgressFromProjection,
   upsertSwitchProgress,
@@ -166,6 +166,11 @@ export class WorkroomChannel {
   projectionVersion = 0;
   /** Bounded viewport-independent switch progress map keyed by `switch_id` (R4-P3-01, immutable reference per update). */
   switchProgress: ReadonlyMap<string, SwitchProgressEntry> = new Map();
+  /**
+   * Local switch IDs not yet settled (aborted or resume proof known), read back exactly after every join
+   * (P1-05). Tracked apart from the bounded `switchProgress` ring so eviction never re-reads settled ones (R4-P3-01).
+   */
+  readonly pendingSwitchIds = new Set<string>();
   /** Latest switch receipt seen across the room regardless of viewport trimming. */
   latestSwitchReceipt: FidelityReceiptView | null = null;
   /** Timeline window, ascending by seq (<= WINDOW_MAX_EVENTS and <= WINDOW_MAX_BYTES). */
@@ -238,8 +243,8 @@ export class WorkroomChannel {
       return;
     }
     // P1-05: A newer handoff can replace `latest_switch` and push a tracked switch's receipts out
-    // of `recent_events`; read each unresolved local switch back exactly by `switch_id`.
-    for (const switchId of localSwitchIds(this.commands.values(), this.switchProgress).unresolved) this.host.fetchSwitch(switchId);
+    // of `recent_events`; read each unsettled local switch back exactly by `switch_id`.
+    for (const switchId of this.pendingSwitchIds) this.host.fetchSwitch(switchId);
     for (const item of buffered) {
       if (item.t === "frame") this.receiveFrame(item.frame);
       else if (item.t === "started") this.receiveTurnStarted(item.ref);
@@ -495,10 +500,13 @@ export class WorkroomChannel {
       switchId,
     });
     if (entry.kind === "switch_agent" && switchId !== null) {
-      const progress = this.switchProgress.get(switchId);
-      if (progress === undefined) this.recordSwitchProgress({ switchId, status: "initiated", seq: receipt.seq ?? entry.seq });
+      if (entry.switchId !== switchId) {
+        const progress = this.switchProgress.get(switchId);
+        if (!isSwitchSettled(progress)) this.pendingSwitchIds.add(switchId);
+        if (progress === undefined) this.recordSwitchProgress({ switchId, status: "initiated", seq: receipt.seq ?? entry.seq });
+      }
       // P1-05: A replayed receipt (same-id retry after a lost ACK) may hide progress made meanwhile.
-      if (receipt.replayed === true && !isSwitchResolved(progress)) this.host.fetchSwitch(switchId);
+      if (receipt.replayed === true && this.pendingSwitchIds.has(switchId)) this.host.fetchSwitch(switchId);
     }
     if (receipt.driver !== undefined) this.adoptDriver(receipt.driver);
     this.revision += 1;
@@ -891,8 +899,9 @@ export class WorkroomChannel {
   }
 
   private recordSwitchProgress(entry: SwitchProgressEntry): void {
-    const { protectedIds } = localSwitchIds(this.commands.values(), this.switchProgress);
-    this.switchProgress = upsertSwitchProgress(this.switchProgress, entry, protectedIds);
+    const latest = latestLocalSwitchId(this.commands.values());
+    this.switchProgress = upsertSwitchProgress(this.switchProgress, entry, (id) => id === latest || this.pendingSwitchIds.has(id));
+    if (isSwitchSettled(this.switchProgress.get(entry.switchId))) this.pendingSwitchIds.delete(entry.switchId);
   }
 
   private reconcileLatestSwitch(latest: LatestSwitchProjection): void {

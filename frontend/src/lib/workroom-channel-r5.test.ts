@@ -56,11 +56,11 @@ function liveChannel(overrides: Partial<JoinSnapshot> = {}): { readonly ch: Work
   return { ch, readbacks };
 }
 
-const switchReceipt = (seq: number, switchId: string): RoomEvent =>
+const switchReceipt = (seq: number, switchId: string, resumed: boolean | null = true): RoomEvent =>
   event(seq, {
     kind: "switch_receipt",
     author_kind: "system",
-    payload: { switch_id: switchId, to_agent_profile: "omp", fidelity: { converted: true, installed: true, loaded: true, resumed: true, losses: [] } },
+    payload: { switch_id: switchId, to_agent_profile: "omp", fidelity: { converted: true, installed: true, loaded: true, resumed, losses: [] } },
   });
 
 describe("Goal 0016 Stage 3 Round 5 reducer invariants", () => {
@@ -164,5 +164,46 @@ describe("Goal 0016 Stage 3 Round 5 reducer invariants", () => {
     expect(ch.switchProgress.get("sw-pending")?.status).toBe("initiated");
     expect(ch.switchProgress.get("sw-local-17")?.status).toBe("resumed");
     expect(ch.switchProgress.has("sw-local-0")).toBe(false);
+  });
+
+  it("P1-05: a completed switch whose native resume is still pending is read back after a cold join and gains its resume proof", () => {
+    const { ch, readbacks } = liveChannel();
+    ch.beginCommand("switch_agent", "cmd-a", { from_run_id: "r1", to_agent_profile: "omp" });
+    ch.commandAccepted({ client_msg_id: "cmd-a", status: "accepted", seq: 11, switch_id: "sw-a" });
+    ch.receiveFrame(switchReceipt(11, "sw-a", null));
+    expect(ch.switchProgress.get("sw-a")).toMatchObject({ status: "completed", receipt: { resumed: "pending" } });
+
+    // Disconnect; A verifies its first turn while B becomes latest_switch and A's receipts leave the window.
+    ch.connectionLost();
+    ch.connect();
+    ch.applyJoinReply(
+      snapshot(400, { projection_version: 500, latest_switch: { switch_id: "sw-b", from_run_id: "r2", to_agent_profile: "codex", state: "pending" } }),
+    );
+    expect(readbacks).toEqual(["sw-a"]);
+    ch.applySwitchReadback({
+      switch_id: "sw-a",
+      from_run_id: "r1",
+      to_agent_profile: "omp",
+      state: "completed",
+      fidelity: { converted: true, installed: true, loaded: true, resumed: true, observed_native_session_id: "native-a", losses: [] },
+    });
+    expect(ch.switchProgress.get("sw-a")).toMatchObject({ status: "resumed", receipt: { resumed: "yes", observedNativeSessionId: "native-a" } });
+    expect(ch.pendingSwitchIds.size).toBe(0);
+  });
+
+  it("R4-P3-01: 40 settled local switches stay bounded and a later join reads none of them back", () => {
+    const { ch, readbacks } = liveChannel();
+    for (let i = 0, seq = 11; i < 40; i += 1, seq += 1) {
+      const id = `sw-settled-${String(i)}`;
+      ch.beginCommand("switch_agent", `cmd-${String(i)}`, { from_run_id: "r1", to_agent_profile: "omp" });
+      ch.commandAccepted({ client_msg_id: `cmd-${String(i)}`, status: "accepted", seq, switch_id: id });
+      ch.receiveFrame(switchReceipt(seq, id, i % 2 === 0));
+    }
+    expect(ch.switchProgress.size).toBeLessThanOrEqual(SWITCH_PROGRESS_CAP);
+    expect(ch.pendingSwitchIds.size).toBe(0);
+    ch.connectionLost();
+    ch.connect();
+    ch.applyJoinReply(snapshot(400, { projection_version: 500 }));
+    expect(readbacks).toEqual([]);
   });
 });

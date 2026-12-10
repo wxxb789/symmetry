@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { cleanup, render, screen } from "@solidjs/testing-library";
-import { createRouter, memoryHistory } from "@solidjs/router";
+import { createRouter, memoryHistory, type MemoryHistoryAdapter } from "@solidjs/router";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
@@ -125,6 +125,78 @@ function renderDreaming(note: MemoryNote, onLoadRevisions: () => Promise<LoadedR
 }
 
 const page = (disposition: string): LoadedRevisionsPage => ({ revisions: [makeRevision(disposition)], hasMore: false, nextCursor: null });
+
+const ARCHIVE_SESSION: ArchivedSession = {
+  session_id: "0193ad10-0000-7000-8000-00000000f901",
+  project_id: PROJECT_ID,
+  user_id: FIXTURE_USER.id,
+  native_session_id: "nat-f901",
+  incarnation_seq: 1,
+  harness_kind: "codex",
+  title: "Paged Session",
+  turn_count: 40,
+  last_activity_at: "2026-12-10T10:00:00Z",
+};
+
+const archiveTurn = (seq: number): ArchivedTurn => ({
+  turn_id: `0193ad10-0000-7000-8000-${String(9000 + seq).padStart(12, "0")}`,
+  session_id: ARCHIVE_SESSION.session_id,
+  incarnation_seq: 1,
+  turn_seq: seq,
+  role: seq % 2 === 0 ? "assistant" : "user",
+  files_touched: [],
+  content_text: `Turn ${String(seq)} transcript content.\n\nSecond paragraph line.`,
+  is_quarantined: false,
+  is_imported_seed: false,
+});
+
+const turnRange = (from: number, to: number): ArchivedTurn[] => Array.from({ length: to - from + 1 }, (_, i) => archiveTurn(from + i));
+
+/** 40-turn archive fixture: page 1 is turns 1–20, `after_turn=20` is 21–40, `around_turn=N` is N-10..N+9. */
+function mockArchiveFetch(aroundRequests: number[]): void {
+  const sess = ARCHIVE_SESSION;
+  vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+    const url = urlOf(input);
+    if (url.startsWith("/portal/api/archive/sessions?")) {
+      return Promise.resolve(jsonResponse({ mode: "browse", query: "", sessions: [sess], turn_hits: [], has_more: false, next_cursor: null }));
+    }
+    if (url.includes(`/portal/api/archive/sessions/${sess.session_id}/turns`)) {
+      const params = new URL(url, "http://localhost").searchParams;
+      const around = Number(params.get("around_turn"));
+      if (around > 0) {
+        aroundRequests.push(around);
+        const turns = turnRange(around - 10, Math.min(40, around + 9));
+        return Promise.resolve(jsonResponse({ session: sess, turns, has_older: true, has_newer: around + 9 < 40 }));
+      }
+      if (params.get("after_turn") === "20") return Promise.resolve(jsonResponse({ session: sess, turns: turnRange(21, 40), has_older: false, has_newer: false }));
+      return Promise.resolve(jsonResponse({ session: sess, turns: turnRange(1, 20), has_older: false, has_newer: true }));
+    }
+    if (url.startsWith("/api/v2/archive/quarantine")) return Promise.resolve(jsonResponse({ quarantined_turns: 1, turn_ids: [archiveTurn(30).turn_id], redacted_revisions: [] }));
+    if (url.startsWith("/portal/api/archive/memory-notes")) return Promise.resolve(jsonResponse({ notes: [], has_more: false, next_cursor: null }));
+    return Promise.resolve(jsonResponse({}));
+  });
+}
+
+function renderArchive(initial: string): { readonly host: HTMLElement; readonly history: MemoryHistoryAdapter; readonly unmount: () => void } {
+  const host = document.createElement("div");
+  host.style.height = "480px";
+  host.style.display = "flex";
+  document.body.appendChild(host);
+  const history = memoryHistory(initial);
+  const Router = createRouter({
+    history,
+    base: "/portal",
+    routes: [
+      {
+        path: "/",
+        component: (p: { readonly children?: JSX.Element }) => <div class="flex h-[480px] min-h-0 flex-1">{p.children}</div>,
+        children: [{ path: "/archive/:sessionId", component: SessionsPage }],
+      },
+    ],
+  });
+  const { unmount } = render(() => <Router>{(r) => r.children}</Router>, { container: host });
+  return { host, history, unmount };
+}
 
 afterEach(() => {
   cleanup();
@@ -253,69 +325,12 @@ describe("Goal 0016 Stage 3 Round 5 browser verifications", () => {
 
   it("P2-09: a same-session refresh re-centers on the appended page-2 turn with around_turn and restores its viewport", async () => {
     document.documentElement.dataset["theme"] = "light";
-    const sess: ArchivedSession = {
-      session_id: "0193ad10-0000-7000-8000-00000000f901",
-      project_id: PROJECT_ID,
-      user_id: FIXTURE_USER.id,
-      native_session_id: "nat-f901",
-      incarnation_seq: 1,
-      harness_kind: "codex",
-      title: "Paged Session",
-      turn_count: 40,
-      last_activity_at: "2026-12-10T10:00:00Z",
-    };
-    const turn = (seq: number): ArchivedTurn => ({
-      turn_id: `0193ad10-0000-7000-8000-${String(9000 + seq).padStart(12, "0")}`,
-      session_id: sess.session_id,
-      incarnation_seq: 1,
-      turn_seq: seq,
-      role: seq % 2 === 0 ? "assistant" : "user",
-      files_touched: [],
-      content_text: `Turn ${String(seq)} transcript content.\n\nSecond paragraph line.`,
-      is_quarantined: false,
-      is_imported_seed: false,
-    });
-    const range = (from: number, to: number): ArchivedTurn[] => Array.from({ length: to - from + 1 }, (_, i) => turn(from + i));
     const aroundRequests: number[] = [];
-    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
-      const url = urlOf(input);
-      if (url.startsWith("/portal/api/archive/sessions?")) {
-        return Promise.resolve(jsonResponse({ mode: "browse", query: "", sessions: [sess], turn_hits: [], has_more: false, next_cursor: null }));
-      }
-      if (url.includes(`/portal/api/archive/sessions/${sess.session_id}/turns`)) {
-        const params = new URL(url, "http://localhost").searchParams;
-        const around = Number(params.get("around_turn"));
-        if (around > 0) {
-          aroundRequests.push(around);
-          return Promise.resolve(jsonResponse({ session: sess, turns: range(around - 10, Math.min(40, around + 9)), has_older: true, has_newer: true }));
-        }
-        if (params.get("after_turn") === "20") return Promise.resolve(jsonResponse({ session: sess, turns: range(21, 40), has_older: false, has_newer: false }));
-        return Promise.resolve(jsonResponse({ session: sess, turns: range(1, 20), has_older: false, has_newer: true }));
-      }
-      if (url.startsWith("/api/v2/archive/quarantine")) return Promise.resolve(jsonResponse({ quarantined_turns: 1, turn_ids: [turn(30).turn_id], redacted_revisions: [] }));
-      if (url.startsWith("/portal/api/archive/memory-notes")) return Promise.resolve(jsonResponse({ notes: [], has_more: false, next_cursor: null }));
-      return Promise.resolve(jsonResponse({}));
-    });
-
-    const host = document.createElement("div");
-    host.style.height = "480px";
-    host.style.display = "flex";
-    document.body.appendChild(host);
-    const Router = createRouter({
-      history: memoryHistory(`/portal/archive/${sess.session_id}?incarnation=1`),
-      base: "/portal",
-      routes: [
-        {
-          path: "/",
-          component: (p: { readonly children?: JSX.Element }) => <div class="flex h-[480px] min-h-0 flex-1">{p.children}</div>,
-          children: [{ path: "/archive/:sessionId", component: SessionsPage }],
-        },
-      ],
-    });
-    const view = render(() => <Router>{(r) => r.children}</Router>, { container: host });
+    mockArchiveFetch(aroundRequests);
+    const { host, unmount } = renderArchive(`/portal/archive/${ARCHIVE_SESSION.session_id}?incarnation=1`);
     await settle(200);
 
-    await userEvent.click(view.getByRole("button", { name: "Load later turns" }));
+    await userEvent.click(screen.getByRole("button", { name: "Load later turns" }));
     await settle(160);
     const reader = host.querySelector<HTMLElement>("section[aria-label='Memory and transcript reader'] .overflow-y-auto");
     const turn30 = (): HTMLElement | null => host.querySelector<HTMLElement>("#turn-30");
@@ -340,7 +355,94 @@ describe("Goal 0016 Stage 3 Round 5 browser verifications", () => {
     expect(host.querySelector("#turn-1")).toBeNull();
     expect(turn30()).not.toBeNull();
     expect(Math.abs(offsetOf30() - 12)).toBeLessThanOrEqual(2);
-    view.unmount();
+    unmount();
+    host.remove();
+  });
+
+  it("P2-09: Back to the same deep citation after clearing it scrolls the cited turn into view and focuses it", async () => {
+    document.documentElement.dataset["theme"] = "light";
+    const aroundRequests: number[] = [];
+    mockArchiveFetch(aroundRequests);
+    const { host, history, unmount } = renderArchive(`/portal/archive/${ARCHIVE_SESSION.session_id}?incarnation=1#turn-40`);
+    await settle(200);
+    const reader = host.querySelector<HTMLElement>("section[aria-label='Memory and transcript reader'] .overflow-y-auto");
+    const turn40 = (): HTMLElement | null => host.querySelector<HTMLElement>("#turn-40");
+    expect(reader).not.toBeNull();
+    expect(document.activeElement).toBe(turn40());
+    if (reader === null) return;
+
+    // Select the same session from the sidebar (no hash) and read from its first turn.
+    await userEvent.click(screen.getByRole("button", { name: /Paged Session/ }));
+    await settle(200);
+    expect(turn40()).toBeNull();
+    expect(host.querySelector("#turn-1")).not.toBeNull();
+    reader.scrollTop = 0;
+    reader.dispatchEvent(new Event("scroll"));
+    await settle(80);
+
+    history.back();
+    await settle(240);
+    expect(aroundRequests).toEqual([40, 40]);
+    const cited = turn40();
+    expect(cited).not.toBeNull();
+    const readerBox = reader.getBoundingClientRect();
+    const citedBox = cited?.getBoundingClientRect();
+    expect(citedBox !== undefined && citedBox.bottom > readerBox.top && citedBox.top < readerBox.bottom).toBe(true);
+    expect(document.activeElement).toBe(cited);
+    unmount();
+    host.remove();
+  });
+
+  it("P2-07: a later page that returns an already visible task at a newer version updates that card in place", async () => {
+    document.documentElement.dataset["theme"] = "light";
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = urlOf(input);
+      if (url.startsWith("/portal/api/board")) {
+        // Y moved by another member re-sorts by `updated_at` and reappears at v3 on page 2.
+        if (url.includes("cursor=page-2")) return Promise.resolve(boardPage([makeTask(2, { state: "done", lock_version: 3 }), makeTask(3)], null));
+        return Promise.resolve(boardPage([makeTask(1), makeTask(2)], "page-2"));
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+
+    renderBoard();
+    await settle(160);
+    expect(stateSelect("SYM-2")?.value).toBe("open");
+    await userEvent.click(screen.getByRole("button", { name: "Load more tasks" }));
+    await settle(120);
+    expect(stateSelect("SYM-2")?.value).toBe("done");
+    expect(screen.queryAllByRole("combobox", { name: /State for SYM-2$/ })).toHaveLength(1);
+    expect(stateSelect("SYM-3")).not.toBeNull();
+  });
+
+  it("P2-08: an inline Approve stays settled when the follow-on notes readback fails", async () => {
+    document.documentElement.dataset["theme"] = "light";
+    let noteReads = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      const url = urlOf(input);
+      if (url.startsWith("/portal/api/archive/memory-notes")) {
+        noteReads += 1;
+        if (noteReads > 1) return Promise.resolve(jsonResponse({ error: "unavailable" }, 500));
+        return Promise.resolve(jsonResponse({ notes: [makeNote([makeRevision("proposed")])], has_more: false, next_cursor: null }));
+      }
+      if (url.includes("/approve") && init?.method === "POST") return Promise.resolve(jsonResponse({ ok: true }));
+      if (url.startsWith("/portal/api/archive/sessions?")) {
+        return Promise.resolve(jsonResponse({ mode: "browse", query: "", sessions: [], turn_hits: [], has_more: false, next_cursor: null }));
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+    const { host, unmount } = renderArchive(`/portal/archive/${ARCHIVE_SESSION.session_id}?view=memory`);
+    await settle(200);
+    expect(screen.queryByRole("button", { name: "Reject" })).not.toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await settle(160);
+    expect(noteReads).toBe(2);
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
+    await settle(120);
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    unmount();
     host.remove();
   });
 });

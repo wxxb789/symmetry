@@ -484,6 +484,13 @@ export default function SessionsPage(): JSX.Element {
     return false;
   };
 
+  /** P2-08: A committed decision leaves the inline proposal list at once; a failed readback cannot revive it. */
+  const settleProposal = (noteId: string, revisionId: string): void => {
+    setNotes((prev) =>
+      prev.map((n) => (n.note_id === noteId ? { ...n, pending_proposals: n.pending_proposals.filter((p) => p.revision_id !== revisionId) } : n)),
+    );
+  };
+
   const handleApprove = async (note: MemoryNote, revision: MemoryRevision): Promise<boolean> => {
     setMutationError(null);
     const res = await approveMemoryRevision(revision.revision_id, {
@@ -492,6 +499,7 @@ export default function SessionsPage(): JSX.Element {
     });
     if (res.ok) {
       setStatusMessage("Approved proposal revision.");
+      settleProposal(note.note_id, revision.revision_id);
       loadNotes(false);
       return true;
     }
@@ -507,6 +515,7 @@ export default function SessionsPage(): JSX.Element {
     });
     if (res.ok) {
       setStatusMessage("Rejected proposal revision.");
+      settleProposal(note.note_id, revision.revision_id);
       loadNotes(false);
       return true;
     }

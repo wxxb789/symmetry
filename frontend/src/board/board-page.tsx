@@ -553,9 +553,16 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
           setDataFilterKey(filterKey);
           setData((prev) => {
             if (prev === null) return { ...res.data, tasks: mergedPage };
-            // A task moved meanwhile re-sorts by `updated_at` and can reappear on a later page.
-            const known = new Set(prev.tasks.map((t) => t.id));
-            return { ...res.data, tasks: [...prev.tasks, ...mergedPage.filter((t) => !known.has(t.id))] };
+            // A task moved meanwhile re-sorts by `updated_at` and can reappear on a later page: its
+            // higher-version reconciled row replaces the visible one in place; only new IDs append.
+            const page = new Map(mergedPage.map((t) => [t.id, t]));
+            const tasks = prev.tasks.map((t) => {
+              const next = page.get(t.id);
+              if (next === undefined) return t;
+              page.delete(t.id);
+              return (next.lock_version ?? 0) > (t.lock_version ?? 0) ? next : t;
+            });
+            return { ...res.data, tasks: [...tasks, ...page.values()] };
           });
         } else {
           // P2-07: On silent reconciliation reads (or any same-filter refresh), NEVER let a

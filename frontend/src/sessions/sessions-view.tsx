@@ -251,8 +251,15 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
   };
 
   createEffect(
-    () => [props.selectedSession?.session_id, props.selectedSession?.incarnation_seq, highlightTurn(), visibleTurns().length, props.loadingTurns] as const,
-    ([sid, , cited, count, loading]) => {
+    () => {
+      const cited = highlightTurn();
+      const turns = visibleTurns();
+      const citedMounted = cited !== null && turns.some((t) => t.turn_seq === cited);
+      return [props.selectedSession?.session_id, props.selectedSession?.incarnation_seq, cited, citedMounted, turns.length, props.loadingTurns] as const;
+    },
+    ([sid, , cited, citedMounted, count, loading]) => {
+      // P2-09: Clearing the citation rearms it, so Back/Forward to the same cited turn scrolls and focuses it again.
+      if (cited === null) citedAppliedKey = null;
       if (loading) {
         // P2-09: Same-session refresh hides content while loading; restore again once fresh turns mount.
         restoredReaderKey = null;
@@ -261,7 +268,8 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
       const key = readerScrollKey();
       if (sid === undefined || key === null || count === 0) return;
       const citedKey = cited === null ? null : `${key}#${String(cited)}`;
-      if (cited !== null && citedKey !== citedAppliedKey) {
+      // A citation is consumed only once its window is mounted, never by the previous window still on screen.
+      if (citedMounted && citedKey !== citedAppliedKey) {
         citedAppliedKey = citedKey;
         restoredReaderKey = key;
         readerAnchor = null;

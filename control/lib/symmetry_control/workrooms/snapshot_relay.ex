@@ -406,11 +406,17 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   def report_diff_projection(_task_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
 
   # P2-02: Re-read the committed Diff under the ordered projection lock so `room:diff_updated`
-  # carries a `projection_version` comparable with join snapshots and `room:state_updated`.
+  # carries a `projection_version` comparable with join snapshots and `room:state_updated`. A relay
+  # may rebind the task between commit and this read: a former worktree's Diff is then suppressed
+  # so it can never be stamped newer than the current binding's projection.
   defp broadcast_diff(payload) do
     read =
       Query.ordered_projection_read(payload["workroom_id"], fn version ->
-        {version, Query.worktree_diff_projection(payload["worktree_id"])}
+        if bound_worktree_id(payload["task_id"]) == Support.uuid_string(payload["worktree_id"]) do
+          {version, Query.worktree_diff_projection(payload["worktree_id"])}
+        else
+          {version, nil}
+        end
       end)
 
     case read do
@@ -424,6 +430,12 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
       _ ->
         :ok
     end
+  end
+
+  defp bound_worktree_id(task_id) do
+    from(t in "tasks", where: t.id == type(^Support.uuid!(task_id), :binary_id), select: t.worktree_id)
+    |> Repo.one()
+    |> Support.uuid_string()
   end
 
   defp authorize_diff_writer!(task_id, instance_id, claim, run_id, launch_id, receipt_id) do
