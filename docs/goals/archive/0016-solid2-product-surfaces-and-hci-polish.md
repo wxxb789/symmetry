@@ -1,6 +1,6 @@
 # Goal 0016 — Symmetry v2 Complete Product Surfaces (Workroom, Board, Sessions/Dreaming & Fleet Console)
 
-Status: ready
+Status: archived (2026-12-10; independent review VERDICT: APPROVED by GPT-6.2-Sol Round 8, 0 P0 / 0 P1 / 0 P2 / 0 P3)
 
 ## Context & Purpose
 
@@ -8,7 +8,7 @@ Building on the verified Solid 2.0 foundation, design tokens, virtualizer, and C
 
 **Model Routing Directive (Owner-Locked):** Assign this frontend UI/UX/DX goal to **`m365/claude-opus-5.5`** or **`ghc/gemini-4-neon`**.
 
-Governed by [`frontend-solid2-ui-dx.md`](../design/frontend-solid2-ui-dx.md) (including §3.1 Interaction Craft & AI-HCI Contract), [`visual-system-stitch.md`](../design/visual-system-stitch.md) (Obsidian Liquid Glass Dark & Warm Alabaster Silk Glass Light blueprints), [`collaboration-and-context.md`](../design/collaboration-and-context.md), and [`sessions-memory-dreaming.md`](../design/sessions-memory-dreaming.md).
+Governed by [`frontend-solid2-ui-dx.md`](../../design/frontend-solid2-ui-dx.md) (including §3.1 Interaction Craft & AI-HCI Contract), [`visual-system-stitch.md`](../../design/visual-system-stitch.md) (Obsidian Liquid Glass Dark & Warm Alabaster Silk Glass Light blueprints), [`collaboration-and-context.md`](../../design/collaboration-and-context.md), and [`sessions-memory-dreaming.md`](../../design/sessions-memory-dreaming.md).
 
 **Prerequisite:** Goals 0013, 0014, and 0015 accepted.
 
