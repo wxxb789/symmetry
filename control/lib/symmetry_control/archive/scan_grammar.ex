@@ -5,9 +5,9 @@ defmodule SymmetryControl.Archive.ScanGrammar do
   Strictly RE2-equivalent safe linear subset (case-insensitive):
   - Literal substrings
   - `|` alternation between non-empty clauses
-  - `.*` unbounded RE2 wildcard within a clause
-  - `^` start-of-field and `$` end-of-field anchors (at clause boundaries only;
-    `^$` matches ONLY an empty field `""`)
+  - `.*` default RE2 wildcard within a clause (matches any characters EXCEPT `\n`)
+  - `^` start-of-string and `$` end-of-string anchors (default RE2 non-multiline
+    mode; `^$` matches ONLY an empty field `""`)
   - Backslash escapes for grammar metacharacters: `\\|`, `\\*`, `\\.`, `\\^`, `\\$`, `\\\\`
 
   Any unsupported RE2 syntax — bare `*` (not preceded by `.` or `\\`),
@@ -132,49 +132,116 @@ defmodule SymmetryControl.Archive.ScanGrammar do
             _ -> {false, tokens}
           end
 
-        leading_wild? = match?([:wildcard | _], tokens)
-        trailing_wild? = match?([:wildcard | _], Enum.reverse(tokens))
-
-        segments =
-          Enum.flat_map(tokens, fn
-            {:lit, text} when text != "" -> [text]
-            _ -> []
-          end)
-
         %{
-          start: anchored_start and not leading_wild?,
-          end: anchored_end and not trailing_wild?,
-          has_wildcard: Enum.any?(tokens, &(&1 == :wildcard)),
           raw_start: anchored_start,
           raw_end: anchored_end,
-          segments: segments
+          tokens: collapse_wildcards(tokens)
         }
       end)
 
     {:ok, branches}
   end
 
+  defp collapse_wildcards(tokens) do
+    tokens
+    |> Enum.reduce([], fn
+      :wildcard, [:wildcard | _] = acc -> acc
+      token, acc -> [token | acc]
+    end)
+    |> Enum.reverse()
+  end
+
   # Anchor-only `^$` (no wildcard, no literal segments) matches ONLY an empty
   # field (`""`), NEVER every non-empty field.
-  defp match_branch?(haystack, %{segments: [], has_wildcard: false, raw_start: true, raw_end: true}) do
+  defp match_branch?(haystack, %{tokens: [], raw_start: true, raw_end: true}) do
     haystack == ""
   end
 
-  defp match_branch?(_haystack, %{segments: []}), do: true
+  defp match_branch?(_haystack, %{tokens: []}), do: true
 
-  defp match_branch?(haystack, %{start: anchored_start, end: anchored_end, segments: [first | rest]}) do
+  # Wildcard-only `.*` with default RE2 anchors:
+  # - `^.*$` matches iff haystack contains NO `\n`
+  # - `.*`, `^.*`, `.*$` always match (since `.*` can match `""` at start/end)
+  defp match_branch?(haystack, %{tokens: [:wildcard], raw_start: true, raw_end: true}) do
+    not String.contains?(haystack, "\n")
+  end
+
+  defp match_branch?(_haystack, %{tokens: [:wildcard]}), do: true
+
+  # Default RE2 (non-multiline, non-dotall): `.*` never crosses `\n`, while `^`
+  # and `$` anchor to the full string start/end. When the branch contains no
+  # literal `\n`, a match MUST lie wholly inside a single `\n`-delimited line:
+  # - `^` requires the match to be on the first line (`idx == 0`)
+  # - `$` requires the match to be on the last line (`idx == last`)
+  # When the branch contains literal `\n` bytes, we match directly on the full
+  # haystack while enforcing zero `\n` bytes inside every `.*` gap.
+  defp match_branch?(haystack, %{raw_start: raw_start, raw_end: raw_end, tokens: tokens}) do
+    has_literal_lf? =
+      Enum.any?(tokens, fn
+        {:lit, s} -> String.contains?(s, "\n")
+        _ -> false
+      end)
+
+    if has_literal_lf? do
+      match_tokens_full?(haystack, tokens, raw_start, raw_end)
+    else
+      match_tokens_by_line?(haystack, tokens, raw_start, raw_end)
+    end
+  end
+
+  defp match_tokens_by_line?(haystack, tokens, raw_start, raw_end) do
+    lines = String.split(haystack, "\n")
+
+    candidate_lines =
+      cond do
+        raw_start and raw_end ->
+          case lines do
+            [single] -> [single]
+            _ -> []
+          end
+
+        raw_start ->
+          [hd(lines)]
+
+        raw_end ->
+          [List.last(lines)]
+
+        true ->
+          lines
+      end
+
+    leading_wild? = match?([:wildcard | _], tokens)
+    trailing_wild? = match?([:wildcard | _], Enum.reverse(tokens))
+
+    segments =
+      Enum.flat_map(tokens, fn
+        {:lit, text} when text != "" -> [text]
+        _ -> []
+      end)
+
+    anchored_start = raw_start and not leading_wild?
+    anchored_end = raw_end and not trailing_wild?
+
+    Enum.any?(candidate_lines, fn line ->
+      match_line_segments?(line, segments, anchored_start, anchored_end)
+    end)
+  end
+
+  defp match_line_segments?(_line, [], _anchored_start, _anchored_end), do: true
+
+  defp match_line_segments?(line, [first | rest], anchored_start, anchored_end) do
     cond do
-      anchored_start and not String.starts_with?(haystack, first) ->
+      anchored_start and not String.starts_with?(line, first) ->
         false
 
       anchored_end and rest == [] ->
-        if anchored_start, do: haystack == first, else: String.ends_with?(haystack, first)
+        if anchored_start, do: line == first, else: String.ends_with?(line, first)
 
       anchored_start ->
-        match_segments?(haystack, rest, byte_size(first), anchored_end)
+        match_segments?(line, rest, byte_size(first), anchored_end)
 
       true ->
-        match_segments?(haystack, [first | rest], 0, anchored_end)
+        match_segments?(line, [first | rest], 0, anchored_end)
     end
   end
 
@@ -195,6 +262,124 @@ defmodule SymmetryControl.Archive.ScanGrammar do
       case :binary.match(haystack, seg, scope: {pos, remaining}) do
         {found, len} -> match_segments?(haystack, rest, found + len, anchored_end)
         :nomatch -> false
+      end
+    end
+  end
+
+  # Fallback for patterns containing explicit literal `\n` characters: enforce
+  # zero `\n` bytes inside every `.*` wildcard gap in linear O(n) time.
+  defp match_tokens_full?(haystack, tokens, raw_start, raw_end) do
+    leading_wild? = match?([:wildcard | _], tokens)
+    trailing_wild? = match?([:wildcard | _], Enum.reverse(tokens))
+
+    segments =
+      Enum.flat_map(tokens, fn
+        {:lit, text} when text != "" -> [text]
+        _ -> []
+      end)
+
+    case segments do
+      [] ->
+        true
+
+      [first | rest] ->
+        cond do
+          raw_start and not leading_wild? ->
+            String.starts_with?(haystack, first) and
+              match_full_rest?(haystack, rest, byte_size(first), raw_end, trailing_wild?)
+
+          raw_start and leading_wild? ->
+            # Leading `^.*<first>` must reach `<first>` before the first `\n`.
+            limit = first_lf_pos(haystack, 0)
+
+            case find_segment_before(haystack, first, 0, limit) do
+              {:ok, next_pos} -> match_full_rest?(haystack, rest, next_pos, raw_end, trailing_wild?)
+              :nomatch -> false
+            end
+
+          true ->
+            match_full_unanchored?(haystack, first, rest, 0, raw_end, trailing_wild?)
+        end
+    end
+  end
+
+  defp match_full_unanchored?(haystack, first, rest, pos, raw_end, trailing_wild?) do
+    remaining = byte_size(haystack) - pos
+
+    if remaining < byte_size(first) do
+      false
+    else
+      case :binary.match(haystack, first, scope: {pos, remaining}) do
+        {found, len} ->
+          if match_full_rest?(haystack, rest, found + len, raw_end, trailing_wild?) do
+            true
+          else
+            # Advance past the next `\n` after `found` so we never do O(n^2) retries
+            # within the same line while preserving linear-time completeness.
+            next_lf = first_lf_pos(haystack, found + len)
+
+            if next_lf < byte_size(haystack) do
+              match_full_unanchored?(haystack, first, rest, next_lf + 1, raw_end, trailing_wild?)
+            else
+              false
+            end
+          end
+
+        :nomatch ->
+          false
+      end
+    end
+  end
+
+  defp match_full_rest?(haystack, [], pos, true, false), do: pos == byte_size(haystack)
+
+  defp match_full_rest?(haystack, [], pos, true, true) do
+    first_lf_pos(haystack, pos) == byte_size(haystack)
+  end
+
+  defp match_full_rest?(_haystack, [], _pos, false, _trailing_wild?), do: true
+
+  defp match_full_rest?(haystack, [last], pos, true, false) do
+    hay_len = byte_size(haystack)
+    seg_len = byte_size(last)
+    start = hay_len - seg_len
+    start >= pos and binary_part(haystack, start, seg_len) == last and first_lf_pos(haystack, pos) >= start
+  end
+
+  defp match_full_rest?(haystack, [seg | rest], pos, raw_end, trailing_wild?) do
+    limit = first_lf_pos(haystack, pos)
+
+    case find_segment_before(haystack, seg, pos, limit) do
+      {:ok, next_pos} -> match_full_rest?(haystack, rest, next_pos, raw_end, trailing_wild?)
+      :nomatch -> false
+    end
+  end
+
+  defp first_lf_pos(haystack, pos) do
+    remaining = byte_size(haystack) - pos
+
+    if remaining <= 0 do
+      byte_size(haystack)
+    else
+      case :binary.match(haystack, "\n", scope: {pos, remaining}) do
+        {lf_pos, 1} -> lf_pos
+        :nomatch -> byte_size(haystack)
+      end
+    end
+  end
+
+  defp find_segment_before(haystack, seg, pos, max_start) do
+    seg_len = byte_size(seg)
+    hay_len = byte_size(haystack)
+    scope_end = min(hay_len, max_start + seg_len)
+    scope_len = scope_end - pos
+
+    if scope_len < seg_len do
+      :nomatch
+    else
+      case :binary.match(haystack, seg, scope: {pos, scope_len}) do
+        {found, len} when found <= max_start -> {:ok, found + len}
+        _ -> :nomatch
       end
     end
   end

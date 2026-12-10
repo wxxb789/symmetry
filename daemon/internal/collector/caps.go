@@ -257,84 +257,112 @@ func encodeJSONStringBytes(s string) (int, error) {
 }
 
 func pgJSONBNumberBytes(num string) int {
-	compactLen := len(num)
+	// Plain JSON integers (no `.` and no `e`/`E`) are decoded as exact integers
+	// by Jason and stay their exact literal length in PostgreSQL jsonb::text
+	// (except `-0` which Jason decodes as integer `0` -> 1 byte).
+	if !strings.ContainsAny(num, ".eE") {
+		if num == "-0" {
+			return 1
+		}
+		return len(num)
+	}
+	// Any JSON number containing `.` or `e`/`E` is decoded by Control's Jason
+	// into an IEEE-754 float64, re-encoded via OTP `:erlang.float_to_binary(f, [:short])`,
+	// and stored into PostgreSQL 18 `jsonb` (`numeric_out`). Compute that exact
+	// PostgreSQL 18 `jsonb::text` byte width to stay in 1:1 parity with Control
+	// (`Wire.pg_jsonb_text_bytes/1`) and live PG 18.6.
+	if f, err := strconv.ParseFloat(num, 64); err == nil {
+		return pgErlangShortFloatPGBytes(f)
+	}
 	idx := strings.IndexAny(num, "eE")
 	if idx < 0 {
-		// Plain integers (no `.` and no `e`/`E`) are decoded as exact integers
-		// by Jason and stay their exact literal length in PostgreSQL jsonb::text.
-		// Plain decimal floats (containing `.`) are decoded as IEEE-754 floats
-		// by Jason and re-encoded via `:erlang.float_to_binary(f, [:short])`,
-		// which can expand tiny floats (e.g. `0.00000000000000000001` ->
-		// `1.0e-20` -> PG `0.000000000000000000010`).
-		if strings.Contains(num, ".") {
-			if f, err := strconv.ParseFloat(num, 64); err == nil {
-				if jasonLen := pgJasonFloatExpandedBytes(f); jasonLen > compactLen {
-					return jasonLen
-				}
-			}
-		}
-		return compactLen
+		return len(num)
 	}
 	exp, err := strconv.Atoi(num[idx+1:])
 	if err != nil {
-		return compactLen
+		return len(num)
 	}
-	// Preserve the exact float representation Control's Jason encoder sends to
-	// PostgreSQL 18 (`:erlang.float_to_binary(f, [:short])` always emits a
-	// decimal point like `1.0e-20`, and PG 18 `numeric_out` preserves
-	// fractional trailing zeroes: `1.0e-20` -> `0.000000000000000000010` = 23B).
-	// Parse as float64 when possible to catch `1e-20` -> `1.0e-20` scale growth,
-	// and take the max of the raw literal expansion and the Jason float expansion.
-	expanded := pgDecimalExpandedBytes(num[:idx], exp)
-	if f, err := strconv.ParseFloat(num, 64); err == nil {
-		if je := pgJasonFloatExpandedBytes(f); je > expanded {
-			expanded = je
-		}
-	}
-	if expanded > compactLen {
-		return expanded
-	}
-	return compactLen
+	return pgDecimalExpandedBytes(num[:idx], exp)
 }
 
-// pgJasonFloatExpandedBytes computes the PostgreSQL 18 `jsonb::text` byte
-// length for a float64 after Control round-trips it through Jason
-// (`:erlang.float_to_binary(f, [:short])`), accounting for both plain decimal
-// formatting (e.g. `1e1` -> Jason `10.0` = 4B) and scientific notation
-// expansion (e.g. `1e-20` -> Jason `1.0e-20` -> PG `0.000000000000000000010` = 23B).
-func pgJasonFloatExpandedBytes(f float64) int {
-	jasonLike := strconv.FormatFloat(f, 'e', -1, 64)
-	jIdx := strings.IndexAny(jasonLike, "eE")
-	if jIdx < 0 {
-		return len(jasonLike)
+// pgErlangShortFloatPGBytes returns the exact PostgreSQL 18 `jsonb::text` byte
+// width produced after Control round-trips float64 `f` through Jason
+// (`:erlang.float_to_binary(f, [:short])`, OTP 29 Ryu) and PostgreSQL `numeric_out`:
+//   - `0.0` / `-0.0` -> PG `0.0` (3 bytes)
+//   - `1e1` -> OTP `10.0` -> PG `10.0` (4 bytes)
+//   - `1e3` -> OTP `1.0e3` -> PG `1000` (4 bytes)
+//   - `1e-3` -> OTP `0.001` -> PG `0.001` (5 bytes)
+//   - `1e-20` -> OTP `1.0e-20` -> PG `0.000000000000000000010` (23 bytes)
+func pgErlangShortFloatPGBytes(f float64) int {
+	if f == 0 {
+		// OTP emits `0.0` or `-0.0`; PostgreSQL numeric_out normalizes both to `0.0`.
+		return 3
 	}
-	jExp, err := strconv.Atoi(jasonLike[jIdx+1:])
+	signBytes := 0
+	if f < 0 {
+		signBytes = 1
+		f = -f
+	}
+	// Extract shortest decimal significand digits and base-10 exponent from Ryu.
+	sci := strconv.FormatFloat(f, 'e', -1, 64)
+	eIdx := strings.IndexByte(sci, 'e')
+	if eIdx < 0 {
+		return signBytes + len(sci)
+	}
+	exp, err := strconv.Atoi(sci[eIdx+1:])
 	if err != nil {
-		return len(jasonLike)
+		return signBytes + len(sci)
 	}
-	jMant := jasonLike[:jIdx]
-	if !strings.Contains(jMant, ".") {
-		jMant += ".0"
-	}
-	expanded := pgDecimalExpandedBytes(jMant, jExp)
-	// Erlang `:erlang.float_to_binary(f, [:short])` (Ryu) switches to plain
-	// `<digits>.0` for ordinary floats when plain length <= scientific length
-	// (e.g. `1e1` -> `10.0`, `1234.0` -> `1234.0`, up to exponent 15), while
-	// powers of 10 >= 1e3 and floats >= 1e16 use scientific notation without
-	// a `.0` suffix in PostgreSQL `jsonb::text` (`1e50` -> 51 digits, no `.0`).
-	if jExp >= 0 && jExp <= 15 {
-		plain := strconv.FormatFloat(f, 'f', -1, 64)
-		if !strings.Contains(plain, ".") {
-			plain += ".0"
+	mant := sci[:eIdx]
+	digits := strings.Replace(mant, ".", "", 1)
+	sigLen := len(digits)
+
+	// Replicate OTP `:erlang.float_to_binary(f, [:short])` plain vs scientific
+	// selection (erts/emulator/ryu/d2s.c):
+	// - Plain decimal `<int>.<frac>` is chosen when:
+	//   * `exp >= 0`: `exp < 16` AND `f < 2^53` (9007199254740992.0) AND
+	//     plain length `max(exp+1, sigLen) + 2` (for `.0` when `exp+1 >= sigLen`)
+	//     or `sigLen + 1` (when `exp+1 < sigLen`) is `<=` scientific length.
+	//     Specifically when `exp+1 >= sigLen`, plain adds `.0` (`exp+3`), while
+	//     scientific has `sigLen + (1 if sigLen==1 else 0) + 2 + len(exp)`
+	//     (since OTP emits `d.0eN` for 1-digit significand, `d.ddeN` otherwise).
+	//     Plain is chosen iff `exp+1 - sigLen <= 2` (with `exp < 16` and `f < 2^53`).
+	//   * `exp < 0`: `exp >= -4` AND plain `0.` + `(-exp-1)` zeros + `digits`
+	//     length `2 + (-exp-1) + sigLen` is `<=` scientific length
+	//     `sigLen + (2 if sigLen==1 else 1) + 2 + len(-exp)` -> i.e.
+	//     `exp >= -3`, OR (`exp == -4` AND `sigLen == 1`).
+	if exp >= 0 {
+		if exp+1 < sigLen {
+			// Digits span the decimal point (e.g. `12.34`): plain `<int>.<frac>`
+			// with no trailing zeros, preserved identically by PG numeric_out.
+			return signBytes + sigLen + 1
 		}
-		if len(plain) > expanded {
-			sciLen := len(jMant) + 1 + len(strconv.Itoa(jExp))
-			if len(plain) <= sciLen {
-				expanded = len(plain)
-			}
+		trailingZeros := (exp + 1) - sigLen
+		plainEligible := exp < 16 && f < 9007199254740992.0 && trailingZeros <= 2
+		if plainEligible {
+			// OTP emits `<digits><zeros>.0`, preserved identically by PG numeric_out.
+			return signBytes + (exp + 1) + 2
 		}
+		// OTP emits scientific notation (`1.0e3`, `1.2e3`, `1.0e20`, `9.007199254740992e15`);
+		// PG numeric_out expands it to exact integer digits without `.0`.
+		return signBytes + (exp + 1)
 	}
-	return expanded
+
+	// Negative exponent (`exp < 0`):
+	plainSmall := exp >= -3 || (exp == -4 && sigLen == 1)
+	if plainSmall {
+		// OTP emits `0.` + (-exp-1) leading zeros + digits; PG preserves verbatim.
+		return signBytes + 2 + (-exp - 1) + sigLen
+	}
+	// OTP emits scientific notation:
+	// - single significand digit (e.g. `1.0e-20`) has frac_len=1, so PG scale = 1 - exp = -exp + 1
+	// - multi-digit significand (e.g. `1.2e-4`) has frac_len=sigLen-1, so PG scale = (sigLen-1) - exp
+	fracDigits := sigLen - 1
+	if sigLen == 1 {
+		fracDigits = 1
+	}
+	fracScale := fracDigits - exp
+	return signBytes + 2 + fracScale
 }
 
 func pgDecimalExpandedBytes(mantissa string, exp int) int {
@@ -351,19 +379,16 @@ func pgDecimalExpandedBytes(mantissa string, exp int) int {
 	if fracScale < 0 {
 		fracScale = 0
 	}
-	// Significant integer digits before the decimal point:
 	allDigits := strings.TrimLeft(intPart+fracPart, "0")
 	if allDigits == "" {
 		if fracScale > 0 {
-			return signBytes + 2 + fracScale
+			return 2 + fracScale
 		}
-		return signBytes + 1
+		return 1
 	}
-	// Position of the decimal point relative to the start of `allDigits`.
 	leadingZeros := len(intPart+fracPart) - len(allDigits)
 	decimalPos := len(intPart) + exp - leadingZeros
 	if decimalPos <= 0 {
-		// `0.` + fracScale fractional digits (preserving trailing zeroes).
 		return signBytes + 2 + fracScale
 	}
 	if fracScale == 0 {

@@ -3,6 +3,7 @@ package collector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -187,51 +188,217 @@ func (s *stubVerdictAuthority) VerifyOutbox(_ context.Context, _ OutboxAuthRef) 
 	return s.verdict, nil
 }
 
-// P2-3: Plain float exponents like `1e1` serialize via Control's Jason as `10.0`
-// (4 bytes, NOT 3 bytes) and PostgreSQL 18 `jsonb::text` preserves `10.0` (4B).
-// Verify exact 16,383 / 16,384 / 16,385 byte boundaries for BOTH `1e1` and `1e-20`.
-func TestPGJSONBNumberBytesAccountsForJasonPlainFloat1e1Boundary(t *testing.T) {
-	if got := pgJSONBNumberBytes("1e1"); got != 4 {
-		t.Fatalf("pgJSONBNumberBytes(1e1) = %d, want 4 (Jason/PG 10.0)", got)
+// faultInjectingSettleStore wraps SQLiteCursorStore and forces SettleOutbox to
+// fail after Upload succeeds so we verify in_flight_batch remains durably
+// persisted on disk (no pre-settlement clearInFlightMarker gap!).
+type faultInjectingSettleStore struct {
+	*SQLiteCursorStore
+	failSettle atomic.Bool
+}
+
+func (s *faultInjectingSettleStore) SettleOutbox(ctx context.Context, stage OutboxStage) error {
+	if s.failSettle.Load() {
+		return errors.New("injected sqlite settle failure")
 	}
-	if got := pgJSONBNumberBytes("1e-20"); got != 23 {
-		t.Fatalf("pgJSONBNumberBytes(1e-20) = %d, want 23 (PG 0.000000000000000000010)", got)
+	return s.SQLiteCursorStore.SettleOutbox(ctx, stage)
+}
+
+// P2-1 (Round 6): SettleOutbox fails AFTER Upload succeeds -> in_flight_batch
+// MUST remain set on disk (cleared ONLY atomically inside AdvanceOutbox /
+// SettleOutbox) AND reopening with revoked provenance MUST NOT discard the stage.
+// Also verify a retry returning HTTP 500 or 401 does NOT clear a prior
+// unresolved in_flight_batch marker.
+func TestEngineSettleFailurePreservesInFlightMarkerAndBlocksRevokedDiscard(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "collector-settle-fault.db")
+
+	rawStore1, err := OpenSQLiteCursorStore(dbPath)
+	if err != nil {
+		t.Fatalf("OpenSQLiteCursorStore(1): %v", err)
+	}
+	faultStore := &faultInjectingSettleStore{SQLiteCursorStore: rawStore1}
+	faultStore.failSettle.Store(true)
+
+	const sourceID = "src-p2-1-settle-fault"
+	const batchID = "44444444-4444-4444-8444-444444444441"
+	stage := OutboxStage{
+		SourceID: sourceID,
+		StageID:  "stage-p2-1-settle-fault",
+		Auth: OutboxAuthRef{
+			Kind:            "claude",
+			NativeSessionID: "sess-p2-1-sf",
+			AuthFingerprint: "fp-orig",
+			Binding:         Binding{Origin: OriginLocalAdhoc, RepositorySlug: "org/repo-a"},
+		},
+		BaseCursor: SourceCursor{SourceID: sourceID},
+		Cursor:     testCursor(sourceID, 128, 1),
+		Batches: []EncodedBatch{{
+			BatchID:           batchID,
+			IncarnationSeq:    1,
+			TurnCount:         1,
+			FirstTurnSeq:      1,
+			LastTurnSeq:       1,
+			DecompressedBytes: 32,
+			CompressedBytes:   16,
+			Payload:           []byte("payload"),
+		}},
+	}
+	if err := rawStore1.StageOutbox(ctx, stage, 0); err != nil {
+		_ = rawStore1.Close()
+		t.Fatalf("StageOutbox: %v", err)
 	}
 
-	// `{"n": 10.0, "p": "<pad>"}`:
-	// Overhead = len(`{"n": `) [6] + 4 + len(`, "p": "`) [8] + len(`"}`) [2] = 20 bytes.
-	for _, tc := range []struct {
-		target int
-		wantOK bool
-	}{
-		{target: MaxStructuredPayloadBytes - 1, wantOK: true},  // 16383
-		{target: MaxStructuredPayloadBytes, wantOK: true},      // 16384
-		{target: MaxStructuredPayloadBytes + 1, wantOK: false}, // 16385
+	allowAuth := &stubVerdictAuthority{verdict: OutboxAuthAllowed}
+	eng1, err := NewEngine(EngineOptions{
+		InstanceID: "11111111-1111-4111-8111-111111111111",
+		Providers:  []Provider{stubNoopProvider{}},
+		Authority:  allowAuth,
+		Scrubber:   noopScrubber{},
+		Cursors:    faultStore,
+		Uploader:   UploaderFunc(func(_ context.Context, _ EncodedBatch) error { return nil }),
+	})
+	if err != nil {
+		_ = rawStore1.Close()
+		t.Fatalf("NewEngine(1): %v", err)
+	}
+
+	if err := eng1.UploadPending(ctx); err == nil || !strings.Contains(err.Error(), "injected sqlite settle failure") {
+		_ = rawStore1.Close()
+		t.Fatalf("expected injected settle error, got %v", err)
+	}
+
+	// Immediately after failed SettleOutbox, in_flight_batch MUST still be set on disk!
+	afterFail, pending, err := rawStore1.LoadOutbox(ctx, sourceID)
+	if err != nil || !pending || afterFail.InFlightBatch == nil || afterFail.InFlightBatch.BatchID != batchID {
+		_ = rawStore1.Close()
+		t.Fatalf("expected persisted in_flight_batch=%s after SettleOutbox failure, pending=%v stage=%+v err=%v", batchID, pending, afterFail, err)
+	}
+
+	// A retry that hits HTTP 503 or 401 MUST NOT clear the prior ambiguous in_flight_batch!
+	for _, retryErr := range []error{
+		&UploadRejection{Status: http.StatusServiceUnavailable, Code: "unavailable"},
+		errors.Join(ErrUploadUnauthorized, &UploadRejection{Status: http.StatusUnauthorized, Code: "unauthorized"}),
 	} {
-		padLen := tc.target - 20
-		raw := json.RawMessage(`{"n":1e1,"p":"` + strings.Repeat("a", padLen) + `"}`)
-		if gotPG := pgJSONBTextBytes(raw); gotPG != tc.target {
-			t.Fatalf("1e1 target=%d: pgJSONBTextBytes = %d, want %d", tc.target, gotPG, tc.target)
+		retryEng, err := NewEngine(EngineOptions{
+			InstanceID: "11111111-1111-4111-8111-111111111111",
+			Providers:  []Provider{stubNoopProvider{}},
+			Authority:  allowAuth,
+			Scrubber:   noopScrubber{},
+			Cursors:    rawStore1,
+			Uploader:   UploaderFunc(func(_ context.Context, _ EncodedBatch) error { return retryErr }),
+		})
+		if err != nil {
+			_ = rawStore1.Close()
+			t.Fatalf("NewEngine(retry): %v", err)
 		}
-		turns, _, err := BuildTurns(SourceRef{Kind: "claude", SourceID: "src-p23-1e1", NativeSessionID: "sess-p23-1e1"}, SourceCursor{}, ParseDelta{
-			IncarnationSeq: 1,
-			Turns: []TurnDraft{{
-				Role:              RoleToolResult,
-				Content:           "ok",
-				StructuredPayload: raw,
-				OccurredAt:        time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC),
-			}},
-		}, noopScrubber{})
-		if err != nil || len(turns) != 1 {
-			t.Fatalf("1e1 target=%d: BuildTurns err=%v len=%d", tc.target, err, len(turns))
+		_ = retryEng.UploadPending(ctx)
+		stillMarked, ok, err := rawStore1.LoadOutbox(ctx, sourceID)
+		if err != nil || !ok || stillMarked.InFlightBatch == nil || stillMarked.InFlightBatch.BatchID != batchID {
+			_ = rawStore1.Close()
+			t.Fatalf("retry err %v cleared prior in_flight_batch: ok=%v stage=%+v err=%v", retryErr, ok, stillMarked, err)
 		}
-		if tc.wantOK {
-			if turns[0].ContentTruncated || strings.Contains(string(turns[0].StructuredPayload), `"truncated":true`) {
-				t.Fatalf("1e1 target=%d should fit within 16384B cap, got truncated=%v", tc.target, turns[0].ContentTruncated)
+		// Clear any auth block so the next check tests revocation cleanly.
+		_ = rawStore1.ClearOutboxBlock(ctx, sourceID, stage.StageID)
+	}
+
+	if err := rawStore1.Close(); err != nil {
+		t.Fatalf("Close(1): %v", err)
+	}
+
+	// Reopen DB with provenance REVOKED -> stage MUST NOT be discarded and MUST NOT re-upload!
+	store2, err := OpenSQLiteCursorStore(dbPath)
+	if err != nil {
+		t.Fatalf("OpenSQLiteCursorStore(2): %v", err)
+	}
+	defer store2.Close()
+
+	var reuploadCalls atomic.Int32
+	eng2, err := NewEngine(EngineOptions{
+		InstanceID: "11111111-1111-4111-8111-111111111111",
+		Providers:  []Provider{stubNoopProvider{}},
+		Authority:  &stubVerdictAuthority{verdict: OutboxAuthRevoked},
+		Scrubber:   noopScrubber{},
+		Cursors:    store2,
+		Uploader: UploaderFunc(func(_ context.Context, _ EncodedBatch) error {
+			reuploadCalls.Add(1)
+			return nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewEngine(2): %v", err)
+	}
+	if err := eng2.UploadPending(ctx); err != nil {
+		t.Fatalf("UploadPending(revoked): %v", err)
+	}
+	if reuploadCalls.Load() != 0 {
+		t.Fatalf("must NOT re-upload revoked stage, got %d calls", reuploadCalls.Load())
+	}
+	preserved, stillPending, err := store2.LoadOutbox(ctx, sourceID)
+	if err != nil || !stillPending {
+		t.Fatalf("stage with failed SettleOutbox MUST NOT be discarded on revocation: pending=%v err=%v", stillPending, err)
+	}
+	if preserved.InFlightBatch == nil || preserved.InFlightBatch.BatchID != batchID {
+		t.Fatalf("in_flight_batch lost after reopen: %+v", preserved.InFlightBatch)
+	}
+	if preserved.Blocked == nil || preserved.Blocked.Kind != "unresolved_in_flight_revoked" {
+		t.Fatalf("expected unresolved_in_flight_revoked block, got %+v", preserved.Blocked)
+	}
+}
+
+// P2-3: Plain float exponents like `1e1` serialize via Control's Jason as `10.0`
+// (4B), `1e3` as `1.0e3` -> PG `1000` (4B), `1e-3` as `0.001` (5B), and `1e-20`
+// as `1.0e-20` -> PG `0.000000000000000000010` (23B).
+// Verify exact 16,383 / 16,384 / 16,385 byte boundaries for ALL FOUR values!
+func TestPGJSONBNumberBytesExactPG18ParityBoundaries(t *testing.T) {
+	cases := []struct {
+		raw       string
+		wantBytes int
+	}{
+		{raw: "1e3", wantBytes: 4},    // OTP 1.0e3 -> PG 1000
+		{raw: "1e-3", wantBytes: 5},   // OTP 0.001 -> PG 0.001
+		{raw: "1e1", wantBytes: 4},    // OTP 10.0  -> PG 10.0
+		{raw: "1e-20", wantBytes: 23}, // OTP 1.0e-20 -> PG 0.000000000000000000010
+	}
+
+	for _, numCase := range cases {
+		if got := pgJSONBNumberBytes(numCase.raw); got != numCase.wantBytes {
+			t.Fatalf("pgJSONBNumberBytes(%s) = %d, want %d", numCase.raw, got, numCase.wantBytes)
+		}
+		// `{"n": <val>, "p": "<pad>"}` overhead = len(`{"n": `) [6] + wantBytes + len(`, "p": "`) [8] + len(`"}`) [2] = 16 + wantBytes.
+		overhead := 16 + numCase.wantBytes
+		for _, tc := range []struct {
+			target int
+			wantOK bool
+		}{
+			{target: MaxStructuredPayloadBytes - 1, wantOK: true},  // 16383
+			{target: MaxStructuredPayloadBytes, wantOK: true},      // 16384
+			{target: MaxStructuredPayloadBytes + 1, wantOK: false}, // 16385
+		} {
+			padLen := tc.target - overhead
+			raw := json.RawMessage(`{"n":` + numCase.raw + `,"p":"` + strings.Repeat("a", padLen) + `"}`)
+			if gotPG := pgJSONBTextBytes(raw); gotPG != tc.target {
+				t.Fatalf("%s target=%d: pgJSONBTextBytes = %d, want %d", numCase.raw, tc.target, gotPG, tc.target)
 			}
-		} else {
-			if !turns[0].ContentTruncated || !strings.Contains(string(turns[0].StructuredPayload), `"truncated":true`) {
-				t.Fatalf("1e1 target=%d must exceed 16384B cap and be replaced with truncated marker", tc.target)
+			turns, _, err := BuildTurns(SourceRef{Kind: "claude", SourceID: "src-p23-" + numCase.raw, NativeSessionID: "sess-p23-" + numCase.raw}, SourceCursor{}, ParseDelta{
+				IncarnationSeq: 1,
+				Turns: []TurnDraft{{
+					Role:              RoleToolResult,
+					Content:           "ok",
+					StructuredPayload: raw,
+					OccurredAt:        time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC),
+				}},
+			}, noopScrubber{})
+			if err != nil || len(turns) != 1 {
+				t.Fatalf("%s target=%d: BuildTurns err=%v len=%d", numCase.raw, tc.target, err, len(turns))
+			}
+			if tc.wantOK {
+				if turns[0].ContentTruncated || strings.Contains(string(turns[0].StructuredPayload), `"truncated":true`) {
+					t.Fatalf("%s target=%d should fit within 16384B cap, got truncated=%v", numCase.raw, tc.target, turns[0].ContentTruncated)
+				}
+			} else {
+				if !turns[0].ContentTruncated || !strings.Contains(string(turns[0].StructuredPayload), `"truncated":true`) {
+					t.Fatalf("%s target=%d must exceed 16384B cap and be replaced with truncated marker", numCase.raw, tc.target)
+				}
 			}
 		}
 	}

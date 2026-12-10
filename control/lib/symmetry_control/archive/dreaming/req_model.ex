@@ -18,6 +18,8 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
 
   @behaviour SymmetryControl.Archive.Dreaming.Model
 
+  alias SymmetryControl.Archive.Dreaming.Pricing
+
   @default_max_output_tokens 8_000
   @default_max_input_bytes 192 * 1024
   @default_max_response_bytes 128 * 1024
@@ -41,7 +43,7 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
     else
       effective_model = payload["model"] || model_name
 
-      case resolve_model_rates(config, effective_model) do
+      case Pricing.resolve_rates(config, effective_model, strict?: true) do
         {:error, reason} ->
           {:error, {:spend, 0, reason}}
 
@@ -54,7 +56,14 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
             |> maybe_put_model(model_name)
 
           encoded_body = Jason.encode!(wire_payload)
-          worst_case_cost = compute_worst_case_cost(config, byte_size(encoded_body), max_output_tokens, in_rate, out_rate)
+
+          worst_case_cost =
+            Pricing.worst_case_attempt_microusd_with_rates(
+              byte_size(encoded_body),
+              max_output_tokens,
+              {in_rate, out_rate},
+              config
+            )
 
           cond do
             byte_size(encoded_body) > max_input_bytes ->
@@ -162,48 +171,6 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
       {:error, reason} ->
         {:error, reason}
     end
-  end
-
-  # Reject unknown or unconfigured model pricing before making any HTTP call.
-  # When `:model_pricing` (a map of model_name => %{input_microusd_per_token: pos, output_microusd_per_token: pos})
-  # is configured, or when a concrete `model_name` is set without matching
-  # pricing/explicit rates, fail closed with `{:error, :unknown_model_pricing}`.
-  defp resolve_model_rates(config, effective_model) do
-    pricing = Keyword.get(config, :model_pricing)
-
-    cond do
-      is_map(pricing) ->
-        case effective_model && Map.get(pricing, effective_model) do
-          %{input_microusd_per_token: in_r, output_microusd_per_token: out_r}
-          when is_integer(in_r) and in_r > 0 and is_integer(out_r) and out_r > 0 ->
-            {:ok, {in_r, out_r}}
-
-          {in_r, out_r} when is_integer(in_r) and in_r > 0 and is_integer(out_r) and out_r > 0 ->
-            {:ok, {in_r, out_r}}
-
-          _ ->
-            {:error, :unknown_model_pricing}
-        end
-
-      is_binary(effective_model) and effective_model != "" ->
-        {:error, :unknown_model_pricing}
-
-      true ->
-        in_r = Keyword.get(config, :worst_case_input_microusd_per_token)
-        out_r = Keyword.get(config, :worst_case_output_microusd_per_token)
-
-        if is_integer(in_r) and in_r > 0 and is_integer(out_r) and out_r > 0 do
-          {:ok, {in_r, out_r}}
-        else
-          {:error, :unknown_model_pricing}
-        end
-    end
-  end
-
-  defp compute_worst_case_cost(config, prompt_bytes, output_tokens, in_rate, out_rate) do
-    bytes_per_token = max(Keyword.get(config, :worst_case_bytes_per_token, 1), 1)
-    est_in_tokens = div(prompt_bytes + bytes_per_token - 1, bytes_per_token)
-    est_in_tokens * in_rate + max(output_tokens, 0) * out_rate
   end
 
   defp maybe_put_model(payload, nil), do: payload

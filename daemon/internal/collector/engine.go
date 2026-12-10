@@ -834,6 +834,7 @@ func (e *Engine) drainOutboxLocked(ctx context.Context, stage OutboxStage, clear
 			return err
 		}
 		batchID := stage.Batches[index].BatchID
+		priorUnresolved := stage.InFlightBatch != nil && stage.InFlightBatch.BatchID == batchID
 		if ifs, ok := e.cursors.(OutboxInFlightStore); ok {
 			marker := OutboxInFlight{
 				BatchIndex: index,
@@ -846,15 +847,14 @@ func (e *Engine) drainOutboxLocked(ctx context.Context, stage OutboxStage, clear
 			stage.InFlightBatch = &marker
 		}
 		if err := e.uploader.Upload(ctx, stage.Batches[index]); err != nil {
-			// Keep the durable in-flight marker persisted ONLY when the process
-			// crashed mid-Upload (never reaching here) OR when Upload returned
-			// an explicit uncertain transport/ACK error (ErrUploadOutcomeUncertain,
-			// context.DeadlineExceeded, io.EOF, io.ErrUnexpectedEOF, net.Error)
-			// where Control may already have durably accepted the batch!
-			// Definitive rejections (HTTP 4xx/5xx, auth failure, test mock
-			// non-acceptance errors) clear the marker because the batch was not
-			// ambiguously accepted.
-			if !isUncertainUploadOutcome(err) {
+			// Retain any prior ambiguous attempt marker across retries until
+			// the batch outcome is durably resolved (an HTTP 5xx, transport,
+			// or auth rejection on a retry does NOT prove a prior attempt did
+			// not commit on Control!). On a first attempt, keep the marker ONLY
+			// when the upload outcome is genuinely ambiguous (transport/ACK
+			// uncertainty, 5xx server/proxy failure, or 401/403 auth failure);
+			// clear on definitive non-ambiguous rejection.
+			if !priorUnresolved && !isAmbiguousUploadOutcome(err) {
 				e.clearInFlightMarker(ctx, &stage)
 			}
 			if IsTerminalReject(err) {
@@ -882,7 +882,6 @@ func (e *Engine) drainOutboxLocked(ctx context.Context, stage OutboxStage, clear
 			}
 			return fmt.Errorf("upload %s: %w", batchID, err)
 		}
-		e.clearInFlightMarker(ctx, &stage)
 		if clearBlockOnAck && stage.Blocked != nil {
 			if bs, ok := e.cursors.(OutboxBlockStore); ok {
 				if cerr := bs.ClearOutboxBlock(ctx, stage.SourceID, stage.StageID); cerr != nil {
@@ -894,14 +893,21 @@ func (e *Engine) drainOutboxLocked(ctx context.Context, stage OutboxStage, clear
 		}
 		stage.Acked = index + 1
 		if stage.Acked < len(stage.Batches) {
+			// AdvanceOutbox atomically persists stage.Acked AND clears
+			// in_flight_batch in one SQLite transaction.
 			if err := e.cursors.AdvanceOutbox(ctx, stage.SourceID, stage.StageID, stage.Acked); err != nil {
 				return fmt.Errorf("persist outbox progress: %w", err)
 			}
+			stage.InFlightBatch = nil
 		}
 	}
+	// SettleOutbox atomically commits the staged cursor AND deletes the outbox
+	// row (including in_flight_batch) in one SQLite transaction; if SettleOutbox
+	// fails after Upload succeeded, in_flight_batch remains durably set on disk!
 	if err := e.cursors.SettleOutbox(ctx, stage); err != nil {
 		return fmt.Errorf("settle outbox: %w", err)
 	}
+	stage.InFlightBatch = nil
 	return nil
 }
 

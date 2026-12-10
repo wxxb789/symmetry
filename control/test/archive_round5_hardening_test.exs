@@ -240,14 +240,19 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
     boundary_prompt = Map.put(template, "turns", [%{"content_text" => String.duplicate("a", pad_len)}])
     assert byte_size(Jason.encode!(boundary_prompt)) == 1_666
 
-    {final_prompt, final_bytes, reserved} =
-      Dreaming.resolve_fixed_point_prompt(boundary_prompt, 1_000, 1_000)
+    assert {:ok, {final_prompt, final_bytes, reserved}} =
+             Dreaming.resolve_fixed_point_prompt(boundary_prompt, 1_000, 1_000)
 
     assert final_bytes == 1_668
     assert byte_size(Jason.encode!(final_prompt)) == 1_668
     assert reserved == 100_020
     assert final_prompt["max_cost_microusd"] == 100_020
     assert Dreaming.worst_case_attempt_microusd(final_bytes, 1_000) == reserved
+
+    # Iteration exhaustion MUST fail closed with {:error, :cost_convergence_failed},
+    # NEVER silently returning a cost computed from a different byte width!
+    assert {:error, :cost_convergence_failed} =
+             Dreaming.resolve_fixed_point_prompt(boundary_prompt, 1_000, 1_000, 1)
 
     # ReqModel MUST reject unconfigured/unknown model pricing with zero spend before HTTP!
     Application.put_env(
@@ -283,55 +288,145 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
     )
 
     known_prompt = Map.put(final_prompt, "model", "known-model")
-    {known_final, _, _} = Dreaming.resolve_fixed_point_prompt(known_prompt, 1_000, 1_000)
+    assert {:ok, {known_final, _, _}} = Dreaming.resolve_fixed_point_prompt(known_prompt, 1_000, 1_000)
 
     assert {:ok, %{"notes" => [], "actual_spend_microusd" => 525, "usage_verified" => true}} =
              ReqModel.propose(known_final)
+
+    # Exercise actual runtime.exs env-driven Dream pricing configuration without
+    # incurring any external HTTP spend (both PER_1K rates and PRICING_JSON).
+    runtime_path = Path.expand("../config/runtime.exs", __DIR__)
+
+    with_env(
+      %{
+        "SYMMETRY_DREAM_MODEL_URL" => "http://dream.local/v1",
+        "SYMMETRY_DREAM_MODEL_NAME" => "prod-dream-model",
+        "SYMMETRY_DREAM_INPUT_MICROUSD_PER_1K" => "15000",
+        "SYMMETRY_DREAM_OUTPUT_MICROUSD_PER_1K" => "75000",
+        "SYMMETRY_DREAM_MODEL_PRICING_JSON" => nil
+      },
+      fn ->
+        evaluated = Config.Reader.read!(runtime_path, env: :dev)
+        dream_cfg = evaluated |> Keyword.fetch!(:symmetry_control) |> Keyword.fetch!(:dreaming)
+        assert dream_cfg[:model_url] == "http://dream.local/v1"
+        assert dream_cfg[:model_name] == "prod-dream-model"
+        assert dream_cfg[:worst_case_input_microusd_per_token] == 15
+        assert dream_cfg[:worst_case_output_microusd_per_token] == 75
+        assert {:ok, {15, 75}} = Dreaming.resolve_rates(dream_cfg, "prod-dream-model", strict?: true)
+
+        Application.put_env(
+          :symmetry_control,
+          :dreaming,
+          Keyword.merge(dream_cfg,
+            model_pricing: nil,
+            max_input_bytes: 192 * 1024,
+            max_output_tokens: 1_000,
+            max_response_bytes: 128 * 1024,
+            req_plug: fn conn ->
+              Plug.Conn.send_resp(
+                conn,
+                200,
+                Jason.encode!(%{"notes" => [], "usage" => %{"prompt_tokens" => 10, "completion_tokens" => 5}})
+              )
+            end
+          )
+        )
+
+        env_prompt = Map.put(final_prompt, "model", "prod-dream-model")
+        assert {:ok, {env_final, _, _}} = Dreaming.resolve_fixed_point_prompt(env_prompt, 1_000, 1_000)
+
+        assert {:ok, %{"notes" => [], "actual_spend_microusd" => 525, "usage_verified" => true}} =
+                 ReqModel.propose(env_final)
+      end
+    )
+
+    with_env(
+      %{
+        "SYMMETRY_DREAM_MODEL_URL" => "http://dream.local/v1",
+        "SYMMETRY_DREAM_MODEL_NAME" => "json-model",
+        "SYMMETRY_DREAM_INPUT_MICROUSD_PER_1K" => nil,
+        "SYMMETRY_DREAM_OUTPUT_MICROUSD_PER_1K" => nil,
+        "SYMMETRY_DREAM_MODEL_PRICING_JSON" =>
+          Jason.encode!(%{"json-model" => %{"input_microusd_per_1k" => 20_000, "output_microusd_per_1k" => 80_000}})
+      },
+      fn ->
+        evaluated = Config.Reader.read!(runtime_path, env: :dev)
+        dream_cfg = evaluated |> Keyword.fetch!(:symmetry_control) |> Keyword.fetch!(:dreaming)
+        assert {:ok, {20, 80}} = Dreaming.resolve_rates(dream_cfg, "json-model", strict?: true)
+        assert {:error, :unknown_model_pricing} = Dreaming.resolve_rates(dream_cfg, "other-model", strict?: true)
+      end
+    )
   end
 
-  test "P2-3: live PG 18.6 boundary test for 1e1 (10.0 = 4B) and 1e-20 (23B) at 16,383 / 16,384 / 16,385 bytes",
+  test "P2-3: live PG 18.6 boundary test for 1e3 (4B), 1e-3 (5B), 1e1 (4B), and 1e-20 (23B) at 16,383 / 16,384 / 16,385 bytes",
        ctx do
-    %{rows: [[pg_1e1, len_1e1]]} =
-      Repo.query!("SELECT ($1::jsonb)::text, octet_length(($1::jsonb)::text)", [%{"n" => 10.0}])
+    cases = [
+      {"1e3", 1.0e3, "1000", 4},
+      {"1e-3", 1.0e-3, "0.001", 5},
+      {"1e1", 10.0, "10.0", 4},
+      {"1e-20", 1.0e-20, "0.000000000000000000010", 23}
+    ]
 
-    assert pg_1e1 == ~s({"n": 10.0})
-    assert len_1e1 == 11
+    for {raw_lexeme, float_val, expected_pg_num, num_bytes} <- cases do
+      %{rows: [[pg_txt, pg_len]]} =
+        Repo.query!("SELECT ($1::jsonb)::text, octet_length(($1::jsonb)::text)", [%{"n" => float_val}])
 
-    # Test raw wire JSON `"n":1e1` (decoded by Jason to float `10.0`, PG jsonb::text `{"n": 10.0, "p": "<pad>"}`).
-    # Fixed overhead = len(`{"n": 10.0, "p": ""}`) = 20 bytes.
-    for {target, expect_ok?} <- [{16_383, true}, {16_384, true}, {16_385, false}] do
-      pad = String.duplicate("a", target - 20)
-      sp = %{"n" => 10.0, "p" => pad}
+      assert pg_txt == ~s({"n": #{expected_pg_num}})
+      assert pg_len == 7 + num_bytes
 
-      %{rows: [[actual_pg_len]]} = Repo.query!("SELECT octet_length(($1::jsonb)::text)", [sp])
-      assert actual_pg_len == target
+      # Fixed overhead for `{"n": <expected_pg_num>, "p": ""}` = 16 + num_bytes.
+      overhead = 16 + num_bytes
 
-      # Inject raw `1e1` numeric lexeme on the wire (exact Go/daemon representation).
-      payload =
-        body(ctx.instance, ctx.repository, [
-          %{
-            "native_session_id" => "p2-3-1e1-#{target}-#{System.unique_integer([:positive])}",
-            "turns" => [turn(1, "1e1 #{target}", %{"structured_payload" => %{"n" => "__NUM__", "p" => pad}})]
-          }
-        ])
+      for {target, expect_ok?} <- [{16_383, true}, {16_384, true}, {16_385, false}] do
+        pad = String.duplicate("a", target - overhead)
+        sp = %{"n" => float_val, "p" => pad}
 
-      raw_json = String.replace(Jason.encode!(payload), ~s("__NUM__"), "1e1")
-      wire_res = Wire.decode_ingest(raw_json, nil)
+        %{rows: [[actual_pg_len]]} = Repo.query!("SELECT octet_length(($1::jsonb)::text)", [sp])
+        assert actual_pg_len == target
 
-      if expect_ok? do
-        assert {:ok, decoded} = wire_res
-        assert {:ok, _} = Ingest.ingest(ctx.instance_cred, decoded)
-      else
-        assert {:error, %{status: :unprocessable_entity, code: "structured_payload_too_large"}} = wire_res
+        # Inject raw wire numeric lexeme (exact Go/daemon representation).
+        payload =
+          body(ctx.instance, ctx.repository, [
+            %{
+              "native_session_id" => "p2-3-#{raw_lexeme}-#{target}-#{System.unique_integer([:positive])}",
+              "turns" => [turn(1, "#{raw_lexeme} #{target}", %{"structured_payload" => %{"n" => "__NUM__", "p" => pad}})]
+            }
+          ])
+
+        raw_json = String.replace(Jason.encode!(payload), ~s("__NUM__"), raw_lexeme)
+        wire_res = Wire.decode_ingest(raw_json, nil)
+
+        if expect_ok? do
+          assert {:ok, decoded} = wire_res
+          assert {:ok, _} = Ingest.ingest(ctx.instance_cred, decoded)
+        else
+          assert {:error, %{status: :unprocessable_entity, code: "structured_payload_too_large"}} = wire_res
+        end
       end
     end
   end
 
-  test "P2-4: ScanGrammar enforces strict linear RE2 subset (foo.*bar works, bare foo*bar rejected)", _ctx do
+  test "P2-4: ScanGrammar enforces default non-multiline RE2 subset (.* does NOT cross LF, bare * rejected)", _ctx do
     assert {:ok, re2_wild} = ScanGrammar.compile("foo.*bar")
     assert re2_wild.("fooXYZbar", "")
     assert re2_wild.("foobar", "")
     refute re2_wild.("fooXYZbaz", "")
+    # Default RE2: `.` does NOT match `\n`!
+    refute re2_wild.("foo\nbar", "")
+    assert re2_wild.("line1\nfooXYZbar\nline3", "")
+
+    # Default RE2 non-multiline anchors `^` / `$` bind to start/end of string, not inner lines.
+    assert {:ok, anchored_start} = ScanGrammar.compile("^foo")
+    assert anchored_start.("foo\nbar", "")
+    refute anchored_start.("bar\nfoo", "")
+
+    assert {:ok, anchored_end} = ScanGrammar.compile("bar$")
+    assert anchored_end.("foo\nbar", "")
+    refute anchored_end.("bar\nfoo", "")
+
+    assert {:ok, whole_line} = ScanGrammar.compile("^.*$")
+    assert whole_line.("single line", "tool\nwith\nlf")
+    refute whole_line.("line1\nline2", "tool\nwith\nlf")
 
     # Bare `*` is NOT a glob wildcard in RE2 and MUST be rejected with {:error, :invalid}!
     assert {:error, :invalid} = ScanGrammar.compile("foo*bar")
@@ -435,46 +530,51 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
 
     t_ids = Enum.map(seed_resp["sessions"], fn s -> hd(s["turns"])["turn_id"] end)
 
-    # Synchronize Quarantine holding FOR UPDATE on [uuid_a, uuid_b] while Ingest
-    # sends [native_b, native_a] (opposite native-key order!). Under the old
-    # INSERT ... ON CONFLICT DO UPDATE path, Ingest would lock uuid_b first and
-    # deadlock against Quarantine holding uuid_a; with read-only resolve +
-    # canonical UUID FOR UPDATE, Ingest queues cleanly behind uuid_a!
+    # Synchronize a competing transaction holding FOR UPDATE ONLY on session A
+    # (`uuid_a < uuid_b`, NOT session B!) while Ingest sends `[native_b, native_a]`
+    # (opposite native-key order!).
+    # - Under the old native-key-first upsert, Ingest would lock B first (succeeding
+    #   on B before blocking on A) and deadlock with a transaction holding A that
+    #   then requests B.
+    # - With read-only resolve + canonical ascending UUID `FOR UPDATE`, Ingest
+    #   MUST block immediately on session A (`uuid_a`) BEFORE acquiring any lock
+    #   on session B (`uuid_b`) — so the holder of A can STILL acquire `FOR UPDATE NOWAIT`
+    #   on B while Ingest is waiting!
     parent = self()
-    handler = "r5-p26-sync-#{System.unique_integer([:positive])}"
 
-    :telemetry.attach(
-      handler,
-      [:symmetry_control, :archive, :quarantine, :locked],
-      fn _ev, _meas, _meta, _cfg ->
-        send(parent, {:quarantine_locked, self()})
-
-        receive do
-          {:release_q, ^parent} -> :ok
-        after
-          5_000 -> :timeout
-        end
-      end,
-      nil
-    )
-
-    on_exit(fn -> :telemetry.detach(handler) end)
-
-    q_task =
+    holder_task =
       Task.async(fn ->
         :ok = Sandbox.checkout(Repo, sandbox: false)
 
         try do
-          Quarantine.quarantine(ctx.user_credential, %{
-            "schema_version" => "symmetry.v2.archive_quarantine_request",
-            "turn_ids" => t_ids
-          })
+          {:ok, :acquired_b_while_ingest_blocked_on_a} =
+            Repo.transaction(fn ->
+              %{rows: [[holder_pid]]} = Repo.query!("SELECT pg_backend_pid()")
+
+              # Lock ONLY session A (`uuid_a`) first — session B is intentionally unlocked!
+              Repo.query!("SELECT id FROM collected_sessions WHERE id = $1::uuid FOR UPDATE", [Ecto.UUID.dump!(uuid_a)])
+              send(parent, {:locked_only_a, self(), holder_pid})
+
+              receive do
+                {:acquire_b_nowait, ^parent} -> :ok
+              after
+                5_000 -> raise "timed out waiting for ingest to block on session A"
+              end
+
+              # Proves Ingest did NOT lock session B first (native-key order)!
+              %{rows: [[_]]} =
+                Repo.query!("SELECT id FROM collected_sessions WHERE id = $1::uuid FOR UPDATE NOWAIT", [
+                  Ecto.UUID.dump!(uuid_b)
+                ])
+
+              :acquired_b_while_ingest_blocked_on_a
+            end)
         after
           Sandbox.checkin(Repo)
         end
       end)
 
-    assert_receive {:quarantine_locked, q_pid}, 3_000
+    assert_receive {:locked_only_a, holder_pid_elixir, holder_pg_pid}, 3_000
 
     ingest_task =
       Task.async(fn ->
@@ -493,13 +593,46 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
         end
       end)
 
-    assert eventually(fn -> waiting_on_lock?("collected_sessions") end)
+    # Verify Ingest is specifically blocked waiting on `holder_pg_pid` (which holds ONLY session A)!
+    assert eventually(fn -> blocked_by_pid?(holder_pg_pid, "collected_sessions") end)
 
-    send(q_pid, {:release_q, parent})
-    assert {:ok, %{"quarantined_turns" => 2}} = Task.await(q_task, 10_000)
+    send(holder_pid_elixir, {:acquire_b_nowait, parent})
+    assert {:ok, :acquired_b_while_ingest_blocked_on_a} = Task.await(holder_task, 10_000)
     assert {:ok, %{"sessions" => [out_b, out_a]}} = Task.await(ingest_task, 10_000)
     assert out_b["native_session_id"] == native_b
     assert out_a["native_session_id"] == native_a
+
+    # Also verify Quarantine succeeds cleanly on the seeded turns.
+    assert {:ok, %{"quarantined_turns" => 2}} =
+             Quarantine.quarantine(ctx.user_credential, %{
+               "schema_version" => "symmetry.v2.archive_quarantine_request",
+               "turn_ids" => t_ids
+             })
+
+    # P2-6 (Round 6): Existing non-null repository affinity MUST be preserved!
+    # Ingesting turn 1 under repo A and turn 2 with the same native_session_id
+    # under repo B of the SAME project MUST return {:error, :project_mismatch}.
+    repo_b = repository(ctx.project, "org/r6-repo-b-#{System.unique_integer([:positive])}")
+    affinity_native = "p2-6-repo-affinity-#{System.unique_integer([:positive])}"
+
+    assert {:ok, %{"sessions" => [aff_sess]}} =
+             Ingest.ingest(
+               ctx.instance_cred,
+               body(ctx.instance, ctx.repository, [
+                 %{"native_session_id" => affinity_native, "turns" => [turn(1, "repo a turn 1")]}
+               ])
+             )
+
+    assert {:error, :project_mismatch} =
+             Ingest.ingest(
+               ctx.instance_cred,
+               body(ctx.instance, repo_b, [
+                 %{"native_session_id" => affinity_native, "turns" => [turn(2, "repo b turn 2")]}
+               ])
+             )
+
+    assert Repo.get!(SymmetryControl.Archive.CollectedSession, aff_sess["session_id"]).repository_id ==
+             ctx.repository.id
 
     # Verify durable remediation receipt persistence & replay of non-zero revoked_lease_count!
     {:ok, enc} = Binary.dump("r5-lease-secret")
@@ -545,6 +678,30 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
     assert replayed.revoked_lease_count == 1
     assert replayed.flagged_count == 1
     assert Ecto.UUID.load!(cred.id) in replayed.credential_ids
+
+    # Completed remediation receipt with legitimately empty flagged_credential_ids (`[]`)
+    # MUST replay as empty (`[]`), NEVER falling back to planned `credential_ids`!
+    empty_rem_id = Ecto.UUID.generate()
+
+    Repo.query!(
+      """
+      INSERT INTO quarantine_remediations
+        (id, team_id, affected_project_ids, turn_ids, credential_ids, status,
+         flagged_credential_ids, revoked_lease_count, inserted_at, completed_at)
+      VALUES ($1::uuid, $2::uuid, $3::uuid[], $4::uuid[], $5::uuid[], 'completed',
+              '{}'::uuid[], 0, now(), now())
+      """,
+      [
+        Ecto.UUID.dump!(empty_rem_id),
+        Ecto.UUID.dump!(ctx.team.id),
+        [Ecto.UUID.dump!(ctx.project.id)],
+        [Ecto.UUID.dump!(hd(out_b["turns"])["turn_id"])],
+        [cred.id]
+      ]
+    )
+
+    assert {:ok, empty_replayed} = Quarantine.apply_remediation(empty_rem_id)
+    assert empty_replayed == %{flagged_count: 0, credential_ids: [], revoked_lease_count: 0}
     _ = run_id
   end
 
@@ -631,6 +788,40 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
       )
 
     count > 0
+  end
+
+  defp blocked_by_pid?(blocker_pg_pid, marker) do
+    %{rows: [[count]]} =
+      Repo.query!(
+        """
+        SELECT count(*)
+        FROM pg_stat_activity
+        WHERE wait_event_type = 'Lock'
+          AND query ILIKE '%' || $2 || '%'
+          AND $1 = ANY(pg_blocking_pids(pid))
+        """,
+        [blocker_pg_pid, marker]
+      )
+
+    count > 0
+  end
+
+  defp with_env(overrides, fun) do
+    previous = Map.new(overrides, fn {k, _v} -> {k, System.get_env(k)} end)
+
+    Enum.each(overrides, fn
+      {k, nil} -> System.delete_env(k)
+      {k, v} -> System.put_env(k, v)
+    end)
+
+    try do
+      fun.()
+    after
+      Enum.each(previous, fn
+        {k, nil} -> System.delete_env(k)
+        {k, v} -> System.put_env(k, v)
+      end)
+    end
   end
 
   defp cleanup_project(project_id) do

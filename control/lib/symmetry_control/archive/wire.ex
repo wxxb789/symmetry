@@ -243,16 +243,14 @@ defmodule SymmetryControl.Archive.Wire do
     end
   end
 
-  # PostgreSQL `jsonb::text` formats numeric values via `numeric_out`, which prints
-  # plain decimal digits instead of IEEE-754 scientific notation for many exponent-form
-  # floats (e.g. `1.0e20` -> `100000000000000000000`, `1.0e-10` -> `0.0000000001`),
-  # while preserving shortest decimal representation for ordinary floats. Size floats
-  # conservatively using expanded decimal width so Control never accepts a payload
-  # that violates `collected_turns_payload_check`.
-  defp pg_jsonb_text_bytes(value) when is_float(value) do
-    compact = Jason.encode!(value)
-    max(byte_size(compact), pg_float_decimal_bytes(value))
-  end
+  # PostgreSQL 18 `jsonb::text` stores the exact decimal literal emitted by
+  # Jason (`:erlang.float_to_binary(value, [:short])`) into PG `numeric` and
+  # renders it via `numeric_out` (expanding scientific notation to plain decimal
+  # digits while preserving fractional scale and normalizing `-0.0` to `0.0`).
+  # Compute the exact `numeric_out` byte length without `max(compact, expanded)`
+  # so values like `1e3` (`1.0e3` -> PG `1000` = 4B) and `1e-3` (`0.001` = 5B)
+  # match Go (`caps.go`) and live PG 18.6 byte-for-byte.
+  defp pg_jsonb_text_bytes(value) when is_float(value), do: pg_float_decimal_bytes(value)
 
   defp pg_jsonb_text_bytes(scalar), do: scalar |> Jason.encode!() |> byte_size()
 
@@ -281,7 +279,8 @@ defmodule SymmetryControl.Archive.Wire do
         all_digits = String.trim_leading(combined, "0")
 
         if all_digits == "" do
-          if frac_scale > 0, do: sign_bytes + 2 + frac_scale, else: sign_bytes + 1
+          # PostgreSQL numeric_out normalizes -0.0 to 0.0 (never emits a minus sign for zero).
+          if frac_scale > 0, do: 2 + frac_scale, else: 1
         else
           leading_zeros = byte_size(combined) - byte_size(all_digits)
           decimal_pos = byte_size(int_part) + exp - leading_zeros
@@ -298,8 +297,10 @@ defmodule SymmetryControl.Archive.Wire do
           end
         end
 
-      [_plain] ->
-        byte_size(formatted)
+      [plain] ->
+        if value == 0.0 and String.starts_with?(plain, "-"),
+          do: byte_size(plain) - 1,
+          else: byte_size(plain)
     end
   end
 

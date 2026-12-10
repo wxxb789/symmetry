@@ -235,6 +235,16 @@ defmodule SymmetryControl.Archive.Ingest do
     |> Enum.map(fn entry ->
       meta = Map.fetch!(meta_by_idx, entry.idx)
       locked = Map.fetch!(locked_by_id, meta.session_id)
+
+      if locked.project_id != entry.project_ctx.project_id do
+        Repo.rollback(:project_mismatch)
+      end
+
+      if not is_nil(locked.repository_id) and not is_nil(entry.project_ctx.repository_id) and
+           locked.repository_id != entry.project_ctx.repository_id do
+        Repo.rollback(:project_mismatch)
+      end
+
       locked = update_locked_session_metadata!(locked, entry)
       {entry.idx, ingest_locked_session!(locked, entry.project_ctx, meta.run_info, meta.outcome, entry.session)}
     end)
@@ -830,7 +840,9 @@ defmodule SymmetryControl.Archive.Ingest do
 
     next_branch = entry.session["git_branch"] || locked.git_branch
     next_head = entry.session["head_oid"] || locked.head_oid
-    next_repo = entry.project_ctx.repository_id || locked.repository_id
+    # Preserve existing non-null repository affinity (never reattribute a session
+    # to a different repository within the same project).
+    next_repo = locked.repository_id || entry.project_ctx.repository_id
 
     if next_last != locked.last_activity_at or next_branch != locked.git_branch or next_head != locked.head_oid or
          next_repo != locked.repository_id do

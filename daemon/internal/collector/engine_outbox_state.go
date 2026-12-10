@@ -23,6 +23,28 @@ func isUncertainUploadOutcome(err error) bool {
 	return errors.As(err, &netErr)
 }
 
+// isAmbiguousUploadOutcome reports whether an upload failure leaves remote
+// commit status uncertain (transport/timeout/ACK uncertainty, HTTP 5xx
+// proxy/server failures, or HTTP 401/403 auth failures). Such outcomes MUST
+// keep the durable `in_flight_batch` marker set so recovery never discards an
+// unknown remote acceptance.
+func isAmbiguousUploadOutcome(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isUncertainUploadOutcome(err) || errors.Is(err, ErrUploadUnauthorized) {
+		return true
+	}
+	var rejection *UploadRejection
+	if errors.As(err, &rejection) {
+		return rejection.Status >= 500 ||
+			rejection.Status == 401 ||
+			rejection.Status == 403 ||
+			rejection.Status == 408
+	}
+	return false
+}
+
 func (e *Engine) persistOutboxBlock(ctx context.Context, stage OutboxStage, batchID string, uploadErr error) {
 	bs, ok := e.cursors.(OutboxBlockStore)
 	if !ok {

@@ -74,12 +74,11 @@ defmodule SymmetryControl.Archive.Quarantine do
                   """,
                   [UUID.dump(remediation_id)]
                 ) do
-             %{rows: [[_id, _team_id, _proj_uuids, _turn_uuids, cred_uuids, "completed", flagged_uuids, revoked_count]]} ->
-               recorded_ids =
-                 case flagged_uuids do
-                   [_ | _] = list -> Enum.map(list, &Ecto.UUID.load!/1)
-                   _ -> Enum.map(cred_uuids || [], &Ecto.UUID.load!/1)
-                 end
+             %{rows: [[_id, _team_id, _proj_uuids, _turn_uuids, _cred_uuids, "completed", flagged_uuids, revoked_count]]} ->
+               # Replay the exact recorded remediation outcome faithfully —
+               # including a legitimate empty list `[]` when credentials were
+               # deleted between the redaction and remediation transactions.
+               recorded_ids = Enum.map(flagged_uuids || [], &Ecto.UUID.load!/1)
 
                %{
                  flagged_count: length(recorded_ids),

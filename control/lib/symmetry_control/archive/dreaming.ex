@@ -18,6 +18,7 @@ defmodule SymmetryControl.Archive.Dreaming do
   alias SymmetryControl.Archive.DreamAttemptInput
   alias SymmetryControl.Archive.DreamBatchClaim
   alias SymmetryControl.Archive.DreamClaimAttempt
+  alias SymmetryControl.Archive.Dreaming.Pricing
   alias SymmetryControl.Archive.MemoryNote
   alias SymmetryControl.Archive.MemoryRevision
   alias SymmetryControl.Archive.MemoryRevisionInput
@@ -31,13 +32,6 @@ defmodule SymmetryControl.Archive.Dreaming do
   @default_max_input_bytes 192 * 1024
   @default_max_output_tokens 8_000
   @default_adhoc_idle_minutes 30
-  # Conservative worst-case pricing ceiling in microUSD per token
-  # (defaults: $15 / 1M input tokens, $75 / 1M output tokens; 1 byte <= 1 token worst-case).
-  @default_worst_case_input_microusd_per_token 15
-  @default_worst_case_output_microusd_per_token 75
-  # Conservative bytes-per-token divisor for worst-case prompt token upper bound
-  # (default 1 byte/token so worst-case prompt token count never underestimates).
-  @default_worst_case_bytes_per_token 1
 
   @type claim :: %{
           claim_id: binary(),
@@ -95,19 +89,23 @@ defmodule SymmetryControl.Archive.Dreaming do
 
       # Derive a fixed-point reservation from ONE canonical final JSON encoding
       # so `max_cost_microusd` digit-width growth (e.g. 99_990 -> 100_005 -> 100_020)
-      # converges before persisting the attempt reservation.
+      # converges before persisting the attempt reservation. Fail closed if
+      # pricing is unknown or fixed-point convergence fails.
       {prompt, final_encoded_bytes, reserved_budget} =
-        resolve_fixed_point_prompt(
-          build_final_request_payload(
-            project_id,
-            orient_payload,
-            prompt_turns,
-            Enum.map(transitive, & &1.turn_id),
-            attempt_budget()
-          ),
-          attempt_budget(),
-          max_output_tokens()
-        )
+        case resolve_fixed_point_prompt(
+               build_final_request_payload(
+                 project_id,
+                 orient_payload,
+                 prompt_turns,
+                 Enum.map(transitive, & &1.turn_id),
+                 attempt_budget()
+               ),
+               attempt_budget(),
+               max_output_tokens()
+             ) do
+          {:ok, resolved} -> resolved
+          {:error, reason} -> Repo.rollback(reason)
+        end
 
       if final_encoded_bytes > limit do
         Repo.rollback(:input_budget_exceeded)
@@ -314,17 +312,21 @@ defmodule SymmetryControl.Archive.Dreaming do
                   |> maybe_put_model_name()
 
                 fresh_bytes = byte_size(Jason.encode!(fresh_prompt))
-                fresh_cost = worst_case_attempt_microusd(fresh_bytes, max_output_tokens())
 
-                cond do
-                  fresh_bytes > max_input_bytes() ->
-                    Repo.rollback(:input_budget_exceeded)
+                if fresh_bytes > max_input_bytes() do
+                  Repo.rollback(:input_budget_exceeded)
+                end
 
-                  fresh_cost > attempt_row.reserved_budget_microusd ->
-                    Repo.rollback(:cost_limit_exceeded)
+                case resolve_rates(Application.get_env(:symmetry_control, :dreaming, []), fresh_prompt["model"]) do
+                  {:ok, rates} ->
+                    fresh_cost = worst_case_attempt_microusd_with_rates(fresh_bytes, max_output_tokens(), rates)
 
-                  true ->
-                    :ok
+                    if fresh_cost > attempt_row.reserved_budget_microusd do
+                      Repo.rollback(:cost_limit_exceeded)
+                    end
+
+                  {:error, reason} ->
+                    Repo.rollback(reason)
                 end
 
                 Repo.update_all(
@@ -498,57 +500,12 @@ defmodule SymmetryControl.Archive.Dreaming do
   `prompt_bytes` with `max_output_tokens`, using configured worst-case model rates.
   """
   @spec worst_case_attempt_microusd(non_neg_integer(), non_neg_integer()) :: non_neg_integer()
-  def worst_case_attempt_microusd(prompt_bytes, output_tokens)
-      when is_integer(prompt_bytes) and is_integer(output_tokens) do
-    bytes_per_token = max(config(:worst_case_bytes_per_token, @default_worst_case_bytes_per_token), 1)
-    {in_rate, out_rate} = worst_case_rates()
-    est_in_tokens = div(prompt_bytes + bytes_per_token - 1, bytes_per_token)
-    est_in_tokens * in_rate + max(output_tokens, 0) * out_rate
-  end
-
-  @doc """
-  Iterates `max_cost_microusd` to a fixed point on the canonical wire JSON
-  encoding so `max(floor_budget, worst_case_attempt_microusd(byte_size(Jason.encode!(prompt)), max_output_tokens))`
-  equals `prompt["max_cost_microusd"]` exactly (converges in <= 3 steps).
-  """
-  @spec resolve_fixed_point_prompt(map(), non_neg_integer(), non_neg_integer()) ::
-          {map(), non_neg_integer(), non_neg_integer()}
-  def resolve_fixed_point_prompt(base_prompt, floor_budget, max_out) when is_map(base_prompt) do
-    do_resolve_fixed_point(base_prompt, floor_budget, max_out, 5)
-  end
-
-  defp do_resolve_fixed_point(prompt, floor_budget, max_out, attempts_left) do
-    encoded_bytes = prompt |> Jason.encode!() |> byte_size()
-    ceiling = worst_case_attempt_microusd(encoded_bytes, max_out)
-    reserved = max(floor_budget, ceiling)
-
-    if prompt["max_cost_microusd"] == reserved or attempts_left <= 0 do
-      final_prompt = Map.put(prompt, "max_cost_microusd", reserved)
-      {final_prompt, final_prompt |> Jason.encode!() |> byte_size(), reserved}
-    else
-      do_resolve_fixed_point(Map.put(prompt, "max_cost_microusd", reserved), floor_budget, max_out, attempts_left - 1)
-    end
-  end
-
-  @spec worst_case_rates() :: {pos_integer(), pos_integer()}
-  def worst_case_rates do
-    pricing = config(:model_pricing, nil)
-    model_name = config(:model_name, nil)
-
-    case is_map(pricing) and is_binary(model_name) and Map.get(pricing, model_name) do
-      %{input_microusd_per_token: in_r, output_microusd_per_token: out_r}
-      when is_integer(in_r) and in_r > 0 and is_integer(out_r) and out_r > 0 ->
-        {in_r, out_r}
-
-      {in_r, out_r} when is_integer(in_r) and in_r > 0 and is_integer(out_r) and out_r > 0 ->
-        {in_r, out_r}
-
-      _ ->
-        in_rate = max(config(:worst_case_input_microusd_per_token, @default_worst_case_input_microusd_per_token), 1)
-        out_rate = max(config(:worst_case_output_microusd_per_token, @default_worst_case_output_microusd_per_token), 1)
-        {in_rate, out_rate}
-    end
-  end
+  defdelegate worst_case_attempt_microusd(prompt_bytes, output_tokens), to: Pricing
+  defdelegate worst_case_attempt_microusd_with_rates(prompt_bytes, output_tokens, rates), to: Pricing
+  defdelegate resolve_fixed_point_prompt(base_prompt, floor_budget, max_out), to: Pricing
+  defdelegate resolve_fixed_point_prompt(base_prompt, floor_budget, max_out, max_iterations), to: Pricing
+  defdelegate resolve_rates(dream_config, effective_model \\ nil, opts \\ []), to: Pricing
+  defdelegate worst_case_rates(), to: Pricing
 
   @doc """
   Records settled actual spend against `dream_claim_attempts` independently of

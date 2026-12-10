@@ -159,14 +159,132 @@ end
 dream_model_url = blank_to_nil.(System.get_env("SYMMETRY_DREAM_MODEL_URL"))
 dream_model_api_key = blank_to_nil.(System.get_env("SYMMETRY_DREAM_MODEL_API_KEY"))
 dream_model_name = blank_to_nil.(System.get_env("SYMMETRY_DREAM_MODEL_NAME"))
+dream_input_per_1k_env = blank_to_nil.(System.get_env("SYMMETRY_DREAM_INPUT_MICROUSD_PER_1K"))
+dream_output_per_1k_env = blank_to_nil.(System.get_env("SYMMETRY_DREAM_OUTPUT_MICROUSD_PER_1K"))
+dream_input_per_token_env = blank_to_nil.(System.get_env("SYMMETRY_DREAM_INPUT_MICROUSD_PER_TOKEN"))
+dream_output_per_token_env = blank_to_nil.(System.get_env("SYMMETRY_DREAM_OUTPUT_MICROUSD_PER_TOKEN"))
+dream_pricing_json_env = blank_to_nil.(System.get_env("SYMMETRY_DREAM_MODEL_PRICING_JSON"))
+
+parse_pos_int = fn env_name, raw ->
+  case Integer.parse(raw) do
+    {value, ""} when value > 0 ->
+      value
+
+    _ ->
+      raise "#{env_name} must be a positive integer"
+  end
+end
+
+per_1k_to_per_token = fn value -> div(value + 999, 1_000) end
+
+dream_input_rate =
+  cond do
+    not is_nil(dream_input_per_token_env) ->
+      parse_pos_int.("SYMMETRY_DREAM_INPUT_MICROUSD_PER_TOKEN", dream_input_per_token_env)
+
+    not is_nil(dream_input_per_1k_env) ->
+      per_1k_to_per_token.(parse_pos_int.("SYMMETRY_DREAM_INPUT_MICROUSD_PER_1K", dream_input_per_1k_env))
+
+    true ->
+      nil
+  end
+
+dream_output_rate =
+  cond do
+    not is_nil(dream_output_per_token_env) ->
+      parse_pos_int.("SYMMETRY_DREAM_OUTPUT_MICROUSD_PER_TOKEN", dream_output_per_token_env)
+
+    not is_nil(dream_output_per_1k_env) ->
+      per_1k_to_per_token.(parse_pos_int.("SYMMETRY_DREAM_OUTPUT_MICROUSD_PER_1K", dream_output_per_1k_env))
+
+    true ->
+      nil
+  end
+
+if is_nil(dream_input_rate) != is_nil(dream_output_rate) do
+  raise "Dream input and output pricing env vars must be configured together"
+end
+
+dream_model_pricing =
+  case dream_pricing_json_env do
+    nil ->
+      nil
+
+    raw_json ->
+      case Jason.decode(raw_json) do
+        {:ok, map} when is_map(map) and map_size(map) > 0 ->
+          Map.new(map, fn
+            {name, entry} when is_binary(name) and name != "" and is_map(entry) ->
+              in_r =
+                cond do
+                  is_integer(entry["input_microusd_per_token"]) and entry["input_microusd_per_token"] > 0 ->
+                    entry["input_microusd_per_token"]
+
+                  is_integer(entry["input_microusd_per_1k"]) and entry["input_microusd_per_1k"] > 0 ->
+                    per_1k_to_per_token.(entry["input_microusd_per_1k"])
+
+                  true ->
+                    raise "SYMMETRY_DREAM_MODEL_PRICING_JSON entry for #{inspect(name)} requires positive integer input rate"
+                end
+
+              out_r =
+                cond do
+                  is_integer(entry["output_microusd_per_token"]) and entry["output_microusd_per_token"] > 0 ->
+                    entry["output_microusd_per_token"]
+
+                  is_integer(entry["output_microusd_per_1k"]) and entry["output_microusd_per_1k"] > 0 ->
+                    per_1k_to_per_token.(entry["output_microusd_per_1k"])
+
+                  true ->
+                    raise "SYMMETRY_DREAM_MODEL_PRICING_JSON entry for #{inspect(name)} requires positive integer output rate"
+                end
+
+              {name, %{input_microusd_per_token: in_r, output_microusd_per_token: out_r}}
+
+            {name, _entry} ->
+              raise "SYMMETRY_DREAM_MODEL_PRICING_JSON entry for #{inspect(name)} must be an object with positive integer rates"
+          end)
+
+        _ ->
+          raise "SYMMETRY_DREAM_MODEL_PRICING_JSON must be a non-empty JSON object"
+      end
+  end
 
 config :symmetry_control, :vault_keys,
   primary: %{id: primary_key_id, key: primary_key},
   retired: Enum.map(Enum.zip(retired_key_ids, retired_keys), fn {id, key} -> %{id: id, key: key} end)
 
-if dream_model_url || dream_model_api_key || dream_model_name do
-  config :symmetry_control, :dreaming,
+if dream_model_url || dream_model_api_key || dream_model_name || dream_model_pricing || dream_input_rate do
+  dream_opts = [
     model_url: dream_model_url,
     model_api_key: dream_model_api_key,
     model_name: dream_model_name
+  ]
+
+  dream_opts =
+    if dream_model_pricing,
+      do: Keyword.put(dream_opts, :model_pricing, dream_model_pricing),
+      else: dream_opts
+
+  dream_opts =
+    if dream_input_rate && dream_output_rate do
+      dream_opts
+      |> Keyword.put(:worst_case_input_microusd_per_token, dream_input_rate)
+      |> Keyword.put(:worst_case_output_microusd_per_token, dream_output_rate)
+    else
+      dream_opts
+    end
+
+  if dream_model_url do
+    has_named_pricing? =
+      is_map(dream_model_pricing) and is_binary(dream_model_name) and Map.has_key?(dream_model_pricing, dream_model_name)
+
+    has_explicit_rates? = is_integer(dream_input_rate) and is_integer(dream_output_rate)
+
+    if not (has_named_pricing? or (is_nil(dream_model_pricing) and has_explicit_rates?)) do
+      raise "SYMMETRY_DREAM_MODEL_URL requires valid Dream pricing via SYMMETRY_DREAM_MODEL_PRICING_JSON (matching SYMMETRY_DREAM_MODEL_NAME) or SYMMETRY_DREAM_INPUT_MICROUSD_PER_1K + SYMMETRY_DREAM_OUTPUT_MICROUSD_PER_1K"
+    end
+  end
+
+  config :symmetry_control, :dreaming, dream_opts
 end
