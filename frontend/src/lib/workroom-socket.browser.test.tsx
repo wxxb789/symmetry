@@ -20,8 +20,8 @@ class FakeServer {
   handle(message: Message): void {
     const [joinRef, ref, topic, event] = message;
     if (event === "phx_join") this.joins.push(message);
-    else if (event === "command") this.commands.push(message);
     else if (event === "phx_leave" || event === "heartbeat") this.current.receive([joinRef, ref, topic, "phx_reply", { status: "ok", response: {} }]);
+    else this.commands.push(message);
   }
 
   reply(message: Message, status: "ok" | "error", response: unknown): void {
@@ -37,6 +37,7 @@ class FakeServer {
 let server = new FakeServer();
 
 class FakeTransport {
+  readonly endpoint: string;
   readyState = 0;
   binaryType = "arraybuffer";
   timeout = 0;
@@ -46,7 +47,8 @@ class FakeTransport {
   onmessage: ((event: { data: string }) => void) | null = null;
   onerror: ((error: unknown) => void) | null = null;
 
-  constructor() {
+  constructor(endpoint: string) {
+    this.endpoint = endpoint;
     server.transports.push(this);
     setTimeout(() => {
       this.readyState = 1;
@@ -147,7 +149,7 @@ describe("workroom socket adapter", () => {
     server.reply(first, "ok", snapshot(3));
     await until(() => states.at(-1) === "live");
     server.push(first, "room:event", event(4));
-    server.push(first, "run:token_delta", { ...TURN, chunk_seq: 0, text: "partial" });
+    server.push(first, "run:token_delta", { ...TURN, chunk_seq: 1, text: "partial" });
     expect(connection.channel.contiguousSeq).toBe(4);
     expect(connection.channel.streamingBuffers.size).toBe(1);
 
@@ -201,7 +203,8 @@ describe("workroom socket adapter", () => {
     expect(connection.channel.driver?.driver_user_id).toBe("u1");
     connection.send("pause_takeover", { expected_mode_generation: 7 }, lost);
     const retry = await until(() => server.commands[0]);
-    expect(retry[4]).toMatchObject({ client_msg_id: lost, expected_mode_generation: 1 });
+    expect(retry[3]).toBe("pause_takeover");
+    expect(retry[4]).toMatchObject({ client_command_id: lost, expected_mode_generation: 1 });
     applied.set(lost, {
       client_msg_id: lost,
       status: "accepted",
@@ -214,11 +217,11 @@ describe("workroom socket adapter", () => {
 
     // Side B: Control applied it but the receipt was lost; the retry reads back the original receipt.
     const unacked = connection.send("take_driver", { expected_driver_user_id: "u2", expected_driver_revision: 2 });
-    const original = await until(() => server.commands.find((message) => message[4]["client_msg_id"] === unacked));
+    const original = await until(() => server.commands.find((message) => message[4]["client_command_id"] === unacked));
     applied.set(unacked, { client_msg_id: unacked, status: "accepted", seq: 2 });
     await until(() => connection.channel.commands.get(unacked)?.status === "unknown");
     connection.send("take_driver", {}, unacked);
-    const readback = await until(() => server.commands.filter((message) => message[4]["client_msg_id"] === unacked)[1]);
+    const readback = await until(() => server.commands.filter((message) => message[4]["client_command_id"] === unacked)[1]);
     expect(readback[4]).toEqual(original[4]);
     server.reply(readback, "ok", applied.get(unacked));
     await until(() => connection.channel.commands.get(unacked)?.status === "synced");
@@ -285,5 +288,87 @@ describe("workroom socket adapter", () => {
     await sleep(100);
     expect(server.joins).toHaveLength(2);
     expect(connection.channel.phase).toBe("live");
+  });
+
+  it("connects on /socket, decodes Control's canonical nested snapshot, and speaks per-event channel mutations", async () => {
+    const { connection, states } = open();
+    expect(createPortalSocket().endPointURL()).toContain("/socket/websocket");
+    const join = await until(() => server.joins[0]);
+    server.reply(join, "ok", {
+      schema_version: "symmetry.v2.workroom_join",
+      mode: "snapshot",
+      workroom_id: "0193ad10-1234-7abc-8def-0123456789ab",
+      cut_seq: 2,
+      redaction_version: 0,
+      active_turns: [TURN],
+      snapshot: {
+        driver: { user_id: "0193ad10-0000-7000-8000-000000000001", revision: 3, execution_mode: "gdd", mode_generation: 2 },
+        worktree_claim: null,
+        contract_revision: { revision: 4, body: "contract" },
+        plan: [],
+        gdd_stage: { stage: "stage_2", state: "running", mode_generation: 2 },
+        diff: null,
+        artifacts: [],
+        recent_events: [event(1), event(2)],
+        finalized_turns: [],
+      },
+    });
+    await until(() => states.at(-1) === "live");
+    expect(connection.channel.driver).toEqual({
+      driver_user_id: "0193ad10-0000-7000-8000-000000000001",
+      driver_revision: 3,
+      execution_mode: "gdd_auto",
+      mode_generation: 2,
+    });
+    server.push(join, "run:token_delta", { ...TURN, chunk_seq: 1, text: "hello " });
+    server.push(join, "run:token_delta", { ...TURN, chunk_seq: 2, text: "world" });
+    expect(connection.channel.streamingBuffers.get("r1:t1")?.text).toBe("hello world");
+
+    const msgId = connection.send("post_message", { body: "hi" });
+    const msgPush = await until(() => server.commands[0]);
+    expect(msgPush[3]).toBe("post_message");
+    expect(msgPush[4]).toEqual({ body: "hi", client_msg_id: msgId });
+    server.reply(msgPush, "ok", { seq: 3, event_id: "e3", client_msg_id: msgId, replayed: false });
+    await until(() => connection.channel.commands.get(msgId)?.status === "synced");
+    expect(connection.channel.commands.get(msgId)?.seq).toBe(3);
+
+    const takeId = connection.send("take_driver", { expected_driver_user_id: "0193ad10-0000-7000-8000-000000000001", expected_driver_revision: 3 });
+    const takePush = await until(() => server.commands[1]);
+    expect(takePush[3]).toBe("take_driver");
+    expect(takePush[4]).toMatchObject({ client_command_id: takeId, expected_driver_revision: 3 });
+    server.reply(takePush, "error", { error: "driver_revision_mismatch" });
+    await until(() => connection.channel.commands.get(takeId)?.status === "rejected");
+    expect(connection.channel.commands.get(takeId)?.reason).toBe("driver_revision_mismatch");
+  });
+
+  it("fetches a browser ws-grant before connecting and refreshes it after expiry on reconnect", async () => {
+    server = new FakeServer();
+    const grants = [
+      { token: "sym_ws_first_grant_0123456789abcdef", expires_at: new Date(Date.now() - 1000).toISOString() },
+      { token: "sym_ws_second_grant_0123456789abcdef", expires_at: new Date(Date.now() + 120_000).toISOString() },
+    ];
+    let calls = 0;
+    const connection = createRoot((dispose) => {
+      cleanups.push(dispose);
+      return connectWorkroom("w1", {
+        fetchGrant: () => Promise.resolve(grants[calls++] ?? null),
+        socketOptions: { transport: FakeTransport, reconnectAfterMs: () => 50, rejoinAfterMs: () => 50, timeout: 150 },
+      });
+    });
+    cleanups.push(connection.dispose);
+    const firstJoin = await until(() => server.joins[0]);
+    expect(calls).toBe(1);
+    expect(server.transports[0]?.endpoint).toContain("/socket/websocket");
+    expect(server.transports[0]?.endpoint).toContain("token=sym_ws_first_grant_0123456789abcdef");
+    server.reply(firstJoin, "ok", snapshot(1));
+    await until(() => connection.channel.phase === "live");
+
+    // Transport drops after the first grant has expired: reconnect fetches the second grant.
+    server.current.drop();
+    const secondJoin = await until(() => server.joins[1]);
+    expect(calls).toBeGreaterThanOrEqual(2);
+    expect(server.transports.at(-1)?.endpoint).toContain("token=sym_ws_second_grant_0123456789abcdef");
+    server.reply(secondJoin, "ok", { mode: "delta", cut_seq: 1, redaction_version: 0, active_turns: [], events: [] });
+    await until(() => connection.channel.phase === "live");
   });
 });

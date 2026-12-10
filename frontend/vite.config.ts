@@ -23,7 +23,7 @@ export default defineConfig({
     proxy: {
       "/portal/api": { target, changeOrigin: false },
       "/api/v2": { target, changeOrigin: false },
-      "/portal/socket": { target, changeOrigin: false, ws: true },
+      "/socket": { target, changeOrigin: false, ws: true },
     },
   },
   preview: { host: "127.0.0.1", port: 4173, strictPort: true },

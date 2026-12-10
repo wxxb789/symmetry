@@ -54,7 +54,19 @@ export const AuthorKind = v.picklist(["user", "agent", "system"]);
 
 export type RoomEventKind = (typeof ROOM_EVENT_KINDS)[number];
 
-export const ExecutionMode = v.picklist(["co_working", "gdd_auto", "pr_review_auto"]);
+/**
+ * Execution mode from both the UI design vocabulary (`co_working`/`gdd_auto`/`pr_review_auto`) and
+ * Control's canonical `contracts/v2/workroom-join.schema.json` enum (`interactive`/`gdd`/`trigger`).
+ */
+export const ExecutionMode = v.pipe(
+  v.picklist(["co_working", "gdd_auto", "pr_review_auto", "interactive", "gdd", "trigger"]),
+  v.transform((mode): "co_working" | "gdd_auto" | "pr_review_auto" => {
+    if (mode === "interactive") return "co_working";
+    if (mode === "gdd") return "gdd_auto";
+    if (mode === "trigger") return "pr_review_auto";
+    return mode;
+  }),
+);
 export type ExecutionMode = v.InferOutput<typeof ExecutionMode>;
 
 export const DriverState = v.object({
@@ -64,6 +76,14 @@ export const DriverState = v.object({
   mode_generation: Counter,
 });
 export type DriverState = v.InferOutput<typeof DriverState>;
+
+/** Control's `driver_changed` event payload may omit `execution_mode` on plain `take_driver` transfers. */
+const DriverChangedEventPayload = v.object({
+  driver_user_id: v.nullable(Id),
+  driver_revision: Counter,
+  execution_mode: v.optional(ExecutionMode),
+  mode_generation: Counter,
+});
 
 const Label = v.pipe(v.string(), v.maxLength(64));
 const BodyText = v.pipe(v.string(), v.maxLength(1_048_576));
@@ -83,7 +103,7 @@ const PAYLOADS: Readonly<Record<RoomEventKind, v.GenericSchema>> = {
   thread_summary: Body,
   system_notice: v.union([Body, StructuredNotice]),
   redaction_applied: RedactionApplied,
-  driver_changed: DriverState,
+  driver_changed: DriverChangedEventPayload,
   plan_updated: v.object({
     steps: v.optional(v.pipe(v.array(v.pipe(v.string(), v.maxLength(2_000))), v.maxLength(256))),
     done: v.optional(Counter),
@@ -163,8 +183,16 @@ export function redactionOf(event: RoomEvent): RedactionApplied | null {
 }
 
 /** The driver state carried by a (decoded) `driver_changed` event, or null when it is malformed. */
-export function driverOf(event: RoomEvent): DriverState | null {
-  return event.kind === "driver_changed" && v.is(DriverState, event.payload) ? event.payload : null;
+export function driverOf(event: RoomEvent, fallbackMode: ExecutionMode = "co_working"): DriverState | null {
+  if (event.kind !== "driver_changed") return null;
+  const parsed = v.safeParse(DriverChangedEventPayload, event.payload);
+  if (!parsed.success) return null;
+  return {
+    driver_user_id: parsed.output.driver_user_id,
+    driver_revision: parsed.output.driver_revision,
+    execution_mode: parsed.output.execution_mode ?? fallbackMode,
+    mode_generation: parsed.output.mode_generation,
+  };
 }
 
 /** Content-free projection of a quarantined `room_events` row; keeps replay contiguous. */
@@ -188,13 +216,67 @@ export const JoinSnapshot = v.object({
   recent_events: v.pipe(v.array(SequencedFrame), v.maxLength(600)),
   finalized_turns: v.pipe(v.array(TurnRef), v.maxLength(2048)),
   active_turns: v.pipe(v.array(TurnRef), v.maxLength(256)),
-  driver: DriverState,
+  driver: v.nullable(DriverState),
   plan: v.unknown(),
   contract_rev: Counter,
   worktree_claim: v.unknown(),
   gdd_stage: v.nullable(v.pipe(v.string(), v.maxLength(64))),
 });
 export type JoinSnapshot = v.InferOutput<typeof JoinSnapshot>;
+
+/** Canonical `contracts/v2/workroom-join.schema.json` driver projection inside `snapshot`. */
+const CanonicalSnapshotDriver = v.object({
+  user_id: Id,
+  revision: Seq,
+  execution_mode: ExecutionMode,
+  mode_generation: Seq,
+});
+
+/** Canonical `contracts/v2/workroom-join.schema.json` `snapshot` envelope projected into `JoinSnapshot`. */
+const CanonicalJoinSnapshot = v.pipe(
+  v.object({
+    schema_version: v.optional(v.literal("symmetry.v2.workroom_join")),
+    mode: v.literal("snapshot"),
+    workroom_id: v.optional(Id),
+    cut_seq: Counter,
+    redaction_version: Counter,
+    active_turns: v.pipe(v.array(TurnRef), v.maxLength(256)),
+    snapshot: v.object({
+      driver: v.nullable(CanonicalSnapshotDriver),
+      worktree_claim: v.unknown(),
+      contract_revision: v.nullable(v.object({ revision: Seq, body: v.string() })),
+      plan: v.unknown(),
+      gdd_stage: v.nullable(v.object({ stage: v.pipe(v.string(), v.maxLength(64)), state: v.string(), mode_generation: Seq })),
+      diff: v.optional(v.unknown()),
+      artifacts: v.optional(v.unknown()),
+      recent_events: v.pipe(v.array(SequencedFrame), v.maxLength(600)),
+      finalized_turns: v.pipe(v.array(TurnRef), v.maxLength(2048)),
+    }),
+  }),
+  v.transform(
+    (raw): JoinSnapshot => ({
+      mode: "snapshot",
+      cut_seq: raw.cut_seq,
+      redaction_version: raw.redaction_version,
+      recent_events: raw.snapshot.recent_events,
+      finalized_turns: raw.snapshot.finalized_turns,
+      active_turns: raw.active_turns,
+      driver:
+        raw.snapshot.driver === null
+          ? null
+          : {
+              driver_user_id: raw.snapshot.driver.user_id,
+              driver_revision: raw.snapshot.driver.revision,
+              execution_mode: raw.snapshot.driver.execution_mode,
+              mode_generation: raw.snapshot.driver.mode_generation,
+            },
+      plan: raw.snapshot.plan,
+      contract_rev: raw.snapshot.contract_revision?.revision ?? 0,
+      worktree_claim: raw.snapshot.worktree_claim,
+      gdd_stage: raw.snapshot.gdd_stage?.stage ?? null,
+    }),
+  ),
+);
 
 export const JoinDelta = v.object({
   mode: v.literal("delta"),
@@ -205,7 +287,7 @@ export const JoinDelta = v.object({
 });
 export type JoinDelta = v.InferOutput<typeof JoinDelta>;
 
-export const JoinReply = v.variant("mode", [JoinSnapshot, JoinDelta]);
+export const JoinReply = v.union([CanonicalJoinSnapshot, JoinSnapshot, JoinDelta]);
 export type JoinReply = v.InferOutput<typeof JoinReply>;
 
 /**
@@ -219,7 +301,7 @@ export const TurnStarted = v.object({ run_id: Id, turn_id: Id });
 export const TokenDelta = v.object({
   run_id: Id,
   turn_id: Id,
-  chunk_seq: Counter,
+  chunk_seq: Seq,
   text: v.pipe(v.string(), v.maxLength(65_536)),
 });
 export type TokenDelta = v.InferOutput<typeof TokenDelta>;
@@ -238,6 +320,12 @@ export const TakeoverOutcome = v.picklist([
 ]);
 export type TakeoverOutcome = v.InferOutput<typeof TakeoverOutcome>;
 
+export const WsGrant = v.object({
+  token: v.pipe(v.string(), v.regex(/^sym_ws_[A-Za-z0-9_-]{16,256}$/)),
+  expires_at: v.string(),
+});
+export type WsGrant = v.InferOutput<typeof WsGrant>;
+
 export const CommandReceipt = v.object({
   client_msg_id: Id,
   status: v.literal("accepted"),
@@ -247,12 +335,57 @@ export const CommandReceipt = v.object({
 });
 export type CommandReceipt = v.InferOutput<typeof CommandReceipt>;
 
+export const CommandErrorCode = v.picklist([
+  "driver_revision_mismatch",
+  "mode_generation_mismatch",
+  "stale_generation",
+  "driver_required",
+  "unauthorized",
+  "unauthorized_credential_class",
+  "forbidden",
+  "invalid",
+  "invalid_driver_revision",
+  "invalid_revision",
+  "idempotency_conflict",
+  "task_required",
+  "task_room_mismatch",
+  "unknown_event",
+]);
+export type CommandErrorCode = v.InferOutput<typeof CommandErrorCode>;
+
 export const CommandRejection = v.object({
   client_msg_id: Id,
-  error: v.picklist(["driver_revision_mismatch", "stale_generation", "forbidden", "invalid"]),
+  error: CommandErrorCode,
   message: v.optional(v.pipe(v.string(), v.maxLength(500))),
 });
 export type CommandRejection = v.InferOutput<typeof CommandRejection>;
+
+/** Canonical Control channel replies for `post_message`, `take_driver`, `pause_takeover`, `approve_tool`, `switch_agent`. */
+export const ChannelPostAck = v.object({
+  seq: v.optional(v.nullable(Seq)),
+  event_id: v.optional(v.nullable(Id)),
+  client_msg_id: v.optional(v.nullable(Id)),
+  replayed: v.optional(v.boolean()),
+});
+
+export const ChannelMutationAck = v.object({
+  driver_revision: v.optional(Seq),
+  mode_generation: v.optional(Seq),
+  event_seq: v.optional(v.nullable(Seq)),
+  event: v.optional(v.nullable(v.unknown())),
+  switch_id: v.optional(Id),
+  approval_id: v.optional(Id),
+  state: v.optional(v.string()),
+  status: v.optional(v.string()),
+  replayed: v.optional(v.boolean()),
+  intent_outcome: v.optional(v.nullable(TakeoverOutcome)),
+});
+
+export const ChannelErrorReply = v.object({
+  client_msg_id: v.optional(Id),
+  error: CommandErrorCode,
+  message: v.optional(v.pipe(v.string(), v.maxLength(500))),
+});
 
 const AuthToken = v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{32,128}$/));
 

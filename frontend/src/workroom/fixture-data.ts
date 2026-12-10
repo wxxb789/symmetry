@@ -166,6 +166,6 @@ export function streamChunks(runId: string, turnId: string, count: number, seed 
     text += rand() < 0.25 ? `\n\n\`\`\`go\n${(CODE_LINES["go"] ?? []).join("\n")}\n\`\`\`\n\n` : `${sentence(rand, 10)} `;
   }
   const chunks: TokenDelta[] = [];
-  for (let i = 0; i < count; i += 1) chunks.push({ run_id: runId, turn_id: turnId, chunk_seq: i, text: text.slice(i * 48, i * 48 + 48) });
+  for (let i = 0; i < count; i += 1) chunks.push({ run_id: runId, turn_id: turnId, chunk_seq: i + 1, text: text.slice(i * 48, i * 48 + 48) });
   return chunks;
 }

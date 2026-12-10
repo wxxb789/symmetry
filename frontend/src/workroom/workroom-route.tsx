@@ -22,7 +22,8 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
     state,
     send: connection.send,
     history: async (fromSeq, toSeq, signal) => {
-      const query = new URLSearchParams({ after_seq: String(fromSeq - 1), to_seq: String(toSeq) });
+      const limit = Math.min(500, Math.max(1, toSeq - fromSeq + 1));
+      const query = new URLSearchParams({ after_seq: String(fromSeq - 1), to_seq: String(toSeq), limit: String(limit) });
       const page = await requestJson(EventsPage, `/api/v2/workrooms/${encodeURIComponent(id)}/events?${query.toString()}`, { signal });
       return page.ok ? page.data : null;
     },

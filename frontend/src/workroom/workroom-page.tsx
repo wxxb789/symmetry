@@ -95,7 +95,12 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
                   const current = pause();
                   // A takeover without a receipt is retried under its original id and payload (read back, never applied twice).
                   if (current?.status === "unknown") source.send(current.kind, current.payload, current.clientMsgId);
-                  else source.send("pause_takeover", { expected_mode_generation: driver()?.mode_generation ?? 0 });
+                  else {
+                    source.send("pause_takeover", {
+                      expected_driver_revision: driver()?.driver_revision ?? 0,
+                      expected_mode_generation: driver()?.mode_generation ?? 0,
+                    });
+                  }
                 }}
               >
                 {takeoverLabel(pause(), "Pause & Take Over")}
@@ -104,7 +109,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
             <button
               type="button"
               class="inline-flex min-h-9 items-center rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary"
-              onClick={() => source.send("switch_agent", { target_agent_profile: "codex" })}
+              onClick={() => source.send("switch_agent", { to_agent_profile: "codex", expected_driver_revision: driver()?.driver_revision ?? 0 })}
             >
               Switch Agent
             </button>

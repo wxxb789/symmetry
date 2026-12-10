@@ -266,7 +266,7 @@ describe("WorkroomChannel turns and warm replay", () => {
           const { channel, host } = live(5, { active_turns: initiallyActive.map(turnRef) });
           for (const i of initiallyActive) {
             const ref = turnRef(i);
-            expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 0, text: "partial " })).toBe("applied");
+            expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "partial " })).toBe("applied");
           }
           channel.connect();
           expect(host.joins.at(-1)).toEqual({ afterSeq: 5, redactionVersion: 0 });
@@ -284,7 +284,7 @@ describe("WorkroomChannel turns and warm replay", () => {
           for (const key of channel.streamingBuffers.keys()) expect(active.has(key)).toBe(true);
           for (const i of initiallyActive) {
             const ref = turnRef(i);
-            const outcome = channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "x" });
+            const outcome = channel.receiveTokenDelta({ ...ref, chunk_seq: 2, text: "x" });
             expect(outcome).toBe(stillActive.includes(i) ? "applied" : "inactive");
           }
         },
@@ -298,7 +298,7 @@ describe("WorkroomChannel turns and warm replay", () => {
       fc.property(fc.constantFrom("message", "held_draft", "switch_receipt" as const), fc.boolean(), (kind, reconnect) => {
         const ref = { run_id: "r1", turn_id: "t1" };
         const { channel } = live(1, { active_turns: [ref] });
-        expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 0, text: "a" })).toBe("applied");
+        expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "a" })).toBe("applied");
         channel.receiveFrame(event(2, { kind, author_kind: "agent", source_run_id: "r1", source_turn_id: "t1" }));
         expect(channel.streamingBuffers.size).toBe(0);
         if (reconnect) {
@@ -306,7 +306,7 @@ describe("WorkroomChannel turns and warm replay", () => {
           // A stale server view still listing the turn cannot resurrect it.
           channel.applyJoinReply({ mode: "delta", cut_seq: 2, redaction_version: 0, active_turns: [ref], events: [] });
         }
-        expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "late" })).toBe("finalized");
+        expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 2, text: "late" })).toBe("finalized");
         channel.receiveTurnStarted(ref);
         expect(channel.activeTurns.size).toBe(0);
       }),
@@ -408,14 +408,14 @@ describe("WorkroomChannel hidden tab", () => {
         (sizes, gapWhileHidden) => {
           const ref = { run_id: "r", turn_id: "t" };
           const { channel, host } = live(3, { active_turns: [ref] });
-          channel.receiveTokenDelta({ ...ref, chunk_seq: 0, text: "v" });
+          channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "v" });
           channel.takeDirtyStreams();
           channel.setHidden(true);
           let total = 0;
           let expected = "v";
           sizes.forEach((size, i) => {
             const text = "x".repeat(size);
-            channel.receiveTokenDelta({ ...ref, chunk_seq: i + 1, text });
+            channel.receiveTokenDelta({ ...ref, chunk_seq: i + 2, text });
             expect(channel.hiddenBufferedBytes()).toBeLessThanOrEqual(HIDDEN_BUFFER_CAP_BYTES);
             total += size;
             expected += text;
@@ -462,7 +462,7 @@ describe("WorkroomChannel lifecycle fuzz", () => {
     fc.record({ t: fc.constant("reply" as const), snapshot: fc.boolean() }),
     fc.record({ t: fc.constant("gap" as const), ok: fc.boolean() }),
     fc.record({ t: fc.constantFrom("start" as const, "end" as const), turn: fc.nat(3) }),
-    fc.record({ t: fc.constant("delta" as const), turn: fc.nat(3), chunk: fc.nat(30), size: fc.constantFrom(8, 4096, 70_000) }),
+    fc.record({ t: fc.constant("delta" as const), turn: fc.nat(3), chunk: fc.integer({ min: 1, max: 30 }), size: fc.constantFrom(8, 4096, 70_000) }),
     fc.record({ t: fc.constant("hidden" as const), on: fc.boolean() }),
     fc.record({ t: fc.constant("page" as const), older: fc.boolean() }),
     fc.constant({ t: "tail" as const }),
@@ -707,13 +707,13 @@ describe("WorkroomChannel byte bounds", () => {
     const refs = [0, 1, 2].map((i) => ({ run_id: "r", turn_id: `t${String(i)}` }));
     const { channel } = live(1, { active_turns: refs });
     channel.setHidden(true);
-    for (let chunk = 0; chunk < 5000; chunk += 1) {
+    for (let chunk = 1; chunk <= 5000; chunk += 1) {
       for (const ref of refs) expect(channel.receiveTokenDelta({ ...ref, chunk_seq: chunk, text: "" })).toBe("coalesced");
     }
     expect(channel.hiddenBufferedChunks()).toBe(0);
     expect(channel.hiddenBufferedBytes()).toBe(0);
     let overflowed = false;
-    for (let chunk = 5000; chunk < 7000 && !overflowed; chunk += 1) {
+    for (let chunk = 5001; chunk <= 7000 && !overflowed; chunk += 1) {
       for (const ref of refs) overflowed ||= channel.receiveTokenDelta({ ...ref, chunk_seq: chunk, text: "y" }) === "overflow";
       expect(channel.hiddenBufferedChunks()).toBeLessThanOrEqual(HIDDEN_BUFFER_MAX_CHUNKS);
       expect(channel.hiddenBufferedBytes()).toBeLessThanOrEqual(HIDDEN_BUFFER_CAP_BYTES);
@@ -730,10 +730,10 @@ describe("WorkroomChannel stream continuity", () => {
 
   it("never glues chunks across a gap and holds the stream until its final event", () => {
     const { channel } = live(1, { active_turns: [ref] });
-    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 0, text: "a" })).toBe("applied");
-    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 2, text: "c" })).toBe("gap");
-    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "b" })).toBe("gap");
-    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 3, text: "d" })).toBe("gap");
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "a" })).toBe("applied");
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 3, text: "c" })).toBe("gap");
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 2, text: "b" })).toBe("gap");
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 4, text: "d" })).toBe("gap");
     expect(channel.streamingBuffers.get(key)).toMatchObject({ text: "a", incomplete: true });
     channel.receiveFrame(event(2, { author_kind: "agent", source_run_id: "r", source_turn_id: "t" }));
     expect(channel.streamingBuffers.has(key)).toBe(false);
@@ -748,9 +748,9 @@ describe("WorkroomChannel stream continuity", () => {
 
   it("does not resume an overflowed hidden stream across the discarded interval after the snapshot", () => {
     const { channel } = live(1, { active_turns: [ref] });
-    channel.receiveTokenDelta({ ...ref, chunk_seq: 0, text: "a" });
+    channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "a" });
     channel.setHidden(true);
-    let chunk = 1;
+    let chunk = 2;
     while (channel.receiveTokenDelta({ ...ref, chunk_seq: chunk, text: "x".repeat(64 * 1024) }) !== "overflow") chunk += 1;
     channel.setHidden(false);
     expect(channel.phase).toBe("joining");
@@ -761,10 +761,10 @@ describe("WorkroomChannel stream continuity", () => {
 
   it("carries a hidden gap into the visible stream as incomplete", () => {
     const { channel } = live(1, { active_turns: [ref] });
-    channel.receiveTokenDelta({ ...ref, chunk_seq: 0, text: "a" });
+    channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "a" });
     channel.setHidden(true);
-    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "b" })).toBe("coalesced");
-    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 3, text: "d" })).toBe("gap");
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 2, text: "b" })).toBe("coalesced");
+    expect(channel.receiveTokenDelta({ ...ref, chunk_seq: 4, text: "d" })).toBe("gap");
     channel.setHidden(false);
     expect(channel.streamingBuffers.get(key)).toMatchObject({ text: "ab", incomplete: true });
   });
@@ -774,7 +774,7 @@ describe("WorkroomChannel transport loss", () => {
   it("ignores frames while disconnected and repairs a missed last event and a silent completion on rejoin", () => {
     const ref = { run_id: "r", turn_id: "t" };
     const { channel, host } = live(3, { active_turns: [ref] });
-    channel.receiveTokenDelta({ ...ref, chunk_seq: 0, text: "partial" });
+    channel.receiveTokenDelta({ ...ref, chunk_seq: 1, text: "partial" });
     channel.connectionLost();
     channel.receiveFrame(event(4));
     expect(channel.contiguousSeq).toBe(3);

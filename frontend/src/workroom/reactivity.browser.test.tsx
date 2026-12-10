@@ -84,7 +84,7 @@ it("streams 200 token_delta frames with 0 reruns on mounted non-tail rows and <=
     gdd_stage: null,
   };
   channel.applyJoinReply(snapshot);
-  channel.receiveTokenDelta({ ...LIVE, chunk_seq: 0, text: "Starting." });
+  channel.receiveTokenDelta({ ...LIVE, chunk_seq: 1, text: "Starting." });
   view.sync();
   view.flushStreams();
   for (let i = 0; i < 6; i += 1) await nextFrame();

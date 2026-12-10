@@ -282,7 +282,7 @@ export class WorkroomChannel {
     if (!this.activeTurns.has(key)) return "inactive";
     if (this.hidden) return this.coalesceHidden(key, delta);
     const buffer = this.streamingBuffers.get(key);
-    const last = buffer?.lastChunkSeq ?? -1;
+    const last = buffer?.lastChunkSeq ?? 0;
     if (delta.chunk_seq <= last) return "duplicate";
     if (buffer?.incomplete === true) return "gap";
     if (delta.chunk_seq !== last + 1) {
@@ -318,7 +318,7 @@ export class WorkroomChannel {
     }
     for (const [key, hiddenBuffer] of buffers) {
       if (!this.activeTurns.has(key) || this.finalizedTurns.has(key)) continue;
-      if (hiddenBuffer.chunks.length > 0 || hiddenBuffer.lastChunkSeq > (this.streamingBuffers.get(key)?.lastChunkSeq ?? -1)) {
+      if (hiddenBuffer.chunks.length > 0 || hiddenBuffer.lastChunkSeq > (this.streamingBuffers.get(key)?.lastChunkSeq ?? 0)) {
         this.appendStreamText(key, hiddenBuffer.runId, hiddenBuffer.turnId, hiddenBuffer.chunks.join(""), hiddenBuffer.lastChunkSeq);
       }
       if (hiddenBuffer.incomplete) this.markIncomplete(key, hiddenBuffer.runId, hiddenBuffer.turnId);
@@ -647,7 +647,7 @@ export class WorkroomChannel {
       this.finalize(turnKey(event.source_run_id, event.source_turn_id));
     }
     if (event.kind === "plan_updated") this.plan = event.payload;
-    const driver = driverOf(event);
+    const driver = driverOf(event, this.driver?.execution_mode ?? "co_working");
     if (driver !== null) this.adoptDriver(driver);
   }
 
@@ -674,7 +674,7 @@ export class WorkroomChannel {
   private streamBuffer(key: TurnKey, runId: string, turnId: string): StreamBuffer {
     let buffer = this.streamingBuffers.get(key);
     if (buffer === undefined) {
-      buffer = { key, runId, turnId, text: "", lastChunkSeq: -1, incomplete: false };
+      buffer = { key, runId, turnId, text: "", lastChunkSeq: 0, incomplete: false };
       this.streamingBuffers.set(key, buffer);
       this.revision += 1;
     }
@@ -699,7 +699,7 @@ export class WorkroomChannel {
     if (this.needsSnapshotOnVisible) return "overflow";
     const visible = this.streamingBuffers.get(key);
     let buffer = this.hiddenBuffers.get(key);
-    const last = buffer?.lastChunkSeq ?? visible?.lastChunkSeq ?? -1;
+    const last = buffer?.lastChunkSeq ?? visible?.lastChunkSeq ?? 0;
     if (delta.chunk_seq <= last) return "duplicate";
     if (visible?.incomplete === true || buffer?.incomplete === true) return "gap";
     if (buffer === undefined) {
