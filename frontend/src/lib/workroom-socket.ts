@@ -11,6 +11,7 @@ import {
   CommandRejection,
   EventsPage,
   JoinReply,
+  RoomDiffUpdated,
   SequencedFrame,
   TokenDelta,
   TurnEnded,
@@ -122,7 +123,7 @@ function createManagedPortalSocket(
   return { socket, ensureConnected, refreshAndReconnect };
 }
 
-function sharedSocket(): ManagedPortalSocket {
+export function sharedPortalSocket(): ManagedPortalSocket {
   shared ??= createManagedPortalSocket(() => fetchWsGrant());
   return shared;
 }
@@ -230,8 +231,8 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
       ? null
       : options.fetchGrant !== undefined
         ? createManagedPortalSocket(options.fetchGrant, options.socketOptions)
-        : sharedSocket();
-  const socket = options.socket ?? managed?.socket ?? sharedSocket().socket;
+        : sharedPortalSocket();
+  const socket = options.socket ?? managed?.socket ?? sharedPortalSocket().socket;
   let disposed = false;
   let phoenixChannel: Channel | null = null;
   let attempt = 0;
@@ -367,6 +368,9 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
     on("run:turn_started", TurnStarted, (ref) => channel.receiveTurnStarted(ref));
     on("run:token_delta", TokenDelta, (delta) => channel.receiveTokenDelta(delta));
     on("run:turn_ended", TurnEnded, (ended) => channel.receiveTurnEnded(ended));
+    on("room:diff_updated", RoomDiffUpdated, (payload) => {
+      channel.receiveDiffUpdated(payload.diff ?? payload);
+    });
   }
 
   if (managed === null || socket.isConnected()) {

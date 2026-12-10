@@ -1,6 +1,13 @@
 import { createSignal, createStore, onSettled, type Accessor, type Signal } from "solid-js";
 import type { CommandEntry, TimelineEntry, TurnKey, WorkroomChannel } from "./workroom-channel.ts";
-import type { DriverState, RoomEvent } from "./wire-schemas.ts";
+import type {
+  ActiveRunProjection,
+  DriverState,
+  GddStageProjection,
+  PendingApprovalProjection,
+  RoomEvent,
+  WorktreeDiffProjection,
+} from "./wire-schemas.ts";
 
 export type RowModel =
   | { readonly kind: "event"; readonly key: string; readonly seq: number; readonly event: RoomEvent }
@@ -20,6 +27,11 @@ export interface WorkroomView {
   readonly driver: Accessor<DriverState | null>;
   readonly plan: Accessor<unknown>;
   readonly worktreeClaim: Accessor<unknown>;
+  readonly diff: Accessor<WorktreeDiffProjection | null>;
+  readonly gddStage: Accessor<GddStageProjection | null>;
+  readonly activeRuns: Accessor<readonly ActiveRunProjection[]>;
+  readonly pendingApprovals: Accessor<readonly PendingApprovalProjection[]>;
+  readonly activeTurnCount: Accessor<number>;
   readonly commands: Accessor<readonly CommandEntry[]>;
   /** Pulls reducer changes into the stores (call after every reducer input). */
   readonly sync: () => void;
@@ -43,6 +55,11 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
   const [driver, setDriver] = createSignal<DriverState | null>(null);
   const [plan, setPlan] = createSignal<unknown>(null);
   const [worktreeClaim, setWorktreeClaim] = createSignal<unknown>(null);
+  const [diff, setDiff] = createSignal<WorktreeDiffProjection | null>(null);
+  const [gddStage, setGddStage] = createSignal<GddStageProjection | null>(null);
+  const [activeRuns, setActiveRuns] = createSignal<readonly ActiveRunProjection[]>([]);
+  const [pendingApprovals, setPendingApprovals] = createSignal<readonly PendingApprovalProjection[]>([]);
+  const [activeTurnCount, setActiveTurnCount] = createSignal<number>(0);
   const [commands, setCommands] = createSignal<readonly CommandEntry[]>([]);
   const [entries, setEntries] = createSignal<readonly TimelineEntry[]>([]);
   let current = new Map<string, RowModel>();
@@ -51,6 +68,14 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
   const streamModels = new Map<TurnKey, RowModel>();
   const pendingModels = new Map<string, { command: CommandEntry; model: RowModel }>();
   let lastRevision = -1;
+  let prevDriver: DriverState | null = null;
+  let prevPlan: unknown = null;
+  let prevWorktreeClaim: unknown = null;
+  let prevDiff: WorktreeDiffProjection | null = null;
+  let prevGddStage: GddStageProjection | null = null;
+  let prevActiveRuns: readonly ActiveRunProjection[] = [];
+  let prevPendingApprovals: readonly PendingApprovalProjection[] = [];
+  let prevActiveTurnCount = 0;
   let cancelFrame: (() => void) | undefined;
   let frameRequested = false;
   let disposed = false;
@@ -120,9 +145,39 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
     });
     setKeys(nextKeys);
     setEntries(channel.entries);
-    setDriver(channel.driver);
-    setPlan(() => channel.plan);
-    setWorktreeClaim(() => channel.worktreeClaim);
+    if (channel.driver !== prevDriver) {
+      prevDriver = channel.driver;
+      setDriver(channel.driver);
+    }
+    if (channel.plan !== prevPlan) {
+      prevPlan = channel.plan;
+      setPlan(() => channel.plan);
+    }
+    if (channel.worktreeClaim !== prevWorktreeClaim) {
+      prevWorktreeClaim = channel.worktreeClaim;
+      setWorktreeClaim(() => channel.worktreeClaim);
+    }
+    if (channel.diff !== prevDiff) {
+      prevDiff = channel.diff;
+      setDiff(channel.diff);
+    }
+    if (channel.gddStage !== prevGddStage) {
+      prevGddStage = channel.gddStage;
+      setGddStage(channel.gddStage);
+    }
+    if (channel.activeRuns !== prevActiveRuns) {
+      prevActiveRuns = channel.activeRuns;
+      setActiveRuns(channel.activeRuns);
+    }
+    if (channel.pendingApprovals !== prevPendingApprovals) {
+      prevPendingApprovals = channel.pendingApprovals;
+      setPendingApprovals(channel.pendingApprovals);
+    }
+    const turnCount = channel.activeTurns.size;
+    if (turnCount !== prevActiveTurnCount) {
+      prevActiveTurnCount = turnCount;
+      setActiveTurnCount(turnCount);
+    }
     setCommands([...channel.commands.values()]);
   }
 
@@ -177,6 +232,11 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
     driver,
     plan,
     worktreeClaim,
+    diff,
+    gddStage,
+    activeRuns,
+    pendingApprovals,
+    activeTurnCount,
     commands,
     sync,
     flushStreams,

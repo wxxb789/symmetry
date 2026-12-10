@@ -259,8 +259,11 @@ defmodule SymmetryControl.Workrooms.Query do
     )
     |> Repo.one()
     |> case do
-      nil -> nil
-      stage -> %{"stage" => stage.stage, "state" => stage.state, "mode_generation" => stage.mode_generation}
+      nil ->
+        nil
+
+      stage ->
+        %{"stage" => stage.stage, "state" => stage.state, "mode_generation" => stage.mode_generation}
     end
   end
 

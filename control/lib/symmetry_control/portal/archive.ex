@@ -1,7 +1,8 @@
 defmodule SymmetryControl.Portal.Archive do
   @moduledoc """
-  Portal projections for Session Explorer (browse + FTS with safe offset-spans)
-  and Team Dreaming Memory notes, revision history, citations, and pinning.
+  Portal projections for Session Explorer (browse + FTS with safe offset-spans,
+  bounded turn-centered detail windows, independent cursors) and Team Dreaming
+  Memory notes, on-demand revision history, citations, and CAS pinning.
   """
 
   import Ecto.Query
@@ -16,40 +17,113 @@ defmodule SymmetryControl.Portal.Archive do
   alias SymmetryControl.Portal
   alias SymmetryControl.Repo
 
+  @valid_harnesses ~w(claude codex omp pi omo opencode dsh antigravity)
+  @valid_outcomes ~w(active succeeded failed aborted unknown)
+  @browse_default_limit 40
+  @browse_max_limit 100
+  @search_default_limit 20
+  @search_max_limit 50
+  @turns_page_size 120
+  @turns_half_window 60
+  @notes_default_limit 50
+  @notes_max_limit 100
+
   @spec list_sessions(Credential.t(), map()) :: {:ok, map()} | {:error, atom()}
   def list_sessions(credential, params \\ %{})
 
-  def list_sessions(%Credential{kind: :user_session} = credential, params) do
-    with {:ok, team_id} <- Scope.team_id(credential) do
-      project_ids = Scope.project_ids(team_id)
-      scoped_ids = scoped_projects(project_ids, params["project_id"])
-      query = String.trim(to_string(params["query"] || ""))
+  def list_sessions(%Credential{kind: :user_session} = credential, params) when is_map(params) do
+    with {:ok, team_id} <- Scope.team_id(credential),
+         {:ok, filters} <- validate_session_filters(params) do
+      team_bin = Ecto.UUID.dump!(team_id)
+      query = filters.query
+
+      projects = list_team_projects(team_bin)
+      members = list_team_members(team_bin)
 
       if query == "" do
-        scoped_bins = Enum.map(scoped_ids, &Ecto.UUID.dump!/1)
-        sessions = browse_sessions(scoped_bins, params)
-
-        {:ok, %{"mode" => "browse", "query" => "", "sessions" => sessions, "turn_hits" => [], "has_more" => false}}
+        with {:ok, {sessions, has_more, next_cursor}} <- browse_sessions(team_bin, filters) do
+          {:ok,
+           %{
+             "mode" => "browse",
+             "query" => "",
+             "sessions" => sessions,
+             "turn_hits" => [],
+             "has_more" => has_more,
+             "next_cursor" => next_cursor,
+             "turns_has_more" => false,
+             "turns_next_cursor" => nil,
+             "projects" => projects,
+             "members" => members
+           }}
+        end
       else
-        search_params =
-          params
-          |> Map.take(["project_id", "harness", "branch", "outcome", "author", "cursor", "limit"])
-          |> Map.put("query", query)
-          |> Enum.reject(fn {_k, v} -> v in [nil, ""] end)
-          |> Map.new()
+        project_ids = Scope.project_ids(team_id)
+        scoped_ids = scoped_projects(project_ids, filters.project_id)
 
-        scope = %{team_id: team_id, project_ids: scoped_ids}
-
-        with {:ok, turn_page} <- SearchBackend.impl().search_turns(scope, search_params),
-             {:ok, session_page} <- SearchBackend.impl().search_sessions(scope, search_params) do
+        if scoped_ids == [] do
           {:ok,
            %{
              "mode" => "search",
              "query" => query,
-             "sessions" => enrich_sessions(session_page.rows),
-             "turn_hits" => Enum.map(turn_page.rows, &format_turn_hit/1),
-             "has_more" => session_page.has_more
+             "sessions" => [],
+             "turn_hits" => [],
+             "has_more" => false,
+             "next_cursor" => nil,
+             "turns_has_more" => false,
+             "turns_next_cursor" => nil,
+             "projects" => projects,
+             "members" => members
            }}
+        else
+          base_search =
+            %{
+              "query" => query,
+              "project_id" => filters.project_id,
+              "harness" => filters.harness,
+              "branch" => filters.branch,
+              "outcome" => filters.outcome,
+              "author" => filters.author,
+              "limit" => filters.search_limit
+            }
+            |> Enum.reject(fn {_k, v} -> v in [nil, ""] end)
+            |> Map.new()
+
+          session_search_params =
+            if is_integer(filters.session_offset) and filters.session_offset > 0,
+              do: Map.put(base_search, "cursor", Integer.to_string(filters.session_offset)),
+              else: base_search
+
+          turn_search_params =
+            if is_integer(filters.turn_offset) and filters.turn_offset > 0,
+              do: Map.put(base_search, "cursor", Integer.to_string(filters.turn_offset)),
+              else: base_search
+
+          scope = %{team_id: team_id, project_ids: scoped_ids}
+
+          with {:ok, turn_page} <- SearchBackend.impl().search_turns(scope, turn_search_params),
+               {:ok, session_page} <- SearchBackend.impl().search_sessions(scope, session_search_params) do
+            next_session_cursor =
+              if session_page.has_more,
+                do: Integer.to_string(session_page.offset + length(session_page.rows))
+
+            next_turn_cursor =
+              if turn_page.has_more,
+                do: Integer.to_string(turn_page.offset + length(turn_page.rows))
+
+            {:ok,
+             %{
+               "mode" => "search",
+               "query" => query,
+               "sessions" => enrich_sessions(session_page.rows),
+               "turn_hits" => Enum.map(turn_page.rows, &format_turn_hit/1),
+               "has_more" => session_page.has_more,
+               "next_cursor" => next_session_cursor,
+               "turns_has_more" => turn_page.has_more,
+               "turns_next_cursor" => next_turn_cursor,
+               "projects" => projects,
+               "members" => members
+             }}
+          end
         end
       end
     end
@@ -57,18 +131,20 @@ defmodule SymmetryControl.Portal.Archive do
 
   def list_sessions(_credential, _params), do: {:error, :forbidden}
 
-  defp browse_sessions([], _params), do: []
+  defp browse_sessions(team_bin, filters) do
+    limit = filters.browse_limit
+    offset = filters.session_offset
 
-  defp browse_sessions(scoped_bins, params) do
     base =
       from s in "collected_sessions",
-        join: u in "users",
-        on: u.id == s.user_id,
         join: p in "projects",
         on: p.id == s.project_id,
-        where: s.project_id in ^scoped_bins and not s.is_quarantined,
-        order_by: [desc: s.last_activity_at],
-        limit: 100,
+        join: u in "users",
+        on: u.id == s.user_id,
+        where: p.team_id == ^team_bin and not s.is_quarantined,
+        order_by: [desc: s.last_activity_at, desc: s.id],
+        limit: ^(limit + 1),
+        offset: ^offset,
         select: %{
           id: s.id,
           native_session_id: s.native_session_id,
@@ -90,63 +166,64 @@ defmodule SymmetryControl.Portal.Archive do
           last_activity_at: s.last_activity_at
         }
 
-    base
-    |> maybe_where_eq(:harness_kind, params["harness"])
-    |> maybe_where_eq(:git_branch, params["branch"])
-    |> maybe_where_eq(:outcome, params["outcome"])
-    |> maybe_where_uuid(:user_id, params["author"])
-    |> Repo.all()
-    |> Enum.map(fn row ->
-      %{
-        "session_id" => Portal.uuid_str(row.id),
-        "native_session_id" => row.native_session_id,
-        "title" => row.title || row.native_session_id,
-        "harness_kind" => row.harness_kind,
-        "harness_version" => row.harness_version,
-        "origin" => row.origin,
-        "origin_kind" => row.origin_kind,
-        "git_branch" => row.git_branch,
-        "head_oid" => row.head_oid,
-        "outcome" => row.outcome || "unknown",
-        "project_id" => Portal.uuid_str(row.project_id),
-        "project_slug" => row.project_slug,
-        "user_id" => Portal.uuid_str(row.user_id),
-        "member_name" => row.member_name || "Member",
-        "turn_count" => row.turn_count,
-        "incarnation_seq" => row.current_incarnation_seq || 1,
-        "started_at" => Portal.iso(row.started_at),
-        "last_activity_at" => Portal.iso(row.last_activity_at),
-        "files_touched" => []
-      }
-    end)
+    rows =
+      base
+      |> maybe_where_project(filters.project_id)
+      |> maybe_where_eq(:harness_kind, filters.harness)
+      |> maybe_where_eq(:git_branch, filters.branch)
+      |> maybe_where_eq(:outcome, filters.outcome)
+      |> maybe_where_uuid(:user_id, filters.author)
+      |> Repo.all()
+
+    {page_rows, has_more} =
+      if length(rows) > limit,
+        do: {Enum.take(rows, limit), true},
+        else: {rows, false}
+
+    next_cursor = if has_more, do: Integer.to_string(offset + length(page_rows))
+
+    formatted =
+      Enum.map(page_rows, fn row ->
+        format_session_row(row, row.current_incarnation_seq || 1)
+      end)
+
+    {:ok, {formatted, has_more, next_cursor}}
   end
 
   @spec session_turns(Credential.t(), String.t(), map()) :: {:ok, map()} | {:error, atom()}
   def session_turns(credential, session_id, params \\ %{})
 
-  def session_turns(%Credential{kind: :user_session} = credential, session_id, params) do
+  def session_turns(%Credential{kind: :user_session} = credential, session_id, params) when is_map(params) do
     with {:ok, team_id} <- Scope.team_id(credential),
-         {:ok, session_bin} <- Ecto.UUID.dump(session_id) do
-      project_bins = team_id |> Scope.project_ids() |> Enum.map(&Ecto.UUID.dump!/1)
+         {:ok, session_bin} <- Portal.dump_canonical_uuid(session_id),
+         {:ok, requested_inc} <- Portal.parse_pg_pos_int(params["incarnation"], nil),
+         {:ok, around_turn} <- Portal.parse_pg_pos_int(params["around_turn"], nil),
+         {:ok, after_turn} <- Portal.parse_non_neg_int(params["after_turn"], nil),
+         {:ok, before_turn} <- Portal.parse_pg_pos_int(params["before_turn"], nil) do
+      team_bin = Ecto.UUID.dump!(team_id)
 
       session =
         Repo.one(
           from s in "collected_sessions",
-            join: u in "users",
-            on: u.id == s.user_id,
             join: p in "projects",
             on: p.id == s.project_id,
-            where: s.id == ^session_bin and s.project_id in ^project_bins and not s.is_quarantined,
+            join: u in "users",
+            on: u.id == s.user_id,
+            where: s.id == ^session_bin and p.team_id == ^team_bin and not s.is_quarantined,
             select: %{
               id: s.id,
               title: s.title,
               native_session_id: s.native_session_id,
               harness_kind: s.harness_kind,
+              harness_version: s.harness_version,
+              origin: s.origin,
+              origin_kind: s.origin_kind,
               git_branch: s.git_branch,
               head_oid: s.head_oid,
               outcome: s.outcome,
               project_id: s.project_id,
               project_slug: p.slug,
+              user_id: s.user_id,
               member_name: u.display_name,
               current_incarnation_seq: s.current_incarnation_seq,
               turn_count: s.turn_count,
@@ -160,64 +237,21 @@ defmodule SymmetryControl.Portal.Archive do
           {:error, :not_found}
 
         found ->
-          incarnation = parse_pos_int(params["incarnation"], found.current_incarnation_seq || 1)
+          incarnation = requested_inc || found.current_incarnation_seq || 1
 
-          turns =
-            from(t in "collected_turns",
-              where: t.session_id == ^session_bin and t.incarnation_seq == ^incarnation,
-              order_by: [asc: t.turn_seq],
-              limit: 300,
-              select: %{
-                id: t.id,
-                incarnation_seq: t.incarnation_seq,
-                turn_seq: t.turn_seq,
-                role: t.role,
-                model: t.model,
-                tool_name: t.tool_name,
-                files_touched: t.files_touched,
-                content_text: t.content_text,
-                is_quarantined: t.is_quarantined,
-                is_imported_seed: t.is_imported_seed,
-                occurred_at: t.occurred_at
-              }
-            )
-            |> Repo.all()
-            |> Enum.map(fn t ->
-              %{
-                "turn_id" => Portal.uuid_str(t.id),
-                "session_id" => session_id,
-                "incarnation_seq" => t.incarnation_seq,
-                "turn_seq" => t.turn_seq,
-                "role" => t.role,
-                "model" => t.model,
-                "tool_name" => if(t.is_quarantined, do: nil, else: t.tool_name),
-                "files_touched" => if(t.is_quarantined, do: [], else: t.files_touched || []),
-                "content_text" => if(t.is_quarantined, do: "", else: t.content_text || ""),
-                "is_quarantined" => t.is_quarantined,
-                "is_imported_seed" => t.is_imported_seed,
-                "occurred_at" => Portal.iso(t.occurred_at)
-              }
-            end)
+          {rows, has_older, has_newer} =
+            fetch_turn_window(session_bin, incarnation, around_turn, after_turn, before_turn)
+
+          turns = Enum.map(rows, &format_turn_row(&1, session_id))
 
           {:ok,
            %{
-             "session" => %{
-               "session_id" => Portal.uuid_str(found.id),
-               "title" => found.title || found.native_session_id,
-               "native_session_id" => found.native_session_id,
-               "harness_kind" => found.harness_kind,
-               "git_branch" => found.git_branch,
-               "head_oid" => found.head_oid,
-               "outcome" => found.outcome || "unknown",
-               "project_id" => Portal.uuid_str(found.project_id),
-               "project_slug" => found.project_slug,
-               "member_name" => found.member_name || "Member",
-               "incarnation_seq" => incarnation,
-               "turn_count" => found.turn_count,
-               "started_at" => Portal.iso(found.started_at),
-               "last_activity_at" => Portal.iso(found.last_activity_at)
-             },
-             "turns" => turns
+             "session" => format_session_row(found, incarnation),
+             "turns" => turns,
+             "has_older" => has_older,
+             "has_newer" => has_newer,
+             "window_start_seq" => List.first(rows) && List.first(rows).turn_seq,
+             "window_end_seq" => List.last(rows) && List.last(rows).turn_seq
            }}
       end
     else
@@ -228,34 +262,169 @@ defmodule SymmetryControl.Portal.Archive do
 
   def session_turns(_credential, _session_id, _params), do: {:error, :forbidden}
 
-  @spec list_memory_notes(Credential.t()) :: {:ok, map()} | {:error, :forbidden}
-  def list_memory_notes(%Credential{kind: :user_session} = credential) do
-    with {:ok, team_id} <- Scope.team_id(credential) do
-      project_ids = Scope.project_ids(team_id)
+  defp fetch_turn_window(session_bin, incarnation, around_turn, after_turn, before_turn) do
+    base =
+      from t in "collected_turns",
+        where: t.session_id == ^session_bin and t.incarnation_seq == ^incarnation,
+        select: %{
+          id: t.id,
+          incarnation_seq: t.incarnation_seq,
+          turn_seq: t.turn_seq,
+          role: t.role,
+          model: t.model,
+          tool_name: t.tool_name,
+          files_touched: t.files_touched,
+          content_text: t.content_text,
+          is_quarantined: t.is_quarantined,
+          is_imported_seed: t.is_imported_seed,
+          occurred_at: t.occurred_at
+        }
 
-      notes =
-        Repo.all(
-          from n in MemoryNote,
-            where: n.project_id in ^project_ids and n.state in ["active", "proposed_conflict", "superseded"],
-            order_by: [desc: n.updated_at],
-            limit: 100
-        )
+    cond do
+      is_integer(around_turn) ->
+        # Bounded turn-centered window so citing turn 301 always mounts turn 301!
+        start_seq = max(1, around_turn - @turns_half_window)
 
+        rows =
+          base
+          |> where([t], t.turn_seq >= ^start_seq)
+          |> order_by([t], asc: t.turn_seq)
+          |> limit(^(@turns_page_size + 1))
+          |> Repo.all()
+
+        {page_rows, has_newer} =
+          if length(rows) > @turns_page_size,
+            do: {Enum.take(rows, @turns_page_size), true},
+            else: {rows, false}
+
+        first_seq = List.first(page_rows) && List.first(page_rows).turn_seq
+
+        has_older =
+          is_integer(first_seq) and first_seq > 1 and
+            Repo.exists?(
+              from t in "collected_turns",
+                where:
+                  t.session_id == ^session_bin and t.incarnation_seq == ^incarnation and
+                    t.turn_seq < ^first_seq
+            )
+
+        {page_rows, has_older, has_newer}
+
+      is_integer(before_turn) ->
+        rows =
+          base
+          |> where([t], t.turn_seq < ^before_turn)
+          |> order_by([t], desc: t.turn_seq)
+          |> limit(^(@turns_page_size + 1))
+          |> Repo.all()
+
+        {page_desc, has_older} =
+          if length(rows) > @turns_page_size,
+            do: {Enum.take(rows, @turns_page_size), true},
+            else: {rows, false}
+
+        {Enum.reverse(page_desc), has_older, true}
+
+      is_integer(after_turn) ->
+        rows =
+          base
+          |> where([t], t.turn_seq > ^after_turn)
+          |> order_by([t], asc: t.turn_seq)
+          |> limit(^(@turns_page_size + 1))
+          |> Repo.all()
+
+        {page_rows, has_newer} =
+          if length(rows) > @turns_page_size,
+            do: {Enum.take(rows, @turns_page_size), true},
+            else: {rows, false}
+
+        {page_rows, after_turn > 0, has_newer}
+
+      true ->
+        rows =
+          base
+          |> order_by([t], asc: t.turn_seq)
+          |> limit(^(@turns_page_size + 1))
+          |> Repo.all()
+
+        {page_rows, has_newer} =
+          if length(rows) > @turns_page_size,
+            do: {Enum.take(rows, @turns_page_size), true},
+            else: {rows, false}
+
+        {page_rows, false, has_newer}
+    end
+  end
+
+  @spec list_memory_notes(Credential.t(), map()) :: {:ok, map()} | {:error, atom()}
+  def list_memory_notes(credential, params \\ %{})
+
+  def list_memory_notes(%Credential{kind: :user_session} = credential, params) when is_map(params) do
+    with {:ok, team_id} <- Scope.team_id(credential),
+         {:ok, offset} <- Portal.parse_non_neg_int(params["cursor"], 0),
+         {:ok, limit} <- parse_bounded_limit(params["limit"], @notes_default_limit, @notes_max_limit),
+         {:ok, project_bin} <- parse_optional_uuid_bin(params["project_id"]) do
+      team_bin = Ecto.UUID.dump!(team_id)
+
+      # Push team predicate directly into indexed project join instead of expanding project_ids.
+      notes_query =
+        from n in MemoryNote,
+          join: p in "projects",
+          on: p.id == type(n.project_id, :binary_id),
+          where: p.team_id == ^team_bin and n.state in ["active", "proposed_conflict", "superseded"],
+          order_by: [desc: n.updated_at, desc: n.id],
+          limit: ^(limit + 1),
+          offset: ^offset
+
+      notes_query =
+        if is_nil(project_bin),
+          do: notes_query,
+          else: where(notes_query, [n, p], p.id == ^project_bin)
+
+      rows = Repo.all(notes_query)
+
+      {notes, has_more} =
+        if length(rows) > limit,
+          do: {Enum.take(rows, limit), true},
+          else: {rows, false}
+
+      next_cursor = if has_more, do: Integer.to_string(offset + length(notes))
       note_ids = Enum.map(notes, & &1.id)
+      current_rev_ids = notes |> Enum.map(& &1.current_revision_id) |> Enum.reject(&is_nil/1)
 
-      revisions_by_note =
+      # P2-08: Load ONLY current + pending proposed revisions for the list payload
+      # (and a revision count per note); full revision history is fetched on demand
+      # via GET /portal/api/archive/memory-notes/:note_id/revisions so the list never
+      # duplicates full revision bodies or blows the 16 MiB client cap.
+      active_revs =
+        if note_ids == [] do
+          []
+        else
+          Repo.all(
+            from(r in MemoryRevision,
+              where:
+                r.note_id in ^note_ids and not r.is_quarantined and
+                  (r.id in ^current_rev_ids or r.disposition == "proposed"),
+              order_by: [desc: r.revision]
+            )
+          )
+        end
+
+      rev_counts =
         if note_ids == [] do
           %{}
         else
           from(r in MemoryRevision,
             where: r.note_id in ^note_ids and not r.is_quarantined,
-            order_by: [desc: r.revision]
+            group_by: r.note_id,
+            select: {r.note_id, count(r.id)}
           )
           |> Repo.all()
-          |> Enum.group_by(& &1.note_id)
+          |> Map.new()
         end
 
-      rev_ids = revisions_by_note |> Map.values() |> List.flatten() |> Enum.map(& &1.id)
+      revisions_by_note = Enum.group_by(active_revs, & &1.note_id)
+      rev_ids = Enum.map(active_revs, & &1.id)
 
       citations_by_rev =
         if rev_ids == [] do
@@ -269,7 +438,7 @@ defmodule SymmetryControl.Portal.Archive do
       formatted =
         Enum.map(notes, fn note ->
           revs = Map.get(revisions_by_note, note.id, [])
-          current = Enum.find(revs, &(&1.id == note.current_revision_id)) || List.first(revs)
+          current = Enum.find(revs, &(&1.id == note.current_revision_id))
           pending = Enum.filter(revs, &(&1.disposition == "proposed" and &1.id != note.current_revision_id))
 
           %{
@@ -278,35 +447,62 @@ defmodule SymmetryControl.Portal.Archive do
             "slug" => note.slug,
             "category" => note.category,
             "state" => note.state,
+            "lock_version" => note.lock_version,
             "pinned" => not is_nil(note.pinned_by_user_id),
             "pinned_by_user_id" => note.pinned_by_user_id,
             "superseded_by_note_id" => note.superseded_by_note_id,
             "updated_at" => Portal.iso(note.updated_at),
+            "revision_count" => Map.get(rev_counts, note.id, 0),
             "current_revision" => current && format_revision(current, citations_by_rev),
             "pending_proposals" => Enum.map(pending, &format_revision(&1, citations_by_rev)),
-            "revisions" => Enum.map(revs, &format_revision(&1, citations_by_rev))
+            "revisions" => []
           }
         end)
 
-      {:ok, %{"notes" => formatted}}
+      {:ok, %{"notes" => formatted, "has_more" => has_more, "next_cursor" => next_cursor}}
     end
   end
 
-  def list_memory_notes(_credential), do: {:error, :forbidden}
+  def list_memory_notes(_credential, _params), do: {:error, :forbidden}
 
-  @spec toggle_memory_pin(Credential.t(), String.t(), boolean()) :: {:ok, map()} | {:error, atom()}
-  def toggle_memory_pin(%Credential{kind: :user_session, user_id: user_id} = credential, note_id, pinned) do
+  @spec list_memory_note_revisions(Credential.t(), String.t()) :: {:ok, map()} | {:error, atom()}
+  def list_memory_note_revisions(%Credential{kind: :user_session} = credential, note_id) do
     with {:ok, team_id} <- Scope.team_id(credential),
-         {:ok, note_uuid} <- Ecto.UUID.cast(note_id) do
-      project_ids = Scope.project_ids(team_id)
-      next_pin = if pinned, do: user_id
+         {:ok, note_uuid} <- Portal.canonical_uuid(note_id) do
+      team_bin = Ecto.UUID.dump!(team_id)
 
-      case Repo.update_all(
-             from(n in MemoryNote, where: n.id == ^note_uuid and n.project_id in ^project_ids),
-             set: [pinned_by_user_id: next_pin, updated_at: Dreaming.now()]
-           ) do
-        {1, _} -> {:ok, %{"note_id" => note_uuid, "pinned" => pinned, "pinned_by_user_id" => next_pin}}
-        _ -> {:error, :not_found}
+      exists? =
+        Repo.exists?(
+          from n in MemoryNote,
+            join: p in "projects",
+            on: p.id == type(n.project_id, :binary_id),
+            where: n.id == ^note_uuid and p.team_id == ^team_bin
+        )
+
+      if exists? do
+        revs =
+          Repo.all(
+            from(r in MemoryRevision,
+              where: r.note_id == ^note_uuid and not r.is_quarantined,
+              order_by: [desc: r.revision],
+              limit: 50
+            )
+          )
+
+        rev_ids = Enum.map(revs, & &1.id)
+
+        citations_by_rev =
+          if rev_ids == [] do
+            %{}
+          else
+            from(c in MemoryCitation, where: c.revision_id in ^rev_ids and not c.is_quarantined)
+            |> Repo.all()
+            |> Enum.group_by(& &1.revision_id)
+          end
+
+        {:ok, %{"note_id" => note_uuid, "revisions" => Enum.map(revs, &format_revision(&1, citations_by_rev))}}
+      else
+        {:error, :not_found}
       end
     else
       :error -> {:error, :not_found}
@@ -314,13 +510,211 @@ defmodule SymmetryControl.Portal.Archive do
     end
   end
 
-  def toggle_memory_pin(_credential, _note_id, _pinned), do: {:error, :forbidden}
+  def list_memory_note_revisions(_credential, _note_id), do: {:error, :forbidden}
+
+  @spec toggle_memory_pin(Credential.t(), String.t(), map()) :: {:ok, map()} | {:error, atom()}
+  def toggle_memory_pin(%Credential{kind: :user_session, user_id: user_id} = credential, note_id, attrs)
+      when is_map(attrs) do
+    with {:ok, team_id} <- Scope.team_id(credential),
+         {:ok, note_uuid} <- Portal.canonical_uuid(note_id),
+         pinned when is_boolean(pinned) <- attrs["pinned"],
+         {:ok, expected_version} <- parse_optional_version(attrs["expected_lock_version"]) do
+      team_bin = Ecto.UUID.dump!(team_id)
+      next_pin = if pinned, do: user_id
+
+      fn ->
+        note =
+          Repo.one(
+            from n in MemoryNote,
+              join: p in "projects",
+              on: p.id == type(n.project_id, :binary_id),
+              where: n.id == ^note_uuid and p.team_id == ^team_bin,
+              lock: "FOR UPDATE"
+          )
+
+        cond do
+          is_nil(note) ->
+            Repo.rollback(:not_found)
+
+          is_integer(expected_version) and note.lock_version != expected_version ->
+            Repo.rollback(:version_conflict)
+
+          true ->
+            next_version = note.lock_version + 1
+
+            Repo.update_all(
+              from(n in MemoryNote, where: n.id == ^note.id),
+              set: [pinned_by_user_id: next_pin, lock_version: next_version, updated_at: Dreaming.now()]
+            )
+
+            %{
+              "note_id" => note_uuid,
+              "pinned" => pinned,
+              "pinned_by_user_id" => next_pin,
+              "lock_version" => next_version
+            }
+        end
+      end
+      |> Repo.transaction()
+      |> case do
+        {:ok, result} -> {:ok, result}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      :error -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :invalid_request}
+    end
+  end
+
+  def toggle_memory_pin(_credential, _note_id, _attrs), do: {:error, :forbidden}
+
+  defp validate_session_filters(params) do
+    with {:ok, query} <- parse_optional_string(params["query"], 512),
+         {:ok, project_id} <- parse_optional_uuid_str(params["project_id"]),
+         {:ok, author} <- parse_optional_uuid_str(params["author"]),
+         {:ok, harness} <- parse_optional_enum(params["harness"], @valid_harnesses),
+         {:ok, outcome} <- parse_optional_enum(params["outcome"], @valid_outcomes),
+         {:ok, branch} <- parse_optional_string(params["branch"], 255),
+         {:ok, session_offset} <- Portal.parse_non_neg_int(params["cursor"], 0),
+         {:ok, turn_offset} <- Portal.parse_non_neg_int(params["turns_cursor"], 0),
+         {:ok, browse_limit} <- parse_bounded_limit(params["limit"], @browse_default_limit, @browse_max_limit),
+         {:ok, search_limit} <- parse_bounded_limit(params["limit"], @search_default_limit, @search_max_limit) do
+      {:ok,
+       %{
+         query: String.trim(query || ""),
+         project_id: project_id,
+         author: author,
+         harness: harness,
+         outcome: outcome,
+         branch: if(branch && String.trim(branch) != "", do: String.trim(branch)),
+         session_offset: session_offset,
+         turn_offset: turn_offset,
+         browse_limit: browse_limit,
+         search_limit: search_limit
+       }}
+    end
+  end
+
+  defp parse_optional_string(nil, _max), do: {:ok, nil}
+  defp parse_optional_string("", _max), do: {:ok, nil}
+
+  defp parse_optional_string(val, max) when is_binary(val) do
+    if String.length(val) <= max, do: {:ok, val}, else: {:error, :invalid_param}
+  end
+
+  defp parse_optional_string(_, _max), do: {:error, :invalid_param}
+
+  defp parse_optional_uuid_str(nil), do: {:ok, nil}
+  defp parse_optional_uuid_str(""), do: {:ok, nil}
+
+  defp parse_optional_uuid_str(val) do
+    case Portal.canonical_uuid(val) do
+      {:ok, uuid} -> {:ok, uuid}
+      :error -> {:error, :invalid_param}
+    end
+  end
+
+  defp parse_optional_uuid_bin(nil), do: {:ok, nil}
+  defp parse_optional_uuid_bin(""), do: {:ok, nil}
+
+  defp parse_optional_uuid_bin(val) do
+    case Portal.dump_canonical_uuid(val) do
+      {:ok, bin} -> {:ok, bin}
+      :error -> {:error, :invalid_param}
+    end
+  end
+
+  defp parse_optional_enum(nil, _allowed), do: {:ok, nil}
+  defp parse_optional_enum("", _allowed), do: {:ok, nil}
+
+  defp parse_optional_enum(val, allowed) when is_binary(val) do
+    if val in allowed, do: {:ok, val}, else: {:error, :invalid_param}
+  end
+
+  defp parse_optional_enum(_, _allowed), do: {:error, :invalid_param}
+
+  defp parse_bounded_limit(nil, default, _max), do: {:ok, default}
+  defp parse_bounded_limit("", default, _max), do: {:ok, default}
+
+  defp parse_bounded_limit(val, _default, max) do
+    with {:ok, n} <- Portal.parse_pg_pos_int(val, max) do
+      {:ok, min(n, max)}
+    end
+  end
+
+  defp parse_optional_version(nil), do: {:ok, nil}
+  defp parse_optional_version(v) when is_integer(v) and v >= 0, do: {:ok, v}
+  defp parse_optional_version(_), do: {:error, :invalid_request}
+
+  defp list_team_projects(team_bin) do
+    from(p in "projects",
+      where: p.team_id == ^team_bin,
+      order_by: [asc: p.name],
+      limit: 100,
+      select: %{id: p.id, name: p.name, slug: p.slug}
+    )
+    |> Repo.all()
+    |> Enum.map(&%{"id" => Portal.uuid_str(&1.id), "name" => &1.name, "slug" => &1.slug})
+  end
+
+  defp list_team_members(team_bin) do
+    from(u in "users",
+      where: u.team_id == ^team_bin and is_nil(u.disabled_at),
+      order_by: [asc: u.display_name],
+      limit: 200,
+      select: %{id: u.id, display_name: u.display_name}
+    )
+    |> Repo.all()
+    |> Enum.map(&%{"id" => Portal.uuid_str(&1.id), "display_name" => &1.display_name || "Member"})
+  end
 
   defp scoped_projects(project_ids, project_id) when is_binary(project_id) and project_id != "" do
     if project_id in project_ids, do: [project_id], else: []
   end
 
   defp scoped_projects(project_ids, _), do: project_ids
+
+  defp format_session_row(row, incarnation) do
+    %{
+      "session_id" => Portal.uuid_str(row.id),
+      "native_session_id" => row.native_session_id,
+      "title" => row.title || row.native_session_id,
+      "harness_kind" => row.harness_kind,
+      "harness_version" => row.harness_version,
+      "origin" => row.origin,
+      "origin_kind" => row.origin_kind,
+      "git_branch" => row.git_branch,
+      "head_oid" => row.head_oid,
+      "outcome" => row.outcome || "unknown",
+      "project_id" => Portal.uuid_str(row.project_id),
+      "project_slug" => row.project_slug,
+      "user_id" => Portal.uuid_str(row.user_id),
+      "member_name" => row.member_name || "Member",
+      "turn_count" => row.turn_count,
+      "incarnation_seq" => incarnation,
+      "started_at" => Portal.iso(row.started_at),
+      "last_activity_at" => Portal.iso(row.last_activity_at),
+      "files_touched" => []
+    }
+  end
+
+  defp format_turn_row(t, session_id) do
+    %{
+      "turn_id" => Portal.uuid_str(t.id),
+      "session_id" => session_id,
+      "incarnation_seq" => t.incarnation_seq,
+      "turn_seq" => t.turn_seq,
+      "role" => t.role,
+      "model" => t.model,
+      "tool_name" => if(t.is_quarantined, do: nil, else: t.tool_name),
+      "files_touched" => if(t.is_quarantined, do: [], else: t.files_touched || []),
+      "content_text" => if(t.is_quarantined, do: "", else: t.content_text || ""),
+      "is_quarantined" => t.is_quarantined,
+      "is_imported_seed" => t.is_imported_seed,
+      "occurred_at" => Portal.iso(t.occurred_at)
+    }
+  end
 
   defp format_turn_hit(hit) do
     snippet =
@@ -347,7 +741,7 @@ defmodule SymmetryControl.Portal.Archive do
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
       |> Enum.flat_map(fn id ->
-        case Ecto.UUID.dump(id) do
+        case Portal.dump_canonical_uuid(id) do
           {:ok, b} -> [b]
           _ -> []
         end
@@ -362,10 +756,39 @@ defmodule SymmetryControl.Portal.Archive do
         |> Map.new(fn u -> {Portal.uuid_str(u.id), u.display_name || "Member"} end)
       end
 
+    session_bins =
+      rows
+      |> Enum.map(& &1["session_id"])
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+      |> Enum.flat_map(fn id ->
+        case Portal.dump_canonical_uuid(id) do
+          {:ok, b} -> [b]
+          _ -> []
+        end
+      end)
+
+    meta_by_session =
+      if session_bins == [] do
+        %{}
+      else
+        from(s in "collected_sessions",
+          join: p in "projects",
+          on: p.id == s.project_id,
+          where: s.id in ^session_bins,
+          select: %{id: s.id, title: s.title, current_incarnation_seq: s.current_incarnation_seq, project_slug: p.slug}
+        )
+        |> Repo.all()
+        |> Map.new(fn s -> {Portal.uuid_str(s.id), s} end)
+      end
+
     Enum.map(rows, fn row ->
+      meta = Map.get(meta_by_session, row["session_id"])
+
       row
-      |> Map.put_new("title", row["native_session_id"])
-      |> Map.put_new("incarnation_seq", 1)
+      |> Map.put("title", (meta && meta.title) || row["title"] || row["native_session_id"])
+      |> Map.put("project_slug", (meta && meta.project_slug) || row["project_slug"])
+      |> Map.put("incarnation_seq", row["incarnation_seq"] || (meta && meta.current_incarnation_seq) || 1)
       |> Map.put("member_name", Map.get(users, row["user_id"], "Member"))
     end)
   end
@@ -398,24 +821,20 @@ defmodule SymmetryControl.Portal.Archive do
     }
   end
 
-  defp maybe_where_eq(query, _field, val) when val in [nil, ""], do: query
+  defp maybe_where_project(query, nil), do: query
+
+  defp maybe_where_project(query, project_id) do
+    {:ok, bin} = Portal.dump_canonical_uuid(project_id)
+    where(query, [s], s.project_id == ^bin)
+  end
+
+  defp maybe_where_eq(query, _field, nil), do: query
   defp maybe_where_eq(query, field, val), do: where(query, [s], field(s, ^field) == ^val)
 
-  defp maybe_where_uuid(query, _field, val) when val in [nil, ""], do: query
+  defp maybe_where_uuid(query, _field, nil), do: query
 
   defp maybe_where_uuid(query, field, val) do
-    case Ecto.UUID.dump(val) do
-      {:ok, bin} -> where(query, [s], field(s, ^field) == ^bin)
-      :error -> where(query, [s], false)
-    end
+    {:ok, bin} = Portal.dump_canonical_uuid(val)
+    where(query, [s], field(s, ^field) == ^bin)
   end
-
-  defp parse_pos_int(val, default) when is_binary(val) do
-    case Integer.parse(val) do
-      {n, ""} when n > 0 -> n
-      _ -> default
-    end
-  end
-
-  defp parse_pos_int(_, default), do: default
 end

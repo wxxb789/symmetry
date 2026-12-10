@@ -12,20 +12,24 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
 
   alias SymmetryControl.Archive.Bounds
   alias SymmetryControl.Archive.Dreaming
+  alias SymmetryControl.Archive.MemoryCitation
   alias SymmetryControl.Archive.MemoryNote
   alias SymmetryControl.Archive.MemoryRevision
+  alias SymmetryControl.Archive.MemoryRevisionInput
   alias SymmetryControl.Archive.Scope
   alias SymmetryControl.Archive.UUID
   alias SymmetryControl.Repo
 
-  @spec approve(term(), binary()) :: {:ok, map()} | {:error, atom()}
-  def approve(credential, revision_id) do
+  @spec approve(term(), binary(), map()) :: {:ok, map()} | {:error, atom()}
+  def approve(credential, revision_id, attrs \\ %{}) do
     with {:ok, project_ids} <- scope(credential) do
       fn ->
         # Always lock in deterministic order: MemoryNote -> MemoryRevision
         # so concurrent review and edit transactions never deadlock.
         {note, revision} = lock_note_then_revision!(revision_id)
         verify_project!(note.project_id, project_ids)
+        verify_expected_note_version!(note, attrs)
+        verify_expected_disposition!(revision, attrs)
 
         cond do
           revision.is_quarantined ->
@@ -67,7 +71,8 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
           "note_id" => note.id,
           "revision_id" => revision.id,
           "disposition" => "approved",
-          "state" => "active"
+          "state" => "active",
+          "lock_version" => note.lock_version + 1
         }
       end
       |> Repo.transaction()
@@ -75,12 +80,14 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
     end
   end
 
-  @spec reject(term(), binary()) :: {:ok, map()} | {:error, atom()}
-  def reject(credential, revision_id) do
+  @spec reject(term(), binary(), map()) :: {:ok, map()} | {:error, atom()}
+  def reject(credential, revision_id, attrs \\ %{}) do
     with {:ok, project_ids} <- scope(credential) do
       fn ->
         {note, revision} = lock_note_then_revision!(revision_id)
         verify_project!(note.project_id, project_ids)
+        verify_expected_note_version!(note, attrs)
+        verify_expected_disposition!(revision, attrs)
 
         Repo.update_all(from(r in MemoryRevision, where: r.id == ^revision.id),
           set: [disposition: "rejected", human_verified: false]
@@ -106,7 +113,8 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
           "note_id" => note.id,
           "revision_id" => revision.id,
           "disposition" => "rejected",
-          "state" => state
+          "state" => state,
+          "lock_version" => note.lock_version + 1
         }
       end
       |> Repo.transaction()
@@ -114,8 +122,8 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
     end
   end
 
-  @spec supersede(term(), binary(), binary()) :: {:ok, map()} | {:error, atom()}
-  def supersede(credential, note_id, by_note_id) do
+  @spec supersede(term(), binary(), binary(), map()) :: {:ok, map()} | {:error, atom()}
+  def supersede(credential, note_id, by_note_id, attrs \\ %{}) do
     with {:ok, project_ids} <- scope(credential) do
       fn ->
         # Lock both notes in ascending UUID order to avoid supersede deadlocks.
@@ -131,6 +139,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
           end
 
         verify_project!(note.project_id, project_ids)
+        verify_expected_note_version!(note, attrs)
 
         if replacement.project_id != note.project_id do
           Repo.rollback(:cross_project)
@@ -145,7 +154,11 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
           ]
         )
 
-        %{"note_id" => note.id, "superseded_by_note_id" => replacement.id}
+        %{
+          "note_id" => note.id,
+          "superseded_by_note_id" => replacement.id,
+          "lock_version" => note.lock_version + 1
+        }
       end
       |> Repo.transaction()
       |> unwrap()
@@ -156,8 +169,13 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   def edit(credential, note_id, attrs) do
     with {:ok, project_ids} <- scope(credential) do
       fn ->
-        note = fetch_note!(cast_uuid!(note_id))
+        note_uuid = cast_uuid!(note_id)
+        prelocked_turns = prelock_inherited_turns!(note_uuid, attrs)
+        note = fetch_note!(note_uuid)
         verify_project!(note.project_id, project_ids)
+        verify_expected_note_version!(note, attrs)
+
+        base_rev = lock_and_verify_base_revision!(note, attrs)
         revision = next_revision(note)
         id = UUID.generate()
 
@@ -188,6 +206,13 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
           }
         ])
 
+        # P1-06: Preserve inherited citation and source-turn dependency lineage
+        # when editing an existing revision so later source-turn quarantine
+        # redacts both the original Dream revision AND any edited descendant.
+        if not is_nil(base_rev) do
+          inherit_lineage!(base_rev.id, id, prelocked_turns)
+        end
+
         Repo.update_all(from(n in MemoryNote, where: n.id == ^note.id),
           set: [
             current_revision_id: id,
@@ -197,7 +222,12 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
           ]
         )
 
-        %{"note_id" => note.id, "revision_id" => id, "revision" => revision}
+        %{
+          "note_id" => note.id,
+          "revision_id" => id,
+          "revision" => revision,
+          "lock_version" => note.lock_version + 1
+        }
       end
       |> Repo.transaction()
       |> unwrap()
@@ -264,14 +294,14 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   end
 
   defp cast_uuid!(revision_id) do
-    case Ecto.UUID.cast(revision_id) do
+    case cast_canonical_uuid(revision_id) do
       {:ok, uuid} -> uuid
       :error -> Repo.rollback(:not_found)
     end
   end
 
   defp fetch_note!(note_id) do
-    case Ecto.UUID.cast(note_id) do
+    case cast_canonical_uuid(note_id) do
       {:ok, uuid} ->
         case Repo.one(from n in MemoryNote, where: n.id == ^uuid, lock: "FOR UPDATE") do
           nil -> Repo.rollback(:not_found)
@@ -280,6 +310,189 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
 
       :error ->
         Repo.rollback(:not_found)
+    end
+  end
+
+  @canonical_uuid_re ~r/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
+
+  defp cast_canonical_uuid(value) when is_binary(value) do
+    if Regex.match?(@canonical_uuid_re, value), do: Ecto.UUID.cast(value), else: :error
+  end
+
+  defp cast_canonical_uuid(_), do: :error
+
+  defp verify_expected_note_version!(note, attrs) when is_map(attrs) do
+    case Map.get(attrs, "expected_lock_version") do
+      nil ->
+        :ok
+
+      expected when is_integer(expected) ->
+        if note.lock_version == expected, do: :ok, else: Repo.rollback(:version_conflict)
+
+      _invalid ->
+        Repo.rollback(:invalid_version)
+    end
+  end
+
+  defp verify_expected_note_version!(_note, _attrs), do: :ok
+
+  defp verify_expected_disposition!(revision, attrs) when is_map(attrs) do
+    case Map.get(attrs, "expected_disposition") do
+      nil ->
+        :ok
+
+      expected when is_binary(expected) ->
+        if revision.disposition == expected, do: :ok, else: Repo.rollback(:disposition_conflict)
+
+      _invalid ->
+        Repo.rollback(:invalid_disposition)
+    end
+  end
+
+  defp verify_expected_disposition!(_revision, _attrs), do: :ok
+
+  defp lock_and_verify_base_revision!(note, attrs) do
+    requested_base = Map.get(attrs, "base_revision_id")
+
+    base_id =
+      cond do
+        is_nil(requested_base) ->
+          note.current_revision_id
+
+        is_binary(requested_base) ->
+          case cast_canonical_uuid(requested_base) do
+            {:ok, uuid} ->
+              if uuid == note.current_revision_id, do: uuid, else: Repo.rollback(:version_conflict)
+
+            :error ->
+              Repo.rollback(:version_conflict)
+          end
+
+        true ->
+          Repo.rollback(:version_conflict)
+      end
+
+    case base_id do
+      nil ->
+        nil
+
+      rev_id ->
+        # Lock current revision FOR UPDATE (note -> revision order matches Quarantine & Commit)
+        # so concurrent quarantine cannot race with copy-forward lineage inheritance.
+        case Repo.one(from r in MemoryRevision, where: r.id == ^rev_id, lock: "FOR UPDATE") do
+          nil ->
+            Repo.rollback(:not_found)
+
+          %MemoryRevision{is_quarantined: true} ->
+            Repo.rollback(:revision_quarantined)
+
+          %MemoryRevision{} = rev ->
+            rev
+        end
+    end
+  end
+
+  defp prelock_inherited_turns!(note_uuid, attrs) do
+    peeked_rev_id =
+      case Map.get(attrs, "base_revision_id") do
+        base when is_binary(base) ->
+          case cast_canonical_uuid(base) do
+            {:ok, uuid} -> uuid
+            :error -> nil
+          end
+
+        _ ->
+          Repo.one(from n in MemoryNote, where: n.id == ^note_uuid, select: n.current_revision_id)
+      end
+
+    if is_nil(peeked_rev_id) do
+      MapSet.new()
+    else
+      turn_ids = lineage_turn_ids(peeked_rev_id)
+
+      if turn_ids != [] do
+        Repo.query!(
+          """
+          SELECT id FROM collected_turns
+          WHERE id = ANY($1::uuid[])
+          ORDER BY id ASC
+          FOR KEY SHARE
+          """,
+          [UUID.dump_all(turn_ids)]
+        )
+      end
+
+      MapSet.new(turn_ids)
+    end
+  end
+
+  defp lineage_turn_ids(revision_id) do
+    input_turn_ids =
+      Repo.all(
+        from i in MemoryRevisionInput,
+          where: i.revision_id == ^revision_id,
+          select: i.turn_id
+      )
+
+    citation_turn_ids =
+      Repo.all(
+        from c in MemoryCitation,
+          where: c.revision_id == ^revision_id and not c.is_quarantined,
+          select: c.turn_id
+      )
+
+    (input_turn_ids ++ citation_turn_ids)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  defp inherit_lineage!(base_revision_id, new_revision_id, prelocked_turns) do
+    citations =
+      Repo.all(
+        from c in MemoryCitation,
+          where: c.revision_id == ^base_revision_id and not c.is_quarantined
+      )
+
+    all_turn_ids = lineage_turn_ids(base_revision_id)
+
+    if all_turn_ids != [] do
+      if not Enum.all?(all_turn_ids, &MapSet.member?(prelocked_turns, &1)) do
+        Repo.rollback(:revision_superseded)
+      end
+
+      quarantined_any? =
+        Repo.exists?(
+          from t in "collected_turns",
+            where: t.id in ^UUID.dump_all(all_turn_ids) and t.is_quarantined
+        )
+
+      if quarantined_any? do
+        Repo.rollback(:revision_quarantined)
+      end
+
+      Repo.insert_all(
+        MemoryRevisionInput,
+        Enum.map(all_turn_ids, &%{revision_id: new_revision_id, turn_id: &1}),
+        on_conflict: :nothing
+      )
+    end
+
+    if citations != [] do
+      Repo.insert_all(
+        MemoryCitation,
+        Enum.map(citations, fn c ->
+          %{
+            revision_id: new_revision_id,
+            turn_id: c.turn_id,
+            session_id: c.session_id,
+            incarnation_seq: c.incarnation_seq,
+            turn_seq: c.turn_seq,
+            is_quarantined: false,
+            excerpt: c.excerpt
+          }
+        end),
+        on_conflict: :nothing
+      )
     end
   end
 

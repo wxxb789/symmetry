@@ -66,7 +66,7 @@ export function AppShell(props: {
           onlineCount={onlineCount()}
           inboxCount={inboxCount()}
           workrooms={workrooms()}
-          paletteTrigger={<CommandPalette workrooms={workrooms()} />}
+          paletteTrigger={<CommandPalette workrooms={workrooms()} liveLookup={props.hydrate === true} />}
         />
         {props.children}
       </div>

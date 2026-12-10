@@ -170,6 +170,117 @@ defmodule SymmetryControl.Workrooms.Threads do
 
   def list_inbox(_credential, _opts), do: {:error, :unauthorized_credential_class}
 
+  @valid_plan_states ~w(pending in_progress done blocked)
+
+  @doc """
+  Toggles or updates a durable `task_plan_items` row in a transaction and
+  appends a sequenced `plan_updated` room event carrying the authoritative
+  effective plan array.
+  """
+  @spec update_plan_item(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
+  def update_plan_item(workroom_id, %Credential{kind: :user_session} = credential, attrs) do
+    item_key = Support.attr(attrs, :item_key)
+    next_state = Support.attr(attrs, :state)
+    client_cmd_id = Support.attr(attrs, :client_command_id)
+
+    cond do
+      not is_binary(item_key) or byte_size(item_key) not in 1..256 ->
+        {:error, :invalid_plan_item}
+
+      next_state not in @valid_plan_states ->
+        {:error, :invalid_plan_state}
+
+      true ->
+        req_digest =
+          SymmetryControl.CanonicalJson.sha256(%{
+            "workroom_id" => workroom_id,
+            "item_key" => item_key,
+            "state" => next_state
+          })
+
+        result =
+          Repo.transaction(fn ->
+            {task, room} = Support.lock_task_and_room!(workroom_id)
+            Support.authorize_room_member!(room, credential)
+            if is_nil(task), do: Repo.rollback(:task_required)
+
+            case Support.lookup_mutation_receipt(
+                   room.id,
+                   credential.user_id,
+                   "update_plan_item",
+                   client_cmd_id,
+                   req_digest
+                 ) do
+              :conflict ->
+                Repo.rollback(:idempotency_conflict)
+
+              {:replay, stored} ->
+                %{
+                  replayed: true,
+                  event: nil,
+                  event_seq: stored["event_seq"],
+                  plan: stored["plan"]
+                }
+
+              :none ->
+                case Repo.update_all(
+                       from(p in "task_plan_items",
+                         where: p.task_id == type(^task.id, :binary_id) and p.item_key == ^item_key
+                       ),
+                       set: [state: next_state, updated_at: Support.now()]
+                     ) do
+                  {1, _} ->
+                    items =
+                      from(p in "task_plan_items",
+                        where: p.task_id == type(^task.id, :binary_id),
+                        order_by: [asc: p.ordinal, asc: p.inserted_at],
+                        limit: 200,
+                        select: %{item_key: p.item_key, title: p.title, state: p.state, ordinal: p.ordinal}
+                      )
+                      |> Repo.all()
+                      |> Enum.map(fn item ->
+                        %{
+                          "item_key" => item.item_key,
+                          "title" => item.title,
+                          "state" => item.state,
+                          "ordinal" => item.ordinal
+                        }
+                      end)
+
+                    event =
+                      EventLog.append!(room, %{
+                        kind: "plan_updated",
+                        author_kind: "user",
+                        author_user_id: credential.user_id,
+                        payload: %{"items" => items, "updated_item_key" => item_key, "state" => next_state}
+                      })
+
+                    Support.store_mutation_receipt!(
+                      room.id,
+                      credential.user_id,
+                      "update_plan_item",
+                      client_cmd_id,
+                      req_digest,
+                      %{"event_seq" => event["seq"], "plan" => items}
+                    )
+
+                    %{replayed: false, event: event, event_seq: event["seq"], plan: items}
+
+                  _ ->
+                    Repo.rollback(:plan_item_not_found)
+                end
+            end
+          end)
+
+        with {:ok, receipt} <- result do
+          if receipt.event, do: EventLog.broadcast(receipt.event)
+          {:ok, receipt}
+        end
+    end
+  end
+
+  def update_plan_item(_workroom_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
+
   @doc """
   Production write owner for `task_pinned_artifacts` (P2-09).
   Only an authorized task member (human user session) or owning instance may pin an artifact.

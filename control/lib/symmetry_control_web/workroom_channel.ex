@@ -181,6 +181,17 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     end
   end
 
+  defp dispatch("update_plan_item", payload, socket) do
+    case Workrooms.update_plan_item(socket.assigns.workroom_id, socket.assigns.credential, %{
+           item_key: payload["item_key"],
+           state: payload["state"],
+           client_command_id: payload["client_command_id"]
+         }) do
+      {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
+      {:error, reason} -> {:reply, error(reason), socket}
+    end
+  end
+
   defp dispatch("redact_event", payload, socket) do
     case Workrooms.redact(
            socket.assigns.workroom_id,

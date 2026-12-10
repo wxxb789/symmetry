@@ -5,6 +5,7 @@ defmodule SymmetryControlWeb.UserSocket do
 
   channel "session:*", SymmetryControlWeb.SessionChannel
   channel "workroom:*", SymmetryControlWeb.WorkroomChannel
+  channel "fleet:*", SymmetryControlWeb.FleetChannel
 
   @impl true
   def connect(params, socket, connect_info) do

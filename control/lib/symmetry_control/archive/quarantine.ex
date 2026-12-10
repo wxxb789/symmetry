@@ -332,7 +332,6 @@ defmodule SymmetryControl.Archive.Quarantine do
         [dumped_turns]
       )
 
-    revision_ids = dep_rows |> Enum.map(&hd/1) |> Enum.uniq() |> Enum.sort()
     note_ids = dep_rows |> Enum.map(&Enum.at(&1, 1)) |> Enum.uniq() |> Enum.sort()
 
     # Global lock order across ALL memory writers (`Lifecycle`, `Commit`, `Quarantine`):
@@ -349,6 +348,27 @@ defmodule SymmetryControl.Archive.Quarantine do
         [UUID.dump_all(note_ids)]
       )
     end
+
+    # Re-query dependent revisions AFTER acquiring memory_notes FOR UPDATE so any
+    # concurrent Lifecycle.edit that committed just before our note lock (copying
+    # forward memory_revision_inputs/memory_citations) is also captured and redacted.
+    %{rows: locked_dep_rows} =
+      Repo.query!(
+        """
+        WITH dependent AS (
+          SELECT revision_id FROM memory_revision_inputs WHERE turn_id = ANY($1::uuid[])
+          UNION
+          SELECT revision_id FROM memory_citations WHERE turn_id = ANY($1::uuid[])
+        )
+        SELECT r.id::text
+        FROM memory_revisions r
+        JOIN dependent d ON d.revision_id = r.id
+        ORDER BY r.id ASC
+        """,
+        [dumped_turns]
+      )
+
+    revision_ids = locked_dep_rows |> Enum.map(&hd/1) |> Enum.uniq() |> Enum.sort()
 
     if revision_ids != [] do
       dumped_revs = UUID.dump_all(revision_ids)

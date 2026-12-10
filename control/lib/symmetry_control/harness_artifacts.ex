@@ -197,6 +197,34 @@ defmodule SymmetryControl.HarnessArtifacts do
 
   def executable?(artifacts), do: Enum.any?(artifacts, &artifact_executable?/1)
 
+  @doc """
+  Canonical per-artifact executable classifier shared between publication and
+  read projections (Fleet UI). Decodes base64 file contents when persisted wire
+  artifacts omit raw `content` bytes so classification stays identical to publish.
+  """
+  def artifact_executable_from_wire?(artifact) when is_map(artifact) do
+    files =
+      Enum.map(artifact["files"] || [], fn file ->
+        cond do
+          is_binary(file["content"]) ->
+            file
+
+          is_binary(file["content_base64"]) ->
+            case Base.decode64(file["content_base64"]) do
+              {:ok, decoded} -> Map.put(file, "content", decoded)
+              :error -> Map.put(file, "content", "")
+            end
+
+          true ->
+            file
+        end
+      end)
+
+    artifact_executable?(Map.put(artifact, "files", files))
+  end
+
+  def artifact_executable_from_wire?(_), do: true
+
   defp artifact_executable?(artifact) do
     (artifact["kind"] == "mcp_server" and not remote_only_mcp?(artifact)) or
       executable_path?(artifact["target_path"]) or

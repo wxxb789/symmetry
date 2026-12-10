@@ -287,12 +287,12 @@ const DEMO_FLEET: FleetResponse = {
     approved_at: "2026-12-10T08:00:00Z",
     inserted_at: "2026-12-10T08:00:00Z",
     artifacts: [
-      { id: "worktree-gc-prune", kind: "executable_skill", scope: "team", target_path: ".agents/skills/worktree-gc-prune", content_sha256: "abc123", executable: true, approved: false },
-      { id: "symmetry-rules", kind: "rules", scope: "team", target_path: "AGENTS.md", content_sha256: "def456", executable: false, approved: true },
+      { id: "worktree-gc-prune", kind: "skill", scope: "team", target_path: ".agents/skills/worktree-gc-prune/run.sh", content_sha256: "abc123", executable: true, approved: false, approval_state: "pending" },
+      { id: "symmetry-rules", kind: "rules", scope: "team", target_path: "AGENTS.md", content_sha256: "def456", executable: false, approved: false, approval_state: "not_required" },
     ],
   },
   pending_approvals: [
-    { id: "worktree-gc-prune", kind: "executable_skill", scope: "team", target_path: ".agents/skills/worktree-gc-prune", content_sha256: "abc123", executable: true, approved: false },
+    { id: "worktree-gc-prune", kind: "skill", scope: "team", target_path: ".agents/skills/worktree-gc-prune/run.sh", content_sha256: "abc123", executable: true, approved: false, approval_state: "pending" },
   ],
   merge_proposals: [
     {

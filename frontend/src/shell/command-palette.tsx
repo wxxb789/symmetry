@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { useNavigate } from "@solidjs/router";
-import { createMemo, createSignal, onSettled, useContext } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled, useContext } from "solid-js";
+import { fetchBoard } from "../lib/portal-api.ts";
 import { CommandMenu, type CommandEntry } from "../primitives/command.tsx";
 import { Dialog, DialogShortcut, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
 import type { ActiveWorkroom } from "./left-rail.tsx";
@@ -19,21 +20,59 @@ const ENTRIES: readonly CommandEntry[] = [
   { value: "view:text-down", label: "Decrease text size", group: "View" },
 ];
 
-export function CommandPalette(props: { readonly workrooms?: readonly ActiveWorkroom[] }): JSX.Element {
+export function CommandPalette(props: { readonly workrooms?: readonly ActiveWorkroom[]; readonly liveLookup?: boolean }): JSX.Element {
   const shell = useContext(ShellContext);
   const navigate = useNavigate();
   const controller = createDialogController();
   const [open, setOpen] = createSignal(false);
+  const [remoteEntries, setRemoteEntries] = createSignal<readonly CommandEntry[]>([]);
   let returnFocus: HTMLElement | null = null;
-  const entries = createMemo<readonly CommandEntry[]>(() => [
-    ...ENTRIES,
-    ...(props.workrooms ?? []).map((room) => ({
-      value: `room:${room.id}`,
-      label: room.title,
-      group: "Workrooms",
-      hint: room.harness,
-    })),
-  ]);
+
+  createEffect(open, (isOpen) => {
+    if (!isOpen || props.liveLookup !== true) return;
+    const ac = new AbortController();
+    void fetchBoard({ limit: 40 }, ac.signal).then((res) => {
+      if (ac.signal.aborted || !res.ok) return;
+      const seen = new Set<string>();
+      const items: CommandEntry[] = [];
+      for (const task of res.data.tasks) {
+        if (task.workroom_id === null || seen.has(task.workroom_id)) continue;
+        seen.add(task.workroom_id);
+        items.push({
+          value: `room:${task.workroom_id}`,
+          label: `${task.reference} · ${task.title}`,
+          group: "Tasks & Workrooms",
+          hint: task.state,
+        });
+      }
+      for (const room of res.data.workrooms) {
+        if (seen.has(room.id)) continue;
+        seen.add(room.id);
+        items.push({
+          value: `room:${room.id}`,
+          label: `${room.reference} · ${room.title}`,
+          group: "Tasks & Workrooms",
+          hint: room.harness,
+        });
+      }
+      setRemoteEntries(items);
+    });
+    return () => ac.abort();
+  });
+
+  const entries = createMemo<readonly CommandEntry[]>(() => {
+    const base = [...ENTRIES];
+    if (remoteEntries().length > 0) return [...base, ...remoteEntries()];
+    return [
+      ...base,
+      ...(props.workrooms ?? []).map((room) => ({
+        value: `room:${room.id}`,
+        label: room.title,
+        group: "Workrooms",
+        hint: room.harness,
+      })),
+    ];
+  });
 
   const onKey = (event: KeyboardEvent): void => {
     if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || open()) return;

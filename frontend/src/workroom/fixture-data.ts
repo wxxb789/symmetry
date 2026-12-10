@@ -151,10 +151,24 @@ export function fixtureSnapshot(cutSeq: number, windowSize = 600, seed = 1, acti
     finalized_turns: [],
     active_turns: activeTurns,
     driver: { driver_user_id: "u-bob", driver_revision: 3, execution_mode: "co_working", mode_generation: 1 },
-    plan: { steps: ["Replace path-string hashing with POSIX st_dev + st_ino", "Implement Windows VolumeSerialNumber + FileIndex", "Verify race-free lock acquisition across bind mounts"], done: 1 },
+    plan: [
+      { item_key: "posix-inode", title: "Replace path-string hashing with POSIX st_dev + st_ino", state: "done", ordinal: 0 },
+      { item_key: "win-vol", title: "Implement Windows VolumeSerialNumber + FileIndex", state: "in_progress", ordinal: 1 },
+      { item_key: "bind-mounts", title: "Verify race-free lock acquisition across bind mounts", state: "pending", ordinal: 2 },
+    ],
     contract_rev: 2,
-    worktree_claim: { holder_profile: "codex", branch: "main", oid: "8f4c1a" },
+    worktree_claim: { owner_run_id: "run-writer-01", owner_agent_profile: "codex", holder_profile: "codex", branch: "main" },
     gdd_stage: null,
+    diff: {
+      branch: "main",
+      head: "8f4c1a2b3c4d",
+      dirty: true,
+      changed_paths: 1,
+      patch_preview:
+        "--- a/daemon/internal/workspace/identity_posix.go\n+++ b/daemon/internal/workspace/identity_posix.go\n@@ -14,3 +14,4 @@ func HostIdentity\n func HostIdentity(gitDir string) (string, error) {\n-  clean := filepath.Clean(gitDir)\n+  resolved, err := filepath.EvalSymlinks(gitDir)\n }\n",
+    },
+    active_runs: [{ run_id: "run-writer-01", access_mode: "writer", agent_profile: "codex", active_turn_id: "t1", state: "running" }],
+    pending_approvals: [],
   };
 }
 

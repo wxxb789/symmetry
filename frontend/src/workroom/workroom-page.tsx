@@ -1,7 +1,8 @@
 import type { JSX } from "@solidjs/web";
 import { useSearchParams } from "@solidjs/router";
 import { createMemo, createSignal, onSettled, Show, untrack, useContext } from "solid-js";
-import type { RelayTransferPreview, Teammate } from "../lib/portal-schemas.ts";
+import type { OwnedInstanceSummary, RelayTransferPreview, Teammate } from "../lib/portal-schemas.ts";
+import type { ActiveRunProjection, PendingApprovalProjection } from "../lib/wire-schemas.ts";
 import { Popover, PopoverSurface, PopoverTrigger, createPopoverController } from "../primitives/popover.tsx";
 import { Segmented } from "../primitives/tabs.tsx";
 import { InspectorSplitter, SPRING_RESET_MS } from "../shell/splitter.tsx";
@@ -28,7 +29,11 @@ export interface WorkroomMeta {
   readonly title: string;
   readonly hostHostname?: string | null;
   readonly teammates?: readonly Teammate[];
+  readonly ownedInstances?: readonly OwnedInstanceSummary[];
   readonly relayTransfers?: readonly RelayTransferPreview[];
+  readonly gddStageSubjectOid?: string | null;
+  readonly activeRuns?: readonly ActiveRunProjection[];
+  readonly pendingApprovals?: readonly PendingApprovalProjection[];
   readonly onRelayConsented?: () => void;
 }
 
@@ -52,20 +57,37 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
     return mode === "gdd_auto" || mode === "pr_review_auto";
   });
   const pause = createMemo(() => source.view.commands().findLast((command) => command.kind === "pause_takeover"));
-  const streamingActive = createMemo(() => source.view.keys().some((key) => key.startsWith("stream:")));
+  const streamingActive = createMemo(() => source.view.activeTurnCount() > 0);
   const latestReceipt = createMemo(() => {
-    const found = source.view.entries().findLast((entry) => entry.type === "event" && entry.event.kind === "switch_receipt");
-    return found?.type === "event" ? extractFidelityReceipt(found.event.payload) : null;
+    const entries = source.view.entries();
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const entry = entries[i];
+      if (entry?.type === "event" && entry.event.kind === "switch_receipt") return extractFidelityReceipt(entry.event.payload);
+    }
+    return null;
   });
   const isDriver = (): boolean => driver()?.driver_user_id === props.userId;
   const claim = createMemo(() => {
     const value = source.view.worktreeClaim();
     if (typeof value !== "object" || value === null) return null;
-    const holder = "holder_profile" in value && typeof value.holder_profile === "string" ? value.holder_profile : null;
-    const branch = "branch" in value && typeof value.branch === "string" ? value.branch : null;
-    const oid = "oid" in value && typeof value.oid === "string" ? value.oid : null;
-    return holder === null ? null : { holder, ref: branch === null || oid === null ? "" : ` · ${branch}@${oid}` };
+    const rec = value as Record<string, unknown>;
+    const ownerRunId = typeof rec["owner_run_id"] === "string" ? rec["owner_run_id"] : null;
+    const holder =
+      typeof rec["owner_agent_profile"] === "string"
+        ? rec["owner_agent_profile"]
+        : typeof rec["holder_profile"] === "string"
+          ? rec["holder_profile"]
+          : null;
+    const diffBranch = source.view.diff()?.branch ?? (typeof rec["branch"] === "string" ? rec["branch"] : null);
+    const frozenOid =
+      source.view.gddStage()?.subject_commit_oid ??
+      props.meta.gddStageSubjectOid ??
+      (typeof rec["oid"] === "string" ? rec["oid"] : null);
+    if (ownerRunId === null && holder === null) return null;
+    const ref = diffBranch !== null && frozenOid !== null ? ` · ${diffBranch}@${frozenOid.slice(0, 8)}` : diffBranch !== null ? ` · ${diffBranch}` : "";
+    return { ownerRunId, holder, ref };
   });
+  const gddStage = source.view.gddStage;
 
   const springReset = (): void => {
     setSpringing(true);
@@ -113,7 +135,11 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
                     <div class="flex items-center justify-between rounded-xs bg-surface px-sm py-xs">
                       <span class="text-on-surface">GDD Auto</span>
                       <span class="font-mono text-mono-xs text-ink-secondary">
-                        {driver()?.execution_mode === "gdd_auto" ? "active" : "Goal 0017"}
+                        {driver()?.execution_mode === "gdd_auto"
+                          ? gddStage()
+                            ? `${gddStage()?.stage ?? ""} (${gddStage()?.state ?? ""})`
+                            : "active"
+                          : "Goal 0017"}
                       </span>
                     </div>
                     <div class="flex items-center justify-between rounded-xs bg-surface px-sm py-xs">
@@ -150,11 +176,18 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
                 {takeoverLabel(pause(), "Pause & Take Over")}
               </button>
             </Show>
-            <SwitchAgentDialog source={source} currentProfile={claim()?.holder ?? "codex"} latestReceipt={latestReceipt()} />
+            <SwitchAgentDialog
+              source={source}
+              currentProfile={claim()?.holder ?? null}
+              ownerRunId={claim()?.ownerRunId ?? null}
+              isDriver={isDriver()}
+              latestReceipt={latestReceipt()}
+            />
             <RelayDialog
               source={source}
               hostHostname={props.meta.hostHostname ?? null}
               teammates={props.meta.teammates ?? []}
+              ownedInstances={props.meta.ownedInstances ?? []}
               transfers={props.meta.relayTransfers ?? []}
               isDriver={isDriver()}
               {...(props.meta.onRelayConsented === undefined ? {} : { onConsented: props.meta.onRelayConsented })}
@@ -173,7 +206,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
                 Connection · <span class="font-medium text-on-surface">{source.state()}</span>
               </span>
               <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">
-                Writer lock: <span class="text-primary">{profileLabel(lock().holder)}</span>
+                Writer lock: <span class="text-primary">{lock().holder ? profileLabel(lock().holder) : `run ${lock().ownerRunId?.slice(0, 8) ?? ""}`}</span>
                 {lock().ref}
               </span>
             </div>
@@ -199,7 +232,16 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
         inert={!shell.inspectorOpen()}
       >
         <div class="h-full" style={{ width: `${String(shell.inspectorWidth())}px` }}>
-          <Inspector source={source} userId={props.userId} tab={tab()} onTab={(next) => setSearch({ tab: next })} hostHostname={props.meta.hostHostname ?? null} />
+          <Inspector
+            source={source}
+            userId={props.userId}
+            tab={tab()}
+            onTab={(next) => setSearch({ tab: next })}
+            hostHostname={props.meta.hostHostname ?? null}
+            gddStageSubjectOid={props.meta.gddStageSubjectOid ?? null}
+            overviewActiveRuns={props.meta.activeRuns ?? []}
+            overviewPendingApprovals={props.meta.pendingApprovals ?? []}
+          />
         </div>
       </div>
     </div>

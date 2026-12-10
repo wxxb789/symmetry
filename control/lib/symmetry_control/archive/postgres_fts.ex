@@ -65,15 +65,16 @@ defmodule SymmetryControl.Archive.PostgresFts do
       LIMIT #{limit + 1} OFFSET #{offset}
       """
 
-      rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
-      {page_rows, has_more} = split_page(rows, limit)
+      with {:ok, rows} <- timed_query_result(sql, [params["query"], UUID.dump_all(scope.project_ids) | values]) do
+        {page_rows, has_more} = split_page(rows, limit)
 
-      {:ok,
-       %{
-         rows: Enum.map(page_rows, &turn_hit(&1, params["query"], {start_sel, stop_sel})),
-         has_more: has_more,
-         offset: offset
-       }}
+        {:ok,
+         %{
+           rows: Enum.map(page_rows, &turn_hit(&1, params["query"], {start_sel, stop_sel})),
+           has_more: has_more,
+           offset: offset
+         }}
+      end
     end
   end
 
@@ -89,7 +90,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
       sql = """
       SELECT s.id::text, s.native_session_id, s.harness_kind, s.harness_version, s.origin,
              s.origin_kind, s.git_branch, s.head_oid, s.outcome, s.project_id::text,
-             s.user_id::text, s.turn_count, s.started_at, s.last_activity_at, s.is_quarantined,
+             s.user_id::text, s.turn_count, s.current_incarnation_seq, s.started_at, s.last_activity_at, s.is_quarantined,
              max(ts_rank_cd(t.search_tsv, q.tsq)) AS rank,
              count(*) AS matching_turns,
              COALESCE(
@@ -120,32 +121,34 @@ defmodule SymmetryControl.Archive.PostgresFts do
       LIMIT #{limit + 1} OFFSET #{offset}
       """
 
-      rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
-      {page_rows, has_more} = split_page(rows, limit)
+      with {:ok, rows} <- timed_query_result(sql, [params["query"], UUID.dump_all(scope.project_ids) | values]) do
+        {page_rows, has_more} = split_page(rows, limit)
 
-      mapped =
-        Enum.map(page_rows, fn row ->
-          %{
-            "session_id" => row["id"],
-            "native_session_id" => row["native_session_id"],
-            "harness_kind" => row["harness_kind"],
-            "harness_version" => row["harness_version"],
-            "origin" => row["origin"],
-            "origin_kind" => row["origin_kind"],
-            "git_branch" => row["git_branch"],
-            "head_oid" => row["head_oid"],
-            "outcome" => row["outcome"],
-            "project_id" => row["project_id"],
-            "user_id" => row["user_id"],
-            "turn_count" => row["turn_count"],
-            "started_at" => iso(row["started_at"]),
-            "last_activity_at" => iso(row["last_activity_at"]),
-            "matching_turns" => row["matching_turns"],
-            "files_touched" => Enum.take(row["files"] || [], 30)
-          }
-        end)
+        mapped =
+          Enum.map(page_rows, fn row ->
+            %{
+              "session_id" => row["id"],
+              "native_session_id" => row["native_session_id"],
+              "harness_kind" => row["harness_kind"],
+              "harness_version" => row["harness_version"],
+              "origin" => row["origin"],
+              "origin_kind" => row["origin_kind"],
+              "git_branch" => row["git_branch"],
+              "head_oid" => row["head_oid"],
+              "outcome" => row["outcome"],
+              "project_id" => row["project_id"],
+              "user_id" => row["user_id"],
+              "turn_count" => row["turn_count"],
+              "incarnation_seq" => row["current_incarnation_seq"] || 1,
+              "started_at" => iso(row["started_at"]),
+              "last_activity_at" => iso(row["last_activity_at"]),
+              "matching_turns" => row["matching_turns"],
+              "files_touched" => Enum.take(row["files"] || [], 30)
+            }
+          end)
 
-      {:ok, %{rows: mapped, has_more: has_more, offset: offset}}
+        {:ok, %{rows: mapped, has_more: has_more, offset: offset}}
+      end
     end
   end
 
@@ -704,6 +707,21 @@ defmodule SymmetryControl.Archive.PostgresFts do
       {:ok, rows} -> rows
       {:error, _reason} -> []
     end
+  end
+
+  defp timed_query_result(sql, values) do
+    Repo.transaction(fn ->
+      Repo.query!("SET LOCAL statement_timeout = '1500ms'")
+      result = Repo.query!(sql, values)
+      Enum.map(result.rows, &Map.new(Enum.zip(result.columns, &1)))
+    end)
+  rescue
+    e in Postgrex.Error ->
+      if e.postgres && e.postgres.code == :query_canceled do
+        {:error, :search_timeout}
+      else
+        {:error, :search_failed}
+      end
   end
 
   defp timed_scoped_session(scope, session_uuid) do

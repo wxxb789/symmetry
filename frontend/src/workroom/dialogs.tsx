@@ -1,10 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, Show } from "solid-js";
-import type { RelayTransferPreview, Teammate } from "../lib/portal-schemas.ts";
-import { consentRelayTransfer } from "../lib/portal-api.ts";
+import { createMemo, createSignal, For, Show } from "solid-js";
+import { consentRelayTransfer, formatApiError, sendRelayInvite } from "../lib/portal-api.ts";
+import type { OwnedInstanceSummary, RelayTransferPreview, Teammate } from "../lib/portal-schemas.ts";
+import { extractFidelityReceipt, type FidelityReceiptView, type StageEvidence } from "../lib/switch-receipt.ts";
+import { uuidv7 } from "../lib/uuidv7.ts";
+import type { CommandEntry } from "../lib/workroom-channel.ts";
 import { Dialog, DialogClose, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
 import { profileLabel } from "./rows.tsx";
 import type { WorkroomSource } from "./source.ts";
+export { extractFidelityReceipt, type FidelityReceiptView, type StageEvidence };
 
 const AGENT_PROFILES = [
   { id: "codex", label: "Codex", transport: "RPC / App Server", ccc: true },
@@ -16,72 +20,80 @@ const AGENT_PROFILES = [
   { id: "omo", label: "OMO", transport: "Constructed Context", ccc: false },
 ] as const;
 
-export interface FidelityReceiptView {
-  readonly fromProfile: string;
-  readonly toProfile: string;
-  readonly converted: boolean;
-  readonly installed: boolean;
-  readonly loaded: boolean;
-  readonly resumed: boolean;
-  readonly turnsConverted: string;
-  readonly turnsTotal: string;
-  readonly losses: readonly { readonly key: string; readonly count: string }[];
-}
-
-export function extractFidelityReceipt(payload: Readonly<Record<string, unknown>>): FidelityReceiptView {
-  const fromProfile = typeof payload["from_profile"] === "string" ? payload["from_profile"] : "claude_code";
-  const toProfile = typeof payload["to_profile"] === "string" ? payload["to_profile"] : "codex";
-  const turnsConverted = typeof payload["turns_converted"] === "number" ? String(payload["turns_converted"]) : "?";
-  const turnsTotal = typeof payload["turns_total"] === "number" ? String(payload["turns_total"]) : "?";
-  const lossesRaw = typeof payload["losses"] === "object" && payload["losses"] !== null ? (payload["losses"] as Record<string, unknown>) : {};
-  const losses = Object.entries(lossesRaw)
-    .filter(([, value]) => typeof value === "number" || typeof value === "boolean" || typeof value === "string")
-    .map(([key, value]) => ({ key, count: String(value) }));
-  return {
-    fromProfile,
-    toProfile,
-    converted: payload["converted"] === true || turnsConverted !== "?",
-    installed: payload["installed"] === true || turnsConverted !== "?",
-    loaded: payload["loaded"] === true || turnsConverted !== "?",
-    resumed: payload["resumed"] === true,
-    turnsConverted,
-    turnsTotal,
-    losses,
-  };
-}
-
-function StagePill(props: { readonly label: string; readonly done: boolean }): JSX.Element {
+function StagePill(props: { readonly label: string; readonly state: StageEvidence }): JSX.Element {
+  const display = (): string => (props.state === "yes" ? "yes" : props.state === "no" ? "false" : "pending");
   return (
     <span
       class={[
         "inline-flex items-center gap-xs rounded-xs px-sm py-xs font-mono text-mono-xs milled-bevel",
-        props.done ? "bg-emerald-tint text-emerald" : "bg-surface text-ink-secondary",
+        props.state === "yes"
+          ? "bg-emerald-tint text-emerald"
+          : props.state === "no"
+            ? "bg-rose-tint text-rose"
+            : "bg-surface text-ink-secondary",
       ]}
     >
-      <span class={["size-1.5 rounded-full", props.done ? "bg-emerald" : "bg-ink-muted"]} aria-hidden="true" />
-      {props.label}
+      <span
+        class={[
+          "size-1.5 rounded-full",
+          props.state === "yes" ? "bg-emerald" : props.state === "no" ? "bg-rose" : "bg-ink-muted",
+        ]}
+        aria-hidden="true"
+      />
+      {props.label}: {display()}
     </span>
   );
 }
 
+function switchCommandMessage(cmd: CommandEntry | undefined): string | null {
+  if (cmd === undefined) return null;
+  if (cmd.status === "pending") return "Waiting for Control to fence writer claim and issue abort…";
+  if (cmd.status === "unknown") return "No reply from Control — switch initiation status is unknown. Retry re-checks with the same command ID.";
+  if (cmd.status === "rejected") return `Switch rejected by Control: ${cmd.reason ?? "rejected"}.`;
+  return "Switch initiated — awaiting physical WaitStopped proof and target seeding.";
+}
+
 export function SwitchAgentDialog(props: {
   readonly source: WorkroomSource;
-  readonly currentProfile: string;
+  readonly currentProfile: string | null;
+  readonly ownerRunId: string | null;
+  readonly isDriver: boolean;
   readonly latestReceipt: FidelityReceiptView | null;
 }): JSX.Element {
   const controller = createDialogController();
   const [open, setOpen] = createSignal(false);
   const [target, setTarget] = createSignal<string>("codex");
-  const [notice, setNotice] = createSignal<string | null>(null);
+  const [activeCmdId, setActiveCmdId] = createSignal<string | null>(null);
+
+  const activeCommand = createMemo(() => {
+    const id = activeCmdId();
+    if (id === null) return props.source.view.commands().findLast((c) => c.kind === "switch_agent");
+    return props.source.view.commands().find((c) => c.clientMsgId === id);
+  });
+
+  const actionable = (): boolean => props.isDriver && props.ownerRunId !== null;
+  const disabledReason = (): string | null => {
+    if (!props.isDriver) return "Only the current task driver can initiate a same-worktree switch.";
+    if (props.ownerRunId === null) return "No active writer run holds the worktree claim to drain and switch.";
+    return null;
+  };
 
   const submit = (): void => {
+    const current = activeCommand();
+    if (current?.status === "pending") return;
+    if (current?.status === "unknown") {
+      props.source.send(current.kind, current.payload, current.clientMsgId);
+      return;
+    }
+    const ownerRunId = props.ownerRunId;
     const driver = props.source.view.driver();
-    props.source.send("switch_agent", {
+    if (ownerRunId === null || !props.isDriver) return;
+    const cmdId = props.source.send("switch_agent", {
+      from_run_id: ownerRunId,
       to_agent_profile: target(),
-      expected_driver_revision: driver?.driver_revision ?? 0,
+      expected_driver_revision: driver?.driver_revision ?? 1,
     });
-    setNotice(`Switch requested → ${profileLabel(target())}. Awaiting WaitStopped proof before seeding.`);
-    setOpen(false);
+    setActiveCmdId(cmdId);
   };
 
   return (
@@ -94,6 +106,11 @@ export function SwitchAgentDialog(props: {
         description="Drains the active writer with physical WaitStopped proof, then seeds the target harness in the same Git worktree."
       >
         <div class="flex flex-col gap-md">
+          <div class="flex flex-wrap items-center justify-between gap-xs rounded-sm bg-code-well px-md py-xs font-mono text-mono-xs text-ink-secondary">
+            <span>Writer run: {props.ownerRunId ? props.ownerRunId.slice(0, 12) : "none"}</span>
+            <span>Driver rev: {String(props.source.view.driver()?.driver_revision ?? 0)}</span>
+          </div>
+
           <fieldset class="flex flex-col gap-xs">
             <legend class="mb-xs text-label-xs uppercase text-ink-secondary">Target harness profile</legend>
             <div class="grid grid-cols-1 gap-xs sm:grid-cols-2">
@@ -128,39 +145,61 @@ export function SwitchAgentDialog(props: {
                 <div class="flex items-baseline justify-between gap-sm">
                   <span class="text-label-xs uppercase text-ink-secondary">Latest Fidelity Receipt</span>
                   <span class="font-mono text-mono-xs tabular-nums text-ink-secondary">
-                    {profileLabel(receipt().fromProfile)} → {profileLabel(receipt().toProfile)} · {receipt().turnsConverted}/{receipt().turnsTotal} turns
+                    {receipt().fromProfile ? `${profileLabel(receipt().fromProfile)} → ` : ""}
+                    {receipt().toProfile ? profileLabel(receipt().toProfile) : "unknown target"}
                   </span>
                 </div>
                 <div class="flex flex-wrap gap-xs">
-                  <StagePill label="converted" done={receipt().converted} />
-                  <StagePill label="installed" done={receipt().installed} />
-                  <StagePill label="loaded" done={receipt().loaded} />
-                  <StagePill label="resumed" done={receipt().resumed} />
+                  <StagePill label="converted" state={receipt().converted} />
+                  <StagePill label="installed" state={receipt().installed} />
+                  <StagePill label="loaded" state={receipt().loaded} />
+                  <StagePill label="resumed" state={receipt().resumed} />
                 </div>
+                <Show when={receipt().observedNativeSessionId}>
+                  {(sid) => <p class="font-mono text-mono-xs text-emerald">Observed native session: {sid()}</p>}
+                </Show>
                 <Show
                   when={receipt().losses.length > 0}
-                  fallback={<p class="font-mono text-mono-xs text-ink-secondary">No itemized conversion losses recorded.</p>}
+                  fallback={<p class="font-mono text-mono-xs text-ink-secondary">No itemized conversion losses reported.</p>}
                 >
-                  <ul class="flex flex-wrap gap-sm font-mono text-mono-xs tabular-nums text-amber-ink">
-                    <For each={receipt().losses}>{(loss) => <li>{loss.key}: {loss.count}</li>}</For>
+                  <ul class="flex flex-col gap-xs font-mono text-mono-xs text-amber-ink">
+                    <For each={receipt().losses}>{(loss) => <li>• {loss}</li>}</For>
                   </ul>
                 </Show>
               </div>
             )}
           </Show>
 
-          <Show when={notice()}>{(msg) => <p role="status" class="text-label-sm text-ink-secondary">{msg()}</p>}</Show>
+          <Show when={disabledReason()}>
+            {(reason) => <p class="text-label-sm text-ink-secondary">{reason()}</p>}
+          </Show>
+
+          <Show when={switchCommandMessage(activeCommand())}>
+            {(msg) => (
+              <p
+                role={activeCommand()?.status === "rejected" ? "alert" : "status"}
+                class={["rounded-xs px-sm py-xs text-label-sm", activeCommand()?.status === "rejected" ? "bg-rose-tint text-rose" : "bg-surface-float text-on-surface"]}
+              >
+                {msg()}
+              </p>
+            )}
+          </Show>
 
           <div class="flex items-center justify-end gap-sm pt-xs">
             <DialogClose class="inline-flex min-h-9 items-center rounded-sm bg-surface px-md text-label-sm text-ink-secondary milled-bevel hover:text-on-surface">
-              Cancel
+              Close
             </DialogClose>
             <button
               type="button"
-              class="inline-flex min-h-9 items-center rounded-sm bg-primary px-md text-label-sm font-semibold text-on-primary sapphire-sheen"
+              disabled={(!actionable() && activeCommand()?.status !== "unknown") || activeCommand()?.status === "pending"}
+              class="inline-flex min-h-9 items-center rounded-sm bg-primary px-md text-label-sm font-semibold text-on-primary sapphire-sheen disabled:opacity-50"
               onClick={submit}
             >
-              Drain &amp; Switch ({profileLabel(props.currentProfile)} → {profileLabel(target())})
+              {activeCommand()?.status === "pending"
+                ? "Draining…"
+                : activeCommand()?.status === "unknown"
+                  ? "Retry Switch"
+                  : `Drain & Switch (${props.currentProfile ? profileLabel(props.currentProfile) : "Writer"} → ${profileLabel(target())})`}
             </button>
           </div>
         </div>
@@ -169,46 +208,112 @@ export function SwitchAgentDialog(props: {
   );
 }
 
+interface ManifestFileEntry {
+  readonly path: string;
+  readonly bytes: number | null;
+}
+
+function parseManifestFiles(manifest: Readonly<Record<string, unknown>>): ManifestFileEntry[] {
+  const raw = manifest["files"];
+  if (!Array.isArray(raw)) return [];
+  const entries: ManifestFileEntry[] = [];
+  for (const item of raw) {
+    if (typeof item === "string") {
+      entries.push({ path: item, bytes: null });
+    } else if (typeof item === "object" && item !== null) {
+      const rec = item as Record<string, unknown>;
+      const path = typeof rec["path"] === "string" ? rec["path"] : typeof rec["name"] === "string" ? rec["name"] : null;
+      const bytes =
+        typeof rec["bytes"] === "number"
+          ? rec["bytes"]
+          : typeof rec["size"] === "number"
+            ? rec["size"]
+            : typeof rec["byte_size"] === "number"
+              ? rec["byte_size"]
+              : null;
+      if (path !== null) entries.push({ path, bytes });
+    }
+  }
+  return entries;
+}
+
+function formatBytes(bytes: number | null): string {
+  if (bytes === null) return "—";
+  if (bytes < 1024) return `${String(bytes)} B`;
+  return `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
 export function RelayDialog(props: {
   readonly source: WorkroomSource;
   readonly hostHostname: string | null;
   readonly teammates: readonly Teammate[];
+  readonly ownedInstances?: readonly OwnedInstanceSummary[];
   readonly transfers: readonly RelayTransferPreview[];
   readonly isDriver: boolean;
   readonly onConsented?: () => void;
 }): JSX.Element {
   const controller = createDialogController();
   const [open, setOpen] = createSignal(false);
-  const [selectedTeammate, setSelectedTeammate] = createSignal("");
+  const [selectedUserId, setSelectedUserId] = createSignal("");
   const [handoffNote, setHandoffNote] = createSignal("");
-  const [status, setStatus] = createSignal<string | null>(null);
-  const [busy, setBusy] = createSignal(false);
+  const [invitePendingCmdId, setInvitePendingCmdId] = createSignal<string | null>(null);
+  const [inviteStatus, setInviteStatus] = createSignal<string | null>(null);
+  const [inviteError, setInviteError] = createSignal<string | null>(null);
+  const [inviteBusy, setInviteBusy] = createSignal(false);
 
-  const sendInPlaceHandoff = (): void => {
-    const handle = selectedTeammate().trim();
-    const note = handoffNote().trim();
-    if (handle === "" && note === "") return;
-    const mention = handle === "" ? "" : `@${handle.replace(/^@/, "")} `;
-    props.source.send("post_message", { body: `${mention}${note || "Handing off driver seat in-place (worktree intact)."}` });
-    setHandoffNote("");
-    setStatus(`Posted in-place relay invitation${handle === "" ? "" : ` for @${handle}`}.`);
+  const [selectedTargetByTransfer, setSelectedTargetByTransfer] = createSignal<Record<string, string>>({});
+  const [transferStatus, setTransferStatus] = createSignal<string | null>(null);
+  const [transferError, setTransferError] = createSignal<string | null>(null);
+  const [transferBusy, setTransferBusy] = createSignal(false);
+
+  const sendInPlaceHandoff = async (): Promise<void> => {
+    const targetUserId = selectedUserId().trim();
+    if (targetUserId === "") {
+      setInviteError("Select a teammate before sending an in-place relay invitation.");
+      return;
+    }
+    const cmdId = invitePendingCmdId() ?? uuidv7();
+    setInvitePendingCmdId(cmdId);
+    setInviteBusy(true);
+    setInviteError(null);
+    setInviteStatus("Sending durable relay invitation…");
+    const res = await sendRelayInvite(props.source.workroomId, {
+      target_user_id: targetUserId,
+      ...(handoffNote().trim() === "" ? {} : { note: handoffNote().trim() }),
+      client_command_id: cmdId,
+    });
+    setInviteBusy(false);
+    if (res.ok) {
+      setInvitePendingCmdId(null);
+      setHandoffNote("");
+      setInviteStatus(
+        `Invited ${res.data.invited_display_name} (event #${String(res.data.event_seq)}). Driver authority remains unchanged until they run Take Driver.`,
+      );
+    } else {
+      setInviteStatus(null);
+      setInviteError(formatApiError(res.error, "Relay invitation failed"));
+    }
   };
 
   const approveTransfer = async (transfer: RelayTransferPreview): Promise<void> => {
-    setBusy(true);
-    setStatus(null);
+    const chosenTarget = selectedTargetByTransfer()[transfer.transfer_id] ?? transfer.target_instance_id;
+    setTransferBusy(true);
+    setTransferError(null);
+    setTransferStatus("Submitting candidate-bound consent…");
     const result = await consentRelayTransfer(transfer.transfer_id, {
       candidate_oid: transfer.candidate_oid,
       file_manifest_sha256: transfer.file_manifest_sha256,
-      target_instance_id: transfer.target_instance_id,
+      target_instance_id: chosenTarget,
     });
-    setBusy(false);
+    setTransferBusy(false);
     if (result.ok) {
-      setStatus(`Consented transfer ${transfer.candidate_oid.slice(0, 8)} → target instance.`);
+      setTransferStatus(
+        `Consent recorded for ${transfer.candidate_oid.slice(0, 12)}. Host checkout and rebinding occur only after target daemon readback verification.`,
+      );
       props.onConsented?.();
     } else {
-      const code = result.error.kind === "http" ? `HTTP ${String(result.error.status)}` : result.error.kind;
-      setStatus(`Transfer consent rejected (${code}).`);
+      setTransferStatus(null);
+      setTransferError(formatApiError(result.error, "Transfer consent rejected"));
     }
   };
 
@@ -219,7 +324,7 @@ export function RelayDialog(props: {
       </DialogTrigger>
       <DialogSurface
         title="In-place human relay & worktree transfer"
-        description="Hand off driver control in-place with zero Git movement, or consent to a scanned candidate_oid snapshot transfer."
+        description="Invite a teammate for zero-Git-movement in-place collaboration, or review and consent to a scanned candidate_oid snapshot transfer."
       >
         <div class="flex flex-col gap-lg">
           <section class="flex flex-col gap-sm rounded bg-surface p-md milled-bevel">
@@ -228,18 +333,26 @@ export function RelayDialog(props: {
               <span class="font-mono text-mono-xs text-ink-secondary">{props.hostHostname ?? "host worktree"}</span>
             </div>
             <label class="flex flex-col gap-xs text-label-sm text-ink-secondary">
-              Invite or hand off to @teammate
-              <input
-                type="text"
-                list="relay-teammates"
-                value={selectedTeammate()}
-                placeholder="@Bob"
+              Invite teammate (targeted by durable user ID — does not transfer driver seat)
+              <select
+                aria-label="Teammate to invite"
+                value={selectedUserId()}
                 class="min-h-9 rounded-sm border border-hairline bg-canvas px-sm text-body-sm text-on-surface"
-                onInput={(e) => setSelectedTeammate(e.currentTarget.value)}
-              />
-              <datalist id="relay-teammates">
-                <For each={props.teammates}>{(member) => <option value={member.display_name} />}</For>
-              </datalist>
+                onChange={(e) => {
+                  setSelectedUserId(e.currentTarget.value);
+                  setInvitePendingCmdId(null);
+                }}
+              >
+                <option value="">Select teammate…</option>
+                <For each={props.teammates}>
+                  {(member) => (
+                    <option value={member.id}>
+                      {member.display_name}
+                      {member.email ? ` (${member.email})` : ""}
+                    </option>
+                  )}
+                </For>
+              </select>
             </label>
             <label class="flex flex-col gap-xs text-label-sm text-ink-secondary">
               Handoff context
@@ -248,22 +361,28 @@ export function RelayDialog(props: {
                 value={handoffNote()}
                 placeholder="Keep dirty edits and finish worktree lock tests…"
                 class="rounded-sm border border-hairline bg-canvas p-sm text-body-sm text-on-surface"
-                onInput={(e) => setHandoffNote(e.currentTarget.value)}
+                onInput={(e) => {
+                  setHandoffNote(e.currentTarget.value);
+                  setInvitePendingCmdId(null);
+                }}
               />
             </label>
+            <Show when={inviteStatus()}>{(msg) => <p role="status" class="text-label-sm text-emerald">{msg()}</p>}</Show>
+            <Show when={inviteError()}>{(msg) => <p role="alert" class="text-label-sm text-rose">{msg()}</p>}</Show>
             <div class="flex justify-end">
               <button
                 type="button"
-                class="inline-flex min-h-9 items-center rounded-sm bg-primary px-md text-label-sm font-semibold text-on-primary sapphire-sheen"
-                onClick={sendInPlaceHandoff}
+                disabled={inviteBusy() || selectedUserId() === ""}
+                class="inline-flex min-h-9 items-center rounded-sm bg-primary px-md text-label-sm font-semibold text-on-primary sapphire-sheen disabled:opacity-50"
+                onClick={() => void sendInPlaceHandoff()}
               >
-                Hand off / Invite in-place
+                {inviteBusy() ? "Inviting…" : invitePendingCmdId() !== null ? "Retry Invite" : "Send In-Place Invite"}
               </button>
             </div>
           </section>
 
           <section class="flex flex-col gap-sm rounded bg-code-well p-md milled-bevel">
-            <h3 class="text-label-sm font-semibold text-on-surface">2. Pull to My Instance (Candidate-Bound Snapshot)</h3>
+            <h3 class="text-label-sm font-semibold text-on-surface">2. Pull Snapshot Consent (Candidate-Bound Preview)</h3>
             <Show
               when={props.transfers.length > 0}
               fallback={
@@ -273,36 +392,104 @@ export function RelayDialog(props: {
               }
             >
               <For each={props.transfers}>
-                {(transfer) => (
-                  <div class="flex flex-col gap-xs rounded-sm border border-hairline bg-surface p-sm">
-                    <div class="flex items-baseline justify-between gap-sm font-mono text-mono-xs tabular-nums">
-                      <span class="text-primary">OID {transfer.candidate_oid.slice(0, 12)}</span>
-                      <span class="text-ink-secondary">state: {transfer.state}</span>
+                {(transfer) => {
+                  const files = parseManifestFiles(transfer.manifest);
+                  const totalBytes = files.reduce((sum, f) => sum + (f.bytes ?? 0), 0);
+                  const chosenTarget = (): string => selectedTargetByTransfer()[transfer.transfer_id] ?? transfer.target_instance_id;
+                  const destinationOptions = (): OwnedInstanceSummary[] => {
+                    const owned = props.ownedInstances ?? [];
+                    if (owned.some((i) => i.instance_id === transfer.target_instance_id)) return [...owned];
+                    return [
+                      {
+                        instance_id: transfer.target_instance_id,
+                        hostname: transfer.target_hostname ?? transfer.target_instance_id.slice(0, 8),
+                        os: "",
+                        arch: "",
+                      },
+                      ...owned,
+                    ];
+                  };
+                  return (
+                    <div class="flex flex-col gap-sm rounded-sm border border-hairline bg-surface p-sm">
+                      <div class="flex flex-wrap items-baseline justify-between gap-sm font-mono text-mono-xs tabular-nums">
+                        <span class="text-primary">OID {transfer.candidate_oid.slice(0, 12)}</span>
+                        <span class="text-ink-secondary">
+                          state: {transfer.state}
+                          {transfer.expires_at ? ` · expires ${transfer.expires_at}` : ""}
+                        </span>
+                      </div>
+                      <p class="break-all font-mono text-mono-xs text-ink-secondary">
+                        manifest sha256: {transfer.file_manifest_sha256}
+                      </p>
+                      <div class="flex flex-col gap-xs rounded-xs bg-code-well p-xs font-mono text-mono-xs">
+                        <div class="flex items-baseline justify-between text-ink-secondary">
+                          <span>Candidate manifest ({String(files.length)} files)</span>
+                          <span class="tabular-nums">{totalBytes > 0 ? formatBytes(totalBytes) : "size metadata pending"}</span>
+                        </div>
+                        <Show
+                          when={files.length > 0}
+                          fallback={<p class="text-ink-secondary">No file entries reported in manifest.</p>}
+                        >
+                          <ul class="max-h-32 overflow-y-auto divide-y divide-hairline">
+                            <For each={files}>
+                              {(file) => (
+                                <li class="flex items-baseline justify-between gap-sm py-0.5">
+                                  <span class="truncate text-on-surface">{file.path}</span>
+                                  <span class="shrink-0 tabular-nums text-ink-secondary">{formatBytes(file.bytes)}</span>
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                        </Show>
+                      </div>
+                      <Show when={transfer.excluded_paths.length > 0}>
+                        <div class="rounded-xs bg-amber-tint/50 p-xs font-mono text-mono-xs text-amber-ink">
+                          <p>Excluded paths ({String(transfer.excluded_paths.length)}):</p>
+                          <ul class="mt-0.5 max-h-24 overflow-y-auto">
+                            <For each={transfer.excluded_paths}>{(path) => <li class="truncate">• {path}</li>}</For>
+                          </ul>
+                        </div>
+                      </Show>
+                      <label class="flex flex-col gap-xs text-label-xs text-ink-secondary">
+                        Destination instance (owner: {transfer.target_owner_name ?? "staged owner"})
+                        <select
+                          aria-label="Destination instance"
+                          value={chosenTarget()}
+                          class="min-h-8 rounded-xs border border-hairline bg-canvas px-xs font-mono text-mono-xs text-on-surface"
+                          onChange={(e) =>
+                            setSelectedTargetByTransfer((prev) => ({ ...prev, [transfer.transfer_id]: e.currentTarget.value }))
+                          }
+                        >
+                          <For each={destinationOptions()}>
+                            {(inst) => (
+                              <option value={inst.instance_id}>
+                                {inst.hostname} ({inst.instance_id.slice(0, 8)})
+                              </option>
+                            )}
+                          </For>
+                        </select>
+                      </label>
+                      <div class="flex items-center justify-between gap-sm pt-xs">
+                        <span class="text-label-xs text-ink-secondary">
+                          Consent authorizes this exact OID/manifest/target tuple; daemon checkout &amp; rebind follow separately.
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!props.isDriver || transferBusy() || transfer.state !== "staged"}
+                          class="inline-flex min-h-9 shrink-0 items-center rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary disabled:opacity-50"
+                          onClick={() => void approveTransfer(transfer)}
+                        >
+                          {transfer.state === "consented" ? "Consented (awaiting checkout)" : "Record Consent"}
+                        </button>
+                      </div>
                     </div>
-                    <p class="truncate font-mono text-mono-xs text-ink-secondary">manifest sha256: {transfer.file_manifest_sha256.slice(0, 20)}…</p>
-                    <Show when={transfer.excluded_paths.length > 0}>
-                      <p class="font-mono text-mono-xs text-amber-ink">Excluded ({String(transfer.excluded_paths.length)}): {transfer.excluded_paths.slice(0, 4).join(", ")}</p>
-                    </Show>
-                    <div class="flex items-center justify-between pt-xs">
-                      <span class="font-mono text-mono-xs tabular-nums text-ink-secondary">
-                        Target: {transfer.target_instance_id.slice(0, 8)}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={!props.isDriver || busy() || transfer.state !== "staged"}
-                        class="inline-flex min-h-9 items-center rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary disabled:opacity-50"
-                        onClick={() => void approveTransfer(transfer)}
-                      >
-                        {transfer.state === "consented" ? "Consented" : "Consent & Pull"}
-                      </button>
-                    </div>
-                  </div>
-                )}
+                  );
+                }}
               </For>
             </Show>
+            <Show when={transferStatus()}>{(msg) => <p role="status" class="text-label-sm text-emerald">{msg()}</p>}</Show>
+            <Show when={transferError()}>{(msg) => <p role="alert" class="text-label-sm text-rose">{msg()}</p>}</Show>
           </section>
-
-          <Show when={status()}>{(msg) => <p role="status" class="text-label-sm text-on-surface">{msg()}</p>}</Show>
 
           <div class="flex justify-end">
             <DialogClose class="inline-flex min-h-9 items-center rounded-sm bg-surface px-md text-label-sm text-ink-secondary milled-bevel hover:text-on-surface">

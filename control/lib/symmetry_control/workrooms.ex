@@ -32,6 +32,7 @@ defmodule SymmetryControl.Workrooms do
   defdelegate summarize_thread(workroom_id, thread_id, credential, attrs), to: Messages
   defdelegate list_inbox(credential, opts \\ []), to: Threads
   defdelegate pin_artifact(task_id, credential, attrs), to: Threads
+  defdelegate update_plan_item(workroom_id, credential, attrs), to: Threads
   defdelegate post_message(workroom_id, credential, attrs), to: Messages
   defdelegate post_system_message(workroom_id, attrs), to: Messages
   defdelegate publish_reply(workroom_id, run_id, credential, attrs), to: Messages

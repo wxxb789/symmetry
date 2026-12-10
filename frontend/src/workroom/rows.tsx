@@ -5,6 +5,8 @@ import { createStreamingBlocks } from "./streaming-markdown.ts";
 import type { RowModel } from "../lib/workroom-store.ts";
 import type { RoomEvent } from "../lib/wire-schemas.ts";
 
+import { extractFidelityReceipt } from "../lib/switch-receipt.ts";
+
 const PROFILE_LABEL: Record<string, string> = {
   codex: "Codex",
   claude_code: "Claude Code",
@@ -50,46 +52,104 @@ export function fieldText(payload: Readonly<Record<string, unknown>>, key: strin
   return typeof value === "string" || typeof value === "number" ? String(value) : fallback;
 }
 
+function formatSwitchStage(name: string, st: string): string {
+  return `${name}:${st === "yes" ? "✓" : st === "no" ? "✗" : "…"}`;
+}
+
 function SwitchSeam(props: { readonly event: RoomEvent }): JSX.Element {
-  const payload = (): Record<string, unknown> => props.event.payload;
-  const stages = (): string => {
-    const p = payload();
-    const flags = [
-      p["converted"] === true ? "converted" : null,
-      p["installed"] === true ? "installed" : null,
-      p["loaded"] === true ? "loaded" : null,
-      p["resumed"] === true ? "resumed" : null,
-    ].filter((x): x is string => x !== null);
-    return flags.length > 0 ? ` · [${flags.join("/")}]` : "";
+  const receipt = () => extractFidelityReceipt(props.event.payload);
+  const stageSummary = (): string => {
+    const r = receipt();
+    return [
+      formatSwitchStage("converted", r.converted),
+      formatSwitchStage("installed", r.installed),
+      formatSwitchStage("loaded", r.loaded),
+      formatSwitchStage("resumed", r.resumed),
+    ].join(" ");
   };
   return (
     <div class="flex items-center gap-md py-xs" role="separator" aria-label="Agent switch">
       <div class="h-px flex-1 fade-hairline-left" />
       <div class="rounded-full bg-surface-float px-md py-xs text-center font-mono text-mono-xs tabular-nums text-ink-secondary milled-bevel">
-        <span class="text-primary">✦</span> Switched agent: {profileLabel(fieldText(payload(), "from_profile"))} → {profileLabel(fieldText(payload(), "to_profile"))} · same worktree ·{" "}
-        {fieldText(payload(), "turns_converted", "?")}/{fieldText(payload(), "turns_total", "?")} turns · {fieldText(payload(), "tools", "?")} tools{stages()}
+        <span class="text-primary">✦</span> Switched agent:{" "}
+        {receipt().fromProfile ? `${profileLabel(receipt().fromProfile)} → ` : ""}
+        {profileLabel(receipt().toProfile)} · same worktree · {stageSummary()}
+        <Show when={receipt().losses.length > 0}> · {String(receipt().losses.length)} losses</Show>
       </div>
       <div class="h-px flex-1 fade-hairline-right" />
     </div>
   );
 }
 
-function CollapsibleTools(props: { readonly tools: readonly string[]; readonly summary: string }): JSX.Element {
-  const [expanded, setExpanded] = createSignal(false);
+interface ToolCallDetail {
+  readonly name: string;
+  readonly status: string | null;
+  readonly args: string | null;
+  readonly result: string | null;
+  readonly durationMs: number | null;
+}
+
+function parseToolCalls(raw: unknown): ToolCallDetail[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ToolCallDetail[] = [];
+  for (const item of raw) {
+    if (typeof item === "string") {
+      out.push({ name: item, status: null, args: null, result: null, durationMs: null });
+    } else if (typeof item === "object" && item !== null) {
+      const rec = item as Record<string, unknown>;
+      const name = typeof rec["name"] === "string" ? rec["name"] : "tool";
+      const status = typeof rec["status"] === "string" ? rec["status"] : null;
+      const args =
+        typeof rec["args"] === "string"
+          ? rec["args"]
+          : rec["args"] !== undefined
+            ? JSON.stringify(rec["args"])
+            : null;
+      const result =
+        typeof rec["result"] === "string"
+          ? rec["result"]
+          : rec["result"] !== undefined
+            ? JSON.stringify(rec["result"])
+            : null;
+      const durationMs = typeof rec["duration_ms"] === "number" ? rec["duration_ms"] : null;
+      out.push({ name, status, args, result, durationMs });
+    }
+  }
+  return out;
+}
+
+function CollapsibleTools(props: { readonly tools: readonly ToolCallDetail[]; readonly summary: string; readonly defaultOpen: boolean }): JSX.Element {
+  const [expanded, setExpanded] = createSignal(props.defaultOpen);
   return (
     <div class="overflow-hidden rounded-sm bg-surface-float/80 milled-bevel">
       <button
         type="button"
-        aria-expanded={expanded() ? "true" : "false"}
+        aria-expanded={props.defaultOpen || expanded() ? "true" : "false"}
         class="flex min-h-9 w-full items-center justify-between gap-sm px-md py-xs text-left font-mono text-mono-xs tabular-nums text-ink-secondary hover:bg-surface-float hover:text-on-surface"
         onClick={() => setExpanded((prev) => !prev)}
       >
         <span class="truncate">{props.summary}</span>
-        <span aria-hidden="true">{expanded() ? "▾" : "▸"}</span>
+        <span aria-hidden="true">{props.defaultOpen || expanded() ? "▾" : "▸"}</span>
       </button>
-      <Show when={expanded()}>
+      <Show when={props.defaultOpen || expanded()}>
         <ul class="flex flex-col gap-xs border-t border-hairline px-md py-sm font-mono text-mono-xs tabular-nums text-ink-secondary">
-          <For each={props.tools}>{(item) => <li>{item}</li>}</For>
+          <For each={props.tools}>
+            {(item) => (
+              <li class="flex flex-col gap-0.5">
+                <div class="flex items-baseline justify-between gap-sm text-on-surface">
+                  <span>
+                    {item.name}
+                    {item.status ? ` → ${item.status}` : ""}
+                  </span>
+                  <Show when={item.durationMs !== null}>
+                    <span class="text-ink-secondary">{String(item.durationMs)} ms</span>
+                  </Show>
+                </div>
+                <Show when={item.args}>{(a) => <pre class="truncate text-ink-secondary">args: {a()}</pre>}</Show>
+                <Show when={item.result}>{(r) => <pre class="truncate text-ink-secondary">result: {r()}</pre>}</Show>
+              </li>
+            )}
+          </For>
         </ul>
       </Show>
     </div>
@@ -97,34 +157,30 @@ function CollapsibleTools(props: { readonly tools: readonly string[]; readonly s
 }
 
 function PlanNotice(props: { readonly event: RoomEvent }): JSX.Element {
-  const steps = (): number => {
+  const count = (): number => {
+    const items = props.event.payload["items"];
+    if (Array.isArray(items)) return items.length;
     const value = props.event.payload["steps"];
     return Array.isArray(value) ? value.length : 0;
   };
-  return <Notice>Plan updated · {String(steps())} steps · {authorLabel(props.event)}</Notice>;
+  return <Notice>Plan updated · {String(count())} items · {authorLabel(props.event)}</Notice>;
 }
 
-function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string }): JSX.Element {
+function skimPreview(markdown: string): string {
+  const line = markdown
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => l !== "" && !l.startsWith("```"));
+  if (line === undefined) return "";
+  return line.length > 200 ? `${line.slice(0, 200)}…` : line;
+}
+
+function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string; readonly lens: string }): JSX.Element {
   const body = (): string => {
     const value = props.event.payload["body"];
     return typeof value === "string" ? value : "";
   };
-  const toolCalls = (): string[] => {
-    const raw = props.event.payload["tool_calls"];
-    if (!Array.isArray(raw)) return [];
-    return raw
-      .map((item) => {
-        if (typeof item === "string") return item;
-        if (typeof item === "object" && item !== null) {
-          const rec = item as Record<string, unknown>;
-          const name = typeof rec["name"] === "string" ? rec["name"] : "tool";
-          const status = typeof rec["status"] === "string" ? ` → ${rec["status"]}` : "";
-          return `${name}${status}`;
-        }
-        return null;
-      })
-      .filter((x): x is string => x !== null);
-  };
+  const toolCalls = (): ToolCallDetail[] => parseToolCalls(props.event.payload["tool_calls"]);
   const toolSummary = (): string => {
     const raw = props.event.payload["tool_summary"];
     if (typeof raw === "string" && raw.length > 0) return raw;
@@ -140,12 +196,24 @@ function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string })
             at={props.event.occurred_at}
             status={props.event.kind === "held_draft" ? <span class="font-mono text-mono-xs text-amber-ink">held draft</span> : undefined}
           />
-          <Show when={toolCalls().length > 0}>
-            <CollapsibleTools tools={toolCalls()} summary={toolSummary()} />
+          <Show when={props.lens === "trace"}>
+            <p class="font-mono text-mono-xs tabular-nums text-ink-secondary">
+              seq #{String(props.event.seq)} · kind:{props.event.kind}
+              {props.event.source_run_id ? ` · run:${props.event.source_run_id.slice(0, 8)}` : ""}
+              {props.event.source_turn_id ? ` · turn:${props.event.source_turn_id}` : ""}
+            </p>
           </Show>
-          <div class="md-body text-body-md text-on-surface/90">
-            <Markdown source={body()} blockKey={props.rowKey} />
-          </div>
+          <Show when={props.lens !== "skim" && toolCalls().length > 0}>
+            <CollapsibleTools tools={toolCalls()} summary={toolSummary()} defaultOpen={props.lens === "trace"} />
+          </Show>
+          <Show
+            when={props.lens !== "skim"}
+            fallback={<p class="text-body-sm text-on-surface/90">{skimPreview(body())}</p>}
+          >
+            <div class="md-body text-body-md text-on-surface/90">
+              <Markdown source={body()} blockKey={props.rowKey} />
+            </div>
+          </Show>
         </article>
       </Match>
       <Match when={props.event.kind === "switch_receipt"}>
@@ -159,6 +227,18 @@ function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string })
       </Match>
       <Match when={props.event.kind === "driver_changed"}>
         <Notice>Driver changed · revision {fieldText(props.event.payload, "driver_revision", "?")}</Notice>
+      </Match>
+      <Match when={props.event.kind === "relay_state"}>
+        <Notice>
+          Relay {fieldText(props.event.payload, "state", "updated")}
+          {fieldText(props.event.payload, "invited_display_name") !== "" ? ` · invited ${fieldText(props.event.payload, "invited_display_name")}` : ""}
+          {fieldText(props.event.payload, "body") !== "" ? ` · ${fieldText(props.event.payload, "body")}` : ""}
+        </Notice>
+      </Match>
+      <Match when={props.event.kind === "approval_state"}>
+        <Notice>
+          Tool approval {fieldText(props.event.payload, "status", "updated")} · turn {fieldText(props.event.payload, "turn_id", "?")}
+        </Notice>
       </Match>
     </Switch>
   );
@@ -208,10 +288,12 @@ function PendingRow(props: { readonly model: Extract<RowModel, { kind: "pending"
 }
 
 /** One timeline row; every reactive read is scoped to this row's own key. */
-export function RowBody(props: { readonly model: RowModel; readonly streamText: string | undefined; readonly rowKey: string }): JSX.Element {
+export function RowBody(props: { readonly model: RowModel; readonly streamText: string | undefined; readonly rowKey: string; readonly lens?: string }): JSX.Element {
   return (
     <Switch>
-      <Match when={props.model.kind === "event" ? props.model : undefined}>{(model) => <EventRow event={model().event} rowKey={props.rowKey} />}</Match>
+      <Match when={props.model.kind === "event" ? props.model : undefined}>
+        {(model) => <EventRow event={model().event} rowKey={props.rowKey} lens={props.lens ?? "focused"} />}
+      </Match>
       <Match when={props.model.kind === "tombstone"}>
         <Notice>Content quarantined · seq {String(props.model.kind === "tombstone" ? props.model.seq : 0)}</Notice>
       </Match>

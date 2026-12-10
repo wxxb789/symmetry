@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { useNavigate, useSearchParams } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { readPreference, writePreference } from "../lib/persist.ts";
 import { createTask, fetchBoard, formatApiError, updateTaskState } from "../lib/portal-api.ts";
 import type { BoardResponse, BoardTask, TaskState } from "../lib/portal-schemas.ts";
 import { Dialog, DialogClose, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
@@ -62,6 +63,7 @@ function NewTaskDialog(props: {
       setOpen(false);
       props.onCreated(res.data.workroom_id);
     } else {
+      // P2-07: Retain draft inputs on failure and surface explicit rejection details.
       setError(formatApiError(res.error, "Could not create task"));
     }
   };
@@ -142,9 +144,12 @@ export interface BoardViewProps {
   readonly data: BoardResponse | null;
   readonly loading: boolean;
   readonly error: string | null;
+  readonly mutationError?: string | null;
+  readonly hasMore?: boolean;
   readonly title?: string;
-  readonly onStateChange?: (taskId: string, next: TaskState) => void;
+  readonly onStateChange?: (task: BoardTask, next: TaskState) => void;
   readonly onCreated?: (workroomId: string) => void;
+  readonly onLoadMore?: () => void;
 }
 
 export function BoardView(props: BoardViewProps): JSX.Element {
@@ -154,6 +159,17 @@ export function BoardView(props: BoardViewProps): JSX.Element {
   const stateFilter = (): string => (typeof search["state"] === "string" ? search["state"] : "");
   const modeFilter = (): string => (typeof search["mode"] === "string" ? search["mode"] : "");
   const queryFilter = (): string => (typeof search["q"] === "string" ? search["q"] : "");
+
+  let scrollEl: HTMLDivElement | undefined;
+  onSettled(() => {
+    const saved = Number(readPreference("scroll:route:board"));
+    if (scrollEl !== undefined && Number.isFinite(saved) && saved > 0) scrollEl.scrollTop = saved;
+    return () => {
+      if (scrollEl !== undefined) {
+        writePreference("scroll:route:board", scrollEl.scrollTop > 0 ? String(Math.round(scrollEl.scrollTop)) : null);
+      }
+    };
+  });
 
   const tasks = createMemo(() => {
     const all = props.data?.tasks ?? [];
@@ -179,6 +195,7 @@ export function BoardView(props: BoardViewProps): JSX.Element {
           <h1 class="text-title-md text-on-surface">{props.title ?? "Projects & Tasks"}</h1>
           <span class="font-mono text-mono-xs tabular-nums text-ink-secondary">
             {String(tasks().length)} {tasks().length === 1 ? "task" : "tasks"}
+            {props.hasMore === true ? "+" : ""}
           </span>
         </div>
         <div class="flex items-center gap-sm">
@@ -234,8 +251,17 @@ export function BoardView(props: BoardViewProps): JSX.Element {
         </select>
       </div>
 
-      <div class="min-h-0 flex-1 overflow-y-auto px-xl py-xl">
+      <div
+        ref={scrollEl}
+        class="min-h-0 flex-1 overflow-y-auto px-xl py-xl"
+        onScroll={(e) => {
+          writePreference("scroll:route:board", e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
+        }}
+      >
         <Show when={props.error}>
+          {(msg) => <p role="alert" class="mb-md rounded bg-rose-tint p-md text-body-sm text-rose milled-bevel">{msg()}</p>}
+        </Show>
+        <Show when={props.mutationError}>
           {(msg) => <p role="alert" class="mb-md rounded bg-rose-tint p-md text-body-sm text-rose milled-bevel">{msg()}</p>}
         </Show>
 
@@ -243,64 +269,77 @@ export function BoardView(props: BoardViewProps): JSX.Element {
           <Show
             when={viewMode() === "board"}
             fallback={
-              <div class="mx-auto max-w-[1040px] overflow-hidden rounded bg-surface milled-bevel dual-shadow">
-                <Show
-                  when={tasks().length > 0}
-                  fallback={<p class="p-xl text-center text-body-sm text-ink-secondary">No tasks match the current filters.</p>}
-                >
-                  <table class="w-full border-collapse text-left">
-                    <thead>
-                      <tr class="border-b border-hairline bg-code-well text-label-xs uppercase text-ink-secondary">
-                        <th class="px-lg py-sm font-medium">Task</th>
-                        <th class="px-lg py-sm font-medium">State</th>
-                        <th class="px-lg py-sm font-medium">Mode</th>
-                        <th class="px-lg py-sm font-medium">Driver</th>
-                        <th class="px-lg py-sm text-right font-medium">Workroom</th>
-                      </tr>
-                    </thead>
-                    <tbody class="divide-y divide-hairline text-body-sm">
-                      <For each={tasks()}>
-                        {(task) => (
-                          <tr class="transition-colors duration-spring ease-spring hover:bg-code-well">
-                            <td class="px-lg py-md">
-                              <div class="flex items-baseline gap-sm">
-                                <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">{task.reference}</span>
-                                <a
-                                  href={task.workroom_id ? `/portal/workrooms/${encodeURIComponent(task.workroom_id)}` : "/portal/workrooms"}
-                                  class="font-medium text-on-surface hover:text-primary"
-                                >
-                                  {task.title}
-                                </a>
-                              </div>
-                            </td>
-                            <td class="px-lg py-md">
-                              <select
-                                aria-label={`State for ${task.reference}`}
-                                value={task.state}
-                                class="min-h-8 rounded-xs border border-hairline bg-canvas px-xs font-mono text-mono-xs text-on-surface"
-                                onChange={(e) => props.onStateChange?.(task.id, e.currentTarget.value as TaskState)}
-                              >
-                                <For each={COLUMNS}>{(col) => <option value={col.state}>{col.label}</option>}</For>
-                              </select>
-                            </td>
-                            <td class={["px-lg py-md font-mono text-mono-xs", MODE_BADGE[task.execution_mode].cls]}>
-                              {MODE_BADGE[task.execution_mode].label}
-                            </td>
-                            <td class="px-lg py-md text-label-sm text-ink-secondary">{task.driver_name ?? "Unassigned"}</td>
-                            <td class="px-lg py-md text-right font-mono text-mono-xs tabular-nums">
-                              <Show when={task.workroom_id} fallback={<span class="text-ink-muted">—</span>}>
-                                {(rid) => (
-                                  <a href={`/portal/workrooms/${encodeURIComponent(rid())}`} class="text-primary hover:underline">
-                                    Open · #{String(task.room_seq)} →
+              <div class="mx-auto flex max-w-[1040px] flex-col gap-md">
+                <div class="overflow-hidden rounded bg-surface milled-bevel dual-shadow">
+                  <Show
+                    when={tasks().length > 0}
+                    fallback={<p class="p-xl text-center text-body-sm text-ink-secondary">No tasks match the current filters.</p>}
+                  >
+                    <table class="w-full border-collapse text-left">
+                      <thead>
+                        <tr class="border-b border-hairline bg-code-well text-label-xs uppercase text-ink-secondary">
+                          <th class="px-lg py-sm font-medium">Task</th>
+                          <th class="px-lg py-sm font-medium">State</th>
+                          <th class="px-lg py-sm font-medium">Mode</th>
+                          <th class="px-lg py-sm font-medium">Driver</th>
+                          <th class="px-lg py-sm text-right font-medium">Workroom</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-hairline text-body-sm">
+                        <For each={tasks()}>
+                          {(task) => (
+                            <tr class="transition-colors duration-spring ease-spring hover:bg-code-well">
+                              <td class="px-lg py-md">
+                                <div class="flex items-baseline gap-sm">
+                                  <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">{task.reference}</span>
+                                  <a
+                                    href={task.workroom_id ? `/portal/workrooms/${encodeURIComponent(task.workroom_id)}` : "/portal/workrooms"}
+                                    class="font-medium text-on-surface hover:text-primary"
+                                  >
+                                    {task.title}
                                   </a>
-                                )}
-                              </Show>
-                            </td>
-                          </tr>
-                        )}
-                      </For>
-                    </tbody>
-                  </table>
+                                </div>
+                              </td>
+                              <td class="px-lg py-md">
+                                <select
+                                  aria-label={`State for ${task.reference}`}
+                                  value={task.state}
+                                  class="min-h-8 rounded-xs border border-hairline bg-canvas px-xs font-mono text-mono-xs text-on-surface"
+                                  onChange={(e) => props.onStateChange?.(task, e.currentTarget.value as TaskState)}
+                                >
+                                  <For each={COLUMNS}>{(col) => <option value={col.state}>{col.label}</option>}</For>
+                                </select>
+                              </td>
+                              <td class={["px-lg py-md font-mono text-mono-xs", MODE_BADGE[task.execution_mode].cls]}>
+                                {MODE_BADGE[task.execution_mode].label}
+                              </td>
+                              <td class="px-lg py-md text-label-sm text-ink-secondary">{task.driver_name ?? "Unassigned"}</td>
+                              <td class="px-lg py-md text-right font-mono text-mono-xs tabular-nums">
+                                <Show when={task.workroom_id} fallback={<span class="text-ink-muted">—</span>}>
+                                  {(rid) => (
+                                    <a href={`/portal/workrooms/${encodeURIComponent(rid())}`} class="text-primary hover:underline">
+                                      Open · #{String(task.room_seq)} →
+                                    </a>
+                                  )}
+                                </Show>
+                              </td>
+                            </tr>
+                          )}
+                        </For>
+                      </tbody>
+                    </table>
+                  </Show>
+                </div>
+                <Show when={props.hasMore === true && props.onLoadMore !== undefined}>
+                  <div class="flex justify-center">
+                    <button
+                      type="button"
+                      class="min-h-9 rounded-sm bg-surface-float px-md text-label-sm text-on-surface milled-bevel hover:text-primary"
+                      onClick={() => props.onLoadMore?.()}
+                    >
+                      Load more tasks
+                    </button>
+                  </div>
                 </Show>
               </div>
             }
@@ -358,9 +397,10 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
   const [data, setData] = createSignal<BoardResponse | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
+  const [mutationError, setMutationError] = createSignal<string | null>(null);
 
-  const load = (signal?: AbortSignal): void => {
-    setLoading(true);
+  const load = (signal?: AbortSignal, appendCursor?: string | null): void => {
+    if (appendCursor == null) setLoading(true);
     setError(null);
     const project = typeof search["project"] === "string" ? search["project"] : undefined;
     const state = typeof search["state"] === "string" ? search["state"] : undefined;
@@ -372,13 +412,28 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
         ...(state === undefined ? {} : { state }),
         ...(mode === undefined ? {} : { mode }),
         ...(q === undefined ? {} : { q }),
+        ...(appendCursor == null ? {} : { cursor: appendCursor }),
       },
       signal,
     ).then((res) => {
       if (signal?.aborted) return;
       setLoading(false);
-      if (res.ok) setData(res.data);
-      else setError(formatApiError(res.error, "Failed to load board"));
+      if (res.ok) {
+        if (appendCursor != null) {
+          setData((prev) =>
+            prev === null
+              ? res.data
+              : {
+                  ...res.data,
+                  tasks: [...prev.tasks, ...res.data.tasks],
+                },
+          );
+        } else {
+          setData(res.data);
+        }
+      } else {
+        setError(formatApiError(res.error, "Failed to load board"));
+      }
     });
   };
 
@@ -391,19 +446,42 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
     },
   );
 
-  const changeState = (taskId: string, next: TaskState): void => {
-    const prev = data();
-    if (prev !== null) {
-      const tasks = prev.tasks.slice();
-      const idx = tasks.findIndex((t) => t.id === taskId);
-      if (idx >= 0) {
-        const current = tasks[idx];
-        if (current !== undefined) tasks[idx] = { ...current, state: next };
+  // P2-07: Bind task state update to expected lock_version, roll back ONLY the failed task,
+  // and surface explicit CAS / session-expiry feedback.
+  const changeState = (task: BoardTask, next: TaskState): void => {
+    setMutationError(null);
+    const previousState = task.state;
+    const previousVersion = task.lock_version;
+    setData((prev) =>
+      prev === null
+        ? null
+        : {
+            ...prev,
+            tasks: prev.tasks.map((t) => (t.id === task.id ? { ...t, state: next } : t)),
+          },
+    );
+    void updateTaskState(task.id, next, previousVersion).then((res) => {
+      if (res.ok) {
+        const nextVersion = typeof res.data["lock_version"] === "number" ? res.data["lock_version"] : (previousVersion ?? 1) + 1;
+        setData((prev) =>
+          prev === null
+            ? null
+            : {
+                ...prev,
+                tasks: prev.tasks.map((t) => (t.id === task.id ? { ...t, state: next, lock_version: nextVersion } : t)),
+              },
+        );
+      } else {
+        setData((prev) =>
+          prev === null
+            ? null
+            : {
+                ...prev,
+                tasks: prev.tasks.map((t) => (t.id === task.id ? { ...t, state: previousState } : t)),
+              },
+        );
+        setMutationError(formatApiError(res.error, `Could not move ${task.reference} to ${next}`));
       }
-      setData({ ...prev, tasks });
-    }
-    void updateTaskState(taskId, next).then((res) => {
-      if (!res.ok) load();
     });
   };
 
@@ -412,8 +490,11 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
       data={data()}
       loading={loading()}
       error={error()}
+      mutationError={mutationError()}
+      hasMore={data()?.has_more === true}
       {...(props.title === undefined ? {} : { title: props.title })}
       onStateChange={changeState}
+      onLoadMore={() => load(undefined, data()?.next_cursor ?? null)}
       onCreated={(workroomId) => navigate(`/portal/workrooms/${encodeURIComponent(workroomId)}`)}
     />
   );

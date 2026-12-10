@@ -1,40 +1,88 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
-import type { MemoryNote } from "../lib/portal-schemas.ts";
+import type { MemoryNote, MemoryRevision } from "../lib/portal-schemas.ts";
 import { Markdown } from "../lib/safe-markdown.tsx";
+
+export interface EditNotePayload {
+  readonly title: string;
+  readonly summary_line: string;
+  readonly body_markdown: string;
+  readonly base_revision_id?: string;
+  readonly expected_lock_version?: number;
+}
 
 export interface DreamingMemoryViewProps {
   readonly notes: readonly MemoryNote[];
   readonly loading: boolean;
   readonly selectedNoteId: string | null;
   readonly statusMessage: string | null;
+  readonly errorMessage?: string | null;
+  readonly hasMore?: boolean;
+  readonly onLoadMore?: () => void;
   readonly onOpenCitation: (sessionId: string, incarnation: number, turnSeq: number) => void;
-  readonly onPin: (noteId: string, pinned: boolean) => void;
-  readonly onApprove: (revisionId: string) => void;
-  readonly onReject: (revisionId: string) => void;
-  readonly onEdit: (noteId: string, payload: { readonly title: string; readonly summary_line: string; readonly body_markdown: string }) => void;
-  readonly onSupersede: (noteId: string, byNoteId: string) => void;
+  readonly onPin: (note: MemoryNote, pinned: boolean) => Promise<boolean> | boolean | undefined;
+  readonly onApprove: (note: MemoryNote, revision: MemoryRevision) => Promise<boolean> | boolean | undefined;
+  readonly onReject: (note: MemoryNote, revision: MemoryRevision) => Promise<boolean> | boolean | undefined;
+  readonly onEdit: (noteId: string, payload: EditNotePayload) => Promise<boolean> | boolean | undefined;
+  readonly onSupersede: (note: MemoryNote, byNoteId: string) => Promise<boolean> | boolean | undefined;
+  readonly onLoadRevisions?: (noteId: string) => Promise<readonly MemoryRevision[]>;
 }
 
 export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element {
   const [editingNoteId, setEditingNoteId] = createSignal<string | null>(null);
+  const [editBaseRevisionId, setEditBaseRevisionId] = createSignal<string | undefined>(undefined);
+  const [editExpectedVersion, setEditExpectedVersion] = createSignal<number | undefined>(undefined);
   const [editTitle, setEditTitle] = createSignal("");
   const [editSummary, setEditSummary] = createSignal("");
   const [editBody, setEditBody] = createSignal("");
+  const [editBusy, setEditBusy] = createSignal(false);
+
   const [supersedeFor, setSupersedeFor] = createSignal<string | null>(null);
   const [supersedeTarget, setSupersedeTarget] = createSignal("");
   const [historyOpen, setHistoryOpen] = createSignal<Record<string, boolean>>({});
+  const [loadedRevisions, setLoadedRevisions] = createSignal<Record<string, readonly MemoryRevision[]>>({});
+  const [loadingRevisions, setLoadingRevisions] = createSignal<Record<string, boolean>>({});
 
   const startEdit = (note: MemoryNote): void => {
     const rev = note.current_revision;
     setEditingNoteId(note.note_id);
+    setEditBaseRevisionId(rev?.revision_id);
+    setEditExpectedVersion(note.lock_version);
     setEditTitle(rev?.title ?? note.slug);
     setEditSummary(rev?.summary_line ?? "");
     setEditBody(rev?.body_markdown ?? "");
   };
 
-  const toggleHistory = (noteId: string): void => {
-    setHistoryOpen((prev) => ({ ...prev, [noteId]: prev[noteId] !== true }));
+  const toggleHistory = async (note: MemoryNote): Promise<void> => {
+    const opening = historyOpen()[note.note_id] !== true;
+    setHistoryOpen((prev) => ({ ...prev, [note.note_id]: opening }));
+    if (opening && note.revisions.length === 0 && loadedRevisions()[note.note_id] === undefined && props.onLoadRevisions !== undefined) {
+      setLoadingRevisions((prev) => ({ ...prev, [note.note_id]: true }));
+      const revs = await props.onLoadRevisions(note.note_id);
+      setLoadedRevisions((prev) => ({ ...prev, [note.note_id]: revs }));
+      setLoadingRevisions((prev) => ({ ...prev, [note.note_id]: false }));
+    }
+  };
+
+  const submitEdit = async (event: SubmitEvent, note: MemoryNote): Promise<void> => {
+    event.preventDefault();
+    if (editBusy()) return;
+    setEditBusy(true);
+    const baseRev = editBaseRevisionId();
+    const expectedVer = editExpectedVersion();
+    const payload: EditNotePayload = {
+      title: editTitle(),
+      summary_line: editSummary(),
+      body_markdown: editBody(),
+      ...(baseRev === undefined ? {} : { base_revision_id: baseRev }),
+      ...(expectedVer === undefined ? {} : { expected_lock_version: expectedVer }),
+    };
+    const res = await props.onEdit(note.note_id, payload);
+    setEditBusy(false);
+    // P2-07: Retain unsent draft in the edit form if mutation fails (CAS/conflict/expiry).
+    if (res !== false) {
+      setEditingNoteId(null);
+    }
   };
 
   return (
@@ -51,6 +99,9 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
         </span>
       </div>
 
+      <Show when={props.errorMessage}>
+        {(msg) => <p role="alert" class="rounded bg-rose-tint px-md py-sm text-label-sm text-rose milled-bevel">{msg()}</p>}
+      </Show>
       <Show when={props.statusMessage}>
         {(msg) => <p role="status" class="rounded bg-surface-float px-md py-sm text-label-sm text-on-surface milled-bevel">{msg()}</p>}
       </Show>
@@ -73,6 +124,8 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                 const current = (): MemoryNote["current_revision"] => note.current_revision;
                 const isConflict = (): boolean => note.state === "proposed_conflict";
                 const isSelected = (): boolean => props.selectedNoteId === note.note_id;
+                const revCount = (): number => Math.max(note.revision_count ?? 0, note.revisions.length);
+                const revisionsList = (): readonly MemoryRevision[] => loadedRevisions()[note.note_id] ?? note.revisions;
                 return (
                   <article class={["flex flex-col gap-sm p-lg", { "bg-surface-float/50": isSelected() }]}>
                     <div class="flex items-baseline justify-between gap-md">
@@ -91,7 +144,7 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                         </Show>
                       </div>
                       <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">
-                        rev {String(current()?.revision ?? 1)} · {note.updated_at?.slice(0, 10) ?? ""}
+                        rev {String(current()?.revision ?? 1)} · v{String(note.lock_version ?? 1)} · {note.updated_at?.slice(0, 10) ?? ""}
                       </span>
                     </div>
 
@@ -114,11 +167,7 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                     >
                       <form
                         class="flex flex-col gap-sm rounded-sm bg-code-well p-md milled-bevel"
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          props.onEdit(note.note_id, { title: editTitle(), summary_line: editSummary(), body_markdown: editBody() });
-                          setEditingNoteId(null);
-                        }}
+                        onSubmit={(e) => void submitEdit(e, note)}
                       >
                         <input
                           type="text"
@@ -142,11 +191,20 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                           onInput={(e) => setEditBody(e.currentTarget.value)}
                         />
                         <div class="flex justify-end gap-xs">
-                          <button type="button" class="min-h-9 rounded-sm bg-surface px-sm text-label-sm text-ink-secondary milled-bevel" onClick={() => setEditingNoteId(null)}>
+                          <button
+                            type="button"
+                            disabled={editBusy()}
+                            class="min-h-9 rounded-sm bg-surface px-sm text-label-sm text-ink-secondary milled-bevel"
+                            onClick={() => setEditingNoteId(null)}
+                          >
                             Cancel
                           </button>
-                          <button type="submit" class="min-h-9 rounded-sm bg-primary px-md text-label-sm font-semibold text-on-primary sapphire-sheen">
-                            Save revision
+                          <button
+                            type="submit"
+                            disabled={editBusy()}
+                            class="min-h-9 rounded-sm bg-primary px-md text-label-sm font-semibold text-on-primary sapphire-sheen disabled:opacity-60"
+                          >
+                            {editBusy() ? "Saving…" : "Save revision"}
                           </button>
                         </div>
                       </form>
@@ -186,14 +244,14 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                                   <button
                                     type="button"
                                     class="min-h-8 rounded-xs bg-primary px-sm text-label-xs font-semibold text-on-primary"
-                                    onClick={() => props.onApprove(proposal.revision_id)}
+                                    onClick={() => void props.onApprove(note, proposal)}
                                   >
                                     Approve
                                   </button>
                                   <button
                                     type="button"
                                     class="min-h-8 rounded-xs bg-surface-float px-sm text-label-xs text-rose milled-bevel"
-                                    onClick={() => props.onReject(proposal.revision_id)}
+                                    onClick={() => void props.onReject(note, proposal)}
                                   >
                                     Reject
                                   </button>
@@ -206,13 +264,13 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                       </div>
                     </Show>
 
-                    {/* Footer controls: Pin, Edit, Supersede, Revision History */}
+                    {/* Footer controls: Pin, Edit, Supersede, On-demand Revision History */}
                     <div class="flex flex-wrap items-center justify-between gap-sm pt-xs">
                       <div class="flex flex-wrap items-center gap-xs">
                         <button
                           type="button"
                           class="min-h-8 rounded-xs bg-surface-float px-sm text-label-xs text-on-surface milled-bevel hover:text-primary"
-                          onClick={() => props.onPin(note.note_id, !note.pinned)}
+                          onClick={() => void props.onPin(note, !note.pinned)}
                         >
                           {note.pinned ? "Unpin" : "Pin"}
                         </button>
@@ -230,13 +288,13 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                         >
                           Supersede
                         </button>
-                        <Show when={note.revisions.length > 1}>
+                        <Show when={revCount() > 1}>
                           <button
                             type="button"
                             class="min-h-8 rounded-xs px-sm font-mono text-mono-xs text-ink-secondary hover:text-on-surface"
-                            onClick={() => toggleHistory(note.note_id)}
+                            onClick={() => void toggleHistory(note)}
                           >
-                            {historyOpen()[note.note_id] ? "Hide history" : `History (${String(note.revisions.length)})`}
+                            {historyOpen()[note.note_id] ? "Hide history" : `History (${String(revCount())})`}
                           </button>
                         </Show>
                       </div>
@@ -264,9 +322,12 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                           class="min-h-9 rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary disabled:opacity-50"
                           onClick={() => {
                             if (supersedeTarget() === "") return;
-                            props.onSupersede(note.note_id, supersedeTarget());
-                            setSupersedeFor(null);
-                            setSupersedeTarget("");
+                            void Promise.resolve(props.onSupersede(note, supersedeTarget())).then((ok) => {
+                              if (ok !== false) {
+                                setSupersedeFor(null);
+                                setSupersedeTarget("");
+                              }
+                            });
                           }}
                         >
                           Confirm supersede
@@ -275,24 +336,40 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                     </Show>
 
                     <Show when={historyOpen()[note.note_id]}>
-                      <ul class="mt-xs flex flex-col gap-xs border-t border-hairline pt-sm font-mono text-mono-xs text-ink-secondary">
-                        <For each={note.revisions}>
-                          {(rev) => (
-                            <li class="flex items-baseline justify-between gap-sm">
-                              <span>
-                                rev {String(rev.revision)} · {rev.authored_by_kind} · {rev.disposition} · {rev.title}
-                              </span>
-                              <span class="tabular-nums">{rev.inserted_at?.slice(0, 10) ?? ""}</span>
-                            </li>
-                          )}
-                        </For>
-                      </ul>
+                      <Show
+                        when={loadingRevisions()[note.note_id] !== true}
+                        fallback={<p class="pt-xs font-mono text-mono-xs text-ink-secondary">Loading revision history…</p>}
+                      >
+                        <ul class="mt-xs flex flex-col gap-xs border-t border-hairline pt-sm font-mono text-mono-xs text-ink-secondary">
+                          <For each={revisionsList()}>
+                            {(rev) => (
+                              <li class="flex items-baseline justify-between gap-sm">
+                                <span>
+                                  rev {String(rev.revision)} · {rev.authored_by_kind} · {rev.disposition} · {rev.title}
+                                </span>
+                                <span class="tabular-nums">{rev.inserted_at?.slice(0, 10) ?? ""}</span>
+                              </li>
+                            )}
+                          </For>
+                        </ul>
+                      </Show>
                     </Show>
                   </article>
                 );
               }}
             </For>
           </div>
+          <Show when={props.hasMore === true && props.onLoadMore !== undefined}>
+            <div class="flex justify-center">
+              <button
+                type="button"
+                class="min-h-9 rounded-sm bg-surface-float px-md text-label-sm text-on-surface milled-bevel hover:text-primary"
+                onClick={() => props.onLoadMore?.()}
+              >
+                Load more notes
+              </button>
+            </div>
+          </Show>
         </Show>
       </Show>
     </div>

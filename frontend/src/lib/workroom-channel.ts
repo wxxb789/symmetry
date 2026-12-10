@@ -2,18 +2,22 @@ import { jsonByteSize, LruSet, utf8ByteLength } from "./lru.ts";
 import {
   driverOf,
   redactionOf,
+  type ActiveRunProjection,
   type CommandReceipt,
   type CommandRejection,
   type DriverState,
   type EventsPage,
+  type GddStageProjection,
   type JoinDelta,
   type JoinReply,
   type JoinSnapshot,
+  type PendingApprovalProjection,
   type RoomEvent,
   type SequencedFrame,
   type TakeoverOutcome,
   type TokenDelta,
   type TurnRef,
+  type WorktreeDiffProjection,
 } from "./wire-schemas.ts";
 
 export const OUT_OF_ORDER_CAP = 64;
@@ -35,7 +39,7 @@ export type TimelineEntry =
   | { readonly type: "event"; readonly key: string; readonly seq: number; readonly event: RoomEvent; readonly bytes: number }
   | { readonly type: "tombstone"; readonly key: string; readonly seq: number; readonly bytes: number };
 
-export type CommandKind = "post_message" | "take_driver" | "pause_takeover" | "approve_tool" | "switch_agent";
+export type CommandKind = "post_message" | "take_driver" | "pause_takeover" | "approve_tool" | "switch_agent" | "update_plan_item";
 /** `unknown`: the push timed out, so whether Control applied it is unknown until a retry reads it back. */
 export type CommandStatus = "pending" | "unknown" | "synced" | "rejected";
 
@@ -131,6 +135,14 @@ export class WorkroomChannel {
   plan: unknown = null;
   /** Snapshot `worktree_claim` (writer-lock telemetry). */
   worktreeClaim: unknown = null;
+  /** Authoritative daemon-reported worktree diff projection (snapshot + `room:diff_updated`). */
+  diff: WorktreeDiffProjection | null = null;
+  /** Authoritative GDD stage projection including frozen `subject_commit_oid` and stage state. */
+  gddStage: GddStageProjection | null = null;
+  /** Authoritative active runs (`writer` vs `readonly` access modes). */
+  activeRuns: readonly ActiveRunProjection[] = [];
+  /** Authoritative pending native tool approvals in this workroom. */
+  pendingApprovals: readonly PendingApprovalProjection[] = [];
   /** Timeline window, ascending by seq (<= WINDOW_MAX_EVENTS and <= WINDOW_MAX_BYTES). */
   entries: TimelineEntry[] = [];
   windowBytes = 0;
@@ -269,6 +281,11 @@ export class WorkroomChannel {
       return;
     }
     this.finalize(turnKey(ref.run_id, ref.turn_id));
+  }
+
+  receiveDiffUpdated(next: WorktreeDiffProjection): void {
+    this.diff = next;
+    this.revision += 1;
   }
 
   /** Admits only the next `chunk_seq` of an active turn; a forward jump marks the stream incomplete. */
@@ -501,6 +518,14 @@ export class WorkroomChannel {
     this.driver = snapshot.driver;
     this.plan = snapshot.plan;
     this.worktreeClaim = snapshot.worktree_claim;
+    this.diff = snapshot.diff ?? null;
+    this.gddStage =
+      snapshot.gdd_stage_detail ??
+      (snapshot.gdd_stage === null
+        ? null
+        : { stage: snapshot.gdd_stage, state: "pending", mode_generation: snapshot.driver?.mode_generation ?? 1 });
+    this.activeRuns = snapshot.active_runs ?? [];
+    this.pendingApprovals = snapshot.pending_approvals ?? [];
     this.entries = snapshot.recent_events
       .filter((frame) => frame.seq <= S)
       .toSorted((a, b) => a.seq - b.seq)
@@ -647,6 +672,29 @@ export class WorkroomChannel {
       this.finalize(turnKey(event.source_run_id, event.source_turn_id));
     }
     if (event.kind === "plan_updated") this.plan = event.payload;
+    if (event.kind === "approval_state") {
+      const aid =
+        typeof event.payload["approval_request_id"] === "string"
+          ? event.payload["approval_request_id"]
+          : typeof event.payload["approval_id"] === "string"
+            ? event.payload["approval_id"]
+            : null;
+      const status = typeof event.payload["status"] === "string" ? event.payload["status"] : null;
+      if (aid !== null && status !== null) {
+        if (status === "pending") {
+          const runId = typeof event.payload["run_id"] === "string" ? event.payload["run_id"] : "";
+          const turnId = typeof event.payload["turn_id"] === "string" ? event.payload["turn_id"] : "";
+          if (!this.pendingApprovals.some((a) => a.approval_id === aid)) {
+            this.pendingApprovals = [
+              ...this.pendingApprovals,
+              { approval_id: aid, run_id: runId, turn_id: turnId, status: "pending", payload: event.payload, requested_at: event.occurred_at },
+            ];
+          }
+        } else {
+          this.pendingApprovals = this.pendingApprovals.filter((a) => a.approval_id !== aid);
+        }
+      }
+    }
     const driver = driverOf(event, this.driver?.execution_mode ?? "co_working");
     if (driver !== null) this.adoptDriver(driver);
   }

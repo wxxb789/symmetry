@@ -1,7 +1,9 @@
 import type { JSX } from "@solidjs/web";
 import { useSearchParams } from "@solidjs/router";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { readPreference, writePreference } from "../lib/persist.ts";
 import { fetchInbox, formatApiError } from "../lib/portal-api.ts";
+import { portalPath } from "../lib/portal-path.ts";
 import type { InboxItem, InboxResponse } from "../lib/portal-schemas.ts";
 import { Segmented } from "../primitives/tabs.tsx";
 
@@ -19,6 +21,7 @@ const KIND_LABELS: Record<string, string> = {
   held_for_human: "Held for human",
   waiting_for_human_runner: "Waiting for runner",
   incoming_relay: "Incoming relay",
+  human_relay_invite: "Relay invite",
   proposed_conflict: "Dreaming conflict",
   thread_reply: "Thread reply",
 };
@@ -26,9 +29,14 @@ const KIND_LABELS: Record<string, string> = {
 function matchesFilter(item: InboxItem, filter: InboxFilter): boolean {
   if (filter === "all") return true;
   if (filter === "attention") {
-    return item.kind === "pending_approval" || item.kind === "steer_unknown" || item.kind === "held_for_human" || item.kind === "waiting_for_human_runner";
+    return (
+      item.kind === "pending_approval" ||
+      item.kind === "steer_unknown" ||
+      item.kind === "held_for_human" ||
+      item.kind === "waiting_for_human_runner"
+    );
   }
-  if (filter === "relays") return item.kind === "incoming_relay";
+  if (filter === "relays") return item.kind === "incoming_relay" || item.kind === "human_relay_invite";
   return item.kind === "proposed_conflict";
 }
 
@@ -41,6 +49,19 @@ function relativeTime(iso: string | null): string {
   const hrs = Math.floor(mins / 60);
   if (hrs < 24) return `${String(hrs)}h`;
   return `${String(Math.floor(hrs / 24))}d`;
+}
+
+/** P3-17: Enforce same-origin `/portal/...` scheme boundary at render time as well as decode time. */
+function safeItemHref(item: InboxItem): string {
+  const checked = portalPath(item.href);
+  if (checked !== null) {
+    if (item.kind === "pending_approval" && item.workroom_id !== null && !checked.includes("tab=")) {
+      return `/portal/workrooms/${encodeURIComponent(item.workroom_id)}?tab=participants`;
+    }
+    return checked;
+  }
+  if (item.workroom_id !== null) return `/portal/workrooms/${encodeURIComponent(item.workroom_id)}`;
+  return "/portal/inbox";
 }
 
 export interface InboxViewProps {
@@ -56,6 +77,17 @@ export function InboxView(props: InboxViewProps): JSX.Element {
     const raw = search["filter"];
     return raw === "attention" || raw === "relays" || raw === "conflicts" ? raw : "all";
   };
+
+  let scrollEl: HTMLDivElement | undefined;
+  onSettled(() => {
+    const saved = Number(readPreference("scroll:route:inbox"));
+    if (scrollEl !== undefined && Number.isFinite(saved) && saved > 0) scrollEl.scrollTop = saved;
+    return () => {
+      if (scrollEl !== undefined) {
+        writePreference("scroll:route:inbox", scrollEl.scrollTop > 0 ? String(Math.round(scrollEl.scrollTop)) : null);
+      }
+    };
+  });
 
   const filtered = createMemo(() => (props.data?.items ?? []).filter((item) => matchesFilter(item, filter())));
 
@@ -95,7 +127,13 @@ export function InboxView(props: InboxViewProps): JSX.Element {
         </div>
       </header>
 
-      <div class="min-h-0 flex-1 overflow-y-auto px-xl py-xl">
+      <div
+        ref={scrollEl}
+        class="min-h-0 flex-1 overflow-y-auto px-xl py-xl"
+        onScroll={(e) => {
+          writePreference("scroll:route:inbox", e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
+        }}
+      >
         <div class="mx-auto flex w-full max-w-[920px] flex-col gap-lg">
           <Show when={props.data}>
             {(inbox) => (
@@ -149,7 +187,7 @@ export function InboxView(props: InboxViewProps): JSX.Element {
                     {(item) => (
                       <li>
                         <a
-                          href={item.href}
+                          href={safeItemHref(item)}
                           class="flex min-h-14 items-center justify-between gap-md px-lg py-md transition-colors duration-spring ease-spring hover:bg-code-well"
                         >
                           <div class="flex min-w-0 items-start gap-sm">
@@ -166,6 +204,11 @@ export function InboxView(props: InboxViewProps): JSX.Element {
                                 <span class="rounded-xs bg-code-well px-xs py-0.5 font-mono text-mono-xs text-ink-secondary">
                                   {KIND_LABELS[item.kind] ?? item.kind}
                                 </span>
+                                <Show when={item.kind === "pending_approval"}>
+                                  <span class="font-mono text-mono-xs text-primary">
+                                    {item.can_act === true ? "Review & Decide →" : "Open room (driver required)"}
+                                  </span>
+                                </Show>
                               </div>
                               <p class="mt-xs truncate text-body-sm text-ink-secondary">{item.detail}</p>
                             </div>

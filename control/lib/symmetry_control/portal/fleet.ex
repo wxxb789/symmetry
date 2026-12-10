@@ -8,8 +8,10 @@ defmodule SymmetryControl.Portal.Fleet do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Archive.Scope
+  alias SymmetryControl.HarnessArtifacts
   alias SymmetryControl.Portal
   alias SymmetryControl.Repo
+  alias SymmetryControlWeb.Presence
 
   @drift_keys ~w(missing modified untracked pending_approval merge_required)
 
@@ -17,6 +19,7 @@ defmodule SymmetryControl.Portal.Fleet do
   def fleet_overview(%Credential{kind: :user_session} = credential) do
     with {:ok, team_id} <- Scope.team_id(credential) do
       team_bin = Ecto.UUID.dump!(team_id)
+      online_ids = live_presence_instance_ids(team_id)
 
       instances =
         Repo.all(
@@ -27,6 +30,7 @@ defmodule SymmetryControl.Portal.Fleet do
             on: s.instance_id == i.id,
             where: u.team_id == ^team_bin and is_nil(i.revoked_at),
             order_by: [asc: u.display_name, asc: i.hostname],
+            limit: 200,
             select: %{
               id: i.id,
               owner_user_id: i.owner_user_id,
@@ -45,6 +49,7 @@ defmodule SymmetryControl.Portal.Fleet do
             }
         )
 
+      # P2-08: Load only lightweight metadata for revision history (never 20 full manifests).
       revisions =
         Repo.all(
           from r in "harness_bundle_revisions",
@@ -61,12 +66,22 @@ defmodule SymmetryControl.Portal.Fleet do
               origin: r.origin,
               note: r.note,
               executable_change: r.executable_change,
-              manifest: r.manifest,
               approved_by_name: u.display_name,
               approved_at: r.approved_at,
               inserted_at: r.inserted_at
             }
         )
+
+      latest = List.first(revisions)
+
+      latest_manifest =
+        if latest do
+          Repo.one(
+            from r in "harness_bundle_revisions",
+              where: r.id == ^latest.id,
+              select: r.manifest
+          )
+        end
 
       rev_map = Map.new(revisions, fn r -> {Portal.uuid_str(r.id), r.revision} end)
 
@@ -101,15 +116,15 @@ defmodule SymmetryControl.Portal.Fleet do
             }
         )
 
-      latest = List.first(revisions)
-      latest_artifacts = format_bundle_artifacts(latest, approvals)
+      latest_artifacts = format_bundle_artifacts(latest_manifest, approvals)
 
       {:ok,
        %{
-         "instances" => Enum.map(instances, &format_instance(&1, rev_map)),
+         "team_id" => team_id,
+         "instances" => Enum.map(instances, &format_instance(&1, rev_map, online_ids)),
          "revisions" => Enum.map(revisions, &format_bundle_revision/1),
          "current_bundle" => latest && Map.put(format_bundle_revision(latest), "artifacts", latest_artifacts),
-         "pending_approvals" => Enum.filter(latest_artifacts, &(&1["executable"] and not &1["approved"])),
+         "pending_approvals" => Enum.filter(latest_artifacts, &(&1["executable"] and &1["approval_state"] == "pending")),
          "merge_proposals" =>
            Enum.map(proposals, fn p ->
              %{
@@ -132,13 +147,33 @@ defmodule SymmetryControl.Portal.Fleet do
 
   def fleet_overview(_credential), do: {:error, :forbidden}
 
-  defp format_instance(row, rev_map) do
+  defp live_presence_instance_ids(team_id) do
+    ("fleet:" <> team_id)
+    |> Presence.list()
+    |> Map.keys()
+    |> MapSet.new()
+  rescue
+    _ -> MapSet.new()
+  end
+
+  defp format_instance(row, rev_map, online_ids) do
     drift = row.drift || %{}
     drift_count = Enum.reduce(@drift_keys, 0, fn k, acc -> acc + length(drift[k] || []) end)
     rev_id = Portal.uuid_str(row.bundle_revision_id)
+    inst_id = Portal.uuid_str(row.id)
+    presence_online = MapSet.member?(online_ids, inst_id)
+
+    # P2-05: Presence is strictly advisory (`online` vs `disconnected`);
+    # enrollment `status == "active"` NEVER implies live daemon connectivity.
+    presence_state =
+      cond do
+        presence_online -> "online"
+        not is_nil(row.reported_at) -> "disconnected"
+        true -> "unknown"
+      end
 
     %{
-      "instance_id" => Portal.uuid_str(row.id),
+      "instance_id" => inst_id,
       "owner_user_id" => Portal.uuid_str(row.owner_user_id),
       "member_name" => row.member_name || "Member",
       "instance_kind" => row.instance_kind,
@@ -146,17 +181,26 @@ defmodule SymmetryControl.Portal.Fleet do
       "os" => row.os,
       "arch" => row.arch,
       "status" => row.status,
-      "online" => row.status == "active",
+      "online" => presence_online,
+      "presence_state" => presence_state,
       "bundle_revision_id" => rev_id,
       "bundle_revision" => Map.get(rev_map, rev_id),
       "manifest_sha256" => row.manifest_sha256,
       "drift_count" => drift_count,
       "drift" => drift,
-      "provenance" => (row.provenance || %{})["entries"] || [],
-      "harnesses" => (row.harnesses || %{})["reports"] || [],
+      "provenance" => normalize_provenance(row.provenance),
+      "harnesses" => normalize_harnesses(row.harnesses),
       "reported_at" => Portal.iso(row.reported_at)
     }
   end
+
+  # P2-05: Heartbeats accepted without optional `provenance` store `%{}` in `entries`;
+  # always normalize non-list values to `[]` so the Valibot fleet decoder never rejects.
+  defp normalize_provenance(%{"entries" => entries}) when is_list(entries), do: entries
+  defp normalize_provenance(_), do: []
+
+  defp normalize_harnesses(%{"reports" => reports}) when is_list(reports), do: reports
+  defp normalize_harnesses(_), do: []
 
   defp format_bundle_revision(row) do
     %{
@@ -175,10 +219,20 @@ defmodule SymmetryControl.Portal.Fleet do
 
   defp format_bundle_artifacts(nil, _approvals), do: []
 
-  defp format_bundle_artifacts(rev, approvals) do
-    Enum.map((rev.manifest || %{})["artifacts"] || [], fn a ->
-      executable = a["executable"] == true or a["kind"] in ["executable_skill", "mcp_server"]
-      approved = not executable or MapSet.member?(approvals, {a["id"], a["content_sha256"]})
+  defp format_bundle_artifacts(manifest, approvals) do
+    Enum.map((manifest || %{})["artifacts"] || [], fn a ->
+      # P1-07: Classify every artifact with the EXACT canonical publication classifier.
+      # Never check nonexistent `executable_skill`, never assume every `mcp_server` is
+      # executable, and never conflate "not required" with "approved".
+      executable = HarnessArtifacts.artifact_executable_from_wire?(a)
+      has_approval = MapSet.member?(approvals, {a["id"], a["content_sha256"]})
+
+      approval_state =
+        cond do
+          not executable -> "not_required"
+          has_approval -> "approved"
+          true -> "pending"
+        end
 
       %{
         "id" => a["id"],
@@ -187,7 +241,8 @@ defmodule SymmetryControl.Portal.Fleet do
         "target_path" => a["target_path"] || "",
         "content_sha256" => a["content_sha256"] || "",
         "executable" => executable,
-        "approved" => approved
+        "approved" => executable and has_approval,
+        "approval_state" => approval_state
       }
     end)
   end
