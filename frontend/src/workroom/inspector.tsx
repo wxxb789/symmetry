@@ -3,7 +3,8 @@ import { createMemo, For, Show } from "solid-js";
 import { Tabs, TabsPanel, UnderlineTabList } from "../primitives/tabs.tsx";
 import type { CommandEntry } from "../lib/workroom-channel.ts";
 import { diffFences, parseUnifiedDiff, type DiffFile } from "./diff.ts";
-import { authorLabel, fieldText, profileLabel } from "./rows.tsx";
+import { extractFidelityReceipt } from "./dialogs.tsx";
+import { authorLabel, profileLabel } from "./rows.tsx";
 import type { WorkroomSource } from "./source.ts";
 
 function DiffCard(props: { readonly file: DiffFile; readonly oid: string | null }): JSX.Element {
@@ -64,7 +65,13 @@ export function takeoverLabel(command: CommandEntry | undefined, idle: string): 
   return command?.status === "unknown" ? "Retry takeover" : idle;
 }
 
-export function Inspector(props: { readonly source: WorkroomSource; readonly userId: string; readonly tab: string; readonly onTab: (tab: string) => void }): JSX.Element {
+export function Inspector(props: {
+  readonly source: WorkroomSource;
+  readonly userId: string;
+  readonly tab: string;
+  readonly onTab: (tab: string) => void;
+  readonly hostHostname?: string | null;
+}): JSX.Element {
   const view = (): WorkroomSource["view"] => props.source.view;
   const diffs = createMemo(() => {
     const files: DiffFile[] = [];
@@ -96,6 +103,42 @@ export function Inspector(props: { readonly source: WorkroomSource; readonly use
       .entries()
       .flatMap((entry) => (entry.type === "event" && entry.event.kind === "switch_receipt" ? [entry.event.payload] : []))
       .slice(-5),
+  );
+  const citations = createMemo(() =>
+    view()
+      .entries()
+      .flatMap((entry) => {
+        if (entry.type !== "event") return [];
+        const e = entry.event;
+        if (e.archive_session_id == null || e.archive_incarnation_seq == null || e.archive_turn_seq == null) return [];
+        return [
+          {
+            seq: e.seq,
+            author: authorLabel(e),
+            sessionId: e.archive_session_id,
+            incarnation: e.archive_incarnation_seq,
+            turnSeq: e.archive_turn_seq,
+          },
+        ];
+      })
+      .slice(-10),
+  );
+  const claimInfo = createMemo(() => {
+    const raw = view().worktreeClaim();
+    if (typeof raw !== "object" || raw === null) return null;
+    const rec = raw as Record<string, unknown>;
+    return {
+      instanceId: typeof rec["instance_id"] === "string" ? rec["instance_id"] : null,
+      worktreeId: typeof rec["worktree_id"] === "string" ? rec["worktree_id"] : null,
+      holder: typeof rec["holder_profile"] === "string" ? rec["holder_profile"] : typeof rec["owner_run_id"] === "string" ? rec["owner_run_id"].slice(0, 8) : null,
+      branch: typeof rec["branch"] === "string" ? rec["branch"] : null,
+    };
+  });
+  const readonlyRuns = createMemo(() =>
+    view()
+      .keys()
+      .filter((key) => key.startsWith("stream:"))
+      .map((key) => key.slice(7)),
   );
   const takeover = createMemo(() => view().commands().findLast((c) => c.kind === "take_driver" || c.kind === "pause_takeover"));
   const isDriver = (): boolean => view().driver()?.driver_user_id === props.userId;
@@ -137,6 +180,23 @@ export function Inspector(props: { readonly source: WorkroomSource; readonly use
           </TabsPanel>
           <TabsPanel value="participants" class="flex flex-col gap-md p-lg">
             <div class="flex flex-col gap-sm rounded bg-surface-float p-md text-body-sm milled-bevel">
+              <div class="flex items-baseline justify-between gap-sm">
+                <span class="text-ink-secondary">Host instance</span>
+                <span class="font-mono text-mono-xs text-on-surface">{props.hostHostname ?? claimInfo()?.instanceId?.slice(0, 8) ?? "unassigned"}</span>
+              </div>
+              <div class="flex items-baseline justify-between gap-sm">
+                <span class="text-ink-secondary">Worktree lock</span>
+                <span class="font-mono text-mono-xs tabular-nums text-primary">
+                  {claimInfo()?.holder ? profileLabel(claimInfo()?.holder) : "unlocked"}
+                  {claimInfo()?.branch ? ` · ${claimInfo()?.branch ?? ""}` : ""}
+                </span>
+              </div>
+              <Show when={readonlyRuns().length > 0}>
+                <div class="flex items-baseline justify-between gap-sm">
+                  <span class="text-ink-secondary">Active turns</span>
+                  <span class="font-mono text-mono-xs tabular-nums text-emerald">{String(readonlyRuns().length)} live</span>
+                </div>
+              </Show>
               <For each={participants()}>
                 {([label, kind]) => (
                   <div class="flex items-baseline justify-between gap-sm">
@@ -178,15 +238,44 @@ export function Inspector(props: { readonly source: WorkroomSource; readonly use
             </p>
           </TabsPanel>
           <TabsPanel value="memory" class="p-lg">
-            <div class="flex flex-col gap-sm rounded bg-surface-float p-md text-body-sm text-ink-secondary milled-bevel">
-              <For each={receipts()} fallback={<p>No fidelity receipts in the loaded part of the timeline.</p>}>
-                {(payload) => (
-                  <p>
-                    Fidelity receipt · {profileLabel(fieldText(payload, "from_profile"))} → {profileLabel(fieldText(payload, "to_profile"))} · {fieldText(payload, "turns_converted", "?")}/
-                    {fieldText(payload, "turns_total", "?")} turns
-                  </p>
-                )}
-              </For>
+            <div class="flex flex-col gap-md">
+              <div class="flex flex-col gap-sm rounded bg-surface-float p-md text-body-sm text-ink-secondary milled-bevel">
+                <h2 class="text-label-sm font-semibold text-on-surface">Fidelity receipts</h2>
+                <For each={receipts()} fallback={<p>No fidelity receipts in the loaded part of the timeline.</p>}>
+                  {(payload) => {
+                    const r = extractFidelityReceipt(payload);
+                    return (
+                      <div class="flex flex-col gap-xs border-t border-hairline pt-xs first:border-0 first:pt-0">
+                        <p class="font-mono text-mono-xs tabular-nums text-on-surface">
+                          {profileLabel(r.fromProfile)} → {profileLabel(r.toProfile)} · {r.turnsConverted}/{r.turnsTotal} turns
+                        </p>
+                        <p class="font-mono text-mono-xs text-ink-secondary">
+                          converted:{r.converted ? "✓" : "–"} · installed:{r.installed ? "✓" : "–"} · loaded:{r.loaded ? "✓" : "–"} · resumed:{r.resumed ? "✓" : "–"}
+                        </p>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+              <div class="flex flex-col gap-sm rounded bg-surface-float p-md text-body-sm text-ink-secondary milled-bevel">
+                <div class="flex items-baseline justify-between gap-sm">
+                  <h2 class="text-label-sm font-semibold text-on-surface">Linked archive citations</h2>
+                  <a href="/portal/sessions?view=memory" class="font-mono text-mono-xs text-primary hover:underline">
+                    Team Memory →
+                  </a>
+                </div>
+                <For each={citations()} fallback={<p>No linked archive turns in the loaded window.</p>}>
+                  {(cite) => (
+                    <a
+                      href={`/portal/sessions?session=${encodeURIComponent(cite.sessionId)}&incarnation=${String(cite.incarnation)}&turn=${String(cite.turnSeq)}`}
+                      class="flex items-baseline justify-between gap-sm font-mono text-mono-xs tabular-nums text-primary hover:underline"
+                    >
+                      <span class="truncate">#{String(cite.seq)} · {cite.author}</span>
+                      <span class="shrink-0">turn #{String(cite.turnSeq)} →</span>
+                    </a>
+                  )}
+                </For>
+              </div>
             </div>
           </TabsPanel>
         </div>

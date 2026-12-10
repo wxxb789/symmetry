@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Match, Show, Switch, untrack } from "solid-js";
+import { createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import { Blocks, Markdown } from "../lib/safe-markdown.tsx";
 import { createStreamingBlocks } from "./streaming-markdown.ts";
 import type { RowModel } from "../lib/workroom-store.ts";
@@ -44,14 +44,46 @@ export function fieldText(payload: Readonly<Record<string, unknown>>, key: strin
 
 function SwitchSeam(props: { readonly event: RoomEvent }): JSX.Element {
   const payload = (): Record<string, unknown> => props.event.payload;
+  const stages = (): string => {
+    const p = payload();
+    const flags = [
+      p["converted"] === true ? "converted" : null,
+      p["installed"] === true ? "installed" : null,
+      p["loaded"] === true ? "loaded" : null,
+      p["resumed"] === true ? "resumed" : null,
+    ].filter((x): x is string => x !== null);
+    return flags.length > 0 ? ` · [${flags.join("/")}]` : "";
+  };
   return (
     <div class="flex items-center gap-md py-xs" role="separator" aria-label="Agent switch">
       <div class="h-px flex-1 fade-hairline-left" />
       <div class="rounded-full bg-surface-float px-md py-xs text-center font-mono text-mono-xs tabular-nums text-ink-secondary milled-bevel">
         <span class="text-primary">✦</span> Switched agent: {profileLabel(fieldText(payload(), "from_profile"))} → {profileLabel(fieldText(payload(), "to_profile"))} · same worktree ·{" "}
-        {fieldText(payload(), "turns_converted", "?")}/{fieldText(payload(), "turns_total", "?")} turns · {fieldText(payload(), "tools", "?")} tools
+        {fieldText(payload(), "turns_converted", "?")}/{fieldText(payload(), "turns_total", "?")} turns · {fieldText(payload(), "tools", "?")} tools{stages()}
       </div>
       <div class="h-px flex-1 fade-hairline-right" />
+    </div>
+  );
+}
+
+function CollapsibleTools(props: { readonly tools: readonly string[]; readonly summary: string }): JSX.Element {
+  const [expanded, setExpanded] = createSignal(false);
+  return (
+    <div class="overflow-hidden rounded-sm bg-surface-float/80 milled-bevel">
+      <button
+        type="button"
+        aria-expanded={expanded() ? "true" : "false"}
+        class="flex min-h-9 w-full items-center justify-between gap-sm px-md py-xs text-left font-mono text-mono-xs tabular-nums text-ink-secondary hover:bg-surface-float hover:text-on-surface"
+        onClick={() => setExpanded((prev) => !prev)}
+      >
+        <span class="truncate">{props.summary}</span>
+        <span aria-hidden="true">{expanded() ? "▾" : "▸"}</span>
+      </button>
+      <Show when={expanded()}>
+        <ul class="flex flex-col gap-xs border-t border-hairline px-md py-sm font-mono text-mono-xs tabular-nums text-ink-secondary">
+          <For each={props.tools}>{(item) => <li>{item}</li>}</For>
+        </ul>
+      </Show>
     </div>
   );
 }
@@ -69,6 +101,28 @@ function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string })
     const value = props.event.payload["body"];
     return typeof value === "string" ? value : "";
   };
+  const toolCalls = (): string[] => {
+    const raw = props.event.payload["tool_calls"];
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (typeof item === "object" && item !== null) {
+          const rec = item as Record<string, unknown>;
+          const name = typeof rec["name"] === "string" ? rec["name"] : "tool";
+          const status = typeof rec["status"] === "string" ? ` → ${rec["status"]}` : "";
+          return `${name}${status}`;
+        }
+        return null;
+      })
+      .filter((x): x is string => x !== null);
+  };
+  const toolSummary = (): string => {
+    const raw = props.event.payload["tool_summary"];
+    if (typeof raw === "string" && raw.length > 0) return raw;
+    const calls = toolCalls();
+    return `${String(calls.length)} tool ${calls.length === 1 ? "call" : "calls"}`;
+  };
   return (
     <Switch fallback={<Notice>{props.event.kind.replaceAll("_", " ")} · {authorLabel(props.event)}</Notice>}>
       <Match when={props.event.kind === "message" || props.event.kind === "held_draft" || props.event.kind === "thread_summary"}>
@@ -78,6 +132,9 @@ function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string })
             at={props.event.occurred_at}
             status={props.event.kind === "held_draft" ? <span class="font-mono text-mono-xs text-amber-ink">held draft</span> : undefined}
           />
+          <Show when={toolCalls().length > 0}>
+            <CollapsibleTools tools={toolCalls()} summary={toolSummary()} />
+          </Show>
           <div class="md-body text-body-md text-on-surface/90">
             <Markdown source={body()} blockKey={props.rowKey} />
           </div>

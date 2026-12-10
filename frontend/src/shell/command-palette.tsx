@@ -1,8 +1,9 @@
 import type { JSX } from "@solidjs/web";
 import { useNavigate } from "@solidjs/router";
-import { createSignal, onSettled, useContext } from "solid-js";
+import { createMemo, createSignal, onSettled, useContext } from "solid-js";
 import { CommandMenu, type CommandEntry } from "../primitives/command.tsx";
 import { Dialog, DialogShortcut, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
+import type { ActiveWorkroom } from "./left-rail.tsx";
 import { ShellContext } from "./shell-state.ts";
 
 const ENTRIES: readonly CommandEntry[] = [
@@ -18,12 +19,21 @@ const ENTRIES: readonly CommandEntry[] = [
   { value: "view:text-down", label: "Decrease text size", group: "View" },
 ];
 
-export function CommandPalette(): JSX.Element {
+export function CommandPalette(props: { readonly workrooms?: readonly ActiveWorkroom[] }): JSX.Element {
   const shell = useContext(ShellContext);
   const navigate = useNavigate();
   const controller = createDialogController();
   const [open, setOpen] = createSignal(false);
   let returnFocus: HTMLElement | null = null;
+  const entries = createMemo<readonly CommandEntry[]>(() => [
+    ...ENTRIES,
+    ...(props.workrooms ?? []).map((room) => ({
+      value: `room:${room.id}`,
+      label: room.title,
+      group: "Workrooms",
+      hint: room.harness,
+    })),
+  ]);
 
   const onKey = (event: KeyboardEvent): void => {
     if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || open()) return;
@@ -39,6 +49,7 @@ export function CommandPalette(): JSX.Element {
   const run = (value: string): void => {
     setOpen(false);
     if (value.startsWith("go:")) navigate(`/portal/${value.slice(3)}`);
+    else if (value.startsWith("room:")) navigate(`/portal/workrooms/${encodeURIComponent(value.slice(5))}`);
     else if (value === "view:theme") shell.toggleTheme();
     else if (value === "view:rail") shell.toggleRail();
     else if (value === "view:inspector") shell.setInspectorOpen(!shell.inspectorOpen());
@@ -66,7 +77,7 @@ export function CommandPalette(): JSX.Element {
         <DialogShortcut shortcut="mod+k" />
       </DialogTrigger>
       <DialogSurface title="Command palette" hideTitle initialFocus="input">
-        <CommandMenu entries={ENTRIES} onRun={run} placeholder="Type a command or search…" />
+        <CommandMenu entries={entries()} onRun={run} placeholder="Type a command or search…" />
       </DialogSurface>
     </Dialog>
   );

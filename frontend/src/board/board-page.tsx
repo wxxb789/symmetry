@@ -1,0 +1,422 @@
+import type { JSX } from "@solidjs/web";
+import { useNavigate, useSearchParams } from "@solidjs/router";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createTask, fetchBoard, updateTaskState } from "../lib/portal-api.ts";
+import type { BoardResponse, BoardTask, TaskState } from "../lib/portal-schemas.ts";
+import { Dialog, DialogClose, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
+import { Segmented } from "../primitives/tabs.tsx";
+
+const VIEW_MODES = [
+  { value: "list", label: "List" },
+  { value: "board", label: "Board" },
+] as const;
+type ViewMode = (typeof VIEW_MODES)[number]["value"];
+
+const COLUMNS: readonly { readonly state: TaskState; readonly label: string }[] = [
+  { state: "open", label: "Open" },
+  { state: "in_progress", label: "In Progress" },
+  { state: "in_review", label: "In Review" },
+  { state: "blocked", label: "Blocked" },
+  { state: "done", label: "Done" },
+];
+
+const MODE_BADGE: Record<BoardTask["execution_mode"], { readonly label: string; readonly cls: string }> = {
+  co_working: { label: "Co-working", cls: "text-primary" },
+  gdd_auto: { label: "GDD Auto", cls: "text-amber-ink" },
+  pr_review_auto: { label: "PR Review", cls: "text-amber-ink" },
+};
+
+function NewTaskDialog(props: {
+  readonly projects: BoardResponse["projects"];
+  readonly onCreated: (workroomId: string) => void;
+}): JSX.Element {
+  const controller = createDialogController();
+  const [open, setOpen] = createSignal(false);
+  const [title, setTitle] = createSignal("");
+  const [projectId, setProjectId] = createSignal("");
+  const [profile, setProfile] = createSignal("codex");
+  const [contract, setContract] = createSignal("");
+  const [error, setError] = createSignal<string | null>(null);
+  const [busy, setBusy] = createSignal(false);
+
+  const submit = async (event: SubmitEvent): Promise<void> => {
+    event.preventDefault();
+    const trimmed = title().trim();
+    if (trimmed === "") {
+      setError("Title is required.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const chosenProject = projectId() || props.projects[0]?.id;
+    const res = await createTask({
+      title: trimmed,
+      ...(chosenProject === undefined ? {} : { project_id: chosenProject }),
+      default_agent_profile: profile(),
+      ...(contract().trim() === "" ? {} : { contract: contract().trim() }),
+    });
+    setBusy(false);
+    if (res.ok) {
+      setTitle("");
+      setContract("");
+      setOpen(false);
+      props.onCreated(res.data.workroom_id);
+    } else {
+      setError(res.error.kind === "http" ? `Could not create task (HTTP ${String(res.error.status)}).` : "Control is unreachable.");
+    }
+  };
+
+  return (
+    <Dialog controller={controller} open={open()} onOpenChange={setOpen}>
+      <DialogTrigger class="inline-flex min-h-9 items-center rounded-sm bg-primary px-md text-label-sm font-semibold text-on-primary sapphire-sheen">
+        New Task
+      </DialogTrigger>
+      <DialogSurface title="Create Task & Workroom" description="Creates a durable task, contract revision, and live Workroom.">
+        <form class="flex flex-col gap-md" onSubmit={(e) => void submit(e)}>
+          <label class="flex flex-col gap-xs text-label-sm text-ink-secondary">
+            Title
+            <input
+              type="text"
+              required
+              value={title()}
+              placeholder="Enforce host filesystem worktree writer lock"
+              class="min-h-9 rounded-sm border border-hairline bg-canvas px-sm text-body-sm text-on-surface"
+              onInput={(e) => setTitle(e.currentTarget.value)}
+            />
+          </label>
+          <div class="grid grid-cols-2 gap-sm">
+            <label class="flex flex-col gap-xs text-label-sm text-ink-secondary">
+              Project
+              <select
+                value={projectId() || props.projects[0]?.id || ""}
+                class="min-h-9 rounded-sm border border-hairline bg-canvas px-sm text-body-sm text-on-surface"
+                onChange={(e) => setProjectId(e.currentTarget.value)}
+              >
+                <For each={props.projects}>{(p) => <option value={p.id}>{p.name}</option>}</For>
+              </select>
+            </label>
+            <label class="flex flex-col gap-xs text-label-sm text-ink-secondary">
+              Default harness
+              <select
+                value={profile()}
+                class="min-h-9 rounded-sm border border-hairline bg-canvas px-sm text-body-sm text-on-surface"
+                onChange={(e) => setProfile(e.currentTarget.value)}
+              >
+                <option value="codex">Codex</option>
+                <option value="claude_code">Claude Code</option>
+                <option value="omp">OMP</option>
+                <option value="pi">Pi</option>
+              </select>
+            </label>
+          </div>
+          <label class="flex flex-col gap-xs text-label-sm text-ink-secondary">
+            Task contract (optional)
+            <textarea
+              rows="3"
+              value={contract()}
+              placeholder="Acceptance criteria, target files, and non-goals…"
+              class="rounded-sm border border-hairline bg-canvas p-sm text-body-sm text-on-surface"
+              onInput={(e) => setContract(e.currentTarget.value)}
+            />
+          </label>
+          <Show when={error()}>{(msg) => <p role="alert" class="text-label-sm text-rose">{msg()}</p>}</Show>
+          <div class="flex justify-end gap-sm pt-xs">
+            <DialogClose class="inline-flex min-h-9 items-center rounded-sm bg-surface px-md text-label-sm text-ink-secondary milled-bevel">
+              Cancel
+            </DialogClose>
+            <button
+              type="submit"
+              disabled={busy()}
+              class="inline-flex min-h-9 items-center rounded-sm bg-primary px-md text-label-sm font-semibold text-on-primary sapphire-sheen disabled:opacity-60"
+            >
+              {busy() ? "Creating…" : "Create & Open Workroom"}
+            </button>
+          </div>
+        </form>
+      </DialogSurface>
+    </Dialog>
+  );
+}
+
+export interface BoardViewProps {
+  readonly data: BoardResponse | null;
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly title?: string;
+  readonly onStateChange?: (taskId: string, next: TaskState) => void;
+  readonly onCreated?: (workroomId: string) => void;
+}
+
+export function BoardView(props: BoardViewProps): JSX.Element {
+  const [search, setSearch] = useSearchParams();
+  const viewMode = (): ViewMode => (search["view"] === "board" ? "board" : "list");
+  const projectFilter = (): string => (typeof search["project"] === "string" ? search["project"] : "");
+  const stateFilter = (): string => (typeof search["state"] === "string" ? search["state"] : "");
+  const modeFilter = (): string => (typeof search["mode"] === "string" ? search["mode"] : "");
+  const queryFilter = (): string => (typeof search["q"] === "string" ? search["q"] : "");
+
+  const tasks = createMemo(() => {
+    const all = props.data?.tasks ?? [];
+    const proj = projectFilter();
+    const st = stateFilter();
+    const md = modeFilter();
+    const q = queryFilter().trim().toLowerCase();
+    return all.filter((t) => {
+      if (proj !== "" && t.project_id !== proj) return false;
+      if (st !== "" && t.state !== st) return false;
+      if (md !== "" && t.execution_mode !== md) return false;
+      if (q !== "" && !t.title.toLowerCase().includes(q) && !t.reference.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  });
+
+  return (
+    <main class="flex min-w-0 flex-1 flex-col bg-canvas">
+      <header class="frosted-md flex min-h-[52px] items-center justify-between gap-lg border-b border-hairline bg-surface/80 px-xl">
+        <div class="flex items-center gap-sm">
+          <span class="font-mono text-mono-sm text-ink-secondary">symmetry</span>
+          <span class="text-ink-muted" aria-hidden="true">/</span>
+          <h1 class="text-title-md text-on-surface">{props.title ?? "Projects & Tasks"}</h1>
+          <span class="font-mono text-mono-xs tabular-nums text-ink-secondary">
+            {String(tasks().length)} {tasks().length === 1 ? "task" : "tasks"}
+          </span>
+        </div>
+        <div class="flex items-center gap-sm">
+          <Segmented
+            label="Task layout"
+            items={VIEW_MODES}
+            value={viewMode()}
+            onChange={(next) => setSearch({ view: next === "list" ? undefined : next })}
+          />
+          <Show when={props.onCreated}>
+            {(onCreated) => <NewTaskDialog projects={props.data?.projects ?? []} onCreated={onCreated()} />}
+          </Show>
+        </div>
+      </header>
+
+      <div class="flex flex-wrap items-center gap-sm border-b border-hairline bg-code-well px-xl py-sm">
+        <input
+          type="search"
+          aria-label="Filter tasks"
+          placeholder="Filter by title or reference…"
+          value={queryFilter()}
+          class="min-h-9 w-64 rounded-sm border border-hairline bg-canvas px-sm text-body-sm text-on-surface placeholder:text-ink-secondary"
+          onInput={(e) => setSearch({ q: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
+        />
+        <select
+          aria-label="Filter by project"
+          value={projectFilter()}
+          class="min-h-9 rounded-sm border border-hairline bg-canvas px-sm text-label-sm text-on-surface"
+          onChange={(e) => setSearch({ project: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
+        >
+          <option value="">All projects</option>
+          <For each={props.data?.projects ?? []}>{(p) => <option value={p.id}>{p.name}</option>}</For>
+        </select>
+        <select
+          aria-label="Filter by state"
+          value={stateFilter()}
+          class="min-h-9 rounded-sm border border-hairline bg-canvas px-sm text-label-sm text-on-surface"
+          onChange={(e) => setSearch({ state: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
+        >
+          <option value="">All states</option>
+          <For each={COLUMNS}>{(c) => <option value={c.state}>{c.label}</option>}</For>
+        </select>
+        <select
+          aria-label="Filter by execution mode"
+          value={modeFilter()}
+          class="min-h-9 rounded-sm border border-hairline bg-canvas px-sm text-label-sm text-on-surface"
+          onChange={(e) => setSearch({ mode: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
+        >
+          <option value="">All modes</option>
+          <option value="co_working">Co-working</option>
+          <option value="gdd_auto">GDD Auto</option>
+          <option value="pr_review_auto">PR Review Auto</option>
+        </select>
+      </div>
+
+      <div class="min-h-0 flex-1 overflow-y-auto px-xl py-xl">
+        <Show when={props.error}>
+          {(msg) => <p role="alert" class="mb-md rounded bg-rose-tint p-md text-body-sm text-rose milled-bevel">{msg()}</p>}
+        </Show>
+
+        <Show when={!props.loading} fallback={<p role="status" class="text-body-sm text-ink-secondary">Loading team tasks…</p>}>
+          <Show
+            when={viewMode() === "board"}
+            fallback={
+              <div class="mx-auto max-w-[1040px] overflow-hidden rounded bg-surface milled-bevel dual-shadow">
+                <Show
+                  when={tasks().length > 0}
+                  fallback={<p class="p-xl text-center text-body-sm text-ink-secondary">No tasks match the current filters.</p>}
+                >
+                  <table class="w-full border-collapse text-left">
+                    <thead>
+                      <tr class="border-b border-hairline bg-code-well text-label-xs uppercase text-ink-secondary">
+                        <th class="px-lg py-sm font-medium">Task</th>
+                        <th class="px-lg py-sm font-medium">State</th>
+                        <th class="px-lg py-sm font-medium">Mode</th>
+                        <th class="px-lg py-sm font-medium">Driver</th>
+                        <th class="px-lg py-sm text-right font-medium">Workroom</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-hairline text-body-sm">
+                      <For each={tasks()}>
+                        {(task) => (
+                          <tr class="transition-colors duration-spring ease-spring hover:bg-code-well">
+                            <td class="px-lg py-md">
+                              <div class="flex items-baseline gap-sm">
+                                <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">{task.reference}</span>
+                                <a
+                                  href={task.workroom_id ? `/portal/workrooms/${encodeURIComponent(task.workroom_id)}` : "/portal/workrooms"}
+                                  class="font-medium text-on-surface hover:text-primary"
+                                >
+                                  {task.title}
+                                </a>
+                              </div>
+                            </td>
+                            <td class="px-lg py-md">
+                              <select
+                                aria-label={`State for ${task.reference}`}
+                                value={task.state}
+                                class="min-h-8 rounded-xs border border-hairline bg-canvas px-xs font-mono text-mono-xs text-on-surface"
+                                onChange={(e) => props.onStateChange?.(task.id, e.currentTarget.value as TaskState)}
+                              >
+                                <For each={COLUMNS}>{(col) => <option value={col.state}>{col.label}</option>}</For>
+                              </select>
+                            </td>
+                            <td class={["px-lg py-md font-mono text-mono-xs", MODE_BADGE[task.execution_mode].cls]}>
+                              {MODE_BADGE[task.execution_mode].label}
+                            </td>
+                            <td class="px-lg py-md text-label-sm text-ink-secondary">{task.driver_name ?? "Unassigned"}</td>
+                            <td class="px-lg py-md text-right font-mono text-mono-xs tabular-nums">
+                              <Show when={task.workroom_id} fallback={<span class="text-ink-muted">—</span>}>
+                                {(rid) => (
+                                  <a href={`/portal/workrooms/${encodeURIComponent(rid())}`} class="text-primary hover:underline">
+                                    Open · #{String(task.room_seq)} →
+                                  </a>
+                                )}
+                              </Show>
+                            </td>
+                          </tr>
+                        )}
+                      </For>
+                    </tbody>
+                  </table>
+                </Show>
+              </div>
+            }
+          >
+            <div class="grid grid-cols-1 gap-md md:grid-cols-3 xl:grid-cols-5">
+              <For each={COLUMNS}>
+                {(column) => {
+                  const colTasks = createMemo(() => tasks().filter((t) => t.state === column.state));
+                  return (
+                    <section aria-label={column.label} class="flex flex-col gap-sm rounded bg-surface/70 p-sm milled-bevel">
+                      <header class="flex items-baseline justify-between px-xs py-xs">
+                        <h2 class="text-label-sm font-semibold text-on-surface">{column.label}</h2>
+                        <span class="font-mono text-mono-xs tabular-nums text-ink-secondary">{String(colTasks().length)}</span>
+                      </header>
+                      <div class="flex flex-col gap-sm">
+                        <For
+                          each={colTasks()}
+                          fallback={<p class="px-xs py-md text-center font-mono text-mono-xs text-ink-secondary">Empty</p>}
+                        >
+                          {(task) => (
+                            <article class="flex flex-col gap-xs rounded-sm bg-surface-float p-md milled-bevel">
+                              <div class="flex items-baseline justify-between gap-xs font-mono text-mono-xs tabular-nums">
+                                <span class="text-ink-secondary">{task.reference}</span>
+                                <span class={MODE_BADGE[task.execution_mode].cls}>{MODE_BADGE[task.execution_mode].label}</span>
+                              </div>
+                              <a
+                                href={task.workroom_id ? `/portal/workrooms/${encodeURIComponent(task.workroom_id)}` : "/portal/workrooms"}
+                                class="text-label-md font-medium text-on-surface hover:text-primary"
+                              >
+                                {task.title}
+                              </a>
+                              <div class="flex items-center justify-between pt-xs font-mono text-mono-xs text-ink-secondary">
+                                <span>{task.driver_name ?? "No driver"}</span>
+                                <span>{task.default_agent_profile}</span>
+                              </div>
+                            </article>
+                          )}
+                        </For>
+                      </div>
+                    </section>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+        </Show>
+      </div>
+    </main>
+  );
+}
+
+export default function BoardPage(props: { readonly title?: string }): JSX.Element {
+  const navigate = useNavigate();
+  const [search] = useSearchParams();
+  const [data, setData] = createSignal<BoardResponse | null>(null);
+  const [loading, setLoading] = createSignal(true);
+  const [error, setError] = createSignal<string | null>(null);
+
+  const load = (signal?: AbortSignal): void => {
+    setLoading(true);
+    setError(null);
+    const project = typeof search["project"] === "string" ? search["project"] : undefined;
+    const state = typeof search["state"] === "string" ? search["state"] : undefined;
+    const mode = typeof search["mode"] === "string" ? search["mode"] : undefined;
+    const q = typeof search["q"] === "string" ? search["q"] : undefined;
+    void fetchBoard(
+      {
+        ...(project === undefined ? {} : { project_id: project }),
+        ...(state === undefined ? {} : { state }),
+        ...(mode === undefined ? {} : { mode }),
+        ...(q === undefined ? {} : { q }),
+      },
+      signal,
+    ).then((res) => {
+      if (signal?.aborted) return;
+      setLoading(false);
+      if (res.ok) setData(res.data);
+      else setError(res.error.kind === "http" ? `Failed to load board (HTTP ${String(res.error.status)}).` : "Control is unreachable.");
+    });
+  };
+
+  createEffect(
+    () => [search["project"], search["state"], search["mode"], search["q"]] as const,
+    () => {
+      const controller = new AbortController();
+      load(controller.signal);
+      return () => controller.abort();
+    },
+  );
+
+  onSettled(() => () => undefined);
+
+  const changeState = (taskId: string, next: TaskState): void => {
+    const prev = data();
+    if (prev !== null) {
+      const tasks = prev.tasks.slice();
+      const idx = tasks.findIndex((t) => t.id === taskId);
+      if (idx >= 0) {
+        const current = tasks[idx];
+        if (current !== undefined) tasks[idx] = { ...current, state: next };
+      }
+      setData({ ...prev, tasks });
+    }
+    void updateTaskState(taskId, next).then((res) => {
+      if (!res.ok) load();
+    });
+  };
+
+  return (
+    <BoardView
+      data={data()}
+      loading={loading()}
+      error={error()}
+      {...(props.title === undefined ? {} : { title: props.title })}
+      onStateChange={changeState}
+      onCreated={(workroomId) => navigate(`/portal/workrooms/${encodeURIComponent(workroomId)}`)}
+    />
+  );
+}

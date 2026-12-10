@@ -170,6 +170,13 @@ defmodule SymmetryControlWeb.Router do
 
     get "/session", AuthController, :show
     get "/instances/:instance_id/harness/drift", HarnessController, :user_drift
+    get "/inbox", PortalApiController, :inbox
+    get "/board", PortalApiController, :board
+    get "/workrooms/:workroom_id/overview", PortalApiController, :workroom_overview
+    get "/archive/sessions", PortalApiController, :sessions
+    get "/archive/sessions/:session_id/turns", PortalApiController, :session_turns
+    get "/archive/memory-notes", PortalApiController, :memory_notes
+    get "/fleet", PortalApiController, :fleet
   end
 
   scope "/portal/api", SymmetryControlWeb do
@@ -177,6 +184,9 @@ defmodule SymmetryControlWeb.Router do
 
     post "/logout", AuthController, :logout
     post "/ws-grant", WsGrantController, :create
+    post "/tasks", PortalApiController, :create_task
+    put "/tasks/:task_id/state", PortalApiController, :update_task_state
+    post "/archive/memory-notes/:note_id/pin", PortalApiController, :pin_memory_note
   end
 
   if Mix.env() in [:dev, :test] do
