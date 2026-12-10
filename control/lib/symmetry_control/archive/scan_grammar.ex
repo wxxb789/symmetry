@@ -132,10 +132,13 @@ defmodule SymmetryControl.Archive.ScanGrammar do
             _ -> {false, tokens}
           end
 
+        collapsed = collapse_wildcards(tokens)
+
         %{
           raw_start: anchored_start,
           raw_end: anchored_end,
-          tokens: collapse_wildcards(tokens)
+          tokens: collapsed,
+          line_patterns: compile_line_patterns(collapsed, anchored_start, anchored_end)
         }
       end)
 
@@ -173,61 +176,124 @@ defmodule SymmetryControl.Archive.ScanGrammar do
   # literal `\n`, a match MUST lie wholly inside a single `\n`-delimited line:
   # - `^` requires the match to be on the first line (`idx == 0`)
   # - `$` requires the match to be on the last line (`idx == last`)
-  # When the branch contains literal `\n` bytes, we match directly on the full
-  # haystack while enforcing zero `\n` bytes inside every `.*` gap.
-  defp match_branch?(haystack, %{raw_start: raw_start, raw_end: raw_end, tokens: tokens}) do
-    has_literal_lf? =
-      Enum.any?(tokens, fn
-        {:lit, s} -> String.contains?(s, "\n")
-        _ -> false
-      end)
+  # When the branch contains `k` literal `\n` bytes, splitting the pattern on `\n`
+  # yields `[P_0, P_1, ..., P_k]`, where:
+  # - `P_0` must match a suffix of `L_i` (and whole `L_i` if `^` with no leading `.*`)
+  # - `P_1..P_{k-1}` must match `L_{i+1}..L_{i+k-1}` completely (start & end anchored)
+  # - `P_k` must match a prefix of `L_{i+k}` (and whole `L_{i+k}` if `$` with no trailing `.*`)
+  # This unifies single-line and multi-line literal-LF matching with exact default
+  # RE2 semantics, O(n * (k+1)) linear time, zero backtracking, and zero skipped
+  # overlapping match starts (e.g. `a\nx.*end` vs `a\nx a\nx end` -> `true`).
+  defp match_branch?(haystack, %{raw_start: raw_start, raw_end: raw_end, line_patterns: line_patterns}) do
+    lines = String.split(haystack, "\n")
+    pat_count = length(line_patterns)
+    line_count = length(lines)
 
-    if has_literal_lf? do
-      match_tokens_full?(haystack, tokens, raw_start, raw_end)
-    else
-      match_tokens_by_line?(haystack, tokens, raw_start, raw_end)
+    cond do
+      line_count < pat_count ->
+        false
+
+      raw_start and raw_end ->
+        line_count == pat_count and match_line_window?(lines, line_patterns)
+
+      raw_start ->
+        match_line_window?(lines, line_patterns)
+
+      raw_end ->
+        lines |> Enum.drop(line_count - pat_count) |> match_line_window?(line_patterns)
+
+      true ->
+        match_any_window?(lines, line_patterns, line_count - pat_count + 1)
     end
   end
 
-  defp match_tokens_by_line?(haystack, tokens, raw_start, raw_end) do
-    lines = String.split(haystack, "\n")
+  defp match_any_window?(_lines, _patterns, 0), do: false
 
-    candidate_lines =
-      cond do
-        raw_start and raw_end ->
-          case lines do
-            [single] -> [single]
-            _ -> []
-          end
+  defp match_any_window?(lines, patterns, remaining) do
+    if match_line_window?(lines, patterns) do
+      true
+    else
+      match_any_window?(tl(lines), patterns, remaining - 1)
+    end
+  end
 
-        raw_start ->
-          [hd(lines)]
+  defp match_line_window?(_lines, []), do: true
 
-        raw_end ->
-          [List.last(lines)]
+  defp match_line_window?([line | rest_lines], [pat | rest_pats]) do
+    match_line_pattern?(line, pat) and match_line_window?(rest_lines, rest_pats)
+  end
 
-        true ->
-          lines
-      end
+  defp compile_line_patterns(tokens, raw_start, raw_end) do
+    raw_lines = split_tokens_by_lf(tokens)
+    last_idx = length(raw_lines) - 1
 
-    leading_wild? = match?([:wildcard | _], tokens)
-    trailing_wild? = match?([:wildcard | _], Enum.reverse(tokens))
+    raw_lines
+    |> Enum.with_index()
+    |> Enum.map(fn {line_tokens, idx} ->
+      collapsed = collapse_wildcards(line_tokens)
+      leading_wild? = match?([:wildcard | _], collapsed)
+      trailing_wild? = match?([:wildcard | _], Enum.reverse(collapsed))
 
-    segments =
-      Enum.flat_map(tokens, fn
-        {:lit, text} when text != "" -> [text]
-        _ -> []
-      end)
+      segments =
+        Enum.flat_map(collapsed, fn
+          {:lit, text} when text != "" -> [text]
+          _ -> []
+        end)
 
-    anchored_start = raw_start and not leading_wild?
-    anchored_end = raw_end and not trailing_wild?
+      first_line? = idx == 0
+      last_line? = idx == last_idx
+      req_start = if first_line?, do: raw_start, else: true
+      req_end = if last_line?, do: raw_end, else: true
 
-    Enum.any?(candidate_lines, fn line ->
-      match_line_segments?(line, segments, anchored_start, anchored_end)
+      %{
+        segments: segments,
+        anchored_start: req_start and not leading_wild?,
+        anchored_end: req_end and not trailing_wild?
+      }
     end)
   end
 
-  defp match_line_segments?(_line, [], _anchored_start, _anchored_end), do: true
+  defp split_tokens_by_lf(tokens) do
+    {rev_lines, cur_rev} =
+      Enum.reduce(tokens, {[], []}, fn
+        :wildcard, {lines, cur} ->
+          {lines, [:wildcard | cur]}
+
+        {:lit, text}, {lines, cur} ->
+          case String.split(text, "\n") do
+            [single] ->
+              {lines, prepend_lit(cur, single)}
+
+            [first | rest] ->
+              completed = Enum.reverse(prepend_lit(cur, first))
+              {mid_lines, last_seg} = pop_last(rest)
+              mid_tokens = Enum.map(mid_lines, &prepend_lit([], &1))
+              {Enum.reverse(mid_tokens, [completed | lines]), prepend_lit([], last_seg)}
+          end
+      end)
+
+    Enum.reverse([Enum.reverse(cur_rev) | rev_lines])
+  end
+
+  defp prepend_lit(acc, ""), do: acc
+  defp prepend_lit(acc, text), do: [{:lit, text} | acc]
+
+  defp pop_last([only]), do: {[], only}
+
+  defp pop_last([head | tail]) do
+    {init, last} = pop_last(tail)
+    {[head | init], last}
+  end
+
+  defp match_line_pattern?(line, %{segments: [], anchored_start: true, anchored_end: true}) do
+    line == ""
+  end
+
+  defp match_line_pattern?(_line, %{segments: []}), do: true
+
+  defp match_line_pattern?(line, %{segments: segments, anchored_start: anchored_start, anchored_end: anchored_end}) do
+    match_line_segments?(line, segments, anchored_start, anchored_end)
+  end
 
   defp match_line_segments?(line, [first | rest], anchored_start, anchored_end) do
     cond do
@@ -262,124 +328,6 @@ defmodule SymmetryControl.Archive.ScanGrammar do
       case :binary.match(haystack, seg, scope: {pos, remaining}) do
         {found, len} -> match_segments?(haystack, rest, found + len, anchored_end)
         :nomatch -> false
-      end
-    end
-  end
-
-  # Fallback for patterns containing explicit literal `\n` characters: enforce
-  # zero `\n` bytes inside every `.*` wildcard gap in linear O(n) time.
-  defp match_tokens_full?(haystack, tokens, raw_start, raw_end) do
-    leading_wild? = match?([:wildcard | _], tokens)
-    trailing_wild? = match?([:wildcard | _], Enum.reverse(tokens))
-
-    segments =
-      Enum.flat_map(tokens, fn
-        {:lit, text} when text != "" -> [text]
-        _ -> []
-      end)
-
-    case segments do
-      [] ->
-        true
-
-      [first | rest] ->
-        cond do
-          raw_start and not leading_wild? ->
-            String.starts_with?(haystack, first) and
-              match_full_rest?(haystack, rest, byte_size(first), raw_end, trailing_wild?)
-
-          raw_start and leading_wild? ->
-            # Leading `^.*<first>` must reach `<first>` before the first `\n`.
-            limit = first_lf_pos(haystack, 0)
-
-            case find_segment_before(haystack, first, 0, limit) do
-              {:ok, next_pos} -> match_full_rest?(haystack, rest, next_pos, raw_end, trailing_wild?)
-              :nomatch -> false
-            end
-
-          true ->
-            match_full_unanchored?(haystack, first, rest, 0, raw_end, trailing_wild?)
-        end
-    end
-  end
-
-  defp match_full_unanchored?(haystack, first, rest, pos, raw_end, trailing_wild?) do
-    remaining = byte_size(haystack) - pos
-
-    if remaining < byte_size(first) do
-      false
-    else
-      case :binary.match(haystack, first, scope: {pos, remaining}) do
-        {found, len} ->
-          if match_full_rest?(haystack, rest, found + len, raw_end, trailing_wild?) do
-            true
-          else
-            # Advance past the next `\n` after `found` so we never do O(n^2) retries
-            # within the same line while preserving linear-time completeness.
-            next_lf = first_lf_pos(haystack, found + len)
-
-            if next_lf < byte_size(haystack) do
-              match_full_unanchored?(haystack, first, rest, next_lf + 1, raw_end, trailing_wild?)
-            else
-              false
-            end
-          end
-
-        :nomatch ->
-          false
-      end
-    end
-  end
-
-  defp match_full_rest?(haystack, [], pos, true, false), do: pos == byte_size(haystack)
-
-  defp match_full_rest?(haystack, [], pos, true, true) do
-    first_lf_pos(haystack, pos) == byte_size(haystack)
-  end
-
-  defp match_full_rest?(_haystack, [], _pos, false, _trailing_wild?), do: true
-
-  defp match_full_rest?(haystack, [last], pos, true, false) do
-    hay_len = byte_size(haystack)
-    seg_len = byte_size(last)
-    start = hay_len - seg_len
-    start >= pos and binary_part(haystack, start, seg_len) == last and first_lf_pos(haystack, pos) >= start
-  end
-
-  defp match_full_rest?(haystack, [seg | rest], pos, raw_end, trailing_wild?) do
-    limit = first_lf_pos(haystack, pos)
-
-    case find_segment_before(haystack, seg, pos, limit) do
-      {:ok, next_pos} -> match_full_rest?(haystack, rest, next_pos, raw_end, trailing_wild?)
-      :nomatch -> false
-    end
-  end
-
-  defp first_lf_pos(haystack, pos) do
-    remaining = byte_size(haystack) - pos
-
-    if remaining <= 0 do
-      byte_size(haystack)
-    else
-      case :binary.match(haystack, "\n", scope: {pos, remaining}) do
-        {lf_pos, 1} -> lf_pos
-        :nomatch -> byte_size(haystack)
-      end
-    end
-  end
-
-  defp find_segment_before(haystack, seg, pos, max_start) do
-    seg_len = byte_size(seg)
-    hay_len = byte_size(haystack)
-    scope_end = min(hay_len, max_start + seg_len)
-    scope_len = scope_end - pos
-
-    if scope_len < seg_len do
-      :nomatch
-    else
-      case :binary.match(haystack, seg, scope: {pos, scope_len}) do
-        {found, len} when found <= max_start -> {:ok, found + len}
-        _ -> :nomatch
       end
     end
   end

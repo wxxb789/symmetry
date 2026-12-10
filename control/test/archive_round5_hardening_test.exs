@@ -358,13 +358,16 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
     )
   end
 
-  test "P2-3: live PG 18.6 boundary test for 1e3 (4B), 1e-3 (5B), 1e1 (4B), and 1e-20 (23B) at 16,383 / 16,384 / 16,385 bytes",
+  test "P2-3: live PG 18.6 boundary test for 1e3 (4B), 1.2e3 (4B), 1e-3 (5B), 1e1 (4B), 1e-20 (23B), 1.5e2 (5B), and 1.25e4 (5B) at 16,383 / 16,384 / 16,385 bytes",
        ctx do
     cases = [
       {"1e3", 1.0e3, "1000", 4},
+      {"1.2e3", 1.2e3, "1200", 4},
       {"1e-3", 1.0e-3, "0.001", 5},
       {"1e1", 10.0, "10.0", 4},
-      {"1e-20", 1.0e-20, "0.000000000000000000010", 23}
+      {"1e-20", 1.0e-20, "0.000000000000000000010", 23},
+      {"1.5e2", 1.5e2, "150.0", 5},
+      {"1.25e4", 1.25e4, "12500", 5}
     ]
 
     for {raw_lexeme, float_val, expected_pg_num, num_bytes} <- cases do
@@ -446,6 +449,24 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
     assert {:ok, esc_star} = ScanGrammar.compile("foo\\*bar")
     assert esc_star.("foo*bar", "")
     refute esc_star.("fooXYZbar", "")
+
+    # Literal-LF patterns MUST retain overlapping candidate starts before LF
+    # while keeping `.*` non-dotall (matching Go regexp / default RE2).
+    assert {:ok, lf_overlap} = ScanGrammar.compile("a\nx.*end")
+    assert lf_overlap.("a\nx a\nx end", "")
+    refute lf_overlap.("a\nx\nend", "")
+    assert lf_overlap.("prefix a\nx middle end\ntrailing", "")
+    refute lf_overlap.("a\nx middle\nend", "")
+
+    # Multi-LF and anchored literal-LF semantics match default RE2.
+    assert {:ok, multi_lf} = ScanGrammar.compile("a\n\nb")
+    assert multi_lf.("xxa\n\nbxx", "")
+    refute multi_lf.("xxa\nz\nbxx", "")
+
+    assert {:ok, anchored_lf} = ScanGrammar.compile("^a\nx.*end$")
+    assert anchored_lf.("a\nx mid end", "")
+    refute anchored_lf.("z\na\nx mid end", "")
+    refute anchored_lf.("a\nx mid end\nz", "")
   end
 
   test "P2-5: PG ts_headline is sole FTS span authority (raft vs aircraft) and literal sentinel bytes cannot spoof spans",
@@ -530,16 +551,18 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
 
     t_ids = Enum.map(seed_resp["sessions"], fn s -> hd(s["turns"])["turn_id"] end)
 
-    # Synchronize a competing transaction holding FOR UPDATE ONLY on session A
-    # (`uuid_a < uuid_b`, NOT session B!) while Ingest sends `[native_b, native_a]`
-    # (opposite native-key order!).
-    # - Under the old native-key-first upsert, Ingest would lock B first (succeeding
-    #   on B before blocking on A) and deadlock with a transaction holding A that
-    #   then requests B.
-    # - With read-only resolve + canonical ascending UUID `FOR UPDATE`, Ingest
-    #   MUST block immediately on session A (`uuid_a`) BEFORE acquiring any lock
-    #   on session B (`uuid_b`) — so the holder of A can STILL acquire `FOR UPDATE NOWAIT`
-    #   on B while Ingest is waiting!
+    # Deterministic real-Quarantine vs reverse-order-Ingest lock-order witness:
+    # 1. Connection 1 holds FOR UPDATE ONLY on session B (`uuid_a < uuid_b`,
+    #    `native_b < native_a`).
+    # 2. Connection 2 runs real `Quarantine.quarantine/2` on `[t_a, t_b]`:
+    #    Quarantine acquires session A first (`NOWAIT` probe on A fails!) and
+    #    blocks on Connection 1 holding session B.
+    # 3. Connection 3 runs reverse-order `Ingest.ingest/2` targeting `[native_b, native_a]`:
+    #    Ingest MUST block specifically on Connection 2 (Quarantine holding A!),
+    #    proving BOTH Quarantine AND Ingest lock sessions in canonical ascending
+    #    UUID order (`A` then `B`) regardless of native-key order!
+    # 4. Connection 1 releases B -> BOTH real Quarantine and Ingest complete cleanly
+    #    with zero deadlocks.
     parent = self()
 
     holder_task =
@@ -547,35 +570,59 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
         :ok = Sandbox.checkout(Repo, sandbox: false)
 
         try do
-          {:ok, :acquired_b_while_ingest_blocked_on_a} =
+          {:ok, :released_b} =
             Repo.transaction(fn ->
               %{rows: [[holder_pid]]} = Repo.query!("SELECT pg_backend_pid()")
 
-              # Lock ONLY session A (`uuid_a`) first — session B is intentionally unlocked!
-              Repo.query!("SELECT id FROM collected_sessions WHERE id = $1::uuid FOR UPDATE", [Ecto.UUID.dump!(uuid_a)])
-              send(parent, {:locked_only_a, self(), holder_pid})
+              # Step 1: Lock ONLY session B (`uuid_b`) — session A is intentionally unlocked!
+              Repo.query!("SELECT id FROM collected_sessions WHERE id = $1::uuid FOR UPDATE", [Ecto.UUID.dump!(uuid_b)])
+              send(parent, {:locked_only_b, self(), holder_pid})
 
               receive do
-                {:acquire_b_nowait, ^parent} -> :ok
+                {:release_b, ^parent} -> :ok
               after
-                5_000 -> raise "timed out waiting for ingest to block on session A"
+                8_000 -> raise "timed out waiting for quarantine + ingest lock witness"
               end
 
-              # Proves Ingest did NOT lock session B first (native-key order)!
-              %{rows: [[_]]} =
-                Repo.query!("SELECT id FROM collected_sessions WHERE id = $1::uuid FOR UPDATE NOWAIT", [
-                  Ecto.UUID.dump!(uuid_b)
-                ])
-
-              :acquired_b_while_ingest_blocked_on_a
+              :released_b
             end)
         after
           Sandbox.checkin(Repo)
         end
       end)
 
-    assert_receive {:locked_only_a, holder_pid_elixir, holder_pg_pid}, 3_000
+    assert_receive {:locked_only_b, holder_pid_elixir, holder_pg_pid}, 3_000
 
+    # Step 2: Start real Quarantine targeting both sessions A and B.
+    quarantine_task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          Quarantine.quarantine(ctx.user_credential, %{
+            "schema_version" => "symmetry.v2.archive_quarantine_request",
+            "turn_ids" => t_ids
+          })
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    # Wait until real Quarantine is blocked on holder_pg_pid (holding B), and record Quarantine's PG PID!
+    assert eventually(fn -> blocked_pids_by(holder_pg_pid, "collected_sessions") != [] end)
+    [quarantine_pg_pid] = blocked_pids_by(holder_pg_pid, "collected_sessions")
+
+    # Verify Quarantine already holds session A (`FOR UPDATE NOWAIT` on A MUST fail with lock_not_available `55P03`)!
+    assert_raise Postgrex.Error, ~r/lock_not_available|could not obtain lock/, fn ->
+      Repo.transaction(fn ->
+        Repo.query!(
+          "SELECT id FROM collected_sessions WHERE id = $1::uuid FOR UPDATE NOWAIT",
+          [Ecto.UUID.dump!(uuid_a)]
+        )
+      end)
+    end
+
+    # Step 3: Start reverse-order Ingest (`[native_b, native_a]`).
     ingest_task =
       Task.async(fn ->
         :ok = Sandbox.checkout(Repo, sandbox: false)
@@ -593,21 +640,18 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
         end
       end)
 
-    # Verify Ingest is specifically blocked waiting on `holder_pg_pid` (which holds ONLY session A)!
-    assert eventually(fn -> blocked_by_pid?(holder_pg_pid, "collected_sessions") end)
+    # Verify reverse-order Ingest is specifically blocked on `quarantine_pg_pid` (holding A!),
+    # NOT on `holder_pg_pid` (holding B) — proving Ingest requests A before B!
+    assert eventually(fn -> blocked_pids_by(quarantine_pg_pid, "collected_sessions") != [] end)
+    assert blocked_pids_by(holder_pg_pid, "collected_sessions") == [quarantine_pg_pid]
 
-    send(holder_pid_elixir, {:acquire_b_nowait, parent})
-    assert {:ok, :acquired_b_while_ingest_blocked_on_a} = Task.await(holder_task, 10_000)
+    # Step 4: Release B and verify BOTH real Quarantine and reverse-order Ingest complete cleanly!
+    send(holder_pid_elixir, {:release_b, parent})
+    assert {:ok, :released_b} = Task.await(holder_task, 10_000)
+    assert {:ok, %{"quarantined_turns" => 2}} = Task.await(quarantine_task, 10_000)
     assert {:ok, %{"sessions" => [out_b, out_a]}} = Task.await(ingest_task, 10_000)
     assert out_b["native_session_id"] == native_b
     assert out_a["native_session_id"] == native_a
-
-    # Also verify Quarantine succeeds cleanly on the seeded turns.
-    assert {:ok, %{"quarantined_turns" => 2}} =
-             Quarantine.quarantine(ctx.user_credential, %{
-               "schema_version" => "symmetry.v2.archive_quarantine_request",
-               "turn_ids" => t_ids
-             })
 
     # P2-6 (Round 6): Existing non-null repository affinity MUST be preserved!
     # Ingesting turn 1 under repo A and turn 2 with the same native_session_id
@@ -790,20 +834,21 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
     count > 0
   end
 
-  defp blocked_by_pid?(blocker_pg_pid, marker) do
-    %{rows: [[count]]} =
+  defp blocked_pids_by(blocker_pg_pid, marker) do
+    %{rows: rows} =
       Repo.query!(
         """
-        SELECT count(*)
+        SELECT pid
         FROM pg_stat_activity
         WHERE wait_event_type = 'Lock'
           AND query ILIKE '%' || $2 || '%'
           AND $1 = ANY(pg_blocking_pids(pid))
+        ORDER BY pid
         """,
         [blocker_pg_pid, marker]
       )
 
-    count > 0
+    Enum.map(rows, fn [pid] -> pid end)
   end
 
   defp with_env(overrides, fun) do

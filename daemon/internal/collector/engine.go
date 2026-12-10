@@ -866,7 +866,11 @@ func (e *Engine) drainOutboxLocked(ctx context.Context, stage OutboxStage, clear
 				// isolated split oversized record fails terminally on any chunk
 				// (including chunk 0), retire the entire oversized record while
 				// preserving already-ACKed turn_seq coordinates.
-				if canRetireOversizedRejectedBatch(stage, index) {
+				// P2-1: NEVER retire/discard when a prior upload attempt left an
+				// unresolved in_flight_batch marker — a later edge/413 rejection
+				// does not prove the earlier attempt failed, and retirement would
+				// reconcile from stale Acked and drop an accepted batch.
+				if !priorUnresolved && canRetireOversizedRejectedBatch(stage, index) {
 					e.onError(fmt.Errorf("source %s: terminal upload rejection for oversized single-line batch %s: %w", stage.SourceID, batchID, err))
 					skipCursor := retiredRejectedCursor(stage)
 					if derr := e.cursors.DiscardOutbox(ctx, stage.SourceID, stage.StageID, &skipCursor); derr != nil {

@@ -345,6 +345,103 @@ func TestEngineSettleFailurePreservesInFlightMarkerAndBlocksRevokedDiscard(t *te
 	}
 }
 
+// P2-1 (Round 7): Two-attempt fault canary on an isolated oversized single-line
+// stage. Attempt 1 returns ErrUploadOutcomeUncertain (persisting in_flight_batch);
+// attempt 2 returns a wrapped HTTP 413 PermanentRejectError. The engine MUST NOT
+// call DiscardOutbox on a retry with a prior unresolved marker — the stage and
+// its in_flight_batch marker MUST remain preserved/blocked on disk.
+func TestEnginePreservesUnresolvedOversizedStageOnTerminalRetry(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "collector-oversized-retry.db")
+
+	store, err := OpenSQLiteCursorStore(dbPath)
+	if err != nil {
+		t.Fatalf("OpenSQLiteCursorStore: %v", err)
+	}
+	defer store.Close()
+
+	const sourceID = "src-p2-1-oversized-413"
+	const batchID = "55555555-5555-4555-8555-555555555551"
+	stage := OutboxStage{
+		SourceID:            sourceID,
+		StageID:             "stage-p2-1-oversized-413",
+		OversizedSingleLine: true,
+		Auth: OutboxAuthRef{
+			Kind:            "claude",
+			NativeSessionID: "sess-p2-1-oversized",
+			AuthFingerprint: "fp-oversized",
+			Binding:         Binding{Origin: OriginLocalAdhoc, RepositorySlug: "org/repo-a"},
+		},
+		BaseCursor: SourceCursor{SourceID: sourceID},
+		Cursor:     testCursor(sourceID, 256, 1),
+		Batches: []EncodedBatch{{
+			BatchID:           batchID,
+			IncarnationSeq:    1,
+			TurnCount:         1,
+			FirstTurnSeq:      1,
+			LastTurnSeq:       1,
+			DecompressedBytes: 64,
+			CompressedBytes:   32,
+			Payload:           []byte("oversized-payload"),
+		}},
+		BatchWatermarks: []BatchWatermark{{
+			OversizedIsolated: true,
+		}},
+	}
+	if err := store.StageOutbox(ctx, stage, 0); err != nil {
+		t.Fatalf("StageOutbox: %v", err)
+	}
+
+	var attempt atomic.Int32
+	uploader := UploaderFunc(func(_ context.Context, _ EncodedBatch) error {
+		switch attempt.Add(1) {
+		case 1:
+			return ErrUploadOutcomeUncertain
+		default:
+			return &PermanentRejectError{
+				Reason: "control rejected archive batch",
+				Err:    &UploadRejection{Status: http.StatusRequestEntityTooLarge, Code: "compressed_body_too_large"},
+			}
+		}
+	})
+
+	eng, err := NewEngine(EngineOptions{
+		InstanceID: "11111111-1111-4111-8111-111111111111",
+		Providers:  []Provider{stubNoopProvider{}},
+		Authority:  &stubVerdictAuthority{verdict: OutboxAuthAllowed},
+		Scrubber:   noopScrubber{},
+		Cursors:    store,
+		Uploader:   uploader,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	// Attempt 1: uncertain outcome persists in_flight_batch.
+	if err := eng.UploadPending(ctx); err == nil {
+		t.Fatalf("attempt 1: expected error, got nil")
+	}
+	afterAttempt1, pending1, err := store.LoadOutbox(ctx, sourceID)
+	if err != nil || !pending1 || afterAttempt1.InFlightBatch == nil || afterAttempt1.InFlightBatch.BatchID != batchID {
+		t.Fatalf("attempt 1: expected persisted in_flight_batch=%s, pending=%v stage=%+v err=%v", batchID, pending1, afterAttempt1, err)
+	}
+
+	// Attempt 2: wrapped HTTP 413 PermanentRejectError MUST NOT discard the unresolved stage!
+	if err := eng.UploadPending(ctx); err == nil {
+		t.Fatalf("attempt 2: expected terminal error preserving unresolved stage, got nil")
+	}
+	afterAttempt2, pending2, err := store.LoadOutbox(ctx, sourceID)
+	if err != nil || !pending2 {
+		t.Fatalf("attempt 2: unresolved stage MUST NOT be discarded on 413 retry: pending=%v err=%v", pending2, err)
+	}
+	if afterAttempt2.InFlightBatch == nil || afterAttempt2.InFlightBatch.BatchID != batchID {
+		t.Fatalf("attempt 2: in_flight_batch marker lost: %+v", afterAttempt2.InFlightBatch)
+	}
+	if afterAttempt2.Blocked == nil {
+		t.Fatalf("attempt 2: expected stage to be persisted as blocked, got nil")
+	}
+}
+
 // P2-3: Plain float exponents like `1e1` serialize via Control's Jason as `10.0`
 // (4B), `1e3` as `1.0e3` -> PG `1000` (4B), `1e-3` as `0.001` (5B), and `1e-20`
 // as `1.0e-20` -> PG `0.000000000000000000010` (23B).
@@ -355,9 +452,12 @@ func TestPGJSONBNumberBytesExactPG18ParityBoundaries(t *testing.T) {
 		wantBytes int
 	}{
 		{raw: "1e3", wantBytes: 4},    // OTP 1.0e3 -> PG 1000
+		{raw: "1.2e3", wantBytes: 4},  // OTP 1.2e3 -> PG 1200
 		{raw: "1e-3", wantBytes: 5},   // OTP 0.001 -> PG 0.001
 		{raw: "1e1", wantBytes: 4},    // OTP 10.0  -> PG 10.0
 		{raw: "1e-20", wantBytes: 23}, // OTP 1.0e-20 -> PG 0.000000000000000000010
+		{raw: "1.5e2", wantBytes: 5},  // OTP 150.0 -> PG 150.0
+		{raw: "1.25e4", wantBytes: 5}, // OTP 1.25e4 -> PG 12500
 	}
 
 	for _, numCase := range cases {
