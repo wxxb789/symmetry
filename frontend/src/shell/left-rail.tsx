@@ -1,0 +1,134 @@
+import type { JSX } from "@solidjs/web";
+import { For, Show, useContext } from "solid-js";
+import { BrandGlyph, Icon, type IconName } from "./icons.tsx";
+import { ShellContext } from "./shell-state.ts";
+
+export interface ActiveWorkroom {
+  readonly id: string;
+  readonly title: string;
+  readonly harness: "CX" | "CC" | "OMP";
+  readonly state: "streaming" | "idle" | "attention";
+}
+
+const NAV: readonly { readonly href: string; readonly label: string; readonly icon: IconName }[] = [
+  { href: "/portal/inbox", label: "Inbox", icon: "inbox" },
+  { href: "/portal/workrooms", label: "Workrooms", icon: "terminal" },
+  { href: "/portal/projects", label: "Projects & Tasks", icon: "layers" },
+  { href: "/portal/sessions", label: "Sessions & Memory", icon: "history" },
+  { href: "/portal/instances", label: "Instances & Harness", icon: "server" },
+];
+
+const DOT: Record<ActiveWorkroom["state"], string> = {
+  streaming: "bg-primary jewel-sapphire breathe-pulse",
+  idle: "bg-emerald",
+  attention: "bg-amber jewel-amber",
+};
+
+export function LeftRail(props: {
+  readonly userName: string;
+  readonly onlineCount: number | null;
+  readonly workrooms: readonly ActiveWorkroom[];
+  readonly paletteTrigger: JSX.Element;
+}): JSX.Element {
+  const shell = useContext(ShellContext);
+  const collapsed = (): boolean => shell.railCollapsed();
+  return (
+    <aside
+      aria-label="Primary navigation"
+      class={[
+        "frosted-xl flex h-full shrink-0 select-none flex-col justify-between border-r border-hairline bg-rail/80 transition-[width] duration-spring ease-spring",
+        collapsed() ? "w-[52px]" : "w-[224px]",
+      ]}
+    >
+      <div class="min-h-0 overflow-y-auto overflow-x-hidden">
+        <div class={["flex items-start justify-between gap-sm pb-md pt-lg", collapsed() ? "px-sm" : "px-lg"]}>
+          <Show when={!collapsed()}>
+            <div class="flex flex-col gap-xs">
+              <div class="flex items-center gap-sm">
+                <div class="flex size-6 items-center justify-center rounded-xs bg-surface-float milled-bevel">
+                  <BrandGlyph />
+                </div>
+                <span class="text-title-md text-on-rail">Symmetry</span>
+              </div>
+              <div class="flex items-center gap-xs pl-xs">
+                <span class={["size-1.5 shrink-0 rounded-full", props.onlineCount === null ? "bg-ink-muted" : "bg-emerald jewel-emerald breathe-pulse"]} aria-hidden="true" />
+                <span class="text-label-sm tabular-nums text-ink-secondary">
+                  {props.onlineCount === null ? "Core · connecting" : `Core · ${String(props.onlineCount)} online`}
+                </span>
+              </div>
+            </div>
+          </Show>
+          <button
+            type="button"
+            aria-label={collapsed() ? "Expand navigation rail" : "Collapse navigation rail"}
+            aria-keyshortcuts="Meta+Backslash Control+Backslash"
+            aria-expanded={collapsed() ? "false" : "true"}
+            class="inline-flex size-9 shrink-0 items-center justify-center rounded-xs text-ink-secondary transition-colors duration-spring ease-spring hover:bg-surface-float hover:text-on-rail"
+            onClick={() => shell.toggleRail()}
+          >
+            <Icon name="dock" />
+          </button>
+        </div>
+
+        <nav aria-label="Workspace sections" class="flex flex-col gap-xs p-sm">
+          <For each={NAV}>
+            {(item) => (
+              <a
+                href={item.href}
+                title={collapsed() ? item.label : undefined}
+                class="flex min-h-9 items-center gap-sm rounded-sm border border-transparent px-sm text-ink-secondary transition-colors duration-spring ease-spring hover:bg-surface-float/60 hover:text-on-rail data-active:bg-surface-float data-active:text-on-rail data-active:milled-bevel"
+              >
+                <Icon name={item.icon} class="shrink-0" />
+                <span class={["truncate text-label-md", { "sr-only": collapsed() }]}>{item.label}</span>
+              </a>
+            )}
+          </For>
+        </nav>
+
+        <Show when={!collapsed() && props.workrooms.length > 0}>
+          <div class="mt-lg px-sm">
+            <h2 class="px-sm pb-xs text-label-xs uppercase text-ink-secondary">Active Workrooms</h2>
+            <ul class="flex flex-col gap-xs">
+              <For each={props.workrooms}>
+                {(room) => (
+                  <li>
+                    <a
+                      href={`/portal/workrooms/${encodeURIComponent(room.id)}`}
+                      class="flex min-h-9 items-center justify-between gap-xs rounded-sm border border-transparent px-sm text-ink-secondary transition-colors duration-spring ease-spring hover:bg-surface-float/50 hover:text-on-rail data-active:bg-surface-float/80 data-active:text-on-rail data-active:milled-bevel"
+                    >
+                      <span class="flex min-w-0 items-center gap-sm">
+                        <span class={["size-1.5 shrink-0 rounded-full", DOT[room.state]]} aria-hidden="true" />
+                        <span class="truncate text-label-sm">{room.title}</span>
+                      </span>
+                      <span class="shrink-0 font-mono text-mono-xs tabular-nums">{room.harness}</span>
+                    </a>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </div>
+        </Show>
+      </div>
+
+      <footer class={["m-sm flex items-center justify-between gap-xs rounded bg-surface-float/70 p-sm milled-bevel", { "flex-col": collapsed() }]}>
+        <div class="flex min-w-0 items-center gap-sm">
+          <div class="flex size-6 shrink-0 items-center justify-center rounded-full border border-primary/40 bg-surface text-label-xs text-on-surface" aria-hidden="true">
+            {props.userName.slice(0, 1).toUpperCase()}
+          </div>
+          <span class={["truncate text-label-sm text-on-rail", { "sr-only": collapsed() }]}>{props.userName}</span>
+        </div>
+        <div class={["flex items-center gap-xs", { "flex-col": collapsed() }]}>
+          {props.paletteTrigger}
+          <button
+            type="button"
+            aria-label={shell.theme() === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+            class="inline-flex size-9 items-center justify-center rounded-xs bg-surface text-ink-secondary milled-bevel hover:text-on-rail"
+            onClick={() => shell.toggleTheme()}
+          >
+            <Icon name={shell.theme() === "dark" ? "moon" : "sun"} size={14} />
+          </button>
+        </div>
+      </footer>
+    </aside>
+  );
+}

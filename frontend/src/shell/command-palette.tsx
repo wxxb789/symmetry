@@ -1,0 +1,73 @@
+import type { JSX } from "@solidjs/web";
+import { useNavigate } from "@solidjs/router";
+import { createSignal, onSettled, useContext } from "solid-js";
+import { CommandMenu, type CommandEntry } from "../primitives/command.tsx";
+import { Dialog, DialogShortcut, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
+import { ShellContext } from "./shell-state.ts";
+
+const ENTRIES: readonly CommandEntry[] = [
+  { value: "go:inbox", label: "Go to Inbox", group: "Navigate" },
+  { value: "go:workrooms", label: "Go to Workrooms", group: "Navigate" },
+  { value: "go:projects", label: "Go to Projects & Tasks", group: "Navigate" },
+  { value: "go:sessions", label: "Go to Sessions & Memory", group: "Navigate" },
+  { value: "go:instances", label: "Go to Instances & Harness", group: "Navigate" },
+  { value: "view:theme", label: "Toggle light / dark theme", group: "View" },
+  { value: "view:rail", label: "Collapse or expand navigation rail", group: "View", hint: "⌘\\" },
+  { value: "view:inspector", label: "Show or hide context inspector", group: "View", hint: "⌘I" },
+  { value: "view:text-up", label: "Increase text size", group: "View" },
+  { value: "view:text-down", label: "Decrease text size", group: "View" },
+];
+
+export function CommandPalette(): JSX.Element {
+  const shell = useContext(ShellContext);
+  const navigate = useNavigate();
+  const controller = createDialogController();
+  const [open, setOpen] = createSignal(false);
+  let returnFocus: HTMLElement | null = null;
+
+  const onKey = (event: KeyboardEvent): void => {
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || open()) return;
+    event.preventDefault();
+    returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setOpen(true);
+  };
+  onSettled(() => {
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const run = (value: string): void => {
+    setOpen(false);
+    if (value.startsWith("go:")) navigate(`/portal/${value.slice(3)}`);
+    else if (value === "view:theme") shell.toggleTheme();
+    else if (value === "view:rail") shell.toggleRail();
+    else if (value === "view:inspector") shell.setInspectorOpen(!shell.inspectorOpen());
+    else if (value === "view:text-up") shell.stepTextScale(0.05);
+    else if (value === "view:text-down") shell.stepTextScale(-0.05);
+  };
+
+  return (
+    <Dialog
+      controller={controller}
+      open={open()}
+      onOpenChange={(next: boolean) => {
+        if (next && returnFocus === null) returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setOpen(next);
+      }}
+      onOpenChangeComplete={(next: boolean) => {
+        if (next) return;
+        const target = returnFocus;
+        returnFocus = null;
+        if (target?.isConnected === true) target.focus();
+      }}
+    >
+      <DialogTrigger class="inline-flex h-9 items-center rounded-xs border border-hairline bg-surface px-xs font-mono text-mono-xs tabular-nums text-ink-secondary hover:text-on-rail">
+        <span class="sr-only">Open command palette</span>
+        <DialogShortcut shortcut="mod+k" />
+      </DialogTrigger>
+      <DialogSurface title="Command palette" hideTitle initialFocus="input">
+        <CommandMenu entries={ENTRIES} onRun={run} placeholder="Type a command or search…" />
+      </DialogSurface>
+    </Dialog>
+  );
+}

@@ -1,0 +1,299 @@
+/*
+ * Styling engine: Tailwind CSS 4 (@tailwindcss/vite), locked by the Step 1B spike
+ * (StyleX failed the < 100 ms HMR criterion). Utilities map onto the engine-agnostic
+ * custom properties in tokens.css; `@theme inline reference` keeps Tailwind from
+ * re-declaring them, so `<html data-theme>` stays the single theme switch.
+ */
+@layer ui-sdk;
+@import "tailwindcss" source("../");
+@import "./tokens.css";
+@import "../primitives/primitives.css";
+
+@theme inline reference {
+  --color-*: initial;
+  --color-canvas: var(--color-canvas);
+  --color-on-canvas: var(--color-on-canvas);
+  --color-rail: var(--color-rail);
+  --color-on-rail: var(--color-on-rail);
+  --color-surface: var(--color-surface);
+  --color-on-surface: var(--color-on-surface);
+  --color-surface-float: var(--color-surface-float);
+  --color-code-well: var(--color-code-well);
+  --color-hairline: var(--color-hairline);
+  --color-ink-secondary: var(--color-ink-secondary);
+  --color-ink-muted: var(--color-ink-muted);
+  --color-primary: var(--color-primary);
+  --color-on-primary: var(--color-on-primary);
+  --color-emerald: var(--color-emerald);
+  --color-emerald-tint: var(--color-emerald-tint);
+  --color-amber: var(--color-amber);
+  --color-amber-tint: var(--color-amber-tint);
+  --color-amber-ink: var(--color-amber-ink);
+  --color-rose: var(--color-rose);
+  --color-rose-tint: var(--color-rose-tint);
+  --color-transparent: transparent;
+  --color-current: currentColor;
+
+  --spacing-xs: var(--space-xs);
+  --spacing-sm: var(--space-sm);
+  --spacing-md: var(--space-md);
+  --spacing-lg: var(--space-lg);
+  --spacing-xl: var(--space-xl);
+  --spacing-2xl: var(--space-2xl);
+
+  --radius-xs: var(--radius-xs);
+  --radius-sm: var(--radius-sm);
+  --radius: var(--radius-default);
+  --radius-md: var(--radius-md);
+  --radius-lg: var(--radius-lg);
+
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+
+  /* §4 type scale in rem so Dynamic Text Size (90%–120%) scales every surface. */
+  --text-title-md: 0.9375rem;
+  --text-title-md--line-height: 1.25rem;
+  --text-title-md--letter-spacing: -0.025em;
+  --text-title-md--font-weight: 600;
+  --text-title-sm: 0.8125rem;
+  --text-title-sm--line-height: 1.125rem;
+  --text-title-sm--letter-spacing: -0.015em;
+  --text-title-sm--font-weight: 600;
+  --text-body-md: 0.875rem;
+  --text-body-md--line-height: 1.375rem;
+  --text-body-md--letter-spacing: -0.005em;
+  --text-body-sm: 0.8125rem;
+  --text-body-sm--line-height: 1.1875rem;
+  --text-label-md: 0.8125rem;
+  --text-label-md--line-height: 1.125rem;
+  --text-label-md--font-weight: 500;
+  --text-label-sm: 0.75rem;
+  --text-label-sm--line-height: 1rem;
+  --text-label-sm--letter-spacing: 0.01em;
+  --text-label-sm--font-weight: 500;
+  --text-label-xs: 0.6875rem;
+  --text-label-xs--line-height: 0.875rem;
+  --text-label-xs--letter-spacing: 0.04em;
+  --text-label-xs--font-weight: 500;
+  --text-mono-sm: 0.75rem;
+  --text-mono-sm--line-height: 1.125rem;
+  --text-mono-xs: 0.6875rem;
+  --text-mono-xs--line-height: 1rem;
+
+  --ease-spring: var(--ease-spring);
+}
+
+@keyframes breathe-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  body {
+    margin: 0;
+    background: var(--color-canvas);
+    color: var(--color-on-surface);
+    font-family: var(--font-sans);
+    font-optical-sizing: auto;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--color-primary) 22%, transparent);
+    color: var(--color-on-surface);
+  }
+  code,
+  kbd,
+  pre,
+  time {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Signature surface recipes (visual-system-stitch.md §3). */
+@utility obsidian-grain {
+  background-image:
+    radial-gradient(ellipse 65% 200px at 50% 0%, var(--mist-top), transparent),
+    radial-gradient(ellipse 50% 140px at 50% 100%, var(--mist-bottom), transparent),
+    repeating-radial-gradient(circle at 17% 32%, var(--grain-a) 0px, transparent 1px, var(--grain-b) 2px);
+}
+@utility milled-bevel {
+  border: 1px solid var(--bevel-border);
+  border-top-color: var(--bevel-top);
+  box-shadow: var(--bevel-inset);
+}
+@utility dual-shadow {
+  box-shadow: var(--shadow-elevated);
+}
+@utility sapphire-sheen {
+  box-shadow: var(--shadow-sheen);
+}
+@utility jewel-emerald {
+  box-shadow: var(--halo-emerald);
+}
+@utility jewel-sapphire {
+  box-shadow: var(--halo-sapphire);
+}
+@utility jewel-amber {
+  box-shadow: var(--halo-amber);
+}
+@utility fade-hairline-left {
+  background: linear-gradient(90deg, transparent, var(--seam-ink));
+}
+@utility fade-hairline-right {
+  background: linear-gradient(90deg, var(--seam-ink), transparent);
+}
+@utility streaming-glow {
+  background: radial-gradient(ellipse 80% 70% at 15% 40%, var(--glow-stream), transparent 70%);
+}
+@utility composer-glow {
+  background: radial-gradient(ellipse 70% 100% at 50% 100%, var(--glow-composer), transparent 75%);
+}
+@utility breathe-pulse {
+  animation: breathe-pulse 2.4s var(--ease-spring) infinite;
+}
+@utility duration-spring {
+  transition-duration: var(--duration-spring);
+}
+@utility ease-spring {
+  transition-timing-function: var(--ease-spring);
+}
+/* Frosted fixed chrome only — never applied to virtualized rows (Gate 4 perf guard). */
+@utility frosted-xl {
+  backdrop-filter: blur(24px);
+}
+@utility frosted-md {
+  backdrop-filter: blur(12px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Untrusted-content rendering (safe-markdown.tsx); rows stay free of backdrop-filter. */
+@layer components {
+  .md-body {
+    display: grid;
+    gap: var(--space-sm);
+    text-wrap: pretty;
+    overflow-wrap: anywhere;
+  }
+  .md-p,
+  .md-heading {
+    margin: 0;
+  }
+  .md-heading {
+    font-weight: 600;
+    color: var(--color-on-surface);
+  }
+  .md-code {
+    padding: 0 var(--space-xs);
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--color-hairline);
+    background: var(--color-surface-float);
+    font: 400 0.75rem/1.125rem var(--font-mono);
+  }
+  .md-link {
+    color: var(--color-primary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .md-unsafe-link,
+  .md-image {
+    color: var(--color-ink-secondary);
+  }
+  .md-quote {
+    margin: 0;
+    padding-left: var(--space-md);
+    border-left: 2px solid var(--color-hairline);
+    color: var(--color-ink-secondary);
+  }
+  .md-list {
+    margin: 0;
+    padding-left: var(--space-xl);
+  }
+  .md-ul {
+    list-style: disc;
+  }
+  .md-ol {
+    list-style: decimal;
+  }
+  .md-hr {
+    border: 0;
+    border-top: 1px solid var(--color-hairline);
+  }
+  .md-table-wrap {
+    overflow-x: auto;
+  }
+  .md-table {
+    border-collapse: collapse;
+    font-size: 0.8125rem;
+  }
+  .md-table th,
+  .md-table td {
+    padding: var(--space-xs) var(--space-sm);
+    border: 1px solid var(--color-hairline);
+    text-align: left;
+  }
+  .code-well {
+    overflow: hidden;
+    border-radius: var(--radius-default);
+    background: var(--color-code-well);
+    border: 1px solid var(--bevel-border);
+    border-top-color: var(--bevel-top);
+    box-shadow: var(--bevel-inset);
+  }
+  .code-well-header {
+    display: flex;
+    justify-content: space-between;
+    padding: var(--space-xs) var(--space-md);
+    border-bottom: 1px solid var(--color-hairline);
+    background: color-mix(in oklab, var(--color-surface) 60%, transparent);
+    color: var(--color-ink-secondary);
+    font: 400 0.6875rem/1rem var(--font-mono);
+  }
+  .code-well-body {
+    margin: 0;
+    padding: var(--space-md);
+    overflow-x: auto;
+    font: 400 0.75rem/1.125rem var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--color-on-surface);
+  }
+  .code-line {
+    display: block;
+    min-height: 1.125rem;
+    white-space: pre;
+  }
+  :root[data-theme="dark"] .shiki-token {
+    color: var(--shiki-dark);
+  }
+  :root[data-theme="light"] .shiki-token {
+    color: var(--shiki-light);
+  }
+  [data-lens="skim"] .md-body {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+}

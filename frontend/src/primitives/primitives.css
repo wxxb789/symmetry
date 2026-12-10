@@ -1,0 +1,225 @@
+@layer components {
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .sym-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgb(12 13 16 / 0.55);
+    transition: opacity var(--duration-spring) var(--ease-spring);
+  }
+  :root[data-theme="light"] .sym-backdrop {
+    background: rgb(23 22 20 / 0.28);
+  }
+  .sym-backdrop[data-starting-style],
+  .sym-backdrop[data-ending-style] {
+    opacity: 0;
+  }
+
+  .sym-dialog,
+  .sym-popover {
+    color: var(--color-on-surface);
+    background: color-mix(in oklab, var(--color-surface-float) 94%, transparent);
+    border: 1px solid var(--bevel-border);
+    border-top-color: var(--bevel-top);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-elevated);
+    backdrop-filter: blur(24px);
+    font: 400 0.875rem/1.375rem var(--font-sans);
+    transition:
+      opacity var(--duration-spring) var(--ease-spring),
+      transform var(--duration-spring) var(--ease-spring);
+  }
+  .sym-dialog {
+    position: fixed;
+    top: 14vh;
+    left: 50%;
+    width: min(34rem, calc(100vw - 2rem));
+    max-height: 72vh;
+    translate: -50% 0;
+    padding: var(--space-lg);
+    display: grid;
+    gap: var(--space-md);
+    overflow: auto;
+  }
+  .sym-popover {
+    padding: var(--space-md);
+    max-width: 22rem;
+    display: grid;
+    gap: var(--space-sm);
+  }
+  .sym-dialog[data-starting-style],
+  .sym-dialog[data-ending-style],
+  .sym-popover[data-starting-style],
+  .sym-popover[data-ending-style] {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  .sym-dialog-title {
+    margin: 0;
+    font: 600 0.9375rem/1.25rem var(--font-sans);
+    letter-spacing: -0.025em;
+  }
+  .sym-dialog-description {
+    margin: 0;
+    color: var(--color-ink-secondary);
+    font-size: 0.8125rem;
+    line-height: 1.1875rem;
+  }
+
+  .sym-tablist {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    gap: var(--space-xl);
+  }
+  .sym-tab {
+    min-height: 2.25rem;
+    padding: 0 0 var(--space-md);
+    background: none;
+    border: 0;
+    color: var(--color-ink-secondary);
+    font: 500 0.75rem/1rem var(--font-sans);
+    letter-spacing: 0.01em;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    transition: color var(--duration-spring) var(--ease-spring);
+  }
+  .sym-tab:hover,
+  .sym-tab[data-selected] {
+    color: var(--color-on-surface);
+  }
+  .sym-tab-indicator {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    height: 2px;
+    width: var(--active-tab-width);
+    transform: translateX(var(--active-tab-left));
+    background: var(--color-primary);
+    border-radius: 9999px;
+    transition:
+      transform var(--duration-spring) var(--ease-spring),
+      width var(--duration-spring) var(--ease-spring);
+  }
+
+  .sym-segmented {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    padding: var(--space-xs);
+    border-radius: var(--radius-sm);
+    background: var(--color-canvas);
+    border: 1px solid var(--color-hairline);
+  }
+  .sym-segment {
+    position: relative;
+    z-index: 1;
+    padding: var(--space-xs) var(--space-sm);
+    background: none;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    color: var(--color-ink-secondary);
+    font: 500 0.75rem/1rem var(--font-sans);
+    cursor: pointer;
+    transition: color var(--duration-spring) var(--ease-spring);
+  }
+  .sym-segment[data-selected],
+  .sym-segment:hover {
+    color: var(--color-on-surface);
+  }
+  .sym-segmented-indicator {
+    position: absolute;
+    top: var(--active-item-top, var(--space-xs));
+    left: 0;
+    width: var(--active-item-width);
+    height: var(--active-item-height);
+    transform: translateX(var(--active-item-left));
+    background: var(--color-surface-float);
+    border: 1px solid var(--bevel-border);
+    border-top-color: var(--bevel-top);
+    box-shadow: var(--bevel-inset);
+    border-radius: var(--radius-xs);
+    transition:
+      transform var(--duration-spring) var(--ease-spring),
+      width var(--duration-spring) var(--ease-spring);
+  }
+
+  .sym-command {
+    display: grid;
+    gap: var(--space-sm);
+  }
+  .sym-command-input {
+    width: 100%;
+    min-height: 2.25rem;
+    padding: 0 var(--space-md);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--color-hairline);
+    background: var(--color-code-well);
+    color: var(--color-on-surface);
+    font: 400 0.875rem var(--font-sans);
+  }
+  .sym-command-list {
+    display: grid;
+    gap: var(--space-xs);
+    max-height: 50vh;
+    overflow: auto;
+  }
+  .sym-command-group-label {
+    padding: var(--space-sm) var(--space-sm) var(--space-xs);
+    color: var(--color-ink-secondary);
+    font: 500 0.6875rem/0.875rem var(--font-sans);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  .sym-command-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 2.25rem;
+    padding: 0 var(--space-sm);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    font: 500 0.8125rem var(--font-sans);
+  }
+  .sym-command-item[data-highlighted] {
+    background: color-mix(in oklab, var(--color-primary) 14%, transparent);
+  }
+  .sym-command-empty {
+    padding: var(--space-md);
+    color: var(--color-ink-secondary);
+  }
+  .sym-kbd {
+    padding: 0 var(--space-xs);
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--color-hairline);
+    background: var(--color-surface);
+    color: var(--color-ink-secondary);
+    font: 400 0.6875rem/1rem var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sym-backdrop,
+  .sym-dialog,
+  .sym-popover,
+  .sym-tab-indicator,
+  .sym-segmented-indicator {
+    transition: none;
+  }
+}

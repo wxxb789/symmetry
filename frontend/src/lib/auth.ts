@@ -1,0 +1,109 @@
+import * as v from "valibot";
+import { requestJson, setCsrfToken, type ApiError, type ApiResult } from "./api.ts";
+import { portalPath } from "./portal-path.ts";
+import { decodeWire } from "./wire-json.ts";
+import { AuthSession, LoginStart, TokenResponse, type SessionUser } from "./wire-schemas.ts";
+
+const PKCE_KEY = "symmetry:pkce";
+const DEFAULT_RETURN = "/portal/workrooms";
+const PendingLogin = v.object({
+  verifier: v.string(),
+  state: v.string(),
+  tokenEndpoint: v.string(),
+  clientId: v.string(),
+  redirectUri: v.string(),
+  returnTo: v.string(),
+});
+
+function base64url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export async function pkcePair(): Promise<{ verifier: string; challenge: string }> {
+  const verifier = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  return { verifier, challenge: base64url(new Uint8Array(digest)) };
+}
+
+/** The normalized return path when it stays under `/portal/` on this origin (the server re-validates). */
+function safeReturnTo(path: string | null): string {
+  return (path === null ? null : portalPath(path)) ?? DEFAULT_RETURN;
+}
+
+/** Keeps the session's CSRF token for later writes and hands the user to the shell. */
+function openSession(result: ApiResult<v.InferOutput<typeof AuthSession>>): ApiResult<SessionUser> {
+  setCsrfToken(result.ok ? result.data.csrf_token : null);
+  return result.ok ? { ok: true, data: result.data.user } : result;
+}
+
+export async function loadSession(signal?: AbortSignal): Promise<ApiResult<SessionUser>> {
+  return openSession(await requestJson(AuthSession, "/portal/api/session", signal === undefined ? {} : { signal }));
+}
+
+/** Starts the server login transaction and leaves for Entra; resolves only on failure. */
+export async function startLogin(returnTo: string | null): Promise<ApiError> {
+  const target = safeReturnTo(returnTo);
+  const { verifier, challenge } = await pkcePair();
+  const started = await requestJson(LoginStart, "/portal/api/auth/login/start", {
+    method: "POST",
+    body: { schema_version: "symmetry.v2.login_start_request", code_challenge: challenge, code_challenge_method: "S256", return_to: target },
+  });
+  if (!started.ok) return started.error;
+  // Control builds the authorize URL (client, redirect, state, nonce, challenge); the code is redeemed
+  // at the same authority's token endpoint with the same client and redirect.
+  const authorize = new URL(started.data.authorize_url);
+  sessionStorage.setItem(
+    PKCE_KEY,
+    JSON.stringify({
+      verifier,
+      state: started.data.state,
+      tokenEndpoint: new URL(authorize.pathname.replace(/authorize$/, "token"), authorize.origin).href,
+      clientId: authorize.searchParams.get("client_id"),
+      redirectUri: authorize.searchParams.get("redirect_uri"),
+      returnTo: target,
+    }),
+  );
+  window.location.assign(authorize.href);
+  return { kind: "aborted" };
+}
+
+export type CallbackError = ApiError | { readonly kind: "state_mismatch" } | { readonly kind: "provider"; readonly code: string };
+
+/**
+ * Redeems the authorization code with the stored verifier and opens the server session. Resolves the
+ * validated return path stored with this login transaction.
+ */
+export async function completeLogin(search: URLSearchParams): Promise<{ ok: true; user: SessionUser; returnTo: string } | { ok: false; error: CallbackError }> {
+  const raw = sessionStorage.getItem(PKCE_KEY);
+  sessionStorage.removeItem(PKCE_KEY);
+  const providerError = search.get("error");
+  if (providerError !== null) return { ok: false, error: { kind: "provider", code: providerError.slice(0, 64) } };
+  const pending = raw === null ? null : decodeWire(PendingLogin, raw);
+  const code = search.get("code");
+  if (pending === null || !pending.ok || code === null || search.get("state") !== pending.data.state) {
+    return { ok: false, error: { kind: "state_mismatch" } };
+  }
+  const login = pending.data;
+  const token = await requestJson(TokenResponse, login.tokenEndpoint, {
+    method: "POST",
+    credentials: "omit",
+    form: new URLSearchParams({
+      client_id: login.clientId,
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: login.redirectUri,
+      code_verifier: login.verifier,
+    }),
+  });
+  if (!token.ok) return { ok: false, error: token.error };
+  const session = openSession(
+    await requestJson(AuthSession, "/portal/api/auth/session", {
+      method: "POST",
+      body: { schema_version: "symmetry.v2.login_session_request", state: login.state, id_token: token.data.id_token },
+    }),
+  );
+  if (!session.ok) return { ok: false, error: session.error };
+  return { ok: true, user: session.data, returnTo: safeReturnTo(login.returnTo) };
+}

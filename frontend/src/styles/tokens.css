@@ -1,0 +1,128 @@
+/*
+ * Symmetry v2 design tokens (docs/design/visual-system-stitch.md §2–§4).
+ * Engine-agnostic CSS custom properties: the styling engine only maps utilities onto
+ * these names. `<html data-theme>` switches every value in 0 ms; the boot script in
+ * index.html sets the attribute before first paint, so there is no flash of the
+ * wrong theme. Portals mounted under <body> inherit through <html>.
+ */
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --color-canvas: #0c0d10;
+  --color-on-canvas: #f2f1ec;
+  --color-rail: #121419;
+  --color-on-rail: #f2f1ec;
+  --color-surface: #15171d;
+  --color-on-surface: #f2f1ec;
+  --color-surface-float: #1b1e26;
+  --color-code-well: #0e1015;
+  --color-hairline: #262932;
+  --color-ink-secondary: #a09e96;
+  --color-ink-muted: #66645e;
+  --color-primary: #6c9bff;
+  --color-on-primary: #0c0d10;
+  --color-emerald: #4ade9a;
+  --color-emerald-tint: #11241d;
+  --color-amber: #e8a84c;
+  --color-amber-tint: #211a12;
+  --color-amber-ink: #e8a84c;
+  --color-rose: #f07178;
+  --color-rose-tint: #251519;
+
+  --mist-top: rgb(108 155 255 / 0.045);
+  --mist-bottom: rgb(108 155 255 / 0.04);
+  --grain-a: rgb(255 255 255 / 0.014);
+  --grain-b: rgb(0 0 0 / 0.015);
+  --bevel-border: rgb(255 255 255 / 0.04);
+  --bevel-top: rgb(255 255 255 / 0.09);
+  --bevel-inset: none;
+  --shadow-dual: 0 1px 2px rgb(0 0 0 / 0.48), 0 16px 36px -10px rgb(0 0 0 / 0.65);
+  /* Elevated surfaces: the full composite per theme (`none` cannot start a shadow list). */
+  --shadow-elevated: var(--shadow-dual);
+  --shadow-sheen:
+    inset 0 1px 0 rgb(255 255 255 / 0.28), 0 1px 3px rgb(0 0 0 / 0.45), 0 0 14px -3px rgb(108 155 255 / 0.35);
+  --halo-emerald: 0 0 8px 1px rgb(74 222 154 / 0.45);
+  --halo-sapphire: 0 0 8px 1px rgb(108 155 255 / 0.5);
+  --halo-amber: 0 0 8px 1px rgb(232 168 76 / 0.45);
+  --seam-ink: rgb(255 255 255 / 0.09);
+  --shimmer-ink: rgb(108 155 255 / 0.08);
+  --glow-stream: rgb(108 155 255 / 0.045);
+  --glow-composer: rgb(108 155 255 / 0.05);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --color-canvas: #f6f4ef;
+  --color-on-canvas: #171614;
+  --color-rail: #efece5;
+  --color-on-rail: #171614;
+  --color-surface: #fcfbf8;
+  --color-on-surface: #171614;
+  --color-surface-float: #ffffff;
+  --color-code-well: #f3f0ea;
+  --color-hairline: #e3dfd6;
+  --color-ink-secondary: #5a5750;
+  --color-ink-muted: #8b877e;
+  --color-primary: #2452c9;
+  --color-on-primary: #ffffff;
+  --color-emerald: #157a54;
+  --color-emerald-tint: #ecf7f2;
+  --color-amber: #b4690e;
+  --color-amber-tint: #faf2e4;
+  /* Small amber status text needs >= 4.5:1; #b4690e stays for jewels, borders and icons. */
+  --color-amber-ink: #975709;
+  --color-rose: #b83b44;
+  --color-rose-tint: #fdf0f1;
+
+  --mist-top: rgb(36 82 201 / 0.035);
+  --mist-bottom: rgb(36 82 201 / 0.03);
+  --grain-a: rgb(28 25 20 / 0.014);
+  --grain-b: rgb(255 255 255 / 0.02);
+  --bevel-border: rgb(28 25 20 / 0.08);
+  --bevel-top: rgb(28 25 20 / 0.08);
+  --bevel-inset: inset 0 1px 0 rgb(255 255 255 / 0.95);
+  --shadow-dual: 0 1px 2px rgb(28 25 20 / 0.05), 0 12px 28px -6px rgb(28 25 20 / 0.08);
+  --shadow-elevated: var(--bevel-inset), var(--shadow-dual);
+  --shadow-sheen:
+    inset 0 1px 0 rgb(255 255 255 / 0.28), 0 1px 2px rgb(36 82 201 / 0.22), 0 6px 14px -4px rgb(36 82 201 / 0.28);
+  --halo-emerald: 0 0 7px 1px rgb(21 122 84 / 0.28);
+  --halo-sapphire: 0 0 7px 1px rgb(36 82 201 / 0.3);
+  --halo-amber: 0 0 7px 1px rgb(180 105 14 / 0.28);
+  --seam-ink: rgb(28 25 20 / 0.14);
+  --shimmer-ink: rgb(36 82 201 / 0.06);
+  --glow-stream: rgb(36 82 201 / 0.035);
+  --glow-composer: rgb(36 82 201 / 0.04);
+}
+
+:root {
+  /* Geometry (§4). */
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --space-2xl: 32px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-default: 8px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --rail-width: 224px;
+  --rail-collapsed-width: 52px;
+  --reading-measure: 680px;
+
+  /* Motion (§3). */
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-spring: 240ms;
+  --duration-theme-fade: 200ms;
+
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "Cascadia Mono", Menlo, monospace;
+
+  /* Dynamic Text Size: root rem scale 90%–120% (persisted by the shell). */
+  --text-scale: 1;
+  font-size: calc(100% * var(--text-scale));
+}

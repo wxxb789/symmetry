@@ -1,0 +1,4 @@
+/dist-perf/
+/storybook-static/
+/.vitest/
+/coverage/
