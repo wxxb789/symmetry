@@ -23,6 +23,12 @@ import type {
   ProjectSummary,
   SearchTurnHit,
 } from "../lib/portal-schemas.ts";
+import {
+  currentArchiveReadEpoch,
+  currentRedactedRevisionIds,
+  notifyQuarantineCommitted,
+  subscribeQuarantineCommitted,
+} from "./archive-invalidation.ts";
 import type { EditNotePayload, LoadedRevisionsPage } from "./dreaming-memory.tsx";
 import { parseTurnHash, SessionsMemoryView } from "./sessions-view.tsx";
 
@@ -55,8 +61,8 @@ export default function SessionsPage(): JSX.Element {
   const [error, setError] = createSignal<string | null>(null);
   const [statusMessage, setStatusMessage] = createSignal<string | null>(null);
   const [mutationError, setMutationError] = createSignal<string | null>(null);
-  const [cacheEpoch, setCacheEpoch] = createSignal(0);
-  const [redactedRevisionIds, setRedactedRevisionIds] = createSignal<ReadonlySet<string>>(new Set());
+  const [cacheEpoch, setCacheEpoch] = createSignal(currentArchiveReadEpoch());
+  const [redactedRevisionIds, setRedactedRevisionIds] = createSignal<ReadonlySet<string>>(currentRedactedRevisionIds());
 
   // P2-08: Separate AbortControllers for session list vs turn-hit paging so paging one
   // result set NEVER aborts or overwrites the other result set or its cursor!
@@ -65,12 +71,15 @@ export default function SessionsPage(): JSX.Element {
   let turnsController: AbortController | null = null;
   let notesController: AbortController | null = null;
   const revisionControllers = new Map<string, AbortController>();
-  // Monotonic read generation: incrementing on quarantine immediately invalidates any in-flight stale response!
-  let archiveReadEpoch = 0;
   // P2-01: Monotonic transcript request generation so superseded/stale reads NEVER clobber or stick `loadingTurns`.
   let turnsRequestGen = 0;
   let activeTurnsTupleKey = "";
   let activeSearchFilterKey = "";
+  // P2-08: Bind each paging cursor strictly to the `(filterKey, scope)` that produced it!
+  let sessionsCursorFilterKey = "";
+  let turnHitsCursorFilterKey = "";
+  // Track component liveness so post-unmount quarantine callbacks still broadcast globally without touching disposed controllers.
+  let disposed = false;
 
   // P2-01: Single source of truth for selection coordinates = URL (`/portal/archive/:sessionId?incarnation=...#turn-...`
   // or `/portal/sessions?session=...&incarnation=...&turn=...`). Browser Back/Forward automatically triggers reload!
@@ -126,9 +135,16 @@ export default function SessionsPage(): JSX.Element {
     turnsController?.abort();
     const controller = new AbortController();
     turnsController = controller;
-    const epoch = archiveReadEpoch;
+    const epoch = currentArchiveReadEpoch();
     const reqGen = ++turnsRequestGen;
     activeTurnsTupleKey = `${sessionId}:${String(incarnation ?? 0)}:${String(aroundTurn ?? 0)}`;
+    // P2-01: Disown previous transcript immediately on tuple change so old content and its
+    // Quarantine controls can NEVER remain visible while loading or after a failed read!
+    const prevSess = selectedSession();
+    if (prevSess !== null && (prevSess.session_id !== sessionId || (incarnation !== undefined && (prevSess.incarnation_seq ?? 1) !== incarnation))) {
+      setSelectedSession(null);
+      setTurns([]);
+    }
     setLoadingTurns(true);
     setHasOlderTurns(false);
     setHasNewerTurns(false);
@@ -141,7 +157,7 @@ export default function SessionsPage(): JSX.Element {
       },
       controller.signal,
     ).then((res) => {
-      if (controller.signal.aborted || epoch !== archiveReadEpoch || reqGen !== turnsRequestGen) return;
+      if (controller.signal.aborted || epoch !== currentArchiveReadEpoch() || reqGen !== turnsRequestGen) return;
       setLoadingTurns(false);
       if (res.ok) {
         setSelectedSession(res.data.session);
@@ -149,6 +165,11 @@ export default function SessionsPage(): JSX.Element {
         setHasOlderTurns(res.data.has_older === true);
         setHasNewerTurns(res.data.has_newer === true);
       } else {
+        // P2-01: Never expose a stale previous transcript or its Quarantine controls on failed exact read.
+        setSelectedSession(null);
+        setTurns([]);
+        setHasOlderTurns(false);
+        setHasNewerTurns(false);
         setError(formatApiError(res.error, "Failed to load transcript"));
       }
     });
@@ -161,20 +182,28 @@ export default function SessionsPage(): JSX.Element {
     const controller = new AbortController();
     sessionsListController = controller;
     turnHitsController = null;
-    const epoch = archiveReadEpoch;
+    const epoch = currentArchiveReadEpoch();
     const filters = currentFilters();
     const filterKey = JSON.stringify(filters);
     activeSearchFilterKey = filterKey;
+    // P2-08: Clear previous filter's cursors immediately so old hit/session paging buttons
+    // cannot submit a previous cursor under new filters during an in-flight search!
+    sessionsCursorFilterKey = "";
+    turnHitsCursorFilterKey = "";
+    setNextSessionsCursor(null);
+    setNextTurnHitsCursor(null);
     setLoadingSessions(true);
     setError(null);
-    void fetchSessions(filters, controller.signal).then((res) => {
-      if (controller.signal.aborted || epoch !== archiveReadEpoch || filterKey !== activeSearchFilterKey) return;
+    void fetchSessions({ ...filters, scope: "both" }, controller.signal).then((res) => {
+      if (controller.signal.aborted || epoch !== currentArchiveReadEpoch() || filterKey !== activeSearchFilterKey) return;
       setLoadingSessions(false);
       if (res.ok) {
         if (res.data.projects !== undefined) setProjects(res.data.projects);
         if (res.data.members !== undefined) setMembers(res.data.members);
         setSessions(res.data.sessions);
         setTurnHits(res.data.turn_hits);
+        sessionsCursorFilterKey = filterKey;
+        turnHitsCursorFilterKey = filterKey;
         setNextSessionsCursor(res.data.has_more ? (res.data.next_cursor ?? null) : null);
         setNextTurnHitsCursor(res.data.turns_has_more === true ? (res.data.turns_next_cursor ?? null) : null);
 
@@ -193,17 +222,18 @@ export default function SessionsPage(): JSX.Element {
 
   const loadMoreSessionsPage = (): void => {
     const cursor = nextSessionsCursor();
-    if (cursor === null) return;
+    const filters = currentFilters();
+    const filterKey = JSON.stringify(filters);
+    if (cursor === null || loadingSessions() || filterKey !== activeSearchFilterKey || filterKey !== sessionsCursorFilterKey) return;
     sessionsListController?.abort();
     const controller = new AbortController();
     sessionsListController = controller;
-    const epoch = archiveReadEpoch;
-    const filters = currentFilters();
-    const filterKey = JSON.stringify(filters);
-    void fetchSessions({ ...filters, cursor }, controller.signal).then((res) => {
-      if (controller.signal.aborted || epoch !== archiveReadEpoch || filterKey !== activeSearchFilterKey) return;
+    const epoch = currentArchiveReadEpoch();
+    void fetchSessions({ ...filters, cursor, scope: "sessions" }, controller.signal).then((res) => {
+      if (controller.signal.aborted || epoch !== currentArchiveReadEpoch() || filterKey !== activeSearchFilterKey) return;
       if (res.ok) {
         setSessions((prev) => [...prev, ...res.data.sessions]);
+        sessionsCursorFilterKey = filterKey;
         setNextSessionsCursor(res.data.has_more ? (res.data.next_cursor ?? null) : null);
       } else {
         setError(formatApiError(res.error, "Failed to load more sessions"));
@@ -213,17 +243,18 @@ export default function SessionsPage(): JSX.Element {
 
   const loadMoreTurnHitsPage = (): void => {
     const turnsCursor = nextTurnHitsCursor();
-    if (turnsCursor === null) return;
+    const filters = currentFilters();
+    const filterKey = JSON.stringify(filters);
+    if (turnsCursor === null || loadingSessions() || filterKey !== activeSearchFilterKey || filterKey !== turnHitsCursorFilterKey) return;
     turnHitsController?.abort();
     const controller = new AbortController();
     turnHitsController = controller;
-    const epoch = archiveReadEpoch;
-    const filters = currentFilters();
-    const filterKey = JSON.stringify(filters);
-    void fetchSessions({ ...filters, turns_cursor: turnsCursor }, controller.signal).then((res) => {
-      if (controller.signal.aborted || epoch !== archiveReadEpoch || filterKey !== activeSearchFilterKey) return;
+    const epoch = currentArchiveReadEpoch();
+    void fetchSessions({ ...filters, turns_cursor: turnsCursor, scope: "turns" }, controller.signal).then((res) => {
+      if (controller.signal.aborted || epoch !== currentArchiveReadEpoch() || filterKey !== activeSearchFilterKey) return;
       if (res.ok) {
         setTurnHits((prev) => [...prev, ...res.data.turn_hits]);
+        turnHitsCursorFilterKey = filterKey;
         setNextTurnHitsCursor(res.data.turns_has_more === true ? (res.data.turns_next_cursor ?? null) : null);
       } else {
         setError(formatApiError(res.error, "Failed to load more turn matches"));
@@ -235,11 +266,11 @@ export default function SessionsPage(): JSX.Element {
     notesController?.abort();
     const controller = new AbortController();
     notesController = controller;
-    const epoch = archiveReadEpoch;
+    const epoch = currentArchiveReadEpoch();
     if (!append) setLoadingNotes(true);
     const cursor = append ? nextNotesCursor() : null;
     void fetchMemoryNotes(cursor === null ? {} : { cursor }, controller.signal).then((res) => {
-      if (controller.signal.aborted || epoch !== archiveReadEpoch) return;
+      if (controller.signal.aborted || epoch !== currentArchiveReadEpoch()) return;
       setLoadingNotes(false);
       if (res.ok) {
         setNotes((prev) => (append ? [...prev, ...res.data.notes] : res.data.notes));
@@ -248,6 +279,68 @@ export default function SessionsPage(): JSX.Element {
         setError(formatApiError(res.error, "Failed to load memory notes"));
       }
     });
+  };
+
+  // P1-04: Apply a shared route-lifetime quarantine invalidation event to THIS mounted
+  // SessionsPage root (even if quarantine was initiated from a prior disposed `/archive/:id` root!).
+  const applyQuarantineInvalidation = (
+    epoch: number,
+    redactedRevs: ReadonlySet<string>,
+    quarantinedIds: ReadonlySet<string>,
+  ): void => {
+    if (disposed) return;
+    turnsRequestGen += 1;
+    sessionsListController?.abort();
+    turnHitsController?.abort();
+    turnsController?.abort();
+    notesController?.abort();
+    for (const ctrl of revisionControllers.values()) ctrl.abort();
+    revisionControllers.clear();
+    setLoadingTurns(false);
+
+    setRedactedRevisionIds(new Set(redactedRevs));
+    setCacheEpoch(epoch);
+
+    setTurns((prev) =>
+      prev.map((t) =>
+        quarantinedIds.has(t.turn_id)
+          ? { ...t, is_quarantined: true, content_text: "", tool_name: null, files_touched: [] }
+          : t,
+      ),
+    );
+    setTurnHits((prev) => prev.filter((h) => !quarantinedIds.has(h.turn_id)));
+    setNotes((prev) => {
+      const next: MemoryNote[] = [];
+      for (const n of prev) {
+        const currentRedacted =
+          n.current_revision !== null &&
+          (redactedRevs.has(n.current_revision.revision_id) ||
+            n.current_revision.citations.some((c) => quarantinedIds.has(c.turn_id)));
+        if (currentRedacted) continue;
+        const filteredProposals = n.pending_proposals.filter(
+          (p) => !redactedRevs.has(p.revision_id) && !p.citations.some((c) => quarantinedIds.has(c.turn_id)),
+        );
+        const filteredRevisions = n.revisions.filter(
+          (r) => !redactedRevs.has(r.revision_id) && !r.citations.some((c) => quarantinedIds.has(c.turn_id)),
+        );
+        next.push({
+          ...n,
+          pending_proposals: filteredProposals,
+          revisions: filteredRevisions,
+        });
+      }
+      return next;
+    });
+
+    loadArchiveSearch();
+    loadNotes(false);
+    const currentUrlSid = urlSessionId();
+    if (currentUrlSid !== null) {
+      loadTurns(currentUrlSid, urlIncarnation(), urlTurnSeq());
+    } else {
+      const sess = selectedSession();
+      if (sess !== null) loadTurns(sess.session_id, sess.incarnation_seq ?? 1, null);
+    }
   };
 
   // P2-08: Debounce search query typing so rapid typing does not flood PG FTS queries.
@@ -291,8 +384,13 @@ export default function SessionsPage(): JSX.Element {
   );
 
   onSettled(() => {
+    const unsubscribe = subscribeQuarantineCommitted((ev) => {
+      applyQuarantineInvalidation(ev.epoch, ev.redactedRevisions, ev.quarantinedTurnIds);
+    });
     loadNotes(false);
     return () => {
+      disposed = true;
+      unsubscribe();
       window.clearTimeout(searchDebounceTimer);
       sessionsListController?.abort();
       turnHitsController?.abort();
@@ -316,7 +414,7 @@ export default function SessionsPage(): JSX.Element {
     turnsController?.abort();
     const controller = new AbortController();
     turnsController = controller;
-    const epoch = archiveReadEpoch;
+    const epoch = currentArchiveReadEpoch();
     const reqGen = ++turnsRequestGen;
     void fetchSessionTurns(
       sess.session_id,
@@ -326,7 +424,7 @@ export default function SessionsPage(): JSX.Element {
       },
       controller.signal,
     ).then((res) => {
-      if (controller.signal.aborted || epoch !== archiveReadEpoch || reqGen !== turnsRequestGen || expectedTuple !== activeTurnsTupleKey) return;
+      if (controller.signal.aborted || epoch !== currentArchiveReadEpoch() || reqGen !== turnsRequestGen || expectedTuple !== activeTurnsTupleKey) return;
       if (res.ok) {
         if (direction === "older") {
           setTurns((prev) => [...res.data.turns, ...prev]);
@@ -342,8 +440,9 @@ export default function SessionsPage(): JSX.Element {
   };
 
   // P1-04: Canonical `turn_ids: [...]` payload + consume Control's exact `redacted_revisions` receipt,
-  // abort & fence all in-flight archive/memory/history reads, synchronously evict EVERY affected
-  // revision (including non-citation input dependencies & cached histories), and refetch fresh!
+  // broadcast through the shared route-lifetime invalidation bus so BOTH the current AND any
+  // newly mounted `/sessions` or `/archive/:sessionId` root synchronously evicts stale notes,
+  // proposals, turns, and cached/in-flight revision histories and refetches fresh!
   const handleQuarantine = (turn: ArchivedTurn): void => {
     setStatusMessage(null);
     setMutationError(null);
@@ -354,71 +453,13 @@ export default function SessionsPage(): JSX.Element {
       reason: "Operator quarantine from Session Explorer",
     }).then((res) => {
       if (res.ok) {
-        const redactedRevs = new Set(res.data.redacted_revisions ?? []);
-        const quarantinedIds = new Set(res.data.turn_ids ?? [turn.turn_id]);
-        quarantinedIds.add(turn.turn_id);
-
-        // Supersede & abort every concurrent stale archive/memory/revision-history request!
-        archiveReadEpoch += 1;
-        turnsRequestGen += 1;
-        sessionsListController?.abort();
-        turnHitsController?.abort();
-        turnsController?.abort();
-        notesController?.abort();
-        for (const ctrl of revisionControllers.values()) ctrl.abort();
-        revisionControllers.clear();
-        setLoadingTurns(false);
-
-        if (redactedRevs.size > 0) {
-          setRedactedRevisionIds((prev) => new Set([...prev, ...redactedRevs]));
+        const redactedRevs = res.data.redacted_revisions ?? [];
+        const quarantinedIds = [...(res.data.turn_ids ?? []), turn.turn_id];
+        notifyQuarantineCommitted(redactedRevs, quarantinedIds);
+        if (!disposed) {
+          setStatusMessage(`Quarantined turn #${String(turn.turn_seq)} and purged derived views.`);
         }
-        setCacheEpoch((e) => e + 1);
-
-        // Synchronously evict quarantined turn content, matching search hits, AND EVERY note/proposal/revision
-        // referenced in Control's authoritative `redacted_revisions` (including non-citation input dependencies)!
-        setTurns((prev) =>
-          prev.map((t) =>
-            quarantinedIds.has(t.turn_id)
-              ? { ...t, is_quarantined: true, content_text: "", tool_name: null, files_touched: [] }
-              : t,
-          ),
-        );
-        setTurnHits((prev) => prev.filter((h) => !quarantinedIds.has(h.turn_id)));
-        setNotes((prev) => {
-          const next: MemoryNote[] = [];
-          for (const n of prev) {
-            const currentRedacted =
-              n.current_revision !== null &&
-              (redactedRevs.has(n.current_revision.revision_id) ||
-                n.current_revision.citations.some((c) => quarantinedIds.has(c.turn_id)));
-            if (currentRedacted) continue;
-            const filteredProposals = n.pending_proposals.filter(
-              (p) => !redactedRevs.has(p.revision_id) && !p.citations.some((c) => quarantinedIds.has(c.turn_id)),
-            );
-            const filteredRevisions = n.revisions.filter(
-              (r) => !redactedRevs.has(r.revision_id) && !r.citations.some((c) => quarantinedIds.has(c.turn_id)),
-            );
-            next.push({
-              ...n,
-              pending_proposals: filteredProposals,
-              revisions: filteredRevisions,
-            });
-          }
-          return next;
-        });
-        setStatusMessage(`Quarantined turn #${String(turn.turn_seq)} and purged derived views.`);
-
-        // Refetch fresh authoritative projections bound to current URL tuple (never stale selectedSession!).
-        loadArchiveSearch();
-        loadNotes(false);
-        const currentUrlSid = urlSessionId();
-        if (currentUrlSid !== null) {
-          loadTurns(currentUrlSid, urlIncarnation(), urlTurnSeq());
-        } else {
-          const sess = selectedSession();
-          if (sess !== null) loadTurns(sess.session_id, sess.incarnation_seq ?? 1, null);
-        }
-      } else {
+      } else if (!disposed) {
         const label = res.error.kind === "network" ? "Quarantine outcome unknown (transport error — refresh to verify)" : "Quarantine rejected";
         setMutationError(formatApiError(res.error, label));
       }
@@ -496,13 +537,13 @@ export default function SessionsPage(): JSX.Element {
     revisionControllers.get(noteId)?.abort();
     const controller = new AbortController();
     revisionControllers.set(noteId, controller);
-    const epoch = archiveReadEpoch;
+    const epoch = currentArchiveReadEpoch();
     const res = await fetchMemoryNoteRevisions(
       noteId,
       cursor == null ? {} : { cursor },
       controller.signal,
     );
-    if (controller.signal.aborted || epoch !== archiveReadEpoch) return null;
+    if (controller.signal.aborted || epoch !== currentArchiveReadEpoch()) return null;
     revisionControllers.delete(noteId);
     if (res.ok) {
       return {

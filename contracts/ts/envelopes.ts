@@ -554,8 +554,26 @@ const gddStageSchema = v.nullable(
     stage: v.pipe(v.string(), cpMinLength(1), cpMaxLength(64)),
     state: v.pipe(v.string(), cpMinLength(1), cpMaxLength(64)),
     mode_generation: positiveInteger,
+    subject_commit_oid: v.optional(v.nullable(v.pipe(v.string(), v.regex(gitOid)))),
   }),
 );
+
+const activeRunSchema = v.strictObject({
+  run_id: v.pipe(v.string(), v.regex(uuid)),
+  access_mode: v.picklist(["writer", "readonly"]),
+  agent_profile: v.optional(v.nullable(v.pipe(v.string(), cpMaxLength(128)))),
+  active_turn_id: v.optional(v.nullable(v.pipe(v.string(), cpMaxLength(256)))),
+  state: v.pipe(v.string(), cpMinLength(1), cpMaxLength(64)),
+});
+
+const pendingApprovalSchema = v.strictObject({
+  approval_id: v.pipe(v.string(), v.regex(uuid)),
+  run_id: v.pipe(v.string(), v.regex(uuid)),
+  turn_id: v.pipe(v.string(), cpMinLength(1), cpMaxLength(256)),
+  status: v.pipe(v.string(), cpMinLength(1), cpMaxLength(64)),
+  payload: v.record(v.string(), v.unknown()),
+  requested_at: v.optional(v.nullable(v.string())),
+});
 
 const snapshotDiffSchema = v.nullable(
   v.strictObject({
@@ -564,6 +582,8 @@ const snapshotDiffSchema = v.nullable(
     dirty: v.boolean(),
     changed_paths: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1000000)),
     reported_at: v.optional(v.nullable(v.string())),
+    diff_stat: v.optional(v.pipe(v.string(), cpMaxLength(8192))),
+    patch_preview: v.optional(v.pipe(v.string(), cpMaxLength(8192))),
   }),
 );
 
@@ -583,10 +603,23 @@ const workroomSnapshotSchema = v.strictObject({
   contract_revision: contractRevisionSchema,
   plan: v.pipe(v.array(planItemSchema), v.maxLength(200)),
   gdd_stage: gddStageSchema,
+  active_runs: v.optional(v.pipe(v.array(activeRunSchema), v.maxLength(32))),
+  pending_approvals: v.optional(v.pipe(v.array(pendingApprovalSchema), v.maxLength(32))),
   diff: v.optional(snapshotDiffSchema),
   artifacts: v.optional(v.pipe(v.array(pinnedArtifactSchema), v.maxLength(100))),
   recent_events: v.pipe(v.array(joinEventSchema), v.maxLength(100)),
   finalized_turns: v.pipe(v.array(workroomTurnSchema), v.maxLength(100)),
+  projection_version: v.optional(nonNegativeInteger),
+});
+
+const workroomProjectionSchema = v.strictObject({
+  projection_version: nonNegativeInteger,
+  worktree_claim: workroomClaimSchema,
+  active_runs: v.pipe(v.array(activeRunSchema), v.maxLength(32)),
+  gdd_stage: gddStageSchema,
+  plan: v.pipe(v.array(planItemSchema), v.maxLength(200)),
+  diff: v.optional(snapshotDiffSchema),
+  pending_approvals: v.pipe(v.array(pendingApprovalSchema), v.maxLength(32)),
 });
 
 const joinBase = {
@@ -607,6 +640,7 @@ export const workroomJoinSchema = v.variant("mode", [
     ...joinBase,
     mode: v.literal("delta"),
     events: v.pipe(v.array(joinEventSchema), v.maxLength(500)),
+    projection: v.optional(workroomProjectionSchema),
   }),
 ]);
 

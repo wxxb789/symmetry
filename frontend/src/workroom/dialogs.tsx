@@ -93,10 +93,16 @@ export function SwitchAgentDialog(props: {
 
   // P1-05: Correlate switch initiation (`switch_id`), completion (`switch_receipt`),
   // post-launch resume (`switch_receipt` with `resumed`), and abort (`agent_switch_aborted`)
-  // strictly by `switch_id` so the dialog reflects live progress instead of hanging on "awaiting proof/seeding".
+  // strictly by `switch_id` from the viewport-independent reducer map BEFORE window trimming,
+  // so reading a detached history window NEVER stalls or mis-correlates switch progress!
   const activeSwitchId = createMemo<string | null>(() => {
     const cmd = activeCommand();
     if (cmd?.switchId) return cmd.switchId;
+    if (cmd?.seq != null) {
+      for (const prog of props.source.view.switchProgress().values()) {
+        if (prog.seq === cmd.seq) return prog.switchId;
+      }
+    }
     if (cmd?.seq != null) {
       const entry = props.source.view.entries().find((e) => e.type === "event" && e.seq === cmd.seq);
       if (entry?.type === "event" && typeof entry.event.payload["switch_id"] === "string") {
@@ -109,28 +115,27 @@ export function SwitchAgentDialog(props: {
   const correlatedOutcome = createMemo<CorrelatedSwitchOutcome | null>(() => {
     const sid = activeSwitchId();
     if (sid === null) return null;
-    const entries = props.source.view.entries();
-    for (let i = entries.length - 1; i >= 0; i -= 1) {
-      const entry = entries[i];
-      if (entry?.type !== "event") continue;
-      const ev = entry.event;
-      if (ev.kind === "switch_receipt" && ev.payload["switch_id"] === sid) {
-        const receipt = extractFidelityReceipt(ev.payload);
-        return {
-          kind: receipt.resumed === "pending" ? "completed" : "resumed",
-          switchId: sid,
-          receipt,
-        };
-      }
-      if (ev.kind === "system_notice" && ev.payload["notice"] === "agent_switch_aborted" && ev.payload["switch_id"] === sid) {
-        const errText = typeof ev.payload["error"] === "string" ? ev.payload["error"] : null;
-        return { kind: "aborted", switchId: sid, error: errText };
-      }
+    const progress = props.source.view.switchProgress().get(sid);
+    if (progress === undefined || progress.status === "initiated") return null;
+    if (progress.status === "aborted") {
+      return { kind: "aborted", switchId: sid, error: progress.error ?? null };
     }
-    return null;
+    return {
+      kind: progress.status,
+      switchId: sid,
+      ...(progress.receipt == null ? {} : { receipt: progress.receipt }),
+    };
   });
 
-  const displayedReceipt = createMemo(() => correlatedOutcome()?.receipt ?? props.latestReceipt);
+  // P1-05: When an active `switch_id` is in flight without its own receipt yet, NEVER fall back
+  // to an unrelated earlier switch's receipt!
+  const displayedReceipt = createMemo(() => {
+    const sid = activeSwitchId();
+    if (sid !== null) {
+      return correlatedOutcome()?.receipt ?? null;
+    }
+    return props.latestReceipt;
+  });
 
   const actionable = (): boolean => props.isDriver && props.ownerRunId !== null;
   const disabledReason = (): string | null => {
@@ -282,16 +287,26 @@ interface ManifestFileEntry {
 }
 
 interface ParsedManifest {
+  readonly valid: boolean;
+  readonly isEmptyValid: boolean;
   readonly entries: readonly ManifestFileEntry[];
   readonly totalBytes: number;
 }
 
 // P2-04: Decode Control/daemon's REAL snapshot manifest shape:
 // `{ entries: [{ path, size, mode, blob_oid }], total_bytes }` (with fallback to legacy `files`).
+// Distinguish a valid zero-file manifest (`entries: []`, `total_bytes === 0`) from malformed/missing manifests!
 function parseSnapshotManifest(manifest: Readonly<Record<string, unknown>>): ParsedManifest {
-  const raw = Array.isArray(manifest["entries"]) ? manifest["entries"] : manifest["files"];
-  const declaredTotal = typeof manifest["total_bytes"] === "number" && manifest["total_bytes"] >= 0 ? manifest["total_bytes"] : null;
-  if (!Array.isArray(raw)) return { entries: [], totalBytes: declaredTotal ?? 0 };
+  const hasEntriesArray = Array.isArray(manifest["entries"]);
+  const hasFilesArray = Array.isArray(manifest["files"]);
+  const raw = hasEntriesArray ? manifest["entries"] : hasFilesArray ? manifest["files"] : null;
+  const declaredTotal =
+    typeof manifest["total_bytes"] === "number" && Number.isFinite(manifest["total_bytes"]) && manifest["total_bytes"] >= 0
+      ? manifest["total_bytes"]
+      : null;
+  if (!Array.isArray(raw)) {
+    return { valid: false, isEmptyValid: false, entries: [], totalBytes: 0 };
+  }
   const entries: ManifestFileEntry[] = [];
   let computedBytes = 0;
   for (const item of raw) {
@@ -313,10 +328,19 @@ function parseSnapshotManifest(manifest: Readonly<Record<string, unknown>>): Par
       if (path !== null) {
         entries.push({ path, bytes, mode, blobOid });
         if (bytes !== null) computedBytes += bytes;
+      } else {
+        return { valid: false, isEmptyValid: false, entries: [], totalBytes: 0 };
       }
+    } else {
+      return { valid: false, isEmptyValid: false, entries: [], totalBytes: 0 };
     }
   }
-  return { entries, totalBytes: declaredTotal ?? computedBytes };
+  if (entries.length === 0) {
+    // Valid zero-file manifest requires explicit `entries: []` (or `files: []`) AND `total_bytes === 0`!
+    const isEmptyValid = declaredTotal === 0;
+    return { valid: isEmptyValid, isEmptyValid, entries: [], totalBytes: 0 };
+  }
+  return { valid: true, isEmptyValid: false, entries, totalBytes: declaredTotal ?? computedBytes };
 }
 
 function formatBytes(bytes: number | null): string {
@@ -490,12 +514,26 @@ export function RelayDialog(props: {
                       </p>
                       <div class="flex flex-col gap-xs rounded-xs bg-code-well p-xs font-mono text-mono-xs">
                         <div class="flex items-baseline justify-between text-ink-secondary">
-                          <span>Candidate manifest ({String(files.length)} files)</span>
-                          <span class="tabular-nums">{totalBytes > 0 ? formatBytes(totalBytes) : "size metadata pending"}</span>
+                          <span>
+                            {parsed.isEmptyValid
+                              ? "0 files (empty worktree delta, 0 B)"
+                              : parsed.valid
+                                ? `Candidate manifest (${String(files.length)} files)`
+                                : "Malformed or missing candidate manifest"}
+                          </span>
+                          <span class="tabular-nums">
+                            {parsed.isEmptyValid ? "0 B" : parsed.valid ? formatBytes(totalBytes) : "invalid"}
+                          </span>
                         </div>
                         <Show
                           when={files.length > 0}
-                          fallback={<p class="text-ink-secondary">No file entries reported in manifest.</p>}
+                          fallback={
+                            <p class={parsed.isEmptyValid ? "text-ink-secondary" : "text-rose"}>
+                              {parsed.isEmptyValid
+                                ? "0 files (empty worktree delta, 0 B) — valid empty candidate."
+                                : "Manifest is missing required entries/total_bytes metadata and cannot be consented."}
+                            </p>
+                          }
                         >
                           <ul class="max-h-32 overflow-y-auto divide-y divide-hairline">
                             <For each={files}>
@@ -546,7 +584,7 @@ export function RelayDialog(props: {
                         </span>
                         <button
                           type="button"
-                          disabled={!props.isDriver || transferBusy() || transfer.state !== "staged" || files.length === 0}
+                          disabled={!props.isDriver || transferBusy() || transfer.state !== "staged" || !parsed.valid}
                           class="inline-flex min-h-9 shrink-0 items-center rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary disabled:opacity-50"
                           onClick={() => void approveTransfer(transfer)}
                         >

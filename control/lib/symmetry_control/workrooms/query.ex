@@ -102,6 +102,8 @@ defmodule SymmetryControl.Workrooms.Query do
       |> EventLog.list(before_seq: cut + 1, limit: @snapshot_events)
       |> Map.fetch!(:events)
 
+    projection_version = next_projection_version()
+
     %{
       "schema_version" => "symmetry.v2.workroom_join",
       "mode" => "snapshot",
@@ -109,11 +111,13 @@ defmodule SymmetryControl.Workrooms.Query do
       "cut_seq" => cut,
       "redaction_version" => room.redaction_version,
       "active_turns" => EventLog.active_turns(room.id),
-      "snapshot" => inspector(room, recent)
+      "snapshot" => inspector(room, recent, projection_version)
     }
   end
 
   defp delta_payload(room, after_cursor, cut) do
+    projection = build_room_projection(room, next_projection_version())
+
     %{
       "schema_version" => "symmetry.v2.workroom_join",
       "mode" => "delta",
@@ -124,50 +128,91 @@ defmodule SymmetryControl.Workrooms.Query do
       "events" =>
         room.id
         |> EventLog.list(after_seq: after_cursor, to_seq: cut, limit: @window_limit)
-        |> Map.fetch!(:events)
+        |> Map.fetch!(:events),
+      "projection" => projection
     }
   end
 
-  defp inspector(room, recent) do
+  defp inspector(room, recent, projection_version) do
     task = task_for_room(room)
+    projection = build_room_projection_for_task(room, task, projection_version)
 
     %{
       "driver" => driver(task),
-      "worktree_claim" => worktree_claim(task),
+      "worktree_claim" => projection["worktree_claim"],
       "contract_revision" => contract_revision(room),
-      "plan" => plan_items(task),
-      "gdd_stage" => gdd_stage(task),
-      "active_runs" => active_runs(room.id),
-      "pending_approvals" => pending_approvals(room.id),
-      "diff" => worktree_diff(task),
+      "plan" => projection["plan"],
+      "gdd_stage" => projection["gdd_stage"],
+      "active_runs" => projection["active_runs"],
+      "pending_approvals" => projection["pending_approvals"],
+      "diff" => projection["diff"],
       "artifacts" => pinned_artifacts(task),
       "recent_events" => recent,
-      "finalized_turns" => EventLog.finalized_turns(room.id)
+      "finalized_turns" => EventLog.finalized_turns(room.id),
+      "projection_version" => projection_version
     }
+  end
+
+  defp build_room_projection(room, projection_version) do
+    build_room_projection_for_task(room, task_for_room(room), projection_version)
+  end
+
+  defp build_room_projection_for_task(room, task, projection_version) do
+    %{
+      "projection_version" => projection_version,
+      "worktree_claim" => worktree_claim(task),
+      "active_runs" => active_runs(room.id),
+      "gdd_stage" => gdd_stage(task),
+      "plan" => plan_items(task),
+      "diff" => worktree_diff(task),
+      "pending_approvals" => pending_approvals(room.id)
+    }
+  end
+
+  # Monotonically increasing positive version across joins and live room:state_updated
+  # broadcasts on this node so clients reject reordered stale broadcasts (P1-05, P2-02).
+  defp next_projection_version do
+    System.unique_integer([:monotonic, :positive])
   end
 
   @doc """
   Broadcasts authoritative live room projection updates (`worktree_claim`,
-  `active_runs`, `gdd_stage`) over `workroom:<id>` so already-open clients
+  `active_runs`, `gdd_stage`, `plan`, `diff`, `pending_approvals`, `active_turns`)
+  built inside one consistent read snapshot with a monotonically ordered
+  `projection_version` over `workroom:<id>` so already-open clients
   stay authoritative without refreshing or falling back to one-shot HTTP reads (P1-05, P2-02).
   """
   @spec broadcast_room_state(String.t() | nil) :: :ok
   def broadcast_room_state(nil), do: :ok
 
   def broadcast_room_state(workroom_id) when is_binary(workroom_id) do
-    case Support.get_room(workroom_id) do
-      nil ->
+    # Read the entire authoritative projection inside ONE consistent DB snapshot
+    # and assign `projection_version` inside that read so concurrent broadcasts carry
+    # a strictly monotonic ordering matching their snapshot capture time (P1-05, P2-02).
+    case consistent_read(fn ->
+           case Support.get_room(workroom_id) do
+             nil ->
+               nil
+
+             room ->
+               version = next_projection_version()
+               projection = build_room_projection(room, version)
+
+               Map.merge(projection, %{
+                 "workroom_id" => room.id,
+                 "cut_seq" => room.room_seq,
+                 "active_turns" => EventLog.active_turns(room.id)
+               })
+           end
+         end) do
+      {:ok, nil} ->
         :ok
 
-      room ->
-        task = task_for_room(room)
+      {:ok, payload} ->
+        SymmetryControlWeb.Endpoint.broadcast("workroom:" <> payload["workroom_id"], "room:state_updated", payload)
 
-        SymmetryControlWeb.Endpoint.broadcast("workroom:" <> room.id, "room:state_updated", %{
-          "workroom_id" => room.id,
-          "worktree_claim" => worktree_claim(task),
-          "active_runs" => active_runs(room.id),
-          "gdd_stage" => gdd_stage(task)
-        })
+      _ ->
+        :ok
     end
   rescue
     _ -> :ok

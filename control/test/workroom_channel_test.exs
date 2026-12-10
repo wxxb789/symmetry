@@ -85,6 +85,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert Enum.any?(state_payload["active_runs"], &(&1["run_id"] == ctx.run.run_id))
 
     # Live approval_state event carries bounded tool_name/command preview before human decides!
+    # P2-06: Exercise daemon's REAL `{"tool": "bash", "summary": "..."}` envelope (without `tool_name`).
     {:ok, run_cred} = Accounts.authenticate_run(ctx.run.run_id, ctx.run.run_token)
 
     assert {:ok, _appr} =
@@ -93,15 +94,17 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
                claim_id: ctx.run.claim_id,
                generation: 1,
                runtime_epoch: 0,
-               payload: %{"tool_name" => "bash", "command" => "git status --short"}
+               payload: %{"tool" => "bash", "command" => "git status --short", "summary" => "Check dirty git paths"}
              })
 
     assert_push "room:event", %{
       "kind" => "approval_state",
       "payload" => %{
         "status" => "pending",
+        "tool" => "bash",
         "tool_name" => "bash",
-        "command" => "git status --short"
+        "command" => "git status --short",
+        "summary" => "Check dirty git paths"
       }
     }
   end
@@ -127,6 +130,89 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert caught_up["mode"] == "delta"
     assert caught_up["events"] == []
     assert caught_up["active_turns"] == [%{"run_id" => ctx.run.run_id, "turn_id" => ctx.turn.turn_id}]
+    # P1-05 & P2-02: Even an empty warm delta includes the authoritative ordered room projection!
+    assert is_map(caught_up["projection"])
+    assert is_integer(caught_up["projection"]["projection_version"])
+    assert caught_up["projection"]["projection_version"] > 0
+    assert is_list(caught_up["projection"]["active_runs"])
+  end
+
+  test "P1-05 & P2-02: empty warm delta reconnect carries updated worktree_claim after claim change while disconnected",
+       ctx do
+    wt_id = worktree(ctx.instance)
+
+    Repo.update_all(
+      from(t in "tasks", where: t.id == type(^ctx.task, :binary_id)),
+      set: [worktree_id: Ecto.UUID.dump!(wt_id)]
+    )
+
+    {:ok, first} =
+      Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{body: "seed", client_msg_id: "w-claim-1"})
+
+    {:ok, inst_cred} = Accounts.authenticate_instance(ctx.instance_token)
+
+    assert {:ok, _claim} =
+             Workrooms.acquire_claim(wt_id, inst_cred, %{
+               run_id: ctx.run.run_id,
+               claim_id: ctx.run.claim_id,
+               generation: 1,
+               runtime_epoch: 0,
+               owner_session_id: "sess-warm-claim",
+               launch_id: "launch-warm-claim",
+               receipt_id: "rcpt-warm-claim"
+             })
+
+    # Reconnect at the exact same room_seq (empty delta) -> projection MUST reflect the new worktree_claim!
+    delta =
+      join_room(connect_socket(ws_grant(ctx.alice)), ctx.room, %{"after_seq" => first.seq, "redaction_version" => 0})
+
+    assert delta["mode"] == "delta"
+    assert delta["events"] == []
+    assert :ok = SymmetryControl.Contracts.validate(:workroom_join, delta, SymmetryControl.Settings.contracts_dir())
+    assert delta["projection"]["worktree_claim"]["owner_run_id"] == ctx.run.run_id
+  end
+
+  test "P2-03: clean silent NO_REPLY completion broadcasts run:turn_ended and room:state_updated with empty active_turns",
+       ctx do
+    _channel = join_channel(connect_socket(ws_grant(ctx.alice)), ctx.room)
+    {:ok, run_cred} = Accounts.authenticate_run(ctx.run.run_id, ctx.run.run_token)
+    head = String.duplicate("a", 40)
+    digest = String.duplicate("b", 64)
+
+    assert {:ok, receipt} =
+             Workrooms.publish_reply(ctx.room, ctx.run.run_id, run_cred, %{
+               turn_id: ctx.turn.turn_id,
+               body: "NO_REPLY",
+               claim_id: ctx.run.claim_id,
+               generation: 1,
+               runtime_epoch: 0,
+               silence_intent: true,
+               before_head: head,
+               after_head: head,
+               before_status_sha256: digest,
+               after_status_sha256: digest,
+               before_content_sha256: digest,
+               after_content_sha256: digest,
+               mutating_tools: [],
+               mutation_evidence_status: "observed"
+             })
+
+    assert receipt.silent == true
+    assert receipt.event == nil
+
+    assert_push "run:turn_ended", %{
+      "run_id" => run_id,
+      "turn_id" => turn_id,
+      "outcome" => "no_reply"
+    }
+
+    assert run_id == ctx.run.run_id
+    assert turn_id == ctx.turn.turn_id
+
+    assert_push "room:state_updated", state_payload
+    assert state_payload["workroom_id"] == ctx.room
+    assert state_payload["active_turns"] == []
+    assert is_integer(state_payload["projection_version"])
   end
 
   test "quarantined rows replay as contiguous tombstones with a redaction epoch", ctx do

@@ -161,28 +161,47 @@ export function BoardView(props: BoardViewProps): JSX.Element {
   const queryFilter = (): string => (typeof search["q"] === "string" ? search["q"] : "");
 
   // P2-09: Defer scroll restoration until async board data has loaded & mounted its scroll range.
+  // Never persist clamped `0` during loading, and keep restoring across refreshes or paged loads
+  // until the saved offset is reachable!
+  const boardScrollKey = "scroll:route:board";
   let scrollEl: HTMLDivElement | undefined;
-  let scrollRestored = false;
+  const readSavedBoardScroll = (): number => {
+    const raw = Number(readPreference(boardScrollKey));
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  };
+  let pendingScrollRestore: number | null = readSavedBoardScroll() || null;
+  let userScrolled = false;
+  let restoringNow = false;
+
   createEffect(
-    () => [props.loading, (props.data?.tasks.length ?? 0) > 0] as const,
-    ([loading, hasRows]) => {
+    () => [props.loading, props.data?.tasks.length ?? 0] as const,
+    ([loading, count]) => {
       const target = scrollEl;
-      if (loading || !hasRows || scrollRestored || target === undefined) return;
-      const saved = Number(readPreference("scroll:route:board"));
-      if (Number.isFinite(saved) && saved > 0) {
-        queueMicrotask(() => {
-          target.scrollTop = saved;
-          scrollRestored = true;
-        });
-      } else {
-        scrollRestored = true;
+      if (loading) {
+        const saved = readSavedBoardScroll();
+        if (saved > 0) pendingScrollRestore = saved;
+        return;
       }
+      if (count === 0 || pendingScrollRestore === null || target === undefined) return;
+      const desired = pendingScrollRestore;
+      queueMicrotask(() => {
+        if (props.loading || target !== scrollEl) return;
+        restoringNow = true;
+        target.scrollTop = desired;
+        const maxReachable = Math.max(0, target.scrollHeight - target.clientHeight);
+        if (maxReachable >= desired || target.scrollTop >= desired - 1) {
+          pendingScrollRestore = null;
+        }
+        queueMicrotask(() => {
+          restoringNow = false;
+        });
+      });
     },
   );
   onSettled(() => {
     return () => {
-      if (scrollRestored && scrollEl !== undefined) {
-        writePreference("scroll:route:board", scrollEl.scrollTop > 0 ? String(Math.round(scrollEl.scrollTop)) : null);
+      if (!props.loading && scrollEl !== undefined && pendingScrollRestore === null && (userScrolled || scrollEl.scrollTop > 0)) {
+        writePreference(boardScrollKey, scrollEl.scrollTop > 0 ? String(Math.round(scrollEl.scrollTop)) : null);
       }
     };
   });
@@ -271,9 +290,12 @@ export function BoardView(props: BoardViewProps): JSX.Element {
         ref={scrollEl}
         class="min-h-0 flex-1 overflow-y-auto px-xl py-xl"
         onScroll={(e) => {
-          if (scrollRestored) {
-            writePreference("scroll:route:board", e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
-          }
+          if (props.loading || restoringNow) return;
+          const top = Math.round(e.currentTarget.scrollTop);
+          if (pendingScrollRestore !== null && top < pendingScrollRestore) return;
+          pendingScrollRestore = null;
+          userScrolled = true;
+          writePreference(boardScrollKey, top > 0 ? String(top) : null);
         }}
       >
         <Show when={props.error}>
@@ -417,27 +439,58 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
   const [error, setError] = createSignal<string | null>(null);
   const [mutationError, setMutationError] = createSignal<string | null>(null);
 
-  const load = (signal?: AbortSignal, appendCursor?: string | null): void => {
-    if (appendCursor == null) setLoading(true);
-    setError(null);
+  // P2-07: Unified fetch fencing (shared filterKey + monotonic generation + AbortController)
+  // covering initial load, filter change, append, AND mutation-rejection reconciliation,
+  // plus last confirmed server state per task so failed readback NEVER leaves a rejected optimistic state!
+  let activeController: AbortController | null = null;
+  let loadGen = 0;
+  let activeFilterKey = "";
+  let lastConfirmedTasks = new Map<string, BoardTask>();
+
+  const currentBoardFilters = () => {
     const project = typeof search["project"] === "string" ? search["project"] : undefined;
     const state = typeof search["state"] === "string" ? search["state"] : undefined;
     const mode = typeof search["mode"] === "string" ? search["mode"] : undefined;
     const q = typeof search["q"] === "string" ? search["q"] : undefined;
+    return {
+      ...(project === undefined ? {} : { project_id: project }),
+      ...(state === undefined ? {} : { state }),
+      ...(mode === undefined ? {} : { mode }),
+      ...(q === undefined ? {} : { q }),
+    };
+  };
+
+  const recordConfirmed = (tasks: readonly BoardTask[], replace: boolean): void => {
+    if (replace) lastConfirmedTasks = new Map();
+    for (const t of tasks) lastConfirmedTasks.set(t.id, t);
+  };
+
+  const load = (options: { readonly appendCursor?: string | null; readonly silent?: boolean } = {}): void => {
+    const appendCursor = options.appendCursor ?? null;
+    const filters = currentBoardFilters();
+    const filterKey = JSON.stringify(filters);
+    if (appendCursor !== null && filterKey !== activeFilterKey) return;
+
+    activeController?.abort();
+    const controller = new AbortController();
+    activeController = controller;
+    const gen = ++loadGen;
+    activeFilterKey = filterKey;
+    if (appendCursor === null && options.silent !== true) setLoading(true);
+    if (options.silent !== true) setError(null);
+
     void fetchBoard(
       {
-        ...(project === undefined ? {} : { project_id: project }),
-        ...(state === undefined ? {} : { state }),
-        ...(mode === undefined ? {} : { mode }),
-        ...(q === undefined ? {} : { q }),
-        ...(appendCursor == null ? {} : { cursor: appendCursor }),
+        ...filters,
+        ...(appendCursor === null ? {} : { cursor: appendCursor }),
       },
-      signal,
+      controller.signal,
     ).then((res) => {
-      if (signal?.aborted) return;
+      if (controller.signal.aborted || gen !== loadGen || filterKey !== activeFilterKey) return;
       setLoading(false);
       if (res.ok) {
-        if (appendCursor != null) {
+        if (appendCursor !== null) {
+          recordConfirmed(res.data.tasks, false);
           setData((prev) =>
             prev === null
               ? res.data
@@ -447,6 +500,7 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
                 },
           );
         } else {
+          recordConfirmed(res.data.tasks, true);
           setData(res.data);
         }
       } else {
@@ -458,15 +512,16 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
   createEffect(
     () => [search["project"], search["state"], search["mode"], search["q"]] as const,
     () => {
-      const controller = new AbortController();
-      load(controller.signal);
-      return () => controller.abort();
+      load();
+      return () => {
+        activeController?.abort();
+      };
     },
   );
 
   // P2-07: Fence each pending task mutation with its own monotonic mutation ID so overlapping
   // writes cannot overwrite or roll back to a never-committed intermediate state; reconcile from
-  // authoritative server readback on error!
+  // authoritative server readback on error (strictly fenced to the active filter key)!
   let nextMutationId = 0;
   const latestMutationByTask = new Map<string, number>();
 
@@ -474,7 +529,9 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
     setMutationError(null);
     const mutationId = ++nextMutationId;
     latestMutationByTask.set(task.id, mutationId);
-    const expectedVersion = task.lock_version ?? 1;
+    const filterKeyAtStart = activeFilterKey;
+    const confirmedSnapshot = lastConfirmedTasks.get(task.id) ?? task;
+    const expectedVersion = confirmedSnapshot.lock_version ?? task.lock_version ?? 1;
     setData((prev) =>
       prev === null
         ? null
@@ -489,6 +546,12 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
       if (res.ok) {
         const nextVersion = typeof res.data["lock_version"] === "number" ? res.data["lock_version"] : expectedVersion + 1;
         const committedState = typeof res.data["state"] === "string" ? (res.data["state"] as TaskState) : next;
+        const updatedConfirmed: BoardTask = {
+          ...confirmedSnapshot,
+          lock_version: Math.max(confirmedSnapshot.lock_version ?? 0, nextVersion),
+          state: committedState,
+        };
+        lastConfirmedTasks.set(task.id, updatedConfirmed);
         setData((prev) =>
           prev === null
             ? null
@@ -507,8 +570,23 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
         );
       } else {
         setMutationError(formatApiError(res.error, `Could not move ${task.reference} to ${next}`));
-        // Only reconcile from authoritative server readback once this task has no newer in-flight mutation.
-        if (isLatest) load();
+        // P2-07: Immediately revert the rejected optimistic state to the last confirmed server
+        // state (so even if readback fails, the rejected optimistic state NEVER remains visible!).
+        if (isLatest) {
+          const fallback = lastConfirmedTasks.get(task.id) ?? confirmedSnapshot;
+          setData((prev) =>
+            prev === null
+              ? null
+              : {
+                  ...prev,
+                  tasks: prev.tasks.map((t) => (t.id === task.id ? fallback : t)),
+                },
+          );
+          // Only trigger fenced authoritative reconciliation if the user is still on the same filter view!
+          if (activeFilterKey === filterKeyAtStart) {
+            load({ silent: true });
+          }
+        }
       }
     });
   };
@@ -522,7 +600,7 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
       hasMore={data()?.has_more === true}
       {...(props.title === undefined ? {} : { title: props.title })}
       onStateChange={changeState}
-      onLoadMore={() => load(undefined, data()?.next_cursor ?? null)}
+      onLoadMore={() => load({ appendCursor: data()?.next_cursor ?? null })}
       onCreated={(workroomId) => navigate(`/portal/workrooms/${encodeURIComponent(workroomId)}`)}
     />
   );

@@ -131,6 +131,7 @@ export interface SessionFilters {
   readonly outcome?: string;
   readonly cursor?: string;
   readonly turns_cursor?: string;
+  readonly scope?: "both" | "sessions" | "turns";
   readonly limit?: number;
 }
 

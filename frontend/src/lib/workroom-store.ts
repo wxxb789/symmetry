@@ -1,5 +1,6 @@
 import { createSignal, createStore, onSettled, type Accessor, type Signal } from "solid-js";
-import type { CommandEntry, TimelineEntry, TurnKey, WorkroomChannel } from "./workroom-channel.ts";
+import type { CommandEntry, SwitchProgressEntry, TimelineEntry, TurnKey, WorkroomChannel } from "./workroom-channel.ts";
+import type { FidelityReceiptView } from "./switch-receipt.ts";
 import type {
   ActiveRunProjection,
   DriverState,
@@ -35,6 +36,10 @@ export interface WorkroomView {
   readonly pendingApprovals: Accessor<readonly PendingApprovalProjection[] | undefined>;
   readonly activeTurnCount: Accessor<number>;
   readonly commands: Accessor<readonly CommandEntry[]>;
+  /** Viewport-independent switch progress map keyed by `switch_id` (P1-05). */
+  readonly switchProgress: Accessor<ReadonlyMap<string, SwitchProgressEntry>>;
+  /** Latest switch receipt seen across the room regardless of viewport trimming (P1-05). */
+  readonly latestSwitchReceipt: Accessor<FidelityReceiptView | null>;
   /** Pulls reducer changes into the stores (call after every reducer input). */
   readonly sync: () => void;
   /** Applies dirty stream text now (the rAF callback; tests call it directly). */
@@ -63,6 +68,8 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
   const [pendingApprovals, setPendingApprovals] = createSignal<readonly PendingApprovalProjection[] | undefined>(undefined);
   const [activeTurnCount, setActiveTurnCount] = createSignal<number>(0);
   const [commands, setCommands] = createSignal<readonly CommandEntry[]>([]);
+  const [switchProgress, setSwitchProgress] = createSignal<ReadonlyMap<string, SwitchProgressEntry>>(new Map());
+  const [latestSwitchReceipt, setLatestSwitchReceipt] = createSignal<FidelityReceiptView | null>(null);
   const [entries, setEntries] = createSignal<readonly TimelineEntry[]>([]);
   let current = new Map<string, RowModel>();
 
@@ -78,6 +85,7 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
   let prevActiveRuns: readonly ActiveRunProjection[] | undefined = undefined;
   let prevPendingApprovals: readonly PendingApprovalProjection[] | undefined = undefined;
   let prevActiveTurnCount = 0;
+  let prevLatestSwitchReceipt: FidelityReceiptView | null = null;
   let cancelFrame: (() => void) | undefined;
   let frameRequested = false;
   let disposed = false;
@@ -182,6 +190,11 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
       prevActiveTurnCount = turnCount;
       setActiveTurnCount(turnCount);
     }
+    if (channel.latestSwitchReceipt !== prevLatestSwitchReceipt) {
+      prevLatestSwitchReceipt = channel.latestSwitchReceipt;
+      setLatestSwitchReceipt(channel.latestSwitchReceipt);
+    }
+    setSwitchProgress(new Map(channel.switchProgress));
     setCommands([...channel.commands.values()]);
   }
 
@@ -242,6 +255,8 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
     pendingApprovals,
     activeTurnCount,
     commands,
+    switchProgress,
+    latestSwitchReceipt,
     sync,
     flushStreams,
   };

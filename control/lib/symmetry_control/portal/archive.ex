@@ -104,8 +104,10 @@ defmodule SymmetryControl.Portal.Archive do
 
           scope = %{team_id: team_id, project_ids: scoped_ids}
 
-          with {:ok, turn_page} <- SearchBackend.impl().search_turns(scope, turn_search_params),
-               {:ok, session_page} <- SearchBackend.impl().search_sessions(scope, session_search_params) do
+          # P2-08: Support explicit `scope=sessions | turns | both` so independent paging
+          # executes ONLY the requested FTS query instead of running both every time.
+          with {:ok, session_page} <- maybe_search_sessions(filters.search_scope, scope, session_search_params),
+               {:ok, turn_page} <- maybe_search_turns(filters.search_scope, scope, turn_search_params) do
             next_session_cursor =
               if session_page.has_more,
                 do: Integer.to_string(session_page.offset + length(session_page.rows))
@@ -134,6 +136,12 @@ defmodule SymmetryControl.Portal.Archive do
   end
 
   def list_sessions(_credential, _params), do: {:error, :forbidden}
+
+  defp maybe_search_sessions(:turns, _scope, _params), do: {:ok, %{rows: [], has_more: false, offset: 0}}
+  defp maybe_search_sessions(_scope_mode, scope, params), do: SearchBackend.impl().search_sessions(scope, params)
+
+  defp maybe_search_turns(:sessions, _scope, _params), do: {:ok, %{rows: [], has_more: false, offset: 0}}
+  defp maybe_search_turns(_scope_mode, scope, params), do: SearchBackend.impl().search_turns(scope, params)
 
   defp browse_sessions(team_bin, filters) do
     limit = filters.browse_limit
@@ -396,21 +404,47 @@ defmodule SymmetryControl.Portal.Archive do
       current_rev_ids = notes |> Enum.map(& &1.current_revision_id) |> Enum.reject(&is_nil/1)
 
       # P2-08: Load ONLY current + pending proposed revisions for the list payload
-      # (and a revision count per note); full revision history is fetched on demand
-      # via GET /portal/api/archive/memory-notes/:note_id/revisions so the list never
-      # duplicates full revision bodies or blows the 16 MiB client cap.
-      active_revs =
+      # using SQL-bounded per-note windowing BEFORE materializing bodies, so one note
+      # with many proposals never materializes unbounded rows in Elixir memory!
+      current_revs_by_id =
+        if current_rev_ids == [] do
+          %{}
+        else
+          from(r in MemoryRevision,
+            where: r.id in ^current_rev_ids and not r.is_quarantined
+          )
+          |> Repo.all()
+          |> Map.new(&{&1.id, &1})
+        end
+
+      ranked_proposal_ids =
         if note_ids == [] do
           []
         else
-          Repo.all(
+          ranked_subquery =
             from(r in MemoryRevision,
-              where:
-                r.note_id in ^note_ids and not r.is_quarantined and
-                  (r.id in ^current_rev_ids or r.disposition == "proposed"),
-              order_by: [desc: r.revision]
+              where: r.note_id in ^note_ids and not r.is_quarantined and r.disposition == "proposed",
+              select: %{
+                id: r.id,
+                rn: over(row_number(), partition_by: r.note_id, order_by: [desc: r.revision])
+              }
             )
+
+          Repo.all(
+            from(x in subquery(ranked_subquery), where: x.rn <= ^(@max_inline_proposals_per_note + 1), select: x.id)
           )
+        end
+
+      pending_revs_by_note =
+        if ranked_proposal_ids == [] do
+          %{}
+        else
+          from(r in MemoryRevision,
+            where: r.id in ^ranked_proposal_ids,
+            order_by: [desc: r.revision]
+          )
+          |> Repo.all()
+          |> Enum.group_by(& &1.note_id)
         end
 
       rev_counts =
@@ -426,17 +460,16 @@ defmodule SymmetryControl.Portal.Archive do
           |> Map.new()
         end
 
-      revisions_by_note = Enum.group_by(active_revs, & &1.note_id)
-      # P2-08: Cap inline pending proposals per note so one note with many proposals
-      # cannot blow the list response budget; full revision history is paginated on demand.
+      # P2-08: Inline the latest SQL-bounded proposals per note; older pending proposals
+      # remain directly actionable via paginated revision history (`list_memory_note_revisions`).
       trimmed_by_note =
         Map.new(notes, fn note ->
-          revs = Map.get(revisions_by_note, note.id, [])
-          current = Enum.find(revs, &(&1.id == note.current_revision_id))
+          current = note.current_revision_id && Map.get(current_revs_by_id, note.current_revision_id)
 
           pending =
-            revs
-            |> Enum.filter(&(&1.disposition == "proposed" and &1.id != note.current_revision_id))
+            note.id
+            |> then(&Map.get(pending_revs_by_note, &1, []))
+            |> Enum.reject(&(&1.id == note.current_revision_id))
             |> Enum.take(@max_inline_proposals_per_note)
 
           {note.id, {current, pending}}
@@ -630,6 +663,7 @@ defmodule SymmetryControl.Portal.Archive do
          {:ok, branch} <- parse_optional_string(params["branch"], 255),
          {:ok, session_offset} <- Portal.parse_non_neg_int(params["cursor"], 0),
          {:ok, turn_offset} <- Portal.parse_non_neg_int(params["turns_cursor"], 0),
+         {:ok, search_scope} <- parse_search_scope(params["scope"]),
          {:ok, browse_limit} <- parse_bounded_limit(params["limit"], @browse_default_limit, @browse_max_limit),
          {:ok, search_limit} <- parse_bounded_limit(params["limit"], @search_default_limit, @search_max_limit) do
       {:ok,
@@ -642,11 +676,19 @@ defmodule SymmetryControl.Portal.Archive do
          branch: if(branch && String.trim(branch) != "", do: String.trim(branch)),
          session_offset: session_offset,
          turn_offset: turn_offset,
+         search_scope: search_scope,
          browse_limit: browse_limit,
          search_limit: search_limit
        }}
     end
   end
+
+  defp parse_search_scope(nil), do: {:ok, :both}
+  defp parse_search_scope(""), do: {:ok, :both}
+  defp parse_search_scope("both"), do: {:ok, :both}
+  defp parse_search_scope("sessions"), do: {:ok, :sessions}
+  defp parse_search_scope("turns"), do: {:ok, :turns}
+  defp parse_search_scope(_), do: {:error, :invalid_param}
 
   defp parse_optional_string(nil, _max), do: {:ok, nil}
   defp parse_optional_string("", _max), do: {:ok, nil}

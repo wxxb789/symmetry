@@ -409,11 +409,30 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                         <ul class="mt-xs flex flex-col gap-xs border-t border-hairline pt-sm font-mono text-mono-xs text-ink-secondary">
                           <For each={revisionsList()}>
                             {(rev) => (
-                              <li class="flex items-baseline justify-between gap-sm">
-                                <span>
+                              <li class="flex flex-wrap items-center justify-between gap-sm">
+                                <span class="min-w-0 truncate">
                                   rev {String(rev.revision)} · {rev.authored_by_kind} · {rev.disposition} · {rev.title}
                                 </span>
-                                <span class="tabular-nums">{rev.inserted_at?.slice(0, 10) ?? ""}</span>
+                                <div class="flex shrink-0 items-center gap-xs">
+                                  {/* P2-08: Expose Approve/Reject directly on paged history rows for older pending proposals */}
+                                  <Show when={rev.disposition === "proposed"}>
+                                    <button
+                                      type="button"
+                                      class="min-h-7 rounded-xs bg-primary px-sm text-label-xs font-semibold text-on-primary"
+                                      onClick={() => void props.onApprove(note, rev)}
+                                    >
+                                      Approve
+                                    </button>
+                                    <button
+                                      type="button"
+                                      class="min-h-7 rounded-xs bg-surface-float px-sm text-label-xs text-rose milled-bevel"
+                                      onClick={() => void props.onReject(note, rev)}
+                                    >
+                                      Reject
+                                    </button>
+                                  </Show>
+                                  <span class="tabular-nums">{rev.inserted_at?.slice(0, 10) ?? ""}</span>
+                                </div>
                               </li>
                             )}
                           </For>

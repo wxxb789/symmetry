@@ -170,6 +170,7 @@ const PAYLOADS: Readonly<Record<RoomEventKind, v.GenericSchema>> = {
     run_id: v.optional(Id),
     turn_id: v.optional(v.pipe(v.string(), v.maxLength(256))),
     status: v.optional(Label),
+    tool: v.optional(v.pipe(v.string(), v.maxLength(128))),
     tool_name: v.optional(v.pipe(v.string(), v.maxLength(128))),
     command: v.optional(v.pipe(v.string(), v.maxLength(512))),
     summary: v.optional(v.pipe(v.string(), v.maxLength(512))),
@@ -314,11 +315,28 @@ export type RoomDiffUpdated = v.InferOutput<typeof RoomDiffUpdated>;
 /** Live room projection update pushed over `workroom:<id>` (`room:state_updated`, P1-05, P2-02). */
 export const RoomStateUpdated = v.object({
   workroom_id: v.optional(Id),
+  cut_seq: v.optional(Counter),
+  projection_version: v.optional(Counter),
   worktree_claim: v.optional(v.unknown()),
   active_runs: v.optional(v.array(ActiveRunProjection)),
+  active_turns: v.optional(v.array(TurnRef)),
   gdd_stage: v.optional(v.nullable(GddStageProjection)),
+  plan: v.optional(v.unknown()),
+  diff: v.optional(v.nullable(WorktreeDiffProjection)),
+  pending_approvals: v.optional(v.array(PendingApprovalProjection)),
 });
 export type RoomStateUpdated = v.InferOutput<typeof RoomStateUpdated>;
+
+export const RoomProjection = v.object({
+  projection_version: Counter,
+  worktree_claim: v.unknown(),
+  active_runs: v.array(ActiveRunProjection),
+  gdd_stage: v.nullable(GddStageProjection),
+  plan: v.unknown(),
+  diff: v.optional(v.nullable(WorktreeDiffProjection)),
+  pending_approvals: v.array(PendingApprovalProjection),
+});
+export type RoomProjection = v.InferOutput<typeof RoomProjection>;
 
 export const JoinSnapshot = v.object({
   mode: v.literal("snapshot"),
@@ -336,6 +354,7 @@ export const JoinSnapshot = v.object({
   diff: v.optional(v.nullable(WorktreeDiffProjection)),
   active_runs: v.optional(v.array(ActiveRunProjection)),
   pending_approvals: v.optional(v.array(PendingApprovalProjection)),
+  projection_version: v.optional(Counter),
 });
 export type JoinSnapshot = v.InferOutput<typeof JoinSnapshot>;
 
@@ -368,6 +387,7 @@ const CanonicalJoinSnapshot = v.pipe(
       finalized_turns: v.pipe(v.array(TurnRef), v.maxLength(2048)),
       active_runs: v.optional(v.array(ActiveRunProjection)),
       pending_approvals: v.optional(v.array(PendingApprovalProjection)),
+      projection_version: v.optional(Counter),
     }),
   }),
   v.transform(
@@ -395,6 +415,7 @@ const CanonicalJoinSnapshot = v.pipe(
       diff: raw.snapshot.diff ?? null,
       active_runs: raw.snapshot.active_runs ?? [],
       pending_approvals: raw.snapshot.pending_approvals ?? [],
+      ...(raw.snapshot.projection_version === undefined ? {} : { projection_version: raw.snapshot.projection_version }),
     }),
   ),
 );
@@ -405,6 +426,7 @@ export const JoinDelta = v.object({
   redaction_version: Counter,
   active_turns: v.pipe(v.array(TurnRef), v.maxLength(256)),
   events: v.pipe(v.array(SequencedFrame), v.maxLength(500)),
+  projection: v.optional(RoomProjection),
 });
 export type JoinDelta = v.InferOutput<typeof JoinDelta>;
 

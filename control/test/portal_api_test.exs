@@ -770,6 +770,30 @@ defmodule SymmetryControlWeb.PortalApiTest do
     assert length(revs_page2["revisions"]) == 1
     assert revs_page2["has_more"] == false
 
+    # P2-08: Archive search supports independent `scope=sessions` and `scope=turns`
+    scoped_sessions =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> get("/portal/api/archive/sessions?query=Deep&scope=sessions")
+
+    assert scoped_sessions.status == 200
+    assert json_body(scoped_sessions)["turn_hits"] == []
+
+    scoped_turns =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> get("/portal/api/archive/sessions?query=Deep&scope=turns")
+
+    assert scoped_turns.status == 200
+    assert json_body(scoped_turns)["sessions"] == []
+
+    bad_scope =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> get("/portal/api/archive/sessions?query=Deep&scope=invalid")
+
+    assert bad_scope.status == 400
+
     # P2-07: Map-valued edit text returns 422 (never raises), and omitted CAS fields reject with 422!
     bad_edit_type =
       build_conn()

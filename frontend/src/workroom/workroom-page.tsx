@@ -8,7 +8,7 @@ import { Segmented } from "../primitives/tabs.tsx";
 import { InspectorSplitter, SPRING_RESET_MS } from "../shell/splitter.tsx";
 import { INSPECTOR_DEFAULT, ShellContext } from "../shell/shell-state.ts";
 import { Composer } from "./composer.tsx";
-import { extractFidelityReceipt, RelayDialog, SwitchAgentDialog } from "./dialogs.tsx";
+import { RelayDialog, SwitchAgentDialog } from "./dialogs.tsx";
 import { Inspector, commandNotice, takeoverLabel } from "./inspector.tsx";
 import { profileLabel } from "./rows.tsx";
 import type { WorkroomSource } from "./source.ts";
@@ -58,14 +58,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
   });
   const pause = createMemo(() => source.view.commands().findLast((command) => command.kind === "pause_takeover"));
   const streamingActive = createMemo(() => source.view.activeTurnCount() > 0);
-  const latestReceipt = createMemo(() => {
-    const entries = source.view.entries();
-    for (let i = entries.length - 1; i >= 0; i -= 1) {
-      const entry = entries[i];
-      if (entry?.type === "event" && entry.event.kind === "switch_receipt") return extractFidelityReceipt(entry.event.payload);
-    }
-    return null;
-  });
+  const latestReceipt = source.view.latestSwitchReceipt;
   const isDriver = (): boolean => driver()?.driver_user_id === props.userId;
   const claim = createMemo(() => {
     const value = source.view.worktreeClaim();

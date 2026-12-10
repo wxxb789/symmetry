@@ -79,28 +79,43 @@ export function InboxView(props: InboxViewProps): JSX.Element {
   };
 
   // P2-09: Defer scroll restoration until async inbox items are loaded & mounted.
+  // Never overwrite saved scrollTop with clamped `0` during subsequent refreshes.
+  const inboxScrollKey = "scroll:route:inbox";
   let scrollEl: HTMLDivElement | undefined;
-  let scrollRestored = false;
+  const readSavedInboxScroll = (): number => {
+    const raw = Number(readPreference(inboxScrollKey));
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  };
+  let pendingScrollRestore: number | null = readSavedInboxScroll() || null;
+  let userScrolled = false;
+  let restoringNow = false;
+
   createEffect(
     () => [props.loading, props.data !== null] as const,
     ([loading, loaded]) => {
       const target = scrollEl;
-      if (loading || !loaded || scrollRestored || target === undefined) return;
-      const saved = Number(readPreference("scroll:route:inbox"));
-      if (Number.isFinite(saved) && saved > 0) {
-        queueMicrotask(() => {
-          target.scrollTop = saved;
-          scrollRestored = true;
-        });
-      } else {
-        scrollRestored = true;
+      if (loading) {
+        const saved = readSavedInboxScroll();
+        if (saved > 0) pendingScrollRestore = saved;
+        return;
       }
+      if (!loaded || pendingScrollRestore === null || target === undefined) return;
+      const desired = pendingScrollRestore;
+      queueMicrotask(() => {
+        if (props.loading || target !== scrollEl) return;
+        restoringNow = true;
+        target.scrollTop = desired;
+        pendingScrollRestore = null;
+        queueMicrotask(() => {
+          restoringNow = false;
+        });
+      });
     },
   );
   onSettled(() => {
     return () => {
-      if (scrollRestored && scrollEl !== undefined) {
-        writePreference("scroll:route:inbox", scrollEl.scrollTop > 0 ? String(Math.round(scrollEl.scrollTop)) : null);
+      if (!props.loading && scrollEl !== undefined && pendingScrollRestore === null && (userScrolled || scrollEl.scrollTop > 0)) {
+        writePreference(inboxScrollKey, scrollEl.scrollTop > 0 ? String(Math.round(scrollEl.scrollTop)) : null);
       }
     };
   });
@@ -147,9 +162,12 @@ export function InboxView(props: InboxViewProps): JSX.Element {
         ref={scrollEl}
         class="min-h-0 flex-1 overflow-y-auto px-xl py-xl"
         onScroll={(e) => {
-          if (scrollRestored) {
-            writePreference("scroll:route:inbox", e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
-          }
+          if (props.loading || restoringNow) return;
+          const top = Math.round(e.currentTarget.scrollTop);
+          if (pendingScrollRestore !== null && top < pendingScrollRestore) return;
+          pendingScrollRestore = null;
+          userScrolled = true;
+          writePreference(inboxScrollKey, top > 0 ? String(top) : null);
         }}
       >
         <div class="mx-auto flex w-full max-w-[920px] flex-col gap-lg">

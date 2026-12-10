@@ -826,3 +826,118 @@ describe("WorkroomChannel uncertain command outcomes", () => {
     expect(channel.commands.get("m1")?.status).toBe("synced");
   });
 });
+
+describe("WorkroomChannel Stage 3 R3 invariants (P1-05, P2-02, P2-03)", () => {
+  it("P1-05 & P2-02: empty warm delta reconnect adopts updated worktree_claim and rejects out-of-order room:state_updated", () => {
+    const { channel } = live(3, { projection_version: 10, worktree_claim: null });
+    expect(channel.worktreeClaim).toBeNull();
+    channel.connectionLost();
+    channel.connect();
+    const newClaim = {
+      instance_id: "0193ad10-0000-7000-8000-000000000i01",
+      worktree_id: "0193ad10-0000-7000-8000-000000000w01",
+      owner_run_id: "0193ad10-0000-7000-8000-000000000r99",
+      active_switch_id: null,
+      fenced_until_stop_of_run_id: null,
+      lock_version: 2,
+    };
+    channel.applyJoinReply({
+      mode: "delta",
+      cut_seq: 3,
+      redaction_version: 0,
+      active_turns: [],
+      events: [],
+      projection: {
+        projection_version: 20,
+        worktree_claim: newClaim,
+        active_runs: [{ run_id: "0193ad10-0000-7000-8000-000000000r99", access_mode: "writer", state: "running" }],
+        gdd_stage: { stage: "review", state: "running", mode_generation: 2, subject_commit_oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+        plan: [{ item_key: "p1", title: "Step 1", state: "in_progress", ordinal: 0 }],
+        diff: null,
+        pending_approvals: [],
+      },
+    });
+    expect(channel.worktreeClaim).toEqual(newClaim);
+    expect(channel.gddStage?.stage).toBe("review");
+    expect(channel.projectionVersion).toBe(20);
+
+    // Out-of-order older `room:state_updated` (projection_version: 15 < 20) MUST be rejected!
+    channel.receiveRoomStateUpdated({
+      projection_version: 15,
+      worktree_claim: null,
+      active_runs: [],
+      gdd_stage: null,
+    });
+    expect(channel.worktreeClaim).toEqual(newClaim);
+    expect(channel.gddStage?.stage).toBe("review");
+    expect(channel.projectionVersion).toBe(20);
+
+    // Newer `room:state_updated` (projection_version: 25) is applied!
+    channel.receiveRoomStateUpdated({
+      projection_version: 25,
+      worktree_claim: null,
+      active_runs: [],
+      gdd_stage: null,
+    });
+    expect(channel.worktreeClaim).toBeNull();
+    expect(channel.gddStage).toBeNull();
+    expect(channel.projectionVersion).toBe(25);
+  });
+
+  it("P1-05: tracks switch_id abort and completion independently of detached history window trimming", () => {
+    const { channel } = live(0, { cut_seq: 1000, recent_events: room(401, 1000) });
+    // Detach viewport to read an earlier history window (seq 1..100)
+    expect(channel.replaceWindow(pageOf(room(1, 100)), channel.historyTicket())).toBe("applied");
+    expect(channel.hasNewer).toBe(true);
+    expect(channel.followTail).toBe(false);
+
+    // Initiate switch A -> aborted while viewport stays on 1..100
+    channel.beginCommand("switch_agent", "cmd-sw-a", { from_run_id: "r1", to_agent_profile: "codex" });
+    channel.commandAccepted({ client_msg_id: "cmd-sw-a", status: "accepted", seq: 1001, switch_id: "sw-a" });
+    channel.receiveFrame(
+      event(1001, {
+        kind: "system_notice",
+        author_kind: "system",
+        payload: { notice: "agent_switch_aborted", switch_id: "sw-a", error: "wait_stopped_timeout" },
+      }),
+    );
+    // Frame 1001 was NOT appended to detached viewport 1..100, yet switchProgress tracked it!
+    expect(channel.entries.at(-1)?.seq).toBe(100);
+    expect(channel.switchProgress.get("sw-a")).toMatchObject({
+      switchId: "sw-a",
+      status: "aborted",
+      error: "wait_stopped_timeout",
+    });
+
+    // Initiate switch B -> completed while still detached
+    channel.beginCommand("switch_agent", "cmd-sw-b", { from_run_id: "r1", to_agent_profile: "omp" });
+    channel.commandAccepted({ client_msg_id: "cmd-sw-b", status: "accepted", seq: 1002, switch_id: "sw-b" });
+    channel.receiveFrame(
+      event(1002, {
+        kind: "switch_receipt",
+        author_kind: "system",
+        payload: {
+          switch_id: "sw-b",
+          to_agent_profile: "omp",
+          fidelity: { converted: true, installed: true, loaded: true, resumed: true, losses: [] },
+        },
+      }),
+    );
+    expect(channel.entries.at(-1)?.seq).toBe(100);
+    expect(channel.switchProgress.get("sw-b")).toMatchObject({
+      switchId: "sw-b",
+      status: "resumed",
+    });
+  });
+
+  it("P2-03: receiveTurnEnded bumps revision even when zero streaming chunks were ever emitted (silent NO_REPLY)", () => {
+    const ref = { run_id: "r-silent", turn_id: "t-silent" };
+    const { channel } = live(1, { active_turns: [ref] });
+    expect(channel.streamingBuffers.size).toBe(0);
+    expect(channel.activeTurns.size).toBe(1);
+    const revBefore = channel.revision;
+    channel.receiveTurnEnded(ref);
+    expect(channel.activeTurns.size).toBe(0);
+    expect(channel.revision).toBeGreaterThan(revBefore);
+  });
+});

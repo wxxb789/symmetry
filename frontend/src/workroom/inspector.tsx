@@ -422,8 +422,15 @@ export function Inspector(props: {
                 <h2 class="font-mono text-mono-xs uppercase text-amber-ink">Pending Tool Approvals ({String(pendingApprovals().length)})</h2>
                 <For each={pendingApprovals()}>
                   {(req) => {
-                    const tool = typeof req.payload["tool_name"] === "string" ? req.payload["tool_name"] : "tool";
+                    // P2-06: Render daemon's real `tool` key as well as `tool_name`, plus `command` and `summary`.
+                    const tool =
+                      typeof req.payload["tool_name"] === "string" && req.payload["tool_name"] !== ""
+                        ? req.payload["tool_name"]
+                        : typeof req.payload["tool"] === "string" && req.payload["tool"] !== ""
+                          ? req.payload["tool"]
+                          : "tool";
                     const cmd = typeof req.payload["command"] === "string" ? req.payload["command"] : "";
+                    const summary = typeof req.payload["summary"] === "string" ? req.payload["summary"] : "";
                     return (
                       <div class="flex flex-col gap-xs rounded-sm bg-surface p-sm milled-bevel">
                         <div class="flex items-baseline justify-between gap-sm font-mono text-mono-xs">
@@ -432,6 +439,9 @@ export function Inspector(props: {
                         </div>
                         <Show when={cmd !== ""}>
                           <code class="truncate rounded-xs bg-code-well px-xs py-0.5 font-mono text-mono-xs text-on-surface">{cmd}</code>
+                        </Show>
+                        <Show when={summary !== ""}>
+                          <p class="text-body-sm text-ink-secondary">{summary}</p>
                         </Show>
                         <div class="flex items-center justify-between gap-xs pt-xs">
                           <span class="text-label-xs text-ink-secondary">

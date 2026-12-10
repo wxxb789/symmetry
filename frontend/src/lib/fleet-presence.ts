@@ -31,6 +31,9 @@ export function connectFleetPresence(
       ids.add(id);
       return id;
     });
+    // R3-P3-01: Mark `live` and publish IDs ONLY once the fresh join's Presence state
+    // has synchronized (`presence_state` / `presence_diff`), never from stale join ACK state.
+    callbacks.onStatus("live");
     callbacks.onOnlineIds(ids);
   };
 
@@ -48,10 +51,7 @@ export function connectFleetPresence(
     channel
       .join()
       .receive("ok", () => {
-        if (!disposed) {
-          callbacks.onStatus("live");
-          publish();
-        }
+        // Wait for the fresh `presence_state` sync callback before marking live & publishing IDs (R3-P3-01).
       })
       .receive("error", () => {
         if (!disposed) callbacks.onStatus("disconnected");

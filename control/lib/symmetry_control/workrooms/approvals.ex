@@ -179,6 +179,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
 
   # P2-06: Include bounded tool preview metadata in live pending approval_state events
   # so browsers see the exact prompt before deciding without waiting for an HTTP refresh.
+  # Normalize both daemon's real `tool` key and explicit `tool_name` key.
   defp approval_pending_event_payload(approval_id, run_id, turn_id, requested_payload) do
     base = %{
       "approval_request_id" => approval_id,
@@ -187,11 +188,17 @@ defmodule SymmetryControl.Workrooms.Approvals do
       "turn_id" => turn_id
     }
 
+    tool_name = non_empty_string(requested_payload["tool_name"]) || non_empty_string(requested_payload["tool"])
+
     base
-    |> maybe_put_preview("tool_name", requested_payload["tool_name"], 128)
+    |> maybe_put_preview("tool_name", tool_name, 128)
+    |> maybe_put_preview("tool", non_empty_string(requested_payload["tool"]), 128)
     |> maybe_put_preview("command", requested_payload["command"], 512)
     |> maybe_put_preview("summary", requested_payload["summary"], 512)
   end
+
+  defp non_empty_string(val) when is_binary(val) and val != "", do: val
+  defp non_empty_string(_), do: nil
 
   defp maybe_put_preview(map, key, val, max_bytes) when is_binary(val) and val != "" do
     Map.put(map, key, Support.truncate_utf8_bytes(val, max_bytes))

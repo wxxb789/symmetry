@@ -113,6 +113,11 @@ export interface SessionsMemoryViewProps {
   readonly onLoadRevisions?: (noteId: string, cursor?: string | null) => Promise<LoadedRevisionsPage | null>;
 }
 
+function readSavedScroll(key: string): number {
+  const raw = Number(readPreference(key));
+  return Number.isFinite(raw) && raw > 0 ? raw : 0;
+}
+
 export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element {
   const [search, setSearch] = useSearchParams();
   const location = useLocation();
@@ -140,6 +145,8 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
   const sessionKeys = createMemo(() => props.sessions.map((s) => s.session_id));
 
   // P2-09: Measured variable-height virtualized session list with deferred scroll restoration.
+  // Never persist clamped `0` during loading, and keep restoring across refreshes or paged loads
+  // until the saved offset is reachable (never clearing an unreachable page-2+ offset while clamped on page 1).
   const listScrollKey = "scroll:sessions-list";
   let listEl: HTMLDivElement | undefined;
   let readerEl: HTMLDivElement | undefined;
@@ -149,27 +156,43 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
     estimateSize: () => 74,
   });
 
-  let listRestored = false;
+  let pendingListRestore: number | null = readSavedScroll(listScrollKey) || null;
+  let listHasScrolledByUser = false;
+  let restoringListNow = false;
+
   createEffect(
     () => [props.loadingSessions, props.sessions.length, sessionList.totalSize()] as const,
     ([loading, count, totalSize]) => {
       const target = listEl;
-      if (loading || count === 0 || totalSize <= 0 || listRestored || target === undefined) return;
-      const saved = Number(readPreference(listScrollKey));
-      if (Number.isFinite(saved) && saved > 0) {
-        queueMicrotask(() => {
-          target.scrollTop = saved;
-          listRestored = true;
-        });
-      } else {
-        listRestored = true;
+      if (loading) {
+        // Refresh / new search started: prepare to restore the latest persisted position once data returns.
+        const saved = readSavedScroll(listScrollKey);
+        if (saved > 0) pendingListRestore = saved;
+        return;
       }
+      if (count === 0 || totalSize <= 0 || pendingListRestore === null || target === undefined) return;
+      const desired = pendingListRestore;
+      queueMicrotask(() => {
+        if (props.loadingSessions || target !== listEl) return;
+        restoringListNow = true;
+        target.scrollTop = desired;
+        const maxReachable = Math.max(0, target.scrollHeight - target.clientHeight);
+        // Only clear pending restore once the scroll container actually has enough height to reach it!
+        // If clamped on page 1 (e.g. saved offset belongs to page 2), keep pendingListRestore so
+        // appending page 2 restores the exact position instead of overwriting it with a clamped value.
+        if (maxReachable >= desired || target.scrollTop >= desired - 1) {
+          pendingListRestore = null;
+        }
+        queueMicrotask(() => {
+          restoringListNow = false;
+        });
+      });
     },
   );
 
   onSettled(() => {
     return () => {
-      if (listRestored && listEl !== undefined) {
+      if (!props.loadingSessions && listEl !== undefined && pendingListRestore === null && (listHasScrolledByUser || listEl.scrollTop > 0)) {
         writePreference(listScrollKey, listEl.scrollTop > 0 ? String(Math.round(listEl.scrollTop)) : null);
       }
     };
@@ -300,7 +323,7 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
         </div>
 
         {/* Safe Offset-Span FTS Turn Hits (when searching) */}
-        <Show when={props.turnHits.length > 0}>
+        <Show when={!props.loadingSessions && props.turnHits.length > 0}>
           <div class="max-h-60 overflow-y-auto border-b border-hairline bg-code-well/60">
             <div class="flex items-center justify-between px-lg py-xs font-mono text-mono-xs uppercase text-ink-secondary">
               <span>FTS Turn Matches ({String(props.turnHits.length)})</span>
@@ -344,9 +367,13 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
           }}
           class="min-h-0 flex-1 overflow-y-auto"
           onScroll={(e) => {
-            if (listRestored) {
-              writePreference(listScrollKey, e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
-            }
+            if (props.loadingSessions || restoringListNow) return;
+            const top = Math.round(e.currentTarget.scrollTop);
+            // If we are still waiting to reach a deeper saved page-2+ offset, don't clobber it with a clamped scrollTop.
+            if (pendingListRestore !== null && top < pendingListRestore) return;
+            pendingListRestore = null;
+            listHasScrolledByUser = true;
+            writePreference(listScrollKey, top > 0 ? String(top) : null);
           }}
         >
           <Show when={!props.loadingSessions} fallback={<p role="status" class="p-lg text-body-sm text-ink-secondary">Searching archive…</p>}>
@@ -419,6 +446,7 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
             ref={readerEl}
             class="min-h-0 flex-1 overflow-y-auto"
             onScroll={(e) => {
+              if (props.loadingTurns) return;
               const key = readerScrollKey();
               if (key !== null && key === restoredReaderKey) {
                 writePreference(key, e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);

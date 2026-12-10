@@ -116,27 +116,42 @@ export function InstancesFleetView(props: InstancesFleetViewProps): JSX.Element 
   let scrollEl: HTMLDivElement | undefined;
 
   // P2-09: Defer scroll restoration until async fleet data has loaded & mounted its scroll range.
-  let scrollRestored = false;
+  // Never overwrite saved scrollTop with clamped `0` during subsequent refreshes.
+  const fleetScrollKey = "scroll:route:instances";
+  const readSavedFleetScroll = (): number => {
+    const raw = Number(readPreference(fleetScrollKey));
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  };
+  let pendingScrollRestore: number | null = readSavedFleetScroll() || null;
+  let userScrolled = false;
+  let restoringNow = false;
+
   createEffect(
     () => [props.loading, props.data !== null] as const,
     ([loading, loaded]) => {
       const target = scrollEl;
-      if (loading || !loaded || scrollRestored || target === undefined) return;
-      const saved = Number(readPreference("scroll:route:instances"));
-      if (Number.isFinite(saved) && saved > 0) {
-        queueMicrotask(() => {
-          target.scrollTop = saved;
-          scrollRestored = true;
-        });
-      } else {
-        scrollRestored = true;
+      if (loading) {
+        const saved = readSavedFleetScroll();
+        if (saved > 0) pendingScrollRestore = saved;
+        return;
       }
+      if (!loaded || pendingScrollRestore === null || target === undefined) return;
+      const desired = pendingScrollRestore;
+      queueMicrotask(() => {
+        if (props.loading || target !== scrollEl) return;
+        restoringNow = true;
+        target.scrollTop = desired;
+        pendingScrollRestore = null;
+        queueMicrotask(() => {
+          restoringNow = false;
+        });
+      });
     },
   );
   onSettled(() => {
     return () => {
-      if (scrollRestored && scrollEl !== undefined) {
-        writePreference("scroll:route:instances", scrollEl.scrollTop > 0 ? String(Math.round(scrollEl.scrollTop)) : null);
+      if (!props.loading && scrollEl !== undefined && pendingScrollRestore === null && (userScrolled || scrollEl.scrollTop > 0)) {
+        writePreference(fleetScrollKey, scrollEl.scrollTop > 0 ? String(Math.round(scrollEl.scrollTop)) : null);
       }
     };
   });
@@ -200,9 +215,12 @@ export function InstancesFleetView(props: InstancesFleetViewProps): JSX.Element 
         ref={scrollEl}
         class="min-h-0 flex-1 overflow-y-auto px-xl py-xl"
         onScroll={(e) => {
-          if (scrollRestored) {
-            writePreference("scroll:route:instances", e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
-          }
+          if (props.loading || restoringNow) return;
+          const top = Math.round(e.currentTarget.scrollTop);
+          if (pendingScrollRestore !== null && top < pendingScrollRestore) return;
+          pendingScrollRestore = null;
+          userScrolled = true;
+          writePreference(fleetScrollKey, top > 0 ? String(top) : null);
         }}
       >
         <div class="mx-auto flex w-full max-w-[1040px] flex-col gap-2xl">

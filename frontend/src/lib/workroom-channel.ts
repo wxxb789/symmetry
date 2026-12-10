@@ -1,4 +1,5 @@
 import { jsonByteSize, LruSet, utf8ByteLength } from "./lru.ts";
+import { extractFidelityReceipt, type FidelityReceiptView } from "./switch-receipt.ts";
 import {
   driverOf,
   redactionOf,
@@ -13,6 +14,7 @@ import {
   type JoinSnapshot,
   type PendingApprovalProjection,
   type RoomEvent,
+  type RoomProjection,
   type RoomStateUpdated,
   type SequencedFrame,
   type TakeoverOutcome,
@@ -57,6 +59,15 @@ export interface CommandEntry {
   readonly seq: number | null;
   /** Authoritative `switch_id` returned when Control accepts `switch_agent` (P1-05). */
   readonly switchId?: string | null | undefined;
+}
+
+/** Viewport-independent switch progress state tracked by `switch_id` before window trimming (P1-05). */
+export interface SwitchProgressEntry {
+  readonly switchId: string;
+  readonly status: "initiated" | "completed" | "resumed" | "aborted";
+  readonly receipt?: FidelityReceiptView | null | undefined;
+  readonly error?: string | null | undefined;
+  readonly seq?: number | null | undefined;
 }
 
 export interface StreamBuffer {
@@ -150,6 +161,12 @@ export class WorkroomChannel {
   pendingApprovals: readonly PendingApprovalProjection[] = [];
   /** True once authoritative `pending_approvals` has been loaded from snapshot or live `approval_state`. */
   pendingApprovalsLoaded = false;
+  /** Monotonic projection version accepted from cold/warm join or live `room:state_updated` (P1-05, P2-02). */
+  projectionVersion = 0;
+  /** Viewport-independent switch progress map keyed by `switch_id` (updated BEFORE history window trimming, P1-05). */
+  readonly switchProgress = new Map<string, SwitchProgressEntry>();
+  /** Latest switch receipt seen across the room regardless of viewport trimming. */
+  latestSwitchReceipt: FidelityReceiptView | null = null;
   /** Timeline window, ascending by seq (<= WINDOW_MAX_EVENTS and <= WINDOW_MAX_BYTES). */
   entries: TimelineEntry[] = [];
   windowBytes = 0;
@@ -295,8 +312,16 @@ export class WorkroomChannel {
     this.revision += 1;
   }
 
-  /** Applies authoritative live `worktree_claim`, `active_runs`, and `gdd_stage` broadcasts (P1-05, P2-02). */
+  /**
+   * Applies authoritative live `room:state_updated` broadcasts (P1-05, P2-02, P2-03),
+   * rejecting out-of-order stale frames whose `projection_version` is older than the
+   * already-applied authoritative projection!
+   */
   receiveRoomStateUpdated(update: RoomStateUpdated): void {
+    if (update.projection_version !== undefined) {
+      if (update.projection_version < this.projectionVersion) return;
+      this.projectionVersion = update.projection_version;
+    }
     if ("worktree_claim" in update) {
       this.worktreeClaim = update.worktree_claim ?? null;
     }
@@ -306,6 +331,19 @@ export class WorkroomChannel {
     }
     if ("gdd_stage" in update) {
       this.gddStage = update.gdd_stage ?? null;
+    }
+    if ("plan" in update && update.plan !== undefined) {
+      this.plan = update.plan;
+    }
+    if ("diff" in update && update.diff !== undefined) {
+      this.diff = update.diff ?? null;
+    }
+    if (update.pending_approvals !== undefined) {
+      this.pendingApprovals = update.pending_approvals;
+      this.pendingApprovalsLoaded = true;
+    }
+    if (update.active_turns !== undefined) {
+      this.reconcileActiveTurns(update.active_turns);
     }
     this.revision += 1;
   }
@@ -406,13 +444,21 @@ export class WorkroomChannel {
   commandAccepted(receipt: CommandReceipt): void {
     const entry = this.commands.get(receipt.client_msg_id);
     if (entry === undefined || entry.status === "rejected") return;
+    const switchId = receipt.switch_id ?? entry.switchId ?? null;
     this.commands.set(receipt.client_msg_id, {
       ...entry,
       status: "synced",
       seq: receipt.seq ?? entry.seq,
       outcome: receipt.intent_outcome ?? entry.outcome,
-      switchId: receipt.switch_id ?? entry.switchId,
+      switchId,
     });
+    if (entry.kind === "switch_agent" && switchId !== null && !this.switchProgress.has(switchId)) {
+      this.switchProgress.set(switchId, {
+        switchId,
+        status: "initiated",
+        seq: receipt.seq ?? entry.seq,
+      });
+    }
     if (receipt.driver !== undefined) this.adoptDriver(receipt.driver);
     this.revision += 1;
   }
@@ -538,6 +584,9 @@ export class WorkroomChannel {
     this.contiguousSeq = S;
     this.maxSeenSeq = S;
     this.redactionVersion = snapshot.redaction_version;
+    if (snapshot.projection_version !== undefined) {
+      this.projectionVersion = Math.max(this.projectionVersion, snapshot.projection_version);
+    }
     this.driver = snapshot.driver;
     this.plan = snapshot.plan;
     this.worktreeClaim = snapshot.worktree_claim;
@@ -601,9 +650,29 @@ export class WorkroomChannel {
       this.resnapshot();
       return false;
     }
+    // P1-05 & P2-02: Apply authoritative room projection on warm delta reconnects
+    // (even when `events` is empty!), fenced by monotonic `projection_version`.
+    if (delta.projection !== undefined) {
+      this.applyRoomProjection(delta.projection);
+    }
     this.reconcileActiveTurns(delta.active_turns);
     this.revision += 1;
     return true;
+  }
+
+  private applyRoomProjection(projection: RoomProjection): void {
+    if (projection.projection_version < this.projectionVersion) return;
+    this.projectionVersion = projection.projection_version;
+    this.worktreeClaim = projection.worktree_claim ?? null;
+    this.activeRuns = projection.active_runs;
+    this.activeRunsLoaded = true;
+    this.gddStage = projection.gdd_stage ?? null;
+    this.plan = projection.plan;
+    if ("diff" in projection) {
+      this.diff = projection.diff ?? null;
+    }
+    this.pendingApprovals = projection.pending_approvals;
+    this.pendingApprovalsLoaded = true;
   }
 
   private reconcileActiveTurns(active: readonly TurnRef[]): void {
@@ -707,6 +776,7 @@ export class WorkroomChannel {
       this.finalize(turnKey(event.source_run_id, event.source_turn_id));
     }
     if (event.kind === "plan_updated") this.plan = event.payload;
+    this.reconcileSwitchEvent(event);
     if (event.kind === "approval_state") {
       this.pendingApprovalsLoaded = true;
       const aid =
@@ -749,6 +819,50 @@ export class WorkroomChannel {
     if (driver !== null) this.adoptDriver(driver);
   }
 
+  /**
+   * P1-05: Track switch initiation, completion, resume, and abort strictly by `switch_id`
+   * inside the channel reducer BEFORE viewport history-window trimming so detached history
+   * reading NEVER drops or mis-correlates switch progress!
+   */
+  private reconcileSwitchEvent(event: RoomEvent): void {
+    const switchId = typeof event.payload["switch_id"] === "string" ? event.payload["switch_id"] : null;
+    if (event.kind === "switch_receipt") {
+      const receipt = extractFidelityReceipt(event.payload);
+      this.latestSwitchReceipt = receipt;
+      if (switchId !== null) {
+        const existing = this.switchProgress.get(switchId);
+        if (existing?.seq != null && event.seq < existing.seq) return;
+        this.switchProgress.set(switchId, {
+          switchId,
+          status: receipt.resumed === "pending" ? "completed" : "resumed",
+          receipt,
+          seq: event.seq,
+        });
+      }
+      return;
+    }
+    if (event.kind === "system_notice" && switchId !== null) {
+      const notice = event.payload["notice"];
+      if (notice === "agent_switch_aborted") {
+        const existing = this.switchProgress.get(switchId);
+        if (existing?.seq != null && event.seq < existing.seq) return;
+        const errText = typeof event.payload["error"] === "string" ? event.payload["error"] : null;
+        this.switchProgress.set(switchId, {
+          switchId,
+          status: "aborted",
+          error: errText,
+          seq: event.seq,
+        });
+      } else if (notice === "agent_switch_initiated" && !this.switchProgress.has(switchId)) {
+        this.switchProgress.set(switchId, {
+          switchId,
+          status: "initiated",
+          seq: event.seq,
+        });
+      }
+    }
+  }
+
   private adoptDriver(next: DriverState): void {
     const current = this.driver;
     if (
@@ -763,10 +877,13 @@ export class WorkroomChannel {
 
   private finalize(key: TurnKey): void {
     this.finalizedTurns.add(key);
-    this.activeTurns.delete(key);
+    const wasActive = this.activeTurns.delete(key);
     this.dropHiddenBuffer(key);
     this.dirtyStreams.delete(key);
-    if (this.streamingBuffers.delete(key)) this.revision += 1;
+    const hadStream = this.streamingBuffers.delete(key);
+    // P2-03: Bump revision even when no streaming buffer existed (silent NO_REPLY completion)
+    // so the store updates `activeTurnCount` and the Composer drains queued steers immediately!
+    if (hadStream || wasActive) this.revision += 1;
   }
 
   private streamBuffer(key: TurnKey, runId: string, turnId: string): StreamBuffer {

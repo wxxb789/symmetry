@@ -19,6 +19,7 @@ defmodule SymmetryControl.Workrooms.Messages do
   alias SymmetryControl.Workrooms.Commands
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Mentions
+  alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.Support
   alias SymmetryControl.Workrooms.Threads
 
@@ -488,10 +489,22 @@ defmodule SymmetryControl.Workrooms.Messages do
       with {:ok, receipt} <- result do
         # P2-03: Serialize chunk-mark teardown + terminal event broadcast through ChunkTracker
         # so no in-flight live chunk can fan out after terminal settlement!
+        # Always broadcast `run:turn_ended` + authoritative `room:state_updated` on silent
+        # `NO_REPLY` completions too (even with zero durable events/chunks) so browsers
+        # immediately observe confirmed idle and drain queued steers!
         terminal_events =
           Enum.reject([receipt.event, receipt.notice] ++ Map.get(receipt, :approval_events, []), &is_nil/1)
 
-        ChunkTracker.settle_turn(receipt.room_id, {receipt.room_id, receipt.run_id, receipt.turn_id}, terminal_events)
+        turn_outcome = if receipt.silent, do: "no_reply", else: "completed"
+
+        ChunkTracker.settle_turn(
+          receipt.room_id,
+          {receipt.room_id, receipt.run_id, receipt.turn_id},
+          terminal_events,
+          turn_ended_outcome: turn_outcome
+        )
+
+        Query.broadcast_room_state(receipt.room_id)
         {:ok, Map.drop(receipt, [:room_id, :run_id, :turn_id, :approval_events])}
       end
     end

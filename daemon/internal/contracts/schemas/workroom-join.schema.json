@@ -262,7 +262,22 @@
           "maxItems": 100,
           "items": {"oneOf": [{"$ref": "#/definitions/room_event"}, {"$ref": "#/definitions/quarantined_tombstone"}]}
         },
-        "finalized_turns": {"type": "array", "maxItems": 100, "items": {"$ref": "#/definitions/turn"}}
+        "finalized_turns": {"type": "array", "maxItems": 100, "items": {"$ref": "#/definitions/turn"}},
+        "projection_version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      }
+    },
+    "room_projection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projection_version", "worktree_claim", "active_runs", "gdd_stage", "plan", "pending_approvals"],
+      "properties": {
+        "projection_version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "worktree_claim": {"$ref": "#/definitions/snapshot/properties/worktree_claim"},
+        "active_runs": {"$ref": "#/definitions/snapshot/properties/active_runs"},
+        "gdd_stage": {"$ref": "#/definitions/snapshot/properties/gdd_stage"},
+        "plan": {"$ref": "#/definitions/snapshot/properties/plan"},
+        "diff": {"$ref": "#/definitions/snapshot/properties/diff"},
+        "pending_approvals": {"$ref": "#/definitions/snapshot/properties/pending_approvals"}
       }
     },
     "snapshot_envelope": {
@@ -302,7 +317,8 @@
               "type": "array",
               "maxItems": 500,
               "items": {"oneOf": [{"$ref": "#/definitions/room_event"}, {"$ref": "#/definitions/quarantined_tombstone"}]}
-            }
+            },
+            "projection": {"$ref": "#/definitions/room_projection"}
           }
         }
       ]

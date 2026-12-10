@@ -30,6 +30,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     "room:event",
     "run:token_delta",
     "run:turn_started",
+    "run:turn_ended",
     "run:command",
     "room:diff_updated",
     "room:state_updated"
@@ -403,6 +404,11 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   def handle_out("run:turn_started", payload, socket) do
     push(socket, "run:turn_started", payload)
+    {:noreply, socket}
+  end
+
+  def handle_out("run:turn_ended", payload, socket) do
+    push(socket, "run:turn_ended", stringify(payload))
     {:noreply, socket}
   end
 

@@ -85,23 +85,35 @@ defmodule SymmetryControl.Portal.Fleet do
 
       rev_map = Map.new(revisions, fn r -> {Portal.uuid_str(r.id), r.revision} end)
 
-      # P2-08: Filter approvals in SQL to the current bundle's artifact IDs & content digests
-      # instead of loading every historical approval row for the entire team.
+      # P2-08: Filter approvals in SQL by exact `(artifact_id, content_sha256)` pairs via
+      # PostgreSQL `unnest` instead of independent `IN` sets so crossed historical pairs
+      # are never fetched from the database.
       current_artifacts = (latest_manifest || %{})["artifacts"] || []
-      current_artifact_ids = current_artifacts |> Enum.map(& &1["id"]) |> Enum.filter(&is_binary/1) |> Enum.uniq()
 
-      current_content_shas =
-        current_artifacts |> Enum.map(& &1["content_sha256"]) |> Enum.filter(&is_binary/1) |> Enum.uniq()
+      exact_pairs =
+        current_artifacts
+        |> Enum.flat_map(fn
+          %{"id" => id, "content_sha256" => sha} when is_binary(id) and is_binary(sha) -> [{id, sha}]
+          _ -> []
+        end)
+        |> Enum.uniq()
 
       approvals =
-        if current_artifact_ids == [] or current_content_shas == [] do
+        if exact_pairs == [] do
           MapSet.new()
         else
+          {pair_ids, pair_shas} = Enum.unzip(exact_pairs)
+
           from(a in "harness_artifact_approvals",
             where:
               a.team_id == ^team_bin and is_nil(a.revoked_at) and
-                a.artifact_id in ^current_artifact_ids and
-                a.content_sha256 in ^current_content_shas,
+                fragment(
+                  "(?, ?) IN (SELECT * FROM unnest(?::text[], ?::text[]))",
+                  a.artifact_id,
+                  a.content_sha256,
+                  ^pair_ids,
+                  ^pair_shas
+                ),
             select: %{artifact_id: a.artifact_id, content_sha256: a.content_sha256}
           )
           |> Repo.all()

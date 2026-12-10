@@ -50,6 +50,11 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
     GenServer.call(__MODULE__, {:settle_turn, workroom_id, stream_key, events})
   end
 
+  @spec settle_turn(String.t(), {String.t(), String.t(), String.t()}, [map()], keyword()) :: :ok
+  def settle_turn(workroom_id, stream_key, events, opts) when is_list(opts) do
+    GenServer.call(__MODULE__, {:settle_turn, workroom_id, stream_key, events, opts})
+  end
+
   @spec settle_run(String.t(), String.t(), [map()]) :: :ok
   def settle_run(workroom_id, run_id, events \\ [])
       when is_binary(workroom_id) and is_binary(run_id) and is_list(events) do
@@ -71,13 +76,11 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
   end
 
   def handle_call({:settle_turn, _workroom_id, {room_id, run_id, turn_id}, events}, _from, state) do
-    :ets.delete(state.table, flat_key(room_id, run_id, turn_id))
+    do_settle_turn(room_id, run_id, turn_id, events, [], state)
+  end
 
-    Enum.each(events, fn event ->
-      EventLog.broadcast(event)
-    end)
-
-    {:reply, :ok, state}
+  def handle_call({:settle_turn, _workroom_id, {room_id, run_id, turn_id}, events, opts}, _from, state) do
+    do_settle_turn(room_id, run_id, turn_id, events, opts, state)
   end
 
   def handle_call({:settle_run, room_id, run_id, events}, _from, state) do
@@ -93,6 +96,24 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
     Enum.each(events, fn event ->
       EventLog.broadcast(event)
     end)
+
+    {:reply, :ok, state}
+  end
+
+  defp do_settle_turn(room_id, run_id, turn_id, events, opts, state) do
+    :ets.delete(state.table, flat_key(room_id, run_id, turn_id))
+
+    Enum.each(events, fn event ->
+      EventLog.broadcast(event)
+    end)
+
+    if outcome = Keyword.get(opts, :turn_ended_outcome) do
+      SymmetryControlWeb.Endpoint.broadcast("workroom:" <> room_id, "run:turn_ended", %{
+        "run_id" => run_id,
+        "turn_id" => turn_id,
+        "outcome" => outcome
+      })
+    end
 
     {:reply, :ok, state}
   end
