@@ -24,10 +24,18 @@ func ambiguousPath(goos, path string) bool {
 	if strings.HasPrefix(slash, "//") {
 		return true
 	}
-	if volume := filepath.VolumeName(path); volume != "" && !filepath.IsAbs(path) {
-		return true
+	// Drive-relative spellings (`C:foo`) resolve against a per-process drive
+	// cwd, so they cannot be certified. `C:\foo` and `C:/foo` stay absolute.
+	if len(path) >= 2 && path[1] == ':' && isASCIILetter(path[0]) {
+		if len(path) == 2 || (path[2] != '\\' && path[2] != '/') {
+			return true
+		}
 	}
 	return false
+}
+
+func isASCIILetter(character byte) bool {
+	return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z')
 }
 
 // resolvePathComponents resolves an absolute or relative path component by

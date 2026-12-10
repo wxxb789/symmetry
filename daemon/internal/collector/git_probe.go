@@ -255,7 +255,11 @@ func dirFileID(path string) string {
 	if err != nil {
 		return ""
 	}
-	return sourceFileID(file, info)
+	id := sourceFileID(file, info)
+	if id == "" {
+		return ""
+	}
+	return id + directoryBirthToken(path)
 }
 
 // normalizeRemoteURL makes enrolled and discovered remotes comparable while
