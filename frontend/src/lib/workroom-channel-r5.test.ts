@@ -63,6 +63,17 @@ const switchReceipt = (seq: number, switchId: string, resumed: boolean | null = 
     payload: { switch_id: switchId, to_agent_profile: "omp", fidelity: { converted: true, installed: true, loaded: true, resumed, losses: [] } },
   });
 
+const fallbackReceipt = (seq: number, switchId: string): RoomEvent =>
+  event(seq, {
+    kind: "switch_receipt",
+    author_kind: "system",
+    payload: {
+      switch_id: switchId,
+      to_agent_profile: "omo",
+      fidelity: { converted: false, installed: false, loaded: false, resumed: null, losses: ["fallback_constructed_context"] },
+    },
+  });
+
 describe("Goal 0016 Stage 3 Round 5 reducer invariants", () => {
   it("P1-05: a newer switch B in latest_switch cannot mask tracked switch A; A is read back exactly to its terminal state", () => {
     const { ch, readbacks } = liveChannel();
@@ -204,6 +215,29 @@ describe("Goal 0016 Stage 3 Round 5 reducer invariants", () => {
     ch.connectionLost();
     ch.connect();
     ch.applyJoinReply(snapshot(400, { projection_version: 500 }));
+    expect(readbacks).toEqual([]);
+  });
+
+  it("R7-P2-01: 40 completed Constructed Context fallbacks are terminal, stay bounded, and are never read back", () => {
+    const { ch, readbacks } = liveChannel();
+    for (let i = 0, seq = 11; i < 40; i += 1, seq += 1) {
+      const id = `sw-fallback-${String(i)}`;
+      ch.beginCommand("switch_agent", `cmd-${String(i)}`, { from_run_id: "r1", to_agent_profile: "omo" });
+      ch.commandAccepted({ client_msg_id: `cmd-${String(i)}`, status: "accepted", seq, switch_id: id });
+      ch.receiveFrame(fallbackReceipt(seq, id));
+    }
+    expect(ch.switchProgress.size).toBeLessThanOrEqual(SWITCH_PROGRESS_CAP);
+    expect(ch.pendingSwitchIds.size).toBe(0);
+    // The displayed fallback keeps its unresolved resume stage rather than a fabricated boolean.
+    expect(ch.switchProgress.get("sw-fallback-39")).toMatchObject({
+      status: "completed",
+      receipt: { converted: "no", installed: "no", loaded: "no", resumed: "pending", losses: ["fallback_constructed_context"] },
+    });
+    for (let join = 0; join < 3; join += 1) {
+      ch.connectionLost();
+      ch.connect();
+      ch.applyJoinReply(snapshot(400, { projection_version: 500 + join }));
+    }
     expect(readbacks).toEqual([]);
   });
 });

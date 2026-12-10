@@ -29,11 +29,23 @@ export const SWITCH_PROGRESS_CAP = 16;
 
 /**
  * A switch is settled once aborted or once its native resume proof is known (`resumed` carries
- * `receipt.resumed` yes/no). `completed` still awaits Control's post-launch resume verification
- * (`receipt.resumed === "pending"`), so it stays eligible for exact readback (P1-05).
+ * `receipt.resumed` yes/no). A `completed` switch awaits Control's post-launch resume verification
+ * (`receipt.resumed === "pending"`) only when every native step succeeded, so only then does it stay
+ * eligible for exact readback (P1-05). The daemon never reports resume for a Constructed Context
+ * fallback (any native step not `yes`), so that completion is already terminal (R7-P2-01).
  */
-export const isSwitchSettled = (entry: SwitchProgressEntry | undefined): boolean =>
-  entry?.status === "aborted" || entry?.status === "resumed";
+export function isSwitchSettled(entry: SwitchProgressEntry | undefined): boolean {
+  if (entry?.status === "aborted" || entry?.status === "resumed") return true;
+  if (entry?.status !== "completed") return false;
+  const receipt = entry.receipt;
+  const awaitsNativeResume =
+    receipt != null &&
+    receipt.resumed === "pending" &&
+    receipt.converted === "yes" &&
+    receipt.installed === "yes" &&
+    receipt.loaded === "yes";
+  return !awaitsNativeResume;
+}
 
 /** The latest local `switch_agent` correlation: the one the switch dialog displays. */
 export function latestLocalSwitchId(
