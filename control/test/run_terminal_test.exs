@@ -443,7 +443,15 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       |> Map.fetch!(:id)
 
     switch_id = Ecto.UUID.generate()
-    owner_fence = %{"claim_id" => live_run.claim_id, "generation" => 1, "runtime_epoch" => 0}
+
+    owner_fence = %{
+      "claim_id" => live_run.claim_id,
+      "generation" => 1,
+      "runtime_epoch" => 0,
+      "owner_session_id" => "session-" <> live_run.run_id,
+      "launch_id" => "launch-" <> live_run.run_id,
+      "receipt_id" => "rcpt-" <> live_run.run_id
+    }
 
     Repo.insert_all("worktree_claims", [
       %{
@@ -473,7 +481,16 @@ defmodule SymmetryControlWeb.RunTerminalTest do
       "switch_id" => switch_id,
       "worktree_id" => Ecto.UUID.load!(worktree_id),
       "from_run_id" => live_run.run_id,
-      "stop_proof" => %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"},
+      "stop_proof" => %{
+        "wait_stopped" => true,
+        "os_mechanism" => "windows_job_object",
+        "claim_id" => owner_fence["claim_id"],
+        "generation" => owner_fence["generation"],
+        "runtime_epoch" => owner_fence["runtime_epoch"],
+        "owner_session_id" => "session-" <> live_run.run_id,
+        "launch_id" => "launch-" <> live_run.run_id,
+        "receipt_id" => "rcpt-" <> live_run.run_id
+      },
       "fidelity" => %{"converted" => true, "installed" => true, "loaded" => true, "losses" => []}
     }
 
@@ -643,7 +660,6 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert wrong_epoch_stop.status == 409
     assert json_body(wrong_epoch_stop)["error"] == "ownership_lost"
 
-    # Different live owner_run_id MUST NOT be bypassed by a leftover fenced_until_stop_of_run_id.
     wrong_owner_switch = Ecto.UUID.generate()
 
     Repo.update_all(

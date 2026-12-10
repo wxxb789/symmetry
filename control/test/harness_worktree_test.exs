@@ -334,6 +334,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       "generation" => 1,
       "runtime_epoch" => 0,
       "launch_id" => "launch-1",
+      "receipt_id" => "rcpt-1",
       "access_mode" => "writer"
     }
 
@@ -436,6 +437,7 @@ defmodule SymmetryControlWeb.HarnessWorktreeTest do
       "generation" => 1,
       "runtime_epoch" => 0,
       "launch_id" => "launch-1",
+      "receipt_id" => "rcpt-1",
       "access_mode" => "writer"
     }
 

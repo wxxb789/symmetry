@@ -43,6 +43,7 @@ defmodule SymmetryControl.MixProject do
       {:joken_jwks, "~> 1.8"},
       {:cloak_ecto, "~> 1.3"},
       {:ex_json_schema, "~> 0.11.5"},
+      {:stream_data, "~> 1.1", only: :test},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:styler, "~> 1.12", only: [:dev, :test], runtime: false}
     ]

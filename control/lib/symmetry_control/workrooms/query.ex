@@ -1,0 +1,334 @@
+defmodule SymmetryControl.Workrooms.Query do
+  @moduledoc """
+  Snapshot-cut and contiguous replay projections for `workroom:<id>`.
+
+  Cold joins, overflow windows (`> 500`), and unverifiable redaction cursors receive an
+  authoritative snapshot at `cut_seq`. Warm reconnects receive contiguous events in
+  `(after_seq, cut_seq]` plus the authoritative `active_turns` set even when `events`
+  is empty, so a silent `NO_REPLY` completion reconciles stale buffers.
+  """
+
+  import Ecto.Query
+
+  alias SymmetryControl.Accounts.Credential
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.EventLog
+  alias SymmetryControl.Workrooms.Support
+
+  @window_limit 500
+  @snapshot_events 100
+
+  @spec join(String.t(), Credential.t(), term(), term()) :: {:ok, map()} | {:error, term()}
+  def join(workroom_id, credential, after_seq, redaction_version) do
+    with {:ok, after_cursor} <- non_negative(after_seq),
+         {:ok, client_version} <- non_negative(redaction_version) do
+      # Read the room cut, replay window, active turns, and inspector inside one
+      # repeatable-read snapshot transaction so redaction_version, cut_seq, events,
+      # and driver/worktree projections are guaranteed mutually consistent (P2-02).
+      case consistent_read(fn ->
+             case authorized_room(workroom_id, credential) do
+               {:ok, room} -> join_room_consistent(room, after_cursor, client_version)
+               {:error, reason} -> Repo.rollback(reason)
+             end
+           end) do
+        {:ok, payload} -> {:ok, payload}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  defp join_room_consistent(room, after_cursor, client_version) do
+    cut = room.room_seq
+
+    mode =
+      cond do
+        after_cursor == 0 -> :snapshot
+        after_cursor > cut -> :snapshot
+        cut - after_cursor > @window_limit -> :snapshot
+        client_version != room.redaction_version -> :snapshot
+        true -> :delta
+      end
+
+    case mode do
+      :snapshot -> snapshot_payload(room, cut)
+      :delta -> delta_payload(room, after_cursor, cut)
+    end
+  end
+
+  @spec events(String.t(), Credential.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def events(workroom_id, credential, opts) do
+    case consistent_read(fn ->
+           case authorized_room(workroom_id, credential) do
+             {:ok, room} ->
+               page = EventLog.list(room.id, opts)
+
+               %{
+                 "workroom_id" => room.id,
+                 "redaction_version" => page.redaction_version,
+                 "cut_seq" => room.room_seq,
+                 "events" => page.events
+               }
+
+             {:error, reason} ->
+               Repo.rollback(reason)
+           end
+         end) do
+      {:ok, page} -> {:ok, page}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp consistent_read(fun) do
+    if Repo.config()[:pool] == Ecto.Adapters.SQL.Sandbox or Repo.in_transaction?() do
+      Repo.transaction(fun)
+    else
+      Repo.transaction(fn ->
+        Repo.query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        fun.()
+      end)
+    end
+  end
+
+  defp authorized_room(workroom_id, credential) do
+    case Support.get_room(workroom_id) do
+      nil -> {:error, :workroom_not_found}
+      room -> if Support.room_credential_authorized?(room, credential), do: {:ok, room}, else: {:error, :unauthorized}
+    end
+  end
+
+  defp snapshot_payload(room, cut) do
+    recent =
+      room.id
+      |> EventLog.list(before_seq: cut + 1, limit: @snapshot_events)
+      |> Map.fetch!(:events)
+
+    %{
+      "schema_version" => "symmetry.v2.workroom_join",
+      "mode" => "snapshot",
+      "workroom_id" => room.id,
+      "cut_seq" => cut,
+      "redaction_version" => room.redaction_version,
+      "active_turns" => EventLog.active_turns(room.id),
+      "snapshot" => inspector(room, recent)
+    }
+  end
+
+  defp delta_payload(room, after_cursor, cut) do
+    %{
+      "schema_version" => "symmetry.v2.workroom_join",
+      "mode" => "delta",
+      "workroom_id" => room.id,
+      "cut_seq" => cut,
+      "redaction_version" => room.redaction_version,
+      "active_turns" => EventLog.active_turns(room.id),
+      "events" =>
+        room.id
+        |> EventLog.list(after_seq: after_cursor, to_seq: cut, limit: @window_limit)
+        |> Map.fetch!(:events)
+    }
+  end
+
+  defp inspector(room, recent) do
+    task = task_for_room(room)
+
+    %{
+      "driver" => driver(task),
+      "worktree_claim" => worktree_claim(task),
+      "contract_revision" => contract_revision(room),
+      "plan" => plan_items(task),
+      "gdd_stage" => gdd_stage(task),
+      "diff" => worktree_diff(task),
+      "artifacts" => pinned_artifacts(task),
+      "recent_events" => recent,
+      "finalized_turns" => EventLog.finalized_turns(room.id)
+    }
+  end
+
+  defp task_for_room(%{task_id: nil}), do: nil
+
+  defp task_for_room(%{task_id: task_id}) do
+    from(t in "tasks",
+      where: t.id == type(^Support.uuid!(task_id), :binary_id),
+      select: %{
+        id: t.id,
+        task_id: t.id,
+        title: t.title,
+        state: t.state,
+        driver_user_id: t.driver_user_id,
+        driver_revision: t.driver_revision,
+        execution_mode: t.execution_mode,
+        mode_generation: t.mode_generation,
+        host_instance_id: t.host_instance_id,
+        worktree_id: t.worktree_id,
+        current_contract_rev: t.current_contract_rev
+      }
+    )
+    |> Repo.one()
+    |> case do
+      nil ->
+        nil
+
+      task ->
+        %{
+          task
+          | id: Support.uuid_string(task.id),
+            task_id: Support.uuid_string(task.task_id),
+            driver_user_id: Support.uuid_string(task.driver_user_id),
+            host_instance_id: Support.uuid_string(task.host_instance_id),
+            worktree_id: Support.uuid_string(task.worktree_id)
+        }
+    end
+  end
+
+  defp driver(nil), do: nil
+  defp driver(%{driver_user_id: nil}), do: nil
+
+  defp driver(task) do
+    %{
+      "user_id" => Support.uuid_string(task.driver_user_id),
+      "revision" => task.driver_revision,
+      "execution_mode" => task.execution_mode,
+      "mode_generation" => task.mode_generation
+    }
+  end
+
+  defp worktree_claim(nil), do: nil
+
+  defp worktree_claim(%{worktree_id: nil}), do: nil
+  defp worktree_claim(%{host_instance_id: nil}), do: nil
+
+  defp worktree_claim(task) do
+    task.host_instance_id
+    |> Support.uuid_string()
+    |> SymmetryControl.Workrooms.Claims.fetch_claim(task.worktree_id)
+    |> case do
+      nil ->
+        nil
+
+      claim ->
+        %{
+          "instance_id" => claim.instance_id,
+          "worktree_id" => claim.worktree_id,
+          "owner_run_id" => claim.owner_run_id,
+          "active_switch_id" => claim.active_switch_id,
+          "fenced_until_stop_of_run_id" => claim.fenced_until_stop_of_run_id,
+          "lock_version" => claim.lock_version
+        }
+    end
+  end
+
+  defp contract_revision(%{task_id: nil}), do: nil
+
+  defp contract_revision(room) do
+    from(c in "task_contract_revisions",
+      where: c.task_id == type(^Support.uuid!(room.task_id), :binary_id),
+      order_by: [desc: c.revision],
+      limit: 1,
+      select: %{revision: c.revision, body: c.body}
+    )
+    |> Repo.one()
+    |> case do
+      nil -> nil
+      contract -> %{"revision" => contract.revision, "body" => Support.truncate_utf8_bytes(contract.body, 8_000)}
+    end
+  end
+
+  defp plan_items(nil), do: []
+
+  defp plan_items(task) do
+    from(p in "task_plan_items",
+      where: p.task_id == type(^task.id, :binary_id),
+      order_by: [asc: p.ordinal, asc: p.inserted_at],
+      limit: 200,
+      select: %{item_key: p.item_key, title: p.title, state: p.state, ordinal: p.ordinal}
+    )
+    |> Repo.all()
+    |> Enum.map(fn item ->
+      %{"item_key" => item.item_key, "title" => item.title, "state" => item.state, "ordinal" => item.ordinal}
+    end)
+  end
+
+  defp gdd_stage(nil), do: nil
+
+  defp gdd_stage(task) do
+    from(g in "gdd_stage_intents",
+      where: g.task_id == type(^task.id, :binary_id),
+      order_by: [desc: g.inserted_at],
+      limit: 1,
+      select: %{stage: g.stage, state: g.state, mode_generation: g.mode_generation}
+    )
+    |> Repo.one()
+    |> case do
+      nil -> nil
+      stage -> %{"stage" => stage.stage, "state" => stage.state, "mode_generation" => stage.mode_generation}
+    end
+  end
+
+  defp worktree_diff(nil), do: nil
+  defp worktree_diff(%{worktree_id: nil}), do: nil
+
+  defp worktree_diff(task) do
+    from(w in "worktrees",
+      where: w.id == type(^Support.uuid!(task.worktree_id), :binary_id),
+      select: %{read_only: w.read_only, reported_at: w.reported_at}
+    )
+    |> Repo.one()
+    |> case do
+      nil ->
+        nil
+
+      %{read_only: %{"head" => head} = ro, reported_at: reported_at} ->
+        base = %{
+          "branch" => ro["branch"] || "",
+          "head" => head || "",
+          "dirty" => ro["dirty"] == true,
+          "changed_paths" => ro["changed_paths"] || 0,
+          "reported_at" => if(reported_at, do: DateTime.to_iso8601(reported_at))
+        }
+
+        base
+        |> maybe_put_diff("diff_stat", ro["diff_stat"])
+        |> maybe_put_diff("patch_preview", ro["patch_preview"])
+
+      _empty ->
+        nil
+    end
+  end
+
+  defp maybe_put_diff(map, key, value) when is_binary(value) and value != "" do
+    Map.put(map, key, Support.truncate_utf8_bytes(value, 8_192))
+  end
+
+  defp maybe_put_diff(map, _key, _value), do: map
+
+  defp pinned_artifacts(nil), do: []
+
+  defp pinned_artifacts(task) do
+    from(a in "task_pinned_artifacts",
+      where: a.task_id == type(^task.id, :binary_id),
+      order_by: [asc: a.inserted_at],
+      limit: 100,
+      select: %{
+        artifact_key: a.artifact_key,
+        title: a.title,
+        kind: a.kind,
+        uri: a.uri,
+        sha256: a.sha256
+      }
+    )
+    |> Repo.all()
+    |> Enum.map(fn item ->
+      %{
+        "artifact_key" => item.artifact_key,
+        "title" => item.title,
+        "kind" => item.kind,
+        "uri" => item.uri,
+        "sha256" => item.sha256
+      }
+    end)
+  end
+
+  defp non_negative(value) when is_integer(value) and value >= 0, do: {:ok, value}
+  defp non_negative(nil), do: {:ok, 0}
+  defp non_negative(_value), do: {:error, :invalid_cursor}
+end

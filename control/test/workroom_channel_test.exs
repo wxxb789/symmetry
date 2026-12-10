@@ -1,0 +1,300 @@
+defmodule SymmetryControlWeb.WorkroomChannelTest do
+  use SymmetryControl.DataCase, async: false
+
+  import Phoenix.ChannelTest
+  import SymmetryControl.AuthFixtures
+  import SymmetryControl.GraphFixtures
+
+  alias SymmetryControl.Accounts
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms
+
+  @endpoint SymmetryControlWeb.Endpoint
+
+  setup do
+    alice = user()
+    bob = user()
+    project = project()
+    {instance_record, instance_token} = instance(alice)
+
+    task =
+      task(project, alice, %{
+        host_instance_id: instance_record.id
+      })
+
+    room = workroom(project, %{task_id: task, max_agent_hops: 3})
+    run = run(instance_record, alice, room, %{target_agent_profile: "codex", task_id: task})
+    turn = start_turn(run)
+
+    %{
+      alice: alice,
+      bob: bob,
+      project: project,
+      instance: instance_record,
+      instance_token: instance_token,
+      task: task,
+      room: room,
+      run: run,
+      turn: turn
+    }
+  end
+
+  test "cold join returns a snapshot with authoritative active turns", ctx do
+    grant = ws_grant(ctx.alice)
+    socket = connect_socket(grant)
+
+    response = join_room(socket, ctx.room, %{"after_seq" => 0, "redaction_version" => 0})
+
+    assert response["mode"] == "snapshot"
+    assert :ok = SymmetryControl.Contracts.validate(:workroom_join, response, SymmetryControl.Settings.contracts_dir())
+    assert response["cut_seq"] == 0
+    assert response["active_turns"] == [%{"run_id" => ctx.run.run_id, "turn_id" => ctx.turn.turn_id}]
+    assert response["snapshot"]["driver"]["user_id"] == ctx.alice.id
+  end
+
+  test "warm replay returns contiguous deltas and always includes active turns", ctx do
+    {:ok, first} = Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{body: "one", client_msg_id: "w1"})
+    {:ok, second} = Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{body: "two", client_msg_id: "w2"})
+
+    grant = ws_grant(ctx.alice)
+    socket = connect_socket(grant)
+
+    delta = join_room(socket, ctx.room, %{"after_seq" => first.seq, "redaction_version" => 0})
+
+    assert delta["mode"] == "delta"
+    assert :ok = SymmetryControl.Contracts.validate(:workroom_join, delta, SymmetryControl.Settings.contracts_dir())
+    assert Enum.map(delta["events"], & &1["seq"]) == [second.seq]
+    assert delta["active_turns"] == [%{"run_id" => ctx.run.run_id, "turn_id" => ctx.turn.turn_id}]
+
+    socket2 = connect_socket(ws_grant(ctx.alice))
+
+    caught_up = join_room(socket2, ctx.room, %{"after_seq" => second.seq, "redaction_version" => 0})
+
+    assert caught_up["mode"] == "delta"
+    assert caught_up["events"] == []
+    assert caught_up["active_turns"] == [%{"run_id" => ctx.run.run_id, "turn_id" => ctx.turn.turn_id}]
+  end
+
+  test "quarantined rows replay as contiguous tombstones with a redaction epoch", ctx do
+    {:ok, first} = Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{body: "public", client_msg_id: "r1"})
+    {:ok, second} = Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{body: "secret", client_msg_id: "r2"})
+
+    {:ok, redacted} = Workrooms.redact(ctx.room, user_credential(ctx.alice), second.seq, "contains a token")
+
+    assert redacted.redaction_version == 1
+
+    socket = connect_socket(ws_grant(ctx.alice))
+
+    delta =
+      join_room(socket, ctx.room, %{
+        "after_seq" => first.seq,
+        "redaction_version" => 1
+      })
+
+    assert delta["mode"] == "delta"
+    assert Enum.map(delta["events"], & &1["seq"]) == [second.seq, second.seq + 1]
+
+    tombstone = Enum.find(delta["events"], &(&1["kind"] == "quarantined_tombstone"))
+    assert tombstone["seq"] == second.seq
+    assert tombstone["redacted_event_id"] == second.event_id
+    refute Map.has_key?(tombstone, "payload")
+
+    applied = Enum.find(delta["events"], &(&1["kind"] == "redaction_applied"))
+    assert applied["payload"]["target_event_id"] == second.event_id
+    assert applied["payload"]["redaction_version"] == 1
+
+    socket2 = connect_socket(ws_grant(ctx.alice))
+
+    snapshot = join_room(socket2, ctx.room, %{"after_seq" => first.seq, "redaction_version" => 0})
+
+    assert snapshot["mode"] == "snapshot"
+    assert Enum.any?(snapshot["snapshot"]["recent_events"], &(&1["kind"] == "quarantined_tombstone"))
+  end
+
+  test "post_message is idempotent over the channel and broadcasts one sequenced event", ctx do
+    channel = join_channel(connect_socket(ws_grant(ctx.alice)), ctx.room)
+
+    ref =
+      push(channel, "post_message", %{
+        "body" => "@claude please review",
+        "client_msg_id" => "channel-1"
+      })
+
+    assert_reply ref, :ok, ack
+    assert ack.replayed == false
+    assert ack.dispositions == %{"claude" => "wake"}
+    assert_push "room:event", %{"seq" => seq, "author_kind" => "user"}
+    assert seq == ack.seq
+
+    retry_ref =
+      push(channel, "post_message", %{
+        "body" => "@claude please review",
+        "client_msg_id" => "channel-1"
+      })
+
+    assert_reply retry_ref, :ok, retried
+    assert retried.replayed == true
+    assert retried.seq == ack.seq
+  end
+
+  test "stale take_driver is rejected with 409 semantics and a fresh revision wins", ctx do
+    channel = join_channel(connect_socket(ws_grant(ctx.bob)), ctx.room)
+
+    ref =
+      push(channel, "take_driver", %{
+        "task_id" => ctx.task,
+        "expected_driver_user_id" => ctx.alice.id,
+        "expected_driver_revision" => 99
+      })
+
+    assert_reply ref, :error, %{error: "driver_revision_mismatch"}
+
+    ref =
+      push(channel, "take_driver", %{
+        "task_id" => ctx.task,
+        "expected_driver_user_id" => ctx.alice.id,
+        "expected_driver_revision" => 1
+      })
+
+    assert_reply ref, :ok, receipt
+    assert receipt.driver_revision == 2
+
+    assert_push "room:event", %{"kind" => "driver_changed"}
+  end
+
+  test "token chunks are admitted only for the live turn with monotonic chunk_seq", ctx do
+    socket = connect_socket(ctx.instance_token, %{"run_id" => ctx.run.run_id})
+    channel = join_channel(socket, ctx.room)
+
+    ref =
+      push(channel, "run:chunk", %{
+        "run_id" => ctx.run.run_id,
+        "turn_id" => ctx.turn.turn_id,
+        "chunk_seq" => 1,
+        "text" => "hello "
+      })
+
+    assert_reply ref, :ok
+    assert_push "run:token_delta", %{chunk_seq: 1, text: "hello "}
+
+    gap =
+      push(channel, "run:chunk", %{
+        "run_id" => ctx.run.run_id,
+        "turn_id" => ctx.turn.turn_id,
+        "chunk_seq" => 3,
+        "text" => "skip"
+      })
+
+    assert_reply gap, :error, %{error: "chunk_seq_gap", expected: 2}
+
+    ref =
+      push(channel, "run:chunk", %{
+        "run_id" => ctx.run.run_id,
+        "turn_id" => ctx.turn.turn_id,
+        "chunk_seq" => 2,
+        "text" => "world"
+      })
+
+    assert_reply ref, :ok
+    assert_push "run:token_delta", %{chunk_seq: 2}
+  end
+
+  test "steer commands are pushed only to the owning instance and acknowledge idempotently", ctx do
+    instance_channel = join_channel(connect_socket(ctx.instance_token, %{"run_id" => ctx.run.run_id}), ctx.room)
+    human_channel = join_channel(connect_socket(ws_grant(ctx.alice)), ctx.room)
+
+    ref =
+      push(human_channel, "post_message", %{
+        "body" => "@codex steer this turn",
+        "client_msg_id" => "command-1"
+      })
+
+    assert_reply ref, :ok, %{dispositions: %{"codex" => "steer"}}
+    assert_push "run:command", command
+    assert command["run_id"] == ctx.run.run_id
+    assert command["kind"] == "steer"
+    assert command["payload"]["body"] == "@codex steer this turn"
+
+    ack_ref =
+      push(instance_channel, "run:command_ack", %{
+        "run_id" => ctx.run.run_id,
+        "command_id" => command["id"],
+        "command_seq" => command["command_seq"]
+      })
+
+    assert_reply ack_ref, :ok
+
+    retry =
+      push(instance_channel, "run:command_ack", %{
+        "run_id" => ctx.run.run_id,
+        "command_id" => command["id"],
+        "command_seq" => command["command_seq"]
+      })
+
+    assert_reply retry, :ok
+
+    assert Repo.one(
+             from(c in "run_commands",
+               where: c.id == type(^command["id"], :binary_id),
+               select: c.state
+             )
+           ) == "dispatched"
+  end
+
+  test "rejoining instance receives unapplied commands without a live broadcast", ctx do
+    {:ok, receipt} =
+      Workrooms.post_message(ctx.room, user_credential(ctx.alice), %{
+        body: "@codex apply before reconnect",
+        client_msg_id: "reconnect-command"
+      })
+
+    assert receipt.dispositions == %{"codex" => "steer"}
+
+    channel = join_channel(connect_socket(ctx.instance_token, %{"run_id" => ctx.run.run_id}), ctx.room)
+
+    assert_push "run:command", command
+    assert command["kind"] == "steer"
+    assert command["id"] == receipt.commands |> hd() |> Map.fetch!(:id)
+    assert channel.channel_pid
+  end
+
+  test "credential revocation closes the joined workroom channel", ctx do
+    {session, raw_token} = session_token(ctx.alice)
+    {:ok, credential} = Accounts.authenticate_session(raw_token)
+    {:ok, grant} = Accounts.create_ws_grant(credential)
+
+    socket = connect_socket(grant.token)
+    channel = join_channel(socket, ctx.room)
+    monitor = Process.monitor(channel.channel_pid)
+
+    assert :ok = Accounts.revoke_session(session.id, ctx.alice.id)
+
+    assert_receive {:DOWN, ^monitor, :process, _pid, _reason}, 1_000
+  end
+
+  defp ws_grant(user) do
+    {_session, raw_token} = session_token(user)
+    {:ok, credential} = Accounts.authenticate_session(raw_token)
+    {:ok, grant} = Accounts.create_ws_grant(credential)
+    grant.token
+  end
+
+  defp connect_socket(token, params \\ %{}) do
+    {:ok, socket} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, params, connect_info: %{auth_token: token})
+
+    socket
+  end
+
+  defp join_room(socket, room, payload) do
+    {:ok, reply, _channel} = Phoenix.ChannelTest.join(socket, "workroom:" <> room, payload)
+    reply
+  end
+
+  defp join_channel(socket, room) do
+    {:ok, _reply, channel} =
+      Phoenix.ChannelTest.join(socket, "workroom:" <> room, %{"after_seq" => 0, "redaction_version" => 0})
+
+    channel
+  end
+end

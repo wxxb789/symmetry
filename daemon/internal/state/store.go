@@ -186,9 +186,77 @@ CREATE TABLE IF NOT EXISTS cursors (
   value TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS workroom_cursors (
+  workroom_id TEXT PRIMARY KEY,
+  after_seq INTEGER NOT NULL,
+  redaction_version INTEGER NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS command_receipts (
+  run_id TEXT NOT NULL,
+  command_seq INTEGER NOT NULL,
+  command_id TEXT NOT NULL,
+  state TEXT NOT NULL,
+  applied_in_turn_id TEXT NOT NULL DEFAULT '',
+  applied_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, command_seq)
+);
+
+CREATE TABLE IF NOT EXISTS quarantine_tombstones (
+  workroom_id TEXT NOT NULL,
+  event_seq INTEGER NOT NULL,
+  redacted_event_id TEXT NOT NULL DEFAULT '',
+  recorded_at TEXT NOT NULL,
+  PRIMARY KEY (workroom_id, event_seq)
+);
+
+CREATE TABLE IF NOT EXISTS switch_seed_attempts (
+  switch_id TEXT PRIMARY KEY,
+  staging_dir TEXT NOT NULL,
+  target_kind TEXT NOT NULL,
+  seeded_target_session_id TEXT,
+  stop_proof_json TEXT NOT NULL DEFAULT '',
+  losses_json TEXT NOT NULL DEFAULT '',
+  local_worktree_id TEXT NOT NULL DEFAULT '',
+  control_worktree_id TEXT NOT NULL DEFAULT '',
+  from_run_id TEXT NOT NULL DEFAULT '',
+  claim_id TEXT NOT NULL DEFAULT '',
+  generation INTEGER NOT NULL DEFAULT 0,
+  runtime_epoch INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS relay_recovery_journals (
+  transfer_id TEXT PRIMARY KEY,
+  payload BLOB NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `
 	if _, err := s.writeDB.ExecContext(ctx, baseTables); err != nil {
 		return fmt.Errorf("apply schema: %w", classify(err))
+	}
+
+	if err := s.ensureColumn(ctx, "switch_seed_attempts", "losses_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn(ctx, "command_receipts", "applied_in_turn_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	for _, col := range []struct{ name, def string }{
+		{"local_worktree_id", "TEXT NOT NULL DEFAULT ''"},
+		{"control_worktree_id", "TEXT NOT NULL DEFAULT ''"},
+		{"from_run_id", "TEXT NOT NULL DEFAULT ''"},
+		{"claim_id", "TEXT NOT NULL DEFAULT ''"},
+		{"generation", "INTEGER NOT NULL DEFAULT 0"},
+		{"runtime_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := s.ensureColumn(ctx, "switch_seed_attempts", col.name, col.def); err != nil {
+			return err
+		}
 	}
 
 	if err := s.migrateLegacyEnrollment(ctx); err != nil {
@@ -598,6 +666,51 @@ ON CONFLICT (id) DO NOTHING`, id, kind, payload, formatTime(time.Now().UTC()))
 		}
 	}
 	return nil
+}
+
+// EnqueuePreScrubbedOutboxPair atomically persists two already-scrubbed canonical
+// outbox payloads in one SQLite transaction WITHOUT re-scrubbing them so the exact
+// bytes sent on initial HTTP and replayed on recovery are guaranteed identical (P1-06, P1-09).
+func (s *Store) EnqueuePreScrubbedOutboxPair(ctx context.Context, first, second OutboxItem) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if s.outboxScrubber == nil {
+		return fmt.Errorf("enqueue outbox pair %s/%s: %w", first.ID, second.ID, ErrOutboxScrubberRequired)
+	}
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return classify(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := formatTime(time.Now().UTC())
+	for _, item := range []OutboxItem{first, second} {
+		res, err := tx.ExecContext(ctx, `
+INSERT INTO outbox (id, kind, payload, created_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (id) DO NOTHING`, item.ID, item.Kind, item.Payload, now)
+		if err != nil {
+			return fmt.Errorf("enqueue outbox %s: %w", item.ID, classify(err))
+		}
+		inserted, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if inserted == 0 {
+			var existingKind string
+			var existingPayload []byte
+			if err := tx.QueryRowContext(ctx, `SELECT kind, payload FROM outbox WHERE id = ?`, item.ID).
+				Scan(&existingKind, &existingPayload); err != nil {
+				return fmt.Errorf("read conflicting outbox %s: %w", item.ID, classify(err))
+			}
+			if existingKind != item.Kind || !bytes.Equal(existingPayload, item.Payload) {
+				return fmt.Errorf("%w: %s", ErrOutboxConflict, item.ID)
+			}
+		}
+	}
+	return classify(tx.Commit())
 }
 
 // PendingOutbox lists unacknowledged effects in creation order.

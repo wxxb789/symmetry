@@ -77,6 +77,266 @@ type ReceiptAck struct {
 	Outcome  string `json:"outcome"`
 }
 
+// SwitchCompletionAck is Control's durable switch completion decision.
+type SwitchCompletionAck struct {
+	SwitchID      string `json:"switch_id"`
+	State         string `json:"state"`
+	WakeRequestID string `json:"wake_request_id,omitempty"`
+	Replayed      bool   `json:"replayed"`
+}
+
+// AdmitRequest filters optional workroom request admission.
+type AdmitRequest struct {
+	RequestID          string `json:"request_id,omitempty"`
+	TargetAgentProfile string `json:"target_agent_profile,omitempty"`
+	LaunchID           string `json:"launch_id,omitempty"`
+	ReceiptID          string `json:"receipt_id,omitempty"`
+}
+
+// AdmittedRun is Control's fenced admission receipt for one queued execution_request.
+type AdmittedRun struct {
+	RunID              string         `json:"run_id"`
+	ExecutionRequestID string         `json:"execution_request_id"`
+	WorkroomID         string         `json:"workroom_id"`
+	TaskID             string         `json:"task_id,omitempty"`
+	WorktreeID         string         `json:"worktree_id,omitempty"`
+	LocalWorktreeID    string         `json:"local_worktree_id,omitempty"`
+	TargetAgentProfile string         `json:"target_agent_profile"`
+	AccessMode         string         `json:"access_mode"`
+	Kind               string         `json:"kind"`
+	Generation         int64          `json:"generation"`
+	ClaimID            string         `json:"claim_id"`
+	RuntimeEpoch       int64          `json:"runtime_epoch"`
+	RunToken           string         `json:"run_token"`
+	LeaseExpiresAt     string         `json:"lease_expires_at"`
+	SeedRoomSeq        int64          `json:"seed_room_seq"`
+	SeedSHA256         string         `json:"seed_sha256,omitempty"`
+	OwnerSessionID     string         `json:"owner_session_id,omitempty"`
+	LaunchID           string         `json:"launch_id,omitempty"`
+	ReceiptID          string         `json:"receipt_id,omitempty"`
+	RedactionVersion   int64          `json:"redaction_version,omitempty"`
+	ObservedRoomSeq    int64          `json:"observed_room_seq"`
+	EpochID            int64          `json:"epoch_id"`
+	SeedPayload        map[string]any `json:"seed_payload,omitempty"`
+	CanonicalSeedJSON  string         `json:"canonical_seed_json,omitempty"`
+}
+
+// ApprovalRequestBody creates a pending tool approval prompt on Control bound to `(run_id, turn_id)` (P1-08).
+type ApprovalRequestBody struct {
+	WorkroomID string         `json:"workroom_id"`
+	TurnID     string         `json:"turn_id"`
+	ApprovalID string         `json:"approval_id,omitempty"`
+	Payload    map[string]any `json:"payload,omitempty"`
+}
+
+// ApprovalReceipt is Control's response when a native approval prompt is registered (P1-08).
+type ApprovalReceipt struct {
+	ApprovalID string `json:"approval_id"`
+	State      string `json:"state"`
+	Status     string `json:"status,omitempty"`
+	Decision   string `json:"decision,omitempty"`
+	Replayed   bool   `json:"replayed"`
+}
+
+// SeedReceipt proves that the launched child/adapter consumed the exact materialized
+// `seed.json` cut before `StartTurn` advances `observed_room_seq` (P1-03).
+type SeedReceipt struct {
+	RunID       string `json:"run_id"`
+	TurnID      string `json:"turn_id"`
+	SeedRoomSeq int64  `json:"seed_room_seq"`
+	SeedSHA256  string `json:"seed_sha256"`
+}
+
+// StartTurnRequest starts one fenced native turn on an admitted run.
+type StartTurnRequest struct {
+	TurnID           string       `json:"turn_id"`
+	SteerMode        string       `json:"steer_mode"`
+	SeedRoomSeq      *int64       `json:"seed_room_seq,omitempty"`
+	SeedReceipt      *SeedReceipt `json:"seed_receipt,omitempty"`
+	RedactionVersion *int64       `json:"redaction_version,omitempty"`
+	DispatchOnly     bool         `json:"dispatch_only,omitempty"`
+	RuntimeEpoch     int64        `json:"runtime_epoch"`
+	ClaimID          string       `json:"claim_id"`
+	Generation       int64        `json:"generation"`
+}
+
+// StartTurnReceipt is Control's response for `POST /api/v2/runs/:run_id/turns`,
+// including the irreversible dispatch authorization boundary and authoritative canonical
+// seed cut returned when `dispatch_only: true` (P1-06).
+type StartTurnReceipt struct {
+	Replayed                   bool   `json:"replayed"`
+	Authorized                 bool   `json:"authorized,omitempty"`
+	RunID                      string `json:"run_id,omitempty"`
+	TurnID                     string `json:"turn_id,omitempty"`
+	RedactionVersion           *int64 `json:"redaction_version"`
+	DispatchedRedactionVersion *int64 `json:"dispatched_redaction_version"`
+	DispatchedAt               string `json:"dispatched_at,omitempty"`
+	CanonicalSeedJSON          string `json:"canonical_seed_json,omitempty"`
+	SeedSHA256                 string `json:"seed_sha256,omitempty"`
+	ObservedRoomSeq            int64  `json:"observed_room_seq,omitempty"`
+}
+
+// RoomMessageRequest settles a turn's reply or silent NO_REPLY with before/after worktree evidence (P1-11).
+// MutatingTools uses `*[]string` with `omitempty` so `nil` (unknown) is omitted while `&[]string{}`
+// (measured zero mutations) serializes explicitly as `"mutating_tools": []`!
+type RoomMessageRequest struct {
+	WorkroomID             string    `json:"workroom_id"`
+	TurnID                 string    `json:"turn_id"`
+	Body                   string    `json:"body"`
+	SilenceIntent          bool      `json:"silence_intent,omitempty"`
+	ClaimID                string    `json:"claim_id"`
+	Generation             int64     `json:"generation"`
+	BeforeHead             string    `json:"before_head,omitempty"`
+	AfterHead              string    `json:"after_head,omitempty"`
+	BeforeStatusSHA256     string    `json:"before_status_sha256,omitempty"`
+	AfterStatusSHA256      string    `json:"after_status_sha256,omitempty"`
+	BeforeContentSHA256    string    `json:"before_content_sha256,omitempty"`
+	AfterContentSHA256     string    `json:"after_content_sha256,omitempty"`
+	MutatedFiles           int       `json:"mutated_files,omitempty"`
+	MutatingTools          *[]string `json:"mutating_tools,omitempty"`
+	MutationEvidenceStatus string    `json:"mutation_evidence_status,omitempty"`
+	ObservedNativeSession  string    `json:"observed_native_session_id,omitempty"`
+}
+
+// RoomMessageAck is Control's settlement response for a turn reply.
+type RoomMessageAck struct {
+	Silent  bool  `json:"silent"`
+	Seq     int64 `json:"seq"`
+	RoomSeq int64 `json:"room_seq"`
+}
+
+// HeldDraftRequest holds a stale reply for bounded read-only reconciliation (P1-04).
+type HeldDraftRequest struct {
+	WorkroomID            string `json:"workroom_id"`
+	TurnID                string `json:"turn_id"`
+	Body                  string `json:"body"`
+	ClaimID               string `json:"claim_id"`
+	Generation            int64  `json:"generation"`
+	ObservedNativeSession string `json:"observed_native_session_id,omitempty"`
+}
+
+// SteerAppliedRequest acknowledges turn-bound native steer application (P1-03).
+type SteerAppliedRequest struct {
+	TurnID         string `json:"turn_id"`
+	CoveredRoomSeq int64  `json:"covered_room_seq"`
+	RuntimeEpoch   int64  `json:"runtime_epoch"`
+	ClaimID        string `json:"claim_id"`
+	Generation     int64  `json:"generation"`
+}
+
+// RelayStageRequest stages an immutable candidate on Control for driver consent (P2-09).
+type RelayStageRequest struct {
+	CandidateOID       string         `json:"candidate_oid"`
+	FileManifestSHA256 string         `json:"file_manifest_sha256"`
+	TargetInstanceID   string         `json:"target_instance_id"`
+	Manifest           map[string]any `json:"manifest"`
+	ExcludedPaths      []string       `json:"excluded_paths"`
+}
+
+// RelayStageReceipt is Control's staged transfer receipt.
+type RelayStageReceipt struct {
+	TransferID         string `json:"transfer_id"`
+	TaskID             string `json:"task_id"`
+	CandidateOID       string `json:"candidate_oid"`
+	FileManifestSHA256 string `json:"file_manifest_sha256"`
+	TargetInstanceID   string `json:"target_instance_id"`
+	State              string `json:"state"`
+	ExpiresAt          string `json:"expires_at"`
+}
+
+// RelayCompleteRequest reports verified destination import readback to Control (P2-09).
+type RelayCompleteRequest struct {
+	VerifiedCandidateOID   string `json:"verified_candidate_oid"`
+	VerifiedManifestSHA256 string `json:"verified_manifest_sha256"`
+	TargetWorktreeID       string `json:"target_worktree_id"`
+}
+
+// RelayCompleteReceipt is Control's final transfer receipt.
+type RelayCompleteReceipt struct {
+	TransferID   string `json:"transfer_id"`
+	State        string `json:"state"`
+	CandidateOID string `json:"candidate_oid"`
+	Replayed     bool   `json:"replayed"`
+}
+
+// RelayReserveRequest pre-commits destination reservation on Control before mutating files (R3 New P1).
+type RelayReserveRequest struct {
+	TargetWorktreeID string `json:"target_worktree_id"`
+}
+
+// RelayReserveReceipt is Control's pre-commit reservation receipt.
+type RelayReserveReceipt struct {
+	TransferID       string `json:"transfer_id"`
+	State            string `json:"state"`
+	TargetWorktreeID string `json:"target_worktree_id"`
+	Replayed         bool   `json:"replayed"`
+}
+
+// RelayReconcileReceipt is Control's serialized commit-or-cancel decision on ambiguous completion (R3 New P1).
+type RelayReconcileReceipt struct {
+	TransferID               string `json:"transfer_id"`
+	State                    string `json:"state"`
+	VerifiedTargetWorktreeID string `json:"verified_target_worktree_id,omitempty"`
+	CandidateOID             string `json:"candidate_oid,omitempty"`
+}
+
+// RelayTransferGrant is Control's authoritative committed transfer grant returned by
+// `GET /api/v2/relay-transfers/:transfer_id` (New P1, P2-09).
+type RelayTransferGrant struct {
+	TransferID               string         `json:"transfer_id"`
+	TaskID                   string         `json:"task_id"`
+	WorkroomID               string         `json:"workroom_id"`
+	SourceInstanceID         string         `json:"source_instance_id"`
+	SourceWorktreeID         string         `json:"source_worktree_id"`
+	SourceLocalWorktreeID    string         `json:"source_local_worktree_id,omitempty"`
+	TargetInstanceID         string         `json:"target_instance_id"`
+	CandidateOID             string         `json:"candidate_oid"`
+	FileManifestSHA256       string         `json:"file_manifest_sha256"`
+	Manifest                 map[string]any `json:"manifest,omitempty"`
+	ExcludedPaths            []string       `json:"excluded_paths,omitempty"`
+	State                    string         `json:"state"`
+	Consented                bool           `json:"consented"`
+	ConsentedByUserID        string         `json:"consented_by_user_id,omitempty"`
+	ConsentedAt              string         `json:"consented_at,omitempty"`
+	ExpiresAt                string         `json:"expires_at"`
+	VerifiedTargetWorktreeID string         `json:"verified_target_worktree_id,omitempty"`
+	CompletedAt              string         `json:"completed_at,omitempty"`
+}
+
+// SwitchHandoff is Control's authoritative initiated switch handoff record returned by
+// `GET /api/v2/switches/:switch_id` (P1-09, P2-05).
+type SwitchHandoff struct {
+	SwitchID        string         `json:"switch_id"`
+	TaskID          string         `json:"task_id"`
+	WorkroomID      string         `json:"workroom_id"`
+	WorktreeID      string         `json:"worktree_id"`
+	LocalWorktreeID string         `json:"local_worktree_id,omitempty"`
+	FromRunID       string         `json:"from_run_id"`
+	FromFence       map[string]any `json:"from_fence"`
+	ToAgentProfile  string         `json:"to_agent_profile"`
+	SourceSessionID string         `json:"source_session_id,omitempty"`
+	SourceEndOffset int64          `json:"source_end_offset"`
+	RoomSeqCut      int64          `json:"room_seq_cut"`
+	Contract        string         `json:"contract,omitempty"`
+	Plan            []string       `json:"plan,omitempty"`
+	TailTurns       []string       `json:"tail_turns,omitempty"`
+	State           string         `json:"state"`
+}
+
+// DiffProjectionRequest reports scrubbed live worktree diff stats & patch preview to Control (P2-08/P2-09).
+type DiffProjectionRequest struct {
+	RunID           string `json:"run_id,omitempty"`
+	WorktreeID      string `json:"worktree_id,omitempty"`
+	LocalWorktreeID string `json:"local_worktree_id,omitempty"`
+	LaunchID        string `json:"launch_id,omitempty"`
+	ReceiptID       string `json:"receipt_id,omitempty"`
+	Branch          string `json:"branch"`
+	Head            string `json:"head"`
+	Dirty           bool   `json:"dirty"`
+	ChangedPaths    int    `json:"changed_paths"`
+	DiffStat        string `json:"diff_stat,omitempty"`
+	PatchPreview    string `json:"patch_preview,omitempty"`
+}
 type enrollRequest struct {
 	SchemaVersion string `json:"schema_version"`
 	AccessToken   string `json:"access_token"`
@@ -235,6 +495,206 @@ func (c *Client) SubmitReceipt(
 		return nil, fmt.Errorf("receipt ack has invalid outcome %q", ack.Outcome)
 	}
 	return &ack, nil
+}
+
+// GetSwitchHandoff fetches Control's authoritative switch handoff record before stop proof or conversion (P1-09, P2-05).
+func (c *Client) GetSwitchHandoff(ctx context.Context, instanceToken, switchID string) (*SwitchHandoff, error) {
+	path := "/api/v2/switches/" + url.PathEscape(switchID)
+	var handoff SwitchHandoff
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, "", &handoff, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &handoff, nil
+}
+
+// SubmitSwitchCompletion reports the final four-state fidelity receipt for one switch.
+func (c *Client) SubmitSwitchCompletion(
+	ctx context.Context,
+	instanceToken, switchID string,
+	body []byte,
+) (*SwitchCompletionAck, error) {
+	path := "/api/v2/receipts/switch-completion/" + url.PathEscape(switchID)
+
+	var ack SwitchCompletionAck
+	options := requestOptions{bearer: instanceToken, idempotencyKey: switchID}
+	if err := c.doJSON(ctx, http.MethodPut, path, body, "", &ack, options); err != nil {
+		return nil, err
+	}
+	if ack.SwitchID != switchID {
+		return nil, fmt.Errorf("switch completion ack %q does not match requested %q", ack.SwitchID, switchID)
+	}
+	switch ack.State {
+	case "completed", "aborted":
+	default:
+		return nil, fmt.Errorf("switch completion ack has invalid state %q", ack.State)
+	}
+	return &ack, nil
+}
+
+// AdmitWorkroomRequest admits the next runnable workroom execution_request for this instance (P1-01).
+func (c *Client) AdmitWorkroomRequest(
+	ctx context.Context,
+	instanceToken, workroomID string,
+	req AdmitRequest,
+) (*AdmittedRun, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v2/workrooms/" + url.PathEscape(workroomID) + "/admit"
+	var admitted AdmittedRun
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &admitted, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &admitted, nil
+}
+
+// StartTurn registers a fenced active turn with Control (P1-01, P1-03).
+func (c *Client) StartTurn(ctx context.Context, runToken, runID string, req StartTurnRequest) error {
+	_, err := c.StartTurnWithReceipt(ctx, runToken, runID, req)
+	return err
+}
+
+// StartTurnWithReceipt submits `POST /api/v2/runs/:run_id/turns` and returns Control's
+// dispatch/turn receipt (including the dispatch-authorized canonical seed cut for P1-06).
+func (c *Client) StartTurnWithReceipt(ctx context.Context, runToken, runID string, req StartTurnRequest) (*StartTurnReceipt, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/turns"
+	var receipt StartTurnReceipt
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: runToken}); err != nil {
+		return nil, err
+	}
+	return &receipt, nil
+}
+
+// PublishRoomMessageBody submits a pre-scrubbed JSON turn settlement payload to Control (P1-R10-01).
+func (c *Client) PublishRoomMessageBody(ctx context.Context, runToken, runID string, body []byte) (*RoomMessageAck, error) {
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/room-messages"
+	var ack RoomMessageAck
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &ack, requestOptions{bearer: runToken}); err != nil {
+		return nil, err
+	}
+	return &ack, nil
+}
+
+// HoldStaleReplyBody submits a pre-scrubbed JSON held-draft payload to Control (P1-R10-01).
+func (c *Client) HoldStaleReplyBody(ctx context.Context, runToken, runID string, body []byte) error {
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/room-held-drafts"
+	return c.doJSON(ctx, http.MethodPost, path, body, "", nil, requestOptions{bearer: runToken})
+}
+
+// RequestApproval registers a native CLI tool approval prompt on Control's real
+// `POST /api/v2/runs/:run_id/approvals` endpoint and returns Control's approval UUID (P1-08).
+func (c *Client) RequestApproval(ctx context.Context, runToken, runID string, req ApprovalRequestBody) (*ApprovalReceipt, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/approvals"
+	var receipt ApprovalReceipt
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: runToken}); err != nil {
+		return nil, err
+	}
+	if receipt.ApprovalID == "" {
+		return nil, errors.New("control approval receipt missing approval_id")
+	}
+	return &receipt, nil
+}
+
+// AckSteerApplied submits a turn-bound steer application receipt (P1-03).
+func (c *Client) AckSteerApplied(ctx context.Context, runToken, runID, commandID string, req SteerAppliedRequest) error {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	path := "/api/v2/runs/" + url.PathEscape(runID) + "/steer/" + url.PathEscape(commandID) + "/applied"
+	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: runToken})
+}
+
+// StageRelayTransfer registers a scanned candidate on Control for driver consent (P2-09).
+func (c *Client) StageRelayTransfer(ctx context.Context, instanceToken, taskID string, req RelayStageRequest) (*RelayStageReceipt, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v2/tasks/" + url.PathEscape(taskID) + "/relay-transfers"
+	var receipt RelayStageReceipt
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &receipt, nil
+}
+
+// GetRelayTransfer fetches Control's authoritative transfer grant so daemons verify
+// committed consent BEFORE exporting or materializing a snapshot (New P1, P2-09).
+func (c *Client) GetRelayTransfer(ctx context.Context, instanceToken, transferID string) (*RelayTransferGrant, error) {
+	path := "/api/v2/relay-transfers/" + url.PathEscape(transferID)
+	var grant RelayTransferGrant
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, "", &grant, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &grant, nil
+}
+
+// UpdateDiffProjection pushes a scrubbed live worktree diff projection to `PUT /api/v2/tasks/:task_id/diff` (P2-08/P2-09).
+func (c *Client) UpdateDiffProjection(ctx context.Context, instanceToken, taskID string, body []byte) error {
+	path := "/api/v2/tasks/" + url.PathEscape(taskID) + "/diff"
+	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken})
+}
+
+// ReserveRelayTransfer validates source binding, expiry, consent, and both claim rows on
+// Control BEFORE mutating destination files (R3 New P1).
+func (c *Client) ReserveRelayTransfer(ctx context.Context, instanceToken, transferID string, req RelayReserveRequest) (*RelayReserveReceipt, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v2/relay-transfers/" + url.PathEscape(transferID) + "/reserve"
+	var receipt RelayReserveReceipt
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &receipt, nil
+}
+
+// SubmitSwitchResumedBody submits a pre-scrubbed JSON body to `PUT /api/v2/switches/:switch_id/resumed` (P2-05).
+func (c *Client) SubmitSwitchResumedBody(ctx context.Context, instanceToken, switchID string, body []byte) error {
+	path := "/api/v2/switches/" + url.PathEscape(switchID) + "/resumed"
+	return c.doJSON(ctx, http.MethodPut, path, body, "", nil, requestOptions{bearer: instanceToken})
+}
+
+// ReconcileRelayTransfer atomically resolves an ambiguous completion under Control's
+// transfer row lock: returns `"transferred"` if committed, or transitions
+// `"reserved"` -> `"rolling_back"` (keeping Control's reservation fence active)
+// until `rollbackCompleted == true` transitions `"rolling_back"` -> `"aborted"` (R3 New P1).
+func (c *Client) ReconcileRelayTransfer(ctx context.Context, instanceToken, transferID string, rollbackCompleted ...bool) (*RelayReconcileReceipt, error) {
+	path := "/api/v2/relay-transfers/" + url.PathEscape(transferID) + "/reconcile"
+	body := []byte(`{}`)
+	if len(rollbackCompleted) > 0 && rollbackCompleted[0] {
+		body = []byte(`{"rollback_completed":true}`)
+	}
+	var receipt RelayReconcileReceipt
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &receipt, nil
+}
+
+// CompleteRelayTransfer reports verified destination import readback to Control (P2-09).
+func (c *Client) CompleteRelayTransfer(ctx context.Context, instanceToken, transferID string, req RelayCompleteRequest) (*RelayCompleteReceipt, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v2/relay-transfers/" + url.PathEscape(transferID) + "/complete"
+	var receipt RelayCompleteReceipt
+	if err := c.doJSON(ctx, http.MethodPost, path, body, "", &receipt, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	return &receipt, nil
 }
 
 // BaseURL returns the normalized base URL bound to this client.

@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS local_worktree_locks (
   owner_run_id TEXT NOT NULL,
   owner_session_id TEXT NOT NULL,
   launch_id TEXT NOT NULL DEFAULT '',
+  receipt_id TEXT NOT NULL DEFAULT '',
   claim_id TEXT NOT NULL DEFAULT '',
   generation INTEGER NOT NULL DEFAULT 0,
   runtime_epoch INTEGER NOT NULL DEFAULT 0,
@@ -126,6 +127,9 @@ CREATE TABLE IF NOT EXISTS worktree_releases (
   proven_at TEXT NOT NULL,
   acknowledged_at TEXT,
   last_attempt_at TEXT NOT NULL DEFAULT '',
+  ready_for_release INTEGER NOT NULL DEFAULT 1,
+  task_id TEXT NOT NULL DEFAULT '',
+  worktree_path TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (worktree_id, owner_run_id)
 );
 
@@ -158,10 +162,16 @@ var harnessProposalColumns = []struct{ name, definition string }{
 
 var worktreeLockColumns = []struct{ name, definition string }{
 	{"launch_id", "TEXT NOT NULL DEFAULT ''"},
+	{"receipt_id", "TEXT NOT NULL DEFAULT ''"},
 	{"claim_id", "TEXT NOT NULL DEFAULT ''"},
 	{"generation", "INTEGER NOT NULL DEFAULT 0"},
 	{"runtime_epoch", "INTEGER NOT NULL DEFAULT 0"},
 	{"launch_state", "TEXT NOT NULL DEFAULT 'started'"},
+	{"switch_id", "TEXT NOT NULL DEFAULT ''"},
+}
+
+var switchSeedAttemptColumns = []struct{ name, definition string }{
+	{"stop_proof_json", "TEXT NOT NULL DEFAULT ''"},
 }
 
 var worktreeReleaseColumns = []struct{ name, definition string }{
@@ -171,6 +181,9 @@ var worktreeReleaseColumns = []struct{ name, definition string }{
 	{"generation", "INTEGER NOT NULL DEFAULT 0"},
 	{"runtime_epoch", "INTEGER NOT NULL DEFAULT 0"},
 	{"last_attempt_at", "TEXT NOT NULL DEFAULT ''"},
+	{"ready_for_release", "INTEGER NOT NULL DEFAULT 1"},
+	{"task_id", "TEXT NOT NULL DEFAULT ''"},
+	{"worktree_path", "TEXT NOT NULL DEFAULT ''"},
 }
 
 var mergeApplyIntentColumns = []struct{ name, definition string }{
@@ -207,6 +220,11 @@ func (s *Store) applyWorktreeSchema(ctx context.Context) error {
 	}
 	for _, column := range mergeApplyIntentColumns {
 		if err := s.ensureColumn(ctx, "harness_merge_apply_intents", column.name, column.definition); err != nil {
+			return err
+		}
+	}
+	for _, column := range switchSeedAttemptColumns {
+		if err := s.ensureColumn(ctx, "switch_seed_attempts", column.name, column.definition); err != nil {
 			return err
 		}
 	}
@@ -529,6 +547,7 @@ type WorktreeLock struct {
 	OwnerRunID     string
 	OwnerSessionID string
 	LaunchID       string
+	ReceiptID      string
 	ClaimID        string
 	Generation     int64
 	RuntimeEpoch   int64
@@ -591,12 +610,12 @@ func (s *Store) acquireWorktreeLock(ctx context.Context, lock WorktreeLock, allo
 	}
 	lock.UpdatedAt = now
 
-	var ownerRunID, ownerSessionID, existingLaunchID, existingClaimID, existingLaunchState string
+	var ownerRunID, ownerSessionID, existingLaunchID, existingReceiptID, existingClaimID, existingLaunchState string
 	var existingGeneration, existingEpoch int64
 	err = tx.QueryRowContext(ctx, `
-SELECT owner_run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch, launch_state
+SELECT owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, launch_state
 FROM local_worktree_locks WHERE worktree_id = ?`, lock.WorktreeID).
-		Scan(&ownerRunID, &ownerSessionID, &existingLaunchID, &existingClaimID, &existingGeneration, &existingEpoch, &existingLaunchState)
+		Scan(&ownerRunID, &ownerSessionID, &existingLaunchID, &existingReceiptID, &existingClaimID, &existingGeneration, &existingEpoch, &existingLaunchState)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return WorktreeLock{}, fmt.Errorf("read worktree lock: %w", classify(err))
 	}
@@ -604,9 +623,9 @@ FROM local_worktree_locks WHERE worktree_id = ?`, lock.WorktreeID).
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO local_worktree_locks
-  (worktree_id, owner_run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch, launch_state, state, claimed_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			lock.WorktreeID, lock.OwnerRunID, lock.OwnerSessionID, lock.LaunchID,
+  (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, launch_state, state, claimed_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			lock.WorktreeID, lock.OwnerRunID, lock.OwnerSessionID, lock.LaunchID, lock.ReceiptID,
 			lock.ClaimID, lock.Generation, lock.RuntimeEpoch, lock.LaunchState, lock.State,
 			formatTime(lock.ClaimedAt), formatTime(now)); err != nil {
 			return WorktreeLock{}, fmt.Errorf("acquire worktree lock: %w", classify(err))
@@ -650,6 +669,9 @@ WHERE worktree_id = ? AND launch_id = ? AND launch_state = ?`,
 			return WorktreeLock{}, err
 		}
 		lock.LaunchID = existingLaunchID
+		if existingReceiptID != "" {
+			lock.ReceiptID = existingReceiptID
+		}
 		lock.LaunchState = LaunchStateAdmitting
 		return lock, nil
 	}
@@ -667,12 +689,13 @@ WHERE worktree_id = ? AND launch_id = ? AND launch_state = ?`,
 	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE local_worktree_locks
-SET launch_id = ?, claim_id = COALESCE(NULLIF(?, ''), claim_id),
+SET launch_id = ?, receipt_id = COALESCE(NULLIF(?, ''), receipt_id),
+    claim_id = COALESCE(NULLIF(?, ''), claim_id),
     generation = CASE WHEN ? > 0 THEN ? ELSE generation END,
     runtime_epoch = ?,
     launch_state = ?, state = ?, updated_at = ?
 WHERE worktree_id = ?`,
-		existingLaunchID, lock.ClaimID, lock.Generation, lock.Generation,
+		existingLaunchID, lock.ReceiptID, lock.ClaimID, lock.Generation, lock.Generation,
 		lock.RuntimeEpoch, lock.LaunchState, lock.State, formatTime(now), lock.WorktreeID); err != nil {
 		return WorktreeLock{}, fmt.Errorf("retain worktree lock: %w", classify(err))
 	}
@@ -732,9 +755,9 @@ func (s *Store) WorktreeLockFor(ctx context.Context, worktreeID string) (*Worktr
 	var lock WorktreeLock
 	var claimedAt, updatedAt string
 	err = tx.QueryRowContext(ctx, `
-SELECT worktree_id, owner_run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch, launch_state, state, claimed_at, updated_at
+SELECT worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, launch_state, state, claimed_at, updated_at
 FROM local_worktree_locks WHERE worktree_id = ?`, worktreeID).Scan(
-		&lock.WorktreeID, &lock.OwnerRunID, &lock.OwnerSessionID, &lock.LaunchID,
+		&lock.WorktreeID, &lock.OwnerRunID, &lock.OwnerSessionID, &lock.LaunchID, &lock.ReceiptID,
 		&lock.ClaimID, &lock.Generation, &lock.RuntimeEpoch, &lock.LaunchState, &lock.State, &claimedAt, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -762,7 +785,7 @@ func (s *Store) WorktreeLocks(ctx context.Context) ([]WorktreeLock, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.QueryContext(ctx, `
-SELECT worktree_id, owner_run_id, owner_session_id, launch_id, claim_id, generation, runtime_epoch, launch_state, state, claimed_at, updated_at
+SELECT worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, launch_state, state, claimed_at, updated_at
 FROM local_worktree_locks ORDER BY worktree_id`)
 	if err != nil {
 		return nil, classify(err)
@@ -774,7 +797,7 @@ FROM local_worktree_locks ORDER BY worktree_id`)
 		var lock WorktreeLock
 		var claimedAt, updatedAt string
 		if err := rows.Scan(
-			&lock.WorktreeID, &lock.OwnerRunID, &lock.OwnerSessionID, &lock.LaunchID,
+			&lock.WorktreeID, &lock.OwnerRunID, &lock.OwnerSessionID, &lock.LaunchID, &lock.ReceiptID,
 			&lock.ClaimID, &lock.Generation, &lock.RuntimeEpoch, &lock.LaunchState, &lock.State, &claimedAt, &updatedAt,
 		); err != nil {
 			return nil, classify(err)

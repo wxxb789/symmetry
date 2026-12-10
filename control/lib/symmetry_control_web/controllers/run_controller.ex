@@ -1,9 +1,14 @@
 defmodule SymmetryControlWeb.RunController do
   use SymmetryControlWeb, :controller
 
+  import Ecto.Query
+
   alias SymmetryControl.Contracts
   alias SymmetryControl.Runs
+  alias SymmetryControl.Workrooms
+  alias SymmetryControl.Workrooms.Support
   alias SymmetryControlWeb.ContractRequest
+  alias SymmetryControlWeb.WorkroomError
 
   def terminal(conn, %{"run_id" => run_id, "transition_id" => transition_id}) do
     case ContractRequest.decode(conn, :terminal_transition) do
@@ -179,6 +184,149 @@ defmodule SymmetryControlWeb.RunController do
   end
 
   defp settlement_error(conn, _reason), do: error(conn, :unprocessable_entity, "settlement_rejected")
+
+  def start_turn(conn, %{"run_id" => run_id}) do
+    with_body(conn, fn body ->
+      run_id
+      |> Workrooms.start_turn(conn.assigns.credential, %{
+        turn_id: body["turn_id"],
+        steer_mode: body["steer_mode"],
+        seed_room_seq: body["seed_room_seq"],
+        seed_receipt: body["seed_receipt"],
+        redaction_version: body["redaction_version"],
+        dispatch_only: body["dispatch_only"] == true,
+        runtime_epoch: body["runtime_epoch"],
+        claim_id: body["claim_id"],
+        generation: body["generation"]
+      })
+      |> then(&WorkroomError.respond(conn, &1))
+    end)
+  end
+
+  def steer_applied(conn, %{"run_id" => run_id, "command_id" => command_id}) do
+    with_body(conn, fn body ->
+      run_id
+      |> Workrooms.ack_steer_applied(command_id, conn.assigns.credential, %{
+        turn_id: body["turn_id"],
+        covered_room_seq: body["covered_room_seq"],
+        runtime_epoch: body["runtime_epoch"],
+        claim_id: body["claim_id"],
+        generation: body["generation"]
+      })
+      |> then(&WorkroomError.respond(conn, &1))
+    end)
+  end
+
+  def steer_unapplied(conn, %{"run_id" => run_id, "command_id" => command_id}) do
+    with_body(conn, fn body ->
+      run_id
+      |> Workrooms.resolve_unapplied_steer(command_id, conn.assigns.credential, %{
+        turn_id: body["turn_id"],
+        status: body["status"],
+        runtime_epoch: body["runtime_epoch"],
+        claim_id: body["claim_id"],
+        generation: body["generation"]
+      })
+      |> then(&WorkroomError.respond(conn, &1))
+    end)
+  end
+
+  def room_message(conn, %{"run_id" => run_id}) do
+    with_body(conn, fn body ->
+      case run_id
+           |> run_workroom!(body["workroom_id"])
+           |> Workrooms.publish_reply(run_id, conn.assigns.credential, %{
+             turn_id: body["turn_id"],
+             body: body["body"],
+             silence_intent: body["silence_intent"],
+             claim_id: body["claim_id"],
+             generation: body["generation"],
+             thread_id: body["thread_id"],
+             mutated_files: body["mutated_files"],
+             mutated_paths: body["mutated_paths"],
+             before_head: body["before_head"],
+             after_head: body["after_head"],
+             before_status_sha256: body["before_status_sha256"],
+             after_status_sha256: body["after_status_sha256"],
+             before_content_sha256: body["before_content_sha256"],
+             after_content_sha256: body["after_content_sha256"],
+             mutating_tools: body["mutating_tools"],
+             mutation_evidence_status: body["mutation_evidence_status"],
+             observed_native_session_id: body["observed_native_session_id"],
+             workspace_display: body["workspace_display"]
+           }) do
+        {:ok, receipt} ->
+          conn
+          |> put_status(:ok)
+          |> json(%{
+            "silent" => Map.get(receipt, :silent, false),
+            "seq" => receipt.seq,
+            "event" => receipt.event,
+            "wakeups" => receipt.wakeups,
+            "room_seq" => receipt.room_seq
+          })
+
+        {:error, reason} ->
+          WorkroomError.error(conn, reason)
+      end
+    end)
+  end
+
+  def room_held_draft(conn, %{"run_id" => run_id}) do
+    with_body(conn, fn body ->
+      run_id
+      |> run_workroom!(body["workroom_id"])
+      |> Workrooms.hold_stale_reply(run_id, conn.assigns.credential, %{
+        turn_id: body["turn_id"],
+        body: body["body"],
+        observed_room_seq: body["observed_room_seq"],
+        claim_id: body["claim_id"],
+        generation: body["generation"],
+        observed_native_session_id: body["observed_native_session_id"],
+        workspace_display: body["workspace_display"]
+      })
+      |> then(&WorkroomError.respond(conn, &1))
+    end)
+  end
+
+  def request_approval(conn, %{"run_id" => run_id}) do
+    with_body(conn, fn body ->
+      case run_id
+           |> run_workroom!(body["workroom_id"])
+           |> Workrooms.request_approval(
+             run_id,
+             conn.assigns.credential,
+             %{
+               turn_id: body["turn_id"],
+               approval_id: body["approval_id"],
+               payload: body["payload"]
+             }
+           ) do
+        {:ok, receipt} -> conn |> put_status(:ok) |> json(receipt)
+        {:error, reason} -> WorkroomError.error(conn, reason)
+      end
+    end)
+  end
+
+  defp run_workroom!(_run_id, workroom_id) when is_binary(workroom_id), do: workroom_id
+
+  defp run_workroom!(run_id, _missing) do
+    from(r in "runs",
+      join: e in "execution_requests",
+      on: e.id == r.execution_request_id,
+      where: r.id == type(^Support.uuid!(run_id), :binary_id),
+      select: e.workroom_id
+    )
+    |> SymmetryControl.Repo.one()
+    |> Support.uuid_string()
+  end
+
+  defp with_body(conn, fun) do
+    case ContractRequest.decode_map(conn) do
+      {:ok, body} -> fun.(body)
+      {:error, code, message} -> ContractRequest.malformed(conn, code, message)
+    end
+  end
 
   defp error(conn, status, code) do
     conn

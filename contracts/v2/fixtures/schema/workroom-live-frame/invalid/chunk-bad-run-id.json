@@ -1,0 +1,9 @@
+{
+  "event": "run:token_delta",
+  "payload": {
+    "run_id": "not-a-uuid",
+    "turn_id": "turn-1",
+    "chunk_seq": 1,
+    "text": "hello"
+  }
+}

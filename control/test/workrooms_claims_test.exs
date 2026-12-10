@@ -1,0 +1,187 @@
+defmodule SymmetryControl.Workrooms.ClaimsTest do
+  use SymmetryControl.DataCase, async: false
+
+  import Ecto.Query
+  import SymmetryControl.AuthFixtures
+  import SymmetryControl.GraphFixtures
+
+  alias Ecto.Adapters.SQL.Sandbox
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms
+
+  setup do
+    user = user()
+    project = project()
+    {instance_record, _token} = instance(user)
+    room = workroom(project, %{max_agent_hops: 2})
+    worktree = worktree(instance_record)
+
+    %{
+      user: user,
+      project: project,
+      instance: instance_record,
+      room: room,
+      worktree: worktree,
+      credential: user_credential(user)
+    }
+  end
+
+  test "exactly one writer acquires a dirty worktree and a same-owner retry is idempotent", ctx do
+    run1 = run(ctx.instance, ctx.user, ctx.room)
+    run2 = run(ctx.instance, ctx.user, ctx.room)
+
+    assert {:ok, first} =
+             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1
+             })
+
+    refute first.replayed
+
+    assert {:ok, replay} =
+             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1
+             })
+
+    assert replay.replayed
+
+    assert {:error, :worktree_claimed} =
+             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run2.run_id,
+               claim_id: run2.claim_id,
+               generation: 1
+             })
+  end
+
+  test "concurrent writers serialize to one owner", ctx do
+    run1 = run(ctx.instance, ctx.user, ctx.room)
+    run2 = run(ctx.instance, ctx.user, ctx.room)
+    instance_credential = instance_credential(ctx.instance)
+
+    parent = self()
+
+    tasks =
+      Enum.map([run1, run2], fn run ->
+        Task.async(fn ->
+          Sandbox.allow(Repo, parent, self())
+
+          result =
+            Workrooms.acquire_claim(ctx.worktree, instance_credential, %{
+              run_id: run.run_id,
+              claim_id: run.claim_id,
+              generation: 1
+            })
+
+          {run.run_id, result}
+        end)
+      end)
+
+    results = Task.await_many(tasks, 10_000)
+
+    successes = Enum.filter(results, fn {_run_id, result} -> match?({:ok, _}, result) end)
+    failures = Enum.filter(results, fn {_run_id, result} -> match?({:error, :worktree_claimed}, result) end)
+
+    assert length(successes) == 1
+    assert length(failures) == 1
+
+    {winner_run_id, _ok} = hd(successes)
+    claim = Workrooms.fetch_claim(ctx.instance.id, ctx.worktree)
+    assert claim.owner_run_id == winner_run_id
+  end
+
+  test "release requires a durable same-owner stop proof and never clears a replacement", ctx do
+    run1 = run(ctx.instance, ctx.user, ctx.room)
+    run2 = run(ctx.instance, ctx.user, ctx.room)
+
+    {:ok, _} =
+      Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+        run_id: run1.run_id,
+        claim_id: run1.claim_id,
+        generation: 1
+      })
+
+    assert {:error, :unproven_stop} =
+             Workrooms.release_claim(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               stop_proof: %{"wait_stopped" => false, "os_mechanism" => "windows_job_object"}
+             })
+
+    proof = %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
+
+    assert {:ok, released} =
+             Workrooms.release_claim(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               stop_proof: proof
+             })
+
+    refute released.replayed
+
+    assert {:ok, replay} =
+             Workrooms.release_claim(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               stop_proof: proof
+             })
+
+    assert replay.replayed
+
+    assert {:ok, _} =
+             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run2.run_id,
+               claim_id: run2.claim_id,
+               generation: 1
+             })
+
+    assert {:error, :worktree_claim_not_owned} =
+             Workrooms.release_claim(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1,
+               stop_proof: proof
+             })
+
+    assert Workrooms.fetch_claim(ctx.instance.id, ctx.worktree).owner_run_id == run2.run_id
+  end
+
+  test "a stale generation cannot acquire and an active switch blocks admission", ctx do
+    run1 = run(ctx.instance, ctx.user, ctx.room)
+
+    assert {:ok, _} =
+             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 1
+             })
+
+    assert {:error, :ownership_lost} =
+             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run1.run_id,
+               claim_id: run1.claim_id,
+               generation: 2
+             })
+
+    Repo.update_all(
+      from(c in "worktree_claims",
+        where: c.worktree_id == type(^ctx.worktree, :binary_id)
+      ),
+      set: [active_switch_id: Ecto.UUID.dump!(Ecto.UUID.generate())]
+    )
+
+    run2 = run(ctx.instance, ctx.user, ctx.room)
+
+    assert {:error, :switch_in_progress} =
+             Workrooms.acquire_claim(ctx.worktree, instance_credential(ctx.instance), %{
+               run_id: run2.run_id,
+               claim_id: run2.claim_id,
+               generation: 1
+             })
+  end
+end

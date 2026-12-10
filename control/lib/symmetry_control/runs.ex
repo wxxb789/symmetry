@@ -19,6 +19,10 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Approvals
+  alias SymmetryControl.Workrooms.ChunkTracker
+  alias SymmetryControl.Workrooms.EventLog
+  alias SymmetryControl.Workrooms.Support
 
   @type receipt_error ::
           :receipt_not_found
@@ -55,28 +59,47 @@ defmodule SymmetryControl.Runs do
   def settle_terminal(run_id, transition_id, body, credential) do
     digest = CanonicalJson.sha256(body)
 
-    Repo.transaction(fn ->
-      run = lock_run!(run_id)
-      authorize_run!(run, credential)
+    result =
+      Repo.transaction(fn ->
+        # Canonical lock ordering: task -> room -> run -> request -> lease -> approval (New P2).
+        {_task, room} = lock_task_and_room_if_present(run_id)
+        run = lock_run!(run_id)
+        authorize_run!(run, credential)
 
-      cond do
-        run.terminal_transition_id == transition_id ->
-          verify_locked_run_token!(run, credential)
-          replay(run, digest)
+        cond do
+          run.terminal_transition_id == transition_id ->
+            verify_locked_run_token!(run, credential)
+            {status, r} = replay(run, digest)
+            {status, r, [], room && room.id}
 
-        not is_nil(run.terminal_transition_id) ->
-          Repo.rollback(:terminal_already_settled)
+          not is_nil(run.terminal_transition_id) ->
+            Repo.rollback(:terminal_already_settled)
 
-        true ->
-          request = lock_request!(run.execution_request_id)
-          authorize_fence!(run, request, body)
-          lease = lock_lease!(run)
-          authorize_locked_lease!(run, lease, credential)
-          authorize_runtime_epoch!(lease, expected_runtime_epoch(body, credential))
-          authorize_grace!(lease)
-          settle(run, lease, transition_id, body, digest)
-      end
-    end)
+          true ->
+            request = lock_request!(run.execution_request_id)
+            authorize_fence!(run, request, body)
+            lease = lock_lease!(run)
+            authorize_locked_lease!(run, lease, credential)
+            authorize_runtime_epoch!(lease, expected_runtime_epoch(body, credential))
+            authorize_grace!(lease)
+            {status, r, approval_events} = settle(room, run, lease, transition_id, body, digest)
+            {status, r, approval_events, room && room.id}
+        end
+      end)
+
+    case result do
+      {:ok, {status, r, approval_events, room_id}} ->
+        if is_binary(room_id) do
+          ChunkTracker.settle_run(room_id, run_id, approval_events)
+        else
+          Enum.each(approval_events, &EventLog.broadcast/1)
+        end
+
+        {:ok, {status, r}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   defp lock_run!(run_id) do
@@ -209,7 +232,7 @@ defmodule SymmetryControl.Runs do
     end
   end
 
-  defp settle(run, lease, transition_id, body, digest) do
+  defp settle(room, run, lease, transition_id, body, digest) do
     {updated, _rows} =
       Repo.update_all(
         from(r in "runs",
@@ -223,17 +246,56 @@ defmodule SymmetryControl.Runs do
           terminal_body_sha256: digest,
           terminal_body: body,
           terminal_accepted_at: now(),
+          active_turn_id: nil,
+          active_turn_steer_mode: nil,
           updated_at: now()
         ]
       )
 
     case updated do
       1 ->
+        approval_events = expire_pending_approvals!(room, run.id)
         accepted = %{run | terminal_transition_id: transition_id, state: body["state"], terminal_body_sha256: digest}
-        {:accepted, receipt(accepted, false)}
+        {:accepted, receipt(accepted, false), approval_events}
 
       0 ->
-        classify_lost_race!(run, transition_id, digest, lease)
+        {status, r} = classify_lost_race!(run, transition_id, digest, lease)
+        {status, r, []}
+    end
+  end
+
+  # P1-08: Emit durable Workroom approval_state expiry events when expiring pending prompts on terminal transition.
+  defp expire_pending_approvals!(%{} = room, run_id) do
+    Approvals.expire_for_run!(room, run_id)
+  end
+
+  defp expire_pending_approvals!(nil, run_id) do
+    now_ts = now()
+
+    Repo.update_all(
+      from(a in "approval_requests",
+        where: a.run_id == type(^run_id, :binary_id) and a.status == "pending"
+      ),
+      set: [status: "expired", resolved_at: now_ts]
+    )
+
+    []
+  end
+
+  defp lock_task_and_room_if_present(run_id) do
+    with {:ok, uuid} <- Ecto.UUID.cast(run_id),
+         workroom_id when not is_nil(workroom_id) <-
+           Repo.one(
+             from(r in "runs",
+               join: e in "execution_requests",
+               on: e.id == r.execution_request_id,
+               where: r.id == type(^uuid, :binary_id),
+               select: e.workroom_id
+             )
+           ) do
+      Support.lock_task_and_room!(uuid_string(workroom_id))
+    else
+      _ -> {nil, nil}
     end
   end
 
@@ -285,15 +347,38 @@ defmodule SymmetryControl.Runs do
   def record_progress(_run_id, _attrs, _credential), do: {:error, :unauthorized}
 
   defp progress_transaction(run_id, attrs, credential) do
-    Repo.transaction(fn ->
-      run = lock_run!(run_id)
-      request = lock_request!(run.execution_request_id)
-      lease = lock_lease!(run)
-      authorize_locked_lease!(run, lease, credential)
-      authorize_runtime_epoch!(lease, Map.get(attrs, :runtime_epoch, :required))
-      authorize_progress!(run, request, lease)
-      apply_progress(run, attrs)
-    end)
+    result =
+      Repo.transaction(fn ->
+        {_task, room} = lock_task_and_room_if_present(run_id)
+        run = lock_run!(run_id)
+        request = lock_request!(run.execution_request_id)
+        lease = lock_lease!(run)
+        authorize_locked_lease!(run, lease, credential)
+        authorize_runtime_epoch!(lease, Map.get(attrs, :runtime_epoch, :required))
+
+        if DateTime.after?(now(), lease.expires_at) do
+          # P1-08: Lease expiry observed in the run lifecycle itself expires pending approvals
+          # durably even when zero Phoenix Channels are open.
+          approval_events = expire_pending_approvals!(room, run.id)
+          {:lease_expired, approval_events}
+        else
+          authorize_progress!(run, request, lease)
+          apply_progress(run, attrs)
+          {:ok, []}
+        end
+      end)
+
+    case result do
+      {:ok, {:ok, _events}} ->
+        {:ok, :ok}
+
+      {:ok, {:lease_expired, approval_events}} ->
+        Enum.each(approval_events, &EventLog.broadcast/1)
+        {:error, :lease_expired}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   defp authorize_progress!(run, request, lease) do
@@ -312,9 +397,9 @@ defmodule SymmetryControl.Runs do
         from(r in "runs",
           where:
             r.id == type(^run.id, :binary_id) and is_nil(r.terminal_transition_id) and
-              r.observed_room_seq <= ^attrs.observed_room_seq
+              r.advisory_progress_seq <= ^attrs.observed_room_seq
         ),
-        set: [observed_room_seq: attrs.observed_room_seq, updated_at: now()]
+        set: [advisory_progress_seq: attrs.observed_room_seq, updated_at: now()]
       )
 
     case updated do
@@ -339,6 +424,8 @@ defmodule SymmetryControl.Runs do
          {:ok, from_run_uuid} <- Ecto.UUID.cast(body["from_run_id"] || ""),
          {:ok, worktree_uuid} <- Ecto.UUID.cast(body["worktree_id"] || ""),
          true <- body["switch_id"] == switch_id do
+      stop_digest = CanonicalJson.sha256(body)
+
       Repo.transaction(fn ->
         handoff =
           Repo.one(
@@ -355,7 +442,9 @@ defmodule SymmetryControl.Runs do
                 instance_id: r.instance_id,
                 state: h.state,
                 stop_proof: h.stop_proof,
-                fidelity: h.fidelity
+                fidelity: h.fidelity,
+                stop_receipt_body: h.stop_receipt_body,
+                stop_receipt_sha256: h.stop_receipt_sha256
               },
               lock: "FOR UPDATE"
             )
@@ -372,9 +461,23 @@ defmodule SymmetryControl.Runs do
               handoff.worktree_id != Ecto.UUID.dump!(worktree_uuid) ->
             Repo.rollback(:idempotency_conflict)
 
-          handoff.state in ["stop_proven", "completed"] and not is_nil(handoff.stop_proof) ->
-            if CanonicalJson.sha256(handoff.stop_proof) == CanonicalJson.sha256(body["stop_proof"]) and
-                 CanonicalJson.sha256(handoff.fidelity) == CanonicalJson.sha256(body["fidelity"]) do
+          handoff.state in ["stop_proven", "completed", "aborted", "superseded"] and
+              not is_nil(handoff.stop_proof) ->
+            matches? =
+              cond do
+                is_binary(handoff.stop_receipt_sha256) and
+                    byte_size(handoff.stop_receipt_sha256) == byte_size(stop_digest) ->
+                  Token.secure_compare(handoff.stop_receipt_sha256, stop_digest)
+
+                is_map(handoff.stop_receipt_body) ->
+                  CanonicalJson.sha256(handoff.stop_receipt_body) == stop_digest
+
+                true ->
+                  CanonicalJson.sha256(handoff.stop_proof) == CanonicalJson.sha256(body["stop_proof"]) and
+                    CanonicalJson.sha256(handoff.fidelity || %{}) == CanonicalJson.sha256(body["fidelity"])
+              end
+
+            if matches? do
               {:replayed, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => true, "outcome" => "replayed"}}
             else
               Repo.rollback(:idempotency_conflict)
@@ -401,11 +504,18 @@ defmodule SymmetryControl.Runs do
                 )
               )
 
-            authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid)
+            authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid, body["stop_proof"])
 
             Repo.update_all(
               from(h in "agent_switch_handoffs", where: h.id == ^handoff.id),
-              set: [state: "stop_proven", stop_proof: body["stop_proof"], fidelity: body["fidelity"], updated_at: now()]
+              set: [
+                state: "stop_proven",
+                stop_proof: body["stop_proof"],
+                fidelity: body["fidelity"],
+                stop_receipt_body: body,
+                stop_receipt_sha256: stop_digest,
+                updated_at: now()
+              ]
             )
 
             Repo.update_all(
@@ -433,9 +543,10 @@ defmodule SymmetryControl.Runs do
 
   def record_stop_proof(_switch_id, _body, _credential), do: {:error, :unauthorized}
 
-  defp authorize_active_switch_claim!(nil, _handoff, _switch_uuid, _from_run_uuid), do: Repo.rollback(:ownership_lost)
+  defp authorize_active_switch_claim!(nil, _handoff, _switch_uuid, _from_run_uuid, _stop_proof),
+    do: Repo.rollback(:ownership_lost)
 
-  defp authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid) do
+  defp authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid, stop_proof) do
     switch_bin = Ecto.UUID.dump!(switch_uuid)
     from_run_bin = Ecto.UUID.dump!(from_run_uuid)
 
@@ -454,12 +565,42 @@ defmodule SymmetryControl.Runs do
         handoff.from_fence["runtime_epoch"] == claim.owner_fence["runtime_epoch"] and
         CanonicalJson.sha256(handoff.from_fence) == CanonicalJson.sha256(claim.owner_fence)
 
-    if claim.active_switch_id == switch_bin and owner_matches? and fence_matches? do
+    # P1-09: Verify the submitted OS stop_proof receipt against the locked claim/handoff fence
+    # whenever launch_id / claim_id / generation / runtime_epoch are present (and require
+    # matching launch_id when the claim owner_fence carries one!).
+    proof_matches? = stop_proof_matches_fence?(stop_proof, claim.owner_fence)
+
+    if claim.active_switch_id == switch_bin and owner_matches? and fence_matches? and proof_matches? do
       :ok
     else
       Repo.rollback(:ownership_lost)
     end
   end
+
+  defp stop_proof_matches_fence?(%{} = proof, %{} = owner_fence) do
+    # P1-09: Require ALL six incarnation/fence fields (`claim_id`, `generation`, `runtime_epoch`,
+    # `owner_session_id`, `launch_id`, `receipt_id`) to be non-empty and EXACTLY match the
+    # locked claim/handoff owner_fence — zero missing-field wildcards!
+    claim_ok? = proof["claim_id"] == owner_fence["claim_id"]
+    gen_ok? = proof["generation"] == owner_fence["generation"]
+    epoch_ok? = proof["runtime_epoch"] == owner_fence["runtime_epoch"]
+
+    session_ok? =
+      is_binary(owner_fence["owner_session_id"]) and owner_fence["owner_session_id"] != "" and
+        proof["owner_session_id"] == owner_fence["owner_session_id"]
+
+    launch_ok? =
+      is_binary(owner_fence["launch_id"]) and owner_fence["launch_id"] != "" and
+        proof["launch_id"] == owner_fence["launch_id"]
+
+    receipt_ok? =
+      is_binary(owner_fence["receipt_id"]) and owner_fence["receipt_id"] != "" and
+        proof["receipt_id"] == owner_fence["receipt_id"]
+
+    claim_ok? and gen_ok? and epoch_ok? and session_ok? and launch_ok? and receipt_ok?
+  end
+
+  defp stop_proof_matches_fence?(_proof, _owner_fence), do: false
 
   defp valid_fence?(%{"claim_id" => claim_id, "generation" => gen, "runtime_epoch" => epoch})
        when is_binary(claim_id) and is_integer(gen) and gen >= 1 and is_integer(epoch) and epoch >= 0 do

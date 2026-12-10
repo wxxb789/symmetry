@@ -1,0 +1,277 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/workroom-join.schema.json",
+  "title": "WorkroomJoinResponse",
+  "oneOf": [
+    {"$ref": "#/definitions/snapshot_envelope"},
+    {"$ref": "#/definitions/delta_envelope"}
+  ],
+  "definitions": {
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "nullable_uuid": {"type": ["string", "null"], "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "timestamp": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$"},
+    "turn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "turn_id"],
+      "properties": {
+        "run_id": {"$ref": "#/definitions/uuid"},
+        "turn_id": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
+    "room_event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "workroom_id", "seq", "id", "kind", "author_kind", "payload", "occurred_at"],
+      "properties": {
+        "schema_version": {"const": "symmetry.v2.room_event"},
+        "workroom_id": {"$ref": "#/definitions/uuid"},
+        "seq": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "id": {"$ref": "#/definitions/uuid"},
+        "kind": {
+          "type": "string",
+          "enum": [
+            "message",
+            "held_draft",
+            "redaction_applied",
+            "thread_summary",
+            "plan_updated",
+            "contract_updated",
+            "driver_changed",
+            "relay_state",
+            "switch_receipt",
+            "approval_state",
+            "system_notice"
+          ]
+        },
+        "thread_id": {"$ref": "#/definitions/uuid"},
+        "client_msg_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "author_kind": {"type": "string", "enum": ["user", "agent", "system"]},
+        "author_user_id": {"$ref": "#/definitions/non_null_uuid"},
+        "author_agent_profile": {"type": "string", "minLength": 1, "maxLength": 128},
+        "source_run_id": {"$ref": "#/definitions/non_null_uuid"},
+        "source_turn_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "archive_turn_id": {"$ref": "#/definitions/non_null_uuid"},
+        "archive_session_id": {"$ref": "#/definitions/non_null_uuid"},
+        "archive_incarnation_seq": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "archive_turn_seq": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+        "is_quarantined": {"type": "boolean"},
+        "payload": {"type": "object", "maxProperties": 64},
+        "occurred_at": {"$ref": "#/definitions/timestamp"}
+      },
+      "dependencies": {
+        "archive_turn_id": ["archive_session_id", "archive_incarnation_seq", "archive_turn_seq"],
+        "archive_session_id": ["archive_turn_id", "archive_incarnation_seq", "archive_turn_seq"],
+        "archive_incarnation_seq": ["archive_turn_id", "archive_session_id", "archive_turn_seq"],
+        "archive_turn_seq": ["archive_turn_id", "archive_session_id", "archive_incarnation_seq"]
+      }
+    },
+    "quarantined_tombstone": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "id", "kind", "redacted_event_id", "occurred_at"],
+      "properties": {
+        "seq": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "id": {"$ref": "#/definitions/uuid"},
+        "kind": {"const": "quarantined_tombstone"},
+        "redacted_event_id": {"$ref": "#/definitions/uuid"},
+        "occurred_at": {"$ref": "#/definitions/timestamp"}
+      }
+    },
+    "non_null_uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "base": {
+      "type": "object",
+      "required": ["schema_version", "mode", "workroom_id", "cut_seq", "redaction_version", "active_turns"],
+      "properties": {
+        "schema_version": {"const": "symmetry.v2.workroom_join"},
+        "workroom_id": {"$ref": "#/definitions/uuid"},
+        "cut_seq": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "redaction_version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "active_turns": {"type": "array", "maxItems": 256, "items": {"$ref": "#/definitions/turn"}}
+      }
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "driver",
+        "worktree_claim",
+        "contract_revision",
+        "plan",
+        "gdd_stage",
+        "recent_events",
+        "finalized_turns"
+      ],
+      "properties": {
+        "driver": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["user_id", "revision", "execution_mode", "mode_generation"],
+              "properties": {
+                "user_id": {"$ref": "#/definitions/non_null_uuid"},
+                "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+                "execution_mode": {"type": "string", "enum": ["interactive", "gdd", "trigger"]},
+                "mode_generation": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+              }
+            }
+          ]
+        },
+        "worktree_claim": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "instance_id",
+                "worktree_id",
+                "owner_run_id",
+                "active_switch_id",
+                "fenced_until_stop_of_run_id",
+                "lock_version"
+              ],
+              "properties": {
+                "instance_id": {"$ref": "#/definitions/non_null_uuid"},
+                "worktree_id": {"$ref": "#/definitions/non_null_uuid"},
+                "owner_run_id": {"$ref": "#/definitions/nullable_uuid"},
+                "active_switch_id": {"$ref": "#/definitions/nullable_uuid"},
+                "fenced_until_stop_of_run_id": {"$ref": "#/definitions/nullable_uuid"},
+                "lock_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+              }
+            }
+          ]
+        },
+        "contract_revision": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["revision", "body"],
+              "properties": {
+                "revision": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+                "body": {"type": "string", "maxLength": 10000}
+              }
+            }
+          ]
+        },
+        "plan": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["item_key", "title", "state", "ordinal"],
+            "properties": {
+              "item_key": {"type": "string", "minLength": 1, "maxLength": 256},
+              "title": {"type": "string", "maxLength": 4096},
+              "state": {"type": "string", "enum": ["pending", "in_progress", "done", "blocked"]},
+              "ordinal": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+            }
+          }
+        },
+        "gdd_stage": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["stage", "state", "mode_generation"],
+              "properties": {
+                "stage": {"type": "string", "minLength": 1, "maxLength": 64},
+                "state": {"type": "string", "minLength": 1, "maxLength": 64},
+                "mode_generation": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+              }
+            }
+          ]
+        },
+        "diff": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["head", "dirty", "changed_paths"],
+              "properties": {
+                "branch": {"type": "string", "maxLength": 256},
+                "head": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64}|)$"},
+                "dirty": {"type": "boolean"},
+                "changed_paths": {"type": "integer", "minimum": 0, "maximum": 1000000},
+                "reported_at": {"type": ["string", "null"]},
+                "diff_stat": {"type": "string", "maxLength": 8192},
+                "patch_preview": {"type": "string", "maxLength": 8192}
+              }
+            }
+          ]
+        },
+        "artifacts": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["artifact_key", "title", "kind"],
+            "properties": {
+              "artifact_key": {"type": "string", "minLength": 1, "maxLength": 256},
+              "title": {"type": "string", "maxLength": 512},
+              "kind": {"type": "string", "minLength": 1, "maxLength": 64},
+              "uri": {"type": ["string", "null"], "maxLength": 2048},
+              "sha256": {"type": ["string", "null"], "pattern": "^([0-9a-f]{64}|)$"}
+            }
+          }
+        },
+        "recent_events": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {"oneOf": [{"$ref": "#/definitions/room_event"}, {"$ref": "#/definitions/quarantined_tombstone"}]}
+        },
+        "finalized_turns": {"type": "array", "maxItems": 100, "items": {"$ref": "#/definitions/turn"}}
+      }
+    },
+    "snapshot_envelope": {
+      "allOf": [
+        {"$ref": "#/definitions/base"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["schema_version", "mode", "workroom_id", "cut_seq", "redaction_version", "active_turns", "snapshot"],
+          "properties": {
+            "schema_version": {"const": "symmetry.v2.workroom_join"},
+            "mode": {"const": "snapshot"},
+            "workroom_id": {"$ref": "#/definitions/uuid"},
+            "cut_seq": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+            "redaction_version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+            "active_turns": {"type": "array", "maxItems": 256, "items": {"$ref": "#/definitions/turn"}},
+            "snapshot": {"$ref": "#/definitions/snapshot"}
+          }
+        }
+      ]
+    },
+    "delta_envelope": {
+      "allOf": [
+        {"$ref": "#/definitions/base"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["schema_version", "mode", "workroom_id", "cut_seq", "redaction_version", "active_turns", "events"],
+          "properties": {
+            "schema_version": {"const": "symmetry.v2.workroom_join"},
+            "mode": {"const": "delta"},
+            "workroom_id": {"$ref": "#/definitions/uuid"},
+            "cut_seq": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+            "redaction_version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+            "active_turns": {"type": "array", "maxItems": 256, "items": {"$ref": "#/definitions/turn"}},
+            "events": {
+              "type": "array",
+              "maxItems": 500,
+              "items": {"oneOf": [{"$ref": "#/definitions/room_event"}, {"$ref": "#/definitions/quarantined_tombstone"}]}
+            }
+          }
+        }
+      ]
+    }
+  }
+}

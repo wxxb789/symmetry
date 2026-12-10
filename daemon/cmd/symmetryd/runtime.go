@@ -156,6 +156,35 @@ func (r *daemonRuntime) journalOutbox(ctx context.Context, id, kind string, payl
 	return r.boundary.EnqueueOutbox(ctx, r.store, id, kind, payload)
 }
 
+// journalCanonicalOutboxPair scrubs each payload ONCE through the mandatory
+// boundary, atomically persists both exact scrubbed byte slices into SQLite in
+// one transaction, and returns those exact canonical byte slices so initial HTTP
+// send and replay send byte-for-byte identical payloads (P1-06, P1-09).
+func (r *daemonRuntime) journalCanonicalOutboxPair(
+	ctx context.Context,
+	id1, kind1 string, raw1 []byte,
+	id2, kind2 string, raw2 []byte,
+) ([]byte, []byte, error) {
+	if r == nil || r.boundary == nil {
+		return nil, nil, egress.ErrUnavailable
+	}
+	s1, err := r.scrubStructured(raw1)
+	if err != nil {
+		return nil, nil, err
+	}
+	s2, err := r.scrubStructured(raw2)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := r.store.EnqueuePreScrubbedOutboxPair(ctx,
+		state.OutboxItem{ID: id1, Kind: kind1, Payload: s1},
+		state.OutboxItem{ID: id2, Kind: kind2, Payload: s2},
+	); err != nil {
+		return nil, nil, err
+	}
+	return s1, s2, nil
+}
+
 // enrollmentToken verifies the persisted keychain reference and token digest
 // before the daemon presents itself to Control.
 func enrollmentToken(ctx context.Context, enrollment *state.Enrollment) (string, error) {

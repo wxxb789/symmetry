@@ -46,6 +46,11 @@ func run(args []string, stdout, stderr io.Writer) error {
 		defer stop()
 		return runServe(sigCtx, args[1:], stdout)
 	}
+	if args[0] == "workroom" && len(args) > 1 && args[1] == "relay" {
+		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runWorkroom(sigCtx, args[1:], stdout)
+	}
 	if args[0] == "heartbeat" && hasIntervalFlag(args[1:]) {
 		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -79,6 +84,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runHarness(ctx, args[1:], stdout)
 	case "heartbeat":
 		return runHeartbeat(ctx, args[1:], stdout)
+	case "workroom":
+		return runWorkroom(ctx, args[1:], stdout)
 	case "help", "--help", "-h":
 		printUsage(stdout)
 		return nil

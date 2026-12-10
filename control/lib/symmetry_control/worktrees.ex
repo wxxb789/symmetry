@@ -49,7 +49,8 @@ defmodule SymmetryControl.Worktrees do
                 id: w.id,
                 local_worktree_id: w.local_worktree_id,
                 git_dir_fs_id: w.git_dir_fs_id,
-                toplevel_fs_id: w.toplevel_fs_id
+                toplevel_fs_id: w.toplevel_fs_id,
+                read_only: w.read_only
               },
               lock: "FOR UPDATE"
           )
@@ -61,7 +62,7 @@ defmodule SymmetryControl.Worktrees do
 
           [existing] ->
             if identity_matches?(existing, attrs) do
-              worktree_id = update_worktree!(existing.id, attrs)
+              worktree_id = update_worktree!(existing.id, existing.read_only, attrs)
               {:updated, registration_ack(instance_id, worktree_id, instance, attrs, "updated")}
             else
               Repo.rollback(:worktree_identity_conflict)
@@ -86,16 +87,28 @@ defmodule SymmetryControl.Worktrees do
 
         Enum.each(worktrees, fn entry ->
           local = entry["local_worktree_id"]
+          incoming = entry["read_only"] || %{}
 
-          {updated, _} =
-            Repo.update_all(
+          existing =
+            Repo.one(
               from(w in "worktrees",
-                where: w.instance_id == ^instance.id and w.local_worktree_id == ^local
-              ),
-              set: [read_only: entry["read_only"], reported_at: now, updated_at: now]
+                where: w.instance_id == ^instance.id and w.local_worktree_id == ^local,
+                select: %{id: w.id, read_only: w.read_only},
+                lock: "FOR UPDATE"
+              )
             )
 
-          if updated == 0, do: Repo.rollback(:worktree_not_registered)
+          if is_nil(existing), do: Repo.rollback(:worktree_not_registered)
+
+          # P2-09: Merge/preserve projected `diff_stat` and `patch_preview` fields on normal
+          # heartbeats instead of clobbering the entire `read_only` map when heartbeat only
+          # reports summary fields!
+          merged_read_only = preserve_projected_diff_fields(existing.read_only, incoming)
+
+          Repo.update_all(
+            from(w in "worktrees", where: w.id == ^existing.id),
+            set: [read_only: merged_read_only, reported_at: now, updated_at: now]
+          )
         end)
 
         harness = attrs["harness"] || %{}
@@ -154,6 +167,12 @@ defmodule SymmetryControl.Worktrees do
   def claim(attrs, %Credential{kind: :instance_token, instance_id: instance_id}) do
     Repo.transaction(fn ->
       instance = instance_row!(instance_id)
+      # Canonical lock ordering: task (if bound) -> worktree -> run -> claim (R2 Snapshot P1 & DB-order P2).
+      # Locking task before worktree matches SnapshotRelay and Admission, preventing any
+      # lock-inversion deadlock while guaranteeing task.worktree_id / host_instance_id are
+      # revalidated under both the task lock and the physical worktree row lock even when
+      # no worktree_claims row exists yet!
+      lock_task_for_run!(attrs["owner_run_id"])
       worktree = worktree_row!(instance.id, attrs["local_worktree_id"])
       run = authoritative_run_row!(instance.id, attrs["owner_run_id"])
 
@@ -165,8 +184,12 @@ defmodule SymmetryControl.Worktrees do
       claim = lock_claim(instance.id, worktree.id) || insert_claim!(instance.id, worktree.id)
       owner_run = dump_uuid(attrs["owner_run_id"])
       owner_fence = build_owner_fence(run, attrs)
+      reserved? = SymmetryControl.Workrooms.Support.relay_reserved?(instance.id, worktree.id)
 
       cond do
+        reserved? ->
+          Repo.rollback(:worktree_claim_conflict)
+
         # A stop-fenced or switch-owned claim is never overwritten by a turn claim.
         not is_nil(claim.fenced_until_stop_of_run_id) ->
           Repo.rollback(:worktree_claim_conflict)
@@ -302,15 +325,16 @@ defmodule SymmetryControl.Worktrees do
     |> Map.fetch!(:id)
   end
 
-  defp update_worktree!(id, attrs) do
+  defp update_worktree!(id, existing_read_only, attrs) do
     now = now()
+    merged_read_only = preserve_projected_diff_fields(existing_read_only, attrs["read_only"] || %{})
 
     Repo.update_all(
       from(w in "worktrees", where: w.id == ^id),
       set: [
         display_path: attrs["display_path"] || attrs["toplevel"],
         git_common_dir_fs_id: attrs["git_common_dir_fs_id"] || "",
-        read_only: attrs["read_only"] || %{},
+        read_only: merged_read_only,
         reported_at: now,
         updated_at: now
       ]
@@ -349,6 +373,31 @@ defmodule SymmetryControl.Worktrees do
       )
 
     worktree || Repo.rollback(:worktree_not_found)
+  end
+
+  defp lock_task_for_run!(run_id) do
+    case dump_uuid(run_id) do
+      nil ->
+        :ok
+
+      run_bin ->
+        task_id =
+          Repo.one(
+            from r in "runs",
+              join: req in "execution_requests",
+              on: req.id == r.execution_request_id,
+              left_join: wr in "workrooms",
+              on: wr.id == req.workroom_id,
+              where: r.id == ^run_bin,
+              select: coalesce(req.task_id, wr.task_id)
+          )
+
+        if task_id do
+          _ = Repo.one(from t in "tasks", where: t.id == ^task_id, select: t.id, lock: "FOR UPDATE")
+        end
+
+        :ok
+    end
   end
 
   defp authoritative_run_row!(instance_id, run_id) do
@@ -434,14 +483,32 @@ defmodule SymmetryControl.Worktrees do
   # runtime_epoch) so `Runs.record_stop_proof/3` accepts the exact same fence,
   # plus owner_session_id and optional physical launch_id.
   defp build_owner_fence(run, attrs) do
+    receipt_id =
+      case attrs["receipt_id"] do
+        id when is_binary(id) ->
+          trimmed = String.trim(id)
+          if trimmed == "", do: nil, else: trimmed
+
+        _ ->
+          nil
+      end
+
     %{
       "claim_id" => uuid_text(run.claim_id),
       "generation" => run.generation,
       "runtime_epoch" => run.runtime_epoch,
       "owner_session_id" => attrs["owner_session_id"],
-      "launch_id" => attrs["launch_id"]
+      "launch_id" => attrs["launch_id"],
+      "receipt_id" => receipt_id || attrs["launch_id"] || "rcpt-" <> uuid_text(run.id)
     }
   end
+
+  defp preserve_projected_diff_fields(existing, incoming) when is_map(existing) and is_map(incoming) do
+    preserved = Map.take(existing, ["diff_stat", "patch_preview"])
+    Map.merge(preserved, incoming)
+  end
+
+  defp preserve_projected_diff_fields(_existing, incoming), do: incoming
 
   defp same_claim_owner?(claim, owner_run, owner_fence) do
     claim.owner_run_id == owner_run and claim.owner_fence == owner_fence
@@ -451,9 +518,12 @@ defmodule SymmetryControl.Worktrees do
     stop_proof = attrs["stop_proof"] || %{}
     proof_launch = stop_proof["launch_id"]
     receipt_id = stop_proof["receipt_id"]
+    fence_receipt_id = fence["receipt_id"]
+    receipt_matches? = is_nil(fence_receipt_id) or fence_receipt_id == "" or fence_receipt_id == receipt_id
 
     is_binary(receipt_id) and String.trim(receipt_id) != "" and
       is_binary(proof_launch) and String.trim(proof_launch) != "" and
+      receipt_matches? and
       attrs["launch_id"] == proof_launch and
       fence["owner_session_id"] == attrs["owner_session_id"] and
       fence["claim_id"] == attrs["claim_id"] and

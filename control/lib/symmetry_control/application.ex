@@ -14,6 +14,8 @@ defmodule SymmetryControl.Application do
       [
         SymmetryControl.Repo,
         {Phoenix.PubSub, name: SymmetryControl.PubSub},
+        SymmetryControl.Workrooms.ChunkTracker,
+        SymmetryControl.Workrooms.ApprovalSweeper,
         {Oban, Application.fetch_env!(:symmetry_control, Oban)},
         SymmetryControl.Vault
       ] ++ jwks_children() ++ [SymmetryControlWeb.Endpoint]

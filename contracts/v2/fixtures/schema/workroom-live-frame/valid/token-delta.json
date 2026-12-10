@@ -1,0 +1,10 @@
+{
+  "event": "run:token_delta",
+  "payload": {
+    "run_id": "0193ad11-0000-7000-8000-000000000011",
+    "turn_id": "turn-1",
+    "chunk_seq": 1,
+    "text": "hello",
+    "tentative": true
+  }
+}

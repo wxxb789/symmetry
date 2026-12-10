@@ -500,6 +500,151 @@ export const worktreeHeartbeatAckSchema = v.strictObject({
   ),
 });
 
+const nullableUuid = v.nullable(v.pipe(v.string(), v.regex(uuid)));
+
+const quarantinedTombstoneSchema = v.strictObject({
+  seq: positiveInteger,
+  id: v.pipe(v.string(), v.regex(uuid)),
+  kind: v.literal("quarantined_tombstone"),
+  redacted_event_id: v.pipe(v.string(), v.regex(uuid)),
+  occurred_at: v.pipe(v.string(), v.regex(timestamp)),
+});
+
+const workroomTurnSchema = v.strictObject({
+  run_id: v.pipe(v.string(), v.regex(uuid)),
+  turn_id: v.pipe(v.string(), cpMinLength(1), cpMaxLength(256)),
+});
+
+const driverSchema = v.nullable(
+  v.strictObject({
+    user_id: v.pipe(v.string(), v.regex(uuid)),
+    revision: positiveInteger,
+    execution_mode: v.picklist(["interactive", "gdd", "trigger"]),
+    mode_generation: positiveInteger,
+  }),
+);
+
+const workroomClaimSchema = v.nullable(
+  v.strictObject({
+    instance_id: v.pipe(v.string(), v.regex(uuid)),
+    worktree_id: v.pipe(v.string(), v.regex(uuid)),
+    owner_run_id: nullableUuid,
+    active_switch_id: nullableUuid,
+    fenced_until_stop_of_run_id: nullableUuid,
+    lock_version: positiveInteger,
+  }),
+);
+
+const contractRevisionSchema = v.nullable(
+  v.strictObject({
+    revision: positiveInt32,
+    body: v.pipe(v.string(), cpMaxLength(10000)),
+  }),
+);
+
+const planItemSchema = v.strictObject({
+  item_key: v.pipe(v.string(), cpMinLength(1), cpMaxLength(256)),
+  title: v.pipe(v.string(), cpMaxLength(4096)),
+  state: v.picklist(["pending", "in_progress", "done", "blocked"]),
+  ordinal: nonNegativeInteger,
+});
+
+const gddStageSchema = v.nullable(
+  v.strictObject({
+    stage: v.pipe(v.string(), cpMinLength(1), cpMaxLength(64)),
+    state: v.pipe(v.string(), cpMinLength(1), cpMaxLength(64)),
+    mode_generation: positiveInteger,
+  }),
+);
+
+const snapshotDiffSchema = v.nullable(
+  v.strictObject({
+    branch: v.optional(v.pipe(v.string(), cpMaxLength(256))),
+    head: v.pipe(v.string(), v.regex(gitOid)),
+    dirty: v.boolean(),
+    changed_paths: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(1000000)),
+    reported_at: v.optional(v.nullable(v.string())),
+  }),
+);
+
+const pinnedArtifactSchema = v.strictObject({
+  artifact_key: v.pipe(v.string(), cpMinLength(1), cpMaxLength(256)),
+  title: v.pipe(v.string(), cpMaxLength(512)),
+  kind: v.pipe(v.string(), cpMinLength(1), cpMaxLength(64)),
+  uri: v.optional(v.nullable(v.pipe(v.string(), cpMaxLength(2048)))),
+  sha256: v.optional(v.nullable(v.pipe(v.string(), v.regex(optionalSha256)))),
+});
+
+const joinEventSchema = v.union([roomEventSchema, quarantinedTombstoneSchema]);
+
+const workroomSnapshotSchema = v.strictObject({
+  driver: driverSchema,
+  worktree_claim: workroomClaimSchema,
+  contract_revision: contractRevisionSchema,
+  plan: v.pipe(v.array(planItemSchema), v.maxLength(200)),
+  gdd_stage: gddStageSchema,
+  diff: v.optional(snapshotDiffSchema),
+  artifacts: v.optional(v.pipe(v.array(pinnedArtifactSchema), v.maxLength(100))),
+  recent_events: v.pipe(v.array(joinEventSchema), v.maxLength(100)),
+  finalized_turns: v.pipe(v.array(workroomTurnSchema), v.maxLength(100)),
+});
+
+const joinBase = {
+  schema_version: v.literal("symmetry.v2.workroom_join"),
+  workroom_id: v.pipe(v.string(), v.regex(uuid)),
+  cut_seq: nonNegativeInteger,
+  redaction_version: nonNegativeInteger,
+  active_turns: v.pipe(v.array(workroomTurnSchema), v.maxLength(256)),
+};
+
+export const workroomJoinSchema = v.variant("mode", [
+  v.strictObject({
+    ...joinBase,
+    mode: v.literal("snapshot"),
+    snapshot: workroomSnapshotSchema,
+  }),
+  v.strictObject({
+    ...joinBase,
+    mode: v.literal("delta"),
+    events: v.pipe(v.array(joinEventSchema), v.maxLength(500)),
+  }),
+]);
+
+const switchLossesSchema = v.strictObject({
+  encrypted_thinking_stripped: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(2147483647)),
+  role_flattened: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(2147483647)),
+  aborted_partial_tool: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(2147483647)),
+  truncated_tool_output: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(2147483647)),
+  fallback_constructed_context: v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(2147483647)),
+});
+
+export const switchCompletionSchema = v.strictObject({
+  schema_version: v.literal("symmetry.v2.switch_completion"),
+  switch_id: v.pipe(v.string(), v.regex(uuid)),
+  worktree_id: v.pipe(v.string(), v.regex(uuid)),
+  from_run_id: v.pipe(v.string(), v.regex(uuid)),
+  outcome: v.picklist(["completed", "aborted"]),
+  stop_proof: v.strictObject({
+    wait_stopped: v.literal(true),
+    os_mechanism: v.picklist(["windows_job_object", "linux_process_group", "systemd_scope"]),
+    launch_id: v.optional(v.pipe(v.string(), cpMinLength(1), cpMaxLength(128))),
+    receipt_id: v.optional(v.pipe(v.string(), cpMinLength(1), cpMaxLength(128))),
+    owner_session_id: v.optional(v.pipe(v.string(), cpMinLength(1), cpMaxLength(256))),
+    claim_id: v.optional(v.pipe(v.string(), v.regex(uuid))),
+    generation: v.optional(v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(9007199254740991))),
+    runtime_epoch: v.optional(v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(9007199254740991))),
+  }),
+  fidelity: v.strictObject({
+    converted: v.boolean(),
+    installed: v.boolean(),
+    loaded: v.boolean(),
+    resumed: v.nullable(v.boolean()),
+    seeded_target_session_id: v.nullable(v.pipe(v.string(), cpMinLength(1), cpMaxLength(256))),
+    losses: switchLossesSchema,
+  }),
+  error: v.optional(v.pipe(v.string(), cpMinLength(1), cpMaxLength(512))),
+});
+
 export const typedEnvelopes = {
   "room-event": roomEventSchema,
   "archive-turn": archiveTurnSchema,
@@ -525,6 +670,8 @@ export const typedEnvelopes = {
   "worktree-release": worktreeReleaseSchema,
   "worktree-heartbeat": worktreeHeartbeatSchema,
   "worktree-heartbeat-ack": worktreeHeartbeatAckSchema,
+  "workroom-join": workroomJoinSchema,
+  "switch-completion": switchCompletionSchema,
 } as const;
 
 export type TypedEnvelopeName = keyof typeof typedEnvelopes;

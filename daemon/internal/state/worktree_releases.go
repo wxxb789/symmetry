@@ -25,6 +25,11 @@ type WorktreeRelease struct {
 	ProvenAt       time.Time
 	AcknowledgedAt time.Time
 	LastAttemptAt  time.Time
+	// EvidencePending holds back Control/replay release until final Git/Diff capture completes (P1-01).
+	// Default zero value (false) means ready_for_release = 1 so existing callers stay immediately releasable.
+	EvidencePending bool
+	TaskID          string
+	WorktreePath    string
 }
 
 // RecordWorktreeRelease journals a proven stop for one exact writer owner.
@@ -44,6 +49,10 @@ func (s *Store) RecordWorktreeRelease(ctx context.Context, release WorktreeRelea
 	}
 	if release.ProvenAt.IsZero() {
 		release.ProvenAt = time.Now().UTC()
+	}
+	readyInt := 1
+	if release.EvidencePending {
+		readyInt = 0
 	}
 
 	tx, err := s.writeDB.BeginTx(ctx, nil)
@@ -97,11 +106,13 @@ WHERE worktree_id = ? AND owner_run_id = ?`,
 UPDATE worktree_releases
 SET owner_session_id = ?, launch_id = ?, receipt_id = ?, claim_id = ?,
     generation = ?, runtime_epoch = ?, os_mechanism = ?, pid = ?,
-    proven_at = ?, acknowledged_at = NULL, last_attempt_at = ''
+    proven_at = ?, acknowledged_at = NULL, last_attempt_at = '', ready_for_release = ?,
+    task_id = ?, worktree_path = ?
 WHERE worktree_id = ? AND owner_run_id = ?`,
 				release.OwnerSessionID, release.LaunchID, release.ReceiptID, release.ClaimID,
 				release.Generation, release.RuntimeEpoch, release.OSMechanism, release.Pid,
-				formatTime(release.ProvenAt), release.WorktreeID, release.OwnerRunID); err != nil {
+				formatTime(release.ProvenAt), readyInt, release.TaskID, release.WorktreePath,
+				release.WorktreeID, release.OwnerRunID); err != nil {
 				return fmt.Errorf("replace acknowledged worktree release: %w", classify(err))
 			}
 			return classify(tx.Commit())
@@ -113,13 +124,49 @@ WHERE worktree_id = ? AND owner_run_id = ?`,
 
 	_, err = tx.ExecContext(ctx, `
 INSERT INTO worktree_releases
-  (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, os_mechanism, pid, proven_at, acknowledged_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+  (worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release, task_id, worktree_path)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
 		release.WorktreeID, release.OwnerRunID, release.OwnerSessionID,
 		release.LaunchID, release.ReceiptID, release.ClaimID, release.Generation, release.RuntimeEpoch,
-		release.OSMechanism, release.Pid, formatTime(release.ProvenAt))
+		release.OSMechanism, release.Pid, formatTime(release.ProvenAt), readyInt,
+		release.TaskID, release.WorktreePath)
 	if err != nil {
 		return fmt.Errorf("record worktree release: %w", classify(err))
+	}
+	return classify(tx.Commit())
+}
+
+// MarkWorktreeReleaseEvidenceReady flips `ready_for_release = 1` for an exact proven
+// stop receipt ONLY after final GitStatus & Diff evidence capture has completed,
+// making it eligible for Control release and heartbeat replay (P1-01).
+func (s *Store) MarkWorktreeReleaseEvidenceReady(ctx context.Context, worktreeID, ownerRunID, launchID, receiptID string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if worktreeID == "" || ownerRunID == "" || launchID == "" || receiptID == "" {
+		return ErrWorktreeReleaseNotProven
+	}
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return classify(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.verifyEnrollmentScopeTx(ctx, tx); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `
+UPDATE worktree_releases SET ready_for_release = 1
+WHERE worktree_id = ? AND owner_run_id = ? AND launch_id = ? AND receipt_id = ?`,
+		worktreeID, ownerRunID, launchID, receiptID)
+	if err != nil {
+		return fmt.Errorf("mark worktree release evidence ready: %w", classify(err))
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return classify(err)
+	}
+	if rows == 0 {
+		return ErrWorktreeReleaseNotProven
 	}
 	return classify(tx.Commit())
 }
@@ -132,23 +179,25 @@ func (s *Store) WorktreeReleaseFor(ctx context.Context, worktreeID, ownerRunID s
 	}
 	defer func() { _ = tx.Rollback() }()
 	row := tx.QueryRowContext(ctx, `
-SELECT worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, os_mechanism, pid, proven_at, acknowledged_at
+SELECT worktree_id, owner_run_id, owner_session_id, launch_id, receipt_id, claim_id, generation, runtime_epoch, os_mechanism, pid, proven_at, acknowledged_at, ready_for_release, task_id, worktree_path
 FROM worktree_releases WHERE worktree_id = ? AND owner_run_id = ?`, worktreeID, ownerRunID)
 
 	var release WorktreeRelease
 	var provenAt string
 	var acknowledgedAt sql.NullString
+	var readyInt int
 	if err := row.Scan(
 		&release.WorktreeID, &release.OwnerRunID, &release.OwnerSessionID,
 		&release.LaunchID, &release.ReceiptID, &release.ClaimID, &release.Generation, &release.RuntimeEpoch,
 		&release.OSMechanism,
-		&release.Pid, &provenAt, &acknowledgedAt,
+		&release.Pid, &provenAt, &acknowledgedAt, &readyInt, &release.TaskID, &release.WorktreePath,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, classify(err)
 	}
+	release.EvidencePending = readyInt == 0
 	if release.ProvenAt, err = parseTime(provenAt); err != nil {
 		return nil, err
 	}
@@ -174,12 +223,13 @@ func (s *Store) PendingWorktreeReleases(ctx context.Context) ([]WorktreeRelease,
 	defer func() { _ = tx.Rollback() }()
 	rows, err := tx.QueryContext(ctx, `
 SELECT r.worktree_id, r.owner_run_id, r.owner_session_id, r.launch_id, r.receipt_id,
-       r.claim_id, r.generation, r.runtime_epoch, r.os_mechanism, r.pid, r.proven_at, r.acknowledged_at, r.last_attempt_at
+       r.claim_id, r.generation, r.runtime_epoch, r.os_mechanism, r.pid, r.proven_at, r.acknowledged_at, r.last_attempt_at, r.ready_for_release, r.task_id, r.worktree_path
 FROM worktree_releases r
 LEFT JOIN local_worktree_locks l
   ON l.worktree_id = r.worktree_id AND l.owner_run_id = r.owner_run_id
-WHERE r.acknowledged_at IS NULL
-   OR (l.worktree_id IS NOT NULL AND (r.launch_id = '' OR l.launch_id = '' OR l.launch_id = r.launch_id))
+WHERE r.ready_for_release = 1
+  AND (r.acknowledged_at IS NULL
+       OR (l.worktree_id IS NOT NULL AND (r.launch_id = '' OR l.launch_id = '' OR l.launch_id = r.launch_id)))
 ORDER BY r.last_attempt_at ASC, r.proven_at ASC, r.worktree_id ASC`)
 	if err != nil {
 		return nil, classify(err)
@@ -192,14 +242,70 @@ ORDER BY r.last_attempt_at ASC, r.proven_at ASC, r.worktree_id ASC`)
 		var provenAt string
 		var acknowledgedAt sql.NullString
 		var lastAttemptAt string
+		var readyInt int
 		if err := rows.Scan(
 			&release.WorktreeID, &release.OwnerRunID, &release.OwnerSessionID,
 			&release.LaunchID, &release.ReceiptID, &release.ClaimID, &release.Generation, &release.RuntimeEpoch,
 			&release.OSMechanism, &release.Pid, &provenAt, &acknowledgedAt,
-			&lastAttemptAt,
+			&lastAttemptAt, &readyInt, &release.TaskID, &release.WorktreePath,
 		); err != nil {
 			return nil, classify(err)
 		}
+		release.EvidencePending = readyInt == 0
+		if release.ProvenAt, err = parseTime(provenAt); err != nil {
+			return nil, err
+		}
+		if acknowledgedAt.Valid {
+			if release.AcknowledgedAt, err = parseTime(acknowledgedAt.String); err != nil {
+				return nil, err
+			}
+		}
+		if lastAttemptAt != "" {
+			if release.LastAttemptAt, err = parseTime(lastAttemptAt); err != nil {
+				return nil, err
+			}
+		}
+		releases = append(releases, release)
+	}
+	return releases, classify(rows.Err())
+}
+
+// PendingEvidenceWorktreeReleases lists proven stops whose final Git/Diff evidence
+// capture (`ready_for_release = 0`) was interrupted and needs recovery before release (P1-01).
+func (s *Store) PendingEvidenceWorktreeReleases(ctx context.Context) ([]WorktreeRelease, error) {
+	tx, err := s.beginScopedRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	rows, err := tx.QueryContext(ctx, `
+SELECT r.worktree_id, r.owner_run_id, r.owner_session_id, r.launch_id, r.receipt_id,
+       r.claim_id, r.generation, r.runtime_epoch, r.os_mechanism, r.pid, r.proven_at,
+       r.acknowledged_at, r.last_attempt_at, r.ready_for_release, r.task_id,
+       CASE WHEN r.worktree_path <> '' THEN r.worktree_path ELSE COALESCE(w.toplevel, '') END
+FROM worktree_releases r
+LEFT JOIN local_worktrees w ON w.worktree_id = r.worktree_id
+WHERE r.ready_for_release = 0 AND r.acknowledged_at IS NULL
+ORDER BY r.proven_at ASC, r.worktree_id ASC`)
+	if err != nil {
+		return nil, classify(err)
+	}
+	defer rows.Close()
+	var releases []WorktreeRelease
+	for rows.Next() {
+		var release WorktreeRelease
+		var provenAt, lastAttemptAt string
+		var acknowledgedAt sql.NullString
+		var readyInt int
+		if err := rows.Scan(
+			&release.WorktreeID, &release.OwnerRunID, &release.OwnerSessionID,
+			&release.LaunchID, &release.ReceiptID, &release.ClaimID, &release.Generation, &release.RuntimeEpoch,
+			&release.OSMechanism, &release.Pid, &provenAt, &acknowledgedAt,
+			&lastAttemptAt, &readyInt, &release.TaskID, &release.WorktreePath,
+		); err != nil {
+			return nil, classify(err)
+		}
+		release.EvidencePending = readyInt == 0
 		if release.ProvenAt, err = parseTime(provenAt); err != nil {
 			return nil, err
 		}

@@ -4,7 +4,7 @@ Read [fixed design](../design/README.md) and root `AGENTS.md` before executing.
 Goal payloads define completion, not implementation plans; a listed dependency is
 a prerequisite for starting, never permission to merge a partial or broken state.
 
-- **Next unsuffixed goal number:** `0018` (`0001`–`0012` are archived in `docs/goals/archive/`; `0013`–`0017` are the open Symmetry v2 redesign series).
+- **Next unsuffixed goal number:** `0018` (`0001`–`0013` are archived in `docs/goals/archive/`; `0014`–`0017` are the open Symmetry v2 redesign series).
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
   annotations for archived goals `0006b`–`0010` live in [archive/CLOSURES.md](archive/CLOSURES.md).
 
@@ -36,7 +36,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0008 | `0008a`–`0008d`; `0008d` produces series release receipt | Archived; `0008b`/`0008d` accepted, `0008c` awaiting verdict |
 | 0009 | Achieve-contract amendments A/B/C (prereq only for `0007h`) | Archived; accepted by owner (2026-11-17) |
 | 0010 | Whole-repository refactor program (W1–W5, tail W6) | Archived 2026-12-02 with owner's verdict |
-| 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09, `0012` archived 2026-12-10; `0013`–`0015` ready, `0016`–`0017` provisional |
+| 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09, `0012` archived 2026-12-10, `0013` archived 2026-12-10; `0014`–`0015` ready, `0016`–`0017` provisional |
 
 ## Symmetry v2 Goals (`0011`–`0017`)
 
@@ -48,12 +48,12 @@ Governed by the [Symmetry v2 Core Design](../design/README.md) (authored by Gemi
 | --- | --- | --- | --- |
 | [0011](archive/0011-v2-cutover-simplification-and-entra-auth.md) | v2 clean-break cutover, deadweight deletion, Draft 7 contracts, PG 18 baseline & zero-secret Entra auth | Goal 0011 pull request (gates, CI & merge SHA recorded there) | **Archived 2026-12-09**; independent review `VERDICT: APPROVED` (GPT-6.2-Sol, 0 P0 / 0 P1 / 0 P2) |
 | [0012](archive/0012-daemon-harness-worktree-sync-and-scrubber.md) | Dynamic harness probing, host-fs physical worktree lock, Team Harness Bundle sync & fail-closed pre-emission scrubber | Goal 0012 pull request (gates, CI & merge SHA recorded there) | **Archived 2026-12-10**; independent review `VERDICT: APPROVED` (GPT-6.2-Sol, 0 P0 / 0 P1 / 0 P2 / 0 P3) |
+| [0013](archive/0013-workrooms-relay-and-agent-switching.md) | Multi-agent Workrooms, epoch bounds, in-place Human Relay, Worktree Snapshot Relay, same-worktree Agent Switching & Phoenix Channel snapshot-cut replay | Goal 0013 pull request (gates, CI & merge SHA recorded there) | **Archived 2026-12-10**; independent review `VERDICT: APPROVED` (GPT-6.2-Sol, 0 P0 / 0 P1 / 0 P2 / 0 P3) |
 
-### Active (`0013`–`0017`)
+### Active (`0014`–`0017`)
 
 | Goal | Outcome | Prerequisite | Status | Routing |
 | --- | --- | --- | --- | --- |
-| [0013](0013-workrooms-relay-and-agent-switching.md) | Multi-agent Workrooms, epoch bounds, in-place Human Relay & same-worktree Agent Switching (`ccc continue`) | `0012` | `ready` | DeepSeek GDD |
 | [0014](0014-session-archive-recall-mcp-and-dreaming.md) | Centralized session collector, PG 18 FTS, Funes Recall MCP, quarantine & Team Dreaming Memory | `0012` (parallel w/ `0013`) | `ready` | DeepSeek GDD |
 | [0015](0015-solid2-frontend-foundation-and-perf-gates.md) | Solid 2.0 foundation, two-step `@ui-sdk/solid` + StyleX/Tailwind 4 spike, Channel reducer & 5,000-row virtualizer perf gate | `0011` | `ready` | Opus 5.5 / Neon |
 | [0016](0016-solid2-product-surfaces-and-hci-polish.md) | Complete Solid 2.0 product surfaces (Workroom, Board, Sessions/Dreaming, Fleet Console) matching Stitch visual spec & HCI craft | `0013`, `0014`, `0015` | `provisional` | Opus 5.5 / Neon |

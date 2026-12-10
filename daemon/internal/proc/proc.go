@@ -22,6 +22,9 @@ type Spec struct {
 	Dir  string
 	// Env replaces the inherited environment when non-nil.
 	Env []string
+	// Stdin optionally provides an inheritable stdin pipe to the child process
+	// (used for native prompt/steer control bridges).
+	Stdin *os.File
 	// Stdout and Stderr receive child output. The caller keeps the read ends;
 	// the write ends are inherited by the child and closed in the parent once it
 	// is created, so end-of-file means no supervised member still holds them.

@@ -4,6 +4,7 @@ defmodule SymmetryControlWeb.UserSocket do
   alias SymmetryControl.Accounts
 
   channel "session:*", SymmetryControlWeb.SessionChannel
+  channel "workroom:*", SymmetryControlWeb.WorkroomChannel
 
   @impl true
   def connect(params, socket, connect_info) do
@@ -16,6 +17,9 @@ defmodule SymmetryControlWeb.UserSocket do
         socket
         |> Phoenix.Socket.assign(:credential_kind, credential.kind)
         |> Phoenix.Socket.assign(:credential_id, credential.id)
+        |> Phoenix.Socket.assign(:credential, credential)
+        |> Phoenix.Socket.assign(:user_id, credential.user_id)
+        |> Phoenix.Socket.assign(:instance_id, credential.instance_id)
         |> Phoenix.Socket.assign(:raw_token, token)
         |> Phoenix.Socket.assign(:run_id, run_id)
 
