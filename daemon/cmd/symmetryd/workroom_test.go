@@ -619,6 +619,7 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	t.Setenv("SYMMETRY_CONTROL_URL", server.URL)
 	t.Setenv("SYMMETRY_STATE_PATH", statePath)
 	t.Setenv("SYMMETRY_DATA_DIR", dataDir)
+	useHeadlessSecretStore(t)
 
 	store, err := state.Open(statePath)
 	if err != nil {

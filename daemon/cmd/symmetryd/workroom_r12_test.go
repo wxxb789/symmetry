@@ -302,6 +302,7 @@ func TestLiveWorkroomDiffRecoversReceiptIDAndOneShotNoMidTurnSteer(t *testing.T)
 	t.Setenv("SYMMETRY_CONTROL_URL", srv.URL)
 	t.Setenv("SYMMETRY_STATE_PATH", statePath)
 	t.Setenv("SYMMETRY_DATA_DIR", dataDir)
+	useHeadlessSecretStore(t)
 	st, err := state.Open(statePath)
 	if err != nil {
 		t.Fatalf("open state: %v", err)
