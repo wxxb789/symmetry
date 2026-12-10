@@ -7,6 +7,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -126,15 +127,14 @@ var yamlInertScalarKeys = map[string]struct{}{
 	"spinnerinterval": {},
 }
 
-// yamlConfigCanExecute returns true unless every YAML document in the stream is
-// a single block mapping whose keys are allowlisted yamlInertScalarKeys and
-// whose values are single-line inert scalars. Anchors, aliases, merge keys,
-// custom tags, duplicate keys, flow/block collections, and multi-document
-// streams all fail closed as executable.
+// yamlConfigCanExecute returns true unless the document is a single block
+// mapping whose keys are allowlisted yamlInertScalarKeys and whose values are
+// single-line inert scalars. Anchors, aliases, merge keys, custom tags,
+// duplicate keys, flow/block collections, indented continuation lines,
+// directives, document markers, BOMs, multi-document streams, and non-UTF-8
+// bytes all fail closed as executable.
 func yamlConfigCanExecute(content []byte) bool {
-	// Fail closed on Unicode line separators (NEL, LS, PS) that YAML/JS parsers
-	// may treat as line breaks outside LF/CR/CRLF.
-	if strings.ContainsAny(string(content), "\u0085\u2028\u2029") {
+	if yamlOutsideConservativeSubset(content) {
 		return true
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(content))
@@ -153,6 +153,37 @@ func yamlConfigCanExecute(content []byte) bool {
 			return true
 		}
 	}
+}
+
+// yamlOutsideConservativeSubset rejects syntax whose line breaks or document
+// framing Bun.YAML.parse and go.yaml.in/yaml/v3 may resolve differently.
+func yamlOutsideConservativeSubset(content []byte) bool {
+	if !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
+		return true
+	}
+	for _, bom := range [][]byte{{0xEF, 0xBB, 0xBF}, {0xFF, 0xFE}, {0xFE, 0xFF}} {
+		if bytes.HasPrefix(content, bom) {
+			return true
+		}
+	}
+
+	text := strings.ReplaceAll(strings.ReplaceAll(string(content), "\r\n", "\n"), "\r", "\n")
+	if strings.ContainsAny(text, "\u0085\u2028\u2029") {
+		return true
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			return true
+		}
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "---") || strings.HasPrefix(trimmed, "...") || strings.HasPrefix(trimmed, "%") {
+			return true
+		}
+	}
+	return false
 }
 
 func yamlDocumentCanExecute(document *yaml.Node) bool {
@@ -202,7 +233,7 @@ func yamlInertMappingValue(key, value *yaml.Node) bool {
 	case 0:
 		switch value.Tag {
 		case "!!str":
-			return isSafePlainYAMLString(value.Value)
+			return true
 		case "!!bool", "!!int", "!!float":
 			return value.Value != ""
 		}
@@ -212,20 +243,6 @@ func yamlInertMappingValue(key, value *yaml.Node) bool {
 	default:
 		return false
 	}
-}
-
-func isSafePlainYAMLString(val string) bool {
-	if val == "" {
-		return false
-	}
-	switch val[0] {
-	case '[', '{', '|', '>', '&', '*', '!', '?', '%', '@', '`':
-		return false
-	}
-	if strings.ContainsAny(val, "[]{}\t\r\n") || strings.Contains(val, ": ") || strings.HasSuffix(val, ":") {
-		return false
-	}
-	return true
 }
 
 func isSimpleYAMLKey(key string) bool {

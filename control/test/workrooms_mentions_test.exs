@@ -56,13 +56,45 @@ defmodule SymmetryControl.Workrooms.MentionsTest do
     assert Mentions.extract(body) == ["after", "before"]
   end
 
-  test "extracts mentions from paragraphs, blockquotes, lists, headings, and emphasis" do
+  test "ignores blockquoted mentions" do
+    assert Mentions.extract("> @alice quoted reply") == []
+    assert Mentions.extract("before\n\n> @alice quoted\n\nafter @bob") == ["bob"]
+  end
+
+  test "ignores standalone and inline HTML comments" do
+    assert Mentions.extract("<!-- @alice -->") == []
+    assert Mentions.extract("visible @bob\n\n<!-- @alice -->\n\nmore") == ["bob"]
+    assert Mentions.extract("before <!-- @hidden --> after @bob") == ["bob"]
+    assert Mentions.extract("before <!-- @hidden") == []
+  end
+
+  test "ignores URL text and autolinks" do
+    assert Mentions.extract("https://github.com/@alice/repo") == []
+    assert Mentions.extract("<https://example.com/@codex>") == []
+    assert Mentions.extract("[https://github.com/@alice/repo](https://example.com)") == []
+    assert Mentions.extract("see [the repo](https://github.com/@alice/repo) and @bob") == ["bob"]
+    assert Mentions.extract("[read https://example.com/@alice for @bob](https://example.com)") == ["bob"]
+    assert Mentions.extract("mailto:@alice and @bob") == ["bob"]
+    assert Mentions.extract("<user@example.com>") == []
+  end
+
+  test "extracts mentions from link text" do
+    assert Mentions.extract("please [ask @bob](https://example.com) now") == ["bob"]
+  end
+
+  test "respects inline code and emphasis boundaries" do
+    assert Mentions.extract("foo`x`@alice") == []
+    assert Mentions.extract("foo`x` @alice") == ["alice"]
+    assert Mentions.extract("@ali*ce*") == ["alice"]
+    assert Mentions.extract("foo*bar*@alice") == []
+    assert Mentions.extract("foo *bar* @alice") == ["alice"]
+  end
+
+  test "extracts mentions from paragraphs, lists, headings, and emphasis" do
     body = """
     # Release @heading
 
     Paragraph @paragraph with **@emphasis** and @second.
-
-    > Quoted @blockquote prose.
 
     - Item @list_item
     - Nested
@@ -70,7 +102,6 @@ defmodule SymmetryControl.Workrooms.MentionsTest do
     """
 
     assert Mentions.extract(body) == [
-             "blockquote",
              "emphasis",
              "heading",
              "list_item",
