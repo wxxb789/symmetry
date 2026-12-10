@@ -60,9 +60,10 @@ func Dial(ctx context.Context, rawURL string, protocols []string, headers http.H
 	}
 
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", parsed.Host)
+	addr := dialAddress(parsed, secure)
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("dial websocket %s: %w", parsed.Host, err)
+		return nil, fmt.Errorf("dial websocket %s: %w", addr, err)
 	}
 	if secure {
 		tlsConn := tls.Client(conn, &tls.Config{ServerName: parsed.Hostname(), MinVersion: tls.VersionTLS12})
@@ -310,4 +311,19 @@ func writeAll(writer io.Writer, data []byte) error {
 		data = data[written:]
 	}
 	return nil
+}
+
+// dialAddress returns the TCP address for a parsed websocket URL, supplying the scheme's
+// standard port when the origin omits one so portless production origins
+// (`wss://control.example.com/socket`) still dial the right service.
+func dialAddress(parsed *url.URL, secure bool) string {
+	port := parsed.Port()
+	switch {
+	case port != "":
+	case secure:
+		port = "443"
+	default:
+		port = "80"
+	}
+	return net.JoinHostPort(parsed.Hostname(), port)
 }

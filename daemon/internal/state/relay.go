@@ -563,3 +563,51 @@ FROM switch_seed_attempts WHERE switch_id = ?`, switchID).Scan(
 	}
 	return &attempt, nil
 }
+
+// SaveRelayRecoveryJournal upserts the durable relay import recovery record for one transfer.
+// The daemon state store is the only durable journal owner: recovery state never lives in a
+// temp-file JSON journal or a rename-based marker (daemon/AGENTS.md).
+func (s *Store) SaveRelayRecoveryJournal(ctx context.Context, transferID string, payload []byte) error {
+	if transferID == "" {
+		return errors.New("relay recovery journal requires a transfer id")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if _, err := s.writeDB.ExecContext(ctx, `
+INSERT INTO relay_recovery_journals (transfer_id, payload, updated_at)
+VALUES (?, ?, ?)
+ON CONFLICT (transfer_id) DO UPDATE SET
+  payload = excluded.payload,
+  updated_at = excluded.updated_at`,
+		transferID, payload, formatTime(time.Now().UTC())); err != nil {
+		return fmt.Errorf("save relay recovery journal: %w", classify(err))
+	}
+	return nil
+}
+
+// RelayRecoveryJournal loads the durable recovery record for one transfer.
+func (s *Store) RelayRecoveryJournal(ctx context.Context, transferID string) ([]byte, bool, error) {
+	var payload []byte
+	err := s.readDB.QueryRowContext(ctx, `
+SELECT payload FROM relay_recovery_journals WHERE transfer_id = ?`, transferID).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, classify(err)
+	}
+	return payload, true, nil
+}
+
+// DeleteRelayRecoveryJournal clears the recovery record once settlement is durably complete.
+func (s *Store) DeleteRelayRecoveryJournal(ctx context.Context, transferID string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if _, err := s.writeDB.ExecContext(ctx, `
+DELETE FROM relay_recovery_journals WHERE transfer_id = ?`, transferID); err != nil {
+		return fmt.Errorf("delete relay recovery journal: %w", classify(err))
+	}
+	return nil
+}

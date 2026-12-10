@@ -1,12 +1,12 @@
 package agentswitch
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 )
 
 // RelayRecoveryEntry records the pre-mutation state of one destination path so a
@@ -32,78 +32,80 @@ type RelayRecoveryJournal struct {
 	CreatedDirs       []string             `json:"created_dirs,omitempty"`
 }
 
-var writeRelayRecoveryJournalHook func(journalPath string, journal RelayRecoveryJournal) error
+// RelayRecoveryJournalStore is the durable owner of relay import recovery state. The daemon
+// passes its single-writer SQLite store; recovery state MUST NOT live in a temp-file JSON
+// journal or a rename-based marker (daemon/AGENTS.md).
+type RelayRecoveryJournalStore interface {
+	SaveRelayRecoveryJournal(ctx context.Context, transferID string, payload []byte) error
+	RelayRecoveryJournal(ctx context.Context, transferID string) ([]byte, bool, error)
+	DeleteRelayRecoveryJournal(ctx context.Context, transferID string) error
+}
 
-// SetWriteRelayRecoveryJournalHookForTest installs an optional hook around journal writes for unit tests.
-func SetWriteRelayRecoveryJournalHookForTest(fn func(journalPath string, journal RelayRecoveryJournal) error) func() {
-	prev := writeRelayRecoveryJournalHook
-	writeRelayRecoveryJournalHook = fn
-	return func() { writeRelayRecoveryJournalHook = prev }
+var saveRelayRecoveryJournalHook func(transferID string, journal RelayRecoveryJournal) error
+
+// SetSaveRelayRecoveryJournalHookForTest installs an optional hook around journal writes for unit tests.
+func SetSaveRelayRecoveryJournalHookForTest(fn func(transferID string, journal RelayRecoveryJournal) error) func() {
+	prev := saveRelayRecoveryJournalHook
+	saveRelayRecoveryJournalHook = fn
+	return func() { saveRelayRecoveryJournalHook = prev }
+}
+
+// SaveRelayRecoveryJournal durably records the pre-mutation state of one destination import
+// BEFORE any file is touched. A nil store disables journaling for the non-recoverable import.
+func SaveRelayRecoveryJournal(ctx context.Context, store RelayRecoveryJournalStore, journal RelayRecoveryJournal) error {
+	if store == nil || journal.TransferID == "" {
+		return nil
+	}
+	if saveRelayRecoveryJournalHook != nil {
+		if err := saveRelayRecoveryJournalHook(journal.TransferID, journal); err != nil {
+			return err
+		}
+	}
+	raw, err := json.Marshal(journal)
+	if err != nil {
+		return err
+	}
+	return store.SaveRelayRecoveryJournal(ctx, journal.TransferID, raw)
 }
 
 // MarkRelayRecoveryRollbackCompleted durably records that destination files were already
 // cleanly restored so recovery retries NEVER reapply an already-consumed/removed backup
 // while still finishing Control abort confirmation and local fence release (R3 New P1).
-func MarkRelayRecoveryRollbackCompleted(journalPath string, journal *RelayRecoveryJournal) error {
-	if journalPath == "" || journal == nil {
+func MarkRelayRecoveryRollbackCompleted(ctx context.Context, store RelayRecoveryJournalStore, journal *RelayRecoveryJournal) error {
+	if journal == nil {
 		return nil
 	}
-	journal.RollbackCompleted = true
-	return writeRelayRecoveryJournal(journalPath, *journal)
+	updated := *journal
+	updated.RollbackCompleted = true
+	return SaveRelayRecoveryJournal(ctx, store, updated)
 }
 
-func writeRelayRecoveryJournal(journalPath string, journal RelayRecoveryJournal) error {
-	if journalPath == "" {
-		return nil
+// LoadRelayRecoveryJournal loads a pending durable relay recovery journal if one is present.
+func LoadRelayRecoveryJournal(ctx context.Context, store RelayRecoveryJournalStore, transferID string) (*RelayRecoveryJournal, error) {
+	if store == nil || transferID == "" {
+		return nil, nil
 	}
-	if writeRelayRecoveryJournalHook != nil {
-		if err := writeRelayRecoveryJournalHook(journalPath, journal); err != nil {
-			return err
-		}
-	}
-	if err := os.MkdirAll(filepath.Dir(journalPath), 0o700); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(journal, "", "  ")
+	raw, found, err := store.RelayRecoveryJournal(ctx, transferID)
 	if err != nil {
-		return err
-	}
-	tmp := journalPath + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, journalPath)
-}
-
-// LoadRelayRecoveryJournal loads a pending durable relay recovery journal from disk if present.
-func LoadRelayRecoveryJournal(journalPath string) (*RelayRecoveryJournal, error) {
-	raw, err := os.ReadFile(journalPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
 		return nil, err
+	}
+	if !found {
+		return nil, nil
 	}
 	var j RelayRecoveryJournal
 	if err := json.Unmarshal(raw, &j); err != nil {
-		return nil, fmt.Errorf("parse relay recovery journal %q: %w", journalPath, err)
+		return nil, fmt.Errorf("parse relay recovery journal %q: %w", transferID, err)
 	}
 	return &j, nil
+}
+
+// DeleteRelayRecoveryJournal clears the durable record once Control and the local fence are
+// both settled, so a later import of the same transfer starts clean.
+func DeleteRelayRecoveryJournal(ctx context.Context, store RelayRecoveryJournalStore, transferID string) error {
+	if store == nil || transferID == "" {
+		return nil
+	}
+	return store.DeleteRelayRecoveryJournal(ctx, transferID)
 }
 
 // RollbackFromRecoveryJournal restores the destination checkout strictly using the

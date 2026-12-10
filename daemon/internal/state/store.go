@@ -229,6 +229,12 @@ CREATE TABLE IF NOT EXISTS switch_seed_attempts (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS relay_recovery_journals (
+  transfer_id TEXT PRIMARY KEY,
+  payload BLOB NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `
 	if _, err := s.writeDB.ExecContext(ctx, baseTables); err != nil {
 		return fmt.Errorf("apply schema: %w", classify(err))

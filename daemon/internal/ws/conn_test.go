@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -204,4 +205,27 @@ func writeTestFrame(conn net.Conn, opcode byte, payload []byte) error {
 	}
 	_, err := conn.Write(payload)
 	return err
+}
+
+func TestDialAddressSuppliesDefaultPorts(t *testing.T) {
+	cases := []struct {
+		rawURL string
+		secure bool
+		want   string
+	}{
+		{"wss://control.example.com/socket/websocket", true, "control.example.com:443"},
+		{"ws://control.example.com/socket/websocket", false, "control.example.com:80"},
+		{"wss://control.example.com:8443/socket/websocket", true, "control.example.com:8443"},
+		{"ws://127.0.0.1:4000/socket/websocket", false, "127.0.0.1:4000"},
+		{"wss://[::1]/socket/websocket", true, "[::1]:443"},
+	}
+	for _, tc := range cases {
+		parsed, err := url.Parse(tc.rawURL)
+		if err != nil {
+			t.Fatalf("parse %q: %v", tc.rawURL, err)
+		}
+		if got := dialAddress(parsed, tc.secure); got != tc.want {
+			t.Errorf("dialAddress(%q) = %q, want %q", tc.rawURL, got, tc.want)
+		}
+	}
 }

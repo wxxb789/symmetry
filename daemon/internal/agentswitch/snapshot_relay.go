@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"os"
 	"path/filepath"
 	"sort"
@@ -265,17 +266,18 @@ func ImportCandidateBundle(ctx context.Context, destWorktreeDir, bundlePath, exp
 // BOTH a `rollback` function (restoring every overwritten/deleted file if Control completion
 // rejects!) and a `cleanup` function (deleting the backup directory once settled) (R3 New P1).
 func ImportCandidateBundleTransactional(ctx context.Context, destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA string) (RelayCandidate, func() error, func(), error) {
-	return ImportCandidateBundleRecoverable(ctx, destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA, "", "")
+	return ImportCandidateBundleRecoverable(ctx, destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA, "", nil, "")
 }
 
 // ImportCandidateBundleRecoverable stages blobs, backs up ALL destination files that will
-// be overwritten or deleted, persists a durable recovery journal BEFORE touching ANY
-// destination file, promotes files through anchored no-follow component opens, and returns
-// `(candidate, rollbackDest, cleanupBackup, err)` (R3 New P1).
+// be overwritten or deleted, persists a durable recovery record in `journal` BEFORE touching
+// ANY destination file, promotes files through anchored no-follow component opens, and
+// returns `(candidate, rollbackDest, cleanupBackup, err)` (R3 New P1). Backups live under
+// `backupRoot`; recovery state lives only in the caller's single-writer state store.
 func ImportCandidateBundleRecoverable(
 	ctx context.Context,
 	destWorktreeDir, bundlePath, expectedCandidateOID, expectedManifestSHA string,
-	transferID, journalPath string,
+	transferID string, journal RelayRecoveryJournalStore, backupRoot string,
 	worktreeIDs ...string,
 ) (RelayCandidate, func() error, func(), error) {
 	if strings.TrimSpace(destWorktreeDir) == "" || strings.TrimSpace(bundlePath) == "" {
@@ -425,8 +427,8 @@ func ImportCandidateBundleRecoverable(
 	// extra deleted paths) and persist a durable recovery journal BEFORE mutating ANY
 	// destination file so crashes mid-promotion are deterministically recoverable!
 	backupParent := ""
-	if journalPath != "" {
-		backupParent = filepath.Dir(journalPath)
+	if backupRoot != "" {
+		backupParent = backupRoot
 		if err := os.MkdirAll(backupParent, 0o700); err != nil {
 			_ = destRoot.Close()
 			return RelayCandidate{}, nil, nil, err
@@ -523,7 +525,7 @@ func ImportCandidateBundleRecoverable(
 		}
 	}
 
-	if err := writeRelayRecoveryJournal(journalPath, RelayRecoveryJournal{
+	if err := SaveRelayRecoveryJournal(ctx, journal, RelayRecoveryJournal{
 		TransferID:        transferID,
 		DestDir:           destWorktreeDir,
 		LocalWorktreeID:   localWTID,
@@ -545,9 +547,9 @@ func ImportCandidateBundleRecoverable(
 
 	cleanupFn := func() {
 		_ = destRoot.Close()
-		if journalPath != "" {
-			_ = os.Remove(journalPath)
-		}
+		// Settlement cleanup must still run when the caller's context was cancelled by a
+		// completed turn, otherwise a stale recovery record would block the next import.
+		_ = DeleteRelayRecoveryJournal(context.WithoutCancel(ctx), journal, transferID)
 		_ = os.RemoveAll(backupDir)
 	}
 
@@ -557,12 +559,12 @@ func ImportCandidateBundleRecoverable(
 			return RelayCandidate{}, nil, nil, fmt.Errorf("%w (rollback failed; backup retained at %s: %v)", cause, backupDir, rbErr)
 		}
 		_ = destRoot.Close()
-		// R3 New P1: Retain a durable `rollback_completed: true` journal marker when
-		// journalPath is configured so the outer layer can settle Control + local SQLite
-		// fence first and remove the marker only after BOTH settlements succeed!
-		// If writing the `RollbackCompleted: true` journal marker fails, return the error
-		// immediately and DO NOT delete BackupDir so recovery can safely retry!
-		if journalPath != "" {
+		// R3 New P1: Retain a durable `rollback_completed: true` record when a journal store is
+		// configured so the outer layer can settle Control + local SQLite fence first and
+		// remove the record only after BOTH settlements succeed!
+		// If writing the `RollbackCompleted: true` record fails, return the error immediately
+		// and DO NOT delete BackupDir so recovery can safely retry!
+		if journal != nil {
 			j := RelayRecoveryJournal{
 				TransferID:        transferID,
 				DestDir:           destWorktreeDir,
@@ -575,7 +577,7 @@ func ImportCandidateBundleRecoverable(
 				Entries:           backups,
 				CreatedDirs:       createdDirs,
 			}
-			if wErr := writeRelayRecoveryJournal(journalPath, j); wErr != nil {
+			if wErr := SaveRelayRecoveryJournal(ctx, journal, j); wErr != nil {
 				return RelayCandidate{}, nil, nil, fmt.Errorf("%w (persist rollback_completed marker failed; backup retained at %s: %v)", cause, backupDir, wErr)
 			}
 			_ = os.RemoveAll(backupDir)
@@ -619,7 +621,7 @@ func ImportCandidateBundleRecoverable(
 	for _, e := range entries {
 		expectedModes[e.Path] = e.Mode
 	}
-	readbackEntries, readbackBytes, err := readBackDestinationTreeNoFollow(destRoot, expectedModes)
+	readbackEntries, readbackBytes, err := readBackDestinationTreeNoFollow(destRoot, expectedModes, shadow.ObjectFormat)
 	if err != nil {
 		return failWithRollback(fmt.Errorf("read back destination checkout: %w", err))
 	}
@@ -764,9 +766,10 @@ func copyStagedIntoRootAtomic(root *os.Root, rel, stagedPath string, perm os.Fil
 
 // readBackDestinationTreeNoFollow walks and hashes every resulting non-.git file strictly
 // through anchored no-follow *os.Root / kernel handles (O_NOFOLLOW on Linux,
-// NtCreateFile(FILE_OPEN_REPARSE_POINT) on Windows) and computes exact Git SHA-1 blob OIDs
-// directly from the verified handle bytes without reopening pathnames (R3 New P1).
-func readBackDestinationTreeNoFollow(destRoot *os.Root, expectedModes map[string]string) ([]CandidateEntry, int64, error) {
+// NtCreateFile(FILE_OPEN_REPARSE_POINT) on Windows) and computes exact Git blob OIDs in the
+// repository's object format directly from the verified handle bytes without reopening
+// pathnames (R3 New P1).
+func readBackDestinationTreeNoFollow(destRoot *os.Root, expectedModes map[string]string, objectFormat string) ([]CandidateEntry, int64, error) {
 	var entries []CandidateEntry
 	var totalBytes int64
 	var walk func(cur *os.Root, prefix string) error
@@ -822,7 +825,7 @@ func readBackDestinationTreeNoFollow(destRoot *os.Root, expectedModes map[string
 			entries = append(entries, CandidateEntry{
 				Path:    rel,
 				Mode:    mode,
-				BlobOID: gitBlobSHA1(raw),
+				BlobOID: gitBlobHash(raw, objectFormat),
 				Size:    int64(len(raw)),
 			})
 			totalBytes += int64(len(raw))
@@ -837,8 +840,15 @@ func readBackDestinationTreeNoFollow(destRoot *os.Root, expectedModes map[string
 	return entries, totalBytes, nil
 }
 
-func gitBlobSHA1(content []byte) string {
-	h := sha1.New()
+// gitBlobHash hashes content the way the repository's object format does, so a readback
+// manifest is comparable with `ls-tree` OIDs in both SHA-1 and SHA-256 repositories.
+func gitBlobHash(content []byte, objectFormat string) string {
+	var h hash.Hash
+	if objectFormat == "sha256" {
+		h = sha256.New()
+	} else {
+		h = sha1.New()
+	}
 	_, _ = fmt.Fprintf(h, "blob %d\x00", len(content))
 	_, _ = h.Write(content)
 	return hex.EncodeToString(h.Sum(nil))

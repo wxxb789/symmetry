@@ -144,7 +144,7 @@ func TestRelayImportRollbackMarkerWriteFailurePreservesBackupAndFences(t *testin
 	_ = st.Close()
 
 	// Fail ONLY the RollbackCompleted=true journal write while allowing the initial journal write!
-	restoreHook := agentswitch.SetWriteRelayRecoveryJournalHookForTest(func(_ string, j agentswitch.RelayRecoveryJournal) error {
+	restoreHook := agentswitch.SetSaveRelayRecoveryJournalHookForTest(func(_ string, j agentswitch.RelayRecoveryJournal) error {
 		if j.RollbackCompleted {
 			return errors.New("simulated disk write failure on rollback_completed")
 		}
@@ -170,9 +170,10 @@ func TestRelayImportRollbackMarkerWriteFailurePreservesBackupAndFences(t *testin
 		t.Fatalf("Control aborted was finalized %d times despite rollback_completed journal write failure!", aborts)
 	}
 
-	// 2. Journal AND BackupDir MUST still exist on disk!
-	journalPath := filepath.Join(filepath.Dir(statePath), "relay-recovery", transferID+".json")
-	jLoaded, loadErr := agentswitch.LoadRelayRecoveryJournal(journalPath)
+	// 2. The durable journal record AND the backup directory MUST survive the failed write!
+	rtCheck := newTestRuntimeAt(t, statePath)
+	defer rtCheck.close()
+	jLoaded, loadErr := agentswitch.LoadRelayRecoveryJournal(ctx, rtCheck.store, transferID)
 	if loadErr != nil || jLoaded == nil {
 		t.Fatalf("expected recovery journal to be preserved, got (%+v, %v)", jLoaded, loadErr)
 	}
@@ -184,8 +185,6 @@ func TestRelayImportRollbackMarkerWriteFailurePreservesBackupAndFences(t *testin
 	}
 
 	// 3. Local SQLite writer fence MUST still be held!
-	rtCheck := newTestRuntimeAt(t, statePath)
-	defer rtCheck.close()
 	if claimed, cErr := rtCheck.store.ReclaimLocalWorktreeSwitchLock(ctx, destID.WorktreeID, "other-writer", "writer", "other-writer"); cErr != nil || claimed {
 		t.Fatalf("expected local SQLite fence to remain held after failed marker write, claimed=%v err=%v", claimed, cErr)
 	}

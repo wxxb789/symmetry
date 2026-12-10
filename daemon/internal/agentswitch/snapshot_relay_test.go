@@ -16,6 +16,10 @@ import (
 )
 
 func initTestRepo(t *testing.T) string {
+	return initTestRepoWithFormat(t, "sha1")
+}
+
+func initTestRepoWithFormat(t *testing.T, objectFormat string) string {
 	t.Helper()
 	dir := t.TempDir()
 	run := func(args ...string) {
@@ -31,7 +35,7 @@ func initTestRepo(t *testing.T) string {
 			t.Fatalf("git %v: %v (%s)", args, err, string(out))
 		}
 	}
-	run("init")
+	run("init", "--object-format="+objectFormat)
 	if err := os.WriteFile(filepath.Join(dir, "tracked.txt"), []byte("v1\n"), 0o600); err != nil {
 		t.Fatalf("write tracked: %v", err)
 	}
@@ -618,8 +622,13 @@ func TestImportCandidateBundleRecoverablePreservesBackupWhenRollbackMarkerWriteF
 	// file written into destDir? Actually easiest deterministic path: place an extra non-regular
 	// file isn't allowed before mutation, so test failWithRollback by injecting a hook that
 	// corrupts destDir during initial journal write so readbackManifest != expectedManifestSHA!
-	journalPath := filepath.Join(t.TempDir(), "recovery", "t1.json")
-	restore := SetWriteRelayRecoveryJournalHookForTest(func(_ string, j RelayRecoveryJournal) error {
+	journalStore, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	defer journalStore.Close()
+	backupRoot := filepath.Join(t.TempDir(), "recovery")
+	restore := SetSaveRelayRecoveryJournalHookForTest(func(_ string, j RelayRecoveryJournal) error {
 		if !j.RollbackCompleted {
 			// Drop an unexpected extra file right before promotion completes so readback fails
 			// and invokes failWithRollback!
@@ -630,11 +639,11 @@ func TestImportCandidateBundleRecoverablePreservesBackupWhenRollbackMarkerWriteF
 	})
 	defer restore()
 
-	_, _, _, err = ImportCandidateBundleRecoverable(ctx, destDir, bundlePath, cand.CandidateOID, cand.ManifestSHA256, "t1", journalPath)
+	_, _, _, err = ImportCandidateBundleRecoverable(ctx, destDir, bundlePath, cand.CandidateOID, cand.ManifestSHA256, "t1", journalStore, backupRoot)
 	if err == nil || !strings.Contains(err.Error(), "persist rollback_completed marker failed") {
 		t.Fatalf("expected rollback_completed marker write failure, got %v", err)
 	}
-	jLoaded, loadErr := LoadRelayRecoveryJournal(journalPath)
+	jLoaded, loadErr := LoadRelayRecoveryJournal(ctx, journalStore, "t1")
 	if loadErr != nil || jLoaded == nil {
 		t.Fatalf("expected journal retained, got (%+v, %v)", jLoaded, loadErr)
 	}
@@ -660,4 +669,44 @@ func (c *countingConverter) Continue(_ context.Context, _ string, _ Source, _, _
 		c.onCall()
 	}
 	return c.conversion, c.err
+}
+
+func TestImportCandidateBundleRecoverableVerifiesSHA256ReadbackManifest(t *testing.T) {
+	ctx := context.Background()
+	srcDir := initTestRepoWithFormat(t, "sha256")
+	destDir := initTestRepoWithFormat(t, "sha256")
+	if err := os.WriteFile(filepath.Join(srcDir, "tracked.txt"), []byte("sha256-v2\n"), 0o600); err != nil {
+		t.Fatalf("write src tracked: %v", err)
+	}
+	cand, err := StageRelayCandidate(ctx, srcDir, RelayStageOptions{})
+	if err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+	if len(cand.CandidateOID) != 64 {
+		t.Fatalf("expected a SHA-256 candidate oid, got %q", cand.CandidateOID)
+	}
+	bundlePath := filepath.Join(t.TempDir(), "relay.bundle")
+	if err := ExportCandidateBundle(ctx, srcDir, cand, bundlePath); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	journalStore, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatalf("open state: %v", err)
+	}
+	defer journalStore.Close()
+
+	imported, _, cleanup, err := ImportCandidateBundleRecoverable(
+		ctx, destDir, bundlePath, cand.CandidateOID, cand.ManifestSHA256, "sha256-transfer",
+		journalStore, filepath.Join(t.TempDir(), "recovery"),
+	)
+	if err != nil {
+		t.Fatalf("import into SHA-256 repository: %v", err)
+	}
+	cleanup()
+	if imported.ManifestSHA256 != cand.ManifestSHA256 {
+		t.Fatalf("imported manifest %q != staged manifest %q", imported.ManifestSHA256, cand.ManifestSHA256)
+	}
+	if raw, rErr := os.ReadFile(filepath.Join(destDir, "tracked.txt")); rErr != nil || string(raw) != "sha256-v2\n" {
+		t.Fatalf("expected promoted tracked.txt, got %q err=%v", string(raw), rErr)
+	}
 }

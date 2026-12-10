@@ -127,3 +127,34 @@ func TestSwitchSeedAttemptRoundTrip(t *testing.T) {
 		t.Fatalf("attempt = %+v", attempt)
 	}
 }
+
+func TestRelayRecoveryJournalIsDurableAndReplaceable(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+
+	if _, found, err := store.RelayRecoveryJournal(ctx, "transfer-1"); err != nil || found {
+		t.Fatalf("expected no journal before save, found=%v err=%v", found, err)
+	}
+
+	if err := store.SaveRelayRecoveryJournal(ctx, "transfer-1", []byte(`{"state":"staged"}`)); err != nil {
+		t.Fatalf("save journal: %v", err)
+	}
+	payload, found, err := store.RelayRecoveryJournal(ctx, "transfer-1")
+	if err != nil || !found || string(payload) != `{"state":"staged"}` {
+		t.Fatalf("load journal: payload=%q found=%v err=%v", payload, found, err)
+	}
+
+	if err := store.SaveRelayRecoveryJournal(ctx, "transfer-1", []byte(`{"state":"rolled_back"}`)); err != nil {
+		t.Fatalf("replace journal: %v", err)
+	}
+	if payload, _, err = store.RelayRecoveryJournal(ctx, "transfer-1"); err != nil || string(payload) != `{"state":"rolled_back"}` {
+		t.Fatalf("expected replaced payload, got %q err=%v", payload, err)
+	}
+
+	if err := store.DeleteRelayRecoveryJournal(ctx, "transfer-1"); err != nil {
+		t.Fatalf("delete journal: %v", err)
+	}
+	if _, found, err = store.RelayRecoveryJournal(ctx, "transfer-1"); err != nil || found {
+		t.Fatalf("expected journal cleared, found=%v err=%v", found, err)
+	}
+}
