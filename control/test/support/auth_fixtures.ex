@@ -49,6 +49,22 @@ defmodule SymmetryControl.AuthFixtures do
     {Repo.insert!(Instance.changeset(%Instance{}, attrs)), raw_token}
   end
 
+  def dedicated_poster(user, provider, actor \\ "symmetry-bot", overrides \\ %{}) do
+    instance(
+      user,
+      Map.merge(
+        %{
+          instance_kind: "automation",
+          dedicated_poster: true,
+          poster_provider: provider,
+          poster_actor: actor,
+          last_heartbeat_at: DateTime.utc_now()
+        },
+        overrides
+      )
+    )
+  end
+
   def recall_token(user, instance, overrides \\ %{}) do
     raw_token = Token.random("sym_recall_", 32)
 
@@ -120,6 +136,7 @@ defmodule SymmetryControl.AuthFixtures do
             claim_id: Ecto.UUID.dump!(claim_id),
             access_mode: Map.get(overrides, :access_mode, "writer"),
             subject_commit_oid: Map.get(overrides, :subject_commit_oid),
+            bundle_revision_id: Map.get(overrides, :bundle_revision_id),
             state: "running"
           }
         ],

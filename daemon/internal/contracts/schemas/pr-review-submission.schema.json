@@ -1,0 +1,54 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/pr-review-submission.schema.json",
+  "title": "Commit-Bound PR Review Submission",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "task_id",
+    "action_key",
+    "admission_disposition",
+    "provider",
+    "repository",
+    "pr_number",
+    "commit_oid",
+    "event",
+    "body_markdown"
+  ],
+  "properties": {
+    "schema_version": {"const": "symmetry.v2.pr_review_submission"},
+    "task_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "request_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "action_key": {"type": "string", "pattern": "^[A-Za-z0-9:_-]{8,256}$"},
+    "admission_disposition": {"type": "string", "enum": ["fresh", "replay_readback_only"]},
+    "provider": {"type": "string", "enum": ["github", "azure_devops"]},
+    "repository": {"type": "string", "minLength": 3, "maxLength": 256},
+    "organization": {"type": ["string", "null"], "maxLength": 256},
+    "repository_id": {"type": ["string", "null"], "maxLength": 256},
+    "project": {"type": ["string", "null"], "maxLength": 256},
+    "expected_actor": {"type": ["string", "null"], "maxLength": 256},
+    "pr_number": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "commit_oid": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"},
+    "iteration_id": {"type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991},
+    "event": {"const": "COMMENT"},
+    "body_markdown": {"type": "string", "minLength": 1, "maxLength": 32400}
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"provider": {"const": "azure_devops"}},
+        "required": ["provider"]
+      },
+      "then": {
+        "required": ["organization", "project", "repository_id", "iteration_id"],
+        "properties": {
+          "organization": {"type": "string", "minLength": 1, "maxLength": 256},
+          "project": {"type": "string", "minLength": 1, "maxLength": 256},
+          "repository_id": {"type": "string", "minLength": 1, "maxLength": 256},
+          "iteration_id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+        }
+      }
+    }
+  ]
+}

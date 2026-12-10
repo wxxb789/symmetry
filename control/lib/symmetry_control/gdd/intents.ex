@@ -1,0 +1,971 @@
+defmodule SymmetryControl.Gdd.Intents do
+  @moduledoc """
+  Durable GDD stage intents and their external-effect state machine.
+
+  Every intent binds `(task_id, mode_generation, contract_rev, check_policy_sha256,
+  bundle_revision_id, subject_commit_oid, stage)` through one server-derived
+  canonical `action_key`. All mutations lock rows in canonical domain order
+  `task -> intent` (and `run -> request -> lease` on admission/settlement).
+  """
+
+  import Ecto.Query
+
+  alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Gdd.Grants
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Support
+
+  @stages ~w(implement simplify review gates publish)
+  @admitted_states ~w(dispatch_admitted running)
+  @unresolved_states ~w(dispatch_admitted running potentially_issued unknown_needs_readback)
+  @final_states ~w(succeeded already_issued potentially_issued aborted_before_send failed unknown_needs_readback superseded)
+  @settle_states ~w(succeeded already_issued potentially_issued aborted_before_send failed unknown_needs_readback)
+  @positive_states ~w(succeeded already_issued)
+  @oid_regex ~r/^([0-9a-f]{40}|[0-9a-f]{64})$/
+
+  @columns [
+    :id,
+    :task_id,
+    :mode_generation,
+    :stage,
+    :subject_commit_oid,
+    :contract_rev,
+    :check_policy_sha256,
+    :bundle_revision_id,
+    :admitted_instance_id,
+    :admitted_run_id,
+    :action_key,
+    :state,
+    :destination,
+    :remote_receipt
+  ]
+
+  @default_check_policy_sha256 :crypto.hash(:sha256, "symmetry:gdd:default-check-policy:v2")
+
+  @doc "Stages accepted by the durable intent state machine."
+  @spec stages() :: [String.t()]
+  def stages, do: @stages
+
+  @doc "Deterministic server-owned check policy digest when a task has no custom policy."
+  @spec default_check_policy_sha256() :: binary()
+  def default_check_policy_sha256, do: @default_check_policy_sha256
+
+  @doc "Computes the canonical server-owned idempotency key for one stage intent."
+  @spec action_key(map()) :: String.t()
+  def action_key(attrs) do
+    digest =
+      %{
+        "task_id" => Support.attr(attrs, :task_id),
+        "mode_generation" => Support.attr(attrs, :mode_generation),
+        "contract_rev" => Support.attr(attrs, :contract_rev),
+        "check_policy_sha256" => hex(Support.attr(attrs, :check_policy_sha256)),
+        "bundle_revision_id" => Support.attr(attrs, :bundle_revision_id),
+        "subject_commit_oid" => Support.attr(attrs, :subject_commit_oid),
+        "stage" => Support.attr(attrs, :stage)
+      }
+      |> CanonicalJson.sha256()
+      |> Base.encode16(case: :lower)
+
+    "gdd:stage:#{Support.attr(attrs, :stage)}:#{digest}"
+  end
+
+  @doc """
+  Creates (or replays) a durable stage intent bound to the task's current
+  authoritative tuple `(mode_generation, contract_rev, check_policy_sha256,
+  bundle_revision_id, subject_commit_oid)`.
+  """
+  @spec create(map()) :: {:ok, map(), :created | :replayed} | {:error, term()}
+  def create(attrs) do
+    with {:ok, attrs} <- normalize_attrs(attrs) do
+      fn -> create_tx(attrs) end |> Repo.transaction() |> unwrap()
+    end
+  end
+
+  defp create_tx(attrs) do
+    task = Support.lock_task!(attrs.task_id)
+
+    cond do
+      task.execution_mode not in ["gdd", "trigger"] ->
+        Repo.rollback(:execution_mode_not_gdd)
+
+      task.mode_generation != attrs.mode_generation ->
+        Repo.rollback(:mode_generation_mismatch)
+
+      not authoritative_tuple_matches?(task, attrs) ->
+        Repo.rollback(:tuple_mismatch)
+
+      frozen_subject_conflict?(attrs) ->
+        Repo.rollback(:subject_frozen)
+
+      true ->
+        insert_or_replay(attrs)
+    end
+  end
+
+  defp frozen_subject_conflict?(attrs) do
+    stages =
+      if attrs.stage in ["implement", "simplify"],
+        do: [attrs.stage, "review", "gates", "publish"],
+        else: ["review", "gates", "publish"]
+
+    Repo.exists?(
+      from(g in "gdd_stage_intents",
+        where:
+          g.task_id == type(^attrs.task_id, :binary_id) and g.mode_generation == ^attrs.mode_generation and
+            g.stage in ^stages and g.subject_commit_oid != ^attrs.subject_commit_oid
+      )
+    )
+  end
+
+  defp insert_or_replay(attrs) do
+    row =
+      Map.merge(attrs, %{
+        action_key: attrs.action_key,
+        state: "pending",
+        inserted_at: Support.now(),
+        updated_at: Support.now()
+      })
+
+    case Repo.insert_all("gdd_stage_intents", [dump(row)], returning: @columns, on_conflict: :nothing) do
+      {1, [intent]} ->
+        {normalize_row(intent), :created}
+
+      {0, _rows} ->
+        replay_existing(attrs)
+    end
+  end
+
+  defp replay_existing(attrs) do
+    intent =
+      Repo.one(
+        from(g in "gdd_stage_intents",
+          where: g.task_id == type(^attrs.task_id, :binary_id) and g.action_key == ^attrs.action_key,
+          select: map(g, ^@columns),
+          lock: "FOR UPDATE"
+        )
+      )
+
+    cond do
+      is_nil(intent) ->
+        Repo.rollback(:idempotency_conflict)
+
+      same_binding?(normalize_row(intent), attrs) ->
+        {normalize_row(intent), :replayed}
+
+      true ->
+        Repo.rollback(:idempotency_conflict)
+    end
+  end
+
+  defp same_binding?(intent, attrs) do
+    intent.task_id == attrs.task_id and
+      intent.mode_generation == attrs.mode_generation and
+      intent.stage == attrs.stage and
+      intent.contract_rev == attrs.contract_rev and
+      intent.check_policy_sha256 == attrs.check_policy_sha256 and
+      intent.bundle_revision_id == attrs.bundle_revision_id and
+      intent.subject_commit_oid == attrs.subject_commit_oid and
+      intent.action_key == attrs.action_key and
+      normalize_destination(intent.destination) == normalize_destination(attrs.destination)
+  end
+
+  @doc """
+  Atomically admits one pending intent to `dispatch_admitted` for `(instance_id, run_id)`.
+
+  Verifies under the owning task lock that:
+  - the run belongs to `(task_id, instance_id)` with matching stage/kind, active lease,
+    and matching `subject_commit_oid` / `bundle_revision_id`;
+  - the intent tuple matches the task's current authoritative `(contract_rev,
+    check_policy_sha256, active_bundle_revision_id)`;
+  - for `publish` in GDD mode, fresh positive `review` and `gates` receipts exist on
+    this exact authoritative tuple.
+
+  Same `(instance_id, run_id)` replays return `{:ok, intent, :replay_readback_only}` so
+  callers MUST perform readback-only recovery rather than issuing a second external write.
+  """
+  @spec admit(String.t(), String.t(), String.t() | nil, keyword()) ::
+          {:ok, map(), :admitted | :replay_readback_only} | {:error, term()}
+  def admit(intent_id, instance_id, run_id \\ nil, opts \\ []) do
+    with {:ok, intent_uuid} <- Ecto.UUID.cast(intent_id),
+         {:ok, instance_uuid} <- Ecto.UUID.cast(instance_id),
+         {:ok, run_uuid} <- optional_uuid(run_id) do
+      incoming_destination = Keyword.get(opts, :destination)
+
+      fn -> admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination) end
+      |> Repo.transaction()
+      |> unwrap()
+    else
+      :error -> {:error, :intent_not_found}
+    end
+  end
+
+  defp admit_tx(intent_uuid, instance_uuid, run_uuid, incoming_destination) do
+    {task, intent} = lock_task_and_intent!(intent_uuid)
+    normalized_incoming = normalize_destination(incoming_destination)
+
+    cond do
+      is_nil(run_uuid) ->
+        Repo.rollback(:run_required)
+
+      # P1-05: Destination & expected_author are frozen immutably on Create; Admit MUST NEVER
+      # overwrite an existing destination or accept conflicting caller destination fields!
+      not is_nil(normalized_incoming) and normalized_incoming != normalize_destination(intent.destination) ->
+        Repo.rollback(:destination_immutable)
+
+      intent.state in @admitted_states and intent.admitted_instance_id == instance_uuid and
+          intent.admitted_run_id == run_uuid ->
+        if task.mode_generation != intent.mode_generation or
+             not authoritative_tuple_matches?(task, intent) do
+          Repo.rollback(:tuple_mismatch)
+        end
+
+        verify_admitted_run!(task, intent, instance_uuid, run_uuid)
+        {Grants.attach_human_grant(intent), :replay_readback_only}
+
+      intent.state in @admitted_states ->
+        Repo.rollback(:ownership_lost)
+
+      intent.state != "pending" ->
+        Repo.rollback(:not_pending)
+
+      task.execution_mode not in ["gdd", "trigger"] ->
+        Repo.rollback(:execution_mode_not_gdd)
+
+      task.mode_generation != intent.mode_generation ->
+        Repo.rollback(:mode_generation_mismatch)
+
+      not authoritative_tuple_matches?(task, intent) ->
+        Repo.rollback(:tuple_mismatch)
+
+      task.execution_mode == "gdd" and intent.stage == "publish" and missing_fresh_stages(task, intent) != [] ->
+        Repo.rollback(:fresh_stages_required)
+
+      true ->
+        verify_admitted_run!(task, intent, instance_uuid, run_uuid)
+
+        Repo.update_all(
+          from(g in "gdd_stage_intents", where: g.id == type(^intent_uuid, :binary_id)),
+          set: [
+            state: "dispatch_admitted",
+            admitted_instance_id: Ecto.UUID.dump!(instance_uuid),
+            admitted_run_id: Ecto.UUID.dump!(run_uuid),
+            updated_at: Support.now()
+          ]
+        )
+
+        result = %{
+          intent
+          | state: "dispatch_admitted",
+            admitted_instance_id: instance_uuid,
+            admitted_run_id: run_uuid
+        }
+
+        {Grants.attach_human_grant(result), :admitted}
+    end
+  end
+
+  @doc "Stages still missing a positive receipt on the task's current authoritative tuple."
+  @spec missing_fresh_stages(map(), map()) :: [String.t()]
+  def missing_fresh_stages(task, intent) do
+    if authoritative_tuple_matches?(task, intent) do
+      satisfied =
+        Repo.all(
+          from(g in "gdd_stage_intents",
+            where:
+              g.task_id == type(^intent.task_id, :binary_id) and
+                g.mode_generation == ^intent.mode_generation and
+                g.contract_rev == ^intent.contract_rev and
+                g.check_policy_sha256 == ^intent.check_policy_sha256 and
+                g.bundle_revision_id == type(^intent.bundle_revision_id, :binary_id) and
+                g.subject_commit_oid == ^intent.subject_commit_oid and
+                g.stage in ["review", "gates"] and g.state in ^@positive_states,
+            select: g.stage,
+            distinct: true
+          )
+        )
+
+      ["review", "gates"] -- satisfied
+    else
+      ["review", "gates"]
+    end
+  end
+
+  @doc "Records a validated terminal (or conservative) receipt for an admitted intent."
+  @spec settle(String.t(), String.t(), String.t(), map()) ::
+          {:ok, map(), :accepted | :replayed} | {:error, term()}
+  def settle(intent_id, instance_id, state, remote_receipt) do
+    cond do
+      state not in @settle_states ->
+        {:error, :invalid_state}
+
+      not is_map(remote_receipt) ->
+        {:error, :invalid_receipt}
+
+      true ->
+        with {:ok, intent_uuid} <- cast_uuid(intent_id),
+             {:ok, instance_uuid} <- cast_uuid(instance_id) do
+          fn -> settle_tx(intent_uuid, instance_uuid, state, remote_receipt) end
+          |> Repo.transaction()
+          |> unwrap()
+        else
+          :error -> {:error, :intent_not_found}
+        end
+    end
+  end
+
+  defp settle_tx(intent_uuid, instance_uuid, state, remote_receipt) do
+    {task, intent} = lock_task_and_intent!(intent_uuid)
+
+    cond do
+      intent.state in @final_states and
+          equivalent_final_receipt?(intent, state, remote_receipt) ->
+        {intent, :replayed}
+
+      intent.state in @final_states ->
+        Repo.rollback(:idempotency_conflict)
+
+      intent.state not in @admitted_states ->
+        Repo.rollback(:not_admitted)
+
+      intent.admitted_instance_id != instance_uuid ->
+        Repo.rollback(:unauthorized)
+
+      task.mode_generation != intent.mode_generation ->
+        Repo.rollback(:mode_generation_mismatch)
+
+      not authoritative_tuple_matches?(task, intent) ->
+        Repo.rollback(:tuple_mismatch)
+
+      true ->
+        verify_admitted_run!(task, intent, instance_uuid, intent.admitted_run_id)
+
+        case validate_receipt(intent.stage, state, intent.subject_commit_oid, remote_receipt) do
+          :ok ->
+            Repo.update_all(
+              from(g in "gdd_stage_intents", where: g.id == type(^intent_uuid, :binary_id)),
+              set: [state: state, remote_receipt: remote_receipt, updated_at: Support.now()]
+            )
+
+            if task.execution_mode == "gdd" and state in @positive_states do
+              SymmetryControl.Gdd.advance_stage_tx!(task, intent, state)
+            end
+
+            {%{intent | state: state, remote_receipt: remote_receipt}, :accepted}
+
+          {:error, reason} ->
+            Repo.rollback(reason)
+        end
+    end
+  end
+
+  @doc """
+  Unified receipt validator shared by `Intents.settle/4`, `Intents.reconcile/4`,
+  and `Runs.record_effect_receipt/3`.
+
+  Rejects empty `{}` receipts and bare booleans on positive outcomes:
+  - `publish` positive states require provider identity, observed `head_oid == subject_commit_oid`,
+    positive `pr_number`, and `verified_head_oid == true` or `verified_source_ref == true`.
+  - `review` / `gates` / `implement` / `simplify` positive states require `subject_commit_oid`
+    or `verified_head_oid` matching the intent's exact `subject_commit_oid` plus non-empty
+    stage proof (`outcome` / `passed` / `findings` / `provider`).
+  """
+  @spec validate_receipt(String.t(), String.t(), String.t(), term()) :: :ok | {:error, atom()}
+  def validate_receipt(_stage, _state, _subject_oid, receipt) when not is_map(receipt), do: {:error, :invalid_receipt}
+
+  def validate_receipt("publish", state, subject_oid, receipt) when state in @positive_states do
+    provider = Map.get(receipt, "provider")
+    outcome = Map.get(receipt, "outcome")
+    pr_number = Map.get(receipt, "pr_number")
+    head_oid = Map.get(receipt, "head_oid")
+    verified? = Map.get(receipt, "verified_head_oid") == true or Map.get(receipt, "verified_source_ref") == true
+
+    cond do
+      provider not in ["github", "azure_devops"] ->
+        {:error, :unverified_readback}
+
+      outcome not in ["created", "updated", "found"] ->
+        {:error, :unverified_readback}
+
+      not (is_integer(pr_number) and pr_number >= 1) ->
+        {:error, :unverified_readback}
+
+      not verified? ->
+        {:error, :unverified_readback}
+
+      head_oid != subject_oid ->
+        {:error, :head_oid_mismatch}
+
+      true ->
+        :ok
+    end
+  end
+
+  def validate_receipt(stage, state, subject_oid, receipt)
+      when stage in ["implement", "simplify", "review", "gates"] and state in @positive_states do
+    observed_oid =
+      Map.get(receipt, "verified_head_oid") || Map.get(receipt, "head_oid") || Map.get(receipt, "subject_commit_oid")
+
+    has_proof? = stage_positive_proof?(stage, receipt)
+
+    cond do
+      map_size(receipt) == 0 ->
+        {:error, :invalid_receipt}
+
+      not has_proof? ->
+        {:error, :unverified_readback}
+
+      observed_oid != subject_oid ->
+        {:error, :head_oid_mismatch}
+
+      true ->
+        :ok
+    end
+  end
+
+  def validate_receipt(_stage, "aborted_before_send", _subject_oid, receipt) when is_map(receipt) do
+    aborted_phase = Map.get(receipt, "aborted_phase")
+    outcome = Map.get(receipt, "outcome")
+    detail = Map.get(receipt, "detail")
+
+    valid_phase? =
+      aborted_phase in ["pre_push", "pre_post", "preflight", "journal_error", "auth_blocked", "credential_error"]
+
+    valid_outcome? =
+      outcome in ["aborted_before_send", "rejected", "human_confirmation_required", "transport_failed"]
+
+    if map_size(receipt) > 0 and valid_phase? and valid_outcome? and is_binary(detail) and
+         String.trim(detail) != "" do
+      :ok
+    else
+      {:error, :unverified_readback}
+    end
+  end
+
+  def validate_receipt(_stage, _state, _subject_oid, receipt) when is_map(receipt), do: :ok
+
+  # P1-02: Strict stage-specific positive proof; `review` ALWAYS requires explicit
+  # `verdict == "approved"` (NEVER accepting bare `passed: true` or `outcome: "clean"`).
+  defp stage_positive_proof?("review", receipt) do
+    Map.get(receipt, "verdict") == "approved"
+  end
+
+  defp stage_positive_proof?("gates", receipt) do
+    # P1-01: Require BOTH `passed == true` AND `outcome == "passed"` (NOT `OR`!)
+    # so a JSON result with `passed: false` can never slip past via a defaulted outcome.
+    Map.get(receipt, "passed") == true and Map.get(receipt, "outcome") == "passed"
+  end
+
+  defp stage_positive_proof?(stage, receipt) when stage in ["implement", "simplify"] do
+    Map.get(receipt, "passed") == true or
+      Map.get(receipt, "outcome") in ["passed", "created", "clean"]
+  end
+
+  @doc """
+  Fences every intent of a generation superseded by `Pause & Take Over`.
+
+  Must run while the `tasks` row is locked by the caller.
+  """
+  @spec invalidate_for_takeover!(String.t(), integer()) :: [map()]
+  def invalidate_for_takeover!(task_id, fenced_generation) do
+    fenced =
+      Repo.all(
+        from(g in "gdd_stage_intents",
+          where:
+            g.task_id == type(^task_id, :binary_id) and g.mode_generation < ^fenced_generation and
+              g.state in ["pending", "dispatch_admitted", "running"],
+          order_by: [asc: g.id],
+          select: %{id: g.id, stage: g.stage, state: g.state},
+          lock: "FOR UPDATE"
+        )
+      )
+
+    Enum.map(fenced, fn %{id: id, stage: stage, state: state} ->
+      next = takeover_state(state)
+
+      Repo.update_all(
+        from(g in "gdd_stage_intents", where: g.id == ^id),
+        set: [state: next, updated_at: Support.now()]
+      )
+
+      %{id: Ecto.UUID.load!(id), stage: stage, previous_state: state, state: next}
+    end)
+  end
+
+  defp takeover_state("pending"), do: "superseded"
+  defp takeover_state("dispatch_admitted"), do: "potentially_issued"
+  defp takeover_state("running"), do: "unknown_needs_readback"
+
+  @doc """
+  Reconciles a fenced intent against provider readback.
+
+  Only `potentially_issued` / `unknown_needs_readback` intents qualify, only the
+  admitted instance may report, and positive states must pass `validate_receipt/4`
+  (requiring exact observed `head_oid == subject_commit_oid` and provider proof).
+  """
+  @spec reconcile(String.t(), String.t(), String.t(), map(), keyword()) ::
+          {:ok, map(), :accepted | :replayed} | {:error, term()}
+  def reconcile(intent_id, instance_id, state, receipt, opts \\ []) do
+    cond do
+      state not in ~w(succeeded already_issued failed aborted_before_send unknown_needs_readback) ->
+        {:error, :invalid_state}
+
+      not is_map(receipt) ->
+        {:error, :invalid_receipt}
+
+      true ->
+        with {:ok, intent_uuid} <- cast_uuid(intent_id),
+             {:ok, instance_uuid} <- cast_uuid(instance_id) do
+          fn -> reconcile_tx(intent_uuid, instance_uuid, state, receipt, opts) end
+          |> Repo.transaction()
+          |> unwrap()
+        else
+          :error -> {:error, :intent_not_found}
+        end
+    end
+  end
+
+  defp reconcile_tx(intent_uuid, instance_uuid, state, receipt, opts) do
+    {_task, intent} = lock_task_and_intent!(intent_uuid)
+    envelope = Keyword.get(opts, :envelope)
+
+    cond do
+      intent.admitted_instance_id != instance_uuid ->
+        Repo.rollback(:unauthorized)
+
+      not envelope_matches_intent?(envelope, intent) ->
+        Repo.rollback(:idempotency_conflict)
+
+      intent.state in @final_states and
+          equivalent_final_receipt?(intent, state, receipt) ->
+        {intent, :replayed}
+
+      # P1-05: Include `dispatch_admitted` so an intent whose daemon crashed after Control
+      # admission and before submitting a receipt can reconcile readback-only without resending!
+      intent.state in ~w(dispatch_admitted potentially_issued unknown_needs_readback) ->
+        case validate_receipt(intent.stage, state, intent.subject_commit_oid, receipt) do
+          :ok ->
+            # P1-05: Monotonic readback convergence — if an active live sender is still
+            # holding a fresh `dispatch_admitted` lease and a concurrent readback finds no
+            # marker yet (`unknown_needs_readback`), do NOT fence the active sender early!
+            if intent.state == "dispatch_admitted" and state == "unknown_needs_readback" and
+                 active_sender_lease_live?(intent) do
+              {intent, :replayed}
+            else
+              Repo.update_all(
+                from(g in "gdd_stage_intents", where: g.id == type(^intent_uuid, :binary_id)),
+                set: [state: state, remote_receipt: receipt, updated_at: Support.now()]
+              )
+
+              {%{intent | state: state, remote_receipt: receipt}, :accepted}
+            end
+
+          {:error, reason} ->
+            Repo.rollback(reason)
+        end
+
+      true ->
+        Repo.rollback(:not_reconcilable)
+    end
+  end
+
+  @doc """
+  Lists reconcilable publish intents (`dispatch_admitted` / `potentially_issued` /
+  `unknown_needs_readback`) or filtered pending intents for an instance.
+
+  R3-P1-01 & P1-05: Applies stage/state eligibility in SQL BEFORE `LIMIT` so pending
+  or non-publish intents NEVER starve publish readback recovery, and includes
+  `dispatch_admitted` publish intents (whose daemon crashed before receipt).
+  """
+  @spec list_for_instance(String.t(), keyword()) :: [map()]
+  def list_for_instance(instance_id, opts \\ []) do
+    limit = Keyword.get(opts, :limit, 20)
+    mode = Keyword.get(opts, :mode, :reconcilable_publish)
+    now = Support.now()
+
+    base_query =
+      from(g in "gdd_stage_intents",
+        join: t in "tasks",
+        on: t.id == g.task_id,
+        join: p in "projects",
+        on: p.id == t.project_id,
+        join: u in "users",
+        on: u.team_id == p.team_id,
+        join: i in "instances",
+        on: i.owner_user_id == u.id and i.id == type(^instance_id, :binary_id),
+        left_join: r in "runs",
+        on: r.id == g.admitted_run_id,
+        left_join: l in "leases",
+        on: l.run_id == g.admitted_run_id
+      )
+
+    filtered =
+      case mode do
+        :reconcilable_publish ->
+          where(
+            base_query,
+            [g, _t, _p, _u, _i, r, l],
+            # P1-05: Single live-owner eligibility predicate — NEVER admit a
+            # `dispatch_admitted` intent into readback discovery while the admitted
+            # run's lease is STILL live/unexpired!
+            g.stage == "publish" and
+              g.admitted_instance_id == type(^instance_id, :binary_id) and
+              (g.state in ["potentially_issued", "unknown_needs_readback"] or
+                 (g.state == "dispatch_admitted" and
+                    (is_nil(r.id) or r.state not in ["claimed", "running"] or is_nil(l.run_id) or
+                       l.claim_id != r.claim_id or l.expires_at <= ^now)))
+          )
+
+        :all ->
+          where(
+            base_query,
+            [g, t, _p, _u, _i, r, l],
+            (g.state == "pending" and t.execution_mode in ["gdd", "trigger"] and
+               t.mode_generation == g.mode_generation) or
+              (g.admitted_instance_id == type(^instance_id, :binary_id) and
+                 (g.state in ["potentially_issued", "unknown_needs_readback"] or
+                    (g.state == "dispatch_admitted" and
+                       (is_nil(r.id) or r.state not in ["claimed", "running"] or is_nil(l.run_id) or
+                          l.claim_id != r.claim_id or l.expires_at <= ^now))))
+          )
+      end
+
+    from(g in filtered,
+      order_by: [asc: g.updated_at, asc: g.inserted_at, asc: g.id],
+      limit: ^limit,
+      select: map(g, ^@columns)
+    )
+    |> Repo.all()
+    |> Enum.map(fn row -> row |> normalize_row() |> Grants.attach_human_grant() end)
+  end
+
+  @doc "Returns intents for a task in creation order."
+  @spec for_task(String.t()) :: [map()]
+  def for_task(task_id) do
+    from(g in "gdd_stage_intents",
+      where: g.task_id == type(^task_id, :binary_id),
+      order_by: [asc: g.inserted_at, asc: g.id],
+      select: map(g, ^@columns)
+    )
+    |> Repo.all()
+    |> Enum.map(&normalize_row/1)
+  end
+
+  @doc "True when any intent or PR review for the task still needs readback or settlement."
+  @spec unresolved?(String.t()) :: boolean()
+  def unresolved?(task_id) do
+    Repo.exists?(
+      from(g in "gdd_stage_intents",
+        where: g.task_id == type(^task_id, :binary_id) and g.state in ^@unresolved_states
+      )
+    ) or
+      Repo.exists?(
+        from(r in "pr_review_requests",
+          where: r.task_id == type(^task_id, :binary_id) and r.state in ^@unresolved_states
+        )
+      )
+  end
+
+  @doc "Authoritative run verification shared by admission and effect-receipt settlement."
+  @spec verify_admitted_run!(map(), map(), String.t(), String.t() | nil, keyword()) :: :ok
+  def verify_admitted_run!(task, intent, instance_id, run_id, opts \\ [])
+  def verify_admitted_run!(_task, _intent, _instance_id, nil, _opts), do: Repo.rollback(:ownership_lost)
+
+  def verify_admitted_run!(task, intent, instance_id, run_id, opts) do
+    task_bin = Ecto.UUID.dump!(task.id)
+    run_bin = Support.dump_uuid(run_id)
+    now = Support.now()
+
+    allow_terminal_state =
+      Keyword.get(opts, :allow_terminal_state) ||
+        if(Keyword.get(opts, :allow_failed_terminal, false), do: "failed")
+
+    run =
+      Repo.one(
+        from(r in "runs",
+          join: e in "execution_requests",
+          on: e.id == r.execution_request_id,
+          left_join: wr in "workrooms",
+          on: wr.id == e.workroom_id,
+          join: l in "leases",
+          on: l.run_id == r.id,
+          where: r.id == ^run_bin,
+          select: %{
+            instance_id: r.instance_id,
+            state: r.state,
+            generation: r.generation,
+            claim_id: r.claim_id,
+            subject_commit_oid: r.subject_commit_oid,
+            bundle_revision_id: r.bundle_revision_id,
+            current_generation: e.current_generation,
+            task_id: coalesce(e.task_id, wr.task_id),
+            kind: e.kind,
+            stage: e.stage,
+            disposition: e.disposition,
+            lease_claim_id: l.claim_id,
+            lease_expires_at: l.expires_at
+          },
+          lock: fragment("FOR UPDATE OF ?, ?, ?", r, e, l)
+        )
+      )
+
+    allowed_kinds = allowed_request_kinds_for_stage(intent.stage)
+
+    # P1-02: Require a non-nil frozen bundle_revision_id matching the intent (never nil == nil!).
+    bundle_matches? =
+      is_binary(intent.bundle_revision_id) and
+        not is_nil(run && run.bundle_revision_id) and
+        Support.uuid_string(run.bundle_revision_id) == intent.bundle_revision_id
+
+    # P1-01: Allow durable replay of a stage effect receipt matching the exact terminal
+    # state of its owning run (`failed` receipt for a `failed` run, or `succeeded` receipt
+    # for a `succeeded` run), preserving instance/task/stage/subject/bundle/generation/claim fences.
+    terminal_replay_ok? = is_binary(allow_terminal_state) and not is_nil(run) and run.state == allow_terminal_state
+
+    run_state_ok? =
+      not is_nil(run) and
+        (run.state in ["claimed", "running"] or terminal_replay_ok?)
+
+    lease_ok? =
+      not is_nil(run) and run.lease_claim_id == run.claim_id and
+        (terminal_replay_ok? or not DateTime.after?(now, run.lease_expires_at))
+
+    if is_nil(run) or
+         Support.uuid_string(run.instance_id) != instance_id or
+         run.task_id != task_bin or
+         not run_state_ok? or
+         run.kind not in allowed_kinds or
+         run.stage != intent.stage or
+         run.disposition != "stage" or
+         not is_binary(run.subject_commit_oid) or
+         run.subject_commit_oid != intent.subject_commit_oid or
+         not bundle_matches? or
+         run.generation != run.current_generation or
+         not lease_ok? do
+      Repo.rollback(:ownership_lost)
+    end
+
+    :ok
+  end
+
+  @doc false
+  def authoritative_tuple_matches?(task, tuple) do
+    # P1-02: Mode 2 authority path MUST freeze non-nil contract_rev, check_policy_sha256,
+    # AND active_bundle_revision_id (NEVER allowing nil == nil to satisfy bundle equality!).
+    contract_ok? =
+      is_integer(task.current_contract_rev) and task.current_contract_rev >= 1 and
+        task.current_contract_rev == tuple.contract_rev
+
+    policy_ok? =
+      is_binary(task.check_policy_sha256) and byte_size(task.check_policy_sha256) == 32 and
+        task.check_policy_sha256 == tuple.check_policy_sha256
+
+    bundle_ok? =
+      is_binary(task.active_bundle_revision_id) and is_binary(tuple.bundle_revision_id) and
+        task.active_bundle_revision_id == tuple.bundle_revision_id
+
+    contract_ok? and policy_ok? and bundle_ok?
+  end
+
+  @doc """
+  True when an incoming final receipt is idempotently equivalent to the stored final
+  state — either byte-identical, OR monotonic readback/fresh-ACK equivalence between
+  `succeeded` (`created`) and `already_issued` (`found`) for the EXACT same verified
+  effect (`provider`, `pr_number`, `head_oid`/`subject_commit_oid`, `source_ref`, `base_ref`,
+  `remote_url`/`actor`) (P1-05).
+  """
+  @spec equivalent_final_receipt?(map(), String.t(), map()) :: boolean()
+  def equivalent_final_receipt?(intent, incoming_state, incoming_receipt) when is_map(incoming_receipt) do
+    stored_receipt = intent.remote_receipt || %{}
+
+    cond do
+      intent.state == incoming_state and
+          CanonicalJson.sha256(stored_receipt) == CanonicalJson.sha256(incoming_receipt) ->
+        true
+
+      intent.state in @positive_states and incoming_state in @positive_states and
+          validate_receipt(intent.stage, incoming_state, intent.subject_commit_oid, incoming_receipt) == :ok ->
+        positive_effects_equivalent?(intent.stage, stored_receipt, incoming_receipt)
+
+      true ->
+        false
+    end
+  end
+
+  def equivalent_final_receipt?(_intent, _state, _receipt), do: false
+
+  defp positive_effects_equivalent?("publish", stored, incoming) do
+    Enum.all?(
+      ~w(provider pr_number head_oid source_ref base_ref remote_url),
+      &(Map.get(stored, &1) == Map.get(incoming, &1))
+    ) and
+      normalized_actor(Map.get(stored, "actor")) == normalized_actor(Map.get(incoming, "actor")) and
+      Map.get(stored, "outcome") in ~w(created updated found) and
+      Map.get(incoming, "outcome") in ~w(created updated found)
+  end
+
+  defp positive_effects_equivalent?(_stage, stored, incoming),
+    do: CanonicalJson.sha256(stored) == CanonicalJson.sha256(incoming)
+
+  defp normalized_actor(value) when is_binary(value), do: value |> String.trim() |> String.downcase()
+  defp normalized_actor(nil), do: nil
+  defp normalized_actor(other), do: other
+
+  defp envelope_matches_intent?(nil, _intent), do: true
+  defp envelope_matches_intent?(%{} = env, intent), do: Grants.envelope_matches_intent?(env, intent)
+  defp normalize_destination(dest), do: Grants.normalize_destination(dest)
+  defp valid_publish_destination?(dest), do: Grants.valid_publish_destination?(dest)
+
+  defp active_sender_lease_live?(%{admitted_run_id: nil}), do: false
+
+  defp active_sender_lease_live?(%{admitted_run_id: run_id}) do
+    now = Support.now()
+
+    Repo.exists?(
+      from(r in "runs",
+        join: l in "leases",
+        on: l.run_id == r.id,
+        where:
+          r.id == type(^run_id, :binary_id) and
+            r.state in ["claimed", "running"] and
+            l.claim_id == r.claim_id and
+            l.expires_at > ^now
+      )
+    )
+  end
+
+  defp allowed_request_kinds_for_stage("gates"), do: ["gate_check"]
+  defp allowed_request_kinds_for_stage("publish"), do: ["external_effect"]
+  defp allowed_request_kinds_for_stage(stage) when stage in ["implement", "simplify", "review"], do: ["gdd_stage"]
+  defp allowed_request_kinds_for_stage(_stage), do: []
+
+  defp lock_task_and_intent!(intent_uuid) do
+    peek =
+      Repo.one(
+        from(g in "gdd_stage_intents",
+          where: g.id == type(^intent_uuid, :binary_id),
+          select: %{task_id: g.task_id}
+        )
+      )
+
+    if is_nil(peek), do: Repo.rollback(:intent_not_found)
+
+    task_id = Support.uuid_string(peek.task_id)
+    task = Support.lock_task!(task_id)
+
+    case Repo.one(
+           from(g in "gdd_stage_intents",
+             where: g.id == type(^intent_uuid, :binary_id) and g.task_id == type(^task_id, :binary_id),
+             select: map(g, ^@columns),
+             lock: "FOR UPDATE"
+           )
+         ) do
+      nil -> Repo.rollback(:intent_not_found)
+      intent -> {task, normalize_row(intent)}
+    end
+  end
+
+  defp normalize_attrs(attrs) do
+    task_id = Support.attr(attrs, :task_id)
+    check_policy = Support.attr(attrs, :check_policy_sha256)
+    bundle = Support.attr(attrs, :bundle_revision_id)
+
+    with {:ok, task_id} <- cast_uuid(task_id),
+         {:ok, bundle_id} <- cast_uuid(bundle),
+         {:ok, check_policy} <- normalize_hex32(check_policy),
+         mode_generation when is_integer(mode_generation) and mode_generation >= 1 <-
+           Support.attr(attrs, :mode_generation),
+         stage when stage in @stages <- Support.attr(attrs, :stage),
+         subject when is_binary(subject) <- Support.attr(attrs, :subject_commit_oid),
+         true <- Regex.match?(@oid_regex, subject),
+         contract_rev when is_integer(contract_rev) and contract_rev >= 1 <- Support.attr(attrs, :contract_rev),
+         destination = normalize_destination(Support.attr(attrs, :destination)),
+         true <- stage != "publish" or valid_publish_destination?(destination) do
+      base = %{
+        task_id: task_id,
+        mode_generation: mode_generation,
+        stage: stage,
+        subject_commit_oid: subject,
+        contract_rev: contract_rev,
+        check_policy_sha256: check_policy,
+        bundle_revision_id: bundle_id,
+        admitted_instance_id: nil,
+        admitted_run_id: nil,
+        destination: destination,
+        remote_receipt: nil
+      }
+
+      # Server ALWAYS derives canonical action_key from normalized server-owned fields.
+      derived_key = action_key(base)
+
+      case Support.attr(attrs, :action_key) do
+        nil ->
+          {:ok, Map.put(base, :action_key, derived_key)}
+
+        ^derived_key ->
+          {:ok, Map.put(base, :action_key, derived_key)}
+
+        _supplied_mismatch ->
+          {:error, :action_key_mismatch}
+      end
+    else
+      _other -> {:error, :invalid_intent}
+    end
+  end
+
+  defp dump(attrs) do
+    %{
+      task_id: Ecto.UUID.dump!(attrs.task_id),
+      mode_generation: attrs.mode_generation,
+      stage: attrs.stage,
+      subject_commit_oid: attrs.subject_commit_oid,
+      contract_rev: attrs.contract_rev,
+      check_policy_sha256: attrs.check_policy_sha256,
+      bundle_revision_id: Support.dump_uuid(attrs.bundle_revision_id),
+      admitted_instance_id: Support.dump_uuid(attrs.admitted_instance_id),
+      admitted_run_id: Support.dump_uuid(attrs.admitted_run_id),
+      action_key: attrs.action_key,
+      state: attrs.state,
+      destination: attrs.destination,
+      remote_receipt: attrs.remote_receipt,
+      inserted_at: attrs.inserted_at,
+      updated_at: attrs.updated_at
+    }
+  end
+
+  defp normalize_row(intent) when is_map(intent) do
+    %{
+      id: Support.uuid_string(intent.id),
+      task_id: Support.uuid_string(intent.task_id),
+      mode_generation: intent.mode_generation,
+      stage: intent.stage,
+      subject_commit_oid: intent.subject_commit_oid,
+      contract_rev: intent.contract_rev,
+      check_policy_sha256: intent.check_policy_sha256,
+      bundle_revision_id: Support.uuid_string(intent.bundle_revision_id),
+      admitted_instance_id: Support.uuid_string(intent.admitted_instance_id),
+      admitted_run_id: Support.uuid_string(intent.admitted_run_id),
+      action_key: intent.action_key,
+      state: intent.state,
+      destination: Map.get(intent, :destination),
+      human_grant: Map.get(intent, :human_grant),
+      remote_receipt: Map.get(intent, :remote_receipt)
+    }
+  end
+
+  defp unwrap({:ok, {value, tag}}), do: {:ok, value, tag}
+  defp unwrap({:error, reason}), do: {:error, reason}
+
+  defp cast_uuid(value) when is_binary(value), do: Ecto.UUID.cast(value)
+  defp cast_uuid(_value), do: :error
+
+  defp optional_uuid(nil), do: {:ok, nil}
+  defp optional_uuid(value) when is_binary(value), do: Ecto.UUID.cast(value)
+  defp optional_uuid(_value), do: :error
+
+  defp normalize_hex32(value) when is_binary(value) and byte_size(value) == 32, do: {:ok, value}
+  defp normalize_hex32(value) when is_binary(value) and byte_size(value) == 64, do: Base.decode16(value, case: :mixed)
+  defp normalize_hex32(_value), do: :error
+
+  defp hex(value) when is_binary(value) and byte_size(value) == 32, do: Base.encode16(value, case: :lower)
+  defp hex(value) when is_binary(value), do: String.downcase(value)
+end

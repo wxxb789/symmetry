@@ -52,17 +52,23 @@ defmodule SymmetryControlWeb.Router do
     get "/auth/config", AuthConfigController, :show
     post "/instances/enroll", InstanceController, :enroll
     post "/instances/:instance_id/re-enroll", InstanceController, :re_enroll
+    post "/webhooks/github", WebhookController, :github
+    post "/webhooks/azure-devops", WebhookController, :azure_devops
   end
 
   scope "/api/v2", SymmetryControlWeb do
     pipe_through [:api, :user_session_privileged, :csrf]
 
     post "/instances/:instance_id/revoke", InstanceController, :revoke
+    post "/instances/:instance_id/poster-authorization", InstanceController, :authorize_poster
+    post "/instances/:instance_id/vcs-custody-attestation", InstanceController, :attest_vcs_custody
     post "/harness/bundles", HarnessController, :publish
     post "/instances/:instance_id/harness/approvals", HarnessController, :approve
     post "/harness/merge-proposals/:proposal_id/consent", HarnessController, :consent
     post "/tasks/:task_id/driver", TaskController, :take_driver
     post "/tasks/:task_id/pause-takeover", TaskController, :pause_take_over
+    post "/tasks/:task_id/gdd", TaskController, :gdd
+    post "/tasks/:task_id/gdd/human-grants", GddController, :grant_confirmation
     post "/tasks/:task_id/switch", TaskController, :switch_agent
     post "/tasks/:task_id/artifacts", WorkroomController, :pin_artifact
     post "/relay-transfers/:transfer_id/consent", WorkroomController, :consent_relay_transfer
@@ -85,6 +91,15 @@ defmodule SymmetryControlWeb.Router do
     post "/archive/ingest", ArchiveController, :ingest
     put "/receipts/stop-proof/:switch_id", RunController, :stop_proof
     put "/receipts/effects/:action_key", RunController, :effect_receipt
+    put "/receipts/pr-reviews/:action_key", PrReviewController, :receipt
+    get "/pr-reviews/pending", PrReviewController, :pending
+    post "/pr-reviews/:request_id/admit", PrReviewController, :admit
+    get "/gdd/intents/pending", GddController, :pending
+    get "/gdd/stage-requests/pending", GddController, :stage_requests
+    post "/gdd/runs/:run_id/freeze-subject", GddController, :freeze_subject
+    post "/gdd/intents", GddController, :create
+    post "/gdd/intents/:intent_id/admit", GddController, :admit
+    post "/gdd/intents/:intent_id/reconcile", GddController, :reconcile
     put "/instances/:instance_id/worktrees/:local_worktree_id", WorktreeController, :register
     post "/instances/:instance_id/heartbeat", WorktreeController, :heartbeat
     post "/instances/:instance_id/worktree-claims", WorktreeController, :claim

@@ -132,6 +132,12 @@ defmodule SymmetryControl.Workrooms.Admission do
             access_mode: request.access_mode,
             epoch_id: request.epoch_id,
             harness_session_id: seeded_session,
+            subject_commit_oid:
+              if(request.stage in ["implement", "simplify"],
+                do: nil,
+                else: request.seed_payload && request.seed_payload["subject_commit_oid"]
+              ),
+            bundle_revision_id: Support.dump_uuid(request.seed_payload && request.seed_payload["bundle_revision_id"]),
             seed_room_seq: seed_room_seq,
             seed_sha256: seed_sha256,
             seed_redaction_version: room.redaction_version,
@@ -179,6 +185,7 @@ defmodule SymmetryControl.Workrooms.Admission do
           "target_agent_profile" => request.target_agent_profile,
           "access_mode" => request.access_mode,
           "kind" => request.kind,
+          "stage" => request.stage,
           "generation" => generation,
           "claim_id" => claim_id,
           "runtime_epoch" => 0,
@@ -310,6 +317,7 @@ defmodule SymmetryControl.Workrooms.Admission do
           workroom_id: e.workroom_id,
           task_id: e.task_id,
           kind: e.kind,
+          stage: e.stage,
           disposition: e.disposition,
           access_mode: e.access_mode,
           target_agent_profile: e.target_agent_profile,

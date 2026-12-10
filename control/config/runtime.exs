@@ -250,6 +250,53 @@ dream_model_pricing =
       end
   end
 
+pr_review_enabled = System.get_env("SYMMETRY_PR_REVIEW_ENABLED") == "1"
+pr_review_endpoint = blank_to_nil.(System.get_env("SYMMETRY_PR_REVIEW_ENDPOINT"))
+pr_review_api_key = blank_to_nil.(System.get_env("SYMMETRY_PR_REVIEW_API_KEY"))
+pr_review_model = blank_to_nil.(System.get_env("SYMMETRY_PR_REVIEW_MODEL"))
+pr_review_poster_actor = blank_to_nil.(System.get_env("SYMMETRY_PR_REVIEW_POSTER_ACTOR"))
+
+pr_review_automation_actors =
+  "SYMMETRY_PR_REVIEW_AUTOMATION_ACTORS"
+  |> System.get_env("")
+  |> String.split(",", trim: true)
+  |> Enum.map(&String.trim/1)
+
+pr_review_exportable_docs =
+  "SYMMETRY_PR_REVIEW_EXPORTABLE_DOCS"
+  |> System.get_env("")
+  |> String.split(",", trim: true)
+  |> Enum.map(&String.trim/1)
+
+pr_review_providers =
+  %{}
+  |> then(fn map ->
+    case blank_to_nil.(System.get_env("SYMMETRY_PR_REVIEW_GITHUB_TOKEN")) do
+      nil ->
+        map
+
+      token ->
+        Map.put(map, :github, %{
+          base_url: blank_to_nil.(System.get_env("SYMMETRY_PR_REVIEW_GITHUB_BASE_URL")) || "https://api.github.com",
+          token: token
+        })
+    end
+  end)
+  |> then(fn map ->
+    case blank_to_nil.(System.get_env("SYMMETRY_PR_REVIEW_AZURE_TOKEN")) do
+      nil ->
+        map
+
+      token ->
+        Map.put(map, :azure_devops, %{
+          base_url: blank_to_nil.(System.get_env("SYMMETRY_PR_REVIEW_AZURE_BASE_URL")) || "https://dev.azure.com",
+          token: token,
+          organization: blank_to_nil.(System.get_env("SYMMETRY_PR_REVIEW_AZURE_ORG")),
+          project: blank_to_nil.(System.get_env("SYMMETRY_PR_REVIEW_AZURE_PROJECT"))
+        })
+    end
+  end)
+
 config :symmetry_control, :vault_keys,
   primary: %{id: primary_key_id, key: primary_key},
   retired: Enum.map(Enum.zip(retired_key_ids, retired_keys), fn {id, key} -> %{id: id, key: key} end)
@@ -288,3 +335,26 @@ if dream_model_url || dream_model_api_key || dream_model_name || dream_model_pri
 
   config :symmetry_control, :dreaming, dream_opts
 end
+
+if config_env() != :test do
+  config :symmetry_control, :pr_review,
+    enabled: pr_review_enabled,
+    endpoint: pr_review_endpoint,
+    api_key: pr_review_api_key,
+    model: pr_review_model,
+    poster_actor: pr_review_poster_actor,
+    automation_actors: pr_review_automation_actors,
+    exportable_to_pr_review: pr_review_exportable_docs,
+    providers: pr_review_providers
+end
+
+trusted_proxies =
+  "SYMMETRY_WEBHOOK_TRUSTED_PROXIES"
+  |> System.get_env("")
+  |> String.split(",", trim: true)
+  |> Enum.map(&String.trim/1)
+  |> Enum.reject(&(&1 == ""))
+
+config :symmetry_control, :webhooks,
+  trusted_proxies: trusted_proxies,
+  allow_insecure_loopback: config_env() == :test and System.get_env("SYMMETRY_TEST_ALLOW_HTTP_WEBHOOK") == "1"

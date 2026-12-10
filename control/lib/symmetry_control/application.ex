@@ -4,11 +4,13 @@ defmodule SymmetryControl.Application do
   use Application
 
   alias SymmetryControl.Accounts.EntraJwks
+  alias SymmetryControl.PrReview.Worker, as: PrReviewWorker
 
   @impl true
   def start(_type, _args) do
     validate_settings!()
     EntraJwks.attach_telemetry()
+    PrReviewWorker.attach_telemetry()
 
     children =
       [

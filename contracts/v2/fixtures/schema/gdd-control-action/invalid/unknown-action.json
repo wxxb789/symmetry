@@ -1,0 +1,6 @@
+{
+  "schema_version": "symmetry.v2.gdd_control_action",
+  "action": "force_merge",
+  "expected_driver_revision": 4,
+  "expected_mode_generation": 2
+}

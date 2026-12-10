@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/pr-review-result.schema.json",
+  "title": "Tool-Free PR Review Result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "packet_id", "summary_markdown", "findings"],
+  "properties": {
+    "schema_version": {"const": "symmetry.v2.pr_review_result"},
+    "packet_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "summary_markdown": {"type": "string", "minLength": 1, "maxLength": 16384},
+    "findings": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "line", "severity", "body"],
+        "properties": {
+          "path": {"type": "string", "minLength": 1, "maxLength": 512},
+          "line": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+          "severity": {"type": "string", "enum": ["info", "low", "medium", "high", "critical"]},
+          "body": {"type": "string", "minLength": 1, "maxLength": 4096}
+        }
+      }
+    }
+  }
+}

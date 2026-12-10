@@ -235,11 +235,24 @@ CREATE TABLE IF NOT EXISTS relay_recovery_journals (
   payload BLOB NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS external_effect_journals (
+  action_key TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  destination_json TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL
+);
 `
 	if _, err := s.writeDB.ExecContext(ctx, baseTables); err != nil {
 		return fmt.Errorf("apply schema: %w", classify(err))
 	}
 
+	if err := s.ensureColumn(ctx, "external_effect_journals", "destination_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	if err := s.ensureColumn(ctx, "switch_seed_attempts", "losses_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
@@ -725,7 +738,49 @@ FROM outbox WHERE acked_at IS NULL ORDER BY created_at, id LIMIT ?`, limit)
 		return nil, classify(err)
 	}
 	defer rows.Close()
+	return scanOutboxRows(rows)
+}
 
+// PendingOutboxByKindPrefix lists up to limit unacknowledged effects whose `kind` starts
+// with prefix, filtered in SQL BEFORE LIMIT so unrelated older rows can never mask them.
+func (s *Store) PendingOutboxByKindPrefix(ctx context.Context, prefix string, limit int) ([]OutboxItem, error) {
+	return s.PendingOutboxByKindPrefixAfter(ctx, prefix, time.Time{}, "", limit)
+}
+
+// PendingOutboxByKindPrefixAfter lists up to limit unacknowledged effects whose `kind`
+// starts with prefix strictly after the `(afterCreatedAt, afterID)` keyset cursor,
+// allowing callers to paginate past deferred/transiently failing rows without head-of-line blocking.
+func (s *Store) PendingOutboxByKindPrefixAfter(ctx context.Context, prefix string, afterCreatedAt time.Time, afterID string, limit int) ([]OutboxItem, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	upper := prefix + "\xff"
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if afterID == "" {
+		rows, err = s.readDB.QueryContext(ctx, `
+SELECT id, kind, payload, created_at, attempts
+FROM outbox
+WHERE acked_at IS NULL AND kind >= ? AND kind < ?
+ORDER BY created_at, id LIMIT ?`, prefix, upper, limit)
+	} else {
+		afterStr := formatTime(afterCreatedAt)
+		rows, err = s.readDB.QueryContext(ctx, `
+SELECT id, kind, payload, created_at, attempts
+FROM outbox
+WHERE acked_at IS NULL AND kind >= ? AND kind < ? AND (created_at > ? OR (created_at = ? AND id > ?))
+ORDER BY created_at, id LIMIT ?`, prefix, upper, afterStr, afterStr, afterID, limit)
+	}
+	if err != nil {
+		return nil, classify(err)
+	}
+	defer rows.Close()
+	return scanOutboxRows(rows)
+}
+
+func scanOutboxRows(rows *sql.Rows) ([]OutboxItem, error) {
 	var items []OutboxItem
 	for rows.Next() {
 		var item OutboxItem
@@ -733,9 +788,11 @@ FROM outbox WHERE acked_at IS NULL ORDER BY created_at, id LIMIT ?`, limit)
 		if err := rows.Scan(&item.ID, &item.Kind, &item.Payload, &createdAt, &item.Attempts); err != nil {
 			return nil, classify(err)
 		}
-		if item.CreatedAt, err = parseTime(createdAt); err != nil {
+		created, err := parseTime(createdAt)
+		if err != nil {
 			return nil, err
 		}
+		item.CreatedAt = created
 		items = append(items, item)
 	}
 	return items, classify(rows.Err())
@@ -774,20 +831,7 @@ ORDER BY created_at, id LIMIT ?`, afterStr, afterStr, afterID, limit)
 		return nil, classify(err)
 	}
 	defer rows.Close()
-
-	var items []OutboxItem
-	for rows.Next() {
-		var item OutboxItem
-		var createdAt string
-		if err := rows.Scan(&item.ID, &item.Kind, &item.Payload, &createdAt, &item.Attempts); err != nil {
-			return nil, classify(err)
-		}
-		if item.CreatedAt, err = parseTime(createdAt); err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	return items, classify(rows.Err())
+	return scanOutboxRows(rows)
 }
 
 // AckOutbox marks an effect acknowledged; repeated acks are harmless.

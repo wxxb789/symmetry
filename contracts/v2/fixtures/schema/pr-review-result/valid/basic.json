@@ -1,0 +1,13 @@
+{
+  "schema_version": "symmetry.v2.pr_review_result",
+  "packet_id": "0193ad11-0000-7000-8000-000000000010",
+  "summary_markdown": "One medium finding on the new export.",
+  "findings": [
+    {
+      "path": "src/a.ts",
+      "line": 1,
+      "severity": "medium",
+      "body": "Exported constant is not used; confirm the API surface is intended."
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
-  # The 1,000-run stateful property holds one sandbox owner for its whole runtime, so its
+  # Each stateful property batch holds one sandbox owner for its whole runtime, so the
   # connection-ownership window must outlast the test's own 900 s budget; a shorter window
   # expires mid-run and surfaces as an unrelated "cannot find ownership process" error.
   use SymmetryControl.DataCase, async: false, ownership_timeout: 1_000_000
@@ -16,27 +16,35 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   @proof %{"wait_stopped" => true, "os_mechanism" => "windows_job_object"}
 
   @max_runs 1_000
+  # Split the 1,000 generated sequences into independent batches. Each batch still executes
+  # stateful runs against the real PostgreSQL transaction boundaries, but a fresh sandbox
+  # transaction bounds per-test accumulated data and wall time, so a saturated shared runner
+  # can no longer blow a single test's budget (observed: 3 to 30 min for the identical
+  # revision on GitHub-hosted runners with all batches sharing one transaction).
+  @runs_per_batch 100
 
-  @tag timeout: 900_000
-  test "stateful invariants I1-I4 over generated valid room and switch sequences" do
-    check all(
-            max_hops <- integer(0..5),
-            choices <- list_of(integer(0..999), min_length: 2, max_length: 14),
-            max_runs: @max_runs
-          ) do
-      # Each StreamData run executes against real independent PostgreSQL transactions
-      # (via Ecto Sandbox shared mode) so domain transactions that roll back on conflict
-      # (competing room claims, premature switch completion) exercise real transaction boundaries (P2-08).
-      world = world!(max_hops)
-      model = initial_model(world, max_hops)
+  for batch <- 0..(div(@max_runs, @runs_per_batch) - 1) do
+    @tag timeout: 900_000
+    test "stateful invariants I1-I4 over generated valid room and switch sequences (batch #{batch + 1})" do
+      check all(
+              max_hops <- integer(0..5),
+              choices <- list_of(integer(0..999), min_length: 2, max_length: 14),
+              max_runs: @runs_per_batch
+            ) do
+        # Each StreamData run executes against real independent PostgreSQL transactions
+        # (via Ecto Sandbox shared mode) so domain transactions that roll back on conflict
+        # (competing room claims, premature switch completion) exercise real transaction boundaries (P2-08).
+        world = world!(max_hops)
+        model = initial_model(world, max_hops)
 
-      final =
-        Enum.reduce(choices, model, fn choice, model ->
-          operation = choose(available(model), choice)
-          apply_operation(operation, model, world)
-        end)
+        final =
+          Enum.reduce(choices, model, fn choice, model ->
+            operation = choose(available(model), choice)
+            apply_operation(operation, model, world)
+          end)
 
-      assert_consistent!(final, world)
+        assert_consistent!(final, world)
+      end
     end
   end
 

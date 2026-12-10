@@ -67,28 +67,7 @@ defmodule SymmetryControl.Workrooms.Messages do
         if room.task_id do
           %{replayed: true, workroom: room, task_id: room.task_id}
         else
-          project_uuid = Support.uuid!(room.project_id)
-
-          project =
-            Repo.one(
-              from(p in "projects",
-                where: p.id == type(^project_uuid, :binary_id),
-                select: %{id: p.id},
-                lock: "FOR UPDATE"
-              )
-            )
-
-          if is_nil(project), do: Repo.rollback(:project_not_found)
-
-          number =
-            from(t in "tasks",
-              where: t.project_id == type(^project_uuid, :binary_id),
-              select: max(t.number)
-            )
-            |> Repo.one()
-            |> Kernel.||(0)
-            |> Kernel.+(1)
-
+          number = Support.next_project_task_number!(room.project_id)
           task_id = Ecto.UUID.generate()
 
           Repo.insert_all("tasks", [

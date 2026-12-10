@@ -943,27 +943,14 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "")
 	bundlePath := filepath.Join(t.TempDir(), "consented.bundle")
 	var stageOut bytes.Buffer
-	if err := runWorkroomStageRelay(ctx, []string{
-		"--path", srcRepo,
-		"--task", taskID,
-		"--target-instance", testInstanceID,
-		"--state", statePath,
-	}, &stageOut); err != nil {
+	if err := runWorkroomStageRelay(ctx, []string{"--path", srcRepo, "--task", taskID, "--target-instance", testInstanceID, "--state", statePath}, &stageOut); err != nil {
 		t.Fatalf("runWorkroomStageRelay: %v", err)
 	}
 	// R3 New P1 & P2-09: Exporting WITHOUT --transfer and importing WITHOUT --transfer MUST fail closed!
-	if err := runWorkroomStageRelay(ctx, []string{
-		"--path", srcRepo,
-		"--bundle-out", bundlePath,
-		"--state", statePath,
-	}, io.Discard); err == nil {
+	if err := runWorkroomStageRelay(ctx, []string{"--path", srcRepo, "--bundle-out", bundlePath, "--state", statePath}, io.Discard); err == nil {
 		t.Fatal("expected stage-relay --bundle-out without --transfer to fail closed")
 	}
-	if err := runWorkroomImportRelay(ctx, []string{
-		"--path", destRepo,
-		"--bundle", bundlePath,
-		"--state", statePath,
-	}, io.Discard); err == nil {
+	if err := runWorkroomImportRelay(ctx, []string{"--path", destRepo, "--bundle", bundlePath, "--state", statePath}, io.Discard); err == nil {
 		t.Fatal("expected import-relay without --transfer to fail closed")
 	}
 

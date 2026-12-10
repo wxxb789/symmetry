@@ -136,9 +136,24 @@ defmodule SymmetryControlWeb.RunController do
   end
 
   def effect_receipt(conn, %{"action_key" => action_key}) do
-    case ContractRequest.decode(conn, :receipts) do
-      {:ok, %{"schema_version" => "symmetry.v2.gdd_stage_receipt"} = body} ->
-        respond_receipt(conn, Runs.record_effect_receipt(action_key, body, conn.assigns.credential))
+    case ContractRequest.decode_map(conn) do
+      {:ok, %{"schema_version" => "symmetry.v2.gdd_publication_result"}} ->
+        case ContractRequest.decode(conn, :gdd_publication_result) do
+          {:ok, body} ->
+            respond_receipt(conn, Runs.record_effect_receipt(action_key, body, conn.assigns.credential))
+
+          {:error, code, message} ->
+            ContractRequest.malformed(conn, code, message)
+        end
+
+      {:ok, %{"schema_version" => "symmetry.v2.gdd_stage_receipt"}} ->
+        case ContractRequest.decode(conn, :receipts) do
+          {:ok, body} ->
+            respond_receipt(conn, Runs.record_effect_receipt(action_key, body, conn.assigns.credential))
+
+          {:error, code, message} ->
+            ContractRequest.malformed(conn, code, message)
+        end
 
       {:ok, _wrong_variant} ->
         error(conn, :bad_request, "invalid_receipt")
@@ -157,6 +172,11 @@ defmodule SymmetryControlWeb.RunController do
   defp respond_receipt(conn, {:error, :idempotency_conflict}), do: error(conn, :conflict, "idempotency_conflict")
   defp respond_receipt(conn, {:error, :ownership_lost}), do: error(conn, :conflict, "ownership_lost")
   defp respond_receipt(conn, {:error, :invalid_receipt}), do: error(conn, :bad_request, "invalid_receipt")
+
+  defp respond_receipt(conn, {:error, :unverified_readback}),
+    do: error(conn, :unprocessable_entity, "unverified_readback")
+
+  defp respond_receipt(conn, {:error, :head_oid_mismatch}), do: error(conn, :unprocessable_entity, "head_oid_mismatch")
 
   defp progress_attrs(%{"observed_room_seq" => seq, "runtime_epoch" => epoch}) do
     with {:ok, norm_seq} <- exact_integer(seq, 0),

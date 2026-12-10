@@ -417,8 +417,15 @@ func buildScrubbedChildEnv(accessMode, liveWorktreeDir, execDir string, extra []
 		}
 		k := kv[:idx]
 		v := kv[idx+1:]
+		upperK := strings.ToUpper(k)
+		// P1-04: Always strip ambient VCS publication tokens/askpass from coding turns
+		// so coding processes cannot reach isolated automation credentials.
+		switch upperK {
+		case "GH_TOKEN", "GITHUB_TOKEN", "AZURE_DEVOPS_EXT_PAT", "GIT_ASKPASS", "SSH_ASKPASS",
+			"SYMMETRY_GDD_GITHUB_TOKEN", "SYMMETRY_GDD_AZURE_TOKEN":
+			continue
+		}
 		if accessMode == "readonly" {
-			upperK := strings.ToUpper(k)
 			if upperK == "PWD" || upperK == "OLDPWD" || upperK == "GIT_DIR" || upperK == "GIT_WORK_TREE" || upperK == "GIT_INDEX_FILE" || upperK == "GIT_COMMON_DIR" {
 				continue
 			}

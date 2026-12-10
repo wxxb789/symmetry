@@ -698,6 +698,15 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     assert json_body(wrong_owner_stop)["error"] == "ownership_lost"
 
     # Task-bound stage runs for external-effect receipts.
+    policy_sha256 = :binary.copy(<<5>>, 32)
+
+    bundle_id = Ecto.UUID.dump!(SymmetryControl.GraphFixtures.bundle_revision())
+
+    Repo.update_all(
+      from(t in "tasks", where: t.id == ^task_id),
+      set: [check_policy_sha256: policy_sha256, active_bundle_revision_id: bundle_id]
+    )
+
     other_task_id =
       "tasks"
       |> Repo.insert_all(
@@ -711,68 +720,24 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     commit_oid = String.duplicate("a", 40)
     other_commit_oid = String.duplicate("b", 40)
 
-    publish_run =
+    mk_stage_run = fn tid, kind, stage, oid, bid ->
       run(instance_record, %{
-        task_id: task_id,
-        kind: "external_effect",
-        stage: "publish",
+        task_id: tid,
+        kind: kind,
+        stage: stage,
         disposition: "stage",
-        subject_commit_oid: commit_oid
+        subject_commit_oid: oid,
+        bundle_revision_id: bid
       })
+    end
 
-    gates_run =
-      run(instance_record, %{
-        task_id: task_id,
-        kind: "gate_check",
-        stage: "gates",
-        disposition: "stage",
-        subject_commit_oid: commit_oid
-      })
-
-    wrong_task_run =
-      run(instance_record, %{
-        task_id: other_task_id,
-        kind: "external_effect",
-        stage: "publish",
-        disposition: "stage",
-        subject_commit_oid: commit_oid
-      })
-
-    wrong_stage_run =
-      run(instance_record, %{
-        task_id: task_id,
-        kind: "gdd_stage",
-        stage: "simplify",
-        disposition: "stage",
-        subject_commit_oid: commit_oid
-      })
-
-    wrong_stage_kind_run =
-      run(instance_record, %{
-        task_id: task_id,
-        kind: "gdd_stage",
-        stage: "publish",
-        disposition: "stage",
-        subject_commit_oid: commit_oid
-      })
-
-    wrong_subject_run =
-      run(instance_record, %{
-        task_id: task_id,
-        kind: "external_effect",
-        stage: "publish",
-        disposition: "stage",
-        subject_commit_oid: other_commit_oid
-      })
-
-    nil_subject_run =
-      run(instance_record, %{
-        task_id: task_id,
-        kind: "external_effect",
-        stage: "publish",
-        disposition: "stage",
-        subject_commit_oid: nil
-      })
+    publish_run = mk_stage_run.(task_id, "external_effect", "publish", commit_oid, bundle_id)
+    gates_run = mk_stage_run.(task_id, "gate_check", "gates", commit_oid, bundle_id)
+    wrong_task_run = mk_stage_run.(other_task_id, "external_effect", "publish", commit_oid, nil)
+    wrong_stage_run = mk_stage_run.(task_id, "gdd_stage", "simplify", commit_oid, nil)
+    wrong_stage_kind_run = mk_stage_run.(task_id, "gdd_stage", "publish", commit_oid, nil)
+    wrong_subject_run = mk_stage_run.(task_id, "external_effect", "publish", other_commit_oid, nil)
+    nil_subject_run = mk_stage_run.(task_id, "external_effect", "publish", nil, nil)
 
     # Unadmitted (`pending`) external-effect intent MUST be rejected (not accepted without admission).
     unadmitted_key = "gdd:stage:publish:pending:#{System.unique_integer([:positive])}"
@@ -793,15 +758,10 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     unadmitted_resp =
       conn
       |> send_bearer(instance_token)
-      |> json_put("/api/v2/receipts/effects/#{unadmitted_key}", %{
-        "schema_version" => "symmetry.v2.gdd_stage_receipt",
-        "task_id" => Ecto.UUID.load!(task_id),
-        "stage" => "publish",
-        "subject_commit_oid" => commit_oid,
-        "state" => "succeeded",
-        "action_key" => unadmitted_key,
-        "remote_receipt" => %{"pr" => 41}
-      })
+      |> json_put(
+        "/api/v2/receipts/effects/#{unadmitted_key}",
+        gdd_effect_body(task_id, "publish", commit_oid, unadmitted_key, %{"pr" => 41})
+      )
 
     assert unadmitted_resp.status == 409
     assert json_body(unadmitted_resp)["error"] == "ownership_lost"
@@ -835,33 +795,25 @@ defmodule SymmetryControlWeb.RunTerminalTest do
         ] do
       bad_key = "gdd:stage:#{intent_stage}:#{label}:#{System.unique_integer([:positive])}"
 
-      Repo.insert_all("gdd_stage_intents", [
-        %{
-          task_id: task_id,
-          mode_generation: 1,
-          stage: intent_stage,
-          subject_commit_oid: commit_oid,
-          contract_rev: 1,
-          check_policy_sha256: :crypto.strong_rand_bytes(32),
-          admitted_instance_id: Ecto.UUID.dump!(instance_record.id),
-          admitted_run_id: Ecto.UUID.dump!(bad_run.run_id),
-          action_key: bad_key,
-          state: "dispatch_admitted"
-        }
-      ])
+      insert_admitted_intent!(
+        task_id,
+        intent_stage,
+        commit_oid,
+        :crypto.strong_rand_bytes(32),
+        nil,
+        instance_record.id,
+        bad_run.run_id,
+        bad_key,
+        "dispatch_admitted"
+      )
 
       bad_resp =
         conn
         |> send_bearer(instance_token)
-        |> json_put("/api/v2/receipts/effects/#{bad_key}", %{
-          "schema_version" => "symmetry.v2.gdd_stage_receipt",
-          "task_id" => Ecto.UUID.load!(task_id),
-          "stage" => intent_stage,
-          "subject_commit_oid" => commit_oid,
-          "state" => "succeeded",
-          "action_key" => bad_key,
-          "remote_receipt" => %{"pr" => 40}
-        })
+        |> json_put(
+          "/api/v2/receipts/effects/#{bad_key}",
+          gdd_effect_body(task_id, intent_stage, commit_oid, bad_key, %{"pr" => 40})
+        )
 
       assert bad_resp.status == 409
       assert json_body(bad_resp)["error"] == "ownership_lost"
@@ -871,30 +823,27 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     # and accepts authorized first delivery + exact replay.
     action_key = "gdd:stage:publish:#{System.unique_integer([:positive])}"
 
-    Repo.insert_all("gdd_stage_intents", [
-      %{
-        task_id: task_id,
-        mode_generation: 1,
-        stage: "publish",
-        subject_commit_oid: commit_oid,
-        contract_rev: 1,
-        check_policy_sha256: :crypto.strong_rand_bytes(32),
-        admitted_instance_id: Ecto.UUID.dump!(instance_record.id),
-        admitted_run_id: Ecto.UUID.dump!(publish_run.run_id),
-        action_key: action_key,
-        state: "dispatch_admitted"
-      }
-    ])
+    insert_admitted_intent!(
+      task_id,
+      "publish",
+      commit_oid,
+      policy_sha256,
+      bundle_id,
+      instance_record.id,
+      publish_run.run_id,
+      action_key,
+      "dispatch_admitted"
+    )
 
-    effect_body = %{
-      "schema_version" => "symmetry.v2.gdd_stage_receipt",
-      "task_id" => Ecto.UUID.load!(task_id),
-      "stage" => "publish",
-      "subject_commit_oid" => commit_oid,
-      "state" => "succeeded",
-      "action_key" => action_key,
-      "remote_receipt" => %{"pr" => 42}
+    pub_rcpt = %{
+      "provider" => "github",
+      "outcome" => "created",
+      "pr_number" => 42,
+      "head_oid" => commit_oid,
+      "verified_head_oid" => true
     }
+
+    effect_body = gdd_effect_body(task_id, "publish", commit_oid, action_key, pub_rcpt)
 
     wrong_instance_effect =
       conn
@@ -927,46 +876,69 @@ defmodule SymmetryControlWeb.RunTerminalTest do
     # Admitted intent in `running` state also accepts first delivery cleanly.
     running_key = "gdd:stage:gates:#{System.unique_integer([:positive])}"
 
-    Repo.insert_all("gdd_stage_intents", [
-      %{
-        task_id: task_id,
-        mode_generation: 1,
-        stage: "gates",
-        subject_commit_oid: commit_oid,
-        contract_rev: 1,
-        check_policy_sha256: :crypto.strong_rand_bytes(32),
-        admitted_instance_id: Ecto.UUID.dump!(instance_record.id),
-        admitted_run_id: Ecto.UUID.dump!(gates_run.run_id),
-        action_key: running_key,
-        state: "running"
-      }
-    ])
+    insert_admitted_intent!(
+      task_id,
+      "gates",
+      commit_oid,
+      policy_sha256,
+      bundle_id,
+      instance_record.id,
+      gates_run.run_id,
+      running_key,
+      "running"
+    )
 
     running_effect =
       conn
       |> send_bearer(instance_token)
-      |> json_put("/api/v2/receipts/effects/#{running_key}", %{
-        "schema_version" => "symmetry.v2.gdd_stage_receipt",
-        "task_id" => Ecto.UUID.load!(task_id),
-        "stage" => "gates",
-        "subject_commit_oid" => commit_oid,
-        "state" => "succeeded",
-        "action_key" => running_key,
-        "remote_receipt" => %{"passed" => true}
-      })
+      |> json_put(
+        "/api/v2/receipts/effects/#{running_key}",
+        gdd_effect_body(task_id, "gates", commit_oid, running_key, %{
+          "passed" => true,
+          "outcome" => "passed",
+          "verified_head_oid" => commit_oid
+        })
+      )
 
     assert running_effect.status == 200
     assert json_body(running_effect)["outcome"] == "accepted"
     assert other_instance.id != instance_record.id
   end
 
+  defp insert_admitted_intent!(task_id, stage, commit_oid, policy_sha256, bundle_id, instance_id, run_id, key, state) do
+    Repo.insert_all("gdd_stage_intents", [
+      %{
+        task_id: task_id,
+        mode_generation: 1,
+        stage: stage,
+        subject_commit_oid: commit_oid,
+        contract_rev: 1,
+        check_policy_sha256: policy_sha256,
+        bundle_revision_id: bundle_id,
+        admitted_instance_id: Ecto.UUID.dump!(instance_id),
+        admitted_run_id: Ecto.UUID.dump!(run_id),
+        action_key: key,
+        state: state
+      }
+    ])
+  end
+
   defp request_id(run) do
     Repo.one!(
-      from(r in "runs",
-        where: r.id == type(^run.run_id, :binary_id),
-        select: type(r.execution_request_id, :binary_id)
-      )
+      from(r in "runs", where: r.id == type(^run.run_id, :binary_id), select: type(r.execution_request_id, :binary_id))
     )
+  end
+
+  defp gdd_effect_body(task_id, stage, commit_oid, key, receipt) do
+    %{
+      "schema_version" => "symmetry.v2.gdd_stage_receipt",
+      "task_id" => Ecto.UUID.load!(task_id),
+      "stage" => stage,
+      "subject_commit_oid" => commit_oid,
+      "state" => "succeeded",
+      "action_key" => key,
+      "remote_receipt" => receipt
+    }
   end
 
   defp settle(conn, run, transition_id, overrides, opts \\ []) do

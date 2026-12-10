@@ -30,6 +30,9 @@ type daemonRuntime struct {
 	token      string
 	boundary   *egress.Boundary
 	custody    *scrubCustody
+	// prReviewPreferReadback alternates `prefer=readback` / `prefer=fresh` across
+	// consecutive Mode 3 poster polls at limit=1 so transient errors never starve the other queue (R3-P1-01).
+	prReviewPreferReadback bool
 }
 
 func openRuntime(ctx context.Context) (*daemonRuntime, error) {
