@@ -183,6 +183,7 @@ type RoomMessageRequest struct {
 	WorkroomID             string    `json:"workroom_id"`
 	TurnID                 string    `json:"turn_id"`
 	Body                   string    `json:"body"`
+	SilenceIntent          bool      `json:"silence_intent,omitempty"`
 	ClaimID                string    `json:"claim_id"`
 	Generation             int64     `json:"generation"`
 	BeforeHead             string    `json:"before_head,omitempty"`

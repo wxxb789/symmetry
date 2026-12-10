@@ -238,6 +238,7 @@ defmodule SymmetryControlWeb.RunController do
            |> Workrooms.publish_reply(run_id, conn.assigns.credential, %{
              turn_id: body["turn_id"],
              body: body["body"],
+             silence_intent: body["silence_intent"],
              claim_id: body["claim_id"],
              generation: body["generation"],
              thread_id: body["thread_id"],

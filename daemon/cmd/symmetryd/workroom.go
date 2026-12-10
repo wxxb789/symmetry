@@ -854,6 +854,7 @@ func executeAdmittedTurn(
 	// stream parser — NEVER trusting a child-writable JSON file to self-report `[]`!
 	mutatingTools, evidenceStatus := bridge.ObservedToolEvidence()
 	outcome.ObservedSessionID = bridge.ObservedNativeSessionID()
+	silenceIntent := replyBody == "NO_REPLY"
 	if processFailed {
 		if replyBody == "" || replyBody == "NO_REPLY" {
 			replyBody = fmt.Sprintf("Turn process exited with error: %v", waitErr)
@@ -888,6 +889,7 @@ func executeAdmittedTurn(
 		WorkroomID:             admitted.WorkroomID,
 		TurnID:                 turnID,
 		Body:                   replyBody,
+		SilenceIntent:          silenceIntent,
 		ClaimID:                admitted.ClaimID,
 		Generation:             admitted.Generation,
 		BeforeHead:             beforeSnap.HEAD,

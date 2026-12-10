@@ -562,6 +562,97 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
              })
   end
 
+  test "R14-01: failed/unobserved writer explicit NO_REPLY with Git mutations preserves visible failure and mutation receipt",
+       ctx do
+    writer_run =
+      run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, target_agent_profile: "codex", access_mode: "writer"})
+
+    claim(ctx.inst_a, ctx.wt_a, writer_run)
+    t_mut = start_turn(writer_run, %{turn_id: "turn-r14-fail-mut"})
+
+    head = String.duplicate("a", 40)
+    before_sha = String.duplicate("1", 64)
+    after_sha = String.duplicate("2", 64)
+
+    assert {:ok, receipt} =
+             Workrooms.publish_reply(ctx.room_a, writer_run.run_id, run_credential(writer_run), %{
+               turn_id: t_mut.turn_id,
+               body: "Turn process exited with error: exit status 1",
+               silence_intent: true,
+               before_head: head,
+               after_head: head,
+               before_status_sha256: before_sha,
+               after_status_sha256: after_sha,
+               before_content_sha256: before_sha,
+               after_content_sha256: after_sha,
+               mutated_files: 1,
+               mutation_evidence_status: "unknown"
+             })
+
+    refute receipt.silent
+    assert receipt.event["kind"] == "system_notice"
+    assert receipt.event["payload"]["notice"] == "writer_no_reply_mutation_receipt"
+    assert receipt.event["payload"]["mutated_files"] == 1
+    assert receipt.event["payload"]["evidence_verified"] == true
+    assert receipt.event["payload"]["failure_outcome"] == "Turn process exited with error: exit status 1"
+    assert receipt.event["payload"]["body"] =~ "codex modified 1 file without prose comment"
+    assert receipt.event["payload"]["body"] =~ "Turn process exited with error: exit status 1"
+
+    # Unchanged failed writer with silence_intent MUST NOT settle silently and persists visible failure.
+    Repo.update_all(
+      from(r in "runs", where: r.id == type(^writer_run.run_id, :binary_id)),
+      set: [observed_room_seq: receipt.room_seq]
+    )
+
+    t_clean_fail = start_turn(writer_run, %{turn_id: "turn-r14-fail-clean"})
+
+    assert {:ok, clean_fail} =
+             Workrooms.publish_reply(ctx.room_a, writer_run.run_id, run_credential(writer_run), %{
+               turn_id: t_clean_fail.turn_id,
+               body: "Turn process exited with error: exit status 1",
+               silence_intent: true,
+               before_head: head,
+               after_head: head,
+               before_status_sha256: before_sha,
+               after_status_sha256: before_sha,
+               before_content_sha256: before_sha,
+               after_content_sha256: before_sha,
+               mutated_files: 0,
+               mutation_evidence_status: "unknown"
+             })
+
+    refute clean_fail.silent
+    assert clean_fail.event["kind"] == "message"
+    assert clean_fail.event["payload"]["body"] == "Turn process exited with error: exit status 1"
+
+    # Failed readonly turn with silence_intent MUST NEVER settle silently!
+    ro_run =
+      run(ctx.inst_a, ctx.alice, ctx.room_a, %{
+        task_id: ctx.task_a,
+        target_agent_profile: "consultant",
+        access_mode: "readonly"
+      })
+
+    Repo.update_all(
+      from(r in "runs", where: r.id == type(^ro_run.run_id, :binary_id)),
+      set: [observed_room_seq: clean_fail.room_seq]
+    )
+
+    t_ro_fail = start_turn(ro_run, %{turn_id: "turn-r14-ro-fail"})
+
+    assert {:ok, ro_fail} =
+             Workrooms.publish_reply(ctx.room_a, ro_run.run_id, run_credential(ro_run), %{
+               turn_id: t_ro_fail.turn_id,
+               body: "Turn process exited with error: exit status 1",
+               silence_intent: true,
+               mutation_evidence_status: "unknown"
+             })
+
+    refute ro_fail.silent
+    assert ro_fail.event["kind"] == "message"
+    assert ro_fail.event["payload"]["body"] == "Turn process exited with error: exit status 1"
+  end
+
   defp setup_switch_wake(ctx, seeded_session) do
     wt = worktree(ctx.inst_b)
     t = task(ctx.project, ctx.bob, %{host_instance_id: ctx.inst_b.id, worktree_id: wt})

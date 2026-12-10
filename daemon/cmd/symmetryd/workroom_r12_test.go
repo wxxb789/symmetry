@@ -43,6 +43,18 @@ func runExtraWorkroomHelperMode(mode string) {
 		fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"NO_REPLY"}}`)
 		fmt.Println(`{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}`)
 		os.Exit(1)
+	case "fail_nonzero_writer_mutate_no_reply":
+		if _, err := io.ReadAll(os.Stdin); err != nil {
+			os.Exit(2)
+		}
+		if err := os.WriteFile("app.txt", []byte("mutated-before-nonzero-exit\n"), 0o600); err != nil {
+			os.Exit(3)
+		}
+		fmt.Println(`{"type":"thread.started","thread_id":"codex-wr-fail-sess"}`)
+		fmt.Println(`{"type":"turn.started"}`)
+		fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"NO_REPLY"}}`)
+		fmt.Println(`{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}`)
+		os.Exit(1)
 	}
 }
 
@@ -664,5 +676,37 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 	}
 	if published.ObservedNativeSession != "" || roOutcome.ObservedSessionID != "" {
 		t.Fatalf("failed readonly explicit NO_REPLY must NOT report observed native session, got (%q, %q)", published.ObservedNativeSession, roOutcome.ObservedSessionID)
+	}
+
+	// 8. R14-01: Failed writer process that modifies a tracked file, emits explicit `"NO_REPLY"`,
+	// and exits non-zero MUST send BOTH the rewritten visible failure outcome AND independent
+	// Git mutation evidence + SilenceIntent so Control retains the durable mutation receipt!
+	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "fail_nonzero_writer_mutate_no_reply")
+	published = control.RoomMessageRequest{}
+	publishedSeen = false
+	wrMutAdmitted := *admitted
+	wrMutAdmitted.AccessMode = "writer"
+	wrMutAdmitted.TargetAgentProfile = "codex"
+	wrMutOutcome, wrMutErr := executeAdmittedTurn(ctx, rtFail, &wrMutAdmitted, repo, "", "", "launch-fail-wr-mut", []string{codexWrapper}, sink, nil, io.Discard)
+	if wrMutErr != nil {
+		t.Fatalf("executeAdmittedTurn failed writer mutated explicit NO_REPLY returned transport error: %v", wrMutErr)
+	}
+	if !publishedSeen {
+		t.Fatal("expected room-message settlement on failed writer mutated explicit NO_REPLY")
+	}
+	if !strings.Contains(published.Body, "Turn process exited with error:") || strings.TrimSpace(published.Body) == "NO_REPLY" {
+		t.Fatalf("expected rewritten visible failure outcome body, got %q", published.Body)
+	}
+	if !published.SilenceIntent {
+		t.Fatalf("expected SilenceIntent=true when writer explicitly emitted NO_REPLY before failing, got %+v", published)
+	}
+	if published.MutatedFiles <= 0 || published.BeforeContentSHA256 == "" || published.AfterContentSHA256 == "" || published.BeforeContentSHA256 == published.AfterContentSHA256 || published.BeforeStatusSHA256 == published.AfterStatusSHA256 {
+		t.Fatalf("expected independent Git mutation evidence on failed writer turn, got %+v", published)
+	}
+	if published.MutationEvidenceStatus != "unknown" || published.MutatingTools != nil {
+		t.Fatalf("failed writer explicit NO_REPLY must still report unknown provider tool telemetry, got (%v, %q)", published.MutatingTools, published.MutationEvidenceStatus)
+	}
+	if published.ObservedNativeSession != "" || wrMutOutcome.ObservedSessionID != "" {
+		t.Fatalf("failed writer explicit NO_REPLY must NOT report observed native session, got (%q, %q)", published.ObservedNativeSession, wrMutOutcome.ObservedSessionID)
 	}
 }

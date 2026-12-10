@@ -353,6 +353,7 @@ defmodule SymmetryControl.Workrooms.Messages do
 
           trimmed = String.trim(body)
           mutation_evidence = evaluate_mutation_evidence(request.access_mode, attrs)
+          silence_intent = Support.attr(attrs, :silence_intent) == true
           observed_session = valid_observed_native_session(Support.attr(attrs, :observed_native_session_id))
 
           cond do
@@ -382,12 +383,12 @@ defmodule SymmetryControl.Workrooms.Messages do
                 turn_id: turn_id
               }
 
-            trimmed == "NO_REPLY" ->
+            trimmed == "NO_REPLY" or (silence_intent and request.access_mode == "writer" and mutation_evidence.mutated) ->
               {notice_kind, receipt_body, evidence_verified} =
                 if request.access_mode == "writer" do
                   {
                     "writer_no_reply_mutation_receipt",
-                    writer_mutation_receipt_body(request.target_agent_profile, mutation_evidence),
+                    writer_mutation_receipt_body(request.target_agent_profile, mutation_evidence, trimmed),
                     mutation_evidence.clean_proven or mutation_evidence.mutated
                   }
                 else
@@ -398,13 +399,9 @@ defmodule SymmetryControl.Workrooms.Messages do
                   }
                 end
 
-              event =
-                EventLog.append!(room, %{
-                  kind: "system_notice",
-                  author_kind: "system",
-                  source_run_id: run.id,
-                  source_turn_id: turn_id,
-                  payload: %{
+              notice_payload =
+                maybe_put_failure_outcome(
+                  %{
                     "notice" => notice_kind,
                     "agent_profile" => request.target_agent_profile,
                     "mutated_files" => mutation_evidence.mutated_files,
@@ -412,7 +409,17 @@ defmodule SymmetryControl.Workrooms.Messages do
                     "mutating_tools" => mutation_evidence.mutating_tools,
                     "evidence_verified" => evidence_verified,
                     "body" => receipt_body
-                  }
+                  },
+                  trimmed
+                )
+
+              event =
+                EventLog.append!(room, %{
+                  kind: "system_notice",
+                  author_kind: "system",
+                  source_run_id: run.id,
+                  source_turn_id: turn_id,
+                  payload: notice_payload
                 })
 
               Support.update_run!(run.id,
@@ -854,24 +861,30 @@ defmodule SymmetryControl.Workrooms.Messages do
     end
   end
 
-  defp writer_mutation_receipt_body(profile, evidence) do
-    cond do
-      evidence.mutated_files > 0 ->
-        "[System] #{profile} modified #{evidence.mutated_files} #{if evidence.mutated_files == 1, do: "file", else: "files"} without prose comment"
+  defp writer_mutation_receipt_body(profile, evidence, trimmed_body) do
+    base =
+      cond do
+        evidence.mutated_files > 0 ->
+          "[System] #{profile} modified #{evidence.mutated_files} #{if evidence.mutated_files == 1, do: "file", else: "files"} without prose comment"
 
-      evidence.head_changed ->
-        "[System] #{profile} updated Git HEAD without prose comment"
+        evidence.head_changed ->
+          "[System] #{profile} updated Git HEAD without prose comment"
 
-      evidence.content_changed ->
-        "[System] #{profile} modified worktree file contents without prose comment"
+        evidence.content_changed ->
+          "[System] #{profile} modified worktree file contents without prose comment"
 
-      evidence.mutating_tools != [] ->
-        "[System] #{profile} invoked mutating tools (#{Enum.join(evidence.mutating_tools, ", ")}) without prose comment"
+        evidence.mutating_tools != [] ->
+          "[System] #{profile} invoked mutating tools (#{Enum.join(evidence.mutating_tools, ", ")}) without prose comment"
 
-      true ->
-        "[System] #{profile} completed writer turn without prose comment (worktree mutation evidence unverified)"
-    end
+        true ->
+          "[System] #{profile} completed writer turn without prose comment (worktree mutation evidence unverified)"
+      end
+
+    if trimmed_body == "NO_REPLY", do: base, else: "#{base} (#{trimmed_body})"
   end
+
+  defp maybe_put_failure_outcome(payload, "NO_REPLY"), do: payload
+  defp maybe_put_failure_outcome(payload, outcome), do: Map.put(payload, "failure_outcome", outcome)
 
   defp last_seq([], fallback), do: fallback
   defp last_seq(events, fallback), do: get_in(List.last(events), ["seq"]) || fallback
