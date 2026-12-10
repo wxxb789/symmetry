@@ -1,6 +1,6 @@
 # Goal 0015 — Solid 2.0 Frontend Foundation, Two-Step Styling Spike, Channel Reducer & 5,000-Row Virtualizer Gate
 
-Status: ready
+Status: archived (2026-12-10; independent review VERDICT: APPROVED by GPT-6.2-Sol, 0 P0 / 0 P1 / 0 P2 / 0 P3)
 
 ## Context & Purpose
 
