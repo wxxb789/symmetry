@@ -539,8 +539,18 @@ defmodule SymmetryControl.WebhooksTest do
     # Disable qualification BEFORE the two unbound jobs run!
     Application.put_env(:symmetry_control, :pr_review, enabled: false, endpoint: nil, api_key: nil, providers: %{})
 
-    jobs = Repo.all(from(j in Oban.Job, order_by: [asc: j.id]))
+    # Scope to the two deliveries under test: unboxed archive/dreaming suites commit
+    # unrelated `dreaming` jobs into the shared table, so a global count would flake.
+    jobs =
+      Repo.all(
+        from(j in Oban.Job,
+          where: j.queue == "pr_review" and j.args["request_id"] in ^[req1_id, req2_id],
+          order_by: [asc: j.id]
+        )
+      )
+
     assert length(jobs) == 2
+    assert Enum.sort(Enum.map(jobs, & &1.args["request_id"])) == Enum.sort([req1_id, req2_id])
 
     for job <- jobs do
       assert :ok = SymmetryControl.PrReview.Worker.perform(job)
