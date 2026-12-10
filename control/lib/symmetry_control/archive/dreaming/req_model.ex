@@ -3,14 +3,20 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
   Default model adapter. It is inert until a Dream model endpoint and key are
   configured, so an unconfigured deployment never spends or publishes.
 
-  Enforces explicit `max_tokens` output cap, bounded response body size
-  (preventing memory exhaustion from huge responses), `redirect: false`, and
-  per-attempt spend bounds derived from provider usage metadata.
+  Adapter boundary:
+  - Control enforces local request/response accounting, hard input/response byte
+    caps (`max_input_bytes`, `max_response_bytes`), `redirect: false`, explicit
+    model-pricing lookup (rejecting unconfigured/unknown `model_name` when
+    `:model_pricing` is configured or missing rates), and durable pre-egress
+    reservation ceilings (`max_cost_microusd`).
+  - Provider-side token/cost cap enforcement (`max_tokens`, `max_output_tokens`,
+    `max_completion_tokens`, `max_cost_microusd`) is an adapter contract with
+    the configured endpoint that Control verifies on response; Control NEVER
+    treats post-response usage checks as provider-side prevention and always
+    books at least the higher of verified usage or reported spend.
   """
 
   @behaviour SymmetryControl.Archive.Dreaming.Model
-
-  alias SymmetryControl.Archive.Dreaming
 
   @default_max_output_tokens 8_000
   @default_max_input_bytes 192 * 1024
@@ -33,96 +39,171 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
     if is_nil(url) do
       {:error, :model_not_configured}
     else
-      wire_payload =
-        payload
-        |> Map.put("max_tokens", max_output_tokens)
-        |> Map.put("max_output_tokens", max_output_tokens)
-        |> Map.put("max_completion_tokens", max_output_tokens)
-        |> maybe_put_model(model_name)
+      effective_model = payload["model"] || model_name
 
-      encoded_body = Jason.encode!(wire_payload)
-      worst_case_cost = Dreaming.worst_case_attempt_microusd(byte_size(encoded_body), max_output_tokens)
+      case resolve_model_rates(config, effective_model) do
+        {:error, reason} ->
+          {:error, {:spend, 0, reason}}
 
-      cond do
-        byte_size(encoded_body) > max_input_bytes ->
-          # Rejected before sending any bytes to the provider: zero provider spend.
-          {:error, {:spend, 0, :input_budget_exceeded}}
+        {:ok, {in_rate, out_rate}} ->
+          wire_payload =
+            payload
+            |> Map.put("max_tokens", max_output_tokens)
+            |> Map.put("max_output_tokens", max_output_tokens)
+            |> Map.put("max_completion_tokens", max_output_tokens)
+            |> maybe_put_model(model_name)
 
-        worst_case_cost > max_cost_microusd ->
-          # NEVER silently raise the cost ceiling above the durable reservation.
-          {:error, {:spend, 0, :cost_limit_exceeded}}
+          encoded_body = Jason.encode!(wire_payload)
+          worst_case_cost = compute_worst_case_cost(config, byte_size(encoded_body), max_output_tokens, in_rate, out_rate)
 
-        true ->
-          headers =
-            [{"content-type", "application/json"}] ++
-              if(api_key, do: [{"authorization", "Bearer #{api_key}"}], else: [])
+          cond do
+            byte_size(encoded_body) > max_input_bytes ->
+              # Rejected before sending any bytes to the provider: zero provider spend.
+              {:error, {:spend, 0, :input_budget_exceeded}}
 
-          into_fun = fn {:data, chunk}, {req, resp} ->
-            prev_bytes = Req.Response.get_private(resp, :stream_bytes, 0)
-            next_bytes = prev_bytes + byte_size(chunk)
+            worst_case_cost > max_cost_microusd ->
+              # NEVER silently raise the cost ceiling above the durable reservation.
+              {:error, {:spend, 0, :cost_limit_exceeded}}
 
-            if next_bytes > max_response_bytes do
-              resp =
-                resp
-                |> Req.Response.put_private(:response_too_large, true)
-                |> Map.put(:body, "")
-
-              {:halt, {req, resp}}
-            else
-              chunks = Req.Response.get_private(resp, :stream_chunks, [])
-
-              resp =
-                resp
-                |> Req.Response.put_private(:stream_bytes, next_bytes)
-                |> Req.Response.put_private(:stream_chunks, [chunk | chunks])
-
-              {:cont, {req, resp}}
-            end
-          end
-
-          request =
-            maybe_put_plug(
-              [
-                body: encoded_body,
-                headers: headers,
-                redirect: false,
-                decode_body: false,
-                into: into_fun,
-                receive_timeout: Keyword.get(config, :model_timeout_ms, 60_000)
-              ],
-              Keyword.get(config, :req_plug)
-            )
-
-          case Req.post(url, request) do
-            {:ok, resp} ->
-              cond do
-                Req.Response.get_private(resp, :response_too_large, false) ->
-                  {:error, {:spend, max_cost_microusd, :response_too_large}}
-
-                resp.status in 200..299 ->
-                  raw_body =
-                    resp
-                    |> Req.Response.get_private(:stream_chunks, [])
-                    |> Enum.reverse()
-                    |> IO.iodata_to_binary()
-
-                  decode_bounded_response(
-                    raw_body,
-                    max_response_bytes,
-                    max_output_tokens,
-                    max_cost_microusd,
-                    worst_case_cost
-                  )
-
-                true ->
-                  {:error, {:model_http_status, resp.status}}
-              end
-
-            {:error, reason} ->
-              {:error, reason}
+            true ->
+              dispatch_http(
+                url,
+                api_key,
+                config,
+                encoded_body,
+                max_response_bytes,
+                max_output_tokens,
+                max_cost_microusd,
+                worst_case_cost,
+                {in_rate, out_rate}
+              )
           end
       end
     end
+  end
+
+  defp dispatch_http(
+         url,
+         api_key,
+         config,
+         encoded_body,
+         max_response_bytes,
+         max_output_tokens,
+         max_cost_microusd,
+         worst_case_cost,
+         rates
+       ) do
+    headers =
+      [{"content-type", "application/json"}] ++
+        if(api_key, do: [{"authorization", "Bearer #{api_key}"}], else: [])
+
+    into_fun = fn {:data, chunk}, {req, resp} ->
+      prev_bytes = Req.Response.get_private(resp, :stream_bytes, 0)
+      next_bytes = prev_bytes + byte_size(chunk)
+
+      if next_bytes > max_response_bytes do
+        resp =
+          resp
+          |> Req.Response.put_private(:response_too_large, true)
+          |> Map.put(:body, "")
+
+        {:halt, {req, resp}}
+      else
+        chunks = Req.Response.get_private(resp, :stream_chunks, [])
+
+        resp =
+          resp
+          |> Req.Response.put_private(:stream_bytes, next_bytes)
+          |> Req.Response.put_private(:stream_chunks, [chunk | chunks])
+
+        {:cont, {req, resp}}
+      end
+    end
+
+    request =
+      maybe_put_plug(
+        [
+          body: encoded_body,
+          headers: headers,
+          redirect: false,
+          decode_body: false,
+          into: into_fun,
+          receive_timeout: Keyword.get(config, :model_timeout_ms, 60_000)
+        ],
+        Keyword.get(config, :req_plug)
+      )
+
+    case Req.post(url, request) do
+      {:ok, resp} ->
+        cond do
+          Req.Response.get_private(resp, :response_too_large, false) ->
+            {:error, {:spend, max_cost_microusd, :response_too_large}}
+
+          resp.status in 200..299 ->
+            raw_body =
+              resp
+              |> Req.Response.get_private(:stream_chunks, [])
+              |> Enum.reverse()
+              |> IO.iodata_to_binary()
+
+            decode_bounded_response(
+              raw_body,
+              max_response_bytes,
+              max_output_tokens,
+              max_cost_microusd,
+              worst_case_cost,
+              rates
+            )
+
+          true ->
+            {:error, {:model_http_status, resp.status}}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # Reject unknown or unconfigured model pricing before making any HTTP call.
+  # When `:model_pricing` (a map of model_name => %{input_microusd_per_token: pos, output_microusd_per_token: pos})
+  # is configured, or when a concrete `model_name` is set without matching
+  # pricing/explicit rates, fail closed with `{:error, :unknown_model_pricing}`.
+  defp resolve_model_rates(config, effective_model) do
+    pricing = Keyword.get(config, :model_pricing)
+
+    cond do
+      is_map(pricing) ->
+        case effective_model && Map.get(pricing, effective_model) do
+          %{input_microusd_per_token: in_r, output_microusd_per_token: out_r}
+          when is_integer(in_r) and in_r > 0 and is_integer(out_r) and out_r > 0 ->
+            {:ok, {in_r, out_r}}
+
+          {in_r, out_r} when is_integer(in_r) and in_r > 0 and is_integer(out_r) and out_r > 0 ->
+            {:ok, {in_r, out_r}}
+
+          _ ->
+            {:error, :unknown_model_pricing}
+        end
+
+      is_binary(effective_model) and effective_model != "" ->
+        {:error, :unknown_model_pricing}
+
+      true ->
+        in_r = Keyword.get(config, :worst_case_input_microusd_per_token)
+        out_r = Keyword.get(config, :worst_case_output_microusd_per_token)
+
+        if is_integer(in_r) and in_r > 0 and is_integer(out_r) and out_r > 0 do
+          {:ok, {in_r, out_r}}
+        else
+          {:error, :unknown_model_pricing}
+        end
+    end
+  end
+
+  defp compute_worst_case_cost(config, prompt_bytes, output_tokens, in_rate, out_rate) do
+    bytes_per_token = max(Keyword.get(config, :worst_case_bytes_per_token, 1), 1)
+    est_in_tokens = div(prompt_bytes + bytes_per_token - 1, bytes_per_token)
+    est_in_tokens * in_rate + max(output_tokens, 0) * out_rate
   end
 
   defp maybe_put_model(payload, nil), do: payload
@@ -131,7 +212,7 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
   defp maybe_put_plug(opts, nil), do: opts
   defp maybe_put_plug(opts, plug), do: Keyword.put(opts, :plug, plug)
 
-  defp decode_bounded_response(raw_body, max_response_bytes, max_output_tokens, max_cost_microusd, worst_case_cost) do
+  defp decode_bounded_response(raw_body, max_response_bytes, max_output_tokens, max_cost_microusd, worst_case_cost, rates) do
     raw =
       cond do
         is_binary(raw_body) -> raw_body
@@ -144,7 +225,7 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
     else
       case Jason.decode(raw) do
         {:ok, decoded} when is_map(decoded) ->
-          validate_usage_and_normalize(decoded, max_output_tokens, max_cost_microusd, worst_case_cost)
+          validate_usage_and_normalize(decoded, max_output_tokens, max_cost_microusd, worst_case_cost, rates)
 
         _ ->
           {:error, :invalid_model_json}
@@ -152,9 +233,9 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
     end
   end
 
-  defp validate_usage_and_normalize(body, max_output_tokens, max_cost_microusd, worst_case_cost) do
+  defp validate_usage_and_normalize(body, max_output_tokens, max_cost_microusd, worst_case_cost, rates) do
     usage = body["usage"]
-    {spend, usage_verified?} = compute_spend(body, usage, worst_case_cost)
+    {spend, usage_verified?} = compute_spend(body, usage, worst_case_cost, rates)
 
     output_tokens =
       if is_map(usage),
@@ -189,7 +270,7 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
   # the conservative worst-case pricing bound. Compute spend from verified token
   # counts with configured worst-case rates when available; otherwise conservatively
   # book at least `worst_case_cost`.
-  defp compute_spend(body, usage, worst_case_cost) do
+  defp compute_spend(body, usage, worst_case_cost, {in_rate, out_rate}) do
     reported =
       if is_integer(body["actual_spend_microusd"]) and body["actual_spend_microusd"] >= 0,
         do: body["actual_spend_microusd"]
@@ -200,7 +281,6 @@ defmodule SymmetryControl.Archive.Dreaming.ReqModel do
         out_tok = usage["completion_tokens"] || usage["output_tokens"]
 
         if is_integer(in_tok) and in_tok >= 0 and is_integer(out_tok) and out_tok >= 0 and in_tok + out_tok > 0 do
-          {in_rate, out_rate} = Dreaming.worst_case_rates()
           in_tok * in_rate + out_tok * out_rate
         end
       end

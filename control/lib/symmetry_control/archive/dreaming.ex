@@ -93,41 +93,31 @@ defmodule SymmetryControl.Archive.Dreaming do
 
       attempt_id = UUID.generate()
 
-      base_prompt =
-        build_final_request_payload(
-          project_id,
-          orient_payload,
-          prompt_turns,
-          Enum.map(transitive, & &1.turn_id),
-          attempt_budget()
+      # Derive a fixed-point reservation from ONE canonical final JSON encoding
+      # so `max_cost_microusd` digit-width growth (e.g. 99_990 -> 100_005 -> 100_020)
+      # converges before persisting the attempt reservation.
+      {prompt, final_encoded_bytes, reserved_budget} =
+        resolve_fixed_point_prompt(
+          build_final_request_payload(
+            project_id,
+            orient_payload,
+            prompt_turns,
+            Enum.map(transitive, & &1.turn_id),
+            attempt_budget()
+          ),
+          attempt_budget(),
+          max_output_tokens()
         )
 
-      # Compute reservation from the EXACT final wire JSON request payload.
-      # Account for the final `max_cost_microusd` integer width in one pass.
-      prelim_bytes = base_prompt |> Jason.encode!() |> byte_size()
-      prelim_ceiling = worst_case_attempt_microusd(prelim_bytes, max_output_tokens())
-      prelim_reserved = max(attempt_budget(), prelim_ceiling)
-      prompt = Map.put(base_prompt, "max_cost_microusd", prelim_reserved)
-      encoded_prompt_bytes = prompt |> Jason.encode!() |> byte_size()
-
-      if encoded_prompt_bytes > limit do
+      if final_encoded_bytes > limit do
         Repo.rollback(:input_budget_exceeded)
       end
-
-      input_bytes = max(encoded_prompt_bytes, total_prompt_bytes)
-      worst_case_ceiling = worst_case_attempt_microusd(encoded_prompt_bytes, max_output_tokens())
-      reserved_budget = max(attempt_budget(), worst_case_ceiling)
 
       if remaining < reserved_budget do
         Repo.rollback(:budget_exhausted)
       end
 
-      prompt = Map.put(prompt, "max_cost_microusd", reserved_budget)
-      final_encoded_bytes = prompt |> Jason.encode!() |> byte_size()
-
-      if final_encoded_bytes > limit do
-        Repo.rollback(:input_budget_exceeded)
-      end
+      input_bytes = max(final_encoded_bytes, total_prompt_bytes)
 
       Repo.insert_all(DreamClaimAttempt, [
         %{
@@ -200,7 +190,8 @@ defmodule SymmetryControl.Archive.Dreaming do
     # abort) or waits until our coherent rehydration completes.
     result =
       Repo.transaction(fn ->
-        claim_row = Repo.get(DreamBatchClaim, claim_id)
+        claim_row =
+          Repo.one(from c in DreamBatchClaim, where: c.id == ^claim_id, lock: "FOR UPDATE")
 
         cond do
           is_nil(claim_row) or claim_row.state != "claimed" or claim_row.claim_owner != owner or
@@ -375,14 +366,27 @@ defmodule SymmetryControl.Archive.Dreaming do
   def admit_dispatch_egress(claim_id, attempt_id, owner, orient_payload \\ []) do
     result =
       Repo.transaction(fn ->
-        claim_row = Repo.get(DreamBatchClaim, claim_id)
+        # Lock the active claim row FOR UPDATE FIRST (matching `Commit.commit/5`
+        # and `claim/2`'s `dream_batch_claims -> turns -> sessions -> attempts`
+        # lock order) so lease takeover and final egress admission serialize
+        # strictly on PostgreSQL row locks.
+        claim_row =
+          Repo.one(from c in DreamBatchClaim, where: c.id == ^claim_id, lock: "FOR UPDATE")
+
+        :telemetry.execute(
+          [:symmetry_control, :archive, :dreaming, :admit_claim_locked],
+          %{count: 1},
+          %{claim_id: claim_id, claim_attempt_id: attempt_id}
+        )
+
+        current_time = now()
 
         cond do
           is_nil(claim_row) or claim_row.state != "claimed" or claim_row.claim_owner != owner or
               claim_row.claim_attempt_id != attempt_id ->
             Repo.rollback(:stale_claim)
 
-          DateTime.after?(now(), claim_row.lease_expires_at) ->
+          DateTime.after?(current_time, claim_row.lease_expires_at) ->
             Repo.rollback(:stale_claim)
 
           true ->
@@ -457,12 +461,21 @@ defmodule SymmetryControl.Archive.Dreaming do
                 Repo.rollback(:quarantined_input)
 
               true ->
-                Repo.update_all(
-                  from(a in DreamClaimAttempt,
-                    where: a.claim_attempt_id == ^attempt_id and a.dispatch_state == "dispatching"
-                  ),
-                  set: [dispatch_state: "in_flight", admitted_at: now()]
-                )
+                # Re-verify lease expiry right at the atomic transition while
+                # holding FOR UPDATE on both `dream_batch_claims` and `dream_claim_attempts`.
+                admit_time = now()
+
+                if DateTime.after?(admit_time, claim_row.lease_expires_at) do
+                  Repo.rollback(:stale_claim)
+                end
+
+                {1, _} =
+                  Repo.update_all(
+                    from(a in DreamClaimAttempt,
+                      where: a.claim_attempt_id == ^attempt_id and a.dispatch_state == "dispatching"
+                    ),
+                    set: [dispatch_state: "in_flight", admitted_at: admit_time]
+                  )
 
                 :ok
             end
@@ -488,17 +501,53 @@ defmodule SymmetryControl.Archive.Dreaming do
   def worst_case_attempt_microusd(prompt_bytes, output_tokens)
       when is_integer(prompt_bytes) and is_integer(output_tokens) do
     bytes_per_token = max(config(:worst_case_bytes_per_token, @default_worst_case_bytes_per_token), 1)
-    in_rate = max(config(:worst_case_input_microusd_per_token, @default_worst_case_input_microusd_per_token), 1)
-    out_rate = max(config(:worst_case_output_microusd_per_token, @default_worst_case_output_microusd_per_token), 1)
+    {in_rate, out_rate} = worst_case_rates()
     est_in_tokens = div(prompt_bytes + bytes_per_token - 1, bytes_per_token)
     est_in_tokens * in_rate + max(output_tokens, 0) * out_rate
   end
 
+  @doc """
+  Iterates `max_cost_microusd` to a fixed point on the canonical wire JSON
+  encoding so `max(floor_budget, worst_case_attempt_microusd(byte_size(Jason.encode!(prompt)), max_output_tokens))`
+  equals `prompt["max_cost_microusd"]` exactly (converges in <= 3 steps).
+  """
+  @spec resolve_fixed_point_prompt(map(), non_neg_integer(), non_neg_integer()) ::
+          {map(), non_neg_integer(), non_neg_integer()}
+  def resolve_fixed_point_prompt(base_prompt, floor_budget, max_out) when is_map(base_prompt) do
+    do_resolve_fixed_point(base_prompt, floor_budget, max_out, 5)
+  end
+
+  defp do_resolve_fixed_point(prompt, floor_budget, max_out, attempts_left) do
+    encoded_bytes = prompt |> Jason.encode!() |> byte_size()
+    ceiling = worst_case_attempt_microusd(encoded_bytes, max_out)
+    reserved = max(floor_budget, ceiling)
+
+    if prompt["max_cost_microusd"] == reserved or attempts_left <= 0 do
+      final_prompt = Map.put(prompt, "max_cost_microusd", reserved)
+      {final_prompt, final_prompt |> Jason.encode!() |> byte_size(), reserved}
+    else
+      do_resolve_fixed_point(Map.put(prompt, "max_cost_microusd", reserved), floor_budget, max_out, attempts_left - 1)
+    end
+  end
+
   @spec worst_case_rates() :: {pos_integer(), pos_integer()}
   def worst_case_rates do
-    in_rate = max(config(:worst_case_input_microusd_per_token, @default_worst_case_input_microusd_per_token), 1)
-    out_rate = max(config(:worst_case_output_microusd_per_token, @default_worst_case_output_microusd_per_token), 1)
-    {in_rate, out_rate}
+    pricing = config(:model_pricing, nil)
+    model_name = config(:model_name, nil)
+
+    case is_map(pricing) and is_binary(model_name) and Map.get(pricing, model_name) do
+      %{input_microusd_per_token: in_r, output_microusd_per_token: out_r}
+      when is_integer(in_r) and in_r > 0 and is_integer(out_r) and out_r > 0 ->
+        {in_r, out_r}
+
+      {in_r, out_r} when is_integer(in_r) and in_r > 0 and is_integer(out_r) and out_r > 0 ->
+        {in_r, out_r}
+
+      _ ->
+        in_rate = max(config(:worst_case_input_microusd_per_token, @default_worst_case_input_microusd_per_token), 1)
+        out_rate = max(config(:worst_case_output_microusd_per_token, @default_worst_case_output_microusd_per_token), 1)
+        {in_rate, out_rate}
+    end
   end
 
   @doc """

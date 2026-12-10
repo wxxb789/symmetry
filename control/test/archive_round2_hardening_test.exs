@@ -42,7 +42,9 @@ defmodule SymmetryControl.ArchiveRound2HardeningTest do
         max_input_bytes: 192 * 1024,
         max_output_tokens: 8_000,
         max_response_bytes: 128 * 1024,
-        adhoc_idle_minutes: 30
+        adhoc_idle_minutes: 30,
+        worst_case_input_microusd_per_token: 15,
+        worst_case_output_microusd_per_token: 75
       )
     )
 
@@ -262,6 +264,12 @@ defmodule SymmetryControl.ArchiveRound2HardeningTest do
       Keyword.merge(Application.get_env(:symmetry_control, :dreaming),
         model_url: "http://dream.local/v1",
         model_name: "very-long-model-name-that-pushes-payload-over-cap",
+        model_pricing: %{
+          "very-long-model-name-that-pushes-payload-over-cap" => %{
+            input_microusd_per_token: 15,
+            output_microusd_per_token: 75
+          }
+        },
         max_input_bytes: 200,
         max_response_bytes: 64,
         attempt_budget_microusd: 50_000,

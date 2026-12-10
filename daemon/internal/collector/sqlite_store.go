@@ -245,10 +245,45 @@ func (s *SQLiteCursorStore) AdvanceOutbox(ctx context.Context, sourceID, stageID
 		if !ok || stage.StageID != stageID {
 			return ErrOutboxStageMismatch
 		}
-		if acked <= stage.Acked {
+		if acked <= stage.Acked && stage.InFlightBatch == nil {
 			return nil
 		}
-		stage.Acked = acked
+		if acked > stage.Acked {
+			stage.Acked = acked
+		}
+		stage.InFlightBatch = nil
+		return putStage(ctx, tx, stage)
+	})
+}
+
+func (s *SQLiteCursorStore) MarkOutboxInFlight(ctx context.Context, sourceID, stageID string, marker OutboxInFlight) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		stage, ok, err := getStage(ctx, tx, sourceID)
+		if err != nil {
+			return err
+		}
+		if !ok || stage.StageID != stageID {
+			return ErrOutboxStageMismatch
+		}
+		copied := marker
+		stage.InFlightBatch = &copied
+		return putStage(ctx, tx, stage)
+	})
+}
+
+func (s *SQLiteCursorStore) ClearOutboxInFlight(ctx context.Context, sourceID, stageID string) error {
+	return s.write(ctx, func(tx *sql.Tx) error {
+		stage, ok, err := getStage(ctx, tx, sourceID)
+		if err != nil {
+			return err
+		}
+		if !ok || stage.StageID != stageID {
+			return ErrOutboxStageMismatch
+		}
+		if stage.InFlightBatch == nil {
+			return nil
+		}
+		stage.InFlightBatch = nil
 		return putStage(ctx, tx, stage)
 	})
 }
@@ -301,7 +336,7 @@ func (s *SQLiteCursorStore) discardOutbox(ctx context.Context, sourceID, stageID
 		if stageID != "" && existing.StageID != stageID {
 			return ErrOutboxStageMismatch
 		}
-		if expectedAcked >= 0 && existing.Acked != expectedAcked {
+		if expectedAcked >= 0 && (existing.Acked != expectedAcked || existing.InFlightBatch != nil) {
 			return ErrOutboxStageMismatch
 		}
 		if reconcileCursor != nil {

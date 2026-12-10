@@ -299,8 +299,9 @@ func pgJSONBNumberBytes(num string) int {
 
 // pgJasonFloatExpandedBytes computes the PostgreSQL 18 `jsonb::text` byte
 // length for a float64 after Control round-trips it through Jason
-// (`:erlang.float_to_binary(f, [:short])`, which always includes a fractional
-// digit such as `1.0e-20` and preserves fractional trailing zeroes in PG).
+// (`:erlang.float_to_binary(f, [:short])`), accounting for both plain decimal
+// formatting (e.g. `1e1` -> Jason `10.0` = 4B) and scientific notation
+// expansion (e.g. `1e-20` -> Jason `1.0e-20` -> PG `0.000000000000000000010` = 23B).
 func pgJasonFloatExpandedBytes(f float64) int {
 	jasonLike := strconv.FormatFloat(f, 'e', -1, 64)
 	jIdx := strings.IndexAny(jasonLike, "eE")
@@ -315,7 +316,25 @@ func pgJasonFloatExpandedBytes(f float64) int {
 	if !strings.Contains(jMant, ".") {
 		jMant += ".0"
 	}
-	return pgDecimalExpandedBytes(jMant, jExp)
+	expanded := pgDecimalExpandedBytes(jMant, jExp)
+	// Erlang `:erlang.float_to_binary(f, [:short])` (Ryu) switches to plain
+	// `<digits>.0` for ordinary floats when plain length <= scientific length
+	// (e.g. `1e1` -> `10.0`, `1234.0` -> `1234.0`, up to exponent 15), while
+	// powers of 10 >= 1e3 and floats >= 1e16 use scientific notation without
+	// a `.0` suffix in PostgreSQL `jsonb::text` (`1e50` -> 51 digits, no `.0`).
+	if jExp >= 0 && jExp <= 15 {
+		plain := strconv.FormatFloat(f, 'f', -1, 64)
+		if !strings.Contains(plain, ".") {
+			plain += ".0"
+		}
+		if len(plain) > expanded {
+			sciLen := len(jMant) + 1 + len(strconv.Itoa(jExp))
+			if len(plain) <= sciLen {
+				expanded = len(plain)
+			}
+		}
+	}
+	return expanded
 }
 
 func pgDecimalExpandedBytes(mantissa string, exp int) int {

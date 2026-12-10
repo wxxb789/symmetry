@@ -64,6 +64,15 @@ type OutboxBlock struct {
 	BlockedAt string `json:"blocked_at,omitempty"`
 }
 
+// OutboxInFlight records a durable pre-send marker for a batch whose HTTP
+// Upload was initiated so a process crash or ambiguous transport return before
+// ACK settlement never lets recovery discard an unknown remote acceptance.
+type OutboxInFlight struct {
+	BatchIndex int    `json:"batch_index"`
+	BatchID    string `json:"batch_id"`
+	StartedAt  string `json:"started_at,omitempty"`
+}
+
 type OutboxStage struct {
 	SourceID            string           `json:"source_id"`
 	StageID             string           `json:"stage_id"`
@@ -74,6 +83,7 @@ type OutboxStage struct {
 	Batches             []EncodedBatch   `json:"batches"`
 	BatchWatermarks     []BatchWatermark `json:"batch_watermarks,omitempty"`
 	Acked               int              `json:"acked"`
+	InFlightBatch       *OutboxInFlight  `json:"in_flight_batch,omitempty"`
 	OversizedSingleLine bool             `json:"oversized_single_line,omitempty"`
 	RetiredContinuation json.RawMessage  `json:"retired_continuation,omitempty"`
 	HasRetiredCont      bool             `json:"has_retired_cont,omitempty"`
@@ -93,6 +103,13 @@ type OutboxBlockStore interface {
 // discard a stage whose acknowledgment watermark has already advanced.
 type OutboxAckCASStore interface {
 	DiscardOutboxIfAcked(ctx context.Context, sourceID, stageID string, expectedAcked int, reconcileCursor *SourceCursor) error
+}
+
+// OutboxInFlightStore optionally persists per-stage in-flight send markers
+// BEFORE invoking Upload and clears them only on definitive ACK or rejection.
+type OutboxInFlightStore interface {
+	MarkOutboxInFlight(ctx context.Context, sourceID, stageID string, marker OutboxInFlight) error
+	ClearOutboxInFlight(ctx context.Context, sourceID, stageID string) error
 }
 
 // CursorStore is the single-writer durable cursor and outbox persistence
@@ -208,8 +225,38 @@ func (s *MemoryCursorStore) AdvanceOutbox(_ context.Context, sourceID, stageID s
 	if !ok || stage.StageID != stageID {
 		return ErrOutboxStageMismatch
 	}
-	if acked > stage.Acked {
-		stage.Acked = acked
+	if acked > stage.Acked || stage.InFlightBatch != nil {
+		if acked > stage.Acked {
+			stage.Acked = acked
+		}
+		stage.InFlightBatch = nil
+		s.outbox[sourceID] = stage
+	}
+	return nil
+}
+
+func (s *MemoryCursorStore) MarkOutboxInFlight(_ context.Context, sourceID, stageID string, marker OutboxInFlight) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stage, ok := s.outbox[sourceID]
+	if !ok || stage.StageID != stageID {
+		return ErrOutboxStageMismatch
+	}
+	copied := marker
+	stage.InFlightBatch = &copied
+	s.outbox[sourceID] = stage
+	return nil
+}
+
+func (s *MemoryCursorStore) ClearOutboxInFlight(_ context.Context, sourceID, stageID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	stage, ok := s.outbox[sourceID]
+	if !ok || stage.StageID != stageID {
+		return ErrOutboxStageMismatch
+	}
+	if stage.InFlightBatch != nil {
+		stage.InFlightBatch = nil
 		s.outbox[sourceID] = stage
 	}
 	return nil
@@ -266,6 +313,9 @@ func (s *MemoryCursorStore) DiscardOutboxIfAcked(_ context.Context, sourceID, st
 		return ErrOutboxStageMismatch
 	}
 	if existing.Acked != expectedAcked {
+		return ErrOutboxStageMismatch
+	}
+	if existing.InFlightBatch != nil {
 		return ErrOutboxStageMismatch
 	}
 	if reconcileCursor != nil {
@@ -391,6 +441,10 @@ func cloneOutboxStage(stage OutboxStage) OutboxStage {
 	if stage.Blocked != nil {
 		copied := *stage.Blocked
 		stage.Blocked = &copied
+	}
+	if stage.InFlightBatch != nil {
+		copied := *stage.InFlightBatch
+		stage.InFlightBatch = &copied
 	}
 	return stage
 }

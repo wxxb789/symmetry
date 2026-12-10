@@ -66,19 +66,28 @@ defmodule SymmetryControl.Archive.Quarantine do
     case Repo.transaction(fn ->
            case Repo.query!(
                   """
-                  SELECT id::text, team_id::text, affected_project_ids, turn_ids, credential_ids, status
+                  SELECT id::text, team_id::text, affected_project_ids, turn_ids, credential_ids, status,
+                         flagged_credential_ids, revoked_lease_count
                   FROM quarantine_remediations
                   WHERE id = $1::uuid
                   FOR UPDATE
                   """,
                   [UUID.dump(remediation_id)]
                 ) do
-             %{rows: [[_id, team_id, proj_uuids, turn_uuids, cred_uuids, "completed"]]} ->
-               _ = {team_id, proj_uuids, turn_uuids}
-               cred_ids = Enum.map(cred_uuids || [], &Ecto.UUID.load!/1)
-               %{flagged_count: length(cred_ids), credential_ids: cred_ids, revoked_lease_count: 0}
+             %{rows: [[_id, _team_id, _proj_uuids, _turn_uuids, cred_uuids, "completed", flagged_uuids, revoked_count]]} ->
+               recorded_ids =
+                 case flagged_uuids do
+                   [_ | _] = list -> Enum.map(list, &Ecto.UUID.load!/1)
+                   _ -> Enum.map(cred_uuids || [], &Ecto.UUID.load!/1)
+                 end
 
-             %{rows: [[_id, team_id, proj_uuids, turn_uuids, cred_uuids, "pending"]]} ->
+               %{
+                 flagged_count: length(recorded_ids),
+                 credential_ids: recorded_ids,
+                 revoked_lease_count: revoked_count || 0
+               }
+
+             %{rows: [[_id, team_id, proj_uuids, turn_uuids, cred_uuids, "pending", _flagged, _revoked]]} ->
                affected_projects = Enum.map(proj_uuids || [], &Ecto.UUID.load!/1)
                turn_ids = Enum.map(turn_uuids || [], &Ecto.UUID.load!/1)
                matched_ids = Enum.map(cred_uuids || [], &Ecto.UUID.load!/1)
@@ -88,10 +97,17 @@ defmodule SymmetryControl.Archive.Quarantine do
                Repo.query!(
                  """
                  UPDATE quarantine_remediations
-                 SET status = 'completed', completed_at = now()
+                 SET status = 'completed',
+                     flagged_credential_ids = $2::uuid[],
+                     revoked_lease_count = $3,
+                     completed_at = now()
                  WHERE id = $1::uuid
                  """,
-                 [UUID.dump(remediation_id)]
+                 [
+                   UUID.dump(remediation_id),
+                   UUID.dump_all(result.credential_ids),
+                   result.revoked_lease_count
+                 ]
                )
 
                result
@@ -237,12 +253,15 @@ defmodule SymmetryControl.Archive.Quarantine do
       ]
     )
 
-    _ =
-      %{"remediation_id" => remediation_id}
-      |> QuarantineRemediationWorker.new()
-      |> Oban.insert()
+    case %{"remediation_id" => remediation_id}
+         |> QuarantineRemediationWorker.new()
+         |> Oban.insert() do
+      {:ok, _job} ->
+        remediation_id
 
-    remediation_id
+      {:error, reason} ->
+        Repo.rollback({:remediation_enqueue_failed, reason})
+    end
   end
 
   # P1-5: Atomically transition active Dream attempts referencing a quarantined turn:

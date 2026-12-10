@@ -119,19 +119,22 @@ func (u *HTTPUploader) Upload(ctx context.Context, batch EncodedBatch) error {
 
 	response, err := u.client.Do(request)
 	if err != nil {
-		return fmt.Errorf("collector: upload batch %s: %w", batch.BatchID, err)
+		return fmt.Errorf("collector: upload batch %s: %w: %w", batch.BatchID, ErrUploadOutcomeUncertain, err)
 	}
 	defer response.Body.Close()
 	body, readErr := io.ReadAll(io.LimitReader(response.Body, uploadResponseLimit+1))
 	if readErr != nil {
-		return fmt.Errorf("collector: read ingest response for batch %s: %w", batch.BatchID, readErr)
+		return fmt.Errorf("collector: read ingest response for batch %s: %w: %w", batch.BatchID, ErrUploadOutcomeUncertain, readErr)
 	}
 	if len(body) > uploadResponseLimit {
-		return fmt.Errorf("collector: ingest response for batch %s exceeds %d bytes", batch.BatchID, uploadResponseLimit)
+		return fmt.Errorf("collector: ingest response for batch %s exceeds %d bytes: %w", batch.BatchID, uploadResponseLimit, ErrUploadOutcomeUncertain)
 	}
 
 	if response.StatusCode >= 200 && response.StatusCode <= 299 {
-		return validateIngestResponseBody(body, batch.BatchID, expectedReq)
+		if err := validateIngestResponseBody(body, batch.BatchID, expectedReq); err != nil {
+			return fmt.Errorf("%w: %w", ErrUploadOutcomeUncertain, err)
+		}
+		return nil
 	}
 
 	rejection := &UploadRejection{Status: response.StatusCode, Code: errorCode(body), Detail: strings.TrimSpace(string(body))}
@@ -422,6 +425,10 @@ func validateIngestResponseBody(body []byte, expectedBatchID string, expected *e
 			if gotTurn.SourceIncarnationSeq != expTurn.incarnationSeq {
 				return fmt.Errorf("collector: ingest ack session[%d] turn[%d] source_incarnation_seq %d does not match sent %d for batch %s",
 					i, j, gotTurn.SourceIncarnationSeq, expTurn.incarnationSeq, expectedBatchID)
+			}
+			if gotTurn.IncarnationSeq < expTurn.incarnationSeq {
+				return fmt.Errorf("collector: ingest ack session[%d] turn[%d] incarnation_seq %d is below sent %d for batch %s",
+					i, j, gotTurn.IncarnationSeq, expTurn.incarnationSeq, expectedBatchID)
 			}
 			if gotTurn.TurnSeq != expTurn.turnSeq {
 				return fmt.Errorf("collector: ingest ack session[%d] turn[%d] turn_seq %d does not match sent %d for batch %s",

@@ -2,13 +2,13 @@ defmodule SymmetryControl.Archive.SnippetSpans do
   @moduledoc """
   Plain-text excerpt and grapheme-offset span extraction for PostgreSQL FTS hits.
 
-  Uses PostgreSQL's own `ts_headline` sentinel markers (stripped to plain text —
-  never HTML) as the authoritative source of FTS lexeme/stem spans over
-  `content_text`, with exact case-insensitive grapheme fallback when no
-  `content_headline` is provided. NEVER fabricates a highlight span over
-  unrelated opening graphemes when no match exists in content: metadata-only
-  matches report `spans: []` (or exact metadata spans if matched in metadata)
-  paired with `matched_in` / `match_field`.
+  For FTS-backed content, PostgreSQL's own `ts_headline` unique sentinel markers
+  (stripped to plain text — never HTML) are the SOLE authority for highlight
+  spans over `content_text`. We NEVER run a literal substring fast path ahead
+  of PG's headline (so querying `raft` against `"aircraft ... raft"` highlights
+  the FTS lexeme `raft`, never the substring inside `"aircraft"`), and we NEVER
+  fabricate highlight spans when no match exists in content: metadata-only
+  matches report `spans: []` paired with `matched_in` / `match_field`.
   """
 
   alias SymmetryControl.Archive.Bounds
@@ -16,21 +16,41 @@ defmodule SymmetryControl.Archive.SnippetSpans do
   @start_sel <<0x1E>>
   @stop_sel <<0x1F>>
 
-  @spec resolve(String.t(), map(), String.t(), pos_integer()) :: {String.t(), [[non_neg_integer()]], String.t()}
-  def resolve(content, row, query, max_bytes) do
+  @spec resolve(String.t(), map(), String.t(), pos_integer(), {String.t(), String.t()}) ::
+          {String.t(), [[non_neg_integer()]], String.t()}
+  def resolve(content, row, query, max_bytes, sentinels \\ {@start_sel, @stop_sel}) do
     terms = query_terms(query)
-    {content_snippet, content_spans} = snippet_with_spans(content, terms, max_bytes)
+    headline = row["content_headline"]
 
-    if content_spans == [] do
-      case parse_pg_headline(row["content_headline"], max_bytes) do
-        {hl_snippet, [_ | _] = hl_spans} ->
-          {hl_snippet, hl_spans, "content_text"}
+    case parse_pg_headline(headline, max_bytes, sentinels) do
+      {hl_snippet, [_ | _] = hl_spans} ->
+        # PG ts_headline produced authoritative FTS lexeme spans — ALWAYS use them.
+        {hl_snippet, hl_spans, "content_text"}
 
-        _ ->
+      _ when is_binary(headline) ->
+        # FTS-backed row where PG ts_headline found NO lexeme match in content_text:
+        # check metadata first, never synthesize a fake literal substring span!
+        case find_metadata_match(row, terms, max_bytes) do
+          {meta_snippet, field} ->
+            {meta_snippet, [], field}
+
+          nil ->
+            {plain_content, _cut?, _total} = Bounds.truncate_text(content || "", max_bytes)
+
+            if plain_content == "" do
+              {fallback_metadata_excerpt(row, max_bytes), [], "metadata"}
+            else
+              {plain_content, [], "content_text"}
+            end
+        end
+
+      _ ->
+        # Non-FTS callers without `content_headline`: fall back to exact grapheme match.
+        {content_snippet, content_spans} = snippet_with_spans(content || "", terms, max_bytes)
+
+        if content_spans == [] do
           case find_metadata_match(row, terms, max_bytes) do
             {meta_snippet, field} ->
-              # Match occurred in metadata rather than content_text: return
-              # `spans: []` (never fabricate spans over unrelated content!).
               {meta_snippet, [], field}
 
             nil ->
@@ -40,9 +60,9 @@ defmodule SymmetryControl.Archive.SnippetSpans do
                 {content_snippet, [], "content_text"}
               end
           end
-      end
-    else
-      {content_snippet, content_spans, "content_text"}
+        else
+          {content_snippet, content_spans, "content_text"}
+        end
     end
   end
 
@@ -71,11 +91,11 @@ defmodule SymmetryControl.Archive.SnippetSpans do
     end
   end
 
-  # Parse PostgreSQL `ts_headline(..., 'StartSel=\x1E, StopSel=\x1F, ...')` into
-  # plain text (zero markup/control bytes) plus exact UTF-8 grapheme spans.
-  defp parse_pg_headline(headline, max_bytes) when is_binary(headline) and headline != "" do
-    if String.contains?(headline, @start_sel) and String.contains?(headline, @stop_sel) do
-      {plain, spans} = extract_sentinel_spans(headline)
+  # Parse PostgreSQL `ts_headline(..., 'StartSel=..., StopSel=..., ...')` into
+  # plain text (zero sentinel bytes) plus exact UTF-8 grapheme spans.
+  defp parse_pg_headline(headline, max_bytes, {start_sel, stop_sel}) when is_binary(headline) and headline != "" do
+    if String.contains?(headline, start_sel) and String.contains?(headline, stop_sel) do
+      {plain, spans} = extract_sentinel_spans(headline, start_sel, stop_sel)
       {trimmed, _cut?, _total} = Bounds.truncate_text(plain, max_bytes)
       trimmed_len = String.length(trimmed)
 
@@ -90,28 +110,40 @@ defmodule SymmetryControl.Archive.SnippetSpans do
     end
   end
 
-  defp parse_pg_headline(_headline, _max_bytes), do: {nil, []}
+  defp parse_pg_headline(_headline, _max_bytes, _sentinels), do: {nil, []}
 
-  defp extract_sentinel_spans(headline) do
-    headline
-    |> String.graphemes()
-    |> Enum.reduce({[], 0, nil, []}, fn
-      @start_sel, {chars, idx, _open, spans} ->
-        {chars, idx, idx, spans}
+  defp extract_sentinel_spans(headline, start_sel, stop_sel) do
+    do_extract_spans(headline, start_sel, stop_sel, [], 0, nil, [])
+  end
 
-      @stop_sel, {chars, idx, open, spans} when is_integer(open) and idx > open ->
-        {chars, idx, nil, [[open, idx] | spans]}
+  defp do_extract_spans(<<>>, _start_sel, _stop_sel, parts, _idx, _open, spans) do
+    plain = parts |> Enum.reverse() |> IO.iodata_to_binary()
+    {plain, Enum.reverse(spans)}
+  end
 
-      @stop_sel, {chars, idx, _open, spans} ->
-        {chars, idx, nil, spans}
+  defp do_extract_spans(rest, start_sel, stop_sel, parts, idx, open, spans) do
+    start_len = byte_size(start_sel)
+    stop_len = byte_size(stop_sel)
 
-      g, {chars, idx, open, spans} ->
-        {[g | chars], idx + 1, open, spans}
-    end)
-    |> then(fn {chars, _idx, _open, spans} ->
-      plain = chars |> Enum.reverse() |> IO.iodata_to_binary()
-      {plain, Enum.reverse(spans)}
-    end)
+    cond do
+      byte_size(rest) >= start_len and binary_part(rest, 0, start_len) == start_sel ->
+        tail = binary_part(rest, start_len, byte_size(rest) - start_len)
+        do_extract_spans(tail, start_sel, stop_sel, parts, idx, idx, spans)
+
+      byte_size(rest) >= stop_len and binary_part(rest, 0, stop_len) == stop_sel ->
+        tail = binary_part(rest, stop_len, byte_size(rest) - stop_len)
+
+        next_spans =
+          if is_integer(open) and idx > open, do: [[open, idx] | spans], else: spans
+
+        do_extract_spans(tail, start_sel, stop_sel, parts, idx, nil, next_spans)
+
+      true ->
+        case String.next_grapheme(rest) do
+          {g, tail} -> do_extract_spans(tail, start_sel, stop_sel, [g | parts], idx + 1, open, spans)
+          nil -> do_extract_spans(<<>>, start_sel, stop_sel, parts, idx, open, spans)
+        end
+    end
   end
 
   defp terms_match_text?(text, terms) do

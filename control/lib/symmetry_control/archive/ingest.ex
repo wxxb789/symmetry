@@ -182,39 +182,28 @@ defmodule SymmetryControl.Archive.Ingest do
         {entry.idx, resolve_run!(credential.instance_id, entry.project_ctx.project_id, entry.session)}
       end)
 
-    # Upsert sessions in canonical `(harness_kind, native_session_id)` order so
-    # concurrent multi-session batches targeting the same sessions never invert
-    # INSERT ... ON CONFLICT unique-index lock order.
-    upserted_by_idx =
-      prepared
-      |> Enum.sort_by(fn entry -> {entry.session["harness_kind"] || "", entry.session["native_session_id"] || ""} end)
-      |> Map.new(fn entry ->
+    # P2-6: NEVER run INSERT ... ON CONFLICT DO UPDATE before acquiring canonical
+    # ascending UUID locks (that would lock existing sessions in native-key order
+    # and invert Quarantine's ascending UUID order). Instead:
+    # 1. Read-only SELECT existing session UUIDs (zero row locks).
+    # 2. Insert genuinely new sessions with ON CONFLICT DO NOTHING (zero update
+    #    locks on existing rows), then re-SELECT so ALL session UUIDs are resolved.
+    # 3. Acquire FOR UPDATE locks in canonical ascending session UUID order.
+    # 4. Apply metadata UPDATEs only after canonical UUID locks are held.
+    resolved_ids_by_key =
+      resolve_or_insert_session_ids!(credential, origin_kind, prepared, run_infos_by_idx)
+
+    meta_by_idx =
+      Map.new(prepared, fn entry ->
+        key = {entry.session["harness_kind"], entry.session["native_session_id"]}
         run_info = Map.fetch!(run_infos_by_idx, entry.idx)
         outcome = derive_outcome(entry.session, run_info)
-
-        row =
-          upsert_session!(%{
-            instance_id: credential.instance_id,
-            user_id: credential.user_id,
-            origin_kind: origin_kind,
-            project_id: entry.project_ctx.project_id,
-            repository_id: entry.project_ctx.repository_id,
-            harness_kind: entry.session["harness_kind"],
-            native_session_id: entry.session["native_session_id"],
-            origin: entry.session["origin"],
-            git_branch: entry.session["git_branch"],
-            head_oid: entry.session["head_oid"],
-            outcome: outcome,
-            started_at: entry.started_at,
-            last_activity_at: entry.last_activity_at
-          })
-
-        {entry.idx, %{session_id: row.id, run_info: run_info, outcome: outcome}}
+        {entry.idx, %{session_id: Map.fetch!(resolved_ids_by_key, key), run_info: run_info, outcome: outcome}}
       end)
 
     # Pre-lock ALL session rows in ascending session UUID order matching Quarantine!
     session_ids =
-      upserted_by_idx
+      meta_by_idx
       |> Map.values()
       |> Enum.map(& &1.session_id)
       |> Enum.uniq()
@@ -233,12 +222,20 @@ defmodule SymmetryControl.Archive.Ingest do
         |> Map.new(&{&1.id, &1})
       end
 
-    # Process sessions in ascending session UUID order, then restore wire index order.
+    :telemetry.execute(
+      [:symmetry_control, :archive, :ingest, :sessions_locked],
+      %{count: length(session_ids)},
+      %{session_ids: session_ids}
+    )
+
+    # Apply metadata updates and ingest turns strictly in ascending session UUID
+    # order while holding the canonical FOR UPDATE locks, then restore wire order.
     prepared
-    |> Enum.sort_by(fn entry -> Map.fetch!(upserted_by_idx, entry.idx).session_id end)
+    |> Enum.sort_by(fn entry -> Map.fetch!(meta_by_idx, entry.idx).session_id end)
     |> Enum.map(fn entry ->
-      meta = Map.fetch!(upserted_by_idx, entry.idx)
+      meta = Map.fetch!(meta_by_idx, entry.idx)
       locked = Map.fetch!(locked_by_id, meta.session_id)
+      locked = update_locked_session_metadata!(locked, entry)
       {entry.idx, ingest_locked_session!(locked, entry.project_ctx, meta.run_info, meta.outcome, entry.session)}
     end)
     |> Enum.sort_by(&elem(&1, 0))
@@ -754,37 +751,103 @@ defmodule SymmetryControl.Archive.Ingest do
     end)
   end
 
-  defp upsert_session!(attrs) do
-    """
-    INSERT INTO collected_sessions
-      (id, instance_id, user_id, origin_kind, project_id, repository_id, harness_kind,
-       native_session_id, current_incarnation_seq, origin, git_branch, head_oid, outcome,
-       started_at, last_activity_at)
-    VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7, $8, 1, $9, $10, $11, $12, $13, $14)
-    ON CONFLICT (instance_id, harness_kind, native_session_id) DO UPDATE SET
-      last_activity_at = GREATEST(collected_sessions.last_activity_at, EXCLUDED.last_activity_at),
-      git_branch = COALESCE(EXCLUDED.git_branch, collected_sessions.git_branch),
-      head_oid = COALESCE(EXCLUDED.head_oid, collected_sessions.head_oid),
-      repository_id = COALESCE(collected_sessions.repository_id, EXCLUDED.repository_id)
-    RETURNING id::text
-    """
-    |> Repo.query!([
-      UUID.dump(Ecto.UUID.generate()),
-      UUID.dump(attrs.instance_id),
-      UUID.dump(attrs.user_id),
-      attrs.origin_kind,
-      UUID.dump(attrs.project_id),
-      UUID.dump(attrs.repository_id),
-      attrs.harness_kind,
-      attrs.native_session_id,
-      attrs.origin,
-      attrs.git_branch,
-      attrs.head_oid,
-      attrs.outcome,
-      attrs.started_at,
-      attrs.last_activity_at
-    ])
-    |> then(fn %{rows: [[id]]} -> %{id: id} end)
+  defp resolve_or_insert_session_ids!(credential, origin_kind, prepared, run_infos_by_idx) do
+    unique_entries =
+      Enum.uniq_by(prepared, fn e -> {e.session["harness_kind"], e.session["native_session_id"]} end)
+
+    existing = lookup_session_ids(credential.instance_id, unique_entries)
+
+    missing =
+      unique_entries
+      |> Enum.reject(fn e -> Map.has_key?(existing, {e.session["harness_kind"], e.session["native_session_id"]}) end)
+      |> Enum.sort_by(fn e -> {e.session["harness_kind"] || "", e.session["native_session_id"] || ""} end)
+
+    if missing == [] do
+      existing
+    else
+      Enum.each(missing, fn entry ->
+        run_info = Map.fetch!(run_infos_by_idx, entry.idx)
+        outcome = derive_outcome(entry.session, run_info)
+
+        Repo.query!(
+          """
+          INSERT INTO collected_sessions
+            (id, instance_id, user_id, origin_kind, project_id, repository_id, harness_kind,
+             native_session_id, current_incarnation_seq, origin, git_branch, head_oid, outcome,
+             started_at, last_activity_at)
+          VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, $6::uuid, $7, $8, 1, $9, $10, $11, $12, $13, $14)
+          ON CONFLICT (instance_id, harness_kind, native_session_id) DO NOTHING
+          """,
+          [
+            UUID.dump(Ecto.UUID.generate()),
+            UUID.dump(credential.instance_id),
+            UUID.dump(credential.user_id),
+            origin_kind,
+            UUID.dump(entry.project_ctx.project_id),
+            UUID.dump(entry.project_ctx.repository_id),
+            entry.session["harness_kind"],
+            entry.session["native_session_id"],
+            entry.session["origin"],
+            entry.session["git_branch"],
+            entry.session["head_oid"],
+            outcome,
+            entry.started_at,
+            entry.last_activity_at
+          ]
+        )
+      end)
+
+      lookup_session_ids(credential.instance_id, unique_entries)
+    end
+  end
+
+  defp lookup_session_ids(_instance_id, []), do: %{}
+
+  defp lookup_session_ids(instance_id, entries) do
+    harnesses = Enum.map(entries, & &1.session["harness_kind"])
+    natives = Enum.map(entries, & &1.session["native_session_id"])
+
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT s.harness_kind, s.native_session_id, s.id::text
+        FROM collected_sessions s
+        JOIN unnest($2::text[], $3::text[]) AS q(hk, nid)
+          ON s.harness_kind = q.hk AND s.native_session_id = q.nid
+        WHERE s.instance_id = $1::uuid
+        """,
+        [UUID.dump(instance_id), harnesses, natives]
+      )
+
+    Map.new(rows, fn [hk, nid, id] -> {{hk, nid}, id} end)
+  end
+
+  defp update_locked_session_metadata!(locked, entry) do
+    next_last =
+      if is_nil(locked.last_activity_at) or DateTime.after?(entry.last_activity_at, locked.last_activity_at),
+        do: entry.last_activity_at,
+        else: locked.last_activity_at
+
+    next_branch = entry.session["git_branch"] || locked.git_branch
+    next_head = entry.session["head_oid"] || locked.head_oid
+    next_repo = entry.project_ctx.repository_id || locked.repository_id
+
+    if next_last != locked.last_activity_at or next_branch != locked.git_branch or next_head != locked.head_oid or
+         next_repo != locked.repository_id do
+      Repo.update_all(
+        from(s in CollectedSession, where: s.id == ^locked.id),
+        set: [
+          last_activity_at: next_last,
+          git_branch: next_branch,
+          head_oid: next_head,
+          repository_id: next_repo
+        ]
+      )
+
+      %{locked | last_activity_at: next_last, git_branch: next_branch, head_oid: next_head, repository_id: next_repo}
+    else
+      locked
+    end
   end
 
   defp validate_pg_int!(value) when is_integer(value) and value >= 1 and value <= @max_pg_int, do: value

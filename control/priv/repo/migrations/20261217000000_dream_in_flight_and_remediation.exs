@@ -32,6 +32,8 @@ defmodule SymmetryControl.Repo.Migrations.DreamInFlightAndRemediation do
       add :turn_ids, {:array, :binary_id}, null: false, default: []
       add :credential_ids, {:array, :binary_id}, null: false, default: []
       add :status, :string, null: false, default: "pending"
+      add :flagged_credential_ids, {:array, :binary_id}, null: false, default: []
+      add :revoked_lease_count, :integer, null: false, default: 0
       add :completed_at, :timestamptz
       add :inserted_at, :timestamptz, null: false, default: fragment("now()")
     end

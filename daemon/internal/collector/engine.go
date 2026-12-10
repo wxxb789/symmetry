@@ -336,7 +336,8 @@ func (e *Engine) drainPendingStage(ctx context.Context, sourceID string, retryBl
 		// disprove the checkout.
 		return nil
 	case OutboxAuthRevoked:
-		return e.discardStageLocked(ctx, stage)
+		_, err := e.discardStageLocked(ctx, stage)
+		return err
 	}
 	// P2-2: Keep durable blocked state intact until the explicit recovery
 	// upload receives a confirmed valid ACK. A crash, network timeout, or
@@ -356,28 +357,36 @@ func (e *Engine) drainPendingStage(ctx context.Context, sourceID string, retryBl
 // per-source lock and reconciles from the latest persisted Acked watermark
 // before discarding, passing the exact expected Acked count when the store
 // supports CAS-guarded discards.
-func (e *Engine) discardStageLocked(ctx context.Context, stage OutboxStage) error {
+func (e *Engine) discardStageLocked(ctx context.Context, stage OutboxStage) (bool, error) {
 	latest, pending, err := e.cursors.LoadOutbox(ctx, stage.SourceID)
 	if err != nil {
-		return fmt.Errorf("reload outbox %s before discard: %w", stage.SourceID, err)
+		return false, fmt.Errorf("reload outbox %s before discard: %w", stage.SourceID, err)
 	}
 	if !pending || latest.StageID != stage.StageID {
-		return nil
+		return false, nil
+	}
+	// P2-1: If a prior send was in flight when the process exited or ended in
+	// an unresolved transport state, Control may already have durably accepted
+	// that batch. NEVER discard the stage from the stale Acked watermark while
+	// provenance is revoked; quarantine/preserve it durably without re-uploading!
+	if latest.InFlightBatch != nil {
+		e.persistUnresolvedAcceptanceBlock(ctx, latest)
+		return true, nil
 	}
 	reconcile := reconciledAckedCursor(latest)
 	if cas, ok := e.cursors.(OutboxAckCASStore); ok {
 		if derr := cas.DiscardOutboxIfAcked(ctx, latest.SourceID, latest.StageID, latest.Acked, reconcile); derr != nil {
 			if errors.Is(derr, ErrOutboxStageMismatch) {
-				return nil
+				return true, nil
 			}
-			return fmt.Errorf("discard revoked outbox %s: %w", latest.SourceID, derr)
+			return false, fmt.Errorf("discard revoked outbox %s: %w", latest.SourceID, derr)
 		}
-		return nil
+		return false, nil
 	}
 	if derr := e.cursors.DiscardOutbox(ctx, latest.SourceID, latest.StageID, reconcile); derr != nil {
-		return fmt.Errorf("discard revoked outbox %s: %w", latest.SourceID, derr)
+		return false, fmt.Errorf("discard revoked outbox %s: %w", latest.SourceID, derr)
 	}
-	return nil
+	return false, nil
 }
 
 func (e *Engine) reauthorizeStage(ctx context.Context, stage OutboxStage) (OutboxAuthVerdict, error) {
@@ -588,8 +597,12 @@ func (e *Engine) syncSource(ctx context.Context, provider Provider, ref SourceRe
 			// source work until proof returns or revocation is positively proved.
 			return nil
 		default:
-			if derr := e.discardStageLocked(ctx, stage); derr != nil {
+			preserved, derr := e.discardStageLocked(ctx, stage)
+			if derr != nil {
 				return derr
+			}
+			if preserved {
+				return nil
 			}
 		}
 	}
@@ -820,8 +833,30 @@ func (e *Engine) drainOutboxLocked(ctx context.Context, stage OutboxStage, clear
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		batchID := stage.Batches[index].BatchID
+		if ifs, ok := e.cursors.(OutboxInFlightStore); ok {
+			marker := OutboxInFlight{
+				BatchIndex: index,
+				BatchID:    batchID,
+				StartedAt:  time.Now().UTC().Format(time.RFC3339),
+			}
+			if merr := ifs.MarkOutboxInFlight(ctx, stage.SourceID, stage.StageID, marker); merr != nil {
+				return fmt.Errorf("mark outbox in-flight %s: %w", batchID, merr)
+			}
+			stage.InFlightBatch = &marker
+		}
 		if err := e.uploader.Upload(ctx, stage.Batches[index]); err != nil {
-			batchID := stage.Batches[index].BatchID
+			// Keep the durable in-flight marker persisted ONLY when the process
+			// crashed mid-Upload (never reaching here) OR when Upload returned
+			// an explicit uncertain transport/ACK error (ErrUploadOutcomeUncertain,
+			// context.DeadlineExceeded, io.EOF, io.ErrUnexpectedEOF, net.Error)
+			// where Control may already have durably accepted the batch!
+			// Definitive rejections (HTTP 4xx/5xx, auth failure, test mock
+			// non-acceptance errors) clear the marker because the batch was not
+			// ambiguously accepted.
+			if !isUncertainUploadOutcome(err) {
+				e.clearInFlightMarker(ctx, &stage)
+			}
 			if IsTerminalReject(err) {
 				// P1-3 (Rule 3): ONLY retire the stage cursor when this exact
 				// rejected batch (and any remaining chunks in the stage) belong
@@ -847,6 +882,7 @@ func (e *Engine) drainOutboxLocked(ctx context.Context, stage OutboxStage, clear
 			}
 			return fmt.Errorf("upload %s: %w", batchID, err)
 		}
+		e.clearInFlightMarker(ctx, &stage)
 		if clearBlockOnAck && stage.Blocked != nil {
 			if bs, ok := e.cursors.(OutboxBlockStore); ok {
 				if cerr := bs.ClearOutboxBlock(ctx, stage.SourceID, stage.StageID); cerr != nil {
@@ -867,30 +903,6 @@ func (e *Engine) drainOutboxLocked(ctx context.Context, stage OutboxStage, clear
 		return fmt.Errorf("settle outbox: %w", err)
 	}
 	return nil
-}
-
-func (e *Engine) persistOutboxBlock(ctx context.Context, stage OutboxStage, batchID string, uploadErr error) {
-	bs, ok := e.cursors.(OutboxBlockStore)
-	if !ok {
-		return
-	}
-	block := OutboxBlock{
-		Kind:      "terminal_reject",
-		BatchID:   batchID,
-		Message:   truncateUTF8(uploadErr.Error(), 256),
-		BlockedAt: time.Now().UTC().Format(time.RFC3339),
-	}
-	if errors.Is(uploadErr, ErrUploadUnauthorized) {
-		block.Kind = "auth_rejected"
-	}
-	var rejection *UploadRejection
-	if errors.As(uploadErr, &rejection) {
-		block.Status = rejection.Status
-		block.Code = rejection.Code
-	}
-	if err := bs.MarkOutboxBlocked(ctx, stage.SourceID, stage.StageID, block); err != nil {
-		e.onError(fmt.Errorf("source %s: persist outbox block: %w", stage.SourceID, err))
-	}
 }
 
 // Run runs authoritative discovery/staging on e.rescanInterval and hints

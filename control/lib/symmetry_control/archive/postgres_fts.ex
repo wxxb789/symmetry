@@ -31,6 +31,16 @@ defmodule SymmetryControl.Archive.PostgresFts do
       {where, values} = turn_filters(scope, params, 3)
 
       # Fetch limit + 1 to detect whether additional rows exist beyond this page.
+      # Strip/substitute any literal sentinel bytes (\x1E / \x1F) from source
+      # text before calling `ts_headline` with per-call unique sentinels so
+      # source text can NEVER spoof highlight spans.
+      token = Integer.to_string(System.unique_integer([:positive]))
+      start_sel = <<0x1E>> <> "S" <> token <> <<0x1E>>
+      stop_sel = <<0x1F>> <> "E" <> token <> <<0x1F>>
+
+      headline_opts =
+        "StartSel=#{start_sel}, StopSel=#{stop_sel}, MaxWords=40, MinWords=10, MaxFragments=1, HighlightAll=false"
+
       sql = """
       SELECT t.id::text, t.session_id::text, t.incarnation_seq, t.turn_seq, t.role,
              t.occurred_at, t.files_touched, t.tool_name, t.content_text,
@@ -38,9 +48,9 @@ defmodule SymmetryControl.Archive.PostgresFts do
              ts_rank_cd(t.search_tsv, q.tsq) AS rank,
              ts_headline(
                'english',
-               coalesce(t.content_text, ''),
+               translate(coalesce(t.content_text, ''), E'\\x1E\\x1F', '  '),
                q.tsq,
-               'StartSel=\u001E, StopSel=\u001F, MaxWords=40, MinWords=10, MaxFragments=1, HighlightAll=false'
+               '#{headline_opts}'
              ) AS content_headline
       FROM collected_turns t
       JOIN collected_sessions s ON s.id = t.session_id
@@ -57,7 +67,13 @@ defmodule SymmetryControl.Archive.PostgresFts do
 
       rows = timed_query(sql, [params["query"], UUID.dump_all(scope.project_ids) | values])
       {page_rows, has_more} = split_page(rows, limit)
-      {:ok, %{rows: Enum.map(page_rows, &turn_hit(&1, params["query"])), has_more: has_more, offset: offset}}
+
+      {:ok,
+       %{
+         rows: Enum.map(page_rows, &turn_hit(&1, params["query"], {start_sel, stop_sel})),
+         has_more: has_more,
+         offset: offset
+       }}
     end
   end
 
@@ -668,9 +684,9 @@ defmodule SymmetryControl.Archive.PostgresFts do
     end
   end
 
-  defp turn_hit(row, query) do
+  defp turn_hit(row, query, sentinels) do
     content = row["content_text"] || ""
-    {snippet, spans, match_field} = SnippetSpans.resolve(content, row, query, @snippet_bytes)
+    {snippet, spans, match_field} = SnippetSpans.resolve(content, row, query, @snippet_bytes, sentinels)
 
     %{
       "turn_id" => row["id"],

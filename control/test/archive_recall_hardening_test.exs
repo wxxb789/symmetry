@@ -295,8 +295,13 @@ defmodule SymmetryControl.ArchiveRecallHardeningTest do
     assert {:ok, %{"turns" => [utf_hit]}} =
              Recall.execute(ctx.recall_credential, "symmetry_search_turns", %{"query" => "needle_utf8"})
 
-    [[s_idx, e_idx]] = utf_hit["spans"]
-    assert String.downcase(String.slice(utf_hit["snippet"], s_idx, e_idx - s_idx)) == "needle_utf8"
+    assert [[s1, e1] | _] = utf_hit["spans"]
+
+    highlighted_tokens =
+      Enum.map(utf_hit["spans"], fn [s, e] -> String.downcase(String.slice(utf_hit["snippet"], s, e - s)) end)
+
+    assert Enum.join(highlighted_tokens, "_") == "needle_utf8"
+    assert e1 > s1
 
     assert {:ok, page1} =
              Recall.execute(ctx.recall_credential, "symmetry_search_turns", %{"query" => "scan_target", "limit" => 1})

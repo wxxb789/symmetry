@@ -143,7 +143,7 @@ defmodule SymmetryControl.Archive.Recall do
     %{
       "name" => "symmetry_scan",
       "description" =>
-        "Bounded linear glob/anchored-alternation scan over a session's turns (supports literal substrings, | alternation, * or .* wildcards, ^/$ anchors, and backslash escapes).",
+        "Bounded linear-time RE2-equivalent scan over a session's turns (supports literal substrings, | alternation, .* wildcards, ^/$ anchors including ^$, and escaped literals \\|, \\*, \\., \\^, \\$, \\\\; unsupported RE2 metacharacters including bare * return -32602).",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,

@@ -28,6 +28,7 @@ var (
 	ErrSnapshotBudgetExceeded    = errors.New("collector: snapshot exceeds row ledger budget")
 	ErrSourceIdentityMismatch    = errors.New("collector: source file identity or header changed since discovery")
 	ErrTerminalReject            = errors.New("collector: terminal record-specific upload rejection")
+	ErrUploadOutcomeUncertain    = errors.New("collector: upload transport outcome uncertain; remote acceptance unknown")
 )
 
 // PermanentRejectError marks a definitive, non-retryable, record-specific

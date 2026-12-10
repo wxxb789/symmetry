@@ -355,30 +355,15 @@ func fitMCPTurnList(env, result, sc map[string]any, turns []any, maxBytes int) (
 	if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
 		return encoded, true
 	}
-	// Last resort for turns: preserve required provenance INCLUDING total_bytes
-	// and portal_path (if present). If even that does not fit, caller emits a
-	// bounded per-request JSON-RPC error instead of returning an incomplete reply.
-	if first, ok := turns[0].(map[string]any); ok {
-		minimal := map[string]any{"truncated": true}
-		for _, k := range []string{"turn_id", "session_id", "incarnation_seq", "turn_seq", "total_bytes", "portal_path"} {
-			if v, exists := first[k]; exists {
-				minimal[k] = v
-			}
-		}
-		reduced := map[string]any{"turns": []any{minimal}, "truncated": true}
-		if cursor, ok := sc["next_cursor"]; ok {
-			reduced["next_cursor"] = cursor
-		}
-		result["structuredContent"] = reduced
-		if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
-			return encoded, true
-		}
-	}
+	// Never drop turns while retaining Control's original next_cursor (or drop
+	// trailing rows silently); caller emits a bounded per-request JSON-RPC -32602.
 	return nil, false
 }
 
 func fitMCPCollectionShapes(env, sc map[string]any, maxBytes int) ([]byte, bool) {
-	// First try trimming verbose text fields inside outline / events / sessions / memories.
+	// Trim verbose text fields inside outline / events / sessions / memories
+	// without dropping rows (dropping rows would desynchronize pagination or
+	// silently skip results).
 	for _, colKey := range []string{"outline", "events", "sessions", "memories"} {
 		items, ok := sc[colKey].([]any)
 		if !ok {
@@ -406,14 +391,6 @@ func fitMCPCollectionShapes(env, sc map[string]any, maxBytes int) ([]byte, bool)
 		}
 		if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
 			return encoded, true
-		}
-		// Progressively drop trailing items from the slice until the frame fits.
-		for len(items) > 1 {
-			items = items[:len(items)-1]
-			sc[colKey] = items
-			if encoded, err := encodeMCPJSON(env); err == nil && len(encoded) <= maxBytes {
-				return encoded, true
-			}
 		}
 	}
 	if _, hasFiles := sc["files_touched"]; hasFiles {

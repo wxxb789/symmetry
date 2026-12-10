@@ -411,6 +411,8 @@ defmodule SymmetryControl.ArchiveReviewHardeningTest do
       Keyword.merge(Application.get_env(:symmetry_control, :dreaming),
         model_url: "http://dream.local/v1",
         max_response_bytes: 128,
+        worst_case_input_microusd_per_token: 15,
+        worst_case_output_microusd_per_token: 75,
         req_plug: fn conn ->
           Plug.Conn.send_resp(conn, 200, String.duplicate("x", 512))
         end

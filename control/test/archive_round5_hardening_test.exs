@@ -1,0 +1,674 @@
+defmodule SymmetryControl.ArchiveRound5HardeningTest do
+  @moduledoc """
+  Live PG 18.6 tests verifying Goal 0014B Round 5 fixes:
+  - P1-5: separate-connection, synchronized stale-worker lease takeover vs
+          `admit_dispatch_egress/4` (`dispatching -> in_flight`)
+  - P1-6: fixed-point `max_cost_microusd` integer-width convergence at the exact
+          1,666 -> 1,667 -> 1,668 byte digit boundary + `ReqModel` unknown model
+          pricing rejection
+  - P2-3: live PG 18.6 `1e1` (`10.0` = 4B) AND `1e-20` (23B) JSONB boundary
+          tests at 16,383 / 16,384 / 16,385 bytes
+  - P2-4: strict linear RE2 subset in `ScanGrammar` (`foo.*bar` matches,
+          `foo*bar` rejected as unsupported quantifier, `^$`, escaped `\\|` / `\\*`)
+  - P2-5: PG `ts_headline` sole authority (`"raft"` against `"aircraft flew over the raft"`
+          highlights `"raft"`, never `"aircraft"`) + source text containing
+          literal sentinel control bytes (`0x1E`/`0x1F`) cannot spoof spans
+  - P2-6: synchronized PG 18.6 opposite native-key vs UUID order (`UUID_A < UUID_B`,
+          `native_B < native_A`) contested locks between Ingest and Quarantine +
+          durable remediation receipt replay (`revoked_lease_count`,
+          `flagged_credential_ids`) + `Oban.insert` check
+  """
+
+  use ExUnit.Case, async: false
+
+  import Ecto.Query
+  import SymmetryControl.ArchiveFixtures
+
+  alias Ecto.Adapters.SQL.Sandbox
+  alias SymmetryControl.Accounts
+  alias SymmetryControl.Accounts.Token
+  alias SymmetryControl.Archive.DreamBatchClaim
+  alias SymmetryControl.Archive.DreamClaimAttempt
+  alias SymmetryControl.Archive.Dreaming
+  alias SymmetryControl.Archive.Dreaming.ReqModel
+  alias SymmetryControl.Archive.Ingest
+  alias SymmetryControl.Archive.Quarantine
+  alias SymmetryControl.Archive.Recall
+  alias SymmetryControl.Archive.ScanGrammar
+  alias SymmetryControl.Archive.Wire
+  alias SymmetryControl.Repo
+  alias SymmetryControl.Vault.Binary
+
+  setup do
+    :ok = Sandbox.checkout(Repo, sandbox: false)
+
+    previous = Application.get_env(:symmetry_control, :dreaming)
+
+    Application.put_env(
+      :symmetry_control,
+      :dreaming,
+      Keyword.merge(previous || [],
+        min_sessions: 1,
+        max_sessions: 40,
+        daily_budget_microusd: 10_000_000,
+        attempt_budget_microusd: 100_000,
+        lease_seconds: 120,
+        max_input_bytes: 192 * 1024,
+        max_output_tokens: 8_000,
+        max_response_bytes: 128 * 1024,
+        adhoc_idle_minutes: 30,
+        worst_case_input_microusd_per_token: 15,
+        worst_case_output_microusd_per_token: 75,
+        worst_case_bytes_per_token: 1
+      )
+    )
+
+    user = SymmetryControl.AuthFixtures.user()
+    {instance, token} = SymmetryControl.AuthFixtures.instance(user)
+    team = Accounts.ensure_team!()
+    project = project(team)
+    repository = repository(project, "org/r5-#{System.unique_integer([:positive])}")
+    {:ok, instance_cred} = Accounts.authenticate_instance(token)
+    {_recall, recall_token} = SymmetryControl.AuthFixtures.recall_token(user, instance)
+    {_sess, raw_session} = SymmetryControl.AuthFixtures.session_token(user)
+    {:ok, user_credential} = Accounts.authenticate_session(raw_session)
+    {:ok, recall_credential} = Accounts.authenticate_recall(recall_token)
+
+    on_exit(fn ->
+      :ok = Sandbox.checkout(Repo, sandbox: false)
+      cleanup_project(project.id)
+      Sandbox.checkin(Repo)
+
+      if previous,
+        do: Application.put_env(:symmetry_control, :dreaming, previous),
+        else: Application.delete_env(:symmetry_control, :dreaming)
+    end)
+
+    %{
+      user: user,
+      instance: instance,
+      token: token,
+      team: team,
+      project: project,
+      repository: repository,
+      instance_cred: instance_cred,
+      user_credential: user_credential,
+      recall_credential: recall_credential
+    }
+  end
+
+  test "P1-5: separate-connection synchronized lease takeover prevents stale worker dispatching->in_flight admission",
+       ctx do
+    {:ok, _} =
+      Ingest.ingest(
+        ctx.instance_cred,
+        body(ctx.instance, ctx.repository, [
+          %{
+            "native_session_id" => "p1-5-takeover-#{System.unique_integer([:positive])}",
+            "outcome" => "succeeded",
+            "turns" => [turn(1, "concurrent takeover safety test")]
+          }
+        ])
+      )
+
+    {:ok, stale_claim} = Dreaming.claim(ctx.project.id, owner: "worker-stale")
+    {:ok, _prompt} = Dreaming.prepare_dispatch(stale_claim)
+
+    # Expire the stale worker's lease so worker-new can take over.
+    expired_at = DateTime.shift(DateTime.utc_now(), second: -10)
+
+    Repo.update_all(
+      from(c in DreamBatchClaim, where: c.id == ^stale_claim.claim_id),
+      set: [lease_expires_at: expired_at]
+    )
+
+    parent = self()
+
+    # Worker 2 takes over the claim on a separate DB connection and holds the
+    # dream_batch_claims FOR UPDATE lock while stale worker attempts admission!
+    takeover_task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          {:ok, new_claim} =
+            Repo.transaction(fn ->
+              # Lock project & claim row first, notify parent, wait for stale worker
+              # to block on dream_batch_claims FOR UPDATE, then commit takeover.
+              Repo.query!("SELECT id FROM projects WHERE id = $1::uuid FOR UPDATE", [Ecto.UUID.dump!(ctx.project.id)])
+
+              claim_row =
+                Repo.one!(from c in DreamBatchClaim, where: c.id == ^stale_claim.claim_id, lock: "FOR UPDATE")
+
+              send(parent, {:takeover_locked, self()})
+
+              receive do
+                {:proceed_takeover, ^parent} -> :ok
+              after
+                5_000 -> raise "timed out waiting for stale worker contention"
+              end
+
+              new_attempt_id = Ecto.UUID.generate()
+              fresh_expiry = DateTime.shift(DateTime.utc_now(), minute: 2)
+
+              Repo.update_all(
+                from(c in DreamBatchClaim, where: c.id == ^claim_row.id),
+                set: [
+                  claim_owner: "worker-new",
+                  claim_attempt_id: new_attempt_id,
+                  lease_expires_at: fresh_expiry,
+                  retry_count: claim_row.retry_count + 1
+                ]
+              )
+
+              new_attempt_id
+            end)
+
+          new_claim
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    assert_receive {:takeover_locked, takeover_pid}, 3_000
+
+    # Stale worker attempts atomic dispatching -> in_flight on its own connection.
+    stale_admit_task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          Dreaming.admit_dispatch_egress(
+            stale_claim.claim_id,
+            stale_claim.attempt_id,
+            stale_claim.owner,
+            stale_claim.orient_revisions
+          )
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    # Confirm stale worker is actually blocked on PG row lock before takeover commits.
+    assert eventually(fn -> waiting_on_lock?("dream_batch_claims") end)
+
+    send(takeover_pid, {:proceed_takeover, parent})
+    new_attempt_id = Task.await(takeover_task, 10_000)
+    assert is_binary(new_attempt_id)
+
+    # Stale worker MUST fail with :stale_claim and MUST NOT transition to in_flight!
+    assert {:error, :stale_claim} = Task.await(stale_admit_task, 10_000)
+
+    stale_attempt = Repo.get!(DreamClaimAttempt, stale_claim.attempt_id)
+    assert stale_attempt.dispatch_state == "dispatching"
+    assert stale_attempt.admitted_at == nil
+  end
+
+  test "P1-6: fixed-point max_cost_microusd converges at exact 1,666 -> 1,667 -> 1,668 digit boundary & ReqModel rejects unknown pricing",
+       ctx do
+    Application.put_env(
+      :symmetry_control,
+      :dreaming,
+      Keyword.merge(Application.get_env(:symmetry_control, :dreaming),
+        attempt_budget_microusd: 1_000,
+        max_output_tokens: 1_000,
+        worst_case_input_microusd_per_token: 15,
+        worst_case_output_microusd_per_token: 75,
+        worst_case_bytes_per_token: 1
+      )
+    )
+
+    # Construct a base prompt with 4-digit floor `1000` whose exact JSON size is 1,666 bytes:
+    # - pass 1: 1,666B -> 1666*15 + 1000*75 = 99,990 (5 digits -> grows payload to 1,667B)
+    # - pass 2: 1,667B -> 1667*15 + 1000*75 = 100,005 (6 digits -> grows payload to 1,668B)
+    # - pass 3: 1,668B -> 1668*15 + 1000*75 = 100,020 (6 digits -> stays 1,668B, FIXED POINT!)
+    template = %{
+      "project_id" => ctx.project.id,
+      "max_output_tokens" => 1_000,
+      "max_tokens" => 1_000,
+      "max_completion_tokens" => 1_000,
+      "max_cost_microusd" => 1_000,
+      "orient" => [],
+      "turns" => [%{"content_text" => ""}],
+      "transitive_turn_ids" => []
+    }
+
+    base_len = byte_size(Jason.encode!(template))
+    pad_len = 1_666 - base_len
+    assert pad_len > 0
+
+    boundary_prompt = Map.put(template, "turns", [%{"content_text" => String.duplicate("a", pad_len)}])
+    assert byte_size(Jason.encode!(boundary_prompt)) == 1_666
+
+    {final_prompt, final_bytes, reserved} =
+      Dreaming.resolve_fixed_point_prompt(boundary_prompt, 1_000, 1_000)
+
+    assert final_bytes == 1_668
+    assert byte_size(Jason.encode!(final_prompt)) == 1_668
+    assert reserved == 100_020
+    assert final_prompt["max_cost_microusd"] == 100_020
+    assert Dreaming.worst_case_attempt_microusd(final_bytes, 1_000) == reserved
+
+    # ReqModel MUST reject unconfigured/unknown model pricing with zero spend before HTTP!
+    Application.put_env(
+      :symmetry_control,
+      :dreaming,
+      Keyword.merge(Application.get_env(:symmetry_control, :dreaming),
+        model_url: "http://dream.local/v1",
+        model_name: "unconfigured-model-x",
+        model_pricing: %{"known-model" => %{input_microusd_per_token: 15, output_microusd_per_token: 75}},
+        req_plug: fn conn -> Plug.Conn.send_resp(conn, 500, "must never be called") end
+      )
+    )
+
+    assert {:error, {:spend, 0, :unknown_model_pricing}} = ReqModel.propose(final_prompt)
+
+    # Known model in :model_pricing with matching reservation succeeds locally!
+    Application.put_env(
+      :symmetry_control,
+      :dreaming,
+      Keyword.merge(Application.get_env(:symmetry_control, :dreaming),
+        model_name: "known-model",
+        req_plug: fn conn ->
+          Plug.Conn.send_resp(
+            conn,
+            200,
+            Jason.encode!(%{
+              "notes" => [],
+              "usage" => %{"prompt_tokens" => 10, "completion_tokens" => 5}
+            })
+          )
+        end
+      )
+    )
+
+    known_prompt = Map.put(final_prompt, "model", "known-model")
+    {known_final, _, _} = Dreaming.resolve_fixed_point_prompt(known_prompt, 1_000, 1_000)
+
+    assert {:ok, %{"notes" => [], "actual_spend_microusd" => 525, "usage_verified" => true}} =
+             ReqModel.propose(known_final)
+  end
+
+  test "P2-3: live PG 18.6 boundary test for 1e1 (10.0 = 4B) and 1e-20 (23B) at 16,383 / 16,384 / 16,385 bytes",
+       ctx do
+    %{rows: [[pg_1e1, len_1e1]]} =
+      Repo.query!("SELECT ($1::jsonb)::text, octet_length(($1::jsonb)::text)", [%{"n" => 10.0}])
+
+    assert pg_1e1 == ~s({"n": 10.0})
+    assert len_1e1 == 11
+
+    # Test raw wire JSON `"n":1e1` (decoded by Jason to float `10.0`, PG jsonb::text `{"n": 10.0, "p": "<pad>"}`).
+    # Fixed overhead = len(`{"n": 10.0, "p": ""}`) = 20 bytes.
+    for {target, expect_ok?} <- [{16_383, true}, {16_384, true}, {16_385, false}] do
+      pad = String.duplicate("a", target - 20)
+      sp = %{"n" => 10.0, "p" => pad}
+
+      %{rows: [[actual_pg_len]]} = Repo.query!("SELECT octet_length(($1::jsonb)::text)", [sp])
+      assert actual_pg_len == target
+
+      # Inject raw `1e1` numeric lexeme on the wire (exact Go/daemon representation).
+      payload =
+        body(ctx.instance, ctx.repository, [
+          %{
+            "native_session_id" => "p2-3-1e1-#{target}-#{System.unique_integer([:positive])}",
+            "turns" => [turn(1, "1e1 #{target}", %{"structured_payload" => %{"n" => "__NUM__", "p" => pad}})]
+          }
+        ])
+
+      raw_json = String.replace(Jason.encode!(payload), ~s("__NUM__"), "1e1")
+      wire_res = Wire.decode_ingest(raw_json, nil)
+
+      if expect_ok? do
+        assert {:ok, decoded} = wire_res
+        assert {:ok, _} = Ingest.ingest(ctx.instance_cred, decoded)
+      else
+        assert {:error, %{status: :unprocessable_entity, code: "structured_payload_too_large"}} = wire_res
+      end
+    end
+  end
+
+  test "P2-4: ScanGrammar enforces strict linear RE2 subset (foo.*bar works, bare foo*bar rejected)", _ctx do
+    assert {:ok, re2_wild} = ScanGrammar.compile("foo.*bar")
+    assert re2_wild.("fooXYZbar", "")
+    assert re2_wild.("foobar", "")
+    refute re2_wild.("fooXYZbaz", "")
+
+    # Bare `*` is NOT a glob wildcard in RE2 and MUST be rejected with {:error, :invalid}!
+    assert {:error, :invalid} = ScanGrammar.compile("foo*bar")
+    assert {:error, :invalid} = ScanGrammar.compile("*bar")
+    assert {:error, :invalid} = ScanGrammar.compile("foo*")
+
+    # `^$` matches empty only.
+    assert {:ok, empty_only} = ScanGrammar.compile("^$")
+    assert empty_only.("", "")
+    refute empty_only.("abc", "def")
+
+    # Escaped literals `\\|` and `\\*` match literally.
+    assert {:ok, esc_pipe} = ScanGrammar.compile("a\\|b")
+    assert esc_pipe.("a|b", "")
+    refute esc_pipe.("a", "")
+
+    assert {:ok, esc_star} = ScanGrammar.compile("foo\\*bar")
+    assert esc_star.("foo*bar", "")
+    refute esc_star.("fooXYZbar", "")
+  end
+
+  test "P2-5: PG ts_headline is sole FTS span authority (raft vs aircraft) and literal sentinel bytes cannot spoof spans",
+       ctx do
+    {:ok, _} =
+      Ingest.ingest(
+        ctx.instance_cred,
+        body(ctx.instance, ctx.repository, [
+          %{
+            "native_session_id" => "p2-5-r5-#{System.unique_integer([:positive])}",
+            "turns" => [
+              turn(1, "aircraft flew over the raft near the dock"),
+              turn(2, "prefix " <> <<0x1E>> <> "spoofed" <> <<0x1F>> <> " real raft target")
+            ]
+          }
+        ])
+      )
+
+    assert {:ok, %{"turns" => hits}} =
+             Recall.execute(ctx.recall_credential, "symmetry_search_turns", %{"query" => "raft"})
+
+    assert length(hits) == 2
+
+    aircraft_hit = Enum.find(hits, &String.contains?(&1["snippet"], "aircraft"))
+    assert aircraft_hit
+    assert [[s1, e1]] = aircraft_hit["spans"]
+    highlighted_1 = String.slice(aircraft_hit["snippet"], s1, e1 - s1)
+    assert String.downcase(highlighted_1) == "raft"
+    # MUST NOT highlight bytes inside "aircraft" (indices 3..7)!
+    assert s1 > 10
+
+    spoof_hit = Enum.find(hits, &String.contains?(&1["snippet"], "spoofed"))
+    assert spoof_hit
+    assert [[s2, e2]] = spoof_hit["spans"]
+    highlighted_2 = String.slice(spoof_hit["snippet"], s2, e2 - s2)
+    assert String.downcase(highlighted_2) == "raft"
+    refute String.contains?(spoof_hit["snippet"], <<0x1E>>)
+    refute String.contains?(spoof_hit["snippet"], <<0x1F>>)
+  end
+
+  test "P2-6: synchronized opposite native-key vs UUID order (UUID_A < UUID_B, native_B < native_A) never deadlocks & remediation replays real receipt",
+       ctx do
+    # Force two sessions where Session A has UUID_A < UUID_B AND native_B < native_A!
+    uuid_a = "00000000-0000-4000-8000-000000000001"
+    uuid_b = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    native_a = "zzz-session-a-#{System.unique_integer([:positive])}"
+    native_b = "aaa-session-b-#{System.unique_integer([:positive])}"
+    assert uuid_a < uuid_b
+    assert native_b < native_a
+
+    now = DateTime.truncate(DateTime.utc_now(), :microsecond)
+
+    for {sid, native} <- [{uuid_a, native_a}, {uuid_b, native_b}] do
+      Repo.query!(
+        """
+        INSERT INTO collected_sessions
+          (id, instance_id, user_id, origin_kind, project_id, repository_id, harness_kind,
+           native_session_id, current_incarnation_seq, origin, started_at, last_activity_at)
+        VALUES ($1::uuid, $2::uuid, $3::uuid, 'human', $4::uuid, $5::uuid, 'claude', $6, 1, 'local_adhoc', $7, $7)
+        """,
+        [
+          Ecto.UUID.dump!(sid),
+          Ecto.UUID.dump!(ctx.instance.id),
+          Ecto.UUID.dump!(ctx.user.id),
+          Ecto.UUID.dump!(ctx.project.id),
+          Ecto.UUID.dump!(ctx.repository.id),
+          native,
+          now
+        ]
+      )
+    end
+
+    # Seed one turn in each session so Quarantine locks turns + sessions [uuid_a, uuid_b].
+    {:ok, seed_resp} =
+      Ingest.ingest(
+        ctx.instance_cred,
+        body(ctx.instance, ctx.repository, [
+          %{"native_session_id" => native_b, "turns" => [turn(1, "b turn 1")]},
+          %{"native_session_id" => native_a, "turns" => [turn(1, "a turn 1")]}
+        ])
+      )
+
+    t_ids = Enum.map(seed_resp["sessions"], fn s -> hd(s["turns"])["turn_id"] end)
+
+    # Synchronize Quarantine holding FOR UPDATE on [uuid_a, uuid_b] while Ingest
+    # sends [native_b, native_a] (opposite native-key order!). Under the old
+    # INSERT ... ON CONFLICT DO UPDATE path, Ingest would lock uuid_b first and
+    # deadlock against Quarantine holding uuid_a; with read-only resolve +
+    # canonical UUID FOR UPDATE, Ingest queues cleanly behind uuid_a!
+    parent = self()
+    handler = "r5-p26-sync-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler,
+      [:symmetry_control, :archive, :quarantine, :locked],
+      fn _ev, _meas, _meta, _cfg ->
+        send(parent, {:quarantine_locked, self()})
+
+        receive do
+          {:release_q, ^parent} -> :ok
+        after
+          5_000 -> :timeout
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    q_task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          Quarantine.quarantine(ctx.user_credential, %{
+            "schema_version" => "symmetry.v2.archive_quarantine_request",
+            "turn_ids" => t_ids
+          })
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    assert_receive {:quarantine_locked, q_pid}, 3_000
+
+    ingest_task =
+      Task.async(fn ->
+        :ok = Sandbox.checkout(Repo, sandbox: false)
+
+        try do
+          Ingest.ingest(
+            ctx.instance_cred,
+            body(ctx.instance, ctx.repository, [
+              %{"native_session_id" => native_b, "git_branch" => "b-updated", "turns" => [turn(2, "b turn 2")]},
+              %{"native_session_id" => native_a, "git_branch" => "a-updated", "turns" => [turn(2, "a turn 2")]}
+            ])
+          )
+        after
+          Sandbox.checkin(Repo)
+        end
+      end)
+
+    assert eventually(fn -> waiting_on_lock?("collected_sessions") end)
+
+    send(q_pid, {:release_q, parent})
+    assert {:ok, %{"quarantined_turns" => 2}} = Task.await(q_task, 10_000)
+    assert {:ok, %{"sessions" => [out_b, out_a]}} = Task.await(ingest_task, 10_000)
+    assert out_b["native_session_id"] == native_b
+    assert out_a["native_session_id"] == native_a
+
+    # Verify durable remediation receipt persistence & replay of non-zero revoked_lease_count!
+    {:ok, enc} = Binary.dump("r5-lease-secret")
+    cred_name = "R5_RECEIPT_CRED_#{System.unique_integer([:positive])}"
+
+    [cred] =
+      "team_credentials"
+      |> Repo.insert_all(
+        [
+          %{
+            team_id: Ecto.UUID.dump!(ctx.team.id),
+            project_id: Ecto.UUID.dump!(ctx.project.id),
+            name: cred_name,
+            kind: "OPENAI_API_KEY",
+            ciphertext: enc
+          }
+        ],
+        returning: [:id]
+      )
+      |> elem(1)
+
+    {:ok, workroom_id} = insert_test_workroom(ctx.project.id)
+    {:ok, run_id} = insert_leased_run(workroom_id, ctx.instance.id, cred.id)
+
+    {:ok, q_res} =
+      Quarantine.quarantine(ctx.user_credential, %{
+        "schema_version" => "symmetry.v2.archive_quarantine_request",
+        "turn_ids" => [hd(out_b["turns"])["turn_id"]],
+        "credential_names" => [cred_name]
+      })
+
+    assert q_res["rotation_flagged"] == true
+    assert q_res["revoked_lease_count"] == 1
+
+    # Replay the completed remediation row directly: MUST return revoked_lease_count: 1 (NOT 0)!
+    %{rows: [[rem_id]]} =
+      Repo.query!(
+        "SELECT id::text FROM quarantine_remediations WHERE team_id = $1::uuid ORDER BY inserted_at DESC LIMIT 1",
+        [Ecto.UUID.dump!(ctx.team.id)]
+      )
+
+    assert {:ok, replayed} = Quarantine.apply_remediation(rem_id)
+    assert replayed.revoked_lease_count == 1
+    assert replayed.flagged_count == 1
+    assert Ecto.UUID.load!(cred.id) in replayed.credential_ids
+    _ = run_id
+  end
+
+  defp insert_test_workroom(project_id) do
+    workroom =
+      "workrooms"
+      |> Repo.insert_all([%{project_id: Ecto.UUID.dump!(project_id)}], returning: [:id])
+      |> elem(1)
+      |> hd()
+
+    {:ok, workroom.id}
+  end
+
+  defp insert_leased_run(workroom_id_bin, instance_id, cred_id_bin) do
+    future = DateTime.shift(DateTime.utc_now(), minute: 15)
+    claim_id = Ecto.UUID.generate()
+    run_token = Token.random("sym_run_", 32)
+
+    request =
+      "execution_requests"
+      |> Repo.insert_all(
+        [
+          %{
+            workroom_id: workroom_id_bin,
+            kind: "chat_turn",
+            disposition: "wake",
+            access_mode: "writer",
+            cause_event_seq: System.unique_integer([:positive]),
+            epoch_id: 0
+          }
+        ],
+        returning: [:id]
+      )
+      |> elem(1)
+      |> hd()
+
+    run =
+      "runs"
+      |> Repo.insert_all(
+        [
+          %{
+            execution_request_id: request.id,
+            instance_id: Ecto.UUID.dump!(instance_id),
+            generation: 1,
+            claim_id: Ecto.UUID.dump!(claim_id),
+            access_mode: "writer",
+            state: "running"
+          }
+        ],
+        returning: [:id]
+      )
+      |> elem(1)
+      |> hd()
+
+    Repo.insert_all("leases", [
+      %{
+        run_id: run.id,
+        claim_id: Ecto.UUID.dump!(claim_id),
+        lease_token_sha256: Token.hash(run_token),
+        runtime_epoch: 0,
+        expires_at: future
+      }
+    ])
+
+    Repo.query!(
+      """
+      INSERT INTO team_credential_grants (run_id, team_credential_id, granted_at)
+      VALUES ($1::uuid, $2::uuid, now())
+      """,
+      [run.id, cred_id_bin]
+    )
+
+    {:ok, Ecto.UUID.load!(run.id)}
+  end
+
+  defp waiting_on_lock?(marker) do
+    %{rows: [[count]]} =
+      Repo.query!(
+        """
+        SELECT count(*) FROM pg_stat_activity
+        WHERE wait_event_type = 'Lock' AND query ILIKE '%' || $1 || '%'
+        """,
+        [marker]
+      )
+
+    count > 0
+  end
+
+  defp cleanup_project(project_id) do
+    dump = Ecto.UUID.dump!(project_id)
+
+    statements = [
+      "DELETE FROM room_events WHERE archive_session_id IN (SELECT id FROM collected_sessions WHERE project_id = $1)",
+      "DELETE FROM memory_citations WHERE revision_id IN (SELECT id FROM memory_revisions WHERE project_id = $1)",
+      "DELETE FROM memory_revision_inputs WHERE revision_id IN (SELECT id FROM memory_revisions WHERE project_id = $1)",
+      "DELETE FROM memory_revisions WHERE project_id = $1",
+      "DELETE FROM memory_notes WHERE project_id = $1",
+      "DELETE FROM dream_attempt_inputs WHERE claim_attempt_id IN (SELECT a.claim_attempt_id FROM dream_claim_attempts a JOIN dream_batch_claims c ON c.id = a.dream_batch_id WHERE c.project_id = $1)",
+      "DELETE FROM dream_claim_attempts WHERE dream_batch_id IN (SELECT id FROM dream_batch_claims WHERE project_id = $1)",
+      "DELETE FROM dream_batch_claims WHERE project_id = $1",
+      "DELETE FROM collected_turns WHERE session_id IN (SELECT id FROM collected_sessions WHERE project_id = $1)",
+      "DELETE FROM collected_sessions WHERE project_id = $1",
+      "DELETE FROM repositories WHERE project_id = $1",
+      "DELETE FROM team_credential_grants WHERE run_id IN (SELECT r.id FROM runs r JOIN execution_requests er ON er.id = r.execution_request_id JOIN workrooms w ON w.id = er.workroom_id WHERE w.project_id = $1)",
+      "DELETE FROM leases WHERE run_id IN (SELECT r.id FROM runs r JOIN execution_requests er ON er.id = r.execution_request_id JOIN workrooms w ON w.id = er.workroom_id WHERE w.project_id = $1)",
+      "DELETE FROM runs WHERE execution_request_id IN (SELECT er.id FROM execution_requests er JOIN workrooms w ON w.id = er.workroom_id WHERE w.project_id = $1)",
+      "DELETE FROM execution_requests WHERE workroom_id IN (SELECT id FROM workrooms WHERE project_id = $1)",
+      "DELETE FROM workrooms WHERE project_id = $1",
+      "DELETE FROM team_credentials WHERE project_id = $1",
+      "DELETE FROM projects WHERE id = $1"
+    ]
+
+    Enum.each(statements, fn statement -> Repo.query!(statement, [dump]) end)
+  end
+
+  defp eventually(fun, attempts \\ 80)
+  defp eventually(_fun, 0), do: false
+
+  defp eventually(fun, attempts) do
+    if fun.() do
+      true
+    else
+      Process.sleep(25)
+      eventually(fun, attempts - 1)
+    end
+  end
+end

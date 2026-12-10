@@ -2,19 +2,20 @@ defmodule SymmetryControl.Archive.ScanGrammar do
   @moduledoc """
   Explicit, bounded O(n) linear-time scan grammar for `symmetry_scan`.
 
-  Supported linear glob / anchored-alternation syntax (case-insensitive):
+  Strictly RE2-equivalent safe linear subset (case-insensitive):
   - Literal substrings
   - `|` alternation between non-empty clauses
-  - `.*` or `*` unbounded wildcards within a clause
+  - `.*` unbounded RE2 wildcard within a clause
   - `^` start-of-field and `$` end-of-field anchors (at clause boundaries only;
     `^$` matches ONLY an empty field `""`)
   - Backslash escapes for grammar metacharacters: `\\|`, `\\*`, `\\.`, `\\^`, `\\$`, `\\\\`
 
-  Any unsupported regular expression syntax — character classes (`[...]`),
-  groups (`(...)`), quantifiers (`+`, `?`, `{...}`), lone `.` wildcard,
+  Any unsupported RE2 syntax — bare `*` (not preceded by `.` or `\\`),
+  character classes (`[...]`), groups (`(...)`), quantifiers (`+`, `?`,
+  `{...}`), lone `.` wildcard,
   unsupported escapes (e.g. `\\d`, `\\1`, `\\k<...>`), trailing backslash, or
   mid-clause anchors — is explicitly rejected with `{:error, :invalid}` so
-  callers receive JSON-RPC `-32602` instead of misleading literal fallback.
+  callers receive JSON-RPC `-32602` instead of non-RE2 glob or literal fallback.
   """
 
   @max_pattern_bytes 256
@@ -74,12 +75,8 @@ defmodule SymmetryControl.Archive.ScanGrammar do
     if finished == [], do: :error, else: tokenize(rest, [], [], [finished | branches])
   end
 
-  # Wildcards `.*` and `*`
+  # RE2 wildcard `.*` (bare `*` is NOT a glob wildcard in RE2 and is rejected below)
   defp tokenize(<<".*", rest::binary>>, branch, lit, branches) do
-    tokenize(rest, [:wildcard | flush_lit(branch, lit)], [], branches)
-  end
-
-  defp tokenize(<<"*", rest::binary>>, branch, lit, branches) do
     tokenize(rest, [:wildcard | flush_lit(branch, lit)], [], branches)
   end
 
@@ -101,8 +98,8 @@ defmodule SymmetryControl.Archive.ScanGrammar do
   end
 
   # Reject unsupported regex metacharacters explicitly instead of silently
-  # treating them as literal characters.
-  defp tokenize(<<c, _rest::binary>>, _branch, _lit, _branches) when c in [?[, ?], ?(, ?), ?+, ??, ?{, ?}, ?.] do
+  # treating them as literal characters or non-RE2 globs.
+  defp tokenize(<<c, _rest::binary>>, _branch, _lit, _branches) when c in [?*, ?[, ?], ?(, ?), ?+, ??, ?{, ?}, ?.] do
     :error
   end
 
