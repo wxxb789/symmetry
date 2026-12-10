@@ -120,24 +120,53 @@ func serveMCPProxy(
 		return err
 	}
 
+	return readMCPFrames(ctx, stdin, func(line []byte) error {
+		return forwardMCPFrame(ctx, runtime, httpClient, endpoint, ensureToken, line, stdout)
+	})
+}
+
+// readMCPFrames forwards each non-empty JSON-RPC line to handle until EOF,
+// cancellation, or the first handler error. A blocking read is never left to
+// finish on its own: cancellation closes a closable reader (os.Stdin included)
+// so a signal-cancelled proxy exits instead of waiting for the next frame.
+func readMCPFrames(ctx context.Context, stdin io.Reader, handle func([]byte) error) error {
 	scanner := bufio.NewScanner(stdin)
 	scanner.Buffer(make([]byte, 0, 64<<10), maxMCPFrameBytes)
-	for scanner.Scan() {
-		if err := ctx.Err(); err != nil {
-			return nil
+
+	finished := make(chan error, 1)
+	go func() {
+		for scanner.Scan() {
+			if err := ctx.Err(); err != nil {
+				finished <- nil
+				return
+			}
+			line := bytes.TrimSpace(scanner.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			if err := handle(line); err != nil {
+				finished <- err
+				return
+			}
 		}
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
+		if err := scanner.Err(); err != nil && ctx.Err() == nil {
+			finished <- fmt.Errorf("mcp-proxy: read stdin: %w", err)
+			return
 		}
-		if err := forwardMCPFrame(ctx, runtime, httpClient, endpoint, ensureToken, line, stdout); err != nil {
-			return err
+		finished <- nil
+	}()
+
+	select {
+	case err := <-finished:
+		return err
+	case <-ctx.Done():
+		// Readers that cannot be closed leave the scanner goroutine blocked until
+		// the process exits; every real stdin is an *os.File and closes here.
+		if closer, ok := stdin.(io.Closer); ok {
+			_ = closer.Close()
 		}
+		return nil
 	}
-	if err := scanner.Err(); err != nil && ctx.Err() == nil {
-		return fmt.Errorf("mcp-proxy: read stdin: %w", err)
-	}
-	return nil
 }
 
 func buildMCPEndpoint(baseURL, mcpPath string) (string, error) {

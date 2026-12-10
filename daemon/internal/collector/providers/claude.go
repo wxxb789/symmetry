@@ -26,9 +26,19 @@ func (Claude) Discover(ctx context.Context, roots []string) ([]collector.SourceR
 		if !ok {
 			return discovered{}
 		}
+		// Every provider receives the same discovery roots, and camelCase
+		// `sessionId` is the one header discriminator only Claude Code writes
+		// (OpenCode explicitly rejects it), so a bare filename never qualifies.
+		sessionID := fieldString(object, "sessionId")
+		isSidechain := fieldBool(object, "isSidechain") ||
+			fieldString(object, "agentId") != "" ||
+			fieldString(object, "agent_id") != "" ||
+			strings.HasPrefix(strings.ToLower(fallbackSessionID(path)), "agent-")
+		if sessionID == "" && !isSidechain {
+			return discovered{}
+		}
 		ownerID := firstNonEmpty(
-			fieldString(object, "sessionId"),
-			fieldString(object, "session_id"),
+			sessionID,
 			fallbackSessionID(path),
 		)
 		if ownerID == "" {

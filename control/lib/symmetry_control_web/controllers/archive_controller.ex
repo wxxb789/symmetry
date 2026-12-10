@@ -77,25 +77,22 @@ defmodule SymmetryControlWeb.ArchiveController do
   end
 
   def supersede(conn, %{"note_id" => note_id}) do
-    body = conn.assigns[:raw_body] || ""
-
-    with {:ok, decoded} <- Jason.decode(body),
+    with {:ok, decoded} <- ContractRequest.decode_map(conn),
          by_note_id when is_binary(by_note_id) <- decoded["by_note_id"] do
       respond_lifecycle(conn, Lifecycle.supersede(conn.assigns.credential, note_id, by_note_id))
     else
+      {:error, code, message} -> ContractRequest.malformed(conn, code, message)
       _ -> error(conn, :bad_request, "invalid_request")
     end
   end
 
   def edit(conn, %{"note_id" => note_id}) do
-    body = conn.assigns[:raw_body] || ""
-
-    case Jason.decode(body) do
+    case ContractRequest.decode_map(conn) do
       {:ok, decoded} when is_map(decoded) ->
         respond_lifecycle(conn, Lifecycle.edit(conn.assigns.credential, note_id, decoded))
 
-      _ ->
-        error(conn, :bad_request, "invalid_request")
+      {:error, code, message} ->
+        ContractRequest.malformed(conn, code, message)
     end
   end
 
