@@ -2,22 +2,19 @@ defmodule SymmetryControl.Workrooms.Mentions do
   @moduledoc """
   Server-derived `@mention` extraction.
 
-  Mentions are read only from top-level prose: fenced code blocks, inline code, and
-  blockquoted lines are ignored so a quoted PR body or a pasted snippet can never
-  target an agent. Results are lowercased, deduplicated, and sorted for deterministic
-  epoch accounting.
+  Mentions are read from Markdown prose: fenced and indented code blocks plus inline
+  code spans are ignored so a pasted snippet can never target an agent. Results are
+  lowercased, deduplicated, and sorted for deterministic epoch accounting.
   """
 
   @mention ~r/(?:^|[^A-Za-z0-9_.-])@([A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?)/u
-  @fence_open ~r/^\s{0,3}(?<fence>`{3,}|~{3,})/
-  @fence_close ~r/^\s{0,3}(?<fence>`{3,}|~{3,})\s*$/
 
   @spec extract(String.t()) :: [String.t()]
   def extract(body) when is_binary(body) do
-    body
-    |> String.split(~r/\r?\n/u)
-    |> Enum.reduce({[], nil}, &scan_line/2)
-    |> elem(0)
+    {_status, ast, _messages} = EarmarkParser.as_ast(body)
+
+    ast
+    |> collect([])
     |> Enum.reverse()
     |> Enum.uniq()
     |> Enum.sort()
@@ -25,32 +22,16 @@ defmodule SymmetryControl.Workrooms.Mentions do
 
   def extract(_body), do: []
 
-  defp scan_line(line, {acc, nil}) do
-    case Regex.named_captures(@fence_open, line) do
-      %{"fence" => fence} -> {acc, String.first(fence)}
-      nil -> {append_matches(line, acc), nil}
-    end
-  end
+  defp collect(nodes, acc) when is_list(nodes), do: Enum.reduce(nodes, acc, &collect/2)
+  defp collect(text, acc) when is_binary(text), do: append_matches(text, acc)
+  defp collect({"pre", _attrs, _children, _meta}, acc), do: acc
+  defp collect({"code", _attrs, _children, _meta}, acc), do: acc
+  defp collect({_tag, _attrs, children, _meta}, acc), do: collect(children, acc)
+  defp collect(_node, acc), do: acc
 
-  defp scan_line(line, {acc, fence_char}) do
-    case Regex.named_captures(@fence_close, line) do
-      %{"fence" => fence} -> if String.first(fence) == fence_char, do: {acc, nil}, else: {acc, fence_char}
-      nil -> {acc, fence_char}
-    end
-  end
-
-  defp append_matches(line, acc) do
-    case Regex.scan(@mention, strip_inline_code(line)) do
-      [] -> acc
-      matches -> Enum.reduce(matches, acc, fn [_, name], list -> [String.downcase(name) | list] end)
-    end
-  end
-
-  defp strip_inline_code(line) do
-    if line |> String.trim_leading() |> String.starts_with?(">") do
-      ""
-    else
-      Regex.replace(~r/(`+)[^\n]*?\1/u, line, " ")
-    end
+  defp append_matches(text, acc) do
+    Enum.reduce(Regex.scan(@mention, text), acc, fn [_, name], matches ->
+      [String.downcase(name) | matches]
+    end)
   end
 end

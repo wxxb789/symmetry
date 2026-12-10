@@ -1,9 +1,14 @@
 package harnesssync
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"path"
 	"regexp"
 	"strings"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // looksLikeYAMLConfig detects YAML configuration files by extension and every
@@ -121,62 +126,106 @@ var yamlInertScalarKeys = map[string]struct{}{
 	"spinnerinterval": {},
 }
 
-// yamlConfigCanExecute returns true unless every non-empty, non-comment line
-// in the YAML document is a top-level (zero-indentation) `key: scalar`
-// assignment whose normalized key is in yamlInertScalarKeys and whose value is
-// a single-line plain or quoted scalar (no sequences, flow collections, block
-// scalars, anchors/aliases, merge keys, document markers, or duplicate keys).
+// yamlConfigCanExecute returns true unless every YAML document in the stream is
+// a single block mapping whose keys are allowlisted yamlInertScalarKeys and
+// whose values are single-line inert scalars. Anchors, aliases, merge keys,
+// custom tags, duplicate keys, flow/block collections, and multi-document
+// streams all fail closed as executable.
 func yamlConfigCanExecute(content []byte) bool {
-	text := string(content)
 	// Fail closed on Unicode line separators (NEL, LS, PS) that YAML/JS parsers
 	// may treat as line breaks outside LF/CR/CRLF.
-	if strings.ContainsAny(text, "\u0085\u2028\u2029") {
+	if strings.ContainsAny(string(content), "\u0085\u2028\u2029") {
 		return true
 	}
-	// Normalize both CRLF and lone CR (which Bun YAML treats as a line break)
-	// BEFORE splitting lines so `# comment\rextensions: []` can never hide a
-	// mapping key behind a comment line.
-	normalized := strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	seen := map[string]struct{}{}
-	for _, rawLine := range strings.Split(normalized, "\n") {
-		trimmedRight := strings.TrimRight(rawLine, " \t")
-		trimmed := strings.TrimSpace(trimmedRight)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
+	decoder := yaml.NewDecoder(bytes.NewReader(content))
+	documents := 0
+	for {
+		var document yaml.Node
+		err := decoder.Decode(&document)
+		if errors.Is(err, io.EOF) {
+			return false
 		}
-		if rawLine[0] == ' ' || rawLine[0] == '\t' || rawLine[0] == '-' || rawLine[0] == '%' {
+		if err != nil {
 			return true
 		}
-		if trimmed == "---" || trimmed == "..." {
+		documents++
+		if documents > 1 || yamlDocumentCanExecute(&document) {
 			return true
 		}
-		colonIdx := strings.IndexByte(trimmedRight, ':')
-		if colonIdx <= 0 {
+	}
+}
+
+func yamlDocumentCanExecute(document *yaml.Node) bool {
+	if document.Kind != yaml.DocumentNode || document.Anchor != "" || len(document.Content) != 1 {
+		return true
+	}
+	root := document.Content[0]
+	if root.Kind != yaml.MappingNode || root.Style != 0 || root.Anchor != "" || len(root.Content)%2 != 0 {
+		return true
+	}
+	seen := make(map[string]struct{}, len(root.Content)/2)
+	for i := 0; i < len(root.Content); i += 2 {
+		normKey, ok := yamlInertMappingKey(root.Content[i])
+		if !ok {
 			return true
 		}
-		key := strings.TrimSpace(trimmedRight[:colonIdx])
-		if key == "" || !isSimpleYAMLKey(key) {
-			return true
-		}
-		normKey := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(key, "_", ""), "-", ""))
-		if _, allowed := yamlInertScalarKeys[normKey]; !allowed {
-			return true
-		}
-		if _, dup := seen[normKey]; dup {
+		if _, duplicate := seen[normKey]; duplicate {
 			return true
 		}
 		seen[normKey] = struct{}{}
-
-		rest := trimmedRight[colonIdx+1:]
-		if len(rest) == 0 || (rest[0] != ' ' && rest[0] != '\t') {
-			return true
-		}
-		val := strings.TrimSpace(stripYAMLInlineComment(rest))
-		if !isSafeYAMLInlineScalar(val) {
+		if !yamlInertMappingValue(root.Content[i], root.Content[i+1]) {
 			return true
 		}
 	}
 	return false
+}
+
+func yamlInertMappingKey(key *yaml.Node) (string, bool) {
+	if key.Kind != yaml.ScalarNode || key.Style != 0 || key.Tag != "!!str" || key.Anchor != "" || !isSimpleYAMLKey(key.Value) {
+		return "", false
+	}
+	normKey := strings.ToLower(strings.ReplaceAll(strings.ReplaceAll(key.Value, "_", ""), "-", ""))
+	if _, allowed := yamlInertScalarKeys[normKey]; !allowed {
+		return "", false
+	}
+	return normKey, true
+}
+
+func yamlInertMappingValue(key, value *yaml.Node) bool {
+	if value.Kind != yaml.ScalarNode || value.Anchor != "" || value.Line != key.Line {
+		return false
+	}
+	if value.Style&yaml.TaggedStyle != 0 || strings.ContainsAny(value.Value, "\r\n") {
+		return false
+	}
+	switch value.Style &^ (yaml.TaggedStyle | yaml.FlowStyle) {
+	case 0:
+		switch value.Tag {
+		case "!!str":
+			return isSafePlainYAMLString(value.Value)
+		case "!!bool", "!!int", "!!float":
+			return value.Value != ""
+		}
+		return false
+	case yaml.DoubleQuotedStyle, yaml.SingleQuotedStyle:
+		return value.Tag == "!!str"
+	default:
+		return false
+	}
+}
+
+func isSafePlainYAMLString(val string) bool {
+	if val == "" {
+		return false
+	}
+	switch val[0] {
+	case '[', '{', '|', '>', '&', '*', '!', '?', '%', '@', '`':
+		return false
+	}
+	if strings.ContainsAny(val, "[]{}\t\r\n") || strings.Contains(val, ": ") || strings.HasSuffix(val, ":") {
+		return false
+	}
+	return true
 }
 
 func isSimpleYAMLKey(key string) bool {
@@ -185,82 +234,6 @@ func isSimpleYAMLKey(key string) bool {
 		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' {
 			continue
 		}
-		return false
-	}
-	return true
-}
-
-func stripYAMLInlineComment(raw string) string {
-	inSingle := false
-	inDouble := false
-	escaped := false
-	for i := range len(raw) {
-		ch := raw[i]
-		if inDouble {
-			if escaped {
-				escaped = false
-				continue
-			}
-			if ch == '\\' {
-				escaped = true
-			} else if ch == '"' {
-				inDouble = false
-			}
-			continue
-		}
-		if inSingle {
-			if ch == '\'' {
-				inSingle = false
-			}
-			continue
-		}
-		switch ch {
-		case '"':
-			inDouble = true
-		case '\'':
-			inSingle = true
-		case '#':
-			if i == 0 || raw[i-1] == ' ' || raw[i-1] == '\t' {
-				return raw[:i]
-			}
-		}
-	}
-	return raw
-}
-
-func isSafeYAMLInlineScalar(val string) bool {
-	if val == "" {
-		return false
-	}
-	switch val[0] {
-	case '[', '{', '|', '>', '&', '*', '!', '?', '%', '@', '`':
-		return false
-	case '"':
-		if len(val) < 2 || val[len(val)-1] != '"' {
-			return false
-		}
-		escaped := false
-		for i := 1; i < len(val)-1; i++ {
-			if escaped {
-				escaped = false
-				continue
-			}
-			if val[i] == '\\' {
-				escaped = true
-				continue
-			}
-			if val[i] == '"' {
-				return false
-			}
-		}
-		return !escaped
-	case '\'':
-		if len(val) < 2 || val[len(val)-1] != '\'' {
-			return false
-		}
-		return !strings.ContainsRune(val[1:len(val)-1], '\'')
-	}
-	if strings.ContainsAny(val, "[]{}\t\r\n") || strings.Contains(val, ": ") || strings.HasSuffix(val, ":") {
 		return false
 	}
 	return true
