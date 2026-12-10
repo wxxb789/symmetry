@@ -177,15 +177,36 @@ func (c *Client) Continue(ctx context.Context, dir string, source Source, target
 		"--json",
 	)
 
-	output, err := c.Runner.Run(runCtx, dir, c.Binary, args)
-	if err != nil {
-		if strings.Contains(err.Error(), "no_transferable_conversation") || strings.Contains(string(output), "no_transferable_conversation") {
-			return Conversion{}, fmt.Errorf("%w: %v", ErrNoTransferableConversation, err)
-		}
-		return Conversion{}, err
+	output, runErr := c.Runner.Run(runCtx, dir, c.Binary, args)
+	conversion, decodeErr := decodeCCCReport(output)
+	if errors.Is(decodeErr, ErrNoTransferableConversation) {
+		return Conversion{}, ErrNoTransferableConversation
 	}
+	// Load/installation failures can emit a report before exiting. Keep the
+	// partial result, but never allow a process error to publish a seed.
+	if runErr != nil {
+		return conversion, runErr
+	}
+	return conversion, decodeErr
+}
 
+func decodeCCCReport(output []byte) (Conversion, error) {
+	type stage struct {
+		State string `json:"state"`
+	}
 	var wire struct {
+		State        string `json:"state"`
+		Conversion   *stage `json:"conversion"`
+		Installation *stage `json:"installation"`
+		Verification *struct {
+			Load stage `json:"load"`
+		} `json:"verification"`
+		TargetSession *struct {
+			ID string `json:"session_id"`
+		} `json:"target_session"`
+
+		// Keep supporting deployments whose executable override emits
+		// Symmetry's original flat response.
 		Converted           *bool   `json:"converted"`
 		Installed           *bool   `json:"installed"`
 		Loaded              *bool   `json:"loaded"`
@@ -196,16 +217,38 @@ func (c *Client) Continue(ctx context.Context, dir string, source Source, target
 	if err := json.Unmarshal(output, &wire); err != nil {
 		return Conversion{}, fmt.Errorf("decode ccc json: %w", err)
 	}
-	if wire.Error == "no_transferable_conversation" {
+	if wire.State == "no-transferable-conversation" || wire.Error == "no_transferable_conversation" {
 		return Conversion{}, ErrNoTransferableConversation
 	}
+	if wire.Conversion != nil || wire.Installation != nil || wire.Verification != nil || wire.TargetSession != nil {
+		var result Conversion
+		if wire.Conversion != nil {
+			result.Converted = wire.Conversion.State == "converted"
+		}
+		if wire.Installation != nil {
+			result.Installed = wire.Installation.State == "installed"
+		}
+		if wire.Verification != nil {
+			result.Loaded = wire.Verification.Load.State == "verified"
+		}
+		if wire.TargetSession != nil {
+			result.SeededTargetSession = wire.TargetSession.ID
+		}
+		// Upstream loss categories do not have a one-to-one mapping to the
+		// fixed Symmetry receipt counters. Do not relabel them.
+		if strings.TrimSpace(result.SeededTargetSession) == "" {
+			result.SeededTargetSession = ""
+			return result, errors.New("ccc json is missing target_session.session_id")
+		}
+		return result, nil
+	}
+
 	if wire.Converted == nil || wire.Installed == nil || wire.Loaded == nil {
 		return Conversion{}, errors.New("ccc json is missing converted/installed/loaded")
 	}
 	if strings.TrimSpace(wire.SeededTargetSession) == "" {
 		return Conversion{}, errors.New("ccc json is missing seeded_target_session_id")
 	}
-
 	conversion := Conversion{
 		Converted:           *wire.Converted,
 		Installed:           *wire.Installed,
@@ -215,6 +258,5 @@ func (c *Client) Continue(ctx context.Context, dir string, source Source, target
 	if wire.Losses != nil {
 		conversion.Losses = *wire.Losses
 	}
-
 	return conversion, nil
 }

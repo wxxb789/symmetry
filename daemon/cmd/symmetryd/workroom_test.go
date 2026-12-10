@@ -173,7 +173,7 @@ func TestWorkroomHelperProcess(t *testing.T) {
 			_ = os.MkdirAll(targetHome, 0o700)
 			_ = os.WriteFile(filepath.Join(targetHome, "native-session.json"), []byte(`{"session_id":"ccc-converted-session-1","source":"claude"}`), 0o600)
 		}
-		fmt.Println(`{"converted":true,"installed":true,"loaded":true,"seeded_target_session_id":"ccc-converted-session-1","losses":{"encrypted_thinking_stripped":1,"role_flattened":0,"aborted_partial_tool":0,"truncated_tool_output":0,"fallback_constructed_context":0}}`)
+		fmt.Println(`{"conversion":{"state":"converted","losses":[]},"installation":{"state":"installed"},"verification":{"load":{"state":"verified"}},"target_session":{"session_id":"ccc-converted-session-1"}}`)
 		os.Exit(0)
 
 	case "attempt_readonly_write":
