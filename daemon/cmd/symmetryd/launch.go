@@ -221,6 +221,24 @@ func runLaunch(ctx context.Context, args []string, stdout io.Writer) error {
 		}
 	}
 
+	// P1-9: Persist the managed launch association BEFORE starting the child
+	// process so a live collector (`serve`) never classifies early transcript
+	// lines as local_adhoc. Fail cleanly via abort if persistence fails.
+	if kind := inferLaunchHarnessKind(argv[0]); kind != "" {
+		if err := runtime.store.RecordManagedLaunch(ctx, state.ManagedLaunch{
+			RunID:           *runID,
+			HarnessKind:     kind,
+			NativeSessionID: *session,
+			WorktreePath:    identity.Toplevel,
+			ToplevelFSID:    identity.ToplevelFSID,
+			GitDirFSID:      identity.GitDirFSID,
+			CommonDirFSID:   identity.CommonDirFSID,
+			LaunchedAt:      utcNow(),
+		}); err != nil {
+			return abort(fmt.Errorf("persist managed launch association: %w", err))
+		}
+	}
+
 	tree, err := proc.StartTree(proc.Spec{Path: argv[0], Args: childArgs, Dir: identity.Toplevel, Env: childEnv})
 	if err != nil {
 		return abort(fmt.Errorf("start supervised command: %w", err))
@@ -349,10 +367,34 @@ func resolveRunCredential(
 	if err != nil {
 		return nil, err
 	}
-	if err := runtime.boundary.Register([]string{runtime.token, secret.ChildEnvValue()}); err != nil {
+	if err := runtime.registerTeamSecretForRun(fence.RunID, secret.ChildEnvValue()); err != nil {
 		return nil, err
 	}
 	return &secret, nil
+}
+
+func inferLaunchHarnessKind(command string) string {
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(command), filepath.Ext(command)))
+	switch base {
+	case "claude", "claude-code":
+		return "claude"
+	case "codex":
+		return "codex"
+	case "omp":
+		return "omp"
+	case "pi":
+		return "pi"
+	case "omo":
+		return "omo"
+	case "opencode":
+		return "opencode"
+	case "dsh":
+		return "dsh"
+	case "antigravity":
+		return "antigravity"
+	default:
+		return ""
+	}
 }
 
 func stopMechanism() string {

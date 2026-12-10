@@ -11,8 +11,10 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -50,6 +52,16 @@ func run(args []string, stdout, stderr io.Writer) error {
 		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return runWorkroom(sigCtx, args[1:], stdout)
+	}
+	if args[0] == "collect" {
+		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runCollect(sigCtx, args[1:], stdout)
+	}
+	if args[0] == "mcp-proxy" {
+		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runMCPProxy(sigCtx, args[1:], os.Stdin, stdout)
 	}
 	if args[0] == "heartbeat" && hasIntervalFlag(args[1:]) {
 		sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -270,6 +282,14 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("recover", flag.ContinueOnError)
 	statePath := flags.String("state", "", "state database path")
 	controlURL := flags.String("control", "", "control base URL")
+	collectorPath := flags.String("collector-state", "", "collector SQLite database path")
+	configPath := flags.String("config", "", "collector JSON config path")
+	roots := flags.String("roots", "", "collector session source roots")
+	var repos []string
+	flags.Func("repo", "enrolled repository as slug=origin_url[|worktree_root]", func(value string) error {
+		repos = append(repos, value)
+		return nil
+	})
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -344,7 +364,13 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 			return errors.Join(outboxErr, writeErr, releaseErr, relWriteErr)
 		}
 	}
-	return errors.Join(outboxErr, writeErr, releaseErr)
+	collectorErr := recoverCollectorOutbox(ctx, loaded.StatePath, collectorRecoverFlags{
+		ConfigPath:    *configPath,
+		CollectorPath: *collectorPath,
+		Roots:         *roots,
+		Repos:         repos,
+	}, stdout)
+	return errors.Join(outboxErr, writeErr, releaseErr, collectorErr)
 }
 
 func platform() (string, string, error) {
@@ -371,7 +397,9 @@ func printUsage(writer io.Writer) {
 
 Usage:
   symmetryd enroll [--re-enroll] [--instance-id ID] [--automation] [--hostname NAME] [--control URL] [--state PATH]
-  symmetryd recover [--control URL] [--state PATH]
+  symmetryd recover [--control URL] [--state PATH] [--collector-state PATH] [--config FILE] [--roots PATHS] [--repo slug=url[|root]]
+  symmetryd collect [--once] [--roots PATHS] [--repo slug=url[|root]] [--config FILE] [--interval 30s]
+  symmetryd mcp-proxy [--state PATH] [--path /mcp/symmetry] [--token-ttl 3600]
   symmetryd status [--state PATH]
   symmetryd probe [--timeout 5s]
   symmetryd worktree status --path DIR
@@ -401,13 +429,58 @@ func hasIntervalFlag(args []string) bool {
 func runServe(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	interval := flags.Duration("interval", 30*time.Second, "periodic sync and heartbeat interval")
+	statePath := flags.String("state", "", "state database path")
+	collectorPath := flags.String("collector-state", "", "collector SQLite database path")
+	configPath := flags.String("config", "", "collector JSON config path")
+	roots := flags.String("roots", "", "collector session source roots")
+	var repos []string
+	flags.Func("repo", "enrolled repository as slug=origin_url[|worktree_root]", func(value string) error {
+		repos = append(repos, value)
+		return nil
+	})
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	runtime, err := openRuntime(ctx)
+	runtime, err := openRuntimeAt(ctx, *statePath)
 	if err != nil {
 		return err
 	}
 	defer runtime.close()
-	return runSyncLoop(ctx, runtime, *interval, stdout)
+
+	return runServeRuntime(ctx, runtime, *interval, collectorRecoverFlags{
+		ConfigPath:    *configPath,
+		CollectorPath: *collectorPath,
+		Roots:         *roots,
+		Repos:         repos,
+	}, stdout)
+}
+
+func runServeRuntime(ctx context.Context, runtime *daemonRuntime, interval time.Duration, cfg collectorRecoverFlags, stdout io.Writer) error {
+	var wg sync.WaitGroup
+	if cfg.requested() {
+		opts, err := collectorOptionsFromSources(ctx, cfg.ConfigPath, cfg.Roots, cfg.Repos)
+		if err != nil {
+			return err
+		}
+		if cfg.CollectorPath != "" {
+			opts.DatabasePath = cfg.CollectorPath
+		}
+		if opts.DatabasePath == "" {
+			opts.DatabasePath = filepath.Join(filepath.Dir(runtime.store.Path()), "collector.db")
+		}
+		if opts.RescanInterval <= 0 {
+			opts.RescanInterval = defaultCollectorRescan
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := runCollectLoop(ctx, runtime, opts, stdout); err != nil && ctx.Err() == nil {
+				fmt.Fprintf(stdout, "collector stopped: %v\n", err)
+			}
+		}()
+	}
+
+	syncErr := runSyncLoop(ctx, runtime, interval, stdout)
+	wg.Wait()
+	return syncErr
 }

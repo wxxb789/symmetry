@@ -78,11 +78,16 @@ defmodule SymmetryControl.Runs do
           true ->
             request = lock_request!(run.execution_request_id)
             authorize_fence!(run, request, body)
+            # Enforce global `run -> session -> credential -> lease` lock order:
+            # lock linked collected_sessions in ascending UUID order BEFORE
+            # acquiring the lease lock so concurrent Runs.settle_terminal +
+            # Quarantine + Credentials.fetch + Ingest form a strict DAG.
+            locked_session_ids = lock_run_sessions!(run.id, body["state"])
             lease = lock_lease!(run)
             authorize_locked_lease!(run, lease, credential)
             authorize_runtime_epoch!(lease, expected_runtime_epoch(body, credential))
             authorize_grace!(lease)
-            {status, r, approval_events} = settle(room, run, lease, transition_id, body, digest)
+            {status, r, approval_events} = settle(room, run, lease, locked_session_ids, transition_id, body, digest)
             {status, r, approval_events, room && room.id}
         end
       end)
@@ -232,7 +237,7 @@ defmodule SymmetryControl.Runs do
     end
   end
 
-  defp settle(room, run, lease, transition_id, body, digest) do
+  defp settle(room, run, lease, locked_session_ids, transition_id, body, digest) do
     {updated, _rows} =
       Repo.update_all(
         from(r in "runs",
@@ -255,6 +260,7 @@ defmodule SymmetryControl.Runs do
     case updated do
       1 ->
         approval_events = expire_pending_approvals!(room, run.id)
+        propagate_run_outcome_to_sessions!(locked_session_ids, body["state"])
         accepted = %{run | terminal_transition_id: transition_id, state: body["state"], terminal_body_sha256: digest}
         {:accepted, receipt(accepted, false), approval_events}
 
@@ -298,6 +304,46 @@ defmodule SymmetryControl.Runs do
       _ -> {nil, nil}
     end
   end
+
+  defp lock_run_sessions!(run_id, state) when state in ["succeeded", "failed", "aborted"] do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        WITH target_sessions AS (
+          SELECT DISTINCT s.id
+          FROM collected_sessions s
+          JOIN run_session_segments rss ON rss.session_id = s.id
+          WHERE rss.run_id = $1::uuid
+          ORDER BY s.id ASC
+        )
+        SELECT s.id
+        FROM collected_sessions s
+        JOIN target_sessions ts ON ts.id = s.id
+        ORDER BY s.id ASC
+        FOR UPDATE
+        """,
+        [Ecto.UUID.dump!(run_id)]
+      )
+
+    List.flatten(rows)
+  end
+
+  defp lock_run_sessions!(_run_id, _state), do: []
+
+  defp propagate_run_outcome_to_sessions!([], _state), do: :ok
+
+  defp propagate_run_outcome_to_sessions!(session_uuids, state) when state in ["succeeded", "failed", "aborted"] do
+    Repo.query!(
+      """
+      UPDATE collected_sessions
+      SET outcome = $2
+      WHERE id = ANY($1::uuid[])
+      """,
+      [session_uuids, state]
+    )
+  end
+
+  defp propagate_run_outcome_to_sessions!(_session_uuids, _state), do: :ok
 
   defp classify_lost_race!(run, transition_id, digest, _lease) do
     case lock_run!(run.id) do

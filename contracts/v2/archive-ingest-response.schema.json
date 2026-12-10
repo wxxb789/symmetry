@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/archive-ingest-response.schema.json",
+  "title": "ArchiveIngestResponse",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "batch_id", "sessions"],
+  "properties": {
+    "schema_version": {"const": "symmetry.v2.archive_ingest_response"},
+    "batch_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "replayed": {"type": "boolean"},
+    "sessions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["session_id", "harness_kind", "native_session_id", "incarnation_seq", "turns"],
+        "properties": {
+          "session_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+          "harness_kind": {"type": "string", "enum": ["claude", "codex", "omp", "pi", "omo", "opencode", "dsh", "antigravity"]},
+          "native_session_id": {"type": "string", "minLength": 1, "maxLength": 256},
+          "incarnation_seq": {"type": "integer", "minimum": 1},
+          "turns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["turn_id", "source_incarnation_seq", "incarnation_seq", "turn_seq", "replayed"],
+              "properties": {
+                "turn_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+                "source_incarnation_seq": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+                "incarnation_seq": {"type": "integer", "minimum": 1},
+                "turn_seq": {"type": "integer", "minimum": 1},
+                "replayed": {"type": "boolean"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

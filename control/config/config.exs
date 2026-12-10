@@ -6,7 +6,13 @@ config :phoenix, :json_library, Jason
 
 config :symmetry_control, Oban,
   repo: SymmetryControl.Repo,
-  plugins: [],
+  plugins: [
+    {Oban.Plugins.Cron,
+     crontab: [
+       {"*/15 * * * *", SymmetryControl.Archive.Dreaming.SchedulerWorker},
+       {"0 3 * * *", SymmetryControl.Archive.Retention.Worker}
+     ]}
+  ],
   queues: [archive: 2, dreaming: 1]
 
 config :symmetry_control, SymmetryControl.Repo, migration_lock: :pg_advisory_lock
@@ -18,6 +24,26 @@ config :symmetry_control, SymmetryControlWeb.Endpoint,
   pubsub_server: SymmetryControl.PubSub
 
 config :symmetry_control, :contracts, directory: Path.expand("../../contracts", __DIR__)
+
+config :symmetry_control, :dreaming,
+  model: SymmetryControl.Archive.Dreaming.ReqModel,
+  model_url: nil,
+  model_api_key: nil,
+  model_name: nil,
+  model_timeout_ms: 60_000,
+  model_pricing: nil,
+  worst_case_input_microusd_per_token: nil,
+  worst_case_output_microusd_per_token: nil,
+  worst_case_bytes_per_token: 1,
+  max_input_bytes: 192 * 1024,
+  max_output_tokens: 8_000,
+  max_response_bytes: 128 * 1024,
+  daily_budget_microusd: 5_000_000,
+  attempt_budget_microusd: 500_000,
+  min_sessions: 8,
+  max_sessions: 40,
+  lease_seconds: 120,
+  adhoc_idle_minutes: 30
 
 config :symmetry_control, :entra,
   tenant_id: nil,

@@ -21,19 +21,30 @@ defmodule SymmetryControl.Credentials do
   def fetch(instance_id, name, fence, %Credential{kind: :instance_token, instance_id: instance_id}) do
     Repo.transaction(fn ->
       with {:ok, context} <- instance_context(instance_id),
-           {:ok, _run} <- live_run(context, fence),
-           {:ok, credential} <- credential_row(context.team_id, name) do
+           # Global lock order across `Runs`, `Ingest`, `Credentials`, and `Quarantine`:
+           # `run -> session -> credential -> lease`. Lock `run` FIRST, then `credential`,
+           # then `lease` so zero cycles can form across all four paths.
+           {:ok, run} <- lock_live_run(context, fence),
+           {:ok, credential} <- credential_row(context.team_id, name),
+           :ok <- verify_live_lease(run, fence) do
         provider_key = credential.kind
 
-        if Regex.match?(@provider_key, provider_key || "") do
-          %{
-            "schema_version" => "symmetry.v2.harness_team_credential",
-            "name" => credential.name,
-            "provider_key" => provider_key,
-            "value" => credential.secret
-          }
-        else
-          Repo.rollback(:credential_kind_unsupported)
+        cond do
+          credential.rotation_required ->
+            Repo.rollback(:credential_rotation_required)
+
+          Regex.match?(@provider_key, provider_key || "") ->
+            record_grant!(run.id, credential.id)
+
+            %{
+              "schema_version" => "symmetry.v2.harness_team_credential",
+              "name" => credential.name,
+              "provider_key" => provider_key,
+              "value" => credential.secret
+            }
+
+          true ->
+            Repo.rollback(:credential_kind_unsupported)
         end
       else
         {:error, reason} -> Repo.rollback(reason)
@@ -63,13 +74,14 @@ defmodule SymmetryControl.Credentials do
     end
   end
 
-  # The fence is only satisfied by the exact live run identity: active state,
-  # matching claim id and generation, and a matching unexpired lease epoch.
-  defp live_run(context, fence) do
+  # Lock the authoritative `runs` row BEFORE acquiring `team_credentials` and `leases`
+  # locks to enforce the single global `run -> credential -> lease` lock hierarchy.
+  defp lock_live_run(context, fence) do
     with {:ok, run_uuid} <- cast(fence["run_id"]),
          {:ok, claim_uuid} <- cast(fence["claim_id"]),
          generation when is_integer(generation) <- parse_int(fence["generation"]),
-         runtime_epoch when is_integer(runtime_epoch) <- parse_int(fence["runtime_epoch"]) do
+         runtime_epoch when is_integer(runtime_epoch) <- parse_int(fence["runtime_epoch"]),
+         true <- runtime_epoch >= 0 do
       run =
         Repo.one(
           from r in "runs",
@@ -89,9 +101,6 @@ defmodule SymmetryControl.Credentials do
           {:error, :run_fence_stale}
 
         run.claim_id != Ecto.UUID.dump!(claim_uuid) or run.generation != generation ->
-          {:error, :run_fence_stale}
-
-        not live_lease?(run.id, claim_uuid, runtime_epoch) ->
           {:error, :run_fence_stale}
 
         true ->
@@ -118,10 +127,18 @@ defmodule SymmetryControl.Credentials do
             end
           end
 
-          {:ok, run}
+          {:ok, Map.merge(run, %{claim_uuid: claim_uuid, runtime_epoch: runtime_epoch})}
       end
     else
       _other -> {:error, :run_fence_stale}
+    end
+  end
+
+  defp verify_live_lease(run, _fence) do
+    if live_lease?(run.id, run.claim_uuid, run.runtime_epoch) do
+      :ok
+    else
+      {:error, :run_fence_stale}
     end
   end
 
@@ -144,12 +161,29 @@ defmodule SymmetryControl.Credentials do
     case Repo.one(
            from c in TeamCredential,
              where: c.team_id == ^team_uuid and c.name == ^name,
-             select: %{name: c.name, kind: c.kind, ciphertext: c.ciphertext},
+             select: %{
+               id: c.id,
+               name: c.name,
+               kind: c.kind,
+               ciphertext: c.ciphertext,
+               rotation_required: c.rotation_required
+             },
              lock: "FOR SHARE"
          ) do
       nil -> {:error, :credential_not_found}
       row -> {:ok, Map.put(row, :secret, row.ciphertext)}
     end
+  end
+
+  defp record_grant!(run_id, credential_id) do
+    Repo.query!(
+      """
+      INSERT INTO team_credential_grants (run_id, team_credential_id, granted_at)
+      VALUES ($1::uuid, $2::uuid, now())
+      ON CONFLICT (run_id, team_credential_id) DO NOTHING
+      """,
+      [run_id, Ecto.UUID.dump!(credential_id)]
+    )
   end
 
   defp cast(value) when is_binary(value) do
@@ -184,5 +218,6 @@ defmodule SymmetryControl.Credentials.TeamCredential do
     field :name, :string
     field :kind, :string
     field :ciphertext, SymmetryControl.Vault.Binary
+    field :rotation_required, :boolean, default: false
   end
 end

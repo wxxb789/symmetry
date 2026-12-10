@@ -52,6 +52,7 @@ defmodule SymmetryControlWeb.WireErrors do
   defp classify(:proposal_preview_mismatch), do: {422, "merge_proposal_preview_mismatch"}
   defp classify(:credential_not_found), do: {404, "team_credential_not_found"}
   defp classify(:credential_kind_unsupported), do: {422, "team_credential_kind_unsupported"}
+  defp classify(:credential_rotation_required), do: {409, "team_credential_rotation_required"}
   defp classify(:run_fence_stale), do: {409, "run_fence_stale"}
   defp classify(:consent_required), do: {422, "consent_required"}
   defp classify(_other), do: {422, "unprocessable"}

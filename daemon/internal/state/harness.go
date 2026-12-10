@@ -28,6 +28,8 @@ var enrollmentScopedTables = []string{
 	"local_worktrees",
 	"local_worktree_locks",
 	"worktree_releases",
+	"managed_launches",
+	"switch_receipts",
 	"harness_bundles",
 	"harness_state",
 	"harness_approvals",
@@ -148,6 +150,32 @@ CREATE TABLE IF NOT EXISTS harness_merge_apply_intents (
   owner_id TEXT NOT NULL DEFAULT '',
   in_flight INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS managed_launches (
+  run_id TEXT NOT NULL,
+  harness_kind TEXT NOT NULL,
+  native_session_id TEXT NOT NULL,
+  repository_slug TEXT NOT NULL DEFAULT '',
+  worktree_path TEXT NOT NULL,
+  toplevel_fs_id TEXT NOT NULL,
+  git_dir_fs_id TEXT NOT NULL,
+  common_dir_fs_id TEXT NOT NULL,
+  launched_at TEXT NOT NULL,
+  PRIMARY KEY (run_id, harness_kind, native_session_id)
+);
+
+CREATE TABLE IF NOT EXISTS switch_receipts (
+  switch_id TEXT PRIMARY KEY,
+  seeded_target_session_id TEXT NOT NULL,
+  marker_sha256 TEXT NOT NULL,
+  source_session_id TEXT NOT NULL,
+  source_harness_kind TEXT NOT NULL DEFAULT '',
+  source_incarnation_seq INTEGER NOT NULL,
+  target_incarnation_seq INTEGER NOT NULL DEFAULT 1,
+  target_up_to_turn_seq INTEGER NOT NULL DEFAULT 0,
+  entry_digests_json TEXT NOT NULL DEFAULT '[]',
+  recorded_at TEXT NOT NULL
 );
 `
 

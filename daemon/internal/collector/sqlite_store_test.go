@@ -1,0 +1,141 @@
+package collector
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func testCursor(sourceID string, offset int64, seq int) SourceCursor {
+	return SourceCursor{
+		SourceID:        sourceID,
+		IncarnationSeq:  1,
+		CommittedOffset: offset,
+		LastTurnSeq:     seq,
+		PrefixSHA256:    "prefix",
+		TailSHA256:      "tail",
+		RowDigests:      map[string]RowDigest{"row": {Digest: "digest"}},
+		Continuation:    json.RawMessage(`{"cursor":1}`),
+	}
+}
+
+func TestSQLiteCursorStorePersistsCursorAndOutboxAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "collector.db")
+	ctx := context.Background()
+
+	store, err := OpenSQLiteCursorStore(path)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	if err := store.Save(ctx, testCursor("source-a", 10, 2), 0); err != nil {
+		t.Fatalf("initial save: %v", err)
+	}
+	cursor, ok, err := store.Load(ctx, "source-a")
+	if err != nil || !ok {
+		t.Fatalf("load: ok=%v err=%v", ok, err)
+	}
+	if cursor.Revision != 1 || cursor.CommittedOffset != 10 || cursor.RowDigests["row"].Digest != "digest" {
+		t.Fatalf("unexpected cursor after save: %+v", cursor)
+	}
+
+	if err := store.Save(ctx, testCursor("source-a", 20, 3), 0); !errors.Is(err, ErrCursorConflict) {
+		t.Fatalf("stale save must conflict, got %v", err)
+	}
+
+	next := testCursor("source-a", 20, 3)
+	next.Revision = 2
+	batches := []EncodedBatch{{BatchID: "batch-1", TurnCount: 1, FirstTurnSeq: 3, LastTurnSeq: 3,
+		DecompressedBytes: 10, CompressedBytes: 5, Payload: []byte("payload")}}
+	stage := OutboxStage{SourceID: "source-a", StageID: "stage-1", Cursor: next, Batches: batches}
+
+	if err := store.StageOutbox(ctx, stage, 1); err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+	if err := store.Save(ctx, next, 1); !errors.Is(err, ErrOutboxStagePending) {
+		t.Fatalf("save with pending stage must fail, got %v", err)
+	}
+	if err := store.AdvanceOutbox(ctx, "source-a", "stage-1", 1); err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+	pending, ok, err := store.LoadOutbox(ctx, "source-a")
+	if err != nil || !ok || pending.Acked != 1 {
+		t.Fatalf("load outbox: ok=%v err=%v stage=%+v", ok, err, pending)
+	}
+	if err := store.SettleOutbox(ctx, pending); err != nil {
+		t.Fatalf("settle: %v", err)
+	}
+	if _, ok, err := store.LoadOutbox(ctx, "source-a"); err != nil || ok {
+		t.Fatalf("stage must be removed: ok=%v err=%v", ok, err)
+	}
+
+	if _, err := store.Checkpoint(ctx); err != nil {
+		t.Fatalf("checkpoint: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	reopened, err := OpenSQLiteCursorStore(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer reopened.Close()
+	cursor, ok, err = reopened.Load(ctx, "source-a")
+	if err != nil || !ok {
+		t.Fatalf("reload: ok=%v err=%v", ok, err)
+	}
+	if cursor.Revision != 2 || cursor.CommittedOffset != 20 || cursor.LastTurnSeq != 3 {
+		t.Fatalf("restart lost cursor: %+v", cursor)
+	}
+
+	wal, err := os.Stat(path + "-wal")
+	if err == nil && wal.Size() > 0 {
+		checkpointed, cpErr := reopened.Checkpoint(ctx)
+		if cpErr != nil || !checkpointed {
+			t.Fatalf("wal not truncated: size=%d checkpointed=%v err=%v", wal.Size(), checkpointed, cpErr)
+		}
+	}
+}
+
+func TestSQLiteDiscardOutboxReconcilesAcknowledgedPrefix(t *testing.T) {
+	ctx := context.Background()
+	store, err := OpenSQLiteCursorStore(filepath.Join(t.TempDir(), "collector.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+
+	if err := store.Save(ctx, testCursor("source-b", 5, 1), 0); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	next := testCursor("source-b", 50, 9)
+	stage := OutboxStage{
+		SourceID: "source-b",
+		StageID:  "stage-b",
+		Cursor:   next,
+		Batches:  []EncodedBatch{{BatchID: "batch-b", TurnCount: 1, FirstTurnSeq: 2, LastTurnSeq: 9}},
+	}
+	if err := store.StageOutbox(ctx, stage, 1); err != nil {
+		t.Fatalf("stage: %v", err)
+	}
+
+	reconciled := testCursor("source-b", 30, 4)
+	if err := store.DiscardOutbox(ctx, "source-b", "stage-b", &reconciled); err != nil {
+		t.Fatalf("discard: %v", err)
+	}
+	cursor, ok, err := store.Load(ctx, "source-b")
+	if err != nil || !ok {
+		t.Fatalf("load: ok=%v err=%v", ok, err)
+	}
+	if cursor.CommittedOffset != 30 || cursor.LastTurnSeq != 4 || cursor.Revision != 2 {
+		t.Fatalf("reconciled cursor mismatch: %+v", cursor)
+	}
+	if _, pending, _ := store.LoadOutbox(ctx, "source-b"); pending {
+		t.Fatal("stage must be discarded")
+	}
+}

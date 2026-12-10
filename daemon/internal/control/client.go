@@ -697,6 +697,41 @@ func (c *Client) CompleteRelayTransfer(ctx context.Context, instanceToken, trans
 	return &receipt, nil
 }
 
+// RecallTokenResult is a minted short-lived member-only Recall MCP bearer token.
+type RecallTokenResult struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// MintRecallToken requests a short-lived member-only Recall MCP token using
+// the enrolled member instance credential. Control refuses automation instances.
+func (c *Client) MintRecallToken(ctx context.Context, instanceToken string, ttlSeconds int) (*RecallTokenResult, error) {
+	if ttlSeconds < 60 {
+		ttlSeconds = 60
+	}
+	if ttlSeconds > 43200 {
+		ttlSeconds = 43200
+	}
+	payload, err := json.Marshal(struct {
+		SchemaVersion    string `json:"schema_version"`
+		ExpiresInSeconds int    `json:"expires_in_seconds"`
+	}{
+		SchemaVersion:    "symmetry.v2.recall_token_request",
+		ExpiresInSeconds: ttlSeconds,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var result RecallTokenResult
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v2/recall-tokens", payload, "", &result, requestOptions{bearer: instanceToken}); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(result.Token) == "" {
+		return nil, errors.New("recall token response missing token")
+	}
+	return &result, nil
+}
+
 // BaseURL returns the normalized base URL bound to this client.
 func (c *Client) BaseURL() string {
 	if c == nil || c.baseURL == nil {

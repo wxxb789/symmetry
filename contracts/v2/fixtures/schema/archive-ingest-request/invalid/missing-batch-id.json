@@ -1,0 +1,22 @@
+{
+  "schema_version": "symmetry.v2.archive_ingest_request",
+  "instance_id": "0193ac10-1234-7abc-8def-0123456789ab",
+  "sessions": [
+    {
+      "native_session_id": "sess_01",
+      "harness_kind": "claude",
+      "origin": "local_adhoc",
+      "started_at": "2026-12-09T13:00:00Z",
+      "last_activity_at": "2026-12-09T14:00:00Z",
+      "turns": [
+        {
+          "incarnation_seq": 1,
+          "turn_seq": 1,
+          "role": "user",
+          "content_text": "Investigate the migration failure.",
+          "content_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    }
+  ]
+}

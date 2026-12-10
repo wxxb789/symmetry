@@ -17,14 +17,16 @@ defmodule SymmetryControlWeb.Plugs.CredentialAuth do
     %{
       kinds: Keyword.fetch!(opts, :kinds),
       privileged: Keyword.get(opts, :privileged, false),
-      live: Keyword.get(opts, :live, false)
+      live: Keyword.get(opts, :live, false),
+      recall: Keyword.get(opts, :recall, false)
     }
   end
 
   @impl true
-  def call(conn, %{kinds: kinds, privileged: privileged, live: live}) do
+  def call(conn, %{kinds: kinds, privileged: privileged, live: live, recall: recall}) do
     with {:ok, credential} <- authenticate(conn, kinds),
          :ok <- check_lease(credential, live),
+         :ok <- check_recall_trust(credential, recall),
          :ok <- check_privilege(credential, privileged) do
       assign(conn, :credential, credential)
     else
@@ -82,6 +84,12 @@ defmodule SymmetryControlWeb.Plugs.CredentialAuth do
   end
 
   defp check_lease(_credential, false), do: :ok
+
+  defp check_recall_trust(credential, true) do
+    if Accounts.recall_allowed?(credential), do: :ok, else: {:error, :unauthorized_credential_class}
+  end
+
+  defp check_recall_trust(_credential, false), do: :ok
 
   defp check_privilege(_credential, false), do: :ok
 
