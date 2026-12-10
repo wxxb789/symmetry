@@ -12,7 +12,13 @@ import type { WorkroomSource } from "./source.ts";
 import { Timeline } from "./timeline.tsx";
 
 const LIVE = { run_id: "run-live", turn_id: "t-live" };
-const host: ChannelHost = { join: () => undefined, armGapTimer: () => undefined, cancelGapTimer: () => undefined, fetchGap: () => undefined };
+const host: ChannelHost = {
+  join: () => undefined,
+  armGapTimer: () => undefined,
+  cancelGapTimer: () => undefined,
+  fetchGap: () => undefined,
+  fetchSwitch: () => undefined,
+};
 
 function shortEvent(seq: number): RoomEvent {
   return {

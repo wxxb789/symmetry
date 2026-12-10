@@ -463,6 +463,9 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
   let activeFilterKey = "";
   let lastConfirmedTasks = new Map<string, BoardTask>();
   const confirmedVersions = new Map<string, number>();
+  /** Monotonic clock stamping each read start and each applied move ACK (P2-07 membership). */
+  let clock = 0;
+  const ackedAt = new Map<string, number>();
 
   const currentBoardFilters = () => {
     const project = typeof search["project"] === "string" ? search["project"] : undefined;
@@ -479,7 +482,16 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
 
   const currentFilterKey = (): string => JSON.stringify(currentBoardFilters());
 
-  const reconcileTasksWithConfirmed = (incoming: readonly BoardTask[], preserveNewerConfirmed: boolean): BoardTask[] => {
+  /**
+   * `keepAckedAfter`: a full-page read started at this clock tick. A stale page captured before a later
+   * move ACK can omit that task entirely (Control re-sorts a moved task by `updated_at`), so every task
+   * acknowledged after the read started is kept at the front, as an authoritative read would order it.
+   */
+  const reconcileTasksWithConfirmed = (
+    incoming: readonly BoardTask[],
+    preserveNewerConfirmed: boolean,
+    keepAckedAfter: number | null,
+  ): BoardTask[] => {
     if (!preserveNewerConfirmed) {
       lastConfirmedTasks = new Map();
       for (const t of incoming) {
@@ -490,7 +502,7 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
       }
       return [...incoming];
     }
-    return incoming.map((t) => {
+    const merged = incoming.map((t) => {
       const incomingVer = t.lock_version ?? 0;
       const ackVer = confirmedVersions.get(t.id) ?? 0;
       const ackTask = lastConfirmedTasks.get(t.id);
@@ -503,6 +515,10 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
       }
       return t;
     });
+    if (keepAckedAfter === null) return merged;
+    const present = new Set(incoming.map((t) => t.id));
+    const acked = [...lastConfirmedTasks.values()].filter((t) => !present.has(t.id) && (ackedAt.get(t.id) ?? 0) > keepAckedAfter);
+    return acked.length === 0 ? merged : [...acked, ...merged];
   };
 
   const load = (options: { readonly appendCursor?: string | null; readonly silent?: boolean } = {}): void => {
@@ -515,6 +531,7 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
     const controller = new AbortController();
     activeController = controller;
     const gen = ++loadGen;
+    const startedAt = ++clock;
     activeFilterKey = filterKey;
     if (appendCursor === null && options.silent !== true) setLoading(true);
     if (appendCursor !== null) setLoadingMore(true);
@@ -532,21 +549,19 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
       setLoadingMore(false);
       if (res.ok) {
         if (appendCursor !== null) {
-          const mergedPage = reconcileTasksWithConfirmed(res.data.tasks, true);
+          const mergedPage = reconcileTasksWithConfirmed(res.data.tasks, true, null);
           setDataFilterKey(filterKey);
-          setData((prev) =>
-            prev === null
-              ? { ...res.data, tasks: mergedPage }
-              : {
-                  ...res.data,
-                  tasks: [...prev.tasks, ...mergedPage],
-                },
-          );
+          setData((prev) => {
+            if (prev === null) return { ...res.data, tasks: mergedPage };
+            // A task moved meanwhile re-sorts by `updated_at` and can reappear on a later page.
+            const known = new Set(prev.tasks.map((t) => t.id));
+            return { ...res.data, tasks: [...prev.tasks, ...mergedPage.filter((t) => !known.has(t.id))] };
+          });
         } else {
           // P2-07: On silent reconciliation reads (or any same-filter refresh), NEVER let a
           // stale GET overwrite a task whose locally acknowledged lock_version is strictly newer!
           const preserveNewer = options.silent === true || dataFilterKey() === filterKey;
-          const mergedTasks = reconcileTasksWithConfirmed(res.data.tasks, preserveNewer);
+          const mergedTasks = reconcileTasksWithConfirmed(res.data.tasks, preserveNewer, startedAt);
           setDataFilterKey(filterKey);
           setData({ ...res.data, tasks: mergedTasks });
         }
@@ -593,27 +608,23 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
       if (res.ok) {
         const nextVersion = typeof res.data["lock_version"] === "number" ? res.data["lock_version"] : expectedVersion + 1;
         const committedState = typeof res.data["state"] === "string" ? (res.data["state"] as TaskState) : next;
-        const ackVersion = Math.max(confirmedVersions.get(task.id) ?? 0, confirmedSnapshot.lock_version ?? 0, nextVersion);
-        confirmedVersions.set(task.id, ackVersion);
-        const updatedConfirmed: BoardTask = {
-          ...confirmedSnapshot,
-          lock_version: ackVersion,
+        // P2-07: A readback already installed a newer committed version; this older ACK's state
+        // must not be stamped onto it (that state/version pair was never committed by Control).
+        if (nextVersion < (confirmedVersions.get(task.id) ?? 0)) return;
+        confirmedVersions.set(task.id, nextVersion);
+        ackedAt.set(task.id, ++clock);
+        lastConfirmedTasks.set(task.id, {
+          ...(lastConfirmedTasks.get(task.id) ?? confirmedSnapshot),
+          lock_version: nextVersion,
           state: committedState,
-        };
-        lastConfirmedTasks.set(task.id, updatedConfirmed);
+        });
         setData((prev) =>
           prev === null
             ? null
             : {
                 ...prev,
                 tasks: prev.tasks.map((t) =>
-                  t.id === task.id
-                    ? {
-                        ...t,
-                        lock_version: Math.max(t.lock_version ?? 0, ackVersion),
-                        ...(isLatest ? { state: committedState } : {}),
-                      }
-                    : t,
+                  t.id === task.id ? { ...t, lock_version: nextVersion, ...(isLatest ? { state: committedState } : {}) } : t,
                 ),
               },
         );

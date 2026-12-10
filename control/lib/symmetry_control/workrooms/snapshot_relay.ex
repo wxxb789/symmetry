@@ -14,6 +14,7 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
+  alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.Support
 
   @default_ttl_seconds 300
@@ -396,18 +397,34 @@ defmodule SymmetryControl.Workrooms.SnapshotRelay do
           end)
 
         with {:ok, payload} <- result do
-          SymmetryControlWeb.Endpoint.broadcast(
-            "workroom:" <> payload["workroom_id"],
-            "room:diff_updated",
-            payload
-          )
-
+          broadcast_diff(payload)
           {:ok, payload}
         end
     end
   end
 
   def report_diff_projection(_task_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
+
+  # P2-02: Re-read the committed Diff under the ordered projection lock so `room:diff_updated`
+  # carries a `projection_version` comparable with join snapshots and `room:state_updated`.
+  defp broadcast_diff(payload) do
+    read =
+      Query.ordered_projection_read(payload["workroom_id"], fn version ->
+        {version, Query.worktree_diff_projection(payload["worktree_id"])}
+      end)
+
+    case read do
+      {:ok, {version, diff}} when is_map(diff) ->
+        SymmetryControlWeb.Endpoint.broadcast(
+          "workroom:" <> payload["workroom_id"],
+          "room:diff_updated",
+          Map.merge(payload, %{"diff" => diff, "projection_version" => version})
+        )
+
+      _ ->
+        :ok
+    end
+  end
 
   defp authorize_diff_writer!(task_id, instance_id, claim, run_id, launch_id, receipt_id) do
     run_bin = Ecto.UUID.dump!(Support.uuid!(run_id))

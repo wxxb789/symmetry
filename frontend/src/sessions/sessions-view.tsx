@@ -103,6 +103,8 @@ export interface SessionsMemoryViewProps {
   readonly onLoadMoreTurnHits?: () => void;
   readonly onLoadOlderTurns?: () => void;
   readonly onLoadNewerTurns?: () => void;
+  /** Top visible transcript turn after a user scroll (P2-09); a same-session refresh re-centers on it. */
+  readonly onVisibleTurnChange?: (turnSeq: number | null) => void;
   readonly onLoadMoreNotes?: () => void;
   readonly onQuarantineTurn: (turn: ArchivedTurn) => void;
   readonly onPinNote: (note: MemoryNote, pinned: boolean) => Promise<boolean> | boolean | undefined;
@@ -235,19 +237,34 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
 
   let restoredReaderKey: string | null = null;
   let restoringReaderNow = false;
+  /** Last cited turn scrolled to per reader key, so a refresh of the same window does not snap back to it. */
+  let citedAppliedKey: string | null = null;
+  /** P2-09: Top visible turn and its offset from the reader top, the stable anchor a refresh restores. */
+  let readerAnchor: { readonly key: string; readonly seq: number; readonly offset: number } | null = null;
+
+  const trackReaderAnchor = (reader: HTMLElement, key: string): void => {
+    const top = reader.getBoundingClientRect().top;
+    const anchorEl = Array.from(reader.querySelectorAll<HTMLElement>("article[id^='turn-']")).find((el) => el.getBoundingClientRect().bottom > top);
+    const seq = anchorEl === undefined ? null : parseTurnHash(`#${anchorEl.id}`);
+    readerAnchor = anchorEl === undefined || seq === null ? null : { key, seq, offset: anchorEl.getBoundingClientRect().top - top };
+    props.onVisibleTurnChange?.(readerAnchor?.seq ?? null);
+  };
 
   createEffect(
     () => [props.selectedSession?.session_id, props.selectedSession?.incarnation_seq, highlightTurn(), visibleTurns().length, props.loadingTurns] as const,
     ([sid, , cited, count, loading]) => {
       if (loading) {
-        // P2-09: Same-session refresh hides content while loading; reset `restoredReaderKey`
-        // so the saved scroll offset is restored again once fresh turns finish loading!
+        // P2-09: Same-session refresh hides content while loading; restore again once fresh turns mount.
         restoredReaderKey = null;
         return;
       }
-      if (sid === undefined || count === 0) return;
-      if (cited !== null) {
-        restoredReaderKey = readerScrollKey();
+      const key = readerScrollKey();
+      if (sid === undefined || key === null || count === 0) return;
+      const citedKey = cited === null ? null : `${key}#${String(cited)}`;
+      if (cited !== null && citedKey !== citedAppliedKey) {
+        citedAppliedKey = citedKey;
+        restoredReaderKey = key;
+        readerAnchor = null;
         queueMicrotask(() => {
           const targetEl = document.getElementById(`turn-${String(cited)}`);
           if (targetEl !== null) {
@@ -255,22 +272,31 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
             targetEl.focus({ preventScroll: true });
           }
         });
-      } else {
-        const key = readerScrollKey();
-        const target = readerEl;
-        if (key !== null && key !== restoredReaderKey && target !== undefined) {
-          const saved = Number(readPreference(key));
-          queueMicrotask(() => {
-            if (props.loadingTurns || target !== readerEl) return;
-            restoringReaderNow = true;
-            if (Number.isFinite(saved) && saved > 0) target.scrollTop = saved;
-            restoredReaderKey = key;
-            requestAnimationFrame(() => {
-              restoringReaderNow = false;
-            });
-          });
-        }
+        return;
       }
+      const target = readerEl;
+      if (key === restoredReaderKey || target === undefined) return;
+      const anchor = readerAnchor?.key === key ? readerAnchor : null;
+      queueMicrotask(() => {
+        if (props.loadingTurns || target !== readerEl || key !== readerScrollKey()) return;
+        restoringReaderNow = true;
+        if (anchor !== null) {
+          // P2-09: Restore the exact turn anchor; a window that lacks it retries when more turns mount.
+          const anchorEl = document.getElementById(`turn-${String(anchor.seq)}`);
+          if (anchorEl !== null) {
+            target.scrollTop += anchorEl.getBoundingClientRect().top - target.getBoundingClientRect().top - anchor.offset;
+            restoredReaderKey = key;
+          }
+        } else {
+          // A clamped offset (saved beyond the mounted turns) keeps retrying as later turns mount.
+          const saved = readSavedScroll(key);
+          if (saved > 0) target.scrollTop = saved;
+          if (target.scrollTop >= saved - 1) restoredReaderKey = key;
+        }
+        requestAnimationFrame(() => {
+          restoringReaderNow = false;
+        });
+      });
     },
   );
 
@@ -479,9 +505,11 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
             onScroll={(e) => {
               if (props.loadingTurns || restoringReaderNow) return;
               const key = readerScrollKey();
-              if (key !== null && key === restoredReaderKey) {
-                writePreference(key, e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
-              }
+              if (key === null) return;
+              // A user scroll takes over from any pending restoration.
+              restoredReaderKey = key;
+              writePreference(key, e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
+              trackReaderAnchor(e.currentTarget, key);
             }}
           >
             <TabsPanel value="transcript" class="mx-auto flex w-full max-w-[760px] flex-col gap-lg px-xl py-xl" data-lens={lens()}>

@@ -1,8 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { HIDDEN_BUFFER_CAP_BYTES, HIDDEN_BUFFER_MAX_CHUNKS } from "./hidden-buffers.ts";
 import {
-  HIDDEN_BUFFER_CAP_BYTES,
-  HIDDEN_BUFFER_MAX_CHUNKS,
   OUT_OF_ORDER_CAP,
   WINDOW_MAX_BYTES,
   WINDOW_MAX_EVENTS,
@@ -32,6 +31,9 @@ class FakeHost implements ChannelHost {
   }
   fetchGap(afterSeq: number, toSeq: number): void {
     this.fetches.push({ afterSeq, toSeq });
+  }
+  fetchSwitch(): void {
+    // Switch readback is covered in workroom-channel-r5.test.ts.
   }
 }
 

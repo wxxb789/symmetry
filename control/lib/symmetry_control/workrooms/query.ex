@@ -90,7 +90,14 @@ defmodule SymmetryControl.Workrooms.Query do
     end
   end
 
-  defp ordered_projection_read(workroom_id, fun) do
+  @doc """
+  Runs `fun.(projection_version)` under the per-workroom projection lock with a version
+  allocated BEFORE its repeatable-read snapshot, so every observation made inside `fun`
+  (joins, `room:state_updated`, live turn starts, Diff readbacks) is totally ordered by
+  `projection_version` against every other ordered read of the same workroom (P2-02).
+  """
+  @spec ordered_projection_read(String.t(), (pos_integer() -> term())) :: {:ok, term()} | {:error, term()}
+  def ordered_projection_read(workroom_id, fun) do
     lock_key = projection_lock_key(workroom_id)
 
     if Repo.config()[:pool] == Sandbox or Repo.in_transaction?() do
@@ -492,11 +499,15 @@ defmodule SymmetryControl.Workrooms.Query do
   end
 
   defp worktree_diff(nil), do: nil
-  defp worktree_diff(%{worktree_id: nil}), do: nil
+  defp worktree_diff(task), do: worktree_diff_projection(task.worktree_id)
 
-  defp worktree_diff(task) do
+  @doc "Daemon-reported Diff projection persisted for `worktree_id`, or nil when none was reported."
+  @spec worktree_diff_projection(String.t() | nil) :: map() | nil
+  def worktree_diff_projection(nil), do: nil
+
+  def worktree_diff_projection(worktree_id) do
     from(w in "worktrees",
-      where: w.id == type(^Support.uuid!(task.worktree_id), :binary_id),
+      where: w.id == type(^Support.uuid!(worktree_id), :binary_id),
       select: %{read_only: w.read_only, reported_at: w.reported_at}
     )
     |> Repo.one()
@@ -531,20 +542,47 @@ defmodule SymmetryControl.Workrooms.Query do
   defp latest_switch(nil), do: nil
 
   defp latest_switch(task) do
-    from(h in "agent_switch_handoffs",
-      where: h.task_id == type(^task.id, :binary_id),
-      order_by: [desc: h.inserted_at, desc: h.id],
-      limit: 1,
-      select: %{
-        switch_id: h.switch_id,
-        from_run_id: h.from_run_id,
-        to_agent_profile: h.to_agent_profile,
-        state: h.state,
-        fidelity: h.fidelity,
-        completion_error: h.completion_error,
-        updated_at: h.updated_at
-      }
+    switch_projection(
+      from(h in "agent_switch_handoffs",
+        where: h.task_id == type(^task.id, :binary_id),
+        order_by: [desc: h.inserted_at, desc: h.id],
+        limit: 1
+      )
     )
+  end
+
+  @doc """
+  Exact durable handoff record for `switch_id` within the room's task, or nil (P1-05).
+  A newer handoff in `latest_switch` can therefore never mask a tracked switch's outcome.
+  """
+  @spec switch_record(String.t() | nil, term()) :: map() | nil
+  def switch_record(task_id, switch_id) when is_binary(task_id) and is_binary(switch_id) do
+    with {:ok, task_uuid} <- Support.cast_uuid(task_id),
+         {:ok, switch_uuid} <- Support.cast_uuid(switch_id) do
+      switch_projection(
+        from(h in "agent_switch_handoffs",
+          where: h.task_id == type(^task_uuid, :binary_id) and h.switch_id == type(^switch_uuid, :binary_id),
+          limit: 1
+        )
+      )
+    else
+      :error -> nil
+    end
+  end
+
+  def switch_record(_task_id, _switch_id), do: nil
+
+  defp switch_projection(query) do
+    query
+    |> select([h], %{
+      switch_id: h.switch_id,
+      from_run_id: h.from_run_id,
+      to_agent_profile: h.to_agent_profile,
+      state: h.state,
+      fidelity: h.fidelity,
+      completion_error: h.completion_error,
+      updated_at: h.updated_at
+    })
     |> Repo.one()
     |> case do
       nil ->

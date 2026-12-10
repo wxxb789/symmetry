@@ -16,6 +16,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms
   alias SymmetryControl.Workrooms.ChunkTracker
+  alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.Support
   alias SymmetryControlWeb.Endpoint
   alias SymmetryControlWeb.UserSocket
@@ -292,22 +293,47 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   end
 
   defp dispatch("run:turn_started", payload, socket) do
-    with true <- is_binary(payload["turn_id"]) and byte_size(payload["turn_id"]) in 1..256,
-         {:ok, run} <- authorize_run(socket, payload["run_id"]),
-         true <- run.active_turn_id == payload["turn_id"] and run.state in ["claimed", "running", "stopping"] do
-      projection_version = SymmetryControl.Workrooms.Query.next_projection_version()
+    turn_id = payload["turn_id"]
 
-      Endpoint.broadcast("workroom:" <> socket.assigns.workroom_id, "run:turn_started", %{
-        run_id: payload["run_id"],
-        turn_id: payload["turn_id"],
-        projection_version: projection_version
-      })
+    if is_binary(turn_id) and byte_size(turn_id) in 1..256 do
+      # P2-02: Observe the active turn and allocate its projection_version inside ONE ordered
+      # projection read, so the start is ordered against every join and `room:state_updated`.
+      observed =
+        Query.ordered_projection_read(socket.assigns.workroom_id, fn projection_version ->
+          case authorize_run(socket, payload["run_id"]) do
+            {:ok, %{active_turn_id: ^turn_id, state: state}} when state in ["claimed", "running", "stopping"] ->
+              projection_version
 
-      {:reply, :ok, socket}
+            {:ok, _run} ->
+              Repo.rollback(:turn_not_active)
+
+            {:error, reason} ->
+              Repo.rollback(reason)
+          end
+        end)
+
+      case observed do
+        {:ok, projection_version} ->
+          Endpoint.broadcast("workroom:" <> socket.assigns.workroom_id, "run:turn_started", %{
+            run_id: payload["run_id"],
+            turn_id: turn_id,
+            projection_version: projection_version
+          })
+
+          {:reply, :ok, socket}
+
+        {:error, reason} ->
+          {:reply, error(reason), socket}
+      end
     else
-      false -> {:reply, error(:turn_not_active), socket}
-      {:error, reason} -> {:reply, error(reason), socket}
+      {:reply, error(:turn_not_active), socket}
     end
+  end
+
+  # P1-05: Exact bounded readback of one durable switch handoff, so a newer handoff in
+  # `latest_switch` never masks the outcome of the switch a browser is tracking.
+  defp dispatch("room:get_switch", %{"switch_id" => switch_id}, socket) when is_binary(switch_id) do
+    {:reply, {:ok, %{"switch" => Query.switch_record(socket.assigns[:task_id], switch_id)}}, socket}
   end
 
   # P2-09: Live daemon-reported Diff projection over Channel (persists to worktrees.read_only

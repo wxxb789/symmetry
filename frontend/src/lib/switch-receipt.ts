@@ -27,6 +27,30 @@ export interface SwitchProgressEntry {
 
 export const SWITCH_PROGRESS_CAP = 16;
 
+/** A switch whose durable outcome is known (completed, resumed or aborted). */
+export const isSwitchResolved = (entry: SwitchProgressEntry | undefined): boolean => entry !== undefined && entry.status !== "initiated";
+
+/**
+ * Local `switch_agent` correlations (R4-P3-01): `unresolved` still await a durable outcome and are read
+ * back after every join (P1-05); `protectedIds` adds the latest (displayed) local switch. Only these
+ * survive the ring cap, so resolved local switches age out and long-lived tabs stay bounded.
+ */
+export function localSwitchIds(
+  commands: Iterable<{ readonly kind: string; readonly switchId?: string | null | undefined }>,
+  progress: ReadonlyMap<string, SwitchProgressEntry>,
+): { readonly unresolved: readonly string[]; readonly protectedIds: ReadonlySet<string> } {
+  const unresolved: string[] = [];
+  let latest: string | null = null;
+  for (const command of commands) {
+    if (command.kind !== "switch_agent" || command.switchId == null) continue;
+    latest = command.switchId;
+    if (!isSwitchResolved(progress.get(command.switchId))) unresolved.push(command.switchId);
+  }
+  const protectedIds = new Set(unresolved);
+  if (latest !== null) protectedIds.add(latest);
+  return { unresolved, protectedIds };
+}
+
 function toStage(value: unknown): StageEvidence {
   if (value === true) return "yes";
   if (value === false) return "no";
@@ -157,7 +181,7 @@ export function switchProgressFromEvent(
 /**
  * Inserts or advances a `SwitchProgressEntry` inside a bounded immutable map (R4-P3-01),
  * returning the original map reference when nothing changed so subscribers avoid churn.
- * Protected switch IDs (active local commands) are never evicted by the ring cap.
+ * Protected switch IDs (unresolved or displayed local switches) are never evicted by the ring cap.
  */
 export function upsertSwitchProgress(
   current: ReadonlyMap<string, SwitchProgressEntry>,

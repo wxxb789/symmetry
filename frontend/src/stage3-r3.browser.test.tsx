@@ -47,6 +47,7 @@ function createControlledSource(initialSnapshot: JoinSnapshot): WorkroomSource {
     armGapTimer: () => undefined,
     cancelGapTimer: () => undefined,
     fetchGap: () => undefined,
+    fetchSwitch: () => undefined,
   };
   const channel = new WorkroomChannel(host);
   const view = createWorkroomView(channel);

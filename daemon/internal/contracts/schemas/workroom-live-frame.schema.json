@@ -161,6 +161,7 @@
         "task_id": {"$ref": "#/definitions/uuid"},
         "workroom_id": {"$ref": "#/definitions/uuid"},
         "worktree_id": {"$ref": "#/definitions/uuid"},
+        "projection_version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
         "diff": {
           "type": "object",
           "additionalProperties": false,

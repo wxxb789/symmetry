@@ -56,6 +56,8 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
   /** P2-08: Tracks expanded revision IDs in paged history so users can inspect body & citations before deciding. */
   const [expandedRevisions, setExpandedRevisions] = createSignal<Record<string, boolean>>({});
   let historyGeneration = 0;
+  /** P2-08: Per-note history epoch; a decision bumps it so every older in-flight history read is discarded. */
+  const noteHistoryEpochs = new Map<string, number>();
 
   // P1-04: On quarantine epoch bump, invalidate AND fence every cached or in-flight
   // revision-history fetch synchronously, then refetch fresh history for any open drawers.
@@ -93,9 +95,10 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
     const loader = props.onLoadRevisions;
     if (loader === undefined) return;
     const gen = historyGeneration;
+    const noteEpoch = noteHistoryEpochs.get(noteId) ?? 0;
     setLoadingRevisions((prev) => ({ ...prev, [noteId]: true }));
     const page = await loader(noteId, cursor);
-    if (gen !== historyGeneration) return;
+    if (gen !== historyGeneration || noteEpoch !== (noteHistoryEpochs.get(noteId) ?? 0)) return;
     setLoadingRevisions((prev) => ({ ...prev, [noteId]: false }));
     if (page === null) return;
     const redacted = props.redactedRevisionIds;
@@ -117,10 +120,23 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
   ): Promise<void> => {
     const ok = await Promise.resolve(action === "approve" ? props.onApprove(note, rev) : props.onReject(note, rev));
     if (ok === false) return;
-    // P2-08: Immediately update or reload the cached revision history for this note so the
-    // decided proposal no longer shows as `proposed` after approval/rejection!
-    if (loadedRevisions()[note.note_id] !== undefined && props.onLoadRevisions !== undefined) {
-      await fetchHistoryPage(note.note_id, null, false);
+    // P2-08: Fence every older history read for this note (including a first load still in flight),
+    // and mark the decided revision non-actionable before refetching, so neither a stale response
+    // nor a failed readback can show it as `proposed` again.
+    const noteId = note.note_id;
+    noteHistoryEpochs.set(noteId, (noteHistoryEpochs.get(noteId) ?? 0) + 1);
+    const disposition = action === "approve" ? "approved" : "rejected";
+    const cached = loadedRevisions()[noteId];
+    if (cached !== undefined) {
+      setLoadedRevisions((prev) => ({
+        ...prev,
+        [noteId]: cached.map((r) => (r.revision_id === rev.revision_id ? { ...r, disposition } : r)),
+      }));
+    }
+    if ((cached !== undefined || historyOpen()[noteId] === true) && props.onLoadRevisions !== undefined) {
+      await fetchHistoryPage(noteId, null, false);
+    } else {
+      setLoadingRevisions((prev) => ({ ...prev, [noteId]: false }));
     }
   };
 

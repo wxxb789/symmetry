@@ -14,6 +14,7 @@ import {
   RoomDiffUpdated,
   RoomStateUpdated,
   SequencedFrame,
+  SwitchReadback,
   TokenDelta,
   TurnEnded,
   TurnStarted,
@@ -188,6 +189,7 @@ function normalizeCommandReply(
     ...(driver === undefined ? {} : { driver }),
     ...(ack.data.intent_outcome === undefined ? {} : { intent_outcome: ack.data.intent_outcome }),
     ...(ack.data.switch_id === undefined ? {} : { switch_id: ack.data.switch_id }),
+    ...(ack.data.replayed === undefined ? {} : { replayed: ack.data.replayed }),
   };
 }
 
@@ -346,6 +348,14 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
         view.sync();
       });
     },
+    fetchSwitch: (switchId) => {
+      phoenixChannel?.push("room:get_switch", { switch_id: switchId }).receive("ok", (reply: unknown) => {
+        const decoded = decodeWireValue(SwitchReadback, reply);
+        if (disposed || !decoded.ok || decoded.data.switch === null) return;
+        channel.applySwitchReadback(decoded.data.switch);
+        view.sync();
+      });
+    },
   };
 
   const channel = new WorkroomChannel(host);
@@ -371,7 +381,7 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
     on("run:token_delta", TokenDelta, (delta) => channel.receiveTokenDelta(delta));
     on("run:turn_ended", TurnEnded, (ended) => channel.receiveTurnEnded(ended));
     on("room:diff_updated", RoomDiffUpdated, (payload) => {
-      channel.receiveDiffUpdated(payload.diff ?? payload);
+      channel.receiveDiffUpdated(payload.diff ?? payload, payload.projection_version);
     });
     on("room:state_updated", RoomStateUpdated, (payload) => {
       channel.receiveRoomStateUpdated(payload);

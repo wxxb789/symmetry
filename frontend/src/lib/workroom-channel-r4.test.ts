@@ -24,6 +24,7 @@ function liveChannel(cutSeq = 5, overrides: Partial<JoinSnapshot> = {}): Workroo
     armGapTimer: () => undefined,
     cancelGapTimer: () => undefined,
     fetchGap: () => undefined,
+    fetchSwitch: () => undefined,
   };
   const ch = new WorkroomChannel(host);
   ch.connect();
@@ -138,14 +139,17 @@ describe("Goal 0016 Stage 3 Round 4 reducer & store invariants", () => {
     });
     expect(ch.activeTurns.has("r1:t-live")).toBe(false);
 
-    // Diff fencing by reported_at
-    ch.receiveDiffUpdated({
-      branch: "main",
-      head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      dirty: true,
-      changed_paths: 4,
-      reported_at: "2026-12-10T10:05:00.000Z",
-    });
+    // Diff fencing by projection_version: the live Diff (28) outranks the older full state (27)
+    ch.receiveDiffUpdated(
+      {
+        branch: "main",
+        head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        dirty: true,
+        changed_paths: 4,
+        reported_at: "2026-12-10T10:05:00.000Z",
+      },
+      28,
+    );
     ch.receiveRoomStateUpdated({
       projection_version: 27,
       cut_seq: 5,

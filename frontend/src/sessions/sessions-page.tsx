@@ -74,6 +74,8 @@ export default function SessionsPage(): JSX.Element {
   // P2-01: Monotonic transcript request generation so superseded/stale reads NEVER clobber or stick `loadingTurns`.
   let turnsRequestGen = 0;
   let activeTurnsTupleKey = "";
+  /** P2-09: Top visible turn the reader reported for the selected session; a refresh re-centers on it. */
+  let visibleTurnSeq: number | null = null;
   let activeSearchFilterKey = "";
   // P2-08: Bind each paging cursor strictly to the `(filterKey, scope)` that produced it!
   let sessionsCursorFilterKey = "";
@@ -144,6 +146,7 @@ export default function SessionsPage(): JSX.Element {
     if (prevSess !== null && (prevSess.session_id !== sessionId || (incarnation !== undefined && (prevSess.incarnation_seq ?? 1) !== incarnation))) {
       setSelectedSession(null);
       setTurns([]);
+      visibleTurnSeq = null;
     }
     setLoadingTurns(true);
     setHasOlderTurns(false);
@@ -334,12 +337,14 @@ export default function SessionsPage(): JSX.Element {
 
     loadArchiveSearch();
     loadNotes(false);
+    // P2-09: A same-session refresh re-centers on the reader's visible turn (Control returns a bounded
+    // `around_turn` window), so turns appended via "Load later turns" stay reachable.
+    const sess = selectedSession();
     const currentUrlSid = urlSessionId();
     if (currentUrlSid !== null) {
-      loadTurns(currentUrlSid, urlIncarnation(), urlTurnSeq());
-    } else {
-      const sess = selectedSession();
-      if (sess !== null) loadTurns(sess.session_id, sess.incarnation_seq ?? 1, null);
+      loadTurns(currentUrlSid, urlIncarnation(), (sess?.session_id === currentUrlSid ? visibleTurnSeq : null) ?? urlTurnSeq());
+    } else if (sess !== null) {
+      loadTurns(sess.session_id, sess.incarnation_seq ?? 1, visibleTurnSeq);
     }
   };
 
@@ -584,6 +589,9 @@ export default function SessionsPage(): JSX.Element {
       onLoadMoreTurnHits={loadMoreTurnHitsPage}
       onLoadOlderTurns={() => loadTurnWindow("older")}
       onLoadNewerTurns={() => loadTurnWindow("newer")}
+      onVisibleTurnChange={(turnSeq) => {
+        visibleTurnSeq = turnSeq;
+      }}
       onLoadMoreNotes={() => loadNotes(true)}
       onQuarantineTurn={handleQuarantine}
       onPinNote={handlePin}

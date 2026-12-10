@@ -48,6 +48,7 @@ function createControlledSource(initialSnapshot: JoinSnapshot, initialState: "co
     armGapTimer: () => undefined,
     cancelGapTimer: () => undefined,
     fetchGap: () => undefined,
+    fetchSwitch: () => undefined,
   };
   const channel = new WorkroomChannel(host);
   const view = createWorkroomView(channel);
@@ -698,6 +699,7 @@ describe("Goal 0016 Stage 3 Round 2 adversarial browser verifications", () => {
       armGapTimer: () => undefined,
       cancelGapTimer: () => undefined,
       fetchGap: () => undefined,
+      fetchSwitch: () => undefined,
     };
     let channel!: WorkroomChannel;
     let view!: WorkroomView;

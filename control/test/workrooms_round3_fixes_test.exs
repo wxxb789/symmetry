@@ -488,11 +488,19 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     assert diff_res["diff"]["branch"] == "feat/live-diff"
     assert diff_res["diff"]["diff_stat"] =~ "lib/app.ex"
-    assert_push "room:diff_updated", %{"task_id" => task_id, "diff" => %{"head" => ^head, "dirty" => true}}
+
+    assert_push "room:diff_updated", %{
+      "task_id" => task_id,
+      "projection_version" => diff_version,
+      "diff" => %{"head" => ^head, "dirty" => true}
+    }
+
     assert task_id == ctx.task_a
 
     {:ok, snap} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
     assert :ok = SymmetryControl.Contracts.validate(:workroom_join, snap, SymmetryControl.Settings.contracts_dir())
+    # P2-02: The Diff readback is ordered with joins by the shared projection_version sequence.
+    assert is_integer(diff_version) and snap["snapshot"]["projection_version"] > diff_version
     assert snap["snapshot"]["diff"]["diff_stat"] =~ "lib/app.ex"
     assert snap["snapshot"]["diff"]["patch_preview"] =~ "+new"
 
@@ -712,6 +720,68 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     assert_reply ref, :ok
     assert_broadcast "run:turn_started", %{run_id: _, turn_id: "turn-r4", projection_version: turn_v}
     assert is_integer(turn_v) and turn_v > delta["projection"]["projection_version"]
+  end
+
+  test "R5 P1-05 & P2-02: room:get_switch reads back a switch masked by a newer latest_switch; stale turn starts are refused",
+       ctx do
+    writer = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, access_mode: "writer"})
+    switch_a = Ecto.UUID.generate()
+    switch_b = Ecto.UUID.generate()
+
+    # Tracked switch A completes, then another driver starts B: B becomes `latest_switch`.
+    for {switch_id, state, fidelity} <- [{switch_a, "completed", %{"resumed" => true}}, {switch_b, "pending", nil}] do
+      Repo.insert_all("agent_switch_handoffs", [
+        %{
+          task_id: Ecto.UUID.dump!(ctx.task_a),
+          worktree_id: Ecto.UUID.dump!(ctx.wt_a),
+          switch_id: Ecto.UUID.dump!(switch_id),
+          from_run_id: Ecto.UUID.dump!(writer.run_id),
+          to_agent_profile: "omp",
+          state: state,
+          fidelity: fidelity
+        }
+      ])
+    end
+
+    {:ok, snap} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    assert snap["snapshot"]["latest_switch"]["switch_id"] == switch_b
+
+    {_s, raw_token} = session_token(ctx.alice)
+    {:ok, cred} = Accounts.authenticate_session(raw_token)
+    {:ok, grant} = Accounts.create_ws_grant(cred)
+    {:ok, user_sock} = connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
+
+    {:ok, _reply, user_ch} =
+      Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+
+    ref = push(user_ch, "room:get_switch", %{"switch_id" => switch_a})
+
+    assert_reply ref, :ok, %{
+      "switch" => %{"switch_id" => ^switch_a, "state" => "completed", "fidelity" => %{"resumed" => true}}
+    }
+
+    ref = push(user_ch, "room:get_switch", %{"switch_id" => Ecto.UUID.generate()})
+    assert_reply ref, :ok, %{"switch" => nil}
+    ref = push(user_ch, "room:get_switch", %{"switch_id" => "not-a-uuid"})
+    assert_reply ref, :ok, %{"switch" => nil}
+
+    # A turn start is observed and versioned inside one ordered projection read: a turn that is
+    # no longer active is refused, and an accepted start is ordered after the earlier join.
+    Repo.update_all(
+      from(r in "runs", where: r.id == type(^writer.run_id, :binary_id)),
+      set: [active_turn_id: "turn-r5", state: "running"]
+    )
+
+    {:ok, run_sock} =
+      connect(SymmetryControlWeb.UserSocket, %{"run_id" => writer.run_id}, connect_info: %{auth_token: ctx.inst_a_token})
+
+    {:ok, _, run_ch} = Phoenix.ChannelTest.join(run_sock, "workroom:" <> ctx.room_a, %{"after_seq" => 0})
+    ref = push(run_ch, "run:turn_started", %{"run_id" => writer.run_id, "turn_id" => "turn-stale"})
+    assert_reply ref, :error, %{error: "turn_not_active"}
+    ref = push(run_ch, "run:turn_started", %{"run_id" => writer.run_id, "turn_id" => "turn-r5"})
+    assert_reply ref, :ok
+    assert_push "run:turn_started", %{run_id: _, turn_id: "turn-r5", projection_version: turn_v}
+    assert turn_v > snap["snapshot"]["projection_version"]
   end
 
   defp cleanup_database! do

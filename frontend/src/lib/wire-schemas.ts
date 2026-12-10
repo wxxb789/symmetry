@@ -312,7 +312,11 @@ export const LatestSwitchProjection = v.object({
 });
 export type LatestSwitchProjection = v.InferOutput<typeof LatestSwitchProjection>;
 
+/** `room:get_switch` reply: the exact durable handoff for one tracked `switch_id` (P1-05). */
+export const SwitchReadback = v.object({ switch: v.nullable(LatestSwitchProjection) });
+
 export const RoomDiffUpdated = v.object({
+  projection_version: v.optional(Counter),
   branch: v.optional(v.string()),
   head: v.optional(v.string()),
   dirty: v.optional(v.boolean()),
@@ -494,6 +498,8 @@ export const CommandReceipt = v.object({
   driver: v.optional(DriverState),
   intent_outcome: v.optional(v.nullable(TakeoverOutcome)),
   switch_id: v.optional(v.nullable(Id)),
+  /** Control replayed a stored receipt for a same-id retry; later progress may have been missed. */
+  replayed: v.optional(v.boolean()),
 });
 export type CommandReceipt = v.InferOutput<typeof CommandReceipt>;
 
