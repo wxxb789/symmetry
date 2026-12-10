@@ -34,6 +34,7 @@ type BundleSummary struct {
 type HeartbeatAck struct {
 	SchemaVersion       string         `json:"schema_version"`
 	InstanceID          string         `json:"instance_id"`
+	TeamID              string         `json:"team_id,omitempty"`
 	AcceptedAt          string         `json:"accepted_at"`
 	RegisteredWorktrees int            `json:"registered_worktrees"`
 	Bundle              *BundleSummary `json:"bundle"`

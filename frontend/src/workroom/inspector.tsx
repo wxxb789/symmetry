@@ -198,10 +198,21 @@ export function Inspector(props: {
     return parseUnifiedDiff(patch).slice(0, 40);
   });
 
-  const planItems = createMemo(() => normalizePlanItems(view().plan()));
-  const planCommand = createMemo(() => view().commands().findLast((c) => c.kind === "update_plan_item"));
   const gddStage = createMemo(() => view().gddStage());
   const frozenOid = createMemo(() => gddStage()?.subject_commit_oid ?? props.gddStageSubjectOid ?? null);
+
+  const planCommand = createMemo(() => view().commands().findLast((c) => c.kind === "update_plan_item"));
+  const pendingPlanByKey = createMemo(() => {
+    const map = new Map<string, CommandEntry>();
+    for (const cmd of view().commands()) {
+      if (cmd.kind !== "update_plan_item") continue;
+      if (cmd.status !== "pending" && cmd.status !== "unknown") continue;
+      const key = cmd.payload["item_key"];
+      if (typeof key === "string") map.set(key, cmd);
+    }
+    return map;
+  });
+  const planItems = createMemo(() => normalizePlanItems(view().plan()));
 
   const claimInfo = createMemo(() => {
     const raw = view().worktreeClaim();
@@ -222,15 +233,17 @@ export function Inspector(props: {
     };
   });
 
+  // P2-02 & P2-06: Distinguish unloaded (`undefined`) from authoritative empty (`[]`)!
+  // Never fall back to one-shot HTTP overview after live channel state is loaded.
   const effectiveActiveRuns = createMemo(() => {
     const live = view().activeRuns();
-    return live.length > 0 ? live : (props.overviewActiveRuns ?? []);
+    return live !== undefined ? live : (props.overviewActiveRuns ?? []);
   });
   const readonlyRuns = createMemo(() => effectiveActiveRuns().filter((r) => r.access_mode === "readonly"));
   const writerRuns = createMemo(() => effectiveActiveRuns().filter((r) => r.access_mode === "writer"));
   const pendingApprovals = createMemo(() => {
     const live = view().pendingApprovals();
-    return live.length > 0 ? live : (props.overviewPendingApprovals ?? []);
+    return live !== undefined ? live : (props.overviewPendingApprovals ?? []);
   });
 
   const participants = createMemo(() => {
@@ -276,6 +289,12 @@ export function Inspector(props: {
   const isDriver = (): boolean => view().driver()?.driver_user_id === props.userId;
 
   const togglePlanItem = (item: PlanItem): void => {
+    const existing = pendingPlanByKey().get(item.item_key);
+    if (existing?.status === "pending") return;
+    if (existing?.status === "unknown") {
+      props.source.send(existing.kind, existing.payload, existing.clientMsgId);
+      return;
+    }
     const nextState: PlanItem["state"] = item.state === "done" ? "pending" : "done";
     props.source.send("update_plan_item", { item_key: item.item_key, state: nextState });
   };
@@ -318,30 +337,51 @@ export function Inspector(props: {
               <Show when={planItems().length > 0} fallback={<p class="text-body-sm text-ink-secondary">No plan has been published in this workroom.</p>}>
                 <ol class="flex flex-col gap-xs text-body-sm text-ink-secondary">
                   <For each={planItems()}>
-                    {(item, i) => (
-                      <li class="flex items-start gap-sm">
-                        <button
-                          type="button"
-                          aria-pressed={item.state === "done" ? "true" : "false"}
-                          aria-label={`Toggle plan item ${String(i() + 1)}: ${item.title}`}
-                          class={[
-                            "mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-xs border font-mono text-mono-xs",
-                            item.state === "done"
-                              ? "border-emerald bg-emerald-tint text-emerald"
-                              : "border-hairline bg-canvas text-ink-secondary hover:border-primary",
-                          ]}
-                          onClick={() => togglePlanItem(item)}
-                        >
-                          <span aria-hidden="true">{item.state === "done" ? "✓" : String(i() + 1)}</span>
-                        </button>
-                        <div class="min-w-0 flex-1">
-                          <span class={item.state === "done" ? "line-through text-ink-secondary" : "text-on-surface"}>{item.title}</span>
-                          <span class="ml-xs font-mono text-mono-xs text-ink-secondary">[{item.state}]</span>
-                        </div>
-                      </li>
-                    )}
+                    {(item, i) => {
+                      const pendingCmd = (): CommandEntry | undefined => pendingPlanByKey().get(item.item_key);
+                      const optimisticState = (): PlanItem["state"] => {
+                        const cmd = pendingCmd();
+                        if (cmd?.status === "pending" && typeof cmd.payload["state"] === "string") {
+                          const st = cmd.payload["state"];
+                          if (st === "pending" || st === "in_progress" || st === "done" || st === "blocked") return st;
+                        }
+                        return item.state;
+                      };
+                      return (
+                        <li class="flex items-start gap-sm">
+                          <button
+                            type="button"
+                            disabled={pendingCmd()?.status === "pending"}
+                            aria-pressed={optimisticState() === "done" ? "true" : "false"}
+                            aria-busy={pendingCmd()?.status === "pending" ? "true" : undefined}
+                            aria-label={`Toggle plan item ${String(i() + 1)}: ${item.title}`}
+                            class={[
+                              "mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-xs border font-mono text-mono-xs disabled:opacity-60",
+                              optimisticState() === "done"
+                                ? "border-emerald bg-emerald-tint text-emerald"
+                                : "border-hairline bg-canvas text-ink-secondary hover:border-primary",
+                            ]}
+                            onClick={() => togglePlanItem(item)}
+                          >
+                            <span aria-hidden="true">{pendingCmd()?.status === "pending" ? "…" : optimisticState() === "done" ? "✓" : String(i() + 1)}</span>
+                          </button>
+                          <div class="min-w-0 flex-1">
+                            <span class={optimisticState() === "done" ? "line-through text-ink-secondary" : "text-on-surface"}>{item.title}</span>
+                            <span class="ml-xs font-mono text-mono-xs text-ink-secondary">
+                              [{optimisticState()}]
+                              {pendingCmd()?.status === "pending" ? " · saving…" : pendingCmd()?.status === "unknown" ? " · uncertain (click to retry)" : ""}
+                            </span>
+                          </div>
+                        </li>
+                      );
+                    }}
                   </For>
                 </ol>
+              </Show>
+              <Show when={planCommand()?.status === "unknown"}>
+                <p role="status" class="font-mono text-mono-xs text-amber-ink">
+                  Plan toggle delivery uncertain — click the item again to retry safely with the same command ID.
+                </p>
               </Show>
               <Show when={planCommand()?.status === "rejected"}>
                 <p role="alert" class="font-mono text-mono-xs text-rose">

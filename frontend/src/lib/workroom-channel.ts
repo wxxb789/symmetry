@@ -13,6 +13,7 @@ import {
   type JoinSnapshot,
   type PendingApprovalProjection,
   type RoomEvent,
+  type RoomStateUpdated,
   type SequencedFrame,
   type TakeoverOutcome,
   type TokenDelta,
@@ -54,6 +55,8 @@ export interface CommandEntry {
   /** Mode 3 external-effect outcome reported with a takeover receipt. */
   readonly outcome: TakeoverOutcome | null;
   readonly seq: number | null;
+  /** Authoritative `switch_id` returned when Control accepts `switch_agent` (P1-05). */
+  readonly switchId?: string | null | undefined;
 }
 
 export interface StreamBuffer {
@@ -141,8 +144,12 @@ export class WorkroomChannel {
   gddStage: GddStageProjection | null = null;
   /** Authoritative active runs (`writer` vs `readonly` access modes). */
   activeRuns: readonly ActiveRunProjection[] = [];
+  /** True once authoritative `active_runs` has been loaded from snapshot or live `room:state_updated`. */
+  activeRunsLoaded = false;
   /** Authoritative pending native tool approvals in this workroom. */
   pendingApprovals: readonly PendingApprovalProjection[] = [];
+  /** True once authoritative `pending_approvals` has been loaded from snapshot or live `approval_state`. */
+  pendingApprovalsLoaded = false;
   /** Timeline window, ascending by seq (<= WINDOW_MAX_EVENTS and <= WINDOW_MAX_BYTES). */
   entries: TimelineEntry[] = [];
   windowBytes = 0;
@@ -288,6 +295,21 @@ export class WorkroomChannel {
     this.revision += 1;
   }
 
+  /** Applies authoritative live `worktree_claim`, `active_runs`, and `gdd_stage` broadcasts (P1-05, P2-02). */
+  receiveRoomStateUpdated(update: RoomStateUpdated): void {
+    if ("worktree_claim" in update) {
+      this.worktreeClaim = update.worktree_claim ?? null;
+    }
+    if (update.active_runs !== undefined) {
+      this.activeRuns = update.active_runs;
+      this.activeRunsLoaded = true;
+    }
+    if ("gdd_stage" in update) {
+      this.gddStage = update.gdd_stage ?? null;
+    }
+    this.revision += 1;
+  }
+
   /** Admits only the next `chunk_seq` of an active turn; a forward jump marks the stream incomplete. */
   receiveTokenDelta(delta: TokenDelta): DeltaOutcome {
     if (this.phase === "joining") {
@@ -356,7 +378,7 @@ export class WorkroomChannel {
       return retried;
     }
     const body = typeof payload["body"] === "string" ? payload["body"] : null;
-    const entry: CommandEntry = { clientMsgId, kind, payload, body, status: "pending", reason: null, outcome: null, seq: null };
+    const entry: CommandEntry = { clientMsgId, kind, payload, body, status: "pending", reason: null, outcome: null, seq: null, switchId: null };
     this.commands.set(clientMsgId, entry);
     this.revision += 1;
     return entry;
@@ -369,7 +391,7 @@ export class WorkroomChannel {
   restoreCommand(kind: CommandKind, clientMsgId: string, payload: Readonly<Record<string, unknown>>): void {
     if (this.commands.has(clientMsgId)) return;
     const body = typeof payload["body"] === "string" ? payload["body"] : null;
-    this.commands.set(clientMsgId, { clientMsgId, kind, payload, body, status: "unknown", reason: null, outcome: null, seq: null });
+    this.commands.set(clientMsgId, { clientMsgId, kind, payload, body, status: "unknown", reason: null, outcome: null, seq: null, switchId: null });
     this.revision += 1;
   }
 
@@ -389,6 +411,7 @@ export class WorkroomChannel {
       status: "synced",
       seq: receipt.seq ?? entry.seq,
       outcome: receipt.intent_outcome ?? entry.outcome,
+      switchId: receipt.switch_id ?? entry.switchId,
     });
     if (receipt.driver !== undefined) this.adoptDriver(receipt.driver);
     this.revision += 1;
@@ -524,8 +547,20 @@ export class WorkroomChannel {
       (snapshot.gdd_stage === null
         ? null
         : { stage: snapshot.gdd_stage, state: "pending", mode_generation: snapshot.driver?.mode_generation ?? 1 });
-    this.activeRuns = snapshot.active_runs ?? [];
-    this.pendingApprovals = snapshot.pending_approvals ?? [];
+    if (snapshot.active_runs !== undefined) {
+      this.activeRuns = snapshot.active_runs;
+      this.activeRunsLoaded = true;
+    } else {
+      this.activeRuns = [];
+      this.activeRunsLoaded = false;
+    }
+    if (snapshot.pending_approvals !== undefined) {
+      this.pendingApprovals = snapshot.pending_approvals;
+      this.pendingApprovalsLoaded = true;
+    } else {
+      this.pendingApprovals = [];
+      this.pendingApprovalsLoaded = false;
+    }
     this.entries = snapshot.recent_events
       .filter((frame) => frame.seq <= S)
       .toSorted((a, b) => a.seq - b.seq)
@@ -673,6 +708,7 @@ export class WorkroomChannel {
     }
     if (event.kind === "plan_updated") this.plan = event.payload;
     if (event.kind === "approval_state") {
+      this.pendingApprovalsLoaded = true;
       const aid =
         typeof event.payload["approval_request_id"] === "string"
           ? event.payload["approval_request_id"]
@@ -684,10 +720,24 @@ export class WorkroomChannel {
         if (status === "pending") {
           const runId = typeof event.payload["run_id"] === "string" ? event.payload["run_id"] : "";
           const turnId = typeof event.payload["turn_id"] === "string" ? event.payload["turn_id"] : "";
-          if (!this.pendingApprovals.some((a) => a.approval_id === aid)) {
+          const existingIdx = this.pendingApprovals.findIndex((a) => a.approval_id === aid);
+          const nextItem: PendingApprovalProjection = {
+            approval_id: aid,
+            run_id: runId,
+            turn_id: turnId,
+            status: "pending",
+            payload: event.payload,
+            requested_at: event.occurred_at,
+          };
+          if (existingIdx === -1) {
+            this.pendingApprovals = [...this.pendingApprovals, nextItem];
+          } else {
+            // Merge payload preview fields without dropping previously known tool preview keys.
+            const prev = this.pendingApprovals[existingIdx];
             this.pendingApprovals = [
-              ...this.pendingApprovals,
-              { approval_id: aid, run_id: runId, turn_id: turnId, status: "pending", payload: event.payload, requested_at: event.occurred_at },
+              ...this.pendingApprovals.slice(0, existingIdx),
+              { ...nextItem, payload: { ...prev?.payload, ...event.payload } },
+              ...this.pendingApprovals.slice(existingIdx + 1),
             ];
           }
         } else {

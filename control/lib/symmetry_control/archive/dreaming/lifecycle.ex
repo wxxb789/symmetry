@@ -167,7 +167,10 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
 
   @spec edit(term(), binary(), map()) :: {:ok, map()} | {:error, atom()}
   def edit(credential, note_id, attrs) do
-    with {:ok, project_ids} <- scope(credential) do
+    with {:ok, project_ids} <- scope(credential),
+         {:ok, title} <- validate_edit_text(Map.get(attrs, "title")),
+         {:ok, summary_line} <- validate_edit_text(Map.get(attrs, "summary_line")),
+         {:ok, body_markdown} <- validate_edit_text(Map.get(attrs, "body_markdown")) do
       fn ->
         note_uuid = cast_uuid!(note_id)
         prelocked_turns = prelock_inherited_turns!(note_uuid, attrs)
@@ -194,9 +197,9 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
             note_id: note.id,
             project_id: note.project_id,
             revision: revision,
-            title: String.slice(to_string(attrs["title"] || ""), 0, 120),
-            summary_line: String.slice(to_string(attrs["summary_line"] || ""), 0, 200),
-            body_markdown: Bounds.trim_utf8(to_string(attrs["body_markdown"] || ""), 8_192),
+            title: String.slice(title, 0, 120),
+            summary_line: String.slice(summary_line, 0, 200),
+            body_markdown: Bounds.trim_utf8(body_markdown, 8_192),
             authored_by_kind: "human",
             authored_by_user_id: credential.user_id,
             human_verified: true,
@@ -324,7 +327,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   defp verify_expected_note_version!(note, attrs) when is_map(attrs) do
     case Map.get(attrs, "expected_lock_version") do
       nil ->
-        :ok
+        if Map.get(attrs, :require_cas, false), do: Repo.rollback(:invalid_version), else: :ok
 
       expected when is_integer(expected) ->
         if note.lock_version == expected, do: :ok, else: Repo.rollback(:version_conflict)
@@ -339,7 +342,7 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
   defp verify_expected_disposition!(revision, attrs) when is_map(attrs) do
     case Map.get(attrs, "expected_disposition") do
       nil ->
-        :ok
+        if Map.get(attrs, :require_cas, false), do: Repo.rollback(:invalid_disposition), else: :ok
 
       expected when is_binary(expected) ->
         if revision.disposition == expected, do: :ok, else: Repo.rollback(:disposition_conflict)
@@ -351,13 +354,21 @@ defmodule SymmetryControl.Archive.Dreaming.Lifecycle do
 
   defp verify_expected_disposition!(_revision, _attrs), do: :ok
 
+  defp validate_edit_text(nil), do: {:ok, ""}
+  defp validate_edit_text(val) when is_binary(val), do: {:ok, val}
+  defp validate_edit_text(_other), do: {:error, :invalid_input}
+
   defp lock_and_verify_base_revision!(note, attrs) do
     requested_base = Map.get(attrs, "base_revision_id")
 
     base_id =
       cond do
         is_nil(requested_base) ->
-          note.current_revision_id
+          if Map.get(attrs, :require_cas, false) and not is_nil(note.current_revision_id) do
+            Repo.rollback(:invalid_base_revision)
+          else
+            note.current_revision_id
+          end
 
         is_binary(requested_base) ->
           case cast_canonical_uuid(requested_base) do

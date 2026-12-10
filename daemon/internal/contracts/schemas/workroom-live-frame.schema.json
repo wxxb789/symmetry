@@ -7,7 +7,8 @@
     {"$ref": "#/definitions/run_command_frame"},
     {"$ref": "#/definitions/run_token_delta_frame"},
     {"$ref": "#/definitions/run_turn_started_frame"},
-    {"$ref": "#/definitions/room_diff_updated_frame"}
+    {"$ref": "#/definitions/room_diff_updated_frame"},
+    {"$ref": "#/definitions/room_state_updated_frame"}
   ],
   "definitions": {
     "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
@@ -182,6 +183,25 @@
       "properties": {
         "event": {"const": "room:diff_updated"},
         "payload": {"$ref": "#/definitions/room_diff_updated_payload"}
+      }
+    },
+    "room_state_updated_frame": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event", "payload"],
+      "properties": {
+        "event": {"const": "room:state_updated"},
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["workroom_id"],
+          "properties": {
+            "workroom_id": {"$ref": "#/definitions/uuid"},
+            "worktree_claim": {"type": ["object", "null"]},
+            "active_runs": {"type": "array", "maxItems": 32},
+            "gdd_stage": {"type": ["object", "null"]}
+          }
+        }
       }
     }
   }

@@ -230,7 +230,7 @@ defmodule SymmetryControl.Portal.Workspace do
     expected_version = attrs["expected_lock_version"]
 
     with true <- is_binary(next_state) and next_state in @valid_task_states,
-         :ok <- validate_optional_version(expected_version),
+         :ok <- validate_required_version(expected_version),
          {:ok, team_id} <- Scope.team_id(credential),
          {:ok, task_bin} <- Portal.dump_canonical_uuid(task_id) do
       team_bin = Ecto.UUID.dump!(team_id)
@@ -250,7 +250,7 @@ defmodule SymmetryControl.Portal.Workspace do
           is_nil(row) ->
             Repo.rollback(:not_found)
 
-          is_integer(expected_version) and row.lock_version != expected_version ->
+          row.lock_version != expected_version ->
             Repo.rollback(:version_conflict)
 
           true ->
@@ -775,9 +775,9 @@ defmodule SymmetryControl.Portal.Workspace do
 
   defp validate_optional_text(_, _max), do: {:error, :invalid_request}
 
-  defp validate_optional_version(nil), do: :ok
-  defp validate_optional_version(v) when is_integer(v) and v >= 0, do: :ok
-  defp validate_optional_version(_), do: {:error, :invalid_request}
+  # P2-07: Require explicit integer CAS `expected_lock_version` on portal task state mutations.
+  defp validate_required_version(v) when is_integer(v) and v >= 0, do: :ok
+  defp validate_required_version(_), do: {:error, :invalid_version}
 
   # P2-07: Distinguish omitted `project_id` (`nil` / `""`) from invalid non-string or non-UUID values.
   defp resolve_team_project(team_id, nil), do: default_team_project(team_id)

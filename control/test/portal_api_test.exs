@@ -557,6 +557,16 @@ defmodule SymmetryControlWeb.PortalApiTest do
     assert bad_proj.status == 400
 
     # P2-07: CAS task state update succeeds with current version, rejects stale version with 409
+    # and rejects omitted expected_lock_version with 422!
+    missing_cas_update =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> send_csrf(ctx.alice_token)
+      |> json_put("/portal/api/tasks/#{created["id"]}/state", %{"state" => "in_progress"})
+
+    assert missing_cas_update.status == 422
+    assert json_body(missing_cas_update)["error"] == "invalid_version"
+
     ok_update =
       build_conn()
       |> send_bearer(ctx.alice_token)
@@ -744,10 +754,52 @@ defmodule SymmetryControlWeb.PortalApiTest do
     revs_body =
       build_conn()
       |> send_bearer(ctx.alice_token)
-      |> get("/portal/api/archive/memory-notes/#{note_id}/revisions")
+      |> get("/portal/api/archive/memory-notes/#{note_id}/revisions?limit=1")
       |> json_body()
 
-    assert length(revs_body["revisions"]) == 2
+    assert length(revs_body["revisions"]) == 1
+    assert revs_body["has_more"] == true
+    assert revs_body["next_cursor"] == "1"
+
+    revs_page2 =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> get("/portal/api/archive/memory-notes/#{note_id}/revisions?limit=1&cursor=1")
+      |> json_body()
+
+    assert length(revs_page2["revisions"]) == 1
+    assert revs_page2["has_more"] == false
+
+    # P2-07: Map-valued edit text returns 422 (never raises), and omitted CAS fields reject with 422!
+    bad_edit_type =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> send_csrf(ctx.alice_token)
+      |> json_post("/api/v2/archive/memory-notes/#{note_id}/edit", %{
+        "title" => %{"not" => "a string"},
+        "summary_line" => "ok",
+        "body_markdown" => "ok",
+        "expected_lock_version" => 1,
+        "base_revision_id" => rev1_id
+      })
+
+    assert bad_edit_type.status == 422
+
+    missing_cas_pin =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> send_csrf(ctx.alice_token)
+      |> json_post("/portal/api/archive/memory-notes/#{note_id}/pin", %{"pinned" => true})
+
+    assert missing_cas_pin.status == 422
+
+    missing_cas_reject =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> send_csrf(ctx.alice_token)
+      |> json_post("/api/v2/archive/memory-revisions/#{rev2_id}/reject", %{})
+
+    assert missing_cas_reject.status == 422
 
     # Alice approves rev2; Bob's concurrent stale Reject (expecting disposition="proposed") MUST fail 409!
     assert {:ok, _} =

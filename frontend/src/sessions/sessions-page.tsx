@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { useLocation, useNavigate, useParams, useSearchParams } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { readPreference, writePreference } from "../lib/persist.ts";
+import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import {
   approveMemoryRevision,
   editMemoryNote,
@@ -24,515 +23,10 @@ import type {
   ProjectSummary,
   SearchTurnHit,
 } from "../lib/portal-schemas.ts";
-import { Markdown } from "../lib/safe-markdown.tsx";
-import { SearchSnippet } from "../lib/search-snippet.tsx";
-import { createVirtualList, type VirtualList } from "../lib/virtualizer.ts";
-import { Segmented, Tabs, TabsPanel, UnderlineTabList } from "../primitives/tabs.tsx";
-import { Icon } from "../shell/icons.tsx";
-import { DreamingMemoryView, type EditNotePayload } from "./dreaming-memory.tsx";
+import type { EditNotePayload, LoadedRevisionsPage } from "./dreaming-memory.tsx";
+import { parseTurnHash, SessionsMemoryView } from "./sessions-view.tsx";
 
-const LENSES = [
-  { value: "focused", label: "Focused" },
-  { value: "trace", label: "Trace" },
-  { value: "skim", label: "Skim" },
-] as const;
-type Lens = (typeof LENSES)[number]["value"];
-
-const HARNESS_OPTIONS = ["codex", "claude", "omp", "pi", "opencode", "dsh"] as const;
-const OUTCOME_OPTIONS = ["active", "succeeded", "failed", "aborted", "unknown"] as const;
-
-function parseTurnHash(hash: string): number | null {
-  const match = /^#turn-(\d+)$/.exec(hash);
-  if (match === null) return null;
-  const n = Number(match[1]);
-  return Number.isInteger(n) && n > 0 ? n : null;
-}
-
-function SessionListRow(props: {
-  readonly item: ArchivedSession;
-  readonly active: boolean;
-  readonly list: VirtualList;
-  readonly onSelect: (item: ArchivedSession) => void;
-}): JSX.Element {
-  let rowEl: HTMLDivElement | undefined;
-  let contentEl: HTMLDivElement | undefined;
-  onSettled(() => (rowEl === undefined || contentEl === undefined ? undefined : props.list.observeRow(rowEl, contentEl, props.item.session_id)));
-  return (
-    <div ref={rowEl} data-row-key={props.item.session_id}>
-      <div ref={contentEl}>
-        <button
-          type="button"
-          class={[
-            "flex min-h-[68px] w-full flex-col justify-center gap-xs px-lg py-md text-left transition-colors duration-spring ease-spring",
-            props.active ? "bg-surface-float text-on-surface" : "hover:bg-code-well",
-          ]}
-          onClick={() => props.onSelect(props.item)}
-        >
-          <div class="flex items-baseline justify-between gap-sm">
-            <span class={["truncate text-label-md text-on-surface", { "font-semibold": props.active }]}>
-              {props.item.title ?? props.item.native_session_id}
-            </span>
-            <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">
-              {String(props.item.turn_count)}t
-            </span>
-          </div>
-          <div class="flex flex-wrap items-center justify-between gap-sm font-mono text-mono-xs tabular-nums text-ink-secondary">
-            <span>
-              {props.item.member_name ?? "Member"} · <span class="text-primary">{props.item.harness_kind}</span>
-              {props.item.incarnation_seq !== undefined && props.item.incarnation_seq > 1 ? ` · inc ${String(props.item.incarnation_seq)}` : ""}
-            </span>
-            <span>{props.item.git_branch ?? props.item.outcome ?? "archive"}</span>
-          </div>
-        </button>
-      </div>
-    </div>
-  );
-}
-
-export interface SessionsMemoryViewProps {
-  readonly sessions: readonly ArchivedSession[];
-  readonly turnHits: readonly SearchTurnHit[];
-  readonly turns: readonly ArchivedTurn[];
-  readonly selectedSession: ArchivedSession | null;
-  readonly notes: readonly MemoryNote[];
-  readonly projects?: readonly ProjectSummary[];
-  readonly members?: readonly MemberSummary[];
-  readonly hasMoreSessions?: boolean;
-  readonly hasMoreTurnHits?: boolean;
-  readonly hasOlderTurns?: boolean;
-  readonly hasNewerTurns?: boolean;
-  readonly hasMoreNotes?: boolean;
-  readonly loadingSessions: boolean;
-  readonly loadingTurns: boolean;
-  readonly loadingNotes: boolean;
-  readonly error: string | null;
-  readonly statusMessage: string | null;
-  readonly mutationError?: string | null;
-  readonly highlightTurnSeq?: number | null;
-  readonly onSelectSession: (sessionId: string, incarnation?: number, turnSeq?: number) => void;
-  readonly onLoadMoreSessions?: () => void;
-  readonly onLoadMoreTurnHits?: () => void;
-  readonly onLoadOlderTurns?: () => void;
-  readonly onLoadNewerTurns?: () => void;
-  readonly onLoadMoreNotes?: () => void;
-  readonly onQuarantineTurn: (turn: ArchivedTurn) => void;
-  readonly onPinNote: (note: MemoryNote, pinned: boolean) => Promise<boolean> | boolean | undefined;
-  readonly onApproveRevision: (note: MemoryNote, revision: MemoryRevision) => Promise<boolean> | boolean | undefined;
-  readonly onRejectRevision: (note: MemoryNote, revision: MemoryRevision) => Promise<boolean> | boolean | undefined;
-  readonly onEditNote: (noteId: string, payload: EditNotePayload) => Promise<boolean> | boolean | undefined;
-  readonly onSupersedeNote: (note: MemoryNote, byNoteId: string) => Promise<boolean> | boolean | undefined;
-  readonly onLoadRevisions?: (noteId: string) => Promise<readonly MemoryRevision[]>;
-}
-
-export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element {
-  const [search, setSearch] = useSearchParams();
-  const location = useLocation();
-  const rightView = (): "transcript" | "memory" => (search["view"] === "memory" ? "memory" : "transcript");
-  const lens = (): Lens => {
-    const raw = search["lens"];
-    return raw === "trace" || raw === "skim" ? raw : "focused";
-  };
-  const query = (): string => (typeof search["q"] === "string" ? search["q"] : "");
-  const projectFilter = (): string => (typeof search["project"] === "string" ? search["project"] : "");
-  const authorFilter = (): string => (typeof search["author"] === "string" ? search["author"] : "");
-  const harness = (): string => (typeof search["harness"] === "string" ? search["harness"] : "");
-  const outcome = (): string => (typeof search["outcome"] === "string" ? search["outcome"] : "");
-  const branch = (): string => (typeof search["branch"] === "string" ? search["branch"] : "");
-  const highlightTurn = (): number | null => {
-    if (props.highlightTurnSeq !== undefined) return props.highlightTurnSeq;
-    const hashTurn = parseTurnHash(location.hash);
-    if (hashTurn !== null) return hashTurn;
-    const raw = Number(search["turn"]);
-    return Number.isInteger(raw) && raw > 0 ? raw : null;
-  };
-  const selectedNoteId = (): string | null => (typeof search["note"] === "string" ? search["note"] : null);
-
-  const sessionMap = createMemo(() => new Map(props.sessions.map((s) => [s.session_id, s])));
-  const sessionKeys = createMemo(() => props.sessions.map((s) => s.session_id));
-
-  // P2-09: Measured variable-height virtualized session list with scroll restoration.
-  const listScrollKey = "scroll:sessions-list";
-  let listEl: HTMLDivElement | undefined;
-  let readerEl: HTMLDivElement | undefined;
-
-  const sessionList = createVirtualList({
-    keys: sessionKeys,
-    estimateSize: () => 74,
-  });
-
-  // Restore/persist left session list scroll position across route switches.
-  onSettled(() => {
-    const saved = Number(readPreference(listScrollKey));
-    if (listEl !== undefined && Number.isFinite(saved) && saved > 0) listEl.scrollTop = saved;
-    return () => {
-      if (listEl !== undefined) writePreference(listScrollKey, listEl.scrollTop > 0 ? String(Math.round(listEl.scrollTop)) : null);
-    };
-  });
-
-  // P2-01: Keep the exact cited turn visible even under Skim lens or when quarantined/tombstoned!
-  const visibleTurns = createMemo(() => {
-    const all = props.turns;
-    const cited = highlightTurn();
-    if (lens() === "trace") return all;
-    if (lens() === "skim") {
-      return all.filter((t) => t.turn_seq === cited || t.role === "user" || t.role === "assistant");
-    }
-    return all.filter((t) => t.turn_seq === cited || t.role !== "compaction");
-  });
-
-  // P2-01 & P2-09: Scroll & focus the exact cited turn ONLY after it mounts;
-  // otherwise restore per-session/incarnation scroll position.
-  const readerScrollKey = (): string | null => {
-    const s = props.selectedSession;
-    return s === null ? null : `scroll:archive:${s.session_id}:${String(s.incarnation_seq ?? 1)}`;
-  };
-
-  createEffect(
-    () => [props.selectedSession?.session_id, props.selectedSession?.incarnation_seq, highlightTurn(), visibleTurns().length, props.loadingTurns] as const,
-    ([sid, , cited, count, loading]) => {
-      if (sid === undefined || loading || count === 0) return;
-      if (cited !== null) {
-        queueMicrotask(() => {
-          const targetEl = document.getElementById(`turn-${String(cited)}`);
-          if (targetEl !== null) {
-            targetEl.scrollIntoView({ block: "center" });
-            targetEl.focus({ preventScroll: true });
-          }
-        });
-      } else {
-        const key = readerScrollKey();
-        if (key !== null && readerEl !== undefined) {
-          const saved = Number(readPreference(key));
-          if (Number.isFinite(saved) && saved > 0) readerEl.scrollTop = saved;
-        }
-      }
-    },
-  );
-
-  const tabs = [
-    { value: "transcript", label: "Transcript Reader" },
-    { value: "memory", label: "Team Dreaming Memory" },
-  ] as const;
-
-  return (
-    <main class="grid min-h-0 min-w-0 flex-1 grid-cols-1 lg:grid-cols-[360px_1fr]">
-      {/* Left Column: Search + Filters + Measured Virtualized Session Explorer */}
-      <section aria-label="Team sessions" class="flex min-h-0 flex-col border-r border-hairline bg-surface">
-        <div class="flex min-h-[52px] items-center border-b border-hairline px-lg">
-          <div class="relative flex w-full items-center">
-            <Icon name="search" size={14} class="pointer-events-none absolute left-sm text-ink-secondary" />
-            <input
-              type="search"
-              aria-label="Search team sessions, files, decisions"
-              placeholder="Search team sessions, files, decisions…"
-              value={query()}
-              class="min-h-9 w-full rounded-sm border border-hairline bg-canvas pl-8 pr-sm text-body-sm text-on-surface placeholder:text-ink-secondary focus:border-primary focus:outline-none"
-              onInput={(e) => setSearch({ q: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
-            />
-          </div>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-xs border-b border-hairline bg-code-well px-lg py-xs">
-          <div class="flex flex-wrap items-center gap-xs">
-            <Show when={(props.projects?.length ?? 0) > 0}>
-              <select
-                aria-label="Filter by project"
-                value={projectFilter()}
-                class="min-h-8 rounded-xs border border-hairline bg-canvas px-xs text-label-xs text-on-surface"
-                onChange={(e) => setSearch({ project: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
-              >
-                <option value="">Project</option>
-                <For each={props.projects ?? []}>{(p) => <option value={p.id}>{p.name}</option>}</For>
-              </select>
-            </Show>
-            <Show when={(props.members?.length ?? 0) > 0}>
-              <select
-                aria-label="Filter by member"
-                value={authorFilter()}
-                class="min-h-8 rounded-xs border border-hairline bg-canvas px-xs text-label-xs text-on-surface"
-                onChange={(e) => setSearch({ author: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
-              >
-                <option value="">Member</option>
-                <For each={props.members ?? []}>{(m) => <option value={m.id}>{m.display_name}</option>}</For>
-              </select>
-            </Show>
-            <select
-              aria-label="Filter by harness"
-              value={harness()}
-              class="min-h-8 rounded-xs border border-hairline bg-canvas px-xs text-label-xs text-on-surface"
-              onChange={(e) => setSearch({ harness: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
-            >
-              <option value="">Harness</option>
-              <For each={HARNESS_OPTIONS}>{(h) => <option value={h}>{h}</option>}</For>
-            </select>
-            <select
-              aria-label="Filter by outcome"
-              value={outcome()}
-              class="min-h-8 rounded-xs border border-hairline bg-canvas px-xs text-label-xs text-on-surface"
-              onChange={(e) => setSearch({ outcome: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
-            >
-              <option value="">Outcome</option>
-              <For each={OUTCOME_OPTIONS}>{(o) => <option value={o}>{o}</option>}</For>
-            </select>
-            <input
-              type="text"
-              aria-label="Filter by branch"
-              placeholder="branch"
-              value={branch()}
-              class="min-h-8 w-24 rounded-xs border border-hairline bg-canvas px-xs font-mono text-mono-xs text-on-surface placeholder:text-ink-secondary"
-              onInput={(e) => setSearch({ branch: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
-            />
-          </div>
-          <span class="font-mono text-mono-xs tabular-nums text-ink-secondary">
-            {String(props.sessions.length)} sessions{props.hasMoreSessions === true ? "+" : ""}
-          </span>
-        </div>
-
-        {/* Safe Offset-Span FTS Turn Hits (when searching) */}
-        <Show when={props.turnHits.length > 0}>
-          <div class="max-h-60 overflow-y-auto border-b border-hairline bg-code-well/60">
-            <div class="flex items-center justify-between px-lg py-xs font-mono text-mono-xs uppercase text-ink-secondary">
-              <span>FTS Turn Matches ({String(props.turnHits.length)})</span>
-              <Show when={props.hasMoreTurnHits === true && props.onLoadMoreTurnHits !== undefined}>
-                <button type="button" class="text-primary hover:underline" onClick={() => props.onLoadMoreTurnHits?.()}>
-                  Load more hits
-                </button>
-              </Show>
-            </div>
-            <ul class="divide-y divide-hairline">
-              <For each={props.turnHits}>
-                {(hit) => (
-                  <li>
-                    <button
-                      type="button"
-                      class="flex w-full flex-col gap-xs px-lg py-sm text-left hover:bg-surface-float"
-                      onClick={() => props.onSelectSession(hit.session_id, hit.incarnation_seq, hit.turn_seq)}
-                    >
-                      <div class="flex items-baseline justify-between gap-sm font-mono text-mono-xs tabular-nums text-ink-secondary">
-                        <span class="text-primary">
-                          {hit.session_id.slice(0, 8)} inc {String(hit.incarnation_seq)} #t{String(hit.turn_seq)}
-                        </span>
-                        <span>{hit.harness_kind ?? hit.role}</span>
-                      </div>
-                      <p class="text-body-sm text-on-surface">
-                        <SearchSnippet text={hit.snippet.text} spans={hit.snippet.match_spans} />
-                      </p>
-                    </button>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </div>
-        </Show>
-
-        {/* Measured Variable-Height Virtualized Session List */}
-        <div
-          ref={(el) => {
-            listEl = el;
-            sessionList.scrollRef(el);
-          }}
-          class="min-h-0 flex-1 overflow-y-auto"
-        >
-          <Show when={!props.loadingSessions} fallback={<p role="status" class="p-lg text-body-sm text-ink-secondary">Searching archive…</p>}>
-            <Show
-              when={props.sessions.length > 0}
-              fallback={<p class="p-lg text-body-sm text-ink-secondary">No archived sessions match your filters.</p>}
-            >
-              <div class="relative w-full" style={{ height: `${String(sessionList.totalSize())}px` }}>
-                <div class="absolute inset-x-0 top-0 divide-y divide-hairline" style={{ transform: `translateY(${String(sessionList.offsetTop())}px)` }}>
-                  <For each={sessionList.visibleKeys()}>
-                    {(sessionId) => {
-                      const session = (): ArchivedSession | undefined => sessionMap().get(sessionId);
-                      const active = (): boolean => props.selectedSession?.session_id === sessionId;
-                      return (
-                        <Show when={session()}>
-                          {(item) => (
-                            <SessionListRow
-                              item={item()}
-                              active={active()}
-                              list={sessionList}
-                              onSelect={(chosen) => props.onSelectSession(chosen.session_id, chosen.incarnation_seq ?? 1)}
-                            />
-                          )}
-                        </Show>
-                      );
-                    }}
-                  </For>
-                </div>
-              </div>
-              <Show when={props.hasMoreSessions === true && props.onLoadMoreSessions !== undefined}>
-                <div class="flex justify-center border-t border-hairline p-md">
-                  <button
-                    type="button"
-                    class="min-h-9 rounded-sm bg-surface-float px-md text-label-sm text-on-surface milled-bevel hover:text-primary"
-                    onClick={() => props.onLoadMoreSessions?.()}
-                  >
-                    Load more sessions
-                  </button>
-                </div>
-              </Show>
-            </Show>
-          </Show>
-        </div>
-      </section>
-
-      {/* Right Column: Transcript Reader & Team Dreaming Memory */}
-      <section aria-label="Memory and transcript reader" class="flex min-h-0 min-w-0 flex-col bg-canvas">
-        <Tabs
-          value={rightView()}
-          onValueChange={(next: string | null) => {
-            if (next === "transcript" || next === "memory") setSearch({ view: next === "transcript" ? undefined : next });
-          }}
-          class="flex min-h-0 flex-1 flex-col"
-        >
-          <header class="frosted-md flex min-h-[52px] items-center justify-between gap-lg border-b border-hairline bg-surface/80 px-xl">
-            <UnderlineTabList label="Session view" items={tabs} />
-            <Segmented
-              label="Reading lens"
-              items={LENSES}
-              value={lens()}
-              onChange={(next) => setSearch({ lens: next === "focused" ? undefined : next })}
-            />
-          </header>
-
-          <Show when={props.error}>
-            {(msg) => <p role="alert" class="mx-xl mt-md rounded bg-rose-tint p-md text-body-sm text-rose milled-bevel">{msg()}</p>}
-          </Show>
-
-          <div
-            ref={readerEl}
-            class="min-h-0 flex-1 overflow-y-auto"
-            onScroll={(e) => {
-              const key = readerScrollKey();
-              if (key !== null) writePreference(key, e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
-            }}
-          >
-            <TabsPanel value="transcript" class="mx-auto flex w-full max-w-[760px] flex-col gap-lg px-xl py-xl" data-lens={lens()}>
-              <Show
-                when={props.selectedSession}
-                fallback={<p class="text-body-sm text-ink-secondary">Select an archived session from the left browser or click a Memory citation.</p>}
-              >
-                {(sess) => (
-                  <>
-                    <div class="flex items-baseline justify-between gap-md border-b border-hairline pb-sm">
-                      <div class="min-w-0">
-                        <h1 class="truncate text-title-md text-on-surface">{sess().title ?? sess().native_session_id}</h1>
-                        <p class="mt-xs font-mono text-mono-xs tabular-nums text-ink-secondary">
-                          {sess().member_name ?? "Member"} · {sess().harness_kind} · inc {String(sess().incarnation_seq ?? 1)} · {sess().git_branch ?? "detached"}
-                        </p>
-                      </div>
-                      <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">{sess().outcome ?? "unknown"}</span>
-                    </div>
-
-                    <Show when={props.mutationError}>
-                      {(msg) => <p role="alert" class="rounded bg-rose-tint px-md py-sm text-label-sm text-rose milled-bevel">{msg()}</p>}
-                    </Show>
-                    <Show when={props.statusMessage}>
-                      {(msg) => <p role="status" class="rounded bg-surface-float px-md py-sm text-label-sm text-on-surface milled-bevel">{msg()}</p>}
-                    </Show>
-
-                    <Show when={props.hasOlderTurns === true && props.onLoadOlderTurns !== undefined}>
-                      <div class="flex justify-center">
-                        <button
-                          type="button"
-                          class="min-h-9 rounded-sm bg-surface-float px-md text-label-sm text-on-surface milled-bevel hover:text-primary"
-                          onClick={() => props.onLoadOlderTurns?.()}
-                        >
-                          Load earlier turns
-                        </button>
-                      </div>
-                    </Show>
-
-                    <Show when={!props.loadingTurns} fallback={<p role="status" class="text-body-sm text-ink-secondary">Loading transcript…</p>}>
-                      <div class="flex flex-col gap-lg">
-                        <For each={visibleTurns()} fallback={<p class="text-body-sm text-ink-secondary">No visible turns under the current lens.</p>}>
-                          {(turn) => {
-                            const highlighted = (): boolean => highlightTurn() === turn.turn_seq;
-                            return (
-                              <article
-                                id={`turn-${String(turn.turn_seq)}`}
-                                tabindex={highlighted() ? -1 : undefined}
-                                data-highlighted={highlighted() ? "true" : "false"}
-                                class={[
-                                  "flex flex-col gap-xs rounded p-md outline-none focus:ring-2 focus:ring-primary",
-                                  highlighted() ? "bg-surface-float milled-bevel ring-1 ring-primary" : "bg-surface/60 border border-hairline",
-                                ]}
-                              >
-                                <div class="flex items-baseline justify-between gap-sm">
-                                  <div class="flex items-baseline gap-sm font-mono text-mono-xs tabular-nums">
-                                    <span class="font-semibold text-on-surface">
-                                      #{String(turn.turn_seq)} · {turn.role}
-                                    </span>
-                                    <Show when={turn.tool_name}>{(tool) => <span class="text-primary">{tool()}</span>}</Show>
-                                    <Show when={turn.is_imported_seed}>
-                                      <span class="text-ink-muted">imported seed</span>
-                                    </Show>
-                                  </div>
-                                  <Show when={!turn.is_quarantined}>
-                                    <button
-                                      type="button"
-                                      class="min-h-8 rounded-xs px-sm font-mono text-mono-xs text-rose hover:bg-rose-tint"
-                                      onClick={() => props.onQuarantineTurn(turn)}
-                                    >
-                                      Quarantine
-                                    </button>
-                                  </Show>
-                                </div>
-                                <Show
-                                  when={!turn.is_quarantined}
-                                  fallback={<p class="font-mono text-mono-xs text-ink-secondary">Turn quarantined and redacted from all archive read paths.</p>}
-                                >
-                                  <div class="md-body text-body-sm text-on-surface/90">
-                                    <Markdown source={turn.content_text} blockKey={`arch:${turn.turn_id}`} />
-                                  </div>
-                                </Show>
-                              </article>
-                            );
-                          }}
-                        </For>
-                      </div>
-                    </Show>
-
-                    <Show when={props.hasNewerTurns === true && props.onLoadNewerTurns !== undefined}>
-                      <div class="flex justify-center">
-                        <button
-                          type="button"
-                          class="min-h-9 rounded-sm bg-surface-float px-md text-label-sm text-on-surface milled-bevel hover:text-primary"
-                          onClick={() => props.onLoadNewerTurns?.()}
-                        >
-                          Load later turns
-                        </button>
-                      </div>
-                    </Show>
-                  </>
-                )}
-              </Show>
-            </TabsPanel>
-
-            <TabsPanel value="memory">
-              <DreamingMemoryView
-                notes={props.notes}
-                loading={props.loadingNotes}
-                selectedNoteId={selectedNoteId()}
-                statusMessage={props.statusMessage}
-                errorMessage={props.mutationError ?? null}
-                hasMore={props.hasMoreNotes === true}
-                {...(props.onLoadMoreNotes === undefined ? {} : { onLoadMore: props.onLoadMoreNotes })}
-                onOpenCitation={(sessionId, incarnation, turnSeq) => props.onSelectSession(sessionId, incarnation, turnSeq)}
-                onPin={props.onPinNote}
-                onApprove={props.onApproveRevision}
-                onReject={props.onRejectRevision}
-                onEdit={props.onEditNote}
-                onSupersede={props.onSupersedeNote}
-                {...(props.onLoadRevisions === undefined ? {} : { onLoadRevisions: props.onLoadRevisions })}
-              />
-            </TabsPanel>
-          </div>
-        </Tabs>
-      </section>
-    </main>
-  );
-}
+export { SessionsMemoryView, type SessionsMemoryViewProps } from "./sessions-view.tsx";
 
 export default function SessionsPage(): JSX.Element {
   const params = useParams();
@@ -561,12 +55,22 @@ export default function SessionsPage(): JSX.Element {
   const [error, setError] = createSignal<string | null>(null);
   const [statusMessage, setStatusMessage] = createSignal<string | null>(null);
   const [mutationError, setMutationError] = createSignal<string | null>(null);
+  const [cacheEpoch, setCacheEpoch] = createSignal(0);
+  const [redactedRevisionIds, setRedactedRevisionIds] = createSignal<ReadonlySet<string>>(new Set());
 
-  let sessionsController: AbortController | null = null;
+  // P2-08: Separate AbortControllers for session list vs turn-hit paging so paging one
+  // result set NEVER aborts or overwrites the other result set or its cursor!
+  let sessionsListController: AbortController | null = null;
+  let turnHitsController: AbortController | null = null;
   let turnsController: AbortController | null = null;
   let notesController: AbortController | null = null;
+  const revisionControllers = new Map<string, AbortController>();
   // Monotonic read generation: incrementing on quarantine immediately invalidates any in-flight stale response!
   let archiveReadEpoch = 0;
+  // P2-01: Monotonic transcript request generation so superseded/stale reads NEVER clobber or stick `loadingTurns`.
+  let turnsRequestGen = 0;
+  let activeTurnsTupleKey = "";
+  let activeSearchFilterKey = "";
 
   // P2-01: Single source of truth for selection coordinates = URL (`/portal/archive/:sessionId?incarnation=...#turn-...`
   // or `/portal/sessions?session=...&incarnation=...&turn=...`). Browser Back/Forward automatically triggers reload!
@@ -623,7 +127,11 @@ export default function SessionsPage(): JSX.Element {
     const controller = new AbortController();
     turnsController = controller;
     const epoch = archiveReadEpoch;
+    const reqGen = ++turnsRequestGen;
+    activeTurnsTupleKey = `${sessionId}:${String(incarnation ?? 0)}:${String(aroundTurn ?? 0)}`;
     setLoadingTurns(true);
+    setHasOlderTurns(false);
+    setHasNewerTurns(false);
     setError(null);
     void fetchSessionTurns(
       sessionId,
@@ -633,7 +141,7 @@ export default function SessionsPage(): JSX.Element {
       },
       controller.signal,
     ).then((res) => {
-      if (controller.signal.aborted || epoch !== archiveReadEpoch) return;
+      if (controller.signal.aborted || epoch !== archiveReadEpoch || reqGen !== turnsRequestGen) return;
       setLoadingTurns(false);
       if (res.ok) {
         setSelectedSession(res.data.session);
@@ -646,44 +154,32 @@ export default function SessionsPage(): JSX.Element {
     });
   };
 
-  const loadSessions = (append: "none" | "sessions" | "turns" = "none"): void => {
-    sessionsController?.abort();
+  // P2-08: Decoupled initial load vs independent session-page append vs independent turn-hits append.
+  const loadArchiveSearch = (): void => {
+    sessionsListController?.abort();
+    turnHitsController?.abort();
     const controller = new AbortController();
-    sessionsController = controller;
+    sessionsListController = controller;
+    turnHitsController = null;
     const epoch = archiveReadEpoch;
-    if (append === "none") setLoadingSessions(true);
-    setError(null);
     const filters = currentFilters();
-    const cursor = append === "sessions" ? nextSessionsCursor() : null;
-    const turnsCursor = append === "turns" ? nextTurnHitsCursor() : null;
-    void fetchSessions(
-      {
-        ...filters,
-        ...(cursor === null ? {} : { cursor }),
-        ...(turnsCursor === null ? {} : { turns_cursor: turnsCursor }),
-      },
-      controller.signal,
-    ).then((res) => {
-      if (controller.signal.aborted || epoch !== archiveReadEpoch) return;
+    const filterKey = JSON.stringify(filters);
+    activeSearchFilterKey = filterKey;
+    setLoadingSessions(true);
+    setError(null);
+    void fetchSessions(filters, controller.signal).then((res) => {
+      if (controller.signal.aborted || epoch !== archiveReadEpoch || filterKey !== activeSearchFilterKey) return;
       setLoadingSessions(false);
       if (res.ok) {
         if (res.data.projects !== undefined) setProjects(res.data.projects);
         if (res.data.members !== undefined) setMembers(res.data.members);
-        if (append === "sessions") {
-          setSessions((prev) => [...prev, ...res.data.sessions]);
-        } else {
-          setSessions(res.data.sessions);
-        }
-        if (append === "turns") {
-          setTurnHits((prev) => [...prev, ...res.data.turn_hits]);
-        } else {
-          setTurnHits(res.data.turn_hits);
-        }
+        setSessions(res.data.sessions);
+        setTurnHits(res.data.turn_hits);
         setNextSessionsCursor(res.data.has_more ? (res.data.next_cursor ?? null) : null);
         setNextTurnHitsCursor(res.data.turns_has_more === true ? (res.data.turns_next_cursor ?? null) : null);
 
         // If URL has no explicit session selected, default to loading the first visible session.
-        if (urlSessionId() === null && append === "none") {
+        if (urlSessionId() === null) {
           const first = res.data.sessions[0];
           if (first !== undefined) {
             loadTurns(first.session_id, first.incarnation_seq ?? 1, null);
@@ -691,6 +187,46 @@ export default function SessionsPage(): JSX.Element {
         }
       } else {
         setError(formatApiError(res.error, "Archive query failed"));
+      }
+    });
+  };
+
+  const loadMoreSessionsPage = (): void => {
+    const cursor = nextSessionsCursor();
+    if (cursor === null) return;
+    sessionsListController?.abort();
+    const controller = new AbortController();
+    sessionsListController = controller;
+    const epoch = archiveReadEpoch;
+    const filters = currentFilters();
+    const filterKey = JSON.stringify(filters);
+    void fetchSessions({ ...filters, cursor }, controller.signal).then((res) => {
+      if (controller.signal.aborted || epoch !== archiveReadEpoch || filterKey !== activeSearchFilterKey) return;
+      if (res.ok) {
+        setSessions((prev) => [...prev, ...res.data.sessions]);
+        setNextSessionsCursor(res.data.has_more ? (res.data.next_cursor ?? null) : null);
+      } else {
+        setError(formatApiError(res.error, "Failed to load more sessions"));
+      }
+    });
+  };
+
+  const loadMoreTurnHitsPage = (): void => {
+    const turnsCursor = nextTurnHitsCursor();
+    if (turnsCursor === null) return;
+    turnHitsController?.abort();
+    const controller = new AbortController();
+    turnHitsController = controller;
+    const epoch = archiveReadEpoch;
+    const filters = currentFilters();
+    const filterKey = JSON.stringify(filters);
+    void fetchSessions({ ...filters, turns_cursor: turnsCursor }, controller.signal).then((res) => {
+      if (controller.signal.aborted || epoch !== archiveReadEpoch || filterKey !== activeSearchFilterKey) return;
+      if (res.ok) {
+        setTurnHits((prev) => [...prev, ...res.data.turn_hits]);
+        setNextTurnHitsCursor(res.data.turns_has_more === true ? (res.data.turns_next_cursor ?? null) : null);
+      } else {
+        setError(formatApiError(res.error, "Failed to load more turn matches"));
       }
     });
   };
@@ -722,23 +258,34 @@ export default function SessionsPage(): JSX.Element {
       window.clearTimeout(searchDebounceTimer);
       const delay = typeof q === "string" && q.trim() !== "" ? 220 : 0;
       if (delay === 0) {
-        loadSessions("none");
+        loadArchiveSearch();
       } else {
-        searchDebounceTimer = window.setTimeout(() => loadSessions("none"), delay);
+        searchDebounceTimer = window.setTimeout(() => loadArchiveSearch(), delay);
       }
       return () => {
         window.clearTimeout(searchDebounceTimer);
-        sessionsController?.abort();
+        sessionsListController?.abort();
+        turnHitsController?.abort();
       };
     },
   );
 
   // P2-01: Track URL coordinate changes (including browser Back/Forward) as single selection state!
+  // Also handle transition back to "no session selected" cleanly (abort in-flight read and clear stale transcript).
   createEffect(
     () => [urlSessionId(), urlIncarnation(), urlTurnSeq()] as const,
     ([sid, inc, turn]) => {
       if (sid !== null) {
         loadTurns(sid, inc, turn);
+      } else {
+        turnsRequestGen += 1;
+        activeTurnsTupleKey = "";
+        turnsController?.abort();
+        setLoadingTurns(false);
+        setSelectedSession(null);
+        setTurns([]);
+        setHasOlderTurns(false);
+        setHasNewerTurns(false);
       }
     },
   );
@@ -747,22 +294,30 @@ export default function SessionsPage(): JSX.Element {
     loadNotes(false);
     return () => {
       window.clearTimeout(searchDebounceTimer);
-      sessionsController?.abort();
+      sessionsListController?.abort();
+      turnHitsController?.abort();
       turnsController?.abort();
       notesController?.abort();
+      for (const ctrl of revisionControllers.values()) ctrl.abort();
+      revisionControllers.clear();
     };
   });
 
   const loadTurnWindow = (direction: "older" | "newer"): void => {
+    if (loadingTurns()) return;
     const sess = selectedSession();
     const list = turns();
     if (sess === null || list.length === 0) return;
+    const urlSid = urlSessionId();
+    if (urlSid !== null && urlSid !== sess.session_id) return;
     const boundary = direction === "older" ? list[0]?.turn_seq : list.at(-1)?.turn_seq;
     if (boundary === undefined) return;
+    const expectedTuple = activeTurnsTupleKey;
     turnsController?.abort();
     const controller = new AbortController();
     turnsController = controller;
     const epoch = archiveReadEpoch;
+    const reqGen = ++turnsRequestGen;
     void fetchSessionTurns(
       sess.session_id,
       {
@@ -771,7 +326,7 @@ export default function SessionsPage(): JSX.Element {
       },
       controller.signal,
     ).then((res) => {
-      if (controller.signal.aborted || epoch !== archiveReadEpoch) return;
+      if (controller.signal.aborted || epoch !== archiveReadEpoch || reqGen !== turnsRequestGen || expectedTuple !== activeTurnsTupleKey) return;
       if (res.ok) {
         if (direction === "older") {
           setTurns((prev) => [...res.data.turns, ...prev]);
@@ -786,8 +341,9 @@ export default function SessionsPage(): JSX.Element {
     });
   };
 
-  // P1-04: Canonical `turn_ids: [...]` payload + supersede all in-flight archive/memory reads,
-  // evict affected hits/turns/derived Dreaming notes immediately from DOM/state, and refetch fresh!
+  // P1-04: Canonical `turn_ids: [...]` payload + consume Control's exact `redacted_revisions` receipt,
+  // abort & fence all in-flight archive/memory/history reads, synchronously evict EVERY affected
+  // revision (including non-citation input dependencies & cached histories), and refetch fresh!
   const handleQuarantine = (turn: ArchivedTurn): void => {
     setStatusMessage(null);
     setMutationError(null);
@@ -798,37 +354,73 @@ export default function SessionsPage(): JSX.Element {
       reason: "Operator quarantine from Session Explorer",
     }).then((res) => {
       if (res.ok) {
-        // Supersede any concurrent stale archive/memory requests started before quarantine!
+        const redactedRevs = new Set(res.data.redacted_revisions ?? []);
+        const quarantinedIds = new Set(res.data.turn_ids ?? [turn.turn_id]);
+        quarantinedIds.add(turn.turn_id);
+
+        // Supersede & abort every concurrent stale archive/memory/revision-history request!
         archiveReadEpoch += 1;
-        sessionsController?.abort();
+        turnsRequestGen += 1;
+        sessionsListController?.abort();
+        turnHitsController?.abort();
         turnsController?.abort();
         notesController?.abort();
+        for (const ctrl of revisionControllers.values()) ctrl.abort();
+        revisionControllers.clear();
+        setLoadingTurns(false);
 
-        // Immediately evict quarantined turn content, matching search hits, and affected derivative Dreaming notes!
+        if (redactedRevs.size > 0) {
+          setRedactedRevisionIds((prev) => new Set([...prev, ...redactedRevs]));
+        }
+        setCacheEpoch((e) => e + 1);
+
+        // Synchronously evict quarantined turn content, matching search hits, AND EVERY note/proposal/revision
+        // referenced in Control's authoritative `redacted_revisions` (including non-citation input dependencies)!
         setTurns((prev) =>
           prev.map((t) =>
-            t.turn_id === turn.turn_id
+            quarantinedIds.has(t.turn_id)
               ? { ...t, is_quarantined: true, content_text: "", tool_name: null, files_touched: [] }
               : t,
           ),
         );
-        setTurnHits((prev) => prev.filter((h) => h.turn_id !== turn.turn_id));
-        setNotes((prev) =>
-          prev.filter(
-            (n) =>
-              !(n.current_revision?.citations.some((c) => c.turn_id === turn.turn_id) ?? false) &&
-              !n.pending_proposals.some((p) => p.citations.some((c) => c.turn_id === turn.turn_id)),
-          ),
-        );
+        setTurnHits((prev) => prev.filter((h) => !quarantinedIds.has(h.turn_id)));
+        setNotes((prev) => {
+          const next: MemoryNote[] = [];
+          for (const n of prev) {
+            const currentRedacted =
+              n.current_revision !== null &&
+              (redactedRevs.has(n.current_revision.revision_id) ||
+                n.current_revision.citations.some((c) => quarantinedIds.has(c.turn_id)));
+            if (currentRedacted) continue;
+            const filteredProposals = n.pending_proposals.filter(
+              (p) => !redactedRevs.has(p.revision_id) && !p.citations.some((c) => quarantinedIds.has(c.turn_id)),
+            );
+            const filteredRevisions = n.revisions.filter(
+              (r) => !redactedRevs.has(r.revision_id) && !r.citations.some((c) => quarantinedIds.has(c.turn_id)),
+            );
+            next.push({
+              ...n,
+              pending_proposals: filteredProposals,
+              revisions: filteredRevisions,
+            });
+          }
+          return next;
+        });
         setStatusMessage(`Quarantined turn #${String(turn.turn_seq)} and purged derived views.`);
 
-        // Refetch fresh authoritative projections from Control.
-        loadSessions("none");
+        // Refetch fresh authoritative projections bound to current URL tuple (never stale selectedSession!).
+        loadArchiveSearch();
         loadNotes(false);
-        const sess = selectedSession();
-        if (sess !== null) loadTurns(sess.session_id, sess.incarnation_seq ?? 1, urlTurnSeq());
+        const currentUrlSid = urlSessionId();
+        if (currentUrlSid !== null) {
+          loadTurns(currentUrlSid, urlIncarnation(), urlTurnSeq());
+        } else {
+          const sess = selectedSession();
+          if (sess !== null) loadTurns(sess.session_id, sess.incarnation_seq ?? 1, null);
+        }
       } else {
-        setMutationError(formatApiError(res.error, "Quarantine rejected"));
+        const label = res.error.kind === "network" ? "Quarantine outcome unknown (transport error — refresh to verify)" : "Quarantine rejected";
+        setMutationError(formatApiError(res.error, label));
       }
     });
   };
@@ -900,11 +492,27 @@ export default function SessionsPage(): JSX.Element {
     return false;
   };
 
-  const handleLoadRevisions = async (noteId: string): Promise<readonly MemoryRevision[]> => {
-    const res = await fetchMemoryNoteRevisions(noteId);
-    if (res.ok) return res.data.revisions;
+  const handleLoadRevisions = async (noteId: string, cursor?: string | null): Promise<LoadedRevisionsPage | null> => {
+    revisionControllers.get(noteId)?.abort();
+    const controller = new AbortController();
+    revisionControllers.set(noteId, controller);
+    const epoch = archiveReadEpoch;
+    const res = await fetchMemoryNoteRevisions(
+      noteId,
+      cursor == null ? {} : { cursor },
+      controller.signal,
+    );
+    if (controller.signal.aborted || epoch !== archiveReadEpoch) return null;
+    revisionControllers.delete(noteId);
+    if (res.ok) {
+      return {
+        revisions: res.data.revisions,
+        hasMore: res.data.has_more === true,
+        nextCursor: res.data.next_cursor ?? null,
+      };
+    }
     setMutationError(formatApiError(res.error, "Failed to load revision history"));
-    return [];
+    return null;
   };
 
   return (
@@ -928,9 +536,11 @@ export default function SessionsPage(): JSX.Element {
       statusMessage={statusMessage()}
       mutationError={mutationError()}
       highlightTurnSeq={urlTurnSeq()}
+      cacheInvalidationEpoch={cacheEpoch()}
+      redactedRevisionIds={redactedRevisionIds()}
       onSelectSession={(sid, inc, turn) => navigateToCoordinates(sid, inc, turn)}
-      onLoadMoreSessions={() => loadSessions("sessions")}
-      onLoadMoreTurnHits={() => loadSessions("turns")}
+      onLoadMoreSessions={loadMoreSessionsPage}
+      onLoadMoreTurnHits={loadMoreTurnHitsPage}
       onLoadOlderTurns={() => loadTurnWindow("older")}
       onLoadNewerTurns={() => loadTurnWindow("newer")}
       onLoadMoreNotes={() => loadNotes(true)}

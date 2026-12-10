@@ -54,9 +54,6 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
         teammates: overview()?.teammates ?? [],
         ownedInstances: overview()?.owned_instances ?? [],
         relayTransfers: overview()?.relay_transfers ?? [],
-        gddStageSubjectOid: overview()?.gdd_stage_subject_oid ?? null,
-        activeRuns: overview()?.active_runs ?? [],
-        pendingApprovals: overview()?.pending_approvals ?? [],
         onRelayConsented: () => loadOverview(),
       }}
       userId={user.id}

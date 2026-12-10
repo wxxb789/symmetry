@@ -1,0 +1,259 @@
+package workroom
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/wxxb789/symmetry/daemon/internal/contracts"
+)
+
+// FleetClient maintains a persistent Phoenix Channel join on `fleet:<team_id>`
+// authenticated with the enrolled `:instance_token` so Control's Phoenix Presence
+// tracker observes real live daemon connectivity (P2-05).
+type FleetClient struct {
+	BaseURL     string
+	Token       string
+	TeamID      string
+	Dial        Dialer
+	Heartbeat   time.Duration
+	MinBackoff  time.Duration
+	MaxBackoff  time.Duration
+	ReadTimeout time.Duration
+
+	ref     atomic.Int64
+	writeMu sync.Mutex
+
+	joinReadyOnce sync.Once
+	joinReadyCh   chan struct{}
+}
+
+// NewFleetClient constructs a Phoenix Presence client for `fleet:<teamID>`.
+func NewFleetClient(baseURL, token, teamID string, dial Dialer) *FleetClient {
+	return &FleetClient{
+		BaseURL:     baseURL,
+		Token:       token,
+		TeamID:      teamID,
+		Dial:        dial,
+		Heartbeat:   25 * time.Second,
+		MinBackoff:  500 * time.Millisecond,
+		MaxBackoff:  15 * time.Second,
+		ReadTimeout: 75 * time.Second,
+		joinReadyCh: make(chan struct{}),
+	}
+}
+
+// WaitInitialJoin blocks until the initial `fleet:<team_id>` `phx_join` reply
+// succeeds or ctx expires.
+func (f *FleetClient) WaitInitialJoin(ctx context.Context) error {
+	if f.joinReadyCh == nil {
+		return nil
+	}
+	select {
+	case <-f.joinReadyCh:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (f *FleetClient) signalJoinReady() {
+	if f.joinReadyCh == nil {
+		return
+	}
+	f.joinReadyOnce.Do(func() {
+		close(f.joinReadyCh)
+	})
+}
+
+// Run keeps `fleet:<team_id>` joined with exponential backoff until ctx is canceled.
+func (f *FleetClient) Run(ctx context.Context) error {
+	if strings.TrimSpace(f.TeamID) == "" {
+		return errors.New("fleet presence client requires team_id")
+	}
+	if f.Dial == nil {
+		return errors.New("fleet presence client requires a websocket dialer")
+	}
+	backoff := f.MinBackoff
+	if backoff <= 0 {
+		backoff = 500 * time.Millisecond
+	}
+	maxBackoff := f.MaxBackoff
+	if maxBackoff < backoff {
+		maxBackoff = 15 * time.Second
+	}
+
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err := f.session(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err == nil {
+			err = io.EOF
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		backoff *= 2
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
+	}
+}
+
+func (f *FleetClient) session(ctx context.Context) error {
+	protocols := []string{"phoenix"}
+	if f.Token != "" {
+		protocols = append(protocols, AuthSubprotocol(f.Token))
+	}
+	socket, err := f.Dial(ctx, f.socketURL(), protocols, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = socket.Close() }()
+
+	joinRef := f.nextRef()
+	topic := "fleet:" + f.TeamID
+	joinFrame, err := json.Marshal([]any{joinRef, joinRef, topic, "phx_join", map[string]any{}})
+	if err != nil {
+		return err
+	}
+	if err := f.writeRaw(socket, joinFrame); err != nil {
+		return err
+	}
+
+	stopHB := make(chan struct{})
+	defer close(stopHB)
+	go f.heartbeat(stopHB, socket)
+
+	readTimeout := f.ReadTimeout
+	if readTimeout <= 0 {
+		readTimeout = 75 * time.Second
+	}
+	for {
+		_ = socket.SetReadDeadline(time.Now().Add(readTimeout))
+		_, payload, err := socket.ReadMessage()
+		if err != nil {
+			return err
+		}
+		if err := f.handleFrame(joinRef, topic, payload); err != nil {
+			return err
+		}
+	}
+}
+
+func (f *FleetClient) handleFrame(joinRef, expectedTopic string, payload []byte) error {
+	if err := contracts.ScanWireJSON(payload); err != nil {
+		return fmt.Errorf("scan fleet phoenix frame: %w", err)
+	}
+	var frame []json.RawMessage
+	if err := json.Unmarshal(payload, &frame); err != nil {
+		return fmt.Errorf("decode fleet phoenix frame: %w", err)
+	}
+	if len(frame) < 4 {
+		return nil
+	}
+	var topic, event string
+	if err := json.Unmarshal(frame[2], &topic); err != nil {
+		return nil
+	}
+	if err := json.Unmarshal(frame[3], &event); err != nil {
+		return fmt.Errorf("decode fleet phoenix event: %w", err)
+	}
+	var body json.RawMessage
+	if len(frame) >= 5 {
+		body = frame[4]
+	}
+	switch event {
+	case "phx_reply":
+		var ref string
+		_ = json.Unmarshal(frame[1], &ref)
+		if ref == joinRef && topic == expectedTopic {
+			var reply struct {
+				Status   string          `json:"status"`
+				Response json.RawMessage `json:"response"`
+			}
+			if err := json.Unmarshal(body, &reply); err != nil {
+				return fmt.Errorf("decode fleet join reply: %w", err)
+			}
+			if reply.Status != "ok" {
+				return fmt.Errorf("fleet join rejected: %s", string(reply.Response))
+			}
+			f.signalJoinReady()
+		}
+		return nil
+	case "phx_error", "phx_close":
+		if topic == expectedTopic {
+			return fmt.Errorf("fleet channel %s", event)
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+func (f *FleetClient) heartbeat(stop <-chan struct{}, socket Socket) {
+	hb := f.Heartbeat
+	if hb <= 0 {
+		hb = 25 * time.Second
+	}
+	ticker := time.NewTicker(hb)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			frame, err := json.Marshal([]any{nil, f.nextRef(), "phoenix", "heartbeat", map[string]any{}})
+			if err != nil {
+				return
+			}
+			if err := f.writeRaw(socket, frame); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (f *FleetClient) writeRaw(socket Socket, frame []byte) error {
+	f.writeMu.Lock()
+	defer f.writeMu.Unlock()
+	return socket.WriteText(frame)
+}
+
+func (f *FleetClient) nextRef() string {
+	return strconv.FormatInt(f.ref.Add(1), 10)
+}
+
+func (f *FleetClient) socketURL() string {
+	parsed, err := url.Parse(f.BaseURL)
+	if err != nil {
+		return f.BaseURL
+	}
+	switch parsed.Scheme {
+	case "https":
+		parsed.Scheme = "wss"
+	default:
+		parsed.Scheme = "ws"
+	}
+	parsed.Path = strings.TrimRight(parsed.Path, "/") + "/socket/websocket"
+	query := parsed.Query()
+	query.Set("vsn", "2.0.0")
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
+}

@@ -70,8 +70,8 @@ defmodule SymmetryControlWeb.PortalApiController do
     respond(conn, Portal.list_memory_notes(conn.assigns.credential, params))
   end
 
-  def memory_note_revisions(conn, %{"note_id" => note_id}) do
-    respond(conn, Portal.list_memory_note_revisions(conn.assigns.credential, note_id))
+  def memory_note_revisions(conn, %{"note_id" => note_id} = params) do
+    respond(conn, Portal.list_memory_note_revisions(conn.assigns.credential, note_id, params))
   end
 
   def pin_memory_note(conn, %{"note_id" => note_id}) do
@@ -104,6 +104,10 @@ defmodule SymmetryControlWeb.PortalApiController do
   defp error(conn, :search_failed), do: conn |> put_status(:service_unavailable) |> json(%{"error" => "search_failed"})
   defp error(conn, :invalid_title), do: conn |> put_status(:unprocessable_entity) |> json(%{"error" => "invalid_title"})
   defp error(conn, :invalid_state), do: conn |> put_status(:unprocessable_entity) |> json(%{"error" => "invalid_state"})
+
+  defp error(conn, :invalid_version),
+    do: conn |> put_status(:unprocessable_entity) |> json(%{"error" => "invalid_version"})
+
   defp error(conn, :invalid_param), do: conn |> put_status(:bad_request) |> json(%{"error" => "invalid_param"})
   defp error(conn, :invalid_cursor), do: conn |> put_status(:bad_request) |> json(%{"error" => "invalid_cursor"})
   defp error(conn, _), do: conn |> put_status(:bad_request) |> json(%{"error" => "invalid_request"})

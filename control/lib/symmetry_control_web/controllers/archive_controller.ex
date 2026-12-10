@@ -71,7 +71,10 @@ defmodule SymmetryControlWeb.ArchiveController do
   def approve(conn, %{"revision_id" => revision_id}) do
     case decode_optional_map(conn) do
       {:ok, decoded} ->
-        respond_lifecycle(conn, Lifecycle.approve(conn.assigns.credential, revision_id, decoded))
+        respond_lifecycle(
+          conn,
+          Lifecycle.approve(conn.assigns.credential, revision_id, Map.put(decoded, :require_cas, true))
+        )
 
       {:error, code, message} ->
         ContractRequest.malformed(conn, code, message)
@@ -81,7 +84,10 @@ defmodule SymmetryControlWeb.ArchiveController do
   def reject(conn, %{"revision_id" => revision_id}) do
     case decode_optional_map(conn) do
       {:ok, decoded} ->
-        respond_lifecycle(conn, Lifecycle.reject(conn.assigns.credential, revision_id, decoded))
+        respond_lifecycle(
+          conn,
+          Lifecycle.reject(conn.assigns.credential, revision_id, Map.put(decoded, :require_cas, true))
+        )
 
       {:error, code, message} ->
         ContractRequest.malformed(conn, code, message)
@@ -91,7 +97,10 @@ defmodule SymmetryControlWeb.ArchiveController do
   def supersede(conn, %{"note_id" => note_id}) do
     with {:ok, decoded} <- ContractRequest.decode_map(conn),
          by_note_id when is_binary(by_note_id) <- decoded["by_note_id"] do
-      respond_lifecycle(conn, Lifecycle.supersede(conn.assigns.credential, note_id, by_note_id, decoded))
+      respond_lifecycle(
+        conn,
+        Lifecycle.supersede(conn.assigns.credential, note_id, by_note_id, Map.put(decoded, :require_cas, true))
+      )
     else
       {:error, code, message} -> ContractRequest.malformed(conn, code, message)
       _ -> error(conn, :bad_request, "invalid_request")
@@ -101,7 +110,10 @@ defmodule SymmetryControlWeb.ArchiveController do
   def edit(conn, %{"note_id" => note_id}) do
     case ContractRequest.decode_map(conn) do
       {:ok, decoded} when is_map(decoded) ->
-        respond_lifecycle(conn, Lifecycle.edit(conn.assigns.credential, note_id, decoded))
+        respond_lifecycle(
+          conn,
+          Lifecycle.edit(conn.assigns.credential, note_id, Map.put(decoded, :require_cas, true))
+        )
 
       {:error, code, message} ->
         ContractRequest.malformed(conn, code, message)

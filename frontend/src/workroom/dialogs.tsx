@@ -45,11 +45,31 @@ function StagePill(props: { readonly label: string; readonly state: StageEvidenc
   );
 }
 
-function switchCommandMessage(cmd: CommandEntry | undefined): string | null {
+interface CorrelatedSwitchOutcome {
+  readonly kind: "completed" | "resumed" | "aborted";
+  readonly switchId: string;
+  readonly receipt?: FidelityReceiptView;
+  readonly error?: string | null;
+}
+
+function switchCommandMessage(cmd: CommandEntry | undefined, outcome: CorrelatedSwitchOutcome | null): string | null {
   if (cmd === undefined) return null;
   if (cmd.status === "pending") return "Waiting for Control to fence writer claim and issue abort…";
   if (cmd.status === "unknown") return "No reply from Control — switch initiation status is unknown. Retry re-checks with the same command ID.";
   if (cmd.status === "rejected") return `Switch rejected by Control: ${cmd.reason ?? "rejected"}.`;
+  if (outcome !== null) {
+    if (outcome.kind === "aborted") {
+      return `Switch aborted${outcome.error ? `: ${outcome.error}` : "."}`;
+    }
+    if (outcome.kind === "resumed") {
+      const resumed = outcome.receipt?.resumed;
+      if (resumed === "yes") {
+        return `Switch completed & resumed (${outcome.receipt?.observedNativeSessionId ?? "native session verified"}).`;
+      }
+      return "Switch completed — replacement writer launched without native resume (fell back to seeded context).";
+    }
+    return "Switch completed & target seeded — awaiting replacement writer native resume verification.";
+  }
   return "Switch initiated — awaiting physical WaitStopped proof and target seeding.";
 }
 
@@ -70,6 +90,47 @@ export function SwitchAgentDialog(props: {
     if (id === null) return props.source.view.commands().findLast((c) => c.kind === "switch_agent");
     return props.source.view.commands().find((c) => c.clientMsgId === id);
   });
+
+  // P1-05: Correlate switch initiation (`switch_id`), completion (`switch_receipt`),
+  // post-launch resume (`switch_receipt` with `resumed`), and abort (`agent_switch_aborted`)
+  // strictly by `switch_id` so the dialog reflects live progress instead of hanging on "awaiting proof/seeding".
+  const activeSwitchId = createMemo<string | null>(() => {
+    const cmd = activeCommand();
+    if (cmd?.switchId) return cmd.switchId;
+    if (cmd?.seq != null) {
+      const entry = props.source.view.entries().find((e) => e.type === "event" && e.seq === cmd.seq);
+      if (entry?.type === "event" && typeof entry.event.payload["switch_id"] === "string") {
+        return entry.event.payload["switch_id"];
+      }
+    }
+    return null;
+  });
+
+  const correlatedOutcome = createMemo<CorrelatedSwitchOutcome | null>(() => {
+    const sid = activeSwitchId();
+    if (sid === null) return null;
+    const entries = props.source.view.entries();
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const entry = entries[i];
+      if (entry?.type !== "event") continue;
+      const ev = entry.event;
+      if (ev.kind === "switch_receipt" && ev.payload["switch_id"] === sid) {
+        const receipt = extractFidelityReceipt(ev.payload);
+        return {
+          kind: receipt.resumed === "pending" ? "completed" : "resumed",
+          switchId: sid,
+          receipt,
+        };
+      }
+      if (ev.kind === "system_notice" && ev.payload["notice"] === "agent_switch_aborted" && ev.payload["switch_id"] === sid) {
+        const errText = typeof ev.payload["error"] === "string" ? ev.payload["error"] : null;
+        return { kind: "aborted", switchId: sid, error: errText };
+      }
+    }
+    return null;
+  });
+
+  const displayedReceipt = createMemo(() => correlatedOutcome()?.receipt ?? props.latestReceipt);
 
   const actionable = (): boolean => props.isDriver && props.ownerRunId !== null;
   const disabledReason = (): string | null => {
@@ -139,7 +200,7 @@ export function SwitchAgentDialog(props: {
             </div>
           </fieldset>
 
-          <Show when={props.latestReceipt}>
+          <Show when={displayedReceipt()}>
             {(receipt) => (
               <div class="flex flex-col gap-sm rounded bg-code-well p-md milled-bevel">
                 <div class="flex items-baseline justify-between gap-sm">
@@ -174,11 +235,16 @@ export function SwitchAgentDialog(props: {
             {(reason) => <p class="text-label-sm text-ink-secondary">{reason()}</p>}
           </Show>
 
-          <Show when={switchCommandMessage(activeCommand())}>
+          <Show when={switchCommandMessage(activeCommand(), correlatedOutcome())}>
             {(msg) => (
               <p
-                role={activeCommand()?.status === "rejected" ? "alert" : "status"}
-                class={["rounded-xs px-sm py-xs text-label-sm", activeCommand()?.status === "rejected" ? "bg-rose-tint text-rose" : "bg-surface-float text-on-surface"]}
+                role={activeCommand()?.status === "rejected" || correlatedOutcome()?.kind === "aborted" ? "alert" : "status"}
+                class={[
+                  "rounded-xs px-sm py-xs text-label-sm",
+                  activeCommand()?.status === "rejected" || correlatedOutcome()?.kind === "aborted"
+                    ? "bg-rose-tint text-rose"
+                    : "bg-surface-float text-on-surface",
+                ]}
               >
                 {msg()}
               </p>
@@ -211,30 +277,46 @@ export function SwitchAgentDialog(props: {
 interface ManifestFileEntry {
   readonly path: string;
   readonly bytes: number | null;
+  readonly mode: string | null;
+  readonly blobOid: string | null;
 }
 
-function parseManifestFiles(manifest: Readonly<Record<string, unknown>>): ManifestFileEntry[] {
-  const raw = manifest["files"];
-  if (!Array.isArray(raw)) return [];
+interface ParsedManifest {
+  readonly entries: readonly ManifestFileEntry[];
+  readonly totalBytes: number;
+}
+
+// P2-04: Decode Control/daemon's REAL snapshot manifest shape:
+// `{ entries: [{ path, size, mode, blob_oid }], total_bytes }` (with fallback to legacy `files`).
+function parseSnapshotManifest(manifest: Readonly<Record<string, unknown>>): ParsedManifest {
+  const raw = Array.isArray(manifest["entries"]) ? manifest["entries"] : manifest["files"];
+  const declaredTotal = typeof manifest["total_bytes"] === "number" && manifest["total_bytes"] >= 0 ? manifest["total_bytes"] : null;
+  if (!Array.isArray(raw)) return { entries: [], totalBytes: declaredTotal ?? 0 };
   const entries: ManifestFileEntry[] = [];
+  let computedBytes = 0;
   for (const item of raw) {
     if (typeof item === "string") {
-      entries.push({ path: item, bytes: null });
+      entries.push({ path: item, bytes: null, mode: null, blobOid: null });
     } else if (typeof item === "object" && item !== null) {
       const rec = item as Record<string, unknown>;
       const path = typeof rec["path"] === "string" ? rec["path"] : typeof rec["name"] === "string" ? rec["name"] : null;
       const bytes =
-        typeof rec["bytes"] === "number"
-          ? rec["bytes"]
-          : typeof rec["size"] === "number"
-            ? rec["size"]
+        typeof rec["size"] === "number"
+          ? rec["size"]
+          : typeof rec["bytes"] === "number"
+            ? rec["bytes"]
             : typeof rec["byte_size"] === "number"
               ? rec["byte_size"]
               : null;
-      if (path !== null) entries.push({ path, bytes });
+      const mode = typeof rec["mode"] === "string" && rec["mode"] !== "" ? rec["mode"] : null;
+      const blobOid = typeof rec["blob_oid"] === "string" && rec["blob_oid"] !== "" ? rec["blob_oid"] : null;
+      if (path !== null) {
+        entries.push({ path, bytes, mode, blobOid });
+        if (bytes !== null) computedBytes += bytes;
+      }
     }
   }
-  return entries;
+  return { entries, totalBytes: declaredTotal ?? computedBytes };
 }
 
 function formatBytes(bytes: number | null): string {
@@ -261,7 +343,6 @@ export function RelayDialog(props: {
   const [inviteError, setInviteError] = createSignal<string | null>(null);
   const [inviteBusy, setInviteBusy] = createSignal(false);
 
-  const [selectedTargetByTransfer, setSelectedTargetByTransfer] = createSignal<Record<string, string>>({});
   const [transferStatus, setTransferStatus] = createSignal<string | null>(null);
   const [transferError, setTransferError] = createSignal<string | null>(null);
   const [transferBusy, setTransferBusy] = createSignal(false);
@@ -296,14 +377,13 @@ export function RelayDialog(props: {
   };
 
   const approveTransfer = async (transfer: RelayTransferPreview): Promise<void> => {
-    const chosenTarget = selectedTargetByTransfer()[transfer.transfer_id] ?? transfer.target_instance_id;
     setTransferBusy(true);
     setTransferError(null);
     setTransferStatus("Submitting candidate-bound consent…");
     const result = await consentRelayTransfer(transfer.transfer_id, {
       candidate_oid: transfer.candidate_oid,
       file_manifest_sha256: transfer.file_manifest_sha256,
-      target_instance_id: chosenTarget,
+      target_instance_id: transfer.target_instance_id,
     });
     setTransferBusy(false);
     if (result.ok) {
@@ -393,22 +473,9 @@ export function RelayDialog(props: {
             >
               <For each={props.transfers}>
                 {(transfer) => {
-                  const files = parseManifestFiles(transfer.manifest);
-                  const totalBytes = files.reduce((sum, f) => sum + (f.bytes ?? 0), 0);
-                  const chosenTarget = (): string => selectedTargetByTransfer()[transfer.transfer_id] ?? transfer.target_instance_id;
-                  const destinationOptions = (): OwnedInstanceSummary[] => {
-                    const owned = props.ownedInstances ?? [];
-                    if (owned.some((i) => i.instance_id === transfer.target_instance_id)) return [...owned];
-                    return [
-                      {
-                        instance_id: transfer.target_instance_id,
-                        hostname: transfer.target_hostname ?? transfer.target_instance_id.slice(0, 8),
-                        os: "",
-                        arch: "",
-                      },
-                      ...owned,
-                    ];
-                  };
+                  const parsed = parseSnapshotManifest(transfer.manifest);
+                  const files = parsed.entries;
+                  const totalBytes = parsed.totalBytes;
                   return (
                     <div class="flex flex-col gap-sm rounded-sm border border-hairline bg-surface p-sm">
                       <div class="flex flex-wrap items-baseline justify-between gap-sm font-mono text-mono-xs tabular-nums">
@@ -434,8 +501,16 @@ export function RelayDialog(props: {
                             <For each={files}>
                               {(file) => (
                                 <li class="flex items-baseline justify-between gap-sm py-0.5">
-                                  <span class="truncate text-on-surface">{file.path}</span>
-                                  <span class="shrink-0 tabular-nums text-ink-secondary">{formatBytes(file.bytes)}</span>
+                                  <span class="min-w-0 truncate text-on-surface">
+                                    {file.path}
+                                    <Show when={file.mode !== null}>
+                                      <span class="ml-xs text-ink-secondary">({file.mode})</span>
+                                    </Show>
+                                  </span>
+                                  <span class="shrink-0 tabular-nums text-ink-secondary">
+                                    {file.blobOid !== null ? `${file.blobOid.slice(0, 8)} · ` : ""}
+                                    {formatBytes(file.bytes)}
+                                  </span>
                                 </li>
                               )}
                             </For>
@@ -450,32 +525,28 @@ export function RelayDialog(props: {
                           </ul>
                         </div>
                       </Show>
-                      <label class="flex flex-col gap-xs text-label-xs text-ink-secondary">
-                        Destination instance (owner: {transfer.target_owner_name ?? "staged owner"})
-                        <select
-                          aria-label="Destination instance"
-                          value={chosenTarget()}
-                          class="min-h-8 rounded-xs border border-hairline bg-canvas px-xs font-mono text-mono-xs text-on-surface"
-                          onChange={(e) =>
-                            setSelectedTargetByTransfer((prev) => ({ ...prev, [transfer.transfer_id]: e.currentTarget.value }))
-                          }
-                        >
-                          <For each={destinationOptions()}>
-                            {(inst) => (
-                              <option value={inst.instance_id}>
-                                {inst.hostname} ({inst.instance_id.slice(0, 8)})
-                              </option>
-                            )}
-                          </For>
-                        </select>
-                      </label>
+                      <div class="flex flex-col gap-xs rounded-xs bg-code-well px-sm py-xs text-label-xs text-ink-secondary">
+                        <div class="flex flex-wrap items-baseline justify-between gap-sm">
+                          <span>Bound destination instance</span>
+                          <span class="font-mono text-mono-xs text-on-surface">
+                            {transfer.target_hostname ?? transfer.target_instance_id.slice(0, 8)} ({transfer.target_instance_id.slice(0, 8)})
+                          </span>
+                        </div>
+                        <div class="flex flex-wrap items-baseline justify-between gap-sm">
+                          <span>Destination owner</span>
+                          <span class="font-mono text-mono-xs text-on-surface">{transfer.target_owner_name ?? "staged owner"}</span>
+                        </div>
+                        <p class="text-ink-secondary">
+                          Bound to this staged tuple. To transfer to a different instance, stage a new candidate for that destination first.
+                        </p>
+                      </div>
                       <div class="flex items-center justify-between gap-sm pt-xs">
                         <span class="text-label-xs text-ink-secondary">
                           Consent authorizes this exact OID/manifest/target tuple; daemon checkout &amp; rebind follow separately.
                         </span>
                         <button
                           type="button"
-                          disabled={!props.isDriver || transferBusy() || transfer.state !== "staged"}
+                          disabled={!props.isDriver || transferBusy() || transfer.state !== "staged" || files.length === 0}
                           class="inline-flex min-h-9 shrink-0 items-center rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary disabled:opacity-50"
                           onClick={() => void approveTransfer(transfer)}
                         >

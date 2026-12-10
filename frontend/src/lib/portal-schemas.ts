@@ -326,8 +326,19 @@ export type MemoryNotesResponse = v.InferOutput<typeof MemoryNotesResponse>;
 export const MemoryNoteRevisionsResponse = v.object({
   note_id: Str,
   revisions: v.array(MemoryRevision),
+  has_more: v.optional(Bool),
+  next_cursor: OptStr,
 });
 export type MemoryNoteRevisionsResponse = v.InferOutput<typeof MemoryNoteRevisionsResponse>;
+
+/** Control's authoritative quarantine receipt (`Quarantine.quarantine/2`, P1-04). */
+export const QuarantineReceipt = v.object({
+  quarantined_turns: v.optional(Num),
+  turn_ids: v.optional(v.array(Str)),
+  affected_sessions: v.optional(v.array(Str)),
+  redacted_revisions: v.optional(v.array(Str)),
+});
+export type QuarantineReceipt = v.InferOutput<typeof QuarantineReceipt>;
 
 // --- Instances & Unified Harness Fleet ---------------------------------------
 

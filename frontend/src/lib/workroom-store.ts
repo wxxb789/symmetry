@@ -29,8 +29,10 @@ export interface WorkroomView {
   readonly worktreeClaim: Accessor<unknown>;
   readonly diff: Accessor<WorktreeDiffProjection | null>;
   readonly gddStage: Accessor<GddStageProjection | null>;
-  readonly activeRuns: Accessor<readonly ActiveRunProjection[]>;
-  readonly pendingApprovals: Accessor<readonly PendingApprovalProjection[]>;
+  /** Undefined until loaded from snapshot or live room state; `[]` is an authoritative empty list. */
+  readonly activeRuns: Accessor<readonly ActiveRunProjection[] | undefined>;
+  /** Undefined until loaded from snapshot or live approval event; `[]` is an authoritative empty list (P2-06). */
+  readonly pendingApprovals: Accessor<readonly PendingApprovalProjection[] | undefined>;
   readonly activeTurnCount: Accessor<number>;
   readonly commands: Accessor<readonly CommandEntry[]>;
   /** Pulls reducer changes into the stores (call after every reducer input). */
@@ -57,8 +59,8 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
   const [worktreeClaim, setWorktreeClaim] = createSignal<unknown>(null);
   const [diff, setDiff] = createSignal<WorktreeDiffProjection | null>(null);
   const [gddStage, setGddStage] = createSignal<GddStageProjection | null>(null);
-  const [activeRuns, setActiveRuns] = createSignal<readonly ActiveRunProjection[]>([]);
-  const [pendingApprovals, setPendingApprovals] = createSignal<readonly PendingApprovalProjection[]>([]);
+  const [activeRuns, setActiveRuns] = createSignal<readonly ActiveRunProjection[] | undefined>(undefined);
+  const [pendingApprovals, setPendingApprovals] = createSignal<readonly PendingApprovalProjection[] | undefined>(undefined);
   const [activeTurnCount, setActiveTurnCount] = createSignal<number>(0);
   const [commands, setCommands] = createSignal<readonly CommandEntry[]>([]);
   const [entries, setEntries] = createSignal<readonly TimelineEntry[]>([]);
@@ -73,8 +75,8 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
   let prevWorktreeClaim: unknown = null;
   let prevDiff: WorktreeDiffProjection | null = null;
   let prevGddStage: GddStageProjection | null = null;
-  let prevActiveRuns: readonly ActiveRunProjection[] = [];
-  let prevPendingApprovals: readonly PendingApprovalProjection[] = [];
+  let prevActiveRuns: readonly ActiveRunProjection[] | undefined = undefined;
+  let prevPendingApprovals: readonly PendingApprovalProjection[] | undefined = undefined;
   let prevActiveTurnCount = 0;
   let cancelFrame: (() => void) | undefined;
   let frameRequested = false;
@@ -165,13 +167,15 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
       prevGddStage = channel.gddStage;
       setGddStage(channel.gddStage);
     }
-    if (channel.activeRuns !== prevActiveRuns) {
-      prevActiveRuns = channel.activeRuns;
-      setActiveRuns(channel.activeRuns);
+    const nextRuns = channel.activeRunsLoaded ? channel.activeRuns : undefined;
+    if (nextRuns !== prevActiveRuns) {
+      prevActiveRuns = nextRuns;
+      setActiveRuns(nextRuns);
     }
-    if (channel.pendingApprovals !== prevPendingApprovals) {
-      prevPendingApprovals = channel.pendingApprovals;
-      setPendingApprovals(channel.pendingApprovals);
+    const nextApprovals = channel.pendingApprovalsLoaded ? channel.pendingApprovals : undefined;
+    if (nextApprovals !== prevPendingApprovals) {
+      prevPendingApprovals = nextApprovals;
+      setPendingApprovals(nextApprovals);
     }
     const turnCount = channel.activeTurns.size;
     if (turnCount !== prevActiveTurnCount) {

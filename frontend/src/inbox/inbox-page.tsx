@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { useSearchParams } from "@solidjs/router";
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { readPreference, writePreference } from "../lib/persist.ts";
 import { fetchInbox, formatApiError } from "../lib/portal-api.ts";
 import { portalPath } from "../lib/portal-path.ts";
@@ -78,12 +78,28 @@ export function InboxView(props: InboxViewProps): JSX.Element {
     return raw === "attention" || raw === "relays" || raw === "conflicts" ? raw : "all";
   };
 
+  // P2-09: Defer scroll restoration until async inbox items are loaded & mounted.
   let scrollEl: HTMLDivElement | undefined;
+  let scrollRestored = false;
+  createEffect(
+    () => [props.loading, props.data !== null] as const,
+    ([loading, loaded]) => {
+      const target = scrollEl;
+      if (loading || !loaded || scrollRestored || target === undefined) return;
+      const saved = Number(readPreference("scroll:route:inbox"));
+      if (Number.isFinite(saved) && saved > 0) {
+        queueMicrotask(() => {
+          target.scrollTop = saved;
+          scrollRestored = true;
+        });
+      } else {
+        scrollRestored = true;
+      }
+    },
+  );
   onSettled(() => {
-    const saved = Number(readPreference("scroll:route:inbox"));
-    if (scrollEl !== undefined && Number.isFinite(saved) && saved > 0) scrollEl.scrollTop = saved;
     return () => {
-      if (scrollEl !== undefined) {
+      if (scrollRestored && scrollEl !== undefined) {
         writePreference("scroll:route:inbox", scrollEl.scrollTop > 0 ? String(Math.round(scrollEl.scrollTop)) : null);
       }
     };
@@ -131,7 +147,9 @@ export function InboxView(props: InboxViewProps): JSX.Element {
         ref={scrollEl}
         class="min-h-0 flex-1 overflow-y-auto px-xl py-xl"
         onScroll={(e) => {
-          writePreference("scroll:route:inbox", e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
+          if (scrollRestored) {
+            writePreference("scroll:route:inbox", e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
+          }
         }}
       >
         <div class="mx-auto flex w-full max-w-[920px] flex-col gap-lg">

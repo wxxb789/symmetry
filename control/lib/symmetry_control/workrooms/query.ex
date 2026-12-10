@@ -137,11 +137,82 @@ defmodule SymmetryControl.Workrooms.Query do
       "contract_revision" => contract_revision(room),
       "plan" => plan_items(task),
       "gdd_stage" => gdd_stage(task),
+      "active_runs" => active_runs(room.id),
+      "pending_approvals" => pending_approvals(room.id),
       "diff" => worktree_diff(task),
       "artifacts" => pinned_artifacts(task),
       "recent_events" => recent,
       "finalized_turns" => EventLog.finalized_turns(room.id)
     }
+  end
+
+  @doc """
+  Broadcasts authoritative live room projection updates (`worktree_claim`,
+  `active_runs`, `gdd_stage`) over `workroom:<id>` so already-open clients
+  stay authoritative without refreshing or falling back to one-shot HTTP reads (P1-05, P2-02).
+  """
+  @spec broadcast_room_state(String.t() | nil) :: :ok
+  def broadcast_room_state(nil), do: :ok
+
+  def broadcast_room_state(workroom_id) when is_binary(workroom_id) do
+    case Support.get_room(workroom_id) do
+      nil ->
+        :ok
+
+      room ->
+        task = task_for_room(room)
+
+        SymmetryControlWeb.Endpoint.broadcast("workroom:" <> room.id, "room:state_updated", %{
+          "workroom_id" => room.id,
+          "worktree_claim" => worktree_claim(task),
+          "active_runs" => active_runs(room.id),
+          "gdd_stage" => gdd_stage(task)
+        })
+    end
+  rescue
+    _ -> :ok
+  end
+
+  @spec broadcast_room_state_for_task(String.t() | nil) :: :ok
+  def broadcast_room_state_for_task(nil), do: :ok
+
+  def broadcast_room_state_for_task(task_id) when is_binary(task_id) do
+    case Support.cast_uuid(task_id) do
+      {:ok, uuid} ->
+        case Repo.one(from w in "workrooms", where: w.task_id == type(^uuid, :binary_id), select: w.id, limit: 1) do
+          nil -> :ok
+          room_bin -> broadcast_room_state(Support.uuid_string(room_bin))
+        end
+
+      :error ->
+        :ok
+    end
+  rescue
+    _ -> :ok
+  end
+
+  @spec broadcast_room_state_for_worktree(String.t() | nil, String.t() | nil) :: :ok
+  def broadcast_room_state_for_worktree(nil, _worktree_id), do: :ok
+  def broadcast_room_state_for_worktree(_instance_id, nil), do: :ok
+
+  def broadcast_room_state_for_worktree(instance_id, worktree_id) do
+    with {:ok, inst_uuid} <- Support.cast_uuid(instance_id),
+         {:ok, wt_uuid} <- Support.cast_uuid(worktree_id) do
+      from(w in "workrooms",
+        join: t in "tasks",
+        on: t.id == w.task_id,
+        where:
+          t.host_instance_id == type(^inst_uuid, :binary_id) and
+            t.worktree_id == type(^wt_uuid, :binary_id),
+        select: w.id
+      )
+      |> Repo.all()
+      |> Enum.each(fn room_bin -> broadcast_room_state(Support.uuid_string(room_bin)) end)
+    else
+      _ -> :ok
+    end
+  rescue
+    _ -> :ok
   end
 
   defp task_for_room(%{task_id: nil}), do: nil
@@ -255,7 +326,12 @@ defmodule SymmetryControl.Workrooms.Query do
       where: g.task_id == type(^task.id, :binary_id),
       order_by: [desc: g.inserted_at],
       limit: 1,
-      select: %{stage: g.stage, state: g.state, mode_generation: g.mode_generation}
+      select: %{
+        stage: g.stage,
+        state: g.state,
+        mode_generation: g.mode_generation,
+        subject_commit_oid: g.subject_commit_oid
+      }
     )
     |> Repo.one()
     |> case do
@@ -263,8 +339,70 @@ defmodule SymmetryControl.Workrooms.Query do
         nil
 
       stage ->
-        %{"stage" => stage.stage, "state" => stage.state, "mode_generation" => stage.mode_generation}
+        base = %{"stage" => stage.stage, "state" => stage.state, "mode_generation" => stage.mode_generation}
+
+        if is_binary(stage.subject_commit_oid) and stage.subject_commit_oid != "" do
+          Map.put(base, "subject_commit_oid", stage.subject_commit_oid)
+        else
+          base
+        end
     end
+  end
+
+  defp active_runs(workroom_id) do
+    from(r in "runs",
+      join: e in "execution_requests",
+      on: e.id == r.execution_request_id,
+      where:
+        e.workroom_id == type(^Support.uuid!(workroom_id), :binary_id) and
+          r.state in ["claimed", "running", "stopping"],
+      order_by: [asc: r.inserted_at],
+      limit: 32,
+      select: %{
+        run_id: r.id,
+        access_mode: r.access_mode,
+        agent_profile: e.target_agent_profile,
+        active_turn_id: r.active_turn_id,
+        state: r.state
+      }
+    )
+    |> Repo.all()
+    |> Enum.map(fn row ->
+      %{
+        "run_id" => Support.uuid_string(row.run_id),
+        "access_mode" => row.access_mode,
+        "agent_profile" => row.agent_profile,
+        "active_turn_id" => row.active_turn_id,
+        "state" => row.state
+      }
+    end)
+  end
+
+  defp pending_approvals(workroom_id) do
+    from(a in "approval_requests",
+      where: a.workroom_id == type(^Support.uuid!(workroom_id), :binary_id) and a.status == "pending",
+      order_by: [desc: a.requested_at],
+      limit: 32,
+      select: %{
+        id: a.id,
+        run_id: a.run_id,
+        turn_id: a.turn_id,
+        status: a.status,
+        payload: a.payload,
+        requested_at: a.requested_at
+      }
+    )
+    |> Repo.all()
+    |> Enum.map(fn row ->
+      %{
+        "approval_id" => Support.uuid_string(row.id),
+        "run_id" => Support.uuid_string(row.run_id),
+        "turn_id" => row.turn_id,
+        "status" => row.status,
+        "payload" => row.payload || %{},
+        "requested_at" => if(row.requested_at, do: DateTime.to_iso8601(row.requested_at))
+      }
+    end)
   end
 
   defp worktree_diff(nil), do: nil

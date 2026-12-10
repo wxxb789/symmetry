@@ -115,18 +115,35 @@ export function InstancesFleetView(props: InstancesFleetViewProps): JSX.Element 
   let returnFocusEl: HTMLElement | null = null;
   let scrollEl: HTMLDivElement | undefined;
 
-  // P2-09: Persist route scroll continuity across portal navigation.
+  // P2-09: Defer scroll restoration until async fleet data has loaded & mounted its scroll range.
+  let scrollRestored = false;
+  createEffect(
+    () => [props.loading, props.data !== null] as const,
+    ([loading, loaded]) => {
+      const target = scrollEl;
+      if (loading || !loaded || scrollRestored || target === undefined) return;
+      const saved = Number(readPreference("scroll:route:instances"));
+      if (Number.isFinite(saved) && saved > 0) {
+        queueMicrotask(() => {
+          target.scrollTop = saved;
+          scrollRestored = true;
+        });
+      } else {
+        scrollRestored = true;
+      }
+    },
+  );
   onSettled(() => {
-    const saved = Number(readPreference("scroll:route:instances"));
-    if (scrollEl !== undefined && Number.isFinite(saved) && saved > 0) scrollEl.scrollTop = saved;
     return () => {
-      if (scrollEl !== undefined) {
+      if (scrollRestored && scrollEl !== undefined) {
         writePreference("scroll:route:instances", scrollEl.scrollTop > 0 ? String(Math.round(scrollEl.scrollTop)) : null);
       }
     };
   });
 
+  // P2-05: When the browser Fleet Presence channel is disconnected, treat last live online IDs as stale!
   const isInstanceOnline = (inst: FleetInstance): boolean => {
+    if (props.presenceStatus === "disconnected") return false;
     const live = props.liveOnlineIds;
     if (live !== undefined && live !== null) return live.has(inst.instance_id);
     return inst.online;
@@ -183,7 +200,9 @@ export function InstancesFleetView(props: InstancesFleetViewProps): JSX.Element 
         ref={scrollEl}
         class="min-h-0 flex-1 overflow-y-auto px-xl py-xl"
         onScroll={(e) => {
-          writePreference("scroll:route:instances", e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
+          if (scrollRestored) {
+            writePreference("scroll:route:instances", e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
+          }
         }}
       >
         <div class="mx-auto flex w-full max-w-[1040px] flex-col gap-2xl">
@@ -616,9 +635,16 @@ export default function InstancesPage(): JSX.Element {
       if (typeof teamId !== "string" || teamId === "") return;
       const handle: FleetPresenceHandle = connectFleetPresence(teamId, {
         onOnlineIds: (ids) => setLiveOnlineIds(ids),
-        onStatus: (st) => setPresenceStatus(st),
+        onStatus: (st) => {
+          setPresenceStatus(st);
+          // P2-05: Clear stale live online set whenever the browser Fleet Presence channel disconnects.
+          if (st === "disconnected") setLiveOnlineIds(null);
+        },
       });
-      return () => handle.dispose();
+      return () => {
+        setLiveOnlineIds(null);
+        handle.dispose();
+      };
     },
   );
 

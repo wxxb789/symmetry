@@ -12,6 +12,7 @@ import {
   EventsPage,
   JoinReply,
   RoomDiffUpdated,
+  RoomStateUpdated,
   SequencedFrame,
   TokenDelta,
   TurnEnded,
@@ -186,6 +187,7 @@ function normalizeCommandReply(
     ...(ack.data.event_seq === undefined ? {} : { seq: ack.data.event_seq }),
     ...(driver === undefined ? {} : { driver }),
     ...(ack.data.intent_outcome === undefined ? {} : { intent_outcome: ack.data.intent_outcome }),
+    ...(ack.data.switch_id === undefined ? {} : { switch_id: ack.data.switch_id }),
   };
 }
 
@@ -370,6 +372,9 @@ export function connectWorkroom(workroomId: string, options: ConnectWorkroomOpti
     on("run:turn_ended", TurnEnded, (ended) => channel.receiveTurnEnded(ended));
     on("room:diff_updated", RoomDiffUpdated, (payload) => {
       channel.receiveDiffUpdated(payload.diff ?? payload);
+    });
+    on("room:state_updated", RoomStateUpdated, (payload) => {
+      channel.receiveRoomStateUpdated(payload);
     });
   }
 

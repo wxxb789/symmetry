@@ -7,6 +7,7 @@ import {
   InboxResponse,
   MemoryNoteRevisionsResponse,
   MemoryNotesResponse,
+  QuarantineReceipt,
   RelayInviteReceipt,
   SessionsResponse,
   SessionTurnsResponse,
@@ -161,8 +162,8 @@ export function quarantineTurns(payload: {
   readonly turn_ids: readonly string[];
   readonly project_id?: string;
   readonly reason: string;
-}): Promise<ApiResult<Record<string, unknown>>> {
-  return requestJson(OkRecord, "/api/v2/archive/quarantine", {
+}): Promise<ApiResult<QuarantineReceipt>> {
+  return requestJson(QuarantineReceipt, "/api/v2/archive/quarantine", {
     method: "POST",
     body: {
       schema_version: "symmetry.v2.archive_quarantine_request",
@@ -180,10 +181,14 @@ export function fetchMemoryNotes(
   return requestJson(MemoryNotesResponse, buildUrl("/portal/api/archive/memory-notes", params), optSignal(signal));
 }
 
-export function fetchMemoryNoteRevisions(noteId: string, signal?: AbortSignal): Promise<ApiResult<MemoryNoteRevisionsResponse>> {
+export function fetchMemoryNoteRevisions(
+  noteId: string,
+  params: { readonly cursor?: string; readonly limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<ApiResult<MemoryNoteRevisionsResponse>> {
   return requestJson(
     MemoryNoteRevisionsResponse,
-    `/portal/api/archive/memory-notes/${encodeURIComponent(noteId)}/revisions`,
+    buildUrl(`/portal/api/archive/memory-notes/${encodeURIComponent(noteId)}/revisions`, params),
     optSignal(signal),
   );
 }

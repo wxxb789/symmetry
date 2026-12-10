@@ -27,6 +27,10 @@ defmodule SymmetryControl.Portal.Archive do
   @turns_half_window 60
   @notes_default_limit 50
   @notes_max_limit 100
+  @notes_max_payload_bytes 512 * 1024
+  @revisions_default_limit 20
+  @revisions_max_limit 50
+  @max_inline_proposals_per_note 5
 
   @spec list_sessions(Credential.t(), map()) :: {:ok, map()} | {:error, atom()}
   def list_sessions(credential, params \\ %{})
@@ -388,7 +392,6 @@ defmodule SymmetryControl.Portal.Archive do
           do: {Enum.take(rows, limit), true},
           else: {rows, false}
 
-      next_cursor = if has_more, do: Integer.to_string(offset + length(notes))
       note_ids = Enum.map(notes, & &1.id)
       current_rev_ids = notes |> Enum.map(& &1.current_revision_id) |> Enum.reject(&is_nil/1)
 
@@ -424,7 +427,27 @@ defmodule SymmetryControl.Portal.Archive do
         end
 
       revisions_by_note = Enum.group_by(active_revs, & &1.note_id)
-      rev_ids = Enum.map(active_revs, & &1.id)
+      # P2-08: Cap inline pending proposals per note so one note with many proposals
+      # cannot blow the list response budget; full revision history is paginated on demand.
+      trimmed_by_note =
+        Map.new(notes, fn note ->
+          revs = Map.get(revisions_by_note, note.id, [])
+          current = Enum.find(revs, &(&1.id == note.current_revision_id))
+
+          pending =
+            revs
+            |> Enum.filter(&(&1.disposition == "proposed" and &1.id != note.current_revision_id))
+            |> Enum.take(@max_inline_proposals_per_note)
+
+          {note.id, {current, pending}}
+        end)
+
+      rev_ids =
+        trimmed_by_note
+        |> Enum.flat_map(fn {_id, {cur, pend}} ->
+          if(cur, do: [cur.id], else: []) ++ Enum.map(pend, & &1.id)
+        end)
+        |> Enum.uniq()
 
       citations_by_rev =
         if rev_ids == [] do
@@ -435,13 +458,13 @@ defmodule SymmetryControl.Portal.Archive do
           |> Enum.group_by(& &1.revision_id)
         end
 
-      formatted =
-        Enum.map(notes, fn note ->
-          revs = Map.get(revisions_by_note, note.id, [])
-          current = Enum.find(revs, &(&1.id == note.current_revision_id))
-          pending = Enum.filter(revs, &(&1.disposition == "proposed" and &1.id != note.current_revision_id))
+      # P2-08: Bound serialized note-list wire payload bytes and advance next_cursor
+      # accurately if the byte cap is reached before `limit` notes.
+      {formatted_rev, _used_bytes, truncated_by_bytes?} =
+        Enum.reduce_while(notes, {[], 0, false}, fn note, {acc, used_bytes, _trunc} ->
+          {current, pending} = Map.get(trimmed_by_note, note.id, {nil, []})
 
-          %{
+          entry = %{
             "note_id" => note.id,
             "project_id" => note.project_id,
             "slug" => note.slug,
@@ -454,21 +477,37 @@ defmodule SymmetryControl.Portal.Archive do
             "updated_at" => Portal.iso(note.updated_at),
             "revision_count" => Map.get(rev_counts, note.id, 0),
             "current_revision" => current && format_revision(current, citations_by_rev),
-            "pending_proposals" => Enum.map(pending, &format_revision(&1, citations_by_rev)),
+            "pending_proposals" => Enum.map(pending, &format_revision_preview(&1, citations_by_rev)),
             "revisions" => []
           }
+
+          entry_bytes = byte_size(Jason.encode!(entry))
+
+          if acc != [] and used_bytes + entry_bytes > @notes_max_payload_bytes do
+            {:halt, {acc, used_bytes, true}}
+          else
+            {:cont, {[entry | acc], used_bytes + entry_bytes, false}}
+          end
         end)
 
-      {:ok, %{"notes" => formatted, "has_more" => has_more, "next_cursor" => next_cursor}}
+      formatted = Enum.reverse(formatted_rev)
+      effective_has_more = has_more or truncated_by_bytes?
+      effective_cursor = if effective_has_more, do: Integer.to_string(offset + length(formatted))
+
+      {:ok, %{"notes" => formatted, "has_more" => effective_has_more, "next_cursor" => effective_cursor}}
     end
   end
 
   def list_memory_notes(_credential, _params), do: {:error, :forbidden}
 
-  @spec list_memory_note_revisions(Credential.t(), String.t()) :: {:ok, map()} | {:error, atom()}
-  def list_memory_note_revisions(%Credential{kind: :user_session} = credential, note_id) do
+  @spec list_memory_note_revisions(Credential.t(), String.t(), map()) :: {:ok, map()} | {:error, atom()}
+  def list_memory_note_revisions(credential, note_id, params \\ %{})
+
+  def list_memory_note_revisions(%Credential{kind: :user_session} = credential, note_id, params) when is_map(params) do
     with {:ok, team_id} <- Scope.team_id(credential),
-         {:ok, note_uuid} <- Portal.canonical_uuid(note_id) do
+         {:ok, note_uuid} <- Portal.canonical_uuid(note_id),
+         {:ok, offset} <- Portal.parse_non_neg_int(params["cursor"], 0),
+         {:ok, limit} <- parse_bounded_limit(params["limit"], @revisions_default_limit, @revisions_max_limit) do
       team_bin = Ecto.UUID.dump!(team_id)
 
       exists? =
@@ -480,15 +519,22 @@ defmodule SymmetryControl.Portal.Archive do
         )
 
       if exists? do
-        revs =
+        rows =
           Repo.all(
             from(r in MemoryRevision,
               where: r.note_id == ^note_uuid and not r.is_quarantined,
               order_by: [desc: r.revision],
-              limit: 50
+              limit: ^(limit + 1),
+              offset: ^offset
             )
           )
 
+        {revs, has_more} =
+          if length(rows) > limit,
+            do: {Enum.take(rows, limit), true},
+            else: {rows, false}
+
+        next_cursor = if has_more, do: Integer.to_string(offset + length(revs))
         rev_ids = Enum.map(revs, & &1.id)
 
         citations_by_rev =
@@ -500,7 +546,13 @@ defmodule SymmetryControl.Portal.Archive do
             |> Enum.group_by(& &1.revision_id)
           end
 
-        {:ok, %{"note_id" => note_uuid, "revisions" => Enum.map(revs, &format_revision(&1, citations_by_rev))}}
+        {:ok,
+         %{
+           "note_id" => note_uuid,
+           "revisions" => Enum.map(revs, &format_revision(&1, citations_by_rev)),
+           "has_more" => has_more,
+           "next_cursor" => next_cursor
+         }}
       else
         {:error, :not_found}
       end
@@ -510,7 +562,7 @@ defmodule SymmetryControl.Portal.Archive do
     end
   end
 
-  def list_memory_note_revisions(_credential, _note_id), do: {:error, :forbidden}
+  def list_memory_note_revisions(_credential, _note_id, _params), do: {:error, :forbidden}
 
   @spec toggle_memory_pin(Credential.t(), String.t(), map()) :: {:ok, map()} | {:error, atom()}
   def toggle_memory_pin(%Credential{kind: :user_session, user_id: user_id} = credential, note_id, attrs)
@@ -518,7 +570,7 @@ defmodule SymmetryControl.Portal.Archive do
     with {:ok, team_id} <- Scope.team_id(credential),
          {:ok, note_uuid} <- Portal.canonical_uuid(note_id),
          pinned when is_boolean(pinned) <- attrs["pinned"],
-         {:ok, expected_version} <- parse_optional_version(attrs["expected_lock_version"]) do
+         {:ok, expected_version} <- parse_required_version(attrs["expected_lock_version"]) do
       team_bin = Ecto.UUID.dump!(team_id)
       next_pin = if pinned, do: user_id
 
@@ -536,7 +588,7 @@ defmodule SymmetryControl.Portal.Archive do
           is_nil(note) ->
             Repo.rollback(:not_found)
 
-          is_integer(expected_version) and note.lock_version != expected_version ->
+          note.lock_version != expected_version ->
             Repo.rollback(:version_conflict)
 
           true ->
@@ -643,9 +695,9 @@ defmodule SymmetryControl.Portal.Archive do
     end
   end
 
-  defp parse_optional_version(nil), do: {:ok, nil}
-  defp parse_optional_version(v) when is_integer(v) and v >= 0, do: {:ok, v}
-  defp parse_optional_version(_), do: {:error, :invalid_request}
+  # P2-07: Require explicit CAS `expected_lock_version` on portal pin mutations.
+  defp parse_required_version(v) when is_integer(v) and v >= 0, do: {:ok, v}
+  defp parse_required_version(_), do: {:error, :invalid_version}
 
   defp list_team_projects(team_bin) do
     from(p in "projects",
@@ -818,6 +870,23 @@ defmodule SymmetryControl.Portal.Archive do
       "disposition" => rev.disposition,
       "inserted_at" => Portal.iso(rev.inserted_at),
       "citations" => cites
+    }
+  end
+
+  # P2-08: Lightweight pending proposal preview in note list (bounded summary + empty body_markdown/citations
+  # inline; full proposal body & citations load via paginated `/revisions`).
+  defp format_revision_preview(rev, _citations_by_rev) do
+    %{
+      "revision_id" => rev.id,
+      "revision" => rev.revision,
+      "title" => rev.title,
+      "summary_line" => rev.summary_line,
+      "body_markdown" => "",
+      "authored_by_kind" => rev.authored_by_kind,
+      "human_verified" => rev.human_verified,
+      "disposition" => rev.disposition,
+      "inserted_at" => Portal.iso(rev.inserted_at),
+      "citations" => []
     }
   end
 

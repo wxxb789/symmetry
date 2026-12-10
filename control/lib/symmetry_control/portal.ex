@@ -22,7 +22,7 @@ defmodule SymmetryControl.Portal do
   defdelegate list_sessions(credential, params \\ %{}), to: PortalArchive
   defdelegate session_turns(credential, session_id, params \\ %{}), to: PortalArchive
   defdelegate list_memory_notes(credential, params \\ %{}), to: PortalArchive
-  defdelegate list_memory_note_revisions(credential, note_id), to: PortalArchive
+  defdelegate list_memory_note_revisions(credential, note_id, params \\ %{}), to: PortalArchive
   defdelegate toggle_memory_pin(credential, note_id, attrs), to: PortalArchive
 
   defdelegate fleet_overview(credential), to: PortalFleet

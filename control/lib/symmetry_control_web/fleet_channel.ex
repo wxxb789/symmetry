@@ -21,7 +21,8 @@ defmodule SymmetryControlWeb.FleetChannel do
   def join("fleet:" <> team_id, _payload, socket) do
     credential = socket.assigns.credential
 
-    with :ok <- authorize_team(credential, team_id),
+    with :ok <- authorize_credential_class(credential),
+         :ok <- authorize_team(credential, team_id),
          :ok <- UserSocket.revalidate_transport(socket) do
       :ok = Endpoint.subscribe(UserSocket.id(socket))
 
@@ -33,7 +34,8 @@ defmodule SymmetryControlWeb.FleetChannel do
       send(self(), :after_join)
       {:ok, %{team_id: team_id, presence_state: Presence.list(socket)}, socket}
     else
-      {:error, reason} -> {:error, %{error: code(reason)}}
+      {:error, :forbidden} -> {:error, %{reason: "forbidden", error: "forbidden"}}
+      {:error, reason} -> {:error, %{reason: code(reason), error: code(reason)}}
     end
   end
 
@@ -68,10 +70,15 @@ defmodule SymmetryControlWeb.FleetChannel do
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
+  # R2-P2-10: Explicitly admit ONLY :user_session and :instance_token credentials.
+  # Lease-scoped run_token and recall_mcp_token must NEVER observe or join Fleet Presence.
+  defp authorize_credential_class(%{kind: kind}) when kind in [:user_session, :instance_token], do: :ok
+  defp authorize_credential_class(_credential), do: {:error, :forbidden}
+
   defp authorize_team(credential, team_id) do
     case Scope.team_id(credential) do
       {:ok, ^team_id} -> :ok
-      _ -> {:error, :unauthorized}
+      _ -> {:error, :forbidden}
     end
   end
 

@@ -26,7 +26,14 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   @max_chunk_text_bytes 65_536
   @max_chunk_text_chars 65_536
 
-  intercept(["room:event", "run:token_delta", "run:turn_started", "run:command", "room:diff_updated"])
+  intercept([
+    "room:event",
+    "run:token_delta",
+    "run:turn_started",
+    "run:command",
+    "room:diff_updated",
+    "room:state_updated"
+  ])
 
   @impl true
   def join("workroom:" <> workroom_id, payload, socket) do
@@ -409,6 +416,11 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   def handle_out("room:diff_updated", payload, socket) do
     push(socket, "room:diff_updated", stringify(payload))
+    {:noreply, socket}
+  end
+
+  def handle_out("room:state_updated", payload, socket) do
+    push(socket, "room:state_updated", stringify(payload))
     {:noreply, socket}
   end
 

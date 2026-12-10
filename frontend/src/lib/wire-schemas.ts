@@ -170,6 +170,9 @@ const PAYLOADS: Readonly<Record<RoomEventKind, v.GenericSchema>> = {
     run_id: v.optional(Id),
     turn_id: v.optional(v.pipe(v.string(), v.maxLength(256))),
     status: v.optional(Label),
+    tool_name: v.optional(v.pipe(v.string(), v.maxLength(128))),
+    command: v.optional(v.pipe(v.string(), v.maxLength(512))),
+    summary: v.optional(v.pipe(v.string(), v.maxLength(512))),
     body: OptionalBody,
   }),
 };
@@ -308,6 +311,15 @@ export const RoomDiffUpdated = v.object({
 });
 export type RoomDiffUpdated = v.InferOutput<typeof RoomDiffUpdated>;
 
+/** Live room projection update pushed over `workroom:<id>` (`room:state_updated`, P1-05, P2-02). */
+export const RoomStateUpdated = v.object({
+  workroom_id: v.optional(Id),
+  worktree_claim: v.optional(v.unknown()),
+  active_runs: v.optional(v.array(ActiveRunProjection)),
+  gdd_stage: v.optional(v.nullable(GddStageProjection)),
+});
+export type RoomStateUpdated = v.InferOutput<typeof RoomStateUpdated>;
+
 export const JoinSnapshot = v.object({
   mode: v.literal("snapshot"),
   cut_seq: Counter,
@@ -441,6 +453,7 @@ export const CommandReceipt = v.object({
   seq: v.optional(v.nullable(Seq)),
   driver: v.optional(DriverState),
   intent_outcome: v.optional(v.nullable(TakeoverOutcome)),
+  switch_id: v.optional(v.nullable(Id)),
 });
 export type CommandReceipt = v.InferOutput<typeof CommandReceipt>;
 

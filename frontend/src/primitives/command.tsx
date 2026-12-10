@@ -14,10 +14,15 @@ export function CommandMenu(props: {
   readonly entries: readonly CommandEntry[];
   readonly onRun: (value: string) => void;
   readonly placeholder: string;
+  readonly onQueryChange?: (query: string) => void;
 }): JSX.Element {
   const groups = (): string[] => [...new Set(props.entries.map((entry) => entry.group))];
   return (
-    <Command class="sym-command" onAction={(value: string) => props.onRun(value)}>
+    <Command
+      class="sym-command"
+      onAction={(value: string) => props.onRun(value)}
+      {...(props.onQueryChange === undefined ? {} : { onQueryChange: (q: string) => props.onQueryChange?.(q) })}
+    >
       <CommandInput class="sym-command-input" aria-label="Search commands" placeholder={props.placeholder} />
       <CommandEmpty class="sym-command-empty">No matching commands.</CommandEmpty>
       <CommandList class="sym-command-list">

@@ -35,6 +35,7 @@ type Client struct {
 	Token       string
 	RunID       string
 	WorkroomID  string
+	TeamID      string
 	Relay       *Relay
 	Dial        Dialer
 	Heartbeat   time.Duration
@@ -308,6 +309,14 @@ func (c *Client) session(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	// P2-05: When connected with an instance token and a known team_id, also join
+	// `fleet:<team_id>` on the same socket so live daemons populate Phoenix Presence.
+	if strings.TrimSpace(c.TeamID) != "" && c.RunID == "" && strings.HasPrefix(c.Token, "sym_inst_") {
+		fleetJoinRef := c.nextRef()
+		if fleetFrame, err := json.Marshal([]any{fleetJoinRef, fleetJoinRef, "fleet:" + c.TeamID, "phx_join", map[string]any{}}); err == nil {
+			_ = c.writeRaw(socket, fleetFrame)
+		}
+	}
 
 	stopHeartbeat := make(chan struct{})
 	defer close(stopHeartbeat)
@@ -351,6 +360,11 @@ func (c *Client) handleFrame(ctx context.Context, joinRef string, payload []byte
 		return fmt.Errorf("decode phoenix frame: %w", err)
 	}
 	if len(frame) < 4 {
+		return nil
+	}
+	var topic string
+	_ = json.Unmarshal(frame[2], &topic)
+	if strings.HasPrefix(topic, "fleet:") {
 		return nil
 	}
 

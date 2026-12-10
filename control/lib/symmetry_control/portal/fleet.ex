@@ -85,13 +85,28 @@ defmodule SymmetryControl.Portal.Fleet do
 
       rev_map = Map.new(revisions, fn r -> {Portal.uuid_str(r.id), r.revision} end)
 
+      # P2-08: Filter approvals in SQL to the current bundle's artifact IDs & content digests
+      # instead of loading every historical approval row for the entire team.
+      current_artifacts = (latest_manifest || %{})["artifacts"] || []
+      current_artifact_ids = current_artifacts |> Enum.map(& &1["id"]) |> Enum.filter(&is_binary/1) |> Enum.uniq()
+
+      current_content_shas =
+        current_artifacts |> Enum.map(& &1["content_sha256"]) |> Enum.filter(&is_binary/1) |> Enum.uniq()
+
       approvals =
-        from(a in "harness_artifact_approvals",
-          where: a.team_id == ^team_bin and is_nil(a.revoked_at),
-          select: %{artifact_id: a.artifact_id, content_sha256: a.content_sha256}
-        )
-        |> Repo.all()
-        |> MapSet.new(fn a -> {a.artifact_id, a.content_sha256} end)
+        if current_artifact_ids == [] or current_content_shas == [] do
+          MapSet.new()
+        else
+          from(a in "harness_artifact_approvals",
+            where:
+              a.team_id == ^team_bin and is_nil(a.revoked_at) and
+                a.artifact_id in ^current_artifact_ids and
+                a.content_sha256 in ^current_content_shas,
+            select: %{artifact_id: a.artifact_id, content_sha256: a.content_sha256}
+          )
+          |> Repo.all()
+          |> MapSet.new(fn a -> {a.artifact_id, a.content_sha256} end)
+        end
 
       proposals =
         Repo.all(

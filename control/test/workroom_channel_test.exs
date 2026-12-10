@@ -50,6 +50,60 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert response["cut_seq"] == 0
     assert response["active_turns"] == [%{"run_id" => ctx.run.run_id, "turn_id" => ctx.turn.turn_id}]
     assert response["snapshot"]["driver"]["user_id"] == ctx.alice.id
+    assert is_list(response["snapshot"]["active_runs"])
+    assert Enum.any?(response["snapshot"]["active_runs"], &(&1["run_id"] == ctx.run.run_id))
+    assert is_list(response["snapshot"]["pending_approvals"])
+  end
+
+  test "P1-05, P2-02, P2-06: live room:state_updated broadcasts worktree_claim/active_runs and approval_state carries tool preview",
+       ctx do
+    wt_id = worktree(ctx.instance)
+
+    Repo.update_all(
+      from(t in "tasks", where: t.id == type(^ctx.task, :binary_id)),
+      set: [worktree_id: Ecto.UUID.dump!(wt_id)]
+    )
+
+    _human_channel = join_channel(connect_socket(ws_grant(ctx.alice)), ctx.room)
+    {:ok, inst_cred} = Accounts.authenticate_instance(ctx.instance_token)
+
+    # Acquiring physical worktree claim broadcasts live `room:state_updated` with owner_run_id!
+    assert {:ok, _claim_receipt} =
+             Workrooms.acquire_claim(wt_id, inst_cred, %{
+               run_id: ctx.run.run_id,
+               claim_id: ctx.run.claim_id,
+               generation: 1,
+               runtime_epoch: 0,
+               owner_session_id: "sess-live-1",
+               launch_id: "launch-live-1",
+               receipt_id: "rcpt-live-1"
+             })
+
+    assert_push "room:state_updated", state_payload
+    assert state_payload["workroom_id"] == ctx.room
+    assert state_payload["worktree_claim"]["owner_run_id"] == ctx.run.run_id
+    assert Enum.any?(state_payload["active_runs"], &(&1["run_id"] == ctx.run.run_id))
+
+    # Live approval_state event carries bounded tool_name/command preview before human decides!
+    {:ok, run_cred} = Accounts.authenticate_run(ctx.run.run_id, ctx.run.run_token)
+
+    assert {:ok, _appr} =
+             Workrooms.request_approval(ctx.room, ctx.run.run_id, run_cred, %{
+               turn_id: ctx.turn.turn_id,
+               claim_id: ctx.run.claim_id,
+               generation: 1,
+               runtime_epoch: 0,
+               payload: %{"tool_name" => "bash", "command" => "git status --short"}
+             })
+
+    assert_push "room:event", %{
+      "kind" => "approval_state",
+      "payload" => %{
+        "status" => "pending",
+        "tool_name" => "bash",
+        "command" => "git status --short"
+      }
+    }
   end
 
   test "warm replay returns contiguous deltas and always includes active turns", ctx do

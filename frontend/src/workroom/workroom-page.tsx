@@ -217,6 +217,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
           workroomId={source.workroomId}
           target={profileLabel(claim()?.holder ?? "codex")}
           streamingActive={streamingActive()}
+          confirmedLive={source.state() === "live"}
           onSend={(body, clientMsgId) => source.send("post_message", { body }, clientMsgId)}
           restore={(clientMsgId, body) => {
             source.channel.restoreCommand("post_message", clientMsgId, { body });

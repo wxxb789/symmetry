@@ -160,12 +160,28 @@ export function BoardView(props: BoardViewProps): JSX.Element {
   const modeFilter = (): string => (typeof search["mode"] === "string" ? search["mode"] : "");
   const queryFilter = (): string => (typeof search["q"] === "string" ? search["q"] : "");
 
+  // P2-09: Defer scroll restoration until async board data has loaded & mounted its scroll range.
   let scrollEl: HTMLDivElement | undefined;
+  let scrollRestored = false;
+  createEffect(
+    () => [props.loading, (props.data?.tasks.length ?? 0) > 0] as const,
+    ([loading, hasRows]) => {
+      const target = scrollEl;
+      if (loading || !hasRows || scrollRestored || target === undefined) return;
+      const saved = Number(readPreference("scroll:route:board"));
+      if (Number.isFinite(saved) && saved > 0) {
+        queueMicrotask(() => {
+          target.scrollTop = saved;
+          scrollRestored = true;
+        });
+      } else {
+        scrollRestored = true;
+      }
+    },
+  );
   onSettled(() => {
-    const saved = Number(readPreference("scroll:route:board"));
-    if (scrollEl !== undefined && Number.isFinite(saved) && saved > 0) scrollEl.scrollTop = saved;
     return () => {
-      if (scrollEl !== undefined) {
+      if (scrollRestored && scrollEl !== undefined) {
         writePreference("scroll:route:board", scrollEl.scrollTop > 0 ? String(Math.round(scrollEl.scrollTop)) : null);
       }
     };
@@ -255,7 +271,9 @@ export function BoardView(props: BoardViewProps): JSX.Element {
         ref={scrollEl}
         class="min-h-0 flex-1 overflow-y-auto px-xl py-xl"
         onScroll={(e) => {
-          writePreference("scroll:route:board", e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
+          if (scrollRestored) {
+            writePreference("scroll:route:board", e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);
+          }
         }}
       >
         <Show when={props.error}>
@@ -446,12 +464,17 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
     },
   );
 
-  // P2-07: Bind task state update to expected lock_version, roll back ONLY the failed task,
-  // and surface explicit CAS / session-expiry feedback.
+  // P2-07: Fence each pending task mutation with its own monotonic mutation ID so overlapping
+  // writes cannot overwrite or roll back to a never-committed intermediate state; reconcile from
+  // authoritative server readback on error!
+  let nextMutationId = 0;
+  const latestMutationByTask = new Map<string, number>();
+
   const changeState = (task: BoardTask, next: TaskState): void => {
     setMutationError(null);
-    const previousState = task.state;
-    const previousVersion = task.lock_version;
+    const mutationId = ++nextMutationId;
+    latestMutationByTask.set(task.id, mutationId);
+    const expectedVersion = task.lock_version ?? 1;
     setData((prev) =>
       prev === null
         ? null
@@ -460,27 +483,32 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
             tasks: prev.tasks.map((t) => (t.id === task.id ? { ...t, state: next } : t)),
           },
     );
-    void updateTaskState(task.id, next, previousVersion).then((res) => {
+    void updateTaskState(task.id, next, expectedVersion).then((res) => {
+      const isLatest = latestMutationByTask.get(task.id) === mutationId;
+      if (isLatest) latestMutationByTask.delete(task.id);
       if (res.ok) {
-        const nextVersion = typeof res.data["lock_version"] === "number" ? res.data["lock_version"] : (previousVersion ?? 1) + 1;
+        const nextVersion = typeof res.data["lock_version"] === "number" ? res.data["lock_version"] : expectedVersion + 1;
+        const committedState = typeof res.data["state"] === "string" ? (res.data["state"] as TaskState) : next;
         setData((prev) =>
           prev === null
             ? null
             : {
                 ...prev,
-                tasks: prev.tasks.map((t) => (t.id === task.id ? { ...t, state: next, lock_version: nextVersion } : t)),
+                tasks: prev.tasks.map((t) =>
+                  t.id === task.id
+                    ? {
+                        ...t,
+                        lock_version: Math.max(t.lock_version ?? 0, nextVersion),
+                        ...(isLatest ? { state: committedState } : {}),
+                      }
+                    : t,
+                ),
               },
         );
       } else {
-        setData((prev) =>
-          prev === null
-            ? null
-            : {
-                ...prev,
-                tasks: prev.tasks.map((t) => (t.id === task.id ? { ...t, state: previousState } : t)),
-              },
-        );
         setMutationError(formatApiError(res.error, `Could not move ${task.reference} to ${next}`));
+        // Only reconcile from authoritative server readback once this task has no newer in-flight mutation.
+        if (isLatest) load();
       }
     });
   };

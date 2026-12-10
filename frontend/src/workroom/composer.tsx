@@ -32,6 +32,8 @@ export function Composer(props: {
   readonly workroomId: string;
   readonly target: string;
   readonly streamingActive?: boolean;
+  /** True only when the Workroom channel is live/synchronized so a zero turn count means confirmed idle (P2-03). */
+  readonly confirmedLive?: boolean;
   /** Sends `body`, or retries `clientMsgId`; returns the command's `client_msg_id`. */
   readonly onSend: (body: string, clientMsgId?: string) => string;
   /** Re-registers a message posted by an earlier mount whose receipt never arrived. */
@@ -108,22 +110,34 @@ export function Composer(props: {
       writePreference(inFlightKey(), null);
       setRejected(reason);
       if (current.origin === "queued" && untrack(queued) === null) {
+        // Remember rejection so an already-idle room does not immediately tight-loop auto-retry
+        // a rejected queued steer until the turn state changes or the operator intervenes.
+        setBlockedAutoDrain(true);
         updateQueued(current.body);
       }
     }
   },
   );
 
-  // Drain queued steer automatically when Control confirms active turns ended (`true -> false`).
-  let wasStreaming = untrack(() => props.streamingActive === true);
+  const [blockedAutoDrain, setBlockedAutoDrain] = createSignal(false);
+
+  // Clear the rejection hold on a true -> false transition (a turn just ended) or when a new turn starts.
   createEffect(
     () => props.streamingActive === true,
-    (nowStreaming) => {
-      const ended = wasStreaming && !nowStreaming;
-      wasStreaming = nowStreaming;
-      if (!ended) return;
-      const buffered = untrack(queued);
-      if (buffered === null || untrack(inFlight) !== null) return;
+    () => {
+      setBlockedAutoDrain(false);
+    },
+  );
+
+  // P2-03: Auto-drain queued steer whenever BOTH confirmed-idle AND `!inFlight` hold
+  // (not only on an active->idle edge!). Covers:
+  //   1. Active turn ends while ordinary draft B is in flight -> B ACKs -> A drains immediately.
+  //   2. Persisted queue restored into an already-confirmed-idle live room -> A drains immediately.
+  // Never treats an offline/connecting/rejoining zero turn count as confirmed idle!
+  createEffect(
+    () => [props.confirmedLive !== false, props.streamingActive === true, queued(), inFlight(), blockedAutoDrain()] as const,
+    ([isConfirmedLive, nowStreaming, buffered, currentInFlight, holdDrain]) => {
+      if (!isConfirmedLive || nowStreaming || buffered === null || currentInFlight !== null || holdDrain) return;
       updateQueued(null);
       startInFlight(buffered, "queued");
     },

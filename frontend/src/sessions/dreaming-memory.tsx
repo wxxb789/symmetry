@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import type { MemoryNote, MemoryRevision } from "../lib/portal-schemas.ts";
 import { Markdown } from "../lib/safe-markdown.tsx";
 
@@ -11,6 +11,12 @@ export interface EditNotePayload {
   readonly expected_lock_version?: number;
 }
 
+export interface LoadedRevisionsPage {
+  readonly revisions: readonly MemoryRevision[];
+  readonly hasMore: boolean;
+  readonly nextCursor: string | null;
+}
+
 export interface DreamingMemoryViewProps {
   readonly notes: readonly MemoryNote[];
   readonly loading: boolean;
@@ -18,6 +24,10 @@ export interface DreamingMemoryViewProps {
   readonly statusMessage: string | null;
   readonly errorMessage?: string | null;
   readonly hasMore?: boolean;
+  /** Monotonic epoch bumped on quarantine to synchronously purge/abort cached & in-flight revision histories (P1-04). */
+  readonly cacheInvalidationEpoch?: number;
+  /** Authoritative revision IDs redacted by the latest quarantine receipt (P1-04). */
+  readonly redactedRevisionIds?: ReadonlySet<string>;
   readonly onLoadMore?: () => void;
   readonly onOpenCitation: (sessionId: string, incarnation: number, turnSeq: number) => void;
   readonly onPin: (note: MemoryNote, pinned: boolean) => Promise<boolean> | boolean | undefined;
@@ -25,7 +35,7 @@ export interface DreamingMemoryViewProps {
   readonly onReject: (note: MemoryNote, revision: MemoryRevision) => Promise<boolean> | boolean | undefined;
   readonly onEdit: (noteId: string, payload: EditNotePayload) => Promise<boolean> | boolean | undefined;
   readonly onSupersede: (note: MemoryNote, byNoteId: string) => Promise<boolean> | boolean | undefined;
-  readonly onLoadRevisions?: (noteId: string) => Promise<readonly MemoryRevision[]>;
+  readonly onLoadRevisions?: (noteId: string, cursor?: string | null) => Promise<LoadedRevisionsPage | null>;
 }
 
 export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element {
@@ -41,7 +51,62 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
   const [supersedeTarget, setSupersedeTarget] = createSignal("");
   const [historyOpen, setHistoryOpen] = createSignal<Record<string, boolean>>({});
   const [loadedRevisions, setLoadedRevisions] = createSignal<Record<string, readonly MemoryRevision[]>>({});
+  const [revisionsCursor, setRevisionsCursor] = createSignal<Record<string, string | null>>({});
   const [loadingRevisions, setLoadingRevisions] = createSignal<Record<string, boolean>>({});
+  let historyGeneration = 0;
+
+  // P1-04: On quarantine epoch bump, invalidate AND fence every cached or in-flight
+  // revision-history fetch synchronously, then refetch fresh history for any open drawers.
+  let lastInvalidationEpoch = untrack(() => props.cacheInvalidationEpoch ?? 0);
+  createEffect(
+    () => [props.cacheInvalidationEpoch ?? 0, props.redactedRevisionIds] as const,
+    ([epoch, redactedSet]) => {
+      if (redactedSet !== undefined && redactedSet.size > 0) {
+        setLoadedRevisions((prev) => {
+          const next: Record<string, readonly MemoryRevision[]> = {};
+          for (const [noteId, revs] of Object.entries(prev)) {
+            next[noteId] = revs.filter((r) => !redactedSet.has(r.revision_id));
+          }
+          return next;
+        });
+      }
+      if (epoch === lastInvalidationEpoch) return;
+      lastInvalidationEpoch = epoch;
+      historyGeneration += 1;
+      setLoadedRevisions({});
+      setRevisionsCursor({});
+      setLoadingRevisions({});
+      const openIds = Object.entries(historyOpen())
+        .filter(([, isOpen]) => isOpen)
+        .map(([id]) => id);
+      if (props.onLoadRevisions !== undefined) {
+        for (const noteId of openIds) {
+          void fetchHistoryPage(noteId, null, false);
+        }
+      }
+    },
+  );
+
+  const fetchHistoryPage = async (noteId: string, cursor: string | null, append: boolean): Promise<void> => {
+    const loader = props.onLoadRevisions;
+    if (loader === undefined) return;
+    const gen = historyGeneration;
+    setLoadingRevisions((prev) => ({ ...prev, [noteId]: true }));
+    const page = await loader(noteId, cursor);
+    if (gen !== historyGeneration) return;
+    setLoadingRevisions((prev) => ({ ...prev, [noteId]: false }));
+    if (page === null) return;
+    const redacted = props.redactedRevisionIds;
+    const safeRevs = redacted === undefined || redacted.size === 0 ? page.revisions : page.revisions.filter((r) => !redacted.has(r.revision_id));
+    setLoadedRevisions((prev) => ({
+      ...prev,
+      [noteId]: append ? [...(prev[noteId] ?? []), ...safeRevs] : safeRevs,
+    }));
+    setRevisionsCursor((prev) => ({
+      ...prev,
+      [noteId]: page.hasMore ? page.nextCursor : null,
+    }));
+  };
 
   const startEdit = (note: MemoryNote): void => {
     const rev = note.current_revision;
@@ -57,10 +122,7 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
     const opening = historyOpen()[note.note_id] !== true;
     setHistoryOpen((prev) => ({ ...prev, [note.note_id]: opening }));
     if (opening && note.revisions.length === 0 && loadedRevisions()[note.note_id] === undefined && props.onLoadRevisions !== undefined) {
-      setLoadingRevisions((prev) => ({ ...prev, [note.note_id]: true }));
-      const revs = await props.onLoadRevisions(note.note_id);
-      setLoadedRevisions((prev) => ({ ...prev, [note.note_id]: revs }));
-      setLoadingRevisions((prev) => ({ ...prev, [note.note_id]: false }));
+      await fetchHistoryPage(note.note_id, null, false);
     }
   };
 
@@ -125,7 +187,11 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                 const isConflict = (): boolean => note.state === "proposed_conflict";
                 const isSelected = (): boolean => props.selectedNoteId === note.note_id;
                 const revCount = (): number => Math.max(note.revision_count ?? 0, note.revisions.length);
-                const revisionsList = (): readonly MemoryRevision[] => loadedRevisions()[note.note_id] ?? note.revisions;
+                const revisionsList = (): readonly MemoryRevision[] => {
+                  const raw = loadedRevisions()[note.note_id] ?? note.revisions;
+                  const redacted = props.redactedRevisionIds;
+                  return redacted === undefined || redacted.size === 0 ? raw : raw.filter((r) => !redacted.has(r.revision_id));
+                };
                 return (
                   <article class={["flex flex-col gap-sm p-lg", { "bg-surface-float/50": isSelected() }]}>
                     <div class="flex items-baseline justify-between gap-md">
@@ -352,6 +418,17 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                             )}
                           </For>
                         </ul>
+                        <Show when={revisionsCursor()[note.note_id] != null && props.onLoadRevisions !== undefined}>
+                          <div class="pt-xs">
+                            <button
+                              type="button"
+                              class="min-h-8 rounded-xs bg-surface-float px-sm font-mono text-mono-xs text-on-surface milled-bevel hover:text-primary"
+                              onClick={() => void fetchHistoryPage(note.note_id, revisionsCursor()[note.note_id] ?? null, true)}
+                            >
+                              Load older revisions
+                            </button>
+                          </div>
+                        </Show>
                       </Show>
                     </Show>
                   </article>
