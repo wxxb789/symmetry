@@ -12,7 +12,8 @@ defmodule SymmetryControl.Archive.SearchBackend do
   @callback search_sessions(scope(), map()) :: {:ok, page()} | {:error, :invalid_cursor}
   @callback search_memories(scope(), map()) :: {:ok, page()} | {:error, :invalid_cursor}
   @callback get_turn(scope(), map()) :: {:ok, [map()]} | {:error, :not_found | :quarantined | :invalid}
-  @callback scan_turns(scope(), map()) :: {:ok, page()} | {:error, :invalid | :invalid_cursor | :not_found}
+  @callback scan_turns(scope(), map()) ::
+              {:ok, page()} | {:error, :invalid | :invalid_cursor | :not_found | :scan_timeout}
   @callback sketch(scope(), map()) ::
               {:ok, %{sketch: map(), has_more: boolean(), offset: non_neg_integer()}}
               | {:error, :not_found | :invalid_cursor}

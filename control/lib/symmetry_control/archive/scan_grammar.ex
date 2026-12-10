@@ -134,12 +134,42 @@ defmodule SymmetryControl.Archive.ScanGrammar do
 
         collapsed = collapse_wildcards(tokens)
 
-        %{
-          raw_start: anchored_start,
-          raw_end: anchored_end,
-          tokens: collapsed,
-          line_patterns: compile_line_patterns(collapsed, anchored_start, anchored_end)
-        }
+        case collapsed do
+          [{:lit, literal}] ->
+            %{
+              kind: :literal,
+              raw_start: anchored_start,
+              raw_end: anchored_end,
+              literal: literal,
+              compiled: :binary.compile_pattern(literal)
+            }
+
+          _ ->
+            line_patterns = compile_line_patterns(collapsed, anchored_start, anchored_end)
+            {empty_runs, non_empty_checks} = partition_window_checks(line_patterns)
+            required_literals = collect_required_literals(line_patterns)
+            compiled_runs = compile_literal_line_runs(line_patterns)
+            pats_tuple = List.to_tuple(line_patterns)
+
+            {wildcard_checks, exact_checks} =
+              Enum.split_with(non_empty_checks, fn idx ->
+                match?(%{has_wildcard: true}, elem(pats_tuple, idx))
+              end)
+
+            %{
+              kind: :wildcard,
+              raw_start: anchored_start,
+              raw_end: anchored_end,
+              tokens: collapsed,
+              line_patterns: line_patterns,
+              pats_tuple: pats_tuple,
+              pat_count: length(line_patterns),
+              empty_runs: empty_runs,
+              ordered_checks: wildcard_checks ++ exact_checks,
+              required_literals: required_literals,
+              compiled_runs: compiled_runs
+            }
+        end
       end)
 
     {:ok, branches}
@@ -156,20 +186,38 @@ defmodule SymmetryControl.Archive.ScanGrammar do
 
   # Anchor-only `^$` (no wildcard, no literal segments) matches ONLY an empty
   # field (`""`), NEVER every non-empty field.
-  defp match_branch?(haystack, %{tokens: [], raw_start: true, raw_end: true}) do
+  defp match_branch?(haystack, %{kind: :wildcard, tokens: [], raw_start: true, raw_end: true}) do
     haystack == ""
   end
 
-  defp match_branch?(_haystack, %{tokens: []}), do: true
+  defp match_branch?(_haystack, %{kind: :wildcard, tokens: []}), do: true
 
   # Wildcard-only `.*` with default RE2 anchors:
   # - `^.*$` matches iff haystack contains NO `\n`
   # - `.*`, `^.*`, `.*$` always match (since `.*` can match `""` at start/end)
-  defp match_branch?(haystack, %{tokens: [:wildcard], raw_start: true, raw_end: true}) do
+  defp match_branch?(haystack, %{kind: :wildcard, tokens: [:wildcard], raw_start: true, raw_end: true}) do
     not String.contains?(haystack, "\n")
   end
 
-  defp match_branch?(_haystack, %{tokens: [:wildcard]}), do: true
+  defp match_branch?(_haystack, %{kind: :wildcard, tokens: [:wildcard]}), do: true
+
+  # Literal-only branch (no `.*` wildcard): direct compiled binary match with
+  # exact `^`/`$` boundary checks. Zero line-splitting and zero window loops.
+  defp match_branch?(haystack, %{kind: :literal, raw_start: true, raw_end: true, literal: lit}) do
+    haystack == lit
+  end
+
+  defp match_branch?(haystack, %{kind: :literal, raw_start: true, raw_end: false, literal: lit}) do
+    String.starts_with?(haystack, lit)
+  end
+
+  defp match_branch?(haystack, %{kind: :literal, raw_start: false, raw_end: true, literal: lit}) do
+    String.ends_with?(haystack, lit)
+  end
+
+  defp match_branch?(haystack, %{kind: :literal, raw_start: false, raw_end: false, compiled: compiled}) do
+    :binary.match(haystack, compiled) != :nomatch
+  end
 
   # Default RE2 (non-multiline, non-dotall): `.*` never crosses `\n`, while `^`
   # and `$` anchor to the full string start/end. When the branch contains no
@@ -182,11 +230,37 @@ defmodule SymmetryControl.Archive.ScanGrammar do
   # - `P_1..P_{k-1}` must match `L_{i+1}..L_{i+k-1}` completely (start & end anchored)
   # - `P_k` must match a prefix of `L_{i+k}` (and whole `L_{i+k}` if `$` with no trailing `.*`)
   # This unifies single-line and multi-line literal-LF matching with exact default
-  # RE2 semantics, O(n * (k+1)) linear time, zero backtracking, and zero skipped
-  # overlapping match starts (e.g. `a\nx.*end` vs `a\nx a\nx end` -> `true`).
-  defp match_branch?(haystack, %{raw_start: raw_start, raw_end: raw_end, line_patterns: line_patterns}) do
+  # RE2 semantics, zero backtracking, and zero skipped overlapping match starts
+  # (e.g. `a\nx.*end` vs `a\nx a\nx end` -> `true`).
+  #
+  # For unanchored branches:
+  # - Single-line patterns (`pat_count == 1`) prefilter with the anchor literal
+  #   and test each line once (`O(n)`).
+  # - Multi-line patterns with a non-empty literal anchor jump directly to
+  #   candidate window starts via `:binary.matches/2` on the longest literal
+  #   segment (precompiled) instead of rechecking every start line.
+  # - Multi-line patterns with NO non-empty literal segments (only `.*` and `\n`)
+  #   match via a single O(L) prefix-sum scan of empty-line runs.
+  defp match_branch?(haystack, %{kind: :wildcard, required_literals: req_lits, compiled_runs: compiled_runs} = branch) do
+    if Enum.all?(compiled_runs, fn {_idx, compiled} -> :binary.match(haystack, compiled) != :nomatch end) and
+         Enum.all?(req_lits, fn {_idx, compiled} -> :binary.match(haystack, compiled) != :nomatch end) do
+      match_wildcard_lines?(haystack, branch)
+    else
+      false
+    end
+  end
+
+  defp match_wildcard_lines?(
+         haystack,
+         %{
+           raw_start: raw_start,
+           raw_end: raw_end,
+           line_patterns: line_patterns,
+           pat_count: pat_count,
+           required_literals: required_literals
+         } = branch
+       ) do
     lines = String.split(haystack, "\n")
-    pat_count = length(line_patterns)
     line_count = length(lines)
 
     cond do
@@ -202,19 +276,245 @@ defmodule SymmetryControl.Archive.ScanGrammar do
       raw_end ->
         lines |> Enum.drop(line_count - pat_count) |> match_line_window?(line_patterns)
 
+      pat_count == 1 ->
+        [pat] = line_patterns
+        Enum.any?(lines, &match_line_pattern?(&1, pat))
+
+      required_literals != [] ->
+        match_anchored_windows?(haystack, lines, line_count, branch)
+
       true ->
-        match_any_window?(lines, line_patterns, line_count - pat_count + 1)
+        match_literal_free_windows?(lines, line_count, branch)
     end
   end
 
-  defp match_any_window?(_lines, _patterns, 0), do: false
+  defp match_anchored_windows?(haystack, lines, line_count, %{
+         pats_tuple: pats_tuple,
+         pat_count: pat_count,
+         empty_runs: empty_runs,
+         ordered_checks: ordered_checks,
+         required_literals: required_literals
+       }) do
+    # Pick the rarest single-line required literal in THIS haystack!
+    # Single-line segments never contain `\n`, so `:binary.matches/2` is
+    # guaranteed to hit every line containing that segment (zero missed
+    # overlapping multi-line starts even on periodic runs like `x\nx\nx`!).
+    {anchor_idx, matches} = pick_rarest_anchor(haystack, required_literals)
 
-  defp match_any_window?(lines, patterns, remaining) do
-    if match_line_window?(lines, patterns) do
+    if matches == [] do
+      false
+    else
+      lf_positions = haystack |> :binary.matches("\n") |> Enum.map(&elem(&1, 0))
+      max_start = line_count - pat_count
+      candidates = candidate_starts(matches, lf_positions, anchor_idx, max_start)
+
+      if candidates == [] do
+        false
+      else
+        lines_tuple = List.to_tuple(lines)
+        prefix_tuple = if empty_runs == [], do: nil, else: build_non_empty_prefix(lines)
+
+        Enum.any?(candidates, fn start ->
+          match_empty_runs?(prefix_tuple, start, empty_runs) and
+            match_indexed_checks?(lines_tuple, pats_tuple, start, ordered_checks)
+        end)
+      end
+    end
+  end
+
+  defp pick_rarest_anchor(haystack, required_literals) do
+    required_literals
+    |> Enum.reduce_while(nil, fn {idx, compiled}, best ->
+      matches = :binary.matches(haystack, compiled)
+
+      case {matches, best} do
+        {[], _} ->
+          {:halt, {idx, []}}
+
+        {[_single], _} ->
+          {:halt, {idx, matches}}
+
+        {_, nil} ->
+          {:cont, {idx, matches, length(matches)}}
+
+        {_, {_b_idx, _b_matches, b_len}} ->
+          m_len = length(matches)
+          if m_len < b_len, do: {:cont, {idx, matches, m_len}}, else: {:cont, best}
+      end
+    end)
+    |> case do
+      {idx, matches} -> {idx, matches}
+      {idx, matches, _len} -> {idx, matches}
+    end
+  end
+
+  # Collects unique required literal segments (preferring longest first) as
+  # `{line_idx, compiled_pattern}` pairs for O(n) prefiltering and rarest-anchor
+  # selection.
+  defp collect_required_literals(line_patterns) do
+    line_patterns
+    |> Enum.with_index()
+    |> Enum.flat_map(fn {%{segments: segments}, idx} ->
+      Enum.map(segments, fn seg -> {idx, seg, byte_size(seg)} end)
+    end)
+    |> Enum.uniq_by(fn {_idx, seg, _len} -> seg end)
+    |> Enum.sort_by(fn {_idx, _seg, len} -> -len end)
+    |> Enum.map(fn {idx, seg, _len} -> {idx, :binary.compile_pattern(seg)} end)
+  end
+
+  # Compiles any contiguous run of >= 2 literal-only lines (no `.*` wildcard on
+  # those lines) into a single exact multi-line binary pattern anchored at the
+  # run's starting line index. Note: because `:binary.matches/2` returns
+  # non-overlapping matches, only emit a run as an anchor when it cannot overlap
+  # itself across line boundaries — or equivalently, when every valid occurrence
+  # is non-overlapping. To preserve 100% exact RE2 semantics even on periodic
+  # runs like `x\nx\nx` against `x\nx\nx\nx`, we keep `compiled_runs` strictly
+  # as an O(n) prefilter (necessary condition), and only use single-line
+  # non-overlapping-safe segments (or non-periodic runs) as candidate anchors!
+  defp compile_literal_line_runs(line_patterns) do
+    {runs, cur} =
+      line_patterns
+      |> Enum.with_index()
+      |> Enum.reduce({[], nil}, fn
+        {%{has_wildcard: false, segments: [lit]}, idx}, {acc, nil} ->
+          {acc, {idx, [lit]}}
+
+        {%{has_wildcard: false, segments: []}, _idx}, {acc, {start, lits}} ->
+          {acc, {start, ["" | lits]}}
+
+        {%{has_wildcard: false, segments: [lit]}, _idx}, {acc, {start, lits}} ->
+          {acc, {start, [lit | lits]}}
+
+        {_, _idx}, {acc, nil} ->
+          {acc, nil}
+
+        {_, _idx}, {acc, run} ->
+          {[run | acc], nil}
+      end)
+
+    runs = if cur, do: [cur | runs], else: runs
+
+    runs
+    |> Enum.filter(fn {_start, lits} -> length(lits) >= 2 end)
+    |> Enum.map(fn {start, rev_lits} ->
+      joined = rev_lits |> Enum.reverse() |> Enum.join("\n")
+      {start, joined, byte_size(joined)}
+    end)
+    |> Enum.filter(fn {_start, joined, _len} -> joined != "" end)
+    |> Enum.sort_by(fn {_start, _joined, len} -> -len end)
+    |> Enum.map(fn {start, joined, _len} -> {start, :binary.compile_pattern(joined)} end)
+  end
+
+  # Maps sorted `{pos, _len}` occurrences of the anchor literal to deduplicated
+  # candidate window start indices `line_idx - anchor_idx` in a single O(M + L)
+  # merge pass against the sorted LF byte offsets.
+  defp candidate_starts(matches, lf_positions, anchor_idx, max_start) do
+    {rev_starts, _lfs, _line_idx, _last} =
+      Enum.reduce(matches, {[], lf_positions, 0, -1}, fn {pos, _len}, {acc, lfs, line_idx, last} ->
+        {rem_lfs, next_line_idx} = advance_lf(lfs, pos, line_idx)
+        start = next_line_idx - anchor_idx
+
+        if start >= 0 and start <= max_start and start != last do
+          {[start | acc], rem_lfs, next_line_idx, start}
+        else
+          {acc, rem_lfs, next_line_idx, last}
+        end
+      end)
+
+    Enum.reverse(rev_starts)
+  end
+
+  defp advance_lf([lf_pos | rest], pos, line_idx) when lf_pos < pos do
+    advance_lf(rest, pos, line_idx + 1)
+  end
+
+  defp advance_lf(lfs, _pos, line_idx), do: {lfs, line_idx}
+
+  # Partitions window line checks into:
+  # - contiguous empty-line runs (`segments: []`, `anchored_start: true`, `anchored_end: true`)
+  #   verified in O(1) each via `prefix_tuple`,
+  # - non-trivial pattern line indices (those with non-empty `segments`) checked directly.
+  # Lines with `segments: []` and not both-anchored match any line unconditionally and need no check.
+  defp partition_window_checks(line_patterns) do
+    req_empty =
+      Enum.map(line_patterns, fn
+        %{segments: [], anchored_start: true, anchored_end: true} -> true
+        _ -> false
+      end)
+
+    non_empty_indices =
+      line_patterns
+      |> Enum.with_index()
+      |> Enum.flat_map(fn
+        {%{segments: []}, _idx} -> []
+        {_, idx} -> [idx]
+      end)
+
+    {empty_runs(req_empty), non_empty_indices}
+  end
+
+  defp match_empty_runs?(_prefix_tuple, _start, []), do: true
+
+  defp match_empty_runs?(prefix_tuple, start, runs) do
+    Enum.all?(runs, fn {off, len} ->
+      elem(prefix_tuple, start + off + len) == elem(prefix_tuple, start + off)
+    end)
+  end
+
+  defp match_indexed_checks?(_lines_tuple, _pats_tuple, _start, []), do: true
+
+  defp match_indexed_checks?(lines_tuple, pats_tuple, start, [idx | rest]) do
+    if match_line_pattern?(elem(lines_tuple, start + idx), elem(pats_tuple, idx)) do
+      match_indexed_checks?(lines_tuple, pats_tuple, start, rest)
+    else
+      false
+    end
+  end
+
+  # For multi-line patterns whose every line has `segments: []` (only `.*` and
+  # `\n`), each pattern line either requires `line == ""` (when both start and
+  # end anchored) or matches any line. Note that `P_1..P_{k-1}` are ALWAYS
+  # start+end anchored unless a `.*` appears on that line; specifically,
+  # `P_i` requires empty iff `anchored_start and anchored_end`.
+  # Build a bitmask/count of required empty offsets in O(L) with zero nested
+  # rechecking when all required positions are contiguous, or via prefix sums
+  # over the non-empty line indicator for any contiguous empty runs.
+  defp match_literal_free_windows?(lines, line_count, %{pat_count: pat_count, empty_runs: empty_runs}) do
+    if empty_runs == [] do
       true
     else
-      match_any_window?(tl(lines), patterns, remaining - 1)
+      prefix_tuple = build_non_empty_prefix(lines)
+      max_start = line_count - pat_count
+
+      Enum.any?(0..max_start, fn start ->
+        match_empty_runs?(prefix_tuple, start, empty_runs)
+      end)
     end
+  end
+
+  defp empty_runs(req_empty) do
+    {runs, cur} =
+      req_empty
+      |> Enum.with_index()
+      |> Enum.reduce({[], nil}, fn
+        {true, idx}, {acc, nil} -> {acc, {idx, 1}}
+        {true, _idx}, {acc, {start, len}} -> {acc, {start, len + 1}}
+        {false, _idx}, {acc, nil} -> {acc, nil}
+        {false, _idx}, {acc, run} -> {[run | acc], nil}
+      end)
+
+    runs = if cur, do: [cur | runs], else: runs
+    Enum.reverse(runs)
+  end
+
+  defp build_non_empty_prefix(lines) do
+    {rev_prefix, _sum} =
+      Enum.reduce(lines, {[0], 0}, fn line, {acc, sum} ->
+        next = if line == "", do: sum, else: sum + 1
+        {[next | acc], next}
+      end)
+
+    rev_prefix |> Enum.reverse() |> List.to_tuple()
   end
 
   defp match_line_window?(_lines, []), do: true
@@ -248,7 +548,8 @@ defmodule SymmetryControl.Archive.ScanGrammar do
       %{
         segments: segments,
         anchored_start: req_start and not leading_wild?,
-        anchored_end: req_end and not trailing_wild?
+        anchored_end: req_end and not trailing_wild?,
+        has_wildcard: Enum.member?(collapsed, :wildcard)
       }
     end)
   end

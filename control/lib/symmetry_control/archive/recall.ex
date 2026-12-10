@@ -303,7 +303,7 @@ defmodule SymmetryControl.Archive.Recall do
     if is_integer(args["from_seq"]) and is_integer(args["to_seq"]) and args["to_seq"] < args["from_seq"] do
       error(:bad_request, "invalid_params", "to_seq must be >= from_seq")
     else
-      validate_numeric_cursor(args["cursor"])
+      validate_scan_cursor(args["cursor"])
     end
   end
 
@@ -332,6 +332,18 @@ defmodule SymmetryControl.Archive.Recall do
   end
 
   defp validate_numeric_cursor(_), do: error(:bad_request, "invalid_params", "invalid cursor")
+
+  defp validate_scan_cursor(nil), do: :ok
+  defp validate_scan_cursor(""), do: :ok
+
+  defp validate_scan_cursor("s:" <> rest) do
+    case Integer.parse(rest) do
+      {int, ""} when int >= 1 and int <= @max_pg_int -> :ok
+      _ -> error(:bad_request, "invalid_params", "cursor must be a non-negative 32-bit integer or s:<seq>")
+    end
+  end
+
+  defp validate_scan_cursor(cursor), do: validate_numeric_cursor(cursor)
 
   defp resolve_tool_schema(name, schema) do
     cache_key = {__MODULE__, :tool_schema, name}
@@ -696,15 +708,41 @@ defmodule SymmetryControl.Archive.Recall do
       {:ok, page} ->
         budget = max(@scan_bytes - envelope_reserve(scope) - 96, 128)
         {kept, trimmed?} = Bounds.fit(page.rows, budget, &shrink_row/2)
-        truncated = trimmed? or page.has_more
-        next_cursor = if truncated, do: Integer.to_string(page.offset + length(kept))
-        {:ok, %{"turns" => kept, "truncated" => truncated, "next_cursor" => next_cursor}}
+
+        if page.rows != [] and kept == [] do
+          error(:bad_request, "invalid_params", "response budget cannot fit even a minimal provenance entry")
+        else
+          truncated = trimmed? or page.has_more
+
+          next_cursor =
+            cond do
+              not truncated ->
+                nil
+
+              kept != [] and (trimmed? or is_nil(Map.get(page, :next_seq))) ->
+                case Map.get(page, :cursor_mode) do
+                  :seq -> "s:#{List.last(kept)["turn_seq"] + 1}"
+                  _ -> Integer.to_string(page.offset + length(kept))
+                end
+
+              is_integer(Map.get(page, :next_seq)) ->
+                "s:#{page.next_seq}"
+
+              true ->
+                Integer.to_string(page.offset + length(kept))
+            end
+
+          {:ok, %{"turns" => kept, "truncated" => truncated, "next_cursor" => next_cursor}}
+        end
 
       {:error, :not_found} ->
         error(:not_found, "session_not_found", "session not found")
 
       {:error, :invalid_cursor} ->
         error(:bad_request, "invalid_params", "invalid cursor")
+
+      {:error, :scan_timeout} ->
+        error(:request_timeout, "scan_timeout", "scan budget exhausted before advancing cursor")
 
       {:error, _} ->
         error(:bad_request, "invalid_params", "keyword_or_re2 is not a bounded linear expression")

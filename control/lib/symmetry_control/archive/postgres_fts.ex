@@ -21,7 +21,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
   @snippet_bytes 240
   @outline_preview 120
   @max_pg_int 2_147_483_647
-  @scan_budget_ms 1_500
+  @default_scan_budget_ms 1_500
 
   @impl true
   def search_turns(scope, params) do
@@ -281,7 +281,7 @@ defmodule SymmetryControl.Archive.PostgresFts do
     session_id = params["session_id"] || params["session"]
 
     with {:ok, session_uuid} <- cast_uuid(session_id),
-         {:ok, offset} <- parse_offset(params["cursor"]),
+         {:ok, {cursor_mode, cursor_val}} <- parse_scan_cursor(params["cursor"]),
          {:ok, fun} <- linear_matcher(params["keyword_or_re2"]) do
       case timed_scoped_session(scope, session_uuid) do
         nil ->
@@ -289,10 +289,16 @@ defmodule SymmetryControl.Archive.PostgresFts do
 
         session ->
           incarnation = params["incarnation_seq"] || session["current_incarnation_seq"]
-          from_seq = params["from_seq"] || 1
+          base_from_seq = params["from_seq"] || 1
           to_seq = params["to_seq"] || 2_147_483_647
           limit = clamp_limit(params["limit"], 20)
           role_filter = normalize_role_filter(params["role_filter"])
+
+          {from_seq, offset} =
+            case cursor_mode do
+              :seq -> {max(base_from_seq, cursor_val), 0}
+              :offset -> {base_from_seq, cursor_val}
+            end
 
           {role_clause, role_vals} =
             if role_filter == [] do
@@ -313,18 +319,28 @@ defmodule SymmetryControl.Archive.PostgresFts do
             AND NOT t.is_imported_seed
             #{role_clause}
           ORDER BY t.turn_seq ASC
-          LIMIT 500
+          LIMIT 501
           """
 
-          rows = timed_query(sql, [session_uuid, incarnation, from_seq, to_seq | role_vals])
-          deadline = System.monotonic_time(:millisecond) + @scan_budget_ms
+          raw_rows = timed_query(sql, [session_uuid, incarnation, from_seq, to_seq | role_vals])
+          {rows, batch_has_more} = split_page(raw_rows, 500)
+          clock = scan_clock()
+          deadline = clock.() + scan_budget_ms()
 
-          matched =
-            rows
-            |> filter_with_budget(fun, deadline)
-            |> Enum.drop(offset)
+          {matched_all, resume_seq} = filter_with_budget(rows, fun, deadline, clock)
+          matched = Enum.drop(matched_all, offset)
+          {page_rows, matched_has_more} = split_page(matched, limit)
 
-          {page_rows, has_more} = split_page(matched, limit)
+          batch_next_seq =
+            if batch_has_more and rows != [] do
+              List.last(rows)["turn_seq"] + 1
+            end
+
+          first_seq =
+            case rows do
+              [first | _] -> first["turn_seq"]
+              [] -> nil
+            end
 
           hits =
             Enum.map(page_rows, fn row ->
@@ -338,9 +354,34 @@ defmodule SymmetryControl.Archive.PostgresFts do
               }
             end)
 
-          {:ok, %{rows: hits, has_more: has_more, offset: offset}}
+          next_seq =
+            cond do
+              matched_has_more -> nil
+              is_integer(resume_seq) -> resume_seq
+              is_integer(batch_next_seq) -> batch_next_seq
+              true -> nil
+            end
+
+          cond do
+            hits == [] and is_integer(resume_seq) and is_integer(first_seq) and resume_seq <= first_seq ->
+              {:error, :scan_timeout}
+
+            hits == [] and is_integer(resume_seq) and cursor_mode == :seq and resume_seq <= cursor_val ->
+              {:error, :scan_timeout}
+
+            true ->
+              {:ok,
+               %{
+                 rows: hits,
+                 has_more: matched_has_more or is_integer(next_seq),
+                 offset: offset,
+                 cursor_mode: cursor_mode,
+                 next_seq: next_seq
+               }}
+          end
       end
     else
+      {:error, :invalid_cursor} -> {:error, :invalid_cursor}
       _ -> {:error, :invalid}
     end
   end
@@ -711,20 +752,47 @@ defmodule SymmetryControl.Archive.PostgresFts do
 
   defp snippet(content, query, max_bytes), do: SnippetSpans.snippet(content, query, max_bytes)
 
-  defp filter_with_budget(rows, fun, deadline) do
-    rows
-    |> Enum.reduce_while([], fn row, acc ->
-      if System.monotonic_time(:millisecond) >= deadline do
-        {:halt, acc}
-      else
-        if fun.(row["content_text"] || "", row["tool_name"] || "") do
-          {:cont, [row | acc]}
+  defp filter_with_budget(rows, fun, deadline, clock) do
+    {rev_matched, resume_seq} =
+      Enum.reduce_while(rows, {[], nil}, fn row, {acc, _resume} ->
+        if clock.() >= deadline do
+          {:halt, {acc, row["turn_seq"]}}
         else
-          {:cont, acc}
+          if fun.(row["content_text"] || "", row["tool_name"] || "") do
+            {:cont, {[row | acc], nil}}
+          else
+            {:cont, {acc, nil}}
+          end
         end
-      end
-    end)
-    |> Enum.reverse()
+      end)
+
+    {Enum.reverse(rev_matched), resume_seq}
+  end
+
+  defp scan_budget_ms do
+    Application.get_env(:symmetry_control, :archive_scan_budget_ms, @default_scan_budget_ms)
+  end
+
+  defp scan_clock do
+    Application.get_env(:symmetry_control, :archive_scan_clock) ||
+      fn -> System.monotonic_time(:millisecond) end
+  end
+
+  defp parse_scan_cursor(nil), do: {:ok, {:offset, 0}}
+  defp parse_scan_cursor(""), do: {:ok, {:offset, 0}}
+
+  defp parse_scan_cursor("s:" <> rest) do
+    case Integer.parse(rest) do
+      {int, ""} when int >= 1 and int <= @max_pg_int -> {:ok, {:seq, int}}
+      _ -> {:error, :invalid_cursor}
+    end
+  end
+
+  defp parse_scan_cursor(value) do
+    case parse_offset(value) do
+      {:ok, int} -> {:ok, {:offset, int}}
+      error -> error
+    end
   end
 
   defp linear_matcher(pattern), do: ScanGrammar.compile(pattern)

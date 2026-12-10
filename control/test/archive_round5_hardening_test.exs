@@ -467,6 +467,74 @@ defmodule SymmetryControl.ArchiveRound5HardeningTest do
     assert anchored_lf.("a\nx mid end", "")
     refute anchored_lf.("z\na\nx mid end", "")
     refute anchored_lf.("a\nx mid end\nz", "")
+
+    # Multi-LF literal-free wildcard patterns keep exact RE2 empty-line semantics.
+    assert {:ok, lf_wild} = ScanGrammar.compile(".*\n\n.*")
+    assert lf_wild.("foo\n\nbar", "")
+    refute lf_wild.("foo\nmid\nbar", "")
+    assert lf_wild.("\n\n", "")
+  end
+
+  test "P2-4 (Round 8): adversarial multi-LF literal and mixed scans hit turn 25 well under deadline & deadline exhaustion is explicit",
+       ctx do
+    all_lf = String.duplicate("\n", 32_768)
+    lit_pattern = String.duplicate("\n", 254) <> "x"
+    mixed_pattern = String.duplicate("\n", 248) <> "x.*y"
+    matching_turn = String.duplicate("\n", 260) <> "x middle y"
+    turns = Enum.map(1..24, &turn(&1, all_lf)) ++ [turn(25, matching_turn)]
+
+    {:ok, %{"sessions" => [sess]}} =
+      Ingest.ingest(
+        ctx.instance_cred,
+        body(ctx.instance, ctx.repository, [
+          %{"native_session_id" => "p2-4-r8-late-hit-#{System.unique_integer([:positive])}", "turns" => turns}
+        ])
+      )
+
+    session_id = sess["session_id"]
+
+    scan = fn pat, extra ->
+      Recall.execute(
+        ctx.recall_credential,
+        "symmetry_scan",
+        Map.merge(%{"session_id" => session_id, "keyword_or_re2" => pat}, extra)
+      )
+    end
+
+    for pat <- [lit_pattern, mixed_pattern] do
+      {elapsed_us, res} = :timer.tc(fn -> scan.(pat, %{}) end)
+      assert {:ok, %{"turns" => [%{"turn_seq" => 25}], "truncated" => false, "next_cursor" => nil}} = res
+      assert elapsed_us < 500_000
+    end
+
+    # 3. Scan deadline exhaustion mid-batch MUST NEVER claim `truncated: false, next_cursor: nil`.
+    prev_clock = Application.get_env(:symmetry_control, :archive_scan_clock)
+    prev_budget = Application.get_env(:symmetry_control, :archive_scan_budget_ms)
+    ticks = :atomics.new(1, [])
+
+    try do
+      Application.put_env(:symmetry_control, :archive_scan_budget_ms, 5)
+      Application.put_env(:symmetry_control, :archive_scan_clock, fn -> :atomics.add_get(ticks, 1, 1) end)
+
+      assert {:ok, %{"turns" => [], "truncated" => true, "next_cursor" => "s:5"}} = scan.(lit_pattern, %{})
+
+      Application.delete_env(:symmetry_control, :archive_scan_clock)
+      Application.delete_env(:symmetry_control, :archive_scan_budget_ms)
+
+      assert {:ok, %{"turns" => [%{"turn_seq" => 25}], "truncated" => false, "next_cursor" => nil}} =
+               scan.(lit_pattern, %{"cursor" => "s:5"})
+
+      Application.put_env(:symmetry_control, :archive_scan_budget_ms, 0)
+      assert {:error, %{status: :request_timeout, code: "scan_timeout"}} = scan.(lit_pattern, %{})
+    after
+      if prev_clock,
+        do: Application.put_env(:symmetry_control, :archive_scan_clock, prev_clock),
+        else: Application.delete_env(:symmetry_control, :archive_scan_clock)
+
+      if prev_budget,
+        do: Application.put_env(:symmetry_control, :archive_scan_budget_ms, prev_budget),
+        else: Application.delete_env(:symmetry_control, :archive_scan_budget_ms)
+    end
   end
 
   test "P2-5: PG ts_headline is sole FTS span authority (raft vs aircraft) and literal sentinel bytes cannot spoof spans",
