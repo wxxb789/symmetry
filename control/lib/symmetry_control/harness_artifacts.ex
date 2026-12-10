@@ -21,6 +21,8 @@ defmodule SymmetryControl.HarnessArtifacts do
     model defaultmodel provider thinking thinkinglevel theme servicetier
     hidethinking maxfps motion prepaint notitle spinnerinterval
   )
+  @yaml_null_scalars ["NULL", "Null", "null", "~"]
+  @yaml_timestamp ~r/^\d{4}-\d{1,2}-\d{1,2}(?:[Tt]\d{1,2}:\d{1,2}:\d{1,2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})| \d{1,2}:\d{1,2}:\d{1,2}(?:\.\d{1,9})?)?$/
 
   # --- canonical artifact identity -------------------------------------------
 
@@ -850,6 +852,9 @@ defmodule SymmetryControl.HarnessArtifacts do
     first = :binary.at(val, 0)
 
     cond do
+      val in @yaml_null_scalars or Regex.match?(@yaml_timestamp, val) ->
+        false
+
       first in [?[, ?{, ?|, ?>, ?&, ?*, ?!, ??, ?%, ?@, ?`] ->
         false
 

@@ -35,6 +35,7 @@ defmodule SymmetryControl.MixProject do
       {:ecto_sql, "~> 3.13"},
       {:postgrex, ">= 0.0.0"},
       {:jason, "~> 1.2"},
+      {:earmark_parser, "~> 1.4"},
       {:dns_cluster, "~> 0.3.1"},
       {:bandit, "~> 1.5"},
       {:oban, "~> 2.24"},

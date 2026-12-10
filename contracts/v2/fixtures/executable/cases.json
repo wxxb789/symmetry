@@ -366,6 +366,86 @@
       }
     },
     {
+      "name": "omp-yaml-overlay-indented-comment",
+      "expected_executable": false,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.omp/agent/config.yml",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.yml",
+            "mode": 420,
+            "content_base64": "bW9kZWw6IGEKICAjIGV4cGxhbmF0aW9uCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "omp-yaml-overlay-null-value",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.omp/agent/config.yml",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.yml",
+            "mode": 420,
+            "content_base64": "bW9kZWw6IG51bGwK"
+          }
+        ]
+      }
+    },
+    {
+      "name": "omp-yaml-overlay-timestamp-value",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.omp/agent/config.yml",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.yml",
+            "mode": 420,
+            "content_base64": "bW9kZWw6IDIwMjQtMDEtMDEK"
+          }
+        ]
+      }
+    },
+    {
+      "name": "omp-yaml-overlay-multiline-quoted-value",
+      "expected_executable": true,
+      "artifact": {
+        "id": "a",
+        "kind": "profile",
+        "scope": "team",
+        "target_path": "~/.omp/agent/config.yml",
+        "transport": "skill_directory",
+        "mixed_config": false,
+        "managed_keys": [],
+        "files": [
+          {
+            "path": "config.yml",
+            "mode": 420,
+            "content_base64": "bW9kZWw6ICJmb28KICBiYXIiCg=="
+          }
+        ]
+      }
+    },
+    {
       "name": "omp-json-settings-with-extensions",
       "expected_executable": true,
       "artifact": {
