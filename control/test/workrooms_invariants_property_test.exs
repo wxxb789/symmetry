@@ -1,5 +1,7 @@
 defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
-  use SymmetryControl.DataCase, async: false
+  # The 1,000-run stateful property holds one sandbox owner for its whole runtime, so it needs a
+  # wider connection-ownership window than the 120 s default on a slow shared CI runner.
+  use SymmetryControl.DataCase, async: false, ownership_timeout: 600_000
   use ExUnitProperties
 
   import Ecto.Query
@@ -14,7 +16,7 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
 
   @max_runs 1_000
 
-  @tag timeout: 300_000
+  @tag timeout: 900_000
   test "stateful invariants I1-I4 over generated valid room and switch sequences" do
     check all(
             max_hops <- integer(0..5),
