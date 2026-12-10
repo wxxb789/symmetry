@@ -13,6 +13,7 @@ defmodule SymmetryControl.Worktrees do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
+  alias SymmetryControl.Workrooms.Query
 
   @active_run_states ["claimed", "running", "stopping"]
 
@@ -153,6 +154,7 @@ defmodule SymmetryControl.Worktrees do
 
         %{
           instance_id: instance_id,
+          team_id: uuid_text(instance.team_id),
           accepted_at: now,
           registered_worktrees: length(worktrees),
           bundle: current_bundle_summary(instance.team_id)
@@ -165,122 +167,134 @@ defmodule SymmetryControl.Worktrees do
 
   @spec claim(map(), Credential.t()) :: {:ok, map()} | {:error, term()}
   def claim(attrs, %Credential{kind: :instance_token, instance_id: instance_id}) do
-    Repo.transaction(fn ->
-      instance = instance_row!(instance_id)
-      # Canonical lock ordering: task (if bound) -> worktree -> run -> claim (R2 Snapshot P1 & DB-order P2).
-      # Locking task before worktree matches SnapshotRelay and Admission, preventing any
-      # lock-inversion deadlock while guaranteeing task.worktree_id / host_instance_id are
-      # revalidated under both the task lock and the physical worktree row lock even when
-      # no worktree_claims row exists yet!
-      lock_task_for_run!(attrs["owner_run_id"])
-      worktree = worktree_row!(instance.id, attrs["local_worktree_id"])
-      run = authoritative_run_row!(instance.id, attrs["owner_run_id"])
+    result =
+      Repo.transaction(fn ->
+        instance = instance_row!(instance_id)
+        # Canonical lock ordering: task (if bound) -> worktree -> run -> claim (R2 Snapshot P1 & DB-order P2).
+        # Locking task before worktree matches SnapshotRelay and Admission, preventing any
+        # lock-inversion deadlock while guaranteeing task.worktree_id / host_instance_id are
+        # revalidated under both the task lock and the physical worktree row lock even when
+        # no worktree_claims row exists yet!
+        lock_task_for_run!(attrs["owner_run_id"])
+        worktree = worktree_row!(instance.id, attrs["local_worktree_id"])
+        run = authoritative_run_row!(instance.id, attrs["owner_run_id"])
 
-      if run.state not in @active_run_states, do: Repo.rollback(:run_not_active)
-      # The authoritative run decides whether a writer claim is admissible at all.
-      if run.access_mode != "writer", do: Repo.rollback(:run_not_writer)
-      validate_run_authority!(run, worktree.id, attrs)
+        if run.state not in @active_run_states, do: Repo.rollback(:run_not_active)
+        # The authoritative run decides whether a writer claim is admissible at all.
+        if run.access_mode != "writer", do: Repo.rollback(:run_not_writer)
+        validate_run_authority!(run, worktree.id, attrs)
 
-      claim = lock_claim(instance.id, worktree.id) || insert_claim!(instance.id, worktree.id)
-      owner_run = dump_uuid(attrs["owner_run_id"])
-      owner_fence = build_owner_fence(run, attrs)
-      reserved? = SymmetryControl.Workrooms.Support.relay_reserved?(instance.id, worktree.id)
+        claim = lock_claim(instance.id, worktree.id) || insert_claim!(instance.id, worktree.id)
+        owner_run = dump_uuid(attrs["owner_run_id"])
+        owner_fence = build_owner_fence(run, attrs)
+        reserved? = SymmetryControl.Workrooms.Support.relay_reserved?(instance.id, worktree.id)
 
-      cond do
-        reserved? ->
-          Repo.rollback(:worktree_claim_conflict)
+        cond do
+          reserved? ->
+            Repo.rollback(:worktree_claim_conflict)
 
-        # A stop-fenced or switch-owned claim is never overwritten by a turn claim.
-        not is_nil(claim.fenced_until_stop_of_run_id) ->
-          Repo.rollback(:worktree_claim_conflict)
+          # A stop-fenced or switch-owned claim is never overwritten by a turn claim.
+          not is_nil(claim.fenced_until_stop_of_run_id) ->
+            Repo.rollback(:worktree_claim_conflict)
 
-        not is_nil(claim.active_switch_id) ->
-          Repo.rollback(:worktree_claim_conflict)
+          not is_nil(claim.active_switch_id) ->
+            Repo.rollback(:worktree_claim_conflict)
 
-        is_nil(claim.owner_run_id) or same_claim_owner?(claim, owner_run, owner_fence) ->
-          lock_version = (claim.lock_version || 1) + 1
-          # Bind harness_session_id on first authoritative writer claim if unset.
-          if is_nil(run.harness_session_id) do
+          is_nil(claim.owner_run_id) or same_claim_owner?(claim, owner_run, owner_fence) ->
+            lock_version = (claim.lock_version || 1) + 1
+            # Bind harness_session_id on first authoritative writer claim if unset.
+            if is_nil(run.harness_session_id) do
+              Repo.update_all(
+                from(r in "runs", where: r.id == ^run.id and is_nil(r.harness_session_id)),
+                set: [harness_session_id: attrs["owner_session_id"], updated_at: now()]
+              )
+            end
+
             Repo.update_all(
-              from(r in "runs", where: r.id == ^run.id and is_nil(r.harness_session_id)),
-              set: [harness_session_id: attrs["owner_session_id"], updated_at: now()]
+              from(c in "worktree_claims",
+                where: c.instance_id == ^instance.id and c.worktree_id == ^worktree.id
+              ),
+              set: [
+                owner_run_id: owner_run,
+                owner_fence: owner_fence,
+                fenced_until_stop_of_run_id: nil,
+                lock_version: lock_version,
+                updated_at: now()
+              ]
             )
-          end
 
-          Repo.update_all(
-            from(c in "worktree_claims",
-              where: c.instance_id == ^instance.id and c.worktree_id == ^worktree.id
-            ),
-            set: [
-              owner_run_id: owner_run,
-              owner_fence: owner_fence,
-              fenced_until_stop_of_run_id: nil,
-              lock_version: lock_version,
-              updated_at: now()
-            ]
-          )
+            ack(
+              instance_id,
+              worktree.id,
+              attrs,
+              "writer",
+              lock_version,
+              if(is_nil(claim.owner_run_id), do: "updated", else: "retained")
+            )
 
-          ack(
-            instance_id,
-            worktree.id,
-            attrs,
-            "writer",
-            lock_version,
-            if(is_nil(claim.owner_run_id), do: "updated", else: "retained")
-          )
+          true ->
+            Repo.rollback(:worktree_claim_conflict)
+        end
+      end)
 
-        true ->
-          Repo.rollback(:worktree_claim_conflict)
-      end
-    end)
+    with {:ok, ack_payload} <- result do
+      Query.broadcast_room_state_for_worktree(instance_id, ack_payload.worktree_id)
+      {:ok, ack_payload}
+    end
   end
 
   def claim(_attrs, _credential), do: {:error, :unauthorized}
 
   @spec release(map(), Credential.t()) :: {:ok, map()} | {:error, term()}
   def release(attrs, %Credential{kind: :instance_token, instance_id: instance_id}) do
-    Repo.transaction(fn ->
-      instance = instance_row!(instance_id)
-      worktree = worktree_row!(instance.id, attrs["local_worktree_id"])
-      claim = lock_claim(instance.id, worktree.id)
-      owner_run = dump_uuid(attrs["owner_run_id"])
+    result =
+      Repo.transaction(fn ->
+        instance = instance_row!(instance_id)
+        worktree = worktree_row!(instance.id, attrs["local_worktree_id"])
+        claim = lock_claim(instance.id, worktree.id)
+        owner_run = dump_uuid(attrs["owner_run_id"])
 
-      cond do
-        is_nil(claim) ->
-          ack(instance_id, worktree.id, attrs, "unclaimed", 1, "released")
+        cond do
+          is_nil(claim) ->
+            ack(instance_id, worktree.id, attrs, "unclaimed", 1, "released")
 
-        is_nil(claim.owner_run_id) ->
-          ack(instance_id, worktree.id, attrs, "unclaimed", claim.lock_version, "released")
+          is_nil(claim.owner_run_id) ->
+            ack(instance_id, worktree.id, attrs, "unclaimed", claim.lock_version, "released")
 
-        claim.owner_run_id != owner_run ->
-          Repo.rollback(:worktree_claim_conflict)
+          claim.owner_run_id != owner_run ->
+            Repo.rollback(:worktree_claim_conflict)
 
-        not release_matches_fence?(claim.owner_fence, attrs) ->
-          Repo.rollback(:worktree_claim_conflict)
+          not release_matches_fence?(claim.owner_fence, attrs) ->
+            Repo.rollback(:worktree_claim_conflict)
 
-        # A switch handoff owns this fence; only its stop-proof receipt clears it.
-        not is_nil(claim.active_switch_id) or not is_nil(claim.fenced_until_stop_of_run_id) ->
-          Repo.rollback(:worktree_claim_conflict)
+          # A switch handoff owns this fence; only its stop-proof receipt clears it.
+          not is_nil(claim.active_switch_id) or not is_nil(claim.fenced_until_stop_of_run_id) ->
+            Repo.rollback(:worktree_claim_conflict)
 
-        true ->
-          lock_version = claim.lock_version + 1
+          true ->
+            lock_version = claim.lock_version + 1
 
-          Repo.update_all(
-            from(c in "worktree_claims",
-              where: c.instance_id == ^instance.id and c.worktree_id == ^worktree.id
-            ),
-            set: [
-              owner_run_id: nil,
-              owner_fence: nil,
-              fenced_until_stop_of_run_id: nil,
-              lock_version: lock_version,
-              updated_at: now()
-            ]
-          )
+            Repo.update_all(
+              from(c in "worktree_claims",
+                where: c.instance_id == ^instance.id and c.worktree_id == ^worktree.id
+              ),
+              set: [
+                owner_run_id: nil,
+                owner_fence: nil,
+                fenced_until_stop_of_run_id: nil,
+                lock_version: lock_version,
+                updated_at: now()
+              ]
+            )
 
-          ack(instance_id, worktree.id, attrs, "unclaimed", lock_version, "released")
-      end
-    end)
+            ack(instance_id, worktree.id, attrs, "unclaimed", lock_version, "released")
+        end
+      end)
+
+    with {:ok, ack_payload} <- result do
+      Query.broadcast_room_state_for_worktree(instance_id, ack_payload.worktree_id)
+      {:ok, ack_payload}
+    end
   end
 
   def release(_attrs, _credential), do: {:error, :unauthorized}

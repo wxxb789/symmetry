@@ -69,17 +69,38 @@ defmodule SymmetryControlWeb.ArchiveController do
   end
 
   def approve(conn, %{"revision_id" => revision_id}) do
-    respond_lifecycle(conn, Lifecycle.approve(conn.assigns.credential, revision_id))
+    case decode_optional_map(conn) do
+      {:ok, decoded} ->
+        respond_lifecycle(
+          conn,
+          Lifecycle.approve(conn.assigns.credential, revision_id, Map.put(decoded, :require_cas, true))
+        )
+
+      {:error, code, message} ->
+        ContractRequest.malformed(conn, code, message)
+    end
   end
 
   def reject(conn, %{"revision_id" => revision_id}) do
-    respond_lifecycle(conn, Lifecycle.reject(conn.assigns.credential, revision_id))
+    case decode_optional_map(conn) do
+      {:ok, decoded} ->
+        respond_lifecycle(
+          conn,
+          Lifecycle.reject(conn.assigns.credential, revision_id, Map.put(decoded, :require_cas, true))
+        )
+
+      {:error, code, message} ->
+        ContractRequest.malformed(conn, code, message)
+    end
   end
 
   def supersede(conn, %{"note_id" => note_id}) do
     with {:ok, decoded} <- ContractRequest.decode_map(conn),
          by_note_id when is_binary(by_note_id) <- decoded["by_note_id"] do
-      respond_lifecycle(conn, Lifecycle.supersede(conn.assigns.credential, note_id, by_note_id))
+      respond_lifecycle(
+        conn,
+        Lifecycle.supersede(conn.assigns.credential, note_id, by_note_id, Map.put(decoded, :require_cas, true))
+      )
     else
       {:error, code, message} -> ContractRequest.malformed(conn, code, message)
       _ -> error(conn, :bad_request, "invalid_request")
@@ -89,7 +110,10 @@ defmodule SymmetryControlWeb.ArchiveController do
   def edit(conn, %{"note_id" => note_id}) do
     case ContractRequest.decode_map(conn) do
       {:ok, decoded} when is_map(decoded) ->
-        respond_lifecycle(conn, Lifecycle.edit(conn.assigns.credential, note_id, decoded))
+        respond_lifecycle(
+          conn,
+          Lifecycle.edit(conn.assigns.credential, note_id, Map.put(decoded, :require_cas, true))
+        )
 
       {:error, code, message} ->
         ContractRequest.malformed(conn, code, message)
@@ -109,7 +133,19 @@ defmodule SymmetryControlWeb.ArchiveController do
   defp respond_lifecycle(conn, {:error, :revision_quarantined}), do: error(conn, :conflict, "revision_quarantined")
   defp respond_lifecycle(conn, {:error, :revision_rejected}), do: error(conn, :conflict, "revision_rejected")
   defp respond_lifecycle(conn, {:error, :revision_superseded}), do: error(conn, :conflict, "revision_superseded")
+  defp respond_lifecycle(conn, {:error, :version_conflict}), do: error(conn, :conflict, "version_conflict")
+  defp respond_lifecycle(conn, {:error, :disposition_conflict}), do: error(conn, :conflict, "disposition_conflict")
   defp respond_lifecycle(conn, {:error, reason}), do: error(conn, :unprocessable_entity, Atom.to_string(reason))
+
+  defp decode_optional_map(conn) do
+    raw = conn.assigns[:raw_body] || ""
+
+    if String.trim(raw) == "" do
+      {:ok, %{}}
+    else
+      ContractRequest.decode_map(conn)
+    end
+  end
 
   defp ingest_error(conn, :instance_mismatch), do: error(conn, :forbidden, "instance_mismatch")
   defp ingest_error(conn, :not_instance), do: error(conn, :forbidden, "unauthorized_credential_class")

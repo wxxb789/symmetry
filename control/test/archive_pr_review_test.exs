@@ -88,7 +88,12 @@ defmodule SymmetryControl.ArchivePrReviewTest do
   end
 
   test "a scanned body still edits the note", ctx do
-    conn = note_post(ctx, "edit", ~s({"body_markdown":"reviewed body","title":"reviewed"}))
+    conn =
+      note_post(
+        ctx,
+        "edit",
+        ~s({"body_markdown":"reviewed body","title":"reviewed","expected_lock_version":1,"base_revision_id":"#{ctx.revision_id}"})
+      )
 
     assert conn.status == 200
     assert Repo.aggregate(from(r in MemoryRevision, where: r.note_id == ^ctx.note_id), :count) == 2

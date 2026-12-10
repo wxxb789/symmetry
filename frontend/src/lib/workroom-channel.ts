@@ -1,27 +1,43 @@
-import { jsonByteSize, LruSet, utf8ByteLength } from "./lru.ts";
+import { HiddenBuffers } from "./hidden-buffers.ts";
+import { jsonByteSize, LruSet } from "./lru.ts";
+import {
+  applyApprovalStateEvent,
+  isSwitchSettled,
+  latestLocalSwitchId,
+  switchProgressFromEvent,
+  switchProgressFromProjection,
+  upsertSwitchProgress,
+  type FidelityReceiptView,
+  type SwitchProgressEntry,
+} from "./switch-receipt.ts";
 import {
   driverOf,
   redactionOf,
+  type ActiveRunProjection,
   type CommandReceipt,
   type CommandRejection,
   type DriverState,
   type EventsPage,
+  type GddStageProjection,
   type JoinDelta,
   type JoinReply,
   type JoinSnapshot,
+  type LatestSwitchProjection,
+  type PendingApprovalProjection,
   type RoomEvent,
+  type RoomProjection,
+  type RoomStateUpdated,
   type SequencedFrame,
   type TakeoverOutcome,
   type TokenDelta,
   type TurnRef,
+  type TurnStarted,
+  type WorktreeDiffProjection,
 } from "./wire-schemas.ts";
 
 export const OUT_OF_ORDER_CAP = 64;
 export const GAP_TIMEOUT_MS = 250;
 export const FINALIZED_TURNS_CAP = 2048;
-/** Aggregate bytes and chunks held for all turns while the tab is hidden. */
-export const HIDDEN_BUFFER_CAP_BYTES = 256 * 1024;
-export const HIDDEN_BUFFER_MAX_CHUNKS = 4096;
 export const WINDOW_MAX_EVENTS = 600;
 export const WINDOW_MAX_BYTES = 8 * 1024 * 1024;
 const JOIN_BUFFER_CAP = 1024;
@@ -35,7 +51,7 @@ export type TimelineEntry =
   | { readonly type: "event"; readonly key: string; readonly seq: number; readonly event: RoomEvent; readonly bytes: number }
   | { readonly type: "tombstone"; readonly key: string; readonly seq: number; readonly bytes: number };
 
-export type CommandKind = "post_message" | "take_driver" | "pause_takeover" | "approve_tool" | "switch_agent";
+export type CommandKind = "post_message" | "take_driver" | "pause_takeover" | "approve_tool" | "switch_agent" | "update_plan_item";
 /** `unknown`: the push timed out, so whether Control applied it is unknown until a retry reads it back. */
 export type CommandStatus = "pending" | "unknown" | "synced" | "rejected";
 
@@ -50,7 +66,11 @@ export interface CommandEntry {
   /** Mode 3 external-effect outcome reported with a takeover receipt. */
   readonly outcome: TakeoverOutcome | null;
   readonly seq: number | null;
+  /** Authoritative `switch_id` returned when Control accepts `switch_agent` (P1-05). */
+  readonly switchId?: string | null | undefined;
 }
+
+export type { SwitchProgressEntry };
 
 export interface StreamBuffer {
   readonly key: TurnKey;
@@ -69,6 +89,8 @@ export interface ChannelHost {
   cancelGapTimer(): void;
   /** `GET /api/v2/workrooms/:id/events?after_seq=&to_seq=`; the page goes to `applyCatchUp`. */
   fetchGap(afterSeq: number, toSeq: number): void;
+  /** `room:get_switch` exact durable readback for one tracked switch; the record goes to `applySwitchReadback`. */
+  fetchSwitch(switchId: string): void;
 }
 
 /** Identifies the join, window and redaction state a history request was issued against. */
@@ -89,18 +111,9 @@ export type DeltaOutcome = "applied" | "coalesced" | "duplicate" | "inactive" | 
 
 type JoinBuffered =
   | { readonly t: "frame"; readonly frame: SequencedFrame }
-  | { readonly t: "started"; readonly ref: TurnRef }
+  | { readonly t: "started"; readonly ref: TurnStarted }
   | { readonly t: "delta"; readonly delta: TokenDelta }
   | { readonly t: "ended"; readonly ref: TurnRef };
-
-interface HiddenBuffer {
-  readonly chunks: string[];
-  bytes: number;
-  lastChunkSeq: number;
-  incomplete: boolean;
-  readonly runId: string;
-  readonly turnId: string;
-}
 
 const isTombstone = (frame: SequencedFrame): frame is Extract<SequencedFrame, { kind: "quarantined_tombstone" }> =>
   frame.kind === "quarantined_tombstone";
@@ -111,6 +124,12 @@ function toEntry(frame: SequencedFrame): TimelineEntry {
   const bytes = ENTRY_OVERHEAD_BYTES + jsonByteSize(frame);
   if (isTombstone(frame)) return { type: "tombstone", key: frame.redacted_event_id, seq: frame.seq, bytes };
   return { type: "event", key: frame.id, seq: frame.seq, event: frame, bytes };
+}
+
+function parseReportedAtMs(diff: WorktreeDiffProjection | null | undefined): number | null {
+  if (diff?.reported_at == null || diff.reported_at === "") return null;
+  const ms = Date.parse(diff.reported_at);
+  return Number.isFinite(ms) ? ms : null;
 }
 
 /** The frames `keep` selects, ascending; null when they do not form one contiguous run. */
@@ -131,6 +150,29 @@ export class WorkroomChannel {
   plan: unknown = null;
   /** Snapshot `worktree_claim` (writer-lock telemetry). */
   worktreeClaim: unknown = null;
+  /** Authoritative daemon-reported worktree diff projection (snapshot + `room:diff_updated`). */
+  diff: WorktreeDiffProjection | null = null;
+  /** Authoritative GDD stage projection including frozen `subject_commit_oid` and stage state. */
+  gddStage: GddStageProjection | null = null;
+  /** Authoritative active runs (`writer` vs `readonly` access modes). */
+  activeRuns: readonly ActiveRunProjection[] = [];
+  /** True once authoritative `active_runs` has been loaded from snapshot or live `room:state_updated`. */
+  activeRunsLoaded = false;
+  /** Authoritative pending native tool approvals in this workroom. */
+  pendingApprovals: readonly PendingApprovalProjection[] = [];
+  /** True once authoritative `pending_approvals` has been loaded from snapshot or live `approval_state`. */
+  pendingApprovalsLoaded = false;
+  /** Monotonic projection version accepted from cold/warm join or live `room:state_updated` (P1-05, P2-02). */
+  projectionVersion = 0;
+  /** Bounded viewport-independent switch progress map keyed by `switch_id` (R4-P3-01, immutable reference per update). */
+  switchProgress: ReadonlyMap<string, SwitchProgressEntry> = new Map();
+  /**
+   * Local switch IDs not yet settled (aborted or resume proof known), read back exactly after every join
+   * (P1-05). Tracked apart from the bounded `switchProgress` ring so eviction never re-reads settled ones (R4-P3-01).
+   */
+  readonly pendingSwitchIds = new Set<string>();
+  /** Latest switch receipt seen across the room regardless of viewport trimming. */
+  latestSwitchReceipt: FidelityReceiptView | null = null;
   /** Timeline window, ascending by seq (<= WINDOW_MAX_EVENTS and <= WINDOW_MAX_BYTES). */
   entries: TimelineEntry[] = [];
   windowBytes = 0;
@@ -161,10 +203,15 @@ export class WorkroomChannel {
   private catchUpInFlight = false;
   private joinBuffer: JoinBuffered[] = [];
   private joinBufferOverflowed = false;
-  private readonly hiddenBuffers = new Map<TurnKey, HiddenBuffer>();
-  private hiddenBytes = 0;
-  private hiddenChunks = 0;
+  private readonly hiddenBuffers = new HiddenBuffers();
   private readonly dirtyStreams = new Set<TurnKey>();
+  /** Per-field sequence/version fences for cross-stream ordering (P2-02). */
+  private planSeq = 0;
+  private approvalsSeq = 0;
+  private diffReportedAtMs: number | null = null;
+  /** Projection version of the installed Diff; reset per join so only this join's live updates can outrank it. */
+  private diffVersion = 0;
+  private readonly liveStartedTurns = new Map<TurnKey, number | null>();
 
   constructor(private readonly host: ChannelHost) {}
 
@@ -195,6 +242,9 @@ export class WorkroomChannel {
       this.resnapshot();
       return;
     }
+    // P1-05: A newer handoff can replace `latest_switch` and push a tracked switch's receipts out
+    // of `recent_events`; read each unsettled local switch back exactly by `switch_id`.
+    for (const switchId of this.pendingSwitchIds) this.host.fetchSwitch(switchId);
     for (const item of buffered) {
       if (item.t === "frame") this.receiveFrame(item.frame);
       else if (item.t === "started") this.receiveTurnStarted(item.ref);
@@ -252,14 +302,17 @@ export class WorkroomChannel {
     if (this.phase === "live" && this.pendingOutOfOrder.size > 0) this.resnapshot();
   }
 
-  receiveTurnStarted(ref: TurnRef): void {
+  receiveTurnStarted(ref: TurnStarted): void {
     if (this.phase === "joining") {
       this.bufferDuringJoin({ t: "started", ref });
       return;
     }
     const key = turnKey(ref.run_id, ref.turn_id);
     if (this.finalizedTurns.has(key) || this.activeTurns.has(key)) return;
+    // P2-02: A start observed before the authoritative join/state baseline cannot reopen the turn.
+    if (ref.projection_version !== undefined && ref.projection_version < this.projectionVersion) return;
     this.activeTurns.add(key);
+    this.liveStartedTurns.set(key, ref.projection_version ?? null);
     this.revision += 1;
   }
 
@@ -271,6 +324,73 @@ export class WorkroomChannel {
     this.finalize(turnKey(ref.run_id, ref.turn_id));
   }
 
+  /** Live `room:diff_updated`; a versioned update is ordered against join and state Diffs by `projection_version`. */
+  receiveDiffUpdated(next: WorktreeDiffProjection, projectionVersion?: number): void {
+    if (projectionVersion !== undefined) {
+      if (projectionVersion < this.diffVersion) return;
+      this.diffVersion = projectionVersion;
+    }
+    if (this.adoptDiff(next, projectionVersion !== undefined)) this.revision += 1;
+  }
+
+  /**
+   * Applies authoritative live `room:state_updated` broadcasts (P1-05, P2-02, P2-03),
+   * enforcing BOTH `projection_version` monotonicity AND cross-stream fences (`cut_seq`
+   * against sequenced Plan/approvals events, `reported_at` against `room:diff_updated`,
+   * and `projection_version` against live `run:turn_started` announcements).
+   */
+  receiveRoomStateUpdated(update: RoomStateUpdated): void {
+    if (update.projection_version !== undefined) {
+      if (update.projection_version < this.projectionVersion) return;
+      this.projectionVersion = update.projection_version;
+    }
+    const stateCutSeq = update.cut_seq;
+    const stateVersion = update.projection_version ?? null;
+    const canApplyPlan =
+      stateCutSeq === undefined
+        ? this.planSeq === 0
+        : stateCutSeq >= this.planSeq && stateCutSeq >= this.contiguousSeq;
+    const canApplyApprovals =
+      stateCutSeq === undefined
+        ? this.approvalsSeq === 0
+        : stateCutSeq >= this.approvalsSeq && stateCutSeq >= this.contiguousSeq;
+
+    if ("worktree_claim" in update) {
+      this.worktreeClaim = update.worktree_claim ?? null;
+    }
+    if (update.active_runs !== undefined) {
+      this.activeRuns = update.active_runs;
+      this.activeRunsLoaded = true;
+    }
+    if ("gdd_stage" in update) {
+      this.gddStage = update.gdd_stage ?? null;
+    }
+    if ("plan" in update && update.plan !== undefined && canApplyPlan) {
+      this.plan = update.plan;
+      if (stateCutSeq !== undefined) this.planSeq = Math.max(this.planSeq, stateCutSeq);
+    }
+    if ("diff" in update && update.diff !== undefined) {
+      // P2-02: An older full state (including `diff: null`) never replaces a newer live Diff.
+      if (stateVersion === null) this.adoptDiff(update.diff ?? null, false);
+      else if (stateVersion >= this.diffVersion) {
+        this.diffVersion = stateVersion;
+        this.adoptDiff(update.diff ?? null, true);
+      }
+    }
+    if (update.pending_approvals !== undefined && canApplyApprovals) {
+      this.pendingApprovals = update.pending_approvals;
+      this.pendingApprovalsLoaded = true;
+      if (stateCutSeq !== undefined) this.approvalsSeq = Math.max(this.approvalsSeq, stateCutSeq);
+    }
+    if (update.latest_switch !== undefined && update.latest_switch !== null) {
+      this.reconcileLatestSwitch(update.latest_switch);
+    }
+    if (update.active_turns !== undefined) {
+      this.reconcileActiveTurns(update.active_turns, stateVersion, false);
+    }
+    this.revision += 1;
+  }
+
   /** Admits only the next `chunk_seq` of an active turn; a forward jump marks the stream incomplete. */
   receiveTokenDelta(delta: TokenDelta): DeltaOutcome {
     if (this.phase === "joining") {
@@ -280,7 +400,12 @@ export class WorkroomChannel {
     const key = turnKey(delta.run_id, delta.turn_id);
     if (this.finalizedTurns.has(key)) return "finalized";
     if (!this.activeTurns.has(key)) return "inactive";
-    if (this.hidden) return this.coalesceHidden(key, delta);
+    if (this.hidden) {
+      if (this.needsSnapshotOnVisible) return "overflow";
+      const outcome = this.hiddenBuffers.coalesce(key, delta, this.streamingBuffers.get(key));
+      if (outcome === "overflow") this.needsSnapshotOnVisible = true;
+      return outcome;
+    }
     const buffer = this.streamingBuffers.get(key);
     const last = buffer?.lastChunkSeq ?? 0;
     if (delta.chunk_seq <= last) return "duplicate";
@@ -310,8 +435,7 @@ export class WorkroomChannel {
     }
     const overflowed = this.needsSnapshotOnVisible;
     this.needsSnapshotOnVisible = false;
-    const buffers = [...this.hiddenBuffers.entries()];
-    this.clearHiddenBuffers();
+    const buffers = this.hiddenBuffers.take();
     if (overflowed) {
       this.resnapshot();
       return;
@@ -339,7 +463,7 @@ export class WorkroomChannel {
       return retried;
     }
     const body = typeof payload["body"] === "string" ? payload["body"] : null;
-    const entry: CommandEntry = { clientMsgId, kind, payload, body, status: "pending", reason: null, outcome: null, seq: null };
+    const entry: CommandEntry = { clientMsgId, kind, payload, body, status: "pending", reason: null, outcome: null, seq: null, switchId: null };
     this.commands.set(clientMsgId, entry);
     this.revision += 1;
     return entry;
@@ -352,7 +476,7 @@ export class WorkroomChannel {
   restoreCommand(kind: CommandKind, clientMsgId: string, payload: Readonly<Record<string, unknown>>): void {
     if (this.commands.has(clientMsgId)) return;
     const body = typeof payload["body"] === "string" ? payload["body"] : null;
-    this.commands.set(clientMsgId, { clientMsgId, kind, payload, body, status: "unknown", reason: null, outcome: null, seq: null });
+    this.commands.set(clientMsgId, { clientMsgId, kind, payload, body, status: "unknown", reason: null, outcome: null, seq: null, switchId: null });
     this.revision += 1;
   }
 
@@ -367,14 +491,32 @@ export class WorkroomChannel {
   commandAccepted(receipt: CommandReceipt): void {
     const entry = this.commands.get(receipt.client_msg_id);
     if (entry === undefined || entry.status === "rejected") return;
+    const switchId = receipt.switch_id ?? entry.switchId ?? null;
     this.commands.set(receipt.client_msg_id, {
       ...entry,
       status: "synced",
       seq: receipt.seq ?? entry.seq,
       outcome: receipt.intent_outcome ?? entry.outcome,
+      switchId,
     });
+    if (entry.kind === "switch_agent" && switchId !== null) {
+      if (entry.switchId !== switchId) {
+        const progress = this.switchProgress.get(switchId);
+        if (!isSwitchSettled(progress)) this.pendingSwitchIds.add(switchId);
+        if (progress === undefined) this.recordSwitchProgress({ switchId, status: "initiated", seq: receipt.seq ?? entry.seq });
+      }
+      // P1-05: A replayed receipt (same-id retry after a lost ACK) may hide progress made meanwhile.
+      if (receipt.replayed === true && this.pendingSwitchIds.has(switchId)) this.host.fetchSwitch(switchId);
+    }
     if (receipt.driver !== undefined) this.adoptDriver(receipt.driver);
     this.revision += 1;
+  }
+
+  /** Exact durable record for a tracked switch (`room:get_switch`); never regresses a newer status. */
+  applySwitchReadback(record: LatestSwitchProjection): void {
+    const before = this.switchProgress;
+    this.recordSwitchProgress(switchProgressFromProjection(record));
+    if (this.switchProgress !== before) this.revision += 1;
   }
 
   commandRejected(rejection: CommandRejection): void {
@@ -461,6 +603,7 @@ export class WorkroomChannel {
     this.phase = "joining";
     this.joinBuffer = [];
     this.joinBufferOverflowed = false;
+    this.diffVersion = 0;
     this.clearGapState();
     this.host.join(afterSeq, this.redactionVersion);
   }
@@ -498,9 +641,34 @@ export class WorkroomChannel {
     this.contiguousSeq = S;
     this.maxSeenSeq = S;
     this.redactionVersion = snapshot.redaction_version;
+    // P1-05: Reset the projection baseline cleanly to the newly joined server's
+    // authoritative projection_version (never retaining a stale pre-restart high-water mark).
+    this.projectionVersion = snapshot.projection_version ?? 0;
+    this.planSeq = S;
+    this.approvalsSeq = S;
     this.driver = snapshot.driver;
     this.plan = snapshot.plan;
     this.worktreeClaim = snapshot.worktree_claim;
+    this.adoptJoinDiff(snapshot.diff ?? null, snapshot.projection_version);
+    this.gddStage =
+      snapshot.gdd_stage_detail ??
+      (snapshot.gdd_stage === null
+        ? null
+        : { stage: snapshot.gdd_stage, state: "pending", mode_generation: snapshot.driver?.mode_generation ?? 1 });
+    if (snapshot.active_runs !== undefined) {
+      this.activeRuns = snapshot.active_runs;
+      this.activeRunsLoaded = true;
+    } else {
+      this.activeRuns = [];
+      this.activeRunsLoaded = false;
+    }
+    if (snapshot.pending_approvals !== undefined) {
+      this.pendingApprovals = snapshot.pending_approvals;
+      this.pendingApprovalsLoaded = true;
+    } else {
+      this.pendingApprovals = [];
+      this.pendingApprovalsLoaded = false;
+    }
     this.entries = snapshot.recent_events
       .filter((frame) => frame.seq <= S)
       .toSorted((a, b) => a.seq - b.seq)
@@ -511,10 +679,13 @@ export class WorkroomChannel {
     this.followTail = true;
     this.trimWindow("start");
     for (const ref of snapshot.finalized_turns) this.finalizedTurns.add(turnKey(ref.run_id, ref.turn_id));
+    if (snapshot.latest_switch != null) {
+      this.reconcileLatestSwitch(snapshot.latest_switch);
+    }
     for (const entry of this.entries) {
       if (entry.type === "event") this.reconcileFromEvent(entry.event);
     }
-    this.reconcileActiveTurns(snapshot.active_turns);
+    this.reconcileActiveTurns(snapshot.active_turns, snapshot.projection_version ?? null, true);
     this.revision += 1;
   }
 
@@ -541,17 +712,60 @@ export class WorkroomChannel {
       this.resnapshot();
       return false;
     }
-    this.reconcileActiveTurns(delta.active_turns);
+    // P1-05 & P2-02: Apply authoritative room projection on warm delta reconnects
+    // (even when `events` is empty!), resetting projectionVersion to the newly joined
+    // server's authoritative baseline so a Control restart cannot strand the client.
+    if (delta.projection !== undefined) {
+      this.applyJoinRoomProjection(delta.projection, delta.cut_seq);
+    } else {
+      this.projectionVersion = 0;
+    }
+    this.reconcileActiveTurns(delta.active_turns, delta.projection?.projection_version ?? null, true);
     this.revision += 1;
     return true;
   }
 
-  private reconcileActiveTurns(active: readonly TurnRef[]): void {
-    this.activeTurns.clear();
+  private applyJoinRoomProjection(projection: RoomProjection, cutSeq: number): void {
+    this.projectionVersion = projection.projection_version;
+    this.worktreeClaim = projection.worktree_claim ?? null;
+    this.activeRuns = projection.active_runs;
+    this.activeRunsLoaded = true;
+    this.gddStage = projection.gdd_stage ?? null;
+    this.plan = projection.plan;
+    this.planSeq = Math.max(this.planSeq, cutSeq);
+    if ("diff" in projection) {
+      this.adoptJoinDiff(projection.diff ?? null, projection.projection_version);
+    }
+    this.pendingApprovals = projection.pending_approvals;
+    this.pendingApprovalsLoaded = true;
+    this.approvalsSeq = Math.max(this.approvalsSeq, cutSeq);
+    if (projection.latest_switch != null) {
+      this.reconcileLatestSwitch(projection.latest_switch);
+    }
+  }
+
+  private reconcileActiveTurns(active: readonly TurnRef[], stateVersion: number | null, authoritativeJoin: boolean): void {
+    const incoming = new Set<TurnKey>();
     for (const ref of active) {
       const key = turnKey(ref.run_id, ref.turn_id);
-      if (!this.finalizedTurns.has(key)) this.activeTurns.add(key);
+      if (!this.finalizedTurns.has(key)) incoming.add(key);
     }
+    if (authoritativeJoin) {
+      this.liveStartedTurns.clear();
+    } else {
+      // P2-02: Never let a stale `room:state_updated` erase a turn already announced
+      // by a live `run:turn_started` until a strictly newer projection confirms its absence.
+      for (const [key, startedVersion] of this.liveStartedTurns) {
+        if (incoming.has(key) || this.finalizedTurns.has(key)) continue;
+        if (startedVersion === null || stateVersion === null || stateVersion <= startedVersion) {
+          incoming.add(key);
+        } else {
+          this.liveStartedTurns.delete(key);
+        }
+      }
+    }
+    this.activeTurns.clear();
+    for (const key of incoming) this.activeTurns.add(key);
     for (const key of this.streamingBuffers.keys()) {
       if (!this.activeTurns.has(key)) {
         this.streamingBuffers.delete(key);
@@ -559,7 +773,7 @@ export class WorkroomChannel {
       }
     }
     for (const key of this.hiddenBuffers.keys()) {
-      if (!this.activeTurns.has(key)) this.dropHiddenBuffer(key);
+      if (!this.activeTurns.has(key)) this.hiddenBuffers.drop(key);
     }
   }
 
@@ -637,18 +851,69 @@ export class WorkroomChannel {
   }
 
   private reconcileFromEvent(event: RoomEvent): void {
+    const eventSwitchId = typeof event.payload["switch_id"] === "string" ? event.payload["switch_id"] : null;
     if (event.client_msg_id != null) {
       const command = this.commands.get(event.client_msg_id);
-      if (command !== undefined && command.status !== "synced") {
-        this.commands.set(event.client_msg_id, { ...command, status: "synced", reason: null, seq: event.seq });
+      if (command !== undefined && (command.status !== "synced" || (command.switchId == null && eventSwitchId !== null))) {
+        this.commands.set(event.client_msg_id, {
+          ...command,
+          status: "synced",
+          reason: null,
+          seq: event.seq,
+          switchId: command.switchId ?? eventSwitchId,
+        });
       }
     }
     if (FINALIZING_KINDS[event.kind] === true && event.source_run_id != null && event.source_turn_id != null) {
       this.finalize(turnKey(event.source_run_id, event.source_turn_id));
     }
-    if (event.kind === "plan_updated") this.plan = event.payload;
+    if (event.kind === "plan_updated" && event.seq >= this.planSeq) {
+      this.plan = event.payload;
+      this.planSeq = event.seq;
+    }
+    this.reconcileSwitchEvent(event);
+    if (event.kind === "approval_state" && event.seq >= this.approvalsSeq) {
+      this.pendingApprovalsLoaded = true;
+      this.approvalsSeq = event.seq;
+      this.pendingApprovals = applyApprovalStateEvent(this.pendingApprovals, event);
+    }
     const driver = driverOf(event, this.driver?.execution_mode ?? "co_working");
     if (driver !== null) this.adoptDriver(driver);
+  }
+
+  private adoptDiff(next: WorktreeDiffProjection | null, force: boolean): boolean {
+    const nextMs = parseReportedAtMs(next);
+    if (!force && next !== null && this.diff !== null && this.diffReportedAtMs !== null && nextMs !== null && nextMs < this.diffReportedAtMs) {
+      return false;
+    }
+    this.diff = next;
+    this.diffReportedAtMs = next === null ? null : (nextMs ?? (force ? null : this.diffReportedAtMs));
+    return true;
+  }
+
+  /** A join's Diff installs unless a live `room:diff_updated` received during this join is newer (P2-02). */
+  private adoptJoinDiff(next: WorktreeDiffProjection | null, projectionVersion: number | undefined): void {
+    if (projectionVersion !== undefined && projectionVersion < this.diffVersion) return;
+    this.diffVersion = projectionVersion ?? 0;
+    this.adoptDiff(next, true);
+  }
+
+  private recordSwitchProgress(entry: SwitchProgressEntry): void {
+    const latest = latestLocalSwitchId(this.commands.values());
+    this.switchProgress = upsertSwitchProgress(this.switchProgress, entry, (id) => id === latest || this.pendingSwitchIds.has(id));
+    if (isSwitchSettled(this.switchProgress.get(entry.switchId))) this.pendingSwitchIds.delete(entry.switchId);
+  }
+
+  private reconcileLatestSwitch(latest: LatestSwitchProjection): void {
+    const entry = switchProgressFromProjection(latest);
+    if (entry.receipt != null) this.latestSwitchReceipt = entry.receipt;
+    this.recordSwitchProgress(entry);
+  }
+
+  private reconcileSwitchEvent(event: RoomEvent): void {
+    const { entry, latestReceipt } = switchProgressFromEvent(event);
+    if (latestReceipt !== null) this.latestSwitchReceipt = latestReceipt;
+    if (entry !== null) this.recordSwitchProgress(entry);
   }
 
   private adoptDriver(next: DriverState): void {
@@ -665,10 +930,14 @@ export class WorkroomChannel {
 
   private finalize(key: TurnKey): void {
     this.finalizedTurns.add(key);
-    this.activeTurns.delete(key);
-    this.dropHiddenBuffer(key);
+    this.liveStartedTurns.delete(key);
+    const wasActive = this.activeTurns.delete(key);
+    this.hiddenBuffers.drop(key);
     this.dirtyStreams.delete(key);
-    if (this.streamingBuffers.delete(key)) this.revision += 1;
+    const hadStream = this.streamingBuffers.delete(key);
+    // P2-03: Bump revision even when no streaming buffer existed (silent NO_REPLY completion)
+    // so the store updates `activeTurnCount` and the Composer drains queued steers immediately!
+    if (hadStream || wasActive) this.revision += 1;
   }
 
   private streamBuffer(key: TurnKey, runId: string, turnId: string): StreamBuffer {
@@ -695,58 +964,13 @@ export class WorkroomChannel {
     this.revision += 1;
   }
 
-  private coalesceHidden(key: TurnKey, delta: TokenDelta): DeltaOutcome {
-    if (this.needsSnapshotOnVisible) return "overflow";
-    const visible = this.streamingBuffers.get(key);
-    let buffer = this.hiddenBuffers.get(key);
-    const last = buffer?.lastChunkSeq ?? visible?.lastChunkSeq ?? 0;
-    if (delta.chunk_seq <= last) return "duplicate";
-    if (visible?.incomplete === true || buffer?.incomplete === true) return "gap";
-    if (buffer === undefined) {
-      buffer = { chunks: [], bytes: 0, lastChunkSeq: last, incomplete: false, runId: delta.run_id, turnId: delta.turn_id };
-      this.hiddenBuffers.set(key, buffer);
-    }
-    if (delta.chunk_seq !== last + 1) {
-      buffer.incomplete = true;
-      return "gap";
-    }
-    const bytes = utf8ByteLength(delta.text);
-    if (bytes > 0) {
-      if (this.hiddenBytes + bytes > HIDDEN_BUFFER_CAP_BYTES || this.hiddenChunks >= HIDDEN_BUFFER_MAX_CHUNKS) {
-        this.needsSnapshotOnVisible = true;
-        this.clearHiddenBuffers();
-        return "overflow";
-      }
-      buffer.chunks.push(delta.text);
-      buffer.bytes += bytes;
-      this.hiddenBytes += bytes;
-      this.hiddenChunks += 1;
-    }
-    buffer.lastChunkSeq = delta.chunk_seq;
-    return "coalesced";
-  }
-
-  private dropHiddenBuffer(key: TurnKey): void {
-    const buffer = this.hiddenBuffers.get(key);
-    if (buffer === undefined) return;
-    this.hiddenBuffers.delete(key);
-    this.hiddenBytes -= buffer.bytes;
-    this.hiddenChunks -= buffer.chunks.length;
-  }
-
-  private clearHiddenBuffers(): void {
-    this.hiddenBuffers.clear();
-    this.hiddenBytes = 0;
-    this.hiddenChunks = 0;
-  }
-
   /** Total UTF-8 bytes currently held in hidden-tab coalescing buffers. */
   hiddenBufferedBytes(): number {
-    return this.hiddenBytes;
+    return this.hiddenBuffers.bytes;
   }
 
   /** Total chunks currently held in hidden-tab coalescing buffers. */
   hiddenBufferedChunks(): number {
-    return this.hiddenChunks;
+    return this.hiddenBuffers.chunks;
   }
 }

@@ -74,11 +74,14 @@ export function createVirtualList(options: VirtualListOptions): VirtualList {
    */
   let holding: { readonly key: string; readonly delta: number; readonly until: number } | null = null;
   let holdFrame = 0;
+  /** Last published top-row reading anchor, used to preserve position when viewport/content resize in the same frame. */
+  let lastAnchor: { readonly key: string; readonly delta: number } | null = null;
 
   const [visibleKeys, setVisibleKeys] = createSignal<readonly string[]>([]);
   const [offsetTop, setOffsetTop] = createSignal(0);
   const [totalSize, setTotalSize] = createSignal(0);
   const [atEnd, setAtEnd] = createSignal(true);
+  let inResize = false;
 
   const base: VirtualizerOptions<HTMLElement, HTMLElement> = {
     count: 0,
@@ -117,7 +120,17 @@ export function createVirtualList(options: VirtualListOptions): VirtualList {
       const offset = v.scrollOffset ?? 0;
       const top = v.getVirtualItemForOffset(offset);
       const anchor = top === undefined ? null : { key: String(top.key), delta: offset - top.start };
+      if (!inResize && holding === null) {
+        if (!end && anchor !== null) lastAnchor = anchor;
+        else if (end) lastAnchor = null;
+      }
       options.onRange({ startIndex: first.index, endIndex: last.index, count: keys.length, atEnd: end, anchor });
+    } else if (!inResize && holding === null && !end) {
+      const offset = v.scrollOffset ?? 0;
+      const top = v.getVirtualItemForOffset(offset);
+      lastAnchor = top === undefined ? null : { key: String(top.key), delta: offset - top.start };
+    } else if (!inResize && holding === null) {
+      lastAnchor = null;
     }
   }
 
@@ -157,6 +170,13 @@ export function createVirtualList(options: VirtualListOptions): VirtualList {
   }
 
   const resizeObserver = new ResizeObserver((entries) => {
+    if (scrollElement !== null) {
+      const width = scrollElement.clientWidth;
+      if (viewportWidth >= 0 && width !== viewportWidth) {
+        viewportWidth = width;
+        invalidateOffscreen();
+      }
+    }
     for (const entry of entries) {
       const row = mounted.get(entry.target);
       const index = row === undefined ? undefined : keyIndex.get(row.key);
@@ -177,18 +197,25 @@ export function createVirtualList(options: VirtualListOptions): VirtualList {
    * measurement memo); the row under the top edge is held in place while the new sizes settle.
    */
   function invalidateOffscreen(): void {
-    const offset = instance.scrollOffset ?? 0;
-    const top = instance.isAtEnd() ? undefined : instance.getVirtualItemForOffset(offset);
+    const saved = instance.isAtEnd() ? null : lastAnchor;
     const live = new Set([...mounted.values()].map((row) => row.key));
     const cache = instance.itemSizeCache;
     const before = cache.size;
     for (const key of cache.keys()) if (!live.has(String(key))) cache.delete(key);
-    if (cache.size === before) return;
+    if (cache.size === before) {
+      if (saved !== null) {
+        pendingTarget = saved;
+        applyTarget();
+      }
+      return;
+    }
+    inResize = true;
     instance.setOptions({ ...base, count: keys.length, getItemKey: (index) => keys[index] ?? index });
     instance._willUpdate();
     publish(instance);
-    if (top !== undefined) {
-      pendingTarget = { key: String(top.key), delta: offset - top.start };
+    inResize = false;
+    if (saved !== null) {
+      pendingTarget = saved;
       applyTarget();
     }
   }
@@ -196,8 +223,12 @@ export function createVirtualList(options: VirtualListOptions): VirtualList {
   let viewportWidth = -1;
   const viewportObserver = new ResizeObserver((entries) => {
     const width = entries[0]?.contentRect.width ?? viewportWidth;
-    if (viewportWidth >= 0 && width !== viewportWidth) invalidateOffscreen();
-    viewportWidth = width;
+    if (viewportWidth >= 0 && width !== viewportWidth) {
+      viewportWidth = width;
+      invalidateOffscreen();
+    } else {
+      viewportWidth = width;
+    }
   });
   const densityObserver = new MutationObserver(invalidateOffscreen);
 

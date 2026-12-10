@@ -22,6 +22,7 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.ChunkTracker
   alias SymmetryControl.Workrooms.EventLog
+  alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.Support
 
   @type receipt_error ::
@@ -96,6 +97,7 @@ defmodule SymmetryControl.Runs do
       {:ok, {status, r, approval_events, room_id}} ->
         if is_binary(room_id) do
           ChunkTracker.settle_run(room_id, run_id, approval_events)
+          Query.broadcast_room_state(room_id)
         else
           Enum.each(approval_events, &EventLog.broadcast/1)
         end
@@ -472,116 +474,122 @@ defmodule SymmetryControl.Runs do
          true <- body["switch_id"] == switch_id do
       stop_digest = CanonicalJson.sha256(body)
 
-      Repo.transaction(fn ->
-        handoff =
-          Repo.one(
-            from(h in "agent_switch_handoffs",
-              join: r in "runs",
-              on: r.id == h.from_run_id,
-              where: h.switch_id == type(^switch_uuid, :binary_id),
-              select: %{
-                id: h.id,
-                switch_id: h.switch_id,
-                worktree_id: h.worktree_id,
-                from_run_id: h.from_run_id,
-                from_fence: h.from_fence,
-                instance_id: r.instance_id,
-                state: h.state,
-                stop_proof: h.stop_proof,
-                fidelity: h.fidelity,
-                stop_receipt_body: h.stop_receipt_body,
-                stop_receipt_sha256: h.stop_receipt_sha256
-              },
-              lock: "FOR UPDATE"
+      tx_result =
+        Repo.transaction(fn ->
+          handoff =
+            Repo.one(
+              from(h in "agent_switch_handoffs",
+                join: r in "runs",
+                on: r.id == h.from_run_id,
+                where: h.switch_id == type(^switch_uuid, :binary_id),
+                select: %{
+                  id: h.id,
+                  switch_id: h.switch_id,
+                  worktree_id: h.worktree_id,
+                  from_run_id: h.from_run_id,
+                  from_fence: h.from_fence,
+                  instance_id: r.instance_id,
+                  state: h.state,
+                  stop_proof: h.stop_proof,
+                  fidelity: h.fidelity,
+                  stop_receipt_body: h.stop_receipt_body,
+                  stop_receipt_sha256: h.stop_receipt_sha256
+                },
+                lock: "FOR UPDATE"
+              )
             )
-          )
 
-        cond do
-          is_nil(handoff) ->
-            Repo.rollback(:receipt_not_found)
+          cond do
+            is_nil(handoff) ->
+              Repo.rollback(:receipt_not_found)
 
-          uuid_string(handoff.instance_id) != instance_id ->
-            Repo.rollback(:unauthorized)
+            uuid_string(handoff.instance_id) != instance_id ->
+              Repo.rollback(:unauthorized)
 
-          handoff.from_run_id != Ecto.UUID.dump!(from_run_uuid) or
-              handoff.worktree_id != Ecto.UUID.dump!(worktree_uuid) ->
-            Repo.rollback(:idempotency_conflict)
+            handoff.from_run_id != Ecto.UUID.dump!(from_run_uuid) or
+                handoff.worktree_id != Ecto.UUID.dump!(worktree_uuid) ->
+              Repo.rollback(:idempotency_conflict)
 
-          handoff.state in ["stop_proven", "completed", "aborted", "superseded"] and
-              not is_nil(handoff.stop_proof) ->
-            matches? =
-              cond do
-                is_binary(handoff.stop_receipt_sha256) and
-                    byte_size(handoff.stop_receipt_sha256) == byte_size(stop_digest) ->
-                  Token.secure_compare(handoff.stop_receipt_sha256, stop_digest)
+            handoff.state in ["stop_proven", "completed", "aborted", "superseded"] and
+                not is_nil(handoff.stop_proof) ->
+              matches? =
+                cond do
+                  is_binary(handoff.stop_receipt_sha256) and
+                      byte_size(handoff.stop_receipt_sha256) == byte_size(stop_digest) ->
+                    Token.secure_compare(handoff.stop_receipt_sha256, stop_digest)
 
-                is_map(handoff.stop_receipt_body) ->
-                  CanonicalJson.sha256(handoff.stop_receipt_body) == stop_digest
+                  is_map(handoff.stop_receipt_body) ->
+                    CanonicalJson.sha256(handoff.stop_receipt_body) == stop_digest
 
-                true ->
-                  CanonicalJson.sha256(handoff.stop_proof) == CanonicalJson.sha256(body["stop_proof"]) and
-                    CanonicalJson.sha256(handoff.fidelity || %{}) == CanonicalJson.sha256(body["fidelity"])
+                  true ->
+                    CanonicalJson.sha256(handoff.stop_proof) == CanonicalJson.sha256(body["stop_proof"]) and
+                      CanonicalJson.sha256(handoff.fidelity || %{}) == CanonicalJson.sha256(body["fidelity"])
+                end
+
+              if matches? do
+                {:replayed, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => true, "outcome" => "replayed"}}
+              else
+                Repo.rollback(:idempotency_conflict)
               end
 
-            if matches? do
-              {:replayed, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => true, "outcome" => "replayed"}}
-            else
-              Repo.rollback(:idempotency_conflict)
-            end
+            handoff.state != "pending" ->
+              Repo.rollback(:ownership_lost)
 
-          handoff.state != "pending" ->
-            Repo.rollback(:ownership_lost)
+            true ->
+              claim =
+                Repo.one(
+                  from(c in "worktree_claims",
+                    where:
+                      c.instance_id == type(^instance_id, :binary_id) and
+                        c.worktree_id == type(^worktree_uuid, :binary_id),
+                    select: %{
+                      owner_run_id: c.owner_run_id,
+                      owner_fence: c.owner_fence,
+                      active_switch_id: c.active_switch_id,
+                      fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
+                      lock_version: c.lock_version
+                    },
+                    lock: "FOR UPDATE"
+                  )
+                )
 
-          true ->
-            claim =
-              Repo.one(
+              authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid, body["stop_proof"])
+
+              Repo.update_all(
+                from(h in "agent_switch_handoffs", where: h.id == ^handoff.id),
+                set: [
+                  state: "stop_proven",
+                  stop_proof: body["stop_proof"],
+                  fidelity: body["fidelity"],
+                  stop_receipt_body: body,
+                  stop_receipt_sha256: stop_digest,
+                  updated_at: now()
+                ]
+              )
+
+              Repo.update_all(
                 from(c in "worktree_claims",
                   where:
                     c.instance_id == type(^instance_id, :binary_id) and
-                      c.worktree_id == type(^worktree_uuid, :binary_id),
-                  select: %{
-                    owner_run_id: c.owner_run_id,
-                    owner_fence: c.owner_fence,
-                    active_switch_id: c.active_switch_id,
-                    fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
-                    lock_version: c.lock_version
-                  },
-                  lock: "FOR UPDATE"
-                )
+                      c.worktree_id == type(^worktree_uuid, :binary_id)
+                ),
+                set: [
+                  owner_run_id: nil,
+                  owner_fence: nil,
+                  fenced_until_stop_of_run_id: nil,
+                  lock_version: claim.lock_version + 1,
+                  updated_at: now()
+                ]
               )
 
-            authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid, body["stop_proof"])
+              {:accepted, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => false, "outcome" => "accepted"}}
+          end
+        end)
 
-            Repo.update_all(
-              from(h in "agent_switch_handoffs", where: h.id == ^handoff.id),
-              set: [
-                state: "stop_proven",
-                stop_proof: body["stop_proof"],
-                fidelity: body["fidelity"],
-                stop_receipt_body: body,
-                stop_receipt_sha256: stop_digest,
-                updated_at: now()
-              ]
-            )
-
-            Repo.update_all(
-              from(c in "worktree_claims",
-                where:
-                  c.instance_id == type(^instance_id, :binary_id) and
-                    c.worktree_id == type(^worktree_uuid, :binary_id)
-              ),
-              set: [
-                owner_run_id: nil,
-                owner_fence: nil,
-                fenced_until_stop_of_run_id: nil,
-                lock_version: claim.lock_version + 1,
-                updated_at: now()
-              ]
-            )
-
-            {:accepted, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => false, "outcome" => "accepted"}}
-        end
-      end)
+      with {:ok, {:accepted, _} = accepted} <- tx_result do
+        Query.broadcast_room_state_for_worktree(instance_id, worktree_uuid)
+        {:ok, accepted}
+      end
     else
       _other -> {:error, :invalid_receipt}
     end
@@ -667,71 +675,79 @@ defmodule SymmetryControl.Runs do
   def record_effect_receipt(action_key, body, %Credential{kind: :instance_token, instance_id: instance_id}) do
     with true <- is_binary(action_key) and body["action_key"] == action_key,
          {:ok, task_uuid} <- Ecto.UUID.cast(body["task_id"] || "") do
-      Repo.transaction(fn ->
-        intent =
-          Repo.one(
-            from(g in "gdd_stage_intents",
-              where: g.action_key == ^action_key,
-              select: %{
-                id: g.id,
-                task_id: g.task_id,
-                mode_generation: g.mode_generation,
-                stage: g.stage,
-                subject_commit_oid: g.subject_commit_oid,
-                admitted_instance_id: g.admitted_instance_id,
-                admitted_run_id: g.admitted_run_id,
-                state: g.state,
-                remote_receipt: g.remote_receipt
-              },
-              lock: "FOR UPDATE"
-            )
-          )
-
-        cond do
-          is_nil(intent) ->
-            Repo.rollback(:receipt_not_found)
-
-          is_nil(intent.admitted_instance_id) ->
-            Repo.rollback(:ownership_lost)
-
-          uuid_string(intent.admitted_instance_id) != instance_id ->
-            Repo.rollback(:unauthorized)
-
-          intent.task_id != Ecto.UUID.dump!(task_uuid) or
-            intent.stage != body["stage"] or
-              intent.subject_commit_oid != body["subject_commit_oid"] ->
-            Repo.rollback(:idempotency_conflict)
-
-          intent.state in ["dispatch_admitted", "running"] ->
-            authorize_effect_fence!(intent, task_uuid, instance_id)
-
-            Repo.update_all(
-              from(g in "gdd_stage_intents", where: g.id == ^intent.id),
-              set: [state: body["state"], remote_receipt: body["remote_receipt"], updated_at: now()]
+      tx_result =
+        Repo.transaction(fn ->
+          intent =
+            Repo.one(
+              from(g in "gdd_stage_intents",
+                where: g.action_key == ^action_key,
+                select: %{
+                  id: g.id,
+                  task_id: g.task_id,
+                  mode_generation: g.mode_generation,
+                  stage: g.stage,
+                  subject_commit_oid: g.subject_commit_oid,
+                  admitted_instance_id: g.admitted_instance_id,
+                  admitted_run_id: g.admitted_run_id,
+                  state: g.state,
+                  remote_receipt: g.remote_receipt
+                },
+                lock: "FOR UPDATE"
+              )
             )
 
-            {:accepted, %{"kind" => "external_effect", "id" => action_key, "replayed" => false, "outcome" => "accepted"}}
+          cond do
+            is_nil(intent) ->
+              Repo.rollback(:receipt_not_found)
 
-          intent.state in [
-            "succeeded",
-            "already_issued",
-            "potentially_issued",
-            "aborted_before_send",
-            "failed",
-            "unknown_needs_readback"
-          ] ->
-            if intent.state == body["state"] and
-                 CanonicalJson.sha256(intent.remote_receipt || %{}) ==
-                   CanonicalJson.sha256(body["remote_receipt"] || %{}) do
-              {:replayed, %{"kind" => "external_effect", "id" => action_key, "replayed" => true, "outcome" => "replayed"}}
-            else
+            is_nil(intent.admitted_instance_id) ->
+              Repo.rollback(:ownership_lost)
+
+            uuid_string(intent.admitted_instance_id) != instance_id ->
+              Repo.rollback(:unauthorized)
+
+            intent.task_id != Ecto.UUID.dump!(task_uuid) or
+              intent.stage != body["stage"] or
+                intent.subject_commit_oid != body["subject_commit_oid"] ->
               Repo.rollback(:idempotency_conflict)
-            end
 
-          true ->
-            Repo.rollback(:ownership_lost)
-        end
-      end)
+            intent.state in ["dispatch_admitted", "running"] ->
+              authorize_effect_fence!(intent, task_uuid, instance_id)
+
+              Repo.update_all(
+                from(g in "gdd_stage_intents", where: g.id == ^intent.id),
+                set: [state: body["state"], remote_receipt: body["remote_receipt"], updated_at: now()]
+              )
+
+              {:accepted,
+               %{"kind" => "external_effect", "id" => action_key, "replayed" => false, "outcome" => "accepted"}}
+
+            intent.state in [
+              "succeeded",
+              "already_issued",
+              "potentially_issued",
+              "aborted_before_send",
+              "failed",
+              "unknown_needs_readback"
+            ] ->
+              if intent.state == body["state"] and
+                   CanonicalJson.sha256(intent.remote_receipt || %{}) ==
+                     CanonicalJson.sha256(body["remote_receipt"] || %{}) do
+                {:replayed,
+                 %{"kind" => "external_effect", "id" => action_key, "replayed" => true, "outcome" => "replayed"}}
+              else
+                Repo.rollback(:idempotency_conflict)
+              end
+
+            true ->
+              Repo.rollback(:ownership_lost)
+          end
+        end)
+
+      with {:ok, {:accepted, _} = accepted} <- tx_result do
+        Query.broadcast_room_state_for_task(task_uuid)
+        {:ok, accepted}
+      end
     else
       _other -> {:error, :invalid_receipt}
     end

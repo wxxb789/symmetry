@@ -16,6 +16,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms
   alias SymmetryControl.Workrooms.ChunkTracker
+  alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.Support
   alias SymmetryControlWeb.Endpoint
   alias SymmetryControlWeb.UserSocket
@@ -26,7 +27,15 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   @max_chunk_text_bytes 65_536
   @max_chunk_text_chars 65_536
 
-  intercept(["room:event", "run:token_delta", "run:turn_started", "run:command", "room:diff_updated"])
+  intercept([
+    "room:event",
+    "run:token_delta",
+    "run:turn_started",
+    "run:turn_ended",
+    "run:command",
+    "room:diff_updated",
+    "room:state_updated"
+  ])
 
   @impl true
   def join("workroom:" <> workroom_id, payload, socket) do
@@ -181,6 +190,17 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     end
   end
 
+  defp dispatch("update_plan_item", payload, socket) do
+    case Workrooms.update_plan_item(socket.assigns.workroom_id, socket.assigns.credential, %{
+           item_key: payload["item_key"],
+           state: payload["state"],
+           client_command_id: payload["client_command_id"]
+         }) do
+      {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
+      {:error, reason} -> {:reply, error(reason), socket}
+    end
+  end
+
   defp dispatch("redact_event", payload, socket) do
     case Workrooms.redact(
            socket.assigns.workroom_id,
@@ -273,19 +293,47 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   end
 
   defp dispatch("run:turn_started", payload, socket) do
-    with true <- is_binary(payload["turn_id"]) and byte_size(payload["turn_id"]) in 1..256,
-         {:ok, run} <- authorize_run(socket, payload["run_id"]),
-         true <- run.active_turn_id == payload["turn_id"] and run.state in ["claimed", "running", "stopping"] do
-      Endpoint.broadcast("workroom:" <> socket.assigns.workroom_id, "run:turn_started", %{
-        run_id: payload["run_id"],
-        turn_id: payload["turn_id"]
-      })
+    turn_id = payload["turn_id"]
 
-      {:reply, :ok, socket}
+    if is_binary(turn_id) and byte_size(turn_id) in 1..256 do
+      # P2-02: Observe the active turn and allocate its projection_version inside ONE ordered
+      # projection read, so the start is ordered against every join and `room:state_updated`.
+      observed =
+        Query.ordered_projection_read(socket.assigns.workroom_id, fn projection_version ->
+          case authorize_run(socket, payload["run_id"]) do
+            {:ok, %{active_turn_id: ^turn_id, state: state}} when state in ["claimed", "running", "stopping"] ->
+              projection_version
+
+            {:ok, _run} ->
+              Repo.rollback(:turn_not_active)
+
+            {:error, reason} ->
+              Repo.rollback(reason)
+          end
+        end)
+
+      case observed do
+        {:ok, projection_version} ->
+          Endpoint.broadcast("workroom:" <> socket.assigns.workroom_id, "run:turn_started", %{
+            run_id: payload["run_id"],
+            turn_id: turn_id,
+            projection_version: projection_version
+          })
+
+          {:reply, :ok, socket}
+
+        {:error, reason} ->
+          {:reply, error(reason), socket}
+      end
     else
-      false -> {:reply, error(:turn_not_active), socket}
-      {:error, reason} -> {:reply, error(reason), socket}
+      {:reply, error(:turn_not_active), socket}
     end
+  end
+
+  # P1-05: Exact bounded readback of one durable switch handoff, so a newer handoff in
+  # `latest_switch` never masks the outcome of the switch a browser is tracking.
+  defp dispatch("room:get_switch", %{"switch_id" => switch_id}, socket) when is_binary(switch_id) do
+    {:reply, {:ok, %{"switch" => Query.switch_record(socket.assigns[:task_id], switch_id)}}, socket}
   end
 
   # P2-09: Live daemon-reported Diff projection over Channel (persists to worktrees.read_only
@@ -388,6 +436,11 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     {:noreply, socket}
   end
 
+  def handle_out("run:turn_ended", payload, socket) do
+    push(socket, "run:turn_ended", stringify(payload))
+    {:noreply, socket}
+  end
+
   def handle_out("run:command", payload, socket) do
     if command_visible?(socket, payload) do
       push(socket, "run:command", stringify(payload))
@@ -398,6 +451,11 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   def handle_out("room:diff_updated", payload, socket) do
     push(socket, "room:diff_updated", stringify(payload))
+    {:noreply, socket}
+  end
+
+  def handle_out("room:state_updated", payload, socket) do
+    push(socket, "room:state_updated", stringify(payload))
     {:noreply, socket}
   end
 

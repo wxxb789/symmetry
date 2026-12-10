@@ -14,6 +14,7 @@ defmodule SymmetryControl.Workrooms.Steering do
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Admission
+  alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.Support
 
   @active_states ["claimed", "running", "stopping"]
@@ -45,160 +46,166 @@ defmodule SymmetryControl.Workrooms.Steering do
         {:error, :stale_redaction_version}
 
       true ->
-        Repo.transaction(fn ->
-          # Canonical lock ordering: task -> room -> run -> request -> lease -> claim (New P2).
-          {_task, room} = Support.lock_task_and_room_for_run!(run_id)
-          run = Support.lock_run!(run_id)
-          request = Support.lock_request_of_run!(run)
-          lease = Support.lock_run_lease!(run)
+        tx_result =
+          Repo.transaction(fn ->
+            # Canonical lock ordering: task -> room -> run -> request -> lease -> claim (New P2).
+            {_task, room} = Support.lock_task_and_room_for_run!(run_id)
+            run = Support.lock_run!(run_id)
+            request = Support.lock_request_of_run!(run)
+            lease = Support.lock_run_lease!(run)
 
-          Support.authorize_run_owner!(run, credential)
-          Support.authorize_fence!(run, request, lease, attrs)
+            Support.authorize_run_owner!(run, credential)
+            Support.authorize_fence!(run, request, lease, attrs)
 
-          if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
-          authorize_epoch!(lease, Support.attr(attrs, :runtime_epoch))
+            if request.workroom_id != room.id, do: Repo.rollback(:workroom_mismatch)
+            authorize_epoch!(lease, Support.attr(attrs, :runtime_epoch))
 
-          # P1-06: Enforce authoritative Control redaction_version at StartTurn!
-          # Require redaction_version bound to BOTH the admitted seed's redaction_version
-          # AND the room's current redaction_version so a quarantine after admission
-          # or a mismatched caller version fails closed with :stale_redaction_version!
-          admitted_rv = Map.get(run, :seed_redaction_version, 0)
+            # P1-06: Enforce authoritative Control redaction_version at StartTurn!
+            # Require redaction_version bound to BOTH the admitted seed's redaction_version
+            # AND the room's current redaction_version so a quarantine after admission
+            # or a mismatched caller version fails closed with :stale_redaction_version!
+            admitted_rv = Map.get(run, :seed_redaction_version, 0)
 
-          if requested_redaction_version != room.redaction_version or
-               (run.state == "claimed" and requested_redaction_version != admitted_rv) do
-            Repo.rollback(:stale_redaction_version)
-          end
+            if requested_redaction_version != room.redaction_version or
+                 (run.state == "claimed" and requested_redaction_version != admitted_rv) do
+              Repo.rollback(:stale_redaction_version)
+            end
 
-          # P1-06: If dispatch authorization already committed an irreversible dispatch
-          # boundary for this turn, a subsequent quarantine MUST reject StartTurn!
-          # Writer runs must own the physical worktree claim (and not be switch-fenced)
-          # when a task worktree is bound.
-          if request.access_mode == "writer" and not is_nil(room.task_id) do
-            verify_writer_claim_ownership!(room.task_id, run, lease)
-          end
+            # P1-06: If dispatch authorization already committed an irreversible dispatch
+            # boundary for this turn, a subsequent quarantine MUST reject StartTurn!
+            # Writer runs must own the physical worktree claim (and not be switch-fenced)
+            # when a task worktree is bound.
+            if request.access_mode == "writer" and not is_nil(room.task_id) do
+              verify_writer_claim_ownership!(room.task_id, run, lease)
+            end
 
-          # P1-06: Require the exact `dispatched_turn_id == turn_id` marker (and matching
-          # `dispatched_redaction_version`) on EVERY new turn activation — regardless of
-          # whether `run.state` is `"claimed"` or `"running"` with `active_turn_id == nil`.
-          # Only an idempotent replay of the already-active turn may proceed without a fresh marker.
-          active_replay? = run.active_turn_id == turn_id and run.active_turn_steer_mode == mode
+            # P1-06: Require the exact `dispatched_turn_id == turn_id` marker (and matching
+            # `dispatched_redaction_version`) on EVERY new turn activation — regardless of
+            # whether `run.state` is `"claimed"` or `"running"` with `active_turn_id == nil`.
+            # Only an idempotent replay of the already-active turn may proceed without a fresh marker.
+            active_replay? = run.active_turn_id == turn_id and run.active_turn_steer_mode == mode
 
-          if not dispatch_only? and not active_replay? do
+            if not dispatch_only? and not active_replay? do
+              cond do
+                not is_nil(run.active_turn_id) ->
+                  Repo.rollback(:turn_already_active)
+
+                is_nil(run.dispatched_turn_id) or not is_integer(run.dispatched_redaction_version) ->
+                  Repo.rollback(:dispatch_required)
+
+                run.dispatched_turn_id != turn_id ->
+                  Repo.rollback(:turn_mismatch)
+
+                run.dispatched_redaction_version != room.redaction_version or
+                    requested_redaction_version != run.dispatched_redaction_version ->
+                  Repo.rollback(:stale_redaction_version)
+
+                true ->
+                  :ok
+              end
+            end
+
             cond do
+              run.state not in @active_states ->
+                Repo.rollback(:run_not_active)
+
+              # P1-06: Irreversible pre-launch dispatch authorization (`dispatch_only: true`).
+              # Serialized under the exact same `task -> room -> run -> request -> lease -> claim`
+              # row lock as `EventLog.redact!/4`: atomically transitions the run/request to
+              # `dispatched` (recording `dispatched_turn_id`, `dispatched_redaction_version`,
+              # `dispatched_at`) and returns the authoritative canonical seed directly from the
+              # dispatch-authorized response BEFORE the daemon launches or writes seed bytes!
+              dispatch_only? ->
+                if not is_nil(run.active_turn_id) and run.active_turn_id != turn_id do
+                  Repo.rollback(:turn_already_active)
+                end
+
+                verified_seed = verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt)
+                dispatched_at = Support.now()
+
+                canonical_seed_json =
+                  room
+                  |> Admission.canonical_seed_for_request(request, verified_seed)
+                  |> CanonicalJson.encode()
+
+                cond do
+                  run.dispatched_turn_id == turn_id and run.dispatched_redaction_version == room.redaction_version ->
+                    %{
+                      replayed: true,
+                      authorized: true,
+                      run_id: run.id,
+                      turn_id: turn_id,
+                      redaction_version: room.redaction_version,
+                      dispatched_redaction_version: run.dispatched_redaction_version,
+                      dispatched_at: run.dispatched_at && DateTime.to_iso8601(run.dispatched_at),
+                      canonical_seed_json: canonical_seed_json,
+                      seed_sha256: :sha256 |> :crypto.hash(canonical_seed_json) |> Base.encode16(case: :lower),
+                      observed_room_seq: run.observed_room_seq
+                    }
+
+                  not is_nil(run.dispatched_turn_id) and run.dispatched_turn_id != turn_id ->
+                    Repo.rollback(:turn_already_dispatched)
+
+                  true ->
+                    Support.update_run!(run.id,
+                      dispatched_turn_id: turn_id,
+                      dispatched_redaction_version: room.redaction_version,
+                      dispatched_at: dispatched_at
+                    )
+
+                    Support.update_request!(request.id, state: "dispatched")
+
+                    %{
+                      replayed: false,
+                      authorized: true,
+                      run_id: run.id,
+                      turn_id: turn_id,
+                      redaction_version: room.redaction_version,
+                      dispatched_redaction_version: room.redaction_version,
+                      dispatched_at: DateTime.to_iso8601(dispatched_at),
+                      canonical_seed_json: canonical_seed_json,
+                      seed_sha256: :sha256 |> :crypto.hash(canonical_seed_json) |> Base.encode16(case: :lower),
+                      observed_room_seq: run.observed_room_seq
+                    }
+                end
+
+              run.active_turn_id == turn_id and run.active_turn_steer_mode == mode ->
+                %{replayed: true, run_id: run.id, turn_id: turn_id, observed_room_seq: run.observed_room_seq}
+
               not is_nil(run.active_turn_id) ->
                 Repo.rollback(:turn_already_active)
 
-              is_nil(run.dispatched_turn_id) or not is_integer(run.dispatched_redaction_version) ->
-                Repo.rollback(:dispatch_required)
-
-              run.dispatched_turn_id != turn_id ->
-                Repo.rollback(:turn_mismatch)
-
-              run.dispatched_redaction_version != room.redaction_version or
-                  requested_redaction_version != run.dispatched_redaction_version ->
-                Repo.rollback(:stale_redaction_version)
-
               true ->
-                :ok
+                # Preserve the request's causal epoch so delayed requests never steal a newer epoch's hop budget.
+                turn_epoch = if request.epoch_id > 0, do: request.epoch_id, else: room.epoch_id
+
+                # P1-03: Never blindly stamp current room.room_seq! Bound the starting
+                # observed_room_seq strictly to the verified seed cut (runs.seed_room_seq
+                # recorded at admission or daemon-proved seed_room_seq <= room.room_seq).
+                verified_seed = verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt)
+
+                Support.update_run!(run.id,
+                  active_turn_id: turn_id,
+                  active_turn_steer_mode: mode,
+                  seed_room_seq: verified_seed,
+                  observed_room_seq: verified_seed,
+                  started_room_seq: verified_seed,
+                  dispatched_turn_id: nil,
+                  dispatched_redaction_version: nil,
+                  epoch_id: turn_epoch,
+                  state: "running"
+                )
+
+                Support.update_request!(request.id, state: "running")
+
+                %{replayed: false, run_id: run.id, turn_id: turn_id, observed_room_seq: verified_seed, room_id: room.id}
             end
-          end
+          end)
 
-          cond do
-            run.state not in @active_states ->
-              Repo.rollback(:run_not_active)
-
-            # P1-06: Irreversible pre-launch dispatch authorization (`dispatch_only: true`).
-            # Serialized under the exact same `task -> room -> run -> request -> lease -> claim`
-            # row lock as `EventLog.redact!/4`: atomically transitions the run/request to
-            # `dispatched` (recording `dispatched_turn_id`, `dispatched_redaction_version`,
-            # `dispatched_at`) and returns the authoritative canonical seed directly from the
-            # dispatch-authorized response BEFORE the daemon launches or writes seed bytes!
-            dispatch_only? ->
-              if not is_nil(run.active_turn_id) and run.active_turn_id != turn_id do
-                Repo.rollback(:turn_already_active)
-              end
-
-              verified_seed = verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt)
-              dispatched_at = Support.now()
-
-              canonical_seed_json =
-                room
-                |> Admission.canonical_seed_for_request(request, verified_seed)
-                |> CanonicalJson.encode()
-
-              cond do
-                run.dispatched_turn_id == turn_id and run.dispatched_redaction_version == room.redaction_version ->
-                  %{
-                    replayed: true,
-                    authorized: true,
-                    run_id: run.id,
-                    turn_id: turn_id,
-                    redaction_version: room.redaction_version,
-                    dispatched_redaction_version: run.dispatched_redaction_version,
-                    dispatched_at: run.dispatched_at && DateTime.to_iso8601(run.dispatched_at),
-                    canonical_seed_json: canonical_seed_json,
-                    seed_sha256: :sha256 |> :crypto.hash(canonical_seed_json) |> Base.encode16(case: :lower),
-                    observed_room_seq: run.observed_room_seq
-                  }
-
-                not is_nil(run.dispatched_turn_id) and run.dispatched_turn_id != turn_id ->
-                  Repo.rollback(:turn_already_dispatched)
-
-                true ->
-                  Support.update_run!(run.id,
-                    dispatched_turn_id: turn_id,
-                    dispatched_redaction_version: room.redaction_version,
-                    dispatched_at: dispatched_at
-                  )
-
-                  Support.update_request!(request.id, state: "dispatched")
-
-                  %{
-                    replayed: false,
-                    authorized: true,
-                    run_id: run.id,
-                    turn_id: turn_id,
-                    redaction_version: room.redaction_version,
-                    dispatched_redaction_version: room.redaction_version,
-                    dispatched_at: DateTime.to_iso8601(dispatched_at),
-                    canonical_seed_json: canonical_seed_json,
-                    seed_sha256: :sha256 |> :crypto.hash(canonical_seed_json) |> Base.encode16(case: :lower),
-                    observed_room_seq: run.observed_room_seq
-                  }
-              end
-
-            run.active_turn_id == turn_id and run.active_turn_steer_mode == mode ->
-              %{replayed: true, run_id: run.id, turn_id: turn_id, observed_room_seq: run.observed_room_seq}
-
-            not is_nil(run.active_turn_id) ->
-              Repo.rollback(:turn_already_active)
-
-            true ->
-              # Preserve the request's causal epoch so delayed requests never steal a newer epoch's hop budget.
-              turn_epoch = if request.epoch_id > 0, do: request.epoch_id, else: room.epoch_id
-
-              # P1-03: Never blindly stamp current room.room_seq! Bound the starting
-              # observed_room_seq strictly to the verified seed cut (runs.seed_room_seq
-              # recorded at admission or daemon-proved seed_room_seq <= room.room_seq).
-              verified_seed = verified_seed_cut!(run, room, turn_id, requested_seed_seq, seed_receipt)
-
-              Support.update_run!(run.id,
-                active_turn_id: turn_id,
-                active_turn_steer_mode: mode,
-                seed_room_seq: verified_seed,
-                observed_room_seq: verified_seed,
-                started_room_seq: verified_seed,
-                dispatched_turn_id: nil,
-                dispatched_redaction_version: nil,
-                epoch_id: turn_epoch,
-                state: "running"
-              )
-
-              Support.update_request!(request.id, state: "running")
-
-              %{replayed: false, run_id: run.id, turn_id: turn_id, observed_room_seq: verified_seed}
-          end
-        end)
+        with {:ok, receipt} <- tx_result do
+          if room_id = Map.get(receipt, :room_id), do: Query.broadcast_room_state(room_id)
+          {:ok, Map.delete(receipt, :room_id)}
+        end
     end
   end
 

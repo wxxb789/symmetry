@@ -66,7 +66,7 @@ function parseAnchor(value: string | null): ReadingAnchor | null {
   return match === null ? null : { seq: Number(match[1]), delta: Number(match[2]) };
 }
 
-function TimelineRow(props: { readonly rowKey: string; readonly view: WorkroomView; readonly list: VirtualList }): JSX.Element {
+function TimelineRow(props: { readonly rowKey: string; readonly view: WorkroomView; readonly list: VirtualList; readonly lens: string }): JSX.Element {
   const key = untrack(() => props.rowKey);
   const model = createMemo(() => props.view.row(key), { name: `row:${key}` });
   const streamText = (): string | undefined => {
@@ -79,7 +79,7 @@ function TimelineRow(props: { readonly rowKey: string; readonly view: WorkroomVi
   return (
     <div ref={rowElement} data-row-key={key}>
       <div ref={contentElement} class="mx-auto w-full max-w-[calc(var(--reading-measure)+48px)] px-xl pb-2xl">
-        <Show when={model()}>{(current) => <RowBody model={current()} streamText={streamText()} rowKey={key} />}</Show>
+        <Show when={model()}>{(current) => <RowBody model={current()} streamText={streamText()} rowKey={key} lens={props.lens} />}</Show>
       </div>
     </div>
   );
@@ -109,8 +109,25 @@ export function Timeline(props: { readonly source: WorkroomSource; readonly scro
     });
   };
 
+  const visibleKeys = createMemo(() => {
+    const all = view.keys();
+    if (props.lens !== "skim") return all;
+    return all.filter((k) => {
+      const row = view.peek(k);
+      if (row === undefined || row.kind !== "event") return true;
+      return (
+        row.event.kind === "message" ||
+        row.event.kind === "held_draft" ||
+        row.event.kind === "switch_receipt" ||
+        row.event.kind === "approval_state" ||
+        row.event.kind === "driver_changed" ||
+        row.event.kind === "relay_state"
+      );
+    });
+  });
+
   const list = createVirtualList({
-    keys: view.keys,
+    keys: visibleKeys,
     estimateSize: (key) => estimateRowSize(view.peek(key)),
     paddingStart: LIST_PADDING_TOP,
     onRange: (range) => {
@@ -207,7 +224,7 @@ export function Timeline(props: { readonly source: WorkroomSource; readonly scro
       >
         <div class="relative w-full" style={{ height: `${String(list.totalSize())}px` }}>
           <div class="absolute inset-x-0 top-0" style={{ transform: `translateY(${String(list.offsetTop())}px)` }}>
-            <For each={list.visibleKeys()}>{(key) => <TimelineRow rowKey={key} view={view} list={list} />}</For>
+            <For each={list.visibleKeys()}>{(key) => <TimelineRow rowKey={key} view={view} list={list} lens={props.lens} />}</For>
           </div>
         </div>
       </div>

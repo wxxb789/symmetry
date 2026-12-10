@@ -42,6 +42,8 @@ export function createFixtureSource(options: FixtureSourceOptions): WorkroomSour
         view.sync();
       });
     },
+    // The fixture has no durable switch store; its frames are the whole room.
+    fetchSwitch: () => undefined,
   };
   const channel = new WorkroomChannel(host);
   const view = createWorkroomView(channel, options.scheduleFrame === undefined ? {} : { scheduleFrame: options.scheduleFrame });

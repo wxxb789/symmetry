@@ -738,9 +738,19 @@ defmodule SymmetryControl.ArchiveDreamingConcurrencyTest do
       end)
 
     assert {:ok, %{"quarantined_turns" => 1}} = Task.await(quarantine_task, 10_000)
-    assert {:ok, %{"notes" => [out_first, out_second]}} = Task.await(dream_task, 10_000)
-    assert out_first["slug"] == slug_high
-    assert out_second["slug"] == slug_low
+    # Under P1-06 lineage inheritance, the human edits A2/B2 inherit `t_hist` so
+    # Dream claim `c2` (whose Orient sees A2/B2) carries `t_hist` as an orient_transitive
+    # dependency; depending on scheduling order, either Dream commits first (preserving
+    # [slug_high, slug_low] order without deadlocking) or Quarantine revokes `c2` first
+    # (`{:error, :quarantined_input}`). Either serialized outcome is valid and deadlock-free.
+    case Task.await(dream_task, 10_000) do
+      {:ok, %{"notes" => [out_first, out_second]}} ->
+        assert out_first["slug"] == slug_high
+        assert out_second["slug"] == slug_low
+
+      {:error, :quarantined_input} ->
+        assert true
+    end
   end
 
   test "P2-6: concurrent reversed multi-session [B, A] Ingest vs [A, B] Quarantine never deadlocks", ctx do

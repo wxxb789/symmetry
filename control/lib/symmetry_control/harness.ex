@@ -207,63 +207,49 @@ defmodule SymmetryControl.Harness do
         {:error, :instance_not_found}
 
       %{team_id: team_id} ->
-        rows =
-          Repo.all(
-            from a in "harness_artifact_approvals",
-              where: a.team_id == ^team_id and is_nil(a.revoked_at),
-              order_by: [asc: a.artifact_id, asc: a.content_sha256],
-              select: %{
-                artifact_id: a.artifact_id,
-                content_sha256: a.content_sha256,
-                approved_by_user_id: a.approved_by_user_id,
-                approved_at: a.approved_at
-              }
-          )
-
-        {:ok, approvals_payload(rows)}
+        approvals_for_team(team_id)
     end
   end
 
   @spec approve(String.t(), map(), Credential.t()) :: {:ok, map()} | {:error, term()}
   def approve(instance_id, body, %Credential{kind: :user_session, user_id: user_id}) do
-    with :ok <- require_approval_acknowledgement(body["executable_change_acknowledged"]) do
-      case instance_context(instance_id) do
-        nil ->
-          {:error, :instance_not_found}
+    with :ok <- require_approval_acknowledgement(body["executable_change_acknowledged"]),
+         caller_team_id when not is_nil(caller_team_id) <- team_of_user(user_id),
+         %{team_id: ^caller_team_id} <- team_instance_context(instance_id, caller_team_id) do
+      bundle = bundle_for_team(caller_team_id)
 
-        %{team_id: team_id} ->
-          bundle = bundle_for_team(team_id)
+      cond do
+        is_nil(bundle) ->
+          {:error, :harness_bundle_missing}
 
-          cond do
-            is_nil(bundle) ->
-              {:error, :harness_bundle_missing}
+        not artifact_in_bundle?(bundle, body["artifact_id"], body["content_sha256"]) ->
+          {:error, :artifact_not_in_bundle}
 
-            not artifact_in_bundle?(bundle, body["artifact_id"], body["content_sha256"]) ->
-              {:error, :artifact_not_in_bundle}
+        true ->
+          now = now()
 
-            true ->
-              now = now()
+          Repo.insert_all(
+            "harness_artifact_approvals",
+            [
+              %{
+                team_id: caller_team_id,
+                artifact_id: body["artifact_id"],
+                content_sha256: body["content_sha256"],
+                approved_by_user_id: dump_uuid(user_id),
+                approved_at: now,
+                inserted_at: now,
+                updated_at: now
+              }
+            ],
+            on_conflict: {:replace, [:approved_by_user_id, :approved_at, :revoked_at, :updated_at]},
+            conflict_target: [:team_id, :artifact_id, :content_sha256]
+          )
 
-              Repo.insert_all(
-                "harness_artifact_approvals",
-                [
-                  %{
-                    team_id: team_id,
-                    artifact_id: body["artifact_id"],
-                    content_sha256: body["content_sha256"],
-                    approved_by_user_id: dump_uuid(user_id),
-                    approved_at: now,
-                    inserted_at: now,
-                    updated_at: now
-                  }
-                ],
-                on_conflict: {:replace, [:approved_by_user_id, :approved_at, :revoked_at, :updated_at]},
-                conflict_target: [:team_id, :artifact_id, :content_sha256]
-              )
-
-              approvals(instance_id)
-          end
+          approvals_for_team(caller_team_id)
       end
+    else
+      nil -> {:error, :instance_not_found}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -921,14 +907,42 @@ defmodule SymmetryControl.Harness do
   defp require_executable_acknowledgement(true, true), do: :ok
   defp require_executable_acknowledgement(true, _other), do: {:error, :executable_change_unacknowledged}
 
-  defp instance_context(instance_id) do
-    Repo.one(
-      from i in "instances",
-        join: u in "users",
-        on: u.id == i.owner_user_id,
-        where: i.id == ^dump_uuid(instance_id),
-        select: %{id: i.id, team_id: u.team_id, owner_user_id: i.owner_user_id}
-    )
+  defp instance_context(instance_id), do: lookup_instance(instance_id, nil)
+  defp team_instance_context(instance_id, team_id), do: lookup_instance(instance_id, team_id)
+
+  defp lookup_instance(instance_id, team_id) do
+    with instance_bin when not is_nil(instance_bin) <- dump_uuid(instance_id) do
+      query =
+        from i in "instances",
+          join: u in "users",
+          on: u.id == i.owner_user_id,
+          where: i.id == ^instance_bin,
+          select: %{id: i.id, team_id: u.team_id, owner_user_id: i.owner_user_id}
+
+      query =
+        if is_nil(team_id),
+          do: query,
+          else: where(query, [i, u], u.team_id == ^team_id and is_nil(i.revoked_at))
+
+      Repo.one(query)
+    end
+  end
+
+  defp approvals_for_team(team_id) do
+    rows =
+      Repo.all(
+        from a in "harness_artifact_approvals",
+          where: a.team_id == ^team_id and is_nil(a.revoked_at),
+          order_by: [asc: a.artifact_id, asc: a.content_sha256],
+          select: %{
+            artifact_id: a.artifact_id,
+            content_sha256: a.content_sha256,
+            approved_by_user_id: a.approved_by_user_id,
+            approved_at: a.approved_at
+          }
+      )
+
+    {:ok, approvals_payload(rows)}
   end
 
   defp team_of_user(user_id) do
@@ -946,36 +960,15 @@ defmodule SymmetryControl.Harness do
     Repo.one!(from t in "teams", where: t.id == ^team_id, select: t.id, lock: "FOR UPDATE")
   end
 
-  defp drift_clean?(drift) do
-    Enum.all?(@drift_keys, fn key ->
-      (drift[key] || []) == []
-    end)
-  end
-
-  defp normalize_drift(drift) do
-    Map.new(@drift_keys, fn key ->
-      {key, drift[key] || []}
-    end)
-  end
-
-  defp empty_drift do
-    Map.new(@drift_keys, &{&1, []})
-  end
+  defp drift_clean?(drift), do: Enum.all?(@drift_keys, &((drift[&1] || []) == []))
+  defp normalize_drift(drift), do: Map.new(@drift_keys, &{&1, drift[&1] || []})
+  defp empty_drift, do: Map.new(@drift_keys, &{&1, []})
 
   defp iso8601(nil), do: nil
   defp iso8601(%DateTime{} = value), do: DateTime.to_iso8601(value)
   defp iso8601(value), do: to_string(value)
 
-  defp cast_uuid(nil), do: nil
-  defp cast_uuid(<<_::128>> = value), do: value
-
-  defp cast_uuid(value) do
-    case Ecto.UUID.dump(value) do
-      {:ok, binary} -> binary
-      :error -> nil
-    end
-  end
-
+  defp cast_uuid(value), do: dump_uuid(value)
   defp dump_uuid(nil), do: nil
   defp dump_uuid(<<_::128>> = value), do: value
 

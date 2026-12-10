@@ -156,12 +156,7 @@ defmodule SymmetryControl.Workrooms.Approvals do
                     author_agent_profile: request.target_agent_profile,
                     source_run_id: run.id,
                     source_turn_id: turn_id,
-                    payload: %{
-                      "approval_request_id" => approval_id,
-                      "status" => "pending",
-                      "run_id" => run.id,
-                      "turn_id" => turn_id
-                    }
+                    payload: approval_pending_event_payload(approval_id, run.id, turn_id, requested_payload)
                   })
 
                 %{
@@ -181,6 +176,35 @@ defmodule SymmetryControl.Workrooms.Approvals do
       {:ok, receipt}
     end
   end
+
+  # P2-06: Include bounded tool preview metadata in live pending approval_state events
+  # so browsers see the exact prompt before deciding without waiting for an HTTP refresh.
+  # Normalize both daemon's real `tool` key and explicit `tool_name` key.
+  defp approval_pending_event_payload(approval_id, run_id, turn_id, requested_payload) do
+    base = %{
+      "approval_request_id" => approval_id,
+      "status" => "pending",
+      "run_id" => run_id,
+      "turn_id" => turn_id
+    }
+
+    tool_name = non_empty_string(requested_payload["tool_name"]) || non_empty_string(requested_payload["tool"])
+
+    base
+    |> maybe_put_preview("tool_name", tool_name, 128)
+    |> maybe_put_preview("tool", non_empty_string(requested_payload["tool"]), 128)
+    |> maybe_put_preview("command", requested_payload["command"], 512)
+    |> maybe_put_preview("summary", requested_payload["summary"], 512)
+  end
+
+  defp non_empty_string(val) when is_binary(val) and val != "", do: val
+  defp non_empty_string(_), do: nil
+
+  defp maybe_put_preview(map, key, val, max_bytes) when is_binary(val) and val != "" do
+    Map.put(map, key, Support.truncate_utf8_bytes(val, max_bytes))
+  end
+
+  defp maybe_put_preview(map, _key, _val, _max_bytes), do: map
 
   defp validate_optional_uuid(nil), do: {:ok, nil}
   defp validate_optional_uuid(""), do: {:ok, nil}

@@ -173,10 +173,32 @@ defmodule SymmetryControlWeb.Router do
   end
 
   scope "/portal/api", SymmetryControlWeb do
+    pipe_through [:api, :user_session_privileged]
+
+    get "/inbox", PortalApiController, :inbox
+    get "/board", PortalApiController, :board
+    get "/workrooms/:workroom_id/overview", PortalApiController, :workroom_overview
+    get "/archive/sessions", PortalApiController, :sessions
+    get "/archive/sessions/:session_id/turns", PortalApiController, :session_turns
+    get "/archive/memory-notes", PortalApiController, :memory_notes
+    get "/archive/memory-notes/:note_id/revisions", PortalApiController, :memory_note_revisions
+    get "/fleet", PortalApiController, :fleet
+  end
+
+  scope "/portal/api", SymmetryControlWeb do
     pipe_through [:api, :user_session, :csrf]
 
     post "/logout", AuthController, :logout
     post "/ws-grant", WsGrantController, :create
+  end
+
+  scope "/portal/api", SymmetryControlWeb do
+    pipe_through [:api, :user_session_privileged, :csrf]
+
+    post "/tasks", PortalApiController, :create_task
+    put "/tasks/:task_id/state", PortalApiController, :update_task_state
+    post "/archive/memory-notes/:note_id/pin", PortalApiController, :pin_memory_note
+    post "/workrooms/:workroom_id/relay-invite", PortalApiController, :relay_invite
   end
 
   if Mix.env() in [:dev, :test] do

@@ -27,6 +27,7 @@ const DOT: Record<ActiveWorkroom["state"], string> = {
 export function LeftRail(props: {
   readonly userName: string;
   readonly onlineCount: number | null;
+  readonly inboxCount?: number | null;
   readonly workrooms: readonly ActiveWorkroom[];
   readonly paletteTrigger: JSX.Element;
 }): JSX.Element {
@@ -76,10 +77,17 @@ export function LeftRail(props: {
               <a
                 href={item.href}
                 title={collapsed() ? item.label : undefined}
-                class="flex min-h-9 items-center gap-sm rounded-sm border border-transparent px-sm text-ink-secondary transition-colors duration-spring ease-spring hover:bg-surface-float/60 hover:text-on-rail data-active:bg-surface-float data-active:text-on-rail data-active:milled-bevel"
+                class="flex min-h-9 items-center justify-between gap-sm rounded-sm border border-transparent px-sm text-ink-secondary transition-colors duration-spring ease-spring hover:bg-surface-float/60 hover:text-on-rail data-active:bg-surface-float data-active:text-on-rail data-active:milled-bevel"
               >
-                <Icon name={item.icon} class="shrink-0" />
-                <span class={["truncate text-label-md", { "sr-only": collapsed() }]}>{item.label}</span>
+                <span class="flex min-w-0 items-center gap-sm">
+                  <Icon name={item.icon} class="shrink-0" />
+                  <span class={["truncate text-label-md", { "sr-only": collapsed() }]}>{item.label}</span>
+                </span>
+                <Show when={!collapsed() && item.href === "/portal/inbox" && (props.inboxCount ?? 0) > 0}>
+                  <span class="rounded-xs bg-surface-float px-xs font-mono text-mono-xs tabular-nums text-ink-secondary milled-bevel">
+                    {String(props.inboxCount ?? 0)}
+                  </span>
+                </Show>
               </a>
             )}
           </For>

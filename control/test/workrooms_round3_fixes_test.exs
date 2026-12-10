@@ -488,11 +488,19 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
 
     assert diff_res["diff"]["branch"] == "feat/live-diff"
     assert diff_res["diff"]["diff_stat"] =~ "lib/app.ex"
-    assert_push "room:diff_updated", %{"task_id" => task_id, "diff" => %{"head" => ^head, "dirty" => true}}
+
+    assert_push "room:diff_updated", %{
+      "task_id" => task_id,
+      "projection_version" => diff_version,
+      "diff" => %{"head" => ^head, "dirty" => true}
+    }
+
     assert task_id == ctx.task_a
 
     {:ok, snap} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
     assert :ok = SymmetryControl.Contracts.validate(:workroom_join, snap, SymmetryControl.Settings.contracts_dir())
+    # P2-02: The Diff readback is ordered with joins by the shared projection_version sequence.
+    assert is_integer(diff_version) and snap["snapshot"]["projection_version"] > diff_version
     assert snap["snapshot"]["diff"]["diff_stat"] =~ "lib/app.ex"
     assert snap["snapshot"]["diff"]["patch_preview"] =~ "+new"
 
@@ -645,6 +653,216 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     [acq_results, rel_results] = Task.await_many([t_acq, t_rel], 10_000)
     assert Enum.all?(acq_results, &match?({:ok, _}, &1))
     assert Enum.all?(rel_results, &match?({:ok, _}, &1))
+  end
+
+  test "R4 P1-05 & P2-02: PG-backed projection_version is strictly monotonic across joins/broadcasts and projects latest_switch",
+       ctx do
+    user_cred = user_credential(ctx.alice)
+
+    {:ok, snap1} = Workrooms.join_payload(ctx.room_a, user_cred, 0, 0)
+    v1 = snap1["snapshot"]["projection_version"]
+    assert is_integer(v1) and v1 > 0
+    assert snap1["snapshot"]["latest_switch"] == nil
+
+    # Insert a durable completed switch handoff directly for task_a (even with 0 recent events)
+    switch_id = Ecto.UUID.generate()
+    writer = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, access_mode: "writer"})
+
+    # Post one message so room_seq > 0 (enabling warm delta reconnect from nonzero after_seq)
+    {:ok, _} =
+      Workrooms.post_message(ctx.room_a, user_cred, %{
+        "client_msg_id" => Ecto.UUID.generate(),
+        "body" => "hello r4"
+      })
+
+    Repo.insert_all("agent_switch_handoffs", [
+      %{
+        task_id: Ecto.UUID.dump!(ctx.task_a),
+        worktree_id: Ecto.UUID.dump!(ctx.wt_a),
+        switch_id: Ecto.UUID.dump!(switch_id),
+        from_run_id: Ecto.UUID.dump!(writer.run_id),
+        to_agent_profile: "claude_code",
+        state: "completed",
+        fidelity: %{"converted" => true, "installed" => true, "loaded" => true, "resumed" => true, "losses" => []}
+      }
+    ])
+
+    {:ok, snap2} = Workrooms.join_payload(ctx.room_a, user_cred, 0, 0)
+    v2 = snap2["snapshot"]["projection_version"]
+    assert v2 > v1
+    assert snap2["snapshot"]["latest_switch"]["switch_id"] == switch_id
+    assert snap2["snapshot"]["latest_switch"]["state"] == "completed"
+    assert snap2["snapshot"]["latest_switch"]["fidelity"]["resumed"] == true
+
+    # Warm delta also projects latest_switch and strictly advancing PG projection_version
+    {:ok, delta} = Workrooms.join_payload(ctx.room_a, user_cred, snap2["cut_seq"], snap2["redaction_version"])
+    assert delta["mode"] == "delta"
+    assert delta["projection"]["projection_version"] > v2
+    assert delta["projection"]["latest_switch"]["switch_id"] == switch_id
+
+    # Live run:turn_started includes durable PG projection_version advancing past delta
+    Repo.update_all(
+      from(r in "runs", where: r.id == type(^writer.run_id, :binary_id)),
+      set: [active_turn_id: "turn-r4", state: "running"]
+    )
+
+    {:ok, base_socket} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{"run_id" => writer.run_id},
+        connect_info: %{auth_token: ctx.inst_a_token}
+      )
+
+    {:ok, _, socket} =
+      subscribe_and_join(base_socket, SymmetryControlWeb.WorkroomChannel, "workroom:" <> ctx.room_a, %{
+        "after_seq" => 0
+      })
+
+    ref = push(socket, "run:turn_started", %{"run_id" => writer.run_id, "turn_id" => "turn-r4"})
+    assert_reply ref, :ok
+    assert_broadcast "run:turn_started", %{run_id: _, turn_id: "turn-r4", projection_version: turn_v}
+    assert is_integer(turn_v) and turn_v > delta["projection"]["projection_version"]
+  end
+
+  test "R5 P1-05 & P2-02: room:get_switch reads back a switch masked by a newer latest_switch; stale turn starts are refused",
+       ctx do
+    writer = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, access_mode: "writer"})
+    switch_a = Ecto.UUID.generate()
+    switch_b = Ecto.UUID.generate()
+
+    # Tracked switch A completes, then another driver starts B: B becomes `latest_switch`.
+    for {switch_id, state, fidelity} <- [{switch_a, "completed", %{"resumed" => true}}, {switch_b, "pending", nil}] do
+      Repo.insert_all("agent_switch_handoffs", [
+        %{
+          task_id: Ecto.UUID.dump!(ctx.task_a),
+          worktree_id: Ecto.UUID.dump!(ctx.wt_a),
+          switch_id: Ecto.UUID.dump!(switch_id),
+          from_run_id: Ecto.UUID.dump!(writer.run_id),
+          to_agent_profile: "omp",
+          state: state,
+          fidelity: fidelity
+        }
+      ])
+    end
+
+    {:ok, snap} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    assert snap["snapshot"]["latest_switch"]["switch_id"] == switch_b
+
+    {_s, raw_token} = session_token(ctx.alice)
+    {:ok, cred} = Accounts.authenticate_session(raw_token)
+    {:ok, grant} = Accounts.create_ws_grant(cred)
+    {:ok, user_sock} = connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
+
+    {:ok, _reply, user_ch} =
+      Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+
+    ref = push(user_ch, "room:get_switch", %{"switch_id" => switch_a})
+
+    assert_reply ref, :ok, %{
+      "switch" => %{"switch_id" => ^switch_a, "state" => "completed", "fidelity" => %{"resumed" => true}}
+    }
+
+    ref = push(user_ch, "room:get_switch", %{"switch_id" => Ecto.UUID.generate()})
+    assert_reply ref, :ok, %{"switch" => nil}
+    ref = push(user_ch, "room:get_switch", %{"switch_id" => "not-a-uuid"})
+    assert_reply ref, :ok, %{"switch" => nil}
+
+    # A turn start is observed and versioned inside one ordered projection read: a turn that is
+    # no longer active is refused, and an accepted start is ordered after the earlier join.
+    Repo.update_all(
+      from(r in "runs", where: r.id == type(^writer.run_id, :binary_id)),
+      set: [active_turn_id: "turn-r5", state: "running"]
+    )
+
+    {:ok, run_sock} =
+      connect(SymmetryControlWeb.UserSocket, %{"run_id" => writer.run_id}, connect_info: %{auth_token: ctx.inst_a_token})
+
+    {:ok, _, run_ch} = Phoenix.ChannelTest.join(run_sock, "workroom:" <> ctx.room_a, %{"after_seq" => 0})
+    ref = push(run_ch, "run:turn_started", %{"run_id" => writer.run_id, "turn_id" => "turn-stale"})
+    assert_reply ref, :error, %{error: "turn_not_active"}
+    ref = push(run_ch, "run:turn_started", %{"run_id" => writer.run_id, "turn_id" => "turn-r5"})
+    assert_reply ref, :ok
+    assert_push "run:turn_started", %{run_id: _, turn_id: "turn-r5", projection_version: turn_v}
+    assert turn_v > snap["snapshot"]["projection_version"]
+  end
+
+  test "R6 P2-02: a delayed Diff broadcast for a former worktree is suppressed after the task is rebound",
+       ctx do
+    r = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
+    claim(ctx.inst_a, ctx.wt_a, r)
+
+    {_s, raw_token} = session_token(ctx.alice)
+    {:ok, cred} = Accounts.authenticate_session(raw_token)
+    {:ok, grant} = Accounts.create_ws_grant(cred)
+    {:ok, user_sock} = connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
+
+    {:ok, _reply, _user_ch} =
+      Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+
+    # Hold the room's projection lock so the W1 reporter commits, then waits inside `broadcast_diff`.
+    <<lock_key::signed-64, _::binary>> = :crypto.hash(:sha256, "workroom_projection:" <> ctx.room_a)
+    parent = self()
+
+    blocker =
+      Task.async(fn ->
+        Repo.transaction(fn ->
+          Repo.query!("SELECT pg_advisory_xact_lock($1)", [lock_key])
+          send(parent, :locked)
+          receive do: (:release -> :ok)
+        end)
+      end)
+
+    assert_receive :locked, 2_000
+    head = String.duplicate("e", 40)
+
+    local_wt_a =
+      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.local_worktree_id))
+
+    reporter =
+      Task.async(fn ->
+        Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+          "run_id" => r.run_id,
+          "worktree_id" => ctx.wt_a,
+          "local_worktree_id" => local_wt_a,
+          "launch_id" => "launch-" <> r.run_id,
+          "receipt_id" => "rcpt-" <> r.run_id,
+          "branch" => "feat/former",
+          "head" => head,
+          "dirty" => true,
+          "changed_paths" => 1
+        })
+      end)
+
+    wait_until(fn ->
+      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.read_only))["head"] == head
+    end)
+
+    # A relay rebinds the task to W2 before the delayed W1 broadcast takes its ordered read.
+    Repo.update_all(
+      from(t in "tasks", where: t.id == type(^ctx.task_a, :binary_id)),
+      set: [worktree_id: Ecto.UUID.dump!(ctx.wt_b), host_instance_id: Ecto.UUID.dump!(ctx.inst_b.id)]
+    )
+
+    send(blocker.pid, :release)
+    Task.await(blocker)
+    assert {:ok, %{"worktree_id" => former}} = Task.await(reporter)
+    assert former == ctx.wt_a
+    refute_push "room:diff_updated", _, 500
+
+    {:ok, snap} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    assert snap["snapshot"]["diff"] == nil
+  end
+
+  defp wait_until(fun, attempts \\ 100) do
+    cond do
+      fun.() ->
+        :ok
+
+      attempts == 0 ->
+        flunk("condition not reached")
+
+      true ->
+        Process.sleep(20)
+        wait_until(fun, attempts - 1)
+    end
   end
 
   defp cleanup_database! do

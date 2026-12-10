@@ -2,6 +2,8 @@ import type { JSX } from "@solidjs/web";
 import { useParams } from "@solidjs/router";
 import { createSignal, onSettled, Show, untrack, useContext } from "solid-js";
 import { requestJson } from "../lib/api.ts";
+import { fetchWorkroomOverview } from "../lib/portal-api.ts";
+import type { WorkroomOverview } from "../lib/portal-schemas.ts";
 import { EventsPage } from "../lib/wire-schemas.ts";
 import { connectWorkroom, type ConnectionState } from "../lib/workroom-socket.ts";
 import { SessionContext } from "../shell/session.tsx";
@@ -12,9 +14,22 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
   const user = useContext(SessionContext);
   const id = untrack(() => props.id);
   const [state, setState] = createSignal<ConnectionState>("connecting");
+  const [overview, setOverview] = createSignal<WorkroomOverview | null>(null);
   const connection = connectWorkroom(id);
   connection.onState((next) => setState(next));
-  onSettled(() => () => connection.dispose());
+  const loadOverview = (signal?: AbortSignal): void => {
+    void fetchWorkroomOverview(id, signal).then((res) => {
+      if (!signal?.aborted && res.ok) setOverview(res.data);
+    });
+  };
+  onSettled(() => {
+    const controller = new AbortController();
+    loadOverview(controller.signal);
+    return () => {
+      controller.abort();
+      connection.dispose();
+    };
+  });
   const source: WorkroomSource = {
     workroomId: id,
     channel: connection.channel,
@@ -28,7 +43,22 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
       return page.ok ? page.data : null;
     },
   };
-  return <WorkroomPage source={source} meta={{ repo: "symmetry", reference: id.slice(0, 8), title: "Workroom" }} userId={user.id} />;
+  return (
+    <WorkroomPage
+      source={source}
+      meta={{
+        repo: overview()?.project_slug ?? "symmetry",
+        reference: overview()?.reference ?? id.slice(0, 8),
+        title: overview()?.title ?? "Workroom",
+        hostHostname: overview()?.host_hostname ?? null,
+        teammates: overview()?.teammates ?? [],
+        ownedInstances: overview()?.owned_instances ?? [],
+        relayTransfers: overview()?.relay_transfers ?? [],
+        onRelayConsented: () => loadOverview(),
+      }}
+      userId={user.id}
+    />
+  );
 }
 
 export default function WorkroomRoute(): JSX.Element {

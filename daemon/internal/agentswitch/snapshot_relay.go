@@ -112,8 +112,8 @@ func StageRelayCandidate(ctx context.Context, worktreeDir string, opts RelayStag
 		return RelayCandidate{}, fmt.Errorf("list candidate blobs: %w", err)
 	}
 
-	var kept []CandidateEntry
-	var excluded []string
+	kept := make([]CandidateEntry, 0)
+	excluded := make([]string, 0)
 	var totalBytes int64
 
 	for _, rec := range bytes.Split(lsOut, []byte{0}) {

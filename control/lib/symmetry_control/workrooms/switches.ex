@@ -18,6 +18,7 @@ defmodule SymmetryControl.Workrooms.Switches do
   alias SymmetryControl.Workrooms.Commands
   alias SymmetryControl.Workrooms.Driver
   alias SymmetryControl.Workrooms.EventLog
+  alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.Support
 
   @active_run_states ["claimed", "running", "stopping"]
@@ -93,6 +94,7 @@ defmodule SymmetryControl.Workrooms.Switches do
       if receipt.event, do: EventLog.broadcast(receipt.event)
       Enum.each(Map.get(receipt, :approval_events, []), &EventLog.broadcast/1)
       if Map.get(receipt, :abort_command), do: Commands.broadcast(receipt.room_id, receipt.abort_command)
+      Query.broadcast_room_state(receipt.room_id)
       {:ok, Map.delete(receipt, :room_id)}
     end
   end
@@ -511,7 +513,8 @@ defmodule SymmetryControl.Workrooms.Switches do
                     "replayed" => false,
                     "observed_native_session_id" => native_session_id,
                     "fidelity" => updated_fidelity,
-                    "event" => event
+                    "event" => event,
+                    "room_id" => room.id
                   }
               end
           end
@@ -519,7 +522,8 @@ defmodule SymmetryControl.Workrooms.Switches do
 
       with {:ok, payload} <- result do
         if payload["event"], do: EventLog.broadcast(payload["event"])
-        {:ok, Map.delete(payload, "event")}
+        if payload["room_id"], do: Query.broadcast_room_state(payload["room_id"])
+        {:ok, payload |> Map.delete("event") |> Map.delete("room_id")}
       end
     else
       {:error, :invalid_fidelity}
@@ -604,6 +608,7 @@ defmodule SymmetryControl.Workrooms.Switches do
 
     with {:ok, receipt} <- result do
       if receipt.event, do: EventLog.broadcast(receipt.event)
+      Query.broadcast_room_state_for_task(handoff.task_id)
       {:ok, receipt}
     end
   end

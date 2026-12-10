@@ -10,6 +10,7 @@ defmodule SymmetryControl.Workrooms.Query do
 
   import Ecto.Query
 
+  alias Ecto.Adapters.SQL.Sandbox
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.EventLog
@@ -22,12 +23,12 @@ defmodule SymmetryControl.Workrooms.Query do
   def join(workroom_id, credential, after_seq, redaction_version) do
     with {:ok, after_cursor} <- non_negative(after_seq),
          {:ok, client_version} <- non_negative(redaction_version) do
-      # Read the room cut, replay window, active turns, and inspector inside one
-      # repeatable-read snapshot transaction so redaction_version, cut_seq, events,
-      # and driver/worktree projections are guaranteed mutually consistent (P2-02).
-      case consistent_read(fn ->
+      # Serialize projection readers per workroom via advisory lock + durable PG sequence
+      # BEFORE fixing the repeatable-read snapshot so projection_version strictly orders
+      # snapshots across concurrent readers and Control restarts (P1-05, P2-02).
+      case ordered_projection_read(workroom_id, fn projection_version ->
              case authorized_room(workroom_id, credential) do
-               {:ok, room} -> join_room_consistent(room, after_cursor, client_version)
+               {:ok, room} -> join_room_consistent(room, after_cursor, client_version, projection_version)
                {:error, reason} -> Repo.rollback(reason)
              end
            end) do
@@ -37,7 +38,7 @@ defmodule SymmetryControl.Workrooms.Query do
     end
   end
 
-  defp join_room_consistent(room, after_cursor, client_version) do
+  defp join_room_consistent(room, after_cursor, client_version, projection_version) do
     cut = room.room_seq
 
     mode =
@@ -50,8 +51,8 @@ defmodule SymmetryControl.Workrooms.Query do
       end
 
     case mode do
-      :snapshot -> snapshot_payload(room, cut)
-      :delta -> delta_payload(room, after_cursor, cut)
+      :snapshot -> snapshot_payload(room, cut, projection_version)
+      :delta -> delta_payload(room, after_cursor, cut, projection_version)
     end
   end
 
@@ -79,7 +80,7 @@ defmodule SymmetryControl.Workrooms.Query do
   end
 
   defp consistent_read(fun) do
-    if Repo.config()[:pool] == Ecto.Adapters.SQL.Sandbox or Repo.in_transaction?() do
+    if Repo.config()[:pool] == Sandbox or Repo.in_transaction?() do
       Repo.transaction(fun)
     else
       Repo.transaction(fn ->
@@ -89,6 +90,49 @@ defmodule SymmetryControl.Workrooms.Query do
     end
   end
 
+  @doc """
+  Runs `fun.(projection_version)` under the per-workroom projection lock with a version
+  allocated BEFORE its repeatable-read snapshot, so every observation made inside `fun`
+  (joins, `room:state_updated`, live turn starts, Diff readbacks) is totally ordered by
+  `projection_version` against every other ordered read of the same workroom (P2-02).
+  """
+  @spec ordered_projection_read(String.t(), (pos_integer() -> term())) :: {:ok, term()} | {:error, term()}
+  def ordered_projection_read(workroom_id, fun) do
+    lock_key = projection_lock_key(workroom_id)
+
+    if Repo.config()[:pool] == Sandbox or Repo.in_transaction?() do
+      Repo.transaction(fn ->
+        Repo.query!("SELECT pg_advisory_xact_lock($1)", [lock_key])
+        version = next_projection_version()
+        fun.(version)
+      end)
+    else
+      Repo.checkout(fn ->
+        Repo.query!("SELECT pg_advisory_lock($1)", [lock_key])
+
+        try do
+          version = next_projection_version()
+
+          Repo.transaction(fn ->
+            Repo.query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            fun.(version)
+          end)
+        after
+          try do
+            Repo.query!("SELECT pg_advisory_unlock($1)", [lock_key])
+          rescue
+            _ -> :ok
+          end
+        end
+      end)
+    end
+  end
+
+  defp projection_lock_key(workroom_id) do
+    <<key::signed-64, _::binary>> = :crypto.hash(:sha256, "workroom_projection:" <> to_string(workroom_id))
+    key
+  end
+
   defp authorized_room(workroom_id, credential) do
     case Support.get_room(workroom_id) do
       nil -> {:error, :workroom_not_found}
@@ -96,7 +140,7 @@ defmodule SymmetryControl.Workrooms.Query do
     end
   end
 
-  defp snapshot_payload(room, cut) do
+  defp snapshot_payload(room, cut, projection_version) do
     recent =
       room.id
       |> EventLog.list(before_seq: cut + 1, limit: @snapshot_events)
@@ -109,11 +153,13 @@ defmodule SymmetryControl.Workrooms.Query do
       "cut_seq" => cut,
       "redaction_version" => room.redaction_version,
       "active_turns" => EventLog.active_turns(room.id),
-      "snapshot" => inspector(room, recent)
+      "snapshot" => inspector(room, recent, projection_version)
     }
   end
 
-  defp delta_payload(room, after_cursor, cut) do
+  defp delta_payload(room, after_cursor, cut, projection_version) do
+    projection = build_room_projection(room, projection_version)
+
     %{
       "schema_version" => "symmetry.v2.workroom_join",
       "mode" => "delta",
@@ -124,24 +170,166 @@ defmodule SymmetryControl.Workrooms.Query do
       "events" =>
         room.id
         |> EventLog.list(after_seq: after_cursor, to_seq: cut, limit: @window_limit)
-        |> Map.fetch!(:events)
+        |> Map.fetch!(:events),
+      "projection" => projection
     }
   end
 
-  defp inspector(room, recent) do
+  defp inspector(room, recent, projection_version) do
     task = task_for_room(room)
+    projection = build_room_projection_for_task(room, task, projection_version)
 
     %{
       "driver" => driver(task),
-      "worktree_claim" => worktree_claim(task),
+      "worktree_claim" => projection["worktree_claim"],
       "contract_revision" => contract_revision(room),
-      "plan" => plan_items(task),
-      "gdd_stage" => gdd_stage(task),
-      "diff" => worktree_diff(task),
+      "plan" => projection["plan"],
+      "gdd_stage" => projection["gdd_stage"],
+      "active_runs" => projection["active_runs"],
+      "pending_approvals" => projection["pending_approvals"],
+      "diff" => projection["diff"],
       "artifacts" => pinned_artifacts(task),
       "recent_events" => recent,
-      "finalized_turns" => EventLog.finalized_turns(room.id)
+      "finalized_turns" => EventLog.finalized_turns(room.id),
+      "latest_switch" => projection["latest_switch"],
+      "projection_version" => projection_version
     }
+  end
+
+  defp build_room_projection(room, projection_version) do
+    build_room_projection_for_task(room, task_for_room(room), projection_version)
+  end
+
+  defp build_room_projection_for_task(room, task, projection_version) do
+    %{
+      "projection_version" => projection_version,
+      "worktree_claim" => worktree_claim(task),
+      "active_runs" => active_runs(room.id),
+      "gdd_stage" => gdd_stage(task),
+      "plan" => plan_items(task),
+      "diff" => worktree_diff(task),
+      "pending_approvals" => pending_approvals(room.id),
+      "latest_switch" => latest_switch(task)
+    }
+  end
+
+  @doc """
+  Allocates a durable, restart-safe monotonically increasing projection version
+  from PostgreSQL (`workroom_projection_seq`) so projection frames and `run:turn_started`
+  share one cross-restart, cross-node ordering baseline (P1-05, P2-02).
+  """
+  @spec next_projection_version() :: pos_integer()
+  def next_projection_version do
+    %{rows: [[seq]]} = Repo.query!("SELECT nextval('workroom_projection_seq')")
+    seq
+  end
+
+  @doc """
+  Broadcasts authoritative live room projection updates (`worktree_claim`,
+  `active_runs`, `gdd_stage`, `plan`, `diff`, `pending_approvals`, `active_turns`)
+  built inside one consistent read snapshot with a monotonically ordered
+  `projection_version` over `workroom:<id>` so already-open clients
+  stay authoritative without refreshing or falling back to one-shot HTTP reads (P1-05, P2-02).
+  """
+  @spec broadcast_room_state(String.t() | nil) :: :ok
+  def broadcast_room_state(nil), do: :ok
+
+  def broadcast_room_state(workroom_id) when is_binary(workroom_id) do
+    topic = "workroom:" <> workroom_id
+
+    if has_room_subscribers?(topic) do
+      do_broadcast_room_state(workroom_id, topic)
+    else
+      :ok
+    end
+  rescue
+    _ -> :ok
+  end
+
+  defp has_room_subscribers?(topic) do
+    # Only build the repeatable-read room projection and broadcast when at least one
+    # local subscriber is attached to `workroom:<id>` (Symmetry runs single-node PG2 PubSub).
+    # Note: Phoenix.Channel subscribes before taking its join snapshot, so any live or
+    # joining client is already registered here.
+    case Registry.lookup(SymmetryControl.PubSub, topic) do
+      [] -> false
+      _ -> true
+    end
+  rescue
+    # If the PubSub registry adapter differs, fail open and broadcast.
+    _ -> true
+  end
+
+  defp do_broadcast_room_state(workroom_id, topic) do
+    # Serialize projection readers per workroom and allocate `projection_version`
+    # from PostgreSQL BEFORE fixing the repeatable-read snapshot so a higher
+    # version NEVER describes an older DB snapshot (P1-05, P2-02).
+    case ordered_projection_read(workroom_id, fn version ->
+           case Support.get_room(workroom_id) do
+             nil ->
+               nil
+
+             room ->
+               projection = build_room_projection(room, version)
+
+               Map.merge(projection, %{
+                 "workroom_id" => room.id,
+                 "cut_seq" => room.room_seq,
+                 "active_turns" => EventLog.active_turns(room.id)
+               })
+           end
+         end) do
+      {:ok, nil} ->
+        :ok
+
+      {:ok, payload} ->
+        SymmetryControlWeb.Endpoint.broadcast(topic, "room:state_updated", payload)
+
+      _ ->
+        :ok
+    end
+  end
+
+  @spec broadcast_room_state_for_task(String.t() | nil) :: :ok
+  def broadcast_room_state_for_task(nil), do: :ok
+
+  def broadcast_room_state_for_task(task_id) when is_binary(task_id) do
+    case Support.cast_uuid(task_id) do
+      {:ok, uuid} ->
+        case Repo.one(from w in "workrooms", where: w.task_id == type(^uuid, :binary_id), select: w.id, limit: 1) do
+          nil -> :ok
+          room_bin -> broadcast_room_state(Support.uuid_string(room_bin))
+        end
+
+      :error ->
+        :ok
+    end
+  rescue
+    _ -> :ok
+  end
+
+  @spec broadcast_room_state_for_worktree(String.t() | nil, String.t() | nil) :: :ok
+  def broadcast_room_state_for_worktree(nil, _worktree_id), do: :ok
+  def broadcast_room_state_for_worktree(_instance_id, nil), do: :ok
+
+  def broadcast_room_state_for_worktree(instance_id, worktree_id) do
+    with {:ok, inst_uuid} <- Support.cast_uuid(instance_id),
+         {:ok, wt_uuid} <- Support.cast_uuid(worktree_id) do
+      from(w in "workrooms",
+        join: t in "tasks",
+        on: t.id == w.task_id,
+        where:
+          t.host_instance_id == type(^inst_uuid, :binary_id) and
+            t.worktree_id == type(^wt_uuid, :binary_id),
+        select: w.id
+      )
+      |> Repo.all()
+      |> Enum.each(fn room_bin -> broadcast_room_state(Support.uuid_string(room_bin)) end)
+    else
+      _ -> :ok
+    end
+  rescue
+    _ -> :ok
   end
 
   defp task_for_room(%{task_id: nil}), do: nil
@@ -255,21 +443,95 @@ defmodule SymmetryControl.Workrooms.Query do
       where: g.task_id == type(^task.id, :binary_id),
       order_by: [desc: g.inserted_at],
       limit: 1,
-      select: %{stage: g.stage, state: g.state, mode_generation: g.mode_generation}
+      select: %{
+        stage: g.stage,
+        state: g.state,
+        mode_generation: g.mode_generation,
+        subject_commit_oid: g.subject_commit_oid
+      }
     )
     |> Repo.one()
     |> case do
-      nil -> nil
-      stage -> %{"stage" => stage.stage, "state" => stage.state, "mode_generation" => stage.mode_generation}
+      nil ->
+        nil
+
+      stage ->
+        base = %{"stage" => stage.stage, "state" => stage.state, "mode_generation" => stage.mode_generation}
+
+        if is_binary(stage.subject_commit_oid) and stage.subject_commit_oid != "" do
+          Map.put(base, "subject_commit_oid", stage.subject_commit_oid)
+        else
+          base
+        end
     end
   end
 
-  defp worktree_diff(nil), do: nil
-  defp worktree_diff(%{worktree_id: nil}), do: nil
+  defp active_runs(workroom_id) do
+    from(r in "runs",
+      join: e in "execution_requests",
+      on: e.id == r.execution_request_id,
+      where:
+        e.workroom_id == type(^Support.uuid!(workroom_id), :binary_id) and
+          r.state in ["claimed", "running", "stopping"],
+      order_by: [asc: r.inserted_at],
+      limit: 32,
+      select: %{
+        run_id: r.id,
+        access_mode: r.access_mode,
+        agent_profile: e.target_agent_profile,
+        active_turn_id: r.active_turn_id,
+        state: r.state
+      }
+    )
+    |> Repo.all()
+    |> Enum.map(fn row ->
+      %{
+        "run_id" => Support.uuid_string(row.run_id),
+        "access_mode" => row.access_mode,
+        "agent_profile" => row.agent_profile,
+        "active_turn_id" => row.active_turn_id,
+        "state" => row.state
+      }
+    end)
+  end
 
-  defp worktree_diff(task) do
+  defp pending_approvals(workroom_id) do
+    from(a in "approval_requests",
+      where: a.workroom_id == type(^Support.uuid!(workroom_id), :binary_id) and a.status == "pending",
+      order_by: [desc: a.requested_at],
+      limit: 32,
+      select: %{
+        id: a.id,
+        run_id: a.run_id,
+        turn_id: a.turn_id,
+        status: a.status,
+        payload: a.payload,
+        requested_at: a.requested_at
+      }
+    )
+    |> Repo.all()
+    |> Enum.map(fn row ->
+      %{
+        "approval_id" => Support.uuid_string(row.id),
+        "run_id" => Support.uuid_string(row.run_id),
+        "turn_id" => row.turn_id,
+        "status" => row.status,
+        "payload" => row.payload || %{},
+        "requested_at" => if(row.requested_at, do: DateTime.to_iso8601(row.requested_at))
+      }
+    end)
+  end
+
+  defp worktree_diff(nil), do: nil
+  defp worktree_diff(task), do: worktree_diff_projection(task.worktree_id)
+
+  @doc "Daemon-reported Diff projection persisted for `worktree_id`, or nil when none was reported."
+  @spec worktree_diff_projection(String.t() | nil) :: map() | nil
+  def worktree_diff_projection(nil), do: nil
+
+  def worktree_diff_projection(worktree_id) do
     from(w in "worktrees",
-      where: w.id == type(^Support.uuid!(task.worktree_id), :binary_id),
+      where: w.id == type(^Support.uuid!(worktree_id), :binary_id),
       select: %{read_only: w.read_only, reported_at: w.reported_at}
     )
     |> Repo.one()
@@ -300,6 +562,68 @@ defmodule SymmetryControl.Workrooms.Query do
   end
 
   defp maybe_put_diff(map, _key, _value), do: map
+
+  defp latest_switch(nil), do: nil
+
+  defp latest_switch(task) do
+    switch_projection(
+      from(h in "agent_switch_handoffs",
+        where: h.task_id == type(^task.id, :binary_id),
+        order_by: [desc: h.inserted_at, desc: h.id],
+        limit: 1
+      )
+    )
+  end
+
+  @doc """
+  Exact durable handoff record for `switch_id` within the room's task, or nil (P1-05).
+  A newer handoff in `latest_switch` can therefore never mask a tracked switch's outcome.
+  """
+  @spec switch_record(String.t() | nil, term()) :: map() | nil
+  def switch_record(task_id, switch_id) when is_binary(task_id) and is_binary(switch_id) do
+    with {:ok, task_uuid} <- Support.cast_uuid(task_id),
+         {:ok, switch_uuid} <- Support.cast_uuid(switch_id) do
+      switch_projection(
+        from(h in "agent_switch_handoffs",
+          where: h.task_id == type(^task_uuid, :binary_id) and h.switch_id == type(^switch_uuid, :binary_id),
+          limit: 1
+        )
+      )
+    else
+      :error -> nil
+    end
+  end
+
+  def switch_record(_task_id, _switch_id), do: nil
+
+  defp switch_projection(query) do
+    query
+    |> select([h], %{
+      switch_id: h.switch_id,
+      from_run_id: h.from_run_id,
+      to_agent_profile: h.to_agent_profile,
+      state: h.state,
+      fidelity: h.fidelity,
+      completion_error: h.completion_error,
+      updated_at: h.updated_at
+    })
+    |> Repo.one()
+    |> case do
+      nil ->
+        nil
+
+      row ->
+        %{
+          "switch_id" => Support.uuid_string(row.switch_id),
+          "from_run_id" => Support.uuid_string(row.from_run_id),
+          "to_agent_profile" => row.to_agent_profile,
+          "state" => row.state,
+          "fidelity" => row.fidelity,
+          "error" => row.completion_error,
+          "updated_at" => if(row.updated_at, do: DateTime.to_iso8601(row.updated_at))
+        }
+    end
+  end
 
   defp pinned_artifacts(nil), do: []
 

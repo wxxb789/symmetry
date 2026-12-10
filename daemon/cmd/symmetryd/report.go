@@ -720,11 +720,15 @@ func runSyncLoop(ctx context.Context, runtime *daemonRuntime, interval time.Dura
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
+	stopPresence, ensureFleetPresence := newFleetPresenceSupervisor(ctx, runtime)
+	defer stopPresence()
+
 	runOnce := func() {
 		ack, worktreeIDs, err := heartbeatOnce(ctx, runtime)
 		if err != nil {
 			return
 		}
+		ensureFleetPresence(ack.TeamID)
 		_ = runtime.store.MarkWorktreesReported(ctx, worktreeIDs, utcNow())
 		if stdout != nil {
 			_ = writeJSON(stdout, ack)

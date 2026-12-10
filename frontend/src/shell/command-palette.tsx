@@ -1,8 +1,10 @@
 import type { JSX } from "@solidjs/web";
 import { useNavigate } from "@solidjs/router";
-import { createSignal, onSettled, useContext } from "solid-js";
+import { createEffect, createMemo, createSignal, onSettled, useContext } from "solid-js";
+import { fetchBoard } from "../lib/portal-api.ts";
 import { CommandMenu, type CommandEntry } from "../primitives/command.tsx";
 import { Dialog, DialogShortcut, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
+import type { ActiveWorkroom } from "./left-rail.tsx";
 import { ShellContext } from "./shell-state.ts";
 
 const ENTRIES: readonly CommandEntry[] = [
@@ -18,12 +20,76 @@ const ENTRIES: readonly CommandEntry[] = [
   { value: "view:text-down", label: "Decrease text size", group: "View" },
 ];
 
-export function CommandPalette(): JSX.Element {
+export function CommandPalette(props: { readonly workrooms?: readonly ActiveWorkroom[]; readonly liveLookup?: boolean }): JSX.Element {
   const shell = useContext(ShellContext);
   const navigate = useNavigate();
   const controller = createDialogController();
   const [open, setOpen] = createSignal(false);
+  const [query, setQuery] = createSignal("");
+  const [remoteEntries, setRemoteEntries] = createSignal<readonly CommandEntry[]>([]);
   let returnFocus: HTMLElement | null = null;
+
+  // P2-06: Debounced server-side Board/task query (`?q=...`) so older tasks by
+  // reference (`SYM-...`) or title are always discoverable beyond the first 40 rows!
+  createEffect(
+    () => [open(), query()] as const,
+    ([isOpen, rawQuery]) => {
+      if (!isOpen || props.liveLookup !== true) return;
+      const trimmed = rawQuery.trim();
+      const ac = new AbortController();
+      const runFetch = (): void => {
+        void fetchBoard(trimmed === "" ? { limit: 40 } : { q: trimmed, limit: 40 }, ac.signal).then((res) => {
+          if (ac.signal.aborted || !res.ok) return;
+          const seen = new Set<string>();
+          const items: CommandEntry[] = [];
+          for (const task of res.data.tasks) {
+            if (task.workroom_id === null || seen.has(task.workroom_id)) continue;
+            seen.add(task.workroom_id);
+            items.push({
+              value: `room:${task.workroom_id}`,
+              label: `${task.reference} · ${task.title}`,
+              group: "Tasks & Workrooms",
+              hint: task.state,
+            });
+          }
+          for (const room of res.data.workrooms) {
+            if (seen.has(room.id)) continue;
+            seen.add(room.id);
+            items.push({
+              value: `room:${room.id}`,
+              label: `${room.reference} · ${room.title}`,
+              group: "Tasks & Workrooms",
+              hint: room.harness,
+            });
+          }
+          setRemoteEntries(items);
+        });
+      };
+      if (trimmed === "") {
+        runFetch();
+        return () => ac.abort();
+      }
+      const timer = window.setTimeout(runFetch, 160);
+      return () => {
+        window.clearTimeout(timer);
+        ac.abort();
+      };
+    },
+  );
+
+  const entries = createMemo<readonly CommandEntry[]>(() => {
+    const base = [...ENTRIES];
+    if (remoteEntries().length > 0) return [...base, ...remoteEntries()];
+    return [
+      ...base,
+      ...(props.workrooms ?? []).map((room) => ({
+        value: `room:${room.id}`,
+        label: room.title,
+        group: "Workrooms",
+        hint: room.harness,
+      })),
+    ];
+  });
 
   const onKey = (event: KeyboardEvent): void => {
     if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || open()) return;
@@ -39,6 +105,7 @@ export function CommandPalette(): JSX.Element {
   const run = (value: string): void => {
     setOpen(false);
     if (value.startsWith("go:")) navigate(`/portal/${value.slice(3)}`);
+    else if (value.startsWith("room:")) navigate(`/portal/workrooms/${encodeURIComponent(value.slice(5))}`);
     else if (value === "view:theme") shell.toggleTheme();
     else if (value === "view:rail") shell.toggleRail();
     else if (value === "view:inspector") shell.setInspectorOpen(!shell.inspectorOpen());
@@ -66,7 +133,7 @@ export function CommandPalette(): JSX.Element {
         <DialogShortcut shortcut="mod+k" />
       </DialogTrigger>
       <DialogSurface title="Command palette" hideTitle initialFocus="input">
-        <CommandMenu entries={ENTRIES} onRun={run} placeholder="Type a command or search…" />
+        <CommandMenu entries={entries()} onRun={run} onQueryChange={setQuery} placeholder="Type a command or search…" />
       </DialogSurface>
     </Dialog>
   );
