@@ -295,9 +295,12 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     with true <- is_binary(payload["turn_id"]) and byte_size(payload["turn_id"]) in 1..256,
          {:ok, run} <- authorize_run(socket, payload["run_id"]),
          true <- run.active_turn_id == payload["turn_id"] and run.state in ["claimed", "running", "stopping"] do
+      projection_version = SymmetryControl.Workrooms.Query.next_projection_version()
+
       Endpoint.broadcast("workroom:" <> socket.assigns.workroom_id, "run:turn_started", %{
         run_id: payload["run_id"],
-        turn_id: payload["turn_id"]
+        turn_id: payload["turn_id"],
+        projection_version: projection_version
       })
 
       {:reply, :ok, socket}

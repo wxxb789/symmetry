@@ -164,6 +164,7 @@ export function BoardView(props: BoardViewProps): JSX.Element {
   // Never persist clamped `0` during loading, and keep restoring across refreshes or paged loads
   // until the saved offset is reachable!
   const boardScrollKey = "scroll:route:board";
+  const MAX_CATCHUP_PAGES = 5;
   let scrollEl: HTMLDivElement | undefined;
   const readSavedBoardScroll = (): number => {
     const raw = Number(readPreference(boardScrollKey));
@@ -172,14 +173,20 @@ export function BoardView(props: BoardViewProps): JSX.Element {
   let pendingScrollRestore: number | null = readSavedBoardScroll() || null;
   let userScrolled = false;
   let restoringNow = false;
+  let catchUpPagesLoaded = 0;
+  let lastCatchUpCount = -1;
 
   createEffect(
-    () => [props.loading, props.data?.tasks.length ?? 0] as const,
-    ([loading, count]) => {
+    () => [props.loading, props.data?.tasks.length ?? 0, props.hasMore === true] as const,
+    ([loading, count, hasMore]) => {
       const target = scrollEl;
       if (loading) {
         const saved = readSavedBoardScroll();
-        if (saved > 0) pendingScrollRestore = saved;
+        if (saved > 0) {
+          pendingScrollRestore = saved;
+          catchUpPagesLoaded = 0;
+          lastCatchUpCount = -1;
+        }
         return;
       }
       if (count === 0 || pendingScrollRestore === null || target === undefined) return;
@@ -191,8 +198,14 @@ export function BoardView(props: BoardViewProps): JSX.Element {
         const maxReachable = Math.max(0, target.scrollHeight - target.clientHeight);
         if (maxReachable >= desired || target.scrollTop >= desired - 1) {
           pendingScrollRestore = null;
+          catchUpPagesLoaded = 0;
+          lastCatchUpCount = -1;
+        } else if (hasMore && props.onLoadMore !== undefined && catchUpPagesLoaded < MAX_CATCHUP_PAGES && count !== lastCatchUpCount) {
+          catchUpPagesLoaded += 1;
+          lastCatchUpCount = count;
+          props.onLoadMore();
         }
-        queueMicrotask(() => {
+        requestAnimationFrame(() => {
           restoringNow = false;
         });
       });
@@ -200,7 +213,7 @@ export function BoardView(props: BoardViewProps): JSX.Element {
   );
   onSettled(() => {
     return () => {
-      if (!props.loading && scrollEl !== undefined && pendingScrollRestore === null && (userScrolled || scrollEl.scrollTop > 0)) {
+      if (!props.loading && scrollEl !== undefined && scrollEl.isConnected && pendingScrollRestore === null && (userScrolled || scrollEl.scrollTop > 0)) {
         writePreference(boardScrollKey, scrollEl.scrollTop > 0 ? String(Math.round(scrollEl.scrollTop)) : null);
       }
     };
@@ -222,7 +235,7 @@ export function BoardView(props: BoardViewProps): JSX.Element {
   });
 
   return (
-    <main class="flex min-w-0 flex-1 flex-col bg-canvas">
+    <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
       <header class="frosted-md flex min-h-[52px] items-center justify-between gap-lg border-b border-hairline bg-surface/80 px-xl">
         <div class="flex items-center gap-sm">
           <span class="font-mono text-mono-sm text-ink-secondary">symmetry</span>
@@ -435,9 +448,12 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
   const navigate = useNavigate();
   const [search] = useSearchParams();
   const [data, setData] = createSignal<BoardResponse | null>(null);
+  /** Filter key that produced the currently installed `data` (P2-07). */
+  const [dataFilterKey, setDataFilterKey] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   const [mutationError, setMutationError] = createSignal<string | null>(null);
+  const [loadingMore, setLoadingMore] = createSignal(false);
 
   // P2-07: Unified fetch fencing (shared filterKey + monotonic generation + AbortController)
   // covering initial load, filter change, append, AND mutation-rejection reconciliation,
@@ -446,6 +462,7 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
   let loadGen = 0;
   let activeFilterKey = "";
   let lastConfirmedTasks = new Map<string, BoardTask>();
+  const confirmedVersions = new Map<string, number>();
 
   const currentBoardFilters = () => {
     const project = typeof search["project"] === "string" ? search["project"] : undefined;
@@ -460,16 +477,39 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
     };
   };
 
-  const recordConfirmed = (tasks: readonly BoardTask[], replace: boolean): void => {
-    if (replace) lastConfirmedTasks = new Map();
-    for (const t of tasks) lastConfirmedTasks.set(t.id, t);
+  const currentFilterKey = (): string => JSON.stringify(currentBoardFilters());
+
+  const reconcileTasksWithConfirmed = (incoming: readonly BoardTask[], preserveNewerConfirmed: boolean): BoardTask[] => {
+    if (!preserveNewerConfirmed) {
+      lastConfirmedTasks = new Map();
+      for (const t of incoming) {
+        const ver = t.lock_version ?? 0;
+        const known = confirmedVersions.get(t.id) ?? 0;
+        if (ver > known) confirmedVersions.set(t.id, ver);
+        lastConfirmedTasks.set(t.id, t);
+      }
+      return [...incoming];
+    }
+    return incoming.map((t) => {
+      const incomingVer = t.lock_version ?? 0;
+      const ackVer = confirmedVersions.get(t.id) ?? 0;
+      const ackTask = lastConfirmedTasks.get(t.id);
+      if (ackTask !== undefined && ackVer > incomingVer) {
+        return ackTask;
+      }
+      if (incomingVer >= ackVer) {
+        confirmedVersions.set(t.id, incomingVer);
+        lastConfirmedTasks.set(t.id, t);
+      }
+      return t;
+    });
   };
 
   const load = (options: { readonly appendCursor?: string | null; readonly silent?: boolean } = {}): void => {
     const appendCursor = options.appendCursor ?? null;
     const filters = currentBoardFilters();
     const filterKey = JSON.stringify(filters);
-    if (appendCursor !== null && filterKey !== activeFilterKey) return;
+    if (appendCursor !== null && (filterKey !== activeFilterKey || filterKey !== dataFilterKey() || loadingMore())) return;
 
     activeController?.abort();
     const controller = new AbortController();
@@ -477,6 +517,7 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
     const gen = ++loadGen;
     activeFilterKey = filterKey;
     if (appendCursor === null && options.silent !== true) setLoading(true);
+    if (appendCursor !== null) setLoadingMore(true);
     if (options.silent !== true) setError(null);
 
     void fetchBoard(
@@ -488,20 +529,26 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
     ).then((res) => {
       if (controller.signal.aborted || gen !== loadGen || filterKey !== activeFilterKey) return;
       setLoading(false);
+      setLoadingMore(false);
       if (res.ok) {
         if (appendCursor !== null) {
-          recordConfirmed(res.data.tasks, false);
+          const mergedPage = reconcileTasksWithConfirmed(res.data.tasks, true);
+          setDataFilterKey(filterKey);
           setData((prev) =>
             prev === null
-              ? res.data
+              ? { ...res.data, tasks: mergedPage }
               : {
                   ...res.data,
-                  tasks: [...prev.tasks, ...res.data.tasks],
+                  tasks: [...prev.tasks, ...mergedPage],
                 },
           );
         } else {
-          recordConfirmed(res.data.tasks, true);
-          setData(res.data);
+          // P2-07: On silent reconciliation reads (or any same-filter refresh), NEVER let a
+          // stale GET overwrite a task whose locally acknowledged lock_version is strictly newer!
+          const preserveNewer = options.silent === true || dataFilterKey() === filterKey;
+          const mergedTasks = reconcileTasksWithConfirmed(res.data.tasks, preserveNewer);
+          setDataFilterKey(filterKey);
+          setData({ ...res.data, tasks: mergedTasks });
         }
       } else {
         setError(formatApiError(res.error, "Failed to load board"));
@@ -546,9 +593,11 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
       if (res.ok) {
         const nextVersion = typeof res.data["lock_version"] === "number" ? res.data["lock_version"] : expectedVersion + 1;
         const committedState = typeof res.data["state"] === "string" ? (res.data["state"] as TaskState) : next;
+        const ackVersion = Math.max(confirmedVersions.get(task.id) ?? 0, confirmedSnapshot.lock_version ?? 0, nextVersion);
+        confirmedVersions.set(task.id, ackVersion);
         const updatedConfirmed: BoardTask = {
           ...confirmedSnapshot,
-          lock_version: Math.max(confirmedSnapshot.lock_version ?? 0, nextVersion),
+          lock_version: ackVersion,
           state: committedState,
         };
         lastConfirmedTasks.set(task.id, updatedConfirmed);
@@ -561,7 +610,7 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
                   t.id === task.id
                     ? {
                         ...t,
-                        lock_version: Math.max(t.lock_version ?? 0, nextVersion),
+                        lock_version: Math.max(t.lock_version ?? 0, ackVersion),
                         ...(isLatest ? { state: committedState } : {}),
                       }
                     : t,
@@ -597,10 +646,15 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
       loading={loading()}
       error={error()}
       mutationError={mutationError()}
-      hasMore={data()?.has_more === true}
+      hasMore={data()?.has_more === true && dataFilterKey() === currentFilterKey() && !loadingMore()}
       {...(props.title === undefined ? {} : { title: props.title })}
       onStateChange={changeState}
-      onLoadMore={() => load({ appendCursor: data()?.next_cursor ?? null })}
+      onLoadMore={() => {
+        if (dataFilterKey() !== currentFilterKey()) return;
+        const cursor = data()?.next_cursor ?? null;
+        if (cursor === null) return;
+        load({ appendCursor: cursor });
+      }}
       onCreated={(workroomId) => navigate(`/portal/workrooms/${encodeURIComponent(workroomId)}`)}
     />
   );

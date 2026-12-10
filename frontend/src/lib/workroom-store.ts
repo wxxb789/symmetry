@@ -86,6 +86,7 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
   let prevPendingApprovals: readonly PendingApprovalProjection[] | undefined = undefined;
   let prevActiveTurnCount = 0;
   let prevLatestSwitchReceipt: FidelityReceiptView | null = null;
+  let prevSwitchProgress: ReadonlyMap<string, SwitchProgressEntry> = channel.switchProgress;
   let cancelFrame: (() => void) | undefined;
   let frameRequested = false;
   let disposed = false;
@@ -194,7 +195,10 @@ export function createWorkroomView(channel: WorkroomChannel, options: { readonly
       prevLatestSwitchReceipt = channel.latestSwitchReceipt;
       setLatestSwitchReceipt(channel.latestSwitchReceipt);
     }
-    setSwitchProgress(new Map(channel.switchProgress));
+    if (channel.switchProgress !== prevSwitchProgress) {
+      prevSwitchProgress = channel.switchProgress;
+      setSwitchProgress(channel.switchProgress);
+    }
     setCommands([...channel.commands.values()]);
   }
 

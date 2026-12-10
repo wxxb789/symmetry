@@ -30,10 +30,6 @@ export function currentRedactedRevisionIds(): ReadonlySet<string> {
   return new Set(redactedRevisions);
 }
 
-export function currentQuarantinedTurnIds(): ReadonlySet<string> {
-  return new Set(quarantinedTurnIds);
-}
-
 /**
  * Records an authoritative quarantine receipt, bumps the global `archiveReadEpoch`,
  * merges all `redacted_revisions` + `turn_ids`, and synchronously notifies every

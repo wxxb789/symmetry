@@ -103,12 +103,6 @@ export function SwitchAgentDialog(props: {
         if (prog.seq === cmd.seq) return prog.switchId;
       }
     }
-    if (cmd?.seq != null) {
-      const entry = props.source.view.entries().find((e) => e.type === "event" && e.seq === cmd.seq);
-      if (entry?.type === "event" && typeof entry.event.payload["switch_id"] === "string") {
-        return entry.event.payload["switch_id"];
-      }
-    }
     return null;
   });
 
@@ -297,13 +291,18 @@ interface ParsedManifest {
 // `{ entries: [{ path, size, mode, blob_oid }], total_bytes }` (with fallback to legacy `files`).
 // Distinguish a valid zero-file manifest (`entries: []`, `total_bytes === 0`) from malformed/missing manifests!
 function parseSnapshotManifest(manifest: Readonly<Record<string, unknown>>): ParsedManifest {
-  const hasEntriesArray = Array.isArray(manifest["entries"]);
-  const hasFilesArray = Array.isArray(manifest["files"]);
-  const raw = hasEntriesArray ? manifest["entries"] : hasFilesArray ? manifest["files"] : null;
   const declaredTotal =
     typeof manifest["total_bytes"] === "number" && Number.isFinite(manifest["total_bytes"]) && manifest["total_bytes"] >= 0
       ? manifest["total_bytes"]
       : null;
+  const hasEntriesArray = Array.isArray(manifest["entries"]);
+  const hasFilesArray = Array.isArray(manifest["files"]);
+  const raw = hasEntriesArray ? manifest["entries"] : hasFilesArray ? manifest["files"] : null;
+  // Accept already-staged zero-file manifests serialized by earlier daemons (`entries: null, total_bytes: 0`),
+  // while continuing to reject missing/malformed manifests such as `{}`.
+  if (raw === null && declaredTotal === 0 && "entries" in manifest && manifest["entries"] === null) {
+    return { valid: true, isEmptyValid: true, entries: [], totalBytes: 0 };
+  }
   if (!Array.isArray(raw)) {
     return { valid: false, isEmptyValid: false, entries: [], totalBytes: 0 };
   }

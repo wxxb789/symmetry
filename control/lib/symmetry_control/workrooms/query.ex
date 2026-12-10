@@ -22,12 +22,12 @@ defmodule SymmetryControl.Workrooms.Query do
   def join(workroom_id, credential, after_seq, redaction_version) do
     with {:ok, after_cursor} <- non_negative(after_seq),
          {:ok, client_version} <- non_negative(redaction_version) do
-      # Read the room cut, replay window, active turns, and inspector inside one
-      # repeatable-read snapshot transaction so redaction_version, cut_seq, events,
-      # and driver/worktree projections are guaranteed mutually consistent (P2-02).
-      case consistent_read(fn ->
+      # Serialize projection readers per workroom via advisory lock + durable PG sequence
+      # BEFORE fixing the repeatable-read snapshot so projection_version strictly orders
+      # snapshots across concurrent readers and Control restarts (P1-05, P2-02).
+      case ordered_projection_read(workroom_id, fn projection_version ->
              case authorized_room(workroom_id, credential) do
-               {:ok, room} -> join_room_consistent(room, after_cursor, client_version)
+               {:ok, room} -> join_room_consistent(room, after_cursor, client_version, projection_version)
                {:error, reason} -> Repo.rollback(reason)
              end
            end) do
@@ -37,7 +37,7 @@ defmodule SymmetryControl.Workrooms.Query do
     end
   end
 
-  defp join_room_consistent(room, after_cursor, client_version) do
+  defp join_room_consistent(room, after_cursor, client_version, projection_version) do
     cut = room.room_seq
 
     mode =
@@ -50,8 +50,8 @@ defmodule SymmetryControl.Workrooms.Query do
       end
 
     case mode do
-      :snapshot -> snapshot_payload(room, cut)
-      :delta -> delta_payload(room, after_cursor, cut)
+      :snapshot -> snapshot_payload(room, cut, projection_version)
+      :delta -> delta_payload(room, after_cursor, cut, projection_version)
     end
   end
 
@@ -96,13 +96,11 @@ defmodule SymmetryControl.Workrooms.Query do
     end
   end
 
-  defp snapshot_payload(room, cut) do
+  defp snapshot_payload(room, cut, projection_version) do
     recent =
       room.id
       |> EventLog.list(before_seq: cut + 1, limit: @snapshot_events)
       |> Map.fetch!(:events)
-
-    projection_version = next_projection_version()
 
     %{
       "schema_version" => "symmetry.v2.workroom_join",
@@ -115,8 +113,8 @@ defmodule SymmetryControl.Workrooms.Query do
     }
   end
 
-  defp delta_payload(room, after_cursor, cut) do
-    projection = build_room_projection(room, next_projection_version())
+  defp delta_payload(room, after_cursor, cut, projection_version) do
+    projection = build_room_projection(room, projection_version)
 
     %{
       "schema_version" => "symmetry.v2.workroom_join",
@@ -149,6 +147,7 @@ defmodule SymmetryControl.Workrooms.Query do
       "artifacts" => pinned_artifacts(task),
       "recent_events" => recent,
       "finalized_turns" => EventLog.finalized_turns(room.id),
+      "latest_switch" => projection["latest_switch"],
       "projection_version" => projection_version
     }
   end
@@ -165,14 +164,20 @@ defmodule SymmetryControl.Workrooms.Query do
       "gdd_stage" => gdd_stage(task),
       "plan" => plan_items(task),
       "diff" => worktree_diff(task),
-      "pending_approvals" => pending_approvals(room.id)
+      "pending_approvals" => pending_approvals(room.id),
+      "latest_switch" => latest_switch(task)
     }
   end
 
-  # Monotonically increasing positive version across joins and live room:state_updated
-  # broadcasts on this node so clients reject reordered stale broadcasts (P1-05, P2-02).
-  defp next_projection_version do
-    System.unique_integer([:monotonic, :positive])
+  @doc """
+  Allocates a durable, restart-safe monotonically increasing projection version
+  from PostgreSQL (`workroom_projection_seq`) so projection frames and `run:turn_started`
+  share one cross-restart, cross-node ordering baseline (P1-05, P2-02).
+  """
+  @spec next_projection_version() :: pos_integer()
+  def next_projection_version do
+    %{rows: [[seq]]} = Repo.query!("SELECT nextval('workroom_projection_seq')")
+    seq
   end
 
   @doc """
@@ -186,16 +191,15 @@ defmodule SymmetryControl.Workrooms.Query do
   def broadcast_room_state(nil), do: :ok
 
   def broadcast_room_state(workroom_id) when is_binary(workroom_id) do
-    # Read the entire authoritative projection inside ONE consistent DB snapshot
-    # and assign `projection_version` inside that read so concurrent broadcasts carry
-    # a strictly monotonic ordering matching their snapshot capture time (P1-05, P2-02).
-    case consistent_read(fn ->
+    # Serialize projection readers per workroom and allocate `projection_version`
+    # from PostgreSQL BEFORE fixing the repeatable-read snapshot so a higher
+    # version NEVER describes an older DB snapshot (P1-05, P2-02).
+    case ordered_projection_read(workroom_id, fn version ->
            case Support.get_room(workroom_id) do
              nil ->
                nil
 
              room ->
-               version = next_projection_version()
                projection = build_room_projection(room, version)
 
                Map.merge(projection, %{
@@ -486,6 +490,41 @@ defmodule SymmetryControl.Workrooms.Query do
   end
 
   defp maybe_put_diff(map, _key, _value), do: map
+
+  defp latest_switch(nil), do: nil
+
+  defp latest_switch(task) do
+    from(h in "agent_switch_handoffs",
+      where: h.task_id == type(^task.id, :binary_id),
+      order_by: [desc: h.inserted_at, desc: h.id],
+      limit: 1,
+      select: %{
+        switch_id: h.switch_id,
+        from_run_id: h.from_run_id,
+        to_agent_profile: h.to_agent_profile,
+        state: h.state,
+        fidelity: h.fidelity,
+        completion_error: h.completion_error,
+        updated_at: h.updated_at
+      }
+    )
+    |> Repo.one()
+    |> case do
+      nil ->
+        nil
+
+      row ->
+        %{
+          "switch_id" => Support.uuid_string(row.switch_id),
+          "from_run_id" => Support.uuid_string(row.from_run_id),
+          "to_agent_profile" => row.to_agent_profile,
+          "state" => row.state,
+          "fidelity" => row.fidelity,
+          "error" => row.completion_error,
+          "updated_at" => if(row.updated_at, do: DateTime.to_iso8601(row.updated_at))
+        }
+    end
+  end
 
   defp pinned_artifacts(nil), do: []
 

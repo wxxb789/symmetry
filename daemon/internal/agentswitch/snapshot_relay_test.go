@@ -710,3 +710,35 @@ func TestImportCandidateBundleRecoverableVerifiesSHA256ReadbackManifest(t *testi
 		t.Fatalf("expected promoted tracked.txt, got %q err=%v", string(raw), rErr)
 	}
 }
+
+func TestSnapshotRelayEmptyCandidateMarshalsNonNullEntries(t *testing.T) {
+	dir := initTestRepo(t)
+	ctx := context.Background()
+
+	// Exclude every file so the staged candidate legitimately contains zero files.
+	cand, err := StageRelayCandidate(ctx, dir, RelayStageOptions{ExcludeGlobs: []string{"*"}})
+	if err != nil {
+		t.Fatalf("stage empty candidate: %v", err)
+	}
+	if cand.Entries == nil || len(cand.Entries) != 0 {
+		t.Fatalf("expected non-nil empty Entries slice, got %#v", cand.Entries)
+	}
+	if cand.TotalBytes != 0 {
+		t.Fatalf("expected TotalBytes == 0, got %d", cand.TotalBytes)
+	}
+	rawCand, err := json.Marshal(cand)
+	if err != nil {
+		t.Fatalf("marshal RelayCandidate: %v", err)
+	}
+	if !strings.Contains(string(rawCand), `"entries":[]`) {
+		t.Fatalf("expected RelayCandidate JSON to contain \"entries\":[], got %s", string(rawCand))
+	}
+	// Also verify the exact daemon->Control manifest map shape from workroom_handoff.go.
+	rawManifest, err := json.Marshal(map[string]any{"entries": cand.Entries, "total_bytes": cand.TotalBytes})
+	if err != nil {
+		t.Fatalf("marshal manifest: %v", err)
+	}
+	if string(rawManifest) != `{"entries":[],"total_bytes":0}` {
+		t.Fatalf("expected exact empty manifest JSON, got %s", string(rawManifest))
+	}
+}

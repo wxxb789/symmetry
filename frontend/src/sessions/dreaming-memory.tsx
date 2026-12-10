@@ -53,6 +53,8 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
   const [loadedRevisions, setLoadedRevisions] = createSignal<Record<string, readonly MemoryRevision[]>>({});
   const [revisionsCursor, setRevisionsCursor] = createSignal<Record<string, string | null>>({});
   const [loadingRevisions, setLoadingRevisions] = createSignal<Record<string, boolean>>({});
+  /** P2-08: Tracks expanded revision IDs in paged history so users can inspect body & citations before deciding. */
+  const [expandedRevisions, setExpandedRevisions] = createSignal<Record<string, boolean>>({});
   let historyGeneration = 0;
 
   // P1-04: On quarantine epoch bump, invalidate AND fence every cached or in-flight
@@ -106,6 +108,20 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
       ...prev,
       [noteId]: page.hasMore ? page.nextCursor : null,
     }));
+  };
+
+  const decideRevision = async (
+    note: MemoryNote,
+    rev: MemoryRevision,
+    action: "approve" | "reject",
+  ): Promise<void> => {
+    const ok = await Promise.resolve(action === "approve" ? props.onApprove(note, rev) : props.onReject(note, rev));
+    if (ok === false) return;
+    // P2-08: Immediately update or reload the cached revision history for this note so the
+    // decided proposal no longer shows as `proposed` after approval/rejection!
+    if (loadedRevisions()[note.note_id] !== undefined && props.onLoadRevisions !== undefined) {
+      await fetchHistoryPage(note.note_id, null, false);
+    }
   };
 
   const startEdit = (note: MemoryNote): void => {
@@ -310,14 +326,14 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                                   <button
                                     type="button"
                                     class="min-h-8 rounded-xs bg-primary px-sm text-label-xs font-semibold text-on-primary"
-                                    onClick={() => void props.onApprove(note, proposal)}
+                                    onClick={() => void decideRevision(note, proposal, "approve")}
                                   >
                                     Approve
                                   </button>
                                   <button
                                     type="button"
                                     class="min-h-8 rounded-xs bg-surface-float px-sm text-label-xs text-rose milled-bevel"
-                                    onClick={() => void props.onReject(note, proposal)}
+                                    onClick={() => void decideRevision(note, proposal, "reject")}
                                   >
                                     Reject
                                   </button>
@@ -406,35 +422,74 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                         when={loadingRevisions()[note.note_id] !== true}
                         fallback={<p class="pt-xs font-mono text-mono-xs text-ink-secondary">Loading revision history…</p>}
                       >
-                        <ul class="mt-xs flex flex-col gap-xs border-t border-hairline pt-sm font-mono text-mono-xs text-ink-secondary">
+                        <ul class="mt-xs flex flex-col gap-sm border-t border-hairline pt-sm font-mono text-mono-xs text-ink-secondary">
                           <For each={revisionsList()}>
-                            {(rev) => (
-                              <li class="flex flex-wrap items-center justify-between gap-sm">
-                                <span class="min-w-0 truncate">
-                                  rev {String(rev.revision)} · {rev.authored_by_kind} · {rev.disposition} · {rev.title}
-                                </span>
-                                <div class="flex shrink-0 items-center gap-xs">
-                                  {/* P2-08: Expose Approve/Reject directly on paged history rows for older pending proposals */}
-                                  <Show when={rev.disposition === "proposed"}>
-                                    <button
-                                      type="button"
-                                      class="min-h-7 rounded-xs bg-primary px-sm text-label-xs font-semibold text-on-primary"
-                                      onClick={() => void props.onApprove(note, rev)}
-                                    >
-                                      Approve
-                                    </button>
-                                    <button
-                                      type="button"
-                                      class="min-h-7 rounded-xs bg-surface-float px-sm text-label-xs text-rose milled-bevel"
-                                      onClick={() => void props.onReject(note, rev)}
-                                    >
-                                      Reject
-                                    </button>
+                            {(rev) => {
+                              const isExpanded = (): boolean => expandedRevisions()[rev.revision_id] === true;
+                              return (
+                                <li class="flex flex-col gap-xs rounded-xs bg-code-well/40 px-sm py-xs">
+                                  <div class="flex flex-wrap items-center justify-between gap-sm">
+                                    <span class="min-w-0 truncate">
+                                      rev {String(rev.revision)} · {rev.authored_by_kind} · {rev.disposition} · {rev.title}
+                                    </span>
+                                    <div class="flex shrink-0 items-center gap-xs">
+                                      <button
+                                        type="button"
+                                        aria-expanded={isExpanded() ? "true" : "false"}
+                                        class="min-h-7 rounded-xs bg-surface-float px-sm text-label-xs text-on-surface milled-bevel hover:text-primary"
+                                        onClick={() => setExpandedRevisions((prev) => ({ ...prev, [rev.revision_id]: !prev[rev.revision_id] }))}
+                                      >
+                                        {isExpanded() ? "Hide details" : "Inspect"}
+                                      </button>
+                                      {/* P2-08: Expose Approve/Reject directly on paged history rows for older pending proposals */}
+                                      <Show when={rev.disposition === "proposed"}>
+                                        <button
+                                          type="button"
+                                          class="min-h-7 rounded-xs bg-primary px-sm text-label-xs font-semibold text-on-primary"
+                                          onClick={() => void decideRevision(note, rev, "approve")}
+                                        >
+                                          Approve
+                                        </button>
+                                        <button
+                                          type="button"
+                                          class="min-h-7 rounded-xs bg-surface-float px-sm text-label-xs text-rose milled-bevel"
+                                          onClick={() => void decideRevision(note, rev, "reject")}
+                                        >
+                                          Reject
+                                        </button>
+                                      </Show>
+                                      <span class="tabular-nums">{rev.inserted_at?.slice(0, 10) ?? ""}</span>
+                                    </div>
+                                  </div>
+                                  <Show when={isExpanded()}>
+                                    <div class="flex flex-col gap-xs border-t border-hairline pt-xs font-sans text-body-sm text-on-surface">
+                                      <Show when={rev.summary_line}>
+                                        {(summary) => <p class="text-label-sm text-ink-secondary">{summary()}</p>}
+                                      </Show>
+                                      <Markdown source={rev.body_markdown} blockKey={`rev:${rev.revision_id}`} />
+                                      <Show
+                                        when={rev.citations.length > 0}
+                                        fallback={<p class="font-mono text-mono-xs text-ink-secondary">No citations attached.</p>}
+                                      >
+                                        <div class="flex flex-wrap gap-xs pt-xs">
+                                          <For each={rev.citations}>
+                                            {(cite) => (
+                                              <button
+                                                type="button"
+                                                class="min-h-7 rounded-xs bg-surface-float px-sm font-mono text-mono-xs text-primary milled-bevel hover:underline"
+                                                onClick={() => props.onOpenCitation(cite.session_id, cite.incarnation_seq, cite.turn_seq)}
+                                              >
+                                                {cite.session_id.slice(0, 8)} · inc {String(cite.incarnation_seq)} · #{String(cite.turn_seq)}
+                                              </button>
+                                            )}
+                                          </For>
+                                        </div>
+                                      </Show>
+                                    </div>
                                   </Show>
-                                  <span class="tabular-nums">{rev.inserted_at?.slice(0, 10) ?? ""}</span>
-                                </div>
-                              </li>
-                            )}
+                                </li>
+                              );
+                            }}
                           </For>
                         </ul>
                         <Show when={revisionsCursor()[note.note_id] != null && props.onLoadRevisions !== undefined}>

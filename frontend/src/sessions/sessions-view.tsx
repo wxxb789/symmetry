@@ -148,6 +148,7 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
   // Never persist clamped `0` during loading, and keep restoring across refreshes or paged loads
   // until the saved offset is reachable (never clearing an unreachable page-2+ offset while clamped on page 1).
   const listScrollKey = "scroll:sessions-list";
+  const MAX_CATCHUP_PAGES = 5;
   let listEl: HTMLDivElement | undefined;
   let readerEl: HTMLDivElement | undefined;
 
@@ -159,15 +160,21 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
   let pendingListRestore: number | null = readSavedScroll(listScrollKey) || null;
   let listHasScrolledByUser = false;
   let restoringListNow = false;
+  let listCatchUpPagesLoaded = 0;
+  let lastListCatchUpCount = -1;
 
   createEffect(
-    () => [props.loadingSessions, props.sessions.length, sessionList.totalSize()] as const,
-    ([loading, count, totalSize]) => {
+    () => [props.loadingSessions, props.sessions.length, sessionList.totalSize(), props.hasMoreSessions === true] as const,
+    ([loading, count, totalSize, hasMore]) => {
       const target = listEl;
       if (loading) {
         // Refresh / new search started: prepare to restore the latest persisted position once data returns.
         const saved = readSavedScroll(listScrollKey);
-        if (saved > 0) pendingListRestore = saved;
+        if (saved > 0) {
+          pendingListRestore = saved;
+          listCatchUpPagesLoaded = 0;
+          lastListCatchUpCount = -1;
+        }
         return;
       }
       if (count === 0 || totalSize <= 0 || pendingListRestore === null || target === undefined) return;
@@ -182,8 +189,20 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
         // appending page 2 restores the exact position instead of overwriting it with a clamped value.
         if (maxReachable >= desired || target.scrollTop >= desired - 1) {
           pendingListRestore = null;
+          listCatchUpPagesLoaded = 0;
+          lastListCatchUpCount = -1;
+        } else if (
+          hasMore &&
+          props.onLoadMoreSessions !== undefined &&
+          listCatchUpPagesLoaded < MAX_CATCHUP_PAGES &&
+          count !== lastListCatchUpCount
+        ) {
+          // P2-09: Bounded catch-up paging when remounting with a saved offset beyond page 1.
+          listCatchUpPagesLoaded += 1;
+          lastListCatchUpCount = count;
+          props.onLoadMoreSessions();
         }
-        queueMicrotask(() => {
+        requestAnimationFrame(() => {
           restoringListNow = false;
         });
       });
@@ -192,7 +211,7 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
 
   onSettled(() => {
     return () => {
-      if (!props.loadingSessions && listEl !== undefined && pendingListRestore === null && (listHasScrolledByUser || listEl.scrollTop > 0)) {
+      if (!props.loadingSessions && listEl !== undefined && listEl.isConnected && pendingListRestore === null && (listHasScrolledByUser || listEl.scrollTop > 0)) {
         writePreference(listScrollKey, listEl.scrollTop > 0 ? String(Math.round(listEl.scrollTop)) : null);
       }
     };
@@ -215,11 +234,18 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
   };
 
   let restoredReaderKey: string | null = null;
+  let restoringReaderNow = false;
 
   createEffect(
     () => [props.selectedSession?.session_id, props.selectedSession?.incarnation_seq, highlightTurn(), visibleTurns().length, props.loadingTurns] as const,
     ([sid, , cited, count, loading]) => {
-      if (sid === undefined || loading || count === 0) return;
+      if (loading) {
+        // P2-09: Same-session refresh hides content while loading; reset `restoredReaderKey`
+        // so the saved scroll offset is restored again once fresh turns finish loading!
+        restoredReaderKey = null;
+        return;
+      }
+      if (sid === undefined || count === 0) return;
       if (cited !== null) {
         restoredReaderKey = readerScrollKey();
         queueMicrotask(() => {
@@ -235,8 +261,13 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
         if (key !== null && key !== restoredReaderKey && target !== undefined) {
           const saved = Number(readPreference(key));
           queueMicrotask(() => {
+            if (props.loadingTurns || target !== readerEl) return;
+            restoringReaderNow = true;
             if (Number.isFinite(saved) && saved > 0) target.scrollTop = saved;
             restoredReaderKey = key;
+            requestAnimationFrame(() => {
+              restoringReaderNow = false;
+            });
           });
         }
       }
@@ -446,7 +477,7 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
             ref={readerEl}
             class="min-h-0 flex-1 overflow-y-auto"
             onScroll={(e) => {
-              if (props.loadingTurns) return;
+              if (props.loadingTurns || restoringReaderNow) return;
               const key = readerScrollKey();
               if (key !== null && key === restoredReaderKey) {
                 writePreference(key, e.currentTarget.scrollTop > 0 ? String(Math.round(e.currentTarget.scrollTop)) : null);

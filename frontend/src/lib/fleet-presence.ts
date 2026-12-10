@@ -50,9 +50,6 @@ export function connectFleetPresence(
     callbacks.onStatus("connecting");
     channel
       .join()
-      .receive("ok", () => {
-        // Wait for the fresh `presence_state` sync callback before marking live & publishing IDs (R3-P3-01).
-      })
       .receive("error", () => {
         if (!disposed) callbacks.onStatus("disconnected");
       })

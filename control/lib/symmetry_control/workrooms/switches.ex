@@ -513,7 +513,8 @@ defmodule SymmetryControl.Workrooms.Switches do
                     "replayed" => false,
                     "observed_native_session_id" => native_session_id,
                     "fidelity" => updated_fidelity,
-                    "event" => event
+                    "event" => event,
+                    "room_id" => room.id
                   }
               end
           end
@@ -521,7 +522,8 @@ defmodule SymmetryControl.Workrooms.Switches do
 
       with {:ok, payload} <- result do
         if payload["event"], do: EventLog.broadcast(payload["event"])
-        {:ok, Map.delete(payload, "event")}
+        if payload["room_id"], do: Query.broadcast_room_state(payload["room_id"])
+        {:ok, payload |> Map.delete("event") |> Map.delete("room_id")}
       end
     else
       {:error, :invalid_fidelity}

@@ -300,6 +300,18 @@ export const PendingApprovalProjection = v.object({
 });
 export type PendingApprovalProjection = v.InferOutput<typeof PendingApprovalProjection>;
 
+/** Durable latest switch handoff record projected on join and `room:state_updated` (P1-05). */
+export const LatestSwitchProjection = v.object({
+  switch_id: Id,
+  from_run_id: v.optional(v.nullable(Id)),
+  to_agent_profile: v.optional(v.nullable(v.string())),
+  state: v.picklist(["pending", "stop_proven", "completed", "aborted", "superseded"]),
+  fidelity: v.optional(v.nullable(v.record(v.string(), v.unknown()))),
+  error: v.optional(v.nullable(v.string())),
+  updated_at: v.optional(v.nullable(v.string())),
+});
+export type LatestSwitchProjection = v.InferOutput<typeof LatestSwitchProjection>;
+
 export const RoomDiffUpdated = v.object({
   branch: v.optional(v.string()),
   head: v.optional(v.string()),
@@ -324,6 +336,7 @@ export const RoomStateUpdated = v.object({
   plan: v.optional(v.unknown()),
   diff: v.optional(v.nullable(WorktreeDiffProjection)),
   pending_approvals: v.optional(v.array(PendingApprovalProjection)),
+  latest_switch: v.optional(v.nullable(LatestSwitchProjection)),
 });
 export type RoomStateUpdated = v.InferOutput<typeof RoomStateUpdated>;
 
@@ -335,6 +348,7 @@ export const RoomProjection = v.object({
   plan: v.unknown(),
   diff: v.optional(v.nullable(WorktreeDiffProjection)),
   pending_approvals: v.array(PendingApprovalProjection),
+  latest_switch: v.optional(v.nullable(LatestSwitchProjection)),
 });
 export type RoomProjection = v.InferOutput<typeof RoomProjection>;
 
@@ -354,6 +368,7 @@ export const JoinSnapshot = v.object({
   diff: v.optional(v.nullable(WorktreeDiffProjection)),
   active_runs: v.optional(v.array(ActiveRunProjection)),
   pending_approvals: v.optional(v.array(PendingApprovalProjection)),
+  latest_switch: v.optional(v.nullable(LatestSwitchProjection)),
   projection_version: v.optional(Counter),
 });
 export type JoinSnapshot = v.InferOutput<typeof JoinSnapshot>;
@@ -387,6 +402,7 @@ const CanonicalJoinSnapshot = v.pipe(
       finalized_turns: v.pipe(v.array(TurnRef), v.maxLength(2048)),
       active_runs: v.optional(v.array(ActiveRunProjection)),
       pending_approvals: v.optional(v.array(PendingApprovalProjection)),
+      latest_switch: v.optional(v.nullable(LatestSwitchProjection)),
       projection_version: v.optional(Counter),
     }),
   }),
@@ -415,6 +431,7 @@ const CanonicalJoinSnapshot = v.pipe(
       diff: raw.snapshot.diff ?? null,
       active_runs: raw.snapshot.active_runs ?? [],
       pending_approvals: raw.snapshot.pending_approvals ?? [],
+      ...(raw.snapshot.latest_switch === undefined ? {} : { latest_switch: raw.snapshot.latest_switch }),
       ...(raw.snapshot.projection_version === undefined ? {} : { projection_version: raw.snapshot.projection_version }),
     }),
   ),
@@ -440,7 +457,8 @@ export type JoinReply = v.InferOutput<typeof JoinReply>;
 export const EventsPage = v.object({ events: v.pipe(v.array(SequencedFrame), v.maxLength(500)), redaction_version: Counter });
 export type EventsPage = v.InferOutput<typeof EventsPage>;
 
-export const TurnStarted = v.object({ run_id: Id, turn_id: Id });
+export const TurnStarted = v.object({ run_id: Id, turn_id: Id, projection_version: v.optional(Counter) });
+export type TurnStarted = v.InferOutput<typeof TurnStarted>;
 export const TokenDelta = v.object({
   run_id: Id,
   turn_id: Id,
