@@ -177,7 +177,7 @@ jobs:
         run: pnpm contracts:check
 
   frontend:
-    name: frontend (Vite build)
+    name: frontend (Solid 2 typecheck, lint, test, build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -192,9 +192,13 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - run: pnpm --filter @symmetry/frontend build
+      - run: pnpm --filter @symmetry/frontend typecheck
+
+      - run: pnpm --filter @symmetry/frontend lint
 
       - run: pnpm --filter @symmetry/frontend test
+
+      - run: pnpm --filter @symmetry/frontend build
 
   hygiene:
     name: repository hygiene
