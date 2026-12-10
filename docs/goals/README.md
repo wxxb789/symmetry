@@ -4,7 +4,7 @@ Read [fixed design](../design/README.md) and root `AGENTS.md` before executing.
 Goal payloads define completion, not implementation plans; a listed dependency is
 a prerequisite for starting, never permission to merge a partial or broken state.
 
-- **Next unsuffixed goal number:** `0018` (`0001`–`0016` are archived in `docs/goals/archive/`; `0017` is the remaining open Symmetry v2 redesign goal).
+- **Next unsuffixed goal number:** `0018` (`0001`–`0017` are archived in `docs/goals/archive/`; Symmetry v2 `0011`–`0017` is complete).
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
   annotations for archived goals `0006b`–`0010` live in [archive/CLOSURES.md](archive/CLOSURES.md).
 
@@ -36,7 +36,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0008 | `0008a`–`0008d`; `0008d` produces series release receipt | Archived; `0008b`/`0008d` accepted, `0008c` awaiting verdict |
 | 0009 | Achieve-contract amendments A/B/C (prereq only for `0007h`) | Archived; accepted by owner (2026-11-17) |
 | 0010 | Whole-repository refactor program (W1–W5, tail W6) | Archived 2026-12-02 with owner's verdict |
-| 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09, `0012`–`0016` archived 2026-12-10; `0017` ready |
+| 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09, `0012`–`0017` archived 2026-12-10 |
 
 ## Symmetry v2 Goals (`0011`–`0017`)
 
@@ -52,12 +52,7 @@ Governed by the [Symmetry v2 Core Design](../design/README.md) (authored by Gemi
 | [0014](archive/0014-session-archive-recall-mcp-and-dreaming.md) | Centralized session collector, PG 18 FTS, Funes Recall MCP, quarantine & Team Dreaming Memory | Goal 0014 pull request (gates, CI & merge SHA recorded there) | **Archived 2026-12-10**; independent review `VERDICT: APPROVED` (GPT-6.2-Sol, 0 P0 / 0 P1 / 0 P2 / 1 P3) |
 | [0015](archive/0015-solid2-frontend-foundation-and-perf-gates.md) | Solid 2.0 foundation, two-step `@ui-sdk/solid` + StyleX/Tailwind 4 spike, Channel reducer & 5,000-row virtualizer perf gate | Goal 0015 pull request (gates, CI & merge SHA recorded there) | **Archived 2026-12-10**; independent review `VERDICT: APPROVED` (GPT-6.2-Sol, 0 P0 / 0 P1 / 0 P2 / 0 P3) |
 | [0016](archive/0016-solid2-product-surfaces-and-hci-polish.md) | Complete Solid 2.0 product surfaces (Workroom, Board, Sessions/Dreaming, Fleet Console) matching Stitch visual spec & HCI craft | Goal 0016 pull request (gates, CI & merge SHA recorded there) | **Archived 2026-12-10**; independent review `VERDICT: APPROVED` (GPT-6.2-Sol Round 8, 0 P0 / 0 P1 / 0 P2 / 0 P3) |
-
-### Active (`0017`)
-
-| Goal | Outcome | Prerequisite | Status | Routing |
-| --- | --- | --- | --- | --- |
-| [0017](0017-gdd-autonomous-and-pr-review-automation.md) | GDD autonomous pipeline, native `git`/`gh`/`az` publication & externally isolated PR review automation | `0012`, `0013` | `ready` | DeepSeek GDD |
+| [0017](archive/0017-gdd-autonomous-and-pr-review-automation.md) | GDD autonomous pipeline, native `git`/`gh`/`az` publication & externally isolated PR review automation | Goal 0017 pull request (gates, CI & merge SHA recorded there) | **Archived 2026-12-10**; independent review `VERDICT: APPROVED` (GPT-6.2-Sol Round 15, 0 P0 / 0 P1 / 0 P2 / 0 P3) |
 
 ## Archived Goals
 

@@ -1,10 +1,11 @@
 # Goal 0017 — GDD Autonomous Pipeline, Native `git`/`gh`/`az` Publication & Isolated External PR Review Automation
 
-Status: ready
+Status: **archived 2026-12-10** — implemented, gated, and merged with the Goal 0017 pull request;
+independent review returned `VERDICT: APPROVED` (GPT-6.2-Sol Round 15, 0 P0 / 0 P1 / 0 P2 / 0 P3).
 
 ## Context & Purpose
 
-Completing Symmetry v2's execution continuum ([`daemon-harness-and-automation.md`](../design/daemon-harness-and-automation.md) §3, [`architecture-and-auth.md`](../design/architecture-and-auth.md) §5), this goal adds:
+Completing Symmetry v2's execution continuum ([`daemon-harness-and-automation.md`](../../design/daemon-harness-and-automation.md) §3, [`architecture-and-auth.md`](../../design/architecture-and-auth.md) §5), this goal adds:
 1. **Mode 2 (GDD Autonomous Pipeline)** on top of interactive Workrooms—adopting dirty interactive worktrees via checkpoint commit, freezing an immutable Git commit OID at cross-review / verify-gates / open-PR boundaries, running independent cross-family review and checks on a clean disposable checkout, supporting atomic **`Pause & Take Over`** + **`Resume GDD`**, and verifying live remote PR source refs via native `git`, `gh`, and `az` (`az devops invoke` Git Refs API).
 2. **Mode 3 (External Webhook & Cron Automation)**—handling GitHub HMAC-SHA256 and Azure DevOps HTTPS Basic Service Hook deliveries with two-layer delivery + semantic deduplication, executing external PR reviews **strictly** inside an externally isolated profile (tool-free structured-output API call over an exported bounded diff/context packet, or a separate unprivileged container with zero access to daemon IPC/state/personal `$HOME`/shared Git objects/posting creds), and posting commit-bound review comments through an atomically `'pending' -> 'dispatch_admitted'` takeover-fenced deterministic poster (falling back to a human-review Inbox Task if no qualified isolated runner is available).
 
