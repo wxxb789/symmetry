@@ -85,6 +85,10 @@ defmodule SymmetryControl.Workrooms.MentionsTest do
   test "respects inline code and emphasis boundaries" do
     assert Mentions.extract("foo`x`@alice") == []
     assert Mentions.extract("foo`x` @alice") == ["alice"]
+    assert Mentions.extract("`x`@alice") == []
+    assert Mentions.extract("`@`alice") == []
+    assert Mentions.extract("`@`@alice") == ["alice"]
+    assert Mentions.extract("`!`@alice") == ["alice"]
     assert Mentions.extract("@ali*ce*") == ["alice"]
     assert Mentions.extract("foo*bar*@alice") == []
     assert Mentions.extract("foo *bar* @alice") == ["alice"]

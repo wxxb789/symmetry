@@ -134,7 +134,8 @@ var yamlInertScalarKeys = map[string]struct{}{
 // directives, document markers, BOMs, multi-document streams, and non-UTF-8
 // bytes all fail closed as executable.
 func yamlConfigCanExecute(content []byte) bool {
-	if yamlOutsideConservativeSubset(content) {
+	lines, outsideSubset := yamlConservativeLines(content)
+	if outsideSubset {
 		return true
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(content))
@@ -149,44 +150,48 @@ func yamlConfigCanExecute(content []byte) bool {
 			return true
 		}
 		documents++
-		if documents > 1 || yamlDocumentCanExecute(&document) {
+		if documents > 1 || yamlDocumentCanExecute(&document, lines) {
 			return true
 		}
 	}
 }
 
-// yamlOutsideConservativeSubset rejects syntax whose line breaks or document
-// framing Bun.YAML.parse and go.yaml.in/yaml/v3 may resolve differently.
-func yamlOutsideConservativeSubset(content []byte) bool {
+// yamlConservativeLines rejects syntax whose line breaks or document framing
+// Bun.YAML.parse and go.yaml.in/yaml/v3 may resolve differently.
+func yamlConservativeLines(content []byte) ([]string, bool) {
 	if !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
-		return true
+		return nil, true
 	}
 	for _, bom := range [][]byte{{0xEF, 0xBB, 0xBF}, {0xFF, 0xFE}, {0xFE, 0xFF}} {
 		if bytes.HasPrefix(content, bom) {
-			return true
+			return nil, true
 		}
 	}
 
 	text := strings.ReplaceAll(strings.ReplaceAll(string(content), "\r\n", "\n"), "\r", "\n")
 	if strings.ContainsAny(text, "\u0085\u2028\u2029") {
-		return true
+		return nil, true
 	}
-	for _, line := range strings.Split(text, "\n") {
+	lines := strings.Split(text, "\n")
+	for _, line := range lines {
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
 		if line[0] == ' ' || line[0] == '\t' {
-			return true
+			if strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			return nil, true
 		}
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "---") || strings.HasPrefix(trimmed, "...") || strings.HasPrefix(trimmed, "%") {
-			return true
+			return nil, true
 		}
 	}
-	return false
+	return lines, false
 }
 
-func yamlDocumentCanExecute(document *yaml.Node) bool {
+func yamlDocumentCanExecute(document *yaml.Node, lines []string) bool {
 	if document.Kind != yaml.DocumentNode || document.Anchor != "" || len(document.Content) != 1 {
 		return true
 	}
@@ -204,7 +209,7 @@ func yamlDocumentCanExecute(document *yaml.Node) bool {
 			return true
 		}
 		seen[normKey] = struct{}{}
-		if !yamlInertMappingValue(root.Content[i], root.Content[i+1]) {
+		if !yamlInertMappingValue(root.Content[i], root.Content[i+1], lines) {
 			return true
 		}
 	}
@@ -222,7 +227,7 @@ func yamlInertMappingKey(key *yaml.Node) (string, bool) {
 	return normKey, true
 }
 
-func yamlInertMappingValue(key, value *yaml.Node) bool {
+func yamlInertMappingValue(key, value *yaml.Node, lines []string) bool {
 	if value.Kind != yaml.ScalarNode || value.Anchor != "" || value.Line != key.Line {
 		return false
 	}
@@ -239,10 +244,44 @@ func yamlInertMappingValue(key, value *yaml.Node) bool {
 		}
 		return false
 	case yaml.DoubleQuotedStyle, yaml.SingleQuotedStyle:
-		return value.Tag == "!!str"
+		return value.Tag == "!!str" && yamlSingleLineQuoted(value, lines)
 	default:
 		return false
 	}
+}
+
+func yamlSingleLineQuoted(value *yaml.Node, lines []string) bool {
+	if value.Line <= 0 || value.Line > len(lines) || value.Column <= 0 {
+		return false
+	}
+	line := lines[value.Line-1]
+	start := value.Column - 1
+	if start >= len(line) {
+		return false
+	}
+
+	quote := byte('"')
+	if value.Style&yaml.SingleQuotedStyle != 0 {
+		quote = '\''
+	}
+	if line[start] != quote {
+		return false
+	}
+	for i := start + 1; i < len(line); i++ {
+		switch {
+		case quote == '"' && line[i] == '\\':
+			i++
+		case quote == '"' && line[i] == '"':
+			return true
+		case quote == '\'' && line[i] == '\'':
+			if i+1 < len(line) && line[i+1] == '\'' {
+				i++
+				continue
+			}
+			return true
+		}
+	}
+	return false
 }
 
 func isSimpleYAMLKey(key string) bool {

@@ -11,6 +11,7 @@ defmodule SymmetryControl.Workrooms.Mentions do
   @mention ~r/(?:^|[^A-Za-z0-9_.-])@([A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?)/u
   @html_comment ~r/<!--.*?(?:-->|\z)/su
   @whitespace ~r/\s/u
+  @name_char ~r/^[A-Za-z0-9_.-]$/u
   @block_tags ~w(p h1 h2 h3 h4 h5 h6 ul ol li dl dt dd table thead tbody tr th td hr div section article aside nav header footer main figure figcaption details summary)
 
   @spec extract(String.t()) :: [String.t()]
@@ -60,8 +61,12 @@ defmodule SymmetryControl.Workrooms.Mentions do
   defp code_boundary(children) do
     case text_content(children) do
       "" -> "\u0001 "
-      text -> "\u0001" <> String.last(text)
+      text -> code_glyph(String.last(text))
     end
+  end
+
+  defp code_glyph(glyph) when is_binary(glyph) do
+    if Regex.match?(@name_char, glyph), do: "\u0001" <> glyph, else: "\u0001 "
   end
 
   defp text_content(nodes) when is_list(nodes), do: Enum.map_join(nodes, "", &text_content/1)
