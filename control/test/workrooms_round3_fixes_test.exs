@@ -647,6 +647,73 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     assert Enum.all?(rel_results, &match?({:ok, _}, &1))
   end
 
+  test "R4 P1-05 & P2-02: PG-backed projection_version is strictly monotonic across joins/broadcasts and projects latest_switch",
+       ctx do
+    user_cred = user_credential(ctx.alice)
+
+    {:ok, snap1} = Workrooms.join_payload(ctx.room_a, user_cred, 0, 0)
+    v1 = snap1["snapshot"]["projection_version"]
+    assert is_integer(v1) and v1 > 0
+    assert snap1["snapshot"]["latest_switch"] == nil
+
+    # Insert a durable completed switch handoff directly for task_a (even with 0 recent events)
+    switch_id = Ecto.UUID.generate()
+    writer = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a, access_mode: "writer"})
+
+    # Post one message so room_seq > 0 (enabling warm delta reconnect from nonzero after_seq)
+    {:ok, _} =
+      Workrooms.post_message(ctx.room_a, user_cred, %{
+        "client_msg_id" => Ecto.UUID.generate(),
+        "body" => "hello r4"
+      })
+
+    Repo.insert_all("agent_switch_handoffs", [
+      %{
+        task_id: Ecto.UUID.dump!(ctx.task_a),
+        worktree_id: Ecto.UUID.dump!(ctx.wt_a),
+        switch_id: Ecto.UUID.dump!(switch_id),
+        from_run_id: Ecto.UUID.dump!(writer.run_id),
+        to_agent_profile: "claude_code",
+        state: "completed",
+        fidelity: %{"converted" => true, "installed" => true, "loaded" => true, "resumed" => true, "losses" => []}
+      }
+    ])
+
+    {:ok, snap2} = Workrooms.join_payload(ctx.room_a, user_cred, 0, 0)
+    v2 = snap2["snapshot"]["projection_version"]
+    assert v2 > v1
+    assert snap2["snapshot"]["latest_switch"]["switch_id"] == switch_id
+    assert snap2["snapshot"]["latest_switch"]["state"] == "completed"
+    assert snap2["snapshot"]["latest_switch"]["fidelity"]["resumed"] == true
+
+    # Warm delta also projects latest_switch and strictly advancing PG projection_version
+    {:ok, delta} = Workrooms.join_payload(ctx.room_a, user_cred, snap2["cut_seq"], snap2["redaction_version"])
+    assert delta["mode"] == "delta"
+    assert delta["projection"]["projection_version"] > v2
+    assert delta["projection"]["latest_switch"]["switch_id"] == switch_id
+
+    # Live run:turn_started includes durable PG projection_version advancing past delta
+    Repo.update_all(
+      from(r in "runs", where: r.id == type(^writer.run_id, :binary_id)),
+      set: [active_turn_id: "turn-r4", state: "running"]
+    )
+
+    {:ok, base_socket} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{"run_id" => writer.run_id},
+        connect_info: %{auth_token: ctx.inst_a_token}
+      )
+
+    {:ok, _, socket} =
+      subscribe_and_join(base_socket, SymmetryControlWeb.WorkroomChannel, "workroom:" <> ctx.room_a, %{
+        "after_seq" => 0
+      })
+
+    ref = push(socket, "run:turn_started", %{"run_id" => writer.run_id, "turn_id" => "turn-r4"})
+    assert_reply ref, :ok
+    assert_broadcast "run:turn_started", %{run_id: _, turn_id: "turn-r4", projection_version: turn_v}
+    assert is_integer(turn_v) and turn_v > delta["projection"]["projection_version"]
+  end
+
   defp cleanup_database! do
     Repo.query!("""
     TRUNCATE TABLE

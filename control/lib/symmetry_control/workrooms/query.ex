@@ -10,6 +10,7 @@ defmodule SymmetryControl.Workrooms.Query do
 
   import Ecto.Query
 
+  alias Ecto.Adapters.SQL.Sandbox
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.EventLog
@@ -79,7 +80,7 @@ defmodule SymmetryControl.Workrooms.Query do
   end
 
   defp consistent_read(fun) do
-    if Repo.config()[:pool] == Ecto.Adapters.SQL.Sandbox or Repo.in_transaction?() do
+    if Repo.config()[:pool] == Sandbox or Repo.in_transaction?() do
       Repo.transaction(fun)
     else
       Repo.transaction(fn ->
@@ -87,6 +88,42 @@ defmodule SymmetryControl.Workrooms.Query do
         fun.()
       end)
     end
+  end
+
+  defp ordered_projection_read(workroom_id, fun) do
+    lock_key = projection_lock_key(workroom_id)
+
+    if Repo.config()[:pool] == Sandbox or Repo.in_transaction?() do
+      Repo.transaction(fn ->
+        Repo.query!("SELECT pg_advisory_xact_lock($1)", [lock_key])
+        version = next_projection_version()
+        fun.(version)
+      end)
+    else
+      Repo.checkout(fn ->
+        Repo.query!("SELECT pg_advisory_lock($1)", [lock_key])
+
+        try do
+          version = next_projection_version()
+
+          Repo.transaction(fn ->
+            Repo.query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            fun.(version)
+          end)
+        after
+          try do
+            Repo.query!("SELECT pg_advisory_unlock($1)", [lock_key])
+          rescue
+            _ -> :ok
+          end
+        end
+      end)
+    end
+  end
+
+  defp projection_lock_key(workroom_id) do
+    <<key::signed-64, _::binary>> = :crypto.hash(:sha256, "workroom_projection:" <> to_string(workroom_id))
+    key
   end
 
   defp authorized_room(workroom_id, credential) do
