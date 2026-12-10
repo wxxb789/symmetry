@@ -18,6 +18,8 @@ defmodule SymmetryControl.Runs do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Gdd
+  alias SymmetryControl.Gdd.Intents
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.ChunkTracker
@@ -272,41 +274,6 @@ defmodule SymmetryControl.Runs do
     end
   end
 
-  # P1-08: Emit durable Workroom approval_state expiry events when expiring pending prompts on terminal transition.
-  defp expire_pending_approvals!(%{} = room, run_id) do
-    Approvals.expire_for_run!(room, run_id)
-  end
-
-  defp expire_pending_approvals!(nil, run_id) do
-    now_ts = now()
-
-    Repo.update_all(
-      from(a in "approval_requests",
-        where: a.run_id == type(^run_id, :binary_id) and a.status == "pending"
-      ),
-      set: [status: "expired", resolved_at: now_ts]
-    )
-
-    []
-  end
-
-  defp lock_task_and_room_if_present(run_id) do
-    with {:ok, uuid} <- Ecto.UUID.cast(run_id),
-         workroom_id when not is_nil(workroom_id) <-
-           Repo.one(
-             from(r in "runs",
-               join: e in "execution_requests",
-               on: e.id == r.execution_request_id,
-               where: r.id == type(^uuid, :binary_id),
-               select: e.workroom_id
-             )
-           ) do
-      Support.lock_task_and_room!(uuid_string(workroom_id))
-    else
-      _ -> {nil, nil}
-    end
-  end
-
   defp lock_run_sessions!(run_id, state) when state in ["succeeded", "failed", "aborted"] do
     %{rows: rows} =
       Repo.query!(
@@ -346,6 +313,41 @@ defmodule SymmetryControl.Runs do
   end
 
   defp propagate_run_outcome_to_sessions!(_session_uuids, _state), do: :ok
+
+  # P1-08: Emit durable Workroom approval_state expiry events when expiring pending prompts on terminal transition.
+  defp expire_pending_approvals!(%{} = room, run_id) do
+    Approvals.expire_for_run!(room, run_id)
+  end
+
+  defp expire_pending_approvals!(nil, run_id) do
+    now_ts = now()
+
+    Repo.update_all(
+      from(a in "approval_requests",
+        where: a.run_id == type(^run_id, :binary_id) and a.status == "pending"
+      ),
+      set: [status: "expired", resolved_at: now_ts]
+    )
+
+    []
+  end
+
+  defp lock_task_and_room_if_present(run_id) do
+    with {:ok, uuid} <- Ecto.UUID.cast(run_id),
+         workroom_id when not is_nil(workroom_id) <-
+           Repo.one(
+             from(r in "runs",
+               join: e in "execution_requests",
+               on: e.id == r.execution_request_id,
+               where: r.id == type(^uuid, :binary_id),
+               select: e.workroom_id
+             )
+           ) do
+      Support.lock_task_and_room!(uuid_string(workroom_id))
+    else
+      _ -> {nil, nil}
+    end
+  end
 
   defp classify_lost_race!(run, transition_id, digest, _lease) do
     case lock_run!(run.id) do
@@ -476,6 +478,39 @@ defmodule SymmetryControl.Runs do
 
       tx_result =
         Repo.transaction(fn ->
+          # R2-P2-01: Canonical global lock ordering `task -> worktree -> claim -> handoff/run`!
+          # Lock ALL involved tasks (handoff task, run's task, any task pausing on `from_run_id`)
+          # in ascending `tasks.id` order BEFORE locking `worktrees`, `worktree_claims`,
+          # `agent_switch_handoffs`, or `runs` — eliminating the `run <-> task` cycle against
+          # `Runs.settle_terminal` and `Workrooms.Admission.admit_next`!
+          lock_tasks_for_stop_proof!(switch_uuid, from_run_uuid)
+
+          _worktree =
+            Repo.one(
+              from(w in "worktrees",
+                where: w.id == type(^worktree_uuid, :binary_id),
+                select: w.id,
+                lock: "FOR UPDATE"
+              )
+            )
+
+          claim =
+            Repo.one(
+              from(c in "worktree_claims",
+                where:
+                  c.instance_id == type(^instance_id, :binary_id) and
+                    c.worktree_id == type(^worktree_uuid, :binary_id),
+                select: %{
+                  owner_run_id: c.owner_run_id,
+                  owner_fence: c.owner_fence,
+                  active_switch_id: c.active_switch_id,
+                  fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
+                  lock_version: c.lock_version
+                },
+                lock: "FOR UPDATE"
+              )
+            )
+
           handoff =
             Repo.one(
               from(h in "agent_switch_handoffs",
@@ -536,23 +571,6 @@ defmodule SymmetryControl.Runs do
               Repo.rollback(:ownership_lost)
 
             true ->
-              claim =
-                Repo.one(
-                  from(c in "worktree_claims",
-                    where:
-                      c.instance_id == type(^instance_id, :binary_id) and
-                        c.worktree_id == type(^worktree_uuid, :binary_id),
-                    select: %{
-                      owner_run_id: c.owner_run_id,
-                      owner_fence: c.owner_fence,
-                      active_switch_id: c.active_switch_id,
-                      fenced_until_stop_of_run_id: c.fenced_until_stop_of_run_id,
-                      lock_version: c.lock_version
-                    },
-                    lock: "FOR UPDATE"
-                  )
-                )
-
               authorize_active_switch_claim!(claim, handoff, switch_uuid, from_run_uuid, body["stop_proof"])
 
               Repo.update_all(
@@ -582,6 +600,11 @@ defmodule SymmetryControl.Runs do
                 ]
               )
 
+              Repo.update_all(
+                from(t in "tasks", where: t.pausing_until_stop_of_run_id == type(^from_run_uuid, :binary_id)),
+                set: [pausing_until_stop_of_run_id: nil, updated_at: now()]
+              )
+
               {:accepted, %{"kind" => "stop_proof", "id" => switch_id, "replayed" => false, "outcome" => "accepted"}}
           end
         end)
@@ -596,6 +619,56 @@ defmodule SymmetryControl.Runs do
   end
 
   def record_stop_proof(_switch_id, _body, _credential), do: {:error, :unauthorized}
+
+  defp lock_tasks_for_stop_proof!(switch_uuid, from_run_uuid) do
+    handoff_tasks =
+      Repo.all(
+        from(h in "agent_switch_handoffs",
+          where: h.switch_id == type(^switch_uuid, :binary_id),
+          select: h.task_id
+        )
+      )
+
+    run_tasks =
+      Repo.all(
+        from(r in "runs",
+          join: e in "execution_requests",
+          on: e.id == r.execution_request_id,
+          left_join: wr in "workrooms",
+          on: wr.id == e.workroom_id,
+          where: r.id == type(^from_run_uuid, :binary_id),
+          select: coalesce(e.task_id, wr.task_id)
+        )
+      )
+
+    pausing_tasks =
+      Repo.all(
+        from(t in "tasks",
+          where: t.pausing_until_stop_of_run_id == type(^from_run_uuid, :binary_id),
+          select: t.id
+        )
+      )
+
+    task_ids =
+      (handoff_tasks ++ run_tasks ++ pausing_tasks)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    if task_ids != [] do
+      _ =
+        Repo.all(
+          from(t in "tasks",
+            where: t.id in ^task_ids,
+            order_by: [asc: t.id],
+            select: t.id,
+            lock: "FOR UPDATE"
+          )
+        )
+    end
+
+    :ok
+  end
 
   defp authorize_active_switch_claim!(nil, _handoff, _switch_uuid, _from_run_uuid, _stop_proof),
     do: Repo.rollback(:ownership_lost)
@@ -675,157 +748,163 @@ defmodule SymmetryControl.Runs do
   def record_effect_receipt(action_key, body, %Credential{kind: :instance_token, instance_id: instance_id}) do
     with true <- is_binary(action_key) and body["action_key"] == action_key,
          {:ok, task_uuid} <- Ecto.UUID.cast(body["task_id"] || "") do
-      tx_result =
-        Repo.transaction(fn ->
-          intent =
-            Repo.one(
-              from(g in "gdd_stage_intents",
-                where: g.action_key == ^action_key,
-                select: %{
-                  id: g.id,
-                  task_id: g.task_id,
-                  mode_generation: g.mode_generation,
-                  stage: g.stage,
-                  subject_commit_oid: g.subject_commit_oid,
-                  admitted_instance_id: g.admitted_instance_id,
-                  admitted_run_id: g.admitted_run_id,
-                  state: g.state,
-                  remote_receipt: g.remote_receipt
-                },
-                lock: "FOR UPDATE"
-              )
+      Repo.transaction(fn ->
+        task =
+          Repo.one(
+            from(t in "tasks",
+              where: t.id == type(^task_uuid, :binary_id),
+              select: %{
+                id: t.id,
+                project_id: t.project_id,
+                execution_mode: t.execution_mode,
+                mode_generation: t.mode_generation,
+                current_contract_rev: t.current_contract_rev,
+                check_policy_sha256: t.check_policy_sha256,
+                gdd_base_branch: t.gdd_base_branch,
+                active_bundle_revision_id: t.active_bundle_revision_id
+              },
+              lock: "FOR UPDATE"
             )
+          )
 
-          cond do
-            is_nil(intent) ->
-              Repo.rollback(:receipt_not_found)
+        if is_nil(task), do: Repo.rollback(:receipt_not_found)
 
-            is_nil(intent.admitted_instance_id) ->
+        norm_task = %{
+          task
+          | id: uuid_string(task.id),
+            project_id: uuid_string(task.project_id),
+            active_bundle_revision_id: uuid_string(task.active_bundle_revision_id)
+        }
+
+        intent =
+          Repo.one(
+            from(g in "gdd_stage_intents",
+              where: g.task_id == type(^task_uuid, :binary_id) and g.action_key == ^action_key,
+              select: %{
+                id: g.id,
+                task_id: g.task_id,
+                mode_generation: g.mode_generation,
+                stage: g.stage,
+                subject_commit_oid: g.subject_commit_oid,
+                contract_rev: g.contract_rev,
+                check_policy_sha256: g.check_policy_sha256,
+                bundle_revision_id: g.bundle_revision_id,
+                admitted_instance_id: g.admitted_instance_id,
+                admitted_run_id: g.admitted_run_id,
+                state: g.state,
+                remote_receipt: g.remote_receipt
+              },
+              lock: "FOR UPDATE"
+            )
+          )
+
+        cond do
+          is_nil(intent) ->
+            Repo.rollback(:receipt_not_found)
+
+          is_nil(intent.admitted_instance_id) ->
+            Repo.rollback(:ownership_lost)
+
+          uuid_string(intent.admitted_instance_id) != instance_id ->
+            Repo.rollback(:unauthorized)
+
+          intent.task_id != Ecto.UUID.dump!(task_uuid) or
+            intent.stage != body["stage"] or
+              intent.subject_commit_oid != body["subject_commit_oid"] ->
+            Repo.rollback(:idempotency_conflict)
+
+          intent.state in ["dispatch_admitted", "running"] or
+              (intent.state in ["unknown_needs_readback", "potentially_issued"] and
+                 body["state"] in ["succeeded", "already_issued", "failed", "aborted_before_send"]) ->
+            norm_intent = %{
+              id: uuid_string(intent.id),
+              task_id: uuid_string(intent.task_id),
+              mode_generation: intent.mode_generation,
+              stage: intent.stage,
+              subject_commit_oid: intent.subject_commit_oid,
+              contract_rev: intent.contract_rev,
+              check_policy_sha256: intent.check_policy_sha256,
+              bundle_revision_id: uuid_string(intent.bundle_revision_id),
+              admitted_instance_id: uuid_string(intent.admitted_instance_id),
+              admitted_run_id: uuid_string(intent.admitted_run_id),
+              state: intent.state,
+              remote_receipt: intent.remote_receipt
+            }
+
+            if norm_task.mode_generation != norm_intent.mode_generation or
+                 not Intents.authoritative_tuple_matches?(norm_task, norm_intent) do
               Repo.rollback(:ownership_lost)
+            end
 
-            uuid_string(intent.admitted_instance_id) != instance_id ->
-              Repo.rollback(:unauthorized)
+            # P1-01: Allow durable replay of a `failed` receipt for a `failed` run, OR a
+            # positive `succeeded` receipt for a `succeeded` run (preventing contradictory
+            # run/intent state after transient receipt transport loss before commit/ACK!).
+            allow_terminal_state =
+              cond do
+                body["state"] == "failed" and norm_intent.stage in ["implement", "simplify", "review", "gates"] ->
+                  "failed"
 
-            intent.task_id != Ecto.UUID.dump!(task_uuid) or
-              intent.stage != body["stage"] or
-                intent.subject_commit_oid != body["subject_commit_oid"] ->
-              Repo.rollback(:idempotency_conflict)
+                body["state"] in ["succeeded", "already_issued"] and
+                    norm_intent.stage in ["implement", "simplify", "review", "gates"] ->
+                  "succeeded"
 
-            intent.state in ["dispatch_admitted", "running"] ->
-              authorize_effect_fence!(intent, task_uuid, instance_id)
-
-              Repo.update_all(
-                from(g in "gdd_stage_intents", where: g.id == ^intent.id),
-                set: [state: body["state"], remote_receipt: body["remote_receipt"], updated_at: now()]
-              )
-
-              {:accepted,
-               %{"kind" => "external_effect", "id" => action_key, "replayed" => false, "outcome" => "accepted"}}
-
-            intent.state in [
-              "succeeded",
-              "already_issued",
-              "potentially_issued",
-              "aborted_before_send",
-              "failed",
-              "unknown_needs_readback"
-            ] ->
-              if intent.state == body["state"] and
-                   CanonicalJson.sha256(intent.remote_receipt || %{}) ==
-                     CanonicalJson.sha256(body["remote_receipt"] || %{}) do
-                {:replayed,
-                 %{"kind" => "external_effect", "id" => action_key, "replayed" => true, "outcome" => "replayed"}}
-              else
-                Repo.rollback(:idempotency_conflict)
+                true ->
+                  nil
               end
 
-            true ->
-              Repo.rollback(:ownership_lost)
-          end
-        end)
+            Intents.verify_admitted_run!(
+              norm_task,
+              norm_intent,
+              instance_id,
+              norm_intent.admitted_run_id,
+              allow_terminal_state: allow_terminal_state
+            )
 
-      with {:ok, {:accepted, _} = accepted} <- tx_result do
-        Query.broadcast_room_state_for_task(task_uuid)
-        {:ok, accepted}
-      end
+            case Intents.validate_receipt(
+                   norm_intent.stage,
+                   body["state"],
+                   norm_intent.subject_commit_oid,
+                   body["remote_receipt"]
+                 ) do
+              :ok -> :ok
+              {:error, reason} -> Repo.rollback(reason)
+            end
+
+            Repo.update_all(
+              from(g in "gdd_stage_intents", where: g.id == ^intent.id),
+              set: [state: body["state"], remote_receipt: body["remote_receipt"], updated_at: now()]
+            )
+
+            if norm_task.execution_mode == "gdd" and body["state"] in ["succeeded", "already_issued"] do
+              Gdd.advance_stage_tx!(norm_task, norm_intent, body["state"])
+            end
+
+            {:accepted, %{"kind" => "external_effect", "id" => action_key, "replayed" => false, "outcome" => "accepted"}}
+
+          intent.state in [
+            "succeeded",
+            "already_issued",
+            "potentially_issued",
+            "aborted_before_send",
+            "failed",
+            "unknown_needs_readback"
+          ] ->
+            if Intents.equivalent_final_receipt?(intent, body["state"], body["remote_receipt"] || %{}) do
+              {:replayed, %{"kind" => "external_effect", "id" => action_key, "replayed" => true, "outcome" => "replayed"}}
+            else
+              Repo.rollback(:idempotency_conflict)
+            end
+
+          true ->
+            Repo.rollback(:ownership_lost)
+        end
+      end)
     else
       _other -> {:error, :invalid_receipt}
     end
   end
 
   def record_effect_receipt(_action_key, _body, _credential), do: {:error, :unauthorized}
-
-  defp authorize_effect_fence!(intent, task_uuid, instance_id) do
-    if is_nil(intent.admitted_run_id) do
-      Repo.rollback(:ownership_lost)
-    end
-
-    if not is_binary(intent.subject_commit_oid) or intent.subject_commit_oid == "" do
-      Repo.rollback(:ownership_lost)
-    end
-
-    task =
-      Repo.one(
-        from(t in "tasks",
-          where: t.id == type(^task_uuid, :binary_id),
-          select: %{mode_generation: t.mode_generation},
-          lock: "FOR UPDATE"
-        )
-      )
-
-    if is_nil(task) or task.mode_generation != intent.mode_generation do
-      Repo.rollback(:ownership_lost)
-    end
-
-    task_bin = Ecto.UUID.dump!(task_uuid)
-
-    run =
-      Repo.one(
-        from(r in "runs",
-          join: e in "execution_requests",
-          on: e.id == r.execution_request_id,
-          join: l in "leases",
-          on: l.run_id == r.id,
-          where: r.id == ^intent.admitted_run_id,
-          select: %{
-            instance_id: r.instance_id,
-            generation: r.generation,
-            claim_id: r.claim_id,
-            subject_commit_oid: r.subject_commit_oid,
-            current_generation: e.current_generation,
-            task_id: e.task_id,
-            kind: e.kind,
-            stage: e.stage,
-            disposition: e.disposition,
-            lease_claim_id: l.claim_id
-          },
-          lock: "FOR UPDATE"
-        )
-      )
-
-    allowed_kinds = allowed_request_kinds_for_stage(intent.stage)
-
-    if is_nil(run) or
-         uuid_string(run.instance_id) != instance_id or
-         run.task_id != task_bin or
-         run.kind not in allowed_kinds or
-         run.stage != intent.stage or
-         not is_binary(run.subject_commit_oid) or
-         run.subject_commit_oid == "" or
-         run.subject_commit_oid != intent.subject_commit_oid or
-         run.disposition != "stage" or
-         run.generation != run.current_generation or
-         run.lease_claim_id != run.claim_id do
-      Repo.rollback(:ownership_lost)
-    end
-
-    :ok
-  end
-
-  defp allowed_request_kinds_for_stage("gates"), do: ["gate_check"]
-  defp allowed_request_kinds_for_stage("publish"), do: ["external_effect"]
-  defp allowed_request_kinds_for_stage(stage) when stage in ["implement", "simplify", "review"], do: ["gdd_stage"]
-  defp allowed_request_kinds_for_stage(_stage), do: []
 
   defp normalize_run(run) do
     run

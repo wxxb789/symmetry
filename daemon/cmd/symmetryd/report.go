@@ -730,6 +730,7 @@ func runSyncLoop(ctx context.Context, runtime *daemonRuntime, interval time.Dura
 		}
 		ensureFleetPresence(ack.TeamID)
 		_ = runtime.store.MarkWorktreesReported(ctx, worktreeIDs, utcNow())
+		pollAutomationTick(ctx, runtime, defaultAutomationDeps(runtime))
 		if stdout != nil {
 			_ = writeJSON(stdout, ack)
 		}

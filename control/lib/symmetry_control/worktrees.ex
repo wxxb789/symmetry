@@ -30,47 +30,34 @@ defmodule SymmetryControl.Worktrees do
   def register(attrs, %Credential{kind: :instance_token, instance_id: instance_id}) do
     with :ok <- same_instance(attrs["instance_id"], instance_id) do
       Repo.transaction(fn ->
-        instance = instance_row!(instance_id)
+        # R2-P2-01: Read instance metadata with `FOR KEY SHARE` (never `FOR UPDATE` before
+        # `worktrees`!) so `register/2` and `heartbeat/2` NEVER form an `instances <-> worktrees`
+        # lock cycle with `claim/2` and `release/2` (which lock `worktrees` then `instances`)!
+        instance = instance_row_shared!(instance_id)
 
-        # Every identity constraint Control enforces is resolved here, so a
-        # colliding physical id never reaches an unhandled unique violation.
-        # Use Repo.all so a request whose git_dir_fs_id matches row A and whose
-        # toplevel_fs_id/local_worktree_id matches row B returns 409 cleanly
-        # instead of raising Ecto.MultipleResultsError.
-        matches =
-          Repo.all(
-            from w in "worktrees",
-              where:
-                w.instance_id == ^instance.id and
-                  (w.git_dir_fs_id == ^attrs["git_dir_fs_id"] or
-                     w.toplevel_fs_id == ^attrs["toplevel_fs_id"] or
-                     w.local_worktree_id == ^attrs["worktree_id"]),
-              order_by: [asc: w.id],
-              select: %{
-                id: w.id,
-                local_worktree_id: w.local_worktree_id,
-                git_dir_fs_id: w.git_dir_fs_id,
-                toplevel_fs_id: w.toplevel_fs_id,
-                read_only: w.read_only
-              },
-              lock: "FOR UPDATE"
-          )
-
-        case matches do
-          [] ->
-            worktree_id = insert_worktree!(instance, attrs)
+        # R2-P2-01: Concurrent first registration uses `ON CONFLICT DO NOTHING` (with NO
+        # conflict_target so ANY unique index on `(instance_id, git_dir_fs_id | toplevel_fs_id |
+        # local_worktree_id)` is handled cleanly without an unhandled unique-constraint crash!),
+        # then locks all matching worktree rows in ONE canonical `ORDER BY id ASC` order!
+        case try_insert_worktree(instance, attrs) do
+          {:inserted, worktree_id} ->
             {:created, registration_ack(instance_id, worktree_id, instance, attrs, "created")}
 
-          [existing] ->
-            if identity_matches?(existing, attrs) do
-              worktree_id = update_worktree!(existing.id, existing.read_only, attrs)
-              {:updated, registration_ack(instance_id, worktree_id, instance, attrs, "updated")}
-            else
-              Repo.rollback(:worktree_identity_conflict)
-            end
+          :conflict ->
+            matches = lock_matching_worktrees!(instance.id, attrs)
 
-          [_first, _second | _rest] ->
-            Repo.rollback(:worktree_identity_conflict)
+            case matches do
+              [existing] ->
+                if identity_matches?(existing, attrs) do
+                  worktree_id = update_worktree!(existing.id, existing.read_only, attrs)
+                  {:updated, registration_ack(instance_id, worktree_id, instance, attrs, "updated")}
+                else
+                  Repo.rollback(:worktree_identity_conflict)
+                end
+
+              _other ->
+                Repo.rollback(:worktree_identity_conflict)
+            end
         end
       end)
     end
@@ -82,24 +69,34 @@ defmodule SymmetryControl.Worktrees do
   def heartbeat(attrs, %Credential{kind: :instance_token, instance_id: instance_id}) do
     with :ok <- same_instance(attrs["instance_id"], instance_id) do
       Repo.transaction(fn ->
-        instance = instance_row!(instance_id)
+        # R2-P2-01: Acquire `worktrees FOR UPDATE` in ONE canonical `ORDER BY id ASC` order
+        # (identical to `register/2`!) BEFORE updating `instances.last_heartbeat_at`, matching the
+        # canonical `task -> worktree -> claim -> instance` global lock order across ALL four
+        # functions (`register`, `heartbeat`, `claim`, `release`) with ZERO cycles!
+        instance = instance_row_shared!(instance_id)
         now = now()
         worktrees = attrs["worktrees"] || []
+        incoming_by_local = Map.new(worktrees, fn entry -> {entry["local_worktree_id"], entry["read_only"] || %{}} end)
+        local_ids = Map.keys(incoming_by_local)
 
-        Enum.each(worktrees, fn entry ->
-          local = entry["local_worktree_id"]
-          incoming = entry["read_only"] || %{}
-
-          existing =
-            Repo.one(
+        locked_rows =
+          if local_ids == [] do
+            []
+          else
+            Repo.all(
               from(w in "worktrees",
-                where: w.instance_id == ^instance.id and w.local_worktree_id == ^local,
-                select: %{id: w.id, read_only: w.read_only},
+                where: w.instance_id == ^instance.id and w.local_worktree_id in ^local_ids,
+                order_by: [asc: w.id],
+                select: %{id: w.id, local_worktree_id: w.local_worktree_id, read_only: w.read_only},
                 lock: "FOR UPDATE"
               )
             )
+          end
 
-          if is_nil(existing), do: Repo.rollback(:worktree_not_registered)
+        if length(locked_rows) != length(local_ids), do: Repo.rollback(:worktree_not_registered)
+
+        Enum.each(locked_rows, fn existing ->
+          incoming = Map.fetch!(incoming_by_local, existing.local_worktree_id)
 
           # P2-09: Merge/preserve projected `diff_stat` and `patch_preview` fields on normal
           # heartbeats instead of clobbering the entire `read_only` map when heartbeat only
@@ -117,6 +114,11 @@ defmodule SymmetryControl.Worktrees do
 
         case validate_bundle_reference(instance.team_id, harness["bundle_revision_id"]) do
           :ok ->
+            Repo.update_all(
+              from(i in "instances", where: i.id == ^instance.id),
+              set: [last_heartbeat_at: now, updated_at: now]
+            )
+
             Repo.insert_all(
               "instance_harness_status",
               [
@@ -169,22 +171,21 @@ defmodule SymmetryControl.Worktrees do
   def claim(attrs, %Credential{kind: :instance_token, instance_id: instance_id}) do
     result =
       Repo.transaction(fn ->
-        instance = instance_row!(instance_id)
-        # Canonical lock ordering: task (if bound) -> worktree -> run -> claim (R2 Snapshot P1 & DB-order P2).
-        # Locking task before worktree matches SnapshotRelay and Admission, preventing any
-        # lock-inversion deadlock while guaranteeing task.worktree_id / host_instance_id are
-        # revalidated under both the task lock and the physical worktree row lock even when
-        # no worktree_claims row exists yet!
+        # Canonical global lock ordering (R2-P2-01): task (if bound) -> worktree -> run -> claim -> instance!
+        # Locking task & worktree BEFORE instance guarantees release/claim/admission NEVER
+        # deadlock on a `worktree <-> instance` cycle across different tasks on the same worktree!
         lock_task_for_run!(attrs["owner_run_id"])
-        worktree = worktree_row!(instance.id, attrs["local_worktree_id"])
-        run = authoritative_run_row!(instance.id, attrs["owner_run_id"])
+        instance_bin = dump_uuid(instance_id)
+        worktree = worktree_row!(instance_bin, attrs["local_worktree_id"])
+        run = authoritative_run_row!(instance_bin, attrs["owner_run_id"])
 
         if run.state not in @active_run_states, do: Repo.rollback(:run_not_active)
         # The authoritative run decides whether a writer claim is admissible at all.
         if run.access_mode != "writer", do: Repo.rollback(:run_not_writer)
         validate_run_authority!(run, worktree.id, attrs)
 
-        claim = lock_claim(instance.id, worktree.id) || insert_claim!(instance.id, worktree.id)
+        claim = lock_claim(instance_bin, worktree.id) || insert_claim!(instance_bin, worktree.id)
+        instance = instance_row_shared!(instance_id)
         owner_run = dump_uuid(attrs["owner_run_id"])
         owner_fence = build_owner_fence(run, attrs)
         reserved? = SymmetryControl.Workrooms.Support.relay_reserved?(instance.id, worktree.id)
@@ -249,10 +250,17 @@ defmodule SymmetryControl.Worktrees do
   def release(attrs, %Credential{kind: :instance_token, instance_id: instance_id}) do
     result =
       Repo.transaction(fn ->
-        instance = instance_row!(instance_id)
-        worktree = worktree_row!(instance.id, attrs["local_worktree_id"])
-        claim = lock_claim(instance.id, worktree.id)
+        # Canonical global lock ordering (R2-P2-01):
+        #   task (if bound/pausing, sorted by id) -> worktree -> claim -> instance
+        # NEVER lock `instance` before `worktree`, because concurrent writer admission on a
+        # DIFFERENT task bound to the same physical worktree holds `worktree` and needs an
+        # `instances` key-share lock when inserting into `runs`!
         owner_run = dump_uuid(attrs["owner_run_id"])
+        instance_bin = dump_uuid(instance_id)
+        lock_tasks_for_release!(attrs["owner_run_id"], owner_run)
+        worktree = worktree_row!(instance_bin, attrs["local_worktree_id"])
+        claim = lock_claim(instance_bin, worktree.id)
+        instance = instance_row_shared!(instance_id)
 
         cond do
           is_nil(claim) ->
@@ -287,6 +295,12 @@ defmodule SymmetryControl.Worktrees do
               ]
             )
 
+            # Clear any task pausing barrier awaiting stop-proof of this released run.
+            Repo.update_all(
+              from(t in "tasks", where: t.pausing_until_stop_of_run_id == ^owner_run),
+              set: [pausing_until_stop_of_run_id: nil, updated_at: now()]
+            )
+
             ack(instance_id, worktree.id, attrs, "unclaimed", lock_version, "released")
         end
       end)
@@ -318,10 +332,10 @@ defmodule SymmetryControl.Worktrees do
     }
   end
 
-  defp insert_worktree!(instance, attrs) do
+  defp try_insert_worktree(instance, attrs) do
     now = now()
 
-    %{
+    row = %{
       instance_id: instance.id,
       local_worktree_id: attrs["worktree_id"],
       git_dir_fs_id: attrs["git_dir_fs_id"],
@@ -333,10 +347,31 @@ defmodule SymmetryControl.Worktrees do
       inserted_at: now,
       updated_at: now
     }
-    |> then(&Repo.insert_all("worktrees", [&1], returning: [:id]))
-    |> elem(1)
-    |> List.first()
-    |> Map.fetch!(:id)
+
+    case Repo.insert_all("worktrees", [row], on_conflict: :nothing, returning: [:id]) do
+      {1, [%{id: id}]} -> {:inserted, id}
+      {0, _rows} -> :conflict
+    end
+  end
+
+  defp lock_matching_worktrees!(instance_bin, attrs) do
+    Repo.all(
+      from w in "worktrees",
+        where:
+          w.instance_id == ^instance_bin and
+            (w.git_dir_fs_id == ^attrs["git_dir_fs_id"] or
+               w.toplevel_fs_id == ^attrs["toplevel_fs_id"] or
+               w.local_worktree_id == ^attrs["worktree_id"]),
+        order_by: [asc: w.id],
+        select: %{
+          id: w.id,
+          local_worktree_id: w.local_worktree_id,
+          git_dir_fs_id: w.git_dir_fs_id,
+          toplevel_fs_id: w.toplevel_fs_id,
+          read_only: w.read_only
+        },
+        lock: "FOR UPDATE"
+    )
   end
 
   defp update_worktree!(id, existing_read_only, attrs) do
@@ -363,7 +398,10 @@ defmodule SymmetryControl.Worktrees do
       existing.toplevel_fs_id == attrs["toplevel_fs_id"]
   end
 
-  defp instance_row!(instance_id) do
+  # R2-P2-01: Use `FOR KEY SHARE` for instance lookup/existence checks (compatible with
+  # PostgreSQL FK checks and `UPDATE instances SET last_heartbeat_at = ...` `FOR NO KEY UPDATE`
+  # without ever conflicting with `worktrees FOR UPDATE` across concurrent transactions!).
+  defp instance_row_shared!(instance_id) do
     instance =
       Repo.one(
         from i in "instances",
@@ -371,7 +409,7 @@ defmodule SymmetryControl.Worktrees do
           on: u.id == i.owner_user_id,
           where: i.id == ^dump_uuid(instance_id),
           select: %{id: i.id, team_id: u.team_id},
-          lock: "FOR UPDATE"
+          lock: "FOR KEY SHARE"
       )
 
     instance || Repo.rollback(:instance_not_found)
@@ -412,6 +450,53 @@ defmodule SymmetryControl.Worktrees do
 
         :ok
     end
+  end
+
+  # Lock all tasks involved in a release (owning run's task + any pausing tasks) in one
+  # deterministic ascending `tasks.id` order BEFORE locking `worktrees` / `worktree_claims` / `instances`.
+  defp lock_tasks_for_release!(run_id, run_bin) do
+    owner_task_ids =
+      case dump_uuid(run_id) do
+        nil ->
+          []
+
+        rb ->
+          Repo.all(
+            from r in "runs",
+              join: req in "execution_requests",
+              on: req.id == r.execution_request_id,
+              left_join: wr in "workrooms",
+              on: wr.id == req.workroom_id,
+              where: r.id == ^rb,
+              select: coalesce(req.task_id, wr.task_id)
+          )
+      end
+
+    pausing_task_ids =
+      if is_nil(run_bin) do
+        []
+      else
+        Repo.all(from t in "tasks", where: t.pausing_until_stop_of_run_id == ^run_bin, select: t.id)
+      end
+
+    task_ids =
+      (owner_task_ids ++ pausing_task_ids)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    if task_ids != [] do
+      _ =
+        Repo.all(
+          from t in "tasks",
+            where: t.id in ^task_ids,
+            order_by: [asc: t.id],
+            select: t.id,
+            lock: "FOR UPDATE"
+        )
+    end
+
+    :ok
   end
 
   defp authoritative_run_row!(instance_id, run_id) do

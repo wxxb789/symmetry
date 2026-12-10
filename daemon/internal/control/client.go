@@ -19,17 +19,28 @@ import (
 
 const maxResponseBytes = 1 << 20
 
-// APIError is a non-2xx control response with its machine-readable code.
+// APIError is a non-2xx control response with its machine-readable code. When an
+// error response (>= 400) has an unreadable or oversized body, Status preserves the
+// observed HTTP status code and BodyReadErr records the underlying body-read error.
 type APIError struct {
-	Status int
-	Code   string
+	Status      int
+	Code        string
+	BodyReadErr error
 }
 
 func (e *APIError) Error() string {
 	if e.Code != "" {
 		return fmt.Sprintf("control rejected request (%d %s)", e.Status, e.Code)
 	}
+	if e.BodyReadErr != nil {
+		return fmt.Sprintf("control rejected request (%d): %v", e.Status, e.BodyReadErr)
+	}
 	return fmt.Sprintf("control rejected request (%d)", e.Status)
+}
+
+// Unwrap exposes BodyReadErr so callers can inspect body-read failures via errors.Is/As.
+func (e *APIError) Unwrap() error {
+	return e.BodyReadErr
 }
 
 // AuthConfig is the public Entra configuration returned by Control.
@@ -817,10 +828,18 @@ func (c *Client) doJSON(
 
 	payload, err := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes+1))
 	if err != nil {
-		return fmt.Errorf("read %s response: %w", path, err)
+		readErr := fmt.Errorf("read %s response: %w", path, err)
+		if response.StatusCode >= 400 {
+			return &APIError{Status: response.StatusCode, BodyReadErr: readErr}
+		}
+		return readErr
 	}
 	if len(payload) > maxResponseBytes {
-		return fmt.Errorf("control response for %s exceeds %d bytes", strings.TrimSpace(path), maxResponseBytes)
+		sizeErr := fmt.Errorf("control response for %s exceeds %d bytes", strings.TrimSpace(path), maxResponseBytes)
+		if response.StatusCode >= 400 {
+			return &APIError{Status: response.StatusCode, BodyReadErr: sizeErr}
+		}
+		return sizeErr
 	}
 
 	if response.StatusCode < 200 || response.StatusCode >= 300 {

@@ -61,6 +61,7 @@ defmodule SymmetryControl.Workrooms.ApprovalSweeper do
   end
 
   defp safe_sweep do
+    _ = SymmetryControl.PrReview.sweep_exhausted_dispatches()
     Approvals.expire_all_stale()
   rescue
     error ->

@@ -97,6 +97,69 @@ type SwitchResumedClient interface {
 // ReceiptHandler handles non-terminal recovery receipts (stop proofs, external effects).
 type ReceiptHandler func(ctx context.Context, instanceToken, kind, id string, body []byte) (replayed bool, err error)
 
+// EffectDispositionHook is invoked after an external_effect receipt receives a definitive
+// outcome (2xx acceptance or permanent 4xx rejection) and BEFORE the outbox row is
+// acknowledged/retired. If it returns an error, Runner MUST NOT acknowledge the row so a
+// subsequent recovery retries until any dependent terminal transition is durably persisted.
+type EffectDispositionHook func(ctx context.Context, actionKey string, accepted bool) error
+
+// IsRefreshableAuthRejection reports whether err is a pre-controller credential or policy
+// revalidation denial (`401`, or `403` with `group_revalidation_required`,
+// `credential_expired`, or `revalidation_required`) that remains deliverable after
+// credential refresh/revalidation on the same enrolled instance.
+func IsRefreshableAuthRejection(err error) bool {
+	var apiErr *control.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	if apiErr.Status == 401 {
+		return true
+	}
+	if apiErr.Status == 403 {
+		switch apiErr.Code {
+		case "group_revalidation_required", "credential_expired", "revalidation_required":
+			return true
+		}
+	}
+	return false
+}
+
+// IsPermanentClientRejection reports whether err is a definitive business/schema HTTP 4xx
+// rejection from Control that cannot succeed on retry after credential refresh or backoff
+// (including wrong-instance `403 unauthorized_credential_class`, `400`, `404`, `409`, `410`,
+// and `422`). Refreshable auth/revalidation rejections (`IsRefreshableAuthRejection`) and
+// transient throttling/timeout responses (`408`, `429`), as well as `403` responses whose
+// error body could not be read (and therefore cannot distinguish wrong-instance rejection
+// from refreshable `group_revalidation_required`), are NOT permanent client rejections.
+func IsPermanentClientRejection(err error) bool {
+	var apiErr *control.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	if apiErr.Status < 400 || apiErr.Status >= 500 {
+		return false
+	}
+	if IsRefreshableAuthRejection(err) {
+		return false
+	}
+	if apiErr.Status == 403 && apiErr.BodyReadErr != nil {
+		return false
+	}
+	switch apiErr.Status {
+	case 408, 429:
+		return false
+	default:
+		return true
+	}
+}
+
+// IsTerminalGraceExpired reports whether err is Control's definitive `409 terminal_grace_expired`
+// rejection for a run terminal transition whose lease grace window has elapsed.
+func IsTerminalGraceExpired(err error) bool {
+	var apiErr *control.APIError
+	return errors.As(err, &apiErr) && apiErr.Status == 409 && apiErr.Code == "terminal_grace_expired"
+}
+
 // BoundURLClient is an optional interface implemented by clients that expose their bound Control URL.
 type BoundURLClient interface {
 	BaseURL() string
@@ -108,6 +171,7 @@ type Result struct {
 	Acknowledged   int
 	Pending        int
 	Deferred       int
+	Expired        int
 	CheckpointBusy bool
 }
 
@@ -125,13 +189,15 @@ type OutboxStore interface {
 // Runner replays persisted receipts byte-identically and acknowledges only after Control
 // confirms them.
 type Runner struct {
-	Store         OutboxStore
-	Secrets       secrets.Store
-	Client        TerminalClient
-	ControlURL    string
-	ReceiptSubmit ReceiptHandler
-	Out           io.Writer
-	Limit         int
+	Store                OutboxStore
+	Secrets              secrets.Store
+	Client               TerminalClient
+	ControlURL           string
+	ReceiptSubmit        ReceiptHandler
+	OnEffectDisposition  EffectDispositionHook
+	OnEffectAcknowledged EffectDispositionHook
+	Out                  io.Writer
+	Limit                int
 }
 
 // Run drains the pending effects for the single durable enrollment.
@@ -156,12 +222,13 @@ func (r *Runner) Run(ctx context.Context) (Result, error) {
 		cursorTime     = time.Time{}
 		cursorID       string
 		deferredErrors []error
+		seenExpired    map[string]struct{}
 	)
 
 	for {
 		items, err := r.Store.PendingOutboxAfter(ctx, cursorTime, cursorID, limit)
 		if err != nil {
-			return result, fmt.Errorf("read pending outbox: %w", err)
+			return result, joinDeferredErrors(deferredErrors, fmt.Errorf("read pending outbox: %w", err))
 		}
 		if len(items) == 0 {
 			break
@@ -171,19 +238,55 @@ func (r *Runner) Run(ctx context.Context) (Result, error) {
 			cursorTime = item.CreatedAt
 			cursorID = item.ID
 
-			if err := r.processItem(ctx, token, item, &result, &deferredErrors); err != nil {
+			if err := r.processItem(ctx, token, item, &result, &deferredErrors, &seenExpired); err != nil {
 				count, countErr := r.Store.PendingOutboxCount(ctx)
 				if countErr == nil {
 					result.Pending = count
 				}
-				return result, errors.Join(err, wrapPendingCountErr(countErr))
+				return result, joinDeferredErrors(deferredErrors, err, wrapPendingCountErr(countErr))
+			}
+		}
+	}
+
+	// A post-effect hook (e.g. deferred GDD stage settlement) may enqueue a new
+	// `terminal_transition` row whose created_at/id falls at or before cursorTime/cursorID
+	// on coarse Windows clocks (same timestamp + lexicographically smaller id). Re-scan
+	// from the start once if any new outbox items were enqueued by hooks during this pass.
+	if r.OnEffectDisposition != nil {
+		cursorTime = time.Time{}
+		cursorID = ""
+		for {
+			items, err := r.Store.PendingOutboxAfter(ctx, cursorTime, cursorID, limit)
+			if err != nil {
+				return result, joinDeferredErrors(deferredErrors, fmt.Errorf("read follow-up pending outbox: %w", err))
+			}
+			if len(items) == 0 {
+				break
+			}
+			for _, item := range items {
+				cursorTime = item.CreatedAt
+				cursorID = item.ID
+				// Skip non-terminal rows that were already deferred in the first pass.
+				if _, _, ok := ParseTerminalKind(item.Kind); !ok {
+					continue
+				}
+				if _, skipped := seenExpired[item.ID]; skipped {
+					continue
+				}
+				if err := r.processItem(ctx, token, item, &result, &deferredErrors, &seenExpired); err != nil {
+					count, countErr := r.Store.PendingOutboxCount(ctx)
+					if countErr == nil {
+						result.Pending = count
+					}
+					return result, joinDeferredErrors(deferredErrors, err, wrapPendingCountErr(countErr))
+				}
 			}
 		}
 	}
 
 	count, countErr := r.Store.PendingOutboxCount(ctx)
 	if countErr != nil {
-		return result, fmt.Errorf("count pending outbox: %w", countErr)
+		return result, joinDeferredErrors(deferredErrors, fmt.Errorf("count pending outbox: %w", countErr))
 	}
 	result.Pending = count
 
@@ -211,6 +314,7 @@ func (r *Runner) processItem(
 	item state.OutboxItem,
 	result *Result,
 	deferredErrors *[]error,
+	seenExpired *map[string]struct{},
 ) error {
 	if runID, transitionID, ok := ParseTerminalKind(item.Kind); ok {
 		body, err := r.receiptBody(ctx, item, runID, transitionID)
@@ -222,6 +326,16 @@ func (r *Runner) processItem(
 		if err != nil {
 			if attemptErr := r.Store.RecordDeliveryAttempt(ctx, item.ID); attemptErr != nil {
 				return errors.Join(fmt.Errorf("replay %s: %w", item.ID, err), fmt.Errorf("record delivery attempt %s: %w", item.ID, attemptErr))
+			}
+			if IsTerminalGraceExpired(err) {
+				if *seenExpired == nil {
+					*seenExpired = make(map[string]struct{})
+				}
+				(*seenExpired)[item.ID] = struct{}{}
+				result.Deferred++
+				result.Expired++
+				*deferredErrors = append(*deferredErrors, fmt.Errorf("unresolved expired terminal %s: %w", item.ID, err))
+				return nil
 			}
 			return fmt.Errorf("replay %s: %w", item.ID, err)
 		}
@@ -279,10 +393,33 @@ func (r *Runner) processItem(
 			if attemptErr := r.Store.RecordDeliveryAttempt(ctx, item.ID); attemptErr != nil {
 				return errors.Join(fmt.Errorf("replay %s: %w", item.ID, err), fmt.Errorf("record delivery attempt %s: %w", item.ID, attemptErr))
 			}
+			if prefix == EffectKindPrefix && IsPermanentClientRejection(err) {
+				if r.OnEffectDisposition != nil {
+					if hookErr := r.OnEffectDisposition(ctx, id, false); hookErr != nil {
+						return errors.Join(fmt.Errorf("replay %s: %w", item.ID, err), hookErr)
+					}
+				}
+				if ackErr := r.Store.AckOutbox(ctx, item.ID); ackErr != nil {
+					return errors.Join(fmt.Errorf("replay %s: %w", item.ID, err), fmt.Errorf("ack %s: %w", item.ID, ackErr))
+				}
+				if r.OnEffectAcknowledged != nil {
+					_ = r.OnEffectAcknowledged(ctx, id, false)
+				}
+				*deferredErrors = append(*deferredErrors, fmt.Errorf("retired permanently rejected %s: %w", item.ID, err))
+				return nil
+			}
 			return fmt.Errorf("replay %s: %w", item.ID, err)
+		}
+		if prefix == EffectKindPrefix && r.OnEffectDisposition != nil {
+			if hookErr := r.OnEffectDisposition(ctx, id, true); hookErr != nil {
+				return fmt.Errorf("settle effect %s before ack: %w", item.ID, hookErr)
+			}
 		}
 		if err := r.Store.AckOutbox(ctx, item.ID); err != nil {
 			return fmt.Errorf("ack %s: %w", item.ID, err)
+		}
+		if prefix == EffectKindPrefix && r.OnEffectAcknowledged != nil {
+			_ = r.OnEffectAcknowledged(ctx, id, true)
 		}
 		result.Acknowledged++
 		if replayed {
@@ -302,6 +439,13 @@ func wrapPendingCountErr(err error) error {
 		return nil
 	}
 	return fmt.Errorf("count pending outbox: %w", err)
+}
+
+func joinDeferredErrors(deferred []error, errs ...error) error {
+	combined := make([]error, 0, len(deferred)+len(errs))
+	combined = append(combined, deferred...)
+	combined = append(combined, errs...)
+	return errors.Join(combined...)
 }
 
 func (r *Runner) boundInstanceToken(ctx context.Context) (string, error) {

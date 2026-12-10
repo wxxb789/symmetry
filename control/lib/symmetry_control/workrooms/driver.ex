@@ -11,6 +11,7 @@ defmodule SymmetryControl.Workrooms.Driver do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Gdd
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Approvals
   alias SymmetryControl.Workrooms.Commands
@@ -176,6 +177,8 @@ defmodule SymmetryControl.Workrooms.Driver do
                   mode_generation: stored["mode_generation"],
                   event: stored["event"],
                   event_seq: stored["event_seq"],
+                  fenced_effects: stored["fenced_effects"] || [],
+                  pausing: stored["pausing"] == true,
                   abort_commands: [],
                   approval_events: [],
                   replayed: true,
@@ -202,7 +205,9 @@ defmodule SymmetryControl.Workrooms.Driver do
                         "driver_revision" => task.driver_revision,
                         "mode_generation" => task.mode_generation,
                         "event" => nil,
-                        "event_seq" => room.room_seq
+                        "event_seq" => room.room_seq,
+                        "fenced_effects" => [],
+                        "pausing" => not is_nil(task.pausing_until_stop_of_run_id)
                       }
                     )
 
@@ -210,6 +215,8 @@ defmodule SymmetryControl.Workrooms.Driver do
                       driver_revision: task.driver_revision,
                       event: nil,
                       event_seq: room.room_seq,
+                      fenced_effects: [],
+                      pausing: not is_nil(task.pausing_until_stop_of_run_id),
                       abort_commands: [],
                       approval_events: [],
                       replayed: true,
@@ -219,6 +226,21 @@ defmodule SymmetryControl.Workrooms.Driver do
                     }
 
                   true ->
+                    run_ids =
+                      Repo.all(
+                        from(r in "runs",
+                          join: e in "execution_requests",
+                          on: e.id == r.execution_request_id,
+                          where:
+                            e.workroom_id == type(^room.id, :binary_id) and r.access_mode == "writer" and
+                              r.state in ["claimed", "running", "stopping"],
+                          order_by: [desc: r.inserted_at],
+                          select: r.id
+                        )
+                      )
+
+                    pausing_run_id = List.first(run_ids)
+
                     Repo.update_all(
                       from(t in "tasks", where: t.id == type(^task.id, :binary_id)),
                       set: [
@@ -226,9 +248,21 @@ defmodule SymmetryControl.Workrooms.Driver do
                         mode_generation: task.mode_generation + 1,
                         driver_user_id: Ecto.UUID.dump!(credential.user_id),
                         driver_revision: task.driver_revision + 1,
+                        pausing_until_stop_of_run_id: pausing_run_id,
                         updated_at: Support.now()
                       ]
                     )
+
+                    Repo.update_all(
+                      from(e in "execution_requests",
+                        where:
+                          e.workroom_id == type(^room.id, :binary_id) and e.disposition == "stage" and
+                            e.state == "pending"
+                      ),
+                      set: [state: "superseded", updated_at: Support.now()]
+                    )
+
+                    fenced_effects = Gdd.fence_generation!(task.id, task.mode_generation + 1)
 
                     event =
                       EventLog.append!(room, %{
@@ -245,20 +279,13 @@ defmodule SymmetryControl.Workrooms.Driver do
                         }
                       })
 
-                    run_ids =
-                      Repo.all(
-                        from(r in "runs",
-                          join: e in "execution_requests",
-                          on: e.id == r.execution_request_id,
-                          where:
-                            e.workroom_id == type(^room.id, :binary_id) and r.access_mode == "writer" and
-                              r.state in ["claimed", "running", "stopping"],
-                          select: r.id
-                        )
-                      )
-
                     commands =
                       Enum.map(run_ids, fn run_id ->
+                        Repo.update_all(
+                          from(r in "runs", where: r.id == ^run_id and r.state in ["claimed", "running"]),
+                          set: [state: "stopping", updated_at: Support.now()]
+                        )
+
                         Support.insert_command!(Support.uuid_string(run_id), "abort",
                           payload: %{"reason" => "pause_take_over"}
                         )
@@ -270,6 +297,9 @@ defmodule SymmetryControl.Workrooms.Driver do
                         {events, last_event_seq(events, seq)}
                       end)
 
+                    compact_fenced = compact_fenced_effects(fenced_effects)
+                    pausing? = not is_nil(pausing_run_id)
+
                     Support.store_mutation_receipt!(
                       room.id,
                       credential.user_id,
@@ -280,7 +310,9 @@ defmodule SymmetryControl.Workrooms.Driver do
                         "driver_revision" => task.driver_revision + 1,
                         "mode_generation" => task.mode_generation + 1,
                         "event" => event,
-                        "event_seq" => event["seq"]
+                        "event_seq" => event["seq"],
+                        "fenced_effects" => compact_fenced,
+                        "pausing" => pausing?
                       }
                     )
 
@@ -289,6 +321,8 @@ defmodule SymmetryControl.Workrooms.Driver do
                       event: event,
                       abort_commands: commands,
                       approval_events: List.flatten(approval_events),
+                      fenced_effects: compact_fenced,
+                      pausing: pausing?,
                       replayed: false,
                       broadcast: true,
                       mode_generation: task.mode_generation + 1,
@@ -326,8 +360,16 @@ defmodule SymmetryControl.Workrooms.Driver do
       event_seq: Map.get(receipt, :event_seq) || (receipt.event && receipt.event["seq"]),
       replayed: receipt.replayed,
       abort_commands: Map.get(receipt, :abort_commands, []),
-      mode_generation: Map.get(receipt, :mode_generation)
+      mode_generation: Map.get(receipt, :mode_generation),
+      fenced_effects: Map.get(receipt, :fenced_effects, []),
+      pausing: Map.get(receipt, :pausing, false)
     }
+  end
+
+  defp compact_fenced_effects(effects) when is_list(effects) do
+    Enum.map(effects, fn effect ->
+      Map.new(effect, fn {k, v} -> {to_string(k), v} end)
+    end)
   end
 
   defp last_event_seq([], fallback), do: fallback

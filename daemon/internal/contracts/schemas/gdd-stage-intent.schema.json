@@ -1,0 +1,82 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/gdd-stage-intent.schema.json",
+  "title": "GDD Stage Intent",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "task_id",
+    "mode_generation",
+    "stage",
+    "subject_commit_oid",
+    "contract_rev",
+    "check_policy_sha256",
+    "action_key",
+    "state"
+  ],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "schema_version": {"const": "symmetry.v2.gdd_stage_intent"},
+    "task_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "mode_generation": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "stage": {"type": "string", "enum": ["implement", "simplify", "review", "gates", "publish"]},
+    "subject_commit_oid": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"},
+    "contract_rev": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "check_policy_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "bundle_revision_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "admitted_instance_id": {"type": ["string", "null"], "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "admitted_run_id": {"type": ["string", "null"], "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "action_key": {"type": "string", "pattern": "^[A-Za-z0-9:_-]{8,256}$"},
+    "outcome": {"type": "string", "enum": ["created", "replayed", "accepted"]},
+    "admission_disposition": {"type": "string", "enum": ["fresh", "replay_readback_only"]},
+    "destination": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "provider": {"type": "string", "enum": ["github", "azure_devops"]},
+        "repository": {"type": ["string", "null"], "maxLength": 256},
+        "organization": {"type": ["string", "null"], "maxLength": 256},
+        "project": {"type": ["string", "null"], "maxLength": 256},
+        "repository_id": {"type": ["string", "null"], "maxLength": 256},
+        "source_branch": {"type": ["string", "null"], "maxLength": 255},
+        "target_branch": {"type": ["string", "null"], "maxLength": 255},
+        "expected_author": {"type": ["string", "null"], "maxLength": 256}
+      }
+    },
+    "human_grant": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["grant_id", "task_id", "action_key", "provider", "destination_repo", "target_branch", "granted_by"],
+      "properties": {
+        "grant_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+        "task_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+        "action_key": {"type": "string", "pattern": "^[A-Za-z0-9:_-]{8,256}$"},
+        "provider": {"type": "string", "enum": ["github", "azure_devops"]},
+        "destination_repo": {"type": "string", "minLength": 1, "maxLength": 256},
+        "target_branch": {"type": "string", "minLength": 1, "maxLength": 255},
+        "granted_by": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
+    "isolated_vcs_custody_verified": {"type": "boolean"},
+    "isolated_vcs_provider": {"type": ["string", "null"], "enum": ["github", "azure_devops", null]},
+    "isolated_vcs_principal": {"type": ["string", "null"], "maxLength": 256},
+    "isolated_vcs_credential_fingerprint": {"type": ["string", "null"], "maxLength": 256},
+    "state": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "dispatch_admitted",
+        "running",
+        "succeeded",
+        "already_issued",
+        "potentially_issued",
+        "aborted_before_send",
+        "failed",
+        "unknown_needs_readback",
+        "superseded"
+      ]
+    },
+    "remote_receipt": {"type": ["object", "null"], "maxProperties": 64}
+  }
+}

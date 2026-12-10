@@ -9,6 +9,7 @@ defmodule SymmetryControl.Accounts do
 
   import Ecto.Query
 
+  alias SymmetryControl.Accounts.AutomationGrants
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Accounts.EnrollmentReceipt
   alias SymmetryControl.Accounts.EntraVerifier
@@ -242,6 +243,23 @@ defmodule SymmetryControl.Accounts do
     consume_enrollment(access_token, attrs, instance_id)
   end
 
+  @doc """
+  Explicit operator-granted authorization for a dedicated Mode 3 PR review poster
+  instance bound to one provider and provider actor identity. Ordinary automation
+  enrollment never self-grants this capability.
+  """
+  defdelegate authorize_dedicated_poster(instance_id, operator_user_id, attrs),
+    to: AutomationGrants
+
+  @doc """
+  Explicit operator-granted attestation that an active automation instance holds
+  independently isolated VCS publication credentials bound to `(provider, principal)`
+  and optional `credential_fingerprint` (P1-04). Never self-declared at enrollment and
+  automatically cleared on revoke or re-enrollment.
+  """
+  defdelegate attest_isolated_vcs_custody(instance_id, operator_user_id, attrs_or_verified),
+    to: AutomationGrants
+
   defp consume_enrollment(access_token, attrs, re_enroll_instance_id) do
     case EntraVerifier.verify_enrollment_token(access_token) do
       {:ok, claims} ->
@@ -372,6 +390,15 @@ defmodule SymmetryControl.Accounts do
             token_sha256: credential.token_sha256,
             token_expires_at: credential.token_expires_at,
             group_verified_at: credential.group_verified_at,
+            # P1-07: Dedicated poster capability is NEVER self-declared during enrollment!
+            dedicated_poster: false,
+            poster_provider: nil,
+            poster_actor: nil,
+            # P1-04: Isolated VCS custody is NEVER self-declared during enrollment!
+            isolated_vcs_custody_verified: false,
+            isolated_vcs_provider: nil,
+            isolated_vcs_principal: nil,
+            isolated_vcs_credential_fingerprint: nil,
             status: "active"
           })
           |> Repo.insert!()
@@ -398,6 +425,12 @@ defmodule SymmetryControl.Accounts do
                 os: attrs.os,
                 arch: attrs.arch,
                 revoked_at: nil,
+                # P1-04: Clear isolated VCS custody attestation on re-enrollment so a new
+                # incarnation can never inherit an old custody grant without fresh operator review!
+                isolated_vcs_custody_verified: false,
+                isolated_vcs_provider: nil,
+                isolated_vcs_principal: nil,
+                isolated_vcs_credential_fingerprint: nil,
                 status: "active"
               },
               credential
@@ -750,7 +783,14 @@ defmodule SymmetryControl.Accounts do
             from(i in Instance,
               where: i.id == type(^uuid, :binary_id) and i.owner_user_id == ^user_id and is_nil(i.revoked_at)
             ),
-            set: [revoked_at: now(), updated_at: now()]
+            set: [
+              revoked_at: now(),
+              isolated_vcs_custody_verified: false,
+              isolated_vcs_provider: nil,
+              isolated_vcs_principal: nil,
+              isolated_vcs_credential_fingerprint: nil,
+              updated_at: now()
+            ]
           )
 
         if count == 1 do

@@ -20,8 +20,10 @@ import (
 
 	"github.com/wxxb789/symmetry/daemon/internal/config"
 	"github.com/wxxb789/symmetry/daemon/internal/control"
+	"github.com/wxxb789/symmetry/daemon/internal/egress"
 	"github.com/wxxb789/symmetry/daemon/internal/enroll"
 	"github.com/wxxb789/symmetry/daemon/internal/replay"
+	"github.com/wxxb789/symmetry/daemon/internal/scrubber"
 	"github.com/wxxb789/symmetry/daemon/internal/secrets"
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
@@ -98,6 +100,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runHeartbeat(ctx, args[1:], stdout)
 	case "workroom":
 		return runWorkroom(ctx, args[1:], stdout)
+	case "gdd":
+		return runGdd(ctx, args[1:], stdout)
 	case "help", "--help", "-h":
 		printUsage(stdout)
 		return nil
@@ -333,11 +337,25 @@ func runRecover(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 
+	recoverBoundary := egress.New(scrubber.NewRegistry())
+	store.SetOutboxScrubber(func(raw []byte) ([]byte, error) {
+		scrubbed, _, err := recoverBoundary.StructuredPayload(raw)
+		return scrubbed, err
+	})
+	recoverRT := &daemonRuntime{
+		store:      store,
+		client:     client,
+		enrollment: enrollment,
+		boundary:   recoverBoundary,
+	}
+
 	runner := &replay.Runner{
-		Store:   store,
-		Secrets: secrets.Default(),
-		Client:  client,
-		Out:     stdout,
+		Store:                store,
+		Secrets:              secrets.Default(),
+		Client:               client,
+		OnEffectDisposition:  settleGddEffectForRunner(recoverRT),
+		OnEffectAcknowledged: completeGddSettlementAfterAck(recoverRT),
+		Out:                  stdout,
 	}
 	result, outboxErr := runner.Run(ctx)
 	var writeErr error
@@ -412,6 +430,7 @@ Usage:
   symmetryd harness apply-merge --proposal ID
   symmetryd heartbeat [--interval 30s]
   symmetryd serve [--interval 30s]
+  symmetryd gdd checkpoint|verify|post-reviews [flags]
   symmetryd version
 `)
 }

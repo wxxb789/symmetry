@@ -219,6 +219,11 @@ defmodule SymmetryControl.Workrooms.Support do
                mode_generation: t.mode_generation,
                worktree_id: t.worktree_id,
                host_instance_id: t.host_instance_id,
+               current_contract_rev: t.current_contract_rev,
+               check_policy_sha256: t.check_policy_sha256,
+               gdd_base_branch: t.gdd_base_branch,
+               active_bundle_revision_id: t.active_bundle_revision_id,
+               pausing_until_stop_of_run_id: t.pausing_until_stop_of_run_id,
                state: t.state,
                number: t.number
              },
@@ -700,6 +705,37 @@ defmodule SymmetryControl.Workrooms.Support do
     |> Map.update!(:driver_user_id, &uuid_string/1)
     |> Map.update!(:worktree_id, &uuid_string/1)
     |> Map.update!(:host_instance_id, &uuid_string/1)
+    |> Map.update!(:active_bundle_revision_id, &uuid_string/1)
+    |> Map.update!(:pausing_until_stop_of_run_id, &uuid_string/1)
+  end
+
+  @doc """
+  Allocates the next monotonic task number for `project_id` under a `FOR UPDATE`
+  row lock on `projects`, preventing concurrent promotions or webhook deliveries
+  from colliding on `tasks_project_id_number_index`.
+  """
+  @spec next_project_task_number!(String.t()) :: pos_integer()
+  def next_project_task_number!(project_id) do
+    project_uuid = uuid!(project_id)
+
+    project =
+      Repo.one(
+        from(p in "projects",
+          where: p.id == type(^project_uuid, :binary_id),
+          select: %{id: p.id},
+          lock: "FOR UPDATE"
+        )
+      )
+
+    if is_nil(project), do: Repo.rollback(:project_not_found)
+
+    from(t in "tasks",
+      where: t.project_id == type(^project_uuid, :binary_id),
+      select: max(t.number)
+    )
+    |> Repo.one()
+    |> Kernel.||(0)
+    |> Kernel.+(1)
   end
 
   defp normalize_run(run) do

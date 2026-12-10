@@ -44,6 +44,31 @@ func StageBundle(bundleRoot string, revision BundleRevision) (StagedBundle, erro
 	return stageInto(manifests, sealed)
 }
 
+// VerifyStagedBundle verifies an already-staged content-addressed bundle under
+// <bundleRoot>/bundles/<manifest_sha256> against the sealed revision, including
+// manifest/artifact digests, exact file bytes, platform-enforced permission modes,
+// and absence of symlinks or unexpected extra files (P1-01).
+func VerifyStagedBundle(bundleRoot string, revision BundleRevision) error {
+	if strings.TrimSpace(bundleRoot) == "" {
+		return errors.New("harnesssync: bundle cache root is required")
+	}
+	sealed, err := sealedRevision(revision)
+	if err != nil {
+		return err
+	}
+	root, err := openRoot(bundleRoot, false)
+	if err != nil {
+		return fmt.Errorf("%w: open bundle root: %v", ErrBundleIntegrity, err)
+	}
+	defer root.Close()
+	manifests, err := openSubRoot(root, bundleManifestsDir, 0o700)
+	if err != nil {
+		return fmt.Errorf("%w: open bundle root: %v", ErrBundleIntegrity, err)
+	}
+	defer manifests.Close()
+	return verifyStagedBundle(manifests, sealed.ManifestSHA256, sealed)
+}
+
 func stageInto(manifests *os.Root, revision BundleRevision) (StagedBundle, error) {
 	target := revision.ManifestSHA256
 	if info, err := manifests.Lstat(target); err == nil {

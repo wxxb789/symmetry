@@ -16,10 +16,19 @@ defmodule SymmetryControlWeb.WorkroomError do
     :worktree_not_found,
     :worktree_claim_not_found,
     :relay_not_found,
-    :no_runnable_request
+    :no_runnable_request,
+    :intent_not_found,
+    :request_not_found
   ]
 
-  @forbidden [:unauthorized, :unauthorized_credential_class, :driver_required, :worktree_claim_not_owned]
+  @forbidden [
+    :unauthorized,
+    :unauthorized_credential_class,
+    :driver_required,
+    :driver_mismatch,
+    :worktree_claim_not_owned,
+    :poster_principal_required
+  ]
 
   @conflict [
     :driver_revision_mismatch,
@@ -67,7 +76,27 @@ defmodule SymmetryControlWeb.WorkroomError do
     :invalid_seed_receipt,
     :stale_redaction_version,
     :lease_expired,
-    :producer_mismatch
+    :producer_mismatch,
+    :superseded,
+    :review_not_ready,
+    :review_stale,
+    :not_pending,
+    :not_admitted,
+    :unresolved_intents,
+    :execution_mode_mismatch,
+    :execution_mode_not_gdd,
+    :fresh_stages_required,
+    :subject_frozen,
+    :tuple_mismatch,
+    :action_key_mismatch,
+    :not_reconcilable,
+    :policy_disabled,
+    :head_advanced,
+    :pr_not_open,
+    :pr_is_draft,
+    :provider_not_configured,
+    :missing_bundle,
+    :destination_immutable
   ]
 
   def respond(conn, {:ok, receipt}) do

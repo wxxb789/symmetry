@@ -1,0 +1,8 @@
+{
+  "schema_version": "symmetry.v2.pr_review_result",
+  "packet_id": "0193ad11-0000-7000-8000-000000000010",
+  "summary_markdown": "Summary.",
+  "findings": [
+    {"path": "src/a.ts", "line": 1, "severity": "blocker", "body": "Unexpected severity value."}
+  ]
+}

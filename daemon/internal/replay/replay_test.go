@@ -401,6 +401,117 @@ func TestReplayRejectsMismatchedDestinationAndMalformedReceiptACK(t *testing.T) 
 	}
 }
 
+func TestReplayEffectDispositionHookEnqueuesTerminalBeforeEffectAckAndHandles4xx(t *testing.T) {
+	var (
+		mu           sync.Mutex
+		effectStatus = http.StatusOK
+		terminals    []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		switch {
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/receipts/effects/"):
+			key := strings.TrimPrefix(r.URL.Path, "/api/v2/receipts/effects/")
+			mu.Lock()
+			st := effectStatus
+			mu.Unlock()
+			if st != http.StatusOK {
+				w.WriteHeader(st)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "ownership_lost"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "external_effect", "id": key, "replayed": false, "outcome": "accepted"})
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/terminal/"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			parts := strings.Split(r.URL.Path, "/")
+			runID, transID := parts[len(parts)-3], parts[len(parts)-1]
+			stateVal, _ := body["state"].(string)
+			mu.Lock()
+			terminals = append(terminals, runID+":"+stateVal)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"run_id": runID, "transition_id": transID, "state": stateVal, "replayed": false, "outcome": "accepted"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := control.New(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	store.SetOutboxScrubber(func(p []byte) ([]byte, error) { return p, nil })
+	secretStore, err := secrets.NewFileStore(filepath.Join(t.TempDir(), "secrets"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		instanceID = "0193ac10-1234-7abc-8def-0123456789ee"
+		token      = "sym_inst_replay_hook_test_token_0000"
+	)
+	ref := secrets.Ref(server.URL, instanceID)
+	_ = secretStore.Set(context.Background(), ref, token)
+	digest := sha256.Sum256([]byte(token))
+	_ = store.SaveEnrollment(context.Background(), state.Enrollment{
+		InstanceID: instanceID, SecretRef: ref, TokenSHA256: digest[:],
+		ExpiresAt: time.Now().Add(time.Hour), ControlURL: server.URL, InstanceKind: "automation", EnrolledAt: time.Now(),
+	})
+
+	// 1. Hook error aborts BEFORE acknowledging the effect row.
+	_ = store.EnqueueOutbox(context.Background(), "eff-1", EffectKind("act-1"), []byte(`{"state":"succeeded"}`))
+	failHookRunner := &Runner{
+		Store: store, Secrets: secretStore, Client: client,
+		OnEffectDisposition: func(_ context.Context, _ string, _ bool) error {
+			return errors.New("terminal enqueue failed")
+		},
+	}
+	if _, err := failHookRunner.Run(context.Background()); err == nil {
+		t.Fatal("expected hook failure to fail replay")
+	}
+	pending, _ := store.PendingOutbox(context.Background(), 10)
+	if len(pending) != 1 || pending[0].ID != "eff-1" {
+		t.Fatalf("effect MUST remain pending when OnEffectDisposition fails, got %+v", pending)
+	}
+
+	// 2. Permanent 409 rejection invokes hook with accepted=false BEFORE retiring effect,
+	//    and the follow-up pass delivers the enqueued `failed` terminal transition!
+	mu.Lock()
+	effectStatus = http.StatusConflict
+	mu.Unlock()
+	runner := &Runner{
+		Store: store, Secrets: secretStore, Client: client,
+		OnEffectDisposition: func(ctx context.Context, actionKey string, accepted bool) error {
+			st := "failed"
+			if accepted {
+				st = "succeeded"
+			}
+			const termRunID = "0193ac11-1234-7abc-8def-012345678909"
+			const termTransID = "trans-409-r11"
+			body := []byte(fmt.Sprintf(`{"state":%q,"transition_id":%q}`, st, termTransID))
+			return store.EnqueueOutbox(ctx, "term-"+actionKey, TerminalKind(termRunID, termTransID), body)
+		},
+	}
+	res, err := runner.Run(context.Background())
+	if err == nil {
+		t.Fatal("expected deferred error reporting permanent 409 retirement")
+	}
+	if res.Pending != 0 || res.Acknowledged != 1 {
+		t.Fatalf("expected 409 effect retired and failed terminal delivered (pending=0, ack=1), got %+v", res)
+	}
+	mu.Lock()
+	gotTerms := append([]string(nil), terminals...)
+	mu.Unlock()
+	if len(gotTerms) != 1 || gotTerms[0] != "0193ac11-1234-7abc-8def-012345678909:failed" {
+		t.Fatalf("expected failed terminal delivered on 409 retirement, got %v", gotTerms)
+	}
+}
+
 func TestReplayPreservesTypedStorageErrorAndSupportsCommitBeforeAckLoss(t *testing.T) {
 	const instanceID = "0193ac10-1234-7abc-8def-0123456789ab"
 	const runID = "0193ac11-1234-7abc-8def-0123456789ab"
@@ -578,4 +689,264 @@ func mustRef(fixture *fixture) string {
 		return ""
 	}
 	return enrollment.SecretRef
+}
+
+func TestReplayPreservesOutboxAndDeferredBindingOn401And403RefreshableAuthFailures(t *testing.T) {
+	cases := []struct {
+		name           string
+		status         int
+		code           string
+		actionKey      string
+		initialToken   string
+		refreshedToken string
+	}{
+		{
+			name:           "403_group_revalidation_required_then_refresh_then_200",
+			status:         http.StatusForbidden,
+			code:           "group_revalidation_required",
+			actionKey:      "gdd:stage:review:r12_403_refresh",
+			initialToken:   "sym_inst_r12_403_initial_token_00000",
+			refreshedToken: "sym_inst_r12_403_refreshed_token_000",
+		},
+		{
+			name:           "401_credential_expired_then_rotation_then_200",
+			status:         http.StatusUnauthorized,
+			code:           "credential_expired",
+			actionKey:      "gdd:stage:review:r12_401_rotate",
+			initialToken:   "sym_inst_r12_401_expired_token_00000",
+			refreshedToken: "sym_inst_r12_401_rotated_token_00000",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				mu              sync.Mutex
+				expectedToken   = tc.refreshedToken
+				effectAttempts  int
+				acceptedEffects []string
+			)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("content-type", "application/json")
+				if r.Method != http.MethodPut || !strings.HasPrefix(r.URL.Path, "/api/v2/receipts/effects/") {
+					http.NotFound(w, r)
+					return
+				}
+				key := strings.TrimPrefix(r.URL.Path, "/api/v2/receipts/effects/")
+				mu.Lock()
+				effectAttempts++
+				wantAuth := "Bearer " + expectedToken
+				mu.Unlock()
+				if r.Header.Get("authorization") != wantAuth {
+					w.WriteHeader(tc.status)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": tc.code})
+					return
+				}
+				mu.Lock()
+				acceptedEffects = append(acceptedEffects, key)
+				mu.Unlock()
+				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "external_effect", "id": key, "replayed": false, "outcome": "accepted"})
+			}))
+			defer server.Close()
+
+			client, err := control.New(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			store.SetOutboxScrubber(func(p []byte) ([]byte, error) { return p, nil })
+			secretStore, err := secrets.NewFileStore(filepath.Join(t.TempDir(), "secrets"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			const instanceID = "0193ac10-1234-7abc-8def-0123456789f1"
+			ref := secrets.Ref(server.URL, instanceID)
+			if err := secretStore.Set(context.Background(), ref, tc.initialToken); err != nil {
+				t.Fatal(err)
+			}
+			digest := sha256.Sum256([]byte(tc.initialToken))
+			enrollment := state.Enrollment{
+				InstanceID:   instanceID,
+				SecretRef:    ref,
+				TokenSHA256:  digest[:],
+				ExpiresAt:    time.Now().Add(time.Hour),
+				ControlURL:   server.URL,
+				InstanceKind: "automation",
+				EnrolledAt:   time.Now(),
+			}
+			if err := store.SaveEnrollment(context.Background(), enrollment); err != nil {
+				t.Fatal(err)
+			}
+			// Persist deferred `gdd_settlement:<actionKey>` binding + effect outbox row.
+			settlementKey := "gdd_settlement:" + tc.actionKey
+			if err := store.UpsertExternalEffectJournal(context.Background(), state.ExternalEffectJournal{
+				ActionKey:       settlementKey,
+				Kind:            "gdd_stage_settlement",
+				Phase:           "pending_receipt",
+				State:           "pending",
+				DestinationJSON: `{"run_id":"0193ac11-1234-7abc-8def-012345678911","claim_id":"0193ac11-1234-7abc-8def-012345678912","generation":1,"runtime_epoch":0}`,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.EnqueueOutbox(context.Background(), "eff-r12", EffectKind(tc.actionKey), []byte(`{"state":"succeeded"}`)); err != nil {
+				t.Fatal(err)
+			}
+
+			var failHookCalls, okHookCalls int
+			runner := &Runner{
+				Store: store, Secrets: secretStore, Client: client,
+				OnEffectDisposition: func(_ context.Context, _ string, accepted bool) error {
+					if accepted {
+						okHookCalls++
+					} else {
+						failHookCalls++
+					}
+					return nil
+				},
+			}
+
+			// Pass 1: refreshable 401/403 MUST NOT retire the effect or invoke the failure hook.
+			res1, err := runner.Run(context.Background())
+			if err == nil {
+				t.Fatalf("expected %d %s error on pass 1", tc.status, tc.code)
+			}
+			if res1.Pending != 1 || res1.Acknowledged != 0 || failHookCalls != 0 || okHookCalls != 0 {
+				t.Fatalf("outbox row MUST stay pending with 0 hook calls on %d %s, got res=%+v failHooks=%d okHooks=%d",
+					tc.status, tc.code, res1, failHookCalls, okHookCalls)
+			}
+			binding, err := store.GetExternalEffectJournal(context.Background(), settlementKey)
+			if err != nil || binding == nil || binding.Phase != "pending_receipt" {
+				t.Fatalf("deferred binding MUST remain intact after %d %s, got %+v err=%v", tc.status, tc.code, binding, err)
+			}
+
+			// Same-scope token refresh/rotation on the same enrollment.
+			if err := secretStore.Set(context.Background(), ref, tc.refreshedToken); err != nil {
+				t.Fatal(err)
+			}
+			newDigest := sha256.Sum256([]byte(tc.refreshedToken))
+			enrollment.TokenSHA256 = newDigest[:]
+			if err := store.SaveEnrollment(context.Background(), enrollment); err != nil {
+				t.Fatal(err)
+			}
+
+			// Pass 2: after refresh, recovery delivers and acknowledges the preserved effect!
+			res2, err := runner.Run(context.Background())
+			if err != nil {
+				t.Fatalf("pass 2 after credential refresh failed: %v", err)
+			}
+			if res2.Acknowledged != 1 || res2.Pending != 0 || failHookCalls != 0 || okHookCalls != 1 {
+				t.Fatalf("expected preserved effect accepted after refresh, got res=%+v failHooks=%d okHooks=%d",
+					res2, failHookCalls, okHookCalls)
+			}
+			mu.Lock()
+			gotAttempts, gotAccepted := effectAttempts, append([]string(nil), acceptedEffects...)
+			mu.Unlock()
+			if gotAttempts != 2 || len(gotAccepted) != 1 || gotAccepted[0] != tc.actionKey {
+				t.Fatalf("expected 2 effect attempts and 1 accepted effect %q, got attempts=%d accepted=%v",
+					tc.actionKey, gotAttempts, gotAccepted)
+			}
+		})
+	}
+}
+
+func TestReplayTerminalGraceExpiredDoesNotFakeAckOrBlockLaterOutboxItems(t *testing.T) {
+	var (
+		mu              sync.Mutex
+		acceptedEffects []string
+		terminalHits    int
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		switch {
+		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/receipts/effects/"):
+			key := strings.TrimPrefix(r.URL.Path, "/api/v2/receipts/effects/")
+			mu.Lock()
+			acceptedEffects = append(acceptedEffects, key)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "external_effect", "id": key, "replayed": true, "outcome": "replayed"})
+		case r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/terminal/"):
+			mu.Lock()
+			terminalHits++
+			mu.Unlock()
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "terminal_grace_expired"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := control.New(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	store.SetOutboxScrubber(func(p []byte) ([]byte, error) { return p, nil })
+	secretStore, err := secrets.NewFileStore(filepath.Join(t.TempDir(), "secrets"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		instanceID = "0193ac10-1234-7abc-8def-0123456789f2"
+		token      = "sym_inst_r12_terminal_grace_token_00"
+		run1       = "0193ac11-1234-7abc-8def-012345678921"
+		trans1     = "gdd-term-r12-grace-expired"
+	)
+	ref := secrets.Ref(server.URL, instanceID)
+	_ = secretStore.Set(context.Background(), ref, token)
+	digest := sha256.Sum256([]byte(token))
+	_ = store.SaveEnrollment(context.Background(), state.Enrollment{
+		InstanceID: instanceID, SecretRef: ref, TokenSHA256: digest[:],
+		ExpiresAt: time.Now().Add(time.Hour), ControlURL: server.URL, InstanceKind: "automation", EnrolledAt: time.Now(),
+	})
+
+	// Pass 1: Effect 1 is accepted (200 replayed) and enqueues deferred Terminal 1,
+	// which receives 409 terminal_grace_expired (reported unresolved, NOT faked as acked).
+	_ = store.EnqueueOutbox(context.Background(), "eff-1", EffectKind("act-r12-1"), []byte(`{"state":"succeeded"}`))
+	runner := &Runner{
+		Store: store, Secrets: secretStore, Client: client,
+		OnEffectDisposition: func(ctx context.Context, actionKey string, accepted bool) error {
+			if actionKey != "act-r12-1" || !accepted {
+				return nil
+			}
+			return store.EnqueueOutbox(ctx, "term-1", TerminalKind(run1, trans1), []byte(`{"state":"succeeded","transition_id":"`+trans1+`"}`))
+		},
+	}
+	res1, err := runner.Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "terminal_grace_expired") {
+		t.Fatalf("expected unresolved terminal_grace_expired error on pass 1, got %v", err)
+	}
+	if res1.Acknowledged != 1 || res1.Pending != 1 || res1.Expired != 1 {
+		t.Fatalf("expected effect 1 acked and terminal 1 unresolved/pending (NOT faked as acked), got %+v", res1)
+	}
+
+	// Pass 2: A later independent Effect 2 is queued behind the expired Terminal 1.
+	// Recovery MUST surface Terminal 1 as unresolved AND still reach + acknowledge Effect 2!
+	_ = store.EnqueueOutbox(context.Background(), "eff-2", EffectKind("act-r12-2"), []byte(`{"state":"succeeded"}`))
+	res2, err := runner.Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "terminal_grace_expired") {
+		t.Fatalf("expected unresolved terminal_grace_expired error on pass 2, got %v", err)
+	}
+	if res2.Acknowledged != 1 || res2.Pending != 1 || res2.Expired != 1 {
+		t.Fatalf("expected Effect 2 acknowledged while expired Terminal 1 remains pending/unresolved, got %+v", res2)
+	}
+	mu.Lock()
+	gotEffects := append([]string(nil), acceptedEffects...)
+	gotTermHits := terminalHits
+	mu.Unlock()
+	if len(gotEffects) != 2 || gotEffects[0] != "act-r12-1" || gotEffects[1] != "act-r12-2" {
+		t.Fatalf("expected both act-r12-1 and act-r12-2 accepted without head-of-line blocking, got %v", gotEffects)
+	}
+	if gotTermHits != 2 {
+		t.Fatalf("expected 1 terminal attempt per pass (no duplicate follow-up retry in same pass), got %d", gotTermHits)
+	}
 }

@@ -36,7 +36,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0008 | `0008a`–`0008d`; `0008d` produces series release receipt | Archived; `0008b`/`0008d` accepted, `0008c` awaiting verdict |
 | 0009 | Achieve-contract amendments A/B/C (prereq only for `0007h`) | Archived; accepted by owner (2026-11-17) |
 | 0010 | Whole-repository refactor program (W1–W5, tail W6) | Archived 2026-12-02 with owner's verdict |
-| 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09, `0012`–`0016` archived 2026-12-10; `0017` provisional |
+| 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09, `0012`–`0016` archived 2026-12-10; `0017` ready |
 
 ## Symmetry v2 Goals (`0011`–`0017`)
 
@@ -57,7 +57,7 @@ Governed by the [Symmetry v2 Core Design](../design/README.md) (authored by Gemi
 
 | Goal | Outcome | Prerequisite | Status | Routing |
 | --- | --- | --- | --- | --- |
-| [0017](0017-gdd-autonomous-and-pr-review-automation.md) | GDD autonomous pipeline, native `git`/`gh`/`az` publication & externally isolated PR review automation | `0012`, `0013` | `provisional` | DeepSeek GDD |
+| [0017](0017-gdd-autonomous-and-pr-review-automation.md) | GDD autonomous pipeline, native `git`/`gh`/`az` publication & externally isolated PR review automation | `0012`, `0013` | `ready` | DeepSeek GDD |
 
 ## Archived Goals
 

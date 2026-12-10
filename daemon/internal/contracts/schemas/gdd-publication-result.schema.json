@@ -1,0 +1,72 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://symmetry.dev/contracts/v2/gdd-publication-result.schema.json",
+  "title": "GDD Publication Result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "action_key",
+    "task_id",
+    "stage",
+    "subject_commit_oid",
+    "state",
+    "remote_receipt"
+  ],
+  "properties": {
+    "schema_version": {"const": "symmetry.v2.gdd_publication_result"},
+    "action_key": {"type": "string", "pattern": "^[A-Za-z0-9:_-]{8,256}$"},
+    "task_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "stage": {"type": "string", "enum": ["publish", "review"]},
+    "subject_commit_oid": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"},
+    "state": {
+      "type": "string",
+      "enum": [
+        "succeeded",
+        "already_issued",
+        "potentially_issued",
+        "aborted_before_send",
+        "failed",
+        "unknown_needs_readback"
+      ]
+    },
+    "remote_receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "outcome"],
+      "properties": {
+        "provider": {"type": "string", "enum": ["github", "azure_devops"]},
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "created",
+            "updated",
+            "found",
+            "posted",
+            "rejected",
+            "unverified",
+            "remote_head_mismatch",
+            "transport_failed",
+            "human_confirmation_required",
+            "aborted_before_send"
+          ]
+        },
+        "aborted_phase": {"type": "string", "enum": ["pre_push", "pre_post", "preflight", "journal_error", "auth_blocked", "credential_error"]},
+        "pr_number": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "pr_state": {"type": "string", "enum": ["open", "closed", "merged", "abandoned"]},
+        "head_oid": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"},
+        "commit_oid": {"type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"},
+        "review_id": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "iteration_id": {"type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991},
+        "actor": {"type": ["string", "null"], "maxLength": 256},
+        "source_ref": {"type": "string", "maxLength": 512},
+        "base_ref": {"type": "string", "maxLength": 512},
+        "fork_source_repository_id": {"type": ["string", "null"], "maxLength": 256},
+        "verification": {"type": "string", "enum": ["head_ref_oid", "fork_source_ref", "commit_bound", "iteration_bound", "none"]},
+        "verified_head_oid": {"type": "boolean"},
+        "verified_source_ref": {"type": "boolean"},
+        "detail": {"type": "string", "maxLength": 1024}
+      }
+    }
+  }
+}

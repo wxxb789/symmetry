@@ -24,6 +24,30 @@ defmodule SymmetryControl.GraphFixtures do
     |> Ecto.UUID.load!()
   end
 
+  def bundle_revision(attrs \\ %{}) do
+    team = Accounts.ensure_team!()
+    rev = Map.get(attrs, :revision, System.unique_integer([:positive]))
+    default_sha = :sha256 |> :crypto.hash("bundle-#{rev}") |> Base.encode16(case: :lower)
+
+    "harness_bundle_revisions"
+    |> Repo.insert_all(
+      [
+        %{
+          team_id: Ecto.UUID.dump!(team.id),
+          revision: rev,
+          bundle_oid: Map.get(attrs, :bundle_oid, String.duplicate("b", 40)),
+          manifest: Map.get(attrs, :manifest, %{}),
+          manifest_sha256: Map.get(attrs, :manifest_sha256, default_sha)
+        }
+      ],
+      returning: [:id]
+    )
+    |> elem(1)
+    |> hd()
+    |> Map.fetch!(:id)
+    |> Ecto.UUID.load!()
+  end
+
   def task(project_id, user, attrs \\ %{}) do
     task_id = Ecto.UUID.generate()
 
@@ -74,7 +98,7 @@ defmodule SymmetryControl.GraphFixtures do
   end
 
   def worktree(instance, attrs \\ %{}) do
-    id = Ecto.UUID.generate()
+    id = Map.get(attrs, :id, Ecto.UUID.generate())
     local_worktree_id = Map.get(attrs, :local_worktree_id, "wt-local-#{id}")
 
     Repo.insert_all("worktrees", [

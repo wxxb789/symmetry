@@ -7,13 +7,14 @@ config :phoenix, :json_library, Jason
 config :symmetry_control, Oban,
   repo: SymmetryControl.Repo,
   plugins: [
+    {Oban.Plugins.Lifeline, rescue_after: to_timeout(minute: 5)},
     {Oban.Plugins.Cron,
      crontab: [
        {"*/15 * * * *", SymmetryControl.Archive.Dreaming.SchedulerWorker},
        {"0 3 * * *", SymmetryControl.Archive.Retention.Worker}
      ]}
   ],
-  queues: [archive: 2, dreaming: 1]
+  queues: [archive: 2, dreaming: 1, pr_review: 1]
 
 config :symmetry_control, SymmetryControl.Repo, migration_lock: :pg_advisory_lock
 
@@ -53,11 +54,25 @@ config :symmetry_control, :entra,
   clock_skew_seconds: 60,
   group_revalidation_seconds: 86_400
 
+config :symmetry_control, :pr_review,
+  enabled: false,
+  endpoint: nil,
+  api_key: nil,
+  model: nil,
+  poster_actor: nil,
+  automation_actors: [],
+  exportable_to_pr_review: [],
+  providers: %{}
+
 config :symmetry_control, :session,
   secure_cookies: false,
   public_origin: "http://localhost:4000",
   session_max_age_seconds: 604_800,
   login_transaction_max_age_seconds: 300
+
+config :symmetry_control, :webhooks,
+  trusted_proxies: [],
+  allow_insecure_loopback: false
 
 config :symmetry_control,
   ecto_repos: [SymmetryControl.Repo],
