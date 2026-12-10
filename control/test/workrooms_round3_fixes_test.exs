@@ -784,6 +784,87 @@ defmodule SymmetryControl.Workrooms.Round3FixesTest do
     assert turn_v > snap["snapshot"]["projection_version"]
   end
 
+  test "R6 P2-02: a delayed Diff broadcast for a former worktree is suppressed after the task is rebound",
+       ctx do
+    r = run(ctx.inst_a, ctx.alice, ctx.room_a, %{task_id: ctx.task_a})
+    claim(ctx.inst_a, ctx.wt_a, r)
+
+    {_s, raw_token} = session_token(ctx.alice)
+    {:ok, cred} = Accounts.authenticate_session(raw_token)
+    {:ok, grant} = Accounts.create_ws_grant(cred)
+    {:ok, user_sock} = connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
+
+    {:ok, _reply, _user_ch} =
+      Phoenix.ChannelTest.join(user_sock, "workroom:" <> ctx.room_a, %{"after_seq" => 0, "redaction_version" => 0})
+
+    # Hold the room's projection lock so the W1 reporter commits, then waits inside `broadcast_diff`.
+    <<lock_key::signed-64, _::binary>> = :crypto.hash(:sha256, "workroom_projection:" <> ctx.room_a)
+    parent = self()
+
+    blocker =
+      Task.async(fn ->
+        Repo.transaction(fn ->
+          Repo.query!("SELECT pg_advisory_xact_lock($1)", [lock_key])
+          send(parent, :locked)
+          receive do: (:release -> :ok)
+        end)
+      end)
+
+    assert_receive :locked, 2_000
+    head = String.duplicate("e", 40)
+
+    local_wt_a =
+      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.local_worktree_id))
+
+    reporter =
+      Task.async(fn ->
+        Workrooms.report_diff_projection(ctx.task_a, instance_credential(ctx.inst_a), %{
+          "run_id" => r.run_id,
+          "worktree_id" => ctx.wt_a,
+          "local_worktree_id" => local_wt_a,
+          "launch_id" => "launch-" <> r.run_id,
+          "receipt_id" => "rcpt-" <> r.run_id,
+          "branch" => "feat/former",
+          "head" => head,
+          "dirty" => true,
+          "changed_paths" => 1
+        })
+      end)
+
+    wait_until(fn ->
+      Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.wt_a, :binary_id), select: w.read_only))["head"] == head
+    end)
+
+    # A relay rebinds the task to W2 before the delayed W1 broadcast takes its ordered read.
+    Repo.update_all(
+      from(t in "tasks", where: t.id == type(^ctx.task_a, :binary_id)),
+      set: [worktree_id: Ecto.UUID.dump!(ctx.wt_b), host_instance_id: Ecto.UUID.dump!(ctx.inst_b.id)]
+    )
+
+    send(blocker.pid, :release)
+    Task.await(blocker)
+    assert {:ok, %{"worktree_id" => former}} = Task.await(reporter)
+    assert former == ctx.wt_a
+    refute_push "room:diff_updated", _, 500
+
+    {:ok, snap} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), 0, 0)
+    assert snap["snapshot"]["diff"] == nil
+  end
+
+  defp wait_until(fun, attempts \\ 100) do
+    cond do
+      fun.() ->
+        :ok
+
+      attempts == 0 ->
+        flunk("condition not reached")
+
+      true ->
+        Process.sleep(20)
+        wait_until(fun, attempts - 1)
+    end
+  end
+
   defp cleanup_database! do
     Repo.query!("""
     TRUNCATE TABLE
