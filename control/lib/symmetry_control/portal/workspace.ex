@@ -17,8 +17,9 @@ defmodule SymmetryControl.Portal.Workspace do
 
   @spec list_inbox(Credential.t()) :: {:ok, map()} | {:error, :forbidden}
   def list_inbox(%Credential{kind: :user_session, user_id: user_id} = credential) do
-    with {:ok, team_id} <- Scope.team_id(credential),
-         project_ids <- Scope.project_ids(team_id) do
+    with {:ok, team_id} <- Scope.team_id(credential) do
+      project_ids = Scope.project_ids(team_id)
+
       thread_items =
         case Workrooms.list_inbox(credential, limit: 50) do
           {:ok, rows} -> rows
@@ -59,81 +60,86 @@ defmodule SymmetryControl.Portal.Workspace do
   def list_board(%Credential{kind: :user_session} = credential, params) do
     with {:ok, team_id} <- Scope.team_id(credential) do
       projects =
-        Repo.all(
-          from p in "projects",
-            where: p.team_id == type(^team_id, :binary_id),
-            order_by: [asc: p.name],
-            select: %{id: p.id, name: p.name, slug: p.slug}
+        from(p in "projects",
+          where: p.team_id == type(^team_id, :binary_id),
+          order_by: [asc: p.name],
+          select: %{id: p.id, name: p.name, slug: p.slug}
         )
+        |> Repo.all()
         |> Enum.map(&%{"id" => Portal.uuid_str(&1.id), "name" => &1.name, "slug" => &1.slug})
 
       project_bins = Enum.map(projects, &Ecto.UUID.dump!(&1["id"]))
 
-      tasks_query =
-        from t in "tasks",
-          left_join: w in "workrooms",
-          on: w.task_id == t.id,
-          left_join: p in "projects",
-          on: p.id == t.project_id,
-          left_join: u in "users",
-          on: u.id == t.driver_user_id,
-          where: t.project_id in ^project_bins,
-          order_by: [desc: t.updated_at],
-          limit: @max_rows,
-          select: %{
-            id: t.id,
-            project_id: t.project_id,
-            project_slug: p.slug,
-            project_name: p.name,
-            number: t.number,
-            title: t.title,
-            state: t.state,
-            execution_mode: t.execution_mode,
-            mode_generation: t.mode_generation,
-            driver_user_id: t.driver_user_id,
-            driver_name: u.display_name,
-            driver_revision: t.driver_revision,
-            host_instance_id: t.host_instance_id,
-            workroom_id: w.id,
-            default_agent_profile: w.default_agent_profile,
-            room_seq: w.room_seq,
-            updated_at: t.updated_at,
-            inserted_at: t.inserted_at
-          }
-
-      tasks =
-        tasks_query
-        |> filter_tasks(params)
-        |> Repo.all()
-        |> Enum.map(fn row ->
-          %{
-            "id" => Portal.uuid_str(row.id),
-            "reference" => "#{String.upcase(row.project_slug || "SYM")}-#{row.number}",
-            "number" => row.number,
-            "project_id" => Portal.uuid_str(row.project_id),
-            "project_slug" => row.project_slug,
-            "project_name" => row.project_name,
-            "title" => row.title,
-            "state" => row.state,
-            "execution_mode" => normalize_mode(row.execution_mode),
-            "mode_generation" => row.mode_generation,
-            "driver_user_id" => Portal.uuid_str(row.driver_user_id),
-            "driver_name" => row.driver_name,
-            "driver_revision" => row.driver_revision,
-            "host_instance_id" => Portal.uuid_str(row.host_instance_id),
-            "workroom_id" => Portal.uuid_str(row.workroom_id),
-            "default_agent_profile" => row.default_agent_profile || "codex",
-            "room_seq" => row.room_seq || 0,
-            "updated_at" => Portal.iso(row.updated_at),
-            "inserted_at" => Portal.iso(row.inserted_at)
-          }
-        end)
+      tasks = list_tasks(project_bins, params)
 
       {:ok, %{"projects" => projects, "tasks" => tasks, "workrooms" => list_workrooms(project_bins)}}
     end
   end
 
   def list_board(_credential, _params), do: {:error, :forbidden}
+
+  defp list_tasks([], _params), do: []
+
+  defp list_tasks(project_bins, params) do
+    tasks_query =
+      from t in "tasks",
+        left_join: w in "workrooms",
+        on: w.task_id == t.id,
+        left_join: p in "projects",
+        on: p.id == t.project_id,
+        left_join: u in "users",
+        on: u.id == t.driver_user_id,
+        where: t.project_id in ^project_bins,
+        order_by: [desc: t.updated_at],
+        limit: @max_rows,
+        select: %{
+          id: t.id,
+          project_id: t.project_id,
+          project_slug: p.slug,
+          project_name: p.name,
+          number: t.number,
+          title: t.title,
+          state: t.state,
+          execution_mode: t.execution_mode,
+          mode_generation: t.mode_generation,
+          driver_user_id: t.driver_user_id,
+          driver_name: u.display_name,
+          driver_revision: t.driver_revision,
+          host_instance_id: t.host_instance_id,
+          workroom_id: w.id,
+          default_agent_profile: w.default_agent_profile,
+          room_seq: w.room_seq,
+          updated_at: t.updated_at,
+          inserted_at: t.inserted_at
+        }
+
+    tasks_query
+    |> filter_tasks(params)
+    |> Repo.all()
+    |> Enum.map(fn row ->
+      %{
+        "id" => Portal.uuid_str(row.id),
+        "reference" => "#{String.upcase(row.project_slug || "SYM")}-#{row.number}",
+        "number" => row.number,
+        "project_id" => Portal.uuid_str(row.project_id),
+        "project_slug" => row.project_slug,
+        "project_name" => row.project_name,
+        "title" => row.title,
+        "state" => row.state,
+        "execution_mode" => normalize_mode(row.execution_mode),
+        "mode_generation" => row.mode_generation,
+        "driver_user_id" => Portal.uuid_str(row.driver_user_id),
+        "driver_name" => row.driver_name,
+        "driver_revision" => row.driver_revision,
+        "host_instance_id" => Portal.uuid_str(row.host_instance_id),
+        "workroom_id" => Portal.uuid_str(row.workroom_id),
+        "default_agent_profile" => row.default_agent_profile || "codex",
+        "room_seq" => row.room_seq || 0,
+        "updated_at" => Portal.iso(row.updated_at),
+        "inserted_at" => Portal.iso(row.inserted_at)
+      }
+    end)
+  end
 
   @spec create_task(Credential.t(), map()) :: {:ok, map()} | {:error, atom()}
   def create_task(%Credential{kind: :user_session, user_id: user_id} = credential, attrs) do
@@ -330,22 +336,22 @@ defmodule SymmetryControl.Portal.Workspace do
   defp active_relays(nil), do: []
 
   defp active_relays(task_bin) do
-    Repo.all(
-      from r in "worktree_relay_transfers",
-        where: r.task_id == ^task_bin and r.state in ["staged", "consented", "reserved"],
-        order_by: [desc: r.inserted_at],
-        limit: 5,
-        select: %{
-          id: r.id,
-          candidate_oid: r.candidate_oid,
-          file_manifest_sha256: r.file_manifest_sha256,
-          manifest: r.manifest,
-          excluded_paths: r.excluded_paths,
-          target_instance_id: r.target_instance_id,
-          state: r.state,
-          expires_at: r.expires_at
-        }
+    from(r in "worktree_relay_transfers",
+      where: r.task_id == ^task_bin and r.state in ["staged", "consented", "reserved"],
+      order_by: [desc: r.inserted_at],
+      limit: 5,
+      select: %{
+        id: r.id,
+        candidate_oid: r.candidate_oid,
+        file_manifest_sha256: r.file_manifest_sha256,
+        manifest: r.manifest,
+        excluded_paths: r.excluded_paths,
+        target_instance_id: r.target_instance_id,
+        state: r.state,
+        expires_at: r.expires_at
+      }
     )
+    |> Repo.all()
     |> Enum.map(fn r ->
       %{
         "transfer_id" => Portal.uuid_str(r.id),
@@ -361,12 +367,12 @@ defmodule SymmetryControl.Portal.Workspace do
   end
 
   defp team_members(team_id) do
-    Repo.all(
-      from u in "users",
-        where: u.team_id == type(^team_id, :binary_id) and is_nil(u.disabled_at),
-        order_by: [asc: u.display_name],
-        select: %{id: u.id, display_name: u.display_name, email: u.email}
+    from(u in "users",
+      where: u.team_id == type(^team_id, :binary_id) and is_nil(u.disabled_at),
+      order_by: [asc: u.display_name],
+      select: %{id: u.id, display_name: u.display_name, email: u.email}
     )
+    |> Repo.all()
     |> Enum.map(fn u ->
       %{"id" => Portal.uuid_str(u.id), "display_name" => u.display_name || u.email || "Member", "email" => u.email}
     end)
@@ -377,27 +383,30 @@ defmodule SymmetryControl.Portal.Workspace do
   defp pending_approvals(project_ids) do
     bins = Enum.map(project_ids, &Ecto.UUID.dump!/1)
 
-    Repo.all(
-      from a in "approval_requests",
-        join: w in "workrooms",
-        on: w.id == a.workroom_id,
-        left_join: t in "tasks",
-        on: t.id == w.task_id,
-        where: w.project_id in ^bins and a.status == "pending",
-        order_by: [desc: a.inserted_at],
-        limit: 50,
-        select: %{id: a.id, workroom_id: a.workroom_id, title: t.title, tool_name: a.tool_name, inserted_at: a.inserted_at}
+    from(a in "approval_requests",
+      join: w in "workrooms",
+      on: w.id == a.workroom_id,
+      left_join: t in "tasks",
+      on: t.id == w.task_id,
+      where: w.project_id in ^bins and a.status == "pending",
+      order_by: [desc: a.requested_at],
+      limit: 50,
+      select: %{id: a.id, workroom_id: a.workroom_id, title: t.title, payload: a.payload, requested_at: a.requested_at}
     )
+    |> Repo.all()
     |> Enum.map(fn row ->
+      payload = row.payload || %{}
+      tool_name = payload["tool_name"] || payload["tool"] || "tool"
+
       %{
         "id" => "approval:#{Portal.uuid_str(row.id)}",
         "kind" => "pending_approval",
-        "title" => "Approval needed · #{row.tool_name || "tool"}",
+        "title" => "Approval needed · #{tool_name}",
         "detail" => row.title || "Workroom tool prompt awaiting driver decision",
         "href" => "/portal/workrooms/#{Portal.uuid_str(row.workroom_id)}",
         "workroom_id" => Portal.uuid_str(row.workroom_id),
         "severity" => "attention",
-        "occurred_at" => Portal.iso(row.inserted_at)
+        "occurred_at" => Portal.iso(row.requested_at)
       }
     end)
   end
@@ -407,29 +416,64 @@ defmodule SymmetryControl.Portal.Workspace do
   defp attention_execution_items(project_ids) do
     bins = Enum.map(project_ids, &Ecto.UUID.dump!/1)
 
-    Repo.all(
-      from e in "execution_requests",
+    steer_unknown =
+      from(e in "execution_requests",
         join: w in "workrooms",
         on: w.id == e.workroom_id,
         left_join: t in "tasks",
         on: t.id == w.task_id,
-        where: w.project_id in ^bins and e.disposition in ["steer_unknown", "held_for_human", "waiting_for_human_runner"],
+        where: w.project_id in ^bins and e.disposition == "steer_unknown" and e.state in ["pending", "running"],
         order_by: [desc: e.updated_at],
         limit: 50,
-        select: %{id: e.id, workroom_id: e.workroom_id, disposition: e.disposition, target_agent_profile: e.target_agent_profile, title: t.title, updated_at: e.updated_at}
-    )
-    |> Enum.map(fn row ->
-      %{
-        "id" => "exec:#{Portal.uuid_str(row.id)}",
-        "kind" => row.disposition,
-        "title" => "#{row.disposition} · #{row.target_agent_profile || "agent"}",
-        "detail" => row.title || "Execution requires operator review",
-        "href" => "/portal/workrooms/#{Portal.uuid_str(row.workroom_id)}",
-        "workroom_id" => Portal.uuid_str(row.workroom_id),
-        "severity" => "attention",
-        "occurred_at" => Portal.iso(row.updated_at)
-      }
-    end)
+        select: %{
+          id: e.id,
+          workroom_id: e.workroom_id,
+          disposition: e.disposition,
+          target_agent_profile: e.target_agent_profile,
+          title: t.title,
+          updated_at: e.updated_at
+        }
+      )
+      |> Repo.all()
+      |> Enum.map(fn row ->
+        %{
+          "id" => "exec:#{Portal.uuid_str(row.id)}",
+          "kind" => row.disposition,
+          "title" => "#{row.disposition} · #{row.target_agent_profile || "agent"}",
+          "detail" => row.title || "Execution requires operator review",
+          "href" => "/portal/workrooms/#{Portal.uuid_str(row.workroom_id)}",
+          "workroom_id" => Portal.uuid_str(row.workroom_id),
+          "severity" => "attention",
+          "occurred_at" => Portal.iso(row.updated_at)
+        }
+      end)
+
+    held_drafts =
+      from(h in "held_drafts",
+        join: w in "workrooms",
+        on: w.id == h.workroom_id,
+        left_join: t in "tasks",
+        on: t.id == w.task_id,
+        where: w.project_id in ^bins and h.state == "held_for_human",
+        order_by: [desc: h.updated_at],
+        limit: 50,
+        select: %{id: h.id, workroom_id: h.workroom_id, event_seq: h.event_seq, title: t.title, updated_at: h.updated_at}
+      )
+      |> Repo.all()
+      |> Enum.map(fn row ->
+        %{
+          "id" => "held:#{Portal.uuid_str(row.id)}",
+          "kind" => "held_for_human",
+          "title" => "held_for_human · seq ##{row.event_seq}",
+          "detail" => row.title || "Draft held for human review after missed room events",
+          "href" => "/portal/workrooms/#{Portal.uuid_str(row.workroom_id)}",
+          "workroom_id" => Portal.uuid_str(row.workroom_id),
+          "severity" => "attention",
+          "occurred_at" => Portal.iso(row.updated_at)
+        }
+      end)
+
+    steer_unknown ++ held_drafts
   end
 
   defp pending_relays([]), do: []
@@ -437,15 +481,22 @@ defmodule SymmetryControl.Portal.Workspace do
   defp pending_relays(project_ids) do
     bins = Enum.map(project_ids, &Ecto.UUID.dump!/1)
 
-    Repo.all(
-      from r in "worktree_relay_transfers",
-        join: t in "tasks",
-        on: t.id == r.task_id,
-        where: t.project_id in ^bins and r.state in ["staged", "consented"],
-        order_by: [desc: r.inserted_at],
-        limit: 30,
-        select: %{id: r.id, workroom_id: r.workroom_id, title: t.title, candidate_oid: r.candidate_oid, state: r.state, inserted_at: r.inserted_at}
+    from(r in "worktree_relay_transfers",
+      join: t in "tasks",
+      on: t.id == r.task_id,
+      where: t.project_id in ^bins and r.state in ["staged", "consented"],
+      order_by: [desc: r.inserted_at],
+      limit: 30,
+      select: %{
+        id: r.id,
+        workroom_id: r.workroom_id,
+        title: t.title,
+        candidate_oid: r.candidate_oid,
+        state: r.state,
+        inserted_at: r.inserted_at
+      }
     )
+    |> Repo.all()
     |> Enum.map(fn row ->
       %{
         "id" => "relay:#{Portal.uuid_str(row.id)}",
@@ -463,13 +514,13 @@ defmodule SymmetryControl.Portal.Workspace do
   defp pending_dream_conflicts([]), do: []
 
   defp pending_dream_conflicts(project_ids) do
-    Repo.all(
-      from n in MemoryNote,
-        where: n.project_id in ^project_ids and n.state == "proposed_conflict",
-        order_by: [desc: n.updated_at],
-        limit: 30,
-        select: %{id: n.id, slug: n.slug, category: n.category, updated_at: n.updated_at}
+    from(n in MemoryNote,
+      where: n.project_id in ^project_ids and n.state == "proposed_conflict",
+      order_by: [desc: n.updated_at],
+      limit: 30,
+      select: %{id: n.id, slug: n.slug, category: n.category, updated_at: n.updated_at}
     )
+    |> Repo.all()
     |> Enum.map(fn row ->
       %{
         "id" => "dream:#{row.id}",
@@ -508,7 +559,7 @@ defmodule SymmetryControl.Portal.Workspace do
   defp maybe_filter_project(query, val) when is_binary(val) and val != "" do
     case Ecto.UUID.dump(val) do
       {:ok, bin} -> where(query, [t], t.project_id == ^bin)
-      :error -> query
+      :error -> where(query, [t], false)
     end
   end
 
@@ -536,27 +587,27 @@ defmodule SymmetryControl.Portal.Workspace do
   defp list_workrooms([]), do: []
 
   defp list_workrooms(project_bins) do
-    Repo.all(
-      from w in "workrooms",
-        left_join: t in "tasks",
-        on: t.id == w.task_id,
-        left_join: p in "projects",
-        on: p.id == w.project_id,
-        where: w.project_id in ^project_bins,
-        order_by: [desc: w.updated_at],
-        limit: 40,
-        select: %{
-          id: w.id,
-          task_id: w.task_id,
-          project_slug: p.slug,
-          number: t.number,
-          title: t.title,
-          default_agent_profile: w.default_agent_profile,
-          execution_mode: t.execution_mode,
-          room_seq: w.room_seq,
-          updated_at: w.updated_at
-        }
+    from(w in "workrooms",
+      left_join: t in "tasks",
+      on: t.id == w.task_id,
+      left_join: p in "projects",
+      on: p.id == w.project_id,
+      where: w.project_id in ^project_bins,
+      order_by: [desc: w.updated_at],
+      limit: 40,
+      select: %{
+        id: w.id,
+        task_id: w.task_id,
+        project_slug: p.slug,
+        number: t.number,
+        title: t.title,
+        default_agent_profile: w.default_agent_profile,
+        execution_mode: t.execution_mode,
+        room_seq: w.room_seq,
+        updated_at: w.updated_at
+      }
     )
+    |> Repo.all()
     |> Enum.map(fn w ->
       %{
         "id" => Portal.uuid_str(w.id),
@@ -570,7 +621,7 @@ defmodule SymmetryControl.Portal.Workspace do
         "harness" => harness_code(w.default_agent_profile),
         "execution_mode" => normalize_mode(w.execution_mode),
         "room_seq" => w.room_seq || 0,
-        "state" => if((w.execution_mode || "interactive") != "interactive", do: "attention", else: "idle"),
+        "state" => if((w.execution_mode || "interactive") == "interactive", do: "idle", else: "attention"),
         "updated_at" => Portal.iso(w.updated_at)
       }
     end)

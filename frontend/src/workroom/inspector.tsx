@@ -2,10 +2,35 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
 import { Tabs, TabsPanel, UnderlineTabList } from "../primitives/tabs.tsx";
 import type { CommandEntry } from "../lib/workroom-channel.ts";
-import { diffFences, parseUnifiedDiff, type DiffFile } from "./diff.ts";
+import { diffFences, parseUnifiedDiff, type DiffFile, type DiffLine } from "./diff.ts";
 import { extractFidelityReceipt } from "./dialogs.tsx";
 import { authorLabel, profileLabel } from "./rows.tsx";
 import type { WorkroomSource } from "./source.ts";
+
+export function DiffLines(props: { readonly lines: readonly DiffLine[] }): JSX.Element {
+  return (
+    <div class="min-w-max">
+      <For each={props.lines}>
+        {(line) => (
+          <div
+            class={[
+              "grid grid-cols-[32px_32px_1fr] px-sm",
+              {
+                "bg-emerald-tint text-emerald": line.kind === "add",
+                "bg-rose-tint text-rose": line.kind === "remove",
+                "text-ink-secondary": line.kind === "context" || line.kind === "hunk",
+              },
+            ]}
+          >
+            <span class="select-none pr-sm text-right">{line.oldNo ?? ""}</span>
+            <span class="select-none pr-sm text-right">{line.newNo ?? ""}</span>
+            <span class="whitespace-pre">{line.text}</span>
+          </div>
+        )}
+      </For>
+    </div>
+  );
+}
 
 function DiffCard(props: { readonly file: DiffFile; readonly oid: string | null }): JSX.Element {
   return (
@@ -22,22 +47,7 @@ function DiffCard(props: { readonly file: DiffFile; readonly oid: string | null 
         )}
       </Show>
       <div class="overflow-x-auto font-mono text-mono-xs leading-5 tabular-nums">
-        <div class="min-w-max">
-          <For each={props.file.lines}>
-            {(line) => (
-              <div
-                class={[
-                  "grid grid-cols-[32px_32px_1fr] px-sm",
-                  { "bg-emerald-tint text-emerald": line.kind === "add", "bg-rose-tint text-rose": line.kind === "remove", "text-ink-secondary": line.kind === "context" || line.kind === "hunk" },
-                ]}
-              >
-                <span class="select-none pr-sm text-right">{line.oldNo ?? ""}</span>
-                <span class="select-none pr-sm text-right">{line.newNo ?? ""}</span>
-                <span class="whitespace-pre">{line.text}</span>
-              </div>
-            )}
-          </For>
-        </div>
+        <DiffLines lines={props.file.lines} />
       </div>
     </div>
   );

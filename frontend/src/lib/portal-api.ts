@@ -14,8 +14,25 @@ import {
 
 const OkRecord = v.record(v.string(), v.unknown());
 
+function optSignal(signal?: AbortSignal): { readonly signal?: AbortSignal } {
+  return signal === undefined ? {} : { signal };
+}
+
+function buildUrl(path: string, params: object): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if ((typeof value === "string" && value !== "") || typeof value === "number") query.set(key, String(value));
+  }
+  const qs = query.toString();
+  return qs === "" ? path : `${path}?${qs}`;
+}
+
+export function formatApiError(error: { readonly kind: string; readonly status?: number }, context: string): string {
+  return error.kind === "http" ? `${context} (HTTP ${String(error.status ?? 0)}).` : "Control is unreachable.";
+}
+
 export function fetchInbox(signal?: AbortSignal): Promise<ApiResult<InboxResponse>> {
-  return requestJson(InboxResponse, "/portal/api/inbox", signal === undefined ? {} : { signal });
+  return requestJson(InboxResponse, "/portal/api/inbox", optSignal(signal));
 }
 
 export interface BoardFilters {
@@ -26,14 +43,7 @@ export interface BoardFilters {
 }
 
 export function fetchBoard(filters: BoardFilters = {}, signal?: AbortSignal): Promise<ApiResult<BoardResponse>> {
-  const query = new URLSearchParams();
-  if (filters.project_id) query.set("project_id", filters.project_id);
-  if (filters.state) query.set("state", filters.state);
-  if (filters.mode) query.set("mode", filters.mode);
-  if (filters.q) query.set("q", filters.q);
-  const qs = query.toString();
-  const url = qs === "" ? "/portal/api/board" : `/portal/api/board?${qs}`;
-  return requestJson(BoardResponse, url, signal === undefined ? {} : { signal });
+  return requestJson(BoardResponse, buildUrl("/portal/api/board", filters), optSignal(signal));
 }
 
 export function createTask(payload: {
@@ -50,11 +60,7 @@ export function updateTaskState(taskId: string, state: TaskState): Promise<ApiRe
 }
 
 export function fetchWorkroomOverview(workroomId: string, signal?: AbortSignal): Promise<ApiResult<WorkroomOverview>> {
-  return requestJson(
-    WorkroomOverview,
-    `/portal/api/workrooms/${encodeURIComponent(workroomId)}/overview`,
-    signal === undefined ? {} : { signal },
-  );
+  return requestJson(WorkroomOverview, `/portal/api/workrooms/${encodeURIComponent(workroomId)}/overview`, optSignal(signal));
 }
 
 export function consentRelayTransfer(
@@ -77,24 +83,14 @@ export interface SessionFilters {
 }
 
 export function fetchSessions(filters: SessionFilters = {}, signal?: AbortSignal): Promise<ApiResult<SessionsResponse>> {
-  const query = new URLSearchParams();
-  if (filters.query) query.set("query", filters.query);
-  if (filters.project_id) query.set("project_id", filters.project_id);
-  if (filters.author) query.set("author", filters.author);
-  if (filters.harness) query.set("harness", filters.harness);
-  if (filters.branch) query.set("branch", filters.branch);
-  if (filters.outcome) query.set("outcome", filters.outcome);
-  const qs = query.toString();
-  const url = qs === "" ? "/portal/api/archive/sessions" : `/portal/api/archive/sessions?${qs}`;
-  return requestJson(SessionsResponse, url, signal === undefined ? {} : { signal });
+  return requestJson(SessionsResponse, buildUrl("/portal/api/archive/sessions", filters), optSignal(signal));
 }
 
 export function fetchSessionTurns(sessionId: string, incarnation?: number, signal?: AbortSignal): Promise<ApiResult<SessionTurnsResponse>> {
-  const qs = incarnation !== undefined ? `?incarnation=${String(incarnation)}` : "";
   return requestJson(
     SessionTurnsResponse,
-    `/portal/api/archive/sessions/${encodeURIComponent(sessionId)}/turns${qs}`,
-    signal === undefined ? {} : { signal },
+    buildUrl(`/portal/api/archive/sessions/${encodeURIComponent(sessionId)}/turns`, { incarnation }),
+    optSignal(signal),
   );
 }
 
@@ -112,7 +108,7 @@ export function quarantineTurn(payload: {
 }
 
 export function fetchMemoryNotes(signal?: AbortSignal): Promise<ApiResult<MemoryNotesResponse>> {
-  return requestJson(MemoryNotesResponse, "/portal/api/archive/memory-notes", signal === undefined ? {} : { signal });
+  return requestJson(MemoryNotesResponse, "/portal/api/archive/memory-notes", optSignal(signal));
 }
 
 export function toggleMemoryPin(noteId: string, pinned: boolean): Promise<ApiResult<Record<string, unknown>>> {
@@ -145,7 +141,7 @@ export function supersedeMemoryNote(noteId: string, byNoteId: string): Promise<A
 }
 
 export function fetchFleet(signal?: AbortSignal): Promise<ApiResult<FleetResponse>> {
-  return requestJson(FleetResponse, "/portal/api/fleet", signal === undefined ? {} : { signal });
+  return requestJson(FleetResponse, "/portal/api/fleet", optSignal(signal));
 }
 
 export function approveHarnessArtifact(

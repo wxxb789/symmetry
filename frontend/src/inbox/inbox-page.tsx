@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { useSearchParams } from "@solidjs/router";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { fetchInbox } from "../lib/portal-api.ts";
+import { fetchInbox, formatApiError } from "../lib/portal-api.ts";
 import type { InboxItem, InboxResponse } from "../lib/portal-schemas.ts";
 import { Segmented } from "../primitives/tabs.tsx";
 
@@ -199,7 +199,7 @@ export default function InboxPage(): JSX.Element {
       if (signal?.aborted) return;
       setLoading(false);
       if (res.ok) setData(res.data);
-      else setError(res.error.kind === "http" ? `Failed to load inbox (HTTP ${String(res.error.status)}).` : "Control is unreachable.");
+      else setError(formatApiError(res.error, "Failed to load inbox"));
     });
   };
 

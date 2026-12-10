@@ -7,6 +7,7 @@ import {
   fetchMemoryNotes,
   fetchSessions,
   fetchSessionTurns,
+  formatApiError,
   quarantineTurn,
   rejectMemoryRevision,
   supersedeMemoryNote,
@@ -359,16 +360,21 @@ export default function SessionsPage(): JSX.Element {
   const [loadingNotes, setLoadingNotes] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   const [statusMessage, setStatusMessage] = createSignal<string | null>(null);
+  let turnsController: AbortController | null = null;
 
   const loadTurns = (sessionId: string, incarnation?: number): void => {
+    turnsController?.abort();
+    const controller = new AbortController();
+    turnsController = controller;
     setLoadingTurns(true);
-    void fetchSessionTurns(sessionId, incarnation).then((res) => {
+    void fetchSessionTurns(sessionId, incarnation, controller.signal).then((res) => {
+      if (controller.signal.aborted) return;
       setLoadingTurns(false);
       if (res.ok) {
         setSelectedSession(res.data.session);
         setTurns(res.data.turns);
       } else {
-        setError(res.error.kind === "http" ? `Failed to load transcript (HTTP ${String(res.error.status)}).` : "Control is unreachable.");
+        setError(formatApiError(res.error, "Failed to load transcript"));
       }
     });
   };
@@ -413,7 +419,7 @@ export default function SessionsPage(): JSX.Element {
             loadTurns(first, Number.isInteger(inc) && inc > 0 ? inc : undefined);
           }
         } else {
-          setError(res.error.kind === "http" ? `Archive query failed (HTTP ${String(res.error.status)}).` : "Control is unreachable.");
+          setError(formatApiError(res.error, "Archive query failed"));
         }
       });
       return () => controller.abort();
@@ -423,7 +429,10 @@ export default function SessionsPage(): JSX.Element {
   onSettled(() => {
     const controller = new AbortController();
     loadNotes(controller.signal);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      turnsController?.abort();
+    };
   });
 
   const handleQuarantine = (turn: ArchivedTurn): void => {

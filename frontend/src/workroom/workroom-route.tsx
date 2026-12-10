@@ -19,7 +19,7 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
   connection.onState((next) => setState(next));
   const loadOverview = (signal?: AbortSignal): void => {
     void fetchWorkroomOverview(id, signal).then((res) => {
-      if (res.ok) setOverview(res.data);
+      if (!signal?.aborted && res.ok) setOverview(res.data);
     });
   };
   onSettled(() => {

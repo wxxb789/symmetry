@@ -1,10 +1,11 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
-import { approveHarnessArtifact, consentMergeProposal, fetchFleet } from "../lib/portal-api.ts";
+import { approveHarnessArtifact, consentMergeProposal, fetchFleet, formatApiError } from "../lib/portal-api.ts";
 import type { BundleArtifact, FleetInstance, FleetResponse, MergeProposal } from "../lib/portal-schemas.ts";
 import { Dialog, DialogClose, DialogSurface, createDialogController } from "../primitives/dialog.tsx";
 import { SessionContext } from "../shell/session.tsx";
 import { parseUnifiedDiff } from "../workroom/diff.ts";
+import { DiffLines } from "../workroom/inspector.tsx";
 
 function MergeProposalDiff(props: { readonly proposal: MergeProposal; readonly canConsent: boolean; readonly onConsent: (proposal: MergeProposal) => void }): JSX.Element {
   const files = createMemo(() => parseUnifiedDiff(props.proposal.unified_diff));
@@ -19,30 +20,7 @@ function MergeProposalDiff(props: { readonly proposal: MergeProposal; readonly c
           when={files().length > 0}
           fallback={<pre class="p-md whitespace-pre-wrap text-on-surface">{props.proposal.unified_diff}</pre>}
         >
-          <For each={files()}>
-            {(file) => (
-              <div class="min-w-max">
-                <For each={file.lines}>
-                  {(line) => (
-                    <div
-                      class={[
-                        "grid grid-cols-[32px_32px_1fr] px-sm",
-                        {
-                          "bg-emerald-tint text-emerald": line.kind === "add",
-                          "bg-rose-tint text-rose": line.kind === "remove",
-                          "text-ink-secondary": line.kind === "context" || line.kind === "hunk",
-                        },
-                      ]}
-                    >
-                      <span class="select-none pr-sm text-right">{line.oldNo ?? ""}</span>
-                      <span class="select-none pr-sm text-right">{line.newNo ?? ""}</span>
-                      <span class="whitespace-pre">{line.text}</span>
-                    </div>
-                  )}
-                </For>
-              </div>
-            )}
-          </For>
+          <For each={files()}>{(file) => <DiffLines lines={file.lines} />}</For>
         </Show>
       </div>
       <div class="flex items-center justify-between gap-sm">
@@ -484,7 +462,7 @@ export default function InstancesPage(): JSX.Element {
       if (signal?.aborted) return;
       setLoading(false);
       if (res.ok) setData(res.data);
-      else setError(res.error.kind === "http" ? `Failed to load fleet (HTTP ${String(res.error.status)}).` : "Control is unreachable.");
+      else setError(formatApiError(res.error, "Failed to load fleet"));
     });
   };
 

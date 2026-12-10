@@ -184,6 +184,11 @@ defmodule SymmetryControlWeb.Router do
 
     post "/logout", AuthController, :logout
     post "/ws-grant", WsGrantController, :create
+  end
+
+  scope "/portal/api", SymmetryControlWeb do
+    pipe_through [:api, :user_session_privileged, :csrf]
+
     post "/tasks", PortalApiController, :create_task
     put "/tasks/:task_id/state", PortalApiController, :update_task_state
     post "/archive/memory-notes/:note_id/pin", PortalApiController, :pin_memory_note

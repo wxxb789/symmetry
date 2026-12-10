@@ -87,6 +87,8 @@ export function Composer(props: {
   const flushQueuedSteer = (): void => {
     const buffered = queuedSteer();
     if (buffered === null) return;
+    const current = sent();
+    if (current?.status === "pending" || (current === undefined && sentId() !== null)) return;
     setQueuedSteer(null);
     const clientMsgId = props.onSend(buffered);
     writePreference(inFlightKey(), JSON.stringify({ client_msg_id: clientMsgId, body: buffered }));

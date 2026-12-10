@@ -71,11 +71,11 @@ defmodule SymmetryControl.Portal.Fleet do
       rev_map = Map.new(revisions, fn r -> {Portal.uuid_str(r.id), r.revision} end)
 
       approvals =
-        Repo.all(
-          from a in "harness_artifact_approvals",
-            where: a.team_id == ^team_bin and is_nil(a.revoked_at),
-            select: %{artifact_id: a.artifact_id, content_sha256: a.content_sha256}
+        from(a in "harness_artifact_approvals",
+          where: a.team_id == ^team_bin and is_nil(a.revoked_at),
+          select: %{artifact_id: a.artifact_id, content_sha256: a.content_sha256}
         )
+        |> Repo.all()
         |> MapSet.new(fn a -> {a.artifact_id, a.content_sha256} end)
 
       proposals =
@@ -176,8 +176,7 @@ defmodule SymmetryControl.Portal.Fleet do
   defp format_bundle_artifacts(nil, _approvals), do: []
 
   defp format_bundle_artifacts(rev, approvals) do
-    ((rev.manifest || %{})["artifacts"] || [])
-    |> Enum.map(fn a ->
+    Enum.map((rev.manifest || %{})["artifacts"] || [], fn a ->
       executable = a["executable"] == true or a["kind"] in ["executable_skill", "mcp_server"]
       approved = not executable or MapSet.member?(approvals, {a["id"], a["content_sha256"]})
 

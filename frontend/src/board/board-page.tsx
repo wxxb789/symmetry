@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { useNavigate, useSearchParams } from "@solidjs/router";
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { createTask, fetchBoard, updateTaskState } from "../lib/portal-api.ts";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createTask, fetchBoard, formatApiError, updateTaskState } from "../lib/portal-api.ts";
 import type { BoardResponse, BoardTask, TaskState } from "../lib/portal-schemas.ts";
 import { Dialog, DialogClose, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
 import { Segmented } from "../primitives/tabs.tsx";
@@ -62,7 +62,7 @@ function NewTaskDialog(props: {
       setOpen(false);
       props.onCreated(res.data.workroom_id);
     } else {
-      setError(res.error.kind === "http" ? `Could not create task (HTTP ${String(res.error.status)}).` : "Control is unreachable.");
+      setError(formatApiError(res.error, "Could not create task"));
     }
   };
 
@@ -378,7 +378,7 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
       if (signal?.aborted) return;
       setLoading(false);
       if (res.ok) setData(res.data);
-      else setError(res.error.kind === "http" ? `Failed to load board (HTTP ${String(res.error.status)}).` : "Control is unreachable.");
+      else setError(formatApiError(res.error, "Failed to load board"));
     });
   };
 
@@ -390,8 +390,6 @@ export default function BoardPage(props: { readonly title?: string }): JSX.Eleme
       return () => controller.abort();
     },
   );
-
-  onSettled(() => () => undefined);
 
   const changeState = (taskId: string, next: TaskState): void => {
     const prev = data();
