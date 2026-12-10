@@ -783,7 +783,7 @@ func runSupervisedCommandTree(ctx context.Context, dir string, env []string, std
 // stop mechanism from that exact writer process tree via `proveStoppedTree`.
 // P1-01: FAILS CLOSED if no real writer command is configured — NEVER running `true` or
 // `cmd.exe /c exit 0` as a fake stop-probe!
-func runWriterStageTree(ctx context.Context, stage, workDir string, writerCmd []string) (string, int, error) {
+func runWriterStageTree(ctx context.Context, stage, workDir string, writerCmd []string, sink *workroomTimelineSink, runID string) (string, int, error) {
 	if len(writerCmd) == 0 || strings.TrimSpace(writerCmd[0]) == "" {
 		return "", 0, fmt.Errorf("gdd writer stage %q executor command is not configured; refusing fake stop-probe", stage)
 	}
@@ -803,7 +803,23 @@ func runWriterStageTree(ctx context.Context, stage, workDir string, writerCmd []
 	if err != nil {
 		return "", 0, fmt.Errorf("start writer stage %q process tree: %w", stage, err)
 	}
-	waitErr := tree.Wait()
+	// P1: Register the admitted GDD writer as the live supervised control consumer for its
+	// run so a `Pause & Take Over` abort command terminates THIS process tree instead of
+	// letting a hung writer block takeover indefinitely.
+	if sink != nil && runID != "" {
+		sink.RegisterSessionControl(runID, "", tree)
+		defer sink.UnregisterSessionControl(runID)
+	}
+	// P1: Honor `symmetryd serve` cancellation while waiting — a stalled writer must never
+	// pin shutdown; the tree is stopped and reaped by `proveStoppedTree` below.
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- tree.Wait() }()
+	var waitErr error
+	select {
+	case waitErr = <-waitCh:
+	case <-ctx.Done():
+		waitErr = ctx.Err()
+	}
 	mech, stopErr := proveStoppedTree(ctx, tree)
 	if stopErr != nil {
 		return "", tree.Pid(), errors.Join(waitErr, stopErr)

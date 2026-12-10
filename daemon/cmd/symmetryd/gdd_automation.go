@@ -548,7 +548,20 @@ func runAdmittedGddStage(ctx context.Context, rt *daemonRuntime, deps automation
 		if sr.Stage == "simplify" {
 			writerCmd = deps.simplifyCmd
 		}
-		if mech, pid, pErr := runWriterStageTree(ctx, sr.Stage, workDir, writerCmd); pErr != nil {
+		// P1: Bind a live Workroom relay for the writer run so `Pause & Take Over` abort
+		// commands reach the supervised process tree instead of leaving a hung writer
+		// pausing takeover forever. A relay that cannot connect never blocks stage
+		// execution; takeover still fences the run and converges once the writer exits.
+		writerSink := newWorkroomTimelineSink(io.Discard)
+		stopWriterRelay := func() {}
+		if strings.TrimSpace(sr.WorkroomID) != "" {
+			if _, _, stopRelay, relayErr := startWorkroomLiveRelay(ctx, rt, sr.WorkroomID, writerSink); relayErr == nil {
+				stopWriterRelay = stopRelay
+			}
+		}
+		mech, pid, pErr := runWriterStageTree(ctx, sr.Stage, workDir, writerCmd, writerSink, admittedRun.RunID)
+		stopWriterRelay()
+		if pErr != nil {
 			return pErr, gddStageFailed, "", mech, pid
 		} else {
 			provenMech, provenPid = mech, pid

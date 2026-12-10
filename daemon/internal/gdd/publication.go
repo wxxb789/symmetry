@@ -380,6 +380,17 @@ func runSanitizedBarePush(ctx context.Context, runner Runner, req PublicationReq
 
 	pushEnv := append([]string{}, baseEnv...)
 	tokenAttested := cfg != nil && (strings.TrimSpace(cfg.FrozenToken) != "" || strings.TrimSpace(cfg.AttestedFingerprint) != "")
+	if cfg == nil {
+		// P2: A shared human-granted push authenticates through the operator's own
+		// credential helper. `GIT_CONFIG_GLOBAL` is nulled by `SanitizedSharedGitEnv`, so
+		// re-materialize ONLY the helper directives (never includes, rewrites, hooks, or
+		// transport overrides) into a fresh allowlisted config before pushing.
+		if sharedCfgPath, ok, cfgErr := sharedCredentialHelperConfig(ctx, isolatedRoot); cfgErr != nil {
+			return cfgErr
+		} else if ok {
+			pushEnv = replaceEnvVar(pushEnv, "GIT_CONFIG_GLOBAL", sharedCfgPath)
+		}
+	}
 	if tokenAttested && !IsHTTPSRemoteURL(remoteURL) {
 		return fmt.Errorf("gdd: token-attested isolated publication requires an https:// remote URL, got %q", remoteURL)
 	}
@@ -460,6 +471,53 @@ func runSanitizedBarePush(ctx context.Context, runner Runner, req PublicationReq
 	pushArgs := append(append([]string{}, commonArgs...), "push", remoteURL, subjectOID+":"+sourceRef)
 	_, err = envRunner.RunWithEnv(ctx, isolatedRoot, pushEnv, nil, "git", pushArgs...)
 	return err
+}
+
+// sharedCredentialHelperConfig materializes the operator's own `credential.*.helper`
+// directives into a fresh allowlisted config so a shared human-granted HTTPS push can
+// authenticate, while still refusing includes, URL rewrites, hooks, and transport
+// overrides. Returns ok=false when the ambient config declares no helper at all.
+func sharedCredentialHelperConfig(ctx context.Context, isolatedRoot string) (string, bool, error) {
+	discover := ExecRunner{}
+	helperKeys := make([]string, 0, 4)
+	helperValues := make([]string, 0, 4)
+	for _, scope := range []string{"--system", "--global"} {
+		out, err := discover.Run(ctx, isolatedRoot, "git", "config", scope, "--get-regexp", `^credential\..*\.?helper$`)
+		if err != nil {
+			// A missing system/global config is not an authentication failure.
+			continue
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			key, value, ok := strings.Cut(line, " ")
+			if !ok {
+				continue
+			}
+			key = strings.ToLower(strings.TrimSpace(key))
+			value = strings.TrimSpace(value)
+			if value == "" || key != "credential.helper" && !strings.HasSuffix(key, ".helper") {
+				continue
+			}
+			helperKeys = append(helperKeys, key)
+			helperValues = append(helperValues, value)
+		}
+	}
+	if len(helperKeys) == 0 {
+		return "", false, nil
+	}
+	configPath := filepath.Join(isolatedRoot, "shared-credential.gitconfig")
+	if err := os.WriteFile(configPath, []byte{}, 0o600); err != nil {
+		return "", false, fmt.Errorf("gdd: create shared credential config: %w", err)
+	}
+	for i, key := range helperKeys {
+		if _, err := discover.Run(ctx, isolatedRoot, "git", "config", "--file", configPath, "--add", key, helperValues[i]); err != nil {
+			return "", false, fmt.Errorf("gdd: materialize shared credential helper: %w", err)
+		}
+	}
+	return configPath, true, nil
 }
 
 // buildAllowlistedGitConfig reads the configured isolated Git config file (failing closed
