@@ -71,8 +71,23 @@ defmodule SymmetryControl.Workrooms.Steering do
 
           # P1-06: If dispatch authorization already committed an irreversible dispatch
           # boundary for this turn, a subsequent quarantine MUST reject StartTurn!
-          if not dispatch_only? and run.state == "claimed" do
+          # Writer runs must own the physical worktree claim (and not be switch-fenced)
+          # when a task worktree is bound.
+          if request.access_mode == "writer" and not is_nil(room.task_id) do
+            verify_writer_claim_ownership!(room.task_id, run, lease)
+          end
+
+          # P1-06: Require the exact `dispatched_turn_id == turn_id` marker (and matching
+          # `dispatched_redaction_version`) on EVERY new turn activation — regardless of
+          # whether `run.state` is `"claimed"` or `"running"` with `active_turn_id == nil`.
+          # Only an idempotent replay of the already-active turn may proceed without a fresh marker.
+          active_replay? = run.active_turn_id == turn_id and run.active_turn_steer_mode == mode
+
+          if not dispatch_only? and not active_replay? do
             cond do
+              not is_nil(run.active_turn_id) ->
+                Repo.rollback(:turn_already_active)
+
               is_nil(run.dispatched_turn_id) or not is_integer(run.dispatched_redaction_version) ->
                 Repo.rollback(:dispatch_required)
 
@@ -86,27 +101,6 @@ defmodule SymmetryControl.Workrooms.Steering do
               true ->
                 :ok
             end
-          end
-
-          if not dispatch_only? and run.state != "claimed" and
-               (not is_nil(run.dispatched_turn_id) or is_integer(run.dispatched_redaction_version)) do
-            cond do
-              run.dispatched_turn_id != turn_id ->
-                Repo.rollback(:turn_mismatch)
-
-              run.dispatched_redaction_version != room.redaction_version or
-                  requested_redaction_version != run.dispatched_redaction_version ->
-                Repo.rollback(:stale_redaction_version)
-
-              true ->
-                :ok
-            end
-          end
-
-          # Writer runs must own the physical worktree claim (and not be switch-fenced)
-          # when a task worktree is bound.
-          if request.access_mode == "writer" and not is_nil(room.task_id) do
-            verify_writer_claim_ownership!(room.task_id, run, lease)
           end
 
           cond do

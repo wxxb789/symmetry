@@ -168,8 +168,8 @@ type StartTurnReceipt struct {
 	Authorized                 bool   `json:"authorized,omitempty"`
 	RunID                      string `json:"run_id,omitempty"`
 	TurnID                     string `json:"turn_id,omitempty"`
-	RedactionVersion           int64  `json:"redaction_version,omitempty"`
-	DispatchedRedactionVersion int64  `json:"dispatched_redaction_version,omitempty"`
+	RedactionVersion           *int64 `json:"redaction_version"`
+	DispatchedRedactionVersion *int64 `json:"dispatched_redaction_version"`
 	DispatchedAt               string `json:"dispatched_at,omitempty"`
 	CanonicalSeedJSON          string `json:"canonical_seed_json,omitempty"`
 	SeedSHA256                 string `json:"seed_sha256,omitempty"`

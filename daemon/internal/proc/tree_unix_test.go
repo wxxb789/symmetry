@@ -174,6 +174,32 @@ func TestStopShortDeadlineForcesSIGKILLOnSIGTERMImmunity(t *testing.T) {
 	t.Fatalf("SIGTERM-immune group (lead=%d member=%d) survived short-deadline Stop without SIGKILL", tree.Pid(), memberPID)
 }
 
+// P2 (P1-03): Leaving Spec.Stdin nil must give the child a readable /dev/null EOF
+// (NOT a closed fd 0 caused by assigning a typed-nil (*os.File)(nil) to io.Reader).
+func TestStartTreeNilStdinProvidesReadableEOF(t *testing.T) {
+	stdoutRead, stdoutWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("stdout pipe: %v", err)
+	}
+	defer stdoutRead.Close()
+
+	tree, err := StartTree(Spec{
+		Path:   "/bin/cat",
+		Stdin:  nil,
+		Stdout: stdoutWrite,
+	})
+	_ = stdoutWrite.Close()
+	if err != nil {
+		t.Fatalf("StartTree /bin/cat: %v", err)
+	}
+	if err := tree.Wait(); err != nil {
+		t.Fatalf("/bin/cat with nil Stdin exited with error (exit %d): %v", tree.ExitCode(), err)
+	}
+	if code := tree.ExitCode(); code != 0 {
+		t.Fatalf("/bin/cat exit code = %d, want 0", code)
+	}
+}
+
 func waitForPIDFile(t *testing.T, path string, limit time.Duration) int {
 	t.Helper()
 

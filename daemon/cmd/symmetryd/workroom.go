@@ -836,19 +836,10 @@ func executeAdmittedTurn(
 	}
 	replyBody := strings.TrimSpace(string(scrubbedOutput))
 	processFailed := waitErr != nil
-	// P1-11: When the supervised process exits non-zero / fails, NEVER synthesize silent
-	// `NO_REPLY` or report `"observed"` empty tool telemetry!
+	// P1-11: When the supervised process exits non-zero / fails OR the provider stream
+	// failed/is unobserved, NEVER synthesize or pass through silent `NO_REPLY`!
 	if processFailed {
 		bridge.MarkStreamFailed()
-		if replyBody == "" {
-			replyBody = fmt.Sprintf("Turn process exited with error: %v", waitErr)
-		}
-	} else if replyBody == "" {
-		if bridge.IsStreamFailed() {
-			replyBody = "Turn provider stream ended with error"
-		} else {
-			replyBody = "NO_REPLY"
-		}
 	}
 
 	mutatedFiles := 0
@@ -862,13 +853,23 @@ func executeAdmittedTurn(
 	// P1-11: Capture mutating-tool evidence strictly from the daemon's own supervised adapter
 	// stream parser — NEVER trusting a child-writable JSON file to self-report `[]`!
 	mutatingTools, evidenceStatus := bridge.ObservedToolEvidence()
-	if processFailed {
-		mutatingTools = nil
-		evidenceStatus = "unknown"
-	}
 	outcome.ObservedSessionID = bridge.ObservedNativeSessionID()
 	if processFailed {
-		outcome.ObservedSessionID = ""
+		if replyBody == "" || replyBody == "NO_REPLY" {
+			replyBody = fmt.Sprintf("Turn process exited with error: %v", waitErr)
+		}
+	} else if bridge.IsStreamFailed() {
+		if replyBody == "" || replyBody == "NO_REPLY" {
+			replyBody = "Turn provider stream ended with error"
+		}
+	} else if replyBody == "" {
+		if evidenceStatus != "observed" {
+			replyBody = "Turn completed without verified provider stream evidence"
+		} else {
+			replyBody = "NO_REPLY"
+		}
+	} else if replyBody == "NO_REPLY" && evidenceStatus != "observed" {
+		replyBody = "Turn completed without verified provider stream evidence"
 	}
 	if outcome.ObservedSessionID != "" && !isValidObservedNativeSessionID(outcome.ObservedSessionID) {
 		outcome.ObservedSessionID = ""

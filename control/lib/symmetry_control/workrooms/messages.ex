@@ -356,7 +356,7 @@ defmodule SymmetryControl.Workrooms.Messages do
           observed_session = valid_observed_native_session(Support.attr(attrs, :observed_native_session_id))
 
           cond do
-            trimmed == "NO_REPLY" and request.access_mode == "readonly" and not mutation_evidence.mutated ->
+            trimmed == "NO_REPLY" and mutation_evidence.clean_proven and not mutation_evidence.mutated ->
               Support.update_run!(run.id,
                 active_turn_id: nil,
                 active_turn_steer_mode: nil,
@@ -382,9 +382,21 @@ defmodule SymmetryControl.Workrooms.Messages do
                 turn_id: turn_id
               }
 
-            trimmed == "NO_REPLY" and request.access_mode == "writer" and
-                (mutation_evidence.mutated or not mutation_evidence.clean_proven) ->
-              receipt_body = writer_mutation_receipt_body(request.target_agent_profile, mutation_evidence)
+            trimmed == "NO_REPLY" ->
+              {notice_kind, receipt_body, evidence_verified} =
+                if request.access_mode == "writer" do
+                  {
+                    "writer_no_reply_mutation_receipt",
+                    writer_mutation_receipt_body(request.target_agent_profile, mutation_evidence),
+                    mutation_evidence.clean_proven or mutation_evidence.mutated
+                  }
+                else
+                  {
+                    "readonly_no_reply_unverified_evidence",
+                    "[System] #{request.target_agent_profile} completed readonly turn without verified clean provider evidence",
+                    false
+                  }
+                end
 
               event =
                 EventLog.append!(room, %{
@@ -393,12 +405,12 @@ defmodule SymmetryControl.Workrooms.Messages do
                   source_run_id: run.id,
                   source_turn_id: turn_id,
                   payload: %{
-                    "notice" => "writer_no_reply_mutation_receipt",
+                    "notice" => notice_kind,
                     "agent_profile" => request.target_agent_profile,
                     "mutated_files" => mutation_evidence.mutated_files,
                     "head_changed" => mutation_evidence.head_changed,
                     "mutating_tools" => mutation_evidence.mutating_tools,
-                    "evidence_verified" => mutation_evidence.clean_proven or mutation_evidence.mutated,
+                    "evidence_verified" => evidence_verified,
                     "body" => receipt_body
                   }
                 })
@@ -418,33 +430,6 @@ defmodule SymmetryControl.Workrooms.Messages do
                 silent: false,
                 event: event,
                 seq: event["seq"],
-                wakeups: [],
-                notice: nil,
-                approval_events: approval_events,
-                room_seq: final_seq,
-                agent_hops_remaining: room.agent_hops_remaining,
-                room_id: room.id,
-                run_id: run.id,
-                turn_id: turn_id
-              }
-
-            trimmed == "NO_REPLY" ->
-              # Writer with daemon-verified clean before/after worktree + zero mutating tools settles silently.
-              Support.update_run!(run.id,
-                active_turn_id: nil,
-                active_turn_steer_mode: nil,
-                last_turn_id: turn_id,
-                observed_native_session_id: observed_session,
-                state: "running"
-              )
-
-              approval_events = Approvals.expire_for_run!(room, run.id)
-              final_seq = last_seq(approval_events, room.room_seq)
-
-              %{
-                silent: true,
-                event: nil,
-                seq: nil,
                 wakeups: [],
                 notice: nil,
                 approval_events: approval_events,
@@ -823,12 +808,14 @@ defmodule SymmetryControl.Workrooms.Messages do
     # Silent NO_REPLY on a writer run requires explicit daemon-observed before/after HEAD,
     # worktree content digest (detecting edits to already-dirty files), status digest, AND
     # an explicitly observed empty mutating_tools list with no unavailable marker.
+    # Silent NO_REPLY on a readonly run ALSO requires `mutation_evidence_status == "observed"`
+    # (no failed/unobserved provider stream) and no detected mutations!
     clean_proven =
       if access_mode == "writer" do
         has_head_proof and has_status_proof and has_content_proof and tools_observed and
           not evidence_unavailable and not mutated
       else
-        not mutated
+        evidence_source == "observed" and not mutated
       end
 
     %{

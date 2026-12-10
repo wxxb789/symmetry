@@ -182,17 +182,25 @@ defmodule SymmetryControl.GraphFixtures do
       end
 
     default_rv = (room_row && room_row.redaction_version) || (run_row && run_row.seed_redaction_version) || 0
+    turn_id = Map.get(attrs, :turn_id, "turn_#{System.unique_integer([:positive])}")
+    steer_mode = Map.get(attrs, :steer_mode, "native_mid_turn")
+    seed_room_seq = Map.get(attrs, :seed_room_seq, default_seed)
+    redaction_version = Map.get(attrs, :redaction_version, default_rv)
 
-    {:ok, receipt} =
-      Workrooms.start_turn(run.run_id, run_credential(run), %{
-        turn_id: Map.get(attrs, :turn_id, "turn_#{System.unique_integer([:positive])}"),
-        steer_mode: Map.get(attrs, :steer_mode, "native_mid_turn"),
-        seed_room_seq: Map.get(attrs, :seed_room_seq, default_seed),
-        redaction_version: Map.get(attrs, :redaction_version, default_rv),
-        runtime_epoch: 0,
-        claim_id: run.claim_id,
-        generation: 1
-      })
+    base_attrs = %{
+      turn_id: turn_id,
+      steer_mode: steer_mode,
+      seed_room_seq: seed_room_seq,
+      redaction_version: redaction_version,
+      runtime_epoch: 0,
+      claim_id: run.claim_id,
+      generation: 1
+    }
+
+    {:ok, _dispatch} =
+      Workrooms.start_turn(run.run_id, run_credential(run), Map.put(base_attrs, :dispatch_only, true))
+
+    {:ok, receipt} = Workrooms.start_turn(run.run_id, run_credential(run), base_attrs)
 
     receipt
   end

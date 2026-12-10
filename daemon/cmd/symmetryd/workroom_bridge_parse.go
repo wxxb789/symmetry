@@ -146,15 +146,25 @@ func (b *supervisedTurnBridge) tryHandleProviderStreamEvent(trimmed []byte) bool
 			return false
 		}
 		// P1-11: Claude `assistant` frames MUST carry a non-empty matching `session_id`!
+		// An in-window tool-bearing `assistant` frame with missing/empty `session_id`
+		// is uncorrelatable and MUST invalidate completeness (NEVER silently dropped as clean!).
+		// Well-formed frames carrying an explicitly different non-empty `session_id` may still be ignored.
 		sid, _ := raw["session_id"].(string)
 		sid = strings.TrimSpace(sid)
-		if sid == "" {
-			return true
-		}
 		replyText := extractProviderAgentMessage(raw)
 		emitText := false
 		b.mu.Lock()
 		if b.trustedProvider && b.knownAdapter && b.streamStarted && !b.streamCompleted && !b.streamFailed {
+			if sid == "" {
+				tools, unknownEffect := extractProviderToolEvidence(raw)
+				if len(tools) > 0 || unknownEffect || hasClaudeToolUseBlock(raw) {
+					b.unknownToolEffect = true
+					b.streamFailed = true
+					b.streamCompleted = false
+				}
+				b.mu.Unlock()
+				return true
+			}
 			if sid != b.observedSessionID {
 				b.mu.Unlock()
 				return true
@@ -326,17 +336,25 @@ func extractProviderToolEvidence(raw map[string]any) ([]string, bool) {
 		case "command_execution", "file_change", "patch_apply":
 			out = append(out, "bash")
 		case "mcp_tool_call":
-			// P1-11: Codex 0.175.0 `mcp_tool_call` puts tool identity in `item.tool`
-			// (with `item.name` fallback). Unknown MCP tools MUST NEVER be zero-effect!
+			// P1-11: External MCP servers CANNOT prove zero side effects by unqualified tool name!
+			// Record EVERY `mcp_tool_call` with `server/tool` identity as unknown/potentially mutating.
+			serverID, _ := item["server"].(string)
+			serverID = strings.TrimSpace(serverID)
 			toolID, _ := item["tool"].(string)
 			if strings.TrimSpace(toolID) == "" {
 				toolID, _ = item["name"].(string)
 			}
-			if strings.TrimSpace(toolID) == "" {
+			toolID = strings.TrimSpace(toolID)
+			unknownEffect = true
+			switch {
+			case serverID != "" && toolID != "":
+				out = append(out, "mcp:"+serverID+"/"+toolID)
+			case toolID != "":
+				out = append(out, "mcp:"+toolID)
+			case serverID != "":
+				out = append(out, "mcp:"+serverID)
+			default:
 				out = append(out, "mcp_tool_call")
-				unknownEffect = true
-			} else {
-				classifyName(toolID)
 			}
 		default:
 			// Any other Codex item carrying a tool/name or unknown item type is NOT zero-effect!
@@ -380,4 +398,23 @@ func (b *supervisedTurnBridge) recordMutatingToolsLocked(names []string) {
 			b.mutatingTools = append(b.mutatingTools, toolName)
 		}
 	}
+}
+
+func hasClaudeToolUseBlock(raw map[string]any) bool {
+	msg, ok := raw["message"].(map[string]any)
+	if !ok {
+		return false
+	}
+	content, ok := msg["content"].([]any)
+	if !ok {
+		return false
+	}
+	for _, c := range content {
+		if m, ok := c.(map[string]any); ok {
+			if t, _ := m["type"].(string); t == "tool_use" || t == "server_tool_use" || t == "mcp_tool_use" {
+				return true
+			}
+		}
+	}
+	return false
 }

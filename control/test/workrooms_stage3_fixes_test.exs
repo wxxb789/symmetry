@@ -177,7 +177,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
     assert {:ok, %{silent: true}} =
              Workrooms.publish_reply(ctx.room_a, ro_run2.run_id, run_credential(ro_run2), %{
                turn_id: ro_turn2.turn_id,
-               body: "NO_REPLY"
+               body: "NO_REPLY",
+               mutation_evidence_status: "observed"
              })
 
     assert {:ok, delta_after} = Workrooms.join_payload(ctx.room_a, user_credential(ctx.alice), msg.seq, 0)

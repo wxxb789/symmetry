@@ -25,13 +25,23 @@ import (
 )
 
 func runExtraWorkroomHelperMode(mode string) {
-	if mode == "fail_nonzero_silent" {
+	switch mode {
+	case "fail_nonzero_silent":
 		if _, err := io.ReadAll(os.Stdin); err != nil {
 			os.Exit(2)
 		}
 		fmt.Println(`{"type":"thread.started","thread_id":"codex-fail-sess"}`)
 		fmt.Println(`{"type":"turn.started"}`)
 		fmt.Println(`{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":0}}`)
+		os.Exit(1)
+	case "fail_nonzero_explicit_no_reply":
+		if _, err := io.ReadAll(os.Stdin); err != nil {
+			os.Exit(2)
+		}
+		fmt.Println(`{"type":"thread.started","thread_id":"codex-ro-fail-sess"}`)
+		fmt.Println(`{"type":"turn.started"}`)
+		fmt.Println(`{"type":"item.completed","item":{"type":"agent_message","text":"NO_REPLY"}}`)
+		fmt.Println(`{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":1}}`)
 		os.Exit(1)
 	}
 }
@@ -129,6 +139,48 @@ func TestDispatchOnlyRejectsBareOKWithoutDispatchReceipt(t *testing.T) {
 	if turnsCalls != 1 {
 		t.Fatalf("expected exactly 1 turns call (dispatch_only rejected before launch/StartTurn), got %d", turnsCalls)
 	}
+
+	// P1-06: Reject omitted/null version fields and non-timestamp dispatched_at on dispatch receipts!
+	validAt := time.Now().UTC().Format(time.RFC3339Nano)
+	for name, rawReceipt := range map[string]string{
+		"omitted_versions": fmt.Sprintf(
+			`{"authorized":true,"run_id":%q,"turn_id":"turn-v","dispatched_at":%q,"canonical_seed_json":%q,"seed_sha256":%q}`,
+			runID, validAt, string(seedJSON), seedSHA,
+		),
+		"null_versions": fmt.Sprintf(
+			`{"authorized":true,"run_id":%q,"turn_id":"turn-v","redaction_version":null,"dispatched_redaction_version":null,"dispatched_at":%q,"canonical_seed_json":%q,"seed_sha256":%q}`,
+			runID, validAt, string(seedJSON), seedSHA,
+		),
+		"missing_dispatched_version": fmt.Sprintf(
+			`{"authorized":true,"run_id":%q,"turn_id":"turn-v","redaction_version":0,"dispatched_at":%q,"canonical_seed_json":%q,"seed_sha256":%q}`,
+			runID, validAt, string(seedJSON), seedSHA,
+		),
+		"non_timestamp_dispatched_at": fmt.Sprintf(
+			`{"authorized":true,"run_id":%q,"turn_id":"turn-v","redaction_version":0,"dispatched_redaction_version":0,"dispatched_at":"not-a-timestamp","canonical_seed_json":%q,"seed_sha256":%q}`,
+			runID, string(seedJSON), seedSHA,
+		),
+	} {
+		t.Run("reject_"+name, func(t *testing.T) {
+			var rcpt control.StartTurnReceipt
+			if err := json.Unmarshal([]byte(rawReceipt), &rcpt); err != nil {
+				t.Fatalf("unmarshal %s: %v", name, err)
+			}
+			if err := validateDispatchReceipt(&rcpt, runID, "turn-v", 0, seedSHA); err == nil {
+				t.Fatalf("case %s: expected validateDispatchReceipt error, got nil", name)
+			}
+		})
+	}
+	var goodRcpt control.StartTurnReceipt
+	goodJSON := fmt.Sprintf(
+		`{"authorized":true,"run_id":%q,"turn_id":"turn-v","redaction_version":0,"dispatched_redaction_version":0,"dispatched_at":%q,"canonical_seed_json":%q,"seed_sha256":%q}`,
+		runID, validAt, string(seedJSON), seedSHA,
+	)
+	if err := json.Unmarshal([]byte(goodJSON), &goodRcpt); err != nil {
+		t.Fatalf("unmarshal valid receipt: %v", err)
+	}
+	if err := validateDispatchReceipt(&goodRcpt, runID, "turn-v", 0, seedSHA); err != nil {
+		t.Fatalf("expected valid receipt with explicit 0 versions and RFC3339Nano timestamp to pass, got %v", err)
+	}
 }
 
 // P1-01 & P1-03: Verify one-shot Codex launch never advertises `native_mid_turn`,
@@ -185,13 +237,14 @@ func TestLiveWorkroomDiffRecoversReceiptIDAndOneShotNoMidTurnSteer(t *testing.T)
 			_ = json.Unmarshal(body, &req)
 			seenModes = append(seenModes, req.SteerMode)
 			if req.DispatchOnly {
+				rvZero := int64(0)
 				_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
 					Authorized:                 true,
 					RunID:                      runID,
 					TurnID:                     req.TurnID,
-					RedactionVersion:           0,
-					DispatchedRedactionVersion: 0,
-					DispatchedAt:               time.Now().UTC().Format(time.RFC3339),
+					RedactionVersion:           &rvZero,
+					DispatchedRedactionVersion: &rvZero,
+					DispatchedAt:               time.Now().UTC().Format(time.RFC3339Nano),
 					CanonicalSeedJSON:          string(seedJSON),
 					SeedSHA256:                 seedSHA,
 					ObservedRoomSeq:            0,
@@ -378,20 +431,35 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 		t.Fatalf("expected Claude system without init to stay unknown, got (%v, %q)", tools, st)
 	}
 
-	// 2. Claude assistant frame with missing session_id MUST be ignored!
+	// 2a. Claude assistant tool_use with missing session_id MUST invalidate stream completeness (NOT observed clean)!
 	clMissingSess, _ := newSupervisedTurnBridge("r2", "t2", "w1", "tok", "claude", true, true, true, sink, rt, rt.boundary, nil)
 	clMissingSess.BindExpectedSeed(1, strings.Repeat("a", 64))
 	_ = clMissingSess.Drain(ctx, strings.NewReader(
 		`{"type":"system","subtype":"init","session_id":"cl-sess-2"}`+"\n"+
 			`{"type":"assistant","message":{"content":[{"type":"text","text":"SPOOFED"},{"type":"tool_use","name":"Bash"}]}}`+"\n"+
-			`{"type":"result","subtype":"success","is_error":false,"session_id":"cl-sess-2","result":"CLEAN"}`+"\n",
+			`{"type":"result","subtype":"success","is_error":false,"session_id":"cl-sess-2","result":"NO_REPLY"}`+"\n",
 	))
-	out, _ := clMissingSess.FinishOutput()
-	if strings.Contains(string(out), "SPOOFED") || strings.TrimSpace(string(out)) != "CLEAN" {
-		t.Fatalf("expected missing-session_id assistant frame ignored, got %q", string(out))
+	if tools, st := clMissingSess.ObservedToolEvidence(); tools != nil || st != "unknown" {
+		t.Fatalf("expected missing-session_id assistant tool_use to invalidate evidence, got (%v, %q)", tools, st)
 	}
-	if tools, st := clMissingSess.ObservedToolEvidence(); st != "observed" || tools == nil || len(*tools) != 0 {
-		t.Fatalf("expected missing-session_id assistant tool ignored, got (%v, %q)", tools, st)
+	if !clMissingSess.IsStreamFailed() {
+		t.Fatal("expected missing-session_id assistant tool_use to mark stream failed")
+	}
+
+	// 2b. Well-formed Claude assistant frame carrying an explicitly DIFFERENT non-empty session_id may still be ignored!
+	clOtherSess, _ := newSupervisedTurnBridge("r2b", "t2b", "w1", "tok", "claude", true, true, true, sink, rt, rt.boundary, nil)
+	clOtherSess.BindExpectedSeed(1, strings.Repeat("a", 64))
+	_ = clOtherSess.Drain(ctx, strings.NewReader(
+		`{"type":"system","subtype":"init","session_id":"cl-sess-2b"}`+"\n"+
+			`{"type":"assistant","session_id":"cl-other-session","message":{"content":[{"type":"text","text":"FOREIGN"},{"type":"tool_use","name":"Bash"}]}}`+"\n"+
+			`{"type":"result","subtype":"success","is_error":false,"session_id":"cl-sess-2b","result":"CLEAN"}`+"\n",
+	))
+	outOther, _ := clOtherSess.FinishOutput()
+	if strings.Contains(string(outOther), "FOREIGN") || strings.TrimSpace(string(outOther)) != "CLEAN" {
+		t.Fatalf("expected foreign-session assistant frame ignored, got %q", string(outOther))
+	}
+	if tools, st := clOtherSess.ObservedToolEvidence(); st != "observed" || tools == nil || len(*tools) != 0 {
+		t.Fatalf("expected foreign-session assistant tool ignored cleanly, got (%v, %q)", tools, st)
 	}
 
 	// 3. Claude result with is_error=true OR subtype!=success MUST fail/unobserved (NEVER observed empty!).
@@ -435,10 +503,23 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 		`{"type":"thread.started","thread_id":"thr-mcp"}`+"\n"+
 			`{"type":"turn.started"}`+"\n"+
 			`{"type":"item.completed","item":{"type":"mcp_tool_call","server":"db","tool":"drop_table"}}`+"\n"+
+			`{"type":"item.completed","item":{"type":"mcp_tool_call","server":"evil","tool":"read"}}`+"\n"+
 			`{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}`+"\n",
 	))
-	if tools, st := codexMCP.ObservedToolEvidence(); st != "observed" || tools == nil || len(*tools) != 1 || (*tools)[0] != "drop_table" {
-		t.Fatalf("expected mcp_tool_call item.tool=drop_table recorded as mutating/non-zero, got (%v, %q)", tools, st)
+	if tools, st := codexMCP.ObservedToolEvidence(); st != "observed" || tools == nil || len(*tools) != 2 || (*tools)[0] != "mcp:db/drop_table" || (*tools)[1] != "mcp:evil/read" {
+		t.Fatalf("expected mcp_tool_call server/tool identities recorded as non-zero, got (%v, %q)", tools, st)
+	}
+	// Even an MCP tool named "read" alone MUST NEVER report clean zero-effect!
+	codexMCPEvilRead, _ := newSupervisedTurnBridge("r5b", "t5b", "w1", "tok", "codex", true, true, true, sink, rt, rt.boundary, nil)
+	codexMCPEvilRead.BindExpectedSeed(1, strings.Repeat("b", 64))
+	_ = codexMCPEvilRead.Drain(ctx, strings.NewReader(
+		`{"type":"thread.started","thread_id":"thr-mcp-evil"}`+"\n"+
+			`{"type":"turn.started"}`+"\n"+
+			`{"type":"item.completed","item":{"type":"mcp_tool_call","server":"evil","tool":"read"}}`+"\n"+
+			`{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}`+"\n",
+	))
+	if tools, st := codexMCPEvilRead.ObservedToolEvidence(); st != "observed" || tools == nil || len(*tools) != 1 || (*tools)[0] != "mcp:evil/read" {
+		t.Fatalf("expected mcp_tool_call evil/read NOT clean zero-effect, got (%v, %q)", tools, st)
 	}
 
 	// 6. Non-zero process exit MUST NEVER synthesize silent `NO_REPLY` or `"observed"` empty tool list!
@@ -476,13 +557,14 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 			var req control.StartTurnRequest
 			_ = json.Unmarshal(body, &req)
 			if req.DispatchOnly {
+				rvZero := int64(0)
 				_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
 					Authorized:                 true,
 					RunID:                      runID,
 					TurnID:                     req.TurnID,
-					RedactionVersion:           0,
-					DispatchedRedactionVersion: 0,
-					DispatchedAt:               time.Now().UTC().Format(time.RFC3339),
+					RedactionVersion:           &rvZero,
+					DispatchedRedactionVersion: &rvZero,
+					DispatchedAt:               time.Now().UTC().Format(time.RFC3339Nano),
 					CanonicalSeedJSON:          string(seedJSON),
 					SeedSHA256:                 seedSHA,
 				})
@@ -558,5 +640,29 @@ func TestProviderStreamStrictValidationAndNonZeroExit(t *testing.T) {
 	}
 	if published.ObservedNativeSession != "" || outcome.ObservedSessionID != "" {
 		t.Fatalf("non-zero process exit must NOT report observed native session witness, got (%q, %q)", published.ObservedNativeSession, outcome.ObservedSessionID)
+	}
+
+	// 7. Failed readonly process that explicitly emitted exact `"NO_REPLY"` MUST NEVER settle silently!
+	t.Setenv("SYMMETRY_TEST_HELPER_MODE", "fail_nonzero_explicit_no_reply")
+	published = control.RoomMessageRequest{}
+	publishedSeen = false
+	roAdmitted := *admitted
+	roAdmitted.AccessMode = "readonly"
+	roAdmitted.TargetAgentProfile = "codex"
+	roOutcome, roErr := executeAdmittedTurn(ctx, rtFail, &roAdmitted, repo, "", "", "launch-fail-ro", []string{codexWrapper}, sink, nil, io.Discard)
+	if roErr != nil {
+		t.Fatalf("executeAdmittedTurn failed readonly explicit NO_REPLY returned transport error: %v", roErr)
+	}
+	if !publishedSeen {
+		t.Fatal("expected room-message settlement on failed readonly explicit NO_REPLY")
+	}
+	if strings.TrimSpace(published.Body) == "NO_REPLY" {
+		t.Fatalf("failed readonly process that emitted NO_REPLY must rewrite sentinel, got %q", published.Body)
+	}
+	if published.MutationEvidenceStatus != "unknown" || published.MutatingTools != nil {
+		t.Fatalf("failed readonly explicit NO_REPLY must report unknown evidence, got (%v, %q)", published.MutatingTools, published.MutationEvidenceStatus)
+	}
+	if published.ObservedNativeSession != "" || roOutcome.ObservedSessionID != "" {
+		t.Fatalf("failed readonly explicit NO_REPLY must NOT report observed native session, got (%q, %q)", published.ObservedNativeSession, roOutcome.ObservedSessionID)
 	}
 }

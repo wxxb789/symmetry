@@ -782,11 +782,18 @@ func validateDispatchReceipt(receipt *control.StartTurnReceipt, runID, turnID st
 	if strings.TrimSpace(receipt.TurnID) != turnID {
 		return fmt.Errorf("dispatch receipt turn_id mismatch: got %q want %q", receipt.TurnID, turnID)
 	}
-	if receipt.RedactionVersion != expectedRV || receipt.DispatchedRedactionVersion != expectedRV {
-		return fmt.Errorf("dispatch receipt redaction_version mismatch: got (%d,%d) want %d", receipt.RedactionVersion, receipt.DispatchedRedactionVersion, expectedRV)
+	if receipt.RedactionVersion == nil || receipt.DispatchedRedactionVersion == nil {
+		return errors.New("dispatch receipt missing redaction_version or dispatched_redaction_version")
 	}
-	if strings.TrimSpace(receipt.DispatchedAt) == "" {
+	if *receipt.RedactionVersion != expectedRV || *receipt.DispatchedRedactionVersion != expectedRV {
+		return fmt.Errorf("dispatch receipt redaction_version mismatch: got (%d,%d) want %d", *receipt.RedactionVersion, *receipt.DispatchedRedactionVersion, expectedRV)
+	}
+	dispatchedAt := strings.TrimSpace(receipt.DispatchedAt)
+	if dispatchedAt == "" {
 		return errors.New("dispatch receipt missing dispatched_at")
+	}
+	if _, err := time.Parse(time.RFC3339Nano, dispatchedAt); err != nil {
+		return fmt.Errorf("dispatch receipt invalid dispatched_at timestamp %q: %w", dispatchedAt, err)
 	}
 	if strings.TrimSpace(receipt.CanonicalSeedJSON) == "" {
 		return errors.New("dispatch receipt missing canonical_seed_json")

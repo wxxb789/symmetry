@@ -484,13 +484,14 @@ func TestIntegratedDirtySwitchIntoBAndConsentedSnapshotImport(t *testing.T) {
 			startTurnReceipt = stReq.SeedReceipt
 			startTurnCalled = true
 			if stReq.DispatchOnly {
+				rvZero := int64(0)
 				_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
 					Authorized:                 true,
 					RunID:                      runIDFromPath,
 					TurnID:                     stReq.TurnID,
-					RedactionVersion:           0,
-					DispatchedRedactionVersion: 0,
-					DispatchedAt:               time.Now().UTC().Format(time.RFC3339),
+					RedactionVersion:           &rvZero,
+					DispatchedRedactionVersion: &rvZero,
+					DispatchedAt:               time.Now().UTC().Format(time.RFC3339Nano),
 					CanonicalSeedJSON:          canonicalSeedByRun[runIDFromPath],
 					SeedSHA256:                 expectedSeedSHAs[runIDFromPath],
 					ObservedRoomSeq:            0,

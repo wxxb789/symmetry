@@ -259,13 +259,14 @@ func TestDispatchOnlyQuarantineOrderingBeforeAndAfterDispatch(t *testing.T) {
 					if !quarantineBeforeDispatch {
 						roomRV = 1
 					}
+					rv := dispatchedRV
 					_ = json.NewEncoder(w).Encode(control.StartTurnReceipt{
 						Authorized:                 true,
 						RunID:                      runID,
 						TurnID:                     req.TurnID,
-						RedactionVersion:           dispatchedRV,
-						DispatchedRedactionVersion: dispatchedRV,
-						DispatchedAt:               time.Now().UTC().Format(time.RFC3339),
+						RedactionVersion:           &rv,
+						DispatchedRedactionVersion: &rv,
+						DispatchedAt:               time.Now().UTC().Format(time.RFC3339Nano),
 						CanonicalSeedJSON:          string(seedJSON),
 						SeedSHA256:                 seedSHA,
 						ObservedRoomSeq:            0,

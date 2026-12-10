@@ -214,20 +214,26 @@ defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
   end
 
   defp apply_operation(:start_turn, model, world) do
+    turn_id = "turn-#{model.counter}"
+
+    base_attrs = %{
+      turn_id: turn_id,
+      steer_mode: "native_mid_turn",
+      redaction_version: 0,
+      runtime_epoch: 0,
+      claim_id: world.run1.claim_id,
+      generation: 1
+    }
+
     {:ok, _receipt} =
-      Workrooms.start_turn(world.run1.run_id, run_credential(world.run1), %{
-        turn_id: "turn-#{model.counter}",
-        steer_mode: "native_mid_turn",
-        redaction_version: 0,
-        runtime_epoch: 0,
-        claim_id: world.run1.claim_id,
-        generation: 1
-      })
+      Workrooms.start_turn(world.run1.run_id, run_credential(world.run1), Map.put(base_attrs, :dispatch_only, true))
+
+    {:ok, _receipt} = Workrooms.start_turn(world.run1.run_id, run_credential(world.run1), base_attrs)
 
     observed =
       Repo.one!(from(r in "runs", where: r.id == type(^world.run1.run_id, :binary_id), select: r.observed_room_seq))
 
-    bump(%{model | active_turn: "turn-#{model.counter}", observed: observed})
+    bump(%{model | active_turn: turn_id, observed: observed})
   end
 
   defp apply_operation(operation, model, world) when operation in [:post_mention, :post_default] do

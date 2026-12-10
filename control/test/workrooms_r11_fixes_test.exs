@@ -315,6 +315,62 @@ defmodule SymmetryControl.Workrooms.R11FixesTest do
                claim_id: adm_q3["claim_id"],
                generation: adm_q3["generation"]
              })
+
+    # Idempotent replay of the already-active turn succeeds without a fresh dispatch marker.
+    assert {:ok, %{replayed: true, turn_id: "turn-q3-first"}} =
+             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+               turn_id: "turn-q3-first",
+               steer_mode: "unsupported",
+               seed_room_seq: adm_q3["seed_room_seq"],
+               seed_receipt: %{
+                 "run_id" => adm_q3["run_id"],
+                 "turn_id" => "turn-q3-first",
+                 "seed_room_seq" => adm_q3["seed_room_seq"],
+                 "seed_sha256" => adm_q3["seed_sha256"]
+               },
+               redaction_version: adm_q3["redaction_version"],
+               claim_id: adm_q3["claim_id"],
+               generation: adm_q3["generation"]
+             })
+
+    # Settle turn-q3-first -> run stays `running` with `active_turn_id == nil`.
+    # Attempting a SECOND turn on the running run WITHOUT `dispatch_only` MUST reject `:dispatch_required`!
+    {:ok, _settled} =
+      Workrooms.publish_reply(room_q3, adm_q3["run_id"], q3_cred, %{
+        turn_id: "turn-q3-first",
+        body: "first turn done",
+        claim_id: adm_q3["claim_id"],
+        generation: adm_q3["generation"]
+      })
+
+    assert {:error, :dispatch_required} =
+             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+               turn_id: "turn-q3-second-no-dispatch",
+               steer_mode: "unsupported",
+               redaction_version: adm_q3["redaction_version"],
+               claim_id: adm_q3["claim_id"],
+               generation: adm_q3["generation"]
+             })
+
+    # Committing `dispatch_only` for the second turn then permits activation cleanly.
+    assert {:ok, %{authorized: true, turn_id: "turn-q3-second"}} =
+             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+               turn_id: "turn-q3-second",
+               steer_mode: "unsupported",
+               redaction_version: adm_q3["redaction_version"],
+               dispatch_only: true,
+               claim_id: adm_q3["claim_id"],
+               generation: adm_q3["generation"]
+             })
+
+    assert {:ok, %{replayed: false, turn_id: "turn-q3-second"}} =
+             Workrooms.start_turn(adm_q3["run_id"], q3_cred, %{
+               turn_id: "turn-q3-second",
+               steer_mode: "unsupported",
+               redaction_version: adm_q3["redaction_version"],
+               claim_id: adm_q3["claim_id"],
+               generation: adm_q3["generation"]
+             })
   end
 
   test "P2-05 & P1-R10-01: silent NO_REPLY, held_draft, and invalid session IDs", ctx do

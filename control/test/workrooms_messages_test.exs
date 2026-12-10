@@ -306,13 +306,29 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
     assert {:ok, silent} =
              Workrooms.publish_reply(room, ro_run.run_id, run_credential(ro_run), %{
                turn_id: ro_turn.turn_id,
-               body: "  NO_REPLY  "
+               body: "  NO_REPLY  ",
+               mutation_evidence_status: "observed"
              })
 
     assert silent.silent == true
     assert silent.event == nil
     assert silent.room_seq == 0
     assert Repo.one(from(w in "workrooms", where: w.id == type(^room, :binary_id), select: w.room_seq)) == 0
+
+    # P1-11: Readonly NO_REPLY with unobserved/unknown evidence MUST NOT settle silently!
+    ro_turn_unobs = start_turn(ro_run, %{turn_id: "ro-unobserved"})
+
+    assert {:ok, ro_notice} =
+             Workrooms.publish_reply(room, ro_run.run_id, run_credential(ro_run), %{
+               turn_id: ro_turn_unobs.turn_id,
+               body: "NO_REPLY",
+               mutation_evidence_status: "unknown"
+             })
+
+    refute ro_notice.silent
+    assert ro_notice.event["kind"] == "system_notice"
+    assert ro_notice.event["payload"]["notice"] == "readonly_no_reply_unverified_evidence"
+    assert ro_notice.event["payload"]["evidence_verified"] == false
 
     writer_run = run(ctx.instance, ctx.user, room, %{target_agent_profile: "codex", access_mode: "writer"})
     writer_turn = start_turn(writer_run)
