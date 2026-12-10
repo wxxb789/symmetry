@@ -286,7 +286,30 @@ export function Inspector(props: {
 
   const takeover = createMemo(() => view().commands().findLast((c) => c.kind === "take_driver" || c.kind === "pause_takeover"));
   const approvalCommand = createMemo(() => view().commands().findLast((c) => c.kind === "approve_tool"));
+  const approvalByRequestId = createMemo(() => {
+    const map = new Map<string, CommandEntry>();
+    for (const cmd of view().commands()) {
+      if (cmd.kind !== "approve_tool") continue;
+      if (cmd.status !== "pending" && cmd.status !== "unknown") continue;
+      const id = cmd.payload["approval_request_id"];
+      if (typeof id === "string") map.set(id, cmd);
+    }
+    return map;
+  });
   const isDriver = (): boolean => view().driver()?.driver_user_id === props.userId;
+
+  const submitApproval = (approvalId: string, decision: "approved" | "rejected"): void => {
+    const existing = approvalByRequestId().get(approvalId);
+    if (existing?.status === "pending") return;
+    if (existing?.status === "unknown") {
+      props.source.send(existing.kind, existing.payload, existing.clientMsgId);
+      return;
+    }
+    props.source.send("approve_tool", {
+      approval_request_id: approvalId,
+      decision,
+    });
+  };
 
   const togglePlanItem = (item: PlanItem): void => {
     const existing = pendingPlanByKey().get(item.item_key);
@@ -431,6 +454,12 @@ export function Inspector(props: {
                           : "tool";
                     const cmd = typeof req.payload["command"] === "string" ? req.payload["command"] : "";
                     const summary = typeof req.payload["summary"] === "string" ? req.payload["summary"] : "";
+                    const reqCmd = (): CommandEntry | undefined => approvalByRequestId().get(req.approval_id);
+                    const unknownDecision = (): string | null => {
+                      const entry = reqCmd();
+                      if (entry?.status !== "unknown") return null;
+                      return typeof entry.payload["decision"] === "string" ? entry.payload["decision"] : null;
+                    };
                     return (
                       <div class="flex flex-col gap-xs rounded-sm bg-surface p-sm milled-bevel">
                         <div class="flex items-baseline justify-between gap-sm font-mono text-mono-xs">
@@ -445,35 +474,44 @@ export function Inspector(props: {
                         </Show>
                         <div class="flex items-center justify-between gap-xs pt-xs">
                           <span class="text-label-xs text-ink-secondary">
-                            {isDriver() ? "Driver decision binds to this run/turn." : "Take Driver to approve or reject."}
+                            {unknownDecision() !== null
+                              ? `Previous ${unknownDecision() ?? "decision"} timed out — retry the original command to check its receipt.`
+                              : isDriver()
+                                ? "Driver decision binds to this run/turn."
+                                : "Take Driver to approve or reject."}
                           </span>
                           <div class="flex items-center gap-xs">
-                            <button
-                              type="button"
-                              disabled={!isDriver() || approvalCommand()?.status === "pending"}
-                              class="min-h-8 rounded-xs bg-primary px-sm text-label-xs font-semibold text-on-primary disabled:opacity-50"
-                              onClick={() =>
-                                props.source.send("approve_tool", {
-                                  approval_request_id: req.approval_id,
-                                  decision: "approved",
-                                })
+                            <Show
+                              when={reqCmd()?.status === "unknown"}
+                              fallback={
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={!isDriver() || reqCmd()?.status === "pending"}
+                                    class="min-h-8 rounded-xs bg-primary px-sm text-label-xs font-semibold text-on-primary disabled:opacity-50"
+                                    onClick={() => submitApproval(req.approval_id, "approved")}
+                                  >
+                                    Approve Tool
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!isDriver() || reqCmd()?.status === "pending"}
+                                    class="min-h-8 rounded-xs bg-surface-float px-sm text-label-xs text-rose milled-bevel disabled:opacity-50"
+                                    onClick={() => submitApproval(req.approval_id, "rejected")}
+                                  >
+                                    Reject Tool
+                                  </button>
+                                </>
                               }
                             >
-                              Approve Tool
-                            </button>
-                            <button
-                              type="button"
-                              disabled={!isDriver() || approvalCommand()?.status === "pending"}
-                              class="min-h-8 rounded-xs bg-surface-float px-sm text-label-xs text-rose milled-bevel disabled:opacity-50"
-                              onClick={() =>
-                                props.source.send("approve_tool", {
-                                  approval_request_id: req.approval_id,
-                                  decision: "rejected",
-                                })
-                              }
-                            >
-                              Reject Tool
-                            </button>
+                              <button
+                                type="button"
+                                class="min-h-8 rounded-xs bg-primary px-sm text-label-xs font-semibold text-on-primary"
+                                onClick={() => submitApproval(req.approval_id, "approved")}
+                              >
+                                {unknownDecision() === "rejected" ? "Retry Reject Tool" : "Retry Approve Tool"}
+                              </button>
+                            </Show>
                           </div>
                         </div>
                       </div>

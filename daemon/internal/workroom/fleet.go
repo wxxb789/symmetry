@@ -125,7 +125,30 @@ func (f *FleetClient) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = socket.Close() }()
+	var closeOnce sync.Once
+	closeSocket := func() {
+		closeOnce.Do(func() {
+			_ = socket.Close()
+		})
+	}
+
+	sessionDone := make(chan struct{})
+	var wg sync.WaitGroup
+	defer func() {
+		close(sessionDone)
+		closeSocket()
+		wg.Wait()
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		select {
+		case <-ctx.Done():
+			closeSocket()
+		case <-sessionDone:
+		}
+	}()
 
 	joinRef := f.nextRef()
 	topic := "fleet:" + f.TeamID
@@ -137,18 +160,26 @@ func (f *FleetClient) session(ctx context.Context) error {
 		return err
 	}
 
-	stopHB := make(chan struct{})
-	defer close(stopHB)
-	go f.heartbeat(stopHB, socket)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		f.heartbeat(ctx, sessionDone, socket)
+	}()
 
 	readTimeout := f.ReadTimeout
 	if readTimeout <= 0 {
 		readTimeout = 75 * time.Second
 	}
 	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		_ = socket.SetReadDeadline(time.Now().Add(readTimeout))
 		_, payload, err := socket.ReadMessage()
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return err
 		}
 		if err := f.handleFrame(joinRef, topic, payload); err != nil {
@@ -207,7 +238,7 @@ func (f *FleetClient) handleFrame(joinRef, expectedTopic string, payload []byte)
 	}
 }
 
-func (f *FleetClient) heartbeat(stop <-chan struct{}, socket Socket) {
+func (f *FleetClient) heartbeat(ctx context.Context, stop <-chan struct{}, socket Socket) {
 	hb := f.Heartbeat
 	if hb <= 0 {
 		hb = 25 * time.Second
@@ -216,6 +247,8 @@ func (f *FleetClient) heartbeat(stop <-chan struct{}, socket Socket) {
 	defer ticker.Stop()
 	for {
 		select {
+		case <-ctx.Done():
+			return
 		case <-stop:
 			return
 		case <-ticker.C:

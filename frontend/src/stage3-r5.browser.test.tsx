@@ -11,6 +11,10 @@ import { resetArchiveInvalidationBusForTests } from "./sessions/archive-invalida
 import { DreamingMemoryView, type LoadedRevisionsPage } from "./sessions/dreaming-memory.tsx";
 import SessionsPage from "./sessions/sessions-page.tsx";
 import { FIXTURE_USER } from "./workroom/fixture-workroom.tsx";
+import { WorkroomChannel } from "./lib/workroom-channel.ts";
+import { createWorkroomView, type WorkroomView } from "./lib/workroom-store.ts";
+import { Inspector } from "./workroom/inspector.tsx";
+import type { WorkroomSource } from "./workroom/source.ts";
 
 async function settle(ms = 120): Promise<void> {
   flush();
@@ -444,5 +448,93 @@ describe("Goal 0016 Stage 3 Round 5 browser verifications", () => {
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     unmount();
     host.remove();
+  });
+
+  it("reuses the original clientMsgId and payload when retrying a timed-out tool approval", async () => {
+    document.documentElement.dataset["theme"] = "light";
+    const channel = new WorkroomChannel({
+      join: () => undefined,
+      armGapTimer: () => undefined,
+      cancelGapTimer: () => undefined,
+      fetchGap: () => undefined,
+      fetchSwitch: () => undefined,
+    });
+    channel.connect();
+    channel.applyJoinReply({
+      mode: "snapshot",
+      cut_seq: 1,
+      redaction_version: 0,
+      recent_events: [],
+      finalized_turns: [],
+      active_turns: [],
+      contract_rev: 1,
+      driver: {
+        driver_user_id: FIXTURE_USER.id,
+        driver_revision: 1,
+        execution_mode: "co_working",
+        mode_generation: 1,
+      },
+      plan: null,
+      worktree_claim: null,
+      gdd_stage: null,
+      pending_approvals: [
+        {
+          approval_id: "0193ad10-0000-7000-8000-00000000a101",
+          run_id: "0193ad10-0000-7000-8000-00000000b101",
+          turn_id: "turn-01",
+          status: "pending",
+          payload: { tool: "shell", command: "rm -rf /tmp/x" },
+        },
+      ],
+    });
+
+    const sent: { kind: string; payload: Readonly<Record<string, unknown>>; id: string }[] = [];
+    let seq = 0;
+    const holder: { view: WorkroomView | null } = { view: null };
+    render(() => {
+      const view = createWorkroomView(channel);
+      holder.view = view;
+      const source: WorkroomSource = {
+        workroomId: "0193ad10-0000-7000-8000-00000000c101",
+        channel,
+        view,
+        state: () => "live",
+        send: (kind, payload, clientMsgId) => {
+          const id = clientMsgId ?? `cmd-${String(++seq)}`;
+          sent.push({ kind, payload, id });
+          channel.beginCommand(kind, id, payload);
+          view.sync();
+          return id;
+        },
+        history: () => Promise.resolve(null),
+      };
+      return <Inspector source={source} userId={FIXTURE_USER.id} tab="participants" onTab={() => undefined} />;
+    });
+    holder.view?.sync();
+    await settle(60);
+
+    await userEvent.click(screen.getByRole("button", { name: "Reject Tool" }));
+    await settle(60);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toEqual({
+      kind: "approve_tool",
+      payload: { approval_request_id: "0193ad10-0000-7000-8000-00000000a101", decision: "rejected" },
+      id: "cmd-1",
+    });
+
+    // Simulate command push timeout -> status becomes unknown.
+    channel.commandTimedOut("cmd-1");
+    holder.view?.sync();
+    await settle(60);
+
+    // Replacement Approve/Reject buttons are hidden; only same-ID retry for the original rejection is shown.
+    expect(screen.queryByRole("button", { name: "Approve Tool" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reject Tool" })).toBeNull();
+    const retryBtn = screen.getByRole("button", { name: "Retry Reject Tool" });
+    await userEvent.click(retryBtn);
+    await settle(60);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
   });
 });

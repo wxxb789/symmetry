@@ -118,3 +118,46 @@ func TestFleetClientJoinsTeamTopicWithInstanceToken(t *testing.T) {
 		t.Fatalf("expected phx_join on fleet:%s, got topic=%q event=%q", teamID, topic, event)
 	}
 }
+
+func TestFleetClientClosesSocketPromptlyOnContextCancel(t *testing.T) {
+	teamID := "0193ad10-0000-7000-8000-0000000000bb"
+	token := "sym_inst_0123456789abcdef0123456789abcdef"
+	sock := &fleetTestSocket{inCh: make(chan []byte, 8)}
+
+	client := NewFleetClient("https://control.example", token, teamID, func(_ context.Context, _ string, _ []string, _ http.Header) (Socket, error) {
+		return sock, nil
+	})
+	client.Heartbeat = 20 * time.Millisecond
+	client.ReadTimeout = 30 * time.Second
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancelWait()
+	if err := client.WaitInitialJoin(waitCtx); err != nil {
+		cancel()
+		t.Fatalf("WaitInitialJoin failed: %v", err)
+	}
+
+	// Cancel ctx without closing sock externally: FleetClient must close the socket
+	// and exit promptly rather than blocking on ReadMessage until ReadTimeout.
+	cancel()
+	select {
+	case err := <-done:
+		if err != context.Canceled {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	case <-time.After(1 * time.Second):
+		_ = sock.Close()
+		t.Fatal("FleetClient.Run did not exit promptly after context cancellation")
+	}
+
+	sock.mu.Lock()
+	closed := sock.closed
+	sock.mu.Unlock()
+	if !closed {
+		t.Fatal("expected FleetClient to close websocket on context cancellation")
+	}
+}
