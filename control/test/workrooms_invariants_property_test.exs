@@ -1,7 +1,8 @@
 defmodule SymmetryControl.Workrooms.InvariantsPropertyTest do
-  # The 1,000-run stateful property holds one sandbox owner for its whole runtime, so it needs a
-  # wider connection-ownership window than the 120 s default on a slow shared CI runner.
-  use SymmetryControl.DataCase, async: false, ownership_timeout: 600_000
+  # The 1,000-run stateful property holds one sandbox owner for its whole runtime, so its
+  # connection-ownership window must outlast the test's own 900 s budget; a shorter window
+  # expires mid-run and surfaces as an unrelated "cannot find ownership process" error.
+  use SymmetryControl.DataCase, async: false, ownership_timeout: 1_000_000
   use ExUnitProperties
 
   import Ecto.Query
