@@ -17,7 +17,9 @@ export default defineConfig({
   ...(toolCacheDir ? { cacheDir: path.join(toolCacheDir, "vite") } : {}),
   build: { outDir: "dist", emptyOutDir: true, target: "es2023" },
   server: {
+    host: "127.0.0.1",
     port: 5173,
+    strictPort: true,
     proxy: {
       "/portal/api": { target, changeOrigin: false },
       "/api/v2": { target, changeOrigin: false },

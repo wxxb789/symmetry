@@ -1,12 +1,10 @@
 {
   "name": "@symmetry/frontend",
+  "version": "0.0.0",
   "private": true,
-  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
-    "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --max-warnings 0 && eslint . --max-warnings 0",
     "test": "vitest run",
