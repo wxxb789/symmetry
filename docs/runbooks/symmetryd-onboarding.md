@@ -78,13 +78,19 @@ Useful flags:
 ## 5. Run the supervisor
 
 ```sh
-symmetryd status
+export SYMMETRY_CONTROL_URL=https://<PHX_HOST>
 symmetryd serve --interval 30s
 ```
 
 `serve` is the long-lived process: it syncs, heartbeats, and performs worktree/gate
-reconciliation until SIGTERM. `status` reports enrollment and local state without
-contacting Control.
+reconciliation until SIGTERM. It resolves the control endpoint from
+`SYMMETRY_CONTROL_URL`, which defaults to the loopback development value
+`http://127.0.0.1:4000`, and refuses to start when it differs from the persisted
+enrollment URL. Every subcommand that opens the enrolled runtime (`serve`, `recover`,
+`heartbeat`, `collect`, `mcp-proxy`, `worktree register`, `claim`, `launch`, `release`,
+`harness`, `workroom`, `gdd`) performs the same check. Export
+`SYMMETRY_CONTROL_URL=https://<PHX_HOST>` for all of them on a non-loopback control
+plane. `symmetryd status` reads only local enrollment state and needs no control URL.
 
 For a systemd host:
 
@@ -97,6 +103,7 @@ After=network-online.target
 User=symmetry
 StateDirectory=symmetry
 Environment=XDG_STATE_HOME=/var/lib/symmetry
+Environment=SYMMETRY_CONTROL_URL=https://<PHX_HOST>
 ExecStart=/usr/local/bin/symmetryd serve --interval 30s
 Restart=on-failure
 RestartSec=5
@@ -116,8 +123,10 @@ symmetryd recover
 
 `recover` requires an existing enrollment and replays the durable outbox effects plus
 worktree releases against the persisted Control URL. Each effect is acknowledged only
-after Control returns a schema-validated receipt. Passing `--control` is optional, but
-it must exactly match the persisted enrollment URL.
+after Control returns a schema-validated receipt. It opens the enrolled runtime as well,
+so a non-loopback control plane still needs the `SYMMETRY_CONTROL_URL=https://<PHX_HOST>`
+export from §5. Passing `--control` is optional, but it must exactly match the persisted
+enrollment URL.
 
 ## 7. Upgrade and troubleshoot
 
