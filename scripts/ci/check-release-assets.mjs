@@ -70,8 +70,7 @@ check(
 check(release.jobs?.containers?.permissions?.packages === "write", "release.yml containers need packages: write");
 check(release.jobs?.publish?.permissions?.contents === "write", "release.yml publish needs contents: write");
 check(
-  jobText(release.jobs?.publish).includes("ref_type == 'tag'") ||
-    String(release.jobs?.publish?.if ?? "").includes("ref_type == 'tag'"),
+  String(release.jobs?.publish?.if ?? "").includes("ref_type == 'tag'"),
   "release.yml must publish only from tag refs",
 );
 check(
@@ -79,7 +78,6 @@ check(
   "release.yml must push containers only from tag refs",
 );
 
-const ciText = read(".github/workflows/ci.yml");
 const ci = parse(".github/workflows/ci.yml");
 check(Array.isArray(ci.on?.pull_request) || typeof ci.on?.pull_request === "object", "ci.yml must run on pull_request");
 check(
@@ -105,7 +103,6 @@ for (const line of envExample.split(/\r?\n/)) {
   documented.set(match[1], { value: match[2].replace(/^["']|["']$/g, ""), commented: /^\s*#/.test(line) });
 }
 
-const composeText = read("compose.production.yaml");
 const compose = parse("compose.production.yaml");
 const composeVars = new Set();
 function collectInterpolations(node) {
@@ -139,20 +136,17 @@ const neverForwarded = new Set([
   "SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN",
   "SYMMETRY_TEST_ALLOW_HTTP_WEBHOOK",
 ]);
-const testOnly = new Set(["SYMMETRY_TEST_ALLOW_HTTP_WEBHOOK"]);
 const controlEnvironment = compose.services?.control?.environment ?? {};
 
 for (const name of runtimeVars) {
   const managed = imageManaged.has(name) || name.startsWith("POSTGRES_");
-  if (!managed && !testOnly.has(name)) {
-    check(documented.has(name), `.env.production.example does not document runtime variable ${name}`);
-  }
-  if (!managed && !neverForwarded.has(name)) {
-    check(
-      Object.hasOwn(controlEnvironment, name) && String(controlEnvironment[name]).includes(`\${${name}`),
-      `compose.production.yaml control service does not forward ${name}`,
-    );
-  }
+  if (managed) continue;
+  check(documented.has(name), `.env.production.example does not document runtime variable ${name}`);
+  if (neverForwarded.has(name)) continue;
+  check(
+    Object.hasOwn(controlEnvironment, name) && String(controlEnvironment[name]).includes(`\${${name}`),
+    `compose.production.yaml control service does not forward ${name}`,
+  );
 }
 
 for (const name of documented.keys()) {

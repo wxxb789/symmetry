@@ -103,16 +103,15 @@ jobs:
         run: |
           set -euo pipefail
           build_date="$(git show -s --format=%cI "$GITHUB_SHA")"
-          echo "build_date=${build_date}" >> "$GITHUB_OUTPUT"
-          latest="false"
           if [ "${{ github.ref_type }}" = "tag" ]; then
             version="${GITHUB_REF_NAME#v}"
-            echo "version=${version}" >> "$GITHUB_OUTPUT"
-            if [[ "$version" != *-* ]]; then latest="true"; fi
           else
             version="0.0.0-dev.${GITHUB_SHA::7}"
-            echo "version=${version}" >> "$GITHUB_OUTPUT"
           fi
+          echo "build_date=${build_date}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          latest="false"
+          if [ "${{ github.ref_type }}" = "tag" ] && [[ "$version" != *-* ]]; then latest="true"; fi
           echo "latest=${latest}" >> "$GITHUB_OUTPUT"
           control_tags="${CONTROL_IMAGE}:${version}"
           daemon_tags="${DAEMON_IMAGE}:${version}"

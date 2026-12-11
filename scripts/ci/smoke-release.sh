@@ -40,6 +40,17 @@ show_log() {
   tail -n 80 "$1" >&2 || true
 }
 
+assert_json_field() {
+  node -e '
+const [file, field, want] = process.argv.slice(1);
+const body = JSON.parse(require("node:fs").readFileSync(file, "utf8"));
+if (body[field] !== want) {
+  console.error("unexpected " + field, body);
+  process.exit(1);
+}
+' "$1" "$2" "$3" || fail "$4"
+}
+
 echo "== build control image (production release)"
 "${compose[@]}" build >"${log_dir}/control-build.log" 2>&1 || {
   show_log "${log_dir}/control-build.log"
@@ -84,13 +95,7 @@ migrate_exit="$(docker inspect --format '{{.State.ExitCode}}' "$migrate_id")"
 [ "$migrate_exit" = "0" ] || fail "SymmetryControl.Release.migrate() exited ${migrate_exit}"
 report "fresh PostgreSQL 18 migration exited 0"
 
-node -e '
-const body = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-if (body.status !== "ok") {
-  console.error("unexpected health payload", body);
-  process.exit(1);
-}
-' "${log_dir}/healthz.json" || fail "healthz payload is not {\"status\":\"ok\"}"
+assert_json_field "${log_dir}/healthz.json" status ok 'healthz payload is not {"status":"ok"}'
 report "/healthz answers ok"
 
 curl -fsS "${base}/portal" >"${log_dir}/portal.html" || fail "/portal did not answer 200"
@@ -104,13 +109,7 @@ report "/portal serves the built Solid 2.0 shell and assets"
 api_status="$(curl -s -o "${log_dir}/api-v1.json" -w '%{http_code}' \
   -X POST -H 'content-type: application/json' --data 'not-json' "${base}/api/v1/runs")"
 [ "$api_status" = "410" ] || fail "/api/v1/* answered ${api_status}, want 410"
-node -e '
-const body = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-if (body.error !== "protocol_retired") {
-  console.error("unexpected retirement payload", body);
-  process.exit(1);
-}
-' "${log_dir}/api-v1.json" || fail "/api/v1/* is not protocol_retired"
+assert_json_field "${log_dir}/api-v1.json" error protocol_retired "/api/v1/* is not protocol_retired"
 report "/api/v1/* answers 410 protocol_retired before parsing"
 
 "${compose[@]}" run -T --rm --no-deps \

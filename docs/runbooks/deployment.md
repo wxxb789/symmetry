@@ -79,11 +79,10 @@ insecure public origin, an unspecified Cloak key id, or a malformed key ring.
 docker compose -f compose.production.yaml --env-file .env.production config --quiet
 ```
 
-Then verify the resolved control environment contains the values you expect:
+Then review the rendered `control` environment in the resolved configuration:
 
 ```sh
-docker compose -f compose.production.yaml --env-file .env.production config \
-  | grep -A 80 '^  control:'
+docker compose -f compose.production.yaml --env-file .env.production config
 ```
 
 The `control-migrate` service runs `SymmetryControl.Release.migrate()` once and must
