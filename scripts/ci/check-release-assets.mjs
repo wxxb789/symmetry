@@ -91,6 +91,20 @@ check(
   publishRuns.includes("--prerelease"),
   "release.yml must publish pre-release tags as GitHub pre-releases",
 );
+const publishSteps = jobSteps(release.jobs?.publish);
+const releaseStep = publishSteps.find((step) => String(step.run ?? "").includes("gh release create"));
+check(Boolean(releaseStep), "release.yml publish does not create a GitHub Release");
+if (releaseStep) {
+  const releaseRun = String(releaseStep.run);
+  const releaseEnv = releaseStep.env ?? {};
+  const checkoutStep = publishSteps.some((step) => String(step.uses ?? "").startsWith("actions/checkout"));
+  check(
+    String(releaseEnv.GH_REPO ?? "") === "${{ github.repository }}" ||
+      checkoutStep ||
+      releaseRun.includes("--repo"),
+    "release.yml publish step must supply repository context (env GH_REPO: ${{ github.repository }}, a checkout step, or --repo) because gh release has no git remote in a download-only job",
+  );
+}
 const archiveTargets = [...targets].map((target) => target.replace("/", "_"));
 const archiveStep = jobSteps(release.jobs?.publish).find((step) =>
   archiveTargets.some((archive) => String(step.run ?? "").includes(archive)),
