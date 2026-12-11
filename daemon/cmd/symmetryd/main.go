@@ -32,7 +32,7 @@ import (
 // -ldflags "-X main.version=... -X main.commit=... -X main.buildDate=...".
 // A local source build keeps the development version and no commit metadata.
 var (
-	version   = "2.0.0-dev"
+	version   = "0.2.0-dev"
 	commit    = "unknown"
 	buildDate = "unknown"
 )

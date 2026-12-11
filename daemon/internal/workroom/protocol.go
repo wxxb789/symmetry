@@ -265,6 +265,23 @@ func decodeTurnStarted(raw json.RawMessage) (Turn, error) {
 	return started, nil
 }
 
+// decodeTurnEnded scans and strictly validates a live `run:turn_ended` frame against
+// the shared Draft 7 `workroom-live-frame` schema.
+func decodeTurnEnded(raw json.RawMessage) (Turn, error) {
+	normalizedBytes, normalizedVal, err := normalizeIntegralJSON(raw)
+	if err != nil {
+		return Turn{}, fmt.Errorf("scan turn end: %w", err)
+	}
+	if err := validateLiveFrame("run:turn_ended", normalizedVal); err != nil {
+		return Turn{}, fmt.Errorf("validate turn end: %w", err)
+	}
+	var ended Turn
+	if err := json.Unmarshal(normalizedBytes, &ended); err != nil {
+		return Turn{}, fmt.Errorf("decode turn end: %w", err)
+	}
+	return ended, nil
+}
+
 // decodeDiffUpdated scans and strictly validates a live `room:diff_updated` frame against
 // the shared Draft 7 `workroom-live-frame` schema (P2-06, P2-09).
 func decodeDiffUpdated(raw json.RawMessage) error {

@@ -6,12 +6,14 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -228,4 +230,121 @@ func TestDialAddressSuppliesDefaultPorts(t *testing.T) {
 			t.Errorf("dialAddress(%q) = %q, want %q", tc.rawURL, got, tc.want)
 		}
 	}
+}
+
+func TestWriteDeadlineTimesOutStalledPeer(t *testing.T) {
+	conn, peer := newBlockedPipeConn(50 * time.Millisecond)
+	defer peer.Close()
+	defer conn.Close()
+
+	start := time.Now()
+	err := conn.WriteText(make([]byte, 32))
+	if err == nil {
+		t.Fatal("expected stalled write to time out")
+	}
+	var netErr net.Error
+	if !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("expected timeout error, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("write blocked for %v", elapsed)
+	}
+}
+
+func TestWriteAndCloseBoundedOnStalledTCPPeer(t *testing.T) {
+	server := startStalledPeerServer(t)
+	conn := dialTestConn(t, server.URL)
+	conn.SetWriteTimeout(50 * time.Millisecond)
+
+	start := time.Now()
+	_ = conn.WriteText(make([]byte, 8<<20))
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("write blocked for %v", elapsed)
+	}
+
+	start = time.Now()
+	_ = conn.Close()
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("close blocked for %v", elapsed)
+	}
+}
+
+type signalingConn struct {
+	net.Conn
+	once    sync.Once
+	entered chan struct{}
+}
+
+func (c *signalingConn) Write(payload []byte) (int, error) {
+	c.once.Do(func() { close(c.entered) })
+	return c.Conn.Write(payload)
+}
+
+func TestCloseUnblocksInFlightStalledWrite(t *testing.T) {
+	clientPipe, peer := net.Pipe()
+	defer peer.Close()
+	transport := &signalingConn{Conn: clientPipe, entered: make(chan struct{})}
+	conn := &Conn{conn: transport, reader: bufio.NewReader(clientPipe), writeTimeout: 10 * time.Second}
+
+	writeDone := make(chan error, 1)
+	go func() { writeDone <- conn.WriteText(make([]byte, 64)) }()
+	select {
+	case <-transport.entered:
+	case <-time.After(time.Second):
+		t.Fatal("write did not enter the transport")
+	}
+
+	start := time.Now()
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("close blocked behind in-flight write for %v", elapsed)
+	}
+
+	select {
+	case err := <-writeDone:
+		if err == nil {
+			t.Fatal("expected the blocked write to fail after close")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("blocked write did not unblock after close")
+	}
+}
+
+func newBlockedPipeConn(writeTimeout time.Duration) (*Conn, net.Conn) {
+	client, peer := net.Pipe()
+	return &Conn{conn: client, reader: bufio.NewReader(client), writeTimeout: writeTimeout}, peer
+}
+
+func startStalledPeerServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := upgrade(w, r)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if tcp, ok := conn.(*net.TCPConn); ok {
+			_ = tcp.SetReadBuffer(4096)
+		}
+		<-release
+	}))
+	t.Cleanup(func() {
+		close(release)
+		server.Close()
+	})
+	return server
+}
+
+func dialTestConn(t *testing.T, serverURL string) *Conn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := Dial(ctx, "ws"+strings.TrimPrefix(serverURL, "http")+"/socket", nil, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	return conn
 }

@@ -21,7 +21,7 @@ func TestVersionOutput(t *testing.T) {
 	if err := run([]string{"version"}, &stdout, &stderr); err != nil {
 		t.Fatalf("version: %v", err)
 	}
-	if !strings.Contains(stdout.String(), "symmetryd 2.0.0") {
+	if !strings.Contains(stdout.String(), "symmetryd 0.2.0-dev") {
 		t.Fatalf("unexpected version output %q", stdout.String())
 	}
 }

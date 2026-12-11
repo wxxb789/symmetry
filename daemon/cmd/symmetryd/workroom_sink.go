@@ -192,6 +192,16 @@ func (s *workroomTimelineSink) TurnStarted(_ context.Context, runID, turnID stri
 	s.active[runID+":"+turnID] = workroom.Turn{RunID: runID, TurnID: turnID}
 }
 
+// TurnEnded drops the settled turn and its tentative chunk buffer immediately.
+func (s *workroomTimelineSink) TurnEnded(_ context.Context, runID, turnID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := runID + ":" + turnID
+	delete(s.active, key)
+	delete(s.chunks, key)
+	delete(s.chunkIncs, key)
+}
+
 func (s *workroomTimelineSink) ActiveTurns(_ context.Context, active []workroom.Turn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

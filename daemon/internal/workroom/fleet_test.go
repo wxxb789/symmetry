@@ -3,6 +3,8 @@ package workroom
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -159,5 +161,137 @@ func TestFleetClientClosesSocketPromptlyOnContextCancel(t *testing.T) {
 	sock.mu.Unlock()
 	if !closed {
 		t.Fatal("expected FleetClient to close websocket on context cancellation")
+	}
+}
+
+type fleetJoinThenEOFSocket struct {
+	mu       sync.Mutex
+	messages [][]byte
+	linger   time.Duration
+}
+
+func (s *fleetJoinThenEOFSocket) WriteText(payload []byte) error {
+	var frame []json.RawMessage
+	if err := json.Unmarshal(payload, &frame); err != nil || len(frame) < 4 {
+		return nil
+	}
+	var ref, topic, event string
+	if err := json.Unmarshal(frame[1], &ref); err != nil {
+		return nil
+	}
+	if err := json.Unmarshal(frame[2], &topic); err != nil {
+		return nil
+	}
+	if err := json.Unmarshal(frame[3], &event); err != nil || event != "phx_join" {
+		return nil
+	}
+	reply, err := json.Marshal([]any{ref, ref, topic, "phx_reply", map[string]any{"status": "ok", "response": map[string]any{}}})
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.messages = append(s.messages, reply)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *fleetJoinThenEOFSocket) ReadMessage() (int, []byte, error) {
+	s.mu.Lock()
+	if len(s.messages) == 0 {
+		linger := s.linger
+		s.mu.Unlock()
+		time.Sleep(linger)
+		return 0, nil, io.EOF
+	}
+	payload := s.messages[0]
+	s.messages = s.messages[1:]
+	s.mu.Unlock()
+	return 1, payload, nil
+}
+
+func (s *fleetJoinThenEOFSocket) Close() error                    { return nil }
+func (s *fleetJoinThenEOFSocket) SetReadDeadline(time.Time) error { return nil }
+
+func TestFleetClientRunResetsBackoffAfterHealthyJoin(t *testing.T) {
+	var mu sync.Mutex
+	attempts := 0
+	var starts []time.Time
+	client := NewFleetClient("http://127.0.0.1:4000", "tok", "0193ad10-0000-7000-8000-0000000000cc", func(context.Context, string, []string, http.Header) (Socket, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts++
+		starts = append(starts, time.Now())
+		if attempts <= 5 {
+			return nil, errors.New("dial refused")
+		}
+		return &fleetJoinThenEOFSocket{linger: 20 * time.Millisecond}, nil
+	})
+	client.MinBackoff = 5 * time.Millisecond
+	client.MaxBackoff = time.Second
+	client.HealthyResetAfter = 10 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+	waitFor(t, 5*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return attempts >= 7
+	})
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("run err = %v", err)
+	}
+
+	mu.Lock()
+	started := append([]time.Time(nil), starts...)
+	mu.Unlock()
+	if len(started) < 7 {
+		t.Fatalf("attempts = %d", len(started))
+	}
+	if gap := started[6].Sub(started[5]); gap > 100*time.Millisecond {
+		t.Fatalf("healthy join did not reset fleet backoff: attempt gap %v", gap)
+	}
+}
+
+func TestFleetClientRunKeepsBackingOffForEphemeralJoins(t *testing.T) {
+	var mu sync.Mutex
+	attempts := 0
+	var starts []time.Time
+	client := NewFleetClient("http://127.0.0.1:4000", "tok", "0193ad10-0000-7000-8000-0000000000dd", func(context.Context, string, []string, http.Header) (Socket, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts++
+		starts = append(starts, time.Now())
+		if attempts <= 5 {
+			return nil, errors.New("dial refused")
+		}
+		return &fleetJoinThenEOFSocket{}, nil
+	})
+	client.MinBackoff = 5 * time.Millisecond
+	client.MaxBackoff = 200 * time.Millisecond
+	client.HealthyResetAfter = time.Hour
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+	waitFor(t, 5*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return attempts >= 7
+	})
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("run err = %v", err)
+	}
+
+	mu.Lock()
+	started := append([]time.Time(nil), starts...)
+	mu.Unlock()
+	if len(started) < 7 {
+		t.Fatalf("attempts = %d", len(started))
+	}
+	if gap := started[6].Sub(started[5]); gap <= 100*time.Millisecond {
+		t.Fatalf("ephemeral fleet join reset backoff: attempt gap %v", gap)
 	}
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -28,9 +27,13 @@ type FleetClient struct {
 	MinBackoff  time.Duration
 	MaxBackoff  time.Duration
 	ReadTimeout time.Duration
+	// HealthyResetAfter is the minimum joined time before a disconnect resets
+	// reconnect backoff to MinBackoff; shorter sessions keep backing off.
+	HealthyResetAfter time.Duration
 
-	ref     atomic.Int64
-	writeMu sync.Mutex
+	ref      atomic.Int64
+	writeMu  sync.Mutex
+	joinedAt atomic.Pointer[time.Time]
 
 	joinReadyOnce sync.Once
 	joinReadyCh   chan struct{}
@@ -39,15 +42,16 @@ type FleetClient struct {
 // NewFleetClient constructs a Phoenix Presence client for `fleet:<teamID>`.
 func NewFleetClient(baseURL, token, teamID string, dial Dialer) *FleetClient {
 	return &FleetClient{
-		BaseURL:     baseURL,
-		Token:       token,
-		TeamID:      teamID,
-		Dial:        dial,
-		Heartbeat:   25 * time.Second,
-		MinBackoff:  500 * time.Millisecond,
-		MaxBackoff:  15 * time.Second,
-		ReadTimeout: 75 * time.Second,
-		joinReadyCh: make(chan struct{}),
+		BaseURL:           baseURL,
+		Token:             token,
+		TeamID:            teamID,
+		Dial:              dial,
+		Heartbeat:         25 * time.Second,
+		MinBackoff:        500 * time.Millisecond,
+		MaxBackoff:        15 * time.Second,
+		ReadTimeout:       75 * time.Second,
+		HealthyResetAfter: defaultHealthyResetAfter,
+		joinReadyCh:       make(chan struct{}),
 	}
 }
 
@@ -74,6 +78,12 @@ func (f *FleetClient) signalJoinReady() {
 	})
 }
 
+func (f *FleetClient) markJoined() {
+	now := time.Now()
+	f.joinedAt.Store(&now)
+	f.signalJoinReady()
+}
+
 // Run keeps `fleet:<team_id>` joined with exponential backoff until ctx is canceled.
 func (f *FleetClient) Run(ctx context.Context) error {
 	if strings.TrimSpace(f.TeamID) == "" {
@@ -82,41 +92,41 @@ func (f *FleetClient) Run(ctx context.Context) error {
 	if f.Dial == nil {
 		return errors.New("fleet presence client requires a websocket dialer")
 	}
-	backoff := f.MinBackoff
-	if backoff <= 0 {
-		backoff = 500 * time.Millisecond
+	minBackoff, maxBackoff := normalizeBackoff(f.MinBackoff, f.MaxBackoff, 500*time.Millisecond, 15*time.Second)
+	healthyAfter := f.HealthyResetAfter
+	if healthyAfter <= 0 {
+		healthyAfter = defaultHealthyResetAfter
 	}
-	maxBackoff := f.MaxBackoff
-	if maxBackoff < backoff {
-		maxBackoff = 15 * time.Second
-	}
+	backoff := minBackoff
 
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		err := f.session(ctx)
+		_ = f.session(ctx)
+		joinedAt := f.joinedAt.Swap(nil)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err == nil {
-			err = io.EOF
+		delay := backoff
+		if joinedAt != nil && time.Since(*joinedAt) >= healthyAfter {
+			delay = minBackoff
+			backoff = minBackoff
+		} else {
+			backoff = nextBackoff(backoff, minBackoff, maxBackoff)
 		}
-		timer := time.NewTimer(backoff)
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
 		case <-timer.C:
 		}
-		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
-		}
 	}
 }
 
 func (f *FleetClient) session(ctx context.Context) error {
+	f.joinedAt.Store(nil)
 	protocols := []string{"phoenix"}
 	if f.Token != "" {
 		protocols = append(protocols, AuthSubprotocol(f.Token))
@@ -133,6 +143,7 @@ func (f *FleetClient) session(ctx context.Context) error {
 	}
 
 	sessionDone := make(chan struct{})
+	heartbeatErr := make(chan error, 1)
 	var wg sync.WaitGroup
 	defer func() {
 		close(sessionDone)
@@ -163,7 +174,13 @@ func (f *FleetClient) session(ctx context.Context) error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		f.heartbeat(ctx, sessionDone, socket)
+		if err := f.heartbeat(ctx, sessionDone, socket); err != nil {
+			select {
+			case heartbeatErr <- err:
+			default:
+			}
+			closeSocket()
+		}
 	}()
 
 	readTimeout := f.ReadTimeout
@@ -177,6 +194,11 @@ func (f *FleetClient) session(ctx context.Context) error {
 		_ = socket.SetReadDeadline(time.Now().Add(readTimeout))
 		_, payload, err := socket.ReadMessage()
 		if err != nil {
+			select {
+			case hbErr := <-heartbeatErr:
+				return hbErr
+			default:
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -225,7 +247,7 @@ func (f *FleetClient) handleFrame(joinRef, expectedTopic string, payload []byte)
 			if reply.Status != "ok" {
 				return fmt.Errorf("fleet join rejected: %s", string(reply.Response))
 			}
-			f.signalJoinReady()
+			f.markJoined()
 		}
 		return nil
 	case "phx_error", "phx_close":
@@ -238,7 +260,7 @@ func (f *FleetClient) handleFrame(joinRef, expectedTopic string, payload []byte)
 	}
 }
 
-func (f *FleetClient) heartbeat(ctx context.Context, stop <-chan struct{}, socket Socket) {
+func (f *FleetClient) heartbeat(ctx context.Context, stop <-chan struct{}, socket Socket) error {
 	hb := f.Heartbeat
 	if hb <= 0 {
 		hb = 25 * time.Second
@@ -248,16 +270,16 @@ func (f *FleetClient) heartbeat(ctx context.Context, stop <-chan struct{}, socke
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-stop:
-			return
+			return nil
 		case <-ticker.C:
 			frame, err := json.Marshal([]any{nil, f.nextRef(), "phoenix", "heartbeat", map[string]any{}})
 			if err != nil {
-				return
+				return err
 			}
 			if err := f.writeRaw(socket, frame); err != nil {
-				return
+				return err
 			}
 		}
 	}

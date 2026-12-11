@@ -1,0 +1,8 @@
+{
+  "event": "run:turn_ended",
+  "payload": {
+    "run_id": "0193ad11-0000-7000-8000-000000000011",
+    "turn_id": "turn-1",
+    "outcome": "silent"
+  }
+}

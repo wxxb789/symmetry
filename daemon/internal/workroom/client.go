@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -41,47 +40,86 @@ type Client struct {
 	MinBackoff  time.Duration
 	MaxBackoff  time.Duration
 	ReadTimeout time.Duration
+	// HealthyResetAfter is the minimum joined time before a disconnect resets
+	// reconnect backoff to MinBackoff; shorter sessions keep backing off.
+	HealthyResetAfter time.Duration
 
-	mu      sync.Mutex
-	socket  Socket
-	joinRef string
-	pending map[string]chan replyResult
-	pullRef map[string]string
-	ref     atomic.Int64
-	cmdQ    *commandQueue
-	writeMu sync.Mutex
+	mu       sync.Mutex
+	socket   Socket
+	joinRef  string
+	pending  map[string]chan replyResult
+	pullRef  map[string]pullRefEntry
+	ref      atomic.Int64
+	cmdQ     *commandQueue
+	writeMu  sync.Mutex
+	joinedAt atomic.Pointer[time.Time]
 
 	joinReadyOnce sync.Once
 	joinReadyCh   chan struct{}
 }
 
+const (
+	maxCommandQueueSize      = 256
+	defaultHealthyResetAfter = 10 * time.Second
+)
+
+type pullRefEntry struct {
+	kind string
+	at   time.Time
+}
+
 // commandQueue decouples incoming supervisory commands from the single socket
 // read loop without a fixed channel capacity so a >128 command burst can NEVER
 // block the read loop that must deliver correlated `phx_reply` ACKs (P1-07).
+// `seen` covers both queued and executing ids until `complete` releases them.
+// `deferred` records skipped excess durable commands so the worker re-pulls
+// once the queue drains to half capacity.
 type commandQueue struct {
-	mu     sync.Mutex
-	items  []json.RawMessage
-	notify chan struct{}
-	closed bool
+	mu       sync.Mutex
+	items    []json.RawMessage
+	seen     map[string]struct{}
+	notify   chan struct{}
+	closed   bool
+	deferred bool
 }
 
 func newCommandQueue() *commandQueue {
-	return &commandQueue{notify: make(chan struct{}, 1)}
+	return &commandQueue{seen: map[string]struct{}{}, notify: make(chan struct{}, 1)}
 }
 
-func (q *commandQueue) push(raw json.RawMessage) {
-	copied := append(json.RawMessage(nil), raw...)
+func (q *commandQueue) push(raw json.RawMessage) error {
+	id, err := queuedCommandID(raw)
+	if err != nil {
+		return err
+	}
 	q.mu.Lock()
 	if q.closed {
 		q.mu.Unlock()
-		return
+		return nil
 	}
-	q.items = append(q.items, copied)
+	if id != "" {
+		if _, duplicate := q.seen[id]; duplicate {
+			q.mu.Unlock()
+			return nil
+		}
+	}
+	if len(q.items) >= maxCommandQueueSize {
+		// Control keeps un-ACKed commands durable; dropping the excess here
+		// bounds memory while a worker drains the accepted batch.
+		q.deferred = true
+		q.mu.Unlock()
+		return nil
+	}
+	q.items = append(q.items, append(json.RawMessage(nil), raw...))
+	if id != "" {
+		q.seen[id] = struct{}{}
+	}
 	q.mu.Unlock()
 	select {
 	case q.notify <- struct{}{}:
 	default:
 	}
+	return nil
 }
 
 func (q *commandQueue) pop(ctx context.Context) (json.RawMessage, bool) {
@@ -110,6 +148,28 @@ func (q *commandQueue) pop(ctx context.Context) (json.RawMessage, bool) {
 	}
 }
 
+// complete releases an executing command id so a later pull may retry it.
+func (q *commandQueue) complete(id string) {
+	if id == "" {
+		return
+	}
+	q.mu.Lock()
+	delete(q.seen, id)
+	q.mu.Unlock()
+}
+
+func (q *commandQueue) deferredPullReady() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.deferred && len(q.items) <= maxCommandQueueSize/2
+}
+
+func (q *commandQueue) clearDeferred() {
+	q.mu.Lock()
+	q.deferred = false
+	q.mu.Unlock()
+}
+
 func (q *commandQueue) close() {
 	q.mu.Lock()
 	q.closed = true
@@ -133,6 +193,9 @@ func (q *commandQueue) purgeQuarantined(targetSeq int64, targetEventID string) i
 	removed := 0
 	for _, raw := range q.items {
 		if commandReferencesQuarantined(raw, targetSeq, targetEventID) {
+			if id, err := queuedCommandID(raw); err == nil && id != "" {
+				delete(q.seen, id)
+			}
 			removed++
 			continue
 		}
@@ -143,6 +206,16 @@ func (q *commandQueue) purgeQuarantined(targetSeq int64, targetEventID string) i
 	}
 	q.items = kept
 	return removed
+}
+
+func queuedCommandID(raw json.RawMessage) (string, error) {
+	var meta struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return "", err
+	}
+	return meta.ID, nil
 }
 
 func commandReferencesQuarantined(raw json.RawMessage, targetSeq int64, targetEventID string) bool {
@@ -170,17 +243,19 @@ type replyResult struct {
 // NewClient builds a relay client for the configured control origin.
 func NewClient(baseURL, token, workroomID string, relay *Relay, dial Dialer) *Client {
 	return &Client{
-		BaseURL:     baseURL,
-		Token:       token,
-		WorkroomID:  workroomID,
-		Relay:       relay,
-		Dial:        dial,
-		Heartbeat:   30 * time.Second,
-		MinBackoff:  200 * time.Millisecond,
-		MaxBackoff:  5 * time.Second,
-		ReadTimeout: 60 * time.Second,
-		pending:     map[string]chan replyResult{},
-		joinReadyCh: make(chan struct{}),
+		BaseURL:           baseURL,
+		Token:             token,
+		WorkroomID:        workroomID,
+		Relay:             relay,
+		Dial:              dial,
+		Heartbeat:         30 * time.Second,
+		MinBackoff:        200 * time.Millisecond,
+		MaxBackoff:        5 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		HealthyResetAfter: defaultHealthyResetAfter,
+		pending:           map[string]chan replyResult{},
+		pullRef:           map[string]pullRefEntry{},
+		joinReadyCh:       make(chan struct{}),
 	}
 }
 
@@ -213,34 +288,71 @@ func (c *Client) signalJoinReady() {
 	})
 }
 
+func (c *Client) markJoined() {
+	now := time.Now()
+	c.joinedAt.Store(&now)
+	c.signalJoinReady()
+}
+
 // Run relays until the context is canceled.
 func (c *Client) Run(ctx context.Context) error {
-	backoff := c.MinBackoff
+	minBackoff, maxBackoff := normalizeBackoff(c.MinBackoff, c.MaxBackoff, 200*time.Millisecond, 5*time.Second)
+	healthyAfter := c.HealthyResetAfter
+	if healthyAfter <= 0 {
+		healthyAfter = defaultHealthyResetAfter
+	}
+	backoff := minBackoff
 	for {
-		err := c.session(ctx)
+		_ = c.session(ctx)
+		joinedAt := c.joinedAt.Swap(nil)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err == nil {
-			err = io.EOF
+
+		delay := backoff
+		if joinedAt != nil && time.Since(*joinedAt) >= healthyAfter {
+			delay = minBackoff
+			backoff = minBackoff
+		} else {
+			backoff = nextBackoff(backoff, minBackoff, maxBackoff)
 		}
 
-		timer := time.NewTimer(backoff)
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
 		case <-timer.C:
 		}
-
-		backoff *= 2
-		if backoff > c.MaxBackoff {
-			backoff = c.MaxBackoff
-		}
 	}
 }
 
+func normalizeBackoff(min, max, defaultMin, defaultMax time.Duration) (time.Duration, time.Duration) {
+	if min <= 0 {
+		min = defaultMin
+	}
+	if max < min {
+		max = defaultMax
+		if max < min {
+			max = min
+		}
+	}
+	return min, max
+}
+
+func nextBackoff(current, min, max time.Duration) time.Duration {
+	next := current * 2
+	if next > max {
+		return max
+	}
+	if next < min {
+		return min
+	}
+	return next
+}
+
 func (c *Client) session(ctx context.Context) error {
+	c.joinedAt.Store(nil)
 	cursor, version := int64(0), int64(0)
 	if c.Relay != nil {
 		cursor, version = c.Relay.Cursor(), c.Relay.RedactionVersion()
@@ -257,37 +369,34 @@ func (c *Client) session(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var closeOnce sync.Once
+	closeSocket := func() {
+		closeOnce.Do(func() {
+			_ = socket.Close()
+		})
+	}
 
 	c.mu.Lock()
 	c.socket = socket
 	c.joinRef = c.nextRef()
 	c.pending = map[string]chan replyResult{}
-	c.pullRef = map[string]string{}
+	c.pullRef = map[string]pullRefEntry{}
 	cmdQ := newCommandQueue()
 	c.cmdQ = cmdQ
 	joinRef := c.joinRef
 	c.mu.Unlock()
 
 	// P1-07: Execute supervisory commands on a dedicated worker goroutine draining an
-	// unbounded in-memory queue so the single socket read loop NEVER blocks on backlog
+	// in-memory queue so the single socket read loop NEVER blocks on backlog
 	// (>128 commands) while awaiting correlated `phx_reply` ACKs!
 	sessionCtx, cancelSession := context.WithCancel(ctx)
-	workerDone := make(chan struct{})
-	go func() {
-		defer close(workerDone)
-		for {
-			rawCmd, ok := cmdQ.pop(sessionCtx)
-			if !ok {
-				return
-			}
-			if c.Relay != nil {
-				_ = c.Relay.ApplyCommand(sessionCtx, rawCmd)
-			}
-		}
-	}()
-
+	sessionDone := make(chan struct{})
+	heartbeatErr := make(chan error, 1)
+	var wg sync.WaitGroup
 	defer func() {
 		cancelSession()
+		close(sessionDone)
+		closeSocket()
 		cmdQ.close()
 		c.mu.Lock()
 		c.socket = nil
@@ -296,10 +405,43 @@ func (c *Client) session(ctx context.Context) error {
 			close(ch)
 			delete(c.pending, ref)
 		}
-		c.pullRef = map[string]string{}
 		c.mu.Unlock()
-		_ = socket.Close()
-		<-workerDone
+		wg.Wait()
+		c.mu.Lock()
+		c.pullRef = map[string]pullRefEntry{}
+		c.mu.Unlock()
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		select {
+		case <-ctx.Done():
+			closeSocket()
+		case <-sessionDone:
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			rawCmd, ok := cmdQ.pop(sessionCtx)
+			if !ok {
+				return
+			}
+			if c.Relay != nil {
+				_ = c.Relay.ApplyCommand(sessionCtx, rawCmd)
+			}
+			if id, err := queuedCommandID(rawCmd); err == nil {
+				cmdQ.complete(id)
+			}
+			if cmdQ.deferredPullReady() {
+				if err := c.pull(socket, "pull_commands", "commands", map[string]any{}); err == nil {
+					cmdQ.clearDeferred()
+				}
+			}
+		}
 	}()
 
 	if err := c.writeFrame(joinRef, joinRef, "phx_join", map[string]any{
@@ -309,14 +451,30 @@ func (c *Client) session(ctx context.Context) error {
 		return err
 	}
 
-	stopHeartbeat := make(chan struct{})
-	defer close(stopHeartbeat)
-	go c.heartbeat(stopHeartbeat, socket)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := c.heartbeat(sessionCtx, socket); err != nil {
+			select {
+			case heartbeatErr <- err:
+			default:
+			}
+			closeSocket()
+		}
+	}()
 
 	for {
 		_ = socket.SetReadDeadline(time.Now().Add(c.ReadTimeout))
 		_, payload, err := socket.ReadMessage()
 		if err != nil {
+			select {
+			case hbErr := <-heartbeatErr:
+				return hbErr
+			default:
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return err
 		}
 
@@ -382,13 +540,14 @@ func (c *Client) handleFrame(ctx context.Context, joinRef string, payload []byte
 		return err
 	case "run:turn_started":
 		return c.Relay.TurnStarted(ctx, body)
+	case "run:turn_ended":
+		return c.Relay.TurnEnded(ctx, body)
 	case "run:command":
 		// P2-06: Strictly validate every live run:command frame before enqueuing.
 		if _, err := decodeCommand(body); err != nil {
 			return err
 		}
-		c.enqueueCommand(ctx, body)
-		return nil
+		return c.enqueueCommand(ctx, body)
 	case "room:diff_updated":
 		return decodeDiffUpdated(body)
 	default:
@@ -441,7 +600,7 @@ func (c *Client) handleReply(ctx context.Context, joinRef string, refRaw json.Ra
 		if ok {
 			delete(c.pending, ref)
 		}
-		pullKind, isPull := c.pullRef[ref]
+		pullEntry, isPull := c.pullRef[ref]
 		if isPull {
 			delete(c.pullRef, ref)
 		}
@@ -451,7 +610,7 @@ func (c *Client) handleReply(ctx context.Context, joinRef string, refRaw json.Ra
 			return nil
 		}
 		if reply.Status == "ok" && len(reply.Response) > 0 {
-			if isPull && pullKind == "events" {
+			if isPull && pullEntry.kind == "events" {
 				// P2-02 & P1-06: Apply authoritative timeline catch-up pull response without regressing newer live state.
 				if c.Relay != nil {
 					if err := c.Relay.ApplyPull(ctx, reply.Response); err != nil {
@@ -460,7 +619,9 @@ func (c *Client) handleReply(ctx context.Context, joinRef string, refRaw json.Ra
 				}
 				return nil
 			}
-			c.handlePulledCommands(ctx, reply.Response)
+			if err := c.handlePulledCommands(ctx, reply.Response); err != nil {
+				return err
+			}
 		}
 		if reply.Status == "error" {
 			return fmt.Errorf("workroom push rejected: %s", string(reply.Response))
@@ -472,57 +633,83 @@ func (c *Client) handleReply(ctx context.Context, joinRef string, refRaw json.Ra
 		return fmt.Errorf("workroom join rejected: %s", string(reply.Response))
 	}
 	if c.Relay == nil {
-		c.signalJoinReady()
+		c.markJoined()
 		return nil
 	}
 	if err := c.Relay.ApplyJoin(ctx, reply.Response); err != nil {
 		return err
 	}
-	c.signalJoinReady()
+	c.markJoined()
 	return nil
 }
 
-func (c *Client) heartbeat(stop <-chan struct{}, socket Socket) {
+func (c *Client) heartbeat(ctx context.Context, socket Socket) error {
 	ticker := time.NewTicker(c.Heartbeat)
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-stop:
-			return
+		case <-ctx.Done():
+			return nil
 		case <-ticker.C:
 			ref := c.nextRef()
 			frame, err := json.Marshal([]any{nil, ref, "phoenix", "heartbeat", map[string]any{}})
 			if err != nil {
-				return
+				return err
 			}
 			if err := c.writeRaw(socket, frame); err != nil {
-				return
+				return err
 			}
 			// Authoritative command pull on heartbeat so missed post-commit commands
 			// are recovered promptly without waiting for a reconnect (P1-07).
-			pullRef := c.nextRef()
-			c.mu.Lock()
-			if c.pullRef != nil {
-				c.pullRef[pullRef] = "commands"
+			if err := c.pull(socket, "pull_commands", "commands", map[string]any{}); err != nil {
+				return err
 			}
-			c.mu.Unlock()
-			_ = c.writeFrame(c.currentJoinRef(), pullRef, "pull_commands", map[string]any{})
 
 			// P2-02: Authoritative timeline catch-up pull on heartbeat to heal a lost final
 			// broadcast even when no subsequent room event ever arrives.
 			if c.Relay != nil {
-				eventsRef := c.nextRef()
-				c.mu.Lock()
-				if c.pullRef != nil {
-					c.pullRef[eventsRef] = "events"
-				}
-				c.mu.Unlock()
-				_ = c.writeFrame(c.currentJoinRef(), eventsRef, "pull_events", map[string]any{
+				if err := c.pull(socket, "pull_events", "events", map[string]any{
 					"after_seq":         c.Relay.Cursor(),
 					"redaction_version": c.Relay.RedactionVersion(),
-				})
+				}); err != nil {
+					return err
+				}
 			}
+		}
+	}
+}
+
+func (c *Client) pull(socket Socket, event, kind string, payload any) error {
+	ref := c.nextRef()
+	frame, err := json.Marshal([]any{c.currentJoinRef(), ref, "workroom:" + c.WorkroomID, event, payload})
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	c.mu.Lock()
+	if c.pullRef != nil {
+		c.prunePullRefLocked(now)
+		c.pullRef[ref] = pullRefEntry{kind: kind, at: now}
+	}
+	c.mu.Unlock()
+	if err := c.writeRaw(socket, frame); err != nil {
+		c.mu.Lock()
+		delete(c.pullRef, ref)
+		c.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+func (c *Client) prunePullRefLocked(now time.Time) {
+	ttl := 2 * c.Heartbeat
+	if ttl <= 0 {
+		ttl = 60 * time.Second
+	}
+	for ref, entry := range c.pullRef {
+		if now.Sub(entry.at) > ttl {
+			delete(c.pullRef, ref)
 		}
 	}
 }
@@ -617,33 +804,36 @@ func (c *Client) pushAndWait(ctx context.Context, event string, payload any) (js
 	}
 }
 
-func (c *Client) handlePulledCommands(ctx context.Context, response json.RawMessage) {
+func (c *Client) handlePulledCommands(ctx context.Context, response json.RawMessage) error {
 	if c.Relay == nil {
-		return
+		return nil
 	}
 	var pulled struct {
 		Commands []json.RawMessage `json:"commands"`
 	}
 	if err := json.Unmarshal(response, &pulled); err != nil {
-		return
+		return nil
 	}
 	for _, raw := range pulled.Commands {
-		c.enqueueCommand(ctx, raw)
+		if err := c.enqueueCommand(ctx, raw); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
-func (c *Client) enqueueCommand(ctx context.Context, raw json.RawMessage) {
+func (c *Client) enqueueCommand(ctx context.Context, raw json.RawMessage) error {
 	c.mu.Lock()
 	q := c.cmdQ
 	c.mu.Unlock()
 	if q == nil {
 		// Unit tests driving handleFrame directly without session(): execute inline only if no worker.
 		if c.Relay != nil {
-			_ = c.Relay.ApplyCommand(ctx, raw)
+			return c.Relay.ApplyCommand(ctx, raw)
 		}
-		return
+		return nil
 	}
-	q.push(raw)
+	return q.push(raw)
 }
 
 // AuthSubprotocol encodes a bearer token into Phoenix's `base64url.bearer.phx.<token>` subprotocol.

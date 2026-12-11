@@ -7,6 +7,7 @@
     {"$ref": "#/definitions/run_command_frame"},
     {"$ref": "#/definitions/run_token_delta_frame"},
     {"$ref": "#/definitions/run_turn_started_frame"},
+    {"$ref": "#/definitions/run_turn_ended_frame"},
     {"$ref": "#/definitions/room_diff_updated_frame"},
     {"$ref": "#/definitions/room_state_updated_frame"}
   ],
@@ -151,6 +152,25 @@
       "properties": {
         "event": {"const": "run:turn_started"},
         "payload": {"$ref": "#/definitions/run_turn_started_payload"}
+      }
+    },
+    "run_turn_ended_payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run_id", "turn_id", "outcome"],
+      "properties": {
+        "run_id": {"$ref": "#/definitions/uuid"},
+        "turn_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "outcome": {"type": "string", "enum": ["completed", "no_reply", "aborted", "failed"]}
+      }
+    },
+    "run_turn_ended_frame": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event", "payload"],
+      "properties": {
+        "event": {"const": "run:turn_ended"},
+        "payload": {"$ref": "#/definitions/run_turn_ended_payload"}
       }
     },
     "room_diff_updated_payload": {
