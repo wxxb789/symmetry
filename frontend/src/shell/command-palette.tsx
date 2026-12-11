@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { useNavigate } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, onSettled, useContext } from "solid-js";
+import { logout } from "../lib/auth.ts";
 import { fetchBoard } from "../lib/portal-api.ts";
 import { CommandMenu, type CommandEntry } from "../primitives/command.tsx";
 import { Dialog, DialogShortcut, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
@@ -18,9 +19,14 @@ const ENTRIES: readonly CommandEntry[] = [
   { value: "view:inspector", label: "Show or hide context inspector", group: "View", hint: "⌘I" },
   { value: "view:text-up", label: "Increase text size", group: "View" },
   { value: "view:text-down", label: "Decrease text size", group: "View" },
+  { value: "account:logout", label: "Sign out", group: "Account" },
 ];
 
-export function CommandPalette(props: { readonly workrooms?: readonly ActiveWorkroom[]; readonly liveLookup?: boolean }): JSX.Element {
+export function CommandPalette(props: {
+  readonly workrooms?: readonly ActiveWorkroom[];
+  readonly liveLookup?: boolean;
+  readonly onLogout?: () => Promise<void> | void;
+}): JSX.Element {
   const shell = useContext(ShellContext);
   const navigate = useNavigate();
   const controller = createDialogController();
@@ -111,6 +117,7 @@ export function CommandPalette(props: { readonly workrooms?: readonly ActiveWork
     else if (value === "view:inspector") shell.setInspectorOpen(!shell.inspectorOpen());
     else if (value === "view:text-up") shell.stepTextScale(0.05);
     else if (value === "view:text-down") shell.stepTextScale(-0.05);
+    else if (value === "account:logout") void (props.onLogout ?? logout)();
   };
 
   return (

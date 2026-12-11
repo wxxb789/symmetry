@@ -63,6 +63,7 @@ interface ManagedPortalSocket {
   readonly socket: Socket;
   readonly ensureConnected: () => Promise<boolean>;
   readonly refreshAndReconnect: () => Promise<boolean>;
+  readonly disconnect: () => void;
 }
 
 let shared: ManagedPortalSocket | null = null;
@@ -74,6 +75,8 @@ function createManagedPortalSocket(
   let currentToken: string | null = null;
   let expiresAtMs = 0;
   let inflight: Promise<boolean> | null = null;
+  let disconnected = false;
+  const isDisconnected = (): boolean => disconnected;
   const socket = createPortalSocket({
     ...socketOptions,
     params: () => (currentToken === null ? {} : { token: currentToken }),
@@ -81,10 +84,11 @@ function createManagedPortalSocket(
   const grantFresh = (): boolean => currentToken !== null && Date.now() + GRANT_REFRESH_SKEW_MS < expiresAtMs;
 
   const refresh = async (): Promise<boolean> => {
+    if (isDisconnected()) return false;
     if (inflight !== null) return inflight;
     inflight = fetchGrant()
       .then((grant) => {
-        if (grant === null) return false;
+        if (isDisconnected() || grant === null) return false;
         currentToken = grant.token;
         const parsed = Date.parse(grant.expires_at);
         expiresAtMs = Number.isFinite(parsed) ? parsed : Date.now() + 60_000;
@@ -97,37 +101,53 @@ function createManagedPortalSocket(
   };
 
   const ensureConnected = async (): Promise<boolean> => {
+    if (isDisconnected()) return false;
     if (socket.isConnected()) return true;
     if (!grantFresh()) {
       const ok = await refresh();
-      if (!ok) return false;
+      if (!ok || isDisconnected()) return false;
     }
-    if (!socket.isConnected()) socket.connect();
+    if (!isDisconnected() && !socket.isConnected()) socket.connect();
     return true;
   };
 
   const refreshAndReconnect = async (): Promise<boolean> => {
+    if (isDisconnected()) return false;
     if (!grantFresh()) {
       const ok = await refresh();
-      if (!ok) return false;
+      if (!ok || isDisconnected()) return false;
     }
-    if (!socket.isConnected()) socket.connect();
+    if (!isDisconnected() && !socket.isConnected()) socket.connect();
     return true;
   };
 
   socket.onError(() => {
-    if (!grantFresh()) void refresh();
+    if (!isDisconnected() && !grantFresh()) void refresh();
   });
   socket.onClose(() => {
-    if (!grantFresh()) void refresh();
+    if (!isDisconnected() && !grantFresh()) void refresh();
   });
 
-  return { socket, ensureConnected, refreshAndReconnect };
+  const disconnect = (): void => {
+    disconnected = true;
+    currentToken = null;
+    expiresAtMs = 0;
+    socket.disconnect();
+  };
+
+  return { socket, ensureConnected, refreshAndReconnect, disconnect };
 }
 
 export function sharedPortalSocket(): ManagedPortalSocket {
   shared ??= createManagedPortalSocket(() => fetchWsGrant());
   return shared;
+}
+
+/** Disconnects and resets the shared portal socket without creating one if unused. */
+export function disconnectSharedPortalSocket(): void {
+  const current = shared;
+  shared = null;
+  current?.disconnect();
 }
 
 /** Builds the Control channel push payload for one Workroom command. */

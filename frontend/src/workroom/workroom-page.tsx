@@ -132,18 +132,18 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
                           ? gddStage()
                             ? `${gddStage()?.stage ?? ""} (${gddStage()?.state ?? ""})`
                             : "active"
-                          : "Goal 0017"}
+                          : "idle"}
                       </span>
                     </div>
                     <div class="flex items-center justify-between rounded-xs bg-surface px-sm py-xs">
                       <span class="text-on-surface">PR Review Auto</span>
                       <span class="font-mono text-mono-xs text-ink-secondary">
-                        {driver()?.execution_mode === "pr_review_auto" ? "active" : "Goal 0017"}
+                        {driver()?.execution_mode === "pr_review_auto" ? "active" : "idle"}
                       </span>
                     </div>
                   </div>
                   <p class="pt-xs text-label-xs text-ink-secondary">
-                    Mode 2/3 autonomous dispatch activates once Goal 0017 endpoints are mounted; Pause &amp; Take Over is live now.
+                    Autonomous GDD and PR review runs can be interrupted at any time with Pause &amp; Take Over.
                   </p>
                 </div>
               </PopoverSurface>

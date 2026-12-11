@@ -1,8 +1,9 @@
 import * as v from "valibot";
-import { requestJson, setCsrfToken, type ApiError, type ApiResult } from "./api.ts";
+import { isGroupRevalidationError, requestJson, requestVoid, setCsrfToken, type ApiError, type ApiResult } from "./api.ts";
 import { portalPath } from "./portal-path.ts";
 import { decodeWire } from "./wire-json.ts";
 import { AuthSession, LoginStart, TokenResponse, type SessionUser } from "./wire-schemas.ts";
+import { disconnectSharedPortalSocket } from "./workroom-socket.ts";
 
 const PKCE_KEY = "symmetry:pkce";
 const DEFAULT_RETURN = "/portal/workrooms";
@@ -34,12 +35,35 @@ function safeReturnTo(path: string | null): string {
 
 /** Keeps the session's CSRF token for later writes and hands the user to the shell. */
 function openSession(result: ApiResult<v.InferOutput<typeof AuthSession>>): ApiResult<SessionUser> {
-  setCsrfToken(result.ok ? result.data.csrf_token : null);
-  return result.ok ? { ok: true, data: result.data.user } : result;
+  if (!result.ok) {
+    setCsrfToken(null);
+    return result;
+  }
+  if (result.data.group_revalidation_required === true) {
+    setCsrfToken(null);
+    return { ok: false, error: { kind: "http", status: 403, body: { error: "group_revalidation_required" } } };
+  }
+  setCsrfToken(result.data.csrf_token);
+  return { ok: true, data: result.data.user };
+}
+
+export function isSessionInvalidError(error: ApiError): boolean {
+  return (error.kind === "http" && error.status === 401) || isGroupRevalidationError(error);
 }
 
 export async function loadSession(signal?: AbortSignal): Promise<ApiResult<SessionUser>> {
   return openSession(await requestJson(AuthSession, "/portal/api/session", signal === undefined ? {} : { signal }));
+}
+
+/** Revokes the current portal session, clears local credentials and socket state, and navigates to `/portal/login`. */
+export async function logout(): Promise<void> {
+  try {
+    await requestVoid("/portal/api/logout", { method: "POST" });
+  } finally {
+    setCsrfToken(null);
+    disconnectSharedPortalSocket();
+    window.location.assign("/portal/login");
+  }
 }
 
 /** Starts the server login transaction and leaves for Entra; resolves only on failure. */

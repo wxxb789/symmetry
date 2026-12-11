@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { requestJson } from "./api.ts";
-import { completeLogin, loadSession, startLogin } from "./auth.ts";
+import { onGroupRevalidationRequired, requestJson, setCsrfToken } from "./api.ts";
+import { completeLogin, isSessionInvalidError, loadSession, logout, startLogin } from "./auth.ts";
+import { sharedPortalSocket } from "./workroom-socket.ts";
 import * as v from "valibot";
 
 const STATE = "s".repeat(43);
@@ -45,6 +46,7 @@ const authSession = {
 };
 
 afterEach(() => {
+  setCsrfToken(null);
   vi.unstubAllGlobals();
 });
 
@@ -93,5 +95,75 @@ describe("auth against the v2 Control contracts", () => {
     const calls = stubFetch({ "/portal/api/session": () => json(authSession) });
     expect(await loadSession()).toEqual({ ok: true, data: authSession.user });
     expect(calls).toEqual([{ url: "/portal/api/session", method: "GET", body: null }]);
+  });
+
+  it("treats group_revalidation_required: true on /portal/api/session as invalid and clears CSRF", async () => {
+    const calls = stubFetch({
+      "/portal/api/session": () => json({ ...authSession, group_revalidation_required: true }),
+      "/portal/api/logout": () => new Response(null, { status: 204 }),
+    });
+    setCsrfToken(CSRF);
+    const result = await loadSession();
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(isSessionInvalidError(result.error)).toBe(true);
+    await requestJson(v.unknown(), "/portal/api/logout", { method: "POST" });
+    expect(calls[1]?.csrf).toBeUndefined();
+  });
+
+  it("keeps the session valid when group_revalidation_required is false", async () => {
+    stubFetch({ "/portal/api/session": () => json({ ...authSession, group_revalidation_required: false }) });
+    expect(await loadSession()).toEqual({ ok: true, data: authSession.user });
+  });
+
+  it("notifies group-revalidation listeners on same-origin HTTP 403 group_revalidation_required", async () => {
+    stubFetch({ "/portal/api/inbox": () => json({ error: "group_revalidation_required" }, 403) });
+    let triggered = 0;
+    const unsubscribe = onGroupRevalidationRequired(() => {
+      triggered += 1;
+    });
+    const result = await requestJson(v.unknown(), "/portal/api/inbox");
+    unsubscribe();
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(isSessionInvalidError(result.error)).toBe(true);
+    expect(triggered).toBe(1);
+  });
+
+  it("logout posts with CSRF, clears CSRF, disconnects the shared socket, and navigates to /portal/login", async () => {
+    const { assigned } = stubBrowser();
+    const managed = sharedPortalSocket();
+    const disconnectSpy = vi.spyOn(managed.socket, "disconnect").mockImplementation(() => undefined);
+    setCsrfToken(CSRF);
+    const calls = stubFetch({
+      "/portal/api/logout": () => new Response(null, { status: 204 }),
+      "/portal/api/probe": () => json({ ok: true }),
+    });
+
+    await logout();
+
+    expect(calls[0]).toEqual({ url: "/portal/api/logout", method: "POST", body: null, csrf: CSRF });
+    expect(disconnectSpy).toHaveBeenCalledTimes(1);
+    expect(assigned).toEqual(["/portal/login"]);
+    // CSRF token must be cleared so subsequent writes do not reuse it.
+    await requestJson(v.unknown(), "/portal/api/probe", { method: "POST" });
+    expect(calls[1]?.csrf).toBeUndefined();
+  });
+
+  it("logout clears local CSRF, disconnects socket, and navigates even when /portal/api/logout returns 401 or fails", async () => {
+    const { assigned } = stubBrowser();
+    const managed = sharedPortalSocket();
+    const disconnectSpy = vi.spyOn(managed.socket, "disconnect").mockImplementation(() => undefined);
+    setCsrfToken(CSRF);
+    const calls = stubFetch({
+      "/portal/api/logout": () => json({ error: "unauthorized" }, 401),
+      "/portal/api/probe": () => json({ ok: true }),
+    });
+
+    await logout();
+
+    expect(calls[0]).toEqual({ url: "/portal/api/logout", method: "POST", body: null, csrf: CSRF });
+    expect(disconnectSpy).toHaveBeenCalledTimes(1);
+    expect(assigned).toEqual(["/portal/login"]);
+    await requestJson(v.unknown(), "/portal/api/probe", { method: "POST" });
+    expect(calls[1]?.csrf).toBeUndefined();
   });
 });

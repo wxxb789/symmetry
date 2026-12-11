@@ -17,6 +17,7 @@ const PATHS = {
   search: "M9 15a6 6 0 1 0 0-12 6 6 0 0 0 0 12zM17 17l-3.6-3.6",
   pause: "M7 5v10M13 5v10",
   text: "M4 6V4h12v2M10 4v12M7.5 16h5",
+  logOut: "M8 4H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3M12 7l3 3-3 3M15 10H8",
 } as const;
 
 export type IconName = keyof typeof PATHS;
