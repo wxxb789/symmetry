@@ -26,7 +26,7 @@ and `.harness/tests/ci-parity.test.ts` fail when jobs and groups diverge.
 | `control` | mix deps, dev compile, PostgreSQL 18 reset, mix test, prod compile, prod auth surface, runtime guards |
 | `daemon` | go vet, go test -race |
 | `daemon-windows` | Windows Job Object process-tree test |
-| `containers` | control and daemon image builds, full-stack release smoke |
+| `containers` | control and daemon image builds, full-stack release smoke, zero-human E2E toolchain + J1-J3 journeys |
 | `contracts` | Elixir deps, schema sync, TypeScript typecheck, contract tests, Draft 7 parity |
 | `frontend` | Solid 2 typecheck, lint, vitest, build |
 | `hygiene` | gofmt, tracked-file LF, real-YAML CI parity, strict typecheck, harness self-tests |
@@ -46,8 +46,11 @@ detail, and timings are slowest first.
 Every job installs its toolchain plus `oven-sh/setup-bun` pinned to
 `0c5077e51419868618aeaa5fe8019c62421857d6` (v2.2.0), then runs
 `bun run .harness/check.ts --group <name>`; no job restates an individual
-check. `--group hygiene` re-proves this by parsing `ci.yml` with `yaml` and
-rejecting disabled jobs/steps, `continue-on-error`, and restated commands.
+check. The only permitted conditional step is `actions/upload-artifact@v4`
+gated on `if: failure()` with no `run:` payload, used to publish E2E traces,
+screenshots, and container logs; `--group hygiene` re-proves this by parsing
+`ci.yml` with `yaml` and rejecting disabled jobs/steps, `continue-on-error`,
+restated commands, and any other artifact-upload condition.
 
 ## Self-tests
 

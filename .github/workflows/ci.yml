@@ -99,7 +99,7 @@ jobs:
       - run: bun run .harness/check.ts --group daemon-windows
 
   containers:
-    name: containers (Docker builds + release smoke)
+    name: containers (Docker builds + release smoke + full-stack E2E)
     runs-on: ubuntu-latest
     env:
       SYMMETRY_CONTROL_IMAGE: symmetry-control:ci
@@ -117,6 +117,15 @@ jobs:
           bun-version: "1.4.5"
 
       - run: bun run .harness/check.ts --group containers
+
+      - name: Upload E2E traces, screenshots and container logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: symmetry-e2e-artifacts
+          path: e2e/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
 
   contracts:
     name: contracts (Draft 7 parity)

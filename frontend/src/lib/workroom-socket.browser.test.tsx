@@ -344,8 +344,8 @@ describe("workroom socket adapter", () => {
   it("fetches a browser ws-grant before connecting and refreshes it after expiry on reconnect", async () => {
     server = new FakeServer();
     const grants = [
-      { token: "sym_ws_first_grant_0123456789abcdef", expires_at: new Date(Date.now() - 1000).toISOString() },
-      { token: "sym_ws_second_grant_0123456789abcdef", expires_at: new Date(Date.now() + 120_000).toISOString() },
+      { token: "sym_ws_first_grant_payload.0123456789abcdef", expires_at: new Date(Date.now() - 1000).toISOString() },
+      { token: "sym_ws_second_grant_payload.0123456789abcdef", expires_at: new Date(Date.now() + 120_000).toISOString() },
     ];
     let calls = 0;
     const connection = createRoot((dispose) => {
@@ -359,7 +359,7 @@ describe("workroom socket adapter", () => {
     const firstJoin = await until(() => server.joins[0]);
     expect(calls).toBe(1);
     expect(server.transports[0]?.endpoint).toContain("/socket/websocket");
-    expect(server.transports[0]?.endpoint).toContain("token=sym_ws_first_grant_0123456789abcdef");
+    expect(server.transports[0]?.endpoint).toContain("token=sym_ws_first_grant_payload.0123456789abcdef");
     server.reply(firstJoin, "ok", snapshot(1));
     await until(() => connection.channel.phase === "live");
 
@@ -367,7 +367,7 @@ describe("workroom socket adapter", () => {
     server.current.drop();
     const secondJoin = await until(() => server.joins[1]);
     expect(calls).toBeGreaterThanOrEqual(2);
-    expect(server.transports.at(-1)?.endpoint).toContain("token=sym_ws_second_grant_0123456789abcdef");
+    expect(server.transports.at(-1)?.endpoint).toContain("token=sym_ws_second_grant_payload.0123456789abcdef");
     server.reply(secondJoin, "ok", { mode: "delta", cut_seq: 1, redaction_version: 0, active_turns: [], events: [] });
     await until(() => connection.channel.phase === "live");
   });

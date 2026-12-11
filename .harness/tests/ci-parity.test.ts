@@ -46,6 +46,31 @@ test("mutations that weaken CI wiring fail the parity proof", async () => {
   );
   assert.ok((await verifyCiParity(disabledStep, { groups: GROUPS })).some((finding) => finding.includes("is conditional")));
 
+  const failureGatedCheckout = CI.replace(
+    "      - uses: actions/checkout@v4\n",
+    "      - uses: actions/checkout@v4\n        if: failure()\n",
+  );
+  assert.ok(
+    (await verifyCiParity(failureGatedCheckout, { groups: GROUPS })).some((finding) => finding.includes("is conditional")),
+  );
+
+  const uploadAlwaysRuns = CI.replace("        if: failure()\n", "        if: ${{ success() }}\n");
+  assert.ok(
+    (await verifyCiParity(uploadAlwaysRuns, { groups: GROUPS })).some((finding) =>
+      finding.includes("artifact upload must gate only on failure()"),
+    ),
+  );
+
+  const uploadWithRun = CI.replace(
+    "        uses: actions/upload-artifact@v4\n",
+    "        uses: actions/upload-artifact@v4\n        run: echo restated\n",
+  );
+  assert.ok(
+    (await verifyCiParity(uploadWithRun, { groups: GROUPS })).some((finding) =>
+      finding.includes("artifact upload declares a run command"),
+    ),
+  );
+
   const jobContinueOnError = CI.replace("\n  hygiene:\n", "\n  hygiene:\n    continue-on-error: true\n");
   assert.ok(
     (await verifyCiParity(jobContinueOnError, { groups: GROUPS })).some((finding) =>
