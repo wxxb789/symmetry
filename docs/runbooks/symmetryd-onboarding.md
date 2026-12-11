@@ -41,13 +41,18 @@ build reports `2.0.0-dev`.
 ## 3. State and credentials
 
 - State database: `$XDG_STATE_HOME/symmetry/v2/state.db`
-  (`%LOCALAPPDATA%\symmetry\v2\state.db` on Windows). Override per command with
-  `--state PATH`.
-- The 90-day `instance_token` lives in the OS credential store: Windows Credential
-  Manager, macOS Keychain (`security`), or Linux Secret Service (`secret-tool`). Only a
-  lookup reference and SHA-256 digest go into SQLite.
-- Headless CI hosts may opt into a `0600` file store with
-  `SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1`. Do not use it on a shared machine.
+  (`%LOCALAPPDATA%\symmetry\v2\state.db` on Windows), defaulting to
+  `$HOME/.local/state/symmetry/v2/state.db` when `XDG_STATE_HOME` is unset. Resolution
+  order, highest first: `--state PATH` on the command, `SYMMETRY_STATE_DB`,
+  `XDG_STATE_HOME`, Windows `%LOCALAPPDATA%`, `$HOME`. A relative path — including a
+  relative `--state` — resolves against the working directory, so pin absolute paths in
+  units and automation.
+- The 90-day `instance_token` lives in the OS credential store of the account that ran
+  `enroll`: Windows Credential Manager, macOS Keychain (`security`), or Linux Secret
+  Service (`secret-tool`). Only a lookup reference and SHA-256 digest go into SQLite.
+- Headless or non-interactive hosts may opt into a `0600` file store with
+  `SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1`; it lives under the same state root
+  (`…/symmetry/v2/secrets`). Do not use it on a shared machine.
 - Control URLs must use HTTPS. Plain `http://` is accepted only for loopback
   (`localhost`, `127.0.0.1`, `::1`) development.
 
@@ -56,6 +61,10 @@ build reports `2.0.0-dev`.
 ```sh
 symmetryd enroll --control https://<PHX_HOST>
 ```
+
+Run `enroll` as the account that will run `serve`. The instance token is written to that
+account's credential store, and `status`, `recover`, and `serve` must later resolve the
+same state database and the same credential store.
 
 For a dedicated automation runner (externally isolated profile, no personal vendor
 credentials):
@@ -67,12 +76,18 @@ symmetryd enroll --automation --control https://<PHX_HOST> --hostname <runner-na
 Enrollment prints a verification URL and a user code. Complete it in a browser as an
 authenticated team member; the daemon polls the Device Code Flow and redeems a delegated
 v2 API access token carrying `Instance.Enroll`. The enrolling user becomes the
-instance owner; `--automation` binds `instance_kind = 'automation'`.
+instance owner; `--automation` binds `instance_kind = 'automation'`. Finish the browser
+step within the command's 15-minute deadline; `enroll` exits non-zero if it does not.
 
 Useful flags:
 
-- `--instance-id <uuid>` — target a specific revoked instance id.
-- `--re-enroll` — explicit re-enrollment after Control revoked the identity.
+- `--re-enroll` — explicit re-enrollment after Control revoked the identity; it reuses
+  the persisted instance id, control URL, and `instance_kind` unless `--instance-id` or
+  `--automation` is passed explicitly.
+- `--instance-id <uuid>` — with `--re-enroll`, target a specific revoked instance id
+  instead of the persisted one. Without `--re-enroll` it is ignored.
+- `--control URL` — control base URL; omit on `--re-enroll` to reuse the persisted
+  enrollment URL.
 - `--state PATH` / `--hostname NAME` — override the local state path or reported hostname.
 
 ## 5. Run the supervisor
@@ -83,18 +98,77 @@ symmetryd serve --interval 30s
 ```
 
 `serve` is the long-lived process: it syncs, heartbeats, and performs worktree/gate
-reconciliation until SIGTERM. It resolves the control endpoint from
+reconciliation until SIGINT or SIGTERM. It resolves the control endpoint from
 `SYMMETRY_CONTROL_URL`, which defaults to the loopback development value
 `http://127.0.0.1:4000`, and refuses to start when it differs from the persisted
 enrollment URL. Every subcommand that opens the enrolled runtime (`serve`, `recover`,
 `heartbeat`, `collect`, `mcp-proxy`, `worktree register`, `claim`, `launch`, `release`,
-`harness`, `workroom`, `gdd`) performs the same check. Export
+`harness`, `workroom`, `gdd post-reviews`) performs the same check. Export
 `SYMMETRY_CONTROL_URL=https://<PHX_HOST>` for all of them on a non-loopback control
-plane. `symmetryd status` reads only local enrollment state and needs no control URL.
+plane. `status`, `worktree status`, `probe`, `gdd checkpoint`, and `gdd verify` need
+neither a control URL nor an enrollment.
 
-For a systemd host:
+One-shot subcommands run under a 15-minute deadline and exit `1` on the first error.
+`serve`, `collect` (including `--once`), `mcp-proxy`, `heartbeat --interval`, and
+`workroom relay` are not deadline-bounded; they run until SIGINT/SIGTERM.
+
+### 5.1 systemd user unit
+
+Enroll as the login user that owns the worktrees and the coding-agent CLIs, then install
+the unit for that same user. It sets no `User=` and no state directory, so `serve` opens
+exactly the database and credential store that `enroll`, `status`, and `recover` use for
+that account.
 
 ```ini
+# ~/.config/systemd/user/symmetryd.service
+[Unit]
+Description=Symmetry daemon
+
+[Service]
+Environment=SYMMETRY_CONTROL_URL=https://<PHX_HOST>
+ExecStart=/usr/local/bin/symmetryd serve --interval 30s
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now symmetryd
+systemctl --user status symmetryd
+loginctl enable-linger "$USER"   # keep it running without an interactive login
+```
+
+The unit runs as the enrolled user, so the token stays readable in that user's credential
+store. Without an interactive login the Linux Secret Service keyring is normally locked;
+such a host needs the `0600` file store instead: add
+`Environment=SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1` to `[Service]` **and** export the
+same variable for `enroll`, `recover`, and every other subcommand that opens the runtime.
+Both sides must select the same store. The user manager inherits nothing from your shell:
+if you exported `XDG_STATE_HOME`, `SYMMETRY_STATE_DB`, or
+`SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE` while enrolling, add the identical `Environment=`
+line to `[Service]`; otherwise `serve` resolves another database or store and exits
+`daemon is not enrolled`.
+
+### 5.2 Dedicated service account
+
+A system unit runs as another account with no Secret Service session, so it must pin one
+state directory with `XDG_STATE_HOME` and use the file store on a host you do not share.
+Repeat the same variable on every manual command — a unit that resolves a different
+database makes `serve` exit `daemon is not enrolled` and restart-loop under
+`Restart=on-failure`.
+
+```sh
+sudo install -d -o symmetry -m 0755 /var/lib/symmetry
+sudo -u symmetry env XDG_STATE_HOME=/var/lib/symmetry \
+  SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1 \
+  symmetryd enroll --control https://<PHX_HOST>
+```
+
+```ini
+# /etc/systemd/system/symmetryd.service
 [Unit]
 Description=Symmetry daemon
 After=network-online.target
@@ -103,6 +177,7 @@ After=network-online.target
 User=symmetry
 StateDirectory=symmetry
 Environment=XDG_STATE_HOME=/var/lib/symmetry
+Environment=SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1
 Environment=SYMMETRY_CONTROL_URL=https://<PHX_HOST>
 ExecStart=/usr/local/bin/symmetryd serve --interval 30s
 Restart=on-failure
@@ -112,10 +187,21 @@ RestartSec=5
 WantedBy=multi-user.target
 ```
 
-Run it as the same OS user that owns the worktrees and the installed coding-agent CLIs;
-machine-local credentials are only usable in that user's context.
+`XDG_STATE_HOME=/var/lib/symmetry` resolves the database to
+`/var/lib/symmetry/symmetry/v2/state.db` and the file store to
+`/var/lib/symmetry/symmetry/v2/secrets`. Check and recover with the same variable:
+
+```sh
+sudo -u symmetry env XDG_STATE_HOME=/var/lib/symmetry symmetryd status
+sudo -u symmetry env XDG_STATE_HOME=/var/lib/symmetry \
+  SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1 SYMMETRY_CONTROL_URL=https://<PHX_HOST> \
+  symmetryd recover
+```
 
 ## 6. After a crash or restart
+
+Stop the supervisor first — `systemctl --user stop symmetryd` for §5.1 or
+`sudo systemctl stop symmetryd` for §5.2 — so SQLite keeps a single writer, then:
 
 ```sh
 symmetryd recover
@@ -123,15 +209,34 @@ symmetryd recover
 
 `recover` requires an existing enrollment and replays the durable outbox effects plus
 worktree releases against the persisted Control URL. Each effect is acknowledged only
-after Control returns a schema-validated receipt. It opens the enrolled runtime as well,
-so a non-loopback control plane still needs the `SYMMETRY_CONTROL_URL=https://<PHX_HOST>`
-export from §5. Passing `--control` is optional, but it must exactly match the persisted
-enrollment URL.
+after Control returns a schema-validated receipt, and the command exits non-zero when an
+effect, a worktree release, or a collector replay fails. It opens the enrolled runtime as
+well, so a non-loopback control plane still needs the
+`SYMMETRY_CONTROL_URL=https://<PHX_HOST>` export from §5; without it the runtime open
+fails after the outbox replay. `--control` is only a consistency check — optional, and it
+must match the persisted enrollment URL (a trailing `/` is ignored) — and it does not
+replace the export.
+With a different state path, `recover` resolves a database without an enrollment and
+prints `daemon is not enrolled`, so §5.2 must repeat its `XDG_STATE_HOME` here. When the
+collector is configured (`--config`/`--roots`/`--repo`, or `SYMMETRY_COLLECT_CONFIG`/
+`SYMMETRY_COLLECT_ROOTS`), `recover` also replays the collector outbox; pass the same
+`--collector-state` value the unit uses.
 
 ## 7. Upgrade and troubleshoot
 
 - Stop `serve`, back up the state database, replace the binary, then run `status` before
   restarting `serve`.
+- `symmetryd status` prints `not enrolled` and still exits `0`; read its output, not its
+  exit code, when checking enrollment.
+- `daemon is not enrolled` from `serve` or `recover` means the command resolved a
+  different state database or the account has no enrollment. Compare its
+  `$XDG_STATE_HOME`/`SYMMETRY_STATE_DB`/`--state` with §3 and re-run `status` as the
+  service account.
+- `control URL … does not match enrolled control URL …` means `SYMMETRY_CONTROL_URL`
+  differs from the URL stored at enrollment; fix the export, not the database.
+- A unit stuck in `Restart=on-failure` normally repeats one of those errors. Read
+  `journalctl --user -u symmetryd` (§5.1) or `journalctl -u symmetryd` (§5.2) before
+  editing the unit.
 - `symmetryd version` mismatch after an upgrade means the service is still running the
   old binary; restart the unit.
 - Enrollment fails on a non-loopback HTTP control URL: use HTTPS.
@@ -139,4 +244,4 @@ enrollment URL.
   policy that permits it); there is no numeric-PID fallback.
 - Lease diagnostics report clock skew; synchronize the host with NTP.
 - `symmetryd probe --timeout 5s` prints the observed coding-agent capability matrix as
-  JSON without starting supervision.
+  JSON without starting supervision. `5s` is the maximum; larger values are rejected.
