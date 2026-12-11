@@ -134,7 +134,7 @@ export class E2eStack {
     return result;
   }
 
-  /** Verifies the Docker VM kernel floor and prepares the two production images. */
+  /** Verifies the Docker VM kernel floor, then builds (or verifies) the two production images. */
   async preflight(): Promise<void> {
     const info = await runCommand("docker", ["info", "--format", "{{.KernelVersion}}"], { timeoutMs: 60_000 });
     if (info.code !== 0) {
@@ -155,9 +155,21 @@ export class E2eStack {
     await this.ensureImage(DAEMON_IMAGE, join(REPO_ROOT, "docker", "daemon.Dockerfile"));
   }
 
+  /**
+   * Builds the production image from this checkout by default so the suite never validates a
+   * stale build. `E2E_SKIP_BUILD=1` opts into reusing prebuilt images (the `containers` gate sets
+   * it after building them from the same checkout) and fails fast when either image is missing.
+   */
   private async ensureImage(image: string, dockerfile: string): Promise<void> {
-    const inspect = await runCommand("docker", ["image", "inspect", image], { timeoutMs: 60_000 });
-    if (inspect.code === 0) return;
+    if (process.env["E2E_SKIP_BUILD"] === "1") {
+      const inspect = await runCommand("docker", ["image", "inspect", image], { timeoutMs: 60_000 });
+      if (inspect.code === 0) return;
+      throw new Error(
+        `E2E_SKIP_BUILD=1 requires the prebuilt image ${JSON.stringify(image)} but docker image inspect failed; ` +
+          `build it with "docker build --file ${relative(REPO_ROOT, dockerfile)} --tag ${image} ." ` +
+          "or unset E2E_SKIP_BUILD to let the harness build it",
+      );
+    }
     process.stdout.write(`[e2e] building ${image} from ${relative(REPO_ROOT, dockerfile)}\n`);
     await runChecked("docker", ["build", "--file", dockerfile, "--tag", image, "."], {
       cwd: REPO_ROOT,

@@ -23,6 +23,9 @@ function e2eEnv(context: HarnessContext): NodeJS.ProcessEnv {
     SYMMETRY_CONTROL_IMAGE: controlImage(context),
     SYMMETRY_DAEMON_IMAGE: daemonImage(context),
     E2E_ARTIFACT_DIR: path.join(e2eDir(context), "artifacts"),
+    // The image checks above just built these exact images from this checkout; the journeys
+    // must not rebuild them, and E2E fails fast if either image is missing.
+    E2E_SKIP_BUILD: "1",
   };
 }
 
