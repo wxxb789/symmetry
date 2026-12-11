@@ -232,6 +232,8 @@ defmodule SymmetryControlWeb.WorkroomChannel do
         # silently drop post-reconnect chunks!
         case authorize_and_advance_chunk(socket, run_id, turn_id, chunk_seq) do
           {:ok, %{incarnation: inc, reset: reset?}} ->
+            socket = assign(socket, :has_published_chunk, true)
+
             frame = %{
               run_id: run_id,
               turn_id: turn_id,
@@ -267,7 +269,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
                   })
                 end
 
-                {:reply, :ok, assign(socket, :has_published_chunk, true)}
+                {:reply, :ok, socket}
             end
 
           {:error, {:chunk_seq_gap, expected}} ->

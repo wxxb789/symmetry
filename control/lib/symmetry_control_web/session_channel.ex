@@ -2,10 +2,10 @@ defmodule SymmetryControlWeb.SessionChannel do
   @moduledoc """
   Credential-bound WebSocket surface.
 
-  Every join and every client message re-runs the same use-time credential check as HTTP,
-  including lease expiry for run tokens and bounded group age. An independent timer repeats
-  the check while the socket is idle, and revocation broadcasts `disconnect` to the
-  credential's socket topic so an idle socket cannot outlive its credential.
+  `join/3` runs the same use-time credential check as HTTP, including lease expiry for
+  run tokens and bounded group age. `SymmetryControlWeb.UserSocketTransport` revalidates
+  every frame and repeats the check on its transport timer; the channel subscribes to
+  its credential's socket topic so a revocation `disconnect` closes it immediately.
   """
 
   use Phoenix.Channel
