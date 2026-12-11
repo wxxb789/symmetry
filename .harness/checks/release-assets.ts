@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { parse as parseYaml } from "yaml";
+import { verifyWorkflowActionPins } from "../lib/ci-parity.ts";
 import { at, isRecord, records, strings, text } from "../lib/shape.ts";
+import type { Check } from "../lib/types.ts";
 
 export interface ReleaseAuditResult {
   failures: string[];
@@ -16,7 +17,7 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
 
   const read = (relativePath: string): string => readFileSync(resolve(repoRoot, relativePath), "utf8");
   const parse = (relativePath: string): Record<string, unknown> => {
-    const document: unknown = parseYaml(read(relativePath), { merge: true });
+    const document: unknown = Bun.YAML.parse(read(relativePath));
     check(isRecord(document), `${relativePath} is not a YAML mapping`);
     return isRecord(document) ? document : {};
   };
@@ -35,6 +36,7 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
   };
 
   const release = parse(".github/workflows/release.yml");
+  failures.push(...verifyWorkflowActionPins("release.yml", release));
   const triggers = release.on;
   check(isRecord(triggers), "release.yml must declare on:");
   const triggerRecord = isRecord(triggers) ? triggers : {};
@@ -336,3 +338,18 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     summary: `release assets: OK (${composeVars.size} compose vars, ${runtimeVars.size} runtime vars, ${targets.size} targets)`,
   };
 }
+
+const checks: Check[] = [
+  {
+    id: "release.assets",
+    title: "release workflows, artifact matrix and production env parity",
+    group: "release",
+    run(context) {
+      const { failures, summary } = auditRelease(context.root);
+      if (failures.length > 0) throw new Error(failures.join("\n"));
+      return { status: "PASS", detail: summary };
+    },
+  },
+];
+
+export default checks;

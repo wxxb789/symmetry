@@ -2,7 +2,7 @@
 
 One entrypoint decides whether the tree passes: `bun run .harness/check.ts`.
 Strict TypeScript runs on Bun 1.4.5; `tsc --noEmit -p tsconfig.harness.json`
-proves the harness types.
+proves harness types.
 
 ## Commands
 
@@ -13,68 +13,59 @@ bun run .harness/check.ts --list             # groups, ids, titles
 bun run .harness/check.ts --json             # {schema_version: 1, ok, partial, checks}
 pnpm check                                   # root alias for the full gate
 bun test ./.harness/tests                    # harness self-tests
-node node_modules/typescript/bin/tsc --noEmit -p tsconfig.harness.json
+bun x tsc --noEmit -p tsconfig.harness.json  # harness typecheck
 ```
 
 ## Groups
 
-Each group matches exactly one `.github/workflows/ci.yml` job; the parity check
-and `.harness/tests/ci-parity.test.ts` fail when jobs and groups diverge.
+Each group matches one `.github/workflows/ci.yml` job; `hygiene.ci-parity` and
+`.harness/tests/ci-parity.test.ts` fail if jobs and groups diverge.
 
 | Group | Checks |
 | --- | --- |
 | `control` | mix deps, dev compile, PostgreSQL 18 reset, mix test, prod compile, prod auth surface, runtime guards |
 | `daemon` | go vet, go test -race |
 | `daemon-windows` | Windows Job Object process-tree test |
-| `containers` | control and daemon image builds, full-stack release smoke, zero-human E2E toolchain + J1-J6 journeys |
+| `containers` | control and daemon image builds, TS+Bun release smoke, zero-human E2E toolchain + J1-J6 journeys |
 | `contracts` | Elixir deps, schema sync, TypeScript typecheck, contract tests, Draft 7 parity |
 | `frontend` | Solid 2 typecheck, lint, vitest, build, Playwright Chromium + vitest browser suite |
-| `hygiene` | gofmt, tracked-file LF, real-YAML CI parity, strict typecheck, harness self-tests |
+| `hygiene` | gofmt, tracked-file LF, lockfile hygiene, SHA-pinned CI parity, gitleaks, typecheck, self-tests |
 | `release` | release workflow, artifact matrix and production env audit |
 
 ## Verdicts
 
-Statuses: `PASS`, `FAIL`, `SKIP`, `BOUNDARY`. Every check is required, so a
-`SKIP`/`BOUNDARY` is rewritten to `FAIL` before reporting. Zero executed checks
-is `FAIL`. Output ends in `GATE: PASS`, `GATE: PASS (partial: ...)` (only for
-declared optional checks; none exist today) or `GATE: FAIL`. Exit codes: `0`
-pass, `1` check failure, `2` usage or harness error. Failures print bounded
-detail, and timings are slowest first.
+Statuses: `PASS`, `FAIL`, `SKIP`, `BOUNDARY`. Checks are required by default, so
+`SKIP`/`BOUNDARY` rewrites to `FAIL` unless declared optional (`hygiene.secrets`
+is optional locally when `gitleaks` is absent, and `FAIL` under `CI=true`). Zero
+executed checks always fails (`GATE: FAIL`). Output ends in `GATE: PASS`,
+`GATE: PASS (partial: ...)`, or `GATE: FAIL`. Exit codes: `0` pass, `1` failure,
+`2` usage/harness error. Failures are bounded and timings print slowest first.
 
 ## CI wiring
 
-Every job installs its toolchain plus `oven-sh/setup-bun` pinned to
-`0c5077e51419868618aeaa5fe8019c62421857d6` (v2.2.0), then runs
-`bun run .harness/check.ts --group <name>`; no job restates an individual
-check. The only permitted conditional step is `actions/upload-artifact@v4`
-gated on `if: failure()` with no `run:` payload, used to publish E2E traces,
-screenshots, and container logs; `--group hygiene` re-proves this by parsing
-`ci.yml` with `yaml` and rejecting disabled jobs/steps, `continue-on-error`,
-restated commands, and any other artifact-upload condition.
+Every job installs its toolchain plus SHA-pinned actions (`oven-sh/setup-bun`
+1.4.5) and runs `bun run .harness/check.ts --group <name>`; no job restates an
+individual check. The only conditional step allowed is SHA-pinned
+`actions/upload-artifact` gated on `if: failure()` with no `run:` payload.
+`hygiene.ci-parity` parses workflows via `Bun.YAML.parse` and enforces exact
+group parity, SHA-pinned `uses:`, and no `continue-on-error` or disabled jobs.
 
-## Self-tests
+## Self-tests and dependencies
 
-`bun test ./.harness/tests` (also part of `--group hygiene`) covers CWD
-independence (repo root, subdirectory, `$TEMP`), `--list`, the JSON schema, exit
-code `2` invocations, required-set rewriting, zero-executed failure, Windows
-`PATHEXT`/shim/metacharacter handling, the LF check, and must-fail CI mutations.
-
-## Dependencies and waivers
-
-The harness has no own lockfile. `yaml`, `typescript` and `@types/node` come
-from the existing root `devDependencies`; `yaml` is loaded by dynamic import so
-management-only jobs do not need it. `release.ts` imports the release-asset
-audit lazily for the same reason. `.harness/waivers/` does not exist: every
-check is required. `jscpd`/`.jscpd.json` remain optional local duplication
-tooling; no group runs them.
+`bun test ./.harness/tests` (parallel `bun:test`) verifies CWD independence
+(root, subdir, `$TEMP`), `--list`, `--json`, exit `2` usage errors, required-set
+rewriting, zero-executed failure, empty EOL failure, lockfile hygiene, gitleaks
+local/CI policy, `dockerProblem` memoization, Windows `PATHEXT`/batch/timeout
+tree-kill, and must-fail CI mutations. The harness uses Bun built-ins
+(`Bun.spawn`, `Bun.which`, `Bun.YAML.parse`, `Bun.file`) and root `typescript` +
+`@types/node` with no separate lockfile. `.harness/waivers/` does not exist;
+`.gitleaks.toml` holds repo-owned secret-scan allowlist paths.
 
 ## Platform limits
 
-- `control` needs Elixir 1.20/OTP 29 and PostgreSQL 18; `containers` needs a
-  running Docker daemon; `daemon-windows` reports `BOUNDARY` off Windows, which
-  the required verdict rewrites to `FAIL` instead of certifying a POSIX run.
-- Missing tools surface as `SKIP` and then `FAIL` for required checks.
-- Windows runs never use a shell: executables resolve through `PATHEXT`,
-  `.cmd`/`.bat` arguments reject metacharacters, and timed-out subprocess trees
-  are killed with `taskkill /T /F`. Child output is normalized to LF.
-- Linux CI is not Windows evidence. The Windows job runs the Job Object test.
+- `control` needs Elixir 1.20/OTP 29 + PostgreSQL 18; `containers` needs Docker;
+  `daemon-windows` returns `BOUNDARY` off Windows (rewritten to `FAIL`).
+- Windows runs never invoke a shell: executables resolve via `Bun.which`/
+  `PATHEXT`, `.cmd`/`.bat` arguments reject metacharacters, stdio uses temp
+  files, and timed-out trees are killed with `taskkill /T /F` + `windowsHide`.
+- Linux CI is not Windows evidence; `daemon-windows` runs on `windows-latest`.

@@ -23,8 +23,9 @@ export function verdict(results: CheckRecord[], required: readonly string[] = re
     return { ...entry, detail: entry.detail ?? "" };
   });
   const partial = rewritten.filter((entry) => !requiredIDs.has(entry.id) && entry.status !== "PASS").map((entry) => entry.id);
+  const executed = rewritten.filter((entry) => entry.status === "PASS" || entry.status === "FAIL").length;
   const ok =
-    rewritten.length > 0 &&
+    executed > 0 &&
     rewritten.every((entry) =>
       requiredIDs.has(entry.id)
         ? entry.status === "PASS"
@@ -53,6 +54,8 @@ export async function executeChecks(
   context: HarnessContext,
   { required }: { required?: readonly string[] } = {},
 ): Promise<Verdict> {
+  const requiredIDs =
+    required ?? checks.filter((check) => !check.optional).map((check) => check.id);
   const results: CheckRecord[] = [];
   for (const check of checks) {
     const startedAt = performance.now();
@@ -70,7 +73,7 @@ export async function executeChecks(
       ms: performance.now() - startedAt,
     });
   }
-  return verdict(results, required);
+  return verdict(results, requiredIDs);
 }
 
 function seconds(ms: number): string {
@@ -105,10 +108,10 @@ export function renderHuman({ title = "gate", results, ok, partial }: { title?: 
     lines.push("", "Timing (slowest first):");
     for (const entry of timed) lines.push(`  ${seconds(entry.ms).padStart(5)}  ${entry.id}`);
   }
-  if (results.length === 0) lines.push("", "no checks executed");
   const passed = results.filter((entry) => entry.status === "PASS").length;
   const failed = results.filter((entry) => entry.status === "FAIL").length;
   const skipped = results.filter((entry) => entry.status === "SKIP" || entry.status === "BOUNDARY").length;
+  if (passed + failed === 0) lines.push("", "no checks executed");
   lines.push("", `${passed} passed, ${failed} failed, ${skipped} skipped`);
   const gate = !ok ? "GATE: FAIL" : partial.length > 0 ? `GATE: PASS (partial: ${partial.join(", ")})` : "GATE: PASS";
   lines.push(gate);

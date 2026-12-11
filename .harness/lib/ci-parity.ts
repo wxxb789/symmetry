@@ -1,24 +1,42 @@
 import { isRecord } from "./shape.ts";
 
 const HARNESS_INVOCATION = /^bun run \.harness\/check\.ts --group ([a-z0-9-]+)$/;
-const ARTIFACT_UPLOAD_USES: Readonly<Record<string, true>> = { "actions/upload-artifact@v4": true };
+const PINNED_ACTION = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*@[0-9a-f]{40}$/;
+const ARTIFACT_UPLOAD_ACTION = /^actions\/upload-artifact@[0-9a-f]{40}$/;
 const ARTIFACT_UPLOAD_CONDITION = "failure()";
 
-export const ALLOWED_CI_RUN_COMMANDS = Object.freeze(["pnpm install --frozen-lockfile"]);
+export const ALLOWED_CI_RUN_COMMANDS = Object.freeze([
+  "pnpm install --frozen-lockfile",
+  "bun run .github/scripts/install-gitleaks.ts",
+]);
 
 interface CiParityOptions {
   groups: Record<string, readonly string[]>;
   allowedRunCommands?: readonly string[];
 }
 
-export async function verifyCiParity(
+export function verifyWorkflowActionPins(workflowName: string, workflow: unknown): string[] {
+  const findings: string[] = [];
+  if (!isRecord(workflow) || !isRecord(workflow.jobs)) return findings;
+  for (const [jobName, jobValue] of Object.entries(workflow.jobs)) {
+    if (!isRecord(jobValue) || !Array.isArray(jobValue.steps)) continue;
+    jobValue.steps.forEach((stepValue, index) => {
+      if (!isRecord(stepValue) || typeof stepValue.uses !== "string") return;
+      const uses = stepValue.uses.trim();
+      if (uses.startsWith("./") || uses.startsWith("docker://")) return;
+      if (!PINNED_ACTION.test(uses)) {
+        findings.push(`${workflowName} ${jobName}/step ${index + 1} uses unpinned action: ${uses}`);
+      }
+    });
+  }
+  return findings;
+}
+
+export function verifyCiParity(
   source: string,
   { groups, allowedRunCommands = ALLOWED_CI_RUN_COMMANDS }: CiParityOptions,
-): Promise<string[]> {
-  // Dynamic import keeps yaml optional for groups that run without node_modules.
-  const { loadYamlParser } = await import("./yaml.ts");
-  const parse = await loadYamlParser();
-  return verifyParsedCi(parse(source), { groups, allowedRunCommands });
+): string[] {
+  return verifyParsedCi(Bun.YAML.parse(source), { groups, allowedRunCommands });
 }
 
 export function verifyParsedCi(
@@ -57,9 +75,12 @@ export function verifyParsedCi(
         return;
       }
       const uses = typeof stepValue.uses === "string" ? stepValue.uses.trim() : "";
+      if (uses && !uses.startsWith("./") && !uses.startsWith("docker://") && !PINNED_ACTION.test(uses)) {
+        findings.push(`${label} uses unpinned action: ${uses}`);
+      }
       // Uploading failure artifacts is the one permitted `if:`: it declares no run command and
       // therefore cannot restate or weaken a harness check, but it must stay failure-only.
-      const artifactUpload = ARTIFACT_UPLOAD_USES[uses] === true;
+      const artifactUpload = ARTIFACT_UPLOAD_ACTION.test(uses);
       if (stepValue.if !== undefined) {
         if (!artifactUpload) findings.push(`${label} is conditional (if: ${JSON.stringify(stepValue.if)})`);
         else if (stepValue.if !== ARTIFACT_UPLOAD_CONDITION) {

@@ -1,17 +1,26 @@
 import path from "node:path";
 import { assertOk, MissingToolError } from "../lib/process.ts";
 import type { Check, HarnessContext } from "../lib/types.ts";
+import { runSmokeRelease } from "./smoke-release.ts";
 
-async function dockerProblem(context: HarnessContext): Promise<string | null> {
-  try {
-    const result = await context.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 30000 });
-    if (result.timedOut) return "docker daemon did not answer docker info";
-    if (result.code !== 0) return "docker daemon unavailable";
-    return null;
-  } catch (error) {
-    if (error instanceof MissingToolError) return "docker CLI not found";
-    throw error;
-  }
+const dockerProblemCache = new WeakMap<HarnessContext, Promise<string | null>>();
+
+export function dockerProblem(context: HarnessContext): Promise<string | null> {
+  const cached = dockerProblemCache.get(context);
+  if (cached) return cached;
+  const pending = (async (): Promise<string | null> => {
+    try {
+      const result = await context.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 30000 });
+      if (result.timedOut) return "docker daemon did not answer docker info";
+      if (result.code !== 0) return "docker daemon unavailable";
+      return null;
+    } catch (error) {
+      if (error instanceof MissingToolError) return "docker CLI not found";
+      throw error;
+    }
+  })();
+  dockerProblemCache.set(context, pending);
+  return pending;
 }
 
 const controlImage = (context: HarnessContext): string => context.env.SYMMETRY_CONTROL_IMAGE ?? "symmetry-control:ci";
@@ -71,25 +80,12 @@ const checks: Check[] = [
     async run(context) {
       const problem = await dockerProblem(context);
       if (problem) return { status: "SKIP", detail: problem };
-      const script = path.join(context.root, ".harness", "checks", "smoke-release.sh");
-      try {
-        assertOk(
-          await context.run("bash", [script], {
-            cwd: context.root,
-            env: {
-              SYMMETRY_CONTROL_IMAGE: controlImage(context),
-              SYMMETRY_DAEMON_IMAGE: daemonImage(context),
-              SYMMETRY_SMOKE_SKIP_BUILD: "1",
-            },
-            timeoutMs: 1500000,
-          }),
-          "release smoke",
-        );
-      } catch (error) {
-        if (error instanceof MissingToolError) return { status: "SKIP", detail: "bash not installed" };
-        throw error;
-      }
-      return { status: "PASS" };
+      const detail = await runSmokeRelease(context, {
+        controlImage: controlImage(context),
+        daemonImage: daemonImage(context),
+        skipBuild: true,
+      });
+      return { status: "PASS", detail };
     },
   },
   {
