@@ -26,6 +26,12 @@ test("mutations that weaken CI wiring fail the parity proof", async () => {
   const disabledJob = CI.replace("\n  daemon:\n", "\n  daemon:\n    if: false\n");
   assert.ok((await verifyCiParity(disabledJob, { groups: GROUPS })).some((finding) => finding.includes("job daemon is conditional")));
 
+  const numericIf = CI.replace("\n  daemon:\n", "\n  daemon:\n    if: 0\n");
+  assert.ok((await verifyCiParity(numericIf, { groups: GROUPS })).some((finding) => finding.includes("job daemon is conditional")));
+
+  const upperFalse = CI.replace("\n  daemon:\n", "\n  daemon:\n    if: FALSE\n");
+  assert.ok((await verifyCiParity(upperFalse, { groups: GROUPS })).some((finding) => finding.includes("job daemon is conditional")));
+
   const disabledStep = CI.replace(
     "      - uses: actions/checkout@v4\n",
     "      - uses: actions/checkout@v4\n        if: ${{ false }}\n",
@@ -44,6 +50,16 @@ test("mutations that weaken CI wiring fail the parity proof", async () => {
     "      - run: node .harness/check.mjs --group daemon-windows\n      - run: go test ./internal/proc\n",
   );
   assert.ok((await verifyCiParity(restated, { groups: GROUPS })).some((finding) => finding.includes("restates an individual command")));
+
+  const stepContinueOnError = CI.replace(
+    "      - run: node .harness/check.mjs --group daemon-windows\n",
+    "      - run: node .harness/check.mjs --group daemon-windows\n        continue-on-error: '${{ TRUE }}'\n",
+  );
+  assert.ok(
+    (await verifyCiParity(stepContinueOnError, { groups: GROUPS })).some((finding) =>
+      finding.includes("sets continue-on-error"),
+    ),
+  );
 
   const missingInvocation = CI.replace("      - run: node .harness/check.mjs --group hygiene\n", "");
   assert.ok(

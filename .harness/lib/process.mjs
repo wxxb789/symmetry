@@ -5,7 +5,7 @@ import process from "node:process";
 
 const DEFAULT_PATHEXT = ".COM;.EXE;.BAT;.CMD";
 const BATCH_METACHARACTERS = /[\u0000\r\n&|<>^%"!()]/;
-const EXECUTABLE_MODE = 0o111;
+const SIGNALS = ["SIGINT", "SIGTERM"];
 
 export class MissingToolError extends Error {
   constructor(command) {
@@ -85,9 +85,9 @@ export function pathExtensions(env, platform = process.platform) {
 
 export function commandCandidates(command, { platform = process.platform, pathext = [] } = {}) {
   if (platform !== "win32") return [command];
-  const extension = path.win32.extname(command).toLowerCase();
-  if (extension) return [command];
   const extensions = pathext.length > 0 ? pathext : splitPathList(DEFAULT_PATHEXT, platform);
+  const extension = path.win32.extname(command).toLowerCase();
+  if (extension && extensions.some((entry) => entry.toLowerCase() === extension)) return [command];
   return extensions.map((entry) => command + entry);
 }
 
@@ -118,7 +118,7 @@ export function resolveExecutable(command, { env = process.env, platform = proce
     return null;
   };
   if (hasSeparator || path.isAbsolute(command)) {
-    const resolved = resolveIn("");
+    const resolved = resolveIn(cwd);
     if (resolved) return resolved;
     throw new MissingToolError(command);
   }
@@ -152,12 +152,16 @@ function isExecutableFile(file, platform) {
   }
 }
 
-function quoteCmdArgument(value) {
-  if (value.length > 0 && /^[A-Za-z0-9_@+=,.:/\\-]+$/.test(value)) return value;
+export function quoteCmdArgument(value) {
+  if (value.length > 0 && /^[A-Za-z0-9_@+.:/\\-]+$/.test(value)) return value;
   return `"${value.replaceAll('"', '""')}"`;
 }
 
-function killTree(child, platform, env) {
+export function comspecFromEnv(env, platform = process.platform) {
+  return envValue(env, "ComSpec", platform) || "cmd.exe";
+}
+
+function killTree(child, platform, env, signal = "SIGKILL") {
   if (platform === "win32") {
     let taskkill = "taskkill";
     try {
@@ -176,13 +180,13 @@ function killTree(child, platform, env) {
     }
   } else {
     try {
-      process.kill(-child.pid, "SIGKILL");
+      process.kill(-child.pid, signal);
     } catch {
       // The process group may already be gone.
     }
   }
   try {
-    child.kill("SIGKILL");
+    child.kill(signal);
   } catch {
     // The process may have exited between the timeout and the kill.
   }
@@ -213,7 +217,7 @@ export function runProcess(command, args = [], options = {}) {
         reject(error);
         return;
       }
-      const comspec = env.ComSpec ?? env.COMSPEC ?? "cmd.exe";
+      const comspec = comspecFromEnv(env, platform);
       try {
         file = resolveExecutable(comspec, { env, platform, cwd });
       } catch (error) {
@@ -240,6 +244,24 @@ export function runProcess(command, args = [], options = {}) {
     let timedOut = false;
     let settled = false;
     let timer;
+    const signalListeners = new Map();
+    const cleanupSignalForwarding = () => {
+      for (const [signal, listener] of signalListeners) process.removeListener(signal, listener);
+      signalListeners.clear();
+    };
+    for (const signal of SIGNALS) {
+      const listener = () => {
+        killTree(child, platform, env, signal);
+        cleanupSignalForwarding();
+        try {
+          process.kill(process.pid, signal);
+        } catch {
+          process.exitCode = signal === "SIGINT" ? 130 : 143;
+        }
+      };
+      signalListeners.set(signal, listener);
+      process.once(signal, listener);
+    }
     const append = (current, chunk) => {
       const next = current + chunk;
       return next.length <= maxOutputBytes ? next : next.slice(next.length - maxOutputBytes);
@@ -248,6 +270,7 @@ export function runProcess(command, args = [], options = {}) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      cleanupSignalForwarding();
       const result = {
         command,
         args: [...args],

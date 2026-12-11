@@ -1,19 +1,24 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   assertBatchArgs,
   commandCandidates,
+  comspecFromEnv,
   MissingToolError,
   pathExtensions,
+  quoteCmdArgument,
   resolveExecutable,
   runProcess,
   splitPathList,
   TimeoutError,
 } from "../lib/process.mjs";
+
+const PROCESS_MODULE = fileURLToPath(new URL("../lib/process.mjs", import.meta.url));
 
 function tempDirectory(t) {
   const directory = mkdtempSync(path.join(tmpdir(), "symmetry-process-"));
@@ -38,6 +43,11 @@ test("PATHEXT is read case-insensitively and defaults on Windows", () => {
 test("Windows candidates never return a bare extensionless shim", () => {
   assert.deepEqual(commandCandidates("tool", { platform: "win32", pathext: [".EXE", ".CMD"] }), ["tool.EXE", "tool.CMD"]);
   assert.deepEqual(commandCandidates("pnpm.cmd", { platform: "win32", pathext: [".EXE", ".CMD"] }), ["pnpm.cmd"]);
+  assert.deepEqual(commandCandidates("python3.12", { platform: "win32", pathext: [".exe", ".cmd"] }), [
+    "python3.12.exe",
+    "python3.12.cmd",
+  ]);
+  assert.deepEqual(commandCandidates("my.tool.cmd", { platform: "win32", pathext: [".exe", ".cmd"] }), ["my.tool.cmd"]);
   assert.deepEqual(commandCandidates("tool", { platform: "linux" }), ["tool"]);
 });
 
@@ -47,6 +57,11 @@ test("executable resolution follows the host semantics and strips quotes", (t) =
     writeFileSync(path.join(directory, "pickme.cmd"), "@echo off\n");
     const found = resolveExecutable("pickme", { env: { Path: `"${directory}"` } });
     assert.equal(path.basename(found), "pickme.cmd");
+    writeFileSync(path.join(directory, "python3.12.exe"), "");
+    assert.equal(
+      path.basename(resolveExecutable("python3.12", { env: { Path: directory, PATHEXT: ".exe;.cmd" } })),
+      "python3.12.exe",
+    );
   } else {
     const shim = path.join(directory, "pickme");
     writeFileSync(shim, "#!/bin/sh\nexit 0\n");
@@ -54,6 +69,40 @@ test("executable resolution follows the host semantics and strips quotes", (t) =
     assert.equal(resolveExecutable("pickme", { env: { PATH: `"${directory}"` } }), shim);
   }
   assert.throws(() => resolveExecutable("no-such-symmetry-tool", { env: { PATH: directory } }), MissingToolError);
+});
+
+test("a directory named like an executable is never selected", (t) => {
+  const directory = tempDirectory(t);
+  mkdirSync(path.join(directory, process.platform === "win32" ? "not-a-tool.cmd" : "not-a-tool"));
+  assert.throws(() => resolveExecutable("not-a-tool", { env: { PATH: directory } }), MissingToolError);
+});
+
+test("relative path-qualified commands resolve against the provided cwd", (t) => {
+  const directory = tempDirectory(t);
+  const bin = path.join(directory, "bin");
+  mkdirSync(bin);
+  const name = process.platform === "win32" ? "tool.cmd" : "tool";
+  const file = path.join(bin, name);
+  writeFileSync(file, process.platform === "win32" ? "@echo off\n" : "#!/bin/sh\nexit 0\n");
+  if (process.platform !== "win32") chmodSync(file, 0o755);
+  const command = process.platform === "win32" ? ".\\bin\\tool" : "./bin/tool";
+  assert.equal(resolveExecutable(command, { cwd: directory }), path.resolve(file));
+});
+
+test("batch arguments containing =, , or ; are quoted", () => {
+  assert.equal(quoteCmdArgument("plain"), "plain");
+  assert.equal(quoteCmdArgument("a b"), '"a b"');
+  assert.equal(quoteCmdArgument("--flag=1"), '"--flag=1"');
+  assert.equal(quoteCmdArgument("a,b"), '"a,b"');
+  assert.equal(quoteCmdArgument("a;b"), '"a;b"');
+  assert.equal(quoteCmdArgument('a"b'), '"a""b"');
+});
+
+test("ComSpec is read case-insensitively from the provided environment", () => {
+  assert.equal(comspecFromEnv({ comspec: "C:\\tools\\cmd.exe" }), "C:\\tools\\cmd.exe");
+  assert.equal(comspecFromEnv({ COMSPEC: "D:\\cmd.exe" }), "D:\\cmd.exe");
+  assert.equal(comspecFromEnv({ ComSpec: "E:\\cmd.exe", comspec: "F:\\cmd.exe" }), "E:\\cmd.exe");
+  assert.equal(comspecFromEnv({}), "cmd.exe");
 });
 
 test(".cmd arguments reject shell metacharacters", () => {
@@ -71,11 +120,35 @@ test("child output is normalized from CRLF to LF", async () => {
 
 test("a hung child is killed at the deadline", async () => {
   const started = Date.now();
+  const before = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
   await assert.rejects(
     runProcess(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], { timeoutMs: 400 }),
     TimeoutError,
   );
   assert.ok(Date.now() - started < 5000, "timeout must not wait for the child to finish");
+  assert.deepEqual([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")], before);
+});
+
+test("signal-forwarding listeners are installed while a child runs and never leak", async (t) => {
+  const directory = tempDirectory(t);
+  const script = path.join(directory, "listener-probe.mjs");
+  writeFileSync(
+    script,
+    `import { runProcess } from ${JSON.stringify(pathToFileURL(PROCESS_MODULE).href)};
+const before = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
+const pending = runProcess(process.execPath, ["-e", "setTimeout(() => {}, 600)"], { timeoutMs: 10000 });
+await new Promise((resolve) => setTimeout(resolve, 200));
+const during = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
+await pending;
+const after = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
+console.log(JSON.stringify({ before, during, after }));
+`,
+  );
+  const result = await runProcess(process.execPath, [script], { timeoutMs: 20000 });
+  assert.equal(result.code, 0, result.stderr);
+  const probe = JSON.parse(result.stdout.trim().split("\n").at(-1));
+  assert.deepEqual(probe.during, [probe.before[0] + 1, probe.before[1] + 1]);
+  assert.deepEqual(probe.after, probe.before);
 });
 
 test("a missing executable is reported as MissingToolError", async () => {

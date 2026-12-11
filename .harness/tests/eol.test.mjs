@@ -30,10 +30,18 @@ async function repositoryWith(t, files) {
 
 test("findEolViolations accepts LF and binary markers only", () => {
   const { violations, malformed } = findEolViolations(
-    ["i/lf    w/lf    attr/text=auto \tgood.txt", "i/-text w/-text attr/-text       \tblob.bin", "i/crlf  w/crlf  attr/text=auto \tbad.txt"].join("\n"),
+    [
+      "i/lf    w/lf    attr/text=auto \tgood.txt",
+      "i/-text w/-text attr/-text       \tblob.bin",
+      "i/crlf  w/crlf  attr/text=auto \tbad.txt",
+      "i/mixed w/mixed attr/text=auto \tmixed.txt",
+    ].join("\n"),
   );
   assert.deepEqual(malformed, []);
-  assert.deepEqual(violations, [{ file: "bad.txt", marker: "i/crlf" }]);
+  assert.deepEqual(violations, [
+    { file: "bad.txt", marker: "i/crlf" },
+    { file: "mixed.txt", marker: "i/mixed" },
+  ]);
 });
 
 test("the eol check passes an LF index and fails a CRLF index", async (t) => {
@@ -43,4 +51,9 @@ test("the eol check passes an LF index and fails a CRLF index", async (t) => {
 
   const dirty = await repositoryWith(t, { "lf.txt": "one\ntwo\n", "crlf.txt": "one\r\ntwo\r\n" });
   await assert.rejects(eolChecks[0].run(makeContext(dirty)), /crlf\.txt \(i\/crlf\)/);
+});
+
+test("the eol check fails a mixed-ending index", async (t) => {
+  const mixed = await repositoryWith(t, { "mixed.txt": "one\r\ntwo\n" });
+  await assert.rejects(eolChecks[0].run(makeContext(mixed)), /mixed\.txt \(i\/mixed\)/);
 });

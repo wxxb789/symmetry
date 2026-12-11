@@ -158,7 +158,7 @@ report "/api/v1/* answers 410 protocol_retired before parsing"
 
 "${compose[@]}" run -T --rm --no-deps \
   --volume "${root}/.harness/checks:/smoke:ro" \
-  control eval 'Code.eval_file("/smoke/assert-prod-auth-surface.exs")' \
+  control eval 'Code.eval_file("/smoke/prod-auth-surface.exs")' \
   >"${log_dir}/auth-surface.log" 2>&1 || {
   show_log "${log_dir}/auth-surface.log"
   fail "production auth-surface assertions failed"
