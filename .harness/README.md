@@ -63,7 +63,8 @@ them, so `pnpm-lock.yaml` stays untouched.
 ## Platform limits
 
 - `control` needs Elixir 1.20/OTP 29 and PostgreSQL 18; `containers` needs a
-  running Docker daemon; `daemon-windows` is only meaningful on Windows.
+  running Docker daemon; `daemon-windows` reports `BOUNDARY` off Windows, which
+  the required verdict rewrites to `FAIL` instead of certifying a POSIX run.
 - Missing tools surface as `SKIP` and then `FAIL` for required checks.
 - Windows runs never use a shell: executables resolve through `PATHEXT`,
   `.cmd`/`.bat` arguments reject metacharacters, and timed-out subprocess trees

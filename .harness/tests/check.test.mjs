@@ -6,6 +6,7 @@ import process from "node:process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { GROUPS, parseArgs } from "../check.mjs";
+import daemonChecks from "../checks/daemon.mjs";
 import { runProcess } from "../lib/process.mjs";
 import { executeChecks, renderHuman } from "../lib/report.mjs";
 
@@ -100,6 +101,19 @@ test("required checks rewrite SKIP and BOUNDARY to FAIL before the verdict", asy
     ["PASS", "FAIL", "FAIL"],
   );
   assert.deepEqual(outcome.partial, []);
+});
+
+test("the Windows process-tree witness reports BOUNDARY off Windows", async () => {
+  const check = daemonChecks.find((entry) => entry.id === "daemon.process-tree");
+  assert.ok(check);
+  const outcome = await check.run({
+    platform: "linux",
+    run: () => {
+      throw new Error("must not execute on a non-Windows host");
+    },
+  });
+  assert.equal(outcome.status, "BOUNDARY");
+  assert.match(outcome.detail, /Windows/);
 });
 
 test("optional checks may skip with a partial gate, but an optional failure still fails", async () => {

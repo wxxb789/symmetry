@@ -30,6 +30,9 @@ export default [
     title: "Windows Job Object process tree witness",
     group: "daemon-windows",
     async run(context) {
+      if (context.platform !== "win32") {
+        return { status: "BOUNDARY", detail: "the Windows Job Object witness requires Windows" };
+      }
       assertOk(
         await context.run("go", ["test", "-race", "-count=1", "./internal/proc"], {
           cwd: daemonRoot(context),
