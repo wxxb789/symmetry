@@ -1,10 +1,11 @@
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
+import { verifyCiParity, verifyWorkflowActionPins } from "../lib/ci-parity.ts";
 import { assertOk, MissingToolError } from "../lib/process.ts";
 import type { Check } from "../lib/types.ts";
-import ciParityCheck from "./ci-parity.ts";
 import eolCheck from "./eol.ts";
+import lockfileCheck from "./lockfile.ts";
 
 const checks: Check[] = [
   {
@@ -26,7 +27,52 @@ const checks: Check[] = [
     },
   },
   ...eolCheck,
-  ...ciParityCheck,
+  ...lockfileCheck,
+  {
+    id: "hygiene.ci-parity",
+    title: "every ci.yml job calls exactly one harness group and all workflow actions are SHA-pinned",
+    group: "hygiene",
+    run(context) {
+      const workflowsDir = path.join(context.root, ".github", "workflows");
+      const ciFile = path.join(workflowsDir, "ci.yml");
+      const findings = verifyCiParity(readFileSync(ciFile, "utf8"), { groups: context.groups });
+      for (const name of readdirSync(workflowsDir).sort()) {
+        if (!/\.ya?ml$/i.test(name) || name === "ci.yml") continue;
+        const parsed = Bun.YAML.parse(readFileSync(path.join(workflowsDir, name), "utf8"));
+        findings.push(...verifyWorkflowActionPins(name, parsed));
+      }
+      if (findings.length > 0) throw new Error(findings.join("\n"));
+      return { status: "PASS", detail: `${Object.keys(context.groups).length} jobs` };
+    },
+  },
+  {
+    id: "hygiene.secrets",
+    title: "gitleaks reports no committed secrets",
+    group: "hygiene",
+    optional: true,
+    async run(context) {
+      const config = path.join(context.root, ".gitleaks.toml");
+      const args = ["dir", ".", "--no-banner", "--redact"];
+      if (existsSync(config)) args.push("--config", ".gitleaks.toml");
+      let result;
+      try {
+        result = await context.run("gitleaks", args, { cwd: context.root, timeoutMs: 300000 });
+      } catch (error) {
+        if (error instanceof MissingToolError) {
+          if (context.env.CI === "true" || context.env.CI === "1") {
+            return { status: "FAIL", detail: "gitleaks is required under CI=true" };
+          }
+          return { status: "SKIP", detail: "gitleaks not installed" };
+        }
+        throw error;
+      }
+      if (result.code !== 0) {
+        const detail = result.stderr.trim() || result.stdout.trim();
+        return { status: "FAIL", detail: detail || `gitleaks exited ${result.code}` };
+      }
+      return { status: "PASS", detail: "no leaks found" };
+    },
+  },
   {
     id: "hygiene.typecheck",
     title: "harness TypeScript typecheck",
@@ -48,14 +94,8 @@ const checks: Check[] = [
     title: "harness self-tests",
     group: "hygiene",
     async run(context) {
-      const directory = path.join(context.root, ".harness", "tests");
-      const files = readdirSync(directory)
-        .filter((name) => name.endsWith(".test.ts"))
-        .sort()
-        .map((name) => path.join(directory, name));
-      if (files.length === 0) throw new Error("no harness self-tests found");
-      assertOk(await context.run(process.execPath, ["test", ...files], { cwd: context.root, timeoutMs: 600000 }), "harness self-tests");
-      return { status: "PASS", detail: `${files.length} test files` };
+      assertOk(await context.run(process.execPath, ["test", "./.harness/tests"], { cwd: context.root, timeoutMs: 600000 }), "harness self-tests");
+      return { status: "PASS", detail: "bun test ./.harness/tests" };
     },
   },
 ];

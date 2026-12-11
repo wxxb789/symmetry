@@ -43,6 +43,7 @@ const checks: Check[] = [
     async run(context) {
       const result = assertOk(await context.run("git", ["ls-files", "--eol"], { cwd: context.root }), "git ls-files --eol");
       const { violations, malformed } = findEolViolations(result.stdout);
+      const tracked = result.stdout.split("\n").filter((line) => line.trim().length > 0).length;
       if (malformed.length > 0) throw new Error(`unparsable git ls-files --eol output:\n${malformed.join("\n")}`);
       if (violations.length > 0) {
         throw new Error(
@@ -51,7 +52,7 @@ const checks: Check[] = [
             .join("\n")}`,
         );
       }
-      const tracked = result.stdout.split("\n").filter((line) => line.trim().length > 0).length;
+      if (tracked === 0) throw new Error("git ls-files --eol returned 0 tracked files");
       return { status: "PASS", detail: `${tracked} tracked paths` };
     },
   },

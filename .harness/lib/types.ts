@@ -43,6 +43,7 @@ export interface Check {
   id: string;
   title: string;
   group: string;
+  optional?: boolean;
   run(context: HarnessContext): CheckResult | Promise<CheckResult>;
 }
 

@@ -1,0 +1,18 @@
+title = "Symmetry gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test fixtures, synthetic scrubber vectors, Phoenix dev/test placeholders, and historical evidence SHA-256 digests"
+paths = [
+  '''^\.harness/tests/''',
+  '''^contracts/v2/fixtures/''',
+  '''^control/config/(dev|test)\.exs$''',
+  '''^control/test/''',
+  '''^daemon/.*_test\.go$''',
+  '''^docs/evidence/''',
+  '''^docs/plans/''',
+  '''^e2e/config\.ts$''',
+  '''^frontend/src/.*\.test\.tsx?$''',
+]

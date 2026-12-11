@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { parse } from "yaml";
+import { test } from "bun:test";
 import { GROUPS } from "../check.ts";
-import { verifyCiParity, verifyParsedCi } from "../lib/ci-parity.ts";
+import { verifyCiParity, verifyParsedCi, verifyWorkflowActionPins } from "../lib/ci-parity.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const CI = readFileSync(path.join(ROOT, ".github", "workflows", "ci.yml"), "utf8");
+const RELEASE = readFileSync(path.join(ROOT, ".github", "workflows", "release.yml"), "utf8");
+const CHECKOUT_PIN = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262";
+const UPLOAD_PIN = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
 
 interface CiJob {
   steps: Array<Record<string, unknown>>;
@@ -18,62 +20,71 @@ interface CiWorkflow {
   jobs: Record<string, CiJob>;
 }
 
-test("real ci.yml maps every job to exactly one harness group", async () => {
-  assert.deepEqual(await verifyCiParity(CI, { groups: GROUPS }), []);
-  const workflow = parse(CI) as CiWorkflow;
+test("real ci.yml and release.yml map every job to one harness group and SHA-pin all actions", () => {
+  assert.deepEqual(verifyCiParity(CI, { groups: GROUPS }), []);
+  assert.deepEqual(verifyWorkflowActionPins("release.yml", Bun.YAML.parse(RELEASE)), []);
+  const workflow = Bun.YAML.parse(CI) as CiWorkflow;
   assert.deepEqual(Object.keys(workflow.jobs).sort(), Object.keys(GROUPS).sort());
   for (const [group, ids] of Object.entries(GROUPS)) {
     assert.ok(ids.length > 0, `group ${group} has no checks`);
   }
 });
 
-test("mutations that weaken CI wiring fail the parity proof", async () => {
+test("mutations that weaken CI wiring or unpin actions fail the parity proof", () => {
   const wrongGroup = CI.replace("--group hygiene", "--group release");
-  assert.ok((await verifyCiParity(wrongGroup, { groups: GROUPS })).some((finding) => finding.includes("invokes group release")));
+  assert.ok(verifyCiParity(wrongGroup, { groups: GROUPS }).some((finding) => finding.includes("invokes group release")));
+
+  const unpinnedCheckout = CI.replace(`${CHECKOUT_PIN} # v4`, "actions/checkout@v4");
+  assert.ok(verifyCiParity(unpinnedCheckout, { groups: GROUPS }).some((finding) => finding.includes("uses unpinned action: actions/checkout@v4")));
+
+  const unpinnedRelease = RELEASE.replace(`${CHECKOUT_PIN} # v4`, "actions/checkout@v4");
+  assert.ok(
+    verifyWorkflowActionPins("release.yml", Bun.YAML.parse(unpinnedRelease)).some((finding) =>
+      finding.includes("uses unpinned action: actions/checkout@v4"),
+    ),
+  );
 
   const disabledJob = CI.replace("\n  daemon:\n", "\n  daemon:\n    if: false\n");
-  assert.ok((await verifyCiParity(disabledJob, { groups: GROUPS })).some((finding) => finding.includes("job daemon is conditional")));
+  assert.ok(verifyCiParity(disabledJob, { groups: GROUPS }).some((finding) => finding.includes("job daemon is conditional")));
 
   const numericIf = CI.replace("\n  daemon:\n", "\n  daemon:\n    if: 0\n");
-  assert.ok((await verifyCiParity(numericIf, { groups: GROUPS })).some((finding) => finding.includes("job daemon is conditional")));
+  assert.ok(verifyCiParity(numericIf, { groups: GROUPS }).some((finding) => finding.includes("job daemon is conditional")));
 
   const upperFalse = CI.replace("\n  daemon:\n", "\n  daemon:\n    if: FALSE\n");
-  assert.ok((await verifyCiParity(upperFalse, { groups: GROUPS })).some((finding) => finding.includes("job daemon is conditional")));
+  assert.ok(verifyCiParity(upperFalse, { groups: GROUPS }).some((finding) => finding.includes("job daemon is conditional")));
 
   const disabledStep = CI.replace(
-    "      - uses: actions/checkout@v4\n",
-    "      - uses: actions/checkout@v4\n        if: ${{ false }}\n",
+    `      - uses: ${CHECKOUT_PIN} # v4\n`,
+    `      - uses: ${CHECKOUT_PIN} # v4\n        if: \${{ false }}\n`,
   );
-  assert.ok((await verifyCiParity(disabledStep, { groups: GROUPS })).some((finding) => finding.includes("is conditional")));
+  assert.ok(verifyCiParity(disabledStep, { groups: GROUPS }).some((finding) => finding.includes("is conditional")));
 
   const failureGatedCheckout = CI.replace(
-    "      - uses: actions/checkout@v4\n",
-    "      - uses: actions/checkout@v4\n        if: failure()\n",
+    `      - uses: ${CHECKOUT_PIN} # v4\n`,
+    `      - uses: ${CHECKOUT_PIN} # v4\n        if: failure()\n`,
   );
-  assert.ok(
-    (await verifyCiParity(failureGatedCheckout, { groups: GROUPS })).some((finding) => finding.includes("is conditional")),
-  );
+  assert.ok(verifyCiParity(failureGatedCheckout, { groups: GROUPS }).some((finding) => finding.includes("is conditional")));
 
   const uploadAlwaysRuns = CI.replace("        if: failure()\n", "        if: ${{ success() }}\n");
   assert.ok(
-    (await verifyCiParity(uploadAlwaysRuns, { groups: GROUPS })).some((finding) =>
+    verifyCiParity(uploadAlwaysRuns, { groups: GROUPS }).some((finding) =>
       finding.includes("artifact upload must gate only on failure()"),
     ),
   );
 
   const uploadWithRun = CI.replace(
-    "        uses: actions/upload-artifact@v4\n",
-    "        uses: actions/upload-artifact@v4\n        run: echo restated\n",
+    `        uses: ${UPLOAD_PIN} # v4\n`,
+    `        uses: ${UPLOAD_PIN} # v4\n        run: echo restated\n`,
   );
   assert.ok(
-    (await verifyCiParity(uploadWithRun, { groups: GROUPS })).some((finding) =>
+    verifyCiParity(uploadWithRun, { groups: GROUPS }).some((finding) =>
       finding.includes("artifact upload declares a run command"),
     ),
   );
 
   const jobContinueOnError = CI.replace("\n  hygiene:\n", "\n  hygiene:\n    continue-on-error: true\n");
   assert.ok(
-    (await verifyCiParity(jobContinueOnError, { groups: GROUPS })).some((finding) =>
+    verifyCiParity(jobContinueOnError, { groups: GROUPS }).some((finding) =>
       finding.includes("job hygiene sets continue-on-error"),
     ),
   );
@@ -82,34 +93,24 @@ test("mutations that weaken CI wiring fail the parity proof", async () => {
     "      - run: bun run .harness/check.ts --group daemon-windows\n",
     "      - run: bun run .harness/check.ts --group daemon-windows\n      - run: go test ./internal/proc\n",
   );
-  assert.ok((await verifyCiParity(restated, { groups: GROUPS })).some((finding) => finding.includes("restates an individual command")));
+  assert.ok(verifyCiParity(restated, { groups: GROUPS }).some((finding) => finding.includes("restates an individual command")));
 
   const stepContinueOnError = CI.replace(
     "      - run: bun run .harness/check.ts --group daemon-windows\n",
     "      - run: bun run .harness/check.ts --group daemon-windows\n        continue-on-error: '${{ TRUE }}'\n",
   );
-  assert.ok(
-    (await verifyCiParity(stepContinueOnError, { groups: GROUPS })).some((finding) =>
-      finding.includes("sets continue-on-error"),
-    ),
-  );
+  assert.ok(verifyCiParity(stepContinueOnError, { groups: GROUPS }).some((finding) => finding.includes("sets continue-on-error")));
 
   const missingInvocation = CI.replace("      - run: bun run .harness/check.ts --group hygiene\n", "");
-  assert.ok(
-    (await verifyCiParity(missingInvocation, { groups: GROUPS })).some((finding) =>
-      finding.includes("job hygiene does not invoke"),
-    ),
-  );
+  assert.ok(verifyCiParity(missingInvocation, { groups: GROUPS }).some((finding) => finding.includes("job hygiene does not invoke")));
 
-  const missingJob = parse(CI) as CiWorkflow;
+  const missingJob = Bun.YAML.parse(CI) as CiWorkflow;
   delete missingJob.jobs.daemon;
-  assert.ok(
-    verifyParsedCi(missingJob, { groups: GROUPS }).some((finding) => finding.includes("missing job daemon")),
-  );
+  assert.ok(verifyParsedCi(missingJob, { groups: GROUPS }).some((finding) => finding.includes("missing job daemon")));
 });
 
-test("a job restating a harness check through the allowed install step alone still fails", async () => {
-  const workflow = parse(CI) as CiWorkflow;
+test("a job restating a harness check through the allowed install step alone still fails", () => {
+  const workflow = Bun.YAML.parse(CI) as CiWorkflow;
   const contracts = workflow.jobs.contracts;
   assert.ok(contracts);
   contracts.steps.push({ run: "pnpm contracts:check" });

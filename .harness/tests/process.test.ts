@@ -3,8 +3,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, wr
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
-import test, { type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterEach, test } from "bun:test";
 import {
   assertBatchArgs,
   commandCandidates,
@@ -26,9 +26,21 @@ interface ListenerProbe {
   after: number[];
 }
 
-function tempDirectory(t: TestContext): string {
+const tempDirs: string[] = [];
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch { /* best-effort Windows temp cleanup */ }
+    }
+  }
+});
+
+function tempDirectory(): string {
   const directory = mkdtempSync(path.join(tmpdir(), "symmetry-process-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  tempDirs.push(directory);
   return directory;
 }
 
@@ -65,8 +77,8 @@ test("Windows candidates never return a bare extensionless shim", () => {
   assert.deepEqual(commandCandidates("tool", { platform: "linux" }), ["tool"]);
 });
 
-test("executable resolution follows the host semantics and strips quotes", (t) => {
-  const directory = tempDirectory(t);
+test("executable resolution follows the host semantics and strips quotes", () => {
+  const directory = tempDirectory();
   if (process.platform === "win32") {
     writeFileSync(path.join(directory, "pickme.cmd"), "@echo off\n");
     const found = resolveExecutable("pickme", { env: { Path: `"${directory}"` } });
@@ -85,14 +97,14 @@ test("executable resolution follows the host semantics and strips quotes", (t) =
   assert.throws(() => resolveExecutable("no-such-symmetry-tool", { env: { PATH: directory } }), MissingToolError);
 });
 
-test("a directory named like an executable is never selected", (t) => {
-  const directory = tempDirectory(t);
+test("a directory named like an executable is never selected", () => {
+  const directory = tempDirectory();
   mkdirSync(path.join(directory, process.platform === "win32" ? "not-a-tool.cmd" : "not-a-tool"));
   assert.throws(() => resolveExecutable("not-a-tool", { env: { PATH: directory } }), MissingToolError);
 });
 
-test("relative path-qualified commands resolve against the provided cwd", (t) => {
-  const directory = tempDirectory(t);
+test("relative path-qualified commands resolve against the provided cwd", () => {
+  const directory = tempDirectory();
   const bin = path.join(directory, "bin");
   mkdirSync(bin);
   const name = process.platform === "win32" ? "tool.cmd" : "tool";
@@ -141,10 +153,10 @@ test("a hung child is killed at the deadline", async () => {
   );
   assert.ok(Date.now() - started < 5000, "timeout must not wait for the child to finish");
   assert.deepEqual([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")], before);
-});
+}, 15000);
 
-test("signal-forwarding listeners are installed while a child runs and never leak", async (t) => {
-  const directory = tempDirectory(t);
+test("signal-forwarding listeners are installed while a child runs and never leak", async () => {
+  const directory = tempDirectory();
   const script = path.join(directory, "listener-probe.ts");
   writeFileSync(
     script,
@@ -164,17 +176,16 @@ console.log(JSON.stringify({ before, during, after }));
   const [beforeSigint = 0, beforeSigterm = 0] = probe.before;
   assert.deepEqual(probe.during, [beforeSigint + 1, beforeSigterm + 1]);
   assert.deepEqual(probe.after, probe.before);
-});
+}, 25000);
 
 test("a missing executable is reported as MissingToolError", async () => {
   await assert.rejects(runProcess("no-such-symmetry-tool", []), MissingToolError);
 });
 
-test(
+test.skipIf(process.platform !== "win32")(
   "batch fixtures run through cmd.exe and reject metacharacters before spawning",
-  { skip: process.platform !== "win32" },
-  async (t) => {
-    const directory = tempDirectory(t);
+  async () => {
+    const directory = tempDirectory();
     const hello = path.join(directory, "hello.cmd");
     writeFileSync(hello, "@echo off\r\necho batch-ok %~1\r\n");
     const result = await runProcess(hello, ["a b"], { cwd: directory });
@@ -188,5 +199,5 @@ test(
     await assert.rejects(runProcess(unsafe, ["a&b"], { cwd: directory }), /metacharacter/);
     assert.equal(existsSync(marker), false);
   },
+  15000,
 );
-
