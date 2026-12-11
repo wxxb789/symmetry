@@ -12,10 +12,30 @@ export type ApiResult<T> = { readonly ok: true; readonly data: T } | { readonly 
 
 const AnyJson = v.unknown();
 let csrfToken: string | null = null;
+const groupRevalidationListeners = new Set<() => void>();
 
 /** The session's CSRF token, required on every cookie-authenticated mutation. */
 export function setCsrfToken(token: string | null): void {
   csrfToken = token;
+}
+
+export function isGroupRevalidationError(error: ApiError): boolean {
+  return (
+    error.kind === "http" &&
+    error.status === 403 &&
+    typeof error.body === "object" &&
+    error.body !== null &&
+    "error" in error.body &&
+    (error.body as Record<string, unknown>)["error"] === "group_revalidation_required"
+  );
+}
+
+/** Subscribes to same-origin HTTP 403 `group_revalidation_required` responses across API calls. */
+export function onGroupRevalidationRequired(listener: () => void): () => void {
+  groupRevalidationListeners.add(listener);
+  return () => {
+    groupRevalidationListeners.delete(listener);
+  };
 }
 
 export interface RequestOptions {
@@ -62,7 +82,7 @@ async function readBounded(response: Response): Promise<Uint8Array | ApiError> {
   return bytes;
 }
 
-export async function requestJson<S extends v.GenericSchema>(schema: S, url: string, options: RequestOptions = {}): Promise<ApiResult<v.InferOutput<S>>> {
+async function fetchBoundedBytes(url: string, options: RequestOptions): Promise<ApiResult<Uint8Array>> {
   const method = options.method ?? "GET";
   const headers: Record<string, string> = { accept: "application/json" };
   let body: string | URLSearchParams | undefined;
@@ -88,8 +108,24 @@ export async function requestJson<S extends v.GenericSchema>(schema: S, url: str
   if (!(bytes instanceof Uint8Array)) return { ok: false, error: bytes };
   if (!response.ok) {
     const decoded = decodeWire(AnyJson, bytes);
-    return { ok: false, error: { kind: "http", status: response.status, body: decoded.ok ? decoded.data : null } };
+    const error: ApiError = { kind: "http", status: response.status, body: decoded.ok ? decoded.data : null };
+    if (url.startsWith("/") && isGroupRevalidationError(error)) {
+      for (const listener of Array.from(groupRevalidationListeners)) listener();
+    }
+    return { ok: false, error };
   }
-  const decoded = decodeWire(schema, bytes);
+  return { ok: true, data: bytes };
+}
+
+export async function requestJson<S extends v.GenericSchema>(schema: S, url: string, options: RequestOptions = {}): Promise<ApiResult<v.InferOutput<S>>> {
+  const fetched = await fetchBoundedBytes(url, options);
+  if (!fetched.ok) return fetched;
+  const decoded = decodeWire(schema, fetched.data);
   return decoded.ok ? { ok: true, data: decoded.data } : { ok: false, error: { kind: "wire", error: decoded.error } };
+}
+
+/** Same-origin mutation expecting an empty (e.g. 204 No Content) or ignored response body. */
+export async function requestVoid(url: string, options: RequestOptions = {}): Promise<ApiResult<void>> {
+  const fetched = await fetchBoundedBytes(url, { ...options, method: options.method ?? "POST" });
+  return fetched.ok ? { ok: true, data: undefined } : fetched;
 }

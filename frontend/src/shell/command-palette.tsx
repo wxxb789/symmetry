@@ -1,6 +1,8 @@
 import type { JSX } from "@solidjs/web";
 import { useNavigate } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, onSettled, useContext } from "solid-js";
+import type { ApiResult } from "../lib/api.ts";
+import { logout } from "../lib/auth.ts";
 import { fetchBoard } from "../lib/portal-api.ts";
 import { CommandMenu, type CommandEntry } from "../primitives/command.tsx";
 import { Dialog, DialogShortcut, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
@@ -18,15 +20,22 @@ const ENTRIES: readonly CommandEntry[] = [
   { value: "view:inspector", label: "Show or hide context inspector", group: "View", hint: "⌘I" },
   { value: "view:text-up", label: "Increase text size", group: "View" },
   { value: "view:text-down", label: "Decrease text size", group: "View" },
+  { value: "account:logout", label: "Sign out", group: "Account" },
 ];
 
-export function CommandPalette(props: { readonly workrooms?: readonly ActiveWorkroom[]; readonly liveLookup?: boolean }): JSX.Element {
+export function CommandPalette(props: {
+  readonly workrooms?: readonly ActiveWorkroom[];
+  readonly liveLookup?: boolean;
+  readonly onLogout?: () => Promise<ApiResult<void>>;
+  readonly signingOut?: boolean;
+}): JSX.Element {
   const shell = useContext(ShellContext);
   const navigate = useNavigate();
   const controller = createDialogController();
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [remoteEntries, setRemoteEntries] = createSignal<readonly CommandEntry[]>([]);
+  let localSigningOut = false;
   let returnFocus: HTMLElement | null = null;
 
   // P2-06: Debounced server-side Board/task query (`?q=...`) so older tasks by
@@ -111,6 +120,18 @@ export function CommandPalette(props: { readonly workrooms?: readonly ActiveWork
     else if (value === "view:inspector") shell.setInspectorOpen(!shell.inspectorOpen());
     else if (value === "view:text-up") shell.stepTextScale(0.05);
     else if (value === "view:text-down") shell.stepTextScale(-0.05);
+    else if (value === "account:logout") {
+      if (props.signingOut === true || localSigningOut) return;
+      localSigningOut = true;
+      void Promise.resolve((props.onLogout ?? logout)()).then(
+        (result) => {
+          if (!result.ok) localSigningOut = false;
+        },
+        () => {
+          localSigningOut = false;
+        },
+      );
+    }
   };
 
   return (

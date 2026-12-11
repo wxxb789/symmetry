@@ -1,11 +1,13 @@
 import * as v from "valibot";
-import { requestJson, setCsrfToken, type ApiError, type ApiResult } from "./api.ts";
+import { isGroupRevalidationError, requestJson, requestVoid, setCsrfToken, type ApiError, type ApiResult } from "./api.ts";
 import { portalPath } from "./portal-path.ts";
 import { decodeWire } from "./wire-json.ts";
 import { AuthSession, LoginStart, TokenResponse, type SessionUser } from "./wire-schemas.ts";
+import { disconnectSharedPortalSocket } from "./workroom-socket.ts";
 
 const PKCE_KEY = "symmetry:pkce";
 const DEFAULT_RETURN = "/portal/workrooms";
+let logoutInflight: Promise<ApiResult<void>> | null = null;
 const PendingLogin = v.object({
   verifier: v.string(),
   state: v.string(),
@@ -34,12 +36,50 @@ function safeReturnTo(path: string | null): string {
 
 /** Keeps the session's CSRF token for later writes and hands the user to the shell. */
 function openSession(result: ApiResult<v.InferOutput<typeof AuthSession>>): ApiResult<SessionUser> {
-  setCsrfToken(result.ok ? result.data.csrf_token : null);
-  return result.ok ? { ok: true, data: result.data.user } : result;
+  if (!result.ok) {
+    setCsrfToken(null);
+    return result;
+  }
+  if (result.data.group_revalidation_required === true) {
+    setCsrfToken(null);
+    return { ok: false, error: { kind: "http", status: 403, body: { error: "group_revalidation_required" } } };
+  }
+  setCsrfToken(result.data.csrf_token);
+  return { ok: true, data: result.data.user };
+}
+
+export function isSessionInvalidError(error: ApiError): boolean {
+  return (error.kind === "http" && error.status === 401) || isGroupRevalidationError(error);
 }
 
 export async function loadSession(signal?: AbortSignal): Promise<ApiResult<SessionUser>> {
   return openSession(await requestJson(AuthSession, "/portal/api/session", signal === undefined ? {} : { signal }));
+}
+
+function isConfirmedSignOut(result: ApiResult<void>): boolean {
+  return result.ok || (result.error.kind === "http" && result.error.status === 401);
+}
+
+/**
+ * Revokes the current portal session on Control. Only `2xx` and `401` (already signed out)
+ * confirm revocation and navigate to `/portal/login`; network, `5xx`, or `403` failures leave
+ * the operator on the page with the error result so they know the session cookie may still be active.
+ * Concurrent callers share one in-flight request.
+ */
+export function logout(): Promise<ApiResult<void>> {
+  if (logoutInflight !== null) return logoutInflight;
+  const pending = (async (): Promise<ApiResult<void>> => {
+    const result = await requestVoid("/portal/api/logout", { method: "POST" });
+    if (!isConfirmedSignOut(result)) return result;
+    setCsrfToken(null);
+    disconnectSharedPortalSocket();
+    window.location.assign("/portal/login");
+    return { ok: true, data: undefined };
+  })().finally(() => {
+    if (logoutInflight === pending) logoutInflight = null;
+  });
+  logoutInflight = pending;
+  return pending;
 }
 
 /** Starts the server login transaction and leaves for Entra; resolves only on failure. */

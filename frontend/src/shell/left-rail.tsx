@@ -1,5 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show, useContext } from "solid-js";
+import type { ApiResult } from "../lib/api.ts";
+import { logout } from "../lib/auth.ts";
 import { BrandGlyph, Icon, type IconName } from "./icons.tsx";
 import { ShellContext } from "./shell-state.ts";
 
@@ -30,9 +32,16 @@ export function LeftRail(props: {
   readonly inboxCount?: number | null;
   readonly workrooms: readonly ActiveWorkroom[];
   readonly paletteTrigger: JSX.Element;
+  readonly onLogout?: () => Promise<ApiResult<void>>;
+  readonly signingOut?: boolean;
 }): JSX.Element {
   const shell = useContext(ShellContext);
   const collapsed = (): boolean => shell.railCollapsed();
+  const signingOut = (): boolean => props.signingOut === true;
+  const handleSignOut = (): void => {
+    if (signingOut()) return;
+    void (props.onLogout ?? logout)();
+  };
   return (
     <aside
       aria-label="Primary navigation"
@@ -134,6 +143,17 @@ export function LeftRail(props: {
             onClick={() => shell.toggleTheme()}
           >
             <Icon name={shell.theme() === "dark" ? "moon" : "sun"} size={14} />
+          </button>
+          <button
+            type="button"
+            aria-label="Sign out"
+            title="Sign out"
+            disabled={signingOut()}
+            aria-busy={signingOut() ? "true" : "false"}
+            class="inline-flex size-9 items-center justify-center rounded-xs bg-surface text-ink-secondary milled-bevel transition-colors duration-spring ease-spring hover:bg-rose-tint hover:text-rose disabled:opacity-60"
+            onClick={handleSignOut}
+          >
+            <Icon name="logOut" size={14} />
           </button>
         </div>
       </footer>

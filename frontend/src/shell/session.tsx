@@ -1,7 +1,9 @@
 import type { JSX } from "@solidjs/web";
 import { useLocation, useNavigate } from "@solidjs/router";
 import { createContext, createSignal, onSettled, Show } from "solid-js";
-import { loadSession } from "../lib/auth.ts";
+import { onGroupRevalidationRequired, setCsrfToken } from "../lib/api.ts";
+import { isSessionInvalidError, loadSession } from "../lib/auth.ts";
+import { disconnectSharedPortalSocket } from "../lib/workroom-socket.ts";
 import type { SessionUser } from "../lib/wire-schemas.ts";
 
 export const SessionContext = createContext<SessionUser>();
@@ -23,14 +25,27 @@ export function SessionGate(props: { readonly children: (user: SessionUser) => J
 
   onSettled(() => {
     const controller = new AbortController();
+    let redirected = false;
+    const redirectToLogin = (): void => {
+      if (redirected) return;
+      redirected = true;
+      setCsrfToken(null);
+      disconnectSharedPortalSocket();
+      const returnTo = `${location.pathname}${location.search}`;
+      navigate(`/portal/login?return_to=${encodeURIComponent(returnTo)}`, { replace: true });
+    };
+    const unsubscribeRevalidation = onGroupRevalidationRequired(redirectToLogin);
     void loadSession(controller.signal).then((result) => {
       if (controller.signal.aborted) return;
       if (result.ok) setState({ status: "ready", user: result.data });
-      else if (result.error.kind === "http" && result.error.status === 401) {
-        navigate(`/portal/login?return_to=${encodeURIComponent(location.pathname)}`, { replace: true });
+      else if (isSessionInvalidError(result.error)) {
+        redirectToLogin();
       } else setState({ status: "error", message: result.error.kind === "network" ? "Control is unreachable." : "The session could not be verified." });
     });
-    return () => controller.abort();
+    return () => {
+      unsubscribeRevalidation();
+      controller.abort();
+    };
   });
 
   return (
