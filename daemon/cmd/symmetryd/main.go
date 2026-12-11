@@ -420,10 +420,10 @@ func machineFingerprint(host, platformOS, platformArch string) string {
 func versionText() string {
 	text := "symmetryd " + version
 	metadata := make([]string, 0, 2)
-	if commit != "unknown" {
+	if commit != "" && commit != "unknown" {
 		metadata = append(metadata, "commit "+commit)
 	}
-	if buildDate != "unknown" {
+	if buildDate != "" && buildDate != "unknown" {
 		metadata = append(metadata, "built "+buildDate)
 	}
 	if len(metadata) > 0 {

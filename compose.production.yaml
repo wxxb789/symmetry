@@ -2,6 +2,7 @@ name: symmetry-production
 
 services:
   control-migrate:
+    image: ${SYMMETRY_CONTROL_IMAGE:-ghcr.io/wxxb789/symmetry-control:latest}
     build:
       context: .
       dockerfile: docker/control.Dockerfile
@@ -51,6 +52,7 @@ services:
     restart: "no"
 
   control:
+    image: ${SYMMETRY_CONTROL_IMAGE:-ghcr.io/wxxb789/symmetry-control:latest}
     build:
       context: .
       dockerfile: docker/control.Dockerfile

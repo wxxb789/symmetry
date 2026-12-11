@@ -8,7 +8,7 @@ defmodule SymmetryControlWeb.Endpoint do
 
   plug Plug.Static,
     at: "/portal/assets",
-    from: {:symmetry_control, "priv/static/portal"},
+    from: {:symmetry_control, "priv/static/portal/assets"},
     gzip: not code_reloading?,
     cache_control_for_etags: "public, max-age=31536000, immutable"
 

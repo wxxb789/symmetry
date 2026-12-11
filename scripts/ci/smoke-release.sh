@@ -7,10 +7,17 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 
 project="${SYMMETRY_SMOKE_PROJECT:-symmetry-smoke}"
-port="${SYMMETRY_SMOKE_PORT:-4000}"
+port="${SYMMETRY_SMOKE_PORT:-14000}"
 base="http://127.0.0.1:${port}"
-log_dir="${SYMMETRY_SMOKE_LOG_DIR:-${root}/.tmp/smoke}"
-daemon_image="${project}-daemon:smoke"
+skip_build="${SYMMETRY_SMOKE_SKIP_BUILD:-0}"
+daemon_image="${SYMMETRY_DAEMON_IMAGE:-${project}-daemon:smoke}"
+if [ -n "${SYMMETRY_SMOKE_LOG_DIR:-}" ]; then
+  log_dir="$SYMMETRY_SMOKE_LOG_DIR"
+  retain_logs=1
+else
+  log_dir="$(mktemp -d "${TMPDIR:-/tmp}/symmetry-smoke.XXXXXX")"
+  retain_logs=0
+fi
 
 mkdir -p "$log_dir"
 compose=(docker compose -p "$project" -f compose.yaml)
@@ -23,8 +30,16 @@ export ENTRA_CLIENT_ID="${ENTRA_CLIENT_ID:-22222222-2222-2222-2222-222222222222}
 export SYMMETRY_DEV_HTTP_PORT="$port"
 
 cleanup() {
-  "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
-  docker image rm --force "$daemon_image" >/dev/null 2>&1 || true
+  local status=$?
+  "${compose[@]}" down --volumes --remove-orphans --rmi local >/dev/null 2>&1 || true
+  if [ "$skip_build" = "0" ]; then
+    docker image rm --force "$daemon_image" >/dev/null 2>&1 || true
+  fi
+  if [ "$status" -eq 0 ]; then
+    [ "$retain_logs" = "1" ] || rm -rf "$log_dir"
+  elif [ "$retain_logs" = "0" ]; then
+    echo "smoke: logs kept at ${log_dir}" >&2
+  fi
 }
 trap cleanup EXIT
 
@@ -52,19 +67,44 @@ if (body[field] !== want) {
 ' "$1" "$2" "$3" || fail "$4"
 }
 
-echo "== build control image (production release)"
-"${compose[@]}" build >"${log_dir}/control-build.log" 2>&1 || {
-  show_log "${log_dir}/control-build.log"
-  fail "control image build failed"
+assert_asset() {
+  local path="$1" want="$2" probe status content_type
+  probe="$(curl -s --max-time 30 -o /dev/null -w '%{http_code} %{content_type}' "${base}${path}")" ||
+    fail "${path} did not answer"
+  status="${probe%% *}"
+  content_type="${probe#* }"
+  [ "$status" = "200" ] || fail "${path} answered ${status}, want 200"
+  case "$content_type" in
+    *"$want"*) ;;
+    *) fail "${path} answered ${status} as ${content_type}, want a ${want} content type" ;;
+  esac
+  report "${path} serves ${want} from the release image"
 }
-report "docker/control.Dockerfile builds"
 
-echo "== build daemon image"
-docker build -f docker/daemon.Dockerfile -t "$daemon_image" . >"${log_dir}/daemon-build.log" 2>&1 || {
-  show_log "${log_dir}/daemon-build.log"
-  fail "daemon image build failed"
-}
-report "docker/daemon.Dockerfile builds"
+if [ "$skip_build" = "1" ]; then
+  control_image="${SYMMETRY_CONTROL_IMAGE:?SYMMETRY_CONTROL_IMAGE is required when SYMMETRY_SMOKE_SKIP_BUILD=1}"
+  echo "== use prebuilt images ${control_image} and ${daemon_image}"
+  docker image inspect "$control_image" >/dev/null 2>&1 || fail "prebuilt control image ${control_image} does not exist"
+  docker image inspect "$daemon_image" >/dev/null 2>&1 || fail "prebuilt daemon image ${daemon_image} does not exist"
+  for service_image in "${project}-control" "${project}-control-migrate"; do
+    docker tag "$control_image" "$service_image"
+  done
+  report "prebuilt control and daemon images are booted without a rebuild"
+else
+  echo "== build control image (production release)"
+  "${compose[@]}" build >"${log_dir}/control-build.log" 2>&1 || {
+    show_log "${log_dir}/control-build.log"
+    fail "control image build failed"
+  }
+  report "docker/control.Dockerfile builds"
+
+  echo "== build daemon image"
+  docker build -f docker/daemon.Dockerfile -t "$daemon_image" . >"${log_dir}/daemon-build.log" 2>&1 || {
+    show_log "${log_dir}/daemon-build.log"
+    fail "daemon image build failed"
+  }
+  report "docker/daemon.Dockerfile builds"
+fi
 
 echo "== validate compose.production.yaml against .env.production.example"
 "${prod_compose[@]}" config --quiet \
@@ -104,8 +144,10 @@ curl -fsS --max-time 30 "${base}/portal" >"${log_dir}/portal.html" || fail "/por
 grep -q '<div id="root"></div>' "${log_dir}/portal.html" || fail "/portal is not the built Solid shell"
 asset="$(grep -m 1 -o '/portal/assets/[^"]*\.js' "${log_dir}/portal.html" || true)"
 [ -n "$asset" ] || fail "/portal does not reference a built Solid asset"
-asset_status="$(curl -s --max-time 30 -o /dev/null -w '%{http_code}' "${base}${asset}")"
-[ "$asset_status" = "200" ] || fail "built Solid asset ${asset} answered ${asset_status}"
+style="$(grep -m 1 -o '/portal/assets/[^"]*\.css' "${log_dir}/portal.html" || true)"
+[ -n "$style" ] || fail "/portal does not reference a built Solid stylesheet"
+assert_asset "$asset" javascript
+assert_asset "$style" text/css
 report "/portal serves the built Solid 2.0 shell and assets"
 
 api_status="$(curl -s --max-time 30 -o "${log_dir}/api-v1.json" -w '%{http_code}' \
@@ -131,4 +173,8 @@ daemon_status="$(docker run --rm "$daemon_image" status)"
 grep -q 'not enrolled' <<<"$daemon_status" || fail "symmetryd status did not report an unenrolled daemon: ${daemon_status}"
 report "symmetryd status runs cleanly from the daemon image"
 
-echo "smoke: full-stack release smoke passed (transcript: ${log_dir})"
+if [ "$retain_logs" = "1" ]; then
+  echo "smoke: full-stack release smoke passed (transcript: ${log_dir})"
+else
+  echo "smoke: full-stack release smoke passed"
+fi

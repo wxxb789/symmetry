@@ -43,6 +43,34 @@ func TestVersionOutputCarriesInjectedBuildMetadata(t *testing.T) {
 	}
 }
 
+func TestVersionTextOmitsEmptyBuildMetadata(t *testing.T) {
+	originalVersion, originalCommit, originalBuildDate := version, commit, buildDate
+	t.Cleanup(func() {
+		version, commit, buildDate = originalVersion, originalCommit, originalBuildDate
+	})
+
+	cases := []struct {
+		name      string
+		commit    string
+		buildDate string
+		want      string
+	}{
+		{"empty ldflags", "", "", "symmetryd 2.0.0"},
+		{"unknown defaults", "unknown", "unknown", "symmetryd 2.0.0"},
+		{"commit only", "abc1234", "", "symmetryd 2.0.0 (commit abc1234)"},
+		{"build date only", "", "2026-12-11T00:00:00Z", "symmetryd 2.0.0 (built 2026-12-11T00:00:00Z)"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			version, commit, buildDate = "2.0.0", tc.commit, tc.buildDate
+			if got := versionText(); got != tc.want {
+				t.Fatalf("versionText() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMissingSubcommandFails(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if err := run(nil, &stdout, &stderr); err == nil {

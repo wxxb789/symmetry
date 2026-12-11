@@ -15,8 +15,10 @@ prove the live Entra acceptance; that owner-run check is Goal `0019`.
   and database for Symmetry.
 - A DNS name (for example `symmetry.example.com`) and a TLS certificate/key for it.
 - An Entra App Registration created with the settings in §2.
-- The release tag or image versions you intend to run:
-  `ghcr.io/wxxb789/symmetry-control:<version>`.
+- The release tag or image version you intend to run, for example
+  `ghcr.io/wxxb789/symmetry-control:2.0.0`. `compose.production.yaml` builds this
+  checkout by default; set `SYMMETRY_CONTROL_IMAGE` in `.env.production` to run a
+  published image instead.
 
 The control plane listens on port `4000` only inside the Compose networks; Nginx
 (`edge`) publishes `${SYMMETRY_HTTP_PORT}` and `${SYMMETRY_HTTPS_PORT}`.
@@ -67,7 +69,8 @@ Replace every placeholder. Required values:
 Optional settings are documented in the same template: `POOL_SIZE`,
 `ENTRA_REQUIRED_GROUP_ID`, `ENTRA_ALLOWED_TENANT_IDS`, `ENTRA_JWKS_URL`, `ENTRA_ISSUER`,
 Team Dreaming model/pricing, PR review automation, and webhook trusted proxies. Leave
-unset values empty.
+unset values empty. `SYMMETRY_CONTROL_IMAGE` selects the control-plane image tag and
+defaults to `ghcr.io/wxxb789/symmetry-control:latest`.
 
 Never set `SYMMETRY_DEV_AUTH_BYPASS` or `SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN` in
 production. The release refuses to boot with a present dev bypass, blank Entra IDs, an
@@ -95,6 +98,17 @@ docker compose -f compose.production.yaml --env-file .env.production up -d --bui
 docker compose -f compose.production.yaml --env-file .env.production ps -a
 ```
 
+`--build` compiles the control-plane image from this checkout. To run the
+`SYMMETRY_CONTROL_IMAGE` tag as published instead, pull it and start without `--build`:
+
+```sh
+docker compose -f compose.production.yaml --env-file .env.production pull control control-migrate
+docker compose -f compose.production.yaml --env-file .env.production up -d
+```
+
+The checkout still supplies `compose.production.yaml`, `.env.production`, and
+`docker/edge-nginx.conf`, which the edge mounts.
+
 Verify the public surface:
 
 ```sh
@@ -113,7 +127,9 @@ daemon with [`symmetryd-onboarding.md`](symmetryd-onboarding.md).
 ## 6. Upgrade
 
 1. Back up the PostgreSQL database and record the current image tag.
-2. Pull or build the new image tag.
+2. Set `SYMMETRY_CONTROL_IMAGE` to the new tag, then run `docker compose pull control
+   control-migrate` (with `-f compose.production.yaml --env-file .env.production`), or
+   rebuild from source with `up -d --build`.
 3. `docker compose -f compose.production.yaml --env-file .env.production up -d`
    — the migration container applies the new migrations before `control` restarts.
 4. Re-run the §5 checks and one daemon `symmetryd status`.

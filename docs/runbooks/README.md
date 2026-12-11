@@ -22,8 +22,10 @@ architecture is [`../design/README.md`](../design/README.md), goal contracts are
 
 ## Verify
 
-- `bash scripts/ci/smoke-release.sh` — builds the production control and daemon images,
-  migrates a fresh PostgreSQL 18 database, and asserts `/healthz`, `/portal`, the
+- `bash scripts/ci/smoke-release.sh` — builds the production control and daemon images
+  (or boots `SYMMETRY_CONTROL_IMAGE` / `SYMMETRY_DAEMON_IMAGE` with
+  `SYMMETRY_SMOKE_SKIP_BUILD=1`), migrates a fresh PostgreSQL 18 database, and asserts
+  `/healthz`, the `/portal` shell with its JavaScript/CSS asset MIME types, the
   `410 protocol_retired` surface and the production auth-surface assertions.
 - [`../design/quality.md`](../design/quality.md) — required checks per risk surface.
 

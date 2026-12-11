@@ -174,6 +174,20 @@ jobs:
           merge-multiple: true
           path: dist
 
+      - name: verify target archives
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          for target in linux_amd64 darwin_arm64 windows_amd64; do
+            set -- symmetryd_*_"${target}".*
+            if [ ! -e "$1" ]; then
+              echo "missing symmetryd archive for ${target} in dist/" >&2
+              exit 1
+            fi
+          done
+          ls -l symmetryd_*
+
       - name: SHA256SUMS
         shell: bash
         working-directory: dist
@@ -191,8 +205,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          release_flags=()
+          if [[ "${TAG#v}" == *-* ]]; then
+            release_flags=(--prerelease)
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* --generate-notes --title "Symmetry ${TAG}"
+            gh release create "$TAG" dist/* --generate-notes --title "Symmetry ${TAG}" "${release_flags[@]}"
           fi

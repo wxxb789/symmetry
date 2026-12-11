@@ -138,14 +138,18 @@ jobs:
   containers:
     name: containers (Docker builds + release smoke)
     runs-on: ubuntu-latest
+    env:
+      SYMMETRY_CONTROL_IMAGE: symmetry-control:ci
+      SYMMETRY_DAEMON_IMAGE: symmetryd:ci
+      SYMMETRY_SMOKE_SKIP_BUILD: "1"
     steps:
       - uses: actions/checkout@v4
 
       - name: control image
-        run: docker build --file docker/control.Dockerfile --tag symmetry-control:ci .
+        run: docker build --file docker/control.Dockerfile --tag "${SYMMETRY_CONTROL_IMAGE}" .
 
       - name: daemon image
-        run: docker build --file docker/daemon.Dockerfile --tag symmetryd:ci .
+        run: docker build --file docker/daemon.Dockerfile --tag "${SYMMETRY_DAEMON_IMAGE}" .
 
       - name: full-stack release smoke
         run: bash scripts/ci/smoke-release.sh
