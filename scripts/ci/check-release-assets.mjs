@@ -2,16 +2,19 @@
 // Structural release-readiness checks: workflow triggers/permissions, the
 // cross-platform artifact matrix, and production compose/runtime env parity.
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 
+const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const failures = [];
 function check(condition, message) {
   if (!condition) failures.push(message);
 }
 
 function read(path) {
-  return readFileSync(path, "utf8");
+  return readFileSync(resolve(repoRoot, path), "utf8");
 }
 
 function parse(path) {
@@ -59,6 +62,7 @@ for (const flag of ["-X main.version=", "-X main.commit=", "-X main.buildDate="]
 }
 
 check(releaseText.includes("SHA256SUMS"), "release.yml does not produce SHA256SUMS");
+check(releaseText.includes("sha256sum -c SHA256SUMS"), "release.yml does not verify SHA256SUMS before publishing");
 check(
   releaseText.includes("ghcr.io/wxxb789/symmetry-control"),
   "release.yml does not publish the symmetry-control image to GHCR",
@@ -69,14 +73,32 @@ check(
 );
 check(release.jobs?.containers?.permissions?.packages === "write", "release.yml containers need packages: write");
 check(release.jobs?.publish?.permissions?.contents === "write", "release.yml publish needs contents: write");
-check(
-  String(release.jobs?.publish?.if ?? "").includes("ref_type == 'tag'"),
-  "release.yml must publish only from tag refs",
+
+const releaseSteps = Object.entries(release.jobs ?? {}).flatMap(([jobID, job]) =>
+  (Array.isArray(job?.steps) ? job.steps : []).map((step) => ({ jobID, step })),
 );
+const publishGate = String(release.jobs?.publish?.if ?? "");
 check(
-  jobText(release.jobs?.containers).includes("ref_type == 'tag'"),
-  "release.yml must push containers only from tag refs",
+  publishGate.includes("event_name == 'push'") && publishGate.includes("ref_type == 'tag'"),
+  "release.yml must publish GitHub Releases only from a tag push",
 );
+const imageBuilds = releaseSteps.filter(({ step }) => String(step.uses ?? "").startsWith("docker/build-push-action"));
+check(imageBuilds.length === 2, `release.yml must build the control and daemon images, found ${imageBuilds.length}`);
+for (const { jobID, step } of imageBuilds) {
+  const push = String(step.with?.push ?? "");
+  check(
+    push.includes("event_name == 'push'") && push.includes("ref_type == 'tag'"),
+    `release.yml ${jobID}/${step.name ?? "image"} must push images only from a tag push, found push: ${push}`,
+  );
+}
+const runSteps = releaseSteps.filter(({ step }) => typeof step.run === "string");
+check(runSteps.length > 0, "release.yml declares no run step");
+for (const { jobID, step } of runSteps) {
+  check(
+    !step.run.includes("${{"),
+    `release.yml ${jobID}/${step.name ?? "run"} interpolates a workflow expression into run:, pass it through env:`,
+  );
+}
 
 const ci = parse(".github/workflows/ci.yml");
 check(Array.isArray(ci.on?.pull_request) || typeof ci.on?.pull_request === "object", "ci.yml must run on pull_request");
@@ -131,23 +153,36 @@ for (const match of runtimeText.matchAll(/"([A-Z][A-Z0-9_]+)"\s*\n?\s*\|>\s*Syst
 check(runtimeVars.size >= 20, "runtime.exs environment extraction returned too few variables");
 
 const imageManaged = new Set(["PHX_SERVER", "PORT", "SYMMETRY_CONTRACTS_DIR"]);
-const neverForwarded = new Set([
-  "SYMMETRY_DEV_AUTH_BYPASS",
-  "SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN",
-  "SYMMETRY_TEST_ALLOW_HTTP_WEBHOOK",
-]);
+// Documented so operators know production refuses them, but never forwarded.
+const documentedOnly = new Set(["SYMMETRY_DEV_AUTH_BYPASS", "SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN"]);
+// Test-only: runtime.exs honors the flag only under MIX_ENV=test, so neither the
+// production template nor compose may carry it.
+const testOnly = new Set(["SYMMETRY_TEST_ALLOW_HTTP_WEBHOOK"]);
 const controlEnvironment = compose.services?.control?.environment ?? {};
+const forwards = (name) =>
+  Object.hasOwn(controlEnvironment, name) && String(controlEnvironment[name]).includes(`\${${name}`);
 
 for (const name of runtimeVars) {
-  const managed = imageManaged.has(name) || name.startsWith("POSTGRES_");
-  if (managed) continue;
+  if (imageManaged.has(name) || name.startsWith("POSTGRES_")) continue;
+  if (testOnly.has(name)) {
+    check(!documented.has(name), `.env.production.example must not document the test-only variable ${name}`);
+    check(!forwards(name), `compose.production.yaml must not forward the test-only variable ${name}`);
+    continue;
+  }
   check(documented.has(name), `.env.production.example does not document runtime variable ${name}`);
-  if (neverForwarded.has(name)) continue;
-  check(
-    Object.hasOwn(controlEnvironment, name) && String(controlEnvironment[name]).includes(`\${${name}`),
-    `compose.production.yaml control service does not forward ${name}`,
-  );
+  if (documentedOnly.has(name)) {
+    check(!forwards(name), `compose.production.yaml must not forward the development-only ${name}`);
+    continue;
+  }
+  check(forwards(name), `compose.production.yaml control service does not forward ${name}`);
 }
+
+check(
+  /allow_insecure_loopback:\s*config_env\(\) == :test\s+and\s+System\.get_env\("SYMMETRY_TEST_ALLOW_HTTP_WEBHOOK"\) == "1"/.test(
+    runtimeText,
+  ),
+  "runtime.exs must honor SYMMETRY_TEST_ALLOW_HTTP_WEBHOOK only under MIX_ENV=test",
+);
 
 for (const name of documented.keys()) {
   check(

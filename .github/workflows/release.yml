@@ -49,7 +49,7 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
         run: |
           set -euo pipefail
-          if [ "${{ github.ref_type }}" = "tag" ]; then
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             version="${GITHUB_REF_NAME#v}"
           else
             version="0.0.0-dev.${GITHUB_SHA::7}"
@@ -90,7 +90,7 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       - name: login to GHCR
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
@@ -103,7 +103,7 @@ jobs:
         run: |
           set -euo pipefail
           build_date="$(git show -s --format=%cI "$GITHUB_SHA")"
-          if [ "${{ github.ref_type }}" = "tag" ]; then
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             version="${GITHUB_REF_NAME#v}"
           else
             version="0.0.0-dev.${GITHUB_SHA::7}"
@@ -111,7 +111,7 @@ jobs:
           echo "build_date=${build_date}" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           latest="false"
-          if [ "${{ github.ref_type }}" = "tag" ] && [[ "$version" != *-* ]]; then latest="true"; fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [[ "$version" != *-* ]]; then latest="true"; fi
           echo "latest=${latest}" >> "$GITHUB_OUTPUT"
           control_tags="${CONTROL_IMAGE}:${version}"
           daemon_tags="${DAEMON_IMAGE}:${version}"
@@ -133,7 +133,7 @@ jobs:
         with:
           context: .
           file: docker/control.Dockerfile
-          push: ${{ github.ref_type == 'tag' }}
+          push: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
           tags: ${{ steps.version.outputs.control_tags }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -147,7 +147,7 @@ jobs:
         with:
           context: .
           file: docker/daemon.Dockerfile
-          push: ${{ github.ref_type == 'tag' }}
+          push: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
           tags: ${{ steps.version.outputs.daemon_tags }}
           build-args: |
             VERSION=${{ steps.version.outputs.version }}
@@ -162,7 +162,7 @@ jobs:
 
   publish:
     name: publish GitHub Release
-    if: github.ref_type == 'tag'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [binaries, containers]
     runs-on: ubuntu-latest
     permissions:
@@ -178,6 +178,11 @@ jobs:
         shell: bash
         working-directory: dist
         run: sha256sum symmetryd_* > SHA256SUMS
+
+      - name: verify SHA256SUMS
+        shell: bash
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS
 
       - name: publish
         shell: bash

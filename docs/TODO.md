@@ -2460,7 +2460,7 @@ Record: `docs/evidence/rf-acc-pi-turn-deadline-2026-11-28.md`.
       started (`extension_fetch_started`) before the refusal. That verbatim stop is the next goal:
       diagnostics on the refusal (PR #343), then a repair chosen from the class the next credentialed
       run reports, then this row. Cause record:
-      `docs/goals/rf-acc-pi-subject-hash-carrier.md` §"Measured update, 2026-12-03". The decoder /
+      `docs/goals/archive/rf-acc-pi-subject-hash-carrier.md` §"Measured update, 2026-12-03". The decoder /
       carrier item that used to sit in this section is closed and moved:
       `docs/archive/CLOSED-TODO.md` under
       `## rf-acc-pi-turn-deadline: residuals (2026-11-28) — moved 2026-12-03`.

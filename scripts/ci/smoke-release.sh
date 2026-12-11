@@ -24,6 +24,7 @@ export SYMMETRY_DEV_HTTP_PORT="$port"
 
 cleanup() {
   "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
+  docker image rm --force "$daemon_image" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -74,13 +75,14 @@ echo "== validate compose.production.yaml against .env.production.example"
 report "compose.production.yaml resolves with .env.production.example"
 
 echo "== start PostgreSQL 18 and the control release"
+"${compose[@]}" down --volumes --remove-orphans >"${log_dir}/compose-reset.log" 2>&1 || true
 "${compose[@]}" up --no-build --detach >"${log_dir}/compose-up.log" 2>&1 || {
   show_log "${log_dir}/compose-up.log"
   fail "compose stack failed to start"
 }
 
 deadline=$((SECONDS + 240))
-until curl -fsS "${base}/healthz" >"${log_dir}/healthz.json" 2>/dev/null; do
+until curl -fsS --max-time 5 "${base}/healthz" >"${log_dir}/healthz.json" 2>/dev/null; do
   if [ "$SECONDS" -ge "$deadline" ]; then
     "${compose[@]}" logs control >"${log_dir}/control.log" 2>&1 || true
     show_log "${log_dir}/control.log"
@@ -98,15 +100,15 @@ report "fresh PostgreSQL 18 migration exited 0"
 assert_json_field "${log_dir}/healthz.json" status ok 'healthz payload is not {"status":"ok"}'
 report "/healthz answers ok"
 
-curl -fsS "${base}/portal" >"${log_dir}/portal.html" || fail "/portal did not answer 200"
+curl -fsS --max-time 30 "${base}/portal" >"${log_dir}/portal.html" || fail "/portal did not answer 200"
 grep -q '<div id="root"></div>' "${log_dir}/portal.html" || fail "/portal is not the built Solid shell"
 asset="$(grep -m 1 -o '/portal/assets/[^"]*\.js' "${log_dir}/portal.html" || true)"
 [ -n "$asset" ] || fail "/portal does not reference a built Solid asset"
-asset_status="$(curl -s -o /dev/null -w '%{http_code}' "${base}${asset}")"
+asset_status="$(curl -s --max-time 30 -o /dev/null -w '%{http_code}' "${base}${asset}")"
 [ "$asset_status" = "200" ] || fail "built Solid asset ${asset} answered ${asset_status}"
 report "/portal serves the built Solid 2.0 shell and assets"
 
-api_status="$(curl -s -o "${log_dir}/api-v1.json" -w '%{http_code}' \
+api_status="$(curl -s --max-time 30 -o "${log_dir}/api-v1.json" -w '%{http_code}' \
   -X POST -H 'content-type: application/json' --data 'not-json' "${base}/api/v1/runs")"
 [ "$api_status" = "410" ] || fail "/api/v1/* answered ${api_status}, want 410"
 assert_json_field "${log_dir}/api-v1.json" error protocol_retired "/api/v1/* is not protocol_retired"
