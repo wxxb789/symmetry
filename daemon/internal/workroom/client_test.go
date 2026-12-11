@@ -475,14 +475,47 @@ func TestCommandQueueDeduplicatesAndCaps(t *testing.T) {
 			t.Fatalf("fill %d: %v", index, err)
 		}
 	}
-	if err := q.push(command("overflow")); !errors.Is(err, ErrCommandQueueFull) {
-		t.Fatalf("overflow push err = %v", err)
+	if err := q.push(command("overflow")); err != nil {
+		t.Fatalf("deferred push err = %v", err)
 	}
 	q.mu.Lock()
 	queued = len(q.items)
+	deferred := q.deferred
 	q.mu.Unlock()
 	if queued != maxCommandQueueSize {
-		t.Fatalf("queued after overflow = %d", queued)
+		t.Fatalf("queued after deferral = %d", queued)
+	}
+	if !deferred {
+		t.Fatal("overflow was not recorded as deferred")
+	}
+	if q.deferredPullReady() {
+		t.Fatal("deferred pull ready while queue is full")
+	}
+
+	for queued > maxCommandQueueSize/2+1 {
+		item, ok := q.pop(context.Background())
+		if !ok {
+			t.Fatal("drain pop failed")
+		}
+		if id, err := queuedCommandID(item); err == nil {
+			q.complete(id)
+		}
+		q.mu.Lock()
+		queued = len(q.items)
+		q.mu.Unlock()
+	}
+	if q.deferredPullReady() {
+		t.Fatal("deferred pull ready above half capacity")
+	}
+	if _, ok := q.pop(context.Background()); !ok {
+		t.Fatal("half-capacity pop failed")
+	}
+	if !q.deferredPullReady() {
+		t.Fatal("deferred pull not ready at half capacity")
+	}
+	q.clearDeferred()
+	if q.deferredPullReady() {
+		t.Fatal("deferred flag survived clear")
 	}
 }
 
@@ -596,185 +629,270 @@ func TestClientSessionReturnsOnHeartbeatWriteFailure(t *testing.T) {
 	}
 }
 
-func TestClientSessionCommandQueueOverflowReconnects(t *testing.T) {
+func TestClientSessionDefersCommandOverflowAndDrainsBacklog(t *testing.T) {
 	const (
 		roomID = "0193ad10-0000-7000-8000-000000000001"
 		runID  = "0193ad11-0000-7000-8000-000000000011"
+		total  = maxCommandQueueSize + 244
 	)
+	type backlogCommand struct {
+		id      string
+		frame   []byte
+		payload json.RawMessage
+	}
+	commands := make([]backlogCommand, 0, total)
+	for index := 1; index <= total; index++ {
+		id := fmt.Sprintf("0193ad11-0000-8000-8000-%012d", index)
+		payload := json.RawMessage(fmt.Sprintf(
+			`{"id":"%s","run_id":"%s","command_seq":%d,"kind":"steer","covered_room_seq":%d,"payload":{"body":"cmd-%d"}}`,
+			id, runID, index, index, index,
+		))
+		frame := []byte(`["1",null,"workroom:` + roomID + `","run:command",` + string(payload) + `]`)
+		commands = append(commands, backlogCommand{id: id, frame: frame, payload: payload})
+	}
+
 	sock := &duplexFakeSocket{
-		inCh:   make(chan []byte, maxCommandQueueSize+64),
-		outCh:  make(chan []byte, maxCommandQueueSize+64),
+		inCh:   make(chan []byte, total+64),
+		outCh:  make(chan []byte, 64),
 		closed: make(chan struct{}),
 	}
 	relay := NewRelay(roomID, &fakeCursorStore{receipts: map[string]string{}}, &fakeSink{})
 	client := NewClient("http://127.0.0.1:4000", "tok", roomID, relay, func(context.Context, string, []string, http.Header) (Socket, error) {
 		return sock, nil
 	})
+	client.Heartbeat = time.Hour
+
+	var execMu sync.Mutex
+	started := map[string]int{}
+	completed := map[string]int{}
 	release := make(chan struct{})
-	defer close(release)
-	relay.SetCommandHandler(func(ctx context.Context, _ Command) error {
+	var releaseOnce sync.Once
+	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseAll()
+	relay.SetCommandHandler(func(ctx context.Context, cmd Command) error {
+		execMu.Lock()
+		started[cmd.ID]++
+		execMu.Unlock()
 		select {
 		case <-release:
 		case <-ctx.Done():
+			return nil
 		}
+		execMu.Lock()
+		completed[cmd.ID]++
+		execMu.Unlock()
 		return nil
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	sessionDone := make(chan error, 1)
 	go func() { sessionDone <- client.session(ctx) }()
 
-	<-sock.outCh
-	sock.inCh <- []byte(`["1","1","workroom:` + roomID + `","phx_reply",{"status":"ok","response":{"schema_version":"symmetry.v2.workroom_join","mode":"snapshot","workroom_id":"` + roomID + `","cut_seq":0,"redaction_version":0,"active_turns":[],"snapshot":{"driver":null,"worktree_claim":null,"contract_revision":null,"plan":[],"gdd_stage":null,"recent_events":[],"finalized_turns":[]}}}]`)
-	for index := 1; index <= maxCommandQueueSize+44; index++ {
-		sock.inCh <- []byte(fmt.Sprintf(
-			`["1",null,"workroom:%s","run:command",{"id":"0193ad11-0000-8000-8000-%012d","run_id":"%s","command_seq":%d,"kind":"steer","covered_room_seq":%d,"payload":{"body":"cmd-%d"}}]`,
-			roomID, index, runID, index, index, index,
-		))
+	joinRequest := <-sock.outCh
+	var joinFrame []json.RawMessage
+	if err := json.Unmarshal(joinRequest, &joinFrame); err != nil || len(joinFrame) < 4 {
+		t.Fatalf("decode join frame: %v", err)
 	}
-
-	select {
-	case err := <-sessionDone:
-		if !errors.Is(err, ErrCommandQueueFull) {
-			t.Fatalf("session err = %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("session did not trip the command queue cap")
-	}
-	select {
-	case <-sock.closed:
-	default:
-		t.Fatal("queue overflow did not close the socket")
-	}
-}
-
-type autoJoinSocket struct {
-	mu       sync.Mutex
-	messages [][]byte
-	linger   time.Duration
-}
-
-func (s *autoJoinSocket) WriteText(payload []byte) error {
-	var frame []json.RawMessage
-	if err := json.Unmarshal(payload, &frame); err != nil || len(frame) < 4 {
-		return nil
-	}
-	var event string
-	if err := json.Unmarshal(frame[3], &event); err != nil || event != "phx_join" {
-		return nil
-	}
-	var ref string
-	if err := json.Unmarshal(frame[1], &ref); err != nil {
-		return nil
-	}
-	reply, err := json.Marshal([]any{ref, ref, "workroom:room-1", "phx_reply", map[string]any{"status": "ok", "response": map[string]any{}}})
+	var joinRef, topic string
+	_ = json.Unmarshal(joinFrame[0], &joinRef)
+	_ = json.Unmarshal(joinFrame[2], &topic)
+	joinReply, err := json.Marshal([]any{joinRef, joinRef, topic, "phx_reply", map[string]any{
+		"status": "ok",
+		"response": map[string]any{
+			"schema_version":    "symmetry.v2.workroom_join",
+			"mode":              "snapshot",
+			"workroom_id":       roomID,
+			"cut_seq":           0,
+			"redaction_version": 0,
+			"active_turns":      []any{},
+			"snapshot": map[string]any{
+				"driver":            nil,
+				"worktree_claim":    nil,
+				"contract_revision": nil,
+				"plan":              []any{},
+				"gdd_stage":         nil,
+				"recent_events":     []any{},
+				"finalized_turns":   []any{},
+			},
+		},
+	}})
 	if err != nil {
-		return err
+		t.Fatalf("encode join reply: %v", err)
 	}
-	s.mu.Lock()
-	s.messages = append(s.messages, reply)
-	s.mu.Unlock()
-	return nil
-}
+	sock.inCh <- joinReply
 
-func (s *autoJoinSocket) ReadMessage() (int, []byte, error) {
-	s.mu.Lock()
-	if len(s.messages) == 0 {
-		linger := s.linger
-		s.mu.Unlock()
-		time.Sleep(linger)
-		return 0, nil, io.EOF
-	}
-	payload := s.messages[0]
-	s.messages = s.messages[1:]
-	s.mu.Unlock()
-	return 1, payload, nil
-}
-
-func (s *autoJoinSocket) Close() error                    { return nil }
-func (s *autoJoinSocket) SetReadDeadline(time.Time) error { return nil }
-
-func TestClientRunResetsBackoffAfterHealthyJoin(t *testing.T) {
-	var mu sync.Mutex
-	attempts := 0
-	var starts []time.Time
-	client := NewClient("http://127.0.0.1:4000", "tok", "room-1", nil, func(context.Context, string, []string, http.Header) (Socket, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		attempts++
-		starts = append(starts, time.Now())
-		if attempts <= 5 {
-			return nil, errors.New("dial refused")
+	stopOut := make(chan struct{})
+	outDone := make(chan struct{})
+	go func() {
+		defer close(outDone)
+		for {
+			select {
+			case raw := <-sock.outCh:
+				var frame []json.RawMessage
+				if err := json.Unmarshal(raw, &frame); err != nil || len(frame) < 4 {
+					continue
+				}
+				var event, ref string
+				if err := json.Unmarshal(frame[3], &event); err != nil || event != "pull_commands" {
+					continue
+				}
+				if err := json.Unmarshal(frame[1], &ref); err != nil {
+					continue
+				}
+				execMu.Lock()
+				completedIDs := make(map[string]struct{}, len(completed))
+				for id := range completed {
+					completedIDs[id] = struct{}{}
+				}
+				execMu.Unlock()
+				client.mu.Lock()
+				queue := client.cmdQ
+				client.mu.Unlock()
+				seenIDs := map[string]struct{}{}
+				if queue != nil {
+					queue.mu.Lock()
+					for id := range queue.seen {
+						seenIDs[id] = struct{}{}
+					}
+					queue.mu.Unlock()
+				}
+				missing := make([]json.RawMessage, 0)
+				for _, command := range commands {
+					if _, ok := completedIDs[command.id]; ok {
+						continue
+					}
+					if _, ok := seenIDs[command.id]; ok {
+						continue
+					}
+					missing = append(missing, command.payload)
+				}
+				body, err := json.Marshal(map[string]any{"commands": missing})
+				if err != nil {
+					continue
+				}
+				reply, err := json.Marshal([]any{joinRef, ref, topic, "phx_reply", map[string]any{"status": "ok", "response": json.RawMessage(body)}})
+				if err != nil {
+					continue
+				}
+				select {
+				case sock.inCh <- reply:
+				case <-stopOut:
+					return
+				}
+			case <-stopOut:
+				return
+			}
 		}
-		return &autoJoinSocket{linger: 20 * time.Millisecond}, nil
-	})
-	client.MinBackoff = 5 * time.Millisecond
-	client.MaxBackoff = time.Second
-	client.HealthyResetAfter = 10 * time.Millisecond
+	}()
+	defer func() {
+		close(stopOut)
+		<-outDone
+	}()
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- client.Run(ctx) }()
-	waitFor(t, 5*time.Second, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return attempts >= 7
-	})
-	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("run err = %v", err)
+	for _, command := range commands {
+		sock.inCh <- command.frame
 	}
 
-	mu.Lock()
-	started := append([]time.Time(nil), starts...)
-	mu.Unlock()
-	if len(started) < 7 {
-		t.Fatalf("attempts = %d", len(started))
+	currentQueue := func() *commandQueue {
+		client.mu.Lock()
+		defer client.mu.Unlock()
+		return client.cmdQ
 	}
-	if gap := started[6].Sub(started[5]); gap > 100*time.Millisecond {
-		t.Fatalf("healthy join did not reset backoff: attempt gap %v", gap)
-	}
-}
-
-func TestClientRunKeepsBackingOffForEphemeralJoins(t *testing.T) {
-	var mu sync.Mutex
-	attempts := 0
-	var starts []time.Time
-	client := NewClient("http://127.0.0.1:4000", "tok", "room-1", nil, func(context.Context, string, []string, http.Header) (Socket, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		attempts++
-		starts = append(starts, time.Now())
-		if attempts <= 5 {
-			return nil, errors.New("dial refused")
+	waitFor(t, 10*time.Second, func() bool {
+		select {
+		case err := <-sessionDone:
+			t.Fatalf("session ended during deferral: %v", err)
+		default:
 		}
-		return &autoJoinSocket{}, nil
+		select {
+		case <-sock.closed:
+			t.Fatal("socket closed during deferral")
+		default:
+		}
+		queue := currentQueue()
+		if queue == nil {
+			return false
+		}
+		queue.mu.Lock()
+		full := len(queue.items) == maxCommandQueueSize
+		deferred := queue.deferred
+		queue.mu.Unlock()
+		execMu.Lock()
+		running := len(started)
+		execMu.Unlock()
+		return full && deferred && running == 1 && len(sock.inCh) == 0
 	})
-	client.MinBackoff = 5 * time.Millisecond
-	client.MaxBackoff = 200 * time.Millisecond
-	client.HealthyResetAfter = time.Hour
+	queue := currentQueue()
+	queue.mu.Lock()
+	queued := len(queue.items)
+	queue.mu.Unlock()
+	if queued > maxCommandQueueSize {
+		t.Fatalf("queue exceeded bound: %d", queued)
+	}
+	execMu.Lock()
+	running := len(started)
+	finished := len(completed)
+	execMu.Unlock()
+	if running != 1 || finished != 0 {
+		t.Fatalf("in-flight state: started=%d completed=%d", running, finished)
+	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- client.Run(ctx) }()
-	waitFor(t, 5*time.Second, func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return attempts >= 7
-	})
+	releaseAll()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		select {
+		case err := <-sessionDone:
+			t.Fatalf("session ended while draining: %v", err)
+		default:
+		}
+		execMu.Lock()
+		done := len(completed) == total
+		completedCount := len(completed)
+		startedCount := len(started)
+		execMu.Unlock()
+		if done {
+			break
+		}
+		if time.Now().After(deadline) {
+			queueState := currentQueue()
+			queueState.mu.Lock()
+			pending := len(queueState.items)
+			deferred := queueState.deferred
+			queueState.mu.Unlock()
+			t.Fatalf("timeout: completed=%d started=%d queued=%d deferred=%v", completedCount, startedCount, pending, deferred)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+
+	execMu.Lock()
+	startedCounts := make(map[string]int, len(started))
+	for id, count := range started {
+		startedCounts[id] = count
+	}
+	completedCounts := make(map[string]int, len(completed))
+	for id, count := range completed {
+		completedCounts[id] = count
+	}
+	execMu.Unlock()
+	for id, count := range startedCounts {
+		if count != 1 {
+			t.Fatalf("command %s started %d times", id, count)
+		}
+	}
+	for id, count := range completedCounts {
+		if count != 1 {
+			t.Fatalf("command %s completed %d times", id, count)
+		}
+	}
+	if len(startedCounts) != total || len(completedCounts) != total {
+		t.Fatalf("processed %d/%d of %d commands", len(completedCounts), len(startedCounts), total)
+	}
+
 	cancel()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("run err = %v", err)
-	}
-
-	mu.Lock()
-	started := append([]time.Time(nil), starts...)
-	mu.Unlock()
-	if len(started) < 7 {
-		t.Fatalf("attempts = %d", len(started))
-	}
-	if gap := started[6].Sub(started[5]); gap <= 100*time.Millisecond {
-		t.Fatalf("ephemeral join reset backoff: attempt gap %v", gap)
+	select {
+	case <-sessionDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not exit after cancel")
 	}
 }

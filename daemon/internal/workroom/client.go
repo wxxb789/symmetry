@@ -63,10 +63,6 @@ const (
 	defaultHealthyResetAfter = 10 * time.Second
 )
 
-// ErrCommandQueueFull forces a clean reconnect/resync when the supervisory
-// command backlog exceeds its bound instead of growing memory without limit.
-var ErrCommandQueueFull = errors.New("workroom command queue full")
-
 type pullRefEntry struct {
 	kind string
 	at   time.Time
@@ -76,12 +72,15 @@ type pullRefEntry struct {
 // read loop without a fixed channel capacity so a >128 command burst can NEVER
 // block the read loop that must deliver correlated `phx_reply` ACKs (P1-07).
 // `seen` covers both queued and executing ids until `complete` releases them.
+// `deferred` records skipped excess durable commands so the worker re-pulls
+// once the queue drains to half capacity.
 type commandQueue struct {
-	mu     sync.Mutex
-	items  []json.RawMessage
-	seen   map[string]struct{}
-	notify chan struct{}
-	closed bool
+	mu       sync.Mutex
+	items    []json.RawMessage
+	seen     map[string]struct{}
+	notify   chan struct{}
+	closed   bool
+	deferred bool
 }
 
 func newCommandQueue() *commandQueue {
@@ -105,8 +104,11 @@ func (q *commandQueue) push(raw json.RawMessage) error {
 		}
 	}
 	if len(q.items) >= maxCommandQueueSize {
+		// Control keeps un-ACKed commands durable; dropping the excess here
+		// bounds memory while a worker drains the accepted batch.
+		q.deferred = true
 		q.mu.Unlock()
-		return ErrCommandQueueFull
+		return nil
 	}
 	q.items = append(q.items, append(json.RawMessage(nil), raw...))
 	if id != "" {
@@ -153,6 +155,18 @@ func (q *commandQueue) complete(id string) {
 	}
 	q.mu.Lock()
 	delete(q.seen, id)
+	q.mu.Unlock()
+}
+
+func (q *commandQueue) deferredPullReady() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.deferred && len(q.items) <= maxCommandQueueSize/2
+}
+
+func (q *commandQueue) clearDeferred() {
+	q.mu.Lock()
+	q.deferred = false
 	q.mu.Unlock()
 }
 
@@ -421,6 +435,11 @@ func (c *Client) session(ctx context.Context) error {
 			}
 			if id, err := queuedCommandID(rawCmd); err == nil {
 				cmdQ.complete(id)
+			}
+			if cmdQ.deferredPullReady() {
+				if err := c.pull(socket, "pull_commands", "commands", map[string]any{}); err == nil {
+					cmdQ.clearDeferred()
+				}
 			}
 		}
 	}()
