@@ -85,7 +85,7 @@ export function endpointsFor(ports: E2ePorts): E2eEndpoints {
   };
 }
 
-/** Comma-separated loopback ports the mock IdP proxy may tunnel to (the host-published control API). */
+/** Comma-separated browser-facing loopback ports the mock IdP proxy tunnels to the control service. */
 export function allowedLoopbackPorts(endpoints: E2eEndpoints): string {
-  return `${String(endpoints.control)},${String(endpoints.mockControl)}`;
+  return String(endpoints.control);
 }

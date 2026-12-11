@@ -18,7 +18,6 @@ import { ENTRA_CLIENT_ID, ENTRA_HOST, ENTRA_REQUIRED_GROUP_ID, ENTRA_TENANT_ID }
  */
 
 const HTTPS_PORT = 443;
-const HOST_GATEWAY = "host.docker.internal";
 const API_PORT = 4099;
 const PROXY_PORT = 4098;
 const DEVICE_CODE_TTL_SECONDS = 300;
@@ -432,8 +431,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<voi
 /**
  * Forward proxy published to the host so Playwright Chromium can reach the mock IdP without
  * `/etc/hosts`, `sudo`, or a privileged port 443 on the runner. TLS is only tunneled for the
- * pinned Entra host; plain HTTP is only forwarded to loopback (Playwright's API request
- * context ignores Chromium's implicit loopback proxy bypass), and everything else is refused.
+ * pinned Entra host; the allowlisted browser-facing control ports are forwarded to the control
+ * service on the shared Compose network (never back through the host gateway, which cannot
+ * reach loopback-only published ports on native Linux Docker), and everything else is refused.
  */
 function startConnectProxy(): Server {
   return createNetServer((client) => {
@@ -462,7 +462,7 @@ function startConnectProxy(): Server {
       if (method !== undefined && target !== undefined && version !== undefined && absolute !== null) {
         const headers = head.slice(head.indexOf("\r\n"));
         const rewritten = `${method} ${absolute.path} ${version}${headers}\r\n\r\n`;
-        tunnel(client, connectTcp(absolute.port, HOST_GATEWAY), Buffer.concat([Buffer.from(rewritten, "latin1"), remainder]), "");
+        tunnel(client, connectTcp(controlUpstream.port, controlUpstream.host), Buffer.concat([Buffer.from(rewritten, "latin1"), remainder]), "");
         return;
       }
       client.end("HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
@@ -491,7 +491,6 @@ interface ProxyTarget {
 }
 
 interface AbsoluteTarget {
-  readonly port: number;
   readonly path: string;
 }
 
@@ -509,9 +508,23 @@ function parseAllowedPorts(raw: string | undefined): ReadonlySet<number> {
 /** Host-published loopback ports the proxy may tunnel to; empty means no loopback forwarding. */
 const allowedLoopbackPorts = parseAllowedPorts(process.env["E2E_ALLOWED_LOOPBACK_PORTS"]);
 
+/** The in-network control service every allowlisted browser-facing loopback port maps to. */
+const controlUpstream = parseControlUpstream(requiredEnv("E2E_CONTROL_UPSTREAM"));
+
+function parseControlUpstream(value: string): ProxyTarget {
+  const separator = value.lastIndexOf(":");
+  const host = value.slice(0, separator);
+  const port = Number.parseInt(value.slice(separator + 1), 10);
+  if (separator <= 0 || host === "" || !Number.isInteger(port) || port <= 0 || port > 65535) {
+    throw new Error(`E2E_CONTROL_UPSTREAM must look like host:port, got ${JSON.stringify(value)}`);
+  }
+  return { host, port };
+}
+
 /**
  * Tunnels only the pinned Entra authority (to this container's HTTPS listener) and the exact
- * configured host-published control ports (to the host gateway). Anything else is refused.
+ * configured browser-facing control ports (to the in-network control service). Anything else
+ * is refused.
  * Playwright's proxy agent CONNECTs every request, including plain HTTP, so the browser's own
  * API client reaches the control origin through this tunnel.
  */
@@ -523,7 +536,7 @@ function resolveConnectTarget(target: string): ProxyTarget | null {
   if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
   if (host === ENTRA_HOST && port === HTTPS_PORT) return { host: "127.0.0.1", port: HTTPS_PORT };
   if ((host === "127.0.0.1" || host === "localhost") && allowedLoopbackPorts.has(port)) {
-    return { host: HOST_GATEWAY, port };
+    return controlUpstream;
   }
   return null;
 }
@@ -539,7 +552,7 @@ function parseLoopbackTarget(target: string): AbsoluteTarget | null {
   if (url.hostname !== "127.0.0.1" && url.hostname !== "localhost") return null;
   const port = url.port === "" ? 80 : Number.parseInt(url.port, 10);
   if (!allowedLoopbackPorts.has(port)) return null;
-  return { port, path: `${url.pathname}${url.search}` };
+  return { path: `${url.pathname}${url.search}` };
 }
 
 async function main(): Promise<void> {

@@ -39,8 +39,6 @@ services:
     image: oven/bun:1.4.5-alpine
     user: "0:0"
     entrypoint: ["bun", "/app/mock-entra.ts"]
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     environment:
       E2E_CERT_DIR: /e2e-certs
       E2E_TENANT_ID: ${E2E_TENANT_ID:?E2E_TENANT_ID is required}
@@ -48,6 +46,7 @@ services:
       E2E_REQUIRED_GROUP_ID: ${E2E_REQUIRED_GROUP_ID:?E2E_REQUIRED_GROUP_ID is required}
       E2E_REDIRECT_URI: ${E2E_REDIRECT_URI:?E2E_REDIRECT_URI is required}
       E2E_ALLOWED_LOOPBACK_PORTS: ${E2E_ALLOWED_LOOPBACK_PORTS:?E2E_ALLOWED_LOOPBACK_PORTS is required}
+      E2E_CONTROL_UPSTREAM: control:4000
     volumes:
       - ".:/app:ro"
       - "${E2E_CERT_DIR:?E2E_CERT_DIR is required}:/e2e-certs:ro"
