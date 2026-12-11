@@ -152,7 +152,8 @@ async function journeyEnrollmentAndPresence(stack: E2eStack, alice: BrowserSessi
   const registration = await stack.registerWorktree();
 
   await alice.page.goto(`${stack.origin}/portal/instances`);
-  await alice.page.getByText(/1 online/).waitFor();
+  await alice.page.getByText("Core · 1 online").waitFor();
+  await alice.page.getByText("1 online · 0 disconnected").waitFor();
   await alice.page.getByRole("button", { name: /e2e-daemon \(online\)/ }).waitFor();
   return registration;
 }
