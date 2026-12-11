@@ -71,7 +71,7 @@ services:
     image: nginx:1.27.5-alpine
     depends_on:
       control:
-        condition: service_started
+        condition: service_healthy
     environment:
       PHX_HOST: ${PHX_HOST:?PHX_HOST is required}
     ports:

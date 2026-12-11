@@ -42,22 +42,31 @@ RUN mix compile \
 FROM ${RUNTIME_IMAGE} AS runtime
 
 RUN apt-get update -y \
-    && apt-get install --no-install-recommends -y ca-certificates libncurses6 libstdc++6 openssl \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get install --no-install-recommends -y ca-certificates curl libncurses6 libstdc++6 openssl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 65532 symmetry \
+    && useradd --uid 65532 --gid 65532 --create-home --home-dir /home/symmetry \
+       --shell /usr/sbin/nologin symmetry
 
 WORKDIR /app
-ENV HOME=/app \
+ENV HOME=/home/symmetry \
     LANG=C.UTF-8 \
     MIX_ENV=prod \
     PHX_SERVER=true \
+    RELEASE_TMP=/tmp \
+    ERL_CRASH_DUMP=/tmp/erl_crash.dump \
     SYMMETRY_CONTRACTS_DIR=/app/contracts
 
-COPY --from=build --chown=nobody:root /app/_build/prod/rel/symmetry_control /app
-COPY --from=build --chown=nobody:root /app/contracts /app/contracts
+COPY --from=build --chown=root:root /app/_build/prod/rel/symmetry_control /app
+COPY --from=build --chown=root:root /app/contracts /app/contracts
 
-RUN chmod -R a-w /app/contracts
+# The release and contracts are immutable to the runtime user; only $HOME (ERTS cookie
+# and console) and RELEASE_TMP=/tmp stay writable.
+RUN chmod -R a-w /app
 
-USER nobody
+USER 65532:65532
 EXPOSE 4000
+HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=6 \
+    CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:4000/healthz"]
 ENTRYPOINT ["/app/bin/symmetry_control"]
 CMD ["start"]

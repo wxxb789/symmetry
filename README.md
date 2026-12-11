@@ -284,7 +284,7 @@ docker compose -f compose.production.yaml --env-file .env.production up -d --bui
 
 `up -d --build` compiles the control-plane image from this checkout. Set
 `SYMMETRY_CONTROL_IMAGE` to a published tag (for example
-`ghcr.io/wxxb789/symmetry-control:2.0.0`) and run `docker compose … pull control
+`ghcr.io/wxxb789/symmetry-control:0.2.0`) and run `docker compose … pull control
 control-migrate` to run the released image instead; `up -d` then starts without building.
 
 The migration container runs `SymmetryControl.Release.migrate()` before the control

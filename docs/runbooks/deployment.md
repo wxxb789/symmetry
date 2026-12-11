@@ -16,7 +16,7 @@ prove the live Entra acceptance; that owner-run check is Goal `0019`.
 - A DNS name (for example `symmetry.example.com`) and a TLS certificate/key for it.
 - An Entra App Registration created with the settings in §2.
 - The release tag or image version you intend to run, for example
-  `ghcr.io/wxxb789/symmetry-control:2.0.0`. `compose.production.yaml` builds this
+  `ghcr.io/wxxb789/symmetry-control:0.2.0`. `compose.production.yaml` builds this
   checkout by default; set `SYMMETRY_CONTROL_IMAGE` in `.env.production` to run a
   published image instead.
 
@@ -39,9 +39,11 @@ Create one **public client** app (no client secret) with a fixed tenant authorit
    `ver: "2.0"` API access tokens with the pinned `aud` and `scp`.
 5. **API permissions → Grant admin consent** for that delegated scope.
 6. Optional: set `ENTRA_REQUIRED_GROUP_ID` to an Entra group id that every team member
-   must belong to. Optional: configure `ENTRA_ALLOWED_TENANT_IDS` for multi-tenant
-   verification; the signing key's issuer template is then checked against the token
-   `tid`.
+   must belong to. `ENTRA_ALLOWED_TENANT_IDS` is not a multi-tenant switch: the control
+   plane pins one tenant and fails to boot when the list names more than one id. Leave it
+   empty or repeat `ENTRA_TENANT_ID`; per-tenant signing-key issuer pinning
+   ([`../design/architecture-and-auth.md`](../design/architecture-and-auth.md)) is a
+   design target, not implemented behavior.
 
 Browser sign-in uses authorization code + PKCE and an `HttpOnly` session cookie. Daemon
 enrollment requests `scope = api://<ENTRA_CLIENT_ID>/Instance.Enroll` and redeems a
@@ -67,10 +69,10 @@ Replace every placeholder. Required values:
 | `SYMMETRY_TLS_CERT_FILE`, `SYMMETRY_TLS_KEY_FILE` | Absolute host paths mounted read-only into the edge |
 
 Optional settings are documented in the same template: `POOL_SIZE`,
-`ENTRA_REQUIRED_GROUP_ID`, `ENTRA_ALLOWED_TENANT_IDS`, `ENTRA_JWKS_URL`, `ENTRA_ISSUER`,
-Team Dreaming model/pricing, PR review automation, and webhook trusted proxies. Leave
-unset values empty. `SYMMETRY_CONTROL_IMAGE` selects the control-plane image tag and
-defaults to `ghcr.io/wxxb789/symmetry-control:latest`.
+`ENTRA_REQUIRED_GROUP_ID`, `ENTRA_ALLOWED_TENANT_IDS` (same tenant only),
+`ENTRA_JWKS_URL`, `ENTRA_ISSUER`, Team Dreaming model/pricing, PR review automation, and
+webhook trusted proxies. Leave unset values empty. `SYMMETRY_CONTROL_IMAGE` selects the
+control-plane image tag and defaults to `ghcr.io/wxxb789/symmetry-control:latest`.
 
 Never set `SYMMETRY_DEV_AUTH_BYPASS` or `SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN` in
 production. The release refuses to boot with a present dev bypass, blank Entra IDs, an
@@ -90,6 +92,10 @@ docker compose -f compose.production.yaml --env-file .env.production config
 
 The `control-migrate` service runs `SymmetryControl.Release.migrate()` once and must
 exit `0` before `control` starts (`service_completed_successfully`).
+
+The `control` image declares a `HEALTHCHECK` on `http://127.0.0.1:4000/healthz`, and `edge`
+waits for `condition: service_healthy`, so `up -d` returns once the control plane answers the
+probe (allow roughly 40 s past boot) instead of serving `502` during startup.
 
 ## 5. Start and verify
 
@@ -114,12 +120,14 @@ Verify the public surface:
 ```sh
 curl -fsS https://<PHX_HOST>/healthz
 curl -fsS -o /dev/null -w '%{http_code}\n' https://<PHX_HOST>/portal
+curl -fsSI https://<PHX_HOST>/portal \
+  | grep -Ei '^(content-security-policy|x-frame-options|x-content-type-options|referrer-policy|strict-transport-security):'
 curl -s -o - -w '\n%{http_code}\n' -X POST https://<PHX_HOST>/api/v1/anything
 ```
 
-Expected: `/healthz` returns `{"status":"ok","version":"2.0.0"}`, `/portal` returns
-`200` with the built Solid shell, and `/api/v1/*` returns `410` with
-`{"error":"protocol_retired"}` before any body parsing.
+Expected: `/healthz` returns `{"status":"ok","version":"0.2.0"}`, `/portal` returns `200`
+with the built Solid shell and all five edge security headers, and `/api/v1/*` returns
+`410` with `{"error":"protocol_retired"}` before any body parsing.
 
 Open `https://<PHX_HOST>/portal`, complete the Entra PKCE sign-in, and enroll the first
 daemon with [`symmetryd-onboarding.md`](symmetryd-onboarding.md).
@@ -129,7 +137,8 @@ daemon with [`symmetryd-onboarding.md`](symmetryd-onboarding.md).
 1. Back up the PostgreSQL database and record the current image tag.
 2. Set `SYMMETRY_CONTROL_IMAGE` to the new tag, then run `docker compose pull control
    control-migrate` (with `-f compose.production.yaml --env-file .env.production`), or
-   rebuild from source with `up -d --build`.
+   rebuild from source with `up -d --build`. Release tags are `v0.2.0` and later patch
+   bumps (`v0.2.1`, ...); the image tag drops the leading `v`.
 3. `docker compose -f compose.production.yaml --env-file .env.production up -d`
    — the migration container applies the new migrations before `control` restarts.
 4. Re-run the §5 checks and one daemon `symmetryd status`.

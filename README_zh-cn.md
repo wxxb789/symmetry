@@ -202,7 +202,7 @@ docker compose -f compose.production.yaml --env-file .env.production config
 docker compose -f compose.production.yaml --env-file .env.production up -d --build
 ```
 
-`up -d --build` 会从当前检出编译控制平面镜像。将 `SYMMETRY_CONTROL_IMAGE` 设为已发布标签（例如 `ghcr.io/wxxb789/symmetry-control:2.0.0`），并先执行 `docker compose … pull control control-migrate`，即可改为运行发布镜像；随后 `up -d` 不再构建。
+`up -d --build` 会从当前检出编译控制平面镜像。将 `SYMMETRY_CONTROL_IMAGE` 设为已发布标签（例如 `ghcr.io/wxxb789/symmetry-control:0.2.0`），并先执行 `docker compose … pull control control-migrate`，即可改为运行发布镜像；随后 `up -d` 不再构建。
 
 迁移容器在控制平面启动前执行 `SymmetryControl.Release.migrate()`。轮换 Cloak 密钥时，把旧主密钥的 id/key 保留在 `SYMMETRY_CLOAK_RETIRED_KEY_IDS` / `SYMMETRY_CLOAK_RETIRED_KEYS`，并为 `SYMMETRY_CLOAK_PRIMARY_KEY_ID` 分配新的独立 id，使既有 `AES.GCM.V1.<id>` 密文保持可解密。可选的 Team Dreaming 定价与 PR review 自动化设置也记录在同一模板中。
 
