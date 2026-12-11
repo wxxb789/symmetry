@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -265,6 +266,49 @@ func TestWriteAndCloseBoundedOnStalledTCPPeer(t *testing.T) {
 	_ = conn.Close()
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("close blocked for %v", elapsed)
+	}
+}
+
+type signalingConn struct {
+	net.Conn
+	once    sync.Once
+	entered chan struct{}
+}
+
+func (c *signalingConn) Write(payload []byte) (int, error) {
+	c.once.Do(func() { close(c.entered) })
+	return c.Conn.Write(payload)
+}
+
+func TestCloseUnblocksInFlightStalledWrite(t *testing.T) {
+	clientPipe, peer := net.Pipe()
+	defer peer.Close()
+	transport := &signalingConn{Conn: clientPipe, entered: make(chan struct{})}
+	conn := &Conn{conn: transport, reader: bufio.NewReader(clientPipe), writeTimeout: 10 * time.Second}
+
+	writeDone := make(chan error, 1)
+	go func() { writeDone <- conn.WriteText(make([]byte, 64)) }()
+	select {
+	case <-transport.entered:
+	case <-time.After(time.Second):
+		t.Fatal("write did not enter the transport")
+	}
+
+	start := time.Now()
+	if err := conn.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("close blocked behind in-flight write for %v", elapsed)
+	}
+
+	select {
+	case err := <-writeDone:
+		if err == nil {
+			t.Fatal("expected the blocked write to fail after close")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("blocked write did not unblock after close")
 	}
 }
 

@@ -194,7 +194,12 @@ func (c *Conn) ReadMessage() (int, []byte, error) {
 
 // Close sends a close frame and closes the transport.
 func (c *Conn) Close() error {
-	c.writeMu.Lock()
+	if !c.writeMu.TryLock() {
+		// A frame write is in flight (possibly blocked on a half-open peer):
+		// close the transport immediately so that write can never hold shutdown
+		// behind the full write deadline.
+		return c.conn.Close()
+	}
 	if !c.closed {
 		c.closed = true
 		timeout := c.writeTimeout

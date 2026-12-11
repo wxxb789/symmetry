@@ -414,6 +414,21 @@ func TestNextBackoffDoublesAndCaps(t *testing.T) {
 	}
 }
 
+func TestNormalizeBackoffDefaults(t *testing.T) {
+	if min, max := normalizeBackoff(0, 0, 200*time.Millisecond, 5*time.Second); min != 200*time.Millisecond || max != 5*time.Second {
+		t.Fatalf("zero bounds = %v/%v", min, max)
+	}
+	if min, max := normalizeBackoff(-time.Second, 10*time.Millisecond, 200*time.Millisecond, 5*time.Second); min != 200*time.Millisecond || max != 5*time.Second {
+		t.Fatalf("negative/inverted bounds = %v/%v", min, max)
+	}
+	if min, max := normalizeBackoff(10*time.Second, 0, 200*time.Millisecond, 5*time.Second); min != 10*time.Second || max != 10*time.Second {
+		t.Fatalf("max below min bounds = %v/%v", min, max)
+	}
+	if min, max := normalizeBackoff(time.Second, 2*time.Second, 200*time.Millisecond, 5*time.Second); min != time.Second || max != 2*time.Second {
+		t.Fatalf("valid bounds = %v/%v", min, max)
+	}
+}
+
 func TestCommandQueueDeduplicatesAndCaps(t *testing.T) {
 	q := newCommandQueue()
 	defer q.close()
@@ -439,7 +454,17 @@ func TestCommandQueueDeduplicatesAndCaps(t *testing.T) {
 		t.Fatalf("pop = %s ok=%v", string(item), ok)
 	}
 	if err := q.push(command("a")); err != nil {
-		t.Fatalf("push released id: %v", err)
+		t.Fatalf("push executing id: %v", err)
+	}
+	q.mu.Lock()
+	queued = len(q.items)
+	q.mu.Unlock()
+	if queued != 0 {
+		t.Fatalf("in-flight id was re-enqueued: %d", queued)
+	}
+	q.complete("a")
+	if err := q.push(command("a")); err != nil {
+		t.Fatalf("push completed id: %v", err)
 	}
 
 	q.mu.Lock()
@@ -627,6 +652,7 @@ func TestClientSessionCommandQueueOverflowReconnects(t *testing.T) {
 type autoJoinSocket struct {
 	mu       sync.Mutex
 	messages [][]byte
+	linger   time.Duration
 }
 
 func (s *autoJoinSocket) WriteText(payload []byte) error {
@@ -654,12 +680,15 @@ func (s *autoJoinSocket) WriteText(payload []byte) error {
 
 func (s *autoJoinSocket) ReadMessage() (int, []byte, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if len(s.messages) == 0 {
+		linger := s.linger
+		s.mu.Unlock()
+		time.Sleep(linger)
 		return 0, nil, io.EOF
 	}
 	payload := s.messages[0]
 	s.messages = s.messages[1:]
+	s.mu.Unlock()
 	return 1, payload, nil
 }
 
@@ -678,10 +707,11 @@ func TestClientRunResetsBackoffAfterHealthyJoin(t *testing.T) {
 		if attempts <= 5 {
 			return nil, errors.New("dial refused")
 		}
-		return &autoJoinSocket{}, nil
+		return &autoJoinSocket{linger: 20 * time.Millisecond}, nil
 	})
 	client.MinBackoff = 5 * time.Millisecond
 	client.MaxBackoff = time.Second
+	client.HealthyResetAfter = 10 * time.Millisecond
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -704,5 +734,47 @@ func TestClientRunResetsBackoffAfterHealthyJoin(t *testing.T) {
 	}
 	if gap := started[6].Sub(started[5]); gap > 100*time.Millisecond {
 		t.Fatalf("healthy join did not reset backoff: attempt gap %v", gap)
+	}
+}
+
+func TestClientRunKeepsBackingOffForEphemeralJoins(t *testing.T) {
+	var mu sync.Mutex
+	attempts := 0
+	var starts []time.Time
+	client := NewClient("http://127.0.0.1:4000", "tok", "room-1", nil, func(context.Context, string, []string, http.Header) (Socket, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts++
+		starts = append(starts, time.Now())
+		if attempts <= 5 {
+			return nil, errors.New("dial refused")
+		}
+		return &autoJoinSocket{}, nil
+	})
+	client.MinBackoff = 5 * time.Millisecond
+	client.MaxBackoff = 200 * time.Millisecond
+	client.HealthyResetAfter = time.Hour
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+	waitFor(t, 5*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return attempts >= 7
+	})
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("run err = %v", err)
+	}
+
+	mu.Lock()
+	started := append([]time.Time(nil), starts...)
+	mu.Unlock()
+	if len(started) < 7 {
+		t.Fatalf("attempts = %d", len(started))
+	}
+	if gap := started[6].Sub(started[5]); gap <= 100*time.Millisecond {
+		t.Fatalf("ephemeral join reset backoff: attempt gap %v", gap)
 	}
 }
