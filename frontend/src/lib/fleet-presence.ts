@@ -91,6 +91,15 @@ export function connectFleetPresence(teamId: string, callbacks: FleetPresenceCal
         .receive("timeout", () => emitStatus("disconnected"));
     };
 
+    const abandonTopic = (): void => {
+      if (created.disposed) return;
+      emitStatus("disconnected");
+      created.disposed = true;
+      created.subscribers.clear();
+      if (activeTopics.get(topicKey) === created) activeTopics.delete(topicKey);
+      channel.leave();
+    };
+
     if (socket.isConnected()) {
       joinChannel();
     } else {
@@ -98,7 +107,7 @@ export function connectFleetPresence(teamId: string, callbacks: FleetPresenceCal
       void managed.ensureConnected().then((ok) => {
         if (created.disposed) return;
         if (ok) joinChannel();
-        else emitStatus("disconnected");
+        else abandonTopic();
       });
     }
   } else {

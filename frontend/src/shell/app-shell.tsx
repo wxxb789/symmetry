@@ -1,8 +1,10 @@
 import type { JSX } from "@solidjs/web";
 import { useLocation } from "@solidjs/router";
 import { createEffect, createSignal, onSettled, untrack } from "solid-js";
+import type { ApiResult } from "../lib/api.ts";
+import { logout } from "../lib/auth.ts";
 import { connectFleetPresence } from "../lib/fleet-presence.ts";
-import { fetchBoard, fetchFleet, fetchInbox } from "../lib/portal-api.ts";
+import { fetchBoard, fetchFleet, fetchInbox, formatApiError } from "../lib/portal-api.ts";
 import { CommandPalette } from "./command-palette.tsx";
 import { LeftRail, type ActiveWorkroom } from "./left-rail.tsx";
 import { ShellContext, createShellState } from "./shell-state.ts";
@@ -18,6 +20,7 @@ export function AppShell(props: {
   readonly onlineCount?: number | null;
   readonly inboxCount?: number | null;
   readonly workrooms?: readonly ActiveWorkroom[];
+  readonly onLogout?: () => Promise<ApiResult<void>>;
 }): JSX.Element {
   const shell = createShellState();
   const location = useLocation();
@@ -25,9 +28,35 @@ export function AppShell(props: {
   const [inboxCount, setInboxCount] = createSignal<number | null>(untrack(() => props.inboxCount ?? null));
   const [workrooms, setWorkrooms] = createSignal<readonly ActiveWorkroom[]>(untrack(() => props.workrooms ?? []));
   const [teamId, setTeamId] = createSignal<string | null>(null);
+  const [presenceEpoch, setPresenceEpoch] = createSignal(0);
+  const [signingOut, setSigningOut] = createSignal(false);
+  const [logoutError, setLogoutError] = createSignal<string | null>(null);
   let fleetOnlineFallback: number | null = untrack(() => props.onlineCount ?? null);
+  let presenceLive = false;
+  let presenceDisconnected = false;
   let refreshTimer: number | undefined;
   let refreshController: AbortController | null = null;
+
+  const handleLogout = async (): Promise<ApiResult<void>> => {
+    if (signingOut()) return { ok: false, error: { kind: "aborted" } };
+    setSigningOut(true);
+    setLogoutError(null);
+    const result = await (props.onLogout ?? logout)();
+    if (!result.ok) {
+      setSigningOut(false);
+      setLogoutError(formatApiError(result.error, "Sign-out failed"));
+    }
+    return result;
+  };
+
+  const refreshFleetFallback = (signal: AbortSignal): void => {
+    void fetchFleet(signal).then((res) => {
+      if (signal.aborted || !res.ok) return;
+      fleetOnlineFallback = res.data.instances.filter((i) => i.online).length;
+      if (!presenceLive) setOnlineCount(fleetOnlineFallback);
+      if (typeof res.data.team_id === "string" && res.data.team_id !== "") setTeamId(res.data.team_id);
+    });
+  };
 
   const refreshNavigationSummary = (): void => {
     refreshController?.abort();
@@ -48,6 +77,7 @@ export function AppShell(props: {
       if (controller.signal.aborted || !res.ok) return;
       setInboxCount(res.data.counts.total);
     });
+    refreshFleetFallback(controller.signal);
   };
 
   const scheduleNavigationRefresh = (): void => {
@@ -70,28 +100,32 @@ export function AppShell(props: {
   };
   onSettled(() => {
     window.addEventListener("keydown", onKey);
+    const retryDisconnectedPresence = (): void => {
+      if (props.hydrate === true && presenceDisconnected && teamId() !== null) {
+        presenceDisconnected = false;
+        setPresenceEpoch((epoch) => epoch + 1);
+      }
+    };
     const onFocus = (): void => {
-      if (props.hydrate === true) scheduleNavigationRefresh();
+      if (props.hydrate === true) {
+        scheduleNavigationRefresh();
+        retryDisconnectedPresence();
+      }
     };
     const onVisibilityChange = (): void => {
-      if (props.hydrate === true && document.visibilityState === "visible") scheduleNavigationRefresh();
+      if (props.hydrate === true && document.visibilityState === "visible") {
+        scheduleNavigationRefresh();
+        retryDisconnectedPresence();
+      }
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibilityChange);
-    const controller = new AbortController();
     if (props.hydrate === true) {
       refreshNavigationSummary();
-      void fetchFleet(controller.signal).then((res) => {
-        if (controller.signal.aborted || !res.ok) return;
-        fleetOnlineFallback = res.data.instances.filter((i) => i.online).length;
-        setOnlineCount(fleetOnlineFallback);
-        if (typeof res.data.team_id === "string" && res.data.team_id !== "") setTeamId(res.data.team_id);
-      });
     }
     return () => {
       window.clearTimeout(refreshTimer);
       refreshController?.abort();
-      controller.abort();
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -99,16 +133,30 @@ export function AppShell(props: {
   });
 
   createEffect(
-    () => (props.hydrate === true ? teamId() : null),
-    (activeTeamId) => {
+    () => (props.hydrate === true ? [teamId(), presenceEpoch()] as const : null),
+    (target) => {
+      const activeTeamId = target?.[0] ?? null;
       if (activeTeamId === null) return;
+      presenceDisconnected = false;
       const handle = connectFleetPresence(activeTeamId, {
-        onOnlineIds: (ids) => setOnlineCount(ids.size),
+        onOnlineIds: (ids) => {
+          presenceLive = true;
+          presenceDisconnected = false;
+          setOnlineCount(ids.size);
+        },
         onStatus: (status) => {
-          if (status === "disconnected") setOnlineCount(fleetOnlineFallback);
+          if (status === "disconnected") {
+            presenceLive = false;
+            presenceDisconnected = true;
+            setOnlineCount(fleetOnlineFallback);
+            scheduleNavigationRefresh();
+          }
         },
       });
-      return () => handle.dispose();
+      return () => {
+        presenceLive = false;
+        handle.dispose();
+      };
     },
   );
 
@@ -129,7 +177,17 @@ export function AppShell(props: {
           onlineCount={onlineCount()}
           inboxCount={inboxCount()}
           workrooms={workrooms()}
-          paletteTrigger={<CommandPalette workrooms={workrooms()} liveLookup={props.hydrate === true} />}
+          signingOut={signingOut()}
+          logoutError={logoutError()}
+          onLogout={handleLogout}
+          paletteTrigger={
+            <CommandPalette
+              workrooms={workrooms()}
+              liveLookup={props.hydrate === true}
+              signingOut={signingOut()}
+              onLogout={handleLogout}
+            />
+          }
         />
         {props.children}
       </div>

@@ -7,6 +7,7 @@ import { disconnectSharedPortalSocket } from "./workroom-socket.ts";
 
 const PKCE_KEY = "symmetry:pkce";
 const DEFAULT_RETURN = "/portal/workrooms";
+let logoutInflight: Promise<ApiResult<void>> | null = null;
 const PendingLogin = v.object({
   verifier: v.string(),
   state: v.string(),
@@ -55,15 +56,30 @@ export async function loadSession(signal?: AbortSignal): Promise<ApiResult<Sessi
   return openSession(await requestJson(AuthSession, "/portal/api/session", signal === undefined ? {} : { signal }));
 }
 
-/** Revokes the current portal session, clears local credentials and socket state, and navigates to `/portal/login`. */
-export async function logout(): Promise<void> {
-  try {
-    await requestVoid("/portal/api/logout", { method: "POST" });
-  } finally {
+function isConfirmedSignOut(result: ApiResult<void>): boolean {
+  return result.ok || (result.error.kind === "http" && result.error.status === 401);
+}
+
+/**
+ * Revokes the current portal session on Control. Only `2xx` and `401` (already signed out)
+ * confirm revocation and navigate to `/portal/login`; network, `5xx`, or `403` failures leave
+ * the operator on the page with the error result so they know the session cookie may still be active.
+ * Concurrent callers share one in-flight request.
+ */
+export function logout(): Promise<ApiResult<void>> {
+  if (logoutInflight !== null) return logoutInflight;
+  const pending = (async (): Promise<ApiResult<void>> => {
+    const result = await requestVoid("/portal/api/logout", { method: "POST" });
+    if (!isConfirmedSignOut(result)) return result;
     setCsrfToken(null);
     disconnectSharedPortalSocket();
     window.location.assign("/portal/login");
-  }
+    return { ok: true, data: undefined };
+  })().finally(() => {
+    if (logoutInflight === pending) logoutInflight = null;
+  });
+  logoutInflight = pending;
+  return pending;
 }
 
 /** Starts the server login transaction and leaves for Entra; resolves only on failure. */

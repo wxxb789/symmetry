@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, Show, useContext } from "solid-js";
+import { For, Show, useContext } from "solid-js";
+import type { ApiResult } from "../lib/api.ts";
 import { logout } from "../lib/auth.ts";
 import { BrandGlyph, Icon, type IconName } from "./icons.tsx";
 import { ShellContext } from "./shell-state.ts";
@@ -31,16 +32,16 @@ export function LeftRail(props: {
   readonly inboxCount?: number | null;
   readonly workrooms: readonly ActiveWorkroom[];
   readonly paletteTrigger: JSX.Element;
-  readonly onLogout?: () => Promise<void> | void;
+  readonly onLogout?: () => Promise<ApiResult<void>>;
+  readonly signingOut?: boolean;
+  readonly logoutError?: string | null;
 }): JSX.Element {
   const shell = useContext(ShellContext);
-  const [signingOut, setSigningOut] = createSignal(false);
   const collapsed = (): boolean => shell.railCollapsed();
+  const signingOut = (): boolean => props.signingOut === true;
   const handleSignOut = (): void => {
     if (signingOut()) return;
-    setSigningOut(true);
-    const run = props.onLogout ?? logout;
-    void Promise.resolve(run()).finally(() => setSigningOut(false));
+    void (props.onLogout ?? logout)();
   };
   return (
     <aside
@@ -127,34 +128,41 @@ export function LeftRail(props: {
         </Show>
       </div>
 
-      <footer class={["m-sm flex items-center justify-between gap-xs rounded bg-surface-float/70 p-sm milled-bevel", { "flex-col": collapsed() }]}>
-        <div class="flex min-w-0 items-center gap-sm">
-          <div class="flex size-6 shrink-0 items-center justify-center rounded-full border border-primary/40 bg-surface text-label-xs text-on-surface" aria-hidden="true">
-            {props.userName.slice(0, 1).toUpperCase()}
+      <footer class="m-sm flex flex-col gap-xs rounded bg-surface-float/70 p-sm milled-bevel">
+        <Show when={!collapsed() && props.logoutError != null && props.logoutError !== ""}>
+          <p role="alert" class="w-full rounded-xs bg-rose-tint px-xs py-xs text-label-xs text-rose">
+            {props.logoutError}
+          </p>
+        </Show>
+        <div class={["flex items-center justify-between gap-xs", { "flex-col": collapsed() }]}>
+          <div class="flex min-w-0 items-center gap-sm">
+            <div class="flex size-6 shrink-0 items-center justify-center rounded-full border border-primary/40 bg-surface text-label-xs text-on-surface" aria-hidden="true">
+              {props.userName.slice(0, 1).toUpperCase()}
+            </div>
+            <span class={["truncate text-label-sm text-on-rail", { "sr-only": collapsed() }]}>{props.userName}</span>
           </div>
-          <span class={["truncate text-label-sm text-on-rail", { "sr-only": collapsed() }]}>{props.userName}</span>
-        </div>
-        <div class={["flex items-center gap-xs", { "flex-col": collapsed() }]}>
-          {props.paletteTrigger}
-          <button
-            type="button"
-            aria-label={shell.theme() === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-            class="inline-flex size-9 items-center justify-center rounded-xs bg-surface text-ink-secondary milled-bevel hover:text-on-rail"
-            onClick={() => shell.toggleTheme()}
-          >
-            <Icon name={shell.theme() === "dark" ? "moon" : "sun"} size={14} />
-          </button>
-          <button
-            type="button"
-            aria-label="Sign out"
-            title="Sign out"
-            disabled={signingOut()}
-            aria-busy={signingOut() ? "true" : "false"}
-            class="inline-flex size-9 items-center justify-center rounded-xs bg-surface text-ink-secondary milled-bevel transition-colors duration-spring ease-spring hover:bg-rose-tint hover:text-rose disabled:opacity-60"
-            onClick={handleSignOut}
-          >
-            <Icon name="logOut" size={14} />
-          </button>
+          <div class={["flex items-center gap-xs", { "flex-col": collapsed() }]}>
+            {props.paletteTrigger}
+            <button
+              type="button"
+              aria-label={shell.theme() === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              class="inline-flex size-9 items-center justify-center rounded-xs bg-surface text-ink-secondary milled-bevel hover:text-on-rail"
+              onClick={() => shell.toggleTheme()}
+            >
+              <Icon name={shell.theme() === "dark" ? "moon" : "sun"} size={14} />
+            </button>
+            <button
+              type="button"
+              aria-label="Sign out"
+              title="Sign out"
+              disabled={signingOut()}
+              aria-busy={signingOut() ? "true" : "false"}
+              class="inline-flex size-9 items-center justify-center rounded-xs bg-surface text-ink-secondary milled-bevel transition-colors duration-spring ease-spring hover:bg-rose-tint hover:text-rose disabled:opacity-60"
+              onClick={handleSignOut}
+            >
+              <Icon name="logOut" size={14} />
+            </button>
+          </div>
         </div>
       </footer>
     </aside>

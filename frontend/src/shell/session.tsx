@@ -31,7 +31,8 @@ export function SessionGate(props: { readonly children: (user: SessionUser) => J
       redirected = true;
       setCsrfToken(null);
       disconnectSharedPortalSocket();
-      navigate(`/portal/login?return_to=${encodeURIComponent(location.pathname)}`, { replace: true });
+      const returnTo = `${location.pathname}${location.search}`;
+      navigate(`/portal/login?return_to=${encodeURIComponent(returnTo)}`, { replace: true });
     };
     const unsubscribeRevalidation = onGroupRevalidationRequired(redirectToLogin);
     void loadSession(controller.signal).then((result) => {

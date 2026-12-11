@@ -10,10 +10,7 @@ import { fetchInbox } from "../lib/portal-api.ts";
 import { disconnectSharedPortalSocket, sharedPortalSocket } from "../lib/workroom-socket.ts";
 import { FIXTURE_USER } from "../workroom/fixture-workroom.tsx";
 import { AppShell } from "./app-shell.tsx";
-import { CommandPalette } from "./command-palette.tsx";
-import { LeftRail } from "./left-rail.tsx";
 import { SessionGate } from "./session.tsx";
-import { ShellContext, createShellState } from "./shell-state.ts";
 
 const CSRF = "c".repeat(43);
 
@@ -90,11 +87,11 @@ describe("SessionGate group revalidation", () => {
 
   it("redirects to /portal/login when /portal/api/session returns group_revalidation_required: true", async () => {
     vi.spyOn(window, "fetch").mockResolvedValue(jsonResponse(authSessionPayload(true)));
-    const route = mountGate("/portal/workrooms");
+    const route = mountGate("/portal/sessions?q=auth&scope=turns");
     await settle();
     expect(screen.getByTestId("login-screen")).not.toBeNull();
     expect(route.pathname()).toBe("/portal/login");
-    expect(route.search()).toBe("?return_to=%2Fportal%2Fworkrooms");
+    expect(route.search()).toBe("?return_to=%2Fportal%2Fsessions%3Fq%3Dauth%26scope%3Dturns");
   });
 
   it("redirects to /portal/login when /portal/api/session rejects with HTTP 403 group_revalidation_required", async () => {
@@ -125,44 +122,48 @@ describe("SessionGate group revalidation", () => {
 });
 
 describe("Portal sign-out UI controls", () => {
-  it("invokes logout from LeftRail sign-out button and CommandPalette Sign out entry", async () => {
-    const onLogout = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  it("guards re-entry across LeftRail and CommandPalette and surfaces failed sign-out inline", async () => {
+    const pending = Promise.withResolvers<{ readonly ok: true; readonly data: undefined } | { readonly ok: false; readonly error: { readonly kind: "http"; readonly status: number; readonly body: unknown } }>();
+    const onLogout = vi
+      .fn<() => Promise<{ readonly ok: true; readonly data: undefined } | { readonly ok: false; readonly error: { readonly kind: "http"; readonly status: number; readonly body: unknown } }>>()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ ok: true, data: undefined });
     const Router = createRouter({
       history: memoryHistory("/portal/inbox"),
       base: "/portal",
       routes: [
         {
           path: "*rest",
-          component: () => {
-            const shell = createShellState();
-            return (
-              <ShellContext value={shell}>
-                <LeftRail
-                  userName={FIXTURE_USER.display_name}
-                  onlineCount={2}
-                  inboxCount={0}
-                  workrooms={[]}
-                  onLogout={onLogout}
-                  paletteTrigger={<CommandPalette onLogout={onLogout} />}
-                />
-              </ShellContext>
-            );
-          },
+          component: () => <AppShell user={FIXTURE_USER} onlineCount={2} inboxCount={0} workrooms={[]} onLogout={onLogout} />,
         },
       ],
     });
     render(() => <Router>{(r) => r.children}</Router>);
     await settle();
 
-    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    const signOutButton = screen.getByRole("button", { name: "Sign out" });
+    await userEvent.click(signOutButton);
     await settle();
     expect(onLogout).toHaveBeenCalledTimes(1);
+    expect(signOutButton.hasAttribute("disabled")).toBe(true);
+
+    await userEvent.keyboard("{Control>}k{/Control}");
+    await settle();
+    await userEvent.click(screen.getByText("Sign out"));
+    await settle();
+    expect(onLogout).toHaveBeenCalledTimes(1);
+
+    pending.resolve({ ok: false, error: { kind: "http", status: 502, body: { error: "bad_gateway" } } });
+    await settle();
+    expect(screen.getByRole("alert").textContent).toContain("Sign-out failed");
+    expect(signOutButton.hasAttribute("disabled")).toBe(false);
 
     await userEvent.keyboard("{Control>}k{/Control}");
     await settle();
     await userEvent.click(screen.getByText("Sign out"));
     await settle();
     expect(onLogout).toHaveBeenCalledTimes(2);
+    expect(signOutButton.hasAttribute("disabled")).toBe(true);
   });
 });
 
@@ -170,10 +171,27 @@ function presenceMeta(id: string): { metas: { phx_ref: string }[] } {
   return { metas: [{ phx_ref: `ref-${id}` }] };
 }
 
+function makeMockChannel(leaveFn: () => void, handlers: Map<string, (payload: unknown) => void>) {
+  const joinPush = { receive: () => joinPush };
+  return {
+    on: (event: string, cb: (payload: unknown) => void) => {
+      handlers.set(event, cb);
+      return 1;
+    },
+    onError: vi.fn(),
+    onClose: vi.fn(),
+    join: vi.fn(() => joinPush),
+    leave: leaveFn,
+    state: "joined",
+    joinRef: () => "1",
+  };
+}
+
 describe("AppShell live fleet presence and navigation summary refresh", () => {
   it("updates online count from live fleet presence, refreshes inbox/workrooms on focus/route change, and disposes cleanly on unmount", async () => {
     const managed = sharedPortalSocket();
     const handlers = new Map<string, (payload: unknown) => void>();
+    let errorHandler: (() => void) | null = null;
     const joinPush = {
       receive: () => joinPush,
     };
@@ -183,7 +201,9 @@ describe("AppShell live fleet presence and navigation summary refresh", () => {
         handlers.set(event, cb);
         return 1;
       },
-      onError: vi.fn(),
+      onError: vi.fn((cb: () => void) => {
+        errorHandler = cb;
+      }),
       onClose: vi.fn(),
       join: vi.fn(() => joinPush),
       leave,
@@ -194,6 +214,7 @@ describe("AppShell live fleet presence and navigation summary refresh", () => {
     const channelSpy = vi.spyOn(managed.socket, "channel").mockReturnValue(fakeChannel as never);
 
     let inboxTotal = 1;
+    let fleetOnlineCount = 1;
     let boardCalls = 0;
     let inboxCalls = 0;
     vi.spyOn(window, "fetch").mockImplementation((input) => {
@@ -202,27 +223,25 @@ describe("AppShell live fleet presence and navigation summary refresh", () => {
         return Promise.resolve(
           jsonResponse({
             team_id: "team-live-1",
-            instances: [
-              {
-                instance_id: "inst-1",
-                owner_user_id: FIXTURE_USER.id,
-                member_name: "Han",
-                instance_kind: "workstation",
-                hostname: "han-dev",
-                os: "linux",
-                arch: "amd64",
-                status: "active",
-                online: true,
-                bundle_revision_id: null,
-                bundle_revision: null,
-                manifest_sha256: null,
-                drift_count: 0,
-                drift: {},
-                provenance: [],
-                harnesses: [],
-                reported_at: null,
-              },
-            ],
+            instances: Array.from({ length: fleetOnlineCount }, (_, index) => ({
+              instance_id: `inst-${String(index + 1)}`,
+              owner_user_id: FIXTURE_USER.id,
+              member_name: "Han",
+              instance_kind: "workstation",
+              hostname: `han-dev-${String(index + 1)}`,
+              os: "linux",
+              arch: "amd64",
+              status: "active",
+              online: true,
+              bundle_revision_id: null,
+              bundle_revision: null,
+              manifest_sha256: null,
+              drift_count: 0,
+              drift: {},
+              provenance: [],
+              harnesses: [],
+              reported_at: null,
+            })),
             revisions: [],
             current_bundle: null,
             pending_approvals: [],
@@ -302,8 +321,8 @@ describe("AppShell live fleet presence and navigation summary refresh", () => {
     await settle(40);
     expect(document.body.textContent).toContain("Core · 1 online");
 
-    // Focus bursts debounce into a single refresh updating inbox badge + workrooms.
     inboxTotal = 5;
+    fleetOnlineCount = 4;
     window.dispatchEvent(new Event("focus"));
     window.dispatchEvent(new Event("focus"));
     await settle(350);
@@ -311,8 +330,16 @@ describe("AppShell live fleet presence and navigation summary refresh", () => {
     expect(boardCalls).toBe(2);
     expect(document.body.textContent).toContain("SYM-2 · Workroom 2");
     expect(screen.getByRole("link", { name: /^Inbox\s*5$/ })).not.toBeNull();
+    expect(document.body.textContent).toContain("Core · 1 online");
 
-    // Route change triggers a debounced refresh without duplicating presence subscriptions.
+    (errorHandler as (() => void) | null)?.();
+    await settle(40);
+    expect(document.body.textContent).toContain("Core · 4 online");
+
+    onPresenceState?.({ "inst-1": presenceMeta("1"), "inst-2": presenceMeta("2") });
+    await settle(40);
+    expect(document.body.textContent).toContain("Core · 2 online");
+
     inboxTotal = 7;
     await userEvent.click(screen.getByRole("link", { name: "Projects & Tasks" }));
     await settle(350);
@@ -323,5 +350,75 @@ describe("AppShell live fleet presence and navigation summary refresh", () => {
 
     view.unmount();
     expect(leave).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries disconnected fleet presence on window focus after initial ws-grant failure", async () => {
+    const managed = sharedPortalSocket();
+    const firstLeave = vi.fn();
+    const secondLeave = vi.fn();
+    const secondHandlers = new Map<string, (payload: unknown) => void>();
+    const firstChannel = makeMockChannel(firstLeave, new Map());
+    const secondChannel = makeMockChannel(secondLeave, secondHandlers);
+    vi.spyOn(managed.socket, "isConnected").mockReturnValue(false);
+    const ensureSpy = vi.spyOn(managed, "ensureConnected").mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const channelSpy = vi
+      .spyOn(managed.socket, "channel")
+      .mockReturnValueOnce(firstChannel as never)
+      .mockReturnValueOnce(secondChannel as never);
+
+    vi.spyOn(window, "fetch").mockImplementation((input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.startsWith("/portal/api/fleet")) {
+        return Promise.resolve(
+          jsonResponse({
+            team_id: "team-retry-1",
+            instances: [],
+            revisions: [],
+            current_bundle: null,
+            pending_approvals: [],
+            merge_proposals: [],
+          }),
+        );
+      }
+      if (url.startsWith("/portal/api/inbox")) {
+        return Promise.resolve(
+          jsonResponse({
+            items: [],
+            counts: { total: 0, approvals: 0, attention: 0, relays: 0, conflicts: 0, threads: 0 },
+            user_id: FIXTURE_USER.id,
+          }),
+        );
+      }
+      return Promise.resolve(jsonResponse({ projects: [], tasks: [], workrooms: [] }));
+    });
+
+    const Router = createRouter({
+      history: memoryHistory("/portal/inbox"),
+      base: "/portal",
+      routes: [
+        {
+          path: "*rest",
+          component: () => <AppShell user={FIXTURE_USER} hydrate />,
+        },
+      ],
+    });
+    const view = render(() => <Router>{(r) => r.children}</Router>);
+    await settle(100);
+
+    expect(ensureSpy).toHaveBeenCalledTimes(1);
+    expect(firstLeave).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain("Core · 0 online");
+
+    window.dispatchEvent(new Event("focus"));
+    await settle(100);
+
+    expect(ensureSpy).toHaveBeenCalledTimes(2);
+    expect(channelSpy).toHaveBeenCalledTimes(2);
+    secondHandlers.get("presence_state")?.({ "inst-1": presenceMeta("1"), "inst-2": presenceMeta("2") });
+    await settle(40);
+    expect(document.body.textContent).toContain("Core · 2 online");
+
+    view.unmount();
+    expect(secondLeave).toHaveBeenCalledTimes(1);
   });
 });

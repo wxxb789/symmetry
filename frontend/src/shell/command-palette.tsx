@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { useNavigate } from "@solidjs/router";
 import { createEffect, createMemo, createSignal, onSettled, useContext } from "solid-js";
+import type { ApiResult } from "../lib/api.ts";
 import { logout } from "../lib/auth.ts";
 import { fetchBoard } from "../lib/portal-api.ts";
 import { CommandMenu, type CommandEntry } from "../primitives/command.tsx";
@@ -25,7 +26,8 @@ const ENTRIES: readonly CommandEntry[] = [
 export function CommandPalette(props: {
   readonly workrooms?: readonly ActiveWorkroom[];
   readonly liveLookup?: boolean;
-  readonly onLogout?: () => Promise<void> | void;
+  readonly onLogout?: () => Promise<ApiResult<void>>;
+  readonly signingOut?: boolean;
 }): JSX.Element {
   const shell = useContext(ShellContext);
   const navigate = useNavigate();
@@ -33,6 +35,7 @@ export function CommandPalette(props: {
   const [open, setOpen] = createSignal(false);
   const [query, setQuery] = createSignal("");
   const [remoteEntries, setRemoteEntries] = createSignal<readonly CommandEntry[]>([]);
+  let localSigningOut = false;
   let returnFocus: HTMLElement | null = null;
 
   // P2-06: Debounced server-side Board/task query (`?q=...`) so older tasks by
@@ -117,7 +120,18 @@ export function CommandPalette(props: {
     else if (value === "view:inspector") shell.setInspectorOpen(!shell.inspectorOpen());
     else if (value === "view:text-up") shell.stepTextScale(0.05);
     else if (value === "view:text-down") shell.stepTextScale(-0.05);
-    else if (value === "account:logout") void (props.onLogout ?? logout)();
+    else if (value === "account:logout") {
+      if (props.signingOut === true || localSigningOut) return;
+      localSigningOut = true;
+      void Promise.resolve((props.onLogout ?? logout)()).then(
+        (result) => {
+          if (!result.ok) localSigningOut = false;
+        },
+        () => {
+          localSigningOut = false;
+        },
+      );
+    }
   };
 
   return (

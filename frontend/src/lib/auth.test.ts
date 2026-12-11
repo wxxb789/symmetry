@@ -138,17 +138,16 @@ describe("auth against the v2 Control contracts", () => {
       "/portal/api/probe": () => json({ ok: true }),
     });
 
-    await logout();
+    expect(await logout()).toEqual({ ok: true, data: undefined });
 
     expect(calls[0]).toEqual({ url: "/portal/api/logout", method: "POST", body: null, csrf: CSRF });
     expect(disconnectSpy).toHaveBeenCalledTimes(1);
     expect(assigned).toEqual(["/portal/login"]);
-    // CSRF token must be cleared so subsequent writes do not reuse it.
     await requestJson(v.unknown(), "/portal/api/probe", { method: "POST" });
     expect(calls[1]?.csrf).toBeUndefined();
   });
 
-  it("logout clears local CSRF, disconnects socket, and navigates even when /portal/api/logout returns 401 or fails", async () => {
+  it("logout treats HTTP 401 as already signed out and completes local teardown and navigation", async () => {
     const { assigned } = stubBrowser();
     const managed = sharedPortalSocket();
     const disconnectSpy = vi.spyOn(managed.socket, "disconnect").mockImplementation(() => undefined);
@@ -158,12 +157,63 @@ describe("auth against the v2 Control contracts", () => {
       "/portal/api/probe": () => json({ ok: true }),
     });
 
-    await logout();
+    expect(await logout()).toEqual({ ok: true, data: undefined });
 
     expect(calls[0]).toEqual({ url: "/portal/api/logout", method: "POST", body: null, csrf: CSRF });
     expect(disconnectSpy).toHaveBeenCalledTimes(1);
     expect(assigned).toEqual(["/portal/login"]);
     await requestJson(v.unknown(), "/portal/api/probe", { method: "POST" });
     expect(calls[1]?.csrf).toBeUndefined();
+  });
+
+  it("logout does NOT navigate or clear local state on HTTP 5xx, 403, or network failure", async () => {
+    const { assigned } = stubBrowser();
+    const managed = sharedPortalSocket();
+    const disconnectSpy = vi.spyOn(managed.socket, "disconnect").mockImplementation(() => undefined);
+
+    setCsrfToken(CSRF);
+    const calls502 = stubFetch({
+      "/portal/api/logout": () => json({ error: "bad_gateway" }, 502),
+      "/portal/api/probe": () => json({ ok: true }),
+    });
+    const result502 = await logout();
+    expect(result502).toEqual({ ok: false, error: { kind: "http", status: 502, body: { error: "bad_gateway" } } });
+    expect(assigned).toEqual([]);
+    expect(disconnectSpy).not.toHaveBeenCalled();
+    await requestJson(v.unknown(), "/portal/api/probe", { method: "POST" });
+    expect(calls502[1]?.csrf).toBe(CSRF);
+
+    stubFetch({ "/portal/api/logout": () => json({ error: "invalid_csrf" }, 403) });
+    const result403 = await logout();
+    expect(result403).toEqual({ ok: false, error: { kind: "http", status: 403, body: { error: "invalid_csrf" } } });
+    expect(assigned).toEqual([]);
+    expect(disconnectSpy).not.toHaveBeenCalled();
+
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("offline")));
+    const resultNet = await logout();
+    expect(resultNet).toEqual({ ok: false, error: { kind: "network" } });
+    expect(assigned).toEqual([]);
+    expect(disconnectSpy).not.toHaveBeenCalled();
+  });
+
+  it("logout deduplicates concurrent in-flight calls into a single POST", async () => {
+    const { assigned } = stubBrowser();
+    const deferred = Promise.withResolvers<Response>();
+    let postCount = 0;
+    vi.stubGlobal("fetch", () => {
+      postCount += 1;
+      return deferred.promise;
+    });
+    setCsrfToken(CSRF);
+
+    const first = logout();
+    const second = logout();
+    deferred.resolve(new Response(null, { status: 204 }));
+    expect(await Promise.all([first, second])).toEqual([
+      { ok: true, data: undefined },
+      { ok: true, data: undefined },
+    ]);
+    expect(postCount).toBe(1);
+    expect(assigned).toEqual(["/portal/login"]);
   });
 });
