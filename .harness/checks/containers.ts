@@ -1,7 +1,8 @@
 import path from "node:path";
-import { assertOk, MissingToolError } from "../lib/process.mjs";
+import { assertOk, MissingToolError } from "../lib/process.ts";
+import type { Check, HarnessContext } from "../lib/types.ts";
 
-async function dockerProblem(context) {
+async function dockerProblem(context: HarnessContext): Promise<string | null> {
   try {
     const result = await context.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 30000 });
     if (result.timedOut) return "docker daemon did not answer docker info";
@@ -13,10 +14,10 @@ async function dockerProblem(context) {
   }
 }
 
-const controlImage = (context) => context.env.SYMMETRY_CONTROL_IMAGE ?? "symmetry-control:ci";
-const daemonImage = (context) => context.env.SYMMETRY_DAEMON_IMAGE ?? "symmetryd:ci";
+const controlImage = (context: HarnessContext): string => context.env.SYMMETRY_CONTROL_IMAGE ?? "symmetry-control:ci";
+const daemonImage = (context: HarnessContext): string => context.env.SYMMETRY_DAEMON_IMAGE ?? "symmetryd:ci";
 
-export default [
+const checks: Check[] = [
   {
     id: "containers.control-image",
     title: "build docker/control.Dockerfile",
@@ -80,3 +81,5 @@ export default [
     },
   },
 ];
+
+export default checks;

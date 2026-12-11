@@ -1,7 +1,8 @@
 import path from "node:path";
-import { assertOk } from "../lib/process.mjs";
+import { assertOk } from "../lib/process.ts";
+import type { Check, HarnessContext } from "../lib/types.ts";
 
-const PRODUCTION_ENV = Object.freeze({
+const PRODUCTION_ENV: NodeJS.ProcessEnv = Object.freeze({
   MIX_ENV: "prod",
   ENTRA_TENANT_ID: "11111111-2222-3333-4444-555555555555",
   ENTRA_CLIENT_ID: "11111111-2222-3333-4444-555555555555",
@@ -12,10 +13,10 @@ const PRODUCTION_ENV = Object.freeze({
 });
 const RUN_EMPTY = ["run", "--no-start", "-e", ""];
 
-const controlRoot = (context) => path.join(context.root, "control");
-const productionEnv = (overrides = {}) => ({ ...PRODUCTION_ENV, ...overrides });
+const controlRoot = (context: HarnessContext): string => path.join(context.root, "control");
+const productionEnv = (overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => ({ ...PRODUCTION_ENV, ...overrides });
 
-export default [
+const checks: Check[] = [
   {
     id: "control.deps",
     title: "mix deps.get",
@@ -104,7 +105,7 @@ export default [
     group: "control",
     async run(context) {
       const cwd = controlRoot(context);
-      const rejected = [
+      const rejected: Array<[NodeJS.ProcessEnv, string]> = [
         [productionEnv({ SYMMETRY_DEV_AUTH_BYPASS: "0" }), "a production release must reject any SYMMETRY_DEV_AUTH_BYPASS presence"],
         [productionEnv({ ENTRA_TENANT_ID: "   " }), "a production release must reject blank ENTRA_TENANT_ID"],
       ];
@@ -120,3 +121,5 @@ export default [
     },
   },
 ];
+
+export default checks;

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, wr
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   assertBatchArgs,
@@ -16,17 +16,23 @@ import {
   runProcess,
   splitPathList,
   TimeoutError,
-} from "../lib/process.mjs";
+} from "../lib/process.ts";
 
-const PROCESS_MODULE = fileURLToPath(new URL("../lib/process.mjs", import.meta.url));
+const PROCESS_MODULE = fileURLToPath(new URL("../lib/process.ts", import.meta.url));
 
-function tempDirectory(t) {
+interface ListenerProbe {
+  before: number[];
+  during: number[];
+  after: number[];
+}
+
+function tempDirectory(t: TestContext): string {
   const directory = mkdtempSync(path.join(tmpdir(), "symmetry-process-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return directory;
 }
 
-function canonical(value) {
+function canonical(value: string): string {
   try {
     return realpathSync.native(value);
   } catch {
@@ -36,8 +42,8 @@ function canonical(value) {
 
 test("PATH lists split on the platform delimiter and drop quotes", () => {
   assert.deepEqual(splitPathList('"C:\\Program Files\\a";D:\\b', "win32"), ["C:\\Program Files\\a", "D:\\b"]);
-  assert.deepEqual(splitPathList("/usr/bin:/bin", "posix"), ["/usr/bin", "/bin"]);
-  assert.deepEqual(splitPathList("", "posix"), []);
+  assert.deepEqual(splitPathList("/usr/bin:/bin", "linux"), ["/usr/bin", "/bin"]);
+  assert.deepEqual(splitPathList("", "linux"), []);
 });
 
 test("PATHEXT is read case-insensitively and defaults on Windows", () => {
@@ -139,12 +145,12 @@ test("a hung child is killed at the deadline", async () => {
 
 test("signal-forwarding listeners are installed while a child runs and never leak", async (t) => {
   const directory = tempDirectory(t);
-  const script = path.join(directory, "listener-probe.mjs");
+  const script = path.join(directory, "listener-probe.ts");
   writeFileSync(
     script,
     `import { runProcess } from ${JSON.stringify(pathToFileURL(PROCESS_MODULE).href)};
 const before = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
-const pending = runProcess(process.execPath, ["-e", "setTimeout(() => {}, 600)"], { timeoutMs: 10000 });
+const pending: Promise<unknown> = runProcess(process.execPath, ["-e", "setTimeout(() => {}, 600)"], { timeoutMs: 10000 });
 await new Promise((resolve) => setTimeout(resolve, 200));
 const during = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
 await pending;
@@ -154,8 +160,9 @@ console.log(JSON.stringify({ before, during, after }));
   );
   const result = await runProcess(process.execPath, [script], { timeoutMs: 20000 });
   assert.equal(result.code, 0, result.stderr);
-  const probe = JSON.parse(result.stdout.trim().split("\n").at(-1));
-  assert.deepEqual(probe.during, [probe.before[0] + 1, probe.before[1] + 1]);
+  const probe = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? "{}") as ListenerProbe;
+  const [beforeSigint = 0, beforeSigterm = 0] = probe.before;
+  assert.deepEqual(probe.during, [beforeSigint + 1, beforeSigterm + 1]);
   assert.deepEqual(probe.after, probe.before);
 });
 
@@ -182,3 +189,4 @@ test(
     assert.equal(existsSync(marker), false);
   },
 );
+

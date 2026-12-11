@@ -1,8 +1,9 @@
-import { assertOk } from "../lib/process.mjs";
+import { assertOk } from "../lib/process.ts";
+import type { Check } from "../lib/types.ts";
 
 const frontend = ["--filter", "@symmetry/frontend"];
 
-export default [
+const checks: Check[] = [
   {
     id: "frontend.typecheck",
     title: "Solid 2 typecheck",
@@ -40,3 +41,5 @@ export default [
     },
   },
 ];
+
+export default checks;

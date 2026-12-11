@@ -1,12 +1,17 @@
-import { MissingToolError, TimeoutError } from "./process.mjs";
+import { MissingToolError, TimeoutError } from "./process.ts";
+import { STATUSES } from "./types.ts";
+import type { Check, CheckOutcome, CheckRecord, HarnessContext, Status, Verdict } from "./types.ts";
 
-export const STATUSES = Object.freeze(["PASS", "FAIL", "SKIP", "BOUNDARY"]);
 const MAX_FAILURE_LINES = 20;
 const MAX_DETAIL_LINE = 500;
 
-export function verdict(results, required = results.map((entry) => entry.id)) {
+function isStatus(value: unknown): value is Status {
+  return typeof value === "string" && (STATUSES as readonly string[]).includes(value);
+}
+
+export function verdict(results: CheckRecord[], required: readonly string[] = results.map((entry) => entry.id)): Verdict {
   const requiredIDs = new Set(required);
-  const rewritten = results.map((entry) => {
+  const rewritten = results.map((entry): CheckRecord => {
     const isRequired = requiredIDs.has(entry.id);
     if (isRequired && entry.status !== "PASS") {
       return {
@@ -28,23 +33,30 @@ export function verdict(results, required = results.map((entry) => entry.id)) {
   return { results: rewritten, ok, partial };
 }
 
-export function normalizeOutcome(outcome) {
-  if (typeof outcome === "string" && STATUSES.includes(outcome)) return { status: outcome, detail: "" };
-  if (outcome && STATUSES.includes(outcome.status)) return { status: outcome.status, detail: String(outcome.detail ?? "") };
+export function normalizeOutcome(outcome: unknown): CheckOutcome {
+  if (isStatus(outcome)) return { status: outcome, detail: "" };
+  if (typeof outcome === "object" && outcome !== null) {
+    const candidate = outcome as { status?: unknown; detail?: unknown };
+    if (isStatus(candidate.status)) return { status: candidate.status, detail: String(candidate.detail ?? "") };
+  }
   return { status: "FAIL", detail: "check returned an invalid result" };
 }
 
-function classifyError(error) {
+function classifyError(error: unknown): CheckOutcome {
   if (error instanceof MissingToolError) return { status: "SKIP", detail: `missing ${error.command}` };
   if (error instanceof TimeoutError) return { status: "FAIL", detail: error.message };
   return { status: "FAIL", detail: error instanceof Error ? error.message : String(error) };
 }
 
-export async function executeChecks(checks, context, { required } = {}) {
-  const results = [];
+export async function executeChecks(
+  checks: readonly Check[],
+  context: HarnessContext,
+  { required }: { required?: readonly string[] } = {},
+): Promise<Verdict> {
+  const results: CheckRecord[] = [];
   for (const check of checks) {
     const startedAt = performance.now();
-    let outcome;
+    let outcome: CheckOutcome;
     try {
       outcome = normalizeOutcome(await check.run(context));
     } catch (error) {
@@ -61,12 +73,12 @@ export async function executeChecks(checks, context, { required } = {}) {
   return verdict(results, required);
 }
 
-function seconds(ms) {
+function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-function boundedFailureLines(detail) {
-  const lines = [];
+function boundedFailureLines(detail: string): string[] {
+  const lines: string[] = [];
   for (const raw of String(detail ?? "").split("\n")) {
     const line = raw.length <= MAX_DETAIL_LINE ? raw : `${raw.slice(0, MAX_DETAIL_LINE)}…`;
     lines.push(line);
@@ -76,7 +88,7 @@ function boundedFailureLines(detail) {
   return [...lines.slice(0, MAX_FAILURE_LINES), `… ${omitted} more line(s)`];
 }
 
-export function renderHuman({ title = "gate", results, ok, partial }) {
+export function renderHuman({ title = "gate", results, ok, partial }: { title?: string } & Verdict): string {
   const lines = [`== ${title}`];
   for (const entry of results) {
     const detail = entry.detail ? ` (${String(entry.detail).split("\n")[0]})` : "";
@@ -103,7 +115,7 @@ export function renderHuman({ title = "gate", results, ok, partial }) {
   return `${lines.join("\n")}\n`;
 }
 
-export function renderJSON({ results, ok, partial }) {
+export function renderJSON({ results, ok, partial }: Verdict): string {
   return JSON.stringify({
     schema_version: 1,
     ok,
@@ -116,4 +128,3 @@ export function renderJSON({ results, ok, partial }) {
     })),
   });
 }
-

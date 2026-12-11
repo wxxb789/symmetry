@@ -67,7 +67,7 @@ only when required behavior and clarity survive; repeat affected checks.
 Report what changed, the exact checks executed, their outcomes, and unresolved
 limitations. A green test suite is necessary evidence, not proof of all quality.
 
-- The repository gate is `node .harness/check.mjs` (optionally `--group <name>`);
+- The repository gate is `bun run .harness/check.ts` (optionally `--group <name>`);
   CI runs the same groups. See `.harness/README.md` for groups and platform limits.
 
 - Done items move out of [docs/TODO.md](docs/TODO.md) into

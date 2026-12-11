@@ -4,14 +4,15 @@
   "type": "module",
   "packageManager": "pnpm@12.17.0",
   "scripts": {
-    "check": "node .harness/check.mjs",
+    "check": "bun run .harness/check.ts",
     "contracts:generate": "node contracts/scripts/generate.mjs",
     "contracts:check": "node contracts/scripts/generate.mjs --check && node node_modules/typescript/bin/tsc --project contracts/tsconfig.json && node --test contracts/scripts/contracts.test.mjs && node contracts/scripts/check.mjs",
     "contracts:typecheck": "node node_modules/typescript/bin/tsc --project contracts/tsconfig.json",
     "contracts:test": "node --test contracts/scripts/contracts.test.mjs",
-    "release:check": "node .harness/check.mjs --group release"
+    "release:check": "bun run .harness/check.ts --group release"
   },
   "devDependencies": {
+    "@types/node": "26.6.6",
     "ajv": "8.20.0",
     "jscpd": "5.4.3",
     "typescript": "7.0.2",

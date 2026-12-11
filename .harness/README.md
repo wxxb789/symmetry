@@ -1,21 +1,25 @@
 # Symmetry harness
 
-One entrypoint decides whether the tree passes: `node .harness/check.mjs`.
+One entrypoint decides whether the tree passes: `bun run .harness/check.ts`.
+Strict TypeScript runs on Bun 1.4.5; `tsc --noEmit -p tsconfig.harness.json`
+proves the harness types.
 
 ## Commands
 
 ```sh
-node .harness/check.mjs                    # every check
-node .harness/check.mjs --group <name>     # one CI job's checks
-node .harness/check.mjs --list             # groups, ids, titles
-node .harness/check.mjs --json             # {schema_version: 1, ok, partial, checks}
-pnpm check                                 # root alias for the full gate
+bun run .harness/check.ts                    # every check
+bun run .harness/check.ts --group <name>     # one CI job's checks
+bun run .harness/check.ts --list             # groups, ids, titles
+bun run .harness/check.ts --json             # {schema_version: 1, ok, partial, checks}
+pnpm check                                   # root alias for the full gate
+bun test ./.harness/tests                    # harness self-tests
+node node_modules/typescript/bin/tsc --noEmit -p tsconfig.harness.json
 ```
 
 ## Groups
 
 Each group matches exactly one `.github/workflows/ci.yml` job; the parity check
-and `.harness/tests/ci-parity.test.mjs` fail when jobs and groups diverge.
+and `.harness/tests/ci-parity.test.ts` fail when jobs and groups diverge.
 
 | Group | Checks |
 | --- | --- |
@@ -25,7 +29,7 @@ and `.harness/tests/ci-parity.test.mjs` fail when jobs and groups diverge.
 | `containers` | control and daemon image builds, full-stack release smoke |
 | `contracts` | Elixir deps, schema sync, TypeScript typecheck, contract tests, Draft 7 parity |
 | `frontend` | Solid 2 typecheck, lint, vitest, build |
-| `hygiene` | gofmt, tracked-file LF, real-YAML CI parity, harness self-tests |
+| `hygiene` | gofmt, tracked-file LF, real-YAML CI parity, strict typecheck, harness self-tests |
 | `release` | release workflow, artifact matrix and production env audit |
 
 ## Verdicts
@@ -39,26 +43,27 @@ detail, and timings are slowest first.
 
 ## CI wiring
 
-Each job installs its toolchain, then runs `node .harness/check.mjs --group
-<name>`; no job restates an individual check. `--group hygiene` re-proves this
-by parsing `ci.yml` with `yaml` and rejecting disabled jobs/steps,
-`continue-on-error`, and restated commands.
+Every job installs its toolchain plus `oven-sh/setup-bun` pinned to
+`0c5077e51419868618aeaa5fe8019c62421857d6` (v2.2.0), then runs
+`bun run .harness/check.ts --group <name>`; no job restates an individual
+check. `--group hygiene` re-proves this by parsing `ci.yml` with `yaml` and
+rejecting disabled jobs/steps, `continue-on-error`, and restated commands.
 
 ## Self-tests
 
-`node --test .harness/tests` (also part of `--group hygiene`) covers CWD
+`bun test ./.harness/tests` (also part of `--group hygiene`) covers CWD
 independence (repo root, subdirectory, `$TEMP`), `--list`, the JSON schema, exit
 code `2` invocations, required-set rewriting, zero-executed failure, Windows
 `PATHEXT`/shim/metacharacter handling, the LF check, and must-fail CI mutations.
 
 ## Dependencies and waivers
 
-The harness has no own lockfile. `yaml` and `typescript` come from the existing
-root `devDependencies`; `yaml` is imported lazily so management-only jobs do not
-need it. `release.mjs` runs the moved release-asset audit in a child process for
-the same reason. `.harness/waivers/` does not exist: every check is required.
-`jscpd`/`.jscpd.json` remain optional local duplication tooling; no group runs
-them, so `pnpm-lock.yaml` stays untouched.
+The harness has no own lockfile. `yaml`, `typescript` and `@types/node` come
+from the existing root `devDependencies`; `yaml` is loaded by dynamic import so
+management-only jobs do not need it. `release.ts` imports the release-asset
+audit lazily for the same reason. `.harness/waivers/` does not exist: every
+check is required. `jscpd`/`.jscpd.json` remain optional local duplication
+tooling; no group runs them.
 
 ## Platform limits
 
