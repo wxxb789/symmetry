@@ -183,8 +183,9 @@ export class E2eStack {
     });
     ensureE2eCerts(this.certificateDir, baseBundle.stdout);
 
-    const upArgs = ["up", "--detach", "--remove-orphans"];
-    if (process.env["E2E_SKIP_BUILD"] !== "1") upArgs.push("--build");
+    // E2E_SKIP_BUILD=1 only reuses the two production images; the thin e2e wrapper always
+    // rebuilds so it layers on the current symmetryd:ci and e2e/fake-agent.ts.
+    const upArgs = ["up", "--detach", "--remove-orphans", "--build"];
     await this.composeChecked(upArgs, { timeoutMs: 1_200_000 });
     await this.mock.health().catch((error: unknown) => {
       throw new Error(`mock-entra never became healthy on ${this.endpoints.mockControlOrigin}: ${String(error)}`);
