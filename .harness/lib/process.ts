@@ -88,7 +88,10 @@ export function commandCandidates(
   return ext && exts.some((e) => e.toLowerCase() === ext) ? [command] : exts.map((e) => command + e);
 }
 
-export function assertBatchArgs(command: string, args: readonly string[]): void {
+export function assertBatchArgs(command: string, args: readonly string[], executable?: string): void {
+  if (executable !== undefined && BATCH_METACHARACTERS.test(executable)) {
+    throw new Error(`${command}: refusing to pass shell metacharacter in executable path ${JSON.stringify(executable)}`);
+  }
   for (const arg of args) {
     if (BATCH_METACHARACTERS.test(arg)) {
       throw new Error(`${command}: refusing to pass shell metacharacter in argument ${JSON.stringify(arg)}`);
@@ -97,6 +100,7 @@ export function assertBatchArgs(command: string, args: readonly string[]): void 
 }
 
 export function quoteCmdArgument(value: string): string {
+  if (value.length === 0 || /[\s,;=]/.test(value)) return `"${value.replaceAll('"', '""')}"`;
   return value.length > 0 && /^[A-Za-z0-9_@+.:/\\-]+$/.test(value) ? value : `"${value.replaceAll('"', '""')}"`;
 }
 
@@ -170,46 +174,48 @@ export async function runProcess(command: string, args: readonly string[] = [], 
   let argv: string[] = [executable, ...args];
   let verbatim = false;
   if (platform === "win32" && /\.(?:cmd|bat)$/i.test(executable)) {
-    assertBatchArgs(command, args);
+    assertBatchArgs(command, args, executable);
     const comspec = resolveExecutable(comspecFromEnv(env, platform), { env, platform, cwd });
     argv = [comspec, "/d", "/s", "/c", `"${[executable, ...args].map(quoteCmdArgument).join(" ")}"`];
     verbatim = true;
   }
 
-  const stdioDir = mkdtempSync(path.join(tmpdir(), "symmetry-proc-"));
-  const [stdoutPath, stderrPath] = [path.join(stdioDir, "stdout.log"), path.join(stdioDir, "stderr.log")];
   const startedAt = Date.now();
   let timedOut = false;
-
-  const child = Bun.spawn(argv, {
-    cwd, env, stdin: "ignore", stdout: Bun.file(stdoutPath), stderr: Bun.file(stderrPath),
-    windowsHide: true, windowsVerbatimArguments: verbatim, detached: platform !== "win32",
-  });
-
+  let stdioDir: string | undefined;
+  let timer: NodeJS.Timeout | undefined;
   const listeners = new Map<(typeof SIGNALS)[number], () => void>();
   const cleanupSignals = (): void => {
     for (const [sig, fn] of listeners) process.removeListener(sig, fn);
     listeners.clear();
   };
-  for (const sig of SIGNALS) {
-    const fn = (): void => {
-      killTree(child.pid, platform, env, sig);
-      cleanupSignals();
-      try { process.kill(process.pid, sig); } catch { process.exitCode = sig === "SIGINT" ? 130 : 143; }
-    };
-    listeners.set(sig, fn);
-    process.once(sig, fn);
-  }
-
-  const deadline = Promise.withResolvers<number | null>();
-  const timer = setTimeout(() => {
-    timedOut = true;
-    killTree(child.pid, platform, env);
-    setTimeout(() => deadline.resolve(null), 1500).unref();
-  }, timeoutMs);
-  timer.unref();
 
   try {
+    stdioDir = mkdtempSync(path.join(tmpdir(), "symmetry-proc-"));
+    const [stdoutPath, stderrPath] = [path.join(stdioDir, "stdout.log"), path.join(stdioDir, "stderr.log")];
+    const child = Bun.spawn(argv, {
+      cwd, env, stdin: "ignore", stdout: Bun.file(stdoutPath), stderr: Bun.file(stderrPath),
+      windowsHide: true, windowsVerbatimArguments: verbatim, detached: platform !== "win32",
+    });
+
+    for (const sig of SIGNALS) {
+      const fn = (): void => {
+        killTree(child.pid, platform, env, sig);
+        cleanupSignals();
+        try { process.kill(process.pid, sig); } catch { process.exitCode = sig === "SIGINT" ? 130 : 143; }
+      };
+      listeners.set(sig, fn);
+      process.once(sig, fn);
+    }
+
+    const deadline = Promise.withResolvers<number | null>();
+    timer = setTimeout(() => {
+      timedOut = true;
+      killTree(child.pid, platform, env);
+      setTimeout(() => deadline.resolve(null), 1500).unref();
+    }, timeoutMs);
+    timer.unref();
+
     const code = await Promise.race([child.exited, deadline.promise]);
     clearTimeout(timer);
     cleanupSignals();
@@ -224,7 +230,9 @@ export async function runProcess(command: string, args: readonly string[] = [], 
   } finally {
     clearTimeout(timer);
     cleanupSignals();
-    try { rmSync(stdioDir, { recursive: true, force: true }); } catch { /* best-effort */ }
+    if (stdioDir !== undefined) {
+      try { rmSync(stdioDir, { recursive: true, force: true }); } catch { /* best-effort */ }
+    }
   }
 }
 

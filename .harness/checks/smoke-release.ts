@@ -19,6 +19,13 @@ export interface SmokeReleaseOptions {
   healthzTimeoutMs?: number;
 }
 
+export interface TimedFetchResult {
+  status: number;
+  ok: boolean;
+  headers: Headers;
+  body: string;
+}
+
 function writeLog(logDir: string, name: string, result: ProcessResult): string {
   const file = path.join(logDir, name);
   const content = [result.stdout, result.stderr].filter((part) => part.length > 0).join("\n");
@@ -45,11 +52,13 @@ function assertJsonField(bodyText: string, field: string, want: string, message:
   }
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 30_000): Promise<Response> {
+export async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 30_000): Promise<TimedFetchResult> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    const response = await fetch(url, { ...init, signal: controller.signal });
+    const body = await response.text();
+    return { status: response.status, ok: response.ok, headers: response.headers, body };
   } finally {
     clearTimeout(timer);
   }
@@ -136,7 +145,7 @@ export async function runSmokeRelease(context: HarnessContext, options: SmokeRel
       try {
         const response = await fetchWithTimeout(`${base}/healthz`, {}, 5_000);
         if (response.ok) {
-          healthzBody = await response.text();
+          healthzBody = response.body;
           writeFileSync(path.join(logDir, "healthz.json"), healthzBody);
           break;
         }
@@ -148,7 +157,9 @@ export async function runSmokeRelease(context: HarnessContext, options: SmokeRel
     if (healthzBody === null) {
       const logs = await runDocker([...composeArgs, "logs", "control"], 30_000).catch(() => null);
       const excerpt = logs ? tail(writeLog(logDir, "control.log", logs).trim(), 4000) : "";
-      throw new Error(`control release did not answer /healthz within ${Math.round(healthzTimeoutMs / 1000)}s${excerpt ? `\n${excerpt}` : ""}`);
+      throw new Error(
+        `control release did not answer /healthz within ${Math.round(healthzTimeoutMs / 1000)}s (logs: ${logDir})${excerpt ? `\n${excerpt}` : ""}`,
+      );
     }
 
     const migratePs = requireOk(
@@ -172,7 +183,7 @@ export async function runSmokeRelease(context: HarnessContext, options: SmokeRel
 
     const portalResponse = await fetchWithTimeout(`${base}/portal`, {}, 30_000);
     if (!portalResponse.ok) throw new Error(`/portal answered ${portalResponse.status}, want 200`);
-    const portalHtml = await portalResponse.text();
+    const portalHtml = portalResponse.body;
     writeFileSync(path.join(logDir, "portal.html"), portalHtml);
     if (!portalHtml.includes('<div id="root"></div>')) throw new Error("/portal is not the built Solid shell");
     const asset = portalHtml.match(/\/portal\/assets\/[^"]*\.js/)?.[0];
@@ -187,7 +198,7 @@ export async function runSmokeRelease(context: HarnessContext, options: SmokeRel
       { method: "POST", headers: { "content-type": "application/json" }, body: "not-json" },
       30_000,
     );
-    const apiBody = await apiResponse.text();
+    const apiBody = apiResponse.body;
     writeFileSync(path.join(logDir, "api-v1.json"), apiBody);
     if (apiResponse.status !== 410) throw new Error(`/api/v1/* answered ${apiResponse.status}, want 410`);
     assertJsonField(apiBody, "error", "protocol_retired", "/api/v1/* is not protocol_retired");
@@ -218,6 +229,9 @@ export async function runSmokeRelease(context: HarnessContext, options: SmokeRel
 
     succeeded = true;
     return retainLogs ? `full-stack release smoke passed (transcript: ${logDir})` : "full-stack release smoke passed";
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    throw new Error(msg.includes(logDir) ? msg : `${msg} (logs: ${logDir})`);
   } finally {
     await runDocker([...composeArgs, "down", "--volumes", "--remove-orphans", "--rmi", "local"], 120_000).catch(() => undefined);
     if (!skipBuild) {

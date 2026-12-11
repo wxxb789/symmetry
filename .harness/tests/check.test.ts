@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -10,6 +10,7 @@ import { GROUPS, parseArgs } from "../check.ts";
 import { dockerProblem } from "../checks/containers.ts";
 import daemonChecks from "../checks/daemon.ts";
 import hygieneChecks from "../checks/hygiene.ts";
+import { fetchWithTimeout, runSmokeRelease } from "../checks/smoke-release.ts";
 import { makeContext, MissingToolError, runProcess } from "../lib/process.ts";
 import { executeChecks, renderHuman } from "../lib/report.ts";
 import type { Check, HarnessContext, ProcessResult } from "../lib/types.ts";
@@ -189,7 +190,12 @@ test("hygiene.secrets returns SKIP locally when gitleaks is missing and FAIL und
   assert.ok(secretsCheck);
   const makeMissingGitleaksContext = (ci?: string): HarnessContext => ({
     ...makeContext(ROOT, { env: { CI: ci } }),
-    run: () => Promise.reject(new MissingToolError("gitleaks")),
+    run: async (command, args = []) => {
+      if (command === "git") {
+        return { command, args: [...args], code: 0, signal: null, stdout: ".gitleaks.toml\u0000", stderr: "", timedOut: false, durationMs: 1 };
+      }
+      throw new MissingToolError("gitleaks");
+    },
   });
 
   const localResult = await secretsCheck.run(makeMissingGitleaksContext(undefined));
@@ -198,6 +204,84 @@ test("hygiene.secrets returns SKIP locally when gitleaks is missing and FAIL und
   const ciResult = await secretsCheck.run(makeMissingGitleaksContext("true"));
   assert.equal(ciResult.status, "FAIL");
   assert.match(ciResult.detail ?? "", /CI=true/);
+
+  const missingConfigDir = tempDirectory();
+  const missingConfigResult = await secretsCheck.run(makeContext(missingConfigDir));
+  assert.equal(missingConfigResult.status, "FAIL");
+  assert.match(missingConfigResult.detail ?? "", /missing \.gitleaks\.toml/);
+});
+
+test("hygiene.secrets stages only tracked and non-ignored files for gitleaks", async () => {
+  const secretsCheck = hygieneChecks.find((entry) => entry.id === "hygiene.secrets");
+  assert.ok(secretsCheck);
+  const repo = tempDirectory();
+  mkdirSync(path.join(repo, "ignored-dir"), { recursive: true });
+  writeFileSync(path.join(repo, ".gitleaks.toml"), 'title = "test"\n[extend]\nuseDefault = true\n');
+  writeFileSync(path.join(repo, ".gitignore"), "ignored-dir/\n");
+  writeFileSync(path.join(repo, "tracked.txt"), "hello\n");
+  writeFileSync(path.join(repo, "untracked.txt"), "world\n");
+  writeFileSync(path.join(repo, "ignored-dir", "secret.txt"), "ignored\n");
+
+  let stagedTracked = false;
+  let stagedUntracked = false;
+  let stagedIgnored = true;
+  const ctx: HarnessContext = {
+    ...makeContext(repo),
+    run: async (command, args = [], options = {}) => {
+      if (command === "git") {
+        return {
+          command, args: [...args], code: 0, signal: null,
+          stdout: "tracked.txt\u0000untracked.txt\u0000", stderr: "", timedOut: false, durationMs: 1,
+        };
+      }
+      if (command === "gitleaks") {
+        const cwd = options.cwd ?? "";
+        stagedTracked = existsSync(path.join(cwd, "tracked.txt"));
+        stagedUntracked = existsSync(path.join(cwd, "untracked.txt"));
+        stagedIgnored = existsSync(path.join(cwd, "ignored-dir", "secret.txt"));
+        return { command, args: [...args], code: 0, signal: null, stdout: "", stderr: "no leaks found", timedOut: false, durationMs: 1 };
+      }
+      throw new Error(`unexpected command: ${command}`);
+    },
+  };
+  const outcome = await secretsCheck.run(ctx);
+  assert.equal(outcome.status, "PASS");
+  assert.equal(stagedTracked, true);
+  assert.equal(stagedUntracked, true);
+  assert.equal(stagedIgnored, false);
+});
+
+test("fetchWithTimeout aborts stalled response bodies and runSmokeRelease includes logDir on failure", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch() {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("partial"));
+        },
+      });
+      return new Response(stream, { status: 200, headers: { "content-type": "text/plain" } });
+    },
+  });
+  try {
+    const started = Date.now();
+    await assert.rejects(fetchWithTimeout(`http://127.0.0.1:${server.port}/stalled`, {}, 150));
+    assert.ok(Date.now() - started < 3000, "stalled response body must abort at the timeout");
+  } finally {
+    await server.stop(true);
+  }
+
+  const logDir = tempDirectory();
+  const failCtx: HarnessContext = {
+    ...makeContext(ROOT),
+    run: async (command, args = []) => ({
+      command, args: [...args], code: 1, signal: null, stdout: "", stderr: "docker failed", timedOut: false, durationMs: 1,
+    }),
+  };
+  await assert.rejects(
+    runSmokeRelease(failCtx, { skipBuild: true, controlImage: "missing:control", logDir }),
+    new RegExp(logDir.replaceAll("\\", "\\\\")),
+  );
 });
 
 test("dockerProblem memoizes docker info once per HarnessContext", async () => {

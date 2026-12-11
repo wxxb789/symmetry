@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -116,12 +116,14 @@ test("relative path-qualified commands resolve against the provided cwd", () => 
 });
 
 test("batch arguments containing =, , or ; are quoted", () => {
+  assert.equal(quoteCmdArgument(""), '""');
   assert.equal(quoteCmdArgument("plain"), "plain");
   assert.equal(quoteCmdArgument("a b"), '"a b"');
   assert.equal(quoteCmdArgument("--flag=1"), '"--flag=1"');
   assert.equal(quoteCmdArgument("a,b"), '"a,b"');
   assert.equal(quoteCmdArgument("a;b"), '"a;b"');
   assert.equal(quoteCmdArgument('a"b'), '"a""b"');
+  assert.equal(quoteCmdArgument("a\tb"), '"a\tb"');
 });
 
 test("ComSpec is read case-insensitively from the provided environment", () => {
@@ -131,11 +133,12 @@ test("ComSpec is read case-insensitively from the provided environment", () => {
   assert.equal(comspecFromEnv({}), "cmd.exe");
 });
 
-test(".cmd arguments reject shell metacharacters", () => {
+test(".cmd arguments and executable paths reject shell metacharacters", () => {
   for (const argument of ["a&b", "a|b", "a>b", "a<b", "a^b", "a%PATH%b", "a!b", "a(b)", "a\nb"]) {
     assert.throws(() => assertBatchArgs("tool.cmd", [argument]), /metacharacter/, argument);
+    assert.throws(() => assertBatchArgs("tool.cmd", [], `C:\\dir\\${argument}\\tool.cmd`), /metacharacter/, argument);
   }
-  assertBatchArgs("tool.cmd", ["safe", "a b", "C:\\x\\y", "--flag=1"]);
+  assertBatchArgs("tool.cmd", ["safe", "a b", "C:\\x\\y", "--flag=1"], "C:\\tools\\tool.cmd");
 });
 
 test("child output is normalized from CRLF to LF", async () => {
@@ -182,6 +185,16 @@ test("a missing executable is reported as MissingToolError", async () => {
   await assert.rejects(runProcess("no-such-symmetry-tool", []), MissingToolError);
 });
 
+test("synchronous spawn failures clean up temporary stdio directories", async () => {
+  const missingCwd = path.join(tempDirectory(), "does-not-exist");
+  const before = new Set(readdirSync(tmpdir()).filter((name) => name.startsWith("symmetry-proc-")));
+  await assert.rejects(
+    runProcess(process.execPath, ["-e", "process.exit(0)"], { cwd: missingCwd }),
+  );
+  const leaked = readdirSync(tmpdir()).filter((name) => name.startsWith("symmetry-proc-") && !before.has(name));
+  assert.deepEqual(leaked, []);
+});
+
 test.skipIf(process.platform !== "win32")(
   "batch fixtures run through cmd.exe and reject metacharacters before spawning",
   async () => {
@@ -197,6 +210,13 @@ test.skipIf(process.platform !== "win32")(
     const unsafe = path.join(directory, "unsafe.cmd");
     writeFileSync(unsafe, `@echo off\r\necho x > "${marker}"\r\n`);
     await assert.rejects(runProcess(unsafe, ["a&b"], { cwd: directory }), /metacharacter/);
+    assert.equal(existsSync(marker), false);
+
+    const unsafeDir = path.join(directory, "bad%PATH%dir");
+    mkdirSync(unsafeDir);
+    const unsafeExec = path.join(unsafeDir, "tool.cmd");
+    writeFileSync(unsafeExec, `@echo off\r\necho x > "${marker}"\r\n`);
+    await assert.rejects(runProcess(unsafeExec, ["safe"], { cwd: directory }), /metacharacter/);
     assert.equal(existsSync(marker), false);
   },
   15000,

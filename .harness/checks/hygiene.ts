@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { verifyCiParity, verifyWorkflowActionPins } from "../lib/ci-parity.ts";
@@ -52,19 +53,58 @@ const checks: Check[] = [
     optional: true,
     async run(context) {
       const config = path.join(context.root, ".gitleaks.toml");
-      const args = ["dir", ".", "--no-banner", "--redact"];
-      if (existsSync(config)) args.push("--config", ".gitleaks.toml");
+      if (!existsSync(config)) {
+        return { status: "FAIL", detail: "missing .gitleaks.toml configuration" };
+      }
+      const listed = assertOk(
+        await context.run("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: context.root }),
+        "git ls-files",
+      );
+      const files = listed.stdout.split("\u0000").filter((entry) => entry.length > 0);
+      if (files.length === 0) {
+        return { status: "FAIL", detail: "git ls-files returned 0 files for gitleaks scan" };
+      }
+      const stageDir = mkdtempSync(path.join(tmpdir(), "symmetry-gitleaks-"));
+      const createdDirs = new Set<string>([stageDir]);
       let result;
       try {
-        result = await context.run("gitleaks", args, { cwd: context.root, timeoutMs: 300000 });
-      } catch (error) {
-        if (error instanceof MissingToolError) {
-          if (context.env.CI === "true" || context.env.CI === "1") {
-            return { status: "FAIL", detail: "gitleaks is required under CI=true" };
+        for (const rel of files) {
+          const src = path.join(context.root, rel);
+          let stat;
+          try {
+            stat = lstatSync(src);
+          } catch {
+            continue;
           }
-          return { status: "SKIP", detail: "gitleaks not installed" };
+          if (!stat.isFile()) continue;
+          const dst = path.join(stageDir, rel);
+          const parent = path.dirname(dst);
+          if (!createdDirs.has(parent)) {
+            mkdirSync(parent, { recursive: true });
+            createdDirs.add(parent);
+          }
+          try {
+            linkSync(src, dst);
+          } catch {
+            copyFileSync(src, dst);
+          }
         }
-        throw error;
+        try {
+          result = await context.run("gitleaks", ["dir", ".", "--no-banner", "--redact", "--config", config], {
+            cwd: stageDir,
+            timeoutMs: 300000,
+          });
+        } catch (error) {
+          if (error instanceof MissingToolError) {
+            if (context.env.CI === "true" || context.env.CI === "1") {
+              return { status: "FAIL", detail: "gitleaks is required under CI=true" };
+            }
+            return { status: "SKIP", detail: "gitleaks not installed" };
+          }
+          throw error;
+        }
+      } finally {
+        try { rmSync(stageDir, { recursive: true, force: true }); } catch { /* best-effort */ }
       }
       if (result.code !== 0) {
         const detail = result.stderr.trim() || result.stdout.trim();

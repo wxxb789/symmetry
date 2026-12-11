@@ -37,6 +37,13 @@ declare namespace Bun {
   function spawnSync(cmd: readonly string[], options?: SpawnOptions): SyncSubprocess;
   function which(bin: string, options?: { PATH?: string; cwd?: string }): string | null;
   function sleep(ms: number): Promise<void>;
+  function serve(options: {
+    port?: number;
+    fetch(req: Request): Response | Promise<Response>;
+  }): {
+    readonly port: number;
+    stop(closeActiveConnections?: boolean): Promise<void>;
+  };
 
   class CryptoHasher {
     constructor(algorithm: string);
