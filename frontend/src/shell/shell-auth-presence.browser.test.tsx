@@ -386,12 +386,16 @@ describe("AppShell live fleet presence and navigation summary refresh", () => {
     await settle(40);
     expect(document.body.textContent).toContain("Core · 2 online");
 
+    // The disconnected presence status schedules its own debounced refresh. Let it settle so the
+    // route assertion measures exactly one navigation refresh, never a slow click racing that timer.
+    await settle(350);
+    const inboxBeforeRoute = inboxCalls;
     inboxTotal = 7;
     await userEvent.click(screen.getByRole("link", { name: "Projects & Tasks" }));
     await settle(350);
     expect(channelSpy).toHaveBeenCalledTimes(1);
-    expect(inboxCalls).toBe(3);
-    expect(document.body.textContent).toContain("SYM-3 · Workroom 3");
+    expect(inboxCalls).toBe(inboxBeforeRoute + 1);
+    expect(document.body.textContent).toContain(`SYM-${String(boardCalls)} · Workroom ${String(boardCalls)}`);
     expect(screen.getByRole("link", { name: /^Inbox\s*7$/ })).not.toBeNull();
 
     view.unmount();

@@ -2,7 +2,7 @@ import { check, isRecord } from "./assert.ts";
 import { pollUntil } from "./poll.ts";
 
 /** Personas the ephemeral mock Entra tenant can mint claims for. */
-export type Persona = "alice" | "carol" | "overage";
+export type Persona = "alice" | "bob" | "carol" | "overage";
 
 export interface MockEntraState {
   readonly persona: Persona;
@@ -10,7 +10,7 @@ export interface MockEntraState {
 }
 
 function isPersona(value: unknown): value is Persona {
-  return value === "alice" || value === "carol" || value === "overage";
+  return value === "alice" || value === "bob" || value === "carol" || value === "overage";
 }
 
 async function requestJson(origin: string, path: string, init: RequestInit = {}): Promise<unknown> {

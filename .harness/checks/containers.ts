@@ -142,7 +142,7 @@ const checks: Check[] = [
   },
   {
     id: "containers.e2e-full-stack",
-    title: "zero-human full-stack E2E journeys J1-J3",
+    title: "zero-human full-stack E2E journeys J1-J6",
     group: "containers",
     async run(context) {
       const problem = await dockerProblem(context);

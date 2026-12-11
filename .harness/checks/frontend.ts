@@ -40,6 +40,23 @@ const checks: Check[] = [
       return { status: "PASS" };
     },
   },
+  {
+    id: "frontend.browser",
+    title: "Playwright Chromium and the vitest browser suite",
+    group: "frontend",
+    async run(context) {
+      const install = ["--filter", "@symmetry/frontend", "exec", "playwright", "install"];
+      // Linux runners need Playwright's shared-library set; other platforms only fetch the browser.
+      if (context.platform === "linux") install.push("--with-deps");
+      install.push("chromium");
+      assertOk(await context.run("pnpm", install, { cwd: context.root, timeoutMs: 1_800_000 }), "playwright chromium install");
+      assertOk(
+        await context.run("pnpm", [...frontend, "test:browser"], { cwd: context.root, timeoutMs: 1_800_000 }),
+        "frontend browser tests",
+      );
+      return { status: "PASS" };
+    },
+  },
 ];
 
 export default checks;
