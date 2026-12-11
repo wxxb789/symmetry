@@ -9,9 +9,9 @@ release.
 
 ### Added — Symmetry v2 baseline
 
-The first public release publishes the v2 baseline delivered by goals `0011`–`0018`.
-The tag (`v2.0.0-alpha.1` or `v2.0.0`) is chosen at release time after the owner's live
-Entra ID acceptance (`0019`).
+The first public release publishes the v2 baseline delivered by goals `0011`–`0018` as version
+`0.2.0` (tag `v0.2.0`), after the owner's live Entra ID acceptance (`0019`). "v2" names the
+architecture generation; releases then default to patch bumps (`0.2.1`, `0.2.2`, ...).
 
 - **Team-native control plane**: PostgreSQL 18 schema for workrooms, tasks, runs,
   leases, GDD intents, harness bundles, session archive and Dreaming claims; Phoenix
