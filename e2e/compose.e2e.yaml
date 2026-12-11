@@ -10,7 +10,7 @@ x-control-environment: &control-environment
   PHX_HOST: 127.0.0.1
   PORT: "4000"
   SECRET_KEY_BASE: e2e-only-secret-key-base-0123456789abcdef0123456789abcdef0123456789abcdef
-  SYMMETRY_PUBLIC_ORIGIN: http://127.0.0.1:${E2E_CONTROL_PORT:-14100}
+  SYMMETRY_PUBLIC_ORIGIN: http://127.0.0.1:${E2E_CONTROL_PORT:?E2E_CONTROL_PORT is required}
   SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN: "1"
   ENTRA_TENANT_ID: ${E2E_TENANT_ID:?E2E_TENANT_ID is required}
   ENTRA_CLIENT_ID: ${E2E_CLIENT_ID:?E2E_CLIENT_ID is required}
@@ -47,12 +47,13 @@ services:
       E2E_CLIENT_ID: ${E2E_CLIENT_ID:?E2E_CLIENT_ID is required}
       E2E_REQUIRED_GROUP_ID: ${E2E_REQUIRED_GROUP_ID:?E2E_REQUIRED_GROUP_ID is required}
       E2E_REDIRECT_URI: ${E2E_REDIRECT_URI:?E2E_REDIRECT_URI is required}
+      E2E_ALLOWED_LOOPBACK_PORTS: ${E2E_ALLOWED_LOOPBACK_PORTS:?E2E_ALLOWED_LOOPBACK_PORTS is required}
     volumes:
       - ".:/app:ro"
       - "${E2E_CERT_DIR:?E2E_CERT_DIR is required}:/e2e-certs:ro"
     ports:
-      - "127.0.0.1:${E2E_MOCK_CONTROL_PORT:-14102}:4099"
-      - "127.0.0.1:${E2E_MOCK_PROXY_PORT:-14101}:4098"
+      - "127.0.0.1:${E2E_MOCK_CONTROL_PORT:?E2E_MOCK_CONTROL_PORT is required}:4099"
+      - "127.0.0.1:${E2E_MOCK_PROXY_PORT:?E2E_MOCK_PROXY_PORT is required}:4098"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4099/__e2e/healthz"]
       interval: 2s
@@ -84,7 +85,7 @@ services:
       - "${E2E_CERT_DIR:?E2E_CERT_DIR is required}:/e2e-certs:ro"
       - "${E2E_CERT_DIR:?E2E_CERT_DIR is required}/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro"
     ports:
-      - "127.0.0.1:${E2E_CONTROL_PORT:-14100}:4000"
+      - "127.0.0.1:${E2E_CONTROL_PORT:?E2E_CONTROL_PORT is required}:4000"
     networks: [e2e]
 
   daemon:

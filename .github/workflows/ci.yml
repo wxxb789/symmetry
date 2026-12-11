@@ -99,7 +99,7 @@ jobs:
       - run: bun run .harness/check.ts --group daemon-windows
 
   containers:
-    name: containers (Docker builds + release smoke)
+    name: containers (Docker builds + release smoke + full-stack E2E)
     runs-on: ubuntu-latest
     env:
       SYMMETRY_CONTROL_IMAGE: symmetry-control:ci
@@ -117,25 +117,6 @@ jobs:
           bun-version: "1.4.5"
 
       - run: bun run .harness/check.ts --group containers
-
-      - name: Install zero-human E2E tooling
-        working-directory: e2e
-        run: bun install --frozen-lockfile
-
-      - name: Typecheck the zero-human E2E harness
-        working-directory: e2e
-        run: bunx tsc --noEmit -p tsconfig.json
-
-      - name: Install Playwright Chromium
-        working-directory: e2e
-        run: bunx playwright install --with-deps chromium
-
-      - name: Zero-human full-stack E2E (J1-J3)
-        env:
-          SYMMETRY_CONTROL_IMAGE: symmetry-control:ci
-          SYMMETRY_DAEMON_IMAGE: symmetryd:ci
-          E2E_ARTIFACT_DIR: ${{ github.workspace }}/e2e/artifacts
-        run: bun run e2e/run.ts
 
       - name: Upload E2E traces, screenshots and container logs
         if: failure()

@@ -11,15 +11,6 @@ export const ENTRA_TENANT_ID = "11111111-1111-1111-1111-111111111111";
 export const ENTRA_CLIENT_ID = "22222222-2222-2222-2222-222222222222";
 export const ENTRA_REQUIRED_GROUP_ID = "33333333-3333-3333-3333-333333333333";
 
-export const CONTROL_PORT = envInt("E2E_CONTROL_PORT", 14100);
-export const MOCK_CONTROL_PORT = envInt("E2E_MOCK_CONTROL_PORT", 14102);
-export const MOCK_PROXY_PORT = envInt("E2E_MOCK_PROXY_PORT", 14101);
-
-export const CONTROL_ORIGIN = `http://127.0.0.1:${String(CONTROL_PORT)}`;
-export const MOCK_CONTROL_ORIGIN = `http://127.0.0.1:${String(MOCK_CONTROL_PORT)}`;
-export const MOCK_PROXY_ORIGIN = `http://127.0.0.1:${String(MOCK_PROXY_PORT)}`;
-export const REDIRECT_URI = `${CONTROL_ORIGIN}/portal/auth/callback`;
-
 export const CONTROL_IMAGE = process.env["SYMMETRY_CONTROL_IMAGE"] ?? "symmetry-control:ci";
 export const DAEMON_IMAGE = process.env["SYMMETRY_DAEMON_IMAGE"] ?? "symmetryd:ci";
 export const DAEMON_RUNTIME_IMAGE = process.env["E2E_DAEMON_RUNTIME_IMAGE"] ?? "symmetry-e2e-daemon:local";
@@ -47,16 +38,6 @@ export const INITIAL_APP_FILE_CONTENT = "initial e2e content\n";
 
 /** Floor for the Linux kernel of the Docker VM that supervises daemon process trees. */
 export const MIN_LINUX_KERNEL = { major: 6, minor: 9 } as const;
-
-export function envInt(name: string, fallback: number): number {
-  const raw = process.env[name];
-  if (raw === undefined || raw.trim() === "") return fallback;
-  const value = Number.parseInt(raw, 10);
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new Error(`${name} must be a positive integer, got ${JSON.stringify(raw)}`);
-  }
-  return value;
-}
 
 export function artifactRoot(): string {
   const configured = process.env["E2E_ARTIFACT_DIR"];

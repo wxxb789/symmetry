@@ -1,6 +1,8 @@
 import { isRecord } from "./shape.ts";
 
 const HARNESS_INVOCATION = /^bun run \.harness\/check\.ts --group ([a-z0-9-]+)$/;
+const ARTIFACT_UPLOAD_USES: Readonly<Record<string, true>> = { "actions/upload-artifact@v4": true };
+const ARTIFACT_UPLOAD_CONDITION = "failure()";
 
 export const ALLOWED_CI_RUN_COMMANDS = Object.freeze(["pnpm install --frozen-lockfile"]);
 
@@ -54,7 +56,19 @@ export function verifyParsedCi(
         findings.push(`${label} is not a mapping`);
         return;
       }
-      if (stepValue.if !== undefined) findings.push(`${label} is conditional (if: ${JSON.stringify(stepValue.if)})`);
+      const uses = typeof stepValue.uses === "string" ? stepValue.uses.trim() : "";
+      // Uploading failure artifacts is the one permitted `if:`: it declares no run command and
+      // therefore cannot restate or weaken a harness check, but it must stay failure-only.
+      const artifactUpload = ARTIFACT_UPLOAD_USES[uses] === true;
+      if (stepValue.if !== undefined) {
+        if (!artifactUpload) findings.push(`${label} is conditional (if: ${JSON.stringify(stepValue.if)})`);
+        else if (stepValue.if !== ARTIFACT_UPLOAD_CONDITION) {
+          findings.push(`${label} artifact upload must gate only on ${ARTIFACT_UPLOAD_CONDITION} (if: ${JSON.stringify(stepValue.if)})`);
+        }
+      }
+      if (artifactUpload && stepValue.run !== undefined) {
+        findings.push(`${label} artifact upload declares a run command`);
+      }
       if (stepValue["continue-on-error"] !== undefined) findings.push(`${label} sets continue-on-error`);
       if (typeof stepValue.run !== "string") return;
       const command = stepValue.run.trim();

@@ -1,4 +1,3 @@
-import { MOCK_CONTROL_ORIGIN } from "./config.ts";
 import { check, isRecord } from "./assert.ts";
 import { pollUntil } from "./poll.ts";
 
@@ -34,7 +33,7 @@ function parseState(raw: unknown): MockEntraState {
 export class MockEntraControl {
   private readonly origin: string;
 
-  constructor(origin: string = MOCK_CONTROL_ORIGIN) {
+  constructor(origin: string) {
     this.origin = origin;
   }
 

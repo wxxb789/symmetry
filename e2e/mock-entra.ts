@@ -6,7 +6,7 @@ import { createServer as createSecureServer } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { connect as connectTcp, createServer as createNetServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
-import { ENTRA_CLIENT_ID, ENTRA_HOST, ENTRA_REQUIRED_GROUP_ID, ENTRA_TENANT_ID, REDIRECT_URI } from "./config.ts";
+import { ENTRA_CLIENT_ID, ENTRA_HOST, ENTRA_REQUIRED_GROUP_ID, ENTRA_TENANT_ID } from "./config.ts";
 
 /**
  * Ephemeral Microsoft Entra v2 identity provider for the isolated E2E network.
@@ -24,7 +24,7 @@ const PROXY_PORT = 4098;
 const DEVICE_CODE_TTL_SECONDS = 300;
 
 const certDir = requiredEnv("E2E_CERT_DIR");
-const redirectUri = process.env["E2E_REDIRECT_URI"] ?? REDIRECT_URI;
+const redirectUri = requiredEnv("E2E_REDIRECT_URI");
 const issuerBase = `https://${ENTRA_HOST}`;
 const tenantIssuer = `${issuerBase}/${ENTRA_TENANT_ID}/v2.0`;
 
@@ -490,10 +490,30 @@ interface ProxyTarget {
   readonly port: number;
 }
 
+interface AbsoluteTarget {
+  readonly port: number;
+  readonly path: string;
+}
+
+function parseAllowedPorts(raw: string | undefined): ReadonlySet<number> {
+  const ports = new Set<number>();
+  for (const entry of (raw ?? "").split(",")) {
+    const text = entry.trim();
+    if (text === "") continue;
+    const port = Number.parseInt(text, 10);
+    if (Number.isInteger(port) && port > 0 && port <= 65535) ports.add(port);
+  }
+  return ports;
+}
+
+/** Host-published loopback ports the proxy may tunnel to; empty means no loopback forwarding. */
+const allowedLoopbackPorts = parseAllowedPorts(process.env["E2E_ALLOWED_LOOPBACK_PORTS"]);
+
 /**
- * Tunnels only the pinned Entra authority (to this container's HTTPS listener) and loopback
- * ports (to the published host ports). Playwright's proxy agent CONNECTs every request, so
- * the browser's own API client reaches the control origin through the host gateway.
+ * Tunnels only the pinned Entra authority (to this container's HTTPS listener) and the exact
+ * configured host-published control ports (to the host gateway). Anything else is refused.
+ * Playwright's proxy agent CONNECTs every request, including plain HTTP, so the browser's own
+ * API client reaches the control origin through this tunnel.
  */
 function resolveConnectTarget(target: string): ProxyTarget | null {
   const separator = target.lastIndexOf(":");
@@ -502,21 +522,24 @@ function resolveConnectTarget(target: string): ProxyTarget | null {
   const port = Number.parseInt(target.slice(separator + 1), 10);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
   if (host === ENTRA_HOST && port === HTTPS_PORT) return { host: "127.0.0.1", port: HTTPS_PORT };
-  if (host === "127.0.0.1" || host === "localhost") return { host: HOST_GATEWAY, port };
+  if ((host === "127.0.0.1" || host === "localhost") && allowedLoopbackPorts.has(port)) {
+    return { host: HOST_GATEWAY, port };
+  }
   return null;
-}
-
-interface AbsoluteTarget extends ProxyTarget {
-  readonly path: string;
 }
 
 function parseLoopbackTarget(target: string): AbsoluteTarget | null {
   if (!target.startsWith("http://")) return null;
-  const url = new URL(target);
+  let url: URL;
+  try {
+    url = new URL(target);
+  } catch {
+    return null;
+  }
   if (url.hostname !== "127.0.0.1" && url.hostname !== "localhost") return null;
   const port = url.port === "" ? 80 : Number.parseInt(url.port, 10);
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
-  return { host: url.hostname, port, path: `${url.pathname}${url.search}` };
+  if (!allowedLoopbackPorts.has(port)) return null;
+  return { port, path: `${url.pathname}${url.search}` };
 }
 
 async function main(): Promise<void> {

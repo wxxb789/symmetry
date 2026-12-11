@@ -4,8 +4,6 @@ import { assertHexId, assertUuid, check, isRecord } from "./assert.ts";
 import {
   COMPOSE_FILE,
   CONTROL_IMAGE,
-  CONTROL_ORIGIN,
-  CONTROL_PORT,
   DAEMON_AGENT_COMMAND,
   DAEMON_BARE_REMOTE,
   DAEMON_CONTROL_URL,
@@ -19,13 +17,8 @@ import {
   ENTRA_TENANT_ID,
   INITIAL_APP_FILE_CONTENT,
   MIN_LINUX_KERNEL,
-  MOCK_CONTROL_ORIGIN,
-  MOCK_CONTROL_PORT,
-  MOCK_PROXY_ORIGIN,
-  MOCK_PROXY_PORT,
   POSTGRES_DB,
   POSTGRES_USER,
-  REDIRECT_URI,
   REPO_ROOT,
   E2E_ROOT,
   artifactRoot,
@@ -33,6 +26,7 @@ import {
 import { ensureE2eCerts } from "./certs.ts";
 import { runChecked, runCommand, startCommand, type CommandResult, type CommandOptions, type RunningCommand } from "./docker.ts";
 import { MockEntraControl, type Persona } from "./mock-control.ts";
+import { allowedLoopbackPorts, type E2eEndpoints } from "./ports.ts";
 import { pollUntil } from "./poll.ts";
 
 export interface WorktreeRegistration {
@@ -80,25 +74,28 @@ export class E2eStack {
   private readonly certificateDir: string;
   private readonly composeEnv: NodeJS.ProcessEnv;
   private readonly background: RunningCommand[] = [];
+  private readonly endpoints: E2eEndpoints;
   private instanceId = "";
   private stopped = false;
 
-  constructor(projectName: string, temporaryRoot: string) {
+  constructor(projectName: string, temporaryRoot: string, endpoints: E2eEndpoints) {
     this.projectName = projectName;
     this.temporaryRoot = temporaryRoot;
+    this.endpoints = endpoints;
     this.artifactDir = artifactRoot();
     this.certificateDir = join(temporaryRoot, "certs");
-    this.mock = new MockEntraControl(MOCK_CONTROL_ORIGIN);
+    this.mock = new MockEntraControl(endpoints.mockControlOrigin);
     this.composeEnv = {
       ...process.env,
       E2E_CERT_DIR: this.certificateDir,
-      E2E_CONTROL_PORT: String(CONTROL_PORT),
-      E2E_MOCK_CONTROL_PORT: String(MOCK_CONTROL_PORT),
-      E2E_MOCK_PROXY_PORT: String(MOCK_PROXY_PORT),
+      E2E_CONTROL_PORT: String(endpoints.control),
+      E2E_MOCK_CONTROL_PORT: String(endpoints.mockControl),
+      E2E_MOCK_PROXY_PORT: String(endpoints.mockProxy),
+      E2E_ALLOWED_LOOPBACK_PORTS: allowedLoopbackPorts(endpoints),
       E2E_TENANT_ID: ENTRA_TENANT_ID,
       E2E_CLIENT_ID: ENTRA_CLIENT_ID,
       E2E_REQUIRED_GROUP_ID: ENTRA_REQUIRED_GROUP_ID,
-      E2E_REDIRECT_URI: REDIRECT_URI,
+      E2E_REDIRECT_URI: endpoints.redirectUri,
       SYMMETRY_CONTROL_IMAGE: CONTROL_IMAGE,
       SYMMETRY_DAEMON_IMAGE: DAEMON_IMAGE,
       E2E_DAEMON_RUNTIME_IMAGE: DAEMON_RUNTIME_IMAGE,
@@ -108,11 +105,11 @@ export class E2eStack {
   }
 
   get origin(): string {
-    return CONTROL_ORIGIN;
+    return this.endpoints.controlOrigin;
   }
 
   get proxyServer(): string {
-    return MOCK_PROXY_ORIGIN;
+    return this.endpoints.proxyOrigin;
   }
 
   artifactPath(name: string): string {
@@ -178,9 +175,9 @@ export class E2eStack {
     if (process.env["E2E_SKIP_BUILD"] !== "1") upArgs.push("--build");
     await this.composeChecked(upArgs, { timeoutMs: 1_200_000 });
     await this.mock.health().catch((error: unknown) => {
-      throw new Error(`mock-entra never became healthy on ${MOCK_CONTROL_ORIGIN}: ${String(error)}`);
+      throw new Error(`mock-entra never became healthy on ${this.endpoints.mockControlOrigin}: ${String(error)}`);
     });
-    await this.waitForHttp(`${CONTROL_ORIGIN}/healthz`, "the control release /healthz", 180_000);
+    await this.waitForHttp(`${this.endpoints.controlOrigin}/healthz`, "the control release /healthz", 180_000);
     await this.assertMigrationsApplied();
   }
 
