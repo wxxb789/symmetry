@@ -4,7 +4,7 @@ Read [fixed design](../design/README.md) and root `AGENTS.md` before executing.
 Goal payloads define completion, not implementation plans; a listed dependency is
 a prerequisite for starting, never permission to merge a partial or broken state.
 
-- **Next unsuffixed goal number:** `0020` (`0001`–`0017` are archived in `docs/goals/archive/`; `0018`–`0019` cover first-release readiness & owner live acceptance).
+- **Next unsuffixed goal number:** `0020` (`0001`–`0018` are archived in `docs/goals/archive/`; `0019` covers owner live first-release acceptance & tag cut).
 - **Archived carryovers:** refactor-acceptance contracts such as
   `archive/rf-acc-pi-subject-hash-carrier.md` are dated records, not active directives.
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
@@ -39,14 +39,21 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0009 | Achieve-contract amendments A/B/C (prereq only for `0007h`) | Archived; accepted by owner (2026-11-17) |
 | 0010 | Whole-repository refactor program (W1–W5, tail W6) | Archived 2026-12-02 with owner's verdict |
 | 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09, `0012`–`0017` archived 2026-12-10 |
-| 0018–0019 | Symmetry v2 First Release (`0018` → `0019` external acceptance) | `0018` ready, `0019` external acceptance (2026-12-11) |
+| 0018–0019 | Symmetry v2 First Release (`0018` → `0019` external acceptance) | `0018` archived 2026-12-11, `0019` external acceptance pending |
 
-## Active Goals (`0018`–`0019`)
+## Active Goals (`0019`)
 
 | Goal | Outcome | Prerequisite | Status |
 | --- | --- | --- | --- |
-| [0018](0018-release-readiness-and-packaging.md) | Release workflow (`symmetryd` multi-platform binaries + GHCR images), verified Docker/compose production smoke, `.env.production.example`, `CHANGELOG.md`, and v2 README/runbooks | `0011`–`0017` | **ready** |
 | [0019](0019-first-release-live-acceptance-and-tag.md) | Live Microsoft Entra ID acceptance smoke, release tag cut, and live GitHub Release + GHCR publication verification | `0018` | **draft — external acceptance** |
+
+## Symmetry v2 First Release Goals (`0018`–`0019`)
+
+### Archived
+
+| Goal | Outcome | Evidence | Status & owner verdict |
+| --- | --- | --- | --- |
+| [0018](archive/0018-release-readiness-and-packaging.md) | Release workflow (`symmetryd` multi-platform binaries + GHCR images), verified Docker/compose production smoke, `.env.production.example`, `CHANGELOG.md`, and v2 README/runbooks | Goal 0018 pull request (gates, CI & merge SHA recorded there) | **Archived 2026-12-11**; independent review `VERDICT: APPROVED` (Gemini 4 Neon Round 2, 0 P0 / 0 P1 / 0 P2 / 0 P3) |
 
 ## Symmetry v2 Goals (`0011`–`0017`)
 

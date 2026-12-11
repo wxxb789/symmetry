@@ -1,11 +1,12 @@
 # Goal 0018 — Release Readiness, Distribution Artifacts & v2 Operator Documentation
 
-Status: ready
+Status: **archived 2026-12-11** — implemented, gated, and merged with the Goal 0018 pull request;
+independent review returned `VERDICT: APPROVED` (Gemini 4 Neon Round 2, 0 P0 / 0 P1 / 0 P2 / 0 P3).
 
 ## Context & Purpose
 
 Symmetry v2 core capabilities (`0011`–`0017`) are complete and green on `main`, governed by
-[`docs/design/README.md`](../design/README.md) and [`docs/design/architecture-and-auth.md`](../design/architecture-and-auth.md).
+[`docs/design/README.md`](../../design/README.md) and [`docs/design/architecture-and-auth.md`](../../design/architecture-and-auth.md).
 However, the repository is not yet releasable: there is no automated release workflow or
 distributable `symmetryd` binary packaging, `docker/control.Dockerfile` and
 `docker/daemon.Dockerfile` are not verified in CI after the Solid 2.0 (`0015`–`0016`) and
