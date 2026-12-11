@@ -26,9 +26,9 @@ and `.harness/tests/ci-parity.test.ts` fail when jobs and groups diverge.
 | `control` | mix deps, dev compile, PostgreSQL 18 reset, mix test, prod compile, prod auth surface, runtime guards |
 | `daemon` | go vet, go test -race |
 | `daemon-windows` | Windows Job Object process-tree test |
-| `containers` | control and daemon image builds, full-stack release smoke, zero-human E2E toolchain + J1-J3 journeys |
+| `containers` | control and daemon image builds, full-stack release smoke, zero-human E2E toolchain + J1-J6 journeys |
 | `contracts` | Elixir deps, schema sync, TypeScript typecheck, contract tests, Draft 7 parity |
-| `frontend` | Solid 2 typecheck, lint, vitest, build |
+| `frontend` | Solid 2 typecheck, lint, vitest, build, Playwright Chromium + vitest browser suite |
 | `hygiene` | gofmt, tracked-file LF, real-YAML CI parity, strict typecheck, harness self-tests |
 | `release` | release workflow, artifact matrix and production env audit |
 

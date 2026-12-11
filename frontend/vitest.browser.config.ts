@@ -21,7 +21,25 @@ const takeRequestLog: BrowserCommand = () => requestLog.splice(0);
 // behavior, Gate 3 mounted-row reactivity, Gate 5 axe-core and hostile-content checks.
 export default defineConfig({
   plugins: [solid(), tailwindcss()],
-  optimizeDeps: { exclude: ["@ui-sdk/core"] },
+  optimizeDeps: {
+    exclude: ["@ui-sdk/core"],
+    // The highlighter worker imports these lazily; warm them before the first browser test so
+    // Vite never re-optimizes mid-run (which reloads test iframes and flakes worker tests).
+    include: [
+      "shiki/core",
+      "shiki/engine/javascript",
+      "shiki/langs/diff.mjs",
+      "shiki/langs/elixir.mjs",
+      "shiki/langs/go.mjs",
+      "shiki/langs/javascript.mjs",
+      "shiki/langs/json.mjs",
+      "shiki/langs/shellscript.mjs",
+      "shiki/langs/tsx.mjs",
+      "shiki/langs/typescript.mjs",
+      "shiki/themes/github-dark-default.mjs",
+      "shiki/themes/github-light-default.mjs",
+    ],
+  },
   worker: { format: "es" },
   test: {
     include: ["src/**/*.browser.test.tsx"],

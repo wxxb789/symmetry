@@ -45,7 +45,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 
 | Goal | Outcome | Prerequisite | Status |
 | --- | --- | --- | --- |
-| [0019](0019-first-release-live-acceptance-and-tag.md) | Live Microsoft Entra ID acceptance smoke, release tag cut, and live GitHub Release + GHCR publication verification | `0018` | **draft — external acceptance** |
+| [0019](0019-first-release-live-acceptance-and-tag.md) | 2-minute live Microsoft Entra ID smoke (`scripts/release/live-entra-smoke.ts`), signed `v0.2.0` tag cut, and live GitHub Release + GHCR publication verification | `0018` | **draft — external acceptance** |
 
 ## Symmetry v2 First Release Goals (`0018`–`0019`)
 

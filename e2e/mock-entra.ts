@@ -27,7 +27,7 @@ const redirectUri = requiredEnv("E2E_REDIRECT_URI");
 const issuerBase = `https://${ENTRA_HOST}`;
 const tenantIssuer = `${issuerBase}/${ENTRA_TENANT_ID}/v2.0`;
 
-type Persona = "alice" | "carol" | "overage";
+type Persona = "alice" | "bob" | "carol" | "overage";
 
 interface PersonaClaims {
   readonly oid: string;
@@ -44,6 +44,14 @@ const PERSONAS: Record<Persona, PersonaClaims> = {
     sub: "alice-e2e-subject",
     email: "alice@symmetry.test",
     name: "Alice Example",
+    groups: [ENTRA_REQUIRED_GROUP_ID],
+    overage: false,
+  },
+  bob: {
+    oid: "bbbbbbbb-1111-4111-8111-bbbbbbbbbbbb",
+    sub: "bob-e2e-subject",
+    email: "bob@symmetry.test",
+    name: "Bob Example",
     groups: [ENTRA_REQUIRED_GROUP_ID],
     overage: false,
   },
@@ -105,7 +113,7 @@ function readSigningKeyId(body: string): string {
 }
 
 function isPersona(value: unknown): value is Persona {
-  return value === "alice" || value === "carol" || value === "overage";
+  return value === "alice" || value === "bob" || value === "carol" || value === "overage";
 }
 
 function identityClaims(persona: Persona): Record<string, unknown> {
@@ -396,7 +404,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<voi
       const body = parseJsonObject(await readBody(req));
       const persona = body?.["persona"];
       if (!isPersona(persona)) {
-        respondJson(res, 400, { error: "persona must be one of alice, carol, overage" });
+        respondJson(res, 400, { error: "persona must be one of alice, bob, carol, overage" });
         return;
       }
       activePersona = persona;
@@ -407,7 +415,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<voi
       const body = parseJsonObject(await readBody(req));
       const requested = body?.["persona"];
       if (requested !== undefined && !isPersona(requested)) {
-        respondJson(res, 400, { error: "persona must be one of alice, carol, overage" });
+        respondJson(res, 400, { error: "persona must be one of alice, bob, carol, overage" });
         return;
       }
       const persona: Persona = requested === undefined ? activePersona : requested;

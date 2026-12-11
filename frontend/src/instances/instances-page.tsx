@@ -167,6 +167,9 @@ export function InstancesFleetView(props: InstancesFleetViewProps): JSX.Element 
   const presenceLabel = (inst: FleetInstance): string => {
     if (isInstanceOnline(inst)) return "online";
     if (props.presenceStatus === "disconnected") return "presence offline";
+    // A live Fleet Presence snapshot is authoritative: the enveloping fleet response may still
+    // describe the instance as online until the next explicit refresh.
+    if (props.liveOnlineIds !== undefined && props.liveOnlineIds !== null) return "disconnected";
     return inst.presence_state ?? "disconnected";
   };
 

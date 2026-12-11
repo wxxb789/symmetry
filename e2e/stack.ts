@@ -336,6 +336,46 @@ export class E2eStack {
     return assertUuid(updated[0] ?? "", "tasks.id");
   }
 
+  /** Runs one daemon CLI command inside the daemon container (revocation proof, diagnostics). */
+  daemonExec(args: readonly string[], options: CommandOptions = {}): Promise<CommandResult> {
+    return this.daemonCommand(args, options);
+  }
+
+  /**
+   * Backdates one user's `group_verified_at` past the 24h revalidation window.
+   *
+   * The production `CredentialAuth` object is read from this row on every request, so the
+   * next privileged call fails closed with `group_revalidation_required` without any app change.
+   */
+  async backdateGroupVerification(userId: string): Promise<void> {
+    const user = assertUuid(userId, "users.id");
+    const updated = await this.psql(
+      `UPDATE users SET group_verified_at = now() - interval '2 days', updated_at = now() WHERE id = '${user}' RETURNING id::text`,
+    );
+    check(updated !== "", `backdating users.group_verified_at for ${user} updated no row`);
+  }
+
+  /** Reads `users.group_verified_at` as epoch seconds. */
+  async groupVerifiedAtSeconds(userId: string): Promise<number> {
+    const user = assertUuid(userId, "users.id");
+    const raw = (
+      await this.psql(`SELECT floor(extract(epoch from group_verified_at))::bigint::text FROM users WHERE id = '${user}'`)
+    ).trim();
+    const seconds = Number.parseInt(raw, 10);
+    check(Number.isInteger(seconds) && seconds > 0, `users.group_verified_at for ${user} is ${JSON.stringify(raw)}`);
+    return seconds;
+  }
+
+  /** Whether Control marked the enrolled instance revoked. */
+  async instanceRevoked(instanceId: string): Promise<boolean> {
+    const instance = assertUuid(instanceId, "instances.id");
+    const raw = (
+      await this.psql(`SELECT CASE WHEN revoked_at IS NULL THEN 'f' ELSE 't' END FROM instances WHERE id = '${instance}'`)
+    ).trim();
+    check(raw === "t" || raw === "f", `instances.revoked_at for ${instance} is ${JSON.stringify(raw)}`);
+    return raw === "t";
+  }
+
   /** Supervises one admitted Workroom turn with the deterministic fake agent. */
   admitWorkroom(workroomId: string): RunningCommand {
     const workroom = assertUuid(workroomId, "workroom_id");

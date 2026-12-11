@@ -6,7 +6,7 @@ import { endpointsFor, resolvePorts } from "./ports.ts";
 import { E2eStack } from "./stack.ts";
 import { runFullStackJourneys } from "./tests/full-stack.spec.ts";
 
-/** One-command zero-human full-stack E2E: boot the isolated stack, run J1-J3, always tear down. */
+/** One-command zero-human full-stack E2E: boot the isolated stack, run J1-J6, always tear down. */
 async function main(): Promise<void> {
   const started = Date.now();
   const endpoints = endpointsFor(await resolvePorts());
