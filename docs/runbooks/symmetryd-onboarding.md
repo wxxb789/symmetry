@@ -36,7 +36,7 @@ symmetryd version
 ```
 
 `symmetryd version` prints the injected release version and commit metadata. A source
-build reports `2.0.0-dev`.
+build reports `0.2.0-dev`.
 
 ## 3. State and credentials
 

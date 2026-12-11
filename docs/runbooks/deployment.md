@@ -93,9 +93,9 @@ docker compose -f compose.production.yaml --env-file .env.production config
 The `control-migrate` service runs `SymmetryControl.Release.migrate()` once and must
 exit `0` before `control` starts (`service_completed_successfully`).
 
-The `control` image declares a `HEALTHCHECK` on `http://127.0.0.1:4000/healthz`, and `edge`
-waits for `condition: service_healthy`, so `up -d` returns once the control plane answers the
-probe (allow roughly 40 s past boot) instead of serving `502` during startup.
+The `control` image declares a `HEALTHCHECK` on `/healthz` at its `PORT` (default `4000`), and
+`edge` waits for `condition: service_healthy`, so `up -d` returns once the control plane answers
+the probe (allow roughly 40 s past boot) instead of serving `502` during startup.
 
 ## 5. Start and verify
 

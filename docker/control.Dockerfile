@@ -67,6 +67,6 @@ RUN chmod -R a-w /app
 USER 65532:65532
 EXPOSE 4000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=6 \
-    CMD ["curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:4000/healthz"]
+    CMD ["sh", "-c", "curl -fsS -o /dev/null http://127.0.0.1:${PORT:-4000}/healthz"]
 ENTRYPOINT ["/app/bin/symmetry_control"]
 CMD ["start"]
