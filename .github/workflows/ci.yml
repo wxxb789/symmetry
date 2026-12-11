@@ -118,6 +118,34 @@ jobs:
 
       - run: bun run .harness/check.ts --group containers
 
+      - name: Install zero-human E2E tooling
+        working-directory: e2e
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck the zero-human E2E harness
+        working-directory: e2e
+        run: bunx tsc --noEmit -p tsconfig.json
+
+      - name: Install Playwright Chromium
+        working-directory: e2e
+        run: bunx playwright install --with-deps chromium
+
+      - name: Zero-human full-stack E2E (J1-J3)
+        env:
+          SYMMETRY_CONTROL_IMAGE: symmetry-control:ci
+          SYMMETRY_DAEMON_IMAGE: symmetryd:ci
+          E2E_ARTIFACT_DIR: ${{ github.workspace }}/e2e/artifacts
+        run: bun run e2e/run.ts
+
+      - name: Upload E2E traces, screenshots and container logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: symmetry-e2e-artifacts
+          path: e2e/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
   contracts:
     name: contracts (Draft 7 parity)
     runs-on: ubuntu-latest

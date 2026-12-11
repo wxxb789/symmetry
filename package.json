@@ -9,6 +9,7 @@
     "contracts:check": "node contracts/scripts/generate.mjs --check && node node_modules/typescript/bin/tsc --project contracts/tsconfig.json && node --test contracts/scripts/contracts.test.mjs && node contracts/scripts/check.mjs",
     "contracts:typecheck": "node node_modules/typescript/bin/tsc --project contracts/tsconfig.json",
     "contracts:test": "node --test contracts/scripts/contracts.test.mjs",
+    "e2e": "bun run e2e/run.ts",
     "release:check": "bun run .harness/check.ts --group release"
   },
   "devDependencies": {

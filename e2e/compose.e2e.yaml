@@ -1,0 +1,118 @@
+# Isolated zero-human full-stack E2E topology.
+#
+# The production control and daemon images run unmodified: the ephemeral mock Entra
+# IdP answers on the network alias `login.microsoftonline.com`, and both containers
+# trust only the throwaway E2E CA mounted from ${E2E_CERT_DIR}.
+name: symmetry-e2e
+
+x-control-environment: &control-environment
+  DATABASE_URL: postgresql://${E2E_POSTGRES_USER:-symmetry}:${E2E_POSTGRES_PASSWORD:-symmetry}@postgres:5432/${E2E_POSTGRES_DB:-symmetry_e2e}
+  PHX_HOST: 127.0.0.1
+  PORT: "4000"
+  SECRET_KEY_BASE: e2e-only-secret-key-base-0123456789abcdef0123456789abcdef0123456789abcdef
+  SYMMETRY_PUBLIC_ORIGIN: http://127.0.0.1:${E2E_CONTROL_PORT:-14100}
+  SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN: "1"
+  ENTRA_TENANT_ID: ${E2E_TENANT_ID:?E2E_TENANT_ID is required}
+  ENTRA_CLIENT_ID: ${E2E_CLIENT_ID:?E2E_CLIENT_ID is required}
+  ENTRA_REQUIRED_GROUP_ID: ${E2E_REQUIRED_GROUP_ID:?E2E_REQUIRED_GROUP_ID is required}
+  SYMMETRY_CLOAK_PRIMARY_KEY_ID: e2e-primary
+  SYMMETRY_CLOAK_PRIMARY_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+  SSL_CERT_FILE: /e2e-certs/ca-certificates.crt
+
+services:
+  postgres:
+    image: postgres:18.6-alpine
+    environment:
+      POSTGRES_DB: ${E2E_POSTGRES_DB:-symmetry_e2e}
+      POSTGRES_USER: ${E2E_POSTGRES_USER:-symmetry}
+      POSTGRES_PASSWORD: ${E2E_POSTGRES_PASSWORD:-symmetry}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    tmpfs:
+      - /var/lib/postgresql
+    networks: [e2e]
+
+  mock-entra:
+    image: oven/bun:1.4.5-alpine
+    user: "0:0"
+    entrypoint: ["bun", "/app/mock-entra.ts"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      E2E_CERT_DIR: /e2e-certs
+      E2E_TENANT_ID: ${E2E_TENANT_ID:?E2E_TENANT_ID is required}
+      E2E_CLIENT_ID: ${E2E_CLIENT_ID:?E2E_CLIENT_ID is required}
+      E2E_REQUIRED_GROUP_ID: ${E2E_REQUIRED_GROUP_ID:?E2E_REQUIRED_GROUP_ID is required}
+      E2E_REDIRECT_URI: ${E2E_REDIRECT_URI:?E2E_REDIRECT_URI is required}
+    volumes:
+      - ".:/app:ro"
+      - "${E2E_CERT_DIR:?E2E_CERT_DIR is required}:/e2e-certs:ro"
+    ports:
+      - "127.0.0.1:${E2E_MOCK_CONTROL_PORT:-14102}:4099"
+      - "127.0.0.1:${E2E_MOCK_PROXY_PORT:-14101}:4098"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4099/__e2e/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      e2e:
+        aliases:
+          - login.microsoftonline.com
+
+  control-migrate:
+    image: ${SYMMETRY_CONTROL_IMAGE:-symmetry-control:ci}
+    command: ["eval", "SymmetryControl.Release.migrate()"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment: *control-environment
+    networks: [e2e]
+
+  control:
+    image: ${SYMMETRY_CONTROL_IMAGE:-symmetry-control:ci}
+    depends_on:
+      control-migrate:
+        condition: service_completed_successfully
+      mock-entra:
+        condition: service_healthy
+    environment: *control-environment
+    volumes:
+      - "${E2E_CERT_DIR:?E2E_CERT_DIR is required}:/e2e-certs:ro"
+      - "${E2E_CERT_DIR:?E2E_CERT_DIR is required}/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro"
+    ports:
+      - "127.0.0.1:${E2E_CONTROL_PORT:-14100}:4000"
+    networks: [e2e]
+
+  daemon:
+    build:
+      context: .
+      dockerfile: daemon.Dockerfile
+      args:
+        DAEMON_IMAGE: ${SYMMETRY_DAEMON_IMAGE:-symmetryd:ci}
+    image: ${E2E_DAEMON_RUNTIME_IMAGE:-symmetry-e2e-daemon:local}
+    # Shares control's network namespace so the enrolled daemon can use the loopback
+    # control URL (`symmetryd` refuses plain http for non-loopback hosts) while still
+    # resolving `login.microsoftonline.com` to the mock IdP on the e2e network.
+    network_mode: "service:control"
+    entrypoint: ["/bin/sleep", "infinity"]
+    depends_on:
+      control:
+        condition: service_started
+    environment:
+      SSL_CERT_FILE: /e2e-certs/ca-certificates.crt
+      SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE: "1"
+      SYMMETRY_STATE_DB: /var/lib/symmetry/state.db
+      XDG_STATE_HOME: /var/lib/symmetry
+    volumes:
+      - e2e_repo:/srv/e2e
+      - "${E2E_CERT_DIR:?E2E_CERT_DIR is required}:/e2e-certs:ro"
+
+networks:
+  e2e: {}
+
+volumes:
+  e2e_repo: {}
