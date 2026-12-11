@@ -25,7 +25,8 @@ defmodule SymmetryControl.Gdd.IntentsTest do
       task(project, alice, %{
         execution_mode: "gdd",
         mode_generation: 1,
-        title: "GDD intent task"
+        title: "GDD intent task",
+        host_instance_id: instance.id
       })
 
     Repo.update_all(
@@ -41,8 +42,8 @@ defmodule SymmetryControl.Gdd.IntentsTest do
   test "creation derives canonical server action_key, replays identical binding, and enforces authoritative tuple", ctx do
     attrs = base(ctx, "review")
 
-    assert {:ok, first, :created} = Gdd.create_intent(attrs)
-    assert {:ok, second, :replayed} = Gdd.create_intent(attrs)
+    assert {:ok, first, :created} = Gdd.create_intent(attrs, instance_cred(ctx))
+    assert {:ok, second, :replayed} = Gdd.create_intent(attrs, instance_cred(ctx))
     assert first.id == second.id
     assert first.action_key == second.action_key
     assert first.state == "pending"
@@ -50,24 +51,24 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     # Arbitrary caller-supplied mismatched action_key is rejected!
     assert {:error, :action_key_mismatch} =
-             Gdd.create_intent(Map.put(attrs, :action_key, "gdd:stage:review:forgedkey1234"))
+             Gdd.create_intent(Map.put(attrs, :action_key, "gdd:stage:review:forgedkey1234"), instance_cred(ctx))
 
     assert {:error, :subject_frozen} =
-             Gdd.create_intent(Map.put(attrs, :subject_commit_oid, @other_subject))
+             Gdd.create_intent(Map.put(attrs, :subject_commit_oid, @other_subject), instance_cred(ctx))
 
     assert {:error, :mode_generation_mismatch} =
-             Gdd.create_intent(Map.put(attrs, :mode_generation, 9))
+             Gdd.create_intent(Map.put(attrs, :mode_generation, 9), instance_cred(ctx))
 
     # Tuple mismatch against task's authoritative contract_rev or check_policy_sha256 fails closed!
     assert {:error, :tuple_mismatch} =
-             Gdd.create_intent(Map.put(attrs, :contract_rev, 99))
+             Gdd.create_intent(Map.put(attrs, :contract_rev, 99), instance_cred(ctx))
 
     assert {:error, :tuple_mismatch} =
-             Gdd.create_intent(Map.put(attrs, :check_policy_sha256, :binary.copy(<<8>>, 32)))
+             Gdd.create_intent(Map.put(attrs, :check_policy_sha256, :binary.copy(<<8>>, 32)), instance_cred(ctx))
   end
 
   test "admission verifies owning run/stage/subject/lease, separates replay_readback_only, and validates receipts", ctx do
-    {:ok, intent, :created} = Gdd.create_intent(base(ctx, "review"))
+    {:ok, intent, :created} = Gdd.create_intent(base(ctx, "review"), instance_cred(ctx))
     {other_instance, _token} = instance(user(%{"email" => "carol@example.com"}))
 
     wrong_kind_run = stage_run(ctx, "chat_turn", nil, "wake", @subject)
@@ -156,16 +157,16 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
   test "publish admission requires fresh validated review and gates receipts on the current authoritative tuple", ctx do
     # P1-05: Publish intent without complete destination/expected_author MUST fail closed at Create!
-    assert {:error, :invalid_intent} = Gdd.create_intent(base(ctx, "publish"))
+    assert {:error, :invalid_intent} = Gdd.create_intent(base(ctx, "publish"), instance_cred(ctx))
 
-    {:ok, publish, :created} = Gdd.create_intent(publish_base(ctx))
+    {:ok, publish, :created} = Gdd.create_intent(publish_base(ctx), instance_cred(ctx))
     publish_run = stage_run(ctx, "external_effect", "publish", "stage", @subject)
 
     assert {:error, :fresh_stages_required} =
              Gdd.admit_intent(publish.id, ctx.instance.id, publish_run.run_id)
 
     for {stage, kind} <- [{"review", "gdd_stage"}, {"gates", "gate_check"}] do
-      {:ok, intent, :created} = Gdd.create_intent(base(ctx, stage))
+      {:ok, intent, :created} = Gdd.create_intent(base(ctx, stage), instance_cred(ctx))
       run_fx = stage_run(ctx, kind, stage, "stage", @subject)
       {:ok, _admitted, :admitted} = Gdd.admit_intent(intent.id, ctx.instance.id, run_fx.run_id)
 
@@ -210,7 +211,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
   test "publish admission rejects when task authoritative contract_rev or policy advances", ctx do
     for {stage, kind} <- [{"review", "gdd_stage"}, {"gates", "gate_check"}] do
-      {:ok, intent, :created} = Gdd.create_intent(base(ctx, stage))
+      {:ok, intent, :created} = Gdd.create_intent(base(ctx, stage), instance_cred(ctx))
       run_fx = stage_run(ctx, kind, stage, "stage", @subject)
       {:ok, _admitted, :admitted} = Gdd.admit_intent(intent.id, ctx.instance.id, run_fx.run_id)
 
@@ -223,7 +224,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
         Gdd.settle_intent(intent.id, ctx.instance.id, "succeeded", rcpt)
     end
 
-    {:ok, publish, :created} = Gdd.create_intent(publish_base(ctx))
+    {:ok, publish, :created} = Gdd.create_intent(publish_base(ctx), instance_cred(ctx))
     publish_run = stage_run(ctx, "external_effect", "publish", "stage", @subject)
 
     # Bump task's authoritative contract revision -> old publish intent MUST fail closed!
@@ -237,7 +238,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
   end
 
   test "trigger-mode publication admits only with a matching run from the same task", ctx do
-    trigger_task = task(ctx.project, ctx.alice, %{execution_mode: "trigger"})
+    trigger_task = task(ctx.project, ctx.alice, %{execution_mode: "trigger", host_instance_id: ctx.instance.id})
 
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^trigger_task, :binary_id)),
@@ -257,22 +258,25 @@ defmodule SymmetryControl.Gdd.IntentsTest do
       )
 
     {:ok, intent, :created} =
-      Gdd.create_intent(%{
-        task_id: trigger_task,
-        mode_generation: 1,
-        stage: "publish",
-        subject_commit_oid: @subject,
-        contract_rev: 1,
-        check_policy_sha256: @policy,
-        bundle_revision_id: ctx.bundle_id,
-        destination: %{
-          "provider" => "github",
-          "repository" => "acme/widgets",
-          "source_branch" => "symmetry/gdd/trig",
-          "target_branch" => "main",
-          "expected_author" => "symmetry-bot"
-        }
-      })
+      Gdd.create_intent(
+        %{
+          task_id: trigger_task,
+          mode_generation: 1,
+          stage: "publish",
+          subject_commit_oid: @subject,
+          contract_rev: 1,
+          check_policy_sha256: @policy,
+          bundle_revision_id: ctx.bundle_id,
+          destination: %{
+            "provider" => "github",
+            "repository" => "acme/widgets",
+            "source_branch" => "symmetry/gdd/trig",
+            "target_branch" => "main",
+            "expected_author" => "symmetry-bot"
+          }
+        },
+        instance_cred(ctx)
+      )
 
     # Run from a DIFFERENT task MUST be rejected!
     assert {:error, :ownership_lost} =
@@ -285,22 +289,26 @@ defmodule SymmetryControl.Gdd.IntentsTest do
   end
 
   test "P1-02: nil task check_policy_sha256 is NEVER a wildcard, and aborted_before_send requires proof", ctx do
-    unfrozen_task = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
+    unfrozen_task =
+      task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1, host_instance_id: ctx.instance.id})
 
     assert {:error, :tuple_mismatch} =
-             Gdd.create_intent(%{
-               task_id: unfrozen_task,
-               mode_generation: 1,
-               stage: "review",
-               subject_commit_oid: @subject,
-               contract_rev: 1,
-               check_policy_sha256: @policy,
-               bundle_revision_id: ctx.bundle_id
-             })
+             Gdd.create_intent(
+               %{
+                 task_id: unfrozen_task,
+                 mode_generation: 1,
+                 stage: "review",
+                 subject_commit_oid: @subject,
+                 contract_rev: 1,
+                 check_policy_sha256: @policy,
+                 bundle_revision_id: ctx.bundle_id
+               },
+               instance_cred(ctx)
+             )
 
     # P1-02: nil bundle_revision_id is NEVER accepted on Mode 2 create!
     assert {:error, :invalid_intent} =
-             Gdd.create_intent(Map.put(base(ctx, "review"), :bundle_revision_id, nil))
+             Gdd.create_intent(Map.put(base(ctx, "review"), :bundle_revision_id, nil), instance_cred(ctx))
 
     # P1-05: Destination is frozen immutably on Create (mismatched replay rejected, Admit cannot overwrite)!
     dest_a = %{
@@ -313,13 +321,16 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     dest_b = Map.put(dest_a, "repository", "evil/hijack")
 
-    {:ok, pub_intent, :created} = Gdd.create_intent(Map.put(base(ctx, "publish"), :destination, dest_a))
-    assert {:error, :idempotency_conflict} = Gdd.create_intent(Map.put(base(ctx, "publish"), :destination, dest_b))
+    {:ok, pub_intent, :created} =
+      Gdd.create_intent(Map.put(base(ctx, "publish"), :destination, dest_a), instance_cred(ctx))
+
+    assert {:error, :idempotency_conflict} =
+             Gdd.create_intent(Map.put(base(ctx, "publish"), :destination, dest_b), instance_cred(ctx))
 
     pub_run = stage_run(ctx, "external_effect", "publish", "stage", @subject)
 
     for {stage, kind} <- [{"review", "gdd_stage"}, {"gates", "gate_check"}] do
-      {:ok, dep, :created} = Gdd.create_intent(base(ctx, stage))
+      {:ok, dep, :created} = Gdd.create_intent(base(ctx, stage), instance_cred(ctx))
       dep_run = stage_run(ctx, kind, stage, "stage", @subject)
       {:ok, _, :admitted} = Gdd.admit_intent(dep.id, ctx.instance.id, dep_run.run_id)
 
@@ -383,7 +394,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
   end
 
   test "P1-01: gates stage requires BOTH passed == true AND outcome == passed", ctx do
-    {:ok, gate_intent, :created} = Gdd.create_intent(base(ctx, "gates"))
+    {:ok, gate_intent, :created} = Gdd.create_intent(base(ctx, "gates"), instance_cred(ctx))
     gate_run = stage_run(ctx, "gate_check", "gates", "stage", @subject)
     {:ok, _, :admitted} = Gdd.admit_intent(gate_intent.id, ctx.instance.id, gate_run.run_id)
 
@@ -415,7 +426,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
   test "P1-05: monotonic positive ACK equivalence handles BOTH already_issued->succeeded and succeeded->already_issued",
        ctx do
     for {stage, kind} <- [{"review", "gdd_stage"}, {"gates", "gate_check"}] do
-      {:ok, dep, :created} = Gdd.create_intent(base(ctx, stage))
+      {:ok, dep, :created} = Gdd.create_intent(base(ctx, stage), instance_cred(ctx))
       dep_run = stage_run(ctx, kind, stage, "stage", @subject)
       {:ok, _, :admitted} = Gdd.admit_intent(dep.id, ctx.instance.id, dep_run.run_id)
 
@@ -428,7 +439,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     end
 
     # Ordering A: readback wins with `already_issued` ("found"), then fresh sender submits `succeeded` ("created").
-    {:ok, pub_a, :created} = Gdd.create_intent(publish_base(ctx))
+    {:ok, pub_a, :created} = Gdd.create_intent(publish_base(ctx), instance_cred(ctx))
     run_a = stage_run(ctx, "external_effect", "publish", "stage", @subject)
     {:ok, _, :admitted} = Gdd.admit_intent(pub_a.id, ctx.instance.id, run_a.run_id)
 
@@ -460,7 +471,8 @@ defmodule SymmetryControl.Gdd.IntentsTest do
              Gdd.settle_intent(pub_a.id, ctx.instance.id, "succeeded", Map.put(created_rcpt, "pr_number", 99))
 
     # Ordering B: fresh sender wins with `succeeded` ("created"), then readback arrives with `already_issued` ("found").
-    task_b = task(ctx.project, ctx.alice, %{execution_mode: "trigger", mode_generation: 1})
+    task_b =
+      task(ctx.project, ctx.alice, %{execution_mode: "trigger", mode_generation: 1, host_instance_id: ctx.instance.id})
 
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^task_b, :binary_id)),
@@ -471,22 +483,25 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     run_b = stage_run(%{ctx | task: task_b, room: room_b}, "external_effect", "publish", "stage", @subject)
 
     {:ok, pub_b, :created} =
-      Gdd.create_intent(%{
-        task_id: task_b,
-        mode_generation: 1,
-        stage: "publish",
-        subject_commit_oid: @subject,
-        contract_rev: 1,
-        check_policy_sha256: @policy,
-        bundle_revision_id: ctx.bundle_id,
-        destination: %{
-          "provider" => "github",
-          "repository" => "acme/widgets",
-          "source_branch" => "symmetry/gdd/p2",
-          "target_branch" => "main",
-          "expected_author" => "symmetry-bot"
-        }
-      })
+      Gdd.create_intent(
+        %{
+          task_id: task_b,
+          mode_generation: 1,
+          stage: "publish",
+          subject_commit_oid: @subject,
+          contract_rev: 1,
+          check_policy_sha256: @policy,
+          bundle_revision_id: ctx.bundle_id,
+          destination: %{
+            "provider" => "github",
+            "repository" => "acme/widgets",
+            "source_branch" => "symmetry/gdd/p2",
+            "target_branch" => "main",
+            "expected_author" => "symmetry-bot"
+          }
+        },
+        instance_cred(ctx)
+      )
 
     {:ok, _, :admitted} = Gdd.admit_intent(pub_b.id, ctx.instance.id, run_b.run_id)
     assert {:ok, settled_b, :accepted} = Gdd.settle_intent(pub_b.id, ctx.instance.id, "succeeded", created_rcpt)
@@ -500,7 +515,9 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     # P1-05: Normalized actor identity convergence (case-insensitive GUID match across create & readback).
     guid_upper = "A1B2C3D4-E5F6-4700-8000-000000000042"
     guid_lower = String.downcase(guid_upper)
-    task_c = task(ctx.project, ctx.alice, %{execution_mode: "trigger", mode_generation: 1})
+
+    task_c =
+      task(ctx.project, ctx.alice, %{execution_mode: "trigger", mode_generation: 1, host_instance_id: ctx.instance.id})
 
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^task_c, :binary_id)),
@@ -511,24 +528,27 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     run_c = stage_run(%{ctx | task: task_c, room: room_c}, "external_effect", "publish", "stage", @subject)
 
     {:ok, pub_c, :created} =
-      Gdd.create_intent(%{
-        task_id: task_c,
-        mode_generation: 1,
-        stage: "publish",
-        subject_commit_oid: @subject,
-        contract_rev: 1,
-        check_policy_sha256: @policy,
-        bundle_revision_id: ctx.bundle_id,
-        destination: %{
-          "provider" => "azure_devops",
-          "organization" => "acme",
-          "project" => "core",
-          "repository_id" => "repo-1",
-          "source_branch" => "symmetry/gdd/p3",
-          "target_branch" => "main",
-          "expected_author" => guid_lower
-        }
-      })
+      Gdd.create_intent(
+        %{
+          task_id: task_c,
+          mode_generation: 1,
+          stage: "publish",
+          subject_commit_oid: @subject,
+          contract_rev: 1,
+          check_policy_sha256: @policy,
+          bundle_revision_id: ctx.bundle_id,
+          destination: %{
+            "provider" => "azure_devops",
+            "organization" => "acme",
+            "project" => "core",
+            "repository_id" => "repo-1",
+            "source_branch" => "symmetry/gdd/p3",
+            "target_branch" => "main",
+            "expected_author" => guid_lower
+          }
+        },
+        instance_cred(ctx)
+      )
 
     {:ok, _, :admitted} = Gdd.admit_intent(pub_c.id, ctx.instance.id, run_c.run_id)
 
@@ -548,7 +568,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     assert {:ok, _, :replayed} = Gdd.reconcile_intent(pub_c.id, ctx.instance.id, "already_issued", ado_found)
 
     # P1-01: Writer stage `simplify` can freeze a NEW output commit OID distinct from `implement`!
-    task_d = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
+    task_d = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1, host_instance_id: ctx.instance.id})
 
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^task_d, :binary_id)),
@@ -557,7 +577,10 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     room_d = workroom(ctx.project, %{task_id: task_d})
     impl_run = stage_run(%{ctx | task: task_d, room: room_d}, "gdd_stage", "implement", "stage", @subject)
-    {:ok, impl_intent, :created} = Gdd.create_intent(Map.put(base(ctx, "implement"), :task_id, task_d))
+
+    {:ok, impl_intent, :created} =
+      Gdd.create_intent(Map.put(base(ctx, "implement"), :task_id, task_d), instance_cred(ctx))
+
     {:ok, _, :admitted} = Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_run.run_id)
 
     {:ok, _, :accepted} =
@@ -567,7 +590,10 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     assert {:ok, _} = Gdd.freeze_run_subject(simp_run.run_id, ctx.instance.id, @other_subject)
 
     assert {:ok, simp_intent, :created} =
-             Gdd.create_intent(Map.merge(base(ctx, "simplify"), %{task_id: task_d, subject_commit_oid: @other_subject}))
+             Gdd.create_intent(
+               Map.merge(base(ctx, "simplify"), %{task_id: task_d, subject_commit_oid: @other_subject}),
+               instance_cred(ctx)
+             )
 
     {:ok, _, :admitted} = Gdd.admit_intent(simp_intent.id, ctx.instance.id, simp_run.run_id)
 
@@ -594,7 +620,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     # (simulating network loss of the failed gate receipt before Control committed),
     # then replay the durable `failed` effect receipt via Runs.record_effect_receipt/3!
     gate_run = stage_run(ctx, "gate_check", "gates", "stage", @subject)
-    {:ok, gate_intent, :created} = Gdd.create_intent(base(ctx, "gates"))
+    {:ok, gate_intent, :created} = Gdd.create_intent(base(ctx, "gates"), instance_cred(ctx))
     {:ok, admitted_gate, :admitted} = Gdd.admit_intent(gate_intent.id, ctx.instance.id, gate_run.run_id)
     assert admitted_gate.state == "dispatch_admitted"
 
@@ -656,7 +682,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
              Accounts.attest_isolated_vcs_custody(auto_inst.id, ctx.alice.id, true)
 
     # Before attestation, admitted publish intent reports `isolated_vcs_custody_verified: false`.
-    task_p = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
+    task_p = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1, host_instance_id: ctx.instance.id})
 
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^task_p, :binary_id)),
@@ -667,7 +693,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     p_ctx = %{ctx | task: task_p, room: room_p, instance: auto_inst}
 
     for {st, kd} <- [{"review", "gdd_stage"}, {"gates", "gate_check"}] do
-      {:ok, it, :created} = Gdd.create_intent(Map.put(base(ctx, st), :task_id, task_p))
+      {:ok, it, :created} = Gdd.create_intent(Map.put(base(ctx, st), :task_id, task_p), instance_cred(ctx))
       r = stage_run(p_ctx, kd, st, "stage", @subject)
       {:ok, _, :admitted} = Gdd.admit_intent(it.id, auto_inst.id, r.run_id)
 
@@ -679,7 +705,9 @@ defmodule SymmetryControl.Gdd.IntentsTest do
       {:ok, _, :accepted} = Gdd.settle_intent(it.id, auto_inst.id, "succeeded", rc)
     end
 
-    {:ok, pub_intent, :created} = Gdd.create_intent(Map.put(publish_base(ctx), :task_id, task_p))
+    {:ok, pub_intent, :created} =
+      Gdd.create_intent(Map.put(publish_base(ctx), :task_id, task_p), instance_cred(ctx))
+
     pub_run = stage_run(p_ctx, "external_effect", "publish", "stage", @subject)
     {:ok, adm_unattested, :admitted} = Gdd.admit_intent(pub_intent.id, auto_inst.id, pub_run.run_id)
     assert adm_unattested.isolated_vcs_custody_verified == false
@@ -699,7 +727,8 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     assert attested.isolated_vcs_credential_fingerprint == "fp-v1"
 
     # Fresh publish admission on a brand-new task receives full bound custody attestation!
-    task_fresh = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
+    task_fresh =
+      task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1, host_instance_id: ctx.instance.id})
 
     Repo.update_all(
       from(t in "tasks", where: t.id == type(^task_fresh, :binary_id)),
@@ -710,7 +739,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
     fresh_ctx = %{ctx | task: task_fresh, room: room_fresh, instance: auto_inst}
 
     for {st, kd} <- [{"review", "gdd_stage"}, {"gates", "gate_check"}] do
-      {:ok, it, :created} = Gdd.create_intent(Map.put(base(ctx, st), :task_id, task_fresh))
+      {:ok, it, :created} = Gdd.create_intent(Map.put(base(ctx, st), :task_id, task_fresh), instance_cred(ctx))
       r = stage_run(fresh_ctx, kd, st, "stage", @subject)
       {:ok, _, :admitted} = Gdd.admit_intent(it.id, auto_inst.id, r.run_id)
 
@@ -722,7 +751,9 @@ defmodule SymmetryControl.Gdd.IntentsTest do
       {:ok, _, :accepted} = Gdd.settle_intent(it.id, auto_inst.id, "succeeded", rc)
     end
 
-    {:ok, fresh_pub_intent, :created} = Gdd.create_intent(Map.put(publish_base(ctx), :task_id, task_fresh))
+    {:ok, fresh_pub_intent, :created} =
+      Gdd.create_intent(Map.put(publish_base(ctx), :task_id, task_fresh), instance_cred(ctx))
+
     fresh_pub_run = stage_run(fresh_ctx, "external_effect", "publish", "stage", @subject)
     {:ok, adm_fresh, :admitted} = Gdd.admit_intent(fresh_pub_intent.id, auto_inst.id, fresh_pub_run.run_id)
     assert adm_fresh.isolated_vcs_custody_verified == true
@@ -816,7 +847,7 @@ defmodule SymmetryControl.Gdd.IntentsTest do
 
     # P1-01: Positive receipt replay after run settled `succeeded` (loss before commit/ACK) converges!
     rev_run = stage_run(ctx, "gdd_stage", "review", "stage", @subject)
-    {:ok, rev_intent, :created} = Gdd.create_intent(base(ctx, "review"))
+    {:ok, rev_intent, :created} = Gdd.create_intent(base(ctx, "review"), instance_cred(ctx))
     {:ok, _, :admitted} = Gdd.admit_intent(rev_intent.id, ctx.instance.id, rev_run.run_id)
 
     succ_term = %{
@@ -845,6 +876,53 @@ defmodule SymmetryControl.Gdd.IntentsTest do
              Runs.record_effect_receipt(rev_intent.action_key, succ_receipt, inst_cred)
   end
 
+  test "P0-1: intent creation requires a same-team host or active agent-run instance", ctx do
+    assert {:ok, _intent, :created} = Gdd.create_intent(base(ctx, "review"), instance_cred(ctx))
+
+    {peer, _token} = instance(ctx.alice)
+
+    run(peer, ctx.alice, ctx.room, %{
+      task_id: ctx.task,
+      kind: "gdd_stage",
+      disposition: "stage",
+      access_mode: "readonly"
+    })
+
+    assert {:ok, _intent, :created} = Gdd.create_intent(base(ctx, "gates"), instance_cred(%{ctx | instance: peer}))
+
+    {idle, _token} = instance(ctx.alice)
+    assert {:error, :unauthorized} = Gdd.create_intent(base(ctx, "review"), instance_cred(%{ctx | instance: idle}))
+
+    other_team_id = Ecto.UUID.generate()
+    now = DateTime.utc_now()
+
+    Repo.insert_all("teams", [
+      %{
+        id: Ecto.UUID.dump!(other_team_id),
+        slug: "other-team-#{System.unique_integer([:positive])}",
+        name: "Other Team",
+        allowed_tenant_ids: ["99999999-9999-9999-9999-999999999999"],
+        inserted_at: now,
+        updated_at: now
+      }
+    ])
+
+    outsider = user(%{"email" => "outsider-gdd@other.example"})
+
+    Repo.update_all(
+      from(u in "users", where: u.id == type(^outsider.id, :binary_id)),
+      set: [team_id: Ecto.UUID.dump!(other_team_id)]
+    )
+
+    {cross_team, _token} = instance(outsider)
+
+    assert {:error, :unauthorized} =
+             Gdd.create_intent(base(ctx, "review"), instance_cred(%{ctx | instance: cross_team}))
+
+    assert {:error, :unauthorized_credential_class} =
+             Gdd.create_intent(base(ctx, "review"), %Credential{kind: :user_session, user_id: ctx.alice.id})
+  end
+
   defp base(ctx, stage) do
     %{
       task_id: ctx.task,
@@ -866,6 +944,8 @@ defmodule SymmetryControl.Gdd.IntentsTest do
       "expected_author" => "symmetry-bot"
     })
   end
+
+  defp instance_cred(ctx), do: %Credential{kind: :instance_token, instance_id: ctx.instance.id}
 
   defp stage_run(ctx, kind, stage, disposition, subject_oid) do
     fx =

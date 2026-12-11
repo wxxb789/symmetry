@@ -237,6 +237,8 @@ describe("Goal 0011 contract fixtures", () => {
   it("rejects an auth session with a member the contract does not define", () => {
     const valid = JSON.parse(session("Engineer")) as Record<string, unknown>;
     expect(decodeWire(AuthSession, JSON.stringify(valid)).ok).toBe(true);
+    expect(decodeWire(AuthSession, JSON.stringify({ ...valid, group_revalidation_required: true })).ok).toBe(true);
+    expect(decodeWire(AuthSession, JSON.stringify({ ...valid, group_revalidation_required: false })).ok).toBe(true);
     expect(decodeWire(AuthSession, JSON.stringify({ ...valid, unexpected: true })).ok).toBe(false);
     expect(decodeWire(AuthSession, JSON.stringify({ ...valid, user: { ...(valid["user"] as object), role: "admin" } })).ok).toBe(false);
   });

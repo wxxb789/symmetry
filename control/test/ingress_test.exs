@@ -94,6 +94,31 @@ defmodule SymmetryControlWeb.IngressTest do
     assert json_body(expired)["error"] == "credential_expired"
   end
 
+  test "healthz and MCP serverInfo report the packaged release version", %{conn: conn} do
+    expected = :symmetry_control |> Application.spec(:vsn) |> to_string()
+    assert expected == "0.2.0"
+
+    health = get(conn, "/healthz")
+    assert health.status == 200
+    assert json_body(health)["version"] == expected
+
+    {instance, _token} = instance(user())
+    run = run(instance)
+
+    response =
+      build_conn()
+      |> send_bearer(run.run_token)
+      |> json_post("/mcp/symmetry?run_id=#{run.run_id}", %{
+        "jsonrpc" => "2.0",
+        "id" => 1,
+        "method" => "initialize",
+        "params" => %{}
+      })
+
+    assert response.status == 200
+    assert json_body(response)["result"]["serverInfo"]["version"] == expected
+  end
+
   defp mcp(conn, token, path) do
     conn
     |> send_bearer(token)

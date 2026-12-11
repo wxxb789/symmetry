@@ -6,6 +6,7 @@ defmodule SymmetryControl.WebhooksTest do
   import SymmetryControl.AutomationFixtures
   import SymmetryControl.GraphFixtures
 
+  alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Gdd
   alias SymmetryControl.Repo
 
@@ -283,7 +284,11 @@ defmodule SymmetryControl.WebhooksTest do
     enable_reviewer()
 
     # Create a real persisted publish intent to record its canonical action_key.
-    pub_task = task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1})
+    {host, _host_token} = instance(ctx.alice)
+
+    pub_task =
+      task(ctx.project, ctx.alice, %{execution_mode: "gdd", mode_generation: 1, host_instance_id: host.id})
+
     policy = :binary.copy(<<5>>, 32)
     bundle_id = bundle_revision()
 
@@ -293,22 +298,25 @@ defmodule SymmetryControl.WebhooksTest do
     )
 
     {:ok, intent, :created} =
-      Gdd.create_intent(%{
-        task_id: pub_task,
-        mode_generation: 1,
-        stage: "publish",
-        subject_commit_oid: @head_oid,
-        contract_rev: 1,
-        check_policy_sha256: policy,
-        bundle_revision_id: bundle_id,
-        destination: %{
-          "provider" => "github",
-          "repository" => "acme/widgets",
-          "source_branch" => "symmetry/gdd/self",
-          "target_branch" => "main",
-          "expected_author" => "symmetry-bot"
-        }
-      })
+      Gdd.create_intent(
+        %{
+          task_id: pub_task,
+          mode_generation: 1,
+          stage: "publish",
+          subject_commit_oid: @head_oid,
+          contract_rev: 1,
+          check_policy_sha256: policy,
+          bundle_revision_id: bundle_id,
+          destination: %{
+            "provider" => "github",
+            "repository" => "acme/widgets",
+            "source_branch" => "symmetry/gdd/self",
+            "target_branch" => "main",
+            "expected_author" => "symmetry-bot"
+          }
+        },
+        Credential.instance(host, ctx.alice)
+      )
 
     # Mark intent as actually issued for acme/widgets PR #14 by symmetry-bot!
     Repo.update_all(
@@ -612,24 +620,27 @@ defmodule SymmetryControl.WebhooksTest do
     )
 
     {:ok, intent, :created} =
-      Gdd.create_intent(%{
-        task_id: t,
-        mode_generation: 1,
-        stage: "publish",
-        subject_commit_oid: @head_oid,
-        contract_rev: 1,
-        check_policy_sha256: policy,
-        bundle_revision_id: bundle_id,
-        destination: %{
-          "provider" => "azure_devops",
-          "organization" => "acme",
-          "project" => "project",
-          "repository_id" => "repo-ado-guid",
-          "source_branch" => "symmetry/gdd/guid",
-          "target_branch" => "main",
-          "expected_author" => guid_actor
-        }
-      })
+      Gdd.create_intent(
+        %{
+          task_id: t,
+          mode_generation: 1,
+          stage: "publish",
+          subject_commit_oid: @head_oid,
+          contract_rev: 1,
+          check_policy_sha256: policy,
+          bundle_revision_id: bundle_id,
+          destination: %{
+            "provider" => "azure_devops",
+            "organization" => "acme",
+            "project" => "project",
+            "repository_id" => "repo-ado-guid",
+            "source_branch" => "symmetry/gdd/guid",
+            "target_branch" => "main",
+            "expected_author" => guid_actor
+          }
+        },
+        Credential.instance(inst, ctx.alice)
+      )
 
     {:ok, _, :admitted} = Gdd.admit_intent(intent.id, inst.id, pub_run.run_id)
 

@@ -21,7 +21,6 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   alias SymmetryControlWeb.Endpoint
   alias SymmetryControlWeb.UserSocket
 
-  @revalidate_interval_ms 60_000
   @stale_approval_sweep_ms 30_000
   @max_chunk_seq 9_007_199_254_740_991
   @max_chunk_text_bytes 65_536
@@ -69,7 +68,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
           |> assign(:task_id, room && room.task_id)
           |> assign(:producer_id, producer_id)
           |> assign(:last_cut_seq, response["cut_seq"] || 0)
-          |> assign(:revalidate_ref, Process.send_after(self(), :revalidate, @revalidate_interval_ms))
+          |> assign(:has_published_chunk, false)
           |> assign(:sweep_ref, Process.send_after(self(), :sweep_stale_approvals, @stale_approval_sweep_ms))
 
         send(self(), :deliver_pending_commands)
@@ -94,12 +93,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   end
 
   @impl true
-  def handle_in(event, payload, socket) do
-    case revalidate(socket) do
-      :ok -> dispatch(event, payload, socket)
-      {:error, reason} -> {:stop, :normal, {:error, %{error: code(reason)}}, socket}
-    end
-  end
+  def handle_in(event, payload, socket), do: dispatch(event, payload, socket)
 
   defp dispatch("post_message", payload, socket) do
     if socket.assigns.credential_kind == :user_session do
@@ -238,6 +232,8 @@ defmodule SymmetryControlWeb.WorkroomChannel do
         # silently drop post-reconnect chunks!
         case authorize_and_advance_chunk(socket, run_id, turn_id, chunk_seq) do
           {:ok, %{incarnation: inc, reset: reset?}} ->
+            socket = assign(socket, :has_published_chunk, true)
+
             frame = %{
               run_id: run_id,
               turn_id: turn_id,
@@ -393,13 +389,6 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     {:noreply, socket}
   end
 
-  def handle_info(:revalidate, socket) do
-    case revalidate(socket) do
-      :ok -> {:noreply, assign(socket, :revalidate_ref, Process.send_after(self(), :revalidate, @revalidate_interval_ms))}
-      {:error, _reason} -> {:stop, :normal, socket}
-    end
-  end
-
   def handle_info(:sweep_stale_approvals, socket) do
     _ = Workrooms.expire_stale_approvals(socket.assigns.workroom_id)
     {:noreply, assign(socket, :sweep_ref, Process.send_after(self(), :sweep_stale_approvals, @stale_approval_sweep_ms))}
@@ -464,15 +453,13 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     # P2-03: Release server-owned producer lease on disconnect so a legitimate
     # reconnect can resume streaming at last+1 or reset cleanly without waiting
     # for turn finalization, while preserving monotonic watermark tracking.
-    if producer_id = socket.assigns[:producer_id] do
+    producer_id = socket.assigns[:producer_id]
+
+    if socket.assigns[:has_published_chunk] && is_binary(producer_id) do
       ChunkTracker.release_producer(producer_id)
     end
 
     :ok
-  end
-
-  defp revalidate(socket) do
-    UserSocket.revalidate_transport(socket)
   end
 
   defp authorize_and_advance_chunk(socket, run_id, turn_id, chunk_seq) do

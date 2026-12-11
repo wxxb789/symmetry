@@ -50,7 +50,7 @@ defmodule SymmetryControlWeb.GddController do
 
   def create(conn, _params) do
     with {:ok, body} <- ContractRequest.decode(conn, :gdd_intent_create),
-         {:ok, intent, outcome} <- Gdd.create_intent(body) do
+         {:ok, intent, outcome} <- Gdd.create_intent(body, conn.assigns.credential) do
       conn
       |> put_status(if(outcome == :created, do: :created, else: :ok))
       |> json(Map.put(serialize_intent(intent), "outcome", Atom.to_string(outcome)))

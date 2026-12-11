@@ -15,9 +15,9 @@ defmodule SymmetryControl.Workrooms.Redaction do
 
   @spec redact(String.t(), Credential.t(), integer(), String.t() | nil, String.t() | nil) ::
           {:ok, map()} | {:error, term()}
-  def redact(workroom_id, credential, seq, reason \\ nil, client_command_id \\ nil) do
-    Support.authorize_human!(credential)
+  def redact(workroom_id, credential, seq, reason \\ nil, client_command_id \\ nil)
 
+  def redact(workroom_id, %Credential{kind: :user_session} = credential, seq, reason, client_command_id) do
     if not is_integer(seq) or seq < 1 do
       {:error, :invalid_seq}
     else
@@ -75,4 +75,6 @@ defmodule SymmetryControl.Workrooms.Redaction do
       end
     end
   end
+
+  def redact(_workroom_id, _credential, _seq, _reason, _client_command_id), do: {:error, :unauthorized_credential_class}
 end

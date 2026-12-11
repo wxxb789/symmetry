@@ -50,13 +50,15 @@ defmodule SymmetryControlWeb.McpController do
 
   defp validate_id(_), do: :error
 
+  defp version, do: :symmetry_control |> Application.spec(:vsn) |> to_string()
+
   defp respond(conn, id, "initialize", _params) do
     json(conn, %{
       "jsonrpc" => "2.0",
       "id" => id,
       "result" => %{
         "protocolVersion" => "2025-06-18",
-        "serverInfo" => %{"name" => "symmetry", "version" => "2.0.0"},
+        "serverInfo" => %{"name" => "symmetry", "version" => version()},
         "capabilities" => %{"tools" => %{}}
       }
     })

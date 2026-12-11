@@ -2,6 +2,7 @@ defmodule SymmetryControlWeb.WebLoginTest do
   use SymmetryControl.AuthCase, async: false
 
   alias SymmetryControl.Accounts.EntraJwks
+  alias SymmetryControl.Accounts.LoginTransaction
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Accounts.User
   alias SymmetryControl.Repo
@@ -52,6 +53,44 @@ defmodule SymmetryControlWeb.WebLoginTest do
 
     assert bad_nonce.status == 401
     assert json_body(bad_nonce)["error"] == "nonce_mismatch"
+  end
+
+  test "login start prunes expired and stale consumed transactions while preserving active ones" do
+    now = DateTime.utc_now()
+
+    transaction = fn attrs ->
+      state = Ecto.UUID.generate()
+
+      Repo.insert!(
+        struct(
+          %LoginTransaction{
+            state_hash: Token.hash(state),
+            nonce_hash: Token.hash("nonce-" <> state),
+            browser_binding_hash: Token.hash("binding-" <> state),
+            code_challenge: String.duplicate("a", 43),
+            inserted_at: now
+          },
+          attrs
+        )
+      )
+    end
+
+    expired = transaction.(%{expires_at: DateTime.shift(now, hour: -2)})
+
+    stale_consumed =
+      transaction.(%{expires_at: DateTime.shift(now, minute: 5), consumed_at: DateTime.shift(now, hour: -2)})
+
+    active = transaction.(%{expires_at: DateTime.shift(now, minute: 5)})
+
+    recent_consumed =
+      transaction.(%{expires_at: DateTime.shift(now, minute: 5), consumed_at: DateTime.shift(now, minute: -1)})
+
+    assert {:ok, _login} = SymmetryControl.Accounts.start_login(String.duplicate("a", 43), nil)
+
+    refute Repo.get(LoginTransaction, expired.id)
+    refute Repo.get(LoginTransaction, stale_consumed.id)
+    assert Repo.get(LoginTransaction, active.id)
+    assert Repo.get(LoginTransaction, recent_consumed.id)
   end
 
   test "browser binding mismatch is rejected", %{conn: conn} do

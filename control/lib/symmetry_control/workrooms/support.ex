@@ -6,6 +6,9 @@ defmodule SymmetryControl.Workrooms.Support do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
 
+  @active_agent_run_states ["claimed", "running", "stopping"]
+  @agent_run_kinds ["gdd_stage", "gate_check", "external_effect"]
+
   @room_columns [
     :id,
     :project_id,
@@ -470,9 +473,46 @@ defmodule SymmetryControl.Workrooms.Support do
     if driver_user_id == user_id, do: :ok, else: Repo.rollback(:driver_required)
   end
 
-  @spec authorize_human!(Credential.t()) :: :ok
-  def authorize_human!(%Credential{kind: :user_session}), do: :ok
-  def authorize_human!(_credential), do: Repo.rollback(:unauthorized_credential_class)
+  @doc """
+  Authorizes a GDD intent producer for `task`: the instance must belong to the
+  task's project team and either host the task or own an active agent run on it.
+  """
+  @spec authorize_task_instance!(map(), Credential.t()) :: :ok
+  def authorize_task_instance!(task, %Credential{kind: :instance_token, instance_id: instance_id})
+      when is_binary(instance_id) do
+    cond do
+      not instance_member_of_task_team?(task, instance_id) -> Repo.rollback(:unauthorized)
+      task.host_instance_id == instance_id -> :ok
+      owns_active_agent_run?(task.id, instance_id) -> :ok
+      true -> Repo.rollback(:unauthorized)
+    end
+  end
+
+  def authorize_task_instance!(_task, _credential), do: Repo.rollback(:unauthorized_credential_class)
+
+  defp instance_member_of_task_team?(task, instance_id) do
+    Repo.exists?(
+      from(p in "projects",
+        join: u in "users",
+        on: u.team_id == p.team_id,
+        join: i in "instances",
+        on: i.owner_user_id == u.id,
+        where: p.id == type(^task.project_id, :binary_id) and i.id == type(^instance_id, :binary_id)
+      )
+    )
+  end
+
+  defp owns_active_agent_run?(task_id, instance_id) do
+    Repo.exists?(
+      from(r in "runs",
+        join: e in "execution_requests",
+        on: e.id == r.execution_request_id,
+        where:
+          e.task_id == type(^task_id, :binary_id) and r.instance_id == type(^instance_id, :binary_id) and
+            e.kind in ^@agent_run_kinds and r.state in ^@active_agent_run_states
+      )
+    )
+  end
 
   @spec next_command_seq!(String.t()) :: integer()
   def next_command_seq!(run_id) do

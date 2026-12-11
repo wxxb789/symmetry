@@ -24,7 +24,7 @@ defmodule SymmetryControl.Gdd do
   @branch_regex ~r/^[A-Za-z0-9][A-Za-z0-9._\/-]{0,254}$/
   @unsafe_branch_regex ~r/\.\.|@\{|\/\//
 
-  defdelegate create_intent(attrs), to: Intents, as: :create
+  defdelegate create_intent(attrs, credential), to: Intents, as: :create
   defdelegate admit_intent(intent_id, instance_id, run_id \\ nil, opts \\ []), to: Intents, as: :admit
   defdelegate settle_intent(intent_id, instance_id, state, remote_receipt), to: Intents, as: :settle
   defdelegate intents(task_id), to: Intents, as: :for_task

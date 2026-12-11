@@ -2,47 +2,38 @@ defmodule SymmetryControlWeb.SessionChannel do
   @moduledoc """
   Credential-bound WebSocket surface.
 
-  Every join and every client message re-runs the same use-time credential check as HTTP,
-  including lease expiry for run tokens and bounded group age. An independent timer repeats
-  the check while the socket is idle, and revocation broadcasts `disconnect` to the
-  credential's socket topic so an idle socket cannot outlive its credential.
+  `join/3` runs the same use-time credential check as HTTP, including lease expiry for
+  run tokens and bounded group age. `SymmetryControlWeb.UserSocketTransport` revalidates
+  every frame and repeats the check on its transport timer; the channel subscribes to
+  its credential's socket topic so a revocation `disconnect` closes it immediately.
   """
 
   use Phoenix.Channel
 
+  alias Phoenix.Socket.Broadcast
   alias SymmetryControl.Accounts
-
-  @revalidate_interval_ms 60_000
+  alias SymmetryControlWeb.Endpoint
+  alias SymmetryControlWeb.UserSocket
 
   @impl true
   def join("session:" <> _topic, _payload, socket) do
-    socket = assign(socket, :revalidate_ref, schedule_revalidation())
-
     case revalidate(socket) do
-      :ok -> {:ok, socket}
-      {:error, reason} -> {:error, %{error: code(reason)}}
+      :ok ->
+        :ok = Endpoint.subscribe(UserSocket.id(socket))
+        {:ok, socket}
+
+      {:error, reason} ->
+        {:error, %{error: code(reason)}}
     end
   end
 
   @impl true
-  def handle_in("checkin", _payload, socket) do
-    case revalidate(socket) do
-      :ok -> {:reply, :ok, socket}
-      {:error, reason} -> {:stop, :normal, {:error, %{error: code(reason)}}, socket}
-    end
-  end
+  def handle_in("checkin", _payload, socket), do: {:reply, :ok, socket}
 
   @impl true
-  def handle_info(:revalidate, socket) do
-    case revalidate(socket) do
-      :ok -> {:noreply, assign(socket, :revalidate_ref, schedule_revalidation())}
-      {:error, _reason} -> {:stop, :normal, socket}
-    end
-  end
+  def handle_info(%Broadcast{event: "disconnect"}, socket), do: {:stop, :normal, socket}
 
   def handle_info(_message, socket), do: {:noreply, socket}
-
-  defp schedule_revalidation, do: Process.send_after(self(), :revalidate, @revalidate_interval_ms)
 
   defp revalidate(socket) do
     with {:ok, credential} <- authenticate(socket),

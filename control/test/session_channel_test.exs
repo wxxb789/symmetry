@@ -13,7 +13,7 @@ defmodule SymmetryControlWeb.SessionChannelTest do
 
   @endpoint SymmetryControlWeb.Endpoint
 
-  test "a short-lived session grant authenticates the socket and revocation rejects the next message" do
+  test "a short-lived session grant authenticates the socket and revocation disconnects it" do
     user = user()
     {session, raw_token} = session_token(user)
     {:ok, credential} = Accounts.authenticate_session(raw_token)
@@ -23,14 +23,43 @@ defmodule SymmetryControlWeb.SessionChannelTest do
       Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
 
     {:ok, _reply, channel} = subscribe_and_join(socket, "session:test", %{})
+    monitor = Process.monitor(channel.channel_pid)
 
     ref = Phoenix.ChannelTest.push(channel, "checkin", %{})
     assert_reply ref, :ok
 
     assert :ok = Accounts.revoke_session(session.id, user.id)
 
+    assert_receive {:DOWN, ^monitor, :process, _pid, :normal}, 1_000
+  end
+
+  test "S-2: check-in frames do not repeat transport credential queries" do
+    user = user()
+    {_session, raw_token} = session_token(user)
+    {:ok, credential} = Accounts.authenticate_session(raw_token)
+    {:ok, grant} = Accounts.create_ws_grant(credential)
+
+    {:ok, socket} =
+      Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: grant.token})
+
+    {:ok, _reply, channel} = subscribe_and_join(socket, "session:test", %{})
+
+    parent = self()
+    handler = "session-checkin-#{System.unique_integer([:positive])}"
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:symmetry_control, :repo, :query],
+        fn _event, _measurements, _metadata, _config -> send(parent, :repo_query) end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
     ref = Phoenix.ChannelTest.push(channel, "checkin", %{})
-    assert_reply ref, :error, %{error: "credential_revoked"}
+    assert_reply ref, :ok
+    refute_receive :repo_query, 100
   end
 
   test "a raw session cookie value is not accepted as a socket credential" do
@@ -61,7 +90,7 @@ defmodule SymmetryControlWeb.SessionChannelTest do
     assert :ok = Accounts.revoke_instance(instance.id, user.id)
   end
 
-  test "revoking an instance token rejects the next websocket message" do
+  test "revoking an instance token disconnects its websocket channel" do
     user = user()
     {instance, raw_token} = instance(user)
 
@@ -69,14 +98,14 @@ defmodule SymmetryControlWeb.SessionChannelTest do
       Phoenix.ChannelTest.connect(SymmetryControlWeb.UserSocket, %{}, connect_info: %{auth_token: raw_token})
 
     {:ok, _reply, channel} = subscribe_and_join(socket, "session:instance", %{})
+    monitor = Process.monitor(channel.channel_pid)
 
     ref = Phoenix.ChannelTest.push(channel, "checkin", %{})
     assert_reply ref, :ok
 
     assert :ok = Accounts.revoke_instance(instance.id, user.id)
 
-    ref = Phoenix.ChannelTest.push(channel, "checkin", %{})
-    assert_reply ref, :error, %{error: "credential_revoked"}
+    assert_receive {:DOWN, ^monitor, :process, _pid, :normal}, 1_000
   end
 
   test "revocation broadcasts a disconnect to the credential socket topic" do

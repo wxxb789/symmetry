@@ -26,6 +26,7 @@ defmodule SymmetryControl.Accounts do
   @instance_token_days 90
   @recall_token_max_seconds 43_200
   @ws_grant_prefix "sym_ws_"
+  @login_transaction_grace_seconds 3_600
   @run_columns [
     :id,
     :instance_id,
@@ -66,6 +67,8 @@ defmodule SymmetryControl.Accounts do
   def start_login(code_challenge, return_to) do
     with {:ok, client_id} <- fetch_client_id(),
          {:ok, authority} <- fetch_authority() do
+      purge_login_transactions!()
+
       state = Token.random("", 32)
       nonce = Token.random("", 32)
       binding = Token.random("", 32)
@@ -153,6 +156,15 @@ defmodule SymmetryControl.Accounts do
       not Token.secure_compare(transaction.browser_binding_hash, binding_hash) -> Repo.rollback(:browser_binding_mismatch)
       true -> :ok
     end
+  end
+
+  defp purge_login_transactions! do
+    cutoff = DateTime.shift(now(), second: -@login_transaction_grace_seconds)
+
+    Repo.delete_all(
+      from t in LoginTransaction,
+        where: t.expires_at < ^cutoff or (not is_nil(t.consumed_at) and t.consumed_at < ^cutoff)
+    )
   end
 
   defp verify_nonce!(claims, transaction) do

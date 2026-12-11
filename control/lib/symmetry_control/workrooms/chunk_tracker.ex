@@ -63,9 +63,7 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
 
   @impl true
   def handle_call({:publish_chunk, workroom_id, {_, _, _} = stream_key, frame}, _from, state) do
-    key = flat_key(elem(stream_key, 0), elem(stream_key, 1), elem(stream_key, 2))
-
-    case :ets.lookup(state.table, key) do
+    case :ets.lookup(state.table, stream_key) do
       [] ->
         {:reply, :settled, state}
 
@@ -84,14 +82,7 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
   end
 
   def handle_call({:settle_run, room_id, run_id, events}, _from, state) do
-    prefix = room_id <> ":" <> run_id <> ":"
-
-    state.table
-    |> :ets.tab2list()
-    |> Enum.each(fn entry ->
-      k = elem(entry, 0)
-      if is_binary(k) and String.starts_with?(k, prefix), do: :ets.delete(state.table, k)
-    end)
+    :ets.match_delete(state.table, {{room_id, run_id, :_}, :_, :_, :_, :_})
 
     Enum.each(events, fn event ->
       EventLog.broadcast(event)
@@ -101,7 +92,7 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
   end
 
   defp do_settle_turn(room_id, run_id, turn_id, events, opts, state) do
-    :ets.delete(state.table, flat_key(room_id, run_id, turn_id))
+    :ets.delete(state.table, {room_id, run_id, turn_id})
 
     Enum.each(events, fn event ->
       EventLog.broadcast(event)
@@ -140,8 +131,7 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
       when is_binary(room_id) and is_binary(run_id) and is_binary(turn_id) and is_binary(producer_id) and
              is_integer(chunk_seq) and chunk_seq >= 1 do
     table = ensure_table()
-    key = flat_key(room_id, run_id, turn_id)
-    do_advance(table, key, producer_id, owner_pid, chunk_seq)
+    do_advance(table, {room_id, run_id, turn_id}, producer_id, owner_pid, chunk_seq)
   end
 
   @doc """
@@ -156,15 +146,9 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
         :ok
 
       table ->
-        table
-        |> :ets.tab2list()
-        |> Enum.each(fn
-          {key, ^producer_id, _pid, last, inc} ->
-            :ets.select_replace(table, [{{key, producer_id, :_, last, inc}, [], [{{key, nil, nil, last, inc}}]}])
-
-          _other ->
-            :ok
-        end)
+        :ets.select_replace(table, [
+          {{:"$1", producer_id, :"$2", :"$3", :"$4"}, [], [{{:"$1", nil, nil, :"$3", :"$4"}}]}
+        ])
 
         :ok
     end
@@ -177,7 +161,7 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
         :ok
 
       table ->
-        :ets.delete(table, flat_key(room_id, run_id, turn_id))
+        :ets.delete(table, {room_id, run_id, turn_id})
         :ok
     end
   end
@@ -200,9 +184,12 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
         {:error, 1}
 
       [{^key, ^producer_id, existing_pid, last, inc}] when chunk_seq == last + 1 ->
-        if :ets.select_replace(table, [
-             {{key, producer_id, existing_pid, last, inc}, [], [{{key, producer_id, owner_pid, chunk_seq, inc}}]}
-           ]) == 1 do
+        if swap_owner(
+             table,
+             key,
+             {producer_id, existing_pid, last, inc},
+             {producer_id, owner_pid, chunk_seq, inc}
+           ) do
           {:ok, %{incarnation: inc, reset: false}}
         else
           do_advance(table, key, producer_id, owner_pid, chunk_seq)
@@ -216,9 +203,12 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
           # Safe reconnect continuation (last + 1) or explicit stream reset (1).
           cond do
             chunk_seq == last + 1 ->
-              if :ets.select_replace(table, [
-                   {{key, other_producer, other_pid, last, inc}, [], [{{key, producer_id, owner_pid, chunk_seq, inc}}]}
-                 ]) == 1 do
+              if swap_owner(
+                   table,
+                   key,
+                   {other_producer, other_pid, last, inc},
+                   {producer_id, owner_pid, chunk_seq, inc}
+                 ) do
                 {:ok, %{incarnation: inc, reset: false}}
               else
                 do_advance(table, key, producer_id, owner_pid, chunk_seq)
@@ -227,9 +217,12 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
             chunk_seq == 1 ->
               next_inc = inc + 1
 
-              if :ets.select_replace(table, [
-                   {{key, other_producer, other_pid, last, inc}, [], [{{key, producer_id, owner_pid, 1, next_inc}}]}
-                 ]) == 1 do
+              if swap_owner(
+                   table,
+                   key,
+                   {other_producer, other_pid, last, inc},
+                   {producer_id, owner_pid, 1, next_inc}
+                 ) do
                 {:ok, %{incarnation: next_inc, reset: true}}
               else
                 do_advance(table, key, producer_id, owner_pid, chunk_seq)
@@ -244,11 +237,16 @@ defmodule SymmetryControl.Workrooms.ChunkTracker do
     end
   end
 
+  defp swap_owner(table, key, {producer, pid, last, inc}, {new_producer, new_pid, new_seq, new_inc}) do
+    :ets.select_replace(table, [
+      {{:"$1", producer, pid, last, inc}, [{:"=:=", :"$1", {:const, key}}],
+       [{{:"$1", new_producer, new_pid, new_seq, new_inc}}]}
+    ]) == 1
+  end
+
   defp producer_released_or_dead?(nil, _pid), do: true
   defp producer_released_or_dead?(_producer, pid) when is_pid(pid), do: not Process.alive?(pid)
   defp producer_released_or_dead?(_producer, _nil_pid), do: false
-
-  defp flat_key(room_id, run_id, turn_id), do: room_id <> ":" <> run_id <> ":" <> turn_id
 
   defp ensure_table do
     case :ets.whereis(@table) do
