@@ -1,8 +1,14 @@
 # syntax=docker/dockerfile:1
 
 ARG GO_IMAGE=golang:1.27.4-bookworm
+ARG VERSION=2.0.0-dev
+ARG COMMIT=unknown
+ARG BUILD_DATE=unknown
 
 FROM ${GO_IMAGE} AS build
+ARG VERSION
+ARG COMMIT
+ARG BUILD_DATE
 
 WORKDIR /src
 
@@ -10,7 +16,8 @@ COPY daemon/go.* ./
 RUN go mod download
 
 COPY daemon/ ./
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags='-s -w -buildid=' \
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false \
+    -ldflags="-s -w -buildid= -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}" \
     -o /out/symmetryd ./cmd/symmetryd
 
 FROM alpine:3.23

@@ -2154,7 +2154,7 @@ The `pi_provider_action`/crash-leg provider-scoped-admission item moved to
 - [ ] rf-acc-owner-loss-semantics residual: no product disposition deletes a retained
       pre-checkout clone row (2026-11-25, this goal's d1b ruling; evidence
       `docs/evidence/rf-acc-owner-loss-semantics-2026-11-25.md`, runbook
-      `docs/runbooks/daemon-process-stop.md` §Retained pre-checkout clone after a normal release):
+      `docs/v1-runbooks/daemon-process-stop.md` §Retained pre-checkout clone after a normal release):
       the same-RunKey recovery of a `handoff_committed` crash consumes the anchor-authenticated
       owner-loss stop evidence, binds the ordinary v2 release proof, and leaves the row in its
       retained shape (intent, seed, release proof; no checkout, abort or cleanup field). Admission

@@ -28,7 +28,14 @@ import (
 	"github.com/wxxb789/symmetry/daemon/internal/state"
 )
 
-const version = "2.0.0"
+// Build metadata is injected for tagged releases with
+// -ldflags "-X main.version=... -X main.commit=... -X main.buildDate=...".
+// A local source build keeps the development version and no commit metadata.
+var (
+	version   = "2.0.0-dev"
+	commit    = "unknown"
+	buildDate = "unknown"
+)
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
@@ -76,7 +83,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 
 	switch args[0] {
 	case "version", "--version", "-v":
-		_, err := fmt.Fprintf(stdout, "symmetryd %s\n", version)
+		_, err := fmt.Fprintln(stdout, versionText())
 		return err
 	case "status":
 		return runStatus(ctx, args[1:], stdout)
@@ -408,6 +415,21 @@ func platform() (string, string, error) {
 func machineFingerprint(host, platformOS, platformArch string) string {
 	digest := sha256.Sum256([]byte(host + "|" + platformOS + "|" + platformArch))
 	return "fp:" + hex.EncodeToString(digest[:])
+}
+
+func versionText() string {
+	text := "symmetryd " + version
+	metadata := make([]string, 0, 2)
+	if commit != "unknown" {
+		metadata = append(metadata, "commit "+commit)
+	}
+	if buildDate != "unknown" {
+		metadata = append(metadata, "built "+buildDate)
+	}
+	if len(metadata) > 0 {
+		text += " (" + strings.Join(metadata, ", ") + ")"
+	}
+	return text
 }
 
 func printUsage(writer io.Writer) {

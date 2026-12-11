@@ -5,6 +5,8 @@ Goal payloads define completion, not implementation plans; a listed dependency i
 a prerequisite for starting, never permission to merge a partial or broken state.
 
 - **Next unsuffixed goal number:** `0020` (`0001`–`0017` are archived in `docs/goals/archive/`; `0018`–`0019` cover first-release readiness & owner live acceptance).
+- **Archived carryovers:** refactor-acceptance contracts such as
+  `archive/rf-acc-pi-subject-hash-carrier.md` are dated records, not active directives.
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
   annotations for archived goals `0006b`–`0010` live in [archive/CLOSURES.md](archive/CLOSURES.md).
 
@@ -73,7 +75,7 @@ Governed by the [Symmetry v2 Core Design](../design/README.md) (authored by Gemi
 | [0006d](archive/0006d-codex-native-capability.md) | Codex native capability | [note](archive/CLOSURES.md#goal-0006d) | Owner-approved Windows-only (`0.168.0`, 2026-11-13); Linux unsupported |
 | [0006e](archive/0006e-claude-native-capability.md) | Claude Code native capability | [note](archive/CLOSURES.md#goal-0006e) | Owner-scoped Windows closure (`2.1.323`, 2026-11-14); Linux unsupported |
 | [0006f](archive/0006f-pi-native-capability.md) | pi native continuity | [note](archive/CLOSURES.md#goal-0006f) | Owner-scoped Windows closure (`1.5.2`, 2026-11-14); Linux fail-closed |
-| [0006g](archive/0006g-opencode-support-decision.md) | OpenCode V2 support decision | [2.3.0](../../daemon/internal/harness/testdata/opencode/2.3.0/README.md) | Recording closure (2026-11-17); superseded by Q6=F2 `2.4.1` (2026-11-25) |
+| [0006g](archive/0006g-opencode-support-decision.md) | OpenCode V2 support decision | [note](archive/CLOSURES.md#goal-0006g-0006j-and-0006k) | Recording closure (2026-11-17); superseded by Q6=F2 `2.4.1` (2026-11-25) |
 | [0006h](archive/0006h-credentialed-provider-accounting.md) | Credentialed provider accounting | [note](archive/CLOSURES.md#goal-0006h) | Owner-scoped closure (2026-11-14); billable usage unverified, ADO unrun |
 | [0006i](archive/0006i-exact-subject-release-acceptance.md) | Exact-subject release acceptance | [receipt](../evidence/goal-0006i-exact-subject-release-acceptance-2026-11-15.md) | Recording closure (2026-11-15) for `8ded771`; Linux v2 dispatch pending |
 | [0006j](archive/0006j-omp-native-capability.md) | Oh My Pi native capability | [receipt](../evidence/goal-0006j-omp-native-capability-2026-11-14.md) | Recording closure (2026-11-17); incomplete, Windows addendum & Linux partial |

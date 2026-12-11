@@ -135,6 +135,21 @@ jobs:
         working-directory: daemon
         run: go test -race -count=1 ./internal/proc
 
+  containers:
+    name: containers (Docker builds + release smoke)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: control image
+        run: docker build --file docker/control.Dockerfile --tag symmetry-control:ci .
+
+      - name: daemon image
+        run: docker build --file docker/daemon.Dockerfile --tag symmetryd:ci .
+
+      - name: full-stack release smoke
+        run: bash scripts/ci/smoke-release.sh
+
   contracts:
     name: contracts (Draft 7 parity)
     runs-on: ubuntu-latest
@@ -175,6 +190,9 @@ jobs:
 
       - name: wire contracts
         run: pnpm contracts:check
+
+      - name: release assets
+        run: node scripts/ci/check-release-assets.mjs
 
   frontend:
     name: frontend (Solid 2 typecheck, lint, test, build)
