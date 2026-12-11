@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -24,6 +24,14 @@ function tempDirectory(t) {
   const directory = mkdtempSync(path.join(tmpdir(), "symmetry-process-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return directory;
+}
+
+function canonical(value) {
+  try {
+    return realpathSync.native(value);
+  } catch {
+    return path.resolve(value);
+  }
 }
 
 test("PATH lists split on the platform delimiter and drop quotes", () => {
@@ -86,7 +94,7 @@ test("relative path-qualified commands resolve against the provided cwd", (t) =>
   writeFileSync(file, process.platform === "win32" ? "@echo off\n" : "#!/bin/sh\nexit 0\n");
   if (process.platform !== "win32") chmodSync(file, 0o755);
   const command = process.platform === "win32" ? ".\\bin\\tool" : "./bin/tool";
-  assert.equal(resolveExecutable(command, { cwd: directory }), path.resolve(file));
+  assert.equal(canonical(resolveExecutable(command, { cwd: directory })), canonical(file));
 });
 
 test("batch arguments containing =, , or ; are quoted", () => {
