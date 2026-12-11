@@ -255,7 +255,8 @@ symmetry/
 ├── frontend/                # Solid 2.0 门户
 ├── docs/                    # 设计、目标、runbook、证据
 ├── docker/                  # 容器与 TLS 边缘配置
-├── scripts/ci/              # release smoke 与仓库门禁
+├── .harness/                # 门禁入口、按工具链划分的检查组、自测试
+├── scripts/                 # 产品资产生成器（SEO/社交素材）
 ├── compose.yaml             # 可信本地开发栈
 ├── compose.production.yaml  # Nginx TLS 边缘生产拓扑
 ├── .env.production.example  # 生产环境变量模板

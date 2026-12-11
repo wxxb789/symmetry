@@ -192,16 +192,14 @@ check(
   Array.isArray(ci.on?.push?.branches) && ci.on.push.branches.includes("main"),
   "ci.yml must run on main pushes",
 );
-const containerJob = Object.values(ci.jobs ?? {}).find((job) => stepRuns(job).includes("docker/control.Dockerfile"));
-check(Boolean(containerJob), "ci.yml must build docker/control.Dockerfile");
+const containerJob = Object.values(ci.jobs ?? {}).find((job) =>
+  stepRuns(job).includes("node .harness/check.mjs --group containers"),
+);
+check(Boolean(containerJob), "ci.yml must route the container builds and release smoke through --group containers");
 if (containerJob) {
   check(
-    stepRuns(containerJob).includes("docker/daemon.Dockerfile"),
-    "ci.yml must build docker/daemon.Dockerfile",
-  );
-  check(
-    stepRuns(containerJob).includes("scripts/ci/smoke-release.sh"),
-    "ci.yml must run the full-stack release smoke",
+    stepRuns(containerJob).includes(".harness/check.mjs"),
+    "ci.yml containers job must invoke the .harness/check.mjs entrypoint",
   );
   check(
     String(containerJob.env?.SYMMETRY_SMOKE_SKIP_BUILD ?? "") === "1" &&

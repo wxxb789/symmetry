@@ -157,8 +157,8 @@ assert_json_field "${log_dir}/api-v1.json" error protocol_retired "/api/v1/* is 
 report "/api/v1/* answers 410 protocol_retired before parsing"
 
 "${compose[@]}" run -T --rm --no-deps \
-  --volume "${root}/scripts/ci:/smoke:ro" \
-  control eval 'Code.eval_file("/smoke/assert-prod-auth-surface.exs")' \
+  --volume "${root}/.harness/checks:/smoke:ro" \
+  control eval 'Code.eval_file("/smoke/prod-auth-surface.exs")' \
   >"${log_dir}/auth-surface.log" 2>&1 || {
   show_log "${log_dir}/auth-surface.log"
   fail "production auth-surface assertions failed"
@@ -167,7 +167,7 @@ grep -q 'prod auth surface:' "${log_dir}/auth-surface.log" || {
   show_log "${log_dir}/auth-surface.log"
   fail "production auth-surface assertions produced no receipt"
 }
-report "scripts/ci/assert-prod-auth-surface.exs passes in the release"
+report ".harness/checks/prod-auth-surface.exs passes in the release"
 
 daemon_status="$(docker run --rm "$daemon_image" status)"
 grep -q 'not enrolled' <<<"$daemon_status" || fail "symmetryd status did not report an unenrolled daemon: ${daemon_status}"
