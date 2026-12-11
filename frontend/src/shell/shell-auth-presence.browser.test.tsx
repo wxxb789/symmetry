@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { cleanup, render, screen } from "@solidjs/testing-library";
 import { createRouter, memoryHistory, useLocation } from "@solidjs/router";
+import axe from "axe-core";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
@@ -164,6 +165,51 @@ describe("Portal sign-out UI controls", () => {
     await settle();
     expect(onLogout).toHaveBeenCalledTimes(2);
     expect(signOutButton.hasAttribute("disabled")).toBe(true);
+  });
+
+  it.each(["dark", "light"] as const)("keeps sign-out failure alert visible and accessible when the navigation rail is collapsed (%s)", async (theme) => {
+    document.documentElement.dataset["theme"] = theme;
+    const onLogout = vi
+      .fn<() => Promise<{ readonly ok: false; readonly error: { readonly kind: "network" } }>>()
+      .mockResolvedValue({ ok: false, error: { kind: "network" } });
+    const Router = createRouter({
+      history: memoryHistory("/portal/inbox"),
+      base: "/portal",
+      routes: [
+        {
+          path: "*rest",
+          component: () => (
+            <AppShell user={FIXTURE_USER} onlineCount={2} inboxCount={0} workrooms={[]} onLogout={onLogout}>
+              <main class="flex-1 p-lg">
+                <h1>Inbox</h1>
+              </main>
+            </AppShell>
+          ),
+        },
+      ],
+    });
+    render(() => <Router>{(r) => r.children}</Router>);
+    await settle();
+
+    await userEvent.click(screen.getByRole("button", { name: "Collapse navigation rail" }));
+    await settle();
+    expect(screen.getByRole("button", { name: "Expand navigation rail" }).getAttribute("aria-expanded")).toBe("false");
+
+    await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    await settle();
+
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Control is unreachable.");
+    expect(alert.getBoundingClientRect().width).toBeGreaterThan(0);
+    expect(alert.getBoundingClientRect().height).toBeGreaterThan(0);
+
+    const audit = await axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] } });
+    const serious = audit.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
+    expect(serious).toEqual([]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss sign-out error" }));
+    await settle();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });
 

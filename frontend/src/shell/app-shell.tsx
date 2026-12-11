@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { useLocation } from "@solidjs/router";
-import { createEffect, createSignal, onSettled, untrack } from "solid-js";
+import { createEffect, createSignal, onSettled, Show, untrack } from "solid-js";
 import type { ApiResult } from "../lib/api.ts";
 import { logout } from "../lib/auth.ts";
 import { connectFleetPresence } from "../lib/fleet-presence.ts";
@@ -171,14 +171,13 @@ export function AppShell(props: {
   );
   return (
     <ShellContext value={shell}>
-      <div class="flex h-dvh w-full overflow-hidden bg-canvas obsidian-grain text-on-surface">
+      <div class="relative flex h-dvh w-full overflow-hidden bg-canvas obsidian-grain text-on-surface">
         <LeftRail
           userName={props.user.display_name}
           onlineCount={onlineCount()}
           inboxCount={inboxCount()}
           workrooms={workrooms()}
           signingOut={signingOut()}
-          logoutError={logoutError()}
           onLogout={handleLogout}
           paletteTrigger={
             <CommandPalette
@@ -190,6 +189,24 @@ export function AppShell(props: {
           }
         />
         {props.children}
+        <Show when={logoutError()}>
+          {(message) => (
+            <div
+              role="alert"
+              class="fixed bottom-lg right-lg z-50 flex max-w-sm items-center gap-md rounded-sm border border-rose/40 bg-rose-tint px-md py-sm text-body-sm text-rose dual-shadow"
+            >
+              <span class="min-w-0 flex-1">{message()}</span>
+              <button
+                type="button"
+                aria-label="Dismiss sign-out error"
+                class="inline-flex min-h-8 shrink-0 items-center rounded-xs border border-rose/30 bg-surface px-sm text-label-xs text-on-surface transition-colors duration-spring ease-spring hover:text-rose"
+                onClick={() => setLogoutError(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+        </Show>
       </div>
     </ShellContext>
   );
