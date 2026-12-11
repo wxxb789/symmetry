@@ -54,7 +54,13 @@ defmodule SymmetryControlWeb.AuthController do
 
   def show(conn, _params) do
     credential = conn.assigns.credential
-    json(conn, SessionCookie.auth_payload(credential.user, credential.raw_token, credential.expires_at))
+
+    payload =
+      credential.user
+      |> SessionCookie.auth_payload(credential.raw_token, credential.expires_at)
+      |> Map.put("group_revalidation_required", Accounts.group_revalidation_required?(credential))
+
+    json(conn, payload)
   end
 
   def logout(conn, _params) do

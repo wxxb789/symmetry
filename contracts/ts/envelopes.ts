@@ -258,6 +258,7 @@ export const authSessionSchema = v.strictObject({
   schema_version: v.literal("symmetry.v2.auth_session"),
   expires_at: v.pipe(v.string(), v.regex(timestamp)),
   csrf_token: v.pipe(v.string(), v.regex(/^[A-Za-z0-9_-]{32,128}$/)),
+  group_revalidation_required: v.optional(v.boolean()),
   user: v.strictObject({
     id: v.pipe(v.string(), v.regex(uuid)),
     email: v.optional(v.pipe(v.string(), cpMinLength(3), cpMaxLength(320))),

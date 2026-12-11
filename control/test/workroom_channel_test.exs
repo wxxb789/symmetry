@@ -412,6 +412,41 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
     assert_receive {:DOWN, ^monitor, :process, _pid, _reason}, 1_000
   end
 
+  test "P0-2: redact_event from an instance credential is rejected without crashing the channel", ctx do
+    socket = connect_socket(ctx.instance_token, %{"run_id" => ctx.run.run_id})
+    channel = join_channel(socket, ctx.room)
+    monitor = Process.monitor(channel.channel_pid)
+
+    ref = push(channel, "redact_event", %{"seq" => 1, "reason" => "not allowed"})
+
+    assert_reply ref, :error, %{error: "unauthorized_credential_class"}
+    refute_receive {:DOWN, ^monitor, :process, _pid, _reason}, 100
+  end
+
+  test "S-2: channel frame dispatch does not repeat transport credential queries", ctx do
+    channel = join_channel(connect_socket(ws_grant(ctx.alice)), ctx.room)
+
+    ref = push(channel, "s2-noop", %{})
+    assert_reply ref, :error, %{error: "unknown_event"}
+
+    parent = self()
+    handler = "workroom-frames-#{System.unique_integer([:positive])}"
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:symmetry_control, :repo, :query],
+        fn _event, _measurements, _metadata, _config -> send(parent, :repo_query) end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    ref = push(channel, "s2-noop-2", %{})
+    assert_reply ref, :error, %{error: "unknown_event"}
+    refute_receive :repo_query, 100
+  end
+
   defp ws_grant(user) do
     {_session, raw_token} = session_token(user)
     {:ok, credential} = Accounts.authenticate_session(raw_token)

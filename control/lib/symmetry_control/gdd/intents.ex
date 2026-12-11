@@ -10,6 +10,7 @@ defmodule SymmetryControl.Gdd.Intents do
 
   import Ecto.Query
 
+  alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
   alias SymmetryControl.Gdd.Grants
   alias SymmetryControl.Repo
@@ -74,15 +75,16 @@ defmodule SymmetryControl.Gdd.Intents do
   authoritative tuple `(mode_generation, contract_rev, check_policy_sha256,
   bundle_revision_id, subject_commit_oid)`.
   """
-  @spec create(map()) :: {:ok, map(), :created | :replayed} | {:error, term()}
-  def create(attrs) do
+  @spec create(map(), Credential.t()) :: {:ok, map(), :created | :replayed} | {:error, term()}
+  def create(attrs, credential) do
     with {:ok, attrs} <- normalize_attrs(attrs) do
-      fn -> create_tx(attrs) end |> Repo.transaction() |> unwrap()
+      fn -> create_tx(attrs, credential) end |> Repo.transaction() |> unwrap()
     end
   end
 
-  defp create_tx(attrs) do
+  defp create_tx(attrs, credential) do
     task = Support.lock_task!(attrs.task_id)
+    Support.authorize_task_instance!(task, credential)
 
     cond do
       task.execution_mode not in ["gdd", "trigger"] ->

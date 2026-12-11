@@ -15,8 +15,6 @@ defmodule SymmetryControlWeb.FleetChannel do
   alias SymmetryControlWeb.Presence
   alias SymmetryControlWeb.UserSocket
 
-  @revalidate_interval_ms 60_000
-
   @impl true
   def join("fleet:" <> team_id, _payload, socket) do
     credential = socket.assigns.credential
@@ -26,10 +24,7 @@ defmodule SymmetryControlWeb.FleetChannel do
          :ok <- UserSocket.revalidate_transport(socket) do
       :ok = Endpoint.subscribe(UserSocket.id(socket))
 
-      socket =
-        socket
-        |> assign(:team_id, team_id)
-        |> assign(:revalidate_ref, Process.send_after(self(), :revalidate, @revalidate_interval_ms))
+      socket = assign(socket, :team_id, team_id)
 
       send(self(), :after_join)
       {:ok, %{team_id: team_id, presence_state: Presence.list(socket)}, socket}
@@ -55,13 +50,6 @@ defmodule SymmetryControlWeb.FleetChannel do
 
     push(socket, "presence_state", Presence.list(socket))
     {:noreply, socket}
-  end
-
-  def handle_info(:revalidate, socket) do
-    case UserSocket.revalidate_transport(socket) do
-      :ok -> {:noreply, assign(socket, :revalidate_ref, Process.send_after(self(), :revalidate, @revalidate_interval_ms))}
-      {:error, _reason} -> {:stop, :normal, socket}
-    end
   end
 
   def handle_info(%Phoenix.Socket.Broadcast{event: "disconnect"}, socket) do

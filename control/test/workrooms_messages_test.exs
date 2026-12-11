@@ -499,4 +499,37 @@ defmodule SymmetryControl.Workrooms.MessagesTest do
 
     assert Workrooms.pending_commands(room, instance_credential(ctx.instance)) == []
   end
+
+  test "P0-2 & P2-3: promote admits only room members with a human credential", ctx do
+    room = workroom(ctx.project)
+
+    assert {:error, :unauthorized_credential_class} =
+             Workrooms.promote(room, instance_credential(ctx.instance), %{"title" => "nope"})
+
+    other_team_id = Ecto.UUID.generate()
+    now = DateTime.utc_now()
+
+    Repo.insert_all("teams", [
+      %{
+        id: Ecto.UUID.dump!(other_team_id),
+        slug: "promote-team-#{System.unique_integer([:positive])}",
+        name: "Promote Team",
+        allowed_tenant_ids: ["99999999-9999-9999-9999-999999999999"],
+        inserted_at: now,
+        updated_at: now
+      }
+    ])
+
+    outsider = user(%{"email" => "outsider-promote@other.example"})
+
+    Repo.update_all(
+      from(u in "users", where: u.id == type(^outsider.id, :binary_id)),
+      set: [team_id: Ecto.UUID.dump!(other_team_id)]
+    )
+
+    assert {:error, :unauthorized} = Workrooms.promote(room, user_credential(outsider), %{})
+
+    assert {:ok, receipt} = Workrooms.promote(room, ctx.credential, %{"title" => "Promoted"})
+    assert is_binary(receipt.task_id)
+  end
 end

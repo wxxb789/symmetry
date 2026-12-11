@@ -145,6 +145,27 @@ defmodule SymmetryControlWeb.PortalApiTest do
 
     assert build_conn() |> send_bearer(ctx.alice_token) |> get("/portal/api/inbox") |> Map.fetch!(:status) == 200
 
+    fresh_session = build_conn() |> send_bearer(ctx.alice_token) |> get("/portal/api/session")
+    assert fresh_session.status == 200
+    refute json_body(fresh_session)["group_revalidation_required"]
+
+    now = DateTime.utc_now()
+
+    Repo.insert_all("instance_harness_status", [
+      %{instance_id: Ecto.UUID.dump!(ctx.instance.id), reported_at: now, inserted_at: now, updated_at: now}
+    ])
+
+    assert build_conn()
+           |> send_bearer(ctx.alice_token)
+           |> get("/portal/api/instances/#{ctx.instance.id}/harness/drift")
+           |> Map.fetch!(:status) == 200
+
+    assert build_conn()
+           |> send_bearer(ctx.alice_token)
+           |> send_csrf(ctx.alice_token)
+           |> json_post("/portal/api/ws-grant", %{})
+           |> Map.fetch!(:status) == 201
+
     assert build_conn() |> send_bearer(ctx.alice_token) |> get("/portal/api/archive/sessions") |> Map.fetch!(:status) ==
              200
 
@@ -155,7 +176,23 @@ defmodule SymmetryControlWeb.PortalApiTest do
     stale_at = DateTime.shift(DateTime.utc_now(), minute: -10)
     Repo.update_all(from(u in User, where: u.id == ^ctx.alice.id), set: [group_verified_at: stale_at])
 
-    assert build_conn() |> send_bearer(ctx.alice_token) |> get("/portal/api/session") |> Map.fetch!(:status) == 200
+    stale_session = build_conn() |> send_bearer(ctx.alice_token) |> get("/portal/api/session")
+    assert stale_session.status == 200
+    assert json_body(stale_session)["group_revalidation_required"]
+
+    assert build_conn()
+           |> send_bearer(ctx.alice_token)
+           |> get("/portal/api/instances/#{ctx.instance.id}/harness/drift")
+           |> Map.fetch!(:status) == 403
+
+    stale_grant =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> send_csrf(ctx.alice_token)
+      |> json_post("/portal/api/ws-grant", %{})
+
+    assert stale_grant.status == 403
+    assert json_body(stale_grant)["error"] == "group_revalidation_required"
 
     for path <- [
           "/portal/api/inbox",

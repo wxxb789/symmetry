@@ -567,6 +567,34 @@ defmodule SymmetryControl.Workrooms.Round2FixesTest do
     assert Enum.any?(snap["snapshot"]["artifacts"], &(&1["artifact_key"] == "r2-evidence"))
   end
 
+  test "P2-4: release_producer clears only its own streams and settle_run deletes one run's turns" do
+    table = :ets.whereis(:symmetry_workroom_chunk_marks)
+    run_id = Ecto.UUID.generate()
+    turn_a = {"release-run", run_id, "turn-a"}
+    turn_b = {"release-run", run_id, "turn-b"}
+    sibling = {"settle-other", Ecto.UUID.generate(), "turn-a"}
+
+    assert {:ok, _} = ChunkTracker.advance(turn_a, "prod-a", 1, self())
+    assert {:ok, _} = ChunkTracker.advance(turn_a, "prod-a", 2, self())
+    assert {:ok, _} = ChunkTracker.advance(turn_b, "prod-b", 1, self())
+
+    assert :ok = ChunkTracker.release_producer("prod-a")
+
+    assert [{^turn_a, nil, nil, 2, 1}] = :ets.lookup(table, turn_a)
+    assert [{^turn_b, "prod-b", owner, 1, 1}] = :ets.lookup(table, turn_b)
+    assert owner == self()
+
+    assert {:ok, _} = ChunkTracker.advance(sibling, "prod-c", 1, self())
+    assert :ok = ChunkTracker.settle_run("release-run", run_id, [])
+
+    assert [] = :ets.lookup(table, turn_a)
+    assert [] = :ets.lookup(table, turn_b)
+    assert [{^sibling, "prod-c", owner, 1, 1}] = :ets.lookup(table, sibling)
+    assert owner == self()
+
+    assert :ok = ChunkTracker.clear(sibling)
+  end
+
   test "New P2: concurrent overlapping admission, driver takeover, and approval resolution never deadlock", ctx do
     {:ok, _} =
       Workrooms.post_message(ctx.room_a, user_credential(ctx.alice), %{

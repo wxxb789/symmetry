@@ -55,14 +55,16 @@ defmodule SymmetryControl.Workrooms.Messages do
   end
 
   @spec promote(String.t(), Credential.t(), map()) :: {:ok, map()} | {:error, term()}
-  def promote(workroom_id, credential, attrs \\ %{}) do
-    Support.authorize_human!(credential)
+  def promote(workroom_id, credential, attrs \\ %{})
+
+  def promote(workroom_id, %Credential{kind: :user_session} = credential, attrs) do
     title = Support.attr(attrs, :title, "Promoted workroom")
     contract = Support.attr(attrs, :contract, "")
 
     result =
       Repo.transaction(fn ->
         room = Support.lock_room!(workroom_id)
+        Support.authorize_room_member!(room, credential)
 
         if room.task_id do
           %{replayed: true, workroom: room, task_id: room.task_id}
@@ -114,6 +116,8 @@ defmodule SymmetryControl.Workrooms.Messages do
   rescue
     Ecto.ConstraintError -> {:error, :promotion_conflict}
   end
+
+  def promote(_workroom_id, _credential, _attrs), do: {:error, :unauthorized_credential_class}
 
   defdelegate open_thread(workroom_id, credential, attrs), to: Threads
   defdelegate subscribe_thread(workroom_id, thread_id, credential), to: Threads

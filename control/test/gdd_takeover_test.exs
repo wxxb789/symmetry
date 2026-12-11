@@ -256,6 +256,29 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     assert :ok = Contracts.validate("gdd-stage-intent", json_body(admit_intent_resp), Settings.contracts_dir())
   end
 
+  test "P0-1: a same-team non-host instance without an agent run cannot create intents over HTTP", ctx do
+    {idle, idle_token} = instance(ctx.alice)
+
+    assert idle.id != ctx.instance.id
+
+    response =
+      build_conn()
+      |> send_bearer(idle_token)
+      |> json_post("/api/v2/gdd/intents", %{
+        "schema_version" => "symmetry.v2.gdd_intent_create",
+        "task_id" => ctx.task,
+        "mode_generation" => 1,
+        "stage" => "review",
+        "subject_commit_oid" => @subject,
+        "contract_rev" => 1,
+        "check_policy_sha256" => Base.encode16(@policy, case: :lower),
+        "bundle_revision_id" => ctx.bundle_id
+      })
+
+    assert response.status == 403
+    assert json_body(response)["error"] == "unauthorized"
+  end
+
   test "P1-02 & P1-01: resume_gdd fails closed with :missing_bundle when team has no bundle, and propagates custom base_branch across successor stages",
        ctx do
     # Remove all team bundle revisions and task active_bundle_revision_id -> MUST fail with :missing_bundle!
@@ -302,15 +325,18 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     assert {:ok, _} = Gdd.freeze_run_subject(impl_admitted["run_id"], ctx.instance.id, @subject)
 
     {:ok, impl_intent, :created} =
-      Gdd.create_intent(%{
-        task_id: no_bundle_task,
-        mode_generation: resumed.mode_generation,
-        stage: "implement",
-        subject_commit_oid: @subject,
-        contract_rev: resumed.contract_rev,
-        check_policy_sha256: resumed.check_policy_sha256,
-        bundle_revision_id: fresh_bundle
-      })
+      Gdd.create_intent(
+        %{
+          task_id: no_bundle_task,
+          mode_generation: resumed.mode_generation,
+          stage: "implement",
+          subject_commit_oid: @subject,
+          contract_rev: resumed.contract_rev,
+          check_policy_sha256: resumed.check_policy_sha256,
+          bundle_revision_id: fresh_bundle
+        },
+        Credential.instance(ctx.instance, ctx.alice)
+      )
 
     {:ok, _, :admitted} = Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_admitted["run_id"])
 
@@ -473,15 +499,18 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     )
 
     {:ok, impl_intent, :created} =
-      Gdd.create_intent(%{
-        task_id: ado_task,
-        mode_generation: resumed.mode_generation,
-        stage: "implement",
-        subject_commit_oid: @subject,
-        contract_rev: resumed.contract_rev,
-        check_policy_sha256: resumed.check_policy_sha256,
-        bundle_revision_id: ctx.bundle_id
-      })
+      Gdd.create_intent(
+        %{
+          task_id: ado_task,
+          mode_generation: resumed.mode_generation,
+          stage: "implement",
+          subject_commit_oid: @subject,
+          contract_rev: resumed.contract_rev,
+          check_policy_sha256: resumed.check_policy_sha256,
+          bundle_revision_id: ctx.bundle_id
+        },
+        Credential.instance(ctx.instance, ctx.alice)
+      )
 
     {:ok, _, :admitted} = Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_run.run_id)
 
@@ -506,15 +535,18 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
 
   defp create!(ctx, stage) do
     {:ok, intent, :created} =
-      Gdd.create_intent(%{
-        task_id: ctx.task,
-        mode_generation: 1,
-        stage: stage,
-        subject_commit_oid: @subject,
-        contract_rev: 1,
-        check_policy_sha256: @policy,
-        bundle_revision_id: ctx.bundle_id
-      })
+      Gdd.create_intent(
+        %{
+          task_id: ctx.task,
+          mode_generation: 1,
+          stage: stage,
+          subject_commit_oid: @subject,
+          contract_rev: 1,
+          check_policy_sha256: @policy,
+          bundle_revision_id: ctx.bundle_id
+        },
+        Credential.instance(ctx.instance, ctx.alice)
+      )
 
     intent
   end
