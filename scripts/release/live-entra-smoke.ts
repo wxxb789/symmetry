@@ -59,7 +59,13 @@ export interface EnvironmentProblem {
   readonly message: string;
 }
 
+export interface DaemonIdentity {
+  readonly version: string;
+  readonly commit: string | null;
+}
+
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const COMMIT = /^[0-9a-f]{7,40}$/i;
 const VERSION = /^0\.(\d+)\.(\d+)$/;
 const CAPTURE_LIMIT = 256 * 1024;
 
@@ -111,9 +117,56 @@ export function releaseTag(version: string): string {
 }
 
 /** The exact signed tag command the owner runs after the smoke passes. Never executed here. */
-export function tagCommand(version: string): string {
+export function tagCommand(version: string, commit: string | null): string {
   const tag = releaseTag(version);
-  return `git tag -s ${tag} -m "Symmetry ${tag}" && git push origin ${tag}`;
+  return `git tag -s ${tag} ${commit === null ? "<HEAD_SHA>" : validateCommit(commit)} -m "Symmetry ${tag}" && git push origin ${tag}`;
+}
+
+export function validateCommit(input: string): string {
+  const commit = input.trim().toLowerCase();
+  if (!COMMIT.test(commit)) throw new Error(`release commit ${JSON.stringify(input)} is not a 7-40 character hex commit`);
+  return commit;
+}
+
+/** Parses `symmetryd version`, e.g. `symmetryd 0.2.0 (commit abc1234, built ...)`. */
+export function parseDaemonVersion(output: string): DaemonIdentity {
+  const line = output.split(/\r?\n/).find((candidate) => candidate.trim() !== "")?.trim() ?? "";
+  const match = /^symmetryd\s+(\S+)(?:\s+\(([^)]*)\))?$/.exec(line);
+  if (match?.[1] === undefined) throw new Error(`symmetryd version printed an unrecognized identity: ${JSON.stringify(output.trim())}`);
+  const metadata = match[2] ?? "";
+  const commitMatch = /(?:^|,\s*)commit\s+([0-9a-f]{7,40})(?=,|$)/i.exec(metadata);
+  return { version: match[1], commit: commitMatch?.[1]?.toLowerCase() ?? null };
+}
+
+/**
+ * A pre-tag local build reports `<version>-dev`; a release workflow build reports `<version>` and
+ * must carry a commit that matches the checkout being accepted. Any present commit must match.
+ */
+export function verifyDaemonIdentity(identity: DaemonIdentity, version: string, head: string): DaemonIdentity {
+  const expected = validateCommit(head);
+  if (identity.version !== version && identity.version !== `${version}-dev`) {
+    throw new Error(
+      `symmetryd reports version ${JSON.stringify(identity.version)}, want ${JSON.stringify(version)} or ${JSON.stringify(`${version}-dev`)}`,
+    );
+  }
+  if (identity.version === version && identity.commit === null) {
+    throw new Error("symmetryd is a release build but reports no commit metadata; build it with -X main.commit=<sha>");
+  }
+  if (identity.commit !== null && !expected.startsWith(identity.commit)) {
+    throw new Error(`symmetryd commit ${identity.commit} does not match the release subject ${expected}`);
+  }
+  return identity;
+}
+
+export function verifyControlVersion(body: Record<string, unknown>, version: string): string {
+  const actual = body["version"];
+  if (typeof actual !== "string" || actual === "") {
+    throw new Error(`Control /healthz did not report a version: ${JSON.stringify(body)}`);
+  }
+  if (actual !== version) {
+    throw new Error(`Control /healthz reports version ${JSON.stringify(actual)}, want ${JSON.stringify(version)}; the deployment is not the revision being released`);
+  }
+  return actual;
 }
 
 export function parseArgs(argv: readonly string[]): ParsedArguments {
@@ -354,6 +407,24 @@ async function waitForHealth(origin: string, waitSeconds: number): Promise<Recor
   }
 }
 
+/** The tag subject must be the clean checkout whose artifacts the smoke just exercised. */
+async function repositoryHead(): Promise<string> {
+  const status = await run("git", ["status", "--porcelain", "--untracked-files=no"], 60_000);
+  if (status.code !== 0) throw new Error(describeFailure("git status", status));
+  if (status.stdout.trim() !== "") {
+    throw new Error(`the tracked working tree is dirty; commit or stash before release acceptance:\n${status.stdout.trim()}`);
+  }
+  const head = await run("git", ["rev-parse", "HEAD"], 60_000);
+  if (head.code !== 0) throw new Error(describeFailure("git rev-parse HEAD", head));
+  return validateCommit(head.stdout);
+}
+
+async function verifyDaemon(options: SmokeOptions, version: string, head: string): Promise<DaemonIdentity> {
+  const result = await run(options.daemon, ["version"], 60_000);
+  if (result.code !== 0) throw new Error(describeFailure(`${options.daemon} version`, result));
+  return verifyDaemonIdentity(parseDaemonVersion(result.stdout), version, head);
+}
+
 function sleep(milliseconds: number): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   setTimeout(resolve, milliseconds);
@@ -466,13 +537,16 @@ function printPlan(options: SmokeOptions): void {
       `[dry-run] env ${options.envFile}\n` +
       `[dry-run] compose ${options.composeFile}\n` +
       (options.start ? `[dry-run] start ${compose}\n` : "[dry-run] require an already-running deployment (--no-start)\n") +
+      "[dry-run] verify the tracked tree is clean and bind the tag to git HEAD\n" +
       "[dry-run] verify control-migrate exited 0\n" +
-      "[dry-run] verify /healthz, /api/v2/auth/config, and /api/v1/runs -> 410\n" +
+      `[dry-run] verify /healthz reports Control version ${options.version}\n` +
+      "[dry-run] verify /api/v2/auth/config and /api/v1/runs -> 410\n" +
+      `[dry-run] verify ${options.daemon} version is ${options.version} or ${options.version}-dev\n` +
       "[dry-run] print the browser PKCE click and wait for the owner\n" +
       `[dry-run] run ${options.daemon} enroll --state <temp>/state.db --hostname live-entra-smoke-<8-hex> --control <origin>\n` +
       `[dry-run] verify ${options.daemon} status and ${options.daemon} heartbeat\n` +
       "[dry-run] revoke only that enrolled instance through the running control release rpc and delete the state dir\n" +
-      `[dry-run] print: ${tagCommand(options.version)}\n`,
+      `[dry-run] print: ${tagCommand(options.version, null)}\n`,
   );
 }
 
@@ -507,14 +581,21 @@ async function main(): Promise<number> {
   }
   if (options.dryRun) {
     printPlan(options);
-    process.stdout.write(`[dry-run] tag command: ${tagCommand(options.version)}\n`);
+    process.stdout.write(`[dry-run] tag command: ${tagCommand(options.version, null)}\n`);
     return 0;
   }
 
   const origin = new URL(values.get("SYMMETRY_PUBLIC_ORIGIN") ?? "").origin;
   const tenantId = values.get("ENTRA_TENANT_ID") ?? "";
   const clientId = values.get("ENTRA_CLIENT_ID") ?? "";
+  const head = await repositoryHead();
+  const daemonIdentity = await verifyDaemon(options, options.version, head);
   process.stdout.write(`[smoke] release ${releaseTag(options.version)} against ${origin}\n`);
+  process.stdout.write(`[smoke] acceptance subject git HEAD ${head}\n`);
+  process.stdout.write(
+    `[smoke] ${options.daemon} version ${daemonIdentity.version}` +
+      `${daemonIdentity.commit === null ? " (local build)" : ` (commit ${daemonIdentity.commit})`}\n`,
+  );
 
   if (options.start) {
     process.stdout.write("[smoke] docker compose up -d\n");
@@ -523,8 +604,8 @@ async function main(): Promise<number> {
   }
   await verifyMigrate(options);
   process.stdout.write("[smoke] control-migrate exited 0\n");
-  await waitForHealth(origin, options.waitSeconds);
-  process.stdout.write("[smoke] /healthz answers ok\n");
+  const controlVersion = verifyControlVersion(await waitForHealth(origin, options.waitSeconds), options.version);
+  process.stdout.write(`[smoke] /healthz reports Control version ${controlVersion}\n`);
   await verifyControl(origin, tenantId, clientId);
   process.stdout.write("[smoke] auth_config is pinned, /portal is the built shell, /api/v1 is retired\n");
 
@@ -582,9 +663,13 @@ async function main(): Promise<number> {
   if (failure !== null) throw failure;
 
   process.stdout.write(
-    `\n[live Entra smoke] PASS for ${releaseTag(options.version)}.\n` +
+    `\n[live Entra smoke] verified acceptance subject\n` +
+      `  git HEAD   ${head}\n` +
+      `  Control    ${controlVersion} at ${origin}\n` +
+      `  symmetryd  ${daemonIdentity.version}${daemonIdentity.commit === null ? " (local build, no commit metadata)" : ` (commit ${daemonIdentity.commit})`}\n\n` +
+      `[live Entra smoke] PASS for ${releaseTag(options.version)}.\n` +
       "Only the owner tag cut remains; this script never runs it:\n" +
-      `  ${tagCommand(options.version)}\n` +
+      `  ${tagCommand(options.version, head)}\n` +
       "Then confirm .github/workflows/release.yml publishes symmetryd binaries, SHA256SUMS, and the GHCR image.\n",
   );
   return 0;

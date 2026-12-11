@@ -54,14 +54,21 @@ Useful flags: `--help`, `--dry-run` (validate `.env.production` and print the pl
 `--env-file`, `--compose-file`, `--daemon`, `--no-start` (require an already-running deployment),
 `--wait-seconds`, `--enroll-timeout`.
 
+The script binds the acceptance transcript to the exact checkout: it requires a clean tracked
+tree, records `git rev-parse HEAD`, and prints the tag command with that commit. It also requires
+the deployed Control `/healthz` to report `version: "0.2.0"` and the tested `symmetryd` to report
+`0.2.0` (release build, with commit metadata) or `0.2.0-dev` (local pre-tag build). A version or
+commit mismatch fails before the owner clicks, including with `--no-start`.
+
 The script performs the following and stops on the first failure:
 
 1. **Automated preflight.** Validates `.env.production` (required keys, no template placeholders,
-   HTTPS `SYMMETRY_PUBLIC_ORIGIN` matching `PHX_HOST`, no auth bypass), runs
+   HTTPS `SYMMETRY_PUBLIC_ORIGIN` matching `PHX_HOST`, no auth bypass), verifies the clean checkout
+   and `symmetryd version`, then runs
    `docker compose -f compose.production.yaml --env-file .env.production up -d` unless
    `--no-start` is given, then verifies:
    - `control-migrate` exited `0` (`SymmetryControl.Release.migrate()`),
-   - `GET /healthz` returns `{"status":"ok"}`,
+   - `GET /healthz` returns `{"status":"ok","version":"0.2.0"}` matching `--version`,
    - `GET /api/v2/auth/config` pins `https://login.microsoftonline.com/<ENTRA_TENANT_ID>/v2.0`,
      the expected `client_id`, and `api://<ENTRA_CLIENT_ID>/Instance.Enroll`,
    - `POST /api/v1/runs` returns `410 protocol_retired` before body parsing,
@@ -69,15 +76,15 @@ The script performs the following and stops on the first failure:
 2. **Owner click #1 — browser PKCE.** Opens `https://<PHX_HOST>/portal` in the message and waits
    for confirmation that the real Entra sign-in loaded the signed-in shell.
 3. **Owner click #2 — daemon device code.** Runs `symmetryd enroll --state <temp>/state.db
-   --control https://<PHX_HOST>` into a throwaway state directory, prints the live device-code
-   prompt, then verifies `symmetryd enroll` exits `0`, `symmetryd status` reports the instance id,
-   and `symmetryd heartbeat` is accepted by Control.
+   --hostname live-entra-smoke-<8-hex> --control https://<PHX_HOST>` into a throwaway state
+   directory, prints the live device-code prompt, then verifies `symmetryd enroll` exits `0`,
+   `symmetryd status` reports the instance id, and `symmetryd heartbeat` is accepted by Control.
 4. **Cleanup.** Revokes the throwaway daemon instance through the running control release and
    deletes the temporary state directory, including on failure paths.
 5. **Tag instruction.** Prints, but never runs:
 
    ```sh
-   git tag -s v0.2.0 -m "Symmetry v0.2.0" && git push origin v0.2.0
+   git tag -s v0.2.0 <HEAD_SHA> -m "Symmetry v0.2.0" && git push origin v0.2.0
    ```
 
 ## Remaining Irreducible Facts (Why Layer 3 Exists)
@@ -96,8 +103,9 @@ The script performs the following and stops on the first failure:
 
 Record for the exact tag commit:
 
-- the `bun run scripts/release/live-entra-smoke.ts --version 0.2.0` transcript ending in
-  `[live Entra smoke] PASS for v0.2.0`,
+- the `bun run scripts/release/live-entra-smoke.ts --version 0.2.0` transcript with the verified
+  `git HEAD`, Control version, and `symmetryd` identity, ending in
+  `[live Entra smoke] PASS for v0.2.0` and the tag command pinned to `<HEAD_SHA>`,
 - the real Entra display name shown after click #1,
 - the successful `symmetryd enroll` / `symmetryd heartbeat` output from click #2,
 - the signed `v0.2.0` tag SHA and the GitHub Release URL after the owner pushes the tag,

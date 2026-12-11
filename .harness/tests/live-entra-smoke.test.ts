@@ -2,11 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   parseArgs,
+  parseDaemonVersion,
   parseEnvironmentFile,
   releaseTag,
   tagCommand,
+  validateCommit,
   validateEnvironment,
   validateVersion,
+  verifyControlVersion,
+  verifyDaemonIdentity,
 } from "../../scripts/release/live-entra-smoke.ts";
 
 const CLOAK_KEY = Buffer.from(Array.from({ length: 32 }, (_, index) => index + 1)).toString("base64");
@@ -79,7 +83,34 @@ test("versions stay in the 0.x.y release line and the tag command is exact", () 
   assert.equal(releaseTag("0.2.0"), "v0.2.0");
   assert.throws(() => validateVersion("2.0.0"), /0\.x\.y/);
   assert.throws(() => validateVersion("v2.0.0-alpha.1"), /0\.x\.y/);
-  assert.equal(tagCommand("0.2.0"), 'git tag -s v0.2.0 -m "Symmetry v0.2.0" && git push origin v0.2.0');
+  const head = "35e6e20219e9d09e6d420869334ab1356f7f6664";
+  assert.equal(tagCommand("0.2.0", head), `git tag -s v0.2.0 ${head} -m "Symmetry v0.2.0" && git push origin v0.2.0`);
+  assert.equal(tagCommand("0.2.0", null), 'git tag -s v0.2.0 <HEAD_SHA> -m "Symmetry v0.2.0" && git push origin v0.2.0');
+  assert.throws(() => tagCommand("0.2.0", "<HEAD_SHA>"), /release commit/);
+  assert.equal(validateCommit(head.toUpperCase()), head);
+});
+
+test("daemon identity accepts a local dev build and binds a release build to the subject", () => {
+  const head = "35e6e20219e9d09e6d420869334ab1356f7f6664";
+  const dev = parseDaemonVersion("symmetryd 0.2.0-dev\n");
+  assert.deepEqual(dev, { version: "0.2.0-dev", commit: null });
+  assert.deepEqual(verifyDaemonIdentity(dev, "0.2.0", head), dev);
+
+  const release = parseDaemonVersion(`symmetryd 0.2.0 (commit ${head.slice(0, 7)}, built 2026-12-11T00:00:00Z)`);
+  assert.deepEqual(release, { version: "0.2.0", commit: head.slice(0, 7) });
+  assert.deepEqual(verifyDaemonIdentity(release, "0.2.0", head), release);
+
+  assert.throws(() => verifyDaemonIdentity({ version: "0.2.1", commit: null }, "0.2.0", head), /version/);
+  assert.throws(() => verifyDaemonIdentity({ version: "0.2.0-dev", commit: "deadbee" }, "0.2.0", head), /does not match/);
+  assert.throws(() => verifyDaemonIdentity({ version: "0.2.0", commit: "deadbee" }, "0.2.0", head), /does not match/);
+  assert.throws(() => verifyDaemonIdentity({ version: "0.2.0", commit: null }, "0.2.0", head), /no commit metadata/);
+  assert.throws(() => parseDaemonVersion("2.0.0"), /unrecognized/);
+});
+
+test("Control healthz must report the release version", () => {
+  assert.equal(verifyControlVersion({ status: "ok", version: "0.2.0" }, "0.2.0"), "0.2.0");
+  assert.throws(() => verifyControlVersion({ status: "ok", version: "0.2.1" }, "0.2.0"), /reports version/);
+  assert.throws(() => verifyControlVersion({ status: "ok" }, "0.2.0"), /did not report a version/);
 });
 
 test("--dry-run --no-start parse without touching the network", () => {
