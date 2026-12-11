@@ -10,14 +10,14 @@ passed because CI is unavailable locally.
 
 | Change surface | Required checks after the last edit |
 | --- | --- |
-| `control/`, migrations, auth policy | `node .harness/check.mjs --group control` (dev compile, PostgreSQL 18 baseline, tests, prod compile, auth surface, runtime guards) |
-| `daemon/` | `node .harness/check.mjs --group daemon` |
-| `contracts/v2/`, wire scanners, envelope types | `node .harness/check.mjs --group contracts` (raw scan + Draft 7 parity in Elixir, Go, TypeScript) |
-| `frontend/` | `node .harness/check.mjs --group frontend` |
-| `docker/`, `compose*.yaml`, `.github/workflows/`, `.env.production.example` | `node .harness/check.mjs --group release`; `node .harness/check.mjs --group containers` when Docker is available |
+| `control/`, migrations, auth policy | `bun run .harness/check.ts --group control` (dev compile, PostgreSQL 18 baseline, tests, prod compile, auth surface, runtime guards) |
+| `daemon/` | `bun run .harness/check.ts --group daemon` |
+| `contracts/v2/`, wire scanners, envelope types | `bun run .harness/check.ts --group contracts` (raw scan + Draft 7 parity in Elixir, Go, TypeScript) |
+| `frontend/` | `bun run .harness/check.ts --group frontend` |
+| `docker/`, `compose*.yaml`, `.github/workflows/`, `.env.production.example` | `bun run .harness/check.ts --group release`; `bun run .harness/check.ts --group containers` when Docker is available |
 | docs only | link and command accuracy; no runtime suite is implied |
 
-The single gate entrypoint is `node .harness/check.mjs`; `.harness/README.md` lists the
+The single gate entrypoint is `bun run .harness/check.ts`; `.harness/README.md` lists the
 groups, verdict rules, CI wiring and platform limits.
 
 Database work runs against PostgreSQL 18: `mix ecto.reset` must apply the v2 baseline migration,

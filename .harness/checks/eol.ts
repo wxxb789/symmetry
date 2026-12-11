@@ -1,10 +1,21 @@
-import { assertOk } from "../lib/process.mjs";
+import { assertOk } from "../lib/process.ts";
+import type { Check } from "../lib/types.ts";
 
-const ALLOWED = new Set(["i/lf", "i/-text"]);
+const ALLOWED: Record<string, true> = { "i/lf": true, "i/-text": true };
 
-export function findEolViolations(output) {
-  const violations = [];
-  const malformed = [];
+export interface EolViolation {
+  file: string;
+  marker: string;
+}
+
+export interface EolFindings {
+  violations: EolViolation[];
+  malformed: string[];
+}
+
+export function findEolViolations(output: string): EolFindings {
+  const violations: EolViolation[] = [];
+  const malformed: string[] = [];
   for (const line of String(output).split("\n")) {
     if (line.trim().length === 0) continue;
     const separator = line.indexOf("\t");
@@ -19,12 +30,12 @@ export function findEolViolations(output) {
       malformed.push(line);
       continue;
     }
-    if (!ALLOWED.has(marker)) violations.push({ file, marker });
+    if (!Object.hasOwn(ALLOWED, marker)) violations.push({ file, marker });
   }
   return { violations, malformed };
 }
 
-export default [
+const checks: Check[] = [
   {
     id: "hygiene.eol",
     title: "tracked text files use LF line endings",
@@ -45,3 +56,5 @@ export default [
     },
   },
 ];
+
+export default checks;

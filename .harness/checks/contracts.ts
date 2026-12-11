@@ -1,9 +1,10 @@
 import path from "node:path";
-import { assertOk } from "../lib/process.mjs";
+import { assertOk } from "../lib/process.ts";
+import type { Check, HarnessContext } from "../lib/types.ts";
 
-const at = (context, ...segments) => path.join(context.root, ...segments);
+const at = (context: HarnessContext, ...segments: string[]): string => path.join(context.root, ...segments);
 
-export default [
+const checks: Check[] = [
   {
     id: "contracts.elixir-deps",
     title: "control dependencies for the Elixir parity check",
@@ -76,3 +77,5 @@ export default [
     },
   },
 ];
+
+export default checks;

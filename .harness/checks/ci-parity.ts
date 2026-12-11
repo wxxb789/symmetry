@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { verifyCiParity } from "../lib/ci-parity.mjs";
+import { verifyCiParity } from "../lib/ci-parity.ts";
+import type { Check } from "../lib/types.ts";
 
-export default [
+const checks: Check[] = [
   {
     id: "hygiene.ci-parity",
     title: "every ci.yml job calls exactly one harness group and restates no check",
@@ -15,3 +16,5 @@ export default [
     },
   },
 ];
+
+export default checks;

@@ -1,9 +1,10 @@
 import path from "node:path";
-import { assertOk } from "../lib/process.mjs";
+import { assertOk } from "../lib/process.ts";
+import type { Check, HarnessContext } from "../lib/types.ts";
 
-const daemonRoot = (context) => path.join(context.root, "daemon");
+const daemonRoot = (context: HarnessContext): string => path.join(context.root, "daemon");
 
-export default [
+const checks: Check[] = [
   {
     id: "daemon.vet",
     title: "go vet ./...",
@@ -44,3 +45,5 @@ export default [
     },
   },
 ];
+
+export default checks;

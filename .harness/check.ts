@@ -1,53 +1,58 @@
-#!/usr/bin/env node
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { makeContext } from "./lib/process.mjs";
-import { executeChecks, renderHuman, renderJSON } from "./lib/report.mjs";
-import controlChecks from "./checks/control.mjs";
-import daemonChecks from "./checks/daemon.mjs";
-import containersChecks from "./checks/containers.mjs";
-import contractsChecks from "./checks/contracts.mjs";
-import frontendChecks from "./checks/frontend.mjs";
-import hygieneChecks from "./checks/hygiene.mjs";
-import releaseChecks from "./checks/release.mjs";
+import { makeContext } from "./lib/process.ts";
+import { executeChecks, renderHuman, renderJSON } from "./lib/report.ts";
+import type { Check } from "./lib/types.ts";
+import containersChecks from "./checks/containers.ts";
+import contractsChecks from "./checks/contracts.ts";
+import controlChecks from "./checks/control.ts";
+import daemonChecks from "./checks/daemon.ts";
+import frontendChecks from "./checks/frontend.ts";
+import hygieneChecks from "./checks/hygiene.ts";
+import releaseChecks from "./checks/release.ts";
 
 const SELF = fileURLToPath(import.meta.url);
 const REAL_SELF = realpathSync.native(SELF);
 const ROOT = path.dirname(path.dirname(REAL_SELF));
 
-const MODULES = [controlChecks, daemonChecks, containersChecks, contractsChecks, frontendChecks, hygieneChecks, releaseChecks];
+const MODULES: readonly Check[][] = [
+  controlChecks,
+  daemonChecks,
+  containersChecks,
+  contractsChecks,
+  frontendChecks,
+  hygieneChecks,
+  releaseChecks,
+];
 
-export const CHECKS = buildChecks(MODULES);
-export const GROUPS = buildGroups(CHECKS);
+export const CHECKS: Check[] = buildChecks(MODULES);
+export const GROUPS: Record<string, string[]> = buildGroups(CHECKS);
 const BY_ID = new Map(CHECKS.map((check) => [check.id, check]));
 
-function buildChecks(modules) {
+function buildChecks(modules: readonly Check[][]): Check[] {
   const checks = modules.flat();
-  const ids = new Set();
+  const ids = new Set<string>();
   for (const check of checks) {
-    if (typeof check.id !== "string" || !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(check.id)) {
+    if (!/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(check.id)) {
       throw new Error(`invalid check id: ${JSON.stringify(check.id)}`);
     }
     if (ids.has(check.id)) throw new Error(`duplicate check id: ${check.id}`);
-    if (typeof check.group !== "string" || check.group.length === 0) throw new Error(`check ${check.id} has no group`);
-    if (typeof check.title !== "string" || check.title.length === 0) throw new Error(`check ${check.id} has no title`);
-    if (typeof check.run !== "function") throw new Error(`check ${check.id} has no run function`);
     ids.add(check.id);
   }
   return checks;
 }
 
-function buildGroups(checks) {
-  const groups = {};
+function buildGroups(checks: readonly Check[]): Record<string, string[]> {
+  const groups: Record<string, string[]> = {};
   for (const check of checks) {
     (groups[check.group] ??= []).push(check.id);
   }
   return groups;
 }
 
-const USAGE = `usage: node .harness/check.mjs [--group <name>] [--list] [--json] [--help]
+const USAGE = `usage: bun run .harness/check.ts [--group <name>] [--list] [--json] [--help]
 
   --group <name>  run the checks for one CI job group
   --list          print groups and check ids
@@ -56,12 +61,20 @@ const USAGE = `usage: node .harness/check.mjs [--group <name>] [--list] [--json]
 
 Groups: ${Object.keys(GROUPS).join(", ")}`;
 
-export function parseArgs(argv) {
-  const parsed = { group: null, list: false, json: false, help: false };
-  const seen = new Set();
+export interface ParsedArgs {
+  group: string | null;
+  list: boolean;
+  json: boolean;
+  help: boolean;
+}
+
+export function parseArgs(argv: readonly string[]): ParsedArgs {
+  const parsed: ParsedArgs = { group: null, list: false, json: false, help: false };
+  const seen = new Set<string>();
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
-    const setOnce = (flag) => {
+    if (argument === undefined) continue;
+    const setOnce = (flag: string): void => {
       if (seen.has(flag)) throw new Error(`duplicate argument: --${flag}`);
       seen.add(flag);
     };
@@ -95,7 +108,7 @@ export function parseArgs(argv) {
   return parsed;
 }
 
-function listOutput() {
+function listOutput(): string {
   const lines = ["groups:"];
   for (const [group, ids] of Object.entries(GROUPS)) lines.push(`  ${group.padEnd(16)} ${ids.join(", ")}`);
   lines.push("", "checks:");
@@ -103,12 +116,15 @@ function listOutput() {
   return `${lines.join("\n")}\n`;
 }
 
-export async function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr } = {}) {
-  let parsed;
+export async function main(
+  argv: readonly string[] = process.argv.slice(2),
+  { stdout = process.stdout, stderr = process.stderr }: { stdout?: NodeJS.WritableStream; stderr?: NodeJS.WritableStream } = {},
+): Promise<number> {
+  let parsed: ParsedArgs;
   try {
     parsed = parseArgs(argv);
   } catch (error) {
-    stderr.write(`${error.message}\n\n${USAGE}\n`);
+    stderr.write(`${error instanceof Error ? error.message : String(error)}\n\n${USAGE}\n`);
     return 2;
   }
   if (parsed.help) {
@@ -119,7 +135,7 @@ export async function main(argv = process.argv.slice(2), { stdout = process.stdo
     stdout.write(listOutput());
     return 0;
   }
-  let selected;
+  let selected: Check[];
   if (parsed.group === null) {
     selected = CHECKS;
   } else {
@@ -128,10 +144,13 @@ export async function main(argv = process.argv.slice(2), { stdout = process.stdo
       stderr.write(`unknown group: ${parsed.group}\n\n${USAGE}\n`);
       return 2;
     }
-    selected = ids.map((id) => BY_ID.get(id));
+    selected = ids.map((id) => {
+      const check = BY_ID.get(id);
+      if (!check) throw new Error(`missing check for group entry: ${id}`);
+      return check;
+    });
   }
-  const context = makeContext(ROOT);
-  context.groups = GROUPS;
+  const context = makeContext(ROOT, { groups: GROUPS });
   let rendered;
   try {
     rendered = await executeChecks(selected, context);
@@ -144,10 +163,11 @@ export async function main(argv = process.argv.slice(2), { stdout = process.stdo
   return rendered.ok ? 0 : 1;
 }
 
-function isDirectRun() {
-  if (!process.argv[1]) return false;
+function isDirectRun(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
   try {
-    return realpathSync.native(path.resolve(process.argv[1])) === REAL_SELF;
+    return realpathSync.native(path.resolve(entry)) === REAL_SELF;
   } catch {
     return false;
   }

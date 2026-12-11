@@ -166,6 +166,9 @@ importers:
 
   .:
     devDependencies:
+      '@types/node':
+        specifier: 26.6.6
+        version: 26.6.6
       ajv:
         specifier: 8.20.0
         version: 8.20.0

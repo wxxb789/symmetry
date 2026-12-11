@@ -38,6 +38,10 @@ jobs:
         with:
           node-version: "26"
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
       - uses: erlef/setup-beam@v1
         with:
           otp-version: "29"
@@ -50,7 +54,7 @@ jobs:
             control/_build
           key: control-${{ runner.os }}-${{ hashFiles('control/mix.lock') }}
 
-      - run: node .harness/check.mjs --group control
+      - run: bun run .harness/check.ts --group control
 
   daemon:
     name: daemon (Go)
@@ -62,12 +66,16 @@ jobs:
         with:
           node-version: "26"
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: daemon/go.mod
           cache-dependency-path: daemon/go.sum
 
-      - run: node .harness/check.mjs --group daemon
+      - run: bun run .harness/check.ts --group daemon
 
   daemon-windows:
     name: daemon process tree (Windows Job Object)
@@ -79,12 +87,16 @@ jobs:
         with:
           node-version: "26"
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: daemon/go.mod
           cache-dependency-path: daemon/go.sum
 
-      - run: node .harness/check.mjs --group daemon-windows
+      - run: bun run .harness/check.ts --group daemon-windows
 
   containers:
     name: containers (Docker builds + release smoke)
@@ -100,7 +112,11 @@ jobs:
         with:
           node-version: "26"
 
-      - run: node .harness/check.mjs --group containers
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
+      - run: bun run .harness/check.ts --group containers
 
   contracts:
     name: contracts (Draft 7 parity)
@@ -111,6 +127,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "26"
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
 
       - uses: pnpm/action-setup@v6
         with:
@@ -135,7 +155,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - run: node .harness/check.mjs --group contracts
+      - run: bun run .harness/check.ts --group contracts
 
   frontend:
     name: frontend (Solid 2 typecheck, lint, test, build)
@@ -147,13 +167,17 @@ jobs:
         with:
           node-version: "26"
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
       - uses: pnpm/action-setup@v6
         with:
           version: "12.17.0"
 
       - run: pnpm install --frozen-lockfile
 
-      - run: node .harness/check.mjs --group frontend
+      - run: bun run .harness/check.ts --group frontend
 
   hygiene:
     name: repository hygiene
@@ -165,6 +189,10 @@ jobs:
         with:
           node-version: "26"
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
       - uses: pnpm/action-setup@v6
         with:
           version: "12.17.0"
@@ -175,7 +203,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - run: node .harness/check.mjs --group hygiene
+      - run: bun run .harness/check.ts --group hygiene
 
   release:
     name: release assets
@@ -187,10 +215,14 @@ jobs:
         with:
           node-version: "26"
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
       - uses: pnpm/action-setup@v6
         with:
           version: "12.17.0"
 
       - run: pnpm install --frozen-lockfile
 
-      - run: node .harness/check.mjs --group release
+      - run: bun run .harness/check.ts --group release
