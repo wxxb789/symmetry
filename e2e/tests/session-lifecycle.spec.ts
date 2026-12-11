@@ -89,8 +89,33 @@ export async function journeySessionLifecycle(
   check(restored.status === 200, `GET /portal/api/board after Bob's re-login answered ${String(restored.status)}`);
 
   const instanceId = await stack.controlInstanceId();
+  const instancesPage = alice.page;
+  const instanceRow = instancesPage.locator("tr", { hasText: "e2e-daemon" });
+  await instancesPage.goto(`${stack.origin}/portal/instances`);
+  await instancesPage.getByText("presence: live").waitFor();
+  await instancesPage.getByText("1 online · 0 disconnected").waitFor();
+  await instancesPage.getByText("Core · 1 online").waitFor();
+  await instanceRow.getByText("online", { exact: true }).waitFor();
+  const indicator = instanceRow.locator('span[aria-hidden="true"]').first();
+  check((await indicator.getAttribute("class"))?.includes("bg-emerald") === true, "the live instance did not render as online");
+  await instancesPage.evaluate(() => {
+    Object.defineProperty(window, "__symmetryE2eInstancesOpen", { value: true, configurable: true });
+  });
+
   const revoked = await mutate(alice, stack, `/api/v2/instances/${encodeURIComponent(instanceId)}/revoke`, {});
   check(revoked.status === 204, `POST /api/v2/instances/:id/revoke answered ${String(revoked.status)}: ${JSON.stringify(revoked.body)}`);
+
+  // The open page must observe the Phoenix Presence leave without a reload or a fleet refetch.
+  await instancesPage.getByText("Core · 0 online").waitFor({ timeout: 30_000 });
+  await instancesPage.getByText("0 online · 1 disconnected").waitFor({ timeout: 30_000 });
+  await pollUntil({
+    what: "the open instances row to render the live presence drop",
+    timeoutMs: 30_000,
+    intervalMs: 100,
+    probe: async () => ((await indicator.getAttribute("class"))?.includes("bg-ink-muted") === true ? true : null),
+  });
+  check(await instancesPage.evaluate(() => Object.hasOwn(window, "__symmetryE2eInstancesOpen")), "the instances page reloaded during revocation");
+
   await pollUntil({
     what: "the revoked instance row to carry revoked_at",
     timeoutMs: 15_000,

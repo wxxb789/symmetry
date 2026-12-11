@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -212,8 +213,8 @@ export function validateEnvironment(values: ReadonlyMap<string, string>): Enviro
       try {
         const url = new URL(origin);
         const host = values.get("PHX_HOST") ?? "";
-        if (host !== "" && url.host !== host) {
-          problems.push({ key: "PHX_HOST", message: `PHX_HOST ${JSON.stringify(host)} does not match ${url.host}` });
+        if (host !== "" && url.hostname !== host) {
+          problems.push({ key: "PHX_HOST", message: `PHX_HOST ${JSON.stringify(host)} does not match ${url.hostname}` });
         }
       } catch {
         problems.push({ key: "SYMMETRY_PUBLIC_ORIGIN", message: "SYMMETRY_PUBLIC_ORIGIN is not a URL" });
@@ -231,6 +232,18 @@ export function validateEnvironment(values: ReadonlyMap<string, string>): Enviro
   }
   if ((values.get("DATABASE_URL") ?? "").includes("example.")) {
     problems.push({ key: "DATABASE_URL", message: "DATABASE_URL still points at an example host" });
+  }
+  const cloakKey = values.get("SYMMETRY_CLOAK_PRIMARY_KEY") ?? "";
+  if (cloakKey !== "") {
+    const decoded = Buffer.from(cloakKey, "base64");
+    const canonical = decoded.toString("base64");
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cloakKey) || cloakKey !== canonical) {
+      problems.push({ key: "SYMMETRY_CLOAK_PRIMARY_KEY", message: "SYMMETRY_CLOAK_PRIMARY_KEY is not canonical base64" });
+    } else if (decoded.length !== 32) {
+      problems.push({ key: "SYMMETRY_CLOAK_PRIMARY_KEY", message: "SYMMETRY_CLOAK_PRIMARY_KEY must decode to exactly 32 bytes" });
+    } else if (decoded.every((byte) => byte === 0)) {
+      problems.push({ key: "SYMMETRY_CLOAK_PRIMARY_KEY", message: "SYMMETRY_CLOAK_PRIMARY_KEY is the all-zero template placeholder" });
+    }
   }
   if (values.get("SYMMETRY_DEV_AUTH_BYPASS") === "1" || values.get("SYMMETRY_DEV_AUTH_BYPASS") === "true") {
     problems.push({ key: "SYMMETRY_DEV_AUTH_BYPASS", message: "production auth bypass must not be enabled" });
@@ -419,23 +432,25 @@ async function guideBrowserLogin(origin: string): Promise<void> {
   }
 }
 
-function instanceIdFromStatus(output: string): string {
+function instanceIdFromOutput(output: string): string {
   const match = /instance ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(output);
   if (match?.[1] === undefined) {
-    throw new Error(`symmetryd status did not report an instance id: ${output.trim()}`);
+    throw new Error(`symmetryd did not report an instance id: ${output.trim()}`);
   }
   return match[1];
 }
 
 async function revokeSmokeInstance(options: SmokeOptions, instanceId: string): Promise<void> {
+  if (!GUID.test(instanceId)) throw new Error(`refusing to revoke a non-UUID instance id: ${JSON.stringify(instanceId)}`);
+  // The validated UUID is the only value interpolated; the running control node cannot read
+  // `docker exec -e` variables because the rpc expression executes inside that node.
   const code =
-    `alias SymmetryControl.{Repo, Accounts}; ` +
-    `case Repo.query!("SELECT owner_user_id::text FROM instances WHERE id = $1", [Ecto.UUID.dump!("${instanceId}")]).rows |> List.flatten() do ` +
-    `[owner] -> IO.inspect(Accounts.revoke_instance("${instanceId}", owner), label: "SMOKE_REVOKE"); ` +
-    `_ -> IO.puts("SMOKE_REVOKE: instance_not_found") end`;
+    `id = "${instanceId}"; ` +
+    `[owner] = SymmetryControl.Repo.query!("SELECT owner_user_id::text FROM instances WHERE id = $1", [Ecto.UUID.dump!(id)]).rows |> List.flatten(); ` +
+    `IO.inspect(SymmetryControl.Accounts.revoke_instance(id, owner), label: "SMOKE_REVOKE")`;
   const result = await run(
     "docker",
-    composeArgs(options, ["exec", "-T", "control", "/app/bin/symmetry_control", "eval", code]),
+    composeArgs(options, ["exec", "-T", "control", "/app/bin/symmetry_control", "rpc", code]),
     120_000,
   );
   if (result.code !== 0) throw new Error(describeFailure("revoking the smoke instance", result));
@@ -454,9 +469,9 @@ function printPlan(options: SmokeOptions): void {
       "[dry-run] verify control-migrate exited 0\n" +
       "[dry-run] verify /healthz, /api/v2/auth/config, and /api/v1/runs -> 410\n" +
       "[dry-run] print the browser PKCE click and wait for the owner\n" +
-      `[dry-run] run ${options.daemon} enroll --state <temp>/state.db --control <origin>\n` +
+      `[dry-run] run ${options.daemon} enroll --state <temp>/state.db --hostname live-entra-smoke-<8-hex> --control <origin>\n` +
       `[dry-run] verify ${options.daemon} status and ${options.daemon} heartbeat\n` +
-      "[dry-run] revoke the throwaway instance through the control release and delete the state dir\n" +
+      "[dry-run] revoke only that enrolled instance through the running control release rpc and delete the state dir\n" +
       `[dry-run] print: ${tagCommand(options.version)}\n`,
   );
 }
@@ -517,24 +532,34 @@ async function main(): Promise<number> {
 
   const stateDir = mkdtempSync(join(tmpdir(), "symmetry-live-smoke-"));
   const statePath = join(stateDir, "state.db");
-  const daemonEnv: NodeJS.ProcessEnv = { ...process.env, SYMMETRY_STATE_DB: statePath };
+  const hostname = `live-entra-smoke-${randomBytes(4).toString("hex")}`;
+  process.stdout.write(`[smoke] throwaway daemon hostname ${hostname}\n`);
+  const daemonEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    SYMMETRY_STATE_DB: statePath,
+    // `symmetryd heartbeat` has no --control flag; it resolves the enrolled Control URL from here.
+    SYMMETRY_CONTROL_URL: origin,
+  };
   let instanceId: string | null = null;
   let failure: unknown = null;
   try {
     process.stdout.write(`\n[owner click 2/2] Running ${options.daemon} enroll; approve the printed device code.\n`);
     const enroll = await runStreaming(
       options.daemon,
-      ["enroll", "--state", statePath, "--control", origin],
+      ["enroll", "--state", statePath, "--hostname", hostname, "--control", origin],
       options.enrollTimeoutSeconds * 1000,
       daemonEnv,
     );
     if (enroll.code !== 0) throw new Error(describeFailure("symmetryd enroll", enroll));
     if (!enroll.stdout.includes("Enrolled instance")) throw new Error("symmetryd enroll did not confirm the enrollment");
-    process.stdout.write("[smoke] symmetryd enroll exited 0\n");
+    instanceId = instanceIdFromOutput(enroll.stdout);
+    process.stdout.write(`[smoke] symmetryd enroll exited 0 (${instanceId})\n`);
 
     const status = await run(options.daemon, ["status", "--state", statePath], 120_000, daemonEnv);
     if (status.code !== 0) throw new Error(describeFailure("symmetryd status", status));
-    instanceId = instanceIdFromStatus(status.stdout);
+    if (instanceIdFromOutput(status.stdout) !== instanceId) {
+      throw new Error("symmetryd status reported a different instance id than the enrollment");
+    }
     process.stdout.write(`[smoke] enrolled throwaway instance ${instanceId}\n`);
 
     const heartbeat = await run(options.daemon, ["heartbeat"], 120_000, daemonEnv);
