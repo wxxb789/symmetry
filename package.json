@@ -7,12 +7,14 @@
     "contracts:generate": "node contracts/scripts/generate.mjs",
     "contracts:check": "node contracts/scripts/generate.mjs --check && node node_modules/typescript/bin/tsc --project contracts/tsconfig.json && node --test contracts/scripts/contracts.test.mjs && node contracts/scripts/check.mjs",
     "contracts:typecheck": "node node_modules/typescript/bin/tsc --project contracts/tsconfig.json",
-    "contracts:test": "node --test contracts/scripts/contracts.test.mjs"
+    "contracts:test": "node --test contracts/scripts/contracts.test.mjs",
+    "release:check": "node scripts/ci/check-release-assets.mjs"
   },
   "devDependencies": {
     "ajv": "8.20.0",
     "jscpd": "5.4.3",
     "typescript": "7.0.2",
-    "valibot": "1.5.0"
+    "valibot": "1.5.0",
+    "yaml": "2.9.1"
   }
 }

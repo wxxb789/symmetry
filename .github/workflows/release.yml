@@ -1,0 +1,217 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  CONTROL_IMAGE: ghcr.io/wxxb789/symmetry-control
+  DAEMON_IMAGE: ghcr.io/wxxb789/symmetryd
+
+jobs:
+  binaries:
+    name: symmetryd (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+
+      - name: build archive
+        working-directory: daemon
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0.0-dev.${GITHUB_SHA::7}"
+          fi
+          build_date="$(git show -s --format=%cI "$GITHUB_SHA")"
+          ldflags="-s -w -buildid= -X main.version=${version} -X main.commit=${GITHUB_SHA} -X main.buildDate=${build_date}"
+          binary="symmetryd"
+          if [ "$GOOS" = "windows" ]; then
+            binary="symmetryd.exe"
+          fi
+          mkdir -p dist
+          go build -trimpath -buildvcs=false -ldflags "$ldflags" -o "dist/${binary}" ./cmd/symmetryd
+          cp ../LICENSE dist/LICENSE
+          base="symmetryd_${version}_${GOOS}_${GOARCH}"
+          if [ "$GOOS" = "windows" ]; then
+            (cd dist && zip -q -9 "${base}.zip" symmetryd.exe LICENSE)
+          else
+            tar -czf "dist/${base}.tar.gz" -C dist symmetryd LICENSE
+          fi
+          rm -f "dist/${binary}" dist/LICENSE
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symmetryd-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: daemon/dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  containers:
+    name: containers (control, daemon)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: login to GHCR
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_date="$(git show -s --format=%cI "$GITHUB_SHA")"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.0.0-dev.${GITHUB_SHA::7}"
+          fi
+          echo "build_date=${build_date}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          latest="false"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [[ "$version" != *-* ]]; then latest="true"; fi
+          echo "latest=${latest}" >> "$GITHUB_OUTPUT"
+          control_tags="${CONTROL_IMAGE}:${version}"
+          daemon_tags="${DAEMON_IMAGE}:${version}"
+          if [ "$latest" = "true" ]; then
+            control_tags="${control_tags}"$'\n'"${CONTROL_IMAGE}:latest"
+            daemon_tags="${daemon_tags}"$'\n'"${DAEMON_IMAGE}:latest"
+          fi
+          {
+            echo "control_tags<<TAGS"
+            printf '%s\n' "$control_tags"
+            echo "TAGS"
+            echo "daemon_tags<<TAGS"
+            printf '%s\n' "$daemon_tags"
+            echo "TAGS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: build and push control image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/control.Dockerfile
+          push: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+          tags: ${{ steps.version.outputs.control_tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+          cache-from: type=gha,scope=control
+          cache-to: type=gha,scope=control,mode=max
+
+      - name: build and push daemon image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/daemon.Dockerfile
+          push: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+          tags: ${{ steps.version.outputs.daemon_tags }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ steps.version.outputs.build_date }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+          cache-from: type=gha,scope=daemon
+          cache-to: type=gha,scope=daemon,mode=max
+
+  publish:
+    name: publish GitHub Release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [binaries, containers]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: symmetryd-*
+          merge-multiple: true
+          path: dist
+
+      - name: verify target archives
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          for target in linux_amd64 darwin_arm64 windows_amd64; do
+            set -- symmetryd_*_"${target}".*
+            if [ ! -e "$1" ]; then
+              echo "missing symmetryd archive for ${target} in dist/" >&2
+              exit 1
+            fi
+          done
+          ls -l symmetryd_*
+
+      - name: SHA256SUMS
+        shell: bash
+        working-directory: dist
+        run: sha256sum symmetryd_* > SHA256SUMS
+
+      - name: verify SHA256SUMS
+        shell: bash
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS
+
+      - name: publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          release_flags=()
+          if [[ "${TAG#v}" == *-* ]]; then
+            release_flags=(--prerelease)
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --generate-notes --title "Symmetry ${TAG}" "${release_flags[@]}"
+          fi

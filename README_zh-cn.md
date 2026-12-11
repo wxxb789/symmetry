@@ -1,13 +1,13 @@
 <div align="center">
 
-<img src="docs/assets/symmetry-banner.png" alt="Symmetry —— 面向工程工作的持久化、自托管 AI 编码智能体编排与执行平台，原生支持 Codex、Claude Code、pi 与 OpenCode" width="100%">
+<img src="docs/assets/symmetry-banner.png" alt="Symmetry —— 面向工程工作的持久化、自托管智能体编排与执行平台，原生支持编码智能体适配器" width="100%">
 
 # Symmetry
 
 **面向真实工程工作的自托管 AI 编码智能体控制平面。**
 
 [![CI](https://github.com/wxxb789/symmetry/actions/workflows/ci.yml/badge.svg)](https://github.com/wxxb789/symmetry/actions/workflows/ci.yml)
-[![状态: pre-0.0.1](https://img.shields.io/badge/status-pre--0.0.1-orange.svg)](#项目状态)
+[![状态: v2 release candidate](https://img.shields.io/badge/status-v2%20release%20candidate-orange.svg)](#项目状态)
 [![许可证: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 [![Elixir 1.20](https://img.shields.io/badge/Elixir-1.20-4B275F?logo=elixir&logoColor=white)](https://elixir-lang.org/)
 [![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](https://go.dev/)
@@ -19,19 +19,20 @@
 
 ---
 
-Symmetry 是一个**智能体（agent）编排与执行平台**，把一次性的编码智能体会话转化为持久、可审计的工程工作。它为单一操作者提供项目与看板工作区，用于启动与监督智能体运行、把工作路由到执行机器，并将权威状态保存在 PostgreSQL 中，因此崩溃、重启与过期 worker 都无法破坏可信记录。
+Symmetry 是一个**团队原生的工程控制平面与协作工作区**，面向 AI 编码智能体。它由一个自托管的 Elixir/Phoenix 控制平面和一台部署在每位工程师机器上的轻量 Go 守护进程组成，把孤立的编码智能体会话转化为持久、可审计、可共享的工程工作。
 
-它不是又一个聊天外壳。Symmetry 将**编排策略**与**机器本地执行**分离：Elixir/OTP 控制平面决定下一步允许发生什么，Go 守护进程掌握机器、凭据与进程树，而原生适配器直接使用各编码智能体自己的协议——**Codex**、**Claude Code**、**pi** 与 **OpenCode**——而不是把它们强行塞进一个最低公分母式的方言。
+它不是又一个聊天外壳。Symmetry 将**编排策略**与**机器本地执行**分离：控制平面掌握认证、授权、Workroom、运行栅栏与 PostgreSQL 状态，守护进程则通过原生协议监督已安装的编码智能体 CLI——**Codex**、**Claude Code**、**OMP**、**Pi**、**OmO**、**OpenCode**、**DSH** 与 **Antigravity**——而不是把它们塞进最低公分母式的方言。
 
-> **项目状态：** 处于积极开发中，**pre-0.0.1**，尚无发布版本。接口、契约与存储仍在变化。请勿将其作为生产系统记录部署。参见[项目状态](#项目状态)。
+> **项目状态：** Symmetry v2 处于 **release candidate** 阶段。v2 核心（`0011`–`0017`）已合并并验证；首个公开发布标签等待所有者完成真实 Entra ID 验收（`docs/goals/0019-first-release-live-acceptance-and-tag.md`）。请把当前代码视为候选发布版本，而不是已有升级路径的受支持版本。
 
 ## 目录
 
 - [为什么选择 Symmetry](#为什么选择-symmetry)
 - [架构](#架构)
-- [原生智能体适配器](#原生智能体适配器)
 - [工程门户](#工程门户)
-- [工程连接](#工程连接)
+- [认证](#认证)
+- [编码智能体监督](#编码智能体监督)
+- [外部副作用与自动化](#外部副作用与自动化)
 - [技术栈](#技术栈)
 - [快速开始](#快速开始)
 - [配置与协议](#配置与协议)
@@ -44,21 +45,21 @@ Symmetry 是一个**智能体（agent）编排与执行平台**，把一次性�
 
 ## 为什么选择 Symmetry
 
-- **持久化执行，而非长期存活终端。** 任务、运行、租约、代际、栅栏与命令都持久化在 PostgreSQL 中。控制平面重启后会重建协调状态；守护进程重启后会进行对账并恢复，而不是丢失工作。
-- **机器本地凭据留在本地。** 仓库凭据、智能体二进制、工作区路径与环境白名单都位于执行机器上。GitHub 与 Azure DevOps 令牌由控制平面在调用时获取，绝不持久化，也绝不传递给守护进程。
+- **持久化执行，而非长期存活终端。** 任务、运行、租约、代际、栅栏与命令都持久化在 PostgreSQL 中。控制平面重启后会重建协调状态；守护进程重启后会进行对账，而不是丢失工作。
+- **机器本地凭据留在本地。** 仓库凭据、智能体二进制、工作区路径与环境白名单都位于执行机器上。原生 `git`、`gh` 与 `az` 在工作所在处完成认证；控制平面绝不存储 provider 令牌。
 - **每次运行只有一个所有者。** 每次运行变更都由运行时 epoch、run、generation、claim 与 lease 共同授权，并为终止转换与命令确认保留独立宽限期。更新的代际总是胜出。
-- **结果优先，证据绑定。** 运行会呈现结果、发现、产物与交付状态，同时保留分页的原始历史用于调试。模型可以提议，但由确定性策略接受。
-- **原生适配器，能力经核验。** 每个适配器都会探测已安装的智能体版本，只声明它确实能执行的控制——不会声称原生工具并不支持的暂停、恢复或审批。
-- **操作者控制明确无歧义。** 启动、指导、暂停、恢复、取消与重试都是显式、持久化的命令，并带有确认回执，而不是发后即忘的消息。
+- **协作无需复制粘贴。** Workroom 提供受限线程、Human Relay、同一工作区内的智能体切换与快照转发，每个驾驶位背后都有物理 `(instance_id, worktree_id)` 写者锁。
+- **零密钥 Microsoft Entra ID。** 浏览器登录使用服务端绑定的 PKCE 事务；守护进程注册使用 Device Code Flow，只兑换委派式 v2 API 令牌。没有共享静态 operator 或 enrollment 密钥。
+- **证据绑定的工作。** 运行会呈现结果、发现、产物与交付状态，同时保留原始历史用于调试。模型可以提议，由确定性策略接受。
 
 ## 架构
 
 ```mermaid
 flowchart LR
-    OP["操作者<br/>门户 + 聊天"] -->|"HTTP API<br/>Idempotency-Key"| CP["控制平面<br/>Elixir / Phoenix / OTP"]
-    CP -->|"权威状态"| DB[("PostgreSQL<br/>任务 · 运行 · 租约 · 审计")]
-    CP <-->|"唤醒提示（Phoenix Channels）<br/>HTTP 状态转换"| DM["执行守护进程<br/>Go · Linux / Windows"]
-    DM -->|"租约 · 栅栏 · 进程树"| H["原生适配器"]
+    OP["团队<br/>门户 + Workroom"] -->|"HTTP /api/v2<br/>Phoenix Channels"| CP["控制平面<br/>Elixir / Phoenix / OTP"]
+    CP -->|"权威状态"| DB[("PostgreSQL 18<br/>任务 · 运行 · 租约 · 归档")]
+    CP <-->|"唤醒提示 + HTTP 转换"| DM["symmetryd<br/>Go · Linux / Windows"]
+    DM -->|"租约 · 栅栏 · 进程树"| H["原生 Harness 适配器"]
     H --> CX["Codex"]
     H --> CL["Claude Code"]
     H --> PI["pi"]
@@ -68,75 +69,105 @@ flowchart LR
 
 本仓库是一个小型 monorepo，包含两个可独立部署的服务：
 
-- **`control/`** —— Elixir/OTP/Phoenix **控制平面**。它拥有编排 API、持久化状态转换与实时协调，并对外提供操作者门户与 API。
-- **`daemon/`** —— Go **执行守护进程**。它运行在执行机器上，掌握机器本地的智能体与仓库凭据，并通过语言中立的协议向控制平面报告执行状态。
-- **`contracts/`** —— 规范 **JSON Schema** 线上契约，以及生成的 TypeScript（Effect 3）与 Go 类型，供两端共享。
-- **PostgreSQL** 是控制状态、任务、运行、租约与审计历史的权威存储。OTP 实时状态是可重建的协调状态，绝不是持久业务真相。
+- **`control/`** —— Elixir/OTP/Phoenix **控制平面**。它拥有认证、Workroom、任务、GDD 运行、运行栅栏、会话归档搜索与 Team Dreaming。
+- **`daemon/`** —— Go **实例监督器**（`symmetryd`）。它注册机器，用单写者 SQLite WAL 数据库持久化 outbox/恢复状态，并监督已安装的编码智能体 CLI，而不实现自己的智能体循环。
+- **`contracts/`** —— 规范 **JSON Schema Draft 7**（`contracts/v2/`），经严格 raw-JSON 扫描后由 Elixir、Go 与 TypeScript 共享。
+- **`frontend/`** —— **Solid 2.0** 门户，使用 Vite 8 构建并写入 `control/priv/static/portal/`，由单一 release 二进制提供。
+- **PostgreSQL 18** 是控制状态、运行栅栏、归档搜索与 Dreaming 声明的权威存储。
 
-控制平面从不直接执行编码智能体，守护进程也从不拥有共享编排真相。跨语言契约记录在 [`docs/protocol-v1.md`](docs/protocol-v1.md)。
-
-## 原生智能体适配器
-
-Symmetry 通过 Go 守护进程中的原生适配器与编码智能体集成。每个适配器都会探测已安装版本，只报告经验证的能力；不支持的控制会以失败关闭（fail closed），而不是被模拟。
-
-| 适配器 | 传输方式 | 控制模型 |
-| --- | --- | --- |
-| **Codex** | 基于 stdio JSON-RPC 的 `codex app-server` | 原生 thread/turn 生命周期；经能力探测的 steering、interrupt 与审批映射 |
-| **Claude Code** | 带 JSON/stream-JSON 输出与显式会话恢复的 headless CLI | 下一轮指导与进程取消；在未经核验的原生支持前不声称安全暂停 |
-| **pi** | 原生 `--mode rpc`，JSONL stdin/stdout | prompt/steer/abort/session RPC 映射 |
-| **OpenCode** | 守护进程拥有的环回 `serve`，HTTP API + SSE | 经 API 版本核验权限的 session/prompt/abort/event 映射 |
-
-`generic` 适配器保留用于旧式命令与确定性 fake-agent 测试。保留会话、交接与恢复受已测试的原生版本与工作区指纹约束。参见 [`docs/design/harness.md`](docs/design/harness.md)。
+控制平面从不直接执行编码智能体，守护进程也从不拥有共享编排真相。跨语言契约记录在[设计决策](docs/design/README.md)与[架构与认证](docs/design/architecture-and-auth.md)。
 
 ## 工程门户
 
-操作者工作区位于 **`/portal`**，使用配置的操作者令牌建立签名浏览器会话（绝不存储在浏览器存储中）。它把工作组织为项目与看板工作项，连接仓库与 CI，展示运行时与连接健康状态，并以结果优先的方式呈现智能体运行，同时保留分页的原始执行历史。
+`/portal` 提供构建后的 **Solid 2.0** 应用：
 
-- **项目与看板** —— 创建、编辑、移动与运行工作项；分配智能体配置与机器本地工作区绑定。
-- **运行与监督** —— 显式启动，然后提供输入、传递持久指导、回答关键决策、暂停、恢复、取消或重试失败与已取消的工作。
-- **`/portal/chat` 聊天** —— 工作区、项目与运行会话。启动工作、查看进度并传递指导。普通问题基于已记录证据回答，**不会**中断执行；控制平面不会额外调用语言模型。
-- **注意力工作区** —— 集中查看目标、阻塞与待决决策。
+- **Workroom** —— 受限线程、实时轮次时间线、产物侧栏、Human Relay 与驾驶权交接。
+- **Board** —— 项目与任务，带显式启动、指导、暂停、接管与重试控制。
+- **Sessions & Dreaming** —— 可搜索的团队会话归档、来源召回与带归属的 Team Dreaming 提议。
+- **Fleet Console** —— 实例、Harness Bundle、漂移与能力矩阵。
 
-参见 [`docs/runbooks/portal.md`](docs/runbooks/portal.md) 与 [`docs/runbooks/chat-and-supervisory-control.md`](docs/runbooks/chat-and-supervisory-control.md)。
+服务端掌握授权与转换策略；SPA 只渲染服务端状态。门户命令具备幂等性，不可信 Markdown 在渲染前会被清洗。
 
-## 工程连接
+## 认证
 
-GitHub 与 Azure DevOps 连接可导入外部拥有的工作，把代码与 CI 资源绑定到项目，并刷新拉取请求、评审与流水线状态。
+Symmetry v2 使用**零密钥 Microsoft Entra ID**：
 
-凭据被刻意**不由 Symmetry 存储**。控制平面运行在已认证 `gh` 与 `az` CLI 可用的位置，在调用时请求令牌，并将其保留在 provider 请求进程内。任何内容都不会写入 PostgreSQL，也不会发送给执行守护进程。参见 [`docs/runbooks/connections.md`](docs/runbooks/connections.md)。
+- **浏览器：** 服务端绑定的登录事务，采用 SPA authorization code + PKCE。`id_token` 写入 `HttpOnly` 会话 Cookie；令牌绝不进入浏览器存储。
+- **守护进程：** Device Code Flow 兑换**委派式 v2 API access token**，其 scope 包含 `Instance.Enroll`。浏览器 ID token 与守护进程 API 令牌绝不可互换。
+- **凭据：** `user_session`、`instance_token`、`run_token` 与 `recall_mcp_token` 在每次 HTTP、WebSocket、MCP 与 run 使用时都会重新检查过期时间、`users.disabled_at IS NULL`、父凭据吊销与有界组校验。
+
+生产环境拒绝以下情况启动：存在 dev 认证绕过、Entra ID 为空、公共来源不安全，或未指定 Cloak 主密钥 id。
+
+## 编码智能体监督
+
+守护进程监督已安装的 CLI，而不实现自己的智能体循环。每个适配器都会探测已安装二进制，并声明诚实的运行时 Capability Matrix；不支持的控制会以失败关闭。v2 已退役精确二进制 SHA-256 晋级门。
+
+- 受管 **Harness Bundle** 同步把 Skills、Rules、MCP 与 profile 投影到 Symmetry 自有路径，不覆盖用户管理的文件；可执行 Skill 与 stdio MCP 定义需要显式批准。
+- **预发送清洗器**在每次 WebSocket 增量、outbox 写入、归档上传与 MCP 回复之前运行；无法解析的分块会被扣留，而不是泄漏。
+- 物理 `(instance_id, worktree_id)` 写者锁协调 Symmetry 管理的运行；它不假装锁住开发者自己的编辑器。
+- 进程生命周期使用 Windows Job Object 或 POSIX 进程组，并以持久 `WaitStopped` 证明支撑智能体切换。
+
+## 外部副作用与自动化
+
+- **GDD 自主流水线** —— Implement → Simplify → Cross-Agent Review → Gates → PR，绑定不可变 Git commit OID，支持 Pause / Take Over 与远端分支/PR head 实时校验。
+- **原生 VCS** —— 外部副作用通过实例上的 `git`、`gh` 与 `az` 执行，配合全状态 `action_key` 对账与 PR source-ref 实时读回。
+- **PR review 自动化** —— webhook/CRM 触发在外部隔离的 automation profile 中执行，只消费导出的证据包与窄化发布凭据。
+- **Webhook** —— GitHub HMAC 与 Azure DevOps Basic service hook 将 `webhook_deliveries` 与对应 Oban 作业写入同一 PostgreSQL 事务。
 
 ## 技术栈
 
 | 层 | 技术 |
 | --- | --- |
 | 控制平面 | Elixir 1.20、Erlang/OTP 29、Phoenix 1.8、Ecto、Oban、Bandit |
-| 执行守护进程 | Go 1.27、原生适配器、进程树管控 |
+| 执行守护进程 | Go 1.27、原生 CLI 监督、Windows Job Objects / POSIX 进程组、modernc SQLite WAL |
 | 状态 | PostgreSQL 18（权威）、Phoenix Channels 仅用于唤醒提示 |
-| 契约 | JSON Schema Draft 7、生成的 TypeScript（Effect 3）与 Go DTO |
-| 门户 | Phoenix 提供的工作区；React/Vite/TanStack/Effect 前端是 goal 0007 的目标 |
-| 部署 | 开发用 Docker Compose，生产用 Nginx TLS 边缘 |
-| 验证 | ExUnit、Go 测试、Node 契约测试、Playwright 浏览器验收、`pnpm contracts:check` |
+| 契约 | JSON Schema Draft 7（`contracts/v2/`）、严格 raw-JSON 扫描器、`ex_json_schema` / `jsonschema` / valibot |
+| 门户 | Solid 2.0、Vite 8、Tailwind 4、`@ui-sdk` primitives |
+| 部署 | 开发用 Docker Compose；生产用 Nginx TLS 边缘 + GHCR 镜像 |
+| 验证 | PostgreSQL 18 上的 ExUnit、`go test -race`、`pnpm contracts:check`、`pnpm --filter @symmetry/frontend build`、全栈容器 smoke |
 
 ## 快速开始
 
-前置条件：`control/` 需要 **Elixir 1.20 / Erlang OTP 29**，`daemon/` 需要 **Go 1.27**，以及 **PostgreSQL 18**（或兼容版本）。容器路径需要安装带 Compose 的 Docker。
+前置条件：`control/` 需要 **Elixir 1.20 / Erlang OTP 29**，`daemon/` 需要 **Go 1.27**，`frontend/` 与 `contracts/` 需要 **Node 26 + pnpm 12.17**，以及 **PostgreSQL 18**（或兼容版本）。容器路径需要安装带 Compose 的 Docker。
+
+### 发布产物
+
+标签发布（`v*`）由 `.github/workflows/release.yml` 产出：
+
+- `symmetryd_<version>_linux_amd64.tar.gz`、`symmetryd_<version>_darwin_arm64.tar.gz`、`symmetryd_<version>_windows_amd64.zip`，以及 `SHA256SUMS`。
+- `ghcr.io/wxxb789/symmetry-control:<version>` —— 生产控制平面镜像。
+- `ghcr.io/wxxb789/symmetryd:<version>` —— 守护进程镜像（默认执行 `status`）。
+
+`workflow_dispatch` 执行同样的构建但不发布。运行下载的守护进程归档前请先校验：
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+```
 
 ### Docker Compose（可信本地开发）
 
-默认的 `compose.yaml` 是可信本地栈。它会迁移 PostgreSQL、启动 `control`，并通过真实守护进程执行路径运行确定性 fake agent。PostgreSQL 数据保存在 `postgres_data` 卷中，控制平面仅通过 HTTP 发布到 `127.0.0.1:4000`。
+`compose.yaml` 是可信本地栈：PostgreSQL 18、迁移容器，以及运行在 `http://localhost:4000`（绑定 `127.0.0.1:4000`）的生产 control release。构建过程会把 Solid 门户编译进 release。release 以 `MIX_ENV=prod` 运行，因此即使本地使用也需要非空 Entra ID。
+
+注册一个 Microsoft Entra 应用：
+
+- **Single-page application** 重定向 URI `http://localhost:4000/portal/auth/callback`（Entra 拒绝浏览器 PKCE POST 使用 Web/Public-client 重定向 URI）；
+- 启用 **Allow public client flows** 以支持 RFC 8628 守护进程注册；
+- 暴露 API scope `api://<client_id>/Instance.Enroll`，并在应用清单中设置 `api.requestedAccessTokenVersion: 2`。
 
 ```sh
+export ENTRA_TENANT_ID="00000000-0000-0000-0000-000000000000"
+export ENTRA_CLIENT_ID="00000000-0000-0000-0000-000000000000"
 docker compose config
 docker compose up --build
-# 打开 http://127.0.0.1:4000/portal
+# 打开 http://localhost:4000/portal
 docker compose down
 ```
 
-仅在有意删除本地数据库数据与持久化的 GitHub/Azure CLI 登录状态时，才使用 `docker compose down -v`。守护进程镜像是一个静态 Go 二进制，刻意不包含机器本地编码智能体或仓库凭据。
+守护进程刻意不运行在该栈中：注册必须访问 loopback 控制平面来源，因此请在宿主机运行 `symmetryd enroll --control http://localhost:4000`。PostgreSQL 数据保存在 `postgres_data` 卷中；仅在有意删除数据时使用 `docker compose down -v`。
 
-### 本地开发（原生 Linux）
+### 本地开发
 
-在本地启动 PostgreSQL，然后在不同终端运行各服务：
+启动 PostgreSQL 18，然后在不同终端运行各服务：
 
 ```sh
 cd control
@@ -145,83 +176,107 @@ mix ecto.setup
 mix phx.server
 ```
 
+控制平面监听 `http://localhost:4000`；`/portal` 提供已构建的 Solid shell（先运行 `pnpm --filter @symmetry/frontend build`），`/api/v2/*` 暴露 v2 API。`/api/v1/*` 已退役并返回 `410 protocol_retired`。
+
+守护进程注册是交互式的：
+
 ```sh
 cd daemon
-go test ./...
-go run ./cmd/symmetry-daemon -config /absolute/path/to/daemon.json
+go test -race ./...
+go run ./cmd/symmetryd enroll --automation
+# 打开打印出的验证 URL 并输入 user code
+go run ./cmd/symmetryd status
 ```
 
-本地控制平面使用端口 `4000`，`/portal` 接受开发操作者令牌。使用明文 HTTP URL 的守护进程必须设置 `allow_insecure_http: true`；仅可在明确受信的本地或容器网络中使用。智能体命令、工作区路径与允许的环境变量仍为机器本地配置。请从 [`docs/runbooks/control-plane-and-daemon.md`](docs/runbooks/control-plane-and-daemon.md) 的守护进程配置示例开始，并将其路径替换为本地绝对路径。`cmd/symmetry-daemon/testdata` 配置是验证测试数据，不是可运行的本地配置。
+`symmetryd` 的单写者 SQLite WAL 状态位于 `$XDG_STATE_HOME/symmetry/v2/state.db`（Windows：`%LOCALAPPDATA%\symmetry\v2\state.db`）。明文 HTTP 控制 URL 仅允许 loopback。90 天 `instance_token` 保存在 OS 凭据存储中（Windows Credential Manager、macOS Keychain 或 Linux Secret Service；无头 CI 只有在设置 `SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1` 时才可使用 `0600` 文件存储）。崩溃后可运行 `symmetryd recover`，针对持久化的 control URL 重放持久回执。
 
 ### 生产拓扑
 
-`compose.production.yaml` 是独立的生产拓扑：Nginx 是唯一对外服务，在端口 `80` 与 `443` 上终止 TLS，而控制平面保持在私有 Docker 网络中。它需要由部署方提供的数据库、应用、注册、操作者与 TLS 凭据。参见 [`docs/runbooks/control-plane-and-daemon.md`](docs/runbooks/control-plane-and-daemon.md) 的生产部署章节。
+`compose.production.yaml` 是生产拓扑：Nginx 是唯一对外服务，在 `${SYMMETRY_HTTP_PORT}` / `${SYMMETRY_HTTPS_PORT}` 上终止 TLS，控制平面保持在私有 Docker 网络中。PostgreSQL 18 由部署方通过 `DATABASE_URL` 提供。
+
+```sh
+cp .env.production.example .env.production
+# 替换所有占位值：DATABASE_URL、PHX_HOST、SECRET_KEY_BASE、
+# SYMMETRY_PUBLIC_ORIGIN、ENTRA_*、Cloak 密钥与 TLS 路径
+docker compose -f compose.production.yaml --env-file .env.production config
+docker compose -f compose.production.yaml --env-file .env.production up -d --build
+```
+
+`up -d --build` 会从当前检出编译控制平面镜像。将 `SYMMETRY_CONTROL_IMAGE` 设为已发布标签（例如 `ghcr.io/wxxb789/symmetry-control:2.0.0`），并先执行 `docker compose … pull control control-migrate`，即可改为运行发布镜像；随后 `up -d` 不再构建。
+
+迁移容器在控制平面启动前执行 `SymmetryControl.Release.migrate()`。轮换 Cloak 密钥时，把旧主密钥的 id/key 保留在 `SYMMETRY_CLOAK_RETIRED_KEY_IDS` / `SYMMETRY_CLOAK_RETIRED_KEYS`，并为 `SYMMETRY_CLOAK_PRIMARY_KEY_ID` 分配新的独立 id，使既有 `AES.GCM.V1.<id>` 密文保持可解密。可选的 Team Dreaming 定价与 PR review 自动化设置也记录在同一模板中。
+
+参见[部署](docs/runbooks/deployment.md)与 [symmetryd 接入](docs/runbooks/symmetryd-onboarding.md)。
 
 ## 配置与协议
 
-- **操作者 API** —— 在 `POST /api/v1/tasks` 创建任务，在 `POST /api/v1/tasks/{task_id}/commands` 创建持久的取消、输入、指导、暂停或恢复指令。监督控制需要兼容的运行时与显式代际。两类写操作都需要 `Idempotency-Key`；任务命令返回命令资源而非任务快照。
-- **守护进程协议** —— 守护进程通过版本化 HTTP 契约注册、领取工作、续租、记录事件、记录证据与用量，并确认命令。Phoenix Channels 仅承载唤醒提示；所有关键转换都通过 HTTP 执行。
-- **智能体输入** —— `input_mode: "goal"` 发送纯文本任务目标，`input_mode: "json"` 发送包含 `goal` 与结构化 `input` 的单个 JSON 信封。单独的 `provider_access: true` 配置项为该 JSON 消费者显式启用受限 provider broker。
-- **契约** —— JSON Schema Draft 7 是线上权威。使用 `pnpm contracts:generate` 重新生成，使用 `pnpm contracts:check` 验证。
+- **线上契约** —— `contracts/v2/` 中的规范 JSON Schema Draft 7，在 Elixir（`ex_json_schema`）、Go（`santhosh-tekuri/jsonschema`）与 TypeScript（`valibot` 加共享语料库）中一致校验；校验前由严格 raw-JSON 扫描器拒绝重复成员、非法 UTF-8 与超出 IEEE-754 安全范围的整数。使用 `pnpm contracts:check` 验证。
+- **认证** —— 参见[认证](#认证)。
+- **运行** —— PostgreSQL 拥有 `execution_requests`、`runs` 与 `leases` 栅栏。终止结算接受 `lease_expires_at + 8 分钟` 内新的、未被取代的转换，对精确 `(run_id, transition_id)` 与规范 body 重放保持幂等，并在重启后借助持久 `instance_token` 恢复。
+- **生产防护** —— `/api/v1/*` 在解析 body 之前返回 `410 protocol_retired`；dev/test 认证绕过模块与路由不存在于 `MIX_ENV=prod` 构建中。
 
-参见 [`docs/protocol-v1.md`](docs/protocol-v1.md) 了解生命周期、状态与响应语义。
+参见[设计决策](docs/design/README.md)、[架构与认证](docs/design/architecture-and-auth.md)与[质量门](docs/design/quality.md)。
 
 ## 平台支持
 
 - **控制平面** —— 原生 **Linux**。Windows 或 macOS 请通过 Docker 运行；Kubernetes 使用相同的 Linux 容器镜像。
-- **执行守护进程** —— 原生支持 **Linux** 与 **Windows**。不支持 FreeBSD。原生 macOS 守护进程支持与验证已推迟，绝不应视为受支持。
+- **执行守护进程** —— 原生支持 **Linux** 与 **Windows**，并在 CI 中验证。发布归档也包含 **darwin/arm64**，但原生 macOS 守护进程验收尚未完成；在完成前请将 macOS 视为不受支持。不支持 FreeBSD。
 - **要求** —— Linux 执行需要 `PIDFD_SIGNAL_PROCESS_GROUP`（Linux 6.9 或更高版本，且主机安全策略允许）。守护进程在启动前检查该能力，并在缺少时以失败关闭，且不回退到数字 PID。
 - **时间** —— 执行机器必须与 NTP 同步。超出租约安全边距的时钟偏差会作为诊断警告报告。
 
-参见 [`docs/runbooks/daemon-process-stop.md`](docs/runbooks/daemon-process-stop.md) 了解自有的进程组/Windows Job 边界与重启恢复限制。
+参见[守护进程、Harness 与自动化](docs/design/daemon-harness-and-automation.md)了解自有的进程组/Windows Job 边界。v1 的停止流程作为历史证据保留在 [`docs/v1-runbooks/`](docs/v1-runbooks/README.md)。
 
 ## 项目状态
 
-> **Symmetry 正在积极开发中，尚未准备好 0.0.1 版本发布。**
-> 目前没有受支持的发布、标签或升级路径。线上契约、数据库迁移、配置键与 API 可能在提交之间随时变化，恕不另行通知。请把每次检出都视为开发快照，做好备份，且不要将其作为生产系统记录使用。
+> **Symmetry v2 是 release candidate；尚无版本标签。**
+> 首个公开标签前，所有者必须完成真实 Entra ID 验收。在此之前，线上契约、数据库迁移、配置键与 API 可能在提交之间变化。未经该验收，请勿将任何检出用作生产系统记录。
 
-已实现并持续验证的内容：
+已在 `main` 上实现并持续验证：
 
-- 持久编排核心：机器、运行时、任务、运行、租约、转换、命令与事件持久化于 PostgreSQL，具备栅栏化领取、工作区隔离、进程树监督、唤醒通知、轮询回退、对账、人工输入与持久本地发件箱。
-- 操作者门户、GitHub/Azure DevOps 连接、受限聊天与监督控制。
-- 原生 Codex、Claude Code、pi 与 OpenCode 适配器，具备能力探测与保留会话恢复。
-- JSON Schema 契约，含生成的 TypeScript/Go 类型与可执行 fixture 语料库。
+- 持久编排核心：实例、运行时、任务、运行、租约、转换、命令与事件持久化于 PostgreSQL，具备栅栏化领取、工作区隔离、进程树监督、唤醒通知、对账与持久本地发件箱。
+- 零密钥 Entra ID 认证、四类凭据、使用时吊销检查与带隔离的预发送清洗。
+- Solid 2.0 门户界面：Workroom、Board、Sessions/Dreaming 与 Fleet Console。
+- Team Harness Bundle 同步、诚实能力矩阵、Windows Job Object / POSIX 进程组隔离、Workroom、转发与同一工作区智能体切换。
+- PostgreSQL 18 FTS 会话归档、recall MCP、Team Dreaming 提议、GDD 自主流水线与外部隔离 PR review 自动化。
+- JSON Schema Draft 7 契约，含生成的 TypeScript/Go 类型与可执行 fixture 语料库。
+- 发布打包：跨平台 `symmetryd` 归档、`SHA256SUMS`、GHCR 镜像、CI Docker 构建与 PostgreSQL 18 全栈 release smoke。
 
-下一阶段的设计与工作计划是规范目标，而非完成声明：
-
-- [设计决策](docs/design/README.md) —— 固定架构与边界。
-- [目标](docs/goals/README.md) —— 当前交付的受约束成果；历史目标 0001–0005 已归档于 [`docs/goals/archive/`](docs/goals/archive/)。
+下一阶段记录在[目标](docs/goals/README.md)；历史目标位于 [`docs/goals/archive/`](docs/goals/archive/)。
 
 ## 仓库结构
 
 ```text
 symmetry/
-├── control/                 # Elixir/Phoenix 控制平面与操作者门户
-│   └── lib/symmetry_control_web/   # HTTP API、channels、portal HTML
-├── daemon/                  # Go 执行守护进程
-│   └── internal/harness/    # Codex、Claude Code、pi、OpenCode 适配器
-├── contracts/               # JSON Schema 源码 + 生成的 TS/Go/Effect 类型
-├── browser/                 # Playwright 验收测试
-├── frontend/                # React/Vite 前端目标（goal 0007）
+├── control/                 # Elixir/Phoenix 控制平面
+│   └── lib/symmetry_control_web/   # HTTP API、channels、portal 控制器
+├── daemon/                  # Go 执行守护进程（symmetryd）
+│   └── internal/harness/    # 原生编码智能体适配器
+├── contracts/               # JSON Schema 源码 + 生成的 TS/Go 类型
+├── frontend/                # Solid 2.0 门户
 ├── docs/                    # 设计、目标、runbook、证据
-├── docker/                  # 容器与边缘配置
+├── docker/                  # 容器与 TLS 边缘配置
+├── scripts/ci/              # release smoke 与仓库门禁
 ├── compose.yaml             # 可信本地开发栈
-└── compose.production.yaml  # Nginx TLS 边缘生产拓扑
+├── compose.production.yaml  # Nginx TLS 边缘生产拓扑
+├── .env.production.example  # 生产环境变量模板
+└── CHANGELOG.md
 ```
 
 ## 文档
 
+`docs/runbooks/` 是当前运维文档，`docs/design/` 是规范设计，`docs/goals/archive/` 保存已归档契约。`docs/protocol-v1.md` 是已退役 v1 协议的历史证据。`docs/evidence/` 仅对其自身日期、Subject 与证明范围有效；`docs/TODO.md` 只保存未完成或进行中的工作，已完成条目移入 `docs/archive/CLOSED-TODO.md`。
+
 | 文档 | 内容 |
 | --- | --- |
-| [Protocol v1](docs/protocol-v1.md) | 线上契约、生命周期、授权与恢复 |
 | [设计决策](docs/design/README.md) | 固定核心架构与边界 |
-| [运行手册](docs/runbooks/README.md) | 运维流程与可选验证方法 |
-| [控制平面与守护进程](docs/runbooks/control-plane-and-daemon.md) | 发布构建、生产 Compose 边缘、配置与操作者 API |
-| [门户](docs/runbooks/portal.md) | 工程工作区、项目、看板与运行控制 |
-| [连接](docs/runbooks/connections.md) | GitHub 与 Azure DevOps 认证、绑定与同步 |
-| [聊天与监督控制](docs/runbooks/chat-and-supervisory-control.md) | 聊天、持久指导、暂停/恢复与决策 |
-| [Harness 设计](docs/design/harness.md) | 原生适配器契约与能力验证 |
-| [质量策略](docs/design/quality.md) | 风险路由、证据与验收标准 |
+| [架构与认证](docs/design/architecture-and-auth.md) | 拓扑、PostgreSQL 18 schema、Entra PKCE/device 认证与凭据类别 |
+| [会话、记忆与 Dreaming](docs/design/sessions-memory-dreaming.md) | 归档 FTS、隔离、recall MCP 与 Dreaming 声明 |
+| [守护进程、Harness 与自动化](docs/design/daemon-harness-and-automation.md) | 探测、Harness 同步、GDD subject 绑定与 PR review 隔离 |
+| [质量门](docs/design/quality.md) | 必需检查、不变量与证据规则 |
+| [部署](docs/runbooks/deployment.md) | Entra 应用注册、生产 Compose、TLS 与升级 |
+| [symmetryd 接入](docs/runbooks/symmetryd-onboarding.md) | 安装、校验、注册、serve 与恢复 |
+| [Runbook 索引](docs/runbooks/README.md) | 全部运维流程与可选验证方法 |
+| [CHANGELOG](CHANGELOG.md) | 首个发布所需的 v2 基线 |
 
 ## 贡献
 
