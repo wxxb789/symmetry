@@ -10,12 +10,15 @@ passed because CI is unavailable locally.
 
 | Change surface | Required checks after the last edit |
 | --- | --- |
-| `control/`, migrations, auth policy | `mix compile --warnings-as-errors`, `mix test` on live PostgreSQL 18, plus `MIX_ENV=prod mix compile --warnings-as-errors` when compile-time surfaces change |
-| `daemon/` | `go vet ./...`, `go test -race ./...` |
-| `contracts/v2/`, wire scanners, envelope types | `pnpm contracts:check` (raw scan + Draft 7 parity in Elixir, Go, TypeScript) |
-| `frontend/` | `pnpm --filter @symmetry/frontend build` |
-| `docker/`, `compose*.yaml`, `.github/workflows/`, `.env.production.example` | `node scripts/ci/check-release-assets.mjs`; `docker compose -f compose.production.yaml --env-file .env.production.example config`; `bash scripts/ci/smoke-release.sh` when Docker is available |
+| `control/`, migrations, auth policy | `node .harness/check.mjs --group control` (dev compile, PostgreSQL 18 baseline, tests, prod compile, auth surface, runtime guards) |
+| `daemon/` | `node .harness/check.mjs --group daemon` |
+| `contracts/v2/`, wire scanners, envelope types | `node .harness/check.mjs --group contracts` (raw scan + Draft 7 parity in Elixir, Go, TypeScript) |
+| `frontend/` | `node .harness/check.mjs --group frontend` |
+| `docker/`, `compose*.yaml`, `.github/workflows/`, `.env.production.example` | `node .harness/check.mjs --group release`; `node .harness/check.mjs --group containers` when Docker is available |
 | docs only | link and command accuracy; no runtime suite is implied |
+
+The single gate entrypoint is `node .harness/check.mjs`; `.harness/README.md` lists the
+groups, verdict rules, CI wiring and platform limits.
 
 Database work runs against PostgreSQL 18: `mix ecto.reset` must apply the v2 baseline migration,
 including the `collected_turns.search_tsv` `GENERATED ALWAYS AS (...) STORED` column and both

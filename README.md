@@ -373,7 +373,8 @@ symmetry/
 ├── frontend/                # Solid 2.0 portal
 ├── docs/                    # design, goals, runbooks, evidence
 ├── docker/                  # container and TLS edge configuration
-├── scripts/ci/              # release smoke and repository gates
+├── .harness/                # gate entrypoint, per-toolchain check groups, self-tests
+├── scripts/                 # product asset generator (SEO/social assets)
 ├── compose.yaml             # trusted-local development stack
 ├── compose.production.yaml  # Nginx TLS edge production topology
 ├── .env.production.example  # production environment template

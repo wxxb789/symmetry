@@ -4,11 +4,12 @@
   "type": "module",
   "packageManager": "pnpm@12.17.0",
   "scripts": {
+    "check": "node .harness/check.mjs",
     "contracts:generate": "node contracts/scripts/generate.mjs",
     "contracts:check": "node contracts/scripts/generate.mjs --check && node node_modules/typescript/bin/tsc --project contracts/tsconfig.json && node --test contracts/scripts/contracts.test.mjs && node contracts/scripts/check.mjs",
     "contracts:typecheck": "node node_modules/typescript/bin/tsc --project contracts/tsconfig.json",
     "contracts:test": "node --test contracts/scripts/contracts.test.mjs",
-    "release:check": "node scripts/ci/check-release-assets.mjs"
+    "release:check": "node .harness/check.mjs --group release"
   },
   "devDependencies": {
     "ajv": "8.20.0",

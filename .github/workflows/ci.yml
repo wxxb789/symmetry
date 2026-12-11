@@ -34,6 +34,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
       - uses: erlef/setup-beam@v1
         with:
           otp-version: "29"
@@ -46,60 +50,7 @@ jobs:
             control/_build
           key: control-${{ runner.os }}-${{ hashFiles('control/mix.lock') }}
 
-      - name: deps
-        working-directory: control
-        run: mix deps.get
-
-      - name: compile
-        working-directory: control
-        run: mix compile --warnings-as-errors
-
-      - name: fresh PostgreSQL 18 baseline
-        working-directory: control
-        env:
-          MIX_ENV: test
-        run: mix ecto.reset --quiet
-
-      - name: test
-        working-directory: control
-        env:
-          MIX_ENV: test
-        run: mix test
-
-      - name: production compile and auth surface
-        working-directory: control
-        env:
-          MIX_ENV: prod
-          ENTRA_TENANT_ID: 11111111-2222-3333-4444-555555555555
-          ENTRA_CLIENT_ID: 11111111-2222-3333-4444-555555555555
-          SECRET_KEY_BASE: ci-only-secret-key-base-0123456789abcdef
-          SYMMETRY_PUBLIC_ORIGIN: https://symmetry.example.test
-          SYMMETRY_CLOAK_PRIMARY_KEY_ID: ci-key-1
-          SYMMETRY_CLOAK_PRIMARY_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
-        run: |
-          mix compile --warnings-as-errors
-          mix run --no-start ../scripts/ci/assert-prod-auth-surface.exs
-
-      - name: production runtime guards
-        working-directory: control
-        env:
-          MIX_ENV: prod
-          SECRET_KEY_BASE: ci-only-secret-key-base-0123456789abcdef
-          SYMMETRY_PUBLIC_ORIGIN: https://symmetry.example.test
-          ENTRA_TENANT_ID: 11111111-2222-3333-4444-555555555555
-          ENTRA_CLIENT_ID: 11111111-2222-3333-4444-555555555555
-          SYMMETRY_CLOAK_PRIMARY_KEY_ID: ci-key-1
-          SYMMETRY_CLOAK_PRIMARY_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
-        run: |
-          if SYMMETRY_DEV_AUTH_BYPASS=0 mix run --no-start -e ''; then
-            echo "a production release must reject any SYMMETRY_DEV_AUTH_BYPASS presence"
-            exit 1
-          fi
-          if ENTRA_TENANT_ID="   " mix run --no-start -e ''; then
-            echo "a production release must reject blank ENTRA_TENANT_ID"
-            exit 1
-          fi
-          ENTRA_REQUIRED_GROUP_ID= mix run --no-start -e ''
+      - run: node .harness/check.mjs --group control
 
   daemon:
     name: daemon (Go)
@@ -107,18 +58,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: daemon/go.mod
           cache-dependency-path: daemon/go.sum
 
-      - name: vet
-        working-directory: daemon
-        run: go vet ./...
-
-      - name: test
-        working-directory: daemon
-        run: go test -race -count=1 ./...
+      - run: node .harness/check.mjs --group daemon
 
   daemon-windows:
     name: daemon process tree (Windows Job Object)
@@ -126,14 +75,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: daemon/go.mod
           cache-dependency-path: daemon/go.sum
 
-      - name: process tree witness
-        working-directory: daemon
-        run: go test -race -count=1 ./internal/proc
+      - run: node .harness/check.mjs --group daemon-windows
 
   containers:
     name: containers (Docker builds + release smoke)
@@ -145,14 +96,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: control image
-        run: docker build --file docker/control.Dockerfile --tag "${SYMMETRY_CONTROL_IMAGE}" .
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
 
-      - name: daemon image
-        run: docker build --file docker/daemon.Dockerfile --tag "${SYMMETRY_DAEMON_IMAGE}" .
-
-      - name: full-stack release smoke
-        run: bash scripts/ci/smoke-release.sh
+      - run: node .harness/check.mjs --group containers
 
   contracts:
     name: contracts (Draft 7 parity)
@@ -185,18 +133,9 @@ jobs:
             control/_build
           key: control-${{ runner.os }}-${{ hashFiles('control/mix.lock') }}
 
-      - name: deps
-        working-directory: control
-        run: mix deps.get
+      - run: pnpm install --frozen-lockfile
 
-      - name: install
-        run: pnpm install --frozen-lockfile
-
-      - name: wire contracts
-        run: pnpm contracts:check
-
-      - name: release assets
-        run: node scripts/ci/check-release-assets.mjs
+      - run: node .harness/check.mjs --group contracts
 
   frontend:
     name: frontend (Solid 2 typecheck, lint, test, build)
@@ -214,13 +153,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      - run: pnpm --filter @symmetry/frontend typecheck
-
-      - run: pnpm --filter @symmetry/frontend lint
-
-      - run: pnpm --filter @symmetry/frontend test
-
-      - run: pnpm --filter @symmetry/frontend build
+      - run: node .harness/check.mjs --group frontend
 
   hygiene:
     name: repository hygiene
@@ -228,13 +161,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: "12.17.0"
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: daemon/go.mod
 
-      - name: gofmt
-        working-directory: daemon
-        run: test -z "$(gofmt -l .)"
+      - run: pnpm install --frozen-lockfile
 
-      - name: line endings
-        run: bash scripts/ci/check-line-endings.sh
+      - run: node .harness/check.mjs --group hygiene
+
+  release:
+    name: release assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: "12.17.0"
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: node .harness/check.mjs --group release

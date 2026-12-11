@@ -1,0 +1,47 @@
+import { assertOk } from "../lib/process.mjs";
+
+const ALLOWED = new Set(["i/lf", "i/-text"]);
+
+export function findEolViolations(output) {
+  const violations = [];
+  const malformed = [];
+  for (const line of String(output).split("\n")) {
+    if (line.trim().length === 0) continue;
+    const separator = line.indexOf("\t");
+    if (separator === -1) {
+      malformed.push(line);
+      continue;
+    }
+    const meta = line.slice(0, separator).trim().split(/\s+/);
+    const file = line.slice(separator + 1);
+    const marker = meta[0];
+    if (!file || !marker?.startsWith("i/")) {
+      malformed.push(line);
+      continue;
+    }
+    if (!ALLOWED.has(marker)) violations.push({ file, marker });
+  }
+  return { violations, malformed };
+}
+
+export default [
+  {
+    id: "hygiene.eol",
+    title: "tracked text files use LF line endings",
+    group: "hygiene",
+    async run(context) {
+      const result = assertOk(await context.run("git", ["ls-files", "--eol"], { cwd: context.root }), "git ls-files --eol");
+      const { violations, malformed } = findEolViolations(result.stdout);
+      if (malformed.length > 0) throw new Error(`unparsable git ls-files --eol output:\n${malformed.join("\n")}`);
+      if (violations.length > 0) {
+        throw new Error(
+          `tracked text files must be stored with LF line endings:\n${violations
+            .map((entry) => `${entry.file} (${entry.marker})`)
+            .join("\n")}`,
+        );
+      }
+      const tracked = result.stdout.split("\n").filter((line) => line.trim().length > 0).length;
+      return { status: "PASS", detail: `${tracked} tracked paths` };
+    },
+  },
+];
