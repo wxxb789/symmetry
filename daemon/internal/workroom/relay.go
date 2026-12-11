@@ -37,6 +37,11 @@ type InvalidatedChunkSink interface {
 	InvalidateTurnChunks(ctx context.Context, runID, turnID string, incarnation int64)
 }
 
+// TurnEndedSink is an optional Sink extension notified when Control announces a settled turn.
+type TurnEndedSink interface {
+	TurnEnded(ctx context.Context, runID, turnID string)
+}
+
 // CommandOwnershipChecker reports whether THIS process currently owns the live supervised
 // session for `runID`. When set, commands targeting runs not owned by this process are
 // ignored BEFORE touching SQLite or sending a premature `rejected` ACK (P1-01).
@@ -428,6 +433,26 @@ func (r *Relay) TurnStarted(ctx context.Context, payload json.RawMessage) error 
 	}
 	if r.sink != nil {
 		r.sink.TurnStarted(ctx, started.RunID, started.TurnID)
+	}
+	return nil
+}
+
+// TurnEnded clears one settled turn from the active set so a silent `NO_REPLY`
+// completion is observable immediately instead of after the next heartbeat pull.
+func (r *Relay) TurnEnded(ctx context.Context, payload json.RawMessage) error {
+	ended, err := decodeTurnEnded(payload)
+	if err != nil {
+		return err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := ended.RunID + ":" + ended.TurnID
+	delete(r.active, key)
+	delete(r.lastChunk, key)
+	delete(r.chunkInc, key)
+	if sink, ok := r.sink.(TurnEndedSink); ok {
+		sink.TurnEnded(ctx, ended.RunID, ended.TurnID)
 	}
 	return nil
 }

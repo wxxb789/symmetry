@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -323,5 +324,385 @@ func TestClientSessionHandlesCommandBacklogOver128WithoutDeadlock(t *testing.T) 
 	mu.Unlock()
 	if got != total {
 		t.Fatalf("executed=%d want %d", got, total)
+	}
+}
+
+var errScriptedWrite = errors.New("scripted write failure")
+
+type scriptedSocket struct {
+	mu          sync.Mutex
+	messages    [][]byte
+	writes      [][]byte
+	failWriteAt int
+	closed      chan struct{}
+	closeOnce   sync.Once
+}
+
+func newScriptedSocket(messages ...[]byte) *scriptedSocket {
+	return &scriptedSocket{messages: messages, closed: make(chan struct{})}
+}
+
+func (s *scriptedSocket) WriteText(payload []byte) error {
+	s.mu.Lock()
+	s.writes = append(s.writes, append([]byte(nil), payload...))
+	call := len(s.writes)
+	s.mu.Unlock()
+	if s.failWriteAt > 0 && call == s.failWriteAt {
+		return errScriptedWrite
+	}
+	return nil
+}
+
+func (s *scriptedSocket) ReadMessage() (int, []byte, error) {
+	s.mu.Lock()
+	if len(s.messages) > 0 {
+		payload := s.messages[0]
+		s.messages = s.messages[1:]
+		s.mu.Unlock()
+		return 1, payload, nil
+	}
+	s.mu.Unlock()
+	<-s.closed
+	return 0, nil, io.EOF
+}
+
+func (s *scriptedSocket) Close() error {
+	s.closeOnce.Do(func() { close(s.closed) })
+	return nil
+}
+
+func (s *scriptedSocket) SetReadDeadline(time.Time) error { return nil }
+
+func (s *scriptedSocket) writeCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.writes)
+}
+
+func (s *scriptedSocket) isClosed() bool {
+	select {
+	case <-s.closed:
+		return true
+	default:
+		return false
+	}
+}
+
+func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !condition() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met within timeout")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func TestNextBackoffDoublesAndCaps(t *testing.T) {
+	if got := nextBackoff(5*time.Millisecond, 5*time.Millisecond, 40*time.Millisecond); got != 10*time.Millisecond {
+		t.Fatalf("first backoff = %v", got)
+	}
+	if got := nextBackoff(20*time.Millisecond, 5*time.Millisecond, 40*time.Millisecond); got != 40*time.Millisecond {
+		t.Fatalf("capped backoff = %v", got)
+	}
+	if got := nextBackoff(40*time.Millisecond, 5*time.Millisecond, 40*time.Millisecond); got != 40*time.Millisecond {
+		t.Fatalf("upper cap = %v", got)
+	}
+	if got := nextBackoff(time.Millisecond, 5*time.Millisecond, 40*time.Millisecond); got != 5*time.Millisecond {
+		t.Fatalf("lower floor = %v", got)
+	}
+}
+
+func TestCommandQueueDeduplicatesAndCaps(t *testing.T) {
+	q := newCommandQueue()
+	defer q.close()
+	command := func(id string) json.RawMessage {
+		return json.RawMessage(`{"id":"` + id + `"}`)
+	}
+
+	if err := q.push(command("a")); err != nil {
+		t.Fatalf("push a: %v", err)
+	}
+	if err := q.push(command("a")); err != nil {
+		t.Fatalf("push duplicate a: %v", err)
+	}
+	q.mu.Lock()
+	queued := len(q.items)
+	q.mu.Unlock()
+	if queued != 1 {
+		t.Fatalf("queued after duplicate = %d", queued)
+	}
+
+	item, ok := q.pop(context.Background())
+	if !ok || !strings.Contains(string(item), `"a"`) {
+		t.Fatalf("pop = %s ok=%v", string(item), ok)
+	}
+	if err := q.push(command("a")); err != nil {
+		t.Fatalf("push released id: %v", err)
+	}
+
+	q.mu.Lock()
+	queued = len(q.items)
+	q.mu.Unlock()
+	for index := queued; index < maxCommandQueueSize; index++ {
+		if err := q.push(command(fmt.Sprintf("fill-%d", index))); err != nil {
+			t.Fatalf("fill %d: %v", index, err)
+		}
+	}
+	if err := q.push(command("overflow")); !errors.Is(err, ErrCommandQueueFull) {
+		t.Fatalf("overflow push err = %v", err)
+	}
+	q.mu.Lock()
+	queued = len(q.items)
+	q.mu.Unlock()
+	if queued != maxCommandQueueSize {
+		t.Fatalf("queued after overflow = %d", queued)
+	}
+}
+
+func TestClientHeartbeatWriteFailureClearsPullRef(t *testing.T) {
+	sock := newScriptedSocket()
+	sock.failWriteAt = 2
+	client := NewClient("http://127.0.0.1:4000", "tok", "room-1", nil, nil)
+	client.socket = sock
+	client.joinRef = "1"
+	client.Heartbeat = 5 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.heartbeat(ctx, sock) }()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, errScriptedWrite) {
+			t.Fatalf("heartbeat err = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("heartbeat did not stop after write failure")
+	}
+
+	client.mu.Lock()
+	leaked := len(client.pullRef)
+	client.mu.Unlock()
+	if leaked != 0 {
+		t.Fatalf("leaked pullRef entries = %d", leaked)
+	}
+}
+
+func TestHeartbeatPrunesStalePullRefEntries(t *testing.T) {
+	sock := newScriptedSocket()
+	client := NewClient("http://127.0.0.1:4000", "tok", "room-1", nil, nil)
+	client.socket = sock
+	client.joinRef = "1"
+	client.Heartbeat = 10 * time.Millisecond
+	client.mu.Lock()
+	client.pullRef["stale"] = pullRefEntry{kind: "commands", at: time.Now().Add(-time.Hour)}
+	client.mu.Unlock()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- client.heartbeat(ctx, sock) }()
+	waitFor(t, time.Second, func() bool {
+		client.mu.Lock()
+		defer client.mu.Unlock()
+		_, stale := client.pullRef["stale"]
+		return !stale && len(client.pullRef) > 0
+	})
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("heartbeat err = %v", err)
+	}
+}
+
+func TestClientSessionExitsPromptlyOnContextCancel(t *testing.T) {
+	sock := newScriptedSocket()
+	client := NewClient("http://127.0.0.1:4000", "tok", "room-1", nil, func(context.Context, string, []string, http.Header) (Socket, error) {
+		return sock, nil
+	})
+	client.Heartbeat = 5 * time.Millisecond
+	client.ReadTimeout = time.Hour
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- client.session(ctx) }()
+	waitFor(t, time.Second, func() bool { return sock.writeCount() >= 5 })
+	cancel()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("session err = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("session did not exit promptly on context cancellation")
+	}
+	if !sock.isClosed() {
+		t.Fatal("session did not close the socket on context cancellation")
+	}
+	writes := sock.writeCount()
+	time.Sleep(30 * time.Millisecond)
+	if got := sock.writeCount(); got != writes {
+		t.Fatalf("heartbeat wrote after session returned: %d -> %d", writes, got)
+	}
+}
+
+func TestClientSessionReturnsOnHeartbeatWriteFailure(t *testing.T) {
+	joinReply := []byte(`["1","1","workroom:room-1","phx_reply",{"status":"ok","response":{}}]`)
+	sock := newScriptedSocket(joinReply)
+	sock.failWriteAt = 2
+	client := NewClient("http://127.0.0.1:4000", "tok", "room-1", nil, func(context.Context, string, []string, http.Header) (Socket, error) {
+		return sock, nil
+	})
+	client.Heartbeat = 5 * time.Millisecond
+	client.ReadTimeout = time.Hour
+
+	start := time.Now()
+	err := client.session(context.Background())
+	if !errors.Is(err, errScriptedWrite) {
+		t.Fatalf("session err = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("session took %v to fail", elapsed)
+	}
+	if !sock.isClosed() {
+		t.Fatal("heartbeat failure did not close the socket")
+	}
+}
+
+func TestClientSessionCommandQueueOverflowReconnects(t *testing.T) {
+	const (
+		roomID = "0193ad10-0000-7000-8000-000000000001"
+		runID  = "0193ad11-0000-7000-8000-000000000011"
+	)
+	sock := &duplexFakeSocket{
+		inCh:   make(chan []byte, maxCommandQueueSize+64),
+		outCh:  make(chan []byte, maxCommandQueueSize+64),
+		closed: make(chan struct{}),
+	}
+	relay := NewRelay(roomID, &fakeCursorStore{receipts: map[string]string{}}, &fakeSink{})
+	client := NewClient("http://127.0.0.1:4000", "tok", roomID, relay, func(context.Context, string, []string, http.Header) (Socket, error) {
+		return sock, nil
+	})
+	release := make(chan struct{})
+	defer close(release)
+	relay.SetCommandHandler(func(ctx context.Context, _ Command) error {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	sessionDone := make(chan error, 1)
+	go func() { sessionDone <- client.session(ctx) }()
+
+	<-sock.outCh
+	sock.inCh <- []byte(`["1","1","workroom:` + roomID + `","phx_reply",{"status":"ok","response":{"schema_version":"symmetry.v2.workroom_join","mode":"snapshot","workroom_id":"` + roomID + `","cut_seq":0,"redaction_version":0,"active_turns":[],"snapshot":{"driver":null,"worktree_claim":null,"contract_revision":null,"plan":[],"gdd_stage":null,"recent_events":[],"finalized_turns":[]}}}]`)
+	for index := 1; index <= maxCommandQueueSize+44; index++ {
+		sock.inCh <- []byte(fmt.Sprintf(
+			`["1",null,"workroom:%s","run:command",{"id":"0193ad11-0000-8000-8000-%012d","run_id":"%s","command_seq":%d,"kind":"steer","covered_room_seq":%d,"payload":{"body":"cmd-%d"}}]`,
+			roomID, index, runID, index, index, index,
+		))
+	}
+
+	select {
+	case err := <-sessionDone:
+		if !errors.Is(err, ErrCommandQueueFull) {
+			t.Fatalf("session err = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not trip the command queue cap")
+	}
+	select {
+	case <-sock.closed:
+	default:
+		t.Fatal("queue overflow did not close the socket")
+	}
+}
+
+type autoJoinSocket struct {
+	mu       sync.Mutex
+	messages [][]byte
+}
+
+func (s *autoJoinSocket) WriteText(payload []byte) error {
+	var frame []json.RawMessage
+	if err := json.Unmarshal(payload, &frame); err != nil || len(frame) < 4 {
+		return nil
+	}
+	var event string
+	if err := json.Unmarshal(frame[3], &event); err != nil || event != "phx_join" {
+		return nil
+	}
+	var ref string
+	if err := json.Unmarshal(frame[1], &ref); err != nil {
+		return nil
+	}
+	reply, err := json.Marshal([]any{ref, ref, "workroom:room-1", "phx_reply", map[string]any{"status": "ok", "response": map[string]any{}}})
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.messages = append(s.messages, reply)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *autoJoinSocket) ReadMessage() (int, []byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.messages) == 0 {
+		return 0, nil, io.EOF
+	}
+	payload := s.messages[0]
+	s.messages = s.messages[1:]
+	return 1, payload, nil
+}
+
+func (s *autoJoinSocket) Close() error                    { return nil }
+func (s *autoJoinSocket) SetReadDeadline(time.Time) error { return nil }
+
+func TestClientRunResetsBackoffAfterHealthyJoin(t *testing.T) {
+	var mu sync.Mutex
+	attempts := 0
+	var starts []time.Time
+	client := NewClient("http://127.0.0.1:4000", "tok", "room-1", nil, func(context.Context, string, []string, http.Header) (Socket, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		attempts++
+		starts = append(starts, time.Now())
+		if attempts <= 5 {
+			return nil, errors.New("dial refused")
+		}
+		return &autoJoinSocket{}, nil
+	})
+	client.MinBackoff = 5 * time.Millisecond
+	client.MaxBackoff = time.Second
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+	waitFor(t, 5*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return attempts >= 7
+	})
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("run err = %v", err)
+	}
+
+	mu.Lock()
+	started := append([]time.Time(nil), starts...)
+	mu.Unlock()
+	if len(started) < 7 {
+		t.Fatalf("attempts = %d", len(started))
+	}
+	if gap := started[6].Sub(started[5]); gap > 100*time.Millisecond {
+		t.Fatalf("healthy join did not reset backoff: attempt gap %v", gap)
 	}
 }

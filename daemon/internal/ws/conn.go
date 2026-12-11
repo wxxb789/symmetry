@@ -30,6 +30,9 @@ const (
 
 	maxPayload = 8 << 20
 	guid       = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+	defaultWriteTimeout = 10 * time.Second
+	closeWriteTimeout   = 2 * time.Second
 )
 
 // ErrClosed reports a peer close frame.
@@ -37,10 +40,11 @@ var ErrClosed = errors.New("websocket closed by peer")
 
 // Conn is one established client websocket.
 type Conn struct {
-	conn    net.Conn
-	reader  *bufio.Reader
-	writeMu sync.Mutex
-	closed  bool
+	conn         net.Conn
+	reader       *bufio.Reader
+	writeMu      sync.Mutex
+	writeTimeout time.Duration
+	closed       bool
 }
 
 // Dial opens a websocket with optional subprotocols and headers.
@@ -131,7 +135,7 @@ func Dial(ctx context.Context, rawURL string, protocols []string, headers http.H
 		return nil, err
 	}
 
-	return &Conn{conn: conn, reader: reader}, nil
+	return &Conn{conn: conn, reader: reader, writeTimeout: defaultWriteTimeout}, nil
 }
 
 // WriteText writes one masked text frame.
@@ -193,7 +197,11 @@ func (c *Conn) Close() error {
 	c.writeMu.Lock()
 	if !c.closed {
 		c.closed = true
-		_ = c.writeFrame(opClose, nil)
+		timeout := c.writeTimeout
+		if timeout <= 0 || timeout > closeWriteTimeout {
+			timeout = closeWriteTimeout
+		}
+		_ = c.writeFrameWithin(opClose, nil, timeout)
 	}
 	c.writeMu.Unlock()
 	return c.conn.Close()
@@ -204,7 +212,26 @@ func (c *Conn) SetReadDeadline(deadline time.Time) error {
 	return c.conn.SetReadDeadline(deadline)
 }
 
+// SetWriteTimeout bounds every subsequent frame write; a stalled peer can never
+// hold the connection open past this deadline.
+func (c *Conn) SetWriteTimeout(timeout time.Duration) {
+	c.writeMu.Lock()
+	c.writeTimeout = timeout
+	c.writeMu.Unlock()
+}
+
 func (c *Conn) writeFrame(opcode byte, payload []byte) error {
+	return c.writeFrameWithin(opcode, payload, c.writeTimeout)
+}
+
+func (c *Conn) writeFrameWithin(opcode byte, payload []byte, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = defaultWriteTimeout
+	}
+	if err := c.conn.SetWriteDeadline(time.Now().Add(timeout)); err != nil {
+		return err
+	}
+
 	header := make([]byte, 0, 14)
 	header = append(header, 0x80|opcode)
 

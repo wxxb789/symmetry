@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -31,6 +30,7 @@ type FleetClient struct {
 
 	ref     atomic.Int64
 	writeMu sync.Mutex
+	joined  atomic.Bool
 
 	joinReadyOnce sync.Once
 	joinReadyCh   chan struct{}
@@ -86,6 +86,7 @@ func (f *FleetClient) Run(ctx context.Context) error {
 	if backoff <= 0 {
 		backoff = 500 * time.Millisecond
 	}
+	minBackoff := backoff
 	maxBackoff := f.MaxBackoff
 	if maxBackoff < backoff {
 		maxBackoff = 15 * time.Second
@@ -95,28 +96,30 @@ func (f *FleetClient) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		err := f.session(ctx)
+		_ = f.session(ctx)
+		joined := f.joined.Swap(false)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err == nil {
-			err = io.EOF
+		delay := backoff
+		if joined {
+			delay = minBackoff
+			backoff = minBackoff
+		} else {
+			backoff = nextBackoff(backoff, minBackoff, maxBackoff)
 		}
-		timer := time.NewTimer(backoff)
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return ctx.Err()
 		case <-timer.C:
 		}
-		backoff *= 2
-		if backoff > maxBackoff {
-			backoff = maxBackoff
-		}
 	}
 }
 
 func (f *FleetClient) session(ctx context.Context) error {
+	f.joined.Store(false)
 	protocols := []string{"phoenix"}
 	if f.Token != "" {
 		protocols = append(protocols, AuthSubprotocol(f.Token))
@@ -133,6 +136,7 @@ func (f *FleetClient) session(ctx context.Context) error {
 	}
 
 	sessionDone := make(chan struct{})
+	heartbeatErr := make(chan error, 1)
 	var wg sync.WaitGroup
 	defer func() {
 		close(sessionDone)
@@ -163,7 +167,13 @@ func (f *FleetClient) session(ctx context.Context) error {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		f.heartbeat(ctx, sessionDone, socket)
+		if err := f.heartbeat(ctx, sessionDone, socket); err != nil {
+			select {
+			case heartbeatErr <- err:
+			default:
+			}
+			closeSocket()
+		}
 	}()
 
 	readTimeout := f.ReadTimeout
@@ -177,6 +187,11 @@ func (f *FleetClient) session(ctx context.Context) error {
 		_ = socket.SetReadDeadline(time.Now().Add(readTimeout))
 		_, payload, err := socket.ReadMessage()
 		if err != nil {
+			select {
+			case hbErr := <-heartbeatErr:
+				return hbErr
+			default:
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -225,6 +240,7 @@ func (f *FleetClient) handleFrame(joinRef, expectedTopic string, payload []byte)
 			if reply.Status != "ok" {
 				return fmt.Errorf("fleet join rejected: %s", string(reply.Response))
 			}
+			f.joined.Store(true)
 			f.signalJoinReady()
 		}
 		return nil
@@ -238,7 +254,7 @@ func (f *FleetClient) handleFrame(joinRef, expectedTopic string, payload []byte)
 	}
 }
 
-func (f *FleetClient) heartbeat(ctx context.Context, stop <-chan struct{}, socket Socket) {
+func (f *FleetClient) heartbeat(ctx context.Context, stop <-chan struct{}, socket Socket) error {
 	hb := f.Heartbeat
 	if hb <= 0 {
 		hb = 25 * time.Second
@@ -248,16 +264,16 @@ func (f *FleetClient) heartbeat(ctx context.Context, stop <-chan struct{}, socke
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-stop:
-			return
+			return nil
 		case <-ticker.C:
 			frame, err := json.Marshal([]any{nil, f.nextRef(), "phoenix", "heartbeat", map[string]any{}})
 			if err != nil {
-				return
+				return err
 			}
 			if err := f.writeRaw(socket, frame); err != nil {
-				return
+				return err
 			}
 		}
 	}

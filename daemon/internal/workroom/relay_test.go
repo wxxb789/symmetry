@@ -19,6 +19,7 @@ type fakeSink struct {
 	tombstones []int64
 	chunks     []int64
 	started    []string
+	ended      []string
 	active     []Turn
 }
 
@@ -51,6 +52,12 @@ func (s *fakeSink) TurnStarted(_ context.Context, runID, turnID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.started = append(s.started, runID+":"+turnID)
+}
+
+func (s *fakeSink) TurnEnded(_ context.Context, runID, turnID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ended = append(s.ended, runID+":"+turnID)
 }
 
 func (s *fakeSink) ActiveTurns(_ context.Context, active []Turn) {
@@ -488,5 +495,36 @@ func TestChunkResetMarkerAndQuarantineCommandQueuePurge(t *testing.T) {
 	item, ok := q.pop(context.Background())
 	if !ok || !json.Valid(item) || string(item) == "" {
 		t.Fatalf("expected surviving seq 8 command, got ok=%v item=%s", ok, string(item))
+	}
+}
+
+func TestRelayTurnEndedClearsActiveTurnAndChunkMarks(t *testing.T) {
+	sink := &fakeSink{}
+	relay := NewRelay("room-1", &fakeCursorStore{}, sink)
+	started := json.RawMessage(`{"run_id":"0193ad10-0000-7000-8000-0000000000aa","turn_id":"turn-1"}`)
+	if err := relay.TurnStarted(context.Background(), started); err != nil {
+		t.Fatalf("turn started: %v", err)
+	}
+	if len(relay.ActiveTurns()) != 1 {
+		t.Fatalf("active turns = %v", relay.ActiveTurns())
+	}
+
+	ended := json.RawMessage(`{"run_id":"0193ad10-0000-7000-8000-0000000000aa","turn_id":"turn-1","outcome":"no_reply"}`)
+	if err := relay.TurnEnded(context.Background(), ended); err != nil {
+		t.Fatalf("turn ended: %v", err)
+	}
+	if len(relay.ActiveTurns()) != 0 {
+		t.Fatalf("active turns after end = %v", relay.ActiveTurns())
+	}
+	if len(sink.ended) != 1 || sink.ended[0] != "0193ad10-0000-7000-8000-0000000000aa:turn-1" {
+		t.Fatalf("sink ended = %v", sink.ended)
+	}
+	if len(sink.started) != 1 {
+		t.Fatalf("sink started = %v", sink.started)
+	}
+
+	malformed := json.RawMessage(`{"run_id":"not-a-uuid","turn_id":"turn-1","outcome":"no_reply"}`)
+	if err := relay.TurnEnded(context.Background(), malformed); err == nil {
+		t.Fatal("expected malformed run:turn_ended to be rejected")
 	}
 }
