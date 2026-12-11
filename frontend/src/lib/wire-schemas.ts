@@ -486,7 +486,7 @@ export const TakeoverOutcome = v.picklist([
 export type TakeoverOutcome = v.InferOutput<typeof TakeoverOutcome>;
 
 export const WsGrant = v.object({
-  token: v.pipe(v.string(), v.regex(/^sym_ws_[A-Za-z0-9_-]{16,256}$/)),
+  token: v.pipe(v.string(), v.regex(/^sym_ws_[A-Za-z0-9_-]{8,256}\.[A-Za-z0-9_-]{16,128}$/)),
   expires_at: v.string(),
 });
 export type WsGrant = v.InferOutput<typeof WsGrant>;
