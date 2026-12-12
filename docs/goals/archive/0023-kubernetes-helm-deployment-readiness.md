@@ -1,6 +1,12 @@
 # Goal 0023 — Cloud-Agnostic Kubernetes & Helm Deployment Readiness
 
-Status: ready
+Status: **archived 2026-12-12** — implemented as `deploy/helm/symmetry/` (chart `0.2.0`),
+the split `/healthz/live` `/healthz/ready` probes, opt-in `DNSCluster` peering and the
+`release.helm` audit on `wxxb789/goal-0023-k8s-helm` (PR #409). The independent Opus 5.5
+Stage 3 review requested one P1 and five P2 changes (also flagged by Codex): the fresh-install
+migration deadlock, EKS IRSA/Goal 0020 auth mismatch, ACK RRSA annotation contract, GKE
+Ingress class, nullable security contexts and HPA CPU requests. All were fixed on the same
+branch and covered by `release.helm`.
 
 ## Context & Purpose
 
@@ -121,7 +127,23 @@ IAM/workload-identity authentication contract).
 6. **Migration Job sidecars:** native Kubernetes sidecars (`initContainers` with
    `restartPolicy: Always`, Kubernetes `>= 1.29`) are used in the Job and the Deployment from one
    template each, so Cloud SQL Auth Proxy terminates when the migration container finishes instead
-   of hanging the Job.
+   of hanging the Job. Sidecars that gate dependent containers (Cloud SQL Auth Proxy, the RDS IAM
+   token refresher) carry a `startupProbe`.
+7. **EKS IRSA vs Goal `0020` `aws`:** `authProvider: aws` reads static `AWS_ACCESS_KEY_ID` /
+   `AWS_SECRET_ACCESS_KEY`; IRSA provides web-identity token files instead. The EKS overlay uses
+   `authProvider: token_file` with an `amazon/aws-cli` native sidecar that calls
+   `aws rds generate-db-auth-token` into a shared `emptyDir` file, and the runbook states the
+   static-credential limitation of the `aws` provider explicitly.
+8. **Migration ServiceAccount lifecycle:** Helm creates release resources only after pre-install
+   hooks finish, so the ServiceAccount is itself a `pre-install,pre-upgrade` hook at weight `-10`
+   (Job `-5`) with `before-hook-creation` and no `hook-succeeded` policy. `helm uninstall` leaves
+   hook resources behind; the runbook says to delete it when reusing the namespace.
+9. **Cloud selector corrections and schema hardening:** ACK uses
+   `pod-identity.alibabacloud.com/role-name` with the `pod-identity.alibabacloud.com/injection`
+   label and the `sts.aliyuncs.com` audience; GKE selects its Ingress with
+   `kubernetes.io/ingress.class: gce` instead of `ingressClassName`; `values.schema.json` requires
+   every pinned security-context key (nulls rejected) and `resources.requests.cpu` whenever the
+   CPU HPA is enabled.
 
 ## Done when
 
@@ -143,8 +165,9 @@ IAM/workload-identity authentication contract).
    command, env/Secret/ServiceAccount/volume/initContainer parity with the Deployment; probes and
    `65532:65532` non-root security context; clustering polarity including headless Service,
    Downward-API node name and Secret cookie; `networking.k8s.io/v1` Ingress with/without Traefik
-   annotations and clean absence when disabled; cloud identity annotations, labels, env, and
-   volumes per fixture.
+   annotations and clean absence when disabled; cloud identity annotations, labels, env, volumes
+   and projected-token audiences per fixture; ServiceAccount hook ordering; sidecar startup
+   probes; `ERL_FLAGS`/dist-port parity; and an HPA CPU request.
 4. **CI parity and operator docs.** `.github/workflows/ci.yml` `release` job installs pinned Helm
    and runs `--group release`; `docs/runbooks/kubernetes.md` (linked from
    `docs/runbooks/README.md`) documents AKS, EKS, GKE, ACK, external Secrets,

@@ -336,7 +336,8 @@ Secret, a pre-install/pre-upgrade Job runs `SymmetryControl.Release.migrate()`, 
 ```sh
 helm upgrade --install symmetry deploy/helm/symmetry \
   --namespace symmetry --create-namespace \
-  --values deploy/helm/symmetry/examples/values-aks.yaml
+  --values deploy/helm/symmetry/examples/values-aks.yaml \
+  --timeout 10m
 ```
 
 The chart is distributed in-repo; [Kubernetes (Helm)](docs/runbooks/kubernetes.md) covers the

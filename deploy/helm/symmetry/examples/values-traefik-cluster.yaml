@@ -51,6 +51,14 @@ autoscaling:
   maxReplicas: 9
   targetCPUUtilizationPercentage: 70
 
+# The HPA scales on CPU utilization, which is meaningless without a CPU request.
+resources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    memory: 1Gi
+
 secrets:
   existingSecret: symmetry-control
   releaseCookie: RELEASE_COOKIE

@@ -236,7 +236,8 @@ docker compose -f compose.production.yaml -f compose.byo-proxy.yaml \
 ```sh
 helm upgrade --install symmetry deploy/helm/symmetry \
   --namespace symmetry --create-namespace \
-  --values deploy/helm/symmetry/examples/values-aks.yaml
+  --values deploy/helm/symmetry/examples/values-aks.yaml \
+  --timeout 10m
 ```
 
 Chart 随仓库发布；[Kubernetes（Helm）](docs/runbooks/kubernetes.md) 说明 AKS、EKS、GKE、ACK 覆盖文件、外部 Secret、多副本集群与 Traefik/自带 Ingress。

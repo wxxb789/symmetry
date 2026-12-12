@@ -6,6 +6,7 @@ import {
   environmentEntries,
   environmentParityFailures,
   parseRenderedDocuments,
+  serviceAccountHookFailures,
 } from "../checks/helm.ts";
 
 const controlContainer = (env: unknown[]): Record<string, unknown> => ({ name: "control", env });
@@ -139,4 +140,54 @@ test("environmentEntries separates literal values from Secret references", () =>
     { name: "PORT", value: "4000", secretName: null, secretKey: null },
     { name: "RELEASE_COOKIE", value: null, secretName: "symmetry-control", secretKey: "RELEASE_COOKIE" },
   ]);
+});
+
+const hookedDocument = (kind: string, annotations: Record<string, string>): Record<string, unknown> => ({
+  kind,
+  metadata: { name: kind.toLowerCase(), annotations },
+});
+
+test("serviceAccountHookFailures accepts a pre-install ServiceAccount that runs before the migration Job", () => {
+  const account = hookedDocument("ServiceAccount", {
+    "helm.sh/hook": "pre-install,pre-upgrade",
+    "helm.sh/hook-weight": "-10",
+    "helm.sh/hook-delete-policy": "before-hook-creation",
+  });
+  const job = hookedDocument("Job", {
+    "helm.sh/hook": "pre-install,pre-upgrade",
+    "helm.sh/hook-weight": "-5",
+    "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded",
+  });
+
+  assert.deepEqual(serviceAccountHookFailures(account, job), []);
+});
+
+test("serviceAccountHookFailures rejects a non-hook or late ServiceAccount", () => {
+  const job = hookedDocument("Job", { "helm.sh/hook": "pre-install,pre-upgrade", "helm.sh/hook-weight": "-5" });
+
+  const missing = serviceAccountHookFailures(hookedDocument("ServiceAccount", {}), job);
+  assert.ok(missing.some((message) => /must be pre-install,pre-upgrade/.test(message)));
+  assert.ok(missing.some((message) => /numeric helm.sh\/hook-weight/.test(message)));
+
+  const late = serviceAccountHookFailures(
+    hookedDocument("ServiceAccount", {
+      "helm.sh/hook": "pre-install,pre-upgrade",
+      "helm.sh/hook-weight": "0",
+    }),
+    job,
+  );
+  assert.ok(late.some((message) => /must run before the migration Job/.test(message)));
+});
+
+test("serviceAccountHookFailures rejects deleting the ServiceAccount after a successful hook", () => {
+  const failures = serviceAccountHookFailures(
+    hookedDocument("ServiceAccount", {
+      "helm.sh/hook": "pre-install,pre-upgrade",
+      "helm.sh/hook-weight": "-10",
+      "helm.sh/hook-delete-policy": "hook-succeeded",
+    }),
+    hookedDocument("Job", { "helm.sh/hook": "pre-install,pre-upgrade", "helm.sh/hook-weight": "-5" }),
+  );
+
+  assert.ok(failures.some((message) => /must not use hook-succeeded/.test(message)));
 });

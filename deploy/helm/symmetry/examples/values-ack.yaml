@@ -1,6 +1,9 @@
-# Alibaba Cloud ACK: RRSA role annotation plus a projected OIDC token volume the
-# ack-pod-identity-webhook exchanges for RAM credentials. PostgreSQL 18 runs on ApsaraDB
-# RDS with a static password from the external Secret and a verified cloud root CA.
+# Alibaba Cloud ACK: RRSA. The ack-pod-identity-webhook injects RAM credentials for pods that
+# opt in with `pod-identity.alibabacloud.com/injection: "on"` and resolve the role from the
+# `pod-identity.alibabacloud.com/role-name` ServiceAccount annotation. A projected OIDC token
+# volume with audience `sts.aliyuncs.com` is mounted as the explicit RRSA contract.
+# PostgreSQL 18 runs on ApsaraDB RDS with a static password from the external Secret and a
+# verified cloud root CA.
 replicaCount: 2
 
 config:
@@ -27,17 +30,17 @@ clustering:
 
 serviceAccount:
   annotations:
-    ram.alibabacloud.com/role-arn: acs:ram::1111111111111111:role/symmetry-control
+    pod-identity.alibabacloud.com/role-name: symmetry-control
 
 podLabels:
-  alibabacloud.com/ram-oidc-provider-arn: acs:ram::1111111111111111:oidc-provider/ack-rrsa-example
+  pod-identity.alibabacloud.com/injection: "on"
 
 extraVolumes:
   - name: alibabacloud-oidc
     projected:
       sources:
         - serviceAccountToken:
-            audience: sts.alibabacloud.com
+            audience: sts.aliyuncs.com
             expirationSeconds: 7200
             path: token
 

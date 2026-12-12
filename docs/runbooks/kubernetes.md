@@ -44,7 +44,8 @@ The chart is distributed in-repo:
 helm lint --strict deploy/helm/symmetry
 helm upgrade --install symmetry deploy/helm/symmetry \
   --namespace symmetry --create-namespace \
-  --values deploy/helm/symmetry/examples/values-aks.yaml
+  --values deploy/helm/symmetry/examples/values-aks.yaml \
+  --timeout 10m
 ```
 
 Every `examples/values-*.yaml` file is a complete overlay; copy the one for your cloud and
@@ -56,6 +57,18 @@ references, ServiceAccount, pod labels, volumes, and init containers — while p
 migration pods never open `epmd` or join the cluster. A failed migration blocks the
 rollout. `helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded` keeps failed Job
 pods available for `kubectl logs`.
+
+Helm creates release resources only after pre-install hooks finish, so the chart also
+renders its `ServiceAccount` as a `pre-install,pre-upgrade` hook at weight `-10` (strictly
+before the Job at `-5`). Its `before-hook-creation` policy recreates it on each upgrade, and
+the missing `hook-succeeded` policy keeps it after the hook for the Deployment.
+Because Helm does not record hook resources in the release, `helm uninstall` leaves that
+ServiceAccount behind; delete it manually when reusing the namespace. With
+`serviceAccount.create: false` the chart renders no account and the Job uses your
+pre-provisioned `serviceAccount.name`.
+
+Large migrations can outlast Helm's default five-minute wait; pass `--timeout 10m` (or
+longer) so the pre-upgrade Job is not abandoned mid-schema change.
 
 Probes:
 
@@ -71,8 +84,13 @@ Run the migration separately for a break-glass upgrade:
 
 ```sh
 helm template symmetry deploy/helm/symmetry --show-only templates/migration-job.yaml \
-  --values deploy/helm/symmetry/examples/values-gke.yaml | kubectl apply -f -
+  --values deploy/helm/symmetry/examples/values-gke.yaml \
+  | sed 's/name: symmetry-migrate/name: symmetry-migrate-manual/' \
+  | kubectl apply -f -
 ```
+
+The distinct `-manual` name avoids colliding with a failed hook Job that
+`hook-succeeded` did not delete.
 
 ## Cloud identity
 
@@ -86,13 +104,18 @@ injects the token; no database password is rendered.
 
 ### EKS — IRSA + RDS IAM auth
 
-`values-eks.yaml` sets `eks.amazonaws.com/role-arn`, `config.database.authProvider: aws`,
-and `config.database.awsRegion`. Goal `0020`'s `aws` provider signs RDS IAM tokens using
-`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (plus optional `AWS_SESSION_TOKEN`); it
-does not call STS `AssumeRoleWithWebIdentity` directly. Pair the IRSA ServiceAccount with
-a credential-refresh sidecar or Secret-injected temporary credentials via `secrets.envFrom`
-(or use `authProvider: token_file` with a sidecar that refreshes the RDS auth token on
-disk).
+`values-eks.yaml` sets `eks.amazonaws.com/role-arn` and uses `authProvider: token_file`
+with `tokenFile: /var/run/secrets/aws/rds-token`. Goal `0020` draws a hard line here:
+`authProvider: aws` signs RDS IAM tokens from static `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY` (plus optional `AWS_SESSION_TOKEN`) and does not call STS
+`AssumeRoleWithWebIdentity`; IRSA injects only `AWS_WEB_IDENTITY_TOKEN_FILE` and
+`AWS_ROLE_ARN`, so `aws` cannot boot on an IRSA-only pod. The fixture instead runs a
+native sidecar (an `initContainer` with `restartPolicy: Always`) from
+`amazon/aws-cli`, which uses the same IRSA-annotated ServiceAccount to call
+`aws rds generate-db-auth-token` and refresh the token file every four minutes. Its
+`startupProbe` waits for the first token, so the app and migration containers never read a
+missing file. If you must use `authProvider: aws`, inject short-lived static credentials
+through `secrets.envFrom` and refresh them yourself.
 
 ### GKE — Workload Identity + Cloud SQL Auth Proxy
 
@@ -104,20 +127,25 @@ sidecars:
   - name: cloud-sql-proxy
     image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.1
     restartPolicy: Always
+    startupProbe:
+      tcpSocket:
+        port: 5432
 ```
 
 The proxy listens on `127.0.0.1:5432`, so the fixture connects with `PGHOST=127.0.0.1` and
 `PGSSLMODE=disable`; TLS ends at the proxy. Because Kubernetes 1.29 native sidecars
 (`initContainers` with `restartPolicy: Always`) stop after the migration container exits,
-the pre-upgrade Job does not hang. The chart schema rejects any other `restartPolicy`.
+the pre-upgrade Job does not hang. The `startupProbe` keeps the app and migration containers
+from connecting before the proxy listens. The chart schema rejects any other
+`restartPolicy`.
 
 ### ACK — RRSA + projected OIDC token
 
-`values-ack.yaml` sets the RRSA `ram.alibabacloud.com/role-arn` ServiceAccount annotation,
-the `alibabacloud.com/ram-oidc-provider-arn` pod label, and a projected
-`serviceAccountToken` volume (`audience: sts.alibabacloud.com`) mounted at
-`/var/run/secrets/tokens/alibabacloud`. ApsaraDB RDS PostgreSQL 18 uses a static password
-from the external Secret with a verified cloud root CA.
+`values-ack.yaml` sets the RRSA `pod-identity.alibabacloud.com/role-name` ServiceAccount
+annotation (the role *name*, not an ARN), opts the pods in with
+`pod-identity.alibabacloud.com/injection: "on"`, and projects a `serviceAccountToken` volume
+with `audience: sts.aliyuncs.com` at `/var/run/secrets/tokens/alibabacloud`. ApsaraDB RDS
+PostgreSQL 18 uses a static password from the external Secret with a verified cloud root CA.
 
 ## Ingress, TLS, and webhooks
 
@@ -140,6 +168,11 @@ ingress:
 For a BYO gateway (Nginx, Envoy, an external load balancer, or an existing
 Ingress/Gateway), set `ingress.enabled: false` and route to the chart's `Service`
 (`kubectl get service -l app.kubernetes.io/instance=<release>`) yourself.
+
+GKE's built-in GCE controller selects Ingresses with the
+`kubernetes.io/ingress.class: "gce"` annotation, not `spec.ingressClassName`; the GKE
+fixture therefore leaves `ingress.className` unset and carries that annotation. Other
+controllers (Nginx, ALB, Traefik) use `ingress.className`.
 
 Azure DevOps webhook acceptance requires the proxy address in
 `SYMMETRY_WEBHOOK_TRUSTED_PROXIES` (the chart value `config.webhooks.trustedProxies`).
@@ -166,7 +199,9 @@ leader through PostgreSQL and does not need Erlang distribution.
 
 `podDisruptionBudget.enabled` (default `minAvailable: 1`) and `autoscaling.enabled`
 (`autoscaling/v2` CPU target) are optional and demonstrated together in
-`examples/values-traefik-cluster.yaml`.
+`examples/values-traefik-cluster.yaml`. A CPU-utilization HPA needs
+`resources.requests.cpu`; the schema rejects `autoscaling.enabled: true` without it because
+the metric would stay permanently unknown.
 
 ## Operations
 
@@ -194,7 +229,10 @@ bun test ./.harness/tests
 
 `release.helm` asserts version parity with `control/mix.exs`, `helm lint --strict` for
 defaults and the AKS/EKS/GKE/ACK/Traefik fixtures, rejection of invalid fixtures by
-`values.schema.json`, standard API versions only, migration Job/Deployment parity, probes,
-non-root `65532:65532`, clustering polarity, Ingress behavior, and each cloud's identity
-contract. It does not prove a live cluster accepts the manifests, that a cloud identity
-provider issues tokens, or that a specific ingress controller terminates TLS.
+`values.schema.json` (inline credentials, nulled security contexts, HPA without a CPU
+request), standard API versions only, migration Job/Deployment parity (env, `envFrom`,
+Secret refs, volumes, volumeMounts, native sidecars), the ServiceAccount hook running
+before the Job, probes and startup probes, non-root `65532:65532`, clustering polarity and
+`ERL_FLAGS`/dist-port parity, Ingress behavior, and each cloud's identity contract. It
+does not prove a live cluster accepts the manifests, that a cloud identity provider issues
+tokens, or that a specific ingress controller terminates TLS.

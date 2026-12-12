@@ -34,7 +34,13 @@ export interface HelmFixture {
   env: Record<string, string>;
   absentEnv: string[];
   secretEnv: string[];
-  nativeSidecar?: { name: string; imageIncludes: string };
+  nativeSidecar?: {
+    name: string;
+    imageIncludes: string;
+    startupProbe?: { kind: "tcpSocket" | "exec"; port?: number; contains?: string };
+  };
+  projectedTokenAudiences?: Array<{ volume: string; audience: string }>;
+  cpuRequest?: string;
   volumeNames: string[];
   volumeMountPaths: string[];
 }
@@ -91,20 +97,25 @@ export const FIXTURES: readonly HelmFixture[] = [
     },
     podLabels: {},
     env: {
-      SYMMETRY_DB_AUTH_PROVIDER: "aws",
-      AWS_REGION: "us-east-1",
+      SYMMETRY_DB_AUTH_PROVIDER: "token_file",
+      SYMMETRY_DB_TOKEN_FILE: "/var/run/secrets/aws/rds-token",
       PGHOST: "symmetry.abc123xyz.us-east-1.rds.amazonaws.com",
       PGSSLMODE: "verify-full",
     },
     absentEnv: ["PGPASSWORD"],
     secretEnv: ["SECRET_KEY_BASE", "SYMMETRY_CLOAK_PRIMARY_KEY", "RELEASE_COOKIE"],
-    volumeNames: ["postgres-ca"],
-    volumeMountPaths: ["/etc/symmetry/postgres-ca"],
+    nativeSidecar: {
+      name: "rds-iam-token",
+      imageIncludes: "aws-cli",
+      startupProbe: { kind: "exec", contains: "/var/run/secrets/aws/rds-token" },
+    },
+    volumeNames: ["postgres-ca", "rds-iam-token"],
+    volumeMountPaths: ["/etc/symmetry/postgres-ca", "/var/run/secrets/aws"],
   },
   {
     name: "gke",
     file: "values-gke.yaml",
-    ingress: { enabled: true, className: "gce" },
+    ingress: { enabled: true, annotations: { "kubernetes.io/ingress.class": "gce" } },
     clustering: true,
     pdb: false,
     hpa: false,
@@ -119,7 +130,11 @@ export const FIXTURES: readonly HelmFixture[] = [
     },
     absentEnv: [],
     secretEnv: ["SECRET_KEY_BASE", "PGPASSWORD", "SYMMETRY_CLOAK_PRIMARY_KEY", "RELEASE_COOKIE"],
-    nativeSidecar: { name: "cloud-sql-proxy", imageIncludes: "cloud-sql-proxy" },
+    nativeSidecar: {
+      name: "cloud-sql-proxy",
+      imageIncludes: "cloud-sql-proxy",
+      startupProbe: { kind: "tcpSocket", port: 5432 },
+    },
     volumeNames: [],
     volumeMountPaths: [],
   },
@@ -131,10 +146,10 @@ export const FIXTURES: readonly HelmFixture[] = [
     pdb: false,
     hpa: false,
     serviceAccountAnnotations: {
-      "ram.alibabacloud.com/role-arn": "acs:ram::1111111111111111:role/symmetry-control",
+      "pod-identity.alibabacloud.com/role-name": "symmetry-control",
     },
     podLabels: {
-      "alibabacloud.com/ram-oidc-provider-arn": "acs:ram::1111111111111111:oidc-provider/ack-rrsa-example",
+      "pod-identity.alibabacloud.com/injection": "on",
     },
     env: {
       PGHOST: "pgm-example.pg.rds.aliyuncs.com",
@@ -142,6 +157,7 @@ export const FIXTURES: readonly HelmFixture[] = [
     },
     absentEnv: [],
     secretEnv: ["SECRET_KEY_BASE", "PGPASSWORD", "SYMMETRY_CLOAK_PRIMARY_KEY", "RELEASE_COOKIE"],
+    projectedTokenAudiences: [{ volume: "alibabacloud-oidc", audience: "sts.aliyuncs.com" }],
     volumeNames: ["alibabacloud-oidc"],
     volumeMountPaths: ["/var/run/secrets/tokens/alibabacloud"],
   },
@@ -164,6 +180,7 @@ export const FIXTURES: readonly HelmFixture[] = [
     env: { SYMMETRY_DB_AUTH_PROVIDER: "static" },
     absentEnv: [],
     secretEnv: ["SECRET_KEY_BASE", "PGPASSWORD", "SYMMETRY_CLOAK_PRIMARY_KEY", "RELEASE_COOKIE"],
+    cpuRequest: "500m",
     volumeNames: ["postgres-ca"],
     volumeMountPaths: ["/etc/symmetry/postgres-ca"],
   },
@@ -174,6 +191,8 @@ export const INVALID_FIXTURES: readonly string[] = [
   "invalid-run-as-root.yaml",
   "invalid-sidecar-restart-policy.yaml",
   "invalid-clustering-no-cookie.yaml",
+  "invalid-null-security-context.yaml",
+  "invalid-hpa-no-cpu-request.yaml",
 ];
 
 /**
@@ -281,6 +300,56 @@ export function environmentParityFailures(deployment: unknown, job: unknown): st
   return failures;
 }
 
+export interface HookMetadata {
+  events: string[];
+  weight: number | null;
+  deletePolicies: string[];
+}
+
+function hookMetadata(document: unknown): HookMetadata {
+  const annotations = at(document, "metadata", "annotations");
+  const rawWeight = text(at(annotations, "helm.sh/hook-weight")).trim();
+  const weight = rawWeight === "" ? Number.NaN : Number(rawWeight);
+  return {
+    events: text(at(annotations, "helm.sh/hook"))
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0)
+      .sort(),
+    weight: Number.isFinite(weight) ? weight : null,
+    deletePolicies: text(at(annotations, "helm.sh/hook-delete-policy"))
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0),
+  };
+}
+
+/**
+ * Helm creates release resources only after pre-install hooks finish, so the ServiceAccount the
+ * migration Job uses must itself be a `pre-install,pre-upgrade` hook that runs first. It must not
+ * carry `hook-succeeded`: the Deployment needs the account after the migration completes.
+ */
+export function serviceAccountHookFailures(serviceAccount: unknown, job: unknown): string[] {
+  const failures: string[] = [];
+  const account = hookMetadata(serviceAccount);
+  const migration = hookMetadata(job);
+  const expected = "pre-install,pre-upgrade";
+  if (account.events.join(",") !== expected) {
+    failures.push(`the ServiceAccount hook must be ${expected}, found ${account.events.join(",") || "none"}`);
+  }
+  if (account.weight === null) failures.push("the ServiceAccount needs a numeric helm.sh/hook-weight");
+  if (migration.weight === null) failures.push("the migration Job needs a numeric helm.sh/hook-weight");
+  if (account.weight !== null && migration.weight !== null && account.weight >= migration.weight) {
+    failures.push(
+      `the ServiceAccount hook weight ${account.weight} must run before the migration Job weight ${migration.weight}`,
+    );
+  }
+  if (account.deletePolicies.includes("hook-succeeded")) {
+    failures.push("the ServiceAccount must not use hook-succeeded; the Deployment needs it after the migration hook");
+  }
+  return failures;
+}
+
 function labels(node: unknown): Record<string, string> {
   const raw = at(node, "metadata", "labels");
   if (!isRecord(raw)) return {};
@@ -339,6 +408,9 @@ function expectSecurity(failures: string[], fixture: HelmFixture, document: Reco
   for (const [key, value] of [["runAsNonRoot", true], ["runAsUser", 65532], ["runAsGroup", 65532], ["fsGroup", 65532]] as const) {
     if (at(podSecurity, key) !== value) failures.push(`${fixture.name}: pod securityContext.${key} must be ${JSON.stringify(value)}`);
   }
+  if (at(podSecurity, "seccompProfile", "type") !== "RuntimeDefault") {
+    failures.push(`${fixture.name}: pod securityContext.seccompProfile.type must be RuntimeDefault`);
+  }
   if (!container) return;
   const security = at(container, "securityContext");
   for (const [key, value] of [["runAsNonRoot", true], ["runAsUser", 65532], ["runAsGroup", 65532], ["allowPrivilegeEscalation", false]] as const) {
@@ -363,6 +435,17 @@ function expectProbes(failures: string[], fixture: HelmFixture, container: Recor
   const ports = records(at(container, "ports"));
   const http = ports.find((port) => text(port.name) === "http");
   if (at(http, "containerPort") !== 4000) failures.push(`${fixture.name}: the http container port must be 4000`);
+}
+
+function expectResources(failures: string[], fixture: HelmFixture, container: Record<string, unknown> | null): void {
+  if (fixture.cpuRequest === undefined || !container) return;
+  const requests = at(container, "resources", "requests");
+  if (text(at(requests, "cpu")) !== fixture.cpuRequest) {
+    failures.push(`${fixture.name}: the CPU HPA needs resources.requests.cpu ${fixture.cpuRequest}`);
+  }
+  if (text(at(requests, "memory")).length === 0) {
+    failures.push(`${fixture.name}: the CPU HPA fixture needs resources.requests.memory alongside the CPU request`);
+  }
 }
 
 function expectClustering(failures: string[], fixture: HelmFixture, documents: readonly Record<string, unknown>[], container: Record<string, unknown> | null): void {
@@ -408,6 +491,19 @@ function expectClustering(failures: string[], fixture: HelmFixture, documents: r
   for (const name of ["epmd", "dist"]) {
     if (!deploymentPorts.includes(name)) failures.push(`${fixture.name}: the control container must declare the ${name} port`);
   }
+  const erlFlags = byName.get("ERL_FLAGS")?.value ?? "";
+  const listen = /inet_dist_listen_min (\d+) inet_dist_listen_max (\d+)/.exec(erlFlags);
+  const distPort = Number(
+    at(records(at(container, "ports")).find((port) => text(port.name) === "dist"), "containerPort"),
+  );
+  if (!listen) {
+    failures.push(`${fixture.name}: ERL_FLAGS must pin the inet_dist listen window`);
+  } else {
+    const minimum = Number(listen[1]);
+    const maximum = Number(listen[2]);
+    if (minimum !== maximum) failures.push(`${fixture.name}: ERL_FLAGS listen window ${minimum}-${maximum} must be a single port`);
+    if (minimum !== distPort) failures.push(`${fixture.name}: ERL_FLAGS listen port ${minimum} must equal the dist containerPort ${distPort}`);
+  }
 }
 
 function expectIngress(failures: string[], fixture: HelmFixture, documents: readonly Record<string, unknown>[]): void {
@@ -424,6 +520,9 @@ function expectIngress(failures: string[], fixture: HelmFixture, documents: read
   if (ingress.apiVersion !== "networking.k8s.io/v1") failures.push(`${fixture.name}: Ingress must use networking.k8s.io/v1`);
   if (fixture.ingress.className && at(ingress, "spec", "ingressClassName") !== fixture.ingress.className) {
     failures.push(`${fixture.name}: Ingress ingressClassName must be ${fixture.ingress.className}`);
+  }
+  if (fixture.ingress.className === undefined && at(ingress, "spec", "ingressClassName") !== undefined) {
+    failures.push(`${fixture.name}: Ingress must omit ingressClassName and rely on the controller class annotation`);
   }
   const annotations = at(ingress, "metadata", "annotations");
   for (const [key, value] of Object.entries(fixture.ingress.annotations ?? {})) {
@@ -513,6 +612,28 @@ function expectFixtureIdentity(failures: string[], fixture: HelmFixture, documen
       if (!text(sidecar.image).includes(fixture.nativeSidecar.imageIncludes)) {
         failures.push(`${fixture.name}: ${fixture.nativeSidecar.name} image must include ${fixture.nativeSidecar.imageIncludes}`);
       }
+      const expectedProbe = fixture.nativeSidecar.startupProbe;
+      if (expectedProbe) {
+        const probe = at(sidecar, "startupProbe");
+        if (!isRecord(probe)) {
+          failures.push(`${fixture.name}: ${fixture.nativeSidecar.name} needs a startupProbe so dependent containers wait for it`);
+        } else if (expectedProbe.kind === "tcpSocket") {
+          if (at(probe, "tcpSocket", "port") !== expectedProbe.port) {
+            failures.push(`${fixture.name}: ${fixture.nativeSidecar.name} startupProbe must probe tcp ${expectedProbe.port}`);
+          }
+        } else if (!JSON.stringify(at(probe, "exec", "command")).includes(expectedProbe.contains ?? "")) {
+          failures.push(`${fixture.name}: ${fixture.nativeSidecar.name} startupProbe must exec ${expectedProbe.contains}`);
+        }
+      }
+    }
+  }
+  for (const expectation of fixture.projectedTokenAudiences ?? []) {
+    const volume = volumes.find((entry) => text(entry.name) === expectation.volume);
+    const audiences = records(at(volume, "projected", "sources"))
+      .map((source) => text(at(source, "serviceAccountToken", "audience")))
+      .filter((audience) => audience.length > 0);
+    if (!audiences.includes(expectation.audience)) {
+      failures.push(`${fixture.name}: volume ${expectation.volume} must project a serviceAccountToken with audience ${expectation.audience}`);
     }
   }
 }
@@ -533,6 +654,8 @@ function expectMigrationJob(failures: string[], fixture: HelmFixture, documents:
   for (const policy of ["before-hook-creation", "hook-succeeded"]) {
     if (!deletePolicy.includes(policy)) failures.push(`${fixture.name}: migration Job hook-delete-policy is missing ${policy}`);
   }
+  const serviceAccounts = documents.filter((document) => text(document.kind) === "ServiceAccount");
+  if (serviceAccounts.length === 1) failures.push(...serviceAccountHookFailures(serviceAccounts[0], job));
   const migrate = containerByName(job, "migrate");
   if (!migrate) {
     failures.push(`${fixture.name}: migration Job has no migrate container`);
@@ -544,6 +667,13 @@ function expectMigrationJob(failures: string[], fixture: HelmFixture, documents:
     const deploymentSecurity = at(containerByName(deployment, "control"), "securityContext");
     if (JSON.stringify(at(migrate, "securityContext")) !== JSON.stringify(deploymentSecurity)) {
       failures.push(`${fixture.name}: migration Job must run with the Deployment container securityContext`);
+    }
+    const deploymentControl = containerByName(deployment, "control");
+    if (JSON.stringify(at(migrate, "volumeMounts")) !== JSON.stringify(at(deploymentControl, "volumeMounts"))) {
+      failures.push(`${fixture.name}: migration Job volumeMounts must match the Deployment control container`);
+    }
+    if (JSON.stringify(at(migrate, "envFrom")) !== JSON.stringify(at(deploymentControl, "envFrom"))) {
+      failures.push(`${fixture.name}: migration Job envFrom must match the Deployment control container`);
     }
   }
   if (at(podSpec(job), "serviceAccountName") !== at(podSpec(deployment), "serviceAccountName")) {
@@ -631,6 +761,7 @@ export async function auditHelm(root: string, runner: HelmRunner): Promise<{ fai
     expectEnv(failures, fixture, control);
     expectSecurity(failures, fixture, deployment, control);
     expectProbes(failures, fixture, control);
+    expectResources(failures, fixture, control);
     expectClustering(failures, fixture, documents, control);
     expectIngress(failures, fixture, documents);
     expectOptionalResources(failures, fixture, documents, deployment);
@@ -640,7 +771,11 @@ export async function auditHelm(root: string, runner: HelmRunner): Promise<{ fai
 
   for (const file of INVALID_FIXTURES) {
     const fixturePath = path.join(EXAMPLES_DIR, file);
-    const result = await runner.run("helm", ["lint", "--strict", chartDir, "-f", fixturePath], { cwd: root, timeoutMs: 120000 });
+    const result = await runner.run(
+      "helm",
+      ["template", RELEASE, chartDir, "--namespace", NAMESPACE, "-f", fixturePath],
+      { cwd: root, timeoutMs: 120000 },
+    );
     const output = `${result.stdout}\n${result.stderr}`;
     if (result.code === 0) failures.push(`${file}: invalid values were accepted by values.schema.json`);
     else if (!/schema/i.test(output)) failures.push(`${file}: rejected without a values.schema.json diagnostic:\n${output.trim()}`);

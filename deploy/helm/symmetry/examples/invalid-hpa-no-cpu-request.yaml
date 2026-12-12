@@ -1,0 +1,8 @@
+# Rejected: autoscaling.enabled renders a CPU Utilization HPA target, which needs
+# resources.requests.cpu. A memory-only request would leave the HPA permanently unknown.
+resources:
+  requests:
+    memory: 512Mi
+
+autoscaling:
+  enabled: true

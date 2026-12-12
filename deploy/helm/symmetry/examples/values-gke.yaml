@@ -35,10 +35,18 @@ sidecars:
       - --structured-logs
       - --port=5432
       - example-project:us-central1:symmetry
+    startupProbe:
+      tcpSocket:
+        port: 5432
+      periodSeconds: 2
+      failureThreshold: 30
 
 ingress:
   enabled: true
-  className: gce
+  # GKE's built-in GCE Ingress controller reconciles the legacy class annotation; the modern
+  # ingressClassName field is not how it selects resources.
+  annotations:
+    kubernetes.io/ingress.class: gce
   hosts:
     - host: symmetry.gke.example.com
       paths:

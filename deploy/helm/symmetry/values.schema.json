@@ -91,16 +91,24 @@
     "podSecurityContext": {
       "type": "object",
       "additionalProperties": false,
+      "required": ["runAsNonRoot", "runAsUser", "runAsGroup", "fsGroup", "seccompProfile"],
       "properties": {
         "runAsNonRoot": { "const": true },
         "runAsUser": { "const": 65532 },
         "runAsGroup": { "const": 65532 },
-        "fsGroup": { "const": 65532 }
+        "fsGroup": { "const": 65532 },
+        "seccompProfile": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": { "type": { "const": "RuntimeDefault" } }
+        }
       }
     },
     "securityContext": {
       "type": "object",
       "additionalProperties": false,
+      "required": ["runAsNonRoot", "runAsUser", "runAsGroup", "allowPrivilegeEscalation", "capabilities"],
       "properties": {
         "runAsNonRoot": { "const": true },
         "runAsUser": { "const": 65532 },
@@ -109,6 +117,7 @@
         "capabilities": {
           "type": "object",
           "additionalProperties": false,
+          "required": ["drop"],
           "properties": {
             "drop": {
               "type": "array",
@@ -454,6 +463,33 @@
           }
         },
         "required": ["ingress"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "autoscaling": {
+            "properties": { "enabled": { "const": true } },
+            "required": ["enabled"]
+          }
+        },
+        "required": ["autoscaling"]
+      },
+      "then": {
+        "properties": {
+          "resources": {
+            "type": "object",
+            "required": ["requests"],
+            "properties": {
+              "requests": {
+                "type": "object",
+                "required": ["cpu"],
+                "properties": { "cpu": { "type": "string", "minLength": 1 } }
+              }
+            }
+          }
+        },
+        "required": ["resources"]
       }
     }
   ]
