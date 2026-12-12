@@ -68,6 +68,48 @@ defmodule SymmetryControl.DatabaseAuthTest do
       assert FakeTokenServer.state(server).hits == 2
     end
 
+    test "concurrent misses on the same cache key invoke the provider only once" do
+      :persistent_term.put(@now_key, 2_000_000)
+      parent = self()
+      token = "concurrent-token-#{System.unique_integer([:positive])}"
+
+      server =
+        FakeTokenServer.start(
+          token: token,
+          expires_in: 600,
+          on_request: fn _state ->
+            send(parent, {:provider_entered, self()})
+
+            receive do
+              :release_provider -> :ok
+            after
+              5_000 -> :ok
+            end
+          end
+        )
+
+      auth = %{
+        provider: :http,
+        url: token_url(server),
+        clock: clock(),
+        refresh_margin_ms: 0
+      }
+
+      connection = [hostname: "db.internal", port: 5432, username: "concurrent_user"]
+
+      task_one = Task.async(fn -> DatabaseAuth.token(:http, auth, connection) end)
+      assert_receive {:provider_entered, handler_pid}, 2_000
+
+      task_two = Task.async(fn -> DatabaseAuth.token(:http, auth, connection) end)
+      refute_receive {:provider_entered, _other_pid}, 150
+
+      send(handler_pid, :release_provider)
+
+      assert {:ok, ^token} = Task.await(task_one, 5_000)
+      assert {:ok, ^token} = Task.await(task_two, 5_000)
+      assert FakeTokenServer.state(server).hits == 1
+    end
+
     test "expired provider tokens are never cached" do
       :persistent_term.put(@now_key, 1_700_000_000_000)
       token = "expired-#{System.unique_integer([:positive])}"
@@ -108,6 +150,14 @@ defmodule SymmetryControl.DatabaseAuthTest do
 
       assert {:error, "token endpoint response has no bearer token"} =
                Http.fetch(%{provider: :http, url: token_url(empty)}, [])
+
+      redirect_target = FakeTokenServer.start(token: "redirected-token", expires_in: 60)
+      redirecting = FakeTokenServer.start(status: 302, redirect_to: token_url(redirect_target))
+
+      assert {:error, "token endpoint returned HTTP 302"} =
+               Http.fetch(%{provider: :http, url: token_url(redirecting)}, [])
+
+      assert FakeTokenServer.state(redirect_target).hits == 0
     end
 
     test "Azure managed identity and workload identity acquire tokens with the expected requests" do
