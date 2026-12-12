@@ -1,0 +1,17 @@
+# BYO reverse-proxy opt-out overlay for compose.production.yaml: bring Caddy, Nginx, Cloudflare
+# Tunnel or Envoy instead of the bundled Traefik edge.
+#
+#   docker compose -f compose.production.yaml -f compose.byo-proxy.yaml --env-file .env.production up -d
+#   docker compose -f compose.production.yaml -f compose.bundled.yaml -f compose.byo-proxy.yaml --env-file .env.production up -d
+#
+# The edge service moves behind a profile, so this overlay never starts Traefik, and control is
+# published on loopback only for the operator's proxy listener. Set
+# SYMMETRY_WEBHOOK_TRUSTED_PROXIES to the proxy's source network so Azure DevOps webhook
+# transport security accepts its `X-Forwarded-Proto: https` header; the reverse-proxy contract
+# is documented in docs/runbooks/deployment.md §10.
+services:
+  edge:
+    profiles: ["byo-proxy"]
+  control:
+    ports:
+      - "127.0.0.1:${SYMMETRY_BIND_PORT:-4000}:4000"

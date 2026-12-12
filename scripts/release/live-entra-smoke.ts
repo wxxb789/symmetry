@@ -21,6 +21,9 @@ export const DEFAULT_VERSION = "0.2.0";
 export const DEFAULT_ENV_FILE = ".env.production";
 export const DEFAULT_COMPOSE_FILE = "compose.production.yaml";
 export const DEFAULT_DAEMON = "symmetryd";
+export const TRAEFIK_TLS_MODES = ["custom-cert", "acme-http", "acme-dns", "tailscale"] as const;
+export type TraefikTlsMode = (typeof TRAEFIK_TLS_MODES)[number];
+export const DEFAULT_TLS_MODE: TraefikTlsMode = "custom-cert";
 
 const REQUIRED_KEYS = [
   "DATABASE_URL",
@@ -31,9 +34,10 @@ const REQUIRED_KEYS = [
   "ENTRA_CLIENT_ID",
   "SYMMETRY_CLOAK_PRIMARY_KEY_ID",
   "SYMMETRY_CLOAK_PRIMARY_KEY",
-  "SYMMETRY_TLS_CERT_FILE",
-  "SYMMETRY_TLS_KEY_FILE",
 ] as const;
+
+// Only custom-cert reads operator files; the automated modes issue their own certificates.
+const CUSTOM_CERT_KEYS = ["SYMMETRY_TLS_CERT_FILE", "SYMMETRY_TLS_KEY_FILE"] as const;
 
 export interface SmokeOptions {
   readonly version: string;
@@ -257,6 +261,17 @@ export function validateEnvironment(values: ReadonlyMap<string, string>): Enviro
   for (const key of REQUIRED_KEYS) {
     const value = values.get(key) ?? "";
     if (value.trim() === "") problems.push({ key, message: `${key} is missing or empty` });
+  }
+
+  const tlsMode = (values.get("SYMMETRY_TLS_MODE") ?? "").trim() || DEFAULT_TLS_MODE;
+  if (!TRAEFIK_TLS_MODES.some((mode) => mode === tlsMode)) {
+    problems.push({ key: "SYMMETRY_TLS_MODE", message: `SYMMETRY_TLS_MODE must be one of ${TRAEFIK_TLS_MODES.join(", ")}` });
+  } else if (tlsMode === "custom-cert") {
+    for (const key of CUSTOM_CERT_KEYS) {
+      if ((values.get(key) ?? "").trim() === "") {
+        problems.push({ key, message: `${key} is required while SYMMETRY_TLS_MODE=custom-cert` });
+      }
+    }
   }
 
   const origin = values.get("SYMMETRY_PUBLIC_ORIGIN") ?? "";
@@ -530,12 +545,13 @@ async function revokeSmokeInstance(options: SmokeOptions, instanceId: string): P
   }
 }
 
-function printPlan(options: SmokeOptions): void {
+function printPlan(options: SmokeOptions, tlsMode: string): void {
   const compose = `docker ${composeArgs(options, options.start ? ["up", "-d"] : ["ps", "control"]).join(" ")}`;
   process.stdout.write(
     `[dry-run] release ${releaseTag(options.version)}\n` +
       `[dry-run] env ${options.envFile}\n` +
       `[dry-run] compose ${options.composeFile}\n` +
+      `[dry-run] Traefik v3 edge in ${tlsMode} mode\n` +
       (options.start ? `[dry-run] start ${compose}\n` : "[dry-run] require an already-running deployment (--no-start)\n") +
       "[dry-run] verify the tracked tree is clean and bind the tag to git HEAD\n" +
       "[dry-run] verify control-migrate exited 0\n" +
@@ -580,7 +596,7 @@ async function main(): Promise<number> {
     return 2;
   }
   if (options.dryRun) {
-    printPlan(options);
+    printPlan(options, (values.get("SYMMETRY_TLS_MODE") ?? "").trim() || DEFAULT_TLS_MODE);
     process.stdout.write(`[dry-run] tag command: ${tagCommand(options.version, null)}\n`);
     return 0;
   }

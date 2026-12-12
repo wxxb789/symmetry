@@ -7,6 +7,63 @@ release.
 
 ## [Unreleased]
 
+### Added — Traefik v3 default edge and layered Compose
+
+- `compose.production.yaml` now runs the pinned `traefik:v3.8.2` edge instead of Nginx.
+  `SYMMETRY_TLS_MODE` selects `custom-cert` (default, operator files), `acme-http`,
+  `acme-dns` or `tailscale`; Compose `configs` render the mode's static configuration (including
+  `SYMMETRY_TRAEFIK_TRUSTED_IPS`, `SYMMETRY_TRAEFIK_ACME_EMAIL`, and
+  `SYMMETRY_TRAEFIK_DNS_PROVIDER`), the Host-pinned routers, and the TLS store while
+  `docker/traefik/dynamic/policy.yaml` stays the single home for middlewares, headers, CSP, and
+  TLS options.
+- Edge parity with the retired Nginx configuration: TLS 1.2/1.3 only with `sniStrict: true` on
+  `tls.options.default` (unknown/missing SNI rejected during handshake), unknown `Host` rejected
+  with `404` on both `:80` and `:443`, permanent HTTP→HTTPS redirect for `PHX_HOST` that still
+  answers `/.well-known/acme-challenge/`, all five security headers on every proxied response, no
+  body-rewriting middleware (the smoke forwards a 64 KiB webhook body byte for byte) so GitHub
+  HMAC-SHA256 verification sees the raw bytes, WebSocket `/socket` upgrades, and
+  `X-Forwarded-Proto: https` asserted by Traefik itself so Azure DevOps ingress works with
+  `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`. `forwardedHeaders.insecure` is never enabled; trusted
+  upstream CIDRs stay empty unless `SYMMETRY_TRAEFIK_TRUSTED_IPS` is set.
+- `compose.byo-proxy.yaml` is the BYO opt-out: it never starts Traefik and publishes `control`
+  on `127.0.0.1:${SYMMETRY_BIND_PORT}` for Caddy, Nginx, Cloudflare Tunnel or Envoy. The
+  runbook documents the full reverse-proxy contract with reference snippets, including solo
+  mode behind a host-level proxy.
+- `docker/edge-nginx.conf` is deleted; the BYO reference snippets live in the deployment
+  runbook.
+- New harness coverage: `containers.traefik-gateway` audits every mode file, the shared policy
+  and the Compose rendering; `containers.traefik-compose` resolves the four TLS modes plus the
+  bundled-PG and BYO overlays; `containers.traefik-tls-modes` boots all four modes in
+  `traefik:v3.8.2` with the rendered TLS store and routers and proves each one attempts
+  `PHX_HOST` issuance (unreachable ACME CA, absent tailnet socket), and that a world-readable
+  `acme.json` is refused; `containers.traefik-edge` runs the real stack in `custom-cert` mode
+  (TLS 1.2/1.3, `301`/`308` redirects, five security headers with the hash list from
+  `frontend/index.html`, assets, `410 protocol_retired`, a real `101` WebSocket handshake, webhook
+  trust both ways, unknown Host/SNI); `containers.byo-proxy` proves the overlay starts no Traefik
+  and enforces the trusted-proxy contract. The `release` audit now fails when the edge CSP
+  inline-script hash drifts from `frontend/index.html`.
+
+### Fixed — Traefik v3 tailnet issuance and edge verification
+
+- `tailscale` mode could never obtain a certificate: Traefik's tailnet provider discovers domains
+  only from a router whose `tls.certResolver` names its resolver, so `routers-tailscale` sets
+  `certResolver: symmetry` and the mode renders no TLS store (`defaultGeneratedCert` is ACME-only
+  and would make every handshake fall back to the internal certificate).
+- The stage-1 probe hid that bug by skipping the real store and router configs; it now mounts the
+  rendered files and fails unless the provider logs `Unable to fetch certificate for domain
+  "PHX_HOST"` and the ACME modes log `Unable to obtain ACME certificate for domain`.
+- The host daemon socket is mounted read-only through `SYMMETRY_TAILSCALE_SOCKET_DIR` (placeholder
+  default so other modes never fail) instead of a `TS_AUTHKEY` that did nothing inside the
+  Traefik container; the runbook documents host enrollment and `tailscale cert`.
+- `SYMMETRY_BACKEND_SUBNET` pins the internal `backend` network (default `172.30.0.0/24`) and
+  `.env.production.example` points `SYMMETRY_WEBHOOK_TRUSTED_PROXIES` at it, so Azure DevOps
+  ingress survives `down`/`up`. The runbook states that a host BYO proxy appears as the Compose
+  bridge gateway, never `127.0.0.1`, and shows how to read it.
+- `containers.traefik-edge` replaces the vacuous `/socket` 403 with a live-credential `101`
+  handshake (the same credential without `Upgrade`/`Connection` fails with `400`), asserts the
+  exact inline-script hash on the wire and the `301` GET redirect, and the Cloudflare Tunnel
+  snippet no longer points at the cloudflared container's own loopback.
+
 ### Added — multi-mode Docker packaging and `symmetry-solo`
 
 - `docker/solo.Dockerfile` builds `ghcr.io/wxxb789/symmetry-solo`: real PostgreSQL 18 plus the

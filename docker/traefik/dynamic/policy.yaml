@@ -1,0 +1,27 @@
+# Traefik v3 dynamic policy shared by every SYMMETRY_TLS_MODE. The deployment-specific routers
+# (Host() rules pinning PHX_HOST for HTTPS and the HTTP->HTTPS redirect) and the TLS certificate
+# source are rendered by compose.production.yaml into /etc/traefik/dynamic.
+http:
+  middlewares:
+    https-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: true
+    symmetry-headers:
+      headers:
+        stsSeconds: 63072000
+        stsIncludeSubdomains: true
+        contentTypeNosniff: true
+        frameDeny: true
+        referrerPolicy: strict-origin-when-cross-origin
+        contentSecurityPolicy: "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self' 'sha256-doVZJzw0NYH5qCu51HL/vjGI7vqRxE9mvUK37trslOk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' wss: https://login.microsoftonline.com; worker-src 'self'"
+  services:
+    control:
+      loadBalancer:
+        servers:
+          - url: http://control:4000
+tls:
+  options:
+    default:
+      minVersion: VersionTLS12
+      sniStrict: true

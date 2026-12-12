@@ -26,6 +26,7 @@ function environment(overrides: Record<string, string> = {}): Map<string, string
       ENTRA_CLIENT_ID: "66666666-7777-4888-8999-aaaaaaaaaaaa",
       SYMMETRY_CLOAK_PRIMARY_KEY_ID: "release-2026-12",
       SYMMETRY_CLOAK_PRIMARY_KEY: CLOAK_KEY,
+      SYMMETRY_TLS_MODE: "custom-cert",
       SYMMETRY_TLS_CERT_FILE: "/etc/symmetry/tls/fullchain.pem",
       SYMMETRY_TLS_KEY_FILE: "/etc/symmetry/tls/privkey.pem",
       ...overrides,
@@ -75,6 +76,22 @@ test("missing required production variables are reported", () => {
     assert.ok(keys.includes(required), `missing ${required} was not reported: ${keys.join(", ")}`);
   }
   assert.ok(!keys.includes("PHX_HOST"), "PHX_HOST was reported despite being present");
+});
+
+test("only custom-cert requires operator certificate files", () => {
+  const custom = environment({ SYMMETRY_TLS_CERT_FILE: "", SYMMETRY_TLS_KEY_FILE: "" });
+  assert.deepEqual(problemKeys(custom), ["SYMMETRY_TLS_CERT_FILE", "SYMMETRY_TLS_KEY_FILE"]);
+  for (const mode of ["acme-http", "acme-dns", "tailscale"]) {
+    const automated = environment({ SYMMETRY_TLS_MODE: mode, SYMMETRY_TLS_CERT_FILE: "", SYMMETRY_TLS_KEY_FILE: "" });
+    assert.deepEqual(validateEnvironment(automated), [], `${mode} must not require certificate files`);
+  }
+  assert.deepEqual(validateEnvironment(environment({ SYMMETRY_TLS_MODE: "" })), [], "an empty mode falls back to custom-cert");
+});
+
+test("an unsupported TLS mode is reported instead of silently falling back", () => {
+  assert.deepEqual(problemKeys(environment({ SYMMETRY_TLS_MODE: "nginx" })), ["SYMMETRY_TLS_MODE"]);
+  const problems = validateEnvironment(environment({ SYMMETRY_TLS_MODE: "nginx", SYMMETRY_TLS_CERT_FILE: "", SYMMETRY_TLS_KEY_FILE: "" }));
+  assert.deepEqual(problems.map((problem) => problem.key), ["SYMMETRY_TLS_MODE"]);
 });
 
 test("versions stay in the 0.x.y release line and the tag command is exact", () => {

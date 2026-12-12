@@ -11,18 +11,21 @@ gap in [Goal `0019`](../goals/archive/0019-first-release-live-acceptance-and-tag
 
 ## 1. Choose a deployment mode
 
-Every mode runs the same real PostgreSQL 18 engine and the same control release; the choice
-is where that database lives.
+Every mode runs the same real PostgreSQL 18 engine and the same control release. Two orthogonal
+choices stay separate: where the database lives (§1.1) and which reverse proxy terminates TLS
+(§1.2).
 
 | Mode | Compose entrypoint | Topology | Use when |
 | --- | --- | --- | --- |
 | **Solo** | `compose.solo.yaml` | One `symmetry-solo` container with bundled PostgreSQL 18 and one persistent volume | One engineer or a small team on one host; fastest onboarding |
-| **Bundled PostgreSQL 18** | `compose.production.yaml` + `compose.bundled.yaml` | Separate `postgres:18.6-alpine`, `control-migrate`, `control` containers and the TLS edge | The standard production containers without a managed database |
-| **External PostgreSQL 18** | `compose.production.yaml` | `control-migrate`, `control` and the TLS edge against a deployment-provided PostgreSQL 18 | A managed/HA database or an existing PostgreSQL 18 service |
+| **Bundled PostgreSQL 18** | `compose.production.yaml` + `compose.bundled.yaml` | Separate `postgres:18.6-alpine`, `control-migrate`, `control` containers and the Traefik v3 edge | The standard production containers without a managed database |
+| **External PostgreSQL 18** | `compose.production.yaml` | `control-migrate`, `control` and the Traefik v3 edge against a deployment-provided PostgreSQL 18 | A managed/HA database or an existing PostgreSQL 18 service |
 
-Solo and bundled modes are single-host convenience topologies, not high availability; §12
+Solo and bundled modes are single-host convenience topologies, not high availability; §13
 lists the limits shared by every mode. The control plane serves the same `/healthz`,
 `/portal`, `/api/v2/*` and `410 protocol_retired` surface in all three modes.
+
+### 1.1 Database choice
 
 ```sh
 # Solo: one container, one volume (§4)
@@ -38,15 +41,37 @@ cp .env.production.example .env.production
 docker compose -f compose.production.yaml --env-file .env.production up -d --build
 ```
 
+### 1.2 Gateway choice
+
+`compose.production.yaml` starts the Traefik v3 edge by default, selected by
+`SYMMETRY_TLS_MODE` (§10.1). Operators who already run Caddy, Nginx, Cloudflare Tunnel or Envoy
+add `-f compose.byo-proxy.yaml`: that overlay stops Traefik from starting and publishes `control`
+on `127.0.0.1:${SYMMETRY_BIND_PORT}` for the existing proxy (§10.2).
+
+```sh
+# Traefik edge in front of the bundled PostgreSQL 18 stack (default)
+docker compose -f compose.production.yaml -f compose.bundled.yaml --env-file .env.production up -d --build
+
+# BYO reverse proxy instead of Traefik, same database choice
+docker compose -f compose.production.yaml -f compose.bundled.yaml -f compose.byo-proxy.yaml \
+  --env-file .env.production up -d --build
+```
+
+Solo mode (§4) publishes the control plane on loopback only and ships no proxy; front it with a
+host-level Traefik, Caddy, Nginx or Cloudflare Tunnel (§10.3).
+
 ## 2. Prerequisites
 
-- A Linux host with Docker Engine and Compose v2.
+- A Linux host with Docker Engine and Docker Compose **2.24.0 or newer** (the edge relies on
+  `env_file.required: false` and inline `configs.content`). Run `docker compose version` first;
+  older plugins reject or silently mis-render the production file.
 - A PostgreSQL 18 database reachable from the Compose `database` network, with a role
   and database for Symmetry (external mode only). Managed deployments additionally need the
   provider's root CA bundle (§7) and, for passwordless access, the provider identity
   settings (§7).
-- A DNS name (for example `symmetry.example.com`) and a TLS certificate/key for it when the
-  control plane leaves loopback; solo mode needs both only once it is exposed.
+- A DNS name (for example `symmetry.example.com`) that resolves to the edge host. In
+  `custom-cert` mode you also need a certificate/key pair; `acme-http`, `acme-dns` and
+  `tailscale` obtain one automatically (§10.1).
 - An Entra App Registration created with the settings in §3.
 - The release tag or image version you intend to run, for example
   `ghcr.io/wxxb789/symmetry-control:0.2.0` or `ghcr.io/wxxb789/symmetry-solo:0.2.0`. The
@@ -55,7 +80,7 @@ docker compose -f compose.production.yaml --env-file .env.production up -d --bui
   instead.
 
 In the production Compose modes the control plane listens on port `4000` only inside the
-Compose networks, and Nginx (`edge`) publishes `${SYMMETRY_HTTP_PORT}` /
+Compose networks, and the Traefik v3 `edge` service publishes `${SYMMETRY_HTTP_PORT}` /
 `${SYMMETRY_HTTPS_PORT}`. Solo mode publishes `${SYMMETRY_SOLO_PORT}` on
 `${SYMMETRY_SOLO_BIND}` (loopback by default) instead.
 
@@ -158,7 +183,8 @@ standard containers but no managed database. It adds a `postgres:18.6-alpine` se
 the external-connection settings in `.env.production` are ignored.
 
 Set `SYMMETRY_BUNDLED_POSTGRES_PASSWORD` (and optionally
-`SYMMETRY_BUNDLED_POSTGRES_DB`) in `.env.production`, plus the usual TLS, Entra and Cloak
+`SYMMETRY_BUNDLED_POSTGRES_DB`) in `.env.production`, plus the usual Traefik TLS mode (§10.1),
+Entra and Cloak
 values:
 
 ```sh
@@ -189,7 +215,8 @@ Replace every placeholder. Required values:
 | `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID` | App Registration identity |
 | `SYMMETRY_CLOAK_PRIMARY_KEY_ID` | New explicit key id, e.g. `release-2026-12` |
 | `SYMMETRY_CLOAK_PRIMARY_KEY` | Base64 of exactly 32 bytes: `openssl rand -base64 32` |
-| `SYMMETRY_TLS_CERT_FILE`, `SYMMETRY_TLS_KEY_FILE` | Absolute host paths mounted read-only into the edge |
+| `SYMMETRY_TLS_MODE` | `custom-cert` (default), `acme-http`, `acme-dns` or `tailscale`; picks the Traefik v3 edge configuration (§10.1) |
+| `SYMMETRY_TLS_CERT_FILE`, `SYMMETRY_TLS_KEY_FILE` | `custom-cert` only: absolute host paths mounted read-only into the edge |
 
 Optional settings are documented in the same template: `POOL_SIZE`,
 `ENTRA_REQUIRED_GROUP_ID`, `ENTRA_ALLOWED_TENANT_IDS` (same tenant only),
@@ -281,8 +308,8 @@ docker compose -f compose.production.yaml --env-file .env.production pull contro
 docker compose -f compose.production.yaml --env-file .env.production up -d
 ```
 
-The checkout still supplies `compose.production.yaml`, `.env.production`, and
-`docker/edge-nginx.conf`, which the edge mounts.
+The checkout still supplies `compose.production.yaml`, `.env.production` and the pinned
+`docker/traefik/` configuration, which the edge mounts read-only.
 
 Verify the public surface:
 
@@ -301,7 +328,231 @@ with the built Solid shell and all five edge security headers, and `/api/v1/*` r
 Open `https://<PHX_HOST>/portal`, complete the Entra PKCE sign-in, and enroll the first
 daemon with [`symmetryd-onboarding.md`](symmetryd-onboarding.md).
 
-## 10. Upgrade
+## 10. TLS edge: Traefik v3 modes and BYO reverse proxies
+
+`compose.production.yaml` runs the pinned `traefik:v3.8.2` edge. Its shared dynamic policy lives
+in `docker/traefik/dynamic/policy.yaml` (redirect middleware, security headers, upstream, and
+`tls.options.default`), while Compose `configs` interpolate deployment-specific values into the
+selected mode's static configuration (`/etc/traefik/traefik.yaml`), Host-pinned routers
+(`/etc/traefik/dynamic/100-routers.yaml`), and TLS certificate source
+(`/etc/traefik/dynamic/000-tls.yaml`).
+
+Every mode enforces:
+
+- **Host pinning & strict SNI:** both the `web` redirect router and the `websecure` router match
+  `Host(<PHX_HOST>)`, so an unknown `Host` header answers `404` on both ports (no open redirect on
+  `:80` and no catch-all route on `:443`). `tls.options.default` enables `sniStrict: true`, so an
+  unknown or missing SNI is rejected during the TLS handshake (`unrecognized_name`).
+- **TLS 1.2/1.3 only** (`minVersion: VersionTLS12`), rejecting TLS 1.1 and earlier.
+- **Permanent HTTP to HTTPS redirect:** `301` for `GET`/`HEAD` and `308` for every other method
+  (`traefik/pkg/middlewares/redirect` semantics); `/.well-known/acme-challenge/` is exempt so
+  HTTP-01 issuance still answers on port 80.
+- **All five security headers** on every proxied response: `Strict-Transport-Security`,
+  `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy` and `Content-Security-Policy`.
+  The CSP inline-script hash is asserted against `frontend/index.html` by
+  `bun run .harness/check.ts --group release`, so the edge and the Solid shell cannot drift.
+- **Untouched bodies and upgrades:** no buffering or compression middleware, so GitHub webhook
+  HMAC-SHA256 verification sees the exact bytes and `/socket` WebSocket upgrades are forwarded.
+- **No forwarded-header trust by default:** `forwardedHeaders.insecure` is never set. Traefik
+  asserts `X-Forwarded-Proto: https` itself, so `ingest_azure/3` succeeds for Azure DevOps
+  webhooks once `SYMMETRY_WEBHOOK_TRUSTED_PROXIES` contains the edge network. Set
+  `SYMMETRY_TRAEFIK_TRUSTED_IPS` (interpolated into both `web` and `websecure` static configs) only
+  when another proxy terminates in front of Traefik.
+- **ACME account state** lives in the directory mounted from `SYMMETRY_TRAEFIK_ACME_DIR`
+  (`./docker/traefik/acme` by default) and must be mode `0600`; Traefik refuses a
+  group/world-readable `acme.json` and skips the resolver.
+- **One router set per mode:** `routers-custom-cert`, `routers-acme-http` and `routers-acme-dns`
+  are identical and take their certificate from the TLS store. `routers-tailscale` additionally
+  sets `tls.certResolver: symmetry`, because Traefik's tailnet provider only fetches a certificate
+  for domains named by a router's `certResolver` — it ignores `defaultGeneratedCert` entirely.
+- **Stable internal addresses:** the `backend` network subnet is pinned by
+  `SYMMETRY_BACKEND_SUBNET` (default `172.30.0.0/24`), so the edge keeps the same address across
+  `down`/`up` and `SYMMETRY_WEBHOOK_TRUSTED_PROXIES` can name it (the template uses the same
+  `/24`). Never publish that network; only Traefik joins it with `control`.
+
+### 10.1 Choose a TLS mode
+
+| `SYMMETRY_TLS_MODE` | Needs | Behavior |
+| --- | --- | --- |
+| `custom-cert` (default) | `SYMMETRY_TLS_CERT_FILE`, `SYMMETRY_TLS_KEY_FILE` | Loads the operator files under `/run/symmetry/tls`; unknown SNI is rejected at handshake (`sniStrict: true`) |
+| `acme-http` | `PHX_HOST` publicly reachable on port 80 | ACME HTTP-01 issuance through Let's Encrypt |
+| `acme-dns` | DNS provider credentials, no public port 80 | ACME DNS-01 issuance for intranet hosts |
+| `tailscale` | an enrolled host `tailscaled`, its socket directory, `PHX_HOST` = `<machine>.<tailnet>.ts.net` | Certificates fetched from the tailnet daemon per router |
+
+Only `custom-cert` uses the two certificate paths; the automated modes ignore them.
+Leaving the two paths at the committed placeholders fails closed: the edge starts, but no
+certificate is served and every TLS handshake to `PHX_HOST` is rejected.
+
+`acme-http` and `acme-dns` need the account file once before the first start:
+
+```sh
+install -m 600 /dev/null docker/traefik/acme/acme.json
+docker compose -f compose.production.yaml --env-file .env.production logs edge | grep -i acme
+```
+
+The log must not contain `The ACME resolve is skipped`. Traefik asks for a contact email when it
+registers the ACME account; registration without one is allowed, and setting
+`SYMMETRY_TRAEFIK_ACME_EMAIL` in `.env.production` populates it.
+
+`acme-dns` reads DNS credentials from the optional env file named by
+`SYMMETRY_TRAEFIK_ENV_FILE` (`./docker/traefik/edge.env` by default, `required: false`):
+
+```sh
+# docker/traefik/edge.env — never commit this file, mode 0600
+CF_DNS_API_TOKEN=...
+```
+
+Set `SYMMETRY_TRAEFIK_DNS_PROVIDER` in `.env.production` to the lego provider name (`cloudflare` by
+default). Both ACME modes also accept `SYMMETRY_TRAEFIK_ACME_CA_SERVER`; point it at
+`https://acme-staging-v02.api.letsencrypt.org/directory` for a rehearsal that does not consume
+production rate limits.
+
+`tailscale` mode never reads `TS_AUTHKEY` or any other Tailscale secret: the edge container is a
+client of the *host* daemon. Enroll the host first and hand Traefik the daemon's socket directory:
+
+```sh
+# On the edge host, as the tailscaled owner (root or the operator set by `tailscale set --operator`):
+tailscale up --hostname=symmetry
+tailscale status
+tailscale cert symmetry.<tailnet>.ts.net     # proves HTTPS certificates are enabled for the tailnet
+
+# .env.production
+PHX_HOST=symmetry.<tailnet>.ts.net
+SYMMETRY_TLS_MODE=tailscale
+SYMMETRY_TAILSCALE_SOCKET_DIR=/var/run/tailscale
+```
+
+Compose mounts that directory read-only at `/var/run/tailscale`; the default
+`./docker/traefik/tailscale` placeholder keeps the other three modes bootable on hosts without
+Tailscale. The first certificate appears in `docker compose ... logs edge` as a fetch from the
+daemon; `sniStrict: true` still rejects any SNI that is not `PHX_HOST`. If the log says
+`Unable to fetch certificate for domain "..."` with `dial unix /var/run/tailscale/tailscaled.sock`,
+the mount points at the wrong directory or Traefik cannot read the socket.
+
+### 10.2 BYO reverse proxy (Caddy, Nginx, Cloudflare Tunnel, Envoy)
+
+Keep your proxy and stop Traefik with the overlay:
+
+```sh
+docker compose -f compose.production.yaml -f compose.bundled.yaml -f compose.byo-proxy.yaml \
+  --env-file .env.production up -d --build
+```
+
+`compose.byo-proxy.yaml` never starts the `edge` service and publishes `control` on
+`127.0.0.1:${SYMMETRY_BIND_PORT}` (default `4000`). Your proxy must satisfy this contract:
+
+| Requirement | Value |
+| --- | --- |
+| Upstream | `http://127.0.0.1:4000` (loopback only; never publish it on a public interface) |
+| Forwarded scheme | Send `X-Forwarded-Proto: https` and keep `Host: <PHX_HOST>` |
+| Trusted proxy | Add the address `control` sees, not the proxy's own idea of itself, to `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`; untrusted peers claiming `https` are rejected with `426 https_required` (see below) |
+| WebSocket | Upgrade and unbuffered streaming for `/socket` (long read/write timeouts, no request buffering) |
+| Request body | Forward bytes unchanged: GitHub webhook HMAC-SHA256 and Azure DevOps payloads are verified byte for byte |
+| Response headers | Send the five headers below, including the CSP inline-script hash from `docker/traefik/dynamic/policy.yaml` |
+
+Reference snippets (TLS termination, redirects and header delivery are the proxy's job):
+
+A proxy on the host connects to the published loopback port, and Docker rewrites that source to
+the bridge gateway of the Compose network carrying the port (`172.17.0.1` on a default bridge,
+the project network gateway otherwise) — never `127.0.0.1`. Read the exact address from the
+running stack instead of guessing:
+
+```sh
+docker inspect "$(docker compose -f compose.production.yaml -f compose.byo-proxy.yaml \
+  --env-file .env.production ps -q control)" \
+  -f '{{range $name, $net := .NetworkSettings.Networks}}{{$name}} {{$net.Gateway}}{{"\n"}}{{end}}'
+```
+
+Use the gateway of the non-internal `database` network (the internal `backend` network carries no
+host traffic); a proxy container that joins the `backend` network instead appears as its own
+address there. Add that single address as `<gateway>/32`.
+
+```caddyfile
+# Caddy: sets X-Forwarded-Proto and upgrades WebSockets automatically.
+symmetry.example.com {
+	reverse_proxy 127.0.0.1:4000
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		Content-Security-Policy "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self' 'sha256-<hash from docker/traefik/dynamic/policy.yaml>'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' wss: https://login.microsoftonline.com; worker-src 'self'"
+	}
+}
+```
+
+```nginx
+# Nginx: map $http_upgrade $connection_upgrade { default upgrade; "" close; }
+server {
+  listen 443 ssl;
+  server_name symmetry.example.com;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  ssl_certificate     /etc/symmetry/tls/fullchain.pem;
+  ssl_certificate_key /etc/symmetry/tls/privkey.pem;
+
+  add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
+  add_header X-Content-Type-Options "nosniff" always;
+  add_header X-Frame-Options "DENY" always;
+  add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+  add_header Content-Security-Policy "…copy from docker/traefik/dynamic/policy.yaml…" always;
+
+  location / {
+    proxy_pass http://127.0.0.1:4000;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_read_timeout 3600s;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+  }
+}
+```
+
+```yaml
+# Cloudflare Tunnel: run cloudflared on the host so 127.0.0.1:4000 is the stack's published port.
+# In its own container that address is cloudflared itself: use the host gateway
+# (`--add-host=host.docker.internal:host-gateway`, service http://host.docker.internal:4000) or a
+# shared Docker network with `control`. Add the address control sees to
+# SYMMETRY_WEBHOOK_TRUSTED_PROXIES and deliver the five security headers with a Transform Rule.
+tunnel: symmetry
+ingress:
+  - hostname: symmetry.example.com
+    service: http://host.docker.internal:4000
+  - service: http_status:404
+```
+
+```yaml
+# Envoy route excerpt: WebSocket upgrades and streamed requests, no buffering.
+route_config:
+  virtual_hosts:
+    - name: symmetry
+      domains: ["symmetry.example.com"]
+      routes:
+        - match: { prefix: "/" }
+          route:
+            cluster: symmetry_control
+            timeout: 0s
+            upgrade_configs:
+              - upgrade_type: websocket
+```
+
+### 10.3 Solo behind a proxy
+
+`compose.solo.yaml` publishes the single container on `127.0.0.1:${SYMMETRY_SOLO_PORT}` and ships
+no proxy. Point a host-level reverse proxy at that loopback port and follow the same contract as
+§10.2 (the headers, `/socket` and trusted-proxy settings do not change):
+
+```caddyfile
+symmetry.example.com {
+	reverse_proxy 127.0.0.1:4000
+}
+```
+
+Set `SYMMETRY_PUBLIC_ORIGIN=https://<PHX_HOST>` and leave `SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN`
+empty once the proxy terminates TLS.
+
+## 11. Upgrade
 
 1. Back up the PostgreSQL database and record the current image tag.
 2. Set `SYMMETRY_CONTROL_IMAGE` to the new tag, then run `docker compose pull control
@@ -315,7 +566,7 @@ daemon with [`symmetryd-onboarding.md`](symmetryd-onboarding.md).
 Migrations are forward-only. There is no supported downgrade path before the first
 tagged release; restoring the database backup is the rollback.
 
-## 11. Cloak key rotation
+## 12. Cloak key rotation
 
 `SYMMETRY_CLOAK_PRIMARY_KEY` / `_ID` decrypt team credentials; retired keys remain
 decrypt-only.
@@ -329,7 +580,7 @@ decrypt-only.
 
 The release refuses a mismatched id/key count or a key that does not decode to 32 bytes.
 
-## 12. Limits
+## 13. Limits
 
 - Every mode is single-host Compose: none configures a managed database, automated
   backups, log shipping, or PostgreSQL replication. Solo and bundled modes add no
@@ -337,7 +588,9 @@ The release refuses a mismatched id/key count or a key that does not decode to 3
 - Solo mode publishes the control plane on `${SYMMETRY_SOLO_BIND}:${SYMMETRY_SOLO_PORT}`
   and has no bundled TLS edge. Put it behind a TLS reverse proxy (or keep it on loopback
   with the explicit `SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN=1` opt-in) before exposing it.
-- TLS certificate renewal and Nginx tuning are deployment-owned.
+- `custom-cert` renewal, `acme-dns` provider choice and every BYO-proxy decision are
+  deployment-owned; `acme-http`, `acme-dns` and `tailscale` renew automatically inside the
+  Traefik edge.
 - The first tag `v0.2.0` was accepted on the zero-human automated suite (Layer 1 plus the
   full-stack container E2E J1–J6 and CI browser tests) per
   [Goal `0019`](../goals/archive/0019-first-release-live-acceptance-and-tag.md); a real-tenant

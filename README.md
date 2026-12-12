@@ -179,7 +179,7 @@ unsupported controls fail closed. v2 retired exact binary SHA-256 promotion gate
 | State | PostgreSQL 18 (authoritative), Phoenix Channels for wake hints only |
 | Contracts | JSON Schema Draft 7 (`contracts/v2/`), strict raw-JSON scanner, `ex_json_schema` / `jsonschema` / valibot |
 | Portal | Solid 2.0, Vite 8, Tailwind 4, `@ui-sdk` primitives |
-| Deployment | Docker Compose for development; Nginx TLS edge + GHCR images for production |
+| Deployment | Docker Compose for development; Traefik v3 TLS edge (four TLS modes) or a BYO reverse proxy + GHCR images for production |
 | Verification | ExUnit on PostgreSQL 18, `go test -race`, `pnpm contracts:check`, `pnpm --filter @symmetry/frontend build`, full-stack container smoke |
 
 ## Getting started
@@ -287,20 +287,30 @@ cp .env.solo.example .env.solo   # replace every placeholder
 docker compose -f compose.solo.yaml --env-file .env.solo up -d --build
 ```
 
-`compose.production.yaml` is the full production topology: Nginx is the only public
-service, terminating TLS on `${SYMMETRY_HTTP_PORT}` / `${SYMMETRY_HTTPS_PORT}`, while the
-control plane stays on private Docker networks. PostgreSQL 18 is deployment-provided
-through `DATABASE_URL`, or started by the bundled overlay.
+`compose.production.yaml` is the full production topology: the pinned Traefik v3 `edge` is the
+only public service, terminating TLS on `${SYMMETRY_HTTP_PORT}` / `${SYMMETRY_HTTPS_PORT}`,
+while the control plane stays on private Docker networks. `SYMMETRY_TLS_MODE` selects
+`custom-cert`, `acme-http`, `acme-dns` or `tailscale`; the `compose.byo-proxy.yaml` overlay
+stops Traefik and binds `control` to `127.0.0.1` for Caddy, Nginx, Cloudflare Tunnel or Envoy.
+PostgreSQL 18 is deployment-provided through `DATABASE_URL`, or started by the bundled overlay.
+The `backend` subnet is pinned by `SYMMETRY_BACKEND_SUBNET` so the edge address (and therefore
+`SYMMETRY_WEBHOOK_TRUSTED_PROXIES`) stays stable across restarts; `tailscale` mode mounts the
+host daemon's socket via `SYMMETRY_TAILSCALE_SOCKET_DIR` and never reads an auth key inside the
+container.
 
 ```sh
 cp .env.production.example .env.production
 # replace every placeholder: DATABASE_URL, PHX_HOST, SECRET_KEY_BASE,
-# SYMMETRY_PUBLIC_ORIGIN, ENTRA_*, Cloak keys, TLS paths
+# SYMMETRY_PUBLIC_ORIGIN, ENTRA_*, Cloak keys, SYMMETRY_TLS_MODE (and the custom-cert paths)
 docker compose -f compose.production.yaml --env-file .env.production config
 docker compose -f compose.production.yaml --env-file .env.production up -d --build
 
 # Bundled PostgreSQL 18 instead of an external database: add the overlay.
 docker compose -f compose.production.yaml -f compose.bundled.yaml \
+  --env-file .env.production up -d --build
+
+# Bring your own reverse proxy instead of the Traefik edge.
+docker compose -f compose.production.yaml -f compose.byo-proxy.yaml \
   --env-file .env.production up -d --build
 ```
 
@@ -394,11 +404,12 @@ symmetry/
 ├── contracts/               # JSON Schema sources + generated TS/Go types
 ├── frontend/                # Solid 2.0 portal
 ├── docs/                    # design, goals, runbooks, evidence
-├── docker/                  # container and TLS edge configuration
+├── docker/                  # container builds and the Traefik v3 edge configuration
 ├── .harness/                # gate entrypoint, per-toolchain check groups, self-tests
 ├── scripts/                 # product asset generator (SEO/social assets)
 ├── compose.yaml             # trusted-local development stack
-├── compose.production.yaml  # Nginx TLS edge production topology
+├── compose.production.yaml  # Traefik v3 TLS edge production topology
+├── compose.byo-proxy.yaml   # overlay: BYO reverse proxy, loopback control binding
 ├── .env.production.example  # production environment template
 └── CHANGELOG.md
 ```

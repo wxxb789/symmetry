@@ -5,6 +5,7 @@ import type { Check, HarnessContext } from "../lib/types.ts";
 import postgresTlsChecks from "./postgres-tls.ts";
 import { runSmokeRelease } from "./smoke-release.ts";
 import soloChecks from "./solo-image.ts";
+import traefikChecks from "./traefik-gateway.ts";
 
 const controlImage = (context: HarnessContext): string => context.env.SYMMETRY_CONTROL_IMAGE ?? "symmetry-control:ci";
 const daemonImage = (context: HarnessContext): string => context.env.SYMMETRY_DAEMON_IMAGE ?? "symmetryd:ci";
@@ -41,6 +42,7 @@ const checks: Check[] = [
   },
   ...soloChecks,
   ...postgresTlsChecks,
+  ...traefikChecks,
   {
     id: "containers.daemon-image",
     title: "build docker/daemon.Dockerfile",

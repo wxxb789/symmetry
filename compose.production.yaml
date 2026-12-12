@@ -99,35 +99,266 @@ services:
     restart: unless-stopped
 
   edge:
-    image: nginx:1.27.5-alpine
+    image: traefik:v3.8.2
     depends_on:
       control:
         condition: service_healthy
-    environment:
-      PHX_HOST: ${PHX_HOST:?PHX_HOST is required}
+    # SYMMETRY_TLS_MODE picks the mode's static configuration and TLS certificate source.
+    # Traefik ignores CLI flags when --configFile is used, so the Compose config renders
+    # /etc/traefik/traefik.yaml with SYMMETRY_TRAEFIK_TRUSTED_IPS interpolated (empty by default,
+    # so client-supplied forwarded headers are discarded).
+    command:
+      - "--configFile=/etc/traefik/traefik.yaml"
+    env_file:
+      - path: ${SYMMETRY_TRAEFIK_ENV_FILE:-./docker/traefik/edge.env}
+        required: false
     ports:
       - "${SYMMETRY_HTTP_PORT:-80}:80"
       - "${SYMMETRY_HTTPS_PORT:-443}:443"
+    configs:
+      - source: "static-${SYMMETRY_TLS_MODE:-custom-cert}"
+        target: /etc/traefik/traefik.yaml
+      - source: "routers-${SYMMETRY_TLS_MODE:-custom-cert}"
+        target: /etc/traefik/dynamic/100-routers.yaml
+      - source: "${SYMMETRY_TLS_MODE:-custom-cert}"
+        target: /etc/traefik/dynamic/000-tls.yaml
     volumes:
       - type: bind
-        source: ${SYMMETRY_TLS_CERT_FILE:?SYMMETRY_TLS_CERT_FILE is required}
-        target: /run/symmetry/tls.crt
+        source: ./docker/traefik/dynamic/policy.yaml
+        target: /etc/traefik/dynamic/policy.yaml
         read_only: true
       - type: bind
-        source: ${SYMMETRY_TLS_KEY_FILE:?SYMMETRY_TLS_KEY_FILE is required}
-        target: /run/symmetry/tls.key
+        source: ${SYMMETRY_TRAEFIK_ACME_DIR:-./docker/traefik/acme}
+        target: /data
+      # tailscale mode reaches the host tailscaled daemon through this socket directory. The
+      # committed placeholder keeps the other three modes bootable on hosts without Tailscale:
+      # the provider only fails when it actually tries to fetch a certificate.
+      - type: bind
+        source: ${SYMMETRY_TAILSCALE_SOCKET_DIR:-./docker/traefik/tailscale}
+        target: /var/run/tailscale
         read_only: true
       - type: bind
-        source: ./docker/edge-nginx.conf
-        target: /etc/nginx/templates/default.conf.template
+        source: ${SYMMETRY_TLS_CERT_FILE:-./docker/traefik/certs/tls.crt}
+        target: /run/symmetry/tls/tls.crt
         read_only: true
+      - type: bind
+        source: ${SYMMETRY_TLS_KEY_FILE:-./docker/traefik/certs/tls.key}
+        target: /run/symmetry/tls/tls.key
+        read_only: true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     networks:
       - edge
       - backend
     restart: unless-stopped
 
+# Compose interpolates deployment-specific edge settings here: the static config for the chosen
+# SYMMETRY_TLS_MODE (carrying SYMMETRY_TRAEFIK_TRUSTED_IPS, which Traefik would ignore on the CLI
+# alongside --configFile), the Host()-pinned routers for PHX_HOST, and the mode's TLS source.
+# Traefik's file provider merges the dynamic configs with docker/traefik/dynamic/policy.yaml.
+#
+# Router set for custom-cert, acme-http and acme-dns. Tailscale needs its own copy because only a
+# router-level certResolver makes Traefik fetch from the tailnet.
+x-traefik_routers: &traefik_routers |
+  http:
+    routers:
+      https-redirect:
+        entryPoints: [web]
+        rule: Host(`${PHX_HOST}`) && !PathPrefix(`/.well-known/acme-challenge/`)
+        middlewares: [https-redirect@file]
+        service: control@file
+      symmetry:
+        entryPoints: [websecure]
+        rule: Host(`${PHX_HOST}`)
+        service: control@file
+        middlewares: [symmetry-headers@file]
+        tls:
+          options: default
+configs:
+  static-custom-cert:
+    content: |
+      global:
+        checkNewVersion: false
+        sendAnonymousUsage: false
+      entryPoints:
+        web:
+          address: ":80"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        websecure:
+          address: ":443"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        ping:
+          address: "127.0.0.1:8080"
+      ping:
+        entryPoint: ping
+      providers:
+        file:
+          directory: /etc/traefik/dynamic
+          watch: true
+      log:
+        level: INFO
+        noColor: true
+  static-acme-http:
+    content: |
+      global:
+        checkNewVersion: false
+        sendAnonymousUsage: false
+      entryPoints:
+        web:
+          address: ":80"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        websecure:
+          address: ":443"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        ping:
+          address: "127.0.0.1:8080"
+      ping:
+        entryPoint: ping
+      providers:
+        file:
+          directory: /etc/traefik/dynamic
+          watch: true
+      certificatesResolvers:
+        symmetry:
+          acme:
+            email: "${SYMMETRY_TRAEFIK_ACME_EMAIL:-}"
+            caServer: "${SYMMETRY_TRAEFIK_ACME_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}"
+            storage: /data/acme.json
+            httpChallenge:
+              entryPoint: web
+      log:
+        level: INFO
+        noColor: true
+  static-acme-dns:
+    content: |
+      global:
+        checkNewVersion: false
+        sendAnonymousUsage: false
+      entryPoints:
+        web:
+          address: ":80"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        websecure:
+          address: ":443"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        ping:
+          address: "127.0.0.1:8080"
+      ping:
+        entryPoint: ping
+      providers:
+        file:
+          directory: /etc/traefik/dynamic
+          watch: true
+      certificatesResolvers:
+        symmetry:
+          acme:
+            email: "${SYMMETRY_TRAEFIK_ACME_EMAIL:-}"
+            caServer: "${SYMMETRY_TRAEFIK_ACME_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}"
+            storage: /data/acme.json
+            dnsChallenge:
+              provider: "${SYMMETRY_TRAEFIK_DNS_PROVIDER:-cloudflare}"
+      log:
+        level: INFO
+        noColor: true
+  static-tailscale:
+    content: |
+      global:
+        checkNewVersion: false
+        sendAnonymousUsage: false
+      entryPoints:
+        web:
+          address: ":80"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        websecure:
+          address: ":443"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        ping:
+          address: "127.0.0.1:8080"
+      ping:
+        entryPoint: ping
+      providers:
+        file:
+          directory: /etc/traefik/dynamic
+          watch: true
+      certificatesResolvers:
+        symmetry:
+          tailscale: {}
+      log:
+        level: INFO
+        noColor: true
+  # custom-cert and both ACME modes share one router set: their certificate source is the TLS
+  # store (mounted certificate map or defaultGeneratedCert), never the router.
+  routers-custom-cert:
+    content: *traefik_routers
+  routers-acme-http:
+    content: *traefik_routers
+  routers-acme-dns:
+    content: *traefik_routers
+  # Traefik's Tailscale provider only discovers domains from routers whose tls.certResolver is
+  # its own resolver name, and it ignores tls.stores.default.defaultGeneratedCert entirely.
+  routers-tailscale:
+    content: |
+      http:
+        routers:
+          https-redirect:
+            entryPoints: [web]
+            rule: Host(`${PHX_HOST}`) && !PathPrefix(`/.well-known/acme-challenge/`)
+            middlewares: [https-redirect@file]
+            service: control@file
+          symmetry:
+            entryPoints: [websecure]
+            rule: Host(`${PHX_HOST}`)
+            service: control@file
+            middlewares: [symmetry-headers@file]
+            tls:
+              options: default
+              certResolver: symmetry
+  custom-cert:
+    content: |
+      tls:
+        certificates:
+          - certFile: /run/symmetry/tls/tls.crt
+            keyFile: /run/symmetry/tls/tls.key
+  acme-http:
+    content: |
+      tls:
+        stores:
+          default:
+            defaultGeneratedCert:
+              resolver: symmetry
+              domain:
+                main: ${PHX_HOST}
+  acme-dns:
+    content: |
+      tls:
+        stores:
+          default:
+            defaultGeneratedCert:
+              resolver: symmetry
+              domain:
+                main: ${PHX_HOST}
+  tailscale:
+    content: |
+      # Tailscale issues one certificate per router (routers-tailscale sets tls.certResolver) and
+      # pushes it into the default store, so this mode renders no TLS store and no operator
+      # certificate. Traefik rejects a document whose only element is an empty `tls` block.
+
 networks:
   edge:
   backend:
     internal: true
+    ipam:
+      config:
+        - subnet: ${SYMMETRY_BACKEND_SUBNET:-172.30.0.0/24}
   database:
