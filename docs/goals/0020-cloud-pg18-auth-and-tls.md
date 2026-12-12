@@ -55,6 +55,9 @@ It is the first goal in the `0020`–`0023` cloud and deployment-readiness serie
    - Keep existing `MIX_ENV=dev`, `MIX_ENV=test`, `compose.yaml`, and `e2e/compose.e2e.yaml`
      workflows working cleanly without weakening production defaults or guards.
 2. **Pluggable dynamic IAM / short-lived token authentication:**
+   - Dynamic token refresh MUST hook Postgrex per-connection credential resolution (e.g., Ecto
+     `Repo` `configure` callback or Postgrex `{Module, :function, args}` password MFA), NOT
+     one-time boot evaluation in `control/config/runtime.exs`.
    - Support static password authentication (default, backward compatible) alongside a clean
      pluggable dynamic password/token provider for PostgreSQL connections that refreshes
      short-lived credentials before expiry across connection pool churn and reconnects without
@@ -83,6 +86,37 @@ It is the first goal in the `0020`–`0023` cloud and deployment-readiness serie
      `.harness/checks/release-assets.ts`, and `docs/runbooks/deployment.md` so operators have clear
      configuration guidance for managed PostgreSQL 18 across Azure Flexible Server, AWS RDS, GCP
      Cloud SQL, Alibaba Cloud RDS, and Snowflake Postgres.
+5. **Real TLS-enabled PostgreSQL 18 CI test surface:**
+   - `.github/workflows/ci.yml` currently runs the `control` job's `postgres:18` service without
+     SSL enabled, and `.harness/checks/control.ts` runs `mix test` against that service. To avoid
+     weakening TLS verification or deadlocking CI, the executing agent may either enable SSL with
+     an ephemeral certificate mount/configuration on the `ci.yml` `postgres:18` service (preserving
+     plain-TCP compatibility for existing tests where needed), OR run the real TLS-enabled
+     `postgres:18` verification under `--group containers` against an ephemeral TLS-enabled
+     `postgres:18` container paired with loopback `SSLRequest` / TLS handshake and
+     certificate-verification tests under `--group control`.
+
+### Execution Notes & Repository Traps
+
+- **`release-assets.ts` parity rules:** `.harness/checks/release-assets.ts` extracts
+  `control/config/runtime.exs` environment variables via narrow regexes, skips `POSTGRES_*`, and
+  requires every other variable read in `runtime.exs` to be both documented in
+  `.env.production.example` and forwarded in both `control` and `control-migrate` in
+  `compose.production.yaml` (which currently enforces `${DATABASE_URL:?DATABASE_URL is required}`).
+  Update `.harness/checks/release-assets.ts` intentionally when introducing optional split `PG*` /
+  TLS / cloud-auth variables so parity checks stay strict and accurate.
+- **`control.ts` `PRODUCTION_ENV` compatibility:** `MIX_ENV=prod` DB config validation MUST keep
+  `.harness/checks/control.ts` (`control.prod-compile`, `control.auth-surface`, and
+  `control.runtime-guards`, whose `PRODUCTION_ENV` currently omits `DATABASE_URL` and `PG*`)
+  passing cleanly — either by documenting deterministic precedence with the existing `POSTGRES_*`
+  fallback or by explicitly updating `PRODUCTION_ENV` in `.harness/checks/control.ts` if DB config
+  becomes mandatory in `MIX_ENV=prod`.
+- **Erlang/OTP 29 `:ssl` verification semantics:** `verify-full` requires `verify: :verify_peer`,
+  `cacertfile` (or `:public_key.cacerts_get()` for system CAs),
+  `server_name_indication: String.to_charlist(host)`, and
+  `customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]`,
+  whereas `verify-ca` enforces CA chain validation (`verify: :verify_peer` + CA bundle) while
+  explicitly disabling hostname verification.
 
 ### Explicit Non-Goals
 
@@ -98,8 +132,11 @@ It is the first goal in the `0020`–`0023` cloud and deployment-readiness serie
 Verified evidence binds the exact commit under test; every item names the executable proof run
 after the final edit.
 
-1. **TLS modes & CA verification proven against real PostgreSQL 18.** Automated tests in `control`
-   (exercised in CI under `bun run .harness/check.ts --group control`) prove `disable`, `prefer`,
+1. **TLS modes & CA verification proven against real PostgreSQL 18.** Automated tests exercised in
+   CI — either directly in `bun run .harness/check.ts --group control` against a TLS-enabled
+   `postgres:18` service configured in `.github/workflows/ci.yml`, OR via an ephemeral TLS-enabled
+   `postgres:18` container under `bun run .harness/check.ts --group containers` paired with
+   loopback `SSLRequest`/TLS handshake tests under `--group control` — prove `disable`, `prefer`,
    `require`, `verify-ca`, and `verify-full` against a real TLS-enabled PostgreSQL 18 instance with
    an ephemeral CA and server certificate:
    - valid CA + matching hostname succeeds under `verify-full`;
@@ -116,9 +153,9 @@ after the final edit.
      reconnects without restarting `control`;
    - token-provider errors fail closed with actionable, secret-free diagnostics.
 3. **Migration & runtime parity.** An automated test proves `SymmetryControl.Release.migrate()`
-   runs the PostgreSQL 18 baseline migration over enforced TLS (`verify-full` with custom CA) and
-   dynamic auth through the exact same Repo configuration path used by
-   `SymmetryControl.Application`.
+   runs all PostgreSQL 18 migrations (including the v2 baseline under
+   `control/priv/repo/migrations/`) over enforced TLS (`verify-full` with custom CA) and dynamic
+   auth through the exact same Repo configuration path used by `SymmetryControl.Application`.
 4. **Credential redaction & runtime guard integrity.** Automated tests prove passwords, bearer
    tokens, and `DATABASE_URL` userinfo are never emitted in configuration or connection error
    diagnostics, and existing `control.auth-surface` and `control.runtime-guards` checks pass

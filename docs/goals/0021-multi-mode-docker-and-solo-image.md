@@ -41,7 +41,10 @@ and 100% automated container smoke verification in CI.
 5. **Harness & scripting convention.** All JS-ecosystem harness, E2E, and release verification
    scripts MUST be strict TypeScript on Bun (`bun test` / `bun run .harness/check.ts` with
    `tsconfig.harness.json`); add no new `.sh`, `.js`, or `.mjs` harness/E2E/release scripts. Every
-   hand-written maintained source file MUST stay `<= 1,000 LOC`.
+   hand-written maintained source file MUST stay `<= 1,000 LOC`. (This no-`.sh` ban applies to
+   JS-ecosystem harness/E2E/release scripts; inside `docker/solo.Dockerfile`, prefer a small
+   compiled PID 1 supervisor binary such as Go or another clean non-shell supervisor over a shell
+   script; a minimal POSIX entrypoint is permitted only if a compiled supervisor is not chosen.)
 
 ### Material Functional Boundaries
 
@@ -51,11 +54,24 @@ and 100% automated container smoke verification in CI.
      `docker/control.Dockerfile`'s hardening posture).
    - Requires only **1 persistent volume** (e.g., `/var/lib/symmetry` or equivalent single mount)
      holding the PostgreSQL 18 data directory and any container-local persistent state.
+   - **PG 18 `PGDATA` layout & non-root volume ownership:** Pre-create the single persistent volume
+     mount point (e.g., `/var/lib/symmetry`) and its `0700` `PGDATA` subdirectory using a PG 18
+     major-version layout (e.g., `/var/lib/symmetry/pgdata/18`, avoiding the PG 18+
+     `/var/lib/postgresql/data` mount-root layout pitfall) owned by the deterministic non-root
+     runtime UID/GID (`65532:65532`) inside the image so fresh Docker named volumes inherit
+     non-root ownership and initialize out-of-the-box without root-at-runtime privilege escalation.
    - Cold start idempotently initializes PostgreSQL 18 when the volume is empty, starts PostgreSQL
      18 bound strictly to container-local loopback / Unix socket (never listening on external
      interfaces or publishing port 5432), automatically executes
      `SymmetryControl.Release.migrate()`, and launches `symmetry_control` on `PORT` (default
      `4000`).
+   - **Internal PG 18 auth & `DATABASE_URL` wiring:** Configure container-local PostgreSQL 18
+     authentication cleanly (e.g., local Unix socket `peer`/`trust` auth or a random loopback
+     password generated on cold init and stored inside the single volume with `0600` permissions)
+     and wire the corresponding internal `DATABASE_URL` / connection config into
+     `SymmetryControl.Release.migrate()` and `symmetry_control` without requiring operator DB
+     secrets, without leaking secrets to logs, and without breaking Goal `0020` or
+     `control/config/runtime.exs` validation.
    - Subsequent starts on an existing volume reuse the persisted cluster without re-initializing or
      wiping data, still running idempotent `SymmetryControl.Release.migrate()` before serving
      traffic.
@@ -111,7 +127,8 @@ after the final edit.
    single persistent Docker volume:
    - **Cold boot:** container initializes PG 18, runs `SymmetryControl.Release.migrate()`, and
      becomes healthy (`docker inspect` health status + `GET /healthz` returning `status: "ok"` and
-     current package version);
+     the package version read dynamically from `control/mix.exs` rather than hardcoding
+     `"0.2.0"`);
    - **HTTP & security surface:** `GET /portal` returns `200` with built JS/CSS assets of expected
      MIME types, `POST /api/v1/runs` returns `410 protocol_retired`, `GET /api/v2/auth/config`
      matches configured Entra IDs, and PostgreSQL is unreachable from outside the container;

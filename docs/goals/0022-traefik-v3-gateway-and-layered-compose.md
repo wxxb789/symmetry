@@ -47,8 +47,13 @@ before activation.
      every response;
    - WebSocket upgrade forwarding for `/socket` without buffering;
    - accurate `X-Forwarded-Proto: https` forwarding aligned with `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`
-     so GitHub and Azure DevOps webhook transport checks succeed through Traefik while still
-     rejecting spoofed headers from untrusted peers.
+     so **Azure DevOps** webhook transport-security checks (`ingest_azure/3` in
+     `control/lib/symmetry_control/webhooks.ex`) succeed through Traefik while still rejecting
+     spoofed headers from untrusted peers, and untouched raw-body forwarding so **GitHub** webhook
+     HMAC-SHA256 verification (`ingest_github/2`) validates cleanly;
+   - **forbid `forwardedHeaders.insecure: true`** on Traefik entryPoints so external clients cannot
+     spoof `X-Forwarded-Proto` or other forwarded headers (trust upstream forwarded headers only
+     from explicitly configured CIDRs when nested behind another proxy).
 4. **PostgreSQL 18 strictly preserved & PGlite dropped:** Layered Compose modes work with real
    PostgreSQL 18 (`external-pg`, `bundled-pg`, and `solo`); never downgrade PG or add PGlite.
 5. **Zero-human automated verification & harness conventions:** All validation and container smoke
@@ -85,9 +90,9 @@ Before activation, tighten these provisional criteria into a standalone `Done wh
      `Host`/SNI;
    - `/healthz`, `/portal` (with all five security headers and asset MIME types), WebSocket
      `/socket` upgrade reachability, and `410 protocol_retired` on `/api/v1/*`;
-   - webhook ingress accepts `X-Forwarded-Proto: https` when forwarded from Traefik's trusted
-     proxy CIDR (`SYMMETRY_WEBHOOK_TRUSTED_PROXIES`) and still rejects spoofed headers from
-     untrusted peers.
+   - Azure DevOps webhook ingress accepts `X-Forwarded-Proto: https` when forwarded from Traefik's
+     trusted proxy CIDR (`SYMMETRY_WEBHOOK_TRUSTED_PROXIES`) while rejecting spoofed headers from
+     untrusted peers (and Traefik entryPoints never set `forwardedHeaders.insecure: true`).
 3. **All four TLS mode configurations load cleanly in Traefik `v3.8.2`.** Automated checks verify
    Traefik `v3.8.2` parses and initializes the static/dynamic configuration for `acme-http`,
    `acme-dns`, `tailscale`, and `custom-cert` with zero config errors (without requiring live
@@ -97,10 +102,12 @@ Before activation, tighten these provisional criteria into a standalone `Done wh
    running), serves `/healthz` and `/portal` over loopback, and enforces the documented
    `SYMMETRY_WEBHOOK_TRUSTED_PROXIES` contract.
 5. **Release audit, docs & repo gates pass.** `.env.production.example`,
-   `.harness/checks/release-assets.ts`, `scripts/release/live-entra-smoke.ts` (if affected by
-   compose/edge changes), and `docs/runbooks/deployment.md` stay fully consistent;
-   `bun run .harness/check.ts --group release`, `--group hygiene`, and `--group containers` pass;
-   every hand-written maintained source file stays `<= 1,000 LOC`.
+   `.harness/checks/release-assets.ts`, `scripts/release/live-entra-smoke.ts`,
+   `.harness/tests/live-entra-smoke.test.ts` (updating required-key validation when Traefik
+   replaces static `SYMMETRY_TLS_CERT_FILE`/`SYMMETRY_TLS_KEY_FILE` as universally required keys),
+   and `docs/runbooks/deployment.md` stay fully consistent; `bun run .harness/check.ts --group
+   release`, `--group hygiene`, and `--group containers` pass; every hand-written maintained source
+   file stays `<= 1,000 LOC`.
 
 ## Open Questions & Refinement Needed Before Activation
 

@@ -44,11 +44,15 @@ of `0020`–`0022` and update `Status:` to `ready` before activation.
      `GET /healthz/live` (process/VM liveness, independent of DB availability) and
      `GET /healthz/ready` (verifying PostgreSQL 18 readiness), while preserving backward-compatible
      `GET /healthz` for Compose, `e2e/`, and existing monitors; wire `livenessProbe` and
-     `readinessProbe` in the chart.
+     `readinessProbe` in the chart, and confirm Bandit/Phoenix binds on all interfaces
+     (`{0, 0, 0, 0}` / dual-stack as configured) so kubelet probes and Service traffic reach pods
+     cleanly.
    - **`dns_cluster` headless Service:** wire `DNSCluster` into `control` when `DNS_CLUSTER_QUERY`
      is configured (disabled/`:ignore` by default outside Kubernetes) and include a headless
-     `Service` (`clusterIP: None`) in the chart for multi-replica Phoenix `PubSub` / `Presence`
-     discovery.
+     `Service` (`clusterIP: None`) plus Erlang distribution runtime plumbing
+     (`RELEASE_DISTRIBUTION=name`, `RELEASE_NODE` derived via Kubernetes Downward API
+     `status.podIP` or pod FQDN, and Secret-backed `RELEASE_COOKIE`) in the chart for
+     multi-replica Phoenix `PubSub` / `Presence` discovery.
    - **Standard `Ingress` + optional Traefik annotations:** render standard
      `networking.k8s.io/v1` `Ingress` with configurable `ingressClassName`, TLS secret refs, and
      pluggable annotations (including optional Traefik v3 annotations consistent with Goal `0022`),
@@ -114,8 +118,9 @@ Before activation, tighten these provisional criteria into a standalone `Done wh
      the Deployment's DB env, Secret refs, ServiceAccount, pod labels, and sidecar/volume hooks;
    - `Deployment` configures `/healthz/live` and `/healthz/ready` probes and non-root `65532:65532`
      security context (`allowPrivilegeEscalation: false`, dropped capabilities);
-   - headless `Service` (`clusterIP: None`) and `DNS_CLUSTER_QUERY` wire cleanly when clustering is
-     enabled;
+   - headless `Service` (`clusterIP: None`), `DNS_CLUSTER_QUERY`, and Erlang distribution plumbing
+     (`RELEASE_DISTRIBUTION=name`, Downward-API `RELEASE_NODE`, Secret-backed `RELEASE_COOKIE`)
+     wire cleanly when clustering is enabled;
    - `Ingress` renders valid `networking.k8s.io/v1` manifests with and without optional Traefik
      annotations, and omits `Ingress` cleanly when disabled.
 4. **CI parity & operator documentation.** `.github/workflows/ci.yml` executes the Helm harness
@@ -140,8 +145,10 @@ to `ready`:
    group (such as `release`) or become a dedicated `helm` / `kubernetes` group with its own CI job
    in `.github/workflows/ci.yml` (maintaining 1:1 `hygiene.ci-parity`).
 4. **Multi-replica Oban & Erlang distribution details:** Confirm `Oban` peer election behavior
-   (`Oban.Peers.Postgres` vs. global) and Erlang cookie Secret requirements when `replicaCount > 1`
-   with `dns_cluster` enabled.
+   (`Oban.Peers.Postgres` vs. global), Erlang distribution runtime plumbing
+   (`RELEASE_DISTRIBUTION=name`, Downward-API `RELEASE_NODE` via `status.podIP` or pod FQDN,
+   Secret-backed `RELEASE_COOKIE`), and Bandit/Phoenix bind IP (`{0, 0, 0, 0}` / dual-stack) for
+   kubelet probes when `replicaCount > 1` with `dns_cluster` enabled.
 5. **Chart distribution scope:** Decide whether this goal keeps `deploy/helm/symmetry/` in-repo
    only or also extends `.github/workflows/release.yml` to push an OCI Helm chart artifact to
    `oci://ghcr.io/wxxb789/charts/symmetry` on `v*` tags.
