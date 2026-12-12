@@ -27,6 +27,7 @@ __pycache__/
 .env.*
 !.env.example
 !.env.production.example
+!.env.solo.example
 *.local
 *.local.*
 

@@ -7,6 +7,34 @@ release.
 
 ## [Unreleased]
 
+### Added — multi-mode Docker packaging and `symmetry-solo`
+
+- `docker/solo.Dockerfile` builds `ghcr.io/wxxb789/symmetry-solo`: real PostgreSQL 18 plus the
+  production control release in one container behind one `/var/lib/symmetry` volume, with a Go
+  PID 1 supervisor (idempotent cluster init, migrations before serving, ordered SIGTERM shutdown,
+  fail-closed child crashes) and a healthcheck covering PostgreSQL and `/healthz`.
+- `compose.solo.yaml` with `.env.solo.example`, plus the `compose.bundled.yaml` overlay, document
+  the solo, bundled-PostgreSQL 18 and external-PostgreSQL 18 deployment modes; the deployment
+  runbook compares all three.
+- The release workflow publishes `ghcr.io/wxxb789/symmetry-solo`, and CI builds the image and runs
+  the zero-human lifecycle smoke: cold boot, `/healthz` version from `control/mix.exs`, portal
+  assets, `410 protocol_retired`, Entra auth config, loopback-only PostgreSQL, durable data across
+  `docker stop`/`start`/recreate, and non-zero exits when either managed child dies.
+
+### Fixed — `symmetry-solo` shutdown and first-boot durability
+
+- The solo release starts with `RELEASE_DISTRIBUTION=none`: nothing listens on `4369`, the node
+  cookie cannot open a remote shell, no reparented `epmd` daemon delays shutdown, and graceful
+  stops log a stable `solo: shutdown complete` line before exiting 0 within Docker's default
+  stop grace period.
+- `initdb` now runs in a staging directory that is renamed into place only after success, so an
+  interrupted first boot discards the partial cluster instead of leaving a `PG_VERSION`-bearing
+  volume that later boots would adopt.
+- `SIGTERM`/`SIGINT` during migrations stops the migration child first and then PostgreSQL in
+  dependency order; managed children run in their own process group, and a child that has to be
+  killed makes the container exit non-zero.
+- `compose.solo.yaml` sets `stop_grace_period: 60s` for the ordered shutdown.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added — Symmetry v2 baseline

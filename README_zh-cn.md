@@ -137,6 +137,7 @@ Symmetry v2 使用**零密钥 Microsoft Entra ID**：
 - `symmetryd_<version>_linux_amd64.tar.gz`、`symmetryd_<version>_darwin_arm64.tar.gz`、`symmetryd_<version>_windows_amd64.zip`，以及 `SHA256SUMS`。
 - `ghcr.io/wxxb789/symmetry-control:<version>` —— 生产控制平面镜像。
 - `ghcr.io/wxxb789/symmetryd:<version>` —— 守护进程镜像（默认执行 `status`）。
+- `ghcr.io/wxxb789/symmetry-solo:<version>` —— 真实 PostgreSQL 18 与控制平面同处一个容器、共用同一个持久卷（稳定标签附带 `:latest`）。
 
 `workflow_dispatch` 执行同样的构建但不发布。运行下载的守护进程归档前请先校验：
 
@@ -190,9 +191,21 @@ go run ./cmd/symmetryd status
 
 `symmetryd` 的单写者 SQLite WAL 状态位于 `$XDG_STATE_HOME/symmetry/v2/state.db`（Windows：`%LOCALAPPDATA%\symmetry\v2\state.db`）。明文 HTTP 控制 URL 仅允许 loopback。90 天 `instance_token` 保存在 OS 凭据存储中（Windows Credential Manager、macOS Keychain 或 Linux Secret Service；无头 CI 只有在设置 `SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1` 时才可使用 `0600` 文件存储）。崩溃后可运行 `symmetryd recover`，针对持久化的 control URL 重放持久回执。
 
-### 生产拓扑
+### 生产部署模式
 
-`compose.production.yaml` 是生产拓扑：Nginx 是唯一对外服务，在 `${SYMMETRY_HTTP_PORT}` / `${SYMMETRY_HTTPS_PORT}` 上终止 TLS，控制平面保持在私有 Docker 网络中。PostgreSQL 18 由部署方通过 `DATABASE_URL` 提供。
+三个 Compose 入口共享同一个控制平面 release 与同一个真实 PostgreSQL 18 引擎：
+
+- **单容器（Solo）**（`compose.solo.yaml`）：一个 `symmetry-solo` 容器内置 PostgreSQL 18，只需一个持久卷，适合单机与小团队。
+- **内置 PostgreSQL 18**（`compose.production.yaml` + `compose.bundled.yaml`）：生产容器组合外加 `postgres:18.6-alpine` 服务及其数据卷。
+- **外部 PostgreSQL 18**（`compose.production.yaml`）：生产容器通过 `DATABASE_URL` 或拆分 `PG*` 变量连接部署方提供的 PostgreSQL 18。
+
+```sh
+# 单容器：一个容器、一个持久卷
+cp .env.solo.example .env.solo   # 替换所有占位值
+docker compose -f compose.solo.yaml --env-file .env.solo up -d --build
+```
+
+`compose.production.yaml` 是完整生产拓扑：Nginx 是唯一对外服务，在 `${SYMMETRY_HTTP_PORT}` / `${SYMMETRY_HTTPS_PORT}` 上终止 TLS，控制平面保持在私有 Docker 网络中。PostgreSQL 18 由部署方通过 `DATABASE_URL` 提供，或由内置覆盖文件启动。
 
 ```sh
 cp .env.production.example .env.production
@@ -200,6 +213,10 @@ cp .env.production.example .env.production
 # SYMMETRY_PUBLIC_ORIGIN、ENTRA_*、Cloak 密钥与 TLS 路径
 docker compose -f compose.production.yaml --env-file .env.production config
 docker compose -f compose.production.yaml --env-file .env.production up -d --build
+
+# 改为内置 PostgreSQL 18：追加覆盖文件
+docker compose -f compose.production.yaml -f compose.bundled.yaml \
+  --env-file .env.production up -d --build
 ```
 
 `up -d --build` 会从当前检出编译控制平面镜像。将 `SYMMETRY_CONTROL_IMAGE` 设为已发布标签（例如 `ghcr.io/wxxb789/symmetry-control:0.2.0`），并先执行 `docker compose … pull control control-migrate`，即可改为运行发布镜像；随后 `up -d` 不再构建。

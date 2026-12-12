@@ -16,6 +16,7 @@ env:
   REGISTRY: ghcr.io
   CONTROL_IMAGE: ghcr.io/wxxb789/symmetry-control
   DAEMON_IMAGE: ghcr.io/wxxb789/symmetryd
+  SOLO_IMAGE: ghcr.io/wxxb789/symmetry-solo
 
 jobs:
   binaries:
@@ -80,7 +81,7 @@ jobs:
           retention-days: 7
 
   containers:
-    name: containers (control, daemon)
+    name: containers (control, daemon, solo)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -117,9 +118,11 @@ jobs:
           echo "latest=${latest}" >> "$GITHUB_OUTPUT"
           control_tags="${CONTROL_IMAGE}:${version}"
           daemon_tags="${DAEMON_IMAGE}:${version}"
+          solo_tags="${SOLO_IMAGE}:${version}"
           if [ "$latest" = "true" ]; then
             control_tags="${control_tags}"$'\n'"${CONTROL_IMAGE}:latest"
             daemon_tags="${daemon_tags}"$'\n'"${DAEMON_IMAGE}:latest"
+            solo_tags="${solo_tags}"$'\n'"${SOLO_IMAGE}:latest"
           fi
           {
             echo "control_tags<<TAGS"
@@ -127,6 +130,9 @@ jobs:
             echo "TAGS"
             echo "daemon_tags<<TAGS"
             printf '%s\n' "$daemon_tags"
+            echo "TAGS"
+            echo "solo_tags<<TAGS"
+            printf '%s\n' "$solo_tags"
             echo "TAGS"
           } >> "$GITHUB_OUTPUT"
 
@@ -161,6 +167,20 @@ jobs:
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
           cache-from: type=gha,scope=daemon
           cache-to: type=gha,scope=daemon,mode=max
+
+      - name: build and push solo image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: docker/solo.Dockerfile
+          push: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+          tags: ${{ steps.version.outputs.solo_tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+          cache-from: type=gha,scope=solo
+          cache-to: type=gha,scope=solo,mode=max
 
   publish:
     name: publish GitHub Release

@@ -123,6 +123,10 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     at(release, "env", "DAEMON_IMAGE") === "ghcr.io/wxxb789/symmetryd",
     "release.yml does not publish the symmetryd image to GHCR",
   );
+  check(
+    at(release, "env", "SOLO_IMAGE") === "ghcr.io/wxxb789/symmetry-solo",
+    "release.yml does not publish the symmetry-solo image to GHCR",
+  );
   check(at(release, "jobs", "containers", "permissions", "packages") === "write", "release.yml containers need packages: write");
   check(at(release, "jobs", "publish", "permissions", "contents") === "write", "release.yml publish needs contents: write");
 
@@ -136,7 +140,10 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     "release.yml must publish GitHub Releases only from a tag push",
   );
   const imageBuilds = releaseSteps.filter(({ step }) => text(step.uses).startsWith("docker/build-push-action"));
-  check(imageBuilds.length === 2, `release.yml must build the control and daemon images, found ${imageBuilds.length}`);
+  check(
+    imageBuilds.length === 3,
+    `release.yml must build the control, daemon and solo images, found ${imageBuilds.length}`,
+  );
   const builtDockerfiles = imageBuilds.map(({ step }) => text(at(step, "with", "file")));
   for (const { jobID, step } of imageBuilds) {
     const push = text(at(step, "with", "push"));
@@ -145,11 +152,32 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
       `release.yml ${jobID}/${text(step.name) || "image"} must push images only from a tag push, found push: ${push}`,
     );
   }
-  for (const dockerfile of ["docker/control.Dockerfile", "docker/daemon.Dockerfile"]) {
+  for (const dockerfile of ["docker/control.Dockerfile", "docker/daemon.Dockerfile", "docker/solo.Dockerfile"]) {
     check(builtDockerfiles.includes(dockerfile), `release.yml does not build ${dockerfile}`);
   }
+  const imageTagOutputs: Record<string, string> = {
+    "docker/control.Dockerfile": "control_tags",
+    "docker/daemon.Dockerfile": "daemon_tags",
+    "docker/solo.Dockerfile": "solo_tags",
+  };
+  for (const [dockerfile, output] of Object.entries(imageTagOutputs)) {
+    const build = imageBuilds.find(({ step }) => text(at(step, "with", "file")) === dockerfile);
+    check(build !== undefined, `release.yml does not build ${dockerfile}`);
+    const tags = text(at(build?.step, "with", "tags"));
+    check(
+      tags.includes(`\${{ steps.version.outputs.${output} }}`),
+      `release.yml ${dockerfile} build must tag from steps.version.outputs.${output}, found ${JSON.stringify(tags)}`,
+    );
+    for (const other of Object.values(imageTagOutputs)) {
+      if (other === output) continue;
+      check(
+        !tags.includes(`steps.version.outputs.${other}`),
+        `release.yml ${dockerfile} build must not read ${other} from another image`,
+      );
+    }
+  }
   const containersRuns = stepRuns(at(release, "jobs", "containers"));
-  for (const imageVar of ["CONTROL_IMAGE", "DAEMON_IMAGE"]) {
+  for (const imageVar of ["CONTROL_IMAGE", "DAEMON_IMAGE", "SOLO_IMAGE"]) {
     check(
       containersRuns.includes(`\${${imageVar}}:\${version}`),
       `release.yml does not tag the ${imageVar} GHCR image with the release version`,
@@ -206,32 +234,40 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     );
   }
 
-  const envExample = read(".env.production.example");
-  const documented = new Map<string, { value: string; commented: boolean }>();
   const envLine = /^\s*#?\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=\s*(.*)$/;
-  for (const line of envExample.split(/\r?\n/)) {
-    const match = envLine.exec(line);
-    if (!match) continue;
-    const name = match[1];
-    if (name === undefined) continue;
-    documented.set(name, { value: (match[2] ?? "").replace(/^["']|["']$/g, ""), commented: /^\s*#/.test(line) });
-  }
+  const parseEnvExample = (relativePath: string): Map<string, { value: string; commented: boolean }> => {
+    const entries = new Map<string, { value: string; commented: boolean }>();
+    for (const line of read(relativePath).split(/\r?\n/)) {
+      const match = envLine.exec(line);
+      if (!match) continue;
+      const name = match[1];
+      if (name === undefined) continue;
+      entries.set(name, { value: (match[2] ?? "").replace(/^["']|["']$/g, ""), commented: /^\s*#/.test(line) });
+    }
+    return entries;
+  };
+  const documented = parseEnvExample(".env.production.example");
 
   const compose = parse("compose.production.yaml");
+  const bundledCompose = parse("compose.bundled.yaml");
+  const soloCompose = parse("compose.solo.yaml");
   const composeVars = new Set<string>();
-  const collectInterpolations = (node: unknown): void => {
+  const soloVars = new Set<string>();
+  const collectInterpolations = (node: unknown, into: Set<string>): void => {
     if (typeof node === "string") {
-      for (const match of node.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)/g)) {
+      for (const match of node.matchAll(/(?<!\$)\$\{([A-Za-z_][A-Za-z0-9_]*)/g)) {
         const name = match[1];
-        if (name !== undefined) composeVars.add(name);
+        if (name !== undefined) into.add(name);
       }
     } else if (Array.isArray(node)) {
-      node.forEach(collectInterpolations);
+      node.forEach((entry) => collectInterpolations(entry, into));
     } else if (isRecord(node)) {
-      Object.values(node).forEach(collectInterpolations);
+      Object.values(node).forEach((entry) => collectInterpolations(entry, into));
     }
   };
-  collectInterpolations(compose);
+  collectInterpolations(compose, composeVars);
+  collectInterpolations(bundledCompose, composeVars);
+  collectInterpolations(soloCompose, soloVars);
 
   for (const name of composeVars) {
     check(documented.has(name), `.env.production.example is missing compose variable ${name}`);
@@ -335,9 +371,113 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     ".env.production.example SYMMETRY_CLOAK_PRIMARY_KEY must be the zero-key placeholder",
   );
 
+  const soloDocumented = parseEnvExample(".env.solo.example");
+  for (const name of soloVars) {
+    check(soloDocumented.has(name), `.env.solo.example is missing compose variable ${name}`);
+  }
+  for (const name of soloDocumented.keys()) {
+    check(soloVars.has(name), `.env.solo.example documents ${name}, which compose.solo.yaml does not read`);
+  }
+  const soloEnvironment = at(soloCompose, "services", "control", "environment");
+  const soloForwards = forwardsIn(soloEnvironment);
+  const databaseOwned = /^(?:DATABASE_URL|PG(?:HOST|PORT|DATABASE|USER|PASSWORD|SSLMODE|SSLROOTCERT)|SYMMETRY_DB_.*|AWS_[A-Z0-9_]+)$/;
+  for (const name of runtimeVars) {
+    if (Object.hasOwn(imageManaged, name) || name.startsWith("POSTGRES_")) continue;
+    if (databaseOwned.test(name)) {
+      check(
+        !isRecord(soloEnvironment) || !Object.hasOwn(soloEnvironment, name),
+        `compose.solo.yaml must not forward ${name}; the solo supervisor owns the bundled database`,
+      );
+      continue;
+    }
+    if (name === "SYMMETRY_DEV_AUTH_BYPASS") {
+      check(!soloForwards(name), "compose.solo.yaml must not forward the development-only SYMMETRY_DEV_AUTH_BYPASS");
+      continue;
+    }
+    if (Object.hasOwn(testOnly, name)) {
+      check(!soloForwards(name), `compose.solo.yaml must not forward the test-only variable ${name}`);
+      continue;
+    }
+    check(soloForwards(name), `compose.solo.yaml control service does not forward ${name}`);
+  }
+  for (const name of [
+    "SYMMETRY_SOLO_IMAGE",
+    "PHX_HOST",
+    "SECRET_KEY_BASE",
+    "SYMMETRY_PUBLIC_ORIGIN",
+    "ENTRA_TENANT_ID",
+    "ENTRA_CLIENT_ID",
+    "SYMMETRY_CLOAK_PRIMARY_KEY_ID",
+    "SYMMETRY_CLOAK_PRIMARY_KEY",
+  ]) {
+    const entry = soloDocumented.get(name);
+    check(entry !== undefined && !entry.commented && entry.value.trim() !== "", `.env.solo.example must set ${name}`);
+  }
+  for (const [name, entry] of soloDocumented) {
+    check(!hostPath.test(entry.value), `.env.solo.example ${name} contains a host-specific path`);
+  }
+  check(
+    soloDocumented.get("ENTRA_TENANT_ID")?.value === "00000000-0000-0000-0000-000000000000" &&
+      soloDocumented.get("ENTRA_CLIENT_ID")?.value === "00000000-0000-0000-0000-000000000000",
+    ".env.solo.example Entra IDs must be placeholders",
+  );
+  check(
+    (soloDocumented.get("SECRET_KEY_BASE")?.value ?? "").includes("change-me"),
+    ".env.solo.example SECRET_KEY_BASE must be a placeholder",
+  );
+  const soloCloakKey = soloDocumented.get("SYMMETRY_CLOAK_PRIMARY_KEY")?.value ?? "";
+  check(
+    Buffer.from(soloCloakKey, "base64").length === 32 && /^A{43}=$/.test(soloCloakKey),
+    ".env.solo.example SYMMETRY_CLOAK_PRIMARY_KEY must be the zero-key placeholder",
+  );
+
+  const soloDockerfile = read("docker/solo.Dockerfile");
+  check(/ARG PG_MAJOR=18\b/.test(soloDockerfile), "docker/solo.Dockerfile must pin PostgreSQL major version 18");
+  check(
+    /ARG PGDG_RING_SHA256=[0-9a-f]{64}\b/.test(soloDockerfile) && /sha256sum -c/.test(soloDockerfile),
+    "docker/solo.Dockerfile must verify the PGDG repository GPG key against a pinned SHA-256 digest",
+  );
+  check(
+    /postgresql-\$\{PG_MAJOR\}/.test(soloDockerfile) && /postgresql-client-\$\{PG_MAJOR\}/.test(soloDockerfile),
+    "docker/solo.Dockerfile must install the PostgreSQL 18 server and client packages",
+  );
+  check(/VOLUME \["\/var\/lib\/symmetry"\]/.test(soloDockerfile), "docker/solo.Dockerfile must declare the single /var/lib/symmetry volume");
+  check(/^USER 65532:65532$/m.test(soloDockerfile), "docker/solo.Dockerfile must run as 65532:65532");
+  check(
+    /HEALTHCHECK[\s\S]*CMD \["\/usr\/local\/bin\/symmetry-solo", "healthcheck"\]/.test(soloDockerfile),
+    "docker/solo.Dockerfile must declare the symmetry-solo healthcheck",
+  );
+  check(/STOPSIGNAL SIGTERM/.test(soloDockerfile), "docker/solo.Dockerfile must stop on SIGTERM");
+
+  for (const file of [
+    "docker/control.Dockerfile",
+    "docker/daemon.Dockerfile",
+    "docker/solo.Dockerfile",
+    "compose.yaml",
+    "compose.production.yaml",
+    "compose.bundled.yaml",
+    "compose.solo.yaml",
+    "e2e/compose.e2e.yaml",
+  ]) {
+    check(!/postgres(?:ql)?[-:]1[567]\b/i.test(read(file)), `${file} must not downgrade PostgreSQL below 18`);
+  }
+  for (const file of [
+    "README.md",
+    "README_zh-cn.md",
+    "docs/runbooks/deployment.md",
+    ".env.production.example",
+    ".env.solo.example",
+    "compose.solo.yaml",
+    "compose.bundled.yaml",
+    "compose.production.yaml",
+    "docker/solo.Dockerfile",
+  ]) {
+    check(!/pglite/i.test(read(file)), `${file} must not reference PGlite; symmetry-solo runs real PostgreSQL 18`);
+  }
+
   return {
     failures,
-    summary: `release assets: OK (${composeVars.size} compose vars, ${runtimeVars.size} runtime vars, ${targets.size} targets)`,
+    summary: `release assets: OK (${composeVars.size} production compose vars, ${soloVars.size} solo compose vars, ${runtimeVars.size} runtime vars, ${targets.size} targets)`,
   };
 }
 
