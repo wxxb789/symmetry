@@ -10,7 +10,7 @@ import { INSPECTOR_DEFAULT, ShellContext } from "../shell/shell-state.ts";
 import { Composer } from "./composer.tsx";
 import { RelayDialog, SwitchAgentDialog } from "./dialogs.tsx";
 import { Inspector, commandNotice, takeoverLabel } from "./inspector.tsx";
-import { profileLabel } from "./rows.tsx";
+import { profileLabel, resolveUserName, type UserNameLookup } from "./rows.tsx";
 import type { WorkroomSource } from "./source.ts";
 import { Timeline } from "./timeline.tsx";
 
@@ -34,6 +34,9 @@ export interface WorkroomMeta {
   readonly gddStageSubjectOid?: string | null;
   readonly activeRuns?: readonly ActiveRunProjection[];
   readonly pendingApprovals?: readonly PendingApprovalProjection[];
+  readonly currentUserName?: string | null;
+  readonly driverUserId?: string | null;
+  readonly driverName?: string | null;
   readonly onRelayConsented?: () => void;
 }
 
@@ -62,24 +65,67 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
   const isDriver = (): boolean => driver()?.driver_user_id === props.userId;
   const claim = createMemo(() => {
     const value = source.view.worktreeClaim();
-    if (typeof value !== "object" || value === null) return null;
-    const rec = value as Record<string, unknown>;
-    const ownerRunId = typeof rec["owner_run_id"] === "string" ? rec["owner_run_id"] : null;
+    const rec = typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
+    const ownerRunId = rec !== null && typeof rec["owner_run_id"] === "string" ? rec["owner_run_id"] : null;
     const holder =
-      typeof rec["owner_agent_profile"] === "string"
+      rec !== null && typeof rec["owner_agent_profile"] === "string"
         ? rec["owner_agent_profile"]
-        : typeof rec["holder_profile"] === "string"
+        : rec !== null && typeof rec["holder_profile"] === "string"
           ? rec["holder_profile"]
           : null;
-    const diffBranch = source.view.diff()?.branch ?? (typeof rec["branch"] === "string" ? rec["branch"] : null);
-    const frozenOid =
+    const diffBranch = source.view.diff()?.branch ?? (rec !== null && typeof rec["branch"] === "string" ? rec["branch"] : null);
+    const headOid =
       source.view.gddStage()?.subject_commit_oid ??
       props.meta.gddStageSubjectOid ??
-      (typeof rec["oid"] === "string" ? rec["oid"] : null);
+      source.view.diff()?.head ??
+      (rec !== null && typeof rec["oid"] === "string" ? rec["oid"] : null);
     if (ownerRunId === null && holder === null) return null;
-    const ref = diffBranch !== null && frozenOid !== null ? ` · ${diffBranch}@${frozenOid.slice(0, 8)}` : diffBranch !== null ? ` · ${diffBranch}` : "";
+    const ref = diffBranch !== null && headOid !== null ? ` · ${diffBranch}@${headOid.slice(0, 7)}` : diffBranch !== null ? ` · ${diffBranch}` : "";
     return { ownerRunId, holder, ref };
   });
+  const userNames = createMemo<UserNameLookup>(
+    () => {
+      const map = new Map<string, string>();
+      for (const member of props.meta.teammates ?? []) {
+        if (member.display_name.trim() !== "") map.set(member.id, member.display_name);
+      }
+      if (props.meta.driverUserId && props.meta.driverName && props.meta.driverName.trim() !== "") {
+        map.set(props.meta.driverUserId, props.meta.driverName);
+      }
+      const selfName = props.meta.currentUserName ?? null;
+      if (selfName !== null && selfName.trim() !== "") map.set(props.userId, selfName);
+      for (const entry of source.view.entries()) {
+        if (entry.type === "event" && entry.event.author_user_id && entry.event.author_display_name && entry.event.author_display_name.trim() !== "") {
+          map.set(entry.event.author_user_id, entry.event.author_display_name);
+        }
+      }
+      return map;
+    },
+    {
+      equals: (prev, next) => {
+        if (prev.size !== next.size) return false;
+        for (const [k, v] of next) {
+          if (prev.get(k) !== v) return false;
+        }
+        return true;
+      },
+    },
+  );
+  const latestRelay = createMemo(() => {
+    const entries = source.view.entries();
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const entry = entries[i];
+      if (entry?.type === "event" && entry.event.kind === "relay_state") {
+        const payload = entry.event.payload;
+        const invited = typeof payload["invited_display_name"] === "string" ? payload["invited_display_name"] : null;
+        const fromName = resolveUserName(entry.event.author_user_id, entry.event.author_display_name, userNames());
+        const state = typeof payload["state"] === "string" ? payload["state"] : "active";
+        return { fromName, invited, state };
+      }
+    }
+    return null;
+  });
+  const showTelemetryRibbon = createMemo(() => claim() !== null || latestRelay() !== null || (props.meta.hostHostname ?? null) !== null);
   const gddStage = source.view.gddStage;
 
   const springReset = (): void => {
@@ -108,7 +154,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
             <Popover controller={modePopover} open={modeOpen()} onOpenChange={setModeOpen}>
               <PopoverTrigger
                 class={[
-                  "inline-flex min-h-9 items-center gap-xs rounded-sm bg-surface-float px-sm text-label-sm milled-bevel hover:text-primary",
+                  "inline-flex h-7 items-center gap-xs rounded-sm bg-surface-float px-sm py-xs text-label-sm milled-bevel transition-colors duration-spring ease-spring hover:border-primary/40 hover:text-primary",
                   auto() ? "text-amber-ink" : "text-on-surface",
                 ]}
                 aria-label={`Execution mode: ${MODE_LABEL[driver()?.execution_mode ?? "co_working"]}`}
@@ -152,7 +198,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
             <Show when={auto() || pause()?.status === "unknown"}>
               <button
                 type="button"
-                class="inline-flex min-h-9 items-center rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary disabled:opacity-60"
+                class="inline-flex h-7 items-center rounded-sm bg-surface-float px-sm py-xs text-label-sm text-on-surface milled-bevel transition-colors duration-spring ease-spring hover:text-primary disabled:opacity-60"
                 disabled={pause()?.status === "pending"}
                 onClick={() => {
                   const current = pause();
@@ -192,20 +238,65 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
             {commandNotice(pause())}
           </p>
         </Show>
-        <Show when={claim()}>
-          {(lock) => (
-            <div class="flex min-h-8 items-center justify-between gap-lg border-b border-hairline bg-amber-tint/70 px-xl">
-              <span class="text-label-sm text-ink-secondary">
-                Connection · <span class="font-medium text-on-surface">{source.state()}</span>
-              </span>
-              <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">
-                Writer lock: <span class="text-primary">{lock().holder ? profileLabel(lock().holder) : `run ${lock().ownerRunId?.slice(0, 8) ?? ""}`}</span>
-                {lock().ref}
-              </span>
-            </div>
-          )}
+        <Show when={showTelemetryRibbon()}>
+          <div class="flex min-h-8 items-center justify-between gap-lg border-b border-hairline bg-amber-tint/70 px-xl">
+            <span class="truncate text-label-sm text-ink-secondary">
+              <Show
+                when={latestRelay()}
+                fallback={
+                  <>
+                    Host worktree ·{" "}
+                    <span class="font-mono text-mono-xs text-on-surface">{props.meta.hostHostname ?? "local daemon"}</span>
+                    <span> · {source.state() === "live" ? "worktree intact" : `connection ${source.state()}`}</span>
+                  </>
+                }
+              >
+                {(relay) => (
+                  <>
+                    In-place relay ·{" "}
+                    <span class="font-medium text-on-surface">
+                      {relay().fromName}
+                      {relay().invited !== null ? ` → ${relay().invited}` : ""}
+                    </span>
+                    <Show when={props.meta.hostHostname}>
+                      {(host) => (
+                        <>
+                          {" "}
+                          (<span class="font-mono text-mono-xs text-on-surface">{host()}</span> · worktree intact)
+                        </>
+                      )}
+                    </Show>
+                  </>
+                )}
+              </Show>
+            </span>
+            <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">
+              <Show
+                when={claim()}
+                fallback={
+                  <>
+                    Connection · <span class="text-on-surface">{source.state()}</span>
+                  </>
+                }
+              >
+                {(lock) => (
+                  <>
+                    Writer lock:{" "}
+                    <span class="text-primary">{lock().holder ? profileLabel(lock().holder) : `run ${lock().ownerRunId?.slice(0, 8) ?? ""}`}</span>
+                    {lock().ref}
+                  </>
+                )}
+              </Show>
+            </span>
+          </div>
         </Show>
-        <Timeline source={source} scrollKey={`workroom:${source.workroomId}`} lens={lens()} />
+        <Timeline
+          source={source}
+          scrollKey={`workroom:${source.workroomId}`}
+          lens={lens()}
+          userNames={userNames()}
+          streamProfile={claim()?.holder ?? null}
+        />
         <Composer
           workroomId={source.workroomId}
           target={profileLabel(claim()?.holder ?? "codex")}
@@ -235,6 +326,7 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
             gddStageSubjectOid={props.meta.gddStageSubjectOid ?? null}
             overviewActiveRuns={props.meta.activeRuns ?? []}
             overviewPendingApprovals={props.meta.pendingApprovals ?? []}
+            userNames={userNames()}
           />
         </div>
       </div>

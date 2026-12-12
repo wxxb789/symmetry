@@ -129,16 +129,20 @@ describe("Goal 0016 Stage 3 Round 4 browser verifications", () => {
 
     // 1) Stale reconciliation GET race: task1 move rejects -> starts silent GET (deferred);
     //    task2 move succeeds -> ACK v2 state="done"; THEN stale silent GET returns task2 v1 state="open".
-    const selects = view.getAllByRole<HTMLSelectElement>("combobox", { name: /State for SYM-/i });
+    const pickOption = async (combo: HTMLElement, optionLabel: string): Promise<void> => {
+      await userEvent.click(combo);
+      await settle(40);
+      await userEvent.click(view.getByRole("option", { name: optionLabel }));
+      await settle(80);
+    };
+    const selects = view.getAllByRole("combobox", { name: /State for SYM-/i });
     const select0 = selects[0];
     const select1 = selects[1];
     expect(select0).toBeDefined();
     expect(select1).toBeDefined();
-    if (select0 !== undefined) await userEvent.selectOptions(select0, "in_progress");
-    await settle(80);
-    if (select1 !== undefined) await userEvent.selectOptions(select1, "done");
-    await settle(80);
-    expect(view.getByRole<HTMLSelectElement>("combobox", { name: /State for SYM-2/i }).value).toBe("done");
+    if (select0 !== undefined) await pickOption(select0, "In Progress");
+    if (select1 !== undefined) await pickOption(select1, "Done");
+    expect(view.getByRole("combobox", { name: /State for SYM-2/i }).dataset["value"]).toBe("done");
 
     staleReconcile.resolve(
       jsonResponse({
@@ -151,12 +155,12 @@ describe("Goal 0016 Stage 3 Round 4 browser verifications", () => {
     );
     await settle(140);
     // Newer acknowledged task2 ("done", v2) MUST survive the stale reconciliation GET!
-    expect(view.getByRole<HTMLSelectElement>("combobox", { name: /State for SYM-2/i }).value).toBe("done");
+    expect(view.getByRole("combobox", { name: /State for SYM-2/i }).dataset["value"]).toBe("done");
 
     // 2) Switch to filter B (state=blocked), whose initial GET fails 503 -> Load more MUST hide
     //    and filter-A's cursor MUST never be submitted under state=blocked!
-    const stateFilter = view.getByRole<HTMLSelectElement>("combobox", { name: "Filter by state" });
-    await userEvent.selectOptions(stateFilter, "blocked");
+    const stateFilter = view.getByRole("combobox", { name: "Filter by state" });
+    await pickOption(stateFilter, "Blocked");
     await settle(160);
     expect(view.queryByRole("button", { name: "Load more tasks" })).toBeNull();
     expect(seenBoardUrls.some((u) => u.includes("state=blocked") && u.includes("cursor=cursor-filter-A"))).toBe(false);
@@ -259,6 +263,8 @@ describe("Goal 0016 Stage 3 Round 4 browser verifications", () => {
     const view = render(() => <Router>{(r) => r.children}</Router>);
     await settle(160);
 
+    await userEvent.click(view.getByRole("button", { name: /^Actions for /i }));
+    await settle(60);
     await userEvent.click(view.getByRole("button", { name: /History \(8\)/i }));
     await settle(120);
     expect(view.container.textContent).toContain("rev 6 · dreamer · proposed · Older paged proposal");

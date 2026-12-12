@@ -5,7 +5,7 @@ import type { ApiResult } from "../lib/api.ts";
 import { logout } from "../lib/auth.ts";
 import { fetchBoard } from "../lib/portal-api.ts";
 import { CommandMenu, type CommandEntry } from "../primitives/command.tsx";
-import { Dialog, DialogShortcut, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
+import { Dialog, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
 import type { ActiveWorkroom } from "./left-rail.tsx";
 import { ShellContext } from "./shell-state.ts";
 
@@ -149,9 +149,9 @@ export function CommandPalette(props: {
         if (target?.isConnected === true) target.focus();
       }}
     >
-      <DialogTrigger class="inline-flex h-9 items-center rounded-xs border border-hairline bg-surface px-xs font-mono text-mono-xs tabular-nums text-ink-secondary hover:text-on-rail">
+      <DialogTrigger class="inline-flex h-6 items-center rounded-xs border border-hairline bg-surface px-xs font-mono text-mono-xs tabular-nums text-ink-secondary transition-colors duration-spring ease-spring hover:text-on-rail">
         <span class="sr-only">Open command palette</span>
-        <DialogShortcut shortcut="mod+k" />
+        <kbd aria-hidden="true">⌘K</kbd>
       </DialogTrigger>
       <DialogSurface title="Command palette" hideTitle initialFocus="input">
         <CommandMenu entries={entries()} onRun={run} onQueryChange={setQuery} placeholder="Type a command or search…" />

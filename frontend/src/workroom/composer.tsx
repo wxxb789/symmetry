@@ -271,10 +271,10 @@ export function Composer(props: {
         </Show>
         <div class="flex items-center justify-between gap-md px-md pb-sm pt-xs">
           <div class="flex items-center gap-sm">
-            <button type="button" class="min-h-9 rounded-xs px-sm font-mono text-mono-xs text-ink-secondary hover:bg-surface hover:text-on-surface" onClick={() => insert("@")}>
+            <button type="button" class="h-7 rounded-xs px-xs font-mono text-mono-xs text-ink-secondary transition-colors duration-spring ease-spring hover:bg-surface hover:text-on-surface" onClick={() => insert("@")}>
               @<span class="sr-only"> mention</span>
             </button>
-            <button type="button" class="min-h-9 rounded-xs px-sm font-mono text-mono-xs text-ink-secondary hover:bg-surface hover:text-on-surface" onClick={() => insert("/skill ")}>
+            <button type="button" class="h-7 rounded-xs px-xs font-mono text-mono-xs text-ink-secondary transition-colors duration-spring ease-spring hover:bg-surface hover:text-on-surface" onClick={() => insert("/skill ")}>
               /skill
             </button>
             <span class="text-ink-muted" aria-hidden="true">
@@ -289,7 +289,7 @@ export function Composer(props: {
               <button
                 type="button"
                 disabled={!canQueue()}
-                class="inline-flex min-h-9 items-center justify-center rounded-sm bg-surface px-sm text-label-sm text-ink-secondary milled-bevel hover:text-on-surface disabled:opacity-50"
+                class="inline-flex h-7 items-center justify-center rounded-sm bg-surface px-sm py-xs text-label-sm text-ink-secondary milled-bevel transition-colors duration-spring ease-spring hover:text-on-surface disabled:opacity-50"
                 onClick={queueSteer}
               >
                 {queued() !== null ? "Steer queued" : "Queue steer"}
@@ -298,7 +298,7 @@ export function Composer(props: {
             <button
               type="submit"
               disabled={status() === "pending"}
-              class="inline-flex min-h-9 items-center justify-center gap-xs rounded-sm bg-primary px-md text-label-sm font-semibold text-on-primary sapphire-sheen hover:opacity-95 disabled:opacity-60"
+              class="inline-flex h-7 items-center justify-center gap-xs rounded-sm bg-primary px-md py-xs text-label-sm font-semibold text-on-primary sapphire-sheen transition-opacity duration-spring ease-spring hover:opacity-95 disabled:opacity-60"
             >
               {status() === "pending" ? "Sending…" : status() === "unknown" ? "Retry send" : "Send ⌘↵"}
             </button>

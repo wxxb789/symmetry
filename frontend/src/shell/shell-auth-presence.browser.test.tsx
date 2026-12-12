@@ -142,11 +142,18 @@ describe("Portal sign-out UI controls", () => {
     render(() => <Router>{(r) => r.children}</Router>);
     await settle();
 
+    const accountTrigger = screen.getByRole("button", { name: new RegExp(`${FIXTURE_USER.display_name}.*account menu`) });
+    await userEvent.click(accountTrigger);
+    await settle();
     const signOutButton = screen.getByRole("button", { name: "Sign out" });
     await userEvent.click(signOutButton);
     await settle();
     expect(onLogout).toHaveBeenCalledTimes(1);
-    expect(signOutButton.hasAttribute("disabled")).toBe(true);
+    await userEvent.click(accountTrigger);
+    await settle();
+    expect(screen.getByRole("button", { name: "Sign out" }).hasAttribute("disabled")).toBe(true);
+    await userEvent.keyboard("{Escape}");
+    await settle();
 
     await userEvent.keyboard("{Control>}k{/Control}");
     await settle();
@@ -157,14 +164,20 @@ describe("Portal sign-out UI controls", () => {
     pending.resolve({ ok: false, error: { kind: "http", status: 502, body: { error: "bad_gateway" } } });
     await settle();
     expect(screen.getByRole("alert").textContent).toContain("Sign-out failed");
-    expect(signOutButton.hasAttribute("disabled")).toBe(false);
+    await userEvent.click(accountTrigger);
+    await settle();
+    expect(screen.getByRole("button", { name: "Sign out" }).hasAttribute("disabled")).toBe(false);
+    await userEvent.keyboard("{Escape}");
+    await settle();
 
     await userEvent.keyboard("{Control>}k{/Control}");
     await settle();
     await userEvent.click(screen.getByText("Sign out"));
     await settle();
     expect(onLogout).toHaveBeenCalledTimes(2);
-    expect(signOutButton.hasAttribute("disabled")).toBe(true);
+    await userEvent.click(accountTrigger);
+    await settle();
+    expect(screen.getByRole("button", { name: "Sign out" }).hasAttribute("disabled")).toBe(true);
   });
 
   it.each(["dark", "light"] as const)("keeps sign-out failure alert visible and accessible when the navigation rail is collapsed (%s)", async (theme) => {
@@ -195,6 +208,8 @@ describe("Portal sign-out UI controls", () => {
     await settle();
     expect(screen.getByRole("button", { name: "Expand navigation rail" }).getAttribute("aria-expanded")).toBe("false");
 
+    await userEvent.click(screen.getByRole("button", { name: new RegExp(`${FIXTURE_USER.display_name}.*account menu`) }));
+    await settle();
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
     await settle();
 
@@ -210,6 +225,33 @@ describe("Portal sign-out UI controls", () => {
     await userEvent.click(screen.getByRole("button", { name: "Dismiss sign-out error" }));
     await settle();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a full display name like Alice Example untruncated in the 224px Left Rail footer", async () => {
+    document.documentElement.dataset["theme"] = "dark";
+    const aliceUser = { id: "u-alice-example", display_name: "Alice Example" };
+    const Router = createRouter({
+      history: memoryHistory("/portal/inbox"),
+      base: "/portal",
+      routes: [
+        {
+          path: "*rest",
+          component: () => (
+            <AppShell user={aliceUser} onlineCount={4} inboxCount={2} workrooms={[]}>
+              <main class="flex-1 p-lg">
+                <h1>Inbox</h1>
+              </main>
+            </AppShell>
+          ),
+        },
+      ],
+    });
+    render(() => <Router>{(r) => r.children}</Router>);
+    await settle();
+
+    const nameEl = screen.getByText("Alice Example");
+    expect(nameEl.clientWidth).toBeGreaterThan(0);
+    expect(nameEl.scrollWidth).toBeLessThanOrEqual(nameEl.clientWidth + 1);
   });
 });
 

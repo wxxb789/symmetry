@@ -779,23 +779,32 @@ describe("Goal 0016 product surfaces browser E2E", () => {
     await settle();
 
     // P2-05: Nested effective vs declared capability matrix + disconnected presence + inert "not required"
-    expect(document.body.textContent).toContain("declared: native_mid_turn");
-    expect(document.body.textContent).toContain("not installed");
     expect(document.body.textContent).toContain("not required");
     expect(document.body.textContent).toContain("1 online · 1 disconnected");
 
-    // P3-19: Keyboard-selectable diagnostics row button switches selected instance
+    // Expand Han's row disclosure to inspect nested effective vs declared capability matrix
+    const hanBtn = document.querySelector<HTMLButtonElement>('button[title*="Han on han-linux-dev01"]');
+    expect(hanBtn).not.toBeNull();
+    if (hanBtn !== null) await userEvent.click(hanBtn);
+    await settle(50);
+    expect(document.body.textContent).toContain("declared: native_mid_turn");
+    expect(document.body.textContent).toContain("not installed");
+
+    // P3-19: Keyboard-selectable diagnostics row button switches expanded instance
     const mayaBtn = document.querySelector<HTMLButtonElement>('button[title*="Maya on maya-ws"]');
     expect(mayaBtn).not.toBeNull();
     if (mayaBtn !== null) await userEvent.click(mayaBtn);
     await settle(50);
     expect(document.body.textContent).toContain("CLI Capability Matrix · maya-ws");
 
-    const approveBtn = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Confirm & Approve");
+    const approveBtn = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Confirm & Sync");
     if (approveBtn !== undefined) await userEvent.click(approveBtn);
     expect(approvedArtifactId).toBe("worktree-gc-prune");
 
-    // P3-19: Inspect Diff dialog opens and returns focus to trigger button on close
+    // P3-19: Open Merge Proposals disclosure, open Inspect Diff dialog, and verify focus returns on close
+    const proposalsSummary = [...document.querySelectorAll("summary")].find((s) => s.textContent.includes("Mixed-Config Merge Proposals"));
+    if (proposalsSummary !== undefined) await userEvent.click(proposalsSummary);
+    await settle(40);
     const inspectBtn = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Inspect Diff");
     expect(inspectBtn).toBeDefined();
     if (inspectBtn !== undefined) await userEvent.click(inspectBtn);

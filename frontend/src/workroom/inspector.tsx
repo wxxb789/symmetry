@@ -1,13 +1,16 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show, untrack } from "solid-js";
 import { createVirtualList } from "../lib/virtualizer.ts";
 import type { ActiveRunProjection, PendingApprovalProjection, PlanItem } from "../lib/wire-schemas.ts";
 import type { CommandEntry } from "../lib/workroom-channel.ts";
 import { Tabs, TabsPanel, UnderlineTabList } from "../primitives/tabs.tsx";
+import { Icon } from "../shell/icons.tsx";
 import { parseUnifiedDiff, type DiffFile, type DiffLine } from "./diff.ts";
 import { extractFidelityReceipt } from "./dialogs.tsx";
-import { authorLabel, profileLabel } from "./rows.tsx";
+import { authorLabel, profileLabel, resolveUserName, type UserNameLookup } from "./rows.tsx";
 import type { WorkroomSource } from "./source.ts";
+
+const DIFF_ROW_HEIGHT = 28;
 
 export function DiffLines(props: { readonly lines: readonly DiffLine[] }): JSX.Element {
   const keys = createMemo(() =>
@@ -28,7 +31,7 @@ export function DiffLines(props: { readonly lines: readonly DiffLine[] }): JSX.E
   // Virtualize large diff files (> 120 lines) so large live patches never mount thousands of DOM nodes.
   const virtual = createVirtualList({
     keys,
-    estimateSize: () => 20,
+    estimateSize: () => DIFF_ROW_HEIGHT,
     overscan: 12,
   });
 
@@ -41,7 +44,7 @@ export function DiffLines(props: { readonly lines: readonly DiffLine[] }): JSX.E
             {(line) => (
               <div
                 class={[
-                  "grid grid-cols-[32px_32px_1fr] px-sm",
+                  "grid h-7 grid-cols-[32px_32px_1fr] items-center px-sm",
                   {
                     "bg-emerald-tint text-emerald": line.kind === "add",
                     "bg-rose-tint text-rose": line.kind === "remove",
@@ -69,7 +72,7 @@ export function DiffLines(props: { readonly lines: readonly DiffLine[] }): JSX.E
                     {(item) => (
                       <div
                         class={[
-                          "grid h-5 grid-cols-[32px_32px_1fr] px-sm",
+                          "grid h-7 grid-cols-[32px_32px_1fr] items-center px-sm",
                           {
                             "bg-emerald-tint text-emerald": item().kind === "add",
                             "bg-rose-tint text-rose": item().kind === "remove",
@@ -93,25 +96,51 @@ export function DiffLines(props: { readonly lines: readonly DiffLine[] }): JSX.E
   );
 }
 
-function DiffCard(props: { readonly file: DiffFile; readonly frozenOid: string | null }): JSX.Element {
+function DiffCard(props: {
+  readonly file: DiffFile;
+  readonly oid: string | null;
+  readonly defaultOpen: boolean;
+}): JSX.Element {
+  const [expanded, setExpanded] = createSignal(untrack(() => props.defaultOpen));
+  const firstHunk = (): string | null => props.file.lines.find((line) => line.kind === "hunk")?.text ?? null;
+  const bodyLines = (): readonly DiffLine[] => {
+    const firstIdx = props.file.lines.findIndex((line) => line.kind === "hunk");
+    return firstIdx === 0 ? props.file.lines.slice(1) : props.file.lines;
+  };
   return (
-    <div class="overflow-hidden rounded bg-code-well milled-bevel dual-shadow">
-      <div class="flex items-center justify-between gap-sm border-b border-hairline bg-surface-float/60 px-md py-sm">
+    <div class={["overflow-hidden rounded milled-bevel", expanded() ? "bg-code-well dual-shadow" : "bg-surface-float/80"]}>
+      <button
+        type="button"
+        aria-expanded={expanded() ? "true" : "false"}
+        class={[
+          "flex w-full items-center justify-between gap-sm px-md py-sm text-left transition-colors duration-spring ease-spring hover:bg-surface-float",
+          expanded() ? "border-b border-hairline bg-surface-float/60" : "",
+        ]}
+        onClick={() => setExpanded((prev) => !prev)}
+      >
         <span class="truncate font-mono text-mono-xs text-on-surface">{props.file.path}</span>
         <span class="shrink-0 font-mono text-mono-xs tabular-nums">
           <span class="text-emerald">+{props.file.added}</span> <span class="text-rose">−{props.file.removed}</span>
         </span>
-      </div>
-      <Show when={props.frozenOid}>
-        {(oid) => (
-          <div class="flex justify-end border-b border-hairline bg-surface/50 px-md py-xs font-mono text-mono-xs tabular-nums text-emerald">
-            Frozen GDD OID {oid().slice(0, 12)}
+      </button>
+      <Show when={expanded()}>
+        <Show when={firstHunk() !== null || props.oid !== null}>
+          <div class="flex items-center justify-between gap-sm border-b border-hairline bg-surface/50 px-md py-xs font-mono text-mono-xs tabular-nums">
+            <span class="truncate text-ink-secondary">{firstHunk() ?? "@@ unified diff @@"}</span>
+            <Show when={props.oid}>
+              {(oid) => (
+                <span class="inline-flex shrink-0 items-center gap-xs text-emerald">
+                  <Icon name="checkCircle" size={13} />
+                  OID {oid().slice(0, 7)}
+                </span>
+              )}
+            </Show>
           </div>
-        )}
+        </Show>
+        <div class="overflow-x-auto font-mono text-mono-xs leading-5 tabular-nums">
+          <DiffLines lines={bodyLines()} />
+        </div>
       </Show>
-      <div class="overflow-x-auto font-mono text-mono-xs leading-5 tabular-nums">
-        <DiffLines lines={props.file.lines} />
-      </div>
     </div>
   );
 }
@@ -185,6 +214,7 @@ export function Inspector(props: {
   readonly gddStageSubjectOid?: string | null;
   readonly overviewActiveRuns?: readonly ActiveRunProjection[];
   readonly overviewPendingApprovals?: readonly PendingApprovalProjection[];
+  readonly userNames?: UserNameLookup;
 }): JSX.Element {
   const view = (): WorkroomSource["view"] => props.source.view;
 
@@ -199,7 +229,7 @@ export function Inspector(props: {
   });
 
   const gddStage = createMemo(() => view().gddStage());
-  const frozenOid = createMemo(() => gddStage()?.subject_commit_oid ?? props.gddStageSubjectOid ?? null);
+  const displayOid = createMemo(() => gddStage()?.subject_commit_oid ?? props.gddStageSubjectOid ?? authoritativeDiff()?.head ?? null);
 
   const planCommand = createMemo(() => view().commands().findLast((c) => c.kind === "update_plan_item"));
   const pendingPlanByKey = createMemo(() => {
@@ -250,7 +280,9 @@ export function Inspector(props: {
     if (props.tab !== "participants") return [] as [string, string][];
     const seen = new Map<string, string>();
     for (const entry of view().entries()) {
-      if (entry.type === "event" && entry.event.author_kind !== "system") seen.set(authorLabel(entry.event), entry.event.author_kind);
+      if (entry.type === "event" && entry.event.author_kind !== "system") {
+        seen.set(authorLabel(entry.event, props.userNames), entry.event.author_kind);
+      }
     }
     return [...seen.entries()].slice(-12);
   });
@@ -274,7 +306,7 @@ export function Inspector(props: {
         return [
           {
             seq: e.seq,
-            author: authorLabel(e),
+            author: authorLabel(e, props.userNames),
             sessionId: e.archive_session_id,
             incarnation: e.archive_incarnation_seq,
             turnSeq: e.archive_turn_seq,
@@ -415,26 +447,11 @@ export function Inspector(props: {
           </TabsPanel>
 
           <TabsPanel value="diff" class="flex flex-col gap-md p-lg">
-            <Show when={authoritativeDiff()}>
-              {(d) => (
-                <div class="flex flex-wrap items-baseline justify-between gap-sm rounded bg-surface-float px-md py-sm font-mono text-mono-xs tabular-nums milled-bevel">
-                  <span class="text-on-surface">
-                    {d().branch || "detached"} · {d().head ? d().head?.slice(0, 10) : "no head"}
-                  </span>
-                  <span class={d().dirty ? "text-amber-ink" : "text-emerald"}>
-                    {d().dirty ? `${String(d().changed_paths ?? diffs().length)} dirty paths` : "clean"}
-                  </span>
-                </div>
-              )}
-            </Show>
-            <Show when={authoritativeDiff()?.diff_stat}>
-              {(stat) => <pre class="overflow-x-auto rounded bg-code-well p-sm font-mono text-mono-xs text-ink-secondary milled-bevel">{stat()}</pre>}
-            </Show>
             <Show
               when={diffs().length > 0}
               fallback={<p class="text-body-sm text-ink-secondary">No authoritative worktree patch reported by the host daemon.</p>}
             >
-              <For each={diffs()}>{(file) => <DiffCard file={file} frozenOid={frozenOid()} />}</For>
+              <For each={diffs()}>{(file, index) => <DiffCard file={file} oid={displayOid()} defaultOpen={index() === 0} />}</For>
             </Show>
           </TabsPanel>
 
@@ -557,7 +574,8 @@ export function Inspector(props: {
               <div class="flex items-baseline justify-between gap-sm border-t border-hairline pt-sm">
                 <span class="text-ink-secondary">Driver</span>
                 <span class="font-mono text-mono-xs tabular-nums text-on-surface">
-                  {view().driver()?.driver_user_id ?? "none"} · rev {String(view().driver()?.driver_revision ?? 0)}
+                  {view().driver()?.driver_user_id ? resolveUserName(view().driver()?.driver_user_id, null, props.userNames) : "none"} · rev{" "}
+                  {String(view().driver()?.driver_revision ?? 0)}
                 </span>
               </div>
             </div>
@@ -635,9 +653,35 @@ export function Inspector(props: {
         </div>
       </Tabs>
       <div class="frosted-md flex items-center justify-between gap-md border-t border-hairline bg-surface/80 px-lg py-md">
-        <span class="font-mono text-mono-xs tabular-nums text-ink-secondary">
-          {String(diffs().length)} {diffs().length === 1 ? "file" : "files"} in patch · {String(view().keys().length)} rows loaded
+        <span class="truncate font-mono text-mono-xs tabular-nums text-ink-secondary">
+          <Show
+            when={authoritativeDiff()}
+            fallback={
+              <>
+                {String(diffs().length)} {diffs().length === 1 ? "file" : "files"} changed
+              </>
+            }
+          >
+            {(d) => (
+              <>
+                {d().branch || "detached"}
+                {d().head ? `@${d().head?.slice(0, 7) ?? ""}` : ""} ·{" "}
+                {d().dirty ? (
+                  <span class="text-amber-ink">{String(d().changed_paths ?? diffs().length)} dirty paths</span>
+                ) : (
+                  <span class="text-emerald">clean</span>
+                )}
+              </>
+            )}
+          </Show>
         </span>
+        <button
+          type="button"
+          class="inline-flex h-7 shrink-0 items-center rounded-sm bg-surface-float px-sm py-xs text-label-sm text-on-surface milled-bevel transition-colors duration-spring ease-spring hover:text-primary"
+          onClick={() => props.onTab(props.tab === "plan" ? "diff" : "plan")}
+        >
+          {props.tab === "plan" ? "Inspect Diff" : "View Plan"}
+        </button>
       </div>
     </aside>
   );

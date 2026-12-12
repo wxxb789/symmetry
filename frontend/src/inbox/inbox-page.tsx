@@ -121,9 +121,23 @@ export function InboxView(props: InboxViewProps): JSX.Element {
   });
 
   const filtered = createMemo(() => (props.data?.items ?? []).filter((item) => matchesFilter(item, filter())));
+  const filterTabs = createMemo(() => {
+    const counts = props.data?.counts;
+    if (counts === undefined) return FILTERS;
+    const countOf = (value: InboxFilter): number => {
+      if (value === "all") return counts.total;
+      if (value === "attention") return counts.approvals + counts.attention;
+      if (value === "relays") return counts.relays;
+      return counts.conflicts;
+    };
+    return FILTERS.map((entry) => {
+      const n = countOf(entry.value);
+      return { value: entry.value, label: n > 0 ? `${entry.label} (${String(n)})` : entry.label };
+    });
+  });
 
   return (
-    <main class="flex min-w-0 flex-1 flex-col bg-canvas">
+    <main class="flex min-w-0 flex-1 flex-col bg-transparent">
       <header class="frosted-md flex min-h-[52px] items-center justify-between gap-lg border-b border-hairline bg-surface/80 px-xl">
         <div class="flex items-center gap-sm">
           <span class="font-mono text-mono-sm text-ink-secondary">symmetry</span>
@@ -140,7 +154,7 @@ export function InboxView(props: InboxViewProps): JSX.Element {
         <div class="flex items-center gap-sm">
           <Segmented
             label="Inbox filter"
-            items={FILTERS}
+            items={filterTabs()}
             value={filter()}
             onChange={(next) => setSearch({ filter: next === "all" ? undefined : next })}
           />
@@ -148,7 +162,7 @@ export function InboxView(props: InboxViewProps): JSX.Element {
             {(refresh) => (
               <button
                 type="button"
-                class="inline-flex min-h-9 items-center rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary"
+                class="inline-flex h-7 items-center rounded-sm bg-surface-float px-sm py-xs text-label-sm text-on-surface milled-bevel transition-colors duration-spring ease-spring hover:text-primary"
                 onClick={() => refresh()()}
               >
                 Refresh
@@ -171,29 +185,6 @@ export function InboxView(props: InboxViewProps): JSX.Element {
         }}
       >
         <div class="mx-auto flex w-full max-w-[920px] flex-col gap-lg">
-          <Show when={props.data}>
-            {(inbox) => (
-              <div class="grid grid-cols-2 gap-sm sm:grid-cols-4">
-                <div class="rounded bg-surface p-md milled-bevel">
-                  <p class="text-label-xs uppercase text-ink-secondary">Approvals</p>
-                  <p class="mt-xs font-mono text-title-md tabular-nums text-amber-ink">{String(inbox().counts.approvals)}</p>
-                </div>
-                <div class="rounded bg-surface p-md milled-bevel">
-                  <p class="text-label-xs uppercase text-ink-secondary">Attention</p>
-                  <p class="mt-xs font-mono text-title-md tabular-nums text-on-surface">{String(inbox().counts.attention)}</p>
-                </div>
-                <div class="rounded bg-surface p-md milled-bevel">
-                  <p class="text-label-xs uppercase text-ink-secondary">Relays</p>
-                  <p class="mt-xs font-mono text-title-md tabular-nums text-primary">{String(inbox().counts.relays)}</p>
-                </div>
-                <div class="rounded bg-surface p-md milled-bevel">
-                  <p class="text-label-xs uppercase text-ink-secondary">Dreaming Conflicts</p>
-                  <p class="mt-xs font-mono text-title-md tabular-nums text-rose">{String(inbox().counts.conflicts)}</p>
-                </div>
-              </div>
-            )}
-          </Show>
-
           <Show when={props.error}>
             {(msg) => (
               <p role="alert" class="rounded bg-rose-tint p-md text-body-sm text-rose milled-bevel">
@@ -224,7 +215,7 @@ export function InboxView(props: InboxViewProps): JSX.Element {
                       <li>
                         <a
                           href={safeItemHref(item)}
-                          class="flex min-h-14 items-center justify-between gap-md px-lg py-md transition-colors duration-spring ease-spring hover:bg-code-well"
+                          class="spring-row flex min-h-14 items-center justify-between gap-md px-lg py-md hover:bg-code-well"
                         >
                           <div class="flex min-w-0 items-start gap-sm">
                             <span

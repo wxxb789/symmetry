@@ -26,6 +26,7 @@ async function expectSignOut(stack: E2eStack, session: BrowserSession): Promise<
     (response) => response.request().method() === "POST" && pathnameOf(response.url()) === "/portal/api/logout",
     { timeout: LOGOUT_RESPONSE_MS },
   );
+  await session.page.getByRole("button", { name: /, account menu$/ }).click();
   await session.page.getByRole("button", { name: "Sign out" }).click();
   const response = await logout;
   check(response.status() === 204, `POST /portal/api/logout answered ${String(response.status())}, want 204`);
@@ -92,10 +93,10 @@ export async function journeySessionLifecycle(
   const instancesPage = alice.page;
   const instanceRow = instancesPage.locator("tr", { hasText: "e2e-daemon" });
   await instancesPage.goto(`${stack.origin}/portal/instances`);
-  await instancesPage.getByText("presence: live").waitFor();
+  await instancesPage.locator('main[data-presence-status="live"]').waitFor();
   await instancesPage.getByText("1 online · 0 disconnected").waitFor();
   await instancesPage.getByText("Core · 1 online").waitFor();
-  await instanceRow.getByText("online", { exact: true }).waitFor();
+  await instanceRow.getByRole("button", { name: /e2e-daemon \(online\)/ }).waitFor();
   const indicator = instanceRow.locator('span[aria-hidden="true"]').first();
   check((await indicator.getAttribute("class"))?.includes("bg-emerald") === true, "the live instance did not render as online");
   await instancesPage.evaluate(() => {

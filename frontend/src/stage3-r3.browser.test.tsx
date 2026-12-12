@@ -265,6 +265,9 @@ describe("Goal 0016 Stage 3 Round 3 adversarial browser verifications", () => {
     // Pre-commit list loaded onto the NEW `/sessions` root
     expect(document.body.textContent).toContain("PRE_COMMIT_SECRET_NOTE_TITLE");
     // Open history drawer so pre-commit revision history is also cached on the NEW root
+    const menuBtn = [...document.querySelectorAll("button")].find((b) => b.getAttribute("aria-label")?.startsWith("Actions for ") === true);
+    if (menuBtn !== undefined) await userEvent.click(menuBtn);
+    await settle(60);
     const histBtn = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("History (2)"));
     if (histBtn !== undefined) await userEvent.click(histBtn);
     await settle(100);
@@ -585,18 +588,26 @@ describe("Goal 0016 Stage 3 Round 3 adversarial browser verifications", () => {
     expect(document.body.textContent).toContain("Filter A Task");
 
     // Initiate move on Filter A Task (optimistic -> stays pending)
-    const stateSelect = document.querySelector<HTMLSelectElement>('select[aria-label="State for SYM-10"]');
+    const stateSelect = document.querySelector<HTMLElement>('[role="combobox"][aria-label="State for SYM-10"]');
     expect(stateSelect).not.toBeNull();
     if (stateSelect !== null) {
-      await userEvent.selectOptions(stateSelect, "done");
+      await userEvent.click(stateSelect);
+      await settle(40);
+      const doneOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent.trim() === "Done");
+      expect(doneOpt).toBeDefined();
+      if (doneOpt !== undefined) await userEvent.click(doneOpt);
       await settle(40);
     }
 
     // Switch filter dropdown to "done" (Filter B) BEFORE Filter A's PUT rejects!
-    const filterSelect = document.querySelector<HTMLSelectElement>('select[aria-label="Filter by state"]');
+    const filterSelect = document.querySelector<HTMLElement>('[role="combobox"][aria-label="Filter by state"]');
     expect(filterSelect).not.toBeNull();
     if (filterSelect !== null) {
-      await userEvent.selectOptions(filterSelect, "done");
+      await userEvent.click(filterSelect);
+      await settle(40);
+      const doneFilterOpt = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((el) => el.textContent.trim() === "Done");
+      expect(doneFilterOpt).toBeDefined();
+      if (doneFilterOpt !== undefined) await userEvent.click(doneFilterOpt);
       await settle(120);
     }
     expect(document.body.textContent).toContain("Filter B Task");

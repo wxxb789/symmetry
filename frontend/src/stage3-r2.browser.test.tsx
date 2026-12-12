@@ -389,6 +389,10 @@ describe("Goal 0016 Stage 3 Round 2 adversarial browser verifications", () => {
     await settle(100);
     expect(document.body.textContent).toContain("UNCITED_INPUT_DEPENDENCY_LEAK");
 
+    const menuBtn = [...document.querySelectorAll("button")].find((b) => b.getAttribute("aria-label")?.startsWith("Actions for ") === true);
+    expect(menuBtn).toBeDefined();
+    if (menuBtn !== undefined) await userEvent.click(menuBtn);
+    await settle(60);
     const histBtn = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("History (2)"));
     expect(histBtn).toBeDefined();
     if (histBtn !== undefined) await userEvent.click(histBtn);
