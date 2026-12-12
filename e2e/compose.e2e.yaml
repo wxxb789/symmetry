@@ -7,6 +7,8 @@ name: symmetry-e2e
 
 x-control-environment: &control-environment
   DATABASE_URL: postgresql://${E2E_POSTGRES_USER:-symmetry}:${E2E_POSTGRES_PASSWORD:-symmetry}@postgres:5432/${E2E_POSTGRES_DB:-symmetry_e2e}
+  # The isolated E2E postgres serves plain TCP; production defaults to verify-full.
+  PGSSLMODE: "disable"
   PHX_HOST: 127.0.0.1
   PORT: "4000"
   SECRET_KEY_BASE: e2e-only-secret-key-base-0123456789abcdef0123456789abcdef0123456789abcdef

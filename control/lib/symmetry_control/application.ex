@@ -14,6 +14,7 @@ defmodule SymmetryControl.Application do
 
     children =
       [
+        SymmetryControl.DatabaseAuth.Cache,
         SymmetryControl.Repo,
         {Phoenix.PubSub, name: SymmetryControl.PubSub},
         SymmetryControlWeb.Presence,

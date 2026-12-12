@@ -6,7 +6,7 @@ end
 
 config :symmetry_control, SymmetryControlWeb.Endpoint, http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
-if config_env() != :test do
+if config_env() == :dev do
   config :symmetry_control, SymmetryControl.Repo,
     username: System.get_env("POSTGRES_USER", "postgres"),
     password: System.get_env("POSTGRES_PASSWORD", "postgres"),
@@ -21,11 +21,37 @@ blank_to_nil = fn
 end
 
 if config_env() == :prod do
-  config :symmetry_control, SymmetryControl.Repo, pool_size: String.to_integer(System.get_env("POOL_SIZE", "10"))
+  database_environment = %{
+    "DATABASE_URL" => System.get_env("DATABASE_URL"),
+    "PGHOST" => System.get_env("PGHOST"),
+    "PGPORT" => System.get_env("PGPORT"),
+    "PGDATABASE" => System.get_env("PGDATABASE"),
+    "PGUSER" => System.get_env("PGUSER"),
+    "PGPASSWORD" => System.get_env("PGPASSWORD"),
+    "PGSSLMODE" => System.get_env("PGSSLMODE"),
+    "PGSSLROOTCERT" => System.get_env("PGSSLROOTCERT"),
+    "SYMMETRY_DB_AUTH_PROVIDER" => System.get_env("SYMMETRY_DB_AUTH_PROVIDER"),
+    "SYMMETRY_DB_TOKEN_FILE" => System.get_env("SYMMETRY_DB_TOKEN_FILE"),
+    "SYMMETRY_DB_TOKEN_URL" => System.get_env("SYMMETRY_DB_TOKEN_URL"),
+    "SYMMETRY_DB_AZURE_TENANT_ID" => System.get_env("SYMMETRY_DB_AZURE_TENANT_ID"),
+    "SYMMETRY_DB_AZURE_CLIENT_ID" => System.get_env("SYMMETRY_DB_AZURE_CLIENT_ID"),
+    "SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE" => System.get_env("SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE"),
+    "SYMMETRY_DB_AZURE_IMDS_URL" => System.get_env("SYMMETRY_DB_AZURE_IMDS_URL"),
+    "SYMMETRY_DB_AZURE_AUTHORITY_URL" => System.get_env("SYMMETRY_DB_AZURE_AUTHORITY_URL"),
+    "AWS_ACCESS_KEY_ID" => System.get_env("AWS_ACCESS_KEY_ID"),
+    "AWS_SECRET_ACCESS_KEY" => System.get_env("AWS_SECRET_ACCESS_KEY"),
+    "AWS_SESSION_TOKEN" => System.get_env("AWS_SESSION_TOKEN"),
+    "AWS_REGION" => System.get_env("AWS_REGION"),
+    "SYMMETRY_DB_GCP_METADATA_URL" => System.get_env("SYMMETRY_DB_GCP_METADATA_URL"),
+    "SYMMETRY_DB_GCP_SERVICE_ACCOUNT" => System.get_env("SYMMETRY_DB_GCP_SERVICE_ACCOUNT")
+  }
 
-  if database_url = System.get_env("DATABASE_URL") do
-    config :symmetry_control, SymmetryControl.Repo, url: database_url
-  end
+  database_options =
+    database_environment
+    |> SymmetryControl.DatabaseConfig.repo_options()
+    |> Keyword.put_new(:pool_size, String.to_integer(System.get_env("POOL_SIZE", "10")))
+
+  config :symmetry_control, SymmetryControl.Repo, database_options
 
   config :symmetry_control, SymmetryControlWeb.Endpoint,
     secret_key_base: System.fetch_env!("SECRET_KEY_BASE"),

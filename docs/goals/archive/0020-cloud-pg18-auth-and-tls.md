@@ -1,12 +1,14 @@
 # Goal 0020 — Cloud-Managed PostgreSQL 18 Authentication & TLS Hardening
 
-Status: ready
+Status: **archived 2026-12-12** — implementation and evidence are recorded in the Goal 0020 pull
+request (PR #405); independent Opus 5.5 Stage 3 re-review returned `VERDICT: APPROVED` (0 blocking
+findings).
 
 ## Context & Purpose
 
-Symmetry v2's `v0.2.0` release (`0018`–`0019`, governed by [`docs/design/README.md`](../design/README.md),
-[`docs/design/architecture-and-auth.md`](../design/architecture-and-auth.md), and
-[`docs/design/quality.md`](../design/quality.md)) runs against PostgreSQL 18 via plain
+Symmetry v2's `v0.2.0` release (`0018`–`0019`, governed by [`docs/design/README.md`](../../design/README.md),
+[`docs/design/architecture-and-auth.md`](../../design/architecture-and-auth.md), and
+[`docs/design/quality.md`](../../design/quality.md)) runs against PostgreSQL 18 via plain
 `DATABASE_URL` or `POSTGRES_*` environment variables in `control/config/runtime.exs`, with no TLS
 mode selection, no custom CA bundle verification, and no short-lived IAM/cloud-identity credential
 refresh.

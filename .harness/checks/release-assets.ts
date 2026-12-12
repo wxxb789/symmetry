@@ -303,6 +303,8 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     "SYMMETRY_CLOAK_PRIMARY_KEY",
     "SYMMETRY_TLS_CERT_FILE",
     "SYMMETRY_TLS_KEY_FILE",
+    "PGSSLMODE",
+    "SYMMETRY_DB_AUTH_PROVIDER",
   ];
   for (const name of required) {
     const entry = documented.get(name);
