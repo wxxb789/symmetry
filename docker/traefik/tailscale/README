@@ -1,0 +1,12 @@
+Placeholder directory that compose.production.yaml mounts at /var/run/tailscale
+(SYMMETRY_TAILSCALE_SOCKET_DIR). It is empty on purpose: every non-tailscale mode boots with the
+mount but never dials it, so a host without Tailscale stays unaffected.
+
+tailscale mode needs the host daemon's unix socket at /var/run/tailscale/tailscaled.sock inside
+the container. Point the variable at the host directory that holds it:
+
+  SYMMETRY_TAILSCALE_SOCKET_DIR=/var/run/tailscale
+
+Traefik reads certificates from the local daemon over that socket; TS_AUTHKEY inside the edge
+container does nothing. Enroll the host once with `tailscale up --hostname=<machine>` and verify
+`tailscale status` and `tailscale cert <machine>.<tailnet>.ts.net` succeed as the daemon's owner.

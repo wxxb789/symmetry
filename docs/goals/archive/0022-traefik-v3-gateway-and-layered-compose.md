@@ -1,6 +1,11 @@
 # Goal 0022 — Traefik v3 Default Gateway & Layered Production Compose
 
-Status: ready
+Status: **archived 2026-12-12** — implemented as the pinned `traefik:v3.8.2` edge, four
+`SYMMETRY_TLS_MODE` configurations, the `compose.byo-proxy.yaml` opt-out, the layered Compose
+matrix and the `.harness/` container checks on `wxxb789/goal-0022-traefik-gateway` (PR #408).
+The independent Opus 5.5 Stage 3 review and two Codex P1 threads found that `tailscale` mode could
+never fetch a certificate; that bug and the P2/P3 hardening are fixed and covered by
+`containers.traefik-tls-modes` / `containers.traefik-edge`.
 
 ## Context & Purpose
 
@@ -54,6 +59,17 @@ are encoded in the runbook and the harness:
   other flags are ignored"). The per-mode static configuration therefore lives in Compose `configs`
   (`static-<mode>`) so `SYMMETRY_TRAEFIK_TRUSTED_IPS`, `SYMMETRY_TRAEFIK_ACME_EMAIL`, and
   `SYMMETRY_TRAEFIK_DNS_PROVIDER` are interpolated directly into `/etc/traefik/traefik.yaml`.
+- **Tailnet certificates are per router.** Traefik's tailscale provider enumerates domains only
+  from HTTP/TCP routers whose `tls.certResolver` equals its resolver name
+  (`pkg/provider/tailscale/provider.go`, `findDomains`) and never from
+  `tls.stores.default.defaultGeneratedCert`, which only the ACME provider reads. It also dials the
+  host daemon's `/var/run/tailscale/tailscaled.sock`; `TS_AUTHKEY` inside the edge container does
+  nothing. The mode therefore mounts the daemon socket read-only
+  (`SYMMETRY_TAILSCALE_SOCKET_DIR`), sets `certResolver: symmetry` on `routers-tailscale` only, and
+  renders no TLS store at all.
+- **Paerser rejects an empty standalone `tls` block** (`tls cannot be a standalone element`), so
+  the tailscale TLS file carries a comment and no YAML; an empty `tls: {}` document would fail
+  configuration loading for the whole file provider.
 
 ## Intended Advance
 
@@ -61,8 +77,9 @@ are encoded in the runbook and the harness:
    (`external-pg`, `bundled-pg`, `solo`) independently, without copy-pasting or hand-editing
    production Compose files.
 2. Four TLS modes with one knob: `custom-cert` (files), `acme-http`, `acme-dns` (DNS provider
-   credentials through an optional env file) and `tailscale` (`TS_AUTHKEY`), each rendered from
-   Compose `configs` (`static-<mode>` + `<mode>` TLS store) while sharing
+   credentials through an optional env file) and `tailscale` (host-enrolled `tailscaled`, socket
+   directory mounted read-only), each rendered from Compose `configs`
+   (`static-<mode>` + `routers-<mode>` + `<mode>` TLS source) while sharing
    `docker/traefik/dynamic/policy.yaml`.
 3. A documented BYO reverse-proxy contract for Caddy, Nginx, Cloudflare Tunnel and Envoy in front
    of `127.0.0.1:4000`, including `X-Forwarded-Proto`, `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`,
@@ -101,19 +118,25 @@ are encoded in the runbook and the harness:
    `+ compose.bundled.yaml + compose.byo-proxy.yaml`, and `compose.solo.yaml`, and for each of the
    four `SYMMETRY_TLS_MODE` values; an unsupported mode fails resolution. Covered by
    `containers.traefik-compose`.
-2. **All four TLS modes load cleanly in the pinned image.** `traefik:v3.8.2` starts each mode
-   with no `ERR` log line and answers its loopback ping entrypoint, without live ACME/DNS/Tailscale
-   credentials; a world-readable `acme.json` is refused. Covered by `containers.traefik-tls-modes`.
+2. **All four TLS modes load the real configuration and attempt issuance.** `traefik:v3.8.2`
+   starts each mode with the rendered static config, routers and TLS source, answers its loopback
+   ping entrypoint, and reaches a certificate source without live credentials: the ACME modes log
+   `Unable to obtain ACME certificate for domain` for `PHX_HOST` against an unreachable directory,
+   and `tailscale` logs `Unable to fetch certificate for domain` for its `<machine>.<tailnet>.ts.net`
+   host; no other `ERR` line is allowed, and a world-readable `acme.json` is refused. Covered by
+   `containers.traefik-tls-modes`.
 3. **`custom-cert` end-to-end passes in CI (`--group containers`).** The real
    `compose.production.yaml` + `compose.bundled.yaml` stack behind Traefik proves: TLS 1.2 and 1.3
    on `PHX_HOST`; permanent HTTP→HTTPS redirects (`301` GET, `308` POST) with the ACME challenge
    path staying on `:80`; `/healthz` and `/portal` with all five security headers, the pinned CSP
-   hash and correct asset MIME types; `410 protocol_retired` on `/api/v1/*`; `/socket` upgrade
-   forwarded; a 64 KiB Azure DevOps webhook body accepted from the trusted edge address and a
-   spoofed `X-Forwarded-Proto` rejected with `426 https_required` from an untrusted peer; unknown
-   `Host` answered `404` on both `:80` and `:443` (no open redirect); unknown/missing SNI and
-   TLS 1.1 rejected at handshake; no `forwardedHeaders.insecure`. Covered by
-   `containers.traefik-edge`.
+   hash (the exact `script-src` list from `frontend/index.html`) and correct asset MIME types;
+   `410 protocol_retired` on `/api/v1/*`; a real `101 Switching Protocols` on `/socket` with a live
+   instance credential (the same credential without `Upgrade`/`Connection` fails with `400`, so the
+   upgrade demonstrably traverses the edge); a 64 KiB Azure DevOps webhook body accepted from the
+   trusted edge address and a spoofed `X-Forwarded-Proto` rejected with `426 https_required` from
+   an untrusted peer; unknown `Host` answered `404` on both `:80` and `:443` (no open redirect);
+   unknown/missing SNI and TLS 1.1 rejected at handshake; no `forwardedHeaders.insecure`. Covered
+   by `containers.traefik-edge`.
 4. **BYO opt-out smoke passes.** `compose.byo-proxy.yaml` starts no Traefik container, binds
    `control` to `127.0.0.1:<port>`, serves `/healthz` and `/portal` over loopback, rejects a
    spoofed `X-Forwarded-Proto: https` from an untrusted peer, and accepts the same header from a
@@ -122,8 +145,10 @@ are encoded in the runbook and the harness:
    `.harness/checks/release-assets.ts`, `scripts/release/live-entra-smoke.ts`,
    `.harness/tests/live-entra-smoke.test.ts` and `docs/runbooks/deployment.md` agree:
    `SYMMETRY_TLS_MODE` is documented and validated, certificate files are required only for
-   `custom-cert`, the edge CSP hash equals `frontend/index.html`, and every compose interpolation
-   (including `compose.byo-proxy.yaml`) is documented.
+   `custom-cert`, the edge CSP hash equals `frontend/index.html`, `SYMMETRY_BACKEND_SUBNET` pins the
+   edge network and the template's `SYMMETRY_WEBHOOK_TRUSTED_PROXIES` names it, and every compose
+   interpolation (including `compose.byo-proxy.yaml` and `SYMMETRY_TAILSCALE_SOCKET_DIR`) is
+   documented.
 6. **Gates and limits.** `bun run .harness/check.ts --group release`, `--group hygiene` and
    `--group containers` pass, `bun x tsc --noEmit -p tsconfig.harness.json` and
    `bun test ./.harness/tests` pass, every hand-written maintained source file stays `<= 1,000

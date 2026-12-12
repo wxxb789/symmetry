@@ -207,6 +207,8 @@ docker compose -f compose.solo.yaml --env-file .env.solo up -d --build
 
 `compose.production.yaml` 是完整生产拓扑：固定版本的 Traefik v3 `edge` 是唯一对外服务，在 `${SYMMETRY_HTTP_PORT}` / `${SYMMETRY_HTTPS_PORT}` 上终止 TLS，控制平面保持在私有 Docker 网络中。`SYMMETRY_TLS_MODE` 选择 `custom-cert`、`acme-http`、`acme-dns` 或 `tailscale`；`compose.byo-proxy.yaml` 覆盖文件会停止 Traefik，并把 `control` 绑定到 `127.0.0.1` 供 Caddy、Nginx、Cloudflare Tunnel 或 Envoy 使用。PostgreSQL 18 由部署方通过 `DATABASE_URL` 提供，或由内置覆盖文件启动。
 
+`backend` 网络子网由 `SYMMETRY_BACKEND_SUBNET` 固定，edge 地址与 `SYMMETRY_WEBHOOK_TRUSTED_PROXIES` 因此在重启后保持稳定；`tailscale` 模式通过 `SYMMETRY_TAILSCALE_SOCKET_DIR` 只读挂载宿主机 `tailscaled` 的 socket，容器内不再读取任何 auth key。
+
 ```sh
 cp .env.production.example .env.production
 # 替换所有占位值：DATABASE_URL、PHX_HOST、SECRET_KEY_BASE、

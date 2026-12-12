@@ -4,7 +4,7 @@ Read [fixed design](../design/README.md) and root `AGENTS.md` before executing.
 Goal payloads define completion, not implementation plans; a listed dependency is
 a prerequisite for starting, never permission to merge a partial or broken state.
 
-- **Next unsuffixed goal number:** `0024` (`0001`–`0021` are archived in `docs/goals/archive/`; `0022`–`0023` are active).
+- **Next unsuffixed goal number:** `0024` (`0001`–`0022` are archived in `docs/goals/archive/`; `0023` is active).
 - **Archived carryovers:** refactor-acceptance contracts such as
   `archive/rf-acc-pi-subject-hash-carrier.md` are dated records, not active directives.
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
@@ -51,21 +51,20 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0010 | Whole-repository refactor program (W1–W5, tail W6) | Archived 2026-12-02 with owner's verdict |
 | 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09, `0012`–`0017` archived 2026-12-10 |
 | 0018–0019 | Symmetry v2 First Release (`0018` → `0019` release acceptance) | `0018` archived 2026-12-11, `0019` archived 2026-12-12; owner authorized direct `v0.2.0` release on zero-human automated verification |
-| 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` archived 2026-12-12 (`VERDICT: APPROVED`, 0 blocking); `0021` archived 2026-12-12 (independent Opus 5.5 review `VERDICT: APPROVED`, 0 blocking; Codex P2 resolved); `0022` Ready, implementation in review; `0023` Provisional |
+| 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` archived 2026-12-12 (`VERDICT: APPROVED`, 0 blocking); `0021` archived 2026-12-12 (independent Opus 5.5 review `VERDICT: APPROVED`, 0 blocking; Codex P2 resolved); `0022` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED` on tailnet issuance plus Codex P1s, all fixed); `0023` Provisional |
 
 ## Active Goals
 
-Default serial execution order under Strict GDD Route A is now `0022` → `0023`.
-Goals `0020` and `0021` are archived (2026-12-12), so `0022` is next on the accepted `v0.2.0`
-baseline (`0018`–`0019`); it inherits Goal `0020`'s database contract and Goal `0021`'s Compose
-and release conventions, and should be refined and activated next. Goal `0023` stays provisional
-and MUST be refined against earlier accepted results and updated to `Status: ready` before
-activation.
+Default serial execution order under Strict GDD Route A is now `0023`.
+Goals `0020`–`0022` are archived (2026-12-12), so `0023` is next on the accepted `v0.2.0`
+baseline (`0018`–`0019`); it inherits Goal `0020`'s database contract, Goal `0021`'s Compose and
+release conventions, and Goal `0022`'s Traefik v3 edge/BYO proxy surface, and is ready to be
+refined and activated. `0023` stays provisional and MUST be refined against earlier accepted
+results and updated to `Status: ready` before activation.
 
 | Goal | Outcome | Prerequisite | Status |
 | --- | --- | --- | --- |
-| [0022](0022-traefik-v3-gateway-and-layered-compose.md) | Default Traefik v3 (`v3.8.2`) production gateway (`acme-http`, `acme-dns`, `tailscale`, `custom-cert`), clean BYO reverse-proxy opt-out (`127.0.0.1:4000` + `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`), and layered Compose | `0021` accepted (integrates `0020`) | **Ready** (implementation in review) |
-| [0023](0023-kubernetes-helm-deployment-readiness.md) | Lightweight cloud-agnostic Helm chart (`deploy/helm/symmetry/`) for AKS/EKS/GKE/ACK (migration Job, `/healthz/live` & `/healthz/ready`, `dns_cluster` headless Service, standard `Ingress`, workload-identity/sidecar hooks) + automated `.harness/` lint/template/policy checks | `0022` accepted (builds on archived `0020`/`0021`) | **Provisional** (becomes Ready after `0022` lands & refined) |
+| [0023](0023-kubernetes-helm-deployment-readiness.md) | Lightweight cloud-agnostic Helm chart (`deploy/helm/symmetry/`) for AKS/EKS/GKE/ACK (migration Job, `/healthz/live` & `/healthz/ready`, `dns_cluster` headless Service, standard `Ingress`, workload-identity/sidecar hooks) + automated `.harness/` lint/template/policy checks | `0022` archived (builds on archived `0020`/`0021`/`0022`) | **Ready to refine** (provisional until refined & `Status: ready`) |
 
 ## Cloud & Deployment Goals (`0020`–`0023`)
 
@@ -75,6 +74,7 @@ activation.
 | --- | --- | --- | --- |
 | [0020](archive/0020-cloud-pg18-auth-and-tls.md) | Cloud-managed PostgreSQL 18 TLS (`disable`–`verify-full`, custom CA) and pluggable IAM/token auth across Azure Flexible Server, AWS RDS, GCP Cloud SQL, Alibaba Cloud RDS, and Snowflake Postgres | Goal 0020 pull request (PR #405; gates and CI recorded there) | **Archived 2026-12-12**; independent Opus 5.5 Stage 3 re-review `VERDICT: APPROVED` (0 blocking findings) |
 | [0021](archive/0021-multi-mode-docker-and-solo-image.md) | Single-container `symmetry-solo` image (real PostgreSQL 18 + 1 persistent volume; PGlite dropped), solo/bundled-PG/external-PG Compose modes, three-image GHCR release parity and the zero-human solo lifecycle smoke | Goal 0021 pull request (gates and CI recorded there) | **Archived 2026-12-12**; independent Opus 5.5 Stage 3 review `VERDICT: APPROVED` (0 blocking findings); Codex P2 shutdown finding resolved before archival |
+| [0022](archive/0022-traefik-v3-gateway-and-layered-compose.md) | Default Traefik v3 (`v3.8.2`) production gateway with four `SYMMETRY_TLS_MODE` sources (`custom-cert`, `acme-http`, `acme-dns`, host-daemon `tailscale`), clean BYO reverse-proxy opt-out (`127.0.0.1:4000` + `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`), `compose.byo-proxy.yaml` layering and the zero-human Traefik container checks | Goal 0022 pull request (PR #408; gates and CI recorded there) | **Archived 2026-12-12**; independent Opus 5.5 Stage 3 review `CHANGES_REQUESTED` (P1 tailnet issuance + 3 P2 + 6 P3) and two Codex P1 threads on the same bug were fixed before archival |
 
 ## Symmetry v2 First Release Goals (`0018`–`0019`)
 

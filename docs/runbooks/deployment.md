@@ -62,7 +62,9 @@ host-level Traefik, Caddy, Nginx or Cloudflare Tunnel (§10.3).
 
 ## 2. Prerequisites
 
-- A Linux host with Docker Engine and Compose v2.
+- A Linux host with Docker Engine and Docker Compose **2.24.0 or newer** (the edge relies on
+  `env_file.required: false` and inline `configs.content`). Run `docker compose version` first;
+  older plugins reject or silently mis-render the production file.
 - A PostgreSQL 18 database reachable from the Compose `database` network, with a role
   and database for Symmetry (external mode only). Managed deployments additionally need the
   provider's root CA bundle (§7) and, for passwordless access, the provider identity
@@ -359,6 +361,14 @@ Every mode enforces:
 - **ACME account state** lives in the directory mounted from `SYMMETRY_TRAEFIK_ACME_DIR`
   (`./docker/traefik/acme` by default) and must be mode `0600`; Traefik refuses a
   group/world-readable `acme.json` and skips the resolver.
+- **One router set per mode:** `routers-custom-cert`, `routers-acme-http` and `routers-acme-dns`
+  are identical and take their certificate from the TLS store. `routers-tailscale` additionally
+  sets `tls.certResolver: symmetry`, because Traefik's tailnet provider only fetches a certificate
+  for domains named by a router's `certResolver` — it ignores `defaultGeneratedCert` entirely.
+- **Stable internal addresses:** the `backend` network subnet is pinned by
+  `SYMMETRY_BACKEND_SUBNET` (default `172.30.0.0/24`), so the edge keeps the same address across
+  `down`/`up` and `SYMMETRY_WEBHOOK_TRUSTED_PROXIES` can name it (the template uses the same
+  `/24`). Never publish that network; only Traefik joins it with `control`.
 
 ### 10.1 Choose a TLS mode
 
@@ -367,9 +377,11 @@ Every mode enforces:
 | `custom-cert` (default) | `SYMMETRY_TLS_CERT_FILE`, `SYMMETRY_TLS_KEY_FILE` | Loads the operator files under `/run/symmetry/tls`; unknown SNI is rejected at handshake (`sniStrict: true`) |
 | `acme-http` | `PHX_HOST` publicly reachable on port 80 | ACME HTTP-01 issuance through Let's Encrypt |
 | `acme-dns` | DNS provider credentials, no public port 80 | ACME DNS-01 issuance for intranet hosts |
-| `tailscale` | `TS_AUTHKEY`, `PHX_HOST` of the form `<machine>.<tailnet>.ts.net` | Certificates issued by the tailnet |
+| `tailscale` | an enrolled host `tailscaled`, its socket directory, `PHX_HOST` = `<machine>.<tailnet>.ts.net` | Certificates fetched from the tailnet daemon per router |
 
 Only `custom-cert` uses the two certificate paths; the automated modes ignore them.
+Leaving the two paths at the committed placeholders fails closed: the edge starts, but no
+certificate is served and every TLS handshake to `PHX_HOST` is rejected.
 
 `acme-http` and `acme-dns` need the account file once before the first start:
 
@@ -391,7 +403,31 @@ CF_DNS_API_TOKEN=...
 ```
 
 Set `SYMMETRY_TRAEFIK_DNS_PROVIDER` in `.env.production` to the lego provider name (`cloudflare` by
-default). `tailscale` mode uses the same env file for `TS_AUTHKEY`.
+default). Both ACME modes also accept `SYMMETRY_TRAEFIK_ACME_CA_SERVER`; point it at
+`https://acme-staging-v02.api.letsencrypt.org/directory` for a rehearsal that does not consume
+production rate limits.
+
+`tailscale` mode never reads `TS_AUTHKEY` or any other Tailscale secret: the edge container is a
+client of the *host* daemon. Enroll the host first and hand Traefik the daemon's socket directory:
+
+```sh
+# On the edge host, as the tailscaled owner (root or the operator set by `tailscale set --operator`):
+tailscale up --hostname=symmetry
+tailscale status
+tailscale cert symmetry.<tailnet>.ts.net     # proves HTTPS certificates are enabled for the tailnet
+
+# .env.production
+PHX_HOST=symmetry.<tailnet>.ts.net
+SYMMETRY_TLS_MODE=tailscale
+SYMMETRY_TAILSCALE_SOCKET_DIR=/var/run/tailscale
+```
+
+Compose mounts that directory read-only at `/var/run/tailscale`; the default
+`./docker/traefik/tailscale` placeholder keeps the other three modes bootable on hosts without
+Tailscale. The first certificate appears in `docker compose ... logs edge` as a fetch from the
+daemon; `sniStrict: true` still rejects any SNI that is not `PHX_HOST`. If the log says
+`Unable to fetch certificate for domain "..."` with `dial unix /var/run/tailscale/tailscaled.sock`,
+the mount points at the wrong directory or Traefik cannot read the socket.
 
 ### 10.2 BYO reverse proxy (Caddy, Nginx, Cloudflare Tunnel, Envoy)
 
@@ -409,12 +445,27 @@ docker compose -f compose.production.yaml -f compose.bundled.yaml -f compose.byo
 | --- | --- |
 | Upstream | `http://127.0.0.1:4000` (loopback only; never publish it on a public interface) |
 | Forwarded scheme | Send `X-Forwarded-Proto: https` and keep `Host: <PHX_HOST>` |
-| Trusted proxy | Add the proxy's source address/network to `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`; untrusted peers claiming `https` are rejected with `426 https_required` |
+| Trusted proxy | Add the address `control` sees, not the proxy's own idea of itself, to `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`; untrusted peers claiming `https` are rejected with `426 https_required` (see below) |
 | WebSocket | Upgrade and unbuffered streaming for `/socket` (long read/write timeouts, no request buffering) |
 | Request body | Forward bytes unchanged: GitHub webhook HMAC-SHA256 and Azure DevOps payloads are verified byte for byte |
 | Response headers | Send the five headers below, including the CSP inline-script hash from `docker/traefik/dynamic/policy.yaml` |
 
 Reference snippets (TLS termination, redirects and header delivery are the proxy's job):
+
+A proxy on the host connects to the published loopback port, and Docker rewrites that source to
+the bridge gateway of the Compose network carrying the port (`172.17.0.1` on a default bridge,
+the project network gateway otherwise) — never `127.0.0.1`. Read the exact address from the
+running stack instead of guessing:
+
+```sh
+docker inspect "$(docker compose -f compose.production.yaml -f compose.byo-proxy.yaml \
+  --env-file .env.production ps -q control)" \
+  -f '{{range $name, $net := .NetworkSettings.Networks}}{{$name}} {{$net.Gateway}}{{"\n"}}{{end}}'
+```
+
+Use the gateway of the non-internal `database` network (the internal `backend` network carries no
+host traffic); a proxy container that joins the `backend` network instead appears as its own
+address there. Add that single address as `<gateway>/32`.
 
 ```caddyfile
 # Caddy: sets X-Forwarded-Proto and upgrades WebSockets automatically.
@@ -459,12 +510,15 @@ server {
 ```
 
 ```yaml
-# Cloudflare Tunnel: cloudflared sets X-Forwarded-Proto; add the address of the cloudflared
-# container to SYMMETRY_WEBHOOK_TRUSTED_PROXIES and the security headers with a Transform Rule.
+# Cloudflare Tunnel: run cloudflared on the host so 127.0.0.1:4000 is the stack's published port.
+# In its own container that address is cloudflared itself: use the host gateway
+# (`--add-host=host.docker.internal:host-gateway`, service http://host.docker.internal:4000) or a
+# shared Docker network with `control`. Add the address control sees to
+# SYMMETRY_WEBHOOK_TRUSTED_PROXIES and deliver the five security headers with a Transform Rule.
 tunnel: symmetry
 ingress:
   - hostname: symmetry.example.com
-    service: http://127.0.0.1:4000
+    service: http://host.docker.internal:4000
   - service: http_status:404
 ```
 

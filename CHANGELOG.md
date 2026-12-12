@@ -34,12 +34,35 @@ release.
 - New harness coverage: `containers.traefik-gateway` audits every mode file, the shared policy
   and the Compose rendering; `containers.traefik-compose` resolves the four TLS modes plus the
   bundled-PG and BYO overlays; `containers.traefik-tls-modes` boots all four modes in
-  `traefik:v3.8.2` and proves a world-readable `acme.json` is refused; `containers.traefik-edge`
-  runs the real stack in `custom-cert` mode (TLS 1.2/1.3, redirects, security headers, CSP,
-  assets, `410 protocol_retired`, WebSocket upgrade, webhook trust both ways, unknown Host/SNI);
-  `containers.byo-proxy` proves the overlay starts no Traefik and enforces the trusted-proxy
-  contract. The `release` audit now fails when the edge CSP inline-script hash drifts from
-  `frontend/index.html`.
+  `traefik:v3.8.2` with the rendered TLS store and routers and proves each one attempts
+  `PHX_HOST` issuance (unreachable ACME CA, absent tailnet socket), and that a world-readable
+  `acme.json` is refused; `containers.traefik-edge` runs the real stack in `custom-cert` mode
+  (TLS 1.2/1.3, `301`/`308` redirects, five security headers with the hash list from
+  `frontend/index.html`, assets, `410 protocol_retired`, a real `101` WebSocket handshake, webhook
+  trust both ways, unknown Host/SNI); `containers.byo-proxy` proves the overlay starts no Traefik
+  and enforces the trusted-proxy contract. The `release` audit now fails when the edge CSP
+  inline-script hash drifts from `frontend/index.html`.
+
+### Fixed — Traefik v3 tailnet issuance and edge verification
+
+- `tailscale` mode could never obtain a certificate: Traefik's tailnet provider discovers domains
+  only from a router whose `tls.certResolver` names its resolver, so `routers-tailscale` sets
+  `certResolver: symmetry` and the mode renders no TLS store (`defaultGeneratedCert` is ACME-only
+  and would make every handshake fall back to the internal certificate).
+- The stage-1 probe hid that bug by skipping the real store and router configs; it now mounts the
+  rendered files and fails unless the provider logs `Unable to fetch certificate for domain
+  "PHX_HOST"` and the ACME modes log `Unable to obtain ACME certificate for domain`.
+- The host daemon socket is mounted read-only through `SYMMETRY_TAILSCALE_SOCKET_DIR` (placeholder
+  default so other modes never fail) instead of a `TS_AUTHKEY` that did nothing inside the
+  Traefik container; the runbook documents host enrollment and `tailscale cert`.
+- `SYMMETRY_BACKEND_SUBNET` pins the internal `backend` network (default `172.30.0.0/24`) and
+  `.env.production.example` points `SYMMETRY_WEBHOOK_TRUSTED_PROXIES` at it, so Azure DevOps
+  ingress survives `down`/`up`. The runbook states that a host BYO proxy appears as the Compose
+  bridge gateway, never `127.0.0.1`, and shows how to read it.
+- `containers.traefik-edge` replaces the vacuous `/socket` 403 with a live-credential `101`
+  handshake (the same credential without `Upgrade`/`Connection` fails with `400`), asserts the
+  exact inline-script hash on the wire and the `301` GET redirect, and the Cloudflare Tunnel
+  snippet no longer points at the cloudflared container's own loopback.
 
 ### Added — multi-mode Docker packaging and `symmetry-solo`
 

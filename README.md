@@ -293,6 +293,10 @@ while the control plane stays on private Docker networks. `SYMMETRY_TLS_MODE` se
 `custom-cert`, `acme-http`, `acme-dns` or `tailscale`; the `compose.byo-proxy.yaml` overlay
 stops Traefik and binds `control` to `127.0.0.1` for Caddy, Nginx, Cloudflare Tunnel or Envoy.
 PostgreSQL 18 is deployment-provided through `DATABASE_URL`, or started by the bundled overlay.
+The `backend` subnet is pinned by `SYMMETRY_BACKEND_SUBNET` so the edge address (and therefore
+`SYMMETRY_WEBHOOK_TRUSTED_PROXIES`) stays stable across restarts; `tailscale` mode mounts the
+host daemon's socket via `SYMMETRY_TAILSCALE_SOCKET_DIR` and never reads an auth key inside the
+container.
 
 ```sh
 cp .env.production.example .env.production

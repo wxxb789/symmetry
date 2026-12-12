@@ -1,9 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect as netConnect, Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { connect as tlsConnect } from "node:tls";
+import { assertServedCspHashes } from "./csp.ts";
 import { tail } from "./process.ts";
 import { assertOpenssl, mintCertificateAuthority, mintServerCertificate } from "./tls-certs.ts";
 import type { HarnessContext, ProcessResult } from "./types.ts";
@@ -192,18 +193,43 @@ export function httpRequest(method: string, target: string, host: string, header
   return lines.join("\r\n");
 }
 
-export function websocketHandshake(target: string, host: string, origin: string): string {
-  return [
+/** RFC 6455 GUID appended to `Sec-WebSocket-Key` to derive `Sec-WebSocket-Accept`. */
+export const WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+export interface WebSocketHandshake {
+  request: string;
+  key: string;
+}
+
+/** Phoenix's `connect_info: [:auth_token]` subprotocol carrier for a bearer token. */
+export function phoenixAuthSubprotocol(token: string): string {
+  return `base64url.bearer.phx.${Buffer.from(token).toString("base64").replace(/=+$/, "")}`;
+}
+
+/**
+ * A complete RFC 6455 opening handshake. The bearer travels in Phoenix's
+ * `base64url.bearer.phx.<base64>` subprotocol because the endpoint enables `connect_info:
+ * [:auth_token]`. No Origin is sent: production configures no `check_origin` allowlist, so any
+ * Origin is rejected before the upgrade and would hide whether the proxy forwarded the handshake.
+ */
+export function websocketHandshake(target: string, host: string, token?: string): WebSocketHandshake {
+  const key = randomBytes(16).toString("base64");
+  const lines = [
     `GET ${target} HTTP/1.1`,
     `Host: ${host}`,
     "Upgrade: websocket",
     "Connection: Upgrade",
-    `Sec-WebSocket-Key: ${createHash("sha256").update(host).digest("base64").slice(0, 22)}==`,
+    `Sec-WebSocket-Key: ${key}`,
     "Sec-WebSocket-Version: 13",
-    `Origin: ${origin}`,
-    "",
-    "",
-  ].join("\r\n");
+  ];
+  if (token !== undefined) lines.push(`Sec-WebSocket-Protocol: ${phoenixAuthSubprotocol(token)}`);
+  lines.push("", "");
+  return { request: lines.join("\r\n"), key };
+}
+
+/** `Sec-WebSocket-Accept` the server must answer for the opening handshake key. */
+export function websocketAccept(key: string): string {
+  return createHash("sha1").update(`${key}${WEBSOCKET_GUID}`).digest("base64");
 }
 
 /** A CA plus a server certificate for the smoke host, minted with the openssl CLI. */
@@ -261,11 +287,13 @@ export function stackEnvText(options: {
   httpsPort: number;
   bindPort: number;
   trustedProxies: string;
+  subnet: string;
   tlsMode: string;
 }): string {
   return [
     `SYMMETRY_CONTROL_IMAGE=${options.controlImage}`,
     `SYMMETRY_TLS_MODE=${options.tlsMode}`,
+    `SYMMETRY_BACKEND_SUBNET=${options.subnet}`,
     `SYMMETRY_TLS_CERT_FILE=${options.certFile}`,
     `SYMMETRY_TLS_KEY_FILE=${options.keyFile}`,
     `SYMMETRY_TRAEFIK_ACME_DIR=${options.acmeDir}`,
@@ -415,6 +443,38 @@ async function startEdgeStack(
   await composeOk(context, project, files, envFile, ["up", "--detach", "--no-build"], label, 1_200_000);
 }
 
+/**
+ * Mints the fixture rows for one live WebSocket credential in the throwaway bundled cluster.
+ * Control stores only `SHA-256(token)`, so the smoke keeps the raw token and the production auth
+ * path validates it; no test-only bypass is added to the control plane. The column list mirrors
+ * the v2 baseline migration and fails loudly if that contract changes.
+ */
+async function provisionSocketCredential(
+  context: HarnessContext,
+  project: string,
+  files: readonly string[],
+  envFile: string,
+  token: string,
+): Promise<void> {
+  const digest = createHash("sha256").update(token).digest("hex");
+  const sql = [
+    "WITH team AS (INSERT INTO teams (slug, name) VALUES ('traefik-smoke', 'Traefik smoke') RETURNING id),",
+    "created_user AS (INSERT INTO users (team_id, entra_tid, entra_oid)",
+    "  SELECT id, 'traefik-smoke-tenant', 'traefik-smoke-user' FROM team RETURNING id)",
+    "INSERT INTO instances (owner_user_id, instance_kind, hostname, os, arch, machine_fingerprint, token_sha256, token_expires_at)",
+    `  SELECT id, 'member', 'traefik-smoke', 'linux', 'x64', 'traefik-smoke', decode('${digest}', 'hex'), now() + interval '1 hour' FROM created_user;`,
+  ].join("\n");
+  await composeOk(
+    context,
+    project,
+    files,
+    envFile,
+    ["exec", "-T", "postgres", "psql", "-U", "symmetry", "-d", "symmetry_control", "-v", "ON_ERROR_STOP=1", "-c", sql],
+    "minting the WebSocket smoke credential",
+    120_000,
+  );
+}
+
 function assertPortal(response: HttpWireResponse, label: string): { javascript: string; stylesheet: string } {
   const html = response.body.toString("utf8");
   requireIncludes(html, '<div id="root"></div>', `${label} body`);
@@ -435,17 +495,26 @@ export function edgeConfigurationErrors(transcript: string): string[] {
     .map((line) => line.slice(0, 300));
 }
 
-function requireSecurityHeaders(response: HttpWireResponse, label: string): void {
+function requireSecurityHeaders(response: HttpWireResponse, label: string, expectedCspHashes: readonly string[]): void {
   for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
     requireHeader(response, name, value);
   }
   const csp = response.headers.get("content-security-policy") ?? "";
-  requireIncludes(csp, "script-src 'self' 'sha256-", `${label} Content-Security-Policy`);
+  requireIncludes(csp, "script-src", `${label} Content-Security-Policy`);
   requireExcludes(csp, "unsafe-eval", `${label} Content-Security-Policy`);
+  try {
+    assertServedCspHashes(csp, expectedCspHashes);
+  } catch (error) {
+    throw new Error(`${label} Content-Security-Policy ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 /** Custom-cert end-to-end: the real compose stack behind Traefik v3 with ephemeral certificates. */
-export async function runTraefikEdgeSmoke(context: HarnessContext, controlImage: string): Promise<string> {
+export async function runTraefikEdgeSmoke(
+  context: HarnessContext,
+  controlImage: string,
+  expectedCspHashes: readonly string[],
+): Promise<string> {
   const directory = mkdtempSync(path.join(tmpdir(), "symmetry-traefik-edge-"));
   const project = unique("symmetry-traefik");
   const certificates = mintSmokeCertificates(path.join(directory, "tls"), SMOKE_HOST);
@@ -468,6 +537,7 @@ export async function runTraefikEdgeSmoke(context: HarnessContext, controlImage:
       httpsPort,
       bindPort: controlPort,
       trustedProxies: `${edgeIP}/32`,
+      subnet,
       tlsMode: "custom-cert",
     }),
   );
@@ -484,11 +554,6 @@ export async function runTraefikEdgeSmoke(context: HarnessContext, controlImage:
       "      edge: {}",
       "      backend:",
       `        ipv4_address: ${edgeIP}`,
-      "networks:",
-      "  backend:",
-      "    ipam:",
-      "      config:",
-      `        - subnet: ${subnet}`,
       "",
     ].join("\n"),
   );
@@ -513,16 +578,18 @@ export async function runTraefikEdgeSmoke(context: HarnessContext, controlImage:
     const control = await containerFromProject(context, project, "control");
     await waitForHealthcheck(context, control, HEALTH_TIMEOUT_MS);
     await waitForHealthy(controlPort, "control over loopback");
+    const socketToken = `sym_inst_${randomBytes(32).toString("base64url")}`;
+    await provisionSocketCredential(context, project, files, envFile, socketToken);
 
     const health = await get("/healthz");
     const healthResponse = requireStatus(health.response, [200], "TLS /healthz");
     const parsedHealth = JSON.parse(healthResponse.body.toString("utf8")) as Record<string, unknown>;
     if (parsedHealth.status !== "ok") throw new Error(`TLS /healthz status is ${JSON.stringify(parsedHealth.status)}, want "ok"`);
     if (parsedHealth.version !== version) throw new Error(`TLS /healthz reports version ${JSON.stringify(parsedHealth.version)}, want ${version}`);
-    requireSecurityHeaders(healthResponse, "TLS /healthz");
+    requireSecurityHeaders(healthResponse, "TLS /healthz", expectedCspHashes);
 
     const portal = requireStatus((await get("/portal")).response, [200], "TLS /portal");
-    requireSecurityHeaders(portal, "TLS /portal");
+    requireSecurityHeaders(portal, "TLS /portal", expectedCspHashes);
     const assets = assertPortal(portal, "TLS /portal");
     for (const [asset, type] of [
       [assets.javascript, "javascript"],
@@ -530,7 +597,7 @@ export async function runTraefikEdgeSmoke(context: HarnessContext, controlImage:
     ] as const) {
       const assetResponse = requireStatus((await get(asset)).response, [200], `TLS ${asset}`);
       requireIncludes(assetResponse.headers.get("content-type") ?? "", type, `${asset} content type`);
-      requireSecurityHeaders(assetResponse, `TLS ${asset}`);
+      requireSecurityHeaders(assetResponse, `TLS ${asset}`, expectedCspHashes);
     }
 
     const retired = requireStatus(
@@ -539,15 +606,42 @@ export async function runTraefikEdgeSmoke(context: HarnessContext, controlImage:
       "TLS /api/v1/runs",
     );
     requireIncludes(retired.body.toString("utf8"), "protocol_retired", "TLS /api/v1/runs body");
-    requireSecurityHeaders(retired, "TLS /api/v1/runs");
+    requireSecurityHeaders(retired, "TLS /api/v1/runs", expectedCspHashes);
 
-    const upgrade = await get("/socket/websocket?vsn=2.0.0", authority, {
-      request: websocketHandshake("/socket/websocket?vsn=2.0.0", authority, `https://${SMOKE_HOST}:${String(httpsPort)}`),
-    });
-    // Phoenix answers an unauthenticated socket connect with 403; 101 would need a session token.
-    const upgradeStatus = requireStatus(upgrade.response, [101, 401, 403], "TLS /socket upgrade").status;
+    // Phoenix 1.8 runs connect/3 *before* the adapter's handshake, so only a real 101 proves the
+    // edge forwarded Upgrade/Connection. A live credential makes connect/3 succeed; the same
+    // credential without the opening handshake then reaches the adapter and fails with 400.
+    const socketPath = "/socket/websocket?vsn=2.0.0";
+    const handshake = websocketHandshake(socketPath, authority, socketToken);
+    const upgraded = requireStatus(
+      (await get(socketPath, authority, { request: handshake.request })).response,
+      [101],
+      "TLS /socket upgrade",
+    );
+    requireHeader(upgraded, "upgrade", "websocket");
+    requireHeader(upgraded, "sec-websocket-accept", websocketAccept(handshake.key));
+    const upgradeStatus = upgraded.status;
+    requireStatus(
+      (
+        await get(socketPath, authority, {
+          request: httpRequest("GET", socketPath, authority, {
+            "sec-websocket-key": handshake.key,
+            "sec-websocket-version": "13",
+            "sec-websocket-protocol": phoenixAuthSubprotocol(socketToken),
+          }),
+        })
+      ).response,
+      [400],
+      "TLS /socket without upgrade headers",
+    );
+    // An anonymous handshake still fails control-plane authentication (never the proxy).
+    requireStatus(
+      (await get(socketPath, authority, { request: websocketHandshake(socketPath, authority).request })).response,
+      [403],
+      "TLS /socket anonymous upgrade",
+    );
 
-    const redirect = requireStatus((await tcpExchange(httpPort, httpRequest("GET", "/portal", authority))).response, [301, 308], "HTTP /portal");
+    const redirect = requireStatus((await tcpExchange(httpPort, httpRequest("GET", "/portal", authority))).response, [301], "HTTP /portal");
     const location = redirect.headers.get("location") ?? "";
     requireIncludes(location, `https://${SMOKE_HOST}`, "HTTP redirect Location");
     requireExcludes(location, "http://", "HTTP redirect Location");
@@ -700,22 +794,11 @@ export async function runByoProxySmoke(context: HarnessContext, controlImage: st
       httpsPort: await freePort(),
       bindPort,
       trustedProxies: `${proxyIP}/32`,
+      subnet,
       tlsMode: "custom-cert",
     }),
   );
-  const overrideFile = path.join(directory, "compose.smoke.yaml");
-  writeFileSync(
-    overrideFile,
-    [
-      "networks:",
-      "  backend:",
-      "    ipam:",
-      "      config:",
-      `        - subnet: ${subnet}`,
-      "",
-    ].join("\n"),
-  );
-  const files = ["compose.production.yaml", "compose.bundled.yaml", "compose.byo-proxy.yaml", overrideFile];
+  const files = ["compose.production.yaml", "compose.bundled.yaml", "compose.byo-proxy.yaml"];
   const version = controlVersion(context.root);
   let succeeded = false;
   try {
