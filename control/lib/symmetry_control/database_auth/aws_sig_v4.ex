@@ -2,19 +2,21 @@ defmodule SymmetryControl.DatabaseAuth.AwsSigV4 do
   @moduledoc false
 
   @algorithm "AWS4-HMAC-SHA256"
+  @empty_payload_hash "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   @unsigned_payload "UNSIGNED-PAYLOAD"
 
   @doc """
   Builds an AWS Signature Version 4 presigned query string for a GET request.
 
-  The query string returned by this function is the complete token used as the
-  PostgreSQL password for RDS IAM authentication.
+  Defaults to the SHA-256 of an empty payload (`rds-db` and standard SigV4 query
+  signing); pass `payload_hash: "UNSIGNED-PAYLOAD"` for S3 presigned URLs.
   """
   @spec presign(map()) :: String.t()
   def presign(%{} = request) do
     amz_date = Calendar.strftime(request.datetime, "%Y%m%dT%H%M%SZ")
     date = Calendar.strftime(request.datetime, "%Y%m%d")
     scope = Enum.join([date, request.region, request.service, "aws4_request"], "/")
+    payload_hash = Map.get(request, :payload_hash, @empty_payload_hash)
 
     query =
       [
@@ -26,7 +28,7 @@ defmodule SymmetryControl.DatabaseAuth.AwsSigV4 do
       ] ++ request.query ++ session_token_query(request)
 
     canonical_query = canonical_query(query)
-    canonical_request = "GET\n#{request.path}\n#{canonical_query}\nhost:#{request.host}\n\nhost\n#{@unsigned_payload}"
+    canonical_request = "GET\n#{request.path}\n#{canonical_query}\nhost:#{request.host}\n\nhost\n#{payload_hash}"
 
     string_to_sign =
       Enum.join([@algorithm, amz_date, scope, sha256_hex(canonical_request)], "\n")
@@ -38,6 +40,9 @@ defmodule SymmetryControl.DatabaseAuth.AwsSigV4 do
 
     canonical_query <> "&X-Amz-Signature=" <> signature
   end
+
+  @doc false
+  def unsigned_payload, do: @unsigned_payload
 
   defp session_token_query(%{session_token: token}) when is_binary(token) and token != "" do
     [{"X-Amz-Security-Token", token}]

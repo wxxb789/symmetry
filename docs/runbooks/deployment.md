@@ -116,7 +116,7 @@ credential and `control` never restarts for a rotation. A password embedded in
 
 | Provider | Target service | Required settings |
 | --- | --- | --- |
-| `azure` | Azure Database for PostgreSQL Flexible Server | `SYMMETRY_DB_AZURE_TENANT_ID`, `SYMMETRY_DB_AZURE_CLIENT_ID`; IMDS managed identity by default, or workload identity with `SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE`. The database role must be the Entra principal and the token audience is `https://ossrdbms-aad.database.windows.net`. |
+| `azure` | Azure Database for PostgreSQL Flexible Server | System-assigned IMDS managed identity requires no extra settings (set `SYMMETRY_DB_AZURE_CLIENT_ID` for a user-assigned identity); workload identity requires `SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE`, `SYMMETRY_DB_AZURE_TENANT_ID`, and `SYMMETRY_DB_AZURE_CLIENT_ID`. The database role must be the Entra principal and the token audience is `https://ossrdbms-aad.database.windows.net`. |
 | `aws` | AWS RDS for PostgreSQL | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN` for temporary credentials). The database user must have `rds_iam`; the provider mints the 15-minute SigV4 token per connection. |
 | `gcp` | Google Cloud SQL for PostgreSQL | Cloud SQL IAM database authentication via the metadata server or a workload-identity sidecar. `SYMMETRY_DB_GCP_METADATA_URL` defaults to `http://metadata.google.internal`; `SYMMETRY_DB_GCP_SERVICE_ACCOUNT` defaults to `default`. |
 | `token_file` | Alibaba Cloud ApsaraDB RDS, Snowflake Postgres, refresh sidecars | `SYMMETRY_DB_TOKEN_FILE` names a file whose trimmed contents are the password. A JWT `exp` claim shortens the cache; a sidecar can rewrite the file in place. |

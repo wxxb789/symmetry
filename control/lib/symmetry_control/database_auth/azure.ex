@@ -38,10 +38,19 @@ defmodule SymmetryControl.DatabaseAuth.Azure do
   end
 
   defp managed_identity(%{imds_url: imds_url} = auth) when is_binary(imds_url) do
+    query_params =
+      [
+        {"api-version", "2018-02-01"},
+        {"resource", @resource}
+      ] ++
+        case Map.get(auth, :client_id) do
+          client_id when is_binary(client_id) and client_id != "" -> [{"client_id", client_id}]
+          _other -> []
+        end
+
     url =
-      imds_url <>
-        "/metadata/identity/oauth2/token?api-version=2018-02-01&resource=" <>
-        URI.encode_www_form(@resource)
+      String.trim_trailing(imds_url, "/") <>
+        "/metadata/identity/oauth2/token?" <> URI.encode_query(query_params)
 
     with {:ok, body} <- HttpClient.get_json(url, [{"Metadata", "true"}]) do
       TokenResponse.parse(body, DatabaseAuth.now(auth))

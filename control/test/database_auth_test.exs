@@ -4,6 +4,7 @@ defmodule SymmetryControl.DatabaseAuthTest do
   alias Ecto.Adapters.SQL
   alias SymmetryControl.DatabaseAuth
   alias SymmetryControl.DatabaseAuth.Aws
+  alias SymmetryControl.DatabaseAuth.AwsSigV4
   alias SymmetryControl.DatabaseAuth.Azure
   alias SymmetryControl.DatabaseAuth.Error
   alias SymmetryControl.DatabaseAuth.Gcp
@@ -100,7 +101,20 @@ defmodule SymmetryControl.DatabaseAuthTest do
       assert {:ok, %{token: "azure-mi-token", expires_at: 120_000}} = Azure.fetch(auth, [])
       state = FakeTokenServer.state(server)
       assert state.last_path =~ "/metadata/identity/oauth2/token"
+      query = URI.decode_query(state.last_query)
+      assert query["api-version"] == "2018-02-01"
+      assert query["resource"] == "https://ossrdbms-aad.database.windows.net"
+      assert query["client_id"] == "client-id"
       assert {"metadata", "true"} in state.last_headers
+
+      # System-assigned managed identity omits client_id from the IMDS query
+      assert {:ok, %{token: "azure-mi-token"}} = Azure.fetch(%{auth | client_id: nil, tenant_id: nil}, [])
+      system_query = URI.decode_query(FakeTokenServer.state(server).last_query)
+      refute Map.has_key?(system_query, "client_id")
+
+      # Trailing slash on imds_url does not produce double slashes
+      assert {:ok, %{token: "azure-mi-token"}} = Azure.fetch(%{auth | imds_url: base <> "/"}, [])
+      assert FakeTokenServer.state(server).last_path == "/metadata/identity/oauth2/token"
 
       assertion_file = Path.join(System.tmp_dir!(), "azure-assertion-#{System.unique_integer([:positive])}")
       File.write!(assertion_file, "assertion-token\n")
@@ -134,9 +148,9 @@ defmodule SymmetryControl.DatabaseAuthTest do
   end
 
   describe "AWS RDS IAM tokens" do
-    test "SigV4 presigning matches the AWS documented example" do
+    test "SigV4 presigning matches the AWS S3 documented example with UNSIGNED-PAYLOAD" do
       query =
-        SymmetryControl.DatabaseAuth.AwsSigV4.presign(%{
+        AwsSigV4.presign(%{
           host: "examplebucket.s3.amazonaws.com",
           path: "/test.txt",
           query: [],
@@ -146,10 +160,31 @@ defmodule SymmetryControl.DatabaseAuthTest do
           secret_access_key: @aws_secret,
           session_token: nil,
           datetime: ~U[2013-05-24 00:00:00Z],
-          expires: 86_400
+          expires: 86_400,
+          payload_hash: AwsSigV4.unsigned_payload()
         })
 
       assert query =~ "X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
+    end
+
+    test "RDS IAM auth token matches the official AWS CLI generate-db-auth-token test vector" do
+      # Official vector from aws/aws-cli tests/functional/rds/test_generate_db_auth_token.py
+      :persistent_term.put(@now_key, DateTime.to_unix(~U[2016-11-07 17:39:33Z], :millisecond))
+
+      auth = %{
+        provider: :aws,
+        region: "us-east-1",
+        access_key_id: "access_key",
+        secret_access_key: "secret_key",
+        session_token: nil,
+        clock: clock()
+      }
+
+      connection = [hostname: "host.us-east-1.amazonaws.com", port: 3306, username: "mySQLUser"]
+      assert {:ok, %{token: token}} = Aws.fetch(auth, connection)
+      refute String.starts_with?(token, "https://")
+      assert String.starts_with?(token, "host.us-east-1.amazonaws.com:3306/?")
+      assert token =~ "X-Amz-Signature=87ab58107ef49f1c311a412f98b7f976b0b5152ffb559f0d36c6c9a0c5e0e362"
     end
 
     test "RDS tokens name the connect action, database user, port and 15 minute expiry" do
@@ -167,10 +202,33 @@ defmodule SymmetryControl.DatabaseAuthTest do
       connection = [hostname: "db.rds.amazonaws.com", port: 5432, username: "symmetry"]
 
       assert {:ok, %{token: token, expires_at: 1_700_000_900_000}} = Aws.fetch(auth, connection)
-      assert token =~ "https://db.rds.amazonaws.com:5432/?Action=connect&DBUser=symmetry"
+      assert String.starts_with?(token, "db.rds.amazonaws.com:5432/?Action=connect&DBUser=symmetry")
+      refute String.starts_with?(token, "https://")
       assert token =~ "X-Amz-Expires=900"
       assert token =~ "X-Amz-Security-Token=session-token"
       refute token =~ @aws_secret
+    end
+
+    test "AWS cache entries are isolated per database endpoint and username" do
+      :persistent_term.put(@now_key, 1_700_000_000_000)
+
+      auth = %{
+        provider: :aws,
+        region: "us-east-1",
+        access_key_id: "AKIAEXAMPLE",
+        secret_access_key: @aws_secret,
+        clock: clock()
+      }
+
+      assert {:ok, token_a} =
+               DatabaseAuth.token(:aws, auth, hostname: "db-a.rds.amazonaws.com", port: 5432, username: "user_a")
+
+      assert {:ok, token_b} =
+               DatabaseAuth.token(:aws, auth, hostname: "db-b.rds.amazonaws.com", port: 5432, username: "user_b")
+
+      assert String.starts_with?(token_a, "db-a.rds.amazonaws.com:5432/?")
+      assert String.starts_with?(token_b, "db-b.rds.amazonaws.com:5432/?")
+      assert token_a != token_b
     end
 
     test "missing credentials and unresolved hosts fail closed without secrets" do
@@ -240,7 +298,7 @@ defmodule SymmetryControl.DatabaseAuthTest do
         assert is_list(configured)
 
         case expected do
-          :aws -> assert configured[:password] =~ "https://db.internal:5432/?Action=connect"
+          :aws -> assert String.starts_with?(configured[:password], "db.internal:5432/?Action=connect")
           token -> assert configured[:password] == token
         end
       end

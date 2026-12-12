@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { dockerProblem } from "../lib/docker.ts";
@@ -116,6 +116,12 @@ async function startFixture(context: HarnessContext): Promise<Fixture> {
   copyFileSync(trustedAuthority.cert, path.join(trustedCaDir, "ca.crt"));
   copyFileSync(untrustedAuthority.cert, path.join(untrustedCaDir, "ca.crt"));
   writeFileSync(path.join(tokenDir, "token"), `${password}\n`);
+  for (const dir of [workDir, trustedCaDir, untrustedCaDir, tokenDir]) {
+    chmodSync(dir, 0o755);
+  }
+  for (const file of [path.join(trustedCaDir, "ca.crt"), path.join(untrustedCaDir, "ca.crt"), path.join(tokenDir, "token")]) {
+    chmodSync(file, 0o644);
+  }
 
   const image = unique("pg18-tls");
   const network = unique("pg18-tls-net");
@@ -292,12 +298,16 @@ function assertFailure(label: string, outcome: ClientOutcome): void {
   if (outcome.output.trim() === "") throw new Error(`${label} failed without a diagnostic`);
 }
 
-async function assertFailFast(fixture: Fixture, spec: ClientSpec, expected: RegExp, label: string): Promise<void> {
-  const outcome = await runClient(fixture, spec, MIGRATE, spec.caFile === undefined ? [] : [caMount(fixture, true)]);
-  assertFailure(label, outcome);
+function assertMatches(label: string, outcome: ClientOutcome, expected: RegExp): void {
   if (!expected.test(outcome.output)) {
     throw new Error(`${label} did not report ${String(expected)}\n${tail(outcome.output.trim(), 4000)}`);
   }
+}
+
+async function assertFailFast(fixture: Fixture, spec: ClientSpec, expected: RegExp, label: string): Promise<void> {
+  const outcome = await runClient(fixture, spec, MIGRATE, spec.caFile === undefined ? [] : [caMount(fixture, true)]);
+  assertFailure(label, outcome);
+  assertMatches(label, outcome, expected);
   assertSecretFree(label, outcome, [fixture.password]);
 }
 
@@ -347,6 +357,7 @@ async function verifyTlsModes(fixture: Fixture): Promise<void> {
     trusted,
   );
   assertFailure("PGSSLMODE=verify-full with a mismatched hostname", mismatched);
+  assertMatches("verify-full hostname mismatch", mismatched, /hostname_check_failed|bad_certificate/i);
   assertSecretFree("verify-full hostname mismatch", mismatched, [fixture.password]);
 
   const untrustedVerifyCa = await runClient(
@@ -356,6 +367,7 @@ async function verifyTlsModes(fixture: Fixture): Promise<void> {
     [caMount(fixture, false)],
   );
   assertFailure("PGSSLMODE=verify-ca with an untrusted CA", untrustedVerifyCa);
+  assertMatches("verify-ca untrusted CA", untrustedVerifyCa, /unknown_ca|bad_certificate/i);
   assertSecretFree("verify-ca untrusted CA", untrustedVerifyCa, [fixture.password]);
 
   const untrustedVerifyFull = await runClient(
@@ -365,6 +377,7 @@ async function verifyTlsModes(fixture: Fixture): Promise<void> {
     [caMount(fixture, false)],
   );
   assertFailure("PGSSLMODE=verify-full with an untrusted CA", untrustedVerifyFull);
+  assertMatches("verify-full untrusted CA", untrustedVerifyFull, /unknown_ca|bad_certificate/i);
   assertSecretFree("verify-full untrusted CA", untrustedVerifyFull, [fixture.password]);
 
   const urlParams = await runClient(

@@ -14,10 +14,12 @@ defmodule SymmetryControl.DatabaseConfigTest do
     File.write!(ca, "-----BEGIN CERTIFICATE-----\nZHVtbXk=\n-----END CERTIFICATE-----\n")
     empty = Path.join(directory, "empty.pem")
     File.write!(empty, "")
+    not_pem = Path.join(directory, "not-a-cert.pem")
+    File.write!(not_pem, "not a certificate\n")
     token_file = Path.join(directory, "token")
     File.write!(token_file, "token-value\n")
     on_exit(fn -> File.rm_rf(directory) end)
-    {:ok, ca: ca, empty_ca: empty, token_file: token_file, directory: directory}
+    {:ok, ca: ca, empty_ca: empty, not_pem_ca: not_pem, token_file: token_file, directory: directory}
   end
 
   defp resolve(environment, config_env \\ :prod), do: DatabaseConfig.repo_options(environment, config_env)
@@ -223,9 +225,10 @@ defmodule SymmetryControl.DatabaseConfigTest do
       refute error.message =~ @password
     end
 
-    test "a CA bundle that is missing, empty, or set on a non-verifying mode fails fast", %{
+    test "a CA bundle that is missing, empty, non-PEM, or set on a non-verifying mode fails fast", %{
       ca: ca,
       empty_ca: empty_ca,
+      not_pem_ca: not_pem_ca,
       directory: directory
     } do
       missing = Path.join(directory, "missing.pem")
@@ -234,6 +237,7 @@ defmodule SymmetryControl.DatabaseConfigTest do
             {"verify-ca", missing, ~r/not a readable, non-empty PEM bundle/},
             {"verify-full", missing, ~r/not a readable, non-empty PEM bundle/},
             {"verify-full", empty_ca, ~r/not a readable, non-empty PEM bundle/},
+            {"verify-full", not_pem_ca, ~r/does not contain any PEM-encoded X\.509 certificates/},
             {"require", ca, ~r/PGSSLROOTCERT is only valid with PGSSLMODE verify-ca or verify-full/}
           ] do
         assert_raise Error, message, fn ->
@@ -288,14 +292,30 @@ defmodule SymmetryControl.DatabaseConfigTest do
     test "a token file provider rejects a URL password and installs the per-connection hook", %{
       token_file: token_file
     } do
-      assert_raise Error, ~r/DATABASE_URL must not embed a password when SYMMETRY_DB_AUTH_PROVIDER=token_file/, fn ->
-        resolve(
-          url_options("postgresql://user:#{@password}@db.internal/db?sslmode=disable", %{
-            "SYMMETRY_DB_AUTH_PROVIDER" => "token_file",
-            "SYMMETRY_DB_TOKEN_FILE" => token_file
-          })
-        )
-      end
+      assert_raise Error,
+                   ~r/DATABASE_URL must not supply a static password when SYMMETRY_DB_AUTH_PROVIDER=token_file/,
+                   fn ->
+                     resolve(
+                       url_options("postgresql://user:#{@password}@db.internal/db?sslmode=disable", %{
+                         "SYMMETRY_DB_AUTH_PROVIDER" => "token_file",
+                         "SYMMETRY_DB_TOKEN_FILE" => token_file
+                       })
+                     )
+                   end
+
+      assert_raise Error,
+                   ~r/PGPASSWORD must not supply a static password when SYMMETRY_DB_AUTH_PROVIDER=token_file/,
+                   fn ->
+                     resolve(%{
+                       "PGHOST" => "db.internal",
+                       "PGDATABASE" => "db",
+                       "PGUSER" => "user",
+                       "PGPASSWORD" => @password,
+                       "PGSSLMODE" => "disable",
+                       "SYMMETRY_DB_AUTH_PROVIDER" => "token_file",
+                       "SYMMETRY_DB_TOKEN_FILE" => token_file
+                     })
+                   end
 
       options =
         resolve(
@@ -355,8 +375,31 @@ defmodule SymmetryControl.DatabaseConfigTest do
 
     test "azure requires identity settings and a readable federated token file", %{directory: directory} do
       base = url_options("postgresql://user@db.internal/db?sslmode=disable", %{"SYMMETRY_DB_AUTH_PROVIDER" => "azure"})
+      assertion_file = Path.join(directory, "assertion")
+      File.write!(assertion_file, "jwt-assertion")
 
-      assert_raise Error, ~r/set SYMMETRY_DB_AZURE_TENANT_ID/, fn -> resolve(base) end
+      # System-assigned IMDS managed identity needs no tenant_id or client_id
+      mi_options = resolve(base)
+      {_, _, [mi_config]} = Keyword.fetch!(mi_options, :configure)
+      assert mi_config.auth.provider == :azure
+      assert mi_config.auth.tenant_id == nil
+      assert mi_config.auth.client_id == nil
+      assert mi_config.auth.imds_url == "http://169.254.169.254"
+      assert mi_config.auth.authority_url == "https://login.microsoftonline.com"
+
+      # Workload identity requires tenant_id, client_id, and a readable federated token file
+      assert_raise Error, ~r/set SYMMETRY_DB_AZURE_TENANT_ID/, fn ->
+        resolve(Map.put(base, "SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE", assertion_file))
+      end
+
+      assert_raise Error, ~r/set SYMMETRY_DB_AZURE_CLIENT_ID/, fn ->
+        resolve(
+          Map.merge(base, %{
+            "SYMMETRY_DB_AZURE_TENANT_ID" => "tenant",
+            "SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE" => assertion_file
+          })
+        )
+      end
 
       assert_raise Error, ~r/SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE is not a readable file/, fn ->
         resolve(
@@ -378,8 +421,7 @@ defmodule SymmetryControl.DatabaseConfigTest do
 
       {_, _, [config]} = Keyword.fetch!(options, :configure)
       assert config.auth.provider == :azure
-      assert config.auth.imds_url == "http://169.254.169.254"
-      assert config.auth.authority_url == "https://login.microsoftonline.com"
+      assert config.auth.client_id == "client"
     end
 
     test "aws requires region and credentials" do

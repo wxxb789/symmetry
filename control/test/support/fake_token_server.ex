@@ -27,6 +27,7 @@ defmodule SymmetryControl.TestSupport.FakeTokenServer do
           state
           | hits: state.hits + 1,
             last_path: conn.request_path,
+            last_query: conn.query_string,
             last_body: body,
             last_headers: conn.req_headers
         }
@@ -61,6 +62,7 @@ defmodule SymmetryControl.TestSupport.FakeTokenServer do
       expires_on: nil,
       hits: 0,
       last_path: nil,
+      last_query: "",
       last_body: "",
       last_headers: []
     }

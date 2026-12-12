@@ -277,10 +277,7 @@ defmodule SymmetryControl.DatabaseConfig do
         )
       end
 
-      case File.read(ca) do
-        {:ok, pem} when byte_size(pem) > 0 -> :ok
-        _ -> fail!("PGSSLROOTCERT is not a readable, non-empty PEM bundle")
-      end
+      validate_pem_ca!(ca)
     end
 
     if ca && mode not in [:verify_ca, :verify_full] do
@@ -288,6 +285,20 @@ defmodule SymmetryControl.DatabaseConfig do
     end
 
     %{mode: mode, cacertfile: ca, hostname: connection.hostname, port: connection.port}
+  end
+
+  defp validate_pem_ca!(path) do
+    case File.read(path) do
+      {:ok, pem} when byte_size(pem) > 0 ->
+        if Enum.any?(:public_key.pem_decode(pem), &match?({:Certificate, _der, :not_encrypted}, &1)) do
+          :ok
+        else
+          fail!("PGSSLROOTCERT does not contain any PEM-encoded X.509 certificates")
+        end
+
+      _ ->
+        fail!("PGSSLROOTCERT is not a readable, non-empty PEM bundle")
+    end
   end
 
   defp invalid_mode_message(mode_name) do
@@ -368,19 +379,24 @@ defmodule SymmetryControl.DatabaseConfig do
 
   defp azure!(connection, env) do
     reject_url_password!(connection, "azure")
-    tenant_id = required!(env, "SYMMETRY_DB_AZURE_TENANT_ID", "Azure workload identity")
-    client_id = required!(env, "SYMMETRY_DB_AZURE_CLIENT_ID", "Azure workload identity")
-
     federated_token_file = env["SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE"]
+    tenant_id = env["SYMMETRY_DB_AZURE_TENANT_ID"]
+    client_id = env["SYMMETRY_DB_AZURE_CLIENT_ID"]
+
+    if federated_token_file do
+      required!(env, "SYMMETRY_DB_AZURE_TENANT_ID", "Azure workload identity")
+      required!(env, "SYMMETRY_DB_AZURE_CLIENT_ID", "Azure workload identity")
+
+      if not readable_file?(federated_token_file) do
+        fail!("SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE is not a readable file")
+      end
+    end
+
     authority_url = env["SYMMETRY_DB_AZURE_AUTHORITY_URL"] || "https://login.microsoftonline.com"
     imds_url = env["SYMMETRY_DB_AZURE_IMDS_URL"] || "http://169.254.169.254"
 
     validate_http_url!(authority_url, "SYMMETRY_DB_AZURE_AUTHORITY_URL")
     validate_http_url!(imds_url, "SYMMETRY_DB_AZURE_IMDS_URL")
-
-    if federated_token_file && not readable_file?(federated_token_file) do
-      fail!("SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE is not a readable file")
-    end
 
     %{
       provider: :azure,
@@ -416,8 +432,10 @@ defmodule SymmetryControl.DatabaseConfig do
 
   defp reject_url_password!(connection, provider) do
     if connection.password not in [nil, ""] do
+      source = if connection.source == :split, do: "PGPASSWORD", else: "DATABASE_URL"
+
       fail!(
-        "DATABASE_URL must not embed a password when SYMMETRY_DB_AUTH_PROVIDER=#{provider}; " <>
+        "#{source} must not supply a static password when SYMMETRY_DB_AUTH_PROVIDER=#{provider}; " <>
           "the provider supplies the password"
       )
     end

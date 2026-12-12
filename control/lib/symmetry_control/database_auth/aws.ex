@@ -31,7 +31,7 @@ defmodule SymmetryControl.DatabaseAuth.Aws do
           expires: @expires_seconds
         })
 
-      {:ok, %{token: "https://" <> host <> "/?" <> query, expires_at: now_ms + @expires_seconds * 1_000}}
+      {:ok, %{token: host <> "/?" <> query, expires_at: now_ms + @expires_seconds * 1_000}}
     end
   end
 

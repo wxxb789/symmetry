@@ -14,7 +14,7 @@ defmodule SymmetryControl.DatabaseAuth.TokenResponse do
           {:ok, %{token: binary(), expires_at: integer() | nil}} | {:error, String.t()}
   def parse(body, now) when is_map(body) do
     with {:ok, token} <- token(body),
-         {:ok, expires_at} <- expiry(body, now) do
+         {:ok, expires_at} <- expiry(body, token, now) do
       {:ok, %{token: token, expires_at: expires_at}}
     end
   end
@@ -28,11 +28,11 @@ defmodule SymmetryControl.DatabaseAuth.TokenResponse do
     end
   end
 
-  defp expiry(body, now) do
+  defp expiry(body, token, now) do
     cond do
       Map.has_key?(body, "expires_in") -> relative_expiry(body["expires_in"], now)
       Map.has_key?(body, "expires_on") -> absolute_expiry(body["expires_on"])
-      true -> {:ok, DatabaseAuth.jwt_expiry_ms(Map.get(body, "access_token") || Map.get(body, "token"))}
+      true -> {:ok, DatabaseAuth.jwt_expiry_ms(token)}
     end
   end
 

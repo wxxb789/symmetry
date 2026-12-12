@@ -41,16 +41,25 @@ defmodule SymmetryControl.DatabaseAuth do
     module = Map.get(@providers, provider) || raise ArgumentError, "unknown database auth provider"
 
     now = now(auth)
+    key = cache_key(auth, options)
 
-    case cached(auth, now) do
+    case cached(key, auth, now) do
       {:ok, token} ->
         {:ok, token}
 
       :miss ->
-        with {:ok, %{token: token, expires_at: expires_at}} <- module.fetch(auth, options) do
-          cache(auth, token, expires_at, now)
-          {:ok, token}
-        end
+        :global.trans({__MODULE__, key}, fn ->
+          case cached(key, auth, now) do
+            {:ok, token} ->
+              {:ok, token}
+
+            :miss ->
+              with {:ok, %{token: token, expires_at: expires_at}} <- module.fetch(auth, options) do
+                cache(key, token, expires_at, now)
+                {:ok, token}
+              end
+          end
+        end)
     end
   end
 
@@ -90,9 +99,7 @@ defmodule SymmetryControl.DatabaseAuth do
     end
   end
 
-  defp cached(auth, now) do
-    key = cache_key(auth)
-
+  defp cached(key, auth, now) do
     case lookup(key) do
       [{^key, token, expires_at}] when is_integer(expires_at) ->
         if now < expires_at - refresh_margin_ms(auth), do: {:ok, token}, else: :miss
@@ -102,15 +109,18 @@ defmodule SymmetryControl.DatabaseAuth do
     end
   end
 
-  defp cache(auth, token, expires_at, now) do
+  defp cache(key, token, expires_at, now) do
     if is_integer(expires_at) do
-      store(cache_key(auth), token, max(expires_at, now))
+      store(key, token, max(expires_at, now))
     end
 
     :ok
   end
 
-  defp cache_key(auth), do: Map.drop(auth, [:clock, :refresh_margin_ms])
+  defp cache_key(auth, options) do
+    {Map.drop(auth, [:clock, :refresh_margin_ms]), Keyword.get(options, :hostname), Keyword.get(options, :port),
+     Keyword.get(options, :username)}
+  end
 
   defp lookup(key) do
     :ets.lookup(table(), key)
