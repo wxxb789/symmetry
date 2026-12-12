@@ -4,7 +4,7 @@ Read [fixed design](../design/README.md) and root `AGENTS.md` before executing.
 Goal payloads define completion, not implementation plans; a listed dependency is
 a prerequisite for starting, never permission to merge a partial or broken state.
 
-- **Next unsuffixed goal number:** `0024` (`0001`–`0019` are archived in `docs/goals/archive/`; `0020`–`0023` are active).
+- **Next unsuffixed goal number:** `0024` (`0001`–`0020` are archived in `docs/goals/archive/`; `0021`–`0023` are active).
 - **Archived carryovers:** refactor-acceptance contracts such as
   `archive/rf-acc-pi-subject-hash-carrier.md` are dated records, not active directives.
 - **Full historical closure narratives:** verbatim closure paragraphs and owner
@@ -51,22 +51,29 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0010 | Whole-repository refactor program (W1–W5, tail W6) | Archived 2026-12-02 with owner's verdict |
 | 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09, `0012`–`0017` archived 2026-12-10 |
 | 0018–0019 | Symmetry v2 First Release (`0018` → `0019` release acceptance) | `0018` archived 2026-12-11, `0019` archived 2026-12-12; owner authorized direct `v0.2.0` release on zero-human automated verification |
-| 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` & `0021` Ready; `0022` & `0023` Provisional |
+| 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` archived 2026-12-12 (`VERDICT: APPROVED`, 0 blocking); `0021` Ready; `0022` & `0023` Provisional |
 
 ## Active Goals
 
-Default serial execution order under Strict GDD Route A is `0020` → `0021` → `0022` → `0023`.
-Goals `0020` and `0021` are both `Ready` on the accepted `v0.2.0` baseline (`0018`–`0019`) and have
-no blocking prerequisite between them (running `0020` first lets `0021` inherit its DB
-configuration contract directly). Provisional goals (`0022`, `0023`) MUST be refined against
-earlier accepted results and updated to `Status: ready` before activation.
+Default serial execution order under Strict GDD Route A is `0021` → `0022` → `0023`.
+Goal `0020` is archived (2026-12-12), and `0021` is `Ready` on the accepted `v0.2.0` baseline
+(`0018`–`0019`); it inherits Goal `0020`'s database configuration contract directly. Provisional
+goals (`0022`, `0023`) MUST be refined against earlier accepted results and updated to
+`Status: ready` before activation.
 
 | Goal | Outcome | Prerequisite | Status |
 | --- | --- | --- | --- |
-| [0020](0020-cloud-pg18-auth-and-tls.md) | Cloud-managed PostgreSQL 18 TLS (`disable`–`verify-full`, custom CA) and pluggable IAM/token auth across Azure Flexible Server, AWS RDS, GCP Cloud SQL, Alibaba Cloud RDS, and Snowflake Postgres | None (`v0.2.0` baseline on `main`) | **Ready** |
-| [0021](0021-multi-mode-docker-and-solo-image.md) | Single-container `symmetry-solo` image (`docker/solo.Dockerfile`, real PG 18 + 1 persistent volume; PGlite dropped), multi-mode Compose wiring, GHCR release & automated lifecycle smoke | None required (recommended after `0020`) | **Ready** |
+| [0021](0021-multi-mode-docker-and-solo-image.md) | Single-container `symmetry-solo` image (`docker/solo.Dockerfile`, real PG 18 + 1 persistent volume; PGlite dropped), multi-mode Compose wiring, GHCR release & automated lifecycle smoke | None required (inherits archived `0020`) | **Ready** |
 | [0022](0022-traefik-v3-gateway-and-layered-compose.md) | Default Traefik v3 (`v3.8.2`) production gateway (`acme-http`, `acme-dns`, `tailscale`, `custom-cert`), clean BYO reverse-proxy opt-out (`127.0.0.1:4000` + `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`), and layered Compose | `0021` accepted (integrates `0020`) | **Provisional** (becomes Ready after `0021` lands & refined) |
 | [0023](0023-kubernetes-helm-deployment-readiness.md) | Lightweight cloud-agnostic Helm chart (`deploy/helm/symmetry/`) for AKS/EKS/GKE/ACK (migration Job, `/healthz/live` & `/healthz/ready`, `dns_cluster` headless Service, standard `Ingress`, workload-identity/sidecar hooks) + automated `.harness/` lint/template/policy checks | `0021` & `0022` accepted (consumes `0020`) | **Provisional** (becomes Ready after `0021` & `0022` land & refined) |
+
+## Cloud & Deployment Goals (`0020`–`0023`)
+
+### Archived
+
+| Goal | Outcome | Evidence | Status & owner verdict |
+| --- | --- | --- | --- |
+| [0020](archive/0020-cloud-pg18-auth-and-tls.md) | Cloud-managed PostgreSQL 18 TLS (`disable`–`verify-full`, custom CA) and pluggable IAM/token auth across Azure Flexible Server, AWS RDS, GCP Cloud SQL, Alibaba Cloud RDS, and Snowflake Postgres | Goal 0020 pull request (PR #405; gates and CI recorded there) | **Archived 2026-12-12**; independent Opus 5.5 Stage 3 re-review `VERDICT: APPROVED` (0 blocking findings) |
 
 ## Symmetry v2 First Release Goals (`0018`–`0019`)
 

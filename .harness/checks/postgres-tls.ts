@@ -87,10 +87,27 @@ function migrationCount(root: string): number {
 async function waitForPostgres(fixture: Fixture, container = fixture.container, expectSsl = true): Promise<void> {
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
-    const result = await docker(fixture.context, ["exec", container, "pg_isready", "-U", PG_USER, "-d", PG_DATABASE], 15_000);
+    const result = await docker(
+      fixture.context,
+      [
+        "exec",
+        "--env",
+        `PGPASSWORD=${fixture.password}`,
+        container,
+        "psql",
+        "-h",
+        "127.0.0.1",
+        "-U",
+        PG_USER,
+        "-d",
+        PG_DATABASE,
+        "-tAc",
+        "show ssl",
+      ],
+      15_000,
+    );
     if (result.code === 0) {
-      const ssl = await dockerOk(fixture.context, ["exec", container, "psql", "-U", PG_USER, "-d", PG_DATABASE, "-tAc", "show ssl"], "show ssl");
-      const actual = ssl.stdout.trim();
+      const actual = result.stdout.trim();
       if (expectSsl && actual !== "on") throw new Error(`postgres:18 started without SSL (show ssl returned ${actual})`);
       if (!expectSsl && actual !== "off") throw new Error(`plaintext postgres:18 started with SSL (show ssl returned ${actual})`);
       return;
