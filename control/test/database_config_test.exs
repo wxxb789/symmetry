@@ -96,6 +96,40 @@ defmodule SymmetryControl.DatabaseConfigTest do
       assert options[:password] == @password
     end
 
+    test "split PGPASSWORD preserves leading and trailing whitespace verbatim" do
+      options =
+        resolve(%{
+          "PGHOST" => "db.internal",
+          "PGDATABASE" => "symmetry_control",
+          "PGUSER" => "symmetry",
+          "PGPASSWORD" => " secret ",
+          "PGSSLMODE" => "disable"
+        })
+
+      assert options[:password] == " secret "
+
+      whitespace_only =
+        resolve(%{
+          "PGHOST" => "db.internal",
+          "PGDATABASE" => "symmetry_control",
+          "PGUSER" => "symmetry",
+          "PGPASSWORD" => "   ",
+          "PGSSLMODE" => "disable"
+        })
+
+      assert whitespace_only[:password] == "   "
+
+      assert_raise Error, ~r/a static database password is required/, fn ->
+        resolve(%{
+          "PGHOST" => "db.internal",
+          "PGDATABASE" => "symmetry_control",
+          "PGUSER" => "symmetry",
+          "PGPASSWORD" => "",
+          "PGSSLMODE" => "disable"
+        })
+      end
+    end
+
     test "split PG* variables require host, database and user" do
       assert_raise Error, ~r/set PGDATABASE, PGUSER for split PostgreSQL configuration/, fn ->
         resolve(%{"PGHOST" => "db.internal"})
@@ -453,6 +487,21 @@ defmodule SymmetryControl.DatabaseConfigTest do
             "SYMMETRY_DB_TOKEN_URL" => "http://127.0.0.1:notaport/token"
           })
         )
+      end
+
+      for bad_url <- [
+            "http://127.0.0.1:0/token",
+            "http://127.0.0.1:65536/token",
+            "https://tokens.example.test/token#fragment"
+          ] do
+        assert_raise Error, ~r/SYMMETRY_DB_TOKEN_URL must be an http or https URL/, fn ->
+          resolve(
+            url_options("postgresql://user@db.internal/db?sslmode=disable", %{
+              "SYMMETRY_DB_AUTH_PROVIDER" => "http",
+              "SYMMETRY_DB_TOKEN_URL" => bad_url
+            })
+          )
+        end
       end
     end
 

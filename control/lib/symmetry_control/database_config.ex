@@ -65,8 +65,15 @@ defmodule SymmetryControl.DatabaseConfig do
   end
 
   defp normalize(environment) do
-    Map.new(environment, fn {name, raw} -> {name, blank_to_nil(raw)} end)
+    Map.new(environment, fn
+      {"PGPASSWORD", raw} -> {"PGPASSWORD", empty_to_nil(raw)}
+      {name, raw} -> {name, blank_to_nil(raw)}
+    end)
   end
+
+  defp empty_to_nil(nil), do: nil
+  defp empty_to_nil(""), do: nil
+  defp empty_to_nil(value), do: value
 
   defp blank_to_nil(nil), do: nil
 
@@ -505,7 +512,10 @@ defmodule SymmetryControl.DatabaseConfig do
   defp validate_http_url!(url, name) do
     case URI.new(url) do
       {:ok, info} ->
-        if info.scheme not in ["http", "https"] or is_nil(info.host) or info.host == "" do
+        valid_port = is_nil(info.port) or (is_integer(info.port) and info.port > 0 and info.port <= 65_535)
+
+        if info.scheme not in ["http", "https"] or is_nil(info.host) or info.host == "" or
+             not valid_port or info.fragment != nil do
           fail!("#{name} must be an http or https URL")
         end
 

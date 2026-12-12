@@ -11,31 +11,34 @@ defmodule SymmetryControl.DatabaseAuth.HttpClient do
   """
   @spec get_json(String.t(), [{String.t(), String.t()}]) :: {:ok, map()} | {:error, String.t()}
   def get_json(url, headers) do
-    request(:get, url, nil, headers)
+    request(:get, url, headers, [])
   end
 
   @spec post_form_json(String.t(), [{String.t(), String.t()}], [{String.t(), String.t()}]) ::
           {:ok, map()} | {:error, String.t()}
   def post_form_json(url, fields, headers) do
-    request(:post, url, URI.encode_query(fields), headers)
+    request(:post, url, headers, form: fields)
   end
 
-  defp request(method, url, body, headers) do
-    with :ok <- ensure_started(),
-         {:ok, http_options} <- http_options(url) do
-      http_headers = Enum.map(headers, fn {name, value} -> {to_charlist(name), to_charlist(value)} end)
+  defp request(method, url, headers, extra_options) do
+    with :ok <- ensure_started() do
+      options =
+        [
+          method: method,
+          url: url,
+          headers: headers,
+          redirect: false,
+          retry: false,
+          decode_body: false,
+          receive_timeout: @timeout,
+          connect_options: [timeout: @timeout]
+        ] ++ extra_options
 
-      request =
-        case method do
-          :get -> {to_charlist(url), http_headers}
-          :post -> {to_charlist(url), http_headers, ~c"application/x-www-form-urlencoded", body}
-        end
-
-      case :httpc.request(method, request, http_options, body_format: :binary) do
-        {:ok, {{_version, status, _reason}, _headers, response_body}} when status in 200..299 ->
+      case Req.request(options) do
+        {:ok, %Req.Response{status: status, body: response_body}} when status in 200..299 ->
           decode(response_body)
 
-        {:ok, {{_version, status, _reason}, _headers, _response_body}} ->
+        {:ok, %Req.Response{status: status}} ->
           {:error, "token endpoint returned HTTP #{status}"}
 
         {:error, _reason} ->
@@ -54,38 +57,9 @@ defmodule SymmetryControl.DatabaseAuth.HttpClient do
   defp decode(_body), do: {:error, "token endpoint response is not a JSON object"}
 
   defp ensure_started do
-    with {:ok, _apps} <- Application.ensure_all_started(:inets),
-         {:ok, _apps} <- Application.ensure_all_started(:ssl) do
-      :ok
-    else
+    case Application.ensure_all_started(:req) do
+      {:ok, _apps} -> :ok
       _other -> {:error, "token endpoint HTTP client is unavailable"}
     end
-  end
-
-  defp http_options(url) do
-    options = [timeout: @timeout, connect_timeout: @timeout, autoredirect: false]
-
-    if URI.parse(url).scheme == "https" do
-      case system_ssl_options() do
-        {:ok, ssl} -> {:ok, [ssl: ssl] ++ options}
-        {:error, message} -> {:error, message}
-      end
-    else
-      {:ok, options}
-    end
-  end
-
-  defp system_ssl_options do
-    cacerts = :public_key.cacerts_get()
-
-    {:ok,
-     [
-       verify: :verify_peer,
-       cacerts: cacerts,
-       depth: 4,
-       customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
-     ]}
-  rescue
-    _error -> {:error, "system CA certificates are unavailable for the token endpoint"}
   end
 end

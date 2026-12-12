@@ -35,7 +35,15 @@ defmodule SymmetryControl.TestSupport.FakeTokenServer do
         {updated, updated}
       end)
 
+    if is_function(state.on_request, 1), do: state.on_request.(state)
+
     respond(conn, state)
+  end
+
+  defp respond(conn, %{status: status, redirect_to: location}) when status in 300..399 and is_binary(location) do
+    conn
+    |> put_resp_header("location", location)
+    |> send_resp(status, "")
   end
 
   defp respond(conn, %{status: status}) when status != 200 do
@@ -57,6 +65,8 @@ defmodule SymmetryControl.TestSupport.FakeTokenServer do
   defp default_state do
     %{
       status: 200,
+      redirect_to: nil,
+      on_request: nil,
       token: "token-default",
       expires_in: 3_600,
       expires_on: nil,
