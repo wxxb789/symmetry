@@ -66,6 +66,11 @@ Because Helm does not record hook resources in the release, `helm uninstall` lea
 ServiceAccount behind; delete it manually when reusing the namespace. With
 `serviceAccount.create: false` the chart renders no account and the Job uses your
 pre-provisioned `serviceAccount.name`.
+With `serviceAccount.create: true`, every upgrade deletes and recreates that hook
+ServiceAccount, so its UID changes (not just its API object). Tokens or integrations bound
+to the old UID — Vault Kubernetes auth roles, Istio/Linkerd `TokenReview` audiences, or any
+manual `metadata.uid` reference — can then reject the new identity; pre-provision the
+ServiceAccount and set `serviceAccount.create: false` for those clusters.
 
 Large migrations can outlast Helm's default five-minute wait; pass `--timeout 10m` (or
 longer) so the pre-upgrade Job is not abandoned mid-schema change.
@@ -127,17 +132,31 @@ sidecars:
   - name: cloud-sql-proxy
     image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.1
     restartPolicy: Always
+    args:
+      - --port=5432
+      - --health-check
+      - --http-address=0.0.0.0
+      - --http-port=9090
+    securityContext:
+      runAsNonRoot: true
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
     startupProbe:
-      tcpSocket:
-        port: 5432
+      httpGet:
+        path: /startup
+        port: 9090
 ```
 
-The proxy listens on `127.0.0.1:5432`, so the fixture connects with `PGHOST=127.0.0.1` and
-`PGSSLMODE=disable`; TLS ends at the proxy. Because Kubernetes 1.29 native sidecars
+The proxy's database listener stays on `127.0.0.1:5432` (do not set `--address=0.0.0.0`,
+which would expose PostgreSQL to the pod network), so the fixture connects with
+`PGHOST=127.0.0.1` and `PGSSLMODE=disable`; TLS ends at the proxy. Its health server must
+listen on `0.0.0.0:9090` because kubelet sends probes to the pod IP, not loopback: a
+`tcpSocket` probe on `5432` is refused and the native sidecar never starts. `--health-check`
+enables `/startup`, which the `startupProbe` calls until the proxy can reach the instance;
+the app and migration containers then start. Because Kubernetes 1.29 native sidecars
 (`initContainers` with `restartPolicy: Always`) stop after the migration container exits,
-the pre-upgrade Job does not hang. The `startupProbe` keeps the app and migration containers
-from connecting before the proxy listens. The chart schema rejects any other
-`restartPolicy`.
+the pre-upgrade Job does not hang. The chart schema rejects any other `restartPolicy`.
 
 ### ACK — RRSA + projected OIDC token
 

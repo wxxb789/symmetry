@@ -34,10 +34,19 @@ sidecars:
     args:
       - --structured-logs
       - --port=5432
+      - --health-check
+      - --http-address=0.0.0.0
+      - --http-port=9090
       - example-project:us-central1:symmetry
+    securityContext:
+      runAsNonRoot: true
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
     startupProbe:
-      tcpSocket:
-        port: 5432
+      httpGet:
+        path: /startup
+        port: 9090
       periodSeconds: 2
       failureThreshold: 30
 

@@ -484,7 +484,7 @@
               "requests": {
                 "type": "object",
                 "required": ["cpu"],
-                "properties": { "cpu": { "type": "string", "minLength": 1 } }
+                "properties": { "cpu": { "type": ["string", "number"], "minLength": 1 } }
               }
             }
           }

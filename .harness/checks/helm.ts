@@ -37,7 +37,8 @@ export interface HelmFixture {
   nativeSidecar?: {
     name: string;
     imageIncludes: string;
-    startupProbe?: { kind: "tcpSocket" | "exec"; port?: number; contains?: string };
+    arguments?: readonly string[];
+    startupProbe?: { kind: "tcpSocket" | "exec"; port?: number; contains?: string } | { kind: "httpGet"; path: string; port: number };
   };
   projectedTokenAudiences?: Array<{ volume: string; audience: string }>;
   cpuRequest?: string;
@@ -133,7 +134,8 @@ export const FIXTURES: readonly HelmFixture[] = [
     nativeSidecar: {
       name: "cloud-sql-proxy",
       imageIncludes: "cloud-sql-proxy",
-      startupProbe: { kind: "tcpSocket", port: 5432 },
+      arguments: ["--health-check", "--http-address=0.0.0.0", "--http-port=9090", "--port=5432"],
+      startupProbe: { kind: "httpGet", path: "/startup", port: 9090 },
     },
     volumeNames: [],
     volumeMountPaths: [],
@@ -612,6 +614,22 @@ function expectFixtureIdentity(failures: string[], fixture: HelmFixture, documen
       if (!text(sidecar.image).includes(fixture.nativeSidecar.imageIncludes)) {
         failures.push(`${fixture.name}: ${fixture.nativeSidecar.name} image must include ${fixture.nativeSidecar.imageIncludes}`);
       }
+      const sidecarArguments = strings(sidecar.args);
+      for (const argument of fixture.nativeSidecar.arguments ?? []) {
+        if (!sidecarArguments.includes(argument)) {
+          failures.push(`${fixture.name}: ${fixture.nativeSidecar.name} args must include ${argument}`);
+        }
+      }
+      const sidecarSecurity = at(sidecar, "securityContext");
+      if (at(sidecarSecurity, "runAsNonRoot") !== true) {
+        failures.push(`${fixture.name}: ${fixture.nativeSidecar.name} securityContext must set runAsNonRoot: true for PSA restricted`);
+      }
+      if (at(sidecarSecurity, "allowPrivilegeEscalation") !== false) {
+        failures.push(`${fixture.name}: ${fixture.nativeSidecar.name} securityContext must set allowPrivilegeEscalation: false for PSA restricted`);
+      }
+      if (!strings(at(sidecarSecurity, "capabilities", "drop")).includes("ALL")) {
+        failures.push(`${fixture.name}: ${fixture.nativeSidecar.name} securityContext must drop ALL capabilities for PSA restricted`);
+      }
       const expectedProbe = fixture.nativeSidecar.startupProbe;
       if (expectedProbe) {
         const probe = at(sidecar, "startupProbe");
@@ -620,6 +638,10 @@ function expectFixtureIdentity(failures: string[], fixture: HelmFixture, documen
         } else if (expectedProbe.kind === "tcpSocket") {
           if (at(probe, "tcpSocket", "port") !== expectedProbe.port) {
             failures.push(`${fixture.name}: ${fixture.nativeSidecar.name} startupProbe must probe tcp ${expectedProbe.port}`);
+          }
+        } else if (expectedProbe.kind === "httpGet") {
+          if (at(probe, "httpGet", "path") !== expectedProbe.path || at(probe, "httpGet", "port") !== expectedProbe.port) {
+            failures.push(`${fixture.name}: ${fixture.nativeSidecar.name} startupProbe must GET ${expectedProbe.path} on port ${expectedProbe.port} through the pod IP`);
           }
         } else if (!JSON.stringify(at(probe, "exec", "command")).includes(expectedProbe.contains ?? "")) {
           failures.push(`${fixture.name}: ${fixture.nativeSidecar.name} startupProbe must exec ${expectedProbe.contains}`);

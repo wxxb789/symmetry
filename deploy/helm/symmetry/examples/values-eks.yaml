@@ -72,6 +72,11 @@ sidecars:
         value: symmetry.abc123xyz.us-east-1.rds.amazonaws.com
       - name: PGUSER
         value: symmetry_control
+    securityContext:
+      runAsNonRoot: true
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
     startupProbe:
       exec:
         command: ["/bin/sh", "-c", "test -s /var/run/secrets/aws/rds-token"]
