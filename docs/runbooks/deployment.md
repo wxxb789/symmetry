@@ -328,19 +328,20 @@ daemon with [`symmetryd-onboarding.md`](symmetryd-onboarding.md).
 
 ## 10. TLS edge: Traefik v3 modes and BYO reverse proxies
 
-`compose.production.yaml` runs the pinned `traefik:v3.8.2` edge. Its configuration lives in
-`docker/traefik/`: one static file per TLS mode (`<mode>.yaml`), the shared dynamic policy
-(`dynamic/policy.yaml`: redirect, security headers, upstream, TLS options), and two Compose
-`configs` that interpolate `PHX_HOST` and `SYMMETRY_TLS_MODE` — the only deployment-specific
-routing values.
+`compose.production.yaml` runs the pinned `traefik:v3.8.2` edge. Its shared dynamic policy lives
+in `docker/traefik/dynamic/policy.yaml` (redirect middleware, security headers, upstream, and
+`tls.options.default`), while Compose `configs` interpolate deployment-specific values into the
+selected mode's static configuration (`/etc/traefik/traefik.yaml`), Host-pinned routers
+(`/etc/traefik/dynamic/100-routers.yaml`), and TLS certificate source
+(`/etc/traefik/dynamic/000-tls.yaml`).
 
 Every mode enforces:
 
-- **Host pinning:** the only `websecure` router matches `Host(<PHX_HOST>)`; an unknown `Host`
-  header answers `404` and no catch-all route reaches `control`. Unknown SNI receives Traefik's
-  ephemeral self-signed certificate, never the Symmetry certificate, so a verifying client fails
-  the handshake.
-- **TLS 1.2/1.3 only** (`minVersion: VersionTLS12`), with Traefik's default cipher suites.
+- **Host pinning & strict SNI:** both the `web` redirect router and the `websecure` router match
+  `Host(<PHX_HOST>)`, so an unknown `Host` header answers `404` on both ports (no open redirect on
+  `:80` and no catch-all route on `:443`). `tls.options.default` enables `sniStrict: true`, so an
+  unknown or missing SNI is rejected during the TLS handshake (`unrecognized_name`).
+- **TLS 1.2/1.3 only** (`minVersion: VersionTLS12`), rejecting TLS 1.1 and earlier.
 - **Permanent HTTP to HTTPS redirect:** `301` for `GET`/`HEAD` and `308` for every other method
   (`traefik/pkg/middlewares/redirect` semantics); `/.well-known/acme-challenge/` is exempt so
   HTTP-01 issuance still answers on port 80.
@@ -353,7 +354,8 @@ Every mode enforces:
 - **No forwarded-header trust by default:** `forwardedHeaders.insecure` is never set. Traefik
   asserts `X-Forwarded-Proto: https` itself, so `ingest_azure/3` succeeds for Azure DevOps
   webhooks once `SYMMETRY_WEBHOOK_TRUSTED_PROXIES` contains the edge network. Set
-  `SYMMETRY_TRAEFIK_TRUSTED_IPS` only when another proxy terminates in front of Traefik.
+  `SYMMETRY_TRAEFIK_TRUSTED_IPS` (interpolated into both `web` and `websecure` static configs) only
+  when another proxy terminates in front of Traefik.
 - **ACME account state** lives in the directory mounted from `SYMMETRY_TRAEFIK_ACME_DIR`
   (`./docker/traefik/acme` by default) and must be mode `0600`; Traefik refuses a
   group/world-readable `acme.json` and skips the resolver.
@@ -362,7 +364,7 @@ Every mode enforces:
 
 | `SYMMETRY_TLS_MODE` | Needs | Behavior |
 | --- | --- | --- |
-| `custom-cert` (default) | `SYMMETRY_TLS_CERT_FILE`, `SYMMETRY_TLS_KEY_FILE` | Loads the operator files under `/run/symmetry/tls`; unknown SNI gets a self-signed certificate |
+| `custom-cert` (default) | `SYMMETRY_TLS_CERT_FILE`, `SYMMETRY_TLS_KEY_FILE` | Loads the operator files under `/run/symmetry/tls`; unknown SNI is rejected at handshake (`sniStrict: true`) |
 | `acme-http` | `PHX_HOST` publicly reachable on port 80 | ACME HTTP-01 issuance through Let's Encrypt |
 | `acme-dns` | DNS provider credentials, no public port 80 | ACME DNS-01 issuance for intranet hosts |
 | `tailscale` | `TS_AUTHKEY`, `PHX_HOST` of the form `<machine>.<tailnet>.ts.net` | Certificates issued by the tailnet |
@@ -377,8 +379,8 @@ docker compose -f compose.production.yaml --env-file .env.production logs edge |
 ```
 
 The log must not contain `The ACME resolve is skipped`. Traefik asks for a contact email when it
-registers the ACME account; registration without one is allowed, and adding `email:` to
-`docker/traefik/acme-http.yaml` (or `acme-dns.yaml`) sets it.
+registers the ACME account; registration without one is allowed, and setting
+`SYMMETRY_TRAEFIK_ACME_EMAIL` in `.env.production` populates it.
 
 `acme-dns` reads DNS credentials from the optional env file named by
 `SYMMETRY_TRAEFIK_ENV_FILE` (`./docker/traefik/edge.env` by default, `required: false`):
@@ -388,8 +390,8 @@ registers the ACME account; registration without one is allowed, and adding `ema
 CF_DNS_API_TOKEN=...
 ```
 
-The provider itself is the single `dnsChallenge.provider` line in `docker/traefik/acme-dns.yaml`
-(`cloudflare` by default). `tailscale` mode uses the same env file for `TS_AUTHKEY`.
+Set `SYMMETRY_TRAEFIK_DNS_PROVIDER` in `.env.production` to the lego provider name (`cloudflare` by
+default). `tailscale` mode uses the same env file for `TS_AUTHKEY`.
 
 ### 10.2 BYO reverse proxy (Caddy, Nginx, Cloudflare Tunnel, Envoy)
 

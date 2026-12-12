@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { verifyWorkflowActionPins } from "../lib/ci-parity.ts";
 import { at, isRecord, records, strings, text } from "../lib/shape.ts";
@@ -283,7 +283,11 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     check(false, error instanceof Error ? error.message : String(error));
   }
   for (const mode of TLS_MODES) {
-    check(existsSync(resolve(repoRoot, "docker", "traefik", `${mode}.yaml`)), `docker/traefik/${mode}.yaml is missing`);
+    check(
+      isRecord(at(compose, "configs", `static-${mode}`)),
+      `compose.production.yaml is missing static-${mode} config`,
+    );
+    check(isRecord(at(compose, "configs", mode)), `compose.production.yaml is missing ${mode} TLS store config`);
   }
   check(
     text(at(compose, "services", "edge", "image")) === TRAEFIK_IMAGE,

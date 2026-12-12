@@ -11,6 +11,9 @@ import {
   mintSmokeCertificates,
   SMOKE_HOST,
   edgeConfigurationErrors,
+  requireExcludes,
+  requireIncludes,
+  requireText,
   tlsExchange,
   runByoProxySmoke,
   runTraefikEdgeSmoke,
@@ -20,23 +23,12 @@ import type { Check, HarnessContext, ProcessResult } from "../lib/types.ts";
 export const TRAEFIK_IMAGE = "traefik:v3.8.2";
 export const TLS_MODES = ["custom-cert", "acme-http", "acme-dns", "tailscale"] as const;
 export type TlsMode = (typeof TLS_MODES)[number];
-export const PRODUCTION_EDGE_CONFIGS = ["edge-routers", ...TLS_MODES] as const;
+export const PRODUCTION_EDGE_CONFIGS = ["edge-routers", ...TLS_MODES, ...TLS_MODES.map((mode) => `static-${mode}`)] as const;
 const CONTROL_UPSTREAM = "http://control:4000";
 const ACME_STORAGE = "/data/acme.json";
+const STATIC_CONF = "/etc/traefik/traefik.yaml";
 const ROUTER_CONF = "/etc/traefik/dynamic/100-routers.yaml";
 const TLS_STORE_CONF = "/etc/traefik/dynamic/000-tls.yaml";
-
-function requireText(actual: unknown, expected: unknown, label: string): void {
-  if (actual !== expected) throw new Error(`${label} is ${JSON.stringify(actual)}, want ${JSON.stringify(expected)}`);
-}
-
-function requireIncludes(haystack: string, needle: string, label: string): void {
-  if (!haystack.includes(needle)) throw new Error(`${label} is missing ${JSON.stringify(needle)}`);
-}
-
-function requireExcludes(haystack: string, needle: string, label: string): void {
-  if (haystack.includes(needle)) throw new Error(`${label} unexpectedly contains ${JSON.stringify(needle)}`);
-}
 
 /** Every inline `<script>` in the portal shell, hashed exactly as a CSP `script-src` source. */
 export function inlineScriptHashes(html: string): string[] {
@@ -91,13 +83,22 @@ export function assertForwardedHeadersNotInsecure(document: unknown, label: stri
 }
 
 export function assertStaticConfig(mode: TlsMode, document: unknown): void {
-  const label = `docker/traefik/${mode}.yaml`;
+  const label = `compose config static-${mode}`;
   if (!isRecord(document)) throw new Error(`${label} is not a YAML mapping`);
   requireText(at(document, "entryPoints", "web", "address"), ":80", `${label} web address`);
   requireText(at(document, "entryPoints", "websecure", "address"), ":443", `${label} websecure address`);
   requireText(at(document, "entryPoints", "ping", "address"), "127.0.0.1:8080", `${label} ping address`);
+  if (typeof at(document, "entryPoints", "web", "forwardedHeaders", "trustedIPs") !== "string") {
+    throw new Error(`${label} web must declare forwardedHeaders.trustedIPs`);
+  }
+  if (typeof at(document, "entryPoints", "websecure", "forwardedHeaders", "trustedIPs") !== "string") {
+    throw new Error(`${label} websecure must declare forwardedHeaders.trustedIPs`);
+  }
   requireText(at(document, "ping", "entryPoint"), "ping", `${label} ping entryPoint`);
   requireText(at(document, "providers", "file", "directory"), "/etc/traefik/dynamic", `${label} file provider directory`);
+  if (at(document, "log", "noColor") !== true) {
+    throw new Error(`${label} must set log.noColor: true so container logs stay plain text`);
+  }
   if (at(document, "entryPoints", "web", "http", "redirections") !== undefined) {
     throw new Error(`${label} must not redirect at the entrypoint; the https-redirect router owns the single redirect`);
   }
@@ -128,18 +129,9 @@ export function assertStaticConfig(mode: TlsMode, document: unknown): void {
 export function assertSharedPolicy(document: unknown, frontendHtml: string): void {
   const label = "docker/traefik/dynamic/policy.yaml";
   if (!isRecord(document)) throw new Error(`${label} is not a YAML mapping`);
-  const redirectRouter = at(document, "http", "routers", "https-redirect");
-  if (!isRecord(redirectRouter)) throw new Error(`${label} must declare the https-redirect router`);
-  if (!strings(at(redirectRouter, "entryPoints")).includes("web")) throw new Error(`${label} https-redirect must run on the web entrypoint`);
-  requireText(
-    at(redirectRouter, "rule"),
-    "!PathPrefix(`/.well-known/acme-challenge/`)",
-    `${label} https-redirect rule must exempt the ACME HTTP-01 challenge path`,
-  );
-  if (!strings(at(redirectRouter, "middlewares")).includes("https-redirect")) {
-    throw new Error(`${label} https-redirect router must use the https-redirect middleware`);
+  if (at(document, "http", "routers") !== undefined) {
+    throw new Error(`${label} must not declare routers; edge-routers pins both HTTP and HTTPS routers to PHX_HOST`);
   }
-  requireText(at(redirectRouter, "service"), "control", `${label} https-redirect service`);
   requireText(at(document, "http", "middlewares", "https-redirect", "redirectScheme", "scheme"), "https", `${label} redirect scheme`);
   if (at(document, "http", "middlewares", "https-redirect", "redirectScheme", "permanent") !== true) {
     throw new Error(`${label} https-redirect must be permanent, never a temporary redirect`);
@@ -160,7 +152,10 @@ export function assertSharedPolicy(document: unknown, frontendHtml: string): voi
   const servers = records(at(document, "http", "services", "control", "loadBalancer", "servers"));
   if (servers.length !== 1) throw new Error(`${label} must declare exactly one control server, found ${String(servers.length)}`);
   requireText(servers[0]?.url, CONTROL_UPSTREAM, `${label} control upstream`);
-  requireText(at(document, "tls", "options", "symmetry", "minVersion"), "VersionTLS12", `${label} TLS minVersion`);
+  requireText(at(document, "tls", "options", "default", "minVersion"), "VersionTLS12", `${label} TLS default minVersion`);
+  if (at(document, "tls", "options", "default", "sniStrict") !== true) {
+    throw new Error(`${label} tls.options.default must enable sniStrict: true to reject unknown SNI during the handshake`);
+  }
 
   const middlewares = at(document, "http", "middlewares");
   for (const bodyAltering of ["buffering", "compress"] as const) {
@@ -172,13 +167,26 @@ export function assertSharedPolicy(document: unknown, frontendHtml: string): voi
 
 export function assertRenderedRouters(content: string, host: string): void {
   const document: unknown = Bun.YAML.parse(content);
+  const redirectRouter = at(document, "http", "routers", "https-redirect");
+  if (!isRecord(redirectRouter)) throw new Error("compose config edge-routers must declare http.routers.https-redirect");
+  requireText(
+    at(redirectRouter, "rule"),
+    `Host(\`${host}\`) && !PathPrefix(\`/.well-known/acme-challenge/\`)`,
+    "edge-routers https-redirect rule",
+  );
+  if (!strings(at(redirectRouter, "entryPoints")).includes("web")) throw new Error("edge-routers https-redirect must run on the web entrypoint");
+  if (!strings(at(redirectRouter, "middlewares")).includes("https-redirect@file")) {
+    throw new Error("edge-routers https-redirect must use https-redirect@file");
+  }
+  requireText(at(redirectRouter, "service"), "control@file", "edge-routers https-redirect service");
+
   const router = at(document, "http", "routers", "symmetry");
   if (!isRecord(router)) throw new Error("compose config edge-routers must declare http.routers.symmetry");
   requireText(at(router, "rule"), `Host(\`${host}\`)`, "edge-routers router rule");
   if (!strings(at(router, "entryPoints")).includes("websecure")) throw new Error("edge-routers router must run on the websecure entrypoint");
   requireText(at(router, "service"), "control@file", "edge-routers service");
   if (!strings(at(router, "middlewares")).includes("symmetry-headers@file")) throw new Error("edge-routers router must use symmetry-headers@file");
-  requireText(at(router, "tls", "options"), "symmetry@file", "edge-routers TLS options");
+  requireText(at(router, "tls", "options"), "default", "edge-routers TLS options");
   assertForwardedHeadersNotInsecure(document, "compose config edge-routers");
 }
 
@@ -207,16 +215,11 @@ export function assertProductionEdge(document: unknown): void {
   requireText(edge.image, TRAEFIK_IMAGE, "compose.production.yaml edge image");
   requireExcludes(text(edge.image), "latest", "compose.production.yaml edge image");
   const command = strings(edge.command);
-  requireText(
-    command.find((entry) => entry.startsWith("--configFile=")) ?? "",
-    "--configFile=/etc/traefik/${SYMMETRY_TLS_MODE:-custom-cert}.yaml",
-    "compose.production.yaml edge configFile",
-  );
-  requireText(
-    command.find((entry) => entry.includes("forwardedHeaders.trustedIPs")) ?? "",
-    "--entrypoints.websecure.forwardedHeaders.trustedIPs=${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}",
-    "compose.production.yaml edge trustedIPs",
-  );
+  // Traefik ignores every other CLI flag when --configFile is present; trustedIPs lives inside
+  // the rendered static config instead.
+  if (command.length !== 1 || command[0] !== `--configFile=${STATIC_CONF}`) {
+    throw new Error(`compose.production.yaml edge command must be ["--configFile=${STATIC_CONF}"], found ${JSON.stringify(command)}`);
+  }
   if (command.some((entry) => entry.includes("forwardedHeaders.insecure"))) {
     throw new Error("compose.production.yaml must never enable forwardedHeaders.insecure");
   }
@@ -230,14 +233,9 @@ export function assertProductionEdge(document: unknown): void {
 
   const mounts = records(edge.volumes);
   const mount = (target: string): Record<string, unknown> | undefined => mounts.find((entry) => text(entry.target) === target);
-  for (const [target, variable] of [
-    ["/etc/traefik/${SYMMETRY_TLS_MODE:-custom-cert}.yaml", "./docker/traefik/${SYMMETRY_TLS_MODE:-custom-cert}.yaml"],
-    ["/etc/traefik/dynamic/policy.yaml", "./docker/traefik/dynamic/policy.yaml"],
-  ] as const) {
-    const entry = mount(target);
-    requireText(entry?.source, variable, `compose.production.yaml edge ${target} mount`);
-    if (entry?.read_only !== true) throw new Error(`the ${target} mount must be read-only`);
-  }
+  const policyMount = mount("/etc/traefik/dynamic/policy.yaml");
+  requireText(policyMount?.source, "./docker/traefik/dynamic/policy.yaml", "compose.production.yaml edge policy mount");
+  if (policyMount?.read_only !== true) throw new Error("the /etc/traefik/dynamic/policy.yaml mount must be read-only");
   requireText(mount("/data")?.source, "${SYMMETRY_TRAEFIK_ACME_DIR:-./docker/traefik/acme}", "compose.production.yaml edge ACME mount");
   for (const [target, variable] of [
     ["/run/symmetry/tls/tls.crt", "${SYMMETRY_TLS_CERT_FILE:-./docker/traefik/certs/tls.crt}"],
@@ -249,6 +247,7 @@ export function assertProductionEdge(document: unknown): void {
   }
 
   const targets = new Map(records(edge.configs).map((entry) => [text(entry.target), text(entry.source)]));
+  requireText(targets.get(STATIC_CONF), "static-${SYMMETRY_TLS_MODE:-custom-cert}", "compose.production.yaml static config");
   requireText(targets.get(ROUTER_CONF), "edge-routers", "compose.production.yaml routers config");
   requireText(targets.get(TLS_STORE_CONF), "${SYMMETRY_TLS_MODE:-custom-cert}", "compose.production.yaml TLS mode config");
   requireIncludes(strings(at(edge, "healthcheck", "test")).join(" "), "http://127.0.0.1:8080/ping", "compose.production.yaml edge healthcheck");
@@ -258,6 +257,11 @@ export function assertProductionEdge(document: unknown): void {
   if (!isRecord(configsSection)) throw new Error("compose.production.yaml must declare the edge configs");
   for (const name of PRODUCTION_EDGE_CONFIGS) {
     if (!isRecord(configsSection[name])) throw new Error(`compose.production.yaml is missing the ${name} config`);
+  }
+  for (const mode of TLS_MODES) {
+    const raw = text(at(configsSection, `static-${mode}`, "content"));
+    requireIncludes(raw, 'trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"', `static-${mode} trustedIPs interpolation`);
+    assertStaticConfig(mode, Bun.YAML.parse(raw));
   }
   requireIncludes(text(at(configsSection, "edge-routers", "content")), "Host(`${PHX_HOST}`)", "edge-routers content");
   for (const mode of ["acme-http", "acme-dns", "tailscale"] as const) {
@@ -282,7 +286,6 @@ export function assertByoProxyOverlay(document: unknown): void {
 
 export function auditTraefikConfiguration(context: HarnessContext): string {
   const read = (relative: string): unknown => Bun.YAML.parse(readFileSync(path.join(context.root, relative), "utf8"));
-  for (const mode of TLS_MODES) assertStaticConfig(mode, read(`docker/traefik/${mode}.yaml`));
   assertSharedPolicy(read("docker/traefik/dynamic/policy.yaml"), readFileSync(path.join(context.root, "frontend", "index.html"), "utf8"));
   assertProductionEdge(read("compose.production.yaml"));
   assertByoProxyOverlay(read("compose.byo-proxy.yaml"));
@@ -346,14 +349,20 @@ export async function runComposeMatrix(context: HarnessContext): Promise<string>
     const result = await composeResult(context, ["compose.production.yaml"], ".env.production.example", ["config", "--format", "json"], {
       SYMMETRY_TLS_MODE: mode,
       PHX_HOST: SMOKE_HOST,
+      SYMMETRY_TRAEFIK_TRUSTED_IPS: "10.0.0.1/32,192.168.1.0/24",
     });
     if (result.code !== 0) throw new Error(`${mode} compose rendering failed\n${tail(result.stderr.trim(), 2000)}`);
     const document: unknown = JSON.parse(result.stdout);
-    requireText(strings(at(document, "services", "edge", "command"))[0], `--configFile=/etc/traefik/${mode}.yaml`, `${mode} edge command`);
+    requireText(strings(at(document, "services", "edge", "command"))[0], `--configFile=${STATIC_CONF}`, `${mode} edge command`);
     requireText(at(document, "services", "edge", "image"), TRAEFIK_IMAGE, `${mode} edge image`);
     const targets = new Map(records(at(document, "services", "edge", "configs")).map((entry) => [text(entry.target), text(entry.source)]));
+    requireText(targets.get(STATIC_CONF), `static-${mode}`, `${mode} static config`);
     requireText(targets.get(ROUTER_CONF), "edge-routers", `${mode} routers config`);
     requireText(targets.get(TLS_STORE_CONF), mode, `${mode} TLS mode config`);
+    const staticDoc: unknown = Bun.YAML.parse(text(at(document, "configs", `static-${mode}`, "content")));
+    assertStaticConfig(mode, staticDoc);
+    requireText(at(staticDoc, "entryPoints", "web", "forwardedHeaders", "trustedIPs"), "10.0.0.1/32,192.168.1.0/24", `${mode} web trustedIPs`);
+    requireText(at(staticDoc, "entryPoints", "websecure", "forwardedHeaders", "trustedIPs"), "10.0.0.1/32,192.168.1.0/24", `${mode} websecure trustedIPs`);
     assertRenderedRouters(text(at(document, "configs", "edge-routers", "content")), SMOKE_HOST);
     assertRenderedStore(mode, text(at(document, "configs", mode, "content")), SMOKE_HOST);
   }
@@ -399,64 +408,77 @@ async function waitForPing(context: HarnessContext, container: string): Promise<
   throw new Error(`the Traefik ping entrypoint did not answer inside ${container} (${last})`);
 }
 
-async function renderModeStore(context: HarnessContext, mode: TlsMode): Promise<string> {
+async function renderEdgeConfigs(
+  context: HarnessContext,
+  mode: TlsMode,
+  trustedIPs = "",
+): Promise<{ staticYaml: string; storeYaml: string; routersYaml: string }> {
   const rendered = await composeResult(context, ["compose.production.yaml"], ".env.production.example", ["config", "--format", "json"], {
     SYMMETRY_TLS_MODE: mode,
     PHX_HOST: SMOKE_HOST,
+    SYMMETRY_TRAEFIK_TRUSTED_IPS: trustedIPs,
   });
-  if (rendered.code !== 0) throw new Error(`rendering the ${mode} TLS store failed\n${tail(rendered.stderr.trim(), 2000)}`);
-  const content = text(at(JSON.parse(rendered.stdout), "configs", mode, "content"));
-  if (content.trim() === "") throw new Error(`compose.production.yaml has no rendered ${mode} TLS store`);
-  return content;
-}
-
-async function renderRouters(context: HarnessContext): Promise<string> {
-  const rendered = await composeResult(context, ["compose.production.yaml"], ".env.production.example", ["config", "--format", "json"], {
-    SYMMETRY_TLS_MODE: "custom-cert",
-    PHX_HOST: SMOKE_HOST,
-  });
-  if (rendered.code !== 0) throw new Error(`rendering the edge routers failed\n${tail(rendered.stderr.trim(), 2000)}`);
-  const content = text(at(JSON.parse(rendered.stdout), "configs", "edge-routers", "content"));
-  if (content.trim() === "") throw new Error("compose.production.yaml has no rendered edge-routers config");
-  return content;
+  if (rendered.code !== 0) throw new Error(`rendering ${mode} edge configs failed\n${tail(rendered.stderr.trim(), 2000)}`);
+  const document: unknown = JSON.parse(rendered.stdout);
+  const staticYaml = text(at(document, "configs", `static-${mode}`, "content"));
+  const storeYaml = text(at(document, "configs", mode, "content"));
+  const routersYaml = text(at(document, "configs", "edge-routers", "content"));
+  if (staticYaml.trim() === "" || storeYaml.trim() === "" || routersYaml.trim() === "") {
+    throw new Error(`compose.production.yaml rendered empty config for ${mode}`);
+  }
+  return { staticYaml, storeYaml, routersYaml };
 }
 
 export async function runTlsModeLoad(context: HarnessContext): Promise<string> {
   const directory = mkdtempSync(path.join(tmpdir(), "symmetry-traefik-modes-"));
   const certificates = mintSmokeCertificates(path.join(directory, "tls"), SMOKE_HOST);
-  const routersFile = path.join(directory, "routers.yaml");
-  writeFileSync(routersFile, await renderRouters(context));
   const loaded: string[] = [];
   try {
     for (const mode of TLS_MODES) {
+      const rendered = await renderEdgeConfigs(context, mode, mode === "custom-cert" ? "" : "10.0.0.1/32");
+      const staticFile = path.join(directory, `static-${mode}.yaml`);
       const storeFile = path.join(directory, `${mode}.yaml`);
-      writeFileSync(storeFile, await renderModeStore(context, mode));
+      const routersFile = path.join(directory, `routers-${mode}.yaml`);
+      writeFileSync(staticFile, rendered.staticYaml);
+      writeFileSync(storeFile, rendered.storeYaml);
+      writeFileSync(routersFile, rendered.routersYaml);
       const container = `symmetry-traefik-${mode}-smoke`;
       const volume = `symmetry-traefik-${mode}-acme-${Date.now().toString(36)}`;
       const tlsPort = await freePort();
       const args = [
         "run", "--detach", "--name", container,
         "--publish", `127.0.0.1:${String(tlsPort)}:443`,
-        "--volume", `${path.join(context.root, "docker", "traefik", `${mode}.yaml`)}:/etc/traefik/${mode}.yaml:ro`,
+        "--volume", `${staticFile}:${STATIC_CONF}:ro`,
         "--volume", `${path.join(context.root, "docker", "traefik", "dynamic", "policy.yaml")}:/etc/traefik/dynamic/policy.yaml:ro`,
-        "--volume", `${storeFile}:${TLS_STORE_CONF}:ro`,
         "--volume", `${routersFile}:${ROUTER_CONF}:ro`,
       ];
       if (mode === "custom-cert") {
-        args.push("--volume", `${certificates.certFile}:/run/symmetry/tls/tls.crt:ro`, "--volume", `${certificates.keyFile}:/run/symmetry/tls/tls.key:ro`);
+        args.push(
+          "--volume", `${storeFile}:${TLS_STORE_CONF}:ro`,
+          "--volume", `${certificates.certFile}:/run/symmetry/tls/tls.crt:ro`,
+          "--volume", `${certificates.keyFile}:/run/symmetry/tls/tls.key:ro`,
+        );
       } else {
+        // Skip mounting defaultGeneratedCert during the offline load probe so Traefik verifies
+        // the static resolver config without dialing Let's Encrypt or Tailscale for a .test host.
         await provisionAcmeVolume(context, volume, "600");
         args.push("--volume", `${volume}:/data`);
       }
       if (mode === "acme-dns") args.push("--env", "CF_DNS_API_TOKEN=smoke-token");
       if (mode === "tailscale") args.push("--env", "TS_AUTHKEY=tskey-auth-smoke");
-      args.push(TRAEFIK_IMAGE, `--configFile=/etc/traefik/${mode}.yaml`, "--entrypoints.websecure.forwardedHeaders.trustedIPs=");
+      args.push(TRAEFIK_IMAGE, `--configFile=${STATIC_CONF}`);
       try {
         const started = await context.run("docker", args, { cwd: context.root, timeoutMs: 180_000 });
         if (started.code !== 0) throw new Error(`${mode} failed to start\n${tail(started.stderr.trim(), 3000)}`);
         await waitForPing(context, container);
         const logs = await modeLogs(context, container);
         requireIncludes(logs, "Starting provider *file.Provider", `${mode} logs`);
+        if (mode === "acme-http" || mode === "acme-dns") {
+          requireIncludes(logs, "Starting provider *acme.Provider", `${mode} logs`);
+        }
+        if (mode === "tailscale") {
+          requireIncludes(logs, "Starting provider *tailscale.Provider", `${mode} logs`);
+        }
         const errors = edgeConfigurationErrors(logs);
         if (errors.length > 0) throw new Error(`${mode} logged configuration errors: ${errors.join("; ")}`);
         if (mode === "custom-cert") {
@@ -473,6 +495,33 @@ export async function runTlsModeLoad(context: HarnessContext): Promise<string> {
           const upstream = exchange.response?.status;
           if (upstream !== 502) throw new Error(`custom-cert mode upstream answered ${String(upstream)}, want 502 (unresolvable control host)`);
         }
+        if (mode === "acme-http") {
+          // Prove Traefik itself loaded the interpolated trustedIPs (would be empty if CLI flags were ignored).
+          const debugStatic = rendered.staticYaml.replace("level: INFO", "level: DEBUG");
+          const debugFile = path.join(directory, "static-acme-http-debug.yaml");
+          writeFileSync(debugFile, debugStatic);
+          const debugContainer = `${container}-debug`;
+          try {
+            const dbg = await context.run(
+              "docker",
+              [
+                "run", "--detach", "--name", debugContainer,
+                "--volume", `${debugFile}:${STATIC_CONF}:ro`,
+                "--volume", `${path.join(context.root, "docker", "traefik", "dynamic", "policy.yaml")}:/etc/traefik/dynamic/policy.yaml:ro`,
+                "--volume", `${routersFile}:${ROUTER_CONF}:ro`,
+                "--volume", `${volume}:/data`,
+                TRAEFIK_IMAGE, `--configFile=${STATIC_CONF}`,
+              ],
+              { cwd: context.root, timeoutMs: 120_000 },
+            );
+            if (dbg.code !== 0) throw new Error(`trustedIPs debug probe failed to start\n${tail(dbg.stderr.trim(), 2000)}`);
+            await waitForPing(context, debugContainer);
+            const dbgLogs = await modeLogs(context, debugContainer);
+            requireIncludes(dbgLogs, '"trustedIPs":["10.0.0.1/32"]', "Traefik loaded forwardedHeaders.trustedIPs");
+          } finally {
+            await context.run("docker", ["rm", "--force", debugContainer], { cwd: context.root, timeoutMs: 60_000 }).catch(() => undefined);
+          }
+        }
         loaded.push(mode);
       } finally {
         await context.run("docker", ["rm", "--force", container], { cwd: context.root, timeoutMs: 60_000 }).catch(() => undefined);
@@ -483,25 +532,37 @@ export async function runTlsModeLoad(context: HarnessContext): Promise<string> {
     const container = "symmetry-traefik-acme-permissions";
     const volume = `symmetry-traefik-acme-perms-${Date.now().toString(36)}`;
     await provisionAcmeVolume(context, volume, "644");
+    const acmeRendered = await renderEdgeConfigs(context, "acme-http");
+    const acmeStaticFile = path.join(directory, "static-acme-permissions.yaml");
     const storeFile = path.join(directory, "acme-permissions.yaml");
-    writeFileSync(storeFile, await renderModeStore(context, "acme-http"));
+    const acmeRoutersFile = path.join(directory, "routers-acme-permissions.yaml");
+    writeFileSync(acmeStaticFile, acmeRendered.staticYaml);
+    writeFileSync(storeFile, acmeRendered.storeYaml);
+    writeFileSync(acmeRoutersFile, acmeRendered.routersYaml);
     try {
       const started = await context.run(
         "docker",
         [
           "run", "--detach", "--name", container,
-          "--volume", `${path.join(context.root, "docker", "traefik", "acme-http.yaml")}:/etc/traefik/acme-http.yaml:ro`,
+          "--volume", `${acmeStaticFile}:${STATIC_CONF}:ro`,
           "--volume", `${path.join(context.root, "docker", "traefik", "dynamic", "policy.yaml")}:/etc/traefik/dynamic/policy.yaml:ro`,
           "--volume", `${storeFile}:${TLS_STORE_CONF}:ro`,
-          "--volume", `${routersFile}:${ROUTER_CONF}:ro`,
+          "--volume", `${acmeRoutersFile}:${ROUTER_CONF}:ro`,
           "--volume", `${volume}:/data`,
-          TRAEFIK_IMAGE, "--configFile=/etc/traefik/acme-http.yaml",
+          TRAEFIK_IMAGE, `--configFile=${STATIC_CONF}`,
         ],
         { cwd: context.root, timeoutMs: 180_000 },
       );
       if (started.code !== 0) throw new Error(`the acme.json permission probe failed to start\n${tail(started.stderr.trim(), 2000)}`);
-      await Bun.sleep(4_000);
-      requireIncludes(await modeLogs(context, container), "are too open", "acme.json permission enforcement");
+      await waitForPing(context, container);
+      const deadline = Date.now() + 10_000;
+      let permLogs = "";
+      while (Date.now() < deadline) {
+        permLogs = await modeLogs(context, container);
+        if (permLogs.includes("are too open")) break;
+        await Bun.sleep(500);
+      }
+      requireIncludes(permLogs, "are too open", "acme.json permission enforcement");
     } finally {
       await context.run("docker", ["rm", "--force", container], { cwd: context.root, timeoutMs: 60_000 }).catch(() => undefined);
       await context.run("docker", ["volume", "rm", "--force", volume], { cwd: context.root, timeoutMs: 60_000 }).catch(() => undefined);

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect as netConnect, Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -36,19 +36,18 @@ export interface ExchangeResult {
   response: HttpWireResponse | null;
   protocol: string;
   authorized: boolean;
-  certificateFingerprint: string | null;
   error: string | null;
 }
 
 export interface ExchangeRequest {
   port: number;
   host: string;
-  servername: string;
+  servername?: string;
   ca: string | null;
   request: string;
   rejectUnauthorized: boolean;
-  minVersion?: "TLSv1.2" | "TLSv1.3";
-  maxVersion?: "TLSv1.2" | "TLSv1.3";
+  minVersion?: "TLSv1.1" | "TLSv1.2" | "TLSv1.3";
+  maxVersion?: "TLSv1.1" | "TLSv1.2" | "TLSv1.3";
 }
 
 export interface SmokeCertificates {
@@ -121,7 +120,6 @@ function exchange(connect: () => Socket, request: string, secure: boolean): Prom
   let idleTimer: NodeJS.Timeout | undefined;
   let protocol = "";
   let authorized = false;
-  let peerRaw: Buffer | null = null;
   const socket = connect();
   const tls = tlsEvidence(socket);
   const finish = (error: string | null): void => {
@@ -138,9 +136,8 @@ function exchange(connect: () => Socket, request: string, secure: boolean): Prom
         failure ??= parseError instanceof Error ? parseError.message : String(parseError);
       }
     }
-    const fingerprint = peerRaw === null ? null : createHash("sha256").update(peerRaw).digest("hex");
     socket.destroy();
-    resolve({ response, protocol, authorized, certificateFingerprint: fingerprint, error: failure });
+    resolve({ response, protocol, authorized, error: failure });
   };
   const deadline = setTimeout(() => finish("timed out waiting for a response"), RESPONSE_IDLE_MS * 4);
   socket.setNoDelay(true);
@@ -158,14 +155,12 @@ function exchange(connect: () => Socket, request: string, secure: boolean): Prom
   const onReady = (): void => {
     protocol = tls.getProtocol?.() ?? "";
     authorized = tls.authorized === true;
-    peerRaw = tls.getPeerCertificate?.()?.raw ?? null;
     socket.write(request);
   };
   socket.once(secure ? "secureConnect" : "connect", onReady);
   return promise;
 }
 
-/** One HTTP request over TLS, reporting the negotiated protocol and certificate trust. */
 export function tlsExchange(request: ExchangeRequest): Promise<ExchangeResult> {
   return exchange(
     () =>
@@ -217,6 +212,10 @@ export function mintSmokeCertificates(directory: string, host: string): SmokeCer
   const authority = mintCertificateAuthority(directory, "traefik-smoke-ca");
   const server = mintServerCertificate(directory, "traefik-smoke-server", authority, [host]);
   return { certFile: server.cert, keyFile: server.key, ca: readFileSync(authority.cert, "utf8") };
+}
+
+export function requireText(actual: unknown, expected: unknown, label: string): void {
+  if (actual !== expected) throw new Error(`${label} is ${JSON.stringify(actual)}, want ${JSON.stringify(expected)}`);
 }
 
 export function requireStatus(response: HttpWireResponse | null, expected: readonly number[], label: string): HttpWireResponse {
@@ -416,7 +415,7 @@ async function startEdgeStack(
   await composeOk(context, project, files, envFile, ["up", "--detach", "--no-build"], label, 1_200_000);
 }
 
-async function assertPortal(response: HttpWireResponse, label: string): Promise<{ javascript: string; stylesheet: string }> {
+function assertPortal(response: HttpWireResponse, label: string): { javascript: string; stylesheet: string } {
   const html = response.body.toString("utf8");
   requireIncludes(html, '<div id="root"></div>', `${label} body`);
   const javascript = /\/portal\/assets\/[^"']*\.js/.exec(html)?.[0];
@@ -429,9 +428,20 @@ async function assertPortal(response: HttpWireResponse, label: string): Promise<
 export function edgeConfigurationErrors(transcript: string): string[] {
   return transcript
     .split(/\r?\n/)
-    // Traefik's text log format is `<timestamp> <LEVEL> <message>`; JSON logs carry level=error.
-    .filter((line) => /(?:^|\s)ERR\s/.test(line) || line.includes("level=error"))
+    // Strip ANSI SGR sequences so colored Traefik logs (`\x1b[31mERR\x1b[0m`) never slip past.
+    .map((line) => line.replace(/\x1b\[[0-9;]*m/g, ""))
+    // Traefik's text log format is `<timestamp> <LEVEL> <message>`; JSON logs carry level=error or "level":"error".
+    .filter((line) => /(?:^|\s)ERR\s/.test(line) || line.includes("level=error") || line.includes('"level":"error"'))
     .map((line) => line.slice(0, 300));
+}
+
+function requireSecurityHeaders(response: HttpWireResponse, label: string): void {
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+    requireHeader(response, name, value);
+  }
+  const csp = response.headers.get("content-security-policy") ?? "";
+  requireIncludes(csp, "script-src 'self' 'sha256-", `${label} Content-Security-Policy`);
+  requireExcludes(csp, "unsafe-eval", `${label} Content-Security-Policy`);
 }
 
 /** Custom-cert end-to-end: the real compose stack behind Traefik v3 with ephemeral certificates. */
@@ -509,45 +519,29 @@ export async function runTraefikEdgeSmoke(context: HarnessContext, controlImage:
     const parsedHealth = JSON.parse(healthResponse.body.toString("utf8")) as Record<string, unknown>;
     if (parsedHealth.status !== "ok") throw new Error(`TLS /healthz status is ${JSON.stringify(parsedHealth.status)}, want "ok"`);
     if (parsedHealth.version !== version) throw new Error(`TLS /healthz reports version ${JSON.stringify(parsedHealth.version)}, want ${version}`);
+    requireSecurityHeaders(healthResponse, "TLS /healthz");
 
     const portal = requireStatus((await get("/portal")).response, [200], "TLS /portal");
-    for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
-      requireHeader(portal, name, value);
-    }
-    const csp = portal.headers.get("content-security-policy") ?? "";
-    requireIncludes(csp, "script-src 'self' 'sha256-", "Content-Security-Policy");
-    requireExcludes(csp, "unsafe-eval", "Content-Security-Policy");
-    const assets = await assertPortal(portal, "TLS /portal");
+    requireSecurityHeaders(portal, "TLS /portal");
+    const assets = assertPortal(portal, "TLS /portal");
     for (const [asset, type] of [
       [assets.javascript, "javascript"],
       [assets.stylesheet, "text/css"],
     ] as const) {
       const assetResponse = requireStatus((await get(asset)).response, [200], `TLS ${asset}`);
       requireIncludes(assetResponse.headers.get("content-type") ?? "", type, `${asset} content type`);
+      requireSecurityHeaders(assetResponse, `TLS ${asset}`);
     }
 
     const retired = requireStatus(
-      (
-        await tlsExchange({
-          port: httpsPort,
-          host: "127.0.0.1",
-          servername: SMOKE_HOST,
-          ca: certificates.ca,
-          rejectUnauthorized: true,
-          request: httpRequest("POST", "/api/v1/runs", authority, { "content-type": "application/json" }, "not-json"),
-        })
-      ).response,
+      (await get("/api/v1/runs", authority, { request: httpRequest("POST", "/api/v1/runs", authority, { "content-type": "application/json" }, "not-json") })).response,
       [410],
       "TLS /api/v1/runs",
     );
     requireIncludes(retired.body.toString("utf8"), "protocol_retired", "TLS /api/v1/runs body");
+    requireSecurityHeaders(retired, "TLS /api/v1/runs");
 
-    const upgrade = await tlsExchange({
-      port: httpsPort,
-      host: "127.0.0.1",
-      servername: SMOKE_HOST,
-      ca: certificates.ca,
-      rejectUnauthorized: true,
+    const upgrade = await get("/socket/websocket?vsn=2.0.0", authority, {
       request: websocketHandshake("/socket/websocket?vsn=2.0.0", authority, `https://${SMOKE_HOST}:${String(httpsPort)}`),
     });
     // Phoenix answers an unauthenticated socket connect with 403; 101 would need a session token.
@@ -568,6 +562,12 @@ export async function runTraefikEdgeSmoke(context: HarnessContext, controlImage:
       "HTTP ACME challenge path",
     );
     if (challenge.headers.has("location")) throw new Error("the ACME HTTP-01 challenge path was redirected to HTTPS");
+    const unknownHttpHost = requireStatus(
+      (await tcpExchange(httpPort, httpRequest("GET", "/portal", "evil.example"))).response,
+      [404],
+      "HTTP unknown Host",
+    );
+    if (unknownHttpHost.headers.has("location")) throw new Error("HTTP unknown Host must not be redirected (open redirect)");
 
     const webhookBody = JSON.stringify({
       subscriptionId: "traefik-smoke-subscription",
@@ -577,12 +577,7 @@ export async function runTraefikEdgeSmoke(context: HarnessContext, controlImage:
     });
     const forwarded = requireStatus(
       (
-        await tlsExchange({
-          port: httpsPort,
-          host: "127.0.0.1",
-          servername: SMOKE_HOST,
-          ca: certificates.ca,
-          rejectUnauthorized: true,
+        await get("/api/v2/webhooks/azure-devops", authority, {
           // The client's own X-Forwarded-Proto must be discarded: Traefik terminates TLS and asserts https itself.
           request: httpRequest(
             "POST",
@@ -623,13 +618,7 @@ export async function runTraefikEdgeSmoke(context: HarnessContext, controlImage:
       ["TLS 1.2", "TLSv1.2"],
       ["TLS 1.3", "TLSv1.3"],
     ] as const) {
-      const negotiated = await tlsExchange({
-        port: httpsPort,
-        host: "127.0.0.1",
-        servername: SMOKE_HOST,
-        ca: certificates.ca,
-        rejectUnauthorized: true,
-        request: httpRequest("GET", "/healthz", authority),
+      const negotiated = await get("/healthz", authority, {
         minVersion: negotiatedVersion,
         maxVersion: negotiatedVersion,
       });
@@ -637,16 +626,15 @@ export async function runTraefikEdgeSmoke(context: HarnessContext, controlImage:
       if (negotiated.protocol !== negotiatedVersion) throw new Error(`${label} negotiated ${negotiated.protocol || "nothing"}, want ${negotiatedVersion}`);
     }
 
-    const unknownSNI = await tlsExchange({
-      port: httpsPort,
-      host: "127.0.0.1",
-      servername: "other.smoke.test",
-      ca: certificates.ca,
-      rejectUnauthorized: true,
-      request: httpRequest("GET", "/healthz", "other.smoke.test"),
+    const tls11 = await get("/healthz", authority, {
+      minVersion: "TLSv1.1",
+      maxVersion: "TLSv1.1",
     });
-    if (unknownSNI.authorized) throw new Error("an unknown SNI was served a certificate the client trusts");
-    const presented = await tlsExchange({
+    if (tls11.response !== null || tls11.error === null) {
+      throw new Error("TLS 1.1 must be rejected during the handshake");
+    }
+
+    const unknownSNI = await tlsExchange({
       port: httpsPort,
       host: "127.0.0.1",
       servername: "other.smoke.test",
@@ -654,8 +642,18 @@ export async function runTraefikEdgeSmoke(context: HarnessContext, controlImage:
       rejectUnauthorized: false,
       request: httpRequest("GET", "/healthz", "other.smoke.test"),
     });
-    if (presented.certificateFingerprint !== null && presented.certificateFingerprint === health.certificateFingerprint) {
-      throw new Error("an unknown SNI received the configured Symmetry certificate");
+    if (unknownSNI.response !== null || unknownSNI.error === null) {
+      throw new Error("an unknown SNI must be rejected during the TLS handshake (sniStrict: true)");
+    }
+    const noSNI = await tlsExchange({
+      port: httpsPort,
+      host: "127.0.0.1",
+      ca: null,
+      rejectUnauthorized: false,
+      request: httpRequest("GET", "/healthz", authority),
+    });
+    if (noSNI.response !== null || noSNI.error === null) {
+      throw new Error("a TLS handshake without SNI must be rejected (sniStrict: true)");
     }
 
     const edgeLogs = await docker(context, ["logs", edge], 120_000);
@@ -673,7 +671,7 @@ export async function runTraefikEdgeSmoke(context: HarnessContext, controlImage:
     throw new Error(`${message}${transcript ? `\n--- stack logs ---\n${transcript}` : ""}`);
   } finally {
     await compose(context, project, files, envFile, ["down", "--volumes", "--remove-orphans", "--timeout", "30"], 300_000).catch(() => undefined);
-    if (succeeded) rmSync(directory, { recursive: true, force: true });
+    if (succeeded && existsSync(directory)) rmSync(directory, { recursive: true, force: true });
   }
 }
 
@@ -745,7 +743,7 @@ export async function runByoProxySmoke(context: HarnessContext, controlImage: st
     if (healthBody.status !== "ok" || healthBody.version !== version) {
       throw new Error(`BYO /healthz is ${health.body.toString("utf8").slice(0, 200)}, want status ok and version ${version}`);
     }
-    await assertPortal(requireStatus((await tcpExchange(bindPort, httpRequest("GET", "/portal", authority))).response, [200], "BYO /portal"), "BYO /portal");
+    assertPortal(requireStatus((await tcpExchange(bindPort, httpRequest("GET", "/portal", authority))).response, [200], "BYO /portal"), "BYO /portal");
 
     const body = JSON.stringify({ subscriptionId: "byo-smoke", notificationId: 2, eventType: "git.pullrequest.created" });
     const spoofed = requireStatus(

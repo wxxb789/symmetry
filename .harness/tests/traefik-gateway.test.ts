@@ -33,44 +33,77 @@ function csp(scriptSrc = `'self' '${SCRIPT_HASH}'`): string {
 
 function staticConfig(mode: string): Record<string, unknown> {
   const document: Record<string, unknown> = {
+    global: { checkNewVersion: false, sendAnonymousUsage: false },
     entryPoints: {
-      web: { address: ":80" },
-      websecure: { address: ":443" },
+      web: { address: ":80", forwardedHeaders: { trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}" } },
+      websecure: { address: ":443", forwardedHeaders: { trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}" } },
       ping: { address: "127.0.0.1:8080" },
     },
     ping: { entryPoint: "ping" },
     providers: { file: { directory: "/etc/traefik/dynamic", watch: true } },
-    log: { level: "INFO" },
+    log: { level: "INFO", noColor: true },
   };
   if (mode === "acme-http") {
-    document["certificatesResolvers"] = { symmetry: { acme: { storage: "/data/acme.json", httpChallenge: { entryPoint: "web" } } } };
+    document["certificatesResolvers"] = {
+      symmetry: { acme: { email: "${SYMMETRY_TRAEFIK_ACME_EMAIL:-}", storage: "/data/acme.json", httpChallenge: { entryPoint: "web" } } },
+    };
   }
   if (mode === "acme-dns") {
-    document["certificatesResolvers"] = { symmetry: { acme: { storage: "/data/acme.json", dnsChallenge: { provider: "cloudflare" } } } };
+    document["certificatesResolvers"] = {
+      symmetry: { acme: { email: "${SYMMETRY_TRAEFIK_ACME_EMAIL:-}", storage: "/data/acme.json", dnsChallenge: { provider: "${SYMMETRY_TRAEFIK_DNS_PROVIDER:-cloudflare}" } } },
+    };
   }
   if (mode === "tailscale") document["certificatesResolvers"] = { symmetry: { tailscale: {} } };
   return document;
+}
+
+function staticConfigYaml(mode: string): string {
+  const lines = [
+    "global:",
+    "  checkNewVersion: false",
+    "  sendAnonymousUsage: false",
+    "entryPoints:",
+    "  web:",
+    '    address: ":80"',
+    "    forwardedHeaders:",
+    '      trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"',
+    "  websecure:",
+    '    address: ":443"',
+    "    forwardedHeaders:",
+    '      trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"',
+    "  ping:",
+    '    address: "127.0.0.1:8080"',
+    "ping:",
+    "  entryPoint: ping",
+    "providers:",
+    "  file:",
+    "    directory: /etc/traefik/dynamic",
+    "    watch: true",
+  ];
+  if (mode === "acme-http") {
+    lines.push("certificatesResolvers:", "  symmetry:", "    acme:", '      email: "${SYMMETRY_TRAEFIK_ACME_EMAIL:-}"', "      storage: /data/acme.json", "      httpChallenge:", "        entryPoint: web");
+  } else if (mode === "acme-dns") {
+    lines.push("certificatesResolvers:", "  symmetry:", "    acme:", '      email: "${SYMMETRY_TRAEFIK_ACME_EMAIL:-}"', "      storage: /data/acme.json", "      dnsChallenge:", '        provider: "${SYMMETRY_TRAEFIK_DNS_PROVIDER:-cloudflare}"');
+  } else if (mode === "tailscale") {
+    lines.push("certificatesResolvers:", "  symmetry:", "    tailscale: {}");
+  }
+  lines.push("log:", "  level: INFO", "  noColor: true", "");
+  return lines.join("\n");
 }
 
 interface PolicyOptions {
   headers?: Record<string, unknown>;
   scriptSrc?: string;
   permanent?: boolean;
-  rule?: string;
+  sniStrict?: boolean;
+  routers?: Record<string, unknown>;
   extraMiddleware?: Record<string, unknown>;
 }
 
 function policy(options: PolicyOptions = {}): Record<string, unknown> {
   return {
     http: {
-      routers: {
-        "https-redirect": {
-          entryPoints: ["web"],
-          rule: options.rule ?? "!PathPrefix(`/.well-known/acme-challenge/`)",
-          middlewares: ["https-redirect"],
-          service: "control",
-        },
-      },
+      ...(options.routers ? { routers: options.routers } : {}),
       middlewares: {
         "https-redirect": { redirectScheme: { scheme: "https", permanent: options.permanent ?? true } },
         "symmetry-headers": {
@@ -88,7 +121,7 @@ function policy(options: PolicyOptions = {}): Record<string, unknown> {
       },
       services: { control: { loadBalancer: { servers: [{ url: "http://control:4000" }] } } },
     },
-    tls: { options: { symmetry: { minVersion: "VersionTLS12" } } },
+    tls: { options: { default: { minVersion: "VersionTLS12", sniStrict: options.sniStrict ?? true } } },
   };
 }
 
@@ -96,13 +129,18 @@ function routers(host: string): string {
   return [
     "http:",
     "  routers:",
+    "    https-redirect:",
+    "      entryPoints: [web]",
+    `      rule: Host(\`${host}\`) && !PathPrefix(\`/.well-known/acme-challenge/\`)`,
+    "      middlewares: [https-redirect@file]",
+    "      service: control@file",
     "    symmetry:",
     `      rule: Host(\`${host}\`)`,
     "      entryPoints: [websecure]",
     "      service: control@file",
     "      middlewares: [symmetry-headers@file]",
     "      tls:",
-    "        options: symmetry@file",
+    "        options: default",
     "",
   ].join("\n");
 }
@@ -160,13 +198,37 @@ test("every TLS mode declares the shared entrypoints and only its own resolver",
     () =>
       assertStaticConfig("custom-cert", {
         ...staticConfig("custom-cert"),
-        entryPoints: { web: { address: ":80", http: { redirections: {} } }, websecure: { address: ":443" }, ping: { address: "127.0.0.1:8080" } },
+        entryPoints: {
+          web: { address: ":80", forwardedHeaders: { trustedIPs: "" }, http: { redirections: {} } },
+          websecure: { address: ":443", forwardedHeaders: { trustedIPs: "" } },
+          ping: { address: "127.0.0.1:8080" },
+        },
       }),
     /must not redirect at the entrypoint/,
   );
   assert.throws(
-    () => assertStaticConfig("custom-cert", { ...staticConfig("custom-cert"), entryPoints: { web: { address: ":80" }, websecure: { address: ":443" }, ping: { address: "0.0.0.0:8080" } } }),
+    () =>
+      assertStaticConfig("custom-cert", {
+        ...staticConfig("custom-cert"),
+        entryPoints: {
+          web: { address: ":80", forwardedHeaders: { trustedIPs: "" } },
+          websecure: { address: ":443", forwardedHeaders: { trustedIPs: "" } },
+          ping: { address: "0.0.0.0:8080" },
+        },
+      }),
     /ping address/,
+  );
+  assert.throws(
+    () =>
+      assertStaticConfig("custom-cert", {
+        ...staticConfig("custom-cert"),
+        entryPoints: {
+          web: { address: ":80" },
+          websecure: { address: ":443", forwardedHeaders: { trustedIPs: "" } },
+          ping: { address: "127.0.0.1:8080" },
+        },
+      }),
+    /forwardedHeaders\.trustedIPs/,
   );
 });
 
@@ -177,17 +239,22 @@ test("the shared policy pins HTTPS, headers, TLS and the control upstream", () =
   assert.throws(() => assertSharedPolicy(policy({ headers: { referrerPolicy: "no-referrer" } }), HTML), /Referrer-Policy/);
   assert.throws(() => assertSharedPolicy(policy({ scriptSrc: "'self'" }), HTML), /must pin the portal inline script hash/);
   assert.throws(() => assertSharedPolicy(policy({ permanent: false }), HTML), /never a temporary redirect/);
-  assert.throws(() => assertSharedPolicy(policy({ rule: "PathPrefix(`/`)" }), HTML), /exempt the ACME HTTP-01 challenge path/);
+  assert.throws(() => assertSharedPolicy(policy({ sniStrict: false }), HTML), /sniStrict/);
+  assert.throws(() => assertSharedPolicy(policy({ routers: { any: {} } }), HTML), /must not declare routers/);
   assert.throws(() => assertSharedPolicy(policy({ extraMiddleware: { buffer: { buffering: { maxRequestBodyBytes: 1 } } } }), HTML), /buffering middleware/);
   assert.throws(() => assertSharedPolicy(policy({ extraMiddleware: { gzip: { compress: true } } }), HTML), /compress middleware/);
 });
 
 test("rendered routers pin the exact Host and keep the security middleware", () => {
   assert.doesNotThrow(() => assertRenderedRouters(routers("symmetry.smoke.test"), "symmetry.smoke.test"));
-  assert.throws(() => assertRenderedRouters(routers("symmetry.smoke.test"), "other.smoke.test"), /router rule/);
+  assert.throws(() => assertRenderedRouters(routers("symmetry.smoke.test"), "other.smoke.test"), /https-redirect rule/);
   assert.throws(
     () => assertRenderedRouters(routers("symmetry.smoke.test").replace("middlewares: [symmetry-headers@file]", "middlewares: []"), "symmetry.smoke.test"),
     /symmetry-headers@file/,
+  );
+  assert.throws(
+    () => assertRenderedRouters(routers("symmetry.smoke.test").replace("options: default", "options: symmetry@file"), "symmetry.smoke.test"),
+    /TLS options/,
   );
 });
 
@@ -206,20 +273,17 @@ function productionCompose(): Record<string, unknown> {
     services: {
       edge: {
         image: TRAEFIK_IMAGE,
-        command: [
-          "--configFile=/etc/traefik/${SYMMETRY_TLS_MODE:-custom-cert}.yaml",
-          "--entrypoints.websecure.forwardedHeaders.trustedIPs=${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}",
-        ],
+        command: ["--configFile=/etc/traefik/traefik.yaml"],
         env_file: [{ path: "${SYMMETRY_TRAEFIK_ENV_FILE:-./docker/traefik/edge.env}", required: false }],
         ports: ["${SYMMETRY_HTTP_PORT:-80}:80", "${SYMMETRY_HTTPS_PORT:-443}:443"],
         volumes: [
-          { type: "bind", source: "./docker/traefik/${SYMMETRY_TLS_MODE:-custom-cert}.yaml", target: "/etc/traefik/${SYMMETRY_TLS_MODE:-custom-cert}.yaml", read_only: true },
           { type: "bind", source: "./docker/traefik/dynamic/policy.yaml", target: "/etc/traefik/dynamic/policy.yaml", read_only: true },
           { type: "bind", source: "${SYMMETRY_TRAEFIK_ACME_DIR:-./docker/traefik/acme}", target: "/data" },
           { type: "bind", source: "${SYMMETRY_TLS_CERT_FILE:-./docker/traefik/certs/tls.crt}", target: "/run/symmetry/tls/tls.crt", read_only: true },
           { type: "bind", source: "${SYMMETRY_TLS_KEY_FILE:-./docker/traefik/certs/tls.key}", target: "/run/symmetry/tls/tls.key", read_only: true },
         ],
         configs: [
+          { source: "static-${SYMMETRY_TLS_MODE:-custom-cert}", target: "/etc/traefik/traefik.yaml" },
           { source: "edge-routers", target: "/etc/traefik/dynamic/100-routers.yaml" },
           { source: "${SYMMETRY_TLS_MODE:-custom-cert}", target: "/etc/traefik/dynamic/000-tls.yaml" },
         ],
@@ -228,6 +292,10 @@ function productionCompose(): Record<string, unknown> {
       },
     },
     configs: {
+      "static-custom-cert": { content: staticConfigYaml("custom-cert") },
+      "static-acme-http": { content: staticConfigYaml("acme-http") },
+      "static-acme-dns": { content: staticConfigYaml("acme-dns") },
+      "static-tailscale": { content: staticConfigYaml("tailscale") },
       "edge-routers": { content: "http:\n  routers:\n    symmetry:\n      rule: Host(`${PHX_HOST}`)\n" },
       "custom-cert": { content: store("custom-cert", "unused") },
       "acme-http": { content: store("acme-http", "unused") },
@@ -255,7 +323,15 @@ test("the production compose edge stays pinned, read-only and BYO-safe", () => {
   assert.doesNotThrow(() => assertProductionEdge(productionCompose()));
   assert.throws(() => assertProductionEdge(mutateCompose((edge) => { edge["image"] = "traefik:latest"; })), /edge image/);
   assert.throws(() => assertProductionEdge(mutateCompose((edge) => { (edge["volumes"] as Array<Record<string, unknown>>)[0]!["read_only"] = false; })), /must be read-only/);
-  assert.throws(() => assertProductionEdge(mutateCompose((edge) => { (edge["command"] as string[])[1] = "--entrypoints.websecure.forwardedHeaders.insecure=true"; })), /trustedIPs/);
+  assert.throws(() => assertProductionEdge(mutateCompose((edge) => { (edge["command"] as string[]).push("--entrypoints.websecure.forwardedHeaders.trustedIPs="); })), /edge command must be/);
+  assert.throws(
+    () => assertProductionEdge(mutateCompose((_edge, configs) => { configs["static-custom-cert"] = { content: staticConfigYaml("custom-cert").replace('trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"', "insecure: true") }; })),
+    /forwardedHeaders\.trustedIPs|never set/,
+  );
+  assert.throws(
+    () => assertProductionEdge(mutateCompose((_edge, configs) => { configs["static-custom-cert"] = { content: staticConfigYaml("custom-cert").replace('trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"', 'trustedIPs: ""\n      insecure: true') }; })),
+    /never set/,
+  );
   assert.throws(
     () => assertProductionEdge(mutateCompose((_edge, configs) => { configs["acme-dns"] = { content: store("custom-cert", "unused") }; })),
     /must match acme-http/,
@@ -330,8 +406,14 @@ test("only Traefik error lines fail the edge check", () => {
     "2026-12-12T00:00:00Z INF Starting provider *file.Provider",
     '2026-12-12T00:00:01Z WRN TLS options "symmetry@file": post-quantum warning',
     "2026-12-12T00:00:02Z ERR error while parsing rule: unexpected token",
+    "\x1b[90m2026-12-12T00:00:03Z\x1b[0m \x1b[31mERR\x1b[0m colored error line",
+    '{"level":"error","message":"json error"}',
   ].join("\n");
-  assert.deepEqual(edgeConfigurationErrors(transcript), ["2026-12-12T00:00:02Z ERR error while parsing rule: unexpected token"]);
+  assert.deepEqual(edgeConfigurationErrors(transcript), [
+    "2026-12-12T00:00:02Z ERR error while parsing rule: unexpected token",
+    "2026-12-12T00:00:03Z ERR colored error line",
+    '{"level":"error","message":"json error"}',
+  ]);
   assert.deepEqual(edgeConfigurationErrors("all quiet"), []);
 });
 

@@ -1,15 +1,7 @@
-# Traefik v3 dynamic policy shared by every SYMMETRY_TLS_MODE. The deployment-specific half
-# (the Host() rule pinning PHX_HOST and the TLS default certificate) is rendered by
-# compose.production.yaml into /etc/traefik/dynamic.
+# Traefik v3 dynamic policy shared by every SYMMETRY_TLS_MODE. The deployment-specific routers
+# (Host() rules pinning PHX_HOST for HTTPS and the HTTP->HTTPS redirect) and the TLS certificate
+# source are rendered by compose.production.yaml into /etc/traefik/dynamic.
 http:
-  routers:
-    https-redirect:
-      entryPoints: [web]
-      # The ACME HTTP-01 challenge answers on the same entrypoint, so it must bypass the
-      # permanent redirect; every other path leaves :80 for :443.
-      rule: "!PathPrefix(`/.well-known/acme-challenge/`)"
-      middlewares: [https-redirect]
-      service: control
   middlewares:
     https-redirect:
       redirectScheme:
@@ -30,5 +22,6 @@ http:
           - url: http://control:4000
 tls:
   options:
-    symmetry:
+    default:
       minVersion: VersionTLS12
+      sniStrict: true

@@ -103,12 +103,12 @@ services:
     depends_on:
       control:
         condition: service_healthy
-    # SYMMETRY_TLS_MODE picks the mode's static configuration under docker/traefik and its TLS
-    # default certificate. trustedIPs stays empty unless the edge is nested behind another proxy,
-    # so forwarded headers from clients are never trusted.
+    # SYMMETRY_TLS_MODE picks the mode's static configuration and TLS certificate source.
+    # Traefik ignores CLI flags when --configFile is used, so the Compose config renders
+    # /etc/traefik/traefik.yaml with SYMMETRY_TRAEFIK_TRUSTED_IPS interpolated (empty by default,
+    # so client-supplied forwarded headers are discarded).
     command:
-      - "--configFile=/etc/traefik/${SYMMETRY_TLS_MODE:-custom-cert}.yaml"
-      - "--entrypoints.websecure.forwardedHeaders.trustedIPs=${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+      - "--configFile=/etc/traefik/traefik.yaml"
     env_file:
       - path: ${SYMMETRY_TRAEFIK_ENV_FILE:-./docker/traefik/edge.env}
         required: false
@@ -116,15 +116,13 @@ services:
       - "${SYMMETRY_HTTP_PORT:-80}:80"
       - "${SYMMETRY_HTTPS_PORT:-443}:443"
     configs:
+      - source: "static-${SYMMETRY_TLS_MODE:-custom-cert}"
+        target: /etc/traefik/traefik.yaml
       - source: edge-routers
         target: /etc/traefik/dynamic/100-routers.yaml
       - source: "${SYMMETRY_TLS_MODE:-custom-cert}"
         target: /etc/traefik/dynamic/000-tls.yaml
     volumes:
-      - type: bind
-        source: ./docker/traefik/${SYMMETRY_TLS_MODE:-custom-cert}.yaml
-        target: /etc/traefik/${SYMMETRY_TLS_MODE:-custom-cert}.yaml
-        read_only: true
       - type: bind
         source: ./docker/traefik/dynamic/policy.yaml
         target: /etc/traefik/dynamic/policy.yaml
@@ -150,21 +148,144 @@ services:
       - backend
     restart: unless-stopped
 
-# The only deployment-specific routing value is the pinned public host; Compose interpolates
-# PHX_HOST and SYMMETRY_TLS_MODE here, and Traefik's file provider merges both files with
-# docker/traefik/dynamic/policy.yaml.
+# Compose interpolates deployment-specific edge settings here: the static config for the chosen
+# SYMMETRY_TLS_MODE (carrying SYMMETRY_TRAEFIK_TRUSTED_IPS, which Traefik would ignore on the CLI
+# alongside --configFile), the Host()-pinned routers for PHX_HOST, and the mode's TLS source.
+# Traefik's file provider merges the dynamic configs with docker/traefik/dynamic/policy.yaml.
 configs:
+  static-custom-cert:
+    content: |
+      global:
+        checkNewVersion: false
+        sendAnonymousUsage: false
+      entryPoints:
+        web:
+          address: ":80"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        websecure:
+          address: ":443"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        ping:
+          address: "127.0.0.1:8080"
+      ping:
+        entryPoint: ping
+      providers:
+        file:
+          directory: /etc/traefik/dynamic
+          watch: true
+      log:
+        level: INFO
+        noColor: true
+  static-acme-http:
+    content: |
+      global:
+        checkNewVersion: false
+        sendAnonymousUsage: false
+      entryPoints:
+        web:
+          address: ":80"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        websecure:
+          address: ":443"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        ping:
+          address: "127.0.0.1:8080"
+      ping:
+        entryPoint: ping
+      providers:
+        file:
+          directory: /etc/traefik/dynamic
+          watch: true
+      certificatesResolvers:
+        symmetry:
+          acme:
+            email: "${SYMMETRY_TRAEFIK_ACME_EMAIL:-}"
+            storage: /data/acme.json
+            httpChallenge:
+              entryPoint: web
+      log:
+        level: INFO
+        noColor: true
+  static-acme-dns:
+    content: |
+      global:
+        checkNewVersion: false
+        sendAnonymousUsage: false
+      entryPoints:
+        web:
+          address: ":80"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        websecure:
+          address: ":443"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        ping:
+          address: "127.0.0.1:8080"
+      ping:
+        entryPoint: ping
+      providers:
+        file:
+          directory: /etc/traefik/dynamic
+          watch: true
+      certificatesResolvers:
+        symmetry:
+          acme:
+            email: "${SYMMETRY_TRAEFIK_ACME_EMAIL:-}"
+            storage: /data/acme.json
+            dnsChallenge:
+              provider: "${SYMMETRY_TRAEFIK_DNS_PROVIDER:-cloudflare}"
+      log:
+        level: INFO
+        noColor: true
+  static-tailscale:
+    content: |
+      global:
+        checkNewVersion: false
+        sendAnonymousUsage: false
+      entryPoints:
+        web:
+          address: ":80"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        websecure:
+          address: ":443"
+          forwardedHeaders:
+            trustedIPs: "${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+        ping:
+          address: "127.0.0.1:8080"
+      ping:
+        entryPoint: ping
+      providers:
+        file:
+          directory: /etc/traefik/dynamic
+          watch: true
+      certificatesResolvers:
+        symmetry:
+          tailscale: {}
+      log:
+        level: INFO
+        noColor: true
   edge-routers:
     content: |
       http:
         routers:
+          https-redirect:
+            entryPoints: [web]
+            rule: Host(`${PHX_HOST}`) && !PathPrefix(`/.well-known/acme-challenge/`)
+            middlewares: [https-redirect@file]
+            service: control@file
           symmetry:
             entryPoints: [websecure]
             rule: Host(`${PHX_HOST}`)
             service: control@file
             middlewares: [symmetry-headers@file]
             tls:
-              options: symmetry@file
+              options: default
   custom-cert:
     content: |
       tls:

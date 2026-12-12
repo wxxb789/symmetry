@@ -38,18 +38,22 @@ proxy opt-out** (`compose.byo-proxy.yaml`), and layered Compose that composes wi
 
 ## Refinements from upstream evidence
 
-Both points below were measured against `traefik:v3.8.2` before activation; neither weakens a
-security boundary, and both are encoded in the runbook and the harness.
+Measured against `traefik:v3.8.2` before activation; none weakens a security boundary, and all
+are encoded in the runbook and the harness:
 
 - **Permanent redirect status.** Traefik's permanent redirect emits `301` for `GET`/`HEAD` and
   `308` for every other method (`pkg/middlewares/redirect.moveHandler`); the retired Nginx block
   emitted `308` for every method. Accepted: the redirect is always permanent, every state-changing
   method keeps its method via `308`, and the ACME challenge path stays on `:80`.
-- **Unknown SNI handling.** Traefik's `sniStrict` option does not reject an unknown SNI once a
-  default certificate exists, so an unknown SNI completes the handshake with Traefik's ephemeral
-  self-signed certificate (never the configured Symmetry certificate) and the client's certificate
-  verification fails. Host routing is unaffected: the only `websecure` router matches
-  `Host(<PHX_HOST>)`, so an unknown `Host` answers `404`.
+- **Strict SNI rejection (`sniStrict: true`).** Setting `minVersion: VersionTLS12` and
+  `sniStrict: true` on `tls.options.default` rejects unknown or missing SNI during the TLS
+  handshake with `TLSV1_ALERT_UNRECOGNIZED_NAME` (verified on `traefik:v3.8.2` for both
+  `custom-cert` and ACME stores), matching the retired Nginx `ssl_reject_handshake on` behavior.
+- **Static config rendering for `SYMMETRY_TRAEFIK_TRUSTED_IPS`.** Traefik v3 ignores every CLI
+  flag and environment variable whenever `--configFile` is used (`--configfile`: "If specified all
+  other flags are ignored"). The per-mode static configuration therefore lives in Compose `configs`
+  (`static-<mode>`) so `SYMMETRY_TRAEFIK_TRUSTED_IPS`, `SYMMETRY_TRAEFIK_ACME_EMAIL`, and
+  `SYMMETRY_TRAEFIK_DNS_PROVIDER` are interpolated directly into `/etc/traefik/traefik.yaml`.
 
 ## Intended Advance
 
@@ -57,14 +61,17 @@ security boundary, and both are encoded in the runbook and the harness.
    (`external-pg`, `bundled-pg`, `solo`) independently, without copy-pasting or hand-editing
    production Compose files.
 2. Four TLS modes with one knob: `custom-cert` (files), `acme-http`, `acme-dns` (DNS provider
-   credentials through an optional env file) and `tailscale` (`TS_AUTHKEY`), each a static file
-   under `docker/traefik/` plus a TLS store rendered from Compose.
+   credentials through an optional env file) and `tailscale` (`TS_AUTHKEY`), each rendered from
+   Compose `configs` (`static-<mode>` + `<mode>` TLS store) while sharing
+   `docker/traefik/dynamic/policy.yaml`.
 3. A documented BYO reverse-proxy contract for Caddy, Nginx, Cloudflare Tunnel and Envoy in front
    of `127.0.0.1:4000`, including `X-Forwarded-Proto`, `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`,
    `/socket` upgrades and the required security headers.
-4. `docker/traefik/dynamic/policy.yaml` is the single home for routing, the header set and the
-   CSP; the only deployment-specific values (`PHX_HOST`, `SYMMETRY_TLS_MODE`) are interpolated by
-   Compose `configs`.
+4. `docker/traefik/dynamic/policy.yaml` is the single home for the middlewares, header set, CSP,
+   control upstream and `tls.options.default` (`VersionTLS12` + `sniStrict: true`);
+   deployment-specific values (`PHX_HOST`, `SYMMETRY_TLS_MODE`, `SYMMETRY_TRAEFIK_TRUSTED_IPS`,
+   `SYMMETRY_TRAEFIK_ACME_EMAIL`, `SYMMETRY_TRAEFIK_DNS_PROVIDER`) are interpolated by Compose
+   `configs`.
 
 ## Resolved Decisions (former Open Questions)
 
@@ -80,8 +87,9 @@ security boundary, and both are encoded in the runbook and the harness.
 4. **ACME DNS-01 credentials vs. `release-assets.ts` parity:** provider credentials arrive through
    the optional env file `SYMMETRY_TRAEFIK_ENV_FILE`
    (`./docker/traefik/edge.env`, Compose `required: false`), so arbitrary DNS variables never
-   appear in `.env.production.example` or the interpolation parity set. The provider name is the
-   single `dnsChallenge.provider` line in `docker/traefik/acme-dns.yaml`.
+   appear in `.env.production.example` or the interpolation parity set. The provider name is set by
+   `SYMMETRY_TRAEFIK_DNS_PROVIDER` (default `cloudflare`) and the optional ACME contact email by
+   `SYMMETRY_TRAEFIK_ACME_EMAIL`.
 5. **CSP hash single source of truth:** `.harness/checks/release-assets.ts` parses
    `frontend/index.html`, hashes each inline `<script>`, and fails the `release` group when the
    Traefik CSP `script-src` list diverges in either direction (missing hash or stale hash).
@@ -103,8 +111,9 @@ security boundary, and both are encoded in the runbook and the harness.
    hash and correct asset MIME types; `410 protocol_retired` on `/api/v1/*`; `/socket` upgrade
    forwarded; a 64 KiB Azure DevOps webhook body accepted from the trusted edge address and a
    spoofed `X-Forwarded-Proto` rejected with `426 https_required` from an untrusted peer; unknown
-   `Host` answered `404`; unknown SNI never receives the Symmetry certificate; no
-   `forwardedHeaders.insecure`. Covered by `containers.traefik-edge`.
+   `Host` answered `404` on both `:80` and `:443` (no open redirect); unknown/missing SNI and
+   TLS 1.1 rejected at handshake; no `forwardedHeaders.insecure`. Covered by
+   `containers.traefik-edge`.
 4. **BYO opt-out smoke passes.** `compose.byo-proxy.yaml` starts no Traefik container, binds
    `control` to `127.0.0.1:<port>`, serves `/healthz` and `/portal` over loopback, rejects a
    spoofed `X-Forwarded-Proto: https` from an untrusted peer, and accepts the same header from a

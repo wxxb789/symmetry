@@ -11,17 +11,20 @@ release.
 
 - `compose.production.yaml` now runs the pinned `traefik:v3.8.2` edge instead of Nginx.
   `SYMMETRY_TLS_MODE` selects `custom-cert` (default, operator files), `acme-http`,
-  `acme-dns` or `tailscale`; each mode is a static file under `docker/traefik/` plus a TLS
-  store rendered from Compose, while routing, headers and the pinned `Host(<PHX_HOST>)` router
-  stay single-sourced.
-- Edge parity with the retired Nginx configuration: TLS 1.2/1.3 only, unknown `Host` rejected
-  with `404`, permanent HTTP→HTTPS redirect that still answers `/.well-known/acme-challenge/`,
-  all five security headers on every proxied response, no body-rewriting middleware (the smoke
-  forwards a 64 KiB webhook body byte for byte) so GitHub HMAC-SHA256 verification sees the raw
-  bytes, WebSocket `/socket` upgrades, and `X-Forwarded-Proto: https` asserted by Traefik itself
-  so Azure DevOps ingress works with `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`.
-  `forwardedHeaders.insecure` is never enabled; trusted upstream CIDRs stay empty unless
-  `SYMMETRY_TRAEFIK_TRUSTED_IPS` is set.
+  `acme-dns` or `tailscale`; Compose `configs` render the mode's static configuration (including
+  `SYMMETRY_TRAEFIK_TRUSTED_IPS`, `SYMMETRY_TRAEFIK_ACME_EMAIL`, and
+  `SYMMETRY_TRAEFIK_DNS_PROVIDER`), the Host-pinned routers, and the TLS store while
+  `docker/traefik/dynamic/policy.yaml` stays the single home for middlewares, headers, CSP, and
+  TLS options.
+- Edge parity with the retired Nginx configuration: TLS 1.2/1.3 only with `sniStrict: true` on
+  `tls.options.default` (unknown/missing SNI rejected during handshake), unknown `Host` rejected
+  with `404` on both `:80` and `:443`, permanent HTTP→HTTPS redirect for `PHX_HOST` that still
+  answers `/.well-known/acme-challenge/`, all five security headers on every proxied response, no
+  body-rewriting middleware (the smoke forwards a 64 KiB webhook body byte for byte) so GitHub
+  HMAC-SHA256 verification sees the raw bytes, WebSocket `/socket` upgrades, and
+  `X-Forwarded-Proto: https` asserted by Traefik itself so Azure DevOps ingress works with
+  `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`. `forwardedHeaders.insecure` is never enabled; trusted
+  upstream CIDRs stay empty unless `SYMMETRY_TRAEFIK_TRUSTED_IPS` is set.
 - `compose.byo-proxy.yaml` is the BYO opt-out: it never starts Traefik and publishes `control`
   on `127.0.0.1:${SYMMETRY_BIND_PORT}` for Caddy, Nginx, Cloudflare Tunnel or Envoy. The
   runbook documents the full reverse-proxy contract with reference snippets, including solo
