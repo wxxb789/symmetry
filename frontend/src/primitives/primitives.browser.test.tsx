@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
 import "../styles/app.css";
 import { PrimitivesFixture } from "./primitives-fixture.tsx";
+import { SelectPopover } from "./select-popover.tsx";
 import { Segmented } from "./tabs.tsx";
 import { createSignal, flush } from "solid-js";
 
@@ -111,5 +112,84 @@ describe("Step 1A primitives (Vite 8 + Solid 2 + @ui-sdk/solid)", () => {
     expect(indicator.getBoundingClientRect().left).toBeGreaterThan(initialX);
     expect(indicator.getBoundingClientRect().width).toBeGreaterThan(20);
     expect(Number(getComputedStyle(indicator).opacity)).toBe(1);
+  });
+
+  it("SelectPopover supports ARIA listbox wiring and full keyboard navigation (ArrowDown/Up/Home/End/Enter/Escape)", async () => {
+    const [selected, setSelected] = createSignal("open");
+    let latest = "open";
+    const view = render(() => (
+      <div class="p-lg">
+        <SelectPopover
+          ariaLabel="Task state"
+          placeholder="State"
+          value={selected()}
+          includeClear={false}
+          options={[
+            { value: "open", label: "Open" },
+            { value: "in_progress", label: "In Progress" },
+            { value: "in_review", label: "In Review" },
+            { value: "done", label: "Done" },
+          ]}
+          onChange={(next) => {
+            latest = next;
+            setSelected(next);
+          }}
+        />
+      </div>
+    ));
+    await settle();
+
+    const trigger = view.getByRole("combobox", { name: "Task state" });
+    const listboxId = trigger.getAttribute("aria-controls");
+    expect(listboxId).toBeTruthy();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.getAttribute("aria-activedescendant")).toBeNull();
+
+    trigger.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    await settle();
+
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const listbox = document.getElementById(listboxId ?? "");
+    expect(listbox?.getAttribute("role")).toBe("listbox");
+    expect(document.activeElement?.textContent.trim()).toBe("Open");
+    expect(trigger.getAttribute("aria-activedescendant")).toBe(document.activeElement?.id);
+
+    await userEvent.keyboard("{ArrowDown}");
+    await settle();
+    expect(document.activeElement?.textContent.trim()).toBe("In Progress");
+
+    await userEvent.keyboard("{End}");
+    await settle();
+    expect(document.activeElement?.textContent.trim()).toBe("Done");
+
+    await userEvent.keyboard("{Home}");
+    await settle();
+    expect(document.activeElement?.textContent.trim()).toBe("Open");
+
+    await userEvent.keyboard("{ArrowUp}");
+    await settle();
+    expect(document.activeElement?.textContent.trim()).toBe("Done");
+
+    await userEvent.keyboard("{Enter}");
+    await settle();
+    await waitTransition();
+    expect(latest).toBe("done");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+
+    // Re-open with ArrowDown, move to In Progress, then Escape cancels without changing value
+    await userEvent.keyboard("{ArrowDown}");
+    await settle();
+    expect(document.activeElement?.textContent.trim()).toBe("Done");
+    await userEvent.keyboard("{ArrowUp}");
+    await settle();
+    expect(document.activeElement?.textContent.trim()).toBe("In Review");
+    await userEvent.keyboard("{Escape}");
+    await settle();
+    await waitTransition();
+    expect(latest).toBe("done");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
   });
 });

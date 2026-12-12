@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { Icon } from "../shell/icons.tsx";
 import { Popover, PopoverSurface, PopoverTrigger, createPopoverController } from "./popover.tsx";
 
@@ -26,6 +26,117 @@ export function SelectPopover(props: {
 }): JSX.Element {
   const controller = createPopoverController();
   const [open, setOpen] = createSignal(false);
+  const [highlightedIndex, setHighlightedIndex] = createSignal(0);
+  const listboxId = createUniqueId();
+  let triggerEl: HTMLButtonElement | undefined;
+  const optionEls: (HTMLButtonElement | undefined)[] = [];
+
+  const items = (): readonly FilterOption[] => {
+    if (props.includeClear === false) return props.options;
+    return [
+      { value: "", label: props.clearLabel ?? `All ${props.placeholder.toLowerCase()}s` },
+      ...props.options,
+    ];
+  };
+
+  const selectedIndex = (): number => {
+    const list = items();
+    const idx = list.findIndex((item) => item.value === props.value);
+    return idx >= 0 ? idx : 0;
+  };
+
+  const focusOption = (index: number): void => {
+    const list = items();
+    if (list.length === 0) return;
+    const clamped = ((index % list.length) + list.length) % list.length;
+    setHighlightedIndex(clamped);
+    const el = optionEls[clamped];
+    if (el !== undefined) {
+      el.focus();
+      el.scrollIntoView({ block: "nearest" });
+    }
+  };
+
+  const selectOption = (value: string): void => {
+    props.onChange(value);
+    setOpen(false);
+    queueMicrotask(() => triggerEl?.focus());
+  };
+
+  let pendingOpenTarget: "selected" | "first" | "last" | null = null;
+  let rafHandle: number | undefined;
+
+  onSettled(() => () => {
+    if (rafHandle !== undefined) {
+      cancelAnimationFrame(rafHandle);
+      rafHandle = undefined;
+    }
+  });
+
+  createEffect(
+    () => open(),
+    (isOpen) => {
+      if (rafHandle !== undefined) {
+        cancelAnimationFrame(rafHandle);
+        rafHandle = undefined;
+      }
+      if (!isOpen) return;
+      const list = items();
+      if (list.length === 0) return;
+      const target = pendingOpenTarget ?? "selected";
+      pendingOpenTarget = null;
+      const initial = target === "first" ? 0 : target === "last" ? list.length - 1 : selectedIndex();
+      setHighlightedIndex(initial);
+      rafHandle = requestAnimationFrame(() => {
+        rafHandle = undefined;
+        focusOption(initial);
+      });
+    },
+  );
+
+  const onTriggerKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      if (!open()) {
+        pendingOpenTarget = event.key === "Home" ? "first" : event.key === "End" ? "last" : "selected";
+        setOpen(true);
+      } else {
+        const delta = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+        if (event.key === "Home") focusOption(0);
+        else if (event.key === "End") focusOption(items().length - 1);
+        else focusOption(highlightedIndex() + delta);
+      }
+    }
+  };
+
+  const onListKeyDown = (event: KeyboardEvent): void => {
+    const list = items();
+    if (list.length === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      focusOption(highlightedIndex() + 1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      focusOption(highlightedIndex() - 1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      focusOption(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      focusOption(list.length - 1);
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      const chosen = list[highlightedIndex()];
+      if (chosen !== undefined) selectOption(chosen.value);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      setOpen(false);
+      queueMicrotask(() => triggerEl?.focus());
+    } else if (event.key === "Tab") {
+      setOpen(false);
+    }
+  };
+
   const selectedOption = (): FilterOption | undefined => props.options.find((opt) => opt.value === props.value);
   const displayLabel = (): string => selectedOption()?.label ?? props.placeholder;
   const active = (): boolean => props.value !== "" && props.includeClear !== false;
@@ -49,54 +160,48 @@ export function SelectPopover(props: {
   return (
     <Popover controller={controller} open={open()} onOpenChange={setOpen}>
       <PopoverTrigger
+        ref={triggerEl}
         role="combobox"
         aria-label={props.ariaLabel}
         aria-expanded={open() ? "true" : "false"}
         aria-haspopup="listbox"
+        aria-controls={listboxId}
+        aria-activedescendant={open() && items().length > 0 ? `${listboxId}-opt-${String(highlightedIndex())}` : undefined}
         data-value={props.value}
         class={[triggerClass(), props.class]}
+        onKeyDown={onTriggerKeyDown}
       >
         <span class="truncate">{displayLabel()}</span>
         <Icon name="chevron" size={11} class="shrink-0 opacity-75" />
       </PopoverTrigger>
       <PopoverSurface align={props.align ?? "start"} class="min-w-40 p-xs">
-        <div role="listbox" aria-label={props.ariaLabel} class="flex max-h-64 flex-col gap-0.5 overflow-y-auto">
-          <Show when={props.includeClear !== false}>
-            <button
-              type="button"
-              role="option"
-              aria-selected={props.value === "" ? "true" : "false"}
-              class={[
-                "flex h-7 w-full items-center justify-between gap-sm rounded-xs px-sm text-left text-label-sm transition-colors duration-spring ease-spring hover:bg-surface",
-                props.value === "" ? "bg-surface font-medium text-on-surface" : "text-ink-secondary",
-              ]}
-              onClick={() => {
-                props.onChange("");
-                setOpen(false);
-              }}
-            >
-              <span class="truncate">{props.clearLabel ?? `All ${props.placeholder.toLowerCase()}s`}</span>
-              <Show when={props.value === ""}>
-                <Icon name="check" size={13} class="shrink-0 text-primary" />
-              </Show>
-            </button>
-          </Show>
-          <For each={props.options}>
-            {(option) => {
+        <div
+          id={listboxId}
+          role="listbox"
+          aria-label={props.ariaLabel}
+          class="flex max-h-64 flex-col gap-0.5 overflow-y-auto"
+          onKeyDown={onListKeyDown}
+        >
+          <For each={items()}>
+            {(option, index) => {
               const isSelected = (): boolean => props.value === option.value;
+              const isHighlighted = (): boolean => highlightedIndex() === index();
               return (
                 <button
+                  ref={(el) => {
+                    optionEls[index()] = el;
+                  }}
+                  id={`${listboxId}-opt-${String(index())}`}
                   type="button"
                   role="option"
                   aria-selected={isSelected() ? "true" : "false"}
+                  tabindex={isHighlighted() ? 0 : -1}
                   class={[
-                    "flex h-7 w-full items-center justify-between gap-sm rounded-xs px-sm text-left text-label-sm transition-colors duration-spring ease-spring hover:bg-surface",
+                    "flex h-7 w-full items-center justify-between gap-sm rounded-xs px-sm text-left text-label-sm transition-colors duration-spring ease-spring hover:bg-surface focus:bg-surface focus:text-on-surface focus:outline-none",
                     isSelected() ? "bg-surface font-medium text-on-surface" : "text-ink-secondary hover:text-on-surface",
                   ]}
-                  onClick={() => {
-                    props.onChange(option.value);
-                    setOpen(false);
-                  }}
+                  onMouseEnter={() => setHighlightedIndex(index())}
+                  onClick={() => selectOption(option.value)}
                 >
                   <span class="truncate">{option.label}</span>
                   <Show when={isSelected()}>

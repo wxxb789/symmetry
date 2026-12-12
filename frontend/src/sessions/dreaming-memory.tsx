@@ -221,6 +221,7 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                 const current = (): MemoryNote["current_revision"] => note.current_revision;
                 const isConflict = (): boolean => note.state === "proposed_conflict";
                 const isSelected = (): boolean => props.selectedNoteId === note.note_id;
+                const menuPopover = createPopoverController();
                 const revCount = (): number => Math.max(note.revision_count ?? 0, note.revisions.length);
                 const revisionsList = (): readonly MemoryRevision[] => {
                   const raw = loadedRevisions()[note.note_id] ?? note.revisions;
@@ -373,15 +374,15 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                           {isConflict() ? "Conflict" : current()?.human_verified ? "Verified" : note.state}
                         </span>
                         <Popover
-                          controller={createPopoverController()}
+                          controller={menuPopover}
                           open={menuOpenNoteId() === note.note_id}
                           onOpenChange={(next: boolean) => setMenuOpenNoteId(next ? note.note_id : null)}
                         >
                           <PopoverTrigger
                             aria-label={`Actions for ${current()?.title ?? note.slug}`}
-                            class="inline-flex size-6 items-center justify-center rounded-xs text-ink-secondary transition-colors duration-spring ease-spring hover:bg-surface-float hover:text-on-surface"
+                            class="inline-flex size-6 items-center justify-center rounded-xs text-on-surface/70 transition-colors duration-spring ease-spring hover:bg-surface-float hover:text-on-surface"
                           >
-                            <Icon name="moreHorizontal" size={14} />
+                            <Icon name="moreHorizontal" size={16} />
                           </PopoverTrigger>
                           <PopoverSurface align="end" class="w-44 p-xs">
                             <div class="flex flex-col gap-0.5">

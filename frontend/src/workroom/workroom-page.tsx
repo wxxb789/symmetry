@@ -83,23 +83,34 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
     const ref = diffBranch !== null && headOid !== null ? ` · ${diffBranch}@${headOid.slice(0, 7)}` : diffBranch !== null ? ` · ${diffBranch}` : "";
     return { ownerRunId, holder, ref };
   });
-  const userNames = createMemo<UserNameLookup>(() => {
-    const map = new Map<string, string>();
-    for (const member of props.meta.teammates ?? []) {
-      if (member.display_name.trim() !== "") map.set(member.id, member.display_name);
-    }
-    if (props.meta.driverUserId && props.meta.driverName && props.meta.driverName.trim() !== "") {
-      map.set(props.meta.driverUserId, props.meta.driverName);
-    }
-    const selfName = props.meta.currentUserName ?? null;
-    if (selfName !== null && selfName.trim() !== "") map.set(props.userId, selfName);
-    for (const entry of source.view.entries()) {
-      if (entry.type === "event" && entry.event.author_user_id && entry.event.author_display_name && entry.event.author_display_name.trim() !== "") {
-        map.set(entry.event.author_user_id, entry.event.author_display_name);
+  const userNames = createMemo<UserNameLookup>(
+    () => {
+      const map = new Map<string, string>();
+      for (const member of props.meta.teammates ?? []) {
+        if (member.display_name.trim() !== "") map.set(member.id, member.display_name);
       }
-    }
-    return map;
-  });
+      if (props.meta.driverUserId && props.meta.driverName && props.meta.driverName.trim() !== "") {
+        map.set(props.meta.driverUserId, props.meta.driverName);
+      }
+      const selfName = props.meta.currentUserName ?? null;
+      if (selfName !== null && selfName.trim() !== "") map.set(props.userId, selfName);
+      for (const entry of source.view.entries()) {
+        if (entry.type === "event" && entry.event.author_user_id && entry.event.author_display_name && entry.event.author_display_name.trim() !== "") {
+          map.set(entry.event.author_user_id, entry.event.author_display_name);
+        }
+      }
+      return map;
+    },
+    {
+      equals: (prev, next) => {
+        if (prev.size !== next.size) return false;
+        for (const [k, v] of next) {
+          if (prev.get(k) !== v) return false;
+        }
+        return true;
+      },
+    },
+  );
   const latestRelay = createMemo(() => {
     const entries = source.view.entries();
     for (let i = entries.length - 1; i >= 0; i -= 1) {
@@ -279,7 +290,13 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
             </span>
           </div>
         </Show>
-        <Timeline source={source} scrollKey={`workroom:${source.workroomId}`} lens={lens()} userNames={userNames()} />
+        <Timeline
+          source={source}
+          scrollKey={`workroom:${source.workroomId}`}
+          lens={lens()}
+          userNames={userNames()}
+          streamProfile={claim()?.holder ?? null}
+        />
         <Composer
           workroomId={source.workroomId}
           target={profileLabel(claim()?.holder ?? "codex")}

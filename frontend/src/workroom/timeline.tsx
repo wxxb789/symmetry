@@ -72,6 +72,7 @@ function TimelineRow(props: {
   readonly list: VirtualList;
   readonly lens: string;
   readonly userNames?: UserNameLookup;
+  readonly streamProfile?: string | null;
 }): JSX.Element {
   const key = untrack(() => props.rowKey);
   const model = createMemo(() => props.view.row(key), { name: `row:${key}` });
@@ -96,6 +97,7 @@ function TimelineRow(props: {
               rowKey={key}
               lens={props.lens}
               {...(props.userNames === undefined ? {} : { userNames: props.userNames })}
+              {...(props.streamProfile === undefined ? {} : { streamProfile: props.streamProfile })}
             />
           )}
         </Show>
@@ -109,6 +111,7 @@ export function Timeline(props: {
   readonly scrollKey: string;
   readonly lens: string;
   readonly userNames?: UserNameLookup;
+  readonly streamProfile?: string | null;
 }): JSX.Element {
   const source = untrack(() => props.source);
   const channel = source.channel;
@@ -256,6 +259,7 @@ export function Timeline(props: {
                   list={list}
                   lens={props.lens}
                   {...(props.userNames === undefined ? {} : { userNames: props.userNames })}
+                  {...(props.streamProfile === undefined ? {} : { streamProfile: props.streamProfile })}
                 />
               )}
             </For>

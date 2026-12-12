@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, Match, Show, Switch, untrack } from "solid-js";
+import { createEffect, createSignal, For, Match, Show, Switch, untrack } from "solid-js";
 import { Blocks, Markdown } from "../lib/safe-markdown.tsx";
 import { createStreamingBlocks } from "./streaming-markdown.ts";
 import type { RowModel } from "../lib/workroom-store.ts";
@@ -156,20 +156,34 @@ function parseToolCalls(raw: unknown): ToolCallDetail[] {
   return out;
 }
 
+function isActiveToolStatus(status: string | null): boolean {
+  if (status === null) return false;
+  const normalized = status.toLowerCase();
+  return normalized === "running" || normalized === "in_progress" || normalized === "pending" || normalized === "active";
+}
+
 function CollapsibleTools(props: { readonly tools: readonly ToolCallDetail[]; readonly summary: string; readonly defaultOpen: boolean }): JSX.Element {
-  const [expanded, setExpanded] = createSignal(props.defaultOpen);
+  const [override, setOverride] = createSignal<boolean | null>(null);
+  createEffect(
+    () => props.defaultOpen,
+    () => {
+      setOverride(null);
+    },
+  );
+  const isOpen = (): boolean => override() ?? props.defaultOpen;
+  const hasActiveTool = (): boolean => props.tools.some((item) => isActiveToolStatus(item.status));
   return (
-    <div class="tool-shimmer overflow-hidden rounded-sm bg-surface-float/80 milled-bevel">
+    <div class={["overflow-hidden rounded-sm bg-surface-float/80 milled-bevel", { "tool-shimmer": hasActiveTool() }]}>
       <button
         type="button"
-        aria-expanded={props.defaultOpen || expanded() ? "true" : "false"}
+        aria-expanded={isOpen() ? "true" : "false"}
         class="flex h-7 w-full items-center justify-between gap-sm px-md py-xs text-left font-mono text-mono-xs tabular-nums text-ink-secondary transition-colors duration-spring ease-spring hover:bg-surface-float hover:text-on-surface"
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={() => setOverride(!isOpen())}
       >
         <span class="truncate">{props.summary}</span>
-        <span aria-hidden="true">{props.defaultOpen || expanded() ? "▾" : "▸"}</span>
+        <span aria-hidden="true">{isOpen() ? "▾" : "▸"}</span>
       </button>
-      <Show when={props.defaultOpen || expanded()}>
+      <Show when={isOpen()}>
         <ul class="flex flex-col gap-xs border-t border-hairline px-md py-sm font-mono text-mono-xs tabular-nums text-ink-secondary">
           <For each={props.tools}>
             {(item) => (
@@ -289,13 +303,14 @@ function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string; r
   );
 }
 
-function StreamRow(props: { readonly text: string; readonly rowKey: string; readonly incomplete: boolean }): JSX.Element {
+function StreamRow(props: { readonly text: string; readonly rowKey: string; readonly incomplete: boolean; readonly agentProfile?: string | null }): JSX.Element {
   const blocks = createStreamingBlocks(() => props.text, `row-stream:${untrack(() => props.rowKey)}`);
+  const label = (): string => (props.agentProfile ? `Agent · ${profileLabel(props.agentProfile)}` : "Agent");
   return (
     <article class="relative flex flex-col gap-md rounded py-sm pl-lg streaming-glow" aria-label="Agent turn, streaming" aria-busy="true">
       <div class="absolute inset-y-1 left-0 w-0.5 rounded-full bg-primary jewel-sapphire breathe-pulse" aria-hidden="true" />
       <TurnHeader
-        label="Agent"
+        label={label()}
         status={
           <span class="font-mono text-mono-xs text-primary">
             {props.incomplete ? "Stream interrupted · tentative text is incomplete until the final message" : "Streaming live · tentative"}
@@ -339,6 +354,7 @@ export function RowBody(props: {
   readonly rowKey: string;
   readonly lens?: string;
   readonly userNames?: UserNameLookup;
+  readonly streamProfile?: string | null;
 }): JSX.Element {
   return (
     <Switch>
@@ -356,7 +372,12 @@ export function RowBody(props: {
         <Notice>Content quarantined · seq {String(props.model.kind === "tombstone" ? props.model.seq : 0)}</Notice>
       </Match>
       <Match when={props.model.kind === "stream"}>
-        <StreamRow text={props.streamText ?? ""} rowKey={props.rowKey} incomplete={props.model.kind === "stream" && props.model.incomplete} />
+        <StreamRow
+          text={props.streamText ?? ""}
+          rowKey={props.rowKey}
+          incomplete={props.model.kind === "stream" && props.model.incomplete}
+          {...(props.streamProfile === undefined ? {} : { agentProfile: props.streamProfile })}
+        />
       </Match>
       <Match when={props.model.kind === "pending" ? props.model : undefined}>{(model) => <PendingRow model={model()} />}</Match>
     </Switch>

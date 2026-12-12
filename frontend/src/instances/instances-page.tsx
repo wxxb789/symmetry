@@ -197,7 +197,7 @@ export function InstancesFleetView(props: InstancesFleetViewProps): JSX.Element 
   };
 
   return (
-    <main class="flex min-w-0 flex-1 flex-col bg-transparent">
+    <main class="flex min-w-0 flex-1 flex-col bg-transparent" data-presence-status={props.presenceStatus ?? "unknown"}>
       <header class="frosted-md flex min-h-[52px] items-center justify-between gap-lg border-b border-hairline bg-surface/80 px-xl">
         <div class="flex items-center gap-sm">
           <span class="font-mono text-mono-sm text-ink-secondary">symmetry</span>

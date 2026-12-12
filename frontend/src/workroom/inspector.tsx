@@ -10,6 +10,8 @@ import { extractFidelityReceipt } from "./dialogs.tsx";
 import { authorLabel, profileLabel, resolveUserName, type UserNameLookup } from "./rows.tsx";
 import type { WorkroomSource } from "./source.ts";
 
+const DIFF_ROW_HEIGHT = 28;
+
 export function DiffLines(props: { readonly lines: readonly DiffLine[] }): JSX.Element {
   const keys = createMemo(() =>
     props.lines.map((line, i) => `${String(i)}:${line.kind}:${String(line.oldNo ?? "")}:${String(line.newNo ?? "")}`),
@@ -29,7 +31,7 @@ export function DiffLines(props: { readonly lines: readonly DiffLine[] }): JSX.E
   // Virtualize large diff files (> 120 lines) so large live patches never mount thousands of DOM nodes.
   const virtual = createVirtualList({
     keys,
-    estimateSize: () => 26,
+    estimateSize: () => DIFF_ROW_HEIGHT,
     overscan: 12,
   });
 
@@ -42,7 +44,7 @@ export function DiffLines(props: { readonly lines: readonly DiffLine[] }): JSX.E
             {(line) => (
               <div
                 class={[
-                  "grid grid-cols-[32px_32px_1fr] px-sm py-xs",
+                  "grid h-7 grid-cols-[32px_32px_1fr] items-center px-sm",
                   {
                     "bg-emerald-tint text-emerald": line.kind === "add",
                     "bg-rose-tint text-rose": line.kind === "remove",
@@ -70,7 +72,7 @@ export function DiffLines(props: { readonly lines: readonly DiffLine[] }): JSX.E
                     {(item) => (
                       <div
                         class={[
-                          "grid grid-cols-[32px_32px_1fr] px-sm py-xs",
+                          "grid h-7 grid-cols-[32px_32px_1fr] items-center px-sm",
                           {
                             "bg-emerald-tint text-emerald": item().kind === "add",
                             "bg-rose-tint text-rose": item().kind === "remove",

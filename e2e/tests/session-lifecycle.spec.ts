@@ -93,6 +93,7 @@ export async function journeySessionLifecycle(
   const instancesPage = alice.page;
   const instanceRow = instancesPage.locator("tr", { hasText: "e2e-daemon" });
   await instancesPage.goto(`${stack.origin}/portal/instances`);
+  await instancesPage.locator('main[data-presence-status="live"]').waitFor();
   await instancesPage.getByText("1 online · 0 disconnected").waitFor();
   await instancesPage.getByText("Core · 1 online").waitFor();
   await instanceRow.getByRole("button", { name: /e2e-daemon \(online\)/ }).waitFor();

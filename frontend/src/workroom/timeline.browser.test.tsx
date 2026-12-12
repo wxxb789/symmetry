@@ -5,6 +5,8 @@ import { page, userEvent } from "vitest/browser";
 import "../styles/app.css";
 import type { CommandEntry } from "../lib/workroom-channel.ts";
 import { Composer } from "./composer.tsx";
+import { DiffLines } from "./inspector.tsx";
+import { RowBody } from "./rows.tsx";
 import { fixtureFrames } from "./fixture-data.ts";
 import { advanceFixtureCut, createFixtureSource } from "./fixture-source.ts";
 import type { WorkroomSource } from "./source.ts";
@@ -162,5 +164,95 @@ describe("composer delivery", () => {
     expect(field.value).toBe("second");
     expect(field.readOnly).toBe(false);
     expect(document.body.textContent).toContain("Not sent · forbidden");
+  });
+});
+
+describe("P2 regressions: DiffLines height parity & CollapsibleTools Trace/shimmer", () => {
+  it("DiffLines virtualized rows render at exact 28px height matching virtualizer estimate", async () => {
+    const lines = Array.from({ length: 160 }, (_, idx) => ({
+      kind: idx % 3 === 0 ? ("add" as const) : ("context" as const),
+      oldNo: idx + 1,
+      newNo: idx + 1,
+      text: `line ${String(idx + 1)}`,
+    }));
+    const view = render(() => (
+      <div class="font-mono text-mono-xs leading-5 tabular-nums">
+        <DiffLines lines={lines} />
+      </div>
+    ));
+    flush();
+    await until(() => view.container.querySelectorAll(".grid").length > 0);
+    const rows = view.container.querySelectorAll<HTMLElement>(".grid");
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.length).toBeLessThan(160);
+    const firstRow = rows[0];
+    expect(firstRow).toBeDefined();
+    if (firstRow !== undefined) expect(Math.round(firstRow.getBoundingClientRect().height)).toBe(28);
+    const spacer = view.container.querySelector<HTMLElement>('[style*="height"]');
+    expect(spacer?.style.height).toBe(`${String(160 * 28)}px`);
+  });
+
+  it("CollapsibleTools collapses cleanly in Trace lens and shimmers only for active tools", async () => {
+    const [lens, setLens] = createSignal<"focused" | "trace">("trace");
+    const completedModel = {
+      kind: "event" as const,
+      key: "evt-1-1",
+      seq: 1,
+      event: {
+        schema_version: "symmetry.v2.room_event" as const,
+        workroom_id: "w1",
+        seq: 1,
+        id: "e1",
+        kind: "message" as const,
+        author_kind: "agent" as const,
+        author_agent_profile: "codex",
+        occurred_at: "2026-12-12T10:00:00Z",
+        payload: {
+          body: "Done.",
+          tool_summary: "2 tool calls · 140 ms",
+          tool_calls: [{ name: "read", status: "ok", duration_ms: 40 }],
+        },
+      },
+    };
+    const runningModel = {
+      kind: "event" as const,
+      key: "evt-1-2",
+      seq: 2,
+      event: {
+        ...completedModel.event,
+        seq: 2,
+        id: "e2",
+        payload: {
+          body: "Working…",
+          tool_summary: "1 tool call · running",
+          tool_calls: [{ name: "bash", status: "running", duration_ms: null }],
+        },
+      },
+    };
+    const view = render(() => (
+      <div class="flex flex-col gap-md">
+        <RowBody model={completedModel} streamText={undefined} rowKey="evt-1-1" lens={lens()} />
+        <RowBody model={runningModel} streamText={undefined} rowKey="evt-1-2" lens={lens()} />
+      </div>
+    ));
+    flush();
+    const completedBtn = view.getByRole("button", { name: /2 tool calls/ });
+    expect(completedBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(completedBtn.parentElement?.classList.contains("tool-shimmer")).toBe(false);
+
+    const runningBtn = view.getByRole("button", { name: /1 tool call/ });
+    expect(runningBtn.parentElement?.classList.contains("tool-shimmer")).toBe(true);
+
+    await userEvent.click(completedBtn);
+    flush();
+    expect(completedBtn.getAttribute("aria-expanded")).toBe("false");
+
+    // Switching lens resets user override to the new lens default
+    setLens("focused");
+    flush();
+    expect(completedBtn.getAttribute("aria-expanded")).toBe("false");
+    setLens("trace");
+    flush();
+    expect(completedBtn.getAttribute("aria-expanded")).toBe("true");
   });
 });

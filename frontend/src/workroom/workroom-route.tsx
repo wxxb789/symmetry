@@ -17,32 +17,73 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
   const [overview, setOverview] = createSignal<WorkroomOverview | null>(null);
   const connection = connectWorkroom(id);
   connection.onState((next) => setState(next));
-  const loadOverview = (signal?: AbortSignal): void => {
-    void fetchWorkroomOverview(id, signal).then((res) => {
-      if (!signal?.aborted && res.ok) setOverview(res.data);
+  let disposed = false;
+  let overviewController: AbortController | null = null;
+  let retryTimer: number | undefined;
+  const [retryTick, setRetryTick] = createSignal(0);
+  let inFlightDriverId: string | null = null;
+  let retryDriverId: string | null = null;
+  let driverRetryCount = 0;
+  const resolvedDriverIds = new Set<string>();
+
+  const loadOverview = (forDriverId?: string): void => {
+    if (disposed) return;
+    window.clearTimeout(retryTimer);
+    overviewController?.abort();
+    const controller = new AbortController();
+    overviewController = controller;
+    void fetchWorkroomOverview(id, controller.signal).then((res) => {
+      if (disposed || controller.signal.aborted) return;
+      if (forDriverId !== undefined && inFlightDriverId === forDriverId) inFlightDriverId = null;
+      if (res.ok) {
+        setOverview(res.data);
+        if (forDriverId !== undefined) {
+          resolvedDriverIds.add(forDriverId);
+          retryDriverId = null;
+          driverRetryCount = 0;
+        }
+        return;
+      }
+      if (forDriverId !== undefined) {
+        if (retryDriverId !== forDriverId) {
+          retryDriverId = forDriverId;
+          driverRetryCount = 0;
+        }
+        if (driverRetryCount < 3) {
+          driverRetryCount += 1;
+          retryTimer = window.setTimeout(() => {
+            if (!disposed) setRetryTick((n) => n + 1);
+          }, 1500 * driverRetryCount);
+        }
+      }
     });
   };
   onSettled(() => {
-    const controller = new AbortController();
-    loadOverview(controller.signal);
+    loadOverview();
     return () => {
-      controller.abort();
+      disposed = true;
+      window.clearTimeout(retryTimer);
+      overviewController?.abort();
       connection.dispose();
     };
   });
-  let lastRefreshedDriverId: string | null = null;
   createEffect(
     () => ({
       driverId: connection.view.driver()?.driver_user_id ?? null,
       current: overview(),
+      retry: retryTick(),
     }),
     ({ driverId, current }) => {
-      if (driverId === null || driverId === user.id || driverId === lastRefreshedDriverId || current === null) return;
+      if (driverId === null || driverId === user.id || current === null) return;
       const known = current.driver_user_id === driverId || current.teammates.some((member) => member.id === driverId);
-      if (!known) {
-        lastRefreshedDriverId = driverId;
-        loadOverview();
+      if (known || resolvedDriverIds.has(driverId)) {
+        if (inFlightDriverId === driverId) inFlightDriverId = null;
+        return;
       }
+      if (inFlightDriverId === driverId) return;
+      if (retryDriverId === driverId && driverRetryCount >= 3) return;
+      inFlightDriverId = driverId;
+      loadOverview(driverId);
     },
   );
   const source: WorkroomSource = {
