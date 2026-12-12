@@ -50,8 +50,10 @@ helm upgrade --install symmetry deploy/helm/symmetry \
 Every `examples/values-*.yaml` file is a complete overlay; copy the one for your cloud and
 replace hosts, IDs, and Secret names. The pre-install/pre-upgrade Job
 `<release>-migrate` runs `/app/bin/symmetry_control eval
-SymmetryControl.Release.migrate()` with the Deployment's exact env, Secret references,
-ServiceAccount, pod labels, volumes, and init containers, so a failed migration blocks the
+SymmetryControl.Release.migrate()` with the Deployment's app/database env, Secret
+references, ServiceAccount, pod labels, volumes, and init containers — while pinning
+`RELEASE_DISTRIBUTION=none` and excluding Erlang clustering variables so one-shot
+migration pods never open `epmd` or join the cluster. A failed migration blocks the
 rollout. `helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded` keeps failed Job
 pods available for `kubectl logs`.
 
@@ -85,9 +87,12 @@ injects the token; no database password is rendered.
 ### EKS — IRSA + RDS IAM auth
 
 `values-eks.yaml` sets `eks.amazonaws.com/role-arn`, `config.database.authProvider: aws`,
-and `config.database.awsRegion`. IRSA injects `AWS_ROLE_ARN` and
-`AWS_WEB_IDENTITY_TOKEN_FILE`; the control plane mints a short-lived RDS token per
-connection.
+and `config.database.awsRegion`. Goal `0020`'s `aws` provider signs RDS IAM tokens using
+`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (plus optional `AWS_SESSION_TOKEN`); it
+does not call STS `AssumeRoleWithWebIdentity` directly. Pair the IRSA ServiceAccount with
+a credential-refresh sidecar or Secret-injected temporary credentials via `secrets.envFrom`
+(or use `authProvider: token_file` with a sidecar that refreshes the RDS auth token on
+disk).
 
 ### GKE — Workload Identity + Cloud SQL Auth Proxy
 
@@ -173,8 +178,9 @@ leader through PostgreSQL and does not need Erlang distribution.
   `config.cloaking.primaryKeyId`.
 - **Database TLS:** mount the cloud root CA from a Secret
   (`config.database.caSecretName` + `caSecretKey`) and point
-  `config.database.sslCaFile` at the in-pod path. Production requires
-  `sslMode: verify-full` unless a proxy terminates TLS (GKE proxy).
+  `config.database.sslCaFile` at the in-pod path (the chart mounts the Secret at
+  `dir(sslCaFile)`). Production requires `sslMode: verify-full` unless a proxy terminates
+  TLS (GKE proxy).
 - **Adding env or volumes:** `extraEnv`, `extraEnvFrom`, `extraVolumes`,
   `extraVolumeMounts`, and `extraInitContainers` apply to both the Deployment and the
   migration Job.

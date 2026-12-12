@@ -65,13 +65,23 @@ test("disallowedApiVersions reports vendor CRDs and unknown API groups", () => {
   assert.match(failures[0] ?? "", /IngressRoute/);
 });
 
-test("environmentParityFailures accepts identical Deployment and Job environments", () => {
+test("environmentParityFailures accepts matching app env when Job disables Erlang distribution", () => {
   const shared = [
     { name: "PHX_SERVER", value: "true" },
     { name: "SECRET_KEY_BASE", valueFrom: { secretKeyRef: { name: "symmetry-control", key: "SECRET_KEY_BASE" } } },
   ];
+  const deploymentEnv = [
+    ...shared,
+    { name: "POD_IP", valueFrom: { fieldRef: { fieldPath: "status.podIP" } } },
+    { name: "RELEASE_DISTRIBUTION", value: "name" },
+    { name: "RELEASE_NODE", value: "symmetry_control@$(POD_IP)" },
+    { name: "RELEASE_COOKIE", valueFrom: { secretKeyRef: { name: "symmetry-control", key: "RELEASE_COOKIE" } } },
+    { name: "DNS_CLUSTER_QUERY", value: "symmetry-headless.symmetry.svc.cluster.local" },
+    { name: "ERL_FLAGS", value: "-kernel inet_dist_listen_min 9100 inet_dist_listen_max 9100" },
+  ];
+  const jobEnv = [...shared, { name: "RELEASE_DISTRIBUTION", value: "none" }];
 
-  assert.deepEqual(environmentParityFailures(controlContainer(shared), migrateContainer(shared)), []);
+  assert.deepEqual(environmentParityFailures(controlContainer(deploymentEnv), migrateContainer(jobEnv)), []);
 });
 
 test("environmentParityFailures reports a variable the Job does not inherit", () => {
@@ -81,7 +91,7 @@ test("environmentParityFailures reports a variable the Job does not inherit", ()
   ];
   const failures = environmentParityFailures(
     controlContainer([...shared, { name: "PGPASSWORD", valueFrom: { secretKeyRef: { name: "symmetry-control", key: "PGPASSWORD" } } }]),
-    migrateContainer(shared),
+    migrateContainer([...shared, { name: "RELEASE_DISTRIBUTION", value: "none" }]),
   );
 
   assert.equal(failures.length, 1);
@@ -95,10 +105,26 @@ test("environmentParityFailures reports the same name carrying a different Secre
     ]),
     migrateContainer([
       { name: "SECRET_KEY_BASE", valueFrom: { secretKeyRef: { name: "symmetry-control", key: "STALE" } } },
+      { name: "RELEASE_DISTRIBUTION", value: "none" },
     ]),
   );
 
   assert.match(failures[0] ?? "", /different values or Secret references/);
+});
+
+test("environmentParityFailures rejects clustering variables leaked onto the migration Job", () => {
+  const shared = [{ name: "PHX_SERVER", value: "true" }];
+  const failures = environmentParityFailures(
+    controlContainer([...shared, { name: "RELEASE_DISTRIBUTION", value: "name" }]),
+    migrateContainer([
+      ...shared,
+      { name: "RELEASE_DISTRIBUTION", value: "name" },
+      { name: "DNS_CLUSTER_QUERY", value: "symmetry-headless.symmetry.svc.cluster.local" },
+    ]),
+  );
+
+  assert.ok(failures.some((message) => /RELEASE_DISTRIBUTION=none/.test(message)));
+  assert.ok(failures.some((message) => /DNS_CLUSTER_QUERY/.test(message)));
 });
 
 test("environmentEntries separates literal values from Secret references", () => {

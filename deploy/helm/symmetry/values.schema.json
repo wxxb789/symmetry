@@ -311,7 +311,12 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "minAvailable": { "type": "integer", "minimum": 0 },
-        "maxUnavailable": { "type": "string" }
+        "maxUnavailable": {
+          "oneOf": [
+            { "type": "integer", "minimum": 0 },
+            { "type": "string", "pattern": "^(|[0-9]+%)$" }
+          ]
+        }
       }
     },
     "autoscaling": {
@@ -354,5 +359,102 @@
         }
       }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "clustering": {
+            "properties": { "enabled": { "const": true } },
+            "required": ["enabled"]
+          }
+        },
+        "required": ["clustering"]
+      },
+      "then": {
+        "properties": {
+          "secrets": {
+            "properties": { "releaseCookie": { "type": "string", "minLength": 1 } },
+            "required": ["releaseCookie"]
+          }
+        },
+        "required": ["secrets"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "config": {
+            "properties": {
+              "database": {
+                "properties": { "authProvider": { "const": "static" } },
+                "required": ["authProvider"]
+              }
+            },
+            "required": ["database"]
+          }
+        },
+        "required": ["config"]
+      },
+      "then": {
+        "properties": {
+          "secrets": {
+            "properties": { "databasePassword": { "type": "string", "minLength": 1 } },
+            "required": ["databasePassword"]
+          }
+        },
+        "required": ["secrets"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "config": {
+            "properties": {
+              "database": {
+                "properties": { "caSecretName": { "type": "string", "minLength": 1 } },
+                "required": ["caSecretName"]
+              }
+            },
+            "required": ["database"]
+          }
+        },
+        "required": ["config"]
+      },
+      "then": {
+        "properties": {
+          "config": {
+            "properties": {
+              "database": {
+                "properties": { "sslCaFile": { "type": "string", "pattern": "^/.+/.+$" } },
+                "required": ["sslCaFile"]
+              }
+            },
+            "required": ["database"]
+          }
+        },
+        "required": ["config"]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "ingress": {
+            "properties": { "enabled": { "const": true } },
+            "required": ["enabled"]
+          }
+        },
+        "required": ["ingress"]
+      },
+      "then": {
+        "properties": {
+          "ingress": {
+            "properties": { "hosts": { "type": "array", "minItems": 1 } },
+            "required": ["hosts"]
+          }
+        },
+        "required": ["ingress"]
+      }
+    }
+  ]
 }

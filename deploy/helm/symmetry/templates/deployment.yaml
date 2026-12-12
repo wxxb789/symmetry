@@ -1,3 +1,4 @@
+{{- include "symmetry.validate" . }}
 {{- $initContainers := include "symmetry.controlInitContainers" . }}
 {{- $volumeMounts := include "symmetry.controlVolumeMounts" . }}
 {{- $volumes := include "symmetry.controlVolumes" . }}
@@ -8,7 +9,9 @@ metadata:
   labels:
     {{- include "symmetry.labels" . | nindent 4 }}
 spec:
+  {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "symmetry.selectorLabels" . | nindent 6 }}
@@ -53,6 +56,7 @@ spec:
             {{- end }}
           env:
             {{- include "symmetry.controlEnv" . | nindent 12 }}
+            {{- include "symmetry.clusteringEnv" . | nindent 12 }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

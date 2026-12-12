@@ -6,8 +6,12 @@ metadata:
   labels:
     {{- include "symmetry.labels" . | nindent 4 }}
 spec:
-  {{- if .Values.podDisruptionBudget.maxUnavailable }}
+  {{- if not (empty (toString .Values.podDisruptionBudget.maxUnavailable)) }}
+  {{- if kindIs "string" .Values.podDisruptionBudget.maxUnavailable }}
   maxUnavailable: {{ .Values.podDisruptionBudget.maxUnavailable | quote }}
+  {{- else }}
+  maxUnavailable: {{ int .Values.podDisruptionBudget.maxUnavailable }}
+  {{- end }}
   {{- else }}
   minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
   {{- end }}

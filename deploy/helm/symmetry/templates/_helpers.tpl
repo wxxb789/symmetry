@@ -29,9 +29,23 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end }}
 
+{{- define "symmetry.migrationLabels" -}}
+helm.sh/chart: {{ include "symmetry.chart" . }}
+{{ include "symmetry.migrationSelectorLabels" . }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+{{- end }}
+
 {{- define "symmetry.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "symmetry.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: control
+{{- end }}
+
+{{- define "symmetry.migrationSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "symmetry.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/component: migration
 {{- end }}
 
 {{- define "symmetry.serviceAccountName" -}}
@@ -65,6 +79,9 @@ Fail closed on combinations Kubernetes or the control release would silently mis
 {{- if not .Values.secrets.existingSecret }}
 {{- fail "secrets.existingSecret is required; the chart never accepts inline secrets" }}
 {{- end }}
+{{- if and (eq .Values.config.database.authProvider "static") (not .Values.secrets.databasePassword) }}
+{{- fail "config.database.authProvider=static requires secrets.databasePassword" }}
+{{- end }}
 {{- if .Values.clustering.enabled }}
 {{- if not .Values.secrets.releaseCookie }}
 {{- fail "clustering.enabled requires secrets.releaseCookie so every replica shares one Erlang cookie" }}
@@ -72,6 +89,12 @@ Fail closed on combinations Kubernetes or the control release would silently mis
 {{- end }}
 {{- if and .Values.config.database.caSecretName (not .Values.config.database.sslCaFile) }}
 {{- fail "config.database.caSecretName requires config.database.sslCaFile to name the in-pod CA bundle path" }}
+{{- end }}
+{{- if .Values.config.database.caSecretName }}
+{{- $caDir := dir .Values.config.database.sslCaFile }}
+{{- if or (not (hasPrefix "/" .Values.config.database.sslCaFile)) (eq $caDir "/") (eq $caDir ".") }}
+{{- fail "config.database.sslCaFile must be an absolute path inside a directory when config.database.caSecretName is set" }}
+{{- end }}
 {{- end }}
 {{- if and .Values.ingress.enabled (not .Values.ingress.hosts) }}
 {{- fail "ingress.enabled requires ingress.hosts" }}
@@ -84,24 +107,21 @@ Fail closed on combinations Kubernetes or the control release would silently mis
 {{- end }}
 
 {{/*
-One env entry: a Secret-key reference when secretKey is set, otherwise the literal value.
+One Secret-backed env entry referencing a key in the external Secret.
 */}}
-{{- define "symmetry.env" -}}
-{{- if .secretKey }}
+{{- define "symmetry.secretEnv" -}}
 - name: {{ .name }}
   valueFrom:
     secretKeyRef:
       name: {{ .secretName }}
       key: {{ .secretKey }}
-{{- else }}
-- name: {{ .name }}
-  value: {{ .value | quote }}
-{{- end }}
 {{- end }}
 
 {{/*
 The single home for control-plane environment variables. The Deployment and the
-pre-install/pre-upgrade migration Job both include this template, so they cannot drift.
+pre-install/pre-upgrade migration Job both include this template, so app and database
+configuration cannot drift. Erlang distribution variables live in symmetry.clusteringEnv
+so one-shot migration pods never open epmd or join the cluster.
 */}}
 {{- define "symmetry.controlEnv" -}}
 {{- $config := .Values.config }}
@@ -109,7 +129,7 @@ pre-install/pre-upgrade migration Job both include this template, so they cannot
 {{- $secrets := .Values.secrets }}
 {{- $host := $config.phxHost }}
 {{- if and (not $host) $config.publicOrigin }}
-{{- $host = (urlParse $config.publicOrigin).host }}
+{{- $host = regexReplaceAll ":[0-9]+$" (urlParse $config.publicOrigin).host "" }}
 {{- end }}
 - name: PHX_SERVER
   value: "true"
@@ -138,7 +158,7 @@ pre-install/pre-upgrade migration Job both include this template, so they cannot
 - name: SYMMETRY_DB_AUTH_PROVIDER
   value: {{ $database.authProvider | quote }}
 {{- if eq $database.authProvider "static" }}
-{{ include "symmetry.env" (dict "name" "PGPASSWORD" "secretKey" $secrets.databasePassword "secretName" $secrets.existingSecret) }}
+{{- include "symmetry.secretEnv" (dict "name" "PGPASSWORD" "secretKey" $secrets.databasePassword "secretName" $secrets.existingSecret) | nindent 0 }}
 {{- end }}
 {{- with $database.tokenFile }}
 - name: SYMMETRY_DB_TOKEN_FILE
@@ -180,15 +200,15 @@ pre-install/pre-upgrade migration Job both include this template, so they cannot
 - name: SYMMETRY_DB_GCP_SERVICE_ACCOUNT
   value: {{ . | quote }}
 {{- end }}
-{{ include "symmetry.env" (dict "name" "SECRET_KEY_BASE" "secretKey" $secrets.secretKeyBase "secretName" $secrets.existingSecret) }}
+{{- include "symmetry.secretEnv" (dict "name" "SECRET_KEY_BASE" "secretKey" $secrets.secretKeyBase "secretName" $secrets.existingSecret) | nindent 0 }}
 {{- if $secrets.entraTenantId }}
-{{ include "symmetry.env" (dict "name" "ENTRA_TENANT_ID" "secretKey" $secrets.entraTenantId "secretName" $secrets.existingSecret) }}
+{{- include "symmetry.secretEnv" (dict "name" "ENTRA_TENANT_ID" "secretKey" $secrets.entraTenantId "secretName" $secrets.existingSecret) | nindent 0 }}
 {{- else }}
 - name: ENTRA_TENANT_ID
   value: {{ $config.entra.tenantId | quote }}
 {{- end }}
 {{- if $secrets.entraClientId }}
-{{ include "symmetry.env" (dict "name" "ENTRA_CLIENT_ID" "secretKey" $secrets.entraClientId "secretName" $secrets.existingSecret) }}
+{{- include "symmetry.secretEnv" (dict "name" "ENTRA_CLIENT_ID" "secretKey" $secrets.entraClientId "secretName" $secrets.existingSecret) | nindent 0 }}
 {{- else }}
 - name: ENTRA_CLIENT_ID
   value: {{ $config.entra.clientId | quote }}
@@ -203,9 +223,9 @@ pre-install/pre-upgrade migration Job both include this template, so they cannot
   value: {{ $config.entra.issuer | quote }}
 - name: SYMMETRY_CLOAK_PRIMARY_KEY_ID
   value: {{ $config.cloaking.primaryKeyId | quote }}
-{{ include "symmetry.env" (dict "name" "SYMMETRY_CLOAK_PRIMARY_KEY" "secretKey" $secrets.cloakingPrimaryKey "secretName" $secrets.existingSecret) }}
+{{- include "symmetry.secretEnv" (dict "name" "SYMMETRY_CLOAK_PRIMARY_KEY" "secretKey" $secrets.cloakingPrimaryKey "secretName" $secrets.existingSecret) | nindent 0 }}
 {{- with $secrets.cloakingRetiredKeys }}
-{{ include "symmetry.env" (dict "name" "SYMMETRY_CLOAK_RETIRED_KEYS" "secretKey" . "secretName" $secrets.existingSecret) }}
+{{- include "symmetry.secretEnv" (dict "name" "SYMMETRY_CLOAK_RETIRED_KEYS" "secretKey" . "secretName" $secrets.existingSecret) | nindent 0 }}
 {{- end }}
 - name: SYMMETRY_CLOAK_RETIRED_KEY_IDS
   value: {{ $config.cloaking.retiredKeyIds | quote }}
@@ -218,7 +238,7 @@ pre-install/pre-upgrade migration Job both include this template, so they cannot
   value: {{ . | quote }}
 {{- end }}
 {{- with $secrets.dreamModelApiKey }}
-{{ include "symmetry.env" (dict "name" "SYMMETRY_DREAM_MODEL_API_KEY" "secretKey" . "secretName" $secrets.existingSecret) }}
+{{- include "symmetry.secretEnv" (dict "name" "SYMMETRY_DREAM_MODEL_API_KEY" "secretKey" . "secretName" $secrets.existingSecret) | nindent 0 }}
 {{- end }}
 - name: SYMMETRY_PR_REVIEW_ENABLED
   value: {{ $config.prReview.enabled | quote }}
@@ -227,7 +247,7 @@ pre-install/pre-upgrade migration Job both include this template, so they cannot
   value: {{ . | quote }}
 {{- end }}
 {{- with $secrets.prReviewApiKey }}
-{{ include "symmetry.env" (dict "name" "SYMMETRY_PR_REVIEW_API_KEY" "secretKey" . "secretName" $secrets.existingSecret) }}
+{{- include "symmetry.secretEnv" (dict "name" "SYMMETRY_PR_REVIEW_API_KEY" "secretKey" . "secretName" $secrets.existingSecret) | nindent 0 }}
 {{- end }}
 {{- with $config.prReview.model }}
 - name: SYMMETRY_PR_REVIEW_MODEL
@@ -246,14 +266,14 @@ pre-install/pre-upgrade migration Job both include this template, so they cannot
   value: {{ . | quote }}
 {{- end }}
 {{- with $secrets.prReviewGithubToken }}
-{{ include "symmetry.env" (dict "name" "SYMMETRY_PR_REVIEW_GITHUB_TOKEN" "secretKey" . "secretName" $secrets.existingSecret) }}
+{{- include "symmetry.secretEnv" (dict "name" "SYMMETRY_PR_REVIEW_GITHUB_TOKEN" "secretKey" . "secretName" $secrets.existingSecret) | nindent 0 }}
 {{- end }}
 {{- with $config.prReview.githubBaseUrl }}
 - name: SYMMETRY_PR_REVIEW_GITHUB_BASE_URL
   value: {{ . | quote }}
 {{- end }}
 {{- with $secrets.prReviewAzureToken }}
-{{ include "symmetry.env" (dict "name" "SYMMETRY_PR_REVIEW_AZURE_TOKEN" "secretKey" . "secretName" $secrets.existingSecret) }}
+{{- include "symmetry.secretEnv" (dict "name" "SYMMETRY_PR_REVIEW_AZURE_TOKEN" "secretKey" . "secretName" $secrets.existingSecret) | nindent 0 }}
 {{- end }}
 {{- with $config.prReview.azureBaseUrl }}
 - name: SYMMETRY_PR_REVIEW_AZURE_BASE_URL
@@ -269,6 +289,14 @@ pre-install/pre-upgrade migration Job both include this template, so they cannot
 {{- end }}
 - name: SYMMETRY_WEBHOOK_TRUSTED_PROXIES
   value: {{ $config.webhooks.trustedProxies | quote }}
+{{- end }}
+
+{{/*
+Erlang distribution and DNSCluster environment variables for the Deployment only.
+POD_IP MUST appear before RELEASE_NODE so Kubernetes expands $(POD_IP).
+*/}}
+{{- define "symmetry.clusteringEnv" -}}
+{{- $secrets := .Values.secrets }}
 {{- if .Values.clustering.enabled }}
 - name: POD_IP
   valueFrom:
@@ -278,11 +306,7 @@ pre-install/pre-upgrade migration Job both include this template, so they cannot
   value: name
 - name: RELEASE_NODE
   value: {{ printf "%s@$(POD_IP)" .Values.clustering.nodeName | quote }}
-- name: RELEASE_COOKIE
-  valueFrom:
-    secretKeyRef:
-      name: {{ $secrets.existingSecret }}
-      key: {{ $secrets.releaseCookie }}
+{{- include "symmetry.secretEnv" (dict "name" "RELEASE_COOKIE" "secretKey" $secrets.releaseCookie "secretName" $secrets.existingSecret) | nindent 0 }}
 - name: DNS_CLUSTER_QUERY
   value: {{ include "symmetry.clusterQuery" . | quote }}
 - name: ERL_FLAGS
@@ -303,26 +327,26 @@ pre-install/pre-upgrade migration Job both include this template, so they cannot
         path: {{ base .Values.config.database.sslCaFile }}
 {{- end }}
 {{- with .Values.extraVolumes }}
-{{ toYaml . }}
+{{- toYaml . | nindent 0 }}
 {{- end }}
 {{- end }}
 
 {{- define "symmetry.controlVolumeMounts" -}}
 {{- if .Values.config.database.caSecretName }}
 - name: postgres-ca
-  mountPath: /etc/symmetry/postgres-ca
+  mountPath: {{ dir .Values.config.database.sslCaFile | quote }}
   readOnly: true
 {{- end }}
 {{- with .Values.extraVolumeMounts }}
-{{ toYaml . }}
+{{- toYaml . | nindent 0 }}
 {{- end }}
 {{- end }}
 
 {{- define "symmetry.controlInitContainers" -}}
 {{- with .Values.sidecars }}
-{{ toYaml . }}
+{{- toYaml . | nindent 0 }}
 {{- end }}
 {{- with .Values.extraInitContainers }}
-{{ toYaml . }}
+{{- toYaml . | nindent 0 }}
 {{- end }}
 {{- end }}

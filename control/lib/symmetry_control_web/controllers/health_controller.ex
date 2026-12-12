@@ -10,7 +10,16 @@ defmodule SymmetryControlWeb.HealthController do
   end
 
   def ready(conn, _params) do
-    case readiness_check().() do
+    status =
+      try do
+        readiness_check().()
+      rescue
+        _error -> :error
+      catch
+        :exit, _reason -> :error
+      end
+
+    case status do
       :ok ->
         json(conn, %{"status" => "ready", "version" => version()})
 

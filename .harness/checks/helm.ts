@@ -59,7 +59,7 @@ export const FIXTURES: readonly HelmFixture[] = [
     name: "aks",
     file: "values-aks.yaml",
     ingress: { enabled: true, className: "nginx" },
-    clustering: false,
+    clustering: true,
     pdb: false,
     hpa: false,
     serviceAccountAnnotations: {
@@ -75,7 +75,7 @@ export const FIXTURES: readonly HelmFixture[] = [
       PGSSLROOTCERT: "/etc/symmetry/postgres-ca/azure-root-ca.pem",
     },
     absentEnv: ["PGPASSWORD"],
-    secretEnv: ["SECRET_KEY_BASE", "SYMMETRY_CLOAK_PRIMARY_KEY"],
+    secretEnv: ["SECRET_KEY_BASE", "SYMMETRY_CLOAK_PRIMARY_KEY", "RELEASE_COOKIE"],
     volumeNames: ["postgres-ca"],
     volumeMountPaths: ["/etc/symmetry/postgres-ca"],
   },
@@ -83,7 +83,7 @@ export const FIXTURES: readonly HelmFixture[] = [
     name: "eks",
     file: "values-eks.yaml",
     ingress: { enabled: true, className: "alb" },
-    clustering: false,
+    clustering: true,
     pdb: false,
     hpa: false,
     serviceAccountAnnotations: {
@@ -97,7 +97,7 @@ export const FIXTURES: readonly HelmFixture[] = [
       PGSSLMODE: "verify-full",
     },
     absentEnv: ["PGPASSWORD"],
-    secretEnv: ["SECRET_KEY_BASE", "SYMMETRY_CLOAK_PRIMARY_KEY"],
+    secretEnv: ["SECRET_KEY_BASE", "SYMMETRY_CLOAK_PRIMARY_KEY", "RELEASE_COOKIE"],
     volumeNames: ["postgres-ca"],
     volumeMountPaths: ["/etc/symmetry/postgres-ca"],
   },
@@ -105,7 +105,7 @@ export const FIXTURES: readonly HelmFixture[] = [
     name: "gke",
     file: "values-gke.yaml",
     ingress: { enabled: true, className: "gce" },
-    clustering: false,
+    clustering: true,
     pdb: false,
     hpa: false,
     serviceAccountAnnotations: {
@@ -118,7 +118,7 @@ export const FIXTURES: readonly HelmFixture[] = [
       SYMMETRY_DB_AUTH_PROVIDER: "static",
     },
     absentEnv: [],
-    secretEnv: ["SECRET_KEY_BASE", "PGPASSWORD", "SYMMETRY_CLOAK_PRIMARY_KEY"],
+    secretEnv: ["SECRET_KEY_BASE", "PGPASSWORD", "SYMMETRY_CLOAK_PRIMARY_KEY", "RELEASE_COOKIE"],
     nativeSidecar: { name: "cloud-sql-proxy", imageIncludes: "cloud-sql-proxy" },
     volumeNames: [],
     volumeMountPaths: [],
@@ -127,7 +127,7 @@ export const FIXTURES: readonly HelmFixture[] = [
     name: "ack",
     file: "values-ack.yaml",
     ingress: { enabled: true, className: "nginx" },
-    clustering: false,
+    clustering: true,
     pdb: false,
     hpa: false,
     serviceAccountAnnotations: {
@@ -141,7 +141,7 @@ export const FIXTURES: readonly HelmFixture[] = [
       SYMMETRY_DB_AUTH_PROVIDER: "static",
     },
     absentEnv: [],
-    secretEnv: ["SECRET_KEY_BASE", "PGPASSWORD", "SYMMETRY_CLOAK_PRIMARY_KEY"],
+    secretEnv: ["SECRET_KEY_BASE", "PGPASSWORD", "SYMMETRY_CLOAK_PRIMARY_KEY", "RELEASE_COOKIE"],
     volumeNames: ["alibabacloud-oidc"],
     volumeMountPaths: ["/var/run/secrets/tokens/alibabacloud"],
   },
@@ -173,6 +173,7 @@ export const INVALID_FIXTURES: readonly string[] = [
   "invalid-inline-database-password.yaml",
   "invalid-run-as-root.yaml",
   "invalid-sidecar-restart-policy.yaml",
+  "invalid-clustering-no-cookie.yaml",
 ];
 
 /**
@@ -222,6 +223,15 @@ interface EnvironmentEntry {
   secretKey: string | null;
 }
 
+const CLUSTERING_ONLY_ENV: Record<string, true> = {
+  POD_IP: true,
+  RELEASE_DISTRIBUTION: true,
+  RELEASE_NODE: true,
+  RELEASE_COOKIE: true,
+  DNS_CLUSTER_QUERY: true,
+  ERL_FLAGS: true,
+};
+
 export function environmentEntries(container: unknown): EnvironmentEntry[] {
   return records(at(container, "env")).map((entry) => {
     const secretRef = at(entry, "valueFrom", "secretKeyRef");
@@ -238,19 +248,37 @@ function environmentSignature(entries: readonly EnvironmentEntry[]): string {
   return JSON.stringify(entries.map((entry) => [entry.name, entry.value, entry.secretName, entry.secretKey]));
 }
 
-/** The migration Job must run with exactly the Deployment's environment, or migrations drift. */
+/**
+ * The migration Job must inherit every app/database variable from the Deployment while
+ * pinning RELEASE_DISTRIBUTION=none and excluding Erlang clustering variables so one-shot
+ * migration pods never open epmd or join the cluster.
+ */
 export function environmentParityFailures(deployment: unknown, job: unknown): string[] {
-  const deploymentEntries = environmentEntries(deployment);
+  const deploymentEntries = environmentEntries(deployment).filter((entry) => !Object.hasOwn(CLUSTERING_ONLY_ENV, entry.name));
   const jobEntries = environmentEntries(job);
-  if (environmentSignature(deploymentEntries) === environmentSignature(jobEntries)) return [];
+  const failures: string[] = [];
+
+  const jobByName = new Map(jobEntries.map((entry) => [entry.name, entry]));
+  if (jobByName.get("RELEASE_DISTRIBUTION")?.value !== "none") {
+    failures.push("the migration Job must set RELEASE_DISTRIBUTION=none");
+  }
+  for (const name of Object.keys(CLUSTERING_ONLY_ENV)) {
+    if (name !== "RELEASE_DISTRIBUTION" && jobByName.has(name)) {
+      failures.push(`the migration Job must not render clustering variable ${name}`);
+    }
+  }
+
+  const jobShared = jobEntries.filter((entry) => !Object.hasOwn(CLUSTERING_ONLY_ENV, entry.name));
+  if (environmentSignature(deploymentEntries) === environmentSignature(jobShared)) return failures;
   const deploymentNames = new Set(deploymentEntries.map((entry) => entry.name));
-  const jobNames = new Set(jobEntries.map((entry) => entry.name));
+  const jobNames = new Set(jobShared.map((entry) => entry.name));
   const missing = [...deploymentNames].filter((name) => !jobNames.has(name));
   const extra = [...jobNames].filter((name) => !deploymentNames.has(name));
   const details = missing.length > 0 || extra.length > 0
     ? `missing in Job: ${missing.join(", ") || "none"}; only in Job: ${extra.join(", ") || "none"}`
     : "the same variable names carry different values or Secret references";
-  return [`the migration Job environment differs from the Deployment: ${details}`];
+  failures.push(`the migration Job environment differs from the Deployment: ${details}`);
+  return failures;
 }
 
 function labels(node: unknown): Record<string, string> {
@@ -367,6 +395,9 @@ function expectClustering(failures: string[], fixture: HelmFixture, documents: r
   if (headless.length !== 1) {
     failures.push(`${fixture.name}: clustering requires exactly one headless Service, found ${headless.length}`);
   } else {
+    if (at(headless[0], "spec", "publishNotReadyAddresses") !== true) {
+      failures.push(`${fixture.name}: the headless Service must set publishNotReadyAddresses: true`);
+    }
     const ports = records(at(headless[0], "spec", "ports"));
     const numbers = ports.map((port) => Number(port.port)).sort((left, right) => left - right);
     for (const port of [4369, 9100]) {
@@ -431,6 +462,9 @@ function expectOptionalResources(failures: string[], fixture: HelmFixture, docum
     if (text(document.kind) === "HorizontalPodAutoscaler" && at(document, "spec", "scaleTargetRef", "name") !== at(deployment, "metadata", "name")) {
       failures.push(`${fixture.name}: HorizontalPodAutoscaler must scale the rendered Deployment`);
     }
+  }
+  if (fixture.hpa && at(deployment, "spec", "replicas") !== undefined) {
+    failures.push(`${fixture.name}: Deployment must omit spec.replicas when autoscaling.enabled is true`);
   }
 }
 
@@ -527,7 +561,14 @@ function expectMigrationJob(failures: string[], fixture: HelmFixture, documents:
   const deploymentLabels = labels(at(deployment, "spec", "template"));
   const jobLabels = labels(at(job, "spec", "template"));
   for (const [key, value] of Object.entries(deploymentLabels)) {
+    if (key === "app.kubernetes.io/component") continue;
     if (jobLabels[key] !== value) failures.push(`${fixture.name}: migration Job pod label ${key} must inherit ${JSON.stringify(value)}`);
+  }
+  if (deploymentLabels["app.kubernetes.io/component"] !== "control") {
+    failures.push(`${fixture.name}: Deployment pod template must set app.kubernetes.io/component=control`);
+  }
+  if (jobLabels["app.kubernetes.io/component"] !== "migration") {
+    failures.push(`${fixture.name}: migration Job pod template must set app.kubernetes.io/component=migration`);
   }
 }
 
@@ -603,6 +644,26 @@ export async function auditHelm(root: string, runner: HelmRunner): Promise<{ fai
     const output = `${result.stdout}\n${result.stderr}`;
     if (result.code === 0) failures.push(`${file}: invalid values were accepted by values.schema.json`);
     else if (!/schema/i.test(output)) failures.push(`${file}: rejected without a values.schema.json diagnostic:\n${output.trim()}`);
+  }
+
+  const noServiceAccount = await runner.run(
+    "helm",
+    ["template", RELEASE, chartDir, "--namespace", NAMESPACE, "--set", "serviceAccount.create=false", "--set", "serviceAccount.name=external-sa"],
+    { cwd: root, timeoutMs: 120000 },
+  );
+  if (noServiceAccount.code !== 0) {
+    failures.push(`serviceAccount.create=false failed to render:\n${(noServiceAccount.stderr || noServiceAccount.stdout).trim()}`);
+  } else {
+    const docs = parseRenderedDocuments(noServiceAccount.stdout);
+    if (countKind(docs, "ServiceAccount") !== 0) {
+      failures.push("serviceAccount.create=false must not render a ServiceAccount resource");
+    }
+    for (const kind of ["Deployment", "Job"]) {
+      const doc = docs.find((entry) => text(entry.kind) === kind);
+      if (!doc || at(podSpec(doc), "serviceAccountName") !== "external-sa") {
+        failures.push(`serviceAccount.create=false must wire ${kind} serviceAccountName to external-sa`);
+      }
+    }
   }
 
   return {

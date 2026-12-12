@@ -22,6 +22,9 @@ config:
   webhooks:
     trustedProxies: 10.0.0.0/8
 
+clustering:
+  enabled: true
+
 serviceAccount:
   annotations:
     ram.alibabacloud.com/role-arn: acs:ram::1111111111111111:role/symmetry-control

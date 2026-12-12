@@ -48,5 +48,16 @@ defmodule SymmetryControlWeb.HealthProbeTest do
     assert_receive {:DOWN, ^reference, :process, ^pid, :normal}, 10_000
   end
 
+  test "GET /healthz/ready fails closed with 503 on readiness check exit", %{conn: conn} do
+    Application.put_env(:symmetry_control, :health_readiness_check, fn ->
+      exit({:timeout, {DBConnection.Holder, :checkout, []}})
+    end)
+
+    response = get(conn, "/healthz/ready")
+
+    assert response.status == 503
+    assert json_body(response) == %{"status" => "unavailable", "version" => version()}
+  end
+
   defp version, do: :symmetry_control |> Application.spec(:vsn) |> to_string()
 end

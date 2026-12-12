@@ -1,6 +1,7 @@
 # Azure AKS: Workload Identity federated credential mints the PostgreSQL 18 token.
 # Create the Secret `symmetry-control` through External Secrets (or the CSI driver) with
-# SECRET_KEY_BASE and SYMMETRY_CLOAK_PRIMARY_KEY; the database password is never used.
+# SECRET_KEY_BASE, SYMMETRY_CLOAK_PRIMARY_KEY and RELEASE_COOKIE; the database password
+# is never used.
 replicaCount: 2
 
 config:
@@ -24,6 +25,9 @@ config:
     primaryKeyId: aks-primary
   webhooks:
     trustedProxies: 10.0.0.0/8
+
+clustering:
+  enabled: true
 
 serviceAccount:
   annotations:

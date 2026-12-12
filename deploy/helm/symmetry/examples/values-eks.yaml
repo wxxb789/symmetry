@@ -1,5 +1,7 @@
-# AWS EKS: IRSA injects AWS_ROLE_ARN and AWS_WEB_IDENTITY_TOKEN_FILE; the control plane
-# mints RDS IAM auth tokens per connection, so no static password is rendered.
+# AWS EKS: IRSA binds the ServiceAccount IAM role; supply AWS_ACCESS_KEY_ID and
+# AWS_SECRET_ACCESS_KEY (and optional AWS_SESSION_TOKEN) via secrets.envFrom or an
+# STS/credential refresh sidecar for RDS IAM SigV4 token minting (or use authProvider:
+# token_file with a sidecar). No static database password is rendered.
 replicaCount: 2
 
 config:
@@ -21,6 +23,9 @@ config:
     primaryKeyId: eks-primary
   webhooks:
     trustedProxies: 10.0.0.0/8
+
+clustering:
+  enabled: true
 
 serviceAccount:
   annotations:
