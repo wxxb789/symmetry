@@ -7,7 +7,7 @@
 **面向真实工程工作的自托管 AI 编码智能体控制平面。**
 
 [![CI](https://github.com/wxxb789/symmetry/actions/workflows/ci.yml/badge.svg)](https://github.com/wxxb789/symmetry/actions/workflows/ci.yml)
-[![状态: v2 release candidate](https://img.shields.io/badge/status-v2%20release%20candidate-orange.svg)](#项目状态)
+[![状态: v0.2.0 已发布](https://img.shields.io/badge/status-v0.2.0%20released-blue.svg)](#项目状态)
 [![许可证: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 [![Elixir 1.20](https://img.shields.io/badge/Elixir-1.20-4B275F?logo=elixir&logoColor=white)](https://elixir-lang.org/)
 [![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](https://go.dev/)
@@ -23,7 +23,7 @@ Symmetry 是一个**团队原生的工程控制平面与协作工作区**，面�
 
 它不是又一个聊天外壳。Symmetry 将**编排策略**与**机器本地执行**分离：控制平面掌握认证、授权、Workroom、运行栅栏与 PostgreSQL 状态，守护进程则通过原生协议监督已安装的编码智能体 CLI——**Codex**、**Claude Code**、**OMP**、**Pi**、**OmO**、**OpenCode**、**DSH** 与 **Antigravity**——而不是把它们塞进最低公分母式的方言。
 
-> **项目状态：** Symmetry v2 处于 **release candidate** 阶段。v2 核心（`0011`–`0017`）已合并并验证；首个公开发布标签等待所有者完成真实 Entra ID 验收（`docs/goals/0019-first-release-live-acceptance-and-tag.md`）。请把当前代码视为候选发布版本，而不是已有升级路径的受支持版本。
+> **项目状态：** Symmetry v2（`0011`–`0019`）已合并并验证。`0.2.0` 是首个打标签的版本（标签 `v0.2.0`），按零人工自动化验证政策验收——全栈容器 E2E J1–J6 加上 CI 浏览器测试（[归档](docs/goals/archive/0019-first-release-live-acceptance-and-tag.md)）。真实 Microsoft Entra 租户点击验证仍未执行，作为已披露的外部环境缺口保留。
 
 ## 目录
 
@@ -228,8 +228,7 @@ docker compose -f compose.production.yaml --env-file .env.production up -d --bui
 
 ## 项目状态
 
-> **Symmetry v2 是 release candidate；尚无版本标签。**
-> 首个公开标签前，所有者必须完成真实 Entra ID 验收。在此之前，线上契约、数据库迁移、配置键与 API 可能在提交之间变化。未经该验收，请勿将任何检出用作生产系统记录。
+> **Symmetry v2 `0.2.0` 是首个打标签的版本（标签 `v0.2.0`），按零人工自动化验证政策验收：Layer 1 检查加上全栈容器 E2E（J1–J6）与 CI 浏览器测试。真实 Microsoft Entra 租户点击验证未执行，作为已披露的外部环境缺口保留（[Goal 0019](docs/goals/archive/0019-first-release-live-acceptance-and-tag.md)）。**
 
 已在 `main` 上实现并持续验证：
 

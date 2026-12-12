@@ -7,7 +7,7 @@
 **A self-hosted control plane for running AI coding agents on real engineering work.**
 
 [![CI](https://github.com/wxxb789/symmetry/actions/workflows/ci.yml/badge.svg)](https://github.com/wxxb789/symmetry/actions/workflows/ci.yml)
-[![Status: v2 release candidate](https://img.shields.io/badge/status-v2%20release%20candidate-orange.svg)](#project-status)
+[![Status: v0.2.0 released](https://img.shields.io/badge/status-v0.2.0%20released-blue.svg)](#project-status)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 [![Elixir 1.20](https://img.shields.io/badge/Elixir-1.20-4B275F?logo=elixir&logoColor=white)](https://elixir-lang.org/)
 [![Go 1.27](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](https://go.dev/)
@@ -31,11 +31,11 @@ fences and PostgreSQL state, while the daemon supervises installed coding-agent 
 **Antigravity** — through their native protocols instead of a lowest-common-denominator
 dialect.
 
-> **Project status:** Symmetry v2 is a **release candidate**. The v2 core (`0011`–`0017`)
-> is merged and verified; the first public tag is pending the owner's live Entra ID
-> acceptance (`docs/goals/0019-first-release-live-acceptance-and-tag.md`). Treat the
-> current tree as a release candidate, not yet as a supported version with an upgrade
-> path.
+> **Project status:** Symmetry v2 (`0011`–`0019`) is merged and verified. `0.2.0` is the
+> first tagged release (tag `v0.2.0`), accepted under the zero-human automated
+> verification policy — full-stack container E2E J1–J6 plus CI browser tests
+> ([archive](docs/goals/archive/0019-first-release-live-acceptance-and-tag.md)). Real
+> Microsoft Entra tenant click-through remains a disclosed external-environment gap.
 
 ## Table of contents
 
@@ -335,11 +335,11 @@ historical evidence under [`docs/v1-runbooks/`](docs/v1-runbooks/README.md).
 
 ## Project status
 
-> **Symmetry v2 is a release candidate; no version is tagged yet.**
-> The owner's live Entra ID acceptance must pass before the first public tag. Until then,
-> wire contracts, database migrations, configuration keys and APIs may change between
-> commits. Do not use a checkout as a production system of record without that
-> acceptance.
+> **Symmetry v2 `0.2.0` is the first tagged release (tag `v0.2.0`), accepted under the
+> zero-human automated verification policy: Layer 1 gates plus the full-stack container E2E
+> (J1–J6) and CI browser tests. Real Microsoft Entra tenant click-through was not run and
+> remains a disclosed external-environment gap
+> ([Goal 0019](docs/goals/archive/0019-first-release-live-acceptance-and-tag.md)).**
 
 Implemented and continuously verified on `main`:
 

@@ -6,7 +6,8 @@ the checks CI runs are listed in [`../design/quality.md`](../design/quality.md).
 
 This runbook covers deploying `compose.production.yaml` with a deployment-provided
 PostgreSQL 18 database and an existing Microsoft Entra ID App Registration. It does not
-prove the live Entra acceptance; that owner-run check is Goal `0019`.
+prove the live Entra tenant acceptance; that check is recorded as an external-environment
+gap in [Goal `0019`](../goals/archive/0019-first-release-live-acceptance-and-tag.md).
 
 ## 1. Prerequisites
 
@@ -165,5 +166,7 @@ The release refuses a mismatched id/key count or a key that does not decode to 3
 - This topology is single-host Compose; it does not configure a managed database,
   backups, or log shipping.
 - TLS certificate renewal and Nginx tuning are deployment-owned.
-- The live Entra ID acceptance and first tag are Goal `0019`; do not publish a release
-  before it passes.
+- The first tag `v0.2.0` was accepted on the zero-human automated suite (Layer 1 plus the
+  full-stack container E2E J1–J6 and CI browser tests) per
+  [Goal `0019`](../goals/archive/0019-first-release-live-acceptance-and-tag.md); a real-tenant
+  live Entra click-through remains a disclosed gap.

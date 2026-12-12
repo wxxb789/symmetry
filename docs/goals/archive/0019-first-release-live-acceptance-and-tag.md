@@ -1,6 +1,7 @@
 # Goal 0019 — First Release Live Entra ID Acceptance & Tag Cut
 
-Status: draft — external acceptance; record when decided
+Status: archived 2026-12-12 — owner authorized the direct `v0.2.0` release on the automated
+Layer 1 + Layer 2 verification.
 
 ## Context & Purpose
 
@@ -20,8 +21,11 @@ prove continuously against the production images:
 - UI logout with immediate WebSocket disconnect, `group_revalidation_required` redirect, and
   instance revocation disconnect.
 
-Layer 3 is therefore a ~2-minute owner smoke plus the signed tag cut. The helper is
-`scripts/release/live-entra-smoke.ts` (strict TypeScript on Bun; no shell script, no `.mjs`).
+Layer 3 was therefore a ~2-minute owner smoke plus the signed tag cut, with
+`scripts/release/live-entra-smoke.ts` (strict TypeScript on Bun; no shell script, no `.mjs`) as
+the helper. **Owner decision (2026-12-12):** Layer 3 is retired as a release gate; the script
+remains an optional diagnostic and still never cuts or pushes a tag. See
+[Owner decision and acceptance record](#owner-decision-and-acceptance-record-2026-12-12).
 
 ## Release Versioning Policy (Owner Decision, 2026-12-11)
 
@@ -35,7 +39,7 @@ outside `0.x.y`, including `v2.0.0` and `v2.0.0-alpha.1`.
 ## Prerequisites (Owner)
 
 1. A Microsoft Entra ID App Registration configured per
-   [`../runbooks/deployment.md`](../runbooks/deployment.md) §2: SPA redirect
+   [`../../runbooks/deployment.md`](../../runbooks/deployment.md) §2: SPA redirect
    `https://<PHX_HOST>/portal/auth/callback`, public client flows, `api://<ENTRA_CLIENT_ID>`
    Application ID URI, delegated `Instance.Enroll`, and `requestedAccessTokenVersion: 2`.
 2. A filled `.env.production` for `compose.production.yaml` (real database, Entra IDs, Cloak key,
@@ -44,6 +48,8 @@ outside `0.x.y`, including `v2.0.0` and `v2.0.0-alpha.1`.
 
 ## Owner Checklist (~2 Minutes, 2 Clicks)
 
+Optional diagnostic, not a release gate — see
+[Owner decision and acceptance record](#owner-decision-and-acceptance-record-2026-12-12).
 Run from the repository root:
 
 ```sh
@@ -87,7 +93,7 @@ The script performs the following and stops on the first failure:
    git tag -s v0.2.0 <HEAD_SHA> -m "Symmetry v0.2.0" && git push origin v0.2.0
    ```
 
-## Remaining Irreducible Facts (Why Layer 3 Exists)
+## Remaining Irreducible Facts (Why Live-Tenant Verification Still Exists)
 
 1. **App Registration platform & redirect URI parity:** real Azure accepts the SPA callback
    `https://<PHX_HOST>/portal/auth/callback` and returns CORS headers for the browser PKCE token
@@ -99,17 +105,38 @@ The script performs the following and stops on the first failure:
 4. **Real tenant Conditional Access / group claim format:** with `ENTRA_REQUIRED_GROUP_ID` set,
    real Entra emits `groups: [...]` rather than an overage `_claim_names.groups` reference.
 
-## Acceptance Evidence (Owner-Run, Not Agent-Executed)
+## Owner Decision and Acceptance Record (2026-12-12)
 
-Record for the exact tag commit:
+The owner authorized cutting `v0.2.0` directly, without the manual live Entra click-through, on
+the automated evidence below, and established the standing policy that Symmetry strict release
+verification is fully automated with zero human intervention.
 
-- the `bun run scripts/release/live-entra-smoke.ts --version 0.2.0` transcript with the verified
-  `git HEAD`, Control version, and `symmetryd` identity, ending in
-  `[live Entra smoke] PASS for v0.2.0` and the tag command pinned to `<HEAD_SHA>`,
-- the real Entra display name shown after click #1,
-- the successful `symmetryd enroll` / `symmetryd heartbeat` output from click #2,
-- the signed `v0.2.0` tag SHA and the GitHub Release URL after the owner pushes the tag,
-- confirmation that `.github/workflows/release.yml` published the `symmetryd` binaries,
-  `SHA256SUMS`, and the GHCR `symmetry-control` image for `v0.2.0`.
+- **Layer 1:** control (`mix test`, prod compile, prod auth surface, runtime guards), daemon
+  (`go vet`, `go test -race`), contracts (raw-JSON scan + Draft 7 parity across
+  Elixir/Go/TypeScript), frontend (typecheck, lint, vitest, build), hygiene and release groups
+  green on `main`.
+- **Layer 2:** `bun run e2e/run.ts` — the `containers` gate — boots the production control and
+  daemon images in an isolated Compose network with an ephemeral Entra-compatible identity
+  provider and runs J1–J6: real browser PKCE sign-in and group policy over the production
+  release; real daemon device-code enrollment and live Phoenix Fleet Presence; Workroom
+  creation, admitted turn, live approval, secret scrubbing and diff projection; two-browser
+  driver handoff through the real `take_driver` CAS; virtualized timeline scrolling, "Jump to
+  latest" and live redaction in both browsers; UI logout, group-revalidation redirect and
+  instance revocation. CI runs the same group on every pull request.
+- **CI browser tests:** the `frontend` group runs Playwright Chromium and the vitest browser
+  suite.
+- **CI state:** `main` push run `48932418603` on commit `3ab86929` is green for control,
+  daemon, contracts, frontend, containers, hygiene, release assets and the Windows process-tree
+  job; the `containers` job ran the zero-human full-stack E2E. This release-prep commit is
+  checked by the same groups through its pull request.
 
-The script never cuts or pushes a tag, and no agent performs the tag cut or the GitHub Release.
+Recorded gap, not a passed fact: the real Microsoft Entra tenant click-through was **not** run.
+The four irreducible facts in the previous section remain verified only against the harness
+identity provider, so `0.2.0` must not be described as live-tenant accepted. Running
+`bun run scripts/release/live-entra-smoke.ts --version 0.2.0` against the owner's real tenant
+remains the way to close the gap, and its transcript would be recorded in a new evidence
+document.
+
+The signed `v0.2.0` tag, the GitHub Release and GHCR publication are cut by the owner from the
+release commit after this goal's archive pull request merges. None of them is claimed here, and
+no agent performs the tag cut.
