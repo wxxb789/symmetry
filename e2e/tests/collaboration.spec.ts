@@ -42,14 +42,14 @@ export async function journeyDriverHandoff(
   const aliceTimeline = alice.page.getByRole("log", { name: "Workroom timeline" });
   await alice.page.getByRole("tab", { name: /Participants/ }).click();
   await bob.page.getByRole("tab", { name: /Participants/ }).click();
-  await alice.page.getByText(`${aliceAuth.userId} · rev 1`).waitFor();
-  await bob.page.getByText(`${aliceAuth.userId} · rev 1`).waitFor();
+  await alice.page.getByText(`${aliceAuth.displayName} · rev 1`).waitFor();
+  await bob.page.getByText(`${aliceAuth.displayName} · rev 1`).waitFor();
 
   await bob.page.getByRole("button", { name: "Take Driver" }).click();
   await aliceTimeline.getByText("Driver changed · revision 2").waitFor();
   await bobTimeline.getByText("Driver changed · revision 2").waitFor();
-  await alice.page.getByText(`${bobAuth.userId} · rev 2`).waitFor();
-  await bob.page.getByText(`${bobAuth.userId} · rev 2`).waitFor();
+  await alice.page.getByText(`${bobAuth.displayName} · rev 2`).waitFor();
+  await bob.page.getByText(`${bobAuth.displayName} · rev 2`).waitFor();
 
   const overview = await roomOverview(alice, stack, workroomId);
   check(overview.driverUserId === bobAuth.userId, `the driver seat holds ${String(overview.driverUserId)}, want Bob ${bobAuth.userId}`);
@@ -66,8 +66,8 @@ export async function journeyDriverHandoff(
   const afterStale = await roomOverview(alice, stack, workroomId);
   check(afterStale.driverUserId === bobAuth.userId, "the stale CAS corrupted the driver identity");
   check(afterStale.driverRevision === 2, `the stale CAS changed the driver revision to ${String(afterStale.driverRevision)}`);
-  await alice.page.getByText(`${bobAuth.userId} · rev 2`).waitFor();
-  await bob.page.getByText(`${bobAuth.userId} · rev 2`).waitFor();
+  await alice.page.getByText(`${bobAuth.displayName} · rev 2`).waitFor();
+  await bob.page.getByText(`${bobAuth.displayName} · rev 2`).waitFor();
 
   return { bob, aliceUserId: aliceAuth.userId, bobUserId: bobAuth.userId };
 }

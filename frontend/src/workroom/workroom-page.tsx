@@ -35,6 +35,8 @@ export interface WorkroomMeta {
   readonly activeRuns?: readonly ActiveRunProjection[];
   readonly pendingApprovals?: readonly PendingApprovalProjection[];
   readonly currentUserName?: string | null;
+  readonly driverUserId?: string | null;
+  readonly driverName?: string | null;
   readonly onRelayConsented?: () => void;
 }
 
@@ -86,8 +88,16 @@ export function WorkroomPage(props: { readonly source: WorkroomSource; readonly 
     for (const member of props.meta.teammates ?? []) {
       if (member.display_name.trim() !== "") map.set(member.id, member.display_name);
     }
+    if (props.meta.driverUserId && props.meta.driverName && props.meta.driverName.trim() !== "") {
+      map.set(props.meta.driverUserId, props.meta.driverName);
+    }
     const selfName = props.meta.currentUserName ?? null;
     if (selfName !== null && selfName.trim() !== "") map.set(props.userId, selfName);
+    for (const entry of source.view.entries()) {
+      if (entry.type === "event" && entry.event.author_user_id && entry.event.author_display_name && entry.event.author_display_name.trim() !== "") {
+        map.set(entry.event.author_user_id, entry.event.author_display_name);
+      }
+    }
     return map;
   });
   const latestRelay = createMemo(() => {

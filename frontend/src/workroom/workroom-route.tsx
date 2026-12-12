@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { useParams } from "@solidjs/router";
-import { createSignal, onSettled, Show, untrack, useContext } from "solid-js";
+import { createEffect, createSignal, onSettled, Show, untrack, useContext } from "solid-js";
 import { requestJson } from "../lib/api.ts";
 import { fetchWorkroomOverview } from "../lib/portal-api.ts";
 import type { WorkroomOverview } from "../lib/portal-schemas.ts";
@@ -30,6 +30,21 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
       connection.dispose();
     };
   });
+  let lastRefreshedDriverId: string | null = null;
+  createEffect(
+    () => ({
+      driverId: connection.view.driver()?.driver_user_id ?? null,
+      current: overview(),
+    }),
+    ({ driverId, current }) => {
+      if (driverId === null || driverId === user.id || driverId === lastRefreshedDriverId || current === null) return;
+      const known = current.driver_user_id === driverId || current.teammates.some((member) => member.id === driverId);
+      if (!known) {
+        lastRefreshedDriverId = driverId;
+        loadOverview();
+      }
+    },
+  );
   const source: WorkroomSource = {
     workroomId: id,
     channel: connection.channel,
@@ -55,6 +70,8 @@ function LiveWorkroom(props: { readonly id: string }): JSX.Element {
         ownedInstances: overview()?.owned_instances ?? [],
         relayTransfers: overview()?.relay_transfers ?? [],
         currentUserName: user.display_name,
+        driverUserId: overview()?.driver_user_id ?? null,
+        driverName: overview()?.driver_name ?? null,
         onRelayConsented: () => loadOverview(),
       }}
       userId={user.id}
