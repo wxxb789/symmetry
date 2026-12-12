@@ -1,0 +1,28 @@
+# Traefik v3 static configuration for SYMMETRY_TLS_MODE=acme-http: ACME HTTP-01 issuance for
+# hosts whose port 80 is publicly reachable. /data/acme.json must exist with mode 0600
+# (docs/runbooks/deployment.md §10); Traefik refuses a group/world-readable account file.
+entryPoints:
+  web:
+    address: ":80"
+  websecure:
+    address: ":443"
+  ping:
+    address: "127.0.0.1:8080"
+
+ping:
+  entryPoint: ping
+
+providers:
+  file:
+    directory: /etc/traefik/dynamic
+    watch: true
+
+certificatesResolvers:
+  symmetry:
+    acme:
+      storage: /data/acme.json
+      httpChallenge:
+        entryPoint: web
+
+log:
+  level: INFO

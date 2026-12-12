@@ -7,6 +7,37 @@ release.
 
 ## [Unreleased]
 
+### Added — Traefik v3 default edge and layered Compose
+
+- `compose.production.yaml` now runs the pinned `traefik:v3.8.2` edge instead of Nginx.
+  `SYMMETRY_TLS_MODE` selects `custom-cert` (default, operator files), `acme-http`,
+  `acme-dns` or `tailscale`; each mode is a static file under `docker/traefik/` plus a TLS
+  store rendered from Compose, while routing, headers and the pinned `Host(<PHX_HOST>)` router
+  stay single-sourced.
+- Edge parity with the retired Nginx configuration: TLS 1.2/1.3 only, unknown `Host` rejected
+  with `404`, permanent HTTP→HTTPS redirect that still answers `/.well-known/acme-challenge/`,
+  all five security headers on every proxied response, no body-rewriting middleware (the smoke
+  forwards a 64 KiB webhook body byte for byte) so GitHub HMAC-SHA256 verification sees the raw
+  bytes, WebSocket `/socket` upgrades, and `X-Forwarded-Proto: https` asserted by Traefik itself
+  so Azure DevOps ingress works with `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`.
+  `forwardedHeaders.insecure` is never enabled; trusted upstream CIDRs stay empty unless
+  `SYMMETRY_TRAEFIK_TRUSTED_IPS` is set.
+- `compose.byo-proxy.yaml` is the BYO opt-out: it never starts Traefik and publishes `control`
+  on `127.0.0.1:${SYMMETRY_BIND_PORT}` for Caddy, Nginx, Cloudflare Tunnel or Envoy. The
+  runbook documents the full reverse-proxy contract with reference snippets, including solo
+  mode behind a host-level proxy.
+- `docker/edge-nginx.conf` is deleted; the BYO reference snippets live in the deployment
+  runbook.
+- New harness coverage: `containers.traefik-gateway` audits every mode file, the shared policy
+  and the Compose rendering; `containers.traefik-compose` resolves the four TLS modes plus the
+  bundled-PG and BYO overlays; `containers.traefik-tls-modes` boots all four modes in
+  `traefik:v3.8.2` and proves a world-readable `acme.json` is refused; `containers.traefik-edge`
+  runs the real stack in `custom-cert` mode (TLS 1.2/1.3, redirects, security headers, CSP,
+  assets, `410 protocol_retired`, WebSocket upgrade, webhook trust both ways, unknown Host/SNI);
+  `containers.byo-proxy` proves the overlay starts no Traefik and enforces the trusted-proxy
+  contract. The `release` audit now fails when the edge CSP inline-script hash drifts from
+  `frontend/index.html`.
+
 ### Added — multi-mode Docker packaging and `symmetry-solo`
 
 - `docker/solo.Dockerfile` builds `ghcr.io/wxxb789/symmetry-solo`: real PostgreSQL 18 plus the

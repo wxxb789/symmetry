@@ -1,0 +1,7 @@
+Traefik writes the ACME account and issued certificates to acme.json in this directory, which
+compose.production.yaml mounts at /data (SYMMETRY_TRAEFIK_ACME_DIR). Create it once with mode
+0600 before the first acme-http or acme-dns start:
+
+  install -m 600 /dev/null docker/traefik/acme/acme.json
+
+Traefik refuses a group/world-readable account file and skips the resolver instead.

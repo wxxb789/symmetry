@@ -79,3 +79,9 @@ compose.override.yml
 /control/priv/static/portal/
 
 /frontend/coverage/
+
+# Local Traefik ACME account state
+/docker/traefik/acme/*.json
+
+# Local Traefik credentials (DNS provider tokens, TS_AUTHKEY)
+/docker/traefik/edge.env

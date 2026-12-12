@@ -51,7 +51,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0010 | Whole-repository refactor program (W1–W5, tail W6) | Archived 2026-12-02 with owner's verdict |
 | 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09, `0012`–`0017` archived 2026-12-10 |
 | 0018–0019 | Symmetry v2 First Release (`0018` → `0019` release acceptance) | `0018` archived 2026-12-11, `0019` archived 2026-12-12; owner authorized direct `v0.2.0` release on zero-human automated verification |
-| 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` archived 2026-12-12 (`VERDICT: APPROVED`, 0 blocking); `0021` archived 2026-12-12 (independent Opus 5.5 review `VERDICT: APPROVED`, 0 blocking; Codex P2 resolved); `0022` Ready to refine/activate; `0023` Provisional |
+| 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` archived 2026-12-12 (`VERDICT: APPROVED`, 0 blocking); `0021` archived 2026-12-12 (independent Opus 5.5 review `VERDICT: APPROVED`, 0 blocking; Codex P2 resolved); `0022` Ready, implementation in review; `0023` Provisional |
 
 ## Active Goals
 
@@ -64,7 +64,7 @@ activation.
 
 | Goal | Outcome | Prerequisite | Status |
 | --- | --- | --- | --- |
-| [0022](0022-traefik-v3-gateway-and-layered-compose.md) | Default Traefik v3 (`v3.8.2`) production gateway (`acme-http`, `acme-dns`, `tailscale`, `custom-cert`), clean BYO reverse-proxy opt-out (`127.0.0.1:4000` + `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`), and layered Compose | `0021` accepted (integrates `0020`) | **Ready** (refine & activate next) |
+| [0022](0022-traefik-v3-gateway-and-layered-compose.md) | Default Traefik v3 (`v3.8.2`) production gateway (`acme-http`, `acme-dns`, `tailscale`, `custom-cert`), clean BYO reverse-proxy opt-out (`127.0.0.1:4000` + `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`), and layered Compose | `0021` accepted (integrates `0020`) | **Ready** (implementation in review) |
 | [0023](0023-kubernetes-helm-deployment-readiness.md) | Lightweight cloud-agnostic Helm chart (`deploy/helm/symmetry/`) for AKS/EKS/GKE/ACK (migration Job, `/healthz/live` & `/healthz/ready`, `dns_cluster` headless Service, standard `Ingress`, workload-identity/sidecar hooks) + automated `.harness/` lint/template/policy checks | `0022` accepted (builds on archived `0020`/`0021`) | **Provisional** (becomes Ready after `0022` lands & refined) |
 
 ## Cloud & Deployment Goals (`0020`–`0023`)

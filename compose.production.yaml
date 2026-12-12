@@ -99,32 +99,105 @@ services:
     restart: unless-stopped
 
   edge:
-    image: nginx:1.27.5-alpine
+    image: traefik:v3.8.2
     depends_on:
       control:
         condition: service_healthy
-    environment:
-      PHX_HOST: ${PHX_HOST:?PHX_HOST is required}
+    # SYMMETRY_TLS_MODE picks the mode's static configuration under docker/traefik and its TLS
+    # default certificate. trustedIPs stays empty unless the edge is nested behind another proxy,
+    # so forwarded headers from clients are never trusted.
+    command:
+      - "--configFile=/etc/traefik/${SYMMETRY_TLS_MODE:-custom-cert}.yaml"
+      - "--entrypoints.websecure.forwardedHeaders.trustedIPs=${SYMMETRY_TRAEFIK_TRUSTED_IPS:-}"
+    env_file:
+      - path: ${SYMMETRY_TRAEFIK_ENV_FILE:-./docker/traefik/edge.env}
+        required: false
     ports:
       - "${SYMMETRY_HTTP_PORT:-80}:80"
       - "${SYMMETRY_HTTPS_PORT:-443}:443"
+    configs:
+      - source: edge-routers
+        target: /etc/traefik/dynamic/100-routers.yaml
+      - source: "${SYMMETRY_TLS_MODE:-custom-cert}"
+        target: /etc/traefik/dynamic/000-tls.yaml
     volumes:
       - type: bind
-        source: ${SYMMETRY_TLS_CERT_FILE:?SYMMETRY_TLS_CERT_FILE is required}
-        target: /run/symmetry/tls.crt
+        source: ./docker/traefik/${SYMMETRY_TLS_MODE:-custom-cert}.yaml
+        target: /etc/traefik/${SYMMETRY_TLS_MODE:-custom-cert}.yaml
         read_only: true
       - type: bind
-        source: ${SYMMETRY_TLS_KEY_FILE:?SYMMETRY_TLS_KEY_FILE is required}
-        target: /run/symmetry/tls.key
+        source: ./docker/traefik/dynamic/policy.yaml
+        target: /etc/traefik/dynamic/policy.yaml
         read_only: true
       - type: bind
-        source: ./docker/edge-nginx.conf
-        target: /etc/nginx/templates/default.conf.template
+        source: ${SYMMETRY_TRAEFIK_ACME_DIR:-./docker/traefik/acme}
+        target: /data
+      - type: bind
+        source: ${SYMMETRY_TLS_CERT_FILE:-./docker/traefik/certs/tls.crt}
+        target: /run/symmetry/tls/tls.crt
         read_only: true
+      - type: bind
+        source: ${SYMMETRY_TLS_KEY_FILE:-./docker/traefik/certs/tls.key}
+        target: /run/symmetry/tls/tls.key
+        read_only: true
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     networks:
       - edge
       - backend
     restart: unless-stopped
+
+# The only deployment-specific routing value is the pinned public host; Compose interpolates
+# PHX_HOST and SYMMETRY_TLS_MODE here, and Traefik's file provider merges both files with
+# docker/traefik/dynamic/policy.yaml.
+configs:
+  edge-routers:
+    content: |
+      http:
+        routers:
+          symmetry:
+            entryPoints: [websecure]
+            rule: Host(`${PHX_HOST}`)
+            service: control@file
+            middlewares: [symmetry-headers@file]
+            tls:
+              options: symmetry@file
+  custom-cert:
+    content: |
+      tls:
+        certificates:
+          - certFile: /run/symmetry/tls/tls.crt
+            keyFile: /run/symmetry/tls/tls.key
+  acme-http:
+    content: |
+      tls:
+        stores:
+          default:
+            defaultGeneratedCert:
+              resolver: symmetry
+              domain:
+                main: ${PHX_HOST}
+  acme-dns:
+    content: |
+      tls:
+        stores:
+          default:
+            defaultGeneratedCert:
+              resolver: symmetry
+              domain:
+                main: ${PHX_HOST}
+  tailscale:
+    content: |
+      tls:
+        stores:
+          default:
+            defaultGeneratedCert:
+              resolver: symmetry
+              domain:
+                main: ${PHX_HOST}
 
 networks:
   edge:

@@ -1,8 +1,9 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { verifyWorkflowActionPins } from "../lib/ci-parity.ts";
 import { at, isRecord, records, strings, text } from "../lib/shape.ts";
 import type { Check } from "../lib/types.ts";
+import { assertCspPinsFrontend, TRAEFIK_IMAGE, TLS_MODES } from "./traefik-gateway.ts";
 
 export interface ReleaseAuditResult {
   failures: string[];
@@ -250,6 +251,7 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
 
   const compose = parse("compose.production.yaml");
   const bundledCompose = parse("compose.bundled.yaml");
+  const byoProxyCompose = parse("compose.byo-proxy.yaml");
   const soloCompose = parse("compose.solo.yaml");
   const composeVars = new Set<string>();
   const soloVars = new Set<string>();
@@ -267,7 +269,26 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
   };
   collectInterpolations(compose, composeVars);
   collectInterpolations(bundledCompose, composeVars);
+  collectInterpolations(byoProxyCompose, composeVars);
   collectInterpolations(soloCompose, soloVars);
+
+  // The Traefik edge serves the Content-Security-Policy, so its inline-script hash must be the
+  // frontend bundle's hash. Assert it here so the release audit fails on any silent drift.
+  const edgePolicy = parse("docker/traefik/dynamic/policy.yaml");
+  const edgeCsp = text(at(edgePolicy, "http", "middlewares", "symmetry-headers", "headers", "contentSecurityPolicy"));
+  check(edgeCsp !== "", "docker/traefik/dynamic/policy.yaml must set the Content-Security-Policy header");
+  try {
+    assertCspPinsFrontend(read("frontend/index.html"), edgeCsp);
+  } catch (error) {
+    check(false, error instanceof Error ? error.message : String(error));
+  }
+  for (const mode of TLS_MODES) {
+    check(existsSync(resolve(repoRoot, "docker", "traefik", `${mode}.yaml`)), `docker/traefik/${mode}.yaml is missing`);
+  }
+  check(
+    text(at(compose, "services", "edge", "image")) === TRAEFIK_IMAGE,
+    `compose.production.yaml must run the pinned ${TRAEFIK_IMAGE} edge image`,
+  );
 
   for (const name of composeVars) {
     check(documented.has(name), `.env.production.example is missing compose variable ${name}`);
@@ -337,8 +358,6 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     "ENTRA_CLIENT_ID",
     "SYMMETRY_CLOAK_PRIMARY_KEY_ID",
     "SYMMETRY_CLOAK_PRIMARY_KEY",
-    "SYMMETRY_TLS_CERT_FILE",
-    "SYMMETRY_TLS_KEY_FILE",
     "PGSSLMODE",
     "SYMMETRY_DB_AUTH_PROVIDER",
   ];
@@ -346,6 +365,10 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     const entry = documented.get(name);
     check(entry !== undefined && !entry.commented && entry.value.trim() !== "", `.env.production.example must set ${name}`);
   }
+  check(
+    TLS_MODES.some((mode) => mode === documented.get("SYMMETRY_TLS_MODE")?.value),
+    `.env.production.example SYMMETRY_TLS_MODE must be one of ${TLS_MODES.join(", ")}`,
+  );
 
   const hostPath = /[A-Za-z]:\\|\/Users\/|\/home\/[A-Za-z0-9._-]+\//;
   for (const [name, entry] of documented) {
@@ -456,6 +479,7 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     "compose.yaml",
     "compose.production.yaml",
     "compose.bundled.yaml",
+    "compose.byo-proxy.yaml",
     "compose.solo.yaml",
     "e2e/compose.e2e.yaml",
   ]) {
@@ -470,6 +494,7 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
     "compose.solo.yaml",
     "compose.bundled.yaml",
     "compose.production.yaml",
+    "compose.byo-proxy.yaml",
     "docker/solo.Dockerfile",
   ]) {
     check(!/pglite/i.test(read(file)), `${file} must not reference PGlite; symmetry-solo runs real PostgreSQL 18`);

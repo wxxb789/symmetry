@@ -123,7 +123,7 @@ Symmetry v2 使用**零密钥 Microsoft Entra ID**：
 | 状态 | PostgreSQL 18（权威）、Phoenix Channels 仅用于唤醒提示 |
 | 契约 | JSON Schema Draft 7（`contracts/v2/`）、严格 raw-JSON 扫描器、`ex_json_schema` / `jsonschema` / valibot |
 | 门户 | Solid 2.0、Vite 8、Tailwind 4、`@ui-sdk` primitives |
-| 部署 | 开发用 Docker Compose；生产用 Nginx TLS 边缘 + GHCR 镜像 |
+| 部署 | 开发用 Docker Compose；生产用 Traefik v3 TLS 边缘（四种 TLS 模式）或自带反向代理 + GHCR 镜像 |
 | 验证 | PostgreSQL 18 上的 ExUnit、`go test -race`、`pnpm contracts:check`、`pnpm --filter @symmetry/frontend build`、全栈容器 smoke |
 
 ## 快速开始
@@ -205,17 +205,21 @@ cp .env.solo.example .env.solo   # 替换所有占位值
 docker compose -f compose.solo.yaml --env-file .env.solo up -d --build
 ```
 
-`compose.production.yaml` 是完整生产拓扑：Nginx 是唯一对外服务，在 `${SYMMETRY_HTTP_PORT}` / `${SYMMETRY_HTTPS_PORT}` 上终止 TLS，控制平面保持在私有 Docker 网络中。PostgreSQL 18 由部署方通过 `DATABASE_URL` 提供，或由内置覆盖文件启动。
+`compose.production.yaml` 是完整生产拓扑：固定版本的 Traefik v3 `edge` 是唯一对外服务，在 `${SYMMETRY_HTTP_PORT}` / `${SYMMETRY_HTTPS_PORT}` 上终止 TLS，控制平面保持在私有 Docker 网络中。`SYMMETRY_TLS_MODE` 选择 `custom-cert`、`acme-http`、`acme-dns` 或 `tailscale`；`compose.byo-proxy.yaml` 覆盖文件会停止 Traefik，并把 `control` 绑定到 `127.0.0.1` 供 Caddy、Nginx、Cloudflare Tunnel 或 Envoy 使用。PostgreSQL 18 由部署方通过 `DATABASE_URL` 提供，或由内置覆盖文件启动。
 
 ```sh
 cp .env.production.example .env.production
 # 替换所有占位值：DATABASE_URL、PHX_HOST、SECRET_KEY_BASE、
-# SYMMETRY_PUBLIC_ORIGIN、ENTRA_*、Cloak 密钥与 TLS 路径
+# SYMMETRY_PUBLIC_ORIGIN、ENTRA_*、Cloak 密钥、SYMMETRY_TLS_MODE（custom-cert 还需证书路径）
 docker compose -f compose.production.yaml --env-file .env.production config
 docker compose -f compose.production.yaml --env-file .env.production up -d --build
 
 # 改为内置 PostgreSQL 18：追加覆盖文件
 docker compose -f compose.production.yaml -f compose.bundled.yaml \
+  --env-file .env.production up -d --build
+
+# 改用自带反向代理，不启动 Traefik 边缘
+docker compose -f compose.production.yaml -f compose.byo-proxy.yaml \
   --env-file .env.production up -d --build
 ```
 
@@ -270,11 +274,12 @@ symmetry/
 ├── contracts/               # JSON Schema 源码 + 生成的 TS/Go 类型
 ├── frontend/                # Solid 2.0 门户
 ├── docs/                    # 设计、目标、runbook、证据
-├── docker/                  # 容器与 TLS 边缘配置
+├── docker/                  # 容器构建与 Traefik v3 边缘配置
 ├── .harness/                # 门禁入口、按工具链划分的检查组、自测试
 ├── scripts/                 # 产品资产生成器（SEO/社交素材）
 ├── compose.yaml             # 可信本地开发栈
-├── compose.production.yaml  # Nginx TLS 边缘生产拓扑
+├── compose.production.yaml  # Traefik v3 TLS 边缘生产拓扑
+├── compose.byo-proxy.yaml   # 覆盖文件：自带反向代理、control 仅绑定回环
 ├── .env.production.example  # 生产环境变量模板
 └── CHANGELOG.md
 ```

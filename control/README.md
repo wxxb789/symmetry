@@ -43,8 +43,9 @@ bypass exists only in those environments and is absent from a `MIX_ENV=prod` bui
 
 ## Production
 
-The production image is a `mix release` behind the Nginx TLS edge in
-`compose.production.yaml`; PostgreSQL 18 is deployment-provided through `DATABASE_URL`.
+The production image is a `mix release` behind the Traefik v3 TLS edge in
+`compose.production.yaml` (`SYMMETRY_TLS_MODE` selects the certificate mode);
+PostgreSQL 18 is deployment-provided through `DATABASE_URL`.
 The migration container runs `SymmetryControl.Release.migrate()` before `control`
 starts.
 
