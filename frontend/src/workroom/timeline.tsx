@@ -4,7 +4,7 @@ import { readPreference, writePreference } from "../lib/persist.ts";
 import { createVirtualList, type VirtualList } from "../lib/virtualizer.ts";
 import type { WorkroomView } from "../lib/workroom-store.ts";
 import { Icon } from "../shell/icons.tsx";
-import { estimateRowSize, RowBody } from "./rows.tsx";
+import { estimateRowSize, isCompactRowModel, RowBody, type UserNameLookup } from "./rows.tsx";
 import type { WorkroomSource } from "./source.ts";
 
 const PAGE_SIZE = 100;
@@ -66,7 +66,13 @@ function parseAnchor(value: string | null): ReadingAnchor | null {
   return match === null ? null : { seq: Number(match[1]), delta: Number(match[2]) };
 }
 
-function TimelineRow(props: { readonly rowKey: string; readonly view: WorkroomView; readonly list: VirtualList; readonly lens: string }): JSX.Element {
+function TimelineRow(props: {
+  readonly rowKey: string;
+  readonly view: WorkroomView;
+  readonly list: VirtualList;
+  readonly lens: string;
+  readonly userNames?: UserNameLookup;
+}): JSX.Element {
   const key = untrack(() => props.rowKey);
   const model = createMemo(() => props.view.row(key), { name: `row:${key}` });
   const streamText = (): string | undefined => {
@@ -78,14 +84,32 @@ function TimelineRow(props: { readonly rowKey: string; readonly view: WorkroomVi
   onSettled(() => (rowElement === undefined || contentElement === undefined ? undefined : props.list.observeRow(rowElement, contentElement, key)));
   return (
     <div ref={rowElement} data-row-key={key}>
-      <div ref={contentElement} class="mx-auto w-full max-w-[calc(var(--reading-measure)+48px)] px-xl pb-2xl">
-        <Show when={model()}>{(current) => <RowBody model={current()} streamText={streamText()} rowKey={key} lens={props.lens} />}</Show>
+      <div
+        ref={contentElement}
+        class={["mx-auto w-full max-w-[calc(var(--reading-measure)+48px)] px-xl", isCompactRowModel(model()) ? "pb-md" : "pb-2xl"]}
+      >
+        <Show when={model()}>
+          {(current) => (
+            <RowBody
+              model={current()}
+              streamText={streamText()}
+              rowKey={key}
+              lens={props.lens}
+              {...(props.userNames === undefined ? {} : { userNames: props.userNames })}
+            />
+          )}
+        </Show>
       </div>
     </div>
   );
 }
 
-export function Timeline(props: { readonly source: WorkroomSource; readonly scrollKey: string; readonly lens: string }): JSX.Element {
+export function Timeline(props: {
+  readonly source: WorkroomSource;
+  readonly scrollKey: string;
+  readonly lens: string;
+  readonly userNames?: UserNameLookup;
+}): JSX.Element {
   const source = untrack(() => props.source);
   const channel = source.channel;
   const view = source.view;
@@ -224,7 +248,17 @@ export function Timeline(props: { readonly source: WorkroomSource; readonly scro
       >
         <div class="relative w-full" style={{ height: `${String(list.totalSize())}px` }}>
           <div class="absolute inset-x-0 top-0" style={{ transform: `translateY(${String(list.offsetTop())}px)` }}>
-            <For each={list.visibleKeys()}>{(key) => <TimelineRow rowKey={key} view={view} list={list} lens={props.lens} />}</For>
+            <For each={list.visibleKeys()}>
+              {(key) => (
+                <TimelineRow
+                  rowKey={key}
+                  view={view}
+                  list={list}
+                  lens={props.lens}
+                  {...(props.userNames === undefined ? {} : { userNames: props.userNames })}
+                />
+              )}
+            </For>
           </div>
         </div>
       </div>

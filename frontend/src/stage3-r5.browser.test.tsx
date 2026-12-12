@@ -75,8 +75,18 @@ function renderBoard(): void {
   render(() => <Router>{(r) => r.children}</Router>);
 }
 
-const stateSelect = (ref: string): HTMLSelectElement | null =>
-  screen.queryByRole<HTMLSelectElement>("combobox", { name: new RegExp(`State for ${ref}$`) });
+const stateSelect = (ref: string): HTMLElement | null =>
+  screen.queryByRole("combobox", { name: new RegExp(`State for ${ref}$`) });
+
+async function pickState(ref: string, label: string): Promise<void> {
+  const combo = stateSelect(ref);
+  expect(combo).not.toBeNull();
+  if (combo === null) return;
+  await userEvent.click(combo);
+  await settle(40);
+  await userEvent.click(screen.getByRole("option", { name: label }));
+  await settle(80);
+}
 
 function makeRevision(disposition: string): MemoryRevision {
   return {
@@ -239,16 +249,14 @@ describe("Goal 0016 Stage 3 Round 5 browser verifications", () => {
     const selectY = stateSelect("SYM-3");
     expect(selectY).not.toBeNull();
     // X is rejected -> silent reconciliation GET starts (held); Y's move is then acknowledged.
-    if (selectX !== null) await userEvent.selectOptions(selectX, "in_progress");
-    await settle(80);
-    if (selectY !== null) await userEvent.selectOptions(selectY, "done");
-    await settle(80);
+    if (selectX !== null) await pickState("SYM-1", "In Progress");
+    if (selectY !== null) await pickState("SYM-3", "Done");
 
     // The stale first page was captured before Y's move and omits Y entirely.
     staleReconcile.resolve(boardPage([taskX, taskA], "page-2"));
     await settle(140);
-    expect(stateSelect("SYM-3")?.value).toBe("done");
-    expect(stateSelect("SYM-1")?.value).toBe("open");
+    expect(stateSelect("SYM-3")?.dataset["value"]).toBe("done");
+    expect(stateSelect("SYM-1")?.dataset["value"]).toBe("open");
   });
 
   it("P2-07: an in-flight v2 move ACK never overwrites a v3 row already installed by same-filter readback", async () => {
@@ -272,17 +280,14 @@ describe("Goal 0016 Stage 3 Round 5 browser verifications", () => {
 
     renderBoard();
     await settle(160);
-    const selectY = stateSelect("SYM-2");
-    const selectX = stateSelect("SYM-1");
-    if (selectY !== null) await userEvent.selectOptions(selectY, "in_progress");
-    await settle(60);
-    if (selectX !== null) await userEvent.selectOptions(selectX, "blocked");
-    await settle(140);
-    expect(stateSelect("SYM-2")?.value).toBe("done");
+    await pickState("SYM-2", "In Progress");
+    await pickState("SYM-1", "Blocked");
+    await settle(80);
+    expect(stateSelect("SYM-2")?.dataset["value"]).toBe("done");
 
     moveY.resolve(jsonResponse({ state: "in_progress", lock_version: 2 }));
     await settle(120);
-    expect(stateSelect("SYM-2")?.value).toBe("done");
+    expect(stateSelect("SYM-2")?.dataset["value"]).toBe("done");
   });
 
   it("P2-08: a failed history readback after Approve leaves the decided revision non-actionable", async () => {
@@ -293,6 +298,8 @@ describe("Goal 0016 Stage 3 Round 5 browser verifications", () => {
       return Promise.resolve(calls === 1 ? page("proposed") : null);
     });
     await settle(60);
+    await userEvent.click(screen.getByRole("button", { name: /^Actions for /i }));
+    await settle(40);
     await userEvent.click(screen.getByRole("button", { name: /History \(8\)/ }));
     await settle(80);
     expect(document.body.textContent).toContain("rev 6 · dreamer · proposed · Older paged proposal");
@@ -313,6 +320,8 @@ describe("Goal 0016 Stage 3 Round 5 browser verifications", () => {
       return calls === 1 ? firstLoad.promise : Promise.resolve(page("approved"));
     });
     await settle(60);
+    await userEvent.click(screen.getByRole("button", { name: /^Actions for /i }));
+    await settle(40);
     await userEvent.click(screen.getByRole("button", { name: /History \(8\)/ }));
     await settle(60);
     expect(document.body.textContent).toContain("Loading revision history…");
@@ -411,10 +420,10 @@ describe("Goal 0016 Stage 3 Round 5 browser verifications", () => {
 
     renderBoard();
     await settle(160);
-    expect(stateSelect("SYM-2")?.value).toBe("open");
+    expect(stateSelect("SYM-2")?.dataset["value"]).toBe("open");
     await userEvent.click(screen.getByRole("button", { name: "Load more tasks" }));
     await settle(120);
-    expect(stateSelect("SYM-2")?.value).toBe("done");
+    expect(stateSelect("SYM-2")?.dataset["value"]).toBe("done");
     expect(screen.queryAllByRole("combobox", { name: /State for SYM-2$/ })).toHaveLength(1);
     expect(stateSelect("SYM-3")).not.toBeNull();
   });

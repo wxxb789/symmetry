@@ -225,25 +225,44 @@ export function CodeBlock(props: { readonly code: string; readonly lang: string;
       </div>
       <pre class="code-well-body">
         <code>
-          <Show when={lines()} fallback={<For each={plain()}>{(line) => <span class="code-line">{line}</span>}</For>}>
+          <Show
+            when={lines()}
+            fallback={
+              <For each={plain()}>
+                {(line, index) => (
+                  <span class="code-line">
+                    <span class="code-line-no" aria-hidden="true">
+                      {String(index() + 1)}
+                    </span>
+                    <span>{line}</span>
+                  </span>
+                )}
+              </For>
+            }
+          >
             {(tokenLines) => (
               <For each={tokenLines()}>
-                {(line) => (
+                {(line, index) => (
                   <span class="code-line">
-                    <For each={line}>
-                      {(token) => (
-                        <span
-                          class="shiki-token"
-                          style={{
-                            "--shiki-light": token.lightColor,
-                            "--shiki-dark": token.darkColor,
-                            "font-style": (token.fontStyle & 1) === 1 ? "italic" : undefined,
-                          }}
-                        >
-                          {token.content}
-                        </span>
-                      )}
-                    </For>
+                    <span class="code-line-no" aria-hidden="true">
+                      {String(index() + 1)}
+                    </span>
+                    <span>
+                      <For each={line}>
+                        {(token) => (
+                          <span
+                            class="shiki-token"
+                            style={{
+                              "--shiki-light": token.lightColor,
+                              "--shiki-dark": token.darkColor,
+                              "font-style": (token.fontStyle & 1) === 1 ? "italic" : undefined,
+                            }}
+                          >
+                            {token.content}
+                          </span>
+                        )}
+                      </For>
+                    </span>
                   </span>
                 )}
               </For>

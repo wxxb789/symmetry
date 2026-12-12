@@ -158,7 +158,7 @@ export function SwitchAgentDialog(props: {
 
   return (
     <Dialog controller={controller} open={open()} onOpenChange={setOpen}>
-      <DialogTrigger class="inline-flex min-h-9 items-center rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary">
+      <DialogTrigger class="inline-flex h-7 items-center rounded-sm bg-surface-float px-sm py-xs text-label-sm text-on-surface milled-bevel transition-colors duration-spring ease-spring hover:text-primary">
         Switch Agent
       </DialogTrigger>
       <DialogSurface
@@ -422,7 +422,7 @@ export function RelayDialog(props: {
 
   return (
     <Dialog controller={controller} open={open()} onOpenChange={setOpen}>
-      <DialogTrigger class="inline-flex min-h-9 items-center rounded-sm bg-surface-float px-sm text-label-sm text-on-surface milled-bevel hover:text-primary">
+      <DialogTrigger class="inline-flex h-7 items-center rounded-sm bg-surface-float px-sm py-xs text-label-sm text-on-surface milled-bevel transition-colors duration-spring ease-spring hover:text-primary">
         Relay
       </DialogTrigger>
       <DialogSurface

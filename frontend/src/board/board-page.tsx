@@ -5,7 +5,9 @@ import { readPreference, writePreference } from "../lib/persist.ts";
 import { createTask, fetchBoard, formatApiError, updateTaskState } from "../lib/portal-api.ts";
 import type { BoardResponse, BoardTask, TaskState } from "../lib/portal-schemas.ts";
 import { Dialog, DialogClose, DialogSurface, DialogTrigger, createDialogController } from "../primitives/dialog.tsx";
+import { SelectPopover } from "../primitives/select-popover.tsx";
 import { Segmented } from "../primitives/tabs.tsx";
+import { profileLabel } from "../workroom/rows.tsx";
 
 const VIEW_MODES = [
   { value: "list", label: "List" },
@@ -70,7 +72,7 @@ function NewTaskDialog(props: {
 
   return (
     <Dialog controller={controller} open={open()} onOpenChange={setOpen}>
-      <DialogTrigger class="inline-flex min-h-9 items-center rounded-sm bg-primary px-md text-label-sm font-semibold text-on-primary sapphire-sheen">
+      <DialogTrigger class="inline-flex h-7 items-center rounded-sm bg-primary px-md py-xs text-label-sm font-semibold text-on-primary sapphire-sheen transition-opacity duration-spring ease-spring hover:opacity-95">
         New Task
       </DialogTrigger>
       <DialogSurface title="Create Task & Workroom" description="Creates a durable task, contract revision, and live Workroom.">
@@ -235,7 +237,7 @@ export function BoardView(props: BoardViewProps): JSX.Element {
   });
 
   return (
-    <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
+    <main class="flex min-h-0 min-w-0 flex-1 flex-col bg-transparent">
       <header class="frosted-md flex min-h-[52px] items-center justify-between gap-lg border-b border-hairline bg-surface/80 px-xl">
         <div class="flex items-center gap-sm">
           <span class="font-mono text-mono-sm text-ink-secondary">symmetry</span>
@@ -259,44 +261,43 @@ export function BoardView(props: BoardViewProps): JSX.Element {
         </div>
       </header>
 
-      <div class="flex flex-wrap items-center gap-sm border-b border-hairline bg-code-well px-xl py-sm">
+      <div class="flex flex-wrap items-center gap-md border-b border-hairline bg-code-well px-xl py-xs">
         <input
           type="search"
           aria-label="Filter tasks"
           placeholder="Filter by title or reference…"
           value={queryFilter()}
-          class="min-h-9 w-64 rounded-sm border border-hairline bg-canvas px-sm text-body-sm text-on-surface placeholder:text-ink-secondary"
+          class="h-7 w-60 rounded-sm border border-hairline bg-canvas px-sm text-body-sm text-on-surface placeholder:text-ink-secondary focus:border-primary focus:outline-none"
           onInput={(e) => setSearch({ q: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
         />
-        <select
-          aria-label="Filter by project"
+        <SelectPopover
+          ariaLabel="Filter by project"
+          placeholder="Project"
+          clearLabel="All projects"
           value={projectFilter()}
-          class="min-h-9 rounded-sm border border-hairline bg-canvas px-sm text-label-sm text-on-surface"
-          onChange={(e) => setSearch({ project: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
-        >
-          <option value="">All projects</option>
-          <For each={props.data?.projects ?? []}>{(p) => <option value={p.id}>{p.name}</option>}</For>
-        </select>
-        <select
-          aria-label="Filter by state"
+          options={(props.data?.projects ?? []).map((p) => ({ value: p.id, label: p.name }))}
+          onChange={(next) => setSearch({ project: next === "" ? undefined : next })}
+        />
+        <SelectPopover
+          ariaLabel="Filter by state"
+          placeholder="State"
+          clearLabel="All states"
           value={stateFilter()}
-          class="min-h-9 rounded-sm border border-hairline bg-canvas px-sm text-label-sm text-on-surface"
-          onChange={(e) => setSearch({ state: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
-        >
-          <option value="">All states</option>
-          <For each={COLUMNS}>{(c) => <option value={c.state}>{c.label}</option>}</For>
-        </select>
-        <select
-          aria-label="Filter by execution mode"
+          options={COLUMNS.map((c) => ({ value: c.state, label: c.label }))}
+          onChange={(next) => setSearch({ state: next === "" ? undefined : next })}
+        />
+        <SelectPopover
+          ariaLabel="Filter by execution mode"
+          placeholder="Mode"
+          clearLabel="All modes"
           value={modeFilter()}
-          class="min-h-9 rounded-sm border border-hairline bg-canvas px-sm text-label-sm text-on-surface"
-          onChange={(e) => setSearch({ mode: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
-        >
-          <option value="">All modes</option>
-          <option value="co_working">Co-working</option>
-          <option value="gdd_auto">GDD Auto</option>
-          <option value="pr_review_auto">PR Review Auto</option>
-        </select>
+          options={[
+            { value: "co_working", label: "Co-working" },
+            { value: "gdd_auto", label: "GDD Auto" },
+            { value: "pr_review_auto", label: "PR Review Auto" },
+          ]}
+          onChange={(next) => setSearch({ mode: next === "" ? undefined : next })}
+        />
       </div>
 
       <div
@@ -322,7 +323,7 @@ export function BoardView(props: BoardViewProps): JSX.Element {
           <Show
             when={viewMode() === "board"}
             fallback={
-              <div class="mx-auto flex max-w-[1040px] flex-col gap-md">
+              <div class="mx-auto flex max-w-[1000px] flex-col gap-md">
                 <div class="overflow-hidden rounded bg-surface milled-bevel dual-shadow">
                   <Show
                     when={tasks().length > 0}
@@ -341,7 +342,7 @@ export function BoardView(props: BoardViewProps): JSX.Element {
                       <tbody class="divide-y divide-hairline text-body-sm">
                         <For each={tasks()}>
                           {(task) => (
-                            <tr class="transition-colors duration-spring ease-spring hover:bg-code-well">
+                            <tr class="spring-row hover:bg-code-well">
                               <td class="px-lg py-md">
                                 <div class="flex items-baseline gap-sm">
                                   <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">{task.reference}</span>
@@ -354,14 +355,15 @@ export function BoardView(props: BoardViewProps): JSX.Element {
                                 </div>
                               </td>
                               <td class="px-lg py-md">
-                                <select
-                                  aria-label={`State for ${task.reference}`}
+                                <SelectPopover
+                                  ariaLabel={`State for ${task.reference}`}
+                                  placeholder="State"
                                   value={task.state}
-                                  class="min-h-8 rounded-xs border border-hairline bg-canvas px-xs font-mono text-mono-xs text-on-surface"
-                                  onChange={(e) => props.onStateChange?.(task, e.currentTarget.value as TaskState)}
-                                >
-                                  <For each={COLUMNS}>{(col) => <option value={col.state}>{col.label}</option>}</For>
-                                </select>
+                                  includeClear={false}
+                                  variant="badge"
+                                  options={COLUMNS.map((col) => ({ value: col.state, label: col.label }))}
+                                  onChange={(next) => props.onStateChange?.(task, next as TaskState)}
+                                />
                               </td>
                               <td class={["px-lg py-md font-mono text-mono-xs", MODE_BADGE[task.execution_mode].cls]}>
                                 {MODE_BADGE[task.execution_mode].label}
@@ -426,7 +428,7 @@ export function BoardView(props: BoardViewProps): JSX.Element {
                               </a>
                               <div class="flex items-center justify-between pt-xs font-mono text-mono-xs text-ink-secondary">
                                 <span>{task.driver_name ?? "No driver"}</span>
-                                <span>{task.default_agent_profile}</span>
+                                <span>{profileLabel(task.default_agent_profile)}</span>
                               </div>
                             </article>
                           )}

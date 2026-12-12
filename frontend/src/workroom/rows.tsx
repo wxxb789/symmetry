@@ -9,6 +9,7 @@ import { extractFidelityReceipt } from "../lib/switch-receipt.ts";
 
 const PROFILE_LABEL: Record<string, string> = {
   codex: "Codex",
+  claude: "Claude Code",
   claude_code: "Claude Code",
   omp: "OMP",
   pi: "Pi",
@@ -21,11 +22,35 @@ export function profileLabel(profile: string | null | undefined): string {
   return profile == null ? "Agent" : (PROFILE_LABEL[profile] ?? profile);
 }
 
-export function authorLabel(event: RoomEvent): string {
+export type UserNameLookup = ReadonlyMap<string, string>;
+
+export function resolveUserName(userId: string | null | undefined, displayName?: string | null, lookup?: UserNameLookup): string {
+  if (displayName != null && displayName.trim() !== "") return displayName;
+  if (userId != null && userId !== "") {
+    const found = lookup?.get(userId);
+    if (found !== undefined && found.trim() !== "") return found;
+    return userId.length > 12 ? userId.slice(0, 8) : userId;
+  }
+  return "Unknown";
+}
+
+export function authorLabel(event: RoomEvent, lookup?: UserNameLookup): string {
   if (event.author_kind === "agent") return `Agent · ${profileLabel(event.author_agent_profile)}`;
   if (event.author_kind === "system") return "System";
-  const name = event.author_display_name ?? event.author_user_id ?? "Unknown";
+  const name = resolveUserName(event.author_user_id, event.author_display_name, lookup);
   return event.relayed_from_user_id == null ? `Human · ${name}` : `Human · ${name} (relayed)`;
+}
+
+export function isCompactRowModel(model: RowModel | undefined): boolean {
+  if (model === undefined) return false;
+  if (model.kind === "tombstone") return true;
+  if (model.kind !== "event") return false;
+  return (
+    model.event.kind !== "message" &&
+    model.event.kind !== "held_draft" &&
+    model.event.kind !== "thread_summary" &&
+    model.event.kind !== "switch_receipt"
+  );
 }
 
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
@@ -42,8 +67,21 @@ function TurnHeader(props: { readonly label: string; readonly at?: string; reado
   );
 }
 
-function Notice(props: { readonly children: JSX.Element }): JSX.Element {
-  return <p class="font-mono text-mono-xs tabular-nums text-ink-secondary">{props.children}</p>;
+function Notice(props: { readonly children: JSX.Element; readonly accent?: "amber" | "default" }): JSX.Element {
+  return (
+    <div class="flex items-center gap-sm py-xs">
+      <div class="h-px w-4 shrink-0 bg-hairline" aria-hidden="true" />
+      <p
+        class={[
+          "inline-flex items-center gap-xs rounded-full border border-hairline px-sm py-0.5 font-mono text-mono-xs tabular-nums",
+          props.accent === "amber" ? "bg-amber-tint/70 text-amber-ink" : "bg-surface-float/60 text-ink-secondary",
+        ]}
+      >
+        {props.children}
+      </p>
+      <div class="h-px flex-1 bg-hairline/60" aria-hidden="true" />
+    </div>
+  );
 }
 
 /** A payload field as display text: strings and numbers verbatim, anything else `fallback`. */
@@ -121,11 +159,11 @@ function parseToolCalls(raw: unknown): ToolCallDetail[] {
 function CollapsibleTools(props: { readonly tools: readonly ToolCallDetail[]; readonly summary: string; readonly defaultOpen: boolean }): JSX.Element {
   const [expanded, setExpanded] = createSignal(props.defaultOpen);
   return (
-    <div class="overflow-hidden rounded-sm bg-surface-float/80 milled-bevel">
+    <div class="tool-shimmer overflow-hidden rounded-sm bg-surface-float/80 milled-bevel">
       <button
         type="button"
         aria-expanded={props.defaultOpen || expanded() ? "true" : "false"}
-        class="flex min-h-9 w-full items-center justify-between gap-sm px-md py-xs text-left font-mono text-mono-xs tabular-nums text-ink-secondary hover:bg-surface-float hover:text-on-surface"
+        class="flex h-7 w-full items-center justify-between gap-sm px-md py-xs text-left font-mono text-mono-xs tabular-nums text-ink-secondary transition-colors duration-spring ease-spring hover:bg-surface-float hover:text-on-surface"
         onClick={() => setExpanded((prev) => !prev)}
       >
         <span class="truncate">{props.summary}</span>
@@ -156,14 +194,14 @@ function CollapsibleTools(props: { readonly tools: readonly ToolCallDetail[]; re
   );
 }
 
-function PlanNotice(props: { readonly event: RoomEvent }): JSX.Element {
+function PlanNotice(props: { readonly event: RoomEvent; readonly userNames?: UserNameLookup }): JSX.Element {
   const count = (): number => {
     const items = props.event.payload["items"];
     if (Array.isArray(items)) return items.length;
     const value = props.event.payload["steps"];
     return Array.isArray(value) ? value.length : 0;
   };
-  return <Notice>Plan updated · {String(count())} items · {authorLabel(props.event)}</Notice>;
+  return <Notice>Plan updated · {String(count())} items · {authorLabel(props.event, props.userNames)}</Notice>;
 }
 
 function skimPreview(markdown: string): string {
@@ -175,7 +213,7 @@ function skimPreview(markdown: string): string {
   return line.length > 200 ? `${line.slice(0, 200)}…` : line;
 }
 
-function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string; readonly lens: string }): JSX.Element {
+function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string; readonly lens: string; readonly userNames?: UserNameLookup }): JSX.Element {
   const body = (): string => {
     const value = props.event.payload["body"];
     return typeof value === "string" ? value : "";
@@ -188,11 +226,11 @@ function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string; r
     return `${String(calls.length)} tool ${calls.length === 1 ? "call" : "calls"}`;
   };
   return (
-    <Switch fallback={<Notice>{props.event.kind.replaceAll("_", " ")} · {authorLabel(props.event)}</Notice>}>
+    <Switch fallback={<Notice>{props.event.kind.replaceAll("_", " ")} · {authorLabel(props.event, props.userNames)}</Notice>}>
       <Match when={props.event.kind === "message" || props.event.kind === "held_draft" || props.event.kind === "thread_summary"}>
-        <article class="flex flex-col gap-xs" aria-label={authorLabel(props.event)}>
+        <article class="flex flex-col gap-xs" aria-label={authorLabel(props.event, props.userNames)}>
           <TurnHeader
-            label={authorLabel(props.event)}
+            label={authorLabel(props.event, props.userNames)}
             at={props.event.occurred_at}
             status={props.event.kind === "held_draft" ? <span class="font-mono text-mono-xs text-amber-ink">held draft</span> : undefined}
           />
@@ -220,7 +258,7 @@ function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string; r
         <SwitchSeam event={props.event} />
       </Match>
       <Match when={props.event.kind === "plan_updated"}>
-        <PlanNotice event={props.event} />
+        <PlanNotice event={props.event} {...(props.userNames === undefined ? {} : { userNames: props.userNames })} />
       </Match>
       <Match when={props.event.kind === "redaction_applied"}>
         <Notice>A message was redacted by an administrator.</Notice>
@@ -236,8 +274,15 @@ function EventRow(props: { readonly event: RoomEvent; readonly rowKey: string; r
         </Notice>
       </Match>
       <Match when={props.event.kind === "approval_state"}>
-        <Notice>
-          Tool approval {fieldText(props.event.payload, "status", "updated")} · turn {fieldText(props.event.payload, "turn_id", "?")}
+        <Notice accent={fieldText(props.event.payload, "status") === "pending" ? "amber" : "default"}>
+          <span
+            class={[
+              "size-1.5 rounded-full",
+              fieldText(props.event.payload, "status") === "pending" ? "bg-amber jewel-amber" : "bg-emerald",
+            ]}
+            aria-hidden="true"
+          />
+          Tool approval {fieldText(props.event.payload, "status", "updated")} · turn {fieldText(props.event.payload, "turn_id", "?").slice(0, 16)}
         </Notice>
       </Match>
     </Switch>
@@ -288,11 +333,24 @@ function PendingRow(props: { readonly model: Extract<RowModel, { kind: "pending"
 }
 
 /** One timeline row; every reactive read is scoped to this row's own key. */
-export function RowBody(props: { readonly model: RowModel; readonly streamText: string | undefined; readonly rowKey: string; readonly lens?: string }): JSX.Element {
+export function RowBody(props: {
+  readonly model: RowModel;
+  readonly streamText: string | undefined;
+  readonly rowKey: string;
+  readonly lens?: string;
+  readonly userNames?: UserNameLookup;
+}): JSX.Element {
   return (
     <Switch>
       <Match when={props.model.kind === "event" ? props.model : undefined}>
-        {(model) => <EventRow event={model().event} rowKey={props.rowKey} lens={props.lens ?? "focused"} />}
+        {(model) => (
+          <EventRow
+            event={model().event}
+            rowKey={props.rowKey}
+            lens={props.lens ?? "focused"}
+            {...(props.userNames === undefined ? {} : { userNames: props.userNames })}
+          />
+        )}
       </Match>
       <Match when={props.model.kind === "tombstone"}>
         <Notice>Content quarantined · seq {String(props.model.kind === "tombstone" ? props.model.seq : 0)}</Notice>

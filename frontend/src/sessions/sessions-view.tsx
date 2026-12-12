@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { useLocation, useSearchParams } from "@solidjs/router";
-import { createEffect, createMemo, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { readPreference, writePreference } from "../lib/persist.ts";
 import type {
   ArchivedSession,
@@ -14,8 +14,11 @@ import type {
 import { Markdown } from "../lib/safe-markdown.tsx";
 import { SearchSnippet } from "../lib/search-snippet.tsx";
 import { createVirtualList, type VirtualList } from "../lib/virtualizer.ts";
+import { Popover, PopoverSurface, PopoverTrigger, createPopoverController } from "../primitives/popover.tsx";
+import { SelectPopover } from "../primitives/select-popover.tsx";
 import { Segmented, Tabs, TabsPanel, UnderlineTabList } from "../primitives/tabs.tsx";
 import { Icon } from "../shell/icons.tsx";
+import { profileLabel } from "../workroom/rows.tsx";
 import { DreamingMemoryView, type EditNotePayload, type LoadedRevisionsPage } from "./dreaming-memory.tsx";
 
 const LENSES = [
@@ -27,6 +30,28 @@ type Lens = (typeof LENSES)[number]["value"];
 
 const HARNESS_OPTIONS = ["codex", "claude", "omp", "pi", "opencode", "dsh"] as const;
 const OUTCOME_OPTIONS = ["active", "succeeded", "failed", "aborted", "unknown"] as const;
+const turnTimeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hour12: false });
+
+function relativeSessionAge(iso: string | null | undefined): string | null {
+  if (iso == null || iso === "") return null;
+  const ms = Date.now() - Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  if (ms < 60_000) return "now";
+  const mins = Math.floor(ms / 60_000);
+  if (mins < 60) return `${String(mins)}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${String(hrs)}h`;
+  const days = Math.floor(hrs / 24);
+  if (days < 7) return `${String(days)}d`;
+  return `${String(Math.floor(days / 7))}w`;
+}
+
+function turnSpeakerLabel(turn: ArchivedTurn, session: ArchivedSession): string {
+  if (turn.role === "user") return `Human · ${session.member_name ?? "Member"}`;
+  if (turn.role === "assistant") return `Agent · ${profileLabel(session.harness_kind)}`;
+  if (turn.role === "tool") return `Tool · ${turn.tool_name ?? profileLabel(session.harness_kind)}`;
+  return `${turn.role[0]?.toUpperCase() ?? ""}${turn.role.slice(1)}`;
+}
 
 export function parseTurnHash(hash: string): number | null {
   const match = /^#turn-(\d+)$/.exec(hash);
@@ -50,8 +75,8 @@ function SessionListRow(props: {
         <button
           type="button"
           class={[
-            "flex min-h-[68px] w-full flex-col justify-center gap-xs px-lg py-md text-left transition-colors duration-spring ease-spring",
-            props.active ? "bg-surface-float text-on-surface" : "hover:bg-code-well",
+            "flex min-h-[64px] w-full flex-col justify-center gap-xs px-lg py-md text-left",
+            props.active ? "bg-surface-float text-on-surface" : "spring-row hover:bg-code-well",
           ]}
           onClick={() => props.onSelect(props.item)}
         >
@@ -60,15 +85,16 @@ function SessionListRow(props: {
               {props.item.title ?? props.item.native_session_id}
             </span>
             <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">
-              {String(props.item.turn_count)}t
+              {relativeSessionAge(props.item.last_activity_at ?? props.item.started_at) ?? `${String(props.item.turn_count)}t`}
             </span>
           </div>
           <div class="flex flex-wrap items-center justify-between gap-sm font-mono text-mono-xs tabular-nums text-ink-secondary">
             <span>
-              {props.item.member_name ?? "Member"} · <span class="text-primary">{props.item.harness_kind}</span>
+              {props.item.member_name ?? "Member"} ·{" "}
+              <span class={props.active ? "text-primary" : ""}>{profileLabel(props.item.harness_kind)}</span>
               {props.item.incarnation_seq !== undefined && props.item.incarnation_seq > 1 ? ` · inc ${String(props.item.incarnation_seq)}` : ""}
             </span>
-            <span>{props.item.git_branch ?? props.item.outcome ?? "archive"}</span>
+            <span>{props.item.turn_count > 0 ? `${String(props.item.turn_count)} turns` : (props.item.git_branch ?? props.item.outcome ?? "archive")}</span>
           </div>
         </button>
       </div>
@@ -123,6 +149,8 @@ function readSavedScroll(key: string): number {
 export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element {
   const [search, setSearch] = useSearchParams();
   const location = useLocation();
+  const [moreOpen, setMoreOpen] = createSignal(false);
+  const morePopover = createPopoverController();
   const rightView = (): "transcript" | "memory" => (search["view"] === "memory" ? "memory" : "transcript");
   const lens = (): Lens => {
     const raw = search["lens"];
@@ -244,7 +272,8 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
 
   const trackReaderAnchor = (reader: HTMLElement, key: string): void => {
     const top = reader.getBoundingClientRect().top;
-    const anchorEl = Array.from(reader.querySelectorAll<HTMLElement>("article[id^='turn-']")).find((el) => el.getBoundingClientRect().bottom > top);
+    const articles = Array.from(reader.querySelectorAll<HTMLElement>("article[id^='turn-']"));
+    const anchorEl = articles.find((el) => el.getBoundingClientRect().top >= top) ?? articles.find((el) => el.getBoundingClientRect().bottom > top);
     const seq = anchorEl === undefined ? null : parseTurnHash(`#${anchorEl.id}`);
     readerAnchor = anchorEl === undefined || seq === null ? null : { key, seq, offset: anchorEl.getBoundingClientRect().top - top };
     props.onVisibleTurnChange?.(readerAnchor?.seq ?? null);
@@ -325,64 +354,100 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
               aria-label="Search team sessions, files, decisions"
               placeholder="Search team sessions, files, decisions…"
               value={query()}
-              class="min-h-9 w-full rounded-sm border border-hairline bg-canvas pl-8 pr-sm text-body-sm text-on-surface placeholder:text-ink-secondary focus:border-primary focus:outline-none"
+              class="h-8 w-full rounded-sm border border-hairline bg-canvas pl-8 pr-sm text-body-sm text-on-surface placeholder:text-ink-secondary focus:border-primary focus:outline-none"
               onInput={(e) => setSearch({ q: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
             />
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center justify-between gap-xs border-b border-hairline bg-code-well px-lg py-xs">
-          <div class="flex flex-wrap items-center gap-xs">
+        <div class="flex min-h-8 items-center justify-between gap-xs border-b border-hairline bg-code-well px-md">
+          <div class="flex min-w-0 items-center gap-0.5">
             <Show when={(props.projects?.length ?? 0) > 0}>
-              <select
-                aria-label="Filter by project"
+              <SelectPopover
+                ariaLabel="Filter by project"
+                placeholder="Project"
                 value={projectFilter()}
-                class="min-h-8 rounded-xs border border-hairline bg-canvas px-xs text-label-xs text-on-surface"
-                onChange={(e) => setSearch({ project: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
-              >
-                <option value="">Project</option>
-                <For each={props.projects ?? []}>{(p) => <option value={p.id}>{p.name}</option>}</For>
-              </select>
+                options={(props.projects ?? []).map((p) => ({ value: p.id, label: p.name }))}
+                onChange={(next) => setSearch({ project: next === "" ? undefined : next })}
+                class="px-1 text-label-xs"
+              />
             </Show>
             <Show when={(props.members?.length ?? 0) > 0}>
-              <select
-                aria-label="Filter by member"
+              <SelectPopover
+                ariaLabel="Filter by member"
+                placeholder="Member"
                 value={authorFilter()}
-                class="min-h-8 rounded-xs border border-hairline bg-canvas px-xs text-label-xs text-on-surface"
-                onChange={(e) => setSearch({ author: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
-              >
-                <option value="">Member</option>
-                <For each={props.members ?? []}>{(m) => <option value={m.id}>{m.display_name}</option>}</For>
-              </select>
+                options={(props.members ?? []).map((m) => ({ value: m.id, label: m.display_name }))}
+                onChange={(next) => setSearch({ author: next === "" ? undefined : next })}
+                class="px-1 text-label-xs"
+              />
             </Show>
-            <select
-              aria-label="Filter by harness"
+            <SelectPopover
+              ariaLabel="Filter by harness"
+              placeholder="Harness"
               value={harness()}
-              class="min-h-8 rounded-xs border border-hairline bg-canvas px-xs text-label-xs text-on-surface"
-              onChange={(e) => setSearch({ harness: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
-            >
-              <option value="">Harness</option>
-              <For each={HARNESS_OPTIONS}>{(h) => <option value={h}>{h}</option>}</For>
-            </select>
-            <select
-              aria-label="Filter by outcome"
-              value={outcome()}
-              class="min-h-8 rounded-xs border border-hairline bg-canvas px-xs text-label-xs text-on-surface"
-              onChange={(e) => setSearch({ outcome: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
-            >
-              <option value="">Outcome</option>
-              <For each={OUTCOME_OPTIONS}>{(o) => <option value={o}>{o}</option>}</For>
-            </select>
-            <input
-              type="text"
-              aria-label="Filter by branch"
-              placeholder="branch"
-              value={branch()}
-              class="min-h-8 w-24 rounded-xs border border-hairline bg-canvas px-xs font-mono text-mono-xs text-on-surface placeholder:text-ink-secondary"
-              onInput={(e) => setSearch({ branch: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
+              options={HARNESS_OPTIONS.map((h) => ({ value: h, label: profileLabel(h) }))}
+              onChange={(next) => setSearch({ harness: next === "" ? undefined : next })}
+              class="px-1 text-label-xs"
             />
+            <Popover controller={morePopover} open={moreOpen()} onOpenChange={setMoreOpen}>
+              <PopoverTrigger
+                aria-label="More session filters"
+                class={[
+                  "inline-flex h-7 items-center gap-0.5 rounded-xs px-1 text-label-xs transition-colors duration-spring ease-spring hover:text-on-surface",
+                  outcome() !== "" || branch() !== "" ? "font-medium text-primary" : "text-ink-secondary",
+                ]}
+              >
+                <span>More</span>
+                <Icon name="chevron" size={11} class="opacity-75" />
+              </PopoverTrigger>
+              <PopoverSurface align="start" class="w-60 p-md">
+                <div class="flex flex-col gap-sm">
+                  <div class="flex flex-col gap-xs">
+                    <span class="text-label-xs uppercase text-ink-secondary">Outcome</span>
+                    <div class="flex flex-wrap gap-xs">
+                      <button
+                        type="button"
+                        class={[
+                          "h-7 rounded-xs px-sm text-label-xs transition-colors duration-spring ease-spring",
+                          outcome() === "" ? "bg-surface text-on-surface milled-bevel" : "text-ink-secondary hover:text-on-surface",
+                        ]}
+                        onClick={() => setSearch({ outcome: undefined })}
+                      >
+                        Any
+                      </button>
+                      <For each={OUTCOME_OPTIONS}>
+                        {(o) => (
+                          <button
+                            type="button"
+                            class={[
+                              "h-7 rounded-xs px-sm text-label-xs transition-colors duration-spring ease-spring",
+                              outcome() === o ? "bg-surface text-primary milled-bevel" : "text-ink-secondary hover:text-on-surface",
+                            ]}
+                            onClick={() => setSearch({ outcome: o })}
+                          >
+                            {o}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                  <label class="flex flex-col gap-xs text-label-xs uppercase text-ink-secondary">
+                    Branch
+                    <input
+                      type="text"
+                      aria-label="Filter by branch"
+                      placeholder="main"
+                      value={branch()}
+                      class="h-7 rounded-xs border border-hairline bg-canvas px-sm font-mono text-mono-xs text-on-surface placeholder:text-ink-secondary focus:border-primary focus:outline-none"
+                      onInput={(e) => setSearch({ branch: e.currentTarget.value === "" ? undefined : e.currentTarget.value })}
+                    />
+                  </label>
+                </div>
+              </PopoverSurface>
+            </Popover>
           </div>
-          <span class="font-mono text-mono-xs tabular-nums text-ink-secondary">
+          <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">
             {String(props.sessions.length)} sessions{props.hasMoreSessions === true ? "+" : ""}
           </span>
         </div>
@@ -485,7 +550,7 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
       </section>
 
       {/* Right Column: Transcript Reader & Team Dreaming Memory */}
-      <section aria-label="Memory and transcript reader" class="flex min-h-0 min-w-0 flex-col bg-canvas">
+      <section aria-label="Memory and transcript reader" class="flex min-h-0 min-w-0 flex-col bg-transparent">
         <Tabs
           value={rightView()}
           onValueChange={(next: string | null) => {
@@ -531,7 +596,7 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
                       <div class="min-w-0">
                         <h1 class="truncate text-title-md text-on-surface">{sess().title ?? sess().native_session_id}</h1>
                         <p class="mt-xs font-mono text-mono-xs tabular-nums text-ink-secondary">
-                          {sess().member_name ?? "Member"} · {sess().harness_kind} · inc {String(sess().incarnation_seq ?? 1)} · {sess().git_branch ?? "detached"}
+                          {sess().member_name ?? "Member"} · {profileLabel(sess().harness_kind)} · inc {String(sess().incarnation_seq ?? 1)} · {sess().git_branch ?? "detached"}
                         </p>
                       </div>
                       <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">{sess().outcome ?? "unknown"}</span>
@@ -558,8 +623,8 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
                     </Show>
 
                     <Show when={!props.loadingTurns} fallback={<p role="status" class="text-body-sm text-ink-secondary">Loading transcript…</p>}>
-                      <div class="flex flex-col gap-lg">
-                        <For each={visibleTurns()} fallback={<p class="text-body-sm text-ink-secondary">No visible turns under the current lens.</p>}>
+                      <div class="flex flex-col divide-y divide-hairline overflow-hidden rounded bg-surface milled-bevel dual-shadow">
+                        <For each={visibleTurns()} fallback={<p class="p-lg text-body-sm text-ink-secondary">No visible turns under the current lens.</p>}>
                           {(turn) => {
                             const highlighted = (): boolean => highlightTurn() === turn.turn_seq;
                             return (
@@ -568,29 +633,41 @@ export function SessionsMemoryView(props: SessionsMemoryViewProps): JSX.Element 
                                 tabindex={highlighted() ? -1 : undefined}
                                 data-highlighted={highlighted() ? "true" : "false"}
                                 class={[
-                                  "flex flex-col gap-xs rounded p-md outline-none focus:ring-2 focus:ring-primary",
-                                  highlighted() ? "bg-surface-float milled-bevel ring-1 ring-primary" : "bg-surface/60 border border-hairline",
+                                  "group flex flex-col gap-sm p-lg outline-none transition-colors duration-spring ease-spring focus:ring-2 focus:ring-inset focus:ring-primary",
+                                  highlighted() ? "bg-surface-float ring-1 ring-inset ring-primary/60" : "",
                                 ]}
                               >
                                 <div class="flex items-baseline justify-between gap-sm">
-                                  <div class="flex items-baseline gap-sm font-mono text-mono-xs tabular-nums">
-                                    <span class="font-semibold text-on-surface">
-                                      #{String(turn.turn_seq)} · {turn.role}
-                                    </span>
-                                    <Show when={turn.tool_name}>{(tool) => <span class="text-primary">{tool()}</span>}</Show>
+                                  <div class="flex min-w-0 items-baseline gap-sm">
+                                    <span class="text-label-sm font-semibold text-on-surface">{turnSpeakerLabel(turn, sess())}</span>
+                                    <Show when={turn.tool_name}>
+                                      {(tool) => <span class="font-mono text-mono-xs text-primary">{tool()}</span>}
+                                    </Show>
                                     <Show when={turn.is_imported_seed}>
-                                      <span class="text-ink-muted">imported seed</span>
+                                      <span class="font-mono text-mono-xs text-ink-muted">imported seed</span>
                                     </Show>
                                   </div>
-                                  <Show when={!turn.is_quarantined}>
-                                    <button
-                                      type="button"
-                                      class="min-h-8 rounded-xs px-sm font-mono text-mono-xs text-rose hover:bg-rose-tint"
-                                      onClick={() => props.onQuarantineTurn(turn)}
-                                    >
-                                      Quarantine
-                                    </button>
-                                  </Show>
+                                  <div class="flex shrink-0 items-center gap-sm">
+                                    <Show when={turn.occurred_at}>
+                                      {(at) => (
+                                        <time class="font-mono text-mono-xs tabular-nums text-ink-secondary" datetime={at()}>
+                                          {turnTimeFormat.format(new Date(at()))}
+                                        </time>
+                                      )}
+                                    </Show>
+                                    <Show when={lens() === "trace"}>
+                                      <span class="font-mono text-mono-xs tabular-nums text-ink-muted">#{String(turn.turn_seq)}</span>
+                                    </Show>
+                                    <Show when={!turn.is_quarantined}>
+                                      <button
+                                        type="button"
+                                        class="h-6 rounded-xs px-xs font-mono text-mono-xs text-ink-secondary opacity-0 transition-opacity duration-spring ease-spring hover:bg-rose-tint hover:text-rose focus:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+                                        onClick={() => props.onQuarantineTurn(turn)}
+                                      >
+                                        Quarantine
+                                      </button>
+                                    </Show>
+                                  </div>
                                 </div>
                                 <Show
                                   when={!turn.is_quarantined}

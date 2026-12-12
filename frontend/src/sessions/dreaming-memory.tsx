@@ -2,6 +2,8 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import type { MemoryNote, MemoryRevision } from "../lib/portal-schemas.ts";
 import { Markdown } from "../lib/safe-markdown.tsx";
+import { Popover, PopoverSurface, PopoverTrigger, createPopoverController } from "../primitives/popover.tsx";
+import { Icon } from "../shell/icons.tsx";
 
 export interface EditNotePayload {
   readonly title: string;
@@ -50,6 +52,7 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
   const [supersedeFor, setSupersedeFor] = createSignal<string | null>(null);
   const [supersedeTarget, setSupersedeTarget] = createSignal("");
   const [historyOpen, setHistoryOpen] = createSignal<Record<string, boolean>>({});
+  const [menuOpenNoteId, setMenuOpenNoteId] = createSignal<string | null>(null);
   const [loadedRevisions, setLoadedRevisions] = createSignal<Record<string, readonly MemoryRevision[]>>({});
   const [revisionsCursor, setRevisionsCursor] = createSignal<Record<string, string | null>>({});
   const [loadingRevisions, setLoadingRevisions] = createSignal<Record<string, boolean>>({});
@@ -180,7 +183,7 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
   };
 
   return (
-    <div class="mx-auto flex w-full max-w-[760px] flex-col gap-lg px-xl py-xl">
+    <div class="mx-auto flex w-full max-w-[740px] flex-col gap-lg px-xl py-xl">
       <div class="flex items-baseline justify-between gap-md border-b border-hairline pb-sm">
         <div>
           <h1 class="text-title-md text-on-surface">Distilled Engineering Memory</h1>
@@ -231,19 +234,18 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                         <span
                           class={[
                             "size-1.5 shrink-0 rounded-full",
-                            isConflict() ? "bg-amber jewel-amber" : "bg-emerald jewel-emerald",
+                            isConflict() ? "bg-amber jewel-amber" : "bg-emerald jewel-emerald breathe-pulse",
                           ]}
                           aria-hidden="true"
                         />
-                        <h2 class="truncate text-title-sm text-on-surface">{current()?.title ?? note.slug}</h2>
-                        <span class="rounded-xs bg-code-well px-xs py-0.5 font-mono text-mono-xs text-ink-secondary">{note.category}</span>
+                        <h2 class="text-title-sm text-on-surface">{current()?.title ?? note.slug}</h2>
                         <Show when={note.pinned}>
-                          <span class="rounded-xs bg-surface-float px-xs py-0.5 font-mono text-mono-xs text-primary milled-bevel">Pinned</span>
+                          <span class="shrink-0 font-mono text-mono-xs text-primary">Pinned</span>
                         </Show>
                       </div>
-                      <span class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">
-                        rev {String(current()?.revision ?? 1)} · v{String(note.lock_version ?? 1)} · {note.updated_at?.slice(0, 10) ?? ""}
-                      </span>
+                      <time class="shrink-0 font-mono text-mono-xs tabular-nums text-ink-secondary">
+                        {note.updated_at?.slice(0, 10) ?? ""}
+                      </time>
                     </div>
 
                     <Show
@@ -255,7 +257,7 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                           </Show>
                           <Show when={current()?.body_markdown}>
                             {(md) => (
-                              <div class="md-body rounded-sm bg-code-well/60 p-md text-body-sm text-on-surface/90">
+                              <div class="md-body text-body-sm text-ink-secondary">
                                 <Markdown source={md()} blockKey={`mem:${note.note_id}:${String(current()?.revision ?? 0)}`} />
                               </div>
                             )}
@@ -308,97 +310,127 @@ export function DreamingMemoryView(props: DreamingMemoryViewProps): JSX.Element 
                       </form>
                     </Show>
 
-                    {/* Clickable source-session citations */}
-                    <Show when={(current()?.citations.length ?? 0) > 0}>
-                      <div class="flex flex-wrap items-center gap-sm pt-xs">
-                        <For each={current()?.citations ?? []}>
-                          {(cite) => (
-                            <button
-                              type="button"
-                              class="inline-flex min-h-8 items-center gap-xs rounded-xs bg-code-well px-sm font-mono text-mono-xs tabular-nums text-primary hover:underline"
-                              onClick={() => props.onOpenCitation(cite.session_id, cite.incarnation_seq, cite.turn_seq)}
-                            >
-                              {cite.session_id.slice(0, 8)} #t{String(cite.turn_seq)} →
-                            </button>
-                          )}
-                        </For>
-                      </div>
-                    </Show>
-
                     {/* Conflict resolution for proposed_conflict proposals */}
                     <Show when={note.pending_proposals.length > 0}>
-                      <div class="flex flex-col gap-sm rounded-sm border border-hairline bg-amber-tint/70 p-md">
-                        <p class="font-mono text-mono-xs text-amber-ink">
-                          Conflict proposal awaiting human decision ({String(note.pending_proposals.length)})
-                        </p>
+                      <div class="flex flex-col gap-xs rounded-sm bg-amber-tint/70 px-md py-sm milled-bevel">
                         <For each={note.pending_proposals}>
                           {(proposal) => (
-                            <div class="flex flex-col gap-xs rounded-xs bg-surface p-sm milled-bevel">
-                              <div class="flex items-baseline justify-between gap-sm">
-                                <span class="text-label-sm font-semibold text-on-surface">
-                                  Rev {String(proposal.revision)} · {proposal.title}
+                            <div class="flex flex-wrap items-center justify-between gap-sm">
+                              <div class="flex min-w-0 items-center gap-sm">
+                                <span class="size-1.5 shrink-0 rounded-full bg-amber jewel-amber" aria-hidden="true" />
+                                <span class="truncate text-body-sm text-on-surface">
+                                  Conflict rev {String(proposal.revision)}: <span class="font-medium">{proposal.title}</span>
+                                  <Show when={proposal.summary_line}>{(s) => <span class="text-ink-secondary"> — {s()}</span>}</Show>
                                 </span>
-                                <div class="flex items-center gap-xs">
-                                  <button
-                                    type="button"
-                                    class="min-h-8 rounded-xs bg-primary px-sm text-label-xs font-semibold text-on-primary"
-                                    onClick={() => void decideRevision(note, proposal, "approve")}
-                                  >
-                                    Approve
-                                  </button>
-                                  <button
-                                    type="button"
-                                    class="min-h-8 rounded-xs bg-surface-float px-sm text-label-xs text-rose milled-bevel"
-                                    onClick={() => void decideRevision(note, proposal, "reject")}
-                                  >
-                                    Reject
-                                  </button>
-                                </div>
                               </div>
-                              <p class="text-body-sm text-ink-secondary">{proposal.summary_line}</p>
+                              <div class="flex shrink-0 items-center gap-xs">
+                                <button
+                                  type="button"
+                                  class="h-7 rounded-sm border border-hairline bg-surface px-sm text-label-xs text-on-surface transition-colors duration-spring ease-spring hover:text-primary"
+                                  onClick={() => void decideRevision(note, proposal, "approve")}
+                                >
+                                  Approve
+                                </button>
+                                <button
+                                  type="button"
+                                  class="h-7 rounded-sm border border-hairline bg-surface px-sm text-label-xs text-ink-secondary transition-colors duration-spring ease-spring hover:text-rose"
+                                  onClick={() => void decideRevision(note, proposal, "reject")}
+                                >
+                                  Reject
+                                </button>
+                              </div>
                             </div>
                           )}
                         </For>
                       </div>
                     </Show>
 
-                    {/* Footer controls: Pin, Edit, Supersede, On-demand Revision History */}
+                    {/* Single clean footer: source-session citation left, Verified/Conflict + quiet overflow menu right */}
                     <div class="flex flex-wrap items-center justify-between gap-sm pt-xs">
-                      <div class="flex flex-wrap items-center gap-xs">
-                        <button
-                          type="button"
-                          class="min-h-8 rounded-xs bg-surface-float px-sm text-label-xs text-on-surface milled-bevel hover:text-primary"
-                          onClick={() => void props.onPin(note, !note.pinned)}
+                      <div class="flex flex-wrap items-center gap-md">
+                        <Show
+                          when={(current()?.citations.length ?? 0) > 0}
+                          fallback={<span class="font-mono text-mono-xs text-ink-muted">{note.category.replaceAll("_", " ")}</span>}
                         >
-                          {note.pinned ? "Unpin" : "Pin"}
-                        </button>
-                        <button
-                          type="button"
-                          class="min-h-8 rounded-xs bg-surface-float px-sm text-label-xs text-on-surface milled-bevel hover:text-primary"
-                          onClick={() => startEdit(note)}
-                        >
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          class="min-h-8 rounded-xs bg-surface-float px-sm text-label-xs text-ink-secondary milled-bevel hover:text-on-surface"
-                          onClick={() => setSupersedeFor((cur) => (cur === note.note_id ? null : note.note_id))}
-                        >
-                          Supersede
-                        </button>
-                        <Show when={revCount() > 1}>
-                          <button
-                            type="button"
-                            class="min-h-8 rounded-xs px-sm font-mono text-mono-xs text-ink-secondary hover:text-on-surface"
-                            onClick={() => void toggleHistory(note)}
-                          >
-                            {historyOpen()[note.note_id] ? "Hide history" : `History (${String(revCount())})`}
-                          </button>
+                          <For each={current()?.citations ?? []}>
+                            {(cite, index) => (
+                              <button
+                                type="button"
+                                class="inline-flex items-center gap-xs font-mono text-mono-xs tabular-nums text-primary hover:underline"
+                                onClick={() => props.onOpenCitation(cite.session_id, cite.incarnation_seq, cite.turn_seq)}
+                              >
+                                <Show when={index() === 0 && (current()?.citations.length ?? 0) > 1}>
+                                  <span>{String(current()?.citations.length ?? 0)} source sessions ·</span>
+                                </Show>
+                                <span>{cite.session_id.slice(0, 8)} #t{String(cite.turn_seq)} →</span>
+                              </button>
+                            )}
+                          </For>
                         </Show>
                       </div>
-                      <span class={["font-mono text-mono-xs", isConflict() ? "text-amber-ink" : current()?.human_verified ? "text-emerald" : "text-ink-secondary"]}>
-                        {isConflict() ? "Conflict" : current()?.human_verified ? "Verified" : note.state}
-                      </span>
+                      <div class="flex items-center gap-sm">
+                        <span class={["font-mono text-mono-xs", isConflict() ? "text-amber-ink" : current()?.human_verified ? "text-emerald" : "text-ink-secondary"]}>
+                          {isConflict() ? "Conflict" : current()?.human_verified ? "Verified" : note.state}
+                        </span>
+                        <Popover
+                          controller={createPopoverController()}
+                          open={menuOpenNoteId() === note.note_id}
+                          onOpenChange={(next: boolean) => setMenuOpenNoteId(next ? note.note_id : null)}
+                        >
+                          <PopoverTrigger
+                            aria-label={`Actions for ${current()?.title ?? note.slug}`}
+                            class="inline-flex size-6 items-center justify-center rounded-xs text-ink-secondary transition-colors duration-spring ease-spring hover:bg-surface-float hover:text-on-surface"
+                          >
+                            <Icon name="moreHorizontal" size={14} />
+                          </PopoverTrigger>
+                          <PopoverSurface align="end" class="w-44 p-xs">
+                            <div class="flex flex-col gap-0.5">
+                              <button
+                                type="button"
+                                class="flex h-7 w-full items-center rounded-xs px-sm text-left text-label-sm text-on-surface hover:bg-surface"
+                                onClick={() => {
+                                  setMenuOpenNoteId(null);
+                                  void props.onPin(note, !note.pinned);
+                                }}
+                              >
+                                {note.pinned ? "Unpin" : "Pin"}
+                              </button>
+                              <button
+                                type="button"
+                                class="flex h-7 w-full items-center rounded-xs px-sm text-left text-label-sm text-on-surface hover:bg-surface"
+                                onClick={() => {
+                                  setMenuOpenNoteId(null);
+                                  startEdit(note);
+                                }}
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                class="flex h-7 w-full items-center rounded-xs px-sm text-left text-label-sm text-ink-secondary hover:bg-surface hover:text-on-surface"
+                                onClick={() => {
+                                  setMenuOpenNoteId(null);
+                                  setSupersedeFor((cur) => (cur === note.note_id ? null : note.note_id));
+                                }}
+                              >
+                                Supersede
+                              </button>
+                              <Show when={revCount() > 1}>
+                                <button
+                                  type="button"
+                                  class="flex h-7 w-full items-center justify-between rounded-xs px-sm text-left font-mono text-mono-xs text-ink-secondary hover:bg-surface hover:text-on-surface"
+                                  onClick={() => {
+                                    setMenuOpenNoteId(null);
+                                    void toggleHistory(note);
+                                  }}
+                                >
+                                  <span>{historyOpen()[note.note_id] ? "Hide history" : `History (${String(revCount())})`}</span>
+                                </button>
+                              </Show>
+                            </div>
+                          </PopoverSurface>
+                        </Popover>
+                      </div>
                     </div>
 
                     <Show when={supersedeFor() === note.note_id}>

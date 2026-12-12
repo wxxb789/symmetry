@@ -18,6 +18,8 @@ const PATHS = {
   pause: "M7 5v10M13 5v10",
   text: "M4 6V4h12v2M10 4v12M7.5 16h5",
   logOut: "M8 4H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3M12 7l3 3-3 3M15 10H8",
+  checkCircle: "M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM7 10.2l2 2 4-4.2",
+  moreHorizontal: "M5 10h.01M10 10h.01M15 10h.01",
 } as const;
 
 export type IconName = keyof typeof PATHS;

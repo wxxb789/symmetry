@@ -26,6 +26,7 @@ async function expectSignOut(stack: E2eStack, session: BrowserSession): Promise<
     (response) => response.request().method() === "POST" && pathnameOf(response.url()) === "/portal/api/logout",
     { timeout: LOGOUT_RESPONSE_MS },
   );
+  await session.page.getByRole("button", { name: /, account menu$/ }).click();
   await session.page.getByRole("button", { name: "Sign out" }).click();
   const response = await logout;
   check(response.status() === 204, `POST /portal/api/logout answered ${String(response.status())}, want 204`);
