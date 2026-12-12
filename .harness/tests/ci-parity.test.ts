@@ -9,8 +9,8 @@ import { verifyCiParity, verifyParsedCi, verifyWorkflowActionPins } from "../lib
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const CI = readFileSync(path.join(ROOT, ".github", "workflows", "ci.yml"), "utf8");
 const RELEASE = readFileSync(path.join(ROOT, ".github", "workflows", "release.yml"), "utf8");
-const CHECKOUT_PIN = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262";
-const UPLOAD_PIN = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02";
+const CHECKOUT_PIN = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+const UPLOAD_PIN = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9";
 
 interface CiJob {
   steps: Array<Record<string, unknown>>;
@@ -34,10 +34,10 @@ test("mutations that weaken CI wiring or unpin actions fail the parity proof", (
   const wrongGroup = CI.replace("--group hygiene", "--group release");
   assert.ok(verifyCiParity(wrongGroup, { groups: GROUPS }).some((finding) => finding.includes("invokes group release")));
 
-  const unpinnedCheckout = CI.replace(`${CHECKOUT_PIN} # v4`, "actions/checkout@v4");
+  const unpinnedCheckout = CI.replace(`${CHECKOUT_PIN} # v7.0.1`, "actions/checkout@v4");
   assert.ok(verifyCiParity(unpinnedCheckout, { groups: GROUPS }).some((finding) => finding.includes("uses unpinned action: actions/checkout@v4")));
 
-  const unpinnedRelease = RELEASE.replace(`${CHECKOUT_PIN} # v4`, "actions/checkout@v4");
+  const unpinnedRelease = RELEASE.replace(`${CHECKOUT_PIN} # v7.0.1`, "actions/checkout@v4");
   assert.ok(
     verifyWorkflowActionPins("release.yml", Bun.YAML.parse(unpinnedRelease)).some((finding) =>
       finding.includes("uses unpinned action: actions/checkout@v4"),
@@ -54,14 +54,14 @@ test("mutations that weaken CI wiring or unpin actions fail the parity proof", (
   assert.ok(verifyCiParity(upperFalse, { groups: GROUPS }).some((finding) => finding.includes("job daemon is conditional")));
 
   const disabledStep = CI.replace(
-    `      - uses: ${CHECKOUT_PIN} # v4\n`,
-    `      - uses: ${CHECKOUT_PIN} # v4\n        if: \${{ false }}\n`,
+    `      - uses: ${CHECKOUT_PIN} # v7.0.1\n`,
+    `      - uses: ${CHECKOUT_PIN} # v7.0.1\n        if: \${{ false }}\n`,
   );
   assert.ok(verifyCiParity(disabledStep, { groups: GROUPS }).some((finding) => finding.includes("is conditional")));
 
   const failureGatedCheckout = CI.replace(
-    `      - uses: ${CHECKOUT_PIN} # v4\n`,
-    `      - uses: ${CHECKOUT_PIN} # v4\n        if: failure()\n`,
+    `      - uses: ${CHECKOUT_PIN} # v7.0.1\n`,
+    `      - uses: ${CHECKOUT_PIN} # v7.0.1\n        if: failure()\n`,
   );
   assert.ok(verifyCiParity(failureGatedCheckout, { groups: GROUPS }).some((finding) => finding.includes("is conditional")));
 
@@ -73,8 +73,8 @@ test("mutations that weaken CI wiring or unpin actions fail the parity proof", (
   );
 
   const uploadWithRun = CI.replace(
-    `        uses: ${UPLOAD_PIN} # v4\n`,
-    `        uses: ${UPLOAD_PIN} # v4\n        run: echo restated\n`,
+    `        uses: ${UPLOAD_PIN} # v7.0.2\n`,
+    `        uses: ${UPLOAD_PIN} # v7.0.2\n        run: echo restated\n`,
   );
   assert.ok(
     verifyCiParity(uploadWithRun, { groups: GROUPS }).some((finding) =>
