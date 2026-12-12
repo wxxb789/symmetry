@@ -4,7 +4,11 @@ if System.get_env("PHX_SERVER") do
   config :symmetry_control, SymmetryControlWeb.Endpoint, server: true
 end
 
-config :symmetry_control, SymmetryControlWeb.Endpoint, http: [port: String.to_integer(System.get_env("PORT", "4000"))]
+config :symmetry_control, SymmetryControlWeb.Endpoint,
+  http: [
+    port: String.to_integer(System.get_env("PORT", "4000")),
+    ip: if(config_env() == :dev, do: {127, 0, 0, 1}, else: {0, 0, 0, 0})
+  ]
 
 if config_env() == :dev do
   config :symmetry_control, SymmetryControl.Repo,
@@ -19,6 +23,8 @@ blank_to_nil = fn
   nil -> nil
   value -> if String.trim(value) == "", do: nil, else: String.trim(value)
 end
+
+config :symmetry_control, :dns_cluster_query, blank_to_nil.(System.get_env("DNS_CLUSTER_QUERY")) || :ignore
 
 if config_env() == :prod do
   database_environment = %{

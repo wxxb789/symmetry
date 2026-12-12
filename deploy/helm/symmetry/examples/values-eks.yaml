@@ -1,0 +1,103 @@
+# AWS EKS: IRSA binds the ServiceAccount IAM role. Goal 0020's `aws` provider needs static
+# AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, which IRSA does not inject, so this overlay uses
+# `authProvider: token_file` instead: the IRSA-annotated ServiceAccount lets a native sidecar
+# (`sidecars` renders as an initContainer with restartPolicy: Always) call
+# `aws rds generate-db-auth-token` and refresh the RDS IAM token into a shared emptyDir file.
+# The sidecar's startupProbe gates the app and migration containers until the token exists.
+# No static database password is rendered.
+replicaCount: 2
+
+config:
+  publicOrigin: https://symmetry.eks.example.com
+  database:
+    host: symmetry.abc123xyz.us-east-1.rds.amazonaws.com
+    user: symmetry_control
+    sslMode: verify-full
+    sslCaFile: /etc/symmetry/postgres-ca/aws-root-ca.pem
+    caSecretName: symmetry-db-ca
+    caSecretKey: aws-root-ca.pem
+    authProvider: token_file
+    tokenFile: /var/run/secrets/aws/rds-token
+  entra:
+    tenantId: 11111111-2222-3333-4444-555555555555
+    clientId: 66666666-7777-8888-9999-000000000000
+    requiredGroupId: 77777777-8888-9999-0000-111111111111
+  cloaking:
+    primaryKeyId: eks-primary
+  webhooks:
+    trustedProxies: 10.0.0.0/8
+
+clustering:
+  enabled: true
+
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::111111111111:role/symmetry-control
+
+extraVolumes:
+  - name: rds-iam-token
+    emptyDir: {}
+
+extraVolumeMounts:
+  - name: rds-iam-token
+    mountPath: /var/run/secrets/aws
+    readOnly: true
+
+sidecars:
+  - name: rds-iam-token
+    image: amazon/aws-cli:2.17.0
+    restartPolicy: Always
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        token=/var/run/secrets/aws/rds-token
+        generate() {
+          aws rds generate-db-auth-token \
+            --hostname "$PGHOST" --port 5432 --username "$PGUSER" --region "$AWS_REGION" \
+            > "$token.tmp"
+          mv "$token.tmp" "$token"
+        }
+        until generate; do sleep 2; done
+        while sleep 240; do
+          generate || true
+        done
+    env:
+      - name: HOME
+        value: /tmp
+      - name: AWS_REGION
+        value: us-east-1
+      - name: PGHOST
+        value: symmetry.abc123xyz.us-east-1.rds.amazonaws.com
+      - name: PGUSER
+        value: symmetry_control
+    securityContext:
+      runAsNonRoot: true
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: ["ALL"]
+    startupProbe:
+      exec:
+        command: ["/bin/sh", "-c", "test -s /var/run/secrets/aws/rds-token"]
+      periodSeconds: 2
+      failureThreshold: 60
+    volumeMounts:
+      - name: rds-iam-token
+        mountPath: /var/run/secrets/aws
+
+ingress:
+  enabled: true
+  className: alb
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internal
+    alb.ingress.kubernetes.io/target-type: ip
+  hosts:
+    - host: symmetry.eks.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: symmetry-eks-tls
+      hosts:
+        - symmetry.eks.example.com

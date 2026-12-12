@@ -1,0 +1,50 @@
+# Azure AKS: Workload Identity federated credential mints the PostgreSQL 18 token.
+# Create the Secret `symmetry-control` through External Secrets (or the CSI driver) with
+# SECRET_KEY_BASE, SYMMETRY_CLOAK_PRIMARY_KEY and RELEASE_COOKIE; the database password
+# is never used.
+replicaCount: 2
+
+config:
+  publicOrigin: https://symmetry.aks.example.com
+  database:
+    host: symmetry-pg.postgres.database.azure.com
+    user: symmetry-control
+    sslMode: verify-full
+    sslCaFile: /etc/symmetry/postgres-ca/azure-root-ca.pem
+    caSecretName: symmetry-db-ca
+    caSecretKey: azure-root-ca.pem
+    authProvider: azure
+    azureTenantId: 11111111-2222-3333-4444-555555555555
+    azureClientId: 66666666-7777-8888-9999-000000000000
+    azureFederatedTokenFile: /var/run/secrets/azure/tokens/azure-identity-token
+  entra:
+    tenantId: 11111111-2222-3333-4444-555555555555
+    clientId: 66666666-7777-8888-9999-000000000000
+    requiredGroupId: 77777777-8888-9999-0000-111111111111
+  cloaking:
+    primaryKeyId: aks-primary
+  webhooks:
+    trustedProxies: 10.0.0.0/8
+
+clustering:
+  enabled: true
+
+serviceAccount:
+  annotations:
+    azure.workload.identity/client-id: 66666666-7777-8888-9999-000000000000
+
+podLabels:
+  azure.workload.identity/use: "true"
+
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: symmetry.aks.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: symmetry-aks-tls
+      hosts:
+        - symmetry.aks.example.com

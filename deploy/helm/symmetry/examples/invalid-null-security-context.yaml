@@ -1,0 +1,5 @@
+# Rejected: values.schema.json requires every pinned securityContext key. Setting a key to
+# null must fail closed instead of bypassing the non-root contract.
+securityContext:
+  runAsNonRoot: null
+  capabilities: null

@@ -1,0 +1,63 @@
+# Alibaba Cloud ACK: RRSA. The ack-pod-identity-webhook injects RAM credentials for pods that
+# opt in with `pod-identity.alibabacloud.com/injection: "on"` and resolve the role from the
+# `pod-identity.alibabacloud.com/role-name` ServiceAccount annotation. A projected OIDC token
+# volume with audience `sts.aliyuncs.com` is mounted as the explicit RRSA contract.
+# PostgreSQL 18 runs on ApsaraDB RDS with a static password from the external Secret and a
+# verified cloud root CA.
+replicaCount: 2
+
+config:
+  publicOrigin: https://symmetry.ack.example.com
+  database:
+    host: pgm-example.pg.rds.aliyuncs.com
+    user: symmetry_control
+    sslMode: verify-full
+    sslCaFile: /etc/symmetry/postgres-ca/aliyun-root-ca.pem
+    caSecretName: symmetry-db-ca
+    caSecretKey: aliyun-root-ca.pem
+    authProvider: static
+  entra:
+    tenantId: 11111111-2222-3333-4444-555555555555
+    clientId: 66666666-7777-8888-9999-000000000000
+    requiredGroupId: 77777777-8888-9999-0000-111111111111
+  cloaking:
+    primaryKeyId: ack-primary
+  webhooks:
+    trustedProxies: 10.0.0.0/8
+
+clustering:
+  enabled: true
+
+serviceAccount:
+  annotations:
+    pod-identity.alibabacloud.com/role-name: symmetry-control
+
+podLabels:
+  pod-identity.alibabacloud.com/injection: "on"
+
+extraVolumes:
+  - name: alibabacloud-oidc
+    projected:
+      sources:
+        - serviceAccountToken:
+            audience: sts.aliyuncs.com
+            expirationSeconds: 7200
+            path: token
+
+extraVolumeMounts:
+  - name: alibabacloud-oidc
+    mountPath: /var/run/secrets/tokens/alibabacloud
+    readOnly: true
+
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: symmetry.ack.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: symmetry-ack-tls
+      hosts:
+        - symmetry.ack.example.com

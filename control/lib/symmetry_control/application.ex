@@ -17,6 +17,7 @@ defmodule SymmetryControl.Application do
         SymmetryControl.DatabaseAuth.Cache,
         SymmetryControl.Repo,
         {Phoenix.PubSub, name: SymmetryControl.PubSub},
+        {DNSCluster, query: dns_cluster_query()},
         SymmetryControlWeb.Presence,
         SymmetryControl.Workrooms.ChunkTracker,
         SymmetryControl.Workrooms.ApprovalSweeper,
@@ -25,6 +26,11 @@ defmodule SymmetryControl.Application do
       ] ++ jwks_children() ++ [SymmetryControlWeb.Endpoint]
 
     Supervisor.start_link(children, strategy: :one_for_one, name: SymmetryControl.Supervisor)
+  end
+
+  # An unset query returns :ignore, so single-node boots start no child and never open epmd.
+  defp dns_cluster_query do
+    Application.get_env(:symmetry_control, :dns_cluster_query) || :ignore
   end
 
   defp validate_settings! do

@@ -1,0 +1,8 @@
+# Rejected: clustering.enabled requires secrets.releaseCookie so every replica shares one
+# Erlang distribution cookie.
+clustering:
+  enabled: true
+
+secrets:
+  existingSecret: symmetry-control
+  releaseCookie: ""
