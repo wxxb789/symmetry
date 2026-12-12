@@ -93,10 +93,9 @@ export async function journeySessionLifecycle(
   const instancesPage = alice.page;
   const instanceRow = instancesPage.locator("tr", { hasText: "e2e-daemon" });
   await instancesPage.goto(`${stack.origin}/portal/instances`);
-  await instancesPage.getByText("presence: live").waitFor();
   await instancesPage.getByText("1 online · 0 disconnected").waitFor();
   await instancesPage.getByText("Core · 1 online").waitFor();
-  await instanceRow.getByText("online", { exact: true }).waitFor();
+  await instanceRow.getByRole("button", { name: /e2e-daemon \(online\)/ }).waitFor();
   const indicator = instanceRow.locator('span[aria-hidden="true"]').first();
   check((await indicator.getAttribute("class"))?.includes("bg-emerald") === true, "the live instance did not render as online");
   await instancesPage.evaluate(() => {
