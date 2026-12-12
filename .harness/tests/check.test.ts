@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, test } from "bun:test";
 import { GROUPS, parseArgs } from "../check.ts";
-import { dockerProblem } from "../checks/containers.ts";
+import { dockerProblem } from "../lib/docker.ts";
 import daemonChecks from "../checks/daemon.ts";
 import hygieneChecks from "../checks/hygiene.ts";
 import { fetchWithTimeout, runSmokeRelease } from "../checks/smoke-release.ts";

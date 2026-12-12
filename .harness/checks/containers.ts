@@ -1,27 +1,9 @@
 import path from "node:path";
+import { dockerProblem } from "../lib/docker.ts";
 import { assertOk, MissingToolError } from "../lib/process.ts";
 import type { Check, HarnessContext } from "../lib/types.ts";
+import postgresTlsChecks from "./postgres-tls.ts";
 import { runSmokeRelease } from "./smoke-release.ts";
-
-const dockerProblemCache = new WeakMap<HarnessContext, Promise<string | null>>();
-
-export function dockerProblem(context: HarnessContext): Promise<string | null> {
-  const cached = dockerProblemCache.get(context);
-  if (cached) return cached;
-  const pending = (async (): Promise<string | null> => {
-    try {
-      const result = await context.run("docker", ["info", "--format", "{{.ServerVersion}}"], { timeoutMs: 30000 });
-      if (result.timedOut) return "docker daemon did not answer docker info";
-      if (result.code !== 0) return "docker daemon unavailable";
-      return null;
-    } catch (error) {
-      if (error instanceof MissingToolError) return "docker CLI not found";
-      throw error;
-    }
-  })();
-  dockerProblemCache.set(context, pending);
-  return pending;
-}
 
 const controlImage = (context: HarnessContext): string => context.env.SYMMETRY_CONTROL_IMAGE ?? "symmetry-control:ci";
 const daemonImage = (context: HarnessContext): string => context.env.SYMMETRY_DAEMON_IMAGE ?? "symmetryd:ci";
@@ -56,6 +38,7 @@ const checks: Check[] = [
       return { status: "PASS", detail: controlImage(context) };
     },
   },
+  ...postgresTlsChecks,
   {
     id: "containers.daemon-image",
     title: "build docker/daemon.Dockerfile",

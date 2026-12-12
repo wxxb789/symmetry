@@ -7,7 +7,28 @@ services:
       context: .
       dockerfile: docker/control.Dockerfile
     environment: &control_environment
-      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      DATABASE_URL: ${DATABASE_URL:-}
+      PGHOST: ${PGHOST:-}
+      PGPORT: ${PGPORT:-}
+      PGDATABASE: ${PGDATABASE:-}
+      PGUSER: ${PGUSER:-}
+      PGPASSWORD: ${PGPASSWORD:-}
+      PGSSLMODE: ${PGSSLMODE:-}
+      PGSSLROOTCERT: ${PGSSLROOTCERT:-}
+      SYMMETRY_DB_AUTH_PROVIDER: ${SYMMETRY_DB_AUTH_PROVIDER:-static}
+      SYMMETRY_DB_TOKEN_FILE: ${SYMMETRY_DB_TOKEN_FILE:-}
+      SYMMETRY_DB_TOKEN_URL: ${SYMMETRY_DB_TOKEN_URL:-}
+      SYMMETRY_DB_AZURE_TENANT_ID: ${SYMMETRY_DB_AZURE_TENANT_ID:-}
+      SYMMETRY_DB_AZURE_CLIENT_ID: ${SYMMETRY_DB_AZURE_CLIENT_ID:-}
+      SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE: ${SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE:-}
+      SYMMETRY_DB_AZURE_IMDS_URL: ${SYMMETRY_DB_AZURE_IMDS_URL:-}
+      SYMMETRY_DB_AZURE_AUTHORITY_URL: ${SYMMETRY_DB_AZURE_AUTHORITY_URL:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_SESSION_TOKEN: ${AWS_SESSION_TOKEN:-}
+      AWS_REGION: ${AWS_REGION:-}
+      SYMMETRY_DB_GCP_METADATA_URL: ${SYMMETRY_DB_GCP_METADATA_URL:-}
+      SYMMETRY_DB_GCP_SERVICE_ACCOUNT: ${SYMMETRY_DB_GCP_SERVICE_ACCOUNT:-}
       PHX_HOST: ${PHX_HOST:?PHX_HOST is required}
       PORT: "4000"
       SECRET_KEY_BASE: ${SECRET_KEY_BASE:?SECRET_KEY_BASE is required}
@@ -49,6 +70,11 @@ services:
     networks:
       - backend
       - database
+    volumes:
+      - type: bind
+        source: ${SYMMETRY_DB_CA_DIR:-./docker/postgres-ca}
+        target: /etc/symmetry/postgres-ca
+        read_only: true
     restart: "no"
 
   control:
@@ -65,6 +91,11 @@ services:
     networks:
       - backend
       - database
+    volumes:
+      - type: bind
+        source: ${SYMMETRY_DB_CA_DIR:-./docker/postgres-ca}
+        target: /etc/symmetry/postgres-ca
+        read_only: true
     restart: unless-stopped
 
   edge:

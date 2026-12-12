@@ -13,7 +13,8 @@ gap in [Goal `0019`](../goals/archive/0019-first-release-live-acceptance-and-tag
 
 - A Linux host with Docker Engine and Compose v2.
 - A PostgreSQL 18 database reachable from the Compose `database` network, with a role
-  and database for Symmetry.
+  and database for Symmetry. Managed deployments additionally need the provider's root
+  CA bundle (§4) and, for passwordless access, the provider identity settings (§4).
 - A DNS name (for example `symmetry.example.com`) and a TLS certificate/key for it.
 - An Entra App Registration created with the settings in §2.
 - The release tag or image version you intend to run, for example
@@ -60,7 +61,9 @@ Replace every placeholder. Required values:
 
 | Variable | Meaning |
 | --- | --- |
-| `DATABASE_URL` | PostgreSQL 18 URL, e.g. `postgresql://symmetry:<password>@db.internal:5432/symmetry_control` |
+| `DATABASE_URL` | PostgreSQL 18 URL, e.g. `postgresql://symmetry:<password>@db.internal:5432/symmetry_control`; or leave empty and set `PGHOST`/`PGDATABASE`/`PGUSER` (plus `PGPORT`, `PGPASSWORD`) |
+| `PGSSLMODE` | `disable`, `prefer`, `require`, `verify-ca`, or `verify-full`; production defaults to `verify-full` |
+| `PGSSLROOTCERT` | Container path of the cloud-provider root CA bundle; required by `verify-ca`/`verify-full` |
 | `PHX_HOST` | Public hostname, without scheme |
 | `SECRET_KEY_BASE` | Phoenix secret, at least 64 bytes: `openssl rand -base64 48` |
 | `SYMMETRY_PUBLIC_ORIGIN` | `https://<PHX_HOST>`; production refuses non-HTTPS |
@@ -79,7 +82,51 @@ Never set `SYMMETRY_DEV_AUTH_BYPASS` or `SYMMETRY_ALLOW_INSECURE_LOCAL_ORIGIN` i
 production. The release refuses to boot with a present dev bypass, blank Entra IDs, an
 insecure public origin, an unspecified Cloak key id, or a malformed key ring.
 
-## 4. Validate before starting
+
+## 4. Managed PostgreSQL 18 connection, TLS and identity
+
+The control plane accepts exactly one connection source. `DATABASE_URL` and the split
+`PGHOST`/`PGPORT`/`PGDATABASE`/`PGUSER`/`PGPASSWORD` variables cannot be combined, and
+contradictory TLS settings (`PGSSLMODE` vs. a URL `sslmode`, or two different CA paths)
+refuse to boot. `MIX_ENV=prod` refuses to start without one of the two sources; there is
+no implicit localhost fallback.
+
+TLS modes map directly to libpq semantics. `verify-ca` validates the certificate chain
+and deliberately skips hostname verification; `verify-full` additionally requires the
+server certificate to match the connection hostname. Both require a readable PEM CA
+bundle and never fall back to a weaker mode. The default mode in production is
+`verify-full`. URL TLS parameters are honored too:
+
+```sh
+DATABASE_URL='postgresql://symmetry:<password>@db.internal:5432/symmetry_control?sslmode=verify-full&sslrootcert=/etc/symmetry/postgres-ca/root.pem'
+```
+
+`compose.production.yaml` mounts `${SYMMETRY_DB_CA_DIR}` (default `./docker/postgres-ca`)
+read-only at `/etc/symmetry/postgres-ca`, so place the provider bundle there and point
+`PGSSLROOTCERT` at the container path. `control-migrate` uses the identical configuration,
+so migrations cannot bypass TLS or dynamic credentials.
+
+### Dynamic IAM / short-lived tokens
+
+Set `SYMMETRY_DB_AUTH_PROVIDER` to replace the static password with a token resolved
+before every connection attempt. Tokens are cached until five minutes before their
+advertised expiry, then refreshed, so pool churn and reconnects never reuse an expired
+credential and `control` never restarts for a rotation. A password embedded in
+`DATABASE_URL` is rejected while a dynamic provider is selected.
+
+| Provider | Target service | Required settings |
+| --- | --- | --- |
+| `azure` | Azure Database for PostgreSQL Flexible Server | `SYMMETRY_DB_AZURE_TENANT_ID`, `SYMMETRY_DB_AZURE_CLIENT_ID`; IMDS managed identity by default, or workload identity with `SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE`. The database role must be the Entra principal and the token audience is `https://ossrdbms-aad.database.windows.net`. |
+| `aws` | AWS RDS for PostgreSQL | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (and `AWS_SESSION_TOKEN` for temporary credentials). The database user must have `rds_iam`; the provider mints the 15-minute SigV4 token per connection. |
+| `gcp` | Google Cloud SQL for PostgreSQL | Cloud SQL IAM database authentication via the metadata server or a workload-identity sidecar. `SYMMETRY_DB_GCP_METADATA_URL` defaults to `http://metadata.google.internal`; `SYMMETRY_DB_GCP_SERVICE_ACCOUNT` defaults to `default`. |
+| `token_file` | Alibaba Cloud ApsaraDB RDS, Snowflake Postgres, refresh sidecars | `SYMMETRY_DB_TOKEN_FILE` names a file whose trimmed contents are the password. A JWT `exp` claim shortens the cache; a sidecar can rewrite the file in place. |
+| `http` | Internal token-refresh sidecars | `SYMMETRY_DB_TOKEN_URL` returns `{"access_token": "...", "expires_in": 3600}` (or `token`/`expires_on`). Response bodies are never logged. |
+
+Token acquisition and TLS failures fail closed with diagnostics that never print
+passwords, bearer tokens, private keys, or `DATABASE_URL` userinfo. The same applies to
+the migration container, which shares the runtime configuration path.
+
+## 5. Validate before starting
 
 ```sh
 docker compose -f compose.production.yaml --env-file .env.production config --quiet
@@ -98,7 +145,7 @@ The `control` image declares a `HEALTHCHECK` on `/healthz` at its `PORT` (defaul
 `edge` waits for `condition: service_healthy`, so `up -d` returns once the control plane answers
 the probe (allow roughly 40 s past boot) instead of serving `502` during startup.
 
-## 5. Start and verify
+## 6. Start and verify
 
 ```sh
 docker compose -f compose.production.yaml --env-file .env.production up -d --build
@@ -133,7 +180,7 @@ with the built Solid shell and all five edge security headers, and `/api/v1/*` r
 Open `https://<PHX_HOST>/portal`, complete the Entra PKCE sign-in, and enroll the first
 daemon with [`symmetryd-onboarding.md`](symmetryd-onboarding.md).
 
-## 6. Upgrade
+## 7. Upgrade
 
 1. Back up the PostgreSQL database and record the current image tag.
 2. Set `SYMMETRY_CONTROL_IMAGE` to the new tag, then run `docker compose pull control
@@ -142,12 +189,12 @@ daemon with [`symmetryd-onboarding.md`](symmetryd-onboarding.md).
    bumps (`v0.2.1`, ...); the image tag drops the leading `v`.
 3. `docker compose -f compose.production.yaml --env-file .env.production up -d`
    — the migration container applies the new migrations before `control` restarts.
-4. Re-run the §5 checks and one daemon `symmetryd status`.
+4. Re-run the §6 checks and one daemon `symmetryd status`.
 
 Migrations are forward-only. There is no supported downgrade path before the first
 tagged release; restoring the database backup is the rollback.
 
-## 7. Cloak key rotation
+## 8. Cloak key rotation
 
 `SYMMETRY_CLOAK_PRIMARY_KEY` / `_ID` decrypt team credentials; retired keys remain
 decrypt-only.
@@ -161,7 +208,7 @@ decrypt-only.
 
 The release refuses a mismatched id/key count or a key that does not decode to 32 bytes.
 
-## 8. Limits
+## 9. Limits
 
 - This topology is single-host Compose; it does not configure a managed database,
   backups, or log shipping.

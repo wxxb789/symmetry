@@ -10,6 +10,8 @@ const PRODUCTION_ENV: NodeJS.ProcessEnv = Object.freeze({
   SYMMETRY_PUBLIC_ORIGIN: "https://symmetry.example.test",
   SYMMETRY_CLOAK_PRIMARY_KEY_ID: "ci-key-1",
   SYMMETRY_CLOAK_PRIMARY_KEY: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+  DATABASE_URL: "postgresql://symmetry:ci-only-db-credential@db.example.test:5432/symmetry_control",
+  PGSSLMODE: "disable",
 });
 const RUN_EMPTY = ["run", "--no-start", "-e", ""];
 
