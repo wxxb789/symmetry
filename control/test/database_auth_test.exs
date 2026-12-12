@@ -68,6 +68,33 @@ defmodule SymmetryControl.DatabaseAuthTest do
       assert FakeTokenServer.state(server).hits == 2
     end
 
+    test "expired provider tokens are never cached" do
+      :persistent_term.put(@now_key, 1_700_000_000_000)
+      token = "expired-#{System.unique_integer([:positive])}"
+      server = FakeTokenServer.start(token: token, expires_in: nil, expires_on: 1)
+
+      auth = %{
+        provider: :http,
+        url: token_url(server),
+        clock: clock(),
+        refresh_margin_ms: 0
+      }
+
+      assert {:ok, ^token} = DatabaseAuth.token(:http, auth, [])
+
+      refute Enum.any?(:ets.tab2list(:symmetry_database_auth_cache), fn {_key, cached, _expires_at} ->
+               cached == token
+             end)
+
+      assert {:ok, ^token} = DatabaseAuth.token(:http, auth, [])
+      assert FakeTokenServer.state(server).hits == 2
+    end
+
+    test "the token cache is owned by the supervised cache process" do
+      assert :ets.info(:symmetry_database_auth_cache, :owner) ==
+               Process.whereis(SymmetryControl.DatabaseAuth.Cache)
+    end
+
     test "HTTP failures fail closed without response bodies" do
       server = FakeTokenServer.start(status: 500)
       assert {:error, "token endpoint returned HTTP 500"} = Http.fetch(%{provider: :http, url: token_url(server)}, [])
@@ -125,6 +152,7 @@ defmodule SymmetryControl.DatabaseAuthTest do
       assert {:ok, %{token: "azure-mi-token"}} = Azure.fetch(workload, [])
       state = FakeTokenServer.state(server)
       assert state.last_path == "/tenant-id/oauth2/v2.0/token"
+      assert Enum.count(state.last_headers, fn {name, _value} -> name == "content-type" end) == 1
       body = URI.decode_query(state.last_body)
       assert body["client_assertion"] == "assertion-token"
       assert body["grant_type"] == "client_credentials"
@@ -132,6 +160,9 @@ defmodule SymmetryControl.DatabaseAuthTest do
 
       assert {:error, "Azure federated token file is unreadable"} =
                Azure.fetch(%{workload | federated_token_file: "/nonexistent/assertion"}, [])
+
+      assert {:error, "Azure tenant id contains unsupported characters"} =
+               Azure.fetch(%{workload | tenant_id: "tenant/../escape"}, [])
     end
 
     test "GCP metadata tokens include the metadata flavor header" do
@@ -229,6 +260,36 @@ defmodule SymmetryControl.DatabaseAuthTest do
       assert String.starts_with?(token_a, "db-a.rds.amazonaws.com:5432/?")
       assert String.starts_with?(token_b, "db-b.rds.amazonaws.com:5432/?")
       assert token_a != token_b
+    end
+
+    test "AWS cache entries follow rotated environment credentials" do
+      :persistent_term.put(@now_key, 1_700_000_000_000)
+      names = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"]
+      previous = Enum.map(names, fn name -> {name, System.get_env(name)} end)
+
+      on_exit(fn ->
+        Enum.each(previous, fn
+          {name, nil} -> System.delete_env(name)
+          {name, value} -> System.put_env(name, value)
+        end)
+      end)
+
+      System.put_env("AWS_ACCESS_KEY_ID", "AKIAONE")
+      System.put_env("AWS_SECRET_ACCESS_KEY", "secret-one")
+      System.delete_env("AWS_SESSION_TOKEN")
+
+      auth = %{provider: :aws, region: "us-east-1", clock: clock()}
+      connection = [hostname: "db.rds.amazonaws.com", port: 5432, username: "symmetry"]
+
+      assert {:ok, first} = DatabaseAuth.token(:aws, auth, connection)
+      assert first =~ "AKIAONE"
+
+      System.put_env("AWS_ACCESS_KEY_ID", "AKIATWO")
+      System.put_env("AWS_SECRET_ACCESS_KEY", "secret-two")
+
+      assert {:ok, second} = DatabaseAuth.token(:aws, auth, connection)
+      assert second =~ "AKIATWO"
+      refute first == second
     end
 
     test "missing credentials and unresolved hosts fail closed without secrets" do
@@ -430,6 +491,13 @@ defmodule SymmetryControl.DatabaseAuthTest do
       :persistent_term.put(@now_key, 1_000_000)
       server = FakeTokenServer.start(token: token_one, expires_in: 60)
 
+      auth = %{
+        provider: :http,
+        url: token_url(server),
+        clock: clock(),
+        refresh_margin_ms: 0
+      }
+
       repo_options =
         Keyword.take(config, [:hostname, :port, :database]) ++
           [
@@ -437,19 +505,7 @@ defmodule SymmetryControl.DatabaseAuthTest do
             password: nil,
             pool_size: 2,
             log: false,
-            configure:
-              {DatabaseConnection, :configure,
-               [
-                 %{
-                   tls: nil,
-                   auth: %{
-                     provider: :http,
-                     url: token_url(server),
-                     clock: clock(),
-                     refresh_margin_ms: 0
-                   }
-                 }
-               ]}
+            configure: {DatabaseConnection, :configure, [%{tls: nil, auth: auth}]}
           ]
 
       Application.put_env(:symmetry_control, ReleaseProbeRepo, repo_options)
@@ -463,6 +519,9 @@ defmodule SymmetryControl.DatabaseAuthTest do
       Postgrex.query!(admin, "ALTER ROLE #{role} PASSWORD '#{token_two}'", [])
       FakeTokenServer.update(server, &%{&1 | token: token_two})
       :persistent_term.put(@now_key, 1_060_001)
+
+      assert {:ok, ^token_two} =
+               DatabaseAuth.token(:http, auth, hostname: config[:hostname], port: config[:port], username: role)
 
       SQL.disconnect_all(ReleaseProbeRepo, 0)
 

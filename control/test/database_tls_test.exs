@@ -14,14 +14,39 @@ defmodule SymmetryControl.DatabaseTlsTest do
     %{certificates: TlsFixtures.certificates()}
   end
 
-  test "verify-full accepts a matching CA and hostname over SSLRequest", %{certificates: certs} do
+  test "verify-full sends DNS SNI and accepts a matching CA and hostname", %{certificates: certs} do
+    server = SslRequestServer.start(certs.server.cert, certs.server.key, accepts: 1)
+    on_exit(fn -> SslRequestServer.stop(server) end)
+
+    options = resolved(server.port, "localhost", "verify-full", certs.trusted_ca)
+
+    assert {:ok, _socket} = handshake(server.port, options[:ssl])
+    assert_receive {:sni, "localhost"}, 1_000
+    assert {:ok, _ssl_socket} = await_handshake(server)
+  end
+
+  test "verify-full omits SNI for IP literals and verifies the certificate IP SAN", %{certificates: certs} do
     server = SslRequestServer.start(certs.server.cert, certs.server.key, accepts: 1)
     on_exit(fn -> SslRequestServer.stop(server) end)
 
     options = resolved(server.port, "127.0.0.1", "verify-full", certs.trusted_ca)
+    assert options[:ssl][:server_name_indication] == :disable
 
     assert {:ok, _socket} = handshake(server.port, options[:ssl])
+    refute_receive {:sni, _name}, 100
     assert {:ok, _ssl_socket} = await_handshake(server)
+  end
+
+  test "verify-full rejects a certificate for another IP SAN without SNI", %{certificates: certs} do
+    server = SslRequestServer.start(certs.server.cert, certs.server.key, accepts: 1)
+    on_exit(fn -> SslRequestServer.stop(server) end)
+
+    options = resolved(server.port, "127.0.0.2", "verify-full", certs.trusted_ca)
+    assert options[:ssl][:server_name_indication] == :disable
+
+    assert {:error, _reason} = handshake(server.port, options[:ssl])
+    refute_receive {:sni, _name}, 100
+    assert {:error, _reason} = await_handshake(server)
   end
 
   test "verify-full rejects a certificate for another hostname", %{certificates: certs} do
@@ -33,12 +58,26 @@ defmodule SymmetryControl.DatabaseTlsTest do
     assert {:error, _reason} = await_handshake(server)
   end
 
-  test "verify-ca accepts the same certificate because hostname verification is disabled", %{certificates: certs} do
+  test "verify-ca accepts a mismatched certificate because hostname verification is disabled", %{certificates: certs} do
     server = SslRequestServer.start(certs.mismatched.cert, certs.mismatched.key, accepts: 1)
     on_exit(fn -> SslRequestServer.stop(server) end)
 
     options = resolved(server.port, "127.0.0.1", "verify-ca", certs.trusted_ca)
+    assert options[:ssl][:server_name_indication] == :disable
     assert {:ok, _socket} = handshake(server.port, options[:ssl])
+    refute_receive {:sni, _name}, 100
+    assert {:ok, _ssl_socket} = await_handshake(server)
+  end
+
+  test "verify-ca keeps DNS SNI while ignoring the certificate hostname", %{certificates: certs} do
+    server = SslRequestServer.start(certs.mismatched.cert, certs.mismatched.key, accepts: 1)
+    on_exit(fn -> SslRequestServer.stop(server) end)
+
+    options = resolved(server.port, "localhost", "verify-ca", certs.trusted_ca)
+    assert options[:ssl][:server_name_indication] == ~c"localhost"
+
+    assert {:ok, _socket} = handshake(server.port, options[:ssl])
+    assert_receive {:sni, "localhost"}, 1_000
     assert {:ok, _ssl_socket} = await_handshake(server)
   end
 
@@ -66,7 +105,9 @@ defmodule SymmetryControl.DatabaseTlsTest do
     plain = SslRequestServer.start(certs.server.cert, certs.server.key, reply: :plain, accepts: 1)
     on_exit(fn -> SslRequestServer.stop(plain) end)
 
-    plain_options = resolved(plain.port, "127.0.0.1", "prefer", nil)
+    plain_options =
+      resolved(plain.port, "127.0.0.1", "prefer", nil) ++
+        [connect_timeout: 5_000, socket_options: [:inet]]
 
     updated =
       DatabaseConnection.configure(plain_options, %{
@@ -79,7 +120,9 @@ defmodule SymmetryControl.DatabaseTlsTest do
     tls = SslRequestServer.start(certs.server.cert, certs.server.key, reply: :ssl, accepts: 2)
     on_exit(fn -> SslRequestServer.stop(tls) end)
 
-    tls_options = resolved(tls.port, "127.0.0.1", "prefer", nil)
+    tls_options =
+      resolved(tls.port, "127.0.0.1", "prefer", nil) ++
+        [connect_timeout: 5_000, socket_options: [:inet]]
 
     kept =
       DatabaseConnection.configure(tls_options, %{
@@ -114,6 +157,7 @@ defmodule SymmetryControl.DatabaseTlsTest do
         Supervisor.stop(pool)
       end)
 
+    assert log != ""
     refute log =~ @password
   end
 

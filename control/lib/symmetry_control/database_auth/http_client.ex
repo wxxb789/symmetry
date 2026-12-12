@@ -17,7 +17,7 @@ defmodule SymmetryControl.DatabaseAuth.HttpClient do
   @spec post_form_json(String.t(), [{String.t(), String.t()}], [{String.t(), String.t()}]) ::
           {:ok, map()} | {:error, String.t()}
   def post_form_json(url, fields, headers) do
-    request(:post, url, URI.encode_query(fields), [{"content-type", "application/x-www-form-urlencoded"} | headers])
+    request(:post, url, URI.encode_query(fields), headers)
   end
 
   defp request(method, url, body, headers) do

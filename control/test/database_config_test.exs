@@ -3,6 +3,7 @@ defmodule SymmetryControl.DatabaseConfigTest do
 
   alias SymmetryControl.DatabaseConfig
   alias SymmetryControl.DatabaseConfig.Error
+  alias SymmetryControl.TestSupport.TlsFixtures
 
   @password "db-config-password"
   @secret "db-config-secret-value"
@@ -10,16 +11,30 @@ defmodule SymmetryControl.DatabaseConfigTest do
   setup do
     directory = Path.join(System.tmp_dir!(), "db-config-#{System.unique_integer([:positive])}")
     File.mkdir_p!(directory)
-    ca = Path.join(directory, "ca.pem")
-    File.write!(ca, "-----BEGIN CERTIFICATE-----\nZHVtbXk=\n-----END CERTIFICATE-----\n")
+    ca = TlsFixtures.certificates().trusted_ca
     empty = Path.join(directory, "empty.pem")
     File.write!(empty, "")
     not_pem = Path.join(directory, "not-a-cert.pem")
     File.write!(not_pem, "not a certificate\n")
+    malformed = Path.join(directory, "malformed.pem")
+    File.write!(malformed, "-----BEGIN CERTIFICATE-----\n!!!!not-base64!!!!\n-----END CERTIFICATE-----\n")
+    corrupt = Path.join(directory, "corrupt.pem")
+    File.write!(corrupt, "-----BEGIN CERTIFICATE-----\nZHVtbXk=\n-----END CERTIFICATE-----\n")
     token_file = Path.join(directory, "token")
     File.write!(token_file, "token-value\n")
+    empty_token_file = Path.join(directory, "empty-token")
+    File.write!(empty_token_file, "  \n")
     on_exit(fn -> File.rm_rf(directory) end)
-    {:ok, ca: ca, empty_ca: empty, not_pem_ca: not_pem, token_file: token_file, directory: directory}
+
+    {:ok,
+     ca: ca,
+     empty_ca: empty,
+     not_pem_ca: not_pem,
+     malformed_ca: malformed,
+     corrupt_ca: corrupt,
+     token_file: token_file,
+     empty_token_file: empty_token_file,
+     directory: directory}
   end
 
   defp resolve(environment, config_env \\ :prod), do: DatabaseConfig.repo_options(environment, config_env)
@@ -121,7 +136,9 @@ defmodule SymmetryControl.DatabaseConfigTest do
         "postgresql://user:#{@password}@/internal",
         "postgresql://user:#{@password}@db/two/segments",
         "postgresql://user:#{@password}@db:0/internal",
+        "postgresql://user:#{@password}@db:notaport/internal",
         "postgresql://user:#{@password}@db/internal?ssl=true",
+        "postgresql://user:#{@password}@db/internal#fragment",
         "postgresql://user:%ZZ@db/internal",
         "postgresql://[::1/internal"
       ]
@@ -155,6 +172,17 @@ defmodule SymmetryControl.DatabaseConfigTest do
         resolve(url_options("postgresql://user:#{@password}@db/db?sslmode=disable&timeout=-1"))
       end
     end
+
+    test "blank TLS URL query parameters fail closed" do
+      for query <- ["sslmode=", "sslrootcert=", "sslmode=%20"] do
+        error =
+          assert_raise Error, ~r/query parameter .* must not be blank/, fn ->
+            resolve(url_options("postgresql://user:#{@password}@db/db?#{query}"))
+          end
+
+        refute error.message =~ @password
+      end
+    end
   end
 
   describe "TLS modes" do
@@ -184,10 +212,11 @@ defmodule SymmetryControl.DatabaseConfigTest do
       assert ssl[:server_name_indication] == ~c"db.internal"
       assert [match_fun: fun] = ssl[:customize_hostname_check]
       assert is_function(fun, 2)
+      refute Keyword.has_key?(ssl, :verify_fun)
       assert options[:configure] == nil
     end
 
-    test "verify-ca verifies the chain and disables hostname verification", %{ca: ca} do
+    test "verify-ca keeps SNI for DNS hosts and disables hostname matching", %{ca: ca} do
       options =
         resolve(
           url_options("postgresql://user:#{@password}@db.internal/db", %{
@@ -199,8 +228,37 @@ defmodule SymmetryControl.DatabaseConfigTest do
       ssl = options[:ssl]
       assert ssl[:verify] == :verify_peer
       assert ssl[:cacertfile] == ca
-      assert ssl[:server_name_indication] == :disable
-      refute Keyword.has_key?(ssl, :customize_hostname_check)
+      assert ssl[:server_name_indication] == ~c"db.internal"
+      assert [match_fun: fun] = ssl[:customize_hostname_check]
+      assert is_function(fun, 2)
+      refute Keyword.has_key?(ssl, :verify_fun)
+    end
+
+    test "IP literals omit SNI while still verifying the certificate IP SAN", %{ca: ca} do
+      verify_ca =
+        resolve(
+          url_options("postgresql://user:#{@password}@127.0.0.1/db", %{
+            "PGSSLMODE" => "verify-ca",
+            "PGSSLROOTCERT" => ca
+          })
+        )
+
+      assert verify_ca[:ssl][:server_name_indication] == :disable
+      assert [match_fun: ca_matcher] = verify_ca[:ssl][:customize_hostname_check]
+      assert is_function(ca_matcher, 2)
+      refute Keyword.has_key?(verify_ca[:ssl], :verify_fun)
+
+      verify_full =
+        resolve(
+          url_options("postgresql://user:#{@password}@127.0.0.1/db", %{
+            "PGSSLMODE" => "verify-full",
+            "PGSSLROOTCERT" => ca
+          })
+        )
+
+      assert verify_full[:ssl][:server_name_indication] == :disable
+      assert {fun, {127, 0, 0, 1}} = Keyword.fetch!(verify_full[:ssl], :verify_fun)
+      assert is_function(fun, 3)
     end
 
     test "require and prefer do not verify certificates, and prefer always installs the probe", %{ca: _ca} do
@@ -229,6 +287,8 @@ defmodule SymmetryControl.DatabaseConfigTest do
       ca: ca,
       empty_ca: empty_ca,
       not_pem_ca: not_pem_ca,
+      malformed_ca: malformed_ca,
+      corrupt_ca: corrupt_ca,
       directory: directory
     } do
       missing = Path.join(directory, "missing.pem")
@@ -238,6 +298,8 @@ defmodule SymmetryControl.DatabaseConfigTest do
             {"verify-full", missing, ~r/not a readable, non-empty PEM bundle/},
             {"verify-full", empty_ca, ~r/not a readable, non-empty PEM bundle/},
             {"verify-full", not_pem_ca, ~r/does not contain any PEM-encoded X\.509 certificates/},
+            {"verify-full", malformed_ca, ~r/does not contain any PEM-encoded X\.509 certificates/},
+            {"verify-full", corrupt_ca, ~r/does not contain any PEM-encoded X\.509 certificates/},
             {"require", ca, ~r/PGSSLROOTCERT is only valid with PGSSLMODE verify-ca or verify-full/}
           ] do
         assert_raise Error, message, fn ->
@@ -274,9 +336,12 @@ defmodule SymmetryControl.DatabaseConfigTest do
     test "two different CA paths are rejected", %{ca: ca, empty_ca: empty_ca} do
       assert_raise Error, ~r/PGSSLROOTCERT and the DATABASE_URL sslrootcert query parameter disagree/, fn ->
         resolve(
-          url_options("postgresql://user:#{@password}@db.internal/db?sslmode=verify-full&sslrootcert=#{ca}", %{
-            "PGSSLROOTCERT" => empty_ca
-          })
+          url_options(
+            "postgresql://user:#{@password}@db.internal/db?sslmode=verify-full&sslrootcert=#{URI.encode_www_form(ca)}",
+            %{
+              "PGSSLROOTCERT" => empty_ca
+            }
+          )
         )
       end
     end
@@ -353,7 +418,7 @@ defmodule SymmetryControl.DatabaseConfigTest do
       end
     end
 
-    test "token file and HTTP resources are validated" do
+    test "token file and HTTP resources are validated", %{empty_token_file: empty_token_file} do
       assert_raise Error, ~r/SYMMETRY_DB_TOKEN_FILE is not a readable file/, fn ->
         resolve(
           url_options("postgresql://user@db.internal/db?sslmode=disable", %{
@@ -363,11 +428,29 @@ defmodule SymmetryControl.DatabaseConfigTest do
         )
       end
 
+      assert_raise Error, ~r/SYMMETRY_DB_TOKEN_FILE is empty/, fn ->
+        resolve(
+          url_options("postgresql://user@db.internal/db?sslmode=disable", %{
+            "SYMMETRY_DB_AUTH_PROVIDER" => "token_file",
+            "SYMMETRY_DB_TOKEN_FILE" => empty_token_file
+          })
+        )
+      end
+
       assert_raise Error, ~r/SYMMETRY_DB_TOKEN_URL must be an http or https URL/, fn ->
         resolve(
           url_options("postgresql://user@db.internal/db?sslmode=disable", %{
             "SYMMETRY_DB_AUTH_PROVIDER" => "http",
             "SYMMETRY_DB_TOKEN_URL" => "ftp://tokens"
+          })
+        )
+      end
+
+      assert_raise Error, ~r/SYMMETRY_DB_TOKEN_URL must be an http or https URL/, fn ->
+        resolve(
+          url_options("postgresql://user@db.internal/db?sslmode=disable", %{
+            "SYMMETRY_DB_AUTH_PROVIDER" => "http",
+            "SYMMETRY_DB_TOKEN_URL" => "http://127.0.0.1:notaport/token"
           })
         )
       end
@@ -411,17 +494,69 @@ defmodule SymmetryControl.DatabaseConfigTest do
         )
       end
 
-      options =
+      assert_raise Error, ~r/SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE is empty/, fn ->
+        empty_assertion = Path.join(directory, "empty-assertion")
+        File.write!(empty_assertion, " \n")
+
         resolve(
           Map.merge(base, %{
             "SYMMETRY_DB_AZURE_TENANT_ID" => "tenant",
-            "SYMMETRY_DB_AZURE_CLIENT_ID" => "client"
+            "SYMMETRY_DB_AZURE_CLIENT_ID" => "client",
+            "SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE" => empty_assertion
+          })
+        )
+      end
+
+      assert_raise Error, ~r/SYMMETRY_DB_AZURE_TENANT_ID contains unsupported characters/, fn ->
+        resolve(
+          Map.merge(base, %{
+            "SYMMETRY_DB_AZURE_TENANT_ID" => "tenant/../escape",
+            "SYMMETRY_DB_AZURE_CLIENT_ID" => "client",
+            "SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE" => assertion_file
+          })
+        )
+      end
+
+      assert_raise Error, ~r/SYMMETRY_DB_AZURE_TENANT_ID requires SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE/, fn ->
+        resolve(Map.put(base, "SYMMETRY_DB_AZURE_TENANT_ID", "tenant"))
+      end
+
+      assert_raise Error, ~r/SYMMETRY_DB_AZURE_AUTHORITY_URL requires SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE/, fn ->
+        resolve(Map.put(base, "SYMMETRY_DB_AZURE_AUTHORITY_URL", "https://login.example.test"))
+      end
+
+      assert_raise Error, ~r/SYMMETRY_DB_AZURE_IMDS_URL is only valid for Azure managed identity/, fn ->
+        resolve(
+          Map.merge(base, %{
+            "SYMMETRY_DB_AZURE_TENANT_ID" => "tenant",
+            "SYMMETRY_DB_AZURE_CLIENT_ID" => "client",
+            "SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE" => assertion_file,
+            "SYMMETRY_DB_AZURE_IMDS_URL" => "http://127.0.0.1:8080"
+          })
+        )
+      end
+
+      user_assigned =
+        resolve(Map.put(base, "SYMMETRY_DB_AZURE_CLIENT_ID", "client"))
+
+      {_, _, [user_assigned_config]} = Keyword.fetch!(user_assigned, :configure)
+      assert user_assigned_config.auth.provider == :azure
+      assert user_assigned_config.auth.client_id == "client"
+      assert user_assigned_config.auth.tenant_id == nil
+
+      workload =
+        resolve(
+          Map.merge(base, %{
+            "SYMMETRY_DB_AZURE_TENANT_ID" => "tenant",
+            "SYMMETRY_DB_AZURE_CLIENT_ID" => "client",
+            "SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE" => assertion_file,
+            "SYMMETRY_DB_AZURE_AUTHORITY_URL" => "https://login.example.test"
           })
         )
 
-      {_, _, [config]} = Keyword.fetch!(options, :configure)
-      assert config.auth.provider == :azure
-      assert config.auth.client_id == "client"
+      {_, _, [workload_config]} = Keyword.fetch!(workload, :configure)
+      assert workload_config.auth.tenant_id == "tenant"
+      assert workload_config.auth.federated_token_file == assertion_file
     end
 
     test "aws requires region and credentials" do
@@ -470,10 +605,32 @@ defmodule SymmetryControl.DatabaseConfigTest do
         )
 
       description = DatabaseConfig.describe(options)
-      assert description =~ "tls=verify_full"
+      assert description =~ "tls=verify-full"
       assert description =~ "auth=http"
       refute description =~ @password
       refute description =~ @secret
+    end
+
+    test "describe uses PGSSLMODE labels for verify-ca and verify-full", %{ca: ca} do
+      verify_ca =
+        resolve(
+          url_options("postgresql://user:#{@password}@db.internal/db", %{
+            "PGSSLMODE" => "verify-ca",
+            "PGSSLROOTCERT" => ca
+          })
+        )
+
+      assert DatabaseConfig.describe(verify_ca) =~ "tls=verify-ca"
+
+      verify_full =
+        resolve(
+          url_options("postgresql://user:#{@password}@127.0.0.1/db", %{
+            "PGSSLMODE" => "verify-full",
+            "PGSSLROOTCERT" => ca
+          })
+        )
+
+      assert DatabaseConfig.describe(verify_full) =~ "tls=verify-full"
     end
 
     test "resolved options keep static passwords out of describe", %{ca: _ca} do

@@ -112,6 +112,10 @@ defmodule SymmetryControl.DatabaseConfig do
       fail!("DATABASE_URL must name a host")
     end
 
+    if info.fragment != nil do
+      fail!("DATABASE_URL must not contain a fragment")
+    end
+
     if is_nil(info.path) or not Regex.match?(~r{^/[^/]+$}, info.path) do
       fail!("DATABASE_URL must name exactly one database in its path")
     end
@@ -143,9 +147,10 @@ defmodule SymmetryControl.DatabaseConfig do
   end
 
   defp parse_url!(url) do
-    URI.parse(url)
-  rescue
-    _error -> fail!("DATABASE_URL is malformed")
+    case URI.new(url) do
+      {:ok, info} -> info
+      {:error, _reason} -> fail!("DATABASE_URL is malformed")
+    end
   end
 
   defp decode!(value) do
@@ -184,10 +189,10 @@ defmodule SymmetryControl.DatabaseConfig do
 
         case key do
           "sslmode" ->
-            {extra, %{ssl | sslmode: value}, seen}
+            {extra, %{ssl | sslmode: query_value!(key, value)}, seen}
 
           "sslrootcert" ->
-            {extra, %{ssl | sslrootcert: value}, seen}
+            {extra, %{ssl | sslrootcert: query_value!(key, value)}, seen}
 
           "ssl" ->
             fail!("DATABASE_URL must use the standard sslmode query parameter instead of ssl")
@@ -201,6 +206,13 @@ defmodule SymmetryControl.DatabaseConfig do
       end)
 
     {Enum.reverse(extra), ssl}
+  end
+
+  defp query_value!(key, value) do
+    case String.trim(value) do
+      "" -> fail!("DATABASE_URL query parameter #{key} must not be blank")
+      trimmed -> trimmed
+    end
   end
 
   defp integer!(key, value) do
@@ -290,7 +302,7 @@ defmodule SymmetryControl.DatabaseConfig do
   defp validate_pem_ca!(path) do
     case File.read(path) do
       {:ok, pem} when byte_size(pem) > 0 ->
-        if Enum.any?(:public_key.pem_decode(pem), &match?({:Certificate, _der, :not_encrypted}, &1)) do
+        if decodable_certificate?(pem) do
           :ok
         else
           fail!("PGSSLROOTCERT does not contain any PEM-encoded X.509 certificates")
@@ -299,6 +311,26 @@ defmodule SymmetryControl.DatabaseConfig do
       _ ->
         fail!("PGSSLROOTCERT is not a readable, non-empty PEM bundle")
     end
+  end
+
+  defp decodable_certificate?(pem) do
+    pem
+    |> :public_key.pem_decode()
+    |> Enum.any?(fn
+      {:Certificate, der, :not_encrypted} -> decodes_as_certificate?(der)
+      _other -> false
+    end)
+  rescue
+    _error -> false
+  end
+
+  defp decodes_as_certificate?(der) do
+    case :public_key.pkix_decode_cert(der, :otp) do
+      certificate when is_tuple(certificate) -> true
+      _other -> false
+    end
+  rescue
+    _error -> false
   end
 
   defp invalid_mode_message(mode_name) do
@@ -361,11 +393,7 @@ defmodule SymmetryControl.DatabaseConfig do
   defp token_file!(connection, env) do
     reject_url_password!(connection, "token_file")
     path = required!(env, "SYMMETRY_DB_TOKEN_FILE", "a PostgreSQL token file")
-
-    case File.read(path) do
-      {:ok, _token} -> :ok
-      {:error, _reason} -> fail!("SYMMETRY_DB_TOKEN_FILE is not a readable file")
-    end
+    secret_file!(path, "SYMMETRY_DB_TOKEN_FILE")
 
     %{provider: :token_file, path: path}
   end
@@ -382,18 +410,41 @@ defmodule SymmetryControl.DatabaseConfig do
     federated_token_file = env["SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE"]
     tenant_id = env["SYMMETRY_DB_AZURE_TENANT_ID"]
     client_id = env["SYMMETRY_DB_AZURE_CLIENT_ID"]
+    authority_url = env["SYMMETRY_DB_AZURE_AUTHORITY_URL"]
+    imds_url = env["SYMMETRY_DB_AZURE_IMDS_URL"]
+
+    tenant_id =
+      if federated_token_file,
+        do: required!(env, "SYMMETRY_DB_AZURE_TENANT_ID", "Azure workload identity"),
+        else: tenant_id
 
     if federated_token_file do
-      required!(env, "SYMMETRY_DB_AZURE_TENANT_ID", "Azure workload identity")
       required!(env, "SYMMETRY_DB_AZURE_CLIENT_ID", "Azure workload identity")
 
-      if not readable_file?(federated_token_file) do
-        fail!("SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE is not a readable file")
+      if imds_url do
+        fail!("SYMMETRY_DB_AZURE_IMDS_URL is only valid for Azure managed identity")
+      end
+
+      validate_azure_tenant!(tenant_id)
+      secret_file!(federated_token_file, "SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE")
+    else
+      if tenant_id do
+        fail!(
+          "SYMMETRY_DB_AZURE_TENANT_ID requires SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE " <>
+            "for Azure workload identity"
+        )
+      end
+
+      if authority_url do
+        fail!(
+          "SYMMETRY_DB_AZURE_AUTHORITY_URL requires SYMMETRY_DB_AZURE_FEDERATED_TOKEN_FILE " <>
+            "for Azure workload identity"
+        )
       end
     end
 
-    authority_url = env["SYMMETRY_DB_AZURE_AUTHORITY_URL"] || "https://login.microsoftonline.com"
-    imds_url = env["SYMMETRY_DB_AZURE_IMDS_URL"] || "http://169.254.169.254"
+    authority_url = authority_url || "https://login.microsoftonline.com"
+    imds_url = imds_url || "http://169.254.169.254"
 
     validate_http_url!(authority_url, "SYMMETRY_DB_AZURE_AUTHORITY_URL")
     validate_http_url!(imds_url, "SYMMETRY_DB_AZURE_IMDS_URL")
@@ -406,6 +457,12 @@ defmodule SymmetryControl.DatabaseConfig do
       authority_url: authority_url,
       imds_url: imds_url
     }
+  end
+
+  defp validate_azure_tenant!(tenant_id) do
+    if not Regex.match?(~r/^[A-Za-z0-9._-]+$/, tenant_id) do
+      fail!("SYMMETRY_DB_AZURE_TENANT_ID contains unsupported characters")
+    end
   end
 
   defp aws!(connection, env) do
@@ -446,21 +503,28 @@ defmodule SymmetryControl.DatabaseConfig do
   end
 
   defp validate_http_url!(url, name) do
-    info = URI.parse(url)
+    case URI.new(url) do
+      {:ok, info} ->
+        if info.scheme not in ["http", "https"] or is_nil(info.host) or info.host == "" do
+          fail!("#{name} must be an http or https URL")
+        end
 
-    if info.scheme not in ["http", "https"] or is_nil(info.host) or info.host == "" do
-      fail!("#{name} must be an http or https URL")
+      {:error, _reason} ->
+        fail!("#{name} must be an http or https URL")
     end
   end
 
-  defp readable_file?(path) do
-    case File.open(path, [:read]) do
-      {:ok, device} ->
-        File.close(device)
-        true
+  defp secret_file!(path, name) do
+    case File.read(path) do
+      {:ok, contents} ->
+        if String.trim(contents) == "" do
+          fail!("#{name} is empty")
+        else
+          path
+        end
 
       {:error, _reason} ->
-        false
+        fail!("#{name} is not a readable file")
     end
   end
 
@@ -491,17 +555,62 @@ defmodule SymmetryControl.DatabaseConfig do
   defp tls_options(%{mode: :disable}), do: nil
   defp tls_options(%{mode: mode}) when mode in [:prefer, :require], do: [verify: :verify_none]
 
-  defp tls_options(%{mode: :verify_ca, cacertfile: cacertfile}) do
-    [verify: :verify_peer, cacertfile: cacertfile, server_name_indication: :disable]
-  end
-
-  defp tls_options(%{mode: :verify_full, cacertfile: cacertfile, hostname: hostname}) do
+  defp tls_options(%{mode: :verify_ca, cacertfile: cacertfile, hostname: hostname}) do
     [
       verify: :verify_peer,
       cacertfile: cacertfile,
-      server_name_indication: String.to_charlist(hostname),
-      customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
+      server_name_indication: server_name_indication(hostname),
+      customize_hostname_check: [match_fun: &accept_any_hostname?/2]
     ]
+  end
+
+  defp tls_options(%{mode: :verify_full, cacertfile: cacertfile, hostname: hostname}) do
+    case ip_address(hostname) do
+      {:ok, address} ->
+        [
+          verify: :verify_peer,
+          cacertfile: cacertfile,
+          server_name_indication: :disable,
+          customize_hostname_check: [match_fun: &accept_any_hostname?/2],
+          verify_fun: {&verify_ip_hostname/3, address}
+        ]
+
+      :error ->
+        [
+          verify: :verify_peer,
+          cacertfile: cacertfile,
+          server_name_indication: String.to_charlist(hostname),
+          customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
+        ]
+    end
+  end
+
+  defp server_name_indication(hostname) do
+    case ip_address(hostname) do
+      {:ok, _address} -> :disable
+      :error -> String.to_charlist(hostname)
+    end
+  end
+
+  defp ip_address(hostname) do
+    case :inet.parse_strict_address(String.to_charlist(hostname)) do
+      {:ok, address} -> {:ok, address}
+      {:error, _reason} -> :error
+    end
+  end
+
+  defp accept_any_hostname?(_hostname, _pattern), do: true
+
+  defp verify_ip_hostname(_cert, {:bad_cert, reason}, _address), do: {:fail, reason}
+  defp verify_ip_hostname(_cert, {:extension, _extension}, address), do: {:unknown, address}
+  defp verify_ip_hostname(_cert, :valid, address), do: {:valid, address}
+
+  defp verify_ip_hostname(cert, :valid_peer, address) do
+    if :public_key.pkix_verify_hostname(cert, ip: address) do
+      {:valid, address}
+    else
+      {:fail, :hostname_check_failed}
+    end
   end
 
   defp configure(%{mode: :prefer} = tls, auth) do
@@ -516,7 +625,7 @@ defmodule SymmetryControl.DatabaseConfig do
 
   defp tls_label(options) do
     case Keyword.get(options, :configure) do
-      {_, _, [%{tls: %{mode: mode}}]} -> Atom.to_string(mode)
+      {_, _, [%{tls: %{mode: mode}}]} -> mode_label(mode)
       _ -> infer_tls_label(Keyword.get(options, :ssl))
     end
   end
@@ -526,11 +635,18 @@ defmodule SymmetryControl.DatabaseConfig do
 
   defp infer_tls_label(ssl) when is_list(ssl) do
     cond do
-      ssl[:server_name_indication] == :disable -> "verify_ca"
-      Keyword.has_key?(ssl, :customize_hostname_check) -> "verify_full"
       ssl[:verify] == :verify_none -> "require"
-      true -> "verify_full"
+      Keyword.has_key?(ssl, :verify_fun) -> "verify-full"
+      ssl[:customize_hostname_check] == [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)] -> "verify-full"
+      Keyword.has_key?(ssl, :customize_hostname_check) -> "verify-ca"
+      true -> "verify-full"
     end
+  end
+
+  defp mode_label(mode) do
+    mode
+    |> Atom.to_string()
+    |> String.replace("_", "-")
   end
 
   defp auth_label(options) do

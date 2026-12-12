@@ -69,6 +69,10 @@ defmodule SymmetryControl.TestSupport.SslRequestServer do
               keyfile: key,
               verify: :verify_none,
               reuse_sessions: false,
+              sni_fun: fn name ->
+                send(parent, {:sni, to_string(name)})
+                :undefined
+              end,
               versions: [:"tlsv1.2", :"tlsv1.3"]
             ],
             5_000

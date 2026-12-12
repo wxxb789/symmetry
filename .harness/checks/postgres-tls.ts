@@ -12,6 +12,7 @@ const PG_USER = "symmetry";
 const PG_DATABASE = "symmetry_control";
 const TRUSTED_HOST = "pg-tls.internal";
 const MISMATCHED_HOST = "pg-tls.wrong";
+const PLAIN_HOST = "pg-tls-plain.internal";
 const CA_MOUNT = "/certs/ca.crt";
 const TOKEN_MOUNT = "/db-token/token";
 
@@ -31,12 +32,14 @@ interface Fixture {
   image: string;
   network: string;
   container: string;
+  plainContainer: string;
   controlImage: string;
   password: string;
   trustedHost: string;
   mismatchedHost: string;
   trustedCaDir: string;
   untrustedCaDir: string;
+  corruptCaPath: string;
   tokenDir: string;
 }
 
@@ -81,18 +84,20 @@ function migrationCount(root: string): number {
   return files.length;
 }
 
-async function waitForPostgres(fixture: Fixture): Promise<void> {
+async function waitForPostgres(fixture: Fixture, container = fixture.container, expectSsl = true): Promise<void> {
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
-    const result = await docker(fixture.context, ["exec", fixture.container, "pg_isready", "-U", PG_USER, "-d", PG_DATABASE], 15_000);
+    const result = await docker(fixture.context, ["exec", container, "pg_isready", "-U", PG_USER, "-d", PG_DATABASE], 15_000);
     if (result.code === 0) {
-      const ssl = await dockerOk(fixture.context, ["exec", fixture.container, "psql", "-U", PG_USER, "-d", PG_DATABASE, "-tAc", "show ssl"], "show ssl");
-      if (ssl.stdout.trim() === "on") return;
-      throw new Error(`postgres:18 started without SSL (show ssl returned ${ssl.stdout.trim()})`);
+      const ssl = await dockerOk(fixture.context, ["exec", container, "psql", "-U", PG_USER, "-d", PG_DATABASE, "-tAc", "show ssl"], "show ssl");
+      const actual = ssl.stdout.trim();
+      if (expectSsl && actual !== "on") throw new Error(`postgres:18 started without SSL (show ssl returned ${actual})`);
+      if (!expectSsl && actual !== "off") throw new Error(`plaintext postgres:18 started with SSL (show ssl returned ${actual})`);
+      return;
     }
     await Bun.sleep(500);
   }
-  const logs = await docker(fixture.context, ["logs", fixture.container], 15_000);
+  const logs = await docker(fixture.context, ["logs", container], 15_000);
   throw new Error(`postgres:18 did not become ready\n${tail(`${logs.stdout}\n${logs.stderr}`.trim(), 4000)}`);
 }
 
@@ -115,17 +120,24 @@ async function startFixture(context: HarnessContext): Promise<Fixture> {
   mkdirSync(tokenDir, { recursive: true });
   copyFileSync(trustedAuthority.cert, path.join(trustedCaDir, "ca.crt"));
   copyFileSync(untrustedAuthority.cert, path.join(untrustedCaDir, "ca.crt"));
+  writeFileSync(path.join(trustedCaDir, "ca-corrupt.crt"), "-----BEGIN CERTIFICATE-----\nZHVtbXk=\n-----END CERTIFICATE-----\n");
   writeFileSync(path.join(tokenDir, "token"), `${password}\n`);
   for (const dir of [workDir, trustedCaDir, untrustedCaDir, tokenDir]) {
     chmodSync(dir, 0o755);
   }
-  for (const file of [path.join(trustedCaDir, "ca.crt"), path.join(untrustedCaDir, "ca.crt"), path.join(tokenDir, "token")]) {
+  for (const file of [
+    path.join(trustedCaDir, "ca.crt"),
+    path.join(trustedCaDir, "ca-corrupt.crt"),
+    path.join(untrustedCaDir, "ca.crt"),
+    path.join(tokenDir, "token"),
+  ]) {
     chmodSync(file, 0o644);
   }
 
   const image = unique("pg18-tls");
   const network = unique("pg18-tls-net");
   const container = unique("pg18-tls-db");
+  const plainContainer = unique("pg18-tls-plain");
   const dockerfile = path.join(certDir, "Dockerfile");
   writeFileSync(
     dockerfile,
@@ -146,12 +158,14 @@ async function startFixture(context: HarnessContext): Promise<Fixture> {
     image,
     network,
     container,
+    plainContainer,
     controlImage: context.env.SYMMETRY_CONTROL_IMAGE ?? "symmetry-control:ci",
     password,
     trustedHost: TRUSTED_HOST,
     mismatchedHost: MISMATCHED_HOST,
     trustedCaDir,
     untrustedCaDir,
+    corruptCaPath: "/certs/ca-corrupt.crt",
     tokenDir,
   };
 
@@ -195,6 +209,33 @@ async function startFixture(context: HarnessContext): Promise<Fixture> {
       120_000,
     );
     await waitForPostgres(fixture);
+
+    await dockerOk(
+      context,
+      [
+        "run",
+        "--detach",
+        "--name",
+        plainContainer,
+        "--network",
+        network,
+        "--network-alias",
+        PLAIN_HOST,
+        "--env",
+        `POSTGRES_USER=${PG_USER}`,
+        "--env",
+        `POSTGRES_PASSWORD=${password}`,
+        "--env",
+        `POSTGRES_DB=${PG_DATABASE}`,
+        image,
+        "postgres",
+        "-c",
+        "ssl=off",
+      ],
+      "plaintext postgres container start",
+      120_000,
+    );
+    await waitForPostgres(fixture, plainContainer, false);
     return fixture;
   } catch (error) {
     await cleanup(fixture);
@@ -204,6 +245,7 @@ async function startFixture(context: HarnessContext): Promise<Fixture> {
 
 async function cleanup(fixture: Fixture): Promise<void> {
   await docker(fixture.context, ["rm", "--force", "--volumes", fixture.container], 60_000).catch(() => undefined);
+  await docker(fixture.context, ["rm", "--force", "--volumes", fixture.plainContainer], 60_000).catch(() => undefined);
   await docker(fixture.context, ["network", "rm", fixture.network], 60_000).catch(() => undefined);
   await docker(fixture.context, ["image", "rm", "--force", fixture.image], 120_000).catch(() => undefined);
   rmSync(fixture.workDir, { recursive: true, force: true });
@@ -325,6 +367,11 @@ async function verifyTlsModes(fixture: Fixture): Promise<void> {
     true,
   );
   assertSuccess(
+    "PGSSLMODE=prefer plaintext fallback",
+    await runClient(fixture, { host: PLAIN_HOST, sslMode: "prefer", password: fixture.password }, TLS_PROBE),
+    false,
+  );
+  assertSuccess(
     "PGSSLMODE=require",
     await runClient(fixture, { host: fixture.trustedHost, sslMode: "require", password: fixture.password }, TLS_PROBE),
     true,
@@ -423,6 +470,19 @@ async function verifyFailFast(fixture: Fixture): Promise<void> {
     /PGSSLROOTCERT/,
     "missing CA bundle",
   );
+
+  await assertFailFast(
+    fixture,
+    {
+      host: fixture.trustedHost,
+      sslMode: "verify-full",
+      caFile: fixture.trustedCaDir,
+      caEnvPath: fixture.corruptCaPath,
+      password: fixture.password,
+    },
+    /PGSSLROOTCERT.*X\.509/i,
+    "corrupt CA bundle",
+  );
 }
 
 async function verifyDynamicAuth(fixture: Fixture, migrations: number): Promise<void> {
@@ -501,7 +561,7 @@ const check: Check = {
       await verifyFailFast(fixture);
       await verifyDynamicAuth(fixture, migrations);
       await verifyRedactionAndProviderFailure(fixture);
-      return { status: "PASS", detail: `postgres:18 TLS: 5 modes, ${migrations} migrations over verify-full, token_file auth` };
+      return { status: "PASS", detail: `postgres:18 TLS: 5 modes and plaintext fallback, ${migrations} migrations over verify-full, token_file auth` };
     } finally {
       await cleanup(fixture);
     }

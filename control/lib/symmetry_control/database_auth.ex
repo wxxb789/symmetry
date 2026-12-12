@@ -8,8 +8,12 @@ defmodule SymmetryControl.DatabaseAuth do
 
   alias SymmetryControl.DatabaseAuth.Error
 
-  @table :symmetry_database_auth_cache
   @default_margin_ms 300_000
+  @aws_credential_vars [
+    access_key_id: "AWS_ACCESS_KEY_ID",
+    secret_access_key: "AWS_SECRET_ACCESS_KEY",
+    session_token: "AWS_SESSION_TOKEN"
+  ]
   @providers %{
     token_file: SymmetryControl.DatabaseAuth.TokenFile,
     http: SymmetryControl.DatabaseAuth.Http,
@@ -40,26 +44,37 @@ defmodule SymmetryControl.DatabaseAuth do
   def token(provider, auth, options) do
     module = Map.get(@providers, provider) || raise ArgumentError, "unknown database auth provider"
 
-    now = now(auth)
     key = cache_key(auth, options)
 
-    case cached(key, auth, now) do
+    case cached(key, auth, now(auth)) do
       {:ok, token} ->
         {:ok, token}
 
       :miss ->
-        :global.trans({__MODULE__, key}, fn ->
-          case cached(key, auth, now) do
-            {:ok, token} ->
-              {:ok, token}
+        locked_fetch(module, auth, options, key)
+    end
+  end
 
-            :miss ->
-              with {:ok, %{token: token, expires_at: expires_at}} <- module.fetch(auth, options) do
-                cache(key, token, expires_at, now)
-                {:ok, token}
-              end
-          end
-        end)
+  defp locked_fetch(module, auth, options, key) do
+    case :global.trans(
+           {{__MODULE__, node(), key}, self()},
+           fn ->
+             case cached(key, auth, now(auth)) do
+               {:ok, token} ->
+                 {:ok, token}
+
+               :miss ->
+                 with {:ok, %{token: token, expires_at: expires_at}} <- module.fetch(auth, options) do
+                   cache(key, token, expires_at, now(auth))
+                   {:ok, token}
+                 end
+             end
+           end,
+           [node()],
+           10
+         ) do
+      :aborted -> {:error, "database token cache lock timed out"}
+      result -> result
     end
   end
 
@@ -110,16 +125,32 @@ defmodule SymmetryControl.DatabaseAuth do
   end
 
   defp cache(key, token, expires_at, now) do
-    if is_integer(expires_at) do
-      store(key, token, max(expires_at, now))
+    if is_integer(expires_at) and expires_at > now do
+      store(key, token, expires_at)
     end
 
     :ok
   end
 
-  defp cache_key(auth, options) do
-    {Map.drop(auth, [:clock, :refresh_margin_ms]), Keyword.get(options, :hostname), Keyword.get(options, :port),
-     Keyword.get(options, :username)}
+  defp cache_key(%{provider: :aws} = auth, options) do
+    {base_cache_key(auth, options), aws_credentials_digest(auth)}
+  end
+
+  defp cache_key(auth, options), do: base_cache_key(auth, options)
+
+  defp base_cache_key(auth, options) do
+    auth = Map.drop(auth, [:clock, :refresh_margin_ms, :access_key_id, :secret_access_key, :session_token])
+
+    {auth, Keyword.get(options, :hostname), Keyword.get(options, :port), Keyword.get(options, :username)}
+  end
+
+  defp aws_credentials_digest(auth) do
+    credentials =
+      Enum.map(@aws_credential_vars, fn {key, environment_name} ->
+        Map.get(auth, key) || System.get_env(environment_name) || ""
+      end)
+
+    :sha256 |> :crypto.hash(Enum.join(credentials, <<0>>)) |> Base.encode16(case: :lower)
   end
 
   defp lookup(key) do
@@ -135,14 +166,6 @@ defmodule SymmetryControl.DatabaseAuth do
   end
 
   defp table do
-    if :ets.whereis(@table) == :undefined do
-      try do
-        :ets.new(@table, [:named_table, :public, :set, read_concurrency: true, write_concurrency: true])
-      rescue
-        ArgumentError -> @table
-      end
-    else
-      @table
-    end
+    SymmetryControl.DatabaseAuth.Cache.ensure_table()
   end
 end
