@@ -66,3 +66,26 @@ func TestEnsurePasswordRejectsEmptyStoredSecret(t *testing.T) {
 		t.Fatal("ensurePassword accepted an empty stored password")
 	}
 }
+
+func TestCleanIncompleteInitRemovesPartialArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "base"), 0o700); err != nil {
+		t.Fatalf("mkdir base: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "postgresql.conf"), []byte("partial"), 0o600); err != nil {
+		t.Fatalf("write partial conf: %v", err)
+	}
+	if clusterExists(dir) {
+		t.Fatal("clusterExists reported true without PG_VERSION")
+	}
+	if err := cleanIncompleteInit(dir); err != nil {
+		t.Fatalf("cleanIncompleteInit: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected empty dir after cleanIncompleteInit, found %d entries", len(entries))
+	}
+}

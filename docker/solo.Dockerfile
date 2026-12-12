@@ -6,6 +6,7 @@ ARG RUNTIME_IMAGE=debian:trixie-slim
 ARG PG_MAJOR=18
 ARG PGDG_SUITE=trixie-pgdg
 ARG PGDG_KEY_FILE=ACCC4CF8.asc
+ARG PGDG_RING_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
 
 FROM node:24-bookworm-slim AS frontend
 WORKDIR /workspace
@@ -54,6 +55,7 @@ FROM ${RUNTIME_IMAGE} AS runtime
 ARG PG_MAJOR
 ARG PGDG_SUITE
 ARG PGDG_KEY_FILE
+ARG PGDG_RING_SHA256
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -66,6 +68,7 @@ RUN apt-get update -y \
     && curl --fail --silent --show-error --location \
        "https://www.postgresql.org/media/keys/${PGDG_KEY_FILE}" \
        --output /usr/share/keyrings/pgdg.asc \
+    && echo "${PGDG_RING_SHA256}  /usr/share/keyrings/pgdg.asc" | sha256sum -c - \
     && echo "deb [signed-by=/usr/share/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt ${PGDG_SUITE} main" \
        > /etc/apt/sources.list.d/pgdg.list \
     && apt-get update -y \
@@ -74,6 +77,7 @@ RUN apt-get update -y \
     && apt-get install --no-install-recommends -y \
        libncurses6 libstdc++6 openssl procps \
        "postgresql-${PG_MAJOR}" "postgresql-client-${PG_MAJOR}" \
+    && apt-get purge --auto-remove -y curl \
     && rm -rf /var/lib/apt/lists/* \
     && /usr/lib/postgresql/${PG_MAJOR}/bin/postgres --version | grep -Eq "^postgres \(PostgreSQL\) ${PG_MAJOR}\." \
     && /usr/lib/postgresql/${PG_MAJOR}/bin/initdb --version | grep -Eq "^initdb \(PostgreSQL\) ${PG_MAJOR}\." \

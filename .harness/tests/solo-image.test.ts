@@ -52,6 +52,7 @@ const databaseEnvironment = {
   PGPASSWORD: "bundled-password",
   PGSSLMODE: "disable",
   PGSSLROOTCERT: "",
+  SYMMETRY_DB_AUTH_PROVIDER: "static",
 };
 
 function soloCompose(): Record<string, unknown> {
@@ -168,10 +169,16 @@ test("assertSoloCompose keeps the solo mode to one container, one volume and sup
 
   const exposesPostgres = soloCompose();
   (exposesPostgres["services"] as Record<string, Record<string, unknown>>)["control"]!["ports"] = [
-    { target: 4000 },
-    { target: 5432 },
+    { host_ip: "127.0.0.1", target: 4000 },
+    { host_ip: "127.0.0.1", target: 5432 },
   ];
   assert.throws(() => assertSoloCompose(exposesPostgres), /publish only the control port/);
+
+  const wildcardBind = soloCompose();
+  (wildcardBind["services"] as Record<string, Record<string, unknown>>)["control"]!["ports"] = [
+    { host_ip: "0.0.0.0", target: 4000 },
+  ];
+  assert.throws(() => assertSoloCompose(wildcardBind), /default port binding must be loopback/);
 
   const missingRequired = soloCompose();
   const missingEnvironment = (missingRequired["services"] as Record<string, Record<string, unknown>>)["control"]?.["environment"];

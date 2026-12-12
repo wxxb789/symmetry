@@ -32,8 +32,8 @@ func TestDatabaseURLUsesLoopbackWithoutTLSAndKeepsPasswordVerbatim(t *testing.T)
 }
 
 func TestChildEnvironmentAppendsDatabaseURL(t *testing.T) {
-	env := childEnvironment([]string{"PATH=/usr/bin", "PHX_SERVER=true"}, "postgresql://example")
-	if len(env) != 3 || env[0] != "PATH=/usr/bin" || env[2] != "DATABASE_URL=postgresql://example" {
+	env := childEnvironment([]string{"PATH=/usr/bin", "DATABASE_URL=", "PGSSLMODE=   ", "PHX_SERVER=true"}, "postgresql://example")
+	if len(env) != 3 || env[0] != "PATH=/usr/bin" || env[1] != "PHX_SERVER=true" || env[2] != "DATABASE_URL=postgresql://example" {
 		t.Fatalf("childEnvironment = %v", env)
 	}
 }

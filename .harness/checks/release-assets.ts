@@ -413,6 +413,10 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
   const soloDockerfile = read("docker/solo.Dockerfile");
   check(/ARG PG_MAJOR=18\b/.test(soloDockerfile), "docker/solo.Dockerfile must pin PostgreSQL major version 18");
   check(
+    /ARG PGDG_RING_SHA256=[0-9a-f]{64}\b/.test(soloDockerfile) && /sha256sum -c/.test(soloDockerfile),
+    "docker/solo.Dockerfile must verify the PGDG repository GPG key against a pinned SHA-256 digest",
+  );
+  check(
     /postgresql-\$\{PG_MAJOR\}/.test(soloDockerfile) && /postgresql-client-\$\{PG_MAJOR\}/.test(soloDockerfile),
     "docker/solo.Dockerfile must install the PostgreSQL 18 server and client packages",
   );

@@ -21,7 +21,7 @@ const DEFAULT_PORT = 15080;
 const HEALTH_TIMEOUT_MS = 360_000;
 const POLL_INTERVAL_MS = 2_000;
 const UUIDV7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const DATABASE_SETTING = /^(?:DATABASE_URL|PG(?:HOST|PORT|DATABASE|USER|PASSWORD|SSLMODE|SSLROOTCERT)|SYMMETRY_DB_.*)$/;
+const DATABASE_SETTING = /^(?:DATABASE_URL|PG(?:HOST|PORT|DATABASE|USER|PASSWORD|SSLMODE|SSLROOTCERT)|SYMMETRY_DB_.*|AWS_[A-Z0-9_]+)$/;
 const CLEAN_COMPOSE_ENV: NodeJS.ProcessEnv = Object.freeze({
   SECRET_KEY_BASE: undefined,
   PHX_HOST: undefined,
@@ -186,6 +186,10 @@ export function assertSoloCompose(document: unknown): void {
   if (ports.length !== 1 || String(ports[0]?.["target"]) !== "4000") {
     throw new Error(`compose.solo.yaml must publish only the control port, found ${JSON.stringify(ports)}`);
   }
+  const hostIP = text(ports[0]?.["host_ip"]);
+  if (hostIP !== "127.0.0.1" && hostIP !== "::1") {
+    throw new Error(`compose.solo.yaml default port binding must be loopback, found host_ip=${JSON.stringify(hostIP)}`);
+  }
   const volumes = at(document, "volumes");
   if (!isRecord(volumes) || Object.keys(volumes).join() !== "symmetry_solo_data") {
     throw new Error(`compose.solo.yaml must declare exactly the symmetry_solo_data volume, found ${JSON.stringify(volumes)}`);
@@ -225,6 +229,7 @@ export function assertBundledCompose(document: unknown): void {
     requireText(environment["PGUSER"], DATABASE_USER, `compose.bundled.yaml ${service} PGUSER`);
     requireText(environment["PGSSLMODE"], "disable", `compose.bundled.yaml ${service} PGSSLMODE`);
     requireText(environment["PGSSLROOTCERT"], "", `compose.bundled.yaml ${service} PGSSLROOTCERT`);
+    requireText(environment["SYMMETRY_DB_AUTH_PROVIDER"], "static", `compose.bundled.yaml ${service} SYMMETRY_DB_AUTH_PROVIDER`);
     if (text(environment["PGPASSWORD"]).trim() === "") {
       throw new Error(`compose.bundled.yaml ${service} PGPASSWORD must come from the environment file`);
     }
@@ -523,7 +528,11 @@ export async function runSoloLifecycle(context: HarnessContext, options: SoloLif
 
     await dockerOk(context, ["start", container], "restart after control crash", 120_000);
     await waitForHealthy(context, container, base, healthTimeoutMs);
-    await dockerOk(context, ["exec", container, "pkill", "-KILL", "-x", "postgres"], "kill postgres", 60_000);
+    const postmasterPID = await execCapture(context, container, ["head", "-n", "1", "/var/lib/symmetry/pgdata/18/postmaster.pid"]);
+    if (!/^[1-9][0-9]*$/.test(postmasterPID)) {
+      throw new Error(`unexpected postmaster.pid value: ${JSON.stringify(postmasterPID)}`);
+    }
+    await dockerOk(context, ["exec", container, "kill", "-KILL", postmasterPID], "kill postgres postmaster", 60_000);
     const postgresExit = await waitForExit(context, container, 60_000);
     if (postgresExit === 0) throw new Error("container exited 0 after its PostgreSQL process was killed");
     const postgresCrashLogs = await containerLogs(context, container);

@@ -42,14 +42,16 @@ func healthcheck() int {
 }
 
 func postgresReady() error {
-	output, err := exec.Command(
+	cmd := exec.Command(
 		filepath.Join(pgBinDir, "pg_isready"),
 		"-h", "127.0.0.1",
 		"-p", pgPort,
 		"-U", pgUser,
 		"-d", pgDatabase,
 		"-q",
-	).CombinedOutput()
+	)
+	cmd.Env = strippedDatabaseEnvironment(os.Environ())
+	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("PostgreSQL %s is not ready: %s", pgMajor, strings.TrimSpace(string(output)))
 	}

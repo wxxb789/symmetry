@@ -53,11 +53,35 @@ func ensurePassword(path string) (string, error) {
 		return "", fmt.Errorf("generate database password: %w", err)
 	}
 	password := hex.EncodeToString(secret)
-	if err := os.WriteFile(path, []byte(password+"\n"), 0o600); err != nil {
-		return "", fmt.Errorf("write %s: %w", path, err)
+	tmp, err := os.CreateTemp(filepath.Dir(path), passwordName+".tmp-")
+	if err != nil {
+		return "", fmt.Errorf("create temp password file: %w", err)
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
 		return "", fmt.Errorf("restrict %s: %w", path, err)
 	}
+	if _, err := tmp.WriteString(password + "\n"); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("write %s: %w", path, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("sync %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("close %s: %w", path, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return "", fmt.Errorf("install %s: %w", path, err)
+	}
+	cleanup = false
 	return password, nil
 }

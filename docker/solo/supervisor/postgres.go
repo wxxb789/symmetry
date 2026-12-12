@@ -18,9 +18,27 @@ func clusterExists(dataDir string) bool {
 	return err == nil
 }
 
+// cleanIncompleteInit removes partial initdb artifacts when PG_VERSION was never written,
+// so a container restarted after an interrupted first boot can initialize cleanly.
+func cleanIncompleteInit(dataDir string) error {
+	entries, err := os.ReadDir(dataDir)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", dataDir, err)
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(dataDir, entry.Name())); err != nil {
+			return fmt.Errorf("clean incomplete data directory %s: %w", dataDir, err)
+		}
+	}
+	return nil
+}
+
 // initCluster creates the cluster with trust on the container-local Unix socket and SCRAM over
 // loopback TCP, so the control release never needs an operator-supplied database password.
 func initCluster(cfg config, password string) error {
+	if err := cleanIncompleteInit(cfg.PGDataDir); err != nil {
+		return err
+	}
 	pwfile, err := os.CreateTemp(cfg.SocketDir, "initdb-password-")
 	if err != nil {
 		return fmt.Errorf("create initdb password file: %w", err)
@@ -45,7 +63,7 @@ func initCluster(cfg config, password string) error {
 		"--auth-host=scram-sha-256",
 		"--encoding=UTF8",
 		"--locale=C.UTF-8",
-	}, os.Environ())
+	}, strippedDatabaseEnvironment(os.Environ()))
 }
 
 func startPostgres(cfg config) (*child, error) {
@@ -54,19 +72,36 @@ func startPostgres(cfg config) (*child, error) {
 		"-c", "listen_addresses=127.0.0.1",
 		"-c", "port=" + pgPort,
 		"-c", "unix_socket_directories=" + cfg.SocketDir,
-	}, os.Environ())
+	}, strippedDatabaseEnvironment(os.Environ()))
 }
 
-func waitForPostgres(timeout time.Duration) error {
+var errShutdownRequested = errors.New("shutdown requested")
+
+func waitForPostgres(pg *child, signals <-chan os.Signal, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	var last string
 	for time.Now().Before(deadline) {
-		output, err := exec.Command(pgBinary("pg_isready"), "-h", "127.0.0.1", "-p", pgPort, "-q").CombinedOutput()
+		select {
+		case <-pg.exited:
+			return fmt.Errorf("PostgreSQL %s exited during startup (%v)", pgMajor, <-pg.done)
+		case sig := <-signals:
+			return fmt.Errorf("%w (%s while waiting for PostgreSQL %s)", errShutdownRequested, sig, pgMajor)
+		default:
+		}
+		cmd := exec.Command(pgBinary("pg_isready"), "-h", "127.0.0.1", "-p", pgPort, "-q")
+		cmd.Env = strippedDatabaseEnvironment(os.Environ())
+		output, err := cmd.CombinedOutput()
 		if err == nil {
 			return nil
 		}
 		last = strings.TrimSpace(string(output))
-		time.Sleep(500 * time.Millisecond)
+		select {
+		case <-pg.exited:
+			return fmt.Errorf("PostgreSQL %s exited during startup (%v)", pgMajor, <-pg.done)
+		case sig := <-signals:
+			return fmt.Errorf("%w (%s while waiting for PostgreSQL %s)", errShutdownRequested, sig, pgMajor)
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
 	if last == "" {
 		return fmt.Errorf("PostgreSQL %s did not accept connections within %s", pgMajor, timeout)
@@ -83,7 +118,8 @@ func ensureDatabase(cfg config) error {
 		return nil
 	}
 	logger.Printf("creating database %s", pgDatabase)
-	return psql(cfg, "postgres", "CREATE DATABASE "+pgDatabase)
+	_, err = psqlOutput(cfg, "postgres", "CREATE DATABASE "+pgDatabase)
+	return err
 }
 
 func psqlOutput(cfg config, database, sql string) (string, error) {
@@ -96,16 +132,12 @@ func psqlOutput(cfg config, database, sql string) (string, error) {
 		"-v", "ON_ERROR_STOP=1",
 		"-tAc", sql,
 	)
+	cmd.Env = strippedDatabaseEnvironment(os.Environ())
 	output, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("psql %q: %w%s", sql, err, exitStderr(err))
 	}
 	return string(output), nil
-}
-
-func psql(cfg config, database, sql string) error {
-	_, err := psqlOutput(cfg, database, sql)
-	return err
 }
 
 func exitStderr(err error) string {
@@ -128,9 +160,29 @@ func databaseURL(password string) string {
 }
 
 func childEnvironment(environ []string, databaseURL string) []string {
-	env := make([]string, 0, len(environ)+1)
-	env = append(env, environ...)
+	env := strippedDatabaseEnvironment(environ)
 	return append(env, "DATABASE_URL="+databaseURL)
+}
+
+func strippedDatabaseEnvironment(environ []string) []string {
+	env := make([]string, 0, len(environ)+1)
+	for _, entry := range environ {
+		name, _, found := strings.Cut(entry, "=")
+		if found && isManagedDatabaseSetting(name) {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return env
+}
+
+func isManagedDatabaseSetting(name string) bool {
+	for _, setting := range databaseSettings {
+		if name == setting {
+			return true
+		}
+	}
+	return false
 }
 
 func runToCompletion(name, binary string, args, env []string) error {

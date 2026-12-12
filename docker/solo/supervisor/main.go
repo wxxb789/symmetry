@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -49,6 +50,10 @@ func run() int {
 		logger.Printf("fatal: %v", err)
 		return 1
 	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(signals)
+
 	if err := ensureLayout(cfg); err != nil {
 		logger.Printf("fatal: %v", err)
 		return 1
@@ -58,9 +63,14 @@ func run() int {
 		logger.Printf("fatal: %v", err)
 		return 1
 	}
-	if err := prepareCluster(cfg, password); err != nil {
-		logger.Printf("fatal: %v", err)
-		return 1
+	if clusterExists(cfg.PGDataDir) {
+		logger.Printf("reusing PostgreSQL %s data directory %s", pgMajor, cfg.PGDataDir)
+	} else {
+		logger.Printf("initializing PostgreSQL %s data directory %s", pgMajor, cfg.PGDataDir)
+		if err := initCluster(cfg, password); err != nil {
+			logger.Printf("fatal: %v", err)
+			return 1
+		}
 	}
 
 	postgres, err := startPostgres(cfg)
@@ -68,9 +78,16 @@ func run() int {
 		logger.Printf("fatal: %v", err)
 		return 1
 	}
-	if err := waitForPostgres(readyTimeout); err != nil {
+	if err := waitForPostgres(postgres, signals, readyTimeout); err != nil {
+		if errors.Is(err, errShutdownRequested) {
+			logger.Printf("%v; stopping PostgreSQL", err)
+			stopQuietly(postgres, syscall.SIGINT, pgStopTimeout)
+			reapOrphans(reapTimeout)
+			return 0
+		}
 		logger.Printf("fatal: %v", err)
 		stopQuietly(postgres, syscall.SIGINT, pgStopTimeout)
+		reapOrphans(reapTimeout)
 		return 1
 	}
 	if err := ensureDatabase(cfg); err != nil {
@@ -86,6 +103,14 @@ func run() int {
 		stopQuietly(postgres, syscall.SIGINT, pgStopTimeout)
 		return 1
 	}
+	select {
+	case sig := <-signals:
+		logger.Printf("received %s before control start; stopping PostgreSQL", sig)
+		stopQuietly(postgres, syscall.SIGINT, pgStopTimeout)
+		reapOrphans(reapTimeout)
+		return 0
+	default:
+	}
 	control, err := startControl(env)
 	if err != nil {
 		logger.Printf("fatal: %v", err)
@@ -94,22 +119,11 @@ func run() int {
 	}
 	logger.Printf("symmetry_control started on port %s", cfg.Port)
 
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(signals)
-
+	stopReaper := startOrphanReaper(postgres.cmd.Process.Pid, control.cmd.Process.Pid)
 	code := supervise(control, postgres, signals)
+	stopReaper()
 	reapOrphans(reapTimeout)
 	return code
-}
-
-func prepareCluster(cfg config, password string) error {
-	if clusterExists(cfg.PGDataDir) {
-		logger.Printf("reusing PostgreSQL %s data directory %s", pgMajor, cfg.PGDataDir)
-		return nil
-	}
-	logger.Printf("initializing PostgreSQL %s data directory %s", pgMajor, cfg.PGDataDir)
-	return initCluster(cfg, password)
 }
 
 // supervise returns only when a managed child died or the container was asked to stop.
