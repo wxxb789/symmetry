@@ -4,6 +4,7 @@ import { assertOk, MissingToolError } from "../lib/process.ts";
 import type { Check, HarnessContext } from "../lib/types.ts";
 import postgresTlsChecks from "./postgres-tls.ts";
 import { runSmokeRelease } from "./smoke-release.ts";
+import soloChecks from "./solo-image.ts";
 
 const controlImage = (context: HarnessContext): string => context.env.SYMMETRY_CONTROL_IMAGE ?? "symmetry-control:ci";
 const daemonImage = (context: HarnessContext): string => context.env.SYMMETRY_DAEMON_IMAGE ?? "symmetryd:ci";
@@ -38,6 +39,7 @@ const checks: Check[] = [
       return { status: "PASS", detail: controlImage(context) };
     },
   },
+  ...soloChecks,
   ...postgresTlsChecks,
   {
     id: "containers.daemon-image",

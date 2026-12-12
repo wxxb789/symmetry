@@ -196,6 +196,8 @@ Tag releases (`v*`) publish, from `.github/workflows/release.yml`:
   `symmetryd_<version>_windows_amd64.zip`, plus `SHA256SUMS`.
 - `ghcr.io/wxxb789/symmetry-control:<version>` — the production control-plane image.
 - `ghcr.io/wxxb789/symmetryd:<version>` — the daemon image (`status` by default).
+- `ghcr.io/wxxb789/symmetry-solo:<version>` — real PostgreSQL 18 + the control plane in
+  one container behind one persistent volume (`:latest` on stable tags).
 
 `workflow_dispatch` runs the same builds as a dry run without publishing. Verify a
 downloaded daemon archive before running it:
@@ -267,12 +269,28 @@ Service; headless CI may opt into a `0600` file store only with
 `SYMMETRY_ALLOW_PLAINTEXT_FILE_STORE=1`). After a crash,
 `symmetryd recover` replays durable receipts against the persisted control URL.
 
-### Production topology
+### Production deployment modes
 
-`compose.production.yaml` is the production topology: Nginx is the only public service,
-terminating TLS on `${SYMMETRY_HTTP_PORT}` / `${SYMMETRY_HTTPS_PORT}`, while the control
-plane stays on private Docker networks. PostgreSQL 18 is deployment-provided through
-`DATABASE_URL`.
+Three Compose entrypoints share the same control release and the same real PostgreSQL 18
+engine:
+
+- **Solo** (`compose.solo.yaml`): one `symmetry-solo` container with bundled PostgreSQL 18
+  and one persistent volume for single-host, small-team deployments.
+- **Bundled PostgreSQL 18** (`compose.production.yaml` + `compose.bundled.yaml`): the
+  production containers plus a `postgres:18.6-alpine` service and its volume.
+- **External PostgreSQL 18** (`compose.production.yaml`): the production containers against
+  a deployment-provided PostgreSQL 18 through `DATABASE_URL` or the split `PG*` settings.
+
+```sh
+# Solo: one container, one volume
+cp .env.solo.example .env.solo   # replace every placeholder
+docker compose -f compose.solo.yaml --env-file .env.solo up -d --build
+```
+
+`compose.production.yaml` is the full production topology: Nginx is the only public
+service, terminating TLS on `${SYMMETRY_HTTP_PORT}` / `${SYMMETRY_HTTPS_PORT}`, while the
+control plane stays on private Docker networks. PostgreSQL 18 is deployment-provided
+through `DATABASE_URL`, or started by the bundled overlay.
 
 ```sh
 cp .env.production.example .env.production
@@ -280,6 +298,10 @@ cp .env.production.example .env.production
 # SYMMETRY_PUBLIC_ORIGIN, ENTRA_*, Cloak keys, TLS paths
 docker compose -f compose.production.yaml --env-file .env.production config
 docker compose -f compose.production.yaml --env-file .env.production up -d --build
+
+# Bundled PostgreSQL 18 instead of an external database: add the overlay.
+docker compose -f compose.production.yaml -f compose.bundled.yaml \
+  --env-file .env.production up -d --build
 ```
 
 `up -d --build` compiles the control-plane image from this checkout. Set

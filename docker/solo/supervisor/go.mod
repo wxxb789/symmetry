@@ -1,0 +1,3 @@
+module github.com/wxxb789/symmetry/docker/solo/supervisor
+
+go 1.27

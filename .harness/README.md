@@ -26,7 +26,7 @@ Each group matches one `.github/workflows/ci.yml` job; `hygiene.ci-parity` and
 | `control` | mix deps, dev compile, PostgreSQL 18 reset, mix test, prod compile, prod auth surface, runtime guards |
 | `daemon` | go vet, go test -race |
 | `daemon-windows` | Windows Job Object process-tree test |
-| `containers` | control and daemon image builds, TS+Bun release smoke, zero-human E2E toolchain + J1-J6 journeys |
+| `containers` | Compose mode resolution (solo, bundled PG, external PG), control/daemon/solo image builds, solo supervisor Go tests, solo lifecycle + persistence + crash smoke, TS+Bun release smoke, zero-human E2E toolchain + J1-J6 journeys |
 | `contracts` | Elixir deps, schema sync, TypeScript typecheck, contract tests, Draft 7 parity |
 | `frontend` | Solid 2 typecheck, lint, vitest, build, Playwright Chromium + vitest browser suite |
 | `hygiene` | gofmt, tracked-file LF, lockfile hygiene, SHA-pinned CI parity, gitleaks, typecheck, self-tests |
@@ -63,8 +63,9 @@ tree-kill, and must-fail CI mutations. The harness uses Bun built-ins
 
 ## Platform limits
 
-- `control` needs Elixir 1.20/OTP 29 + PostgreSQL 18; `containers` needs Docker;
-  `daemon-windows` returns `BOUNDARY` off Windows (rewritten to `FAIL`).
+- `control` needs Elixir 1.20/OTP 29 + PostgreSQL 18; `containers` needs Docker (the
+  `docker/solo/supervisor` Go tests need Go, and Compose mode resolution needs the Compose
+  plugin); `daemon-windows` returns `BOUNDARY` off Windows (rewritten to `FAIL`).
 - Windows runs never invoke a shell: executables resolve via `Bun.which`/
   `PATHEXT`, `.cmd`/`.bat` arguments reject metacharacters, stdio uses temp
   files, and timed-out trees are killed with `taskkill /T /F` + `windowsHide`.

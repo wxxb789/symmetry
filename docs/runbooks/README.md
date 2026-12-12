@@ -22,11 +22,14 @@ architecture is [`../design/README.md`](../design/README.md), goal contracts are
 
 ## Verify
 
-- `bun run .harness/check.ts --group containers` — builds the production control and daemon
+- `bun run .harness/check.ts --group containers` — resolves the solo, bundled-PG and
+  external-PG Compose modes, builds the production control, daemon and `symmetry-solo`
   images (or boots `SYMMETRY_CONTROL_IMAGE` / `SYMMETRY_DAEMON_IMAGE` with
-  `SYMMETRY_SMOKE_SKIP_BUILD=1`), migrates a fresh PostgreSQL 18 database, and asserts
-  `/healthz`, the `/portal` shell with its JavaScript/CSS asset MIME types, the
-  `410 protocol_retired` surface and the production auth-surface assertions.
+  `SYMMETRY_SMOKE_SKIP_BUILD=1`), runs the solo supervisor Go tests, the solo lifecycle
+  smoke (one volume, `/healthz` version from `control/mix.exs`, `/portal` asset MIME types,
+  `410 protocol_retired`, loopback-only PostgreSQL, restart/recreate persistence and
+  fail-closed crash exits), migrates a fresh PostgreSQL 18 database, and asserts the
+  production auth surface.
 - [`../design/quality.md`](../design/quality.md) — required checks per risk surface.
 
 ## History

@@ -14,17 +14,24 @@ const checks: Check[] = [
     title: "gofmt reports no unformatted Go files",
     group: "hygiene",
     async run(context) {
-      let result;
-      try {
-        result = await context.run("gofmt", ["-l", "."], { cwd: path.join(context.root, "daemon") });
-      } catch (error) {
-        if (error instanceof MissingToolError) return { status: "SKIP", detail: "gofmt not installed" };
-        throw error;
+      const trees = ["daemon", path.join("docker", "solo", "supervisor")];
+      const unformatted: string[] = [];
+      for (const tree of trees) {
+        let result;
+        try {
+          result = await context.run("gofmt", ["-l", "."], { cwd: path.join(context.root, tree) });
+        } catch (error) {
+          if (error instanceof MissingToolError) return { status: "SKIP", detail: "gofmt not installed" };
+          throw error;
+        }
+        assertOk(result, "gofmt -l");
+        for (const line of result.stdout.split("\n")) {
+          const file = line.trim();
+          if (file.length > 0) unformatted.push(path.join(tree, file));
+        }
       }
-      assertOk(result, "gofmt -l");
-      const files = result.stdout.split("\n").filter((line) => line.trim().length > 0);
-      if (files.length > 0) throw new Error(`gofmt reports unformatted files:\n${files.join("\n")}`);
-      return { status: "PASS" };
+      if (unformatted.length > 0) throw new Error(`gofmt reports unformatted files:\n${unformatted.join("\n")}`);
+      return { status: "PASS", detail: `${trees.length} Go trees` };
     },
   },
   ...eolCheck,

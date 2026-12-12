@@ -14,7 +14,7 @@ passed because CI is unavailable locally.
 | `daemon/` | `bun run .harness/check.ts --group daemon` |
 | `contracts/v2/`, wire scanners, envelope types | `bun run .harness/check.ts --group contracts` (raw scan + Draft 7 parity in Elixir, Go, TypeScript) |
 | `frontend/` | `bun run .harness/check.ts --group frontend` |
-| `docker/`, `compose*.yaml`, `.github/workflows/`, `.env.production.example` | `bun run .harness/check.ts --group release`; `bun run .harness/check.ts --group containers` when Docker is available |
+| `docker/`, `docker/solo/supervisor/`, `compose*.yaml`, `.github/workflows/`, `.env.production.example`, `.env.solo.example` | `bun run .harness/check.ts --group release`; `bun run .harness/check.ts --group hygiene` (Go formatting, typecheck); `bun run .harness/check.ts --group containers` when Docker is available |
 | docs only | link and command accuracy; no runtime suite is implied |
 
 The single gate entrypoint is `bun run .harness/check.ts`; `.harness/README.md` lists the
@@ -25,7 +25,7 @@ including the `collected_turns.search_tsv` `GENERATED ALWAYS AS (...) STORED` co
 partial GIN indexes, without an immutability error.
 
 The 1,000-line ceiling applies to hand-authored maintained source (`control/`, `daemon/`,
-`contracts/`, `frontend/`, `scripts/`, Compose and CI files). Lockfiles, generated schema copies,
+`docker/`, `contracts/`, `frontend/`, `scripts/`, Compose and CI files). Lockfiles, generated schema copies,
 vendored data, and historical `docs/evidence/`, `docs/goals/archive/` and `docs/design/v1-archive/`
 records are outside the cap; the maintained code they describe remains inside it.
 

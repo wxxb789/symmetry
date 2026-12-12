@@ -103,7 +103,7 @@ jobs:
       - run: bun run .harness/check.ts --group daemon-windows
 
   containers:
-    name: containers (Docker builds + release smoke + full-stack E2E)
+    name: containers (Docker builds + solo lifecycle + release smoke + full-stack E2E)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -120,6 +120,10 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: docker/solo/supervisor/go.mod
 
       - run: bun run .harness/check.ts --group containers
 

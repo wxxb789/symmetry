@@ -7,6 +7,20 @@ release.
 
 ## [Unreleased]
 
+### Added — multi-mode Docker packaging and `symmetry-solo`
+
+- `docker/solo.Dockerfile` builds `ghcr.io/wxxb789/symmetry-solo`: real PostgreSQL 18 plus the
+  production control release in one container behind one `/var/lib/symmetry` volume, with a Go
+  PID 1 supervisor (idempotent cluster init, migrations before serving, ordered SIGTERM shutdown,
+  fail-closed child crashes) and a healthcheck covering PostgreSQL and `/healthz`.
+- `compose.solo.yaml` with `.env.solo.example`, plus the `compose.bundled.yaml` overlay, document
+  the solo, bundled-PostgreSQL 18 and external-PostgreSQL 18 deployment modes; the deployment
+  runbook compares all three.
+- The release workflow publishes `ghcr.io/wxxb789/symmetry-solo`, and CI builds the image and runs
+  the zero-human lifecycle smoke: cold boot, `/healthz` version from `control/mix.exs`, portal
+  assets, `410 protocol_retired`, Entra auth config, loopback-only PostgreSQL, durable data across
+  `docker stop`/`start`/recreate, and non-zero exits when either managed child dies.
+
 ## [0.2.0] - 2026-12-12
 
 ### Added — Symmetry v2 baseline
