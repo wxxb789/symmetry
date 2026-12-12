@@ -147,7 +147,10 @@ defmodule SymmetryControl.DatabaseAuth do
   defp aws_credentials_digest(auth) do
     credentials =
       Enum.map(@aws_credential_vars, fn {key, environment_name} ->
-        Map.get(auth, key) || System.get_env(environment_name) || ""
+        case Map.get(auth, key) do
+          value when is_binary(value) and value != "" -> value
+          _other -> System.get_env(environment_name) || ""
+        end
       end)
 
     :sha256 |> :crypto.hash(Enum.join(credentials, <<0>>)) |> Base.encode16(case: :lower)

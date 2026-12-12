@@ -278,7 +278,14 @@ defmodule SymmetryControl.DatabaseAuthTest do
       System.put_env("AWS_SECRET_ACCESS_KEY", "secret-one")
       System.delete_env("AWS_SESSION_TOKEN")
 
-      auth = %{provider: :aws, region: "us-east-1", clock: clock()}
+      auth = %{
+        provider: :aws,
+        region: "us-east-1",
+        access_key_id: "",
+        secret_access_key: "",
+        clock: clock()
+      }
+
       connection = [hostname: "db.rds.amazonaws.com", port: 5432, username: "symmetry"]
 
       assert {:ok, first} = DatabaseAuth.token(:aws, auth, connection)
