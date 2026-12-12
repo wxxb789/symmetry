@@ -30,7 +30,7 @@ Each group matches one `.github/workflows/ci.yml` job; `hygiene.ci-parity` and
 | `contracts` | Elixir deps, schema sync, TypeScript typecheck, contract tests, Draft 7 parity |
 | `frontend` | Solid 2 typecheck, lint, vitest, build, Playwright Chromium + vitest browser suite |
 | `hygiene` | gofmt, tracked-file LF, lockfile hygiene, SHA-pinned CI parity, gitleaks, typecheck, self-tests |
-| `release` | release workflow, artifact matrix and production env audit |
+| `release` | release workflow, artifact matrix and production env audit, Helm chart lint/render/schema checks across AKS, EKS, GKE, ACK and Traefik-cluster fixtures |
 
 ## Verdicts
 
@@ -44,7 +44,8 @@ executed checks always fails (`GATE: FAIL`). Output ends in `GATE: PASS`,
 ## CI wiring
 
 Every job installs its toolchain plus SHA-pinned actions (`oven-sh/setup-bun`
-1.4.5) and runs `bun run .harness/check.ts --group <name>`; no job restates an
+1.4.5; the `release` job installs Helm 3.22.2 through `azure/setup-helm`) and runs
+`bun run .harness/check.ts --group <name>`; no job restates an
 individual check. The only conditional step allowed is SHA-pinned
 `actions/upload-artifact` gated on `if: failure()` with no `run:` payload.
 `hygiene.ci-parity` parses workflows via `Bun.YAML.parse` and enforces exact
@@ -63,7 +64,8 @@ tree-kill, and must-fail CI mutations. The harness uses Bun built-ins
 
 ## Platform limits
 
-- `control` needs Elixir 1.20/OTP 29 + PostgreSQL 18; `containers` needs Docker (the
+- `control` needs Elixir 1.20/OTP 29 + PostgreSQL 18; `release` needs Helm 3.22 and skips
+  `release.helm` locally when `helm` is absent (required under `CI=true`); `containers` needs Docker (the
   `docker/solo/supervisor` Go tests need Go, Compose mode resolution needs the Compose plugin,
   and the Traefik edge smokes need the `openssl` CLI and the `traefik:v3.8.2` image);
   `daemon-windows` returns `BOUNDARY` off Windows (rewritten to `FAIL`).

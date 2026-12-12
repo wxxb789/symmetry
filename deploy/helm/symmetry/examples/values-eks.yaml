@@ -1,0 +1,43 @@
+# AWS EKS: IRSA injects AWS_ROLE_ARN and AWS_WEB_IDENTITY_TOKEN_FILE; the control plane
+# mints RDS IAM auth tokens per connection, so no static password is rendered.
+replicaCount: 2
+
+config:
+  publicOrigin: https://symmetry.eks.example.com
+  database:
+    host: symmetry.abc123xyz.us-east-1.rds.amazonaws.com
+    user: symmetry_control
+    sslMode: verify-full
+    sslCaFile: /etc/symmetry/postgres-ca/aws-root-ca.pem
+    caSecretName: symmetry-db-ca
+    caSecretKey: aws-root-ca.pem
+    authProvider: aws
+    awsRegion: us-east-1
+  entra:
+    tenantId: 11111111-2222-3333-4444-555555555555
+    clientId: 66666666-7777-8888-9999-000000000000
+    requiredGroupId: 77777777-8888-9999-0000-111111111111
+  cloaking:
+    primaryKeyId: eks-primary
+  webhooks:
+    trustedProxies: 10.0.0.0/8
+
+serviceAccount:
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::111111111111:role/symmetry-control
+
+ingress:
+  enabled: true
+  className: alb
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internal
+    alb.ingress.kubernetes.io/target-type: ip
+  hosts:
+    - host: symmetry.eks.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: symmetry-eks-tls
+      hosts:
+        - symmetry.eks.example.com

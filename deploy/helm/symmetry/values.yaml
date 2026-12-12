@@ -1,0 +1,170 @@
+# Default values for the cloud-agnostic Symmetry control-plane chart.
+#
+# Secrets never live in this file. Create the Secret named by secrets.existingSecret
+# through External Secrets, Sealed Secrets, SOPS or a cloud secret manager and let the
+# chart reference its keys.
+#
+# Tested overlays for AKS, EKS, GKE, ACK and a multi-replica Traefik cluster live in
+# examples/; docs/runbooks/kubernetes.md explains each one.
+
+nameOverride: ""
+fullnameOverride: ""
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/wxxb789/symmetry-control
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podLabels: {}
+podAnnotations: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+
+service:
+  type: ClusterIP
+  port: 80
+  annotations: {}
+
+config:
+  publicOrigin: ""
+  phxHost: ""
+  contractsDir: /app/contracts
+  poolSize: 10
+  database:
+    host: ""
+    port: 5432
+    name: symmetry_control
+    user: symmetry
+    sslMode: verify-full
+    sslCaFile: ""
+    caSecretName: ""
+    caSecretKey: cloud-root-ca.pem
+    authProvider: static
+    tokenFile: ""
+    tokenUrl: ""
+    azureTenantId: ""
+    azureClientId: ""
+    azureFederatedTokenFile: ""
+    azureImdsUrl: ""
+    azureAuthorityUrl: ""
+    awsRegion: ""
+    gcpMetadataUrl: ""
+    gcpServiceAccount: ""
+  entra:
+    tenantId: ""
+    clientId: ""
+    requiredGroupId: ""
+    allowedTenantIds: ""
+    jwksUrl: ""
+    issuer: ""
+  cloaking:
+    primaryKeyId: ""
+    retiredKeyIds: ""
+  dreaming:
+    modelUrl: ""
+    modelName: ""
+  prReview:
+    enabled: "0"
+    endpoint: ""
+    model: ""
+    posterActor: ""
+    automationActors: ""
+    exportableDocs: ""
+    githubBaseUrl: ""
+    azureBaseUrl: ""
+    azureOrg: ""
+    azureProject: ""
+  webhooks:
+    trustedProxies: ""
+
+secrets:
+  existingSecret: symmetry-control
+  secretKeyBase: SECRET_KEY_BASE
+  cloakingPrimaryKey: SYMMETRY_CLOAK_PRIMARY_KEY
+  databasePassword: PGPASSWORD
+  releaseCookie: RELEASE_COOKIE
+  entraTenantId: ""
+  entraClientId: ""
+  cloakingRetiredKeys: ""
+  dreamModelApiKey: ""
+  prReviewApiKey: ""
+  prReviewGithubToken: ""
+  prReviewAzureToken: ""
+  envFrom: []
+
+clustering:
+  enabled: false
+  query: ""
+  nodeName: symmetry_control
+  distPort: 9100
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: symmetry.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+  maxUnavailable: ""
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 3
+  targetCPUUtilizationPercentage: 70
+
+probes:
+  liveness:
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readiness:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+resources: {}
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+extraEnv: []
+extraEnvFrom: []
+extraVolumes: []
+extraVolumeMounts: []
+extraInitContainers: []
+sidecars: []

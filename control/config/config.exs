@@ -6,6 +6,7 @@ config :phoenix, :json_library, Jason
 
 config :symmetry_control, Oban,
   repo: SymmetryControl.Repo,
+  peer: Oban.Peers.Database,
   plugins: [
     {Oban.Plugins.Lifeline, rescue_after: to_timeout(minute: 5)},
     {Oban.Plugins.Cron,

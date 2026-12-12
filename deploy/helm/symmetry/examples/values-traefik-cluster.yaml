@@ -1,0 +1,56 @@
+# Multi-replica control plane behind a Traefik v3 Ingress: DNSCluster peers every replica
+# through a headless Service, PDB protects rollout disruptions, HPA scales on CPU.
+replicaCount: 3
+
+config:
+  publicOrigin: https://symmetry.example.com
+  phxHost: symmetry.example.com
+  database:
+    host: symmetry-pg.internal
+    user: symmetry
+    sslMode: verify-full
+    sslCaFile: /etc/symmetry/postgres-ca/cloud-root-ca.pem
+    caSecretName: symmetry-db-ca
+    caSecretKey: cloud-root-ca.pem
+    authProvider: static
+  entra:
+    tenantId: 11111111-2222-3333-4444-555555555555
+    clientId: 66666666-7777-8888-9999-000000000000
+    requiredGroupId: 77777777-8888-9999-0000-111111111111
+  cloaking:
+    primaryKeyId: traefik-primary
+  webhooks:
+    trustedProxies: 10.244.0.0/16
+
+clustering:
+  enabled: true
+
+ingress:
+  enabled: true
+  className: traefik
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+  hosts:
+    - host: symmetry.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: symmetry-traefik-tls
+      hosts:
+        - symmetry.example.com
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 2
+
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 9
+  targetCPUUtilizationPercentage: 70
+
+secrets:
+  existingSecret: symmetry-control
+  releaseCookie: RELEASE_COOKIE

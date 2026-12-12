@@ -1,0 +1,3 @@
+# Rejected: the chart pins the runtime UID/GID 65532 from docker/control.Dockerfile.
+securityContext:
+  runAsUser: 0

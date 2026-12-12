@@ -44,6 +44,8 @@ defmodule SymmetryControlWeb.Router do
     pipe_through :api
 
     get "/healthz", HealthController, :show
+    get "/healthz/live", HealthController, :live
+    get "/healthz/ready", HealthController, :ready
   end
 
   scope "/api/v2", SymmetryControlWeb do

@@ -179,7 +179,7 @@ unsupported controls fail closed. v2 retired exact binary SHA-256 promotion gate
 | State | PostgreSQL 18 (authoritative), Phoenix Channels for wake hints only |
 | Contracts | JSON Schema Draft 7 (`contracts/v2/`), strict raw-JSON scanner, `ex_json_schema` / `jsonschema` / valibot |
 | Portal | Solid 2.0, Vite 8, Tailwind 4, `@ui-sdk` primitives |
-| Deployment | Docker Compose for development; Traefik v3 TLS edge (four TLS modes) or a BYO reverse proxy + GHCR images for production |
+| Deployment | Docker Compose for development; Traefik v3 TLS edge (four TLS modes) or a BYO reverse proxy + GHCR images for production; cloud-agnostic Helm chart for AKS, EKS, GKE and ACK |
 | Verification | ExUnit on PostgreSQL 18, `go test -race`, `pnpm contracts:check`, `pnpm --filter @symmetry/frontend build`, full-stack container smoke |
 
 ## Getting started
@@ -326,6 +326,22 @@ container starts. When rotating Cloak keys, keep the old primary's id/key in
 decryptable. Optional Team Dreaming pricing and PR-review automation settings are
 documented in the same template.
 
+### Kubernetes (Helm)
+
+`deploy/helm/symmetry/` deploys the released control-plane image on AKS, EKS, GKE or ACK
+with standard Kubernetes APIs only (no vendor CRDs). Secrets stay in an externally managed
+Secret, a pre-install/pre-upgrade Job runs `SymmetryControl.Release.migrate()`, and
+`livenessProbe`/`readinessProbe` use `/healthz/live` and `/healthz/ready`.
+
+```sh
+helm upgrade --install symmetry deploy/helm/symmetry \
+  --namespace symmetry --create-namespace \
+  --values deploy/helm/symmetry/examples/values-aks.yaml
+```
+
+The chart is distributed in-repo; [Kubernetes (Helm)](docs/runbooks/kubernetes.md) covers the
+AKS, EKS, GKE and ACK overlays, external Secrets, clustering, and Traefik/BYO Ingress.
+
 See [deployment](docs/runbooks/deployment.md) and
 [symmetryd onboarding](docs/runbooks/symmetryd-onboarding.md).
 
@@ -405,6 +421,7 @@ symmetry/
 ├── frontend/                # Solid 2.0 portal
 ├── docs/                    # design, goals, runbooks, evidence
 ├── docker/                  # container builds and the Traefik v3 edge configuration
+├── deploy/helm/symmetry/    # cloud-agnostic control-plane Helm chart + cloud value fixtures
 ├── .harness/                # gate entrypoint, per-toolchain check groups, self-tests
 ├── scripts/                 # product asset generator (SEO/social assets)
 ├── compose.yaml             # trusted-local development stack

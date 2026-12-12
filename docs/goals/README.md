@@ -51,7 +51,7 @@ a prerequisite for starting, never permission to merge a partial or broken state
 | 0010 | Whole-repository refactor program (W1–W5, tail W6) | Archived 2026-12-02 with owner's verdict |
 | 0011–0017 | Symmetry v2 Redesign (`0011` → `0012` → `0013` / `0014` → `0015` → `0016` / `0017`) | `0011` archived 2026-12-09, `0012`–`0017` archived 2026-12-10 |
 | 0018–0019 | Symmetry v2 First Release (`0018` → `0019` release acceptance) | `0018` archived 2026-12-11, `0019` archived 2026-12-12; owner authorized direct `v0.2.0` release on zero-human automated verification |
-| 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` archived 2026-12-12 (`VERDICT: APPROVED`, 0 blocking); `0021` archived 2026-12-12 (independent Opus 5.5 review `VERDICT: APPROVED`, 0 blocking; Codex P2 resolved); `0022` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED` on tailnet issuance plus Codex P1s, all fixed); `0023` Provisional |
+| 0020–0023 | Cloud PG 18, Multi-Mode Docker/Solo, Traefik v3 & Kubernetes Helm (`0020` → `0021` → `0022` → `0023`) | `0020` archived 2026-12-12 (`VERDICT: APPROVED`, 0 blocking); `0021` archived 2026-12-12 (independent Opus 5.5 review `VERDICT: APPROVED`, 0 blocking; Codex P2 resolved); `0022` archived 2026-12-12 (Stage 3 `CHANGES_REQUESTED` on tailnet issuance plus Codex P1s, all fixed); `0023` ready, Stage 1 committed (not yet accepted) |
 
 ## Active Goals
 
@@ -59,12 +59,12 @@ Default serial execution order under Strict GDD Route A is now `0023`.
 Goals `0020`–`0022` are archived (2026-12-12), so `0023` is next on the accepted `v0.2.0`
 baseline (`0018`–`0019`); it inherits Goal `0020`'s database contract, Goal `0021`'s Compose and
 release conventions, and Goal `0022`'s Traefik v3 edge/BYO proxy surface, and is ready to be
-refined and activated. `0023` stays provisional and MUST be refined against earlier accepted
-results and updated to `Status: ready` before activation.
+refined and activated. `0023` is refined to `Status: ready`; its Stage 1 implementation is
+committed on `wxxb789/goal-0023-k8s-helm` and awaits independent review before acceptance.
 
 | Goal | Outcome | Prerequisite | Status |
 | --- | --- | --- | --- |
-| [0023](0023-kubernetes-helm-deployment-readiness.md) | Lightweight cloud-agnostic Helm chart (`deploy/helm/symmetry/`) for AKS/EKS/GKE/ACK (migration Job, `/healthz/live` & `/healthz/ready`, `dns_cluster` headless Service, standard `Ingress`, workload-identity/sidecar hooks) + automated `.harness/` lint/template/policy checks | `0022` archived (builds on archived `0020`/`0021`/`0022`) | **Ready to refine** (provisional until refined & `Status: ready`) |
+| [0023](0023-kubernetes-helm-deployment-readiness.md) | Lightweight cloud-agnostic Helm chart (`deploy/helm/symmetry/`) for AKS/EKS/GKE/ACK (migration Job, `/healthz/live` & `/healthz/ready`, `dns_cluster` headless Service, standard `Ingress`, workload-identity/sidecar hooks) + automated `.harness/` lint/template/policy checks | `0022` archived (builds on archived `0020`/`0021`/`0022`) | **Implemented** (Stage 1 committed 2026-12-12; awaiting review and Stage 2/3 acceptance) |
 
 ## Cloud & Deployment Goals (`0020`–`0023`)
 

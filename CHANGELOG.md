@@ -7,6 +7,35 @@ release.
 
 ## [Unreleased]
 
+### Added — Kubernetes readiness primitives and the cloud-agnostic Helm chart
+
+- `control` splits Kubernetes probes without changing existing monitors: `GET /healthz` still
+  answers `{"status":"ok","version":"..."}`, `GET /healthz/live` reports process liveness without
+  touching PostgreSQL, and `GET /healthz/ready` runs a 2-second `SELECT 1` and fails closed with
+  `503 {"status":"unavailable","version":"..."}` when the database is unreachable.
+- `DNS_CLUSTER_QUERY` wires `DNSCluster` into `SymmetryControl.Application`. Unset or blank keeps
+  `:ignore` and starts no child, so single-node Compose, solo and test boots never open epmd; a set
+  value is trimmed into the DNS query. Bandit binds `{0, 0, 0, 0}` so kubelet probes and Service
+  traffic reach every pod, and Oban pins the explicit `Oban.Peers.Database` peer (database
+  election, no Erlang distribution required).
+- New cloud-agnostic chart `deploy/helm/symmetry/` (version `0.2.0`, Kubernetes `>=1.29`): external
+  Secrets only (`secrets.existingSecret` and per-key references), Goal `0020`'s exact
+  `PG*`/`SYMMETRY_DB_*` database contract, non-root `65532:65532` security contexts, `/healthz/live`
+  and `/healthz/ready` probes, a pre-install/pre-upgrade migration Job that inherits the
+  Deployment's env, ServiceAccount, labels, volumes and native sidecars, opt-in `DNSCluster`
+  headless Service with Downward-API `RELEASE_NODE` and Secret-backed `RELEASE_COOKIE`, standard
+  `networking.k8s.io/v1` Ingress, and optional `policy/v1` PDB / `autoscaling/v2` HPA. A strict
+  `values.schema.json` rejects inline credentials, non-65532 UIDs, and non-`Always` sidecars.
+- `examples/values-aks.yaml`, `values-eks.yaml`, `values-gke.yaml`, `values-ack.yaml` and
+  `values-traefik-cluster.yaml` cover Workload Identity, IRSA, Cloud SQL Auth Proxy, RRSA, and a
+  three-replica Traefik v3 cluster, with rejected invalid fixtures for schema negative tests.
+- New `release.helm` check lints, renders, and policy-audits every fixture (standard API versions
+  only, Job/Deployment parity, probes, security contexts, clustering polarity, Ingress, cloud
+  identity) with `Bun.YAML.parse`; CI's `release` job installs Helm 3.22.2 through SHA-pinned
+  `azure/setup-helm`. `DNS_CLUSTER_QUERY` joins the production/solo env templates and the Compose
+  forwarding audit, and `docs/runbooks/kubernetes.md` documents AKS, EKS, GKE, ACK, external
+  Secrets, clustering, and Traefik/BYO Ingress.
+
 ### Added — Traefik v3 default edge and layered Compose
 
 - `compose.production.yaml` now runs the pinned `traefik:v3.8.2` edge instead of Nginx.

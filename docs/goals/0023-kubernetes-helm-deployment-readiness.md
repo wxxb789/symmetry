@@ -1,6 +1,6 @@
 # Goal 0023 — Cloud-Agnostic Kubernetes & Helm Deployment Readiness
 
-Status: provisional — refine before activation
+Status: ready
 
 ## Context & Purpose
 
@@ -10,9 +10,9 @@ Teams operating on managed Kubernetes — **Azure AKS**, **AWS EKS**, **Google G
 Cloud ACK** — need a production-ready Helm chart that works cleanly across all four clouds without
 vendor lock-in or operator/CRD bloat.
 
-At the application boundary, `control` currently exposes only a single `GET /healthz` endpoint
+At the application boundary, `control` exposed only a single `GET /healthz` endpoint
 (`control/lib/symmetry_control_web/controllers/health_controller.ex`, returning
-`{"status":"ok","version":"0.2.0"}` without checking database readiness) and declares
+`{"status":"ok","version":"0.2.0"}` without checking database readiness) and declared
 `{:dns_cluster, "~> 0.3.1"}` in `control/mix.exs` without wiring `DNSCluster` into
 `SymmetryControl.Application` or `control/config/runtime.exs`.
 
@@ -23,8 +23,7 @@ lightweight, cloud-agnostic Helm chart under `deploy/helm/symmetry/`, and verifi
 fixtures, `values.schema.json`, and manifest policy checks.
 
 **Prerequisite:** Goals `0021` and `0022` accepted (and consumes Goal `0020`'s cloud PG 18 TLS and
-IAM/workload-identity authentication contract). Refine this document against the accepted outputs
-of `0020`–`0022` and update `Status:` to `ready` before activation.
+IAM/workload-identity authentication contract).
 
 ## Confirmed Owner Decisions & Material Bounds
 
@@ -45,13 +44,12 @@ of `0020`–`0022` and update `Status:` to `ready` before activation.
      `GET /healthz/ready` (verifying PostgreSQL 18 readiness), while preserving backward-compatible
      `GET /healthz` for Compose, `e2e/`, and existing monitors; wire `livenessProbe` and
      `readinessProbe` in the chart, and confirm Bandit/Phoenix binds on all interfaces
-     (`{0, 0, 0, 0}` / dual-stack as configured) so kubelet probes and Service traffic reach pods
-     cleanly.
+     (`{0, 0, 0, 0}`) so kubelet probes and Service traffic reach pods cleanly.
    - **`dns_cluster` headless Service:** wire `DNSCluster` into `control` when `DNS_CLUSTER_QUERY`
      is configured (disabled/`:ignore` by default outside Kubernetes) and include a headless
      `Service` (`clusterIP: None`) plus Erlang distribution runtime plumbing
      (`RELEASE_DISTRIBUTION=name`, `RELEASE_NODE` derived via Kubernetes Downward API
-     `status.podIP` or pod FQDN, and Secret-backed `RELEASE_COOKIE`) in the chart for
+     `status.podIP`, and Secret-backed `RELEASE_COOKIE`) in the chart for
      multi-replica Phoenix `PubSub` / `Presence` discovery.
    - **Standard `Ingress` + optional Traefik annotations:** render standard
      `networking.k8s.io/v1` `Ingress` with configurable `ingressClassName`, TLS secret refs, and
@@ -59,21 +57,23 @@ of `0020`–`0022` and update `Status:` to `ready` before activation.
      plus clean opt-out (`ingress.enabled: false`) for clusters using external gateways.
    - **Pluggable cloud workload identity & optional sidecar hook:** expose
      `serviceAccount.annotations`, `podLabels`, `podAnnotations`, `extraEnv` / `envFrom`,
-     `extraVolumes` / `extraVolumeMounts`, and an optional `extraContainers` / sidecar hook so all
-     four clouds work with values overrides alone:
+     `extraVolumes` / `extraVolumeMounts`, and native sidecar entries (`sidecars` render as
+     `initContainers` with `restartPolicy: Always`) so all four clouds work with values overrides
+     alone:
      - **AKS:** Workload Identity (`azure.workload.identity/client-id` SA annotation +
        `azure.workload.identity/use: "true"` pod label + Goal `0020` Entra MI DB auth);
      - **EKS:** IRSA (`eks.amazonaws.com/role-arn` SA annotation + Goal `0020` AWS RDS IAM auth);
      - **GKE:** Workload Identity (`iam.gke.io/gcp-service-account` SA annotation + Goal `0020` GCP
-       auth or optional Cloud SQL Auth Proxy sidecar via the sidecar hook);
-     - **ACK:** RRSA (ServiceAccount / projected OIDC token volume + pod labels / env for Alibaba
-       Cloud RDS).
+       auth or the Cloud SQL Auth Proxy as a native sidecar);
+     - **ACK:** RRSA (ServiceAccount annotation + projected OIDC token volume + pod labels for
+       Alibaba Cloud RDS/PG 18).
 3. **PostgreSQL 18 strictly preserved & PGlite dropped:** Chart targets external cloud-managed
    PostgreSQL 18 via Goal `0020`'s TLS/IAM contract; never downgrade PG or add PGlite.
 4. **Zero-human automated verification & harness conventions:**
    - Chart correctness is verified 100% automatically in `.harness/` and CI via `helm lint`,
-     `helm template` across AKS/EKS/GKE/ACK value fixtures, `values.schema.json`, and structured
-     YAML policy assertions — zero live cloud cluster or manual click-through required.
+     `helm template` across AKS/EKS/GKE/ACK/Traefik-cluster value fixtures, `values.schema.json`,
+     and structured YAML policy assertions — zero live cloud cluster or manual click-through
+     required.
    - All `.harness/` verification code MUST be strict TypeScript on Bun (`bun test` /
      `bun run .harness/check.ts` with `tsconfig.harness.json`; structured `Bun.YAML.parse`, no
      brittle regex YAML parsing); add no new `.sh`, `.js`, or `.mjs` scripts. Every hand-written
@@ -94,65 +94,61 @@ of `0020`–`0022` and update `Status:` to `ready` before activation.
    regressions, missing probe/security settings, or accidental vendor CRD bloat fail automatically
    on every PR.
 
-## Provisional Basis for Acceptance
+## Resolved Design Decisions
 
-Before activation, tighten these provisional criteria into a standalone `Done when` section:
+1. **Goal `0020` env contract:** the chart renders exactly the variables
+   `control/config/runtime.exs` reads: `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`
+   (only for `static`), `PGSSLMODE`, `PGSSLROOTCERT`, `SYMMETRY_DB_AUTH_PROVIDER`,
+   `SYMMETRY_DB_TOKEN_FILE` / `SYMMETRY_DB_TOKEN_URL`, `SYMMETRY_DB_AZURE_*`, `AWS_REGION`,
+   `SYMMETRY_DB_GCP_*`. No invented `SYMMETRY_DB_HOST`-style aliases.
+2. **Goal `0022` Traefik parity:** optional annotations are operator-supplied
+   (`traefik.ingress.kubernetes.io/router.entrypoints`, `...router.tls`), matching the Goal `0022`
+   `web`/`websecure` entrypoint names; the chart never references Traefik CRDs.
+   `SYMMETRY_WEBHOOK_TRUSTED_PROXIES` stays a chart value rendered into the same env var Compose
+   uses.
+3. **Harness placement:** the chart audits join `--group release` as `release.helm`; the existing
+   `release` CI job installs Helm 3.22.2 through SHA-pinned `azure/setup-helm`, keeping 1:1
+   `hygiene.ci-parity` without a new job.
+4. **Multi-replica and distribution details:** Oban 2.24 `peer: Oban.Peers.Database` is set
+   explicitly (database election needs no distributed Erlang); Bandit binds `{0, 0, 0, 0}`;
+   clustering renders `RELEASE_DISTRIBUTION=name`, `RELEASE_NODE=<node>@$(POD_IP)` (Downward API
+   `status.podIP` declared first), a fixed distribution port through `ERL_FLAGS`, and
+   `RELEASE_COOKIE` from the external Secret. Clustering disabled renders
+   `RELEASE_DISTRIBUTION=none` (Goal `0021` hardening: no epmd).
+5. **Chart distribution scope:** `deploy/helm/symmetry/` stays in-repo; operators install with
+   `helm install ./deploy/helm/symmetry`. `release.yml` does not push an OCI chart yet — publishing
+   can be enabled later without changing the chart.
+6. **Migration Job sidecars:** native Kubernetes sidecars (`initContainers` with
+   `restartPolicy: Always`, Kubernetes `>= 1.29`) are used in the Job and the Deployment from one
+   template each, so Cloud SQL Auth Proxy terminates when the migration container finishes instead
+   of hanging the Job.
 
-1. **Liveness, readiness & `dns_cluster` verified in `control`.** Automated `control` tests prove:
-   - `GET /healthz/live` returns `200` with version/status payload without requiring a DB roundtrip;
-   - `GET /healthz/ready` returns `200` when PostgreSQL 18 is healthy and fails closed (`503`) when
-     the database check fails;
-   - `GET /healthz` preserves the existing `{"status":"ok","version":"..."}` contract;
-   - `DNS_CLUSTER_QUERY` cleanly configures `DNSCluster` when set and stays `:ignore` when unset,
-     without breaking single-node Compose or local dev/test boots.
-2. **Helm chart passes strict lint and JSON Schema validation.** `deploy/helm/symmetry/` includes
-   `Chart.yaml`, `values.yaml`, `values.schema.json`, and clean templates; `helm lint --strict`
-   passes on default values and on AKS, EKS, GKE (including Cloud SQL Auth Proxy sidecar), ACK,
-   Traefik-annotated Ingress, and multi-replica `dns_cluster` fixtures; invalid values fixtures are
-   rejected by `values.schema.json`.
-3. **Automated manifest & policy checks pass in `.harness/` and CI.** A strict TypeScript + Bun
-   harness check runs `helm lint` + `helm template` across all cloud fixtures, parses every
-   rendered manifest structurally, and asserts:
-   - zero vendor CRDs (only standard core/apps/batch/networking/policy/autoscaling API versions);
-   - pre-install/pre-upgrade migration `Job` runs `SymmetryControl.Release.migrate()` and inherits
-     the Deployment's DB env, Secret refs, ServiceAccount, pod labels, and sidecar/volume hooks;
-   - `Deployment` configures `/healthz/live` and `/healthz/ready` probes and non-root `65532:65532`
-     security context (`allowPrivilegeEscalation: false`, dropped capabilities);
-   - headless `Service` (`clusterIP: None`), `DNS_CLUSTER_QUERY`, and Erlang distribution plumbing
-     (`RELEASE_DISTRIBUTION=name`, Downward-API `RELEASE_NODE`, Secret-backed `RELEASE_COOKIE`)
-     wire cleanly when clustering is enabled;
-   - `Ingress` renders valid `networking.k8s.io/v1` manifests with and without optional Traefik
-     annotations, and omits `Ingress` cleanly when disabled.
-4. **CI parity & operator documentation.** `.github/workflows/ci.yml` executes the Helm harness
-   checks with SHA-pinned actions and exact `hygiene.ci-parity`, and a concise Kubernetes runbook
-   (linked from `docs/runbooks/README.md`) documents AKS, EKS, GKE, and ACK setup including
-   `SYMMETRY_WEBHOOK_TRUSTED_PROXIES` and external Secret management.
+## Done when
+
+1. **`control` probes and clustering are proven by ExUnit.** `mix test` covers:
+   - `GET /healthz` keeps `{"status":"ok","version":"<vsn>"}`;
+   - `GET /healthz/live` returns `200` without running the readiness check;
+   - `GET /healthz/ready` returns `200 {"status":"ready",...}` on a live PostgreSQL 18 query and
+     `503 {"status":"unavailable",...}` when the check fails, and `SymmetryControl.Health.ready?/0`
+     returns `{:error, _}` instead of raising when the connection is unavailable;
+   - `DNS_CLUSTER_QUERY` unset/blank yields `:ignore`, a set value is trimmed, the test boot starts
+     no `DNSCluster` process, and the endpoint binds `{0, 0, 0, 0}`.
+2. **Chart, schema, and fixtures exist and stay in sync.** `deploy/helm/symmetry/` contains
+   `Chart.yaml` (`version`/`appVersion` equal to `control/mix.exs`), `values.yaml`, strict
+   `values.schema.json`, templates, and `examples/` with AKS, EKS, GKE (Cloud SQL Auth Proxy native
+   sidecar), ACK, Traefik-cluster, and rejected invalid fixtures. `helm lint --strict` passes for
+   defaults and every valid fixture; invalid fixtures fail on `values.schema.json`.
+3. **Automated manifest policy checks pass.** `release.helm` renders every fixture, parses every
+   document with `Bun.YAML.parse`, and asserts: standard API versions only; migration Job hook,
+   command, env/Secret/ServiceAccount/volume/initContainer parity with the Deployment; probes and
+   `65532:65532` non-root security context; clustering polarity including headless Service,
+   Downward-API node name and Secret cookie; `networking.k8s.io/v1` Ingress with/without Traefik
+   annotations and clean absence when disabled; cloud identity annotations, labels, env, and
+   volumes per fixture.
+4. **CI parity and operator docs.** `.github/workflows/ci.yml` `release` job installs pinned Helm
+   and runs `--group release`; `docs/runbooks/kubernetes.md` (linked from
+   `docs/runbooks/README.md`) documents AKS, EKS, GKE, ACK, external Secrets,
+   `SYMMETRY_WEBHOOK_TRUSTED_PROXIES`, migrations, clustering, and Traefik/BYO Ingress.
 5. **Repository gates green.** `bun run .harness/check.ts --group control`, `--group release`,
-   `--group hygiene`, and the Helm check group/checks pass; every hand-written maintained source
-   file stays `<= 1,000 LOC`.
-
-## Open Questions & Refinement Needed Before Activation
-
-Resolve these items against the accepted outputs of Goals `0020`–`0022` before flipping `Status:`
-to `ready`:
-
-1. **Goal `0020` env contract binding:** Align chart templates, `values.schema.json`, and
-   AKS/EKS/GKE/ACK value fixtures to the exact DB TLS and IAM env var names landed in Goal `0020`.
-2. **Goal `0022` Traefik & security-header parity:** Align optional Traefik `Ingress` annotations
-   and `SYMMETRY_WEBHOOK_TRUSTED_PROXIES` guidance to the exact Traefik v3 conventions landed in
-   Goal `0022`.
-3. **Harness group placement:** Decide whether the Helm checks join an existing `.harness/check.ts`
-   group (such as `release`) or become a dedicated `helm` / `kubernetes` group with its own CI job
-   in `.github/workflows/ci.yml` (maintaining 1:1 `hygiene.ci-parity`).
-4. **Multi-replica Oban & Erlang distribution details:** Confirm `Oban` peer election behavior
-   (`Oban.Peers.Postgres` vs. global), Erlang distribution runtime plumbing
-   (`RELEASE_DISTRIBUTION=name`, Downward-API `RELEASE_NODE` via `status.podIP` or pod FQDN,
-   Secret-backed `RELEASE_COOKIE`), and Bandit/Phoenix bind IP (`{0, 0, 0, 0}` / dual-stack) for
-   kubelet probes when `replicaCount > 1` with `dns_cluster` enabled.
-5. **Chart distribution scope:** Decide whether this goal keeps `deploy/helm/symmetry/` in-repo
-   only or also extends `.github/workflows/release.yml` to push an OCI Helm chart artifact to
-   `oci://ghcr.io/wxxb789/charts/symmetry` on `v*` tags.
-6. **Sidecar termination in migration Jobs (GKE Cloud SQL Auth Proxy):** Confirm the native
-   Kubernetes sidecar pattern (`initContainers` with `restartPolicy: Always`, Kubernetes `>= 1.29`)
-   so pre-upgrade migration Jobs terminate cleanly instead of hanging on a long-running proxy
-   sidecar.
+   `--group hygiene`, `bun x tsc --noEmit -p tsconfig.harness.json`, `bun test ./.harness/tests`,
+   and `git diff --check` pass with no maintained source file over 1,000 LOC.

@@ -1,0 +1,47 @@
+# Google GKE: Workload Identity for cluster APIs plus the Cloud SQL Auth Proxy as a native
+# sidecar (initContainers with restartPolicy: Always, Kubernetes >= 1.29). The proxy owns
+# localhost:5432 and terminates TLS to Cloud SQL, so the app connects over loopback.
+replicaCount: 2
+
+config:
+  publicOrigin: https://symmetry.gke.example.com
+  database:
+    host: 127.0.0.1
+    port: 5432
+    user: symmetry
+    sslMode: disable
+    authProvider: static
+  entra:
+    tenantId: 11111111-2222-3333-4444-555555555555
+    clientId: 66666666-7777-8888-9999-000000000000
+    requiredGroupId: 77777777-8888-9999-0000-111111111111
+  cloaking:
+    primaryKeyId: gke-primary
+  webhooks:
+    trustedProxies: 10.0.0.0/8
+
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: symmetry-control@example-project.iam.gserviceaccount.com
+
+sidecars:
+  - name: cloud-sql-proxy
+    image: gcr.io/cloud-sql-connectors/cloud-sql-proxy:2.14.1
+    restartPolicy: Always
+    args:
+      - --structured-logs
+      - --port=5432
+      - example-project:us-central1:symmetry
+
+ingress:
+  enabled: true
+  className: gce
+  hosts:
+    - host: symmetry.gke.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: symmetry-gke-tls
+      hosts:
+        - symmetry.gke.example.com

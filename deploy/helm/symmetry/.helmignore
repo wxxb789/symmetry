@@ -1,0 +1,6 @@
+charts/
+examples/
+tests/
+.git/
+*.swp
+*.bak

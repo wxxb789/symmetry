@@ -17,6 +17,8 @@ architecture is [`../design/README.md`](../design/README.md), goal contracts are
 
 - [Production deployment](deployment.md) — Entra App Registration, TLS edge,
   `compose.production.yaml`, migration, health checks, upgrades and Cloak key rotation.
+- [Kubernetes (Helm)](kubernetes.md) — AKS, EKS, GKE and ACK installs, external Secrets,
+  migration Job, probes, clustering, and Traefik/BYO Ingress.
 - [symmetryd onboarding](symmetryd-onboarding.md) — release archive verification,
   install, enroll, serve, recovery and troubleshooting.
 

@@ -123,7 +123,7 @@ Symmetry v2 使用**零密钥 Microsoft Entra ID**：
 | 状态 | PostgreSQL 18（权威）、Phoenix Channels 仅用于唤醒提示 |
 | 契约 | JSON Schema Draft 7（`contracts/v2/`）、严格 raw-JSON 扫描器、`ex_json_schema` / `jsonschema` / valibot |
 | 门户 | Solid 2.0、Vite 8、Tailwind 4、`@ui-sdk` primitives |
-| 部署 | 开发用 Docker Compose；生产用 Traefik v3 TLS 边缘（四种 TLS 模式）或自带反向代理 + GHCR 镜像 |
+| 部署 | 开发用 Docker Compose；生产用 Traefik v3 TLS 边缘（四种 TLS 模式）或自带反向代理 + GHCR 镜像；AKS、EKS、GKE、ACK 使用云中立 Helm chart |
 | 验证 | PostgreSQL 18 上的 ExUnit、`go test -race`、`pnpm contracts:check`、`pnpm --filter @symmetry/frontend build`、全栈容器 smoke |
 
 ## 快速开始
@@ -229,6 +229,18 @@ docker compose -f compose.production.yaml -f compose.byo-proxy.yaml \
 
 迁移容器在控制平面启动前执行 `SymmetryControl.Release.migrate()`。轮换 Cloak 密钥时，把旧主密钥的 id/key 保留在 `SYMMETRY_CLOAK_RETIRED_KEY_IDS` / `SYMMETRY_CLOAK_RETIRED_KEYS`，并为 `SYMMETRY_CLOAK_PRIMARY_KEY_ID` 分配新的独立 id，使既有 `AES.GCM.V1.<id>` 密文保持可解密。可选的 Team Dreaming 定价与 PR review 自动化设置也记录在同一模板中。
 
+### Kubernetes（Helm）
+
+`deploy/helm/symmetry/` 使用标准 Kubernetes API（不含任何厂商 CRD）把已发布的控制平面镜像部署到 AKS、EKS、GKE 或 ACK。密钥始终来自外部管理的 Secret；pre-install/pre-upgrade Job 执行 `SymmetryControl.Release.migrate()`；`livenessProbe` / `readinessProbe` 分别使用 `/healthz/live` 与 `/healthz/ready`。
+
+```sh
+helm upgrade --install symmetry deploy/helm/symmetry \
+  --namespace symmetry --create-namespace \
+  --values deploy/helm/symmetry/examples/values-aks.yaml
+```
+
+Chart 随仓库发布；[Kubernetes（Helm）](docs/runbooks/kubernetes.md) 说明 AKS、EKS、GKE、ACK 覆盖文件、外部 Secret、多副本集群与 Traefik/自带 Ingress。
+
 参见[部署](docs/runbooks/deployment.md)与 [symmetryd 接入](docs/runbooks/symmetryd-onboarding.md)。
 
 ## 配置与协议
@@ -277,6 +289,7 @@ symmetry/
 ├── frontend/                # Solid 2.0 门户
 ├── docs/                    # 设计、目标、runbook、证据
 ├── docker/                  # 容器构建与 Traefik v3 边缘配置
+├── deploy/helm/symmetry/    # 云中立控制平面 Helm chart 与各云 values 覆盖
 ├── .harness/                # 门禁入口、按工具链划分的检查组、自测试
 ├── scripts/                 # 产品资产生成器（SEO/社交素材）
 ├── compose.yaml             # 可信本地开发栈
@@ -298,6 +311,7 @@ symmetry/
 | [守护进程、Harness 与自动化](docs/design/daemon-harness-and-automation.md) | 探测、Harness 同步、GDD subject 绑定与 PR review 隔离 |
 | [质量门](docs/design/quality.md) | 必需检查、不变量与证据规则 |
 | [部署](docs/runbooks/deployment.md) | Entra 应用注册、生产 Compose、TLS 与升级 |
+| [Kubernetes（Helm）](docs/runbooks/kubernetes.md) | AKS、EKS、GKE、ACK 安装、外部 Secret、迁移 Job、探针、多副本与 Traefik/自带 Ingress |
 | [symmetryd 接入](docs/runbooks/symmetryd-onboarding.md) | 安装、校验、注册、serve 与恢复 |
 | [Runbook 索引](docs/runbooks/README.md) | 全部运维流程与可选验证方法 |
 | [CHANGELOG](CHANGELOG.md) | 首个发布所需的 v2 基线 |

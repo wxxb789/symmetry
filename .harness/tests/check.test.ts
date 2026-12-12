@@ -85,7 +85,7 @@ test("--json emits the schema from any cwd and suppresses human output", async (
     }
     assert.ok(!result.stdout.includes("GATE:"));
   });
-}, 15000);
+}, 120000);
 
 test("bad invocations exit 2 with usage on stderr and run nothing", async () => {
   const cases: string[][] = [

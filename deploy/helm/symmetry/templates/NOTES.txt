@@ -1,0 +1,32 @@
+Symmetry control plane installed as {{ include "symmetry.fullname" . }}.
+
+Health endpoints:
+  liveness   GET /healthz/live    (process only)
+  readiness  GET /healthz/ready   (PostgreSQL 18 roundtrip)
+  legacy     GET /healthz         (unchanged Compose/monitor contract)
+
+{{- if .Values.ingress.enabled }}
+Ingress: {{ .Values.ingress.className | default "cluster default" }} class
+  {{- range .Values.ingress.hosts }}
+  https://{{ .host }}/
+  {{- end }}
+Set SYMMETRY_WEBHOOK_TRUSTED_PROXIES to the ingress controller / proxy pod CIDR so
+Azure DevOps X-Forwarded-Proto assertions are trusted:
+  SYMMETRY_WEBHOOK_TRUSTED_PROXIES={{ .Values.config.webhooks.trustedProxies | quote }}
+{{- else }}
+No Ingress is rendered (ingress.enabled=false). Route traffic to the Service
+{{ include "symmetry.fullname" . }}:{{ .Values.service.port }} through your own gateway.
+{{- end }}
+
+{{- if .Values.clustering.enabled }}
+DNSCluster peering is enabled through {{ include "symmetry.clusterQuery" . }}.
+  RELEASE_DISTRIBUTION=name, RELEASE_NODE={{ .Values.clustering.nodeName }}@$(POD_IP)
+  distribution port {{ .Values.clustering.distPort }}, epmd 4369, cookie from Secret
+  {{ .Values.secrets.existingSecret }} key {{ .Values.secrets.releaseCookie }}.
+{{- else }}
+Clustering is disabled (RELEASE_DISTRIBUTION=none). Keep replicaCount=1 unless you
+enable clustering, or Phoenix PubSub and Presence will not reach other replicas.
+{{- end }}
+
+The pre-install/pre-upgrade Job {{ include "symmetry.fullname" . }}-migrate runs
+SymmetryControl.Release.migrate() with the same database environment and identity.

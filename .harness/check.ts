@@ -11,6 +11,7 @@ import controlChecks from "./checks/control.ts";
 import daemonChecks from "./checks/daemon.ts";
 import frontendChecks from "./checks/frontend.ts";
 import hygieneChecks from "./checks/hygiene.ts";
+import helmChecks from "./checks/helm.ts";
 import releaseChecks from "./checks/release-assets.ts";
 
 const SELF = fileURLToPath(import.meta.url);
@@ -24,6 +25,7 @@ const MODULES: readonly Check[][] = [
   contractsChecks,
   frontendChecks,
   hygieneChecks,
+  helmChecks,
   releaseChecks,
 ];
 
