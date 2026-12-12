@@ -29,7 +29,9 @@ const (
 
 var (
 	pgBinDir = filepath.Join("/usr/lib/postgresql", pgMajor, "bin")
-	logger   = log.New(os.Stderr, "solo: ", log.LstdFlags|log.LUTC)
+	// No timestamp flags: the container log driver already stamps every line, and the stable
+	// "solo: <event>" prefix keeps shutdown and crash sentinels greppable.
+	logger = log.New(os.Stderr, "solo: ", 0)
 )
 
 func main() {
@@ -44,7 +46,7 @@ func main() {
 	}
 }
 
-func run() int {
+func run() (code int) {
 	cfg, err := loadConfig(envMap(os.Environ()))
 	if err != nil {
 		logger.Printf("fatal: %v", err)
@@ -55,6 +57,10 @@ func run() int {
 	defer signal.Stop(signals)
 
 	if err := ensureLayout(cfg); err != nil {
+		logger.Printf("fatal: %v", err)
+		return 1
+	}
+	if err := removeStaleClusterStages(filepath.Dir(cfg.PGDataDir), pgMajor); err != nil {
 		logger.Printf("fatal: %v", err)
 		return 1
 	}
@@ -73,79 +79,121 @@ func run() int {
 		}
 	}
 
+	// Every return path below unwinds through this cleanup: stop the managed children in
+	// dependency order, drain reparented orphans, and report an unclean stop as a failed exit.
+	children := &processSet{}
+	defer func() {
+		if children.shutdown() != 0 {
+			code = 1
+		}
+		if code == 0 {
+			logger.Printf("shutdown complete")
+		}
+	}()
+
+	select {
+	case sig := <-signals:
+		logger.Printf("received %s before PostgreSQL start; exiting", sig)
+		return 0
+	default:
+	}
+
 	postgres, err := startPostgres(cfg)
 	if err != nil {
 		logger.Printf("fatal: %v", err)
 		return 1
 	}
+	children.postgres = postgres
 	if err := waitForPostgres(postgres, signals, readyTimeout); err != nil {
 		if errors.Is(err, errShutdownRequested) {
 			logger.Printf("%v; stopping PostgreSQL", err)
-			stopQuietly(postgres, syscall.SIGINT, pgStopTimeout)
-			reapOrphans(reapTimeout)
 			return 0
 		}
 		logger.Printf("fatal: %v", err)
-		stopQuietly(postgres, syscall.SIGINT, pgStopTimeout)
-		reapOrphans(reapTimeout)
 		return 1
 	}
 	if err := ensureDatabase(cfg); err != nil {
 		logger.Printf("fatal: %v", err)
-		stopQuietly(postgres, syscall.SIGINT, pgStopTimeout)
 		return 1
 	}
 	logger.Printf("PostgreSQL %s ready on 127.0.0.1:%s (socket %s)", pgMajor, pgPort, cfg.SocketDir)
 
 	env := childEnvironment(os.Environ(), databaseURL(password))
-	if err := migrate(env); err != nil {
+	migration, err := startMigration(env)
+	if err != nil {
 		logger.Printf("fatal: %v", err)
-		stopQuietly(postgres, syscall.SIGINT, pgStopTimeout)
 		return 1
+	}
+	children.migration = migration
+	select {
+	case <-migration.exited:
+		if err := <-migration.done; err != nil {
+			logger.Printf("fatal: Release.migrate() failed (%v)", err)
+			return 1
+		}
+		children.migration = nil
+		logger.Printf("database migrations complete")
+	case sig := <-signals:
+		logger.Printf("received %s during migrations; stopping migrations then PostgreSQL", sig)
+		return 0
 	}
 	select {
 	case sig := <-signals:
 		logger.Printf("received %s before control start; stopping PostgreSQL", sig)
-		stopQuietly(postgres, syscall.SIGINT, pgStopTimeout)
-		reapOrphans(reapTimeout)
 		return 0
 	default:
 	}
+
 	control, err := startControl(env)
 	if err != nil {
 		logger.Printf("fatal: %v", err)
-		stopQuietly(postgres, syscall.SIGINT, pgStopTimeout)
 		return 1
 	}
+	children.control = control
 	logger.Printf("symmetry_control started on port %s", cfg.Port)
 
 	stopReaper := startOrphanReaper(postgres.cmd.Process.Pid, control.cmd.Process.Pid)
-	code := supervise(control, postgres, signals)
-	stopReaper()
-	reapOrphans(reapTimeout)
-	return code
-}
+	defer stopReaper()
 
-// supervise returns only when a managed child died or the container was asked to stop.
-func supervise(control, postgres *child, signals <-chan os.Signal) int {
 	select {
 	case <-control.exited:
 		logger.Printf("symmetry_control exited (%v); stopping PostgreSQL", <-control.done)
-		stopQuietly(postgres, syscall.SIGINT, pgStopTimeout)
 		return 1
 	case <-postgres.exited:
 		logger.Printf("PostgreSQL exited (%v); stopping symmetry_control", <-postgres.done)
-		stopQuietly(control, syscall.SIGTERM, ctlStopTimeout)
 		return 1
 	case sig := <-signals:
 		logger.Printf("received %s; stopping symmetry_control then PostgreSQL", sig)
-		if err := stop(control, syscall.SIGTERM, ctlStopTimeout); err != nil {
-			logger.Printf("warning: %v", err)
-		}
-		if err := stop(postgres, syscall.SIGINT, pgStopTimeout); err != nil {
-			logger.Printf("warning: %v", err)
-		}
-		logger.Printf("shutdown complete")
 		return 0
+	}
+}
+
+// processSet owns the managed children and stops them in dependency order. A child that ignored its
+// stop signal and had to be killed marks the container exit non-zero.
+type processSet struct {
+	migration *child
+	control   *child
+	postgres  *child
+	forced    bool
+}
+
+func (p *processSet) shutdown() int {
+	p.stop(p.migration, syscall.SIGTERM, ctlStopTimeout)
+	p.stop(p.control, syscall.SIGTERM, ctlStopTimeout)
+	p.stop(p.postgres, syscall.SIGINT, pgStopTimeout)
+	reapOrphans(reapTimeout)
+	if p.forced {
+		return 1
+	}
+	return 0
+}
+
+func (p *processSet) stop(c *child, signal os.Signal, timeout time.Duration) {
+	if c == nil {
+		return
+	}
+	if err := stop(c, signal, timeout); err != nil {
+		logger.Printf("warning: %v", err)
+		p.forced = true
 	}
 }

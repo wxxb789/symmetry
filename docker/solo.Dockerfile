@@ -91,12 +91,15 @@ RUN apt-get update -y \
        /var/lib/symmetry/run
 
 WORKDIR /app
+# The solo release runs without Erlang distribution: no epmd is started, nothing listens on 4369,
+# the release cookie grants no remote shell, and no reparented epmd daemon delays shutdown.
 ENV HOME=/home/symmetry \
     LANG=C.UTF-8 \
     MIX_ENV=prod \
     PHX_SERVER=true \
     PGDATA=/var/lib/symmetry/pgdata/${PG_MAJOR} \
     PATH=/usr/lib/postgresql/${PG_MAJOR}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    RELEASE_DISTRIBUTION=none \
     RELEASE_TMP=/tmp \
     ERL_CRASH_DUMP=/tmp/erl_crash.dump \
     SYMMETRY_CONTRACTS_DIR=/app/contracts

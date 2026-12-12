@@ -119,6 +119,11 @@ database and no published PostgreSQL port.
    `docker compose -f compose.solo.yaml --env-file .env.solo logs -f control` shows the
    PostgreSQL and control startup lines.
 
+The release starts with `RELEASE_DISTRIBUTION=none`: solo mode needs no Erlang distribution, so
+nothing listens on `4369`, the release cookie cannot open a remote shell, and no reparented
+`epmd` daemon lingers to slow shutdown. If `initdb` is interrupted, the next boot discards the
+staged data directory and initializes from scratch instead of adopting a half-built cluster.
+
 The volume layout is deterministic: `pgdata/18` (mode `0700`, owned by `65532:65532`),
 `run/` for the PostgreSQL Unix socket, and `pgpassword` (mode `0600`). A **named Compose
 volume** is initialized with the image's ownership, so no host `chown` is needed. To bind a
@@ -138,8 +143,10 @@ SYMMETRY_SOLO_IMAGE=ghcr.io/wxxb789/symmetry-solo:0.2.1 \
   docker compose -f compose.solo.yaml --env-file .env.solo up -d
 ```
 
-`docker stop`/`docker compose stop` default to a 10 s grace period; pass `-t 60` (shown
-above) so the control release always finishes its own shutdown before Docker escalates.
+`compose.solo.yaml` sets `stop_grace_period: 60s`, so `docker compose stop` gives the supervisor
+room to stop the release and then PostgreSQL in order. A bare `docker stop` uses Docker's 10 s
+default; the container smoke asserts the supervisor still exits 0 and shuts PostgreSQL down
+cleanly within that default, and `-t 60` adds margin for ad-hoc stops.
 
 ## 5. Bundled PostgreSQL 18 (production containers, no managed database)
 

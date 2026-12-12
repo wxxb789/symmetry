@@ -59,6 +59,8 @@ services:
       - "${SYMMETRY_SOLO_BIND:-127.0.0.1}:${SYMMETRY_SOLO_PORT:-4000}:4000"
     volumes:
       - symmetry_solo_data:/var/lib/symmetry
+    # 60s leaves the supervisor room to stop the release, then PostgreSQL, before Docker escalates.
+    stop_grace_period: 60s
     restart: unless-stopped
 
 volumes:

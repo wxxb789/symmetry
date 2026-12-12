@@ -1,12 +1,16 @@
 # Goal 0021 — Multi-Mode Docker Packaging & Single-Container `symmetry-solo` Image
 
-Status: ready
+Status: **archived 2026-12-12** — implemented in `docker/solo.Dockerfile`, the `symmetry-solo`
+PID 1 supervisor, `compose.solo.yaml`/`compose.bundled.yaml`, the three-image release workflow and
+the zero-human solo lifecycle smoke; independent Opus 5.5 Stage 3 review returned
+`VERDICT: APPROVED` (0 blocking findings), and the Codex P2 shutdown finding was fixed before
+archival. Implementation and CI evidence are recorded in the Goal 0021 pull request.
 
 ## Context & Purpose
 
-Symmetry v2 (`v0.2.0`, governed by [`docs/design/README.md`](../design/README.md),
-[`docs/design/architecture-and-auth.md`](../design/architecture-and-auth.md), and
-[`docs/design/quality.md`](../design/quality.md)) currently ships `docker/control.Dockerfile` and
+Symmetry v2 (`v0.2.0`, governed by [`docs/design/README.md`](../../design/README.md),
+[`docs/design/architecture-and-auth.md`](../../design/architecture-and-auth.md), and
+[`docs/design/quality.md`](../../design/quality.md)) currently ships `docker/control.Dockerfile` and
 `docker/daemon.Dockerfile`, requiring an operator to wire a separate PostgreSQL 18 instance
 alongside `control-migrate` and `control` in `compose.production.yaml` (or the multi-service dev
 stack in `compose.yaml`). That topology fits shared production environments, but creates needless

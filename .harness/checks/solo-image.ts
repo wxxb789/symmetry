@@ -80,6 +80,14 @@ function requireOccurrences(haystack: string, needle: string, minimum: number, m
   }
 }
 
+/** Docker Compose renders durations such as "1m0s"; convert them to whole seconds. */
+export function composeDurationSeconds(value: string): number {
+  const trimmed = value.trim();
+  const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/.exec(trimmed);
+  if (trimmed === "" || !match) throw new Error(`invalid Compose duration ${JSON.stringify(value)}`);
+  return Number(match[1] ?? 0) * 3600 + Number(match[2] ?? 0) * 60 + Number(match[3] ?? 0);
+}
+
 function jsonObject(body: string, label: string): Record<string, unknown> {
   let parsed: unknown;
   try {
@@ -139,6 +147,9 @@ export function assertSoloImageConfig(raw: string): void {
   if (strings(parsed["Cmd"]).join() !== "run") {
     throw new Error(`solo image command is ${JSON.stringify(parsed["Cmd"])}`);
   }
+  if (!strings(parsed["Env"]).includes("RELEASE_DISTRIBUTION=none")) {
+    throw new Error("solo image must set RELEASE_DISTRIBUTION=none: no epmd listener and no usable node cookie");
+  }
 }
 
 function environmentOf(document: unknown, service: string): Record<string, unknown> {
@@ -193,6 +204,14 @@ export function assertSoloCompose(document: unknown): void {
   const volumes = at(document, "volumes");
   if (!isRecord(volumes) || Object.keys(volumes).join() !== "symmetry_solo_data") {
     throw new Error(`compose.solo.yaml must declare exactly the symmetry_solo_data volume, found ${JSON.stringify(volumes)}`);
+  }
+  const graceText = text(at(document, "services", "control", "stop_grace_period"));
+  if (graceText.trim() === "") {
+    throw new Error("compose.solo.yaml control must set stop_grace_period: 60s for the ordered shutdown");
+  }
+  const grace = composeDurationSeconds(graceText);
+  if (grace < 60) {
+    throw new Error(`compose.solo.yaml control stop_grace_period is ${graceText}, want at least 60s`);
   }
 }
 
@@ -417,6 +436,13 @@ async function assertBundledDatabase(context: HarnessContext, container: string,
   requireIncludes(ports, "4000/tcp -> 127.0.0.1:", "control port must be published on loopback");
   requireExcludes(ports, PG_PORT, "PostgreSQL must not be published");
 
+  const epmd = await docker(
+    context,
+    ["exec", container, "/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/4369"],
+    30_000,
+  );
+  if (epmd.code === 0) throw new Error("solo container listens on 4369; the release started with Erlang distribution");
+
   const address = (
     await dockerOk(context, ["inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", container], "container address", 30_000)
   ).stdout.trim();
@@ -426,8 +452,9 @@ async function assertBundledDatabase(context: HarnessContext, container: string,
     ["run", "--rm", "--network", network, "--entrypoint", "pg_isready", PG_IMAGE, "-h", address, "-p", PG_PORT, "-t", "5"],
     120_000,
   );
-  if (probe.code === 0) throw new Error(`PostgreSQL answered on ${address}:${PG_PORT} from another container`);
-  requireExcludes(`${probe.stdout}\n${probe.stderr}`, "accepting connections", `PostgreSQL reachable on ${address}:${PG_PORT} from another container`);
+  const probeOutput = `${probe.stdout}\n${probe.stderr}`;
+  requireText(String(probe.code), "2", `PostgreSQL reachability probe for ${address}:${PG_PORT} (pg_isready exit code)`);
+  requireIncludes(probeOutput, "no response", `PostgreSQL reachable on ${address}:${PG_PORT} from another container`);
 }
 
 export async function buildSoloImage(context: HarnessContext): Promise<string> {
@@ -487,7 +514,9 @@ export async function runSoloLifecycle(context: HarnessContext, options: SoloLif
     if (!UUIDV7.test(teamID)) throw new Error(`teams insert returned ${JSON.stringify(teamID)}, want a uuidv7()`);
     writeFileSync(path.join(logDir, "cold-boot.log"), await containerLogs(context, container));
 
-    await dockerOk(context, ["stop", "--time", "60", container], "graceful stop", 240_000);
+    // Docker's default stop grace period is 10s: the supervisor must finish its ordered shutdown
+    // (release, then PostgreSQL) without Docker escalating to SIGKILL.
+    await dockerOk(context, ["stop", container], "graceful stop with Docker's default grace period", 240_000);
     const stopCode = await dockerOk(context, ["inspect", "--format", "{{.State.ExitCode}}", container], "graceful stop exit", 30_000);
     requireText(stopCode.stdout.trim(), "0", "graceful stop must exit 0");
     const stopLogs = await containerLogs(context, container);

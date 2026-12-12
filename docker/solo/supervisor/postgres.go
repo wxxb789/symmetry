@@ -18,52 +18,102 @@ func clusterExists(dataDir string) bool {
 	return err == nil
 }
 
-// cleanIncompleteInit removes partial initdb artifacts when PG_VERSION was never written,
-// so a container restarted after an interrupted first boot can initialize cleanly.
-func cleanIncompleteInit(dataDir string) error {
-	entries, err := os.ReadDir(dataDir)
+// removeStaleClusterStages deletes staging directories left behind when a boot was interrupted
+// while initdb was running. initdb never writes into the live data directory, so anything with the
+// staging prefix is incomplete by construction and safe to discard.
+func removeStaleClusterStages(parent, major string) error {
+	matches, err := filepath.Glob(filepath.Join(parent, major+".init-*"))
 	if err != nil {
-		return fmt.Errorf("read %s: %w", dataDir, err)
+		return fmt.Errorf("scan %s for interrupted initdb directories: %w", parent, err)
 	}
-	for _, entry := range entries {
-		if err := os.RemoveAll(filepath.Join(dataDir, entry.Name())); err != nil {
-			return fmt.Errorf("clean incomplete data directory %s: %w", dataDir, err)
+	for _, match := range matches {
+		if err := os.RemoveAll(match); err != nil {
+			return fmt.Errorf("remove interrupted initdb directory %s: %w", match, err)
 		}
 	}
 	return nil
 }
 
-// initCluster creates the cluster with trust on the container-local Unix socket and SCRAM over
-// loopback TCP, so the control release never needs an operator-supplied database password.
+// initCluster creates the cluster in a staging directory next to the data directory and renames it
+// into place only after initdb exits successfully. initdb writes PG_VERSION before the bootstrap
+// database is complete, so a direct write would let a SIGKILL mid-initdb leave a cluster that later
+// boots mistake for initialized and refuse to repair.
 func initCluster(cfg config, password string) error {
-	if err := cleanIncompleteInit(cfg.PGDataDir); err != nil {
+	staging, err := os.MkdirTemp(filepath.Dir(cfg.PGDataDir), pgMajor+".init-")
+	if err != nil {
+		return fmt.Errorf("create initdb staging directory: %w", err)
+	}
+	installed := false
+	defer func() {
+		if !installed {
+			_ = os.RemoveAll(staging)
+		}
+	}()
+	passwordPath, err := writeInitdbPassword(cfg.SocketDir, password)
+	if err != nil {
 		return err
 	}
-	pwfile, err := os.CreateTemp(cfg.SocketDir, "initdb-password-")
-	if err != nil {
-		return fmt.Errorf("create initdb password file: %w", err)
-	}
-	path := pwfile.Name()
-	defer os.Remove(path)
-	if _, err := pwfile.WriteString(password + "\n"); err != nil {
-		pwfile.Close()
-		return fmt.Errorf("write initdb password file: %w", err)
-	}
-	if err := pwfile.Close(); err != nil {
-		return fmt.Errorf("close initdb password file: %w", err)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return fmt.Errorf("restrict initdb password file: %w", err)
-	}
-	return runToCompletion("initdb", pgBinary("initdb"), []string{
-		"-D", cfg.PGDataDir,
+	defer func() { _ = os.Remove(passwordPath) }()
+	if err := runToCompletion("initdb", pgBinary("initdb"), []string{
+		"-D", staging,
 		"--username=" + pgUser,
-		"--pwfile=" + path,
+		"--pwfile=" + passwordPath,
 		"--auth-local=trust",
 		"--auth-host=scram-sha-256",
 		"--encoding=UTF8",
 		"--locale=C.UTF-8",
-	}, strippedDatabaseEnvironment(os.Environ()))
+	}, strippedDatabaseEnvironment(os.Environ())); err != nil {
+		return err
+	}
+	if err := commitCluster(staging, cfg.PGDataDir); err != nil {
+		return err
+	}
+	installed = true
+	return nil
+}
+
+// commitCluster atomically installs a fully initialized staging cluster, refusing to replace a
+// cluster whose PG_VERSION already exists.
+func commitCluster(staging, dataDir string) error {
+	if clusterExists(dataDir) {
+		return fmt.Errorf("refusing to replace initialized PostgreSQL cluster at %s", dataDir)
+	}
+	if err := os.RemoveAll(dataDir); err != nil {
+		return fmt.Errorf("clear %s before installing the initialized cluster: %w", dataDir, err)
+	}
+	if err := os.Rename(staging, dataDir); err != nil {
+		return fmt.Errorf("install initialized cluster at %s: %w", dataDir, err)
+	}
+	return nil
+}
+
+// writeInitdbPassword creates a 0600 password file inside the private runtime directory and returns
+// its path; the caller removes it after initdb exits.
+func writeInitdbPassword(dir, password string) (string, error) {
+	file, err := os.CreateTemp(dir, "initdb-password-")
+	if err != nil {
+		return "", fmt.Errorf("create initdb password file: %w", err)
+	}
+	path := file.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.Remove(path)
+		}
+	}()
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		return "", fmt.Errorf("restrict initdb password file: %w", err)
+	}
+	if _, err := file.WriteString(password + "\n"); err != nil {
+		_ = file.Close()
+		return "", fmt.Errorf("write initdb password file: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return "", fmt.Errorf("close initdb password file: %w", err)
+	}
+	keep = true
+	return path, nil
 }
 
 func startPostgres(cfg config) (*child, error) {

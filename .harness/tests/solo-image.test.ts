@@ -10,6 +10,7 @@ import {
   assertExternalCompose,
   assertSoloCompose,
   assertSoloImageConfig,
+  composeDurationSeconds,
   controlVersion,
   healthzVersion,
 } from "../checks/solo-image.ts";
@@ -33,6 +34,7 @@ function tempDirectory(): string {
 function imageConfig(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     User: "65532:65532",
+    Env: ["PATH=/usr/local/bin", "RELEASE_DISTRIBUTION=none"],
     Volumes: { "/var/lib/symmetry": {} },
     ExposedPorts: { "4000/tcp": {} },
     Healthcheck: { Test: ["CMD", "symmetry-solo", "healthcheck"] },
@@ -71,6 +73,7 @@ function soloCompose(): Record<string, unknown> {
         },
         volumes: [{ type: "volume", source: "symmetry_solo_data", target: "/var/lib/symmetry" }],
         ports: [{ mode: "ingress", host_ip: "127.0.0.1", target: 4000, published: "4000", protocol: "tcp" }],
+        stop_grace_period: "1m0s",
       },
     },
     volumes: { symmetry_solo_data: null },
@@ -145,6 +148,7 @@ test("assertSoloImageConfig enforces the single-volume non-root contract", () =>
     ["unbounded stop signal", { StopSignal: "SIGKILL" }],
     ["shell entrypoint", { Entrypoint: ["/bin/sh", "-c", "symmetry-solo"] }],
     ["wrong command", { Cmd: ["start"] }],
+    ["distributed release", { Env: ["PATH=/usr/local/bin", "RELEASE_DISTRIBUTION=sname"] }],
   ] as const) {
     assert.throws(() => assertSoloImageConfig(imageConfig(overrides)), Error, label);
   }
@@ -185,6 +189,24 @@ test("assertSoloCompose keeps the solo mode to one container, one volume and sup
   if (typeof missingEnvironment !== "object" || missingEnvironment === null) throw new Error("fixture shape");
   delete (missingEnvironment as Record<string, unknown>)["ENTRA_CLIENT_ID"];
   assert.throws(() => assertSoloCompose(missingRequired), /required ENTRA_CLIENT_ID/);
+
+  const shortGrace = soloCompose();
+  const shortGraceService = (shortGrace["services"] as Record<string, Record<string, unknown>>)["control"]!;
+  shortGraceService["stop_grace_period"] = "10s";
+  assert.throws(() => assertSoloCompose(shortGrace), /stop_grace_period/);
+
+  const missingGrace = soloCompose();
+  delete (missingGrace["services"] as Record<string, Record<string, unknown>>)["control"]!["stop_grace_period"];
+  assert.throws(() => assertSoloCompose(missingGrace), /stop_grace_period/);
+});
+
+test("composeDurationSeconds parses the rendered stop grace period", () => {
+  assert.equal(composeDurationSeconds("60s"), 60);
+  assert.equal(composeDurationSeconds("1m0s"), 60);
+  assert.equal(composeDurationSeconds("1m30s"), 90);
+  assert.equal(composeDurationSeconds("1h0m0s"), 3600);
+  assert.throws(() => composeDurationSeconds(""), /invalid Compose duration/);
+  assert.throws(() => composeDurationSeconds("soon"), /invalid Compose duration/);
 });
 
 test("assertBundledCompose requires a PostgreSQL 18 container reached through split PG settings", () => {

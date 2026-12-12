@@ -20,6 +20,7 @@ func startChild(name, binary string, args, env []string) (*child, error) {
 	cmd.Env = env
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+	cmd.SysProcAttr = childProcessGroup()
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start %s: %w", name, err)
 	}
@@ -53,11 +54,5 @@ func stop(c *child, signal os.Signal, timeout time.Duration) error {
 		}
 		<-c.exited
 		return fmt.Errorf("%s did not exit within %s", c.name, timeout)
-	}
-}
-
-func stopQuietly(c *child, signal os.Signal, timeout time.Duration) {
-	if err := stop(c, signal, timeout); err != nil {
-		logger.Printf("warning: %v", err)
 	}
 }

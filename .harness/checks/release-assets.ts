@@ -155,6 +155,27 @@ export function auditRelease(repoRoot: string): ReleaseAuditResult {
   for (const dockerfile of ["docker/control.Dockerfile", "docker/daemon.Dockerfile", "docker/solo.Dockerfile"]) {
     check(builtDockerfiles.includes(dockerfile), `release.yml does not build ${dockerfile}`);
   }
+  const imageTagOutputs: Record<string, string> = {
+    "docker/control.Dockerfile": "control_tags",
+    "docker/daemon.Dockerfile": "daemon_tags",
+    "docker/solo.Dockerfile": "solo_tags",
+  };
+  for (const [dockerfile, output] of Object.entries(imageTagOutputs)) {
+    const build = imageBuilds.find(({ step }) => text(at(step, "with", "file")) === dockerfile);
+    check(build !== undefined, `release.yml does not build ${dockerfile}`);
+    const tags = text(at(build?.step, "with", "tags"));
+    check(
+      tags.includes(`\${{ steps.version.outputs.${output} }}`),
+      `release.yml ${dockerfile} build must tag from steps.version.outputs.${output}, found ${JSON.stringify(tags)}`,
+    );
+    for (const other of Object.values(imageTagOutputs)) {
+      if (other === output) continue;
+      check(
+        !tags.includes(`steps.version.outputs.${other}`),
+        `release.yml ${dockerfile} build must not read ${other} from another image`,
+      );
+    }
+  }
   const containersRuns = stepRuns(at(release, "jobs", "containers"));
   for (const imageVar of ["CONTROL_IMAGE", "DAEMON_IMAGE", "SOLO_IMAGE"]) {
     check(
