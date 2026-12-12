@@ -7,10 +7,14 @@ release.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-12
+
 ### Added — Symmetry v2 baseline
 
 The first public release publishes the v2 baseline delivered by goals `0011`–`0018` as version
-`0.2.0` (tag `v0.2.0`), after the owner's live Entra ID acceptance (`0019`). "v2" names the
+`0.2.0` (tag `v0.2.0`). The owner accepted the release (`0019`) on the zero-human automated
+verification suite — Layer 1 suites plus the Layer 2 full-stack container E2E (J1–J6) and CI
+browser tests — not on a manual live Microsoft Entra tenant click-through. "v2" names the
 architecture generation; releases then default to patch bumps (`0.2.1`, `0.2.2`, ...).
 
 - **Team-native control plane**: PostgreSQL 18 schema for workrooms, tasks, runs,
@@ -43,6 +47,22 @@ architecture generation; releases then default to patch bumps (`0.2.1`, `0.2.2`,
   `windows/amd64` archives plus `SHA256SUMS`; GHCR images
   `ghcr.io/wxxb789/symmetry-control` and `ghcr.io/wxxb789/symmetryd`; CI gates for both
   Dockerfiles and a PostgreSQL 18 full-stack release smoke.
+- **Zero-human full-stack E2E**: `bun run e2e/run.ts` — the `containers` CI group — boots
+  the production control and daemon images in an isolated Compose network with an ephemeral
+  Entra-compatible identity provider and runs J1–J6: browser PKCE sign-in and group policy,
+  daemon device-code enrollment and live Fleet Presence, Workroom turn/approval/scrubbing/diff
+  projection, two-browser driver handoff through `take_driver`, virtualized timeline with live
+  redaction, and logout/group-revalidation/revocation (`#391`, `#392`).
+- **Bun + TypeScript harness**: `.harness/check.ts` is the single gate in strict TypeScript on
+  Bun 1.4.5, with per-group CI parity, `--list`/`--json`, CWD-independent self-tests, and
+  SHA-pinned action enforcement. The release smoke also runs on Bun + TypeScript with
+  non-vacuous assertions and cleaned lockfiles (`#390`, `#393`).
+- **CI browser tests**: the `frontend` group runs Playwright Chromium and the vitest browser
+  suite on every pull request (`#392`).
+- **Live Entra smoke helper**: `scripts/release/live-entra-smoke.ts` (strict TypeScript on Bun)
+  automates `.env.production` preflight, health and auth-config checks, the two owner clicks,
+  and cleanup. It is an optional diagnostic, not a release gate, and never cuts or pushes a tag
+  (`#392`).
 - **Operator documentation**: `CHANGELOG.md`, `.env.production.example`, a v2 deployment
   runbook, a `symmetryd` onboarding runbook, and refreshed `README.md` /
   `README_zh-cn.md`.
@@ -67,6 +87,14 @@ architecture generation; releases then default to patch bumps (`0.2.1`, `0.2.2`,
 - The dual-UID Linux containment stack and custom VCS mutation broker.
 - The custom `subject.go` tree-digest ceremony for GDD subject binding.
 
+### Fixed
+
+- `symmetryd` agent switching decodes the stock `ccc` JSON report (`state`, `conversion`,
+  `installation`, `verification.load`, `target_session.session_id`); the legacy flat report
+  remains supported as a fallback. `no-transferable-conversation` is classified from either
+  shape, and a failed process or a report missing `target_session.session_id` never publishes
+  a seeded target session (`#383`).
+
 ### Security
 
 - Production startup fails closed on a present `SYMMETRY_DEV_AUTH_BYPASS`, blank Entra
@@ -77,4 +105,5 @@ architecture generation; releases then default to patch bumps (`0.2.1`, `0.2.2`,
 - Release workflow permissions are limited to `contents: write` and `packages: write`
   using the standard `GITHUB_TOKEN`; no long-lived static secrets are required.
 
-[Unreleased]: https://github.com/wxxb789/symmetry/commits/main
+[Unreleased]: https://github.com/wxxb789/symmetry/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/wxxb789/symmetry/releases/tag/v0.2.0

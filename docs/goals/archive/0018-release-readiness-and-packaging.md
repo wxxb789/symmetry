@@ -20,7 +20,7 @@ and accurate v2 deployment and onboarding documentation.
 
 **Owner amendment (2026-12-11):** the tag choice recorded above is superseded — the first release
 is `0.2.0` (tag `v0.2.0`) and later releases default to patch bumps, per
-[Goal `0019`](../0019-first-release-live-acceptance-and-tag.md). The sentence above is kept as
+[Goal `0019`](0019-first-release-live-acceptance-and-tag.md). The sentence above is kept as
 recorded.
 
 **Prerequisite:** Goals `0011`–`0017` accepted (all archived on `main`).
