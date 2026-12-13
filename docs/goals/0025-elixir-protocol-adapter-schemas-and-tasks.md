@@ -14,11 +14,11 @@ Governing documents:
 - [Domain Glossary](../../GLOSSARY.md)
 - [ADR-0001: TypeSpec as the Single Authoritative Protocol Seam](../adr/0001-typespec-protocol-seam.md)
 
-**Prerequisite:** Goal `0024` accepted. (Independent of Go Goals `0027`–`0030`; may run in parallel with `0027`.)
+**Prerequisite:** Goal `0024` accepted. (Independent of Go Goals `0027`–`0031`; may run in parallel with `0027`.)
 
 ## Intended Advance
 
-1. **Single Elixir Protocol Adapter (`SymmetryControlWeb.Protocol` & `WireErrors`):** All HTTP controllers and Phoenix Channels dispatch through one manifest-driven protocol module enforcing strict schema decoding (deleting all `decode_map/1` escape hatches), `protocol_version` checking, response schema validation in `:test`, and one **Error Catalog** mapper that guarantees HTTP and Channel errors share `{error, retry, detail?, context?}` with zero `inspect/1` or uncatalogued atom leakage.
+1. **Single Compile-Time-Driven Elixir Protocol Adapter (`SymmetryControlWeb.Protocol` & `WireErrors`) & View-Ready Portal Payloads:** All HTTP controllers and Phoenix Channels dispatch through one compile-time-loaded manifest/schema adapter (`JSV.build!/2` precompiled roots, zero per-request schema compilation, deleting all `decode_map/1` escape hatches), `protocol_version` checking, response schema validation in `:test`, and one compile-time `WireErrors` catalog mapper guaranteeing HTTP and Channel errors share `{error, retry, detail?, context?}` (including structured `context.field_errors` for portal form errors) with zero `inspect/1` or uncatalogued atom leakage. Portal endpoints emit View-Ready projections (server-computed `allowed_actions` capability booleans/reasons, badges, and `state_version`) so the Solid 2.0 SPA stays stateless with zero client-side permission or workflow derivation.
 2. **Core Ecto Schemas & Single `Tasks` Creation Seam:** Typed Ecto schemas cover `tasks`, `workrooms`, `runs`, `execution_requests`, `leases`, and `worktree_claims`, deleting the 4 duplicate UUID cast/dump helpers; all **Task** creation converges on `SymmetryControl.Tasks.create!/2` (`origin: :portal | :promotion | :trigger`).
 3. **Single Production GDD Receipt Path:** `Gdd.Intents.record_receipt/3` becomes the sole **Stage Intent** settlement transition; `Runs` delegates to it, breaking the `Gdd ↔ Intents ↔ Runs` cycle, and the test-only `Gdd.settle_intent` path is removed so tests exercise the production interface.
 
