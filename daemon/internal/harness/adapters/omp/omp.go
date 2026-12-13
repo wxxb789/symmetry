@@ -2,7 +2,6 @@
 package omp
 
 import (
-	"context"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -21,6 +20,7 @@ func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.Omp,
 		Binary:      "omp",
+		Transport:   &harness.StdioConfig{Args: []string{"--mode", "rpc"}, StdinPipe: true},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,
@@ -33,15 +33,10 @@ func spec() harness.Spec {
 	}
 }
 
-// Start launches OMP's JSONL RPC transport.
-func (Adapter) Start(ctx context.Context, req harness.StartRequest, sink harness.EventSink) (harness.Session, error) {
-	return harness.StartDeclared(ctx, Adapter{}, req, sink)
-}
-
 // BindNativeConfig binds frozen OMP artifacts through documented non-auth flags.
 func (Adapter) BindNativeConfig(req harness.NativeConfigRequest) (harness.NativeConfigBinding, error) {
 	directory := req.ProjectedDirs["PI_CONFIG_DIR"]
-	if !hasEnvKey(req.Files, "PI_CONFIG_DIR") {
+	if !harness.HasNativeEnvKey(req.Files, "PI_CONFIG_DIR") {
 		return harness.NativeConfigBinding{}, nil
 	}
 	args, err := instanceLocalArgs(req, directory)
@@ -66,7 +61,7 @@ func instanceLocalArgs(req harness.NativeConfigRequest, directory string) ([]str
 		case lower == "config.yml" || lower == "config.yaml" || lower == "settings.json":
 			configPaths = append(configPaths, full)
 		case file.Skill || strings.HasPrefix(lower, "skills/"):
-			skillRoots[collectionDir(directory, file.DestRel, "skills")] = struct{}{}
+			skillRoots[harness.CollectionDir(directory, file.DestRel, "skills")] = struct{}{}
 		case file.Rule || strings.HasSuffix(lower, ".md"):
 			rules = append(rules, file)
 		}
@@ -111,14 +106,6 @@ func instanceLocalArgs(req harness.NativeConfigRequest, directory string) ([]str
 	return append(args, "--append-system-prompt", filepath.Join(req.RunRoot, combinedRel)), nil
 }
 
-func collectionDir(base, destRel, prefix string) string {
-	parts := strings.Split(strings.TrimPrefix(filepath.ToSlash(destRel), "/"), "/")
-	if len(parts) >= 2 && strings.EqualFold(parts[0], prefix) {
-		return filepath.Join(base, parts[0], parts[1])
-	}
-	return filepath.Dir(filepath.Join(base, filepath.FromSlash(destRel)))
-}
-
 func sortedKeys(values map[string]struct{}) []string {
 	keys := make([]string, 0, len(values))
 	for key := range values {
@@ -126,15 +113,6 @@ func sortedKeys(values map[string]struct{}) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-func hasEnvKey(files []harness.NativeConfigFile, key string) bool {
-	for _, file := range files {
-		if file.EnvKey == key {
-			return true
-		}
-	}
-	return false
 }
 
 // ProjectEnvAliases mirrors OMP's projected PI_CONFIG_DIR into
@@ -146,9 +124,4 @@ func (Adapter) ProjectEnvAliases(env []string) []string {
 		}
 	}
 	return nil
-}
-
-// Stdio reports OMP's documented JSONL RPC transport.
-func (Adapter) Stdio() (harness.StdioConfig, error) {
-	return harness.StdioConfig{Executable: "omp", Args: []string{"--mode", "rpc"}, StdinPipe: true}, nil
 }

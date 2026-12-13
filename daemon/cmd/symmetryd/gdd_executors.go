@@ -647,13 +647,18 @@ func runSupervisedCommandTree(ctx context.Context, dir string, env []string, std
 	if err != nil {
 		return nil, "", fmt.Errorf("resolve %s: %w", name, err)
 	}
+	policy := supervise.EnvPolicy{
+		Extra: []string{"GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1"},
+	}
 	baseEnv := env
-	if baseEnv == nil {
+	if baseEnv != nil {
+		// Explicit caller-provided env (e.g. GDD Poster's pinned GH_TOKEN or
+		// isolated Git push env) must not have its intentional VCS auth stripped.
+		policy.PreserveAmbientVCS = true
+	} else {
 		baseEnv = os.Environ()
 	}
-	childEnv, envErr := supervise.BuildEnv(cleanProcessEnv(baseEnv), supervise.EnvPolicy{
-		Extra: []string{"GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1"},
-	})
+	childEnv, envErr := supervise.BuildEnv(baseEnv, policy)
 	if envErr != nil {
 		return nil, "", envErr
 	}
@@ -730,18 +735,4 @@ func runWriterStageTree(ctx context.Context, stage, workDir string, writerCmd []
 		return mechanism, pid, outcome.ExitErr
 	}
 	return mechanism, pid, nil
-}
-
-// cleanProcessEnv drops malformed/empty keys (including Windows `=C:=...` drive pseudo-vars)
-// so `supervise.Run` never rejects the inherited OS environment.
-func cleanProcessEnv(base []string) []string {
-	out := make([]string, 0, len(base))
-	for _, kv := range base {
-		key, _, ok := strings.Cut(kv, "=")
-		if !ok || strings.TrimSpace(key) == "" {
-			continue
-		}
-		out = append(out, kv)
-	}
-	return out
 }

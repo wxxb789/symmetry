@@ -2,7 +2,6 @@
 package codex
 
 import (
-	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -20,6 +19,7 @@ func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.Codex,
 		Binary:      "codex",
+		Transport:   &harness.StdioConfig{Args: []string{"app-server"}, StdinPipe: true},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,
@@ -32,11 +32,6 @@ func spec() harness.Spec {
 	}
 }
 
-// Start launches Codex's stdio app-server JSON-RPC transport.
-func (Adapter) Start(ctx context.Context, req harness.StartRequest, sink harness.EventSink) (harness.Session, error) {
-	return harness.StartDeclared(ctx, Adapter{}, req, sink)
-}
-
 // Invocation binds the canonical seed into `codex exec` (writer) or a fixed
 // read-only invocation (readonly).
 func (Adapter) Invocation(req harness.InvocationRequest) (harness.Invocation, error) {
@@ -44,7 +39,7 @@ func (Adapter) Invocation(req harness.InvocationRequest) (harness.Invocation, er
 	if harness.HasAnyFlag(args, "-f", "--file", "--prompt-file", "-p", "--print", "--prompt") {
 		return harness.Invocation{}, fmt.Errorf("conflicting prompt flag in argv for %s (daemon owns canonical turn seed injection)", harness.Codex)
 	}
-	prompt := seedPrompt(req)
+	prompt := harness.SeedPrompt(req)
 	if req.AccessMode == "readonly" {
 		fixedArgs := []string{"exec", "--sandbox", "read-only", "--json", "--cd", req.ExecDir}
 		if model, ok := harness.ExtractModelFlag(args); ok {
@@ -123,13 +118,4 @@ func (Adapter) BindNativeConfig(req harness.NativeConfigRequest) (harness.Native
 		}
 	}
 	return binding, nil
-}
-
-func seedPrompt(req harness.InvocationRequest) string {
-	return fmt.Sprintf("Read and execute strictly from the canonical Symmetry turn seed file at %s\n\nCanonical Turn Seed JSON:\n%s", req.SeedFile, string(req.Seed))
-}
-
-// Stdio reports Codex's documented app-server transport.
-func (Adapter) Stdio() (harness.StdioConfig, error) {
-	return harness.StdioConfig{Executable: "codex", Args: []string{"app-server"}, StdinPipe: true}, nil
 }

@@ -2,7 +2,6 @@
 package pi
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -22,6 +21,7 @@ func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.Pi,
 		Binary:      "pi",
+		Transport:   &harness.StdioConfig{Args: []string{"--mode", "rpc"}, StdinPipe: true},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,
@@ -34,15 +34,10 @@ func spec() harness.Spec {
 	}
 }
 
-// Start launches Pi's JSONL RPC transport.
-func (Adapter) Start(ctx context.Context, req harness.StartRequest, sink harness.EventSink) (harness.Session, error) {
-	return harness.StartDeclared(ctx, Adapter{}, req, sink)
-}
-
 // BindNativeConfig binds frozen Pi artifacts through documented non-auth flags.
 func (Adapter) BindNativeConfig(req harness.NativeConfigRequest) (harness.NativeConfigBinding, error) {
 	directory := req.ProjectedDirs["PI_CODING_AGENT_DIR"]
-	if !hasEnvKey(req.Files, "PI_CODING_AGENT_DIR") {
+	if !harness.HasNativeEnvKey(req.Files, "PI_CODING_AGENT_DIR") {
 		return harness.NativeConfigBinding{}, nil
 	}
 	args, err := instanceLocalArgs(directory, req.Files)
@@ -73,7 +68,7 @@ func instanceLocalArgs(directory string, files []harness.NativeConfigFile) ([]st
 			}
 			args = append(args, settings...)
 		case file.Skill || strings.HasPrefix(lower, "skills/"):
-			skillRoots[collectionDir(directory, file.DestRel, "skills")] = struct{}{}
+			skillRoots[harness.CollectionDir(directory, file.DestRel, "skills")] = struct{}{}
 		case lower == "mcp.json":
 			return nil, fmt.Errorf(
 				"bind pi instance_local %s: Pi 1.8.0 has no non-auth CLI flag to bind frozen mcp.json without overriding PI_CODING_AGENT_DIR; use team_credential mode or a consented project/user mcp.json flow",
@@ -147,14 +142,6 @@ func settingsArgs(raw []byte) ([]string, error) {
 	return args, nil
 }
 
-func collectionDir(base, destRel, prefix string) string {
-	parts := strings.Split(strings.TrimPrefix(filepath.ToSlash(destRel), "/"), "/")
-	if len(parts) >= 2 && strings.EqualFold(parts[0], prefix) {
-		return filepath.Join(base, parts[0], parts[1])
-	}
-	return filepath.Dir(filepath.Join(base, filepath.FromSlash(destRel)))
-}
-
 func sortedKeys(values map[string]struct{}) []string {
 	keys := make([]string, 0, len(values))
 	for key := range values {
@@ -162,18 +149,4 @@ func sortedKeys(values map[string]struct{}) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-func hasEnvKey(files []harness.NativeConfigFile, key string) bool {
-	for _, file := range files {
-		if file.EnvKey == key {
-			return true
-		}
-	}
-	return false
-}
-
-// Stdio reports Pi's documented JSONL RPC transport.
-func (Adapter) Stdio() (harness.StdioConfig, error) {
-	return harness.StdioConfig{Executable: "pi", Args: []string{"--mode", "rpc"}, StdinPipe: true}, nil
 }

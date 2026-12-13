@@ -201,21 +201,20 @@ func knownHarnessAdapter(binaryPath string) (string, bool) {
 // Goal 0012 harness binary from the system PATH (not an arbitrary caller-supplied path
 // that merely shares a basename!). When `FindExecutable` misses, returns `trustedProvider=false`
 // and an explicit error (NEVER claiming trust on a miss!) (P1-04, P1-11).
-func resolveTrustedHarnessExecutable(binaryPath string) (string, string, bool, error) {
+func resolveTrustedHarnessExecutable(binaryPath string) (string, harness.Adapter, bool, error) {
 	adapter, known := registry.Default().ByExecutable(binaryPath)
 	if !known {
-		return binaryPath, "", false, nil
+		return binaryPath, nil, false, nil
 	}
-	name := string(adapter.Kind())
 	if err := adapter.DispatchReady(); err != nil {
-		return binaryPath, name, false, err
+		return binaryPath, adapter, false, err
 	}
 	// Bare executable name (no path separators): resolve strictly from trusted PATH!
 	if filepath.Base(binaryPath) == binaryPath && !strings.ContainsAny(binaryPath, `/\`) {
 		if found, ok := harness.FindExecutable(adapter.Executable(), nil); ok {
-			return found, name, true, nil
+			return found, adapter, true, nil
 		}
-		return binaryPath, name, false, fmt.Errorf("trusted harness executable %q not found on PATH", adapter.Executable())
+		return binaryPath, adapter, false, fmt.Errorf("trusted harness executable %q not found on PATH", adapter.Executable())
 	}
 	// Caller supplied an explicit path: only trust it as a verified Goal 0012 provider
 	// if it matches the canonical executable resolved from PATH!
@@ -223,10 +222,10 @@ func resolveTrustedHarnessExecutable(binaryPath string) (string, string, bool, e
 		cleanCaller, err1 := filepath.Abs(binaryPath)
 		cleanFound, err2 := filepath.Abs(found)
 		if err1 == nil && err2 == nil && strings.EqualFold(filepath.Clean(cleanCaller), filepath.Clean(cleanFound)) {
-			return found, name, true, nil
+			return found, adapter, true, nil
 		}
 	}
-	return binaryPath, name, false, fmt.Errorf("harness executable %q does not match trusted PATH binary %q", binaryPath, adapter.Executable())
+	return binaryPath, adapter, false, fmt.Errorf("harness executable %q does not match trusted PATH binary %q", binaryPath, adapter.Executable())
 }
 
 // prepareNativeHarnessInvocation binds the verified canonical seed file into the
@@ -243,16 +242,13 @@ func prepareNativeHarnessInvocation(argv []string, accessMode, liveWorktreeDir, 
 		}
 	}
 	args := append([]string(nil), argv[1:]...)
-	resolvedExe, adapter, trustedProvider, resolveErr := resolveTrustedHarnessExecutable(argv[0])
-	if adapter == "" {
+	resolvedExe, harnessAdapter, trustedProvider, resolveErr := resolveTrustedHarnessExecutable(argv[0])
+	if harnessAdapter == nil {
 		return argv[0], args, "", false, false, "unsupported", nil
 	}
-	if resolveErr != nil && filepath.Base(argv[0]) == argv[0] && !strings.ContainsAny(argv[0], `/\`) {
+	adapter := string(harnessAdapter.Kind())
+	if resolveErr != nil && (harnessAdapter.DispatchReady() != nil || (filepath.Base(argv[0]) == argv[0] && !strings.ContainsAny(argv[0], `/\`))) {
 		return "", nil, adapter, false, false, "unsupported", resolveErr
-	}
-	harnessAdapter, ok := registry.Default().ByExecutable(argv[0])
-	if !ok {
-		return argv[0], args, "", false, false, "unsupported", nil
 	}
 	invocation, err := harnessAdapter.Invocation(harness.InvocationRequest{
 		AccessMode:      accessMode,
@@ -280,16 +276,12 @@ func enforceReadOnlyArgv(argv []string, liveWorktreeDir string) error {
 	if len(argv) == 0 {
 		return errors.New("readonly turn requires a non-empty command")
 	}
-	_, adapter, trustedProvider, resolveErr := resolveTrustedHarnessExecutable(argv[0])
-	if adapter == "" {
+	_, harnessAdapter, trustedProvider, resolveErr := resolveTrustedHarnessExecutable(argv[0])
+	if harnessAdapter == nil {
 		return fmt.Errorf("readonly boundary violation: refusing arbitrary unrestricted binary %q in readonly mode (requires known read-only harness adapter)", argv[0])
 	}
 	if !trustedProvider || resolveErr != nil {
 		return fmt.Errorf("readonly boundary violation: refusing untrusted/unresolved path %q in readonly mode (%v)", argv[0], resolveErr)
-	}
-	harnessAdapter, ok := registry.Default().ByExecutable(argv[0])
-	if !ok {
-		return fmt.Errorf("readonly boundary violation: refusing arbitrary unrestricted binary %q in readonly mode (requires known read-only harness adapter)", argv[0])
 	}
 	if err := harnessAdapter.ValidateReadOnly(argv, liveWorktreeDir); err != nil {
 		return fmt.Errorf("readonly boundary violation: %w", err)
@@ -840,13 +832,15 @@ func (emitter *liveWorkroomEmitter) DiffUpdated(projection gen.DiffProjectionReq
 	})
 }
 
-// liveDiffProjection builds the typed live diff frame from a scrubbed Git
-// snapshot. Control's fenced diff PUT remains the authoritative projection.
-func liveDiffProjection(
+// scrubbedLiveDiffProjection scrubs the Git snapshot through the egress
+// boundary before building the typed live diff frame. Control's fenced diff PUT
+// remains the authoritative projection.
+func scrubbedLiveDiffProjection(
+	rt *daemonRuntime,
 	admitted *control.AdmittedRun,
 	worktreeID, launchID, receiptID string,
 	snapshot agentswitch.GitSnapshot,
-) gen.DiffProjectionRequest {
+) (gen.DiffProjectionRequest, error) {
 	physical := worktreeID
 	local := admitted.LocalWorktreeID
 	if local == "" {
@@ -858,7 +852,7 @@ func liveDiffProjection(
 	changed := int64(snapshot.Dirty)
 	diffStat := snapshot.DiffStat
 	patchPreview := snapshot.PatchPreview
-	return gen.DiffProjectionRequest{
+	projection := gen.DiffProjectionRequest{
 		RunId:              admitted.RunID,
 		WorktreeId:         &physical,
 		PhysicalWorktreeId: &physical,
@@ -872,4 +866,17 @@ func liveDiffProjection(
 		DiffStat:           &diffStat,
 		PatchPreview:       &patchPreview,
 	}
+	raw, err := json.Marshal(projection)
+	if err != nil {
+		return gen.DiffProjectionRequest{}, err
+	}
+	scrubbed, err := rt.scrubStructured(raw)
+	if err != nil {
+		return gen.DiffProjectionRequest{}, err
+	}
+	var clean gen.DiffProjectionRequest
+	if err := json.Unmarshal(scrubbed, &clean); err != nil {
+		return gen.DiffProjectionRequest{}, err
+	}
+	return clean, nil
 }

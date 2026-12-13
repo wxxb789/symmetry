@@ -2,8 +2,6 @@
 package dsh
 
 import (
-	"context"
-
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 )
 
@@ -17,6 +15,7 @@ func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.Dsh,
 		Binary:      "dsh",
+		Transport:   &harness.StdioConfig{StdinPipe: true},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,
@@ -27,14 +26,4 @@ func spec() harness.Spec {
 		},
 		CccName: "dsh",
 	}
-}
-
-// Start launches DSH's headless JSONL stream.
-func (Adapter) Start(ctx context.Context, req harness.StartRequest, sink harness.EventSink) (harness.Session, error) {
-	return harness.StartDeclared(ctx, Adapter{}, req, sink)
-}
-
-// Stdio reports DSH's headless JSONL stream.
-func (Adapter) Stdio() (harness.StdioConfig, error) {
-	return harness.StdioConfig{Executable: "dsh", StdinPipe: true}, nil
 }

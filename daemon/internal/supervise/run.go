@@ -176,9 +176,11 @@ func Run(ctx context.Context, plan Plan) (Outcome, error) {
 	switch input := plan.Stdin.(type) {
 	case nil:
 	case *os.File:
-		spec.Stdin = input
-		stdin = input
-		stdinClose = func() { _ = input.Close() }
+		if input != nil {
+			spec.Stdin = input
+			stdin = input
+			stdinClose = func() { _ = input.Close() }
+		}
 	default:
 		temp, err := copyStdinToTemp(input)
 		if err != nil {
@@ -267,16 +269,9 @@ func Run(ctx context.Context, plan Plan) (Outcome, error) {
 	if proofErr == nil {
 		outcome.Proof = proof
 	}
-	receiptErr := error(nil)
-	if proofErr == nil && plan.Receipt != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace)
-		receiptErr = plan.Receipt.RecordStop(cleanupCtx, proof)
-		cancel()
-		if receiptErr != nil {
-			receiptErr = fmt.Errorf("record stop receipt: %w", receiptErr)
-		}
-	}
-	drainErr := settleDrains(ctx, drains, grace)
+	// Settle drains before invoking Receipt.RecordStop so every streamed line
+	// and scrubbed chunk has been consumed before the receipt releases locks.
+	drainErr := settleDrains(drains, grace)
 	if stdoutCapture != nil {
 		outcome.Stdout = stdoutCapture.Bytes()
 	}
@@ -288,6 +283,15 @@ func Run(ctx context.Context, plan Plan) (Outcome, error) {
 	}
 	if stderrCapture != nil && stderrCapture.Overflow() {
 		drainErr = errors.Join(drainErr, errors.New("stderr capture exceeded its limit"))
+	}
+	receiptErr := error(nil)
+	if proofErr == nil && plan.Receipt != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), grace)
+		receiptErr = plan.Receipt.RecordStop(cleanupCtx, proof)
+		cancel()
+		if receiptErr != nil {
+			receiptErr = fmt.Errorf("record stop receipt: %w", receiptErr)
+		}
 	}
 	return outcome, errors.Join(startedErr, proofErr, receiptErr, drainErr)
 }
@@ -316,26 +320,36 @@ func proveStopped(ctx context.Context, tree *proc.Tree, grace time.Duration) (pr
 	return proof, nil
 }
 
-func settleDrains(ctx context.Context, drains []*drain, grace time.Duration) error {
+func settleDrains(drains []*drain, grace time.Duration) error {
 	if len(drains) == 0 {
 		return nil
 	}
+	deadline := time.Now().Add(grace)
 	var errs []error
 	for _, drain := range drains {
-		deadline := time.NewTimer(grace)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			select {
+			case err := <-drain.done:
+				if err != nil {
+					errs = append(errs, err)
+				}
+			default:
+				_ = drain.reader.Close()
+				errs = append(errs, fmt.Errorf("drain stream did not settle within %s", grace))
+			}
+			continue
+		}
+		timer := time.NewTimer(remaining)
 		select {
 		case err := <-drain.done:
-			deadline.Stop()
+			timer.Stop()
 			if err != nil {
 				errs = append(errs, err)
 			}
-		case <-deadline.C:
+		case <-timer.C:
 			_ = drain.reader.Close()
 			errs = append(errs, fmt.Errorf("drain stream did not settle within %s", grace))
-		case <-ctx.Done():
-			deadline.Stop()
-			_ = drain.reader.Close()
-			errs = append(errs, ctx.Err())
 		}
 	}
 	return errors.Join(errs...)

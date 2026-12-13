@@ -130,13 +130,14 @@ func StartSession(ctx context.Context, spec SessionSpec, sink EventSink) (Sessio
 }
 
 type stdioSession struct {
-	tree    *proc.Tree
-	stdin   *os.File
-	grace   time.Duration
-	sink    EventSink
-	drains  sync.WaitGroup
-	sinkMu  sync.Mutex
-	sinkErr error
+	tree      *proc.Tree
+	stdin     *os.File
+	stdinOnce sync.Once
+	grace     time.Duration
+	sink      EventSink
+	drains    sync.WaitGroup
+	sinkMu    sync.Mutex
+	sinkErr   error
 }
 
 func (session *stdioSession) Pid() int { return session.tree.Pid() }
@@ -147,10 +148,10 @@ func (session *stdioSession) Wait() error {
 	waitErr := session.tree.Wait()
 	session.drains.Wait()
 	session.closeStdin()
+	session.emit(Event{Kind: EventExit, Line: []byte(errString(waitErr))})
 	session.sinkMu.Lock()
 	sinkErr := session.sinkErr
 	session.sinkMu.Unlock()
-	session.emit(Event{Kind: EventExit, Line: []byte(errString(waitErr))})
 	return errors.Join(waitErr, sinkErr)
 }
 
@@ -169,9 +170,11 @@ func (session *stdioSession) WaitStopped(ctx context.Context, grace time.Duratio
 }
 
 func (session *stdioSession) closeStdin() {
-	if session.stdin != nil {
-		_ = session.stdin.Close()
-	}
+	session.stdinOnce.Do(func() {
+		if session.stdin != nil {
+			_ = session.stdin.Close()
+		}
+	})
 }
 
 func (session *stdioSession) emitReader(kind EventKind, reader io.Reader) {

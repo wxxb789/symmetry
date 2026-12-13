@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"path/filepath"
 	"strings"
 
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
@@ -599,69 +598,41 @@ func bindInstanceLocalIntoRoot(
 	}
 
 	var binding LocalRunBinding
+	req := harness.NativeConfigRequest{
+		RunRoot:       runRoot.Name(),
+		ProjectedDirs: projectedDirs,
+		WriteFile: func(rel string, content []byte) error {
+			return writeFileAtomically(runRoot, rel, content, 0o600, false)
+		},
+		ContainsAtImport: ompRuleContainsAtImport,
+	}
+	for _, item := range planned {
+		req.Files = append(req.Files, harness.NativeConfigFile{
+			EnvKey:  item.envKey,
+			DestRel: item.destRel,
+			Content: item.content,
+			Skill:   item.kind == ArtifactSkill,
+			Rule:    item.kind == ArtifactRule,
+		})
+	}
 	if adapter, known := registry.Default().ByExecutable(commandPath); known {
-		req := harness.NativeConfigRequest{
-			RunRoot:       runRoot.Name(),
-			ProjectedDirs: projectedDirs,
-			WriteFile: func(rel string, content []byte) error {
-				return writeFileAtomically(runRoot, rel, content, 0o600, false)
-			},
-			ContainsAtImport: ompRuleContainsAtImport,
-		}
-		for _, item := range planned {
-			req.Files = append(req.Files, harness.NativeConfigFile{
-				EnvKey:  item.envKey,
-				DestRel: item.destRel,
-				Content: item.content,
-				Skill:   item.kind == ArtifactSkill,
-				Rule:    item.kind == ArtifactRule,
-			})
-		}
 		bound, err := adapter.BindNativeConfig(req)
 		if err != nil {
 			return LocalRunBinding{}, err
 		}
 		binding.ExtraArgs = append(binding.ExtraArgs, bound.ExtraArgs...)
 		binding.ExtraEnv = append(binding.ExtraEnv, bound.ExtraEnv...)
-	} else {
+	} else if opencodeAdapter, ok := registry.Default().Adapter(harness.Opencode); ok {
 		// For custom/wrapper binaries in instance_local mode, expose documented
 		// non-auth OpenCode config pointers without overriding personal
 		// CODEX_HOME/CLAUDE_CONFIG_DIR OAuth roots.
-		binding.ExtraEnv = append(binding.ExtraEnv, opencodeFallbackEnv(projectedDirs, planned)...)
+		bound, err := opencodeAdapter.BindNativeConfig(req)
+		if err != nil {
+			return LocalRunBinding{}, err
+		}
+		binding.ExtraEnv = append(binding.ExtraEnv, bound.ExtraEnv...)
 	}
 
 	binding.ExtraEnv = append(binding.ExtraEnv, "SYMMETRY_HARNESS_RUN_ENV="+runRoot.Name())
 	return binding, nil
-}
-
-func hasPlannedFor(planned []plannedNativeFile, envKey string) bool {
-	for _, p := range planned {
-		if p.envKey == envKey {
-			return true
-		}
-	}
-	return false
-}
-
-// opencodeFallbackEnv exposes documented non-auth OpenCode config pointers for
-// custom/wrapper binaries that have no registered adapter.
-func opencodeFallbackEnv(projectedDirs map[string]string, planned []plannedNativeFile) []string {
-	directory := projectedDirs["OPENCODE_CONFIG_DIR"]
-	hasConfigFile := false
-	var env []string
-	for _, item := range planned {
-		if item.envKey != "OPENCODE_CONFIG_DIR" {
-			continue
-		}
-		lower := strings.ToLower(item.destRel)
-		if lower == "opencode.json" || lower == "opencode.jsonc" || lower == "config.json" {
-			env = append(env, "OPENCODE_CONFIG="+filepath.Join(directory, filepath.FromSlash(item.destRel)))
-			hasConfigFile = true
-			break
-		}
-	}
-	if directory != "" && (hasConfigFile || hasPlannedFor(planned, "OPENCODE_CONFIG_DIR")) {
-		env = append(env, "OPENCODE_CONFIG_DIR="+directory)
-	}
-	return env
 }

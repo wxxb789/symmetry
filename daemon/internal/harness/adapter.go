@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -24,7 +25,6 @@ type Adapter interface {
 	Kind() Kind
 	Executable() string
 	Aliases() []string
-	ModelProbeArgs() []string
 	DeclaredCapabilities() Capabilities
 	CccTarget() (string, bool)
 	Discoverable() bool
@@ -50,6 +50,7 @@ type Spec struct {
 	CccName     string
 	Hidden      bool
 	VersionArgs []string
+	Transport   *StdioConfig
 }
 
 // Kind returns the CLI family.
@@ -60,9 +61,6 @@ func (spec Spec) Executable() string { return spec.Binary }
 
 // Aliases returns additional executable basenames that identify this CLI.
 func (spec Spec) Aliases() []string { return append([]string(nil), spec.AliasNames...) }
-
-// ModelProbeArgs returns the read-only argv of a documented listing command.
-func (spec Spec) ModelProbeArgs() []string { return append([]string(nil), spec.ListArgs...) }
 
 // DeclaredCapabilities returns the design-target matrix. It is a claim, never a
 // discovery result.
@@ -90,9 +88,13 @@ func (spec Spec) Probe(ctx context.Context, config ProbeConfig) (ProbeReport, er
 }
 
 // Start fails closed unless the adapter implements its verified native
-// transport.
-func (spec Spec) Start(context.Context, StartRequest, EventSink) (Session, error) {
-	return nil, fmt.Errorf("%w: %s", ErrTransportUnavailable, spec.HarnessKind)
+// transport (either via Spec.Transport or by overriding Start).
+func (spec Spec) Start(ctx context.Context, req StartRequest, sink EventSink) (Session, error) {
+	config, err := spec.Stdio()
+	if err != nil {
+		return nil, err
+	}
+	return StartStdio(ctx, config, req, sink)
 }
 
 // Invocation fails closed unless the adapter implements canonical seed binding.
@@ -179,7 +181,6 @@ type InvocationRequest struct {
 
 // Invocation is the exact child argv for one seeded turn.
 type Invocation struct {
-	Path      string
 	Args      []string
 	SeedBound bool
 	SteerMode SteerMode
@@ -209,6 +210,33 @@ type NativeConfigRequest struct {
 type NativeConfigBinding struct {
 	ExtraArgs []string
 	ExtraEnv  []string
+}
+
+// HasNativeEnvKey reports whether any projected file targets envKey.
+func HasNativeEnvKey(files []NativeConfigFile, envKey string) bool {
+	for _, file := range files {
+		if file.EnvKey == envKey {
+			return true
+		}
+	}
+	return false
+}
+
+// SeedPrompt formats the canonical Symmetry turn seed prompt bound into
+// one-shot native CLI invocations.
+func SeedPrompt(req InvocationRequest) string {
+	return fmt.Sprintf("Read and execute strictly from the canonical Symmetry turn seed file at %s\n\nCanonical Turn Seed JSON:\n%s", req.SeedFile, string(req.Seed))
+}
+
+// CollectionDir resolves the top-level collection entry directory under base
+// for a projected file (e.g. `<base>/skills/<slug>`), falling back to the
+// file's parent directory.
+func CollectionDir(base, destRel, prefix string) string {
+	parts := strings.Split(strings.TrimPrefix(filepath.ToSlash(destRel), "/"), "/")
+	if len(parts) >= 2 && strings.EqualFold(parts[0], prefix) {
+		return filepath.Join(base, parts[0], parts[1])
+	}
+	return filepath.Dir(filepath.Join(base, filepath.FromSlash(destRel)))
 }
 
 // MergeEnv collapses duplicate environment keys last-wins and returns a
@@ -263,14 +291,13 @@ func (spec Spec) ProjectEnvAliases([]string) []string { return nil }
 
 // Stdio reports the adapter's verified native stdio transport shape.
 func (spec Spec) Stdio() (StdioConfig, error) {
-	return StdioConfig{}, fmt.Errorf("%w: %s", ErrTransportUnavailable, spec.HarnessKind)
-}
-
-// StartDeclared starts the adapter's Stdio transport.
-func StartDeclared(ctx context.Context, adapter Adapter, req StartRequest, sink EventSink) (Session, error) {
-	config, err := adapter.Stdio()
-	if err != nil {
-		return nil, err
+	if spec.Transport == nil {
+		return StdioConfig{}, fmt.Errorf("%w: %s", ErrTransportUnavailable, spec.HarnessKind)
 	}
-	return StartStdio(ctx, config, req, sink)
+	config := *spec.Transport
+	if config.Executable == "" {
+		config.Executable = spec.Binary
+	}
+	config.Args = append([]string(nil), config.Args...)
+	return config, nil
 }

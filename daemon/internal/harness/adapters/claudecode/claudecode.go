@@ -2,7 +2,6 @@
 package claudecode
 
 import (
-	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -21,6 +20,10 @@ func spec() harness.Spec {
 		HarnessKind: harness.ClaudeCode,
 		Binary:      "claude",
 		AliasNames:  []string{"claude", "claude-code", "claude_code"},
+		Transport: &harness.StdioConfig{
+			Args:      []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"},
+			StdinPipe: true,
+		},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,
@@ -33,11 +36,6 @@ func spec() harness.Spec {
 	}
 }
 
-// Start launches Claude's stream-json print transport.
-func (Adapter) Start(ctx context.Context, req harness.StartRequest, sink harness.EventSink) (harness.Session, error) {
-	return harness.StartDeclared(ctx, Adapter{}, req, sink)
-}
-
 // Invocation binds the canonical seed into `claude -p`.
 func (Adapter) Invocation(req harness.InvocationRequest) (harness.Invocation, error) {
 	args := append([]string(nil), req.Args...)
@@ -47,7 +45,7 @@ func (Adapter) Invocation(req harness.InvocationRequest) (harness.Invocation, er
 	if !harness.HasAnyFlag(args, "--output-format") {
 		args = append(args, "--output-format", "stream-json", "--verbose")
 	}
-	args = append(args, "-p", seedPrompt(req))
+	args = append(args, "-p", harness.SeedPrompt(req))
 	return harness.Invocation{
 		Args:      args,
 		SeedBound: true,
@@ -75,17 +73,4 @@ func (Adapter) BindNativeConfig(req harness.NativeConfigRequest) (harness.Native
 		}
 	}
 	return binding, nil
-}
-
-func seedPrompt(req harness.InvocationRequest) string {
-	return fmt.Sprintf("Read and execute strictly from the canonical Symmetry turn seed file at %s\n\nCanonical Turn Seed JSON:\n%s", req.SeedFile, string(req.Seed))
-}
-
-// Stdio reports Claude's documented stream-json print transport.
-func (Adapter) Stdio() (harness.StdioConfig, error) {
-	return harness.StdioConfig{
-		Executable: "claude",
-		Args:       []string{"--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"},
-		StdinPipe:  true,
-	}, nil
 }

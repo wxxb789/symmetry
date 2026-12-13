@@ -18,7 +18,11 @@ type EnvPolicy struct {
 	CredentialSource harness.CredentialSource
 	TeamSecret       *harness.TeamSecret
 	RunHome          string
-	Extra            []string
+	// PreserveAmbientVCS skips stripping ambient VCS tokens/askpass variables
+	// for trusted non-coding commands (e.g. GDD git/gh publication runners)
+	// that intentionally pass pinned publication credentials via base env.
+	PreserveAmbientVCS bool
+	Extra              []string
 }
 
 var strippedAmbientKeys = map[string]struct{}{
@@ -67,17 +71,24 @@ func sanitizeAmbient(base []string, policy EnvPolicy) []string {
 			continue
 		}
 		key := entry[:index]
-		upperKey := strings.ToUpper(key)
-		if _, stripped := strippedAmbientKeys[upperKey]; stripped {
+		if strings.TrimSpace(key) == "" {
 			continue
+		}
+		upperKey := strings.ToUpper(key)
+		if !policy.PreserveAmbientVCS {
+			if _, stripped := strippedAmbientKeys[upperKey]; stripped {
+				continue
+			}
 		}
 		if policy.AccessMode == "readonly" {
 			if _, dropped := readonlyDroppedKeys[upperKey]; dropped {
 				continue
 			}
-			value := strings.ToLower(entry[index+1:])
-			if cleanLive != "" && (strings.Contains(value, lowerLive) || strings.Contains(strings.ToLower(filepath.ToSlash(entry[index+1:])), slashLive)) {
-				continue
+			if policy.LiveWorktreeDir != "" {
+				value := strings.ToLower(entry[index+1:])
+				if strings.Contains(value, lowerLive) || strings.Contains(strings.ToLower(filepath.ToSlash(entry[index+1:])), slashLive) {
+					continue
+				}
 			}
 		}
 		out = append(out, entry)

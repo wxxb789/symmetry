@@ -2,8 +2,6 @@
 package antigravity
 
 import (
-	"context"
-
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 )
 
@@ -17,6 +15,7 @@ func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.Antigravity,
 		Binary:      "agy",
+		Transport:   &harness.StdioConfig{StdinPipe: true},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,
@@ -26,14 +25,4 @@ func spec() harness.Spec {
 			UsageReporting:      harness.UsageUnknown,
 		},
 	}
-}
-
-// Start launches the Antigravity headless stream.
-func (Adapter) Start(ctx context.Context, req harness.StartRequest, sink harness.EventSink) (harness.Session, error) {
-	return harness.StartDeclared(ctx, Adapter{}, req, sink)
-}
-
-// Stdio reports the Antigravity headless stream.
-func (Adapter) Stdio() (harness.StdioConfig, error) {
-	return harness.StdioConfig{Executable: "agy", StdinPipe: true}, nil
 }

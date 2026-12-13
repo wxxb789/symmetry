@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// parseSimpleTOML parses the safe subset of TOML needed to verify non-executable
+// Parse parses the safe subset of TOML needed to verify non-executable
 // configs into nested map[string]any tables. Any ambiguous, duplicate, or
 // unsupported syntax returns an error so the caller fails closed (demands
 // executable approval).

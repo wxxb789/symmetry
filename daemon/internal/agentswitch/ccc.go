@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wxxb789/symmetry/daemon/internal/harness"
 	"github.com/wxxb789/symmetry/daemon/internal/harness/registry"
 )
 
@@ -22,7 +23,7 @@ var ErrNoTransferableConversation = errors.New("no_transferable_conversation")
 // evidencedCCC reports whether a canonical harness kind publishes a verified
 // ccc target (and therefore may act as a ccc source or destination).
 func evidencedCCC(kind string) bool {
-	adapter, ok := registry.Default().ByExecutable(kind)
+	adapter, ok := registry.Default().Adapter(harness.Kind(strings.TrimSpace(kind)))
 	if !ok {
 		return false
 	}
@@ -46,7 +47,7 @@ type Source struct {
 // cccProviderName translates a canonical HarnessKind into the provider token the
 // external `ccc` binary documents on its command line.
 func cccProviderName(kind string) string {
-	if adapter, ok := registry.Default().ByExecutable(kind); ok {
+	if adapter, ok := registry.Default().Adapter(harness.Kind(strings.TrimSpace(kind))); ok {
 		if target, evidenced := adapter.CccTarget(); evidenced {
 			return target
 		}

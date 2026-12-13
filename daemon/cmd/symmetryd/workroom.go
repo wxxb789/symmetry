@@ -525,17 +525,20 @@ func executeAdmittedTurn(
 	// or `claude -p`), pass `nil` Stdin (which maps to `os.DevNull` EOF) instead of an open
 	// pipe so stock `codex exec` (`read_to_end` on non-TTY piped stdin) NEVER deadlocks even
 	// on Windows where an inherited `inWrite` handle in the child would otherwise hold EOF!
-	var inRead, inWrite *os.File
+	var inRead io.Reader
+	var inWrite *os.File
 	if !nativeSeedBound {
-		inRead, inWrite, err = os.Pipe()
+		var pipeRead *os.File
+		pipeRead, inWrite, err = os.Pipe()
 		if err != nil {
 			_ = releaseUnstartedWriter()
 			return outcome, fmt.Errorf("create native control stdin pipe: %w", err)
 		}
+		inRead = pipeRead
 	}
 	closeStdinPipe := func() {
-		if inRead != nil {
-			_ = inRead.Close()
+		if pipeRead, ok := inRead.(*os.File); ok && pipeRead != nil {
+			_ = pipeRead.Close()
 		}
 		if inWrite != nil {
 			_ = inWrite.Close()
@@ -698,8 +701,10 @@ func executeAdmittedTurn(
 		// Only the writer holding the exclusive per-worktree evidence lock publishes Diff.
 		afterSnap, snapErr = agentswitch.GitStatus(ctx, identity.Toplevel)
 	}
-	if afterSnap.HEAD != "" {
-		liveEmitter.DiffUpdated(liveDiffProjection(admitted, identity.WorktreeID, launchID, receiptID, afterSnap))
+	if admitted.AccessMode == "writer" && afterSnap.HEAD != "" {
+		if projection, projErr := scrubbedLiveDiffProjection(rt, admitted, identity.WorktreeID, launchID, receiptID, afterSnap); projErr == nil {
+			liveEmitter.DiffUpdated(projection)
+		}
 	}
 
 	// P1-04: Verify the isolated immutable read-only snapshot directory itself was NOT modified!

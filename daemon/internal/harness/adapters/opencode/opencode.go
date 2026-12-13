@@ -6,7 +6,6 @@
 package opencode
 
 import (
-	"context"
 	"path/filepath"
 	"strings"
 
@@ -24,6 +23,7 @@ func spec() harness.Spec {
 		HarnessKind: harness.Opencode,
 		Binary:      "opencode",
 		ListArgs:    []string{"models"},
+		Transport:   &harness.StdioConfig{Args: []string{"run", "--format", "json"}},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,
@@ -34,11 +34,6 @@ func spec() harness.Spec {
 		},
 		CccName: "opencode",
 	}
-}
-
-// Start launches OpenCode's headless JSONL turn surface.
-func (Adapter) Start(ctx context.Context, req harness.StartRequest, sink harness.EventSink) (harness.Session, error) {
-	return harness.StartDeclared(ctx, Adapter{}, req, sink)
 }
 
 // BindNativeConfig binds the frozen OpenCode config through documented env.
@@ -55,23 +50,12 @@ func (Adapter) BindNativeConfig(req harness.NativeConfigRequest) (harness.Native
 			binding.ExtraEnv = append(binding.ExtraEnv, "OPENCODE_CONFIG="+filepath.Join(directory, filepath.FromSlash(file.DestRel)))
 			hasConfigFile = true
 		}
+		if hasConfigFile {
+			break
+		}
 	}
-	if directory != "" && (hasConfigFile || hasEnvKey(req.Files, "OPENCODE_CONFIG_DIR")) {
+	if directory != "" && (hasConfigFile || harness.HasNativeEnvKey(req.Files, "OPENCODE_CONFIG_DIR")) {
 		binding.ExtraEnv = append(binding.ExtraEnv, "OPENCODE_CONFIG_DIR="+directory)
 	}
 	return binding, nil
-}
-
-func hasEnvKey(files []harness.NativeConfigFile, key string) bool {
-	for _, file := range files {
-		if file.EnvKey == key {
-			return true
-		}
-	}
-	return false
-}
-
-// Stdio reports OpenCode's headless JSONL turn surface.
-func (Adapter) Stdio() (harness.StdioConfig, error) {
-	return harness.StdioConfig{Executable: "opencode", Args: []string{"run", "--format", "json"}}, nil
 }

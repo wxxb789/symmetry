@@ -2,8 +2,6 @@
 package omo
 
 import (
-	"context"
-
 	"github.com/wxxb789/symmetry/daemon/internal/harness"
 )
 
@@ -17,6 +15,7 @@ func spec() harness.Spec {
 	return harness.Spec{
 		HarnessKind: harness.Omo,
 		Binary:      "omo",
+		Transport:   &harness.StdioConfig{Args: []string{"--mode", "rpc"}, StdinPipe: true},
 		Declared: harness.Capabilities{
 			StreamEvents:        true,
 			Cancel:              true,
@@ -26,14 +25,4 @@ func spec() harness.Spec {
 			UsageReporting:      harness.UsageUnknown,
 		},
 	}
-}
-
-// Start launches OMO's JSONL RPC transport.
-func (Adapter) Start(ctx context.Context, req harness.StartRequest, sink harness.EventSink) (harness.Session, error) {
-	return harness.StartDeclared(ctx, Adapter{}, req, sink)
-}
-
-// Stdio reports OMO's documented JSONL RPC transport.
-func (Adapter) Stdio() (harness.StdioConfig, error) {
-	return harness.StdioConfig{Executable: "omo", Args: []string{"--mode", "rpc"}, StdinPipe: true}, nil
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -239,6 +240,22 @@ func TestBuildEnvStripsAmbientVCSAndAppliesReadonlyPolicy(t *testing.T) {
 	if !strings.Contains(joined, "PWD=/snapshot") || !strings.Contains(joined, "SYMMETRY_READONLY=1") || !strings.Contains(joined, "KEEP=yes") {
 		t.Fatalf("readonly environment missing expected entries: %v", env)
 	}
+	// Empty LiveWorktreeDir in readonly mode must not drop unrelated entries containing ".".
+	dotEnv, err := BuildEnv([]string{"PATH=/usr/bin", "VERSION=1.2.3"}, EnvPolicy{AccessMode: "readonly", ExecDir: "/snapshot"})
+	if err != nil {
+		t.Fatalf("build readonly env without live dir: %v", err)
+	}
+	if !strings.Contains(strings.Join(dotEnv, "\n"), "VERSION=1.2.3") {
+		t.Fatalf("empty LiveWorktreeDir stripped unrelated dotted value: %v", dotEnv)
+	}
+	// PreserveAmbientVCS retains explicitly pinned publication credentials.
+	pubEnv, err := BuildEnv([]string{"PATH=/usr/bin", "GH_TOKEN=pinned-tok", "=C:=C:\\foo"}, EnvPolicy{PreserveAmbientVCS: true})
+	if err != nil {
+		t.Fatalf("build pub env: %v", err)
+	}
+	if !strings.Contains(strings.Join(pubEnv, "\n"), "GH_TOKEN=pinned-tok") {
+		t.Fatalf("PreserveAmbientVCS dropped pinned GH_TOKEN: %v", pubEnv)
+	}
 	if _, err := BuildEnv(base, EnvPolicy{CredentialSource: harness.TeamCredential}); err == nil {
 		t.Fatal("team credential without a secret was accepted")
 	}
@@ -287,6 +304,46 @@ func TestRunStopsChildWhenStartedHookFails(t *testing.T) {
 	}
 	if !outcome.Proof.Proven {
 		t.Fatal("failed start hook skipped stop proof")
+	}
+}
+
+func TestRunAcceptsTypedNilFileStdinAndSettlesDrainsOnCancel(t *testing.T) {
+	var typedNil *os.File
+	path, args := echoCommand()
+	outcome, err := Run(context.Background(), Plan{Command: Command{
+		Path: path, Args: args, Stdin: typedNil, Stream: true, StopGrace: 5 * time.Second,
+	}})
+	if err != nil {
+		t.Fatalf("typed nil *os.File stdin failed: %v", err)
+	}
+	if !strings.Contains(string(outcome.Stdout), "hello-supervise") {
+		t.Fatalf("stdout = %q", outcome.Stdout)
+	}
+
+	sleepPath, sleepArgs := sleepCommand()
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{}, 1)
+	done := make(chan struct{})
+	var cancelErr error
+	var cancelOutcome Outcome
+	go func() {
+		defer close(done)
+		cancelOutcome, cancelErr = Run(ctx, Plan{
+			Command: Command{Path: sleepPath, Args: sleepArgs, Stream: true, StopGrace: 5 * time.Second},
+			OnStarted: func(context.Context, *Handle) error {
+				started <- struct{}{}
+				return nil
+			},
+		})
+	}()
+	<-started
+	cancel()
+	<-done
+	if cancelErr != nil {
+		t.Fatalf("cancelled streamed run returned supervision error: %v", cancelErr)
+	}
+	if !cancelOutcome.Proof.Proven {
+		t.Fatal("cancelled streamed run lacked stop proof")
 	}
 }
 

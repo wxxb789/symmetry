@@ -53,3 +53,16 @@ func TestCCCStockReport(t *testing.T) {
 		})
 	}
 }
+
+func TestCCCEvidencedRejectsLegacyClaudeAlias(t *testing.T) {
+	client := Client{Runner: &fakeRunner{}, Binary: "ccc", Timeout: time.Second}
+	if client.Available("claude") {
+		t.Fatal("legacy claude alias must not be accepted as a canonical ccc target")
+	}
+	if client.SupportsPair("claude", "codex") || client.SupportsPair("codex", "claude") {
+		t.Fatal("legacy claude alias must not be accepted in ccc direction pairs")
+	}
+	if !client.Available("claude_code") || !client.SupportsPair("claude_code", "codex") {
+		t.Fatal("canonical claude_code must remain an evidenced ccc target")
+	}
+}
