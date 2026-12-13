@@ -12,7 +12,7 @@ passed because CI is unavailable locally.
 | --- | --- |
 | `control/`, migrations, auth policy | `bun run .harness/check.ts --group control` (dev compile, PostgreSQL 18 baseline, tests, prod compile, auth surface, runtime guards) |
 | `daemon/` | `bun run .harness/check.ts --group daemon` |
-| `contracts/v2/`, wire scanners, envelope types | `bun run .harness/check.ts --group contracts` (raw scan + Draft 7 parity in Elixir, Go, TypeScript) |
+| `contracts/spec/`, `contracts/generated/`, wire scanners, envelope types | `bun run .harness/check.ts --group contracts` (TypeSpec compile + drift check + raw scan + Draft 2020-12 parity with format assertions in Elixir `jsv`, Go `jsonschema/v6`, Bun/TS `Ajv2020` + zero-`eval` SPA validator parity) |
 | `frontend/` | `bun run .harness/check.ts --group frontend` |
 | `docker/`, `docker/solo/supervisor/`, `deploy/helm/`, `compose*.yaml`, `.github/workflows/`, `.env.production.example`, `.env.solo.example` | `bun run .harness/check.ts --group release`; `bun run .harness/check.ts --group hygiene` (Go formatting, typecheck); `bun run .harness/check.ts --group containers` when Docker is available |
 | docs only | link and command accuracy; no runtime suite is implied |
@@ -34,7 +34,10 @@ records are outside the cap; the maintained code they describe remains inside it
 - `/api/v1/*` answers `410 protocol_retired`; v2 clients use `/api/v2/*` and the sockets on `/socket`.
 - Dev/test authentication bypass modules and routes do not exist in `MIX_ENV=prod` builds.
 - Raw-JSON scanning precedes every schema decode: duplicate members, invalid UTF-8, and bare
-  integers outside `-(2^53 - 1)..(2^53 - 1)` are rejected before Draft 7 validation.
+  integers outside `-(2^53 - 1)..(2^53 - 1)` are rejected before Draft 2020-12 validation (format assertions enabled in all three runtimes; browser SPA never bundles `ajv` runtime).
+- Zero `.js`/`.mjs`/`.cjs` files and zero `npm` CLI invocations: all non-Elixir/non-Go scripts,
+  configs, emitters, harness checks, and tests are strict TypeScript executed via Bun or pnpm (`npm:` dependency aliases in `package.json` permitted; `npm`/`npx` CLI calls forbidden)
+  ([ADR-0003](../adr/0003-typescript-only-bun-pnpm-tooling.md)).
 - Credentials enforce expiry, `users.disabled_at IS NULL`, parent revocation, and bounded group
   revalidation at every HTTP, WebSocket, MCP, and run use.
 - Terminal settlement preserves the stored `(run_id, transition_id)` plus canonical body replay,

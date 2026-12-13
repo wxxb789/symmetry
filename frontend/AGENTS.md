@@ -16,7 +16,9 @@ untrusted-content boundary, HCI contract, reducer bounds, the six gates) and
   `src/lib/virtualizer.ts` over `@tanstack/virtual-core` and is the single
   scroll-anchor authority.
 - External JSON enters through `scanWireJson` (`src/lib/wire-json.ts`) and a
-  valibot schema; never `JSON.parse` wire or storage data directly.
+  compile-time zero-`eval` validator (`valibot`/generated TS bindings from `contracts/spec/*.tsp`;
+  never bundle `ajv` runtime in the browser SPA due to strict CSP) — never `JSON.parse` wire or
+  storage data directly.
 - `WorkroomChannel` (`src/lib/workroom-channel.ts`) is plain TypeScript and owns
   sequencing, windows and command state; `workroom-store.ts` projects it into
   per-key signals so a mounted row depends only on its own key. Any reducer

@@ -27,7 +27,7 @@ Each group matches one `.github/workflows/ci.yml` job; `hygiene.ci-parity` and
 | `daemon` | go vet, go test -race |
 | `daemon-windows` | Windows Job Object process-tree test |
 | `containers` | Compose mode resolution (solo, bundled PG, external PG, BYO proxy), Traefik v3 edge config + real-config TLS-mode issuance attempts (`acme-http`, `acme-dns`, `tailscale`) + custom-cert end-to-end smoke (301/308, exact CSP, `101` WebSocket), control/daemon/solo image builds, solo supervisor Go tests, solo lifecycle + persistence + crash smoke, TS+Bun release smoke, zero-human E2E toolchain + J1-J6 journeys |
-| `contracts` | Elixir deps, schema sync, TypeScript typecheck, contract tests, Draft 7 parity |
+| `contracts` | Elixir deps, TypeSpec compile + schema sync, TypeScript typecheck, contract tests, Draft 2020-12 parity (transitioning from Draft 7 in Goal `0024`) |
 | `frontend` | Solid 2 typecheck, lint, vitest, build, Playwright Chromium + vitest browser suite |
 | `hygiene` | gofmt, tracked-file LF, lockfile hygiene, SHA-pinned CI parity, gitleaks, typecheck, self-tests |
 | `release` | release workflow, artifact matrix and production env audit, Helm chart lint/render/schema checks across AKS, EKS, GKE, ACK and Traefik-cluster fixtures |
