@@ -12,7 +12,9 @@ defmodule SymmetryControl.Gdd.Intents do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.CanonicalJson
+  alias SymmetryControl.Gdd.Advance
   alias SymmetryControl.Gdd.Grants
+  alias SymmetryControl.Gdd.ReceiptValidation
   alias SymmetryControl.Repo
   alias SymmetryControl.Workrooms.Support
 
@@ -292,175 +294,188 @@ defmodule SymmetryControl.Gdd.Intents do
     end
   end
 
-  @doc "Records a validated terminal (or conservative) receipt for an admitted intent."
-  @spec settle(String.t(), String.t(), String.t(), map()) ::
-          {:ok, map(), :accepted | :replayed} | {:error, term()}
-  def settle(intent_id, instance_id, state, remote_receipt) do
-    cond do
-      state not in @settle_states ->
-        {:error, :invalid_state}
+  @doc """
+  Records one production terminal (or conservative) receipt keyed by `action_key`.
 
-      not is_map(remote_receipt) ->
-        {:error, :invalid_receipt}
+  This is the sole **Stage Intent** settlement transition: only the instance bound
+  to an admitted intent may record the first receipt, exact terminal replays stay
+  idempotent, and every accepted positive receipt advances the pipeline exactly once.
+  """
+  @spec record_receipt(String.t(), map(), Credential.t()) ::
+          {:ok, {:accepted | :replayed, map()}} | {:error, term()}
+  def record_receipt(action_key, body, %Credential{kind: :instance_token, instance_id: instance_id}) when is_map(body) do
+    state = Map.get(body, "state")
 
-      true ->
-        with {:ok, intent_uuid} <- cast_uuid(intent_id),
-             {:ok, instance_uuid} <- cast_uuid(instance_id) do
-          fn -> settle_tx(intent_uuid, instance_uuid, state, remote_receipt) end
-          |> Repo.transaction()
-          |> unwrap()
-        else
-          :error -> {:error, :intent_not_found}
-        end
+    with true <- is_binary(action_key) and body["action_key"] == action_key,
+         true <- state in @settle_states,
+         true <- is_map(body["remote_receipt"]),
+         {:ok, task_uuid} <- Ecto.UUID.cast(body["task_id"] || "") do
+      fn -> record_receipt_tx(action_key, task_uuid, body, instance_id) end
+      |> Repo.transaction()
+      |> unwrap_receipt()
+    else
+      false -> {:error, :invalid_receipt}
+      :error -> {:error, :receipt_not_found}
     end
   end
 
-  defp settle_tx(intent_uuid, instance_uuid, state, remote_receipt) do
-    {task, intent} = lock_task_and_intent!(intent_uuid)
+  def record_receipt(_action_key, _body, _credential), do: {:error, :unauthorized}
+
+  defp record_receipt_tx(action_key, task_uuid, body, instance_id) do
+    task = lock_receipt_task!(task_uuid)
+    intent = lock_receipt_intent!(task_uuid, action_key)
+    state = body["state"]
+    remote_receipt = body["remote_receipt"]
 
     cond do
-      intent.state in @final_states and
-          equivalent_final_receipt?(intent, state, remote_receipt) ->
-        {intent, :replayed}
+      is_nil(intent) ->
+        Repo.rollback(:receipt_not_found)
 
-      intent.state in @final_states ->
-        Repo.rollback(:idempotency_conflict)
+      is_nil(intent.admitted_instance_id) ->
+        Repo.rollback(:ownership_lost)
 
-      intent.state not in @admitted_states ->
-        Repo.rollback(:not_admitted)
-
-      intent.admitted_instance_id != instance_uuid ->
+      Support.uuid_string(intent.admitted_instance_id) != instance_id ->
         Repo.rollback(:unauthorized)
 
-      task.mode_generation != intent.mode_generation ->
-        Repo.rollback(:mode_generation_mismatch)
+      intent.stage != body["stage"] or intent.subject_commit_oid != body["subject_commit_oid"] ->
+        Repo.rollback(:idempotency_conflict)
 
-      not authoritative_tuple_matches?(task, intent) ->
-        Repo.rollback(:tuple_mismatch)
-
-      true ->
-        verify_admitted_run!(task, intent, instance_uuid, intent.admitted_run_id)
-
-        case validate_receipt(intent.stage, state, intent.subject_commit_oid, remote_receipt) do
-          :ok ->
-            Repo.update_all(
-              from(g in "gdd_stage_intents", where: g.id == type(^intent_uuid, :binary_id)),
-              set: [state: state, remote_receipt: remote_receipt, updated_at: Support.now()]
-            )
-
-            if task.execution_mode == "gdd" and state in @positive_states do
-              SymmetryControl.Gdd.advance_stage_tx!(task, intent, state)
-            end
-
-            {%{intent | state: state, remote_receipt: remote_receipt}, :accepted}
-
-          {:error, reason} ->
-            Repo.rollback(reason)
+      intent.state in @final_states ->
+        if equivalent_final_receipt?(intent, state, remote_receipt) do
+          {:replayed, receipt_payload(action_key, true)}
+        else
+          Repo.rollback(:idempotency_conflict)
         end
-    end
-  end
 
-  @doc """
-  Unified receipt validator shared by `Intents.settle/4`, `Intents.reconcile/4`,
-  and `Runs.record_effect_receipt/3`.
-
-  Rejects empty `{}` receipts and bare booleans on positive outcomes:
-  - `publish` positive states require provider identity, observed `head_oid == subject_commit_oid`,
-    positive `pr_number`, and `verified_head_oid == true` or `verified_source_ref == true`.
-  - `review` / `gates` / `implement` / `simplify` positive states require `subject_commit_oid`
-    or `verified_head_oid` matching the intent's exact `subject_commit_oid` plus non-empty
-    stage proof (`outcome` / `passed` / `findings` / `provider`).
-  """
-  @spec validate_receipt(String.t(), String.t(), String.t(), term()) :: :ok | {:error, atom()}
-  def validate_receipt(_stage, _state, _subject_oid, receipt) when not is_map(receipt), do: {:error, :invalid_receipt}
-
-  def validate_receipt("publish", state, subject_oid, receipt) when state in @positive_states do
-    provider = Map.get(receipt, "provider")
-    outcome = Map.get(receipt, "outcome")
-    pr_number = Map.get(receipt, "pr_number")
-    head_oid = Map.get(receipt, "head_oid")
-    verified? = Map.get(receipt, "verified_head_oid") == true or Map.get(receipt, "verified_source_ref") == true
-
-    cond do
-      provider not in ["github", "azure_devops"] ->
-        {:error, :unverified_readback}
-
-      outcome not in ["created", "updated", "found"] ->
-        {:error, :unverified_readback}
-
-      not (is_integer(pr_number) and pr_number >= 1) ->
-        {:error, :unverified_readback}
-
-      not verified? ->
-        {:error, :unverified_readback}
-
-      head_oid != subject_oid ->
-        {:error, :head_oid_mismatch}
+      intent.state in @admitted_states or
+          (intent.state in ["unknown_needs_readback", "potentially_issued"] and
+             state in ["succeeded", "already_issued", "failed", "aborted_before_send"]) ->
+        accept_receipt!(task, intent, state, remote_receipt, action_key)
 
       true ->
-        :ok
+        Repo.rollback(:ownership_lost)
     end
   end
 
-  def validate_receipt(stage, state, subject_oid, receipt)
-      when stage in ["implement", "simplify", "review", "gates"] and state in @positive_states do
-    observed_oid =
-      Map.get(receipt, "verified_head_oid") || Map.get(receipt, "head_oid") || Map.get(receipt, "subject_commit_oid")
+  defp accept_receipt!(task, intent, state, remote_receipt, action_key) do
+    if task.mode_generation != intent.mode_generation or not authoritative_tuple_matches?(task, intent) do
+      Repo.rollback(:ownership_lost)
+    end
 
-    has_proof? = stage_positive_proof?(stage, receipt)
+    allow_terminal_state = terminal_state_for(intent.stage, state)
 
-    cond do
-      map_size(receipt) == 0 ->
-        {:error, :invalid_receipt}
+    # P1-01: Allow durable replay of a `failed` receipt for a `failed` run, OR a
+    # positive `succeeded` receipt for a `succeeded` run (preventing contradictory
+    # run/intent state after transient receipt transport loss before commit/ACK!).
+    verify_admitted_run!(task, intent, Support.uuid_string(intent.admitted_instance_id), intent.admitted_run_id,
+      allow_terminal_state: allow_terminal_state
+    )
 
-      not has_proof? ->
-        {:error, :unverified_readback}
+    case ReceiptValidation.validate(intent.stage, state, intent.subject_commit_oid, remote_receipt) do
+      :ok ->
+        Repo.update_all(
+          from(g in "gdd_stage_intents", where: g.id == type(^intent.id, :binary_id)),
+          set: [state: state, remote_receipt: remote_receipt, updated_at: Support.now()]
+        )
 
-      observed_oid != subject_oid ->
-        {:error, :head_oid_mismatch}
+        if task.execution_mode == "gdd" and state in @positive_states do
+          Advance.advance_stage_tx!(task, intent, state)
+        end
 
-      true ->
-        :ok
+        {:accepted, receipt_payload(action_key, false)}
+
+      {:error, reason} ->
+        Repo.rollback(reason)
     end
   end
 
-  def validate_receipt(_stage, "aborted_before_send", _subject_oid, receipt) when is_map(receipt) do
-    aborted_phase = Map.get(receipt, "aborted_phase")
-    outcome = Map.get(receipt, "outcome")
-    detail = Map.get(receipt, "detail")
+  defp terminal_state_for(stage, "failed") when stage in ["implement", "simplify", "review", "gates"], do: "failed"
 
-    valid_phase? =
-      aborted_phase in ["pre_push", "pre_post", "preflight", "journal_error", "auth_blocked", "credential_error"]
+  defp terminal_state_for(stage, state)
+       when state in ["succeeded", "already_issued"] and stage in ["implement", "simplify", "review", "gates"],
+       do: "succeeded"
 
-    valid_outcome? =
-      outcome in ["aborted_before_send", "rejected", "human_confirmation_required", "transport_failed"]
+  defp terminal_state_for(_stage, _state), do: nil
 
-    if map_size(receipt) > 0 and valid_phase? and valid_outcome? and is_binary(detail) and
-         String.trim(detail) != "" do
-      :ok
-    else
-      {:error, :unverified_readback}
+  defp receipt_payload(action_key, replayed?) do
+    %{
+      "kind" => "external_effect",
+      "id" => action_key,
+      "replayed" => replayed?,
+      "outcome" => if(replayed?, do: "replayed", else: "accepted")
+    }
+  end
+
+  defp lock_receipt_task!(task_uuid) do
+    task =
+      Repo.one(
+        from(t in "tasks",
+          where: t.id == type(^task_uuid, :binary_id),
+          select: %{
+            id: t.id,
+            project_id: t.project_id,
+            execution_mode: t.execution_mode,
+            mode_generation: t.mode_generation,
+            current_contract_rev: t.current_contract_rev,
+            check_policy_sha256: t.check_policy_sha256,
+            gdd_base_branch: t.gdd_base_branch,
+            active_bundle_revision_id: t.active_bundle_revision_id
+          },
+          lock: "FOR UPDATE"
+        )
+      )
+
+    if is_nil(task), do: Repo.rollback(:receipt_not_found)
+
+    %{
+      task
+      | id: Support.uuid_string(task.id),
+        project_id: Support.uuid_string(task.project_id),
+        active_bundle_revision_id: Support.uuid_string(task.active_bundle_revision_id)
+    }
+  end
+
+  defp lock_receipt_intent!(task_uuid, action_key) do
+    intent =
+      Repo.one(
+        from(g in "gdd_stage_intents",
+          where: g.task_id == type(^task_uuid, :binary_id) and g.action_key == ^action_key,
+          select: %{
+            id: g.id,
+            task_id: g.task_id,
+            mode_generation: g.mode_generation,
+            stage: g.stage,
+            subject_commit_oid: g.subject_commit_oid,
+            contract_rev: g.contract_rev,
+            check_policy_sha256: g.check_policy_sha256,
+            bundle_revision_id: g.bundle_revision_id,
+            admitted_instance_id: g.admitted_instance_id,
+            admitted_run_id: g.admitted_run_id,
+            state: g.state,
+            remote_receipt: g.remote_receipt
+          },
+          lock: "FOR UPDATE"
+        )
+      )
+
+    case intent do
+      nil ->
+        nil
+
+      intent ->
+        %{
+          intent
+          | id: Support.uuid_string(intent.id),
+            task_id: Support.uuid_string(intent.task_id),
+            bundle_revision_id: Support.uuid_string(intent.bundle_revision_id),
+            admitted_instance_id: Support.uuid_string(intent.admitted_instance_id),
+            admitted_run_id: Support.uuid_string(intent.admitted_run_id)
+        }
     end
   end
 
-  def validate_receipt(_stage, _state, _subject_oid, receipt) when is_map(receipt), do: :ok
-
-  # P1-02: Strict stage-specific positive proof; `review` ALWAYS requires explicit
-  # `verdict == "approved"` (NEVER accepting bare `passed: true` or `outcome: "clean"`).
-  defp stage_positive_proof?("review", receipt) do
-    Map.get(receipt, "verdict") == "approved"
-  end
-
-  defp stage_positive_proof?("gates", receipt) do
-    # P1-01: Require BOTH `passed == true` AND `outcome == "passed"` (NOT `OR`!)
-    # so a JSON result with `passed: false` can never slip past via a defaulted outcome.
-    Map.get(receipt, "passed") == true and Map.get(receipt, "outcome") == "passed"
-  end
-
-  defp stage_positive_proof?(stage, receipt) when stage in ["implement", "simplify"] do
-    Map.get(receipt, "passed") == true or
-      Map.get(receipt, "outcome") in ["passed", "created", "clean"]
-  end
+  defp unwrap_receipt({:ok, result}), do: {:ok, result}
+  defp unwrap_receipt({:error, reason}), do: {:error, reason}
 
   @doc """
   Fences every intent of a generation superseded by `Pause & Take Over`.
@@ -501,7 +516,7 @@ defmodule SymmetryControl.Gdd.Intents do
   Reconciles a fenced intent against provider readback.
 
   Only `potentially_issued` / `unknown_needs_readback` intents qualify, only the
-  admitted instance may report, and positive states must pass `validate_receipt/4`
+  admitted instance may report, and positive states must pass `Gdd.ReceiptValidation.validate/4`
   (requiring exact observed `head_oid == subject_commit_oid` and provider proof).
   """
   @spec reconcile(String.t(), String.t(), String.t(), map(), keyword()) ::
@@ -544,7 +559,7 @@ defmodule SymmetryControl.Gdd.Intents do
       # P1-05: Include `dispatch_admitted` so an intent whose daemon crashed after Control
       # admission and before submitting a receipt can reconcile readback-only without resending!
       intent.state in ~w(dispatch_admitted potentially_issued unknown_needs_readback) ->
-        case validate_receipt(intent.stage, state, intent.subject_commit_oid, receipt) do
+        case ReceiptValidation.validate(intent.stage, state, intent.subject_commit_oid, receipt) do
           :ok ->
             # P1-05: Monotonic readback convergence — if an active live sender is still
             # holding a fresh `dispatch_admitted` lease and a concurrent readback finds no
@@ -785,7 +800,7 @@ defmodule SymmetryControl.Gdd.Intents do
         true
 
       intent.state in @positive_states and incoming_state in @positive_states and
-          validate_receipt(intent.stage, incoming_state, intent.subject_commit_oid, incoming_receipt) == :ok ->
+          ReceiptValidation.validate(intent.stage, incoming_state, intent.subject_commit_oid, incoming_receipt) == :ok ->
         positive_effects_equivalent?(intent.stage, stored_receipt, incoming_receipt)
 
       true ->

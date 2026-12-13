@@ -19,8 +19,9 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   alias SymmetryControl.Workrooms.Query
   alias SymmetryControl.Workrooms.Support
   alias SymmetryControlWeb.Endpoint
-  alias SymmetryControlWeb.JoinProtocolVersion
+  alias SymmetryControlWeb.Protocol
   alias SymmetryControlWeb.UserSocket
+  alias SymmetryControlWeb.WireErrors
 
   @stale_approval_sweep_ms 30_000
   @max_chunk_seq 9_007_199_254_740_991
@@ -39,7 +40,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
   @impl true
   def join("workroom:" <> workroom_id, payload, socket) do
-    case JoinProtocolVersion.check(payload) do
+    case Protocol.check_join("workroom:" <> workroom_id, payload) do
       :ok -> join_workroom(workroom_id, payload, socket)
       {:error, rejection} -> {:error, rejection}
     end
@@ -84,24 +85,30 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
       {:error, :workroom_not_found} ->
         _ = Endpoint.unsubscribe(topic)
-        {:error, %{error: "workroom_not_found"}}
+        WireErrors.channel_error(:workroom_not_found)
 
       {:error, :unauthorized} ->
         _ = Endpoint.unsubscribe(topic)
-        {:error, %{error: "unauthorized"}}
+        WireErrors.channel_error(:unauthorized)
 
       {:error, reason} ->
         _ = Endpoint.unsubscribe(topic)
-        {:error, %{error: code(reason)}}
+        WireErrors.channel_error(reason)
     end
   rescue
     Ecto.NoResultsError ->
       _ = Endpoint.unsubscribe("workroom:" <> workroom_id)
-      {:error, %{error: "workroom_not_found"}}
+      WireErrors.channel_error(:workroom_not_found)
   end
 
   @impl true
-  def handle_in(event, payload, socket), do: dispatch(event, payload, socket)
+  def handle_in(event, payload, socket) do
+    case Protocol.decode_channel("workroom:" <> socket.assigns.workroom_id, event, payload) do
+      {:ok, validated} -> dispatch(event, validated, socket)
+      {:error, :unknown_event, _detail} -> {:reply, WireErrors.channel_error(:unknown_event), socket}
+      {:error, :invalid_request, detail} -> {:reply, invalid_request(detail), socket}
+    end
+  end
 
   defp dispatch("post_message", payload, socket) do
     if socket.assigns.credential_kind == :user_session do
@@ -114,10 +121,10 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
       case Workrooms.post_message(socket.assigns.workroom_id, socket.assigns.credential, attrs) do
         {:ok, receipt} -> {:reply, {:ok, ack(receipt)}, socket}
-        {:error, reason} -> {:reply, error(reason), socket}
+        {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
       end
     else
-      {:reply, error(:unauthorized_credential_class), socket}
+      {:reply, WireErrors.channel_error(:unauthorized_credential_class), socket}
     end
   end
 
@@ -175,7 +182,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
            redaction_version
          ) do
       {:ok, response} -> {:reply, {:ok, response}, socket}
-      {:error, reason} -> {:reply, error(reason), socket}
+      {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
     end
   end
 
@@ -188,7 +195,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
            payload["client_command_id"]
          ) do
       {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
-      {:error, reason} -> {:reply, error(reason), socket}
+      {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
     end
   end
 
@@ -199,7 +206,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
            client_command_id: payload["client_command_id"]
          }) do
       {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
-      {:error, reason} -> {:reply, error(reason), socket}
+      {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
     end
   end
 
@@ -212,7 +219,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
            payload["client_command_id"]
          ) do
       {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
-      {:error, reason} -> {:reply, error(reason), socket}
+      {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
     end
   end
 
@@ -224,14 +231,14 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
     cond do
       not is_binary(run_id) or not is_binary(turn_id) or byte_size(turn_id) not in 1..256 ->
-        {:reply, error(:invalid_chunk), socket}
+        {:reply, WireErrors.channel_error(:invalid_chunk), socket}
 
       not is_integer(chunk_seq) or chunk_seq < 1 or chunk_seq > @max_chunk_seq ->
-        {:reply, error(:invalid_chunk), socket}
+        {:reply, WireErrors.channel_error(:invalid_chunk), socket}
 
       not is_binary(text) or not String.valid?(text) or byte_size(text) > @max_chunk_text_bytes or
           String.length(text) > @max_chunk_text_chars ->
-        {:reply, error(:invalid_chunk), socket}
+        {:reply, WireErrors.channel_error(:invalid_chunk), socket}
 
       true ->
         # P2-03 & P2-06: Fence active-turn authorization + ETS sequence advance inside a
@@ -259,7 +266,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
             # broadcast the stale chunk, and if settlement landed right after, invalidate it!
             case ChunkTracker.publish_chunk(socket.assigns.workroom_id, stream_key, frame) do
               :settled ->
-                {:reply, error(:turn_not_active), socket}
+                {:reply, WireErrors.channel_error(:turn_not_active), socket}
 
               :ok ->
                 if !turn_still_active?(socket.assigns.workroom_id, run_id, turn_id) do
@@ -281,10 +288,10 @@ defmodule SymmetryControlWeb.WorkroomChannel do
             end
 
           {:error, {:chunk_seq_gap, expected}} ->
-            {:reply, {:error, %{error: "chunk_seq_gap", expected: expected}}, socket}
+            {:reply, WireErrors.channel_error({:chunk_seq_gap, expected}), socket}
 
           {:error, reason} ->
-            {:reply, error(reason), socket}
+            {:reply, WireErrors.channel_error(reason), socket}
         end
     end
   end
@@ -292,7 +299,7 @@ defmodule SymmetryControlWeb.WorkroomChannel do
   defp dispatch("run:command_ack", payload, socket) do
     case Workrooms.acknowledge_command(socket.assigns.workroom_id, socket.assigns.credential, payload) do
       :ok -> {:reply, :ok, socket}
-      {:error, reason} -> {:reply, error(reason), socket}
+      {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
     end
   end
 
@@ -327,10 +334,10 @@ defmodule SymmetryControlWeb.WorkroomChannel do
           {:reply, :ok, socket}
 
         {:error, reason} ->
-          {:reply, error(reason), socket}
+          {:reply, WireErrors.channel_error(reason), socket}
       end
     else
-      {:reply, error(:turn_not_active), socket}
+      {:reply, WireErrors.channel_error(:turn_not_active), socket}
     end
   end
 
@@ -347,19 +354,19 @@ defmodule SymmetryControlWeb.WorkroomChannel do
       room_task_id = socket.assigns[:task_id] || (Workrooms.room(socket.assigns.workroom_id) || %{})[:task_id]
 
       if is_nil(room_task_id) do
-        {:reply, error(:task_required), socket}
+        {:reply, WireErrors.channel_error(:task_required), socket}
       else
         case Workrooms.report_diff_projection(room_task_id, socket.assigns.credential, payload) do
           {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
-          {:error, reason} -> {:reply, error(reason), socket}
+          {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
         end
       end
     else
-      {:reply, error(:unauthorized_credential_class), socket}
+      {:reply, WireErrors.channel_error(:unauthorized_credential_class), socket}
     end
   end
 
-  defp dispatch(_event, _payload, socket), do: {:reply, {:error, %{error: "unknown_event"}}, socket}
+  defp dispatch(_event, _payload, socket), do: {:reply, WireErrors.channel_error(:unknown_event), socket}
 
   defp with_task(socket, payload, fun) do
     if socket.assigns.credential_kind == :user_session do
@@ -368,19 +375,19 @@ defmodule SymmetryControlWeb.WorkroomChannel do
 
       cond do
         is_nil(room_task_id) ->
-          {:reply, error(:task_required), socket}
+          {:reply, WireErrors.channel_error(:task_required), socket}
 
         is_binary(supplied_task_id) and supplied_task_id != room_task_id ->
-          {:reply, error(:task_room_mismatch), socket}
+          {:reply, WireErrors.channel_error(:task_room_mismatch), socket}
 
         true ->
           case fun.(room_task_id) do
             {:ok, receipt} -> {:reply, {:ok, receipt}, socket}
-            {:error, reason} -> {:reply, error(reason), socket}
+            {:error, reason} -> {:reply, WireErrors.channel_error(reason), socket}
           end
       end
     else
-      {:reply, error(:unauthorized_credential_class), socket}
+      {:reply, WireErrors.channel_error(:unauthorized_credential_class), socket}
     end
   end
 
@@ -627,9 +634,5 @@ defmodule SymmetryControlWeb.WorkroomChannel do
     }
   end
 
-  defp error(reason), do: {:error, %{error: code(reason)}}
-
-  defp code({:stale_room_seq, seq}), do: "stale_room_seq:#{seq}"
-  defp code(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp code(reason), do: inspect(reason)
+  defp invalid_request(detail), do: WireErrors.channel_error("invalid_request", detail: detail)
 end

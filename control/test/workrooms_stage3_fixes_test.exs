@@ -77,7 +77,8 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
       push(channel, "take_driver", %{
         "task_id" => ctx.task_b,
         "expected_driver_user_id" => ctx.bob.id,
-        "expected_driver_revision" => 1
+        "expected_driver_revision" => 1,
+        "client_command_id" => "take-driver-cross-room"
       })
 
     assert_reply ref, :error, %{error: "task_room_mismatch"}
@@ -445,7 +446,9 @@ defmodule SymmetryControl.Workrooms.Stage3FixesTest do
         }
       })
 
-    {:ok, admitted} = Workrooms.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{target_agent_profile: "claude_code"})
+    {:ok, admitted} =
+      Workrooms.admit_next(ctx.room_a, instance_credential(ctx.inst_a), %{target_agent_profile: "claude_code"})
+
     assert admitted["target_agent_profile"] == "claude_code"
     assert admitted["seed_payload"]["seeded_target_session_id"] == "seeded-claude-99"
     assert admitted["seed_payload"]["switch_id"] == sw.switch_id

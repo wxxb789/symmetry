@@ -95,8 +95,7 @@ model HtmlResponse {
 @jsonSchema
 model McpRequest {
   jsonrpc: "2.0";
-  @maxLength(128)
-  id?: string;
+  id?: (string | int64);
   @minLength(1)
   @maxLength(256)
   method: string;
@@ -107,8 +106,7 @@ model McpRequest {
 @jsonSchema
 model McpResponse {
   jsonrpc: "2.0";
-  @maxLength(128)
-  id?: string;
+  id?: (string | int64);
   result?: unknown;
   error?: unknown;
 }

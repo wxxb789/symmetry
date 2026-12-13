@@ -4,6 +4,7 @@ defmodule SymmetryControlWeb.WebhookController do
   use SymmetryControlWeb, :controller
 
   alias SymmetryControl.Webhooks
+  alias SymmetryControlWeb.WireErrors
 
   def github(conn, _params), do: respond(conn, Webhooks.ingest(:github, raw_body(conn), conn.req_headers))
 
@@ -26,26 +27,35 @@ defmodule SymmetryControlWeb.WebhookController do
     conn |> put_status(:accepted) |> json(stringify(result))
   end
 
-  defp respond(conn, {:error, reason}) do
-    status =
-      case reason do
-        :invalid_signature -> :unauthorized
-        :https_required -> :upgrade_required
-        :unknown_subscription -> :not_found
-        :repository_mismatch -> :forbidden
-        :payload_too_large -> :request_entity_too_large
-        {:oban_insert_failed, _reason} -> :internal_server_error
-        _other -> :bad_request
-      end
-
-    conn
-    |> put_status(status)
-    |> json(%{"error" => error_code(reason)})
+  defp respond(conn, {:ok, result}) do
+    conn |> put_status(:accepted) |> json(stringify(result))
   end
 
-  defp error_code({:oban_insert_failed, _reason}), do: "enqueue_failed"
-  defp error_code(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp error_code(_reason), do: "rejected"
+  defp respond(conn, {:error, {:oban_insert_failed, reason}}) do
+    WireErrors.error(conn, :enqueue_failed, context: %{code: error_detail(reason)})
+  end
+
+  defp respond(conn, {:error, reason}) when is_atom(reason) do
+    WireErrors.error(conn, reason, status: webhook_status(reason))
+  end
+
+  defp respond(conn, {:error, _reason}) do
+    WireErrors.error(conn, :rejected, status: 400)
+  end
+
+  defp webhook_status(:invalid_signature), do: 401
+  defp webhook_status(:https_required), do: 426
+  defp webhook_status(:unknown_subscription), do: 404
+  defp webhook_status(:repository_mismatch), do: 403
+  defp webhook_status(:payload_too_large), do: 413
+  defp webhook_status(_reason), do: 400
+
+  defp error_detail(:invalid_signature), do: "invalid_signature"
+  defp error_detail(:https_required), do: "https_required"
+  defp error_detail(:unknown_subscription), do: "unknown_subscription"
+  defp error_detail(:repository_mismatch), do: "repository_mismatch"
+  defp error_detail(:payload_too_large), do: "payload_too_large"
+  defp error_detail(_reason), do: "enqueue_failed"
 
   defp stringify(result) do
     Map.new(result, fn {key, value} -> {Atom.to_string(key), value} end)

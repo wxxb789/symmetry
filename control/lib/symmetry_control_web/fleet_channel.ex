@@ -12,13 +12,14 @@ defmodule SymmetryControlWeb.FleetChannel do
 
   alias SymmetryControl.Archive.Scope
   alias SymmetryControlWeb.Endpoint
-  alias SymmetryControlWeb.JoinProtocolVersion
   alias SymmetryControlWeb.Presence
+  alias SymmetryControlWeb.Protocol
   alias SymmetryControlWeb.UserSocket
+  alias SymmetryControlWeb.WireErrors
 
   @impl true
   def join("fleet:" <> team_id, payload, socket) do
-    case JoinProtocolVersion.check(payload) do
+    case Protocol.check_join("fleet:" <> team_id, payload) do
       :ok -> join_team(team_id, socket)
       {:error, rejection} -> {:error, rejection}
     end
@@ -34,13 +35,30 @@ defmodule SymmetryControlWeb.FleetChannel do
 
       socket = assign(socket, :team_id, team_id)
 
+      reply = %{team_id: team_id, presence_state: Presence.list(socket)}
+      :ok = Protocol.assert_channel_reply!("fleet:" <> team_id, :join, reply)
+
       send(self(), :after_join)
-      {:ok, %{team_id: team_id, presence_state: Presence.list(socket)}, socket}
+      {:ok, reply, socket}
     else
-      {:error, :forbidden} -> {:error, %{reason: "forbidden", error: "forbidden"}}
-      {:error, reason} -> {:error, %{reason: code(reason), error: code(reason)}}
+      {:error, reason} -> join_error(reason)
     end
   end
+
+  defp join_error(:forbidden) do
+    {:error, %{reason: "forbidden", error: "forbidden", retry: "never"}}
+  end
+
+  defp join_error(reason) do
+    {:error, envelope} = WireErrors.channel_error(fleet_code(reason))
+    reason = Map.fetch!(envelope, "error")
+    {:error, Map.merge(envelope, %{reason: reason, error: reason})}
+  end
+
+  defp fleet_code(:unauthorized), do: :unauthorized
+  defp fleet_code(:group_revalidation_required), do: :group_revalidation_required
+  defp fleet_code(:lease_expired), do: :credential_expired
+  defp fleet_code(_reason), do: :unauthorized
 
   @impl true
   def handle_info(:after_join, socket) do
@@ -77,9 +95,4 @@ defmodule SymmetryControlWeb.FleetChannel do
       _ -> {:error, :forbidden}
     end
   end
-
-  defp code(:unauthorized), do: "unauthorized"
-  defp code(:group_revalidation_required), do: "group_revalidation_required"
-  defp code(:lease_expired), do: "credential_expired"
-  defp code(_), do: "unauthorized"
 end

@@ -15,9 +15,7 @@ defmodule SymmetryControl.Archive.UUID do
   end
 
   @spec dump(binary() | nil) :: binary() | nil
-  def dump(nil), do: nil
-  def dump(<<_::128>> = value), do: value
-  def dump(value) when is_binary(value), do: Ecto.UUID.dump!(value)
+  def dump(value), do: SymmetryControl.UUID.dump(value)
 
   @spec dump_all([binary()]) :: [binary()]
   def dump_all(values) when is_list(values), do: Enum.map(values, &dump/1)

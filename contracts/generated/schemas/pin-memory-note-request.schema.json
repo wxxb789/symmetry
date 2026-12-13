@@ -13,8 +13,7 @@
     }
   },
   "required": [
-    "pinned",
-    "expected_lock_version"
+    "pinned"
   ],
   "additionalProperties": false
 }

@@ -477,6 +477,18 @@ defmodule SymmetryControlWeb.PortalApiTest do
   end
 
   test "board supports ref+title search, pagination, CAS task state updates, and rejects malformed params", ctx do
+    overview =
+      build_conn()
+      |> send_bearer(ctx.alice_token)
+      |> get("/portal/api/workrooms/#{ctx.room_id}/overview")
+
+    assert overview.status == 200
+    overview_body = json_body(overview)
+    assert is_integer(overview_body["state_version"])
+    assert is_map(overview_body["allowed_actions"])
+    assert overview_body["allowed_actions"]["can_switch_agent"] == true
+    assert Map.has_key?(overview_body["allowed_actions"], "disabled_reason")
+
     create_resp =
       build_conn()
       |> send_bearer(ctx.alice_token)
@@ -491,6 +503,9 @@ defmodule SymmetryControlWeb.PortalApiTest do
     assert create_resp.status == 201
     created = json_body(create_resp)
     assert created["lock_version"] == 1
+    assert created["state_version"] == 1
+    assert created["allowed_actions"]["can_update_state"] == true
+    assert created["allowed_actions"]["can_take_over"] == true
 
     # P2-07: Non-string project_id MUST reject with 400 (never fall back to first project)
     bad_proj =
@@ -543,7 +558,9 @@ defmodule SymmetryControlWeb.PortalApiTest do
       |> get("/portal/api/board?q=#{URI.encode_www_form(created["reference"])}")
 
     assert ref_search.status == 200
-    assert Enum.map(json_body(ref_search)["tasks"], & &1["id"]) == [created["id"]]
+    searched = json_body(ref_search)
+    assert Enum.map(searched["tasks"], & &1["id"]) == [created["id"]]
+    assert Enum.all?(searched["tasks"], &(is_map(&1["allowed_actions"]) and is_integer(&1["state_version"])))
 
     # P2-08: Pagination returns real has_more + next_cursor
     page1 = build_conn() |> send_bearer(ctx.alice_token) |> get("/portal/api/board?limit=1") |> json_body()
@@ -752,7 +769,8 @@ defmodule SymmetryControlWeb.PortalApiTest do
         "base_revision_id" => rev1_id
       })
 
-    assert bad_edit_type.status == 422
+    assert bad_edit_type.status == 400
+    assert json_body(bad_edit_type)["error"] == "malformed_wire_json"
 
     missing_cas_pin =
       build_conn()

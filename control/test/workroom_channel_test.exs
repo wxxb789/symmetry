@@ -306,7 +306,8 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
       push(channel, "take_driver", %{
         "task_id" => ctx.task,
         "expected_driver_user_id" => ctx.alice.id,
-        "expected_driver_revision" => 99
+        "expected_driver_revision" => 99,
+        "client_command_id" => "take-driver-stale"
       })
 
     assert_reply ref, :error, %{error: "driver_revision_mismatch"}
@@ -315,7 +316,8 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
       push(channel, "take_driver", %{
         "task_id" => ctx.task,
         "expected_driver_user_id" => ctx.alice.id,
-        "expected_driver_revision" => 1
+        "expected_driver_revision" => 1,
+        "client_command_id" => "take-driver-fresh"
       })
 
     assert_reply ref, :ok, receipt
@@ -347,7 +349,7 @@ defmodule SymmetryControlWeb.WorkroomChannelTest do
         "text" => "skip"
       })
 
-    assert_reply gap, :error, %{error: "chunk_seq_gap", expected: 2}
+    assert_reply gap, :error, %{error: "chunk_seq_gap", context: %{expected: 2}}
 
     ref =
       push(channel, "run:chunk", %{

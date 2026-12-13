@@ -90,7 +90,7 @@ op recordStopProof(
 op recordEffectReceipt(
   ...ProtocolHeaders,
   @path action_key: string,
-  @body body: GddPublicationResult | GddStageReceipt,
+  @body body: GddEffectReceipt,
 ): OperationReceipt;
 
 @route("/api/v2/receipts/pr-reviews/{action_key}")
@@ -102,7 +102,7 @@ op recordEffectReceipt(
 op recordPrReviewReceipt(
   ...ProtocolHeaders,
   @path action_key: string,
-  @body body: PrReviewSubmission,
+  @body body: GddPublicationResult,
 ): OperationReceipt;
 
 @route("/api/v2/pr-reviews/pending")

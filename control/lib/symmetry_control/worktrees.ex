@@ -13,6 +13,7 @@ defmodule SymmetryControl.Worktrees do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
   alias SymmetryControl.Workrooms.Query
 
   @active_run_states ["claimed", "running", "stopping"]
@@ -735,17 +736,8 @@ defmodule SymmetryControl.Worktrees do
 
   defp cast_datetime(value), do: value
 
-  defp cast_uuid(nil), do: nil
-  defp cast_uuid(value), do: dump_uuid(value)
-  defp dump_uuid(nil), do: nil
-  defp dump_uuid(<<_::128>> = value), do: value
-
-  defp dump_uuid(value) do
-    case Ecto.UUID.dump(value) do
-      {:ok, binary} -> binary
-      :error -> nil
-    end
-  end
+  defp cast_uuid(value), do: UUID.dump_or_nil(value)
+  defp dump_uuid(value), do: UUID.dump_or_nil(value)
 
   defp uuid_text(<<_::128>> = value), do: Ecto.UUID.load!(value)
   defp uuid_text(value), do: value

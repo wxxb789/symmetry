@@ -27,7 +27,7 @@ defmodule SymmetryControlWeb.EnrollmentTest do
       )
 
     assert duplicate.status == 400
-    assert json_body(duplicate)["code"] == "duplicate_key"
+    assert json_body(duplicate)["context"]["class"] == "duplicate_key"
   end
 
   test "browser ID tokens, Graph tokens, expired tokens, and app-only tokens are rejected", %{conn: conn} do
@@ -41,7 +41,7 @@ defmodule SymmetryControlWeb.EnrollmentTest do
 
     expired = enroll(conn, enrollment_token(%{"exp" => System.system_time(:second) - 600}))
     assert expired.status == 401
-    assert json_body(expired)["code"] == "token_expired"
+    assert json_body(expired)["context"]["code"] == "token_expired"
 
     app_only = enroll(conn, enrollment_token(%{"idtyp" => "app"}))
     assert app_only.status == 401
@@ -53,11 +53,11 @@ defmodule SymmetryControlWeb.EnrollmentTest do
 
     wrong_party = enroll(conn, enrollment_token(%{"azp" => "22222222-2222-2222-2222-222222222222"}))
     assert wrong_party.status == 401
-    assert json_body(wrong_party)["code"] == "authorized_party_mismatch"
+    assert json_body(wrong_party)["context"]["code"] == "authorized_party_mismatch"
 
     missing_subject = enroll(conn, enrollment_token(%{"sub" => ""}))
     assert missing_subject.status == 401
-    assert json_body(missing_subject)["code"] == "missing_subject"
+    assert json_body(missing_subject)["context"]["code"] == "missing_subject"
   end
 
   test "the same enrollment proof replays the original credential instead of rotating it", %{conn: conn} do

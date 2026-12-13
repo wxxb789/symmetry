@@ -121,6 +121,7 @@ enum ErrorCode {
   switch_in_progress: "switch_in_progress",
   switch_not_found: "switch_not_found",
   task_not_found: "task_not_found",
+  team_credential_not_found: "team_credential_not_found",
   task_room_mismatch: "task_room_mismatch",
   task_required: "task_required",
   teammate_not_found: "teammate_not_found",
@@ -146,6 +147,97 @@ enum ErrorCode {
   worktree_claimed: "worktree_claimed",
   worktree_not_found: "worktree_not_found",
   worktree_payload_path_mismatch: "worktree_payload_path_mismatch",
+  artifact_digest_mismatch: "artifact_digest_mismatch",
+  artifact_not_in_bundle: "artifact_not_in_bundle",
+  batch_id_required: "batch_id_required",
+  browser_binding_mismatch: "browser_binding_mismatch",
+  bundle_revision_not_found: "bundle_revision_not_found",
+  chunk_seq_gap: "chunk_seq_gap",
+  compressed_body_too_large: "compressed_body_too_large",
+  consent_required: "consent_required",
+  credential_expired: "credential_expired",
+  credential_invalid: "credential_invalid",
+  credential_kind_unsupported: "credential_kind_unsupported",
+  credential_revoked: "credential_revoked",
+  credential_rotation_required: "credential_rotation_required",
+  decompressed_body_too_large: "decompressed_body_too_large",
+  dream_enqueue_failed: "dream_enqueue_failed",
+  duplicate_artifact_id: "duplicate_artifact_id",
+  empty_body: "empty_body",
+  enqueue_failed: "enqueue_failed",
+  enrollment_proof_reused: "enrollment_proof_reused",
+  enrollment_proof_superseded: "enrollment_proof_superseded",
+  executable_config_change_unacknowledged: "executable_config_change_unacknowledged",
+  group_claim_unresolved: "group_claim_unresolved",
+  group_required: "group_required",
+  harness_bundle_missing: "harness_bundle_missing",
+  harness_status_missing: "harness_status_missing",
+  head_oid_mismatch: "head_oid_mismatch",
+  https_required: "https_required",
+  ingest_rejected: "ingest_rejected",
+  instance_identity_mismatch: "instance_identity_mismatch",
+  instance_kind_conflict: "instance_kind_conflict",
+  instance_not_revoked: "instance_not_revoked",
+  instance_revoked: "instance_revoked",
+  invalid_artifact_content: "invalid_artifact_content",
+  invalid_artifacts: "invalid_artifacts",
+  invalid_branch: "invalid_branch",
+  invalid_chunk: "invalid_chunk",
+  invalid_consented_paths: "invalid_consented_paths",
+  invalid_custody_attestation: "invalid_custody_attestation",
+  invalid_delivery: "invalid_delivery",
+  invalid_digest: "invalid_digest",
+  invalid_pagination: "invalid_pagination",
+  invalid_poster_authorization: "invalid_poster_authorization",
+  invalid_seq: "invalid_seq",
+  invalid_signature: "invalid_signature",
+  invalid_timestamp: "invalid_timestamp",
+  invalid_turn: "invalid_turn",
+  invalid_workroom: "invalid_workroom",
+  login_transaction_consumed: "login_transaction_consumed",
+  login_transaction_expired: "login_transaction_expired",
+  login_transaction_invalid: "login_transaction_invalid",
+  manifest_digest_mismatch: "manifest_digest_mismatch",
+  merge_proposal_already_decided: "merge_proposal_already_decided",
+  merge_proposal_apply_attempt_required: "merge_proposal_apply_attempt_required",
+  merge_proposal_apply_in_flight: "merge_proposal_apply_in_flight",
+  merge_proposal_apply_not_admitted: "merge_proposal_apply_not_admitted",
+  merge_proposal_not_consented: "merge_proposal_not_consented",
+  merge_proposal_not_found: "merge_proposal_not_found",
+  merge_proposal_preview_mismatch: "merge_proposal_preview_mismatch",
+  missing_credential: "missing_credential",
+  missing_header: "missing_header",
+  nonce_mismatch: "nonce_mismatch",
+  payload_too_large: "payload_too_large",
+  project_unresolved: "project_unresolved",
+  promotion_conflict: "promotion_conflict",
+  proposal_already_decided: "proposal_already_decided",
+  proposal_apply_attempt_required: "proposal_apply_attempt_required",
+  proposal_apply_in_flight: "proposal_apply_in_flight",
+  proposal_apply_not_admitted: "proposal_apply_not_admitted",
+  proposal_not_consented: "proposal_not_consented",
+  proposal_preview_mismatch: "proposal_preview_mismatch",
+  quarantine_rejected: "quarantine_rejected",
+  receipt_not_found: "receipt_not_found",
+  repository_mismatch: "repository_mismatch",
+  run_fence_stale: "run_fence_stale",
+  run_not_writer: "run_not_writer",
+  run_project_mismatch: "run_project_mismatch",
+  scan_timeout: "scan_timeout",
+  settlement_rejected: "settlement_rejected",
+  structured_payload_too_large: "structured_payload_too_large",
+  terminal_already_settled: "terminal_already_settled",
+  terminal_grace_expired: "terminal_grace_expired",
+  too_many_turns: "too_many_turns",
+  turn_quarantined: "turn_quarantined",
+  unauthenticated: "unauthenticated",
+  unknown_provider: "unknown_provider",
+  unknown_subscription: "unknown_subscription",
+  unsafe_target_path: "unsafe_target_path",
+  unverified_readback: "unverified_readback",
+  worktree_claim_conflict: "worktree_claim_conflict",
+  worktree_identity_conflict: "worktree_identity_conflict",
+  worktree_not_registered: "worktree_not_registered",
 }
 
 @jsonSchema
@@ -266,6 +358,7 @@ model ErrorCatalog {
   switch_in_progress: "never";
   switch_not_found: "never";
   task_not_found: "never";
+  team_credential_not_found: "never";
   task_room_mismatch: "never";
   task_required: "never";
   teammate_not_found: "never";
@@ -291,6 +384,97 @@ model ErrorCatalog {
   worktree_claimed: "never";
   worktree_not_found: "never";
   worktree_payload_path_mismatch: "never";
+  artifact_digest_mismatch: "never";
+  artifact_not_in_bundle: "never";
+  batch_id_required: "never";
+  browser_binding_mismatch: "never";
+  bundle_revision_not_found: "never";
+  chunk_seq_gap: "after_refresh";
+  compressed_body_too_large: "never";
+  consent_required: "never";
+  credential_expired: "after_refresh";
+  credential_invalid: "never";
+  credential_kind_unsupported: "never";
+  credential_revoked: "never";
+  credential_rotation_required: "never";
+  decompressed_body_too_large: "never";
+  dream_enqueue_failed: "backoff";
+  duplicate_artifact_id: "never";
+  empty_body: "never";
+  enqueue_failed: "backoff";
+  enrollment_proof_reused: "never";
+  enrollment_proof_superseded: "never";
+  executable_config_change_unacknowledged: "never";
+  group_claim_unresolved: "after_refresh";
+  group_required: "after_refresh";
+  harness_bundle_missing: "never";
+  harness_status_missing: "never";
+  head_oid_mismatch: "after_refresh";
+  https_required: "never";
+  ingest_rejected: "never";
+  instance_identity_mismatch: "never";
+  instance_kind_conflict: "never";
+  instance_not_revoked: "never";
+  instance_revoked: "never";
+  invalid_artifact_content: "never";
+  invalid_artifacts: "never";
+  invalid_branch: "never";
+  invalid_chunk: "never";
+  invalid_consented_paths: "never";
+  invalid_custody_attestation: "never";
+  invalid_delivery: "never";
+  invalid_digest: "never";
+  invalid_pagination: "never";
+  invalid_poster_authorization: "never";
+  invalid_seq: "never";
+  invalid_signature: "never";
+  invalid_timestamp: "never";
+  invalid_turn: "never";
+  invalid_workroom: "never";
+  login_transaction_consumed: "never";
+  login_transaction_expired: "never";
+  login_transaction_invalid: "never";
+  manifest_digest_mismatch: "never";
+  merge_proposal_already_decided: "never";
+  merge_proposal_apply_attempt_required: "never";
+  merge_proposal_apply_in_flight: "after_refresh";
+  merge_proposal_apply_not_admitted: "never";
+  merge_proposal_not_consented: "never";
+  merge_proposal_not_found: "never";
+  merge_proposal_preview_mismatch: "after_refresh";
+  missing_credential: "never";
+  missing_header: "never";
+  nonce_mismatch: "never";
+  payload_too_large: "never";
+  project_unresolved: "never";
+  promotion_conflict: "after_refresh";
+  proposal_already_decided: "never";
+  proposal_apply_attempt_required: "never";
+  proposal_apply_in_flight: "after_refresh";
+  proposal_apply_not_admitted: "never";
+  proposal_not_consented: "never";
+  proposal_preview_mismatch: "after_refresh";
+  quarantine_rejected: "never";
+  receipt_not_found: "never";
+  repository_mismatch: "never";
+  run_fence_stale: "after_refresh";
+  run_not_writer: "never";
+  run_project_mismatch: "never";
+  scan_timeout: "backoff";
+  settlement_rejected: "never";
+  structured_payload_too_large: "never";
+  terminal_already_settled: "never";
+  terminal_grace_expired: "never";
+  too_many_turns: "after_refresh";
+  turn_quarantined: "never";
+  unauthenticated: "never";
+  unknown_provider: "never";
+  unknown_subscription: "never";
+  unsafe_target_path: "never";
+  unverified_readback: "reconcile";
+  worktree_claim_conflict: "after_refresh";
+  worktree_identity_conflict: "never";
+  worktree_not_registered: "never";
 }
 
 @jsonSchema

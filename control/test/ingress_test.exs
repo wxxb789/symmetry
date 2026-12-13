@@ -25,7 +25,7 @@ defmodule SymmetryControlWeb.IngressTest do
       if method == :head do
         assert response.resp_body == ""
       else
-        assert Jason.decode!(response.resp_body) == %{"error" => "protocol_retired"}
+        assert Jason.decode!(response.resp_body) == %{"error" => "protocol_retired", "retry" => "never"}
       end
     end
   end
@@ -54,7 +54,7 @@ defmodule SymmetryControlWeb.IngressTest do
       )
 
     assert duplicate.status == 400
-    assert json_body(duplicate)["code"] == "duplicate_key"
+    assert json_body(duplicate)["context"]["class"] == "duplicate_key"
 
     invalid_ttl =
       conn
@@ -65,7 +65,7 @@ defmodule SymmetryControlWeb.IngressTest do
       })
 
     assert invalid_ttl.status == 400
-    assert json_body(invalid_ttl)["code"] == "schema_invalid"
+    assert json_body(invalid_ttl)["context"]["class"] == "schema_invalid"
 
     accepted =
       conn

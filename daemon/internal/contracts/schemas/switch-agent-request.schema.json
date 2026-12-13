@@ -3,6 +3,9 @@
   "$id": "https://symmetry.dev/contracts/generated/schemas/switch-agent-request.schema.json",
   "type": "object",
   "properties": {
+    "task_id": {
+      "$ref": "uuid.schema.json"
+    },
     "from_run_id": {
       "$ref": "uuid.schema.json"
     },
@@ -30,8 +33,7 @@
   "required": [
     "from_run_id",
     "to_agent_profile",
-    "expected_driver_revision",
-    "client_command_id"
+    "expected_driver_revision"
   ],
   "additionalProperties": false
 }

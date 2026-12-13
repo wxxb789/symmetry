@@ -4,6 +4,7 @@ defmodule SymmetryControl.ContractsTest do
   alias SymmetryControl.Contracts
   alias SymmetryControl.Contracts.RawJson
   alias SymmetryControl.Settings
+  alias SymmetryControlWeb.Plugs.ProtocolVersion
 
   test "raw scanner accepts bounded valid documents" do
     assert :ok = RawJson.scan(~s({"a":1,"b":[true,null,"x"],"c":{"d":-2}}))
@@ -121,7 +122,7 @@ defmodule SymmetryControl.ContractsTest do
 
     # The decisive fixture: 130 code points (65 grapheme clusters) against maxLength 128.
     body = File.read!(Path.join([directory, "receipts", "invalid", "loss-combining-overflow.json"]))
-    assert :ok = Contracts.RawJson.scan(body)
+    assert :ok = RawJson.scan(body)
     decoded = Jason.decode!(body)
     assert length(String.to_charlist(hd(decoded["fidelity"]["losses"]))) == 130
   end
@@ -130,16 +131,18 @@ defmodule SymmetryControl.ContractsTest do
     assert Contracts.protocol_version() == "2.0.0"
 
     conn =
-      Plug.Test.conn(:get, "/api/v2/healthz")
+      :get
+      |> Plug.Test.conn("/api/v2/healthz")
       |> Plug.Conn.put_req_header("x-symmetry-protocol-version", "2.0.0")
-      |> SymmetryControlWeb.Plugs.ProtocolVersion.call([])
+      |> ProtocolVersion.call([])
 
     refute conn.halted
 
     rejected =
-      Plug.Test.conn(:get, "/api/v2/healthz")
+      :get
+      |> Plug.Test.conn("/api/v2/healthz")
       |> Plug.Conn.put_req_header("x-symmetry-protocol-version", "1.0.0")
-      |> SymmetryControlWeb.Plugs.ProtocolVersion.call([])
+      |> ProtocolVersion.call([])
 
     assert rejected.halted
     assert rejected.status == 422
@@ -149,8 +152,9 @@ defmodule SymmetryControl.ContractsTest do
     assert {:ok, ^body} = Contracts.decode(:wire_error, rejected.resp_body)
 
     absent =
-      Plug.Test.conn(:get, "/api/v2/healthz")
-      |> SymmetryControlWeb.Plugs.ProtocolVersion.call([])
+      :get
+      |> Plug.Test.conn("/api/v2/healthz")
+      |> ProtocolVersion.call([])
 
     refute absent.halted
   end

@@ -20,6 +20,7 @@ import { fleetJoinReply } from "./fleet-join-reply.ts";
 import { fleetPresenceDiff } from "./fleet-presence-diff.ts";
 import { fleetPresenceState } from "./fleet-presence-state.ts";
 import { gddControlAction } from "./gdd-control-action.ts";
+import { gddEffectReceipt } from "./gdd-effect-receipt.ts";
 import { gddFreezeSubjectRequest } from "./gdd-freeze-subject-request.ts";
 import { gddHumanGrantRequest } from "./gdd-human-grant-request.ts";
 import { gddIntentAdmit } from "./gdd-intent-admit.ts";
@@ -74,6 +75,7 @@ import { retryDisposition } from "./retry-disposition.ts";
 import { roomDiffProjection } from "./room-diff-projection.ts";
 import { roomDiffUpdated } from "./room-diff-updated.ts";
 import { roomEvent } from "./room-event.ts";
+import { roomGetSwitchRequest } from "./room-get-switch-request.ts";
 import { roomHeldDraftRequest } from "./room-held-draft-request.ts";
 import { roomMessageRequest } from "./room-message-request.ts";
 import { roomStateUpdated } from "./room-state-updated.ts";
@@ -140,6 +142,7 @@ export const validators = {
   "fleet-presence-diff": fleetPresenceDiff,
   "fleet-presence-state": fleetPresenceState,
   "gdd-control-action": gddControlAction,
+  "gdd-effect-receipt": gddEffectReceipt,
   "gdd-freeze-subject-request": gddFreezeSubjectRequest,
   "gdd-human-grant-request": gddHumanGrantRequest,
   "gdd-intent-admit": gddIntentAdmit,
@@ -194,6 +197,7 @@ export const validators = {
   "room-diff-projection": roomDiffProjection,
   "room-diff-updated": roomDiffUpdated,
   "room-event": roomEvent,
+  "room-get-switch-request": roomGetSwitchRequest,
   "room-held-draft-request": roomHeldDraftRequest,
   "room-message-request": roomMessageRequest,
   "room-state-updated": roomStateUpdated,

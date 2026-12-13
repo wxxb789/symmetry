@@ -1562,7 +1562,7 @@
             "in": "path",
             "required": true,
             "schema": {
-              "$ref": "#/components/schemas/Uuid"
+              "$ref": "#/components/schemas/Sha256Hex"
             }
           }
         ],
@@ -1733,14 +1733,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/GddPublicationResult"
-                  },
-                  {
-                    "$ref": "#/components/schemas/GddStageReceipt"
-                  }
-                ]
+                "$ref": "#/components/schemas/GddEffectReceipt"
               }
             }
           }
@@ -1784,7 +1777,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/PrReviewSubmission"
+                "$ref": "#/components/schemas/GddPublicationResult"
               }
             }
           }
@@ -4453,6 +4446,33 @@
             "format": "int64",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "summary_line": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "body_markdown": {
+            "type": "string",
+            "maxLength": 65536
+          },
+          "base_revision_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "by_note_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "expected_disposition": {
+            "type": "string",
+            "enum": [
+              "proposed",
+              "approved",
+              "rejected",
+              "superseded"
+            ]
           }
         },
         "unevaluatedProperties": {
@@ -5022,7 +5042,7 @@
                     "$ref": "#/components/schemas/RunTurnStarted"
                   },
                   "room:get_switch": {
-                    "$ref": "#/components/schemas/RedactEventRequest"
+                    "$ref": "#/components/schemas/RoomGetSwitchRequest"
                   },
                   "run:diff_update": {
                     "$ref": "#/components/schemas/DiffProjectionRequest"
@@ -5481,10 +5501,12 @@
       "DriverCommand": {
         "type": "object",
         "required": [
-          "expected_driver_revision",
-          "client_command_id"
+          "expected_driver_revision"
         ],
         "properties": {
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
           "expected_driver_user_id": {
             "$ref": "#/components/schemas/Uuid"
           },
@@ -5712,6 +5734,7 @@
           "switch_in_progress",
           "switch_not_found",
           "task_not_found",
+          "team_credential_not_found",
           "task_room_mismatch",
           "task_required",
           "teammate_not_found",
@@ -5736,7 +5759,98 @@
           "worktree_claim_not_owned",
           "worktree_claimed",
           "worktree_not_found",
-          "worktree_payload_path_mismatch"
+          "worktree_payload_path_mismatch",
+          "artifact_digest_mismatch",
+          "artifact_not_in_bundle",
+          "batch_id_required",
+          "browser_binding_mismatch",
+          "bundle_revision_not_found",
+          "chunk_seq_gap",
+          "compressed_body_too_large",
+          "consent_required",
+          "credential_expired",
+          "credential_invalid",
+          "credential_kind_unsupported",
+          "credential_revoked",
+          "credential_rotation_required",
+          "decompressed_body_too_large",
+          "dream_enqueue_failed",
+          "duplicate_artifact_id",
+          "empty_body",
+          "enqueue_failed",
+          "enrollment_proof_reused",
+          "enrollment_proof_superseded",
+          "executable_config_change_unacknowledged",
+          "group_claim_unresolved",
+          "group_required",
+          "harness_bundle_missing",
+          "harness_status_missing",
+          "head_oid_mismatch",
+          "https_required",
+          "ingest_rejected",
+          "instance_identity_mismatch",
+          "instance_kind_conflict",
+          "instance_not_revoked",
+          "instance_revoked",
+          "invalid_artifact_content",
+          "invalid_artifacts",
+          "invalid_branch",
+          "invalid_chunk",
+          "invalid_consented_paths",
+          "invalid_custody_attestation",
+          "invalid_delivery",
+          "invalid_digest",
+          "invalid_pagination",
+          "invalid_poster_authorization",
+          "invalid_seq",
+          "invalid_signature",
+          "invalid_timestamp",
+          "invalid_turn",
+          "invalid_workroom",
+          "login_transaction_consumed",
+          "login_transaction_expired",
+          "login_transaction_invalid",
+          "manifest_digest_mismatch",
+          "merge_proposal_already_decided",
+          "merge_proposal_apply_attempt_required",
+          "merge_proposal_apply_in_flight",
+          "merge_proposal_apply_not_admitted",
+          "merge_proposal_not_consented",
+          "merge_proposal_not_found",
+          "merge_proposal_preview_mismatch",
+          "missing_credential",
+          "missing_header",
+          "nonce_mismatch",
+          "payload_too_large",
+          "project_unresolved",
+          "promotion_conflict",
+          "proposal_already_decided",
+          "proposal_apply_attempt_required",
+          "proposal_apply_in_flight",
+          "proposal_apply_not_admitted",
+          "proposal_not_consented",
+          "proposal_preview_mismatch",
+          "quarantine_rejected",
+          "receipt_not_found",
+          "repository_mismatch",
+          "run_fence_stale",
+          "run_not_writer",
+          "run_project_mismatch",
+          "scan_timeout",
+          "settlement_rejected",
+          "structured_payload_too_large",
+          "terminal_already_settled",
+          "terminal_grace_expired",
+          "too_many_turns",
+          "turn_quarantined",
+          "unauthenticated",
+          "unknown_provider",
+          "unknown_subscription",
+          "unsafe_target_path",
+          "unverified_readback",
+          "worktree_claim_conflict",
+          "worktree_identity_conflict",
+          "worktree_not_registered"
         ],
         "properties": {
           "action_key_mismatch": {
@@ -6435,6 +6549,12 @@
               "never"
             ]
           },
+          "team_credential_not_found": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
           "task_room_mismatch": {
             "type": "string",
             "enum": [
@@ -6584,6 +6704,552 @@
             "enum": [
               "never"
             ]
+          },
+          "artifact_digest_mismatch": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "artifact_not_in_bundle": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "batch_id_required": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "browser_binding_mismatch": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "bundle_revision_not_found": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "chunk_seq_gap": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "compressed_body_too_large": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "consent_required": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "credential_expired": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "credential_invalid": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "credential_kind_unsupported": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "credential_revoked": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "credential_rotation_required": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "decompressed_body_too_large": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "dream_enqueue_failed": {
+            "type": "string",
+            "enum": [
+              "backoff"
+            ]
+          },
+          "duplicate_artifact_id": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "empty_body": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "enqueue_failed": {
+            "type": "string",
+            "enum": [
+              "backoff"
+            ]
+          },
+          "enrollment_proof_reused": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "enrollment_proof_superseded": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "executable_config_change_unacknowledged": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "group_claim_unresolved": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "group_required": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "harness_bundle_missing": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "harness_status_missing": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "head_oid_mismatch": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "https_required": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "ingest_rejected": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "instance_identity_mismatch": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "instance_kind_conflict": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "instance_not_revoked": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "instance_revoked": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_artifact_content": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_artifacts": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_branch": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_chunk": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_consented_paths": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_custody_attestation": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_delivery": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_digest": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_pagination": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_poster_authorization": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_seq": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_signature": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_timestamp": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_turn": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "invalid_workroom": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "login_transaction_consumed": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "login_transaction_expired": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "login_transaction_invalid": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "manifest_digest_mismatch": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "merge_proposal_already_decided": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "merge_proposal_apply_attempt_required": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "merge_proposal_apply_in_flight": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "merge_proposal_apply_not_admitted": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "merge_proposal_not_consented": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "merge_proposal_not_found": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "merge_proposal_preview_mismatch": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "missing_credential": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "missing_header": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "nonce_mismatch": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "payload_too_large": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "project_unresolved": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "promotion_conflict": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "proposal_already_decided": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "proposal_apply_attempt_required": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "proposal_apply_in_flight": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "proposal_apply_not_admitted": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "proposal_not_consented": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "proposal_preview_mismatch": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "quarantine_rejected": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "receipt_not_found": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "repository_mismatch": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "run_fence_stale": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "run_not_writer": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "run_project_mismatch": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "scan_timeout": {
+            "type": "string",
+            "enum": [
+              "backoff"
+            ]
+          },
+          "settlement_rejected": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "structured_payload_too_large": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "terminal_already_settled": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "terminal_grace_expired": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "too_many_turns": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "turn_quarantined": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "unauthenticated": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "unknown_provider": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "unknown_subscription": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "unsafe_target_path": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "unverified_readback": {
+            "type": "string",
+            "enum": [
+              "reconcile"
+            ]
+          },
+          "worktree_claim_conflict": {
+            "type": "string",
+            "enum": [
+              "after_refresh"
+            ]
+          },
+          "worktree_identity_conflict": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
+          },
+          "worktree_not_registered": {
+            "type": "string",
+            "enum": [
+              "never"
+            ]
           }
         },
         "unevaluatedProperties": {
@@ -6709,6 +7375,7 @@
           "switch_in_progress",
           "switch_not_found",
           "task_not_found",
+          "team_credential_not_found",
           "task_room_mismatch",
           "task_required",
           "teammate_not_found",
@@ -6733,7 +7400,98 @@
           "worktree_claim_not_owned",
           "worktree_claimed",
           "worktree_not_found",
-          "worktree_payload_path_mismatch"
+          "worktree_payload_path_mismatch",
+          "artifact_digest_mismatch",
+          "artifact_not_in_bundle",
+          "batch_id_required",
+          "browser_binding_mismatch",
+          "bundle_revision_not_found",
+          "chunk_seq_gap",
+          "compressed_body_too_large",
+          "consent_required",
+          "credential_expired",
+          "credential_invalid",
+          "credential_kind_unsupported",
+          "credential_revoked",
+          "credential_rotation_required",
+          "decompressed_body_too_large",
+          "dream_enqueue_failed",
+          "duplicate_artifact_id",
+          "empty_body",
+          "enqueue_failed",
+          "enrollment_proof_reused",
+          "enrollment_proof_superseded",
+          "executable_config_change_unacknowledged",
+          "group_claim_unresolved",
+          "group_required",
+          "harness_bundle_missing",
+          "harness_status_missing",
+          "head_oid_mismatch",
+          "https_required",
+          "ingest_rejected",
+          "instance_identity_mismatch",
+          "instance_kind_conflict",
+          "instance_not_revoked",
+          "instance_revoked",
+          "invalid_artifact_content",
+          "invalid_artifacts",
+          "invalid_branch",
+          "invalid_chunk",
+          "invalid_consented_paths",
+          "invalid_custody_attestation",
+          "invalid_delivery",
+          "invalid_digest",
+          "invalid_pagination",
+          "invalid_poster_authorization",
+          "invalid_seq",
+          "invalid_signature",
+          "invalid_timestamp",
+          "invalid_turn",
+          "invalid_workroom",
+          "login_transaction_consumed",
+          "login_transaction_expired",
+          "login_transaction_invalid",
+          "manifest_digest_mismatch",
+          "merge_proposal_already_decided",
+          "merge_proposal_apply_attempt_required",
+          "merge_proposal_apply_in_flight",
+          "merge_proposal_apply_not_admitted",
+          "merge_proposal_not_consented",
+          "merge_proposal_not_found",
+          "merge_proposal_preview_mismatch",
+          "missing_credential",
+          "missing_header",
+          "nonce_mismatch",
+          "payload_too_large",
+          "project_unresolved",
+          "promotion_conflict",
+          "proposal_already_decided",
+          "proposal_apply_attempt_required",
+          "proposal_apply_in_flight",
+          "proposal_apply_not_admitted",
+          "proposal_not_consented",
+          "proposal_preview_mismatch",
+          "quarantine_rejected",
+          "receipt_not_found",
+          "repository_mismatch",
+          "run_fence_stale",
+          "run_not_writer",
+          "run_project_mismatch",
+          "scan_timeout",
+          "settlement_rejected",
+          "structured_payload_too_large",
+          "terminal_already_settled",
+          "terminal_grace_expired",
+          "too_many_turns",
+          "turn_quarantined",
+          "unauthenticated",
+          "unknown_provider",
+          "unknown_subscription",
+          "unsafe_target_path",
+          "unverified_readback",
+          "worktree_claim_conflict",
+          "worktree_identity_conflict",
+          "worktree_not_registered"
         ]
       },
       "FleetJoinReply": {
@@ -6860,6 +7618,16 @@
         "unevaluatedProperties": {
           "not": {}
         }
+      },
+      "GddEffectReceipt": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/GddPublicationResult"
+          },
+          {
+            "$ref": "#/components/schemas/GddStageReceipt"
+          }
+        ]
       },
       "GddFreezeSubjectRequest": {
         "type": "object",
@@ -9044,8 +9812,15 @@
             ]
           },
           "id": {
-            "type": "string",
-            "maxLength": 128
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer",
+                "format": "int64"
+              }
+            ]
           },
           "method": {
             "type": "string",
@@ -9073,8 +9848,15 @@
             ]
           },
           "id": {
-            "type": "string",
-            "maxLength": 128
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer",
+                "format": "int64"
+              }
+            ]
           },
           "result": {},
           "error": {}
@@ -9154,10 +9936,12 @@
         "type": "object",
         "required": [
           "expected_driver_revision",
-          "expected_mode_generation",
-          "client_command_id"
+          "expected_mode_generation"
         ],
         "properties": {
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
           "expected_driver_revision": {
             "type": "integer",
             "format": "int64",
@@ -9226,8 +10010,7 @@
       "PinMemoryNoteRequest": {
         "type": "object",
         "required": [
-          "pinned",
-          "expected_lock_version"
+          "pinned"
         ],
         "properties": {
           "pinned": {
@@ -10018,6 +10801,12 @@
       "RedactEventRequest": {
         "type": "object",
         "properties": {
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
           "reason": {
             "type": "string",
             "maxLength": 512
@@ -10442,6 +11231,22 @@
           }
         ]
       },
+      "RoomGetSwitchRequest": {
+        "type": "object",
+        "required": [
+          "switch_id"
+        ],
+        "properties": {
+          "switch_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "unevaluatedProperties": {
+          "not": {}
+        }
+      },
       "RoomHeldDraftRequest": {
         "type": "object",
         "required": [
@@ -10698,6 +11503,10 @@
           "run_id": {
             "$ref": "#/components/schemas/Uuid"
           },
+          "producer_id": {
+            "type": "string",
+            "maxLength": 128
+          },
           "turn_id": {
             "type": "string",
             "minLength": 1,
@@ -10706,13 +11515,12 @@
           "chunk_seq": {
             "type": "integer",
             "format": "int64",
-            "minimum": 1,
-            "maximum": 9007199254740991
+            "minimum": 1
           },
           "text": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 65536
+            "maxLength": 1048576
           }
         },
         "unevaluatedProperties": {
@@ -11219,10 +12027,12 @@
         "required": [
           "from_run_id",
           "to_agent_profile",
-          "expected_driver_revision",
-          "client_command_id"
+          "expected_driver_revision"
         ],
         "properties": {
+          "task_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
           "from_run_id": {
             "$ref": "#/components/schemas/Uuid"
           },
@@ -11820,8 +12630,7 @@
       "UpdateTaskStateRequest": {
         "type": "object",
         "required": [
-          "state",
-          "expected_lock_version"
+          "state"
         ],
         "properties": {
           "state": {

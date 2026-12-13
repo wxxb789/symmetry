@@ -17,6 +17,7 @@ defmodule SymmetryControl.Harness do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.HarnessArtifacts
   alias SymmetryControl.Repo
+  alias SymmetryControl.UUID
 
   @proposal_states ["pending", "consented", "applied", "superseded"]
   @drift_keys ["missing", "modified", "untracked", "pending_approval", "merge_required"]
@@ -968,18 +969,9 @@ defmodule SymmetryControl.Harness do
   defp iso8601(%DateTime{} = value), do: DateTime.to_iso8601(value)
   defp iso8601(value), do: to_string(value)
 
-  defp cast_uuid(value), do: dump_uuid(value)
-  defp dump_uuid(nil), do: nil
-  defp dump_uuid(<<_::128>> = value), do: value
+  defp cast_uuid(value), do: UUID.dump_or_nil(value)
 
-  defp dump_uuid(value) when is_binary(value) do
-    case Ecto.UUID.dump(value) do
-      {:ok, binary} -> binary
-      :error -> nil
-    end
-  end
-
-  defp dump_uuid(_value), do: nil
+  defp dump_uuid(value), do: UUID.dump_or_nil(value)
 
   defp uuid_text(nil), do: nil
   defp uuid_text(<<_::128>> = value), do: Ecto.UUID.load!(value)

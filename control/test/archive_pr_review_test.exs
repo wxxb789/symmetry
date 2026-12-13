@@ -3,7 +3,7 @@ defmodule SymmetryControl.ArchivePrReviewTest do
   Live PG 18.6 regression tests for pull-request review findings on Goal 0014:
 
   - Memory note `edit`/`supersede` decode their buffered body through
-    `SymmetryControlWeb.ContractRequest.decode_map/1`, so duplicate JSON members and
+    `SymmetryControlWeb.Protocol`, so duplicate JSON members and
     bare integers outside `-(2^53 - 1)..(2^53 - 1)` are rejected with
     `400 malformed_wire_json` before any revision, disposition, or note state mutates.
   """

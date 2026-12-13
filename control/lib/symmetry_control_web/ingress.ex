@@ -13,6 +13,8 @@ defmodule SymmetryControlWeb.Ingress do
 
   import Plug.Conn
 
+  alias SymmetryControlWeb.WireErrors
+
   @max_body_bytes 1_048_576
   @archive_ingest_max_bytes 512 * 1024
   @read_length 65_536
@@ -47,12 +49,7 @@ defmodule SymmetryControlWeb.Ingress do
   defp legacy_path?(["api", "v1" | _]), do: true
   defp legacy_path?(_), do: false
 
-  defp retire(conn) do
-    conn
-    |> put_resp_content_type("application/json")
-    |> send_resp(:gone, Jason.encode!(%{"error" => "protocol_retired"}))
-    |> halt()
-  end
+  defp retire(conn), do: WireErrors.error(conn, :protocol_retired)
 
   defp read_raw_body(conn, normalized_path) do
     {limit, error_code, detail} = body_limit(normalized_path)
@@ -70,7 +67,7 @@ defmodule SymmetryControlWeb.Ingress do
           {:ok, _extra, conn} -> send_error(conn, 413, error_code, detail)
           {:more, _extra, conn} -> send_error(conn, 413, error_code, detail)
           {:error, :too_large} -> send_error(conn, 413, error_code, detail)
-          {:error, reason} -> send_error(conn, 400, "body_read_failed", inspect(reason))
+          {:error, _reason} -> send_error(conn, 400, "body_read_failed", "request body could not be read")
         end
 
       {:more, _partial, conn} ->
@@ -79,8 +76,8 @@ defmodule SymmetryControlWeb.Ingress do
       {:error, :too_large} ->
         send_error(conn, 413, error_code, detail)
 
-      {:error, reason} ->
-        send_error(conn, 400, "body_read_failed", inspect(reason))
+      {:error, _reason} ->
+        send_error(conn, 400, "body_read_failed", "request body could not be read")
     end
   end
 
@@ -92,10 +89,9 @@ defmodule SymmetryControlWeb.Ingress do
     {@max_body_bytes, "payload_too_large", "wire body exceeds 1 MiB"}
   end
 
-  defp send_error(conn, status, error, detail) do
-    conn
-    |> put_resp_content_type("application/json")
-    |> send_resp(status, Jason.encode!(%{"error" => error, "detail" => detail}))
-    |> halt()
+  defp send_error(conn, status, "body_read_failed", detail) do
+    WireErrors.error(conn, :body_read_failed, status: status, detail: detail)
   end
+
+  defp send_error(conn, status, error, detail), do: WireErrors.error(conn, error, status: status, detail: detail)
 end

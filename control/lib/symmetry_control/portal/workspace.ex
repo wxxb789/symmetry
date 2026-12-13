@@ -10,6 +10,7 @@ defmodule SymmetryControl.Portal.Workspace do
   alias SymmetryControl.Archive.Scope
   alias SymmetryControl.Portal
   alias SymmetryControl.Repo
+  alias SymmetryControl.Tasks
   alias SymmetryControl.Workrooms.EventLog
   alias SymmetryControl.Workrooms.Support
 
@@ -37,7 +38,7 @@ defmodule SymmetryControl.Portal.Workspace do
         |> Repo.all()
         |> Enum.map(&%{"id" => Portal.uuid_str(&1.id), "name" => &1.name, "slug" => &1.slug})
 
-      {tasks, has_more, next_cursor} = list_tasks(team_bin, filters)
+      {tasks, has_more, next_cursor} = list_tasks(team_bin, filters, credential.user_id)
 
       {:ok,
        %{
@@ -52,7 +53,7 @@ defmodule SymmetryControl.Portal.Workspace do
 
   def list_board(_credential, _params), do: {:error, :forbidden}
 
-  defp list_tasks(team_bin, filters) do
+  defp list_tasks(team_bin, filters, current_user_id) do
     limit = filters.limit
     offset = filters.offset
 
@@ -123,6 +124,8 @@ defmodule SymmetryControl.Portal.Workspace do
           "workroom_id" => Portal.uuid_str(row.workroom_id),
           "default_agent_profile" => row.default_agent_profile || "codex",
           "room_seq" => row.room_seq || 0,
+          "state_version" => row.lock_version || 1,
+          "allowed_actions" => allowed_actions(row.state, current_user_id, Portal.uuid_str(row.driver_user_id)),
           "updated_at" => Portal.iso(row.updated_at),
           "inserted_at" => Portal.iso(row.inserted_at)
         }
@@ -136,84 +139,35 @@ defmodule SymmetryControl.Portal.Workspace do
     with {:ok, team_id} <- Scope.team_id(credential),
          {:ok, title} <- validate_title(attrs["title"]),
          {:ok, profile} <- validate_profile(attrs["default_agent_profile"]),
-         {:ok, contract} <- validate_optional_text(attrs["contract"], 8_000),
+         {:ok, contract} <- validate_optional_text(attrs["contract"], 8_000, "contract"),
          {:ok, project} <- resolve_team_project(team_id, attrs["project_id"]) do
       Repo.transaction(fn ->
-        Repo.one!(from p in "projects", where: p.id == ^project.bin, select: p.id, lock: "FOR UPDATE")
-
-        number =
-          from(t in "tasks", where: t.project_id == ^project.bin, select: max(t.number))
-          |> Repo.one()
-          |> Kernel.||(0)
-          |> Kernel.+(1)
-
-        task_id = Ecto.UUID.generate()
-        workroom_id = Ecto.UUID.generate()
-        now = DateTime.utc_now()
-
-        Repo.insert_all("tasks", [
-          %{
-            id: Ecto.UUID.dump!(task_id),
-            project_id: project.bin,
-            number: number,
+        %{task: task, workroom: workroom} =
+          Tasks.create!(:portal, %{
+            project_id: project.id,
             title: title,
-            state: "open",
-            execution_mode: "interactive",
-            mode_generation: 1,
-            driver_user_id: Ecto.UUID.dump!(user_id),
-            driver_revision: 1,
-            current_contract_rev: 1,
-            lock_version: 1,
-            inserted_at: now,
-            updated_at: now
-          }
-        ])
-
-        if contract != "" do
-          Repo.insert_all("task_contract_revisions", [
-            %{
-              id: Ecto.UUID.dump!(Ecto.UUID.generate()),
-              task_id: Ecto.UUID.dump!(task_id),
-              revision: 1,
-              body: contract,
-              authored_by_user_id: Ecto.UUID.dump!(user_id),
-              inserted_at: now
-            }
-          ])
-        end
-
-        Repo.insert_all("workrooms", [
-          %{
-            id: Ecto.UUID.dump!(workroom_id),
-            project_id: project.bin,
-            task_id: Ecto.UUID.dump!(task_id),
-            room_seq: 0,
-            redaction_version: 0,
-            epoch_id: 0,
-            epoch_kind: "human",
-            agent_hops_remaining: 3,
-            max_agent_hops: 3,
-            default_agent_profile: profile,
-            lock_version: 1,
-            inserted_at: now,
-            updated_at: now
-          }
-        ])
+            contract: contract,
+            driver_user_id: user_id,
+            author_user_id: user_id,
+            default_agent_profile: profile
+          })
 
         %{
-          "id" => task_id,
-          "workroom_id" => workroom_id,
+          "id" => task.id,
+          "workroom_id" => workroom.id,
           "project_id" => project.id,
           "project_slug" => project.slug,
-          "reference" => "#{String.upcase(project.slug)}-#{number}",
-          "number" => number,
-          "title" => title,
-          "state" => "open",
-          "lock_version" => 1,
+          "reference" => "#{String.upcase(project.slug)}-#{task.number}",
+          "number" => task.number,
+          "title" => task.title,
+          "state" => task.state,
+          "lock_version" => task.lock_version,
           "execution_mode" => "co_working",
           "driver_user_id" => user_id,
-          "driver_revision" => 1,
-          "default_agent_profile" => profile
+          "driver_revision" => task.driver_revision,
+          "default_agent_profile" => profile,
+          "state_version" => task.lock_version,
+          "allowed_actions" => allowed_actions(task.state, user_id, user_id)
         }
       end)
     end
@@ -307,7 +261,8 @@ defmodule SymmetryControl.Portal.Workspace do
               driver_revision: t.driver_revision,
               host_instance_id: t.host_instance_id,
               host_hostname: i.hostname,
-              default_agent_profile: w.default_agent_profile
+              default_agent_profile: w.default_agent_profile,
+              room_lock_version: w.lock_version
             }
         )
 
@@ -334,6 +289,8 @@ defmodule SymmetryControl.Portal.Workspace do
              "driver_user_id" => Portal.uuid_str(found.driver_user_id),
              "driver_name" => found.driver_name,
              "driver_revision" => found.driver_revision || 1,
+             "state_version" => found.room_lock_version || 1,
+             "allowed_actions" => allowed_actions(found.state, user_id, Portal.uuid_str(found.driver_user_id)),
              "host_instance_id" => Portal.uuid_str(found.host_instance_id),
              "host_hostname" => found.host_hostname,
              "default_agent_profile" => found.default_agent_profile || "codex",
@@ -365,7 +322,7 @@ defmodule SymmetryControl.Portal.Workspace do
     with {:ok, team_id} <- Scope.team_id(credential),
          {:ok, room_uuid} <- Portal.canonical_uuid(workroom_id),
          {:ok, target_user_uuid} <- Portal.canonical_uuid(attrs["target_user_id"]),
-         {:ok, note} <- validate_optional_text(attrs["note"], 1_000) do
+         {:ok, note} <- validate_optional_text(attrs["note"], 1_000, "note") do
       team_bin = Ecto.UUID.dump!(team_id)
       target_bin = Ecto.UUID.dump!(target_user_uuid)
       client_cmd_id = if is_binary(attrs["client_command_id"]), do: String.slice(attrs["client_command_id"], 0, 128)
@@ -758,24 +715,27 @@ defmodule SymmetryControl.Portal.Workspace do
 
   defp validate_title(title) when is_binary(title) do
     trimmed = String.trim(title)
-    if trimmed != "" and byte_size(trimmed) <= 240, do: {:ok, trimmed}, else: {:error, :invalid_title}
+
+    if trimmed != "" and byte_size(trimmed) <= 240,
+      do: {:ok, trimmed},
+      else: {:error, {:invalid_field, "title", "invalid_title"}}
   end
 
-  defp validate_title(_), do: {:error, :invalid_title}
+  defp validate_title(_), do: {:error, {:invalid_field, "title", "invalid_title"}}
 
   defp validate_profile(nil), do: {:ok, "codex"}
   defp validate_profile(""), do: {:ok, "codex"}
   defp validate_profile(p) when p in @valid_profiles, do: {:ok, p}
   defp validate_profile(p) when p in @unimplemented_profiles, do: {:error, :unimplemented}
-  defp validate_profile(_), do: {:error, :invalid_request}
+  defp validate_profile(_), do: {:error, {:invalid_field, "default_agent_profile", "invalid_agent_profile"}}
 
-  defp validate_optional_text(nil, _max), do: {:ok, ""}
+  defp validate_optional_text(nil, _max, _field), do: {:ok, ""}
 
-  defp validate_optional_text(val, max) when is_binary(val) do
+  defp validate_optional_text(val, max, _field) when is_binary(val) do
     {:ok, String.slice(String.trim(val), 0, max)}
   end
 
-  defp validate_optional_text(_, _max), do: {:error, :invalid_request}
+  defp validate_optional_text(_val, _max, field), do: {:error, {:invalid_field, field, "invalid_request"}}
 
   # P2-07: Require explicit integer CAS `expected_lock_version` on portal task state mutations.
   defp validate_required_version(v) when is_integer(v) and v >= 0, do: :ok
@@ -820,6 +780,27 @@ defmodule SymmetryControl.Portal.Workspace do
   defp normalize_mode("gdd"), do: "gdd_auto"
   defp normalize_mode("trigger"), do: "pr_review_auto"
   defp normalize_mode(_), do: "co_working"
+
+  @active_task_states ~w(open in_progress in_review blocked)
+  @switching_task_states ~w(open in_progress)
+  @cancellable_task_states ~w(open in_progress in_review)
+
+  defp allowed_actions(state, current_user_id, driver_user_id) do
+    state = state || "open"
+
+    %{
+      "can_take_over" => state in @active_task_states,
+      "can_switch_agent" => state in @switching_task_states,
+      "can_cancel" => state in @cancellable_task_states,
+      "can_update_state" => state != "archived",
+      "is_driver" => is_binary(driver_user_id) and driver_user_id == current_user_id,
+      "disabled_reason" => disabled_reason(state)
+    }
+  end
+
+  defp disabled_reason("archived"), do: "task_archived"
+  defp disabled_reason("done"), do: "task_done"
+  defp disabled_reason(_state), do: nil
 
   defp harness_code("claude_code"), do: "CC"
   defp harness_code("omp"), do: "OMP"

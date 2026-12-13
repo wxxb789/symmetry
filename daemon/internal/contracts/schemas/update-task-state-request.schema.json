@@ -38,8 +38,7 @@
     }
   },
   "required": [
-    "state",
-    "expected_lock_version"
+    "state"
   ],
   "additionalProperties": false
 }

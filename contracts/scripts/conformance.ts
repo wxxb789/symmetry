@@ -97,7 +97,9 @@ export const parseChannel = (source: string): ChannelContract => {
   const replies = new Set<string>();
   if (/def join\(/.test(source) && !/\{:ok,\s*socket\}/.test(source)) replies.add("join_reply");
   if (/\{:reply,\s*:ok|\{:reply,\s*\{:ok/.test(source)) replies.add("ok");
-  if (/\{:reply,\s*error\(|\{:error,\s*%\{/.test(source)) replies.add("error");
+  if (/\{:reply,\s*(?:error|WireErrors[.]channel_error)\(|\{:error,\s*(?:%\{|rejection|envelope)/.test(source)) {
+    replies.add("error");
+  }
   const controlEvents = new Set(stringsIn(source, /%[A-Za-z0-9_.]*Broadcast\{event: "([^"]+)"/g));
   return {
     topic,

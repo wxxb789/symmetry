@@ -871,7 +871,7 @@
           "in": "path",
           "name": "local_worktree_id",
           "required": true,
-          "schema": "uuid"
+          "schema": "sha256-hex"
         }
       ]
     },
@@ -955,7 +955,7 @@
       "idempotency": "natural_key",
       "body_cap_bytes": 2097152,
       "protocol_version_required": true,
-      "request_schema": "gdd-publication-result",
+      "request_schema": "gdd-effect-receipt",
       "response": {
         "status": 200,
         "schema": "operation-receipt"
@@ -978,7 +978,7 @@
       "idempotency": "natural_key",
       "body_cap_bytes": 2097152,
       "protocol_version_required": true,
-      "request_schema": "pr-review-submission",
+      "request_schema": "gdd-publication-result",
       "response": {
         "status": 200,
         "schema": "operation-receipt"
@@ -2346,7 +2346,7 @@
         },
         {
           "event": "room:get_switch",
-          "schema": "redact-event-request"
+          "schema": "room-get-switch-request"
         },
         {
           "event": "run:chunk",
@@ -2452,6 +2452,7 @@
     "fleet-presence-diff",
     "fleet-presence-state",
     "gdd-control-action",
+    "gdd-effect-receipt",
     "gdd-freeze-subject-request",
     "gdd-human-grant-request",
     "gdd-intent-admit",
@@ -2506,6 +2507,7 @@
     "room-diff-projection",
     "room-diff-updated",
     "room-event",
+    "room-get-switch-request",
     "room-held-draft-request",
     "room-message-request",
     "room-state-updated",

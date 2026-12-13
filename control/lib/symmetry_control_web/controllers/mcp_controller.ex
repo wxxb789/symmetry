@@ -2,14 +2,13 @@ defmodule SymmetryControlWeb.McpController do
   use SymmetryControlWeb, :controller
 
   alias SymmetryControl.Archive.Recall
-  alias SymmetryControl.Contracts.RawJson
+  alias SymmetryControlWeb.Protocol
+  alias SymmetryControlWeb.WireErrors
 
   @max_id_bytes 128
 
   def handle(conn, _params) do
-    body = conn.assigns[:raw_body] || ""
-
-    case decode(body) do
+    case Protocol.decode(conn) do
       {:ok, %{"method" => method} = payload} ->
         case validate_id(payload["id"]) do
           :ok ->
@@ -19,23 +18,12 @@ defmodule SymmetryControlWeb.McpController do
             json_rpc_error(conn, nil, -32_600, "invalid request id")
         end
 
-      {:ok, _payload} ->
-        json_rpc_error(conn, nil, -32_600, "invalid request")
-
-      {:error, code} ->
-        conn
-        |> put_status(:bad_request)
-        |> json(%{"error" => "malformed_wire_json", "code" => Atom.to_string(code)})
-    end
-  end
-
-  defp decode(body) do
-    with :ok <- RawJson.scan(body),
-         {:ok, payload} <- Jason.decode(body) do
-      {:ok, payload}
-    else
-      {:error, {code, _message}} -> {:error, code}
-      {:error, %Jason.DecodeError{}} -> {:error, :invalid_json}
+      {:error, code, message} ->
+        WireErrors.error(conn, Protocol.malformed_code(code),
+          status: 400,
+          context: %{class: to_string(code)},
+          detail: message
+        )
     end
   end
 

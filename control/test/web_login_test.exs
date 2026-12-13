@@ -115,7 +115,7 @@ defmodule SymmetryControlWeb.WebLoginTest do
       )
 
     assert response.status == 401
-    assert json_body(response)["code"] == "access_token_rejected_on_browser_login"
+    assert json_body(response)["context"]["code"] == "access_token_rejected_on_browser_login"
   end
 
   test "group policy fails closed on missing and overage claims", %{conn: conn} do
@@ -280,7 +280,7 @@ defmodule SymmetryControlWeb.WebLoginTest do
         |> json_post("/portal/api/auth/session", session_request(login.state, sign(claims)))
 
       assert response.status == 401
-      assert json_body(response)["code"] == code
+      assert json_body(response)["context"]["code"] == code
     end
   end
 
@@ -297,7 +297,7 @@ defmodule SymmetryControlWeb.WebLoginTest do
         )
 
       assert response.status == 401
-      assert json_body(response)["code"] == "access_token_rejected_on_browser_login"
+      assert json_body(response)["context"]["code"] == "access_token_rejected_on_browser_login"
     end
 
     accepted =
@@ -391,7 +391,7 @@ defmodule SymmetryControlWeb.WebLoginTest do
       |> json_post("/portal/api/auth/session", session_request(login2.state, id_token(%{"nonce" => nonce2})))
 
     assert stalled.status == 401
-    assert json_body(stalled)["code"] == "jwks_stale"
+    assert json_body(stalled)["context"]["code"] == "jwks_stale"
     assert {:error, :timeout} = Task.await(forced_task, 1_000)
     assert :atomics.get(requests, 1) == 1
 
@@ -490,7 +490,7 @@ defmodule SymmetryControlWeb.WebLoginTest do
       |> json_post("/portal/api/auth/session", session_request(outage_login.state, id_token(%{"nonce" => outage_nonce})))
 
     assert outage_resp.status == 401
-    assert json_body(outage_resp)["code"] == "jwks_stale"
+    assert json_body(outage_resp)["context"]["code"] == "jwks_stale"
     Process.sleep(80)
     assert :atomics.get(outage_requests, 1) == 1
 

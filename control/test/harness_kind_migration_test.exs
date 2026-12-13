@@ -172,9 +172,7 @@ defmodule SymmetryControl.HarnessKindMigrationTest do
     assert Repo.all(
              from(e in "room_events",
                where: e.workroom_id == type(^room, :binary_id) and e.seq == 3,
-               select:
-                 {e.archive_turn_id, e.archive_session_id, e.archive_incarnation_seq,
-                  e.archive_turn_seq}
+               select: {e.archive_turn_id, e.archive_session_id, e.archive_incarnation_seq, e.archive_turn_seq}
              )
            ) == [{Ecto.UUID.dump!(canonical_first), Ecto.UUID.dump!(canonical), 1, 1}]
 
@@ -429,12 +427,13 @@ defmodule SymmetryControl.HarnessKindMigrationTest do
   end
 
   defp incarnation_rows(session_id) do
-    from(i in "collected_session_incarnations",
-      where: i.session_id == type(^session_id, :binary_id),
-      select: {i.source_incarnation_seq, i.control_incarnation_seq},
-      order_by: i.source_incarnation_seq
+    Repo.all(
+      from(i in "collected_session_incarnations",
+        where: i.session_id == type(^session_id, :binary_id),
+        select: {i.source_incarnation_seq, i.control_incarnation_seq},
+        order_by: i.source_incarnation_seq
+      )
     )
-    |> Repo.all()
   end
 
   defp merged_state(session_id, room, revision_id) do
@@ -452,8 +451,7 @@ defmodule SymmetryControl.HarnessKindMigrationTest do
     citations =
       from(citation in "memory_citations",
         where: citation.revision_id == type(^revision_id, :binary_id),
-        select:
-          {citation.turn_id, citation.session_id, citation.incarnation_seq, citation.turn_seq},
+        select: {citation.turn_id, citation.session_id, citation.incarnation_seq, citation.turn_seq},
         order_by: [citation.incarnation_seq, citation.turn_seq]
       )
       |> Repo.all()
@@ -464,8 +462,7 @@ defmodule SymmetryControl.HarnessKindMigrationTest do
     events =
       from(e in "room_events",
         where: e.workroom_id == type(^room, :binary_id) and e.seq == 1,
-        select:
-          {e.archive_turn_id, e.archive_session_id, e.archive_incarnation_seq, e.archive_turn_seq}
+        select: {e.archive_turn_id, e.archive_session_id, e.archive_incarnation_seq, e.archive_turn_seq}
       )
       |> Repo.all()
       |> Enum.map(fn {turn_id, session_id, incarnation_seq, turn_seq} ->

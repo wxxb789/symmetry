@@ -66,7 +66,7 @@ op showCredential(
 op registerWorktree(
   ...ProtocolHeaders,
   @path instance_id: Uuid,
-  @path local_worktree_id: Uuid,
+  @path local_worktree_id: Sha256Hex,
   @body body: WorktreeRegistration,
 ): WorktreeAck;
 

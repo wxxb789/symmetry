@@ -1667,10 +1667,17 @@ export type components = {
             readonly turn_seq: number;
         };
         readonly ArchiveMutationRequest: {
+            readonly base_revision_id?: components["schemas"]["Uuid"];
             readonly body?: string;
+            readonly body_markdown?: string;
+            readonly by_note_id?: components["schemas"]["Uuid"];
+            /** @enum {string} */
+            readonly expected_disposition?: "proposed" | "approved" | "rejected" | "superseded";
             /** Format: int64 */
             readonly expected_lock_version?: number;
             readonly reason?: string;
+            readonly summary_line?: string;
+            readonly title?: string;
         };
         readonly ArchiveQuarantineRequest: components["schemas"]["ArchiveQuarantineRequestTurnIds"] | components["schemas"]["ArchiveQuarantineRequestTurns"];
         readonly ArchiveQuarantineRequestCommon: {
@@ -1844,7 +1851,7 @@ export type components = {
                     readonly pull_commands: components["schemas"]["WorkroomJoinRequest"];
                     readonly pull_events: components["schemas"]["WorkroomJoinRequest"];
                     readonly redact_event: components["schemas"]["RedactEventRequest"];
-                    readonly "room:get_switch": components["schemas"]["RedactEventRequest"];
+                    readonly "room:get_switch": components["schemas"]["RoomGetSwitchRequest"];
                     readonly "run:chunk": components["schemas"]["RunChunk"];
                     readonly "run:command_ack": components["schemas"]["RunCommandAck"];
                     readonly "run:diff_update": components["schemas"]["DiffProjectionRequest"];
@@ -1900,10 +1907,11 @@ export type components = {
             readonly worktree_id?: components["schemas"]["Uuid"];
         };
         readonly DriverCommand: {
-            readonly client_command_id: string;
+            readonly client_command_id?: string;
             /** Format: int64 */
             readonly expected_driver_revision: number;
             readonly expected_driver_user_id?: components["schemas"]["Uuid"];
+            readonly task_id?: components["schemas"]["Uuid"];
         };
         readonly EnrollRequest: {
             readonly access_token: string;
@@ -1939,13 +1947,41 @@ export type components = {
             /** @enum {string} */
             readonly approval_not_found: "never";
             /** @enum {string} */
+            readonly artifact_digest_mismatch: "never";
+            /** @enum {string} */
+            readonly artifact_not_in_bundle: "never";
+            /** @enum {string} */
             readonly batch_id_conflict: "never";
+            /** @enum {string} */
+            readonly batch_id_required: "never";
+            /** @enum {string} */
+            readonly browser_binding_mismatch: "never";
+            /** @enum {string} */
+            readonly bundle_revision_not_found: "never";
+            /** @enum {string} */
+            readonly chunk_seq_gap: "after_refresh";
             /** @enum {string} */
             readonly command_not_found: "never";
             /** @enum {string} */
+            readonly compressed_body_too_large: "never";
+            /** @enum {string} */
             readonly conflicting_disposition: "reconcile";
             /** @enum {string} */
+            readonly consent_required: "never";
+            /** @enum {string} */
             readonly covered_seq_mismatch: "after_refresh";
+            /** @enum {string} */
+            readonly credential_expired: "after_refresh";
+            /** @enum {string} */
+            readonly credential_invalid: "never";
+            /** @enum {string} */
+            readonly credential_kind_unsupported: "never";
+            /** @enum {string} */
+            readonly credential_revoked: "never";
+            /** @enum {string} */
+            readonly credential_rotation_required: "never";
+            /** @enum {string} */
+            readonly decompressed_body_too_large: "never";
             /** @enum {string} */
             readonly destination_immutable: "never";
             /** @enum {string} */
@@ -1955,17 +1991,31 @@ export type components = {
             /** @enum {string} */
             readonly disposition_conflict: "reconcile";
             /** @enum {string} */
+            readonly dream_enqueue_failed: "backoff";
+            /** @enum {string} */
             readonly driver_mismatch: "never";
             /** @enum {string} */
             readonly driver_required: "never";
             /** @enum {string} */
             readonly driver_revision_mismatch: "after_refresh";
             /** @enum {string} */
+            readonly duplicate_artifact_id: "never";
+            /** @enum {string} */
+            readonly empty_body: "never";
+            /** @enum {string} */
+            readonly enqueue_failed: "backoff";
+            /** @enum {string} */
+            readonly enrollment_proof_reused: "never";
+            /** @enum {string} */
+            readonly enrollment_proof_superseded: "never";
+            /** @enum {string} */
             readonly enrollment_rate_limited: "backoff";
             /** @enum {string} */
             readonly entra_not_configured: "never";
             /** @enum {string} */
             readonly event_not_found: "never";
+            /** @enum {string} */
+            readonly executable_config_change_unacknowledged: "never";
             /** @enum {string} */
             readonly execution_mode_mismatch: "never";
             /** @enum {string} */
@@ -1975,21 +2025,43 @@ export type components = {
             /** @enum {string} */
             readonly fresh_stages_required: "never";
             /** @enum {string} */
+            readonly group_claim_unresolved: "after_refresh";
+            /** @enum {string} */
+            readonly group_required: "after_refresh";
+            /** @enum {string} */
             readonly group_revalidation_required: "never";
             /** @enum {string} */
+            readonly harness_bundle_missing: "never";
+            /** @enum {string} */
+            readonly harness_status_missing: "never";
+            /** @enum {string} */
             readonly head_advanced: "after_refresh";
+            /** @enum {string} */
+            readonly head_oid_mismatch: "after_refresh";
             /** @enum {string} */
             readonly held_steer_unknown: "never";
             /** @enum {string} */
             readonly host_instance_mismatch: "never";
             /** @enum {string} */
+            readonly https_required: "never";
+            /** @enum {string} */
             readonly idempotency_conflict: "reconcile";
             /** @enum {string} */
             readonly incarnation_overflow: "reconcile";
             /** @enum {string} */
+            readonly ingest_rejected: "never";
+            /** @enum {string} */
+            readonly instance_identity_mismatch: "never";
+            /** @enum {string} */
+            readonly instance_kind_conflict: "never";
+            /** @enum {string} */
             readonly instance_mismatch: "never";
             /** @enum {string} */
             readonly instance_not_found: "never";
+            /** @enum {string} */
+            readonly instance_not_revoked: "never";
+            /** @enum {string} */
+            readonly instance_revoked: "never";
             /** @enum {string} */
             readonly intent_not_found: "never";
             /** @enum {string} */
@@ -1997,19 +2069,39 @@ export type components = {
             /** @enum {string} */
             readonly invalid_agent_profile: "never";
             /** @enum {string} */
+            readonly invalid_artifact_content: "never";
+            /** @enum {string} */
+            readonly invalid_artifacts: "never";
+            /** @enum {string} */
+            readonly invalid_branch: "never";
+            /** @enum {string} */
+            readonly invalid_chunk: "never";
+            /** @enum {string} */
+            readonly invalid_consented_paths: "never";
+            /** @enum {string} */
             readonly invalid_cursor: "never";
             /** @enum {string} */
+            readonly invalid_custody_attestation: "never";
+            /** @enum {string} */
             readonly invalid_decision: "never";
+            /** @enum {string} */
+            readonly invalid_delivery: "never";
+            /** @enum {string} */
+            readonly invalid_digest: "never";
             /** @enum {string} */
             readonly invalid_driver_revision: "never";
             /** @enum {string} */
             readonly invalid_enrollment_token_class: "never";
+            /** @enum {string} */
+            readonly invalid_pagination: "never";
             /** @enum {string} */
             readonly invalid_param: "never";
             /** @enum {string} */
             readonly invalid_plan_item: "never";
             /** @enum {string} */
             readonly invalid_plan_state: "never";
+            /** @enum {string} */
+            readonly invalid_poster_authorization: "never";
             /** @enum {string} */
             readonly invalid_progress: "never";
             /** @enum {string} */
@@ -2025,19 +2117,55 @@ export type components = {
             /** @enum {string} */
             readonly invalid_seed_room_seq: "never";
             /** @enum {string} */
+            readonly invalid_seq: "never";
+            /** @enum {string} */
+            readonly invalid_signature: "never";
+            /** @enum {string} */
             readonly invalid_state: "never";
+            /** @enum {string} */
+            readonly invalid_timestamp: "never";
             /** @enum {string} */
             readonly invalid_title: "never";
             /** @enum {string} */
+            readonly invalid_turn: "never";
+            /** @enum {string} */
             readonly invalid_version: "never";
+            /** @enum {string} */
+            readonly invalid_workroom: "never";
             /** @enum {string} */
             readonly lease_expired: "after_refresh";
             /** @enum {string} */
             readonly login_rejected: "never";
             /** @enum {string} */
+            readonly login_transaction_consumed: "never";
+            /** @enum {string} */
+            readonly login_transaction_expired: "never";
+            /** @enum {string} */
+            readonly login_transaction_invalid: "never";
+            /** @enum {string} */
             readonly malformed_wire_json: "never";
             /** @enum {string} */
+            readonly manifest_digest_mismatch: "never";
+            /** @enum {string} */
+            readonly merge_proposal_already_decided: "never";
+            /** @enum {string} */
+            readonly merge_proposal_apply_attempt_required: "never";
+            /** @enum {string} */
+            readonly merge_proposal_apply_in_flight: "after_refresh";
+            /** @enum {string} */
+            readonly merge_proposal_apply_not_admitted: "never";
+            /** @enum {string} */
+            readonly merge_proposal_not_consented: "never";
+            /** @enum {string} */
+            readonly merge_proposal_not_found: "never";
+            /** @enum {string} */
+            readonly merge_proposal_preview_mismatch: "after_refresh";
+            /** @enum {string} */
             readonly missing_bundle: "never";
+            /** @enum {string} */
+            readonly missing_credential: "never";
+            /** @enum {string} */
+            readonly missing_header: "never";
             /** @enum {string} */
             readonly mode_generation_mismatch: "after_refresh";
             /** @enum {string} */
@@ -2046,6 +2174,8 @@ export type components = {
             readonly non_contiguous_covered_seq: "after_refresh";
             /** @enum {string} */
             readonly non_monotonic_covered_seq: "after_refresh";
+            /** @enum {string} */
+            readonly nonce_mismatch: "never";
             /** @enum {string} */
             readonly not_admitted: "never";
             /** @enum {string} */
@@ -2060,6 +2190,8 @@ export type components = {
             readonly origin_or_csrf_rejected: "never";
             /** @enum {string} */
             readonly ownership_lost: "reconcile";
+            /** @enum {string} */
+            readonly payload_too_large: "never";
             /** @enum {string} */
             readonly physical_attempts_exhausted: "backoff";
             /** @enum {string} */
@@ -2081,13 +2213,33 @@ export type components = {
             /** @enum {string} */
             readonly project_not_found: "never";
             /** @enum {string} */
+            readonly project_unresolved: "never";
+            /** @enum {string} */
+            readonly promotion_conflict: "after_refresh";
+            /** @enum {string} */
+            readonly proposal_already_decided: "never";
+            /** @enum {string} */
+            readonly proposal_apply_attempt_required: "never";
+            /** @enum {string} */
+            readonly proposal_apply_in_flight: "after_refresh";
+            /** @enum {string} */
+            readonly proposal_apply_not_admitted: "never";
+            /** @enum {string} */
+            readonly proposal_not_consented: "never";
+            /** @enum {string} */
+            readonly proposal_preview_mismatch: "after_refresh";
+            /** @enum {string} */
             readonly protocol_retired: "never";
             /** @enum {string} */
             readonly protocol_version_mismatch: "never";
             /** @enum {string} */
             readonly provider_not_configured: "never";
             /** @enum {string} */
+            readonly quarantine_rejected: "never";
+            /** @enum {string} */
             readonly recall_token_rejected: "never";
+            /** @enum {string} */
+            readonly receipt_not_found: "never";
             /** @enum {string} */
             readonly redaction_version_conflict: "after_refresh";
             /** @enum {string} */
@@ -2107,6 +2259,8 @@ export type components = {
             /** @enum {string} */
             readonly reply_not_stale: "never";
             /** @enum {string} */
+            readonly repository_mismatch: "never";
+            /** @enum {string} */
             readonly request_not_found: "never";
             /** @enum {string} */
             readonly review_not_ready: "never";
@@ -2123,9 +2277,17 @@ export type components = {
             /** @enum {string} */
             readonly run_already_active: "never";
             /** @enum {string} */
+            readonly run_fence_stale: "after_refresh";
+            /** @enum {string} */
             readonly run_not_active: "never";
             /** @enum {string} */
             readonly run_not_found: "never";
+            /** @enum {string} */
+            readonly run_not_writer: "never";
+            /** @enum {string} */
+            readonly run_project_mismatch: "never";
+            /** @enum {string} */
+            readonly scan_timeout: "backoff";
             /** @enum {string} */
             readonly search_failed: "backoff";
             /** @enum {string} */
@@ -2135,6 +2297,8 @@ export type components = {
             /** @enum {string} */
             readonly seed_receipt_required: "never";
             /** @enum {string} */
+            readonly settlement_rejected: "never";
+            /** @enum {string} */
             readonly stale_redaction_version: "after_refresh";
             /** @enum {string} */
             readonly stale_room_seq: "after_refresh";
@@ -2142,6 +2306,8 @@ export type components = {
             readonly stop_not_proven: "never";
             /** @enum {string} */
             readonly stop_proof_mismatch: "reconcile";
+            /** @enum {string} */
+            readonly structured_payload_too_large: "never";
             /** @enum {string} */
             readonly subject_frozen: "never";
             /** @enum {string} */
@@ -2163,11 +2329,19 @@ export type components = {
             /** @enum {string} */
             readonly task_room_mismatch: "never";
             /** @enum {string} */
+            readonly team_credential_not_found: "never";
+            /** @enum {string} */
             readonly teammate_not_found: "never";
+            /** @enum {string} */
+            readonly terminal_already_settled: "never";
+            /** @enum {string} */
+            readonly terminal_grace_expired: "never";
             /** @enum {string} */
             readonly thread_not_found: "never";
             /** @enum {string} */
             readonly token_rejected: "never";
+            /** @enum {string} */
+            readonly too_many_turns: "after_refresh";
             /** @enum {string} */
             readonly transition_identity_mismatch: "never";
             /** @enum {string} */
@@ -2181,6 +2355,10 @@ export type components = {
             /** @enum {string} */
             readonly turn_not_active: "never";
             /** @enum {string} */
+            readonly turn_quarantined: "never";
+            /** @enum {string} */
+            readonly unauthenticated: "never";
+            /** @enum {string} */
             readonly unauthorized: "never";
             /** @enum {string} */
             readonly unauthorized_credential_class: "never";
@@ -2189,9 +2367,17 @@ export type components = {
             /** @enum {string} */
             readonly unknown_event: "never";
             /** @enum {string} */
+            readonly unknown_provider: "never";
+            /** @enum {string} */
+            readonly unknown_subscription: "never";
+            /** @enum {string} */
             readonly unproven_stop: "reconcile";
             /** @enum {string} */
             readonly unresolved_intents: "never";
+            /** @enum {string} */
+            readonly unsafe_target_path: "never";
+            /** @enum {string} */
+            readonly unverified_readback: "reconcile";
             /** @enum {string} */
             readonly user_disabled: "never";
             /** @enum {string} */
@@ -2199,18 +2385,24 @@ export type components = {
             /** @enum {string} */
             readonly workroom_not_found: "never";
             /** @enum {string} */
+            readonly worktree_claim_conflict: "after_refresh";
+            /** @enum {string} */
             readonly worktree_claim_not_found: "never";
             /** @enum {string} */
             readonly worktree_claim_not_owned: "never";
             /** @enum {string} */
             readonly worktree_claimed: "never";
             /** @enum {string} */
+            readonly worktree_identity_conflict: "never";
+            /** @enum {string} */
             readonly worktree_not_found: "never";
+            /** @enum {string} */
+            readonly worktree_not_registered: "never";
             /** @enum {string} */
             readonly worktree_payload_path_mismatch: "never";
         };
         /** @enum {string} */
-        readonly ErrorCode: "action_key_mismatch" | "already_applied" | "already_redacted" | "approval_already_resolved" | "approval_expired" | "approval_not_found" | "batch_id_conflict" | "command_not_found" | "conflicting_disposition" | "covered_seq_mismatch" | "destination_immutable" | "dev_login_failed" | "dispatch_required" | "disposition_conflict" | "driver_mismatch" | "driver_required" | "driver_revision_mismatch" | "enrollment_rate_limited" | "entra_not_configured" | "event_not_found" | "execution_mode_mismatch" | "execution_mode_not_gdd" | "forbidden" | "fresh_stages_required" | "group_revalidation_required" | "head_advanced" | "held_steer_unknown" | "host_instance_mismatch" | "idempotency_conflict" | "incarnation_overflow" | "instance_mismatch" | "instance_not_found" | "intent_not_found" | "invalid_action" | "invalid_agent_profile" | "invalid_cursor" | "invalid_decision" | "invalid_driver_revision" | "invalid_enrollment_token_class" | "invalid_param" | "invalid_plan_item" | "invalid_plan_state" | "invalid_progress" | "invalid_receipt" | "invalid_request" | "invalid_revision" | "invalid_run" | "invalid_seed_receipt" | "invalid_seed_room_seq" | "invalid_state" | "invalid_title" | "invalid_version" | "lease_expired" | "login_rejected" | "malformed_wire_json" | "missing_bundle" | "mode_generation_mismatch" | "no_runnable_request" | "non_contiguous_covered_seq" | "non_monotonic_covered_seq" | "not_admitted" | "not_found" | "not_pending" | "not_reconcilable" | "not_steer_tracker" | "origin_or_csrf_rejected" | "ownership_lost" | "physical_attempts_exhausted" | "plan_item_not_found" | "policy_disabled" | "portal_shell_not_built" | "poster_principal_required" | "pr_is_draft" | "pr_not_open" | "producer_mismatch" | "project_mismatch" | "project_not_found" | "protocol_retired" | "protocol_version_mismatch" | "provider_not_configured" | "recall_token_rejected" | "redaction_version_conflict" | "rejected" | "relay_candidate_mismatch" | "relay_consent_expired" | "relay_consent_required" | "relay_invalid_state" | "relay_not_found" | "replacement_owner_present" | "reply_not_stale" | "request_not_found" | "review_not_ready" | "review_stale" | "revision_quarantined" | "revision_rejected" | "revision_superseded" | "room_sequence_conflict" | "run_already_active" | "run_not_active" | "run_not_found" | "search_failed" | "search_timeout" | "seed_cut_mismatch" | "seed_receipt_required" | "stale_redaction_version" | "stale_room_seq" | "stop_not_proven" | "stop_proof_mismatch" | "subject_frozen" | "superseded" | "switch_already_active" | "switch_fence_lost" | "switch_identity_mismatch" | "switch_in_progress" | "switch_not_found" | "task_not_found" | "task_room_mismatch" | "task_required" | "teammate_not_found" | "thread_not_found" | "token_rejected" | "transition_identity_mismatch" | "tuple_mismatch" | "turn_already_active" | "turn_already_dispatched" | "turn_mismatch" | "turn_not_active" | "unauthorized" | "unauthorized_credential_class" | "unimplemented" | "unknown_event" | "unproven_stop" | "unresolved_intents" | "user_disabled" | "version_conflict" | "workroom_not_found" | "worktree_claim_not_found" | "worktree_claim_not_owned" | "worktree_claimed" | "worktree_not_found" | "worktree_payload_path_mismatch";
+        readonly ErrorCode: "action_key_mismatch" | "already_applied" | "already_redacted" | "approval_already_resolved" | "approval_expired" | "approval_not_found" | "batch_id_conflict" | "command_not_found" | "conflicting_disposition" | "covered_seq_mismatch" | "destination_immutable" | "dev_login_failed" | "dispatch_required" | "disposition_conflict" | "driver_mismatch" | "driver_required" | "driver_revision_mismatch" | "enrollment_rate_limited" | "entra_not_configured" | "event_not_found" | "execution_mode_mismatch" | "execution_mode_not_gdd" | "forbidden" | "fresh_stages_required" | "group_revalidation_required" | "head_advanced" | "held_steer_unknown" | "host_instance_mismatch" | "idempotency_conflict" | "incarnation_overflow" | "instance_mismatch" | "instance_not_found" | "intent_not_found" | "invalid_action" | "invalid_agent_profile" | "invalid_cursor" | "invalid_decision" | "invalid_driver_revision" | "invalid_enrollment_token_class" | "invalid_param" | "invalid_plan_item" | "invalid_plan_state" | "invalid_progress" | "invalid_receipt" | "invalid_request" | "invalid_revision" | "invalid_run" | "invalid_seed_receipt" | "invalid_seed_room_seq" | "invalid_state" | "invalid_title" | "invalid_version" | "lease_expired" | "login_rejected" | "malformed_wire_json" | "missing_bundle" | "mode_generation_mismatch" | "no_runnable_request" | "non_contiguous_covered_seq" | "non_monotonic_covered_seq" | "not_admitted" | "not_found" | "not_pending" | "not_reconcilable" | "not_steer_tracker" | "origin_or_csrf_rejected" | "ownership_lost" | "physical_attempts_exhausted" | "plan_item_not_found" | "policy_disabled" | "portal_shell_not_built" | "poster_principal_required" | "pr_is_draft" | "pr_not_open" | "producer_mismatch" | "project_mismatch" | "project_not_found" | "protocol_retired" | "protocol_version_mismatch" | "provider_not_configured" | "recall_token_rejected" | "redaction_version_conflict" | "rejected" | "relay_candidate_mismatch" | "relay_consent_expired" | "relay_consent_required" | "relay_invalid_state" | "relay_not_found" | "replacement_owner_present" | "reply_not_stale" | "request_not_found" | "review_not_ready" | "review_stale" | "revision_quarantined" | "revision_rejected" | "revision_superseded" | "room_sequence_conflict" | "run_already_active" | "run_not_active" | "run_not_found" | "search_failed" | "search_timeout" | "seed_cut_mismatch" | "seed_receipt_required" | "stale_redaction_version" | "stale_room_seq" | "stop_not_proven" | "stop_proof_mismatch" | "subject_frozen" | "superseded" | "switch_already_active" | "switch_fence_lost" | "switch_identity_mismatch" | "switch_in_progress" | "switch_not_found" | "task_not_found" | "team_credential_not_found" | "task_room_mismatch" | "task_required" | "teammate_not_found" | "thread_not_found" | "token_rejected" | "transition_identity_mismatch" | "tuple_mismatch" | "turn_already_active" | "turn_already_dispatched" | "turn_mismatch" | "turn_not_active" | "unauthorized" | "unauthorized_credential_class" | "unimplemented" | "unknown_event" | "unproven_stop" | "unresolved_intents" | "user_disabled" | "version_conflict" | "workroom_not_found" | "worktree_claim_not_found" | "worktree_claim_not_owned" | "worktree_claimed" | "worktree_not_found" | "worktree_payload_path_mismatch" | "artifact_digest_mismatch" | "artifact_not_in_bundle" | "batch_id_required" | "browser_binding_mismatch" | "bundle_revision_not_found" | "chunk_seq_gap" | "compressed_body_too_large" | "consent_required" | "credential_expired" | "credential_invalid" | "credential_kind_unsupported" | "credential_revoked" | "credential_rotation_required" | "decompressed_body_too_large" | "dream_enqueue_failed" | "duplicate_artifact_id" | "empty_body" | "enqueue_failed" | "enrollment_proof_reused" | "enrollment_proof_superseded" | "executable_config_change_unacknowledged" | "group_claim_unresolved" | "group_required" | "harness_bundle_missing" | "harness_status_missing" | "head_oid_mismatch" | "https_required" | "ingest_rejected" | "instance_identity_mismatch" | "instance_kind_conflict" | "instance_not_revoked" | "instance_revoked" | "invalid_artifact_content" | "invalid_artifacts" | "invalid_branch" | "invalid_chunk" | "invalid_consented_paths" | "invalid_custody_attestation" | "invalid_delivery" | "invalid_digest" | "invalid_pagination" | "invalid_poster_authorization" | "invalid_seq" | "invalid_signature" | "invalid_timestamp" | "invalid_turn" | "invalid_workroom" | "login_transaction_consumed" | "login_transaction_expired" | "login_transaction_invalid" | "manifest_digest_mismatch" | "merge_proposal_already_decided" | "merge_proposal_apply_attempt_required" | "merge_proposal_apply_in_flight" | "merge_proposal_apply_not_admitted" | "merge_proposal_not_consented" | "merge_proposal_not_found" | "merge_proposal_preview_mismatch" | "missing_credential" | "missing_header" | "nonce_mismatch" | "payload_too_large" | "project_unresolved" | "promotion_conflict" | "proposal_already_decided" | "proposal_apply_attempt_required" | "proposal_apply_in_flight" | "proposal_apply_not_admitted" | "proposal_not_consented" | "proposal_preview_mismatch" | "quarantine_rejected" | "receipt_not_found" | "repository_mismatch" | "run_fence_stale" | "run_not_writer" | "run_project_mismatch" | "scan_timeout" | "settlement_rejected" | "structured_payload_too_large" | "terminal_already_settled" | "terminal_grace_expired" | "too_many_turns" | "turn_quarantined" | "unauthenticated" | "unknown_provider" | "unknown_subscription" | "unsafe_target_path" | "unverified_readback" | "worktree_claim_conflict" | "worktree_identity_conflict" | "worktree_not_registered";
         readonly FleetJoinReply: {
             readonly presence_state: unknown;
             readonly team_id: components["schemas"]["Uuid"];
@@ -2239,6 +2431,7 @@ export type components = {
             /** @enum {string} */
             readonly schema_version: "symmetry.v2.gdd_control_action";
         };
+        readonly GddEffectReceipt: components["schemas"]["GddPublicationResult"] | components["schemas"]["GddStageReceipt"];
         readonly GddFreezeSubjectRequest: {
             readonly subject_commit_oid: components["schemas"]["GitOid"];
         };
@@ -2664,7 +2857,7 @@ export type components = {
         };
         readonly LooseGitOid: string;
         readonly McpRequest: {
-            readonly id?: string;
+            readonly id?: string | number;
             /** @enum {string} */
             readonly jsonrpc: "2.0";
             readonly method: string;
@@ -2672,7 +2865,7 @@ export type components = {
         };
         readonly McpResponse: {
             readonly error?: unknown;
-            readonly id?: string;
+            readonly id?: string | number;
             /** @enum {string} */
             readonly jsonrpc: "2.0";
             readonly result?: unknown;
@@ -2697,11 +2890,12 @@ export type components = {
             readonly seq?: number;
         };
         readonly PauseTakeoverRequest: {
-            readonly client_command_id: string;
+            readonly client_command_id?: string;
             /** Format: int64 */
             readonly expected_driver_revision: number;
             /** Format: int64 */
             readonly expected_mode_generation: number;
+            readonly task_id?: components["schemas"]["Uuid"];
         };
         readonly PhoenixFrameTuple: {
             readonly frame: readonly [
@@ -2714,7 +2908,7 @@ export type components = {
         };
         readonly PinMemoryNoteRequest: {
             /** Format: int64 */
-            readonly expected_lock_version: number;
+            readonly expected_lock_version?: number;
             readonly pinned: boolean;
         };
         readonly PortalPage: {
@@ -2884,6 +3078,8 @@ export type components = {
         readonly RedactEventRequest: {
             readonly client_command_id?: string;
             readonly reason?: string;
+            /** Format: int64 */
+            readonly seq?: number;
         };
         readonly RelayCompleteRequest: {
             readonly target_worktree_id: components["schemas"]["Uuid"];
@@ -2980,6 +3176,9 @@ export type components = {
             readonly workroom_id: components["schemas"]["Uuid"];
         };
         readonly RoomEventFramePayload: components["schemas"]["RoomEvent"] | components["schemas"]["QuarantinedTombstone"];
+        readonly RoomGetSwitchRequest: {
+            readonly switch_id: string;
+        };
         readonly RoomHeldDraftRequest: {
             readonly body: string;
             readonly claim_id: components["schemas"]["Uuid"];
@@ -3038,6 +3237,7 @@ export type components = {
         readonly RunChunk: {
             /** Format: int64 */
             readonly chunk_seq: number;
+            readonly producer_id?: string;
             readonly run_id: components["schemas"]["Uuid"];
             readonly text: string;
             readonly turn_id: string;
@@ -3161,11 +3361,12 @@ export type components = {
             readonly turn_id: string;
         };
         readonly SwitchAgentRequest: {
-            readonly client_command_id: string;
+            readonly client_command_id?: string;
             /** Format: int64 */
             readonly expected_driver_revision: number;
             readonly from_run_id: components["schemas"]["Uuid"];
             readonly source_session_id?: string;
+            readonly task_id?: components["schemas"]["Uuid"];
             readonly to_agent_profile: string;
         };
         readonly SwitchCompletion: {
@@ -3299,7 +3500,7 @@ export type components = {
         };
         readonly UpdateTaskStateRequest: {
             /** Format: int64 */
-            readonly expected_lock_version: number;
+            readonly expected_lock_version?: number;
             /** @enum {string} */
             readonly state: "open" | "in_progress" | "in_review" | "blocked" | "done" | "archived";
         };
@@ -4880,7 +5081,7 @@ export interface operations {
             };
             readonly path: {
                 readonly instance_id: components["schemas"]["Uuid"];
-                readonly local_worktree_id: components["schemas"]["Uuid"];
+                readonly local_worktree_id: components["schemas"]["Sha256Hex"];
             };
             readonly cookie?: never;
         };
@@ -5016,7 +5217,7 @@ export interface operations {
         };
         readonly requestBody: {
             readonly content: {
-                readonly "application/json": components["schemas"]["GddPublicationResult"] | components["schemas"]["GddStageReceipt"];
+                readonly "application/json": components["schemas"]["GddEffectReceipt"];
             };
         };
         readonly responses: {
@@ -5044,7 +5245,7 @@ export interface operations {
         };
         readonly requestBody: {
             readonly content: {
-                readonly "application/json": components["schemas"]["PrReviewSubmission"];
+                readonly "application/json": components["schemas"]["GddPublicationResult"];
             };
         };
         readonly responses: {

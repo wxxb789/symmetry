@@ -341,7 +341,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     {:ok, _, :admitted} = Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_admitted["run_id"])
 
     {:ok, _, :accepted} =
-      Gdd.settle_intent(impl_intent.id, ctx.instance.id, "succeeded", %{
+      record_intent_receipt(impl_intent.id, ctx.instance.id, "succeeded", %{
         "passed" => true,
         "verified_head_oid" => @subject
       })
@@ -515,7 +515,7 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
     {:ok, _, :admitted} = Gdd.admit_intent(impl_intent.id, ctx.instance.id, impl_run.run_id)
 
     {:ok, _, :accepted} =
-      Gdd.settle_intent(impl_intent.id, ctx.instance.id, "succeeded", %{
+      record_intent_receipt(impl_intent.id, ctx.instance.id, "succeeded", %{
         "passed" => true,
         "verified_head_oid" => @subject
       })
@@ -549,6 +549,48 @@ defmodule SymmetryControl.Gdd.TakeoverTest do
       )
 
     intent
+  end
+
+  defp record_intent_receipt(intent_id, instance_id, state, receipt) do
+    intent =
+      Repo.one!(
+        from(g in "gdd_stage_intents",
+          where: g.id == type(^intent_id, :binary_id),
+          select: %{
+            action_key: g.action_key,
+            task_id: g.task_id,
+            stage: g.stage,
+            subject_commit_oid: g.subject_commit_oid
+          }
+        )
+      )
+
+    body = %{
+      "schema_version" => "symmetry.v2.gdd_stage_receipt",
+      "action_key" => intent.action_key,
+      "task_id" => Ecto.UUID.load!(intent.task_id),
+      "stage" => intent.stage,
+      "subject_commit_oid" => intent.subject_commit_oid,
+      "state" => state,
+      "remote_receipt" => receipt
+    }
+
+    case Intents.record_receipt(intent.action_key, body, %Credential{kind: :instance_token, instance_id: instance_id}) do
+      {:ok, {tag, _payload}} ->
+        {:ok, fetch_intent!(intent_id), tag}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp fetch_intent!(intent_id) do
+    from(g in "gdd_stage_intents",
+      where: g.id == type(^intent_id, :binary_id),
+      select: map(g, [:id, :stage, :state, :remote_receipt, :action_key])
+    )
+    |> Repo.one!()
+    |> Map.update!(:id, &Ecto.UUID.load!/1)
   end
 
   defp stage_run(ctx, kind, stage, access_mode, subject_oid) do

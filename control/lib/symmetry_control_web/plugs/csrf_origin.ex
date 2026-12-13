@@ -12,6 +12,7 @@ defmodule SymmetryControlWeb.Plugs.CsrfOrigin do
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Accounts.Token
   alias SymmetryControl.Settings
+  alias SymmetryControlWeb.WireErrors
 
   @mutating ~w(POST PUT PATCH DELETE)
 
@@ -44,10 +45,5 @@ defmodule SymmetryControlWeb.Plugs.CsrfOrigin do
     end
   end
 
-  defp reject(conn) do
-    conn
-    |> put_status(403)
-    |> Phoenix.Controller.json(%{"error" => "origin_or_csrf_rejected"})
-    |> halt()
-  end
+  defp reject(conn), do: WireErrors.error(conn, :origin_or_csrf_rejected, status: 403)
 end

@@ -8,6 +8,7 @@ defmodule SymmetryControl.WebhooksTest do
 
   alias SymmetryControl.Accounts.Credential
   alias SymmetryControl.Gdd
+  alias SymmetryControl.Gdd.Intents
   alias SymmetryControl.Repo
 
   @base_oid "1111111111111111111111111111111111111111"
@@ -645,7 +646,7 @@ defmodule SymmetryControl.WebhooksTest do
     {:ok, _, :admitted} = Gdd.admit_intent(intent.id, inst.id, pub_run.run_id)
 
     {:ok, _, :accepted} =
-      Gdd.settle_intent(intent.id, inst.id, "succeeded", %{
+      record_intent_receipt(intent.id, inst.id, "succeeded", %{
         "provider" => "azure_devops",
         "outcome" => "created",
         "pr_number" => 7,
@@ -743,6 +744,40 @@ defmodule SymmetryControl.WebhooksTest do
 
   defp delivery_count do
     Repo.aggregate(from(d in "webhook_deliveries"), :count)
+  end
+
+  defp record_intent_receipt(intent_id, instance_id, state, receipt) do
+    intent =
+      Repo.one!(
+        from(g in "gdd_stage_intents",
+          where: g.id == type(^intent_id, :binary_id),
+          select: %{
+            action_key: g.action_key,
+            task_id: g.task_id,
+            stage: g.stage,
+            subject_commit_oid: g.subject_commit_oid
+          }
+        )
+      )
+
+    body = %{
+      "schema_version" => "symmetry.v2.gdd_stage_receipt",
+      "action_key" => intent.action_key,
+      "task_id" => Ecto.UUID.load!(intent.task_id),
+      "stage" => intent.stage,
+      "subject_commit_oid" => intent.subject_commit_oid,
+      "state" => state,
+      "remote_receipt" => receipt
+    }
+
+    case Intents.record_receipt(intent.action_key, body, %Credential{kind: :instance_token, instance_id: instance_id}) do
+      {:ok, {tag, _payload}} ->
+        {:ok, Repo.one!(from(g in "gdd_stage_intents", where: g.id == type(^intent_id, :binary_id), select: g.state)),
+         tag}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   defp job_count do

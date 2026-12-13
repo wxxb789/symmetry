@@ -253,7 +253,7 @@ defmodule SymmetryControlWeb.WorkroomRelayHttpTest do
         "changed_paths" => 1
       })
 
-    assert unowned_diff_conn.status == 422
+    assert unowned_diff_conn.status == 400
 
     local_wt =
       Repo.one!(from(w in "worktrees", where: w.id == type(^ctx.worktree, :binary_id), select: w.local_worktree_id))

@@ -40,6 +40,12 @@ type ArchiveMutationRequest struct {
 	Reason              *string `json:"reason,omitempty"`
 	Body                *string `json:"body,omitempty"`
 	ExpectedLockVersion *int64  `json:"expected_lock_version,omitempty"`
+	Title               *string `json:"title,omitempty"`
+	SummaryLine         *string `json:"summary_line,omitempty"`
+	BodyMarkdown        *string `json:"body_markdown,omitempty"`
+	BaseRevisionId      *string `json:"base_revision_id,omitempty"`
+	ByNoteId            *string `json:"by_note_id,omitempty"`
+	ExpectedDisposition *string `json:"expected_disposition,omitempty"`
 }
 
 type ArchiveSearchRequest struct {
@@ -122,9 +128,10 @@ type DiffProjectionRequest struct {
 }
 
 type DriverCommand struct {
+	TaskId                 *string `json:"task_id,omitempty"`
 	ExpectedDriverUserId   *string `json:"expected_driver_user_id,omitempty"`
 	ExpectedDriverRevision int64   `json:"expected_driver_revision"`
-	ClientCommandId        string  `json:"client_command_id"`
+	ClientCommandId        *string `json:"client_command_id,omitempty"`
 }
 
 type EnrollRequest struct {
@@ -335,17 +342,17 @@ type LoginStartResponse struct {
 }
 
 type McpRequest struct {
-	Jsonrpc string  `json:"jsonrpc"`
-	Id      *string `json:"id,omitempty"`
-	Method  string  `json:"method"`
-	Params  any     `json:"params,omitempty"`
+	Jsonrpc string `json:"jsonrpc"`
+	Id      any    `json:"id,omitempty"`
+	Method  string `json:"method"`
+	Params  any    `json:"params,omitempty"`
 }
 
 type McpResponse struct {
-	Jsonrpc string  `json:"jsonrpc"`
-	Id      *string `json:"id,omitempty"`
-	Result  any     `json:"result,omitempty"`
-	Error   any     `json:"error,omitempty"`
+	Jsonrpc string `json:"jsonrpc"`
+	Id      any    `json:"id,omitempty"`
+	Result  any    `json:"result,omitempty"`
+	Error   any    `json:"error,omitempty"`
 }
 
 type OperationAck struct {
@@ -367,9 +374,10 @@ type OperationReceipt struct {
 }
 
 type PauseTakeoverRequest struct {
-	ExpectedDriverRevision int64  `json:"expected_driver_revision"`
-	ExpectedModeGeneration int64  `json:"expected_mode_generation"`
-	ClientCommandId        string `json:"client_command_id"`
+	TaskId                 *string `json:"task_id,omitempty"`
+	ExpectedDriverRevision int64   `json:"expected_driver_revision"`
+	ExpectedModeGeneration int64   `json:"expected_mode_generation"`
+	ClientCommandId        *string `json:"client_command_id,omitempty"`
 }
 
 type PhoenixFrameTuple struct {
@@ -377,8 +385,8 @@ type PhoenixFrameTuple struct {
 }
 
 type PinMemoryNoteRequest struct {
-	Pinned              bool  `json:"pinned"`
-	ExpectedLockVersion int64 `json:"expected_lock_version"`
+	Pinned              bool   `json:"pinned"`
+	ExpectedLockVersion *int64 `json:"expected_lock_version,omitempty"`
 }
 
 type PortalPage struct {
@@ -444,6 +452,7 @@ type ReceiptAck struct {
 }
 
 type RedactEventRequest struct {
+	Seq             *int64  `json:"seq,omitempty"`
 	Reason          *string `json:"reason,omitempty"`
 	ClientCommandId *string `json:"client_command_id,omitempty"`
 }
@@ -534,6 +543,10 @@ type RoomEvent struct {
 	OccurredAt            string  `json:"occurred_at"`
 }
 
+type RoomGetSwitchRequest struct {
+	SwitchId string `json:"switch_id"`
+}
+
 type RoomHeldDraftRequest struct {
 	WorkroomId              string  `json:"workroom_id"`
 	TurnId                  string  `json:"turn_id"`
@@ -585,10 +598,11 @@ type RoomStateUpdated struct {
 }
 
 type RunChunk struct {
-	RunId    string `json:"run_id"`
-	TurnId   string `json:"turn_id"`
-	ChunkSeq int64  `json:"chunk_seq"`
-	Text     string `json:"text"`
+	RunId      string  `json:"run_id"`
+	ProducerId *string `json:"producer_id,omitempty"`
+	TurnId     string  `json:"turn_id"`
+	ChunkSeq   int64   `json:"chunk_seq"`
+	Text       string  `json:"text"`
 }
 
 type RunCommand struct {
@@ -688,11 +702,12 @@ type SteerUnappliedRequest struct {
 }
 
 type SwitchAgentRequest struct {
+	TaskId                 *string `json:"task_id,omitempty"`
 	FromRunId              string  `json:"from_run_id"`
 	ToAgentProfile         string  `json:"to_agent_profile"`
 	ExpectedDriverRevision int64   `json:"expected_driver_revision"`
 	SourceSessionId        *string `json:"source_session_id,omitempty"`
-	ClientCommandId        string  `json:"client_command_id"`
+	ClientCommandId        *string `json:"client_command_id,omitempty"`
 }
 
 type SwitchCompletion struct {
@@ -749,7 +764,7 @@ type UpdatePlanItemRequest struct {
 
 type UpdateTaskStateRequest struct {
 	State               string `json:"state"`
-	ExpectedLockVersion int64  `json:"expected_lock_version"`
+	ExpectedLockVersion *int64 `json:"expected_lock_version,omitempty"`
 }
 
 type VcsCustodyAttestationRequest struct {

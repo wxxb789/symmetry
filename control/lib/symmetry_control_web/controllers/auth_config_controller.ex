@@ -2,6 +2,8 @@ defmodule SymmetryControlWeb.AuthConfigController do
   use SymmetryControlWeb, :controller
 
   alias SymmetryControl.Settings
+  alias SymmetryControlWeb.Protocol
+  alias SymmetryControlWeb.WireErrors
 
   def show(conn, _params) do
     tenant_id = Settings.entra(:tenant_id)
@@ -21,11 +23,9 @@ defmodule SymmetryControlWeb.AuthConfigController do
           Settings.jwks_url()
         )
 
-      json(conn, payload)
+      Protocol.json(conn, :ok, payload)
     else
-      conn
-      |> put_status(:service_unavailable)
-      |> json(%{"error" => "entra_not_configured"})
+      WireErrors.error(conn, :entra_not_configured)
     end
   end
 

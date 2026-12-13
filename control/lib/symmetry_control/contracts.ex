@@ -36,17 +36,17 @@ defmodule SymmetryControl.Contracts do
 
   @schema_suffix ".schema.json"
   @schema_directory "generated/schemas"
-  @contracts_root ([
-                     Path.expand("../../../contracts", __DIR__),
-                     Path.expand("../../contracts", __DIR__),
-                     case System.get_env("SYMMETRY_CONTRACTS_DIR") do
-                       value when is_binary(value) and value != "" -> Path.expand(value)
-                       _ -> nil
-                     end
-                   ]
-                   |> Enum.reject(&is_nil/1)
-                   |> Enum.find(&File.exists?(Path.join(&1, "generated/errors.json")))
-                   |> Kernel.||(Path.expand("../../../contracts", __DIR__)))
+  @contracts_root [
+                    Path.expand("../../../contracts", __DIR__),
+                    Path.expand("../../contracts", __DIR__),
+                    case System.get_env("SYMMETRY_CONTRACTS_DIR") do
+                      value when is_binary(value) and value != "" -> Path.expand(value)
+                      _ -> nil
+                    end
+                  ]
+                  |> Enum.reject(&is_nil/1)
+                  |> Enum.find(&File.exists?(Path.join(&1, "generated/errors.json")))
+                  |> Kernel.||(Path.expand("../../../contracts", __DIR__))
   @default_schema_directory Path.join(@contracts_root, @schema_directory)
   @catalog_file Path.join(@contracts_root, "generated/errors.json")
   @schema_files Path.wildcard(Path.join(@default_schema_directory, "*" <> @schema_suffix))
@@ -70,11 +70,18 @@ defmodule SymmetryControl.Contracts do
   @spec protocol_version() :: String.t()
   def protocol_version, do: @protocol_version
 
+  @doc "Absolute path of the compiled `contracts/` directory this module was built from."
+  @spec contracts_root() :: Path.t()
+  def contracts_root, do: @contracts_root
+
   @default_schemas (for file <- @schema_files, into: %{} do
                       name = String.replace_suffix(Path.basename(file), @schema_suffix, "")
 
                       {name,
-                       JSV.build!(file |> File.read!() |> Jason.decode!(),
+                       file
+                       |> File.read!()
+                       |> Jason.decode!()
+                       |> JSV.build!(
                          formats: true,
                          warnings: :silence,
                          resolver: {Resolver, @default_schema_directory}
@@ -317,7 +324,10 @@ defmodule SymmetryControl.Contracts do
     verdict =
       with :ok <- RawJson.scan(body),
            {:ok, data} <- Jason.decode(body) do
-        with {:ok, _data} <- JSV.validate(data, root, cast: false), do: :ok, else: ({:error, _} -> :invalid)
+        case JSV.validate(data, root, cast: false) do
+          {:ok, _data} -> :ok
+          {:error, _} -> :invalid
+        end
       end
 
     case {expected_valid?, verdict} do
