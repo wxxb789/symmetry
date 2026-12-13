@@ -36,8 +36,19 @@ defmodule SymmetryControl.Contracts do
 
   @schema_suffix ".schema.json"
   @schema_directory "generated/schemas"
-  @default_schema_directory Path.expand("../../../contracts/#{@schema_directory}", __DIR__)
-  @catalog_file Path.expand("../../../contracts/generated/errors.json", __DIR__)
+  @contracts_root ([
+                     Path.expand("../../../contracts", __DIR__),
+                     Path.expand("../../contracts", __DIR__),
+                     case System.get_env("SYMMETRY_CONTRACTS_DIR") do
+                       value when is_binary(value) and value != "" -> Path.expand(value)
+                       _ -> nil
+                     end
+                   ]
+                   |> Enum.reject(&is_nil/1)
+                   |> Enum.find(&File.exists?(Path.join(&1, "generated/errors.json")))
+                   |> Kernel.||(Path.expand("../../../contracts", __DIR__)))
+  @default_schema_directory Path.join(@contracts_root, @schema_directory)
+  @catalog_file Path.join(@contracts_root, "generated/errors.json")
   @schema_files Path.wildcard(Path.join(@default_schema_directory, "*" <> @schema_suffix))
 
   # The compiled roots and the error catalog are generated artifacts, so every schema file

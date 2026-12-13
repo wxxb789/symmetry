@@ -43,6 +43,7 @@ RUN mix deps.compile
 
 COPY control/ ./
 COPY contracts/ /app/contracts/
+ENV SYMMETRY_CONTRACTS_DIR=/app/contracts
 COPY --from=frontend /workspace/control/priv/static/portal/ ./priv/static/portal/
 RUN mix compile \
     && mix release
