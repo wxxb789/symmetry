@@ -9,10 +9,10 @@ Symmetry's Elixir control plane (`control/`) and Go daemon (`daemon/`) currently
 This goal establishes the **Protocol Contract** in TypeSpec (`contracts/spec/*.tsp`) as the single authoritative seam between `control/`, `daemon/`, and `frontend/`, unifies all wire errors under one closed **Error Catalog**, aligns all three runtimes in lockstep on canonical `claude_code`, `protocol_version`, and mandatory `runtime_epoch` so `main` stays 100% green, and completes the repository-wide cutover to strict TypeScript on Bun/pnpm with zero `.js`/`.mjs`/`.cjs` files and zero `npm` CLI invocations. Once accepted, Elixir (`0025`–`0026`) and Go (`0027`–`0031`) can evolve independently across this seam in subsequent goals.
 
 Governing documents:
-- [Core Design — Architecture Deepening & Protocol Seam](../design/architecture-refactor-v2.md)
-- [Domain Glossary](../../GLOSSARY.md)
-- [ADR-0001: TypeSpec as the Single Authoritative Protocol Seam](../adr/0001-typespec-protocol-seam.md)
-- [ADR-0003: Unified TypeScript + Bun/pnpm Tooling](../adr/0003-typescript-only-bun-pnpm-tooling.md)
+- [Core Design — Architecture Deepening & Protocol Seam](../../design/architecture-refactor-v2.md)
+- [Domain Glossary](../../../GLOSSARY.md)
+- [ADR-0001: TypeSpec as the Single Authoritative Protocol Seam](../../adr/0001-typespec-protocol-seam.md)
+- [ADR-0003: Unified TypeScript + Bun/pnpm Tooling](../../adr/0003-typescript-only-bun-pnpm-tooling.md)
 
 **Prerequisite:** None.
 
